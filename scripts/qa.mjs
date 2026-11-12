@@ -212,26 +212,53 @@ function tauriStub(snapshot) {
       // The settings sheet loads sync config on open, and SyncSection reads
       // `config.deviceId` unconditionally — without these the WHOLE panel throws during
       // render and nothing in it is testable.
+      // A section that drives the Sync panel sets `__PF_QA_SYNC_CONFIG` (and announces it
+      // with a `sync://config` event, as the backend does after any configuration change).
       if (cmd === "sync_get_config")
-        return {
-          url: "",
-          accessClientId: "",
-          enabled: false,
-          hasBearer: false,
-          hasAccessSecret: false,
-          deviceId: "qa-device-00000000",
-        };
+        return (
+          window.__PF_QA_SYNC_CONFIG ?? {
+            url: "",
+            accessClientId: "",
+            enabled: false,
+            hasBearer: false,
+            hasAccessSecret: false,
+            deviceId: "qa-device-00000000",
+            mode: null,
+            phase: "unconfigured",
+            attention: null,
+            canSeed: true,
+          }
+        );
       if (cmd === "sync_status")
+        return (
+          window.__PF_QA_SYNC_STATUS ?? {
+            configured: false,
+            syncing: false,
+            lastSyncedAt: null,
+            error: null,
+            failures: 0,
+            pending: 0,
+            blockedDeletes: null,
+            notice: null,
+            attention: null,
+          }
+        );
+      // Seed / Join / Leave: recorded, never applied. The store's compare-and-set is
+      // modelled — a window acting on a phase that moved underneath it is refused with the
+      // store's own words — and `__PF_QA_SYNC_ERROR` stands in for any other refusal.
+      if (cmd === "sync_configure") {
+        if (window.__PF_QA_SYNC_ERROR) throw window.__PF_QA_SYNC_ERROR;
+        const now = window.__PF_QA_SYNC_CONFIG?.phase ?? "unconfigured";
+        if (args.expected !== now) throw "sync was changed in another window — look again";
         return {
-          configured: false,
-          syncing: false,
-          lastSyncedAt: null,
-          error: null,
-          failures: 0,
-          pending: 0,
-          blockedDeletes: null,
-          notice: null,
+          backup: args.action === "join" ? "/qa/Archive/pre-join-2026-11-11 12-00-00.json" : null,
         };
+      }
+      if (cmd === "sync_join_preview") {
+        if (window.__PF_QA_SYNC_ERROR) throw window.__PF_QA_SYNC_ERROR;
+        return { hubNodes: 1203, hubTemplates: 3, localNodes: 630, localTemplates: 2 };
+      }
+      if (cmd === "archive_dir_path") return "/qa/Library/Application Support/PromptFlow/Archive";
       // The templates table, as `templates::Template` serializes it. A section that
       // needs a particular body passes `templates` in with its fixture.
       // Every READ serves the rows at a fresh, larger clock — as if each had been edited
@@ -2762,6 +2789,212 @@ const dockChecks = [
 ];
 
 // ---- Report ------------------------------------------------------------------
+// ---- 12. Settings ▸ Sync: Seed, Join, Leave, NeedsAttention -----------------------
+// What the panel OFFERS follows the store's phase (`config.phase`): Unconfigured offers
+// Seed (the Mac only) and Join; a configured device shows its mode, the switch and Leave
+// sync; a stopped one (NeedsAttention) its reason and Leave sync. Join's confirmation is
+// in-app (an iPad webview may never show `window.confirm`) and states both counts, the
+// backup path and that the templates go too. Every action carries the phase the panel
+// showed, and the stub models the store's compare-and-set — so a STALE window is checked
+// both ways: refreshed by `sync://config`, and refused when it acts before the refresh.
+// The store semantics behind each command are `cargo test`'s; the two meet at
+// `sync_configure {action, expected}`. Its own page, on the main fixture.
+const yp = await b.newPage({
+  viewport: { width: 1100, height: 1000 },
+  deviceScaleFactor: 2,
+  colorScheme: "dark",
+});
+yp.on("pageerror", (e) => errors.push(String(e)));
+yp.on("console", (m) => {
+  if (m.type() === "error") errors.push(m.text());
+});
+await yp.addInitScript(tauriStub, SNAPSHOT);
+await yp.goto(URL_, { waitUntil: "domcontentloaded" });
+await yp.waitForSelector(".node-row", { timeout: 15000 });
+await yp.addStyleTag({ content: "html,body{background:#101014 !important}" });
+const SYNC_BASE = {
+  url: "http://127.0.0.1:8787",
+  accessClientId: "",
+  enabled: false,
+  hasBearer: true,
+  hasAccessSecret: false,
+  deviceId: "qa-device-00000000",
+  mode: null,
+  phase: "unconfigured",
+  attention: null,
+  canSeed: true,
+};
+/** Move the backend's phase; `announce` = the `sync://config` every window receives. */
+const setSync = (patch, announce = true) =>
+  yp.evaluate(
+    ([base, p, a]) => {
+      window.__PF_QA_SYNC_CONFIG = { ...base, ...p };
+      if (a) window.__PF_QA_EVENT("sync://config", null);
+    },
+    [SYNC_BASE, patch, announce],
+  );
+const configureCalls = () =>
+  yp.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "sync_configure").map((c) => c.args));
+const syncView = () =>
+  yp.evaluate(() => {
+    const panel = document.querySelector(".settings-panel");
+    const btn = (re) => [...panel.querySelectorAll("button")].some((b) => re.test(b.textContent.trim()));
+    return {
+      seed: btn(/^Seed the hub from this Mac$/),
+      join: btn(/^Join — replace this device's outline with the hub's$/),
+      leave: btn(/^Leave sync$/),
+      syncNow: btn(/^Sync Now$/),
+      checkbox: [...panel.querySelectorAll(".settings-row")].some((r) => /Sync with the hub/.test(r.textContent)),
+      urlDisabled: panel.querySelector('input[placeholder^="https://pf-sync"]').disabled,
+      mode: panel.querySelector(".sync-mode-label")?.textContent ?? null,
+      attention: panel.querySelector(".sync-attention")?.textContent ?? null,
+      ask: panel.querySelector(".sync-ask")?.textContent.replace(/\s+/g, " ").trim() ?? null,
+      askDanger: !!panel.querySelector(".sync-ask-danger"),
+      error: panel.querySelector(".sync-action-error")?.textContent ?? null,
+      backup: panel.querySelector(".sync-backup")?.textContent ?? null,
+    };
+  });
+const PAD_SELECTORS = [
+  ".settings-panel", ".mini-btn", ".sync-ask", ".sync-attention", ".sync-action-error",
+  ".sync-state", ".sync-confirm", ".settings-notice", ".join-pending",
+  ".settings-row-stack input[type=text]", ".settings-row-stack input[type=password]",
+];
+const syncPads = {};
+const measurePads = () =>
+  yp
+    .evaluate((sels) => {
+      const out = {};
+      for (const s of sels) {
+        for (const el of document.querySelectorAll(s)) {
+          const cs = getComputedStyle(el);
+          const p = [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft];
+          const equal = new Set(p).size === 1 && p[0] !== "0px";
+          out[s] = (out[s] ?? true) && equal;
+        }
+      }
+      return out;
+    }, PAD_SELECTORS)
+    .then((o) => {
+      for (const [k, v] of Object.entries(o)) syncPads[k] = (syncPads[k] ?? true) && v;
+    });
+
+await setSync({}, false);
+await yp.click('button[title="Settings"]');
+await yp.waitForSelector(".settings-panel .sync-start", { timeout: 5000 });
+const syncUnconf = await syncView();
+await measurePads();
+await shot("sync-unconfigured", yp.locator(".settings-panel"));
+
+// Join: the hub's numbers first, then an in-app confirmation; Cancel sends nothing.
+await yp.getByRole("button", { name: /^Join — replace/ }).click();
+await yp.waitForSelector(".sync-ask", { timeout: 5000 });
+const syncJoinAsk = await syncView();
+const syncCallsAtAsk = (await configureCalls()).length;
+await measurePads();
+await shot("sync-join-confirm", yp.locator(".settings-panel"));
+await yp.locator(".sync-ask").getByRole("button", { name: "Cancel" }).click();
+const syncAfterCancel = { ...(await syncView()), calls: (await configureCalls()).length };
+await yp.getByRole("button", { name: /^Join — replace/ }).click();
+await yp.waitForSelector(".sync-ask", { timeout: 5000 });
+await yp.getByRole("button", { name: "Replace and join" }).click();
+await yp.waitForSelector(".sync-backup", { timeout: 5000 });
+const syncJoinCall = (await configureCalls()).at(-1);
+const syncAfterJoin = await syncView();
+await measurePads();
+
+// A STALE window, refreshed: another window seeded; `sync://config` arrives here.
+await setSync({ mode: "seed", phase: "seeded", enabled: true });
+await yp.waitForSelector(".sync-mode", { timeout: 5000 });
+const syncSeeded = await syncView();
+await shot("sync-seeded", yp.locator(".settings-panel"));
+
+// A STALE window, acting BEFORE the refresh: the phase moves with no event; Leave sends
+// the phase this panel showed, and the store's refusal is shown — then the panel
+// re-reads and shows the phase as it is.
+await setSync({ mode: "join", phase: "joined", enabled: true }, false);
+await yp.getByRole("button", { name: /^Leave sync$/ }).click();
+await yp.locator(".sync-ask").getByRole("button", { name: /^Leave sync$/ }).click();
+await yp.waitForSelector(".sync-action-error", { timeout: 5000 });
+const syncStaleLeave = { ...(await syncView()), call: (await configureCalls()).at(-1) };
+// …and from the refreshed panel, Leave goes through with the right phase.
+await yp.getByRole("button", { name: /^Leave sync$/ }).click();
+const syncLeaveAsk = await syncView();
+await yp.locator(".sync-ask").getByRole("button", { name: /^Leave sync$/ }).click();
+await yp.waitForTimeout(150);
+const syncLeaveCall = (await configureCalls()).at(-1);
+
+// The status block and the mass-delete confirmation, padded like the rest.
+await yp.evaluate(() =>
+  window.__PF_QA_EVENT("sync://status", {
+    configured: true, syncing: false, lastSyncedAt: Date.now(), error: null, failures: 0,
+    pending: 3, blockedDeletes: 61, notice: null, attention: null,
+  }),
+);
+await yp.waitForSelector(".sync-confirm", { timeout: 5000 });
+await measurePads();
+
+// NeedsAttention: the reason and the way out; nothing else to press.
+const REASON =
+  "The server at this address is not the hub this device synced with — its database was reset or replaced. Sync has stopped here, so nothing goes into an outline this device does not belong to. Leave sync, then join it again.";
+await setSync({ mode: "join", phase: "needsAttention", enabled: true, attention: REASON });
+await yp.waitForSelector(".sync-attention", { timeout: 5000 });
+await yp.evaluate((r) =>
+  window.__PF_QA_EVENT("sync://status", {
+    configured: true, syncing: false, lastSyncedAt: null, error: r, failures: 0,
+    pending: 1, blockedDeletes: null, notice: null, attention: r,
+  }), REASON);
+await yp.waitForTimeout(100);
+const syncAttention = {
+  ...(await syncView()),
+  indicator: await yp.evaluate(() => !!document.querySelector('[aria-label="Sync needs attention"]')),
+};
+await measurePads();
+await shot("sync-needs-attention", yp.locator(".settings-panel"));
+
+// JoinPending: the outline says it is waiting, instead of looking empty.
+await setSync({ mode: "join", phase: "joinPending", enabled: true });
+await yp.waitForSelector(".join-pending", { timeout: 5000 });
+const syncJoining = await yp.evaluate(() => {
+  const b = document.querySelector(".join-pending");
+  const top = document.querySelector(".topbar")?.getBoundingClientRect();
+  const r = b.getBoundingClientRect();
+  return { text: b.textContent, belowTopbar: !top || r.top >= top.bottom - 0.5, label: document.querySelector(".sync-mode-label")?.textContent };
+});
+await measurePads();
+await shot("sync-joining", yp);
+
+// Seed (the Mac): from Unconfigured, with the phase it showed; a refusal is shown
+// verbatim, and never suggests Join.
+await setSync({});
+await yp.waitForSelector(".sync-start", { timeout: 5000 });
+const SEED_REFUSAL = "the hub already holds data (12 live, 3 tombstones, seq 40): reset its database before seeding";
+await yp.evaluate((e) => (window.__PF_QA_SYNC_ERROR = e), SEED_REFUSAL);
+await yp.getByRole("button", { name: "Seed the hub from this Mac" }).click();
+await yp.waitForSelector(".sync-action-error", { timeout: 5000 });
+const syncSeedRefused = { ...(await syncView()), call: (await configureCalls()).at(-1) };
+await yp.evaluate(() => (window.__PF_QA_SYNC_ERROR = undefined));
+await measurePads();
+// On mobile there is no Seed at all.
+await setSync({ canSeed: false });
+await yp.waitForTimeout(100);
+const syncMobile = await syncView();
+
+const syncChecks = [
+  ["sync: unconfigured offers Seed and Join — no switch, no Leave, the server editable", syncUnconf.seed && syncUnconf.join && !syncUnconf.leave && !syncUnconf.checkbox && !syncUnconf.urlDisabled && syncUnconf.mode === null],
+  ["sync: Join asks IN-APP first, stating both counts, the templates and the backup path", syncCallsAtAsk === 0 && syncJoinAsk.askDanger && /Replace this device's 630 nodes with the hub's 1203 nodes\?/.test(syncJoinAsk.ask ?? "") && /also replaces this device's 2 prompt templates with the hub's 3\./.test(syncJoinAsk.ask ?? "") && (syncJoinAsk.ask ?? "").includes("/qa/Library/Application Support/PromptFlow/Archive/pre-join-")],
+  ["sync: …Cancel sends nothing and closes it", syncAfterCancel.calls === 0 && syncAfterCancel.ask === null],
+  ["sync: …Replace and join sends join with the phase it showed, and names the backup", syncJoinCall?.action === "join" && syncJoinCall.expected === "unconfigured" && /pre-join-/.test(syncAfterJoin.backup ?? "")],
+  ["sync: a stale window is refreshed by sync://config — the mode, the switch, Leave; the server locked", !syncSeeded.seed && !syncSeeded.join && syncSeeded.leave && syncSeeded.checkbox && syncSeeded.urlDisabled && syncSeeded.mode === "Seeded from this Mac" && syncSeeded.syncNow],
+  ["sync: a stale window that acts before the refresh is refused, says so, and re-reads", syncStaleLeave.call?.action === "leave" && syncStaleLeave.call.expected === "seeded" && /changed in another window/.test(syncStaleLeave.error ?? "") && syncStaleLeave.mode === "Joined to the hub"],
+  ["sync: Leave asks first (in-app), then sends leave with the phase as it now is", /Stop syncing this device\?/.test(syncLeaveAsk.ask ?? "") && syncLeaveCall?.action === "leave" && syncLeaveCall.expected === "joined"],
+  ["sync: NeedsAttention shows the reason and Leave sync — no switch, no Sync Now", syncAttention.attention === REASON && syncAttention.leave && !syncAttention.checkbox && !syncAttention.syncNow && !syncAttention.seed && !syncAttention.join],
+  ["sync: …and the TopBar indicator shows at once (no second failure needed)", syncAttention.indicator],
+  ["sync: JoinPending shows a joining state over the outline, below the TopBar", /Joining — waiting for the hub's outline/.test(syncJoining.text) && syncJoining.belowTopbar && /^Joining/.test(syncJoining.label ?? "")],
+  ["sync: Seed sends seed with the phase it showed, and a refusal is shown verbatim (never 'Join')", syncSeedRefused.call?.action === "seed" && syncSeedRefused.call.expected === "unconfigured" && syncSeedRefused.error === SEED_REFUSAL && !/join/i.test(syncSeedRefused.error)],
+  ["sync: mobile offers Join only", !syncMobile.seed && syncMobile.join],
+  ["sync: every padded box in the Sync panel is padded equally on all four sides", PAD_SELECTORS.every((s) => syncPads[s] === true)],
+];
+
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
 const distinct = (xs) => new Set(xs.filter((v) => v != null)).size;
 // The tick's ink as a fraction of its own circle's diameter — the one number that says
@@ -2982,6 +3215,7 @@ const checks = [
   ["tpl: every padded box in the sheet is padded equally on all four sides", tplPadding.every((x) => x.equal)],
   ...stageChecks,
   ...dockChecks,
+  ...syncChecks,
   ["no page errors", errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -3015,6 +3249,7 @@ console.log("  hover :", JSON.stringify({ hoverIn, hoverOut }), "| calls", JSON.
 console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stWide[0].track, narrow: stNarrow[0].track }));
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
+console.log("sync    :", JSON.stringify({ syncUnconf, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads }));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

@@ -6,7 +6,7 @@ import { OutlineLayout, Theme } from "../lib/layout";
 import { setHideCompleted } from "../state/controller";
 import { mirror } from "../state/mirror";
 import { useSettings } from "../state/settings";
-import { agoLabel, useSync } from "../state/sync";
+import { agoLabel, useSync, type JoinPreview, type SyncPhase } from "../state/sync";
 import { useWindowState } from "../state/windowState";
 
 function todayStamp(): string {
@@ -15,61 +15,124 @@ function todayStamp(): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+/** What the panel says the device IS, per phase — the mode as a label. */
+const PHASE_LABEL: Record<SyncPhase, string> = {
+  unconfigured: "Not syncing",
+  seedPending: "Seeding the hub from this Mac — waiting for the first sync",
+  seeded: "Seeded from this Mac",
+  joinPending: "Joining — waiting for the hub's outline",
+  joined: "Joined to the hub",
+  needsAttention: "Stopped",
+};
+
 /** Sync configuration and state.
  *
  * The two SECRETS are write-only from here: the backend reports only whether each one is
- * present in the login Keychain, and an empty field on save means "leave it alone" — so
+ * present in the keychain, and an empty field on save means "leave it alone" — so
  * opening the panel and pressing Save never wipes a working credential.
+ *
+ * What it OFFERS follows the store's phase (`config.phase`), never a guess of its own:
+ * unconfigured → Seed (the Mac only) or Join; configured → the mode, the on/off switch,
+ * Leave sync; stopped (NeedsAttention) → the reason and Leave sync. Every change sends
+ * the phase this panel showed, so a window left open on a stale phase is told "changed
+ * in another window" instead of acting — and `sync://config` re-reads it everywhere.
  *
  * The error line is deliberately verbose. Everything this feature can do wrong looks
  * identical from the outline ("my iPad doesn't have it"), so the one place that knows the
  * difference between a wrong token, a sleeping office and a paused mass delete has to
  * say which. */
 function SyncSection() {
-  const { status, config, save, syncNow, confirmMassDelete } = useSync();
+  const { status, config, save, configure, joinPreview, syncNow, confirmMassDelete } =
+    useSync();
   const [url, setUrl] = useState<string | null>(null);
   const [clientId, setClientId] = useState<string | null>(null);
   const [bearer, setBearer] = useState("");
   const [secret, setSecret] = useState("");
   const [saved, setSaved] = useState(false);
+  /** The Join confirmation, once the hub's numbers are in (null = not asking). */
+  const [joinAsk, setJoinAsk] = useState<(JoinPreview & { dir: string }) | null>(null);
+  const [leaveAsk, setLeaveAsk] = useState(false);
+  const [busy, setBusy] = useState(false);
+  /** The last Seed / Join / Leave refusal, verbatim from the store or the hub. */
+  const [actionError, setActionError] = useState<string | null>(null);
+  /** Where the last Join's backup went. */
+  const [backup, setBackup] = useState<string | null>(null);
 
   if (!config) return <div className="settings-footnote">Loading…</div>;
 
+  const configured = config.phase !== "unconfigured";
   // The inputs are uncontrolled until first touched, so a status event arriving
   // mid-typing cannot yank the field out from under the cursor.
   const urlValue = url ?? config.url;
   const idValue = clientId ?? config.accessClientId;
 
   const commit = async (enabled: boolean) => {
-    await save({
-      url: urlValue,
-      accessClientId: idValue,
-      bearer,
-      accessClientSecret: secret,
-      enabled,
-    });
+    setActionError(null);
+    try {
+      await save({
+        url: urlValue,
+        accessClientId: idValue,
+        bearer,
+        accessClientSecret: secret,
+        enabled,
+      });
+    } catch (e) {
+      setActionError(String(e));
+      return;
+    }
     setBearer("");
     setSecret("");
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
   };
 
+  /** Run a Seed / Join / Leave, showing a refusal rather than throwing it away. */
+  const act = async (action: "seed" | "join" | "leave") => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      const out = await configure(action);
+      setBackup(out.backup);
+      return out;
+    } catch (e) {
+      setActionError(String(e));
+      return null;
+    } finally {
+      setBusy(false);
+      setJoinAsk(null);
+      setLeaveAsk(false);
+    }
+  };
+
+  const askJoin = async () => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      const [preview, dir] = await Promise.all([
+        joinPreview(),
+        invoke<string>("archive_dir_path"),
+      ]);
+      setJoinAsk({ ...preview, dir });
+    } catch (e) {
+      setActionError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const plural = (n: number, one: string, many = `${one}s`) =>
+    `${n} ${n === 1 ? one : many}`;
+
   return (
     <>
-      <label className="settings-row">
-        <span>Sync with the hub</span>
-        <input
-          type="checkbox"
-          checked={config.enabled}
-          onChange={(e) => void commit(e.target.checked)}
-        />
-      </label>
       <label className="settings-row settings-row-stack">
         <span>Server URL</span>
         <input
           type="text"
           placeholder="https://pf-sync.example.com"
           value={urlValue}
+          disabled={configured}
+          title={configured ? "Leave sync to point this device at a different server" : undefined}
           onChange={(e) => setUrl(e.target.value)}
         />
       </label>
@@ -104,27 +167,145 @@ function SyncSection() {
         <button className="mini-btn" onClick={() => void commit(config.enabled)}>
           {saved ? "Saved" : "Save Sync Settings"}
         </button>
-        <button className="mini-btn" disabled={!config.enabled} onClick={syncNow}>
-          Sync Now
-        </button>
-      </div>
-
-      <div className={`sync-state${status.error ? " sync-state-error" : ""}`}>
-        {!config.enabled ? (
-          "Sync is off. This Mac keeps working exactly as before."
-        ) : (
-          <>
-            <div>
-              {status.syncing
-                ? "Syncing…"
-                : `Last synced ${agoLabel(status.lastSyncedAt)}`}
-              {status.pending > 0 && ` · ${status.pending} waiting to send`}
-            </div>
-            {status.error && <div className="sync-error">{status.error}</div>}
-            {status.notice && <div className="sync-notice">{status.notice}</div>}
-          </>
+        {configured && config.phase !== "needsAttention" && (
+          <button className="mini-btn" disabled={!config.enabled} onClick={syncNow}>
+            Sync Now
+          </button>
         )}
       </div>
+
+      {config.phase === "unconfigured" && (
+        <div className="sync-start">
+          <div className="sync-start-lede">
+            This device is not syncing. Save the server above, then choose how it starts:
+          </div>
+          <div className="settings-actions">
+            {config.canSeed && (
+              <button
+                className="mini-btn sync-seed"
+                disabled={busy}
+                onClick={() => void act("seed")}
+              >
+                Seed the hub from this Mac
+              </button>
+            )}
+            <button
+              className="mini-btn sync-join"
+              disabled={busy}
+              onClick={() => void askJoin()}
+            >
+              Join — replace this device's outline with the hub's
+            </button>
+          </div>
+          <div className="settings-footnote">
+            {config.canSeed &&
+              "Seed makes this Mac's outline the hub's — the hub must be empty. "}
+            Join makes this device a copy of the hub's outline.
+          </div>
+        </div>
+      )}
+
+      {joinAsk && (
+        <div className="sync-ask sync-ask-danger" role="alertdialog">
+          <div className="sync-ask-text">
+            Replace this device's {plural(joinAsk.localNodes, "node")} with the hub's{" "}
+            {plural(joinAsk.hubNodes, "node")}? This also replaces this device's{" "}
+            {plural(joinAsk.localTemplates, "prompt template")} with the hub's{" "}
+            {joinAsk.hubTemplates}. A backup of everything here is written first, to{" "}
+            <span className="sync-path">{joinAsk.dir}/pre-join-….json</span>.
+          </div>
+          <div className="settings-actions">
+            <button className="mini-btn" onClick={() => setJoinAsk(null)}>
+              Cancel
+            </button>
+            <button
+              className="mini-btn mini-btn-danger"
+              disabled={busy}
+              onClick={() => void act("join")}
+            >
+              Replace and join
+            </button>
+          </div>
+        </div>
+      )}
+
+      {configured && (
+        <div className="sync-mode">
+          <div className="sync-mode-label">{PHASE_LABEL[config.phase]}</div>
+          {config.phase === "needsAttention" ? (
+            <div className="sync-attention" role="alert">
+              {config.attention ??
+                "The server is not the hub this device synced with. Leave sync, then seed or join again."}
+            </div>
+          ) : (
+            <label className="settings-row">
+              <span>Sync with the hub</span>
+              <input
+                type="checkbox"
+                checked={config.enabled}
+                onChange={(e) => void commit(e.target.checked)}
+              />
+            </label>
+          )}
+          {leaveAsk ? (
+            <div className="sync-ask" role="alertdialog">
+              <div className="sync-ask-text">
+                Stop syncing this device? Its outline stays exactly as it is; syncing again
+                means seeding or joining afresh.
+              </div>
+              <div className="settings-actions">
+                <button className="mini-btn" onClick={() => setLeaveAsk(false)}>
+                  Cancel
+                </button>
+                <button
+                  className="mini-btn"
+                  disabled={busy}
+                  onClick={() => void act("leave")}
+                >
+                  Leave sync
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="settings-actions">
+              <button className="mini-btn sync-leave" onClick={() => setLeaveAsk(true)}>
+                Leave sync
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {actionError && (
+        <div className="sync-action-error" role="alert">
+          {actionError}
+        </div>
+      )}
+      {backup && (
+        <div className="settings-notice sync-backup">
+          This device's outline and templates were backed up to {backup.split("/").pop()}{" "}
+          (Settings ▸ Reveal Archive in Finder).
+        </div>
+      )}
+
+      {configured && config.phase !== "needsAttention" && (
+        <div className={`sync-state${status.error ? " sync-state-error" : ""}`}>
+          {!config.enabled ? (
+            "Sync is off. This device keeps working exactly as before."
+          ) : (
+            <>
+              <div>
+                {status.syncing
+                  ? "Syncing…"
+                  : `Last synced ${agoLabel(status.lastSyncedAt)}`}
+                {status.pending > 0 && ` · ${status.pending} waiting to send`}
+              </div>
+              {status.error && <div className="sync-error">{status.error}</div>}
+              {status.notice && <div className="sync-notice">{status.notice}</div>}
+            </>
+          )}
+        </div>
+      )}
 
       {status.blockedDeletes != null && status.blockedDeletes > 0 && (
         <div className="sync-confirm">
@@ -188,10 +369,17 @@ export function SettingsPanel() {
       "Importing replaces the ENTIRE outline in every window. This cannot be undone. Continue?",
     );
     if (!ok) return;
-    const out = await invoke<{ imported: number; collapsed: string[] }>(
-      "import_from_file",
-      { path },
-    );
+    let out: { imported: number; collapsed: string[] };
+    try {
+      out = await invoke<{ imported: number; collapsed: string[] }>("import_from_file", {
+        path,
+      });
+    } catch (e) {
+      // e.g. "joining — waiting for the hub": the store refuses an import while a Join's
+      // first pull is still to come.
+      setNotice(String(e));
+      return;
+    }
     const ws = useWindowState.getState();
     ws.restoreDrill(null);
     ws.clearFocus();

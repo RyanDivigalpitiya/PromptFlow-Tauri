@@ -1572,7 +1572,8 @@ body {
   background: rgba(30, 30, 36, 0.97);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 0.92em;
-  padding: 0.92em 1.08em;
+  /* Equal on all four sides, like every padded box in the panel (house rule). */
+  padding: 1.08em;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
 }
 
@@ -1694,23 +1695,42 @@ body {
   padding: 6px 0;
 }
 
+/* Equal padding on all four sides (house rule; it was 0.33em/0.83em, which read squashed),
+   with `line-height: 1` so the line box adds no leading of its own above and below the
+   label and the equal padding reads as equal ink — the template sheet's `.tpl-btn` rule. */
 .mini-btn {
   appearance: none;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(255, 255, 255, 0.06);
   color: var(--text);
   font-size: 0.92em;
-  padding: 0.33em 0.83em;
+  font-family: inherit;
+  line-height: 1;
+  padding: 0.62em;
   border-radius: 0.5em;
 }
 
-.mini-btn:hover {
+.mini-btn:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.12);
+}
+
+.mini-btn:disabled {
+  opacity: 0.45;
+}
+
+/* The one destructive button in the panel: Join's "Replace and join". */
+.mini-btn-danger {
+  border-color: rgba(255, 120, 120, 0.45);
+  background: rgba(255, 92, 92, 0.16);
+}
+
+.mini-btn-danger:hover:not(:disabled) {
+  background: rgba(255, 92, 92, 0.26);
 }
 
 .settings-notice {
   margin-top: 0.62em;
-  padding: 0.46em 0.62em;
+  padding: 0.62em;
   border-radius: 0.46em;
   background: rgba(6, 255, 154, 0.1);
   color: var(--complete);
@@ -1961,7 +1981,12 @@ body {
   color: var(--text);
   font-size: 0.92em;
   font-family: inherit;
-  padding: 0.33em 0.55em;
+  padding: 0.55em;
+}
+
+.settings-row-stack input:disabled {
+  color: var(--text-dim);
+  background: transparent;
 }
 
 .settings-row-stack input:focus {
@@ -1971,7 +1996,7 @@ body {
 
 .sync-state {
   margin-top: 0.46em;
-  padding: 0.46em 0.62em;
+  padding: 0.62em;
   border-radius: 0.46em;
   background: rgba(255, 255, 255, 0.05);
   color: var(--text-dim);
@@ -1999,7 +2024,7 @@ body {
    thing in either client that ever sets the confirm header. */
 .sync-confirm {
   margin-top: 0.46em;
-  padding: 0.55em 0.62em;
+  padding: 0.62em;
   border-radius: 0.46em;
   background: rgba(255, 186, 74, 0.12);
   color: var(--text-dim);
@@ -2008,6 +2033,86 @@ body {
 
 .sync-confirm .mini-btn {
   margin-top: 0.46em;
+}
+
+/* Settings ▸ Sync before a mode is chosen: Seed (the Mac only) or Join. Bare — no fill,
+   so no padding. */
+.sync-start {
+  margin-top: 0.46em;
+}
+
+.sync-start-lede {
+  color: var(--text-dim);
+  font-size: 0.92em;
+}
+
+/* An in-app confirmation (Join, Leave) — not `window.confirm`, which an iPad's webview
+   may not show at all. Equal padding on all four sides, like every padded box here. */
+.sync-ask {
+  margin-top: 0.46em;
+  padding: 0.62em;
+  border-radius: 0.46em;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-dim);
+  font-size: 0.92em;
+}
+
+/* Join erases this device's outline (after a backup): said in red. */
+.sync-ask-danger {
+  background: rgba(255, 92, 92, 0.12);
+}
+
+.sync-ask-text {
+  line-height: 1.4;
+}
+
+.sync-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.92em;
+  word-break: break-all;
+}
+
+/* The mode, once chosen: a label, the switch, Leave sync. Bare. */
+.sync-mode {
+  margin-top: 0.46em;
+}
+
+.sync-mode-label {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* NeedsAttention: the reason and the way out. */
+.sync-attention {
+  margin-top: 0.46em;
+  padding: 0.62em;
+  border-radius: 0.46em;
+  background: rgba(255, 92, 92, 0.12);
+  color: #ffb3b3;
+  font-size: 0.92em;
+  line-height: 1.4;
+}
+
+/* A Seed / Join / Leave the store or the hub refused, verbatim. */
+.sync-action-error {
+  margin-top: 0.46em;
+  padding: 0.62em;
+  border-radius: 0.46em;
+  background: rgba(255, 92, 92, 0.1);
+  color: #ff8f8f;
+  font-size: 0.92em;
+  line-height: 1.4;
+}
+
+/* Between the TopBar and the outline while a Join waits for the hub's outline — so an
+   empty outline reads as "arriving", not "gone". */
+.join-pending {
+  margin: 0 16px 8px;
+  padding: 0.62em;
+  border-radius: 0.46em;
+  background: rgba(120, 170, 255, 0.12);
+  color: var(--text-dim);
+  font-size: 0.85em;
 }
 
 /* Shown only for the persistent-failure state (see SyncIndicator) — an icon that appears

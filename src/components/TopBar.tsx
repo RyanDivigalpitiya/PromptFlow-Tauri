@@ -25,8 +25,8 @@ function DrillTitle({ id }: { id: string }) {
   return <span className="topbar-title">{rec?.text || "Untitled"}</span>;
 }
 
-/** A cloud with a slash, shown ONLY while sync has failed repeatedly or is holding back
- * a large delete.
+/** A cloud with a slash, shown ONLY while sync has failed repeatedly, is holding back a
+ * large delete, or has stopped on a hub this device does not know.
  *
  * Deliberately absent the rest of the time — including during an ordinary cycle. A
  * spinner that blinks on every keystroke's debounce would train the eye to ignore this
@@ -36,7 +36,10 @@ function DrillTitle({ id }: { id: string }) {
 function SyncIndicator({ scale }: { scale: number }) {
   const status = useSync((s) => s.status);
   const blocked = (status.blockedDeletes ?? 0) > 0;
-  if (!status.configured || (status.failures < 2 && !blocked)) return null;
+  // A device stopped by a hub it does not know shows at once: nothing will clear it but
+  // the user leaving sync, so there is no "one dropped request" to wait out.
+  const stopped = status.attention != null;
+  if (!stopped && (!status.configured || (status.failures < 2 && !blocked))) return null;
   return (
     <button
       className="bar-btn sync-indicator"

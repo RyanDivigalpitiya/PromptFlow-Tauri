@@ -30,7 +30,21 @@ import {
   templateEditorOpen,
 } from "./state/templateEditor";
 import { useWindowState } from "./state/windowState";
+import { useSync } from "./state/sync";
 import { isMobile, MOBILE_BACKGROUND } from "./lib/platform";
+
+/** While a Join waits for the hub's outline, say so — rather than show an empty outline
+ * that invites "let me import my backup" (an import is refused until it has landed). */
+function JoinPendingBanner() {
+  const joining = useSync((s) => s.config?.phase === "joinPending");
+  if (!joining) return null;
+  return (
+    <div className="join-pending" role="status">
+      Joining — waiting for the hub's outline. It arrives with the first sync; anything
+      you type meanwhile is kept and sent after it.
+    </div>
+  );
+}
 
 /** Keys while a NODE selection is live (nothing is first responder then) — the
  * OutlineSelectionKeyMonitor port. Runs in capture phase; every combo it doesn't
@@ -403,6 +417,7 @@ export default function App() {
   return (
     <div className="app-shell" style={shellStyle}>
       <TopBar />
+      <JoinPendingBanner />
       {/* The focus pane and the outline share a grid whose areas restack: "top" stacks
           them (focus strip above outline), "sidebar" puts them side by side (focus left).
           Both stay MOUNTED across the switch, so it never remounts the outline. */}
