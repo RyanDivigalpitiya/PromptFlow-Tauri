@@ -1975,10 +1975,17 @@ impl Store {
 
     /// REPLACE the entire outline (import). NOT undoable: history is cleared, mirroring
     /// the SwiftUI app's detached-undo import.
+    ///
+    /// EVERY node goes, not a walk from the roots: a node whose parent is missing, or a
+    /// loop of nodes parenting each other (only reachable from corrupted or imported
+    /// data), is reachable from no root, and a walk left it behind — alive, invisible, and
+    /// still offered to the hub. That was the shape of bug #11's surviving islands.
     pub fn replace_all(&mut self, recs: Vec<NodeRec>) -> Result<Delta, String> {
         self.begin();
-        for root in self.roots() {
-            self.delete_subtree(root);
+        let all: Vec<Uuid> = self.nodes.keys().copied().collect();
+        for id in all {
+            self.touch(id);
+            self.drop_node(id);
         }
         for rec in recs {
             self.insert_new(rec);
@@ -4065,6 +4072,68 @@ mod tests {
         assert_eq!(s.enqueue_all_live().unwrap(), 7);
         assert_eq!(queued(&s).len(), 7);
         assert!(queued(&s).iter().all(|(_, is_delete)| !is_delete));
+    }
+
+    /// A row stamped into the future (`enqueue_all_live` stamps `start + i`) is read by a
+    /// push with that stamp as its guard. An edit re-queued while the push is in flight
+    /// must out-stamp it, or the clear takes the edit with it.
+    #[test]
+    fn an_edit_requeued_mid_push_is_never_cleared_by_an_older_guard() {
+        let mut s = sync_store();
+        let (_, a) = s.append_root(NodeKind::BulletPoint).unwrap();
+        let a = a.new_node.unwrap();
+        s.enqueue_all_live().unwrap();
+        // The seed's stamps, as they are for a big outline: well ahead of the wall clock.
+        s.db.execute("UPDATE outbox SET queued_at = queued_at + 60000", []).unwrap();
+        let read = s.outbox_batch(10).unwrap();
+        let guard = read[0].queued_at;
+
+        s.set_text(a, "typed while the push was in flight".into(), None, None, None)
+            .unwrap();
+        let requeued = s.outbox_batch(10).unwrap()[0].queued_at;
+        assert!(requeued > guard, "re-queued at {requeued}, under the in-flight guard {guard}");
+        s.apply_remote(&[], None, &[(a, guard)]).unwrap();
+        assert_eq!(queued(&s), vec![(a, false)], "the edit must survive the clear");
+
+        // Templates follow the same rule.
+        s.save_template(None, "T", "# T", None).unwrap();
+        s.db.execute("UPDATE template_outbox SET queued_at = queued_at + 60000", []).unwrap();
+        let row = s.template_outbox_batch(10).unwrap().remove(0);
+        let id = row.template_id.clone();
+        let base = s.template(&id).unwrap().unwrap().updated_at;
+        s.save_template(Some(&id), "T", "# T, edited", Some(base)).unwrap();
+        s.apply_remote_with_templates(&[], &[], None, &[], &[(id.clone(), row.queued_at)])
+            .unwrap();
+        assert_eq!(s.template_outbox_count(), 1, "the template edit must survive its clear too");
+    }
+
+    /// Import replaces EVERYTHING — an orphan (its parent gone) and a loop of nodes
+    /// parenting each other are reachable from no root, and a walk from the roots left
+    /// them alive (bug #11's islands).
+    #[test]
+    fn replace_all_deletes_every_node_not_a_walk_from_the_roots() {
+        let mut s = mem_store();
+        let (_, r) = s.append_root(NodeKind::BulletPoint).unwrap();
+        let r = r.new_node.unwrap();
+        let orphan = NodeRec::new("orphan".into(), NodeKind::BulletPoint, Some(Uuid::new_v4()), 0);
+        let mut x = NodeRec::new("x".into(), NodeKind::BulletPoint, None, 0);
+        let mut y = NodeRec::new("y".into(), NodeKind::BulletPoint, None, 0);
+        x.parent = Some(y.id);
+        y.parent = Some(x.id);
+        let ids = [orphan.id, x.id, y.id];
+        s.insert_tree(vec![orphan, x, y]).unwrap();
+        assert_eq!(s.node_count(), 4);
+
+        let fresh = NodeRec::new("imported".into(), NodeKind::BulletPoint, None, 0);
+        let fresh_id = fresh.id;
+        let d = s.replace_all(vec![fresh]).unwrap();
+        assert_eq!(s.node_count(), 1, "only the import is left");
+        assert!(s.get(fresh_id).is_some());
+        for id in ids.iter().chain([&r]) {
+            assert!(s.get(*id).is_none());
+            assert!(d.ops.iter().any(|op| matches!(op, DeltaOp::Delete { id: d } if d == id)));
+        }
+        assert_eq!(persist::load_all(&s.db).unwrap().len(), 1, "and on disk");
     }
 
     #[test]

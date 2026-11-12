@@ -279,9 +279,36 @@ impl<'a> ApplyPlan<'a> {
     }
 }
 
+/// The `queued_at` a row queued NOW must carry in `table`: `now`, or one past the newest
+/// row already there when that is ahead — so a stamp only ever grows. `enqueue_all_live`
+/// stamps its rows `start + i`, up to a second or more into the future for a big outline,
+/// and a push clears each row it carried under the `queued_at` it was READ with. An edit
+/// re-queued while that push was in flight used to get a plain `now` — smaller than the
+/// guard — and the clear took it: the edit was dropped from the queue having reached
+/// nobody, while the panel reported a clean sync.
+fn next_queued_at(tx: &rusqlite::Transaction<'_>, table: &str, now: i64) -> Result<i64, String> {
+    let max: Option<i64> = tx
+        .query_row(&format!("SELECT MAX(queued_at) FROM {table}"), [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    Ok(max.map_or(now, |m| now.max(m + 1)))
+}
+
 pub fn apply_plan(db: &mut Connection, plan: ApplyPlan<'_>) -> Result<(), String> {
-    let queued_at = now_ms();
+    let now = now_ms();
     let tx = db.transaction().map_err(|e| e.to_string())?;
+    // Monotone stamps (`next_queued_at`), read only when this plan queues anything.
+    let queues_nodes = plan.reoffer.is_some()
+        || plan.enqueue && !plan.changes.is_empty()
+        || plan.journal_deletes && plan.changes.iter().any(|(_, r)| r.is_none());
+    let queues_templates = plan.reoffer.is_some()
+        || (plan.enqueue_templates || plan.journal_template_deletes)
+            && !plan.template_changes.is_empty();
+    let queued_at = if queues_nodes { next_queued_at(&tx, "outbox", now)? } else { now };
+    let template_queued_at = if queues_templates {
+        next_queued_at(&tx, "template_outbox", now)?
+    } else {
+        now
+    };
     {
         let mut upsert = tx
             .prepare_cached(
@@ -351,12 +378,13 @@ pub fn apply_plan(db: &mut Connection, plan: ApplyPlan<'_>) -> Result<(), String
                     ),
                     // `deletedAt` is stamped at ENQUEUE, not at push: the instant the
                     // user deleted is what the hub weighs against a concurrent edit, and
-                    // an offline device might not push for hours.
+                    // an offline device might not push for hours. It is the wall clock,
+                    // not `queued_at`, which may run ahead of it (`next_queued_at`).
                     None => (
                         "delete",
                         serde_json::to_string(&TombstoneRef {
                             id,
-                            deleted_at: queued_at,
+                            deleted_at: now,
                         })
                         .map_err(|e| e.to_string())?,
                     ),
@@ -434,7 +462,7 @@ pub fn apply_plan(db: &mut Connection, plan: ApplyPlan<'_>) -> Result<(), String
                     ),
                 };
                 enqueue_template
-                    .execute(params![id, op, payload, queued_at])
+                    .execute(params![id, op, payload, template_queued_at])
                     .map_err(|e| e.to_string())?;
             }
         }
@@ -448,8 +476,11 @@ pub fn apply_plan(db: &mut Connection, plan: ApplyPlan<'_>) -> Result<(), String
         }
     }
     if let Some(r) = &plan.reoffer {
-        enqueue_nodes_tx(&tx, r.nodes, queued_at)?;
-        enqueue_templates_tx(&tx, &r.templates, queued_at)?;
+        // Read again: the rows above may have moved the newest stamp.
+        let at = next_queued_at(&tx, "outbox", now)?;
+        enqueue_nodes_tx(&tx, r.nodes, at)?;
+        let at = next_queued_at(&tx, "template_outbox", now)?;
+        enqueue_templates_tx(&tx, &r.templates, at)?;
     }
     tx.commit().map_err(|e| e.to_string())
 }
@@ -656,7 +687,8 @@ pub fn template_outbox_count(db: &Connection) -> i64 {
 /// a template that exists again.
 pub fn enqueue_all_templates(db: &mut Connection, templates: &[WireTemplate]) -> Result<usize, String> {
     let tx = db.transaction().map_err(|e| e.to_string())?;
-    enqueue_templates_tx(&tx, templates, now_ms())?;
+    let at = next_queued_at(&tx, "template_outbox", now_ms())?;
+    enqueue_templates_tx(&tx, templates, at)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(templates.len())
 }
@@ -730,7 +762,8 @@ pub fn enqueue_all_live(db: &mut Connection, nodes: &HashMap<Uuid, NodeRec>) -> 
     // later tie). Ordering the queue is the fix at the source; sync.rs's batch deferral
     // is the belt for edits queued in arbitrary order later.
     let tx = db.transaction().map_err(|e| e.to_string())?;
-    enqueue_nodes_tx(&tx, nodes, now_ms())?;
+    let at = next_queued_at(&tx, "outbox", now_ms())?;
+    enqueue_nodes_tx(&tx, nodes, at)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(nodes.len())
 }
