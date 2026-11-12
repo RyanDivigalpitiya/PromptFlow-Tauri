@@ -2062,10 +2062,11 @@ pub fn pair_with<'a>(
     if p.fs > FIELD_SET {
         return Err("The Mac that made this code runs a newer PromptFlow — update this app first.".into());
     }
-    let (phase, mode, stored_url, stored_hub) = {
+    let (phase, epoch, mode, stored_url, stored_hub) = {
         let store = state.lock().unwrap();
         (
             store.sync_phase(),
+            store.sync_epoch(),
             store.sync_mode(),
             store.get_setting(URL_KEY).unwrap_or_default(),
             store.sync_hub_id().map(str::to_string),
@@ -2098,11 +2099,20 @@ pub fn pair_with<'a>(
         PairRoute::Refuse(why) => Err(why),
         PairRoute::Refresh => {
             let lost_bearer = !(keys.has_bearer)()?;
+            // The keychain write and the refresh happen under ONE store lock, once the phase
+            // and epoch read before the hub was asked are seen unchanged. A Leave that landed
+            // during the health request (up to 30 s) has left — and it deletes the keychain
+            // items once it has — so writing them now would put credentials back on a store
+            // that left sync, with its URL kept and nothing at launch to remove them
+            // (attack-security m5). Under the lock a Leave either came first (refused here)
+            // or comes after (its delete is the last word). The write is the iOS keychain's
+            // local SecItem call — the Mac never pairs — so nothing waits on the network here.
+            let mut store = state.lock().unwrap();
+            if store.sync_phase() != phase || store.sync_epoch() != epoch {
+                return Err(crate::store::CHANGED_ELSEWHERE.into());
+            }
             (keys.store)(&secrets)?;
-            state
-                .lock()
-                .unwrap()
-                .refresh_pairing(&stored_url, &p.ci, lost_bearer)?;
+            store.refresh_pairing(&stored_url, &p.ci, lost_bearer)?;
             Ok(PairOutcome::Refreshed { reminted: lost_bearer })
         }
         PairRoute::Join => {

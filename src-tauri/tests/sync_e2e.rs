@@ -3084,6 +3084,50 @@ fn a_restored_device_without_its_bearer_gets_a_new_id_and_both_sync() {
     assert_eq!(ipad.text(b).as_deref(), Some("from the restored copy"));
 }
 
+/// E8.5c (attack-security m5, the review's race) — a Leave that lands while a refresh's
+/// health request is in flight. The Leave deletes the keychain items once it has left; the
+/// refresh must then write NOTHING back — not the keychain, not the server line, not a
+/// device id — and say the configuration moved. (The fake keychain's bearer read is the
+/// seam: pair_with makes it after the health request and before it writes anything.)
+#[test]
+fn a_leave_during_a_refresh_leaves_no_credentials_behind() {
+    let hub = HubProcess::start();
+    let mac = mac_with_nodes(&hub, &["alpha"]);
+    let code = code_of(&mac);
+    let ipad = Device::blank("ipad");
+    ipad.paste(&code, false, &FakeKeys::new(false)).unwrap();
+    ipad.sync_until_sent();
+    assert_eq!(ipad.phase(), SyncPhase::Joined);
+    let after_leave = std::cell::RefCell::new(None);
+    let leave_now = || -> Result<bool, String> {
+        ipad.with(|s| s.configure_sync(SyncPhase::Joined, SyncTarget::Leave)).unwrap();
+        *after_leave.borrow_mut() = Some((ipad.settings_dump(), ipad.file_bytes()));
+        Ok(true)
+    };
+    let stored = std::cell::RefCell::new(Vec::<Secrets>::new());
+    let mut store = |s: &Secrets| -> Result<(), String> {
+        stored.borrow_mut().push(s.clone());
+        Ok(())
+    };
+    let err = client::pair_with(
+        &agent(),
+        &ipad.store,
+        &code,
+        SyncPhase::Joined,
+        false,
+        &ipad.backup_dir(),
+        false,
+        client::PairKeys { has_bearer: &leave_now, store: &mut store },
+    )
+    .unwrap_err();
+    assert_eq!(err, promptflow_tauri_lib::store::CHANGED_ELSEWHERE);
+    assert!(stored.borrow().is_empty(), "no credentials written back onto a store that left");
+    assert_eq!(ipad.phase(), SyncPhase::Unconfigured);
+    let (settings, bytes) = after_leave.borrow_mut().take().expect("the Leave landed mid-pairing");
+    assert_eq!(ipad.settings_dump(), settings, "nothing refreshed after the Leave");
+    assert_eq!(ipad.file_bytes(), bytes);
+}
+
 /// E8.6 (and attack-security M5) — a store with an outline of its own is not replaced
 /// without asking: the first paste only answers the counts and writes nothing; confirmed,
 /// it backs up first — a whole-store document holding every node — then joins.
