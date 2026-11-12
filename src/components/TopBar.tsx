@@ -1,6 +1,10 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo, useRef, useSyncExternalStore } from "react";
 import { api } from "../lib/api";
 import { OutlineLayout } from "../lib/layout";
+import { isMobile } from "../lib/platform";
+import { indicatorView } from "../lib/syncIndicator";
+import { usePopoverPhase } from "./popover/PopoverTail";
+import { SyncPopover } from "./SyncPopover";
 import { setHideCompleted } from "../state/controller";
 import { mirror, nodeVersion, subscribeNode } from "../state/mirror";
 import { useSettings } from "../state/settings";
@@ -25,54 +29,59 @@ function DrillTitle({ id }: { id: string }) {
   return <span className="topbar-title">{rec?.text || "Untitled"}</span>;
 }
 
-/** A cloud with a slash, shown ONLY while sync has failed repeatedly, is holding back a
- * large delete, or has stopped on a hub this device does not know — and a plain cloud
- * with an amber dot while the conflicts list holds text a merge replaced (in any phase:
- * the list outlives a Leave). Either way the dot says "something was kept for you".
- *
- * Deliberately absent the rest of the time — including during an ordinary cycle. A
- * spinner that blinks on every keystroke's debounce would train the eye to ignore this
- * corner, which is exactly the wrong reflex for the one state that matters: the outline
- * silently no longer reaching the other device. A single failure is a dropped request on
- * a train; two in a row is a problem worth a glance. */
+/** The sync indicator (`lib/syncIndicator.ts` decides what it shows). On the Mac: a cloud
+ * with a slash, shown ONLY while sync has failed repeatedly, is holding back a large
+ * delete, or has stopped on a hub this device does not know — and a plain cloud with an
+ * amber dot while the conflicts list holds text a merge replaced; a click opens Settings.
+ * Deliberately absent the rest of the time — a spinner that blinks on every keystroke's
+ * debounce would train the eye to ignore this corner, the wrong reflex for the one state
+ * that matters. On mobile (D8.16) it is always there once the phase is known — the only way
+ * to Sync Now and to "last synced" — as a quiet cloud, red only for trouble, and a tap opens
+ * the sync popover. */
 function SyncIndicator({ scale }: { scale: number }) {
   const status = useSync((s) => s.status);
-  const blocked = (status.blockedDeletes ?? 0) > 0;
-  // A device stopped by a hub it does not know shows at once: nothing will clear it but
-  // the user leaving sync, so there is no "one dropped request" to wait out.
-  const stopped = status.attention != null;
-  const trouble = stopped || (status.configured && (status.failures >= 2 || blocked));
-  const conflicts = status.conflicts;
-  if (!trouble && conflicts <= 0) return null;
-  const kept =
-    conflicts > 0
-      ? `${conflicts} sync conflict${conflicts === 1 ? "" : "s"} kept — see Settings ▸ Sync`
-      : null;
-  const label = trouble ? (kept ? `Sync needs attention · ${kept}` : "Sync needs attention") : kept!;
-  const title = trouble ? [status.error ?? "Sync needs attention", kept].filter(Boolean).join(" · ") : kept!;
+  const phase = useSync((s) => s.phase);
+  const view = indicatorView(phase, status, isMobile);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const pop = usePopoverPhase();
+  if (!view.show) return null;
+  // The Mac keeps exactly the classes it had; mobile names its variant.
+  const cls = isMobile
+    ? `bar-btn sync-indicator sync-indicator-${view.variant}`
+    : `bar-btn sync-indicator${view.variant === "trouble" ? "" : " sync-indicator-kept"}`;
   return (
-    <button
-      className={`bar-btn sync-indicator${trouble ? "" : " sync-indicator-kept"}`}
-      onClick={() =>
-        useSettings.getState().openSettings(true, conflicts > 0 ? "sync-conflicts" : undefined)
-      }
-      title={title}
-      aria-label={label}
-    >
-      <svg
-        width={14 * scale}
-        height={14 * scale}
-        viewBox="0 0 14 14"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.1"
-        strokeLinecap="round"
+    <>
+      <button
+        ref={anchor}
+        className={cls}
+        onClick={() => {
+          if (isMobile) {
+            if (pop.phase === "open") pop.hide();
+            else pop.show();
+            return;
+          }
+          useSettings.getState().openSettings(true, status.conflicts > 0 ? "sync-conflicts" : undefined);
+        }}
+        title={view.title}
+        aria-label={view.label}
+        aria-expanded={isMobile ? pop.phase === "open" : undefined}
       >
-        <path d="M4 10.4 A2.4 2.4 0 0 1 4.2 5.7 A3.1 3.1 0 0 1 10.1 5.2 A2.6 2.6 0 0 1 10.2 10.4 Z" />
-        {trouble && <line x1="2.4" y1="12.2" x2="11.6" y2="2.4" strokeWidth="1.3" />}
-      </svg>
-      {conflicts > 0 && <span className="sync-indicator-dot" aria-hidden="true" />}
-    </button>
+        <svg
+          width={14 * scale}
+          height={14 * scale}
+          viewBox="0 0 14 14"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.1"
+          strokeLinecap="round"
+        >
+          <path d="M4 10.4 A2.4 2.4 0 0 1 4.2 5.7 A3.1 3.1 0 0 1 10.1 5.2 A2.6 2.6 0 0 1 10.2 10.4 Z" />
+          {view.slash && <line x1="2.4" y1="12.2" x2="11.6" y2="2.4" strokeWidth="1.3" />}
+        </svg>
+        {view.dot && <span className="sync-indicator-dot" aria-hidden="true" />}
+      </button>
+      {isMobile && <SyncPopover anchor={anchor} phase={pop.phase} hide={pop.hide} scale={scale} />}
+    </>
   );
 }
 

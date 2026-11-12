@@ -6,6 +6,7 @@ import { causeLabel, copyText, preview } from "../lib/conflicts";
 import { exportNotice, importNotice, type ExportOut, type ImportOut } from "../lib/dataNotices";
 import { OutlineLayout, Theme } from "../lib/layout";
 import { isMobile } from "../lib/platform";
+import { holdText } from "../lib/syncPopover";
 import { PairField } from "./PairField";
 import { setHideCompleted } from "../state/controller";
 import { mirror } from "../state/mirror";
@@ -526,12 +527,7 @@ function SyncSection() {
 
       {status.blockedDeletes != null && status.blockedDeletes > 0 && (
         <div className="sync-confirm">
-          <div>
-            {status.blockedDeletes} deletion
-            {status.blockedDeletes === 1 ? "" : "s"} are waiting. The server holds back an
-            unusually large delete until you say so, in case another device is about to
-            lose work it still wants.
-          </div>
+          <div>{holdText(status.holdKills, status.holdThreshold, status.blockedDeletes, mobile)}</div>
           <button className="mini-btn" onClick={confirmMassDelete}>
             Send the deletions
           </button>

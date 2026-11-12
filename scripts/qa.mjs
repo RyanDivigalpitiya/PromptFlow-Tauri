@@ -3141,6 +3141,25 @@ const copyRefused = await yp.evaluate(() => ({
 await yp.evaluate(() => (window.__PF_QA_COPY_ERROR = undefined));
 await measurePads();
 
+// ---- 12d. The Mac's hold says its real consequence (Q8-11: the same words as the iPad's
+// popover, without "the Mac included"), from the hub's own count; one click still sends.
+await yp.evaluate(() =>
+  window.__PF_QA_EVENT("sync://status", {
+    configured: true, syncing: false, lastSyncedAt: null, error: "sync paused", failures: 1, pending: 2,
+    blockedDeletes: 2, holdKills: 62, holdThreshold: 50, notice: null, attention: null, conflicts: 0, conflictsRev: 0,
+  }),
+);
+await yp.waitForSelector(".sync-confirm", { timeout: 5000 });
+const macHold = await yp.evaluate(() => document.querySelector(".sync-confirm > div")?.textContent ?? null);
+await yp.locator(".sync-confirm .mini-btn").click();
+const macHoldCalls = await yp.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "sync_confirm_mass_delete").length);
+await yp.evaluate(() =>
+  window.__PF_QA_EVENT("sync://status", {
+    configured: true, syncing: false, lastSyncedAt: null, error: null, failures: 0, pending: 0,
+    blockedDeletes: null, holdKills: null, holdThreshold: null, notice: null, attention: null, conflicts: 0, conflictsRev: 0,
+  }),
+);
+
 // ---- 12c. A pairing code pasted ANYWHERE but the pairing field is refused (attack-security
 // M2): into a row editor it never becomes a set_text — the outline, the hub's log and its
 // backups never see it — and a notice says why; an ordinary paste into the same row still
@@ -3207,6 +3226,7 @@ const syncChecks = [
   ["pair: Copy pairing code is not offered while the Mac is still seeding", copyWhileSeeding === false],
   ["pair: Copy pairing code asks the backend once and shows the notice — and no code reaches the DOM", copyDone.calls === 1 && /^Pairing code copied — paste it on the iPad\. It holds this hub's credentials, so this Mac's clipboard is cleared of it in 2 minutes\.$/.test(copyDone.notice ?? "") && !copyDone.leaked],
   ["pair: a Copy refusal is shown verbatim, and the old notice goes", copyRefused.error === COPY_REFUSAL && !copyRefused.notice],
+  ["hold (the Mac): the hub's own count and limit, every other device (not 'the Mac included'), the ten minutes — and one click still sends", /^You deleted 62 nodes here, counting everything under them\. The hub holds back a delete this large — its limit is 50 — until you confirm it/.test(macHold ?? "") && /from every other device;/.test(macHold) && !/the Mac included/.test(macHold) && /next 10 minutes/.test(macHold) && macHoldCalls === 1],
   ["pair: a code pasted into a ROW is refused — no set_text, the paste cancelled, a notice saying why (role=status, equal padding)", strayCode.editable && strayCode.setTexts.length === 0 && strayCode.prevented && strayNotice.text === "That's a pairing code — it holds the hub's credentials. Paste it on the iPad's pairing screen." && strayNotice.role === "status" && strayNotice.pads && new Set(strayNotice.pads).size === 1 && strayNotice.pads[0] !== "0px"],
   ["pair: …so is a code inside other text, wrapped across lines", strayWrapped.setTexts.length === 0 && strayWrapped.prevented],
   ["pair: …while an ordinary paste into the same row still lands (a set_text)", strayOrdinary.setTexts.some((t) => t.includes("ordinary pasted words"))],
@@ -3662,6 +3682,198 @@ const foldAtLoad = await fdp.evaluate(() => ({
 }));
 await fdp.close();
 
+// ---- 15. Mobile: the sync indicator and its popover (Phase 8.5) -------------------------
+// On mobile the indicator is always there once the phase is known (D8.16), and a tap opens
+// the popover, which follows the SPARC Design System's popover construction: placed on
+// open, the tail first, no border and no outline, the grow-out-of-the-trigger motion,
+// outside-pointerdown and Escape dismissal, inert while closing, 1 ms under reduced motion.
+// The status is driven as the backend does it — a `sync://status` event — and the stub's
+// `sync_status` answers the same, so the popover's own 2 s re-read agrees.
+const POP_STATUS = { configured: true, syncing: false, lastSyncedAt: null, error: null, failures: 0, pending: 0, blockedDeletes: null, holdKills: null, holdThreshold: null, notice: null, attention: null, conflicts: 0, conflictsRev: 0 };
+const pop = await mobilePage(SNAPSHOT, () => {
+  window.__PF_QA_SYNC_CONFIG = { url: "http://127.0.0.1:47011", accessClientId: "", enabled: true, hasBearer: true, hasAccessSecret: false, deviceId: "d", mode: "join", phase: "joined", attention: null, canSeed: false, canPair: true, canCopyPairing: false };
+});
+await pop.waitForSelector(".node-row", { timeout: 15000 });
+const setPopStatus = (patch) =>
+  pop.evaluate(
+    ([b, p]) => {
+      const st = { ...b, ...p, lastSyncedAt: p.lastSyncedAt === "now" ? Date.now() : (p.lastSyncedAt ?? null) };
+      window.__PF_QA_SYNC_STATUS = st;
+      window.__PF_QA_EVENT("sync://status", st);
+    },
+    [POP_STATUS, patch],
+  );
+await setPopStatus({ lastSyncedAt: "now" });
+await pop.waitForTimeout(100);
+const indicatorClass = () => pop.evaluate(() => document.querySelector(".sync-indicator")?.className ?? null);
+const popIndicatorOk = await indicatorClass();
+const openPop = async () => {
+  await pop.locator(".sync-indicator").click();
+  await pop.waitForSelector(".sync-pop", { timeout: 3000 });
+  await pop.waitForTimeout(200);
+};
+const popView = () =>
+  pop.evaluate(() => {
+    const p = document.querySelector(".sync-pop");
+    if (!p) return null;
+    const cs = getComputedStyle(p);
+    const tail = p.querySelector(".popover-tail");
+    const ts = tail ? getComputedStyle(tail) : null;
+    const now = p.querySelector(".sync-pop-now");
+    return {
+      cls: p.className,
+      state: p.querySelector(".sync-pop-state")?.textContent ?? null,
+      facts: p.querySelector(".sync-pop-facts")?.textContent ?? null,
+      error: p.querySelector(".sync-pop-error")?.textContent ?? null,
+      hold: p.querySelector(".sync-pop-hold")?.textContent ?? null,
+      rows: [...p.querySelectorAll(".sync-pop-row")].map((r) => r.textContent.trim()),
+      nowDisabled: now ? now.disabled : null,
+      tailFirst: p.firstElementChild === tail,
+      borders: [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth, ts?.borderTopWidth ?? "?", ts?.borderLeftWidth ?? "?"],
+      outlines: [cs.outlineStyle, ts?.outlineStyle ?? "?"],
+      pointer: cs.pointerEvents,
+      ariaHidden: p.getAttribute("aria-hidden"),
+      anim: cs.animationDuration,
+    };
+  });
+await openPop();
+const popOpen = await popView();
+await pop.screenshot({ path: `${OUT}/15-popover-synced.png` });
+const popPadSels = [".sync-pop-body", ".sync-pop .mini-btn", ".sync-pop-row", ".sync-pop-error", ".sync-pop-hold"];
+const popPads = await padsOf(pop, popPadSels);
+// State lines, driven by sync://status with the popover open.
+const popStates = {};
+for (const [name, patch] of [
+  ["never", { lastSyncedAt: null }],
+  ["syncing", { syncing: true, lastSyncedAt: "now" }],
+  ["off", { configured: false }],
+  ["error", { failures: 2, error: "the sync server is not answering", lastSyncedAt: "now" }],
+  ["attention", { attention: "The server at this address is not the hub this device synced with." }],
+  ["pending", { pending: 1, lastSyncedAt: "now" }],
+]) {
+  await setPopStatus(patch);
+  await pop.waitForTimeout(80);
+  popStates[name] = { ...(await popView()), indicator: await indicatorClass() };
+  if (name === "error") Object.assign(popPads, await padsOf(pop, [".sync-pop-error"]));
+}
+// Sync Now: one invoke.
+await setPopStatus({ lastSyncedAt: "now" });
+await pop.waitForTimeout(80);
+const syncNowBefore = await pop.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "sync_now").length);
+await pop.locator(".sync-pop-now").click();
+const syncNowCalls = (await pop.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "sync_now").length)) - syncNowBefore;
+// The hold: its consequence, and TWO taps to send.
+await setPopStatus({ lastSyncedAt: "now", blockedDeletes: 2, holdKills: 62, holdThreshold: 50, failures: 1, error: "sync paused" });
+await pop.waitForTimeout(100);
+const popHold = await popView();
+Object.assign(popPads, await padsOf(pop, [".sync-pop-hold"]));
+await pop.screenshot({ path: `${OUT}/15-popover-hold.png` });
+const confirmCalls = () => pop.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "sync_confirm_mass_delete").length);
+await pop.locator(".sync-pop-hold .mini-btn-danger").click();
+const holdAfterOne = { calls: await confirmCalls(), label: await pop.locator(".sync-pop-hold .mini-btn-danger").textContent() };
+await pop.locator(".sync-pop-hold .mini-btn-danger").click();
+const holdAfterTwo = await confirmCalls();
+// Row hover: instant in, a fade out — computed in both states.
+await setPopStatus({ lastSyncedAt: "now", conflicts: 1, conflictsRev: 3 });
+await pop.evaluate(() => (window.__PF_QA_CONFLICTS = [{ id: 31, record: "node", recordId: "n1", cause: "replaced", lostText: "kept text", lostNote: "", lostAt: 1, wonText: "now text", wonAt: 2, capturedAt: Date.now() }]));
+await pop.waitForTimeout(100);
+Object.assign(popPads, await padsOf(pop, [".sync-pop-row"]));
+const popRowRest = await pop.evaluate(() => getComputedStyle(document.querySelector(".sync-pop-row")).transitionDuration);
+await pop.locator(".sync-pop-row").hover();
+await pop.waitForTimeout(50);
+const popRowHover = await pop.evaluate(() => getComputedStyle(document.querySelector(".sync-pop-row")).transitionDuration);
+const popWithConflicts = await popView();
+// The conflicts row: the popover goes, Settings opens scrolled to the list.
+await pop.locator(".sync-pop-row").click();
+await pop.waitForSelector(".settings-panel", { timeout: 3000 });
+await pop.waitForTimeout(400);
+const popReview = await pop.evaluate(() => {
+  const block = document.querySelector(".sync-conflicts-block");
+  const panel = document.querySelector(".settings-panel");
+  const b = block?.getBoundingClientRect();
+  const pr = panel?.getBoundingClientRect();
+  return { pop: !!document.querySelector(".sync-pop"), block: !!block, inView: !!(b && pr && b.top >= pr.top - 1 && b.top < pr.bottom) };
+});
+await pop.evaluate(() => document.querySelector(".menu-backdrop")?.click());
+await pop.waitForTimeout(200);
+// Dismissal: an outside pointerdown, then Escape — each closing (inert, aria-hidden), then gone.
+await setPopStatus({ lastSyncedAt: "now" });
+await openPop();
+await pop.mouse.click(300, 900);
+await pop.waitForTimeout(40);
+const popClosingClick = await popView();
+await pop.waitForTimeout(250);
+const popGoneClick = await pop.evaluate(() => !document.querySelector(".sync-pop"));
+await openPop();
+await pop.keyboard.press("Escape");
+await pop.waitForTimeout(40);
+const popClosingEsc = await popView();
+await pop.waitForTimeout(250);
+const popGoneEsc = await pop.evaluate(() => !document.querySelector(".sync-pop"));
+// Reduced motion: the panel still appears and goes, for 1 ms.
+await pop.emulateMedia({ reducedMotion: "reduce" });
+await openPop();
+const popReduced = await popView();
+await pop.emulateMedia({ reducedMotion: "no-preference" });
+await pop.keyboard.press("Escape");
+await pop.close();
+// Unpaired: the first-run page's indicator is the dim "not paired" cloud, and its popover
+// offers pairing, not Sync Now.
+const up = await mobilePage(EMPTY);
+await up.waitForSelector(".pair-screen", { timeout: 15000 });
+await up.waitForTimeout(150);
+const upIndicator = await up.evaluate(() => document.querySelector(".sync-indicator")?.className ?? null);
+await up.locator(".sync-indicator").click();
+await up.waitForSelector(".sync-pop", { timeout: 3000 });
+await up.waitForTimeout(200);
+const upPop = await up.evaluate(() => ({
+  state: document.querySelector(".sync-pop-state")?.textContent ?? null,
+  rows: [...document.querySelectorAll(".sync-pop-row")].map((r) => r.textContent.trim()),
+  now: !!document.querySelector(".sync-pop-now"),
+}));
+await up.close();
+// No indicator while the phase is unknown (sampled through a 300 ms sync_phase), then there.
+const ip = await mobilePage(SNAPSHOT, () => {
+  window.__PF_QA_PHASE_DELAY = 300;
+  window.__PF_QA_SYNC_CONFIG = { phase: "joined" };
+});
+const indicatorEarly = await ip.evaluate(
+  () =>
+    new Promise((resolve) => {
+      const t0 = performance.now();
+      let early = false;
+      const tick = () => {
+        const el = document.querySelector(".sync-indicator");
+        if (el && performance.now() - t0 < 200) early = true;
+        if (performance.now() - t0 < 900) requestAnimationFrame(tick);
+        else resolve({ early, late: !!document.querySelector(".sync-indicator") });
+      };
+      tick();
+    }),
+);
+await ip.close();
+
+const zeroBorders = (v) => v && v.borders.every((w) => w === "0px") && v.outlines.every((o) => o === "none");
+const popChecks = [
+  ["popover: on mobile the indicator is there when synced — a quiet cloud", /sync-indicator-ok/.test(popIndicatorOk ?? "")],
+  ["popover: …the dim 'not paired' cloud on a first run, whose popover offers pairing and no Sync Now", /sync-indicator-unpaired/.test(upIndicator ?? "") && upPop.state === "Not paired" && upPop.rows.includes("Pair this device…") && !upPop.now],
+  ["popover: …absent while the phase is still unknown, there once it is", !indicatorEarly.early && indicatorEarly.late],
+  ["popover: a tap opens it growing down out of the indicator, the tail its first child", /popover-in-below-right/.test(popOpen?.cls ?? "") && popOpen.tailFirst],
+  ["popover: no border and no outline on the panel or the tail (computed)", zeroBorders(popOpen)],
+  ["popover: synced — 'Synced · just now' and the last-synced fact", popOpen?.state === "Synced · just now" && /Last synced: just now/.test(popOpen.facts ?? "")],
+  ["popover: never since launch / syncing / off (Sync Now disabled, the slashed dim cloud) / error (the red slashed cloud, the error) / attention (Stopped)", popStates.never.state === "Not synced yet since the app opened" && popStates.syncing.state === "Syncing…" && popStates.syncing.nowDisabled === true && popStates.off.state === "Sync is off" && popStates.off.nowDisabled === true && /sync-indicator-off/.test(popStates.off.indicator ?? "") && /sync-indicator-trouble/.test(popStates.error.indicator ?? "") && popStates.error.error === "the sync server is not answering" && popStates.attention.state === "Stopped"],
+  ["popover: what is waiting to send is said", /Waiting to send 1/.test(popStates.pending.facts ?? "")],
+  ["popover: Sync Now sends one sync_now", syncNowCalls === 1],
+  ["popover: a hold states what it would kill and the limit, the Mac included, and the ten minutes", popHold?.state === "Held — a large delete waits for you" && /You deleted 62 nodes here, counting everything under them\./.test(popHold?.hold ?? "") && /its limit is 50/.test(popHold.hold) && /the Mac included/.test(popHold.hold) && /next 10 minutes/.test(popHold.hold)],
+  ["popover: Send the deletions takes TWO taps — the first only arms it", holdAfterOne.calls === 0 && holdAfterOne.label === "Tap again to send them" && holdAfterTwo === 1],
+  ["popover: the conflicts row says the count, and opens Settings scrolled to the list (the popover gone)", popWithConflicts?.rows.includes("1 kept from sync conflicts — Review") && !popReview.pop && popReview.block && popReview.inView],
+  ["popover: row hover arrives instantly and fades out (computed 0.2s at rest, 0s hovered)", popRowRest === "0.2s, 0.2s" || popRowRest === "0.2s" ? popRowHover === "0s" || popRowHover === "0s, 0s" : false],
+  ["popover: every padded box is padded equally on all four sides (computed)", popPadSels.every((k) => popPads[k] && new Set(popPads[k]).size === 1 && popPads[k][0] !== "0px")],
+  ["popover: an outside pointerdown closes it — retracting, inert and aria-hidden — then it is gone", /popover-out-below-right/.test(popClosingClick?.cls ?? "") && popClosingClick.pointer === "none" && popClosingClick.ariaHidden === "true" && popGoneClick],
+  ["popover: …and so does Escape", /popover-out-below-right/.test(popClosingEsc?.cls ?? "") && popClosingEsc.pointer === "none" && popGoneEsc],
+  ["popover: under reduced motion it still opens, in 1 ms", popReduced?.anim === "0.001s"],
+];
+
 const pairChecksMobile = [
   ["mobile: the page IS mobile (data-platform stamped, the solid #151515 background)", mobileTook.platform === "mobile" && mobileTook.bg === "rgb(21, 21, 21)"],
   ["mobile: an empty unconfigured store opens on the pairing screen — no rows, no outline (no +), the field focused", firstRun.screen && firstRun.rows === 0 && !firstRun.outline && firstRun.title === "Pair with your Mac" && /Copy pairing code\. Then paste it here\./.test(firstRun.lede ?? "") && firstRun.focused],
@@ -3904,6 +4116,7 @@ const checks = [
   ...syncChecks,
   ...conflictChecks,
   ...pairChecksMobile,
+  ...popChecks,
   ["no page errors", errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -3939,6 +4152,7 @@ console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
 console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsaved, syncResaved, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveAskJoined, syncLeaveAfterPhase, syncLeaveAskSeeded, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads, syncInsets }));
 console.log("pair    :", JSON.stringify({ syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));
+console.log("popover :", JSON.stringify({ popIndicatorOk, popOpen, popStates, syncNowCalls, popHold, holdAfterOne, holdAfterTwo, popRowRest, popRowHover, popWithConflicts, popReview, popClosingClick, popClosingEsc, popReduced, popPads, upIndicator, upPop, indicatorEarly }));
 console.log("conflict:", JSON.stringify({ kIndicator, kOpen, kPads, kInsets, kRest, kHover, kAfter, kCopy, kCopyTpl, kDismiss, kSameCount, kAsk, kAskPads, kAll, kGone, kBoth }));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();

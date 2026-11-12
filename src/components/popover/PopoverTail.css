@@ -1,0 +1,117 @@
+/* Adopted from the SPARC Design System — components/popups-menus/popover-tail, rev 2,
+   SPARC_DESIGN_SYSTEM @ 8c1ff77 (see PopoverTail.tsx's header). The keyframes and the
+   reduced-motion block are the Design System's, unchanged; the two blocks first below are
+   PromptFlow's translations of what a SPARC app gets from Tailwind and its theme. */
+
+/* PromptFlow: the two theme tokens the chrome names, as PromptFlow's own values — the
+   panel's fill is the Settings sheet's (rgba(30, 30, 36, 0.97)), a step lighter than the
+   outline it opens over; ink is white (PromptFlow is dark only). Space-separated channels,
+   as `rgb(var(--…) / a)` needs. */
+:root {
+  --color-grey-medium: 30 30 36;
+  --color-ink: 255 255 255;
+}
+
+/* PromptFlow: the tail's `absolute rotate-45` (Tailwind in a SPARC app). */
+.popover-tail {
+  position: absolute;
+  transform: rotate(45deg);
+}
+
+/* POPOVER MOTION — part of the SPARC UI Component popups-menus/popover-tail
+   (PopoverTail.tsx imports this file; an adopting app copies both).
+
+   THE RULE: a panel grows OUT OF the control that opened it, and retracts back
+   toward it. One opening BELOW its trigger starts 6px HIGH and settles down; one
+   opening ABOVE starts 6px LOW and settles up. In and out are the same 6px
+   reversed — ease-out in, ease-in out, `both` fill, 140ms. Reusing one vertical
+   direction for both placements is the exact bug this pairing exists for: opening
+   upward it would slide DOWN, away from the button, which reads as the panel being
+   pushed rather than drawn out.
+
+   ⚠ 140ms MUST equal POPOVER_ANIM_MS in PopoverTail.tsx — the consumer unmounts
+   the panel on a timer of that length, so a mismatch either cuts the fade off or
+   leaves a dead panel swallowing clicks.
+
+   ⚠ The `-right` suffix is a misnomer worth explaining rather than renaming (it is
+   the name the construction travels under in every SPARC app). It means "no
+   centring translateX": SPARC FLEET also has four keyframes that bake
+   `translateX(-50%)` into every frame, for a wrapper anchored at `left: 50%`.
+   `placePopover` positions a panel by its own computed `left` — left-pinned,
+   right-pinned and centred alike — so these four are the ones every consumer of
+   this kit wears. Only a wrapper anchored at `left: 50%` would need FLEET's other
+   four; port them verbatim then, do not re-derive them.
+
+   The class names are the ones SPARC CS and the SPARC Design System app already
+   define, with identical rules, so a second copy beside them is harmless. */
+@keyframes popover-in-below-right {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes popover-out-below-right {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+@keyframes popover-in-above-right {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes popover-out-above-right {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.popover-in-below-right {
+  animation: popover-in-below-right 140ms ease-out both;
+}
+.popover-out-below-right {
+  animation: popover-out-below-right 140ms ease-in both;
+}
+.popover-in-above-right {
+  animation: popover-in-above-right 140ms ease-out both;
+}
+.popover-out-above-right {
+  animation: popover-out-above-right 140ms ease-in both;
+}
+
+/* Reduced motion: the panel still appears and disappears, it just does not
+   travel.
+
+   ⚠ `animation-duration: 1ms`, NEVER `animation: none`. The consumer unmounts the
+   panel when the OUT animation's timer elapses, so the animation still has to run
+   — just not to travel. `animation: none` would leave the panel invisible while it
+   went on swallowing clicks for the rest of the 140ms.
+
+   ⚠ Whichever popover class you add next, add it HERE TOO. The one that gets
+   forgotten is the one nobody notices. */
+@media (prefers-reduced-motion: reduce) {
+  .popover-in-below-right,
+  .popover-out-below-right,
+  .popover-in-above-right,
+  .popover-out-above-right {
+    animation-duration: 1ms;
+  }
+}
