@@ -62,6 +62,10 @@ export interface NodeRec {
   /** Which of Building/Executing the node last held — what the selector's second segment
    * reads while the node is at another stage. The store writes it; nothing here does. */
   prefersExecuting: boolean;
+  /** The node's place in the focus pane while it is pinned (a gapped sort key; null when
+   * not pinned, or pinned by a peer that predates the field). Store-owned and synced —
+   * the pane's order is node data, not a per-device list. See lib/focusOrder.ts. */
+  focusPosition: number | null;
   /** Import/export seed only — live collapse state is per-window. */
   isCollapsed: boolean;
   /** Flat [location, length, …] pairs over `text`. */
@@ -70,6 +74,8 @@ export interface NodeRec {
   underlineRanges: number[];
   createdAt: number;
   updatedAt: number;
+  /** The STRUCTURE clock (parent, position, kind, completion, pin, stage, pane place). */
+  structureUpdatedAt: number;
   completedAt: number | null;
 }
 

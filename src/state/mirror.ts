@@ -193,6 +193,10 @@ function applyDelta(delta: Delta) {
         // The highlight-ancestor breadcrumb is computed over the whole forest.
         structural = true;
       }
+      // The focus pane's order is node data: a reorder from another window or device
+      // changes no flatten, but the pane sorts its members on the structure version, so
+      // without this a remote reorder would never repaint it.
+      if (old && old.focusPosition !== rec.focusPosition) structural = true;
       touched.push(rec.id);
     } else {
       const old = nodes.get(op.id);

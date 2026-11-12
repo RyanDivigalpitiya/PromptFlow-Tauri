@@ -1,6 +1,5 @@
 import {
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -16,7 +15,8 @@ import {
   type Stage,
 } from "../lib/types";
 import { revealNode, setStage } from "../state/controller";
-import { useFocusPane } from "../state/focusPane";
+import { focusMembers } from "../state/focusPane";
+import { api } from "../lib/api";
 import {
   mirror,
   nodeVersion,
@@ -275,7 +275,6 @@ export function FocusPane() {
   const fontSize = useWindowState((s) => s.fontSize);
   const sidebarWidth = useWindowState((s) => s.focusSidebarWidth);
   const topHeight = useWindowState((s) => s.focusTopHeight);
-  const order = useFocusPane((s) => s.order);
   const accent = useSettings((s) => s.highlightColor);
 
   // Marker offset (content-space px) while a handle drag is live; null when idle.
@@ -299,27 +298,22 @@ export function FocusPane() {
     return () => cancelAnimationFrame(id);
   }, [layout]);
 
-  // Membership is derived from the store; order from the device-local list. Reconciling
-  // in an EFFECT (not during render) is what makes a ⌘⇧F highlight from ANOTHER window
-  // land here: the highlight flip is structural, so it bumps our structure version and
-  // re-runs this effect — whereas the old set()-during-render was dropped when the only
-  // re-render was that idle structural delta, so a pinned node never appeared in the
-  // pane's other windows.
-  useEffect(() => {
-    useFocusPane.getState().reconcile();
-  }, [structureV]);
-
   // Stays MOUNTED across the collapse: `.open` drives the grid-track drawer, so the
   // close animation can play out instead of the strip vanishing the instant `expanded`
   // flips (an unmount would snap it shut). Rows keep rendering while collapsed — they are
   // clipped to height 0, and the close animation needs them on screen.
-  const members = order.filter((id) => mirror.get(id)?.isHighlighted);
+  // Membership AND order are node data (`isHighlighted`, `focusPosition`), so every
+  // window derives the same list from the same records. Both flips are structural in the
+  // mirror, so the structure version is the one dependency: a pin, an un-pin or a
+  // reorder from any window or device lands here.
+  const members = useMemo(() => focusMembers(), [structureV]);
 
   /** Handle drag: track the pointer, paint a drop marker at the nearest row gap, and
-   * commit the reorder on release. The dragged row is carried by ID and its index
-   * re-resolved at mouseup — the order can be replaced mid-drag (an import's adopt
-   * landing from another window), and committing the mousedown-time index against the
-   * new order would move a row the user never touched. */
+   * commit the reorder on release as `move_focus(dragged, after)`. The dragged row is
+   * carried by ID and everything re-resolved at mouseup — the order can change mid-drag
+   * (a reorder or a pin from another window or device), and committing a mousedown-time
+   * index against the new order would move a row the user never touched. Nothing moves
+   * until the store's delta comes back, as with every other mutation. */
   function onHandleDown(e: React.MouseEvent, dragId: string) {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -354,11 +348,14 @@ export function FocusPane() {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
       setMarkerTop(null);
-      const from = useFocusPane.getState().order.indexOf(dragId);
-      if (from < 0) return; // the row left the order mid-drag
+      const now = focusMembers();
+      const from = now.indexOf(dragId);
+      if (from < 0) return; // the row left the pane mid-drag
       const gap = gapAt(ev.clientY);
       const to = gap > from ? gap - 1 : gap;
-      if (to !== from) useFocusPane.getState().move(from, to);
+      if (to === from) return;
+      const others = now.filter((id) => id !== dragId);
+      void api.moveFocus(dragId, to === 0 ? null : others[to - 1]);
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);

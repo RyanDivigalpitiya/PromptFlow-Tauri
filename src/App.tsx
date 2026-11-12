@@ -6,12 +6,10 @@ import { TemplateEditor } from "./components/TemplateEditor";
 import { TopBar } from "./components/TopBar";
 import {
   api,
-  onFocusOrderAdopt,
   onRowMenuAction,
   onTemplatesMenuAction,
 } from "./lib/api";
 import { endAnimNow } from "./state/collapseAnim";
-import { useFocusPane } from "./state/focusPane";
 import {
   collapseSelectionToCaret,
   copyBlock,
@@ -242,15 +240,6 @@ export default function App() {
         dbg(`templates-menu-action ${action} failed: ${String(e)}`),
       );
     });
-    return () => void un.then((f) => f());
-  }, []);
-
-  // An outline import restores the focus-pane order in EVERY window (see api.ts on why
-  // a peer window left to its own reconcile would clobber it).
-  useEffect(() => {
-    const un = onFocusOrderAdopt((order, rev) =>
-      useFocusPane.getState().adopt(order, rev),
-    );
     return () => void un.then((f) => f());
   }, []);
 

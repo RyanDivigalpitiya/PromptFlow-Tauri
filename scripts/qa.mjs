@@ -86,15 +86,26 @@ const node = (id, parent, position, text, kind, extra = {}) => ({
   // the fixture does too — a missing key would test a shape the app never receives.
   stage: "planning",
   prefersExecuting: false,
+  // Likewise the focus pane's place (null unless pinned) and the structure clock.
+  focusPosition: null,
   isCollapsed: false,
   boldRanges: [],
   italicRanges: [],
   underlineRanges: [],
   createdAt: T,
   updatedAt: T,
+  structureUpdatedAt: T,
   completedAt: null,
   ...extra,
 });
+
+/** The focus pane's order is node data: number the pinned fixtures in array order, as
+ * the store's positions would (a gapped key, 1024 apart). */
+const placePinned = (nodes) => {
+  let k = 0;
+  for (const n of nodes) if (n.isHighlighted && n.focusPosition == null) n.focusPosition = ++k * 1024;
+  return nodes;
+};
 
 const NODES = [
   node("n1", null, 0, "Welcome to PromptFlow", "bulletPoint"),
@@ -180,7 +191,10 @@ function tauriStub(snapshot) {
         const n = nodes.get(args.node ?? args.nodeId ?? args.id);
         if (n) {
           n.isCompleted = !n.isCompleted;
-          if (n.isCompleted) n.isHighlighted = false;
+          if (n.isCompleted) {
+            n.isHighlighted = false;
+            n.focusPosition = null; // completing un-pins, place and all (as the store does)
+          }
           n.completedAt = n.isCompleted ? Date.now() : null;
           emit("store://delta", {
             rev: ++rev,
@@ -919,7 +933,7 @@ const alpha = (c) => {
 //
 // Its own page and fixture — this is the screenshot's tree, whose whole point is that
 // `Example`'s task is `Child 1` and NOT its first child `Parent 1`.
-const FOCUS_NODES = [
+const FOCUS_NODES = placePinned([
   // A note that OPENS on a blank line: its middle row is the first line with text on it,
   // and only that one.
   node("fx1", null, 0, "Example", "checkbox", {
@@ -961,7 +975,11 @@ const FOCUS_NODES = [
   // A prompt is ALL there is: no task at all, exactly as for a childless node.
   node("fx6", null, 5120, "Only a prompt under here", "checkbox", { isHighlighted: true }),
   node("fx6a", "fx6", 0, "Just a prompt, nothing to do", "promptDraft"),
-];
+]);
+/** A pinned fixture's place, for a staged remote edit: a real delta carries the node's
+ * whole record, focusPosition included, and one without it would drop the row to the
+ * bottom of the pane. */
+const fxPos = (id) => FOCUS_NODES.find((n) => n.id === id).focusPosition;
 
 const fp = await b.newPage({
   viewport: { width: 720, height: 620 },
@@ -979,14 +997,13 @@ await fp.addInitScript(tauriStub, {
   canRedo: false,
 });
 // The pane open, and BOTH ancestors of Child 1 collapsed, so a reveal has something to
-// open. `pf.focusOrder` is seeded too — the numbering is device-local, not derived. The
+// open. The pane's numbering comes from the fixtures' focusPosition (node data). The
 // dock SWITCHER is turned on (`pf.focusDockSwitcher`): the app hides it and always docks
 // left, but the top dock is kept as the iPadOS port's reference, and this section covers
 // both docks. The shipping default has its own section (11).
 await fp.addInitScript(
   (seed) => {
     localStorage.setItem("pf.win.main", JSON.stringify(seed.win));
-    localStorage.setItem("pf.focusOrder", JSON.stringify(seed.order));
     localStorage.setItem("pf.focusDockSwitcher", "1");
   },
   {
@@ -1000,7 +1017,6 @@ await fp.addInitScript(
       focusSidebarWidth: 260,
       focusTopHeight: "auto",
     },
-    order: ["fx1", "fx2", "fx3", "fx4", "fx5", "fx6"],
   },
 );
 await fp.goto(URL_, { waitUntil: "domcontentloaded" });
@@ -1124,6 +1140,7 @@ await fpDelta([
     type: "upsert",
     node: node("fx3", null, 2048, "All done under here", "checkbox", {
       isHighlighted: true,
+      focusPosition: fxPos("fx3"),
       note: "Added from another window",
     }),
   },
@@ -1131,6 +1148,7 @@ await fpDelta([
     type: "upsert",
     node: node("fx2", null, 1024, "A lone pinned node", "checkbox", {
       isHighlighted: true,
+      focusPosition: fxPos("fx2"),
       note: " \n\n",
     }),
   },
@@ -1150,6 +1168,7 @@ await fpDelta([
     type: "upsert",
     node: node("fx1", null, 0, "Example", "checkbox", {
       isHighlighted: true,
+      focusPosition: fxPos("fx1"),
       note: "A note whose first line also runs on well past anything a sidebar could hold\nline two",
     }),
   },
@@ -2062,7 +2081,7 @@ await mp.waitForTimeout(80);
 // coming back makes it TRAVEL with the --stage-anim clock rather than jump, that it never
 // slides in on mount, that hover is instant-in/fade-out, and that the sidebar dock wraps
 // the bar into 2×2 rather than truncating it. Its own page and fixture, like 5–9.
-const STAGE_NODES = [
+const STAGE_NODES = placePinned([
   node("st1", null, 0, "Ship the stage selector", "checkbox", {
     isHighlighted: true,
     note: "Bullet Note Here",
@@ -2080,7 +2099,7 @@ const STAGE_NODES = [
   // shows it — without sliding in — the moment it is pinned. It is at the slot's SECOND
   // stage, so it is also the case that reads "Executing" rather than the default.
   node("st4", null, 3072, "Staged while unpinned", "checkbox", { stage: "executing" }),
-];
+]);
 const stRec = Object.fromEntries(STAGE_NODES.map((n) => [n.id, n]));
 const sp = await b.newPage({
   viewport: { width: 1000, height: 700 },
@@ -2096,7 +2115,6 @@ await sp.addInitScript(tauriStub, { rev: 1, nodes: STAGE_NODES, canUndo: false, 
 await sp.addInitScript(
   (seed) => {
     localStorage.setItem("pf.win.main", JSON.stringify(seed.win));
-    localStorage.setItem("pf.focusOrder", JSON.stringify(seed.order));
     localStorage.setItem("pf.focusDockSwitcher", "1");
   },
   {
@@ -2111,7 +2129,6 @@ await sp.addInitScript(
       focusSidebarWidth: 280,
       focusTopHeight: "auto",
     },
-    order: ["st1", "st2", "st3"],
   },
 );
 await sp.goto(URL_, { waitUntil: "domcontentloaded" });
@@ -2577,7 +2594,6 @@ await dk.addInitScript(() => {
     focusPaneExpanded: false, focusPaneLayout: "top", focusSidebarWidth: 280,
     focusTopHeight: "auto",
   }));
-  localStorage.setItem("pf.focusOrder", JSON.stringify(["st1", "st2", "st3"]));
 });
 await dk.goto(URL_, { waitUntil: "domcontentloaded" });
 await dk.waitForSelector(".node-row", { timeout: 15000 });

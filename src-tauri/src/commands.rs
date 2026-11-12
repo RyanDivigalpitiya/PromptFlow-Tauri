@@ -477,14 +477,9 @@ pub fn export_to_file(
 #[serde(rename_all = "camelCase")]
 pub struct ImportOut {
     pub imported: usize,
-    /// Ids to seed the importing window's collapsed set (per-window state).
+    /// Ids to seed the importing window's collapsed set (per-window state). The file's
+    /// focus-pane order needs no such hand-off: it arrives on the imported nodes.
     pub collapsed: Vec<Uuid>,
-    /// The file's focus-pane order mapped to the FRESH ids (device state) — the caller
-    /// adopts it into `pf.focusOrder` and broadcasts it to its peer windows.
-    pub focus_order: Vec<Uuid>,
-    /// The import delta's rev. A window whose mirror is still BEHIND this must not
-    /// prune the adopted ids as unknown — they are from its future, not its past.
-    pub rev: u64,
 }
 
 /// REPLACE the whole outline from a `.promptflow.outline` JSON file. Destructive by
@@ -501,13 +496,10 @@ pub fn import_from_file(
     let imported = crate::archive::to_records(&doc);
     let n = imported.recs.len();
     let delta = state.lock().unwrap().replace_all(imported.recs)?;
-    let rev = delta.rev;
     emit_delta(&app, delta, window.label());
     Ok(ImportOut {
         imported: n,
         collapsed: imported.collapsed,
-        focus_order: imported.focus_order,
-        rev,
     })
 }
 

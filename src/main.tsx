@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
 import { isMobile } from "./lib/platform";
+import { readLegacyFocusOrder } from "./state/focusPane";
 import "./styles.css";
 
 // Surface frontend failures in the dev terminal — a webview has no visible console.
@@ -23,8 +24,20 @@ if (isMobile || import.meta.env.DEV) {
   void import("./spike").then((m) => m.bootSpike()).catch(() => {});
 }
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
-);
+// The focus pane's order used to live in this device's LocalStorage; it is node data now.
+// Every window hands the old list to the store's ONE-TIME migration before it first
+// renders, so the pane never paints a fallback order and then jumps — the store's own
+// per-store flag makes every call after the first a no-op, whichever window wins.
+async function start() {
+  try {
+    await invoke("migrate_focus_order", { order: readLegacyFocusOrder() });
+  } catch {
+    // An older store or the QA stub: the pane falls back to pin order.
+  }
+  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>,
+  );
+}
+void start();

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Delta, MutationOut, NodeKind, Snapshot, Stage } from "./types";
 
 /** Typed wrappers over the Rust store commands. Every mutation's delta arrives back
@@ -85,6 +85,12 @@ export const api = {
 
   setStage: (node: string, stage: Stage) =>
     invoke<MutationOut>("set_stage", { node, stage }),
+  /** Reorder the focus pane: pinned `node` right after pinned `after` (null = top). */
+  moveFocus: (node: string, after: string | null) =>
+    invoke<MutationOut>("move_focus", { node, after }),
+  /** The one-time hand-over of this device's old LocalStorage pane order to the store
+   * (a no-op after the first call, from any window). */
+  migrateFocusOrder: (order: string[]) => invoke<void>("migrate_focus_order", { order }),
 
   indentBlock: (ids: string[], hideCompleted: boolean) =>
     invoke<MutationOut>("indent_block", { ids, hideCompleted }),
@@ -182,24 +188,4 @@ export function onTemplatesMenuAction(
   );
 }
 
-/** Focus-pane order restored by an outline import, broadcast to EVERY window: a peer
- * window's own reconcile of the import delta rebuilds order by (updatedAt, id) and
- * persists it — clobbering `pf.focusOrder` right after the importing window wrote the
- * file's order there. Adoption is idempotent, so whichever of the delta and this event
- * lands second leaves the file's order standing. `rev` is the import delta's rev — the
- * receiving window's grace boundary for adopted ids its mirror hasn't caught up to
- * (see focusPane's reconcile). */
-export function emitFocusOrderAdopt(
-  order: string[],
-  rev: number,
-): Promise<void> {
-  return emit("focus-order-adopt", { order, rev });
-}
 
-export function onFocusOrderAdopt(
-  cb: (order: string[], rev: number) => void,
-): Promise<UnlistenFn> {
-  return listen<{ order: string[]; rev: number }>("focus-order-adopt", (e) =>
-    cb(e.payload.order, e.payload.rev),
-  );
-}
