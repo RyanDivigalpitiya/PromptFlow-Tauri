@@ -314,7 +314,7 @@ function tauriStub(snapshot) {
       // pasteboard from Rust).
       if (cmd === "sync_copy_pairing_code") {
         if (window.__PF_QA_COPY_ERROR) throw window.__PF_QA_COPY_ERROR;
-        return { clearsInSecs: 120, hubNodes: 63 };
+        return { clearsInSecs: 120, hubNodes: 63, ...(window.__PF_QA_COPY_EXTRA ?? {}) };
       }
       if (cmd === "sync_join_preview") {
         if (window.__PF_QA_SYNC_ERROR) throw window.__PF_QA_SYNC_ERROR;
@@ -3151,6 +3151,11 @@ await yp.waitForTimeout(100);
 const copyWhileSeeding = await yp.evaluate(() => [...document.querySelectorAll(".settings-panel button")].some((b) => b.textContent.trim() === "Copy pairing code"));
 await setSync({ canSeed: true, canPair: false, canCopyPairing: true, mode: "seed", phase: "seeded", enabled: true });
 await yp.waitForTimeout(100);
+// The answer here carries a code it must never carry — `CopyOut` has no such field, and
+// `copy_pairing_code_hands_the_code_to_the_pasteboard_and_never_to_the_window` pins that in
+// Rust — so the `leaked` clause below can fail: the panel words its notice from the two
+// fields it knows, and nothing else of the answer may reach the DOM.
+await yp.evaluate(() => (window.__PF_QA_COPY_EXTRA = { code: "pfpair1-qa-canary-never-rendered" }));
 await yp.getByRole("button", { name: "Copy pairing code" }).click();
 await yp.waitForSelector(".sync-copied", { timeout: 5000 });
 const copyDone = await yp.evaluate(() => ({
@@ -3158,6 +3163,7 @@ const copyDone = await yp.evaluate(() => ({
   notice: document.querySelector(".sync-copied")?.textContent ?? null,
   leaked: /pfpair/i.test(document.documentElement.outerHTML),
 }));
+await yp.evaluate(() => (window.__PF_QA_COPY_EXTRA = undefined));
 const COPY_REFUSAL = "Turn sync on first — a device that joins now would not get this Mac's later edits.";
 await yp.evaluate((e) => (window.__PF_QA_COPY_ERROR = e), COPY_REFUSAL);
 await yp.getByRole("button", { name: "Copy pairing code" }).click();
@@ -3253,7 +3259,7 @@ const syncChecks = [
   ["sync: Seed sends seed with the phase it showed, and a refusal is shown verbatim", syncSeedRefused.call?.action === "seed" && syncSeedRefused.call.expected === "unconfigured" && syncSeedRefused.error === SEED_REFUSAL],
   ["sync: mobile offers no Seed, no Join, no Save and no credential field — only the pairing field (data-private, data-pair-field)", !syncMobile.seed && !syncMobile.join && !syncMobile.save && syncMobile.fields === 0 && syncMobile.pairInput],
   ["pair: Copy pairing code is not offered while the Mac is still seeding", copyWhileSeeding === false],
-  ["pair: Copy pairing code asks the backend once and shows the notice — and no code reaches the DOM", copyDone.calls === 1 && /^Pairing code copied — paste it on the iPad\. It holds this hub's credentials, so this Mac's clipboard is cleared of it in 2 minutes\.$/.test(copyDone.notice ?? "") && !copyDone.leaked],
+  ["pair: Copy pairing code asks the backend once and shows the notice — and no code reaches the DOM, even from an answer that (wrongly) carried one", copyDone.calls === 1 && /^Pairing code copied — paste it on the iPad\. It holds this hub's credentials, so this Mac's clipboard is cleared of it in 2 minutes\.$/.test(copyDone.notice ?? "") && !copyDone.leaked],
   ["pair: a Copy refusal is shown verbatim, and the old notice goes", copyRefused.error === COPY_REFUSAL && !copyRefused.notice],
   ["hold (the Mac): the hub's own count and limit, every other device (not 'the Mac included'), the ten minutes — and one click still sends", /^You deleted 62 nodes here, counting everything under them\. The hub holds back a delete this large — its limit is 50 — until you confirm it/.test(macHold ?? "") && /from every other device;/.test(macHold) && !/the Mac included/.test(macHold) && /next 10 minutes/.test(macHold) && macHoldCalls === 1],
   ["pair: a code pasted into a ROW is refused — no set_text, the paste cancelled, a notice saying why (role=status, equal padding)", strayCode.editable && strayCode.setTexts.length === 0 && strayCode.prevented && strayNotice.text === "That's a pairing code — it holds the hub's credentials. Paste it on the iPad's pairing screen." && strayNotice.role === "status" && strayNotice.pads && new Set(strayNotice.pads).size === 1 && strayNotice.pads[0] !== "0px"],
