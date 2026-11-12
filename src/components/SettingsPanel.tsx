@@ -34,15 +34,18 @@ const PHASE_LABEL: Record<SyncPhase, string> = {
  * What it OFFERS follows the store's phase (`config.phase`), never a guess of its own:
  * unconfigured → Seed (the Mac only) or Join; configured → the mode, the on/off switch,
  * Leave sync; stopped (NeedsAttention) → the reason and Leave sync. Every change sends
- * the phase this panel showed, so a window left open on a stale phase is told "changed
- * in another window" instead of acting — and `sync://config` re-reads it everywhere.
+ * the phase the panel shows. A change made elsewhere arrives as `sync://config`: the
+ * panel re-reads, closes any open confirmation (so a stale one can never be acted on)
+ * and drops unsaved server fields; one that has not arrived yet is refused by the store
+ * with "changed in another window". Seed and Join act on the SAVED server, so they are
+ * offered only while the fields show it.
  *
  * The error line is deliberately verbose. Everything this feature can do wrong looks
  * identical from the outline ("my iPad doesn't have it"), so the one place that knows the
  * difference between a wrong token, a sleeping office and a paused mass delete has to
  * say which. */
 function SyncSection() {
-  const { status, config, save, configure, joinPreview, syncNow, confirmMassDelete } =
+  const { status, config, configEpoch, loadConfig, save, configure, joinPreview, syncNow, confirmMassDelete } =
     useSync();
   const [url, setUrl] = useState<string | null>(null);
   const [clientId, setClientId] = useState<string | null>(null);
@@ -58,6 +61,23 @@ function SyncSection() {
   /** Where the last Join's backup went. */
   const [backup, setBackup] = useState<string | null>(null);
 
+  // On opening, and after any configuration change anywhere: re-read, and drop the
+  // unsaved server fields held for the old configuration (or every later save would send
+  // a stale value).
+  useEffect(() => {
+    void loadConfig();
+    setUrl(null);
+    setClientId(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configEpoch]);
+  // A confirmation belongs to the phase it was asked in: whatever moves the phase — a
+  // `sync://config` re-read, the refusal of a stale action — closes it.
+  const phase = config?.phase;
+  useEffect(() => {
+    setJoinAsk(null);
+    setLeaveAsk(false);
+  }, [phase]);
+
   if (!config) return <div className="settings-footnote">Loading…</div>;
 
   const configured = config.phase !== "unconfigured";
@@ -65,6 +85,10 @@ function SyncSection() {
   // mid-typing cannot yank the field out from under the cursor.
   const urlValue = url ?? config.url;
   const idValue = clientId ?? config.accessClientId;
+  // Seed and Join weigh the SAVED server; while the fields say something else they would
+  // act on a server the user is not looking at.
+  const serverUnsaved =
+    urlValue.trim() !== config.url.trim() || idValue.trim() !== config.accessClientId.trim();
 
   const commit = async (enabled: boolean) => {
     setActionError(null);
@@ -82,6 +106,8 @@ function SyncSection() {
     }
     setBearer("");
     setSecret("");
+    setUrl(null);
+    setClientId(null);
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
   };
@@ -183,7 +209,7 @@ function SyncSection() {
             {config.canSeed && (
               <button
                 className="mini-btn sync-seed"
-                disabled={busy}
+                disabled={busy || serverUnsaved}
                 onClick={() => void act("seed")}
               >
                 Seed the hub from this Mac
@@ -191,12 +217,17 @@ function SyncSection() {
             )}
             <button
               className="mini-btn sync-join"
-              disabled={busy}
+              disabled={busy || serverUnsaved}
               onClick={() => void askJoin()}
             >
               Join — replace this device's outline with the hub's
             </button>
           </div>
+          {serverUnsaved && (
+            <div className="sync-start-lede sync-save-first">
+              Save the server above first — Seed and Join use the saved one.
+            </div>
+          )}
           <div className="settings-footnote">
             {config.canSeed &&
               "Seed makes this Mac's outline the hub's — the hub must be empty. "}
@@ -250,8 +281,9 @@ function SyncSection() {
           {leaveAsk ? (
             <div className="sync-ask" role="alertdialog">
               <div className="sync-ask-text">
-                Stop syncing this device? Its outline stays exactly as it is; syncing again
-                means seeding or joining afresh.
+                {config.mode === "seed"
+                  ? "Stop syncing this Mac? Its outline stays exactly as it is. To sync again, either reset the hub and seed it again from this Mac, or join — which replaces this Mac's outline with the hub's (after a backup)."
+                  : "Stop syncing this device? Its outline stays exactly as it is. To sync again it joins afresh, which replaces its outline with the hub's (after a backup)."}
               </div>
               <div className="settings-actions">
                 <button className="mini-btn" onClick={() => setLeaveAsk(false)}>
@@ -340,7 +372,6 @@ export function SettingsPanel() {
   useEffect(() => {
     if (s.settingsOpen) {
       void s.loadBackend();
-      void useSync.getState().loadConfig();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.settingsOpen]);

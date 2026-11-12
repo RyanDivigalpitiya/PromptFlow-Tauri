@@ -254,6 +254,8 @@ function tauriStub(snapshot) {
           backup: args.action === "join" ? "/qa/Archive/pre-join-2026-11-11 12-00-00.json" : null,
         };
       }
+      // A window's launch asks for the phase alone (no keychain behind it).
+      if (cmd === "sync_phase") return window.__PF_QA_SYNC_CONFIG?.phase ?? "unconfigured";
       if (cmd === "sync_join_preview") {
         if (window.__PF_QA_SYNC_ERROR) throw window.__PF_QA_SYNC_ERROR;
         return { hubNodes: 1203, hubTemplates: 3, localNodes: 630, localTemplates: 2 };
@@ -2838,8 +2840,14 @@ const configureCalls = () =>
 const syncView = () =>
   yp.evaluate(() => {
     const panel = document.querySelector(".settings-panel");
-    const btn = (re) => [...panel.querySelectorAll("button")].some((b) => re.test(b.textContent.trim()));
+    const find = (re) => [...panel.querySelectorAll("button")].find((b) => re.test(b.textContent.trim()));
+    const btn = (re) => !!find(re);
     return {
+      seedDisabled: find(/^Seed the hub from this Mac$/)?.disabled ?? null,
+      joinDisabled: find(/^Join — replace this device's outline with the hub's$/)?.disabled ?? null,
+      saveFirst: !!panel.querySelector(".sync-save-first"),
+      urlValue: panel.querySelector('input[placeholder^="https://pf-sync"]').value,
+      banner: !!document.querySelector(".join-pending"),
       seed: btn(/^Seed the hub from this Mac$/),
       join: btn(/^Join — replace this device's outline with the hub's$/),
       leave: btn(/^Leave sync$/),
@@ -2878,6 +2886,51 @@ const measurePads = () =>
       for (const [k, v] of Object.entries(o)) syncPads[k] = (syncPads[k] ?? true) && v;
     });
 
+/** The VISIBLE inset of a padded box: from its border to the nearest thing painted in it
+ * — a button's border box, or the block a run of text sits in — on each side. Its own
+ * padding is only part of that: a child's padding or margin adds to it unseen (the ask
+ * box's buttons row once added 6px under the buttons alone). */
+const syncInsets = {};
+const measureInsets = () =>
+  yp
+    .evaluate(() => {
+      const out = {};
+      for (const sel of [".sync-ask", ".sync-confirm"]) {
+        for (const box of document.querySelectorAll(sel)) {
+          const b = box.getBoundingClientRect();
+          const cs = getComputedStyle(box);
+          const painted = [...box.querySelectorAll("*")].filter(
+            (el) =>
+              el.tagName === "BUTTON" ||
+              (!el.closest("button") &&
+                [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())),
+          );
+          if (!painted.length) continue;
+          const rs = painted.map((el) => el.getBoundingClientRect());
+          const u = {
+            top: Math.min(...rs.map((r) => r.top)),
+            bottom: Math.max(...rs.map((r) => r.bottom)),
+            left: Math.min(...rs.map((r) => r.left)),
+            right: Math.max(...rs.map((r) => r.right)),
+          };
+          const ins = [
+            u.top - b.top - parseFloat(cs.borderTopWidth),
+            b.right - parseFloat(cs.borderRightWidth) - u.right,
+            b.bottom - parseFloat(cs.borderBottomWidth) - u.bottom,
+            u.left - b.left - parseFloat(cs.borderLeftWidth),
+          ].map((v) => +v.toFixed(2));
+          (out[sel] ??= []).push(ins);
+        }
+      }
+      return out;
+    })
+    .then((o) => {
+      for (const [k, v] of Object.entries(o)) (syncInsets[k] ??= []).push(...v);
+    });
+
+// A window's LAUNCH asks for the phase only — never the full config, which reads the
+// keychain (a process per read) and mints a device id.
+const syncLaunchCalls = await yp.evaluate(() => window.__PF_QA_CALLS.map((c) => c.cmd));
 await setSync({}, false);
 await yp.click('button[title="Settings"]');
 await yp.waitForSelector(".settings-panel .sync-start", { timeout: 5000 });
@@ -2885,12 +2938,21 @@ const syncUnconf = await syncView();
 await measurePads();
 await shot("sync-unconfigured", yp.locator(".settings-panel"));
 
+// Seed and Join act on the SAVED server: while the field says something else they wait
+// for a save; a `sync://config` drops the unsaved value.
+await yp.locator('input[placeholder^="https://pf-sync"]').fill("http://127.0.0.1:9999");
+const syncUnsaved = await syncView();
+await setSync({});
+await yp.waitForTimeout(150);
+const syncResaved = await syncView();
+
 // Join: the hub's numbers first, then an in-app confirmation; Cancel sends nothing.
 await yp.getByRole("button", { name: /^Join — replace/ }).click();
 await yp.waitForSelector(".sync-ask", { timeout: 5000 });
 const syncJoinAsk = await syncView();
 const syncCallsAtAsk = (await configureCalls()).length;
 await measurePads();
+await measureInsets();
 await shot("sync-join-confirm", yp.locator(".settings-panel"));
 await yp.locator(".sync-ask").getByRole("button", { name: "Cancel" }).click();
 const syncAfterCancel = { ...(await syncView()), calls: (await configureCalls()).length };
@@ -2902,23 +2964,34 @@ const syncJoinCall = (await configureCalls()).at(-1);
 const syncAfterJoin = await syncView();
 await measurePads();
 
-// A STALE window, refreshed: another window seeded; `sync://config` arrives here.
+// A STALE window, refreshed: the Join confirmation is open here when another window
+// seeds; `sync://config` arrives — the confirmation closes, the panel shows the new phase.
+await yp.getByRole("button", { name: /^Join — replace/ }).click();
+await yp.waitForSelector(".sync-ask", { timeout: 5000 });
+const syncCallsBeforeStale = (await configureCalls()).length;
 await setSync({ mode: "seed", phase: "seeded", enabled: true });
 await yp.waitForSelector(".sync-mode", { timeout: 5000 });
-const syncSeeded = await syncView();
+const syncSeeded = { ...(await syncView()), calls: (await configureCalls()).length - syncCallsBeforeStale };
 await shot("sync-seeded", yp.locator(".settings-panel"));
 
 // A STALE window, acting BEFORE the refresh: the phase moves with no event; Leave sends
 // the phase this panel showed, and the store's refusal is shown — then the panel
-// re-reads and shows the phase as it is.
+// re-reads and shows the phase as it is (closing the confirmation it was in).
 await setSync({ mode: "join", phase: "joined", enabled: true }, false);
 await yp.getByRole("button", { name: /^Leave sync$/ }).click();
 await yp.locator(".sync-ask").getByRole("button", { name: /^Leave sync$/ }).click();
 await yp.waitForSelector(".sync-action-error", { timeout: 5000 });
 const syncStaleLeave = { ...(await syncView()), call: (await configureCalls()).at(-1) };
-// …and from the refreshed panel, Leave goes through with the right phase.
+// A joined device's Leave says what syncing again takes; a phase change closes it.
 await yp.getByRole("button", { name: /^Leave sync$/ }).click();
-const syncLeaveAsk = await syncView();
+const syncLeaveAskJoined = await syncView();
+await measureInsets();
+await setSync({ mode: "seed", phase: "seeded", enabled: true });
+await yp.waitForTimeout(150);
+const syncLeaveAfterPhase = await syncView();
+// The seeding Mac's Leave says it plainly, and goes through with the phase as it is.
+await yp.getByRole("button", { name: /^Leave sync$/ }).click();
+const syncLeaveAskSeeded = await syncView();
 await yp.locator(".sync-ask").getByRole("button", { name: /^Leave sync$/ }).click();
 await yp.waitForTimeout(150);
 const syncLeaveCall = (await configureCalls()).at(-1);
@@ -2932,6 +3005,7 @@ await yp.evaluate(() =>
 );
 await yp.waitForSelector(".sync-confirm", { timeout: 5000 });
 await measurePads();
+await measureInsets();
 
 // NeedsAttention: the reason and the way out; nothing else to press.
 const REASON =
@@ -2964,9 +3038,11 @@ await measurePads();
 await shot("sync-joining", yp);
 
 // Seed (the Mac): from Unconfigured, with the phase it showed; a refusal is shown
-// verbatim, and never suggests Join.
+// verbatim. (Its wording — never "Join" — is the store's and the hub's, pinned by the
+// e2e suite; here it is only carried.)
 await setSync({});
 await yp.waitForSelector(".sync-start", { timeout: 5000 });
+const syncBannerAfterJoining = await syncView();
 const SEED_REFUSAL = "the hub already holds data (12 live, 3 tombstones, seq 40): reset its database before seeding";
 await yp.evaluate((e) => (window.__PF_QA_SYNC_ERROR = e), SEED_REFUSAL);
 await yp.getByRole("button", { name: "Seed the hub from this Mac" }).click();
@@ -2979,20 +3055,30 @@ await setSync({ canSeed: false });
 await yp.waitForTimeout(100);
 const syncMobile = await syncView();
 
+const insetsEqual = (sel) =>
+  (syncInsets[sel] ?? []).length > 0 &&
+  syncInsets[sel].every((ins) => Math.max(...ins) - Math.min(...ins) <= 0.6);
 const syncChecks = [
-  ["sync: unconfigured offers Seed and Join — no switch, no Leave, the server editable", syncUnconf.seed && syncUnconf.join && !syncUnconf.leave && !syncUnconf.checkbox && !syncUnconf.urlDisabled && syncUnconf.mode === null],
+  ["sync: a window's launch asks for the phase only — never the keychain-reading config", syncLaunchCalls.includes("sync_phase") && !syncLaunchCalls.includes("sync_get_config")],
+  ["sync: unconfigured offers Seed and Join — no switch, no Leave, the server editable, no joining banner", syncUnconf.seed && syncUnconf.join && !syncUnconf.leave && !syncUnconf.checkbox && !syncUnconf.urlDisabled && syncUnconf.mode === null && !syncUnconf.banner && syncUnconf.seedDisabled === false],
+  ["sync: an unsaved server holds Seed and Join back, saying why", syncUnsaved.seedDisabled === true && syncUnsaved.joinDisabled === true && syncUnsaved.saveFirst],
+  ["sync: …and a sync://config drops the unsaved value and offers them again", syncResaved.urlValue === SYNC_BASE.url && syncResaved.seedDisabled === false && !syncResaved.saveFirst],
   ["sync: Join asks IN-APP first, stating both counts, the templates and the backup path", syncCallsAtAsk === 0 && syncJoinAsk.askDanger && /Replace this device's 630 nodes with the hub's 1203 nodes\?/.test(syncJoinAsk.ask ?? "") && /also replaces this device's 2 prompt templates with the hub's 3\./.test(syncJoinAsk.ask ?? "") && (syncJoinAsk.ask ?? "").includes("/qa/Library/Application Support/PromptFlow/Archive/pre-join-")],
   ["sync: …Cancel sends nothing and closes it", syncAfterCancel.calls === 0 && syncAfterCancel.ask === null],
   ["sync: …Replace and join sends join with the phase it showed, and names the backup", syncJoinCall?.action === "join" && syncJoinCall.expected === "unconfigured" && /pre-join-/.test(syncAfterJoin.backup ?? "")],
-  ["sync: a stale window is refreshed by sync://config — the mode, the switch, Leave; the server locked", !syncSeeded.seed && !syncSeeded.join && syncSeeded.leave && syncSeeded.checkbox && syncSeeded.urlDisabled && syncSeeded.mode === "Seeded from this Mac" && syncSeeded.syncNow],
-  ["sync: a stale window that acts before the refresh is refused, says so, and re-reads", syncStaleLeave.call?.action === "leave" && syncStaleLeave.call.expected === "seeded" && /changed in another window/.test(syncStaleLeave.error ?? "") && syncStaleLeave.mode === "Joined to the hub"],
-  ["sync: Leave asks first (in-app), then sends leave with the phase as it now is", /Stop syncing this device\?/.test(syncLeaveAsk.ask ?? "") && syncLeaveCall?.action === "leave" && syncLeaveCall.expected === "joined"],
-  ["sync: NeedsAttention shows the reason and Leave sync — no switch, no Sync Now", syncAttention.attention === REASON && syncAttention.leave && !syncAttention.checkbox && !syncAttention.syncNow && !syncAttention.seed && !syncAttention.join],
+  ["sync: a stale window is refreshed by sync://config — its open Join confirmation closes; the mode, the switch, Leave; the server locked", syncSeeded.ask === null && syncSeeded.calls === 0 && !syncSeeded.seed && !syncSeeded.join && syncSeeded.leave && syncSeeded.checkbox && syncSeeded.urlDisabled && syncSeeded.mode === "Seeded from this Mac" && syncSeeded.syncNow && !syncSeeded.banner],
+  ["sync: a stale window that acts before the refresh is refused, says so, and re-reads", syncStaleLeave.call?.action === "leave" && syncStaleLeave.call.expected === "seeded" && /changed in another window/.test(syncStaleLeave.error ?? "") && syncStaleLeave.mode === "Joined to the hub" && syncStaleLeave.ask === null],
+  ["sync: a joined device's Leave says syncing again means joining afresh (after a backup)", /Stop syncing this device\?/.test(syncLeaveAskJoined.ask ?? "") && /joins afresh/.test(syncLeaveAskJoined.ask ?? "")],
+  ["sync: …and a phase change closes it", syncLeaveAfterPhase.ask === null && syncLeaveAfterPhase.mode === "Seeded from this Mac"],
+  ["sync: the seeding Mac's Leave says plainly what syncing again takes, then sends leave with the phase as it is", /Stop syncing this Mac\?/.test(syncLeaveAskSeeded.ask ?? "") && /reset the hub and seed it again from this Mac, or join/.test(syncLeaveAskSeeded.ask ?? "") && syncLeaveCall?.action === "leave" && syncLeaveCall.expected === "seeded"],
+  ["sync: NeedsAttention shows the reason and Leave sync — no switch, no Sync Now, no joining banner", syncAttention.attention === REASON && syncAttention.leave && !syncAttention.checkbox && !syncAttention.syncNow && !syncAttention.seed && !syncAttention.join && !syncAttention.banner],
   ["sync: …and the TopBar indicator shows at once (no second failure needed)", syncAttention.indicator],
   ["sync: JoinPending shows a joining state over the outline, below the TopBar", /Joining — waiting for the hub's outline/.test(syncJoining.text) && syncJoining.belowTopbar && /^Joining/.test(syncJoining.label ?? "")],
-  ["sync: Seed sends seed with the phase it showed, and a refusal is shown verbatim (never 'Join')", syncSeedRefused.call?.action === "seed" && syncSeedRefused.call.expected === "unconfigured" && syncSeedRefused.error === SEED_REFUSAL && !/join/i.test(syncSeedRefused.error)],
+  ["sync: …and the banner goes with the phase", !syncBannerAfterJoining.banner],
+  ["sync: Seed sends seed with the phase it showed, and a refusal is shown verbatim", syncSeedRefused.call?.action === "seed" && syncSeedRefused.call.expected === "unconfigured" && syncSeedRefused.error === SEED_REFUSAL],
   ["sync: mobile offers Join only", !syncMobile.seed && syncMobile.join],
   ["sync: every padded box in the Sync panel is padded equally on all four sides", PAD_SELECTORS.every((s) => syncPads[s] === true)],
+  ["sync: the ask and mass-delete boxes' VISIBLE insets are equal on all four sides (to the buttons and text they hold)", insetsEqual(".sync-ask") && insetsEqual(".sync-confirm") && syncInsets[".sync-ask"].length >= 2],
 ];
 
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
@@ -3249,7 +3335,7 @@ console.log("  hover :", JSON.stringify({ hoverIn, hoverOut }), "| calls", JSON.
 console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stWide[0].track, narrow: stNarrow[0].track }));
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
-console.log("sync    :", JSON.stringify({ syncUnconf, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads }));
+console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsaved, syncResaved, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveAskJoined, syncLeaveAfterPhase, syncLeaveAskSeeded, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads, syncInsets }));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

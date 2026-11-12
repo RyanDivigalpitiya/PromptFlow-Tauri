@@ -69,7 +69,16 @@ export type SyncAction = "seed" | "join" | "leave";
 interface SyncState {
   status: SyncStatus;
   config: SyncConfig | null;
+  /** The phase alone — all a window needs at launch (the joining banner), read through
+   * `sync_phase`, which touches no keychain. The full config is loaded only by the
+   * Settings panel. */
+  phase: SyncPhase | null;
+  /** Bumped by every `sync://config` (a Seed, Join, Leave or switch in ANY window, or the
+   * loop stopping on a hub it does not know). The Settings panel re-reads on it and drops
+   * whatever it held for the old configuration: an open confirmation, unsaved fields. */
+  configEpoch: number;
   loadConfig(): Promise<void>;
+  loadPhase(): Promise<void>;
   save(patch: {
     url: string;
     accessClientId: string;
@@ -77,8 +86,10 @@ interface SyncState {
     accessClientSecret?: string;
     enabled: boolean;
   }): Promise<void>;
-  /** Seed, Join or Leave, compare-and-set on the phase THIS window last showed — a window
-   * left open on a stale phase gets "changed in another window", never the action. */
+  /** Seed, Join or Leave, compare-and-set on the phase this window SHOWS (its loaded
+   * config). A change another window made is announced by `sync://config`, which re-reads
+   * the panel and closes any open confirmation, so no stale confirmation can be acted on;
+   * one not yet announced is refused by the store ("changed in another window"). */
   configure(action: SyncAction): Promise<{ backup: string | null }>;
   joinPreview(): Promise<JoinPreview>;
   syncNow(): void;
@@ -100,13 +111,19 @@ const idle: SyncStatus = {
 export const useSync = create<SyncState>((set, get) => ({
   status: idle,
   config: null,
+  phase: null,
+  configEpoch: 0,
 
   async loadConfig() {
     const [config, status] = await Promise.all([
       invoke<SyncConfig>("sync_get_config"),
       invoke<SyncStatus>("sync_status"),
     ]);
-    set({ config, status });
+    set({ config, status, phase: config.phase });
+  },
+
+  async loadPhase() {
+    set({ phase: await invoke<SyncPhase>("sync_phase") });
   },
 
   async save(patch) {
@@ -120,7 +137,7 @@ export const useSync = create<SyncState>((set, get) => ({
       enabled: patch.enabled,
     });
     const config = await invoke<SyncConfig>("sync_get_config");
-    set({ config });
+    set({ config, phase: config.phase });
   },
 
   async configure(action) {
@@ -152,16 +169,18 @@ void listen<SyncStatus>("sync://status", (e) => {
 });
 
 // Any configuration change in ANY window (or the loop stopping on a hub it does not
-// know) re-reads the phase here, so this window never offers an action that no longer
-// applies.
+// know): re-read the phase here, and bump the epoch the Settings panel re-reads on, so
+// this window never offers an action that no longer applies.
 void listen("sync://config", () => {
-  void useSync.getState().loadConfig();
+  useSync.setState((s) => ({ configEpoch: s.configEpoch + 1 }));
+  void useSync.getState().loadPhase().catch(() => {});
 });
 
 // Read once at launch: the outline shows a joining state while the phase is joinPending.
+// The phase only — no keychain at window launch.
 void useSync
   .getState()
-  .loadConfig()
+  .loadPhase()
   .catch(() => {});
 
 /** "3 minutes ago" — deliberately coarse. The exact second is never the question; "is it

@@ -36,7 +36,7 @@ import { isMobile, MOBILE_BACKGROUND } from "./lib/platform";
 /** While a Join waits for the hub's outline, say so — rather than show an empty outline
  * that invites "let me import my backup" (an import is refused until it has landed). */
 function JoinPendingBanner() {
-  const joining = useSync((s) => s.config?.phase === "joinPending");
+  const joining = useSync((s) => s.phase === "joinPending");
   if (!joining) return null;
   return (
     <div className="join-pending" role="status">
