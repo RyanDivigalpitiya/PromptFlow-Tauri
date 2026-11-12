@@ -5,6 +5,8 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { causeLabel, copyText, preview } from "../lib/conflicts";
 import { exportNotice, importNotice, type ExportOut, type ImportOut } from "../lib/dataNotices";
 import { OutlineLayout, Theme } from "../lib/layout";
+import { isMobile } from "../lib/platform";
+import { PairField } from "./PairField";
 import { setHideCompleted } from "../state/controller";
 import { mirror } from "../state/mirror";
 import { useSettings } from "../state/settings";
@@ -154,8 +156,18 @@ function ConflictsList() {
  * difference between a wrong token, a sleeping office and a paused mass delete has to
  * say which. */
 function SyncSection() {
-  const { status, config, configEpoch, loadConfig, save, configure, joinPreview, syncNow, confirmMassDelete } =
-    useSync();
+  const {
+    status,
+    config,
+    configEpoch,
+    loadConfig,
+    save,
+    configure,
+    joinPreview,
+    syncNow,
+    confirmMassDelete,
+    copyPairingCode,
+  } = useSync();
   const [url, setUrl] = useState<string | null>(null);
   const [clientId, setClientId] = useState<string | null>(null);
   const [bearer, setBearer] = useState("");
@@ -169,6 +181,11 @@ function SyncSection() {
   const [actionError, setActionError] = useState<string | null>(null);
   /** Where the last Join's backup went. */
   const [backup, setBackup] = useState<string | null>(null);
+  /** The Mac: what the last "Copy pairing code" said (never the code). */
+  const [copied, setCopied] = useState<string | null>(null);
+  /** Mobile: the "Paste a fresh pairing code" disclosure, and what the last paste did. */
+  const [repair, setRepair] = useState(false);
+  const [refreshed, setRefreshed] = useState(false);
 
   // On opening, and after any configuration change anywhere: re-read, and drop the
   // unsaved server fields held for the old configuration (or every later save would send
@@ -258,8 +275,36 @@ function SyncSection() {
   const plural = (n: number, one: string, many = `${one}s`) =>
     `${n} ${n === 1 ? one : many}`;
 
+  /** The Mac hands a pairing code to the pasteboard, from Rust; the window learns only that
+   * it went, and when it will be cleared. */
+  const copyCode = async () => {
+    setActionError(null);
+    setCopied(null);
+    try {
+      const out = await copyPairingCode();
+      const mins = Math.round(out.clearsInSecs / 60);
+      setCopied(
+        `Pairing code copied — paste it on the iPad. It holds this hub's credentials, so this Mac's clipboard is cleared of it in ${mins} minute${mins === 1 ? "" : "s"}.`,
+      );
+    } catch (e) {
+      setActionError(String(e));
+    }
+  };
+
+  // Mobile (Phase 8.2): no credential fields at all. The server and its secrets arrive in a
+  // pairing code; the panel shows the saved server read-only.
+  const mobile = config.canPair;
+
   return (
     <>
+      {mobile ? (
+        configured && (
+          <div className="sync-server">
+            Server <span className="sync-path">{config.url}</span>
+          </div>
+        )
+      ) : (
+        <>
       <label className="settings-row settings-row-stack">
         <span>Server URL</span>
         <input
@@ -284,6 +329,7 @@ function SyncSection() {
         <span>Bearer token {config.hasBearer && <em>· set</em>}</span>
         <input
           type="password"
+          data-private=""
           placeholder={config.hasBearer ? "unchanged" : "required"}
           value={bearer}
           onChange={(e) => setBearer(e.target.value)}
@@ -293,6 +339,7 @@ function SyncSection() {
         <span>Access client secret {config.hasAccessSecret && <em>· set</em>}</span>
         <input
           type="password"
+          data-private=""
           placeholder={config.hasAccessSecret ? "unchanged" : "leave empty for a local server"}
           value={secret}
           onChange={(e) => setSecret(e.target.value)}
@@ -308,8 +355,28 @@ function SyncSection() {
           </button>
         )}
       </div>
+        </>
+      )}
 
-      {config.phase === "unconfigured" && (
+      {mobile && configured && config.phase !== "needsAttention" && (
+        <div className="settings-actions">
+          <button className="mini-btn" disabled={!config.enabled} onClick={syncNow}>
+            Sync Now
+          </button>
+        </div>
+      )}
+
+      {mobile && config.phase === "unconfigured" && (
+        <div className="sync-start">
+          <div className="sync-start-lede">
+            This device is not syncing. On the Mac, open Settings ▸ Sync and choose Copy
+            pairing code, then paste it here:
+          </div>
+          <PairField expected="unconfigured" />
+        </div>
+      )}
+
+      {!mobile && config.phase === "unconfigured" && (
         <div className="sync-start">
           <div className="sync-start-lede">
             This device is not syncing. Save the server above, then choose how it starts:
@@ -387,6 +454,13 @@ function SyncSection() {
               />
             </label>
           )}
+          {config.canCopyPairing && (config.phase === "seeded" || config.phase === "joined") && (
+            <div className="settings-actions">
+              <button className="mini-btn sync-copy-pairing" onClick={() => void copyCode()}>
+                Copy pairing code
+              </button>
+            </div>
+          )}
           {leaveAsk ? (
             <div className="sync-ask" role="alertdialog">
               <div className="sync-ask-text">
@@ -422,10 +496,12 @@ function SyncSection() {
           {actionError}
         </div>
       )}
+      {copied && <div className="settings-notice sync-copied">{copied}</div>}
       {backup && (
         <div className="settings-notice sync-backup">
-          This device's outline and templates were backed up to {backup.split("/").pop()}{" "}
-          (Settings ▸ Reveal Archive in Finder).
+          {mobile
+            ? `This device's outline and templates were backed up to ${backup.split("/").pop()} in this app's own storage — getting them back from there needs a Mac.`
+            : `This device's outline and templates were backed up to ${backup.split("/").pop()} (Settings ▸ Reveal Archive in Finder).`}
         </div>
       )}
 
@@ -461,9 +537,31 @@ function SyncSection() {
           </button>
         </div>
       )}
+      {mobile && configured && (
+        <div className="sync-repair">
+          {repair ? (
+            <PairField
+              expected={config.phase}
+              onDone={(o) => {
+                setRepair(false);
+                setRefreshed(o === "refreshed");
+              }}
+            />
+          ) : (
+            <button className="mini-btn" onClick={() => setRepair(true)}>
+              Paste a fresh pairing code
+            </button>
+          )}
+          {refreshed && (
+            <div className="settings-notice">
+              Pairing refreshed — this device keeps its outline and everything waiting to send.
+            </div>
+          )}
+        </div>
+      )}
       <ConflictsList />
       <div className="settings-footnote">
-        this device: {config.deviceId.slice(0, 8)}
+        this device: {config.deviceId ? config.deviceId.slice(0, 8) : "not yet paired"}
       </div>
     </>
   );
@@ -617,29 +715,36 @@ export function SettingsPanel() {
           />
         </label>
 
-        <div className="settings-section">Data</div>
-        <label className="settings-row">
-          <span>Auto-archive completed after 3 days</span>
-          <input
-            type="checkbox"
-            checked={s.autoArchive}
-            onChange={(e) => s.setAutoArchive(e.target.checked)}
-          />
-        </label>
-        <div className="settings-actions">
-          <button className="mini-btn" onClick={() => void doExport()}>
-            Export Outline…
-          </button>
-          <button className="mini-btn" onClick={() => void doImport()}>
-            Import Outline…
-          </button>
-          <button className="mini-btn" onClick={() => void doClearCompleted()}>
-            Clear Completed…
-          </button>
-          <button className="mini-btn" onClick={() => void doReveal()}>
-            Reveal Archive in Finder
-          </button>
-        </div>
+        {/* Mobile has no Data section (Phase 8 takes 2.6's sync-touching slice, D8.19):
+            export and import go through the Mac, the Mac is the only archiver, and there
+            is no Finder to reveal anything in. */}
+        {!isMobile && (
+          <>
+            <div className="settings-section">Data</div>
+            <label className="settings-row">
+              <span>Auto-archive completed after 3 days</span>
+              <input
+                type="checkbox"
+                checked={s.autoArchive}
+                onChange={(e) => s.setAutoArchive(e.target.checked)}
+              />
+            </label>
+            <div className="settings-actions">
+              <button className="mini-btn" onClick={() => void doExport()}>
+                Export Outline…
+              </button>
+              <button className="mini-btn" onClick={() => void doImport()}>
+                Import Outline…
+              </button>
+              <button className="mini-btn" onClick={() => void doClearCompleted()}>
+                Clear Completed…
+              </button>
+              <button className="mini-btn" onClick={() => void doReveal()}>
+                Reveal Archive in Finder
+              </button>
+            </div>
+          </>
+        )}
         <div className="settings-section">Sync</div>
         <SyncSection />
 

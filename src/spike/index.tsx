@@ -5,6 +5,7 @@
  * listener it added and leaves nothing behind. */
 
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { createRoot } from "react-dom/client";
 import { disableLog, enableLog, flush, spikeLog } from "./log";
 import { installRecorder, uninstallRecorder } from "./recorder";
@@ -103,5 +104,15 @@ export async function bootSpike() {
   const host = document.createElement("div");
   host.id = "pf-spike";
   document.body.appendChild(host);
-  createRoot(host).render(<SpikePanel autoBench={autoBench} />);
+  const root = createRoot(host);
+  root.render(<SpikePanel autoBench={autoBench} />);
+  // A release build that has just paired turns the harness off for good (attack-security
+  // M3: on a paired device it would be recording the user's real typing). Stand down now,
+  // not at the next launch: no more recording, no more log, no panel.
+  void listen("spike://off", () => {
+    uninstallRecorder();
+    disableLog();
+    root.unmount();
+    host.remove();
+  });
 }

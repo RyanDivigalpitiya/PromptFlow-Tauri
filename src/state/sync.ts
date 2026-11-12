@@ -74,6 +74,23 @@ export interface SyncConfig {
   attention: string | null;
   /** Only the Mac seeds. */
   canSeed: boolean;
+  /** The iPad and iPhone pair by pasting a code (Phase 8.2) — no credential fields. */
+  canPair: boolean;
+  /** Only the Mac hands codes out ("Copy pairing code"). */
+  canCopyPairing: boolean;
+}
+
+/** What a pasted pairing code did (`commands::PairOut`). */
+export type PairOut =
+  | { outcome: "paired"; hubNodes: number; hubTemplates: number; backup: string | null }
+  | { outcome: "refreshed" }
+  | { outcome: "confirm"; preview: JoinPreview };
+
+/** What "Copy pairing code" answers — never the code, which went onto the pasteboard from
+ * Rust (`commands::CopyOut`). */
+export interface CopyOut {
+  clearsInSecs: number;
+  hubNodes: number;
 }
 
 /** What a Join's confirmation states. */
@@ -114,6 +131,14 @@ interface SyncState {
   joinPreview(): Promise<JoinPreview>;
   syncNow(): void;
   confirmMassDelete(): void;
+  /** Paste a pairing code, compare-and-set on `expected` (the phase the caller shows).
+   * `fromPaste`: it came from a paste event, so the system pasteboard may be cleared of it
+   * once paired. The code is never kept here. */
+  pair(code: string, confirmed: boolean, fromPaste: boolean, expected: SyncPhase): Promise<PairOut>;
+  /** The Mac: put a pairing code on the pasteboard (from Rust). */
+  copyPairingCode(): Promise<CopyOut>;
+  /** Set by a pairing that joined: the hub's outline size, for the joining screen. */
+  joining: { hubNodes: number } | null;
   /** The conflicts list, newest first. */
   loadConflicts(): Promise<Conflict[]>;
   /** Each publishes the new count to every window (`sync://status`). */
@@ -142,6 +167,7 @@ export const useSync = create<SyncState>((set, get) => ({
   config: null,
   phase: null,
   configEpoch: 0,
+  joining: null,
 
   async loadConfig() {
     const [config, status] = await Promise.all([
@@ -190,6 +216,16 @@ export const useSync = create<SyncState>((set, get) => ({
 
   confirmMassDelete() {
     void invoke("sync_confirm_mass_delete");
+  },
+
+  async pair(code, confirmed, fromPaste, expected) {
+    const out = await invoke<PairOut>("sync_pair", { code, expected, confirmed, fromPaste });
+    if (out.outcome === "paired") set({ joining: { hubNodes: out.hubNodes } });
+    return out;
+  },
+
+  copyPairingCode() {
+    return invoke<CopyOut>("sync_copy_pairing_code");
   },
 
   loadConflicts() {

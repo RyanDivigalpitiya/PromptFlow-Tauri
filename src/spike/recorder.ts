@@ -110,8 +110,16 @@ export const useRecorder = create<RecorderState>((set) => ({
   },
 }));
 
+/** A target inside `[data-private]` (the pairing field, the desktop's secret fields) is
+ * recorded as "private", and nothing typed into it is kept — not in `spike.jsonl`, not in
+ * the panel's state, not on screen (D8.9, attack-security m9, attack-verify M2). */
+const PRIVATE = "private";
+/** What a private key or input is recorded as. */
+const MASKED = "•";
+
 function describe(t: EventTarget | null): string {
   if (!(t instanceof Element)) return t === window ? "window" : "?";
+  if (t.closest("[data-private]")) return PRIVATE;
   if (t instanceof HTMLElement && t.isContentEditable) return "editor";
   if (t instanceof HTMLTextAreaElement) return "textarea";
   if (t instanceof HTMLInputElement) return `input:${t.type}`;
@@ -157,19 +165,20 @@ export function installRecorder() {
     });
     const t0 = stampOf(e);
     const target = describe(e.target);
+    const priv = target === PRIVATE;
     const st = useRecorder.getState();
     const prevSeen = st.seen[sig];
     useRecorder.setState({
-      seen: { ...st.seen, [sig]: { key: e.key, count: (prevSeen?.count ?? 0) + 1 } },
+      seen: { ...st.seen, [sig]: { key: priv ? MASKED : e.key, count: (prevSeen?.count ?? 0) + 1 } },
     });
     const rows = BY_SIG.get(sig);
     // Read after the whole dispatch: whether the page acted on it.
     setTimeout(() => {
       spikeLog("keydown", {
-        sig,
-        key: e.key,
-        code: e.code,
-        keyCode: e.keyCode,
+        sig: priv ? MASKED : sig,
+        key: priv ? MASKED : e.key,
+        code: priv ? undefined : e.code,
+        keyCode: priv ? undefined : e.keyCode,
         repeat: e.repeat,
         composing: e.isComposing,
         prevented: e.defaultPrevented,
@@ -213,12 +222,14 @@ export function installRecorder() {
   });
 
   on("keyup", (e) => {
-    spikeLog("keyup", { key: e.key, code: e.code, target: describe(e.target) });
+    const target = describe(e.target);
+    const priv = target === PRIVATE;
+    spikeLog("keyup", { key: priv ? MASKED : e.key, code: priv ? undefined : e.code, target });
   });
 
   const input = (ev: string) => (e: Event) => {
     const ie = e as InputEvent;
-    const data = "data" in ie ? ie.data : null;
+    const data = "data" in ie && describe(e.target) !== PRIVATE ? ie.data : null;
     const substituted = !!data && TYPOGRAPHIC.test(data);
     const sample: InputSample = {
       t: stampOf(e),

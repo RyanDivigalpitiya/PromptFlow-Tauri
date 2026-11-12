@@ -278,8 +278,25 @@ function tauriStub(snapshot) {
           backup: args.action === "join" ? "/qa/Archive/pre-join-2026-11-11 12-00-00.json" : null,
         };
       }
-      // A window's launch asks for the phase alone (no keychain behind it).
-      if (cmd === "sync_phase") return window.__PF_QA_SYNC_CONFIG?.phase ?? "unconfigured";
+      // A window's launch asks for the phase alone (no keychain behind it). A section can make
+      // it slow (`__PF_QA_PHASE_DELAY` ms) to catch anything painted before it is known.
+      if (cmd === "sync_phase") {
+        if (window.__PF_QA_PHASE_DELAY) await new Promise((r) => setTimeout(r, window.__PF_QA_PHASE_DELAY));
+        return window.__PF_QA_SYNC_CONFIG?.phase ?? "unconfigured";
+      }
+      // Pairing (Phase 8.2): recorded (the code included — the stub is the backend), never
+      // applied. `__PF_QA_PAIR_ERROR` is a refusal, `__PF_QA_PAIR_RESULT` the answer.
+      if (cmd === "sync_pair") {
+        if (window.__PF_QA_PAIR_DELAY) await new Promise((r) => setTimeout(r, window.__PF_QA_PAIR_DELAY));
+        if (window.__PF_QA_PAIR_ERROR) throw window.__PF_QA_PAIR_ERROR;
+        return window.__PF_QA_PAIR_RESULT ?? { outcome: "paired", hubNodes: 63, hubTemplates: 3, backup: null };
+      }
+      // The Mac's Copy pairing code: the answer never carries the code (it went onto the
+      // pasteboard from Rust).
+      if (cmd === "sync_copy_pairing_code") {
+        if (window.__PF_QA_COPY_ERROR) throw window.__PF_QA_COPY_ERROR;
+        return { clearsInSecs: 120, hubNodes: 63 };
+      }
       if (cmd === "sync_join_preview") {
         if (window.__PF_QA_SYNC_ERROR) throw window.__PF_QA_SYNC_ERROR;
         return { hubNodes: 1203, hubTemplates: 3, localNodes: 630, localTemplates: 2 };
@@ -3074,10 +3091,88 @@ await yp.waitForSelector(".sync-action-error", { timeout: 5000 });
 const syncSeedRefused = { ...(await syncView()), call: (await configureCalls()).at(-1) };
 await yp.evaluate(() => (window.__PF_QA_SYNC_ERROR = undefined));
 await measurePads();
-// On mobile there is no Seed at all.
-await setSync({ canSeed: false });
+// On mobile there is no Seed, no Join and no credential field at all: the server and its
+// secrets arrive in a pairing code, pasted into the one pairing field (Phase 8.2).
+await setSync({ canSeed: false, canPair: true, canCopyPairing: false });
 await yp.waitForTimeout(100);
-const syncMobile = await syncView();
+const syncMobile = await yp.evaluate(() => {
+  const panel = document.querySelector(".settings-panel");
+  const btn = (re) => [...panel.querySelectorAll("button")].some((b) => re.test(b.textContent.trim()));
+  return {
+    seed: btn(/^Seed the hub/),
+    join: btn(/^Join/),
+    save: btn(/^Save Sync Settings$/),
+    fields: panel.querySelectorAll(".settings-row-stack input").length,
+    pairInput: !!panel.querySelector(".pair-input[data-private][data-pair-field]"),
+  };
+});
+
+// ---- 12b. The Mac's "Copy pairing code" (Phase 8.2): offered once seeded or joined; the
+// click asks the backend, which puts the code on the pasteboard from Rust — the window
+// gets only a notice, and no code ever reaches the DOM. A refusal shows verbatim.
+await setSync({ canSeed: true, canPair: false, canCopyPairing: true, mode: "seed", phase: "seedPending", enabled: true });
+await yp.waitForTimeout(100);
+const copyWhileSeeding = await yp.evaluate(() => [...document.querySelectorAll(".settings-panel button")].some((b) => b.textContent.trim() === "Copy pairing code"));
+await setSync({ canSeed: true, canPair: false, canCopyPairing: true, mode: "seed", phase: "seeded", enabled: true });
+await yp.waitForTimeout(100);
+await yp.getByRole("button", { name: "Copy pairing code" }).click();
+await yp.waitForSelector(".sync-copied", { timeout: 5000 });
+const copyDone = await yp.evaluate(() => ({
+  calls: window.__PF_QA_CALLS.filter((c) => c.cmd === "sync_copy_pairing_code").length,
+  notice: document.querySelector(".sync-copied")?.textContent ?? null,
+  leaked: /pfpair/i.test(document.documentElement.outerHTML),
+}));
+const COPY_REFUSAL = "Turn sync on first — a device that joins now would not get this Mac's later edits.";
+await yp.evaluate((e) => (window.__PF_QA_COPY_ERROR = e), COPY_REFUSAL);
+await yp.getByRole("button", { name: "Copy pairing code" }).click();
+await yp.waitForSelector(".sync-action-error", { timeout: 5000 });
+const copyRefused = await yp.evaluate(() => ({
+  error: document.querySelector(".sync-action-error")?.textContent ?? null,
+  notice: !!document.querySelector(".sync-copied"),
+}));
+await yp.evaluate(() => (window.__PF_QA_COPY_ERROR = undefined));
+await measurePads();
+
+// ---- 12c. A pairing code pasted ANYWHERE but the pairing field is refused (attack-security
+// M2): into a row editor it never becomes a set_text — the outline, the hub's log and its
+// backups never see it — and a notice says why; an ordinary paste into the same row still
+// lands (so the check can fail). Dispatched as the browser would, on the focused editor.
+const QA_GOLDEN_CODE =
+  "pfpair1-pmrhkir2ejuhi5dqhixs6mjsg4xdalrqfyytunbxgaytcirmejuceorcgbrdszbwmmywkljvme2diljumyygkljzme2toljsmyywmntggbrtoyjrgercyitcei5ce5dfon2c2ytfmfzgk4rcfqrgm4zchi2syituei5dcnzwgmydambqgaydambqpvbby7k52e";
+await yp.evaluate(() => document.querySelector(".menu-backdrop")?.click());
+await yp.waitForTimeout(100);
+await yp.locator(".node-row", { hasText: "Tail node" }).first().locator(".node-text-static, [contenteditable]").first().click();
+await yp.waitForTimeout(150);
+const pasteInto = (text) =>
+  yp.evaluate((t) => {
+    const ed = document.activeElement;
+    const before = window.__PF_QA_CALLS.length;
+    const dt = new DataTransfer();
+    dt.setData("text/plain", t);
+    const ev = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+    ed.dispatchEvent(ev);
+    const after = window.__PF_QA_CALLS.slice(before);
+    return {
+      editable: !!ed?.isContentEditable,
+      setTexts: after.filter((c) => c.cmd === "set_text").map((c) => c.args.text ?? ""),
+      prevented: ev.defaultPrevented,
+    };
+  }, text);
+const strayCode = await pasteInto(QA_GOLDEN_CODE);
+await yp.waitForTimeout(50);
+const strayNotice = await yp.evaluate(() => ({
+  text: document.querySelector(".app-notice")?.textContent ?? null,
+  role: document.querySelector(".app-notice")?.getAttribute("role") ?? null,
+  pads: (() => {
+    const el = document.querySelector(".app-notice");
+    if (!el) return null;
+    const cs = getComputedStyle(el);
+    return [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft];
+  })(),
+}));
+// Wrapped early, so no 40-character base32 run survives on any one line.
+const strayWrapped = await pasteInto("here: " + QA_GOLDEN_CODE.slice(0, 30) + "\n" + QA_GOLDEN_CODE.slice(30, 60) + "\n" + QA_GOLDEN_CODE.slice(60));
+const strayOrdinary = await pasteInto("ordinary pasted words");
 
 const insetsEqual = (sel) =>
   (syncInsets[sel] ?? []).length > 0 &&
@@ -3100,7 +3195,13 @@ const syncChecks = [
   ["sync: JoinPending shows a joining state over the outline, below the TopBar", /Joining — waiting for the hub's outline/.test(syncJoining.text) && syncJoining.belowTopbar && /^Joining/.test(syncJoining.label ?? "")],
   ["sync: …and the banner goes with the phase", !syncBannerAfterJoining.banner],
   ["sync: Seed sends seed with the phase it showed, and a refusal is shown verbatim", syncSeedRefused.call?.action === "seed" && syncSeedRefused.call.expected === "unconfigured" && syncSeedRefused.error === SEED_REFUSAL],
-  ["sync: mobile offers Join only", !syncMobile.seed && syncMobile.join],
+  ["sync: mobile offers no Seed, no Join, no Save and no credential field — only the pairing field (data-private, data-pair-field)", !syncMobile.seed && !syncMobile.join && !syncMobile.save && syncMobile.fields === 0 && syncMobile.pairInput],
+  ["pair: Copy pairing code is not offered while the Mac is still seeding", copyWhileSeeding === false],
+  ["pair: Copy pairing code asks the backend once and shows the notice — and no code reaches the DOM", copyDone.calls === 1 && /^Pairing code copied — paste it on the iPad\. It holds this hub's credentials, so this Mac's clipboard is cleared of it in 2 minutes\.$/.test(copyDone.notice ?? "") && !copyDone.leaked],
+  ["pair: a Copy refusal is shown verbatim, and the old notice goes", copyRefused.error === COPY_REFUSAL && !copyRefused.notice],
+  ["pair: a code pasted into a ROW is refused — no set_text, the paste cancelled, a notice saying why (role=status, equal padding)", strayCode.editable && strayCode.setTexts.length === 0 && strayCode.prevented && strayNotice.text === "That's a pairing code — it holds the hub's credentials. Paste it on the iPad's pairing screen." && strayNotice.role === "status" && strayNotice.pads && new Set(strayNotice.pads).size === 1 && strayNotice.pads[0] !== "0px"],
+  ["pair: …so is a code inside other text, wrapped across lines", strayWrapped.setTexts.length === 0 && strayWrapped.prevented],
+  ["pair: …while an ordinary paste into the same row still lands (a set_text)", strayOrdinary.setTexts.some((t) => t.includes("ordinary pasted words"))],
   ["sync: every padded box in the Sync panel is padded equally on all four sides", PAD_SELECTORS.every((s) => syncPads[s] === true)],
   ["sync: the ask and mass-delete boxes' VISIBLE insets are equal on all four sides (to the buttons and text they hold)", insetsEqual(".sync-ask") && insetsEqual(".sync-confirm") && syncInsets[".sync-ask"].length >= 2],
 ];
@@ -3332,6 +3433,208 @@ const conflictChecks = [
   ["conflicts: row hover arrives instantly and fades out (computed 0.2s at rest, 0s hovered, 0.2s after)", kRest === "0.2s" && kHover.d === "0s" && kAfter === "0.2s" && /255, 186, 74, 0\.14/.test(kHover.bg)],
 ];
 
+// ---- 14. Mobile: first run, pairing (Phase 8.2 / 8.3) ---------------------------------
+// A page that IS mobile: index.html is served with `<html data-platform="mobile">`, as the
+// pf-platform plugin stamps it before any script — `isMobile` is read once at module load,
+// and the first assertion is that it took (attack-verify 16). Its store starts EMPTY and
+// unconfigured, so it opens on the pairing screen.
+const mobilePage = async (snapshot, init = () => {}) => {
+  const p = await b.newPage({ viewport: { width: 1024, height: 1366 }, deviceScaleFactor: 2, colorScheme: "dark" });
+  p.on("pageerror", (e) => errors.push(String(e)));
+  p.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  await p.route(URL_ + "/", async (route) => {
+    const res = await route.fetch();
+    const html = (await res.text()).replace("<html lang=\"en\">", '<html lang="en" data-platform="mobile">');
+    await route.fulfill({ response: res, body: html, headers: { ...res.headers(), "content-type": "text/html" } });
+  });
+  await p.addInitScript(tauriStub, snapshot);
+  await p.addInitScript(init);
+  await p.goto(URL_, { waitUntil: "domcontentloaded" });
+  return p;
+};
+const padsOf = (page, sels) =>
+  page.evaluate((list) => {
+    const out = {};
+    for (const sel of list) {
+      const el = document.querySelector(sel);
+      if (!el) continue;
+      const cs = getComputedStyle(el);
+      out[sel] = [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft];
+    }
+    return out;
+  }, sels);
+const EMPTY = { rev: 1, nodes: [], canUndo: false, canRedo: false };
+const pm = await mobilePage(EMPTY);
+await pm.waitForSelector(".pair-screen", { timeout: 15000 });
+const mobileTook = await pm.evaluate(() => ({
+  platform: document.documentElement.dataset.platform ?? null,
+  bg: getComputedStyle(document.querySelector(".app-shell")).backgroundColor,
+}));
+const firstRun = await pm.evaluate(() => ({
+  screen: !!document.querySelector(".pair-screen"),
+  rows: document.querySelectorAll(".vrow").length,
+  outline: !!document.querySelector(".outline-scroll"),
+  title: document.querySelector(".pair-title")?.textContent ?? null,
+  lede: document.querySelector(".pair-lede")?.textContent ?? null,
+  focused: document.activeElement?.classList.contains("pair-input") ?? false,
+}));
+await pm.screenshot({ path: `${OUT}/14-first-run.png` });
+/** Paste `text` into the pairing field as the browser would; whether the default (inserting
+ * it) was cancelled, and what the field and the DOM hold afterwards. */
+const pastePair = (text) =>
+  pm.evaluate((t) => {
+    const input = document.querySelector(".pair-input");
+    input.focus();
+    const dt = new DataTransfer();
+    dt.setData("text/plain", t);
+    const ev = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+    const notCancelled = input.dispatchEvent(ev);
+    return { notCancelled, value: input.value, inDom: document.documentElement.outerHTML.includes(t) };
+  }, text);
+const pairCalls = () => pm.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "sync_pair").map((c) => c.args));
+// A paste: straight to the backend, never into the field or the DOM.
+await pm.evaluate(() => (window.__PF_QA_PAIR_RESULT = { outcome: "paired", hubNodes: 63, hubTemplates: 3, backup: null }));
+const pasted = await pastePair(QA_GOLDEN_CODE);
+await pm.waitForTimeout(100);
+const pastedCall = (await pairCalls()).at(-1);
+// The typed fallback: the field is UNCONTROLLED, so what is typed is never in the DOM, and
+// Pair sends it and empties the field.
+await pm.fill(".pair-input", QA_GOLDEN_CODE);
+const typedInDom = await pm.evaluate((t) => document.documentElement.outerHTML.includes(t), QA_GOLDEN_CODE);
+await pm.getByRole("button", { name: "Pair", exact: true }).click();
+await pm.waitForTimeout(100);
+const typedCall = (await pairCalls()).at(-1);
+const typedAfter = await pm.evaluate((t) => ({ value: document.querySelector(".pair-input").value, inDom: document.documentElement.outerHTML.includes(t) }), QA_GOLDEN_CODE);
+// A refusal: verbatim, and the field keeps focus for the next paste (it is never disabled).
+const PAIR_REFUSAL = "The hub refused this code's credentials — its bearer may have changed since the code was copied. Copy a fresh code on the Mac.";
+await pm.evaluate((e) => {
+  window.__PF_QA_PAIR_ERROR = e;
+  window.__PF_QA_PAIR_DELAY = 400;
+}, PAIR_REFUSAL);
+await pastePair(QA_GOLDEN_CODE.replace("pmrh", "pmrj"));
+await pm.waitForTimeout(120);
+// While the hub is being asked: busy is said (aria-busy, a status line) — the field is NOT
+// disabled and keeps focus (disabling it would blur it, and the next paste would go nowhere).
+const busyView = await pm.evaluate(() => {
+  const input = document.querySelector(".pair-input");
+  return {
+    disabled: input.disabled,
+    ariaBusy: input.getAttribute("aria-busy"),
+    focused: document.activeElement === input,
+    status: document.querySelector(".pair-status")?.textContent ?? null,
+  };
+});
+await pm.waitForSelector(".pair-error", { timeout: 5000 });
+await pm.evaluate(() => (window.__PF_QA_PAIR_DELAY = 0));
+await pm.waitForTimeout(50);
+const refused = await pm.evaluate(() => ({
+  error: document.querySelector(".pair-error")?.textContent ?? null,
+  role: document.querySelector(".pair-error")?.getAttribute("role") ?? null,
+  focused: document.activeElement?.classList.contains("pair-input") ?? false,
+  disabled: document.querySelector(".pair-input").disabled,
+}));
+await pm.screenshot({ path: `${OUT}/14-refused.png` });
+const pairPads = await padsOf(pm, [".pair-card", ".pair-input", ".pair-submit", ".pair-error"]);
+await pm.evaluate(() => (window.__PF_QA_PAIR_ERROR = undefined));
+// A store with an outline of its own: the backend asks first; the ask states both counts
+// and where the backup goes; "Replace and pair" re-sends THE SAME code, confirmed.
+await pm.evaluate(() => (window.__PF_QA_PAIR_RESULT = { outcome: "confirm", preview: { hubNodes: 63, hubTemplates: 3, localNodes: 11046, localTemplates: 3 } }));
+await pastePair(QA_GOLDEN_CODE);
+await pm.waitForSelector(".pair-ask", { timeout: 5000 });
+const ask = await pm.evaluate((t) => ({
+  text: document.querySelector(".pair-ask")?.textContent.replace(/\s+/g, " ").trim() ?? null,
+  inDom: document.documentElement.outerHTML.includes(t),
+}), QA_GOLDEN_CODE);
+await pm.screenshot({ path: `${OUT}/14-confirm.png` });
+Object.assign(pairPads, await padsOf(pm, [".pair-ask", ".pair-ask .mini-btn"]));
+const callsAtAsk = (await pairCalls()).length;
+await pm.evaluate(() => (window.__PF_QA_PAIR_RESULT = { outcome: "paired", hubNodes: 63, hubTemplates: 3, backup: "/c/Archive/pre-join-x.json" }));
+await pm.getByRole("button", { name: "Replace and pair" }).click();
+await pm.waitForTimeout(100);
+const confirmedCall = (await pairCalls()).at(-1);
+// Joining: the screen says it is fetching the outline…
+await pm.evaluate(() => {
+  window.__PF_QA_SYNC_CONFIG = { url: "http://127.0.0.1:47011", accessClientId: "", enabled: true, hasBearer: true, hasAccessSecret: false, deviceId: "d", mode: "join", phase: "joinPending", attention: null, canSeed: false, canPair: true, canCopyPairing: false };
+  window.__PF_QA_EVENT("sync://config", null);
+});
+await pm.waitForTimeout(150);
+const joiningView = await pm.evaluate(() => ({
+  screen: !!document.querySelector(".pair-screen"),
+  status: document.querySelector(".pair-status")?.textContent ?? null,
+  field: !!document.querySelector(".pair-input"),
+  banner: !!document.querySelector(".join-pending"),
+}));
+// …and goes away by itself when the joined outline lands.
+await pm.evaluate(() => {
+  const T = 1700000000;
+  const n = (id, parent, position, text) => ({ id, parent, position, text, note: "", kind: "bulletPoint", isCompleted: false, completedAt: null, isHighlighted: false, createdAt: T, updatedAt: T, boldRanges: [], italicRanges: [], underlineRanges: [], focusPosition: null, stage: "planning", prefersExecuting: false });
+  window.__PF_QA_DELTA([{ type: "upsert", node: n("j1", null, 1024, "Joined root") }], "sync-bootstrap");
+});
+await pm.waitForTimeout(200);
+const joinedView = await pm.evaluate(() => ({
+  screen: !!document.querySelector(".pair-screen"),
+  rows: [...document.querySelectorAll(".node-row")].map((r) => r.textContent.trim()),
+}));
+// Mobile Settings: no Data section, no Finder.
+await pm.evaluate(() => {
+  window.__PF_QA_SYNC_CONFIG = { ...window.__PF_QA_SYNC_CONFIG, phase: "joined" };
+  window.__PF_QA_EVENT("sync://config", null);
+});
+await pm.locator(".topbar .bar-btn", { hasText: "⚙" }).click();
+await pm.waitForSelector(".settings-panel", { timeout: 5000 });
+await pm.waitForTimeout(150);
+const mobileSettings = await pm.evaluate(() => {
+  const panel = document.querySelector(".settings-panel");
+  return {
+    sections: [...panel.querySelectorAll(".settings-section")].map((s) => s.textContent.trim()),
+    finder: [...panel.querySelectorAll("button")].some((b) => /Finder/.test(b.textContent)),
+    server: panel.querySelector(".sync-server")?.textContent ?? null,
+    repair: [...panel.querySelectorAll("button")].some((b) => b.textContent.trim() === "Paste a fresh pairing code"),
+    fields: panel.querySelectorAll(".settings-row-stack input").length,
+  };
+});
+await pm.screenshot({ path: `${OUT}/14-mobile-settings.png` });
+
+// No flash: a store whose phase is still on its way paints NO pairing screen — sampled
+// every frame while `sync_phase` takes 300 ms (here the answer is "joined", with no rows).
+const np = await mobilePage(EMPTY, () => {
+  window.__PF_QA_PHASE_DELAY = 300;
+  window.__PF_QA_SYNC_CONFIG = { phase: "joined" };
+});
+const flashed = await np.evaluate(
+  () =>
+    new Promise((resolve) => {
+      let seen = false;
+      const t0 = performance.now();
+      const tick = () => {
+        if (document.querySelector(".pair-screen")) seen = true;
+        if (performance.now() - t0 < 700) requestAnimationFrame(tick);
+        else resolve({ seen, shell: !!document.querySelector(".app-shell") });
+      };
+      tick();
+    }),
+);
+await np.close();
+
+const pairChecksMobile = [
+  ["mobile: the page IS mobile (data-platform stamped, the solid #151515 background)", mobileTook.platform === "mobile" && mobileTook.bg === "rgb(21, 21, 21)"],
+  ["mobile: an empty unconfigured store opens on the pairing screen — no rows, no outline (no +), the field focused", firstRun.screen && firstRun.rows === 0 && !firstRun.outline && firstRun.title === "Pair with your Mac" && /Copy pairing code\. Then paste it here\./.test(firstRun.lede ?? "") && firstRun.focused],
+  ["mobile: a paste is CANCELLED (defaultPrevented), the field stays empty, the code never in the DOM", pasted.notCancelled === false && pasted.value === "" && !pasted.inDom],
+  ["mobile: …and goes straight to sync_pair {code, expected: unconfigured, confirmed: false, fromPaste: true}", pastedCall?.code === QA_GOLDEN_CODE && pastedCall.expected === "unconfigured" && pastedCall.confirmed === false && pastedCall.fromPaste === true],
+  ["mobile: a TYPED code is never in the DOM (an uncontrolled field); Pair sends it (fromPaste: false) and empties the field", !typedInDom && typedCall?.code === QA_GOLDEN_CODE && typedCall.fromPaste === false && typedAfter.value === "" && !typedAfter.inDom],
+  ["mobile: while the hub is asked the field says busy (aria-busy, a status line) and is NOT disabled — it keeps focus", busyView.disabled === false && busyView.ariaBusy === "true" && busyView.focused && busyView.status === "Checking the code with the hub…"],
+  ["mobile: a refusal is shown verbatim (role=alert) and the field keeps focus — never disabled", refused.error === PAIR_REFUSAL && refused.role === "alert" && refused.focused && refused.disabled === false],
+  ["mobile: a store with its own outline is ASKED first: both counts, the templates, where the backup goes and that it needs a Mac — no code in the DOM, nothing more sent", /^Replace this device's 11046 nodes and 3 prompt templates with the hub's 63 nodes and 3 templates\? Everything here is backed up first, to pre-join-….json in this app's own storage — getting it back from there needs a Mac\./.test(ask.text ?? "") && !ask.inDom && callsAtAsk === 4],
+  ["mobile: …Replace and pair re-sends the SAME code, confirmed", confirmedCall?.code === QA_GOLDEN_CODE && confirmedCall.confirmed === true && confirmedCall.fromPaste === true],
+  ["mobile: every padded box of the pairing screen is padded equally on all four sides (computed)", [".pair-card", ".pair-input", ".pair-submit", ".pair-error", ".pair-ask", ".pair-ask .mini-btn"].every((k) => pairPads[k] && new Set(pairPads[k]).size === 1 && pairPads[k][0] !== "0px")],
+  ["mobile: joinPending with no rows: the screen says it is fetching the hub's outline (63 nodes) — no field, no banner", joiningView.screen && joiningView.status === "Joining — fetching the hub's outline (63 nodes)…" && !joiningView.field && !joiningView.banner],
+  ["mobile: …and goes away by itself when the joined outline lands", !joinedView.screen && joinedView.rows.some((t) => t.includes("Joined root"))],
+  ["mobile: Settings has no Data section and no Finder; the server is read-only, a fresh code can be pasted", !mobileSettings.sections.includes("Data") && !mobileSettings.finder && mobileSettings.server === "Server http://127.0.0.1:47011" && mobileSettings.repair && mobileSettings.fields === 0],
+  ["mobile: no pairing screen is ever painted while the phase is still unknown", flashed.shell && !flashed.seen],
+];
+
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
 const distinct = (xs) => new Set(xs.filter((v) => v != null)).size;
 // The tick's ink as a fraction of its own circle's diameter — the one number that says
@@ -3554,6 +3857,7 @@ const checks = [
   ...dockChecks,
   ...syncChecks,
   ...conflictChecks,
+  ...pairChecksMobile,
   ["no page errors", errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -3588,6 +3892,7 @@ console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stW
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
 console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsaved, syncResaved, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveAskJoined, syncLeaveAfterPhase, syncLeaveAskSeeded, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads, syncInsets }));
+console.log("pair    :", JSON.stringify({ syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed }));
 console.log("conflict:", JSON.stringify({ kIndicator, kOpen, kPads, kInsets, kRest, kHover, kAfter, kCopy, kCopyTpl, kDismiss, kSameCount, kAsk, kAskPads, kAll, kGone, kBoth }));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();

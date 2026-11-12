@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { FocusPane } from "./components/FocusPane";
 import { OutlineView } from "./components/OutlineView";
+import { PairScreen } from "./components/PairScreen";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { TemplateEditor } from "./components/TemplateEditor";
 import { TopBar } from "./components/TopBar";
@@ -31,7 +32,9 @@ import {
 } from "./state/templateEditor";
 import { useWindowState } from "./state/windowState";
 import { useSync } from "./state/sync";
+import { useNotice } from "./state/notice";
 import { isMobile, MOBILE_BACKGROUND } from "./lib/platform";
+import { looksLikePairingCode, PAIRING_CODE_REFUSED } from "./lib/pairingCode";
 
 /** While a Join waits for the hub's outline, say so — rather than show an empty outline
  * that invites "let me import my backup" (an import is refused until it has landed). */
@@ -44,6 +47,35 @@ function JoinPendingBanner() {
       you type meanwhile is kept and sent after it.
     </div>
   );
+}
+
+/** A transient in-app notice (`state/notice.ts`): something the app declined to do. */
+function AppNotice() {
+  const text = useNotice((s) => s.text);
+  if (!text) return null;
+  return (
+    <div className="app-notice" role="status" onClick={() => useNotice.getState().clear()}>
+      {text}
+    </div>
+  );
+}
+
+/** A pairing code may be pasted (or dropped) in ONE place, the pairing field
+ * (`[data-pair-field]`): anywhere else — a row, a note, a template, a settings field — it
+ * would become outline data, synced everywhere and kept in the hub's append-only log, with
+ * the hub's bearer and Access secret inside it (attack-security M2). Window-level and
+ * CAPTURE phase, so it is decided before any editor's own handler (React listens below the
+ * window), on the Mac and the iPad alike. */
+function refuseStrayPairingCode(e: ClipboardEvent | DragEvent) {
+  const t = e.target instanceof Element ? e.target : null;
+  if (t?.closest("[data-pair-field]")) return;
+  const data = "clipboardData" in e ? e.clipboardData : e.dataTransfer;
+  const text = data?.getData("text/plain") ?? "";
+  if (!looksLikePairingCode(text)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  e.stopImmediatePropagation();
+  useNotice.getState().show(PAIRING_CODE_REFUSED);
 }
 
 /** Keys while a NODE selection is live (nothing is first responder then) — the
@@ -224,6 +256,15 @@ export default function App() {
   // A structural change can move/remove selection members — re-resolve.
   useEffect(() => {
     return subscribeStructure(() => useSelection.getState().refresh());
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener("paste", refuseStrayPairingCode, true);
+    window.addEventListener("drop", refuseStrayPairingCode, true);
+    return () => {
+      window.removeEventListener("paste", refuseStrayPairingCode, true);
+      window.removeEventListener("drop", refuseStrayPairingCode, true);
+    };
   }, []);
 
   // A press anywhere outside the selection ends it (see the handler for the two presses
@@ -412,21 +453,36 @@ export default function App() {
   } as React.CSSProperties;
 
   const focusLayout = useWindowState((s) => s.focusPaneLayout);
+  const phase = useSync((s) => s.phase);
+  const nodes = useSyncExternalStore(subscribeStructure, () => mirror.nodeCount());
+  // Mobile's first run (Phase 8.3): an EMPTY store that has not joined yet (or is waiting
+  // for its first pull) shows the pairing screen in place of the outline — no "+", nothing
+  // to type into. Only once the phase is KNOWN: a joined device must never flash it while
+  // `sync_phase` is still on its way.
+  const showPair =
+    isMobile && nodes === 0 && (phase === "unconfigured" || phase === "joinPending");
 
   if (!ready) return <div className="app-shell" style={shellStyle} />;
   return (
     <div className="app-shell" style={shellStyle}>
       <TopBar />
-      <JoinPendingBanner />
-      {/* The focus pane and the outline share a grid whose areas restack: "top" stacks
-          them (focus strip above outline), "sidebar" puts them side by side (focus left).
-          Both stay MOUNTED across the switch, so it never remounts the outline. */}
-      <div className={"app-body" + (focusLayout === "sidebar" ? " sidebar" : "")}>
-        <FocusPane />
-        <OutlineView />
-      </div>
+      {showPair ? (
+        <PairScreen joining={phase === "joinPending"} />
+      ) : (
+        <>
+          <JoinPendingBanner />
+          {/* The focus pane and the outline share a grid whose areas restack: "top" stacks
+              them (focus strip above outline), "sidebar" puts them side by side (focus left).
+              Both stay MOUNTED across the switch, so it never remounts the outline. */}
+          <div className={"app-body" + (focusLayout === "sidebar" ? " sidebar" : "")}>
+            <FocusPane />
+            <OutlineView />
+          </div>
+        </>
+      )}
       <SettingsPanel />
       <TemplateEditor />
+      <AppNotice />
     </div>
   );
 }
