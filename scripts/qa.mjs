@@ -4135,6 +4135,419 @@ const pairChecksMobile = [
   ["fold: a window that loads with the store's join-fold mark folds the whole outline — only the roots (the Mac too)", foldAtLoad.taken >= 1 && foldAtLoad.rows.length === 2 && foldAtLoad.rows[0].includes("Fold root") && foldAtLoad.rows[1].includes("Fold second root")],
 ];
 
+// ---- 16. Pointer gestures (Phase 10) -----------------------------------------------------
+// The four gestures — the glyph's drill/toggle/reorder machine, the multi-select sweep, the
+// focus pane's handle and the resize grip — arm on POINTER events for a mouse, and every
+// other press still reaches them through the compat mousedown. What the sections above
+// already drive passes whichever path runs a gesture, so this section pins two things. Part
+// A, written against the mouse code before the port and passing on both sides of it: the
+// behaviour the port must keep that nothing above asserts — a drop that is RELEASED (every
+// drag above Escapes first), the glide suppression around it, a block drop, a non-member
+// press ending a selection, Escape during a sweep, the native text range inside one row,
+// shift-click and shift-sweep, a release outside the window, :hover during a drag, the top
+// dock's grip and its snap, edge auto-scroll. Part B, landing with each conversion: that the
+// pointer path is the one running — a pointercancel aborts, a foreign pointerId is ignored, a
+// touch arms nothing, a press no pointerdown armed still works, and the pointerdown is never
+// cancelled. Its own pages: the main fixture (`xp`, whose rows the sweeps above anchor on),
+// eighty rows for auto-scroll (`lp`), and a focus pane with three short rows (`fq`).
+const gesture = await (async () => {
+  const checks = [];
+  const log = {};
+  const WIN = (over = {}) => ({
+    collapsed: [], hideCompleted: false, fontSize: 16, drill: null, focusPaneExpanded: false,
+    focusPaneLayout: "top", focusSidebarWidth: 260, focusTopHeight: "auto", ...over,
+  });
+  const newPage = async (nodes, win, switcher = false) => {
+    const pg = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+    pg.on("pageerror", (e) => errors.push(String(e)));
+    pg.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
+    await pg.addInitScript(tauriStub, { rev: 1, nodes, canUndo: false, canRedo: false });
+    await pg.addInitScript(
+      (seed) => {
+        localStorage.setItem("pf.win.main", JSON.stringify(seed.win));
+        if (seed.switcher) localStorage.setItem("pf.focusDockSwitcher", "1");
+        // Every pointerdown the page sees, so a synthetic pointercancel can name the REAL
+        // press's pointerId instead of assuming one. Observes only.
+        window.__PF_QA_PDOWN = [];
+        window.addEventListener("pointerdown", (e) => window.__PF_QA_PDOWN.push({ id: e.pointerId, type: e.pointerType, trusted: e.isTrusted }), true);
+      },
+      { win, switcher },
+    );
+    await pg.goto(URL_, { waitUntil: "domcontentloaded" });
+    await pg.waitForSelector(".node-row", { timeout: 15000 });
+    await pg.addStyleTag({ content: "html,body{background:#101014 !important}" });
+    await pg.waitForTimeout(450);
+    return pg;
+  };
+  const READS = /^(snapshot|get_settings|get_setting|log_msg|plugin:event\|.*|sync_status|sync_get_config|sync_phase|prompt_templates|take_join_fold|migrate_focus_order)$/;
+  /** Every invoke since `n` that is not a read — what a gesture asked the store to DO. */
+  const doneSince = (pg, n) => pg.evaluate((k) => window.__PF_QA_CALLS.slice(k), n).then((cs) => cs.filter((c) => !READS.test(c.cmd)));
+  const callCount = (pg) => pg.evaluate(() => window.__PF_QA_CALLS.length);
+  const rowIn = (pg, text) => pg.locator(".node-row", { hasText: text }).first();
+  const glyphIn = (pg, text) => rowIn(pg, text).locator(".glyph-slot").first();
+  const centre = async (loc) => {
+    const bb = await loc.boundingBox();
+    return { x: bb.x + bb.width / 2, y: bb.y + bb.height / 2, bb };
+  };
+  const selectedIn = (pg) =>
+    pg.evaluate(() =>
+      [...document.querySelectorAll(".node-row.selected")].map((r) =>
+        r.classList.contains("kind-line") ? "(divider)" : (r.querySelector(".node-text-wrap, .node-text-static")?.textContent.trim() ?? ""),
+      ),
+    );
+  const focusedIn = (pg) =>
+    pg.evaluate(() => {
+      const row = document.activeElement?.closest?.(".node-row");
+      return row ? row.innerText.trim().split("\n")[0] : null;
+    });
+  const caretIn = async (pg, text) => {
+    await rowIn(pg, text).locator(".node-text-wrap").first().click();
+    await pg.waitForTimeout(120);
+  };
+  const ghosts = (pg) => pg.locator(".drag-ghost").count();
+  /** Sweep from `from`'s text to `to`'s row and release, leaving the selection live. */
+  const selectIn = async (pg, from, to) => {
+    const a = await rowIn(pg, from).locator(".node-text-wrap").first().boundingBox();
+    const t = await rowIn(pg, to).boundingBox();
+    await pg.mouse.move(a.x + 8, a.y + a.height / 2);
+    await pg.mouse.down();
+    await pg.mouse.move(t.x + 120, t.y + t.height / 2, { steps: 8 });
+    await pg.waitForTimeout(60);
+    await pg.mouse.up();
+    await pg.waitForTimeout(60);
+    return selectedIn(pg);
+  };
+  /** A still press and release at a locator's centre. */
+  const stillPress = async (pg, loc) => {
+    const c = await centre(loc);
+    await pg.mouse.move(c.x, c.y);
+    await pg.mouse.down();
+    await pg.mouse.up();
+    await pg.waitForTimeout(120);
+  };
+
+  // ---- A. the main fixture -------------------------------------------------------------
+  const xp = await newPage(NODES, WIN());
+
+  // G1 — a drag that is RELEASED commits the projected drop (every glyph drag above presses
+  // Escape first). Tail node into the top quarter of Prompt drafts: the gap above it, after
+  // the root divider, which cannot parent — so a root move after n2.
+  let n0 = await callCount(xp);
+  const tailG = await centre(glyphIn(xp, "Tail node"));
+  const promptBox = await rowIn(xp, "Prompt drafts").boundingBox();
+  await xp.mouse.move(tailG.x, tailG.y);
+  await xp.mouse.down();
+  await xp.mouse.move(tailG.x, promptBox.y + promptBox.height * 0.25, { steps: 8 });
+  await xp.waitForTimeout(60);
+  const g1During = await ghosts(xp);
+  await xp.mouse.up();
+  await xp.waitForTimeout(150);
+  const g1 = { during: g1During, after: await ghosts(xp), done: await doneSince(xp, n0) };
+  checks.push(["gesture G1: a glyph drag RELEASED over a row commits one move_node_to — the projected drop, {n4, root, after n2} — and the ghost goes", g1.during === 1 && g1.after === 0 && g1.done.length === 1 && g1.done[0].cmd === "move_node_to" && g1.done[0].args.node === "n4" && g1.done[0].args.newParent === null && g1.done[0].args.after === "n2"]);
+
+  // G3 — a MEMBER's glyph released drops the whole block.
+  await selectIn(xp, SEL_A, SEL_B);
+  n0 = await callCount(xp);
+  const memberG = await centre(glyphIn(xp, SEL_B));
+  const tailBox = await rowIn(xp, "Tail node").boundingBox();
+  await xp.mouse.move(memberG.x, memberG.y);
+  await xp.mouse.down();
+  await xp.mouse.move(memberG.x, tailBox.y + tailBox.height * 0.8, { steps: 8 });
+  await xp.waitForTimeout(60);
+  await xp.mouse.up();
+  await xp.waitForTimeout(150);
+  const g3 = await doneSince(xp, n0);
+  checks.push(["gesture G3: a member's glyph released drops the BLOCK — one move_block_to {ids: [n1a, n1b]}", g3.length === 1 && g3[0].cmd === "move_block_to" && JSON.stringify(g3[0].args.ids) === '["n1a","n1b"]']);
+  await xp.keyboard.press("Escape");
+  await xp.waitForTimeout(80);
+
+  // G4 — with A..B live, pressing a NON-member's glyph ends the selection (the outside-press
+  // clear still runs for a glyph press) and drags just that node.
+  await selectIn(xp, SEL_A, SEL_B);
+  await xp.mouse.move(tailG.x, tailG.y);
+  await xp.mouse.down();
+  await xp.mouse.move(tailG.x, promptBox.y + promptBox.height / 2, { steps: 8 });
+  await xp.waitForTimeout(60);
+  const g4 = { selected: (await selectedIn(xp)).length, ghost: await xp.locator(".drag-ghost").innerText().catch(() => null) };
+  await xp.keyboard.press("Escape");
+  await xp.mouse.up();
+  await xp.waitForTimeout(80);
+  checks.push(["gesture G4: with a selection live, pressing a NON-member's glyph ends it and drags only that node", g4.selected === 0 && g4.ghost?.trim() === "Tail node"]);
+
+  // G5 — a checkbox glyph clicked while another row has the caret: ONE toggle, and the caret
+  // stays where it was (the glyph's mousedown preventDefault).
+  await caretIn(xp, "After the nested divider");
+  n0 = await callCount(xp);
+  await glyphIn(xp, SEL_B).click();
+  await xp.waitForTimeout(150);
+  const g5 = { done: await doneSince(xp, n0), focused: await focusedIn(xp) };
+  checks.push(["gesture G5: clicking a checkbox's glyph toggles it ONCE and leaves the caret in the row that had it", g5.done.length === 1 && g5.done[0].cmd === "toggle_completed" && g5.done[0].args.node === "n1b" && g5.focused === "After the nested divider"]);
+  await glyphIn(xp, SEL_B).click(); // and back, so the fixture is as it was
+  await xp.waitForTimeout(600);
+
+  // G7 — Escape DURING a sweep (the sweep's own handler, not the selection keys' one) ends
+  // it: nothing selected, the outline selectable again, and later moves select nothing.
+  const aText = await rowIn(xp, SEL_A).locator(".node-text-wrap").first().boundingBox();
+  const bRow = await rowIn(xp, SEL_B).boundingBox();
+  await xp.mouse.move(aText.x + 8, aText.y + aText.height / 2);
+  await xp.mouse.down();
+  await xp.mouse.move(bRow.x + 120, bRow.y + bRow.height / 2, { steps: 8 });
+  await xp.waitForTimeout(60);
+  const g7During = (await selectedIn(xp)).length;
+  await xp.keyboard.press("Escape");
+  await xp.waitForTimeout(60);
+  const g7Esc = { selected: (await selectedIn(xp)).length, selecting: await xp.locator(".selecting-nodes").count() };
+  await xp.mouse.move(promptBox.x + 120, promptBox.y + promptBox.height / 2, { steps: 6 });
+  await xp.waitForTimeout(60);
+  const g7Later = (await selectedIn(xp)).length;
+  await xp.mouse.up();
+  await xp.waitForTimeout(60);
+  checks.push(["gesture G7: Escape during a sweep ends it — nothing selected, text selectable again, and later moves select nothing", g7During >= 2 && g7Esc.selected === 0 && g7Esc.selecting === 0 && g7Later === 0]);
+
+  // G8 — inside ONE row, a press in the live editor still drags out a native text range (the
+  // sweep is passive until the pointer leaves the row's band).
+  await caretIn(xp, SEL_A);
+  const edBox = await rowIn(xp, SEL_A).locator(".node-text-wrap").first().boundingBox();
+  await xp.mouse.move(edBox.x + 8, edBox.y + edBox.height / 2);
+  await xp.mouse.down();
+  await xp.mouse.move(edBox.x + 32, edBox.y + edBox.height / 2, { steps: 4 });
+  await xp.waitForTimeout(60);
+  const g8 = { native: await xp.evaluate(() => String(document.getSelection())), selected: (await selectedIn(xp)).length };
+  await xp.mouse.up();
+  await xp.waitForTimeout(60);
+  checks.push(["gesture G8: a press in the live editor dragged sideways inside its row selects TEXT, not nodes", g8.native.length > 0 && g8.selected === 0]);
+
+  // G9 — shift-click from the caret makes a node range; a shift-sweep extends from the anchor
+  // that survives it (dragging back up keeps n1a and moves the head to n1b).
+  await caretIn(xp, SEL_A);
+  await rowIn(xp, "After the nested divider").locator(".node-text-wrap").first().click({ modifiers: ["Shift"] });
+  await xp.waitForTimeout(120);
+  const g9Click = await selectedIn(xp);
+  const dText = await rowIn(xp, "After the nested divider").locator(".node-text-wrap").first().boundingBox();
+  await xp.keyboard.down("Shift");
+  await xp.mouse.move(dText.x + 8, dText.y + dText.height / 2);
+  await xp.mouse.down();
+  await xp.mouse.move(bRow.x + 120, bRow.y + bRow.height / 2, { steps: 8 });
+  await xp.waitForTimeout(60);
+  await xp.mouse.up();
+  await xp.keyboard.up("Shift");
+  await xp.waitForTimeout(60);
+  const g9Sweep = await selectedIn(xp);
+  await xp.keyboard.press("Escape");
+  await xp.waitForTimeout(60);
+  checks.push(["gesture G9: shift-click from the caret selects the range n1a…n1d", JSON.stringify(g9Click) === JSON.stringify([SEL_A + " to add a node", SEL_B, "(divider)", "After the nested divider"])]);
+  checks.push(["gesture G9: …and a shift-sweep from there back up keeps anchor n1a, moving the head to n1b", JSON.stringify(g9Sweep) === JSON.stringify([SEL_A + " to add a node", SEL_B])]);
+
+  // G10 — a glyph drag released OUTSIDE the window still commits.
+  n0 = await callCount(xp);
+  await xp.mouse.move(tailG.x, tailG.y);
+  await xp.mouse.down();
+  await xp.mouse.move(-30, promptBox.y + promptBox.height * 0.25, { steps: 8 });
+  await xp.waitForTimeout(60);
+  await xp.mouse.up();
+  await xp.waitForTimeout(150);
+  const g10 = { done: await doneSince(xp, n0), ghost: await ghosts(xp) };
+
+  // G11 — no pointer capture for a mouse: mid drag, the pressed glyph does NOT keep :hover
+  // once the pointer has left it.
+  await xp.mouse.move(tailG.x, tailG.y);
+  await xp.mouse.down();
+  await xp.mouse.move(promptBox.x + 300, promptBox.y + promptBox.height / 2, { steps: 8 });
+  await xp.waitForTimeout(60);
+  const g11Glyph = await xp.evaluate(() => {
+    const row = [...document.querySelectorAll(".node-row")].find((r) => r.textContent.includes("Tail node"));
+    return { hover: row.querySelector(".glyph-slot").matches(":hover"), ghost: !!document.querySelector(".drag-ghost") };
+  });
+  await xp.keyboard.press("Escape");
+  await xp.mouse.up();
+  await xp.waitForTimeout(80);
+
+  // G2 — LAST on this page, since the staged delta moves n4: a drop that changes the parent
+  // arms `suppressGlideOnce`, so the store's delta for it does not glide the row. Two levels
+  // right of "child of the prompt" makes n4 that row's sibling under n3b.
+  n0 = await callCount(xp);
+  const kidBox = await rowIn(xp, "child of the prompt").boundingBox();
+  await xp.mouse.move(tailG.x, tailG.y);
+  await xp.mouse.down();
+  await xp.mouse.move(tailG.x + 44, kidBox.y + kidBox.height * 0.8, { steps: 8 });
+  await xp.waitForTimeout(60);
+  await xp.mouse.up();
+  const g2Move = (await doneSince(xp, n0)).find((c) => c.cmd === "move_node_to");
+  const g2Rec = g2Move && {
+    ...NODES.find((n) => n.id === "n4"),
+    parent: g2Move.args.newParent,
+    position: g2Move.args.after ? NODES.find((n) => n.id === g2Move.args.after).position + 512 : -1024,
+  };
+  const g2Glided = g2Rec
+    ? await xp.evaluate(async (rec) => {
+        // The store's answer, as soon as it could arrive: the caller's own delta.
+        window.__PF_QA_DELTA([{ type: "upsert", node: rec }], "main");
+        let seen = !!document.querySelector(".node-row.gliding, .node-row.glide-arm");
+        for (let i = 0; i < 5; i++) {
+          await new Promise((r) => requestAnimationFrame(r));
+          seen ||= !!document.querySelector(".node-row.gliding, .node-row.glide-arm");
+        }
+        return seen;
+      }, g2Rec)
+    : null;
+  checks.push(["gesture G2: a released drop that reparents the node arms the glide suppression — its delta lands with no glide", g2Move?.args.newParent === "n3b" && g2Glided === false]);
+  checks.push(["gesture G10: a glyph drag released OUTSIDE the window still commits its one move_node_to", g10.done.length === 1 && g10.done[0].cmd === "move_node_to" && g10.done[0].args.node === "n4" && g10.ghost === 0]);
+  log.a = { g1, g3, g4, g5, g7: { g7During, g7Esc, g7Later }, g8, g9: { g9Click, g9Sweep }, g10, g11Glyph, g2: { move: g2Move?.args, glided: g2Glided } };
+
+  // ---- A. the focus pane: handle, grips, both docks --------------------------------------
+  const PANE_NODES = placePinned([
+    node("q1", null, 0, "Pinned one", "checkbox", { isHighlighted: true }),
+    node("q2", null, 1024, "Pinned two", "checkbox", { isHighlighted: true }),
+    node("q3", null, 2048, "Pinned three", "checkbox", { isHighlighted: true }),
+    node("q4", null, 3072, "Outline row A", "bulletPoint"),
+    node("q5", null, 4096, "Outline row B", "bulletPoint"),
+    node("q6", null, 5120, "Outline row C", "bulletPoint"),
+  ]);
+  // Sidebar dock, open; the stage bars hidden so the top dock's three rows stay short (its
+  // snap needs room under the 60% cap); the switcher on, so the top dock can be walked.
+  const fq = await newPage(PANE_NODES, WIN({ focusPaneExpanded: true, focusPaneLayout: "sidebar", focusStagesHidden: ["q1", "q2", "q3"] }), true);
+  const handleOf = (title) => fq.locator(".focus-row", { hasText: title }).locator(".focus-handle");
+  const grip = fq.locator(".focus-resize-handle");
+  const persisted = () => fq.evaluate(() => JSON.parse(localStorage.getItem("pf.win.main") ?? "{}"));
+
+  // G6 — a still press on a handle or on the grip keeps the outline's caret and sends nothing.
+  await caretIn(fq, "Outline row A");
+  n0 = await callCount(fq);
+  await stillPress(fq, handleOf("Pinned two"));
+  const g6Handle = await focusedIn(fq);
+  await stillPress(fq, grip);
+  const g6 = { handle: g6Handle, grip: await focusedIn(fq), done: await doneSince(fq, n0) };
+  checks.push(["gesture G6: a still press on a pane handle, or on the grip, keeps the outline's caret and sends nothing", g6.handle === "Outline row A" && g6.grip === "Outline row A" && g6.done.length === 0]);
+
+  // G6b — and with a node selection live, either press ENDS it: the window's outside-press
+  // clear must still get its mousedown (a cancelled pointerdown would starve it).
+  const g6bSel = await selectIn(fq, "Outline row A", "Outline row B");
+  await stillPress(fq, handleOf("Pinned two"));
+  const g6bHandle = (await selectedIn(fq)).length;
+  await selectIn(fq, "Outline row A", "Outline row B");
+  await stillPress(fq, grip);
+  const g6bGrip = (await selectedIn(fq)).length;
+  checks.push(["gesture G6b: with a selection live, a press on a pane handle ends it, and so does a press on the grip", g6bSel.length === 2 && g6bHandle === 0 && g6bGrip === 0]);
+
+  // G10 (grip) — released outside the window, the sidebar grip commits its clamped width.
+  let gc = await centre(grip);
+  await fq.mouse.move(gc.x, gc.y);
+  await fq.mouse.down();
+  await fq.mouse.move(1200, gc.y, { steps: 8 });
+  await fq.mouse.up();
+  await fq.waitForTimeout(350); // the 250ms persist debounce
+  const g10Grip = (await persisted()).focusSidebarWidth;
+  checks.push(["gesture G10: …and the sidebar grip released outside the window commits its clamped width, 640", g10Grip === 640]);
+
+  // G11 (grip) — dragged past its 180 floor, the grip stops while the pointer goes on: the
+  // grip no longer matches :hover (a captured pointer would keep it lit).
+  gc = await centre(grip);
+  await fq.mouse.move(gc.x, gc.y);
+  await fq.mouse.down();
+  await fq.mouse.move(gc.x - 600, gc.y, { steps: 8 });
+  await fq.waitForTimeout(60);
+  const g11Grip = await fq.evaluate(() => ({ hover: document.querySelector(".focus-resize-handle").matches(":hover"), w: Math.round(document.querySelector(".focus-pane-shell").getBoundingClientRect().width) }));
+  await fq.mouse.up();
+  await fq.waitForTimeout(350);
+  checks.push(["gesture G11: no pointer capture for a mouse — mid drag, neither the pressed glyph nor the clamped grip keeps :hover", g11Glyph.ghost && !g11Glyph.hover && g11Grip.w === 180 && !g11Grip.hover]);
+
+  // G12 — the TOP dock's grip (live on mobile): from content-fit, +40 commits a fixed height;
+  // a drag ending within 12px of the content snaps back to "auto".
+  await fq.locator('button[aria-label="Switch focus pane layout"]').click();
+  await fq.mouse.move(1000, 700);
+  await fq.waitForTimeout(500);
+  const topGeom = () =>
+    fq.evaluate(() => {
+      const shell = document.querySelector(".focus-pane-shell");
+      const pane = shell.querySelector(".focus-pane");
+      const rows = pane.querySelectorAll(".focus-row");
+      const last = rows[rows.length - 1].getBoundingClientRect();
+      const body = shell.closest(".app-body").getBoundingClientRect();
+      return {
+        h: shell.getBoundingClientRect().height,
+        content: last.bottom - pane.getBoundingClientRect().top + pane.scrollTop + 6,
+        maxH: Math.round(body.height * 0.6),
+        cls: shell.className,
+        snapping: shell.classList.contains("snapping"),
+      };
+    });
+  const g12Start = await topGeom();
+  gc = await centre(grip);
+  await fq.mouse.move(gc.x, gc.y);
+  await fq.mouse.down();
+  await fq.mouse.move(gc.x, gc.y + 40, { steps: 6 });
+  await fq.mouse.up();
+  await fq.waitForTimeout(450);
+  const g12Fixed = { ...(await topGeom()), saved: (await persisted()).focusTopHeight };
+  gc = await centre(grip);
+  await fq.mouse.move(gc.x, gc.y);
+  await fq.mouse.down();
+  await fq.mouse.move(gc.x, gc.y + (g12Start.content + 4 - g12Fixed.h), { steps: 6 });
+  await fq.waitForTimeout(60);
+  const g12Snapping = await topGeom();
+  await fq.mouse.up();
+  await fq.waitForTimeout(450);
+  const g12Auto = { ...(await topGeom()), saved: (await persisted()).focusTopHeight };
+  checks.push(["gesture G12: the top dock's grip dragged +40 from content-fit commits a FIXED height (room under the cap checked first)", g12Start.h + 40 < g12Start.maxH && g12Start.content + 24 < g12Start.maxH && / fixed-top/.test(g12Fixed.cls) && typeof g12Fixed.saved === "number" && Math.abs(g12Fixed.saved - (g12Start.h + 40)) <= 1]);
+  checks.push(["gesture G12: …and dragged back to within 12px of its content it shows .snapping, then commits \"auto\"", g12Snapping.snapping && g12Auto.saved === "auto" && !/ fixed-top/.test(g12Auto.cls) && !/snapping/.test(g12Auto.cls)]);
+  log.pane = { g6, g6b: { g6bSel, g6bHandle, g6bGrip }, g10Grip, g11Grip, g12: { g12Start, g12Fixed, g12Snapping, g12Auto } };
+
+  // ---- A. edge auto-scroll -----------------------------------------------------------------
+  const LONG = Array.from({ length: 80 }, (_, i) => node(`r${i}`, null, i * 1024, `Row ${String(i).padStart(2, "0")}`, "bulletPoint"));
+  const lp = await newPage(LONG, WIN());
+  const scroll = () =>
+    lp.evaluate(() => {
+      const s = document.querySelector(".outline-scroll");
+      return { top: s.scrollTop, max: s.scrollHeight - s.clientHeight };
+    });
+  const pollScroll = async (min) => {
+    const t0 = Date.now();
+    let s = await scroll();
+    while (s.top < min && Date.now() - t0 < 2500) {
+      await lp.waitForTimeout(50);
+      s = await scroll();
+    }
+    return s.top;
+  };
+  const band = await lp.locator(".outline-scroll").boundingBox();
+  // G13 — a glyph drag held in the bottom 44px band scrolls the outline (and the dragged row
+  // scrolls out of the virtualizer's window while the ghost stays up); Escape stops it.
+  const r3 = await centre(glyphIn(lp, "Row 03"));
+  await lp.mouse.move(r3.x, r3.y);
+  await lp.mouse.down();
+  await lp.mouse.move(r3.x, band.y + band.height - 20, { steps: 10 });
+  const g13Reached = await pollScroll(700);
+  const g13Mid = { mounted: await lp.locator(".node-row", { hasText: "Row 03" }).count(), ghost: await ghosts(lp) };
+  await lp.keyboard.press("Escape");
+  const g13Stop1 = await scroll();
+  await lp.waitForTimeout(200);
+  const g13Stop2 = await scroll();
+  await lp.mouse.up();
+  await lp.waitForTimeout(80);
+  checks.push(["gesture G13: a glyph drag held at the bottom edge auto-scrolls (its row scrolls out, the ghost stays) and Escape stops it", g13Reached >= 700 && g13Mid.mounted === 0 && g13Mid.ghost === 1 && g13Stop1.top === g13Stop2.top && g13Stop1.top < g13Stop1.max - 100]);
+  // …and a sweep held there scrolls too, and stops on release.
+  await lp.evaluate(() => (document.querySelector(".outline-scroll").scrollTop = 0));
+  await lp.waitForTimeout(150);
+  const r2 = await rowIn(lp, "Row 02").locator(".node-text-wrap").first().boundingBox();
+  await lp.mouse.move(r2.x + 8, r2.y + r2.height / 2);
+  await lp.mouse.down();
+  await lp.mouse.move(r2.x + 40, band.y + band.height - 20, { steps: 10 });
+  const g13SweepReached = await pollScroll(700);
+  const g13SweepSel = (await selectedIn(lp)).length;
+  await lp.mouse.up();
+  const g13SweepStop1 = await scroll();
+  await lp.waitForTimeout(200);
+  const g13SweepStop2 = await scroll();
+  await lp.keyboard.press("Escape");
+  checks.push(["gesture G13: …and so does a sweep held there, which stops on release", g13SweepReached >= 700 && g13SweepSel > 2 && g13SweepStop1.top === g13SweepStop2.top && g13SweepStop1.top < g13SweepStop1.max - 100]);
+  log.scroll = { g13Reached, g13Mid, g13Stop1, g13Stop2, g13SweepReached, g13SweepSel, g13SweepStop1, g13SweepStop2 };
+
+  return { checks, log };
+})();
+const gestureChecks = gesture.checks;
+
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
 const distinct = (xs) => new Set(xs.filter((v) => v != null)).size;
 // The tick's ink as a fraction of its own circle's diameter — the one number that says
@@ -4359,6 +4772,7 @@ const checks = [
   ...conflictChecks,
   ...pairChecksMobile,
   ...popChecks,
+  ...gestureChecks,
   ["no page errors", errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -4396,6 +4810,7 @@ console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsav
 console.log("pair    :", JSON.stringify({ gapBefore, gapAfter, mobileNoIdFootnote, syncNoIdFootnote, pairTouch, pairMarginTap, cardInsets, mobileHoldOne, mobileHoldTwo, syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));
 console.log("popover :", JSON.stringify({ popBeforeResize, popGoneResize, popTouch, popIndicatorOk, popOpen, popStates, syncNowCalls, popHold, holdAfterOne, holdAfterTwo, popRowRest, popRowHover, popWithConflicts, popReview, popClosingClick, popClosingEsc, popReduced, popPads, upIndicator, upPop, indicatorEarly }));
 console.log("conflict:", JSON.stringify({ kIndicator, kOpen, kPads, kInsets, kRest, kHover, kAfter, kCopy, kCopyTpl, kDismiss, kSameCount, kAsk, kAskPads, kAll, kGone, kBoth }));
+console.log("gesture :", JSON.stringify(gesture.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;
