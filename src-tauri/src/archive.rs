@@ -337,9 +337,10 @@ pub fn write_archive(dir: &Path, doc: &OutlineDocument) -> Result<PathBuf, Strin
 }
 
 /// What a Join writes before it wipes anything: the whole outline as an ordinary
-/// `promptflow.outline` document — so File ▸ Import reads it back, ignoring the extra
-/// key — plus every prompt template, which that format has no place for, as the sync
-/// wire carries them.
+/// `promptflow.outline` document — Settings ▸ Data ▸ Import Outline… reads the OUTLINE
+/// back — plus every prompt template, which that format has no place for, as the sync
+/// wire carries them. Import ignores the `templates` key: a template from this file has
+/// to be re-created by hand.
 #[derive(Serialize)]
 struct PreJoinBackup<'a> {
     #[serde(flatten)]

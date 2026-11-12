@@ -4,7 +4,11 @@
 Usage:  python3 scripts/sim-shortcut-pass.py <sim-udid> [out.json]
 
 The app must be installed in that simulator with the spike on (PROMPTFLOW_SPIKE=1 once)
-and running in the foreground. For every distinct key signature in src/spike/matrix.ts
+and running in the foreground, on a store with an outline in it: a mobile store starts
+EMPTY (no welcome outline — it only ever joins), so launch it once with
+PROMPTFLOW_DEMO_SEED=1 (SIMCTL_CHILD_PROMPTFLOW_DEMO_SEED=1 through `simctl launch`).
+Without rows, F12 has no leaf to focus; the script stops and says so rather than report
+"editor" results taken with nothing focused. For every distinct key signature in src/spike/matrix.ts
 it sends the combination twice through scripts/simkeys.swift — once right after F12
 (the harness focuses a plain leaf row's editor) and once right after F11 (the harness
 drops focus) — then reads spike.jsonl back out of the app's container and reports, per
@@ -91,6 +95,14 @@ for ctx_key, ctx in (("f12", "editor"), ("f11", "blurred")):
         subprocess.run([simkeys, udid, ctx_key, "sleep:150", combos[k]], check=True)
         time.sleep(0.8)  # the harness flushes its log every 500 ms
         new = [json.loads(l) for l in lines_now()[before:] if l.strip()]
+        if ctx_key == "f12":
+            focused = [e for e in new if e.get("type") == "context" and e.get("ctx") == "editor"]
+            if focused and all(e.get("node") is None for e in focused):
+                sys.exit(
+                    "F12 found no plain leaf row to focus (the harness logged node: null). "
+                    "A mobile store starts empty: relaunch with SIMCTL_CHILD_PROMPTFLOW_DEMO_SEED=1 "
+                    "and run again."
+                )
         kd = [e for e in new if e.get("type") == "keydown"]
         hit = [e for e in kd if e["sig"] == k]
         result.setdefault(k, {})[ctx] = {
