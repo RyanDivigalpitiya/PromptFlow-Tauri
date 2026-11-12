@@ -456,21 +456,30 @@ pub fn log_msg(window: WebviewWindow, msg: String) {
 /// The store's sqlite path, stashed at setup (archive dir derives from it).
 pub struct AppPaths(pub std::path::PathBuf);
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportOut {
+    pub nodes: usize,
+    pub templates: usize,
+}
+
+/// Settings ▸ Data ▸ Export: the whole outline AND every prompt template
+/// (`archive::export_json`).
 #[tauri::command]
 pub fn export_to_file(
     state: State<StoreState>,
     path: String,
     collapsed: Vec<Uuid>,
-) -> Result<usize, String> {
+) -> Result<ExportOut, String> {
     // The pane's order is node data now, so the store knows it; an older frontend that
     // still sends its LocalStorage `focusOrder` argument is simply ignored.
     let store = state.lock().unwrap();
-    let roots = store.roots();
-    let doc =
-        crate::archive::document(&store, &roots, &collapsed.into_iter().collect(), true);
-    let json = crate::archive::encode(&doc)?;
+    let json = crate::archive::export_json(&store, &collapsed.into_iter().collect())?;
     std::fs::write(&path, json).map_err(|e| e.to_string())?;
-    Ok(store.node_count())
+    Ok(ExportOut {
+        nodes: store.node_count(),
+        templates: store.templates_wire()?.len(),
+    })
 }
 
 #[derive(serde::Serialize)]
@@ -480,10 +489,14 @@ pub struct ImportOut {
     /// Ids to seed the importing window's collapsed set (per-window state). The file's
     /// focus-pane order needs no such hand-off: it arrives on the imported nodes.
     pub collapsed: Vec<Uuid>,
+    /// What became of the file's prompt templates (none deleted, ever).
+    pub templates: crate::templates::TemplateImport,
 }
 
-/// REPLACE the whole outline from a `.promptflow.outline` JSON file. Destructive by
-/// design — the frontend confirms first. NOT undoable (history cleared).
+/// REPLACE the whole outline from a `.promptflow.outline` JSON file, and restore the
+/// prompt templates it carries (an export's or a pre-join backup's) — added or updated,
+/// never deleted. Destructive by design — the frontend confirms first. NOT undoable
+/// (history cleared).
 #[tauri::command]
 pub fn import_from_file(
     app: AppHandle,
@@ -492,14 +505,17 @@ pub fn import_from_file(
     path: String,
 ) -> Result<ImportOut, String> {
     let json = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let doc = crate::archive::decode(&json)?;
-    let imported = crate::archive::to_records(&doc);
-    let n = imported.recs.len();
-    let delta = state.lock().unwrap().replace_all(imported.recs)?;
-    emit_delta(&app, delta, window.label());
+    let out = crate::archive::import_json(&mut state.lock().unwrap(), &json)?;
+    emit_delta(&app, out.delta, window.label());
+    // A template write never reaches `emit_delta`'s nudge on its own (an import of an
+    // empty outline into an empty store changes no node), so nudge for it as a save does.
+    if out.templates.imported > 0 {
+        crate::sync::nudge(crate::sync::Nudge::Commit);
+    }
     Ok(ImportOut {
-        imported: n,
-        collapsed: imported.collapsed,
+        imported: out.nodes,
+        collapsed: out.collapsed,
+        templates: out.templates,
     })
 }
 

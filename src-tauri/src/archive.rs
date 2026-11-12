@@ -79,6 +79,45 @@ pub struct OutlineDocument {
     #[serde(rename = "exportedAt")]
     pub exported_at: String,
     pub roots: Vec<NodeExport>,
+    /// Every prompt template, as the sync wire carries one (`{id, name, body, createdAt,
+    /// updatedAt}`, clocks in epoch ms). Only the WHOLE-store documents write it — the
+    /// export and the pre-join backup (`whole_store_document`) — and only when there is
+    /// one, on the style arrays' byte-compat rule: a template-free document is the SwiftUI
+    /// app's format exactly, and its JSONDecoder ignores the key where present. Decoded
+    /// leniently (`lenient_templates`): an entry that is not a template is kept as
+    /// `Unreadable`, for import to skip and count, never failing the whole file.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_templates"
+    )]
+    pub templates: Vec<TemplateEntry>,
+}
+
+/// One entry of a document's `templates` array.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum TemplateEntry {
+    Template(promptflow_core::wire::WireTemplate),
+    /// Not a template at all (a missing field, a clock that is not an integer, a
+    /// `templates` value that is not even an array). Kept only so import can count it.
+    Unreadable(serde_json::Value),
+}
+
+fn lenient_templates<'de, D>(d: D) -> Result<Vec<TemplateEntry>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde_json::Value;
+    let entry = |v: Value| match serde_json::from_value(v.clone()) {
+        Ok(t) => TemplateEntry::Template(t),
+        Err(_) => TemplateEntry::Unreadable(v),
+    };
+    Ok(match Value::deserialize(d)? {
+        Value::Null => Vec::new(),
+        Value::Array(items) => items.into_iter().map(entry).collect(),
+        other => vec![TemplateEntry::Unreadable(other)],
+    })
 }
 
 pub const FORMAT_ID: &str = "promptflow.outline";
@@ -163,19 +202,60 @@ pub fn document(
             .iter()
             .filter_map(|r| export_node(store, *r, collapsed, &ranks, &mut seen))
             .collect(),
+        templates: Vec::new(),
     }
 }
 
+/// The WHOLE store as one document — Settings ▸ Data ▸ Export, and the backup a Join
+/// writes before it wipes: the given roots with each pinned node's focus rank, plus every
+/// prompt template (by name, so two exports diff cleanly). The archive paths (Clear
+/// Completed, the auto-archive sweep) build theirs with `document` and carry none: they
+/// hold deleted units, and archiving one deletes no template.
+pub fn whole_store_document(
+    store: &Store,
+    roots: &[Uuid],
+    collapsed: &HashSet<Uuid>,
+) -> Result<OutlineDocument, String> {
+    let mut templates = store.templates_wire()?;
+    templates.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Ok(OutlineDocument {
+        templates: templates.into_iter().map(TemplateEntry::Template).collect(),
+        ..document(store, roots, collapsed, true)
+    })
+}
+
+/// Settings ▸ Data ▸ Export: the whole store, as the file's text.
+pub fn export_json(store: &Store, collapsed: &HashSet<Uuid>) -> Result<String, String> {
+    encode(&whole_store_document(store, &store.roots(), collapsed)?)
+}
+
 /// A document decomposed for import: the records plus the two pieces of per-window /
-/// per-device state the file carries, already mapped to the FRESH ids.
+/// per-device state the file carries, already mapped to the FRESH ids, and the file's
+/// prompt templates.
 pub struct Imported {
     pub recs: Vec<NodeRec>,
     /// Ids that should seed the importing window's collapsed set.
     pub collapsed: Vec<Uuid>,
+    /// The file's templates that can be restored, in their STORED form (`validate`'s
+    /// trimmed name and normalized body — what a save of the same text would store) and
+    /// under the file's own ids. Unlike the nodes' they are KEPT: a template's id is its
+    /// identity on every device (a default's is its file stem), and restoring one must
+    /// update that template, not mint a second copy of it.
+    pub templates: Vec<promptflow_core::wire::WireTemplate>,
+    /// The file's template entries that cannot be: unreadable, an id that is not
+    /// `is_safe_template_id` (a colon would break the menu ids it reaches), a name or
+    /// body `validate` refuses, or an id an earlier entry already took (the first wins).
+    pub skipped_templates: usize,
 }
 
 /// Flatten a document into fresh records (FRESH ids, like the SwiftUI app's import —
-/// reusing file ids could collide with live nodes).
+/// reusing file ids could collide with live nodes), and sort its templates into the ones
+/// that can be restored and a count of the rest (see `Imported`).
 pub fn to_records(doc: &OutlineDocument) -> Imported {
     let mut out = Vec::new();
     let mut collapsed = Vec::new();
@@ -239,7 +319,71 @@ pub fn to_records(doc: &OutlineDocument) -> Imported {
     for (k, id) in placed.enumerate() {
         out[index[&id]].focus_position = Some((k as i64 + 1) * crate::model::GAP);
     }
-    Imported { recs: out, collapsed }
+    let (templates, skipped_templates) = restorable_templates(&doc.templates);
+    Imported {
+        recs: out,
+        collapsed,
+        templates,
+        skipped_templates,
+    }
+}
+
+fn restorable_templates(
+    entries: &[TemplateEntry],
+) -> (Vec<promptflow_core::wire::WireTemplate>, usize) {
+    use promptflow_core::template::{is_safe_template_id, validate};
+    let mut ok = Vec::new();
+    let mut ids = HashSet::new();
+    let mut skipped = 0;
+    for entry in entries {
+        let TemplateEntry::Template(t) = entry else {
+            skipped += 1;
+            continue;
+        };
+        let valid = validate(&t.name, &t.body)
+            .ok()
+            .filter(|_| is_safe_template_id(&t.id) && !ids.contains(&t.id));
+        match valid {
+            Some((name, body)) => {
+                ids.insert(t.id.clone());
+                ok.push(promptflow_core::wire::WireTemplate {
+                    name,
+                    body,
+                    ..t.clone()
+                });
+            }
+            None => skipped += 1,
+        }
+    }
+    (ok, skipped)
+}
+
+/// What Settings ▸ Data ▸ Import Outline… did.
+pub struct ImportReport {
+    pub delta: crate::store::Delta,
+    pub nodes: usize,
+    pub collapsed: Vec<Uuid>,
+    pub templates: crate::templates::TemplateImport,
+}
+
+/// Settings ▸ Data ▸ Import Outline…: replace the outline with the file's and restore its
+/// templates (`Store::import` — added or updated, never deleted).
+pub fn import_json(store: &mut Store, json: &str) -> Result<ImportReport, String> {
+    let Imported {
+        recs,
+        collapsed,
+        templates,
+        skipped_templates,
+    } = to_records(&decode(json)?);
+    let nodes = recs.len();
+    let (delta, mut counts) = store.import(recs, templates)?;
+    counts.skipped = skipped_templates;
+    Ok(ImportReport {
+        delta,
+        nodes,
+        collapsed,
+        templates: counts,
+    })
 }
 
 pub fn encode(doc: &OutlineDocument) -> Result<String, String> {
@@ -336,31 +480,12 @@ pub fn write_archive(dir: &Path, doc: &OutlineDocument) -> Result<PathBuf, Strin
     write_new(dir, "PromptFlow Archive ", &encode(doc)?)
 }
 
-/// What a Join writes before it wipes anything: the whole outline as an ordinary
-/// `promptflow.outline` document — Settings ▸ Data ▸ Import Outline… reads the OUTLINE
-/// back — plus every prompt template, which that format has no place for, as the sync
-/// wire carries them. Import ignores the `templates` key: a template from this file has
-/// to be re-created by hand.
-#[derive(Serialize)]
-struct PreJoinBackup<'a> {
-    #[serde(flatten)]
-    outline: &'a OutlineDocument,
-    templates: &'a [promptflow_core::wire::WireTemplate],
-}
-
-/// Write the pre-join backup to `<dir>/pre-join-<ts>.json`; returns the path. The Join
-/// aborts, touching nothing, if this fails.
-pub fn write_pre_join(
-    dir: &Path,
-    doc: &OutlineDocument,
-    templates: &[promptflow_core::wire::WireTemplate],
-) -> Result<PathBuf, String> {
-    let json = serde_json::to_string_pretty(&PreJoinBackup {
-        outline: doc,
-        templates,
-    })
-    .map_err(|e| e.to_string())?;
-    write_new(dir, "pre-join-", &json)
+/// What a Join writes before it wipes anything — `whole_store_document`, the same
+/// document as an export, outline AND templates — to `<dir>/pre-join-<ts>.json`; returns
+/// the path. Settings ▸ Data ▸ Import Outline… restores both from it. The Join aborts,
+/// touching nothing, if this fails.
+pub fn write_pre_join(dir: &Path, doc: &OutlineDocument) -> Result<PathBuf, String> {
+    write_new(dir, "pre-join-", &encode(doc)?)
 }
 
 /// A NEW file `<prefix><local timestamp>.json` (or `… (n).json`) in `dir` — never over
@@ -430,7 +555,7 @@ mod tests {
         let doc = document(&s, &roots, &HashSet::from([a]), true);
         let json = encode(&doc).unwrap();
         let parsed = decode(&json).unwrap();
-        let Imported { recs, collapsed } = to_records(&parsed);
+        let Imported { recs, collapsed, .. } = to_records(&parsed);
         assert_eq!(recs.len(), 2);
         assert_eq!(collapsed.len(), 1);
         let ra = recs.iter().find(|r| r.text == "root A").unwrap();
@@ -618,5 +743,181 @@ mod tests {
             "child archived out of a still-present completed parent: {units:?}",
         );
         assert!(units.is_empty() || units == vec![pid]);
+    }
+
+    // MARK: Templates in the whole-store documents
+
+    /// Every template as (id, name, body), by id: what a round trip has to keep.
+    fn template_set(s: &Store) -> Vec<(String, String, String)> {
+        let mut v: Vec<_> = s
+            .templates_wire()
+            .unwrap()
+            .into_iter()
+            .map(|t| (t.id, t.name, t.body))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// The focus pane as a person reads it: the pinned texts, top to bottom. (Import mints
+    /// fresh ids, so the order is compared by what the rows say.)
+    fn pane(s: &Store) -> Vec<String> {
+        s.focus_members().iter().map(|id| s.get(*id).unwrap().text.clone()).collect()
+    }
+
+    fn root(s: &mut Store, text: &str) -> Uuid {
+        let (_, d) = s.append_root(NodeKind::BulletPoint).unwrap();
+        let id = d.new_node.unwrap();
+        s.set_text(id, text.into(), None, None, None).unwrap();
+        id
+    }
+
+    fn doc_with_templates(templates: &str) -> String {
+        format!(
+            r#"{{"format": "promptflow.outline", "version": 1,
+                "exportedAt": "2026-11-12T00:00:00Z",
+                "roots": [{{"uuid": "11111111-1111-1111-1111-111111111111", "text": "only",
+                  "note": "", "kind": "bulletPoint", "isCompleted": false,
+                  "isCollapsed": false, "boldRanges": [], "position": 0,
+                  "createdAt": "2026-11-12T00:00:00Z", "updatedAt": "2026-11-12T00:00:00Z",
+                  "children": []}}],
+                "templates": {templates}}}"#
+        )
+    }
+
+    /// The Mobile Apps plan's Phase 4 check: a scripted export, then an import into a
+    /// FRESH store, keeps the focus pane's order and every template.
+    #[test]
+    fn export_then_import_into_a_fresh_store_keeps_focus_order_and_templates() {
+        let mut s = Store::open_in_memory_for_tests();
+        assert!(s.seed_templates().unwrap() > 1);
+        let a = root(&mut s, "alpha");
+        let b = root(&mut s, "beta");
+        let c = root(&mut s, "gamma");
+        root(&mut s, "delta, never pinned");
+        for id in [a, b, c] {
+            s.set_highlighted(id, true).unwrap();
+        }
+        // Reordered against document order — gamma to the top, alpha below beta — so the
+        // round trip proves the file carried the order, not the walk.
+        s.move_focus(c, None).unwrap();
+        s.move_focus(a, Some(b)).unwrap();
+        assert_eq!(pane(&s), ["gamma", "beta", "alpha"]);
+        s.set_stage(b, Stage::Testing).unwrap();
+        // A shipped default edited (name AND body), and a custom template.
+        let default = s.templates()[0].clone();
+        s.save_template(Some(&default.id), "Renamed default", "# Edited\n- mine", None)
+            .unwrap();
+        s.save_template(None, "Bug Hunt", "# Bug Hunt\n- repro\n- ", None).unwrap();
+        let want = template_set(&s);
+
+        let json = export_json(&s, &HashSet::new()).unwrap();
+
+        // A fresh store, as a new device has it: its own untouched defaults.
+        let mut fresh = Store::open_in_memory_for_tests();
+        fresh.seed_templates().unwrap();
+        let out = import_json(&mut fresh, &json).unwrap();
+        assert_eq!(out.nodes, 4);
+        assert_eq!(pane(&fresh), ["gamma", "beta", "alpha"], "the focus order survives");
+        let stage = |s: &Store, text: &str| {
+            let id = s.roots().into_iter().find(|id| s.get(*id).unwrap().text == text).unwrap();
+            s.get(id).unwrap().stage
+        };
+        assert_eq!(stage(&fresh, "beta"), Stage::Testing, "and the stage");
+        assert_eq!(template_set(&fresh), want, "every template, id name and body");
+        assert_eq!(
+            (out.templates.imported, out.templates.skipped),
+            (2, 0),
+            "the custom one and the edited default were written",
+        );
+        assert_eq!(out.templates.unchanged, want.len() - 2, "the untouched defaults were not");
+        let edited = fresh.template(&default.id).unwrap().unwrap();
+        assert_eq!(edited.name, "Renamed default", "under the default's own id");
+    }
+
+    /// The byte-compat rule: no templates, no key — and the archive paths never write one.
+    #[test]
+    fn templates_are_written_only_by_a_whole_store_document_that_has_some() {
+        let mut s = Store::open_in_memory_for_tests();
+        root(&mut s, "plain");
+        let json = export_json(&s, &HashSet::new()).unwrap();
+        assert!(!json.contains("\"templates\""), "{json}");
+
+        s.save_template(None, "Mine", "# Mine", None).unwrap();
+        let json = export_json(&s, &HashSet::new()).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let t = &v["templates"][0];
+        // The wire's shape, which the pre-join backup has always written.
+        assert_eq!(t["name"], "Mine");
+        assert!(t["id"].is_string() && t["createdAt"].is_i64() && t["updatedAt"].is_i64());
+        // Clear Completed and the auto-archive sweep hold deleted units: no templates.
+        let archived = encode(&document(&s, &s.roots(), &HashSet::new(), false)).unwrap();
+        assert!(!archived.contains("\"templates\""));
+    }
+
+    /// Import replaces the OUTLINE, but a template is only ever added or updated.
+    #[test]
+    fn import_never_deletes_a_template_the_file_does_not_carry() {
+        let mut s = Store::open_in_memory_for_tests();
+        s.save_template(None, "Made since", "# kept", None).unwrap();
+        let before = template_set(&s);
+
+        // A file with no templates at all (the SwiftUI app's, or an archive)...
+        let none = import_json(&mut s, &doc_with_templates("[]")).unwrap();
+        assert_eq!(none.templates, crate::templates::TemplateImport::default());
+        assert_eq!(template_set(&s), before);
+
+        // ...and one carrying a different template: added beside it.
+        let other = r##"[{"id": "From-File", "name": "From file", "body": "# file",
+                         "createdAt": 1, "updatedAt": 2}]"##;
+        let out = import_json(&mut s, &doc_with_templates(other)).unwrap();
+        assert_eq!(out.templates.imported, 1);
+        let after = template_set(&s);
+        assert_eq!(after.len(), 2);
+        assert!(after.contains(&before[0]), "the absent one survives: {after:?}");
+        assert_eq!(s.node_count(), 1, "while the outline WAS replaced");
+
+        // Templates alone still land when the import changes no node at all.
+        let mut empty = Store::open_in_memory_for_tests();
+        let bare = format!(
+            r#"{{"format": "promptflow.outline", "version": 1,
+                "exportedAt": "2026-11-12T00:00:00Z", "roots": [], "templates": {other}}}"#
+        );
+        let out = import_json(&mut empty, &bare).unwrap();
+        assert!(out.delta.ops.is_empty());
+        assert_eq!(out.templates.imported, 1);
+        assert!(empty.template("From-File").unwrap().is_some());
+    }
+
+    /// What this device would refuse to save is skipped and COUNTED, never stored, and
+    /// never fails the import; a body that only needs normalizing is stored normalized.
+    #[test]
+    fn an_unrestorable_template_is_skipped_and_counted() {
+        let entries = r##"[
+            {"id": "Good", "name": "  Good  ", "body": "# Good\r\n- one\n\n",
+             "createdAt": 1, "updatedAt": 2},
+            {"id": "a:b", "name": "Colon", "body": "# x", "createdAt": 1, "updatedAt": 2},
+            {"id": "", "name": "No id", "body": "# x", "createdAt": 1, "updatedAt": 2},
+            {"id": "Blank", "name": "Blank", "body": " \n ", "createdAt": 1, "updatedAt": 2},
+            {"id": "Nameless", "name": "  ", "body": "# x", "createdAt": 1, "updatedAt": 2},
+            {"id": "Clockless", "name": "No clock", "body": "# x"},
+            {"id": "Floaty", "name": "F", "body": "# x", "createdAt": 1.5, "updatedAt": 2},
+            "not even an object",
+            {"id": "Good", "name": "Second Good", "body": "# dup", "createdAt": 1, "updatedAt": 3}
+        ]"##;
+        let mut s = Store::open_in_memory_for_tests();
+        let out = import_json(&mut s, &doc_with_templates(entries)).unwrap();
+        assert_eq!(out.nodes, 1, "the outline imported regardless");
+        assert_eq!((out.templates.imported, out.templates.skipped), (1, 8));
+        let good = s.template("Good").unwrap().unwrap();
+        assert_eq!((good.name.as_str(), good.body.as_str()), ("Good", "# Good\n- one"));
+        assert_eq!(s.templates().len(), 1);
+
+        // A `templates` value that is not even an array is one unreadable entry.
+        let mut s = Store::open_in_memory_for_tests();
+        let out = import_json(&mut s, &doc_with_templates(r#""nope""#)).unwrap();
+        assert_eq!((out.nodes, out.templates.skipped), (1, 1));
+        let out = import_json(&mut s, &doc_with_templates("null")).unwrap();
+        assert_eq!(out.templates, crate::templates::TemplateImport::default());
     }
 }

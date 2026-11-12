@@ -69,6 +69,20 @@ pub enum SaveOutcome {
     Conflict,
 }
 
+/// What an import did with the file's templates (`Store::import`), for the Settings notice.
+/// An import never deletes one, so there is no count for that.
+#[derive(Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateImport {
+    /// Written — new here, or a stored row the file's name and body replaced — and queued
+    /// for the hub as a save would be.
+    pub imported: usize,
+    /// Already exactly the stored row: nothing written.
+    pub unchanged: usize,
+    /// Not restorable (`archive::Imported::skipped_templates`).
+    pub skipped: usize,
+}
+
 /// Set once the defaults have been written, so an emptied table is never refilled.
 pub const SEEDED_KEY: &str = "promptTemplatesSeeded";
 /// The folder era's `{id: name}` rename map. Read once, by `seed`, so a template the user

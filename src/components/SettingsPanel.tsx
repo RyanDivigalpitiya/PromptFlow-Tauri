@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { exportNotice, importNotice, type ExportOut, type ImportOut } from "../lib/dataNotices";
 import { OutlineLayout, Theme } from "../lib/layout";
 import { setHideCompleted } from "../state/controller";
 import { mirror } from "../state/mirror";
@@ -385,9 +386,10 @@ export function SettingsPanel() {
     });
     if (!path) return;
     const collapsed = [...useWindowState.getState().collapsed];
-    // The focus pane's order rides the nodes, so the store writes it (as focusRank).
-    const n = await invoke<number>("export_to_file", { path, collapsed });
-    setNotice(`Exported ${n} nodes.`);
+    // The focus pane's order rides the nodes, so the store writes it (as focusRank), and
+    // every prompt template rides beside them.
+    const out = await invoke<ExportOut>("export_to_file", { path, collapsed });
+    setNotice(exportNotice(out));
   };
 
   const doImport = async () => {
@@ -397,14 +399,13 @@ export function SettingsPanel() {
     });
     if (typeof path !== "string") return;
     const ok = window.confirm(
-      "Importing replaces the ENTIRE outline in every window. This cannot be undone. Continue?",
+      "Importing replaces the ENTIRE outline in every window. This cannot be undone. " +
+        "Prompt templates in the file are added or updated; none are deleted. Continue?",
     );
     if (!ok) return;
-    let out: { imported: number; collapsed: string[] };
+    let out: ImportOut;
     try {
-      out = await invoke<{ imported: number; collapsed: string[] }>("import_from_file", {
-        path,
-      });
+      out = await invoke<ImportOut>("import_from_file", { path });
     } catch (e) {
       // e.g. "joining — waiting for the hub": the store refuses an import while a Join's
       // first pull is still to come.
@@ -417,8 +418,9 @@ export function SettingsPanel() {
     // The file's collapse flags seed THIS window's collapse state.
     ws.expandAll();
     ws.collapseAll(out.collapsed);
-    // The file's focus-pane order arrives on the imported nodes themselves.
-    setNotice(`Imported ${out.imported} nodes.`);
+    // The file's focus-pane order arrives on the imported nodes themselves, and its
+    // templates are in the table the next time a templates menu opens.
+    setNotice(importNotice(out));
   };
 
   const doClearCompleted = async () => {

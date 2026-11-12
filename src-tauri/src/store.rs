@@ -576,6 +576,20 @@ impl Store {
         settings: Vec<(String, String)>,
         enqueue: bool,
     ) -> Result<Delta, String> {
+        self.commit_plan(coalesce, settings, Vec::new(), enqueue)
+    }
+
+    /// `commit_with`, plus template rows written in the SAME transaction (an import's
+    /// restore), queued and journalled by the rules `write_templates` applies to a save.
+    /// Template rows with no node change are still written, but make no history and no
+    /// delta.
+    fn commit_plan(
+        &mut self,
+        coalesce: Option<CoalesceKey>,
+        settings: Vec<(String, String)>,
+        templates: Vec<(String, persist::TemplateWrite)>,
+        enqueue: bool,
+    ) -> Result<Delta, String> {
         let tx = self.tx.take().expect("commit without begin");
         let mut changes: Vec<Change> = Vec::new();
         for id in tx.order {
@@ -590,7 +604,7 @@ impl Store {
                 changes.push(Change { id, before, after });
             }
         }
-        if changes.is_empty() {
+        if changes.is_empty() && templates.is_empty() {
             return Ok(self.empty_delta());
         }
         // A failed write must leave NO trace in memory. The mutation has already been
@@ -604,12 +618,18 @@ impl Store {
             journal_deletes,
         );
         plan.settings = settings;
+        plan.template_changes = templates;
+        plan.enqueue_templates = enqueue;
+        plan.journal_template_deletes = journal_deletes;
         if let Err(e) = persist::apply_plan(&mut self.db, plan) {
             let mut discard = Vec::new();
             for ch in &changes {
                 self.apply_image(ch.id, ch.before.clone(), &mut discard);
             }
             return Err(e);
+        }
+        if changes.is_empty() {
+            return Ok(self.empty_delta());
         }
         self.push_undo(UndoEntry {
             coalesce: coalesce.clone(),
@@ -2118,12 +2138,34 @@ impl Store {
     /// data), is reachable from no root, and a walk left it behind — alive, invisible, and
     /// still offered to the hub. That was the shape of bug #11's surviving islands.
     pub fn replace_all(&mut self, recs: Vec<NodeRec>) -> Result<Delta, String> {
+        self.import(recs, Vec::new()).map(|(delta, _)| delta)
+    }
+
+    /// An import: REPLACE the outline with `recs` (see `replace_all`) and RESTORE
+    /// `templates` — already in their stored form (`archive::to_records`) — in ONE
+    /// transaction, so the two land together or not at all.
+    ///
+    /// Templates are only ever ADDED or UPDATED, never deleted: the file replaces the
+    /// outline, but a template it does not carry is one made since it was written, and an
+    /// import must not lose it. Each is upserted under its own id as a `template_changes`
+    /// row of the same `ApplyPlan` a save writes, queued for the hub exactly when a save
+    /// would be (`enqueues`), and stamped like a save — `now`, or one past the clock this
+    /// device holds for that id (its row's, or a queued delete's) — because a restore is
+    /// an explicit "this one" and must win. A template whose name and body already ARE the
+    /// stored row is `unchanged`: nothing written, nothing queued, no fresh clock.
+    pub fn import(
+        &mut self,
+        recs: Vec<NodeRec>,
+        templates: Vec<promptflow_core::wire::WireTemplate>,
+    ) -> Result<(Delta, crate::templates::TemplateImport), String> {
         // A device waiting for its first pull after a Join holds only what the user typed
         // since the wipe; an import here would mint a second copy of an outline the hub is
-        // about to hand over, and the gate would push both (August link 5).
+        // about to hand over, and the gate would push both (August link 5). Refused before
+        // anything is read or written — the templates included.
         if self.sync_phase() == SyncPhase::JoinPending {
             return Err(JOINING.into());
         }
+        let (restore, counts) = self.plan_template_restore(templates)?;
         self.begin();
         let all: Vec<Uuid> = self.nodes.keys().copied().collect();
         for id in all {
@@ -2133,9 +2175,54 @@ impl Store {
         for rec in recs {
             self.insert_new(rec);
         }
-        let delta = self.commit(None)?;
+        let enqueue = self.enqueues();
+        let delta = self.commit_plan(None, Vec::new(), restore, enqueue)?;
         self.clear_history();
-        Ok(delta)
+        Ok((delta, counts))
+    }
+
+    /// The template rows an import writes (see `import`), and what it does with each.
+    fn plan_template_restore(
+        &self,
+        templates: Vec<promptflow_core::wire::WireTemplate>,
+    ) -> Result<(Vec<(String, persist::TemplateWrite)>, crate::templates::TemplateImport), String>
+    {
+        use promptflow_core::wire::WireTemplate;
+        let mut counts = crate::templates::TemplateImport::default();
+        if templates.is_empty() {
+            return Ok((Vec::new(), counts));
+        }
+        let now = now_ms();
+        let deleted = persist::template_pending_deletes(&self.db)?;
+        let mut writes = Vec::new();
+        for t in templates {
+            let row = match crate::templates::get_wire(&self.db, &t.id)? {
+                Some(cur) if cur.name == t.name && cur.body == t.body => {
+                    counts.unchanged += 1;
+                    continue;
+                }
+                // The stored row's birth stands (a client adopts the hub's `createdAt`).
+                Some(cur) => WireTemplate {
+                    name: t.name,
+                    body: t.body,
+                    updated_at: now.max(cur.updated_at + 1),
+                    ..cur
+                },
+                // Not here: restored under the file's id and birth. A delete of it still
+                // queued is this device's tombstone, and the restore must out-clock it too.
+                None => {
+                    let at = deleted.get(&t.id).map_or(now, |d| now.max(d.deleted_at + 1));
+                    WireTemplate {
+                        created_at: t.created_at.min(at),
+                        updated_at: at,
+                        ..t
+                    }
+                }
+            };
+            counts.imported += 1;
+            writes.push((row.id.clone(), persist::TemplateWrite::Put(row)));
+        }
+        Ok((writes, counts))
     }
 
     /// Archive-and-delete: remove the given roots (whole subtrees) in one NON-undoable
@@ -2402,9 +2489,12 @@ impl Store {
                 }
                 // BACKUP FIRST, and abort if it cannot be written: nothing below can be
                 // undone, and this file is the only copy of what is about to go.
-                let doc = crate::archive::document(self, &self.backup_roots(), &HashSet::new(), true);
-                let templates = crate::templates::load_wire(&self.db)?;
-                let backup = crate::archive::write_pre_join(backup_dir, &doc, &templates)?;
+                let doc = crate::archive::whole_store_document(
+                    self,
+                    &self.backup_roots(),
+                    &HashSet::new(),
+                )?;
+                let backup = crate::archive::write_pre_join(backup_dir, &doc)?;
                 let device = Uuid::new_v4().to_string();
                 persist::wipe_for_join(
                     &mut self.db,
@@ -3105,6 +3195,12 @@ impl Store {
 
     pub fn template(&self, id: &str) -> Result<Option<crate::templates::Template>, String> {
         crate::templates::get(&self.db, id)
+    }
+
+    /// Every row, whole (`createdAt` included), as the wire and the backup files carry it.
+    /// Unlike `templates`, a read error is an error: a backup must not quietly omit them.
+    pub fn templates_wire(&self) -> Result<Vec<promptflow_core::wire::WireTemplate>, String> {
+        crate::templates::load_wire(&self.db)
     }
 
     /// Create or update a template, writing the row and its sync outbox entry in ONE
@@ -5008,6 +5104,18 @@ mod tests {
         let err = s.replace_all(vec![NodeRec::new("imported".into(), NodeKind::BulletPoint, None, 0)]);
         assert_eq!(err.unwrap_err(), JOINING);
         assert_eq!(s.node_count(), 1);
+        // Its templates are refused with it: nothing written, nothing queued.
+        let from_file = promptflow_core::wire::WireTemplate {
+            id: "From-File".into(),
+            name: "From file".into(),
+            body: "# file".into(),
+            created_at: 1,
+            updated_at: 1,
+        };
+        let err = s.import(vec![], vec![from_file]);
+        assert_eq!(err.unwrap_err(), JOINING);
+        assert!(s.template("From-File").unwrap().is_none());
+        assert_eq!(s.template_outbox_count(), 1);
 
         // Once Joined, an import is the ordinary (428-guarded) replace again.
         s.apply_bootstrap(s.sync_epoch(), &snapshot_of(&[], Some("hub-j"), 3)).unwrap();
@@ -5821,6 +5929,109 @@ mod tests {
             tq.contains(&mine.id) && tq.contains(&"New-Feature-Plan".to_string()),
             "every template re-offered: {tq:?}"
         );
+    }
+
+    // MARK: Import restores templates
+
+    /// An import's templates go through the template outbox like a save, stamped to beat
+    /// what this device holds — a row from a fast-clocked peer, or a delete still queued —
+    /// while one that already IS the stored row is left exactly as it was.
+    #[test]
+    fn an_import_restores_templates_through_the_outbox_out_clocking_what_is_stored() {
+        use crate::templates::TemplateImport;
+        let mut s = sync_store();
+        let ahead = now_ms() + 60_000; // a peer whose clock runs a minute fast
+        let peer = WireTemplate {
+            id: "New-Feature-Plan".into(),
+            name: "Plan".into(),
+            body: "# Plan, from a fast clock".into(),
+            created_at: 1,
+            updated_at: ahead,
+        };
+        s.apply_remote_with_templates(&[], &[TemplateOp::Upsert { template: peer.clone() }], None, &[], &[])
+            .unwrap();
+        let same = saved(s.save_template(None, "Same", "# same", None).unwrap());
+        ack_templates(&mut s);
+        let same_before = wire(&same, &s);
+        let started = now_ms();
+
+        let file = vec![
+            WireTemplate { body: "# Plan, restored".into(), updated_at: 3, ..peer.clone() },
+            WireTemplate { updated_at: 1, ..same_before.clone() },
+            WireTemplate {
+                id: "From-File".into(),
+                name: "From file".into(),
+                body: "# file".into(),
+                created_at: 7,
+                updated_at: 9,
+            },
+        ];
+        let (_, counts) = s.import(vec![], file.clone()).unwrap();
+        assert_eq!(counts, TemplateImport { imported: 2, unchanged: 1, skipped: 0 });
+        let restored = crate::templates::get_wire(&s.db, &peer.id).unwrap().unwrap();
+        assert_eq!(restored.body, "# Plan, restored");
+        assert_eq!(restored.updated_at, ahead + 1, "the restore beats the row it replaces");
+        assert_eq!(restored.created_at, 1, "and the stored birth stands");
+        let new = crate::templates::get_wire(&s.db, "From-File").unwrap().unwrap();
+        assert!(new.updated_at >= started, "a new one is stamped now, not the file's clock");
+        assert_eq!(new.created_at, 7, "under the file's id and birth");
+        assert_eq!(wire(&same, &s), same_before, "an unchanged one is not re-stamped");
+        let mut q = template_rows(&s);
+        q.sort();
+        assert_eq!(
+            q,
+            vec![("From-File".to_string(), false), (peer.id.clone(), false)],
+            "queued like a save: the two written, not the unchanged one",
+        );
+        assert_eq!(s.undo_stack.len(), 0, "an import is not undoable");
+
+        // A delete still queued is this device's tombstone, at a clock past the fast row:
+        // the restore has to beat that too, and replaces it in the queue.
+        ack_templates(&mut s);
+        s.delete_template(&peer.id).unwrap();
+        let TemplateOp::Delete { deleted_at, .. } = s.template_outbox_batch(1).unwrap().remove(0).op else {
+            panic!("expected the queued delete")
+        };
+        assert!(deleted_at > now_ms());
+        let (_, counts) = s.import(vec![], file).unwrap();
+        assert_eq!((counts.imported, counts.unchanged), (1, 2));
+        let back = crate::templates::get_wire(&s.db, &peer.id).unwrap().unwrap();
+        assert_eq!(back.updated_at, deleted_at + 1);
+        assert_eq!(template_rows(&s), vec![(peer.id.clone(), false)]);
+    }
+
+    /// A Join's backup is an importable whole-store document: outline AND templates come
+    /// back from it — into another store, since this one, JoinPending, refuses any import.
+    #[test]
+    fn a_pre_join_backup_restores_its_outline_and_its_templates() {
+        let dir = tempdir::TempDir::new("pf-join").unwrap();
+        let mut s = configurable_store();
+        s.set_setting("autoArchive", "0").unwrap();
+        s.insert_tree(crate::seed::welcome_tree()).unwrap();
+        s.seed_templates().unwrap();
+        let first = s.templates()[0].id.clone();
+        s.save_template(Some(&first), "Edited default", "# edited", None).unwrap();
+        s.save_template(None, "Only on this Mac", "# mine\n- ", None).unwrap();
+        let set = |s: &Store| {
+            let mut v: Vec<(String, String, String)> =
+                s.templates().into_iter().map(|t| (t.id, t.name, t.body)).collect();
+            v.sort();
+            v
+        };
+        let want = set(&s);
+        let n = s.node_count();
+
+        let done = s.configure_sync(SyncPhase::Unconfigured, join_target(dir.path())).unwrap();
+        assert!(s.templates().is_empty(), "the join wiped them");
+        let json = std::fs::read_to_string(done.backup.unwrap()).unwrap();
+        assert_eq!(crate::archive::import_json(&mut s, &json).err().as_deref(), Some(JOINING));
+        assert!(s.templates().is_empty(), "a refused import writes no template either");
+
+        let mut fresh = mem_store();
+        let out = crate::archive::import_json(&mut fresh, &json).unwrap();
+        assert_eq!(out.nodes, n);
+        assert_eq!(set(&fresh), want, "every template, id name and body");
+        assert_eq!(out.templates.imported, want.len());
     }
 
     #[test]
