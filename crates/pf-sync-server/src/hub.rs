@@ -959,8 +959,11 @@ fn apply_template_op(
                         && (template.name != s.name || template.body != s.body)
                         && !seen(tx, id, OP_TEMPLATE_UPSERT, "$.updatedAt", template.updated_at)?
                 }
-                (StoredTemplate::Tombstone { .. }, _) => {
-                    !seen(tx, id, OP_TEMPLATE_UPSERT, "$.updatedAt", template.updated_at)?
+                // Strictly older than the delete: a save at the delete's very instant is a
+                // tie (refused, since a resurrect needs a newer clock), never a lost edit.
+                (StoredTemplate::Tombstone { deleted_at }, _) => {
+                    template.updated_at < *deleted_at
+                        && !seen(tx, id, OP_TEMPLATE_UPSERT, "$.updatedAt", template.updated_at)?
                 }
                 (StoredTemplate::Missing, _) => false,
             };
@@ -1159,9 +1162,13 @@ fn node_lost_edit(
                     && !seen(tx, &id, OP_UPSERT, "$.structureUpdatedAt", node.structure_updated_at)?)
         }
         // Refused by a tombstone (a resurrect is `Applied`/`Partial` with a write): an
-        // edit the hub never saw died with the node.
-        Stored::Tombstone { .. } => {
+        // edit the hub never saw died with the node — when it is strictly OLDER than the
+        // delete. An exact tie (`newest_clock == deleted_at`, refused because a resurrect
+        // needs a newer clock) is a tie, and ties are never lost edits; counting it made the
+        // daily count depend on which of the two arrived first.
+        Stored::Tombstone { deleted_at } => {
             outcome == Outcome::Rejected
+                && node.newest_clock() < *deleted_at
                 && (!seen(tx, &id, OP_UPSERT, "$.updatedAt", node.updated_at)?
                     || !seen(tx, &id, OP_UPSERT, "$.structureUpdatedAt", node.structure_updated_at)?)
         }

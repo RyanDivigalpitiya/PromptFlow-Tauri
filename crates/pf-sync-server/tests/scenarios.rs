@@ -2089,6 +2089,90 @@ async fn a_replaced_device_id_is_retired() {
     assert!(!ids.contains(&"old-a".to_string()) && !ids.contains(&"old-b".to_string()), "{ids:?}");
 }
 
+/// An edit that TIES with a tombstone (the same millisecond as the delete) is a tie, and
+/// ties are never conflicts — in either arrival order. The tombstone rule counted it when
+/// the delete arrived first (+1) and not when the edit did (0), so the day's count
+/// depended on the order. An edit strictly OLDER than the delete, never accepted here,
+/// still counts — it died with the node.
+#[tokio::test]
+async fn a_node_edit_tied_with_a_tombstone_is_not_a_conflict_in_either_order() {
+    // The delete first, then an edit at its very instant.
+    let hub = Hub::new().await;
+    let (mut a, mut b, x) = two_devices_sharing_x(&hub).await;
+    let base = hub.today().await;
+    a.delete_subtree(x, 7_000);
+    a.sync(&hub).await;
+    b.edit_text(x, "typed at the same ms", 7_000);
+    let r = b.push(&hub).await;
+    assert_eq!((r[0].outcome, r[0].reason), (Outcome::Rejected, Some(Reason::Tombstone)), "a tie still loses to the delete");
+    assert_eq!(hub.today().await.1 - base.1, 0, "delete first: a tie is not a conflict");
+
+    // The edit first, then a delete at its very instant (refused: a tie keeps the row).
+    let hub = Hub::new().await;
+    let (mut a, mut b, x) = two_devices_sharing_x(&hub).await;
+    let base = hub.today().await;
+    b.edit_text(x, "typed at the same ms", 7_000);
+    b.sync(&hub).await;
+    a.delete_subtree(x, 7_000);
+    a.push(&hub).await;
+    assert_eq!(hub.today().await.1 - base.1, 0, "edit first: a tie is not a conflict");
+
+    // Strictly older than the delete, and never accepted: a lost edit.
+    let hub = Hub::new().await;
+    let (mut a, mut b, x) = two_devices_sharing_x(&hub).await;
+    let base = hub.today().await;
+    a.delete_subtree(x, 7_000);
+    a.sync(&hub).await;
+    b.edit_text(x, "typed just before the delete", 6_999);
+    b.push(&hub).await;
+    assert_eq!(hub.today().await.1 - base.1, 1, "an older edit that died with the node is a conflict");
+}
+
+/// The same for templates: a save at the delete's very instant is a tie, never a
+/// conflict, in either order; a save strictly older than the delete still counts.
+#[tokio::test]
+async fn a_template_save_tied_with_a_tombstone_is_not_a_conflict_in_either_order() {
+    const PLAN: &str = "New-Feature-Plan";
+    async fn pair(hub: &Hub) -> (Device, Device) {
+        let mut a = Device::new("mac");
+        let mut b = Device::new("ipad");
+        a.save_template(PLAN, "Plan", "# Plan", 1_000);
+        a.sync(hub).await;
+        b.sync(hub).await;
+        (a, b)
+    }
+    // The delete first, then a save at its very instant.
+    let hub = Hub::new().await;
+    let (mut a, mut b) = pair(&hub).await;
+    let base = hub.today().await;
+    a.delete_template(PLAN, 7_000);
+    a.sync(&hub).await;
+    b.save_template(PLAN, "Plan", "# Plan, saved at the same ms", 7_000);
+    let r = b.push_templates(&hub).await;
+    assert_eq!(r[0].outcome, Outcome::Rejected, "a tie still loses to the delete");
+    assert_eq!(hub.today().await.1 - base.1, 0, "delete first: a tie is not a conflict");
+
+    // The save first, then a delete at its very instant.
+    let hub = Hub::new().await;
+    let (mut a, mut b) = pair(&hub).await;
+    let base = hub.today().await;
+    b.save_template(PLAN, "Plan", "# Plan, saved at the same ms", 7_000);
+    b.sync(&hub).await;
+    a.delete_template(PLAN, 7_000);
+    a.push_templates(&hub).await;
+    assert_eq!(hub.today().await.1 - base.1, 0, "save first: a tie is not a conflict");
+
+    // Strictly older than the delete, never accepted: a lost edit.
+    let hub = Hub::new().await;
+    let (mut a, mut b) = pair(&hub).await;
+    let base = hub.today().await;
+    a.delete_template(PLAN, 7_000);
+    a.sync(&hub).await;
+    b.save_template(PLAN, "Plan", "# Plan, saved just before the delete", 6_999);
+    b.push_templates(&hub).await;
+    assert_eq!(hub.today().await.1 - base.1, 1, "an older save that died with the template is a conflict");
+}
+
 // MARK: - Phase 5.3: the status surface itself (contract v1)
 
 /// A hub over a temp database file (the status listener reads the FILE).

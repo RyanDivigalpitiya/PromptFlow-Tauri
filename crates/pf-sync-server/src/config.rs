@@ -141,37 +141,21 @@ impl Config {
     }
 
     /// Interpret `status_bind` / `status_port` LENIENTLY: anything wrong is a warning that
-    /// drops that listener (a bad port drops them all — they share it), never an error.
-    /// A typo here must never stop the hub: under `KeepAlive = {SuccessfulExit: false}` an
-    /// exit is a silent sync outage.
+    /// drops that listener — and a refused PORT drops every status listener, since they
+    /// all share it — never an error. A typo here must never stop the hub: under
+    /// `KeepAlive = {SuccessfulExit: false}` an exit is a silent sync outage.
+    ///
+    /// The port is RESOLVED first — the default included — and only then refused: a
+    /// config with `port = 9274` and no status keys used to pass `--check-config` ("status
+    /// surface on 127.0.0.1:9274") while the status listener retried EADDRINUSE on the
+    /// sync port forever, because the refusals sat only on an explicit `status_port`.
     pub fn status_plan(&self) -> StatusPlan {
         let mut warnings = Vec::new();
-        let port: Option<u16> = match &self.status_port {
-            None => Some(DEFAULT_STATUS_PORT),
+        // (the port asked for, whether it is the default) — or off / not a number.
+        let wanted: Option<(i64, bool)> = match &self.status_port {
+            None => Some((i64::from(DEFAULT_STATUS_PORT), true)),
             Some(toml::Value::Integer(0)) => None,
-            Some(toml::Value::Integer(p)) => match u16::try_from(*p) {
-                Ok(p) if p < 1024 => {
-                    warnings.push(format!("status_port {p} is refused (below 1024) — no status listener"));
-                    None
-                }
-                Ok(p) if (9000..=9010).contains(&p) => {
-                    warnings.push(format!(
-                        "status_port {p} is refused (9000–9010 belong to SPARC on the mini) — no status listener"
-                    ));
-                    None
-                }
-                Ok(p) if p == self.port => {
-                    warnings.push(format!(
-                        "status_port {p} is refused (it is the sync port) — no status listener"
-                    ));
-                    None
-                }
-                Ok(p) => Some(p),
-                Err(_) => {
-                    warnings.push(format!("status_port {p} is not a port — no status listener"));
-                    None
-                }
-            },
+            Some(toml::Value::Integer(p)) => Some((*p, false)),
             Some(other) => {
                 warnings.push(format!(
                     "status_port must be a number, not {} — no status listener",
@@ -180,6 +164,36 @@ impl Config {
                 None
             }
         };
+        let port: Option<u16> = wanted.and_then(|(p, default)| {
+            let which = if default {
+                format!("status_port {p} (the default)")
+            } else {
+                format!("status_port {p}")
+            };
+            match u16::try_from(p) {
+                Ok(p) if p < 1024 => {
+                    warnings.push(format!("{which} is refused (below 1024) — no status listener"));
+                    None
+                }
+                Ok(p) if (9000..=9010).contains(&p) => {
+                    warnings.push(format!(
+                        "{which} is refused (9000–9010 belong to SPARC on the mini) — no status listener"
+                    ));
+                    None
+                }
+                Ok(p) if p == self.port => {
+                    warnings.push(format!(
+                        "{which} is refused (it is the sync port) — no status listener"
+                    ));
+                    None
+                }
+                Ok(p) => Some(p),
+                Err(_) => {
+                    warnings.push(format!("{which} is not a port — no status listener"));
+                    None
+                }
+            }
+        });
         let entries: Vec<toml::Value> = match &self.status_bind {
             None => vec![toml::Value::String("127.0.0.1".into())],
             Some(toml::Value::Array(a)) => a.clone(),
@@ -381,6 +395,8 @@ mod tests {
             ("status_port = 80", 0),
             ("status_port = 9005", 0),
             ("status_port = 9273", 0),
+            ("port = 9274", 0),
+            ("port = 9300\nstatus_port = 9300", 0),
             ("status_port = 70000", 0),
             ("status_bind = 7", 0),
             ("status_bind = []", 0),
@@ -396,6 +412,21 @@ mod tests {
                 assert!(!plan.warnings.is_empty(), "{extra}: a refusal is said");
             }
         }
+    }
+
+    /// The DEFAULT status port is refused like an explicit one: with `port = 9274` and no
+    /// status keys there is no status listener and one warning naming the default — never a
+    /// listener retrying EADDRINUSE on the sync port. A sync port elsewhere leaves the
+    /// default alone.
+    #[test]
+    fn the_default_status_port_is_refused_when_it_is_the_sync_port() {
+        let plan = cfg("port = 9274").status_plan();
+        assert!(plan.addrs.is_empty(), "{plan:?}");
+        assert_eq!(plan.warnings.len(), 1, "{plan:?}");
+        assert!(plan.warnings[0].contains("9274 (the default)") && plan.warnings[0].contains("sync port"), "{plan:?}");
+        let plan = cfg("port = 9300").status_plan();
+        assert_eq!(plan.addrs, vec!["127.0.0.1:9274".parse().unwrap()]);
+        assert!(plan.warnings.is_empty());
     }
 
     /// The key NAMES stay strict: a misspelt one is a load error (which `--check-config`

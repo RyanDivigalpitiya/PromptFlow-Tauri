@@ -79,6 +79,7 @@ fn check_config_says_whether_the_hub_would_start_and_opens_no_database() {
         ("every interface", "status_bind = \"0.0.0.0\"", 2),
         ("a SPARC port", "status_port = 9005", 2),
         ("the sync port", "port = 9300\nstatus_port = 9300", 2),
+        ("the sync port on the DEFAULT status port", "port = 9274", 2),
         ("a port that is a string", "status_port = \"9274\"", 2),
     ] {
         let cfg = write_config(d, body);
@@ -318,4 +319,29 @@ fn mark_restored_exits_1_on_a_missing_database_and_creates_nothing() {
     let (code, text) = run(&cfg);
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("restore generation is now"), "{text}");
+}
+
+/// A sync `port = 9274` with no status keys: the DEFAULT status port IS the sync port, so
+/// there is no status listener — one warning naming the default, and never a status bind
+/// retried on EADDRINUSE for as long as the hub runs (which is what it did while the
+/// sync-port refusal sat only on an explicit `status_port`). Sync answers as ever.
+#[test]
+fn the_default_status_port_on_the_sync_port_is_refused_not_retried() {
+    // The case needs the sync port to BE the default status port.
+    if std::net::TcpListener::bind(("127.0.0.1", 9274)).is_err() {
+        eprintln!("127.0.0.1:9274 is in use on this machine — this case cannot be run here");
+        return;
+    }
+    let mut hub = HubProc::start("default-on-sync", 9274, "");
+    assert!(hub.wait_for("promptflow-sync listening on", Duration::from_secs(20)));
+    // Long enough for the old behaviour's first retries (1 s, then 2 s).
+    std::thread::sleep(Duration::from_millis(3500));
+    let retried = hub.lines_with("status surface cannot bind");
+    assert!(retried.is_empty(), "a status listener retried EADDRINUSE on the sync port: {retried:?}");
+    assert!(
+        !hub.lines_with("status_port 9274 (the default) is refused (it is the sync port)").is_empty(),
+        "the clash must be said"
+    );
+    assert_eq!(status_of("http://127.0.0.1:9274/v1/health"), 401, "sync answers");
+    assert!(hub.running());
 }
