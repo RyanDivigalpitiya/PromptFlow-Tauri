@@ -248,6 +248,34 @@ pub fn set_stage(
     run_mutation(&app, &window, r)
 }
 
+/// Reorder the focus pane: put pinned `node` right after pinned `after` (None = top).
+#[tauri::command]
+pub fn move_focus(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<StoreState>,
+    node: Uuid,
+    after: Option<Uuid>,
+) -> Result<MutationOut, String> {
+    let r = state.lock().unwrap().move_focus(node, after);
+    run_mutation(&app, &window, r)
+}
+
+/// The one-time move of this device's old LocalStorage pane order onto the nodes (see
+/// `Store::migrate_focus_order`). Every window calls it on load; the store's own flag
+/// makes all but the first a no-op, and the mutex serializes racing windows.
+#[tauri::command]
+pub fn migrate_focus_order(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<StoreState>,
+    order: Vec<Uuid>,
+) -> Result<(), String> {
+    let delta = state.lock().unwrap().migrate_focus_order(&order)?;
+    emit_delta(&app, delta, window.label());
+    Ok(())
+}
+
 // MARK: Block (multi-select) commands
 
 #[tauri::command]
@@ -433,16 +461,13 @@ pub fn export_to_file(
     state: State<StoreState>,
     path: String,
     collapsed: Vec<Uuid>,
-    focus_order: Vec<Uuid>,
 ) -> Result<usize, String> {
+    // The pane's order is node data now, so the store knows it; an older frontend that
+    // still sends its LocalStorage `focusOrder` argument is simply ignored.
     let store = state.lock().unwrap();
     let roots = store.roots();
-    let doc = crate::archive::document(
-        &store,
-        &roots,
-        &collapsed.into_iter().collect(),
-        &focus_order,
-    );
+    let doc =
+        crate::archive::document(&store, &roots, &collapsed.into_iter().collect(), true);
     let json = crate::archive::encode(&doc)?;
     std::fs::write(&path, json).map_err(|e| e.to_string())?;
     Ok(store.node_count())
@@ -529,7 +554,7 @@ pub fn clear_completed(
             path: String::new(),
         });
     }
-    let doc = crate::archive::document(&store, &units, &Default::default(), &[]);
+    let doc = crate::archive::document(&store, &units, &Default::default(), false);
     let dir = crate::archive::archive_dir(&paths.0);
     let path = crate::archive::write_archive(&dir, &doc)?;
     let nodes: usize = units.iter().map(|u| store.descendants(*u).len()).sum();

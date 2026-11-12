@@ -135,19 +135,25 @@ fn export_node(
 }
 
 /// Build the document from specific roots (Clear Completed archives units, the full
-/// export passes every root). `focus_order` is the exporting device's focus-pane order;
-/// the archive paths pass `&[]` (a deleted unit has no pane position to keep).
+/// export passes every root). `with_focus_ranks` writes each pinned node's place in the
+/// focus pane as the file's dense 0-based `focusRank` (the format other builds and the
+/// SwiftUI app read); the archive paths pass false — a deleted unit has no pane place.
 pub fn document(
     store: &Store,
     roots: &[Uuid],
     collapsed: &HashSet<Uuid>,
-    focus_order: &[Uuid],
+    with_focus_ranks: bool,
 ) -> OutlineDocument {
-    let ranks: HashMap<Uuid, i64> = focus_order
-        .iter()
-        .enumerate()
-        .map(|(i, id)| (*id, i as i64))
-        .collect();
+    let ranks: HashMap<Uuid, i64> = if with_focus_ranks {
+        store
+            .focus_members()
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i as i64))
+            .collect()
+    } else {
+        HashMap::new()
+    };
     let mut seen = HashSet::new();
     OutlineDocument {
         format: FORMAT_ID.into(),
@@ -166,8 +172,8 @@ pub struct Imported {
     pub recs: Vec<NodeRec>,
     /// Ids that should seed the importing window's collapsed set.
     pub collapsed: Vec<Uuid>,
-    /// The file's focusRank-carrying nodes in rank order — the importing device's new
-    /// focus-pane order (the exporter's `pf.focusOrder` names ids that no longer exist).
+    /// The file's focusRank-carrying nodes in rank order. Each already carries its place
+    /// as a `focus_position`; this list is what the caller reports back.
     pub focus_order: Vec<Uuid>,
 }
 
@@ -223,6 +229,12 @@ pub fn to_records(doc: &OutlineDocument) -> Imported {
     }
     // Stable, so duplicate ranks (a hand-edited file) fall back to document order.
     ranked.sort_by_key(|(r, _)| *r);
+    // The pane's order rides the nodes now: rank k becomes position (k+1)·GAP. A pinned
+    // node without a rank keeps no position and shows after the ranked ones, in pin order.
+    let index: HashMap<Uuid, usize> = out.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
+    for (k, (_, id)) in ranked.iter().enumerate() {
+        out[index[id]].focus_position = Some((k as i64 + 1) * crate::model::GAP);
+    }
     Imported {
         recs: out,
         collapsed,
@@ -351,7 +363,7 @@ pub fn write_archive(dir: &Path, doc: &OutlineDocument) -> Result<PathBuf, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::now_ms;
+    use crate::model::{now_ms, GAP};
     use crate::store::Store;
 
     #[test]
@@ -371,10 +383,11 @@ mod tests {
         s.set_stage(a, Stage::Executing).unwrap();
         s.set_stage(a, Stage::Deploying).unwrap();
 
+        // Pane order REVERSED from document order (b dragged to the top), so the round
+        // trip proves the rank carried the order rather than the walk reproducing it.
+        s.move_focus(b, None).unwrap();
         let roots = s.roots();
-        // Pane order REVERSED from document order, so the round trip proves the rank
-        // carried the order rather than the walk happening to reproduce it.
-        let doc = document(&s, &roots, &HashSet::from([a]), &[b, a]);
+        let doc = document(&s, &roots, &HashSet::from([a]), true);
         let json = encode(&doc).unwrap();
         let parsed = decode(&json).unwrap();
         let Imported {
@@ -399,6 +412,9 @@ mod tests {
         assert_eq!(rb.stage, Stage::Planning, "an unstaged node comes back at the default");
         assert!(!rb.prefers_executing);
         assert_eq!(focus_order, vec![rb.id, ra.id]);
+        // ...and the order arrives as gapped positions on the nodes themselves.
+        assert_eq!(rb.focus_position, Some(GAP));
+        assert_eq!(ra.focus_position, Some(2 * GAP));
         // Fresh ids on import (never reuse the file's).
         assert_ne!(ra.id, a);
     }
@@ -412,19 +428,19 @@ mod tests {
         let (_, a) = s.append_root(NodeKind::BulletPoint).unwrap();
         let a = a.new_node.unwrap();
         s.set_text(a, "plain".into(), None, None, None).unwrap();
-        let json = encode(&document(&s, &s.roots(), &HashSet::new(), &[])).unwrap();
+        let json = encode(&document(&s, &s.roots(), &HashSet::new(), true)).unwrap();
         assert!(!json.contains("isHighlighted"));
         assert!(!json.contains("focusRank"));
         assert!(!json.contains("\"stage\""), "the default stage is never written");
         assert!(!json.contains("prefersExecuting"), "nor a choice nobody made");
-        // A stale pane id (node since deleted) writes no rank either.
-        let ghost = Uuid::new_v4();
-        let json = encode(&document(&s, &s.roots(), &HashSet::new(), &[ghost])).unwrap();
+        // A node pinned and then un-pinned has no place in the pane, so no rank.
+        s.set_highlighted(a, true).unwrap();
+        s.set_highlighted(a, false).unwrap();
+        let json = encode(&document(&s, &s.roots(), &HashSet::new(), true)).unwrap();
         assert!(!json.contains("focusRank"));
-        // Nor does a LIVE node the pane order still names but that is no longer
-        // highlighted (un-⌘⇧F'd in another window before this one reconciled): a rank
-        // without the flag would import as a phantom order entry.
-        let json = encode(&document(&s, &s.roots(), &HashSet::new(), &[a])).unwrap();
+        // And the archive paths never write one, pinned or not.
+        s.set_highlighted(a, true).unwrap();
+        let json = encode(&document(&s, &s.roots(), &HashSet::new(), false)).unwrap();
         assert!(!json.contains("focusRank"));
     }
 
@@ -451,7 +467,10 @@ mod tests {
         let doc = decode(json).unwrap();
         let imported = to_records(&doc);
         let flagged = imported.recs.iter().find(|r| r.text == "flagged").unwrap();
+        let unflagged = imported.recs.iter().find(|r| r.text == "unflagged").unwrap();
         assert_eq!(imported.focus_order, vec![flagged.id]);
+        assert_eq!(flagged.focus_position, Some(GAP));
+        assert_eq!(unflagged.focus_position, None, "no place in a pane it is not in");
     }
 
     #[test]
@@ -490,11 +509,11 @@ mod tests {
         let (_, a) = s.append_root(NodeKind::BulletPoint).unwrap();
         s.set_text(a.new_node.unwrap(), "first".into(), None, None, None)
             .unwrap();
-        let doc1 = document(&s, &s.roots(), &HashSet::new(), &[]);
+        let doc1 = document(&s, &s.roots(), &HashSet::new(), false);
         let (_, b) = s.append_root(NodeKind::BulletPoint).unwrap();
         s.set_text(b.new_node.unwrap(), "second".into(), None, None, None)
             .unwrap();
-        let doc2 = document(&s, &s.roots(), &HashSet::new(), &[]);
+        let doc2 = document(&s, &s.roots(), &HashSet::new(), false);
 
         let p1 = write_archive(&dir, &doc1).unwrap();
         let p2 = write_archive(&dir, &doc2).unwrap();

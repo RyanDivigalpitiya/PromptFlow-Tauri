@@ -2,4 +2,6 @@
 //! drift apart on it. This module is a thin re-export: `crate::model::NodeRec` keeps
 //! resolving everywhere it already did.
 
-pub use promptflow_core::model::{now_ms, sibling_order, utf16_len, NodeKind, NodeRec, Stage, GAP};
+pub use promptflow_core::model::{
+    focus_order, now_ms, sibling_order, utf16_len, NodeKind, NodeRec, Stage, GAP,
+};

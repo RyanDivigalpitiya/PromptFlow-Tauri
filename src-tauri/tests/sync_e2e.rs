@@ -363,6 +363,55 @@ fn a_stage_crosses_and_survives_concurrent_typing() {
     }
 }
 
+/// The focus pane's order is node data now (`focusPosition`, structure group): it crosses
+/// through the REAL hub binary — which re-encodes every payload through its own
+/// `WireNode`, so this is also the proof the hub carries the key — and a reorder on one
+/// device survives concurrent typing on the same node on another.
+#[test]
+fn a_focus_reorder_crosses_and_survives_concurrent_typing() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+
+    let a = typed(&mac, "first pin");
+    let b = typed(&mac, "second pin");
+    let c = typed(&mac, "third pin");
+    for id in [a, b, c] {
+        mac.with(|s| s.set_highlighted(id, true).unwrap());
+    }
+    mac.sync();
+    studio.sync();
+    assert_eq!(studio.with(|s| s.focus_members()), vec![a, b, c], "pin order crossed");
+
+    tick();
+    mac.with(|s| s.move_focus(c, None).unwrap()); // dragged to the top on the Mac
+    studio.with(|s| {
+        s.set_text(c, "third pin, retyped on the studio".into(), None, None, None)
+            .unwrap()
+    });
+    mac.sync();
+    studio.sync();
+    mac.sync();
+    for dev in [&mac, &studio] {
+        assert_eq!(dev.with(|s| s.focus_members()), vec![c, a, b], "{}: the reorder crossed", dev.name);
+        assert_eq!(
+            dev.node(c).unwrap().text,
+            "third pin, retyped on the studio",
+            "{}: the typing survived the reorder",
+            dev.name
+        );
+    }
+
+    // An un-pin crosses as one structure change: the flag and the place together.
+    tick();
+    studio.with(|s| s.set_highlighted(a, false).unwrap());
+    studio.sync();
+    mac.sync();
+    let n = mac.node(a).unwrap();
+    assert!(!n.is_highlighted && n.focus_position.is_none());
+    assert_eq!(mac.with(|s| s.focus_members()), vec![c, b]);
+}
+
 /// The first-configuration seed, end to end: a store that predates sync hands its WHOLE
 /// outline over, and a fresh device picks all of it up.
 #[test]

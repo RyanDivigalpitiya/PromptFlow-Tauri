@@ -294,6 +294,8 @@ pub fn run() {
             commands::set_kind,
             commands::set_highlighted,
             commands::set_stage,
+            commands::move_focus,
+            commands::migrate_focus_order,
             commands::indent_block,
             commands::outdent_block,
             commands::move_block_by,
@@ -382,7 +384,7 @@ fn desktop_setup(app: &mut tauri::App, path: std::path::PathBuf) -> tauri::Resul
             return;
         }
         let dir = archive::archive_dir(&path);
-        let doc = archive::document(&store, &units, &Default::default(), &[]);
+        let doc = archive::document(&store, &units, &Default::default(), false);
         let Ok(_) = archive::write_archive(&dir, &doc) else {
             return; // backup failed ⇒ delete nothing
         };

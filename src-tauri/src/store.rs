@@ -1,4 +1,4 @@
-use crate::model::{now_ms, sibling_order, utf16_len, NodeKind, NodeRec, Stage};
+use crate::model::{focus_order, now_ms, sibling_order, utf16_len, NodeKind, NodeRec, Stage};
 use crate::persist;
 use rusqlite::Connection;
 use serde::Serialize;
@@ -9,6 +9,9 @@ use uuid::Uuid;
 /// constant when it repairs an orphan to the root list).
 pub use crate::model::GAP;
 
+/// The settings flag `migrate_focus_order` writes, once per store.
+pub const FOCUS_ORDER_MIGRATED: &str = "focusOrderMigrated";
+
 /// Stamp the CONTENT clock: text, note, and the three style-range arrays. Nothing else
 /// may touch it — a move or a completion carrying a fresh content clock would let stale
 /// text beat concurrent typing on another device (that race is test T7).
@@ -17,7 +20,7 @@ fn stamp_content(r: &mut NodeRec) {
 }
 
 /// Stamp the STRUCTURE clock: parent, position, kind, is_completed, completed_at,
-/// is_highlighted, stage, prefers_executing.
+/// is_highlighted, stage, prefers_executing, focus_position.
 fn stamp_structure(r: &mut NodeRec) {
     r.structure_updated_at = now_ms();
 }
@@ -407,6 +410,17 @@ impl Store {
     }
 
     fn commit(&mut self, coalesce: Option<CoalesceKey>) -> Result<Delta, String> {
+        self.commit_with(coalesce, Vec::new())
+    }
+
+    /// `commit`, plus settings written in the SAME SQLite transaction as the nodes — for
+    /// a one-time step whose done-flag must never be recorded without its writes (or the
+    /// writes without the flag). The settings are written only if the commit writes nodes.
+    fn commit_with(
+        &mut self,
+        coalesce: Option<CoalesceKey>,
+        settings: Vec<(String, String)>,
+    ) -> Result<Delta, String> {
         let tx = self.tx.take().expect("commit without begin");
         let mut changes: Vec<Change> = Vec::new();
         for id in tx.order {
@@ -429,14 +443,13 @@ impl Store {
         // store that kept the change would diverge from every window permanently, with
         // nothing to tell them about it. Roll back to the before-images instead.
         let journal_deletes = self.journal_deletes();
-        if let Err(e) = persist::apply_plan(
-            &mut self.db,
-            persist::ApplyPlan::local(
-                changes.iter().map(|c| (c.id, c.after.as_ref())).collect(),
-                self.sync_enabled,
-                journal_deletes,
-            ),
-        ) {
+        let mut plan = persist::ApplyPlan::local(
+            changes.iter().map(|c| (c.id, c.after.as_ref())).collect(),
+            self.sync_enabled,
+            journal_deletes,
+        );
+        plan.settings = settings;
+        if let Err(e) = persist::apply_plan(&mut self.db, plan) {
             let mut discard = Vec::new();
             for ch in &changes {
                 self.apply_image(ch.id, ch.before.clone(), &mut discard);
@@ -1029,6 +1042,7 @@ impl Store {
             r.is_completed = !r.is_completed;
             if r.is_completed {
                 r.is_highlighted = false; // a done item shouldn't stay accented
+                r.focus_position = None; // ...and an un-pin always takes its pane place
             }
             r.completed_at = if r.is_completed { Some(now_ms()) } else { None };
             stamp_structure(r);
@@ -1160,13 +1174,155 @@ impl Store {
         if self.nodes[&node].is_highlighted == on {
             return Ok((self.empty_delta(), MutationOut::default()));
         }
+        // A pin goes to the BOTTOM of the focus pane (after every positioned member),
+        // as it always has; an un-pin clears the position in the same edit, so the pin
+        // and its place are one structure-group change everywhere it syncs.
+        let position = on.then(|| self.next_focus_position());
         self.begin();
         self.edit(node, |r| {
             r.is_highlighted = on;
+            r.focus_position = position;
             stamp_structure(r);
         });
         let delta = self.commit(None)?;
         Ok((delta, MutationOut::default()))
+    }
+
+    // MARK: Focus pane order (node data — see `NodeRec::focus_position`)
+
+    /// The pinned nodes in the focus pane's order.
+    pub fn focus_members(&self) -> Vec<Uuid> {
+        let mut v: Vec<&NodeRec> = self.nodes.values().filter(|r| r.is_highlighted).collect();
+        v.sort_by(|a, b| focus_order(a, b));
+        v.into_iter().map(|r| r.id).collect()
+    }
+
+    /// Where a node pinned now goes: one GAP after the last positioned member.
+    fn next_focus_position(&self) -> i64 {
+        self.nodes
+            .values()
+            .filter(|r| r.is_highlighted)
+            .filter_map(|r| r.focus_position)
+            .max()
+            .map_or(GAP, |last| last + GAP)
+    }
+
+    /// Reorder the focus pane: put pinned `node` right after pinned `after`, or at the
+    /// top when `after` is None. One commit, so one ⌘Z; a move that changes nothing emits
+    /// nothing. Normally ONE node is stamped — it takes the midpoint of its new
+    /// neighbours, or one GAP past the end — so a reorder cannot carry a stale structure
+    /// group over a concurrent move or completion of any OTHER pinned node on another
+    /// device. Only when that is impossible (a neighbour pinned by a peer that predates
+    /// positions, or a gap worn down to nothing) does it renumber every member to
+    /// (i+1)·GAP in display order, stamping STRUCTURE on each one it changes — the same
+    /// rule gap exhaustion follows for sibling positions (T7).
+    pub fn move_focus(
+        &mut self,
+        node: Uuid,
+        after: Option<Uuid>,
+    ) -> Result<(Delta, MutationOut), String> {
+        self.ensure(node)?;
+        if !self.nodes[&node].is_highlighted {
+            return Err("node is not pinned".into());
+        }
+        let members = self.focus_members();
+        let others: Vec<Uuid> = members.iter().copied().filter(|x| *x != node).collect();
+        let at = match after {
+            None => 0,
+            Some(a) => {
+                others.iter().position(|x| *x == a).ok_or("`after` is not pinned")? + 1
+            }
+        };
+        let mut target = others.clone();
+        target.insert(at, node);
+        if target == members {
+            return Ok((self.empty_delta(), MutationOut::default()));
+        }
+        let pos = |id: &Uuid| self.nodes[id].focus_position;
+        let prev = at.checked_sub(1).map(|i| pos(&others[i]));
+        let next = others.get(at).map(pos);
+        // A positioned node sorts before every unpositioned one, so "after the last
+        // positioned member" and "first of all, when none has a position" need no other
+        // node to change.
+        let slot = match (prev, next) {
+            (None, None) | (None, Some(None)) => Some(GAP),
+            (None, Some(Some(n))) => Some(n - GAP),
+            (Some(Some(p)), None) | (Some(Some(p)), Some(None)) => Some(p + GAP),
+            (Some(Some(p)), Some(Some(n))) if n - p >= 2 => Some(p + (n - p) / 2),
+            _ => None,
+        };
+        self.begin();
+        match slot {
+            Some(position) => self.edit(node, |r| {
+                r.focus_position = Some(position);
+                stamp_structure(r);
+            }),
+            None => {
+                for (i, id) in target.iter().enumerate() {
+                    let want = Some((i as i64 + 1) * GAP);
+                    if self.nodes[id].focus_position != want {
+                        self.edit(*id, |r| {
+                            r.focus_position = want;
+                            stamp_structure(r);
+                        });
+                    }
+                }
+            }
+        }
+        let delta = self.commit(None)?;
+        Ok((delta, MutationOut::default()))
+    }
+
+    /// ONE-TIME, per store: turn this device's old per-device pane order (the
+    /// `pf.focusOrder` list the frontend kept in LocalStorage, passed in by the first
+    /// window to load) into positions on the pinned nodes. The ids it names that are
+    /// still pinned come first, in its order; every other pinned node follows in pane
+    /// order. Only nodes WITHOUT a position are written — a position already here (from a
+    /// pin made since, or from another device) is never restamped, so the migration can
+    /// never carry a stale structure group over anything newer. The done-flag lands in the
+    /// same transaction as the positions, and the step leaves no undo entry: ⌘Z must not
+    /// be able to un-migrate. Every later call is a no-op, from any window.
+    pub fn migrate_focus_order(&mut self, legacy: &[Uuid]) -> Result<Delta, String> {
+        if self.get_setting(FOCUS_ORDER_MIGRATED).is_some() {
+            return Ok(self.empty_delta());
+        }
+        let members = self.focus_members();
+        let pinned: HashSet<Uuid> = members.iter().copied().collect();
+        let mut seen = HashSet::new();
+        let mut target: Vec<Uuid> = legacy
+            .iter()
+            .copied()
+            .filter(|id| pinned.contains(id) && seen.insert(*id))
+            .collect();
+        target.extend(members.into_iter().filter(|id| seen.insert(*id)));
+        let unpositioned: Vec<Uuid> = target
+            .into_iter()
+            .filter(|id| self.nodes[id].focus_position.is_none())
+            .collect();
+        if unpositioned.is_empty() {
+            self.set_setting(FOCUS_ORDER_MIGRATED, "1")?;
+            return Ok(self.empty_delta());
+        }
+        let mut next = self.next_focus_position() - GAP;
+        self.begin();
+        for id in &unpositioned {
+            next += GAP;
+            let position = next;
+            self.edit(*id, |r| {
+                r.focus_position = Some(position);
+                stamp_structure(r);
+            });
+        }
+        let delta = self.commit_with(
+            None,
+            vec![(FOCUS_ORDER_MIGRATED.to_string(), "1".to_string())],
+        )?;
+        self.drop_history_touching(&unpositioned.into_iter().collect());
+        Ok(Delta {
+            can_undo: !self.undo_stack.is_empty(),
+            can_redo: !self.redo_stack.is_empty(),
+            ..delta
+        })
     }
 
     /// The focus pane's stage selector. A STRUCTURE field — it sits beside
@@ -1403,6 +1559,7 @@ impl Store {
                 r.is_completed = mark_complete;
                 if mark_complete {
                     r.is_highlighted = false;
+                    r.focus_position = None;
                 }
                 r.completed_at = if mark_complete { Some(now_ms()) } else { None };
                 stamp_structure(r);
@@ -2807,7 +2964,20 @@ mod tests {
             s.indent(b, false).unwrap();
         });
         let noop: Step = Box::new(|_, _, _| {});
+        let pin_a_then_b: Step = Box::new(|s, a, b| {
+            s.set_highlighted(a, false).unwrap();
+            s.set_highlighted(b, false).unwrap();
+            s.set_highlighted(a, true).unwrap();
+            s.set_highlighted(b, true).unwrap();
+        });
         let steps: Vec<(&str, Step, &Step)> = vec![
+            (
+                "move_focus",
+                Box::new(|s, _a, b| {
+                    s.move_focus(b, None).unwrap();
+                }),
+                &pin_a_then_b,
+            ),
             (
                 "indent",
                 Box::new(|s, _a, b| {
@@ -3103,6 +3273,152 @@ mod tests {
 
     /// "Default stage for a new bullet is always Planning" — so a node split off a staged
     /// one, or created beside it, never inherits the stage the way it inherits the kind.
+    /// `n` roots, each pinned in turn.
+    fn pinned_roots(s: &mut Store, n: usize) -> Vec<Uuid> {
+        (0..n)
+            .map(|i| {
+                let (_, out) = s.append_root(NodeKind::BulletPoint).unwrap();
+                let id = out.new_node.unwrap();
+                s.set_text(id, format!("n{i}"), None, None, None).unwrap();
+                s.set_highlighted(id, true).unwrap();
+                id
+            })
+            .collect()
+    }
+
+    fn focus_positions(s: &Store, ids: &[Uuid]) -> Vec<Option<i64>> {
+        ids.iter().map(|id| s.get(*id).unwrap().focus_position).collect()
+    }
+
+    #[test]
+    fn pinning_appends_and_every_unpin_clears_the_place() {
+        let mut s = mem_store();
+        let ids = pinned_roots(&mut s, 3);
+        assert_eq!(s.focus_members(), ids);
+        assert_eq!(focus_positions(&s, &ids), vec![Some(GAP), Some(2 * GAP), Some(3 * GAP)]);
+        s.set_highlighted(ids[1], false).unwrap();
+        assert_eq!(s.get(ids[1]).unwrap().focus_position, None);
+        s.set_highlighted(ids[1], true).unwrap();
+        assert_eq!(s.focus_members(), vec![ids[0], ids[2], ids[1]], "a re-pin goes last");
+        // Completing un-pins, by either completion path, and takes the place with it.
+        s.toggle_completed(ids[0]).unwrap();
+        s.toggle_completed_block(&[ids[2]]).unwrap();
+        for id in [ids[0], ids[2]] {
+            let r = s.get(id).unwrap();
+            assert!(!r.is_highlighted && r.focus_position.is_none());
+        }
+        assert_eq!(s.focus_members(), vec![ids[1]]);
+    }
+
+    #[test]
+    fn move_focus_stamps_only_the_moved_node_and_is_one_undo_step() {
+        let mut s = mem_store();
+        let ids = pinned_roots(&mut s, 4);
+        let (d, _) = s.move_focus(ids[1], Some(ids[0])).unwrap();
+        assert!(d.ops.is_empty(), "a move to where it already is emits nothing");
+        let old = age(&mut s, &ids);
+        let (d, _) = s.move_focus(ids[3], Some(ids[0])).unwrap();
+        assert_eq!(d.ops.len(), 1, "only the moved node is written");
+        assert_eq!(s.focus_members(), vec![ids[0], ids[3], ids[1], ids[2]]);
+        assert_eq!(s.get(ids[3]).unwrap().focus_position, Some(GAP + GAP / 2));
+        for id in [ids[0], ids[1], ids[2]] {
+            assert_eq!(clocks(&s, id), (old, old), "a neighbour is never restamped");
+        }
+        let (_, structure) = clocks(&s, ids[3]);
+        assert!(structure > old);
+        assert_eq!(clocks(&s, ids[3]).0, old, "and the content clock never moves");
+        // The top and the bottom need no neighbour on the far side.
+        s.move_focus(ids[2], None).unwrap();
+        assert_eq!(s.focus_members(), vec![ids[2], ids[0], ids[3], ids[1]]);
+        s.move_focus(ids[0], Some(ids[1])).unwrap();
+        assert_eq!(s.focus_members(), vec![ids[2], ids[3], ids[1], ids[0]]);
+        s.undo().unwrap();
+        assert_eq!(s.focus_members(), vec![ids[2], ids[0], ids[3], ids[1]], "one ⌘Z, one move");
+        // Only pinned nodes have a place to move to or after.
+        let (_, loose) = s.append_root(NodeKind::BulletPoint).unwrap();
+        let loose = loose.new_node.unwrap();
+        assert!(s.move_focus(loose, None).is_err());
+        assert!(s.move_focus(ids[0], Some(loose)).is_err());
+    }
+
+    #[test]
+    fn a_focus_renumber_stamps_structure_on_every_member_it_changes() {
+        let mut s = mem_store();
+        let ids = pinned_roots(&mut s, 3);
+        // A neighbour pinned by a peer that predates positions has none to sit beside.
+        s.nodes.get_mut(&ids[1]).unwrap().focus_position = None;
+        assert_eq!(s.focus_members(), vec![ids[0], ids[2], ids[1]], "unpositioned sorts last");
+        let old = age(&mut s, &ids);
+        s.move_focus(ids[0], Some(ids[1])).unwrap();
+        assert_eq!(s.focus_members(), vec![ids[2], ids[1], ids[0]]);
+        assert_eq!(focus_positions(&s, &[ids[2], ids[1], ids[0]]), vec![Some(GAP), Some(2 * GAP), Some(3 * GAP)]);
+        for id in &ids {
+            assert!(clocks(&s, *id).1 > old, "every renumbered member is stamped");
+        }
+        // A gap worn down to nothing renumbers too — and a member already at its slot
+        // is left alone.
+        s.nodes.get_mut(&ids[2]).unwrap().focus_position = Some(GAP);
+        s.nodes.get_mut(&ids[1]).unwrap().focus_position = Some(GAP + 1);
+        let old = age(&mut s, &ids);
+        s.move_focus(ids[0], Some(ids[2])).unwrap();
+        assert_eq!(s.focus_members(), vec![ids[2], ids[0], ids[1]]);
+        assert_eq!(clocks(&s, ids[2]).1, old, "already at (0+1)·GAP: untouched");
+        assert!(clocks(&s, ids[0]).1 > old && clocks(&s, ids[1]).1 > old);
+    }
+
+    #[test]
+    fn new_nodes_never_inherit_a_focus_position() {
+        let mut s = mem_store();
+        let a = pinned_roots(&mut s, 1)[0];
+        let (_, split) = s.commit_new_node(a, "n".into(), "0".into(), false, false).unwrap();
+        let (_, sib) = s.insert_sibling_after(a, NodeKind::BulletPoint).unwrap();
+        let (_, child) = s.append_child(a, NodeKind::BulletPoint).unwrap();
+        for id in [split.new_node, sib.new_node, child.new_node] {
+            let r = s.get(id.unwrap()).unwrap();
+            assert!(!r.is_highlighted && r.focus_position.is_none());
+        }
+        assert_eq!(s.get(a).unwrap().focus_position, Some(GAP), "the source keeps its own");
+    }
+
+    #[test]
+    fn migrate_focus_order_runs_once_and_never_restamps_a_positioned_node() {
+        let mut s = mem_store();
+        let ids = pinned_roots(&mut s, 4);
+        let (_, loose) = s.append_root(NodeKind::BulletPoint).unwrap();
+        let loose = loose.new_node.unwrap();
+        // A store from before positions — except one node pinned (and placed) since.
+        for id in &ids[..3] {
+            s.nodes.get_mut(id).unwrap().focus_position = None;
+        }
+        s.nodes.get_mut(&ids[3]).unwrap().focus_position = Some(5 * GAP);
+        let old = age(&mut s, &ids);
+        // The device's old list: out of order, with a deleted id, an unpinned one and a
+        // duplicate in it. Only pinned ids it names count, once, in its order.
+        let legacy = [ids[2], Uuid::new_v4(), ids[0], loose, ids[2]];
+        let d = s.migrate_focus_order(&legacy).unwrap();
+        assert_eq!(d.ops.len(), 3, "exactly the three unpositioned pins are written");
+        assert_eq!(s.focus_members(), vec![ids[3], ids[2], ids[0], ids[1]]);
+        assert_eq!(clocks(&s, ids[3]), (old, old), "a positioned node is never restamped");
+        assert!(s.get(loose).unwrap().focus_position.is_none());
+        // ⌘Z cannot reach the migration: no undo or redo step touching a node it placed
+        // survives (steps about other nodes — creating `loose` — are left alone).
+        let placed: HashSet<Uuid> = ids[..3].iter().copied().collect();
+        let touches = |e: &UndoEntry| e.changes.iter().any(|c| placed.contains(&c.id));
+        assert!(!s.undo_stack.iter().any(touches) && !s.redo_stack.iter().any(touches));
+        assert!(d.can_undo, "the unrelated steps are still there");
+        assert_eq!(s.get_setting(FOCUS_ORDER_MIGRATED).as_deref(), Some("1"));
+        let again = s.migrate_focus_order(&[ids[1], ids[0]]).unwrap();
+        assert!(again.ops.is_empty(), "every later call, from any window, is a no-op");
+        assert_eq!(s.focus_members(), vec![ids[3], ids[2], ids[0], ids[1]]);
+    }
+
+    #[test]
+    fn migrate_focus_order_with_nothing_to_place_still_records_itself() {
+        let mut s = mem_store();
+        assert!(s.migrate_focus_order(&[Uuid::new_v4()]).unwrap().ops.is_empty());
+        assert_eq!(s.get_setting(FOCUS_ORDER_MIGRATED).as_deref(), Some("1"));
+    }
+
     #[test]
     fn new_nodes_never_inherit_a_stage() {
         let mut s = mem_store();
