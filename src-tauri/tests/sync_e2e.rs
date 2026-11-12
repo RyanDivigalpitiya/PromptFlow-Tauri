@@ -48,10 +48,22 @@ impl Drop for HubProcess {
 
 /// N ports nothing is using, chosen while holding ALL of them — two separate calls can
 /// hand back the same port, and a hub refuses a status port equal to its sync port.
+///
+/// Chosen BELOW the ephemeral range (49152–65535 on macOS), never with `bind(0)`: a port
+/// `bind(0)` hands out is released before the hub binds it, and in a loaded parallel run
+/// an outgoing connection from another test could take it as its SOURCE port in between —
+/// the hub then failed with EADDRINUSE on all five tries ("the hub never reported that it
+/// was listening" — seen in 2 of ~15 loaded full runs). No connection is ever given a
+/// source port down here.
 fn free_ports<const N: usize>() -> [u16; N] {
-    let held: Vec<std::net::TcpListener> = (0..N)
-        .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
-        .collect();
+    let mut held: Vec<std::net::TcpListener> = Vec::new();
+    while held.len() < N {
+        let r = u16::from_le_bytes([Uuid::new_v4().as_bytes()[0], Uuid::new_v4().as_bytes()[1]]);
+        // 20000..48000: under the ephemeral range, clear of 9000–9010, 9273, 9274 and 1420.
+        if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", 20000 + r % 28000)) {
+            held.push(l);
+        }
+    }
     std::array::from_fn(|i| held[i].local_addr().unwrap().port())
 }
 

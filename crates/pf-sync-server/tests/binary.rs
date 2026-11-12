@@ -90,11 +90,19 @@ fn check_config_says_whether_the_hub_would_start_and_opens_no_database() {
     assert!(!d.join("sync.sqlite").exists(), "--check-config must never open the database");
 }
 
-/// Ports the OS says are free, chosen while holding ALL of them, so two calls can never
-/// hand back the same one (a status port equal to the sync port is refused).
+/// Ports nothing is using, chosen while holding ALL of them, so two calls can never hand
+/// back the same one (a status port equal to the sync port is refused) — and below the
+/// ephemeral range (49152–65535 on macOS), so no outgoing connection can take one as its
+/// source port between this choice and the hub's bind (see the e2e suite's `free_ports`).
 fn free_ports(n: usize) -> Vec<u16> {
-    let held: Vec<std::net::TcpListener> =
-        (0..n).map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap()).collect();
+    let mut held: Vec<std::net::TcpListener> = Vec::new();
+    while held.len() < n {
+        let r = u16::from_le_bytes([uuid::Uuid::new_v4().as_bytes()[0], uuid::Uuid::new_v4().as_bytes()[1]]);
+        // 20000..48000: under the ephemeral range, clear of 9000–9010, 9273, 9274 and 1420.
+        if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", 20000 + r % 28000)) {
+            held.push(l);
+        }
+    }
     held.iter().map(|l| l.local_addr().unwrap().port()).collect()
 }
 
