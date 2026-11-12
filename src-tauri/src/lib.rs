@@ -61,6 +61,10 @@ pub fn spawn_window(app: &AppHandle) -> tauri::Result<String> {
             state: Some(WindowEffectState::Active),
             radius: None,
             color: None,
+            // tauri-utils 2.10's field: Liquid Glass only (macOS 27+), so it is inert on
+            // the UnderWindowBackground material — and `false` is what the config's main
+            // window gets by default, keeping the two paths identical.
+            interactive: false,
         });
     if let Some((x, y)) = offset {
         builder = builder.position(x, y);

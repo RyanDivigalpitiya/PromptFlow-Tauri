@@ -21,19 +21,19 @@ name = "promptflow_tauri_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.7", features = [] }
 
 [dependencies]
 # The node model, the sync wire format and the merge rules — shared verbatim with the
 # hub so the two can never disagree about what a node is.
 promptflow-core = { path = "../crates/promptflow-core" }
-tauri = { version = "2", features = ["macos-private-api"] }
-tauri-plugin-opener = "2"
+tauri = { version = "2.12", features = ["macos-private-api"] }
+tauri-plugin-opener = "2.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.40.1", features = ["bundled"] }
 uuid = { version = "1.24.0", features = ["v4", "serde"] }
-tauri-plugin-dialog = "2.7.1"
+tauri-plugin-dialog = "2.8"
 chrono = { version = "0.4.45", features = ["serde"] }
 # The sync client's HTTP. Blocking, in its own thread — the app has no async runtime and
 # this is not the place to introduce one (see src/sync.rs).

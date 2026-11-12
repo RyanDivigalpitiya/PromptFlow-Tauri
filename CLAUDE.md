@@ -4,15 +4,9 @@ Guidance for AI agents working in this repo. (User-facing docs are in `README.md
 
 ## What this is
 
-PromptFlow-Tauri — the **Tauri v2 + React port** of the SwiftUI/SwiftData outliner at
-`../PromptFlow` (Workflowy-style infinite nesting + prompt drafting, dark "liquid glass").
-A **Rust store** is the single source of truth; every window is a full peer synced by
-delta events — built for many nodes (verified smooth at ~11k) and many windows (4+
-verified). Deliberately NOT ported: CloudKit/iCloud sync, the Apple-Intelligence
-"Improve prompt" action, and the iPadOS target — do not reintroduce them. When porting
-further behavior, `../PromptFlow/CLAUDE.md` is the authoritative spec of the original's
-semantics; this file documents where this port matches it and where it deliberately
-diverges.
+PromptFlow-Tauri — the **Tauri v2 + React port** of the SwiftUI/SwiftData outliner archived at `~/Code/Archived/PromptFlow` (Workflowy-style infinite nesting + prompt drafting, dark "liquid glass"). A **Rust store** is the single source of truth; every window is a full peer synced by delta events — built for many nodes (verified smooth at ~11k) and many windows (4+ verified). Deliberately NOT ported: CloudKit/iCloud sync and the Apple-Intelligence "Improve prompt" action — do not reintroduce them. When porting further behavior, `~/Code/Archived/PromptFlow/CLAUDE.md` is the authoritative spec of the original's semantics; this file documents where this port matches it and where it deliberately diverges.
+
+**iPad and iPhone are an iOS target of THIS app** (Ryan, 2026-11-11 — this replaces the old "the iPadOS target is deliberately NOT ported" rule, which was about the Swift app's own iPad target): one universal app built from this codebase with `tauri ios`, bundle ID `com.ryandiv.promptflow-mobile`, syncing through the hub below and never through iCloud. The Swift app's iPad target and its sync client are abandoned and archived with it. The plan of record is the fleet hub dev plan `937b3cac-84d0-46ff-974a-0c73b74a9487/promptflow/promptflow-mobile-apps` (read it with `python3 ~/SPARC/.claude/skills/link-release-plan/hub.py dev-get <ref>`); the work happens on branch `feat/mobile` and is merged into `dev` at the end of each phase once the desktop suites pass.
 
 ## Build / run / verify (CLI — no IDE needed)
 
@@ -32,6 +26,7 @@ npm run dev & node scripts/qa.mjs [outDir]   # headless visual QA in WebKit (see
   `app_data_dir()/promptflow.sqlite` = `~/Library/Application Support/com.ryandiv.promptflow-tauri/`).
   `PROMPTFLOW_NO_SEED=1` skips the welcome seed on an empty store. **Never point a dev
   run at the real store** — `scripts/dev.sh` isolates by default.
+- **⚠ A RELEASE bundle launched here is NOT isolated from Ryan's installed app — `PROMPTFLOW_STORE` isolates only the SQLite file.** The bundle carries the same identifier (`com.ryandiv.promptflow-tauri`) as `/Applications/PromptFlow.app`, so both use `~/Library/WebKit/com.ryandiv.promptflow-tauri/` and its LocalStorage, where the device-local state lives. A launch against a throwaway store runs `useFocusPane.reconcile()` against a mirror holding none of his pinned ids, prunes them all and persists the result over his real `pf.focusOrder`, which exists nowhere else; any view-state change writes `pf.win.main` / `pf.lastWindowState` there too. So `scripts/verify.sh` (and the by-hand release launch the glass entry below describes) must not be run on Ryan's Mac until the bundle can launch under a different identifier. `scripts/dev.sh` is safe: its unbundled debug binary keeps its WebKit data in `~/Library/WebKit/promptflow-tauri/`. Found 2026-11-11, before any harm.
 - **⌘⌃⇧7** in-app (dev hook in `App.tsx`) seeds `seed_demo(40, 25, 10)` ≈ 11k nodes for
   perf work. The flatten logs `flatten: N rows in Xms` to the dev terminal when it
   exceeds 8ms — treat any such log as a regression signal.
@@ -818,21 +813,14 @@ and no Local Network permission anywhere in either app. The full design lives in
 `sync-server-plan.md`; what follows is where it landed in the code.
 
 ```
-  Mac (this app)                                              iPad (../PromptFlow)
-  outbox table  ──push──┐                            ┌──push── full state + delete journal
+  Mac (this app)                                  iPad / iPhone (this app's iOS target)
+  outbox table  ──push──┐                            ┌──push── outbox table (same sync.rs)
   cursor        ◄─pull──┤   promptflow-sync (hub)    ├──pull──► cursor
                         └── canonical replica ───────┘
                             + append-only oplog
 ```
 
-- **`crates/promptflow-core`** is the shared crate: `NodeRec`, the `WireNode` wire
-  format, and THE merge. `src-tauri` and the hub both depend on it, so they cannot
-  disagree; the Swift client hand-mirrors it and is pinned to it by the JSON fixtures in
-  `crates/promptflow-core/fixtures/`, which `cargo test` and `PromptFlowTests` BOTH run.
-  A protocol change edits the fixtures first, in one commit with both suites. The root
-  `Cargo.toml` workspace holds core + the hub and **excludes `src-tauri`**, which keeps
-  its own empty `[workspace]` table: the tauri CLI, `build.sh` and `verify.sh` all
-  hardcode `src-tauri/target/...`, and folding it in would move that directory.
+- **`crates/promptflow-core`** is the shared crate: `NodeRec`, the `WireNode` wire format, and THE merge. `src-tauri` and the hub both depend on it, so they cannot disagree — and since the mobile app is an iOS build of `src-tauri`, it runs the very same client, so no client hand-mirrors the crate any more. (The abandoned Swift client did, pinned by the JSON fixtures in `crates/promptflow-core/fixtures/`; `cargo test` still runs them, and they remain the protocol's written record.) A protocol change edits the fixtures first, in one commit with the suites. The root `Cargo.toml` workspace holds core + the hub and **excludes `src-tauri`**, which keeps its own empty `[workspace]` table: the tauri CLI, `build.sh` and `verify.sh` all hardcode `src-tauri/target/...`, and folding it in would move that directory.
 - **TWO merge clocks per node**, and which one a mutation moves IS the protocol.
   `updated_at` is CONTENT (text, note, the three style-range arrays); `structure_updated_at`
   is STRUCTURE (parent, position, kind, is_completed, completed_at, is_highlighted, stage, prefers_executing);
