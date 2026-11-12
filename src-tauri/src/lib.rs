@@ -617,6 +617,7 @@ pub fn run() {
             commands::sync_join_preview,
             commands::sync_pair,
             commands::sync_copy_pairing_code,
+            commands::take_join_fold,
             commands::sync_status,
             commands::sync_conflicts,
             commands::sync_dismiss_conflict,

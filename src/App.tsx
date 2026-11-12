@@ -33,6 +33,7 @@ import {
 import { useWindowState } from "./state/windowState";
 import { useSync } from "./state/sync";
 import { useNotice } from "./state/notice";
+import { takeJoinFold } from "./state/joinFold";
 import { isMobile, MOBILE_BACKGROUND } from "./lib/platform";
 import { looksLikePairingCode, PAIRING_CODE_REFUSED } from "./lib/pairingCode";
 
@@ -245,7 +246,11 @@ export default function App() {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    void startMirror().then(() => setReady(true));
+    void startMirror().then(() => {
+      setReady(true);
+      // A Join's outline that landed while no window was looking arrives folded (D8.15).
+      void takeJoinFold();
+    });
   }, []);
 
   // Deleted nodes must never linger as focus/drill/history targets.

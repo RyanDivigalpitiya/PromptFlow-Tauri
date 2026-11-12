@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { takeJoinFold } from "./joinFold";
 
 /** Sync status, mirrored from the Rust sync thread.
  *
@@ -251,6 +252,8 @@ void listen<SyncStatus>("sync://status", (e) => {
 void listen("sync://config", () => {
   useSync.setState((s) => ({ configEpoch: s.configEpoch + 1 }));
   void useSync.getState().loadPhase().catch(() => {});
+  // A Join's outline may have landed while this window was not looking (D8.15).
+  void takeJoinFold();
 });
 
 // Read once at launch: the outline shows a joining state while the phase is joinPending.

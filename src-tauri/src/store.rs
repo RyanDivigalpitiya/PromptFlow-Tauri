@@ -337,6 +337,10 @@ pub struct Configured {
     pub backup: Option<std::path::PathBuf>,
 }
 
+/// Set by `apply_bootstrap`, taken by a window: fold the joined outline (D8.15). Device-local,
+/// not `sync.*`, and not writable from a window.
+pub const JOIN_FOLD_KEY: &str = "joinFold";
+
 /// `configure_sync`'s compare-and-set failure.
 pub const CHANGED_ELSEWHERE: &str = "sync was changed in another window — look again";
 const ALREADY_CONFIGURED: &str = "this device is already set up to sync — leave sync first";
@@ -2758,12 +2762,28 @@ impl Store {
                 (HUB_ID_KEY.to_string(), hub_id.to_string()),
                 (RESTORE_GEN_KEY.to_string(), snap.restore_gen.unwrap_or(0).to_string()),
                 (BOOTSTRAPPED_KEY.to_string(), "1".to_string()),
+                // D8.15: the joined outline arrives FOLDED (only the roots show) — marked in
+                // this same transaction, so a window that missed the bootstrap delta (a
+                // rev-gap reload, a webview suspended through it, a kill right after the
+                // commit) still folds it when it next loads.
+                (JOIN_FOLD_KEY.to_string(), "1".to_string()),
             ],
             &Accepted::default(),
         )?;
         self.refresh_sync();
         delta.origin = "sync-bootstrap".into();
         Ok(Some(delta))
+    }
+
+    /// Take the join-fold mark (D8.15): whether the joined outline is still to be folded, and
+    /// the mark gone either way. A window takes it when it loads and on every
+    /// `sync://config`; the bootstrap delta itself folds every window that receives it.
+    pub fn take_join_fold(&mut self) -> Result<bool, String> {
+        if self.get_setting(JOIN_FOLD_KEY).as_deref() != Some("1") {
+            return Ok(false);
+        }
+        persist::write_settings(&mut self.db, &[], &[JOIN_FOLD_KEY])?;
+        Ok(true)
     }
 
     /// Stop: the hub answering is not the one this store seeded or joined. Recorded (so
@@ -5816,6 +5836,37 @@ mod tests {
         assert!(queued(&s).is_empty(), "the hub's own outline is never queued back to it");
         assert!(s.undo_stack.is_empty());
         assert_eq!(s.apply_bootstrap(s.sync_epoch(), &snap).unwrap().map(|_| ()), None, "once");
+    }
+
+    /// D8.15: the bootstrap marks the joined outline to arrive folded, with the outline
+    /// itself — and a bootstrap that lands nothing (a moved epoch, a nameless hub) marks
+    /// nothing. (That the mark rides the SAME transaction is by construction — it is one
+    /// entry of the settings set `apply_remote_inner` writes with the nodes and the cursor;
+    /// persist has no fault injection to prove it, so no test claims it.)
+    #[test]
+    fn a_bootstrap_marks_the_outline_to_arrive_folded() {
+        let dir = tempdir::TempDir::new("pf-join").unwrap();
+        let mut s = configurable_store();
+        s.configure_sync(SyncPhase::Unconfigured, join_target(dir.path())).unwrap();
+        let p = NodeRec::new("parent".into(), NodeKind::BulletPoint, None, 0);
+        let c = NodeRec::new("child".into(), NodeKind::BulletPoint, Some(p.id), 0);
+        let snap = snapshot_of(&[p.clone(), c.clone()], Some("hub-j"), 7);
+        assert_eq!(s.apply_bootstrap(s.sync_epoch() + 1, &snap).unwrap().map(|_| ()), None);
+        let _ = s.apply_bootstrap(s.sync_epoch(), &snapshot_of(&[p.clone()], None, 7));
+        assert_eq!(s.get_setting(JOIN_FOLD_KEY), None, "nothing landed, nothing marked");
+        s.apply_bootstrap(s.sync_epoch(), &snap).unwrap().unwrap();
+        assert_eq!(s.get_setting(JOIN_FOLD_KEY).as_deref(), Some("1"));
+    }
+
+    /// Taking the mark answers once, and clears it.
+    #[test]
+    fn taking_the_fold_mark_clears_it() {
+        let mut s = Store::open_in_memory_for_tests();
+        assert!(!s.take_join_fold().unwrap(), "none to take");
+        s.set_setting(JOIN_FOLD_KEY, "1").unwrap();
+        assert!(s.take_join_fold().unwrap());
+        assert!(!s.take_join_fold().unwrap(), "taken");
+        assert_eq!(s.get_setting(JOIN_FOLD_KEY), None);
     }
 
     /// §4.3 step 6: a first-run store (no node, the shipped templates untouched) is joined

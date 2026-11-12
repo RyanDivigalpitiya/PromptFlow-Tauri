@@ -326,6 +326,10 @@ export const mirror = {
   nodeCount(): number {
     return nodes.size;
   },
+  /** Every node id (no order) — what the join fold walks. */
+  ids(): string[] {
+    return [...nodes.keys()];
+  },
   isLoaded(): boolean {
     return loaded;
   },

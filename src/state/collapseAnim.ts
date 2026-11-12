@@ -43,6 +43,7 @@
 import { flushSync } from "react-dom";
 import { flattenDrillRoot, flattenRoots, type RenderRow } from "../lib/flatten";
 import { anchorRowId, diffRows } from "../lib/rowBands";
+import { foldParents } from "./joinFold";
 import { mirror, setStructureCommit } from "./mirror";
 import { measureFrames } from "./perfMeter";
 import { useWindowState } from "./windowState";
@@ -836,6 +837,15 @@ setStructureCommit((c, publish) => {
   // which reach this seam as `moved`.
   const suppressed = performance.now() < suppressUntil;
   suppressUntil = 0;
+  // A Join's outline arriving (D8.15): fold every parent it brought BEFORE it is published,
+  // so not one frame is painted expanded — and never animate it (it is a whole outline).
+  // The sibling lists are already updated (the mirror applies them before this seam), so
+  // `hasChildren` is right here.
+  if (c.origin === "sync-bootstrap") {
+    foldParents(c.inserted);
+    publish();
+    return;
+  }
   const inner = env.inner;
   // Cheap bails FIRST. Note what is NOT here: endAnimNow(). This seam sees every
   // structural delta including ⌘⇧F highlight flips, which move nothing — an unconditional

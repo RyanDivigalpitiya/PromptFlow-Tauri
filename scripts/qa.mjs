@@ -291,6 +291,12 @@ function tauriStub(snapshot) {
         if (window.__PF_QA_PAIR_ERROR) throw window.__PF_QA_PAIR_ERROR;
         return window.__PF_QA_PAIR_RESULT ?? { outcome: "paired", hubNodes: 63, hubTemplates: 3, backup: null };
       }
+      // The join-fold mark (D8.15): taken once.
+      if (cmd === "take_join_fold") {
+        const v = !!window.__PF_QA_JOIN_FOLD;
+        window.__PF_QA_JOIN_FOLD = false;
+        return v;
+      }
       // The Mac's Copy pairing code: the answer never carries the code (it went onto the
       // pasteboard from Rust).
       if (cmd === "sync_copy_pairing_code") {
@@ -3566,17 +3572,32 @@ const joiningView = await pm.evaluate(() => ({
   field: !!document.querySelector(".pair-input"),
   banner: !!document.querySelector(".join-pending"),
 }));
-// …and goes away by itself when the joined outline lands.
+// …and goes away by itself when the joined outline lands — FOLDED (D8.15): a three-level
+// tree arrives as the bootstrap delta and only its roots render; opening the first root
+// shows its child still folded (its own child stays hidden).
 await pm.evaluate(() => {
   const T = 1700000000;
   const n = (id, parent, position, text) => ({ id, parent, position, text, note: "", kind: "bulletPoint", isCompleted: false, completedAt: null, isHighlighted: false, createdAt: T, updatedAt: T, boldRanges: [], italicRanges: [], underlineRanges: [], focusPosition: null, stage: "planning", prefersExecuting: false });
-  window.__PF_QA_DELTA([{ type: "upsert", node: n("j1", null, 1024, "Joined root") }], "sync-bootstrap");
+  window.__PF_QA_DELTA(
+    [
+      { type: "upsert", node: n("j1", null, 1024, "Joined root") },
+      { type: "upsert", node: n("j2", "j1", 1024, "Joined child") },
+      { type: "upsert", node: n("j3", "j2", 1024, "Joined grandchild") },
+      { type: "upsert", node: n("j4", null, 2048, "Second root") },
+    ],
+    "sync-bootstrap",
+  );
 });
-await pm.waitForTimeout(200);
+await pm.waitForTimeout(250);
+const rowTexts = () => pm.evaluate(() => [...document.querySelectorAll(".node-row")].map((r) => r.textContent.trim()));
 const joinedView = await pm.evaluate(() => ({
   screen: !!document.querySelector(".pair-screen"),
   rows: [...document.querySelectorAll(".node-row")].map((r) => r.textContent.trim()),
 }));
+await pm.screenshot({ path: `${OUT}/14-joined-folded.png` });
+await pm.locator(".node-row", { hasText: "Joined root" }).first().locator(".chevron").first().click({ force: true }).catch(() => {});
+await pm.waitForTimeout(400);
+const joinedOpened = await rowTexts();
 // Mobile Settings: no Data section, no Finder.
 await pm.evaluate(() => {
   window.__PF_QA_SYNC_CONFIG = { ...window.__PF_QA_SYNC_CONFIG, phase: "joined" };
@@ -3618,6 +3639,27 @@ const flashed = await np.evaluate(
 );
 await np.close();
 
+// The DURABLE fold (D8.15): a window that missed the bootstrap delta takes the store's mark
+// when it loads and folds the whole outline — on the Mac too (Q8-7).
+const JOIN_FOLD_NODES = [
+  node("f1", null, 1024, "Fold root", "bulletPoint"),
+  node("f2", "f1", 1024, "Fold child", "bulletPoint"),
+  node("f3", "f2", 1024, "Fold grandchild", "bulletPoint"),
+  node("f4", null, 2048, "Fold second root", "bulletPoint"),
+];
+const fdp = await b.newPage({ viewport: { width: 1100, height: 800 }, deviceScaleFactor: 2, colorScheme: "dark" });
+fdp.on("pageerror", (e) => errors.push(String(e)));
+await fdp.addInitScript(tauriStub, { rev: 1, nodes: JOIN_FOLD_NODES, canUndo: false, canRedo: false });
+await fdp.addInitScript(() => (window.__PF_QA_JOIN_FOLD = true));
+await fdp.goto(URL_, { waitUntil: "domcontentloaded" });
+await fdp.waitForSelector(".node-row", { timeout: 15000 });
+await fdp.waitForTimeout(300);
+const foldAtLoad = await fdp.evaluate(() => ({
+  rows: [...document.querySelectorAll(".node-row")].map((r) => r.textContent.trim()),
+  taken: window.__PF_QA_CALLS.filter((c) => c.cmd === "take_join_fold").length,
+}));
+await fdp.close();
+
 const pairChecksMobile = [
   ["mobile: the page IS mobile (data-platform stamped, the solid #151515 background)", mobileTook.platform === "mobile" && mobileTook.bg === "rgb(21, 21, 21)"],
   ["mobile: an empty unconfigured store opens on the pairing screen — no rows, no outline (no +), the field focused", firstRun.screen && firstRun.rows === 0 && !firstRun.outline && firstRun.title === "Pair with your Mac" && /Copy pairing code\. Then paste it here\./.test(firstRun.lede ?? "") && firstRun.focused],
@@ -3630,9 +3672,11 @@ const pairChecksMobile = [
   ["mobile: …Replace and pair re-sends the SAME code, confirmed", confirmedCall?.code === QA_GOLDEN_CODE && confirmedCall.confirmed === true && confirmedCall.fromPaste === true],
   ["mobile: every padded box of the pairing screen is padded equally on all four sides (computed)", [".pair-card", ".pair-input", ".pair-submit", ".pair-error", ".pair-ask", ".pair-ask .mini-btn"].every((k) => pairPads[k] && new Set(pairPads[k]).size === 1 && pairPads[k][0] !== "0px")],
   ["mobile: joinPending with no rows: the screen says it is fetching the hub's outline (63 nodes) — no field, no banner", joiningView.screen && joiningView.status === "Joining — fetching the hub's outline (63 nodes)…" && !joiningView.field && !joiningView.banner],
-  ["mobile: …and goes away by itself when the joined outline lands", !joinedView.screen && joinedView.rows.some((t) => t.includes("Joined root"))],
+  ["mobile: …and goes away by itself when the joined outline lands — FOLDED: only the two roots render", !joinedView.screen && joinedView.rows.length === 2 && joinedView.rows[0].includes("Joined root") && joinedView.rows[1].includes("Second root")],
+  ["mobile: …and the parents inside it are folded too: opening the root shows its child, not the grandchild", joinedOpened.some((t) => t.includes("Joined child")) && !joinedOpened.some((t) => t.includes("Joined grandchild"))],
   ["mobile: Settings has no Data section and no Finder; the server is read-only, a fresh code can be pasted", !mobileSettings.sections.includes("Data") && !mobileSettings.finder && mobileSettings.server === "Server http://127.0.0.1:47011" && mobileSettings.repair && mobileSettings.fields === 0],
   ["mobile: no pairing screen is ever painted while the phase is still unknown", flashed.shell && !flashed.seen],
+  ["fold: a window that loads with the store's join-fold mark folds the whole outline — only the roots (the Mac too)", foldAtLoad.taken >= 1 && foldAtLoad.rows.length === 2 && foldAtLoad.rows[0].includes("Fold root") && foldAtLoad.rows[1].includes("Fold second root")],
 ];
 
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
@@ -3892,7 +3936,7 @@ console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stW
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
 console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsaved, syncResaved, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveAskJoined, syncLeaveAfterPhase, syncLeaveAskSeeded, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads, syncInsets }));
-console.log("pair    :", JSON.stringify({ syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed }));
+console.log("pair    :", JSON.stringify({ syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));
 console.log("conflict:", JSON.stringify({ kIndicator, kOpen, kPads, kInsets, kRest, kHover, kAfter, kCopy, kCopyTpl, kDismiss, kSameCount, kAsk, kAskPads, kAll, kGone, kBoth }));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();

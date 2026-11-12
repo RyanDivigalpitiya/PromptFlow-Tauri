@@ -1051,6 +1051,13 @@ pub async fn sync_pair() -> Result<PairOut, String> {
     Err("Pairing codes are pasted on the iPad or iPhone — this Mac hands them out (Copy pairing code).".into())
 }
 
+/// Take the join-fold mark (D8.15): `true` once after a Join's outline landed, so a window
+/// that missed the bootstrap delta folds it too.
+#[tauri::command]
+pub fn take_join_fold(state: State<StoreState>) -> Result<bool, String> {
+    state.lock().unwrap().take_join_fold()
+}
+
 #[tauri::command]
 pub fn sync_status(state: State<StoreState>) -> Result<crate::sync::SyncStatus, String> {
     let store = state.lock().unwrap();
@@ -1539,7 +1546,7 @@ mod tests {
         }
         for no in [
             "sync.mode", "sync.enabled", "sync.cursor", "sync.epoch", "sync.hub_id", "sync.url",
-            "focusOrderMigrated", "promptTemplatesSeeded", "autoarchive", "",
+            "focusOrderMigrated", "promptTemplatesSeeded", "autoarchive", "", "joinFold",
         ] {
             assert!(!settable_from_webview(no), "{no}");
         }
