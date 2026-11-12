@@ -938,6 +938,7 @@ dependencies = [
 name = "promptflow-core"
 version = "0.1.0"
 dependencies = [
+ "form_urlencoded",
  "serde",
  "serde_json",
  "uuid",

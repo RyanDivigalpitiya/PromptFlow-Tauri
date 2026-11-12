@@ -426,6 +426,57 @@ pub struct SpliceCase {
     pub expected: Vec<i64>,
 }
 
+// MARK: - Device report vectors (query parameters)
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceReportFile {
+    pub version: u32,
+    /// A raw query string, and the report the hub must read from it.
+    pub decode: Vec<DeviceReportDecodeCase>,
+    /// A report, and the exact set of keys its query writes; it must decode back to itself.
+    pub encode: Vec<DeviceReportEncodeCase>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceReportDecodeCase {
+    pub name: String,
+    pub query: String,
+    pub report: serde_json::Value,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceReportEncodeCase {
+    pub name: String,
+    pub report: crate::wire::DeviceReport,
+    pub keys: Vec<String>,
+}
+
+/// One decode vector: what `from_query` reads from the raw string, as JSON (absent fields
+/// as `null`, so "a missing key reads as null" is itself pinned).
+pub fn run_device_report_decode_case(case: &DeviceReportDecodeCase) -> serde_json::Value {
+    serde_json::to_value(crate::wire::DeviceReport::from_query(&case.query)).unwrap()
+}
+
+/// One encode vector: the keys `to_query` writes (sorted), or the reason it does not
+/// decode back to the report it came from.
+pub fn run_device_report_encode_case(case: &DeviceReportEncodeCase) -> Result<Vec<String>, String> {
+    let q = case.report.to_query();
+    let back = crate::wire::DeviceReport::from_query(&q);
+    if back != case.report {
+        return Err(format!("{}: `{q}` decodes to {back:?}, not the report it came from", case.name));
+    }
+    let mut keys: Vec<String> = q
+        .split('&')
+        .filter(|kv| !kv.is_empty())
+        .map(|kv| kv.split('=').next().unwrap_or("").to_string())
+        .collect();
+    keys.sort();
+    Ok(keys)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,6 +612,33 @@ mod tests {
         failures
     }
 
+    fn device_report_failures(file: &mut DeviceReportFile, regen: bool) -> Vec<String> {
+        let mut failures = Vec::new();
+        for case in &mut file.decode {
+            let actual = run_device_report_decode_case(case);
+            if regen {
+                case.report = actual;
+            } else if actual != case.report {
+                failures.push(format!(
+                    "device report `{}`\n  expected {}\n  actual   {}",
+                    case.name, case.report, actual
+                ));
+            }
+        }
+        for case in &mut file.encode {
+            match run_device_report_encode_case(case) {
+                Ok(keys) if regen => case.keys = keys,
+                Ok(keys) if keys != case.keys => failures.push(format!(
+                    "device report `{}`: writes keys {keys:?}, expected {:?}",
+                    case.name, case.keys
+                )),
+                Ok(_) => {}
+                Err(e) => failures.push(e),
+            }
+        }
+        failures
+    }
+
     /// Run one suite over its file on disk: rewrite it when regenerating, else fail with
     /// every disagreeing case.
     fn run_suite<F: Serialize + DeserializeOwned>(
@@ -606,6 +684,13 @@ mod tests {
     #[test]
     fn splice_vectors_match() {
         run_suite::<SpliceFile>("splice_vectors.json", splice_failures);
+    }
+
+    /// The device report a client sends as query parameters, and how leniently the hub
+    /// reads it (never a failure: a sync request is never refused for its report).
+    #[test]
+    fn device_report_vectors_match() {
+        run_suite::<DeviceReportFile>("device_report.json", device_report_failures);
     }
 
     /// A verifier that passes everything proves nothing. Each suite's OWN comparison is run
@@ -700,5 +785,23 @@ mod tests {
         let name = f.cases[0].name.clone();
         f.cases[0].expected.push(999);
         caught(&splice_failures(&mut f, false), &name);
+
+        // A hub that read a negative queue length as-is — FLEET's intake refuses a
+        // negative count, and would blank the whole card for one device's report.
+        let mut f: DeviceReportFile = load("device_report.json");
+        let c = f
+            .decode
+            .iter_mut()
+            .find(|c| c.name.starts_with("a negative queue length"))
+            .expect("the negative queue case");
+        let name = c.name.clone();
+        c.report["queued"] = serde_json::json!(-3);
+        caught(&device_report_failures(&mut f, false), &name);
+        // …and an encoder that wrote a key under its Rust name.
+        let mut f: DeviceReportFile = load("device_report.json");
+        let c = &mut f.encode[1];
+        let name = c.name.clone();
+        c.keys = vec!["field_set".into(), "label".into()];
+        caught(&device_report_failures(&mut f, false), &name);
     }
 }

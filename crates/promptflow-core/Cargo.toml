@@ -8,3 +8,6 @@ description = "Shared node model, sync wire format and merge rules for PromptFlo
 serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }
+# The device report's query string (`wire::DeviceReport`) — the same crate the url stack
+# already pulls in, so neither lockfile gains a package.
+form_urlencoded = "1"

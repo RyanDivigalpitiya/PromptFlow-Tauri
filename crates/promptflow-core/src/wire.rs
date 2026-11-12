@@ -671,6 +671,116 @@ pub struct ErrorResponse {
     pub threshold: Option<usize>,
 }
 
+// MARK: - The device report (query parameters, never a body key)
+
+/// What a device says about itself on each sync request — its label, model, app version,
+/// the newest field set it writes and its queue length — so the hub's status surface can
+/// list it. Carried as QUERY PARAMETERS on `/v1/changes`, `/v1/snapshot` and `/v1/push`,
+/// never inside a body: nothing here is a node, a template or a stored wire key, so no
+/// FIELD_SET moves, and an older hub ignores every one of them (its changes query has no
+/// `deny_unknown_fields`, and the other two routes read no query at all).
+///
+/// `from_query` NEVER fails: a sync request must never be refused for what a device said
+/// about itself. Pinned by `fixtures/device_report.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceReport {
+    pub label: Option<String>,
+    pub model: Option<String>,
+    pub app_version: Option<String>,
+    pub field_set: Option<u32>,
+    pub queued: Option<i64>,
+    #[serde(default)]
+    pub replaces: Vec<String>,
+}
+
+impl DeviceReport {
+    /// The longest label, model and app version kept, in CHARACTERS (not bytes).
+    pub const LABEL_MAX: usize = 64;
+    pub const MODEL_MAX: usize = 64;
+    pub const VERSION_MAX: usize = 32;
+    /// `replaces`: at most this many retired ids, each at most `ID_MAX` characters from
+    /// `[A-Za-z0-9_-]` (a device id is a UUID).
+    pub const REPLACES_MAX: usize = 8;
+    pub const ID_MAX: usize = 64;
+
+    /// The query string (no leading `?`): only the fields that are set, camelCase like
+    /// the rest of the wire, form-encoded. Sanitized on the way out exactly as `from_query`
+    /// sanitizes on the way in, so what is sent is what is read.
+    pub fn to_query(&self) -> String {
+        let r = self.clone().sanitized();
+        let mut q = form_urlencoded::Serializer::new(String::new());
+        if let Some(v) = &r.label {
+            q.append_pair("label", v);
+        }
+        if let Some(v) = &r.model {
+            q.append_pair("model", v);
+        }
+        if let Some(v) = &r.app_version {
+            q.append_pair("appVersion", v);
+        }
+        if let Some(v) = r.field_set {
+            q.append_pair("fieldSet", &v.to_string());
+        }
+        if let Some(v) = r.queued {
+            q.append_pair("queued", &v.to_string());
+        }
+        if !r.replaces.is_empty() {
+            q.append_pair("replaces", &r.replaces.join(","));
+        }
+        q.finish()
+    }
+
+    /// Read a raw query string. Lenient and infallible: `+` is a space, a malformed escape
+    /// stays as text, the LAST of a duplicated key wins, an unknown key is ignored, text is
+    /// stripped of control characters, trimmed and capped (an empty value is no value), a
+    /// number that does not parse is no value, and a negative queue length is 0.
+    pub fn from_query(raw: &str) -> DeviceReport {
+        let mut r = DeviceReport::default();
+        for (k, v) in form_urlencoded::parse(raw.as_bytes()) {
+            match k.as_ref() {
+                "label" => r.label = Some(v.into_owned()),
+                "model" => r.model = Some(v.into_owned()),
+                "appVersion" => r.app_version = Some(v.into_owned()),
+                "fieldSet" => r.field_set = v.trim().parse::<u32>().ok(),
+                "queued" => r.queued = v.trim().parse::<i64>().ok(),
+                "replaces" => r.replaces = v.split(',').map(str::to_string).collect(),
+                _ => {}
+            }
+        }
+        r.sanitized()
+    }
+
+    /// The one cleaning rule both directions share.
+    pub fn sanitized(self) -> DeviceReport {
+        fn text(v: Option<String>, max: usize) -> Option<String> {
+            let v = v?;
+            let clean: String = v.chars().filter(|c| !c.is_control()).collect();
+            let capped: String = clean.trim().chars().take(max).collect();
+            let capped = capped.trim();
+            (!capped.is_empty()).then(|| capped.to_string())
+        }
+        let mut replaces: Vec<String> = Vec::new();
+        for id in self.replaces.iter().map(|s| s.trim()) {
+            let ok = !id.is_empty()
+                && id.chars().count() <= Self::ID_MAX
+                && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                && id != SERVER_DEVICE_ID;
+            if ok && !replaces.iter().any(|r| r == id) && replaces.len() < Self::REPLACES_MAX {
+                replaces.push(id.to_string());
+            }
+        }
+        DeviceReport {
+            label: text(self.label, Self::LABEL_MAX),
+            model: text(self.model, Self::MODEL_MAX),
+            app_version: text(self.app_version, Self::VERSION_MAX),
+            field_set: self.field_set,
+            queued: self.queued.map(|q| q.max(0)),
+            replaces,
+        }
+    }
+}
+
 /// Header a client sets exactly once, on an explicit user confirmation, to push a
 /// batch the mass-delete tripwire refused. Clients NEVER set it automatically.
 pub const CONFIRM_MASS_DELETE_HEADER: &str = "x-pf-confirm-mass-delete";

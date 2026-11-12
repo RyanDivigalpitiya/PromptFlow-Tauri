@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "decode": [
+    {
+      "name": "camelCase keys, every field",
+      "query": "label=Mac&model=Mac17%2C6&appVersion=0.1.0&fieldSet=5&queued=3",
+      "report": { "label": "Mac", "model": "Mac17,6", "appVersion": "0.1.0", "fieldSet": 5, "queued": 3, "replaces": [] }
+    },
+    {
+      "name": "an encoded label round trips (apostrophe, a check mark, an ampersand)",
+      "query": "label=Ryan%27s+iPad+%E2%9C%93%26x&fieldSet=5",
+      "report": { "label": "Ryan's iPad ✓&x", "model": null, "appVersion": null, "fieldSet": 5, "queued": null, "replaces": [] }
+    },
+    {
+      "name": "+ decodes as a space",
+      "query": "label=Office+Mac",
+      "report": { "label": "Office Mac", "model": null, "appVersion": null, "fieldSet": null, "queued": null, "replaces": [] }
+    },
+    {
+      "name": "the last duplicate key wins",
+      "query": "label=first&queued=1&label=second&queued=7",
+      "report": { "label": "second", "model": null, "appVersion": null, "fieldSet": null, "queued": 7, "replaces": [] }
+    },
+    {
+      "name": "a fieldSet that is not a number reads as null",
+      "query": "fieldSet=abc&queued=2",
+      "report": { "label": null, "model": null, "appVersion": null, "fieldSet": null, "queued": 2, "replaces": [] }
+    },
+    {
+      "name": "a negative fieldSet reads as null",
+      "query": "fieldSet=-1",
+      "report": { "label": null, "model": null, "appVersion": null, "fieldSet": null, "queued": null, "replaces": [] }
+    },
+    {
+      "name": "a negative queue length reads as 0",
+      "query": "queued=-3",
+      "report": { "label": null, "model": null, "appVersion": null, "fieldSet": null, "queued": 0, "replaces": [] }
+    },
+    {
+      "name": "control characters are stripped (NUL, newline, tab)",
+      "query": "label=Mac%00%0A%09Book&model=%0D",
+      "report": { "label": "MacBook", "model": null, "appVersion": null, "fieldSet": null, "queued": null, "replaces": [] }
+    },
+    {
+      "name": "surrounding whitespace is trimmed, and a blank value reads as null",
+      "query": "label=++iPad++&appVersion=+++",
+      "report": { "label": "iPad", "model": null, "appVersion": null, "fieldSet": null, "queued": null, "replaces": [] }
+    },
+    {
+      "name": "a 100-character label is capped at 64 characters",
+      "query": "label=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "report": { "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "model": null, "appVersion": null, "fieldSet": null, "queued": null, "replaces": [] }
+    },
+    {
+      "name": "the cap counts characters, not bytes",
+      "query": "appVersion=%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9",
+      "report": { "label": null, "model": null, "appVersion": "éééééééééééééééééééééééééééééééé", "fieldSet": null, "queued": null, "replaces": [] }
+    },
+    {
+      "name": "a missing key reads as null, and an empty query is an empty report",
+      "query": "",
+      "report": { "label": null, "model": null, "appVersion": null, "fieldSet": null, "queued": null, "replaces": [] }
+    },
+    {
+      "name": "keys this build does not know are ignored, and so are the sync routes' own",
+      "query": "since=40&device=5d2c&colour=blue&label=iPad",
+      "report": { "label": "iPad", "model": null, "appVersion": null, "fieldSet": null, "queued": null, "replaces": [] }
+    },
+    {
+      "name": "replaces: a comma-separated list of retired ids, each checked; the reserved id and junk are dropped",
+      "query": "replaces=0b9d6c1e-5a44-4f0e-9a57-2f1f6f0c7a11%2Cserver%2C%2Cnot+an+id%2C7c3e1a20-0000-4000-8000-000000000001%2C0b9d6c1e-5a44-4f0e-9a57-2f1f6f0c7a11",
+      "report": { "label": null, "model": null, "appVersion": null, "fieldSet": null, "queued": null, "replaces": ["0b9d6c1e-5a44-4f0e-9a57-2f1f6f0c7a11", "7c3e1a20-0000-4000-8000-000000000001"] }
+    },
+    {
+      "name": "replaces keeps at most 8 ids",
+      "query": "replaces=a1,a2,a3,a4,a5,a6,a7,a8,a9,a10",
+      "report": { "label": null, "model": null, "appVersion": null, "fieldSet": null, "queued": null, "replaces": ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"] }
+    },
+    {
+      "name": "a malformed percent escape is kept as text, never a failure",
+      "query": "label=100%25+%ZZ&fieldSet=5",
+      "report": { "label": "100% %ZZ", "model": null, "appVersion": null, "fieldSet": 5, "queued": null, "replaces": [] }
+    }
+  ],
+  "encode": [
+    {
+      "name": "a full report writes only camelCase keys, and decodes back to itself",
+      "report": { "label": "Ryan's iPad ✓&x", "model": "iPad16,6", "appVersion": "0.2.0", "fieldSet": 5, "queued": 12, "replaces": ["0b9d6c1e-5a44-4f0e-9a57-2f1f6f0c7a11"] },
+      "keys": ["appVersion", "fieldSet", "label", "model", "queued", "replaces"]
+    },
+    {
+      "name": "absent fields are not written at all",
+      "report": { "label": "Mac", "model": null, "appVersion": null, "fieldSet": 5, "queued": null, "replaces": [] },
+      "keys": ["fieldSet", "label"]
+    },
+    {
+      "name": "an empty report writes an empty query",
+      "report": { "label": null, "model": null, "appVersion": null, "fieldSet": null, "queued": null, "replaces": [] },
+      "keys": []
+    }
+  ]
+}
