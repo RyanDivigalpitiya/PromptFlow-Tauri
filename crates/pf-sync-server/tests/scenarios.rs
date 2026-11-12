@@ -978,9 +978,10 @@ async fn t22_the_snapshot_carries_templates_from_the_same_instant() {
     assert_eq!(ipad.live_count(), 3);
 }
 
-/// T23 — a node-only push and a node-only page are byte-identical to protocol v1: no
+/// T23 — a node-only push and a node-only page carry nothing of templates: no
 /// `templateOps`, no `templateResults`, no `hasMore`. That is what keeps an older peer
 /// (which ignores unknown keys anyway) and an older reader of the hub's bytes unchanged.
+/// The one sibling key every answer gained since is the hub's identity (FIELD_SET 4).
 #[tokio::test]
 async fn t23_a_node_only_push_is_byte_identical_and_has_no_template_results() {
     let hub = Hub::new().await;
@@ -1002,10 +1003,10 @@ async fn t23_a_node_only_push_is_byte_identical_and_has_no_template_results() {
 
     let r = hub.raw_push(&body, false).await;
     assert_eq!(r.status, 200);
-    assert_eq!(keys(&r.json), ["latestSeq", "protocolVersion", "results"]);
+    assert_eq!(keys(&r.json), ["hubId", "latestSeq", "protocolVersion", "results"]);
 
     let page = hub.raw_changes(0, "ipad").await;
-    assert_eq!(keys(&page.json), ["latestSeq", "ops", "protocolVersion"]);
+    assert_eq!(keys(&page.json), ["hubId", "latestSeq", "ops", "protocolVersion"]);
 }
 
 /// T24 — node and template rows interleave in ONE oplog, and the byte cap truncates pages
@@ -1239,4 +1240,43 @@ async fn t6_an_identical_template_re_push_is_free() {
     }
     assert_eq!(hub.latest_seq().await, seq, "and writes nothing");
     assert!(mac.template_outbox_is_empty());
+}
+
+// MARK: - The hub's identity (FIELD_SET 4)
+
+/// Every answer a client compares names the hub's DATABASE: health, a changes page, a
+/// snapshot and a push response all carry the same `hubId`. It lives in the file, so a
+/// restart keeps it (a hub restored from a backup brings its own back, which is how a
+/// client tells a restore from a reset), and a fresh database — a reset — has a new one.
+#[tokio::test]
+async fn the_hub_names_its_database_on_every_answer() {
+    let dir = std::env::temp_dir().join(format!("pf-hub-scenario-{}", Uuid::new_v4()));
+    let path = dir.join("sync.sqlite");
+    let hub = Hub::on_disk(&path).await;
+    let mut mac = Device::new("mac");
+    let x = mac.create("x");
+    let body = serde_json::json!({
+        "protocolVersion": 1,
+        "deviceId": "mac",
+        "ops": [{ "type": "upsert", "node": mac.get(x).unwrap() }],
+    });
+
+    let health = hub.raw_health(Some(harness::BEARER)).await.json;
+    let id = health["hubId"].as_str().expect("health names the hub").to_string();
+    assert!(Uuid::parse_str(&id).is_ok(), "a UUID: {id}");
+    assert_eq!(hub.raw_push(&body, false).await.json["hubId"], id.as_str(), "the push response");
+    assert_eq!(hub.raw_changes(0, "ipad").await.json["hubId"], id.as_str(), "a changes page");
+    assert_eq!(hub.raw_snapshot().await.json["hubId"], id.as_str(), "the snapshot");
+    drop(hub);
+
+    // The same file, reopened (a restart, a redeploy, a restored backup): the same hub.
+    let again = Hub::on_disk(&path).await;
+    assert_eq!(again.raw_health(Some(harness::BEARER)).await.json["hubId"], id.as_str());
+    drop(again);
+
+    // A fresh database (a reset): a different hub.
+    let fresh = Hub::new().await;
+    let other = fresh.raw_health(Some(harness::BEARER)).await.json["hubId"].clone();
+    assert!(other.is_string() && other != id.as_str(), "a reset hub must not pass for the old one: {other}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

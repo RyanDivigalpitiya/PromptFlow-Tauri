@@ -1,0 +1,152 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "health from a hub with an identity names it (FIELD_SET 4)",
+      "type": "healthResponse",
+      "json": {
+        "protocolVersion": 1,
+        "latestSeq": 40,
+        "liveNodes": 12,
+        "tombstones": 3,
+        "liveTemplates": 2,
+        "templateTombstones": 1,
+        "fieldSet": 4,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f",
+        "uptime": 60,
+        "perDevice": []
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "latestSeq": 40,
+        "liveNodes": 12,
+        "tombstones": 3,
+        "liveTemplates": 2,
+        "templateTombstones": 1,
+        "fieldSet": 4,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f",
+        "uptime": 60,
+        "perDevice": []
+      }
+    },
+    {
+      "name": "health from a hub with no identity decodes, and writes no hubId back",
+      "type": "healthResponse",
+      "json": {
+        "protocolVersion": 1,
+        "latestSeq": 7,
+        "liveNodes": 2,
+        "tombstones": 0,
+        "liveTemplates": 0,
+        "templateTombstones": 0,
+        "fieldSet": 3,
+        "uptime": 5,
+        "perDevice": []
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "latestSeq": 7,
+        "liveNodes": 2,
+        "tombstones": 0,
+        "liveTemplates": 0,
+        "templateTombstones": 0,
+        "fieldSet": 3,
+        "uptime": 5,
+        "perDevice": []
+      }
+    },
+    {
+      "name": "a changes page names the hub it came from",
+      "type": "changesResponse",
+      "json": {
+        "protocolVersion": 1,
+        "ops": [],
+        "latestSeq": 9,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f"
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "ops": [],
+        "latestSeq": 9,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f"
+      }
+    },
+    {
+      "name": "a changes page from a hub with no identity stays byte-identical",
+      "type": "changesResponse",
+      "json": {
+        "protocolVersion": 1,
+        "ops": [],
+        "latestSeq": 9
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "ops": [],
+        "latestSeq": 9
+      }
+    },
+    {
+      "name": "a snapshot names the hub it came from",
+      "type": "snapshotResponse",
+      "json": {
+        "protocolVersion": 1,
+        "nodes": [],
+        "templates": [],
+        "latestSeq": 12,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f"
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "nodes": [],
+        "templates": [],
+        "latestSeq": 12,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f"
+      }
+    },
+    {
+      "name": "a snapshot from a hub with no identity writes no hubId back",
+      "type": "snapshotResponse",
+      "json": {
+        "protocolVersion": 1,
+        "nodes": [],
+        "latestSeq": 0
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "nodes": [],
+        "templates": [],
+        "latestSeq": 0
+      }
+    },
+    {
+      "name": "a push response names the hub that took it",
+      "type": "pushResponse",
+      "json": {
+        "protocolVersion": 1,
+        "latestSeq": 13,
+        "results": [],
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f"
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "latestSeq": 13,
+        "results": [],
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f"
+      }
+    },
+    {
+      "name": "a push response from a hub with no identity writes no hubId back",
+      "type": "pushResponse",
+      "json": {
+        "protocolVersion": 1,
+        "latestSeq": 13,
+        "results": []
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "latestSeq": 13,
+        "results": []
+      }
+    }
+  ]
+}

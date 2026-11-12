@@ -88,8 +88,12 @@ CREATE TABLE IF NOT EXISTS devices (
   -- releases a whole chunked burst instead of demanding one press per chunk.
   confirmed_until INTEGER
 );
+-- Key/value facts about the database itself. `hub_id` is this database's identity.
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
+
+/// The `meta` key holding this database's identity.
+const HUB_ID_KEY: &str = "hub_id";
 
 pub type HubResult<T> = Result<T, HubError>;
 
@@ -134,6 +138,14 @@ impl std::fmt::Display for HubError {
 pub struct Hub {
     conn: Connection,
     started_at: std::time::Instant,
+    /// This DATABASE's identity (`meta.hub_id`), named on every answer a client compares:
+    /// health, a changes page, a snapshot and a push response (FIELD_SET 4). It lives in the
+    /// file, not the process, so a restart or a redeploy keeps it, a database restored
+    /// from a backup brings its own back (a client then merges and re-offers), and a reset
+    /// — a fresh file — answers with a new one, which every client that seeded or joined
+    /// the old one treats as "stop and re-seed / re-join". Before it, a reset was
+    /// invisible to a device whose cursor happened to be at or below the new log's end.
+    hub_id: String,
 }
 
 impl Hub {
@@ -159,9 +171,20 @@ impl Hub {
         // Migration for a database created before `confirmed_until` existed —
         // CREATE IF NOT EXISTS never alters an existing table.
         let _ = conn.execute("ALTER TABLE devices ADD COLUMN confirmed_until INTEGER", []);
+        // The identity is minted ONCE per database — at its creation, or at the first open
+        // by a build that knows about it — and only ever read after that.
+        conn.execute(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, ?2)",
+            params![HUB_ID_KEY, Uuid::new_v4().to_string()],
+        )?;
+        let hub_id: String =
+            conn.query_row("SELECT value FROM meta WHERE key = ?1", params![HUB_ID_KEY], |r| {
+                r.get(0)
+            })?;
         Ok(Hub {
             conn,
             started_at: std::time::Instant::now(),
+            hub_id,
         })
     }
 
@@ -211,6 +234,7 @@ impl Hub {
             nodes,
             templates,
             latest_seq,
+            hub_id: Some(self.hub_id.clone()),
         })
     }
 
@@ -301,7 +325,13 @@ impl Hub {
             // the client advances there and comes straight back for the rest.
             latest_seq: if has_more { scanned_max } else { latest },
             has_more,
+            hub_id: Some(self.hub_id.clone()),
         })
+    }
+
+    /// This database's identity (see the field).
+    pub fn hub_id(&self) -> &str {
+        &self.hub_id
     }
 
     pub fn health(&self) -> HubResult<HealthResponse> {
@@ -333,6 +363,7 @@ impl Hub {
             live_templates,
             template_tombstones,
             field_set: FIELD_SET,
+            hub_id: Some(self.hub_id.clone()),
             uptime: self.started_at.elapsed().as_secs() as i64,
             per_device,
         })
@@ -467,6 +498,7 @@ impl Hub {
             latest_seq,
             results,
             template_results,
+            hub_id: Some(self.hub_id.clone()),
         })
     }
 }

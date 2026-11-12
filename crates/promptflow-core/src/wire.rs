@@ -26,8 +26,9 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// 0 is any build from before this constant (the hub on the mini in Nov 2026 predates
 /// even `stage`). The history is pinned by `field_set_names_every_wire_key`. The hub
 /// reports its own on `/v1/health` (`fieldSet`), so a client can tell "this hub predates
-/// templates" from "this hub holds none".
-pub const FIELD_SET: u32 = 3;
+/// templates" from "this hub holds none" — and a SEED refuses a hub whose number is below
+/// this build's, since a seed is the one push that hands the hub everything at once.
+pub const FIELD_SET: u32 = 4;
 
 /// The device id the hub uses for its own deterministic repairs (reparent-to-root,
 /// cascade tombstones). Reserved: no real device may claim it, and `/v1/changes` never
@@ -530,6 +531,12 @@ pub struct PushResponse {
     /// templates even when the push carried some — which is how a client can tell.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub template_results: Vec<TemplateResult>,
+    /// The hub's identity (FIELD_SET 4): minted once, at its database's creation, and the
+    /// same on every answer it gives. A client records it when it seeds or joins, and an
+    /// answer naming a DIFFERENT hub — a reset, or a URL now pointing elsewhere — stops it
+    /// pushing. Absent from a hub that predates it, and never written when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -554,6 +561,12 @@ pub struct ChangesResponse {
     /// (false) from an older hub, which never truncated by bytes.
     #[serde(default, skip_serializing_if = "is_false")]
     pub has_more: bool,
+    /// The hub's identity (FIELD_SET 4): minted once, at its database's creation, and the
+    /// same on every answer it gives. A client records it when it seeds or joins, and an
+    /// answer naming a DIFFERENT hub — a reset, or a URL now pointing elsewhere — stops it
+    /// pushing. Absent from a hub that predates it, and never written when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -565,6 +578,12 @@ pub struct SnapshotResponse {
     #[serde(default)]
     pub templates: Vec<WireTemplate>,
     pub latest_seq: i64,
+    /// The hub's identity (FIELD_SET 4): minted once, at its database's creation, and the
+    /// same on every answer it gives. A client records it when it seeds or joins, and an
+    /// answer naming a DIFFERENT hub — a reset, or a URL now pointing elsewhere — stops it
+    /// pushing. Absent from a hub that predates it, and never written when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -590,6 +609,12 @@ pub struct HealthResponse {
     /// which is what tells "this hub cannot hold templates" apart from "it holds none".
     #[serde(default)]
     pub field_set: u32,
+    /// The hub's identity (FIELD_SET 4): minted once, at its database's creation, and the
+    /// same on every answer it gives. A client records it when it seeds or joins, and an
+    /// answer naming a DIFFERENT hub — a reset, or a URL now pointing elsewhere — stops it
+    /// pushing. Absent from a hub that predates it, and never written when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_id: Option<String>,
     /// Seconds since the process started.
     pub uptime: i64,
     pub per_device: Vec<DeviceHealth>,
@@ -668,7 +693,76 @@ mod tests {
             &["planning", "building", "executing", "testing", "deploying"],
             &["node", "template"],
         ),
+        // + the hub's identity: `hubId` beside the bodies on health, a changes page, a
+        // snapshot and a push response (`field_set_4_names_the_hub_on_every_answer`).
+        // Nothing a node or a template carries changed.
+        (
+            4,
+            &[
+                "boldRanges", "completedAt", "createdAt", "focusPosition", "id", "isCompleted",
+                "isHighlighted", "italicRanges", "kind", "note", "parent", "position",
+                "prefersExecuting", "stage", "structureUpdatedAt", "text", "underlineRanges",
+                "updatedAt",
+            ],
+            &["planning", "building", "executing", "testing", "deploying"],
+            &["node", "template"],
+        ),
     ];
+
+    /// The set that introduced the hub's identity on every answer.
+    const HUB_IDENTITY_SINCE: u32 = 4;
+
+    /// From FIELD_SET 4 every answer a client compares names the hub: health (what a seed
+    /// and a join read first), a changes page, a snapshot and a push response. A body type
+    /// that stops carrying it would let a reset hub go unnoticed, so each is pinned here.
+    #[test]
+    fn field_set_4_names_the_hub_on_every_answer() {
+        assert!(FIELD_SET >= HUB_IDENTITY_SINCE);
+        let id = Some("hub".to_string());
+        let bodies = [
+            serde_json::to_value(HealthResponse {
+                protocol_version: 1,
+                latest_seq: 0,
+                live_nodes: 0,
+                tombstones: 0,
+                live_templates: 0,
+                template_tombstones: 0,
+                field_set: FIELD_SET,
+                hub_id: id.clone(),
+                uptime: 0,
+                per_device: vec![],
+            })
+            .unwrap(),
+            serde_json::to_value(ChangesResponse {
+                protocol_version: 1,
+                ops: vec![],
+                template_ops: vec![],
+                latest_seq: 0,
+                has_more: false,
+                hub_id: id.clone(),
+            })
+            .unwrap(),
+            serde_json::to_value(SnapshotResponse {
+                protocol_version: 1,
+                nodes: vec![],
+                templates: vec![],
+                latest_seq: 0,
+                hub_id: id.clone(),
+            })
+            .unwrap(),
+            serde_json::to_value(PushResponse {
+                protocol_version: 1,
+                latest_seq: 0,
+                results: vec![],
+                template_results: vec![],
+                hub_id: id.clone(),
+            })
+            .unwrap(),
+        ];
+        for b in bodies {
+            assert_eq!(b["hubId"], "hub", "an answer stopped naming its hub: {b}");
+        }
+    }
 
     /// The record types this build syncs. A new one is a new row above.
     const RECORD_TYPES: &[&str] = &["node", "template"];

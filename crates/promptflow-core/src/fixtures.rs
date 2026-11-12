@@ -590,6 +590,14 @@ mod tests {
         run_suite::<WireTemplateFile>("wire_templates.json", wire_template_failures);
     }
 
+    /// The hub's identity (FIELD_SET 4): a `hubId` sibling key on health, a changes page, a
+    /// snapshot and a push response — and a body from a hub that predates it decodes and
+    /// writes none back. Same case shape as the template file, so the same runner.
+    #[test]
+    fn wire_hub_identity_round_trips() {
+        run_suite::<WireTemplateFile>("wire_hub_identity.json", wire_template_failures);
+    }
+
     #[test]
     fn template_vectors_match() {
         run_suite::<TemplateMergeFile>("template_vectors.json", template_merge_failures);
@@ -647,6 +655,19 @@ mod tests {
             .expect("the older-hub health case");
         let name = c.name.clone();
         c.canonical.as_mut().unwrap()["fieldSet"] = serde_json::json!(3);
+        caught(&wire_template_failures(&mut f, false), &name);
+
+        // A snapshot whose identity was dropped on the way through — the shape an encoder
+        // without the key would produce, and the one thing a client compares to tell a
+        // restored hub from a reset one.
+        let mut f: WireTemplateFile = load("wire_hub_identity.json");
+        let c = f
+            .cases
+            .iter_mut()
+            .find(|c| c.name.starts_with("a snapshot names the hub"))
+            .expect("the snapshot identity case");
+        let name = c.name.clone();
+        c.canonical.as_mut().unwrap().as_object_mut().unwrap().remove("hubId");
         caught(&wire_template_failures(&mut f, false), &name);
 
         // The answer the brief first proposed for an identical re-push: a tie that echoes
