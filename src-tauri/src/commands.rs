@@ -669,37 +669,94 @@ fn config_out(state: &StoreState) -> Result<SyncConfigOut, String> {
 ///
 /// The URL cannot change while a mode is set: a device seeded or joined to one hub and
 /// pointed at another would merge one world into the other. Leave sync first.
+///
+/// ASYNC, off the main thread, and the keychain is written with NO store lock held (it
+/// spawns `security` on the Mac): `check_url` → `set_server` under the lock (which can
+/// refuse — "leave sync first" — so nothing is written before it) → the secrets → the
+/// switch under the lock again.
+///
+/// On MOBILE it is only the switch (attack-security m4): the server and its credentials
+/// arrive through a pairing code (`sync_pair`), which weighs the hub and pins it; this
+/// refuses any other URL or Access id than the saved ones, and any secret.
 #[tauri::command]
-pub fn sync_set_config(
+pub async fn sync_set_config(
     app: AppHandle,
-    state: State<StoreState>,
     url: String,
     access_client_id: String,
     bearer: Option<String>,
     access_client_secret: Option<String>,
     enabled: bool,
 ) -> Result<(), String> {
-    // A dev build or a PROMPTFLOW_STORE run never points at a remote hub by accident.
-    crate::sync::keychain::check_url(&url)?;
-    let configured = {
-        let mut store = state.lock().unwrap();
-        store.set_server(&url, &access_client_id)?;
-        if let Some(b) = bearer.filter(|b| !b.is_empty()) {
-            crate::sync::keychain::write(crate::sync::keychain::Kind::Bearer, b.trim())?;
-        }
-        if let Some(s) = access_client_secret.filter(|s| !s.is_empty()) {
-            crate::sync::keychain::write(crate::sync::keychain::Kind::AccessSecret, s.trim())?;
-        }
-        let toggled = enabled != store.sync_enabled();
-        store.set_sync_enabled(enabled)?;
-        toggled.then(|| store.sync_enabled() && store.sync_mode().is_some())
-    };
+    let handle = app.clone();
+    let configured = tauri::async_runtime::spawn_blocking(move || {
+        set_config_blocking(&handle, &url, &access_client_id, bearer, access_client_secret, enabled)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     if let Some(configured) = configured {
         crate::sync::reset_status(&app, configured);
         crate::sync::emit_config(&app);
     }
     crate::sync::nudge(crate::sync::Nudge::Now);
     Ok(())
+}
+
+/// What a mobile `sync_set_config` may change: nothing but the switch.
+pub fn mobile_set_config_allowed(
+    stored_url: &str,
+    stored_client_id: &str,
+    url: &str,
+    access_client_id: &str,
+    bearer: Option<&str>,
+    access_client_secret: Option<&str>,
+) -> Result<(), String> {
+    let secret_given = |s: Option<&str>| s.is_some_and(|v| !v.trim().is_empty());
+    if crate::store::normalized_url(stored_url) != crate::store::normalized_url(url)
+        || stored_client_id.trim() != access_client_id.trim()
+        || secret_given(bearer)
+        || secret_given(access_client_secret)
+    {
+        return Err("on this device the server and its credentials come from a pairing code — \
+                    paste one in Settings ▸ Sync"
+            .into());
+    }
+    Ok(())
+}
+
+/// `sync_set_config`'s body: `Some(configured)` when the switch moved.
+fn set_config_blocking(
+    app: &AppHandle,
+    url: &str,
+    access_client_id: &str,
+    bearer: Option<String>,
+    access_client_secret: Option<String>,
+    enabled: bool,
+) -> Result<Option<bool>, String> {
+    let state = app.state::<StoreState>();
+    if cfg!(mobile) {
+        let store = state.lock().unwrap();
+        mobile_set_config_allowed(
+            &store.get_setting(crate::sync::URL_KEY).unwrap_or_default(),
+            &store.get_setting(crate::sync::CLIENT_ID_KEY).unwrap_or_default(),
+            url,
+            access_client_id,
+            bearer.as_deref(),
+            access_client_secret.as_deref(),
+        )?;
+    }
+    // A dev build or a PROMPTFLOW_STORE run never points at a remote hub by accident.
+    crate::sync::keychain::check_url(url)?;
+    state.lock().unwrap().set_server(url, access_client_id)?;
+    if let Some(b) = bearer.filter(|b| !b.is_empty()) {
+        crate::sync::keychain::write(crate::sync::keychain::Kind::Bearer, b.trim())?;
+    }
+    if let Some(s) = access_client_secret.filter(|s| !s.is_empty()) {
+        crate::sync::keychain::write(crate::sync::keychain::Kind::AccessSecret, s.trim())?;
+    }
+    let mut store = state.lock().unwrap();
+    let toggled = enabled != store.sync_enabled();
+    store.set_sync_enabled(enabled)?;
+    Ok(toggled.then(|| store.sync_enabled() && store.sync_mode().is_some()))
 }
 
 /// What `sync_configure` hands back: the Join backup's path.
@@ -730,6 +787,9 @@ pub async fn sync_configure(
                 crate::sync::configure_seed(&crate::sync::agent(), &state, &secrets, expected)?;
                 Ok(ConfigureOut { backup: None })
             }
+            // On mobile a Join is made by pasting a pairing code (`sync_pair`), which weighs
+            // the hub the code names and pins the Join to it (attack-security m4).
+            "join" if cfg!(mobile) => Err("on this device, join by pasting a pairing code".into()),
             "join" => {
                 let secrets = crate::sync::Secrets::from_keychain();
                 let dir = crate::archive::archive_dir(&paths.0);
@@ -752,6 +812,13 @@ pub async fn sync_configure(
                     .lock()
                     .unwrap()
                     .configure_sync(expected, crate::store::SyncTarget::Leave)?;
+                // A device that leaves keeps no credentials (attack-security m5): iOS
+                // keychain items outlive the app, and a Leave says "not this hub any more".
+                // To sync again it is paired again. (The Mac keeps its items, as before.)
+                #[cfg(mobile)]
+                for k in [crate::sync::keychain::Kind::Bearer, crate::sync::keychain::Kind::AccessSecret] {
+                    let _ = crate::sync::keychain::delete(k);
+                }
                 Ok(ConfigureOut { backup: None })
             }
             other => Err(format!("unknown sync action {other:?}")),
@@ -1179,6 +1246,21 @@ mod tests {
             serde_json::to_value(ConfigureOut { backup: Some("/a/pre-join-x.json".into()) }).unwrap(),
             serde_json::json!({"backup": "/a/pre-join-x.json"})
         );
+    }
+
+    /// attack-security m4: on mobile `sync_set_config` is the switch alone — the saved URL
+    /// (trailing slash or not) and Access id, no secret; anything else is refused.
+    #[test]
+    fn on_mobile_set_config_is_only_the_switch() {
+        let ok = |url: &str, id: &str, b: Option<&str>, s: Option<&str>| {
+            mobile_set_config_allowed("http://127.0.0.1:47011", "", url, id, b, s).is_ok()
+        };
+        assert!(ok("http://127.0.0.1:47011", "", None, None));
+        assert!(ok("http://127.0.0.1:47011/", "", Some(""), Some("  ")), "blank secrets are 'unchanged'");
+        assert!(!ok("http://10.0.0.9:47011", "", None, None), "another server");
+        assert!(!ok("http://127.0.0.1:47011", "some-id", None, None), "another Access id");
+        assert!(!ok("http://127.0.0.1:47011", "", Some("bearer"), None), "a bearer");
+        assert!(!ok("http://127.0.0.1:47011", "", None, Some("secret")), "an Access secret");
     }
 
     /// What a window's launch asks for (`sync_phase`) writes nothing: a fresh store answers

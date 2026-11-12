@@ -1,5 +1,7 @@
 mod archive;
 pub mod commands;
+#[cfg(target_os = "ios")]
+mod ios_keychain;
 #[cfg(target_os = "macos")]
 mod macos_defaults;
 mod model;
@@ -168,10 +170,65 @@ fn resolve_store_path(
     default()
 }
 
+/// On iOS a `PROMPTFLOW_STORE` must name a store INSIDE the app's own data directory (a
+/// bare file name, normally): a simulator process can open host paths, and an absolute
+/// path there could name the Mac's real store (attack-security m3). Elsewhere anything goes.
+fn store_env_allowed(
+    env: Option<&std::ffi::OsStr>,
+    app_data: Option<&std::path::Path>,
+    ios: bool,
+) -> Result<(), String> {
+    let Some(p) = env.map(std::path::Path::new) else {
+        return Ok(());
+    };
+    if !ios || !p.is_absolute() {
+        return Ok(());
+    }
+    let inside = app_data.is_some_and(|d| {
+        p.starts_with(d) && !p.components().any(|c| c == std::path::Component::ParentDir)
+    });
+    if inside {
+        Ok(())
+    } else {
+        Err("PROMPTFLOW_STORE must be a file name inside the app's own data directory on iOS".into())
+    }
+}
+
+/// Keep the app's data directory — the store, its pre-join backups, the spike log — out of
+/// iCloud and computer backups. The keychain items are `ThisDeviceOnly` and never leave the
+/// device; a store restored without them onto another device would sync under the same
+/// device id as the original (attack-security M1 — `sync::pair_with` re-mints it for a
+/// joined store that lost its bearer; this keeps the store from travelling at all).
+#[cfg(target_os = "ios")]
+fn exclude_from_backup(dir: &std::path::Path) -> Result<(), String> {
+    use objc2_foundation::{NSNumber, NSString, NSURLIsExcludedFromBackupKey, NSURL};
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&dir.to_string_lossy()));
+    let yes = NSNumber::new_bool(true);
+    // SAFETY: the value for NSURLIsExcludedFromBackupKey is an NSNumber boolean.
+    unsafe { url.setResourceValue_forKey_error(Some(&yes), NSURLIsExcludedFromBackupKey) }
+        .map_err(|e| e.localizedDescription().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// attack-security m3: on iOS an absolute store path must lie inside the app's data
+    /// directory; a bare leaf (the normal case) and anything on the Mac pass.
+    #[test]
+    fn on_ios_an_absolute_store_outside_the_app_data_is_refused() {
+        use std::ffi::OsStr;
+        let data = PathBuf::from("/c/Library/Application Support/com.ryandiv.promptflow-mobile");
+        let ok = |e: &str, ios| store_env_allowed(Some(OsStr::new(e)), Some(&data), ios).is_ok();
+        assert!(ok("pf8-1.sqlite", true), "a bare leaf");
+        assert!(ok("/c/Library/Application Support/com.ryandiv.promptflow-mobile/x.sqlite", true));
+        assert!(!ok("/Users/me/Library/Application Support/com.ryandiv.promptflow-tauri/promptflow.sqlite", true));
+        assert!(!ok("/c/Library/Application Support/com.ryandiv.promptflow-mobile/../../x.sqlite", true));
+        assert!(ok("/tmp/anything.sqlite", false), "the Mac is unchanged");
+        assert!(store_env_allowed(None, Some(&data), true).is_ok());
+        assert!(store_env_allowed(Some(OsStr::new("/x.sqlite")), None, true).is_err());
+    }
 
     #[test]
     fn promptflow_store_is_honoured_even_when_it_is_not_utf8() {
@@ -289,22 +346,64 @@ pub fn run() {
     });
     builder
         .setup(|app| {
+            let app_data = app.path().app_data_dir().ok();
+            store_env_allowed(
+                std::env::var_os("PROMPTFLOW_STORE").as_deref(),
+                app_data.as_deref(),
+                cfg!(target_os = "ios"),
+            )
+            .map_err(std::io::Error::other)?;
             let path = store_path(app.handle());
             let mut store = Store::open(&path).map_err(std::io::Error::other)?;
             // Whose keychain items this process may touch — decided once, before anything
             // can read one (`keychain::launch_identity`, which the tests pin whole): only a
             // release build on the computed default path with no `PROMPTFLOW_STORE` keeps
             // the legacy names; every dev, playground or rehearsal store gets a namespace
-            // of its own, hashed from the canonical path of the store it opened.
-            let identity = sync::keychain::launch_identity(
-                !cfg!(debug_assertions),
-                std::env::var_os("PROMPTFLOW_STORE").is_some(),
-                &path,
-                &default_store_path(app.handle()),
-                std::env::var("PROMPTFLOW_KEYCHAIN_NS").ok().as_deref(),
-                &|p| std::fs::canonicalize(p).ok(),
-            );
+            // of its own, hashed from the canonical path of the store it opened — on iOS
+            // from its path RELATIVE to the app's data directory, with no
+            // PROMPTFLOW_KEYCHAIN_NS (`keychain::ios_launch_identity`).
+            let release = !cfg!(debug_assertions);
+            let store_env_set = std::env::var_os("PROMPTFLOW_STORE").is_some();
+            let default_path = default_store_path(app.handle());
+            let identity = if cfg!(target_os = "ios") {
+                sync::keychain::ios_launch_identity(
+                    release,
+                    store_env_set,
+                    &path,
+                    &default_path,
+                    &app_data.clone().unwrap_or_default(),
+                )
+            } else {
+                sync::keychain::launch_identity(
+                    release,
+                    store_env_set,
+                    &path,
+                    &default_path,
+                    std::env::var("PROMPTFLOW_KEYCHAIN_NS").ok().as_deref(),
+                    &|p| std::fs::canonicalize(p).ok(),
+                )
+            };
             sync::keychain::init(identity);
+            #[cfg(target_os = "ios")]
+            {
+                if let Some(dir) = &app_data {
+                    if let Err(e) = exclude_from_backup(dir) {
+                        eprintln!("could not keep the app's data out of backups: {e}");
+                    }
+                }
+                // A store that is not paired and names no server holds no credentials:
+                // whatever items this namespace still has — a pairing that failed after the
+                // keychain write, a Leave, an earlier install — go (attack-security m5).
+                if store.sync_phase() == store::SyncPhase::Unconfigured
+                    && store
+                        .get_setting(sync::URL_KEY)
+                        .is_none_or(|u| u.trim().is_empty())
+                {
+                    for k in [sync::keychain::Kind::Bearer, sync::keychain::Kind::AccessSecret] {
+                        let _ = sync::keychain::delete(k);
+                    }
+                }
+            }
             // The welcome seed runs only on a store that was NEVER configured (no sync
             // mode and no server URL), and never on mobile: an empty store with a hub
             // behind it is a device waiting to be filled, not a first launch, and seeding

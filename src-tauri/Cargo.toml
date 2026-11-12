@@ -58,9 +58,13 @@ objc2-foundation = { version = "0.3", features = [
 ] }
 
 # iOS only: make the WKWebView the hardware keyboard's first responder once the page has
-# loaded (see `ios_keyboard_focus` in src/lib.rs). Already in the tree via tauri.
+# loaded (see `ios_keyboard_focus` in src/lib.rs); the iOS Keychain (`ios_keychain.rs`, raw
+# SecItem over CoreFoundation); the app-data directory kept out of backups. All already in
+# the tree via tauri (core-foundation-sys through iana-time-zone), so nothing new is fetched.
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.6"
+core-foundation-sys = "0.8"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSValue", "NSError"] }
 
 [dev-dependencies]
 # The end-to-end sync test spins the REAL hub binary against REAL stores; both want

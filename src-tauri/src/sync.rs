@@ -210,7 +210,8 @@ pub fn flush(deadline: Instant, done: impl FnOnce(Flushed) + Send + 'static) {
 
 // MARK: - Configuration
 
-#[derive(Debug, Clone)]
+/// Where and how to send. Its `Debug` (below `Secrets`) redacts both secrets.
+#[derive(Clone)]
 pub struct SyncConfig {
     pub url: String,
     pub device_id: String,
@@ -347,14 +348,30 @@ pub mod keychain {
         service_name(kind, &identity())
     }
 
-    #[cfg(mobile)]
+    /// The iOS Keychain (Phase 8.1): raw `SecItem*`, every item
+    /// `AfterFirstUnlockThisDeviceOnly` — see `ios_keychain.rs`.
+    #[cfg(all(target_os = "ios", not(test)))]
+    pub use crate::ios_keychain::{delete, read, read_checked, write};
+
+    /// Android has no keychain here yet.
+    #[cfg(all(mobile, not(target_os = "ios")))]
     pub fn read(_kind: Kind) -> Option<String> {
         None
     }
 
-    #[cfg(mobile)]
+    #[cfg(all(mobile, not(target_os = "ios")))]
+    pub fn read_checked(_kind: Kind) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    #[cfg(all(mobile, not(target_os = "ios")))]
     pub fn write(_kind: Kind, _value: &str) -> Result<(), String> {
-        Err("no keychain on mobile yet".into())
+        Err("no keychain on this platform yet".into())
+    }
+
+    #[cfg(all(mobile, not(target_os = "ios")))]
+    pub fn delete(_kind: Kind) -> Result<(), String> {
+        Ok(())
     }
 
     /// Unit tests can never reach the real keychain: these stand in for the real pair
@@ -365,8 +382,71 @@ pub mod keychain {
     }
 
     #[cfg(all(desktop, test))]
+    pub fn read_checked(kind: Kind) -> Result<Option<String>, String> {
+        panic!("a unit test reached the keychain ({kind:?}) — tests must never run `security`")
+    }
+
+    #[cfg(all(desktop, test))]
     pub fn write(kind: Kind, _value: &str) -> Result<(), String> {
         panic!("a unit test reached the keychain ({kind:?}) — tests must never run `security`")
+    }
+
+    /// The desktop reports a missing item and an unreadable one alike (the `security` CLI
+    /// says nothing that would tell them apart), so a read never fails there.
+    #[cfg(all(desktop, not(test)))]
+    pub fn read_checked(kind: Kind) -> Result<Option<String>, String> {
+        Ok(read(kind))
+    }
+
+    /// Store the secrets a pairing code carries — the iPad's half of pairing
+    /// (`sync::pair_with`'s sink). Mobile only: the desktop never pairs, and its keychain
+    /// has no delete (attack-security m4).
+    #[cfg(mobile)]
+    pub fn store_pair(s: &super::Secrets) -> Result<(), String> {
+        store_pair_with(s, &mut |k, v| write(k, v), &mut |k| delete(k))
+    }
+
+    /// The bearer first — a failure there touches nothing else — then the Access secret,
+    /// which is DELETED when the code carries none: a stale secret left from an earlier
+    /// pairing would otherwise ride every request to a hub that has no Access in front.
+    pub fn store_pair_with(
+        s: &super::Secrets,
+        write: &mut dyn FnMut(Kind, &str) -> Result<(), String>,
+        delete: &mut dyn FnMut(Kind) -> Result<(), String>,
+    ) -> Result<(), String> {
+        write(Kind::Bearer, s.bearer.trim())?;
+        if s.access_client_secret.trim().is_empty() {
+            delete(Kind::AccessSecret)
+        } else {
+            write(Kind::AccessSecret, s.access_client_secret.trim())
+        }
+    }
+
+    /// The store's key for the iOS namespace: its path RELATIVE to the app's data directory
+    /// (an iOS data container's absolute path is not stable across reinstalls and restores,
+    /// and a moved container would orphan the bearer), the path itself when it is not under
+    /// that directory.
+    pub fn ios_store_key(path: &Path, app_data: &Path) -> std::path::PathBuf {
+        path.strip_prefix(app_data)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    /// The iOS launch identity: `launch_identity` with the store keyed RELATIVE to the app's
+    /// data directory and `PROMPTFLOW_KEYCHAIN_NS` ignored — environment variables reach an
+    /// iOS app only on a `simctl` / `devicectl` launch, so a relaunch from the home screen
+    /// would name another namespace for the same store. A release build on the default
+    /// path is still `Production`: the legacy names, in the iPad's own keychain.
+    pub fn ios_launch_identity(
+        release: bool,
+        store_env_set: bool,
+        store_path: &Path,
+        default_path: &Path,
+        app_data: &Path,
+    ) -> Identity {
+        launch_identity(release, store_env_set, store_path, default_path, None, &|p| {
+            Some(ios_store_key(p, app_data))
+        })
     }
 
     #[cfg(all(desktop, not(test)))]
@@ -425,39 +505,101 @@ pub mod keychain {
     /// `PROMPTFLOW_ALLOW_REMOTE_SYNC=1` says otherwise — so no dev, playground or
     /// rehearsal store can reach the production hub by accident.
     pub fn remote_sync_allowed(id: &Identity, allow_remote_env: bool, url: &str) -> bool {
+        remote_sync_allowed_on(IN_SIMULATOR, id, allow_remote_env, url)
+    }
+
+    /// The iOS SIMULATOR (any build, any launch) syncs only over loopback — whatever the
+    /// identity says and whatever the environment: a release-profile simulator build
+    /// launched from its home screen is `Production`, and `simctl spawn … launchctl setenv`
+    /// persists a variable inside the simulator past any host-side check (attack-security
+    /// m2). Its loopback is this Mac's.
+    pub const IN_SIMULATOR: bool = cfg!(any(target_env = "sim", target_abi = "sim"));
+
+    /// `remote_sync_allowed`, with the platform handed in — what the tests pin.
+    pub fn remote_sync_allowed_on(sim: bool, id: &Identity, allow_remote_env: bool, url: &str) -> bool {
+        if sim {
+            return url_is_loopback(url);
+        }
         matches!(id, Identity::Production) || allow_remote_env || url_is_loopback(url)
+    }
+
+    /// Whether `PROMPTFLOW_ALLOW_REMOTE_SYNC=1` is in force for this process (never in the
+    /// simulator) — the launch trace prints it.
+    pub fn remote_env() -> bool {
+        !IN_SIMULATOR && std::env::var("PROMPTFLOW_ALLOW_REMOTE_SYNC").is_ok_and(|v| v == "1")
     }
 
     /// `remote_sync_allowed` for this process, with the refusal worded for the panel.
     pub fn check_url(url: &str) -> Result<(), String> {
-        let allow = std::env::var("PROMPTFLOW_ALLOW_REMOTE_SYNC").is_ok_and(|v| v == "1");
-        if url.trim().is_empty() || remote_sync_allowed(&identity(), allow, url) {
+        if url.trim().is_empty() || remote_sync_allowed(&identity(), remote_env(), url) {
             Ok(())
+        } else if IN_SIMULATOR {
+            Err("the simulator syncs only with a hub at localhost — that is, on this Mac".into())
         } else {
             Err("this is a development build or a PROMPTFLOW_STORE run, so it syncs only \
-                 with a hub on this Mac (localhost) — set PROMPTFLOW_ALLOW_REMOTE_SYNC=1 to \
-                 reach another"
+                 with a hub at localhost (in the simulator, that is this Mac) — set \
+                 PROMPTFLOW_ALLOW_REMOTE_SYNC=1 to reach another"
                 .into())
         }
     }
 }
 
 /// The two secrets a cycle sends — read from the keychain by the app, handed in by a test.
-#[derive(Debug, Clone, Default)]
+/// Its `Debug` names whether each is set, never its value (attack-security m10): a panic, a
+/// failed `assert_eq!` or a `{:?}` in a trace would otherwise print the bearer.
+#[derive(Clone, Default, PartialEq)]
 pub struct Secrets {
     pub bearer: String,
     pub access_client_secret: String,
 }
 
+/// How a secret shows in a `Debug`: whether it is there, never what it is.
+pub fn redacted(s: &str) -> &'static str {
+    if s.is_empty() {
+        "<empty>"
+    } else {
+        "<redacted>"
+    }
+}
+
+impl std::fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Secrets")
+            .field("bearer", &redacted(&self.bearer))
+            .field("access_client_secret", &redacted(&self.access_client_secret))
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for SyncConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyncConfig")
+            .field("url", &self.url)
+            .field("device_id", &self.device_id)
+            .field("bearer", &redacted(&self.bearer))
+            .field("access_client_id", &self.access_client_id)
+            .field("access_client_secret", &redacted(&self.access_client_secret))
+            .finish()
+    }
+}
+
 impl Secrets {
-    /// This process's own (namespaced) keychain items. Spawns `security` twice, so call it
-    /// OUTSIDE the store lock.
-    pub fn from_keychain() -> Secrets {
-        Secrets {
-            bearer: keychain::read(keychain::Kind::Bearer).unwrap_or_default(),
-            access_client_secret: keychain::read(keychain::Kind::AccessSecret)
+    /// This process's own (namespaced) keychain items — or why they could not be read
+    /// (an iPad locked since a restart, an unsigned build), which a cycle reports as such
+    /// rather than as "no bearer token is saved". Spawns `security` twice on the Mac, so
+    /// call it OUTSIDE the store lock.
+    pub fn load() -> Result<Secrets, String> {
+        Ok(Secrets {
+            bearer: keychain::read_checked(keychain::Kind::Bearer)?.unwrap_or_default(),
+            access_client_secret: keychain::read_checked(keychain::Kind::AccessSecret)?
                 .unwrap_or_default(),
-        }
+        })
+    }
+
+    /// `load`, with an unreadable keychain read as empty — for the preflights, whose own
+    /// refusal ("no bearer token is saved") then speaks.
+    pub fn from_keychain() -> Secrets {
+        Secrets::load().unwrap_or_default()
     }
 }
 
@@ -874,8 +1016,22 @@ fn cycle(app: &AppHandle, net: Net, confirm_mass_delete: bool) -> Ran {
         });
         return Ran::Off;
     }
-    // The keychain is read OUTSIDE the store lock: it spawns a process.
-    let secrets = Secrets::from_keychain();
+    // The keychain is read OUTSIDE the store lock: it spawns a process on the Mac. A
+    // keychain that cannot be read (an iPad locked since a restart) is said as such — never
+    // as "no bearer token is saved", which sends the user off to re-enter one.
+    let secrets = match Secrets::load() {
+        Ok(s) => s,
+        Err(e) => {
+            let e = format!("the keychain could not be read: {e}");
+            publish(app, |s| {
+                s.configured = true;
+                s.syncing = false;
+                s.failures = s.failures.saturating_add(1);
+                s.error = Some(e.clone());
+            });
+            return Ran::Failed(e);
+        }
+    };
     publish(app, |s| {
         s.configured = true;
         s.syncing = true;
@@ -2550,6 +2706,172 @@ mod tests {
         assert!(remote_sync_allowed(&dev, true, "https://pf-sync.ryan-div.com"), "PROMPTFLOW_ALLOW_REMOTE_SYNC=1");
         assert!(remote_sync_allowed(&dev, false, "http://127.0.0.1:8787"));
         assert!(remote_sync_allowed(&Identity::Production, false, "https://pf-sync.ryan-div.com"));
+    }
+
+    /// attack-security m2: in the iOS simulator nothing but loopback is reachable — not
+    /// for the installed-app identity a release simulator build gets, not with the
+    /// environment's permission. (On this Mac, the ordinary rule.)
+    #[test]
+    fn the_simulator_syncs_only_over_loopback() {
+        use keychain::{remote_sync_allowed_on, Identity};
+        let remote = "https://pf-sync.ryan-div.com";
+        assert!(!remote_sync_allowed_on(true, &Identity::Production, false, remote));
+        assert!(!remote_sync_allowed_on(true, &Identity::Production, true, remote));
+        assert!(!remote_sync_allowed_on(true, &Identity::Namespaced("x".into()), true, remote));
+        assert!(remote_sync_allowed_on(true, &Identity::Production, false, "http://127.0.0.1:47011"));
+        assert!(remote_sync_allowed_on(false, &Identity::Production, false, remote));
+        assert!(!keychain::IN_SIMULATOR, "the unit tests run on the Mac");
+    }
+
+    /// D8.3: an iOS store's namespace is its path RELATIVE to the app's data directory, so
+    /// the same store in a container that moved (a reinstall, a restore) finds the same
+    /// items; a release build on the default path keeps the legacy names.
+    #[test]
+    fn an_ios_store_keeps_its_namespace_when_its_container_moves() {
+        use keychain::{ios_launch_identity, Identity};
+        use std::path::Path;
+        let a = Path::new("/var/mobile/Containers/Data/Application/AAAA/Library/Application Support/com.ryandiv.promptflow-mobile");
+        let b = Path::new("/var/mobile/Containers/Data/Application/BBBB/Library/Application Support/com.ryandiv.promptflow-mobile");
+        let id_a = ios_launch_identity(false, true, &a.join("pf8.sqlite"), &a.join("promptflow.sqlite"), a);
+        let id_b = ios_launch_identity(false, true, &b.join("pf8.sqlite"), &b.join("promptflow.sqlite"), b);
+        assert_eq!(id_a, id_b, "same store, moved container: same items");
+        assert!(matches!(id_a, Identity::Namespaced(_)));
+        let other = ios_launch_identity(false, true, &a.join("pf9.sqlite"), &a.join("promptflow.sqlite"), a);
+        assert_ne!(id_a, other, "another store, other items");
+        assert_eq!(
+            ios_launch_identity(true, false, &b.join("promptflow.sqlite"), &b.join("promptflow.sqlite"), b),
+            Identity::Production
+        );
+        assert_ne!(
+            ios_launch_identity(false, false, &b.join("promptflow.sqlite"), &b.join("promptflow.sqlite"), b),
+            Identity::Production,
+            "a debug build on the default path is still namespaced"
+        );
+    }
+
+    /// D8.3: the iOS identity takes no `PROMPTFLOW_KEYCHAIN_NS` — a home-screen relaunch
+    /// carries no environment, and must name the same items as the `simctl` launch did.
+    #[test]
+    fn ios_ignores_the_keychain_namespace_variable() {
+        use keychain::{ios_launch_identity, ios_store_key, launch_identity};
+        use std::path::Path;
+        let data = Path::new("/c/Library/Application Support/com.ryandiv.promptflow-mobile");
+        let store = data.join("pf8.sqlite");
+        let ios = ios_launch_identity(false, true, &store, &data.join("promptflow.sqlite"), data);
+        let with_ns = launch_identity(false, true, &store, &data.join("promptflow.sqlite"), Some("set-by-simctl"), &|p| {
+            Some(ios_store_key(p, data))
+        });
+        let without = launch_identity(false, true, &store, &data.join("promptflow.sqlite"), None, &|p| {
+            Some(ios_store_key(p, data))
+        });
+        assert_ne!(ios, with_ns, "the variable would have named other items");
+        assert_eq!(ios, without);
+        assert_eq!(ios_store_key(&store, data), Path::new("pf8.sqlite"));
+        assert_eq!(ios_store_key(Path::new("/elsewhere/x.sqlite"), data), Path::new("/elsewhere/x.sqlite"));
+    }
+
+    /// The iPad's half of pairing stores the bearer FIRST (a failure there touches nothing
+    /// else), then writes the Access secret — or DELETES a stale one when the code carries
+    /// none.
+    #[test]
+    fn pairing_secrets_replace_or_delete_the_access_item() {
+        use keychain::{store_pair_with, Kind};
+        let run = |s: &Secrets, fail_bearer: bool| {
+            let calls = std::cell::RefCell::new(Vec::<String>::new());
+            let r = store_pair_with(
+                s,
+                &mut |k, v| {
+                    calls.borrow_mut().push(format!("write {k:?} {v}"));
+                    if fail_bearer && k == Kind::Bearer {
+                        Err("locked".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+                &mut |k| {
+                    calls.borrow_mut().push(format!("delete {k:?}"));
+                    Ok(())
+                },
+            );
+            (r, calls.into_inner())
+        };
+        let local = Secrets { bearer: "b1".into(), access_client_secret: String::new() };
+        assert_eq!(run(&local, false), (Ok(()), vec!["write Bearer b1".into(), "delete AccessSecret".into()]));
+        let tunnel = Secrets { bearer: "b2".into(), access_client_secret: "cs".into() };
+        assert_eq!(run(&tunnel, false), (Ok(()), vec!["write Bearer b2".into(), "write AccessSecret cs".into()]));
+        assert_eq!(run(&tunnel, true), (Err("locked".into()), vec!["write Bearer b2".into()]), "nothing after a failed bearer");
+    }
+
+    /// Source text with `//` comments and `/* */` blocks removed, so a scan judges code and
+    /// never the words of a comment.
+    pub(crate) fn code_only(src: &str) -> String {
+        let mut out = String::with_capacity(src.len());
+        let mut rest = src;
+        while !rest.is_empty() {
+            if let Some(r) = rest.strip_prefix("/*") {
+                rest = r.split_once("*/").map_or("", |(_, after)| after);
+            } else if rest.starts_with("//") {
+                rest = rest.split_once('\n').map_or("", |(_, after)| after);
+                out.push('\n');
+            } else if rest.starts_with('"') {
+                // A string literal is code: copied whole, so a "//" inside one survives.
+                let end = rest[1..].find('"').map_or(rest.len(), |i| i + 2);
+                out.push_str(&rest[..end]);
+                rest = &rest[end..];
+            } else {
+                let c = rest.chars().next().unwrap();
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+        out
+    }
+
+    /// D8.2: every item is written AfterFirstUnlockThisDeviceOnly (the value of the very
+    /// pair the write sets — not merely a name the file declares), and nothing in the code
+    /// lets one leave the device or be read while locked: no synchronizable or access-group
+    /// key, no `WhenUnlocked*` / `Always*` class, no data-protection override, no process
+    /// spawned. Judged on the code with its comments stripped.
+    #[test]
+    fn the_ios_keychain_keeps_secrets_on_this_device_only() {
+        let code = code_only(include_str!("ios_keychain.rs"));
+        let flat: String = code.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains(
+                "(kSecAttrAccessible as CFTypeRef, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as CFTypeRef)"
+            ),
+            "the write must set the class to AfterFirstUnlockThisDeviceOnly"
+        );
+        for banned in [
+            "kSecAttrSynchronizable",
+            "kSecAttrAccessGroup",
+            "kSecUseDataProtectionKeychain",
+            "kSecAttrAccessibleWhenUnlocked",
+            "kSecAttrAccessibleAlways",
+            "kSecAttrAccessibleWhenPasscodeSet",
+            "Command::new",
+        ] {
+            assert!(!code.contains(banned), "ios_keychain.rs names {banned}");
+        }
+        assert!(!code_only("let a = 1; // kSecAttrSynchronizable\n").contains("kSecAttr"), "comments are stripped");
+    }
+
+    /// attack-security m10: no `Debug` of what a cycle carries prints a secret.
+    #[test]
+    fn debug_never_prints_a_secret() {
+        let s = Secrets { bearer: "BEARER-CANARY".into(), access_client_secret: "CS-CANARY".into() };
+        let cfg = SyncConfig {
+            url: "http://127.0.0.1:1".into(),
+            device_id: "d".into(),
+            bearer: "BEARER-CANARY".into(),
+            access_client_id: "id".into(),
+            access_client_secret: "CS-CANARY".into(),
+        };
+        for text in [format!("{s:?}"), format!("{s:#?}"), format!("{cfg:?}"), format!("{cfg:#?}")] {
+            assert!(!text.contains("CANARY"), "{text}");
+            assert!(text.contains("<redacted>"), "{text}");
+        }
+        assert!(format!("{:?}", Secrets::default()).contains("<empty>"));
     }
 
     #[test]
