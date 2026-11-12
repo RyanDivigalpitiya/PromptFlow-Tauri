@@ -18,6 +18,8 @@ mouse that `scripts/simkeys.swift` adds to the simulator (SimulatorHID's virtual
   calibrate   the page's view of the pointer (the F10 dump's last pointer) against screen points
   click       a still click on an open checkbox's glyph ticks it; a second unticks it
   drill       a still click on a bullet's glyph drills into it (⌘[ back out)
+  tap         a FINGER's tap on a checkbox's glyph ticks it and a second unticks it, and a tap on a
+              bullet's glyph drills — the compat path, which Phase 10 leaves as it was
   glyph drag  a note's glyph dragged two rows down moves the note there
   sweep       a press on a note's text dragged across two more rows selects them as nodes
   pin         (setup, by keys: two notes pinned with ⌘⇧F; the pane is open in the sidebar)
@@ -25,7 +27,9 @@ mouse that `scripts/simkeys.swift` adds to the simulator (SimulatorHID's virtual
   grip        the sidebar's grip dragged 120 points right widens it, and it stays wider
   right-click a secondary click, then a glyph drag: the drag still works
 
-Every step reads the result back from the app's own F10 dump (`dom` lines in spike.jsonl:
+Every drag is read twice from the app's own F10 dump — mid-drag, with the button still down (the
+ghost, the live selection, the marker, the growing width: the moves reached the gesture), and
+after the release (what it committed) (`dom` lines in spike.jsonl:
 row ids, rects and flags — never text), and the report also counts the pointer events the page
 saw (pointerdown by pointerType, pointercancel, compat mousedown). Evidence lands in the out
 directory: report.json, spike.jsonl, a screenshot per step. Exit 0 when every step passed.
@@ -107,6 +111,15 @@ def step(name, ok, **evidence):
 def centre(r):
     return (r["x"] + r["w"] / 2, r["y"] + r["h"] / 2)
 
+def drag(x1, y1, x2, y2):
+    """Press at (x1, y1), glide to (x2, y2) and read F10 there with the button still DOWN — the
+    live half of a gesture (a ghost, a marker, a growing width) — then release. Returns that
+    mid-drag dump."""
+    sim(f"mmove:{x1},{y1}", "sleep:120", "mdown", "sleep:150", f"mmove:{x2},{y2}", "sleep:300")
+    mid = dump()
+    sim("sleep:100", "mup", "sleep:1000")
+    return mid
+
 try:
     # ---- a fresh install, the spike on, the demo outline ------------------------------------
     simctl("terminate", udid, BUNDLE, check=False)
@@ -162,6 +175,25 @@ try:
     back = dump()["gest"]["drill"]
     step("drill", drilled == bullet["id"] and back is None, node=bullet["id"], drilled=drilled, back=back)
 
+    # ---- a FINGER: a tap still ticks and drills — the compat mousedown, unchanged by design -----
+    # (`tappx:` is in screenshot pixels: the 13-inch iPad's points × 2.)
+    d = dump()
+    leaf = next(r for r in d["gest"]["rows"] if r["kind"] == "checkbox" and r["depth"] == 2 and r["done"] is False)
+    gx, gy = scr(*centre(leaf["glyph"]))
+    sim(f"tappx:{gx * 2},{gy * 2}", "sleep:900")
+    ticked = rows(dump()).get(leaf["id"], {}).get("done")
+    sim(f"tappx:{gx * 2},{gy * 2}", "sleep:900")
+    unticked = rows(dump()).get(leaf["id"], {}).get("done")
+    step("tap", ticked is True and unticked is False, node=leaf["id"], ticked=ticked, unticked=unticked)
+    d = dump()
+    bullet = next(r for r in d["gest"]["rows"] if r["kind"] == "bulletPoint" and r["depth"] == 1)
+    gx, gy = scr(*centre(bullet["glyph"]))
+    sim(f"tappx:{gx * 2},{gy * 2}", "sleep:900")
+    drilled = dump()["gest"]["drill"]
+    sim("cmd+[", "sleep:900")
+    back = dump()["gest"]["drill"]
+    step("tap drill", drilled == bullet["id"] and back is None, node=bullet["id"], drilled=drilled, back=back)
+
     # ---- glyph drag: a note two rows down, under the same task ---------------------------------
     d = dump()
     notes = [r for r in d["gest"]["rows"] if r["depth"] == 2 and r["kind"] == "checkbox"]
@@ -169,10 +201,10 @@ try:
     before = order(d)
     gx, gy = scr(*centre(src["glyph"]))
     tx, ty = scr(src["glyph"]["x"] + src["glyph"]["w"] / 2, below["row"]["y"] + below["row"]["h"] * 0.8)
-    sim(f"mdrag:{gx},{gy},{tx},{ty}", "sleep:1000")
+    mid = drag(gx, gy, tx, ty)
     after = order(dump())
     moved_down = src["id"] in after and after.index(src["id"]) > before.index(src["id"])
-    step("glyph drag", moved_down, node=src["id"], was=before.index(src["id"]), now=after.index(src["id"]) if src["id"] in after else None)
+    step("glyph drag", mid["gest"]["ghost"] and moved_down, node=src["id"], ghost=mid["gest"]["ghost"], was=before.index(src["id"]), now=after.index(src["id"]) if src["id"] in after else None)
 
     # ---- sweep: from a note's text across two more rows ----------------------------------------
     d = dump()
@@ -180,11 +212,12 @@ try:
     a, c = notes[5], notes[7]
     ax, ay = scr(a["text"]["x"] + 12, a["text"]["y"] + a["text"]["h"] / 2)
     cx, cy = scr(a["text"]["x"] + 60, c["row"]["y"] + c["row"]["h"] / 2)
-    sim(f"mdrag:{ax},{ay},{cx},{cy}", "sleep:700")
+    mid = drag(ax, ay, cx, cy)
+    live = [r["id"] for r in mid["gest"]["rows"] if r["selected"]]
     sel = [r["id"] for r in dump()["gest"]["rows"] if r["selected"]]
     sim("escape", "sleep:500")
     cleared = [r["id"] for r in dump()["gest"]["rows"] if r["selected"]]
-    step("sweep", len(sel) >= 2 and a["id"] in sel and not cleared, selected=sel, after_escape=cleared)
+    step("sweep", len(live) >= 2 and live == sel and a["id"] in sel and not cleared, live=live, selected=sel, after_escape=cleared)
 
     # ---- pin two notes (keys), the pane open in the sidebar ------------------------------------
     sim("f12", "sleep:400", "cmd+shift+f", "sleep:400", "down", "sleep:300", "down", "sleep:300", "cmd+shift+f", "sleep:500", "f11", "sleep:300")
@@ -202,9 +235,9 @@ try:
         first, second = members[0], members[1]
         hx, hy = scr(*centre(second["handle"]))
         tx, ty = scr(hx - ox, first["row"]["y"] + 3)
-        sim(f"mdrag:{hx},{hy},{tx},{ty}", "sleep:1000")
+        mid = drag(hx, hy, tx, ty)
         now = [m["id"] for m in dump()["gest"]["pane"]["members"]]
-        step("handle", now[:2] == [second["id"], first["id"]], was=[first["id"], second["id"]], now=now)
+        step("handle", mid["gest"]["pane"]["marker"] and now[:2] == [second["id"], first["id"]], marker=mid["gest"]["pane"]["marker"], was=[first["id"], second["id"]], now=now)
     else:
         step("handle", False, reason="no two pinned rows")
 
@@ -213,9 +246,10 @@ try:
     pane = d["gest"]["pane"]
     w0 = pane["shell"]["w"]
     gx, gy = scr(*centre(pane["grip"]))
-    sim(f"mdrag:{gx},{gy},{gx + 120},{gy}", "sleep:900")
+    mid = drag(gx, gy, gx + 120, gy)
     w1 = dump()["gest"]["pane"]["shell"]["w"]
-    step("grip", abs((w1 - w0) - 120) <= 3, before=w0, after=w1)
+    live_w = mid["gest"]["pane"]["shell"]["w"]
+    step("grip", "resizing" in mid["gest"]["pane"]["cls"].split() and abs((live_w - w0) - 120) <= 3 and abs((w1 - w0) - 120) <= 3, before=w0, live=live_w, after=w1)
 
     # ---- right-click, then a glyph drag -----------------------------------------------------------
     d = dump()
@@ -226,9 +260,9 @@ try:
     sim(f"mmove:{rx},{ry}", "sleep:150", "mrdown", "sleep:80", "mrup", "sleep:600", "escape", "sleep:400")
     gx, gy = scr(*centre(src["glyph"]))
     tx, ty = scr(src["glyph"]["x"] + src["glyph"]["w"] / 2, below["row"]["y"] + below["row"]["h"] * 0.8)
-    sim(f"mdrag:{gx},{gy},{tx},{ty}", "sleep:1000")
+    mid = drag(gx, gy, tx, ty)
     after = order(dump())
-    step("right-click then drag", src["id"] in after and after.index(src["id"]) > before.index(src["id"]), node=src["id"], was=before.index(src["id"]), now=after.index(src["id"]) if src["id"] in after else None)
+    step("right-click then drag", mid["gest"]["ghost"] and src["id"] in after and after.index(src["id"]) > before.index(src["id"]), node=src["id"], was=before.index(src["id"]), now=after.index(src["id"]) if src["id"] in after else None)
 
     # ---- what the page saw -------------------------------------------------------------------------
     seen = lines()[start:]

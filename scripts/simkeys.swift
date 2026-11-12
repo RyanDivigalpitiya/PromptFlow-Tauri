@@ -179,7 +179,7 @@ let mouseTarget: UInt32 = 54
 var mouseAt: (Double, Double)? = nil
 var mouseMask: UInt32 = 0
 
-func sendPointer(_ dx: Double, _ dy: Double, mask: UInt32) {
+func sendPointer(_ dx: Double, _ dy: Double, mask: UInt32, button: Bool = false) {
   guard let iokit,
         let relSym = dlsym(iokit, "IOHIDEventCreateRelativePointerEvent"),
         let btnSym = dlsym(iokit, "IOHIDEventCreateButtonEvent"),
@@ -193,7 +193,10 @@ func sendPointer(_ dx: Double, _ dy: Double, mask: UInt32) {
     fatalError("simkeys: no pointer event")
   }
   append(ev, child, 0)
-  if mask != mouseMask, let b = unsafeBitCast(btnSym, to: ButtonEventFn.self)(nil, t, mask, 0, mask != 0 ? 1 : 0, 0) {
+  // A button change carries a button child. An explicit press or release always does — a
+  // release in a later invocation than its press would otherwise compare equal to the fresh
+  // process's mask and go out as a plain move, leaving the button held down.
+  if mask != mouseMask || button, let b = unsafeBitCast(btnSym, to: ButtonEventFn.self)(nil, t, mask, 0, mask != 0 ? 1 : 0, 0) {
     append(ev, b, 0)
   }
   mouseMask = mask
@@ -219,7 +222,7 @@ func mouseHome() {
   mouseAt = (400, 0)
 }
 
-/// Where the pointer was left, across invocations: `SIMKEYS_MOUSE=<file>` keeps "x,y" there,
+/// Where the pointer was left, across invocations: `SIMKEYS_MOUSE=<file>` keeps "x,y,buttons" there,
 /// so a run of separate calls homes ONCE (homing pushes the pointer into a corner and along
 /// an edge, which is nothing to repeat between every step of a pass).
 let mouseState = ProcessInfo.processInfo.environment["SIMKEYS_MOUSE"]
@@ -227,7 +230,11 @@ func mouseResume() {
   if mouseAt != nil { return }
   if let f = mouseState, let s = try? String(contentsOfFile: f, encoding: .utf8) {
     let v = s.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ",").compactMap { Double($0) }
-    if v.count == 2 { mouseAt = (v[0], v[1]); return }
+    if v.count >= 2 {
+      mouseAt = (v[0], v[1])
+      if v.count == 3 { mouseMask = UInt32(v[2]) }  // a button still held from an earlier call
+      return
+    }
   }
   mouseHome()
 }
@@ -294,16 +301,16 @@ for step in args.dropFirst(2) {
     mouseTo(v[0], v[1])
     if drag {
       usleep(80_000)
-      sendPointer(0, 0, mask: 1)
+      sendPointer(0, 0, mask: 1, button: true)
       usleep(120_000)
       mouseTo(v[2], v[3], step: 4)
       usleep(120_000)
-      sendPointer(0, 0, mask: 0)
+      sendPointer(0, 0, mask: 0, button: true)
       usleep(80_000)
     }
   } else if ["mdown", "mup", "mrdown", "mrup"].contains(step) {
     mouseResume()
-    sendPointer(0, 0, mask: step == "mdown" ? 1 : step == "mrdown" ? 2 : 0)
+    sendPointer(0, 0, mask: step == "mdown" ? 1 : step == "mrdown" ? 2 : 0, button: true)
     usleep(tap)
   } else if step.hasPrefix("tap:") || step.hasPrefix("tappx:") {
     // tap:0.5,0.3 (screen ratios) or tappx:1032,600 (screenshot pixels, see SIMKEYS_SCREEN)
@@ -338,5 +345,5 @@ for step in args.dropFirst(2) {
 }
 
 if let f = mouseState, let (x, y) = mouseAt {
-  try? "\(x),\(y)".write(toFile: f, atomically: true, encoding: .utf8)
+  try? "\(x),\(y),\(mouseMask)".write(toFile: f, atomically: true, encoding: .utf8)
 }
