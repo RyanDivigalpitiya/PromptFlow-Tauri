@@ -4544,6 +4544,225 @@ const gesture = await (async () => {
   checks.push(["gesture G13: …and so does a sweep held there, which stops on release", g13SweepReached >= 700 && g13SweepSel > 2 && g13SweepStop1.top === g13SweepStop2.top && g13SweepStop1.top < g13SweepStop1.max - 100]);
   log.scroll = { g13Reached, g13Mid, g13Stop1, g13Stop2, g13SweepReached, g13SweepSel, g13SweepStop1, g13SweepStop2 };
 
+  // ---- B. the pointer path: helpers ----------------------------------------------------------
+  // Synthetic events reach `window` with their pointerId and pointerType intact; each bubbles
+  // and is composed, like the real ones (a non-bubbling one would reach only capture handlers
+  // and pass the bubble-phase halves vacuously). A synthetic cancel does not stop Playwright's
+  // real stream, so the real `mouse.up()` after it is exactly the "commits nothing" probe.
+  /** WebKit taking the press away: a pointercancel at the pointer's real position, naming the
+   * real press's pointerId (read from the page's own record, never assumed). */
+  const cancelAt = (pg, x, y) =>
+    pg.evaluate(
+      ({ x, y }) => {
+        const id = window.__PF_QA_PDOWN.filter((p) => p.trusted).at(-1)?.id ?? -1;
+        const t = document.elementFromPoint(x, y) ?? document.body;
+        t.dispatchEvent(new PointerEvent("pointercancel", { pointerId: id, pointerType: "mouse", isPrimary: true, clientX: x, clientY: y, bubbles: true, composed: true }));
+        return id;
+      },
+      { x, y },
+    );
+  /** A FINGER pressing at (x, y) and dragging by (dx, dy): pointerType "touch", pointerId 7,
+   * every event aimed at the pressed element (a touch is implicitly captured), and no compat
+   * mouse events — iOS sends those only for a TAP, after its pointerup (measured in the iPad
+   * simulator). `probe` is read in the page between the last move and the release. */
+  const touchDrag = (pg, x, y, dx, dy, probe = "null") =>
+    pg.evaluate(
+      ({ x, y, dx, dy, probe }) => {
+        const t = document.elementFromPoint(x, y);
+        const ev = (type, px, py, buttons) =>
+          t.dispatchEvent(new PointerEvent(type, { pointerId: 7, pointerType: "touch", isPrimary: true, button: type === "pointermove" ? -1 : 0, buttons, clientX: px, clientY: py, bubbles: true, cancelable: true, composed: true }));
+        ev("pointerdown", x, y, 1);
+        for (let i = 1; i <= 6; i++) ev("pointermove", x + (dx * i) / 6, y + (dy * i) / 6, 1);
+        const seen = new Function(`return (${probe});`)();
+        ev("pointerup", x + dx, y + dy, 0);
+        return { target: t.className?.baseVal ?? t.className, seen };
+      },
+      { x, y, dx, dy, probe },
+    );
+  /** A press NO pointerdown armed — the compat path: a mousedown on the element under (x, y),
+   * then mousemoves and a mouseup at the elements under each point. It is how a finger's tap
+   * arrives on iOS, how a chorded button arrives, and how a press after a lost release arrives. */
+  const compatPress = (pg, x, y, path = [], tap = false) =>
+    pg.evaluate(
+      ({ x, y, path, tap }) => {
+        const at = (px, py) => document.elementFromPoint(px, py) ?? document.body;
+        const ev = (type, px, py, buttons) =>
+          at(px, py).dispatchEvent(new MouseEvent(type, { button: 0, buttons, clientX: px, clientY: py, bubbles: true, cancelable: true, composed: true }));
+        if (tap) {
+          // A finger's TAP as iOS delivers it: the touch's own pointer events first, then the
+          // compat mouse events after its pointerup.
+          const t = at(x, y);
+          for (const type of ["pointerdown", "pointerup"])
+            t.dispatchEvent(new PointerEvent(type, { pointerId: 7, pointerType: "touch", isPrimary: true, button: 0, buttons: type === "pointerdown" ? 1 : 0, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true }));
+        }
+        ev("mousedown", x, y, 1);
+        let [lx, ly] = [x, y];
+        for (const [px, py] of path) {
+          ev("mousemove", px, py, 1);
+          [lx, ly] = [px, py];
+        }
+        ev("mouseup", lx, ly, 0);
+        if (tap) ev("click", lx, ly, 0);
+      },
+      { x, y, path, tap },
+    );
+  const paneState = () =>
+    fq.evaluate(() => {
+      const shell = document.querySelector(".focus-pane-shell");
+      return {
+        marker: !!document.querySelector(".focus-drop-marker"),
+        cls: shell.className,
+        widthVar: shell.style.getPropertyValue("--focus-sidebar-width"),
+        topVar: shell.style.getPropertyValue("--focus-top-height"),
+        w: +shell.getBoundingClientRect().width.toFixed(2),
+        h: +shell.getBoundingClientRect().height.toFixed(2),
+        order: [...document.querySelectorAll(".focus-row")].map((r) => r.dataset.id),
+      };
+    });
+  const dockTo = async (layout) => {
+    const now = await fq.evaluate(() => (document.querySelector(".app-body").classList.contains("sidebar") ? "sidebar" : "top"));
+    if (now !== layout) {
+      await fq.locator('button[aria-label="Switch focus pane layout"]').click();
+      await fq.mouse.move(1000, 700);
+      await fq.waitForTimeout(500);
+    }
+  };
+
+  // ---- B. the handle and the grip (C2) --------------------------------------------------------
+  // G14 — a pointercancel mid handle-drag takes the marker down and commits NOTHING at the real
+  // release. A non-first row, so a commit would be a real move (the first row dropped at the
+  // top is a no-op either way).
+  await dockTo("top");
+  const p3 = await centre(handleOf("Pinned three"));
+  const p1Box = await fq.locator(".focus-row", { hasText: "Pinned one" }).boundingBox();
+  n0 = await callCount(fq);
+  await fq.mouse.move(p3.x, p3.y);
+  await fq.mouse.down();
+  await fq.mouse.move(p3.x, p1Box.y + 2, { steps: 6 });
+  await fq.waitForTimeout(60);
+  const g14During = await paneState();
+  const g14Id = await cancelAt(fq, p3.x, p1Box.y + 2);
+  await fq.waitForTimeout(60);
+  const g14Cancelled = await paneState();
+  await fq.mouse.up();
+  await fq.waitForTimeout(120);
+  const g14 = { during: g14During.marker, cancelled: g14Cancelled.marker, id: g14Id, done: await doneSince(fq, n0) };
+  checks.push(["gesture G14: a pointercancel mid handle-drag takes the drop marker down, and the real release then commits nothing", g14.during && !g14.cancelled && g14.id === 1 && g14.done.length === 0]);
+
+  // G22 (handle) — a foreign pointerId's move and release are ignored: the marker stays where
+  // the real pointer put it, and the real release commits exactly one move_focus.
+  n0 = await callCount(fq);
+  await fq.mouse.move(p3.x, p3.y);
+  await fq.mouse.down();
+  await fq.mouse.move(p3.x, p1Box.y + 2, { steps: 6 });
+  await fq.waitForTimeout(60);
+  const g22hBefore = await fq.evaluate(() => document.querySelector(".focus-drop-marker")?.style.top ?? null);
+  await fq.evaluate(({ x, y }) => {
+    for (const type of ["pointermove", "pointerup"])
+      document.elementFromPoint(x, y).dispatchEvent(new PointerEvent(type, { pointerId: 2, pointerType: "mouse", clientX: x, clientY: y + 200, bubbles: true, composed: true }));
+  }, { x: p3.x, y: p1Box.y + 2 });
+  await fq.waitForTimeout(60);
+  const g22hAfter = await fq.evaluate(() => document.querySelector(".focus-drop-marker")?.style.top ?? null);
+  await fq.mouse.up();
+  await fq.waitForTimeout(120);
+  const g22h = { before: g22hBefore, after: g22hAfter, done: await doneSince(fq, n0) };
+  checks.push(["gesture G22: a second pointer's move and release never reach a handle drag — the marker stays, and the real release commits ONE move_focus", g22h.before !== null && g22h.after === g22h.before && g22h.done.length === 1 && g22h.done[0].cmd === "move_focus" && g22h.done[0].args.node === "q3" && g22h.done[0].args.after === null]);
+
+  // G16 — the top dock's grip, from content-fit: a cancel mid-drag puts back exactly what React
+  // rendered — no fixed height, no var, no .resizing/.snapping — and the real release commits
+  // nothing.
+  const g16Start = await paneState();
+  const g16Saved = (await persisted()).focusTopHeight;
+  gc = await centre(grip);
+  await fq.mouse.move(gc.x, gc.y);
+  await fq.mouse.down();
+  await fq.mouse.move(gc.x, gc.y + 40, { steps: 6 });
+  await fq.waitForTimeout(60);
+  const g16During = await paneState();
+  await cancelAt(fq, gc.x, gc.y + 40);
+  await fq.mouse.up();
+  await fq.waitForTimeout(500); // past the pane's own height transition and the persist debounce
+  const g16After = await paneState();
+  const g16 = { start: g16Start, saved: g16Saved, during: g16During, after: g16After, savedAfter: (await persisted()).focusTopHeight };
+  checks.push(["gesture G16: a pointercancel mid top-grip drag restores content-fit — no .fixed-top, no var, no .resizing/.snapping, the height back — and commits nothing", g16Saved === "auto" && / fixed-top/.test(g16During.cls) && !/fixed-top|resizing|snapping/.test(g16After.cls) && g16After.topVar === "" && Math.abs(g16After.h - g16Start.h) < 1 && g16.savedAfter === "auto"]);
+
+  // G15 — the sidebar grip: a cancel puts the width var back to the width React rendered and
+  // drops .resizing; the real release then commits nothing.
+  await dockTo("sidebar");
+  const g15Start = await paneState();
+  const g15Saved = (await persisted()).focusSidebarWidth;
+  gc = await centre(grip);
+  await fq.mouse.move(gc.x, gc.y);
+  await fq.mouse.down();
+  await fq.mouse.move(gc.x + 100, gc.y, { steps: 6 });
+  await fq.waitForTimeout(60);
+  const g15During = await paneState();
+  await cancelAt(fq, gc.x + 100, gc.y);
+  const g15Cancelled = await paneState();
+  await fq.mouse.up();
+  await fq.waitForTimeout(350);
+  const g15 = { start: g15Start, during: g15During, cancelled: g15Cancelled, saved: g15Saved, savedAfter: (await persisted()).focusSidebarWidth };
+  checks.push(["gesture G15: a pointercancel mid sidebar-grip drag puts the width back and drops .resizing — and the real release commits nothing", g15During.widthVar === `${g15Saved + 100}px` && g15Cancelled.widthVar === `${g15Saved}px` && !/resizing/.test(g15Cancelled.cls) && g15.savedAfter === g15Saved]);
+
+  // G17 — a FINGER on the handle or the grip arms nothing in Phase 10 (Phase 11 designs touch):
+  // no marker, no .resizing, no invoke.
+  n0 = await callCount(fq);
+  const h3 = await centre(handleOf("Pinned three"));
+  const g17Handle = await touchDrag(fq, h3.x, h3.y, 0, -60, `!!document.querySelector(".focus-drop-marker")`);
+  gc = await centre(grip);
+  const g17Grip = await touchDrag(fq, gc.x, gc.y, 80, 0, `document.querySelector(".focus-pane-shell").className`);
+  await fq.waitForTimeout(350);
+  const g17 = { handle: g17Handle, grip: g17Grip, done: await doneSince(fq, n0), saved: (await persisted()).focusSidebarWidth };
+  checks.push(["gesture G17: a finger dragging a handle or the grip arms nothing — no marker, no .resizing, nothing sent", g17.handle.target === "focus-handle" && g17.handle.seen === false && g17.grip.target === "focus-resize-handle" && !/resizing/.test(g17.grip.seen) && g17.done.length === 0 && g17.saved === g15Saved]);
+
+  // G18 — a press no pointerdown armed still runs both: the compat path.
+  n0 = await callCount(fq);
+  const p1Top = (await fq.locator(".focus-row", { hasText: "Pinned one" }).boundingBox()).y + 2;
+  await compatPress(fq, h3.x, h3.y, [[h3.x, (h3.y + p1Top) / 2], [h3.x, p1Top]]);
+  await fq.waitForTimeout(120);
+  const g18Handle = await doneSince(fq, n0);
+  gc = await centre(grip);
+  await compatPress(fq, gc.x, gc.y, [[gc.x + 30, gc.y], [gc.x + 60, gc.y]]);
+  await fq.waitForTimeout(350);
+  const g18 = { handle: g18Handle, saved: (await persisted()).focusSidebarWidth };
+  checks.push(["gesture G18: a press no pointerdown armed still works — the compat mousedown drags a handle (one move_focus) and the grip (+60)", g18.handle.length === 1 && g18.handle[0].cmd === "move_focus" && g18.handle[0].args.node === "q3" && g18.handle[0].args.after === null && g18.saved === g15Saved + 60]);
+
+  // G19 — touch-action: the grip is `none` (a finger on it must never pan), and the handle and
+  // the glyph are NOT (a finger must still be able to scroll from them).
+  const g19 = await fq.evaluate(() => ({
+    grip: getComputedStyle(document.querySelector(".focus-resize-handle")).touchAction,
+    handle: getComputedStyle(document.querySelector(".focus-handle")).touchAction,
+    glyph: getComputedStyle(document.querySelector(".glyph-slot")).touchAction,
+  }));
+  checks.push(["gesture G19: touch-action is none on the grip and on nothing else Phase 10 owns (the handle, the glyph)", g19.grip === "none" && g19.handle !== "none" && g19.glyph !== "none"]);
+
+  // L1 (handle, grip) — a press after a LOST release gets no pointerdown (WebKit still thinks
+  // the pointer is down): Playwright's second `mouse.down()` is exactly that. It must act as
+  // the NEW press — abort the stale session (restore, no commit) — not feed the stale one.
+  n0 = await callCount(fq);
+  const h1 = await centre(handleOf("Pinned one"));
+  await fq.mouse.move(h3.x, h3.y);
+  await fq.mouse.down();
+  await fq.mouse.move(h1.x, h1.y, { steps: 6 });
+  await fq.mouse.down();
+  await fq.waitForTimeout(40);
+  const l1HandleMid = await paneState();
+  await fq.mouse.up();
+  await fq.waitForTimeout(120);
+  const l1Handle = { pdowns: await fq.evaluate(() => window.__PF_QA_PDOWN.length), mid: l1HandleMid.marker, done: await doneSince(fq, n0) };
+  const l1WStart = (await persisted()).focusSidebarWidth;
+  gc = await centre(grip);
+  await fq.mouse.move(gc.x, gc.y);
+  await fq.mouse.down();
+  await fq.mouse.move(gc.x + 50, gc.y, { steps: 5 });
+  await fq.mouse.down();
+  await fq.mouse.up();
+  await fq.waitForTimeout(350);
+  const l1Grip = { start: l1WStart, saved: (await persisted()).focusSidebarWidth, state: await paneState() };
+  checks.push(["gesture L1: a press after a lost release (no pointerdown) on a handle is a NEW press — the stale drag is dropped, its marker gone, nothing moved", !l1Handle.mid && l1Handle.done.length === 0]);
+  checks.push(["gesture L1: …and on the grip — the stale resize is put back, and the new press commits the width it started from", l1Grip.saved === l1Grip.start && l1Grip.state.widthVar === `${l1Grip.start}px` && !/resizing/.test(l1Grip.state.cls)]);
+  log.b2 = { g14, g22h, g16, g15, g17, g18, g19, l1Handle, l1Grip };
+
   return { checks, log };
 })();
 const gestureChecks = gesture.checks;

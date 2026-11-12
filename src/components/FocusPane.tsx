@@ -17,6 +17,7 @@ import {
 import { revealNode, setStage } from "../state/controller";
 import { focusMembers } from "../state/focusPane";
 import { api } from "../lib/api";
+import { PressMark, trackPress, type PressSource } from "../lib/pointerSession";
 import {
   mirror,
   nodeVersion,
@@ -191,12 +192,14 @@ function FocusRow({
   id,
   index,
   accent,
-  onHandleDown,
+  onHandlePointerDown,
+  onHandleMouseDown,
 }: {
   id: string;
   index: number;
   accent: string;
-  onHandleDown: (e: React.MouseEvent, id: string) => void;
+  onHandlePointerDown: (e: React.PointerEvent, id: string) => void;
+  onHandleMouseDown: (e: React.MouseEvent, id: string) => void;
 }) {
   const rec = useNodeRec(id);
   const task = useCurrentTask(id);
@@ -214,7 +217,11 @@ function FocusRow({
           than on the whole row — which grew a stage bar and would otherwise drag them
           down off the name they number. */}
       <span className="focus-lead">
-        <span className="focus-handle" onMouseDown={(e) => onHandleDown(e, id)}>
+        <span
+          className="focus-handle"
+          onPointerDown={(e) => onHandlePointerDown(e, id)}
+          onMouseDown={(e) => onHandleMouseDown(e, id)}
+        >
           ⠿
         </span>
         {/* The disc toggles THIS row's stage selector; the text beside it is what
@@ -308,18 +315,41 @@ export function FocusPane() {
   // reorder from any window or device lands here.
   const members = useMemo(() => focusMembers(), [structureV]);
 
-  /** Handle drag: track the pointer, paint a drop marker at the nearest row gap, and
-   * commit the reorder on release as `move_focus(dragged, after)`. The dragged row is
-   * carried by ID and everything re-resolved at mouseup — the order can change mid-drag
-   * (a reorder or a pin from another window or device), and committing a mousedown-time
-   * index against the new order would move a row the user never touched. Nothing moves
-   * until the store's delta comes back, as with every other mutation. */
-  function onHandleDown(e: React.MouseEvent, dragId: string) {
+  // The live handle press and the live grip press (a new press of either kind aborts its
+  // stale one first), and which press each one's pointerdown armed — see `PressMark`.
+  const handlePress = useRef<(() => void) | null>(null);
+  const gripPress = useRef<(() => void) | null>(null);
+  const handleMark = useRef(new PressMark());
+  const gripMark = useRef(new PressMark());
+
+  /** The handle's pointerdown: a MOUSE arms here. Never `preventDefault`s — a cancelled
+   * pointerdown silences the compat mousedown, which the window's outside-press clear needs
+   * (`pointerSession.ts`, rule 2). */
+  function onHandlePointerDown(e: React.PointerEvent, dragId: string) {
+    if (e.button !== 0 || e.pointerType !== "mouse") return;
+    handleMark.current.set(e);
+    armHandle({ pointerId: e.pointerId }, e.currentTarget as HTMLElement, dragId);
+  }
+
+  /** The compat mousedown: keeps the outline editor's caret and starts no text selection
+   * (`preventDefault`, as before), and arms the drag for a press no pointerdown armed — a
+   * finger's tap on the iPad, a chorded button, a press after a lost release. */
+  function onHandleMouseDown(e: React.MouseEvent, dragId: string) {
     if (e.button !== 0) return;
     e.preventDefault();
-    const container = (e.currentTarget as HTMLElement).closest(
-      ".focus-pane",
-    ) as HTMLElement | null;
+    if (!handleMark.current.take(e)) armHandle("mouse", e.currentTarget as HTMLElement, dragId);
+  }
+
+  /** Handle drag: track the pointer, paint a drop marker at the nearest row gap, and
+   * commit the reorder on release as `move_focus(dragged, after)`. The dragged row is
+   * carried by ID and everything re-resolved at the release — the order can change mid-drag
+   * (a reorder or a pin from another window or device), and committing a press-time index
+   * against the new order would move a row the user never touched. Nothing moves until the
+   * store's delta comes back, as with every other mutation. A pointercancel takes the marker
+   * down and commits nothing. */
+  function armHandle(src: PressSource, handle: HTMLElement, dragId: string) {
+    handlePress.current?.();
+    const container = handle.closest(".focus-pane") as HTMLElement | null;
     if (!container) return;
 
     // Nearest gap in [0, rows.length]: the insertion slot BEFORE removing the drag row.
@@ -341,74 +371,98 @@ export function FocusPane() {
       return edge - cRect.top + container.scrollTop;
     };
 
-    const onMove = (ev: MouseEvent) => {
-      setMarkerTop(markerFor(gapAt(ev.clientY)));
-    };
-    const onUp = (ev: MouseEvent) => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+    let end = () => {};
+    const finish = () => {
+      end();
       setMarkerTop(null);
-      // Name the drop by what the user SAW: the row painted just above the marker (not
-      // the dragged one), read off the DOM — never an index into a member list that a
-      // delta could have reordered between the last paint and this release.
-      const rows = [...container.querySelectorAll<HTMLElement>(".focus-row")];
-      const ids = rows.map((r) => r.dataset.id ?? "");
-      const from = ids.indexOf(dragId);
-      if (from < 0) return; // the row left the pane mid-drag
-      const gap = gapAt(ev.clientY);
-      const above = ids.slice(0, gap).filter((id) => id !== dragId);
-      const after = above.length ? above[above.length - 1] : null;
-      const before = from > 0 ? ids[from - 1] : null;
-      if (after === before) return; // dropped where it already is
-      // A peer can un-pin either row mid-gesture; the store then refuses, and the pane
-      // simply stays as the deltas leave it.
-      void api.moveFocus(dragId, after).catch(() => {});
+      if (handlePress.current === finish) handlePress.current = null;
     };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    end = trackPress(src, {
+      move: (ev) => setMarkerTop(markerFor(gapAt(ev.clientY))),
+      up: (ev) => {
+        finish();
+        // Name the drop by what the user SAW: the row painted just above the marker (not
+        // the dragged one), read off the DOM — never an index into a member list that a
+        // delta could have reordered between the last paint and this release.
+        const rows = [...container.querySelectorAll<HTMLElement>(".focus-row")];
+        const ids = rows.map((r) => r.dataset.id ?? "");
+        const from = ids.indexOf(dragId);
+        if (from < 0) return; // the row left the pane mid-drag
+        const gap = gapAt(ev.clientY);
+        const above = ids.slice(0, gap).filter((id) => id !== dragId);
+        const after = above.length ? above[above.length - 1] : null;
+        const before = from > 0 ? ids[from - 1] : null;
+        if (after === before) return; // dropped where it already is
+        // A peer can un-pin either row mid-gesture; the store then refuses, and the pane
+        // simply stays as the deltas leave it.
+        void api.moveFocus(dragId, after).catch(() => {});
+      },
+      cancel: finish,
+    });
+    handlePress.current = finish;
   }
 
-  // The grip resizes whichever edge the current dock exposes.
-  const onResizeDown = layout === "sidebar" ? onSidebarResize : onTopResize;
+  // The grip resizes whichever edge the current dock exposes. Same split as the handle: a
+  // mouse arms at pointerdown (never cancelled), and the mousedown keeps the caret, stops a
+  // text selection starting across the outline, and arms a press no pointerdown armed.
+  const armResize = layout === "sidebar" ? armSidebarResize : armTopResize;
+  function onResizePointerDown(e: React.PointerEvent) {
+    if (e.button !== 0 || e.pointerType !== "mouse") return;
+    gripMark.current.set(e);
+    armResize({ pointerId: e.pointerId }, e.clientX, e.clientY);
+  }
+  function onResizeMouseDown(e: React.MouseEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    if (!gripMark.current.take(e)) armResize("mouse", e.clientX, e.clientY);
+  }
 
   /** Sidebar resize: drive the width var directly on the shell (bypassing React so it
    * tracks the pointer 1:1) with the drawer transition suppressed via `.resizing`, then
-   * commit the final width to per-window state on release, where it persists. */
-  function onSidebarResize(e: React.MouseEvent) {
-    if (e.button !== 0) return;
-    e.preventDefault();
+   * commit the final width to per-window state on release, where it persists. A
+   * pointercancel puts back the width React rendered — React never re-rendered, so nothing
+   * else would — and commits nothing. */
+  function armSidebarResize(src: PressSource, startX: number) {
+    gripPress.current?.();
     const shell = shellRef.current;
     if (!shell) return;
-    const startX = e.clientX;
     const startW = useWindowState.getState().focusSidebarWidth;
     const widthAt = (ev: MouseEvent) =>
       clampSidebarWidth(startW + (ev.clientX - startX));
     shell.classList.add("resizing");
-    const onMove = (ev: MouseEvent) => {
-      shell.style.setProperty("--focus-sidebar-width", `${widthAt(ev)}px`);
-    };
-    const onUp = (ev: MouseEvent) => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+    let end = () => {};
+    const finish = () => {
+      end();
       shell.classList.remove("resizing");
-      useWindowState.getState().setFocusSidebarWidth(widthAt(ev));
+      if (gripPress.current === abort) gripPress.current = null;
     };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    const abort = () => {
+      finish();
+      shell.style.setProperty("--focus-sidebar-width", `${startW}px`);
+    };
+    end = trackPress(src, {
+      move: (ev) => shell.style.setProperty("--focus-sidebar-width", `${widthAt(ev)}px`),
+      up: (ev) => {
+        finish();
+        useWindowState.getState().setFocusSidebarWidth(widthAt(ev));
+      },
+      cancel: abort,
+    });
+    gripPress.current = abort;
   }
 
   /** Top-strip resize: drag the bottom edge to a fixed height, driven directly on the
    * shell (which is put into `.fixed-top` rendering for the drag). Dragging the edge
    * within SNAP_PX of the last row's bottom snaps to "auto" — content-fit that keeps the
-   * bottom edge on the last pinned row as pins are added. Commits per-window on release. */
-  function onTopResize(e: React.MouseEvent) {
-    if (e.button !== 0) return;
-    e.preventDefault();
+   * bottom edge on the last pinned row as pins are added. Commits per-window on release. A
+   * pointercancel puts back exactly what React rendered — `.fixed-top` or not, and the
+   * height var or none — and commits nothing. */
+  function armTopResize(src: PressSource, _startX: number, startY: number) {
+    gripPress.current?.();
     const shell = shellRef.current;
     if (!shell) return;
     const pane = shell.querySelector<HTMLElement>(".focus-pane");
     const body = shell.closest<HTMLElement>(".app-body");
-    const startY = e.clientY;
     const startH = shell.getBoundingClientRect().height;
     const maxH = Math.round(
       (body?.getBoundingClientRect().height ?? window.innerHeight) *
@@ -442,28 +496,43 @@ export function FocusPane() {
       if (snapped) h = c;
       return h;
     };
+    // What React rendered, for an abort to put back.
+    const wasFixed = shell.classList.contains("fixed-top");
+    const startVar = shell.style.getPropertyValue("--focus-top-height");
     // Enter fixed rendering at the current height so nothing jumps as the drag begins.
     shell.classList.add("fixed-top", "resizing");
     shell.style.setProperty("--focus-top-height", `${startH}px`);
-    const onMove = (ev: MouseEvent) => {
-      shell.style.setProperty("--focus-top-height", `${heightAt(ev)}px`);
-      shell.classList.toggle("snapping", snapped);
-    };
-    const onUp = (ev: MouseEvent) => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-      const h = heightAt(ev);
+    let end = () => {};
+    const finish = () => {
+      end();
       shell.classList.remove("resizing", "snapping");
-      if (snapped) {
-        shell.classList.remove("fixed-top");
-        shell.style.removeProperty("--focus-top-height");
-        useWindowState.getState().setFocusTopHeight("auto");
-      } else {
-        useWindowState.getState().setFocusTopHeight(h);
-      }
+      if (gripPress.current === abort) gripPress.current = null;
     };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    const abort = () => {
+      finish();
+      shell.classList.toggle("fixed-top", wasFixed);
+      if (startVar === "") shell.style.removeProperty("--focus-top-height");
+      else shell.style.setProperty("--focus-top-height", startVar);
+    };
+    end = trackPress(src, {
+      move: (ev) => {
+        shell.style.setProperty("--focus-top-height", `${heightAt(ev)}px`);
+        shell.classList.toggle("snapping", snapped);
+      },
+      up: (ev) => {
+        const h = heightAt(ev);
+        finish();
+        if (snapped) {
+          shell.classList.remove("fixed-top");
+          shell.style.removeProperty("--focus-top-height");
+          useWindowState.getState().setFocusTopHeight("auto");
+        } else {
+          useWindowState.getState().setFocusTopHeight(h);
+        }
+      },
+      cancel: abort,
+    });
+    gripPress.current = abort;
   }
 
   // "fixed-top" switches the top strip from content-fit (grid drawer) to a fixed dragged
@@ -500,7 +569,8 @@ export function FocusPane() {
                   id={id}
                   index={i}
                   accent={accent}
-                  onHandleDown={onHandleDown}
+                  onHandlePointerDown={onHandlePointerDown}
+                  onHandleMouseDown={onHandleMouseDown}
                 />
               ))}
               {markerTop !== null && (
@@ -520,7 +590,11 @@ export function FocusPane() {
       </div>
       {/* Right-edge resize grip — only interactive in the sidebar layout (CSS hides it in
           the top strip and while collapsed). */}
-      <div className="focus-resize-handle" onMouseDown={onResizeDown} />
+      <div
+        className="focus-resize-handle"
+        onPointerDown={onResizePointerDown}
+        onMouseDown={onResizeMouseDown}
+      />
     </div>
   );
 }

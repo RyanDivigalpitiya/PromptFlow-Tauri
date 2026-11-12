@@ -2616,6 +2616,10 @@ body {
   display: none;
   position: absolute;
   z-index: 6;
+  /* A finger on the grip must never pan or zoom the page: it resizes, or (until Phase 11
+     arms touch) does nothing. Desktop-neutral — the mouse's events are unchanged, and the
+     grip has no scrolling ancestor for a wheel to miss. */
+  touch-action: none;
 }
 
 .app-body.sidebar .focus-pane-shell.open .focus-resize-handle {
