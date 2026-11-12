@@ -635,7 +635,7 @@ pub fn sync_set_config(
 pub fn sync_status(state: State<StoreState>) -> Result<crate::sync::SyncStatus, String> {
     let store = state.lock().unwrap();
     let mut s = crate::sync::status();
-    s.pending = store.outbox_count();
+    s.pending = store.pending_count();
     Ok(s)
 }
 
@@ -889,25 +889,37 @@ pub fn prompt_templates(state: State<StoreState>) -> Vec<crate::templates::Templ
     state.lock().unwrap().templates()
 }
 
-/// Create (`id` absent, or no longer in the table) or update a template; answers with the
-/// row as stored, so a new template's editor learns the id its next save must name. No
-/// event: every menu reads the table when it opens, so each window's next one is current.
+/// Create (`id` absent, or no longer in the table) or update a template. Answers
+/// `{status: "saved" | "unchanged", template}` — the row as stored, so a new template's
+/// editor learns the id its next save must name — or `{status: "conflict"}` when the row
+/// moved on past `base` (the `updatedAt` the editor opened on) and nothing was written.
+/// No event: every menu reads the table when it opens, so each window's next one is
+/// current. A template save never reaches `emit_delta` (it changes no node), so it nudges
+/// the sync loop itself.
 #[tauri::command]
 pub fn save_prompt_template(
     state: State<StoreState>,
     id: Option<String>,
     name: String,
     body: String,
-) -> Result<crate::templates::Template, String> {
-    state
+    base: Option<i64>,
+) -> Result<crate::templates::SaveOutcome, String> {
+    let out = state
         .lock()
         .unwrap()
-        .save_template(id.as_deref(), &name, &body)
+        .save_template(id.as_deref(), &name, &body, base)?;
+    if matches!(out, crate::templates::SaveOutcome::Saved { .. }) {
+        crate::sync::nudge(crate::sync::Nudge::Commit);
+    }
+    Ok(out)
 }
 
 #[tauri::command]
 pub fn delete_prompt_template(state: State<StoreState>, id: String) -> Result<(), String> {
-    state.lock().unwrap().delete_template(&id)
+    if state.lock().unwrap().delete_template(&id)? {
+        crate::sync::nudge(crate::sync::Nudge::Commit);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -920,6 +932,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             body: "x".into(),
+            updated_at: 7,
         }
     }
 
@@ -929,7 +942,25 @@ mod tests {
     fn a_template_has_the_shape_the_editor_reads() {
         assert_eq!(
             serde_json::to_value(tpl("a", "A")).unwrap(),
-            serde_json::json!({ "id": "a", "name": "A", "body": "x" })
+            serde_json::json!({ "id": "a", "name": "A", "body": "x", "updatedAt": 7 })
+        );
+    }
+
+    /// The three answers `savePromptTemplate` in api.ts tells apart, by `status`.
+    #[test]
+    fn a_save_answers_in_the_shape_the_editor_reads() {
+        use crate::templates::SaveOutcome;
+        assert_eq!(
+            serde_json::to_value(SaveOutcome::Saved { template: tpl("a", "A") }).unwrap(),
+            serde_json::json!({ "status": "saved", "template": { "id": "a", "name": "A", "body": "x", "updatedAt": 7 } })
+        );
+        assert_eq!(
+            serde_json::to_value(SaveOutcome::Unchanged { template: tpl("a", "A") }).unwrap()["status"],
+            "unchanged"
+        );
+        assert_eq!(
+            serde_json::to_value(SaveOutcome::Conflict).unwrap(),
+            serde_json::json!({ "status": "conflict" })
         );
     }
 

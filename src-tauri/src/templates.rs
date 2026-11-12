@@ -7,14 +7,21 @@
 //! a desktop markdown editor and picked up by a Refresh button; that folder is no longer
 //! read or written, and is left on disk exactly as it was.)
 //!
-//! NOT synced: like the rest of the `settings` table they are this Mac's, and the hub's
-//! wire format has no place for them.
+//! SYNCED, as the protocol's second record type (FIELD_SET 3): a save or delete goes
+//! through `Store::save_template` / `delete_template`, which write the row and its
+//! `template_outbox` entry in one transaction, and the sync loop carries them beside the
+//! nodes. What a template IS — the id alphabet, the limits, the text conventions — lives in
+//! `promptflow_core::template`, because the hub enforces the same rules.
 //!
 //! `prompt-templates/` in the repo is what fills an EMPTY table, once: `build.rs` compiles
 //! it in as `DEFAULTS`, and `seed` writes it the first time a store opens with this code.
 //! Keyed on a settings flag rather than on the table being empty, so deleting every
-//! template stays deleted — the same rule the folder followed.
+//! template stays deleted — the same rule the folder followed. Every default is seeded at
+//! the fixed `DEFAULT_TEMPLATE_CLOCK`, so two devices' untouched defaults are one record.
 
+use promptflow_core::template::{is_safe_template_id, DEFAULT_TEMPLATE_CLOCK};
+pub use promptflow_core::template::{normalize_body, validate, MAX_BODY_BYTES, MAX_NAME_CHARS};
+use promptflow_core::wire::WireTemplate;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -26,11 +33,40 @@ include!(concat!(env!("OUT_DIR"), "/templates_generated.rs"));
 #[serde(rename_all = "camelCase")]
 pub struct Template {
     /// Opaque and COLON-FREE by construction: a seeded default's is its file stem (checked
-    /// by `every_default_has_a_safe_id`), a new one's is a UUID. Menu item ids embed it
-    /// and `lib.rs` splits them on ':' — see `menu_action`.
+    /// by `every_default_has_a_safe_id`), a new one's is a UUID, and one that arrived
+    /// from the hub passed `promptflow_core::template::check`. Menu item ids embed it and
+    /// `lib.rs` splits them on ':' — see `menu_action`.
     pub id: String,
     pub name: String,
     pub body: String,
+    /// The clock the editor opened on. A save carries it back as its `base`, and a row
+    /// that moved on since (an edit from another device) is a conflict, not an overwrite.
+    pub updated_at: i64,
+}
+
+impl From<WireTemplate> for Template {
+    fn from(t: WireTemplate) -> Self {
+        Template {
+            id: t.id,
+            name: t.name,
+            body: t.body,
+            updated_at: t.updated_at,
+        }
+    }
+}
+
+/// What a save did, as the editor reads it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum SaveOutcome {
+    /// Written (and queued for the hub).
+    Saved { template: Template },
+    /// The name and body already ARE the stored row: nothing written, nothing queued, and
+    /// — the point — no fresh clock that would beat another device's edit.
+    Unchanged { template: Template },
+    /// The stored row moved on since the editor opened it (another device's edit, pulled
+    /// in meanwhile). Nothing is written; the sheet says so.
+    Conflict,
 }
 
 /// Set once the defaults have been written, so an emptied table is never refilled.
@@ -39,29 +75,10 @@ pub const SEEDED_KEY: &str = "promptTemplatesSeeded";
 /// renamed keeps that name; never written again, and left in place.
 pub const LEGACY_NAMES_KEY: &str = "promptTemplateNames";
 
-/// Larger than this is not a prompt, and it all lands in a single node's text.
-pub const MAX_BODY_BYTES: usize = 256 * 1024;
-/// Long enough for "New Feature: Discuss + Plan" several times over, short enough that one
-/// name cannot stretch a menu across the screen.
-pub const MAX_NAME_CHARS: usize = 80;
-
 /// Every template, sorted by name the way a person reads a list (case-insensitive), with
 /// the id as the tiebreak so two of the same name keep a stable order between menus.
 pub fn load(db: &Connection) -> Result<Vec<Template>, String> {
-    let mut stmt = db
-        .prepare("SELECT id, name, body FROM prompt_templates")
-        .map_err(|e| e.to_string())?;
-    let mut out: Vec<Template> = stmt
-        .query_map([], |row| {
-            Ok(Template {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                body: row.get(2)?,
-            })
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<_, _>>()
-        .map_err(|e| e.to_string())?;
+    let mut out: Vec<Template> = load_wire(db)?.into_iter().map(Template::from).collect();
     out.sort_by(|a, b| {
         a.name
             .to_lowercase()
@@ -72,55 +89,40 @@ pub fn load(db: &Connection) -> Result<Vec<Template>, String> {
 }
 
 pub fn get(db: &Connection, id: &str) -> Result<Option<Template>, String> {
+    Ok(get_wire(db, id)?.map(Template::from))
+}
+
+/// Every row, whole, as the wire carries it.
+pub fn load_wire(db: &Connection) -> Result<Vec<WireTemplate>, String> {
+    let mut stmt = db
+        .prepare("SELECT id, name, body, created_at, updated_at FROM prompt_templates")
+        .map_err(|e| e.to_string())?;
+    let out = stmt
+        .query_map([], wire_row)
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+pub fn get_wire(db: &Connection, id: &str) -> Result<Option<WireTemplate>, String> {
     db.query_row(
-        "SELECT id, name, body FROM prompt_templates WHERE id = ?1",
+        "SELECT id, name, body, created_at, updated_at FROM prompt_templates WHERE id = ?1",
         [id],
-        |row| {
-            Ok(Template {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                body: row.get(2)?,
-            })
-        },
+        wire_row,
     )
     .optional()
     .map_err(|e| e.to_string())
 }
 
-/// Create or update. `id` names an existing template to overwrite; anything else — `None`,
-/// or an id that is not in the table (deleted in another window while this one's editor
-/// was open) — CREATES one under a fresh UUID. Never under the caller's id: it reaches
-/// menu item ids, and only ids minted here are known to be colon-free.
-pub fn save(
-    db: &Connection,
-    id: Option<&str>,
-    name: &str,
-    body: &str,
-    now: i64,
-) -> Result<Template, String> {
-    let (name, body) = validate(name, body)?;
-    if let Some(id) = id {
-        let n = db
-            .execute(
-                "UPDATE prompt_templates SET name = ?2, body = ?3, updated_at = ?4 WHERE id = ?1",
-                params![id, name, body, now],
-            )
-            .map_err(|e| e.to_string())?;
-        if n == 1 {
-            return Ok(Template { id: id.to_string(), name, body });
-        }
-    }
-    let id = uuid::Uuid::new_v4().to_string();
-    insert(db, &id, &name, &body, now)?;
-    Ok(Template { id, name, body })
-}
-
-/// Idempotent: deleting a template that is already gone is not an error, since the only
-/// way to get there is two windows deleting the same one.
-pub fn delete(db: &Connection, id: &str) -> Result<(), String> {
-    db.execute("DELETE FROM prompt_templates WHERE id = ?1", [id])
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+fn wire_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WireTemplate> {
+    Ok(WireTemplate {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        body: row.get(2)?,
+        created_at: row.get(3)?,
+        updated_at: row.get(4)?,
+    })
 }
 
 /// Write `DEFAULTS` into the table the first time a store opens with this code, in ONE
@@ -129,6 +131,20 @@ pub fn delete(db: &Connection, id: &str) -> Result<(), String> {
 /// A default's name is the user's rename from the folder era when there is one, else its
 /// first-line `# ` heading, else its file stem made readable.
 pub fn seed(db: &Connection, now: i64) -> Result<usize, String> {
+    seed_from(db, DEFAULTS, now)
+}
+
+/// `seed`, over any list of `(file name, body)` — so a test can hand it a stem the
+/// shipped list never has.
+///
+/// Every default is written at the FIXED `DEFAULT_TEMPLATE_CLOCK`, `createdAt` and
+/// `updatedAt` both, so every device's untouched copy is the same record and a fresh seed
+/// can never beat an edited copy or resurrect a deleted one on the hub. The one exception
+/// is a folder-era rename, which is a user's edit: it stamps `updatedAt = now` (and still
+/// keeps `createdAt` at the fixed clock, so the record's birth agrees everywhere). A stem
+/// that is not a safe id is SKIPPED, never re-keyed — a random id would differ per device,
+/// and two devices' copies of one default would be two templates.
+fn seed_from(db: &Connection, defaults: &[(&str, &str)], now: i64) -> Result<usize, String> {
     let seeded: Option<String> = db
         .query_row(
             "SELECT value FROM settings WHERE key = ?1",
@@ -153,24 +169,27 @@ pub fn seed(db: &Connection, now: i64) -> Result<usize, String> {
 
     let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
     let mut n = 0;
-    for (file, raw) in DEFAULTS {
+    for (file, raw) in defaults {
         let stem = file.rsplit_once('.').map_or(*file, |(s, _)| s);
+        // `every_default_has_a_safe_id_and_survives_validation` keeps this unreachable for
+        // the shipped list.
+        if !is_safe_template_id(stem) {
+            eprintln!("prompt templates: skipping {file}: its stem is not a safe id");
+            continue;
+        }
         let body = normalize_body(raw);
+        let renamed = legacy_name(stem, &legacy).is_some();
         let name = seed_name(stem, &body, &legacy);
         // A default that fails its own validation would be written and then be unsavable
-        // from the editor; `every_default_survives_validation` keeps this unreachable.
+        // from the editor; the same test keeps this unreachable.
         let Ok((name, body)) = validate(&name, &body) else {
             continue;
         };
-        let id = if is_safe_id(stem) {
-            stem.to_string()
-        } else {
-            uuid::Uuid::new_v4().to_string()
-        };
+        let updated_at = if renamed { now } else { DEFAULT_TEMPLATE_CLOCK };
         tx.execute(
             "INSERT OR IGNORE INTO prompt_templates (id, name, body, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?4)",
-            params![id, name, body, now],
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![stem, name, body, DEFAULT_TEMPLATE_CLOCK, updated_at],
         )
         .map_err(|e| e.to_string())?;
         n += 1;
@@ -185,60 +204,13 @@ pub fn seed(db: &Connection, now: i64) -> Result<usize, String> {
     Ok(n)
 }
 
-fn insert(db: &Connection, id: &str, name: &str, body: &str, now: i64) -> Result<(), String> {
-    db.execute(
-        "INSERT INTO prompt_templates (id, name, body, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?4)",
-        params![id, name, body, now],
-    )
-    .map(|_| ())
-    .map_err(|e| e.to_string())
-}
-
-/// The rules a save must pass, returning the name and body as stored. The editor checks
-/// the same things before it lets Save be pressed; this is the backstop.
-pub fn validate(name: &str, body: &str) -> Result<(String, String), String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("A template needs a name.".into());
-    }
-    if name.chars().count() > MAX_NAME_CHARS {
-        return Err(format!("A name can be at most {MAX_NAME_CHARS} characters."));
-    }
-    let body = normalize_body(body);
-    // A blank template can only wipe the prompt it is applied to.
-    if body.trim().is_empty() {
-        return Err("A template needs some text.".into());
-    }
-    if body.len() > MAX_BODY_BYTES {
-        return Err("A template can be at most 256 KB.".into());
-    }
-    Ok((name.to_string(), body))
-}
-
-/// Text conventions that must not reach a node. `\r` would land in text the line-based
-/// markdown renderer and the caret offsets both treat as `\n`-separated; a BOM would stop
-/// a first-line `# ` reading as a heading; and a trailing newline would be a blank last
-/// line in every prompt the template fills. Only `\n` is trimmed, because a trailing space
-/// can be meaningful (`- ` waiting to be filled in).
-pub fn normalize_body(raw: &str) -> String {
-    raw.strip_prefix('\u{feff}')
-        .unwrap_or(raw)
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .trim_end_matches('\n')
-        .to_string()
-}
-
-fn is_safe_id(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+/// The folder era's rename of a default, when it has a usable one.
+fn legacy_name<'a>(stem: &str, legacy: &'a HashMap<String, String>) -> Option<&'a str> {
+    legacy.get(stem).map(|v| v.trim()).filter(|v| !v.is_empty())
 }
 
 fn seed_name(stem: &str, body: &str, legacy: &HashMap<String, String>) -> String {
-    if let Some(v) = legacy.get(stem).map(|v| v.trim()).filter(|v| !v.is_empty()) {
+    if let Some(v) = legacy_name(stem, legacy) {
         return clip(v);
     }
     let first = body.lines().next().unwrap_or("");
@@ -297,12 +269,25 @@ mod tests {
         load(db).unwrap().into_iter().map(|t| t.name).collect()
     }
 
+    /// A row as a save would leave it — the save path itself is the Store's (and its
+    /// tests are there); these are about the table, the seed and the menus.
+    fn put(db: &Connection, id: &str, name: &str, body: &str, at: i64) {
+        db.execute(
+            "INSERT INTO prompt_templates (id, name, body, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, body=excluded.body,
+               updated_at=excluded.updated_at",
+            params![id, name, body, at],
+        )
+        .unwrap();
+    }
+
     /// If this fails, `prompt-templates/` was not committed: a fresh clone that lacks it
     /// builds an empty table rather than failing to compile.
     #[test]
     fn a_new_store_is_seeded_with_both_shipped_templates() {
         let db = db();
-        assert_eq!(seed(&db, 1).unwrap(), 2);
+        assert_eq!(seed(&db, 999_999).unwrap(), 2);
         let all = load(&db).unwrap();
         assert_eq!(
             all.iter().map(|t| (t.id.as_str(), t.name.as_str())).collect::<Vec<_>>(),
@@ -318,6 +303,37 @@ mod tests {
         assert!(plan.body.contains("\n1. Answer the questions"));
         // The file's own trailing newline is a convention, not a blank last line.
         assert!(!plan.body.ends_with('\n'));
+        // The FIXED clock, never `now`: every device's untouched default is the same
+        // record, which can never beat an edit or a delete of it on the hub.
+        for t in load_wire(&db).unwrap() {
+            assert_eq!((t.created_at, t.updated_at), (DEFAULT_TEMPLATE_CLOCK, DEFAULT_TEMPLATE_CLOCK), "{}", t.id);
+            assert!(promptflow_core::template::check(&t).is_ok(), "{}: the hub would refuse it", t.id);
+        }
+    }
+
+    /// Two stores seeded at different instants hold byte-identical defaults.
+    #[test]
+    fn two_stores_seed_the_same_records() {
+        let (a, b) = (db(), db());
+        seed(&a, 1_000).unwrap();
+        seed(&b, 9_000_000).unwrap();
+        assert_eq!(load_wire(&a).unwrap().len(), 2);
+        let mut wa = load_wire(&a).unwrap();
+        let mut wb = load_wire(&b).unwrap();
+        wa.sort_by(|x, y| x.id.cmp(&y.id));
+        wb.sort_by(|x, y| x.id.cmp(&y.id));
+        assert_eq!(wa, wb);
+    }
+
+    /// An unsafe stem is skipped, never re-keyed: a random id would be a different
+    /// template on every device.
+    #[test]
+    fn a_default_with_an_unsafe_stem_is_skipped_never_given_a_random_id() {
+        let db = db();
+        let n = seed_from(&db, &[("Has Space.md", "# A"), ("a:b.md", "# B"), ("Fine.md", "# C")], 5).unwrap();
+        assert_eq!(n, 1);
+        let ids: Vec<String> = load(&db).unwrap().into_iter().map(|t| t.id).collect();
+        assert_eq!(ids, ["Fine"]);
     }
 
     /// The whole point of the flag: deleting every template must stick.
@@ -325,9 +341,7 @@ mod tests {
     fn an_emptied_table_is_never_seeded_again() {
         let db = db();
         seed(&db, 1).unwrap();
-        for t in load(&db).unwrap() {
-            delete(&db, &t.id).unwrap();
-        }
+        db.execute("DELETE FROM prompt_templates", []).unwrap();
         assert_eq!(seed(&db, 2).unwrap(), 0);
         assert!(load(&db).unwrap().is_empty());
     }
@@ -336,13 +350,14 @@ mod tests {
     fn an_edited_default_is_never_overwritten_by_a_reseed() {
         let db = db();
         seed(&db, 1).unwrap();
-        save(&db, Some("New-Feature-Plan"), "Mine", "# Mine", 2).unwrap();
+        put(&db, "New-Feature-Plan", "Mine", "# Mine", 2);
         seed(&db, 3).unwrap();
         let t = get(&db, "New-Feature-Plan").unwrap().unwrap();
         assert_eq!((t.name.as_str(), t.body.as_str()), ("Mine", "# Mine"));
     }
 
-    /// A rename made in the folder era's Settings sheet survives the move into the table.
+    /// A rename made in the folder era's Settings sheet survives the move into the table
+    /// — and, being a user's edit, it is stamped `now` (the birth stays the fixed clock).
     #[test]
     fn the_folder_eras_renames_carry_over() {
         let db = db();
@@ -354,9 +369,13 @@ mod tests {
             ],
         )
         .unwrap();
-        seed(&db, 1).unwrap();
+        seed(&db, 7_000).unwrap();
         // A blank override was the folder era's "reset", so the heading wins there.
         assert_eq!(names(&db), ["New Feature: Discuss + Plan", "New Feature: Plan"]);
+        let renamed = get_wire(&db, "New-Feature-Discuss-Plan").unwrap().unwrap();
+        assert_eq!((renamed.created_at, renamed.updated_at), (DEFAULT_TEMPLATE_CLOCK, 7_000));
+        let plain = get_wire(&db, "New-Feature-Plan").unwrap().unwrap();
+        assert_eq!((plain.created_at, plain.updated_at), (DEFAULT_TEMPLATE_CLOCK, DEFAULT_TEMPLATE_CLOCK));
     }
 
     #[test]
@@ -374,78 +393,27 @@ mod tests {
     fn every_default_has_a_safe_id_and_survives_validation() {
         for (file, raw) in DEFAULTS {
             let stem = file.rsplit_once('.').map_or(*file, |(s, _)| s);
-            assert!(is_safe_id(stem), "{file}: stem is not a safe menu id");
+            assert!(is_safe_template_id(stem), "{file}: stem is not a safe menu id");
             let name = seed_name(stem, &normalize_body(raw), &HashMap::new());
             assert!(validate(&name, raw).is_ok(), "{file} would be unsavable");
         }
     }
 
     #[test]
-    fn save_without_an_id_creates_one() {
-        let db = db();
-        let t = save(&db, None, "  Launch Checklist ", "- [ ] ship\n\n", 1).unwrap();
-        assert_eq!(t.name, "Launch Checklist");
-        assert_eq!(t.body, "- [ ] ship");
-        assert!(uuid::Uuid::parse_str(&t.id).is_ok());
-        assert_eq!(get(&db, &t.id).unwrap(), Some(t));
-    }
-
-    #[test]
-    fn save_with_an_existing_id_updates_it_in_place() {
-        let db = db();
-        let a = save(&db, None, "A", "one", 1).unwrap();
-        let b = save(&db, Some(&a.id), "B", "two", 2).unwrap();
-        assert_eq!(a.id, b.id);
-        assert_eq!(load(&db).unwrap(), vec![b]);
-    }
-
-    /// Deleted in another window while this one's editor was open: the save must not be
-    /// lost, and must not trust an id it did not mint.
-    #[test]
-    fn save_with_an_unknown_id_creates_a_fresh_one() {
-        let db = db();
-        let t = save(&db, Some("x:y"), "Kept", "body", 1).unwrap();
-        assert_ne!(t.id, "x:y");
-        assert!(!t.id.contains(':'));
-        assert_eq!(load(&db).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn save_refuses_what_a_template_cannot_be() {
-        let db = db();
-        assert!(save(&db, None, "   ", "body", 1).is_err());
-        assert!(save(&db, None, "Name", " \n\n ", 1).is_err());
-        assert!(save(&db, None, &"n".repeat(MAX_NAME_CHARS + 1), "b", 1).is_err());
-        assert!(save(&db, None, &"n".repeat(MAX_NAME_CHARS), "b", 1).is_ok());
-        assert!(save(&db, None, "Big", &"x".repeat(MAX_BODY_BYTES + 1), 1).is_err());
-        assert!(save(&db, None, "Max", &"x".repeat(MAX_BODY_BYTES), 1).is_ok());
-        assert_eq!(load(&db).unwrap().len(), 2);
-    }
-
-    #[test]
-    fn delete_is_idempotent() {
-        let db = db();
-        let t = save(&db, None, "A", "a", 1).unwrap();
-        delete(&db, &t.id).unwrap();
-        delete(&db, &t.id).unwrap();
-        assert!(load(&db).unwrap().is_empty());
-    }
-
-    #[test]
     fn templates_sort_by_name_whatever_the_case() {
         let db = db();
-        for name in ["zebra", "Apple", "mango"] {
-            save(&db, None, name, "x", 1).unwrap();
+        for (i, name) in ["zebra", "Apple", "mango"].iter().enumerate() {
+            put(&db, &format!("t{i}"), name, "x", 1);
         }
         assert_eq!(names(&db), ["Apple", "mango", "zebra"]);
     }
 
+    /// The editor's shape carries the clock it opened on — the `base` of its next save.
     #[test]
-    fn text_conventions_do_not_reach_the_body() {
-        assert_eq!(normalize_body("\u{feff}# T\r\nline\rend\n\n"), "# T\nline\nend");
-        assert_eq!(normalize_body("no newline"), "no newline");
-        // Blank lines inside are content, and so is an item's trailing space.
-        assert_eq!(normalize_body("a\n\nb\n- \n"), "a\n\nb\n- ");
+    fn a_template_carries_its_clock_to_the_editor() {
+        let db = db();
+        put(&db, "t", "T", "x", 4_242);
+        assert_eq!(get(&db, "t").unwrap().unwrap().updated_at, 4_242);
     }
 
     #[test]
@@ -472,12 +440,13 @@ mod tests {
     fn the_topbar_menu_lists_every_template_then_new() {
         let db = db();
         seed(&db, 1).unwrap();
-        let made = save(&db, None, "A & B", "x", 1).unwrap();
+        let made = "0b9c6f1e-1111-4111-8111-111111111111";
+        put(&db, made, "A & B", "x", 1);
         let items = topbar_menu_items(&load(&db).unwrap());
         assert_eq!(
             items,
             vec![
-                (format!("edit-{}", made.id), "A && B".to_string()),
+                (format!("edit-{made}"), "A && B".to_string()),
                 ("edit-New-Feature-Discuss-Plan".into(), "New Feature: Discuss && Plan".into()),
                 ("edit-New-Feature-Plan".into(), "New Feature: Plan".into()),
                 ("new".into(), "New Template…".into()),
@@ -492,12 +461,13 @@ mod tests {
     }
 
     /// Every item must come back out of `lib.rs`'s parse intact, or the selection is
-    /// routed to a window that does not exist and nothing happens.
+    /// routed to a window that does not exist and nothing happens. (A NAME may hold a
+    /// colon; only the id reaches the item id.)
     #[test]
     fn every_topbar_item_survives_the_menu_route() {
         let db = db();
         seed(&db, 1).unwrap();
-        save(&db, None, "a:b", "x", 1).unwrap();
+        put(&db, "0b9c6f1e-2222-4222-8222-222222222222", "a:b", "x", 1);
         for (action, _) in topbar_menu_items(&load(&db).unwrap()) {
             assert!(!action.contains(':'), "`{action}` has a colon");
             let item = format!("pf-tpl:w12:{action}");

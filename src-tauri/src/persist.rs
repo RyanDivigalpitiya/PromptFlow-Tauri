@@ -1,5 +1,7 @@
 use crate::model::{now_ms, NodeKind, NodeRec, Stage};
-use promptflow_core::wire::{TombstoneRef, WireNode, WireOp};
+use promptflow_core::wire::{
+    TemplateOp, TemplateTombstone, TombstoneRef, WireNode, WireOp, WireTemplate,
+};
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -43,15 +45,27 @@ CREATE TABLE IF NOT EXISTS outbox (
   payload   TEXT NOT NULL,    -- WireNode JSON, or {id, deletedAt}
   queued_at INTEGER NOT NULL  -- guards the clear: a row re-queued since we read it stays
 );
--- Prompt templates, created and edited in the app (see templates.rs). Device-local like
--- `settings`: nothing here is synced or undoable, and no node refers to a template — the
--- ⋯ menu copies a body INTO a node, it does not link one.
+-- Prompt templates, created and edited in the app (see templates.rs) and synced as the
+-- second record type (one clock, `updated_at`, over name and body). Not undoable, and no
+-- node refers to a template — the ⋯ menu copies a body INTO a node, it does not link one.
 CREATE TABLE IF NOT EXISTS prompt_templates (
   id         TEXT PRIMARY KEY,
   name       TEXT NOT NULL,
   body       TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
+);
+-- The templates' outbox: the same mechanism as `outbox` — written in the SAME transaction
+-- as the change it describes, coalesced per template, cleared under a `queued_at` guard,
+-- its pending deletes read as this device's template tombstones — in a sibling table,
+-- because `outbox` is keyed and read as node UUIDs everywhere (`outbox_batch` fails the
+-- whole batch on a non-UUID id, which would stop every node push) and SQLite cannot
+-- re-key a table that holds a live delete journal without rebuilding it.
+CREATE TABLE IF NOT EXISTS template_outbox (
+  template_id TEXT PRIMARY KEY,
+  op          TEXT NOT NULL,    -- 'upsert' | 'delete'
+  payload     TEXT NOT NULL,    -- WireTemplate JSON, or {id, deletedAt}
+  queued_at   INTEGER NOT NULL
 );
 ";
 
@@ -190,6 +204,16 @@ pub struct ApplyPlan<'a> {
     /// Outbox rows to clear, each guarded by the `queued_at` it carried when the pusher
     /// read it: a row the user re-queued mid-flight is left alone rather than dropped.
     pub clear_outbox: Vec<(Uuid, i64)>,
+    /// Template rows: `Some` upserts the whole row (`created_at` included — a client
+    /// adopts the hub's), `None` deletes it. In the same transaction as everything above.
+    pub template_changes: Vec<(String, Option<WireTemplate>)>,
+    /// Queue `template_changes` for the hub (a local save or delete while sync is on).
+    pub enqueue_templates: bool,
+    /// Queue template DELETES even when `enqueue_templates` is off — the configured-but-
+    /// disabled journal, for the same reason node deletes keep one.
+    pub journal_template_deletes: bool,
+    /// Template outbox rows to clear, under the same `queued_at` guard.
+    pub clear_template_outbox: Vec<(String, i64)>,
 }
 
 impl<'a> ApplyPlan<'a> {
@@ -212,6 +236,24 @@ impl<'a> ApplyPlan<'a> {
             journal_deletes,
             settings: Vec::new(),
             clear_outbox: Vec::new(),
+            template_changes: Vec::new(),
+            enqueue_templates: false,
+            journal_template_deletes: false,
+            clear_template_outbox: Vec::new(),
+        }
+    }
+
+    /// A local template save or delete: the row and its outbox entry, one transaction.
+    pub fn templates(
+        changes: Vec<(String, Option<WireTemplate>)>,
+        enqueue: bool,
+        journal_deletes: bool,
+    ) -> Self {
+        ApplyPlan {
+            template_changes: changes,
+            enqueue_templates: enqueue,
+            journal_template_deletes: journal_deletes,
+            ..ApplyPlan::local(Vec::new(), false, false)
         }
     }
 }
@@ -324,6 +366,62 @@ pub fn apply_plan(db: &mut Connection, plan: ApplyPlan<'_>) -> Result<(), String
                 .execute(params![id.to_string(), at])
                 .map_err(|e| e.to_string())?;
         }
+
+        // Templates, in the same transaction.
+        let mut put_template = tx
+            .prepare_cached(
+                "INSERT INTO prompt_templates (id, name, body, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET
+                   name=excluded.name, body=excluded.body,
+                   created_at=excluded.created_at, updated_at=excluded.updated_at",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut drop_template = tx
+            .prepare_cached("DELETE FROM prompt_templates WHERE id = ?1")
+            .map_err(|e| e.to_string())?;
+        let mut enqueue_template = tx
+            .prepare_cached(
+                "INSERT INTO template_outbox (template_id, op, payload, queued_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(template_id) DO UPDATE SET
+                   op=excluded.op, payload=excluded.payload, queued_at=excluded.queued_at",
+            )
+            .map_err(|e| e.to_string())?;
+        for (id, row) in &plan.template_changes {
+            match row {
+                Some(t) => put_template
+                    .execute(params![t.id, t.name, t.body, t.created_at, t.updated_at])
+                    .map_err(|e| e.to_string())?,
+                None => drop_template.execute(params![id]).map_err(|e| e.to_string())?,
+            };
+            if plan.enqueue_templates || (plan.journal_template_deletes && row.is_none()) {
+                let (op, payload) = match row {
+                    Some(t) => ("upsert", serde_json::to_string(t).map_err(|e| e.to_string())?),
+                    // Stamped at enqueue, like a node delete: the instant the user deleted
+                    // is what the hub weighs against a concurrent edit.
+                    None => (
+                        "delete",
+                        serde_json::to_string(&TemplateTombstone {
+                            id: id.clone(),
+                            deleted_at: queued_at,
+                        })
+                        .map_err(|e| e.to_string())?,
+                    ),
+                };
+                enqueue_template
+                    .execute(params![id, op, payload, queued_at])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        let mut clear_template = tx
+            .prepare_cached("DELETE FROM template_outbox WHERE template_id = ?1 AND queued_at <= ?2")
+            .map_err(|e| e.to_string())?;
+        for (id, at) in &plan.clear_template_outbox {
+            clear_template
+                .execute(params![id, at])
+                .map_err(|e| e.to_string())?;
+        }
     }
     tx.commit().map_err(|e| e.to_string())
 }
@@ -379,24 +477,151 @@ pub fn outbox_batch(db: &Connection, limit: usize) -> Result<Vec<OutboxRow>, Str
 /// hub's own tombstone back. Reading these as local tombstones lets the ordinary merge
 /// rule decide instead: an incoming edit older than the delete loses, a newer one
 /// legitimately resurrects.
-pub fn pending_deletes(db: &Connection) -> Result<HashMap<Uuid, i64>, String> {
+///
+/// Each comes with its row's `queued_at`, so a caller clearing that row in the same plan
+/// can tell "this delete is being acknowledged right now" from "re-queued since".
+pub fn pending_deletes(db: &Connection) -> Result<HashMap<Uuid, PendingDelete>, String> {
     let mut stmt = db
-        .prepare("SELECT node_id, payload FROM outbox WHERE op = 'delete'")
+        .prepare("SELECT node_id, payload, queued_at FROM outbox WHERE op = 'delete'")
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+        })
         .map_err(|e| e.to_string())?;
     let mut out = HashMap::new();
     for row in rows {
-        let (id, payload) = row.map_err(|e| e.to_string())?;
+        let (id, payload, queued_at) = row.map_err(|e| e.to_string())?;
         if let (Ok(id), Ok(t)) = (
             Uuid::parse_str(&id),
             serde_json::from_str::<TombstoneRef>(&payload),
         ) {
-            out.insert(id, t.deleted_at);
+            out.insert(
+                id,
+                PendingDelete {
+                    deleted_at: t.deleted_at,
+                    queued_at,
+                },
+            );
         }
     }
     Ok(out)
+}
+
+/// A delete waiting in an outbox: the instant it was made, and its row's guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingDelete {
+    pub deleted_at: i64,
+    pub queued_at: i64,
+}
+
+/// `pending_deletes` for templates: this device's template tombstones.
+pub fn template_pending_deletes(db: &Connection) -> Result<HashMap<String, PendingDelete>, String> {
+    let mut stmt = db
+        .prepare("SELECT template_id, payload, queued_at FROM template_outbox WHERE op = 'delete'")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = HashMap::new();
+    for row in rows {
+        let (id, payload, queued_at) = row.map_err(|e| e.to_string())?;
+        if let Ok(t) = serde_json::from_str::<TemplateTombstone>(&payload) {
+            out.insert(
+                id,
+                PendingDelete {
+                    deleted_at: t.deleted_at,
+                    queued_at,
+                },
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// One queued template op, as the sync loop reads it.
+#[derive(Debug, Clone)]
+pub struct TemplateOutboxRow {
+    pub template_id: String,
+    pub op: TemplateOp,
+    pub queued_at: i64,
+}
+
+/// The template queue in drain order. A row whose payload does not decode is SKIPPED
+/// (and stays queued, counted in pending) rather than failing the batch: unlike the node
+/// outbox, which fails loudly on a bad row, a failure here would stop node pushes too.
+pub fn template_outbox_batch(db: &Connection, limit: usize) -> Result<Vec<TemplateOutboxRow>, String> {
+    let mut stmt = db
+        .prepare(
+            "SELECT template_id, op, payload, queued_at FROM template_outbox
+             ORDER BY queued_at, template_id LIMIT ?1",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![limit as i64], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (template_id, kind, payload, queued_at) = row.map_err(|e| e.to_string())?;
+        let op = if kind == "delete" {
+            serde_json::from_str::<TemplateTombstone>(&payload).map(|t| TemplateOp::Delete {
+                id: t.id,
+                deleted_at: t.deleted_at,
+            })
+        } else {
+            serde_json::from_str::<WireTemplate>(&payload).map(|template| TemplateOp::Upsert { template })
+        };
+        match op {
+            Ok(op) => out.push(TemplateOutboxRow {
+                template_id,
+                op,
+                queued_at,
+            }),
+            Err(e) => eprintln!("[sync] template outbox row {template_id:?} is unreadable: {e}"),
+        }
+    }
+    Ok(out)
+}
+
+pub fn template_outbox_count(db: &Connection) -> i64 {
+    db.query_row("SELECT COUNT(*) FROM template_outbox", [], |r| r.get(0))
+        .unwrap_or(0)
+}
+
+/// Queue EVERY template — the template half of `enqueue_all_live`, for the same moments
+/// (sync switched on, the first configuration, the 410 re-offer). One transaction; an
+/// identical re-offer costs the hub nothing (it is `applied` with no write and no echo).
+/// Like `enqueue_all_live`'s ON CONFLICT, it also replaces a stale journalled tombstone of
+/// a template that exists again.
+pub fn enqueue_all_templates(db: &mut Connection, templates: &[WireTemplate]) -> Result<usize, String> {
+    let queued_at = now_ms();
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    {
+        let mut stmt = tx
+            .prepare_cached(
+                "INSERT INTO template_outbox (template_id, op, payload, queued_at)
+                 VALUES (?1, 'upsert', ?2, ?3)
+                 ON CONFLICT(template_id) DO UPDATE SET
+                   op='upsert', payload=excluded.payload, queued_at=excluded.queued_at",
+            )
+            .map_err(|e| e.to_string())?;
+        for t in templates {
+            let payload = serde_json::to_string(t).map_err(|e| e.to_string())?;
+            stmt.execute(params![t.id, payload, queued_at])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(templates.len())
 }
 
 pub fn outbox_count(db: &Connection) -> i64 {

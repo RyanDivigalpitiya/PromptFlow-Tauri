@@ -14,7 +14,7 @@
 
 use promptflow_core::wire::WireNode;
 use promptflow_tauri_lib::store::Store;
-use promptflow_tauri_lib::sync::{run_cycle, CycleError, SyncConfig};
+use promptflow_tauri_lib::sync::{run_cycle, Cycle, CycleError, SyncConfig};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -182,11 +182,18 @@ impl Device {
                 .iter().map(|r| format!("{:?}", r.op)).collect();
             eprintln!("[{} cycle] cursor={cursor} outbox={out:#?}", self.name);
         }
+        self.sync_report();
+    }
+
+    /// `sync`, handing back what the cycle reported (pages pulled, 413 halvings, notice).
+    fn sync_report(&self) -> Cycle {
+        let cursor = self.with(|s| s.sync_cursor().unwrap_or(0));
         match run_cycle(&agent(), &self.store, &self.cfg, cursor, false).map_err(|(e, _)| e) {
-            Ok(ds) => {
+            Ok(c) => {
                 if std::env::var("PF_E2E_TRACE").is_ok() {
-                    for d in &ds { eprintln!("[{} applied] {:?}", self.name, d.ops); }
+                    for d in &c.deltas { eprintln!("[{} applied] {:?}", self.name, d.ops); }
                 }
+                c
             }
             Err(CycleError::MassDelete) => panic!("{}: unexpected mass-delete refusal", self.name),
             Err(CycleError::Failed(e)) => panic!("{}: sync failed: {e}", self.name),
@@ -797,4 +804,229 @@ fn deletes_made_while_sync_was_off_do_not_resurrect() {
         "the off-period deletion never reached the peer",
     );
     assert_eq!(peer.text(kept).as_deref(), Some("kept"));
+}
+
+// MARK: - Prompt templates (the second record type)
+
+use promptflow_tauri_lib::templates::{SaveOutcome, Template};
+
+fn saved(out: SaveOutcome) -> Template {
+    match out {
+        SaveOutcome::Saved { template } => template,
+        other => panic!("expected a save, got {other:?}"),
+    }
+}
+
+impl Device {
+    fn template(&self, id: &str) -> Option<Template> {
+        self.with(|s| s.template(id).unwrap())
+    }
+
+    /// Clear both queues as an acknowledged push would — the state a device is in when
+    /// everything it had was taken by a hub that later lost it.
+    fn ack_everything(&self) {
+        self.with(|s| {
+            let nodes: Vec<(Uuid, i64)> = s
+                .outbox_batch(10_000)
+                .unwrap()
+                .iter()
+                .map(|r| (r.node_id, r.queued_at))
+                .collect();
+            let templates: Vec<(String, i64)> = s
+                .template_outbox_batch(10_000)
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.template_id, r.queued_at))
+                .collect();
+            s.apply_remote_with_templates(&[], &[], None, &nodes, &templates)
+                .unwrap();
+        });
+    }
+}
+
+/// A template made on the Mac reaches the studio, the studio's edit comes back, and a
+/// delete crosses — through the real binary, which re-encodes every template through its
+/// own `WireTemplate`. A shipped default (the same record on both, seeded at clock 1)
+/// edited on one device lands on the other.
+#[test]
+fn a_template_edit_and_delete_cross_both_ways() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+
+    let t = mac.with(|s| saved(s.save_template(None, "Launch", "- ship", None).unwrap()));
+    mac.sync();
+    studio.sync();
+    assert_eq!(studio.template(&t.id).map(|t| t.body), Some("- ship".into()));
+    assert_eq!(studio.with(|s| s.template_outbox_count()), 0, "a pulled template is never re-queued");
+
+    tick();
+    let opened = studio.template(&t.id).unwrap();
+    studio.with(|s| saved(s.save_template(Some(&t.id), "Launch", "- ship it", Some(opened.updated_at)).unwrap()));
+    studio.sync();
+    mac.sync();
+    assert_eq!(mac.template(&t.id).map(|t| t.body), Some("- ship it".into()), "the edit came back");
+
+    tick();
+    assert!(mac.with(|s| s.delete_template(&t.id).unwrap()));
+    mac.sync();
+    studio.sync();
+    assert!(studio.template(&t.id).is_none(), "the delete crossed");
+
+    // The shipped defaults: both stores seed them at the fixed clock, so they are ONE
+    // record — an edit on either is newer than both seeds.
+    for dev in [&mac, &studio] {
+        dev.with(|s| {
+            s.seed_templates().unwrap();
+            s.enqueue_all_templates().unwrap(); // what switching sync on does
+        });
+    }
+    mac.sync();
+    studio.sync();
+    tick();
+    let plan = studio.template("New-Feature-Plan").unwrap();
+    studio.with(|s| saved(s.save_template(Some(&plan.id), "My Plan", "# My Plan", Some(plan.updated_at)).unwrap()));
+    studio.sync();
+    mac.sync();
+    assert_eq!(mac.template("New-Feature-Plan").map(|t| t.name), Some("My Plan".into()));
+    for dev in [&mac, &studio] {
+        assert_eq!(dev.with(|s| s.pending_count()), 0, "{}: nothing left owed", dev.name);
+    }
+}
+
+/// M2 over the real wire: the Mac's editor opened a template before the studio's edit of
+/// it arrived. Saving the sheet — unchanged, or with typing — must not revert that edit;
+/// the store answers `Conflict` and writes nothing.
+#[test]
+fn a_stale_template_editor_cannot_revert_another_devices_edit() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+    let t = mac.with(|s| saved(s.save_template(None, "Plan", "# X0", None).unwrap()));
+    mac.sync();
+    studio.sync();
+
+    let opened = mac.template(&t.id).unwrap(); // the Mac's sheet opens on X0
+    tick();
+    let st = studio.template(&t.id).unwrap();
+    studio.with(|s| saved(s.save_template(Some(&t.id), "Plan", "# X1", Some(st.updated_at)).unwrap()));
+    studio.sync();
+    mac.sync(); // X1 arrives while the sheet is open
+
+    for body in ["# X0", "# X0 plus typing"] {
+        let out = mac.with(|s| s.save_template(Some(&t.id), "Plan", body, Some(opened.updated_at)).unwrap());
+        assert_eq!(out, SaveOutcome::Conflict, "saving {body:?} over a newer row");
+    }
+    mac.sync();
+    studio.sync();
+    for dev in [&mac, &studio] {
+        assert_eq!(dev.template(&t.id).unwrap().body, "# X1", "{}: the studio's edit stood", dev.name);
+    }
+}
+
+/// M4: the 410 path (a hub restored from an older backup) merges the snapshot's
+/// TEMPLATES as well as its nodes, and re-offers this device's own templates as well as
+/// its nodes. The Mac's state is what it would be after such a restore: its work was
+/// acknowledged by the hub that was lost, so nothing of it is queued, and its cursor is
+/// from that hub's future.
+#[test]
+fn the_410_path_merges_and_re_offers_templates() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let laptop = Device::new("laptop", &hub);
+
+    let plan = mac.with(|s| saved(s.save_template(None, "Plan", "# Plan, the Mac's newest", None).unwrap()));
+    let node = typed(&mac, "a node only the Mac still has");
+    mac.ack_everything();
+    mac.with(|s| s.set_setting(promptflow_tauri_lib::sync::CURSOR_KEY, "999999").unwrap());
+
+    // Meanwhile the restored hub took new work from another device.
+    let launch = laptop.with(|s| saved(s.save_template(None, "Launch", "- ship", None).unwrap()));
+    let laptop_node = typed(&laptop, "written on the laptop after the restore");
+    laptop.sync();
+
+    mac.sync(); // 410 → snapshot → merge → re-offer
+    assert_eq!(mac.template(&launch.id).map(|t| t.body), Some("- ship".into()), "the snapshot's templates were merged");
+    assert_eq!(mac.text(laptop_node).as_deref(), Some("written on the laptop after the restore"));
+    assert!(mac.with(|s| s.template_outbox_count()) >= 1, "its own templates were re-offered");
+
+    mac.sync(); // the re-offer goes up
+    laptop.sync();
+    assert_eq!(
+        laptop.template(&plan.id).map(|t| t.body),
+        Some("# Plan, the Mac's newest".into()),
+        "a template only the Mac still had reached the restored hub"
+    );
+    assert_eq!(laptop.text(node).as_deref(), Some("a node only the Mac still has"));
+}
+
+/// B1 through the real client: a device offline while a 256 KB template is saved 41
+/// times is ~10.7 MB behind. Its next cycle pulls page after page (the hub caps a page at
+/// ~4 MB and says `hasMore`) and ends current — in ONE cycle, not one page per poll.
+#[test]
+fn a_device_far_behind_catches_up_in_byte_capped_pages() {
+    use promptflow_core::template::MAX_BODY_BYTES;
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+    let t = mac.with(|s| saved(s.save_template(None, "Plan", "# Plan", None).unwrap()));
+    mac.sync();
+    studio.sync();
+
+    let body = |i: usize| {
+        let head = format!("# Plan, save {i}\n");
+        format!("{head}{}", "x".repeat(MAX_BODY_BYTES - head.len()))
+    };
+    let mut base = t.updated_at;
+    for i in 0..41 {
+        let out = mac.with(|s| saved(s.save_template(Some(&t.id), "Plan", &body(i), Some(base)).unwrap()));
+        base = out.updated_at;
+        mac.sync();
+    }
+
+    let report = studio.sync_report();
+    assert!(report.pages >= 3, "{} pages", report.pages);
+    assert_eq!(studio.template(&t.id).unwrap().body, body(40), "current after one cycle");
+}
+
+/// m1: a push over the hub's 32 MiB body limit comes back 413 (the REAL status), and the
+/// client halves the batch instead of failing the cycle — then sends the rest. Then a
+/// device with a cursor the hub cannot serve re-bootstraps from a snapshot of the same
+/// ~36 MB, which only a reply limit past ureq's 10 MB default can read.
+#[test]
+fn a_413_halves_the_batch_and_still_syncs() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+
+    // 500 queued nodes of ~70 KB: one push batch of ~36 MB.
+    let text = "x".repeat(70 * 1024);
+    let ids: Vec<Uuid> = mac.with(|s| {
+        (0..500)
+            .map(|i| {
+                let (_, out) = s.append_root(promptflow_core::NodeKind::BulletPoint).unwrap();
+                let id = out.new_node.unwrap();
+                s.set_text(id, format!("{i} {text}"), None, None, None).unwrap();
+                id
+            })
+            .collect()
+    });
+    let first = mac.sync_report();
+    assert!(first.halvings >= 1, "the full batch must have met a 413");
+    let mut cycles = 1;
+    while mac.with(|s| s.outbox_count()) > 0 {
+        mac.sync();
+        cycles += 1;
+        assert!(cycles < 10, "the halved batches must drain the queue");
+    }
+
+    let pulled = studio.sync_report();
+    assert_eq!(studio.count(), 500);
+    assert!(pulled.pages >= 2, "~36 MB arrives in byte-capped pages: {}", pulled.pages);
+    assert!(studio.text(ids[499]).unwrap().starts_with("499 "));
+
+    let fresh = Device::new("fresh", &hub);
+    fresh.with(|s| s.set_setting(promptflow_tauri_lib::sync::CURSOR_KEY, "999999").unwrap());
+    fresh.sync(); // 410 → a ~36 MB snapshot
+    assert_eq!(fresh.count(), 500, "a snapshot past 10 MB is still readable");
 }

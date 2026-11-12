@@ -2020,16 +2020,20 @@ impl Store {
     /// and without it the panel reports a healthy "last synced, 0 pending" over an outline
     /// the hub stopped hearing about.
     ///
-    /// DELETES made while it was off are the part this cannot recover — a queue of what
-    /// exists cannot express what stopped existing — so they are re-learned the other way:
-    /// the next pull brings those nodes back from the hub, which is wrong but VISIBLE,
-    /// where a silent divergence is not.
+    /// DELETES made while it was off are the part a queue of what exists cannot express,
+    /// which is why they were journalled as they happened (`journal_deletes`, for nodes and
+    /// templates alike) and are already waiting in the outboxes.
+    ///
+    /// Templates are re-offered the same way and for the same reason: a save while sync
+    /// was off queued nothing. (An unchanged one costs the hub nothing — an identical
+    /// re-push is `applied` with no write and no echo.)
     pub fn set_sync_enabled(&mut self, on: bool) -> Result<(), String> {
         let was = self.sync_enabled;
         self.sync_enabled = on;
         self.set_setting(crate::sync::ENABLED_KEY, if on { "1" } else { "0" })?;
         if on && !was {
             self.enqueue_all_live()?;
+            self.enqueue_all_templates()?;
         }
         Ok(())
     }
@@ -2080,6 +2084,29 @@ impl Store {
         persist::outbox_delete_count(&self.db)
     }
 
+    /// Queue every template (the template half of `enqueue_all_live`).
+    pub fn enqueue_all_templates(&mut self) -> Result<usize, String> {
+        let all = crate::templates::load_wire(&self.db)?;
+        persist::enqueue_all_templates(&mut self.db, &all)
+    }
+
+    pub fn template_outbox_batch(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<persist::TemplateOutboxRow>, String> {
+        persist::template_outbox_batch(&self.db, limit)
+    }
+
+    pub fn template_outbox_count(&self) -> i64 {
+        persist::template_outbox_count(&self.db)
+    }
+
+    /// Everything owed to the hub, both record types — what the panel's "N waiting to
+    /// send" counts, so rows stuck behind a hub that cannot take them are visible.
+    pub fn pending_count(&self) -> i64 {
+        self.outbox_count() + self.template_outbox_count()
+    }
+
     /// Merge ops that came from the hub — a pull's `ops`, or a push response's
     /// `current` repairs, which take exactly the same path.
     ///
@@ -2102,6 +2129,24 @@ impl Store {
         cursor: Option<i64>,
         clear_outbox: &[(Uuid, i64)],
     ) -> Result<Delta, String> {
+        self.apply_remote_with_templates(ops, &[], cursor, clear_outbox, &[])
+    }
+
+    /// `apply_remote`, with the template half: pulled template ops (or a push response's
+    /// template `current`s) merge with `Side::Client` against this device's templates —
+    /// its pending template deletes read as tombstones — and land in the SAME transaction
+    /// as the node changes, the cursor and both outboxes' clears. Nothing is queued and
+    /// nothing becomes an undo step, exactly as for nodes. A template that fails core's
+    /// `check` (an unsafe id, a body over the limit) is skipped: it is one this device
+    /// would refuse to save, and its id may reach a menu item id.
+    pub fn apply_remote_with_templates(
+        &mut self,
+        ops: &[promptflow_core::wire::WireOp],
+        template_ops: &[promptflow_core::wire::TemplateOp],
+        cursor: Option<i64>,
+        clear_outbox: &[(Uuid, i64)],
+        clear_template_outbox: &[(String, i64)],
+    ) -> Result<Delta, String> {
         use promptflow_core::merge::{merge_delete, merge_upsert, Side};
         use promptflow_core::wire::{apply_wire_to_rec, WireOp};
 
@@ -2110,7 +2155,23 @@ impl Store {
         // only tombstone record; read as such, the ordinary merge rule handles it —
         // an incoming edit older than our delete loses, a newer one resurrects, and a
         // just-deleted subtree does not flicker back into the outline for a poll cycle.
-        let pending_deletes = persist::pending_deletes(&self.db)?;
+        //
+        // EXCEPT a delete this very plan is clearing (its push was just answered, and its
+        // row has not been re-queued since). Its answer is final: if the hub kept the node
+        // — a newer edit, or an exact tie, which the hub's strict `>` loses — the `current`
+        // that came back is the truth, and weighing it against the delete it already beat
+        // would refuse a tie forever (resurrection is strictly-newer). The node would be
+        // dead here, alive on the hub, and nothing queued to reconcile them.
+        let mut pending_deletes = persist::pending_deletes(&self.db)?;
+        for (id, guard) in clear_outbox {
+            if pending_deletes.get(id).is_some_and(|p| p.queued_at <= *guard) {
+                pending_deletes.remove(id);
+            }
+        }
+        let pending_deletes: HashMap<Uuid, i64> = pending_deletes
+            .into_iter()
+            .map(|(id, p)| (id, p.deleted_at))
+            .collect();
 
         // Parents before children. Tree validation repairs a node whose parent it cannot
         // find by moving it to the ROOT, so a batch that names a child first would flatten
@@ -2182,6 +2243,8 @@ impl Store {
             }
         }
 
+        let template_changes = self.merge_remote_templates(template_ops, clear_template_outbox)?;
+
         let plan = persist::ApplyPlan {
             changes: changes.iter().map(|c| (c.id, c.after.as_ref())).collect(),
             enqueue: false,
@@ -2192,6 +2255,10 @@ impl Store {
                 .into_iter()
                 .collect(),
             clear_outbox: clear_outbox.to_vec(),
+            template_changes,
+            enqueue_templates: false,
+            journal_template_deletes: false,
+            clear_template_outbox: clear_template_outbox.to_vec(),
         };
         if let Err(e) = persist::apply_plan(&mut self.db, plan) {
             // Same discipline as `commit`: a failed write must leave NO trace in memory,
@@ -2221,6 +2288,77 @@ impl Store {
             can_undo: !self.undo_stack.is_empty(),
             can_redo: !self.redo_stack.is_empty(),
         })
+    }
+
+    /// The template half of a remote apply: which rows to write or drop. Reads only; the
+    /// caller lands the result in its one plan. Ops apply in order against an overlay, so
+    /// two ops on one template in a batch see each other.
+    fn merge_remote_templates(
+        &self,
+        ops: &[promptflow_core::wire::TemplateOp],
+        clearing: &[(String, i64)],
+    ) -> Result<Vec<(String, Option<promptflow_core::wire::WireTemplate>)>, String> {
+        use promptflow_core::merge::{merge_template_delete, merge_template_upsert, Side, StoredTemplate};
+        use promptflow_core::template::{check, is_safe_template_id};
+        use promptflow_core::wire::{TemplateOp, WireTemplate};
+
+        if ops.is_empty() {
+            return Ok(Vec::new());
+        }
+        // This device's template tombstones, minus the ones this plan is acknowledging
+        // (see the node half above: an answered delete is not a tombstone any more).
+        let mut pending = persist::template_pending_deletes(&self.db)?;
+        for (id, guard) in clearing {
+            if pending.get(id).is_some_and(|p| p.queued_at <= *guard) {
+                pending.remove(id);
+            }
+        }
+        let mut overlay: HashMap<String, Option<WireTemplate>> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        for op in ops {
+            let Some(id) = op.template_id() else { continue }; // Unknown: names nothing
+            let valid = match op {
+                TemplateOp::Upsert { template } => check(template),
+                _ if is_safe_template_id(id) => Ok(()),
+                _ => Err(format!("unsafe template id {id:?}")),
+            };
+            if let Err(why) = valid {
+                eprintln!("[sync] skipping a template from the hub: {why}");
+                continue;
+            }
+            let row = match overlay.get(id) {
+                Some(r) => r.clone(),
+                None => crate::templates::get_wire(&self.db, id)?,
+            };
+            let stored = match (&row, pending.get(id)) {
+                (Some(t), _) => StoredTemplate::Live(t.clone()),
+                (None, Some(p)) => StoredTemplate::Tombstone { deleted_at: p.deleted_at },
+                (None, None) => StoredTemplate::Missing,
+            };
+            let next = match op {
+                TemplateOp::Upsert { template } => {
+                    merge_template_upsert(template, &stored, Side::Client).write.map(Some)
+                }
+                TemplateOp::Delete { deleted_at, .. } => {
+                    let m = merge_template_delete(*deleted_at, &stored, Side::Client);
+                    (m.write_tombstone.is_some() && row.is_some()).then_some(None)
+                }
+                TemplateOp::Unknown => None,
+            };
+            if let Some(next) = next {
+                if !overlay.contains_key(id) {
+                    order.push(id.to_string());
+                }
+                overlay.insert(id.to_string(), next);
+            }
+        }
+        Ok(order
+            .into_iter()
+            .map(|id| {
+                let row = overlay.remove(&id).flatten();
+                (id, row)
+            })
+            .collect())
     }
 
     /// Forget every undo/redo step that touches one of these nodes. An entry is a set of
@@ -2270,17 +2408,88 @@ impl Store {
         crate::templates::get(&self.db, id)
     }
 
+    /// Create or update a template, writing the row and its sync outbox entry in ONE
+    /// transaction (the outbox rule nodes follow).
+    ///
+    /// `id` names an existing template to overwrite; anything else — `None`, or an id that
+    /// is not in the table (deleted in another window, or on another device, while this
+    /// editor was open) — CREATES one under a fresh UUID. Never under the caller's id: it
+    /// reaches menu item ids, and only ids minted here are known to be colon-free.
+    ///
+    /// Two guards keep a save from overwriting what it never saw:
+    /// * a save whose name and body ARE the stored row is `Unchanged` — nothing written,
+    ///   nothing queued, no fresh clock. Without it, ⌘S on an editor opened before another
+    ///   device's edit arrived would re-stamp the OLD text at `now` and revert that edit
+    ///   everywhere, with nobody having typed a thing.
+    /// * `base` is the `updatedAt` the editor opened on. A stored row that has moved on
+    ///   since is a `Conflict`: nothing is written, and the editor says so.
+    ///
+    /// The new clock is `now`, or one past the stored clock if that is ahead (another
+    /// device's clock may run fast): a save the user made on top of what they saw must
+    /// beat what they saw.
     pub fn save_template(
         &mut self,
         id: Option<&str>,
         name: &str,
         body: &str,
-    ) -> Result<crate::templates::Template, String> {
-        crate::templates::save(&self.db, id, name, body, now_ms())
+        base: Option<i64>,
+    ) -> Result<crate::templates::SaveOutcome, String> {
+        use crate::templates::SaveOutcome;
+        use promptflow_core::wire::WireTemplate;
+        let (name, body) = crate::templates::validate(name, body)?;
+        let existing = match id {
+            Some(id) => crate::templates::get_wire(&self.db, id)?,
+            None => None,
+        };
+        let now = now_ms();
+        let row = match existing {
+            Some(cur) => {
+                if cur.name == name && cur.body == body {
+                    return Ok(SaveOutcome::Unchanged { template: cur.into() });
+                }
+                if base.is_some_and(|b| cur.updated_at > b) {
+                    return Ok(SaveOutcome::Conflict);
+                }
+                WireTemplate {
+                    name,
+                    body,
+                    updated_at: now.max(cur.updated_at + 1),
+                    ..cur
+                }
+            }
+            None => WireTemplate {
+                id: Uuid::new_v4().to_string(),
+                name,
+                body,
+                created_at: now,
+                updated_at: now,
+            },
+        };
+        self.write_templates(vec![(row.id.clone(), Some(row.clone()))])?;
+        Ok(SaveOutcome::Saved { template: row.into() })
     }
 
-    pub fn delete_template(&mut self, id: &str) -> Result<(), String> {
-        crate::templates::delete(&self.db, id)
+    /// Delete a template and queue its tombstone in the same transaction — journalled even
+    /// while sync is configured-but-off, like a node delete. Returns whether anything was
+    /// there: deleting one that is already gone (two windows, or another device first) is
+    /// not an error, and queues nothing.
+    pub fn delete_template(&mut self, id: &str) -> Result<bool, String> {
+        if crate::templates::get_wire(&self.db, id)?.is_none() {
+            return Ok(false);
+        }
+        self.write_templates(vec![(id.to_string(), None)])?;
+        Ok(true)
+    }
+
+    fn write_templates(
+        &mut self,
+        changes: Vec<(String, Option<promptflow_core::wire::WireTemplate>)>,
+    ) -> Result<(), String> {
+        let journal = self.journal_deletes();
+        persist::apply_plan(
+            &mut self.db,
+            persist::ApplyPlan::templates(changes, self.sync_enabled, journal),
+        )
     }
 
     /// Fill an empty table from the shipped defaults, once per store (see `templates::seed`).
@@ -3924,6 +4133,283 @@ mod tests {
             WireOp::Upsert { node } => assert_eq!(node.text, "sent, then typed some more"),
             _ => panic!("expected an upsert"),
         }
+    }
+
+    // MARK: Templates (the second synced record type)
+
+    use crate::templates::SaveOutcome;
+    use promptflow_core::wire::{TemplateOp, WireTemplate};
+
+    fn saved(out: SaveOutcome) -> crate::templates::Template {
+        match out {
+            SaveOutcome::Saved { template } => template,
+            other => panic!("expected a save, got {other:?}"),
+        }
+    }
+
+    fn template_rows(s: &Store) -> Vec<(String, bool)> {
+        s.template_outbox_batch(100)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.template_id, matches!(r.op, TemplateOp::Delete { .. })))
+            .collect()
+    }
+
+    /// Clear the template queue the way an acknowledged push would.
+    fn ack_templates(s: &mut Store) {
+        let rows: Vec<(String, i64)> = s
+            .template_outbox_batch(100)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.template_id, r.queued_at))
+            .collect();
+        s.apply_remote_with_templates(&[], &[], None, &[], &rows).unwrap();
+    }
+
+    fn wire(t: &crate::templates::Template, s: &Store) -> WireTemplate {
+        crate::templates::get_wire(&s.db, &t.id).unwrap().unwrap()
+    }
+
+    #[test]
+    fn save_template_queues_one_row_in_the_same_transaction() {
+        let mut s = sync_store();
+        let t = saved(s.save_template(None, "Launch", "- ship", None).unwrap());
+        assert!(Uuid::parse_str(&t.id).is_ok(), "a new template gets a minted UUID");
+        assert_eq!(template_rows(&s), vec![(t.id.clone(), false)]);
+        assert_eq!(s.outbox_count(), 0, "a template never enters the NODE outbox");
+        match &s.template_outbox_batch(1).unwrap()[0].op {
+            TemplateOp::Upsert { template } => assert_eq!(template, &wire(&t, &s)),
+            other => panic!("expected an upsert, got {other:?}"),
+        }
+
+        // An edit coalesces onto the same row, latest image winning.
+        let t2 = saved(s.save_template(Some(&t.id), "Launch", "- ship it", Some(t.updated_at)).unwrap());
+        assert_eq!(t2.id, t.id);
+        assert_eq!(template_rows(&s).len(), 1);
+        match &s.template_outbox_batch(1).unwrap()[0].op {
+            TemplateOp::Upsert { template } => assert_eq!(template.body, "- ship it"),
+            other => panic!("expected an upsert, got {other:?}"),
+        }
+
+        // ONE transaction: an outbox write that fails AFTER the row was written takes the
+        // row write with it. (A CHECK that refuses every insert fails at execute time, past
+        // the template row's own statement.)
+        s.db.execute_batch(
+            "DROP TABLE template_outbox;
+             CREATE TABLE template_outbox (template_id TEXT PRIMARY KEY, op TEXT NOT NULL,
+               payload TEXT NOT NULL CHECK (0), queued_at INTEGER NOT NULL);",
+        )
+        .unwrap();
+        assert!(s.save_template(Some(&t.id), "Launch", "- never queued", Some(t2.updated_at)).is_err());
+        assert_eq!(
+            s.template(&t.id).unwrap().unwrap().body,
+            "- ship it",
+            "the row must roll back with its queue entry"
+        );
+    }
+
+    /// Deleted in another window — or on another device — while this editor was open:
+    /// the save must not be lost, and must not trust an id it did not mint.
+    #[test]
+    fn a_save_under_an_unknown_id_creates_a_fresh_one() {
+        let mut s = sync_store();
+        let t = saved(s.save_template(Some("x:y"), "  Kept ", "- [ ] ship\n\n", Some(5)).unwrap());
+        assert_ne!(t.id, "x:y");
+        assert!(Uuid::parse_str(&t.id).is_ok());
+        assert_eq!((t.name.as_str(), t.body.as_str()), ("Kept", "- [ ] ship"), "stored normalized");
+        assert_eq!(s.templates().len(), 1);
+        assert!(s.save_template(None, "   ", "body", None).is_err(), "validation still refuses");
+    }
+
+    /// M2: ⌘S on an editor nobody typed in must not re-stamp the text it opened with —
+    /// that would revert another device's edit everywhere.
+    #[test]
+    fn a_noop_save_queues_nothing() {
+        let mut s = sync_store();
+        let t = saved(s.save_template(None, "Plan", "# Plan", None).unwrap());
+        ack_templates(&mut s);
+        let out = s.save_template(Some(&t.id), "  Plan ", "# Plan\n", Some(t.updated_at)).unwrap();
+        assert!(matches!(out, SaveOutcome::Unchanged { .. }), "{out:?}");
+        assert!(template_rows(&s).is_empty(), "nothing queued");
+        assert_eq!(wire(&t, &s).updated_at, t.updated_at, "and no fresh clock");
+    }
+
+    /// M2's other half: the editor carries the `updatedAt` it opened on, and a save over a
+    /// row that moved on since is a conflict — nothing written, nothing queued.
+    #[test]
+    fn a_save_over_a_newer_stored_row_is_a_conflict() {
+        let mut s = sync_store();
+        let t = saved(s.save_template(None, "Plan", "# Plan", None).unwrap());
+        ack_templates(&mut s);
+        let mut remote = wire(&t, &s);
+        remote.body = "# Plan, from the iPad".into();
+        remote.updated_at = t.updated_at + 5_000;
+        s.apply_remote_with_templates(&[], &[TemplateOp::Upsert { template: remote.clone() }], None, &[], &[])
+            .unwrap();
+
+        let out = s.save_template(Some(&t.id), "Plan", "# my stale edit", Some(t.updated_at)).unwrap();
+        assert_eq!(out, SaveOutcome::Conflict);
+        assert_eq!(s.template(&t.id).unwrap().unwrap().body, "# Plan, from the iPad");
+        assert!(template_rows(&s).is_empty());
+
+        // Opened again (base = what is stored now), the save goes through, and beats what
+        // it saw even though that clock ran ahead of this one.
+        let t3 = saved(s.save_template(Some(&t.id), "Plan", "# my edit", Some(remote.updated_at)).unwrap());
+        assert!(t3.updated_at > remote.updated_at);
+    }
+
+    #[test]
+    fn delete_template_queues_a_tombstone_and_journals_while_configured_but_off() {
+        let mut s = sync_store();
+        let a = saved(s.save_template(None, "A", "a", None).unwrap());
+        let b = saved(s.save_template(None, "B", "b", None).unwrap());
+        ack_templates(&mut s);
+        assert!(s.delete_template(&a.id).unwrap());
+        assert_eq!(template_rows(&s), vec![(a.id.clone(), true)]);
+        assert!(s.template(&a.id).unwrap().is_none());
+
+        // Configured but OFF: the delete still journals, exactly as a node's does.
+        s.set_setting(crate::sync::URL_KEY, "https://hub.example").unwrap();
+        s.set_sync_enabled(false).unwrap();
+        ack_templates(&mut s);
+        assert!(s.delete_template(&b.id).unwrap());
+        assert_eq!(template_rows(&s), vec![(b.id.clone(), true)]);
+        // A save while off queues nothing — it is re-offered when sync comes back on.
+        let c = saved(s.save_template(None, "C", "c", None).unwrap());
+        assert_eq!(template_rows(&s), vec![(b.id.clone(), true)]);
+        // Deleting what is already gone is no error and queues nothing more.
+        assert!(!s.delete_template(&b.id).unwrap());
+        assert_eq!(template_rows(&s).len(), 1);
+
+        s.set_sync_enabled(true).unwrap();
+        assert!(template_rows(&s).contains(&(c.id.clone(), false)), "re-enabling re-offers it");
+        assert!(template_rows(&s).contains(&(b.id.clone(), true)), "and keeps the tombstone");
+        assert_eq!(s.pending_count(), 2, "pending counts the template outbox");
+
+        // A store that was never configured journals nothing.
+        let mut plain = mem_store();
+        let x = saved(plain.save_template(None, "X", "x", None).unwrap());
+        plain.delete_template(&x.id).unwrap();
+        assert_eq!(plain.template_outbox_count(), 0);
+    }
+
+    #[test]
+    fn apply_remote_merges_templates_without_queueing() {
+        let mut s = sync_store();
+        let undo_depth = s.undo_stack.len();
+        let hub = WireTemplate {
+            id: "New-Feature-Plan".into(),
+            name: "Plan".into(),
+            body: "# Plan".into(),
+            created_at: 1,
+            updated_at: 5_000,
+        };
+        let up = |t: &WireTemplate| TemplateOp::Upsert { template: t.clone() };
+        s.apply_remote_with_templates(&[], &[up(&hub)], Some(7), &[], &[]).unwrap();
+        assert_eq!(crate::templates::get_wire(&s.db, &hub.id).unwrap(), Some(hub.clone()));
+        assert_eq!(s.template_outbox_count(), 0, "echoing the hub back is a sync loop");
+        assert_eq!(s.undo_stack.len(), undo_depth, "and it is not an undo step");
+        assert_eq!(s.sync_cursor(), Some(7), "the cursor rides the same transaction");
+
+        // An older copy loses; a newer delete removes it, still queueing nothing.
+        let older = WireTemplate { body: "# older".into(), updated_at: 4_000, ..hub.clone() };
+        s.apply_remote_with_templates(&[], &[up(&older)], None, &[], &[]).unwrap();
+        assert_eq!(s.template(&hub.id).unwrap().unwrap().body, "# Plan");
+        s.apply_remote_with_templates(
+            &[],
+            &[TemplateOp::Delete { id: hub.id.clone(), deleted_at: 6_000 }],
+            None,
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(s.template(&hub.id).unwrap().is_none());
+        assert_eq!(s.template_outbox_count(), 0);
+
+        // What this device would refuse to save is skipped, never stored: an id that
+        // would break the menu route, a body not in its stored form — and an op type
+        // this build does not know.
+        let colon = WireTemplate { id: "a:b".into(), ..hub.clone() };
+        let untrimmed = WireTemplate { id: "untrimmed".into(), body: "# x\n".into(), ..hub.clone() };
+        s.apply_remote_with_templates(&[], &[up(&colon), up(&untrimmed), TemplateOp::Unknown], None, &[], &[])
+            .unwrap();
+        assert!(s.templates().is_empty(), "{:?}", s.templates());
+    }
+
+    /// A delete still in the template outbox is this device's tombstone: the hub, not yet
+    /// told, sends the template back at its old clock and it must stay gone — while an
+    /// edit made AFTER the delete legitimately brings it back.
+    #[test]
+    fn a_pending_template_delete_is_a_local_tombstone() {
+        let mut s = sync_store();
+        let t = saved(s.save_template(None, "Plan", "# Plan", None).unwrap());
+        let before = wire(&t, &s);
+        ack_templates(&mut s);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        s.delete_template(&t.id).unwrap();
+        let deleted_at = match &s.template_outbox_batch(1).unwrap()[0].op {
+            TemplateOp::Delete { deleted_at, .. } => *deleted_at,
+            other => panic!("{other:?}"),
+        };
+
+        s.apply_remote_with_templates(&[], &[TemplateOp::Upsert { template: before.clone() }], None, &[], &[])
+            .unwrap();
+        assert!(s.template(&t.id).unwrap().is_none(), "the pull must not undo a queued delete");
+
+        let newer = WireTemplate { body: "# kept".into(), updated_at: deleted_at + 1, ..before };
+        s.apply_remote_with_templates(&[], &[TemplateOp::Upsert { template: newer }], None, &[], &[])
+            .unwrap();
+        assert_eq!(s.template(&t.id).unwrap().unwrap().body, "# kept");
+    }
+
+    /// m3: a pending delete that TIES on the hub loses there (strict `>`), and the push
+    /// answers with the live row. The same plan clears that delete, so it must not be
+    /// weighed as a tombstone against its own answer — resurrection is strictly-newer, and
+    /// the row would stay dead here and alive on the hub with nothing queued to fix it.
+    /// A delete re-queued since (a newer `queued_at` than the guard) still stands.
+    #[test]
+    fn an_answered_tie_is_not_a_local_tombstone_for_templates_or_nodes() {
+        // Templates.
+        let mut s = sync_store();
+        let t = saved(s.save_template(None, "Plan", "# Plan", None).unwrap());
+        let live = wire(&t, &s);
+        ack_templates(&mut s);
+        s.delete_template(&t.id).unwrap();
+        let row = s.template_outbox_batch(1).unwrap().remove(0);
+        let TemplateOp::Delete { deleted_at, .. } = row.op else { panic!() };
+        let current = WireTemplate { body: "# edited in the same ms".into(), updated_at: deleted_at, ..live };
+        let answer = [TemplateOp::Upsert { template: current }];
+
+        // Re-queued since (the guard is older than the row): still a tombstone.
+        s.apply_remote_with_templates(&[], &answer, None, &[], &[(t.id.clone(), row.queued_at - 1)])
+            .unwrap();
+        assert!(s.template(&t.id).unwrap().is_none(), "a delete re-queued since still stands");
+        // Answered (the guard covers the row): the hub's row is the truth.
+        s.apply_remote_with_templates(&[], &answer, None, &[], &[(t.id.clone(), row.queued_at)])
+            .unwrap();
+        assert_eq!(s.template(&t.id).unwrap().unwrap().body, "# edited in the same ms");
+        assert_eq!(s.template_outbox_count(), 0);
+
+        // Nodes, the same.
+        let mut s = sync_store();
+        let (_, a) = s.append_root(NodeKind::BulletPoint).unwrap();
+        let a = a.new_node.unwrap();
+        let image = WireNode::from(s.get(a).unwrap());
+        let acked: Vec<(Uuid, i64)> = s.outbox_batch(10).unwrap().iter().map(|r| (r.node_id, r.queued_at)).collect();
+        s.apply_remote(&[], None, &acked).unwrap();
+        s.delete(a).unwrap();
+        let row = s.outbox_batch(1).unwrap().remove(0);
+        let WireOp::Delete { deleted_at, .. } = row.op else { panic!() };
+        let mut current = image;
+        current.text = "edited in the same ms".into();
+        current.updated_at = deleted_at;
+        current.structure_updated_at = current.structure_updated_at.min(deleted_at);
+        let answer = [WireOp::upsert(current)];
+        s.apply_remote(&answer, None, &[(a, row.queued_at - 1)]).unwrap();
+        assert!(s.get(a).is_none(), "a node delete re-queued since still stands");
+        s.apply_remote(&answer, None, &[(a, row.queued_at)]).unwrap();
+        assert_eq!(s.get(a).map(|n| n.text.as_str()), Some("edited in the same ms"));
+        assert_eq!(s.outbox_count(), 0);
     }
 
     #[test]

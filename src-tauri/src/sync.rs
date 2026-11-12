@@ -4,8 +4,8 @@
 //! **The load-bearing rule of this file: no network I/O ever happens while the store
 //! mutex is held.** The mutex is what every keystroke's `set_text` waits on, so a single
 //! hung request under it would freeze typing in every window until the timeout expired.
-//! Each cycle therefore takes the lock three times — read the cursor, apply the pull,
-//! process the push results — and does its HTTP between them.
+//! Each cycle therefore takes the lock only between requests — once per pulled page, once
+//! to read both outboxes, once to process the push results — and does its HTTP between.
 //!
 //! It follows the auto-archive precedent (`std::thread` + lock + `emit_delta`) rather
 //! than introducing an async runtime into the app process.
@@ -14,7 +14,7 @@ use crate::commands::StoreState;
 use crate::store::Store;
 use promptflow_core::wire::{
     order_parents_first, ChangesResponse, Current, ErrorResponse, Outcome, PushRequest,
-    PushResponse, Reason, SnapshotResponse, WireOp, CONFIRM_MASS_DELETE_HEADER,
+    PushResponse, Reason, SnapshotResponse, TemplateOp, WireOp, CONFIRM_MASS_DELETE_HEADER,
     PROTOCOL_VERSION,
 };
 use serde::Serialize;
@@ -38,8 +38,21 @@ const DEBOUNCE: Duration = Duration::from_secs(2);
 /// Idle poll. v1 has no push channel; a WebSocket ping is the Phase 5 nicety.
 const IDLE_POLL: Duration = Duration::from_secs(30);
 /// Ops per push. Well under Cloudflare's 100 MB body cap with room to spare, and small
-/// enough that a first-configuration seed of a big outline makes visible progress.
+/// enough that a first-configuration seed of a big outline makes visible progress. A
+/// batch of very long prompts can still pass the hub's own 32 MiB limit; its 413 halves
+/// the request (`halved`) rather than failing the cycle.
 const PUSH_BATCH: usize = 500;
+/// How much ENCODED template payload one push carries (always at least one template,
+/// however large). Measured on the JSON, not the body: escapes can inflate a 256 KB body
+/// to well over a megabyte.
+const TEMPLATE_PUSH_BYTES: usize = 1024 * 1024;
+/// How many template rows a cycle reads; the byte cap is what bounds a push.
+const TEMPLATE_BATCH_ROWS: usize = 200;
+/// The most this client reads of any one reply — a changes page, a snapshot, a push
+/// response. ureq's default is 10 MB, and a reply over it fails the read: on a pull that
+/// meant the cursor never moved and every cycle asked for the same page forever. The hub
+/// caps pages at ~4 MB, but a SNAPSHOT is the whole outline in one body.
+const MAX_REPLY_BYTES: u64 = 64 << 20;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Total per request. Cloudflare's free plan gives the origin 100 s before a 524, so
@@ -65,6 +78,9 @@ pub struct SyncStatus {
     /// Deletes waiting behind the mass-delete tripwire. Non-zero means the UI must offer
     /// the confirm-once action; nothing here is ever automatic.
     pub blocked_deletes: Option<i64>,
+    /// Something to know that is not a failure: templates the hub refused (they stay
+    /// queued and counted in `pending`), or a hub too old to take templates at all.
+    pub notice: Option<String>,
 }
 
 impl Default for SyncStatus {
@@ -77,6 +93,7 @@ impl Default for SyncStatus {
             failures: 0,
             pending: 0,
             blocked_deletes: None,
+            notice: None,
         }
     }
 }
@@ -260,8 +277,14 @@ pub fn first_configuration(app: &AppHandle) {
     if !store.sync_enabled() || store.sync_cursor().is_some() {
         return;
     }
-    match store.enqueue_all_live() {
-        Ok(n) => tracing_line(app, &format!("sync: queued {n} existing nodes for the hub")),
+    let queued = store
+        .enqueue_all_live()
+        .and_then(|n| Ok((n, store.enqueue_all_templates()?)));
+    match queued {
+        Ok((n, t)) => tracing_line(
+            app,
+            &format!("sync: queued {n} existing nodes and {t} templates for the hub"),
+        ),
         Err(e) => tracing_line(app, &format!("sync: could not seed the outbox: {e}")),
     }
 }
@@ -286,6 +309,7 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
                     s.configured = false;
                     s.error = None;
                     s.blocked_deletes = None;
+                    s.notice = None;
                 });
                 return;
             }
@@ -301,11 +325,11 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
     // would leave every window rendering an outline that no longer exists — and a
     // keystroke there sends the stale text back with a fresh clock, which wins. The 428
     // path makes this permanent, because it repeats every cycle until the user confirms.
-    let (outcome, deltas) = match run_cycle(agent, state.inner(), &cfg, cursor, confirm_mass_delete)
-    {
-        Ok(deltas) => (Ok(()), deltas),
-        Err((e, deltas)) => (Err(e), deltas),
-    };
+    let (outcome, deltas, notice) =
+        match run_cycle(agent, state.inner(), &cfg, cursor, confirm_mass_delete) {
+            Ok(c) => (Ok(()), c.deltas, c.notice),
+            Err((e, deltas)) => (Err(e), deltas, None),
+        };
     for d in deltas {
         emit(app, d);
     }
@@ -335,7 +359,7 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
         }
     }
 
-    let pending = state.lock().unwrap().outbox_count();
+    let pending = state.lock().unwrap().pending_count();
     publish(app, |s| {
         s.syncing = false;
         s.failures = 0;
@@ -343,6 +367,7 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
         s.blocked_deletes = None;
         s.last_synced_at = Some(promptflow_core::model::now_ms());
         s.pending = pending;
+        s.notice = notice;
     });
 }
 
@@ -351,6 +376,19 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
 pub enum CycleError {
     MassDelete,
     Failed(String),
+}
+
+/// What a cycle that did not fail hands back.
+#[derive(Default)]
+pub struct Cycle {
+    /// The deltas the caller must broadcast, in order.
+    pub deltas: Vec<crate::store::Delta>,
+    /// See `SyncStatus::notice`.
+    pub notice: Option<String>,
+    /// How many changes pages the pull took.
+    pub pages: usize,
+    /// How many times a 413 halved the push.
+    pub halvings: usize,
 }
 
 /// ONE sync cycle: pull → apply → push → apply the repairs that came back.
@@ -367,84 +405,99 @@ pub fn run_cycle(
     cfg: &SyncConfig,
     cursor: i64,
     confirm_mass_delete: bool,
-) -> Result<Vec<crate::store::Delta>, (CycleError, Vec<crate::store::Delta>)> {
-    let mut deltas = Vec::new();
-    // (2) PULL — no lock held.
-    let pulled = match get_changes(agent, cfg, cursor) {
-        Ok(r) => r,
-        Err(SyncError::Gone) => {
-            // The hub cannot serve our cursor (v1: only reachable if it was restored
-            // from a backup). Re-bootstrap from the snapshot, merged through the SAME
-            // apply path — a snapshot is just a very large pull.
-            let snap = match get_snapshot(agent, cfg) {
-                Ok(s) => s,
-                Err(e) => return Err((CycleError::Failed(e), deltas)),
-            };
-            let ops: Vec<WireOp> = snap.nodes.into_iter().map(WireOp::upsert).collect();
-            {
-                let mut store = state.lock().unwrap();
-                match store.apply_remote(&ops, Some(snap.latest_seq), &[]) {
-                    Ok(delta) => deltas.push(delta),
-                    Err(e) => return Err((CycleError::Failed(e), deltas)),
-                }
-                // A snapshot re-bootstrap can only ADD. `apply_remote` correctly keeps every
-                // locally-newer row, but it enqueues nothing, and the outbox is empty by
-                // construction (everything was acked before the hub lost its database). So
-                // without this, a day of work that exists only on this Mac is never offered
-                // to the hub again — and the first time any device touches one of those
-                // nodes, its older copy wins and the newer text is gone. Both ends show a
-                // healthy "last synced" throughout.
-                store.enqueue_all_live().map_err(|e| (CycleError::Failed(e), Vec::new()))?;
+) -> Result<Cycle, (CycleError, Vec<crate::store::Delta>)> {
+    let mut out = Cycle::default();
+    // (2) PULL — no lock held — and (3) APPLY, page by page. Each page lands in one lock
+    // and one SQLite transaction with ITS cursor, so a crash mid-way resumes where it
+    // stopped. While the hub says there is more, pull again at once: a device that fell
+    // behind catches up in one cycle, in pages small enough to read.
+    let mut cursor = cursor;
+    loop {
+        let pulled = match get_changes(agent, cfg, cursor) {
+            Ok(r) => r,
+            Err(SyncError::Gone) => return recover_from_snapshot(agent, state, cfg, out),
+            Err(e) => return Err((CycleError::Failed(e.to_string()), out.deltas)),
+        };
+        out.pages += 1;
+        if !pulled.ops.is_empty() || !pulled.template_ops.is_empty() || pulled.latest_seq != cursor
+        {
+            let ops: Vec<WireOp> = pulled.ops.into_iter().map(|e| e.op).collect();
+            let template_ops: Vec<TemplateOp> =
+                pulled.template_ops.into_iter().map(|e| e.op).collect();
+            let applied = state.lock().unwrap().apply_remote_with_templates(
+                &ops,
+                &template_ops,
+                Some(pulled.latest_seq),
+                &[],
+                &[],
+            );
+            match applied {
+                Ok(d) => out.deltas.push(d),
+                Err(e) => return Err((CycleError::Failed(e), out.deltas)),
             }
-            nudge(Nudge::Now);
-            return Ok(deltas);
         }
-        Err(e) => return Err((CycleError::Failed(e.to_string()), deltas)),
-    };
-
-    // (3) APPLY — one lock, one SQLite transaction covering the ops AND the cursor.
-    if !pulled.ops.is_empty() || pulled.latest_seq != cursor {
-        let ops: Vec<WireOp> = pulled.ops.into_iter().map(|e| e.op).collect();
-        let delta = {
-            let mut store = state.lock().unwrap();
-            match store.apply_remote(&ops, Some(pulled.latest_seq), &[]) {
-                Ok(d) => d,
-                Err(e) => return Err((CycleError::Failed(e), deltas)),
-            }
-        };
-        deltas.push(delta);
+        // A page that claims more but did not move the cursor would spin; leave the rest
+        // to the next cycle instead.
+        let advanced = pulled.latest_seq > cursor;
+        cursor = pulled.latest_seq;
+        if !pulled.has_more || !advanced {
+            break;
+        }
     }
 
-    // (4) Snapshot the outbox under the lock, release, PUSH.
-    let (batch, pending) = {
+    // (4) Snapshot both outboxes under the lock, release, PUSH. A cycle with nodes OR
+    // templates to send pushes; one with neither is done.
+    let (batch, pending, template_rows) = {
         let store = state.lock().unwrap();
-        let batch = match store.outbox_batch(PUSH_BATCH) {
-            Ok(b) => b,
-            Err(e) => return Err((CycleError::Failed(e), deltas)),
-        };
-        let pending = match store.outbox_pending_ids() {
-            Ok(p) => p,
-            Err(e) => return Err((CycleError::Failed(e), deltas)),
-        };
-        (batch, pending)
+        let read = store.outbox_batch(PUSH_BATCH).and_then(|b| {
+            Ok((
+                b,
+                store.outbox_pending_ids()?,
+                store.template_outbox_batch(TEMPLATE_BATCH_ROWS)?,
+            ))
+        });
+        match read {
+            Ok(r) => r,
+            Err(e) => return Err((CycleError::Failed(e), out.deltas)),
+        }
     };
-    if batch.is_empty() {
-        return Ok(deltas);
-    }
-    let ops = plan_push(&batch, &pending, batch.len() == PUSH_BATCH);
-    if ops.is_empty() {
-        // Unreachable in practice (a partial batch IS the whole queue, so nothing can
-        // defer), but if it ever happens the idle poll retries — never spin here.
-        return Ok(deltas);
-    }
-    let shipped = ops.len();
-    let response = match push(agent, cfg, ops, confirm_mass_delete) {
-        Ok(r) => r,
-        // NEVER retried automatically. The UI surfaces the count and offers a
-        // confirm-once action, which is the only thing that sets the header.
-        Err(SyncError::MassDelete) => return Err((CycleError::MassDelete, deltas)),
-        Err(e) => return Err((CycleError::Failed(e.to_string()), deltas)),
+    let mut node_ops = if batch.is_empty() {
+        Vec::new()
+    } else {
+        plan_push(&batch, &pending, batch.len() == PUSH_BATCH)
     };
+    let mut template_ops: Vec<TemplateOp> = template_rows
+        [..templates_within(&template_rows, TEMPLATE_PUSH_BYTES)]
+        .iter()
+        .map(|r| r.op.clone())
+        .collect();
+    if node_ops.is_empty() && template_ops.is_empty() {
+        // Nothing queued — or, unreachably, a partial node batch that deferred everything
+        // (a partial batch IS the whole queue); the idle poll retries, never spin here.
+        return Ok(out);
+    }
+    let response = loop {
+        match push(agent, cfg, &node_ops, &template_ops, confirm_mass_delete) {
+            Ok(r) => break r,
+            // Over the hub's body limit: send the first half and leave the rest queued.
+            // `node_ops` is parents-first, so a prefix never strands a child its parent
+            // is not in front of. One op that is too large on its own is a real failure.
+            Err(SyncError::TooLarge) => match halved(node_ops.len(), template_ops.len()) {
+                Some((n, t)) => {
+                    node_ops.truncate(n);
+                    template_ops.truncate(t);
+                    out.halvings += 1;
+                }
+                None => return Err((CycleError::Failed(explain(413, "")), out.deltas)),
+            },
+            // NEVER retried automatically. The UI surfaces the count and offers a
+            // confirm-once action, which is the only thing that sets the header.
+            Err(SyncError::MassDelete) => return Err((CycleError::MassDelete, out.deltas)),
+            Err(e) => return Err((CycleError::Failed(e.to_string()), out.deltas)),
+        }
+    };
+    let shipped = node_ops.len();
+    let shipped_templates = template_ops.len();
 
     // (5) Re-take the lock: every named op leaves the outbox (unless re-queued since —
     // that is what the `queued_at` guard is for), and every `current` is applied through
@@ -474,21 +527,178 @@ pub fn run_cycle(
             None => {}
         }
     }
-    let delta = {
-        let mut store = state.lock().unwrap();
-        match store.apply_remote(&repairs, None, &clear) {
-            Ok(d) => d,
-            Err(e) => return Err((CycleError::Failed(e), deltas)),
-        }
-    };
-    deltas.push(delta);
+    let shipped_rows = &template_rows[..shipped_templates];
+    let (template_clear, template_repairs, notice) =
+        template_answers(shipped_rows, &response.template_results);
+    out.notice = notice;
+    let applied = state.lock().unwrap().apply_remote_with_templates(
+        &repairs,
+        &template_repairs,
+        None,
+        &clear,
+        &template_clear,
+    );
+    match applied {
+        Ok(d) => out.deltas.push(d),
+        Err(e) => return Err((CycleError::Failed(e), out.deltas)),
+    }
 
-    // More queued than one batch could carry — or rows deferred behind their parents —
-    // come straight back for the rest.
-    if batch.len() == PUSH_BATCH || shipped < batch.len() {
+    // More queued than one batch could carry — or rows deferred behind their parents, or
+    // cut by a 413 — come straight back for the rest. Templates only when this push
+    // CLEARED one: a hub that cannot take them (too old, or refusing one) answers the
+    // same way every time, and "rows remain → go again" would then upload the same bytes
+    // back to back forever. The idle poll retries those.
+    if come_back_now(
+        (batch.len(), shipped),
+        (template_rows.len(), shipped_templates, template_clear.len()),
+    ) {
         nudge(Nudge::Now);
     }
-    Ok(deltas)
+    Ok(out)
+}
+
+/// Whether a push leaves work that should go at once rather than at the next poll.
+/// `nodes` is (rows read, ops shipped); `templates` is (rows read, ops shipped, rows the
+/// answer cleared). Nodes: a full batch, or rows deferred or cut by a 413. Templates: rows
+/// left behind AND at least one cleared — see the comment at the call.
+fn come_back_now(nodes: (usize, usize), templates: (usize, usize, usize)) -> bool {
+    let (read, shipped) = nodes;
+    let more_nodes = read == PUSH_BATCH || shipped < read;
+    let (t_read, t_shipped, t_cleared) = templates;
+    let more_templates =
+        t_cleared > 0 && (t_shipped < t_read || t_read == TEMPLATE_BATCH_ROWS);
+    more_nodes || more_templates
+}
+
+/// The 410 path: the hub cannot serve our cursor (v1: only reachable if it was restored
+/// from a backup). Re-bootstrap from the snapshot, merged through the SAME apply path — a
+/// snapshot is just a very large pull — templates included.
+fn recover_from_snapshot(
+    agent: &ureq::Agent,
+    state: &StoreState,
+    cfg: &SyncConfig,
+    mut out: Cycle,
+) -> Result<Cycle, (CycleError, Vec<crate::store::Delta>)> {
+    let snap = match get_snapshot(agent, cfg) {
+        Ok(s) => s,
+        Err(e) => return Err((CycleError::Failed(e), out.deltas)),
+    };
+    let ops: Vec<WireOp> = snap.nodes.into_iter().map(WireOp::upsert).collect();
+    let template_ops: Vec<TemplateOp> = snap
+        .templates
+        .into_iter()
+        .map(|template| TemplateOp::Upsert { template })
+        .collect();
+    {
+        let mut store = state.lock().unwrap();
+        match store.apply_remote_with_templates(&ops, &template_ops, Some(snap.latest_seq), &[], &[])
+        {
+            Ok(delta) => out.deltas.push(delta),
+            Err(e) => return Err((CycleError::Failed(e), out.deltas)),
+        }
+        // A snapshot re-bootstrap can only ADD. `apply_remote` correctly keeps every
+        // locally-newer row, but it enqueues nothing, and the outbox is empty by
+        // construction (everything was acked before the hub lost its database). So
+        // without this, a day of work that exists only on this Mac is never offered to the
+        // hub again — and the first time any device touches one of those nodes, or one of
+        // those templates, its older copy wins and the newer one is gone. Both ends show a
+        // healthy "last synced" throughout. (The merge above is already committed, so its
+        // deltas go out even if this fails.)
+        let reoffered = store.enqueue_all_live().and_then(|_| store.enqueue_all_templates());
+        if let Err(e) = reoffered {
+            return Err((CycleError::Failed(e), out.deltas));
+        }
+    }
+    nudge(Nudge::Now);
+    Ok(out)
+}
+
+/// How many of the queued templates fit one push: in queue order while their ENCODED size
+/// stays within `cap`, and always at least one, however large — a template bigger than
+/// the cap must still be able to go.
+fn templates_within(rows: &[crate::persist::TemplateOutboxRow], cap: usize) -> usize {
+    let mut total = 0usize;
+    let mut n = 0;
+    for r in rows {
+        let size = serde_json::to_vec(&r.op).map_or(usize::MAX, |v| v.len());
+        if n > 0 && total.saturating_add(size) > cap {
+            break;
+        }
+        total = total.saturating_add(size);
+        n += 1;
+    }
+    n
+}
+
+/// After a 413: the first half of the request — nodes first, then templates — or `None`
+/// when it is down to one op and there is nothing left to halve.
+fn halved(nodes: usize, templates: usize) -> Option<(usize, usize)> {
+    let total = nodes + templates;
+    if total <= 1 {
+        return None;
+    }
+    let keep = total / 2;
+    let n = nodes.min(keep);
+    Some((n, keep - n))
+}
+
+/// What a push's `templateResults` mean for the queue: which rows to clear (each under
+/// the `queued_at` it was read with), which `current`s to merge, and what — if anything —
+/// to tell the user.
+///
+/// The node rule, with one difference that follows from it: a rejection that carries NO
+/// `current` stays queued. For nodes that is only a clock-skew rejection; for templates it
+/// is also `invalid` (the hub enforces the client's own rules, so only a build from a
+/// different set of rules reaches it). Clearing either would drop the change from the
+/// queue having reached nobody while the panel reported a clean sync; kept, it stays in
+/// "N waiting" and the notice says why. A hub that answered NO template results to a push
+/// that sent some predates templates, and is named as such.
+fn template_answers(
+    shipped: &[crate::persist::TemplateOutboxRow],
+    results: &[promptflow_core::wire::TemplateResult],
+) -> (Vec<(String, i64)>, Vec<TemplateOp>, Option<String>) {
+    let queued: std::collections::HashMap<&str, i64> = shipped
+        .iter()
+        .map(|r| (r.template_id.as_str(), r.queued_at))
+        .collect();
+    let mut clear = Vec::new();
+    let mut repairs = Vec::new();
+    let mut refused: Vec<String> = Vec::new();
+    for r in results {
+        let stays = r.outcome == Outcome::Rejected && r.current.is_none();
+        if stays {
+            let name = shipped
+                .iter()
+                .find(|row| row.template_id == r.id)
+                .and_then(|row| match &row.op {
+                    TemplateOp::Upsert { template } => Some(template.name.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| r.id.clone());
+            let why = match r.reason {
+                Some(Reason::ClockSkew) => "this Mac's clock is far ahead of the server's",
+                _ => "the server will not accept it",
+            };
+            refused.push(format!("“{name}” ({why})"));
+        } else if let Some(at) = queued.get(r.id.as_str()) {
+            clear.push((r.id.clone(), *at));
+        }
+        if let Some(c) = &r.current {
+            repairs.push(c.clone().into_op());
+        }
+    }
+    let notice = if !shipped.is_empty() && results.is_empty() {
+        Some(format!(
+            "The sync server predates template sync, so {} template{} cannot be sent until it is updated.",
+            shipped.len(),
+            if shipped.len() == 1 { "" } else { "s" }
+        ))
+    } else if !refused.is_empty() {
+        Some(format!("A template could not sync: {}.", refused.join(", ")))
+    } else {
+        None
+    };
+    (clear, repairs, notice)
 }
 
 /// What actually ships from a drained batch. An upsert whose parent has a pending
@@ -543,6 +753,8 @@ enum SyncError {
     /// pending-delete count, which is the number the user actually cares about (and the
     /// one that stays true while they think about it).
     MassDelete,
+    /// 413: the push body is over the hub's limit. The caller halves the batch.
+    TooLarge,
     Message(String),
 }
 
@@ -551,6 +763,7 @@ impl std::fmt::Display for SyncError {
         match self {
             SyncError::Gone => write!(f, "the hub could not serve our position in its log"),
             SyncError::MassDelete => write!(f, "deletions need confirming"),
+            SyncError::TooLarge => write!(f, "{}", explain(413, "")),
             SyncError::Message(m) => write!(f, "{m}"),
         }
     }
@@ -578,7 +791,7 @@ fn explain(status: u16, body: &str) -> String {
     match status {
         401 => "sync credentials rejected — check the bearer token".into(),
         403 => "Cloudflare Access refused the request — check the service token (it expires yearly)".into(),
-        413 => "this outline is too large to sync in one request".into(),
+        413 => "a single change is larger than the sync server will accept".into(),
         502 | 503 | 504 => "the sync server is not answering — it may be down or the office may be offline".into(),
         _ => {
             let detail = serde_json::from_str::<ErrorResponse>(body)
@@ -604,13 +817,21 @@ fn get_changes(
         req = req.header(k, &v);
     }
     match req.call() {
-        Ok(mut res) => res
-            .body_mut()
-            .read_json::<ChangesResponse>()
+        Ok(mut res) => read_reply::<ChangesResponse>(&mut res)
             .map_err(|e| SyncError::Message(format!("could not read the hub's reply: {e}"))),
         Err(ureq::Error::StatusCode(410)) => Err(SyncError::Gone),
         Err(e) => Err(SyncError::Message(transport(e))),
     }
+}
+
+/// Every reply is read with `MAX_REPLY_BYTES`, not ureq's 10 MB default.
+fn read_reply<T: serde::de::DeserializeOwned>(
+    res: &mut ureq::http::Response<ureq::Body>,
+) -> Result<T, ureq::Error> {
+    res.body_mut()
+        .with_config()
+        .limit(MAX_REPLY_BYTES)
+        .read_json::<T>()
 }
 
 fn get_snapshot(agent: &ureq::Agent, cfg: &SyncConfig) -> Result<SnapshotResponse, String> {
@@ -618,24 +839,23 @@ fn get_snapshot(agent: &ureq::Agent, cfg: &SyncConfig) -> Result<SnapshotRespons
     for (k, v) in auth_headers(cfg) {
         req = req.header(k, &v);
     }
-    req.call()
-        .map_err(transport)?
-        .body_mut()
-        .read_json::<SnapshotResponse>()
+    let mut res = req.call().map_err(transport)?;
+    read_reply::<SnapshotResponse>(&mut res)
         .map_err(|e| format!("could not read the hub's snapshot: {e}"))
 }
 
 fn push(
     agent: &ureq::Agent,
     cfg: &SyncConfig,
-    ops: Vec<WireOp>,
+    ops: &[WireOp],
+    template_ops: &[TemplateOp],
     confirm_mass_delete: bool,
 ) -> Result<PushResponse, SyncError> {
     let body = PushRequest {
         protocol_version: PROTOCOL_VERSION,
         device_id: cfg.device_id.clone(),
-        ops,
-        template_ops: Vec::new(),
+        ops: ops.to_vec(),
+        template_ops: template_ops.to_vec(),
     };
     let mut req = agent.post(&format!("{}/v1/push", cfg.url));
     for (k, v) in auth_headers(cfg) {
@@ -645,11 +865,10 @@ fn push(
         req = req.header(CONFIRM_MASS_DELETE_HEADER, "true");
     }
     match req.send_json(&body) {
-        Ok(mut res) => res
-            .body_mut()
-            .read_json::<PushResponse>()
+        Ok(mut res) => read_reply::<PushResponse>(&mut res)
             .map_err(|e| SyncError::Message(format!("could not read the hub's reply: {e}"))),
         Err(ureq::Error::StatusCode(428)) => Err(SyncError::MassDelete),
+        Err(ureq::Error::StatusCode(413)) => Err(SyncError::TooLarge),
         Err(ureq::Error::StatusCode(code)) => Err(SyncError::Message(explain(code, ""))),
         Err(e) => Err(SyncError::Message(transport(e))),
     }
@@ -713,6 +932,109 @@ mod tests {
             WireOp::Upsert { node } => assert_eq!(node.id, other.id),
             other => panic!("expected the root upsert, got {other:?}"),
         }
+    }
+
+    fn template_row(id: &str, body_len: usize, queued_at: i64) -> crate::persist::TemplateOutboxRow {
+        crate::persist::TemplateOutboxRow {
+            template_id: id.into(),
+            op: TemplateOp::Upsert {
+                template: promptflow_core::wire::WireTemplate {
+                    id: id.into(),
+                    name: format!("Name {id}"),
+                    body: "x".repeat(body_len),
+                    created_at: 1,
+                    updated_at: 1,
+                },
+            },
+            queued_at,
+        }
+    }
+
+    /// The template push rule: by ENCODED size, in queue order, and always at least one
+    /// — a template bigger than the cap must still be able to go.
+    #[test]
+    fn templates_ship_by_encoded_bytes_and_always_at_least_one() {
+        let rows: Vec<_> = (0..5).map(|i| template_row(&format!("t{i}"), 300_000, i)).collect();
+        assert_eq!(templates_within(&rows, TEMPLATE_PUSH_BYTES), 3, "3 × ~300 KB fit 1 MiB");
+        assert_eq!(templates_within(&rows, 10), 1, "one always ships");
+        assert_eq!(templates_within(&[], TEMPLATE_PUSH_BYTES), 0);
+        // Escapes count: 256 KB of quotes encodes to twice that.
+        let mut quoted = template_row("q", 0, 0);
+        if let TemplateOp::Upsert { template } = &mut quoted.op {
+            template.body = "\"".repeat(256 * 1024);
+        }
+        let rows = vec![quoted, template_row("a", 300_000, 1), template_row("b", 300_000, 2)];
+        assert_eq!(templates_within(&rows, TEMPLATE_PUSH_BYTES), 2, "the escaped body weighs 512 KB");
+    }
+
+    /// M5: templates come straight back for more only when this push CLEARED one. A hub
+    /// that cannot take them (too old, or refusing one) answers the same way every time,
+    /// and "rows remain → go again" would upload the same megabyte back to back forever.
+    #[test]
+    fn templates_come_straight_back_only_after_progress() {
+        // 5 queued, 3 shipped (the byte cap), all 3 cleared: more remain, go again.
+        assert!(come_back_now((0, 0), (5, 3, 3)));
+        // The same, but nothing cleared (an old hub; every one refused): wait for the poll.
+        assert!(!come_back_now((0, 0), (5, 3, 0)));
+        // Everything shipped and cleared: done.
+        assert!(!come_back_now((0, 0), (3, 3, 3)));
+        // A full read of rows is "maybe more" even when all of them shipped.
+        assert!(come_back_now((0, 0), (TEMPLATE_BATCH_ROWS, TEMPLATE_BATCH_ROWS, 1)));
+        // Nodes keep their rule: a full batch, or fewer shipped than read (deferred, or
+        // cut by a 413).
+        assert!(come_back_now((PUSH_BATCH, PUSH_BATCH), (0, 0, 0)));
+        assert!(come_back_now((40, 20), (0, 0, 0)));
+        assert!(!come_back_now((40, 40), (0, 0, 0)));
+    }
+
+    /// A 413 halves the request — nodes first, then templates — and never below one op.
+    #[test]
+    fn a_413_halves_the_request_but_never_below_one_op() {
+        assert_eq!(halved(500, 0), Some((250, 0)));
+        assert_eq!(halved(3, 2), Some((2, 0)));
+        assert_eq!(halved(1, 3), Some((1, 1)));
+        assert_eq!(halved(0, 2), Some((0, 1)));
+        assert_eq!(halved(1, 0), None);
+        assert_eq!(halved(0, 1), None);
+        // Repeated halving always reaches a single op.
+        let (mut n, mut t) = (500, 7);
+        while let Some((a, b)) = halved(n, t) {
+            assert!(a + b >= 1 && a + b < n + t);
+            (n, t) = (a, b);
+        }
+        assert_eq!(n + t, 1);
+    }
+
+    /// The template answers: every named op clears except a rejection with nothing to
+    /// converge to (it stays queued, and is named), every `current` is merged, and a hub
+    /// that answered nothing for templates it was sent is a hub that predates them.
+    #[test]
+    fn template_answers_clear_merge_and_name_what_stays() {
+        use promptflow_core::wire::{TemplateCurrent, TemplateResult, TemplateTombstone};
+        let shipped = vec![template_row("a", 1, 10), template_row("b", 1, 11), template_row("c", 1, 12), template_row("d", 1, 13)];
+        let results = vec![
+            TemplateResult { id: "a".into(), outcome: Outcome::Applied, reason: None, current: None },
+            TemplateResult {
+                id: "b".into(),
+                outcome: Outcome::Rejected,
+                reason: Some(Reason::Tombstone),
+                current: Some(TemplateCurrent::Tombstone(TemplateTombstone { id: "b".into(), deleted_at: 9 })),
+            },
+            TemplateResult { id: "c".into(), outcome: Outcome::Rejected, reason: Some(Reason::Invalid), current: None },
+            TemplateResult { id: "d".into(), outcome: Outcome::Rejected, reason: Some(Reason::ClockSkew), current: None },
+        ];
+        let (clear, repairs, notice) = template_answers(&shipped, &results);
+        assert_eq!(clear, vec![("a".to_string(), 10), ("b".to_string(), 11)]);
+        assert_eq!(repairs, vec![TemplateOp::Delete { id: "b".into(), deleted_at: 9 }]);
+        let notice = notice.expect("what stays queued is named");
+        assert!(notice.contains("Name c") && notice.contains("Name d"), "{notice}");
+
+        // A hub that predates templates answers none of them.
+        let (clear, repairs, notice) = template_answers(&shipped, &[]);
+        assert!(clear.is_empty() && repairs.is_empty());
+        assert!(notice.unwrap().contains("predates template sync"));
+        // And a push that sent none says nothing.
+        assert_eq!(template_answers(&[], &[]).2, None);
     }
 
     #[test]
