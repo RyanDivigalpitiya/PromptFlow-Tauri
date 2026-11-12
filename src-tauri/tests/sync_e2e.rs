@@ -197,6 +197,30 @@ impl HubProcess {
         self.spawn();
     }
 
+    /// The mandatory last step of a restore: `promptflow-sync --mark-restored` on the
+    /// stopped hub's database. Restarts it afterwards.
+    fn mark_restored(&mut self) {
+        self.stop();
+        let out = Command::new(&self.bin)
+            .arg("--mark-restored")
+            .env("HOME", &self.home)
+            .output()
+            .expect("could not run --mark-restored");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        self.spawn();
+    }
+
+    /// Reach under the hub, with it stopped, and run `sql` on its database file — for the
+    /// one kind of test that needs a database no endpoint would produce.
+    fn with_db_stopped(&mut self, sql: &str) {
+        self.stop();
+        rusqlite::Connection::open(self.db_dir().join("sync.sqlite"))
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+        self.spawn();
+    }
+
     fn get(&self, path: &str) -> serde_json::Value {
         let mut res = agent()
             .get(&format!("{}{path}", self.url))
@@ -1572,7 +1596,13 @@ fn a_seeder_shaped_like_ryans_store_seeds_without_tripping_the_wire() {
     let old_device = mac.with(|s| s.device_id().unwrap());
 
     mac.seed().unwrap();
-    let mut cycles = 0;
+    // The seed's own cycle: 1225 — the August hub's cursor — is GONE, not carried (kept,
+    // the very next pull would ask the fresh hub for `since=1225` and meet a 410).
+    let first = mac.try_sync().unwrap_or_else(|e| panic!("the seed cycle: {e:?}"));
+    assert_eq!(first.seeded, Some(live));
+    assert_eq!(mac.with(|s| s.sync_cursor()), None, "the stale cursor was cleared, not kept");
+    assert!(!first.deltas.iter().any(|d| !d.ops.is_empty()), "no snapshot merge, no 410");
+    let mut cycles = 1;
     loop {
         match mac.try_sync() {
             Ok(c) => {
@@ -1591,8 +1621,7 @@ fn a_seeder_shaped_like_ryans_store_seeds_without_tripping_the_wire() {
     assert_eq!(h.live_nodes as usize, live);
     assert_eq!(h.live_templates, 2, "the two shipped templates");
     assert_ne!(mac.with(|s| s.device_id().unwrap()), old_device, "a fresh device id");
-    // The cursor is the NEW hub's: 1225 was dropped, not carried (no 410 needed).
-    assert!(mac.with(|s| s.sync_cursor()).unwrap() <= h.latest_seq);
+    assert!(mac.with(|s| s.sync_cursor()).is_none_or(|c| c <= h.latest_seq));
     // And the migrated pane order travelled whole.
     let joiner = Device::fresh("ipad", &hub.url);
     joiner.join().unwrap();
@@ -1782,7 +1811,9 @@ fn a_same_hub_restore_410_re_offers_on_seeded_and_joined() {
     }
 
     hub.restore_db(&saved);
+    hub.mark_restored(); // the procedure's mandatory last step
     assert_eq!(hub.health().hub_id, id, "a restore is the same hub");
+    assert_eq!(hub.health().restore_gen, Some(1));
     assert!(hub.snapshot().nodes.iter().all(|n| n.id != m && n.id != i), "the restore lost them");
 
     // Both come back before either has pushed (a device that comes back AFTER another
@@ -1857,4 +1888,153 @@ fn a_cycle_in_flight_across_configure_is_abandoned() {
     });
     assert!(r.is_ok(), "{:?}", r.map(|_| ()));
     assert!(hub.snapshot().nodes.iter().all(|n| n.id != later), "the gate held the push");
+}
+
+// MARK: - The hub's identity and restore generation, revisited
+
+/// An answer that names NO hub (an older build put back on the same database, say) fails
+/// that cycle — nothing is pushed — and nothing more: the device does not stop, and once
+/// the answers name its hub again it simply carries on and sends what it held.
+#[test]
+fn a_hub_answering_without_its_identity_fails_the_cycle_but_never_stops_the_device() {
+    let mut hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    typed(&mac, "before");
+    mac.sync();
+    let id = hub.health().hub_id.unwrap();
+
+    // The database without its identity (what a pre-4.2 binary would serve it as).
+    hub.with_db_stopped("DELETE FROM meta WHERE key = 'hub_id';");
+    assert!(hub.health().hub_id.is_none(), "a database with data is never re-minted");
+    let held = typed(&mac, "typed while the hub names nobody");
+    match mac.try_sync() {
+        Err(CycleError::Failed(e)) => assert!(e.contains("did not say which hub"), "{e}"),
+        other => panic!("expected a one-cycle failure, got {:?}", other.map(|_| ())),
+    }
+    assert_eq!(mac.phase(), SyncPhase::Seeded, "not a stop");
+    assert!(hub.snapshot().nodes.iter().all(|n| n.id != held), "nothing was pushed");
+    assert!(mac.with(|s| s.outbox_count()) > 0);
+
+    // Its identity back: the next cycle carries on.
+    hub.with_db_stopped(&format!("INSERT INTO meta (key, value) VALUES ('hub_id', '{id}');"));
+    mac.sync();
+    assert!(hub.snapshot().nodes.iter().any(|n| n.id == held));
+    assert_eq!(mac.phase(), SyncPhase::Seeded);
+}
+
+/// A restore the device's cursor survives: it pushed after the backup and went quiet
+/// before its next pull, so its cursor is at or below the restored log's end and the
+/// hub still SERVES it — no 410. Before the restore generation it pulled on as if nothing
+/// had happened, and the work the restore lost (acknowledged, so no longer queued) was
+/// gone from the hub for good. Now the answers name generation 1, and the device merges
+/// the snapshot and re-offers its whole world.
+#[test]
+fn a_restore_is_caught_where_the_restored_log_still_serves_the_cursor() {
+    let mut hub = HubProcess::start();
+    let mac = seeded_mac(&hub);
+    mac.sync();
+    let saved = hub.save_db();
+    let cursor = mac.with(|s| s.sync_cursor().unwrap());
+    let lost = typed(&mac, "pushed after the backup, then the Mac went quiet");
+    let tpl = mac.with(|s| match s.save_template(None, "Lost", "# lost", None).unwrap() {
+        promptflow_tauri_lib::templates::SaveOutcome::Saved { template } => template.id,
+        other => panic!("{other:?}"),
+    });
+    mac.sync(); // pushed, acknowledged — the queue is empty again
+    assert_eq!(mac.with(|s| s.pending_count()), 0);
+    // (Its cursor did not move past the push; it is still served after the restore.)
+    mac.with(|s| s.set_setting(CURSOR_KEY, &cursor.to_string()).unwrap());
+
+    hub.restore_db(&saved);
+    hub.mark_restored();
+    assert!(hub.health().latest_seq >= cursor, "the restored log still serves the cursor");
+    assert!(hub.snapshot().nodes.iter().all(|n| n.id != lost));
+
+    let c = mac.sync_report();
+    assert!(c.come_back_now, "the new generation sent it through the snapshot");
+    assert_eq!(mac.with(|s| s.sync_restore_gen()), 1);
+    mac.sync_until_sent();
+    let snap = hub.snapshot();
+    assert!(snap.nodes.iter().any(|n| n.id == lost), "the node the restore lost is back");
+    assert!(snap.templates.iter().any(|t| t.id == tpl), "and the template");
+    assert_eq!(mac.phase(), SyncPhase::Seeded);
+    // Once is enough: the next cycle is an ordinary one.
+    assert!(!mac.sync_report().come_back_now);
+}
+
+/// A restore where ANOTHER device came back first: its re-offer regrew the restored log
+/// past this device's cursor, so this device is served too — and before, it never
+/// re-offered the work only it had (the other device had not pulled it). Now both see the
+/// new generation.
+#[test]
+fn a_restore_is_caught_after_another_device_re_offered_first() {
+    let mut hub = HubProcess::start();
+    let mac = seeded_mac(&hub);
+    let ipad = Device::fresh("ipad", &hub.url);
+    ipad.join().unwrap();
+    ipad.sync();
+    ipad.sync();
+    let saved = hub.save_db();
+
+    // After the backup: the Mac adds a lot (so its re-offer regrows the log); the iPad
+    // pulls it, then pushes one edit of its own that the Mac never pulls.
+    for i in 0..12 {
+        typed(&mac, &format!("the Mac's, after the backup {i}"));
+    }
+    mac.sync();
+    ipad.sync();
+    let only_ipad = typed(&ipad, "only the iPad has this");
+    ipad.sync();
+    let ipad_cursor = ipad.with(|s| s.sync_cursor().unwrap());
+
+    hub.restore_db(&saved);
+    hub.mark_restored();
+    // The Mac first: snapshot, re-offer, push — the log regrows.
+    mac.sync();
+    mac.sync_until_sent();
+    assert!(
+        hub.health().latest_seq >= ipad_cursor,
+        "the regrown log serves the iPad's cursor ({} < {ipad_cursor})",
+        hub.health().latest_seq
+    );
+    assert!(hub.snapshot().nodes.iter().all(|n| n.id != only_ipad), "the Mac never had it");
+
+    // The iPad: served, but the generation says "restored".
+    let c = ipad.sync_report();
+    assert!(c.come_back_now);
+    ipad.sync_until_sent();
+    assert!(hub.snapshot().nodes.iter().any(|n| n.id == only_ipad), "the iPad's own work is back");
+    assert_eq!(ipad.phase(), SyncPhase::Joined);
+    mac.sync();
+    assert_eq!(mac.text(only_ipad).as_deref(), Some("only the iPad has this"));
+}
+
+/// A Join adopts only the hub its preflight weighed. Reset between the Join and its first
+/// pull (the joiner was switched off), the hub answers with another identity: the
+/// bootstrap takes NOTHING from it, the device stops with the reason, and what was typed
+/// meanwhile stays queued here.
+#[test]
+fn a_join_adopts_only_the_hub_its_preflight_checked() {
+    let mut hub = HubProcess::start();
+    let _mac = seeded_mac(&hub);
+    let ipad = Device::fresh("ipad", &hub.url);
+    ipad.join().unwrap();
+    let typed_here = typed(&ipad, "typed while joining");
+
+    hub.reset();
+    let other = Device::fresh("other-mac", &hub.url);
+    typed(&other, "another world");
+    other.seed().unwrap();
+    other.sync();
+
+    match ipad.try_sync() {
+        Err(CycleError::NeedsAttention(r)) => {
+            assert!(r.contains("changed while this device was joining"), "{r}")
+        }
+        other => panic!("expected a stop, got {:?}", other.map(|_| ())),
+    }
+    assert_eq!(ipad.count(), 1, "nothing of the other hub was adopted");
+    assert_eq!(ipad.with(|s| s.sync_cursor()), None);
+    assert!(hub.snapshot().nodes.iter().all(|n| n.id != typed_here), "nothing was pushed");
+    assert_eq!(ipad.with(|s| s.outbox_count()), 1, "and it is still queued");
 }

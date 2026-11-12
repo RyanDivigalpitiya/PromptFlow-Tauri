@@ -43,6 +43,21 @@ pub const HUB_ID_KEY: &str = "sync.hub_id";
 pub const EPOCH_KEY: &str = "sync.epoch";
 /// Set (to the reason) when the hub stopped being the one this store knew.
 pub const ATTENTION_KEY: &str = "sync.attention";
+/// The hub's restore generation, as last seen (`restoreGen`, FIELD_SET 5; absent = 0).
+pub const RESTORE_GEN_KEY: &str = "sync.restore_gen";
+
+/// How a 4.2 build worded a stop for an answer that named no hub — dropped at open now
+/// (`Store::migrate_sync_settings`): a missing identity is a failure of one cycle, not a
+/// stop.
+pub const LEGACY_UNNAMED_HUB_REASON: &str =
+    "The server at this address no longer says which hub it is";
+/// A missing identity: one cycle's failure, never a stop.
+pub const UNNAMED_HUB: &str = "the server did not say which hub it is (an older build may be \
+     running there): nothing was sent this time — redeploy the hub";
+/// A Join whose first snapshot came from a different hub than its preflight weighed.
+pub const HUB_CHANGED_WHILE_JOINING: &str = "The hub changed while this device was joining \
+     (it is not the one the Join was checked against). Nothing of it was taken. Leave sync, \
+     then join again.";
 
 /// Quiet time after the last commit before a cycle runs, so a typing burst is one push
 /// rather than one per keystroke.
@@ -400,6 +415,7 @@ struct Begin {
     epoch: i64,
     cursor: i64,
     hub_id: Option<String>,
+    restore_gen: i64,
     attention: Option<String>,
     cfg: SyncConfig,
 }
@@ -416,6 +432,7 @@ fn begin(state: &StoreState, secrets: &Secrets) -> Result<Begin, CycleError> {
         epoch: store.sync_epoch(),
         cursor: store.sync_cursor().unwrap_or(0),
         hub_id: store.sync_hub_id().map(str::to_string),
+        restore_gen: store.sync_restore_gen(),
         attention: store.sync_attention().map(str::to_string),
         cfg,
     })
@@ -721,8 +738,14 @@ pub fn run_cycle_with(
             Err(SyncError::Gone) => return recover_from_snapshot(agent, state, &b, out, on_delta),
             Err(e) => return Err(CycleError::Failed(e.to_string())),
         };
-        if !same_hub(b.hub_id.as_deref(), pulled.hub_id.as_deref()) {
-            return stop_for_unknown_hub(state, &b, pulled.hub_id.as_deref());
+        match weigh_answer(&b, pulled.hub_id.as_deref(), pulled.restore_gen) {
+            Answer::Same => {}
+            Answer::Unnamed => return Err(CycleError::Failed(UNNAMED_HUB.into())),
+            Answer::Other => return stop_for_unknown_hub(state, &b),
+            // The same hub, restored from a backup since this device last heard from it:
+            // its log reuses sequence numbers, so this page cannot be trusted against our
+            // cursor. Take the snapshot and re-offer everything instead, as a 410 would.
+            Answer::Restored => return recover_from_snapshot(agent, state, &b, out, on_delta),
         }
         out.pages += 1;
         if !pulled.ops.is_empty() || !pulled.template_ops.is_empty() || pulled.latest_seq != cursor
@@ -818,10 +841,14 @@ pub fn run_cycle_with(
     };
     // The pull named the right hub a moment ago; a push answered by a different one (it
     // was swapped in between) has landed somewhere this device does not belong. Apply
-    // nothing of it — the queue stays as it was — and stop.
-    if !same_hub(b.hub_id.as_deref(), response.hub_id.as_deref()) {
-        return stop_for_unknown_hub(state, &b, response.hub_id.as_deref());
-    }
+    // nothing of it — the queue stays as it was — and stop. One that names none: apply
+    // nothing either (the queue is re-sent later, idempotently), and fail this cycle only.
+    let restored = match weigh_answer(&b, response.hub_id.as_deref(), response.restore_gen) {
+        Answer::Same => false,
+        Answer::Restored => true,
+        Answer::Unnamed => return Err(CycleError::Failed(UNNAMED_HUB.into())),
+        Answer::Other => return stop_for_unknown_hub(state, &b),
+    };
     let shipped = node_ops.len();
     let shipped_templates = template_ops.len();
 
@@ -885,23 +912,51 @@ pub fn run_cycle_with(
         (batch.len(), shipped),
         (template_rows.len(), shipped_templates, template_clear.len()),
     );
+    if restored {
+        // The push landed on the same hub, restored since the pull: its answers stand, and
+        // now the restore is handled as the pull would have — snapshot and re-offer.
+        return recover_from_snapshot(agent, state, &b, out, on_delta);
+    }
     Ok(out)
 }
 
-/// Whether an answer came from the hub this device seeded or joined. Strict: a device
-/// with no recorded hub, or an answer naming none (a hub that predates identities, put
-/// back in place of a newer one), never matches.
-fn same_hub(recorded: Option<&str>, answer: Option<&str>) -> bool {
-    recorded.is_some() && recorded == answer
+/// What an answer says about the hub that gave it, weighed against what this device
+/// recorded when it seeded or joined.
+#[derive(Debug, PartialEq)]
+enum Answer {
+    /// The same hub, the same restore generation: carry on.
+    Same,
+    /// The same hub, restored from a backup since (another `restoreGen`): merge its
+    /// snapshot and re-offer everything, exactly as for a 410.
+    Restored,
+    /// It names no hub at all — an older build serving the same database, say. A failure
+    /// of THIS cycle only: nothing is sent, nothing is recorded, and the next answer that
+    /// names the right hub simply carries on.
+    Unnamed,
+    /// A different hub (a reset, or a URL now pointing elsewhere): a STOP — NeedsAttention.
+    Other,
+}
+
+fn weigh_answer(b: &Begin, hub_id: Option<&str>, restore_gen: Option<i64>) -> Answer {
+    match (b.hub_id.as_deref(), hub_id) {
+        (_, None) => Answer::Unnamed,
+        (Some(mine), Some(theirs)) if mine == theirs => {
+            if restore_gen.unwrap_or(0) == b.restore_gen {
+                Answer::Same
+            } else {
+                Answer::Restored
+            }
+        }
+        _ => Answer::Other,
+    }
 }
 
 /// Why a device stopped: what the hub did, and the way out for THIS device's mode.
-fn unknown_hub_reason(mode: Option<SyncMode>, answer: Option<&str>) -> String {
-    let what = if answer.is_none() {
-        "no longer says which hub it is (an older build may have replaced it)"
-    } else {
-        "is not the hub this device synced with — its database was reset or replaced"
-    };
+fn unknown_hub_reason(phase: SyncPhase, mode: Option<SyncMode>) -> String {
+    if phase == SyncPhase::JoinPending {
+        return HUB_CHANGED_WHILE_JOINING.into();
+    }
+    let what = "is not the hub this device synced with — its database was reset or replaced";
     let way_out = match mode {
         Some(SyncMode::Join) => "Leave sync, then join it again",
         _ => "Leave sync, then seed it again from this Mac once it is empty",
@@ -913,12 +968,8 @@ fn unknown_hub_reason(mode: Option<SyncMode>, answer: Option<&str>) -> String {
 }
 
 /// Record NeedsAttention (at the cycle's epoch) and stop the cycle.
-fn stop_for_unknown_hub(
-    state: &StoreState,
-    b: &Begin,
-    answer: Option<&str>,
-) -> Result<Cycle, CycleError> {
-    let reason = unknown_hub_reason(b.mode, answer);
+fn stop_for_unknown_hub(state: &StoreState, b: &Begin) -> Result<Cycle, CycleError> {
+    let reason = unknown_hub_reason(b.phase, b.mode);
     match state.lock().unwrap().mark_needs_attention(b.epoch, &reason) {
         Ok(true) => Err(CycleError::NeedsAttention(reason)),
         Ok(false) => Err(CycleError::Abandoned),
@@ -971,7 +1022,8 @@ fn seed_step(agent: &ureq::Agent, state: &StoreState, b: &Begin) -> Result<usize
     let health = get_health(agent, &b.cfg).map_err(CycleError::Failed)?;
     seedable(&health).map_err(CycleError::Failed)?;
     let hub_id = health.hub_id.as_deref().unwrap_or_default();
-    match state.lock().unwrap().seed_for_hub(b.epoch, hub_id) {
+    let gen = health.restore_gen.unwrap_or(0);
+    match state.lock().unwrap().seed_for_hub(b.epoch, hub_id, gen) {
         Ok(Some(n)) => Ok(n),
         Ok(None) => Err(CycleError::Abandoned),
         Err(e) => Err(CycleError::Failed(e)),
@@ -989,6 +1041,12 @@ fn bootstrap(
     on_delta: &mut dyn FnMut(crate::store::Delta),
 ) -> Result<Cycle, CycleError> {
     let snap = get_snapshot(agent, &b.cfg).map_err(CycleError::Failed)?;
+    // Only the hub the Join's preflight weighed (recorded by the configure) is adopted.
+    match weigh_answer(b, snap.hub_id.as_deref(), snap.restore_gen) {
+        Answer::Same | Answer::Restored => {}
+        Answer::Unnamed => return Err(CycleError::Failed(UNNAMED_HUB.into())),
+        Answer::Other => return stop_for_unknown_hub(state, b),
+    }
     let applied = state.lock().unwrap().apply_bootstrap(b.epoch, &snap);
     match applied {
         Ok(Some(d)) => on_delta(d),
@@ -1057,11 +1115,19 @@ pub fn configure_join(
     backup_dir: &std::path::Path,
 ) -> Result<Configured, String> {
     let cfg = hub_config(&mut state.lock().unwrap(), secrets)?;
-    joinable(&get_health(agent, &cfg)?)?;
-    state
-        .lock()
-        .unwrap()
-        .configure_sync(expected, SyncTarget::Join { backup_dir })
+    let health = get_health(agent, &cfg)?;
+    joinable(&health)?;
+    // Tied to THIS hub, at THIS address: the configure refuses if the saved server moved
+    // meanwhile, and the bootstrap refuses a snapshot from any other hub.
+    state.lock().unwrap().configure_sync(
+        expected,
+        SyncTarget::Join {
+            backup_dir,
+            hub_id: health.hub_id.clone().unwrap_or_default(),
+            restore_gen: health.restore_gen.unwrap_or(0),
+            url: cfg.url.clone(),
+        },
+    )
 }
 
 /// Whether a push leaves work that should go at once rather than at the next poll.
@@ -1077,9 +1143,11 @@ fn come_back_now(nodes: (usize, usize), templates: (usize, usize, usize)) -> boo
     more_nodes || more_templates
 }
 
-/// The 410 path: the hub cannot serve our cursor. Only a hub whose log no longer covers
-/// it does that — and since a RESET hub now names a new identity, a 410 from the SAME hub
-/// means one restored from a backup. Re-bootstrap from the snapshot, merged through the
+/// The 410 path — and the restored-hub path: the hub cannot serve our cursor, or it names
+/// a new restore generation (`--mark-restored`, the last step of every restore). Only a
+/// hub whose log no longer covers the cursor 410s — and since a RESET hub names a new
+/// identity, a 410 from the SAME hub means one restored from a backup; a new generation
+/// says so outright, even where the restored log could still serve the cursor. Re-bootstrap from the snapshot, merged through the
 /// SAME apply path — a snapshot is just a very large pull — templates included, and
 /// re-offer this device's whole world; that holds for a Seeded and a Joined device alike.
 /// A snapshot from a DIFFERENT hub (or none) stops the device instead.
@@ -1094,9 +1162,12 @@ fn recover_from_snapshot(
         Ok(s) => s,
         Err(e) => return Err(CycleError::Failed(e)),
     };
-    if !same_hub(b.hub_id.as_deref(), snap.hub_id.as_deref()) {
-        return stop_for_unknown_hub(state, b, snap.hub_id.as_deref());
+    match weigh_answer(b, snap.hub_id.as_deref(), snap.restore_gen) {
+        Answer::Same | Answer::Restored => {}
+        Answer::Unnamed => return Err(CycleError::Failed(UNNAMED_HUB.into())),
+        Answer::Other => return stop_for_unknown_hub(state, b),
     }
+    let restore_gen = snap.restore_gen.unwrap_or(0);
     let ops: Vec<WireOp> = snap.nodes.into_iter().map(WireOp::upsert).collect();
     let template_ops: Vec<TemplateOp> = snap
         .templates
@@ -1117,7 +1188,7 @@ fn recover_from_snapshot(
         if store.sync_epoch() != b.epoch {
             return Err(CycleError::Abandoned);
         }
-        store.apply_snapshot(&ops, &template_ops, snap.latest_seq)
+        store.apply_snapshot(&ops, &template_ops, snap.latest_seq, restore_gen)
     };
     match applied {
         Ok(delta) => on_delta(delta),

@@ -274,6 +274,7 @@ struct SyncState {
     bootstrapped: bool,
     epoch: i64,
     hub_id: Option<String>,
+    restore_gen: i64,
     attention: Option<String>,
 }
 
@@ -287,7 +288,15 @@ pub struct PushPermit(());
 pub enum SyncTarget<'a> {
     Seed,
     /// `backup_dir` receives `pre-join-<ts>.json` before anything is wiped.
-    Join { backup_dir: &'a std::path::Path },
+    /// `hub_id`, `restore_gen` and `url` are what the Join's preflight saw: the wipe is
+    /// tied to THAT hub — refused if the stored server is no longer the URL it checked, and
+    /// the bootstrap refuses a snapshot from any other hub.
+    Join {
+        backup_dir: &'a std::path::Path,
+        hub_id: String,
+        restore_gen: i64,
+        url: String,
+    },
     Leave,
 }
 
@@ -304,6 +313,14 @@ pub const CHANGED_ELSEWHERE: &str = "sync was changed in another window — look
 const ALREADY_CONFIGURED: &str = "this device is already set up to sync — leave sync first";
 /// An import while JoinPending.
 pub const JOINING: &str = "joining — waiting for the hub; import once its outline has arrived";
+/// A Join whose preflight weighed a server that is no longer the saved one.
+pub const SERVER_CHANGED: &str =
+    "the server was changed while the join was being set up — look again before joining";
+
+/// A server URL as the loop sends to it: trimmed, without a trailing slash.
+pub fn normalized_url(url: &str) -> &str {
+    url.trim().trim_end_matches('/')
+}
 
 /// Whether a launch may write the welcome outline into an EMPTY store: only one that was
 /// never configured (no mode AND no server URL — an empty store with a hub behind it is a
@@ -359,6 +376,7 @@ impl Store {
         };
         store.rebuild_index();
         store.refresh_sync();
+        store.migrate_sync_settings()?;
         Ok(store)
     }
 
@@ -2145,7 +2163,7 @@ impl Store {
     fn refresh_sync(&mut self) {
         use crate::sync::{
             ATTENTION_KEY, BOOTSTRAPPED_KEY, ENABLED_KEY, EPOCH_KEY, HUB_ID_KEY, MODE_KEY,
-            SEEDED_KEY,
+            RESTORE_GEN_KEY, SEEDED_KEY,
         };
         let get = |k: &str| self.get_setting(k).filter(|v| !v.is_empty());
         self.sync = SyncState {
@@ -2155,8 +2173,38 @@ impl Store {
             bootstrapped: get(BOOTSTRAPPED_KEY).as_deref() == Some("1"),
             epoch: get(EPOCH_KEY).and_then(|v| v.parse().ok()).unwrap_or(0),
             hub_id: get(HUB_ID_KEY),
+            restore_gen: get(RESTORE_GEN_KEY).and_then(|v| v.parse().ok()).unwrap_or(0),
             attention: get(ATTENTION_KEY),
         };
+    }
+
+    /// One-time fixes to sync settings an older build could leave, run at open:
+    /// - `sync.enabled=1` with no mode — the pre-4.2 "legacy" shape, a phase that no longer
+    ///   exists — becomes plain Unconfigured (`enabled=0`). Left as it was, every Save in
+    ///   the panel re-sent `enabled: true` and was refused after it had already written.
+    /// - a stop recorded because a hub's answer named NO identity: since then that is a
+    ///   failure of one cycle, never a stop, so the mark is dropped and the next answer
+    ///   decides (a matching id simply syncs; a different one stops it again).
+    fn migrate_sync_settings(&mut self) -> Result<(), String> {
+        use crate::sync::{ATTENTION_KEY, ENABLED_KEY};
+        if self.sync.enabled && self.sync.mode.is_none() {
+            persist::write_settings(&mut self.db, &[(ENABLED_KEY.into(), "0".into())], &[])?;
+        }
+        if self
+            .sync
+            .attention
+            .as_deref()
+            .is_some_and(|a| a.starts_with(crate::sync::LEGACY_UNNAMED_HUB_REASON))
+        {
+            persist::write_settings(&mut self.db, &[], &[ATTENTION_KEY])?;
+        }
+        self.refresh_sync();
+        Ok(())
+    }
+
+    /// The restore generation of the hub this store seeded or joined, as last seen.
+    pub fn sync_restore_gen(&self) -> i64 {
+        self.sync.restore_gen
     }
 
     pub fn sync_mode(&self) -> Option<SyncMode> {
@@ -2286,7 +2334,7 @@ impl Store {
     ) -> Result<Configured, String> {
         use crate::sync::{
             ATTENTION_KEY, BOOTSTRAPPED_KEY, CURSOR_KEY, DEVICE_KEY, ENABLED_KEY, EPOCH_KEY,
-            HUB_ID_KEY, MODE_KEY, SEEDED_KEY,
+            HUB_ID_KEY, MODE_KEY, RESTORE_GEN_KEY, SEEDED_KEY,
         };
         let phase = self.sync_phase();
         if phase != expected {
@@ -2301,7 +2349,15 @@ impl Store {
                 persist::write_settings(
                     &mut self.db,
                     &set(&[(ENABLED_KEY, "0"), (EPOCH_KEY, &epoch)]),
-                    &[MODE_KEY, SEEDED_KEY, BOOTSTRAPPED_KEY, CURSOR_KEY, HUB_ID_KEY, ATTENTION_KEY],
+                    &[
+                        MODE_KEY,
+                        SEEDED_KEY,
+                        BOOTSTRAPPED_KEY,
+                        CURSOR_KEY,
+                        HUB_ID_KEY,
+                        RESTORE_GEN_KEY,
+                        ATTENTION_KEY,
+                    ],
                 )?;
                 self.refresh_sync();
                 Ok(Configured::default())
@@ -2323,16 +2379,27 @@ impl Store {
                 persist::write_settings(
                     &mut self.db,
                     &set(&[(MODE_KEY, SyncMode::Seed.raw()), (ENABLED_KEY, "1"), (EPOCH_KEY, &epoch)]),
-                    &[SEEDED_KEY, BOOTSTRAPPED_KEY, HUB_ID_KEY, ATTENTION_KEY],
+                    &[SEEDED_KEY, BOOTSTRAPPED_KEY, HUB_ID_KEY, RESTORE_GEN_KEY, ATTENTION_KEY],
                 )?;
                 self.refresh_sync();
                 Ok(Configured::default())
             }
-            SyncTarget::Join { backup_dir } => {
+            SyncTarget::Join {
+                backup_dir,
+                hub_id,
+                restore_gen,
+                url,
+            } => {
                 if phase != SyncPhase::Unconfigured {
                     return Err(ALREADY_CONFIGURED.into());
                 }
                 self.require_url()?;
+                // The preflight weighed the hub at `url`; another window may have saved a
+                // different server since. Then that hub was never weighed: refuse.
+                let stored = self.get_setting(crate::sync::URL_KEY).unwrap_or_default();
+                if normalized_url(&stored) != normalized_url(&url) {
+                    return Err(SERVER_CHANGED.into());
+                }
                 // BACKUP FIRST, and abort if it cannot be written: nothing below can be
                 // undone, and this file is the only copy of what is about to go.
                 let doc = crate::archive::document(self, &self.backup_roots(), &HashSet::new(), true);
@@ -2346,6 +2413,9 @@ impl Store {
                         (ENABLED_KEY, "1"),
                         (DEVICE_KEY, &device),
                         (EPOCH_KEY, &epoch),
+                        // The hub the preflight weighed: the bootstrap accepts no other.
+                        (HUB_ID_KEY, &hub_id),
+                        (RESTORE_GEN_KEY, &restore_gen.to_string()),
                         // The joiner adopts the hub's templates and the hub's pane order;
                         // neither one-time local step may run over them afterwards.
                         (crate::templates::SEEDED_KEY, "1"),
@@ -2450,8 +2520,13 @@ impl Store {
     /// that would arrive as pre-emptive tombstones), delete the stale cursor, re-mint the
     /// device id (a copied or restored store must not share one), record the hub's
     /// identity, queue every live node parents-first and every template, and mark it done.
-    pub fn seed_for_hub(&mut self, epoch: i64, hub_id: &str) -> Result<Option<usize>, String> {
-        use crate::sync::{CURSOR_KEY, DEVICE_KEY, HUB_ID_KEY, SEEDED_KEY};
+    pub fn seed_for_hub(
+        &mut self,
+        epoch: i64,
+        hub_id: &str,
+        restore_gen: i64,
+    ) -> Result<Option<usize>, String> {
+        use crate::sync::{CURSOR_KEY, DEVICE_KEY, HUB_ID_KEY, RESTORE_GEN_KEY, SEEDED_KEY};
         if self.sync_phase() != SyncPhase::SeedPending || self.sync.epoch != epoch {
             return Ok(None);
         }
@@ -2459,6 +2534,7 @@ impl Store {
         let settings = vec![
             (DEVICE_KEY.to_string(), Uuid::new_v4().to_string()),
             (HUB_ID_KEY.to_string(), hub_id.to_string()),
+            (RESTORE_GEN_KEY.to_string(), restore_gen.to_string()),
             (SEEDED_KEY.to_string(), "1".to_string()),
         ];
         persist::seed_for_hub(&mut self.db, &self.nodes, &templates, &settings, &[CURSOR_KEY])?;
@@ -2478,7 +2554,7 @@ impl Store {
         epoch: i64,
         snap: &promptflow_core::wire::SnapshotResponse,
     ) -> Result<Option<Delta>, String> {
-        use crate::sync::{BOOTSTRAPPED_KEY, HUB_ID_KEY};
+        use crate::sync::{BOOTSTRAPPED_KEY, HUB_ID_KEY, RESTORE_GEN_KEY};
         use promptflow_core::wire::{TemplateOp, WireOp};
         if self.sync_phase() != SyncPhase::JoinPending || self.sync.epoch != epoch {
             return Ok(None);
@@ -2486,6 +2562,12 @@ impl Store {
         let Some(hub_id) = snap.hub_id.as_deref().filter(|h| !h.is_empty()) else {
             return Err("the hub's snapshot does not say which hub it is — redeploy the hub".into());
         };
+        // The Join was weighed against one hub (`configure_sync` recorded it); a snapshot
+        // from any other — a reset between the preflight and this first pull — is not the
+        // outline the user agreed to adopt.
+        if self.sync.hub_id.as_deref().is_some_and(|h| h != hub_id) {
+            return Err(crate::sync::HUB_CHANGED_WHILE_JOINING.into());
+        }
         let ops: Vec<WireOp> = snap.nodes.iter().cloned().map(WireOp::upsert).collect();
         let template_ops: Vec<TemplateOp> = snap
             .templates
@@ -2502,6 +2584,7 @@ impl Store {
             false,
             vec![
                 (HUB_ID_KEY.to_string(), hub_id.to_string()),
+                (RESTORE_GEN_KEY.to_string(), snap.restore_gen.unwrap_or(0).to_string()),
                 (BOOTSTRAPPED_KEY.to_string(), "1".to_string()),
             ],
         )?;
@@ -2679,13 +2762,28 @@ impl Store {
     /// nothing would ever re-offer. Together, a failure leaves nothing at all — no merge
     /// in memory, no cursor on disk — so the next cycle meets the same 410 and tries again,
     /// and there are no merge deltas a window could have missed.
+    ///
+    /// `restore_gen` is the snapshot's restore generation, recorded in the same transaction:
+    /// a device that went through this path for a newly restored hub must not go through
+    /// it again for the same restore.
     pub fn apply_snapshot(
         &mut self,
         ops: &[promptflow_core::wire::WireOp],
         template_ops: &[promptflow_core::wire::TemplateOp],
         cursor: i64,
+        restore_gen: i64,
     ) -> Result<Delta, String> {
-        self.apply_remote_inner(ops, template_ops, Some(cursor), &[], &[], true, Vec::new())
+        let d = self.apply_remote_inner(
+            ops,
+            template_ops,
+            Some(cursor),
+            &[],
+            &[],
+            true,
+            vec![(crate::sync::RESTORE_GEN_KEY.to_string(), restore_gen.to_string())],
+        )?;
+        self.refresh_sync();
+        Ok(d)
     }
 
     fn apply_remote_inner(
@@ -4583,6 +4681,16 @@ mod tests {
         HUB_ID_KEY, MODE_KEY, SEEDED_KEY, URL_KEY,
     };
 
+    /// What a Join's preflight would have seen of the test server.
+    fn join_target(dir: &std::path::Path) -> SyncTarget<'_> {
+        SyncTarget::Join {
+            backup_dir: dir,
+            hub_id: "hub-j".into(),
+            restore_gen: 0,
+            url: "http://127.0.0.1:1".into(),
+        }
+    }
+
     /// A never-configured store with a server URL saved — what Settings ▸ Sync looks like
     /// before Seed or Join — whose window has loaded (the focus order is migrated).
     fn configurable_store() -> Store {
@@ -4632,7 +4740,7 @@ mod tests {
         assert!(s.sync_enabled() && !pushes(&s), "a pending seed never pushes");
         assert!(s.sync_epoch() > e0);
         let e1 = s.sync_epoch();
-        assert_eq!(s.seed_for_hub(e1, "hub-a").unwrap(), Some(0));
+        assert_eq!(s.seed_for_hub(e1, "hub-a", 0).unwrap(), Some(0));
         assert_eq!(s.sync_phase(), SyncPhase::Seeded);
         assert_eq!(s.sync_hub_id(), Some("hub-a"));
         assert!(pushes(&s));
@@ -4645,11 +4753,11 @@ mod tests {
         assert_eq!(s.sync_phase(), SyncPhase::Unconfigured);
         assert!(!s.sync_enabled() && s.sync_hub_id().is_none());
 
-        s.configure_sync(SyncPhase::Unconfigured, SyncTarget::Join { backup_dir: dir.path() })
+        s.configure_sync(SyncPhase::Unconfigured, join_target(dir.path()))
             .unwrap();
         assert_eq!(s.sync_phase(), SyncPhase::JoinPending);
         assert!(s.sync_enabled() && !pushes(&s), "a pending join never pushes");
-        let snap = snapshot_of(&[], Some("hub-b"), 0);
+        let snap = snapshot_of(&[], Some("hub-j"), 0);
         let d = s.apply_bootstrap(s.sync_epoch(), &snap).unwrap().expect("applied");
         assert_eq!(d.origin, "sync-bootstrap");
         assert_eq!(s.sync_phase(), SyncPhase::Joined);
@@ -4674,17 +4782,17 @@ mod tests {
         let mut s = configurable_store();
         s.configure_sync(SyncPhase::Unconfigured, SyncTarget::Seed).unwrap();
         let err = s
-            .configure_sync(SyncPhase::Unconfigured, SyncTarget::Join { backup_dir: dir.path() })
+            .configure_sync(SyncPhase::Unconfigured, join_target(dir.path()))
             .unwrap_err();
         assert_eq!(err, CHANGED_ELSEWHERE, "a window still showing Unconfigured cannot Join");
         let err = s
-            .configure_sync(SyncPhase::SeedPending, SyncTarget::Join { backup_dir: dir.path() })
+            .configure_sync(SyncPhase::SeedPending, join_target(dir.path()))
             .unwrap_err();
         assert_eq!(err, ALREADY_CONFIGURED, "a pending seed cannot become a join");
         assert_eq!(s.node_count(), 0);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing was even backed up");
         let e = s.sync_epoch();
-        s.seed_for_hub(e, "hub-a").unwrap();
+        s.seed_for_hub(e, "hub-a", 0).unwrap();
         assert_eq!(
             s.configure_sync(SyncPhase::Seeded, SyncTarget::Seed).unwrap_err(),
             ALREADY_CONFIGURED,
@@ -4743,11 +4851,11 @@ mod tests {
         assert_eq!(s.outbox_count(), 1, "configuring queues nothing");
         let before = sync_settings(&s);
         // A cycle that began before a configuration change does nothing.
-        assert_eq!(s.seed_for_hub(s.sync_epoch() - 1, "hub-a").unwrap(), None);
+        assert_eq!(s.seed_for_hub(s.sync_epoch() - 1, "hub-a", 0).unwrap(), None);
         assert_eq!(sync_settings(&s), before);
         assert_eq!(s.outbox_delete_count(), 1, "the stale seed purged nothing");
 
-        assert_eq!(s.seed_for_hub(s.sync_epoch(), "hub-a").unwrap(), Some(2));
+        assert_eq!(s.seed_for_hub(s.sync_epoch(), "hub-a", 0).unwrap(), Some(2));
         let rows = s.outbox_batch(100).unwrap();
         assert_eq!(rows.iter().map(|r| r.node_id).collect::<Vec<_>>(), vec![a, b], "parents first");
         assert!(rows.iter().all(|r| !r.op.is_delete()), "the delete journal was purged");
@@ -4759,7 +4867,7 @@ mod tests {
         assert_eq!(s.sync_hub_id(), Some("hub-a"));
         assert_eq!(s.sync_phase(), SyncPhase::Seeded);
         // Done once: a second call is refused (the phase moved on).
-        assert_eq!(s.seed_for_hub(s.sync_epoch(), "hub-a").unwrap(), None);
+        assert_eq!(s.seed_for_hub(s.sync_epoch(), "hub-a", 0).unwrap(), None);
     }
 
     /// The Join wipe: WHOLE TABLES and every `sync.*` key but the server URL and the
@@ -4792,7 +4900,7 @@ mod tests {
         assert!(s.outbox_count() > 0 && s.template_outbox_count() > 0);
 
         let done = s
-            .configure_sync(SyncPhase::Unconfigured, SyncTarget::Join { backup_dir: dir.path() })
+            .configure_sync(SyncPhase::Unconfigured, join_target(dir.path()))
             .unwrap();
         // The backup holds every node — the orphan too — and every template.
         let path = done.backup.unwrap();
@@ -4829,7 +4937,16 @@ mod tests {
         let keys: Vec<String> = sync_settings(&s).into_iter().map(|(k, _)| k).collect();
         assert_eq!(
             keys,
-            vec![CLIENT_ID_KEY_S, DEVICE_KEY, ENABLED_KEY, EPOCH_KEY, MODE_KEY, URL_KEY],
+            vec![
+                CLIENT_ID_KEY_S,
+                DEVICE_KEY,
+                ENABLED_KEY,
+                EPOCH_KEY,
+                HUB_ID_KEY,
+                MODE_KEY,
+                crate::sync::RESTORE_GEN_KEY,
+                URL_KEY,
+            ],
             "every other sync.* key is gone"
         );
         assert_ne!(s.device_id().unwrap(), old_device, "a fresh device id");
@@ -4858,7 +4975,7 @@ mod tests {
         let err = s
             .configure_sync(
                 SyncPhase::Unconfigured,
-                SyncTarget::Join { backup_dir: &blocker.join("Archive") },
+                join_target(&blocker.join("Archive")),
             )
             .unwrap_err();
         assert!(!err.is_empty());
@@ -4875,7 +4992,7 @@ mod tests {
     fn a_join_pending_store_queues_every_commit_and_refuses_an_import() {
         let dir = tempdir::TempDir::new("pf-join").unwrap();
         let mut s = configurable_store();
-        s.configure_sync(SyncPhase::Unconfigured, SyncTarget::Join { backup_dir: dir.path() })
+        s.configure_sync(SyncPhase::Unconfigured, join_target(dir.path()))
             .unwrap();
         s.set_sync_enabled(false).unwrap();
         let (_, a) = s.append_root(NodeKind::BulletPoint).unwrap();
@@ -4893,7 +5010,7 @@ mod tests {
         assert_eq!(s.node_count(), 1);
 
         // Once Joined, an import is the ordinary (428-guarded) replace again.
-        s.apply_bootstrap(s.sync_epoch(), &snapshot_of(&[], Some("hub"), 3)).unwrap();
+        s.apply_bootstrap(s.sync_epoch(), &snapshot_of(&[], Some("hub-j"), 3)).unwrap();
         assert!(s.replace_all(vec![]).is_ok());
     }
 
@@ -4907,7 +5024,7 @@ mod tests {
         s.set_sync_enabled(false).unwrap();
         s.set_sync_enabled(true).unwrap();
         assert!(queued(&s).is_empty(), "a pending seed re-offers nothing — it enqueues everything itself");
-        s.seed_for_hub(s.sync_epoch(), "hub").unwrap();
+        s.seed_for_hub(s.sync_epoch(), "hub", 0).unwrap();
         s.apply_remote(&[], None, &[(a, i64::MAX)]).unwrap(); // acknowledged
         assert!(queued(&s).is_empty());
         s.set_sync_enabled(false).unwrap();
@@ -4935,6 +5052,84 @@ mod tests {
         assert_eq!(queued(&s), vec![(a, true)]);
     }
 
+    /// A Join is tied to the hub its preflight weighed: refused if the saved server is no
+    /// longer the URL it checked (touching nothing — not even a backup), and its first
+    /// snapshot refused if it names a different hub.
+    #[test]
+    fn a_join_is_tied_to_the_hub_its_preflight_weighed() {
+        let dir = tempdir::TempDir::new("pf-join").unwrap();
+        let mut s = configurable_store();
+        s.insert_tree(crate::seed::welcome_tree()).unwrap();
+        let n = s.node_count();
+        let moved = SyncTarget::Join {
+            backup_dir: dir.path(),
+            hub_id: "hub-j".into(),
+            restore_gen: 0,
+            url: "http://127.0.0.1:2".into(),
+        };
+        assert_eq!(s.configure_sync(SyncPhase::Unconfigured, moved).unwrap_err(), SERVER_CHANGED);
+        assert_eq!(s.node_count(), n);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "no backup, no wipe");
+        // A trailing slash is the same server.
+        let same = SyncTarget::Join {
+            backup_dir: dir.path(),
+            hub_id: "hub-j".into(),
+            restore_gen: 2,
+            url: "http://127.0.0.1:1/".into(),
+        };
+        s.configure_sync(SyncPhase::Unconfigured, same).unwrap();
+        assert_eq!((s.sync_hub_id(), s.sync_restore_gen()), (Some("hub-j"), 2));
+        let other = snapshot_of(&[], Some("hub-other"), 9);
+        assert_eq!(
+            s.apply_bootstrap(s.sync_epoch(), &other).unwrap_err(),
+            crate::sync::HUB_CHANGED_WHILE_JOINING
+        );
+        assert_eq!((s.sync_phase(), s.sync_cursor()), (SyncPhase::JoinPending, None));
+        let mut ours = snapshot_of(&[], Some("hub-j"), 9);
+        ours.restore_gen = Some(3);
+        s.apply_bootstrap(s.sync_epoch(), &ours).unwrap();
+        assert_eq!((s.sync_phase(), s.sync_restore_gen()), (SyncPhase::Joined, 3), "the snapshot's generation");
+    }
+
+    /// The settings an older build could leave, fixed once at open: enabled-with-no-mode
+    /// becomes plain Unconfigured (Save no longer errors), and a stop recorded for an
+    /// answer that named NO hub is dropped (that is a one-cycle failure now). A stop for a
+    /// DIFFERENT hub stays.
+    #[test]
+    fn open_migrates_what_older_builds_left() {
+        let dir = tempdir::TempDir::new("pf-open").unwrap();
+        let path = dir.path().join("promptflow.sqlite");
+        {
+            let mut s = Store::open(&path).unwrap();
+            s.set_setting(crate::sync::ENABLED_KEY, "1").unwrap();
+            s.set_setting(URL_KEY, "http://127.0.0.1:1").unwrap();
+        }
+        let mut s = Store::open(&path).unwrap();
+        assert!(!s.sync_enabled() && s.sync_phase() == SyncPhase::Unconfigured);
+        s.set_sync_enabled(false).unwrap(); // what Save sends: no error now
+        drop(s);
+
+        for (reason, kept) in [
+            (format!("{}. Sync has stopped here.", crate::sync::LEGACY_UNNAMED_HUB_REASON), false),
+            ("The server at this address is not the hub this device synced with.".to_string(), true),
+        ] {
+            {
+                let mut s = Store::open(&path).unwrap();
+                for (k, v) in [(MODE_KEY, "join"), (BOOTSTRAPPED_KEY, "1"), (HUB_ID_KEY, "hub-a")] {
+                    s.set_setting(k, v).unwrap();
+                }
+                s.set_setting(ATTENTION_KEY, &reason).unwrap();
+                assert_eq!(s.sync_phase(), SyncPhase::NeedsAttention);
+            }
+            let s = Store::open(&path).unwrap();
+            let phase = s.sync_phase();
+            assert_eq!(phase == SyncPhase::NeedsAttention, kept, "{reason}: {phase:?}");
+            if !kept {
+                assert_eq!(phase, SyncPhase::Joined);
+            }
+        }
+    }
+
     /// The server cannot be changed under a mode — only the Access client id beside it.
     #[test]
     fn the_server_cannot_change_under_a_mode() {
@@ -4957,12 +5152,12 @@ mod tests {
     fn apply_bootstrap_lands_the_snapshot_cursor_and_hub_in_one_step() {
         let dir = tempdir::TempDir::new("pf-join").unwrap();
         let mut s = configurable_store();
-        s.configure_sync(SyncPhase::Unconfigured, SyncTarget::Join { backup_dir: dir.path() })
+        s.configure_sync(SyncPhase::Unconfigured, join_target(dir.path()))
             .unwrap();
         let p = NodeRec::new("parent".into(), NodeKind::BulletPoint, None, 0);
         let c = NodeRec::new("child".into(), NodeKind::BulletPoint, Some(p.id), 0);
         // Child first: the merge orders parents first itself.
-        let snap = snapshot_of(&[c.clone(), p.clone()], Some("hub-a"), 7);
+        let snap = snapshot_of(&[c.clone(), p.clone()], Some("hub-j"), 7);
         assert_eq!(s.apply_bootstrap(s.sync_epoch() + 1, &snap).unwrap().map(|_| ()), None, "a moved epoch");
         assert!(s.apply_bootstrap(s.sync_epoch(), &snapshot_of(&[p.clone()], None, 7)).is_err());
         assert_eq!(s.node_count(), 0, "a refused snapshot lands nothing");
@@ -4972,7 +5167,7 @@ mod tests {
         assert_eq!(d.ops.len(), 2);
         assert_eq!(s.get(c.id).unwrap().parent, Some(p.id), "nested, not repaired to the root");
         assert_eq!(s.sync_cursor(), Some(7));
-        assert_eq!(s.sync_hub_id(), Some("hub-a"));
+        assert_eq!(s.sync_hub_id(), Some("hub-j"));
         assert_eq!(s.get_setting(BOOTSTRAPPED_KEY).as_deref(), Some("1"));
         assert!(queued(&s).is_empty(), "the hub's own outline is never queued back to it");
         assert!(s.undo_stack.is_empty());
@@ -5608,7 +5803,7 @@ mod tests {
             OUTBOX_TABLE.replace("payload TEXT NOT NULL", "payload TEXT NOT NULL CHECK (0)")
         ))
         .unwrap();
-        let r = s.apply_snapshot(&[WireOp::upsert(theirs.clone())], &[snap_tpl.clone()], 40);
+        let r = s.apply_snapshot(&[WireOp::upsert(theirs.clone())], &[snap_tpl.clone()], 40, 0);
         assert!(r.is_err());
         assert_eq!(s.sync_cursor(), None, "no cursor without its re-offer: the next cycle meets the 410 again");
         assert!(s.get(theirs.id).is_none(), "and no merge left in memory");
@@ -5616,7 +5811,7 @@ mod tests {
         assert_eq!(s.outbox_count(), 0);
 
         s.db.execute_batch(&format!("DROP TABLE template_outbox; {OUTBOX_TABLE}")).unwrap();
-        let d = s.apply_snapshot(&[WireOp::upsert(theirs.clone())], &[snap_tpl], 40).unwrap();
+        let d = s.apply_snapshot(&[WireOp::upsert(theirs.clone())], &[snap_tpl], 40, 0).unwrap();
         assert_eq!(d.ops.len(), 1, "the snapshot's node arrived");
         assert_eq!(s.sync_cursor(), Some(40));
         let queued: HashSet<Uuid> = s.outbox_batch(100).unwrap().iter().map(|r| r.node_id).collect();
