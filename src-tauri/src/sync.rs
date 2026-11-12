@@ -1890,10 +1890,22 @@ fn push(
 /// runs). Halving is always safe: the worst a wrong guess costs is a smaller push.
 const RESET_MEANS_TOO_LARGE_BYTES: usize = 1 << 20;
 
+/// The ways that close shows up mid-upload: a broken pipe, a reset, an abort — and on
+/// macOS an OS-level EINVAL ("Invalid argument", os error 22). ureq re-arms the socket's
+/// send timeout (`setsockopt`) as the request's time runs down, and macOS refuses that on a
+/// socket the peer has already reset: under load the oversized push of the e2e suite's
+/// `a_413_halves_the_batch_and_still_syncs` failed that way in 5 of ~100 runs, as "could not
+/// reach the sync server: io: Invalid argument (os error 22)" — the one flake the Phase 5
+/// review saw. Only an OS error counts (`raw_os_error`): an invalid input ureq itself
+/// reports is a real failure.
 fn reset_means_too_large(e: &ureq::Error, body_len: usize) -> bool {
-    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
-    body_len > RESET_MEANS_TOO_LARGE_BYTES
-        && matches!(e, ureq::Error::Io(io) if matches!(io.kind(), BrokenPipe | ConnectionReset | ConnectionAborted))
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, InvalidInput};
+    let closed = |io: &std::io::Error| match io.kind() {
+        BrokenPipe | ConnectionReset | ConnectionAborted => true,
+        InvalidInput => io.raw_os_error().is_some(),
+        _ => false,
+    };
+    body_len > RESET_MEANS_TOO_LARGE_BYTES && matches!(e, ureq::Error::Io(io) if closed(io))
 }
 
 fn transport(e: ureq::Error) -> String {
@@ -2101,8 +2113,8 @@ mod tests {
     }
 
     /// A large push whose connection breaks before a status is read is a 413 by another
-    /// name (the hub closed on an over-limit body mid-send); a small one, or any other
-    /// failure, is a failure.
+    /// name (the hub closed on an over-limit body mid-send) — macOS's EINVAL included; a
+    /// small one, or any other failure, is a failure.
     #[test]
     fn a_reset_on_a_large_push_is_taken_as_too_large() {
         use std::io::{Error, ErrorKind};
@@ -2113,6 +2125,14 @@ mod tests {
         }
         assert!(!reset_means_too_large(&ureq::Error::Io(Error::from(ErrorKind::ConnectionRefused)), big));
         assert!(!reset_means_too_large(&ureq::Error::StatusCode(500), big));
+        // macOS: setsockopt on a socket the hub already reset — EINVAL, os error 22.
+        let einval = || ureq::Error::Io(Error::from_raw_os_error(22));
+        assert!(reset_means_too_large(&einval(), big), "EINVAL mid-upload is the hub's close");
+        assert!(!reset_means_too_large(&einval(), 4096), "EINVAL on a small push is a failure");
+        assert!(
+            !reset_means_too_large(&ureq::Error::Io(Error::from(ErrorKind::InvalidInput)), big),
+            "an invalid input that is not the OS's is a failure"
+        );
     }
 
     /// The phase moving during a run tells every window, whatever the outcome; a 428 is
