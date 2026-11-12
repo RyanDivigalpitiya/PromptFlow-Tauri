@@ -110,34 +110,52 @@ impl HubProcess {
         // Tests in this file run in PARALLEL, each with its own hub, so the port cannot
         // be derived from anything they share. Let the OS name a free one, then hand it
         // over: a tiny race, and the only alternative is a fixed port that collides with
-        // itself four ways (which is exactly what a pid-derived one did).
-        let [port, status_port] = free_ports::<2>();
-        std::fs::write(
-            home.join("PromptFlow-Sync/config.toml"),
-            format!(
-                "port = {port}\n\
-                 db_path = \"~/PromptFlow-Sync/sync.sqlite\"\n\
-                 bearer_token = \"{BEARER}\"\n\
-                 require_access = false\n\
-                 status_bind = \"127.0.0.1\"\n\
-                 status_port = {status_port}\n"
-            ),
-        )
-        .unwrap();
+        // itself four ways (which is exactly what a pid-derived one did). The race is with
+        // the rest of the MACHINE too — another process took a just-probed port before the
+        // hub bound it, twice in a dozen runs — so a FIRST start that never gets to listen
+        // takes fresh ports and tries again. (A restart must keep its port; it cannot.)
         let mut hub = HubProcess {
             child: None,
-            url: format!("http://127.0.0.1:{port}"),
-            status_url: format!("http://127.0.0.1:{status_port}"),
+            url: String::new(),
+            status_url: String::new(),
             bin,
             home,
             _dir: dir,
         };
-        hub.spawn();
-        hub
+        for choice in 0..3 {
+            let [port, status_port] = free_ports::<2>();
+            std::fs::write(
+                hub.home.join("PromptFlow-Sync/config.toml"),
+                format!(
+                    "port = {port}\n\
+                     db_path = \"~/PromptFlow-Sync/sync.sqlite\"\n\
+                     bearer_token = \"{BEARER}\"\n\
+                     require_access = false\n\
+                     status_bind = \"127.0.0.1\"\n\
+                     status_port = {status_port}\n"
+                ),
+            )
+            .unwrap();
+            hub.url = format!("http://127.0.0.1:{port}");
+            hub.status_url = format!("http://127.0.0.1:{status_port}");
+            match hub.try_spawn() {
+                Ok(()) => return hub,
+                Err(e) if choice < 2 => eprintln!("{e}; trying fresh ports"),
+                Err(e) => panic!("{e}"),
+            }
+        }
+        unreachable!()
     }
 
     /// Start the binary (again) on the same home, database and port.
     fn spawn(&mut self) {
+        if let Err(e) = self.try_spawn() {
+            panic!("{e}");
+        }
+    }
+
+    /// `spawn`, saying why it could not rather than panicking.
+    fn try_spawn(&mut self) -> Result<(), String> {
         for attempt in 0..5 {
             let spawned = Command::new(&self.bin)
                 .env("HOME", &self.home)
@@ -175,19 +193,20 @@ impl HubProcess {
             });
             if rx.recv_timeout(Duration::from_secs(20)).is_ok() {
                 self.child = Some(child);
-                return;
+                return Ok(());
             }
             // A restart can race the old socket for the port: try again.
             let _ = child.kill();
             let status = child.wait();
             if attempt == 4 {
-                panic!(
+                return Err(format!(
                     "the hub never reported that it was listening (exit: {status:?}) — \
                      see the [hub] lines above"
-                );
+                ));
             }
             std::thread::sleep(Duration::from_millis(300));
         }
+        unreachable!()
     }
 
     fn stop(&mut self) {
