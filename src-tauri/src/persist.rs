@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS nodes (
   is_highlighted INTEGER NOT NULL DEFAULT 0,
   stage         TEXT NOT NULL DEFAULT 'planning',
   prefers_executing INTEGER NOT NULL DEFAULT 0,
+  focus_position INTEGER,
   is_collapsed  INTEGER NOT NULL DEFAULT 0,
   bold_ranges   TEXT NOT NULL DEFAULT '[]',
   italic_ranges TEXT NOT NULL DEFAULT '[]',
@@ -109,12 +110,17 @@ fn init(db: &Connection) -> Result<(), String> {
         "ALTER TABLE nodes ADD COLUMN prefers_executing INTEGER NOT NULL DEFAULT 0",
         [],
     );
+    // The focus pane's order as node data (NULL = no position). Every existing row reads
+    // back NULL — no backfill and no clock moves here: the one-time migration from the
+    // device's old `pf.focusOrder` list is `Store::migrate_focus_order`, which runs once
+    // per store and stamps only the nodes it positions.
+    let _ = db.execute("ALTER TABLE nodes ADD COLUMN focus_position INTEGER", []);
     Ok(())
 }
 
 pub fn load_all(db: &Connection) -> Result<HashMap<Uuid, NodeRec>, String> {
     let mut stmt = db
-        .prepare("SELECT id, parent, position, text, note, kind, is_completed, is_highlighted, is_collapsed, bold_ranges, italic_ranges, underline_ranges, created_at, updated_at, completed_at, structure_updated_at, stage, prefers_executing FROM nodes")
+        .prepare("SELECT id, parent, position, text, note, kind, is_completed, is_highlighted, is_collapsed, bold_ranges, italic_ranges, underline_ranges, created_at, updated_at, completed_at, structure_updated_at, stage, prefers_executing, focus_position FROM nodes")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([], |row| {
@@ -141,6 +147,7 @@ pub fn load_all(db: &Connection) -> Result<HashMap<Uuid, NodeRec>, String> {
                 is_highlighted: row.get::<_, i64>(7)? != 0,
                 stage: Stage::from_raw(&row.get::<_, String>(16)?),
                 prefers_executing: row.get::<_, i64>(17)? != 0,
+                focus_position: row.get(18)?,
                 is_collapsed: row.get::<_, i64>(8)? != 0,
                 bold_ranges: serde_json::from_str(&bold_json).unwrap_or_default(),
                 italic_ranges: serde_json::from_str(&italic_json).unwrap_or_default(),
@@ -215,8 +222,8 @@ pub fn apply_plan(db: &mut Connection, plan: ApplyPlan<'_>) -> Result<(), String
     {
         let mut upsert = tx
             .prepare_cached(
-                "INSERT INTO nodes (id, parent, position, text, note, kind, is_completed, is_highlighted, is_collapsed, bold_ranges, italic_ranges, underline_ranges, created_at, updated_at, completed_at, structure_updated_at, stage, prefers_executing)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                "INSERT INTO nodes (id, parent, position, text, note, kind, is_completed, is_highlighted, is_collapsed, bold_ranges, italic_ranges, underline_ranges, created_at, updated_at, completed_at, structure_updated_at, stage, prefers_executing, focus_position)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
                  ON CONFLICT(id) DO UPDATE SET
                    parent=excluded.parent, position=excluded.position, text=excluded.text,
                    note=excluded.note, kind=excluded.kind, is_completed=excluded.is_completed,
@@ -225,7 +232,8 @@ pub fn apply_plan(db: &mut Connection, plan: ApplyPlan<'_>) -> Result<(), String
                    underline_ranges=excluded.underline_ranges, created_at=excluded.created_at,
                    updated_at=excluded.updated_at, completed_at=excluded.completed_at,
                    structure_updated_at=excluded.structure_updated_at, stage=excluded.stage,
-                   prefers_executing=excluded.prefers_executing",
+                   prefers_executing=excluded.prefers_executing,
+                   focus_position=excluded.focus_position",
             )
             .map_err(|e| e.to_string())?;
         let mut delete = tx
@@ -262,6 +270,7 @@ pub fn apply_plan(db: &mut Connection, plan: ApplyPlan<'_>) -> Result<(), String
                             r.structure_updated_at,
                             r.stage.raw(),
                             r.prefers_executing as i64,
+                            r.focus_position,
                         ])
                         .map_err(|e| e.to_string())?;
                 }
@@ -524,6 +533,51 @@ mod tests {
         assert_eq!(rec.stage, Stage::Planning);
         assert!(!rec.prefers_executing, "and has never chosen Executing");
         assert_eq!(rec.structure_updated_at, 1000, "the migration moves no clock");
+    }
+
+    /// A store from before focus positions: the ALTER adds a NULL column, every old row
+    /// (pinned or not) reads back with no position, and a second `init` changes nothing.
+    #[test]
+    fn a_store_from_before_focus_positions_migrates_to_none() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE nodes (
+               id TEXT PRIMARY KEY, parent TEXT, position INTEGER NOT NULL,
+               text TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL,
+               is_completed INTEGER NOT NULL DEFAULT 0,
+               is_highlighted INTEGER NOT NULL DEFAULT 0,
+               stage TEXT NOT NULL DEFAULT 'planning',
+               prefers_executing INTEGER NOT NULL DEFAULT 0,
+               is_collapsed INTEGER NOT NULL DEFAULT 0,
+               bold_ranges TEXT NOT NULL DEFAULT '[]',
+               italic_ranges TEXT NOT NULL DEFAULT '[]',
+               underline_ranges TEXT NOT NULL DEFAULT '[]',
+               created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+               structure_updated_at INTEGER NOT NULL DEFAULT 0,
+               completed_at INTEGER);
+             INSERT INTO nodes (id, position, text, kind, is_highlighted, created_at,
+               updated_at, structure_updated_at)
+             VALUES ('00000000-0000-0000-0000-000000000000', 0, 'pinned', 'bulletPoint', 1,
+               1000, 1000, 1000);",
+        )
+        .unwrap();
+        init(&db).unwrap();
+        init(&db).unwrap();
+        let rec = &load_all(&db).unwrap()[&Uuid::nil()];
+        assert!(rec.is_highlighted);
+        assert_eq!(rec.focus_position, None, "pinned, but with no position yet");
+        assert_eq!(rec.structure_updated_at, 1000, "the migration moves no clock");
+    }
+
+    #[test]
+    fn a_focus_position_survives_a_reload() {
+        let mut db = open_in_memory().unwrap();
+        let mut rec = NodeRec::new("pinned".into(), NodeKind::BulletPoint, None, 0);
+        rec.is_highlighted = true;
+        rec.focus_position = Some(3072);
+        let id = rec.id;
+        apply_plan(&mut db, ApplyPlan::local(vec![(id, Some(&rec))], false, false)).unwrap();
+        assert_eq!(load_all(&db).unwrap()[&id].focus_position, Some(3072));
     }
 
     #[test]

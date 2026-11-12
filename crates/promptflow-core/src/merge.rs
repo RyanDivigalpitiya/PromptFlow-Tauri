@@ -426,6 +426,7 @@ mod tests {
             is_highlighted: false,
             stage: Default::default(),
             prefers_executing: false,
+            focus_position: None,
             bold_ranges: vec![],
             italic_ranges: vec![],
             underline_ranges: vec![],

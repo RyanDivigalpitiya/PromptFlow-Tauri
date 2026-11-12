@@ -84,6 +84,17 @@ pub enum Stage {
 }
 
 impl Stage {
+    /// Every value, in declaration order. `FIELD_SET`'s pin test walks it: a new stage is
+    /// a wire change an older hub silently reads as `Planning` and drops, so adding one
+    /// must bump `FIELD_SET` (the match in that test stops compiling until it does).
+    pub const ALL: [Stage; 5] = [
+        Stage::Planning,
+        Stage::Building,
+        Stage::Executing,
+        Stage::Testing,
+        Stage::Deploying,
+    ];
+
     pub fn from_raw(s: &str) -> Self {
         match s {
             "building" => Self::Building,
@@ -145,7 +156,7 @@ impl From<String> for Stage {
 /// TWO merge clocks, both ms-epoch UTC (see the sync protocol):
 ///   * `updated_at` — the CONTENT clock: text, note, bold/italic/underline ranges.
 ///   * `structure_updated_at` — parent, position, kind, is_completed, completed_at,
-///     is_highlighted, stage, prefers_executing.
+///     is_highlighted, stage, prefers_executing, focus_position.
 /// Creation sets both to `created_at`. Splitting them is what keeps a move or a
 /// completion from carrying stale text over concurrent typing on another device.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -172,6 +183,14 @@ pub struct NodeRec {
     /// for it when the node is elsewhere. Structure group, beside `stage`; never inherited.
     #[serde(default)]
     pub prefers_executing: bool,
+    /// The focus pane's order, as data ON the node instead of a per-device list: a gapped
+    /// sort key among the PINNED nodes, `Some` while `is_highlighted` and cleared by every
+    /// un-pin. Structure group, beside the pin itself, so a pane reorder and a move of the
+    /// same node made offline on two devices resolve to the later one. `None` while pinned
+    /// means a peer that predates the field pinned it; such nodes sort after every
+    /// positioned one (`focus_order`). Never inherited, never written to the wire as null.
+    #[serde(default)]
+    pub focus_position: Option<i64>,
     pub is_collapsed: bool,
     /// Bold character ranges over `text` as flat `[location, length, …]` pairs.
     pub bold_ranges: Vec<i64>,
@@ -206,6 +225,7 @@ impl NodeRec {
             is_highlighted: false,
             stage: Stage::Planning,
             prefers_executing: false,
+            focus_position: None,
             is_collapsed: false,
             bold_ranges: Vec::new(),
             italic_ranges: Vec::new(),
@@ -234,10 +254,62 @@ pub fn sibling_order(a: &NodeRec, b: &NodeRec) -> std::cmp::Ordering {
         .then_with(|| a.id.as_bytes().cmp(b.id.as_bytes()))
 }
 
+/// The focus pane's order over PINNED nodes. By `focus_position`; a pinned node without
+/// one (pinned by a peer that predates the field) after every node with one, those in
+/// the order they were pinned (`structure_updated_at`, the pin's own stamp — not the
+/// content clock, or typing in such a node would reshuffle the pane); and the uuid bytes
+/// last, so two devices that pinned concurrently onto the same position converge on one
+/// order. `src/lib/focusOrder.ts` mirrors this exactly — change both or neither.
+pub fn focus_order(a: &NodeRec, b: &NodeRec) -> std::cmp::Ordering {
+    use std::cmp::Ordering::{Greater, Less};
+    match (a.focus_position, b.focus_position) {
+        (Some(x), Some(y)) => x.cmp(&y),
+        (Some(_), None) => Less,
+        (None, Some(_)) => Greater,
+        (None, None) => a.structure_updated_at.cmp(&b.structure_updated_at),
+    }
+    .then_with(|| a.id.as_bytes().cmp(b.id.as_bytes()))
+}
+
 /// Length of `s` in UTF-16 code units — the unit every style range in this project is
 /// measured in (the SwiftUI app's `NSRange`s and the frontend's `String` indices agree
 /// on it). NEVER `str::len()`, which is BYTES: one non-ASCII character puts every run
 /// after it at the wrong offset.
 pub fn utf16_len(s: &str) -> i64 {
     s.encode_utf16().count() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pinned(id: u128, pos: Option<i64>, pinned_at: i64) -> NodeRec {
+        let mut r = NodeRec::new("x".into(), NodeKind::BulletPoint, None, 0);
+        r.id = Uuid::from_u128(id);
+        r.is_highlighted = true;
+        r.focus_position = pos;
+        r.structure_updated_at = pinned_at;
+        r.updated_at = 9_000 - pinned_at; // the content clock must NOT decide anything
+        r
+    }
+
+    #[test]
+    fn focus_order_positions_first_then_pin_order_then_id() {
+        let mut v = vec![
+            pinned(5, None, 300),
+            pinned(4, Some(2048), 1),
+            pinned(3, None, 100),
+            pinned(2, Some(1024), 1),
+            pinned(1, Some(1024), 1), // collides with 2 on position: the id breaks the tie
+            pinned(6, None, 100),     // ties with 3 on pin time: the id breaks it
+        ];
+        v.sort_by(focus_order);
+        let ids: Vec<u128> = v.iter().map(|r| r.id.as_u128()).collect();
+        assert_eq!(ids, vec![1, 2, 4, 3, 6, 5]);
+    }
+
+    #[test]
+    fn new_nodes_carry_no_focus_position() {
+        assert_eq!(NodeRec::new("x".into(), NodeKind::BulletPoint, None, 0).focus_position, None);
+    }
 }

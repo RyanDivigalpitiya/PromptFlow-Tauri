@@ -17,6 +17,16 @@ use uuid::Uuid;
 /// rejected 400; responses always state theirs.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// Which ADDITIVE wire changes this build carries — bumped by one in the same commit as
+/// every new `WireNode` key, `Stage` value or record type. Within protocol v1 an older
+/// peer decodes newer payloads by ignoring what it does not know, which is safe for a
+/// CLIENT but silently lossy for a HUB: it re-encodes every payload through its own
+/// `WireNode` and drops the rest. So the hub and every app report this number (Phase 5's
+/// status surface), and an app whose number is above the hub's means "redeploy the hub".
+/// 0 is any build from before this constant (the hub on the mini in Nov 2026 predates
+/// even `stage`). The history is pinned by `field_set_names_every_wire_key`.
+pub const FIELD_SET: u32 = 2;
+
 /// The device id the hub uses for its own deterministic repairs (reparent-to-root,
 /// cascade tombstones). Reserved: no real device may claim it, and `/v1/changes` never
 /// filters it out — a repair triggered by device A's push must still reach A.
@@ -52,6 +62,13 @@ pub struct WireNode {
     /// same redeploy `stage` does.
     #[serde(default, skip_serializing_if = "is_false")]
     pub prefers_executing: bool,
+    /// Structure group, beside `is_highlighted` (see `NodeRec::focus_position`). `None` is
+    /// never written, so an unpinned node encodes byte-identically to before (FIELD_SET 2).
+    /// The usual additive caveats: a hub that predates it DROPS it on the way through, so
+    /// redeploy first; and an older client that pushes a structure change on a pinned node
+    /// erases it — the pane then shows that node in pin order instead of failing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_position: Option<i64>,
     #[serde(default)]
     pub bold_ranges: Vec<i64>,
     #[serde(default)]
@@ -62,7 +79,7 @@ pub struct WireNode {
     /// Content clock: text, note, and the three style-range arrays.
     pub updated_at: i64,
     /// Structure clock: parent, position, kind, is_completed, completed_at,
-    /// is_highlighted, stage, prefers_executing.
+    /// is_highlighted, stage, prefers_executing, focus_position.
     pub structure_updated_at: i64,
     #[serde(default)]
     pub completed_at: Option<i64>,
@@ -95,6 +112,7 @@ impl WireNode {
         self.is_highlighted = src.is_highlighted;
         self.stage = src.stage;
         self.prefers_executing = src.prefers_executing;
+        self.focus_position = src.focus_position;
         self.structure_updated_at = src.structure_updated_at;
     }
 }
@@ -112,6 +130,7 @@ impl From<&NodeRec> for WireNode {
             is_highlighted: r.is_highlighted,
             stage: r.stage,
             prefers_executing: r.prefers_executing,
+            focus_position: r.focus_position,
             bold_ranges: r.bold_ranges.clone(),
             italic_ranges: r.italic_ranges.clone(),
             underline_ranges: r.underline_ranges.clone(),
@@ -145,6 +164,7 @@ impl From<&WireNode> for NodeRec {
             is_highlighted: w.is_highlighted,
             stage: w.stage,
             prefers_executing: w.prefers_executing,
+            focus_position: w.focus_position,
             is_collapsed: false,
             bold_ranges: w.bold_ranges.clone(),
             italic_ranges: w.italic_ranges.clone(),
@@ -443,3 +463,87 @@ pub fn mass_delete_threshold(live_nodes: usize) -> usize {
 /// burst from walking under a per-request bar; the second stops the SAME burst, once a
 /// human has confirmed it, from demanding a press per chunk.
 pub const MASS_DELETE_WINDOW_MS: i64 = 10 * 60 * 1000;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every `FIELD_SET` and what it carries: the `WireNode` keys a maximal node writes,
+    /// the `Stage` values, and the record types. Append a row (never edit one) in the
+    /// commit that adds a key, a value or a record type, and bump `FIELD_SET` to it.
+    const FIELD_SET_HISTORY: &[(u32, &[&str], &[&str], &[&str])] = &[
+        (
+            1,
+            &[
+                "boldRanges", "completedAt", "createdAt", "id", "isCompleted", "isHighlighted",
+                "italicRanges", "kind", "note", "parent", "position", "prefersExecuting",
+                "stage", "structureUpdatedAt", "text", "underlineRanges", "updatedAt",
+            ],
+            &["planning", "building", "executing", "testing", "deploying"],
+            &["node"],
+        ),
+        (
+            2,
+            &[
+                "boldRanges", "completedAt", "createdAt", "focusPosition", "id", "isCompleted",
+                "isHighlighted", "italicRanges", "kind", "note", "parent", "position",
+                "prefersExecuting", "stage", "structureUpdatedAt", "text", "underlineRanges",
+                "updatedAt",
+            ],
+            &["planning", "building", "executing", "testing", "deploying"],
+            &["node"],
+        ),
+    ];
+
+    /// The record types this build syncs. A new one is a new row above.
+    const RECORD_TYPES: &[&str] = &["node"];
+
+    #[test]
+    fn field_set_names_every_wire_key() {
+        // A node with every optional field set, so every key it CAN write is written.
+        let w = WireNode {
+            id: Uuid::nil(),
+            parent: Some(Uuid::nil()),
+            position: 1,
+            text: "t".into(),
+            note: "n".into(),
+            kind: NodeKind::Checkbox,
+            is_completed: true,
+            is_highlighted: true,
+            stage: Stage::Testing,
+            prefers_executing: true,
+            focus_position: Some(1024),
+            bold_ranges: vec![0, 1],
+            italic_ranges: vec![0, 1],
+            underline_ranges: vec![0, 1],
+            created_at: 1,
+            updated_at: 1,
+            structure_updated_at: 1,
+            completed_at: Some(1),
+        };
+        let v = serde_json::to_value(&w).unwrap();
+        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+        keys.sort_unstable();
+
+        // Adding a Stage variant stops this match compiling: add it to Stage::ALL and bump.
+        for s in Stage::ALL {
+            match s {
+                Stage::Planning | Stage::Building | Stage::Executing | Stage::Testing
+                | Stage::Deploying => {}
+            }
+        }
+        let stages: Vec<&str> = Stage::ALL.iter().map(|s| s.raw()).collect();
+
+        let (set, row_keys, row_stages, row_records) = *FIELD_SET_HISTORY.last().unwrap();
+        assert_eq!(set, FIELD_SET, "the newest FIELD_SET_HISTORY row must be FIELD_SET");
+        let mut expected: Vec<&str> = row_keys.to_vec();
+        expected.sort_unstable();
+        assert_eq!(keys, expected, "a WireNode key changed: append a FIELD_SET_HISTORY row and bump FIELD_SET");
+        assert_eq!(stages, row_stages, "a Stage value changed: append a FIELD_SET_HISTORY row and bump FIELD_SET");
+        assert_eq!(RECORD_TYPES, row_records, "a record type changed: append a FIELD_SET_HISTORY row and bump FIELD_SET");
+        // Sets only ever grow by one.
+        for pair in FIELD_SET_HISTORY.windows(2) {
+            assert_eq!(pair[1].0, pair[0].0 + 1, "FIELD_SET_HISTORY must count up by one");
+        }
+    }
+}

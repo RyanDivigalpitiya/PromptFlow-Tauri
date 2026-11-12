@@ -550,6 +550,83 @@
         "underlineRanges": [],
         "updatedAt": 1000
       }
+    },
+    {
+      "name": "a pinned node's focusPosition is written (a structure-group field, like stage)",
+      "json": {
+        "boldRanges": [],
+        "completedAt": null,
+        "createdAt": 1000,
+        "focusPosition": 2048,
+        "id": "11111111-1111-4111-8111-111111111111",
+        "isCompleted": false,
+        "isHighlighted": true,
+        "italicRanges": [],
+        "kind": "bulletPoint",
+        "note": "",
+        "parent": null,
+        "position": 0,
+        "structureUpdatedAt": 1000,
+        "text": "alpha",
+        "underlineRanges": [],
+        "updatedAt": 1000
+      },
+      "canonical": {
+        "boldRanges": [],
+        "completedAt": null,
+        "createdAt": 1000,
+        "focusPosition": 2048,
+        "id": "11111111-1111-4111-8111-111111111111",
+        "isCompleted": false,
+        "isHighlighted": true,
+        "italicRanges": [],
+        "kind": "bulletPoint",
+        "note": "",
+        "parent": null,
+        "position": 0,
+        "structureUpdatedAt": 1000,
+        "text": "alpha",
+        "underlineRanges": [],
+        "updatedAt": 1000
+      }
+    },
+    {
+      "name": "focusPosition null decodes as absent, and absent is never written: an unpinned node encodes exactly as before focus positions existed",
+      "json": {
+        "boldRanges": [],
+        "completedAt": null,
+        "createdAt": 1000,
+        "focusPosition": null,
+        "id": "11111111-1111-4111-8111-111111111111",
+        "isCompleted": false,
+        "isHighlighted": false,
+        "italicRanges": [],
+        "kind": "bulletPoint",
+        "note": "",
+        "parent": null,
+        "position": 0,
+        "structureUpdatedAt": 1000,
+        "text": "alpha",
+        "underlineRanges": [],
+        "updatedAt": 1000
+      },
+      "canonical": {
+        "boldRanges": [],
+        "completedAt": null,
+        "createdAt": 1000,
+        "id": "11111111-1111-4111-8111-111111111111",
+        "isCompleted": false,
+        "isHighlighted": false,
+        "italicRanges": [],
+        "kind": "bulletPoint",
+        "note": "",
+        "parent": null,
+        "position": 0,
+        "structureUpdatedAt": 1000,
+        "text": "alpha",
+        "underlineRanges": [],
+        "updatedAt": 1000
+      }
     }
   ]
 }
