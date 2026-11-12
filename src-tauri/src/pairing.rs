@@ -7,7 +7,8 @@
 //!
 //! **v1, byte for byte:** `pfpair1-` + lowercase, unpadded RFC 4648 base32 of
 //! `json ‖ SHA-256("pfpair1\0" ‖ json)[0..5]`, where `json` is `Payload` serialized compactly
-//! in its field order (u, h, b, [ci], [cs], fs, t). Base32 has no punctuation, so the code
+//! in its field order (u, h, b, [ci], [cs], fs, t) — a JSON OBJECT, so every body opens with
+//! `pmr`, the base32 of `{"` (the decoder takes nothing else). Base32 has no punctuation, so the code
 //! survives smart dashes and autocapitalisation (decoding folds case and drops whitespace
 //! and zero-width characters); the 40-bit check catches truncation and any changed
 //! character. The golden vector is the first test below.
@@ -177,6 +178,12 @@ pub fn decode(raw: &str) -> Result<Payload, DecodeError> {
     if sum != check(json) {
         return Err(DecodeError::Damaged);
     }
+    // A JSON object, its first key straight after the brace — what `encode` writes. serde
+    // would also read the struct from an ARRAY (`["http://","x","y"]`, a 39-character
+    // body), and the paste guard keys on the shortest body this accepts and on its `pmr`.
+    if !json.starts_with(b"{\"") {
+        return Err(DecodeError::Damaged);
+    }
     let p: Payload = serde_json::from_slice(json).map_err(|_| DecodeError::Damaged)?;
     let ok = (1..=2048).contains(&p.u.len())
         && (p.u.starts_with("http://") || p.u.starts_with("https://"))
@@ -338,6 +345,42 @@ mod tests {
             r#"not json"#,
         ] {
             assert_eq!(decode(&raw(bad)), Err(DecodeError::Damaged), "{bad}");
+        }
+    }
+
+    /// The smallest payload the decoder accepts: every required field at its least (`u` the
+    /// bare scheme its rule demands, `h` and `b` one character), nothing optional.
+    const SHORTEST_JSON: &str = r#"{"u":"http://","h":"x","b":"y"}"#;
+    /// …its code, which `src/lib/pairingCode.test.ts` carries byte for byte.
+    const SHORTEST: &str = "pfpair1-pmrhkir2ejuhi5dqhixs6irmejuceorcparcyitcei5ce6jcpw5sgc3634";
+
+    /// The paste guard (`src/lib/pairingCode.ts`) refuses a run after `pfpair1-` only when it
+    /// opens with `pmr` and is at least `MIN_V1_BODY` = 58 characters — this decoder's real
+    /// minimum, not a guess. A JSON object is required (an array decoded too, at 39), and
+    /// every character of the shortest payload is load-bearing.
+    #[test]
+    fn the_shortest_code_the_decoder_accepts_is_58_characters_and_opens_pmr() {
+        let raw = |json: &str| {
+            let mut b = json.as_bytes().to_vec();
+            b.extend_from_slice(&check(json.as_bytes()));
+            format!("{PREFIX}{}", base32(&b))
+        };
+        assert_eq!(raw(SHORTEST_JSON), SHORTEST);
+        assert_eq!(SHORTEST.len() - PREFIX.len(), 58);
+        let p = decode(SHORTEST).expect("the shortest payload decodes");
+        assert_eq!((p.u.as_str(), p.h.as_str(), p.b.as_str()), ("http://", "x", "y"));
+        for i in 0..SHORTEST_JSON.len() {
+            let mut shorter = SHORTEST_JSON.to_string();
+            shorter.remove(i);
+            assert!(decode(&raw(&shorter)).is_err(), "without byte {i}: {shorter}");
+        }
+        // The same payload as an array, or with a space before its first key, is not v1.
+        assert_eq!(decode(&raw(r#"["http://","x","y"]"#)), Err(DecodeError::Damaged));
+        assert_eq!(decode(&raw(r#"{ "u":"http://","h":"x","b":"y"}"#)), Err(DecodeError::Damaged));
+        assert_eq!(decode(&raw(&format!(" {SHORTEST_JSON}"))), Err(DecodeError::Damaged));
+        // Every body the decoder takes opens with the base32 of `{"`.
+        for code in [SHORTEST, GOLDEN] {
+            assert!(code[PREFIX.len()..].starts_with("pmr"), "{code}");
         }
     }
 
