@@ -179,6 +179,11 @@ function tapHit(t: EventTarget | null): string | null {
 let installed = false;
 const cleanups: (() => void)[] = [];
 
+/** Where the last pointer the page saw was, in client coordinates — the F10 dump reports it
+ * so the simulator pointer pass (`scripts/sim-pointer-pass.py`) can calibrate screen points
+ * against the page without pressing anything. */
+export let lastPointer: { x: number; y: number; type: string; id: number } | null = null;
+
 function on<K extends keyof WindowEventMap>(
   type: K,
   fn: (e: WindowEventMap[K]) => void,
@@ -300,8 +305,10 @@ export function installRecorder() {
         secondary: s.pointer.secondary + (e.button === 2 ? 1 : 0),
       },
     }));
+    lastPointer = { x: e.clientX, y: e.clientY, type: e.pointerType, id: e.pointerId };
     spikeLog("pointerdown", {
       pointerType: e.pointerType,
+      id: e.pointerId,
       button: e.button,
       x: Math.round(e.clientX),
       y: Math.round(e.clientY),
@@ -309,7 +316,20 @@ export function installRecorder() {
       hit: tapHit(e.target),
     });
   });
+  // Phase 10: every gesture ABORTS on a pointercancel, so whether iPadOS sends one (for a
+  // trackpad drag, a finger pan) is something a pass has to be able to see. And the compat
+  // mouse events, which is how a press no pointerdown armed still reaches a gesture.
+  on("pointercancel", (e) => {
+    spikeLog("pointercancel", { pointerType: e.pointerType, id: e.pointerId });
+  });
+  on("mousedown", (e) => {
+    spikeLog("mousedown", { button: e.button, buttons: e.buttons, x: Math.round(e.clientX), y: Math.round(e.clientY), target: describe(e.target) });
+  });
+  on("mouseup", (e) => {
+    spikeLog("mouseup", { button: e.button });
+  });
   on("pointermove", (e) => {
+    lastPointer = { x: e.clientX, y: e.clientY, type: e.pointerType, id: e.pointerId };
     if (e.buttons === 0 && e.pointerType === "mouse") {
       const now = performance.now();
       let matched = false;
@@ -334,7 +354,7 @@ export function installRecorder() {
     }
   });
   on("pointerup", (e) => {
-    spikeLog("pointerup", { pointerType: e.pointerType, button: e.button });
+    spikeLog("pointerup", { pointerType: e.pointerType, id: e.pointerId, button: e.button });
   });
   on("contextmenu", (e) => {
     spikeLog("contextmenu", { target: describe(e.target) });

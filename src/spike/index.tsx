@@ -8,7 +8,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createRoot } from "react-dom/client";
 import { disableLog, enableLog, flush, spikeLog } from "./log";
-import { installRecorder, TAP_TARGETS, uninstallRecorder, useRecorder } from "./recorder";
+import {
+  installRecorder,
+  lastPointer,
+  TAP_TARGETS,
+  uninstallRecorder,
+  useRecorder,
+} from "./recorder";
 import { SpikePanel } from "./SpikePanel";
 import { visibleRows } from "../state/controller";
 import { useWindowState } from "../state/windowState";
@@ -58,8 +64,61 @@ function dumpDom() {
     pairValueLength: input ? input.value.length : null,
     seen: Object.keys(useRecorder.getState().seen),
     focused: document.activeElement?.className ?? null,
+    gest: gestureGeometry(),
   });
   void flush();
+}
+
+/** The Phase 10 simulator pointer pass (`scripts/sim-pointer-pass.py`): where each gesture's
+ * handle is and what each gesture has done, by node ID and rect only — never a row's text.
+ * The outline rows on screen (glyph and text rects, kind, done), the node selection, the
+ * focus pane (open, dock, members in painted order, each handle, the grip, the shell's
+ * size), whether a drag ghost is up, and the last pointer the page saw. */
+function gestureGeometry() {
+  const rect = (el: Element | null) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+  };
+  const rows = visibleRows();
+  const onScreen: Record<string, unknown>[] = [];
+  for (const v of document.querySelectorAll<HTMLElement>(".vrow")) {
+    const row = rows[Number(v.dataset.index)];
+    if (row?.kind !== "node") continue;
+    const r = v.getBoundingClientRect();
+    if (r.bottom < 0 || r.top > window.innerHeight) continue;
+    const el = v.querySelector(".node-row");
+    onScreen.push({
+      id: row.nodeId,
+      depth: row.depth,
+      kind: mirror.get(row.nodeId)?.kind ?? null,
+      done: mirror.get(row.nodeId)?.isCompleted ?? null,
+      selected: !!el?.classList.contains("selected"),
+      row: rect(el),
+      glyph: rect(v.querySelector(".glyph-slot")),
+      text: rect(v.querySelector(".node-text-wrap")),
+    });
+  }
+  const shell = document.querySelector(".focus-pane-shell");
+  return {
+    pointer: lastPointer,
+    rows: onScreen,
+    ghost: !!document.querySelector(".drag-ghost"),
+    pane: shell
+      ? {
+          cls: shell.className,
+          shell: rect(shell),
+          grip: rect(shell.querySelector(".focus-resize-handle")),
+          members: [...shell.querySelectorAll<HTMLElement>(".focus-row")].map((r) => ({
+            id: r.dataset.id ?? null,
+            row: rect(r),
+            handle: rect(r.querySelector(".focus-handle")),
+          })),
+          marker: !!shell.querySelector(".focus-drop-marker"),
+        }
+      : null,
+    drill: useWindowState.getState().drill,
+  };
 }
 
 export async function bootSpike() {

@@ -8,6 +8,9 @@
 // `enter`, or `text:Some words` (typed key by key, shift added for capitals and
 // symbols), `tap:0.6,0.5` (screen ratios) or `tappx:1238,1376` (screenshot pixels; set
 // SIMKEYS_SCREEN=WxH, default 2064x2752), or `sleep:250` (ms). Modifiers: cmd, ctrl, alt, shift.
+// A MOUSE (pointerType "mouse", what the iPad's trackpad is to a page — see "a mouse" below),
+// in screen POINTS (the screenshot's pixels ÷ 2): `mouse` (add it and home it), `mmove:x,y`,
+// `mdown` / `mup` (left button), `mrdown` / `mrup` (secondary), `mdrag:x1,y1,x2,y2`.
 //
 // How: the simulator's own HID path, the one Simulator.app uses for a connected Mac
 // keyboard — CoreSimulator finds the device, SimulatorKit's SimDeviceLegacyHIDClient
@@ -146,6 +149,104 @@ let screenPx: (Double, Double) = {
   return p.count == 2 ? (p[0], p[1]) : (2064, 2752)
 }()
 
+// MARK: a mouse (a pointer, not a finger)
+
+// The iPad's trackpad reaches a web page as pointerType "mouse" (measured on the real iPad,
+// Phase 1 gate 1), and that is the input Phase 10 moved onto pointer events — so the
+// simulator has to be driven by a POINTER too, which a tap is not. SimulatorHID offers
+// two virtual pointer services: IndigoHIDMessageToCreatePointerService adds a TRACKPAD
+// (service id 53, "TrackpadService.53") and IndigoHIDMessageToCreateMouseService a MOUSE
+// (id 54). Measured in the iPad simulator against a page logging every event: the mouse's
+// relative moves and button changes arrive exactly as the desktop's do — pointerType
+// "mouse", pointerId 1, pointerdown → mousedown → pointermove(buttons 1)… → pointerup →
+// mouseup → click — while the trackpad service's clicks arrived as pointerType "touch"
+// (its clicks want the multitouch frames Simulator.app forwards from a real trackpad), so
+// the mouse is the one used. Each report is an IOHIDEvent built with IOKit's own
+// constructors — a relative pointer event (type 17) carrying a pointer child, plus a button
+// child when the button mask changes — converted by SimulatorKit's
+// IndigoHIDMessageForPointerEventFromHIDEventRef, whose target MUST be the service's id: an
+// event for a target with no service is an assertion failure that kills backboardd
+// (SimHIDVirtualServiceManager serviceForIndigoHIDData:, measured). Moves are RELATIVE and
+// 1:1 in screen points; the pointer clamps at the screen's edges (and inside its rounded
+// corners), which is how a step sequence starts from a known place: `mouse` homes it.
+let iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW)
+typealias ServiceFn = @convention(c) () -> UnsafeMutableRawPointer?
+typealias PointerMsgFn = @convention(c) (UnsafeRawPointer, UInt32) -> UnsafeMutableRawPointer?
+typealias RelEventFn = @convention(c) (CFAllocator?, UInt64, Double, Double, Double, UInt32, UInt32) -> UnsafeRawPointer?
+typealias ButtonEventFn = @convention(c) (CFAllocator?, UInt64, UInt32, UInt8, UInt8, UInt32) -> UnsafeRawPointer?
+typealias AppendFn = @convention(c) (UnsafeRawPointer, UnsafeRawPointer, UInt32) -> Void
+let mouseTarget: UInt32 = 54
+var mouseAt: (Double, Double)? = nil
+var mouseMask: UInt32 = 0
+
+func sendPointer(_ dx: Double, _ dy: Double, mask: UInt32) {
+  guard let iokit,
+        let relSym = dlsym(iokit, "IOHIDEventCreateRelativePointerEvent"),
+        let btnSym = dlsym(iokit, "IOHIDEventCreateButtonEvent"),
+        let appSym = dlsym(iokit, "IOHIDEventAppendEvent"),
+        let msgSym = dlsym(sk, "IndigoHIDMessageForPointerEventFromHIDEventRef")
+  else { fatalError("simkeys: no pointer event builders") }
+  let rel = unsafeBitCast(relSym, to: RelEventFn.self)
+  let append = unsafeBitCast(appSym, to: AppendFn.self)
+  let t = mach_absolute_time()
+  guard let ev = rel(nil, t, dx, dy, 0, mask, 0), let child = rel(nil, t, dx, dy, 0, mask, 0) else {
+    fatalError("simkeys: no pointer event")
+  }
+  append(ev, child, 0)
+  if mask != mouseMask, let b = unsafeBitCast(btnSym, to: ButtonEventFn.self)(nil, t, mask, 0, mask != 0 ? 1 : 0, 0) {
+    append(ev, b, 0)
+  }
+  mouseMask = mask
+  guard let m = unsafeBitCast(msgSym, to: PointerMsgFn.self)(ev, mouseTarget) else {
+    fatalError("simkeys: no pointer message")
+  }
+  sendRaw(m)
+}
+
+/// Add the virtual mouse (a second add of the same service is ignored) and put the pointer
+/// at a known place: clamp into the top-left corner, then onto the left edge away from the
+/// corner's curve (x = 0), then onto the top edge (y = 0) — leaving it at (400, 0).
+func mouseHome() {
+  guard let sym = dlsym(sk, "IndigoHIDMessageToCreateMouseService"),
+        let msg = unsafeBitCast(sym, to: ServiceFn.self)()
+  else { fatalError("simkeys: no mouse service message") }
+  sendRaw(msg)
+  usleep(300_000)
+  for (dx, dy) in [(-4000.0, -4000.0), (0, 400), (-4000, 0), (400, 0), (0, -4000)] {
+    sendPointer(dx, dy, mask: mouseMask)
+    usleep(30_000)
+  }
+  mouseAt = (400, 0)
+}
+
+/// Where the pointer was left, across invocations: `SIMKEYS_MOUSE=<file>` keeps "x,y" there,
+/// so a run of separate calls homes ONCE (homing pushes the pointer into a corner and along
+/// an edge, which is nothing to repeat between every step of a pass).
+let mouseState = ProcessInfo.processInfo.environment["SIMKEYS_MOUSE"]
+func mouseResume() {
+  if mouseAt != nil { return }
+  if let f = mouseState, let s = try? String(contentsOfFile: f, encoding: .utf8) {
+    let v = s.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ",").compactMap { Double($0) }
+    if v.count == 2 { mouseAt = (v[0], v[1]); return }
+  }
+  mouseHome()
+}
+
+/// Glide to (x, y) in screen points, in moves of at most `step` points 8 ms apart — a
+/// steady drag the page sees as a stream of pointermoves, not one jump.
+func mouseTo(_ x: Double, _ y: Double, step: Double = 8) {
+  mouseResume()
+  var (cx, cy) = mouseAt!
+  let n = max(1, Int((max(abs(x - cx), abs(y - cy)) / step).rounded(.up)))
+  let (sx, sy) = ((x - cx) / Double(n), (y - cy) / Double(n))
+  for _ in 0..<n {
+    sendPointer(sx, sy, mask: mouseMask)
+    cx += sx; cy += sy
+    usleep(8_000)
+  }
+  mouseAt = (x, y)
+}
+
 // MARK: USB HID usage codes (keyboard page 0x07)
 
 var usage: [String: UInt32] = [
@@ -182,6 +283,28 @@ func press(_ mods: [UInt32], _ key: UInt32) {
 for step in args.dropFirst(2) {
   if step.hasPrefix("sleep:") {
     usleep(useconds_t((Int(step.dropFirst(6)) ?? 0) * 1000))
+  } else if step == "mouse" {
+    mouseHome()
+  } else if step.hasPrefix("mmove:") || step.hasPrefix("mdrag:") {
+    // mmove:x,y — glide there; mdrag:x1,y1,x2,y2 — glide to the first point, press, glide to
+    // the second, release (screen points).
+    let v = step.drop(while: { $0 != ":" }).dropFirst().split(separator: ",").compactMap { Double($0) }
+    let drag = step.hasPrefix("mdrag:")
+    guard v.count == (drag ? 4 : 2) else { fputs("simkeys: bad \(step)\n", stderr); exit(2) }
+    mouseTo(v[0], v[1])
+    if drag {
+      usleep(80_000)
+      sendPointer(0, 0, mask: 1)
+      usleep(120_000)
+      mouseTo(v[2], v[3], step: 4)
+      usleep(120_000)
+      sendPointer(0, 0, mask: 0)
+      usleep(80_000)
+    }
+  } else if ["mdown", "mup", "mrdown", "mrup"].contains(step) {
+    mouseResume()
+    sendPointer(0, 0, mask: step == "mdown" ? 1 : step == "mrdown" ? 2 : 0)
+    usleep(tap)
   } else if step.hasPrefix("tap:") || step.hasPrefix("tappx:") {
     // tap:0.5,0.3 (screen ratios) or tappx:1032,600 (screenshot pixels, see SIMKEYS_SCREEN)
     let px = step.hasPrefix("tappx:")
@@ -212,4 +335,8 @@ for step in args.dropFirst(2) {
     }
     press(mods, key)
   }
+}
+
+if let f = mouseState, let (x, y) = mouseAt {
+  try? "\(x),\(y)".write(toFile: f, atomically: true, encoding: .utf8)
 }
