@@ -96,8 +96,41 @@ const MAX_REPLY_BYTES: u64 = 64 << 20;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Total per request. Cloudflare's free plan gives the origin 100 s before a 524, so
-/// there is no point waiting longer than this for anything.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// there is no point waiting longer than this for anything. On mobile 30 s: a request
+/// frozen across a suspension (`Instant` stops while the device sleeps, and the simulator
+/// never reclaims the socket) holds the foreground's pull behind it for whatever is left
+/// of this, and 30 s still carries a multi-megabyte snapshot on a slow link
+/// (attack-platform minor 3).
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(if cfg!(mobile) { 30 } else { 60 });
+
+// MARK: - The dev trace (Phase 8, D8.20)
+
+/// Whether `sync_trace!` prints: a DEBUG build launched with `PROMPTFLOW_SYNC_TRACE=1`
+/// (on iOS through `SIMCTL_CHILD_PROMPTFLOW_SYNC_TRACE`, captured with `simctl launch
+/// --stderr=`). Read once. A release build never traces.
+pub fn trace_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| cfg!(debug_assertions) && std::env::var("PROMPTFLOW_SYNC_TRACE").is_ok_and(|v| v == "1"))
+}
+
+/// The process's own clock for trace lines, from the first one.
+pub fn trace_ms() -> u128 {
+    static T0: OnceLock<Instant> = OnceLock::new();
+    T0.get_or_init(Instant::now).elapsed().as_millis()
+}
+
+/// One stderr line of the dev trace — the 8.6 check's evidence for what cannot be seen on
+/// screen (lifecycle, nudges, pacer steps, cycle and flush outcomes, the network watch,
+/// pairing outcomes, holds). It NEVER carries a secret or a pairing code: no call may
+/// mention one (`no_trace_line_names_a_secret_or_a_code` scans every call site).
+#[macro_export]
+macro_rules! sync_trace {
+    ($($arg:tt)*) => {
+        if $crate::sync::trace_on() {
+            eprintln!("[pf-sync +{}ms] {}", $crate::sync::trace_ms(), format!($($arg)*));
+        }
+    };
+}
 
 // MARK: - Status, as the UI sees it
 
@@ -195,6 +228,7 @@ pub fn nudge(n: Nudge) {
     if matches!(n, Nudge::Commit) {
         LOCAL_COMMITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
+    sync_trace!("nudge {}", nudge_name(&n));
     let unsent: Option<Nudge> = {
         let guard = sender().lock().unwrap();
         match guard.as_ref() {
@@ -203,6 +237,21 @@ pub fn nudge(n: Nudge) {
         }
     };
     drop(unsent);
+}
+
+/// A nudge's name, for the trace.
+fn nudge_name(n: &Nudge) -> &'static str {
+    match n {
+        Nudge::Commit => "Commit",
+        Nudge::Now => "Now",
+        Nudge::ConfirmMassDelete => "ConfirmMassDelete",
+        Nudge::Foreground => "Foreground",
+        Nudge::Background(_) => "Background",
+        Nudge::Backgrounded => "Backgrounded",
+        Nudge::Flush(_) => "Flush",
+        Nudge::NetworkChanged => "NetworkChanged",
+        Nudge::SetPoll(_) => "SetPoll",
+    }
 }
 
 /// Ask the loop to push what is owed before `deadline` (mobile's background flush). `done`
@@ -773,6 +822,15 @@ pub fn spawn(app: AppHandle) {
 pub fn spawn_with(app: AppHandle, schedule: Schedule) {
     let schedule =
         schedule.with_poll_override(std::env::var("PROMPTFLOW_SYNC_POLL_SECS").ok().as_deref());
+    sync_trace!(
+        "launch identity={} poll={} remote={}",
+        match keychain::identity() {
+            keychain::Identity::Production => "prod".to_string(),
+            keychain::Identity::Namespaced(ns) => format!("ns:{ns}"),
+        },
+        schedule.poll.map_or(0, |p| p.as_secs()),
+        u8::from(keychain::remote_env())
+    );
     let (tx, rx) = std::sync::mpsc::channel();
     *sender().lock().unwrap() = Some(tx);
     std::thread::spawn(move || run(app, rx, schedule));
@@ -856,7 +914,9 @@ fn run(app: AppHandle, rx: Receiver<Nudge>, schedule: Schedule) {
             if fresh_agent {
                 agent = self::agent();
             }
-            cycle(&app, Net::new(&agent), confirm)
+            let ran = cycle(&app, Net::new(&agent), confirm);
+            sync_trace!("cycle {ran:?}");
+            ran
         },
         |deadline| flush_now(&app, deadline),
         nudge,
@@ -907,6 +967,11 @@ fn drive(
             Some(n) => pacer.on(n, now),
             None => pacer.on_timer(now),
         };
+        match &step {
+            Step::Wait => {}
+            Step::Cycle { confirm, fresh_agent } => sync_trace!("step Cycle confirm={confirm} fresh={fresh_agent}"),
+            Step::Flush(_) => sync_trace!("step Flush"),
+        }
         match step {
             Step::Wait => {}
             Step::Cycle { confirm, fresh_agent } => {
@@ -972,6 +1037,7 @@ fn flush_now(app: &AppHandle, deadline: Instant) -> Flushed {
         |_left| {
             let before = local_commits();
             let ran = cycle(app, Net::until(&agent, deadline), false);
+            sync_trace!("flush round {ran:?}");
             flush_round(ran, local_commits() != before)
         },
     )
@@ -1131,6 +1197,7 @@ fn cycle(app: &AppHandle, net: Net, confirm_mass_delete: bool) -> Ran {
         }
         Err(CycleError::MassDelete) => {
             let pending_deletes = state.lock().unwrap().outbox_delete_count();
+            sync_trace!("hold deletes={pending_deletes}");
             publish(app, |s| {
                 s.syncing = false;
                 s.failures = s.failures.saturating_add(1);
@@ -2953,6 +3020,59 @@ mod tests {
             assert!(!code.contains(banned), "ios_keychain.rs names {banned}");
         }
         assert!(!code_only("let a = 1; // kSecAttrSynchronizable\n").contains("kSecAttr"), "comments are stripped");
+    }
+
+    /// Every `sync_trace!` call, whole — up to its matching parenthesis, however many lines
+    /// it spans (attack-verify 12b).
+    pub(crate) fn trace_calls(src: &str) -> Vec<String> {
+        let needle = concat!("sync_", "trace!(");
+        let mut out = Vec::new();
+        let mut rest = src;
+        while let Some(i) = rest.find(needle) {
+            let body = &rest[i + needle.len()..];
+            let mut depth = 1usize;
+            let mut end = body.len();
+            for (j, c) in body.char_indices() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = j;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            out.push(body[..end].to_string());
+            rest = &body[end..];
+        }
+        out
+    }
+
+    /// D8.20: the dev trace never carries a secret or a pairing code — no call in any file
+    /// that traces mentions one, in its format string or its arguments.
+    #[test]
+    fn no_trace_line_names_a_secret_or_a_code() {
+        let files = [
+            ("sync.rs", include_str!("sync.rs")),
+            ("ios_sync.rs", include_str!("ios_sync.rs")),
+            ("commands.rs", include_str!("commands.rs")),
+            ("lib.rs", include_str!("lib.rs")),
+        ];
+        let mut seen = 0;
+        for (name, src) in files {
+            for call in trace_calls(&code_only(src)) {
+                seen += 1;
+                let lower = call.to_lowercase();
+                for banned in ["bearer", "secret", "code", "payload", "token", "cfg.", "pair_with"] {
+                    assert!(!lower.contains(banned), "{name}: a trace mentions {banned:?}: {call}");
+                }
+            }
+        }
+        assert!(seen >= 10, "the scan found only {seen} trace calls — it is not looking");
+        assert_eq!(trace_calls("x sync_trace!(\"a {}\",\n f(b)) y").len(), 1);
     }
 
     /// attack-security m10: no `Debug` of what a cycle carries prints a secret.

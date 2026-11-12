@@ -2,6 +2,8 @@ mod archive;
 pub mod commands;
 #[cfg(target_os = "ios")]
 mod ios_keychain;
+#[cfg(target_os = "ios")]
+mod ios_sync;
 #[cfg(target_os = "macos")]
 mod macos_defaults;
 mod model;
@@ -254,6 +256,53 @@ mod tests {
         }
     }
 
+    /// No background mode anywhere the iOS build reads its Info.plist from (nothing syncs
+    /// while the app is closed — only a finite background task), and Network.framework is
+    /// linked (the network watch; a Rust staticlib's `#[link]` does not reach Xcode's link).
+    #[test]
+    fn the_mobile_build_declares_no_background_mode_and_links_network() {
+        let yml = include_str!("../gen/apple/project.yml");
+        let plist = include_str!("../gen/apple/promptflow-tauri_iOS/Info.plist");
+        let merged = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Info.ios.plist")).unwrap_or_default();
+        for (name, text) in [("project.yml", yml), ("Info.plist", plist), ("Info.ios.plist", merged.as_str())] {
+            assert!(!text.contains("UIBackgroundModes"), "{name} declares a background mode");
+        }
+        assert!(yml.lines().any(|l| l.trim() == "- sdk: Network.framework"), "project.yml links Network.framework");
+    }
+
+    /// The auto-archive sweep and the menu bar exist only inside the desktop half
+    /// (`desktop_setup`): every call in this file lies within that function's body. The
+    /// needles are built with `concat!`, so this test's own text never matches them, and
+    /// the body is found by matching braces from its signature (attack-verify 12a).
+    #[test]
+    fn the_sweep_and_the_menu_bar_are_desktop_only() {
+        let src = include_str!("lib.rs");
+        let sig = concat!("#[cfg(desktop)]\nfn desktop_", "setup(");
+        let start = src.find(sig).expect("desktop_setup is cfg(desktop)");
+        let open = start + src[start..].find('{').unwrap();
+        let mut depth = 0usize;
+        let mut end = open;
+        for (i, c) in src[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = open + i;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let body = &src[open..end];
+        for needle in [concat!("archive::", "collect("), concat!(".set_", "menu("), concat!("on_menu_", "event(")] {
+            let all = src.matches(needle).count();
+            assert!(all > 0, "{needle} is there at all");
+            assert_eq!(body.matches(needle).count(), all, "{needle} outside desktop_setup");
+        }
+    }
+
     /// Every local change this file announces — the menu bar's Undo / Redo, the
     /// auto-archive sweep — goes through `commands::broadcast_local`, which also nudges the
     /// sync loop. A bare emit here reaches every window and the hub only at the next poll
@@ -424,9 +473,18 @@ pub fn run() {
             // 10)`, what ⌘⌃⇧7 adds in-app) at launch, once per store: a store already
             // that big is left alone. For devices, where the dev hotkey may never reach
             // the page — pass it through `simctl launch` / `devicectl … process launch`.
+            //
+            // Never on a store set up to sync (attack-security M4): with a loop running —
+            // mobile's too, since Phase 8 — the tree would be pushed into the real outline
+            // on every device. The same rail holds PROMPTFLOW_SPIKE_BENCH below.
+            let dev_seeds = store.dev_seed_allowed_here();
             if std::env::var("PROMPTFLOW_DEMO_SEED").is_ok() && store.node_count() < 1000 {
-                let _ = store.insert_tree(seed::demo_tree(40, 25, 10));
-                store.clear_history();
+                if dev_seeds {
+                    let _ = store.insert_tree(seed::demo_tree(40, 25, 10));
+                    store.clear_history();
+                } else {
+                    eprintln!("PROMPTFLOW_DEMO_SEED ignored: this store is set up to sync");
+                }
             }
             // The mobile spike's measuring panel (`src/spike/`): PROMPTFLOW_SPIKE=1 turns
             // it on for this store and =0 off. It is a stored setting so that a later
@@ -437,7 +495,11 @@ pub fn run() {
                 let _ = store.set_setting("spike", if v == "0" { "0" } else { "1" });
             }
             if std::env::var("PROMPTFLOW_SPIKE_BENCH").is_ok() {
-                let _ = store.set_setting("spikeBench", "1");
+                if dev_seeds {
+                    let _ = store.set_setting("spikeBench", "1");
+                } else {
+                    eprintln!("PROMPTFLOW_SPIKE_BENCH ignored: this store is set up to sync");
+                }
             }
             // PROMPTFLOW_SPIKE_FOCUS=1: the next page load focuses the first visible
             // row's editor through the app's own focus path, with no touch — whether a
@@ -450,10 +512,15 @@ pub fn run() {
 
             // Mobile runs none of the desktop half: no auto-archive (the Mac is the only
             // archiver — a mobile sweep is what mass-deleted the adopted outline in the
-            // August bootstrap), no sync loop yet (Phase 8 starts it on its own
-            // triggers), no menu bar, and its window is shown by its own config.
+            // August bootstrap), no menu bar, and its window is shown by its own config.
+            // It runs the SAME sync loop on its own schedule (Phase 8.4), woken by its
+            // lifecycle and network path (`ios_sync`) besides the desktop's triggers.
             #[cfg(desktop)]
             desktop_setup(app, path)?;
+            #[cfg(mobile)]
+            sync::spawn_with(app.handle().clone(), sync::Schedule::MOBILE);
+            #[cfg(target_os = "ios")]
+            ios_sync::start();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

@@ -64,7 +64,19 @@ objc2-foundation = { version = "0.3", features = [
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.6"
 core-foundation-sys = "0.8"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSValue", "NSError"] }
+objc2-foundation = { version = "0.3", features = [
+  "NSString",
+  "NSURL",
+  "NSValue",
+  "NSError",
+  "NSNotification",
+  "NSOperation",
+  "block2",
+] }
+# The sync triggers (`ios_sync.rs`, Phase 8.4): UIApplication's lifecycle notifications and
+# its background task, and the blocks they take. In the tree through tao.
+objc2-ui-kit = { version = "0.3", features = ["UIApplication", "UIResponder", "block2"] }
+block2 = "0.6"
 
 [dev-dependencies]
 # The end-to-end sync test spins the REAL hub binary against REAL stores; both want

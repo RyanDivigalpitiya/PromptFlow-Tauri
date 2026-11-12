@@ -2758,11 +2758,13 @@ dependencies = [
 name = "promptflow-tauri"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "chrono",
  "core-foundation-sys",
  "libc",
  "objc2",
  "objc2-foundation",
+ "objc2-ui-kit",
  "promptflow-core",
  "rusqlite",
  "serde",

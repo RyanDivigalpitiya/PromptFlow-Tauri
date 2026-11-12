@@ -364,6 +364,15 @@ pub fn welcome_seed_allowed(
     is_empty && !mobile && mode.is_none() && url.is_none_or(|u| u.trim().is_empty())
 }
 
+/// Whether a launch may run the DEV seeds — `PROMPTFLOW_DEMO_SEED`'s ~11k-node tree and
+/// `PROMPTFLOW_SPIKE_BENCH`'s mutate-and-restore benchmark: only on a store that is not set
+/// up to sync (no mode, no server URL). Once mobile runs a sync loop (Phase 8.4), either
+/// one on a joined — or joining, which queues every commit — store would push into the
+/// real outline on every device (attack-security M4).
+pub fn dev_seed_allowed(mode: Option<SyncMode>, url: Option<&str>) -> bool {
+    mode.is_none() && url.is_none_or(|u| u.trim().is_empty())
+}
+
 /// Whether the auto-archive sweep may run: the user's toggle (on unless "0"), and never
 /// on a store that JOINED — the seeding Mac is the only archiver, and a joiner's sweep is
 /// what mass-deleted the adopted outline in the August bootstrap.
@@ -2781,6 +2790,11 @@ impl Store {
             self.get_setting(crate::sync::URL_KEY).as_deref(),
             cfg!(mobile),
         )
+    }
+
+    /// Whether this launch may run the dev seeds (see `dev_seed_allowed`).
+    pub fn dev_seed_allowed_here(&self) -> bool {
+        dev_seed_allowed(self.sync.mode, self.get_setting(crate::sync::URL_KEY).as_deref())
     }
 
     /// Whether the auto-archive sweep may run (see `auto_archive_allowed`).
@@ -5784,6 +5798,13 @@ mod tests {
         assert!(!welcome_seed_allowed(true, Some(Join), None, false));
         assert!(!welcome_seed_allowed(true, Some(Seed), None, false));
         assert!(!welcome_seed_allowed(true, None, None, true), "mobile only ever joins");
+        // The dev seeds (attack-security M4): only a store not set up to sync, whatever its
+        // size, on either platform.
+        assert!(dev_seed_allowed(None, None));
+        assert!(dev_seed_allowed(None, Some(" ")));
+        assert!(!dev_seed_allowed(None, Some("http://127.0.0.1:47011")), "a pairing saved a server");
+        assert!(!dev_seed_allowed(Some(Join), None), "joining or joined");
+        assert!(!dev_seed_allowed(Some(Seed), Some("https://hub")));
         // Auto-archive: the toggle, and never on a joiner.
         assert!(auto_archive_allowed(None, None));
         assert!(auto_archive_allowed(Some("1"), Some(Seed)), "the seeding Mac archives");
