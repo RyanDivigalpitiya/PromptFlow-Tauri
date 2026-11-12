@@ -9,6 +9,20 @@
 #
 # `$HOME`, never `~`, inside the quoted SQL: launchd's cwd is `/` and SQLite does not
 # expand tildes — a `~` here writes a file literally named `~` in the root directory.
+#
+# RESTORING one of these backups (there is no script for it; do it by hand, in order):
+#   1. stop the agent:   launchctl bootout gui/$UID/com.ryandiv.promptflow-sync
+#   2. move ~/PromptFlow-Sync/sync.sqlite* aside (keep them), copy the chosen
+#      backups/sync-<date>.sqlite to ~/PromptFlow-Sync/sync.sqlite
+#   3. MANDATORY: ~/PromptFlow-Sync/promptflow-sync --mark-restored
+#      It bumps the restored database's restore generation. A restored log reuses
+#      sequence numbers, so without it a device whose cursor the restored log can still
+#      serve pulls on as if nothing happened and never re-offers what the restore lost.
+#      With it, every device sees the new generation on its next answer, merges the
+#      snapshot and re-offers its whole world (nodes and templates).
+#   4. start the agent:  launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.ryandiv.promptflow-sync.plist
+# A RESET (a fresh database) needs no step 3: it has a new identity, and every device
+# stops until it seeds or joins again.
 set -euo pipefail
 
 DIR="$HOME/PromptFlow-Sync"

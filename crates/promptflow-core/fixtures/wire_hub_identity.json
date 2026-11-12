@@ -147,6 +147,92 @@
         "latestSeq": 13,
         "results": []
       }
+    },
+    {
+      "name": "health names the restore generation beside the identity (FIELD_SET 5)",
+      "type": "healthResponse",
+      "json": {
+        "protocolVersion": 1,
+        "latestSeq": 40,
+        "liveNodes": 12,
+        "tombstones": 3,
+        "liveTemplates": 2,
+        "templateTombstones": 1,
+        "fieldSet": 5,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f",
+        "restoreGen": 2,
+        "uptime": 60,
+        "perDevice": []
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "latestSeq": 40,
+        "liveNodes": 12,
+        "tombstones": 3,
+        "liveTemplates": 2,
+        "templateTombstones": 1,
+        "fieldSet": 5,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f",
+        "restoreGen": 2,
+        "uptime": 60,
+        "perDevice": []
+      }
+    },
+    {
+      "name": "a changes page names the restore generation it was served from",
+      "type": "changesResponse",
+      "json": {
+        "protocolVersion": 1,
+        "ops": [],
+        "latestSeq": 9,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f",
+        "restoreGen": 0
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "ops": [],
+        "latestSeq": 9,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f",
+        "restoreGen": 0
+      }
+    },
+    {
+      "name": "a snapshot names the restore generation it was taken in",
+      "type": "snapshotResponse",
+      "json": {
+        "protocolVersion": 1,
+        "nodes": [],
+        "templates": [],
+        "latestSeq": 12,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f",
+        "restoreGen": 1
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "nodes": [],
+        "templates": [],
+        "latestSeq": 12,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f",
+        "restoreGen": 1
+      }
+    },
+    {
+      "name": "a push response names the restore generation that took it",
+      "type": "pushResponse",
+      "json": {
+        "protocolVersion": 1,
+        "latestSeq": 13,
+        "results": [],
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f",
+        "restoreGen": 3
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "latestSeq": 13,
+        "results": [],
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f",
+        "restoreGen": 3
+      }
     }
   ]
 }

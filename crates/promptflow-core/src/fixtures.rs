@@ -669,6 +669,16 @@ mod tests {
         let name = c.name.clone();
         c.canonical.as_mut().unwrap().as_object_mut().unwrap().remove("hubId");
         caught(&wire_template_failures(&mut f, false), &name);
+        // …and a push response whose restore generation was dropped.
+        let mut f: WireTemplateFile = load("wire_hub_identity.json");
+        let c = f
+            .cases
+            .iter_mut()
+            .find(|c| c.name.starts_with("a push response names the restore generation"))
+            .expect("the push restore-generation case");
+        let name = c.name.clone();
+        c.canonical.as_mut().unwrap().as_object_mut().unwrap().remove("restoreGen");
+        caught(&wire_template_failures(&mut f, false), &name);
 
         // The answer the brief first proposed for an identical re-push: a tie that echoes
         // the whole stored body back.

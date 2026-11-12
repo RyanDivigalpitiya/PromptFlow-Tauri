@@ -78,7 +78,10 @@ CREATE TABLE IF NOT EXISTS oplog (
   node_id   TEXT NOT NULL,              -- the node's id, or the template's
   op        TEXT NOT NULL,              -- 'upsert' | 'delete' | 'template_upsert' | 'template_delete'
   payload   TEXT NOT NULL,              -- WireNode / {id, deletedAt} / WireTemplate / {id, deletedAt}
-  server_ts INTEGER NOT NULL
+  server_ts INTEGER NOT NULL,
+  cause_device TEXT                     -- on a node 'delete' that KILLED a live node: the device
+                                        -- whose push did it (a cascade's rows too, though they are
+                                        -- filed under the server id); NULL for everything else
 );
 CREATE TABLE IF NOT EXISTS devices (
   device_id     TEXT PRIMARY KEY,
@@ -88,12 +91,15 @@ CREATE TABLE IF NOT EXISTS devices (
   -- releases a whole chunked burst instead of demanding one press per chunk.
   confirmed_until INTEGER
 );
--- Key/value facts about the database itself. `hub_id` is this database's identity.
+-- Key/value facts about the database itself: `hub_id`, its identity, and `restore_gen`,
+-- how many times it has been restored from a backup (`--mark-restored`).
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
 /// The `meta` key holding this database's identity.
 const HUB_ID_KEY: &str = "hub_id";
+/// The `meta` key holding this database's restore generation (absent = 0).
+const RESTORE_GEN_KEY: &str = "restore_gen";
 
 pub type HubResult<T> = Result<T, HubError>;
 
@@ -145,7 +151,13 @@ pub struct Hub {
     /// — a fresh file — answers with a new one, which every client that seeded or joined
     /// the old one treats as "stop and re-seed / re-join". Before it, a reset was
     /// invisible to a device whose cursor happened to be at or below the new log's end.
-    hub_id: String,
+    ///
+    /// `None` for a database that held data before identities existed (a pre-4.2 one,
+    /// like the corrupt August database on the mini): it is minted only for a NEW
+    /// database — no identity yet and an empty log — so such a hub is neither seedable nor
+    /// joinable until it is reset, and no device ever records an identity for the world
+    /// it holds.
+    hub_id: Option<String>,
 }
 
 impl Hub {
@@ -168,19 +180,33 @@ impl Hub {
         let _ = conn.pragma_update(None, "synchronous", "NORMAL");
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         conn.execute_batch(SCHEMA)?;
-        // Migration for a database created before `confirmed_until` existed —
-        // CREATE IF NOT EXISTS never alters an existing table.
+        // Migrations for a database created before `confirmed_until` / `cause_device`
+        // existed — CREATE IF NOT EXISTS never alters an existing table.
         let _ = conn.execute("ALTER TABLE devices ADD COLUMN confirmed_until INTEGER", []);
-        // The identity is minted ONCE per database — at its creation, or at the first open
-        // by a build that knows about it — and only ever read after that.
-        conn.execute(
-            "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, ?2)",
-            params![HUB_ID_KEY, Uuid::new_v4().to_string()],
+        let _ = conn.execute("ALTER TABLE oplog ADD COLUMN cause_device TEXT", []);
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_oplog_cause ON oplog(cause_device, server_ts);",
         )?;
-        let hub_id: String =
-            conn.query_row("SELECT value FROM meta WHERE key = ?1", params![HUB_ID_KEY], |r| {
-                r.get(0)
-            })?;
+        // The identity is minted ONCE, for a NEW database only (see the field), and only
+        // ever read after that.
+        let hub_id = match read_meta(&conn, HUB_ID_KEY)? {
+            Some(id) => Some(id),
+            None if latest_seq(&conn)? == 0 => {
+                let id = Uuid::new_v4().to_string();
+                conn.execute(
+                    "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+                    params![HUB_ID_KEY, id],
+                )?;
+                Some(id)
+            }
+            None => {
+                tracing::warn!(
+                    "this database holds data from before hub identities and has none: no \
+                     device can seed or join it — reset it (move it aside) first"
+                );
+                None
+            }
+        };
         Ok(Hub {
             conn,
             started_at: std::time::Instant::now(),
@@ -228,13 +254,15 @@ impl Hub {
             out
         };
         let latest_seq = latest_seq(&tx)?;
+        let restore_gen = restore_gen(&tx)?;
         tx.commit()?;
         Ok(SnapshotResponse {
             protocol_version: PROTOCOL_VERSION,
             nodes,
             templates,
             latest_seq,
-            hub_id: Some(self.hub_id.clone()),
+            hub_id: self.hub_id.clone(),
+            restore_gen: Some(restore_gen),
         })
     }
 
@@ -316,6 +344,7 @@ impl Hub {
              ON CONFLICT(device_id) DO UPDATE SET last_pull_seq = excluded.last_pull_seq",
             params![device, scanned_max],
         )?;
+        let restore_gen = restore_gen(&tx)?;
         tx.commit()?;
         Ok(ChangesResponse {
             protocol_version: PROTOCOL_VERSION,
@@ -325,13 +354,30 @@ impl Hub {
             // the client advances there and comes straight back for the rest.
             latest_seq: if has_more { scanned_max } else { latest },
             has_more,
-            hub_id: Some(self.hub_id.clone()),
+            hub_id: self.hub_id.clone(),
+            restore_gen: Some(restore_gen),
         })
     }
 
     /// This database's identity (see the field).
-    pub fn hub_id(&self) -> &str {
-        &self.hub_id
+    pub fn hub_id(&self) -> Option<&str> {
+        self.hub_id.as_deref()
+    }
+
+    /// The mandatory LAST step of a restore from backup: bump the restored database's
+    /// restore generation, so every answer from it says it is not the database the devices
+    /// last talked to — and each device merges the snapshot and re-offers its world, as a
+    /// 410 would make it. Run with the hub STOPPED, on the restored file
+    /// (`promptflow-sync --mark-restored`). Returns the new generation.
+    pub fn mark_restored(path: &std::path::Path) -> HubResult<i64> {
+        let hub = Hub::open(path)?;
+        let next = restore_gen(&hub.conn)? + 1;
+        hub.conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![RESTORE_GEN_KEY, next.to_string()],
+        )?;
+        Ok(next)
     }
 
     pub fn health(&self) -> HubResult<HealthResponse> {
@@ -363,7 +409,8 @@ impl Hub {
             live_templates,
             template_tombstones,
             field_set: FIELD_SET,
-            hub_id: Some(self.hub_id.clone()),
+            hub_id: self.hub_id.clone(),
+            restore_gen: Some(restore_gen(&self.conn)?),
             uptime: self.started_at.elapsed().as_secs() as i64,
             per_device,
         })
@@ -438,14 +485,17 @@ impl Hub {
                 }
             }
             if !doomed.is_empty() {
-                // A kill keeps the dead row's last payload (`put_tombstone`); a tombstone
-                // for an id the hub never had is written with `'{}'`. That is the whole
-                // difference, and it needs no schema change.
+                // Every live → dead transition is credited to the device whose push caused
+                // it (`cause_device`): its own deletes AND the cascades they set off, which
+                // are filed under "server" so they reach the pusher's pull. Counting only
+                // rows filed under the pusher missed the cascades, so the same 630-node
+                // outline was held after ~105 nodes when every node was deleted on its
+                // own, after 126–252 in the client's real uuid order, and never when the
+                // roots went first. A tombstone for an id the hub never had kills nothing
+                // and carries no cause.
                 let recent: usize = self.conn.query_row(
-                    "SELECT COUNT(DISTINCT o.node_id) FROM oplog o
-                     JOIN nodes n ON n.id = o.node_id
-                     WHERE o.device_id = ?1 AND o.op = 'delete' AND o.server_ts > ?2
-                       AND n.payload <> '{}'",
+                    "SELECT COUNT(DISTINCT node_id) FROM oplog
+                     WHERE cause_device = ?1 AND op = 'delete' AND server_ts > ?2",
                     params![req.device_id, now - MASS_DELETE_WINDOW_MS],
                     |r| r.get::<_, i64>(0),
                 )? as usize;
@@ -508,13 +558,15 @@ impl Hub {
             params![req.device_id, now],
         )?;
         let latest_seq = latest_seq(&tx)?;
+        let restore_gen = restore_gen(&tx)?;
         tx.commit()?;
         Ok(PushResponse {
             protocol_version: PROTOCOL_VERSION,
             latest_seq,
             results,
             template_results,
-            hub_id: Some(self.hub_id.clone()),
+            hub_id: self.hub_id.clone(),
+            restore_gen: Some(restore_gen),
         })
     }
 }
@@ -712,7 +764,18 @@ fn apply_delete(
     let m = merge_delete(deleted_at, &stored, Side::Hub);
 
     if let Some(at) = m.write_tombstone {
-        let seq = append_oplog(tx, device, &id.to_string(), OP_DELETE, &tombstone_json(id, at)?, now)?;
+        // `cascade` is set exactly when the delete killed a LIVE node; a delete of an id
+        // the hub never had writes a tombstone too, but kills nothing.
+        let cause = m.cascade.then_some(device);
+        let seq = append_oplog_caused(
+            tx,
+            device,
+            &id.to_string(),
+            OP_DELETE,
+            &tombstone_json(id, at)?,
+            now,
+            cause,
+        )?;
         put_tombstone(tx, id, at, seq)?;
 
         if m.cascade {
@@ -732,13 +795,16 @@ fn apply_delete(
                 let stored = read_stored(tx, child)?;
                 let decision = merge_delete(at, &stored, Side::Hub);
                 if decision.write_tombstone.is_some() {
-                    let seq = append_oplog(
+                    // Filed under "server" so it reaches the pusher's pull; CAUSED by the
+                    // pusher, so its tripwire counts it.
+                    let seq = append_oplog_caused(
                         tx,
                         SERVER_DEVICE_ID,
                         &child.to_string(),
                         OP_DELETE,
                         &tombstone_json(child, at)?,
                         now,
+                        Some(device),
                     )?;
                     put_tombstone(tx, child, at, seq)?;
                 } else if let Stored::Live(live) = stored {
@@ -884,10 +950,24 @@ fn append_oplog(
     payload: &str,
     now: i64,
 ) -> HubResult<i64> {
+    append_oplog_caused(tx, device, record, op, payload, now, None)
+}
+
+/// `append_oplog` for a row that KILLED a live node: `cause` is the pushing device (see
+/// the tripwire).
+fn append_oplog_caused(
+    tx: &Transaction,
+    device: &str,
+    record: &str,
+    op: &str,
+    payload: &str,
+    now: i64,
+    cause: Option<&str>,
+) -> HubResult<i64> {
     tx.execute(
-        "INSERT INTO oplog (device_id, node_id, op, payload, server_ts)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![device, record, op, payload, now],
+        "INSERT INTO oplog (device_id, node_id, op, payload, server_ts, cause_device)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![device, record, op, payload, now, cause],
     )?;
     Ok(tx.last_insert_rowid())
 }
@@ -932,6 +1012,19 @@ pub fn decode_row(kind: &str, payload: &str) -> HubResult<Option<Row>> {
         }
         _ => return Ok(None),
     }))
+}
+
+fn read_meta(conn: &rusqlite::Connection, key: &str) -> HubResult<Option<String>> {
+    Ok(conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0))
+        .optional()?)
+}
+
+/// Read per answer, not cached: `--mark-restored` writes it to the file.
+fn restore_gen(conn: &rusqlite::Connection) -> HubResult<i64> {
+    Ok(read_meta(conn, RESTORE_GEN_KEY)?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0))
 }
 
 fn latest_seq(conn: &rusqlite::Connection) -> HubResult<i64> {

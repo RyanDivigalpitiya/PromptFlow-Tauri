@@ -981,7 +981,8 @@ async fn t22_the_snapshot_carries_templates_from_the_same_instant() {
 /// T23 — a node-only push and a node-only page carry nothing of templates: no
 /// `templateOps`, no `templateResults`, no `hasMore`. That is what keeps an older peer
 /// (which ignores unknown keys anyway) and an older reader of the hub's bytes unchanged.
-/// The one sibling key every answer gained since is the hub's identity (FIELD_SET 4).
+/// The sibling keys every answer gained since are the hub's identity and its restore
+/// generation (FIELD_SETs 4 and 5).
 #[tokio::test]
 async fn t23_a_node_only_push_is_byte_identical_and_has_no_template_results() {
     let hub = Hub::new().await;
@@ -1003,10 +1004,10 @@ async fn t23_a_node_only_push_is_byte_identical_and_has_no_template_results() {
 
     let r = hub.raw_push(&body, false).await;
     assert_eq!(r.status, 200);
-    assert_eq!(keys(&r.json), ["hubId", "latestSeq", "protocolVersion", "results"]);
+    assert_eq!(keys(&r.json), ["hubId", "latestSeq", "protocolVersion", "restoreGen", "results"]);
 
     let page = hub.raw_changes(0, "ipad").await;
-    assert_eq!(keys(&page.json), ["hubId", "latestSeq", "ops", "protocolVersion"]);
+    assert_eq!(keys(&page.json), ["hubId", "latestSeq", "ops", "protocolVersion", "restoreGen"]);
 }
 
 /// T24 — node and template rows interleave in ONE oplog, and the byte cap truncates pages
@@ -1269,10 +1270,24 @@ async fn the_hub_names_its_database_on_every_answer() {
     assert_eq!(hub.raw_snapshot().await.json["hubId"], id.as_str(), "the snapshot");
     drop(hub);
 
+    assert_eq!(health["restoreGen"], 0, "never restored");
+
     // The same file, reopened (a restart, a redeploy, a restored backup): the same hub.
     let again = Hub::on_disk(&path).await;
     assert_eq!(again.raw_health(Some(harness::BEARER)).await.json["hubId"], id.as_str());
     drop(again);
+
+    // `--mark-restored` (the last step of a restore): the same hub, a new generation —
+    // named on every answer.
+    assert_eq!(pf_sync_server::hub::Hub::mark_restored(&path).unwrap(), 1);
+    let restored = Hub::on_disk(&path).await;
+    assert_eq!(restored.raw_health(Some(harness::BEARER)).await.json["hubId"], id.as_str());
+    assert_eq!(restored.raw_health(Some(harness::BEARER)).await.json["restoreGen"], 1);
+    assert_eq!(restored.raw_push(&body, false).await.json["restoreGen"], 1);
+    assert_eq!(restored.raw_changes(0, "ipad").await.json["restoreGen"], 1);
+    assert_eq!(restored.raw_snapshot().await.json["restoreGen"], 1);
+    drop(restored);
+    assert_eq!(pf_sync_server::hub::Hub::mark_restored(&path).unwrap(), 2, "it counts");
 
     // A fresh database (a reset): a different hub.
     let fresh = Hub::new().await;
@@ -1353,4 +1368,121 @@ async fn a_template_only_push_right_after_a_clear_completed_is_never_held() {
     mac.delete_subtree(ids[200], now_ms());
     let r = mac.try_push(&hub, false).await;
     assert_eq!(r.status, 428, "61 real kills inside the window: {:?}", r.json);
+}
+
+/// An identity is minted only for a NEW database (no identity, empty log). A database that
+/// held data before identities existed — the corrupt August one on the mini — stays
+/// WITHOUT one, open after open, so no device can seed or join it until it is reset.
+#[tokio::test]
+async fn an_identity_is_minted_only_for_a_new_database() {
+    let dir = std::env::temp_dir().join(format!("pf-hub-scenario-{}", Uuid::new_v4()));
+    let path = dir.join("sync.sqlite");
+    let hub = Hub::on_disk(&path).await;
+    let mut mac = Device::new("mac");
+    mac.create("held before identities existed");
+    mac.sync(&hub).await;
+    drop(hub);
+    // Make it the pre-4.2 shape: data, and no identity.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("DELETE FROM meta WHERE key = 'hub_id'", [])
+        .unwrap();
+    for _ in 0..2 {
+        let legacy = Hub::on_disk(&path).await;
+        let h = legacy.raw_health(Some(harness::BEARER)).await.json;
+        assert!(h.get("hubId").is_none(), "never minted for a database that holds data: {h}");
+        assert_eq!(h["latestSeq"], 1);
+        assert!(legacy.raw_snapshot().await.json.get("hubId").is_none());
+        assert!(legacy.raw_changes(0, "ipad").await.json.get("hubId").is_none());
+    }
+    // Reset (the file moved aside): a new database, with an identity.
+    let _ = std::fs::remove_dir_all(&dir);
+    let fresh = Hub::on_disk(&path).await;
+    assert!(fresh.raw_health(Some(harness::BEARER)).await.json["hubId"].is_string());
+    drop(fresh);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every live → dead transition counts against the device whose push caused it — its own
+/// deletes AND the cascades they set off (filed under "server" so they reach its pull).
+/// Before, only rows filed under the pusher counted, so the same outline was held after
+/// ~105 nodes deleted one by one, after 126–252 in uuid order, and never when the roots
+/// went first. Now a 630-node outline (30 roots × 20 children) deleted root-first,
+/// root-only and in uuid order is held at about the same count each way: the count the
+/// hub weighs when it holds (`deletes`: this push's victims plus the device's kills in
+/// the window) lands just past the threshold, whichever way the outline goes.
+#[tokio::test]
+async fn the_tripwire_holds_an_outline_at_about_the_same_count_in_any_delete_order() {
+    /// (nodes killed before the hold, the count the hold weighed)
+    async fn held_at(order: &str) -> (usize, usize) {
+        let hub = Hub::new().await;
+        let mut a = Device::new("mac");
+        let mut trees: Vec<(Uuid, Vec<Uuid>)> = Vec::new();
+        for i in 0..30 {
+            let root = a.create(&format!("root {i}"));
+            let kids = (0..20)
+                .map(|j| a.create_child(&format!("child {i}.{j}"), root, now_ms()))
+                .collect();
+            trees.push((root, kids));
+        }
+        a.sync(&hub).await;
+        assert_eq!(hub.live_count().await, 630);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        // What one push carries, push after push.
+        let pushes: Vec<Vec<Uuid>> = match order {
+            // Each subtree in one push, its root first.
+            "root-first" => trees
+                .iter()
+                .map(|(r, k)| std::iter::once(*r).chain(k.iter().copied()).collect())
+                .collect(),
+            // Only the roots, one push each — the cascade does the rest.
+            "root-only" => trees.iter().map(|(r, _)| vec![*r]).collect(),
+            // The real client: every node its own delete, in uuid order, 21 to a push.
+            _ => {
+                let mut all: Vec<Uuid> = trees
+                    .iter()
+                    .flat_map(|(r, k)| std::iter::once(*r).chain(k.iter().copied()))
+                    .collect();
+                all.sort();
+                all.chunks(21).map(|c| c.to_vec()).collect()
+            }
+        };
+        for ids in pushes {
+            let body = serde_json::to_value(PushRequest {
+                protocol_version: PROTOCOL_VERSION,
+                device_id: a.id.clone(),
+                ops: ids
+                    .iter()
+                    .map(|id| WireOp::Delete { id: *id, deleted_at: now_ms() })
+                    .collect(),
+                template_ops: vec![],
+            })
+            .unwrap();
+            let r = hub.raw_push(&body, false).await;
+            if r.status == 428 {
+                let weighed = r.json["deletes"].as_u64().unwrap() as usize;
+                return (630 - hub.live_count().await, weighed);
+            }
+            assert_eq!(r.status, 200, "{:?}", r.json);
+        }
+        panic!("{order}: the whole outline went without a single hold");
+    }
+    let mut held = Vec::new();
+    for order in ["root-first", "root-only", "uuid"] {
+        let (killed, weighed) = held_at(order).await;
+        held.push((order, killed, weighed));
+    }
+    eprintln!("held (order, killed before, weighed): {held:?}");
+    for (order, killed, weighed) in &held {
+        // 630 live and a threshold of max(50, live/5): the hold comes as the kills in the
+        // window plus this push's pass ~a fifth of what is left — ~105 kills, ~125 weighed,
+        // a push with several subtrees in it being held a little earlier.
+        assert!((50..=130).contains(killed), "{order}: held after {killed} of 630 ({held:?})");
+        assert!((105..=200).contains(weighed), "{order}: weighed {weighed} ({held:?})");
+    }
+    let (lo, hi) = (
+        held.iter().map(|h| h.2).min().unwrap(),
+        held.iter().map(|h| h.2).max().unwrap(),
+    );
+    assert!(hi - lo <= 75, "the delete order must not move the hold much: {held:?}");
 }

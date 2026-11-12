@@ -4610,6 +4610,7 @@ mod tests {
             templates: vec![],
             latest_seq: seq,
             hub_id: hub.map(str::to_string),
+            restore_gen: None,
         }
     }
 

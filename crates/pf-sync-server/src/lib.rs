@@ -34,6 +34,21 @@ pub fn run() {
         }
     };
     let db_path = cfg.resolved_db_path();
+    // `promptflow-sync --mark-restored`: the mandatory LAST step of any restore from a
+    // backup, run with the agent stopped — bump the restored database's restore generation
+    // and exit, so every device recognises a restored hub (see `Hub::mark_restored`).
+    if std::env::args().skip(1).any(|a| a == "--mark-restored") {
+        match hub::Hub::mark_restored(&db_path) {
+            Ok(g) => {
+                println!("{}: restore generation is now {g}", db_path.display());
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("cannot mark {} restored: {e}", db_path.display());
+                std::process::exit(1);
+            }
+        }
+    }
     let hub = match hub::Hub::open(&db_path) {
         Ok(h) => h,
         Err(e) => {

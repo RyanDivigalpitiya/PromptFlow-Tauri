@@ -28,7 +28,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// reports its own on `/v1/health` (`fieldSet`), so a client can tell "this hub predates
 /// templates" from "this hub holds none" — and a SEED refuses a hub whose number is below
 /// this build's, since a seed is the one push that hands the hub everything at once.
-pub const FIELD_SET: u32 = 4;
+pub const FIELD_SET: u32 = 5;
 
 /// The device id the hub uses for its own deterministic repairs (reparent-to-root,
 /// cascade tombstones). Reserved: no real device may claim it, and `/v1/changes` never
@@ -537,6 +537,15 @@ pub struct PushResponse {
     /// pushing. Absent from a hub that predates it, and never written when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_id: Option<String>,
+    /// The hub database's RESTORE GENERATION (FIELD_SET 5): 0 until the database is first
+    /// restored from a backup, then bumped by `promptflow-sync --mark-restored`, the
+    /// mandatory last step of every restore. A restored log reuses sequence numbers, so a
+    /// device whose cursor the restored log can still serve would otherwise pull on as if
+    /// nothing happened and never re-offer what the restore lost; an answer from the SAME
+    /// hub with a different generation sends it through the snapshot and a re-offer, as a
+    /// 410 would. Absent (from a hub that predates it) reads as 0, and is never written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_gen: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -567,6 +576,15 @@ pub struct ChangesResponse {
     /// pushing. Absent from a hub that predates it, and never written when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_id: Option<String>,
+    /// The hub database's RESTORE GENERATION (FIELD_SET 5): 0 until the database is first
+    /// restored from a backup, then bumped by `promptflow-sync --mark-restored`, the
+    /// mandatory last step of every restore. A restored log reuses sequence numbers, so a
+    /// device whose cursor the restored log can still serve would otherwise pull on as if
+    /// nothing happened and never re-offer what the restore lost; an answer from the SAME
+    /// hub with a different generation sends it through the snapshot and a re-offer, as a
+    /// 410 would. Absent (from a hub that predates it) reads as 0, and is never written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_gen: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -584,6 +602,15 @@ pub struct SnapshotResponse {
     /// pushing. Absent from a hub that predates it, and never written when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_id: Option<String>,
+    /// The hub database's RESTORE GENERATION (FIELD_SET 5): 0 until the database is first
+    /// restored from a backup, then bumped by `promptflow-sync --mark-restored`, the
+    /// mandatory last step of every restore. A restored log reuses sequence numbers, so a
+    /// device whose cursor the restored log can still serve would otherwise pull on as if
+    /// nothing happened and never re-offer what the restore lost; an answer from the SAME
+    /// hub with a different generation sends it through the snapshot and a re-offer, as a
+    /// 410 would. Absent (from a hub that predates it) reads as 0, and is never written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_gen: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -615,6 +642,15 @@ pub struct HealthResponse {
     /// pushing. Absent from a hub that predates it, and never written when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_id: Option<String>,
+    /// The hub database's RESTORE GENERATION (FIELD_SET 5): 0 until the database is first
+    /// restored from a backup, then bumped by `promptflow-sync --mark-restored`, the
+    /// mandatory last step of every restore. A restored log reuses sequence numbers, so a
+    /// device whose cursor the restored log can still serve would otherwise pull on as if
+    /// nothing happened and never re-offer what the restore lost; an answer from the SAME
+    /// hub with a different generation sends it through the snapshot and a re-offer, as a
+    /// 410 would. Absent (from a hub that predates it) reads as 0, and is never written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_gen: Option<i64>,
     /// Seconds since the process started.
     pub uptime: i64,
     pub per_device: Vec<DeviceHealth>,
@@ -707,18 +743,35 @@ mod tests {
             &["planning", "building", "executing", "testing", "deploying"],
             &["node", "template"],
         ),
+        // + the hub's restore generation: `restoreGen` beside `hubId` on the same four
+        // answers (`field_set_4_names_the_hub_on_every_answer`). Nothing a node or a
+        // template carries changed.
+        (
+            5,
+            &[
+                "boldRanges", "completedAt", "createdAt", "focusPosition", "id", "isCompleted",
+                "isHighlighted", "italicRanges", "kind", "note", "parent", "position",
+                "prefersExecuting", "stage", "structureUpdatedAt", "text", "underlineRanges",
+                "updatedAt",
+            ],
+            &["planning", "building", "executing", "testing", "deploying"],
+            &["node", "template"],
+        ),
     ];
 
-    /// The set that introduced the hub's identity on every answer.
+    /// The set that introduced the hub's identity on every answer, and the one that put
+    /// its restore generation beside it.
     const HUB_IDENTITY_SINCE: u32 = 4;
+    const RESTORE_GEN_SINCE: u32 = 5;
 
     /// From FIELD_SET 4 every answer a client compares names the hub: health (what a seed
     /// and a join read first), a changes page, a snapshot and a push response. A body type
     /// that stops carrying it would let a reset hub go unnoticed, so each is pinned here.
     #[test]
     fn field_set_4_names_the_hub_on_every_answer() {
-        assert!(FIELD_SET >= HUB_IDENTITY_SINCE);
+        assert!(FIELD_SET >= HUB_IDENTITY_SINCE && FIELD_SET >= RESTORE_GEN_SINCE);
         let id = Some("hub".to_string());
+        let gen = Some(7);
         let bodies = [
             serde_json::to_value(HealthResponse {
                 protocol_version: 1,
@@ -729,6 +782,7 @@ mod tests {
                 template_tombstones: 0,
                 field_set: FIELD_SET,
                 hub_id: id.clone(),
+                restore_gen: gen,
                 uptime: 0,
                 per_device: vec![],
             })
@@ -740,6 +794,7 @@ mod tests {
                 latest_seq: 0,
                 has_more: false,
                 hub_id: id.clone(),
+                restore_gen: gen,
             })
             .unwrap(),
             serde_json::to_value(SnapshotResponse {
@@ -748,6 +803,7 @@ mod tests {
                 templates: vec![],
                 latest_seq: 0,
                 hub_id: id.clone(),
+                restore_gen: gen,
             })
             .unwrap(),
             serde_json::to_value(PushResponse {
@@ -756,11 +812,13 @@ mod tests {
                 results: vec![],
                 template_results: vec![],
                 hub_id: id.clone(),
+                restore_gen: gen,
             })
             .unwrap(),
         ];
         for b in bodies {
             assert_eq!(b["hubId"], "hub", "an answer stopped naming its hub: {b}");
+            assert_eq!(b["restoreGen"], 7, "an answer stopped naming its restore generation: {b}");
         }
     }
 
