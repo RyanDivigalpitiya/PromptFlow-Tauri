@@ -139,18 +139,51 @@ fn default_store_path(app: &AppHandle) -> std::path::PathBuf {
 }
 
 fn store_path(app: &AppHandle) -> std::path::PathBuf {
-    // PROMPTFLOW_STORE overrides for dev/verify isolation (same convention as the
-    // SwiftUI app): an absolute path is used as-is; a bare leaf lands in app-data.
-    if let Ok(p) = std::env::var("PROMPTFLOW_STORE") {
-        let pb = std::path::PathBuf::from(&p);
+    resolve_store_path(
+        std::env::var_os("PROMPTFLOW_STORE"),
+        app.path().app_data_dir().ok(),
+        || default_store_path(app),
+    )
+}
+
+/// PROMPTFLOW_STORE overrides for dev/verify isolation (same convention as the SwiftUI
+/// app): an absolute path is used as-is; a bare leaf lands in app-data. Read as an
+/// `OsString`, never a `String`: a value that is not UTF-8 used to read as "unset" and
+/// fall back to the DEFAULT store — Ryan's — under a namespaced keychain.
+fn resolve_store_path(
+    env: Option<std::ffi::OsString>,
+    app_data: Option<std::path::PathBuf>,
+    default: impl FnOnce() -> std::path::PathBuf,
+) -> std::path::PathBuf {
+    if let Some(p) = env {
+        let pb = std::path::PathBuf::from(p);
         if pb.is_absolute() {
             return pb;
         }
-        if let Ok(dir) = app.path().app_data_dir() {
+        if let Some(dir) = app_data {
             return dir.join(pb);
         }
     }
-    default_store_path(app)
+    default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn promptflow_store_is_honoured_even_when_it_is_not_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let default = || PathBuf::from("/default/promptflow.sqlite");
+        let odd = std::ffi::OsString::from_vec(b"/tmp/pf-\xff.sqlite".to_vec());
+        assert_eq!(resolve_store_path(Some(odd.clone()), None, default), PathBuf::from(odd));
+        assert_eq!(
+            resolve_store_path(Some("leaf.sqlite".into()), Some("/data".into()), default),
+            PathBuf::from("/data/leaf.sqlite")
+        );
+        assert_eq!(resolve_store_path(None, Some("/data".into()), default), default());
+    }
 }
 
 #[cfg(desktop)]
@@ -230,28 +263,18 @@ pub fn run() {
             let path = store_path(app.handle());
             let mut store = Store::open(&path).map_err(std::io::Error::other)?;
             // Whose keychain items this process may touch — decided once, before anything
-            // can read one. Only a release build on the default store keeps the legacy
-            // names; every dev, playground or rehearsal store gets its own namespace.
-            // (The default-path test compares the two paths as COMPUTED, touching no file;
-            // only the store this process opened is canonicalized, for its hash.)
-            let identity = if path == default_store_path(app.handle()) {
-                sync::keychain::identity_for(
-                    !cfg!(debug_assertions),
-                    std::env::var_os("PROMPTFLOW_STORE").is_some(),
-                    &path,
-                    &path,
-                    std::env::var("PROMPTFLOW_KEYCHAIN_NS").ok().as_deref(),
-                )
-            } else {
-                let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                sync::keychain::identity_for(
-                    !cfg!(debug_assertions),
-                    std::env::var_os("PROMPTFLOW_STORE").is_some(),
-                    &canonical,
-                    &default_store_path(app.handle()),
-                    std::env::var("PROMPTFLOW_KEYCHAIN_NS").ok().as_deref(),
-                )
-            };
+            // can read one (`keychain::launch_identity`, which the tests pin whole): only a
+            // release build on the computed default path with no `PROMPTFLOW_STORE` keeps
+            // the legacy names; every dev, playground or rehearsal store gets a namespace
+            // of its own, hashed from the canonical path of the store it opened.
+            let identity = sync::keychain::launch_identity(
+                !cfg!(debug_assertions),
+                std::env::var_os("PROMPTFLOW_STORE").is_some(),
+                &path,
+                &default_store_path(app.handle()),
+                std::env::var("PROMPTFLOW_KEYCHAIN_NS").ok().as_deref(),
+                &|p| std::fs::canonicalize(p).ok(),
+            );
             sync::keychain::init(identity);
             // The welcome seed runs only on a store that was NEVER configured (no sync
             // mode and no server URL), and never on mobile: an empty store with a hub
@@ -354,6 +377,7 @@ pub fn run() {
             commands::delete_prompt_template,
             commands::popup_templates_menu,
             commands::sync_get_config,
+            commands::sync_phase,
             commands::sync_set_config,
             commands::sync_configure,
             commands::sync_join_preview,

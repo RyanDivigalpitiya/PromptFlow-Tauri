@@ -592,8 +592,24 @@ pub struct SyncConfigOut {
     pub can_seed: bool,
 }
 
+/// Only the phase — what a window's launch needs (the joining banner). Reads no keychain
+/// and mints nothing, unlike `sync_get_config`, so opening a window never spawns
+/// `security`.
 #[tauri::command]
-pub fn sync_get_config(state: State<StoreState>) -> Result<SyncConfigOut, String> {
+pub fn sync_phase(state: State<StoreState>) -> crate::store::SyncPhase {
+    state.lock().unwrap().sync_phase()
+}
+
+/// The Settings panel's view of sync. ASYNC, off the main thread: it reads the keychain,
+/// and each read spawns a process.
+#[tauri::command]
+pub async fn sync_get_config(app: AppHandle) -> Result<SyncConfigOut, String> {
+    tauri::async_runtime::spawn_blocking(move || config_out(&app.state::<StoreState>()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn config_out(state: &StoreState) -> Result<SyncConfigOut, String> {
     let (url, access_client_id, enabled, device_id, mode, phase, attention) = {
         let mut store = state.lock().unwrap();
         (
@@ -1060,6 +1076,67 @@ mod tests {
 
     /// The keys `PromptTemplate` in api.ts reads. qa.mjs stubs this same shape, so a
     /// mismatch here would pass there and break the editor in the real app.
+    /// The JSON the Sync panel reads — `src/state/sync.ts`'s `SyncConfig`, `SyncPhase`,
+    /// `JoinPreview` and `sync_configure`'s answer — pinned key for key, so a rename on
+    /// either side fails here rather than as an empty panel. (Built by hand: the command
+    /// itself reads the keychain, which no test may touch.)
+    #[test]
+    fn the_sync_commands_answer_in_the_shapes_the_panel_reads() {
+        use crate::store::{SyncMode, SyncPhase};
+        let out = SyncConfigOut {
+            url: "http://127.0.0.1:1".into(),
+            access_client_id: "id".into(),
+            enabled: true,
+            has_bearer: true,
+            has_access_secret: false,
+            device_id: "dev".into(),
+            mode: Some(SyncMode::Join),
+            phase: SyncPhase::JoinPending,
+            attention: None,
+            can_seed: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&out).unwrap(),
+            serde_json::json!({
+                "url": "http://127.0.0.1:1", "accessClientId": "id", "enabled": true,
+                "hasBearer": true, "hasAccessSecret": false, "deviceId": "dev", "mode": "join",
+                "phase": "joinPending", "attention": null, "canSeed": true
+            })
+        );
+        let phases = [
+            (SyncPhase::Unconfigured, "unconfigured"),
+            (SyncPhase::SeedPending, "seedPending"),
+            (SyncPhase::Seeded, "seeded"),
+            (SyncPhase::JoinPending, "joinPending"),
+            (SyncPhase::Joined, "joined"),
+            (SyncPhase::NeedsAttention, "needsAttention"),
+        ];
+        for (p, s) in phases {
+            assert_eq!(serde_json::to_value(p).unwrap(), s);
+            // …and the panel's `expected` comes back as the same string.
+            assert_eq!(serde_json::from_value::<SyncPhase>(serde_json::json!(s)).unwrap(), p);
+        }
+        assert_eq!(serde_json::to_value(SyncMode::Seed).unwrap(), "seed");
+        let preview = crate::sync::JoinPreview { hub_nodes: 1203, hub_templates: 3, local_nodes: 630, local_templates: 2 };
+        assert_eq!(
+            serde_json::to_value(&preview).unwrap(),
+            serde_json::json!({"hubNodes": 1203, "hubTemplates": 3, "localNodes": 630, "localTemplates": 2})
+        );
+        assert_eq!(
+            serde_json::to_value(ConfigureOut { backup: Some("/a/pre-join-x.json".into()) }).unwrap(),
+            serde_json::json!({"backup": "/a/pre-join-x.json"})
+        );
+    }
+
+    /// What a window's launch asks for (`sync_phase`) writes nothing: a fresh store answers
+    /// its phase without minting a device id.
+    #[test]
+    fn the_launch_phase_query_mints_nothing() {
+        let store = crate::store::Store::open_in_memory_for_tests();
+        assert_eq!(store.sync_phase(), crate::store::SyncPhase::Unconfigured);
+        assert_eq!(store.get_setting(crate::sync::DEVICE_KEY), None);
+    }
+
     /// The webview may write the auto-archive toggle and the spike flags — never a
     /// `sync.*` key, which would move a phase, an epoch or a cursor behind the store.
     #[test]

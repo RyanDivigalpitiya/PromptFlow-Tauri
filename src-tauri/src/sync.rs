@@ -242,13 +242,39 @@ pub mod keychain {
         if release && !store_env_set && store_path == default_path {
             return Identity::Production;
         }
+        namespaced(store_path, ns_env)
+    }
+
+    /// A namespace of its own for the store at `path` — never the production names.
+    fn namespaced(path: &Path, ns_env: Option<&str>) -> Identity {
         if let Some(ns) = ns_env.map(str::trim).filter(|n| !n.is_empty()) {
             return Identity::Namespaced(ns.to_string());
         }
         use sha2::{Digest, Sha256};
-        let digest = Sha256::digest(store_path.to_string_lossy().as_bytes());
+        let digest = Sha256::digest(path.to_string_lossy().as_bytes());
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         Identity::Namespaced(hex[..12].to_string())
+    }
+
+    /// The decision `lib.rs` makes once at launch, whole, so a test can pin the wiring and
+    /// not just the names: production only for a RELEASE build with no `PROMPTFLOW_STORE`
+    /// on the computed DEFAULT path — decided by comparing the two computed paths, touching
+    /// no file, so the installed app never even stats its store for this. Everything else
+    /// is namespaced by the CANONICAL path of the store it opened (`canonicalize`, which
+    /// falls back to the path as given), so two spellings of one file share a namespace.
+    pub fn launch_identity(
+        release: bool,
+        store_env_set: bool,
+        store_path: &Path,
+        default_path: &Path,
+        ns_env: Option<&str>,
+        canonicalize: &dyn Fn(&Path) -> Option<std::path::PathBuf>,
+    ) -> Identity {
+        if release && !store_env_set && store_path == default_path {
+            return Identity::Production;
+        }
+        let canonical = canonicalize(store_path).unwrap_or_else(|| store_path.to_path_buf());
+        namespaced(&canonical, ns_env)
     }
 
     /// The item name for `kind` under `id`.
@@ -293,7 +319,19 @@ pub mod keychain {
         Err("no keychain on mobile yet".into())
     }
 
-    #[cfg(desktop)]
+    /// Unit tests can never reach the real keychain: these stand in for the real pair
+    /// under `cfg(test)` and fail the test that called them.
+    #[cfg(all(desktop, test))]
+    pub fn read(kind: Kind) -> Option<String> {
+        panic!("a unit test reached the keychain ({kind:?}) — tests must never run `security`")
+    }
+
+    #[cfg(all(desktop, test))]
+    pub fn write(kind: Kind, _value: &str) -> Result<(), String> {
+        panic!("a unit test reached the keychain ({kind:?}) — tests must never run `security`")
+    }
+
+    #[cfg(all(desktop, not(test)))]
     pub fn read(kind: Kind) -> Option<String> {
         let service = service(kind);
         let out = std::process::Command::new("security")
@@ -307,7 +345,7 @@ pub mod keychain {
         (!v.is_empty()).then_some(v)
     }
 
-    #[cfg(desktop)]
+    #[cfg(all(desktop, not(test)))]
     pub fn write(kind: Kind, value: &str) -> Result<(), String> {
         let service = service(kind);
         let user = std::env::var("USER").unwrap_or_else(|_| "promptflow".into());
@@ -1795,6 +1833,42 @@ mod tests {
         // Before `init` (no test calls it), never the production names.
         assert!(matches!(keychain::identity(), Identity::Namespaced(_)));
         assert_eq!(keychain::service(Kind::Bearer), "pf-sync-bearer@uninitialized");
+    }
+
+    /// The launch wiring, not just the names: production touches no file; everything
+    /// else is hashed by the CANONICAL path; a set PROMPTFLOW_STORE is never production,
+    /// even on the default path.
+    #[test]
+    fn the_launch_identity_is_decided_from_the_computed_paths_and_hashes_the_canonical_one() {
+        use keychain::{identity_for, launch_identity, Identity};
+        use std::cell::RefCell;
+        use std::path::{Path, PathBuf};
+        let default = Path::new("/Users/x/Library/Application Support/com.ryandiv.promptflow-tauri/promptflow.sqlite");
+        let asked: RefCell<Vec<PathBuf>> = RefCell::new(Vec::new());
+        let canon = |p: &Path| -> Option<PathBuf> {
+            asked.borrow_mut().push(p.to_path_buf());
+            Some(Path::new("/private/canonical").join(p.file_name()?))
+        };
+        assert_eq!(launch_identity(true, false, default, default, None, &canon), Identity::Production);
+        assert!(asked.borrow().is_empty(), "the installed app canonicalizes nothing");
+
+        let dev = launch_identity(false, false, default, default, None, &canon);
+        let by_canonical = identity_for(false, false, Path::new("/private/canonical/promptflow.sqlite"), default, None);
+        assert_eq!(dev, by_canonical, "a debug run is hashed by the canonical path");
+        assert_eq!(asked.borrow().len(), 1);
+        assert_eq!(launch_identity(true, true, default, default, None, &canon), by_canonical, "PROMPTFLOW_STORE is never production");
+        let other = Path::new("/tmp/dev.sqlite");
+        assert!(matches!(launch_identity(true, false, other, default, None, &canon), Identity::Namespaced(_)));
+        // No canonical form (the file vanished): the path as given, still namespaced.
+        let none = |_: &Path| -> Option<PathBuf> { None };
+        assert_eq!(
+            launch_identity(false, true, other, default, None, &none),
+            identity_for(false, true, other, default, None)
+        );
+        assert_eq!(
+            launch_identity(false, true, other, default, Some("pg"), &none),
+            Identity::Namespaced("pg".into())
+        );
     }
 
     /// A debug build or a PROMPTFLOW_STORE run reaches only a hub on this Mac unless told

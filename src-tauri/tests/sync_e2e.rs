@@ -2038,3 +2038,22 @@ fn a_join_adopts_only_the_hub_its_preflight_checked() {
     assert!(hub.snapshot().nodes.iter().all(|n| n.id != typed_here), "nothing was pushed");
     assert_eq!(ipad.with(|s| s.outbox_count()), 1, "and it is still queued");
 }
+
+/// The Join confirmation's numbers: the hub's (from its health) and this store's — and a
+/// hub with nothing to adopt is refused before anyone is asked anything.
+#[test]
+fn the_join_preview_states_both_sides_and_refuses_an_empty_hub() {
+    let hub = HubProcess::start();
+    let early = first_launch("early", &hub);
+    let err = client::join_preview(&agent(), &early.store, &early.secrets).unwrap_err();
+    assert!(err.contains("nothing to join"), "{err}");
+
+    let mac = seeded_mac(&hub);
+    let ipad = first_launch("ipad", &hub);
+    let p = client::join_preview(&agent(), &ipad.store, &ipad.secrets).unwrap();
+    assert_eq!(p.hub_nodes as usize, mac.count());
+    assert_eq!(p.hub_templates as usize, template_shape(&mac).len());
+    assert_eq!(p.local_nodes, ipad.count());
+    assert_eq!(p.local_templates, ipad.with(|s| s.templates().len()));
+    assert_eq!(ipad.phase(), SyncPhase::Unconfigured, "a preview configures nothing");
+}
