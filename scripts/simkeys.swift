@@ -1,12 +1,13 @@
-// Type into an iOS SIMULATOR as a hardware keyboard — key combinations with modifiers,
-// and plain text — WITHOUT bringing Simulator.app to the front or needing an
+// Type into an iOS SIMULATOR as a hardware keyboard, and tap it as a finger — key combinations,
+// plain text and single-finger taps — WITHOUT bringing Simulator.app to the front or needing an
 // accessibility permission. Usage:
 //
 //   swift scripts/simkeys.swift <sim-udid> <step> [<step> …]
 //
 // A step is a combination like `cmd+shift+f`, `alt+up`, `shift+tab`, `ctrl+h`, `escape`,
 // `enter`, or `text:Some words` (typed key by key, shift added for capitals and
-// symbols), or `sleep:250` (milliseconds). Modifiers: cmd, ctrl, alt (opt), shift.
+// symbols), `tap:0.6,0.5` (screen ratios) or `tappx:1238,1376` (screenshot pixels; set
+// SIMKEYS_SCREEN=WxH, default 2064x2752), or `sleep:250` (ms). Modifiers: cmd, ctrl, alt, shift.
 //
 // How: the simulator's own HID path, the one Simulator.app uses for a connected Mac
 // keyboard — CoreSimulator finds the device, SimulatorKit's SimDeviceLegacyHIDClient
@@ -92,6 +93,59 @@ func send(usage: UInt32, down: Bool) {
   sem.wait()
 }
 
+// MARK: touches
+
+// IndigoHIDMessageForMouseNSEvent(CGPoint *, CGPoint *, IndigoHIDTarget, NSEventType, NSSize,
+// IndigoHIDEdge) builds a touch contact; SimulatorKit has no single-touch builder, so — as
+// facebook/idb's SimulatorIndigoHID.touchMessage does — the contact (IndigoTouch, 0x70 bytes at
+// 0x30) is copied into a hand-built single-touch envelope. Offsets are idb's Indigo.h
+// (pack 4): innerSize 0x18, eventType 0x1c, payload 0x20 { eventKind 0x20, timestamp 0x24,
+// event 0x30 }, payload size 0x90, the duplicated contact's field1/field2 at 0xC0/0xC4.
+typealias MouseFn = @convention(c) (
+  UnsafeMutablePointer<CGPoint>?, UnsafeMutablePointer<CGPoint>?, UInt32, UInt, CGSize, UInt32
+) -> UnsafeMutableRawPointer?
+guard let mouseSym = dlsym(sk, "IndigoHIDMessageForMouseNSEvent") else { fatalError("simkeys: no touch builder") }
+let mouseMessage = unsafeBitCast(mouseSym, to: MouseFn.self)
+
+func sendRaw(_ msg: UnsafeMutableRawPointer) {
+  let sem = DispatchSemaphore(value: 0)
+  let done: @convention(block) (NSError?) -> Void = { err in
+    if let err { fputs("simkeys: send failed: \(err.localizedDescription)\n", stderr) }
+    sem.signal()
+  }
+  sendFn(client, sendSel, msg, true, queue, unsafeBitCast(done, to: AnyObject.self))
+  sem.wait()
+}
+
+/// One touch transition at a point given as a 0…1 ratio of the screen (top-left origin).
+func touch(_ x: Double, _ y: Double, down: Bool) {
+  var p = CGPoint(x: x, y: y)
+  guard let src = mouseMessage(&p, nil, 0x32, down ? 1 : 2, CGSize(width: 1, height: 1), 0) else {
+    fatalError("simkeys: no touch message")
+  }
+  src.storeBytes(of: x, toByteOffset: 0x3C, as: Double.self) // xRatio (unaligned writes: pack 4)
+  src.storeBytes(of: y, toByteOffset: 0x44, as: Double.self) // yRatio
+  let payload = 0x90, size = 0xB0 + payload
+  guard let m = calloc(1, size) else { fatalError("simkeys: calloc") }
+  m.storeBytes(of: UInt32(payload), toByteOffset: 0x18, as: UInt32.self)
+  m.storeBytes(of: UInt8(2), toByteOffset: 0x1C, as: UInt8.self) // single touch
+  m.storeBytes(of: UInt32(0xB), toByteOffset: 0x20, as: UInt32.self)
+  m.storeBytes(of: mach_absolute_time(), toByteOffset: 0x24, as: UInt64.self)
+  memcpy(m.advanced(by: 0x30), src.advanced(by: 0x30), 0x70)
+  free(src)
+  memcpy(m.advanced(by: 0x20 + payload), m.advanced(by: 0x20), payload)
+  m.storeBytes(of: UInt32(1), toByteOffset: 0x20 + payload + 0x10, as: UInt32.self)
+  m.storeBytes(of: UInt32(2), toByteOffset: 0x20 + payload + 0x14, as: UInt32.self)
+  sendRaw(m)
+}
+
+/// The simulated screen in pixels, for `tappx:` (default: iPad Pro 13-inch M5).
+let screenPx: (Double, Double) = {
+  let s = ProcessInfo.processInfo.environment["SIMKEYS_SCREEN"] ?? "2064x2752"
+  let p = s.split(separator: "x").compactMap { Double($0) }
+  return p.count == 2 ? (p[0], p[1]) : (2064, 2752)
+}()
+
 // MARK: USB HID usage codes (keyboard page 0x07)
 
 var usage: [String: UInt32] = [
@@ -128,6 +182,16 @@ func press(_ mods: [UInt32], _ key: UInt32) {
 for step in args.dropFirst(2) {
   if step.hasPrefix("sleep:") {
     usleep(useconds_t((Int(step.dropFirst(6)) ?? 0) * 1000))
+  } else if step.hasPrefix("tap:") || step.hasPrefix("tappx:") {
+    // tap:0.5,0.3 (screen ratios) or tappx:1032,600 (screenshot pixels, see SIMKEYS_SCREEN)
+    let px = step.hasPrefix("tappx:")
+    let xy = step.drop(while: { $0 != ":" }).dropFirst().split(separator: ",").compactMap { Double($0) }
+    guard xy.count == 2 else { fputs("simkeys: bad \(step)\n", stderr); exit(2) }
+    let (x, y) = px ? (xy[0] / screenPx.0, xy[1] / screenPx.1) : (xy[0], xy[1])
+    touch(x, y, down: true)
+    usleep(60_000)
+    touch(x, y, down: false)
+    usleep(tap)
   } else if step.hasPrefix("text:") {
     for ch in step.dropFirst(5) {
       if ch == " " { press([], usage["space"]!); continue }
