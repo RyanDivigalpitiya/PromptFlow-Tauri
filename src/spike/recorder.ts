@@ -144,7 +144,12 @@ export function installRecorder() {
   installed = true;
 
   on("keydown", (e) => {
-    const sig = sigOf(e.code, {
+    // iOS reports some keys with no code at all: forward delete arrives as key "Delete",
+    // code "Unidentified" (measured in the iPad simulator). The app matches those by
+    // e.key, so the recorder falls back to the key's own name, which for the named keys
+    // equals their code.
+    const code = e.code && e.code !== "Unidentified" ? e.code : e.key;
+    const sig = sigOf(code, {
       meta: e.metaKey,
       ctrl: e.ctrlKey,
       alt: e.altKey,

@@ -212,6 +212,12 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init());
     #[cfg(mobile)]
     let builder = builder.plugin(mobile_platform_plugin());
+    #[cfg(target_os = "ios")]
+    let builder = builder.on_page_load(|webview, payload| {
+        if payload.event() == tauri::webview::PageLoadEvent::Finished {
+            ios_keyboard_focus(webview);
+        }
+    });
     builder
         .setup(|app| {
             let path = store_path(app.handle());
@@ -252,6 +258,12 @@ pub fn run() {
             }
             if std::env::var("PROMPTFLOW_SPIKE_BENCH").is_ok() {
                 let _ = store.set_setting("spikeBench", "1");
+            }
+            // PROMPTFLOW_SPIKE_FOCUS=1: the next page load focuses the first visible
+            // row's editor through the app's own focus path, with no touch — whether a
+            // hardware keyboard then reaches the page is itself a spike question.
+            if std::env::var("PROMPTFLOW_SPIKE_FOCUS").is_ok() {
+                let _ = store.set_setting("spikeFocus", "1");
             }
             app.manage(Mutex::new(store) as StoreState);
             app.manage(commands::AppPaths(path.clone()));
@@ -329,6 +341,22 @@ fn mobile_platform_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> 
     tauri::plugin::Builder::new("pf-platform")
         .js_init_script(r#"document.documentElement.dataset.platform = "mobile";"#)
         .build()
+}
+
+/// Make the page's WKWebView the first responder, so a hardware keyboard reaches the page
+/// from launch — as on the Mac, where the window is key and every shortcut works before
+/// anything is clicked. Without it iPadOS routes keys to nothing until the first touch
+/// or trackpad click (measured in the spike: a programmatic `focus()` gave the editor DOM
+/// focus while `document.hasFocus()` stayed false and no keydown arrived). It does not
+/// raise the on-screen keyboard: no editor is focused when the page loads.
+#[cfg(target_os = "ios")]
+fn ios_keyboard_focus<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
+    let _ = webview.with_webview(|pw| {
+        let wk = pw.inner() as *mut objc2::runtime::AnyObject;
+        if let Some(wk) = unsafe { wk.as_ref() } {
+            let _: bool = unsafe { objc2::msg_send![wk, becomeFirstResponder] };
+        }
+    });
 }
 
 /// The desktop half of `setup`: the auto-archive sweep, the sync loop, the menu bar and

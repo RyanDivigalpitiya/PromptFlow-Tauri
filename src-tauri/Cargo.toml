@@ -51,6 +51,10 @@ objc2-foundation = { version = "0.3", features = [
   "NSValue",
 ] }
 
+# iOS only: make the WKWebView the hardware keyboard's first responder once the page has
+# loaded (see `ios_keyboard_focus` in src/lib.rs). Already in the tree via tauri.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
 
 [dev-dependencies]
 # The end-to-end sync test spins the REAL hub binary against REAL stores; both want

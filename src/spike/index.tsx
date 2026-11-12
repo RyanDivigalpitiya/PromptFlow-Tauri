@@ -9,6 +9,9 @@ import { createRoot } from "react-dom/client";
 import { disableLog, enableLog, flush, spikeLog } from "./log";
 import { installRecorder, uninstallRecorder } from "./recorder";
 import { SpikePanel } from "./SpikePanel";
+import { visibleRows } from "../state/controller";
+import { useWindowState } from "../state/windowState";
+import { mirror } from "../state/mirror";
 
 export async function bootSpike() {
   // Recording starts now, so nothing pressed during the snapshot load is missed; it is
@@ -33,6 +36,58 @@ export async function bootSpike() {
   } catch {
     autoBench = false;
   }
+  let autoFocus = false;
+  try {
+    autoFocus = (await invoke<string | null>("get_setting", { key: "spikeFocus" })) === "1";
+    if (autoFocus) await invoke("set_setting", { key: "spikeFocus", value: "0" });
+  } catch {
+    autoFocus = false;
+  }
+  if (autoFocus) {
+    // Focus the first visible row's editor the way a click would, minus the touch.
+    // Logged with what the page could see afterwards: whether the editor holds DOM
+    // focus. Whether KEYS then arrive is what the recorder shows.
+    setTimeout(() => {
+      const first = visibleRows().find((r) => r.kind === "node");
+      if (!first) return;
+      useWindowState.getState().focusNode(first.nodeId, "main", { type: "end" });
+      setTimeout(() => {
+        const a = document.activeElement as HTMLElement | null;
+        spikeLog("autofocus", {
+          node: first.nodeId,
+          active: a ? `${a.tagName.toLowerCase()}${a.isContentEditable ? "[editable]" : ""}` : null,
+          hasFocus: document.hasFocus(),
+        });
+      }, 500);
+    }, 2500);
+  }
+  // Test hooks for the unattended simulator pass (`scripts/simkeys.swift` drives it):
+  // F12 focuses a plain leaf row's editor, F11 drops focus, so each shortcut can be tried
+  // in a known context. F-keys are in no layer of the matrix; plain F11/F12 only.
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (e.code !== "F12" && e.code !== "F11") return;
+      e.preventDefault();
+      e.stopPropagation();
+      const ws = useWindowState.getState();
+      if (e.code === "F11") {
+        (document.activeElement as HTMLElement | null)?.blur();
+        ws.focusNode(null);
+        spikeLog("context", { ctx: "blurred" });
+        return;
+      }
+      const leaf = visibleRows().find((r) => {
+        if (r.kind !== "node" || r.hasChildren) return false;
+        const rec = mirror.get(r.nodeId);
+        return !!rec && !rec.isCompleted && (rec.kind === "bulletPoint" || rec.kind === "checkbox");
+      });
+      if (leaf) ws.focusNode(leaf.nodeId, "main", { type: "end" });
+      spikeLog("context", { ctx: "editor", node: leaf?.nodeId ?? null });
+    },
+    true,
+  );
   spikeLog("session", {
     ua: navigator.userAgent,
     platform: document.documentElement.dataset.platform ?? "desktop",
