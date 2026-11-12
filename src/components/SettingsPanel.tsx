@@ -529,7 +529,7 @@ function SyncSection() {
         <div className="sync-confirm">
           <div>{holdText(status.holdKills, status.holdThreshold, status.blockedDeletes, mobile)}</div>
           {/* Two taps on a touch screen, as in the popover; one click on the Mac. */}
-          <SendDeletions twoTaps={mobile} className="mini-btn" />
+          <SendDeletions twoTaps={mobile} className="mini-btn touch-hit" />
         </div>
       )}
       {mobile && configured && (

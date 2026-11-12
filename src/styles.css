@@ -2296,15 +2296,15 @@ body {
 }
 
 /* A row that does something (Review the conflicts, Pair this device): full width, its own
-   fill on hover — instant in, a 200 ms fade out (the house rule for rows). */
+   fill on hover — instant in, a 200 ms fade out (the house rule for rows). Compact and equal
+   on all four sides (`line-height: 1`, as `.mini-btn`); its 44 pt target is `.touch-hit`'s.
+   The gap above it leaves room for two 44 px targets not to overlap (see `.touch-hit`). */
 .sync-pop-row {
   appearance: none;
-  display: flex;
-  align-items: center;
+  display: block;
   width: 100%;
   box-sizing: border-box;
-  margin-top: 0.46em;
-  min-height: 44px;
+  margin-top: max(0.46em, 18px);
   padding: 0.62em;
   border: none;
   border-radius: 0.46em;
@@ -2312,6 +2312,8 @@ body {
   color: var(--text);
   font: inherit;
   font-size: 0.92em;
+  /* After the `font` shorthand, which resets it. */
+  line-height: 1;
   text-align: left;
   transition: background-color 200ms ease, color 200ms ease;
 }
@@ -2324,15 +2326,7 @@ body {
 .sync-pop-actions {
   display: flex;
   gap: 0.46em;
-  margin-top: 0.62em;
-}
-
-/* Touch-sized from the start (44 pt), flex-centred so the equal padding reads as equal. */
-.sync-pop .mini-btn {
-  min-height: 44px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  margin-top: max(0.62em, 18px);
 }
 
 /* ---------- Pairing (Phase 8.2 / 8.3) ---------- */
@@ -2380,6 +2374,15 @@ body {
   align-items: stretch;
 }
 
+/* The input's 44 pt target: an `<input>` draws no `::before`, so the label around it carries
+   `.touch-hit`, and a tap on the margin it adds is a tap on the label — which focuses the
+   input. Exactly the input's size, so nothing about the look moves. */
+.pair-input-hit {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
 /* The one input a pairing code may go into. Never disabled (busy is aria-busy), masked
    while typed, never holding a pasted code at all (PairField). */
 .pair-input {
@@ -2393,7 +2396,12 @@ body {
   color: var(--text);
   font-size: 0.92em;
   font-family: inherit;
+  line-height: 1;
   padding: 0.62em;
+  /* The same compact box as Pair beside it: one 1em line, the padding, the border. WebKit
+     keeps an input's line at the font's own line spacing whatever `line-height` says, so
+     without the height the field stood ~2 px taller and the row stretched Pair to match. */
+  height: calc(1em + 1.24em + 2px);
   -webkit-text-security: disc;
 }
 
@@ -2406,17 +2414,29 @@ body {
   color: var(--text-faint);
 }
 
-/* New mobile-only controls are touch-sized from the start (44 pt), flex-centred so the
-   equal padding still reads as equal ink. */
-:root[data-platform="mobile"] .pair-input,
-:root[data-platform="mobile"] .pair-submit {
-  min-height: 44px;
+/* 44 pt hit areas that LOOK unchanged (the mobile plan's touch rule). A touch control keeps
+   the compact box the Mac's controls have — equal padding on all four sides and
+   `line-height: 1`, so the visible inset is equal too — and on a touch screen an invisible
+   `::before` reaches out from its centre to at least 44 px each way. A pseudo-element hit-
+   tests as its element, so a tap there IS a tap on the control. (`min-height: 44px` was the
+   first try: it stretched each box, and with the label centred in it the ink sat 13–15 px
+   from the top and bottom edges but 7–9 px from the sides — 2:1, the squashed look the house
+   rule forbids.) Stacked targets need the room not to overlap: two ~27 px controls need
+   ~17 px between them, hence the `max(…, 18px)` gaps above the popover's rows and buttons
+   (the TopBar's scale is at least 1, so that is the tightest case). qa.mjs measures it:
+   equal padding, a box not stretched past its content, and `elementFromPoint` on each edge
+   of the 44 px target landing on the control. */
+:root[data-platform="mobile"] .touch-hit {
+  position: relative;
 }
 
-:root[data-platform="mobile"] .pair-submit {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+:root[data-platform="mobile"] .touch-hit::before {
+  content: "";
+  position: absolute;
+  top: min(0px, calc(50% - 22px));
+  bottom: min(0px, calc(50% - 22px));
+  left: min(0px, calc(50% - 22px));
+  right: min(0px, calc(50% - 22px));
 }
 
 .pair-status {
@@ -2436,8 +2456,12 @@ body {
   line-height: 1.4;
 }
 
+/* The card's padding is its whole inset (as in `.sync-ask .settings-actions`): the row adds
+   only the gap above it. With `.settings-actions`' own 6 px below the button, the joining
+   card's bottom inset was 24.75 px against 18.75 px on the other sides. */
 .pair-card .settings-actions {
   margin-top: 0.46em;
+  padding: 0;
 }
 
 /* Mobile Settings ▸ Sync: the saved server, read-only — it came in a pairing code. Bare. */

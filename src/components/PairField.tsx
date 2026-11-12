@@ -100,34 +100,38 @@ export function PairField({
   return (
     <div className="pair-field">
       <div className="pair-row">
-        <input
-          ref={input}
-          className="pair-input"
-          type="text"
-          data-private=""
-          data-pair-field=""
-          autoComplete="off"
-          autoCorrect="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          enterKeyHint="go"
-          aria-label="Pairing code"
-          aria-busy={busy}
-          placeholder="Paste the pairing code"
-          autoFocus={autoFocus}
-          onPaste={(e) => {
-            const text = e.clipboardData.getData("text/plain");
-            e.preventDefault();
-            void submit(text, true, false);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
+        {/* The label is the input's 44 pt target (an input draws no ::before); a tap on it
+            focuses the input. */}
+        <label className="pair-input-hit touch-hit">
+          <input
+            ref={input}
+            className="pair-input"
+            type="text"
+            data-private=""
+            data-pair-field=""
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            enterKeyHint="go"
+            aria-label="Pairing code"
+            aria-busy={busy}
+            placeholder="Paste the pairing code"
+            autoFocus={autoFocus}
+            onPaste={(e) => {
+              const text = e.clipboardData.getData("text/plain");
               e.preventDefault();
-              submitTyped();
-            }
-          }}
-        />
-        <button className="mini-btn pair-submit" onMouseDown={(e) => e.preventDefault()} onClick={submitTyped}>
+              void submit(text, true, false);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                submitTyped();
+              }
+            }}
+          />
+        </label>
+        <button className="mini-btn pair-submit touch-hit" onMouseDown={(e) => e.preventDefault()} onClick={submitTyped}>
           Pair
         </button>
       </div>

@@ -161,26 +161,26 @@ export function SyncPopover({
         {m.hold && (
           <div className="sync-confirm sync-pop-hold">
             <div>{m.hold}</div>
-            <SendDeletions twoTaps className="mini-btn mini-btn-danger" />
+            <SendDeletions twoTaps className="mini-btn mini-btn-danger touch-hit" />
           </div>
         )}
         {m.conflicts > 0 && (
-          <button className="sync-pop-row" onClick={() => openSettings("sync-conflicts")}>
+          <button className="sync-pop-row touch-hit" onClick={() => openSettings("sync-conflicts")}>
             {m.conflicts} kept from sync conflicts — Review
           </button>
         )}
         {m.unpaired && (
-          <button className="sync-pop-row" onClick={() => openSettings()}>
+          <button className="sync-pop-row touch-hit" onClick={() => openSettings()}>
             Pair this device…
           </button>
         )}
         <div className="sync-pop-actions">
           {!m.unpaired && (
-            <button className="mini-btn sync-pop-now" disabled={!m.canSyncNow} onClick={syncNow}>
+            <button className="mini-btn sync-pop-now touch-hit" disabled={!m.canSyncNow} onClick={syncNow}>
               Sync Now
             </button>
           )}
-          <button className="mini-btn" onClick={() => openSettings()}>
+          <button className="mini-btn sync-pop-settings touch-hit" onClick={() => openSettings()}>
             Settings…
           </button>
         </div>

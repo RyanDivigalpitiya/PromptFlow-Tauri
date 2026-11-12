@@ -3493,6 +3493,75 @@ const padsOf = (page, sels) =>
     }
     return out;
   }, sels);
+/** The touch rule — 44 pt hit areas that LOOK unchanged (`.touch-hit`) — measured per
+ * control: its computed padding; whether its box is its content and no more (line box +
+ * padding + border: no `min-height` stretching it); the VISIBLE insets from its text's range
+ * to its inner edges, top/right/bottom/left (the reviewers' "ink" measure, which found 14 px
+ * against 7.4 when a min-height did the stretching; the right one is left out of the
+ * comparison, since a full-width row's label is left-aligned); and `elementFromPoint` on each edge of
+ * its 44 px target, 1 px in, through its centre — every one must land on the control. `box`
+ * names an inner element whose box is measured instead of the hit element's (the pairing
+ * input, whose 44 pt target is the label around it). */
+const touchOf = (page, list) =>
+  page.evaluate((items) => {
+    const out = {};
+    for (const [sel, boxSel] of items) {
+      const el = document.querySelector(sel);
+      if (!el) {
+        out[sel] = null;
+        continue;
+      }
+      const box = boxSel ? el.querySelector(boxSel) : el;
+      const cs = getComputedStyle(box);
+      const px = (v) => parseFloat(v);
+      const r = box.getBoundingClientRect();
+      const natural = px(cs.lineHeight) + px(cs.paddingTop) + px(cs.paddingBottom) + px(cs.borderTopWidth) + px(cs.borderBottomWidth);
+      let insets = null;
+      if (!boxSel) {
+        const range = document.createRange();
+        range.selectNodeContents(box);
+        const rects = [...range.getClientRects()].filter((q) => q.width > 0 && q.height > 0);
+        if (rects.length) {
+          const t = Math.min(...rects.map((q) => q.top));
+          const b = Math.max(...rects.map((q) => q.bottom));
+          const l = Math.min(...rects.map((q) => q.left));
+          const rr = Math.max(...rects.map((q) => q.right));
+          const bt = px(cs.borderTopWidth), bl = px(cs.borderLeftWidth);
+          insets = [t - r.top - bt, r.right - rr - bl, r.bottom - b - bt, l - r.left - bl].map((v) => Math.round(v * 10) / 10);
+        }
+      }
+      const hr = el.getBoundingClientRect();
+      const cx = hr.left + hr.width / 2;
+      const cy = hr.top + hr.height / 2;
+      const hy = Math.max(22, hr.height / 2) - 1;
+      const hx = Math.max(22, hr.width / 2) - 1;
+      const hits = [[cx, cy - hy], [cx + hx, cy], [cx, cy + hy], [cx - hx, cy]].map(([x, y]) => {
+        const at = document.elementFromPoint(x, y);
+        return !!at && (at === el || el.contains(at));
+      });
+      out[sel] = {
+        pads: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft],
+        h: Math.round(r.height * 100) / 100,
+        natural: Math.round(natural * 100) / 100,
+        insets,
+        hits,
+        hitH: Math.round(Math.max(44, hr.height)),
+      };
+    }
+    return out;
+  }, list);
+/** Equal computed padding, a box no taller than its content, and every edge of the 44 px
+ * target landing on the control — and, where the control holds text, the visible insets
+ * within 1.5 px of each other (the stretched boxes measured 2:1). */
+const touchOk = (t) =>
+  !!t &&
+  new Set(t.pads).size === 1 &&
+  t.pads[0] !== "0px" &&
+  Math.abs(t.h - t.natural) <= 0.5 &&
+  t.h < 44 &&
+  t.hits.every(Boolean) &&
+  (t.insets == null || Math.max(t.insets[0], t.insets[2], t.insets[3]) - Math.min(t.insets[0], t.insets[2], t.insets[3]) <= 1.5);
+
 const EMPTY = { rev: 1, nodes: [], canUndo: false, canRedo: false };
 const pm = await mobilePage(EMPTY);
 await pm.waitForSelector(".pair-screen", { timeout: 15000 });
@@ -3565,6 +3634,18 @@ const refused = await pm.evaluate(() => ({
 }));
 await pm.screenshot({ path: `${OUT}/14-refused.png` });
 const pairPads = await padsOf(pm, [".pair-card", ".pair-input", ".pair-submit", ".pair-error"]);
+const pairTouch = await touchOf(pm, [[".pair-submit"], [".pair-input-hit", ".pair-input"]]);
+// A tap on the input's hit margin — above the field, outside its box — focuses it.
+const pairMarginTap = await (async () => {
+  const r = await pm.evaluate(() => {
+    document.querySelector(".pair-input").blur();
+    const b = document.querySelector(".pair-input").getBoundingClientRect();
+    return { x: b.left + b.width / 2, y: b.top - 3, blurred: document.activeElement !== document.querySelector(".pair-input") };
+  });
+  await pm.mouse.click(r.x, r.y);
+  await pm.waitForTimeout(50);
+  return { ...r, focused: await pm.evaluate(() => document.activeElement === document.querySelector(".pair-input")) };
+})();
 await pm.evaluate(() => (window.__PF_QA_PAIR_ERROR = undefined));
 // A store with an outline of its own: the backend asks first; the ask states both counts
 // and where the backup goes; "Replace and pair" re-sends THE SAME code, confirmed.
@@ -3598,6 +3679,30 @@ const joiningView = await pm.evaluate(() => ({
   field: !!document.querySelector(".pair-input"),
   banner: !!document.querySelector(".join-pending"),
 }));
+// A failing first pull: the error and "Try again" — and the card's insets equal on all four
+// sides, its last row adding none of its own (`.settings-actions`' 6 px made it 24.75 against
+// 18.75).
+await pm.evaluate(() =>
+  window.__PF_QA_EVENT("sync://status", {
+    configured: true, syncing: false, lastSyncedAt: null, error: "the sync server is not answering", failures: 1, pending: 0,
+    blockedDeletes: null, holdKills: null, holdThreshold: null, notice: null, attention: null, conflicts: 0, conflictsRev: 0,
+  }),
+);
+await pm.waitForSelector(".pair-card .settings-actions .mini-btn", { timeout: 3000 });
+const cardInsets = await pm.evaluate(() => {
+  const c = document.querySelector(".pair-card");
+  const r = c.getBoundingClientRect();
+  const first = c.firstElementChild.getBoundingClientRect();
+  const btn = c.querySelector(".settings-actions .mini-btn").getBoundingClientRect();
+  const pad = parseFloat(getComputedStyle(c).paddingTop);
+  return { pad, top: Math.round((first.top - r.top) * 100) / 100, bottom: Math.round((r.bottom - btn.bottom) * 100) / 100 };
+});
+await pm.evaluate(() =>
+  window.__PF_QA_EVENT("sync://status", {
+    configured: true, syncing: false, lastSyncedAt: null, error: null, failures: 0, pending: 0,
+    blockedDeletes: null, holdKills: null, holdThreshold: null, notice: null, attention: null, conflicts: 0, conflictsRev: 0,
+  }),
+);
 // …and goes away by itself when the joined outline lands — FOLDED (D8.15): a three-level
 // tree arrives as the bootstrap delta and only its roots render; opening the first root
 // shows its child still folded (its own child stays hidden).
@@ -3787,6 +3892,14 @@ await pop.waitForTimeout(100);
 const popHold = await popView();
 Object.assign(popPads, await padsOf(pop, [".sync-pop-hold"]));
 await pop.screenshot({ path: `${OUT}/15-popover-hold.png` });
+// Every touch control at once — the hold's button, the conflicts row, Sync Now, Settings… —
+// the most crowded the popover gets, so neighbouring 44 px targets would collide here if any.
+await setPopStatus({ lastSyncedAt: "now", blockedDeletes: 2, holdKills: 62, holdThreshold: 50, failures: 1, error: "sync paused", conflicts: 1, conflictsRev: 2 });
+await pop.waitForTimeout(100);
+const popTouch = await touchOf(pop, [[".sync-pop-hold .mini-btn-danger"], [".sync-pop-row"], [".sync-pop-now"], [".sync-pop-settings"]]);
+await pop.screenshot({ path: `${OUT}/15-popover-crowded.png` });
+await setPopStatus({ lastSyncedAt: "now", blockedDeletes: 2, holdKills: 62, holdThreshold: 50, failures: 1, error: "sync paused" });
+await pop.waitForTimeout(100);
 const confirmCalls = () => pop.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "sync_confirm_mass_delete").length);
 await pop.locator(".sync-pop-hold .mini-btn-danger").click();
 const holdAfterOne = { calls: await confirmCalls(), label: await pop.locator(".sync-pop-hold .mini-btn-danger").textContent() };
@@ -3888,6 +4001,7 @@ const popChecks = [
   ["popover: the conflicts row says the count, and opens Settings scrolled to the list (the popover gone)", popWithConflicts?.rows.includes("1 kept from sync conflicts — Review") && !popReview.pop && popReview.block && popReview.inView],
   ["popover: row hover arrives instantly and fades out (computed 0.2s at rest, 0s hovered)", popRowRest === "0.2s, 0.2s" || popRowRest === "0.2s" ? popRowHover === "0s" || popRowHover === "0s, 0s" : false],
   ["popover: every padded box is padded equally on all four sides (computed)", popPadSels.every((k) => popPads[k] && new Set(popPads[k]).size === 1 && popPads[k][0] !== "0px")],
+  ["popover: the touch controls look compact and equal — no box stretched past its content, the visible insets equal — and each 44 px target, edge to edge, lands on its control (hold button, conflicts row, Sync Now, Settings…, all at once)", Object.values(popTouch).length === 4 && Object.values(popTouch).every(touchOk)],
   ["popover: an outside pointerdown closes it — retracting, inert and aria-hidden — then it is gone", /popover-out-below-right/.test(popClosingClick?.cls ?? "") && popClosingClick.pointer === "none" && popClosingClick.ariaHidden === "true" && popGoneClick],
   ["popover: …and so does Escape", /popover-out-below-right/.test(popClosingEsc?.cls ?? "") && popClosingEsc.pointer === "none" && popGoneEsc],
   ["popover: under reduced motion it still opens, in 1 ms", popReduced?.anim === "0.001s"],
@@ -3904,6 +4018,8 @@ const pairChecksMobile = [
   ["mobile: a store with its own outline is ASKED first: both counts, the templates, where the backup goes and that it needs a Mac — no code in the DOM, nothing more sent", /^Replace this device's 11046 nodes and 3 prompt templates with the hub's 63 nodes and 3 templates\? Everything here is backed up first, to a pre-join backup in this app's own storage — getting it back from there needs a Mac\./.test(ask.text ?? "") && !ask.inDom && callsAtAsk === 4],
   ["mobile: …Replace and pair re-sends the SAME code, confirmed", confirmedCall?.code === QA_GOLDEN_CODE && confirmedCall.confirmed === true && confirmedCall.fromPaste === true],
   ["mobile: …and hands back the pasteboard count the PASTE was read at (the ask's pasteMark) — the paste itself carried none", askCall?.pasteMark == null && confirmedCall?.pasteMark === 17],
+  ["mobile: the pairing field and Pair look compact and equal (no box stretched, the visible insets equal) and each 44 px target lands on it — a tap on the field's margin focuses it", touchOk(pairTouch[".pair-submit"]) && touchOk(pairTouch[".pair-input-hit"]) && pairMarginTap.blurred && pairMarginTap.focused],
+  ["mobile: the joining card with an error is inset equally on all four sides — its last row adds none of its own", Math.abs(cardInsets.top - cardInsets.pad) <= 0.5 && Math.abs(cardInsets.bottom - cardInsets.pad) <= 0.5],
   ["mobile: every padded box of the pairing screen is padded equally on all four sides (computed)", [".pair-card", ".pair-input", ".pair-submit", ".pair-error", ".pair-ask", ".pair-ask .mini-btn"].every((k) => pairPads[k] && new Set(pairPads[k]).size === 1 && pairPads[k][0] !== "0px")],
   ["mobile: joinPending with no rows: the screen says it is fetching the hub's outline (63 nodes) — no field, no banner", joiningView.screen && joiningView.status === "Joining — fetching the hub's outline (63 nodes)…" && !joiningView.field && !joiningView.banner],
   ["mobile: …and goes away by itself when the joined outline lands — FOLDED: only the two roots render", !joinedView.screen && joinedView.rows.length === 2 && joinedView.rows[0].includes("Joined root") && joinedView.rows[1].includes("Second root")],
@@ -4172,8 +4288,8 @@ console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stW
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
 console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsaved, syncResaved, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveAskJoined, syncLeaveAfterPhase, syncLeaveAskSeeded, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads, syncInsets }));
-console.log("pair    :", JSON.stringify({ mobileHoldOne, mobileHoldTwo, syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));
-console.log("popover :", JSON.stringify({ popIndicatorOk, popOpen, popStates, syncNowCalls, popHold, holdAfterOne, holdAfterTwo, popRowRest, popRowHover, popWithConflicts, popReview, popClosingClick, popClosingEsc, popReduced, popPads, upIndicator, upPop, indicatorEarly }));
+console.log("pair    :", JSON.stringify({ pairTouch, pairMarginTap, cardInsets, mobileHoldOne, mobileHoldTwo, syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));
+console.log("popover :", JSON.stringify({ popTouch, popIndicatorOk, popOpen, popStates, syncNowCalls, popHold, holdAfterOne, holdAfterTwo, popRowRest, popRowHover, popWithConflicts, popReview, popClosingClick, popClosingEsc, popReduced, popPads, upIndicator, upPop, indicatorEarly }));
 console.log("conflict:", JSON.stringify({ kIndicator, kOpen, kPads, kInsets, kRest, kHover, kAfter, kCopy, kCopyTpl, kDismiss, kSameCount, kAsk, kAskPads, kAll, kGone, kBoth }));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
