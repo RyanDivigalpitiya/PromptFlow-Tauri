@@ -36,11 +36,17 @@ pub fn run() {
         )
         .init();
 
+    let mark_restored = std::env::args().skip(1).any(|a| a == "--mark-restored");
     // A config problem is never transient, so it must not become a launchd relaunch
     // loop: log one line and exit ZERO, which `KeepAlive = {SuccessfulExit: false}`
-    // reads as "done, stop restarting me".
+    // reads as "done, stop restarting me". Not for `--mark-restored`, which a person runs
+    // by hand: there a 0 would read as "marked".
     let cfg = match config::Config::load(&path) {
         Ok(c) => c,
+        Err(e) if mark_restored => {
+            eprintln!("config error ({}): {e} — nothing was marked", path.display());
+            std::process::exit(1);
+        }
         Err(e) => {
             tracing::error!("config error ({}): {e} — not restarting", path.display());
             std::process::exit(0);
@@ -48,9 +54,10 @@ pub fn run() {
     };
     let db_path = cfg.resolved_db_path();
     // `promptflow-sync --mark-restored`: the mandatory LAST step of any restore from a
-    // backup, run with the agent stopped — bump the restored database's restore generation
-    // and exit, so every device recognises a restored hub (see `Hub::mark_restored`).
-    if std::env::args().skip(1).any(|a| a == "--mark-restored") {
+    // backup, run with the agent stopped — give the restored database a restore
+    // generation it never had and exit, so every device recognises a restored hub (see
+    // `Hub::mark_restored`). A missing database is refused, never created.
+    if mark_restored {
         match hub::Hub::mark_restored(&db_path) {
             Ok(g) => {
                 println!("{}: restore generation is now {g}", db_path.display());

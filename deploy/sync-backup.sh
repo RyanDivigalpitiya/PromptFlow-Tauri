@@ -15,11 +15,15 @@
 #   2. move ~/PromptFlow-Sync/sync.sqlite* aside (keep them), copy the chosen
 #      backups/sync-<date>.sqlite to ~/PromptFlow-Sync/sync.sqlite
 #   3. MANDATORY: ~/PromptFlow-Sync/promptflow-sync --mark-restored
-#      It bumps the restored database's restore generation. A restored log reuses
-#      sequence numbers, so without it a device whose cursor the restored log can still
-#      serve pulls on as if nothing happened and never re-offers what the restore lost.
-#      With it, every device sees the new generation on its next answer, merges the
-#      snapshot and re-offers its whole world (nodes and templates).
+#      It gives the restored database a restore generation it has never had (never just
+#      "+1": restoring the same backup twice must not hand out the first restore's
+#      generation again). A restored log reuses sequence numbers, so without it a device
+#      whose cursor the restored log can still serve pulls on as if nothing happened and
+#      never re-offers what the restore lost. With it, every device sees the new generation
+#      on its next answer, merges the snapshot and re-offers its whole world (nodes and
+#      templates). It prints the new generation and exits 0; it exits 1 — creating
+#      nothing — when step 2 left no database there (it never mints a fresh hub, which
+#      every device would read as a reset), or when the config does not load.
 #   4. start the agent:  launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.ryandiv.promptflow-sync.plist
 # A RESET (a fresh database) needs no step 3: it has a new identity, and every device
 # stops until it seeds or joins again.

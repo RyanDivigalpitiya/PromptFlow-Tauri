@@ -119,9 +119,10 @@ CREATE TABLE IF NOT EXISTS daily_stats (
 -- All-time counters for this database: `orphan_repairs`, `refused_clock_skew`,
 -- `refused_invalid` (see `Hub::push`).
 CREATE TABLE IF NOT EXISTS counters (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
--- Key/value facts about the database itself: `hub_id`, its identity, `restore_gen`, how
--- many times it has been restored from a backup (`--mark-restored`), and `last_sync_at`,
--- the instant of the last push that counted as a sync.
+-- Key/value facts about the database itself: `hub_id`, its identity, `restore_gen`, the
+-- generation its last restore from a backup was given (`--mark-restored`: a value never
+-- issued before, so not a count), and `last_sync_at`, the instant of the last push that
+-- counted as a sync.
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
@@ -446,14 +447,47 @@ impl Hub {
         f(&self.conn)
     }
 
-    /// The mandatory LAST step of a restore from backup: bump the restored database's
-    /// restore generation, so every answer from it says it is not the database the devices
-    /// last talked to — and each device merges the snapshot and re-offers its world, as a
-    /// 410 would make it. Run with the hub STOPPED, on the restored file
-    /// (`promptflow-sync --mark-restored`). Returns the new generation.
+    /// The mandatory LAST step of a restore from backup: give the restored database a
+    /// restore generation it has NEVER had before, so every answer from it says it is not
+    /// the database the devices last talked to — and each device merges the snapshot and
+    /// re-offers its world, as a 410 would make it. Run with the hub STOPPED, on the
+    /// restored file (`promptflow-sync --mark-restored`). Returns the new generation.
+    ///
+    /// The generation is `max(stored + 1, now in ms)`, never just `stored + 1`: it lives IN
+    /// the file being restored, so restoring the same backup twice (yesterday's still shows
+    /// the problem, go back again) would otherwise hand out the generation the first
+    /// restore did — and a device that recorded it would see "the same hub, the same
+    /// generation" and pull on, never re-offering what the second restore lost. A client
+    /// compares generations for EQUALITY only (`weigh_answer`), so any fresh value works.
+    ///
+    /// It refuses a file that is not there, or is not a hub's database: opening a missing
+    /// path would CREATE a fresh database — a new `hubId`, which every device reads as a
+    /// reset, not a restore.
     pub fn mark_restored(path: &std::path::Path) -> HubResult<i64> {
-        let hub = Hub::open(path)?;
-        let next = restore_gen(&hub.conn)? + 1;
+        if !path.is_file() {
+            return Err(HubError::BadRequest(format!(
+                "no database at {} — a restore copies the backup there FIRST (see \
+                 deploy/sync-backup.sh); nothing was created",
+                path.display()
+            )));
+        }
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let is_hub: bool = conn.query_row(
+            "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table' AND name IN ('oplog', 'nodes')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !is_hub {
+            return Err(HubError::BadRequest(format!(
+                "{} is not a sync hub's database (no oplog) — nothing was changed",
+                path.display()
+            )));
+        }
+        let hub = Self::init(conn)?;
+        let next = (restore_gen(&hub.conn)? + 1).max(now_ms());
         hub.conn.execute(
             "INSERT INTO meta (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",

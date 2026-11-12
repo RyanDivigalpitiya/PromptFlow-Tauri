@@ -1279,20 +1279,83 @@ async fn the_hub_names_its_database_on_every_answer() {
 
     // `--mark-restored` (the last step of a restore): the same hub, a new generation —
     // named on every answer.
-    assert_eq!(pf_sync_server::hub::Hub::mark_restored(&path).unwrap(), 1);
+    let g1 = pf_sync_server::hub::Hub::mark_restored(&path).unwrap();
+    assert!(g1 > 0);
     let restored = Hub::on_disk(&path).await;
     assert_eq!(restored.raw_health(Some(harness::BEARER)).await.json["hubId"], id.as_str());
-    assert_eq!(restored.raw_health(Some(harness::BEARER)).await.json["restoreGen"], 1);
-    assert_eq!(restored.raw_push(&body, false).await.json["restoreGen"], 1);
-    assert_eq!(restored.raw_changes(0, "ipad").await.json["restoreGen"], 1);
-    assert_eq!(restored.raw_snapshot().await.json["restoreGen"], 1);
+    assert_eq!(restored.raw_health(Some(harness::BEARER)).await.json["restoreGen"], g1);
+    assert_eq!(restored.raw_push(&body, false).await.json["restoreGen"], g1);
+    assert_eq!(restored.raw_changes(0, "ipad").await.json["restoreGen"], g1);
+    assert_eq!(restored.raw_snapshot().await.json["restoreGen"], g1);
     drop(restored);
-    assert_eq!(pf_sync_server::hub::Hub::mark_restored(&path).unwrap(), 2, "it counts");
+    assert!(pf_sync_server::hub::Hub::mark_restored(&path).unwrap() > g1, "a second mark moves it on");
 
     // A fresh database (a reset): a different hub.
     let fresh = Hub::new().await;
     let other = fresh.raw_health(Some(harness::BEARER)).await.json["hubId"].clone();
     assert!(other.is_string() && other != id.as_str(), "a reset hub must not pass for the old one: {other}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The SAME backup restored twice ("yesterday's still shows the problem — go back again"):
+/// the generation lives in the restored file, so `stored + 1` handed the second restore
+/// the very generation the first one did, and a device that had recorded it pulled on as
+/// if nothing had happened. Every mark issues a generation the hub never had — different
+/// from the backup's, from the first restore's, and from each other.
+#[tokio::test]
+async fn restoring_the_same_backup_twice_issues_a_new_generation_each_time() {
+    let dir = std::env::temp_dir().join(format!("pf-hub-scenario-{}", Uuid::new_v4()));
+    let path = dir.join("sync.sqlite");
+    let backup = dir.join("backup.sqlite");
+    let hub = Hub::on_disk(&path).await;
+    let id = hub.raw_health(Some(harness::BEARER)).await.json["hubId"].clone();
+    drop(hub);
+    std::fs::copy(&path, &backup).unwrap();
+    let restore = || {
+        for f in ["sync.sqlite-wal", "sync.sqlite-shm"] {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
+        std::fs::copy(&backup, &path).unwrap();
+        pf_sync_server::hub::Hub::mark_restored(&path).unwrap()
+    };
+    let first = restore();
+    let second = restore();
+    assert!(first != 0 && second != 0, "never the backup's own (0)");
+    assert_ne!(first, second, "the same backup restored twice must not reuse a generation");
+    let again = Hub::on_disk(&path).await;
+    let health = again.raw_health(Some(harness::BEARER)).await.json;
+    assert_eq!((health["hubId"].clone(), health["restoreGen"].as_i64()), (id, Some(second)), "the same hub, the second generation");
+    drop(again);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--mark-restored` on a path with no database — step 2 of the procedure skipped, or a
+/// typo in `db_path` — used to CREATE one: a fresh hub with a new identity, which turned a
+/// restore into a reset (every device stopped). It refuses, creates nothing, and so does
+/// a file that is not a hub's database.
+#[test]
+fn mark_restored_refuses_a_missing_database_and_creates_nothing() {
+    let dir = std::env::temp_dir().join(format!("pf-hub-scenario-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing = dir.join("sync.sqlite");
+    let e = pf_sync_server::hub::Hub::mark_restored(&missing).unwrap_err().to_string();
+    assert!(e.contains("no database at"), "{e}");
+    assert!(!missing.exists(), "a missing database must never be created");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing at all was created");
+    // Nor a directory that is not there.
+    let deeper = dir.join("nowhere/sync.sqlite");
+    assert!(pf_sync_server::hub::Hub::mark_restored(&deeper).is_err());
+    assert!(!dir.join("nowhere").exists());
+    // A file that is not a hub's database: refused, untouched.
+    let other = dir.join("other.sqlite");
+    rusqlite::Connection::open(&other).unwrap().execute_batch("CREATE TABLE t (x);").unwrap();
+    let e = pf_sync_server::hub::Hub::mark_restored(&other).unwrap_err().to_string();
+    assert!(e.contains("not a sync hub"), "{e}");
+    let tables: i64 = rusqlite::Connection::open(&other)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(tables, 1, "no hub schema was written into it");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

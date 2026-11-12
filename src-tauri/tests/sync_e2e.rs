@@ -1909,7 +1909,7 @@ fn a_same_hub_restore_410_re_offers_on_seeded_and_joined() {
     hub.restore_db(&saved);
     hub.mark_restored(); // the procedure's mandatory last step
     assert_eq!(hub.health().hub_id, id, "a restore is the same hub");
-    assert_eq!(hub.health().restore_gen, Some(1));
+    assert!(hub.health().restore_gen.unwrap_or(0) > 0, "a new generation");
     assert!(hub.snapshot().nodes.iter().all(|n| n.id != m && n.id != i), "the restore lost them");
 
     // Both come back before either has pushed (a device that comes back AFTER another
@@ -2022,8 +2022,8 @@ fn a_hub_answering_without_its_identity_fails_the_cycle_but_never_stops_the_devi
 /// before its next pull, so its cursor is at or below the restored log's end and the
 /// hub still SERVES it — no 410. Before the restore generation it pulled on as if nothing
 /// had happened, and the work the restore lost (acknowledged, so no longer queued) was
-/// gone from the hub for good. Now the answers name generation 1, and the device merges
-/// the snapshot and re-offers its whole world.
+/// gone from the hub for good. Now the answers name a new generation, and the device
+/// merges the snapshot and re-offers its whole world.
 #[test]
 fn a_restore_is_caught_where_the_restored_log_still_serves_the_cursor() {
     let mut hub = HubProcess::start();
@@ -2048,7 +2048,8 @@ fn a_restore_is_caught_where_the_restored_log_still_serves_the_cursor() {
 
     let c = mac.sync_report();
     assert!(c.come_back_now, "the new generation sent it through the snapshot");
-    assert_eq!(mac.with(|s| s.sync_restore_gen()), 1);
+    assert_eq!(Some(mac.with(|s| s.sync_restore_gen())), hub.health().restore_gen);
+    assert_ne!(mac.with(|s| s.sync_restore_gen()), 0);
     mac.sync_until_sent();
     let snap = hub.snapshot();
     assert!(snap.nodes.iter().any(|n| n.id == lost), "the node the restore lost is back");
@@ -2103,6 +2104,57 @@ fn a_restore_is_caught_after_another_device_re_offered_first() {
     assert_eq!(ipad.phase(), SyncPhase::Joined);
     mac.sync();
     assert_eq!(mac.text(only_ipad).as_deref(), Some("only the iPad has this"));
+}
+
+/// The SAME backup restored twice ("yesterday's still shows the problem — go back again").
+/// The generation lives in the restored file, so marking the second restore handed out
+/// exactly the generation the first one had; a device that recorded it at the first
+/// restore, and whose cursor the restored log can still serve (a recent backup, or a log
+/// another device's re-offer regrew), then saw the same hub at the same generation, pulled
+/// on as if nothing had happened, and never re-offered the work the second restore lost.
+/// Every mark now issues a generation the hub never had.
+#[test]
+fn restoring_the_same_backup_twice_is_caught_by_a_device_that_saw_the_first() {
+    let mut hub = HubProcess::start();
+    let mac = seeded_mac(&hub);
+    let ipad = Device::fresh("ipad", &hub.url);
+    ipad.join().unwrap();
+    ipad.sync();
+    ipad.sync();
+    let saved = hub.save_db();
+
+    // The first restore: both devices see it and record its generation.
+    hub.restore_db(&saved);
+    hub.mark_restored();
+    let first = hub.health().restore_gen;
+    mac.sync();
+    mac.sync_until_sent();
+    ipad.sync();
+    ipad.sync_until_sent();
+    assert_eq!(Some(ipad.with(|s| s.sync_restore_gen())), first);
+    assert_eq!(Some(mac.with(|s| s.sync_restore_gen())), first);
+
+    // After it, the iPad pushes work of its own — acknowledged, so no longer queued.
+    let only_ipad = typed(&ipad, "only the iPad has this, after the first restore");
+    ipad.sync();
+    assert_eq!(ipad.with(|s| s.pending_count()), 0);
+    assert!(hub.snapshot().nodes.iter().any(|n| n.id == only_ipad));
+
+    // The second restore, of the SAME backup: the iPad's work is gone from the hub.
+    hub.restore_db(&saved);
+    hub.mark_restored();
+    assert_ne!(hub.health().restore_gen, first, "the second restore has a generation of its own");
+    assert!(hub.snapshot().nodes.iter().all(|n| n.id != only_ipad));
+    // A cursor the restored log still serves — no 410: only the generation can say it.
+    let served = ipad.with(|s| s.sync_cursor().unwrap()).min(hub.health().latest_seq);
+    ipad.with(|s| s.set_setting(CURSOR_KEY, &served.to_string()).unwrap());
+
+    assert!(ipad.sync_report().come_back_now, "the new generation sent it through the snapshot");
+    ipad.sync_until_sent();
+    assert!(hub.snapshot().nodes.iter().any(|n| n.id == only_ipad), "the iPad's own work is back");
+    assert_eq!(Some(ipad.with(|s| s.sync_restore_gen())), hub.health().restore_gen);
+    mac.sync();
+    assert_eq!(mac.text(only_ipad).as_deref(), Some("only the iPad has this, after the first restore"));
 }
 
 /// A Join adopts only the hub its preflight weighed. Reset between the Join and its first

@@ -274,3 +274,40 @@ fn a_bad_status_value_never_stops_the_hub() {
     assert_eq!(status_of(&format!("http://127.0.0.1:{sync}/v1/health")), 401);
     assert!(hub.running());
 }
+
+/// `promptflow-sync --mark-restored`, run by hand as step 3 of a restore: on a database
+/// that is not there it exits 1, says so, and creates nothing (it used to create a fresh
+/// hub — a new identity, so a reset — and say "restore generation is now 1"); on a config
+/// it cannot load it exits 1 too, never the 0 that would read as "marked"; on the restored
+/// file it exits 0 with the generation.
+#[test]
+fn mark_restored_exits_1_on_a_missing_database_and_creates_nothing() {
+    let dir = temp_dir("mark");
+    let d = &dir.0;
+    let cfg = write_config(d, "port = 9300");
+    let run = |cfg: &Path| {
+        let out = Command::new(BIN)
+            .arg("--mark-restored")
+            .env("HOME", d)
+            .env("PF_SYNC_CONFIG", cfg)
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap_or(-1),
+            format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+        )
+    };
+    let (code, text) = run(&cfg);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("no database at"), "{text}");
+    assert!(!d.join("sync.sqlite").exists(), "a missing database must never be created");
+
+    let (code, text) = run(&d.join("no-such-config.toml"));
+    assert_eq!(code, 1, "an unreadable config is not a success: {text}");
+
+    // The real thing: a hub's database, as a first start makes it.
+    drop(pf_sync_server::hub::Hub::open(&d.join("sync.sqlite")).unwrap());
+    let (code, text) = run(&cfg);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("restore generation is now"), "{text}");
+}

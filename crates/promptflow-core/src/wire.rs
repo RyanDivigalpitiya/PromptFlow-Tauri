@@ -538,7 +538,7 @@ pub struct PushResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_id: Option<String>,
     /// The hub database's RESTORE GENERATION (FIELD_SET 5): 0 until the database is first
-    /// restored from a backup, then bumped by `promptflow-sync --mark-restored`, the
+    /// restored from a backup, then given a value it never had by `promptflow-sync --mark-restored`, the
     /// mandatory last step of every restore. A restored log reuses sequence numbers, so a
     /// device whose cursor the restored log can still serve would otherwise pull on as if
     /// nothing happened and never re-offer what the restore lost; an answer from the SAME
@@ -577,7 +577,7 @@ pub struct ChangesResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_id: Option<String>,
     /// The hub database's RESTORE GENERATION (FIELD_SET 5): 0 until the database is first
-    /// restored from a backup, then bumped by `promptflow-sync --mark-restored`, the
+    /// restored from a backup, then given a value it never had by `promptflow-sync --mark-restored`, the
     /// mandatory last step of every restore. A restored log reuses sequence numbers, so a
     /// device whose cursor the restored log can still serve would otherwise pull on as if
     /// nothing happened and never re-offer what the restore lost; an answer from the SAME
@@ -603,7 +603,7 @@ pub struct SnapshotResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_id: Option<String>,
     /// The hub database's RESTORE GENERATION (FIELD_SET 5): 0 until the database is first
-    /// restored from a backup, then bumped by `promptflow-sync --mark-restored`, the
+    /// restored from a backup, then given a value it never had by `promptflow-sync --mark-restored`, the
     /// mandatory last step of every restore. A restored log reuses sequence numbers, so a
     /// device whose cursor the restored log can still serve would otherwise pull on as if
     /// nothing happened and never re-offer what the restore lost; an answer from the SAME
@@ -643,7 +643,7 @@ pub struct HealthResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_id: Option<String>,
     /// The hub database's RESTORE GENERATION (FIELD_SET 5): 0 until the database is first
-    /// restored from a backup, then bumped by `promptflow-sync --mark-restored`, the
+    /// restored from a backup, then given a value it never had by `promptflow-sync --mark-restored`, the
     /// mandatory last step of every restore. A restored log reuses sequence numbers, so a
     /// device whose cursor the restored log can still serve would otherwise pull on as if
     /// nothing happened and never re-offer what the restore lost; an answer from the SAME
