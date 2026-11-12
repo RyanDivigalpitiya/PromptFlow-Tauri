@@ -2438,19 +2438,25 @@ fn a_template_save_that_loses_is_kept() {
 
 // MARK: - The background flush (Phase 5.2), driving the real cycle
 
-/// A flush of `dev` with `budget` left — `pacer::flush_loop` over the real `run_cycle`, each
-/// round on an agent capped to the time left, exactly as the loop's `Background` step does
-/// (minus the AppHandle). Returns how it ended and how many rounds it ran.
+/// A flush of `dev` with `budget` left — `pacer::flush_loop` over the real `run_cycle`, every
+/// request of every round bounded by the deadline itself (`Net::until`), as the loop's
+/// `Background` step does (minus the AppHandle). What it maps differs from the loop's
+/// `flush_round`, which reads the app's `Ran`: here a cycle that ran is `Ok(come_back_now)`
+/// and EVERY `CycleError` is an `Err` — where `flush_round` goes round again on an abandoned
+/// cycle or a stale hold, and stops quietly on a store switched off or stopped. None of the
+/// flushes below reaches those cases. Returns how it ended and how many rounds it ran.
 fn flush(dev: &Device, budget: Duration) -> (promptflow_tauri_lib::pacer::Flushed, usize) {
     use std::time::Instant;
     let rounds = std::cell::Cell::new(0);
+    let deadline = Instant::now() + budget;
+    let agent = client::agent();
     let r = promptflow_tauri_lib::pacer::flush_loop(
-        Instant::now() + budget,
+        deadline,
         Instant::now,
         || dev.with(|s| s.may_push().is_some() && s.pending_count() > 0),
-        |left| {
+        |_left| {
             rounds.set(rounds.get() + 1);
-            run_cycle(&client::agent_with_deadline(left), &dev.store, &dev.secrets, false)
+            run_cycle(client::Net::until(&agent, deadline), &dev.store, &dev.secrets, false)
                 .map(|c| c.come_back_now)
                 .map_err(|(e, _)| format!("{e:?}"))
         },
@@ -2517,8 +2523,8 @@ fn a_join_pending_store_flushes_nothing() {
 }
 
 /// A hub that accepts the connection and never answers (a dead pooled connection looks
-/// the same): the flush fails WITHIN its budget, because every request of a flush round is
-/// capped to the time left — not after the loop's ordinary 60 s.
+/// the same): the flush fails WITHIN its budget, because every request is given only the
+/// time left before the deadline — not the loop's ordinary 60 s.
 #[test]
 fn a_flush_to_an_unreachable_hub_fails_within_its_budget() {
     use promptflow_tauri_lib::pacer::Flushed;
@@ -2547,6 +2553,82 @@ fn a_flush_to_an_unreachable_hub_fails_within_its_budget() {
     assert!(matches!(r, Flushed::Failed(_)), "{r:?}");
     assert_eq!(rounds, 1);
     assert!(took < Duration::from_secs(7), "failed within the budget, not the 60 s default: {took:?}");
+    assert_eq!(mac.with(|s| s.pending_count()), 1, "nothing was lost");
+}
+
+/// A hub that answers the pull SLOWLY and then black-holes the push: the whole flush still
+/// ends within its budget. ureq's `timeout_global` restarts with every request, so when a
+/// round's agent was capped to the time left at the START of the round, the push got that
+/// whole budget again after the slow pull, and the round ran to pull + budget. Each request
+/// now gets only what is left of the deadline.
+#[test]
+fn a_slow_pull_and_a_black_holed_push_still_end_within_the_budget() {
+    use promptflow_tauri_lib::pacer::Flushed;
+    use std::time::Instant;
+    const HUB: &str = "a-slow-hub";
+    const PULL_TAKES: Duration = Duration::from_millis(2500);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let pushes = Arc::new(Mutex::new(0usize));
+    let seen_pushes = pushes.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let pushes = seen_pushes.clone();
+            std::thread::spawn(move || {
+                // Requests on this connection, one at a time (ureq may reuse it).
+                loop {
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        match stream.read(&mut byte) {
+                            Ok(1) => head.push(byte[0]),
+                            _ => return,
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&head).to_string();
+                    if head.starts_with("GET /v1/changes") {
+                        std::thread::sleep(PULL_TAKES);
+                        let body = format!(
+                            "{{\"protocolVersion\":1,\"ops\":[],\"latestSeq\":0,\"hubId\":\"{HUB}\",\"restoreGen\":0}}"
+                        );
+                        let reply = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        if stream.write_all(reply.as_bytes()).is_err() {
+                            return;
+                        }
+                    } else {
+                        // The push (or anything else): taken in, never answered.
+                        *pushes.lock().unwrap() += 1;
+                        std::thread::sleep(Duration::from_secs(120));
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    let mac = Device::fresh("mac", &url);
+    mac.with(|s| {
+        s.set_setting(MODE_KEY, "seed").unwrap();
+        s.set_setting(SEEDED_KEY, "1").unwrap();
+        s.set_setting(HUB_ID_KEY, HUB).unwrap();
+        s.set_sync_enabled(true).unwrap();
+    });
+    typed(&mac, "owed");
+    let budget = Duration::from_secs(6);
+    let started = Instant::now();
+    let (r, rounds) = flush(&mac, budget);
+    let took = started.elapsed();
+    assert!(matches!(&r, Flushed::Failed(e) if e.contains("in time")), "the push timed out: {r:?}");
+    assert_eq!(rounds, 1);
+    assert_eq!(*pushes.lock().unwrap(), 1, "the slow pull was answered, and the push was sent");
+    assert!(took >= PULL_TAKES, "{took:?}");
+    assert!(
+        took < budget + Duration::from_millis(750),
+        "the flush ran past its deadline: {took:?} for a {budget:?} budget (the push was given a budget of its own)"
+    );
     assert_eq!(mac.with(|s| s.pending_count()), 1, "nothing was lost");
 }
 

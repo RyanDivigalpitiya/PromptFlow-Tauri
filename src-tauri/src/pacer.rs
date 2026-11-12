@@ -203,9 +203,19 @@ impl Pacer {
         }
     }
 
-    /// A cycle (or a flush) just ended: the poll counts from here.
+    /// A cycle just ended: the poll, and the foreground de-dup, count from here.
     pub fn ended(&mut self, now: Instant) {
         self.last_end = now;
+    }
+
+    /// A flush just ended. Only one that RAN a cycle (`Sent`, or `Failed` — a round ran and
+    /// failed) is the last cycle's end: an `Idle` flush or one with no time to start pulled
+    /// nothing, and counting it would let a `Foreground` right after it skip the pull it is
+    /// there for — up to a whole poll of stale outline after a quick trip to the home screen.
+    pub fn flushed(&mut self, result: &Flushed, now: Instant) {
+        if matches!(result, Flushed::Sent | Flushed::Failed(_)) {
+            self.ended(now);
+        }
     }
 }
 
@@ -389,6 +399,51 @@ mod tests {
         p.ended(t0 + 3 * S);
         assert_eq!(cycles(&p.on(Nudge::Foreground, t0 + 3 * S)), Some((false, true)));
         assert_eq!(p.wake_at(), Some(t0 + 18 * S), "the poll is back");
+    }
+
+    /// A debounce still running when the app goes to the background is a commit OWED: the
+    /// next foreground pays it even inside the de-dup window (here, right after a flush that
+    /// ran and so counts as the last cycle).
+    #[test]
+    fn a_debounce_cut_off_by_the_background_is_owed() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(Schedule::MOBILE, t0);
+        p.ended(t0);
+        assert!(cycles(&p.on(Nudge::Commit, t0 + 4 * S)).is_none(), "a debounce, until t0 + 6 s");
+        assert!(matches!(p.on(Nudge::Background(noop_flush(t0 + 30 * S)), t0 + 5 * S), Step::Flush(_)));
+        p.flushed(&Flushed::Sent, t0 + 5 * S);
+        assert_eq!(
+            cycles(&p.on(Nudge::Foreground, t0 + 6 * S)),
+            Some((false, true)),
+            "owed: it runs, though within 2 s of the last cycle's end"
+        );
+    }
+
+    /// A flush that ran no cycle — nothing owed, or no time to start one — is not the last
+    /// cycle: a foreground right after it still pulls, rather than waiting a poll. One that
+    /// ran a round is, and a foreground within 2 s of it with nothing owed runs nothing.
+    #[test]
+    fn only_a_flush_that_ran_a_cycle_counts_as_the_last_one() {
+        for nothing_ran in [Flushed::Idle, Flushed::OutOfTime] {
+            let t0 = Instant::now();
+            let mut p = Pacer::new(Schedule::MOBILE, t0);
+            p.ended(t0);
+            assert!(matches!(p.on(Nudge::Background(noop_flush(t0 + 44 * S)), t0 + 14 * S), Step::Flush(_)));
+            p.flushed(&nothing_ran, t0 + 14 * S);
+            assert_eq!(
+                cycles(&p.on(Nudge::Foreground, t0 + 15 * S)),
+                Some((false, true)),
+                "{nothing_ran:?}: a pull now, not at the poll after t0 + 14 s"
+            );
+        }
+        for ran in [Flushed::Sent, Flushed::Failed("offline".into())] {
+            let t0 = Instant::now();
+            let mut p = Pacer::new(Schedule::MOBILE, t0);
+            p.ended(t0);
+            p.on(Nudge::Background(noop_flush(t0 + 44 * S)), t0 + 14 * S);
+            p.flushed(&ran, t0 + 14 * S);
+            assert!(cycles(&p.on(Nudge::Foreground, t0 + 15 * S)).is_none(), "{ran:?}: de-duplicated");
+        }
     }
 
     /// The `Resumed` + `Focused(true)` pair, and the launch cycle: a foreground within 2 s

@@ -632,13 +632,6 @@ pub fn agent() -> ureq::Agent {
     agent_with(CONNECT_TIMEOUT, REQUEST_TIMEOUT)
 }
 
-/// An agent whose every request ends within `left` — a background flush's, so no request
-/// can outlive the time iOS gives it (a dead pooled connection would otherwise hang for the
-/// full 60 s).
-pub fn agent_with_deadline(left: Duration) -> ureq::Agent {
-    agent_with(CONNECT_TIMEOUT.min(left), REQUEST_TIMEOUT.min(left))
-}
-
 fn agent_with(connect: Duration, global: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(connect))
@@ -647,16 +640,99 @@ fn agent_with(connect: Duration, global: Duration) -> ureq::Agent {
         .new_agent()
 }
 
-/// The thread: a grace, one cycle, then whatever the pacer says — every trigger and every
-/// timing decision is `pacer.rs`'s, and nothing here decides one.
+/// What a cycle's requests go out on: the agent and, for a background flush, the instant
+/// no request may outlive.
+///
+/// The deadline is applied PER REQUEST, never by building an agent with the time left:
+/// ureq 3's `timeout_global` starts its clock at each request, so an agent capped to the
+/// time left at the start of a flush round let every request of that round — the pull's
+/// pages, the push, each 413 halving, a snapshot — run that long again (a 20 s pull then
+/// gave the push another full budget, and the round ended long after iOS had stopped
+/// waiting). Each request is given only what is LEFT, and none starts once it has passed.
+#[derive(Clone, Copy)]
+pub struct Net<'a> {
+    agent: &'a ureq::Agent,
+    deadline: Option<Instant>,
+}
+
+/// The error a request reports when its flush's deadline passed before it could start.
+pub const OUT_OF_TIME: &str = "the background flush ran out of time before its next request";
+
+impl<'a> Net<'a> {
+    /// Requests on `agent` under its own timeouts (the loop's ordinary cycles).
+    pub fn new(agent: &'a ureq::Agent) -> Net<'a> {
+        Net { agent, deadline: None }
+    }
+
+    /// Requests on `agent` that all end by `deadline` (a background flush's).
+    pub fn until(agent: &'a ureq::Agent, deadline: Instant) -> Net<'a> {
+        Net {
+            agent,
+            deadline: Some(deadline),
+        }
+    }
+
+    /// `req`, bounded by what is left of the deadline — or refused, once nothing is.
+    fn bound<B>(&self, req: ureq::RequestBuilder<B>) -> Result<ureq::RequestBuilder<B>, String> {
+        let Some(deadline) = self.deadline else {
+            return Ok(req);
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(OUT_OF_TIME.into());
+        }
+        Ok(req
+            .config()
+            .timeout_global(Some(REQUEST_TIMEOUT.min(left)))
+            .timeout_connect(Some(CONNECT_TIMEOUT.min(left)))
+            .build())
+    }
+}
+
+impl<'a> From<&'a ureq::Agent> for Net<'a> {
+    fn from(agent: &'a ureq::Agent) -> Net<'a> {
+        Net::new(agent)
+    }
+}
+
+/// The thread: `drive` with the app's cycle, its flush and its `nudge`.
 fn run(app: AppHandle, rx: Receiver<Nudge>, schedule: Schedule) {
     let mut agent = agent();
+    drive(
+        rx,
+        schedule,
+        |confirm, fresh_agent| {
+            if fresh_agent {
+                agent = self::agent();
+            }
+            cycle(&app, Net::new(&agent), confirm)
+        },
+        |deadline| flush_now(&app, deadline),
+        nudge,
+    );
+}
+
+/// The loop: a grace, one cycle, then whatever the pacer says — every trigger and every
+/// timing decision is `pacer.rs`'s, and nothing here decides one. Free of the `AppHandle`
+/// so a test can run it: `cycle(confirm, fresh_agent)` runs one cycle, `flush(deadline)` a
+/// background flush, and `again` is how the loop asks for another cycle at once — the
+/// app's `nudge(Now)`, queued behind whatever is already waiting, exactly as when `cycle`
+/// sent it itself. Returns when every sender is gone.
+fn drive(
+    rx: Receiver<Nudge>,
+    schedule: Schedule,
+    mut cycle: impl FnMut(bool, bool) -> Ran,
+    mut flush: impl FnMut(Instant) -> Flushed,
+    again: impl Fn(Nudge),
+) {
     let mut pacer = Pacer::new(schedule, Instant::now());
 
     // Let the windows load before the first cycle, exactly as the auto-archive sweep
     // does — a cold launch has enough to do.
     std::thread::sleep(schedule.grace);
-    follow_up(cycle(&app, &agent, false));
+    if wants_now(&cycle(false, false)) {
+        again(Nudge::Now);
+    }
     pacer.ended(Instant::now());
 
     loop {
@@ -679,38 +755,39 @@ fn run(app: AppHandle, rx: Receiver<Nudge>, schedule: Schedule) {
         match step {
             Step::Wait => {}
             Step::Cycle { confirm, fresh_agent } => {
-                if fresh_agent {
-                    agent = self::agent();
+                if wants_now(&cycle(confirm, fresh_agent)) {
+                    again(Nudge::Now);
                 }
-                follow_up(cycle(&app, &agent, confirm));
                 pacer.ended(Instant::now());
             }
             Step::Flush(f) => {
-                let result = flush_now(&app, f.deadline());
-                pacer.ended(Instant::now());
+                let result = flush(f.deadline());
+                // Only a flush that ran a cycle counts as the last cycle's end.
+                pacer.flushed(&result, Instant::now());
                 f.finish(result);
             }
         }
     }
 }
 
-/// The three cases where the loop goes again at once — still a `Now` on its own channel,
-/// queued behind whatever is already waiting, exactly as when `cycle` sent them itself.
-fn follow_up(r: Ran) {
-    if matches!(r, Ran::Done { again: true } | Ran::Abandoned | Ran::StaleHold) {
-        nudge(Nudge::Now);
-    }
+/// The three cases where the loop goes again at once: more to do right away, the
+/// configuration moved under the cycle, a hold weighed under a configuration since changed.
+fn wants_now(r: &Ran) -> bool {
+    matches!(r, Ran::Done { again: true } | Ran::Abandoned | Ran::StaleHold)
 }
 
 /// A background flush (see `pacer::flush_loop`): rounds of the ordinary `cycle` — so the
 /// keychain is read outside the lock, the status is published and a phase change announced
-/// exactly as for any cycle — each on an agent capped to the time left, for as long as this
+/// exactly as for any cycle — every request of them bounded by the deadline itself
+/// (`Net::until`: each gets only the time left, none starts after it), for as long as this
 /// device may push and has something queued (read under a brief lock on THIS thread, never
-/// the main one). Never with the mass-delete confirmation.
+/// the main one). Never with the mass-delete confirmation. On an agent of its own, so no
+/// round reuses a pooled connection the network change behind a suspension has killed.
 fn flush_now(app: &AppHandle, deadline: Instant) -> Flushed {
     let Some(state) = app.try_state::<StoreState>() else {
         return Flushed::NotRunning;
     };
+    let agent = agent();
     crate::pacer::flush_loop(
         deadline,
         Instant::now,
@@ -718,7 +795,7 @@ fn flush_now(app: &AppHandle, deadline: Instant) -> Flushed {
             let store = state.lock().unwrap();
             store.may_push().is_some() && store.pending_count() > 0
         },
-        |left| flush_round(cycle(app, &agent_with_deadline(left), false)),
+        |_left| flush_round(cycle(app, Net::until(&agent, deadline), false)),
     )
 }
 
@@ -773,7 +850,7 @@ pub fn reset_status(app: &AppHandle, configured: bool) {
     });
 }
 
-fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) -> Ran {
+fn cycle(app: &AppHandle, net: Net, confirm_mass_delete: bool) -> Ran {
     let Some(state) = app.try_state::<StoreState>() else {
         return Ran::Off;
     };
@@ -811,7 +888,7 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) -> Ran
     // fresh clock, which wins. (It also means a cycle that pulled and then failed to push
     // has already told every window; the 428 path repeats every cycle until the user
     // confirms, and dropping its deltas would strand the windows for that whole time.)
-    let outcome = run_cycle_with(agent, state.inner(), &secrets, confirm_mass_delete, &mut |d| {
+    let outcome = run_cycle_with(net, state.inner(), &secrets, confirm_mass_delete, &mut |d| {
         emit(app, d)
     });
     let after = {
@@ -839,7 +916,7 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) -> Ran
         }
         Err(CycleError::Abandoned) => {
             // The configuration moved under the cycle; whoever moved it has already
-            // reset the status. Go again under the new one (the thread's `follow_up`).
+            // reset the status. Go again under the new one (the loop's `wants_now`).
             publish(app, |s| s.syncing = false);
             return Ran::Abandoned;
         }
@@ -854,7 +931,7 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) -> Ran
         Err(CycleError::MassDelete) if !effects.show_mass_delete => {
             // Held under a configuration that has since changed (a Leave, a Join, a
             // switch): the reset that change made stands, and the next cycle weighs the
-            // queue as it now is (`follow_up` goes again).
+            // queue as it now is (`wants_now` goes again).
             publish(app, |s| s.syncing = false);
             return Ran::StaleHold;
         }
@@ -970,14 +1047,14 @@ pub struct Cycle {
 /// The collecting form of `run_cycle_with`: every delta comes back in `Cycle::deltas`
 /// (or beside the error) instead of through a callback — what a test that only wants the
 /// outcome uses.
-pub fn run_cycle(
-    agent: &ureq::Agent,
+pub fn run_cycle<'a>(
+    net: impl Into<Net<'a>>,
     state: &StoreState,
     secrets: &Secrets,
     confirm_mass_delete: bool,
 ) -> Result<Cycle, (CycleError, Vec<crate::store::Delta>)> {
     let mut deltas = Vec::new();
-    let r = run_cycle_with(agent, state, secrets, confirm_mass_delete, &mut |d| deltas.push(d));
+    let r = run_cycle_with(net, state, secrets, confirm_mass_delete, &mut |d| deltas.push(d));
     match r {
         Ok(mut c) => {
             c.deltas = deltas;
@@ -998,13 +1075,14 @@ pub fn run_cycle(
 /// Joined run the ordinary pull → push; NeedsAttention does nothing at all. The epoch is
 /// captured with the cursor and compared at every later lock: if the configuration moved
 /// in between, the cycle is abandoned before it applies anything else.
-pub fn run_cycle_with(
-    agent: &ureq::Agent,
+pub fn run_cycle_with<'a>(
+    net: impl Into<Net<'a>>,
     state: &StoreState,
     secrets: &Secrets,
     confirm_mass_delete: bool,
     on_delta: &mut dyn FnMut(crate::store::Delta),
 ) -> Result<Cycle, CycleError> {
+    let net: Net = net.into();
     let mut out = Cycle::default();
     let mut b = begin(state, secrets)?;
     match b.phase {
@@ -1012,9 +1090,9 @@ pub fn run_cycle_with(
         SyncPhase::NeedsAttention => {
             return Err(CycleError::NeedsAttention(b.attention.clone().unwrap_or_default()))
         }
-        SyncPhase::JoinPending => return bootstrap(agent, state, &b, out, on_delta),
+        SyncPhase::JoinPending => return bootstrap(net, state, &b, out, on_delta),
         SyncPhase::SeedPending => {
-            out.seeded = Some(seed_step(agent, state, &b)?);
+            out.seeded = Some(seed_step(net, state, &b)?);
             // The seed re-minted the device id and dropped the old cursor: read them again,
             // at the same epoch, and go on as a Seeded device.
             let again = begin(state, secrets)?;
@@ -1033,9 +1111,9 @@ pub fn run_cycle_with(
     // behind catches up in one cycle, in pages small enough to read.
     let mut cursor = b.cursor;
     loop {
-        let pulled = match get_changes(agent, cfg, cursor, &b.report) {
+        let pulled = match get_changes(net, cfg, cursor, &b.report) {
             Ok(r) => r,
-            Err(SyncError::Gone) => return recover_from_snapshot(agent, state, &b, out, on_delta),
+            Err(SyncError::Gone) => return recover_from_snapshot(net, state, &b, out, on_delta),
             Err(e) => return Err(CycleError::Failed(e.to_string())),
         };
         match weigh_answer(&b, pulled.hub_id.as_deref(), pulled.restore_gen) {
@@ -1045,7 +1123,7 @@ pub fn run_cycle_with(
             // The same hub, restored from a backup since this device last heard from it:
             // its log reuses sequence numbers, so this page cannot be trusted against our
             // cursor. Take the snapshot and re-offer everything instead, as a 410 would.
-            Answer::Restored => return recover_from_snapshot(agent, state, &b, out, on_delta),
+            Answer::Restored => return recover_from_snapshot(net, state, &b, out, on_delta),
         }
         out.pages += 1;
         if !pulled.ops.is_empty() || !pulled.template_ops.is_empty() || pulled.latest_seq != cursor
@@ -1130,7 +1208,7 @@ pub fn run_cycle_with(
         // for every halving.
         let mut report = b.report.clone();
         report.queued = Some((pending_total - node_ops.len() as i64 - template_ops.len() as i64).max(0));
-        match push(agent, cfg, &permit, &node_ops, &template_ops, confirm_mass_delete, &report) {
+        match push(net, cfg, &permit, &node_ops, &template_ops, confirm_mass_delete, &report) {
             Ok(r) => break r,
             // Over the hub's body limit: send the first half and leave the rest queued.
             // `node_ops` is parents-first, so a prefix never strands a child its parent
@@ -1226,7 +1304,7 @@ pub fn run_cycle_with(
     if restored {
         // The push landed on the same hub, restored since the pull: its answers stand, and
         // now the restore is handled as the pull would have — snapshot and re-offer.
-        return recover_from_snapshot(agent, state, &b, out, on_delta);
+        return recover_from_snapshot(net, state, &b, out, on_delta);
     }
     Ok(out)
 }
@@ -1382,8 +1460,8 @@ pub fn joinable(h: &HealthResponse) -> Result<(), String> {
 }
 
 /// The SeedPending step: weigh the hub with NO lock held, then seed under the lock.
-fn seed_step(agent: &ureq::Agent, state: &StoreState, b: &Begin) -> Result<usize, CycleError> {
-    let health = get_health(agent, &b.cfg).map_err(CycleError::Failed)?;
+fn seed_step(net: Net, state: &StoreState, b: &Begin) -> Result<usize, CycleError> {
+    let health = get_health(net, &b.cfg).map_err(CycleError::Failed)?;
     seedable(&health).map_err(CycleError::Failed)?;
     let hub_id = health.hub_id.as_deref().unwrap_or_default();
     let gen = health.restore_gen.unwrap_or(0);
@@ -1398,13 +1476,13 @@ fn seed_step(agent: &ureq::Agent, state: &StoreState, b: &Begin) -> Result<usize
 /// Never pushes in the same cycle — whatever the user typed since the wipe goes up on the
 /// next one, against the outline it now sits in.
 fn bootstrap(
-    agent: &ureq::Agent,
+    net: Net,
     state: &StoreState,
     b: &Begin,
     mut out: Cycle,
     on_delta: &mut dyn FnMut(crate::store::Delta),
 ) -> Result<Cycle, CycleError> {
-    let snap = get_snapshot(agent, &b.cfg, &b.report).map_err(CycleError::Failed)?;
+    let snap = get_snapshot(net, &b.cfg, &b.report).map_err(CycleError::Failed)?;
     // Only the hub the Join's preflight weighed (recorded by the configure) is adopted.
     match weigh_answer(b, snap.hub_id.as_deref(), snap.restore_gen) {
         Answer::Same | Answer::Restored => {}
@@ -1436,7 +1514,7 @@ pub fn configure_seed(
     expected: SyncPhase,
 ) -> Result<(), String> {
     let cfg = hub_config(&mut state.lock().unwrap(), secrets)?;
-    seedable(&get_health(agent, &cfg)?)?;
+    seedable(&get_health(Net::new(agent), &cfg)?)?;
     state
         .lock()
         .unwrap()
@@ -1461,7 +1539,7 @@ pub fn join_preview(
     secrets: &Secrets,
 ) -> Result<JoinPreview, String> {
     let cfg = hub_config(&mut state.lock().unwrap(), secrets)?;
-    let health = get_health(agent, &cfg)?;
+    let health = get_health(Net::new(agent), &cfg)?;
     joinable(&health)?;
     let store = state.lock().unwrap();
     Ok(JoinPreview {
@@ -1483,7 +1561,7 @@ pub fn configure_join(
     backup_dir: &std::path::Path,
 ) -> Result<Configured, String> {
     let cfg = hub_config(&mut state.lock().unwrap(), secrets)?;
-    let health = get_health(agent, &cfg)?;
+    let health = get_health(Net::new(agent), &cfg)?;
     joinable(&health)?;
     // Tied to THIS hub, at THIS address: the configure refuses if the saved server moved
     // meanwhile, and the bootstrap refuses a snapshot from any other hub.
@@ -1520,13 +1598,13 @@ fn come_back_now(nodes: (usize, usize), templates: (usize, usize, usize)) -> boo
 /// re-offer this device's whole world; that holds for a Seeded and a Joined device alike.
 /// A snapshot from a DIFFERENT hub (or none) stops the device instead.
 fn recover_from_snapshot(
-    agent: &ureq::Agent,
+    net: Net,
     state: &StoreState,
     b: &Begin,
     mut out: Cycle,
     on_delta: &mut dyn FnMut(crate::store::Delta),
 ) -> Result<Cycle, CycleError> {
-    let snap = match get_snapshot(agent, &b.cfg, &b.report) {
+    let snap = match get_snapshot(net, &b.cfg, &b.report) {
         Ok(s) => s,
         Err(e) => return Err(CycleError::Failed(e)),
     };
@@ -1776,7 +1854,7 @@ fn explain(status: u16, body: &str) -> String {
 /// `/v1/changes`, with the device report beside the cursor (an older hub ignores it: its
 /// query has no `deny_unknown_fields`).
 fn get_changes(
-    agent: &ureq::Agent,
+    net: Net,
     cfg: &SyncConfig,
     since: i64,
     report: &DeviceReport,
@@ -1787,7 +1865,7 @@ fn get_changes(
         urlencode(&cfg.device_id),
         and_report(report)
     );
-    let mut req = agent.get(&url);
+    let mut req = net.bound(net.agent.get(&url)).map_err(SyncError::Message)?;
     for (k, v) in auth_headers(cfg) {
         req = req.header(k, &v);
     }
@@ -1811,8 +1889,8 @@ fn read_reply<T: serde::de::DeserializeOwned>(
 
 /// `/v1/health` carries NO report: the Seed and Join preflights ask it under a device id
 /// that is about to be re-minted, which would leave a row for an id that never syncs.
-fn get_health(agent: &ureq::Agent, cfg: &SyncConfig) -> Result<HealthResponse, String> {
-    let mut req = agent.get(&format!("{}/v1/health", cfg.url));
+fn get_health(net: Net, cfg: &SyncConfig) -> Result<HealthResponse, String> {
+    let mut req = net.bound(net.agent.get(&format!("{}/v1/health", cfg.url)))?;
     for (k, v) in auth_headers(cfg) {
         req = req.header(k, &v);
     }
@@ -1824,16 +1902,16 @@ fn get_health(agent: &ureq::Agent, cfg: &SyncConfig) -> Result<HealthResponse, S
 /// device visible on the status surface before it has pulled a single page. (An older hub
 /// reads no query here at all.)
 fn get_snapshot(
-    agent: &ureq::Agent,
+    net: Net,
     cfg: &SyncConfig,
     report: &DeviceReport,
 ) -> Result<SnapshotResponse, String> {
-    let mut req = agent.get(&format!(
+    let mut req = net.bound(net.agent.get(&format!(
         "{}/v1/snapshot?device={}{}",
         cfg.url,
         urlencode(&cfg.device_id),
         and_report(report)
-    ));
+    )))?;
     for (k, v) in auth_headers(cfg) {
         req = req.header(k, &v);
     }
@@ -1843,7 +1921,7 @@ fn get_snapshot(
 }
 
 fn push(
-    agent: &ureq::Agent,
+    net: Net,
     cfg: &SyncConfig,
     _permit: &PushPermit,
     ops: &[WireOp],
@@ -1864,7 +1942,10 @@ fn push(
     } else {
         format!("{}/v1/push?{q}", cfg.url)
     };
-    let mut req = agent.post(&url).header("Content-Type", "application/json");
+    let mut req = net
+        .bound(net.agent.post(&url))
+        .map_err(SyncError::Message)?
+        .header("Content-Type", "application/json");
     for (k, v) in auth_headers(cfg) {
         req = req.header(k, &v);
     }
@@ -1996,6 +2077,142 @@ mod tests {
         assert!(flush_round(Ran::Held).is_err());
         assert_eq!(flush_round(Ran::Off), Ok(false));
         assert_eq!(flush_round(Ran::Stopped), Ok(false));
+    }
+
+    /// A background flush never STARTS a request once its deadline has passed (ureq reads
+    /// a zero timeout as none at all, so a request begun at the deadline would have no bound);
+    /// before it, a request goes out — bounded by what is left (the e2e suite's slow pull and
+    /// black-holed push pin the bound itself). The loop's own cycles have no deadline.
+    #[test]
+    fn a_request_past_the_flush_deadline_is_never_started() {
+        let agent = agent();
+        let req = || agent.get("http://127.0.0.1:9/never-sent");
+        let past = Net::until(&agent, Instant::now() - Duration::from_millis(1));
+        assert_eq!(past.bound(req()).err().as_deref(), Some(OUT_OF_TIME));
+        let now = Instant::now();
+        assert_eq!(Net::until(&agent, now).bound(req()).err().as_deref(), Some(OUT_OF_TIME), "at the deadline");
+        assert!(Net::until(&agent, Instant::now() + Duration::from_secs(5)).bound(req()).is_ok());
+        assert!(Net::new(&agent).bound(req()).is_ok());
+    }
+
+    /// Desktop rule 7, the loop's automatic "go again": after a cycle with more to do at once,
+    /// one abandoned because the configuration moved, or a hold weighed under a configuration
+    /// since changed, the loop runs the next cycle AT ONCE — not a poll later (a backlog over
+    /// one push batch then drained one batch per poll). Driven through the real `drive` with
+    /// scripted cycles and no poll at all, so nothing but its own "again" can start a cycle.
+    #[test]
+    fn the_loop_goes_again_at_once_when_a_cycle_says_so() {
+        use std::sync::{Arc, Mutex};
+        let script = std::collections::VecDeque::from([
+            Ran::Done { again: true },
+            Ran::Abandoned,
+            Ran::StaleHold,
+            Ran::Done { again: false },
+        ]);
+        let (tx, rx) = std::sync::mpsc::channel::<Nudge>();
+        let again_tx = Arc::new(Mutex::new(Some(tx.clone())));
+        let (ran_tx, ran_rx) = std::sync::mpsc::channel::<()>();
+        let schedule = Schedule {
+            grace: Duration::ZERO,
+            debounce: Duration::from_secs(2),
+            poll: None,
+        };
+        let loop_again = again_tx.clone();
+        let thread = std::thread::spawn(move || {
+            let mut script = script;
+            drive(
+                rx,
+                schedule,
+                move |_, _| {
+                    let r = script.pop_front().unwrap_or(Ran::Done { again: false });
+                    let _ = ran_tx.send(());
+                    r
+                },
+                |_| Flushed::Idle,
+                move |n| {
+                    if let Some(t) = loop_again.lock().unwrap().as_ref() {
+                        let _ = t.send(n);
+                    }
+                },
+            )
+        });
+        for i in 1..=4 {
+            assert!(
+                ran_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
+                "cycle {i} never ran: the cycle before it did not go again"
+            );
+        }
+        assert!(
+            ran_rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "a cycle with nothing more to do must not go again"
+        );
+        // Every sender gone: the loop returns.
+        again_tx.lock().unwrap().take();
+        drop(tx);
+        thread.join().unwrap();
+    }
+
+    /// The loop's half of `Pacer::flushed`: a background flush that ran no cycle (here,
+    /// nothing owed) is not the last cycle's end, so a foreground right after it still
+    /// pulls. The launch cycle is over 2 s old when the flush runs; the foreground comes
+    /// inside 2 s of the flush, and runs a cycle.
+    #[test]
+    fn a_flush_that_ran_nothing_leaves_the_next_foreground_its_pull() {
+        use std::sync::{Arc, Mutex};
+        let (tx, rx) = std::sync::mpsc::channel::<Nudge>();
+        let (ran_tx, ran_rx) = std::sync::mpsc::channel::<()>();
+        let schedule = Schedule {
+            grace: Duration::ZERO,
+            debounce: Duration::from_secs(2),
+            poll: None,
+        };
+        let thread = std::thread::spawn(move || {
+            drive(
+                rx,
+                schedule,
+                move |_, _| {
+                    let _ = ran_tx.send(());
+                    Ran::Done { again: false }
+                },
+                |_| Flushed::Idle,
+                |_| {},
+            )
+        });
+        assert!(ran_rx.recv_timeout(Duration::from_secs(10)).is_ok(), "the launch cycle");
+        std::thread::sleep(crate::pacer::FOREGROUND_DEDUP + Duration::from_millis(300));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let done = Arc::new(Mutex::new(Some(done_tx)));
+        tx.send(Nudge::Background(crate::pacer::Flush::new(
+            Instant::now() + Duration::from_secs(30),
+            Box::new(move |r| {
+                if let Some(t) = done.lock().unwrap().take() {
+                    let _ = t.send(r);
+                }
+            }),
+        )))
+        .unwrap();
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(10)), Ok(Flushed::Idle));
+        tx.send(Nudge::Foreground).unwrap();
+        assert!(
+            ran_rx.recv_timeout(Duration::from_secs(1)).is_ok(),
+            "an idle flush swallowed the foreground's pull"
+        );
+        drop(tx);
+        thread.join().unwrap();
+    }
+
+    /// …and nothing else goes again by itself: a failure, a hold the user must confirm, a
+    /// store switched off or stopped wait for the next trigger.
+    #[test]
+    fn only_more_to_do_or_a_moved_configuration_goes_again() {
+        assert!(wants_now(&Ran::Done { again: true }));
+        assert!(wants_now(&Ran::Abandoned));
+        assert!(wants_now(&Ran::StaleHold));
+        assert!(!wants_now(&Ran::Done { again: false }));
+        assert!(!wants_now(&Ran::Failed("offline".into())));
+        assert!(!wants_now(&Ran::Held));
+        assert!(!wants_now(&Ran::Off));
+        assert!(!wants_now(&Ran::Stopped));
     }
 
     /// attack-data minor 10: a flush no loop takes — none running, or a loop whose thread

@@ -186,10 +186,6 @@ mod tests {
         assert_eq!(resolve_store_path(None, Some("/data".into()), default), default());
     }
 
-    /// Every local change this file announces — the menu bar's Undo / Redo, the
-    /// auto-archive sweep — goes through `commands::broadcast_local`, which also nudges the
-    /// sync loop. A bare emit here reaches every window and the hub only at the next poll
-    /// (the menu's ⌘Z did, until 5.2).
     /// The playground's driver never touches a keychain: it names no keychain read or
     /// write and no way to the `security` CLI (attack-ops m-1). Its bearer comes from the
     /// playground's own file, and `check` runs it with no PATH as a second rail.
@@ -201,12 +197,21 @@ mod tests {
         }
     }
 
+    /// Every local change this file announces — the menu bar's Undo / Redo, the
+    /// auto-archive sweep — goes through `commands::broadcast_local`, which also nudges the
+    /// sync loop. A bare emit here reaches every window and the hub only at the next poll
+    /// (the menu's ⌘Z did, until 5.2). Every needle is built with `concat!`, so this test's
+    /// own text never matches it: the count is of real calls, exactly three, one each.
     #[test]
     fn this_file_emits_no_delta_of_its_own() {
         let src = include_str!("lib.rs");
         let bare = concat!(".emit(\"store://", "delta\"");
         assert!(!src.contains(bare), "lib.rs emits a delta itself: use commands::broadcast_local");
-        assert!(src.matches("commands::broadcast_local(").count() >= 3, "undo, redo and the sweep");
+        let call = concat!("commands::broadcast_", "local(");
+        assert_eq!(src.matches(call).count(), 3, "undo, redo and the sweep — and nothing else");
+        for origin in [concat!("delta, \"un", "do\")"), concat!("delta, \"re", "do\")"), concat!("delta, \"auto-", "archive\")")] {
+            assert_eq!(src.matches(origin).count(), 1, "one broadcast ending {origin}");
+        }
     }
 }
 
