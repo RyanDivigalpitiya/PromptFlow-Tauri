@@ -32,6 +32,9 @@ const BEARER: &str = "e2e-bearer-token-0123456789abcdef0123456789abcdef";
 struct HubProcess {
     child: Option<Child>,
     pub url: String,
+    /// The hub's STATUS listener (tokenless, read-only): `/health` and `/stats`. On a port
+    /// of its own per hub, so parallel tests never fight over the default 9274.
+    pub status_url: String,
     bin: PathBuf,
     home: PathBuf,
     _dir: tempdir::TempDir,
@@ -43,13 +46,13 @@ impl Drop for HubProcess {
     }
 }
 
-/// A port nothing is using right now. Bind, read, drop.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// N ports nothing is using, chosen while holding ALL of them — two separate calls can
+/// hand back the same port, and a hub refuses a status port equal to its sync port.
+fn free_ports<const N: usize>() -> [u16; N] {
+    let held: Vec<std::net::TcpListener> = (0..N)
+        .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+        .collect();
+    std::array::from_fn(|i| held[i].local_addr().unwrap().port())
 }
 
 fn workspace_root() -> PathBuf {
@@ -82,20 +85,23 @@ impl HubProcess {
         // be derived from anything they share. Let the OS name a free one, then hand it
         // over: a tiny race, and the only alternative is a fixed port that collides with
         // itself four ways (which is exactly what a pid-derived one did).
-        let port = free_port();
+        let [port, status_port] = free_ports::<2>();
         std::fs::write(
             home.join("PromptFlow-Sync/config.toml"),
             format!(
                 "port = {port}\n\
                  db_path = \"~/PromptFlow-Sync/sync.sqlite\"\n\
                  bearer_token = \"{BEARER}\"\n\
-                 require_access = false\n"
+                 require_access = false\n\
+                 status_bind = \"127.0.0.1\"\n\
+                 status_port = {status_port}\n"
             ),
         )
         .unwrap();
         let mut hub = HubProcess {
             child: None,
             url: format!("http://127.0.0.1:{port}"),
+            status_url: format!("http://127.0.0.1:{status_port}"),
             bin,
             home,
             _dir: dir,
@@ -109,6 +115,9 @@ impl HubProcess {
         for attempt in 0..5 {
             let mut child = Command::new(&self.bin)
                 .env("HOME", &self.home)
+                // Never a config from the shell running the tests (a playground's, say):
+                // this hub's is the one under its own HOME.
+                .env_remove("PF_SYNC_CONFIG")
                 .env("RUST_LOG", "info")
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -120,7 +129,9 @@ impl HubProcess {
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    if line.contains("listening on") {
+                    // The SYNC listener's line exactly — the status listener's says "bound to",
+                    // and must never be mistaken for the sync port being up.
+                    if line.contains("promptflow-sync listening on") {
                         let _ = tx.send(());
                     }
                     eprintln!("[hub] {line}");
@@ -204,6 +215,7 @@ impl HubProcess {
         let out = Command::new(&self.bin)
             .arg("--mark-restored")
             .env("HOME", &self.home)
+            .env_remove("PF_SYNC_CONFIG")
             .output()
             .expect("could not run --mark-restored");
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -240,6 +252,34 @@ impl HubProcess {
 
     fn snapshot(&self) -> SnapshotResponse {
         serde_json::from_value(self.get("/v1/snapshot")).unwrap()
+    }
+
+    /// A TOKENLESS GET on the status listener. Retried for up to ~10 s: the listener is
+    /// started after the sync port (and, after a restart, may still be rebinding), so an
+    /// assertion made the moment the hub says it is listening must not race it.
+    fn status_get(&self, path: &str) -> serde_json::Value {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let last = match agent().get(&format!("{}{path}", self.status_url)).call() {
+                Ok(mut res) => match res.body_mut().read_json() {
+                    Ok(v) => return v,
+                    Err(e) => e.to_string(),
+                },
+                Err(e) => e.to_string(),
+            };
+            if std::time::Instant::now() > deadline {
+                panic!("the status listener never answered GET {path}: {last}");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn stats(&self) -> serde_json::Value {
+        self.status_get("/stats")
+    }
+
+    fn status_health(&self) -> serde_json::Value {
+        self.status_get("/health")
     }
 }
 
@@ -2402,4 +2442,27 @@ fn a_flush_to_an_unreachable_hub_fails_within_its_budget() {
     assert_eq!(rounds, 1);
     assert!(took < Duration::from_secs(7), "failed within the budget, not the 60 s default: {took:?}");
     assert_eq!(mac.with(|s| s.pending_count()), 1, "nothing was lost");
+}
+
+/// The hub's status surface (Phase 5.3) answers WITHOUT a token on its own listener, while
+/// the sync listener still refuses everything that has none — and it answers again after a
+/// restart (the harness retries while it rebinds). What the devices report there is the
+/// client's half, tested with it.
+#[test]
+fn the_status_surface_answers_tokenless_and_the_sync_port_does_not() {
+    let mut hub = HubProcess::start();
+    let h = hub.status_health();
+    assert_eq!(h["service"], "ok");
+    assert_eq!(h["database"], "ok", "{h}");
+    assert_eq!(h["field_set"], promptflow_core::wire::FIELD_SET);
+    let s = hub.stats();
+    assert_eq!(s["service"], "promptflow-sync");
+    assert_eq!(s["days"].as_array().unwrap().len(), 14);
+    let refused = agent().get(&format!("{}/v1/health", hub.url)).call();
+    assert!(
+        matches!(refused, Err(ureq::Error::StatusCode(401))),
+        "the sync listener still needs its token: {refused:?}"
+    );
+    hub.reset();
+    assert_eq!(hub.status_health()["service"], "ok", "the status surface is back after a restart");
 }

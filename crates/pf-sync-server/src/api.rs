@@ -6,6 +6,7 @@
 use crate::auth::{self, AuthError, ACCESS_JWT_HEADER};
 use crate::config::Config;
 use crate::hub::{Hub, HubError};
+use crate::metrics::Metrics;
 use axum::extract::{Query, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -25,6 +26,9 @@ pub struct AppState {
     /// Set once the hub has logged the `iss` it actually receives, so the first-deploy
     /// discovery line appears once rather than on every request.
     pub logged_iss: Arc<std::sync::atomic::AtomicBool>,
+    /// What the status surface reports as `requests`, and the last database error its
+    /// `/health` names — shared with the status listener, which holds nothing else of this.
+    pub metrics: Arc<Metrics>,
 }
 
 /// The largest push body the hub will read. axum's default is 2 MB, which a batch of
@@ -45,6 +49,12 @@ pub fn router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             authenticate,
+        ))
+        // OUTERMOST, so what the auth layer refuses (401/403) and what the body limit
+        // rejects (413) is counted too.
+        .layer(axum::middleware::from_fn_with_state(
+            state.metrics.clone(),
+            crate::metrics::measure,
         ))
         .with_state(state)
 }
@@ -141,10 +151,8 @@ async fn snapshot(State(state): State<AppState>, RawQuery(raw): RawQuery) -> Res
     let device = param(&raw, "device");
     let report = report_of(&raw);
     let mut hub = state.hub.lock().await;
-    match hub.snapshot_for(device.as_deref(), &report) {
-        Ok(r) => Json(r).into_response(),
-        Err(e) => hub_error(e),
-    }
+    let r = hub.snapshot_for(device.as_deref(), &report);
+    data_answer(&state, r)
 }
 
 /// UNCHANGED since v1, and it must stay without `deny_unknown_fields`: an older hub reads
@@ -165,10 +173,8 @@ async fn changes(
 ) -> Response {
     let report = report_of(&raw);
     let mut hub = state.hub.lock().await;
-    match hub.changes_for(q.since, &q.device, &report) {
-        Ok(r) => Json(r).into_response(),
-        Err(e) => hub_error(e),
-    }
+    let r = hub.changes_for(q.since, &q.device, &report);
+    data_answer(&state, r)
 }
 
 async fn push(
@@ -212,10 +218,8 @@ async fn push(
 
     let report = report_of(&raw);
     let mut hub = state.hub.lock().await;
-    match hub.push_for(&req, confirm, &report) {
-        Ok(r) => Json(r).into_response(),
-        Err(e) => hub_error(e),
-    }
+    let r = hub.push_for(&req, confirm, &report);
+    data_answer(&state, r)
 }
 
 async fn health(State(state): State<AppState>) -> Response {
@@ -227,6 +231,39 @@ async fn health(State(state): State<AppState>) -> Response {
 }
 
 // MARK: - Errors
+
+/// A data route's answer (changes, snapshot, push). A database failure is remembered for
+/// the status surface's `/health` as a FIXED phrase — the SQLite error code's name, never
+/// its message (which can carry a path) — and any data route that SUCCEEDS clears it: a
+/// disk that filled and was freed must not leave the hub reading DEGRADED until someone
+/// happens to push.
+fn data_answer<T: serde::Serialize>(state: &AppState, r: Result<T, HubError>) -> Response {
+    match r {
+        Ok(body) => {
+            state.metrics.clear_db_error();
+            Json(body).into_response()
+        }
+        Err(e) => {
+            if let Some(phrase) = db_error_phrase(&e) {
+                state.metrics.record_db_error(phrase);
+            }
+            hub_error(e)
+        }
+    }
+}
+
+/// The phrase `/health` shows for a database failure, or `None` for an answer that is not
+/// one (a 410, a 428, a bad request).
+pub fn db_error_phrase(e: &HubError) -> Option<String> {
+    match e {
+        HubError::Sqlite(rusqlite::Error::SqliteFailure(f, _)) => {
+            Some(format!("last write failed: {:?}", f.code))
+        }
+        HubError::Sqlite(_) => Some("last write failed: Unknown".into()),
+        HubError::Json(_) => Some("a stored record does not decode".into()),
+        _ => None,
+    }
+}
 
 fn error(status: StatusCode, message: &str) -> Response {
     (
@@ -267,6 +304,19 @@ fn hub_error(e: HubError) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_database_failure_is_named_by_its_code_never_its_message() {
+        let e = HubError::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+            Some("database or disk is full: /Users/someone/secret/path".into()),
+        ));
+        assert_eq!(db_error_phrase(&e).unwrap(), "last write failed: DiskFull");
+        let e = HubError::Json(serde_json::from_str::<u8>("x").unwrap_err());
+        assert_eq!(db_error_phrase(&e).unwrap(), "a stored record does not decode");
+        assert_eq!(db_error_phrase(&HubError::Gone), None);
+        assert_eq!(db_error_phrase(&HubError::MassDelete { deletes: 1, threshold: 0 }), None);
+    }
 
     /// The never-deny rule an OLDER hub depends on: a newer client's report parameters —
     /// garbage included — deserialize into the unchanged `ChangesQuery` and are ignored.

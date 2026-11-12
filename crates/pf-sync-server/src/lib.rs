@@ -4,11 +4,16 @@
 //! fronted by a Cloudflare Named Tunnel at `https://pf-sync.ryan-div.com`. It holds the
 //! canonical replica of the outline plus an append-only oplog; devices converge on it
 //! by per-node LWW merge (see `promptflow-core`).
+//!
+//! A second, tokenless, read-only listener — the status surface (`status.rs`, port 9274 by
+//! default, loopback unless `status_bind` says otherwise) — serves counts and timings for
+//! FLEET. It is started only after the sync port is bound and is never waited on.
 
 pub mod api;
 pub mod auth;
 pub mod config;
 pub mod hub;
+pub mod metrics;
 pub mod status;
 
 use std::sync::atomic::AtomicBool;
@@ -16,6 +21,14 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 pub fn run() {
+    let path = config::Config::default_path();
+    // `promptflow-sync --check-config`: FIRST, before the config load below — which exits 0
+    // on any error so launchd stops relaunching — would turn a broken config into a
+    // "looks fine" for `scripts/sync-deploy.sh`. It touches no database.
+    if std::env::args().skip(1).any(|a| a == "--check-config") {
+        std::process::exit(config::check_config(&path));
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -23,7 +36,6 @@ pub fn run() {
         )
         .init();
 
-    let path = config::Config::default_path();
     // A config problem is never transient, so it must not become a launchd relaunch
     // loop: log one line and exit ZERO, which `KeepAlive = {SuccessfulExit: false}`
     // reads as "done, stop restarting me".
@@ -73,11 +85,24 @@ pub fn run() {
         );
     }
 
+    // The status listener's addresses. Anything refused is one warning and one dropped
+    // listener — never an exit: a typo here must not become a silent sync outage.
+    let status_plan = cfg.status_plan();
+    for w in &status_plan.warnings {
+        tracing::warn!("{w}");
+    }
+    let metrics = Arc::new(metrics::Metrics::new(promptflow_core::model::now_ms()));
+
     let port = cfg.port;
     let state = api::AppState {
         hub: Arc::new(Mutex::new(hub)),
         config: Arc::new(cfg),
         logged_iss: Arc::new(AtomicBool::new(false)),
+        metrics: metrics.clone(),
+    };
+    let status_state = status::StatusState {
+        db_path: db_path.clone(),
+        metrics,
     };
 
     let runtime = match tokio::runtime::Runtime::new() {
@@ -99,6 +124,12 @@ pub fn run() {
             }
         };
         tracing::info!("promptflow-sync listening on {addr} (db {})", db_path.display());
+        // Only now, with sync serving: one task per status address, never awaited. A
+        // status address that does not exist yet (Tailscale still coming up) is retried
+        // by its own task while sync carries on.
+        for status_addr in status_plan.addrs {
+            tokio::spawn(status::serve_forever(status_addr, status_state.clone()));
+        }
         if let Err(e) = axum::serve(listener, api::router(state))
             .with_graceful_shutdown(shutdown_signal())
             .await

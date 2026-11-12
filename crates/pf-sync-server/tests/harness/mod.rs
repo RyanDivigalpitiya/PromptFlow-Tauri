@@ -41,7 +41,10 @@ pub const BEARER: &str = "test-bearer-token-0123456789abcdef0123456789abcdef";
 
 pub struct Hub {
     router: axum::Router,
-    inner: Arc<tokio::sync::Mutex<pf_sync_server::hub::Hub>>,
+    pub inner: Arc<tokio::sync::Mutex<pf_sync_server::hub::Hub>>,
+    pub metrics: Arc<pf_sync_server::metrics::Metrics>,
+    /// The database file, for a hub opened `on_disk` — what the status listener reads.
+    pub db_path: Option<std::path::PathBuf>,
 }
 
 pub struct Raw {
@@ -54,17 +57,18 @@ pub struct Raw {
 
 impl Hub {
     pub async fn new() -> Hub {
-        Self::with(pf_sync_server::hub::Hub::open_memory().unwrap())
+        Self::with(pf_sync_server::hub::Hub::open_memory().unwrap(), None)
     }
 
     /// A hub over a database FILE, for the one kind of test that has to reach under the
     /// API and write a row no endpoint would (a second connection to the same file).
     pub async fn on_disk(path: &std::path::Path) -> Hub {
-        Self::with(pf_sync_server::hub::Hub::open(path).unwrap())
+        Self::with(pf_sync_server::hub::Hub::open(path).unwrap(), Some(path.to_path_buf()))
     }
 
-    fn with(hub: pf_sync_server::hub::Hub) -> Hub {
+    fn with(hub: pf_sync_server::hub::Hub, db_path: Option<std::path::PathBuf>) -> Hub {
         let inner = Arc::new(tokio::sync::Mutex::new(hub));
+        let metrics = Arc::new(pf_sync_server::metrics::Metrics::new(now_ms()));
         let config: Config = toml::from_str(&format!(
             r#"
             bearer_token = "{BEARER}"
@@ -76,11 +80,60 @@ impl Hub {
             hub: inner.clone(),
             config: Arc::new(config),
             logged_iss: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            metrics: metrics.clone(),
         };
         Hub {
             router: router(state),
             inner,
+            metrics,
+            db_path,
         }
+    }
+
+    /// One request to the STATUS listener's router (an `on_disk` hub only: it reads the
+    /// database file through a connection of its own, never this hub's).
+    pub async fn raw_status(&self, path: &str, headers: &[(&str, &str)]) -> Raw {
+        let state = pf_sync_server::status::StatusState {
+            db_path: self.db_path.clone().expect("the status surface reads a database FILE"),
+            metrics: self.metrics.clone(),
+        };
+        let mut req = Request::get(path);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let res = pf_sync_server::status::router(state)
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = res.status().as_u16();
+        let cache = res
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        assert_eq!(cache, "no-store", "every status answer is no-store ({path} → {status})");
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        Raw {
+            status,
+            json,
+            bytes: bytes.len(),
+        }
+    }
+
+    /// The status listener's raw body, as text (for the privacy canary).
+    pub async fn status_text(&self, path: &str) -> String {
+        let state = pf_sync_server::status::StatusState {
+            db_path: self.db_path.clone().unwrap(),
+            metrics: self.metrics.clone(),
+        };
+        let res = pf_sync_server::status::router(state)
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 
     async fn send(&self, req: Request<Body>) -> Raw {

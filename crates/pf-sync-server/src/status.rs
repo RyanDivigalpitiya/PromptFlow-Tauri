@@ -1,12 +1,36 @@
-//! The status surface's READS — counts and timings only, never outline text.
+//! The status surface: a second, tokenless, read-only listener (`GET /health`, `GET
+//! /stats`) for FLEET's Server → Status row — contract v1 in the mobile plan, served
+//! EXACTLY (`the_status_routes_serve_exactly_contract_v1` pins every key).
 //!
-//! Every query here takes a plain `&rusqlite::Connection`, so the scenario tests run them
-//! on the in-process hub (`Hub::with_conn`), and the listener runs them on a read-only
-//! connection of its own. Nothing here reads a stored record's body: what is served is
-//! counted, never quoted.
+//! Counts and timings only, never outline text. Two things make that structural rather
+//! than a promise:
+//! * `StatusState` holds the database's PATH and the request metrics — nothing else. No
+//!   hub, no settings, no credentials: there is nothing here that could serve them.
+//! * Every read is a COUNT or a clock: no query in this file selects a stored record's
+//!   body (a source scan pins it).
+//!
+//! Reads never take the hub's mutex: each request opens its own READ-ONLY connection
+//! (in a blocking task, under a 2 s timeout, with a 1 s busy timeout) and runs one read
+//! transaction, which under WAL neither waits for a push nor holds one up. Opening per
+//! request also notices a database that was moved aside.
+//!
+//! Every query takes a plain `&rusqlite::Connection`, so the scenario tests run them on
+//! the in-process hub too (`Hub::with_conn`).
 
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::metrics::Metrics;
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use promptflow_core::model::now_ms;
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 /// How many days `/stats` reports, oldest first, today last.
 pub const DAYS: i64 = 14;
@@ -217,4 +241,381 @@ pub fn has_identity(conn: &Connection) -> rusqlite::Result<bool> {
         [],
         |r| r.get(0),
     )
+}
+
+// MARK: - Times
+
+/// `ms` since the epoch as the contract's UTC time: `YYYY-MM-DDTHH:MM:SSZ`, whole seconds
+/// (FLEET's ISO check and jq's `fromdateiso8601` both refuse fractions). Civil-from-days,
+/// so it needs no date crate; pinned against SQLite's own `strftime`.
+pub fn iso_utc(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+// MARK: - The listener
+
+/// Everything the status listener holds: where the database is, and the request metrics.
+#[derive(Clone)]
+pub struct StatusState {
+    pub db_path: PathBuf,
+    pub metrics: Arc<Metrics>,
+}
+
+/// `GET /health` and `GET /stats` (HEAD comes free; any other method is 405), 404 for
+/// anything else, `Cache-Control: no-store` on every answer.
+pub fn router(state: StatusState) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/stats", get(stats))
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(axum::middleware::from_fn(guard))
+        .with_state(state)
+}
+
+/// A belt: this listener is never routed by the tunnel, but if a wrongly set-up ingress
+/// ever sent Cloudflare's traffic here, a request carrying its headers gets nothing.
+async fn guard(req: Request, next: Next) -> Response {
+    let h = req.headers();
+    let mut res = if h.contains_key("cf-ray") || h.contains_key("cf-access-jwt-assertion") {
+        StatusCode::NOT_FOUND.into_response()
+    } else {
+        next.run(req).await
+    };
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+/// Run `f` in ONE read transaction on a fresh READ-ONLY connection, off the async
+/// threads, and give up after 2 s. Never the hub's connection, never its mutex.
+async fn read_db<T, F>(path: PathBuf, f: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+{
+    let task = tokio::task::spawn_blocking(move || -> rusqlite::Result<T> {
+        let mut conn = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(Duration::from_secs(1))?;
+        let tx = conn.transaction()?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        Ok(out)
+    });
+    match tokio::time::timeout(Duration::from_secs(2), task).await {
+        Ok(Ok(Ok(v))) => Some(v),
+        Ok(Ok(Err(e))) => {
+            tracing::warn!("status surface: cannot read the database: {e}");
+            None
+        }
+        Ok(Err(e)) => {
+            tracing::warn!("status surface: the read task failed: {e}");
+            None
+        }
+        Err(_) => {
+            tracing::warn!("status surface: the read took longer than 2 s");
+            None
+        }
+    }
+}
+
+const UNREADABLE: &str = "cannot read the database";
+const NO_IDENTITY: &str = "no hub identity — a pre-identity database; reset it";
+
+/// `/health` — contract v1, exactly these keys.
+#[derive(Debug, Serialize)]
+pub struct Health {
+    pub service: &'static str,
+    pub database: &'static str,
+    pub database_error: Option<String>,
+    pub apps: &'static str,
+    pub apps_newer: Vec<AppNewer>,
+    pub version: &'static str,
+    pub protocol: u32,
+    pub field_set: u32,
+    pub started_at: String,
+}
+
+/// `/health` from what was read (`None` = the database could not be read). Precedence of
+/// the one `database_error` phrase: unreadable, then no identity, then the last failure a
+/// data route met.
+pub fn health_of(read: Option<(bool, Vec<AppNewer>)>, metrics: &Metrics) -> Health {
+    let (database_error, apps_newer) = match read {
+        None => (Some(UNREADABLE.to_string()), Vec::new()),
+        Some((false, newer)) => (Some(NO_IDENTITY.to_string()), newer),
+        Some((true, newer)) => (metrics.last_db_error(), newer),
+    };
+    Health {
+        service: "ok",
+        database: if database_error.is_some() { "error" } else { "ok" },
+        database_error,
+        apps: if apps_newer.is_empty() { "ok" } else { "newer" },
+        apps_newer,
+        version: env!("CARGO_PKG_VERSION"),
+        protocol: promptflow_core::wire::PROTOCOL_VERSION,
+        field_set: promptflow_core::wire::FIELD_SET,
+        started_at: iso_utc(metrics.started_at_ms),
+    }
+}
+
+async fn health(State(s): State<StatusState>) -> Response {
+    let now = now_ms();
+    let read = read_db(s.db_path.clone(), move |c| Ok((has_identity(c)?, apps_newer(c, now)?))).await;
+    Json(health_of(read, &s.metrics)).into_response()
+}
+
+/// `/stats`'s `requests`.
+#[derive(Debug, Serialize)]
+pub struct Requests {
+    pub since: String,
+    pub count: u64,
+    pub pushes: u64,
+    pub pulls: u64,
+    pub median_ms: u64,
+    pub p99_ms: u64,
+    pub errors_5xx: u64,
+    pub auth_refused: u64,
+    /// Long-polls held open: always 0 until live updates exist (Phase 14).
+    pub live_connections: u64,
+}
+
+/// `/stats` — contract v1, exactly these keys.
+#[derive(Debug, Serialize)]
+pub struct Stats {
+    pub service: &'static str,
+    pub stats_version: u32,
+    pub computed_at: String,
+    pub database: DatabaseStats,
+    pub last_sync_at: Option<String>,
+    pub totals: Totals,
+    pub days: Vec<Day>,
+    pub devices: Vec<DeviceStats>,
+    pub requests: Requests,
+    pub integrity: Integrity,
+}
+
+/// Everything `/stats` reads from the database, from ONE read transaction.
+pub fn read_stats(
+    c: &Connection,
+    now: i64,
+) -> rusqlite::Result<(DatabaseStats, Option<String>, Vec<Day>, Vec<DeviceStats>, Integrity)> {
+    Ok((database(c)?, last_sync_at(c)?, days(c, now)?, devices(c)?, integrity(c)?))
+}
+
+pub fn stats_of(
+    read: (DatabaseStats, Option<String>, Vec<Day>, Vec<DeviceStats>, Integrity),
+    now: i64,
+    metrics: &Metrics,
+) -> Stats {
+    let (database, last_sync_at, days, devices, integrity) = read;
+    let c = metrics.counts();
+    Stats {
+        service: "promptflow-sync",
+        stats_version: 1,
+        computed_at: iso_utc(now),
+        database,
+        last_sync_at,
+        totals: totals(&days),
+        days,
+        devices,
+        requests: Requests {
+            since: iso_utc(metrics.started_at_ms),
+            count: c.count,
+            pushes: c.pushes,
+            pulls: c.pulls,
+            median_ms: c.median_ms,
+            p99_ms: c.p99_ms,
+            errors_5xx: c.errors_5xx,
+            auth_refused: c.auth_refused,
+            live_connections: 0,
+        },
+        integrity,
+    }
+}
+
+async fn stats(State(s): State<StatusState>) -> Response {
+    let now = now_ms();
+    match read_db(s.db_path.clone(), move |c| read_stats(c, now)).await {
+        Some(read) => Json(stats_of(read, now, &s.metrics)).into_response(),
+        // Unknown, not zero: FLEET draws `—` rather than a chart of nothing.
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "service": "promptflow-sync",
+                "stats_version": 1,
+                "computed_at": iso_utc(now),
+                "error": UNREADABLE,
+            })),
+        )
+            .into_response(),
+    }
+}
+
+/// Serve the status surface on `addr` for as long as the process lives. Never exits the
+/// process and never holds up the sync listener (`run` spawns this only AFTER the sync
+/// port is bound, and never awaits it): if the address does not exist yet (Tailscale still
+/// coming up at boot: EADDRNOTAVAIL) or is taken (EADDRINUSE), it retries — 1 s, doubling
+/// to 30 s — with one WARN per distinct error and a reminder at most every 10 minutes.
+/// Its log line deliberately does not say "listening on": that phrase is the SYNC
+/// listener's, and the test harnesses wait for it.
+pub async fn serve_forever(addr: SocketAddr, state: StatusState) {
+    serve_with_backoff(addr, state, Duration::from_secs(1), Duration::from_secs(30)).await
+}
+
+pub async fn serve_with_backoff(
+    addr: SocketAddr,
+    state: StatusState,
+    first: Duration,
+    cap: Duration,
+) {
+    const REMIND: Duration = Duration::from_secs(600);
+    let mut backoff = first;
+    let mut last: Option<(String, std::time::Instant)> = None;
+    loop {
+        match tokio::net::TcpListener::bind(addr).await {
+            Ok(listener) => {
+                tracing::info!("status surface bound to {addr}");
+                backoff = first;
+                last = None;
+                if let Err(e) = axum::serve(listener, router(state.clone())).await {
+                    tracing::warn!("status surface on {addr} stopped: {e} — binding again");
+                }
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                let say = match &last {
+                    Some((m, at)) => *m != msg || at.elapsed() >= REMIND,
+                    None => true,
+                };
+                if say {
+                    tracing::warn!(
+                        "status surface cannot bind {addr} yet ({msg}); retrying — sync is unaffected"
+                    );
+                    last = Some((msg, std::time::Instant::now()));
+                }
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(cap);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hand-rolled date maths agrees with SQLite's `strftime` — the format the device
+    /// rows are served in — across leap years, a century and the epoch.
+    #[test]
+    fn iso_utc_agrees_with_sqlite() {
+        let c = Connection::open_in_memory().unwrap();
+        for ms in [
+            0i64,
+            999,
+            1_000,
+            951_782_400_000,   // 2000-02-29
+            1_709_208_000_123, // 2024-02-29T12:00:00.123
+            1_762_890_716_000, // 2025-11-11
+            4_102_444_799_999, // 2099-12-31T23:59:59.999
+            -1,                // a clock before 1970 still formats
+        ] {
+            let sqlite: String = c
+                .query_row(
+                    "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?1 / 1000, 'unixepoch')",
+                    [ms.div_euclid(1000) * 1000],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(iso_utc(ms), sqlite, "{ms}");
+        }
+    }
+
+    fn hub_with_devices(rows: &[(&str, Option<i64>, Option<i64>, Option<i64>)]) -> crate::hub::Hub {
+        let hub = crate::hub::Hub::open_memory().unwrap();
+        hub.with_conn(|c| {
+            for (id, fs, push, pull) in rows {
+                c.execute(
+                    "INSERT INTO devices (device_id, field_set, last_push_at, last_pull_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![id, fs, push, pull],
+                )
+                .unwrap();
+            }
+        });
+        hub
+    }
+
+    /// An app newer than this hub counts when it was seen — the LATER of its push and
+    /// pull — within 30 days: 29 days ago does, 31 does not. Never the hub's own id, and a
+    /// device that never reported a label or version is listed with "".
+    #[test]
+    fn apps_newer_looks_back_30_days_at_the_later_of_push_and_pull() {
+        let now = now_ms();
+        let day = 24 * 60 * 60 * 1000;
+        let newer = Some(promptflow_core::wire::FIELD_SET as i64 + 1);
+        let hub = hub_with_devices(&[
+            ("ipad-29", newer, Some(now - 40 * day), Some(now - 29 * day)),
+            ("ipad-31", newer, Some(now - 31 * day), None),
+            ("same", Some(promptflow_core::wire::FIELD_SET as i64), Some(now), None),
+            ("server", newer, Some(now), None),
+        ]);
+        let found = hub.with_conn(|c| apps_newer(c, now).unwrap());
+        assert_eq!(
+            found,
+            vec![AppNewer {
+                label: String::new(),
+                app_version: String::new(),
+                field_set: newer.unwrap()
+            }]
+        );
+        let h = health_of(Some((true, found)), &Metrics::new(now));
+        assert_eq!((h.apps, h.database), ("newer", "ok"));
+    }
+
+    #[test]
+    fn health_names_one_database_problem_in_a_fixed_phrase() {
+        let m = Metrics::new(0);
+        let h = health_of(None, &m);
+        assert_eq!((h.database, h.database_error.as_deref(), h.apps), ("error", Some(UNREADABLE), "ok"));
+        let h = health_of(Some((false, vec![])), &m);
+        assert_eq!(h.database_error.as_deref(), Some(NO_IDENTITY));
+        m.record_db_error("last write failed: DiskFull".into());
+        let h = health_of(Some((true, vec![])), &m);
+        assert_eq!(h.database_error.as_deref(), Some("last write failed: DiskFull"));
+        m.clear_db_error();
+        let h = health_of(Some((true, vec![])), &m);
+        assert_eq!((h.database, h.database_error), ("ok", None));
+        assert_eq!((h.version, h.field_set), (env!("CARGO_PKG_VERSION"), promptflow_core::wire::FIELD_SET));
+    }
+
+    /// The privacy rule, at the source: nothing in the serving code names a stored record's
+    /// body, the hub's settings, or a credential. (The test module is excluded — it has to
+    /// name them to look for them.)
+    #[test]
+    fn the_status_source_never_names_a_body_the_config_or_a_secret() {
+        let src = include_str!("status.rs");
+        let serving = src.split("#[cfg(test)]").next().unwrap();
+        for word in ["payload", "Config", "config", "bearer", "access_client", "AppState"] {
+            assert!(!serving.contains(word), "status.rs names `{word}`");
+        }
+    }
 }

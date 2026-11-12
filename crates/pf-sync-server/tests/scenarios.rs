@@ -2007,3 +2007,369 @@ async fn a_replaced_device_id_is_retired() {
     let ids: Vec<String> = hub.devices().await.into_iter().map(|d| d.id).collect();
     assert!(!ids.contains(&"old-a".to_string()) && !ids.contains(&"old-b".to_string()), "{ids:?}");
 }
+
+// MARK: - Phase 5.3: the status surface itself (contract v1)
+
+/// A hub over a temp database file (the status listener reads the FILE).
+async fn hub_on_disk(tag: &str) -> (Hub, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("pf-hub-status-{tag}-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let hub = Hub::on_disk(&dir.join("sync.sqlite")).await;
+    (hub, dir)
+}
+
+/// The keys of a JSON object, sorted.
+fn keys(v: &serde_json::Value) -> Vec<String> {
+    let mut k: Vec<String> = v.as_object().unwrap_or_else(|| panic!("not an object: {v}")).keys().cloned().collect();
+    k.sort();
+    k
+}
+
+fn sorted(k: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = k.iter().map(|s| s.to_string()).collect();
+    v.sort();
+    v
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` — what FLEET's ISO check and jq's `fromdateiso8601` accept.
+fn is_iso_z(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 20
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            10 => *c == b'T',
+            13 | 16 => *c == b':',
+            19 => *c == b'Z',
+            _ => c.is_ascii_digit(),
+        })
+}
+
+/// FLEET's `/stats` intake, as `SERVER-TAB.md` describes it: any failure blanks every
+/// number on the card. Non-negative integers (a bool is not an int), exactly 14
+/// consecutive days oldest first, no day with more conflicts than syncs, totals equal to
+/// the day sums, unique device ids, and extended ISO times with a zone.
+async fn fleet_intake(hub: &Hub, s: &serde_json::Value) -> Result<(), String> {
+    fn count(v: &serde_json::Value, what: &str) -> Result<i64, String> {
+        match v.as_i64() {
+            Some(n) if n >= 0 && !v.is_boolean() => Ok(n),
+            _ => Err(format!("{what}: not a non-negative integer: {v}")),
+        }
+    }
+    fn time(v: &serde_json::Value, what: &str, nullable: bool) -> Result<(), String> {
+        match v {
+            serde_json::Value::Null if nullable => Ok(()),
+            serde_json::Value::String(t) if is_iso_z(t) => Ok(()),
+            _ => Err(format!("{what}: not an ISO time: {v}")),
+        }
+    }
+    time(&s["computed_at"], "computed_at", false)?;
+    time(&s["last_sync_at"], "last_sync_at", true)?;
+    for k in ["bytes", "live_nodes", "tombstones", "templates"] {
+        count(&s["database"][k], k)?;
+    }
+    let days = s["days"].as_array().ok_or("days is not an array")?;
+    if days.len() != 14 {
+        return Err(format!("{} days", days.len()));
+    }
+    let (mut syncs, mut conflicts) = (0, 0);
+    for (i, d) in days.iter().enumerate() {
+        let (sy, co) = (count(&d["syncs"], "syncs")?, count(&d["conflicts"], "conflicts")?);
+        if co > sy {
+            return Err(format!("a day with more conflicts than syncs: {d}"));
+        }
+        syncs += sy;
+        conflicts += co;
+        if i > 0 {
+            let prev = days[i - 1]["date"].as_str().unwrap().to_string();
+            let next: String = hub
+                .with_conn(move |c| c.query_row("SELECT date(?1, '+1 day')", [prev], |r| r.get(0)).unwrap())
+                .await;
+            if d["date"].as_str() != Some(next.as_str()) {
+                return Err(format!("days are not consecutive at {d}"));
+            }
+        }
+    }
+    let t = &s["totals"];
+    if count(&t["syncs_14d"], "syncs_14d")? != syncs
+        || count(&t["conflicts_14d"], "conflicts_14d")? != conflicts
+        || count(&t["syncs_today"], "syncs_today")? != count(&days[13]["syncs"], "today")?
+    {
+        return Err(format!("totals differ from the day sums: {t}"));
+    }
+    let mut ids = std::collections::HashSet::new();
+    for d in s["devices"].as_array().ok_or("devices is not an array")? {
+        if !ids.insert(d["id"].as_str().unwrap_or("").to_string()) {
+            return Err(format!("a duplicate device id: {d}"));
+        }
+        for k in ["field_set", "behind", "queued", "held_deletes"] {
+            count(&d[k], k)?;
+        }
+        for k in ["label", "model", "app_version"] {
+            if !d[k].is_string() {
+                return Err(format!("{k} is not a string: {d}"));
+            }
+        }
+        time(&d["last_push_at"], "last_push_at", true)?;
+        time(&d["last_pull_at"], "last_pull_at", true)?;
+    }
+    for k in ["count", "pushes", "pulls", "median_ms", "p99_ms", "errors_5xx", "auth_refused", "live_connections"] {
+        count(&s["requests"][k], k)?;
+    }
+    time(&s["requests"]["since"], "since", false)?;
+    for k in ["orphan_repairs", "refused_clock_skew", "refused_invalid"] {
+        count(&s["integrity"][k], k)?;
+    }
+    Ok(())
+}
+
+/// Every key on both routes, nested, exactly as contract v1 writes them (the mobile plan's
+/// *The status surface — contract v1*): a rename anywhere — `conflicts_14d`, a day's
+/// `date` — fails here before FLEET's strict intake ever sees it. And the whole `/stats`
+/// passes that intake.
+#[tokio::test]
+async fn the_status_routes_serve_exactly_contract_v1() {
+    let (hub, dir) = hub_on_disk("golden").await;
+    // Something to count: two devices, one conflict, and an app newer than this hub.
+    let mut a = Device::new("mac");
+    a.report = "label=Mac&model=Mac17%2C6&appVersion=0.1.0&fieldSet=5&queued=0".into();
+    let mut b = Device::new("ipad");
+    b.report = "label=iPad&fieldSet=99".into();
+    let x = a.create("shared");
+    a.sync(&hub).await;
+    b.sync(&hub).await;
+    a.edit_text(x, "older", 2_000);
+    b.edit_text(x, "newer", 3_000);
+    b.sync(&hub).await;
+    a.sync(&hub).await;
+
+    let h = hub.raw_status("/health", &[]).await;
+    assert_eq!(h.status, 200);
+    assert_eq!(
+        keys(&h.json),
+        sorted(&["service", "database", "database_error", "apps", "apps_newer", "version", "protocol", "field_set", "started_at"])
+    );
+    assert_eq!(h.json["service"], "ok");
+    assert_eq!(h.json["database"], "ok");
+    assert!(h.json["database_error"].is_null(), "null, not absent: {}", h.json);
+    assert_eq!(h.json["apps"], "newer");
+    let newer = h.json["apps_newer"].as_array().unwrap();
+    assert_eq!(newer.len(), 1);
+    assert_eq!(keys(&newer[0]), sorted(&["label", "app_version", "field_set"]));
+    assert_eq!((newer[0]["label"].as_str(), newer[0]["app_version"].as_str()), (Some("iPad"), Some("")));
+    assert_eq!(h.json["version"], "0.2.0");
+    assert_eq!(h.json["protocol"], 1);
+    assert_eq!(h.json["field_set"], promptflow_core::wire::FIELD_SET);
+    assert!(is_iso_z(h.json["started_at"].as_str().unwrap()));
+
+    let s = hub.raw_status("/stats", &[]).await;
+    assert_eq!(s.status, 200);
+    let j = &s.json;
+    assert_eq!(
+        keys(j),
+        sorted(&["service", "stats_version", "computed_at", "database", "last_sync_at", "totals", "days", "devices", "requests", "integrity"])
+    );
+    assert_eq!((j["service"].as_str(), j["stats_version"].as_i64()), (Some("promptflow-sync"), Some(1)));
+    assert_eq!(keys(&j["database"]), sorted(&["bytes", "live_nodes", "tombstones", "templates"]));
+    assert_eq!(keys(&j["totals"]), sorted(&["syncs_today", "syncs_14d", "conflicts_14d"]));
+    for d in j["days"].as_array().unwrap() {
+        assert_eq!(keys(d), sorted(&["date", "syncs", "conflicts"]));
+    }
+    for d in j["devices"].as_array().unwrap() {
+        assert_eq!(
+            keys(d),
+            sorted(&["id", "label", "model", "app_version", "field_set", "last_push_at", "last_pull_at", "behind", "queued", "held_deletes"])
+        );
+    }
+    assert_eq!(
+        keys(&j["requests"]),
+        sorted(&["since", "count", "pushes", "pulls", "median_ms", "p99_ms", "errors_5xx", "auth_refused", "live_connections"])
+    );
+    assert_eq!(keys(&j["integrity"]), sorted(&["orphan_repairs", "refused_clock_skew", "refused_invalid"]));
+
+    assert_eq!(j["totals"]["conflicts_14d"], 1);
+    assert_eq!(j["database"]["live_nodes"], 1);
+    assert_eq!(j["requests"]["live_connections"], 0);
+    let mac = j["devices"].as_array().unwrap().iter().find(|d| d["id"] == "mac").unwrap();
+    assert_eq!((mac["label"].as_str(), mac["model"].as_str(), mac["field_set"].as_i64()), (Some("Mac"), Some("Mac17,6"), Some(5)));
+    fleet_intake(&hub, j).await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A hub that has never synced serves `last_sync_at: null` — present and null, never
+/// omitted, never "" — and its empty `/stats` still passes FLEET's intake.
+#[tokio::test]
+async fn a_hub_that_never_synced_serves_null_times() {
+    let (hub, dir) = hub_on_disk("fresh").await;
+    let s = hub.raw_status("/stats", &[]).await;
+    assert_eq!(s.status, 200);
+    assert!(s.json.as_object().unwrap().contains_key("last_sync_at"));
+    assert!(s.json["last_sync_at"].is_null());
+    assert_eq!(s.json["devices"], serde_json::json!([]));
+    assert_eq!((s.json["requests"]["median_ms"].as_i64(), s.json["requests"]["p99_ms"].as_i64()), (Some(0), Some(0)));
+    fleet_intake(&hub, &s.json).await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Never served, on either route: node text, notes, template names or bodies, tokens, or
+/// anything from the hub's config (the database's path included).
+#[tokio::test]
+async fn the_status_surface_never_serves_secrets() {
+    const CANARY: &str = "Zq7canaryXv";
+    let dir = std::env::temp_dir().join(format!("pf-hub-{CANARY}-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let hub = Hub::on_disk(&dir.join("sync.sqlite")).await;
+    let mut a = Device::new("mac");
+    let x = a.create(&format!("text {CANARY}"));
+    a.sync(&hub).await;
+    let mut n = a.get(x).unwrap().clone();
+    n.note = format!("note {CANARY}");
+    n.updated_at = 5_000;
+    let body = push_body("mac", serde_json::json!([{ "type": "upsert", "node": n }]), serde_json::json!([]));
+    assert_eq!(hub.raw_push(&body, false).await.status, 200);
+    a.save_template("canary-template", &format!("Name {CANARY}"), &format!("# Body {CANARY}"), 6_000);
+    a.sync(&hub).await;
+    hub.raw_changes_q(0, "ipad", "").await;
+    for path in ["/health", "/stats"] {
+        let text = hub.status_text(path).await;
+        for secret in [CANARY, harness::BEARER, &dir.display().to_string()] {
+            assert!(!text.contains(secret), "{path} served {secret:?}: {text}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The status surface reads on a connection of its own — never the hub's, never under its
+/// mutex — so it answers while a push holds both the mutex and a write transaction.
+#[tokio::test]
+async fn status_answers_while_a_push_holds_the_hub() {
+    let (hub, dir) = hub_on_disk("held").await;
+    let mut a = Device::new("mac");
+    a.create("one");
+    a.sync(&hub).await;
+    let guard = hub.inner.lock().await;
+    guard.with_conn(|c| {
+        c.execute_batch("BEGIN IMMEDIATE; INSERT INTO meta (key, value) VALUES ('mid-push', '1');").unwrap()
+    });
+    let answered = tokio::time::timeout(std::time::Duration::from_secs(2), hub.raw_status("/stats", &[])).await;
+    guard.with_conn(|c| c.execute_batch("ROLLBACK;").unwrap());
+    drop(guard);
+    let r = answered.expect("the status surface waited for the hub");
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json["database"]["live_nodes"], 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A database the listener cannot read is UNKNOWN, not zero: `/stats` answers 503 with an
+/// error and no figures, and `/health` says so while still answering.
+#[tokio::test]
+async fn an_unreadable_database_is_unknown_not_zero() {
+    use tower::ServiceExt;
+    let state = pf_sync_server::status::StatusState {
+        db_path: std::env::temp_dir().join(format!("pf-hub-missing-{}/sync.sqlite", Uuid::new_v4())),
+        metrics: std::sync::Arc::new(pf_sync_server::metrics::Metrics::new(now_ms())),
+    };
+    let call = |path: &'static str| {
+        let router = pf_sync_server::status::router(state.clone());
+        async move {
+            let res = router
+                .oneshot(axum::http::Request::get(path).body(axum::body::Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = res.status().as_u16();
+            let bytes = http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
+            (status, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap())
+        }
+    };
+    let (status, j) = call("/stats").await;
+    assert_eq!(status, 503);
+    assert_eq!(keys(&j), sorted(&["service", "stats_version", "computed_at", "error"]));
+    assert_eq!(j["error"], "cannot read the database");
+    let (status, j) = call("/health").await;
+    assert_eq!(status, 200);
+    assert_eq!((j["service"].as_str(), j["database"].as_str()), (Some("ok"), Some("error")));
+    assert_eq!(j["database_error"], "cannot read the database");
+    assert_eq!((j["apps"].as_str(), j["apps_newer"].clone()), (Some("ok"), serde_json::json!([])));
+}
+
+/// A pre-identity database (the corrupt August one, between the Phase 6 deploy and the
+/// reset) reads as a database error, in the phrase that says what to do.
+#[tokio::test]
+async fn a_pre_identity_database_is_a_database_error() {
+    let (hub, dir) = hub_on_disk("noid").await;
+    hub.with_conn(|c| c.execute("DELETE FROM meta WHERE key = 'hub_id'", []).unwrap()).await;
+    let h = hub.raw_status("/health", &[]).await;
+    assert_eq!(h.json["database"], "error");
+    assert_eq!(h.json["database_error"], "no hub identity — a pre-identity database; reset it");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A failed data route is remembered for `/health` by its error CODE, and ANY data route
+/// that then succeeds — a plain pull, with nobody pushing — clears it.
+#[tokio::test]
+async fn a_database_error_is_shown_until_any_data_route_succeeds() {
+    let (hub, dir) = hub_on_disk("dberr").await;
+    hub.with_conn(|c| {
+        c.execute_batch(
+            "CREATE TRIGGER broken BEFORE INSERT ON devices WHEN NEW.device_id = 'broken'
+               BEGIN SELECT RAISE(ABORT, 'disk on fire at /secret/path'); END;",
+        )
+        .unwrap()
+    })
+    .await;
+    let r = hub.raw_changes(0, "broken").await;
+    assert_eq!(r.status, 500);
+    let h = hub.raw_status("/health", &[]).await;
+    assert_eq!(h.json["database"], "error");
+    let phrase = h.json["database_error"].as_str().unwrap().to_string();
+    assert!(phrase.starts_with("last write failed: "), "{phrase}");
+    assert!(!phrase.contains("secret") && !phrase.contains("fire"), "a code, never the message: {phrase}");
+    let r = hub.raw_changes(0, "mac").await;
+    assert_eq!(r.status, 200);
+    let h = hub.raw_status("/health", &[]).await;
+    assert_eq!((h.json["database"].as_str(), h.json["database_error"].is_null()), (Some("ok"), true));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `requests` counts what the sync listener answered — the refused ones (401, 413)
+/// included, since the meter sits outside the auth layer and the body limit — and never
+/// the status listener's own traffic.
+#[tokio::test]
+async fn the_request_metrics_count_refusals_and_never_status_traffic() {
+    let (hub, dir) = hub_on_disk("metrics").await;
+    assert_eq!(hub.raw_health(None).await.status, 401);
+    assert_eq!(hub.raw_health(Some("wrong-bearer-0123456789abcdef0123456789")).await.status, 401);
+    let big = format!(r#"{{"protocolVersion":1,"deviceId":"mac","ops":[],"pad":"{}"}}"#, "x".repeat(pf_sync_server::api::MAX_PUSH_BYTES));
+    assert_eq!(hub.raw_push_bytes(big.into_bytes(), false).await.status, 413);
+    hub.raw_changes(0, "mac").await;
+    hub.raw_snapshot().await;
+    for _ in 0..3 {
+        hub.raw_status("/stats", &[]).await;
+    }
+    let r = hub.raw_status("/stats", &[]).await.json["requests"].clone();
+    assert_eq!(r["count"], 5, "{r}");
+    assert_eq!((r["auth_refused"].as_i64(), r["pushes"].as_i64(), r["pulls"].as_i64()), (Some(2), Some(1), Some(2)));
+    assert_eq!(r["errors_5xx"], 0);
+    assert!(r["median_ms"].as_i64().unwrap() >= 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// GET only, two routes, 404 for anything else — and nothing at all for a request that
+/// carries Cloudflare's headers (a belt for a misrouted tunnel).
+#[tokio::test]
+async fn the_status_listener_serves_two_get_routes_and_nothing_else() {
+    let (hub, dir) = hub_on_disk("routes").await;
+    assert_eq!(hub.raw_status("/nowhere", &[]).await.status, 404);
+    assert_eq!(hub.raw_status("/v1/health", &[]).await.status, 404);
+    assert_eq!(hub.raw_status("/stats", &[("cf-ray", "8d1f-SJC")]).await.status, 404);
+    assert_eq!(hub.raw_status("/health", &[("cf-access-jwt-assertion", "x.y.z")]).await.status, 404);
+    {
+        use tower::ServiceExt;
+        let state = pf_sync_server::status::StatusState { db_path: hub.db_path.clone().unwrap(), metrics: hub.metrics.clone() };
+        let res = pf_sync_server::status::router(state)
+            .oneshot(axum::http::Request::post("/stats").body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 405);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

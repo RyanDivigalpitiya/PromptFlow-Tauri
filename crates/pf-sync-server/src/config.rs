@@ -56,6 +56,48 @@ pub struct Config {
     /// port and the outline, which is why the port binds to loopback unconditionally.
     #[serde(default = "default_true")]
     pub require_access: bool,
+
+    /// Where the tokenless, read-only STATUS listener binds (`status.rs`): one address, or
+    /// an array of them. Default `"127.0.0.1"`; on the mini, loopback plus its tailnet
+    /// address, so FLEET reads it over Tailscale. Only loopback (127.0.0.0/8, ::1) and
+    /// Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48) are accepted — never 0.0.0.0 or ::.
+    ///
+    /// Typed as a raw TOML value ON PURPOSE, and read by `status_plan`: a wrong type or a
+    /// refused address logs one line and drops THAT listener, never the hub. (The key
+    /// NAMES stay under `deny_unknown_fields`: relaxing that would let a mistyped `db_path`
+    /// silently open a fresh database. `--check-config` is what catches a misspelt key
+    /// before a restart does.)
+    #[serde(default)]
+    pub status_bind: Option<toml::Value>,
+
+    /// The status listener's port. Default 9274; 0 turns it off. Refused: below 1024,
+    /// 9000–9010 (SPARC's, on the shared mini) and the sync `port`.
+    #[serde(default)]
+    pub status_port: Option<toml::Value>,
+}
+
+/// The status listener's port when none is set.
+pub const DEFAULT_STATUS_PORT: u16 = 9274;
+
+/// Where the status listener will bind, and what was refused on the way (one line each).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusPlan {
+    pub addrs: Vec<std::net::SocketAddr>,
+    pub warnings: Vec<String>,
+}
+
+/// Whether the status listener may bind `ip`: loopback or Tailscale, nothing else.
+pub fn status_address_allowed(ip: &std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback() || (o[0] == 100 && (o[1] & 0xC0) == 64)
+        }
+        std::net::IpAddr::V6(v6) => {
+            let s = v6.segments();
+            v6.is_loopback() || (s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0)
+        }
+    }
 }
 
 fn default_port() -> u16 {
@@ -98,6 +140,87 @@ impl Config {
         Ok(())
     }
 
+    /// Interpret `status_bind` / `status_port` LENIENTLY: anything wrong is a warning that
+    /// drops that listener (a bad port drops them all — they share it), never an error.
+    /// A typo here must never stop the hub: under `KeepAlive = {SuccessfulExit: false}` an
+    /// exit is a silent sync outage.
+    pub fn status_plan(&self) -> StatusPlan {
+        let mut warnings = Vec::new();
+        let port: Option<u16> = match &self.status_port {
+            None => Some(DEFAULT_STATUS_PORT),
+            Some(toml::Value::Integer(0)) => None,
+            Some(toml::Value::Integer(p)) => match u16::try_from(*p) {
+                Ok(p) if p < 1024 => {
+                    warnings.push(format!("status_port {p} is refused (below 1024) — no status listener"));
+                    None
+                }
+                Ok(p) if (9000..=9010).contains(&p) => {
+                    warnings.push(format!(
+                        "status_port {p} is refused (9000–9010 belong to SPARC on the mini) — no status listener"
+                    ));
+                    None
+                }
+                Ok(p) if p == self.port => {
+                    warnings.push(format!(
+                        "status_port {p} is refused (it is the sync port) — no status listener"
+                    ));
+                    None
+                }
+                Ok(p) => Some(p),
+                Err(_) => {
+                    warnings.push(format!("status_port {p} is not a port — no status listener"));
+                    None
+                }
+            },
+            Some(other) => {
+                warnings.push(format!(
+                    "status_port must be a number, not {} — no status listener",
+                    other.type_str()
+                ));
+                None
+            }
+        };
+        let entries: Vec<toml::Value> = match &self.status_bind {
+            None => vec![toml::Value::String("127.0.0.1".into())],
+            Some(toml::Value::Array(a)) => a.clone(),
+            Some(v) => vec![v.clone()],
+        };
+        let mut addrs = Vec::new();
+        for v in entries {
+            let toml::Value::String(text) = &v else {
+                warnings.push(format!(
+                    "status_bind entry {v} is not an address string — that listener is dropped"
+                ));
+                continue;
+            };
+            let Ok(ip) = text.trim().parse::<std::net::IpAddr>() else {
+                warnings.push(format!(
+                    "status_bind {text:?} is not an IP address — that listener is dropped"
+                ));
+                continue;
+            };
+            if ip.is_unspecified() {
+                warnings.push(format!(
+                    "status_bind {ip} is refused (every interface) — that listener is dropped"
+                ));
+                continue;
+            }
+            if !status_address_allowed(&ip) {
+                warnings.push(format!(
+                    "status_bind {ip} is refused (only loopback and Tailscale addresses) — that listener is dropped"
+                ));
+                continue;
+            }
+            if let Some(port) = port {
+                let addr = std::net::SocketAddr::new(ip, port);
+                if !addrs.contains(&addr) {
+                    addrs.push(addr);
+                }
+            }
+        }
+        StatusPlan { addrs, warnings }
+    }
+
     /// The database path, absolute. Resolved from `$HOME` rather than the process cwd,
     /// which launchd sets to `/`.
     pub fn resolved_db_path(&self) -> PathBuf {
@@ -110,6 +233,42 @@ impl Config {
             return expand_home(&p);
         }
         expand_home("~/PromptFlow-Sync/config.toml")
+    }
+}
+
+/// `promptflow-sync --check-config`: load and validate the config the hub would start
+/// with, print what it would do, and touch NOTHING else — no database is opened. Exit
+/// code: 0 all good; 1 the hub would not start (a missing file, a key it does not know,
+/// a weak bearer, TOML that does not parse — anything `Config::load` refuses); 2 the hub
+/// would run but a status setting is refused (that listener would be dropped).
+pub fn check_config(path: &std::path::Path) -> i32 {
+    match Config::load(path) {
+        Err(e) => {
+            eprintln!("config error: {e}");
+            eprintln!("the hub would NOT start with this config");
+            1
+        }
+        Ok(cfg) => {
+            let plan = cfg.status_plan();
+            for w in &plan.warnings {
+                eprintln!("warning: {w}");
+            }
+            let status = if plan.addrs.is_empty() {
+                "off".to_string()
+            } else {
+                plan.addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ")
+            };
+            println!(
+                "{}: ok — sync on 127.0.0.1:{}, status surface on {status}",
+                path.display(),
+                cfg.port
+            );
+            if plan.warnings.is_empty() {
+                0
+            } else {
+                2
+            }
+        }
     }
 }
 
@@ -179,5 +338,73 @@ mod tests {
         .unwrap();
         assert!(complete.validate().is_ok());
         assert_eq!(complete.port, 9273);
+    }
+
+    fn cfg(extra: &str) -> Config {
+        toml::from_str(&format!(
+            "bearer_token = \"0123456789012345678901234567890123456789\"\nrequire_access = false\n{extra}"
+        ))
+        .unwrap()
+    }
+
+    /// The mini's config from August — no status keys — loads, and gets a loopback-only
+    /// status listener on the default port.
+    #[test]
+    fn the_old_shape_config_still_loads() {
+        let c = cfg("port = 9273\ndb_path = \"~/PromptFlow-Sync/sync.sqlite\"");
+        assert!(c.validate().is_ok());
+        let plan = c.status_plan();
+        assert_eq!(plan.addrs, vec!["127.0.0.1:9274".parse().unwrap()]);
+        assert!(plan.warnings.is_empty());
+    }
+
+    #[test]
+    fn the_status_keys_accept_one_address_or_several() {
+        let plan = cfg("status_bind = [\"127.0.0.1\", \"100.71.221.96\", \"::1\", \"fd7a:115c:a1e0::1\"]\nstatus_port = 9300")
+            .status_plan();
+        assert!(plan.warnings.is_empty(), "{plan:?}");
+        assert_eq!(plan.addrs.len(), 4);
+        assert!(plan.addrs.iter().all(|a| a.port() == 9300));
+        let plan = cfg("status_bind = \"100.64.0.1\"").status_plan();
+        assert_eq!(plan.addrs, vec!["100.64.0.1:9274".parse().unwrap()]);
+        assert!(cfg("status_port = 0").status_plan().addrs.is_empty(), "0 turns it off");
+        assert!(cfg("status_port = 0").status_plan().warnings.is_empty());
+    }
+
+    /// Lenient by construction: every refusal is a warning that drops a listener, and the
+    /// config still LOADS — the hub never exits over a status setting.
+    #[test]
+    fn a_bad_status_value_drops_that_listener_and_never_the_config() {
+        for (extra, addrs) in [
+            ("status_bind = [\"127.0.0.1\", 42, \"0.0.0.0\", \"::\", \"192.168.1.10\", \"100.128.0.1\", \"nonsense\"]", 1),
+            ("status_port = \"9274\"", 0),
+            ("status_port = 80", 0),
+            ("status_port = 9005", 0),
+            ("status_port = 9273", 0),
+            ("status_port = 70000", 0),
+            ("status_bind = 7", 0),
+            ("status_bind = []", 0),
+        ] {
+            let c: Config = toml::from_str(&format!(
+                "bearer_token = \"0123456789012345678901234567890123456789\"\nrequire_access = false\n{extra}"
+            ))
+            .unwrap_or_else(|e| panic!("{extra}: a status value must never fail the config: {e}"));
+            assert!(c.validate().is_ok(), "{extra}");
+            let plan = c.status_plan();
+            assert_eq!(plan.addrs.len(), addrs, "{extra}: {plan:?}");
+            if extra != "status_bind = []" {
+                assert!(!plan.warnings.is_empty(), "{extra}: a refusal is said");
+            }
+        }
+    }
+
+    /// The key NAMES stay strict: a misspelt one is a load error (which `--check-config`
+    /// turns into exit 1 before a restart can turn it into an outage).
+    #[test]
+    fn a_misspelt_status_key_is_still_a_config_error() {
+        let r: Result<Config, _> = toml::from_str(
+            "bearer_token = \"0123456789012345678901234567890123456789\"\nrequire_access = false\nstatus_bnd = \"127.0.0.1\"",
+        );
+        assert!(r.is_err());
     }
 }

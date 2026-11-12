@@ -1,6 +1,9 @@
 [package]
 name = "pf-sync-server"
-version.workspace = true
+# Its own version, not the workspace's (core stays at the workspace's 0.1.0, so the app's
+# lockfile does not move): the status surface serves it as `version`, and a deployed hub
+# has to be tellable from August's 0.1.0.
+version = "0.2.0"
 edition.workspace = true
 description = "PromptFlow sync hub — canonical replica + oplog behind a Cloudflare tunnel"
 
