@@ -8,7 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createRoot } from "react-dom/client";
 import { disableLog, enableLog, flush, spikeLog } from "./log";
-import { installRecorder, TAP_TARGETS, uninstallRecorder } from "./recorder";
+import { installRecorder, TAP_TARGETS, uninstallRecorder, useRecorder } from "./recorder";
 import { SpikePanel } from "./SpikePanel";
 import { visibleRows } from "../state/controller";
 import { useWindowState } from "../state/windowState";
@@ -17,7 +17,9 @@ import { mirror } from "../state/mirror";
 /** F10: one `dom` line for the Phase 8 simulator check (`scripts/sim-sync-check.sh`) —
  * the viewport, the outline's visible NODE rows, each tap target's rect (and whether a
  * tap at its centre would land on it), the texts the check asserts, the indicator's
- * variant, and the pairing field's value LENGTH. Never a field's value. */
+ * variant, the pairing field's value LENGTH, and the signatures the recorder's `seen` map
+ * holds (the check's privacy step: a key pressed only into the pairing field is never
+ * among them). Never a field's value. */
 function dumpDom() {
   const targets: Record<string, { x: number; y: number; w: number; h: number; hit: boolean } | null> = {};
   for (const sel of TAP_TARGETS) {
@@ -54,6 +56,7 @@ function dumpDom() {
     indicator: ind ? { cls: ind.className, label: ind.getAttribute("aria-label"), dot: !!ind.querySelector(".sync-indicator-dot") } : null,
     pairScreen: !!document.querySelector(".pair-screen"),
     pairValueLength: input ? input.value.length : null,
+    seen: Object.keys(useRecorder.getState().seen),
     focused: document.activeElement?.className ?? null,
   });
   void flush();

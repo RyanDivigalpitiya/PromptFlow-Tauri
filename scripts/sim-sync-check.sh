@@ -34,7 +34,9 @@
 #   11 the hold: L and B deleted as a block (62 nodes), the popover says what it would kill
 #      and the limit, /stats shows 62 held, two taps send it;
 #   12 the hub's view (/health, /stats); 13 privacy (no code, no bearer, no masked key
-#      leaked; the recorder's private targets masked).
+#      leaked; the recorder's private targets masked — key, signature, no code, no matrix
+#      row — and, after steps 3 and 4b, no signature of a key pressed into the pairing
+#      field in its `seen` map).
 #
 # Evidence: target/sync-playground/sim-check-<ts>/ — transcript.log, NN-*.png, app-log.txt
 # (the [pf-sync] trace, read from the simulator's unified log: tauri routes stderr there, so
@@ -142,7 +144,7 @@ elif cmd == "tap-ratio":               # tap-ratio DOMJSON SEL ax bx ay by → "
         print(f"{sel} is covered at its centre", file=sys.stderr); sys.exit(1)
     cx, cy = t["x"] + t["w"] / 2, t["y"] + t["h"] / 2
     print(f"{(cx - bx) / ax:.4f},{(cy - by) / ay:.4f}")
-elif cmd == "privacy":                 # privacy PATH → every private key masked, every private input empty
+elif cmd == "privacy":                 # privacy PATH → every private key masked (key, sig, no code, no matrix row), every private input empty
     keys = inputs = 0
     bad = []
     for r in records(sys.argv[2], 0):
@@ -150,7 +152,9 @@ elif cmd == "privacy":                 # privacy PATH → every private key mask
             continue
         if r.get("type") in ("keydown", "keyup"):
             keys += 1
-            if r.get("key") != "•" or "code" in r:
+            if r.get("key") != "•" or "code" in r or "keyCode" in r:
+                bad.append(r)
+            elif r.get("type") == "keydown" and (r.get("sig") != "•" or r.get("matrix") is not None):
                 bad.append(r)
         elif r.get("type") in ("beforeinput", "input", "compositionstart", "compositionupdate", "compositionend"):
             inputs += 1
@@ -267,6 +271,14 @@ tapon() {
 }
 
 simtext() { sq "select text from nodes where id='$1'"; }
+# seen_clean WHAT — the recorder's `seen` map (in the last dump) holds no signature of a key
+# pressed only into the pairing field: ⌘V pasted every code there, so its signature must be
+# absent — and the map must be there at all, or the check would test nothing.
+seen_clean() {
+  [ "$(dj '.seen | type')" = array ] || fail "the dump carries no recorder seen map"
+  [ "$(dj '[.seen[] | select(test("KeyV"))] | length')" = 0 ] || fail "the recorder kept a key from the pairing field ($1): $(dj '.seen | join(" ")')"
+  ok "the recorder kept no signature of $1 ($(dj '.seen | length') others seen)"
+}
 latency() { echo "$1: $2 s" >>"$EV/latencies.txt"; echo "  latency $1: $2 s"; }
 
 body() {
@@ -343,6 +355,7 @@ has since been reset|--hub-id 00000000-0000-0000-0000-000000000000
 localhost|--url https://pf-sync.example.invalid
 could not reach the sync server|--url http://127.0.0.1:$unreach
 EOF
+  seen_clean "the six pastes into the pairing field"
 
   say "--- 4. the right code"
   printf '%s' "$CODE" | xcrun simctl pbcopy "$U"
@@ -388,6 +401,7 @@ EOF
   local askt; askt=$(dj '.texts.pairAsk')
   [[ "$askt" == *"Replace this device's $demo nodes"* && "$askt" == *"the hub's 63 nodes"* && "$askt" == *"needs a Mac"* ]] || fail "the ask names the counts and the backup: $askt"
   [ "$(sq2 "select value from settings where key='sync.mode'")" = "" ] || fail "asking wrote the mode"
+  seen_clean "the paste into the pairing field in Settings"
   shot 04b-ask
   tapon ".pair-ask .mini-btn-danger"
   until_ok 60 "the demo store joined" \

@@ -115,7 +115,27 @@ export const useRecorder = create<RecorderState>((set) => ({
  * the panel's state, not on screen (D8.9, attack-security m9, attack-verify M2). */
 const PRIVATE = "private";
 /** What a private key or input is recorded as. */
-const MASKED = "•";
+export const MASKED = "•";
+
+/** What one keydown leaves behind, decided purely: the `seen` map after it, and the matrix
+ * rows it matched. A key that reached a PRIVATE target leaves NEITHER. Its signature is the
+ * key itself (`KeyQ`, `Digit4` — or the character, when iOS reports no code), so keeping it
+ * as a `seen` key, or naming the matrix row it hit, kept a per-key histogram of what was
+ * typed into the pairing field — on the panel's "Also received" line (`KeyQ (•) ×3`) and in
+ * the log's `matrix` — while only `.key` was masked. Only a masked keydown line says one
+ * arrived. */
+export function keyTrace(
+  seen: Record<string, { key: string; count: number }>,
+  sig: string,
+  key: string,
+  priv: boolean,
+): { seen: Record<string, { key: string; count: number }>; rows: MatrixRow[] | null } {
+  if (priv) return { seen, rows: null };
+  return {
+    seen: { ...seen, [sig]: { key, count: (seen[sig]?.count ?? 0) + 1 } },
+    rows: BY_SIG.get(sig) ?? null,
+  };
+}
 
 function describe(t: EventTarget | null): string {
   if (!(t instanceof Element)) return t === window ? "window" : "?";
@@ -187,12 +207,9 @@ export function installRecorder() {
     const t0 = stampOf(e);
     const target = describe(e.target);
     const priv = target === PRIVATE;
-    const st = useRecorder.getState();
-    const prevSeen = st.seen[sig];
-    useRecorder.setState({
-      seen: { ...st.seen, [sig]: { key: priv ? MASKED : e.key, count: (prevSeen?.count ?? 0) + 1 } },
-    });
-    const rows = BY_SIG.get(sig);
+    const trace = keyTrace(useRecorder.getState().seen, sig, e.key, priv);
+    if (!priv) useRecorder.setState({ seen: trace.seen });
+    const rows = trace.rows;
     // Read after the whole dispatch: whether the page acted on it.
     setTimeout(() => {
       spikeLog("keydown", {
