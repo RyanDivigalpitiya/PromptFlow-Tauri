@@ -76,6 +76,35 @@ fn restamped(
         .collect()
 }
 
+/// The content clock a local change was made ON TOP OF, when the change touched the
+/// CONTENT group — `Some(0)` for a node that did not exist — and `None` when it left the
+/// content alone (a move, a completion, a stage click). Clocks first: a moved content clock
+/// IS the protocol's statement of a content edit, so a keystroke on a huge node costs one
+/// integer compare; the fields are compared only for an edit stamped in the same
+/// millisecond as the one before it.
+fn content_edit(before: Option<&NodeRec>, after: &NodeRec) -> Option<i64> {
+    let Some(b) = before else { return Some(0) };
+    let edited = b.updated_at != after.updated_at
+        || b.text != after.text
+        || b.note != after.note
+        || b.bold_ranges != after.bold_ranges
+        || b.italic_ranges != after.italic_ranges
+        || b.underline_ranges != after.underline_ranges;
+    edited.then_some(b.updated_at)
+}
+
+/// `content_edit` over a commit's changes: (id, base, new clock) for each node whose
+/// content it changed. A deleted node is no edit (its mark is dropped instead).
+fn content_edits(changes: &[Change]) -> Vec<(Uuid, i64, i64)> {
+    changes
+        .iter()
+        .filter_map(|c| {
+            let after = c.after.as_ref()?;
+            content_edit(c.before.as_ref(), after).map(|base| (c.id, base, after.updated_at))
+        })
+        .collect()
+}
+
 /// Cap on the undo stack (the SwiftUI app relied on NSUndoManager's default; we bound ours).
 const UNDO_CAP: usize = 500;
 /// Consecutive text edits to the same node within this window coalesce into ONE undo step —
@@ -358,6 +387,9 @@ pub struct Store {
     /// open and re-read whenever a `sync.*` key is written, so no mutation has to ask
     /// SQLite whether sync exists.
     sync: SyncState,
+    /// Bumped whenever the conflicts list may have changed (an apply that kept text, a
+    /// dismiss), so a window can tell "the same count, different entries" from no change.
+    conflicts_rev: u64,
 }
 
 impl Store {
@@ -373,6 +405,7 @@ impl Store {
             tx: None,
             db,
             sync: SyncState::default(),
+            conflicts_rev: 0,
         };
         store.rebuild_index();
         store.refresh_sync();
@@ -612,16 +645,23 @@ impl Store {
         // store that kept the change would diverge from every window permanently, with
         // nothing to tell them about it. Roll back to the before-images instead.
         let journal_deletes = self.journal_deletes();
-        let mut plan = persist::ApplyPlan::local(
-            changes.iter().map(|c| (c.id, c.after.as_ref())).collect(),
-            enqueue,
-            journal_deletes,
-        );
-        plan.settings = settings;
-        plan.template_changes = templates;
-        plan.enqueue_templates = enqueue;
-        plan.journal_template_deletes = journal_deletes;
-        if let Err(e) = persist::apply_plan(&mut self.db, plan) {
+        let mark_edits = self.sync.mode.is_some();
+        let written = self.template_edits(&templates, mark_edits).and_then(|template_edits| {
+            let mut plan = persist::ApplyPlan::local(
+                changes.iter().map(|c| (c.id, c.after.as_ref())).collect(),
+                enqueue,
+                journal_deletes,
+            );
+            plan.settings = settings;
+            plan.template_changes = templates;
+            plan.enqueue_templates = enqueue;
+            plan.journal_template_deletes = journal_deletes;
+            plan.mark_edits = mark_edits;
+            plan.content_edits = if mark_edits { content_edits(&changes) } else { Vec::new() };
+            plan.template_edits = template_edits;
+            persist::apply_plan(&mut self.db, plan)
+        });
+        if let Err(e) = written {
             let mut discard = Vec::new();
             for ch in &changes {
                 self.apply_image(ch.id, ch.before.clone(), &mut discard);
@@ -698,16 +738,7 @@ impl Store {
         // it was. Mutating first would strand the popped entry (never pushed to redo)
         // AND move the tree without bumping `rev` or emitting a delta — a silent,
         // permanent divergence between the store and every window.
-        let journal_deletes = self.journal_deletes();
-        let enqueue = self.enqueues();
-        if let Err(e) = persist::apply_plan(
-            &mut self.db,
-            persist::ApplyPlan::local(
-                images.iter().map(|(id, r)| (*id, r.as_ref())).collect(),
-                enqueue,
-                journal_deletes,
-            ),
-        ) {
+        if let Err(e) = self.persist_images(&images) {
             self.undo_stack.push(entry); // nothing happened — put the step back
             return Err(e);
         }
@@ -735,16 +766,7 @@ impl Store {
             |id| self.nodes.get(&id).cloned(),
         );
         // Persist before mutating — see the note in `undo`.
-        let journal_deletes = self.journal_deletes();
-        let enqueue = self.enqueues();
-        if let Err(e) = persist::apply_plan(
-            &mut self.db,
-            persist::ApplyPlan::local(
-                images.iter().map(|(id, r)| (*id, r.as_ref())).collect(),
-                enqueue,
-                journal_deletes,
-            ),
-        ) {
+        if let Err(e) = self.persist_images(&images) {
             self.redo_stack.push(entry); // nothing happened — put the step back
             return Err(e);
         }
@@ -761,6 +783,53 @@ impl Store {
             can_undo: !self.undo_stack.is_empty(),
             can_redo: !self.redo_stack.is_empty(),
         })
+    }
+
+    /// Write restored images (undo, redo) — queued and journalled like any local commit,
+    /// and marked as edits where they change a node's content against the LIVE node.
+    fn persist_images(&mut self, images: &[(Uuid, Option<NodeRec>)]) -> Result<(), String> {
+        let mark_edits = self.sync.mode.is_some();
+        let mut plan = persist::ApplyPlan::local(
+            images.iter().map(|(id, r)| (*id, r.as_ref())).collect(),
+            self.enqueues(),
+            self.journal_deletes(),
+        );
+        plan.mark_edits = mark_edits;
+        if mark_edits {
+            plan.content_edits = images
+                .iter()
+                .filter_map(|(id, img)| {
+                    let after = img.as_ref()?;
+                    content_edit(self.nodes.get(id), after).map(|base| (*id, base, after.updated_at))
+                })
+                .collect();
+        }
+        persist::apply_plan(&mut self.db, plan)
+    }
+
+    /// The template edits a local write makes, against the rows as they stand: (id, the
+    /// clock it was made on top of — 0 for a new one — and its new clock). A row whose name,
+    /// body and clock are unchanged is no edit.
+    fn template_edits(
+        &self,
+        changes: &[(String, persist::TemplateWrite)],
+        mark_edits: bool,
+    ) -> Result<Vec<(String, i64, i64)>, String> {
+        if !mark_edits {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        for (id, w) in changes {
+            if let persist::TemplateWrite::Put(t) = w {
+                match crate::templates::get_wire(&self.db, id)? {
+                    Some(cur)
+                        if cur.updated_at == t.updated_at && cur.name == t.name && cur.body == t.body => {}
+                    Some(cur) => out.push((id.clone(), cur.updated_at, t.updated_at)),
+                    None => out.push((id.clone(), 0, t.updated_at)),
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn apply_image(&mut self, id: Uuid, image: Option<NodeRec>, ops: &mut Vec<DeltaOp>) {
@@ -2677,6 +2746,7 @@ impl Store {
                 (RESTORE_GEN_KEY.to_string(), snap.restore_gen.unwrap_or(0).to_string()),
                 (BOOTSTRAPPED_KEY.to_string(), "1".to_string()),
             ],
+            &Accepted::default(),
         )?;
         self.refresh_sync();
         delta.origin = "sync-bootstrap".into();
@@ -2840,6 +2910,31 @@ impl Store {
             clear_template_outbox,
             false,
             Vec::new(),
+            &Accepted::default(),
+        )
+    }
+
+    /// A push's answer: its `current` repairs merged exactly as a pull is, the rows it
+    /// answered cleared, and — what only an answer can say — the versions of this device's
+    /// own edits the hub TOOK (`accepted`), recorded on their edit marks before anything
+    /// else in the same transaction (see `persist::EditMark`).
+    pub fn apply_push_answer(
+        &mut self,
+        repairs: &[promptflow_core::wire::WireOp],
+        template_repairs: &[promptflow_core::wire::TemplateOp],
+        clear_outbox: &[(Uuid, i64)],
+        clear_template_outbox: &[(String, i64)],
+        accepted: &Accepted,
+    ) -> Result<Delta, String> {
+        self.apply_remote_inner(
+            repairs,
+            template_repairs,
+            None,
+            clear_outbox,
+            clear_template_outbox,
+            false,
+            Vec::new(),
+            accepted,
         )
     }
 
@@ -2871,11 +2966,29 @@ impl Store {
             &[],
             true,
             vec![(crate::sync::RESTORE_GEN_KEY.to_string(), restore_gen.to_string())],
+            &Accepted::default(),
         )?;
         self.refresh_sync();
         Ok(d)
     }
 
+    /// The one remote apply. Beyond the merge it KEEPS what the merge replaced, for the
+    /// conflicts list (D8), using the edit marks (`persist::EditMark`) — read up front with
+    /// every other fallible read, updated as each op lands, and written with the merge, the
+    /// cursor and the clears in ONE transaction:
+    ///
+    /// * **replaced** (the losing device): a version that REPLACES this device's own edit
+    ///   the hub never took keeps that edit's text — whether it came by a pull or as the
+    ///   `current` of this device's own losing push.
+    /// * **overwritten** (the winning device): a version this device never saw, which its
+    ///   own edit — pending or accepted, not yet settled — KEEPS out, keeps that version's
+    ///   text: when the older edit reached the hub first it was accepted there, and only
+    ///   the device whose newer edit is overwriting it ever sees it again.
+    /// * **deleted**: a remote delete of a node holding this device's unaccepted edit.
+    ///
+    /// Text and note only (styles are not kept); a version whose text and note are the
+    /// live ones records nothing.
+    #[allow(clippy::too_many_arguments)]
     fn apply_remote_inner(
         &mut self,
         ops: &[promptflow_core::wire::WireOp],
@@ -2885,9 +2998,30 @@ impl Store {
         clear_template_outbox: &[(String, i64)],
         reoffer: bool,
         extra_settings: Vec<(String, String)>,
+        accepted: &Accepted,
     ) -> Result<Delta, String> {
         use promptflow_core::merge::{merge_delete, merge_upsert, Side};
         use promptflow_core::wire::{apply_wire_to_rec, WireOp};
+
+        // The edit marks, read with every other fallible read (below). What this push's
+        // answer says the hub took is recorded FIRST: a repair that echoes this device's
+        // own accepted version — a partial merge, its text with another device's move — is
+        // then recognised as its own rather than kept as another device's edit (the
+        // "typing through an accepted push" case).
+        let (node_marks_before, template_marks_before) = persist::edit_marks(&self.db)?;
+        let mut node_marks = node_marks_before.clone();
+        let mut template_marks = template_marks_before.clone();
+        for (id, clock) in &accepted.nodes {
+            if let Some(m) = node_marks.get_mut(id) {
+                m.accept(*clock, accepted.until_seq);
+            }
+        }
+        for (id, clock) in &accepted.templates {
+            if let Some(m) = template_marks.get_mut(id) {
+                m.accept(*clock, accepted.until_seq);
+            }
+        }
+        let mut conflicts: Vec<persist::ConflictRow> = Vec::new();
 
         // EVERY fallible read happens here, before the first change to `self.nodes`. The
         // node loop below edits memory as it goes; the only step after it that can fail is
@@ -2895,7 +3029,13 @@ impl Store {
         // would return early with the node half applied in memory and nowhere on disk —
         // and a retry, comparing against that memory, would find nothing to write while
         // the cursor moved past it.
-        let template_changes = self.merge_remote_templates(template_ops, clear_template_outbox)?;
+        let template_changes = self.merge_remote_templates(
+            template_ops,
+            clear_template_outbox,
+            &mut template_marks,
+            &mut conflicts,
+            if reoffer { Some(i64::MAX) } else { cursor },
+        )?;
         let reoffer_templates = if reoffer {
             let mut all: HashMap<String, promptflow_core::wire::WireTemplate> =
                 crate::templates::load_wire(&self.db)?
@@ -2977,6 +3117,9 @@ impl Store {
                         };
                         merge_upsert(node, &stored, &tree, Side::Client)
                     };
+                    if let (Some(m), Some(live)) = (node_marks.get_mut(&id), self.nodes.get(&id)) {
+                        capture_node_upsert(m, live, node, decision.write.as_ref(), &mut conflicts);
+                    }
                     if let Some(w) = decision.write {
                         touch(id, &self.nodes, &mut order, &mut before);
                         let rec = apply_wire_to_rec(&w, self.nodes.get(&id));
@@ -2992,6 +3135,21 @@ impl Store {
                     // authoritative one, and it cascades explicitly, so "gone from the
                     // map" is the whole of a local delete.
                     if decision.write_tombstone.is_some() && self.nodes.contains_key(&id) {
+                        if let (Some(m), Some(live)) = (node_marks.get(&id), self.nodes.get(&id)) {
+                            if m.unaccepted(live.updated_at) {
+                                conflicts.push(persist::ConflictRow {
+                                    record: "node",
+                                    record_id: id.to_string(),
+                                    cause: "deleted",
+                                    lost_text: live.text.clone(),
+                                    lost_note: live.note.clone(),
+                                    lost_at: live.updated_at,
+                                    won_text: None,
+                                    won_at: Some(*deleted_at),
+                                });
+                            }
+                        }
+                        node_marks.remove(&id);
                         touch(id, &self.nodes, &mut order, &mut before);
                         self.drop_node(id);
                     }
@@ -3012,6 +3170,29 @@ impl Store {
             }
         }
 
+        // Settle what the pull has now passed (a snapshot settles everything: its log may
+        // not be the one the accepted sequences came from), then let go of every mark with
+        // nothing left to say — no accepted version pending, and no local edit still live.
+        for m in node_marks.values_mut() {
+            if reoffer {
+                m.settle_all();
+            } else if let Some(c) = cursor {
+                m.settle(c);
+            }
+        }
+        let nodes = &self.nodes;
+        node_marks.retain(|id, m| {
+            !m.accepted.is_empty()
+                || m
+                    .local_at
+                    .is_some_and(|at| nodes.get(id).is_some_and(|l| l.updated_at == at))
+        });
+        let mut marks = mark_writes("node", &node_marks_before, &node_marks, |id| id.to_string());
+        marks.extend(mark_writes("template", &template_marks_before, &template_marks, |id| {
+            id.clone()
+        }));
+        let captured = !conflicts.is_empty();
+
         let plan = persist::ApplyPlan {
             changes: changes.iter().map(|c| (c.id, c.after.as_ref())).collect(),
             enqueue: false,
@@ -3031,6 +3212,11 @@ impl Store {
                 nodes: &self.nodes,
                 templates,
             }),
+            mark_edits: false,
+            content_edits: Vec::new(),
+            template_edits: Vec::new(),
+            marks,
+            conflicts,
         };
         if let Err(e) = persist::apply_plan(&mut self.db, plan) {
             // Same discipline as `commit`: a failed write must leave NO trace in memory,
@@ -3042,6 +3228,9 @@ impl Store {
             return Err(e);
         }
 
+        if captured {
+            self.conflicts_rev += 1;
+        }
         if !changes.is_empty() {
             let touched: HashSet<Uuid> = changes.iter().map(|c| c.id).collect();
             self.drop_history_touching(&touched);
@@ -3064,11 +3253,51 @@ impl Store {
 
     /// The template half of a remote apply: which rows to write or drop. Reads only; the
     /// caller lands the result in its one plan. Ops apply in order against an overlay, so
-    /// two ops on one template in a batch see each other.
+    /// two ops on one template in a batch see each other. The node half's three capture
+    /// rules apply over (name, body), against `marks`, which are then settled to `settle`
+    /// (the cursor, or `i64::MAX` after a snapshot) and let go of when spent.
     fn merge_remote_templates(
         &self,
         ops: &[promptflow_core::wire::TemplateOp],
         clearing: &[(String, i64)],
+        marks: &mut HashMap<String, persist::EditMark>,
+        conflicts: &mut Vec<persist::ConflictRow>,
+        settle: Option<i64>,
+    ) -> Result<Vec<(String, persist::TemplateWrite)>, String> {
+        let writes = self.merge_remote_template_ops(ops, clearing, marks, conflicts)?;
+        if !marks.is_empty() {
+            for m in marks.values_mut() {
+                if let Some(c) = settle {
+                    m.settle(c);
+                }
+            }
+            let mut spent = Vec::new();
+            for (id, m) in marks.iter() {
+                if !m.accepted.is_empty() {
+                    continue;
+                }
+                let live_at = match writes.iter().find(|(w, _)| w == id) {
+                    Some((_, persist::TemplateWrite::Put(t))) => Some(t.updated_at),
+                    Some((_, persist::TemplateWrite::Delete { .. })) => None,
+                    None => crate::templates::get_wire(&self.db, id)?.map(|t| t.updated_at),
+                };
+                if m.local_at.is_none() || m.local_at != live_at {
+                    spent.push(id.clone());
+                }
+            }
+            for id in spent {
+                marks.remove(&id);
+            }
+        }
+        Ok(writes)
+    }
+
+    fn merge_remote_template_ops(
+        &self,
+        ops: &[promptflow_core::wire::TemplateOp],
+        clearing: &[(String, i64)],
+        marks: &mut HashMap<String, persist::EditMark>,
+        conflicts: &mut Vec<persist::ConflictRow>,
     ) -> Result<Vec<(String, persist::TemplateWrite)>, String> {
         use promptflow_core::merge::{merge_template_delete, merge_template_upsert, Side, StoredTemplate};
         use promptflow_core::template::{check, is_safe_template_id};
@@ -3118,6 +3347,35 @@ impl Store {
                 }
                 TemplateOp::Unknown => None,
             };
+            if let (Some(m), Some(r)) = (marks.get_mut(id), &row) {
+                match op {
+                    TemplateOp::Upsert { template } => {
+                        let w = match &next {
+                            Some(Some(t)) => Some(t),
+                            _ => None,
+                        };
+                        capture_template_upsert(m, r, template, w, conflicts);
+                    }
+                    TemplateOp::Delete { deleted_at, .. } => {
+                        if matches!(next, Some(None)) && m.unaccepted(r.updated_at) {
+                            conflicts.push(persist::ConflictRow {
+                                record: "template",
+                                record_id: id.to_string(),
+                                cause: "deleted",
+                                lost_text: r.name.clone(),
+                                lost_note: r.body.clone(),
+                                lost_at: r.updated_at,
+                                won_text: None,
+                                won_at: Some(*deleted_at),
+                            });
+                        }
+                    }
+                    TemplateOp::Unknown => {}
+                }
+            }
+            if matches!(next, Some(None)) {
+                marks.remove(id);
+            }
             if let Some(next) = next {
                 if !overlay.contains_key(id) {
                     order.push(id.to_string());
@@ -3150,6 +3408,46 @@ impl Store {
         let keeps = |e: &UndoEntry| !e.changes.iter().any(|c| ids.contains(&c.id));
         self.undo_stack.retain(keeps);
         self.redo_stack.retain(keeps);
+    }
+
+    // MARK: The conflicts list (D8 — see `apply_remote_inner` for what lands in it)
+
+    /// Every entry, newest first.
+    pub fn conflicts(&self) -> Result<Vec<persist::Conflict>, String> {
+        persist::conflicts(&self.db)
+    }
+
+    pub fn conflict_count(&self) -> i64 {
+        persist::conflict_count(&self.db)
+    }
+
+    /// Moves whenever the list may have changed — a capture or a dismiss — so a window
+    /// re-reads it even when the count came out the same.
+    pub fn conflicts_rev(&self) -> u64 {
+        self.conflicts_rev
+    }
+
+    /// Dismiss one entry; whether it was there (another window may have got to it first).
+    pub fn dismiss_conflict(&mut self, id: i64) -> Result<bool, String> {
+        let gone = persist::dismiss_conflict(&self.db, id)?;
+        if gone {
+            self.conflicts_rev += 1;
+        }
+        Ok(gone)
+    }
+
+    /// Dismiss every entry; how many there were.
+    pub fn dismiss_all_conflicts(&mut self) -> Result<usize, String> {
+        let n = persist::dismiss_all_conflicts(&self.db)?;
+        if n > 0 {
+            self.conflicts_rev += 1;
+        }
+        Ok(n)
+    }
+
+    /// This device's edit mark for a node, if it has one (tests and the playground).
+    pub fn edit_mark(&self, id: Uuid) -> Option<persist::EditMark> {
+        persist::edit_marks(&self.db).ok()?.0.remove(&id)
     }
 
     // MARK: App settings (device-local key/value, e.g. the auto-archive toggle)
@@ -3286,10 +3584,12 @@ impl Store {
     fn write_templates(&mut self, changes: Vec<(String, persist::TemplateWrite)>) -> Result<(), String> {
         let journal = self.journal_deletes();
         let enqueue = self.enqueues();
-        persist::apply_plan(
-            &mut self.db,
-            persist::ApplyPlan::templates(changes, enqueue, journal),
-        )
+        let mark_edits = self.sync.mode.is_some();
+        let template_edits = self.template_edits(&changes, mark_edits)?;
+        let mut plan = persist::ApplyPlan::templates(changes, enqueue, journal);
+        plan.mark_edits = mark_edits;
+        plan.template_edits = template_edits;
+        persist::apply_plan(&mut self.db, plan)
     }
 
     /// Fill an empty table from the shipped defaults, once per store (see `templates::seed`).
@@ -3304,6 +3604,137 @@ impl Store {
             Err(format!("node {id} not found"))
         }
     }
+}
+
+/// What a push's answer says the hub TOOK of this device's own edits: for each upsert
+/// whose pushed CONTENT the hub now holds — `applied`, or answered with a `current`
+/// carrying that very content at that very clock — the pushed content clock; and the
+/// sequence the push was answered at (see `persist::EditMark::accept`).
+#[derive(Debug, Clone, Default)]
+pub struct Accepted {
+    pub nodes: Vec<(Uuid, i64)>,
+    pub templates: Vec<(String, i64)>,
+    pub until_seq: i64,
+}
+
+/// The node capture rules (see `apply_remote_inner`) for one incoming version against a
+/// marked live node. `write` is what the merge will store, if anything. Whatever the
+/// merge adopts is "seen" from then on, and so is a version kept for the list — so a
+/// second copy of either (another device's completion carrying the same text, say) is
+/// never kept twice, nor brought back after a dismiss.
+fn capture_node_upsert(
+    m: &mut persist::EditMark,
+    live: &NodeRec,
+    incoming: &promptflow_core::wire::WireNode,
+    write: Option<&promptflow_core::wire::WireNode>,
+    out: &mut Vec<persist::ConflictRow>,
+) {
+    let took = write.filter(|w| {
+        w.updated_at != live.updated_at
+            || w.text != live.text
+            || w.note != live.note
+            || w.bold_ranges != live.bold_ranges
+            || w.italic_ranges != live.italic_ranges
+            || w.underline_ranges != live.underline_ranges
+    });
+    if let Some(w) = took {
+        if m.unaccepted(live.updated_at) && (w.text != live.text || w.note != live.note) {
+            out.push(persist::ConflictRow {
+                record: "node",
+                record_id: live.id.to_string(),
+                cause: "replaced",
+                lost_text: live.text.clone(),
+                lost_note: live.note.clone(),
+                lost_at: live.updated_at,
+                won_text: Some(w.text.clone()),
+                won_at: Some(w.updated_at),
+            });
+        }
+        m.base = m.base.max(w.updated_at);
+    } else if m.unseen(incoming.updated_at)
+        && m.ours(live.updated_at)
+        && (incoming.text != live.text || incoming.note != live.note)
+    {
+        out.push(persist::ConflictRow {
+            record: "node",
+            record_id: live.id.to_string(),
+            cause: "overwritten",
+            lost_text: incoming.text.clone(),
+            lost_note: incoming.note.clone(),
+            lost_at: incoming.updated_at,
+            won_text: Some(live.text.clone()),
+            won_at: Some(live.updated_at),
+        });
+        m.base = m.base.max(incoming.updated_at);
+    }
+}
+
+/// `capture_node_upsert` for a template: (name, body) under its one clock.
+fn capture_template_upsert(
+    m: &mut persist::EditMark,
+    row: &promptflow_core::wire::WireTemplate,
+    incoming: &promptflow_core::wire::WireTemplate,
+    write: Option<&promptflow_core::wire::WireTemplate>,
+    out: &mut Vec<persist::ConflictRow>,
+) {
+    let took = write.filter(|w| {
+        w.updated_at != row.updated_at || w.name != row.name || w.body != row.body
+    });
+    if let Some(w) = took {
+        if m.unaccepted(row.updated_at) && (w.name != row.name || w.body != row.body) {
+            out.push(persist::ConflictRow {
+                record: "template",
+                record_id: row.id.clone(),
+                cause: "replaced",
+                lost_text: row.name.clone(),
+                lost_note: row.body.clone(),
+                lost_at: row.updated_at,
+                won_text: Some(w.name.clone()),
+                won_at: Some(w.updated_at),
+            });
+        }
+        m.base = m.base.max(w.updated_at);
+    } else if m.unseen(incoming.updated_at)
+        && m.ours(row.updated_at)
+        && (incoming.name != row.name || incoming.body != row.body)
+    {
+        out.push(persist::ConflictRow {
+            record: "template",
+            record_id: row.id.clone(),
+            cause: "overwritten",
+            lost_text: incoming.name.clone(),
+            lost_note: incoming.body.clone(),
+            lost_at: incoming.updated_at,
+            won_text: Some(row.name.clone()),
+            won_at: Some(row.updated_at),
+        });
+        m.base = m.base.max(incoming.updated_at);
+    }
+}
+
+/// The writes that turn the marks as read (`before`) into the marks as left (`after`).
+fn mark_writes<K: std::hash::Hash + Eq>(
+    record: &'static str,
+    before: &HashMap<K, persist::EditMark>,
+    after: &HashMap<K, persist::EditMark>,
+    key: impl Fn(&K) -> String,
+) -> Vec<persist::MarkWrite> {
+    let mut out = Vec::new();
+    for (k, m) in after {
+        if before.get(k) != Some(m) {
+            out.push(persist::MarkWrite::Put {
+                record,
+                id: key(k),
+                mark: m.clone(),
+            });
+        }
+    }
+    for k in before.keys() {
+        if !after.contains_key(k) {
+            out.push(persist::MarkWrite::Drop { record, id: key(k) });
+        }
+    }
+    out
 }
 
 /// What this device currently holds for a node, as the shared merge sees it.
@@ -3369,6 +3800,7 @@ impl Store {
             tx: None,
             db: persist::open_in_memory().unwrap(),
             sync: SyncState::default(),
+            conflicts_rev: 0,
         }
     }
 }
@@ -6032,6 +6464,518 @@ mod tests {
         assert_eq!(out.nodes, n);
         assert_eq!(set(&fresh), want, "every template, id name and body");
         assert_eq!(out.templates.imported, want.len());
+    }
+
+    // MARK: The conflicts list (Phase 5.1, D8)
+    //
+    // Text a sync merge replaced is KEPT, in a device-local list, in the same transaction
+    // as the merge. These drive the store's remote-apply paths directly (a pull is
+    // `apply_remote`, a push's answer `apply_push_answer`); the e2e suite runs the same
+    // races through the real hub.
+
+    fn kept(s: &Store) -> Vec<(String, String)> {
+        s.conflicts()
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.cause, c.lost_text))
+            .collect()
+    }
+
+    fn tick() {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+
+    /// The version another device would send: this node, with `text` at content clock `at`.
+    fn version(s: &Store, id: Uuid, text: &str, at: i64) -> WireNode {
+        let mut w = WireNode::from(s.get(id).unwrap());
+        w.text = text.into();
+        w.updated_at = at;
+        w
+    }
+
+    /// The hub took everything queued: clear the rows, and record each upsert's content as
+    /// accepted at `until` — what `run_cycle` does with an all-`applied` answer.
+    fn push_accepted(s: &mut Store, until: i64) {
+        let rows = s.outbox_batch(1000).unwrap();
+        let clear: Vec<(Uuid, i64)> = rows.iter().map(|r| (r.node_id, r.queued_at)).collect();
+        let nodes = rows
+            .iter()
+            .filter_map(|r| match &r.op {
+                WireOp::Upsert { node } => Some((node.id, node.updated_at)),
+                _ => None,
+            })
+            .collect();
+        let accepted = Accepted { nodes, templates: Vec::new(), until_seq: until };
+        s.apply_push_answer(&[], &[], &clear, &[], &accepted).unwrap();
+    }
+
+    /// A Seeded store holding one node whose text "shared" both devices have: pushed,
+    /// accepted, and pulled past — no mark left. Returns (store, id, the shared clock).
+    fn shared_node() -> (Store, Uuid, i64) {
+        let mut s = sync_store();
+        let (_, a) = s.append_root(NodeKind::BulletPoint).unwrap();
+        let a = a.new_node.unwrap();
+        s.set_text(a, "shared".into(), None, None, None).unwrap();
+        push_accepted(&mut s, 1);
+        s.apply_remote(&[], Some(1), &[]).unwrap();
+        assert_eq!(s.edit_mark(a), None, "settled and let go");
+        let t0 = s.get(a).unwrap().updated_at;
+        tick();
+        (s, a, t0)
+    }
+
+    #[test]
+    fn a_pull_over_a_pending_text_edit_keeps_it() {
+        let (mut s, a, _) = shared_node();
+        s.set_text(a, "mine".into(), None, None, None).unwrap();
+        let mine_at = s.get(a).unwrap().updated_at;
+        let theirs = version(&s, a, "theirs", mine_at + 1_000);
+        s.apply_remote(&[WireOp::upsert(theirs)], Some(2), &[]).unwrap();
+        assert_eq!(s.get(a).unwrap().text, "theirs", "the merge is unchanged: newer wins");
+        assert_eq!(kept(&s), vec![("replaced".into(), "mine".into())]);
+        let c = &s.conflicts().unwrap()[0];
+        assert_eq!((c.lost_at, c.won_text.as_deref(), c.won_at), (mine_at, Some("theirs"), Some(mine_at + 1_000)));
+        assert_eq!((c.record.as_str(), c.record_id.clone()), ("node", a.to_string()));
+        assert_eq!(s.sync_cursor(), Some(2), "kept in the same apply as the cursor");
+        assert_eq!(s.edit_mark(a), None, "the edit is spent");
+    }
+
+    /// The entry, the merge and the cursor commit together or not at all: a write that
+    /// fails leaves memory, the cursor and the list exactly as they were, and the retry
+    /// keeps the text once.
+    #[test]
+    fn a_failed_write_keeps_no_entry() {
+        let (mut s, a, _) = shared_node();
+        s.set_text(a, "mine".into(), None, None, None).unwrap();
+        let mine_at = s.get(a).unwrap().updated_at;
+        let mark = s.edit_mark(a);
+        let ddl = "CREATE TABLE sync_conflicts (id INTEGER PRIMARY KEY AUTOINCREMENT,
+            record TEXT NOT NULL, record_id TEXT NOT NULL, cause TEXT NOT NULL,
+            lost_text TEXT NOT NULL CHECK (0), lost_note TEXT NOT NULL DEFAULT '',
+            lost_at INTEGER NOT NULL, won_text TEXT, won_at INTEGER,
+            captured_at INTEGER NOT NULL, bytes INTEGER NOT NULL);";
+        s.db.execute_batch(&format!("DROP TABLE sync_conflicts; {ddl}")).unwrap();
+        let theirs = WireOp::upsert(version(&s, a, "theirs", mine_at + 1_000));
+        let r = s.apply_remote(std::slice::from_ref(&theirs), Some(2), &[]);
+        assert!(r.unwrap_err().contains("CHECK"), "the failure is the list's own write");
+        assert_eq!(s.get(a).unwrap().text, "mine", "no merge left in memory");
+        assert_eq!(s.sync_cursor(), Some(1), "no cursor without its entry");
+        assert_eq!(s.edit_mark(a), mark, "the mark is as it was");
+
+        s.db.execute_batch(&format!("DROP TABLE sync_conflicts; {}", ddl.replace(" CHECK (0)", "")))
+            .unwrap();
+        s.apply_remote(&[theirs], Some(2), &[]).unwrap();
+        assert_eq!(kept(&s), vec![("replaced".into(), "mine".into())], "kept exactly once");
+    }
+
+    /// A pending row is a whole node image, queued for a completion just as for typing.
+    /// Only a CONTENT edit is this device's text to keep.
+    #[test]
+    fn a_structure_only_pending_row_keeps_nothing() {
+        let (mut s, a, _) = shared_node();
+        s.toggle_completed(a).unwrap();
+        assert_eq!(s.outbox_count(), 1, "the completion is queued…");
+        assert_eq!(s.edit_mark(a), None, "…but it is no text edit");
+        let at = s.get(a).unwrap().updated_at;
+        s.apply_remote(&[WireOp::upsert(version(&s, a, "retyped there", at + 1_000))], Some(2), &[])
+            .unwrap();
+        assert_eq!(s.get(a).unwrap().text, "retyped there");
+        assert!(kept(&s).is_empty(), "completion against a retype is no conflict");
+    }
+
+    /// Switching sync back on re-offers every node; a re-offer is no edit.
+    #[test]
+    fn a_reoffered_row_keeps_nothing() {
+        let (mut s, a, t0) = shared_node();
+        s.set_sync_enabled(false).unwrap();
+        s.set_sync_enabled(true).unwrap();
+        assert!(s.outbox_count() >= 1, "re-offered");
+        s.apply_remote(&[WireOp::upsert(version(&s, a, "theirs", t0 + 5_000))], Some(2), &[])
+            .unwrap();
+        assert!(kept(&s).is_empty());
+    }
+
+    /// An edit made while sync was switched off is weighed like any other once it is on.
+    #[test]
+    fn an_edit_made_while_off_is_kept() {
+        let (mut s, a, _) = shared_node();
+        s.set_sync_enabled(false).unwrap();
+        s.set_text(a, "typed while off".into(), None, None, None).unwrap();
+        s.set_sync_enabled(true).unwrap();
+        let at = s.get(a).unwrap().updated_at;
+        s.apply_remote(&[WireOp::upsert(version(&s, a, "theirs", at + 1_000))], Some(2), &[])
+            .unwrap();
+        assert_eq!(kept(&s), vec![("replaced".into(), "typed while off".into())]);
+    }
+
+    /// attack-data M3: the base of an edit made while off is the clock it was REALLY made
+    /// on — not the moment sync was switched off. Another device's edit stamped between
+    /// the two, accepted by the hub while this Mac was off, is kept when this Mac's newer
+    /// edit overwrites it.
+    #[test]
+    fn a_remote_edit_stamped_before_the_switch_off_is_kept() {
+        let (mut s, a, t0) = shared_node();
+        s.set_sync_enabled(false).unwrap();
+        tick();
+        s.set_text(a, "mac, offline".into(), None, None, None).unwrap();
+        s.set_sync_enabled(true).unwrap();
+        let ipad = version(&s, a, "ipad, earlier", t0 + 1);
+        s.apply_remote(&[WireOp::upsert(ipad)], Some(2), &[]).unwrap();
+        assert_eq!(s.get(a).unwrap().text, "mac, offline", "the newer edit stands");
+        assert_eq!(kept(&s), vec![("overwritten".into(), "ipad, earlier".into())]);
+    }
+
+    /// Once the edit has been replaced, a SECOND remote change (in the same page here, so
+    /// the mark is still in hand) replaces text that was never this device's.
+    #[test]
+    fn a_second_remote_change_keeps_no_second_entry() {
+        let (mut s, a, _) = shared_node();
+        s.set_text(a, "mine".into(), None, None, None).unwrap();
+        let at = s.get(a).unwrap().updated_at;
+        let one = version(&s, a, "theirs one", at + 1_000);
+        let two = version(&s, a, "theirs two", at + 2_000);
+        s.apply_remote(&[WireOp::upsert(one), WireOp::upsert(two)], Some(3), &[]).unwrap();
+        assert_eq!(s.get(a).unwrap().text, "theirs two");
+        assert_eq!(kept(&s), vec![("replaced".into(), "mine".into())]);
+        s.apply_remote(&[WireOp::upsert(version(&s, a, "theirs three", at + 3_000))], Some(4), &[])
+            .unwrap();
+        assert_eq!(kept(&s).len(), 1);
+    }
+
+    /// The push-answer race: this device's push LOST, and the winner comes back as the
+    /// `current` of the very row the answer is clearing — still this device's lost edit.
+    #[test]
+    fn a_push_current_that_beats_the_edit_keeps_it() {
+        let (mut s, a, _) = shared_node();
+        s.set_text(a, "mine".into(), None, None, None).unwrap();
+        let at = s.get(a).unwrap().updated_at;
+        let clear: Vec<(Uuid, i64)> = s.outbox_batch(10).unwrap().iter().map(|r| (r.node_id, r.queued_at)).collect();
+        let current = version(&s, a, "theirs", at + 1_000);
+        s.apply_push_answer(&[WireOp::upsert(current)], &[], &clear, &[], &Accepted::default())
+            .unwrap();
+        assert_eq!(s.outbox_count(), 0, "answered");
+        assert_eq!(kept(&s), vec![("replaced".into(), "mine".into())]);
+    }
+
+    #[test]
+    fn a_remote_delete_of_an_edited_node_keeps_it() {
+        let (mut s, a, _) = shared_node();
+        // An untouched node deleted elsewhere keeps nothing.
+        let (_, b) = s.append_root(NodeKind::BulletPoint).unwrap();
+        let b = b.new_node.unwrap();
+        push_accepted(&mut s, 2);
+        s.apply_remote(&[], Some(2), &[]).unwrap();
+        s.set_text(a, "mine".into(), None, None, None).unwrap();
+        let at = s.get(a).unwrap().updated_at;
+        s.apply_remote(
+            &[WireOp::Delete { id: a, deleted_at: at + 1_000 }, WireOp::Delete { id: b, deleted_at: at + 1_000 }],
+            Some(3),
+            &[],
+        )
+        .unwrap();
+        assert!(s.get(a).is_none() && s.get(b).is_none());
+        assert_eq!(kept(&s), vec![("deleted".into(), "mine".into())]);
+        let c = &s.conflicts().unwrap()[0];
+        assert_eq!((c.won_text.as_ref(), c.won_at), (None, Some(at + 1_000)));
+        assert_eq!(s.edit_mark(a), None);
+    }
+
+    /// The winning device: an edit this device never saw, which its own newer pending
+    /// edit is about to overwrite at the hub, is kept here — the only place it still exists.
+    #[test]
+    fn an_incoming_edit_our_pending_edit_will_overwrite_is_kept() {
+        let (mut s, a, t0) = shared_node();
+        tick();
+        s.set_text(a, "mine, newer".into(), None, None, None).unwrap();
+        let mine_at = s.get(a).unwrap().updated_at;
+        let theirs = version(&s, a, "theirs, older", t0 + 1);
+        s.apply_remote(&[WireOp::upsert(theirs)], Some(2), &[]).unwrap();
+        assert_eq!(s.get(a).unwrap().text, "mine, newer");
+        assert_eq!(kept(&s), vec![("overwritten".into(), "theirs, older".into())]);
+        let c = &s.conflicts().unwrap()[0];
+        assert_eq!((c.lost_at, c.won_text.as_deref(), c.won_at), (t0 + 1, Some("mine, newer"), Some(mine_at)));
+    }
+
+    /// A version at or below what this device had already seen is not news: another
+    /// device's move carrying the old shared text (a server-filed row, say) keeps nothing.
+    #[test]
+    fn an_echo_of_our_own_accepted_text_is_not_a_conflict() {
+        let (mut s, a, t0) = shared_node();
+        s.set_text(a, "mine".into(), None, None, None).unwrap();
+        let mut moved = version(&s, a, "shared", t0);
+        moved.is_highlighted = true;
+        moved.structure_updated_at = t0 + 10_000;
+        s.apply_remote(&[WireOp::upsert(moved)], Some(2), &[]).unwrap();
+        assert!(s.get(a).unwrap().is_highlighted, "the move landed");
+        assert_eq!(s.get(a).unwrap().text, "mine");
+        assert!(kept(&s).is_empty());
+    }
+
+    #[test]
+    fn after_a_capture_a_structure_edit_clears_the_mark() {
+        let (mut s, a, _) = shared_node();
+        s.set_text(a, "mine".into(), None, None, None).unwrap();
+        let at = s.get(a).unwrap().updated_at;
+        s.apply_remote(&[WireOp::upsert(version(&s, a, "theirs", at + 1_000))], Some(2), &[])
+            .unwrap();
+        assert_eq!(kept(&s).len(), 1);
+        // A completion here re-queues the node with THEIR text in its image…
+        s.toggle_completed(a).unwrap();
+        // …and a later change to that text elsewhere is not this device's loss.
+        s.apply_remote(&[WireOp::upsert(version(&s, a, "theirs again", at + 2_000))], Some(3), &[])
+            .unwrap();
+        assert_eq!(kept(&s).len(), 1);
+    }
+
+    /// A typing burst is many commits: the mark keeps the clock the FIRST was made on top
+    /// of, so a version stamped anywhere since still reads as unseen.
+    #[test]
+    fn typing_on_keeps_the_original_base() {
+        let (mut s, a, t0) = shared_node();
+        for t in ["m", "mi", "min"] {
+            s.set_text(a, t.into(), None, None, None).unwrap();
+            tick();
+        }
+        let m = s.edit_mark(a).unwrap();
+        assert_eq!(m.base, t0, "the pre-edit clock");
+        assert_eq!(m.local_at, Some(s.get(a).unwrap().updated_at));
+    }
+
+    /// attack-data M1: the hub took this device's first draft (a partial merge: its text
+    /// with another device's completion) while the user went on typing. The repair that
+    /// echoes the first draft is this device's own — not "another device's edit".
+    #[test]
+    fn typing_through_an_accepted_push_records_the_accepted_draft() {
+        let (mut s, a, _) = shared_node();
+        s.set_text(a, "draft 1".into(), None, None, None).unwrap();
+        let sent = s.outbox_batch(10).unwrap();
+        let guard: Vec<(Uuid, i64)> = sent.iter().map(|r| (r.node_id, r.queued_at)).collect();
+        let draft1 = s.get(a).unwrap().clone();
+        tick();
+        s.set_text(a, "draft 2".into(), None, None, None).unwrap(); // during the push
+        let mut current = WireNode::from(&draft1);
+        current.is_completed = true; // another device's completion, merged in
+        current.structure_updated_at = draft1.updated_at + 5_000;
+        let accepted = Accepted { nodes: vec![(a, draft1.updated_at)], templates: vec![], until_seq: 7 };
+        s.apply_push_answer(&[WireOp::upsert(current)], &[], &guard, &[], &accepted).unwrap();
+        assert_eq!(s.get(a).unwrap().text, "draft 2");
+        assert!(s.get(a).unwrap().is_completed);
+        assert!(kept(&s).is_empty(), "draft 1 is this device's own: {:?}", kept(&s));
+        assert_eq!(s.outbox_count(), 1, "draft 2 is still owed");
+    }
+
+    /// attack-data M2, the mirror of the push-answer race: this device's newer edit was
+    /// accepted (and its row cleared) before its pull ever saw the older concurrent edit,
+    /// which reached the hub just before it. The next pull brings that edit; it is kept.
+    #[test]
+    fn an_older_edit_that_reached_the_hub_first_is_kept_after_our_push_clears() {
+        let (mut s, a, t0) = shared_node();
+        tick();
+        s.set_text(a, "studio, newer".into(), None, None, None).unwrap();
+        push_accepted(&mut s, 10);
+        assert_eq!(s.outbox_count(), 0, "cleared…");
+        assert!(s.edit_mark(a).is_some(), "…but the mark waits for the pull to pass seq 10");
+        let mac = version(&s, a, "mac, older", t0 + 1);
+        s.apply_remote(&[WireOp::upsert(mac)], Some(10), &[]).unwrap();
+        assert_eq!(kept(&s), vec![("overwritten".into(), "mac, older".into())]);
+        assert_eq!(s.edit_mark(a), None, "settled at 10 and let go");
+    }
+
+    /// The edit was accepted and then a device that SAW it edited again: an ordinary
+    /// sequential change, not a conflict — the accepted list is what says so.
+    #[test]
+    fn a_later_edit_from_a_device_that_saw_ours_is_not_a_conflict() {
+        let (mut s, a, _) = shared_node();
+        s.set_text(a, "mine".into(), None, None, None).unwrap();
+        let at = s.get(a).unwrap().updated_at;
+        push_accepted(&mut s, 5);
+        s.apply_remote(&[WireOp::upsert(version(&s, a, "theirs, later", at + 1_000))], Some(6), &[])
+            .unwrap();
+        assert_eq!(s.get(a).unwrap().text, "theirs, later");
+        assert!(kept(&s).is_empty());
+    }
+
+    /// attack-data minor 4: a kept version is SEEN from then on — another copy of it (the
+    /// same device's later completion, carrying the same text) does not bring a dismissed
+    /// entry back.
+    #[test]
+    fn a_dismissed_overwritten_entry_does_not_come_back() {
+        let (mut s, a, t0) = shared_node();
+        tick();
+        s.set_text(a, "mine, newer".into(), None, None, None).unwrap();
+        let theirs = version(&s, a, "theirs, older", t0 + 1);
+        s.apply_remote(&[WireOp::upsert(theirs.clone())], Some(2), &[]).unwrap();
+        assert_eq!(kept(&s).len(), 1);
+        assert_eq!(s.dismiss_all_conflicts().unwrap(), 1);
+        let mut completed = theirs;
+        completed.is_completed = true;
+        completed.structure_updated_at = t0 + 9_000;
+        s.apply_remote(&[WireOp::upsert(completed)], Some(3), &[]).unwrap();
+        assert!(s.get(a).unwrap().is_completed);
+        assert!(kept(&s).is_empty(), "dismissed stays dismissed");
+    }
+
+    /// A local edit whose clock is BEHIND what it was made on (another device's clock runs
+    /// fast) loses at the hub — and is still recognised as this device's edit when the
+    /// winner comes back: the mark matches the live clock, it never compares against it.
+    #[test]
+    fn a_local_edit_clocked_behind_its_base_is_still_kept() {
+        let (mut s, a, _) = shared_node();
+        let future = now_ms() + 60_000;
+        s.apply_remote(&[WireOp::upsert(version(&s, a, "fast clock", future))], Some(2), &[])
+            .unwrap();
+        s.set_text(a, "mine, slow clock".into(), None, None, None).unwrap();
+        assert!(s.get(a).unwrap().updated_at < future);
+        let clear: Vec<(Uuid, i64)> = s.outbox_batch(10).unwrap().iter().map(|r| (r.node_id, r.queued_at)).collect();
+        let current = version(&s, a, "fast clock", future);
+        s.apply_push_answer(&[WireOp::upsert(current)], &[], &clear, &[], &Accepted::default())
+            .unwrap();
+        assert_eq!(kept(&s), vec![("replaced".into(), "mine, slow clock".into())]);
+    }
+
+    /// A local delete lets go of the node's mark; an undo that brings content back marks
+    /// it again (the restamped content is a local edit).
+    #[test]
+    fn a_local_delete_drops_the_mark_and_an_undo_marks_again() {
+        let (mut s, a, t0) = shared_node();
+        s.set_text(a, "mine".into(), None, None, None).unwrap();
+        assert!(s.edit_mark(a).is_some());
+        s.delete(a).unwrap();
+        assert_eq!(s.edit_mark(a), None);
+        s.undo().unwrap();
+        let m = s.edit_mark(a).expect("the restored node is marked");
+        assert_eq!(m.base, 0, "it reappeared");
+        assert!(m.local_at.unwrap() > t0);
+    }
+
+    /// A never-configured store keeps no marks at all.
+    #[test]
+    fn an_unconfigured_store_marks_nothing() {
+        let mut s = mem_store();
+        let (_, a) = s.append_root(NodeKind::BulletPoint).unwrap();
+        let a = a.new_node.unwrap();
+        s.set_text(a, "local only".into(), None, None, None).unwrap();
+        assert_eq!(s.edit_mark(a), None);
+    }
+
+    // Templates: the same rules over (name, body) under one clock.
+
+    fn template_version(s: &Store, id: &str, body: &str, at: i64) -> WireTemplate {
+        let mut t = crate::templates::get_wire(&s.db, id).unwrap().unwrap();
+        t.body = body.into();
+        t.updated_at = at;
+        t
+    }
+
+    /// A Seeded store with one template both devices have, settled: (store, id, clock).
+    fn shared_template() -> (Store, String, i64) {
+        let mut s = sync_store();
+        let t = saved(s.save_template(None, "Plan", "shared body", None).unwrap());
+        let rows: Vec<(String, i64)> =
+            s.template_outbox_batch(10).unwrap().into_iter().map(|r| (r.template_id, r.queued_at)).collect();
+        let at = wire(&t, &s).updated_at;
+        let accepted = Accepted { nodes: vec![], templates: vec![(t.id.clone(), at)], until_seq: 1 };
+        s.apply_push_answer(&[], &[], &[], &rows, &accepted).unwrap();
+        s.apply_remote(&[], Some(1), &[]).unwrap();
+        tick();
+        (s, t.id, at)
+    }
+
+    #[test]
+    fn a_template_save_replaced_by_a_newer_one_is_kept() {
+        let (mut s, id, _) = shared_template();
+        s.save_template(Some(&id), "Plan", "my body", None).unwrap();
+        let at = crate::templates::get_wire(&s.db, &id).unwrap().unwrap().updated_at;
+        let theirs = TemplateOp::Upsert { template: template_version(&s, &id, "their body", at + 1_000) };
+        s.apply_remote_with_templates(&[], &[theirs], Some(2), &[], &[]).unwrap();
+        assert_eq!(kept(&s), vec![("replaced".into(), "Plan".into())]);
+        assert_eq!(s.conflicts().unwrap()[0].lost_note, "my body");
+        assert_eq!(s.conflicts().unwrap()[0].record, "template");
+    }
+
+    #[test]
+    fn a_template_push_current_that_beats_the_save_is_kept() {
+        let (mut s, id, _) = shared_template();
+        s.save_template(Some(&id), "Plan", "my body", None).unwrap();
+        let at = crate::templates::get_wire(&s.db, &id).unwrap().unwrap().updated_at;
+        let rows: Vec<(String, i64)> =
+            s.template_outbox_batch(10).unwrap().into_iter().map(|r| (r.template_id, r.queued_at)).collect();
+        let current = TemplateOp::Upsert { template: template_version(&s, &id, "their body", at + 1_000) };
+        s.apply_push_answer(&[], &[current], &[], &rows, &Accepted::default()).unwrap();
+        assert_eq!(s.template_outbox_count(), 0);
+        assert_eq!(kept(&s), vec![("replaced".into(), "Plan".into())]);
+    }
+
+    #[test]
+    fn a_remote_delete_of_a_saved_template_is_kept() {
+        let (mut s, id, _) = shared_template();
+        s.save_template(Some(&id), "Plan", "my body", None).unwrap();
+        let at = crate::templates::get_wire(&s.db, &id).unwrap().unwrap().updated_at;
+        let gone = TemplateOp::Delete { id: id.clone(), deleted_at: at + 1_000 };
+        s.apply_remote_with_templates(&[], &[gone], Some(2), &[], &[]).unwrap();
+        assert!(s.template(&id).unwrap().is_none());
+        assert_eq!(kept(&s), vec![("deleted".into(), "Plan".into())]);
+    }
+
+    #[test]
+    fn an_older_template_save_our_save_will_overwrite_is_kept() {
+        let (mut s, id, t0) = shared_template();
+        tick();
+        s.save_template(Some(&id), "Plan", "my body, newer", None).unwrap();
+        let theirs = TemplateOp::Upsert { template: template_version(&s, &id, "their body, older", t0 + 1) };
+        s.apply_remote_with_templates(&[], &[theirs], Some(2), &[], &[]).unwrap();
+        assert_eq!(s.template(&id).unwrap().unwrap().body, "my body, newer");
+        assert_eq!(kept(&s), vec![("overwritten".into(), "Plan".into())]);
+        assert_eq!(s.conflicts().unwrap()[0].lost_note, "their body, older");
+    }
+
+    fn some_conflict(n: usize) -> persist::ConflictRow {
+        persist::ConflictRow {
+            record: "node",
+            record_id: format!("id-{n}"),
+            cause: "replaced",
+            lost_text: format!("lost {n}"),
+            lost_note: String::new(),
+            lost_at: n as i64,
+            won_text: Some("won".into()),
+            won_at: Some(n as i64 + 1),
+        }
+    }
+
+    fn keep(s: &mut Store, rows: Vec<persist::ConflictRow>) {
+        let mut plan = persist::ApplyPlan::local(Vec::new(), false, false);
+        plan.conflicts = rows;
+        persist::apply_plan(&mut s.db, plan).unwrap();
+    }
+
+    #[test]
+    fn dismiss_and_dismiss_all() {
+        let mut s = sync_store();
+        keep(&mut s, (0..3).map(some_conflict).collect());
+        let list = s.conflicts().unwrap();
+        assert_eq!(list.iter().map(|c| c.lost_text.as_str()).collect::<Vec<_>>(), ["lost 2", "lost 1", "lost 0"], "newest first");
+        let rev = s.conflicts_rev();
+        assert!(s.dismiss_conflict(list[1].id).unwrap());
+        assert!(!s.dismiss_conflict(list[1].id).unwrap(), "already gone");
+        assert!(s.conflicts_rev() > rev);
+        assert_eq!(s.conflict_count(), 2);
+        assert_eq!(s.dismiss_all_conflicts().unwrap(), 2);
+        assert_eq!(s.conflict_count(), 0);
+        // An identical entry is kept once.
+        keep(&mut s, vec![some_conflict(7), some_conflict(7)]);
+        assert_eq!(s.conflict_count(), 1);
+    }
+
+    /// The list is the user's, not the hub's: Leave keeps it, and so does a Join's wipe.
+    #[test]
+    fn the_conflicts_list_survives_join_and_leave() {
+        let dir = tempdir::TempDir::new("pf-join-conflicts").unwrap();
+        let mut s = configurable_store();
+        keep(&mut s, vec![some_conflict(1)]);
+        s.configure_sync(SyncPhase::Unconfigured, join_target(dir.path())).unwrap();
+        assert_eq!(s.conflict_count(), 1, "the Join's wipe kept it");
+        s.configure_sync(SyncPhase::JoinPending, SyncTarget::Leave).unwrap();
+        assert_eq!(s.conflict_count(), 1, "Leave kept it");
     }
 
     #[test]

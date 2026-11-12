@@ -954,13 +954,14 @@ pub fn run_cycle_with(
     let answers = template_answers(shipped_rows, &response.template_results, templates_queued);
     out.notice = answers.notice;
     let template_clear = answers.clear;
+    let accepted = accepted_by(&node_ops, shipped_rows, &response);
     let applied = {
         let mut store = state.lock().unwrap();
         if store.sync_epoch() != b.epoch {
             return Err(CycleError::Abandoned);
         }
         store
-            .apply_remote_with_templates(&repairs, &answers.repairs, None, &clear, &template_clear)
+            .apply_push_answer(&repairs, &answers.repairs, &clear, &template_clear, &accepted)
             .and_then(|d| {
                 // Still owed, but at the back of the queue — kept at the head they would
                 // fill every push's byte window and starve every template behind them.
@@ -988,6 +989,59 @@ pub fn run_cycle_with(
         return recover_from_snapshot(agent, state, &b, out, on_delta);
     }
     Ok(out)
+}
+
+/// Which of the versions this push carried the hub now HOLDS — the conflicts list's
+/// "accepted" (`store::Accepted`): an upsert answered `applied` with no `current`, or with
+/// a `current` carrying that very content at that very clock (a partial merge: its text
+/// stood, another device's move or completion came with it). A losing upsert, a tie lost,
+/// a clock-skew refusal and every delete are not.
+fn accepted_by(
+    node_ops: &[WireOp],
+    template_rows: &[crate::persist::TemplateOutboxRow],
+    response: &PushResponse,
+) -> crate::store::Accepted {
+    let sent: std::collections::HashMap<Uuid, &promptflow_core::wire::WireNode> = node_ops
+        .iter()
+        .filter_map(|op| match op {
+            WireOp::Upsert { node } => Some((node.id, &**node)),
+            WireOp::Delete { .. } => None,
+        })
+        .collect();
+    let mut out = crate::store::Accepted {
+        until_seq: response.latest_seq,
+        ..Default::default()
+    };
+    for r in &response.results {
+        let Some(n) = sent.get(&r.id) else { continue };
+        let took = match &r.current {
+            None => r.outcome != Outcome::Rejected,
+            Some(Current::Node(c)) => c.updated_at == n.updated_at && c.same_content(n),
+            Some(Current::Tombstone(_)) => false,
+        };
+        if took {
+            out.nodes.push((r.id, n.updated_at));
+        }
+    }
+    for r in &response.template_results {
+        let Some(t) = template_rows.iter().find_map(|row| match &row.op {
+            TemplateOp::Upsert { template } if template.id == r.id => Some(template),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let took = match &r.current {
+            None => r.outcome != Outcome::Rejected,
+            Some(promptflow_core::wire::TemplateCurrent::Template(c)) => {
+                c.updated_at == t.updated_at && c.name == t.name && c.body == t.body
+            }
+            Some(promptflow_core::wire::TemplateCurrent::Tombstone(_)) => false,
+        };
+        if took {
+            out.templates.push((r.id.clone(), t.updated_at));
+        }
+    }
+    out
 }
 
 /// What an answer says about the hub that gave it, weighed against what this device
