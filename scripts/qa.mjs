@@ -1065,6 +1065,21 @@ const fpDelta = async (ops) => {
 const fpRow = (text) => fp.locator(".node-row", { hasText: text }).first();
 
 const focusRest = await focusRows();
+
+// The pane's order is node data the STORE owns: dragging a row's handle commits
+// move_focus(dragged, after) and moves nothing itself (the stub records the invoke and
+// applies nothing, so the pane is still in its rest order for every check below).
+const paneDrag = await (async () => {
+  const handle = fp.locator(".focus-row", { hasText: "All done under here" }).locator(".focus-handle");
+  const from = await handle.boundingBox();
+  const top = await fp.locator(".focus-row").first().boundingBox();
+  await fp.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await fp.mouse.down();
+  await fp.mouse.move(top.x + 12, top.y + 2, { steps: 8 });
+  await fp.mouse.up();
+  await fp.waitForTimeout(100);
+  return fp.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "move_focus").map((c) => c.args));
+})();
 const focusStrays = await fp.evaluate(
   () => document.querySelectorAll(".focus-breadcrumb, .crumb, .crumb-sep").length,
 );
@@ -2730,6 +2745,7 @@ const checks = [
   ["parent glyph: the two all-done glyphs no longer paint the same fill", bulletDone.wedge !== checkboxDone.wedge],
   ["parent glyph: the bullet's last child is a pure HUE change (alpha unchanged)", alpha(bulletDone.wedge) === alpha(bulletHalf.wedge)],
   // --- focus pane: the Current Task line ---
+  ["focus: dragging a row's handle to the top commits move_focus(that row, null) — and nothing else", paneDrag.length === 1 && paneDrag[0].node === "fx3" && paneDrag[0].after === null],
   ["focus: the task is the first LEAF, not the first child", focusRest[0].task === "Child 1"],
   ["focus: …under the pinned node's own accent title", focusRest[0].title === "Example"],
   ["focus: the task is white, the title is not", white(focusRest[0].taskColor) && !white(focusRest[0].titleColor)],
