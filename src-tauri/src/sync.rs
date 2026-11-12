@@ -2391,19 +2391,36 @@ fn auth_headers(cfg: &SyncConfig) -> Vec<(&'static str, String)> {
 
 /// Turn a transport or status failure into something the settings panel can show a human
 /// without them having to know what a 403 is.
+///
+/// Cloudflare answers for an origin it cannot reach with a status of its own — 520–527 (an
+/// unknown error, the server down, a timeout, unreachable, TLS) and 530 (the tunnel is not
+/// connected: cloudflared on the mini is down) — and a whole HTML page as the body. Those
+/// read as the hub not answering, like a 502–504. Any other refusal's body is shown only
+/// when it is the hub's own error or a line of plain text, never markup: health and push
+/// errors once carried the first 200 characters of Cloudflare's page.
 fn explain(status: u16, body: &str) -> String {
     match status {
         401 => "sync credentials rejected — check the bearer token".into(),
         403 => "Cloudflare Access refused the request — check the service token (it expires yearly)".into(),
         413 => "a single change is larger than the sync server will accept".into(),
-        502 | 503 | 504 => "the sync server is not answering — it may be down or the office may be offline".into(),
-        _ => {
-            let detail = serde_json::from_str::<ErrorResponse>(body)
-                .map(|e| e.error)
-                .unwrap_or_else(|_| body.chars().take(200).collect());
-            format!("sync failed ({status}): {detail}")
+        502..=504 | 520..=527 | 530 => {
+            "the sync server is not answering — it may be down or the office may be offline".into()
         }
+        _ => format!("sync failed ({status}): {}", body_detail(body)),
     }
+}
+
+/// What a refusal's body says, fit to show: the hub's own error, else a line of plain text
+/// (whitespace folded, 200 characters at most), else nothing — never a page of markup.
+fn body_detail(body: &str) -> String {
+    if let Ok(e) = serde_json::from_str::<ErrorResponse>(body) {
+        return e.error;
+    }
+    let t = body.trim();
+    if t.starts_with('<') || t.to_ascii_lowercase().contains("<html") {
+        return String::new();
+    }
+    t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect()
 }
 
 /// `/v1/changes`, with the device report beside the cursor (an older hub ignores it: its
@@ -3508,6 +3525,29 @@ mod tests {
         assert!(matches!(health_fail(500, hub_body), HealthFail::Message(m) if m.contains("unauthorized")));
         let agent = agent();
         assert_eq!(agent.config().max_redirects(), 0, "the sync agent follows no redirect");
+    }
+
+    /// The review's Cloudflare case: a 52x or 530 page (the tunnel down, the origin
+    /// unreachable) is the hub not answering, in a phrase — in health (Seed, Join, Copy
+    /// pairing code, a paste) and in a push alike — and no other refusal shows markup.
+    #[test]
+    fn cloudflare_pages_read_as_the_hub_not_answering_and_no_error_shows_markup() {
+        let page = "<!DOCTYPE html>\n<html><head><title>pf-sync.ryan-div.com | 530: Origin DNS error</title></head><body>Error 1033 Ray ID: 8f…</body></html>";
+        let phrase = "the sync server is not answering — it may be down or the office may be offline";
+        for status in [502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 530] {
+            assert_eq!(explain(status, page), phrase, "{status}");
+            assert_eq!(health_fail(status, page), HealthFail::Message(phrase.into()), "{status}");
+        }
+        // Another status's page: the status, never the page.
+        assert_eq!(explain(500, page), "sync failed (500): ");
+        assert_eq!(explain(418, "  <HTML>teapot</HTML>"), "sync failed (418): ");
+        // The hub's own words, and a short plain line, still come through.
+        let hub = r#"{"protocolVersion":1,"error":"malformed push"}"#;
+        assert_eq!(explain(400, hub), "sync failed (400): malformed push");
+        assert_eq!(explain(422, "Failed to deserialize\n  the JSON body"), "sync failed (422): Failed to deserialize the JSON body");
+        assert_eq!(explain(500, &"x".repeat(500)).len(), "sync failed (500): ".len() + 200);
+        // …and the pull's bodiless form is as it was.
+        assert_eq!(explain(500, ""), "sync failed (500): ");
     }
 
     /// D8.17: a 428 body names the hub's own kill count (cascades included) and threshold;
