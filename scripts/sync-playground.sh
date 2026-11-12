@@ -115,15 +115,24 @@ down() {
 # ATTENDED ONLY: a device's store in the real app (a debug build — never the release
 # bundle, which shares Ryan's WebKit data). The app writes its OWN namespaced keychain item
 # when you paste the bearer (printed here) into Settings ▸ Sync; this script never runs
-# `security`. One GUI per store (the driver refuses a store whose gui.pid is alive). Vite
-# can serve one dev app at a time on 1420, so a SECOND device's GUI runs the already-built
-# debug binary against the first one's dev server. Both GUIs share the dev binary's
-# LocalStorage (~/Library/WebKit/promptflow-tauri/): window layout, not data.
+# `security`. One GUI per store: a second `gui` on a store whose gui.pid is alive is refused
+# here, and the driver refuses it too. Vite can serve one dev app at a time on 1420, so a
+# SECOND device's GUI runs the already-built debug binary against the first one's dev
+# server. Both GUIs share the dev binary's LocalStorage (~/Library/WebKit/promptflow-tauri/):
+# window layout, not data. `PF_PLAYGROUND_GUI_DRY=1` prints what it would launch instead —
+# how `check` tests the refusal without ever opening a window.
 gui() {
-  local dev="$1" store ns
+  local dev="$1" store ns pid
   [[ "$dev" =~ ^[a-z0-9]{1,8}$ ]] || die "a device name"
   store="$DIR/$dev/promptflow.sqlite"
   [ -f "$store" ] || die "no device $dev — run: $0 $dev init"
+  if pid=$(cat "$DIR/$dev/gui.pid" 2>/dev/null) && [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+    die "$dev's GUI is already running (pid $pid) — one process per store"
+  fi
+  if [ "${PF_PLAYGROUND_GUI_DRY:-}" = 1 ]; then
+    echo "would launch the app on $store"
+    return 0
+  fi
   # A namespace per playground directory AND device: a stale bearer from an older
   # playground's hub cannot be picked up.
   ns="pf-playground-$dev-$(printf '%s' "$DIR" | shasum -a 256 | cut -c1-8)"
@@ -234,19 +243,37 @@ check_body() {
   j "$stats" '.integrity.orphan_repairs == 0'
 
   echo "--- privacy: neither body holds outline text, a template name or the bearer"
-  local bodies bearer
+  local bodies bearer templates names=0
   bodies="$health $stats"
   bearer=$(cat "$(info_get bearer_file)")
   if printf '%s' "$bodies" | grep -F -q "PFCANARY"; then echo "FAILED: outline text on the status surface"; exit 1; fi
   if printf '%s' "$bodies" | grep -F -q "$bearer"; then echo "FAILED: the bearer on the status surface"; exit 1; fi
+  # Read first, so a failing driver fails the check (a `< <(…)` would not), and count what
+  # was tested: a loop over nothing proves nothing.
+  templates=$(drive a templates)
   while IFS=$'\t' read -r _ name; do
     [ -n "$name" ] || continue
+    names=$((names + 1))
     if printf '%s' "$bodies" | grep -F -q "$name"; then echo "FAILED: template name '$name' on the status surface"; exit 1; fi
-  done < <(drive a templates)
-  ok "no outline text, template name or bearer"
+  done <<< "$templates"
+  [ "$names" -gt 0 ] || { echo "FAILED: the template-name check tested no name at all"; exit 1; }
+  ok "no outline text, $names template names or the bearer"
 
   echo "--- 6. Phase 6's tools: verify a against the hub; adopt a copy as a fresh device"
   a verify
+  # verify compares EVERY field: a note, or a style range, that differs must fail it.
+  local out
+  a note "$X" "PFCANARY-a-note-the-hub-has-not-seen"
+  if out=$(drive a verify 2>&1); then echo "FAILED: verify missed a note that differs"; exit 1; fi
+  printf '%s\n' "$out" | grep -q "note" || { echo "FAILED: verify did not name the note: $out"; exit 1; }
+  a sync
+  a verify
+  a bold "$X"
+  if out=$(drive a verify 2>&1); then echo "FAILED: verify missed a style range that differs"; exit 1; fi
+  printf '%s\n' "$out" | grep -q "boldRanges" || { echo "FAILED: verify did not name boldRanges: $out"; exit 1; }
+  a sync
+  a verify
+  ok "verify fails on a note or a style range alone, and names the field"
   mkdir -p "$DIR/c"
   cp "$DIR/a/promptflow.sqlite" "$DIR/c/promptflow.sqlite"
   [ ! -f "$DIR/a/promptflow.sqlite-wal" ] || cp "$DIR/a/promptflow.sqlite-wal" "$DIR/c/promptflow.sqlite-wal"
@@ -256,6 +283,22 @@ check_body() {
   drive c expect-conflicts 0
   drive c expect-text "$X" "PFCANARY-B-offline"
   ok "the copy is a never-configured device with the same outline"
+  # A hard link is not a copy: adopt refuses it (canonicalize cannot see one).
+  mkdir -p "$DIR/d"
+  ln "$DIR/c/promptflow.sqlite" "$DIR/d/promptflow.sqlite"
+  if drive d adopt >/dev/null 2>&1; then echo "FAILED: adopt took a hard link to another store"; exit 1; fi
+  drive c expect-pending 0
+  rm -f "$DIR/d/promptflow.sqlite"
+  ok "adopt refuses a hard link"
+
+  echo "--- one GUI per store: a second gui on a store whose GUI is running is refused"
+  sleep 300 & local holder=$!
+  echo "$holder" > "$DIR/b/gui.pid"
+  if ( PF_PLAYGROUND_GUI_DRY=1 gui b ) >/dev/null 2>&1; then echo "FAILED: a second GUI on b was not refused"; kill "$holder"; exit 1; fi
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null || true
+  rm -f "$DIR/b/gui.pid"
+  ( PF_PLAYGROUND_GUI_DRY=1 gui b ) >/dev/null || { echo "FAILED: gui b refused with no GUI running"; exit 1; }
+  ok "a second GUI is refused; a first would launch"
 
   echo "--- the status surface, as scripts/sync-status.sh prints it"
   "$REPO/scripts/sync-status.sh" --stats "$STATUS_URL"

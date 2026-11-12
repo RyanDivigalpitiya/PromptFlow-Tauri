@@ -10,14 +10,16 @@
 //!   sync_playground DIR DEV init [--label L] [--welcome]
 //!   sync_playground DIR DEV seed | join | leave    (seed and join sync until quiet)
 //!   sync_playground DIR DEV add TEXT               prints the new node's id, only
-//!   sync_playground DIR DEV edit ID TEXT | complete ID
+//!   sync_playground DIR DEV edit ID TEXT | note ID TEXT | bold ID | complete ID
 //!   sync_playground DIR DEV sync [--confirm-deletes]   cycles until quiet (≤ 20)
 //!   sync_playground DIR DEV show | templates | conflicts | dismiss CONFLICT-ID
 //!   sync_playground DIR DEV expect-text ID TEXT | expect-completed ID true|false
 //!   sync_playground DIR DEV expect-conflict ID LOST [CAUSE] | expect-conflicts N
 //!   sync_playground DIR DEV expect-pending N
 //!   sync_playground DIR DEV adopt [--focus-order FILE]  a COPY placed at DIR/DEV/promptflow.sqlite
-//!   sync_playground DIR DEV verify                 the hub's snapshot == this store, per id
+//!   sync_playground DIR DEV verify                 the hub's snapshot == this store: every
+//!                                                  WireNode field per id (clocks included),
+//!                                                  every WireTemplate field per id
 //!
 //! Exit codes: 0 ok · 1 an expectation failed · 2 usage or a refusal · 3 a sync error.
 //!
@@ -277,6 +279,10 @@ fn one_line(s: &str) -> String {
 /// "file:…?mode=ro" "VACUUM INTO …"`) into a never-configured playground device: every
 /// `sync.*` setting, both outboxes, the edit marks, the conflicts list and the retired ids
 /// go, and the device id is minted afresh — a copy must never sync as its original.
+///
+/// It refuses a file with more than one hard link: `canonicalize` sees through a symlink
+/// but not a hard link, and a store `ln`'d into the playground from the real one (the same
+/// APFS volume) would otherwise have its sync settings, outboxes and marks deleted HERE.
 fn adopt(ddir: &Path) {
     let file = ddir.join("promptflow.sqlite");
     if !file.is_file() {
@@ -286,6 +292,16 @@ fn adopt(ddir: &Path) {
     let library = real_home().join("Library");
     if real.starts_with(library.canonicalize().unwrap_or(library)) {
         usage("that file resolves under ~/Library — adopt only a copy");
+    }
+    {
+        use std::os::unix::fs::MetadataExt;
+        let links = std::fs::metadata(&real).map(|m| m.nlink()).unwrap_or(0);
+        if links != 1 {
+            usage(&format!(
+                "{} has {links} hard links — it may BE another store, not a copy of one; adopt only a copy (sqlite3 … \"VACUUM INTO …\")",
+                real.display()
+            ));
+        }
     }
     let db = rusqlite::Connection::open(&real).unwrap_or_else(|e| usage(&format!("{e}")));
     db.execute(
@@ -300,9 +316,14 @@ fn adopt(ddir: &Path) {
     drop(db);
 }
 
-/// `verify`: the hub's snapshot against this store, per id — parent, position, kind,
-/// completion, pin, focus position, stage and text — then templates (id, name, body), no
-/// tombstones, and no orphan repairs on the status surface. Phase 6's check after a seed.
+/// `verify`: the hub's snapshot against this store, per id — EVERY `WireNode` field: parent,
+/// position, kind, text, note, the three style-range arrays, completion and `completed_at`,
+/// pin, focus position, stage, `prefers_executing`, `created_at` and both clocks (a whole
+/// `WireNode` compare, so a field added there is compared with no change here) — then every
+/// template, whole (id, name, body, `created_at`, `updated_at`), no tombstones, and no orphan
+/// repairs on the status surface. Phase 6's check after a seed: a hub that dropped a note or
+/// a `prefersExecuting` on its way through (CLAUDE.md, *A new wire field needs a hub
+/// redeploy*) fails it.
 fn verify(store: &Store, i: &Info, sec: &Secrets) {
     let agent = client::agent();
     let get = |url: &str, auth: bool| -> serde_json::Value {
@@ -326,24 +347,24 @@ fn verify(store: &Store, i: &Info, sec: &Secrets) {
             problems.push(format!("{} is not on the hub", n.id));
             continue;
         };
-        let here = (n.parent, n.position, n.kind, n.is_completed, n.is_highlighted, n.focus_position, n.stage, &n.text);
-        let there = (h.parent, h.position, h.kind, h.is_completed, h.is_highlighted, h.focus_position, h.stage, &h.text);
-        if here != there {
-            problems.push(format!("{} differs: here {here:?}, hub {there:?}", n.id));
+        let here = promptflow_core::wire::WireNode::from(n);
+        if here != **h {
+            problems.push(format!("{} differs in {}: here {here:?}, hub {h:?}", n.id, differing_fields(&here, h).join(", ")));
         }
     }
-    let mut mine: Vec<(String, String, String)> = store
-        .templates_wire()
-        .unwrap()
-        .into_iter()
-        .map(|t| (t.id, t.name, t.body))
-        .collect();
-    let mut theirs: Vec<(String, String, String)> =
-        snap.templates.into_iter().map(|t| (t.id, t.name, t.body)).collect();
-    mine.sort();
-    theirs.sort();
-    if mine != theirs {
-        problems.push(format!("templates differ: {} here, {} on the hub", mine.len(), theirs.len()));
+    let mut mine = store.templates_wire().unwrap();
+    let mut theirs = snap.templates;
+    mine.sort_by(|a, b| a.id.cmp(&b.id));
+    theirs.sort_by(|a, b| a.id.cmp(&b.id));
+    if mine.len() != theirs.len() {
+        problems.push(format!("{} templates here, {} on the hub", mine.len(), theirs.len()));
+    }
+    for t in &mine {
+        match theirs.iter().find(|x| x.id == t.id) {
+            None => problems.push(format!("template {} is not on the hub", t.id)),
+            Some(x) if x != t => problems.push(format!("template {} differs: here {t:?}, hub {x:?}", t.id)),
+            Some(_) => {}
+        }
     }
     let health = get(&format!("{}/v1/health", i.url), true);
     if health["tombstones"] != 0 {
@@ -356,7 +377,18 @@ fn verify(store: &Store, i: &Info, sec: &Secrets) {
     if !problems.is_empty() {
         fail(&problems.join("\n  "));
     }
-    println!("verified: {} nodes and {} templates match the hub, parent for parent", local.len(), mine.len());
+    println!("verified: {} nodes and {} templates match the hub, field for field", local.len(), mine.len());
+}
+
+/// The names of the `WireNode` fields that differ — read off the JSON, so a field added to
+/// `WireNode` is named here with no change.
+fn differing_fields(a: &promptflow_core::wire::WireNode, b: &promptflow_core::wire::WireNode) -> Vec<String> {
+    let (a, b) = (serde_json::to_value(a).unwrap(), serde_json::to_value(b).unwrap());
+    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else { return vec!["?".into()] };
+    let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    keys.into_iter().filter(|k| a.get(*k) != b.get(*k)).cloned().collect()
 }
 
 fn main() {
@@ -462,6 +494,23 @@ fn main() {
             let (id, text) = (uuid_arg(arg(0)), arg(1).to_string());
             with(&mut |s| {
                 s.set_text(id, text.clone(), None, None, None).unwrap_or_else(|e| usage(&e));
+            });
+            tick();
+        }
+        "note" => {
+            let (id, note) = (uuid_arg(arg(0)), arg(1).to_string());
+            with(&mut |s| {
+                s.set_note(id, note.clone()).unwrap_or_else(|e| usage(&e));
+            });
+            tick();
+        }
+        "bold" => {
+            // The whole text, bold — a content change that touches neither text nor note.
+            let id = uuid_arg(arg(0));
+            with(&mut |s| {
+                let text = s.get(id).map(|n| n.text.clone()).unwrap_or_else(|| usage("no such node"));
+                let len = text.encode_utf16().count() as i64;
+                s.set_text(id, text, Some(vec![0, len]), None, None).unwrap_or_else(|e| usage(&e));
             });
             tick();
         }
