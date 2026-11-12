@@ -121,6 +121,7 @@ function SyncSection() {
               {status.pending > 0 && ` · ${status.pending} waiting to send`}
             </div>
             {status.error && <div className="sync-error">{status.error}</div>}
+            {status.notice && <div className="sync-notice">{status.notice}</div>}
           </>
         )}
       </div>

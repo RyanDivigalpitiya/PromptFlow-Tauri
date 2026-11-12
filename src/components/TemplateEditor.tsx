@@ -312,6 +312,9 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
   const [name, setName] = useState(draft.name);
   const [body, setBody] = useState(draft.body);
   const [error, setError] = useState<string | null>(null);
+  // Set when a save found the stored row newer than the one this sheet opened on: it was
+  // edited on another device meanwhile, and nothing was written over it.
+  const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
   const nameRef = useRef<HTMLInputElement | null>(null);
   const isNew = draft.id === null;
@@ -337,10 +340,24 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
 
   const save = async () => {
     if (!canSave) return;
+    // Nothing changed: Save (or ⌘S / ⌘Enter, the natural way to dismiss the sheet) just
+    // closes. Sending the text the sheet opened with would stamp it NOW and revert an edit
+    // another device made while the sheet was up — with nobody having typed a thing.
+    if (!isNew && !dirty) {
+      close();
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      await api.savePromptTemplate(draft.id, name, body);
+      const out = await api.savePromptTemplate(draft.id, name, body, draft.updatedAt);
+      if (out.status === "conflict") {
+        // The stored row moved on since this sheet opened. Nothing was written; the
+        // edit stays in the sheet (copyable), and reopening shows the newer one.
+        setConflict(true);
+        setBusy(false);
+        return;
+      }
       close();
     } catch (e) {
       setError(String(e));
@@ -435,6 +452,11 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
             onChange={setBody}
           />
         </div>
+        {conflict && (
+          <div className="tpl-notice" role="status">
+            Changed on another device — reopen to see it
+          </div>
+        )}
         {error && (
           <div className="tpl-error" role="alert">
             {error}

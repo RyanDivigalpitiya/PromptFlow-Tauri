@@ -12,6 +12,10 @@ export interface TemplateDraft {
   id: string | null;
   name: string;
   body: string;
+  /** The stored row's clock when the sheet opened (null for a new one). A save carries it
+   * as its `base`, so it can never overwrite an edit that arrived from another device
+   * while the sheet was up — the store answers `conflict` instead. */
+  updatedAt: number | null;
   /** Bumped on every open, so a second open — even of the same template — remounts the
    * sheet and starts from what is stored, not from the last sheet's unsaved state. */
   epoch: number;
@@ -29,7 +33,7 @@ let epoch = 0;
 export const useTemplateEditor = create<TemplateEditorState>((set) => ({
   draft: null,
   openNew() {
-    set({ draft: { id: null, name: "", body: "", epoch: ++epoch } });
+    set({ draft: { id: null, name: "", body: "", updatedAt: null, epoch: ++epoch } });
   },
   /** Reads the template FRESH rather than from whatever list the menu was built from:
    * another window may have saved it since. Gone (deleted elsewhere) ⇒ nothing opens. */
@@ -37,7 +41,7 @@ export const useTemplateEditor = create<TemplateEditorState>((set) => ({
     const list = await api.promptTemplates();
     const t = Array.isArray(list) ? list.find((x) => x.id === id) : undefined;
     if (!t) return;
-    set({ draft: { id: t.id, name: t.name, body: t.body, epoch: ++epoch } });
+    set({ draft: { id: t.id, name: t.name, body: t.body, updatedAt: t.updatedAt, epoch: ++epoch } });
   },
   close() {
     set({ draft: null });

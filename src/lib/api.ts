@@ -139,16 +139,18 @@ export const api = {
   applyPromptTemplate: (node: string, template: string) =>
     invoke<MutationOut>("apply_prompt_template", { node, template }),
 
-  /** Every template, sorted by name, bodies included. Device-local (a table in the
-   * store's SQLite file), never synced. */
+  /** Every template, sorted by name, bodies included. A table in the store's SQLite
+   * file, synced as the protocol's second record type. */
   promptTemplates: () => invoke<PromptTemplate[]>("prompt_templates"),
 
-  /** Create (`id` null, or one that no longer exists) or update a template. Answers with
-   * the row as stored — a NEW template's id comes back here, and the editor's next save
-   * must name it or it would create a second copy. Rejects with a sentence when the name
-   * or body is unusable. */
-  savePromptTemplate: (id: string | null, name: string, body: string) =>
-    invoke<PromptTemplate>("save_prompt_template", { id, name, body }),
+  /** Create (`id` null, or one that no longer exists) or update a template. `base` is the
+   * `updatedAt` the editor opened on: when the stored row has moved on since (another
+   * device's edit arrived meanwhile) the answer is `conflict` and nothing is written.
+   * Otherwise the row as stored — a NEW template's id comes back here, and the editor's
+   * next save must name it or it would create a second copy. Rejects with a sentence when
+   * the name or body is unusable. */
+  savePromptTemplate: (id: string | null, name: string, body: string, base: number | null) =>
+    invoke<SaveTemplateResult>("save_prompt_template", { id, name, body, base }),
 
   deletePromptTemplate: (id: string) =>
     invoke<void>("delete_prompt_template", { id }),
@@ -163,7 +165,15 @@ export interface PromptTemplate {
   id: string;
   name: string;
   body: string;
+  /** The row's clock — what the editor carries back as a save's `base`. */
+  updatedAt: number;
 }
+
+/** `templates::SaveOutcome`. `unchanged` = the name and body already were the stored row,
+ * so nothing was written (and no fresh clock could beat another device's edit). */
+export type SaveTemplateResult =
+  | { status: "saved" | "unchanged"; template: PromptTemplate }
+  | { status: "conflict" };
 
 export function onDelta(cb: (delta: Delta) => void): Promise<UnlistenFn> {
   return listen<Delta>("store://delta", (e) => cb(e.payload));

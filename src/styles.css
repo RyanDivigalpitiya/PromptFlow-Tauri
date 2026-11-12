@@ -1867,6 +1867,17 @@ body {
   font-size: 0.92em;
 }
 
+/* A save that found the template edited on another device meanwhile. Calm, not an error:
+   nothing was lost — nothing was written, and the edit is still in the sheet. Amber like
+   the sync panel's held-deletes note; padded equally on all four sides. */
+.tpl-notice {
+  padding: 0.62em;
+  border-radius: 0.46em;
+  background: rgba(255, 186, 74, 0.12);
+  color: var(--text-dim);
+  font-size: 0.92em;
+}
+
 .tpl-actions {
   display: flex;
   align-items: center;
@@ -1974,6 +1985,13 @@ body {
 .sync-error {
   margin-top: 0.23em;
   color: #ff8f8f;
+}
+
+/* Bare text under the status line (no fill, so no padding): a template the hub refused, or
+   a hub too old to take templates. Worth knowing, not a failure. */
+.sync-notice {
+  margin-top: 0.23em;
+  color: #ffc36b;
 }
 
 /* The mass-delete confirmation. Amber rather than red: nothing is wrong — the hub is

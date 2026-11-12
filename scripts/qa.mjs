@@ -230,6 +230,7 @@ function tauriStub(snapshot) {
           failures: 0,
           pending: 0,
           blockedDeletes: null,
+          notice: null,
         };
       // The templates table, as `templates::Template` serializes it. A section that
       // needs a particular body passes `templates` in with its fixture.
@@ -240,13 +241,25 @@ function tauriStub(snapshot) {
               id: "New-Feature-Discuss-Plan",
               name: "New Feature: Discuss & Plan",
               body: "# New Feature: Discuss & Plan\n\n- one",
+              updatedAt: 1000,
             },
           ]
         );
-      // A save answers with the row as stored, which is how a NEW template learns its
-      // id — so the stub mints one when none was sent, as the backend does.
-      if (cmd === "save_prompt_template")
-        return { id: args.id ?? "qa-new-template", name: args.name.trim(), body: args.body };
+      // A save answers `{status, template}` with the row as stored, which is how a NEW
+      // template learns its id — so the stub mints one when none was sent, as the backend
+      // does. A section arms `__PF_QA_TPL_CONFLICT` to have the NEXT save answer the way
+      // the store does when the row moved on past the save's `base` (an edit from another
+      // device arrived while the sheet was open): `{status: "conflict"}`, nothing written.
+      if (cmd === "save_prompt_template") {
+        if (window.__PF_QA_TPL_CONFLICT) {
+          window.__PF_QA_TPL_CONFLICT = false;
+          return { status: "conflict" };
+        }
+        return {
+          status: "saved",
+          template: { id: args.id ?? "qa-new-template", name: args.name.trim(), body: args.body, updatedAt: Date.now() },
+        };
+      }
       if (cmd === "delete_prompt_template" || cmd === "popup_templates_menu") return null;
       return { newNode: null, expand: [], moved: false };
     },
@@ -1540,7 +1553,7 @@ await mp.addInitScript(tauriStub, {
   canRedo: false,
   // The template the editor section opens holds MD_TEXT — the same string prompt m2
   // does — so the two renderings can be compared line for line.
-  templates: [{ id: "New-Feature-Discuss-Plan", name: "New Feature: Discuss & Plan", body: MD_TEXT }],
+  templates: [{ id: "New-Feature-Discuss-Plan", name: "New Feature: Discuss & Plan", body: MD_TEXT, updatedAt: 1000 }],
 });
 await mp.addInitScript(() =>
   localStorage.setItem(
@@ -2081,6 +2094,61 @@ await mp.locator(".tpl-btn-danger").click();
 await mp.waitForTimeout(150);
 const tplDelete = (await tplCalls("delete_prompt_template")).at(-1);
 const tplClosedAfterDelete = (await mp.locator(".tpl-sheet").count()) === 0;
+
+/** An UNEDITED Save sends nothing and just closes — by the button and by ⌘S, the natural
+ * way to dismiss the sheet. Sending the text it opened with would stamp it NOW and revert an
+ * edit another device made while the sheet was up, with nobody having typed a thing. */
+const savesBeforeNoop = (await tplCalls("save_prompt_template")).length;
+await openTpl("edit-New-Feature-Discuss-Plan");
+await mp.locator(".tpl-btn-primary").click();
+await mp.waitForTimeout(150);
+const tplNoop = {
+  sent: (await tplCalls("save_prompt_template")).length - savesBeforeNoop,
+  closed: (await mp.locator(".tpl-sheet").count()) === 0,
+};
+await openTpl("edit-New-Feature-Discuss-Plan");
+await mp.keyboard.press("Meta+s");
+await mp.waitForTimeout(150);
+const tplNoopKey = {
+  sent: (await tplCalls("save_prompt_template")).length - savesBeforeNoop,
+  closed: (await mp.locator(".tpl-sheet").count()) === 0,
+};
+
+/** A save over a row that moved on since the sheet opened: the stub answers `conflict` as
+ * the store does, and the sheet shows a calm notice — not an error — keeps the edit, and
+ * stays open. (The store half, that nothing is written, is `cargo test`'s.) */
+await openTpl("edit-New-Feature-Discuss-Plan");
+await mp.keyboard.press("Meta+ArrowDown");
+await mp.keyboard.type(" (mine)");
+await mp.evaluate(() => {
+  window.__PF_QA_TPL_CONFLICT = true;
+});
+await mp.keyboard.press("Meta+s");
+await mp.waitForTimeout(150);
+const tplConflictCall = (await tplCalls("save_prompt_template")).at(-1);
+const tplConflict = await mp.evaluate(() => {
+  const n = document.querySelector(".tpl-notice");
+  const cs = n && getComputedStyle(n);
+  const p = cs ? [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft] : [];
+  return {
+    notice: n?.textContent ?? null,
+    role: n?.getAttribute("role") ?? null,
+    error: !!document.querySelector(".tpl-error"),
+    open: !!document.querySelector(".tpl-sheet"),
+    padding: p,
+    paddingEqual: p.length === 4 && new Set(p).size === 1 && p[0] !== "0px",
+  };
+});
+// (Read only if the sheet survived: a sheet that closed on a conflict is the failure.)
+const tplConflictText = tplConflict.open ? await tplText() : null;
+if (tplConflict.open) {
+  await shot("template-editor-conflict", mp.locator(".tpl-sheet"));
+  // The edit is unsaved, so Escape asks first — say yes.
+  mp.__acceptNextDialog = true;
+  await mp.keyboard.press("Escape");
+  await mp.waitForTimeout(100);
+}
+const tplClosedAfterConflict = (await mp.locator(".tpl-sheet").count()) === 0;
 
 /** House rule: every padded box in the sheet is padded equally on all four sides — read
  * as COMPUTED padding, never the class list. */
@@ -2877,14 +2945,19 @@ const checks = [
   ["tpl: ⇧⌘Z redoes", tplRedo === MD_TEXT + "\n- "],
   ["tpl: ⌘Z in the sheet never reaches the OUTLINE's undo", undoAfter === undoBefore],
   ["tpl: Escape on unsaved changes asks first, and No keeps the sheet", tplDirtyEscape.asked && tplDirtyEscape.stillOpen],
-  ["tpl: Save sends the fields under the id it was opened with", tplSave?.args.id === "New-Feature-Discuss-Plan" && tplSave.args.name === "New Feature: Discuss & Plan" && tplSave.args.body === MD_TEXT + "\n- "],
+  ["tpl: Save sends the fields under the id it was opened with, and the updatedAt it opened on as `base`", tplSave?.args.id === "New-Feature-Discuss-Plan" && tplSave.args.name === "New Feature: Discuss & Plan" && tplSave.args.body === MD_TEXT + "\n- " && tplSave.args.base === 1000],
   ["tpl: …and closes", tplClosedAfterSave],
   ["tpl: New Template opens empty, name focused, no Delete", tplNew.title === "New Template" && tplNew.nameFocused && tplNew.placeholder && !tplNew.deleteShown],
   ["tpl: Create is dead until BOTH name and body have text", tplNew.createDisabled && tplNameOnly && !tplNewBody.createDisabled],
   ["tpl: typed markdown renders as it is typed (heading, then a bullet)", JSON.stringify(tplNewBody.lines) === '["md-line","md-line md-li"]' && eq(tplNewBody.h1Size, 24, 0.2) && !tplNewBody.placeholder],
-  ["tpl: ⌘S creates it with NO id (the backend mints one)", tplCreate?.args.id === null && tplCreate.args.name === "Launch Checklist" && tplCreate.args.body === "# Launch\n- ship it" && tplClosedAfterCreate],
+  ["tpl: ⌘S creates it with NO id (the backend mints one) and no base", tplCreate?.args.id === null && tplCreate.args.base === null && tplCreate.args.name === "Launch Checklist" && tplCreate.args.body === "# Launch\n- ship it" && tplClosedAfterCreate],
   ["tpl: a clean sheet closes on Escape without asking", !tplCleanEscape.asked && tplCleanEscape.closed],
   ["tpl: Delete asks, then deletes by id and closes", tplDelete?.args.id === "New-Feature-Discuss-Plan" && tplClosedAfterDelete],
+  ["tpl: Save with nothing changed sends nothing and just closes", tplNoop.sent === 0 && tplNoop.closed],
+  ["tpl: …and so does ⌘S on an unedited sheet", tplNoopKey.sent === 0 && tplNoopKey.closed],
+  ["tpl: a save over a row edited elsewhere carries its base and gets a calm notice, not an error", tplConflictCall?.args.base === 1000 && tplConflict.notice === "Changed on another device — reopen to see it" && tplConflict.role === "status" && !tplConflict.error],
+  ["tpl: …and the sheet stays open with the edit in it", tplConflict.open && tplConflictText === MD_TEXT + " (mine)" && tplClosedAfterConflict],
+  ["tpl: the conflict notice is padded equally on all four sides", tplConflict.paddingEqual],
   ["tpl: every padded box in the sheet is padded equally on all four sides", tplPadding.every((x) => x.equal)],
   ...stageChecks,
   ...dockChecks,
@@ -2907,7 +2980,7 @@ console.log("parents :", JSON.stringify({ bulletDone, bulletHalf, checkboxDone }
 console.log("focus   :", JSON.stringify(focusRest));
 console.log("  live  :", JSON.stringify({ afterReveal, afterComplete, afterUncomplete, afterRename, afterInsert, afterRemove, afterParentDone, afterKindFlip }));
 console.log("  dock  :", JSON.stringify(sidebarTask));
-console.log("tpl     :", JSON.stringify({ tplButtonInfo, tplPopup, tplOpened, tplMetrics, tplNew, tplNewBody, tplDirtyEscape, tplCleanEscape, tplPadding }));
+console.log("tpl     :", JSON.stringify({ tplButtonInfo, tplPopup, tplOpened, tplMetrics, tplNew, tplNewBody, tplDirtyEscape, tplCleanEscape, tplPadding, tplNoop, tplNoopKey, tplConflict }));
 console.log("fold    :", JSON.stringify({ foldSel, foldInvoke, nestedDraftInvoke, soloSel, soloInvoke }));
 console.log("  rows  :", JSON.stringify(foldSurvivors));
 console.log("  lines :", JSON.stringify(folded.lines));

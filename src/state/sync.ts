@@ -16,11 +16,14 @@ export interface SyncStatus {
   error: string | null;
   /** Consecutive failures. One is a dropped request; several is a problem. */
   failures: number;
-  /** Nodes queued for the hub. */
+  /** Nodes and templates queued for the hub. */
   pending: number;
   /** Deletes held back by the hub's mass-delete tripwire, awaiting an explicit
    * confirmation. Never resolved automatically — that is the whole point of it. */
   blockedDeletes: number | null;
+  /** Not a failure, but worth knowing: a template the hub refused (it stays queued), or a
+   * hub too old to take templates at all. */
+  notice: string | null;
 }
 
 export interface SyncConfig {
@@ -58,6 +61,7 @@ const idle: SyncStatus = {
   failures: 0,
   pending: 0,
   blockedDeletes: null,
+  notice: null,
 };
 
 export const useSync = create<SyncState>((set) => ({
