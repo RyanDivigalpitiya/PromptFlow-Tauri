@@ -469,6 +469,17 @@ fn tick() {
     std::thread::sleep(Duration::from_millis(2));
 }
 
+/// The conflicts list (D8): (cause, kept text), newest first.
+fn kept(dev: &Device) -> Vec<(String, String)> {
+    dev.with(|s| {
+        s.conflicts()
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.cause, c.lost_text))
+            .collect()
+    })
+}
+
 /// One node with some text, the way a user makes one.
 fn typed(dev: &Device, text: &str) -> Uuid {
     dev.with(|s| {
@@ -553,6 +564,11 @@ fn two_desktops_converge_through_the_real_hub() {
     mac.sync();
     assert_eq!(mac.text(c).as_deref(), Some("studio's version"));
     assert_eq!(studio.text(c).as_deref(), Some("studio's version"));
+    // The OLDER edit reached the hub first and was accepted there; the studio's newer one
+    // overwrote it. Only the studio ever saw "mac's version" again, so it is kept THERE —
+    // and the Mac, whose accepted edit was simply replaced, keeps nothing (D8, both ways).
+    assert_eq!(kept(&studio), vec![("overwritten".into(), "mac's version".into())]);
+    assert!(kept(&mac).is_empty(), "the mac's own accepted edit is not a conflict here");
 
     // --- a second cycle with nothing to say is silent ---
     mac.sync();
@@ -2056,4 +2072,220 @@ fn the_join_preview_states_both_sides_and_refuses_an_empty_hub() {
     assert_eq!(p.local_nodes, ipad.count());
     assert_eq!(p.local_templates, ipad.with(|s| s.templates().len()));
     assert_eq!(ipad.phase(), SyncPhase::Unconfigured, "a preview configures nothing");
+}
+
+// MARK: - The conflicts list (Phase 5.1, D8), through the real hub
+
+/// The losing device's entry: both edit offline, the NEWER edit reaches the hub first, and
+/// the Mac's older edit — replaced by its next pull — is kept on the Mac.
+#[test]
+fn a_text_edit_that_loses_is_kept_on_the_device_that_lost() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+    let x = typed(&mac, "shared");
+    mac.sync();
+    studio.sync();
+    tick();
+    mac.with(|s| s.set_text(x, "mac's version".into(), None, None, None).unwrap());
+    tick();
+    studio.with(|s| s.set_text(x, "studio's version".into(), None, None, None).unwrap());
+    studio.sync();
+    mac.sync();
+    studio.sync();
+    for dev in [&mac, &studio] {
+        assert_eq!(dev.text(x).as_deref(), Some("studio's version"), "{} converged", dev.name);
+    }
+    assert_eq!(kept(&mac), vec![("replaced".into(), "mac's version".into())]);
+    let c = mac.with(|s| s.conflicts().unwrap().remove(0));
+    assert_eq!(c.won_text.as_deref(), Some("studio's version"));
+    assert!(kept(&studio).is_empty());
+    assert_eq!(mac.with(|s| s.pending_count()), 0, "the stale image went, lost, and cleared");
+}
+
+/// The push-answer race: the Mac's pull saw nothing of X, then — between its pull and its
+/// push — the studio's NEWER edit of X reached the hub. The Mac's push loses, and the
+/// winner comes back as the `current` of the very row the answer clears: still kept.
+#[test]
+fn the_push_answer_race_keeps_the_text() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+    let x = typed(&mac, "shared");
+    mac.sync();
+    studio.sync();
+    tick();
+    mac.with(|s| s.set_text(x, "mac's version".into(), None, None, None).unwrap());
+    // Something unrelated, so the Mac's pull has a page — and so a delta to hand on.
+    typed(&studio, "unrelated");
+    studio.sync();
+    let mut raced = false;
+    mac.sync_observed(&mut |_| {
+        if !raced {
+            raced = true;
+            tick();
+            studio.with(|s| s.set_text(x, "studio's version".into(), None, None, None).unwrap());
+            studio.sync();
+        }
+    });
+    assert!(raced, "the pull handed on a page");
+    assert_eq!(mac.text(x).as_deref(), Some("studio's version"));
+    assert_eq!(kept(&mac), vec![("replaced".into(), "mac's version".into())]);
+    studio.sync();
+    assert!(kept(&studio).is_empty());
+}
+
+/// attack-data M2, the MIRROR of that race: the studio's OLDER edit reaches the hub between
+/// the Mac's pull and its push. The Mac's newer edit is then accepted and its row cleared —
+/// and the older edit arrives only on the Mac's NEXT pull. Kept on the Mac.
+#[test]
+fn the_mirror_race_keeps_the_older_text_on_the_device_that_won() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+    let ipad = Device::new("ipad", &hub);
+    let x = typed(&mac, "shared");
+    mac.sync();
+    studio.sync();
+    tick();
+    studio.with(|s| s.set_text(x, "studio's version, older".into(), None, None, None).unwrap());
+    tick();
+    mac.with(|s| s.set_text(x, "mac's version, newer".into(), None, None, None).unwrap());
+    typed(&ipad, "unrelated");
+    ipad.sync();
+    let mut raced = false;
+    mac.sync_observed(&mut |_| {
+        if !raced {
+            raced = true;
+            studio.sync(); // the older edit lands now, after the Mac's pull
+        }
+    });
+    assert!(raced);
+    assert_eq!(mac.with(|s| s.pending_count()), 0, "the Mac's edit was accepted, its row cleared");
+    mac.sync();
+    studio.sync();
+    for dev in [&mac, &studio] {
+        assert_eq!(dev.text(x).as_deref(), Some("mac's version, newer"), "{} converged", dev.name);
+    }
+    assert_eq!(kept(&mac), vec![("overwritten".into(), "studio's version, older".into())]);
+    assert!(kept(&studio).is_empty(), "the studio's accepted edit was simply replaced");
+}
+
+/// attack-data M1 through the real hub: the studio completed X; the Mac's first draft
+/// is merged with that completion (a partial, filed under "server" so it comes back on
+/// the Mac's own next pull) and the Mac types on. That echo is the Mac's own draft — not
+/// another device's edit.
+#[test]
+fn typing_on_after_a_partial_merge_keeps_nothing() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+    let x = typed(&mac, "shared");
+    mac.sync();
+    studio.sync();
+    tick();
+    studio.with(|s| s.toggle_completed(x).unwrap());
+    studio.sync();
+    tick();
+    mac.with(|s| s.set_text(x, "draft 1".into(), None, None, None).unwrap());
+    mac.sync(); // pulls the completion, pushes draft 1: a partial merge
+    tick();
+    mac.with(|s| s.set_text(x, "draft 2".into(), None, None, None).unwrap());
+    mac.sync(); // pulls the server-filed echo of draft 1, pushes draft 2
+    studio.sync();
+    for dev in [&mac, &studio] {
+        let n = dev.node(x).unwrap();
+        assert_eq!((n.text.as_str(), n.is_completed), ("draft 2", true), "{} converged", dev.name);
+    }
+    assert!(kept(&mac).is_empty(), "draft 1 is the Mac's own: {:?}", kept(&mac));
+    assert!(kept(&studio).is_empty());
+}
+
+/// Not a conflict: one device completes a node while the other retypes it. Both edits
+/// stand, and neither device keeps anything.
+#[test]
+fn a_completion_against_a_retype_keeps_nothing() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+    let x = typed(&mac, "second line");
+    mac.sync();
+    studio.sync();
+    mac.sync(); // the Mac pulls past its own push: the steady state, nothing pending
+    tick();
+    mac.with(|s| s.toggle_completed(x).unwrap());
+    studio.with(|s| s.set_text(x, "retyped on the studio".into(), None, None, None).unwrap());
+    studio.sync();
+    mac.sync();
+    studio.sync();
+    for dev in [&mac, &studio] {
+        let n = dev.node(x).unwrap();
+        assert_eq!((n.text.as_str(), n.is_completed), ("retyped on the studio", true), "{}", dev.name);
+        assert!(kept(dev).is_empty(), "{} keeps nothing", dev.name);
+    }
+}
+
+/// A remote delete of a node being edited here: its text is kept — and so is a pending
+/// edit of a CHILD, which the hub's cascade tombstone kills.
+#[test]
+fn a_remote_delete_of_a_node_being_edited_keeps_the_text() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+    let x = typed(&mac, "parent");
+    let y = mac.with(|s| {
+        let (_, out) = s.append_child(x, promptflow_core::NodeKind::BulletPoint).unwrap();
+        let y = out.new_node.unwrap();
+        s.set_text(y, "child".into(), None, None, None).unwrap();
+        y
+    });
+    mac.sync();
+    studio.sync();
+    tick();
+    mac.with(|s| {
+        s.set_text(x, "parent, edited".into(), None, None, None).unwrap();
+        s.set_text(y, "child, edited".into(), None, None, None).unwrap();
+    });
+    tick();
+    studio.with(|s| s.delete(x).unwrap());
+    studio.sync();
+    mac.sync();
+    studio.sync();
+    assert_eq!((mac.count(), studio.count()), (0, 0), "the delete won on both");
+    let mut k = kept(&mac);
+    k.sort();
+    assert_eq!(
+        k,
+        vec![("deleted".into(), "child, edited".into()), ("deleted".into(), "parent, edited".into())]
+    );
+    assert!(kept(&studio).is_empty());
+}
+
+/// The template twin of the losing device's entry: the newer save reaches the hub first;
+/// the Mac's older save is kept on the Mac (its name, and its body as the note).
+#[test]
+fn a_template_save_that_loses_is_kept() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+    let id = mac.with(|s| match s.save_template(None, "Plan", "shared body", None).unwrap() {
+        promptflow_tauri_lib::templates::SaveOutcome::Saved { template } => template.id,
+        other => panic!("{other:?}"),
+    });
+    mac.sync();
+    studio.sync();
+    tick();
+    mac.with(|s| s.save_template(Some(&id), "Plan", "mac's body", None).unwrap());
+    tick();
+    studio.with(|s| s.save_template(Some(&id), "Plan", "studio's body", None).unwrap());
+    studio.sync();
+    mac.sync();
+    studio.sync();
+    for dev in [&mac, &studio] {
+        assert_eq!(dev.with(|s| s.template(&id).unwrap().unwrap().body), "studio's body", "{}", dev.name);
+    }
+    let c = mac.with(|s| s.conflicts().unwrap());
+    assert_eq!(c.len(), 1);
+    assert_eq!((c[0].record.as_str(), c[0].cause.as_str(), c[0].lost_text.as_str(), c[0].lost_note.as_str()), ("template", "replaced", "Plan", "mac's body"));
+    assert!(kept(&studio).is_empty());
 }
