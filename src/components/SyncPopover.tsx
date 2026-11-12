@@ -31,7 +31,7 @@ const REFRESH_MS = 2000;
  * effect; portaled to <body>, fixed, above the Settings sheet; the tail first, in the
  * panel's own fill; no border, no outline; the content box `relative` and the scroller;
  * the grow-out-of-the-trigger motion; dismissed by an outside pointerdown or Escape, both
- * in CAPTURE; inert while closing.
+ * in CAPTURE, or by a resize (the anchor moves); inert while closing.
  *
  * "Send the deletions" takes TWO taps on a touch screen (attack-security m16; `SendDeletions`,
  * shared with Settings ▸ Sync): a delete that size is not undone by the hub, and a
@@ -85,7 +85,11 @@ export function SyncPopover({
     return () => window.clearInterval(t);
   }, [phase]);
 
-  // Dismissal while open: an outside pointerdown and Escape, both in capture.
+  // Dismissal while open: an outside pointerdown and Escape, both in capture — and a resize
+  // or a rotation (Split View, Stage Manager, turning the iPad). The indicator is
+  // right-aligned, so its anchor really moves while the fixed panel stays where it was
+  // placed: the tail would point at nothing, or the panel sit off-screen. The SPARC Design
+  // System's popover closes on resize for exactly that case.
   useEffect(() => {
     if (phase !== "open") return;
     const down = (e: PointerEvent) => {
@@ -102,9 +106,11 @@ export function SyncPopover({
     };
     window.addEventListener("pointerdown", down, true);
     window.addEventListener("keydown", key, true);
+    window.addEventListener("resize", hide);
     return () => {
       window.removeEventListener("pointerdown", down, true);
       window.removeEventListener("keydown", key, true);
+      window.removeEventListener("resize", hide);
     };
   }, [phase, hide, anchor]);
 

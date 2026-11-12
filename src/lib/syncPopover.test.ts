@@ -33,6 +33,17 @@ describe("popoverModel", () => {
     expect(st("joined", { blockedDeletes: 2, holdKills: 62 })).toBe("Held — a large delete waits for you");
   });
 
+  it("agrees with the red indicator while sync is failing — never 'Synced' over the error", () => {
+    const failing = { failures: 3, error: "the sync server is not answering", lastSyncedAt: NOW - 5 * 60_000 };
+    const m = popoverModel("joined", { ...base, ...failing }, NOW);
+    expect(m.state).toBe("Sync needs attention");
+    expect(m.facts).toContain("Last synced: 5 minutes ago");
+    expect(m.error).toBe("the sync server is not answering");
+    expect(popoverModel("joined", { ...base, ...failing, syncing: true }, NOW).state).toBe("Sync needs attention");
+    // One failure is a dropped request, as the indicator reads it.
+    expect(popoverModel("joined", { ...base, failures: 1, error: "x" }, NOW).state).toBe("Synced · just now");
+  });
+
   it("states the facts: last synced, and what is waiting", () => {
     expect(popoverModel("joined", base, NOW).facts).toEqual(["Last synced: just now"]);
     expect(popoverModel("joined", { ...base, lastSyncedAt: null, pending: 1 }, NOW).facts).toEqual([

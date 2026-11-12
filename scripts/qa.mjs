@@ -3942,6 +3942,15 @@ await pop.waitForTimeout(40);
 const popClosingEsc = await popView();
 await pop.waitForTimeout(250);
 const popGoneEsc = await pop.evaluate(() => !document.querySelector(".sync-pop"));
+// A resize or a rotation closes it: the right-aligned indicator moves, the placed panel does
+// not (the iPad turned to portrait: 1024×1366 → 1366×1024 and back).
+await openPop();
+const popBeforeResize = await pop.evaluate(() => !!document.querySelector(".sync-pop"));
+await pop.setViewportSize({ width: 1366, height: 1024 });
+await pop.waitForTimeout(300);
+const popGoneResize = await pop.evaluate(() => !document.querySelector(".sync-pop"));
+await pop.setViewportSize({ width: 1024, height: 1366 });
+await pop.waitForTimeout(150);
 // Reduced motion: the panel still appears and goes, for 1 ms.
 await pop.emulateMedia({ reducedMotion: "reduce" });
 await openPop();
@@ -3993,7 +4002,7 @@ const popChecks = [
   ["popover: a tap opens it growing down out of the indicator, the tail its first child", /popover-in-below-right/.test(popOpen?.cls ?? "") && popOpen.tailFirst],
   ["popover: no border and no outline on the panel or the tail (computed)", zeroBorders(popOpen)],
   ["popover: synced — 'Synced · just now' and the last-synced fact", popOpen?.state === "Synced · just now" && /Last synced: just now/.test(popOpen.facts ?? "")],
-  ["popover: never since launch / syncing / off (Sync Now disabled, the slashed dim cloud) / error (the red slashed cloud, the error) / attention (Stopped)", popStates.never.state === "Not synced yet since the app opened" && popStates.syncing.state === "Syncing…" && popStates.syncing.nowDisabled === true && popStates.off.state === "Sync is off" && popStates.off.nowDisabled === true && /sync-indicator-off/.test(popStates.off.indicator ?? "") && /sync-indicator-trouble/.test(popStates.error.indicator ?? "") && popStates.error.error === "the sync server is not answering" && popStates.attention.state === "Stopped"],
+  ["popover: never since launch / syncing / off (Sync Now disabled, the slashed dim cloud) / error (the red slashed cloud, 'Sync needs attention', the error) / attention (Stopped)", popStates.never.state === "Not synced yet since the app opened" && popStates.syncing.state === "Syncing…" && popStates.syncing.nowDisabled === true && popStates.off.state === "Sync is off" && popStates.off.nowDisabled === true && /sync-indicator-off/.test(popStates.off.indicator ?? "") && /sync-indicator-trouble/.test(popStates.error.indicator ?? "") && popStates.error.error === "the sync server is not answering" && popStates.error.state === "Sync needs attention" && popStates.attention.state === "Stopped"],
   ["popover: what is waiting to send is said", /Waiting to send 1/.test(popStates.pending.facts ?? "")],
   ["popover: Sync Now sends one sync_now", syncNowCalls === 1],
   ["popover: a hold states what it would kill and the limit, the Mac included, and the ten minutes", popHold?.state === "Held — a large delete waits for you" && /You deleted 62 nodes here, counting everything under them\./.test(popHold?.hold ?? "") && /its limit is 50/.test(popHold.hold) && /the Mac included/.test(popHold.hold) && /next 10 minutes/.test(popHold.hold)],
@@ -4004,6 +4013,7 @@ const popChecks = [
   ["popover: the touch controls look compact and equal — no box stretched past its content, the visible insets equal — and each 44 px target, edge to edge, lands on its control (hold button, conflicts row, Sync Now, Settings…, all at once)", Object.values(popTouch).length === 4 && Object.values(popTouch).every(touchOk)],
   ["popover: an outside pointerdown closes it — retracting, inert and aria-hidden — then it is gone", /popover-out-below-right/.test(popClosingClick?.cls ?? "") && popClosingClick.pointer === "none" && popClosingClick.ariaHidden === "true" && popGoneClick],
   ["popover: …and so does Escape", /popover-out-below-right/.test(popClosingEsc?.cls ?? "") && popClosingEsc.pointer === "none" && popGoneEsc],
+  ["popover: …and so does a resize or rotation (the indicator moves; the placed panel would not)", popBeforeResize && popGoneResize],
   ["popover: under reduced motion it still opens, in 1 ms", popReduced?.anim === "0.001s"],
 ];
 
@@ -4289,7 +4299,7 @@ console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
 console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsaved, syncResaved, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveAskJoined, syncLeaveAfterPhase, syncLeaveAskSeeded, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads, syncInsets }));
 console.log("pair    :", JSON.stringify({ pairTouch, pairMarginTap, cardInsets, mobileHoldOne, mobileHoldTwo, syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));
-console.log("popover :", JSON.stringify({ popTouch, popIndicatorOk, popOpen, popStates, syncNowCalls, popHold, holdAfterOne, holdAfterTwo, popRowRest, popRowHover, popWithConflicts, popReview, popClosingClick, popClosingEsc, popReduced, popPads, upIndicator, upPop, indicatorEarly }));
+console.log("popover :", JSON.stringify({ popBeforeResize, popGoneResize, popTouch, popIndicatorOk, popOpen, popStates, syncNowCalls, popHold, holdAfterOne, holdAfterTwo, popRowRest, popRowHover, popWithConflicts, popReview, popClosingClick, popClosingEsc, popReduced, popPads, upIndicator, upPop, indicatorEarly }));
 console.log("conflict:", JSON.stringify({ kIndicator, kOpen, kPads, kInsets, kRest, kHover, kAfter, kCopy, kCopyTpl, kDismiss, kSameCount, kAsk, kAskPads, kAll, kGone, kBoth }));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
