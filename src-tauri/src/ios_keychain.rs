@@ -204,13 +204,14 @@ pub fn write(kind: Kind, value: &str) -> Result<(), String> {
     Err(explain(ERR_DUPLICATE_ITEM))
 }
 
-/// Remove the item; one that is not there is already removed.
-pub fn delete(kind: Kind) -> Result<(), String> {
+/// Remove the item; one that is not there is already removed. Whether there was one.
+pub fn delete(kind: Kind) -> Result<bool, String> {
     let (svc, account) = (cf_string(&service(kind)), cf_string(ACCOUNT));
     let query = dict(&base_pairs(&svc, &account));
     // SAFETY: a valid dictionary.
     match unsafe { SecItemDelete(query.0 as CFDictionaryRef) } {
-        0 | ERR_ITEM_NOT_FOUND => Ok(()),
+        0 => Ok(true),
+        ERR_ITEM_NOT_FOUND => Ok(false),
         s => Err(explain(s)),
     }
 }

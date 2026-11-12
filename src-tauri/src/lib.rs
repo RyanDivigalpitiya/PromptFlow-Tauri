@@ -484,15 +484,21 @@ pub fn run() {
                 }
                 // A store that is not paired and names no server holds no credentials:
                 // whatever items this namespace still has — a pairing that failed after the
-                // keychain write, a Leave, an earlier install — go (attack-security m5).
+                // keychain write, a Leave, an earlier install — go (attack-security m5). The
+                // trace says how many went: the Phase 8 check clears its own runs' items this
+                // way, and reads it.
                 if store.sync_phase() == store::SyncPhase::Unconfigured
                     && store
                         .get_setting(sync::URL_KEY)
                         .is_none_or(|u| u.trim().is_empty())
                 {
+                    let mut removed = 0;
                     for k in [sync::keychain::Kind::Bearer, sync::keychain::Kind::AccessSecret] {
-                        let _ = sync::keychain::delete(k);
+                        if matches!(sync::keychain::delete(k), Ok(true)) {
+                            removed += 1;
+                        }
                     }
+                    sync_trace!("launch keychain cleanup removed={removed}");
                 }
             }
             // The welcome seed runs only on a store that was NEVER configured (no sync

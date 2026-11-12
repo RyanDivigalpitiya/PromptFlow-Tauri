@@ -458,8 +458,8 @@ pub mod keychain {
     }
 
     #[cfg(all(mobile, not(target_os = "ios")))]
-    pub fn delete(_kind: Kind) -> Result<(), String> {
-        Ok(())
+    pub fn delete(_kind: Kind) -> Result<bool, String> {
+        Ok(false)
     }
 
     /// Unit tests can never reach the real keychain: these stand in for the real pair
@@ -491,7 +491,7 @@ pub mod keychain {
     /// has no delete (attack-security m4).
     #[cfg(mobile)]
     pub fn store_pair(s: &super::Secrets) -> Result<(), String> {
-        store_pair_with(s, &mut |k, v| write(k, v), &mut |k| delete(k))
+        store_pair_with(s, &mut |k, v| write(k, v), &mut |k| delete(k).map(|_| ()))
     }
 
     /// The bearer first — a failure there touches nothing else — then the Access secret,

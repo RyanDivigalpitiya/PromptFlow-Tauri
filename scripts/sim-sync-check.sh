@@ -19,14 +19,17 @@
 #      against the hub, the code cleared off the simulator's pasteboard;
 #   4b the NON-TRIVIAL join (attack-security M5 — the real iPad holds ~11k demo nodes): a
 #      second store with PROMPTFLOW_DEMO_SEED, pasted in Settings, ASKED with its counts,
-#      confirmed, backed up (a whole-store document holding every node), wiped, joined —
-#      and relaunched with the demo seed again, which is now ignored (attack-security M4);
+#      something else copied while the ask is up — and still on the pasteboard after the
+#      Join (the clear is keyed to the PASTE), confirmed, backed up (a whole-store document
+#      holding every node), wiped, joined — and relaunched with the demo seed again, which
+#      is now ignored (attack-security M4);
 #   5  an edit typed in the simulator reaches the Mac;
 #   6  a Mac edit reaches the simulator at the 15 s poll;
 #   7  (poll 600) a background flush pushes an edit typed just before Home; a Mac edit made
 #      while in the background arrives on the RETURN, not at a poll;
 #   8  (poll 600) Sync Now, discriminating: still old 6 s after the Mac's edit, new within
 #      6 s of the tap;
+#   2  …and the app's data directory carries the exclude-from-backup attribute;
 #   9  the keychain round trip: a reinstall over the app, and a store carried into a NEW
 #      container (uninstall, install, copy back), both still sync;
 #   10 trouble (the hub down, two failures: the red indicator, "Waiting to send 1"), then
@@ -34,19 +37,28 @@
 #   11 the hold: L and B deleted as a block (62 nodes), the popover says what it would kill
 #      and the limit, /stats shows 62 held, two taps send it;
 #   12 the hub's view (/health, /stats); 13 privacy (no code, no bearer, no masked key
-#      leaked; the recorder's private targets masked — key, signature, no code, no matrix
+#      leaked — in every file swept, each of which must exist and hold something, the
+#      app's WHOLE unified log among them, not only its trace; the recorder's private targets masked — key, signature, no code, no matrix
 #      row — and, after steps 3 and 4b, no signature of a key pressed into the pairing
 #      field in its `seen` map).
 #
+#   14 clean-up: each store leaf launched once more on an empty store, so the app's own
+#      launch clean-up removes this run's keychain items (it says how many), then the app
+#      uninstalled and the scratch directory removed — on a failure too, best effort.
+#
 # Evidence: target/sync-playground/sim-check-<ts>/ — transcript.log, NN-*.png, app-log.txt
 # (the [pf-sync] trace, read from the simulator's unified log: tauri routes stderr there, so
-# `simctl launch --stderr=` gets nothing), spike.jsonl, health.json, stats.json, verify.txt,
-# latencies.txt, wrong-codes.txt. Codes are never printed — only their length.
+# `simctl launch --stderr=` gets nothing), app-log-all.txt (EVERYTHING the app logged — the
+# privacy sweep's widest net: `[js:…]` lines, panics, any eprintln), spike.jsonl,
+# health.json, stats.json, verify.txt, latencies.txt, wrong-codes.txt. Codes are never
+# printed — only their length. A FAILED line and the evidence path go to the transcript
+# whatever was redirected when they happened (fd 3).
 #
 # Rails: refuses any *ALLOW_REMOTE_SYNC in the environment; unsets every inherited
 # SIMCTL_CHILD_* (a demo seed from an earlier pass would add 11k nodes); refuses while
 # Simulator.app runs (its pasteboard sync would carry codes onto this Mac's pasteboard and
-# through Universal Clipboard — attack-security m7); refuses an app that is not the mobile
+# through Universal Clipboard — attack-security m7) — at the start and again before every
+# write or read of the simulator's pasteboard; refuses an app that is not the mobile
 # bundle, or not a debug build (the trace must say `launch identity=ns:`); never opens
 # Simulator.app; the playground refuses SPARC's and the production hub's ports.
 set -euo pipefail
@@ -82,16 +94,35 @@ PG="$REPO/scripts/sync-playground.sh"
 SIMKEYS="$BASE/pf-simkeys"
 H="$BASE/h.py"
 LOGPID=""
+LOGPID2=""
+INSTALLED=""
+CLEARED=""
+
+# Where a FAILED line and the evidence path go: the transcript, whatever stdout was
+# redirected to when they happened (a `fail` inside `until_ok`'s condition runs with stdout
+# on /dev/null). fd 3 is set to the transcript's tee once the body starts; until then it is
+# this shell's stderr.
+exec 3>&2
 
 cleanup() {
   local code=$?
-  [ -n "$LOGPID" ] && kill "$LOGPID" 2>/dev/null || true
-  "$PG" down >/dev/null 2>&1 || true
-  xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1 || true
-  [ -n "${DATA:-}" ] && [ -f "$DATA/spike.jsonl" ] && cp "$DATA/spike.jsonl" "$EV/spike.jsonl" 2>/dev/null || true
-  echo "evidence: $EV"
+  set +e
+  "$PG" down >/dev/null 2>&1
+  xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1
+  [ -n "${DATA:-}" ] && [ -f "$DATA/spike.jsonl" ] && cp "$DATA/spike.jsonl" "$EV/spike.jsonl" 2>/dev/null
+  # Leave nothing of this run behind (on a failure too, best effort): its keychain items
+  # (the app's own launch clean-up, one leaf at a time — an uninstall keeps them; it reads
+  # the trace, so the log streams stop after it), the app, and the scratch directory with
+  # the playground's bearer and the carried store. In a subshell: a `fail` in there must
+  # not end this trap before the rest of it has run.
+  if [ -n "$INSTALLED" ] && [ -z "$CLEARED" ]; then (forget_keychain) >/dev/null 2>&1 3>&1; fi
+  [ -n "$LOGPID" ] && kill "$LOGPID" 2>/dev/null
+  [ -n "$LOGPID2" ] && kill "$LOGPID2" 2>/dev/null
+  [ -n "$INSTALLED" ] && xcrun simctl uninstall "$U" "$BUNDLE" >/dev/null 2>&1
+  echo "evidence: $EV" >&3
   sleep 0.5
   [ -f "$BASE/transcript.log" ] && cp "$BASE/transcript.log" "$EV/transcript.log"
+  rm -rf "${BASE:?}"
   exit "$code"
 }
 trap cleanup EXIT
@@ -172,7 +203,13 @@ PY
 
 say() { echo "$*"; }
 ok() { echo "  ok: $*"; }
-fail() { echo "FAILED: $*"; exit 1; }
+fail() { echo "FAILED: $*" >&3; exit 1; }
+# Simulator.app syncs its pasteboard with this Mac's: a code put on the simulator's while it
+# runs would land on the Mac's general pasteboard and through Universal Clipboard. Checked
+# at the start and again here, before every write or read of the simulator's pasteboard.
+no_simulator_app() { if pgrep -x Simulator >/dev/null; then fail "Simulator.app started during the check — its pasteboard sync would carry this onto the Mac's pasteboard"; fi; }
+sim_pbcopy() { no_simulator_app; xcrun simctl pbcopy "$U"; }
+sim_pbpaste() { no_simulator_app; xcrun simctl pbpaste "$U"; }
 sk() { "$SIMKEYS" "$U" "$@"; }
 a() { "$PG" a "$@"; }
 sq() { sqlite3 -readonly "$STORE" "$1"; }
@@ -307,11 +344,18 @@ body() {
   xcrun simctl uninstall "$U" "$BUNDLE" >/dev/null 2>&1 || true
   xcrun simctl install "$U" "$APP"
   container
+  INSTALLED=1
   : >"$EV/app-log.txt"
+  : >"$EV/app-log-all.txt"
   xcrun simctl spawn "$U" log stream --style compact \
     --predicate 'process == "PromptFlow" AND (eventMessage CONTAINS "[pf-sync" OR eventMessage CONTAINS "PROMPTFLOW_")' \
     >>"$EV/app-log.txt" 2>/dev/null &
   LOGPID=$!
+  # …and EVERYTHING the app logs, for the privacy sweep: a code or a bearer could only leak
+  # through a line the trace filter never admits (`[js:…]`, a panic, any eprintln).
+  xcrun simctl spawn "$U" log stream --style compact --predicate 'process == "PromptFlow"' \
+    >>"$EV/app-log-all.txt" 2>/dev/null &
+  LOGPID2=$!
   sleep 2
   launch 15
   trace_since "$LAUNCH_MARK" 'launch identity=ns:[0-9a-f]+ poll=15 remote=0' >/dev/null || fail "not a debug build in the simulator (no 'launch identity=ns:… remote=0')"
@@ -322,12 +366,18 @@ body() {
   [[ "$(dj '.indicator.cls')" == *sync-indicator-unpaired* ]] || fail "the not-paired indicator"
   shot 01-first-run
   ok "empty, the pairing screen, the not-paired cloud, no sync key; trace: launch (ns, poll 15, remote=0) and the net baseline"
+  # The app's data directory is kept out of backups (NSURLIsExcludedFromBackupKey): in the
+  # simulator the attribute is the host directory's extended attribute.
+  xattr -p com.apple.metadata:com_apple_backup_excludeItem "$DATA" >/dev/null 2>&1 \
+    || fail "the app's data directory is not excluded from backups (no com_apple_backup_excludeItem on $DATA)"
+  grep -q "could not keep the app's data out of backups" "$EV/app-log-all.txt" && fail "the app said it could not exclude its data from backups"
+  ok "the app's data directory carries the exclude-from-backup attribute"
   calibrate
 
   say "--- 3. wrong codes"
   local unreach; unreach=$("$REPO/src-tauri/target/debug/examples/sync_playground" free-ports 1)
   paste_code() { # paste_code VARIANT… → pastes, dumps
-    if [ "$1" = "--text" ]; then printf '%s' "$2" | xcrun simctl pbcopy "$U"; else a pair-code "$@" | tr -d '\n' | xcrun simctl pbcopy "$U"; fi
+    if [ "$1" = "--text" ]; then printf '%s' "$2" | sim_pbcopy; else a pair-code "$@" | tr -d '\n' | sim_pbcopy; fi
     tapon .pair-input
     sk cmd+v >/dev/null
     sleep 2.5
@@ -358,7 +408,7 @@ EOF
   seen_clean "the six pastes into the pairing field"
 
   say "--- 4. the right code"
-  printf '%s' "$CODE" | xcrun simctl pbcopy "$U"
+  printf '%s' "$CODE" | sim_pbcopy
   tapon .pair-input
   sk cmd+v >/dev/null
   until_ok 30 "joined with the hub's 63 nodes" \
@@ -368,7 +418,7 @@ EOF
   dump
   [ "$(dj '.rows | join(",")')" = "$L,$B,$X" ] || fail "the joined outline arrives folded: rows $(dj '.rows | length')"
   [ "$(dj '.pairValueLength // 0')" = 0 ] || fail "the code in the field"
-  [ "$(xcrun simctl pbpaste "$U")" != "$CODE" ] || fail "the code is still on the simulator's pasteboard"
+  [ "$(sim_pbpaste)" != "$CODE" ] || fail "the code is still on the simulator's pasteboard"
   shot 03-joined-folded
   mkdir -p "$PF_PLAYGROUND_DIR/sim"
   rm -f "$PF_PLAYGROUND_DIR/sim/promptflow.sqlite"
@@ -394,7 +444,7 @@ EOF
   local demo; demo=$(sq2 'select count(*) from nodes')
   tapon .sync-indicator
   tapon .sync-pop-row
-  printf '%s' "$CODE" | xcrun simctl pbcopy "$U"
+  printf '%s' "$CODE" | sim_pbcopy
   tapon .pair-input
   sk cmd+v >/dev/null
   until_ok 15 "the in-app ask" "dump && [ -n \"\$(dj '.texts.pairAsk // empty')\" ]"
@@ -404,6 +454,11 @@ EOF
   [ "$(sq2 "select value from settings where key='sync.mode'")" = "" ] || fail "asking wrote the mode"
   seen_clean "the paste into the pairing field in Settings"
   shot 04b-ask
+  # The user copies something of their own while the ask is up. The clear after the Join is
+  # keyed to the PASTE's pasteboard count, so this must survive it (read again at "Replace
+  # and pair", as it first was, the count matched this and the clear wiped it).
+  local mine="copied while the ask was up $TS"
+  printf '%s' "$mine" | sim_pbcopy
   tapon ".pair-ask .mini-btn-danger"
   until_ok 60 "the demo store joined" \
     "[ \"\$(sq2 \"select value from settings where key='sync.bootstrapped'\")\" = 1 ] && [ \"\$(sq2 'select count(*) from nodes')\" = 63 ]"
@@ -412,7 +467,9 @@ EOF
   [ -n "$backup" ] || fail "no pre-join backup in the app's Archive"
   [ "$(python3 "$H" backup-nodes "$backup")" = "$demo" ] || fail "the backup holds every node ($demo)"
   shot 04b-joined
-  ok "asked ($demo nodes vs the hub's 63), backed up whole to $(basename "$backup"), wiped, joined with 63"
+  sleep 1
+  [ "$(sim_pbpaste)" = "$mine" ] || fail "the clear after the Join wiped what was copied while the ask was up"
+  ok "asked ($demo nodes vs the hub's 63), backed up whole to $(basename "$backup"), wiped, joined with 63; what was copied during the ask is still on the pasteboard"
   local m2; m2=$(trace_count)
   launch_store "$LEAF2" 15 SIMCTL_CHILD_PROMPTFLOW_DEMO_SEED=1
   sleep 4
@@ -471,7 +528,7 @@ EOF
   until_ok 25 "synced after a reinstall over the app" "[ \"\$(simtext $X)\" = 'PF8-X mac-3' ]"
   ok "reinstalled over itself: the bearer read back, mac-3 arrived"
   xcrun simctl terminate "$U" "$BUNDLE"
-  cp "$DATA/spike.jsonl" "$EV/spike-before-move.jsonl" 2>/dev/null || true
+  cp "$DATA/spike.jsonl" "$EV/spike-before-move.jsonl" || fail "no spike.jsonl to keep before the move"
   mkdir -p "$BASE/carry"
   local oldc="$C"
   cp "$DATA/$LEAF"* "$BASE/carry/"
@@ -546,7 +603,10 @@ EOF
   say "--- 13. privacy"
   cp "$DATA/spike.jsonl" "$EV/spike.jsonl"
   local mid="${CODE:60:32}"
-  for f in "$EV/spike.jsonl" "$EV/spike-before-move.jsonl" "$EV/app-log.txt" "$BASE/transcript.log" "$EV/health.json" "$EV/stats.json" "$EV/wrong-codes.txt"; do
+  for f in "$EV/spike.jsonl" "$EV/spike-before-move.jsonl" "$EV/app-log.txt" "$EV/app-log-all.txt" "$BASE/transcript.log" "$EV/health.json" "$EV/stats.json" "$EV/wrong-codes.txt"; do
+    # A file that is not there, or empty, would pass every grep below without testing
+    # anything (grep on a missing file exits 2, which `&& fail` reads as "not found").
+    [ -s "$f" ] || fail "nothing to sweep in $(basename "$f")"
     grep -qi 'pfpair' "$f" && fail "a pairing code in $(basename "$f")"
     grep -qF "$mid" "$f" && fail "a piece of the code in $(basename "$f")"
     grep -qF "$bearer" "$f" && fail "the bearer in $(basename "$f")"
@@ -554,14 +614,47 @@ EOF
   grep -q 'PF8-' "$EV/health.json" "$EV/stats.json" && fail "outline text on the status surface"
   cat "$EV/spike-before-move.jsonl" "$EV/spike.jsonl" >"$BASE/spike-all.jsonl" 2>/dev/null || true
   python3 "$H" privacy "$BASE/spike-all.jsonl" || fail "the recorder kept something typed into a private field"
-  ok "no code, no piece of it, no bearer anywhere; no outline text on the status surface; every key and input on the pairing field masked ($(python3 "$H" privacy "$BASE/spike-all.jsonl"))"
+  ok "no code, no piece of it, no bearer anywhere — $(wc -l <"$EV/app-log-all.txt" | tr -d ' ') lines of the app's whole log among the eight files; no outline text on the status surface; every key and input on the pairing field masked ($(python3 "$H" privacy "$BASE/spike-all.jsonl"))"
+
+  say "--- 14. clean-up: this run's keychain items, the app, the scratch directory"
+  forget_keychain
+  CLEARED=1
+  ok "both store leaves relaunched on an empty store: the app removed this run's keychain items ($FORGOT); the app and the scratch directory go as the check exits"
 
   echo
   cat "$EV/latencies.txt"
   echo "PHASE 8 CHECK PASSED"
 }
 
+# forget_keychain — the app's own launch clean-up, once per store leaf: a store that is not
+# paired and names no server removes its namespace's keychain items (and says how many in the
+# trace). The namespace is the leaf, so an EMPTY store at the same leaf reaches this run's
+# items; an uninstall would leave them in the simulator's keychain for good.
+forget_keychain() {
+  FORGOT=""
+  local leaf mark n
+  container
+  for leaf in "$LEAF" "$LEAF2"; do
+    xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1 || true
+    rm -f "${DATA:?}/${leaf:?}" "${DATA:?}/${leaf:?}-wal" "${DATA:?}/${leaf:?}-shm"
+    mark=$(trace_count)
+    SIMCTL_CHILD_PROMPTFLOW_STORE="$leaf" SIMCTL_CHILD_PROMPTFLOW_SYNC_TRACE=1 \
+      xcrun simctl launch --terminate-running-process "$U" "$BUNDLE" >/dev/null
+    until_ok 30 "the launch clean-up on an empty $leaf" "trace_since $mark 'launch keychain cleanup removed='"
+    n=$(trace_since "$mark" 'launch keychain cleanup removed=' | sed -n 's/.*removed=\([0-9]*\).*/\1/p' | tail -1)
+    [ "${n:-0}" -ge 1 ] || fail "the launch clean-up on $leaf removed nothing — this run's keychain item was not there to remove"
+    FORGOT="${FORGOT:+$FORGOT, }$leaf: $n"
+    # …and gone: the same leaf again finds nothing to remove.
+    mark=$(trace_count)
+    SIMCTL_CHILD_PROMPTFLOW_STORE="$leaf" SIMCTL_CHILD_PROMPTFLOW_SYNC_TRACE=1 \
+      xcrun simctl launch --terminate-running-process "$U" "$BUNDLE" >/dev/null
+    until_ok 30 "a second launch on $leaf" "trace_since $mark 'launch keychain cleanup removed=0'"
+  done
+  xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1 || true
+}
+
 # The body runs in THIS shell (not a pipeline's subshell), so the EXIT trap sees what it
 # set up — the log stream's pid, the app's data directory.
 exec > >(tee "$BASE/transcript.log") 2>&1
+exec 3>&1
 body
