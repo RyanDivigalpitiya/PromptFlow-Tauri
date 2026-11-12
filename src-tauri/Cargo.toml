@@ -38,6 +38,9 @@ chrono = { version = "0.4.45", features = ["serde"] }
 # The sync client's HTTP. Blocking, in its own thread — the app has no async runtime and
 # this is not the place to introduce one (see src/sync.rs).
 ureq = { version = "3", features = ["rustls", "json"] }
+# The keychain namespace of a non-production store is a hash of its path (see
+# `sync::keychain`). Already in the tree (via tauri), so this pulls in nothing new.
+sha2 = "0.10"
 
 # macOS only: register WebKit's text-substitution defaults before any webview
 # exists (see src/macos_defaults.rs). Both crates are already in the tree via

@@ -128,6 +128,16 @@ fn place_launch_window(win: &tauri::WebviewWindow) {
     ));
 }
 
+/// Where the store lives when nothing overrides it — and so, together with a release
+/// build and no `PROMPTFLOW_STORE`, what makes a process the INSTALLED app for the
+/// keychain's purposes (`sync::keychain::identity_for`).
+fn default_store_path(app: &AppHandle) -> std::path::PathBuf {
+    app.path()
+        .app_data_dir()
+        .expect("no app data dir")
+        .join("promptflow.sqlite")
+}
+
 fn store_path(app: &AppHandle) -> std::path::PathBuf {
     // PROMPTFLOW_STORE overrides for dev/verify isolation (same convention as the
     // SwiftUI app): an absolute path is used as-is; a bare leaf lands in app-data.
@@ -140,10 +150,7 @@ fn store_path(app: &AppHandle) -> std::path::PathBuf {
             return dir.join(pb);
         }
     }
-    app.path()
-        .app_data_dir()
-        .expect("no app data dir")
-        .join("promptflow.sqlite")
+    default_store_path(app)
 }
 
 #[cfg(desktop)]
@@ -222,6 +229,30 @@ pub fn run() {
         .setup(|app| {
             let path = store_path(app.handle());
             let mut store = Store::open(&path).map_err(std::io::Error::other)?;
+            // Whose keychain items this process may touch — decided once, before anything
+            // can read one. Only a release build on the default store keeps the legacy
+            // names; every dev, playground or rehearsal store gets its own namespace.
+            // (The default-path test compares the two paths as COMPUTED, touching no file;
+            // only the store this process opened is canonicalized, for its hash.)
+            let identity = if path == default_store_path(app.handle()) {
+                sync::keychain::identity_for(
+                    !cfg!(debug_assertions),
+                    std::env::var_os("PROMPTFLOW_STORE").is_some(),
+                    &path,
+                    &path,
+                    std::env::var("PROMPTFLOW_KEYCHAIN_NS").ok().as_deref(),
+                )
+            } else {
+                let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                sync::keychain::identity_for(
+                    !cfg!(debug_assertions),
+                    std::env::var_os("PROMPTFLOW_STORE").is_some(),
+                    &canonical,
+                    &default_store_path(app.handle()),
+                    std::env::var("PROMPTFLOW_KEYCHAIN_NS").ok().as_deref(),
+                )
+            };
+            sync::keychain::init(identity);
             // The welcome seed is SKIPPED when sync is configured: an empty store with a
             // hub behind it is a device waiting to be filled, not a first launch, and
             // seeding it would push a second copy of the welcome outline at everyone.

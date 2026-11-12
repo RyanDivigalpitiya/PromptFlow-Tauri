@@ -592,8 +592,8 @@ pub fn sync_get_config(state: State<StoreState>) -> Result<SyncConfigOut, String
             .get_setting(crate::sync::CLIENT_ID_KEY)
             .unwrap_or_default(),
         enabled: store.sync_enabled(),
-        has_bearer: crate::sync::keychain::read(crate::sync::keychain::BEARER).is_some(),
-        has_access_secret: crate::sync::keychain::read(crate::sync::keychain::ACCESS_SECRET)
+        has_bearer: crate::sync::keychain::read(crate::sync::keychain::Kind::Bearer).is_some(),
+        has_access_secret: crate::sync::keychain::read(crate::sync::keychain::Kind::AccessSecret)
             .is_some(),
         device_id,
     })
@@ -612,15 +612,17 @@ pub fn sync_set_config(
     access_client_secret: Option<String>,
     enabled: bool,
 ) -> Result<(), String> {
+    // A dev build or a PROMPTFLOW_STORE run never points at a remote hub by accident.
+    crate::sync::keychain::check_url(&url)?;
     {
         let mut store = state.lock().unwrap();
         store.set_setting(crate::sync::URL_KEY, url.trim())?;
         store.set_setting(crate::sync::CLIENT_ID_KEY, access_client_id.trim())?;
         if let Some(b) = bearer.filter(|b| !b.is_empty()) {
-            crate::sync::keychain::write(crate::sync::keychain::BEARER, b.trim())?;
+            crate::sync::keychain::write(crate::sync::keychain::Kind::Bearer, b.trim())?;
         }
         if let Some(s) = access_client_secret.filter(|s| !s.is_empty()) {
-            crate::sync::keychain::write(crate::sync::keychain::ACCESS_SECRET, s.trim())?;
+            crate::sync::keychain::write(crate::sync::keychain::Kind::AccessSecret, s.trim())?;
         }
         store.set_sync_enabled(enabled)?;
     }

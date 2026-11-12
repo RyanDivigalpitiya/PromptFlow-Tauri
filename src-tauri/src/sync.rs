@@ -153,25 +153,120 @@ pub struct SyncConfig {
 /// Secrets live in the login Keychain, reached through the `security` CLI — the same
 /// place `scripts/sync-status.sh` reads them from, so there is one home for them on this
 /// Mac rather than two. iOS has no `security` CLI and cannot spawn processes; its own
-/// Keychain arrives with the mobile sync client, and until then it holds no secrets.
+/// Keychain arrives with the mobile sync client (Phase 8, through the same `service`
+/// names), and until then it holds no secrets.
+///
+/// **Every item name comes from ONE function, `service`**, and only Ryan's installed app
+/// gets the bare legacy names. Before this, every process on the Mac — a `scripts/dev.sh`
+/// run, a playground store, a copied store opened for a rehearsal — read and WROTE the same
+/// two items: saving a local hub's bearer from a dev build would have overwritten the
+/// production one (the installed app then 401s until it is re-entered), a dev panel showed
+/// "Bearer · set" for an item it did not own, and a copied store would have synced to
+/// production with Ryan's own credentials.
 pub mod keychain {
+    use std::path::Path;
+    use std::sync::OnceLock;
+
+    /// The legacy, production names — Ryan's items, and what `scripts/sync-status.sh` reads.
     pub const BEARER: &str = "pf-sync-bearer";
     pub const ACCESS_SECRET: &str = "pf-sync-access-client-secret";
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Kind {
+        Bearer,
+        AccessSecret,
+    }
+
+    impl Kind {
+        fn legacy(self) -> &'static str {
+            match self {
+                Kind::Bearer => BEARER,
+                Kind::AccessSecret => ACCESS_SECRET,
+            }
+        }
+    }
+
+    /// Whose keychain items this process may touch.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Identity {
+        /// A RELEASE build on the DEFAULT store path with no `PROMPTFLOW_STORE`: the
+        /// installed app. Keeps the legacy names, so Ryan's items and `sync-status.sh` keep
+        /// working with no migration.
+        Production,
+        /// Everything else — a debug build, any `PROMPTFLOW_STORE` run — suffixed
+        /// `@<namespace>`: the first 12 hex digits of the SHA-256 of the canonical store
+        /// path, or `PROMPTFLOW_KEYCHAIN_NS` when that is set.
+        Namespaced(String),
+    }
+
+    /// Decide the identity. Pure, so both modes are pinned by a test without ever going
+    /// near a real keychain.
+    pub fn identity_for(
+        release: bool,
+        store_env_set: bool,
+        store_path: &Path,
+        default_path: &Path,
+        ns_env: Option<&str>,
+    ) -> Identity {
+        if release && !store_env_set && store_path == default_path {
+            return Identity::Production;
+        }
+        if let Some(ns) = ns_env.map(str::trim).filter(|n| !n.is_empty()) {
+            return Identity::Namespaced(ns.to_string());
+        }
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(store_path.to_string_lossy().as_bytes());
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        Identity::Namespaced(hex[..12].to_string())
+    }
+
+    /// The item name for `kind` under `id`.
+    pub fn service_name(kind: Kind, id: &Identity) -> String {
+        match id {
+            Identity::Production => kind.legacy().to_string(),
+            Identity::Namespaced(ns) => format!("{}@{ns}", kind.legacy()),
+        }
+    }
+
+    fn cell() -> &'static OnceLock<Identity> {
+        static CELL: OnceLock<Identity> = OnceLock::new();
+        &CELL
+    }
+
+    /// Set once, at launch, from the store the app opened. A second call is ignored.
+    pub fn init(id: Identity) {
+        let _ = cell().set(id);
+    }
+
+    /// This process's identity. Before `init` — which no shipping path reaches — it is a
+    /// namespace of its own, never the production names: the safe direction.
+    pub fn identity() -> Identity {
+        cell()
+            .get()
+            .cloned()
+            .unwrap_or_else(|| Identity::Namespaced("uninitialized".into()))
+    }
+
+    /// THE item name every read and write uses.
+    pub fn service(kind: Kind) -> String {
+        service_name(kind, &identity())
+    }
+
     #[cfg(mobile)]
-    pub fn read(_service: &str) -> Option<String> {
+    pub fn read(_kind: Kind) -> Option<String> {
         None
     }
 
     #[cfg(mobile)]
-    pub fn write(_service: &str, _value: &str) -> Result<(), String> {
+    pub fn write(_kind: Kind, _value: &str) -> Result<(), String> {
         Err("no keychain on mobile yet".into())
     }
 
     #[cfg(desktop)]
-    pub fn read(service: &str) -> Option<String> {
+    pub fn read(kind: Kind) -> Option<String> {
+        let service = service(kind);
         let out = std::process::Command::new("security")
-            .args(["find-generic-password", "-s", service, "-w"])
+            .args(["find-generic-password", "-s", &service, "-w"])
             .output()
             .ok()?;
         if !out.status.success() {
@@ -182,11 +277,12 @@ pub mod keychain {
     }
 
     #[cfg(desktop)]
-    pub fn write(service: &str, value: &str) -> Result<(), String> {
+    pub fn write(kind: Kind, value: &str) -> Result<(), String> {
+        let service = service(kind);
         let user = std::env::var("USER").unwrap_or_else(|_| "promptflow".into());
         let out = std::process::Command::new("security")
             .args([
-                "add-generic-password", "-U", "-s", service, "-a", &user, "-w", value,
+                "add-generic-password", "-U", "-s", &service, "-a", &user, "-w", value,
             ])
             .output()
             .map_err(|e| e.to_string())?;
@@ -194,6 +290,47 @@ pub mod keychain {
             Ok(())
         } else {
             Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+
+    /// Whether a sync URL names this machine: `localhost`, `127.x.x.x` or `::1`, any
+    /// scheme and port.
+    pub fn url_is_loopback(url: &str) -> bool {
+        let rest = url.trim();
+        let rest = rest.split_once("://").map_or(rest, |(_, r)| r);
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        let host = if let Some(v6) = host_port.strip_prefix('[') {
+            v6.split(']').next().unwrap_or("")
+        } else {
+            host_port.split(':').next().unwrap_or("")
+        };
+        let host = host.to_ascii_lowercase();
+        host == "localhost"
+            || host == "::1"
+            || (host.starts_with("127.")
+                && host.split('.').count() == 4
+                && host.split('.').all(|p| p.parse::<u8>().is_ok()))
+    }
+
+    /// Whether this process may sync with `url`. The installed app may reach any hub; a
+    /// debug build or a `PROMPTFLOW_STORE` run only one on this Mac, unless
+    /// `PROMPTFLOW_ALLOW_REMOTE_SYNC=1` says otherwise — so no dev, playground or
+    /// rehearsal store can reach the production hub by accident.
+    pub fn remote_sync_allowed(id: &Identity, allow_remote_env: bool, url: &str) -> bool {
+        matches!(id, Identity::Production) || allow_remote_env || url_is_loopback(url)
+    }
+
+    /// `remote_sync_allowed` for this process, with the refusal worded for the panel.
+    pub fn check_url(url: &str) -> Result<(), String> {
+        let allow = std::env::var("PROMPTFLOW_ALLOW_REMOTE_SYNC").is_ok_and(|v| v == "1");
+        if url.trim().is_empty() || remote_sync_allowed(&identity(), allow, url) {
+            Ok(())
+        } else {
+            Err("this is a development build or a PROMPTFLOW_STORE run, so it syncs only \
+                 with a hub on this Mac (localhost) — set PROMPTFLOW_ALLOW_REMOTE_SYNC=1 to \
+                 reach another"
+                .into())
         }
     }
 }
@@ -206,14 +343,17 @@ fn load_config(store: &mut Store) -> Option<SyncConfig> {
     if url.is_empty() {
         return None;
     }
-    let bearer = keychain::read(keychain::BEARER)?;
+    if keychain::check_url(&url).is_err() {
+        return None;
+    }
+    let bearer = keychain::read(keychain::Kind::Bearer)?;
     let device_id = store.device_id().ok()?;
     Some(SyncConfig {
         url: url.trim_end_matches('/').to_string(),
         device_id,
         bearer,
         access_client_id: store.get_setting(CLIENT_ID_KEY).unwrap_or_default(),
-        access_client_secret: keychain::read(keychain::ACCESS_SECRET).unwrap_or_default(),
+        access_client_secret: keychain::read(keychain::Kind::AccessSecret).unwrap_or_default(),
     })
 }
 
@@ -1088,6 +1228,83 @@ mod tests {
         assert!(notice.contains("predates template sync") && notice.contains("37 templates"), "{notice}");
         // And a push that sent none says nothing.
         assert_eq!(template_answers(&[], &[], 0).notice, None);
+    }
+
+    /// The keychain item names, both modes — computed, never looked up: no test may run
+    /// the `security` CLI (it would reach the login Keychain, Ryan's real one).
+    #[test]
+    fn keychain_names_are_legacy_only_for_the_installed_app() {
+        use keychain::{identity_for, service_name, Identity, Kind};
+        use std::path::Path;
+        let default = Path::new("/Users/x/Library/Application Support/com.ryandiv.promptflow-tauri/promptflow.sqlite");
+        let other = Path::new("/tmp/promptflow-tauri-dev.sqlite");
+
+        // A release build on the default store, no PROMPTFLOW_STORE: the installed app.
+        let prod = identity_for(true, false, default, default, None);
+        assert_eq!(prod, Identity::Production);
+        assert_eq!(service_name(Kind::Bearer, &prod), "pf-sync-bearer");
+        assert_eq!(service_name(Kind::AccessSecret, &prod), "pf-sync-access-client-secret");
+        // ...and PROMPTFLOW_KEYCHAIN_NS does not move the installed app off its items.
+        assert_eq!(identity_for(true, false, default, default, Some("x")), Identity::Production);
+
+        // Everything else is namespaced by the first 12 hex digits of SHA-256(path).
+        let ns = |id: &Identity| match id {
+            Identity::Namespaced(n) => n.clone(),
+            Identity::Production => panic!("must not be production: {id:?}"),
+        };
+        let debug_default = identity_for(false, false, default, default, None);
+        let release_env = identity_for(true, true, default, default, None);
+        let release_elsewhere = identity_for(true, false, other, default, None);
+        let debug_other = identity_for(false, true, other, default, None);
+        assert_eq!(ns(&debug_default), ns(&release_env), "the namespace is the path's, not the mode's");
+        assert_ne!(ns(&debug_default), ns(&debug_other), "two stores, two namespaces");
+        assert_eq!(ns(&release_elsewhere), ns(&debug_other));
+        // sha256("/tmp/promptflow-tauri-dev.sqlite"), first 12 hex digits.
+        assert_eq!(ns(&debug_other), "5010f448d42e");
+        assert_eq!(service_name(Kind::Bearer, &debug_other), "pf-sync-bearer@5010f448d42e");
+        assert_eq!(
+            service_name(Kind::AccessSecret, &debug_other),
+            "pf-sync-access-client-secret@5010f448d42e"
+        );
+        // PROMPTFLOW_KEYCHAIN_NS names it outright (a blank one is ignored).
+        let named = identity_for(false, true, other, default, Some("playground"));
+        assert_eq!(service_name(Kind::Bearer, &named), "pf-sync-bearer@playground");
+        assert_eq!(identity_for(false, true, other, default, Some("  ")), debug_other);
+        // Before `init` (no test calls it), never the production names.
+        assert!(matches!(keychain::identity(), Identity::Namespaced(_)));
+        assert_eq!(keychain::service(Kind::Bearer), "pf-sync-bearer@uninitialized");
+    }
+
+    /// A debug build or a PROMPTFLOW_STORE run reaches only a hub on this Mac unless told
+    /// otherwise; the installed app reaches any.
+    #[test]
+    fn only_the_installed_app_reaches_a_remote_hub_by_default() {
+        use keychain::{remote_sync_allowed, url_is_loopback, Identity};
+        for url in [
+            "http://127.0.0.1:8787",
+            "http://localhost:8787/",
+            "https://LOCALHOST",
+            "http://[::1]:9000/v1",
+            "http://user@127.0.0.1",
+            "127.0.0.1:80",
+        ] {
+            assert!(url_is_loopback(url), "{url}");
+        }
+        for url in [
+            "https://pf-sync.ryan-div.com",
+            "http://localhost.evil.example",
+            "http://127.0.0.1.evil.example",
+            "http://10.0.0.5:8787",
+            "http://[::2]",
+            "http://127.0.0.1@pf-sync.ryan-div.com",
+        ] {
+            assert!(!url_is_loopback(url), "{url}");
+        }
+        let dev = Identity::Namespaced("abc".into());
+        assert!(!remote_sync_allowed(&dev, false, "https://pf-sync.ryan-div.com"));
+        assert!(remote_sync_allowed(&dev, true, "https://pf-sync.ryan-div.com"), "PROMPTFLOW_ALLOW_REMOTE_SYNC=1");
+        assert!(remote_sync_allowed(&dev, false, "http://127.0.0.1:8787"));
+        assert!(remote_sync_allowed(&Identity::Production, false, "https://pf-sync.ryan-div.com"));
     }
 
     #[test]
