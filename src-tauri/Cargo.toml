@@ -60,7 +60,10 @@ objc2-foundation = { version = "0.3", features = [
 ] }
 # Pairing's transport (`pasteboard.rs`, Phase 8.2): the code goes onto the general
 # pasteboard from Rust, concealed and transient, and comes off it again. In the tree via tao.
-objc2-app-kit = { version = "0.3", features = ["NSPasteboard"] }
+# Without its default features, which are every AppKit class and framework binding (seven
+# more dependencies and objc2-core-video, ~10 s of a clean build): NSPasteboard is all this
+# needs, and tao asks for what it uses itself.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
 
 # iOS only: make the WKWebView the hardware keyboard's first responder once the page has
 # loaded (see `ios_keyboard_focus` in src/lib.rs); the iOS Keychain (`ios_keychain.rs`, raw
