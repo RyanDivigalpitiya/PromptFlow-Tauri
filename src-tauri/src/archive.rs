@@ -382,6 +382,14 @@ fn write_new(dir: &Path, prefix: &str, json: &str) -> Result<PathBuf, String> {
         {
             Ok(mut f) => {
                 f.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+                // On disk before the caller deletes what it holds: a Join's wipe and a
+                // Clear Completed commit right after this returns, and the store runs WAL
+                // with synchronous=NORMAL, so without these a power loss could keep the
+                // delete and lose the backup. The directory too, for the new entry.
+                f.sync_all().map_err(|e| e.to_string())?;
+                if let Ok(d) = std::fs::File::open(dir) {
+                    let _ = d.sync_all();
+                }
                 return Ok(path);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,

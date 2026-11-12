@@ -513,9 +513,12 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
     let Some(state) = app.try_state::<StoreState>() else {
         return;
     };
-    let configured = {
+    let (configured, before) = {
         let store = state.lock().unwrap();
-        store.sync_enabled() && store.sync_mode().is_some()
+        (
+            store.sync_enabled() && store.sync_mode().is_some(),
+            (store.sync_phase(), store.sync_epoch()),
+        )
     };
     if !configured {
         publish(app, |s| {
@@ -545,6 +548,16 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
     let outcome = run_cycle_with(agent, state.inner(), &secrets, confirm_mass_delete, &mut |d| {
         emit(app, d)
     });
+    let after = {
+        let store = state.lock().unwrap();
+        (store.sync_phase(), store.sync_epoch())
+    };
+    let effects = after_cycle(before, after);
+    if effects.emit_config {
+        // The phase moved — a seed, a bootstrap, a stop — whatever came after it in the
+        // same run: every window re-reads, even when the push behind a seed then failed.
+        emit_config(app);
+    }
     let c = match outcome {
         Ok(c) => c,
         Err(CycleError::NotConfigured) => {
@@ -562,17 +575,19 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
             return;
         }
         Err(CycleError::NeedsAttention(reason)) => {
-            // Every later cycle answers the same without a request; only the FIRST tells
-            // the windows their phase moved.
-            let first = status().attention.is_none();
             publish(app, |s| {
                 s.syncing = false;
                 s.error = Some(reason.clone());
                 s.attention = Some(reason);
             });
-            if first {
-                emit_config(app);
-            }
+            return;
+        }
+        Err(CycleError::MassDelete) if !effects.show_mass_delete => {
+            // Held under a configuration that has since changed (a Leave, a Join, a
+            // switch): the reset that change made stands, and the next cycle weighs the
+            // queue as it now is.
+            publish(app, |s| s.syncing = false);
+            nudge(Nudge::Now);
             return;
         }
         Err(CycleError::MassDelete) => {
@@ -599,10 +614,6 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
         }
     };
 
-    if c.seeded.is_some() || c.bootstrapped {
-        // A phase moved (SeedPending → Seeded, JoinPending → Joined): every panel re-reads.
-        emit_config(app);
-    }
     if c.come_back_now {
         nudge(Nudge::Now);
     }
@@ -617,6 +628,27 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
         s.pending = pending;
         s.notice = c.notice;
     });
+}
+
+/// What the thread does around a cycle besides publishing its outcome.
+#[derive(Debug, PartialEq)]
+struct AfterCycle {
+    /// The phase moved during the run (a seed, a bootstrap, a stop): tell every window —
+    /// even when what came after it in the same run failed, or the panel goes on saying
+    /// "Seeding… waiting for the first sync" over a seeded store.
+    emit_config: bool,
+    /// A mass-delete hold may be shown only for the configuration it was weighed under:
+    /// if the epoch moved (a Leave, a Join, a switch), the reset that change made to the
+    /// status must not be painted over with a stale 428 banner.
+    show_mass_delete: bool,
+}
+
+/// `before` and `after` are (phase, epoch) read under the lock either side of the run.
+fn after_cycle(before: (SyncPhase, i64), after: (SyncPhase, i64)) -> AfterCycle {
+    AfterCycle {
+        emit_config: before.0 != after.0,
+        show_mass_delete: before.1 == after.1,
+    }
 }
 
 /// What a cycle can fail with. The mass-delete case is separate because it is not an
@@ -1464,27 +1496,45 @@ fn push(
     template_ops: &[TemplateOp],
     confirm_mass_delete: bool,
 ) -> Result<PushResponse, SyncError> {
-    let body = PushRequest {
+    let body = serde_json::to_vec(&PushRequest {
         protocol_version: PROTOCOL_VERSION,
         device_id: cfg.device_id.clone(),
         ops: ops.to_vec(),
         template_ops: template_ops.to_vec(),
-    };
-    let mut req = agent.post(&format!("{}/v1/push", cfg.url));
+    })
+    .map_err(|e| SyncError::Message(e.to_string()))?;
+    let mut req = agent
+        .post(&format!("{}/v1/push", cfg.url))
+        .header("Content-Type", "application/json");
     for (k, v) in auth_headers(cfg) {
         req = req.header(k, &v);
     }
     if confirm_mass_delete {
         req = req.header(CONFIRM_MASS_DELETE_HEADER, "true");
     }
-    match req.send_json(&body) {
+    let len = body.len();
+    match req.send(&body[..]) {
         Ok(mut res) => read_reply::<PushResponse>(&mut res)
             .map_err(|e| SyncError::Message(format!("could not read the hub's reply: {e}"))),
         Err(ureq::Error::StatusCode(428)) => Err(SyncError::MassDelete),
         Err(ureq::Error::StatusCode(413)) => Err(SyncError::TooLarge),
         Err(ureq::Error::StatusCode(code)) => Err(SyncError::Message(explain(code, ""))),
+        Err(e) if reset_means_too_large(&e, len) => Err(SyncError::TooLarge),
         Err(e) => Err(SyncError::Message(transport(e))),
     }
+}
+
+/// A body past this whose connection is reset (or whose pipe breaks) before any status
+/// could be read is taken as "too large". The hub answers an over-limit body 413 and
+/// closes — often while the client is still sending, so what the client sees is the
+/// reset, not the 413 (intermittently: the same oversized batch read its 413 in 11 of 12
+/// runs). Halving is always safe: the worst a wrong guess costs is a smaller push.
+const RESET_MEANS_TOO_LARGE_BYTES: usize = 1 << 20;
+
+fn reset_means_too_large(e: &ureq::Error, body_len: usize) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
+    body_len > RESET_MEANS_TOO_LARGE_BYTES
+        && matches!(e, ureq::Error::Io(io) if matches!(io.kind(), BrokenPipe | ConnectionReset | ConnectionAborted))
 }
 
 fn transport(e: ureq::Error) -> String {
@@ -1598,6 +1648,35 @@ mod tests {
         assert!(come_back_now((PUSH_BATCH, PUSH_BATCH), (0, 0, 0)));
         assert!(come_back_now((40, 20), (0, 0, 0)));
         assert!(!come_back_now((40, 40), (0, 0, 0)));
+    }
+
+    /// A large push whose connection breaks before a status is read is a 413 by another
+    /// name (the hub closed on an over-limit body mid-send); a small one, or any other
+    /// failure, is a failure.
+    #[test]
+    fn a_reset_on_a_large_push_is_taken_as_too_large() {
+        use std::io::{Error, ErrorKind};
+        let big = RESET_MEANS_TOO_LARGE_BYTES + 1;
+        for kind in [ErrorKind::BrokenPipe, ErrorKind::ConnectionReset, ErrorKind::ConnectionAborted] {
+            assert!(reset_means_too_large(&ureq::Error::Io(Error::from(kind)), big), "{kind:?}");
+            assert!(!reset_means_too_large(&ureq::Error::Io(Error::from(kind)), 4096), "{kind:?} small");
+        }
+        assert!(!reset_means_too_large(&ureq::Error::Io(Error::from(ErrorKind::ConnectionRefused)), big));
+        assert!(!reset_means_too_large(&ureq::Error::StatusCode(500), big));
+    }
+
+    /// The phase moving during a run tells every window, whatever the outcome; a 428 is
+    /// shown only under the configuration it was weighed in.
+    #[test]
+    fn after_a_cycle_the_phase_is_announced_and_a_stale_hold_is_not_shown() {
+        use SyncPhase::*;
+        let seeded_then_failed = after_cycle((SeedPending, 3), (Seeded, 3));
+        assert_eq!(seeded_then_failed, AfterCycle { emit_config: true, show_mass_delete: true });
+        assert_eq!(after_cycle((Joined, 3), (Joined, 3)), AfterCycle { emit_config: false, show_mass_delete: true });
+        let left_meanwhile = after_cycle((Seeded, 3), (Unconfigured, 4));
+        assert_eq!(left_meanwhile, AfterCycle { emit_config: true, show_mass_delete: false });
+        let toggled_meanwhile = after_cycle((Seeded, 3), (Seeded, 5));
+        assert_eq!(toggled_meanwhile, AfterCycle { emit_config: false, show_mass_delete: false });
     }
 
     /// A 413 halves the request — nodes first, then templates — and never below one op.
