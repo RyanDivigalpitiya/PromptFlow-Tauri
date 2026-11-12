@@ -3127,6 +3127,48 @@ fn a_non_trivial_store_asks_first_and_joins_only_when_confirmed() {
     assert_eq!(ipad.texts(), mac.texts());
 }
 
+/// D8.17, one push at a time — a delete bigger than one push (a client sends at most 500
+/// ops a request) is held on its FIRST push, and the hub, which weighs one request, names
+/// only that push's kills; /stats shows the same. The device's own queue holds the whole
+/// delete (`outbox_delete_count`, what its status's `blocked_deletes` carries), and that is
+/// the number the popover and the Mac's Settings state (`holdText` takes the larger of the
+/// two). Clearing 800 completed leaves on a 2,000-node hub, as the review put it.
+#[test]
+fn a_delete_bigger_than_one_push_is_held_on_its_first_push_and_the_queue_counts_all_of_it() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let ids: Vec<_> = mac.with(|s| {
+        (0..2000)
+            .map(|_| s.append_root(promptflow_core::NodeKind::BulletPoint).unwrap().1.new_node.unwrap())
+            .collect()
+    });
+    mac.sync_until_sent();
+    assert_eq!(hub.health().live_nodes, 2000);
+    tick();
+    mac.with(|s| {
+        for id in &ids[..800] {
+            s.delete(*id).unwrap();
+        }
+    });
+    assert_eq!(mac.with(|s| s.outbox_delete_count()), 800, "the device's queue: the whole delete");
+    match mac.try_sync() {
+        Err(CycleError::MassDelete(h)) => {
+            assert_eq!(h, client::Hold { kills: Some(500), threshold: Some(400) }, "the hub's count: one push")
+        }
+        other => panic!("not held: {:?}", other.map(|_| ())),
+    }
+    let held: Vec<i64> = hub.stats()["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["held_deletes"].as_i64().unwrap_or(0))
+        .collect();
+    assert!(held.contains(&500), "/stats shows the held push's share: {held:?}");
+    mac.sync_confirming_deletes();
+    mac.sync_until_sent();
+    assert_eq!(hub.health().live_nodes, 1200, "one confirmation sent all 800");
+}
+
 /// E8.8 — the Mac refuses to hand out a code while switched off, and for a hub that is no
 /// longer the one it seeded.
 #[test]

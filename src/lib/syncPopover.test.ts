@@ -71,6 +71,14 @@ describe("holdText", () => {
     expect(holdText(62, 50, 2, false)).toContain("from every other device;");
   });
 
+  it("states the WHOLE delete when it is bigger than the one push the hub weighed", () => {
+    // 800 completed leaves cleared on a 2,000-node hub: the first push (500) is held, and
+    // the hub's count is that push's; the device's queue is all 800.
+    expect(holdText(500, 400, 800, true)).toMatch(/^You deleted 800 nodes here, counting everything under them\. .*— its limit is 400 —/);
+    // A subtree whose children another device added: the hub's count is the larger.
+    expect(holdText(64, 50, 61, false)).toMatch(/^You deleted 64 nodes here/);
+  });
+
   it("falls back to this device's queued deletes without the hub's count", () => {
     const t = holdText(null, null, 1, false);
     expect(t).toMatch(/^You deleted 1 node here\. The hub holds back a delete this large until you confirm it/);

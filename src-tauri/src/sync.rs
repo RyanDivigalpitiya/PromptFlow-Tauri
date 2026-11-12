@@ -148,12 +148,17 @@ pub struct SyncStatus {
     /// single dropped request on a train is not a red badge.
     pub failures: u32,
     pub pending: i64,
-    /// Deletes waiting behind the mass-delete tripwire. Non-zero means the UI must offer
-    /// the confirm-once action; nothing here is ever automatic.
+    /// Deletes waiting behind the mass-delete tripwire — this device's WHOLE queue of node
+    /// deletes, every node under a deleted one counted (each is queued). Non-zero means the
+    /// UI must offer the confirm-once action; nothing here is ever automatic.
     pub blocked_deletes: Option<i64>,
-    /// What the HUB said the held push would kill (its 428's `kills`, cascades included —
-    /// else its `deletes`), and the threshold it crossed: the hold's real consequence
-    /// (D8.17). Set beside `blocked_deletes`, cleared with it.
+    /// What the HUB said the held push would kill (its 428's `kills`, cascades included), and
+    /// the threshold it crossed: the hold's real consequence (D8.17). The hub weighs ONE
+    /// request, and a push carries at most `PUSH_BATCH` (500) ops, so for a delete larger
+    /// than that this is the first push's share; `blocked_deletes` is the whole, and
+    /// `holdText` states the larger. An older hub names no `kills`: `None`, never its
+    /// `deletes`, which also counts the device's recent kills. Set beside `blocked_deletes`,
+    /// cleared with it.
     pub hold_kills: Option<i64>,
     pub hold_threshold: Option<i64>,
     /// Something to know that is not a failure: templates the hub refused (they stay
@@ -2590,12 +2595,15 @@ fn push(
 }
 
 /// What a 428's body says the hold would cost: the hub's `kills` (this push's own victims,
-/// cascades included — Phase 8 hubs), else its `deletes` (an older hub), and its threshold.
-/// An unreadable body says nothing, and the client falls back to its own count.
+/// cascades included — Phase 8 hubs) and its threshold. An older hub's body has no `kills`,
+/// and its `deletes` does NOT stand in: that is the push's kills PLUS this device's kills of
+/// the last ten minutes, which "You deleted N nodes here" would overstate (it once did, by
+/// every node an earlier confirmed delete took). Without `kills` — or with an unreadable
+/// body — the client states its own queued deletes.
 pub(crate) fn hold_from(body: &str) -> Hold {
     match serde_json::from_str::<ErrorResponse>(body) {
         Ok(e) => Hold {
-            kills: e.kills.or(e.deletes).map(|n| n as i64),
+            kills: e.kills.map(|n| n as i64),
             threshold: e.threshold.map(|n| n as i64),
         },
         Err(_) => Hold::default(),
@@ -3503,13 +3511,15 @@ mod tests {
     }
 
     /// D8.17: a 428 body names the hub's own kill count (cascades included) and threshold;
-    /// an older hub's has only `deletes`, which stands in; an unreadable one says nothing.
+    /// an older hub's has only `deletes` — the push's kills plus the device's recent ones —
+    /// which does NOT stand in (the client states its own queue instead); an unreadable one
+    /// says nothing.
     #[test]
-    fn a_428_body_names_the_hubs_kills_and_threshold_and_falls_back_to_deletes() {
+    fn a_428_body_names_the_hubs_kills_and_threshold_and_never_its_deletes() {
         let now = r#"{"protocolVersion":1,"error":"x","deletes":91,"threshold":50,"kills":61}"#;
         assert_eq!(hold_from(now), Hold { kills: Some(61), threshold: Some(50) });
-        let older = r#"{"protocolVersion":1,"error":"x","deletes":61,"threshold":50}"#;
-        assert_eq!(hold_from(older), Hold { kills: Some(61), threshold: Some(50) });
+        let older = r#"{"protocolVersion":1,"error":"x","deletes":91,"threshold":50}"#;
+        assert_eq!(hold_from(older), Hold { kills: None, threshold: Some(50) });
         assert_eq!(hold_from("<html>"), Hold::default());
         // …and the status the UI reads carries it, under the names the popover reads.
         let s = SyncStatus { hold_kills: Some(61), hold_threshold: Some(50), ..SyncStatus::default() };

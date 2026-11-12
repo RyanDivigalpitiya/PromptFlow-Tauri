@@ -673,7 +673,9 @@ pub struct ErrorResponse {
     /// kill, cascades included — what the status surface shows as the device's
     /// `held_deletes` — so the client can state the hold's real consequence (`deletes` also
     /// counts the device's recent kills it was weighed with). An older hub omits it; the
-    /// client then falls back to `deletes`. An error body is not a stored wire key, so
+    /// client then states its own queued deletes — never `deletes`, which would overstate
+    /// by those recent kills. One push's worth: a larger delete is held on its first push,
+    /// and this counts that push's share. An error body is not a stored wire key, so
     /// FIELD_SET does not move. Pinned by `fixtures/wire_errors.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kills: Option<usize>,

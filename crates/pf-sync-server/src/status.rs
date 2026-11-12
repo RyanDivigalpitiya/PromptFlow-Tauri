@@ -72,6 +72,9 @@ pub struct DeviceStats {
     pub last_pull_at: Option<String>,
     pub behind: i64,
     pub queued: i64,
+    /// The live nodes the device's last HELD PUSH would kill, cascades included — one
+    /// request: a client pushes at most 500 ops at a time, so for a larger delete this is the
+    /// first push's share (the device's own popover and Settings state its whole queue).
     pub held_deletes: i64,
 }
 

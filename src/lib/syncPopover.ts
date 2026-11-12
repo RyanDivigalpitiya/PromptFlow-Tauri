@@ -30,19 +30,26 @@ export function ago(ms: number, now: number): string {
   return `${days} day${days === 1 ? "" : "s"} ago`;
 }
 
-/** The hold's REAL consequence (D8.17; Q8-11: the Mac's Settings says the same). `kills` is
- * the hub's own count — every node the delete takes, cascades included — and `threshold` its
- * limit; without them (an older hub) `blocked`, this device's queued deletes, stands in.
- * The hub refuses the whole push on a 428, so nothing else from this device reaches it
- * until the user decides; and one confirmation covers the device for ten minutes
- * (attack-security m16), which the text now says. */
+/** The hold's REAL consequence (D8.17; Q8-11: the Mac's Settings says the same). Two counts
+ * meet here, and the larger is stated:
+ * - `kills`, the HUB's — the live nodes the held push would take, cascades included (nodes
+ *   another device added under a deleted one too). But the hub weighs ONE request, and a
+ *   push carries at most 500 ops, so for a larger delete it is only the first push's share
+ *   (deleting 800 completed leaves was held at 500);
+ * - `blocked`, this device's WHOLE queue of node deletes, every node under a deleted one
+ *   counted (each is queued).
+ * Without `kills` (an older hub, whose `deletes` is not used — it adds the device's recent
+ * kills) the queue is stated on its own. `threshold` is the hub's limit. The hub refuses
+ * the whole push on a 428, so nothing else from this device reaches it until the user
+ * decides; and one confirmation covers the device for ten minutes (attack-security m16),
+ * which the text says. */
 export function holdText(
   kills: number | null,
   threshold: number | null,
   blocked: number | null,
   mobile: boolean,
 ): string {
-  const n = kills ?? blocked ?? 0;
+  const n = kills != null ? Math.max(kills, blocked ?? 0) : (blocked ?? 0);
   const counted = kills != null ? ", counting everything under them" : "";
   const limit = threshold != null ? ` — its limit is ${threshold} —` : "";
   return (
