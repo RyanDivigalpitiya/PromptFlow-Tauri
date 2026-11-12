@@ -1280,3 +1280,77 @@ async fn the_hub_names_its_database_on_every_answer() {
     assert!(other.is_string() && other != id.as_str(), "a reset hub must not pass for the old one: {other}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// MARK: - The tripwire weighs only pushes that kill (dev plan 4.2 (e))
+
+/// A push is weighed only when it would kill a LIVE node. A device that journalled
+/// deletes of scratch nodes the hub never had (made and removed while sync was off) sends
+/// pre-emptive tombstones: they kill nothing, and they are not "recent deletes" either — so
+/// neither they, nor the delete-free and template-only pushes that follow them inside the
+/// ten-minute window, are ever held.
+#[tokio::test]
+async fn pre_emptive_tombstones_and_delete_free_pushes_are_never_held() {
+    let hub = Hub::new().await;
+    let mut mac = Device::new("mac");
+    let kept = mac.create("kept");
+    mac.sync(&hub).await;
+
+    // Sync off: 100 scratch nodes made and deleted. Only the deletes were journalled.
+    for i in 0..100 {
+        let id = mac.create_quietly(&format!("scratch {i}"));
+        mac.delete_subtree(id, now_ms());
+    }
+    let r = mac.try_push(&hub, false).await;
+    assert_eq!(r.status, 200, "100 deletes that kill nothing: {:?}", r.json);
+    assert_eq!(hub.health().await.tombstones, 100, "pre-emptive tombstones, as designed");
+
+    // The next pushes, inside the window: an edit, then a template, then one real kill.
+    mac.edit_text(kept, "edited after the re-enable", now_ms());
+    let r = mac.try_push(&hub, false).await;
+    assert_eq!(r.status, 200, "a delete-free push is never weighed: {:?}", r.json);
+    mac.save_template(PLAN, "Plan", "# Plan", now_ms());
+    let r = mac.try_push(&hub, false).await;
+    assert_eq!(r.status, 200, "a template-only push is never weighed: {:?}", r.json);
+    let doomed = mac.create("one real delete");
+    mac.sync(&hub).await;
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    mac.delete_subtree(doomed, now_ms());
+    let r = mac.try_push(&hub, false).await;
+    assert_eq!(r.status, 200, "one kill is one kill, not 101: {:?}", r.json);
+    assert!(hub.node(doomed).await.is_none());
+}
+
+/// M3, carried over from 4.4: Clear Completed's own kills shrink the threshold under
+/// them (it is a fifth of what is LIVE), so the very next push used to be weighed against
+/// a bar the deletion had just lowered — a template save right after a Clear Completed
+/// came back 428 while the panel said "0 deletions pending". A push that kills nothing is
+/// not weighed at all.
+#[tokio::test]
+async fn a_template_only_push_right_after_a_clear_completed_is_never_held() {
+    let hub = Hub::new().await;
+    let mut mac = Device::new("mac");
+    let ids: Vec<Uuid> = (0..300).map(|i| mac.create(&format!("node {i}"))).collect();
+    mac.sync(&hub).await;
+    std::thread::sleep(std::time::Duration::from_millis(2));
+
+    // Clear Completed: 60 kills, exactly the 300-node threshold — allowed, unconfirmed.
+    for id in &ids[..60] {
+        mac.delete_subtree(*id, now_ms());
+    }
+    let r = mac.try_push(&hub, false).await;
+    assert_eq!(r.status, 200, "{:?}", r.json);
+    assert_eq!(hub.live_count().await, 240, "the threshold is now max(50, 48) = 50 < 60 recent");
+
+    mac.save_template(PLAN, "Plan", "# Plan", now_ms());
+    let r = mac.try_push(&hub, false).await;
+    assert_eq!(r.status, 200, "a template-only push is not a deletion: {:?}", r.json);
+    mac.edit_text(ids[100], "typed right after", now_ms());
+    let r = mac.try_push(&hub, false).await;
+    assert_eq!(r.status, 200, "nor is an edit: {:?}", r.json);
+
+    // A push that DOES kill is still weighed with the burst before it.
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    mac.delete_subtree(ids[200], now_ms());
+    let r = mac.try_push(&hub, false).await;
+    assert_eq!(r.status, 428, "61 real kills inside the window: {:?}", r.json);
+}

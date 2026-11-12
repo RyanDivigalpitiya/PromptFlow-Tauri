@@ -410,6 +410,15 @@ impl Hub {
             )
             .unwrap_or(None)
             .is_some_and(|until| until >= now);
+        //
+        // And it weighs ONLY a push that would kill something (2026-11 fix): a push whose
+        // deletes name no live node — or that carries none at all, or only templates — is
+        // never held, and the "recent" count is of real KILLS, not of the pre-emptive
+        // tombstones a delete of an id the hub never had leaves behind. Before this, every
+        // re-enable after an off period (the journal names scratch nodes created and
+        // deleted while off) and every push within ten minutes of a Clear Completed (whose
+        // own kills had shrunk the threshold under them) asked for a confirmation of
+        // deletions nobody was making — the August "confirm a delete you never made".
         if !confirm_mass_delete && !confirmed_standing {
             let mut doomed: HashSet<Uuid> = HashSet::new();
             for op in req.ops.iter().filter(|o| o.is_delete()) {
@@ -428,15 +437,22 @@ impl Hub {
                     }
                 }
             }
-            let recent: usize = self.conn.query_row(
-                "SELECT COUNT(DISTINCT node_id) FROM oplog
-                 WHERE device_id = ?1 AND op = 'delete' AND server_ts > ?2",
-                params![req.device_id, now - MASS_DELETE_WINDOW_MS],
-                |r| r.get::<_, i64>(0),
-            )? as usize;
-            let deletes = doomed.len() + recent;
-            if deletes > threshold {
-                return Err(HubError::MassDelete { deletes, threshold });
+            if !doomed.is_empty() {
+                // A kill keeps the dead row's last payload (`put_tombstone`); a tombstone
+                // for an id the hub never had is written with `'{}'`. That is the whole
+                // difference, and it needs no schema change.
+                let recent: usize = self.conn.query_row(
+                    "SELECT COUNT(DISTINCT o.node_id) FROM oplog o
+                     JOIN nodes n ON n.id = o.node_id
+                     WHERE o.device_id = ?1 AND o.op = 'delete' AND o.server_ts > ?2
+                       AND n.payload <> '{}'",
+                    params![req.device_id, now - MASS_DELETE_WINDOW_MS],
+                    |r| r.get::<_, i64>(0),
+                )? as usize;
+                let deletes = doomed.len() + recent;
+                if deletes > threshold {
+                    return Err(HubError::MassDelete { deletes, threshold });
+                }
             }
         }
         if confirm_mass_delete {
