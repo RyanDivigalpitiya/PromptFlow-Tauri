@@ -115,7 +115,7 @@ cleanup() {
   # the trace, so the log streams stop after it), the app, and the scratch directory with
   # the playground's bearer and the carried store. In a subshell: a `fail` in there must
   # not end this trap before the rest of it has run.
-  if [ -n "$INSTALLED" ] && [ -z "$CLEARED" ]; then (forget_keychain) >/dev/null 2>&1 3>&1; fi
+  if [ -n "$INSTALLED" ] && [ -z "$CLEARED" ]; then (forget_keychain lenient) >/dev/null 2>&1 3>&1; fi
   [ -n "$LOGPID" ] && kill "$LOGPID" 2>/dev/null
   [ -n "$LOGPID2" ] && kill "$LOGPID2" 2>/dev/null
   [ -n "$INSTALLED" ] && xcrun simctl uninstall "$U" "$BUNDLE" >/dev/null 2>&1
@@ -209,7 +209,8 @@ fail() { echo "FAILED: $*" >&3; exit 1; }
 # at the start and again here, before every write or read of the simulator's pasteboard.
 no_simulator_app() { if pgrep -x Simulator >/dev/null; then fail "Simulator.app started during the check — its pasteboard sync would carry this onto the Mac's pasteboard"; fi; }
 sim_pbcopy() { no_simulator_app; xcrun simctl pbcopy "$U"; }
-sim_pbpaste() { no_simulator_app; xcrun simctl pbpaste "$U"; }
+# Into $PB, in THIS shell: inside a `$(…)` a refusal would only end that subshell.
+sim_pbpaste() { no_simulator_app; PB=$(xcrun simctl pbpaste "$U"); }
 sk() { "$SIMKEYS" "$U" "$@"; }
 a() { "$PG" a "$@"; }
 sq() { sqlite3 -readonly "$STORE" "$1"; }
@@ -418,7 +419,8 @@ EOF
   dump
   [ "$(dj '.rows | join(",")')" = "$L,$B,$X" ] || fail "the joined outline arrives folded: rows $(dj '.rows | length')"
   [ "$(dj '.pairValueLength // 0')" = 0 ] || fail "the code in the field"
-  [ "$(sim_pbpaste)" != "$CODE" ] || fail "the code is still on the simulator's pasteboard"
+  sim_pbpaste
+  [ "$PB" != "$CODE" ] || fail "the code is still on the simulator's pasteboard"
   shot 03-joined-folded
   mkdir -p "$PF_PLAYGROUND_DIR/sim"
   rm -f "$PF_PLAYGROUND_DIR/sim/promptflow.sqlite"
@@ -468,7 +470,8 @@ EOF
   [ "$(python3 "$H" backup-nodes "$backup")" = "$demo" ] || fail "the backup holds every node ($demo)"
   shot 04b-joined
   sleep 1
-  [ "$(sim_pbpaste)" = "$mine" ] || fail "the clear after the Join wiped what was copied while the ask was up"
+  sim_pbpaste
+  [ "$PB" = "$mine" ] || fail "the clear after the Join wiped what was copied while the ask was up"
   ok "asked ($demo nodes vs the hub's 63), backed up whole to $(basename "$backup"), wiped, joined with 63; what was copied during the ask is still on the pasteboard"
   local m2; m2=$(trace_count)
   launch_store "$LEAF2" 15 SIMCTL_CHILD_PROMPTFLOW_DEMO_SEED=1
@@ -626,10 +629,12 @@ EOF
   echo "PHASE 8 CHECK PASSED"
 }
 
-# forget_keychain — the app's own launch clean-up, once per store leaf: a store that is not
-# paired and names no server removes its namespace's keychain items (and says how many in the
-# trace). The namespace is the leaf, so an EMPTY store at the same leaf reaches this run's
-# items; an uninstall would leave them in the simulator's keychain for good.
+# forget_keychain [lenient] — the app's own launch clean-up, once per store leaf: a store that
+# is not paired and names no server removes its namespace's keychain items (and says how many
+# in the trace). The namespace is the leaf, so an EMPTY store at the same leaf reaches this
+# run's items; an uninstall would leave them in the simulator's keychain for good. A passing
+# run requires an item removed per leaf; the trap's `lenient` pass (a run that failed before
+# it paired has none) does not.
 forget_keychain() {
   FORGOT=""
   local leaf mark n
@@ -642,7 +647,7 @@ forget_keychain() {
       xcrun simctl launch --terminate-running-process "$U" "$BUNDLE" >/dev/null
     until_ok 30 "the launch clean-up on an empty $leaf" "trace_since $mark 'launch keychain cleanup removed='"
     n=$(trace_since "$mark" 'launch keychain cleanup removed=' | sed -n 's/.*removed=\([0-9]*\).*/\1/p' | tail -1)
-    [ "${n:-0}" -ge 1 ] || fail "the launch clean-up on $leaf removed nothing — this run's keychain item was not there to remove"
+    [ "${1:-}" = lenient ] || [ "${n:-0}" -ge 1 ] || fail "the launch clean-up on $leaf removed nothing — this run's keychain item was not there to remove"
     FORGOT="${FORGOT:+$FORGOT, }$leaf: $n"
     # …and gone: the same leaf again finds nothing to remove.
     mark=$(trace_count)

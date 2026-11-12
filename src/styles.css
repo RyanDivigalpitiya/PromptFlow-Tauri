@@ -2424,15 +2424,21 @@ body {
    rule forbids.) Stacked targets need the room not to overlap: two ~27 px controls need
    ~17 px between them, hence the `max(…, 18px)` gaps above the popover's rows and buttons
    (the TopBar's scale is at least 1, so that is the tightest case). qa.mjs measures it:
-   equal padding, a box not stretched past its content, and `elementFromPoint` on each edge
-   of the 44 px target landing on the control. */
+   equal padding, a box not stretched past its content, `elementFromPoint` on each edge of the
+   44 px target landing on the control, and at its centre on the control ITSELF. The
+   extension sits BEHIND the control's own content (a stacking context of its own, the
+   pseudo-element at -1): positioned above it, the pairing field's label covered the field,
+   so a tap on the field reached the label and a long-press never offered Paste — the Phase 8
+   check's "covered at its centre" caught it. */
 :root[data-platform="mobile"] .touch-hit {
   position: relative;
+  isolation: isolate;
 }
 
 :root[data-platform="mobile"] .touch-hit::before {
   content: "";
   position: absolute;
+  z-index: -1;
   top: min(0px, calc(50% - 22px));
   bottom: min(0px, calc(50% - 22px));
   left: min(0px, calc(50% - 22px));

@@ -3574,12 +3574,17 @@ const touchOf = (page, list) =>
         const at = document.elementFromPoint(x, y);
         return !!at && (at === el || el.contains(at));
       });
+      // …and its own centre lands on the CONTROL itself (the field, not the label around it):
+      // the extension must sit behind what it extends.
+      const atCentre = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      const centre = !!atCentre && (atCentre === box || box.contains(atCentre));
       out[sel] = {
         pads: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft],
         h: Math.round(r.height * 100) / 100,
         natural: Math.round(natural * 100) / 100,
         insets,
         hits,
+        centre,
         hitH: Math.round(Math.max(44, hr.height)),
       };
     }
@@ -3595,6 +3600,7 @@ const touchOk = (t) =>
   Math.abs(t.h - t.natural) <= 0.5 &&
   t.h < 44 &&
   t.hits.every(Boolean) &&
+  t.centre &&
   (t.insets == null || Math.max(t.insets[0], t.insets[2], t.insets[3]) - Math.min(t.insets[0], t.insets[2], t.insets[3]) <= 1.5);
 
 const EMPTY = { rev: 1, nodes: [], canUndo: false, canRedo: false };
