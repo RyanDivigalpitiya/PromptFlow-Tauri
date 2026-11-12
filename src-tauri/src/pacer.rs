@@ -10,12 +10,20 @@
 //! confirmation cut a wait short, every message is one cycle, and the poll runs a fixed
 //! interval after the previous cycle ENDED and is off while a debounce runs.
 //!
-//! A mobile app adds the lifecycle (Phase 8): `Foreground` (iOS `Focused(true)` or
-//! `Resumed` — a Control Center peek gives no `Resumed`), `Background` with a `Flush` (iOS
-//! `Suspended`: push what is owed in the time iOS allows), and `NetworkChanged`. In the
-//! background nothing runs; a trigger only marks a cycle OWED, and the next `Foreground`
-//! runs it. The desktop sends none of those three — window focus is not app foreground —
-//! and does not flush on quit (the outbox persists; a flush would only delay ⌘Q).
+//! A mobile app adds the lifecycle (Phase 8), taken from UIApplication's own notifications
+//! (`ios_sync.rs`; tao's window events give an incomplete lifecycle — attack-platform M1)
+//! and decided by the pure `lifecycle_step` below: `Flush` (will-resign-active: push what
+//! is owed, STAYING in the foreground — Control Center, the switcher and a system alert
+//! leave the window visible, and the poll keeps running), `Background` with or without a
+//! `Flush` (did-enter-background: no more cycles; a flush only if the resign-active one is
+//! not still running), `Foreground` (back from the background: an immediate pull), and
+//! `NetworkChanged`. In the background nothing runs; a trigger only marks a cycle OWED,
+//! and the next `Foreground` runs it. A `Foreground` from the background ALWAYS runs a
+//! cycle (D8.13): `Instant` stops while the device sleeps, so a flush followed by hours
+//! locked could otherwise look "recent" and skip the pull. A failed cycle renews the HTTP
+//! agent for the next one (D8.14). The desktop sends none of the mobile triggers — window
+//! focus is not app foreground — and does not flush on quit (the outbox persists; a flush
+//! would only delay ⌘Q).
 
 use std::time::{Duration, Instant};
 
@@ -29,10 +37,16 @@ pub enum Nudge {
     /// Re-send the pending batch ONCE with the mass-delete confirmation header. Only ever
     /// sent from an explicit user action.
     ConfirmMassDelete,
-    /// The app came to the foreground (mobile).
+    /// The app came back from the background (mobile).
     Foreground,
-    /// The app is going to the background (mobile): flush what is owed before `deadline`.
+    /// The app is in the background (mobile): flush what is owed before `deadline`.
     Background(Flush),
+    /// The app is in the background (mobile), and the flush begun when it resigned active
+    /// is still running: no second one.
+    Backgrounded,
+    /// The app resigned active (mobile) but is still on screen: flush what is owed before
+    /// `deadline`, staying in the foreground — it may be about to go.
+    Flush(Flush),
     /// The network path changed (mobile): pooled connections may be dead.
     NetworkChanged,
     /// Replace the poll interval (`None` = no poll).
@@ -85,8 +99,9 @@ pub enum Step {
     Flush(Flush),
 }
 
-/// A foreground that arrives within this of the last cycle's end, with nothing owed, is
-/// the second half of a `Resumed` + `Focused(true)` pair, or the launch cycle: no cycle.
+/// A foreground that arrives while the pacer is ALREADY in the foreground, within this of
+/// the last cycle's end and with nothing owed, runs no cycle (a duplicate signal, or the
+/// launch cycle). One from the background always runs one (D8.13).
 pub const FOREGROUND_DEDUP: Duration = Duration::from_secs(2);
 
 /// The trigger state machine. See the module comment.
@@ -152,18 +167,22 @@ impl Pacer {
                 Step::Wait
             }
             Nudge::Background(f) => {
-                self.foreground = false;
-                // A debounce that was running is a commit still owed.
-                if self.quiet_at.take().is_some() {
-                    self.owed = true;
-                }
+                self.to_background();
                 Step::Flush(f)
             }
+            Nudge::Backgrounded => {
+                self.to_background();
+                Step::Wait
+            }
+            // Resigned active but still on screen: the flush runs now, and the pacer stays
+            // in the foreground — the poll and any debounce carry on.
+            Nudge::Flush(f) => Step::Flush(f),
             Nudge::Foreground => {
+                let was_background = !self.foreground;
                 self.foreground = true;
                 self.fresh_agent = true;
                 let recent = now.saturating_duration_since(self.last_end) < FOREGROUND_DEDUP;
-                if self.owed || !recent {
+                if was_background || self.owed || !recent {
                     let confirm = std::mem::take(&mut self.owed_confirm);
                     self.cycle(confirm)
                 } else {
@@ -203,20 +222,151 @@ impl Pacer {
         }
     }
 
+    fn to_background(&mut self) {
+        self.foreground = false;
+        // A debounce that was running is a commit still owed.
+        if self.quiet_at.take().is_some() {
+            self.owed = true;
+        }
+    }
+
     /// A cycle just ended: the poll, and the foreground de-dup, count from here.
     pub fn ended(&mut self, now: Instant) {
         self.last_end = now;
     }
 
+    /// A cycle (or a flush round) failed: whatever path its connections took may be gone —
+    /// a network change no monitor reported, a socket frozen across a suspension — so the
+    /// next cycle builds a fresh agent (D8.14). Its own retry is the next trigger as ever.
+    pub fn failed(&mut self) {
+        self.fresh_agent = true;
+    }
+
     /// A flush just ended. Only one that RAN a cycle (`Sent`, or `Failed` — a round ran and
-    /// failed) is the last cycle's end: an `Idle` flush or one with no time to start pulled
-    /// nothing, and counting it would let a `Foreground` right after it skip the pull it is
-    /// there for — up to a whole poll of stale outline after a quick trip to the home screen.
+    /// failed) counts as the last cycle's end, for the POLL: an `Idle` flush or one with no
+    /// time to start pulled nothing. (A `Foreground` from the background pulls whatever this
+    /// says — D8.13; this used to be what kept one from skipping its pull.)
     pub fn flushed(&mut self, result: &Flushed, now: Instant) {
         if matches!(result, Flushed::Sent | Flushed::Failed(_)) {
             self.ended(now);
         }
     }
+}
+
+// MARK: - The iOS lifecycle (decided here, purely; `ios_sync.rs` feeds it UIKit's signals)
+
+/// UIApplication's app-level lifecycle notifications — taken from the APPLICATION, not
+/// tao's window events, which never report did-enter-background, report will-resign-active
+/// as `Suspended`, and report a key-window change as `Focused` (attack-platform M1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppEvent {
+    WillResignActive,
+    DidEnterBackground,
+    WillEnterForeground,
+    DidBecomeActive,
+}
+
+/// Where the app is, as far as sync cares. It starts `Active`: a cold launch's own
+/// will-enter-foreground and did-become-active are not a return from the background (its
+/// first cycle runs after the grace anyway).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppState {
+    Active,
+    /// Resigned active (Control Center, the switcher, a system alert, or on the way to the
+    /// background) — or on the way back from it, not yet active.
+    Inactive,
+    Background,
+}
+
+/// What a lifecycle signal asks of sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifecycleAction {
+    /// Begin a background task and flush, staying in the foreground (`Nudge::Flush`).
+    Flush,
+    /// In the background: stop cycling, and begin a task and flush unless the resign-active
+    /// one is still running (`Nudge::Background` / `Nudge::Backgrounded`).
+    Background,
+    /// Back from the background: pull now (`Nudge::Foreground`).
+    Foreground,
+}
+
+/// One signal: the new state, and what (if anything) sync must do. Three real orders the
+/// window events got wrong are covered: the quick app-switch swipe that passes through the
+/// foreground WITHOUT becoming active (foreground, then background again — with no
+/// resign-active, so this is where its flush comes from); a cold launch's
+/// will-enter-foreground (no action); a Control Center peek (resign and become active
+/// again, never backgrounded — a flush, and no "foreground").
+pub fn lifecycle_step(state: &mut AppState, e: AppEvent) -> Option<LifecycleAction> {
+    use AppEvent::*;
+    use AppState::*;
+    let (next, action) = match (*state, e) {
+        (Active, WillResignActive) => (Inactive, Some(LifecycleAction::Flush)),
+        (s, WillResignActive) => (s, None),
+        (Background, DidEnterBackground) => (Background, None),
+        (_, DidEnterBackground) => (Background, Some(LifecycleAction::Background)),
+        (Background, WillEnterForeground) => (Inactive, Some(LifecycleAction::Foreground)),
+        (s, WillEnterForeground) => (s, None),
+        (Background, DidBecomeActive) => (Active, Some(LifecycleAction::Foreground)),
+        (_, DidBecomeActive) => (Active, None),
+    };
+    *state = next;
+    action
+}
+
+/// How long a background flush may run, from `backgroundTimeRemaining` at the moment the
+/// task began: 25 s, or 2 s less than iOS grants when that is less. While the app is only
+/// inactive the value is "suitably large" (in practice `DBL_MAX`), so a finite, sane value
+/// is the only one trusted.
+pub fn flush_budget(remaining: f64) -> Duration {
+    let secs = if remaining.is_finite() && remaining < 1e6 {
+        (remaining - 2.0).clamp(0.0, 25.0)
+    } else {
+        25.0
+    };
+    Duration::from_secs_f64(secs)
+}
+
+/// The background task's identifier, ended EXACTLY once by whichever comes first — the
+/// flush's `done` (any thread) or the expiration handler (the main thread). `take` is a
+/// swap, and it is the only way to read the slot, so no load-then-store race exists.
+pub struct BgSlot {
+    id: std::sync::atomic::AtomicUsize,
+    invalid: usize,
+}
+
+impl BgSlot {
+    pub fn new(invalid: usize) -> BgSlot {
+        BgSlot {
+            id: std::sync::atomic::AtomicUsize::new(invalid),
+            invalid,
+        }
+    }
+
+    pub fn set(&self, id: usize) {
+        self.id.store(id, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The task to end — once: every later call (or a call before `set`) gets `None`.
+    pub fn take(&self) -> Option<usize> {
+        let id = self.id.swap(self.invalid, std::sync::atomic::Ordering::AcqRel);
+        (id != self.invalid).then_some(id)
+    }
+}
+
+/// A network path, as far as a retry cares (Network.framework's `nw_path_t`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathKey {
+    pub satisfied: bool,
+    pub wifi: bool,
+    pub cellular: bool,
+    pub wired: bool,
+}
+
+/// Whether a path update deserves `NetworkChanged`: never the monitor's first callback
+/// (the baseline — it fires with the current path when the monitor starts), never a path
+/// that cannot carry anything (a cycle on it would only fail), and only a real change.
+pub fn path_change_nudges(prev: Option<PathKey>, next: PathKey) -> bool {
+    prev.is_some_and(|p| p != next) && next.satisfied
 }
 
 /// How a flush ended.
@@ -419,31 +569,175 @@ mod tests {
         );
     }
 
-    /// A flush that ran no cycle — nothing owed, or no time to start one — is not the last
-    /// cycle: a foreground right after it still pulls, rather than waiting a poll. One that
-    /// ran a round is, and a foreground within 2 s of it with nothing owed runs nothing.
+    /// D8.13 (amending Phase 5.2's rule, attack-verify M1): a `Foreground` from the
+    /// background ALWAYS pulls — after a flush that ran nothing AND after one that ran a
+    /// round, even 1 s later. `Instant` stops while the device sleeps, so "within 2 s of the
+    /// flush" can be hours of wall clock, and the pull is the whole point of coming back.
+    /// What `flushed` still decides is the POLL: a flush that ran a cycle (`Sent`, `Failed`)
+    /// is the last cycle's end; one that ran nothing (`Idle`, `OutOfTime`) is not.
     #[test]
-    fn only_a_flush_that_ran_a_cycle_counts_as_the_last_one() {
-        for nothing_ran in [Flushed::Idle, Flushed::OutOfTime] {
+    fn a_foreground_after_the_background_always_pulls_even_inside_the_dedup() {
+        for result in [Flushed::Idle, Flushed::OutOfTime, Flushed::Sent, Flushed::Failed("offline".into())] {
             let t0 = Instant::now();
             let mut p = Pacer::new(Schedule::MOBILE, t0);
             p.ended(t0);
             assert!(matches!(p.on(Nudge::Background(noop_flush(t0 + 44 * S)), t0 + 14 * S), Step::Flush(_)));
-            p.flushed(&nothing_ran, t0 + 14 * S);
+            p.flushed(&result, t0 + 14 * S);
             assert_eq!(
                 cycles(&p.on(Nudge::Foreground, t0 + 15 * S)),
                 Some((false, true)),
-                "{nothing_ran:?}: a pull now, not at the poll after t0 + 14 s"
+                "{result:?}: a pull now, 1 s after the flush"
             );
         }
-        for ran in [Flushed::Sent, Flushed::Failed("offline".into())] {
+        // The poll: a FOREGROUND flush (resign-active) that ran a round moves it; one that
+        // ran nothing leaves it where the last cycle put it.
+        for (result, poll_at) in [(Flushed::Sent, 29), (Flushed::Failed("x".into()), 29), (Flushed::Idle, 15), (Flushed::OutOfTime, 15)] {
             let t0 = Instant::now();
             let mut p = Pacer::new(Schedule::MOBILE, t0);
             p.ended(t0);
-            p.on(Nudge::Background(noop_flush(t0 + 44 * S)), t0 + 14 * S);
-            p.flushed(&ran, t0 + 14 * S);
-            assert!(cycles(&p.on(Nudge::Foreground, t0 + 15 * S)).is_none(), "{ran:?}: de-duplicated");
+            assert!(matches!(p.on(Nudge::Flush(noop_flush(t0 + 44 * S)), t0 + 14 * S), Step::Flush(_)));
+            p.flushed(&result, t0 + 14 * S);
+            assert_eq!(p.wake_at(), Some(t0 + poll_at * S), "{result:?}");
         }
+    }
+
+    /// …while a second `Foreground` that arrives with the pacer ALREADY in the foreground,
+    /// inside 2 s of a cycle and with nothing owed, is still a duplicate.
+    #[test]
+    fn a_second_foreground_while_in_the_foreground_is_still_deduped() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(Schedule::MOBILE, t0);
+        p.ended(t0);
+        p.on(Nudge::Background(noop_flush(t0 + 30 * S)), t0 + 5 * S);
+        assert!(cycles(&p.on(Nudge::Foreground, t0 + 6 * S)).is_some(), "back: a pull");
+        p.ended(t0 + 6 * S);
+        assert!(cycles(&p.on(Nudge::Foreground, t0 + 7 * S)).is_none(), "already here: a duplicate");
+    }
+
+    /// A resign-active flush keeps the pacer in the foreground — the poll and a running
+    /// debounce carry on (Control Center over a visible window must not stop sync).
+    #[test]
+    fn a_resign_active_flush_stays_in_the_foreground() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(Schedule::MOBILE, t0);
+        p.ended(t0);
+        p.on(Nudge::Commit, t0 + S);
+        assert!(matches!(p.on(Nudge::Flush(noop_flush(t0 + 30 * S)), t0 + 2 * S), Step::Flush(_)));
+        assert_eq!(p.wake_at(), Some(t0 + 3 * S), "the debounce still runs");
+        // …and a later did-enter-background with the flush still going: background, no
+        // second flush, the debounce owed.
+        assert!(matches!(p.on(Nudge::Backgrounded, t0 + 2 * S), Step::Wait));
+        assert_eq!(p.wake_at(), None);
+        assert_eq!(cycles(&p.on(Nudge::Foreground, t0 + 60 * S)), Some((false, true)));
+    }
+
+    /// D8.14: after a failed cycle the next one builds a fresh agent — once.
+    #[test]
+    fn a_failed_cycle_makes_the_next_one_use_a_fresh_agent() {
+        let t0 = Instant::now();
+        let mut p = desktop(t0);
+        p.failed();
+        assert_eq!(cycles(&p.on(Nudge::Now, t0 + S)), Some((false, true)));
+        p.ended(t0 + S);
+        assert_eq!(cycles(&p.on(Nudge::Now, t0 + 2 * S)), Some((false, false)), "fresh once");
+        p.failed();
+        assert_eq!(cycles(&p.on_timer(t0 + 17 * S)), Some((false, true)), "the poll's cycle too");
+    }
+
+    /// attack-platform M1: the lifecycle from UIApplication's notifications, in the orders
+    /// that actually happen.
+    #[test]
+    fn the_lifecycle_flushes_on_resign_and_backgrounds_and_pulls_on_return() {
+        use AppEvent::*;
+        use LifecycleAction as A;
+        let run = |events: &[AppEvent]| {
+            let mut s = AppState::Active;
+            events.iter().map(|e| lifecycle_step(&mut s, *e)).collect::<Vec<_>>()
+        };
+        // A cold launch: its will-enter-foreground and did-become-active do nothing.
+        assert_eq!(run(&[WillEnterForeground, DidBecomeActive]), vec![None, None]);
+        // Home and back: a flush at resign, background (the flush still running is
+        // ios_sync's call), one pull on the way back, nothing more when active.
+        assert_eq!(
+            run(&[WillResignActive, DidEnterBackground, WillEnterForeground, DidBecomeActive]),
+            vec![Some(A::Flush), Some(A::Background), Some(A::Foreground), None]
+        );
+        // A Control Center peek: a flush, and NO foreground — it never left.
+        assert_eq!(run(&[WillResignActive, DidBecomeActive]), vec![Some(A::Flush), None]);
+        // The quick app-switch swipe, from the background: through the foreground without
+        // ever becoming active, and back — a pull, then the background again WITH its flush
+        // (no resign-active came); the next real return pulls again.
+        let mut s = AppState::Background;
+        let swipe: Vec<_> = [WillEnterForeground, DidEnterBackground, WillEnterForeground, DidBecomeActive]
+            .iter()
+            .map(|e| lifecycle_step(&mut s, *e))
+            .collect();
+        assert_eq!(swipe, vec![Some(A::Foreground), Some(A::Background), Some(A::Foreground), None]);
+        // A did-become-active straight from the background (a missed will-enter) still pulls.
+        let mut s = AppState::Background;
+        assert_eq!(lifecycle_step(&mut s, DidBecomeActive), Some(A::Foreground));
+        // Duplicates do nothing.
+        assert_eq!(run(&[WillResignActive, WillResignActive]), vec![Some(A::Flush), None]);
+        assert_eq!(run(&[DidEnterBackground, DidEnterBackground]), vec![Some(A::Background), None]);
+    }
+
+    #[test]
+    fn the_network_watch_ignores_its_baseline_and_offline_and_nudges_on_a_new_usable_path() {
+        let wifi = PathKey { satisfied: true, wifi: true, cellular: false, wired: false };
+        let cell = PathKey { satisfied: true, wifi: false, cellular: true, wired: false };
+        let offline = PathKey { satisfied: false, wifi: false, cellular: false, wired: false };
+        assert!(!path_change_nudges(None, wifi), "the baseline");
+        assert!(!path_change_nudges(Some(wifi), wifi), "no change");
+        assert!(!path_change_nudges(Some(wifi), offline), "gone offline: nothing to retry on");
+        assert!(path_change_nudges(Some(offline), wifi), "back online");
+        assert!(path_change_nudges(Some(wifi), cell), "wifi → cellular");
+    }
+
+    #[test]
+    fn the_flush_budget_is_25_s_while_inactive_and_leaves_a_margin_once_backgrounded() {
+        assert_eq!(flush_budget(f64::MAX), 25 * S, "only inactive: DBL_MAX");
+        assert_eq!(flush_budget(f64::INFINITY), 25 * S);
+        assert_eq!(flush_budget(f64::NAN), 25 * S);
+        assert_eq!(flush_budget(29.5), Duration::from_secs_f64(25.0));
+        assert_eq!(flush_budget(12.0), 10 * S, "2 s of margin");
+        assert_eq!(flush_budget(1.0), Duration::ZERO);
+    }
+
+    /// The task is ended exactly once whoever comes first — hammered by eight threads
+    /// spinning on `take` while ids are set as fast as the main thread can: a load-then-
+    /// store in place of the swap lets two spinners read the same id before either stores,
+    /// and then an id is "ended" twice.
+    #[test]
+    fn a_background_task_is_ended_exactly_once_whoever_comes_first() {
+        const INVALID: usize = usize::MAX;
+        let empty = BgSlot::new(INVALID);
+        assert_eq!(empty.take(), None, "nothing begun, nothing to end");
+        let slot = Arc::new(BgSlot::new(INVALID));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let takers: Vec<_> = (0..8)
+            .map(|_| {
+                let (slot, stop) = (slot.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    let mut got = Vec::new();
+                    while !stop.load(Ordering::Relaxed) {
+                        if let Some(id) = slot.take() {
+                            got.push(id);
+                        }
+                    }
+                    got
+                })
+            })
+            .collect();
+        for id in 1..=300_000 {
+            slot.set(id);
+        }
+        stop.store(true, Ordering::Relaxed);
+        let mut all: Vec<usize> = takers.into_iter().flat_map(|t| t.join().unwrap()).collect();
+        let taken = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert!(taken > 0, "the takers never saw an id");
+        assert_eq!(all.len(), taken, "an id was ended twice");
     }
 
     /// The `Resumed` + `Focused(true)` pair, and the launch cycle: a foreground within 2 s

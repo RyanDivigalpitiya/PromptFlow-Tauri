@@ -192,6 +192,9 @@ fn sender() -> &'static Mutex<Option<Sender<Nudge>>> {
 /// runs its `done`, and a `done` that nudges would otherwise deadlock on that lock
 /// (attack-data minor 10).
 pub fn nudge(n: Nudge) {
+    if matches!(n, Nudge::Commit) {
+        LOCAL_COMMITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
     let unsent: Option<Nudge> = {
         let guard = sender().lock().unwrap();
         match guard.as_ref() {
@@ -206,6 +209,12 @@ pub fn nudge(n: Nudge) {
 /// is called exactly once — with `NotRunning` when no loop is there to take it.
 pub fn flush(deadline: Instant, done: impl FnOnce(Flushed) + Send + 'static) {
     nudge(Nudge::Background(Flush::new(deadline, Box::new(done))));
+}
+
+/// The same flush, the app staying in the FOREGROUND (will-resign-active: Control Center,
+/// the switcher — the window is still on screen and the poll carries on).
+pub fn flush_in_foreground(deadline: Instant, done: impl FnOnce(Flushed) + Send + 'static) {
+    nudge(Nudge::Flush(Flush::new(deadline, Box::new(done))));
 }
 
 // MARK: - Configuration
@@ -872,7 +881,11 @@ fn drive(
     // Let the windows load before the first cycle, exactly as the auto-archive sweep
     // does — a cold launch has enough to do.
     std::thread::sleep(schedule.grace);
-    if wants_now(&cycle(false, false)) {
+    let ran = cycle(false, false);
+    if matches!(ran, Ran::Failed(_)) {
+        pacer.failed();
+    }
+    if wants_now(&ran) {
         again(Nudge::Now);
     }
     pacer.ended(Instant::now());
@@ -897,20 +910,39 @@ fn drive(
         match step {
             Step::Wait => {}
             Step::Cycle { confirm, fresh_agent } => {
-                if wants_now(&cycle(confirm, fresh_agent)) {
+                let ran = cycle(confirm, fresh_agent);
+                if matches!(ran, Ran::Failed(_)) {
+                    // Whatever path its connections took may be gone (D8.14).
+                    pacer.failed();
+                }
+                if wants_now(&ran) {
                     again(Nudge::Now);
                 }
                 pacer.ended(Instant::now());
             }
             Step::Flush(f) => {
                 let result = flush(f.deadline());
-                // Only a flush that ran a cycle counts as the last cycle's end.
+                if matches!(result, Flushed::Failed(_)) {
+                    pacer.failed();
+                }
+                // Only a flush that ran a cycle counts as the last cycle's end (the poll).
                 pacer.flushed(&result, Instant::now());
                 f.finish(result);
             }
         }
     }
 }
+
+/// Local commits announced so far (`nudge(Commit)` counts them): a flush round compares
+/// the count before and after, so an edit that reached the store WHILE the round ran — the
+/// webview's IPC is asynchronous, and the last keystrokes before the home button can land
+/// after the flush began — is sent by another round rather than left for the next
+/// foreground (attack-platform minor 2).
+fn local_commits() -> u64 {
+    LOCAL_COMMITS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+static LOCAL_COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The three cases where the loop goes again at once: more to do right away, the
 /// configuration moved under the cycle, a hold weighed under a configuration since changed.
@@ -937,17 +969,23 @@ fn flush_now(app: &AppHandle, deadline: Instant) -> Flushed {
             let store = state.lock().unwrap();
             store.may_push().is_some() && store.pending_count() > 0
         },
-        |_left| flush_round(cycle(app, Net::until(&agent, deadline), false)),
+        |_left| {
+            let before = local_commits();
+            let ran = cycle(app, Net::until(&agent, deadline), false);
+            flush_round(ran, local_commits() != before)
+        },
     )
 }
 
 /// What one flush round's cycle means for the flush (attack-data minor 8): more to do now →
 /// go again; the configuration moved under it or a stale hold → go again (the next round
 /// re-reads whether anything may be pushed); a failure or a 428 → stop with the reason;
-/// switched off or stopped → nothing more to send.
-fn flush_round(r: Ran) -> Result<bool, String> {
+/// switched off or stopped → nothing more to send. A round that finished while a local
+/// edit was committed during it goes again too: that edit is owed, and the round could not
+/// have carried it.
+fn flush_round(r: Ran, committed_meanwhile: bool) -> Result<bool, String> {
     match r {
-        Ran::Done { again } => Ok(again),
+        Ran::Done { again } => Ok(again || committed_meanwhile),
         Ran::Abandoned | Ran::StaleHold => Ok(true),
         Ran::Failed(e) => Err(e),
         Ran::Held => Err("held: deletions wait for a confirmation".into()),
@@ -2225,14 +2263,74 @@ mod tests {
     /// with a reason; off or stopped has nothing more to send.
     #[test]
     fn a_flush_round_reads_the_cycle_it_ran() {
-        assert_eq!(flush_round(Ran::Done { again: true }), Ok(true));
-        assert_eq!(flush_round(Ran::Done { again: false }), Ok(false));
-        assert_eq!(flush_round(Ran::Abandoned), Ok(true));
-        assert_eq!(flush_round(Ran::StaleHold), Ok(true));
-        assert_eq!(flush_round(Ran::Failed("offline".into())), Err("offline".into()));
-        assert!(flush_round(Ran::Held).is_err());
-        assert_eq!(flush_round(Ran::Off), Ok(false));
-        assert_eq!(flush_round(Ran::Stopped), Ok(false));
+        assert_eq!(flush_round(Ran::Done { again: true }, false), Ok(true));
+        assert_eq!(flush_round(Ran::Done { again: false }, false), Ok(false));
+        assert_eq!(flush_round(Ran::Abandoned, false), Ok(true));
+        assert_eq!(flush_round(Ran::StaleHold, false), Ok(true));
+        assert_eq!(flush_round(Ran::Failed("offline".into()), false), Err("offline".into()));
+        assert!(flush_round(Ran::Held, false).is_err());
+        assert_eq!(flush_round(Ran::Off, false), Ok(false));
+        assert_eq!(flush_round(Ran::Stopped, false), Ok(false));
+    }
+
+    /// attack-platform minor 2: an edit committed WHILE a flush round ran (the last
+    /// keystrokes before the home button reach Rust asynchronously) is owed, and the round
+    /// could not have carried it — so the flush goes round again; nothing else changes.
+    #[test]
+    fn a_commit_during_a_flush_round_goes_again() {
+        assert_eq!(flush_round(Ran::Done { again: false }, true), Ok(true));
+        assert_eq!(flush_round(Ran::Failed("offline".into()), true), Err("offline".into()));
+        assert_eq!(flush_round(Ran::Off, true), Ok(false), "nothing may be pushed anyway");
+        // …and `nudge(Commit)` is what counts one (no loop needed: it is counted, then
+        // dropped).
+        let before = local_commits();
+        nudge(Nudge::Commit);
+        assert!(local_commits() > before);
+    }
+
+    /// D8.14 at the loop (attack-verify M3): the cycle after a FAILED one — and after a
+    /// flush that failed — runs on a fresh agent; the one after a good cycle does not. Driven
+    /// through the real `drive` with scripted cycles and flushes.
+    #[test]
+    fn after_a_failed_cycle_or_flush_the_loop_renews_the_agent() {
+        use std::sync::{Arc, Mutex};
+        let (tx, rx) = std::sync::mpsc::channel::<Nudge>();
+        let (ran_tx, ran_rx) = std::sync::mpsc::channel::<bool>();
+        let schedule = Schedule { grace: Duration::ZERO, debounce: Duration::from_secs(2), poll: None };
+        let script = Arc::new(Mutex::new(std::collections::VecDeque::from([
+            Ran::Failed("offline".into()), // the launch cycle fails…
+            Ran::Failed("offline".into()), // …the next is fresh, and fails in the loop…
+            Ran::Done { again: false },     // …so the next is fresh again
+            Ran::Done { again: false },     // after a good one: not fresh
+            Ran::Done { again: false },     // after a failed FLUSH: fresh
+        ])));
+        let thread = std::thread::spawn(move || {
+            drive(
+                rx,
+                schedule,
+                move |_, fresh| {
+                    let r = script.lock().unwrap().pop_front().unwrap_or(Ran::Done { again: false });
+                    let _ = ran_tx.send(fresh);
+                    r
+                },
+                |_| Flushed::Failed("offline".into()),
+                |_| {},
+            )
+        });
+        let next = || ran_rx.recv_timeout(Duration::from_secs(10)).expect("a cycle");
+        assert!(!next(), "the launch cycle");
+        tx.send(Nudge::Now).unwrap();
+        assert!(next(), "after the failed launch cycle: a fresh agent");
+        tx.send(Nudge::Now).unwrap();
+        assert!(next(), "after a failed cycle in the loop: a fresh agent");
+        tx.send(Nudge::Now).unwrap();
+        assert!(!next(), "after a good one: the same agent");
+        tx.send(Nudge::Flush(crate::pacer::Flush::new(Instant::now() + Duration::from_secs(30), Box::new(|_| {}))))
+            .unwrap();
+        tx.send(Nudge::Now).unwrap();
+        assert!(next(), "after a failed flush: a fresh agent");
+        drop(tx);
+        thread.join().unwrap();
     }
 
     /// A background flush never STARTS a request once its deadline has passed (ureq reads
@@ -2375,7 +2473,8 @@ mod tests {
     /// has gone (its channel closed, so the send fails and hands the flush back) — is
     /// dropped, and its `done` runs, only after the sender's lock is released, so a `done`
     /// that nudges cannot deadlock. Both cases in ONE test: the second installs a closed
-    /// channel in the process-wide sender, and no other unit test nudges.
+    /// channel in the process-wide sender. (The only other unit test that nudges sends a
+    /// `Commit`, which either finds no loop or this closed channel — dropped either way.)
     #[test]
     fn an_undelivered_flush_reports_without_holding_the_lock() {
         fn flush_and_wait() -> Option<Flushed> {
