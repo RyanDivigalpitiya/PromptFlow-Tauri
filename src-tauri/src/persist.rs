@@ -204,9 +204,8 @@ pub struct ApplyPlan<'a> {
     /// Outbox rows to clear, each guarded by the `queued_at` it carried when the pusher
     /// read it: a row the user re-queued mid-flight is left alone rather than dropped.
     pub clear_outbox: Vec<(Uuid, i64)>,
-    /// Template rows: `Some` upserts the whole row (`created_at` included — a client
-    /// adopts the hub's), `None` deletes it. In the same transaction as everything above.
-    pub template_changes: Vec<(String, Option<WireTemplate>)>,
+    /// Template rows, in the same transaction as everything above.
+    pub template_changes: Vec<(String, TemplateWrite)>,
     /// Queue `template_changes` for the hub (a local save or delete while sync is on).
     pub enqueue_templates: bool,
     /// Queue template DELETES even when `enqueue_templates` is off — the configured-but-
@@ -214,6 +213,27 @@ pub struct ApplyPlan<'a> {
     pub journal_template_deletes: bool,
     /// Template outbox rows to clear, under the same `queued_at` guard.
     pub clear_template_outbox: Vec<(String, i64)>,
+    /// Queue EVERY live node and EVERY template, after everything above, in the same
+    /// transaction — the 410 path's re-offer, which must commit with the cursor it rides
+    /// beside: split from it, a crash or a failed write between the two leaves a valid
+    /// cursor and nothing ever re-offers (no 410 comes back for it).
+    pub reoffer: Option<Reoffer<'a>>,
+}
+
+/// One template row's change.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TemplateWrite {
+    /// Upsert the whole row (`created_at` included — a client adopts the hub's).
+    Put(WireTemplate),
+    /// Drop the row; queued (when it is) as a tombstone at `deleted_at`, which the caller
+    /// stamps — a local delete has to out-clock the row it deletes.
+    Delete { deleted_at: i64 },
+}
+
+/// The world to re-offer: every live node (post-merge) and every template (post-merge).
+pub struct Reoffer<'a> {
+    pub nodes: &'a HashMap<Uuid, NodeRec>,
+    pub templates: Vec<WireTemplate>,
 }
 
 impl<'a> ApplyPlan<'a> {
@@ -240,12 +260,13 @@ impl<'a> ApplyPlan<'a> {
             enqueue_templates: false,
             journal_template_deletes: false,
             clear_template_outbox: Vec::new(),
+            reoffer: None,
         }
     }
 
     /// A local template save or delete: the row and its outbox entry, one transaction.
     pub fn templates(
-        changes: Vec<(String, Option<WireTemplate>)>,
+        changes: Vec<(String, TemplateWrite)>,
         enqueue: bool,
         journal_deletes: bool,
     ) -> Self {
@@ -389,22 +410,25 @@ pub fn apply_plan(db: &mut Connection, plan: ApplyPlan<'_>) -> Result<(), String
             )
             .map_err(|e| e.to_string())?;
         for (id, row) in &plan.template_changes {
+            let is_delete = matches!(row, TemplateWrite::Delete { .. });
             match row {
-                Some(t) => put_template
+                TemplateWrite::Put(t) => put_template
                     .execute(params![t.id, t.name, t.body, t.created_at, t.updated_at])
                     .map_err(|e| e.to_string())?,
-                None => drop_template.execute(params![id]).map_err(|e| e.to_string())?,
+                TemplateWrite::Delete { .. } => {
+                    drop_template.execute(params![id]).map_err(|e| e.to_string())?
+                }
             };
-            if plan.enqueue_templates || (plan.journal_template_deletes && row.is_none()) {
+            if plan.enqueue_templates || (plan.journal_template_deletes && is_delete) {
                 let (op, payload) = match row {
-                    Some(t) => ("upsert", serde_json::to_string(t).map_err(|e| e.to_string())?),
-                    // Stamped at enqueue, like a node delete: the instant the user deleted
-                    // is what the hub weighs against a concurrent edit.
-                    None => (
+                    TemplateWrite::Put(t) => {
+                        ("upsert", serde_json::to_string(t).map_err(|e| e.to_string())?)
+                    }
+                    TemplateWrite::Delete { deleted_at } => (
                         "delete",
                         serde_json::to_string(&TemplateTombstone {
                             id: id.clone(),
-                            deleted_at: queued_at,
+                            deleted_at: *deleted_at,
                         })
                         .map_err(|e| e.to_string())?,
                     ),
@@ -422,6 +446,10 @@ pub fn apply_plan(db: &mut Connection, plan: ApplyPlan<'_>) -> Result<(), String
                 .execute(params![id, at])
                 .map_err(|e| e.to_string())?;
         }
+    }
+    if let Some(r) = &plan.reoffer {
+        enqueue_nodes_tx(&tx, r.nodes, queued_at)?;
+        enqueue_templates_tx(&tx, &r.templates, queued_at)?;
     }
     tx.commit().map_err(|e| e.to_string())
 }
@@ -598,30 +626,37 @@ pub fn template_outbox_count(db: &Connection) -> i64 {
 }
 
 /// Queue EVERY template — the template half of `enqueue_all_live`, for the same moments
-/// (sync switched on, the first configuration, the 410 re-offer). One transaction; an
+/// (sync switched on, the first configuration; the 410 re-offer runs the same body inside
+/// its own plan, `ApplyPlan::reoffer`, so it commits with the cursor). One transaction; an
 /// identical re-offer costs the hub nothing (it is `applied` with no write and no echo).
 /// Like `enqueue_all_live`'s ON CONFLICT, it also replaces a stale journalled tombstone of
 /// a template that exists again.
 pub fn enqueue_all_templates(db: &mut Connection, templates: &[WireTemplate]) -> Result<usize, String> {
-    let queued_at = now_ms();
     let tx = db.transaction().map_err(|e| e.to_string())?;
-    {
-        let mut stmt = tx
-            .prepare_cached(
-                "INSERT INTO template_outbox (template_id, op, payload, queued_at)
-                 VALUES (?1, 'upsert', ?2, ?3)
-                 ON CONFLICT(template_id) DO UPDATE SET
-                   op='upsert', payload=excluded.payload, queued_at=excluded.queued_at",
-            )
-            .map_err(|e| e.to_string())?;
-        for t in templates {
-            let payload = serde_json::to_string(t).map_err(|e| e.to_string())?;
-            stmt.execute(params![t.id, payload, queued_at])
-                .map_err(|e| e.to_string())?;
-        }
-    }
+    enqueue_templates_tx(&tx, templates, now_ms())?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(templates.len())
+}
+
+fn enqueue_templates_tx(
+    tx: &rusqlite::Transaction<'_>,
+    templates: &[WireTemplate],
+    queued_at: i64,
+) -> Result<(), String> {
+    let mut stmt = tx
+        .prepare_cached(
+            "INSERT INTO template_outbox (template_id, op, payload, queued_at)
+             VALUES (?1, 'upsert', ?2, ?3)
+             ON CONFLICT(template_id) DO UPDATE SET
+               op='upsert', payload=excluded.payload, queued_at=excluded.queued_at",
+        )
+        .map_err(|e| e.to_string())?;
+    for t in templates {
+        let payload = serde_json::to_string(t).map_err(|e| e.to_string())?;
+        stmt.execute(params![t.id, payload, queued_at])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 pub fn outbox_count(db: &Connection) -> i64 {
@@ -671,7 +706,18 @@ pub fn enqueue_all_live(db: &mut Connection, nodes: &HashMap<Uuid, NodeRec>) -> 
     // permanently (the repair keeps the structure clock, so the flat version wins every
     // later tie). Ordering the queue is the fix at the source; sync.rs's batch deferral
     // is the belt for edits queued in arbitrary order later.
-    let queued_at = now_ms();
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    enqueue_nodes_tx(&tx, nodes, now_ms())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(nodes.len())
+}
+
+/// `enqueue_all_live`'s body, inside a caller's transaction (see `ApplyPlan::reoffer`).
+fn enqueue_nodes_tx(
+    tx: &rusqlite::Transaction<'_>,
+    nodes: &HashMap<Uuid, NodeRec>,
+    queued_at: i64,
+) -> Result<(), String> {
     let mut ordered: Vec<&NodeRec> = Vec::with_capacity(nodes.len());
     {
         let mut children: HashMap<Option<Uuid>, Vec<&NodeRec>> = HashMap::new();
@@ -702,24 +748,19 @@ pub fn enqueue_all_live(db: &mut Connection, nodes: &HashMap<Uuid, NodeRec>) -> 
             }
         }
     }
-    let tx = db.transaction().map_err(|e| e.to_string())?;
-    {
-        let mut stmt = tx
-            .prepare_cached(
-                "INSERT INTO outbox (node_id, op, payload, queued_at) VALUES (?1, 'upsert', ?2, ?3)
-                 ON CONFLICT(node_id) DO UPDATE SET
-                   op='upsert', payload=excluded.payload, queued_at=excluded.queued_at",
-            )
+    let mut stmt = tx
+        .prepare_cached(
+            "INSERT INTO outbox (node_id, op, payload, queued_at) VALUES (?1, 'upsert', ?2, ?3)
+             ON CONFLICT(node_id) DO UPDATE SET
+               op='upsert', payload=excluded.payload, queued_at=excluded.queued_at",
+        )
+        .map_err(|e| e.to_string())?;
+    for (i, rec) in ordered.iter().enumerate() {
+        let payload = serde_json::to_string(&WireNode::from(*rec)).map_err(|e| e.to_string())?;
+        stmt.execute(params![rec.id.to_string(), payload, queued_at + i as i64])
             .map_err(|e| e.to_string())?;
-        for (i, rec) in ordered.iter().enumerate() {
-            let payload =
-                serde_json::to_string(&WireNode::from(*rec)).map_err(|e| e.to_string())?;
-            stmt.execute(params![rec.id.to_string(), payload, queued_at + i as i64])
-                .map_err(|e| e.to_string())?;
-        }
     }
-    tx.commit().map_err(|e| e.to_string())?;
-    Ok(nodes.len())
+    Ok(())
 }
 
 #[cfg(test)]

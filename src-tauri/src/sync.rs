@@ -589,25 +589,21 @@ fn recover_from_snapshot(
         .into_iter()
         .map(|template| TemplateOp::Upsert { template })
         .collect();
-    {
-        let mut store = state.lock().unwrap();
-        match store.apply_remote_with_templates(&ops, &template_ops, Some(snap.latest_seq), &[], &[])
-        {
-            Ok(delta) => out.deltas.push(delta),
-            Err(e) => return Err((CycleError::Failed(e), out.deltas)),
-        }
-        // A snapshot re-bootstrap can only ADD. `apply_remote` correctly keeps every
-        // locally-newer row, but it enqueues nothing, and the outbox is empty by
-        // construction (everything was acked before the hub lost its database). So
-        // without this, a day of work that exists only on this Mac is never offered to the
-        // hub again — and the first time any device touches one of those nodes, or one of
-        // those templates, its older copy wins and the newer one is gone. Both ends show a
-        // healthy "last synced" throughout. (The merge above is already committed, so its
-        // deltas go out even if this fails.)
-        let reoffered = store.enqueue_all_live().and_then(|_| store.enqueue_all_templates());
-        if let Err(e) = reoffered {
-            return Err((CycleError::Failed(e), out.deltas));
-        }
+    // A snapshot re-bootstrap can only ADD. The merge correctly keeps every locally-newer
+    // row, but the outboxes are empty by construction (everything was acked before the hub
+    // lost its database), so a day of work that exists only on this Mac — nodes and
+    // templates alike — would never be offered to the hub again, and the first time any
+    // device touched one of those rows its older copy would win. Both ends would show a
+    // healthy "last synced" throughout. So `apply_snapshot` re-offers everything, in the
+    // SAME transaction as the cursor: a failure leaves no cursor, and the next cycle meets
+    // the 410 again.
+    let applied = state
+        .lock()
+        .unwrap()
+        .apply_snapshot(&ops, &template_ops, snap.latest_seq);
+    match applied {
+        Ok(delta) => out.deltas.push(delta),
+        Err(e) => return Err((CycleError::Failed(e), out.deltas)),
     }
     nudge(Nudge::Now);
     Ok(out)

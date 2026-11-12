@@ -2147,8 +2147,68 @@ impl Store {
         clear_outbox: &[(Uuid, i64)],
         clear_template_outbox: &[(String, i64)],
     ) -> Result<Delta, String> {
+        self.apply_remote_inner(ops, template_ops, cursor, clear_outbox, clear_template_outbox, false)
+    }
+
+    /// The 410 path: merge a `/v1/snapshot` (nodes and templates) and RE-OFFER this
+    /// device's whole world — every live node, every template — in ONE transaction with
+    /// the snapshot's cursor. The hub that lost its database holds none of what it had
+    /// acknowledged from here, and the outboxes are empty by construction, so the re-offer
+    /// is the only way that work reaches it again. Committed separately from the cursor, a
+    /// crash or a failed write between the two would leave a cursor the hub CAN serve, and
+    /// nothing would ever re-offer. Together, a failure leaves nothing at all — no merge
+    /// in memory, no cursor on disk — so the next cycle meets the same 410 and tries again,
+    /// and there are no merge deltas a window could have missed.
+    pub fn apply_snapshot(
+        &mut self,
+        ops: &[promptflow_core::wire::WireOp],
+        template_ops: &[promptflow_core::wire::TemplateOp],
+        cursor: i64,
+    ) -> Result<Delta, String> {
+        self.apply_remote_inner(ops, template_ops, Some(cursor), &[], &[], true)
+    }
+
+    fn apply_remote_inner(
+        &mut self,
+        ops: &[promptflow_core::wire::WireOp],
+        template_ops: &[promptflow_core::wire::TemplateOp],
+        cursor: Option<i64>,
+        clear_outbox: &[(Uuid, i64)],
+        clear_template_outbox: &[(String, i64)],
+        reoffer: bool,
+    ) -> Result<Delta, String> {
         use promptflow_core::merge::{merge_delete, merge_upsert, Side};
         use promptflow_core::wire::{apply_wire_to_rec, WireOp};
+
+        // EVERY fallible read happens here, before the first change to `self.nodes`. The
+        // node loop below edits memory as it goes; the only step after it that can fail is
+        // the one write, whose failure path rolls memory back. A read failing in between
+        // would return early with the node half applied in memory and nowhere on disk —
+        // and a retry, comparing against that memory, would find nothing to write while
+        // the cursor moved past it.
+        let template_changes = self.merge_remote_templates(template_ops, clear_template_outbox)?;
+        let reoffer_templates = if reoffer {
+            let mut all: HashMap<String, promptflow_core::wire::WireTemplate> =
+                crate::templates::load_wire(&self.db)?
+                    .into_iter()
+                    .map(|t| (t.id.clone(), t))
+                    .collect();
+            for (id, w) in &template_changes {
+                match w {
+                    persist::TemplateWrite::Put(t) => {
+                        all.insert(id.clone(), t.clone());
+                    }
+                    persist::TemplateWrite::Delete { .. } => {
+                        all.remove(id);
+                    }
+                }
+            }
+            let mut all: Vec<_> = all.into_values().collect();
+            all.sort_by(|a, b| a.id.cmp(&b.id));
+            Some(all)
+        } else {
+            None
+        };
 
         // A cycle PULLS before it pushes, so the hub still believes anything we deleted
         // a moment ago is alive and will send it right back. The outbox is this client's
@@ -2243,8 +2303,6 @@ impl Store {
             }
         }
 
-        let template_changes = self.merge_remote_templates(template_ops, clear_template_outbox)?;
-
         let plan = persist::ApplyPlan {
             changes: changes.iter().map(|c| (c.id, c.after.as_ref())).collect(),
             enqueue: false,
@@ -2259,6 +2317,10 @@ impl Store {
             enqueue_templates: false,
             journal_template_deletes: false,
             clear_template_outbox: clear_template_outbox.to_vec(),
+            reoffer: reoffer_templates.map(|templates| persist::Reoffer {
+                nodes: &self.nodes,
+                templates,
+            }),
         };
         if let Err(e) = persist::apply_plan(&mut self.db, plan) {
             // Same discipline as `commit`: a failed write must leave NO trace in memory,
@@ -2297,7 +2359,7 @@ impl Store {
         &self,
         ops: &[promptflow_core::wire::TemplateOp],
         clearing: &[(String, i64)],
-    ) -> Result<Vec<(String, Option<promptflow_core::wire::WireTemplate>)>, String> {
+    ) -> Result<Vec<(String, persist::TemplateWrite)>, String> {
         use promptflow_core::merge::{merge_template_delete, merge_template_upsert, Side, StoredTemplate};
         use promptflow_core::template::{check, is_safe_template_id};
         use promptflow_core::wire::{TemplateOp, WireTemplate};
@@ -2314,6 +2376,7 @@ impl Store {
             }
         }
         let mut overlay: HashMap<String, Option<WireTemplate>> = HashMap::new();
+        let mut deleted: HashMap<String, i64> = HashMap::new();
         let mut order: Vec<String> = Vec::new();
         for op in ops {
             let Some(id) = op.template_id() else { continue }; // Unknown: names nothing
@@ -2350,13 +2413,22 @@ impl Store {
                     order.push(id.to_string());
                 }
                 overlay.insert(id.to_string(), next);
+                if let TemplateOp::Delete { deleted_at, .. } = op {
+                    deleted.insert(id.to_string(), *deleted_at);
+                }
             }
         }
         Ok(order
             .into_iter()
             .map(|id| {
-                let row = overlay.remove(&id).flatten();
-                (id, row)
+                let write = match overlay.remove(&id).flatten() {
+                    Some(t) => persist::TemplateWrite::Put(t),
+                    // A remote delete is never queued; its instant is kept for the record.
+                    None => persist::TemplateWrite::Delete {
+                        deleted_at: deleted.get(&id).copied().unwrap_or(0),
+                    },
+                };
+                (id, write)
             })
             .collect())
     }
@@ -2465,7 +2537,7 @@ impl Store {
                 updated_at: now,
             },
         };
-        self.write_templates(vec![(row.id.clone(), Some(row.clone()))])?;
+        self.write_templates(vec![(row.id.clone(), persist::TemplateWrite::Put(row.clone()))])?;
         Ok(SaveOutcome::Saved { template: row.into() })
     }
 
@@ -2473,18 +2545,22 @@ impl Store {
     /// while sync is configured-but-off, like a node delete. Returns whether anything was
     /// there: deleting one that is already gone (two windows, or another device first) is
     /// not an error, and queues nothing.
+    ///
+    /// Stamped like a save: `now`, or one past the stored clock when that is ahead. A
+    /// delete of the row the user is looking at must beat that row — the hub lets a delete
+    /// win only over an OLDER clock, and a peer whose clock runs fast would otherwise turn
+    /// this delete into `rejected/stale`, whose `current` puts the template straight back
+    /// here with no word said.
     pub fn delete_template(&mut self, id: &str) -> Result<bool, String> {
-        if crate::templates::get_wire(&self.db, id)?.is_none() {
+        let Some(cur) = crate::templates::get_wire(&self.db, id)? else {
             return Ok(false);
-        }
-        self.write_templates(vec![(id.to_string(), None)])?;
+        };
+        let deleted_at = now_ms().max(cur.updated_at + 1);
+        self.write_templates(vec![(id.to_string(), persist::TemplateWrite::Delete { deleted_at })])?;
         Ok(true)
     }
 
-    fn write_templates(
-        &mut self,
-        changes: Vec<(String, Option<promptflow_core::wire::WireTemplate>)>,
-    ) -> Result<(), String> {
+    fn write_templates(&mut self, changes: Vec<(String, persist::TemplateWrite)>) -> Result<(), String> {
         let journal = self.journal_deletes();
         persist::apply_plan(
             &mut self.db,
@@ -4410,6 +4486,121 @@ mod tests {
         s.apply_remote(&answer, None, &[(a, row.queued_at)]).unwrap();
         assert_eq!(s.get(a).map(|n| n.text.as_str()), Some("edited in the same ms"));
         assert_eq!(s.outbox_count(), 0);
+    }
+
+    const OUTBOX_TABLE: &str = "CREATE TABLE template_outbox (template_id TEXT PRIMARY KEY,
+        op TEXT NOT NULL, payload TEXT NOT NULL, queued_at INTEGER NOT NULL);";
+
+    /// A failed remote apply leaves NO trace, even when what fails is a READ in the
+    /// template half: the node half used to be applied to memory first, so an early
+    /// return left it there and nowhere on disk — and a retry, comparing against that
+    /// memory, wrote nothing while the cursor moved past it.
+    #[test]
+    fn a_remote_apply_that_fails_reading_templates_leaves_no_node_behind() {
+        let mut s = sync_store();
+        let remote = WireNode::from(&NodeRec::new("from the hub".into(), NodeKind::BulletPoint, None, 0));
+        let tpl = TemplateOp::Upsert {
+            template: WireTemplate {
+                id: "New-Feature-Plan".into(),
+                name: "Plan".into(),
+                body: "# Plan".into(),
+                created_at: 1,
+                updated_at: 5,
+            },
+        };
+        s.db.execute_batch("ALTER TABLE template_outbox RENAME TO template_outbox_away;").unwrap();
+        let r = s.apply_remote_with_templates(&[WireOp::upsert(remote.clone())], &[tpl.clone()], Some(9), &[], &[]);
+        assert!(r.is_err(), "the template half's read must fail here");
+        assert!(s.get(remote.id).is_none(), "the node half must not stay applied in memory");
+        assert_eq!(s.sync_cursor(), None);
+
+        s.db.execute_batch("ALTER TABLE template_outbox_away RENAME TO template_outbox;").unwrap();
+        s.apply_remote_with_templates(&[WireOp::upsert(remote.clone())], &[tpl], Some(9), &[], &[])
+            .unwrap();
+        assert_eq!(s.get(remote.id).map(|n| n.text.as_str()), Some("from the hub"));
+        assert!(persist::load_all(&s.db).unwrap().contains_key(&remote.id), "and on disk too");
+        assert_eq!(s.sync_cursor(), Some(9));
+    }
+
+    /// A delete is stamped like a save: past the stored clock when that is ahead. The hub
+    /// lets a delete win only over an OLDER clock, so a delete stamped plain `now` against
+    /// a row from a fast-clocked peer came back `rejected/stale` — and its `current` put the
+    /// template straight back here, silently.
+    #[test]
+    fn a_template_delete_out_clocks_the_row_it_deletes() {
+        use promptflow_core::merge::{merge_template_delete, Side, StoredTemplate};
+        use promptflow_core::wire::Outcome;
+        let mut s = sync_store();
+        let ahead = now_ms() + 60_000; // a peer whose clock runs a minute fast
+        let peer = WireTemplate {
+            id: "New-Feature-Plan".into(),
+            name: "Plan".into(),
+            body: "# Plan, from a fast clock".into(),
+            created_at: 1,
+            updated_at: ahead,
+        };
+        s.apply_remote_with_templates(&[], &[TemplateOp::Upsert { template: peer.clone() }], None, &[], &[])
+            .unwrap();
+        assert!(s.delete_template(&peer.id).unwrap());
+        let TemplateOp::Delete { deleted_at, .. } = s.template_outbox_batch(1).unwrap().remove(0).op else {
+            panic!("expected the queued delete")
+        };
+        assert!(deleted_at > ahead, "{deleted_at} must beat the row's {ahead}");
+        let on_hub = merge_template_delete(deleted_at, &StoredTemplate::Live(peer), Side::Hub);
+        assert_eq!(on_hub.outcome, Outcome::Applied, "so the hub takes the delete");
+    }
+
+    /// The 410 re-offer commits with the snapshot's cursor or not at all. Split across
+    /// transactions, a failure after the cursor left one the hub CAN serve — no 410 ever
+    /// came back — and the work only this device still had was never offered again.
+    #[test]
+    fn the_snapshot_re_offer_commits_with_its_cursor_or_not_at_all() {
+        let mut s = sync_store();
+        let mine = saved(s.save_template(None, "Mine", "# only here", None).unwrap());
+        let (_, a) = s.append_root(NodeKind::BulletPoint).unwrap();
+        let a = a.new_node.unwrap();
+        // Everything was acknowledged by a hub that was then restored from a backup.
+        let nodes: Vec<(Uuid, i64)> =
+            s.outbox_batch(100).unwrap().iter().map(|r| (r.node_id, r.queued_at)).collect();
+        s.apply_remote(&[], None, &nodes).unwrap();
+        ack_templates(&mut s);
+        assert_eq!(s.pending_count(), 0);
+
+        let theirs = WireNode::from(&NodeRec::new("from the snapshot".into(), NodeKind::BulletPoint, None, 0));
+        let snap_tpl = TemplateOp::Upsert {
+            template: WireTemplate {
+                id: "New-Feature-Plan".into(),
+                name: "Plan".into(),
+                body: "# Plan".into(),
+                created_at: 1,
+                updated_at: 5,
+            },
+        };
+        // The re-offer's own write fails — a CHECK no insert passes, reached only after
+        // the merge's writes and the cursor are already in the transaction.
+        s.db.execute_batch(&format!(
+            "DROP TABLE template_outbox; {}",
+            OUTBOX_TABLE.replace("payload TEXT NOT NULL", "payload TEXT NOT NULL CHECK (0)")
+        ))
+        .unwrap();
+        let r = s.apply_snapshot(&[WireOp::upsert(theirs.clone())], &[snap_tpl.clone()], 40);
+        assert!(r.is_err());
+        assert_eq!(s.sync_cursor(), None, "no cursor without its re-offer: the next cycle meets the 410 again");
+        assert!(s.get(theirs.id).is_none(), "and no merge left in memory");
+        assert!(s.template("New-Feature-Plan").unwrap().is_none(), "nor on disk");
+        assert_eq!(s.outbox_count(), 0);
+
+        s.db.execute_batch(&format!("DROP TABLE template_outbox; {OUTBOX_TABLE}")).unwrap();
+        let d = s.apply_snapshot(&[WireOp::upsert(theirs.clone())], &[snap_tpl], 40).unwrap();
+        assert_eq!(d.ops.len(), 1, "the snapshot's node arrived");
+        assert_eq!(s.sync_cursor(), Some(40));
+        let queued: HashSet<Uuid> = s.outbox_batch(100).unwrap().iter().map(|r| r.node_id).collect();
+        assert!(queued.contains(&a) && queued.contains(&theirs.id), "every live node re-offered");
+        let tq: Vec<String> = template_rows(&s).into_iter().map(|(id, _)| id).collect();
+        assert!(
+            tq.contains(&mine.id) && tq.contains(&"New-Feature-Plan".to_string()),
+            "every template re-offered: {tq:?}"
+        );
     }
 
     #[test]
