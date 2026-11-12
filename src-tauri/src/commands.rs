@@ -634,6 +634,26 @@ pub fn sync_confirm_mass_delete() {
     crate::sync::nudge(crate::sync::Nudge::ConfirmMassDelete);
 }
 
+/// The mobile spike's measuring harness (`src/spike/`) appends its event log here, one JSON
+/// object per line, to `spike.jsonl` beside the store — inside the app's own container on
+/// iOS, where `xcrun devicectl device copy from` reads it off the device. Dev
+/// instrumentation for Phase 1 of the mobile plan; a store whose `spike` setting is unset
+/// never calls it.
+#[tauri::command]
+pub fn spike_log(paths: State<AppPaths>, lines: Vec<String>) -> Result<(), String> {
+    use std::io::Write;
+    let path = paths.0.with_file_name("spike.jsonl");
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    for line in lines {
+        writeln!(f, "{line}").map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn get_setting(state: State<StoreState>, key: String) -> Result<Option<String>, String> {
     Ok(state.lock().unwrap().get_setting(&key))

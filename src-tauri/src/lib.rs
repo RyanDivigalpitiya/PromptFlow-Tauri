@@ -242,6 +242,17 @@ pub fn run() {
                 let _ = store.insert_tree(seed::demo_tree(40, 25, 10));
                 store.clear_history();
             }
+            // The mobile spike's measuring panel (`src/spike/`): PROMPTFLOW_SPIKE=1 turns
+            // it on for this store and =0 off. It is a stored setting so that a later
+            // launch from the home screen, which carries no environment, keeps it.
+            // PROMPTFLOW_SPIKE_BENCH=1 asks the next page load to run the frame
+            // benchmark once; the page clears the flag when it starts.
+            if let Ok(v) = std::env::var("PROMPTFLOW_SPIKE") {
+                let _ = store.set_setting("spike", if v == "0" { "0" } else { "1" });
+            }
+            if std::env::var("PROMPTFLOW_SPIKE_BENCH").is_ok() {
+                let _ = store.set_setting("spikeBench", "1");
+            }
             app.manage(Mutex::new(store) as StoreState);
             app.manage(commands::AppPaths(path.clone()));
 
@@ -304,6 +315,7 @@ pub fn run() {
             commands::sync_status,
             commands::sync_now,
             commands::sync_confirm_mass_delete,
+            commands::spike_log,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

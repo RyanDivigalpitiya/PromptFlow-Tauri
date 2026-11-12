@@ -1,0 +1,347 @@
+/** The spike's event recorder — Phase 1, step 1.6 of the mobile plan. It answers, from
+ * events the page actually receives on the iPad:
+ *   (a) which shortcuts reach the page at all (every keydown, matched to the matrix);
+ *   (b) what iPadOS input does to the editor (beforeinput / input / composition — smart
+ *       punctuation, text replacement, autocorrect and dictation all show up there);
+ *   (d) whether the trackpad behaves like a mouse (hover, click, drag, wheel, pinch);
+ *   (e) what a window resize or split view looks like from inside the page;
+ *   (f) keydown-to-paint latency while typing.
+ * (c), frame health, is `bench.ts`.
+ *
+ * Listeners are CAPTURE-phase on `window` and installed at module load, before the app's
+ * own (App.tsx installs its window listeners in an effect after the first snapshot), so
+ * a handler that stops propagation can never hide a key from this. They only OBSERVE:
+ * nothing here calls preventDefault or stopPropagation. Whether the app then handled a
+ * key is read after dispatch, from `defaultPrevented`. */
+
+import { create } from "zustand";
+import { spikeLog } from "./log";
+import { MATRIX, type MatrixRow } from "./matrix";
+
+/** Modifier+code signature: the identity a key has whatever layout or Option rewrite
+ * does to `e.key` (⌥⇧F types "Ï" on a Mac). */
+export function sigOf(
+  code: string,
+  m: { meta: boolean; ctrl: boolean; alt: boolean; shift: boolean },
+): string {
+  return `${m.meta ? "⌘" : ""}${m.ctrl ? "⌃" : ""}${m.alt ? "⌥" : ""}${m.shift ? "⇧" : ""}${code}`;
+}
+
+const BY_SIG = new Map<string, MatrixRow[]>();
+for (const r of MATRIX) {
+  const s = sigOf(r.code, r);
+  BY_SIG.set(s, [...(BY_SIG.get(s) ?? []), r]);
+}
+
+export interface Arrival {
+  at: number;
+  count: number;
+  /** Whether ANY arrival of this signature was handled by the page (preventDefault). */
+  prevented: boolean;
+  target: string;
+}
+
+export interface InputSample {
+  t: number;
+  ev: string;
+  inputType?: string;
+  data?: string | null;
+  target: string;
+  /** Typographic characters a straight-quote/hyphen keyboard does not type. */
+  substituted?: boolean;
+}
+
+interface RecorderState {
+  /** Matrix signature → first/last arrival. */
+  arrivals: Record<string, Arrival>;
+  /** Every distinct signature seen, matrix or not (what else iPadOS delivers). */
+  seen: Record<string, { key: string; count: number }>;
+  inputs: InputSample[];
+  substitutions: number;
+  pointer: {
+    mouseDown: number;
+    touchDown: number;
+    penDown: number;
+    secondary: number;
+    hoverMoves: number;
+    hoverMatched: boolean;
+    dragMoves: number;
+    wheel: number;
+    ctrlWheel: number;
+    gesture: number;
+  };
+  resizes: { t: number; w: number; h: number; vvw: number; vvh: number; dpr: number }[];
+  latency: number[];
+  reset(): void;
+}
+
+const emptyPointer = () => ({
+  mouseDown: 0,
+  touchDown: 0,
+  penDown: 0,
+  secondary: 0,
+  hoverMoves: 0,
+  hoverMatched: false,
+  dragMoves: 0,
+  wheel: 0,
+  ctrlWheel: 0,
+  gesture: 0,
+});
+
+export const useRecorder = create<RecorderState>((set) => ({
+  arrivals: {},
+  seen: {},
+  inputs: [],
+  substitutions: 0,
+  pointer: emptyPointer(),
+  resizes: [],
+  latency: [],
+  reset() {
+    set({
+      arrivals: {},
+      seen: {},
+      inputs: [],
+      substitutions: 0,
+      pointer: emptyPointer(),
+      resizes: [],
+      latency: [],
+    });
+    spikeLog("reset");
+  },
+}));
+
+function describe(t: EventTarget | null): string {
+  if (!(t instanceof Element)) return t === window ? "window" : "?";
+  if (t instanceof HTMLElement && t.isContentEditable) return "editor";
+  if (t instanceof HTMLTextAreaElement) return "textarea";
+  if (t instanceof HTMLInputElement) return `input:${t.type}`;
+  return t.tagName.toLowerCase();
+}
+
+/** Event.timeStamp is a high-resolution time from the page's origin in current WebKit;
+ * anything that looks like an epoch time falls back to "now". */
+function stampOf(e: Event): number {
+  const ts = e.timeStamp;
+  return ts > 0 && ts < performance.now() + 1000 ? ts : performance.now();
+}
+
+const TYPOGRAPHIC = /[‘’“”–—…]/;
+
+let installed = false;
+const cleanups: (() => void)[] = [];
+
+function on<K extends keyof WindowEventMap>(
+  type: K,
+  fn: (e: WindowEventMap[K]) => void,
+  capture = true,
+) {
+  window.addEventListener(type, fn, { capture, passive: true });
+  cleanups.push(() => window.removeEventListener(type, fn, { capture }));
+}
+
+export function installRecorder() {
+  if (installed) return;
+  installed = true;
+
+  on("keydown", (e) => {
+    const sig = sigOf(e.code, {
+      meta: e.metaKey,
+      ctrl: e.ctrlKey,
+      alt: e.altKey,
+      shift: e.shiftKey,
+    });
+    const t0 = stampOf(e);
+    const target = describe(e.target);
+    const st = useRecorder.getState();
+    const prevSeen = st.seen[sig];
+    useRecorder.setState({
+      seen: { ...st.seen, [sig]: { key: e.key, count: (prevSeen?.count ?? 0) + 1 } },
+    });
+    const rows = BY_SIG.get(sig);
+    // Read after the whole dispatch: whether the page acted on it.
+    setTimeout(() => {
+      spikeLog("keydown", {
+        sig,
+        key: e.key,
+        code: e.code,
+        keyCode: e.keyCode,
+        repeat: e.repeat,
+        composing: e.isComposing,
+        prevented: e.defaultPrevented,
+        target,
+        matrix: rows ? rows.map((r) => r.id) : null,
+      });
+      if (!rows) return;
+      const cur = useRecorder.getState().arrivals[sig];
+      useRecorder.setState((s) => ({
+        arrivals: {
+          ...s.arrivals,
+          [sig]: {
+            at: cur?.at ?? t0,
+            count: (cur?.count ?? 0) + 1,
+            prevented: (cur?.prevented ?? false) || e.defaultPrevented,
+            target,
+          },
+        },
+      }));
+    }, 0);
+
+    // (f) keydown → the frame that shows it. The input event and React's commit run in
+    // this same task, so the next animation frame is the one that paints the change;
+    // the message posted from inside it runs once that frame is done.
+    const typing =
+      (target === "editor" || target === "textarea") &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      (e.key.length === 1 || e.key === "Backspace" || e.key === "Enter");
+    if (typing && !e.isComposing) {
+      requestAnimationFrame(() => {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = () => {
+          const dt = Math.round((performance.now() - t0) * 10) / 10;
+          useRecorder.setState((s) => ({ latency: [...s.latency.slice(-499), dt] }));
+          spikeLog("latency", { key: e.key, ms: dt });
+        };
+        ch.port2.postMessage(0);
+      });
+    }
+  });
+
+  on("keyup", (e) => {
+    spikeLog("keyup", { key: e.key, code: e.code, target: describe(e.target) });
+  });
+
+  const input = (ev: string) => (e: Event) => {
+    const ie = e as InputEvent;
+    const data = "data" in ie ? ie.data : null;
+    const substituted = !!data && TYPOGRAPHIC.test(data);
+    const sample: InputSample = {
+      t: stampOf(e),
+      ev,
+      inputType: ie.inputType,
+      data,
+      target: describe(e.target),
+      substituted,
+    };
+    useRecorder.setState((s) => ({
+      inputs: [...s.inputs.slice(-29), sample],
+      substitutions: s.substitutions + (substituted ? 1 : 0),
+    }));
+    spikeLog(ev, { inputType: ie.inputType, data, target: sample.target, substituted });
+  };
+  on("beforeinput", input("beforeinput"));
+  on("input", input("input"));
+  on("compositionstart", input("compositionstart"));
+  on("compositionupdate", input("compositionupdate"));
+  on("compositionend", input("compositionend"));
+
+  let lastHoverCheck = 0;
+  on("pointerdown", (e) => {
+    useRecorder.setState((s) => ({
+      pointer: {
+        ...s.pointer,
+        mouseDown: s.pointer.mouseDown + (e.pointerType === "mouse" ? 1 : 0),
+        touchDown: s.pointer.touchDown + (e.pointerType === "touch" ? 1 : 0),
+        penDown: s.pointer.penDown + (e.pointerType === "pen" ? 1 : 0),
+        secondary: s.pointer.secondary + (e.button === 2 ? 1 : 0),
+      },
+    }));
+    spikeLog("pointerdown", {
+      pointerType: e.pointerType,
+      button: e.button,
+      x: Math.round(e.clientX),
+      y: Math.round(e.clientY),
+      target: describe(e.target),
+    });
+  });
+  on("pointermove", (e) => {
+    if (e.buttons === 0 && e.pointerType === "mouse") {
+      const now = performance.now();
+      let matched = false;
+      if (now - lastHoverCheck > 250) {
+        lastHoverCheck = now;
+        // Does CSS :hover actually follow the trackpad pointer? Several row controls
+        // are revealed ONLY by :hover on the desktop.
+        const el = document.elementFromPoint(e.clientX, e.clientY);
+        matched = !!el?.closest(".node-row")?.matches(":hover");
+      }
+      useRecorder.setState((s) => ({
+        pointer: {
+          ...s.pointer,
+          hoverMoves: s.pointer.hoverMoves + 1,
+          hoverMatched: s.pointer.hoverMatched || matched,
+        },
+      }));
+    } else if (e.buttons !== 0) {
+      useRecorder.setState((s) => ({
+        pointer: { ...s.pointer, dragMoves: s.pointer.dragMoves + 1 },
+      }));
+    }
+  });
+  on("pointerup", (e) => {
+    spikeLog("pointerup", { pointerType: e.pointerType, button: e.button });
+  });
+  on("contextmenu", (e) => {
+    spikeLog("contextmenu", { target: describe(e.target) });
+  });
+  on("wheel", (e) => {
+    useRecorder.setState((s) => ({
+      pointer: {
+        ...s.pointer,
+        wheel: s.pointer.wheel + 1,
+        ctrlWheel: s.pointer.ctrlWheel + (e.ctrlKey ? 1 : 0),
+      },
+    }));
+  });
+  for (const g of ["gesturestart", "gesturechange", "gestureend"] as const) {
+    const fn = (e: Event) => {
+      if (g === "gesturestart") {
+        useRecorder.setState((s) => ({
+          pointer: { ...s.pointer, gesture: s.pointer.gesture + 1 },
+        }));
+      }
+      spikeLog(g, { scale: (e as unknown as { scale?: number }).scale });
+    };
+    window.addEventListener(g, fn, { capture: true, passive: true });
+    cleanups.push(() => window.removeEventListener(g, fn, { capture: true }));
+  }
+
+  const sizes = () => {
+    const vv = window.visualViewport;
+    const r = {
+      t: performance.now(),
+      w: window.innerWidth,
+      h: window.innerHeight,
+      vvw: Math.round(vv?.width ?? 0),
+      vvh: Math.round(vv?.height ?? 0),
+      dpr: window.devicePixelRatio,
+    };
+    useRecorder.setState((s) => ({ resizes: [...s.resizes.slice(-19), r] }));
+    spikeLog("resize", r);
+  };
+  on("resize", sizes, false);
+  window.visualViewport?.addEventListener("resize", sizes);
+  cleanups.push(() => window.visualViewport?.removeEventListener("resize", sizes));
+  sizes();
+
+  document.addEventListener("visibilitychange", () =>
+    spikeLog("visibility", { state: document.visibilityState }),
+  );
+}
+
+export function uninstallRecorder() {
+  for (const c of cleanups.splice(0)) c();
+  installed = false;
+}
+
+export function latencyStats(xs: number[]) {
+  if (xs.length === 0) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  const q = (p: number) => s[Math.min(s.length - 1, Math.floor(s.length * p))];
+  return { n: s.length, p50: q(0.5), p95: q(0.95), max: s[s.length - 1] };
+}
+
+// Module-level state must never be split across HMR generations — decline hot updates.
+if (import.meta.hot) {
+  import.meta.hot.accept(() => import.meta.hot?.invalidate());
+}
