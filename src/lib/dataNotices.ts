@@ -3,6 +3,8 @@
  * branches (plurals, templates already here, entries skipped) are pinned by a test.
  */
 
+import { count as grouped, plural } from "./counts";
+
 /** `commands::ExportOut`. */
 export interface ExportOut {
   nodes: number;
@@ -27,7 +29,7 @@ export interface ImportOut {
   templates: TemplateImport;
 }
 
-const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+const count = (n: number, noun: string) => plural(n, noun);
 
 export function exportNotice(out: ExportOut): string {
   return out.templates > 0
@@ -40,15 +42,15 @@ export function importNotice(out: ImportOut): string {
   let text = `Imported ${count(out.imported, "node")}`;
   if (imported > 0) {
     text += ` and ${count(imported, "template")}`;
-    if (unchanged > 0) text += ` (${unchanged} more already up to date)`;
+    if (unchanged > 0) text += ` (${grouped(unchanged)} more already up to date)`;
     text += ".";
   } else if (unchanged > 0) {
-    text += `; ${unchanged === 1 ? "its template was" : `all ${unchanged} of its templates were`} already up to date.`;
+    text += `; ${unchanged === 1 ? "its template was" : `all ${grouped(unchanged)} of its templates were`} already up to date.`;
   } else {
     text += ".";
   }
   if (skipped > 0) {
-    text += ` Skipped ${skipped} unreadable or invalid template${skipped === 1 ? "" : "s"}.`;
+    text += ` Skipped ${plural(skipped, "unreadable or invalid template")}.`;
   }
   return text;
 }

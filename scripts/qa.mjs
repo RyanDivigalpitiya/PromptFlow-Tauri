@@ -2897,6 +2897,7 @@ const syncView = () =>
       saveFirst: !!panel.querySelector(".sync-save-first"),
       urlValue: panel.querySelector('input[placeholder^="https://pf-sync"]').value,
       banner: !!document.querySelector(".join-pending"),
+      footnote: [...panel.querySelectorAll(".settings-footnote")].map((f) => f.textContent.replace(/\s+/g, " ").trim()).find((t) => t.startsWith("this device:")) ?? null,
       seed: btn(/^Seed the hub from this Mac$/),
       join: btn(/^Join — replace this device's outline with the hub's$/),
       leave: btn(/^Leave sync$/),
@@ -2984,6 +2985,13 @@ await setSync({}, false);
 await yp.click('button[title="Settings"]');
 await yp.waitForSelector(".settings-panel .sync-start", { timeout: 5000 });
 const syncUnconf = await syncView();
+// A Mac that has never seeded or joined has no device id (opening Settings mints none): its
+// footnote says it is not syncing yet — never the iPad's "not yet paired".
+await setSync({ deviceId: "" });
+await yp.waitForTimeout(150);
+const syncNoIdFootnote = (await syncView()).footnote;
+await setSync({});
+await yp.waitForTimeout(150);
 await measurePads();
 await shot("sync-unconfigured", yp.locator(".settings-panel"));
 
@@ -3207,9 +3215,10 @@ const insetsEqual = (sel) =>
 const syncChecks = [
   ["sync: a window's launch asks for the phase only — never the keychain-reading config", syncLaunchCalls.includes("sync_phase") && !syncLaunchCalls.includes("sync_get_config")],
   ["sync: unconfigured offers Seed and Join — no switch, no Leave, the server editable, no joining banner", syncUnconf.seed && syncUnconf.join && !syncUnconf.leave && !syncUnconf.checkbox && !syncUnconf.urlDisabled && syncUnconf.mode === null && !syncUnconf.banner && syncUnconf.seedDisabled === false],
+  ["sync: the Mac's footnote names its device id, and with none says 'not syncing yet' — never 'not yet paired'", syncUnconf.footnote === "this device: qa-devic" && syncNoIdFootnote === "this device: not syncing yet"],
   ["sync: an unsaved server holds Seed and Join back, saying why", syncUnsaved.seedDisabled === true && syncUnsaved.joinDisabled === true && syncUnsaved.saveFirst],
   ["sync: …and a sync://config drops the unsaved value and offers them again", syncResaved.urlValue === SYNC_BASE.url && syncResaved.seedDisabled === false && !syncResaved.saveFirst],
-  ["sync: Join asks IN-APP first, stating both counts, the templates and the backup path", syncCallsAtAsk === 0 && syncJoinAsk.askDanger && /Replace this device's 630 nodes with the hub's 1203 nodes\?/.test(syncJoinAsk.ask ?? "") && /also replaces this device's 2 prompt templates with the hub's 3\./.test(syncJoinAsk.ask ?? "") && (syncJoinAsk.ask ?? "").includes("/qa/Library/Application Support/PromptFlow/Archive/pre-join-")],
+  ["sync: Join asks IN-APP first, stating both counts, the templates and the backup path", syncCallsAtAsk === 0 && syncJoinAsk.askDanger && /Replace this device's 630 nodes with the hub's 1,203 nodes\?/.test(syncJoinAsk.ask ?? "") && /also replaces this device's 2 prompt templates with the hub's 3\./.test(syncJoinAsk.ask ?? "") && (syncJoinAsk.ask ?? "").includes("/qa/Library/Application Support/PromptFlow/Archive/pre-join-")],
   ["sync: …Cancel sends nothing and closes it", syncAfterCancel.calls === 0 && syncAfterCancel.ask === null],
   ["sync: …Replace and join sends join with the phase it showed, and names the backup", syncJoinCall?.action === "join" && syncJoinCall.expected === "unconfigured" && /pre-join-/.test(syncAfterJoin.backup ?? "")],
   ["sync: a stale window is refreshed by sync://config — its open Join confirmation closes; the mode, the switch, Leave; the server locked", syncSeeded.ask === null && syncSeeded.calls === 0 && !syncSeeded.seed && !syncSeeded.join && syncSeeded.leave && syncSeeded.checkbox && syncSeeded.urlDisabled && syncSeeded.mode === "Seeded from this Mac" && syncSeeded.syncNow && !syncSeeded.banner],
@@ -3737,6 +3746,20 @@ await pm.evaluate(() => {
 await pm.locator(".topbar .bar-btn", { hasText: "⚙" }).click();
 await pm.waitForSelector(".settings-panel", { timeout: 5000 });
 await pm.waitForTimeout(150);
+const mobileNoIdFootnote = await (async () => {
+  await pm.evaluate(() => {
+    window.__PF_QA_SYNC_CONFIG = { ...window.__PF_QA_SYNC_CONFIG, deviceId: "" };
+    window.__PF_QA_EVENT("sync://config", null);
+  });
+  await pm.waitForTimeout(150);
+  const t = await pm.evaluate(() => [...document.querySelectorAll(".settings-panel .settings-footnote")].map((f) => f.textContent.replace(/\s+/g, " ").trim()).find((x) => x.startsWith("this device:")) ?? null);
+  await pm.evaluate(() => {
+    window.__PF_QA_SYNC_CONFIG = { ...window.__PF_QA_SYNC_CONFIG, deviceId: "d" };
+    window.__PF_QA_EVENT("sync://config", null);
+  });
+  await pm.waitForTimeout(150);
+  return t;
+})();
 const mobileSettings = await pm.evaluate(() => {
   const panel = document.querySelector(".settings-panel");
   return {
@@ -4025,7 +4048,7 @@ const pairChecksMobile = [
   ["mobile: a TYPED code is never in the DOM (an uncontrolled field); Pair sends it (fromPaste: false) and empties the field", !typedInDom && typedCall?.code === QA_GOLDEN_CODE && typedCall.fromPaste === false && typedAfter.value === "" && !typedAfter.inDom],
   ["mobile: while the hub is asked the field says busy (aria-busy, a status line) and is NOT disabled — it keeps focus", busyView.disabled === false && busyView.ariaBusy === "true" && busyView.focused && busyView.status === "Checking the code with the hub…"],
   ["mobile: a refusal is shown verbatim (role=alert) and the field keeps focus — never disabled", refused.error === PAIR_REFUSAL && refused.role === "alert" && refused.focused && refused.disabled === false],
-  ["mobile: a store with its own outline is ASKED first: both counts, the templates, where the backup goes and that it needs a Mac — no code in the DOM, nothing more sent", /^Replace this device's 11046 nodes and 3 prompt templates with the hub's 63 nodes and 3 templates\? Everything here is backed up first, to a pre-join backup in this app's own storage — getting it back from there needs a Mac\./.test(ask.text ?? "") && !ask.inDom && callsAtAsk === 4],
+  ["mobile: a store with its own outline is ASKED first: both counts (grouped the locale's way), the templates, where the backup goes and that it needs a Mac — no code in the DOM, nothing more sent", /^Replace this device's 11,046 nodes and 3 prompt templates with the hub's 63 nodes and 3 templates\? Everything here is backed up first, to a pre-join backup in this app's own storage — getting it back from there needs a Mac\./.test(ask.text ?? "") && !ask.inDom && callsAtAsk === 4],
   ["mobile: …Replace and pair re-sends the SAME code, confirmed", confirmedCall?.code === QA_GOLDEN_CODE && confirmedCall.confirmed === true && confirmedCall.fromPaste === true],
   ["mobile: …and hands back the pasteboard count the PASTE was read at (the ask's pasteMark) — the paste itself carried none", askCall?.pasteMark == null && confirmedCall?.pasteMark === 17],
   ["mobile: the pairing field and Pair look compact and equal (no box stretched, the visible insets equal) and each 44 px target lands on it — a tap on the field's margin focuses it", touchOk(pairTouch[".pair-submit"]) && touchOk(pairTouch[".pair-input-hit"]) && pairMarginTap.blurred && pairMarginTap.focused],
@@ -4034,6 +4057,7 @@ const pairChecksMobile = [
   ["mobile: joinPending with no rows: the screen says it is fetching the hub's outline (63 nodes) — no field, no banner", joiningView.screen && joiningView.status === "Joining — fetching the hub's outline (63 nodes)…" && !joiningView.field && !joiningView.banner],
   ["mobile: …and goes away by itself when the joined outline lands — FOLDED: only the two roots render", !joinedView.screen && joinedView.rows.length === 2 && joinedView.rows[0].includes("Joined root") && joinedView.rows[1].includes("Second root")],
   ["mobile: …and the parents inside it are folded too: opening the root shows its child, not the grandchild", joinedOpened.some((t) => t.includes("Joined child")) && !joinedOpened.some((t) => t.includes("Joined grandchild"))],
+  ["mobile: a device with no id yet still says 'not yet paired' (only the Mac's wording changed)", mobileNoIdFootnote === "this device: not yet paired"],
   ["mobile: Settings has no Data section and no Finder; the server is read-only, a fresh code can be pasted", !mobileSettings.sections.includes("Data") && !mobileSettings.finder && mobileSettings.server === "Server http://127.0.0.1:47011" && mobileSettings.repair && mobileSettings.fields === 0],
   ["mobile: Settings ▸ Sync's Send the deletions takes TWO taps — the first only arms it, the second sends one", mobileHoldOne.calls === 0 && mobileHoldOne.label === "Tap again to send them" && mobileHoldTwo.calls === 1 && mobileHoldTwo.label === "Send the deletions"],
   ["mobile: no pairing screen is ever painted while the phase is still unknown", flashed.shell && !flashed.seen],
@@ -4298,7 +4322,7 @@ console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stW
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
 console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsaved, syncResaved, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveAskJoined, syncLeaveAfterPhase, syncLeaveAskSeeded, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads, syncInsets }));
-console.log("pair    :", JSON.stringify({ pairTouch, pairMarginTap, cardInsets, mobileHoldOne, mobileHoldTwo, syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));
+console.log("pair    :", JSON.stringify({ mobileNoIdFootnote, syncNoIdFootnote, pairTouch, pairMarginTap, cardInsets, mobileHoldOne, mobileHoldTwo, syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));
 console.log("popover :", JSON.stringify({ popBeforeResize, popGoneResize, popTouch, popIndicatorOk, popOpen, popStates, syncNowCalls, popHold, holdAfterOne, holdAfterTwo, popRowRest, popRowHover, popWithConflicts, popReview, popClosingClick, popClosingEsc, popReduced, popPads, upIndicator, upPop, indicatorEarly }));
 console.log("conflict:", JSON.stringify({ kIndicator, kOpen, kPads, kInsets, kRest, kHover, kAfter, kCopy, kCopyTpl, kDismiss, kSameCount, kAsk, kAskPads, kAll, kGone, kBoth }));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));

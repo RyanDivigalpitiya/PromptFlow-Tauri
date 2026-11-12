@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { plural } from "../lib/counts";
 import { MAX_PAIRING_PASTE } from "../lib/pairingCode";
 import { useSync, type JoinPreview, type SyncPhase } from "../state/sync";
 
@@ -6,8 +7,6 @@ import { useSync, type JoinPreview, type SyncPhase } from "../state/sync";
  * — said here, without a round trip, for a paste too long to be one. */
 const NOT_A_CODE =
   "That isn't a pairing code. On the Mac, open Settings ▸ Sync and choose Copy pairing code, then paste it here.";
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** The iPad's (and iPhone's) ONE pairing input (Phase 8.2, design D8.9). The code holds the
  * hub's bearer, so the field never holds or renders it:

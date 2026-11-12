@@ -398,8 +398,9 @@ EOF
   tapon .pair-input
   sk cmd+v >/dev/null
   until_ok 15 "the in-app ask" "dump && [ -n \"\$(dj '.texts.pairAsk // empty')\" ]"
-  local askt; askt=$(dj '.texts.pairAsk')
-  [[ "$askt" == *"Replace this device's $demo nodes"* && "$askt" == *"the hub's 63 nodes"* && "$askt" == *"needs a Mac"* ]] || fail "the ask names the counts and the backup: $askt"
+  local askt demo_grouped; askt=$(dj '.texts.pairAsk')
+  demo_grouped=$(python3 -c "print(f'{$demo:,}')")   # the ask groups thousands (en_US: 11,040)
+  [[ "$askt" == *"Replace this device's $demo_grouped nodes"* && "$askt" == *"the hub's 63 nodes"* && "$askt" == *"needs a Mac"* ]] || fail "the ask names the counts and the backup: $askt"
   [ "$(sq2 "select value from settings where key='sync.mode'")" = "" ] || fail "asking wrote the mode"
   seen_clean "the paste into the pairing field in Settings"
   shot 04b-ask

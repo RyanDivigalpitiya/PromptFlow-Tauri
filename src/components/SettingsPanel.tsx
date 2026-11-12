@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { causeLabel, copyText, preview } from "../lib/conflicts";
+import { count, plural } from "../lib/counts";
 import { exportNotice, importNotice, type ExportOut, type ImportOut } from "../lib/dataNotices";
 import { OutlineLayout, Theme } from "../lib/layout";
 import { isMobile } from "../lib/platform";
@@ -273,9 +274,6 @@ function SyncSection() {
     }
   };
 
-  const plural = (n: number, one: string, many = `${one}s`) =>
-    `${n} ${n === 1 ? one : many}`;
-
   /** The Mac hands a pairing code to the pasteboard, from Rust; the window learns only that
    * it went, and when it will be cleared. */
   const copyCode = async () => {
@@ -419,7 +417,7 @@ function SyncSection() {
             Replace this device's {plural(joinAsk.localNodes, "node")} with the hub's{" "}
             {plural(joinAsk.hubNodes, "node")}? This also replaces this device's{" "}
             {plural(joinAsk.localTemplates, "prompt template")} with the hub's{" "}
-            {joinAsk.hubTemplates}. A backup of everything here is written first, to{" "}
+            {count(joinAsk.hubTemplates)}. A backup of everything here is written first, to{" "}
             <span className="sync-path">{joinAsk.dir}/pre-join-….json</span>.
           </div>
           <div className="settings-actions">
@@ -516,7 +514,7 @@ function SyncSection() {
                 {status.syncing
                   ? "Syncing…"
                   : `Last synced ${agoLabel(status.lastSyncedAt)}`}
-                {status.pending > 0 && ` · ${status.pending} waiting to send`}
+                {status.pending > 0 && ` · ${count(status.pending)} waiting to send`}
               </div>
               {status.error && <div className="sync-error">{status.error}</div>}
               {status.notice && <div className="sync-notice">{status.notice}</div>}
@@ -556,7 +554,10 @@ function SyncSection() {
       )}
       <ConflictsList />
       <div className="settings-footnote">
-        this device: {config.deviceId ? config.deviceId.slice(0, 8) : "not yet paired"}
+        {/* A device gets its id when it seeds, joins or pairs (opening Settings mints none).
+            Until then the iPad is "not yet paired"; the Mac never pairs — it seeds or joins. */}
+        this device:{" "}
+        {config.deviceId ? config.deviceId.slice(0, 8) : mobile ? "not yet paired" : "not syncing yet"}
       </div>
     </>
   );
@@ -634,8 +635,8 @@ export function SettingsPanel() {
       return;
     }
     const ok = window.confirm(
-      `Archive and remove ${info.nodes} completed node${info.nodes === 1 ? "" : "s"} ` +
-        `(${info.units} top-level item${info.units === 1 ? "" : "s"})? ` +
+      `Archive and remove ${plural(info.nodes, "completed node")} ` +
+        `(${plural(info.units, "top-level item")})? ` +
         "They are saved to an archive file first. This cannot be undone in-app.",
     );
     if (!ok) return;
@@ -643,7 +644,7 @@ export function SettingsPanel() {
       "clear_completed",
     );
     setHideCompleted(false);
-    setNotice(`Archived ${out.archived} nodes to ${out.path.split("/").pop()}.`);
+    setNotice(`Archived ${count(out.archived)} nodes to ${out.path.split("/").pop()}.`);
   };
 
   const doReveal = async () => {
@@ -745,7 +746,7 @@ export function SettingsPanel() {
 
         {notice && <div className="settings-notice">{notice}</div>}
         <div className="settings-footnote">
-          {mirror.nodeCount()} nodes in the outline
+          {count(mirror.nodeCount())} nodes in the outline
         </div>
       </div>
     </>

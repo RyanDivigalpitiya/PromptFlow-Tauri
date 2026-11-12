@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
+import { count } from "../lib/counts";
 import { popoverModel } from "../lib/syncPopover";
 import { useSettings } from "../state/settings";
 import { useSync, type SyncStatus } from "../state/sync";
@@ -172,7 +173,7 @@ export function SyncPopover({
         )}
         {m.conflicts > 0 && (
           <button className="sync-pop-row touch-hit" onClick={() => openSettings("sync-conflicts")}>
-            {m.conflicts} kept from sync conflicts — Review
+            {count(m.conflicts)} kept from sync conflicts — Review
           </button>
         )}
         {m.unpaired && (

@@ -1,4 +1,5 @@
 import type { SyncPhase, SyncStatus } from "../state/sync";
+import { count, plural } from "./counts";
 
 /** What the mobile sync popover says (Phase 8.5, design D8.16–D8.17), decided purely. */
 export interface PopoverModel {
@@ -51,9 +52,9 @@ export function holdText(
 ): string {
   const n = kills != null ? Math.max(kills, blocked ?? 0) : (blocked ?? 0);
   const counted = kills != null ? ", counting everything under them" : "";
-  const limit = threshold != null ? ` — its limit is ${threshold} —` : "";
+  const limit = threshold != null ? ` — its limit is ${count(threshold)} —` : "";
   return (
-    `You deleted ${n} node${n === 1 ? "" : "s"} here${counted}. ` +
+    `You deleted ${plural(n, "node")} here${counted}. ` +
     `The hub holds back a delete this large${limit} until you confirm it, and until then nothing else from this device reaches it. ` +
     `Sending them removes them from the hub and from every other device${mobile ? ", the Mac included" : ""}; ` +
     `for the next 10 minutes, other large deletes from this device then go through without asking. ` +
@@ -87,7 +88,7 @@ export function popoverModel(phase: SyncPhase | null, status: SyncStatus, now: n
         : `Last synced: ${ago(status.lastSyncedAt, now)}`,
     );
   }
-  if (status.pending > 0) facts.push(`Waiting to send ${status.pending}`);
+  if (status.pending > 0) facts.push(`Waiting to send ${count(status.pending)}`);
 
   return {
     state,

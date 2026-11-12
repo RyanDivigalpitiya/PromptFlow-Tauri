@@ -1,4 +1,5 @@
 import type { SyncPhase, SyncStatus } from "../state/sync";
+import { plural } from "./counts";
 
 /** The TopBar's sync indicator, decided purely (Phase 8.5, design D8.16).
  *
@@ -37,7 +38,7 @@ export function indicatorView(phase: SyncPhase | null, status: SyncStatus, mobil
   const conflicts = status.conflicts;
   const kept =
     conflicts > 0
-      ? `${conflicts} sync conflict${conflicts === 1 ? "" : "s"} kept — see Settings ▸ Sync`
+      ? `${plural(conflicts, "sync conflict")} kept — see Settings ▸ Sync`
       : null;
   const dot = conflicts > 0;
   if (!mobile) {

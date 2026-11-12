@@ -1,3 +1,4 @@
+import { plural } from "../lib/counts";
 import { useSync } from "../state/sync";
 import { PairField } from "./PairField";
 
@@ -19,7 +20,7 @@ export function PairScreen({ joining }: { joining: boolean }) {
           <>
             <div className="pair-status" role="status">
               Joining — fetching the hub's outline
-              {hubNodes != null ? ` (${hubNodes} node${hubNodes === 1 ? "" : "s"})` : ""}…
+              {hubNodes != null ? ` (${plural(hubNodes, "node")})` : ""}…
             </div>
             {error && (
               <>
