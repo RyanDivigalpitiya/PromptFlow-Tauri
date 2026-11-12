@@ -13,7 +13,10 @@
 //! learns the winner from `results[].current` in the same round trip.
 
 use crate::model::GAP;
-use crate::wire::{Current, Outcome, Reason, TombstoneRef, WireNode};
+use crate::wire::{
+    Current, Outcome, Reason, TemplateCurrent, TemplateTombstone, TombstoneRef, WireNode,
+    WireTemplate,
+};
 use uuid::Uuid;
 
 /// Which side of the protocol is merging. The ONLY thing it changes is who wins an
@@ -365,6 +368,161 @@ pub fn merge_delete(deleted_at: i64, stored: &Stored, side: Side) -> DeleteMerge
             write_tombstone: Some(deleted_at),
             current: None,
             cascade: false,
+        },
+    }
+}
+
+// MARK: - Templates
+//
+// The second record type, merged by the same tie policy with none of the tree: no
+// parents, no repair, no cascade, and ONE clock (`updatedAt` covers name and body
+// together, because the editor always saves both). Pinned by
+// `fixtures/template_vectors.json`.
+
+/// What the merger holds for a template. A client keeps no template tombstone table: a
+/// delete still waiting in its template outbox is its `Tombstone`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StoredTemplate {
+    Missing,
+    Live(WireTemplate),
+    Tombstone { deleted_at: i64 },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TemplateUpsertMerge {
+    pub outcome: Outcome,
+    pub reason: Option<Reason>,
+    /// The row to store; `None` = the merged result is what is already stored, so the hub
+    /// appends no oplog row and burns no sequence (an identical re-push is free).
+    pub write: Option<WireTemplate>,
+    /// The resulting stored row, when it differs from what was pushed.
+    pub current: Option<TemplateCurrent>,
+}
+
+/// Merge an incoming template against stored state.
+///
+/// Two rules differ from a naive last-writer-wins, and the vectors pin both:
+///
+/// * **The merged result is compared with the INCOMING row first**, exactly as the node
+///   merge's `matches_incoming` is. An identical re-push therefore comes back `applied`
+///   with no `current` — on the hub a tie is otherwise a loss, so every re-offer (a sync
+///   switched back on, the 410 re-offer) would echo every full body back, and with
+///   256 KB templates that alone could pass the client's read limit.
+/// * **`createdAt` is the hub's.** The hub keeps its own; a CLIENT adopts the incoming
+///   one whatever the clock says (everything a client merges came from the hub). Were the
+///   stored value to win on both sides, as it does for nodes, a device whose copy carried
+///   a different `createdAt` would never converge, and every later edit of it would come
+///   back `partial` with a server-authored echo.
+pub fn merge_template_upsert(
+    incoming: &WireTemplate,
+    stored: &StoredTemplate,
+    side: Side,
+) -> TemplateUpsertMerge {
+    match stored {
+        StoredTemplate::Missing => TemplateUpsertMerge {
+            outcome: Outcome::Applied,
+            reason: None,
+            write: Some(incoming.clone()),
+            current: None,
+        },
+        StoredTemplate::Tombstone { deleted_at } => {
+            if incoming.updated_at > *deleted_at {
+                TemplateUpsertMerge {
+                    outcome: Outcome::Applied,
+                    reason: None,
+                    write: Some(incoming.clone()),
+                    current: None,
+                }
+            } else {
+                TemplateUpsertMerge {
+                    outcome: Outcome::Rejected,
+                    reason: Some(Reason::Tombstone),
+                    write: None,
+                    current: Some(TemplateCurrent::Tombstone(TemplateTombstone {
+                        id: incoming.id.clone(),
+                        deleted_at: *deleted_at,
+                    })),
+                }
+            }
+        }
+        StoredTemplate::Live(s) => {
+            let wins = side.beats(incoming.updated_at, s.updated_at);
+            let mut n = if wins { incoming.clone() } else { s.clone() };
+            n.created_at = match side {
+                Side::Hub => s.created_at,
+                Side::Client => incoming.created_at,
+            };
+            let matches_incoming = n == *incoming;
+            let outcome = if matches_incoming {
+                Outcome::Applied
+            } else if wins {
+                Outcome::Partial
+            } else {
+                Outcome::Rejected
+            };
+            let reason = if matches_incoming || wins {
+                None
+            } else if incoming.updated_at < s.updated_at {
+                Some(Reason::Stale)
+            } else {
+                Some(Reason::Tie)
+            };
+            TemplateUpsertMerge {
+                outcome,
+                reason,
+                write: (n != *s).then(|| n.clone()),
+                current: (!matches_incoming).then(|| TemplateCurrent::Template(n)),
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TemplateDeleteMerge {
+    pub outcome: Outcome,
+    pub reason: Option<Reason>,
+    pub write_tombstone: Option<i64>,
+    pub current: Option<TemplateCurrent>,
+}
+
+/// Merge an incoming template delete. The node delete's rules, without a cascade: a live
+/// row dies if the delete `beats` its clock (so a tie loses on the hub and wins on a
+/// client), a tombstone is idempotent and keeps its instant, and a delete of a row never
+/// seen records a tombstone so a late upsert loses.
+pub fn merge_template_delete(
+    deleted_at: i64,
+    stored: &StoredTemplate,
+    side: Side,
+) -> TemplateDeleteMerge {
+    match stored {
+        StoredTemplate::Live(s) => {
+            if side.beats(deleted_at, s.updated_at) {
+                TemplateDeleteMerge {
+                    outcome: Outcome::Applied,
+                    reason: None,
+                    write_tombstone: Some(deleted_at),
+                    current: None,
+                }
+            } else {
+                TemplateDeleteMerge {
+                    outcome: Outcome::Rejected,
+                    reason: Some(Reason::Stale),
+                    write_tombstone: None,
+                    current: Some(TemplateCurrent::Template(s.clone())),
+                }
+            }
+        }
+        StoredTemplate::Tombstone { .. } => TemplateDeleteMerge {
+            outcome: Outcome::Applied,
+            reason: None,
+            write_tombstone: None,
+            current: None,
+        },
+        StoredTemplate::Missing => TemplateDeleteMerge {
+            outcome: Outcome::Applied,
+            reason: None,
+            write_tombstone: Some(deleted_at),
+            current: None,
         },
     }
 }

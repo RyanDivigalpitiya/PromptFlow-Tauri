@@ -11,7 +11,7 @@ mod harness;
 use harness::{Device, Hub};
 use promptflow_core::merge::MAX_FUTURE_SKEW_MS;
 use promptflow_core::model::now_ms;
-use promptflow_core::wire::{Current, Outcome, Reason};
+use promptflow_core::wire::{Current, Outcome, PushRequest, Reason, WireOp, PROTOCOL_VERSION};
 use uuid::Uuid;
 
 /// T1 — pull-then-push echo divergence. A edits X and pushes; B has an OLDER unpushed
@@ -789,6 +789,7 @@ async fn the_tripwire_weighs_cascades_not_ops() {
                 id: parent,
                 deleted_at: at,
             }],
+            template_ops: vec![],
         })
         .unwrap()
     };
@@ -824,6 +825,7 @@ async fn the_tripwire_sees_across_chunks_and_a_confirm_covers_the_burst() {
                     deleted_at: at,
                 })
                 .collect(),
+            template_ops: vec![],
         })
         .unwrap()
     };
@@ -842,4 +844,399 @@ async fn the_tripwire_sees_across_chunks_and_a_confirm_covers_the_burst() {
     let r4 = hub.raw_push(&chunk(&ids[55..85], now_ms()), false).await;
     assert_eq!(r4.status, 200, "one press covers the burst: {:?}", r4.json);
     assert_eq!(hub.live_count().await, 15);
+}
+
+// MARK: - Prompt templates: the second record type (FIELD_SET 3)
+
+const PLAN: &str = "New-Feature-Plan";
+const LAUNCH: &str = "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11";
+
+/// T19 — a template made on one device reaches the other, an edit comes back, a delete
+/// crosses, and `createdAt` stays the first save's everywhere.
+#[tokio::test]
+async fn t19_templates_cross_devices() {
+    let hub = Hub::new().await;
+    let mut mac = Device::new("mac");
+    let mut ipad = Device::new("ipad");
+
+    mac.save_template(LAUNCH, "Launch", "- ship", 1_000);
+    mac.sync(&hub).await;
+    assert!(mac.template_outbox_is_empty(), "an applied template leaves the queue");
+    ipad.sync(&hub).await;
+    assert_eq!(ipad.template(LAUNCH).unwrap().body, "- ship");
+
+    ipad.save_template(LAUNCH, "Launch", "- ship it", 2_000);
+    ipad.sync(&hub).await;
+    mac.sync(&hub).await;
+    let t = mac.template(LAUNCH).unwrap();
+    assert_eq!(t.body, "- ship it", "the edit came back");
+    assert_eq!(t.created_at, 1_000, "createdAt is the first save's on every replica");
+
+    mac.delete_template(LAUNCH, 3_000);
+    mac.sync(&hub).await;
+    ipad.sync(&hub).await;
+    assert!(ipad.template(LAUNCH).is_none(), "the delete crossed");
+    assert!(hub.template(LAUNCH).await.is_none());
+
+    let h = hub.raw_health(Some(harness::BEARER)).await.json;
+    assert_eq!(h["liveTemplates"], 0);
+    assert_eq!(h["templateTombstones"], 1);
+    assert_eq!(h["fieldSet"], promptflow_core::FIELD_SET, "health names the hub's own field set");
+}
+
+/// T20 — a template delete that loses to a newer edit re-converges the DELETING device
+/// from the push response alone, as T5 does for a node.
+#[tokio::test]
+async fn t20_a_template_delete_loses_to_a_newer_edit() {
+    let hub = Hub::new().await;
+    let mut mac = Device::new("mac");
+    let mut ipad = Device::new("ipad");
+    mac.save_template(PLAN, "Plan", "# Plan", 1_000);
+    mac.sync(&hub).await;
+    ipad.sync(&hub).await;
+
+    ipad.save_template(PLAN, "Plan", "# Plan, edited at 9000", 9_000);
+    ipad.sync(&hub).await;
+    mac.delete_template(PLAN, 5_000);
+    let results = mac.push_templates(&hub).await;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].outcome, Outcome::Rejected);
+    assert_eq!(results[0].reason, Some(Reason::Stale));
+
+    // No pull: the response alone puts the template back on the Mac.
+    assert_eq!(mac.template(PLAN).unwrap().body, "# Plan, edited at 9000");
+    assert!(mac.template_outbox_is_empty(), "the losing delete left the queue");
+    assert!(hub.template(PLAN).await.is_some());
+}
+
+/// T21 — the mass-delete tripwire weighs NODES. Deleting every template is not a mass
+/// delete, and those deletes do not count as the device's recent deletes either: a node
+/// batch under the floor on its own still passes right after them.
+#[tokio::test]
+async fn t21_template_deletes_never_count_toward_the_tripwire() {
+    let hub = Hub::new().await;
+    let mut mac = Device::new("mac");
+    let nodes: Vec<Uuid> = (0..45).map(|i| mac.create(&format!("node {i}"))).collect();
+    for i in 0..60 {
+        mac.save_template(&format!("t-{i}"), &format!("T {i}"), "- x", 1_000 + i);
+    }
+    mac.sync(&hub).await;
+    std::thread::sleep(std::time::Duration::from_millis(2));
+
+    for i in 0..60 {
+        mac.delete_template(&format!("t-{i}"), now_ms());
+    }
+    let r = mac.try_push(&hub, false).await;
+    assert_eq!(r.status, 200, "sixty template deletes are not a mass delete: {:?}", r.json);
+    assert_eq!(hub.health().await.live_templates, 0);
+
+    // Inside the tripwire's window: 40 node deletes, under the floor of 50 on their own.
+    // Were the 60 template deletes counted as recent, this would be 100 and refused.
+    for id in &nodes[..40] {
+        mac.delete_subtree(*id, now_ms());
+    }
+    let r = mac.try_push(&hub, false).await;
+    assert_eq!(r.status, 200, "template deletes must not weigh on a node batch: {:?}", r.json);
+    assert_eq!(hub.live_count().await, 5);
+}
+
+/// T22 — `/v1/snapshot` carries the live templates, read in the same transaction as the
+/// nodes and `latestSeq`, so a bootstrapping device that pulls on from there misses
+/// nothing — and a deleted template is not in it.
+#[tokio::test]
+async fn t22_the_snapshot_carries_templates_from_the_same_instant() {
+    let hub = Hub::new().await;
+    let mut mac = Device::new("mac");
+    for i in 0..3 {
+        mac.create(&format!("n{i}"));
+    }
+    mac.save_template(PLAN, "Plan", "# Plan", 1_000);
+    mac.save_template(LAUNCH, "Launch", "- ship", 1_001);
+    mac.save_template("doomed", "Doomed", "- x", 1_002);
+    mac.sync(&hub).await;
+    mac.delete_template("doomed", 2_000);
+    mac.sync(&hub).await;
+
+    let snap = hub.raw_snapshot().await;
+    let ids: Vec<&str> = snap.json["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [LAUNCH, PLAN], "live templates only, in id order");
+    let latest = snap.json["latestSeq"].as_i64().unwrap();
+    assert_eq!(latest, hub.latest_seq().await);
+    let after = hub.raw_changes(latest, "ipad").await;
+    assert_eq!(after.json["ops"].as_array().unwrap().len(), 0);
+    assert!(after.json.get("templateOps").is_none(), "nothing after the snapshot's instant");
+
+    let mut ipad = Device::new("ipad");
+    ipad.bootstrap(&hub).await;
+    assert_eq!(ipad.template(PLAN).unwrap().body, "# Plan");
+    assert!(ipad.template("doomed").is_none());
+    assert_eq!(ipad.live_count(), 3);
+}
+
+/// T23 — a node-only push and a node-only page are byte-identical to protocol v1: no
+/// `templateOps`, no `templateResults`, no `hasMore`. That is what keeps an older peer
+/// (which ignores unknown keys anyway) and an older reader of the hub's bytes unchanged.
+#[tokio::test]
+async fn t23_a_node_only_push_is_byte_identical_and_has_no_template_results() {
+    let hub = Hub::new().await;
+    let mut mac = Device::new("mac");
+    let x = mac.create("plain");
+    let body = serde_json::to_value(PushRequest {
+        protocol_version: PROTOCOL_VERSION,
+        device_id: "mac".into(),
+        ops: vec![WireOp::upsert(mac.get(x).unwrap().clone())],
+        template_ops: vec![],
+    })
+    .unwrap();
+    let keys = |v: &serde_json::Value| {
+        let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    };
+    assert_eq!(keys(&body), ["deviceId", "ops", "protocolVersion"]);
+
+    let r = hub.raw_push(&body, false).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(keys(&r.json), ["latestSeq", "protocolVersion", "results"]);
+
+    let page = hub.raw_changes(0, "ipad").await;
+    assert_eq!(keys(&page.json), ["latestSeq", "ops", "protocolVersion"]);
+}
+
+/// T24 — node and template rows interleave in ONE oplog, and the byte cap truncates pages
+/// in the middle of them. Every row must arrive exactly once, in order, each page's rows
+/// inside (cursor, latestSeq], and the cursor must only ever move forward.
+#[tokio::test]
+async fn t24_mixed_rows_across_a_truncated_page_keep_the_cursor_monotone() {
+    let hub = Hub::new().await;
+    let mut mac = Device::new("mac");
+    let big = |i: i64| format!("# Big {i}\n{}", "x".repeat(200 * 1024));
+    let mut ids = Vec::new();
+    for i in 0..30 {
+        ids.push(mac.create(&format!("node {i}")));
+        mac.save_template(&format!("big-{i}"), &format!("Big {i}"), &big(i), 1_000 + i);
+        mac.sync(&hub).await; // one node row, then one template row, per push
+    }
+    let latest = hub.latest_seq().await;
+
+    let mut ipad = Device::new("ipad");
+    let mut seen: Vec<i64> = Vec::new();
+    let mut mixed_pages = 0;
+    loop {
+        let before = ipad.cursor;
+        let page = ipad.pull_page(&hub).await.expect("no 410 here");
+        assert!(page.latest_seq > before, "the cursor must move forward");
+        let mut node_seqs: Vec<i64> = page.ops.iter().map(|o| o.seq).collect();
+        let tpl_seqs: Vec<i64> = page.template_ops.iter().map(|o| o.seq).collect();
+        if !node_seqs.is_empty() && !tpl_seqs.is_empty() {
+            mixed_pages += 1;
+        }
+        for s in node_seqs.iter().chain(&tpl_seqs) {
+            assert!(*s > before && *s <= page.latest_seq, "seq {s} outside ({before}, {}]", page.latest_seq);
+        }
+        node_seqs.extend(tpl_seqs);
+        seen.extend(node_seqs);
+        if !page.has_more {
+            break;
+        }
+    }
+    assert!(ipad.pull_page_bytes.len() >= 2, "6 MB of templates must take more than one page");
+    assert!(mixed_pages >= 2, "the pages carried both kinds of row");
+    assert_eq!(ipad.cursor, latest);
+    seen.sort_unstable();
+    assert_eq!(seen, (1..=latest).collect::<Vec<_>>(), "every row exactly once");
+    for (i, id) in ids.iter().enumerate() {
+        assert_eq!(ipad.text(*id), format!("node {i}"));
+        assert!(ipad.template(&format!("big-{i}")).is_some());
+    }
+}
+
+/// The red team's wedge (B1): a device offline while a 256 KB template is saved 41 times
+/// is ~10.7 MB of rows behind — more than ureq's default 10 MB read limit, so a 2000-row
+/// page would have failed its every cycle forever with the cursor stuck in front of it.
+/// Pages are capped by BYTES, so it pulls to completion in several.
+#[tokio::test]
+async fn t25_a_stale_device_pulls_41_large_template_saves_in_byte_capped_pages() {
+    use pf_sync_server::hub::MAX_PAGE_BYTES;
+    use promptflow_core::template::MAX_BODY_BYTES;
+    let hub = Hub::new().await;
+    let mut mac = Device::new("mac");
+    let mut ipad = Device::new("ipad");
+    mac.save_template(PLAN, "Plan", "# Plan", 1_000);
+    mac.sync(&hub).await;
+    ipad.sync(&hub).await;
+
+    let body = |i: i64| {
+        let head = format!("# Plan, save {i}\n");
+        format!("{head}{}", "x".repeat(MAX_BODY_BYTES - head.len()))
+    };
+    for i in 0..41 {
+        mac.save_template(PLAN, "Plan", &body(i), 2_000 + i);
+        mac.sync(&hub).await;
+    }
+
+    ipad.pull(&hub).await;
+    let pages = &ipad.pull_page_bytes;
+    let total: usize = pages.iter().sum();
+    assert!(total > 10 * 1024 * 1024, "the backlog really is past 10 MB: {total}");
+    assert!(pages.len() >= 3, "{} pages: {pages:?}", pages.len());
+    for (i, b) in pages.iter().enumerate() {
+        // The cap is crossed by at most one row (~256 KB of body plus its JSON).
+        assert!(*b <= MAX_PAGE_BYTES + 300 * 1024, "page {i} is {b} bytes: {pages:?}");
+    }
+    assert_eq!(ipad.template(PLAN).unwrap().body, body(40), "and it ends current");
+    assert_eq!(ipad.cursor, hub.latest_seq().await);
+}
+
+/// An oplog row whose `op` this build does not know — written by a FUTURE hub before a
+/// rollback, say — is skipped and the cursor moves past it. It is never guessed to be a
+/// node: this one's payload parses as a perfectly good node, which is exactly what the v1
+/// reader (anything not `"delete"` is an upsert) would have handed every device.
+#[tokio::test]
+async fn an_unknown_oplog_op_is_skipped_and_never_decoded_as_a_node() {
+    let dir = std::env::temp_dir().join(format!("pf-hub-scenario-{}", Uuid::new_v4()));
+    let path = dir.join("sync.sqlite");
+    let hub = Hub::on_disk(&path).await;
+    let mut mac = Device::new("mac");
+    let before = mac.create("before");
+    mac.sync(&hub).await;
+
+    let phantom = harness::node(Uuid::new_v4(), "phantom", 5_000, 5_000);
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "INSERT INTO oplog (device_id, node_id, op, payload, server_ts)
+             VALUES ('future', ?1, 'node_rename', ?2, 0)",
+            rusqlite::params![phantom.id.to_string(), serde_json::to_string(&phantom).unwrap()],
+        )
+        .unwrap();
+    }
+    let after = mac.create("after");
+    mac.sync(&hub).await;
+
+    let mut ipad = Device::new("ipad");
+    ipad.sync(&hub).await; // a 500 here would fail the pull outright
+    assert!(ipad.get(phantom.id).is_none(), "an unknown op string must never decode as a node");
+    assert_eq!(ipad.text(before), "before");
+    assert_eq!(ipad.text(after), "after");
+    assert_eq!(ipad.cursor, hub.latest_seq().await, "and the cursor moved past it");
+    drop(hub);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// m2: a template op whose `type` this hub does not know (a newer client's) is skipped —
+/// it gets no result — and everything else in the push, nodes included, still applies.
+/// Before `#[serde(other)]` it would have failed the whole body 400.
+#[tokio::test]
+async fn a_template_op_of_an_unknown_type_is_skipped_and_the_rest_applies() {
+    let hub = Hub::new().await;
+    let mut mac = Device::new("mac");
+    let x = mac.create("node");
+    let body = serde_json::json!({
+        "protocolVersion": 1,
+        "deviceId": "mac",
+        "ops": [{ "type": "upsert", "node": mac.get(x).unwrap() }],
+        "templateOps": [
+            { "type": "rename", "id": PLAN, "to": "Plan" },
+            { "type": "upsert", "template": { "id": PLAN, "name": "Plan", "body": "# Plan", "createdAt": 1, "updatedAt": 1 } }
+        ]
+    });
+    let r = hub.raw_push(&body, false).await;
+    assert_eq!(r.status, 200, "{:?}", r.json);
+    assert_eq!(r.json["results"].as_array().unwrap().len(), 1);
+    let tr = r.json["templateResults"].as_array().unwrap();
+    assert_eq!(tr.len(), 1, "the unknown op names nothing and gets no result");
+    assert_eq!(tr[0]["outcome"], "applied");
+    assert!(hub.node(x).await.is_some());
+    assert!(hub.template(PLAN).await.is_some());
+}
+
+/// m5: the hub enforces EXACTLY the client's rules (promptflow-core's `template`), and a
+/// refusal carries no `current` — there is nothing to converge to.
+#[tokio::test]
+async fn a_template_no_client_could_have_stored_is_refused_as_invalid() {
+    let hub = Hub::new().await;
+    let tpl = |id: &str, name: &str, body: &str| {
+        serde_json::json!({ "type": "upsert", "template": { "id": id, "name": name, "body": body, "createdAt": 1, "updatedAt": 1 } })
+    };
+    let body = serde_json::json!({
+        "protocolVersion": 1,
+        "deviceId": "mac",
+        "ops": [],
+        "templateOps": [
+            tpl("a:b", "Colon", "# x"),
+            tpl("untrimmed", " Name", "# x"),
+            tpl("trailing", "Name", "# x\n"),
+            tpl("blank", "Name", "   "),
+            { "type": "delete", "id": "a b", "deletedAt": 5 },
+            tpl("fine", "Fine", "# x"),
+        ]
+    });
+    let r = hub.raw_push(&body, false).await;
+    assert_eq!(r.status, 200, "{:?}", r.json);
+    let tr = r.json["templateResults"].as_array().unwrap();
+    assert_eq!(tr.len(), 6);
+    for res in &tr[..5] {
+        assert_eq!(res["outcome"], "rejected", "{res}");
+        assert_eq!(res["reason"], "invalid", "{res}");
+        assert!(res.get("current").is_none(), "{res}");
+    }
+    assert_eq!(tr[5]["outcome"], "applied");
+    let h = hub.health().await;
+    assert_eq!((h.live_templates, h.template_tombstones), (1, 0), "only the valid one landed");
+}
+
+/// The push route reads up to `MAX_PUSH_BYTES` (axum's default is 2 MB, which a few
+/// 256 KB templates or a batch of long prompts passes) and answers an over-limit body
+/// with its REAL status, 413 — never "malformed push" 400, which a client cannot act on.
+#[tokio::test]
+async fn an_over_limit_push_is_a_413_and_a_large_legal_one_is_accepted() {
+    use pf_sync_server::api::MAX_PUSH_BYTES;
+    let hub = Hub::new().await;
+    let padded = |pad: usize| {
+        format!(
+            r#"{{"protocolVersion":1,"deviceId":"mac","ops":[],"pad":"{}"}}"#,
+            "x".repeat(pad)
+        )
+        .into_bytes()
+    };
+    let r = hub.raw_push_bytes(padded(MAX_PUSH_BYTES), false).await;
+    assert_eq!(r.status, 413, "{:?}", r.json);
+    assert_eq!(r.json["protocolVersion"], PROTOCOL_VERSION, "still the hub's error shape");
+
+    let r = hub.raw_push_bytes(padded(3 * 1024 * 1024), false).await;
+    assert_eq!(r.status, 200, "past axum's 2 MB default, under ours: {:?}", r.json);
+
+    let r = hub.raw_push_bytes(b"{not json".to_vec(), false).await;
+    assert_eq!(r.status, 400, "a body that does not parse is still a 400");
+}
+
+/// T6 for templates (M1): re-offering templates the hub already holds — what a sync
+/// switched back on, or the 410 re-offer, does with every one of them — comes back
+/// `applied` with NO `current`, and burns no sequence. On the hub a tie is otherwise a
+/// loss, and every re-offer would echo every full body straight back.
+#[tokio::test]
+async fn t6_an_identical_template_re_push_is_free() {
+    let hub = Hub::new().await;
+    let mut mac = Device::new("mac");
+    mac.save_template(PLAN, "Plan", "# Plan", 1_000);
+    mac.save_template(LAUNCH, "Launch", "- ship", 1_001);
+    mac.sync(&hub).await;
+    let seq = hub.latest_seq().await;
+
+    mac.save_template(PLAN, "Plan", "# Plan", 1_000); // the same row, re-queued
+    mac.save_template(LAUNCH, "Launch", "- ship", 1_001);
+    let results = mac.push_templates(&hub).await;
+    assert_eq!(results.len(), 2);
+    for r in &results {
+        assert_eq!(r.outcome, Outcome::Applied, "{r:?}");
+        assert!(r.current.is_none(), "a re-offer must not echo the body back: {r:?}");
+    }
+    assert_eq!(hub.latest_seq().await, seq, "and writes nothing");
+    assert!(mac.template_outbox_is_empty());
 }

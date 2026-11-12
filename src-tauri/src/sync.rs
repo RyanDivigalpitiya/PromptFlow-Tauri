@@ -635,6 +635,7 @@ fn push(
         protocol_version: PROTOCOL_VERSION,
         device_id: cfg.device_id.clone(),
         ops,
+        template_ops: Vec::new(),
     };
     let mut req = agent.post(&format!("{}/v1/push", cfg.url));
     for (k, v) in auth_headers(cfg) {

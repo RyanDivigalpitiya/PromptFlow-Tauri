@@ -1,0 +1,938 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "hub: a template the hub has never seen is inserted",
+      "side": "hub",
+      "stored": {
+        "kind": "missing"
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship",
+          "createdAt": 1000,
+          "updatedAt": 1000
+        }
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship",
+          "createdAt": 1000,
+          "updatedAt": 1000
+        },
+        "writeTombstone": null,
+        "current": null
+      }
+    },
+    {
+      "name": "hub: a newer edit wins",
+      "side": "hub",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship",
+          "createdAt": 1000,
+          "updatedAt": 1000
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship it",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship it",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        },
+        "writeTombstone": null,
+        "current": null
+      }
+    },
+    {
+      "name": "hub: a tie keeps the stored template and hands it back",
+      "side": "hub",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "A",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "B",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      },
+      "expected": {
+        "outcome": "rejected",
+        "reason": "tie",
+        "write": null,
+        "writeTombstone": null,
+        "current": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "A",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      }
+    },
+    {
+      "name": "hub: an older edit is stale and gets the stored template back",
+      "side": "hub",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "newer",
+          "createdAt": 1000,
+          "updatedAt": 3000
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "older",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      },
+      "expected": {
+        "outcome": "rejected",
+        "reason": "stale",
+        "write": null,
+        "writeTombstone": null,
+        "current": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "newer",
+          "createdAt": 1000,
+          "updatedAt": 3000
+        }
+      }
+    },
+    {
+      "name": "hub: an identical re-push is applied with NO current and writes nothing",
+      "side": "hub",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": null,
+        "writeTombstone": null,
+        "current": null
+      }
+    },
+    {
+      "name": "hub: a createdAt mismatch keeps the hub's createdAt and reports partial",
+      "side": "hub",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship it",
+          "createdAt": 1500,
+          "updatedAt": 3000
+        }
+      },
+      "expected": {
+        "outcome": "partial",
+        "reason": null,
+        "write": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship it",
+          "createdAt": 1000,
+          "updatedAt": 3000
+        },
+        "writeTombstone": null,
+        "current": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship it",
+          "createdAt": 1000,
+          "updatedAt": 3000
+        }
+      }
+    },
+    {
+      "name": "hub: a delete beats an older template",
+      "side": "hub",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      },
+      "incoming": {
+        "kind": "delete",
+        "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+        "deletedAt": 3000
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": null,
+        "writeTombstone": 3000,
+        "current": null
+      }
+    },
+    {
+      "name": "hub: a delete loses to a newer edit and hands the template back",
+      "side": "hub",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "kept",
+          "createdAt": 1000,
+          "updatedAt": 5000
+        }
+      },
+      "incoming": {
+        "kind": "delete",
+        "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+        "deletedAt": 3000
+      },
+      "expected": {
+        "outcome": "rejected",
+        "reason": "stale",
+        "write": null,
+        "writeTombstone": null,
+        "current": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "kept",
+          "createdAt": 1000,
+          "updatedAt": 5000
+        }
+      }
+    },
+    {
+      "name": "hub: a delete that ties loses and hands the template back",
+      "side": "hub",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "same instant",
+          "createdAt": 1000,
+          "updatedAt": 3000
+        }
+      },
+      "incoming": {
+        "kind": "delete",
+        "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+        "deletedAt": 3000
+      },
+      "expected": {
+        "outcome": "rejected",
+        "reason": "stale",
+        "write": null,
+        "writeTombstone": null,
+        "current": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "same instant",
+          "createdAt": 1000,
+          "updatedAt": 3000
+        }
+      }
+    },
+    {
+      "name": "hub: a delete of a tombstone is idempotent and does not move it",
+      "side": "hub",
+      "stored": {
+        "kind": "tombstone",
+        "deletedAt": 3000
+      },
+      "incoming": {
+        "kind": "delete",
+        "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+        "deletedAt": 4000
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": null,
+        "writeTombstone": null,
+        "current": null
+      }
+    },
+    {
+      "name": "hub: a delete of a template the hub never saw records a tombstone",
+      "side": "hub",
+      "stored": {
+        "kind": "missing"
+      },
+      "incoming": {
+        "kind": "delete",
+        "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+        "deletedAt": 3000
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": null,
+        "writeTombstone": 3000,
+        "current": null
+      }
+    },
+    {
+      "name": "hub: an edit strictly newer than the tombstone resurrects it",
+      "side": "hub",
+      "stored": {
+        "kind": "tombstone",
+        "deletedAt": 3000
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "back",
+          "createdAt": 1000,
+          "updatedAt": 3001
+        }
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "back",
+          "createdAt": 1000,
+          "updatedAt": 3001
+        },
+        "writeTombstone": null,
+        "current": null
+      }
+    },
+    {
+      "name": "hub: an edit older than the tombstone is refused",
+      "side": "hub",
+      "stored": {
+        "kind": "tombstone",
+        "deletedAt": 3000
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "stale",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      },
+      "expected": {
+        "outcome": "rejected",
+        "reason": "tombstone",
+        "write": null,
+        "writeTombstone": null,
+        "current": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "deletedAt": 3000
+        }
+      }
+    },
+    {
+      "name": "hub: an edit at exactly the tombstone's instant is refused",
+      "side": "hub",
+      "stored": {
+        "kind": "tombstone",
+        "deletedAt": 3000
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "same instant",
+          "createdAt": 1000,
+          "updatedAt": 3000
+        }
+      },
+      "expected": {
+        "outcome": "rejected",
+        "reason": "tombstone",
+        "write": null,
+        "writeTombstone": null,
+        "current": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "deletedAt": 3000
+        }
+      }
+    },
+    {
+      "name": "hub: a clock-1 default loses to any edit of it",
+      "side": "hub",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "New-Feature-Plan",
+          "name": "Mine",
+          "body": "# Mine",
+          "createdAt": 1,
+          "updatedAt": 5000
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "New-Feature-Plan",
+          "name": "New Feature: Plan",
+          "body": "# New Feature: Plan",
+          "createdAt": 1,
+          "updatedAt": 1
+        }
+      },
+      "expected": {
+        "outcome": "rejected",
+        "reason": "stale",
+        "write": null,
+        "writeTombstone": null,
+        "current": {
+          "id": "New-Feature-Plan",
+          "name": "Mine",
+          "body": "# Mine",
+          "createdAt": 1,
+          "updatedAt": 5000
+        }
+      }
+    },
+    {
+      "name": "hub: a clock-1 default loses to any tombstone of it",
+      "side": "hub",
+      "stored": {
+        "kind": "tombstone",
+        "deletedAt": 5000
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "New-Feature-Plan",
+          "name": "New Feature: Plan",
+          "body": "# New Feature: Plan",
+          "createdAt": 1,
+          "updatedAt": 1
+        }
+      },
+      "expected": {
+        "outcome": "rejected",
+        "reason": "tombstone",
+        "write": null,
+        "writeTombstone": null,
+        "current": {
+          "id": "New-Feature-Plan",
+          "deletedAt": 5000
+        }
+      }
+    },
+    {
+      "name": "hub: any edit beats a clock-1 default",
+      "side": "hub",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "New-Feature-Plan",
+          "name": "New Feature: Plan",
+          "body": "# New Feature: Plan",
+          "createdAt": 1,
+          "updatedAt": 1
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "New-Feature-Plan",
+          "name": "Mine",
+          "body": "# Mine",
+          "createdAt": 1,
+          "updatedAt": 5000
+        }
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": {
+          "id": "New-Feature-Plan",
+          "name": "Mine",
+          "body": "# Mine",
+          "createdAt": 1,
+          "updatedAt": 5000
+        },
+        "writeTombstone": null,
+        "current": null
+      }
+    },
+    {
+      "name": "hub: an identical clock-1 default from a second device is free",
+      "side": "hub",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "New-Feature-Plan",
+          "name": "New Feature: Plan",
+          "body": "# New Feature: Plan",
+          "createdAt": 1,
+          "updatedAt": 1
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "New-Feature-Plan",
+          "name": "New Feature: Plan",
+          "body": "# New Feature: Plan",
+          "createdAt": 1,
+          "updatedAt": 1
+        }
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": null,
+        "writeTombstone": null,
+        "current": null
+      }
+    },
+    {
+      "name": "client: a template it has never seen is inserted",
+      "side": "client",
+      "stored": {
+        "kind": "missing"
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship",
+          "createdAt": 1000,
+          "updatedAt": 1000
+        }
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship",
+          "createdAt": 1000,
+          "updatedAt": 1000
+        },
+        "writeTombstone": null,
+        "current": null
+      }
+    },
+    {
+      "name": "client: a tie takes the hub's template",
+      "side": "client",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "local",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "hub",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "hub",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        },
+        "writeTombstone": null,
+        "current": null
+      }
+    },
+    {
+      "name": "client: an older hub template loses to the local edit",
+      "side": "client",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "local, newer",
+          "createdAt": 1000,
+          "updatedAt": 3000
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "hub",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      },
+      "expected": {
+        "outcome": "rejected",
+        "reason": "stale",
+        "write": null,
+        "writeTombstone": null,
+        "current": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "local, newer",
+          "createdAt": 1000,
+          "updatedAt": 3000
+        }
+      }
+    },
+    {
+      "name": "client: an identical template writes nothing",
+      "side": "client",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": null,
+        "writeTombstone": null,
+        "current": null
+      }
+    },
+    {
+      "name": "client: a newer hub template brings the hub's createdAt with it",
+      "side": "client",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "local",
+          "createdAt": 1500,
+          "updatedAt": 2000
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "hub",
+          "createdAt": 1000,
+          "updatedAt": 3000
+        }
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "hub",
+          "createdAt": 1000,
+          "updatedAt": 3000
+        },
+        "writeTombstone": null,
+        "current": null
+      }
+    },
+    {
+      "name": "client: the hub's createdAt is adopted even when the local edit is newer",
+      "side": "client",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "local, newer",
+          "createdAt": 1500,
+          "updatedAt": 3000
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "hub",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      },
+      "expected": {
+        "outcome": "rejected",
+        "reason": "stale",
+        "write": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "local, newer",
+          "createdAt": 1000,
+          "updatedAt": 3000
+        },
+        "writeTombstone": null,
+        "current": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "local, newer",
+          "createdAt": 1000,
+          "updatedAt": 3000
+        }
+      }
+    },
+    {
+      "name": "client: a delete that ties wins on a client",
+      "side": "client",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "same instant",
+          "createdAt": 1000,
+          "updatedAt": 3000
+        }
+      },
+      "incoming": {
+        "kind": "delete",
+        "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+        "deletedAt": 3000
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": null,
+        "writeTombstone": 3000,
+        "current": null
+      }
+    },
+    {
+      "name": "client: a delete older than the local edit loses",
+      "side": "client",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "kept",
+          "createdAt": 1000,
+          "updatedAt": 5000
+        }
+      },
+      "incoming": {
+        "kind": "delete",
+        "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+        "deletedAt": 3000
+      },
+      "expected": {
+        "outcome": "rejected",
+        "reason": "stale",
+        "write": null,
+        "writeTombstone": null,
+        "current": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "kept",
+          "createdAt": 1000,
+          "updatedAt": 5000
+        }
+      }
+    },
+    {
+      "name": "client: a hub template newer than a pending delete resurrects it",
+      "side": "client",
+      "stored": {
+        "kind": "tombstone",
+        "deletedAt": 3000
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "back",
+          "createdAt": 1000,
+          "updatedAt": 3001
+        }
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "back",
+          "createdAt": 1000,
+          "updatedAt": 3001
+        },
+        "writeTombstone": null,
+        "current": null
+      }
+    },
+    {
+      "name": "client: a hub template at a pending delete's instant does not resurrect it",
+      "side": "client",
+      "stored": {
+        "kind": "tombstone",
+        "deletedAt": 3000
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "same instant",
+          "createdAt": 1000,
+          "updatedAt": 3000
+        }
+      },
+      "expected": {
+        "outcome": "rejected",
+        "reason": "tombstone",
+        "write": null,
+        "writeTombstone": null,
+        "current": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "deletedAt": 3000
+        }
+      }
+    },
+    {
+      "name": "client: a clock-1 default loses to a local edit",
+      "side": "client",
+      "stored": {
+        "kind": "live",
+        "template": {
+          "id": "New-Feature-Plan",
+          "name": "Mine",
+          "body": "# Mine",
+          "createdAt": 1,
+          "updatedAt": 5000
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "template": {
+          "id": "New-Feature-Plan",
+          "name": "New Feature: Plan",
+          "body": "# New Feature: Plan",
+          "createdAt": 1,
+          "updatedAt": 1
+        }
+      },
+      "expected": {
+        "outcome": "rejected",
+        "reason": "stale",
+        "write": null,
+        "writeTombstone": null,
+        "current": {
+          "id": "New-Feature-Plan",
+          "name": "Mine",
+          "body": "# Mine",
+          "createdAt": 1,
+          "updatedAt": 5000
+        }
+      }
+    }
+  ]
+}

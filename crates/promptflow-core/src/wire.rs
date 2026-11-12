@@ -24,8 +24,10 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// `WireNode` and drops the rest. So the hub and every app report this number (Phase 5's
 /// status surface), and an app whose number is above the hub's means "redeploy the hub".
 /// 0 is any build from before this constant (the hub on the mini in Nov 2026 predates
-/// even `stage`). The history is pinned by `field_set_names_every_wire_key`.
-pub const FIELD_SET: u32 = 2;
+/// even `stage`). The history is pinned by `field_set_names_every_wire_key`. The hub
+/// reports its own on `/v1/health` (`fieldSet`), so a client can tell "this hub predates
+/// templates" from "this hub holds none".
+pub const FIELD_SET: u32 = 3;
 
 /// The device id the hub uses for its own deterministic repairs (reparent-to-root,
 /// cascade tombstones). Reserved: no real device may claim it, and `/v1/changes` never
@@ -390,6 +392,121 @@ pub struct OpResult {
     pub current: Option<Current>,
 }
 
+// MARK: - Prompt templates (the second record type, FIELD_SET 3)
+//
+// Everything a template adds to the protocol is a SIBLING key beside the node arrays —
+// `templateOps` on a push and a changes page, `templateResults` on a push response,
+// `templates` on a snapshot — never a new `WireOp` variant and never a template inside
+// `Current`. `WireOp` and `Current` are closed: an older client's `read_json` of a page
+// carrying a variant it does not know fails outright and the device is wedged forever,
+// and an older hub answers the whole push 400, node ops included. An unknown sibling key
+// is simply ignored by both. So a node-only push encodes byte-identically to before
+// (`templateOps` is never written empty), and a pre-template peer degrades to "no
+// templates" instead of "no sync".
+
+/// A template as it travels. ONE clock, `updatedAt`, covering `name` and `body` together
+/// (the editor always saves both). `createdAt` is immutable and the HUB's is canonical:
+/// the hub keeps its own, and a client adopts the hub's (`merge_template_upsert`).
+///
+/// Every field is REQUIRED, and that is load-bearing: `TemplateCurrent` is untagged and
+/// tries this shape first, so a tombstone (`{id, deletedAt}`) must fail to decode as a
+/// template. A defaulted field here would let a tombstone read as an empty template.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireTemplate {
+    /// `[A-Za-z0-9._-]{1,128}` (`template::is_safe_template_id`): a shipped default's file
+    /// stem, or a UUID. Never a colon — ids reach menu item ids that are split on ':'.
+    pub id: String,
+    pub name: String,
+    pub body: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// One template change. Internally tagged like `WireOp`, but OPEN: a `type` this build
+/// does not know decodes as `Unknown` instead of failing the whole body, and both sides
+/// skip it. That is what lets the next template change ship without repeating the
+/// `WireOp` wedge (an older client stuck on a page it cannot read, an older hub 400ing a
+/// push). Never serialize `Unknown`; nothing constructs it but the decoder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum TemplateOp {
+    Upsert {
+        template: WireTemplate,
+    },
+    #[serde(rename_all = "camelCase")]
+    Delete {
+        id: String,
+        deleted_at: i64,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+impl TemplateOp {
+    /// `None` for `Unknown`, which names nothing a peer could act on.
+    pub fn template_id(&self) -> Option<&str> {
+        match self {
+            TemplateOp::Upsert { template } => Some(&template.id),
+            TemplateOp::Delete { id, .. } => Some(id),
+            TemplateOp::Unknown => None,
+        }
+    }
+}
+
+/// A dead template: the payload of a `template_delete` oplog row, and the `current` a
+/// push loses to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateTombstone {
+    pub id: String,
+    pub deleted_at: i64,
+}
+
+/// What the hub holds for a template a push lost against. Untagged, `Template` FIRST:
+/// a tombstone lacks `name`/`body`/`createdAt`/`updatedAt` and so can never decode as a
+/// template (pinned by a fixture), while a template carries everything a tombstone has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TemplateCurrent {
+    Template(WireTemplate),
+    Tombstone(TemplateTombstone),
+}
+
+impl TemplateCurrent {
+    /// As the op a client applies through its ordinary merge path.
+    pub fn into_op(self) -> TemplateOp {
+        match self {
+            TemplateCurrent::Template(template) => TemplateOp::Upsert { template },
+            TemplateCurrent::Tombstone(t) => TemplateOp::Delete {
+                id: t.id,
+                deleted_at: t.deleted_at,
+            },
+        }
+    }
+}
+
+/// The per-op answer for a template, in its own array: `OpResult.id` is a `Uuid` and
+/// `Current` is node-typed, so a template there would fail the whole response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateResult {
+    pub id: String,
+    pub outcome: Outcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Reason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<TemplateCurrent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateSeqOp {
+    pub seq: i64,
+    pub device_id: String,
+    pub op: TemplateOp,
+}
+
 // MARK: - Requests / responses
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -398,6 +515,9 @@ pub struct PushRequest {
     pub protocol_version: u32,
     pub device_id: String,
     pub ops: Vec<WireOp>,
+    /// Never written empty, so a node-only push is byte-identical to protocol v1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub template_ops: Vec<TemplateOp>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -406,6 +526,10 @@ pub struct PushResponse {
     pub protocol_version: u32,
     pub latest_seq: i64,
     pub results: Vec<OpResult>,
+    /// In the order the template ops were sent. ABSENT from a hub that predates
+    /// templates even when the push carried some — which is how a client can tell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub template_results: Vec<TemplateResult>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -421,7 +545,15 @@ pub struct SeqOp {
 pub struct ChangesResponse {
     pub protocol_version: u32,
     pub ops: Vec<SeqOp>,
+    /// Template rows from the SAME oplog scan as `ops` (one seq, one cursor).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub template_ops: Vec<TemplateSeqOp>,
     pub latest_seq: i64,
+    /// The page stopped short of the log's end — on its row cap or its byte cap — and
+    /// `latestSeq` is the last row it scanned. The client pulls again at once. Absent
+    /// (false) from an older hub, which never truncated by bytes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_more: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -429,6 +561,9 @@ pub struct ChangesResponse {
 pub struct SnapshotResponse {
     pub protocol_version: u32,
     pub nodes: Vec<WireNode>,
+    /// Live templates, read in the same transaction as `nodes` and `latestSeq`.
+    #[serde(default)]
+    pub templates: Vec<WireTemplate>,
     pub latest_seq: i64,
 }
 
@@ -447,6 +582,14 @@ pub struct HealthResponse {
     pub latest_seq: i64,
     pub live_nodes: i64,
     pub tombstones: i64,
+    #[serde(default)]
+    pub live_templates: i64,
+    #[serde(default)]
+    pub template_tombstones: i64,
+    /// The hub binary's own `FIELD_SET`. Absent ⇒ 0, a hub from before the constant —
+    /// which is what tells "this hub cannot hold templates" apart from "it holds none".
+    #[serde(default)]
+    pub field_set: u32,
     /// Seconds since the process started.
     pub uptime: i64,
     pub per_device: Vec<DeviceHealth>,
@@ -511,10 +654,44 @@ mod tests {
             &["planning", "building", "executing", "testing", "deploying"],
             &["node"],
         ),
+        // + prompt templates: `templateOps` (push, changes), `templateResults` (push
+        // response), snapshot `templates`, health `liveTemplates` / `templateTombstones` /
+        // `fieldSet`, and the changes page's `hasMore`. WireNode itself is unchanged.
+        (
+            3,
+            &[
+                "boldRanges", "completedAt", "createdAt", "focusPosition", "id", "isCompleted",
+                "isHighlighted", "italicRanges", "kind", "note", "parent", "position",
+                "prefersExecuting", "stage", "structureUpdatedAt", "text", "underlineRanges",
+                "updatedAt",
+            ],
+            &["planning", "building", "executing", "testing", "deploying"],
+            &["node", "template"],
+        ),
     ];
 
     /// The record types this build syncs. A new one is a new row above.
-    const RECORD_TYPES: &[&str] = &["node"];
+    const RECORD_TYPES: &[&str] = &["node", "template"];
+
+    /// The keys a template writes, from the set that introduced templates (3) on. A new
+    /// template key is a FIELD_SET bump like a new node key: a hub that predates it drops
+    /// it on the way through.
+    const TEMPLATE_KEYS: &[&str] = &["body", "createdAt", "id", "name", "updatedAt"];
+
+    #[test]
+    fn field_set_names_every_template_key() {
+        let t = WireTemplate {
+            id: "a".into(),
+            name: "n".into(),
+            body: "b".into(),
+            created_at: 1,
+            updated_at: 1,
+        };
+        let v = serde_json::to_value(&t).unwrap();
+        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, TEMPLATE_KEYS, "a WireTemplate key changed: append a FIELD_SET_HISTORY row, bump FIELD_SET, and update TEMPLATE_KEYS");
+    }
 
     #[test]
     fn field_set_names_every_wire_key() {

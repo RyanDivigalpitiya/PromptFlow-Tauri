@@ -27,11 +27,20 @@ pub struct AppState {
     pub logged_iss: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// The largest push body the hub will read. axum's default is 2 MB, which a batch of
+/// long prompts or a few 256 KB templates passes without anything being wrong; this is
+/// well under Cloudflare's 100 MB request cap. Over it the hub answers 413 — the real
+/// status, not "malformed push" — and the client halves its batch.
+pub const MAX_PUSH_BYTES: usize = 32 * 1024 * 1024;
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/v1/snapshot", get(snapshot))
         .route("/v1/changes", get(changes))
-        .route("/v1/push", post(push))
+        .route(
+            "/v1/push",
+            post(push).layer(axum::extract::DefaultBodyLimit::max(MAX_PUSH_BYTES)),
+        )
         .route("/v1/health", get(health))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -137,7 +146,19 @@ async fn push(
 ) -> Response {
     let Json(req) = match body {
         Ok(b) => b,
-        Err(e) => return error(StatusCode::BAD_REQUEST, &format!("malformed push: {e}")),
+        // The rejection's OWN status: 413 for a body over the limit, 415 for a missing
+        // content type, 400/422 for JSON that does not parse or fit. Mapping them all to
+        // 400 hid the one a client can act on — a 413 means "send less", and only a
+        // client that can see it can halve its batch.
+        Err(e) => {
+            let status = e.status();
+            let message = if status == StatusCode::PAYLOAD_TOO_LARGE {
+                format!("push body exceeds the hub's {MAX_PUSH_BYTES}-byte limit")
+            } else {
+                format!("malformed push: {}", e.body_text())
+            };
+            return error(status, &message);
+        }
     };
     if req.protocol_version != PROTOCOL_VERSION {
         return error(

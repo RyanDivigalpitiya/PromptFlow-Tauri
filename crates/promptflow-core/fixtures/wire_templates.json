@@ -1,0 +1,520 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "a template with every field explicit",
+      "type": "template",
+      "json": {
+        "id": "New-Feature-Plan",
+        "name": "New Feature: Plan",
+        "body": "# New Feature: Plan\n\n- one",
+        "createdAt": 1,
+        "updatedAt": 1
+      },
+      "canonical": {
+        "id": "New-Feature-Plan",
+        "name": "New Feature: Plan",
+        "body": "# New Feature: Plan\n\n- one",
+        "createdAt": 1,
+        "updatedAt": 1
+      }
+    },
+    {
+      "name": "unknown keys on a template are ignored",
+      "type": "template",
+      "json": {
+        "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+        "name": "Launch",
+        "body": "- ship",
+        "createdAt": 1000,
+        "updatedAt": 2000,
+        "color": "red",
+        "pinned": true
+      },
+      "canonical": {
+        "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+        "name": "Launch",
+        "body": "- ship",
+        "createdAt": 1000,
+        "updatedAt": 2000
+      }
+    },
+    {
+      "name": "a template upsert op",
+      "type": "templateOp",
+      "variant": "upsert",
+      "json": {
+        "type": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      },
+      "canonical": {
+        "type": "upsert",
+        "template": {
+          "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+          "name": "Launch",
+          "body": "- ship",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      }
+    },
+    {
+      "name": "a template delete op",
+      "type": "templateOp",
+      "variant": "delete",
+      "json": {
+        "type": "delete",
+        "id": "New-Feature-Plan",
+        "deletedAt": 5000
+      },
+      "canonical": {
+        "type": "delete",
+        "id": "New-Feature-Plan",
+        "deletedAt": 5000
+      }
+    },
+    {
+      "name": "a template op type this build does not know decodes as Unknown, never as an error",
+      "type": "templateOp",
+      "variant": "unknown",
+      "json": {
+        "type": "rename",
+        "id": "New-Feature-Plan",
+        "to": "Plan"
+      }
+    },
+    {
+      "name": "a template current carrying a tombstone never decodes as a template",
+      "type": "templateCurrent",
+      "variant": "tombstone",
+      "json": {
+        "id": "New-Feature-Plan",
+        "deletedAt": 9000
+      },
+      "canonical": {
+        "id": "New-Feature-Plan",
+        "deletedAt": 9000
+      }
+    },
+    {
+      "name": "a template current carrying a template decodes as one",
+      "type": "templateCurrent",
+      "variant": "template",
+      "json": {
+        "id": "New-Feature-Plan",
+        "name": "Mine",
+        "body": "# Mine",
+        "createdAt": 1,
+        "updatedAt": 7000
+      },
+      "canonical": {
+        "id": "New-Feature-Plan",
+        "name": "Mine",
+        "body": "# Mine",
+        "createdAt": 1,
+        "updatedAt": 7000
+      }
+    },
+    {
+      "name": "a node-only push carries no templateOps key (byte-identical to protocol v1)",
+      "type": "pushRequest",
+      "json": {
+        "protocolVersion": 1,
+        "deviceId": "mac",
+        "ops": [
+          {
+            "type": "delete",
+            "id": "11111111-1111-4111-8111-111111111111",
+            "deletedAt": 4000
+          }
+        ]
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "deviceId": "mac",
+        "ops": [
+          {
+            "type": "delete",
+            "id": "11111111-1111-4111-8111-111111111111",
+            "deletedAt": 4000
+          }
+        ]
+      }
+    },
+    {
+      "name": "an explicitly empty templateOps is not written back",
+      "type": "pushRequest",
+      "json": {
+        "protocolVersion": 1,
+        "deviceId": "mac",
+        "ops": [],
+        "templateOps": []
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "deviceId": "mac",
+        "ops": []
+      }
+    },
+    {
+      "name": "a push carrying template ops round-trips",
+      "type": "pushRequest",
+      "json": {
+        "protocolVersion": 1,
+        "deviceId": "mac",
+        "ops": [],
+        "templateOps": [
+          {
+            "type": "upsert",
+            "template": {
+              "id": "New-Feature-Plan",
+              "name": "Mine",
+              "body": "# Mine",
+              "createdAt": 1,
+              "updatedAt": 7000
+            }
+          },
+          {
+            "type": "delete",
+            "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+            "deletedAt": 7001
+          }
+        ]
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "deviceId": "mac",
+        "ops": [],
+        "templateOps": [
+          {
+            "type": "upsert",
+            "template": {
+              "id": "New-Feature-Plan",
+              "name": "Mine",
+              "body": "# Mine",
+              "createdAt": 1,
+              "updatedAt": 7000
+            }
+          },
+          {
+            "type": "delete",
+            "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+            "deletedAt": 7001
+          }
+        ]
+      }
+    },
+    {
+      "name": "a push response without templateResults decodes, and writes none back",
+      "type": "pushResponse",
+      "json": {
+        "protocolVersion": 1,
+        "latestSeq": 5,
+        "results": []
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "latestSeq": 5,
+        "results": []
+      }
+    },
+    {
+      "name": "a push response with template results: applied bare, losers with the winner",
+      "type": "pushResponse",
+      "json": {
+        "protocolVersion": 1,
+        "latestSeq": 9,
+        "results": [],
+        "templateResults": [
+          {
+            "id": "New-Feature-Plan",
+            "outcome": "applied"
+          },
+          {
+            "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+            "outcome": "rejected",
+            "reason": "stale",
+            "current": {
+              "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+              "name": "Launch",
+              "body": "- ship it",
+              "createdAt": 1000,
+              "updatedAt": 8000
+            }
+          },
+          {
+            "id": "New-Feature-Discuss-Plan",
+            "outcome": "rejected",
+            "reason": "tombstone",
+            "current": {
+              "id": "New-Feature-Discuss-Plan",
+              "deletedAt": 40
+            }
+          }
+        ]
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "latestSeq": 9,
+        "results": [],
+        "templateResults": [
+          {
+            "id": "New-Feature-Plan",
+            "outcome": "applied"
+          },
+          {
+            "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+            "outcome": "rejected",
+            "reason": "stale",
+            "current": {
+              "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+              "name": "Launch",
+              "body": "- ship it",
+              "createdAt": 1000,
+              "updatedAt": 8000
+            }
+          },
+          {
+            "id": "New-Feature-Discuss-Plan",
+            "outcome": "rejected",
+            "reason": "tombstone",
+            "current": {
+              "id": "New-Feature-Discuss-Plan",
+              "deletedAt": 40
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a changes page from an older hub decodes with no templates and no more pages",
+      "type": "changesResponse",
+      "json": {
+        "protocolVersion": 1,
+        "ops": [],
+        "latestSeq": 3
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "ops": [],
+        "latestSeq": 3
+      }
+    },
+    {
+      "name": "a changes page with template rows and hasMore round-trips",
+      "type": "changesResponse",
+      "json": {
+        "protocolVersion": 1,
+        "ops": [],
+        "templateOps": [
+          {
+            "seq": 4,
+            "deviceId": "mac",
+            "op": {
+              "type": "upsert",
+              "template": {
+                "id": "New-Feature-Plan",
+                "name": "Mine",
+                "body": "# Mine",
+                "createdAt": 1,
+                "updatedAt": 7000
+              }
+            }
+          },
+          {
+            "seq": 6,
+            "deviceId": "server",
+            "op": {
+              "type": "delete",
+              "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+              "deletedAt": 7001
+            }
+          }
+        ],
+        "latestSeq": 6,
+        "hasMore": true
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "ops": [],
+        "templateOps": [
+          {
+            "seq": 4,
+            "deviceId": "mac",
+            "op": {
+              "type": "upsert",
+              "template": {
+                "id": "New-Feature-Plan",
+                "name": "Mine",
+                "body": "# Mine",
+                "createdAt": 1,
+                "updatedAt": 7000
+              }
+            }
+          },
+          {
+            "seq": 6,
+            "deviceId": "server",
+            "op": {
+              "type": "delete",
+              "id": "5f0e7f3c-3a43-4c38-9a37-0d1f4f6d2b11",
+              "deletedAt": 7001
+            }
+          }
+        ],
+        "latestSeq": 6,
+        "hasMore": true
+      }
+    },
+    {
+      "name": "hasMore false is not written (a node-only page stays byte-identical)",
+      "type": "changesResponse",
+      "json": {
+        "protocolVersion": 1,
+        "ops": [],
+        "templateOps": [],
+        "latestSeq": 3,
+        "hasMore": false
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "ops": [],
+        "latestSeq": 3
+      }
+    },
+    {
+      "name": "a changes page carrying a template op type this build does not know still decodes",
+      "type": "changesResponse",
+      "json": {
+        "protocolVersion": 1,
+        "ops": [],
+        "templateOps": [
+          {
+            "seq": 5,
+            "deviceId": "mac",
+            "op": {
+              "type": "rename",
+              "id": "New-Feature-Plan",
+              "to": "Plan"
+            }
+          }
+        ],
+        "latestSeq": 5
+      }
+    },
+    {
+      "name": "a snapshot from an older hub decodes with no templates",
+      "type": "snapshotResponse",
+      "json": {
+        "protocolVersion": 1,
+        "nodes": [],
+        "latestSeq": 0
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "nodes": [],
+        "templates": [],
+        "latestSeq": 0
+      }
+    },
+    {
+      "name": "a snapshot carrying templates round-trips",
+      "type": "snapshotResponse",
+      "json": {
+        "protocolVersion": 1,
+        "nodes": [],
+        "templates": [
+          {
+            "id": "New-Feature-Plan",
+            "name": "New Feature: Plan",
+            "body": "# New Feature: Plan",
+            "createdAt": 1,
+            "updatedAt": 1
+          }
+        ],
+        "latestSeq": 12
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "nodes": [],
+        "templates": [
+          {
+            "id": "New-Feature-Plan",
+            "name": "New Feature: Plan",
+            "body": "# New Feature: Plan",
+            "createdAt": 1,
+            "updatedAt": 1
+          }
+        ],
+        "latestSeq": 12
+      }
+    },
+    {
+      "name": "health from an older hub reads zero templates and field set 0",
+      "type": "healthResponse",
+      "json": {
+        "protocolVersion": 1,
+        "latestSeq": 0,
+        "liveNodes": 0,
+        "tombstones": 0,
+        "uptime": 1,
+        "perDevice": []
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "latestSeq": 0,
+        "liveNodes": 0,
+        "tombstones": 0,
+        "liveTemplates": 0,
+        "templateTombstones": 0,
+        "fieldSet": 0,
+        "uptime": 1,
+        "perDevice": []
+      }
+    },
+    {
+      "name": "health from a template-aware hub round-trips",
+      "type": "healthResponse",
+      "json": {
+        "protocolVersion": 1,
+        "latestSeq": 40,
+        "liveNodes": 12,
+        "tombstones": 3,
+        "liveTemplates": 2,
+        "templateTombstones": 1,
+        "fieldSet": 3,
+        "uptime": 60,
+        "perDevice": [
+          {
+            "deviceId": "mac",
+            "lastPushAt": 1000,
+            "lastPullSeq": 40
+          }
+        ]
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "latestSeq": 40,
+        "liveNodes": 12,
+        "tombstones": 3,
+        "liveTemplates": 2,
+        "templateTombstones": 1,
+        "fieldSet": 3,
+        "uptime": 60,
+        "perDevice": [
+          {
+            "deviceId": "mac",
+            "lastPushAt": 1000,
+            "lastPullSeq": 40
+          }
+        ]
+      }
+    }
+  ]
+}

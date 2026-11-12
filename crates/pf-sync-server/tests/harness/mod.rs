@@ -19,12 +19,16 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use pf_sync_server::api::{router, AppState};
 use pf_sync_server::config::Config;
-use promptflow_core::merge::{merge_delete, merge_upsert, NodeState, Side, Stored, TreeLookup};
+use promptflow_core::merge::{
+    merge_delete, merge_template_delete, merge_template_upsert, merge_upsert, NodeState, Side,
+    Stored, StoredTemplate, TreeLookup,
+};
 use promptflow_core::model::{now_ms, NodeKind, GAP};
 use promptflow_core::splice::splice_ranges;
 use promptflow_core::wire::{
-    ChangesResponse, Current, OpResult, PushRequest, PushResponse, SnapshotResponse, WireNode,
-    WireOp, CONFIRM_MASS_DELETE_HEADER, PROTOCOL_VERSION,
+    ChangesResponse, Current, OpResult, PushRequest, PushResponse, SnapshotResponse,
+    TemplateOp, TemplateResult, WireNode, WireOp, WireTemplate, CONFIRM_MASS_DELETE_HEADER,
+    PROTOCOL_VERSION,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -43,13 +47,24 @@ pub struct Hub {
 pub struct Raw {
     pub status: u16,
     pub json: serde_json::Value,
+    /// The response body's size on the wire — what a client's read limit is weighed
+    /// against.
+    pub bytes: usize,
 }
 
 impl Hub {
     pub async fn new() -> Hub {
-        let inner = Arc::new(tokio::sync::Mutex::new(
-            pf_sync_server::hub::Hub::open_memory().unwrap(),
-        ));
+        Self::with(pf_sync_server::hub::Hub::open_memory().unwrap())
+    }
+
+    /// A hub over a database FILE, for the one kind of test that has to reach under the
+    /// API and write a row no endpoint would (a second connection to the same file).
+    pub async fn on_disk(path: &std::path::Path) -> Hub {
+        Self::with(pf_sync_server::hub::Hub::open(path).unwrap())
+    }
+
+    fn with(hub: pf_sync_server::hub::Hub) -> Hub {
+        let inner = Arc::new(tokio::sync::Mutex::new(hub));
         let config: Config = toml::from_str(&format!(
             r#"
             bearer_token = "{BEARER}"
@@ -73,7 +88,11 @@ impl Hub {
         let status = res.status().as_u16();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
-        Raw { status, json }
+        Raw {
+            status,
+            json,
+            bytes: bytes.len(),
+        }
     }
 
     pub async fn raw_snapshot(&self) -> Raw {
@@ -97,14 +116,19 @@ impl Hub {
     }
 
     pub async fn raw_push(&self, body: &serde_json::Value, confirm: bool) -> Raw {
+        self.raw_push_bytes(body.to_string().into_bytes(), confirm).await
+    }
+
+    /// A push body sent as given — for bodies no `serde_json::Value` would produce (too
+    /// large, not JSON at all).
+    pub async fn raw_push_bytes(&self, body: Vec<u8>, confirm: bool) -> Raw {
         let mut req = Request::post("/v1/push")
             .header("authorization", format!("Bearer {BEARER}"))
             .header("content-type", "application/json");
         if confirm {
             req = req.header(CONFIRM_MASS_DELETE_HEADER, "true");
         }
-        self.send(req.body(Body::from(body.to_string())).unwrap())
-            .await
+        self.send(req.body(Body::from(body)).unwrap()).await
     }
 
     /// `None` = send no Authorization header at all.
@@ -136,6 +160,20 @@ impl Hub {
         let hub = self.inner.lock().await;
         hub.health().unwrap().latest_seq
     }
+
+    pub async fn template(&self, id: &str) -> Option<WireTemplate> {
+        let mut hub = self.inner.lock().await;
+        hub.snapshot()
+            .unwrap()
+            .templates
+            .into_iter()
+            .find(|t| t.id == id)
+    }
+
+    pub async fn health(&self) -> promptflow_core::wire::HealthResponse {
+        let hub = self.inner.lock().await;
+        hub.health().unwrap()
+    }
 }
 
 // MARK: - A device replica
@@ -151,8 +189,15 @@ pub struct Device {
     /// same shape the Tauri outbox table has.
     outbox: BTreeMap<u64, (Uuid, WireOp)>,
     outbox_index: HashMap<Uuid, u64>,
+    /// Templates: the second record type, with its own replica and its own coalesced
+    /// queue — the shape of the Tauri client's `template_outbox` table.
+    templates: HashMap<String, WireTemplate>,
+    template_outbox: BTreeMap<u64, (String, TemplateOp)>,
+    template_outbox_index: HashMap<String, u64>,
     seq: u64,
     clock: i64,
+    /// The body size of every page the last `pull` read, in order.
+    pub pull_page_bytes: Vec<usize>,
 }
 
 impl Device {
@@ -164,8 +209,12 @@ impl Device {
             nodes: HashMap::new(),
             outbox: BTreeMap::new(),
             outbox_index: HashMap::new(),
+            templates: HashMap::new(),
+            template_outbox: BTreeMap::new(),
+            template_outbox_index: HashMap::new(),
             seq: 0,
             clock: 1_000,
+            pull_page_bytes: Vec::new(),
         }
     }
 
@@ -181,6 +230,78 @@ impl Device {
         self.seq += 1;
         self.outbox.insert(self.seq, (id, op));
         self.outbox_index.insert(id, self.seq);
+    }
+
+    fn enqueue_template(&mut self, id: &str, op: TemplateOp) {
+        if let Some(old) = self.template_outbox_index.remove(id) {
+            self.template_outbox.remove(&old);
+        }
+        self.seq += 1;
+        self.template_outbox.insert(self.seq, (id.to_string(), op));
+        self.template_outbox_index.insert(id.to_string(), self.seq);
+    }
+
+    // MARK: Templates
+
+    /// Create or edit a template at `at` (the store stamps `updatedAt = now`; a
+    /// `createdAt` is kept from the existing row).
+    pub fn save_template(&mut self, id: &str, name: &str, body: &str, at: i64) {
+        let created_at = self.templates.get(id).map_or(at, |t| t.created_at);
+        let t = WireTemplate {
+            id: id.into(),
+            name: name.into(),
+            body: body.into(),
+            created_at,
+            updated_at: at,
+        };
+        self.templates.insert(id.into(), t.clone());
+        self.enqueue_template(id, TemplateOp::Upsert { template: t });
+    }
+
+    pub fn delete_template(&mut self, id: &str, at: i64) {
+        self.templates.remove(id);
+        self.enqueue_template(
+            id,
+            TemplateOp::Delete {
+                id: id.into(),
+                deleted_at: at,
+            },
+        );
+    }
+
+    pub fn template(&self, id: &str) -> Option<&WireTemplate> {
+        self.templates.get(id)
+    }
+
+    pub fn template_outbox_is_empty(&self) -> bool {
+        self.template_outbox.is_empty()
+    }
+
+    fn apply_template(&mut self, op: &TemplateOp) {
+        match op {
+            TemplateOp::Upsert { template } => {
+                let stored = match self.templates.get(&template.id) {
+                    Some(t) => StoredTemplate::Live(t.clone()),
+                    None => StoredTemplate::Missing,
+                };
+                if let Some(w) = merge_template_upsert(template, &stored, Side::Client).write {
+                    self.templates.insert(w.id.clone(), w);
+                }
+            }
+            TemplateOp::Delete { id, deleted_at } => {
+                let stored = match self.templates.get(id) {
+                    Some(t) => StoredTemplate::Live(t.clone()),
+                    None => StoredTemplate::Missing,
+                };
+                if merge_template_delete(*deleted_at, &stored, Side::Client)
+                    .write_tombstone
+                    .is_some()
+                {
+                    self.templates.remove(id);
+                }
+            }
+            TemplateOp::Unknown => {}
+        }
     }
 
     // MARK: Local mutations
@@ -354,19 +475,39 @@ impl Device {
         self.push(hub).await;
     }
 
-    /// pull → apply → advance the cursor. A `410` sends us back to the snapshot.
+    /// pull → apply → advance the cursor, page after page while the hub says there is
+    /// more (both shipping clients pull again at once). A `410` sends us back to the
+    /// snapshot.
     pub async fn pull(&mut self, hub: &Hub) {
+        self.pull_page_bytes.clear();
+        loop {
+            let Some(page) = self.pull_page(hub).await else {
+                return;
+            };
+            if !page.has_more {
+                return;
+            }
+        }
+    }
+
+    /// ONE page. `None` = the hub answered 410 and we re-bootstrapped instead.
+    pub async fn pull_page(&mut self, hub: &Hub) -> Option<ChangesResponse> {
         let raw = hub.raw_changes(self.cursor, &self.id).await;
         if raw.status == StatusCode::GONE.as_u16() {
             self.bootstrap(hub).await;
-            return;
+            return None;
         }
         assert_eq!(raw.status, 200, "unexpected pull failure: {:?}", raw.json);
+        self.pull_page_bytes.push(raw.bytes);
         let res: ChangesResponse = serde_json::from_value(raw.json).unwrap();
         for entry in &res.ops {
             self.apply_incoming(&entry.op);
         }
+        for entry in &res.template_ops {
+            self.apply_template(&entry.op);
+        }
         self.cursor = res.latest_seq;
+        Some(res)
     }
 
     pub async fn push(&mut self, hub: &Hub) -> Vec<OpResult> {
@@ -378,10 +519,24 @@ impl Device {
             return Vec::new();
         }
         let ops: Vec<WireOp> = self.outbox.values().map(|(_, op)| op.clone()).collect();
-        if ops.is_empty() {
+        let template_ops: Vec<TemplateOp> =
+            self.template_outbox.values().map(|(_, op)| op.clone()).collect();
+        if ops.is_empty() && template_ops.is_empty() {
             return Vec::new();
         }
-        self.send_push(hub, ops, false).await
+        self.send_push_with_templates(hub, ops, template_ops, false)
+            .await
+            .0
+    }
+
+    /// The template half of the last push's answer, for tests that weigh it.
+    pub async fn push_templates(&mut self, hub: &Hub) -> Vec<TemplateResult> {
+        let ops: Vec<WireOp> = self.outbox.values().map(|(_, op)| op.clone()).collect();
+        let template_ops: Vec<TemplateOp> =
+            self.template_outbox.values().map(|(_, op)| op.clone()).collect();
+        self.send_push_with_templates(hub, ops, template_ops, false)
+            .await
+            .1
     }
 
     /// The iPad's shape: every live node as an upsert, every journalled delete beside
@@ -405,32 +560,67 @@ impl Device {
 
     pub async fn try_push(&mut self, hub: &Hub, confirm: bool) -> Raw {
         let ops: Vec<WireOp> = self.outbox.values().map(|(_, op)| op.clone()).collect();
+        let template_ops: Vec<TemplateOp> =
+            self.template_outbox.values().map(|(_, op)| op.clone()).collect();
         let body = serde_json::to_value(PushRequest {
             protocol_version: PROTOCOL_VERSION,
             device_id: self.id.clone(),
             ops,
+            template_ops,
         })
         .unwrap();
         let raw = hub.raw_push(&body, confirm).await;
         if raw.status == 200 {
             let res: PushResponse = serde_json::from_value(raw.json.clone()).unwrap();
             self.process_results(&res.results);
+            self.process_template_results(&res.template_results);
         }
         raw
     }
 
     async fn send_push(&mut self, hub: &Hub, ops: Vec<WireOp>, confirm: bool) -> Vec<OpResult> {
+        self.send_push_with_templates(hub, ops, Vec::new(), confirm)
+            .await
+            .0
+    }
+
+    async fn send_push_with_templates(
+        &mut self,
+        hub: &Hub,
+        ops: Vec<WireOp>,
+        template_ops: Vec<TemplateOp>,
+        confirm: bool,
+    ) -> (Vec<OpResult>, Vec<TemplateResult>) {
         let body = serde_json::to_value(PushRequest {
             protocol_version: PROTOCOL_VERSION,
             device_id: self.id.clone(),
             ops,
+            template_ops,
         })
         .unwrap();
         let raw = hub.raw_push(&body, confirm).await;
         assert_eq!(raw.status, 200, "unexpected push failure: {:?}", raw.json);
         let res: PushResponse = serde_json::from_value(raw.json).unwrap();
         self.process_results(&res.results);
-        res.results
+        self.process_template_results(&res.template_results);
+        (res.results, res.template_results)
+    }
+
+    /// The node rule, for templates: every named op leaves the queue and every `current`
+    /// is merged — except a rejection that carries no `current` (a broken clock, or a
+    /// template the hub refuses as invalid), which has nothing to converge to.
+    fn process_template_results(&mut self, results: &[TemplateResult]) {
+        for r in results {
+            let keep = r.outcome == promptflow_core::wire::Outcome::Rejected && r.current.is_none();
+            if !keep {
+                if let Some(seq) = self.template_outbox_index.remove(&r.id) {
+                    self.template_outbox.remove(&seq);
+                }
+            }
+            if let Some(c) = &r.current {
+                self.apply_template(&c.clone().into_op());
+            }
+        }
     }
 
     /// The rule both clients follow: EVERY op named in `results` leaves the outbox,
@@ -463,8 +653,14 @@ impl Device {
         self.nodes.clear();
         self.outbox.clear();
         self.outbox_index.clear();
+        self.templates.clear();
+        self.template_outbox.clear();
+        self.template_outbox_index.clear();
         for n in snap.nodes {
             self.nodes.insert(n.id, n);
+        }
+        for t in snap.templates {
+            self.templates.insert(t.id.clone(), t);
         }
         self.cursor = snap.latest_seq;
         self.bootstrapped = true;

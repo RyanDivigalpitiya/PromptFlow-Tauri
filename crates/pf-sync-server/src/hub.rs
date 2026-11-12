@@ -12,25 +12,41 @@
 //! clients — correctness over throughput.
 
 use promptflow_core::merge::{
-    is_clock_absurd, merge_delete, merge_upsert, NodeState, Side, Stored, TreeLookup,
-    MAX_FUTURE_SKEW_MS, WARN_SKEW_MS,
+    is_clock_absurd, merge_delete, merge_template_delete, merge_template_upsert, merge_upsert,
+    NodeState, Side, Stored, StoredTemplate, TreeLookup, MAX_FUTURE_SKEW_MS, WARN_SKEW_MS,
 };
 use promptflow_core::model::now_ms;
 use promptflow_core::model::GAP;
 use promptflow_core::wire::{
     mass_delete_threshold, order_parents_first, ChangesResponse, DeviceHealth, HealthResponse,
-    OpResult,
-    Outcome, PushRequest, PushResponse, Reason, SeqOp, SnapshotResponse, TombstoneRef, WireNode,
-    WireOp, MASS_DELETE_WINDOW_MS, PROTOCOL_VERSION, SERVER_DEVICE_ID,
+    OpResult, Outcome, PushRequest, PushResponse, Reason, SeqOp, SnapshotResponse, TemplateOp,
+    TemplateResult, TemplateSeqOp, TemplateTombstone, TombstoneRef, WireNode, WireOp,
+    WireTemplate, FIELD_SET, MASS_DELETE_WINDOW_MS, PROTOCOL_VERSION, SERVER_DEVICE_ID,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-/// The most oplog rows one `/v1/changes` will scan. A device that is further behind
-/// than this pulls again immediately — see `changes()` for why the cursor still lands
-/// correctly when the window truncates.
+/// The most oplog rows one `/v1/changes` will scan.
 const MAX_CHANGES: usize = 2000;
+
+/// …and the most payload bytes. A page stops after the row that crosses this, and always
+/// carries at least one row so a cursor can never stall. The cap is what a client's read
+/// limit is weighed against: 2000 rows was never a size bound — every row is a FULL
+/// payload, a debounced push of a long prompt is one full-text row, and a template can be
+/// 256 KB — so one page of a device that fell behind could pass ureq's 10 MB default and
+/// fail that device's every cycle, forever, with its cursor stuck in front of it.
+pub const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Oplog `op` strings. Node rows keep the v1 names; templates have their own, so one
+/// sequence, one cursor and one truncation/410 path cover both record types, the
+/// tripwire's literal `op = 'delete'` excludes template deletes by construction, and a
+/// reader that meets a string it does not know SKIPS the row (`decode_row`) instead of
+/// guessing it is a node.
+pub const OP_UPSERT: &str = "upsert";
+pub const OP_DELETE: &str = "delete";
+pub const OP_TEMPLATE_UPSERT: &str = "template_upsert";
+pub const OP_TEMPLATE_DELETE: &str = "template_delete";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS nodes (
@@ -42,15 +58,26 @@ CREATE TABLE IF NOT EXISTS nodes (
   content_at   INTEGER NOT NULL,        -- = the wire's updatedAt
   structure_at INTEGER NOT NULL,
   server_seq   INTEGER NOT NULL,        -- last oplog seq that touched this row
-  payload      TEXT NOT NULL            -- full WireNode JSON, opaque (forward-compatible)
+  payload      TEXT NOT NULL            -- full WireNode JSON, decoded and re-encoded through
+                                        -- this binary's own WireNode (so NOT opaque: a key
+                                        -- this build does not know is dropped — FIELD_SET)
 );
 CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent);
+-- Prompt templates (FIELD_SET 3). No tree, so nothing materialized beyond the clock.
+CREATE TABLE IF NOT EXISTS templates (
+  id         TEXT PRIMARY KEY,
+  deleted    INTEGER NOT NULL DEFAULT 0,
+  deleted_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  server_seq INTEGER NOT NULL,
+  payload    TEXT NOT NULL              -- WireTemplate JSON (decoded/re-encoded, like nodes)
+);
 CREATE TABLE IF NOT EXISTS oplog (
   seq       INTEGER PRIMARY KEY AUTOINCREMENT,
   device_id TEXT NOT NULL,
-  node_id   TEXT NOT NULL,
-  op        TEXT NOT NULL,              -- 'upsert' | 'delete'
-  payload   TEXT NOT NULL,              -- WireNode JSON, or {id, deletedAt}
+  node_id   TEXT NOT NULL,              -- the node's id, or the template's
+  op        TEXT NOT NULL,              -- 'upsert' | 'delete' | 'template_upsert' | 'template_delete'
+  payload   TEXT NOT NULL,              -- WireNode / {id, deletedAt} / WireTemplate / {id, deletedAt}
   server_ts INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS devices (
@@ -165,18 +192,36 @@ impl Hub {
                 })
                 .collect()
         };
+        // Templates from the SAME transaction, so they are current as of the same
+        // `latestSeq` the nodes are.
+        let templates = {
+            let mut stmt =
+                tx.prepare("SELECT payload FROM templates WHERE deleted = 0 ORDER BY id")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(serde_json::from_str::<WireTemplate>(&r?)?);
+            }
+            out
+        };
         let latest_seq = latest_seq(&tx)?;
         tx.commit()?;
         Ok(SnapshotResponse {
             protocol_version: PROTOCOL_VERSION,
             nodes,
+            templates,
             latest_seq,
         })
     }
 
     /// Oplog entries after `since`, excluding the caller's own — but never excluding
     /// `"server"`, whose repairs and cascade tombstones exist precisely to reach the
-    /// device whose push triggered them (T2, T3).
+    /// device whose push triggered them (T2, T3). Node rows go to `ops`, template rows to
+    /// `templateOps`, from ONE scan; a row whose `op` this build does not know is skipped.
+    ///
+    /// A page ends at `MAX_CHANGES` rows or after the row that crosses `MAX_PAGE_BYTES`
+    /// of payload, whichever comes first. Either way `latestSeq` names the last row
+    /// SCANNED and `hasMore` says the log goes on, and the client pulls again at once.
     pub fn changes(&mut self, since: i64, device: &str) -> HubResult<ChangesResponse> {
         if device == SERVER_DEVICE_ID {
             return Err(HubError::BadRequest(format!(
@@ -198,35 +243,50 @@ impl Hub {
             return Err(HubError::Gone);
         }
 
-        // The LIMIT is applied to the RAW range, before the caller's own ops are
+        // The window is applied to the RAW range, before the caller's own ops are
         // filtered out, so `latest_seq` below can always name a sequence the caller has
         // now definitely considered. Filtering first and then limiting would let a long
         // run of the caller's own ops produce an empty page whose cursor could not
-        // safely advance past them.
+        // safely advance past them. For the same reason the BYTE count includes the
+        // caller's own rows: it bounds the work and memory of one request, and a page
+        // that is all echo still advances the cursor.
+        //
+        // Streamed, not collected: rows are decoded one at a time and the scan stops at
+        // the cap, so a page never holds 2000 full payloads in memory to throw most away.
         let mut stmt = tx.prepare(
             "SELECT seq, device_id, op, payload FROM oplog WHERE seq > ?1 ORDER BY seq LIMIT ?2",
         )?;
-        let rows: Vec<(i64, String, String, String)> = stmt
-            .query_map(params![since, MAX_CHANGES as i64], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?
-            .collect::<Result<_, _>>()?;
-        let truncated = rows.len() == MAX_CHANGES;
-        let scanned_max = rows.last().map(|r| r.0).unwrap_or(since);
-
+        let mut rows = stmt.query(params![since, MAX_CHANGES as i64])?;
+        let mut scanned_max = since;
+        let mut bytes = 0usize;
         let mut ops = Vec::new();
-        for (seq, device_id, kind, payload) in rows {
-            if device_id == device {
-                continue;
+        let mut template_ops = Vec::new();
+        while let Some(r) = rows.next()? {
+            let seq: i64 = r.get(0)?;
+            let device_id: String = r.get(1)?;
+            let kind: String = r.get(2)?;
+            let payload: String = r.get(3)?;
+            scanned_max = seq;
+            bytes += payload.len();
+            if device_id != device {
+                match decode_row(&kind, &payload)? {
+                    Some(Row::Node(op)) => ops.push(SeqOp { seq, device_id, op }),
+                    Some(Row::Template(op)) => template_ops.push(TemplateSeqOp { seq, device_id, op }),
+                    None => {
+                        tracing::warn!(seq, op = %kind, "skipping an oplog row of an unknown kind");
+                    }
+                }
             }
-            let op = decode_op(&kind, &payload)?;
-            ops.push(SeqOp {
-                seq,
-                device_id,
-                op,
-            });
+            if bytes >= MAX_PAGE_BYTES {
+                break;
+            }
         }
+        drop(rows);
         drop(stmt);
+        // Rows past the last one scanned exist exactly when the scan stopped short of the
+        // log's end — on either cap. (A page of exactly MAX_CHANGES rows that happens to
+        // reach the end is NOT truncated, so the client does not come back for nothing.)
+        let has_more = scanned_max < latest;
         tx.execute(
             "INSERT INTO devices (device_id, last_pull_seq) VALUES (?1, ?2)
              ON CONFLICT(device_id) DO UPDATE SET last_pull_seq = excluded.last_pull_seq",
@@ -236,24 +296,23 @@ impl Hub {
         Ok(ChangesResponse {
             protocol_version: PROTOCOL_VERSION,
             ops,
-            // When the window truncated, this names the last sequence actually scanned —
+            template_ops,
+            // When the page stopped short, this names the last sequence actually scanned —
             // the client advances there and comes straight back for the rest.
-            latest_seq: if truncated { scanned_max } else { latest },
+            latest_seq: if has_more { scanned_max } else { latest },
+            has_more,
         })
     }
 
     pub fn health(&self) -> HubResult<HealthResponse> {
         let latest_seq = latest_seq(&self.conn)?;
-        let live_nodes: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM nodes WHERE deleted = 0", [], |r| {
-                    r.get(0)
-                })?;
-        let tombstones: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM nodes WHERE deleted = 1", [], |r| {
-                    r.get(0)
-                })?;
+        let count = |sql: &str| -> HubResult<i64> {
+            Ok(self.conn.query_row(sql, [], |r| r.get(0))?)
+        };
+        let live_nodes = count("SELECT COUNT(*) FROM nodes WHERE deleted = 0")?;
+        let tombstones = count("SELECT COUNT(*) FROM nodes WHERE deleted = 1")?;
+        let live_templates = count("SELECT COUNT(*) FROM templates WHERE deleted = 0")?;
+        let template_tombstones = count("SELECT COUNT(*) FROM templates WHERE deleted = 1")?;
         let mut stmt = self
             .conn
             .prepare("SELECT device_id, last_push_at, last_pull_seq FROM devices ORDER BY device_id")?;
@@ -271,6 +330,9 @@ impl Hub {
             latest_seq,
             live_nodes,
             tombstones,
+            live_templates,
+            template_tombstones,
+            field_set: FIELD_SET,
             uptime: self.started_at.elapsed().as_secs() as i64,
             per_device,
         })
@@ -376,6 +438,23 @@ impl Hub {
                 results.push(r);
             }
         }
+        // Templates after the nodes, in the SAME transaction: one push lands whole or not
+        // at all. They have no tree, so no ordering, no repair and no cascade — and they
+        // never touch the tripwire above, which weighs node deletes only (its literal
+        // `op = 'delete'` cannot match a `template_delete` row). An op whose type this
+        // build does not know names nothing, and gets no result.
+        let mut template_by_id: HashMap<String, TemplateResult> = HashMap::new();
+        for op in &req.template_ops {
+            if let Some(r) = apply_template_op(&tx, &req.device_id, op, now)? {
+                template_by_id.insert(r.id.clone(), r);
+            }
+        }
+        let mut template_results = Vec::with_capacity(req.template_ops.len());
+        for op in &req.template_ops {
+            if let Some(r) = op.template_id().and_then(|id| template_by_id.remove(id)) {
+                template_results.push(r);
+            }
+        }
         tx.execute(
             "INSERT INTO devices (device_id, last_push_at) VALUES (?1, ?2)
              ON CONFLICT(device_id) DO UPDATE SET last_push_at = excluded.last_push_at",
@@ -387,8 +466,147 @@ impl Hub {
             protocol_version: PROTOCOL_VERSION,
             latest_seq,
             results,
+            template_results,
         })
     }
+}
+
+// MARK: - One template op
+
+fn apply_template_op(
+    tx: &Transaction,
+    device: &str,
+    op: &TemplateOp,
+    now: i64,
+) -> HubResult<Option<TemplateResult>> {
+    let (id, clock) = match op {
+        TemplateOp::Upsert { template } => (template.id.as_str(), template.updated_at),
+        TemplateOp::Delete { id, deleted_at } => (id.as_str(), *deleted_at),
+        TemplateOp::Unknown => return Ok(None),
+    };
+    if let Some(r) = template_clock_guard(id, clock, now) {
+        return Ok(Some(r));
+    }
+    // EXACTLY the client's rules (promptflow-core's `template`): a template no client
+    // could have stored is refused, never rewritten. `rejected/invalid` carries no
+    // `current` — there is nothing on the hub to converge to.
+    let invalid = match op {
+        TemplateOp::Upsert { template } => promptflow_core::template::check(template).err(),
+        _ => (!promptflow_core::template::is_safe_template_id(id))
+            .then(|| format!("unsafe template id {id:?}")),
+    };
+    if let Some(why) = invalid {
+        tracing::warn!(device, template = %id, "refusing a template: {why}");
+        return Ok(Some(TemplateResult {
+            id: id.to_string(),
+            outcome: Outcome::Rejected,
+            reason: Some(Reason::Invalid),
+            current: None,
+        }));
+    }
+    let stored = read_stored_template(tx, id)?;
+    match op {
+        TemplateOp::Upsert { template } => {
+            let m = merge_template_upsert(template, &stored, Side::Hub);
+            if let Some(write) = &m.write {
+                // As for nodes: a row the hub had to change (here, only ever its own
+                // `createdAt`) is filed under "server" so it reaches the pusher's pull.
+                let author = if write == template { device } else { SERVER_DEVICE_ID };
+                let seq = append_oplog(
+                    tx,
+                    author,
+                    id,
+                    OP_TEMPLATE_UPSERT,
+                    &serde_json::to_string(write)?,
+                    now,
+                )?;
+                put_template(tx, write, seq)?;
+            }
+            Ok(Some(TemplateResult {
+                id: id.to_string(),
+                outcome: m.outcome,
+                reason: m.reason,
+                current: m.current,
+            }))
+        }
+        TemplateOp::Delete { deleted_at, .. } => {
+            let m = merge_template_delete(*deleted_at, &stored, Side::Hub);
+            if let Some(at) = m.write_tombstone {
+                let payload = serde_json::to_string(&TemplateTombstone {
+                    id: id.to_string(),
+                    deleted_at: at,
+                })?;
+                let seq = append_oplog(tx, device, id, OP_TEMPLATE_DELETE, &payload, now)?;
+                put_template_tombstone(tx, id, at, seq)?;
+            }
+            Ok(Some(TemplateResult {
+                id: id.to_string(),
+                outcome: m.outcome,
+                reason: m.reason,
+                current: m.current,
+            }))
+        }
+        TemplateOp::Unknown => Ok(None),
+    }
+}
+
+/// `clock_guard` for a template: the same per-op refusal of a broken device clock.
+fn template_clock_guard(id: &str, clock: i64, now: i64) -> Option<TemplateResult> {
+    if is_clock_absurd(clock, now) {
+        tracing::warn!(template = %id, skew_ms = clock - now, "rejecting template op: clock far in the future");
+        return Some(TemplateResult {
+            id: id.to_string(),
+            outcome: Outcome::Rejected,
+            reason: Some(Reason::ClockSkew),
+            current: None,
+        });
+    }
+    if clock > now + WARN_SKEW_MS {
+        tracing::warn!(template = %id, skew_ms = clock - now, "template op clock is ahead of the hub");
+    }
+    None
+}
+
+fn read_stored_template(tx: &Transaction, id: &str) -> HubResult<StoredTemplate> {
+    let row: Option<(i64, Option<i64>, String)> = tx
+        .query_row(
+            "SELECT deleted, deleted_at, payload FROM templates WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        None => StoredTemplate::Missing,
+        Some((1, deleted_at, _)) => StoredTemplate::Tombstone {
+            deleted_at: deleted_at.unwrap_or(0),
+        },
+        Some((_, _, payload)) => StoredTemplate::Live(serde_json::from_str(&payload)?),
+    })
+}
+
+fn put_template(tx: &Transaction, t: &WireTemplate, seq: i64) -> HubResult<()> {
+    tx.execute(
+        "INSERT INTO templates (id, deleted, deleted_at, updated_at, server_seq, payload)
+         VALUES (?1, 0, NULL, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET
+           deleted=0, deleted_at=NULL, updated_at=excluded.updated_at,
+           server_seq=excluded.server_seq, payload=excluded.payload",
+        params![t.id, t.updated_at, seq, serde_json::to_string(t)?],
+    )?;
+    Ok(())
+}
+
+/// Keeps the last payload, like a node tombstone: the merge never reads it, but it is the
+/// only record of what died.
+fn put_template_tombstone(tx: &Transaction, id: &str, deleted_at: i64, seq: i64) -> HubResult<()> {
+    tx.execute(
+        "INSERT INTO templates (id, deleted, deleted_at, updated_at, server_seq, payload)
+         VALUES (?1, 1, ?2, 0, ?3, '{}')
+         ON CONFLICT(id) DO UPDATE SET
+           deleted=1, deleted_at=excluded.deleted_at, server_seq=excluded.server_seq",
+        params![id, deleted_at, seq],
+    )?;
+    Ok(())
 }
 
 // MARK: - One op
@@ -414,7 +632,14 @@ fn apply_upsert(tx: &Transaction, device: &str, node: &WireNode, now: i64) -> Hu
         // already learns from `current` in this very response; the oplog entry is what
         // makes the repair survive a client that crashed before reading it.
         let author = if write == node { device } else { SERVER_DEVICE_ID };
-        let seq = append_oplog(tx, author, write.id, "upsert", &serde_json::to_string(write)?, now)?;
+        let seq = append_oplog(
+            tx,
+            author,
+            &write.id.to_string(),
+            OP_UPSERT,
+            &serde_json::to_string(write)?,
+            now,
+        )?;
         put_node(tx, write, seq)?;
     }
     Ok(OpResult {
@@ -439,7 +664,7 @@ fn apply_delete(
     let m = merge_delete(deleted_at, &stored, Side::Hub);
 
     if let Some(at) = m.write_tombstone {
-        let seq = append_oplog(tx, device, id, "delete", &tombstone_json(id, at)?, now)?;
+        let seq = append_oplog(tx, device, &id.to_string(), OP_DELETE, &tombstone_json(id, at)?, now)?;
         put_tombstone(tx, id, at, seq)?;
 
         if m.cascade {
@@ -462,8 +687,8 @@ fn apply_delete(
                     let seq = append_oplog(
                         tx,
                         SERVER_DEVICE_ID,
-                        child,
-                        "delete",
+                        &child.to_string(),
+                        OP_DELETE,
                         &tombstone_json(child, at)?,
                         now,
                     )?;
@@ -479,8 +704,8 @@ fn apply_delete(
                     let seq = append_oplog(
                         tx,
                         SERVER_DEVICE_ID,
-                        child,
-                        "upsert",
+                        &child.to_string(),
+                        OP_UPSERT,
                         &serde_json::to_string(&rescued)?,
                         now,
                     )?;
@@ -602,10 +827,11 @@ fn live_descendants(tx: &Connection, root: Uuid) -> HubResult<Vec<Uuid>> {
     Ok(out)
 }
 
+/// `record` is the node's id or the template's, as text — the column is shared.
 fn append_oplog(
     tx: &Transaction,
     device: &str,
-    node: Uuid,
+    record: &str,
     op: &str,
     payload: &str,
     now: i64,
@@ -613,7 +839,7 @@ fn append_oplog(
     tx.execute(
         "INSERT INTO oplog (device_id, node_id, op, payload, server_ts)
          VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![device, node.to_string(), op, payload, now],
+        params![device, record, op, payload, now],
     )?;
     Ok(tx.last_insert_rowid())
 }
@@ -622,17 +848,42 @@ fn tombstone_json(id: Uuid, deleted_at: i64) -> HubResult<String> {
     Ok(serde_json::to_string(&TombstoneRef { id, deleted_at })?)
 }
 
-fn decode_op(kind: &str, payload: &str) -> HubResult<WireOp> {
-    Ok(match kind {
-        "delete" => {
+/// One oplog row, by record type.
+#[derive(Debug, PartialEq)]
+pub enum Row {
+    Node(WireOp),
+    Template(TemplateOp),
+}
+
+/// Decode an oplog row by its `op` string. EXPLICIT for every kind: an op string this
+/// build does not know is `None` — the caller skips the row with a warning — and is
+/// never guessed to be a node. (The v1 reader decoded anything that was not `"delete"`
+/// as a node upsert, so a template row would have failed the whole page with a 500, or —
+/// had its payload happened to parse — arrived on every device as a phantom node.) A
+/// KNOWN kind whose payload does not decode is still an error: that is corruption, and it
+/// should be loud.
+pub fn decode_row(kind: &str, payload: &str) -> HubResult<Option<Row>> {
+    Ok(Some(match kind {
+        OP_UPSERT => Row::Node(WireOp::upsert(serde_json::from_str(payload)?)),
+        OP_DELETE => {
             let t: TombstoneRef = serde_json::from_str(payload)?;
-            WireOp::Delete {
+            Row::Node(WireOp::Delete {
                 id: t.id,
                 deleted_at: t.deleted_at,
-            }
+            })
         }
-        _ => WireOp::upsert(serde_json::from_str(payload)?),
-    })
+        OP_TEMPLATE_UPSERT => Row::Template(TemplateOp::Upsert {
+            template: serde_json::from_str(payload)?,
+        }),
+        OP_TEMPLATE_DELETE => {
+            let t: TemplateTombstone = serde_json::from_str(payload)?;
+            Row::Template(TemplateOp::Delete {
+                id: t.id,
+                deleted_at: t.deleted_at,
+            })
+        }
+        _ => return Ok(None),
+    }))
 }
 
 fn latest_seq(conn: &rusqlite::Connection) -> HubResult<i64> {
@@ -674,5 +925,101 @@ impl TreeLookup for TxTree<'_, '_> {
                 |r| r.get::<_, Option<i64>>(0),
             )
             .unwrap_or(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node_json() -> String {
+        serde_json::json!({
+            "id": "11111111-1111-4111-8111-111111111111", "parent": null, "position": 0,
+            "text": "t", "note": "", "kind": "bulletPoint", "isCompleted": false,
+            "isHighlighted": false, "createdAt": 1, "updatedAt": 1, "structureUpdatedAt": 1
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn decode_row_is_explicit_for_every_kind() {
+        assert!(matches!(decode_row(OP_UPSERT, &node_json()).unwrap(), Some(Row::Node(WireOp::Upsert { .. }))));
+        let dead = r#"{"id":"11111111-1111-4111-8111-111111111111","deletedAt":5}"#;
+        assert!(matches!(decode_row(OP_DELETE, dead).unwrap(), Some(Row::Node(WireOp::Delete { deleted_at: 5, .. }))));
+        let tpl = r#"{"id":"a","name":"A","body":"x","createdAt":1,"updatedAt":2}"#;
+        assert!(matches!(decode_row(OP_TEMPLATE_UPSERT, tpl).unwrap(), Some(Row::Template(TemplateOp::Upsert { .. }))));
+        let gone = r#"{"id":"a","deletedAt":3}"#;
+        assert_eq!(
+            decode_row(OP_TEMPLATE_DELETE, gone).unwrap(),
+            Some(Row::Template(TemplateOp::Delete { id: "a".into(), deleted_at: 3 }))
+        );
+        // A string this build does not know is skipped — even when its payload would
+        // parse as a node, which is exactly what the v1 fallthrough would have done.
+        assert_eq!(decode_row("node_rename", &node_json()).unwrap(), None);
+        assert_eq!(decode_row("", &node_json()).unwrap(), None);
+        // A KNOWN kind with a payload that does not decode is corruption: loud.
+        assert!(decode_row(OP_TEMPLATE_UPSERT, &node_json()).is_err());
+        assert!(decode_row(OP_UPSERT, "{}").is_err());
+    }
+
+    /// The byte cap ends a page after the row that crosses it, never before the first
+    /// row, and `hasMore` is exactly "rows remain past the last one scanned".
+    #[test]
+    fn a_page_stops_after_the_row_that_crosses_the_byte_cap() {
+        let mut hub = Hub::open_memory().unwrap();
+        for i in 0..3 {
+            let req = PushRequest {
+                protocol_version: PROTOCOL_VERSION,
+                device_id: "mac".into(),
+                ops: vec![],
+                template_ops: vec![TemplateOp::Upsert {
+                    template: WireTemplate {
+                        id: format!("t{i}"),
+                        name: "T".into(),
+                        body: "x".repeat(promptflow_core::template::MAX_BODY_BYTES),
+                        created_at: 1,
+                        updated_at: 1,
+                    },
+                }],
+            };
+            hub.push(&req, false).unwrap();
+        }
+        // Three ~256 KB rows fit one 4 MB page whole.
+        let page = hub.changes(0, "ipad").unwrap();
+        assert_eq!(page.template_ops.len(), 3);
+        assert!(!page.has_more);
+        assert_eq!(page.latest_seq, 3);
+
+        // A single row larger than the cap still makes a page of its own: a stream of
+        // big rows always advances the cursor by at least one.
+        hub.conn
+            .execute(
+                "INSERT INTO oplog (device_id, node_id, op, payload, server_ts)
+                 VALUES ('mac', 'big', 'template_upsert', ?1, 0)",
+                params![serde_json::to_string(&WireTemplate {
+                    id: "big".into(),
+                    name: "Big".into(),
+                    body: "y".repeat(MAX_PAGE_BYTES + 1),
+                    created_at: 1,
+                    updated_at: 1,
+                })
+                .unwrap()],
+            )
+            .unwrap();
+        hub.conn
+            .execute(
+                "INSERT INTO oplog (device_id, node_id, op, payload, server_ts)
+                 VALUES ('mac', 'small', 'template_delete', '{\"id\":\"small\",\"deletedAt\":2}', 0)",
+                [],
+            )
+            .unwrap();
+        let page = hub.changes(3, "ipad").unwrap();
+        assert_eq!(page.template_ops.len(), 1, "the oversized row alone");
+        assert!(page.has_more);
+        assert_eq!(page.latest_seq, 4);
+        let page = hub.changes(4, "ipad").unwrap();
+        assert_eq!(page.template_ops.len(), 1);
+        assert!(!page.has_more);
+        assert_eq!(page.latest_seq, 5);
     }
 }
