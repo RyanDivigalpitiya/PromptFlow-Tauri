@@ -177,7 +177,11 @@ fn resolve_store_path(
 
 /// On iOS a `PROMPTFLOW_STORE` must name a store INSIDE the app's own data directory (a
 /// bare file name, normally): a simulator process can open host paths, and an absolute
-/// path there could name the Mac's real store (attack-security m3). Elsewhere anything goes.
+/// path there could name the Mac's real store (attack-security m3). A `..` is refused
+/// wherever it appears: `resolve_store_path` joins a RELATIVE value onto the data
+/// directory, so `../../…/com.ryandiv.promptflow-tauri/promptflow.sqlite` climbed out of it
+/// just as surely (the review's case; only absolute paths were judged). Elsewhere anything
+/// goes.
 fn store_env_allowed(
     env: Option<&std::ffi::OsStr>,
     app_data: Option<&std::path::Path>,
@@ -186,12 +190,11 @@ fn store_env_allowed(
     let Some(p) = env.map(std::path::Path::new) else {
         return Ok(());
     };
-    if !ios || !p.is_absolute() {
+    if !ios {
         return Ok(());
     }
-    let inside = app_data.is_some_and(|d| {
-        p.starts_with(d) && !p.components().any(|c| c == std::path::Component::ParentDir)
-    });
+    let climbs = p.components().any(|c| c == std::path::Component::ParentDir);
+    let inside = !climbs && (!p.is_absolute() || app_data.is_some_and(|d| p.starts_with(d)));
     if inside {
         Ok(())
     } else {
@@ -220,7 +223,8 @@ mod tests {
     use std::path::PathBuf;
 
     /// attack-security m3: on iOS an absolute store path must lie inside the app's data
-    /// directory; a bare leaf (the normal case) and anything on the Mac pass.
+    /// directory, and no path may climb with `..`; a bare leaf (the normal case) and
+    /// anything on the Mac pass.
     #[test]
     fn on_ios_an_absolute_store_outside_the_app_data_is_refused() {
         use std::ffi::OsStr;
@@ -230,7 +234,15 @@ mod tests {
         assert!(ok("/c/Library/Application Support/com.ryandiv.promptflow-mobile/x.sqlite", true));
         assert!(!ok("/Users/me/Library/Application Support/com.ryandiv.promptflow-tauri/promptflow.sqlite", true));
         assert!(!ok("/c/Library/Application Support/com.ryandiv.promptflow-mobile/../../x.sqlite", true));
+        // A RELATIVE `..` (the review's case): joined onto the data directory, it climbs out.
+        let out = format!("{}Users/u/Library/Application Support/com.ryandiv.promptflow-tauri/promptflow.sqlite", "../".repeat(13));
+        assert!(!ok(&out, true), "a relative climb out of the app's data");
+        assert!(!ok("sub/../../x.sqlite", true));
+        assert!(!ok("..", true));
+        assert!(ok("sub/x.sqlite", true), "a relative path that stays inside");
+        assert!(ok("./x.sqlite", true));
         assert!(ok("/tmp/anything.sqlite", false), "the Mac is unchanged");
+        assert!(ok(&out, false), "…relative climbs included");
         assert!(store_env_allowed(None, Some(&data), true).is_ok());
         assert!(store_env_allowed(Some(OsStr::new("/x.sqlite")), None, true).is_err());
     }
