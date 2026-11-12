@@ -7,7 +7,7 @@
  * It never takes focus: every control cancels its pointerdown, so the outline editor
  * keeps its caret while a button is pressed (the app's own mousedown rule). */
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { MATRIX, LAYER_TITLES, type MatrixRow } from "./matrix";
 import { latencyStats, sigOf, useRecorder } from "./recorder";
 import { runBench, type FrameStats } from "./bench";
@@ -44,6 +44,12 @@ function KeyRow({ row }: { row: MatrixRow }) {
 
 export function SpikePanel({ autoBench }: { autoBench: boolean }) {
   const [open, setOpen] = useState(true);
+  // F9 (spike/index.tsx): fold away, so the panel covers nothing a check taps.
+  useEffect(() => {
+    const fold = () => setOpen(false);
+    window.addEventListener("pf-spike-fold", fold);
+    return () => window.removeEventListener("pf-spike-fold", fold);
+  }, []);
   const [bench, setBench] = useState<FrameStats[] | null>(null);
   const [benchRunning, setBenchRunning] = useState(false);
   const arrivals = useRecorder((s) => s.arrivals);

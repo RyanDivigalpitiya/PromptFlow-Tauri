@@ -8,11 +8,56 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createRoot } from "react-dom/client";
 import { disableLog, enableLog, flush, spikeLog } from "./log";
-import { installRecorder, uninstallRecorder } from "./recorder";
+import { installRecorder, TAP_TARGETS, uninstallRecorder } from "./recorder";
 import { SpikePanel } from "./SpikePanel";
 import { visibleRows } from "../state/controller";
 import { useWindowState } from "../state/windowState";
 import { mirror } from "../state/mirror";
+
+/** F10: one `dom` line for the Phase 8 simulator check (`scripts/sim-sync-check.sh`) —
+ * the viewport, the outline's visible NODE rows, each tap target's rect (and whether a
+ * tap at its centre would land on it), the texts the check asserts, the indicator's
+ * variant, and the pairing field's value LENGTH. Never a field's value. */
+function dumpDom() {
+  const targets: Record<string, { x: number; y: number; w: number; h: number; hit: boolean } | null> = {};
+  for (const sel of TAP_TARGETS) {
+    const el = document.querySelector(sel);
+    if (!el) {
+      targets[sel] = null;
+      continue;
+    }
+    const r = el.getBoundingClientRect();
+    const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    targets[sel] = { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), hit: !!at?.closest(sel) };
+  }
+  const text = (sel: string) => document.querySelector(sel)?.textContent?.replace(/\s+/g, " ").trim() ?? null;
+  const ind = document.querySelector(".sync-indicator");
+  const input = document.querySelector<HTMLInputElement>(".pair-input");
+  spikeLog("dom", {
+    w: window.innerWidth,
+    h: window.innerHeight,
+    dpr: window.devicePixelRatio,
+    rows: visibleRows()
+      .filter((r) => r.kind === "node")
+      .map((r) => r.nodeId),
+    targets,
+    texts: {
+      pairError: text(".pair-error"),
+      pairStatus: text(".pair-status"),
+      pairAsk: text(".pair-ask"),
+      popState: text(".sync-pop-state"),
+      popFacts: text(".sync-pop-facts"),
+      popHold: text(".sync-pop-hold"),
+      popError: text(".sync-pop-error"),
+      notice: text(".app-notice"),
+    },
+    indicator: ind ? { cls: ind.className, label: ind.getAttribute("aria-label"), dot: !!ind.querySelector(".sync-indicator-dot") } : null,
+    pairScreen: !!document.querySelector(".pair-screen"),
+    pairValueLength: input ? input.value.length : null,
+    focused: document.activeElement?.className ?? null,
+  });
+  void flush();
+}
 
 export async function bootSpike() {
   // Recording starts now, so nothing pressed during the snapshot load is missed; it is
@@ -62,16 +107,26 @@ export async function bootSpike() {
       }, 500);
     }, 2500);
   }
-  // Test hooks for the unattended simulator pass (`scripts/simkeys.swift` drives it):
+  // Test hooks for the unattended simulator passes (`scripts/simkeys.swift` drives them):
   // F12 focuses a plain leaf row's editor, F11 drops focus, so each shortcut can be tried
-  // in a known context. F-keys are in no layer of the matrix; plain F11/F12 only.
+  // in a known context; F10 dumps what the Phase 8 sync check needs to see (`dumpDom`); F9
+  // folds this panel away so it covers nothing a tap aims at. F-keys are in no layer of
+  // the matrix; plain F9–F12 only.
   window.addEventListener(
     "keydown",
     (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      if (e.code !== "F12" && e.code !== "F11") return;
+      if (e.code !== "F12" && e.code !== "F11" && e.code !== "F10" && e.code !== "F9") return;
       e.preventDefault();
       e.stopPropagation();
+      if (e.code === "F10") {
+        dumpDom();
+        return;
+      }
+      if (e.code === "F9") {
+        window.dispatchEvent(new Event("pf-spike-fold"));
+        return;
+      }
       const ws = useWindowState.getState();
       if (e.code === "F11") {
         (document.activeElement as HTMLElement | null)?.blur();

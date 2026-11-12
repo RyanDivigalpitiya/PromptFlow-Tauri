@@ -135,6 +135,27 @@ function stampOf(e: Event): number {
 
 const TYPOGRAPHIC = /[‘’“”–—…]/;
 
+/** What a tap may be aimed at in the Phase 8 simulator check (`scripts/sim-sync-check.sh`),
+ * most specific first: a pointerdown names the first of these its target lies inside, so
+ * the check can tell a hit from a miss (an SVG child of the indicator is still the
+ * indicator). Exported for the F10 dump, which reports where each one is. */
+export const TAP_TARGETS = [
+  ".sync-pop-hold .mini-btn-danger",
+  ".sync-pop-now",
+  ".sync-pop-row",
+  ".pair-ask .mini-btn-danger",
+  ".pair-submit",
+  ".pair-input",
+  ".sync-indicator",
+  ".sync-pop",
+  ".pair-card",
+] as const;
+
+function tapHit(t: EventTarget | null): string | null {
+  if (!(t instanceof Element)) return null;
+  return TAP_TARGETS.find((sel) => t.closest(sel)) ?? null;
+}
+
 let installed = false;
 const cleanups: (() => void)[] = [];
 
@@ -268,6 +289,7 @@ export function installRecorder() {
       x: Math.round(e.clientX),
       y: Math.round(e.clientY),
       target: describe(e.target),
+      hit: tapHit(e.target),
     });
   });
   on("pointermove", (e) => {

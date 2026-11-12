@@ -9,13 +9,14 @@
 //!   sync_playground DIR hub-info
 //!   sync_playground DIR DEV init [--label L] [--welcome]
 //!   sync_playground DIR DEV seed | join | leave    (seed and join sync until quiet)
-//!   sync_playground DIR DEV add TEXT               prints the new node's id, only
+//!   sync_playground DIR DEV add [--parent ID] TEXT  prints the new node's id, only
+//!   sync_playground DIR DEV add-tree PARENT N      N children under PARENT ("child 1"…)
 //!   sync_playground DIR DEV edit ID TEXT | note ID TEXT | bold ID | complete ID
 //!   sync_playground DIR DEV sync [--confirm-deletes]   cycles until quiet (≤ 20)
 //!   sync_playground DIR DEV show | templates | conflicts | dismiss CONFLICT-ID
 //!   sync_playground DIR DEV expect-text ID TEXT | expect-completed ID true|false
 //!   sync_playground DIR DEV expect-conflict ID LOST [CAUSE] | expect-conflicts N
-//!   sync_playground DIR DEV expect-pending N
+//!   sync_playground DIR DEV expect-pending N | expect-gone ID
 //!   sync_playground DIR DEV adopt [--focus-order FILE]  a COPY placed at DIR/DEV/promptflow.sqlite
 //!   sync_playground DIR DEV verify                 the hub's snapshot == this store: every
 //!                                                  WireNode field per id (clocks included),
@@ -484,16 +485,41 @@ fn main() {
             s.configure_sync(p, SyncTarget::Leave).unwrap_or_else(|e| usage(&e));
         }),
         "add" => {
-            let text = arg(0).to_string();
+            // `add TEXT` (a root) or `add --parent ID TEXT` (its last child).
+            let (parent, text) = if arg(0) == "--parent" {
+                (Some(uuid_arg(arg(1))), arg(2).to_string())
+            } else {
+                (None, arg(0).to_string())
+            };
             let mut id = None;
             with(&mut |s| {
-                let (_, out) = s.append_root(promptflow_core::NodeKind::BulletPoint).unwrap();
+                let (_, out) = match parent {
+                    Some(p) => s
+                        .append_child(p, promptflow_core::NodeKind::BulletPoint)
+                        .unwrap_or_else(|e| usage(&e)),
+                    None => s.append_root(promptflow_core::NodeKind::BulletPoint).unwrap(),
+                };
                 let n = out.new_node.unwrap();
                 s.set_text(n, text.clone(), None, None, None).unwrap();
                 id = Some(n);
             });
             tick();
             println!("{}", id.unwrap());
+        }
+        "add-tree" => {
+            // N leaf children under PARENT — enough nodes for the hub's mass-delete
+            // tripwire (max(50, live / 5)) in Phase 8's simulator check.
+            let parent = uuid_arg(arg(0));
+            let n: usize = arg(1).parse().unwrap_or_else(|_| usage("a count"));
+            with(&mut |s| {
+                for i in 1..=n {
+                    let (_, out) = s
+                        .append_child(parent, promptflow_core::NodeKind::BulletPoint)
+                        .unwrap_or_else(|e| usage(&e));
+                    s.set_text(out.new_node.unwrap(), format!("child {i}"), None, None, None).unwrap();
+                }
+            });
+            tick();
         }
         "edit" => {
             let (id, text) = (uuid_arg(arg(0)), arg(1).to_string());
@@ -586,6 +612,12 @@ fn main() {
             let got = state.lock().unwrap().conflict_count();
             if got != want {
                 fail(&format!("{dev}: {got} conflicts kept, expected {want}"));
+            }
+        }
+        "expect-gone" => {
+            let id = uuid_arg(arg(0));
+            if state.lock().unwrap().get(id).is_some() {
+                fail(&format!("{dev}: {id} is still in the outline"));
             }
         }
         "expect-pending" => {
