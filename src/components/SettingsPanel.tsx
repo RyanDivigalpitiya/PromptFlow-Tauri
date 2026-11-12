@@ -35,7 +35,8 @@ const PHASE_LABEL: Record<SyncPhase, string> = {
  * Copy writes the WHOLE kept text synchronously inside the click — the entry already holds
  * it — because WebKit on iOS allows a clipboard write only while the click's user
  * activation lasts. Dismiss all asks in-app first (never `window.confirm`, which an iPad's
- * webview may not show): the kept text is the last copy there is. */
+ * webview may not show): the kept text is the last copy there is — and it dismisses only
+ * what the list shows (`upTo`, the newest id rendered), never an entry kept since. */
 function ConflictsList() {
   const count = useSync((s) => s.status.conflicts);
   const rev = useSync((s) => s.status.conflictsRev);
@@ -95,7 +96,9 @@ function ConflictsList() {
               className="mini-btn mini-btn-danger"
               onClick={() => {
                 setAskAll(false);
-                void dismissAllConflicts().catch(() => {});
+                // Only what this list SHOWS: an entry a pull kept since it was read has a
+                // newer id and stays, to be shown on the next re-read.
+                void dismissAllConflicts(Math.max(...list.map((c) => c.id))).catch(() => {});
               }}
             >
               Dismiss all

@@ -895,9 +895,13 @@ pub fn dismiss_conflict(db: &Connection, id: i64) -> Result<bool, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Empty the list; how many entries went.
-pub fn dismiss_all_conflicts(db: &Connection) -> Result<usize, String> {
-    db.execute("DELETE FROM sync_conflicts", [])
+/// "Dismiss all" — of what the panel SHOWED: every entry up to and including `up_to`, the
+/// newest id it rendered; how many went. An entry kept after the panel last read the list
+/// (a pull page commits its captures at once, and the panel re-reads only when the cycle
+/// publishes, after the push) has a larger id — ids are AUTOINCREMENT, never reused — and
+/// stays, to be shown first. A blanket DELETE here removed text nobody had seen.
+pub fn dismiss_conflicts_up_to(db: &Connection, up_to: i64) -> Result<usize, String> {
+    db.execute("DELETE FROM sync_conflicts WHERE id <= ?1", params![up_to])
         .map_err(|e| e.to_string())
 }
 

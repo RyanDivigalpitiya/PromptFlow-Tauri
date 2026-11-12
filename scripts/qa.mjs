@@ -248,11 +248,15 @@ function tauriStub(snapshot) {
       // The conflicts list (D8): `__PF_QA_CONFLICTS` is the backend's list, newest first.
       // A dismiss is APPLIED here (unlike the store's mutations): the list re-reads on the
       // `sync://status` it answers with, as every window does, and the re-read is part of
-      // what is under test. Both answer exactly as the commands do.
+      // what is under test. Both answer exactly as the commands do — "Dismiss all" removes
+      // only ids up to its `upTo` (`DELETE … WHERE id <= ?`), so one without it removes none.
       if (cmd === "sync_conflicts") return [...(window.__PF_QA_CONFLICTS ?? [])];
       if (cmd === "sync_dismiss_conflict" || cmd === "sync_dismiss_conflicts") {
         const list = window.__PF_QA_CONFLICTS ?? [];
-        const keep = cmd === "sync_dismiss_conflict" ? list.filter((c) => c.id !== args.id) : [];
+        const keep =
+          cmd === "sync_dismiss_conflict"
+            ? list.filter((c) => c.id !== args.id)
+            : list.filter((c) => !(c.id <= args?.upTo));
         const gone = list.length - keep.length;
         window.__PF_QA_CONFLICTS = keep;
         window.__PF_QA_CONFLICTS_REV = (window.__PF_QA_CONFLICTS_REV ?? 0) + 1;
@@ -3271,11 +3275,28 @@ const kAskPads = await kp.evaluate(() => {
 });
 if (kAsk.ask) {
   await shot("conflicts-dismiss-all", kp.locator(".settings-panel"));
+  // While the question is open a pull keeps another entry (id 15) — committed, but not
+  // yet published, so this panel still shows 14 and 11. Confirming must not take it.
+  await kp.evaluate(() => {
+    window.__PF_QA_CONFLICTS = [
+      { id: 15, record: "node", recordId: "n4", cause: "replaced", lostText: "kept while you were deciding", lostNote: "",
+        lostAt: 1, wonText: "theirs", wonAt: 2, capturedAt: Date.now() },
+      ...window.__PF_QA_CONFLICTS,
+    ];
+  });
   await kp.locator(".sync-conflicts-block .sync-ask").getByRole("button", { name: "Dismiss all" }).click();
 }
+await kp.waitForFunction(() => document.querySelectorAll(".sync-conflict").length === 1, null, { timeout: 5000 }).catch(() => {});
+const kAll = await kp.evaluate(() => ({
+  calls: window.__PF_QA_CALLS.filter((c) => c.cmd === "sync_dismiss_conflicts").length,
+  args: window.__PF_QA_CALLS.filter((c) => c.cmd === "sync_dismiss_conflicts").map((c) => c.args).at(-1) ?? null,
+  left: (window.__PF_QA_CONFLICTS ?? []).map((c) => c.id),
+  rows: [...document.querySelectorAll(".sync-conflict-lost")].map((e) => e.textContent),
+}));
+// The one kept meanwhile, dismissed on its own: the list and the indicator go.
+await kp.locator(".sync-conflict").first().getByRole("button", { name: "Dismiss" }).click().catch(() => {});
 await kp.waitForFunction(() => !document.querySelector(".sync-conflict"), null, { timeout: 5000 }).catch(() => {});
 const kGone = await kp.evaluate(() => ({
-  calls: window.__PF_QA_CALLS.filter((c) => c.cmd === "sync_dismiss_conflicts").length,
   list: !!document.querySelector(".sync-conflicts-block"),
   indicator: !!document.querySelector(".sync-indicator"),
 }));
@@ -3302,7 +3323,8 @@ const conflictChecks = [
   ["conflicts: Dismiss sends the id and the row goes (the list re-reads on the answering status)", kDismiss.call?.id === 13 && JSON.stringify(kDismiss.rows) === JSON.stringify(["  my draft\nsecond line", "Plan"]) && kDismiss.label === "2 sync conflicts kept — see Settings ▸ Sync"],
   ["conflicts: the list re-reads on conflictsRev — a same-count change from another window shows", JSON.stringify(kSameCount) === JSON.stringify(["kept in another window's absence", "Plan"])],
   ["conflicts: Dismiss all asks in-app first, saying the text goes for good", /^Dismiss all 2\? The kept text is gone for good\./.test(kAsk.ask ?? "") && kAsk.calls === 0],
-  ["conflicts: …and once confirmed the list and the indicator are gone", kGone.calls === 1 && !kGone.list && !kGone.indicator],
+  ["conflicts: …once confirmed it dismisses only what the panel showed: the invoke carries upTo = 14 (the newest id shown), and an entry kept meanwhile (15) survives and shows", kAll.calls === 1 && kAll.args?.upTo === 14 && JSON.stringify(kAll.left) === "[15]" && JSON.stringify(kAll.rows) === JSON.stringify(["kept while you were deciding"])],
+  ["conflicts: …and once that one is dismissed too, the list and the indicator are gone", !kGone.list && !kGone.indicator],
   ["conflicts: failures AND kept text: the slashed cloud, the dot, and both in the label", kBoth?.slash && kBoth.dot && kBoth.label === "Sync needs attention · 1 sync conflict kept — see Settings ▸ Sync" && /the sync server is not answering · 1 sync conflict kept/.test(kBoth.title)],
   ["conflicts: every padded box is padded equally on all four sides (computed)", allEqual(kPads[".sync-conflict"]) && allEqual(kPads[".sync-conflict .mini-btn"]) && allEqual(kPads[".sync-conflicts-head .mini-btn"]) && allEqual(kPads[".settings-panel"]) && allEqual([kAskPads])],
   ["conflicts: the bare list, head and actions row carry no padding", allZero(kPads[".sync-conflicts"]) && allZero(kPads[".sync-conflicts-block"]) && allZero(kPads[".sync-conflicts-head"]) && allZero(kPads[".sync-conflict-actions"])],
@@ -3566,7 +3588,7 @@ console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stW
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
 console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsaved, syncResaved, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveAskJoined, syncLeaveAfterPhase, syncLeaveAskSeeded, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads, syncInsets }));
-console.log("conflict:", JSON.stringify({ kIndicator, kOpen, kPads, kInsets, kRest, kHover, kAfter, kCopy, kCopyTpl, kDismiss, kSameCount, kAsk, kAskPads, kGone, kBoth }));
+console.log("conflict:", JSON.stringify({ kIndicator, kOpen, kPads, kInsets, kRest, kHover, kAfter, kCopy, kCopyTpl, kDismiss, kSameCount, kAsk, kAskPads, kAll, kGone, kBoth }));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

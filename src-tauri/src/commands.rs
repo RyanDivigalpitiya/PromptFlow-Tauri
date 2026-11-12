@@ -809,11 +809,13 @@ pub fn sync_dismiss_conflict(app: AppHandle, state: State<StoreState>, id: i64) 
     Ok(gone)
 }
 
-/// Dismiss every entry (the panel asks first, in-app). How many there were.
+/// "Dismiss all" (the panel asks first, in-app): every entry up to and including `up_to`,
+/// the newest id the panel rendered — never one kept since it last read the list. How many
+/// went.
 #[tauri::command]
-pub fn sync_dismiss_conflicts(app: AppHandle, state: State<StoreState>) -> Result<usize, String> {
+pub fn sync_dismiss_conflicts(app: AppHandle, state: State<StoreState>, up_to: i64) -> Result<usize, String> {
     let mut store = state.lock().unwrap();
-    let n = store.dismiss_all_conflicts()?;
+    let n = store.dismiss_conflicts_up_to(up_to)?;
     crate::sync::publish_conflicts(&app, &store);
     Ok(n)
 }

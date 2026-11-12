@@ -118,7 +118,9 @@ interface SyncState {
   loadConflicts(): Promise<Conflict[]>;
   /** Each publishes the new count to every window (`sync://status`). */
   dismissConflict(id: number): Promise<boolean>;
-  dismissAllConflicts(): Promise<number>;
+  /** "Dismiss all" of what the panel showed: every entry up to `upTo`, the newest id it
+   * rendered. One kept after the panel last read the list (a larger id) stays. */
+  dismissAllConflicts(upTo: number): Promise<number>;
 }
 
 const idle: SyncStatus = {
@@ -198,8 +200,8 @@ export const useSync = create<SyncState>((set, get) => ({
     return invoke<boolean>("sync_dismiss_conflict", { id });
   },
 
-  dismissAllConflicts() {
-    return invoke<number>("sync_dismiss_conflicts");
+  dismissAllConflicts(upTo) {
+    return invoke<number>("sync_dismiss_conflicts", { upTo });
   },
 }));
 

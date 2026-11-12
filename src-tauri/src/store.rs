@@ -3493,9 +3493,10 @@ impl Store {
         Ok(gone)
     }
 
-    /// Dismiss every entry; how many there were.
-    pub fn dismiss_all_conflicts(&mut self) -> Result<usize, String> {
-        let n = persist::dismiss_all_conflicts(&self.db)?;
+    /// Dismiss every entry up to and including `up_to` — the newest id the panel showed
+    /// (see `persist::dismiss_conflicts_up_to`); how many there were.
+    pub fn dismiss_conflicts_up_to(&mut self, up_to: i64) -> Result<usize, String> {
+        let n = persist::dismiss_conflicts_up_to(&self.db, up_to)?;
         if n > 0 {
             self.conflicts_rev += 1;
         }
@@ -6863,7 +6864,7 @@ mod tests {
         let theirs = version(&s, a, "theirs, older", t0 + 1);
         s.apply_remote(&[WireOp::upsert(theirs.clone())], Some(2), &[]).unwrap();
         assert_eq!(kept(&s).len(), 1);
-        assert_eq!(s.dismiss_all_conflicts().unwrap(), 1);
+        assert_eq!(s.dismiss_conflicts_up_to(i64::MAX).unwrap(), 1);
         let mut completed = theirs;
         completed.is_completed = true;
         completed.structure_updated_at = t0 + 9_000;
@@ -7016,11 +7017,33 @@ mod tests {
         assert!(!s.dismiss_conflict(list[1].id).unwrap(), "already gone");
         assert!(s.conflicts_rev() > rev);
         assert_eq!(s.conflict_count(), 2);
-        assert_eq!(s.dismiss_all_conflicts().unwrap(), 2);
+        assert_eq!(s.dismiss_conflicts_up_to(list[0].id).unwrap(), 2);
         assert_eq!(s.conflict_count(), 0);
         // An identical entry is kept once.
         keep(&mut s, vec![some_conflict(7), some_conflict(7)]);
         assert_eq!(s.conflict_count(), 1);
+    }
+
+    /// "Dismiss all" removes what the panel SHOWED and nothing newer: an entry a pull page
+    /// kept while the panel still showed the older list (it re-reads only when the cycle
+    /// publishes, after the push) has a larger id and survives, to be shown next.
+    #[test]
+    fn dismiss_all_keeps_an_entry_the_panel_never_showed() {
+        let mut s = sync_store();
+        keep(&mut s, (0..2).map(some_conflict).collect());
+        let shown = s.conflicts().unwrap();
+        let newest_shown = shown.iter().map(|c| c.id).max().unwrap();
+        // A pull keeps another entry before the user confirms.
+        keep(&mut s, vec![some_conflict(9)]);
+        let rev = s.conflicts_rev();
+        assert_eq!(s.dismiss_conflicts_up_to(newest_shown).unwrap(), 2, "exactly what was shown");
+        let left = s.conflicts().unwrap();
+        assert_eq!(left.iter().map(|c| c.lost_text.as_str()).collect::<Vec<_>>(), ["lost 9"]);
+        assert!(s.conflicts_rev() > rev, "the list changed: every window re-reads");
+        // Nothing at or below the bound: nothing goes, the rev stays.
+        let rev = s.conflicts_rev();
+        assert_eq!(s.dismiss_conflicts_up_to(newest_shown).unwrap(), 0);
+        assert_eq!(s.conflicts_rev(), rev);
     }
 
     /// The list is the user's, not the hub's: Leave keeps it, and so does a Join's wipe.
