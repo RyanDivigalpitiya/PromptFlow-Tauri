@@ -669,6 +669,14 @@ pub struct ErrorResponse {
     pub deletes: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threshold: Option<usize>,
+    /// Present on 428 from a hub of Phase 8 or later: the live nodes THIS held push would
+    /// kill, cascades included — what the status surface shows as the device's
+    /// `held_deletes` — so the client can state the hold's real consequence (`deletes` also
+    /// counts the device's recent kills it was weighed with). An older hub omits it; the
+    /// client then falls back to `deletes`. An error body is not a stored wire key, so
+    /// FIELD_SET does not move. Pinned by `fixtures/wire_errors.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kills: Option<usize>,
 }
 
 // MARK: - The device report (query parameters, never a body key)

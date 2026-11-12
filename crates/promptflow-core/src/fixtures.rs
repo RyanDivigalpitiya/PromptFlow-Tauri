@@ -18,7 +18,7 @@
 
 use crate::merge::{NodeState, Side, Stored, StoredTemplate, TreeLookup};
 use crate::wire::{
-    ChangesResponse, Current, HealthResponse, Outcome, PushRequest, PushResponse, Reason,
+    ChangesResponse, Current, ErrorResponse, HealthResponse, Outcome, PushRequest, PushResponse, Reason,
     SnapshotResponse, TemplateCurrent, TemplateOp, WireNode, WireTemplate,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -236,7 +236,7 @@ pub struct WireTemplateFile {
 pub struct WireTemplateCase {
     pub name: String,
     /// `template` | `templateOp` | `templateCurrent` | `pushRequest` | `pushResponse` |
-    /// `changesResponse` | `snapshotResponse` | `healthResponse`.
+    /// `changesResponse` | `snapshotResponse` | `healthResponse` | `errorResponse`.
     #[serde(rename = "type")]
     pub kind: String,
     pub json: serde_json::Value,
@@ -295,6 +295,7 @@ pub fn run_wire_template_case(case: &WireTemplateCase) -> Result<serde_json::Val
         "changesResponse" => (round_trip::<ChangesResponse>(case)?.0, None),
         "snapshotResponse" => (round_trip::<SnapshotResponse>(case)?.0, None),
         "healthResponse" => (round_trip::<HealthResponse>(case)?.0, None),
+        "errorResponse" => (round_trip::<ErrorResponse>(case)?.0, None),
         other => return Err(format!("{}: unknown case type `{other}`", case.name)),
     };
     if let Some(want) = &case.variant {
@@ -674,6 +675,15 @@ mod tests {
     #[test]
     fn wire_hub_identity_round_trips() {
         run_suite::<WireTemplateFile>("wire_hub_identity.json", wire_template_failures);
+    }
+
+    /// An error body (Phase 8, D8.17): a 428 names what the held push would KILL (`kills`,
+    /// cascades included — the hub's own `held_deletes`) beside `deletes` and `threshold`;
+    /// an older hub's 428 has no `kills` and still decodes. An error body is not a stored
+    /// wire key, so FIELD_SET does not move.
+    #[test]
+    fn wire_errors_round_trip() {
+        run_suite::<WireTemplateFile>("wire_errors.json", wire_template_failures);
     }
 
     #[test]

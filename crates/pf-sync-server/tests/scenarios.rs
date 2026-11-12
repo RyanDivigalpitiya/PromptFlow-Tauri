@@ -802,6 +802,48 @@ async fn the_tripwire_weighs_cascades_not_ops() {
     assert_eq!(hub.live_count().await, 0);
 }
 
+/// Phase 8 (D8.17): a 428 names what the held push would KILL — `kills`, cascades included,
+/// exactly the device's `held_deletes` on the status surface — beside `deletes` (which also
+/// counts the device's recent kills it was weighed with) and `threshold`.
+#[tokio::test]
+async fn a_held_push_names_its_kills_cascades_included_equal_to_held_deletes() {
+    let hub = Hub::new().await;
+    let mut a = Device::new("mac");
+    let parent = a.create("unit root");
+    for i in 0..60 {
+        a.create_child(&format!("child {i}"), parent, now_ms());
+    }
+    let loose: Vec<Uuid> = (0..30).map(|i| a.create(&format!("loose {i}"))).collect();
+    a.sync(&hub).await;
+    assert_eq!(hub.live_count().await, 91);
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    // Thirty deletes the hub lets through (under the bar)…
+    let push = |ops: Vec<promptflow_core::wire::WireOp>| {
+        serde_json::to_value(promptflow_core::wire::PushRequest {
+            protocol_version: promptflow_core::wire::PROTOCOL_VERSION,
+            device_id: a.id.clone(),
+            ops,
+            template_ops: vec![],
+        })
+        .unwrap()
+    };
+    let small: Vec<_> = loose
+        .iter()
+        .map(|id| promptflow_core::wire::WireOp::Delete { id: *id, deleted_at: now_ms() })
+        .collect();
+    assert_eq!(hub.raw_push(&push(small), false).await.status, 200);
+    // …then ONE op that would kill sixty-one: held, and the body says so.
+    let held = hub
+        .raw_push(&push(vec![promptflow_core::wire::WireOp::Delete { id: parent, deleted_at: now_ms() }]), false)
+        .await;
+    assert_eq!(held.status, 428, "{:?}", held.json);
+    assert_eq!(held.json["kills"], 61, "this push's own kills, cascades included: {:?}", held.json);
+    assert_eq!(held.json["threshold"], 50);
+    assert_eq!(held.json["deletes"], 91, "weighed with the thirty recent kills");
+    let row = hub.device_row(&a.id).await.unwrap();
+    assert_eq!(row.held_deletes, 61, "kills == the status surface's held_deletes");
+}
+
 /// 2026-08-12, holes (2) and (3): a per-request count let chunked pushes walk under the
 /// bar, and a confirmation released only the one request that carried the header. A
 /// device's recent deletes now count with it, and one confirmation covers the device

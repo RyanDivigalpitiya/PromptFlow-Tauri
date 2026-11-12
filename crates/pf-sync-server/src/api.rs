@@ -273,6 +273,7 @@ fn error(status: StatusCode, message: &str) -> Response {
             error: message.to_string(),
             deletes: None,
             threshold: None,
+            kills: None,
         }),
     )
         .into_response()
@@ -283,13 +284,14 @@ fn hub_error(e: HubError) -> Response {
         // The client re-bootstraps from /v1/snapshot and merges it through its normal
         // apply path.
         HubError::Gone => error(StatusCode::GONE, "cursor predates the retained oplog"),
-        HubError::MassDelete { deletes, threshold } => (
+        HubError::MassDelete { deletes, threshold, kills } => (
             StatusCode::PRECONDITION_REQUIRED,
             Json(ErrorResponse {
                 protocol_version: PROTOCOL_VERSION,
                 error: "this push deletes an unusual number of nodes".into(),
                 deletes: Some(deletes),
                 threshold: Some(threshold),
+                kills: Some(kills),
             }),
         )
             .into_response(),
@@ -315,7 +317,7 @@ mod tests {
         let e = HubError::Json(serde_json::from_str::<u8>("x").unwrap_err());
         assert_eq!(db_error_phrase(&e).unwrap(), "a stored record does not decode");
         assert_eq!(db_error_phrase(&HubError::Gone), None);
-        assert_eq!(db_error_phrase(&HubError::MassDelete { deletes: 1, threshold: 0 }), None);
+        assert_eq!(db_error_phrase(&HubError::MassDelete { deletes: 1, threshold: 0, kills: 1 }), None);
     }
 
     /// The never-deny rule an OLDER hub depends on: a newer client's report parameters —

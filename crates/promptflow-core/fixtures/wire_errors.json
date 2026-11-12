@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "a 428 from a hub that names what the push would kill (Phase 8, D8.17): kills beside deletes and threshold",
+      "type": "errorResponse",
+      "json": {
+        "protocolVersion": 1,
+        "error": "this push deletes an unusual number of nodes",
+        "deletes": 64,
+        "threshold": 50,
+        "kills": 62
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "error": "this push deletes an unusual number of nodes",
+        "deletes": 64,
+        "threshold": 50,
+        "kills": 62
+      }
+    },
+    {
+      "name": "a 428 from an older hub (no kills) decodes, and writes no kills back",
+      "type": "errorResponse",
+      "json": {
+        "protocolVersion": 1,
+        "error": "this push deletes an unusual number of nodes",
+        "deletes": 61,
+        "threshold": 50
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "error": "this push deletes an unusual number of nodes",
+        "deletes": 61,
+        "threshold": 50
+      }
+    },
+    {
+      "name": "an ordinary error body carries none of the three",
+      "type": "errorResponse",
+      "json": {
+        "protocolVersion": 1,
+        "error": "unauthorized"
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "error": "unauthorized"
+      }
+    }
+  ]
+}

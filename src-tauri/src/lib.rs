@@ -546,6 +546,12 @@ pub fn run() {
             if std::env::var("PROMPTFLOW_SPIKE_FOCUS").is_ok() {
                 let _ = store.set_setting("spikeFocus", "1");
             }
+            // The status a window reads at launch knows "off" and "stopped" from the store
+            // alone (D8.18) — no keychain, nothing emitted.
+            sync::prime_status(
+                store.sync_enabled() && store.sync_mode().is_some(),
+                store.sync_attention().map(str::to_string),
+            );
             app.manage(Mutex::new(store) as StoreState);
             app.manage(commands::AppPaths(path.clone()));
 

@@ -146,8 +146,9 @@ pub enum HubError {
     /// The caller's cursor predates what the log still holds (or is ahead of it, which a
     /// hub restored from backup produces). Re-bootstrap from `/v1/snapshot`.
     Gone,
-    /// The mass-delete tripwire: this many deletes, over this threshold.
-    MassDelete { deletes: usize, threshold: usize },
+    /// The mass-delete tripwire: this many deletes, over this threshold — and `kills`, the
+    /// live nodes this push itself would kill (cascades included; = `held_deletes`).
+    MassDelete { deletes: usize, threshold: usize, kills: usize },
     /// A protocol-level refusal the caller must fix, not retry.
     BadRequest(String),
 }
@@ -169,7 +170,7 @@ impl std::fmt::Display for HubError {
             HubError::Sqlite(e) => write!(f, "sqlite: {e}"),
             HubError::Json(e) => write!(f, "json: {e}"),
             HubError::Gone => write!(f, "cursor predates the retained oplog"),
-            HubError::MassDelete { deletes, threshold } => {
+            HubError::MassDelete { deletes, threshold, .. } => {
                 write!(f, "{deletes} deletes exceeds the {threshold} tripwire")
             }
             HubError::BadRequest(m) => write!(f, "{m}"),
@@ -645,7 +646,7 @@ impl Hub {
                     ) {
                         tracing::warn!(device = %req.device_id, "could not note the held deletes: {e}");
                     }
-                    return Err(HubError::MassDelete { deletes, threshold });
+                    return Err(HubError::MassDelete { deletes, threshold, kills: doomed.len() });
                 }
             }
         }

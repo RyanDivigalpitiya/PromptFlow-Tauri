@@ -259,7 +259,7 @@ fn sync_until_quiet(state: &Mutex<Store>, sec: &Secrets, confirm: bool) {
         match run_cycle(&agent, state, sec, confirm && round == 0) {
             Ok(c) if !c.come_back_now => return,
             Ok(_) => {}
-            Err((CycleError::MassDelete, _)) => {
+            Err((CycleError::MassDelete(_), _)) => {
                 sync_failed("the hub is holding a large delete — run `sync --confirm-deletes`")
             }
             Err((e, _)) => sync_failed(&format!("{e:?}")),

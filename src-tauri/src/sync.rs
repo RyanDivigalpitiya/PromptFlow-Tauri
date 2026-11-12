@@ -151,6 +151,11 @@ pub struct SyncStatus {
     /// Deletes waiting behind the mass-delete tripwire. Non-zero means the UI must offer
     /// the confirm-once action; nothing here is ever automatic.
     pub blocked_deletes: Option<i64>,
+    /// What the HUB said the held push would kill (its 428's `kills`, cascades included —
+    /// else its `deletes`), and the threshold it crossed: the hold's real consequence
+    /// (D8.17). Set beside `blocked_deletes`, cleared with it.
+    pub hold_kills: Option<i64>,
+    pub hold_threshold: Option<i64>,
     /// Something to know that is not a failure: templates the hub refused (they stay
     /// queued and counted in `pending`), or a hub too old to take templates at all.
     pub notice: Option<String>,
@@ -175,12 +180,31 @@ impl Default for SyncStatus {
             failures: 0,
             pending: 0,
             blocked_deletes: None,
+            hold_kills: None,
+            hold_threshold: None,
             notice: None,
             attention: None,
             conflicts: 0,
             conflicts_rev: 0,
         }
     }
+}
+
+/// What a held push would cost, as the hub's 428 said.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Hold {
+    pub kills: Option<i64>,
+    pub threshold: Option<i64>,
+}
+
+/// Prime the status at launch (D8.18), emitting nothing: whether this store is configured
+/// (switched on, with a mode) and stopped on a hub it does not know — from the store alone,
+/// no keychain — so a window that reads `sync_status` at launch knows "off" or "stopped"
+/// from its first frame instead of after the first cycle.
+pub fn prime_status(configured: bool, attention: Option<String>) {
+    let mut s = status_cell().lock().unwrap();
+    s.configured = configured;
+    s.attention = attention;
 }
 
 fn status_cell() -> &'static Mutex<SyncStatus> {
@@ -1120,6 +1144,8 @@ fn cycle(app: &AppHandle, net: Net, confirm_mass_delete: bool) -> Ran {
             s.syncing = false;
             s.error = None;
             s.blocked_deletes = None;
+            s.hold_kills = None;
+            s.hold_threshold = None;
             s.notice = None;
             s.attention = None;
         });
@@ -1193,20 +1219,26 @@ fn cycle(app: &AppHandle, net: Net, confirm_mass_delete: bool) -> Ran {
             });
             return Ran::Stopped;
         }
-        Err(CycleError::MassDelete) if !effects.show_mass_delete => {
+        Err(CycleError::MassDelete(_)) if !effects.show_mass_delete => {
             // Held under a configuration that has since changed (a Leave, a Join, a
             // switch): the reset that change made stands, and the next cycle weighs the
             // queue as it now is (`wants_now` goes again).
             publish(app, |s| s.syncing = false);
             return Ran::StaleHold;
         }
-        Err(CycleError::MassDelete) => {
+        Err(CycleError::MassDelete(hold)) => {
             let pending_deletes = state.lock().unwrap().outbox_delete_count();
-            sync_trace!("hold deletes={pending_deletes}");
+            sync_trace!(
+                "hold kills={} threshold={} deletes={pending_deletes}",
+                hold.kills.map_or("?".into(), |k| k.to_string()),
+                hold.threshold.map_or("?".into(), |t| t.to_string())
+            );
             publish(app, |s| {
                 s.syncing = false;
                 s.failures = s.failures.saturating_add(1);
                 s.blocked_deletes = Some(pending_deletes);
+                s.hold_kills = hold.kills;
+                s.hold_threshold = hold.threshold;
                 s.error = Some(format!(
                     "sync paused: {pending_deletes} deletion{} pending — the server holds back \
                      an unusually large delete until you confirm it below",
@@ -1232,6 +1264,8 @@ fn cycle(app: &AppHandle, net: Net, confirm_mass_delete: bool) -> Ran {
         s.error = None;
         s.attention = None;
         s.blocked_deletes = None;
+        s.hold_kills = None;
+        s.hold_threshold = None;
         s.last_synced_at = Some(promptflow_core::model::now_ms());
         s.pending = pending;
         s.notice = c.notice;
@@ -1269,7 +1303,8 @@ fn after_cycle(before: (SyncPhase, i64), after: (SyncPhase, i64)) -> AfterCycle 
 pub enum CycleError {
     /// Sync is switched off, or this store has no mode (it has not seeded or joined).
     NotConfigured,
-    MassDelete,
+    /// The hub's mass-delete tripwire held the push: what it would kill, and the threshold.
+    MassDelete(Hold),
     Failed(String),
     /// The hub answering is not the one this device seeded or joined — its database was
     /// reset or replaced. Recorded (the phase is NeedsAttention), and nothing more is
@@ -1489,7 +1524,7 @@ pub fn run_cycle_with<'a>(
             },
             // NEVER retried automatically. The UI surfaces the count and offers a
             // confirm-once action, which is the only thing that sets the header.
-            Err(SyncError::MassDelete) => return Err(CycleError::MassDelete),
+            Err(SyncError::MassDelete(h)) => return Err(CycleError::MassDelete(h)),
             Err(e) => return Err(CycleError::Failed(e.to_string())),
         }
     };
@@ -2314,10 +2349,9 @@ fn emit(app: &AppHandle, delta: crate::store::Delta) {
 
 enum SyncError {
     Gone,
-    /// The hub's mass-delete tripwire. It carries no counts: the client re-reads its own
-    /// pending-delete count, which is the number the user actually cares about (and the
-    /// one that stays true while they think about it).
-    MassDelete,
+    /// The hub's mass-delete tripwire, with what its body said (D8.17): how many live nodes
+    /// the push would kill and the threshold it crossed.
+    MassDelete(Hold),
     /// 413: the push body is over the hub's limit. The caller halves the batch.
     TooLarge,
     Message(String),
@@ -2327,7 +2361,7 @@ impl std::fmt::Display for SyncError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SyncError::Gone => write!(f, "the hub could not serve our position in its log"),
-            SyncError::MassDelete => write!(f, "deletions need confirming"),
+            SyncError::MassDelete(_) => write!(f, "deletions need confirming"),
             SyncError::TooLarge => write!(f, "{}", explain(413, "")),
             SyncError::Message(m) => write!(f, "{m}"),
         }
@@ -2513,9 +2547,14 @@ fn push(
     } else {
         format!("{}/v1/push?{q}", cfg.url)
     };
+    // The status is read here, not as a ureq error: a 428's BODY says what the held push
+    // would kill (D8.17), and any other refusal's body says why.
     let mut req = net
         .bound(net.agent.post(&url))
         .map_err(SyncError::Message)?
+        .config()
+        .http_status_as_error(false)
+        .build()
         .header("Content-Type", "application/json");
     for (k, v) in auth_headers(cfg) {
         req = req.header(k, &v);
@@ -2524,15 +2563,42 @@ fn push(
         req = req.header(CONFIRM_MASS_DELETE_HEADER, "true");
     }
     let len = body.len();
-    match req.send(&body[..]) {
-        Ok(res) if res.status().is_redirection() => Err(SyncError::Message(explain(403, ""))),
-        Ok(mut res) => read_reply::<PushResponse>(&mut res)
-            .map_err(|e| SyncError::Message(format!("could not read the hub's reply: {e}"))),
-        Err(ureq::Error::StatusCode(428)) => Err(SyncError::MassDelete),
-        Err(ureq::Error::StatusCode(413)) => Err(SyncError::TooLarge),
-        Err(ureq::Error::StatusCode(code)) => Err(SyncError::Message(explain(code, ""))),
-        Err(e) if reset_means_too_large(&e, len) => Err(SyncError::TooLarge),
-        Err(e) => Err(SyncError::Message(transport(e))),
+    let mut res = match req.send(&body[..]) {
+        Ok(res) => res,
+        Err(e) if reset_means_too_large(&e, len) => return Err(SyncError::TooLarge),
+        Err(e) => return Err(SyncError::Message(transport(e))),
+    };
+    let status = res.status().as_u16();
+    if status == 200 {
+        return read_reply::<PushResponse>(&mut res)
+            .map_err(|e| SyncError::Message(format!("could not read the hub's reply: {e}")));
+    }
+    if (300..400).contains(&status) {
+        return Err(SyncError::Message(explain(403, "")));
+    }
+    let text = res
+        .body_mut()
+        .with_config()
+        .limit(64 << 10)
+        .read_to_string()
+        .unwrap_or_default();
+    Err(match status {
+        428 => SyncError::MassDelete(hold_from(&text)),
+        413 => SyncError::TooLarge,
+        s => SyncError::Message(explain(s, &text)),
+    })
+}
+
+/// What a 428's body says the hold would cost: the hub's `kills` (this push's own victims,
+/// cascades included — Phase 8 hubs), else its `deletes` (an older hub), and its threshold.
+/// An unreadable body says nothing, and the client falls back to its own count.
+pub(crate) fn hold_from(body: &str) -> Hold {
+    match serde_json::from_str::<ErrorResponse>(body) {
+        Ok(e) => Hold {
+            kills: e.kills.or(e.deletes).map(|n| n as i64),
+            threshold: e.threshold.map(|n| n as i64),
+        },
+        Err(_) => Hold::default(),
     }
 }
 
@@ -3434,6 +3500,34 @@ mod tests {
         assert!(matches!(health_fail(500, hub_body), HealthFail::Message(m) if m.contains("unauthorized")));
         let agent = agent();
         assert_eq!(agent.config().max_redirects(), 0, "the sync agent follows no redirect");
+    }
+
+    /// D8.17: a 428 body names the hub's own kill count (cascades included) and threshold;
+    /// an older hub's has only `deletes`, which stands in; an unreadable one says nothing.
+    #[test]
+    fn a_428_body_names_the_hubs_kills_and_threshold_and_falls_back_to_deletes() {
+        let now = r#"{"protocolVersion":1,"error":"x","deletes":91,"threshold":50,"kills":61}"#;
+        assert_eq!(hold_from(now), Hold { kills: Some(61), threshold: Some(50) });
+        let older = r#"{"protocolVersion":1,"error":"x","deletes":61,"threshold":50}"#;
+        assert_eq!(hold_from(older), Hold { kills: Some(61), threshold: Some(50) });
+        assert_eq!(hold_from("<html>"), Hold::default());
+        // …and the status the UI reads carries it, under the names the popover reads.
+        let s = SyncStatus { hold_kills: Some(61), hold_threshold: Some(50), ..SyncStatus::default() };
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!((v["holdKills"].clone(), v["holdThreshold"].clone()), (serde_json::json!(61), serde_json::json!(50)));
+    }
+
+    /// D8.18: the launch primes the status cell from the store alone — configured, and a
+    /// stop's reason — and emits nothing (no AppHandle here at all).
+    #[test]
+    fn the_status_is_primed_at_launch_from_the_store_alone() {
+        prime_status(true, Some("stopped: another hub".into()));
+        let s = status();
+        assert!(s.configured);
+        assert_eq!(s.attention.as_deref(), Some("stopped: another hub"));
+        assert_eq!(s.last_synced_at, None, "\"last synced\" is memory only (Q8-8)");
+        prime_status(false, None);
+        assert!(!status().configured && status().attention.is_none());
     }
 
     /// attack-security m10: no `Debug` of what a cycle carries prints a secret.

@@ -239,6 +239,8 @@ function tauriStub(snapshot) {
             failures: 0,
             pending: 0,
             blockedDeletes: null,
+            holdKills: null,
+            holdThreshold: null,
             notice: null,
             attention: null,
             conflicts: (window.__PF_QA_CONFLICTS ?? []).length,

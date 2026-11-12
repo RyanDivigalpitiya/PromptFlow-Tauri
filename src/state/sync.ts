@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { takeJoinFold } from "./joinFold";
+import { isMobile } from "../lib/platform";
 
 /** Sync status, mirrored from the Rust sync thread.
  *
@@ -22,6 +23,10 @@ export interface SyncStatus {
   /** Deletes held back by the hub's mass-delete tripwire, awaiting an explicit
    * confirmation. Never resolved automatically — that is the whole point of it. */
   blockedDeletes: number | null;
+  /** What the HUB said the held push would kill (cascades included) and the threshold it
+   * crossed — the hold's real consequence (D8.17). Null from an older hub or no hold. */
+  holdKills: number | null;
+  holdThreshold: number | null;
   /** Not a failure, but worth knowing: a template the hub refused (it stays queued), or a
    * hub too old to take templates at all. */
   notice: string | null;
@@ -157,6 +162,8 @@ const idle: SyncStatus = {
   failures: 0,
   pending: 0,
   blockedDeletes: null,
+  holdKills: null,
+  holdThreshold: null,
   notice: null,
   attention: null,
   conflicts: 0,
@@ -262,6 +269,15 @@ void useSync
   .getState()
   .loadPhase()
   .catch(() => {});
+
+// On mobile the TopBar's sync indicator is always there (D8.16), so it needs the status from
+// the first frame — primed by the store at launch, no keychain (D8.18). The Mac reads it
+// only from events and from Settings, exactly as before.
+if (isMobile) {
+  void invoke<SyncStatus>("sync_status")
+    .then((status) => useSync.setState({ status }))
+    .catch(() => {});
+}
 
 /** "3 minutes ago" — deliberately coarse. The exact second is never the question; "is it
  * keeping up" is, and a relative phrase answers that at a glance. */

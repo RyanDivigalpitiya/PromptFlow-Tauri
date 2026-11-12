@@ -862,7 +862,7 @@ fn a_large_delete_is_held_until_it_is_confirmed() {
         }
     });
     match mac.try_sync() {
-        Err(CycleError::MassDelete) => {}
+        Err(CycleError::MassDelete(_)) => {}
         other => panic!("expected the tripwire to hold; got {:?}", other.is_ok()),
     }
     assert_eq!(
@@ -2735,7 +2735,7 @@ fn held_studio(hub: &HubProcess) -> (Device, Device) {
     for id in roots.iter().take(55) {
         studio.with(|s| s.delete(*id).unwrap());
     }
-    assert!(matches!(studio.try_sync(), Err(CycleError::MassDelete)));
+    assert!(matches!(studio.try_sync(), Err(CycleError::MassDelete(_))));
     (mac, studio)
 }
 
@@ -3141,4 +3141,41 @@ fn the_issuer_refuses_a_switched_off_mac_and_a_reset_hub() {
     let _other = reset_and_reseed(&mut hub);
     let err = client::pairing_code_for(&agent(), &mac.store, &mac.secrets, 0).unwrap_err();
     assert_eq!(err, client::HUB_RESET_SINCE_SEED);
+}
+
+/// E8.7 (D8.17) — a held push says what it would KILL: deleting a 61-node subtree on a
+/// 63-node hub is held (threshold 50), the client's error names the hub's own count —
+/// cascades included — and the status surface shows the same number held.
+#[test]
+fn a_held_push_says_what_it_would_kill() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let root = mac.with(|s| {
+        let (_, r) = s.append_root(promptflow_core::NodeKind::BulletPoint).unwrap();
+        let r = r.new_node.unwrap();
+        for i in 0..60 {
+            let (_, c) = s.append_child(r, promptflow_core::NodeKind::BulletPoint).unwrap();
+            s.set_text(c.new_node.unwrap(), format!("child {i}"), None, None, None).unwrap();
+        }
+        r
+    });
+    typed(&mac, "a leaf");
+    typed(&mac, "another leaf");
+    mac.sync_until_sent();
+    assert_eq!(hub.health().live_nodes, 63);
+    tick();
+    mac.with(|s| s.delete(root).unwrap());
+    match mac.try_sync() {
+        Err(CycleError::MassDelete(h)) => assert_eq!(h, client::Hold { kills: Some(61), threshold: Some(50) }),
+        other => panic!("not held: {:?}", other.map(|_| ())),
+    }
+    let held: Vec<i64> = hub.stats()["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["held_deletes"].as_i64().unwrap_or(0))
+        .collect();
+    assert!(held.contains(&61), "{held:?}");
+    mac.sync_confirming_deletes();
+    assert_eq!(hub.health().live_nodes, 2);
 }

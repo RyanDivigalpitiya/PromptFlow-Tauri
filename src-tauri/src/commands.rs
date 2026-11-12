@@ -1058,14 +1058,23 @@ pub fn take_join_fold(state: State<StoreState>) -> Result<bool, String> {
     state.lock().unwrap().take_join_fold()
 }
 
+/// The status with a fresh `pending` and conflicts count. ASYNC, off the main thread
+/// (attack-platform minor 5): it takes the store lock, which a sync cycle applying a large
+/// pull can hold for a while — on iOS a main-thread wait there would freeze touch handling
+/// and scene callbacks, and the popover asks every 2 s while it is open.
 #[tauri::command]
-pub fn sync_status(state: State<StoreState>) -> Result<crate::sync::SyncStatus, String> {
-    let store = state.lock().unwrap();
-    let mut s = crate::sync::status();
-    s.pending = store.pending_count();
-    s.conflicts = store.conflict_count();
-    s.conflicts_rev = store.conflicts_rev();
-    Ok(s)
+pub async fn sync_status(app: AppHandle) -> Result<crate::sync::SyncStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<StoreState>();
+        let store = state.lock().unwrap();
+        let mut s = crate::sync::status();
+        s.pending = store.pending_count();
+        s.conflicts = store.conflict_count();
+        s.conflicts_rev = store.conflicts_rev();
+        Ok(s)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// The conflicts list (D8), newest first — whole, so the panel's Copy can write the text
