@@ -18,9 +18,11 @@ use promptflow_core::wire::{
     CONFIRM_MASS_DELETE_HEADER, FIELD_SET, PROTOCOL_VERSION,
 };
 use serde::Serialize;
+pub use crate::pacer::{Flushed, Nudge, Schedule};
+use crate::pacer::{Flush, Pacer, Step};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
 
@@ -59,11 +61,8 @@ pub const HUB_CHANGED_WHILE_JOINING: &str = "The hub changed while this device w
      (it is not the one the Join was checked against). Nothing of it was taken. Leave sync, \
      then join again.";
 
-/// Quiet time after the last commit before a cycle runs, so a typing burst is one push
-/// rather than one per keystroke.
-const DEBOUNCE: Duration = Duration::from_secs(2);
-/// Idle poll. v1 has no push channel; a WebSocket ping is the Phase 5 nicety.
-const IDLE_POLL: Duration = Duration::from_secs(30);
+// The debounce and the idle poll live in `pacer::Schedule` (DESKTOP: 2 s and 15 s). There
+// is no push channel; live updates are Phase 14's long-poll, tried and measured.
 /// Ops per push. Well under Cloudflare's 100 MB body cap with room to spare, and small
 /// enough that the seed of a big outline makes visible progress. A
 /// batch of very long prompts can still pass the hub's own 32 MiB limit; its 413 halves
@@ -167,27 +166,32 @@ fn publish(app: &AppHandle, f: impl FnOnce(&mut SyncStatus)) {
     let _ = app.emit("sync://status", &next);
 }
 
-// MARK: - Waking the thread
-
-pub enum Nudge {
-    /// A local mutation committed — cycle after the debounce.
-    Commit,
-    /// The user asked for a sync now, or changed the configuration.
-    Now,
-    /// Re-send the pending batch ONCE with the mass-delete confirmation header. Only
-    /// ever sent from an explicit user action.
-    ConfirmMassDelete,
-}
+// MARK: - Waking the thread (the triggers themselves are `pacer.rs`)
 
 fn sender() -> &'static Mutex<Option<Sender<Nudge>>> {
     static CELL: OnceLock<Mutex<Option<Sender<Nudge>>>> = OnceLock::new();
     CELL.get_or_init(|| Mutex::new(None))
 }
 
+/// Wake the loop. A no-op when none is running. A nudge that is NOT delivered — no loop, a
+/// closed channel — is dropped only once the sender's lock is released: dropping a `Flush`
+/// runs its `done`, and a `done` that nudges would otherwise deadlock on that lock
+/// (attack-data minor 10).
 pub fn nudge(n: Nudge) {
-    if let Some(tx) = sender().lock().unwrap().as_ref() {
-        let _ = tx.send(n);
-    }
+    let unsent: Option<Nudge> = {
+        let guard = sender().lock().unwrap();
+        match guard.as_ref() {
+            Some(tx) => tx.send(n).err().map(|e| e.0),
+            None => Some(n),
+        }
+    };
+    drop(unsent);
+}
+
+/// Ask the loop to push what is owed before `deadline` (mobile's background flush). `done`
+/// is called exactly once — with `NotRunning` when no loop is there to take it.
+pub fn flush(deadline: Instant, done: impl FnOnce(Flushed) + Send + 'static) {
+    nudge(Nudge::Background(Flush::new(deadline, Box::new(done))));
 }
 
 // MARK: - Configuration
@@ -498,55 +502,145 @@ fn begin(state: &StoreState, secrets: &Secrets) -> Result<Begin, CycleError> {
 
 // MARK: - The thread
 
+/// The desktop's loop (`desktop_setup`).
 pub fn spawn(app: AppHandle) {
+    spawn_with(app, Schedule::DESKTOP);
+}
+
+/// Start the loop on `schedule` — the desktop's, or (Phase 8) mobile's. The poll is
+/// overridden by `PROMPTFLOW_SYNC_POLL_SECS` (5..=600), read once here: the dev and
+/// playground knob, never a user setting.
+pub fn spawn_with(app: AppHandle, schedule: Schedule) {
+    let schedule =
+        schedule.with_poll_override(std::env::var("PROMPTFLOW_SYNC_POLL_SECS").ok().as_deref());
     let (tx, rx) = std::sync::mpsc::channel();
     *sender().lock().unwrap() = Some(tx);
-    std::thread::spawn(move || run(app, rx));
+    std::thread::spawn(move || run(app, rx, schedule));
 }
 
 /// One agent with the loop's timeouts — the thread's, and each Seed / Join preflight's.
 pub fn agent() -> ureq::Agent {
+    agent_with(CONNECT_TIMEOUT, REQUEST_TIMEOUT)
+}
+
+/// An agent whose every request ends within `left` — a background flush's, so no request
+/// can outlive the time iOS gives it (a dead pooled connection would otherwise hang for the
+/// full 60 s).
+pub fn agent_with_deadline(left: Duration) -> ureq::Agent {
+    agent_with(CONNECT_TIMEOUT.min(left), REQUEST_TIMEOUT.min(left))
+}
+
+fn agent_with(connect: Duration, global: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
-        .timeout_connect(Some(CONNECT_TIMEOUT))
-        .timeout_global(Some(REQUEST_TIMEOUT))
+        .timeout_connect(Some(connect))
+        .timeout_global(Some(global))
         .build()
         .new_agent()
 }
 
-fn run(app: AppHandle, rx: Receiver<Nudge>) {
-    let agent = agent();
+/// The thread: a grace, one cycle, then whatever the pacer says — every trigger and every
+/// timing decision is `pacer.rs`'s, and nothing here decides one.
+fn run(app: AppHandle, rx: Receiver<Nudge>, schedule: Schedule) {
+    let mut agent = agent();
+    let mut pacer = Pacer::new(schedule, Instant::now());
 
     // Let the windows load before the first cycle, exactly as the auto-archive sweep
     // does — a cold launch has enough to do.
-    std::thread::sleep(Duration::from_secs(3));
-    cycle(&app, &agent, false);
+    std::thread::sleep(schedule.grace);
+    follow_up(cycle(&app, &agent, false));
+    pacer.ended(Instant::now());
 
     loop {
-        let mut confirm_mass_delete = false;
-        match rx.recv_timeout(IDLE_POLL) {
-            Ok(Nudge::Commit) => {
-                // Coalesce a burst: keep swallowing nudges until the store has been
-                // quiet for the whole debounce.
-                loop {
-                    match rx.recv_timeout(DEBOUNCE) {
-                        Ok(Nudge::Commit) => continue,
-                        Ok(Nudge::ConfirmMassDelete) => {
-                            confirm_mass_delete = true;
-                            break;
-                        }
-                        Ok(Nudge::Now) => break,
-                        Err(RecvTimeoutError::Timeout) => break,
-                        Err(RecvTimeoutError::Disconnected) => return,
-                    }
+        let msg = match pacer.wake_at() {
+            Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Ok(n) => Some(n),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            },
+            None => match rx.recv() {
+                Ok(n) => Some(n),
+                Err(_) => return,
+            },
+        };
+        let now = Instant::now();
+        let step = match msg {
+            Some(n) => pacer.on(n, now),
+            None => pacer.on_timer(now),
+        };
+        match step {
+            Step::Wait => {}
+            Step::Cycle { confirm, fresh_agent } => {
+                if fresh_agent {
+                    agent = self::agent();
                 }
+                follow_up(cycle(&app, &agent, confirm));
+                pacer.ended(Instant::now());
             }
-            Ok(Nudge::Now) => {}
-            Ok(Nudge::ConfirmMassDelete) => confirm_mass_delete = true,
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+            Step::Flush(f) => {
+                let result = flush_now(&app, f.deadline());
+                pacer.ended(Instant::now());
+                f.finish(result);
+            }
         }
-        cycle(&app, &agent, confirm_mass_delete);
     }
+}
+
+/// The three cases where the loop goes again at once — still a `Now` on its own channel,
+/// queued behind whatever is already waiting, exactly as when `cycle` sent them itself.
+fn follow_up(r: Ran) {
+    if matches!(r, Ran::Done { again: true } | Ran::Abandoned | Ran::StaleHold) {
+        nudge(Nudge::Now);
+    }
+}
+
+/// A background flush (see `pacer::flush_loop`): rounds of the ordinary `cycle` — so the
+/// keychain is read outside the lock, the status is published and a phase change announced
+/// exactly as for any cycle — each on an agent capped to the time left, for as long as this
+/// device may push and has something queued (read under a brief lock on THIS thread, never
+/// the main one). Never with the mass-delete confirmation.
+fn flush_now(app: &AppHandle, deadline: Instant) -> Flushed {
+    let Some(state) = app.try_state::<StoreState>() else {
+        return Flushed::NotRunning;
+    };
+    crate::pacer::flush_loop(
+        deadline,
+        Instant::now,
+        || {
+            let store = state.lock().unwrap();
+            store.may_push().is_some() && store.pending_count() > 0
+        },
+        |left| flush_round(cycle(app, &agent_with_deadline(left), false)),
+    )
+}
+
+/// What one flush round's cycle means for the flush (attack-data minor 8): more to do now →
+/// go again; the configuration moved under it or a stale hold → go again (the next round
+/// re-reads whether anything may be pushed); a failure or a 428 → stop with the reason;
+/// switched off or stopped → nothing more to send.
+fn flush_round(r: Ran) -> Result<bool, String> {
+    match r {
+        Ran::Done { again } => Ok(again),
+        Ran::Abandoned | Ran::StaleHold => Ok(true),
+        Ran::Failed(e) => Err(e),
+        Ran::Held => Err("held: deletions wait for a confirmation".into()),
+        Ran::Off | Ran::Stopped => Ok(false),
+    }
+}
+
+/// How one `cycle` went — what the thread and a flush decide on.
+#[derive(Debug, PartialEq)]
+enum Ran {
+    Done { again: bool },
+    Failed(String),
+    /// A mass-delete hold, shown.
+    Held,
+    /// NeedsAttention: a hub this device does not know.
+    Stopped,
+    Abandoned,
+    /// Not configured, or switched off.
+    Off,
+    /// A mass-delete hold weighed under a configuration that has since changed.
+    StaleHold,
 }
 
 /// Tell every window the configuration changed (a Seed, a Join, a Leave, a toggle, a
@@ -570,9 +664,9 @@ pub fn reset_status(app: &AppHandle, configured: bool) {
     });
 }
 
-fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
+fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) -> Ran {
     let Some(state) = app.try_state::<StoreState>() else {
-        return;
+        return Ran::Off;
     };
     let (configured, before) = {
         let store = state.lock().unwrap();
@@ -592,7 +686,7 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
             s.notice = None;
             s.attention = None;
         });
-        return;
+        return Ran::Off;
     }
     // The keychain is read OUTSIDE the store lock: it spawns a process.
     let secrets = Secrets::from_keychain();
@@ -632,14 +726,13 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
                 s.configured = false;
                 s.syncing = false;
             });
-            return;
+            return Ran::Off;
         }
         Err(CycleError::Abandoned) => {
             // The configuration moved under the cycle; whoever moved it has already
-            // reset the status. Go again under the new one.
+            // reset the status. Go again under the new one (the thread's `follow_up`).
             publish(app, |s| s.syncing = false);
-            nudge(Nudge::Now);
-            return;
+            return Ran::Abandoned;
         }
         Err(CycleError::NeedsAttention(reason)) => {
             publish(app, |s| {
@@ -647,15 +740,14 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
                 s.error = Some(reason.clone());
                 s.attention = Some(reason);
             });
-            return;
+            return Ran::Stopped;
         }
         Err(CycleError::MassDelete) if !effects.show_mass_delete => {
             // Held under a configuration that has since changed (a Leave, a Join, a
             // switch): the reset that change made stands, and the next cycle weighs the
-            // queue as it now is.
+            // queue as it now is (`follow_up` goes again).
             publish(app, |s| s.syncing = false);
-            nudge(Nudge::Now);
-            return;
+            return Ran::StaleHold;
         }
         Err(CycleError::MassDelete) => {
             let pending_deletes = state.lock().unwrap().outbox_delete_count();
@@ -669,21 +761,18 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
                     if pending_deletes == 1 { "" } else { "s" }
                 ));
             });
-            return;
+            return Ran::Held;
         }
         Err(CycleError::Failed(e)) => {
             publish(app, |s| {
                 s.syncing = false;
                 s.failures = s.failures.saturating_add(1);
-                s.error = Some(e);
+                s.error = Some(e.clone());
             });
-            return;
+            return Ran::Failed(e);
         }
     };
 
-    if c.come_back_now {
-        nudge(Nudge::Now);
-    }
     let pending = state.lock().unwrap().pending_count();
     publish(app, |s| {
         s.syncing = false;
@@ -695,6 +784,9 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
         s.pending = pending;
         s.notice = c.notice;
     });
+    Ran::Done {
+        again: c.come_back_now,
+    }
 }
 
 /// What the thread does around a cycle besides publishing its outcome.
@@ -1686,6 +1778,51 @@ fn urlencode(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::model::{NodeKind, NodeRec};
+
+    /// attack-data minor 8: a flush runs the ordinary `cycle` and reads its outcome — more
+    /// to do, or a configuration that moved under it, goes again; a failure or a hold stops
+    /// with a reason; off or stopped has nothing more to send.
+    #[test]
+    fn a_flush_round_reads_the_cycle_it_ran() {
+        assert_eq!(flush_round(Ran::Done { again: true }), Ok(true));
+        assert_eq!(flush_round(Ran::Done { again: false }), Ok(false));
+        assert_eq!(flush_round(Ran::Abandoned), Ok(true));
+        assert_eq!(flush_round(Ran::StaleHold), Ok(true));
+        assert_eq!(flush_round(Ran::Failed("offline".into())), Err("offline".into()));
+        assert!(flush_round(Ran::Held).is_err());
+        assert_eq!(flush_round(Ran::Off), Ok(false));
+        assert_eq!(flush_round(Ran::Stopped), Ok(false));
+    }
+
+    /// attack-data minor 10: a flush no loop takes — none running, or a loop whose thread
+    /// has gone (its channel closed, so the send fails and hands the flush back) — is
+    /// dropped, and its `done` runs, only after the sender's lock is released, so a `done`
+    /// that nudges cannot deadlock. Both cases in ONE test: the second installs a closed
+    /// channel in the process-wide sender, and no other unit test nudges.
+    #[test]
+    fn an_undelivered_flush_reports_without_holding_the_lock() {
+        fn flush_and_wait() -> Option<Flushed> {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                flush(Instant::now(), move |r| {
+                    nudge(Nudge::Now); // takes the sender's lock again
+                    let _ = tx.send(r);
+                });
+            });
+            rx.recv_timeout(Duration::from_secs(5)).ok()
+        }
+        assert_eq!(flush_and_wait(), Some(Flushed::NotRunning), "no loop at all");
+        let (dead_tx, dead_rx) = std::sync::mpsc::channel::<Nudge>();
+        drop(dead_rx);
+        *sender().lock().unwrap() = Some(dead_tx);
+        let got = flush_and_wait();
+        // Judged BEFORE the sender is touched again: had `done` deadlocked, its thread
+        // would still hold the lock, and taking it here would hang the whole suite.
+        assert_eq!(got, Some(Flushed::NotRunning), "a loop that is gone: done ran, and did not deadlock");
+        if let Ok(mut s) = sender().try_lock() {
+            *s = None;
+        }
+    }
     use crate::persist::OutboxRow;
     use promptflow_core::wire::WireNode;
 

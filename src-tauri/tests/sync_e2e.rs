@@ -2289,3 +2289,117 @@ fn a_template_save_that_loses_is_kept() {
     assert_eq!((c[0].record.as_str(), c[0].cause.as_str(), c[0].lost_text.as_str(), c[0].lost_note.as_str()), ("template", "replaced", "Plan", "mac's body"));
     assert!(kept(&studio).is_empty());
 }
+
+// MARK: - The background flush (Phase 5.2), driving the real cycle
+
+/// A flush of `dev` with `budget` left — `pacer::flush_loop` over the real `run_cycle`, each
+/// round on an agent capped to the time left, exactly as the loop's `Background` step does
+/// (minus the AppHandle). Returns how it ended and how many rounds it ran.
+fn flush(dev: &Device, budget: Duration) -> (promptflow_tauri_lib::pacer::Flushed, usize) {
+    use std::time::Instant;
+    let rounds = std::cell::Cell::new(0);
+    let r = promptflow_tauri_lib::pacer::flush_loop(
+        Instant::now() + budget,
+        Instant::now,
+        || dev.with(|s| s.may_push().is_some() && s.pending_count() > 0),
+        |left| {
+            rounds.set(rounds.get() + 1);
+            run_cycle(&client::agent_with_deadline(left), &dev.store, &dev.secrets, false)
+                .map(|c| c.come_back_now)
+                .map_err(|(e, _)| format!("{e:?}"))
+        },
+    );
+    (r, rounds.get())
+}
+
+/// More than one push batch (500) drains in ONE flush: the cycle says "come back now"
+/// after a full batch, and the flush goes round again while time is left.
+#[test]
+fn a_flush_drains_more_than_one_batch() {
+    use promptflow_tauri_lib::pacer::Flushed;
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let recs: Vec<promptflow_core::NodeRec> = (0..501)
+        .map(|i| {
+            promptflow_core::NodeRec::new(
+                format!("node {i}"),
+                promptflow_core::NodeKind::BulletPoint,
+                None,
+                i * 1024,
+            )
+        })
+        .collect();
+    mac.with(|s| s.insert_tree(recs).unwrap());
+    assert_eq!(mac.with(|s| s.pending_count()), 501);
+    let (r, rounds) = flush(&mac, Duration::from_secs(30));
+    assert_eq!(r, Flushed::Sent);
+    assert!(rounds >= 2, "two batches, one flush ({rounds} rounds)");
+    assert_eq!(mac.with(|s| s.pending_count()), 0);
+    assert_eq!(hub.health().live_nodes, 501);
+}
+
+/// Too little time left to start a cycle: nothing is sent, and the queue is intact.
+#[test]
+fn a_flush_past_its_deadline_sends_nothing() {
+    use promptflow_tauri_lib::pacer::Flushed;
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    typed(&mac, "owed");
+    let (r, rounds) = flush(&mac, Duration::from_secs(1));
+    assert_eq!((r, rounds), (Flushed::OutOfTime, 0));
+    assert_eq!(mac.with(|s| s.pending_count()), 1, "still owed");
+    assert_eq!(hub.health().live_nodes, 0);
+}
+
+/// A device waiting for its first pull after a Join may not push — so it has nothing to
+/// flush, whatever it typed since the wipe.
+#[test]
+fn a_join_pending_store_flushes_nothing() {
+    use promptflow_tauri_lib::pacer::Flushed;
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    typed(&mac, "the outline");
+    mac.sync();
+    let ipad = Device::fresh("ipad", &hub.url);
+    ipad.join().unwrap();
+    assert_eq!(ipad.phase(), SyncPhase::JoinPending);
+    typed(&ipad, "typed while joining");
+    assert_eq!(ipad.with(|s| s.pending_count()), 1);
+    let (r, rounds) = flush(&ipad, Duration::from_secs(30));
+    assert_eq!((r, rounds), (Flushed::Idle, 0));
+    assert_eq!(ipad.with(|s| s.pending_count()), 1, "held until the bootstrap lands");
+}
+
+/// A hub that accepts the connection and never answers (a dead pooled connection looks
+/// the same): the flush fails WITHIN its budget, because every request of a flush round is
+/// capped to the time left — not after the loop's ordinary 60 s.
+#[test]
+fn a_flush_to_an_unreachable_hub_fails_within_its_budget() {
+    use promptflow_tauri_lib::pacer::Flushed;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            match stream {
+                Ok(s) => held.push(s), // accept, read nothing, answer nothing
+                Err(_) => return,
+            }
+        }
+    });
+    let mac = Device::fresh("mac", &url);
+    mac.with(|s| {
+        s.set_setting(MODE_KEY, "seed").unwrap();
+        s.set_setting(SEEDED_KEY, "1").unwrap();
+        s.set_setting(HUB_ID_KEY, "a-hub-that-never-answers").unwrap();
+        s.set_sync_enabled(true).unwrap();
+    });
+    typed(&mac, "owed");
+    let started = std::time::Instant::now();
+    let (r, rounds) = flush(&mac, Duration::from_secs(4));
+    let took = started.elapsed();
+    assert!(matches!(r, Flushed::Failed(_)), "{r:?}");
+    assert_eq!(rounds, 1);
+    assert!(took < Duration::from_secs(7), "failed within the budget, not the 60 s default: {took:?}");
+    assert_eq!(mac.with(|s| s.pending_count()), 1, "nothing was lost");
+}

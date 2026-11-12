@@ -6,6 +6,7 @@ mod model;
 mod persist;
 pub mod seed;
 pub mod templates;
+pub mod pacer;
 pub mod store;
 pub mod sync;
 
@@ -183,6 +184,18 @@ mod tests {
             PathBuf::from("/data/leaf.sqlite")
         );
         assert_eq!(resolve_store_path(None, Some("/data".into()), default), default());
+    }
+
+    /// Every local change this file announces — the menu bar's Undo / Redo, the
+    /// auto-archive sweep — goes through `commands::broadcast_local`, which also nudges the
+    /// sync loop. A bare emit here reaches every window and the hub only at the next poll
+    /// (the menu's ⌘Z did, until 5.2).
+    #[test]
+    fn this_file_emits_no_delta_of_its_own() {
+        let src = include_str!("lib.rs");
+        let bare = concat!(".emit(\"store://", "delta\"");
+        assert!(!src.contains(bare), "lib.rs emits a delta itself: use commands::broadcast_local");
+        assert!(src.matches("commands::broadcast_local(").count() >= 3, "undo, redo and the sweep");
     }
 }
 
@@ -449,11 +462,8 @@ fn desktop_setup(app: &mut tauri::App, path: std::path::PathBuf) -> tauri::Resul
             return; // backup failed ⇒ delete nothing
         };
         if let Ok(delta) = store.delete_archived(&units) {
-            if !delta.ops.is_empty() {
-                let mut d = delta;
-                d.origin = "auto-archive".into();
-                let _ = handle.emit("store://delta", &d);
-            }
+            // A local change like any other: broadcast, and the loop pushes it ~2 s later.
+            commands::broadcast_local(&handle, delta, "auto-archive");
         }
     });
 
@@ -519,22 +529,14 @@ fn desktop_setup(app: &mut tauri::App, path: std::path::PathBuf) -> tauri::Resul
         "pf-undo" => {
             if let Some(state) = app.try_state::<StoreState>() {
                 if let Ok(delta) = state.lock().unwrap().undo() {
-                    if !delta.ops.is_empty() {
-                        let mut d = delta;
-                        d.origin = "undo".into();
-                        let _ = app.emit("store://delta", &d);
-                    }
+                    commands::broadcast_local(app, delta, "undo");
                 }
             }
         }
         "pf-redo" => {
             if let Some(state) = app.try_state::<StoreState>() {
                 if let Ok(delta) = state.lock().unwrap().redo() {
-                    if !delta.ops.is_empty() {
-                        let mut d = delta;
-                        d.origin = "redo".into();
-                        let _ = app.emit("store://delta", &d);
-                    }
+                    commands::broadcast_local(app, delta, "redo");
                 }
             }
         }

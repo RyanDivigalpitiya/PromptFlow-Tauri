@@ -6,9 +6,13 @@ use uuid::Uuid;
 
 pub type StoreState = Mutex<Store>;
 
-/// Broadcast a mutation's delta to EVERY window (the caller included — each window's
-/// mirror applies deltas uniformly, keyed by `rev`). No-op mutations don't broadcast.
-fn emit_delta(app: &AppHandle, mut delta: Delta, origin: &str) {
+/// Broadcast a LOCAL mutation's delta to EVERY window (the caller included — each
+/// window's mirror applies deltas uniformly, keyed by `rev`), and nudge the sync loop. The
+/// ONE way a local change is announced — a command's, the menu bar's Undo / Redo, the
+/// auto-archive sweep's — so none of them reaches the hub only at the next poll (the menu's
+/// ⌘Z used to: it emitted the delta itself and never nudged). No-op mutations don't
+/// broadcast. `lib.rs` is pinned to emit no delta of its own.
+pub fn broadcast_local(app: &AppHandle, mut delta: Delta, origin: &str) {
     if delta.ops.is_empty() {
         return;
     }
@@ -19,6 +23,10 @@ fn emit_delta(app: &AppHandle, mut delta: Delta, origin: &str) {
     // reaches here — nudging on that would be the shape of a sync loop even though its
     // outbox is empty by construction.
     crate::sync::nudge(crate::sync::Nudge::Commit);
+}
+
+fn emit_delta(app: &AppHandle, delta: Delta, origin: &str) {
+    broadcast_local(app, delta, origin);
 }
 
 fn run_mutation(
