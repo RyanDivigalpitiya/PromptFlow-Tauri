@@ -1069,17 +1069,30 @@ const focusRest = await focusRows();
 // The pane's order is node data the STORE owns: dragging a row's handle commits
 // move_focus(dragged, after) and moves nothing itself (the stub records the invoke and
 // applies nothing, so the pane is still in its rest order for every check below).
-const paneDrag = await (async () => {
-  const handle = fp.locator(".focus-row", { hasText: "All done under here" }).locator(".focus-handle");
+// Drag a row's handle by its title to a y; return the move_focus invokes it produced.
+const dragPaneRow = async (title, toY) => {
+  const before = await fp.evaluate(() => window.__PF_QA_CALLS.length);
+  const handle = fp.locator(".focus-row", { hasText: title }).locator(".focus-handle");
   const from = await handle.boundingBox();
-  const top = await fp.locator(".focus-row").first().boundingBox();
   await fp.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
   await fp.mouse.down();
-  await fp.mouse.move(top.x + 12, top.y + 2, { steps: 8 });
+  await fp.mouse.move(from.x + from.width / 2, toY, { steps: 8 });
   await fp.mouse.up();
   await fp.waitForTimeout(100);
-  return fp.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "move_focus").map((c) => c.args));
-})();
+  return fp.evaluate(
+    (n) => window.__PF_QA_CALLS.slice(n).filter((c) => c.cmd === "move_focus").map((c) => c.args),
+    before,
+  );
+};
+const paneRowBox = (title) => fp.locator(".focus-row", { hasText: title }).boundingBox();
+// The rest order is Example, A lone pinned node, All done under here, Work under a
+// prompt, Prompt then a task, Only a prompt under here (fx1…fx6).
+const paneDrag = await dragPaneRow("All done under here", (await paneRowBox("Example")).y + 2);
+const paneDragMid = await dragPaneRow("Example", (await paneRowBox("Work under a prompt")).y + 2);
+const lastBox = await paneRowBox("Only a prompt under here");
+const paneDragEnd = await dragPaneRow("A lone pinned node", lastBox.y + lastBox.height + 8);
+const ownBox = await paneRowBox("Work under a prompt");
+const paneDragNoop = await dragPaneRow("Work under a prompt", ownBox.y + 3);
 const focusStrays = await fp.evaluate(
   () => document.querySelectorAll(".focus-breadcrumb, .crumb, .crumb-sep").length,
 );
@@ -2496,10 +2509,11 @@ const discBarBack = (await stageBars())[0];
 // and painted shut rather than closing on arrival.
 await discToggle("Hide stages");
 const st1Title = stRec.st1.text;
-await sp.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...stRec.st1, stage: "deploying", isHighlighted: false });
+// As the store sends them: an un-pin clears the place, and a re-pin goes to the bottom.
+await sp.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...stRec.st1, stage: "deploying", isHighlighted: false, focusPosition: null });
 await sp.waitForTimeout(80);
 const discUnpinned = !(await discGeom()).some((g) => g.title === st1Title);
-await sp.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...stRec.st1, stage: "deploying", isHighlighted: true });
+await sp.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...stRec.st1, stage: "deploying", isHighlighted: true, focusPosition: 100 * 1024 });
 await sp.waitForTimeout(30);
 const discRepinned = (await discGeom()).find((g) => g.title === st1Title);
 
@@ -2746,6 +2760,9 @@ const checks = [
   ["parent glyph: the bullet's last child is a pure HUE change (alpha unchanged)", alpha(bulletDone.wedge) === alpha(bulletHalf.wedge)],
   // --- focus pane: the Current Task line ---
   ["focus: dragging a row's handle to the top commits move_focus(that row, null) — and nothing else", paneDrag.length === 1 && paneDrag[0].node === "fx3" && paneDrag[0].after === null],
+  ["focus: …into the middle names the row painted just above the drop as `after`", paneDragMid.length === 1 && paneDragMid[0].node === "fx1" && paneDragMid[0].after === "fx3"],
+  ["focus: …past the last row puts it after the last one", paneDragEnd.length === 1 && paneDragEnd[0].node === "fx2" && paneDragEnd[0].after === "fx6"],
+  ["focus: …and a drop where it already is sends nothing", paneDragNoop.length === 0],
   ["focus: the task is the first LEAF, not the first child", focusRest[0].task === "Child 1"],
   ["focus: …under the pinned node's own accent title", focusRest[0].title === "Example"],
   ["focus: the task is white, the title is not", white(focusRest[0].taskColor) && !white(focusRest[0].titleColor)],

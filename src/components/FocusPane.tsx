@@ -209,7 +209,7 @@ function FocusRow({
   // edit from any window — a note change is never structural.
   const note = firstNoteLine(rec.note);
   return (
-    <div className="focus-row">
+    <div className="focus-row" data-id={id}>
       {/* One title-line-tall box, so the handle and the disc centre on the TITLE rather
           than on the whole row — which grew a stage bar and would otherwise drag them
           down off the name they number. */}
@@ -348,14 +348,21 @@ export function FocusPane() {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
       setMarkerTop(null);
-      const now = focusMembers();
-      const from = now.indexOf(dragId);
+      // Name the drop by what the user SAW: the row painted just above the marker (not
+      // the dragged one), read off the DOM — never an index into a member list that a
+      // delta could have reordered between the last paint and this release.
+      const rows = [...container.querySelectorAll<HTMLElement>(".focus-row")];
+      const ids = rows.map((r) => r.dataset.id ?? "");
+      const from = ids.indexOf(dragId);
       if (from < 0) return; // the row left the pane mid-drag
       const gap = gapAt(ev.clientY);
-      const to = gap > from ? gap - 1 : gap;
-      if (to === from) return;
-      const others = now.filter((id) => id !== dragId);
-      void api.moveFocus(dragId, to === 0 ? null : others[to - 1]);
+      const above = ids.slice(0, gap).filter((id) => id !== dragId);
+      const after = above.length ? above[above.length - 1] : null;
+      const before = from > 0 ? ids[from - 1] : null;
+      if (after === before) return; // dropped where it already is
+      // A peer can un-pin either row mid-gesture; the store then refuses, and the pane
+      // simply stays as the deltas leave it.
+      void api.moveFocus(dragId, after).catch(() => {});
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);

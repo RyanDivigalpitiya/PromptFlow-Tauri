@@ -412,6 +412,66 @@ fn a_focus_reorder_crosses_and_survives_concurrent_typing() {
     assert_eq!(mac.with(|s| s.focus_members()), vec![c, b]);
 }
 
+/// A reorder stamps only what it moves, so it can never revert another device's
+/// concurrent completion (an un-pin) of a DIFFERENT pinned node — every node a reorder
+/// stamps re-sends its whole structure group, which is why it stamps as few as it can.
+#[test]
+fn a_pane_reorder_never_reverts_a_concurrent_completion_of_another_pin() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+    let ids: Vec<Uuid> = ["one", "two", "three"].iter().map(|t| typed(&mac, t)).collect();
+    for id in &ids {
+        mac.with(|s| s.set_highlighted(*id, true).unwrap());
+    }
+    mac.sync();
+    studio.sync();
+
+    tick();
+    studio.with(|s| s.toggle_completed(ids[1]).unwrap()); // done ⇒ un-pinned, on the studio
+    tick();
+    mac.with(|s| s.move_focus(ids[2], None).unwrap()); // later, on the Mac: a reorder
+    mac.sync();
+    studio.sync();
+    mac.sync();
+    for dev in [&mac, &studio] {
+        let n = dev.node(ids[1]).unwrap();
+        assert!(n.is_completed && !n.is_highlighted, "{}: the completion stood", dev.name);
+        assert_eq!(dev.with(|s| s.focus_members()), vec![ids[2], ids[0]], "{}", dev.name);
+    }
+}
+
+/// ⌘Z of a pane reorder restamps only the STRUCTURE group it restores, so it cannot
+/// re-assert this device's stale text over typing another device made in between (an
+/// undo used to stamp both clocks, and the stale text won).
+#[test]
+fn undoing_a_reorder_never_overwrites_remote_typing() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+    let a = typed(&mac, "first");
+    let b = typed(&mac, "second");
+    for id in [a, b] {
+        mac.with(|s| s.set_highlighted(id, true).unwrap());
+    }
+    mac.sync();
+    studio.sync();
+
+    tick();
+    studio.with(|s| s.set_text(b, "typed on the studio".into(), None, None, None).unwrap());
+    tick();
+    mac.with(|s| s.move_focus(b, None).unwrap());
+    tick();
+    mac.with(|s| s.undo().unwrap()); // later than the studio's typing, in wall time
+    studio.sync();
+    mac.sync();
+    studio.sync();
+    for dev in [&mac, &studio] {
+        assert_eq!(dev.node(b).unwrap().text, "typed on the studio", "{}: the typing won", dev.name);
+        assert_eq!(dev.with(|s| s.focus_members()), vec![a, b], "{}: and the undo stood", dev.name);
+    }
+}
+
 /// The first-configuration seed, end to end: a store that predates sync hands its WHOLE
 /// outline over, and a fresh device picks all of it up.
 #[test]

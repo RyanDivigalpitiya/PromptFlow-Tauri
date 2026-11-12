@@ -102,6 +102,24 @@ impl WireNode {
         self.updated_at = src.updated_at;
     }
 
+    /// Whether `self` and `other` agree on every CONTENT field, clocks aside. Defined
+    /// through `take_content`, so it can never drift from the group's membership.
+    pub fn same_content(&self, other: &WireNode) -> bool {
+        let mut x = self.clone();
+        x.take_content(other);
+        x.updated_at = self.updated_at;
+        x == *self
+    }
+
+    /// Whether `self` and `other` agree on every STRUCTURE field, clocks aside (through
+    /// `take_structure`, for the same reason).
+    pub fn same_structure(&self, other: &WireNode) -> bool {
+        let mut x = self.clone();
+        x.take_structure(other);
+        x.structure_updated_at = self.structure_updated_at;
+        x == *self
+    }
+
     /// Copy the STRUCTURE group (and its clock) out of `src`.
     pub fn take_structure(&mut self, src: &WireNode) {
         self.parent = src.parent;

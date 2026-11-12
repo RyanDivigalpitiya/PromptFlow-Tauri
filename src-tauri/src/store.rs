@@ -35,27 +35,43 @@ fn stamp_both(r: &mut NodeRec) {
 /// Undo and redo restore whole node IMAGES verbatim, so without this a restored node
 /// would arrive carrying its PRE-EDIT clocks — older than the state every other device
 /// already holds, which makes it lose the very next merge and the undo silently
-/// un-undoes itself (test T8). Stamp BOTH clocks: an undo is a fresh assertion about the
-/// whole node, whichever fields it happens to move. `created_at` is identity rather than
-/// a clock and is left alone.
+/// un-undoes itself (test T8). So each clock GROUP the restore actually changes is
+/// stamped now, and a group it leaves as it is keeps the LIVE node's clock — never the
+/// image's older one. Stamping both regardless (as this once did) let ⌘Z of a pane
+/// reorder, a stage click or a completion re-assert this device's stale TEXT over typing
+/// another device had made since. A node that appears (an undone delete) gets both.
+/// `created_at` is identity rather than a clock and is left alone.
 ///
 /// The undo ENTRY's own images are not touched — each application re-stamps at its own
 /// instant, so undo → redo → undo works, and a step still sitting on the stack keeps the
 /// clocks it was recorded with.
 fn restamped(
     images: impl Iterator<Item = (Uuid, Option<NodeRec>)>,
+    live: impl Fn(Uuid) -> Option<NodeRec>,
 ) -> Vec<(Uuid, Option<NodeRec>)> {
+    use promptflow_core::wire::WireNode;
     let now = now_ms();
     images
         .map(|(id, img)| {
-            (
-                id,
-                img.map(|mut r| {
-                    r.updated_at = now;
-                    r.structure_updated_at = now;
-                    r
-                }),
-            )
+            let img = img.map(|mut r| {
+                match live(id) {
+                    None => {
+                        r.updated_at = now;
+                        r.structure_updated_at = now;
+                    }
+                    Some(cur) => {
+                        let (w, c) = (WireNode::from(&r), WireNode::from(&cur));
+                        r.updated_at = if w.same_content(&c) { cur.updated_at } else { now };
+                        r.structure_updated_at = if w.same_structure(&c) {
+                            cur.structure_updated_at
+                        } else {
+                            now
+                        };
+                    }
+                }
+                r
+            });
+            (id, img)
         })
         .collect()
 }
@@ -410,16 +426,20 @@ impl Store {
     }
 
     fn commit(&mut self, coalesce: Option<CoalesceKey>) -> Result<Delta, String> {
-        self.commit_with(coalesce, Vec::new())
+        let enqueue = self.sync_enabled;
+        self.commit_with(coalesce, Vec::new(), enqueue)
     }
 
     /// `commit`, plus settings written in the SAME SQLite transaction as the nodes — for
     /// a one-time step whose done-flag must never be recorded without its writes (or the
-    /// writes without the flag). The settings are written only if the commit writes nodes.
+    /// writes without the flag) — and a say over whether the change is queued for the hub
+    /// (a local-only adjustment passes false). The settings are written only if the
+    /// commit writes nodes.
     fn commit_with(
         &mut self,
         coalesce: Option<CoalesceKey>,
         settings: Vec<(String, String)>,
+        enqueue: bool,
     ) -> Result<Delta, String> {
         let tx = self.tx.take().expect("commit without begin");
         let mut changes: Vec<Change> = Vec::new();
@@ -445,7 +465,7 @@ impl Store {
         let journal_deletes = self.journal_deletes();
         let mut plan = persist::ApplyPlan::local(
             changes.iter().map(|c| (c.id, c.after.as_ref())).collect(),
-            self.sync_enabled,
+            enqueue,
             journal_deletes,
         );
         plan.settings = settings;
@@ -515,7 +535,10 @@ impl Store {
         let Some(entry) = self.undo_stack.pop() else {
             return Ok(self.empty_delta());
         };
-        let images = restamped(entry.changes.iter().map(|c| (c.id, c.before.clone())));
+        let images = restamped(
+            entry.changes.iter().map(|c| (c.id, c.before.clone())),
+            |id| self.nodes.get(&id).cloned(),
+        );
         // Persist BEFORE touching memory, so a failed write leaves the store exactly as
         // it was. Mutating first would strand the popped entry (never pushed to redo)
         // AND move the tree without bumping `rev` or emitting a delta — a silent,
@@ -551,7 +574,10 @@ impl Store {
         let Some(entry) = self.redo_stack.pop() else {
             return Ok(self.empty_delta());
         };
-        let images = restamped(entry.changes.iter().map(|c| (c.id, c.after.clone())));
+        let images = restamped(
+            entry.changes.iter().map(|c| (c.id, c.after.clone())),
+            |id| self.nodes.get(&id).cloned(),
+        );
         // Persist before mutating — see the note in `undo`.
         let journal_deletes = self.journal_deletes();
         if let Err(e) = persist::apply_plan(
@@ -1209,13 +1235,13 @@ impl Store {
 
     /// Reorder the focus pane: put pinned `node` right after pinned `after`, or at the
     /// top when `after` is None. One commit, so one ⌘Z; a move that changes nothing emits
-    /// nothing. Normally ONE node is stamped — it takes the midpoint of its new
-    /// neighbours, or one GAP past the end — so a reorder cannot carry a stale structure
-    /// group over a concurrent move or completion of any OTHER pinned node on another
-    /// device. Only when that is impossible (a neighbour pinned by a peer that predates
-    /// positions, or a gap worn down to nothing) does it renumber every member to
-    /// (i+1)·GAP in display order, stamping STRUCTURE on each one it changes — the same
-    /// rule gap exhaustion follows for sibling positions (T7).
+    /// nothing. It stamps as FEW nodes as it can, because every node it stamps re-sends
+    /// its whole structure group — and on another device that would revert a concurrent
+    /// completion, stage click or move of that node. Normally only the moved node: the
+    /// midpoint of its new neighbours, or a GAP past an end. A neighbour above with no
+    /// position (an older peer's pin) positions just the unpositioned members down to the
+    /// drop; a tie or a worn gap re-spaces only the smallest window around the drop that
+    /// has room. Never the whole pane, and never a node whose position does not change.
     pub fn move_focus(
         &mut self,
         node: Uuid,
@@ -1238,50 +1264,95 @@ impl Store {
         if target == members {
             return Ok((self.empty_delta(), MutationOut::default()));
         }
-        let pos = |id: &Uuid| self.nodes[id].focus_position;
-        let prev = at.checked_sub(1).map(|i| pos(&others[i]));
-        let next = others.get(at).map(pos);
-        // A positioned node sorts before every unpositioned one, so "after the last
-        // positioned member" and "first of all, when none has a position" need no other
-        // node to change.
-        let slot = match (prev, next) {
-            (None, None) | (None, Some(None)) => Some(GAP),
-            (None, Some(Some(n))) => Some(n - GAP),
-            (Some(Some(p)), None) | (Some(Some(p)), Some(None)) => Some(p + GAP),
-            (Some(Some(p)), Some(Some(n))) if n - p >= 2 => Some(p + (n - p) / 2),
-            _ => None,
-        };
+        let writes = self.focus_slot_writes(&target, at);
         self.begin();
-        match slot {
-            Some(position) => self.edit(node, |r| {
-                r.focus_position = Some(position);
-                stamp_structure(r);
-            }),
-            None => {
-                for (i, id) in target.iter().enumerate() {
-                    let want = Some((i as i64 + 1) * GAP);
-                    if self.nodes[id].focus_position != want {
-                        self.edit(*id, |r| {
-                            r.focus_position = want;
-                            stamp_structure(r);
-                        });
-                    }
-                }
+        for (id, position) in writes {
+            if id == node || self.nodes[&id].focus_position != Some(position) {
+                self.edit(id, |r| {
+                    r.focus_position = Some(position);
+                    stamp_structure(r);
+                });
             }
         }
         let delta = self.commit(None)?;
         Ok((delta, MutationOut::default()))
     }
 
+    /// The positions `move_focus` writes to land `target[at]` where `target` says, as few
+    /// as possible. A positioned node sorts before every unpositioned one, so "after the
+    /// last positioned member" and "first, when none has a position" need nobody else.
+    fn focus_slot_writes(&self, target: &[Uuid], at: usize) -> Vec<(Uuid, i64)> {
+        let node = target[at];
+        let pos = |i: usize| -> Option<i64> {
+            if i == at {
+                None
+            } else {
+                self.nodes[&target[i]].focus_position
+            }
+        };
+        let prev = at.checked_sub(1).map(pos);
+        let next = (at + 1 < target.len()).then(|| pos(at + 1));
+        match (prev, next) {
+            (None, None) | (None, Some(None)) => vec![(node, GAP)],
+            (None, Some(Some(n))) => vec![(node, n - GAP)],
+            (Some(Some(p)), None) | (Some(Some(p)), Some(None)) => vec![(node, p + GAP)],
+            (Some(Some(p)), Some(Some(n))) if n - p >= 2 => vec![(node, p + (n - p) / 2)],
+            (Some(None), _) => {
+                // Dropped below a member with no position: position the unpositioned
+                // members from the first of them down to the drop, after the last
+                // positioned one. Unpositioned members below the drop stay as they are.
+                let first = (0..at).find(|&i| pos(i).is_none()).unwrap_or(at);
+                let base = first.checked_sub(1).and_then(pos).unwrap_or(0);
+                (first..=at)
+                    .enumerate()
+                    .map(|(k, i)| (target[i], base + (k as i64 + 1) * GAP))
+                    .collect()
+            }
+            _ => {
+                // A tie or a worn gap between two positioned neighbours: widen a window
+                // around the drop until the positions at its edges leave room, and
+                // re-space only what is inside it. The window never reaches into the
+                // unpositioned tail, and an edge that runs off the end is open.
+                let last_positioned = (0..target.len())
+                    .rev()
+                    .find(|&i| i == at || pos(i).is_some())
+                    .unwrap_or(at);
+                let mut k = 1;
+                loop {
+                    let first = at.saturating_sub(k);
+                    let last = (at + k).min(last_positioned);
+                    let below = first.checked_sub(1).and_then(pos);
+                    let above = (last + 1 < target.len()).then(|| pos(last + 1)).flatten();
+                    let steps = (last - first + 2) as i64;
+                    let (a, b) = match (below, above) {
+                        (Some(a), Some(b)) => (a, b),
+                        (Some(a), None) => (a, a + steps * GAP),
+                        (None, Some(b)) => (b - steps * GAP, b),
+                        (None, None) => (0, steps * GAP),
+                    };
+                    if b - a >= steps * 2 {
+                        return (first..=last)
+                            .enumerate()
+                            .map(|(j, i)| (target[i], a + (b - a) * (j as i64 + 1) / steps))
+                            .collect();
+                    }
+                    k += 1;
+                }
+            }
+        }
+    }
+
     /// ONE-TIME, per store: turn this device's old per-device pane order (the
     /// `pf.focusOrder` list the frontend kept in LocalStorage, passed in by the first
     /// window to load) into positions on the pinned nodes. The ids it names that are
     /// still pinned come first, in its order; every other pinned node follows in pane
-    /// order. Only nodes WITHOUT a position are written — a position already here (from a
-    /// pin made since, or from another device) is never restamped, so the migration can
-    /// never carry a stale structure group over anything newer. The done-flag lands in the
-    /// same transaction as the positions, and the step leaves no undo entry: ⌘Z must not
-    /// be able to un-migrate. Every later call is a no-op, from any window.
+    /// order. Only nodes WITHOUT a position are written, and it moves NO clock and queues
+    /// nothing: the positions ride each node's existing structure clock, so on a store
+    /// that syncs they tie with the hub's copy and lose to it (the device converges on the
+    /// shared order, never pushes its stale local one over newer edits), while on the
+    /// planned path — migrate, then Seed an empty hub — they travel whole with the seed.
+    /// The done-flag lands in the same transaction as the positions, and the step leaves
+    /// no undo entry: ⌘Z must not be able to un-migrate. Every later call is a no-op.
     pub fn migrate_focus_order(&mut self, legacy: &[Uuid]) -> Result<Delta, String> {
         if self.get_setting(FOCUS_ORDER_MIGRATED).is_some() {
             return Ok(self.empty_delta());
@@ -1308,14 +1379,12 @@ impl Store {
         for id in &unpositioned {
             next += GAP;
             let position = next;
-            self.edit(*id, |r| {
-                r.focus_position = Some(position);
-                stamp_structure(r);
-            });
+            self.edit(*id, |r| r.focus_position = Some(position));
         }
         let delta = self.commit_with(
             None,
             vec![(FOCUS_ORDER_MIGRATED.to_string(), "1".to_string())],
+            false,
         )?;
         self.drop_history_touching(&unpositioned.into_iter().collect());
         Ok(Delta {
@@ -3141,27 +3210,28 @@ mod tests {
     /// arrives older than the state the hub already holds, loses the next merge, and the
     /// undo un-undoes itself.
     #[test]
-    fn undo_and_redo_restamp_both_clocks() {
+    fn undo_and_redo_restamp_the_group_they_restore() {
         let mut s = mem_store();
         let (_, a) = s.append_root(NodeKind::BulletPoint).unwrap();
         let a = a.new_node.unwrap();
         s.set_text(a, "first".into(), None, None, None).unwrap();
-        // A second, non-coalescing step so there is something to undo back to.
+        // A second, non-coalescing step so there is something to undo back to: a kind
+        // change, which is a STRUCTURE-group step.
         s.set_kind(a, NodeKind::Checkbox).unwrap();
 
         let old = age(&mut s, &[a]);
         s.undo().unwrap();
         let (content, structure) = clocks(&s, a);
         assert_eq!(s.get(a).unwrap().kind, NodeKind::BulletPoint);
-        assert!(content > old, "undo must restamp the content clock");
-        assert!(structure > old, "undo must restamp the structure clock");
+        assert!(structure > old, "undo must restamp the group it restores (T8)");
+        assert_eq!(content, old, "...and only that group: the text was not touched");
 
         let old2 = age(&mut s, &[a]);
         s.redo().unwrap();
         let (content2, structure2) = clocks(&s, a);
         assert_eq!(s.get(a).unwrap().kind, NodeKind::Checkbox);
-        assert!(content2 > old2, "redo must restamp the content clock");
-        assert!(structure2 > old2, "redo must restamp the structure clock");
+        assert!(structure2 > old2, "redo must restamp the group it restores");
+        assert_eq!(content2, old2);
     }
 
     /// An undo that RE-CREATES a deleted node is the case the restamp exists for: the
@@ -3342,28 +3412,68 @@ mod tests {
     }
 
     #[test]
-    fn a_focus_renumber_stamps_structure_on_every_member_it_changes() {
+    fn a_drop_below_an_unpositioned_pin_places_only_the_unpositioned_run() {
         let mut s = mem_store();
         let ids = pinned_roots(&mut s, 3);
-        // A neighbour pinned by a peer that predates positions has none to sit beside.
+        // ids[1] was pinned by a peer that predates positions: it sorts after the rest.
         s.nodes.get_mut(&ids[1]).unwrap().focus_position = None;
         assert_eq!(s.focus_members(), vec![ids[0], ids[2], ids[1]], "unpositioned sorts last");
         let old = age(&mut s, &ids);
         s.move_focus(ids[0], Some(ids[1])).unwrap();
         assert_eq!(s.focus_members(), vec![ids[2], ids[1], ids[0]]);
-        assert_eq!(focus_positions(&s, &[ids[2], ids[1], ids[0]]), vec![Some(GAP), Some(2 * GAP), Some(3 * GAP)]);
-        for id in &ids {
-            assert!(clocks(&s, *id).1 > old, "every renumbered member is stamped");
-        }
-        // A gap worn down to nothing renumbers too — and a member already at its slot
-        // is left alone.
-        s.nodes.get_mut(&ids[2]).unwrap().focus_position = Some(GAP);
-        s.nodes.get_mut(&ids[1]).unwrap().focus_position = Some(GAP + 1);
+        assert_eq!(clocks(&s, ids[2]), (old, old), "a positioned member above is never touched");
+        assert_eq!(focus_positions(&s, &[ids[1], ids[0]]), vec![Some(4 * GAP), Some(5 * GAP)]);
+        assert!(clocks(&s, ids[1]).1 > old && clocks(&s, ids[0]).1 > old);
+    }
+
+    #[test]
+    fn a_tie_or_worn_gap_respaces_only_the_window_around_the_drop() {
+        let mut s = mem_store();
+        let ids = pinned_roots(&mut s, 6);
+        // Two pins collided on one position (two devices pinned while offline), far from
+        // the top and the bottom of the pane.
+        let set = |s: &mut Store, i: usize, p: i64| s.nodes.get_mut(&ids[i]).unwrap().focus_position = Some(p);
+        set(&mut s, 2, 3 * GAP);
+        set(&mut s, 3, 3 * GAP);
+        let members = s.focus_members();
+        let (lo, hi) = (members[2], members[3]); // the tied pair, in id order
         let old = age(&mut s, &ids);
-        s.move_focus(ids[0], Some(ids[2])).unwrap();
-        assert_eq!(s.focus_members(), vec![ids[2], ids[0], ids[1]]);
-        assert_eq!(clocks(&s, ids[2]).1, old, "already at (0+1)·GAP: untouched");
-        assert!(clocks(&s, ids[0]).1 > old && clocks(&s, ids[1]).1 > old);
+        s.move_focus(ids[5], Some(lo)).unwrap();
+        let after = s.focus_members();
+        assert_eq!(after[2..5], [lo, ids[5], hi], "the drop lands between the tied pair");
+        let stamped: Vec<Uuid> = ids.iter().copied().filter(|id| clocks(&s, *id).1 > old).collect();
+        assert!(stamped.contains(&ids[5]));
+        assert!(stamped.len() <= 3, "a local window, never the pane: {} stamped", stamped.len());
+        assert_eq!(clocks(&s, ids[0]), (old, old), "the far end of the pane is untouched");
+        // Strictly increasing afterwards, so the next drop anywhere is a midpoint again.
+        let pos: Vec<i64> = after.iter().map(|id| s.get(*id).unwrap().focus_position.unwrap()).collect();
+        assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
+    }
+
+    #[test]
+    fn undo_stamps_only_the_clock_group_it_restores() {
+        let mut s = mem_store();
+        let a = pinned_roots(&mut s, 2)[0];
+        // A structure-only step (a stage click): its undo must not move the CONTENT clock,
+        // or ⌘Z would re-assert this device's text over typing made elsewhere since.
+        s.set_stage(a, Stage::Testing).unwrap();
+        let old = age(&mut s, &[a]);
+        s.undo().unwrap();
+        let (content, structure) = clocks(&s, a);
+        assert_eq!(content, old, "a structure undo leaves the content clock alone");
+        assert!(structure > old, "and stamps the group it restored (T8)");
+        // And the mirror: a text-only step's undo leaves the STRUCTURE clock alone.
+        s.set_text(a, "retyped".into(), None, None, None).unwrap();
+        let old = age(&mut s, &[a]);
+        s.undo().unwrap();
+        let (content, structure) = clocks(&s, a);
+        assert!(content > old);
+        assert_eq!(structure, old);
+        // An undone DELETE brings the node back with both clocks fresh.
+        s.delete(a).unwrap();
+        s.undo().unwrap();
+        let (content, structure) = clocks(&s, a);
+        assert!(content > old && structure > old);
     }
 
     #[test]
@@ -3381,7 +3491,7 @@ mod tests {
     }
 
     #[test]
-    fn migrate_focus_order_runs_once_and_never_restamps_a_positioned_node() {
+    fn migrate_focus_order_runs_once_and_never_stamps_anything() {
         let mut s = mem_store();
         let ids = pinned_roots(&mut s, 4);
         let (_, loose) = s.append_root(NodeKind::BulletPoint).unwrap();
@@ -3398,7 +3508,9 @@ mod tests {
         let d = s.migrate_focus_order(&legacy).unwrap();
         assert_eq!(d.ops.len(), 3, "exactly the three unpositioned pins are written");
         assert_eq!(s.focus_members(), vec![ids[3], ids[2], ids[0], ids[1]]);
-        assert_eq!(clocks(&s, ids[3]), (old, old), "a positioned node is never restamped");
+        for id in &ids {
+            assert_eq!(clocks(&s, *id), (old, old), "the migration moves no clock, ever");
+        }
         assert!(s.get(loose).unwrap().focus_position.is_none());
         // ⌘Z cannot reach the migration: no undo or redo step touching a node it placed
         // survives (steps about other nodes — creating `loose` — are left alone).

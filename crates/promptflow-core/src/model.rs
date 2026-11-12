@@ -255,18 +255,19 @@ pub fn sibling_order(a: &NodeRec, b: &NodeRec) -> std::cmp::Ordering {
 }
 
 /// The focus pane's order over PINNED nodes. By `focus_position`; a pinned node without
-/// one (pinned by a peer that predates the field) after every node with one, those in
-/// the order they were pinned (`structure_updated_at`, the pin's own stamp — not the
-/// content clock, or typing in such a node would reshuffle the pane); and the uuid bytes
-/// last, so two devices that pinned concurrently onto the same position converge on one
-/// order. `src/lib/focusOrder.ts` mirrors this exactly — change both or neither.
+/// one (pinned by a peer that predates the field) after every node with one, those by
+/// `created_at` — immutable and synced, so the fallback order is the same everywhere and
+/// never moves (not a clock: typing, a stage click or a completion would reshuffle the
+/// pane); and the uuid bytes last, so two devices that pinned concurrently onto the same
+/// position converge on one order. `src/lib/focusOrder.ts` mirrors this exactly — change
+/// both or neither.
 pub fn focus_order(a: &NodeRec, b: &NodeRec) -> std::cmp::Ordering {
     use std::cmp::Ordering::{Greater, Less};
     match (a.focus_position, b.focus_position) {
         (Some(x), Some(y)) => x.cmp(&y),
         (Some(_), None) => Less,
         (None, Some(_)) => Greater,
-        (None, None) => a.structure_updated_at.cmp(&b.structure_updated_at),
+        (None, None) => a.created_at.cmp(&b.created_at),
     }
     .then_with(|| a.id.as_bytes().cmp(b.id.as_bytes()))
 }
@@ -283,25 +284,27 @@ pub fn utf16_len(s: &str) -> i64 {
 mod tests {
     use super::*;
 
-    fn pinned(id: u128, pos: Option<i64>, pinned_at: i64) -> NodeRec {
+    fn pinned(id: u128, pos: Option<i64>, created: i64) -> NodeRec {
         let mut r = NodeRec::new("x".into(), NodeKind::BulletPoint, None, 0);
         r.id = Uuid::from_u128(id);
         r.is_highlighted = true;
         r.focus_position = pos;
-        r.structure_updated_at = pinned_at;
-        r.updated_at = 9_000 - pinned_at; // the content clock must NOT decide anything
+        r.created_at = created;
+        // Neither clock may decide anything: both run against creation order here.
+        r.updated_at = 9_000 - created;
+        r.structure_updated_at = 9_000 - created;
         r
     }
 
     #[test]
-    fn focus_order_positions_first_then_pin_order_then_id() {
+    fn focus_order_positions_first_then_creation_order_then_id() {
         let mut v = vec![
             pinned(5, None, 300),
             pinned(4, Some(2048), 1),
             pinned(3, None, 100),
             pinned(2, Some(1024), 1),
             pinned(1, Some(1024), 1), // collides with 2 on position: the id breaks the tie
-            pinned(6, None, 100),     // ties with 3 on pin time: the id breaks it
+            pinned(6, None, 100),     // ties with 3 on creation: the id breaks it
         ];
         v.sort_by(focus_order);
         let ids: Vec<u128> = v.iter().map(|r| r.id.as_u128()).collect();

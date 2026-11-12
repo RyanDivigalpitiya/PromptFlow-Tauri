@@ -172,9 +172,6 @@ pub struct Imported {
     pub recs: Vec<NodeRec>,
     /// Ids that should seed the importing window's collapsed set.
     pub collapsed: Vec<Uuid>,
-    /// The file's focusRank-carrying nodes in rank order. Each already carries its place
-    /// as a `focus_position`; this list is what the caller reports back.
-    pub focus_order: Vec<Uuid>,
 }
 
 /// Flatten a document into fresh records (FRESH ids, like the SwiftUI app's import —
@@ -183,12 +180,14 @@ pub fn to_records(doc: &OutlineDocument) -> Imported {
     let mut out = Vec::new();
     let mut collapsed = Vec::new();
     let mut ranked: Vec<(i64, Uuid)> = Vec::new();
+    let mut unranked: Vec<Uuid> = Vec::new();
     fn walk(
         e: &NodeExport,
         parent: Option<Uuid>,
         out: &mut Vec<NodeRec>,
         collapsed: &mut Vec<Uuid>,
         ranked: &mut Vec<(i64, Uuid)>,
+        unranked: &mut Vec<Uuid>,
     ) {
         let mut rec = NodeRec::new(
             e.text.clone(),
@@ -214,32 +213,33 @@ pub fn to_records(doc: &OutlineDocument) -> Imported {
         }
         // The highlight gate mirrors the exporter's: a hand-edited file carrying a
         // rank without the flag must not seed a phantom id into every window's order.
-        if let Some(r) = e.focus_rank {
-            if e.is_highlighted {
-                ranked.push((r, id));
+        if e.is_highlighted {
+            match e.focus_rank {
+                Some(r) => ranked.push((r, id)),
+                None => unranked.push(id),
             }
         }
         out.push(rec);
         for c in &e.children {
-            walk(c, Some(id), out, collapsed, ranked);
+            walk(c, Some(id), out, collapsed, ranked, unranked);
         }
     }
     for r in &doc.roots {
-        walk(r, None, &mut out, &mut collapsed, &mut ranked);
+        walk(r, None, &mut out, &mut collapsed, &mut ranked, &mut unranked);
     }
     // Stable, so duplicate ranks (a hand-edited file) fall back to document order.
     ranked.sort_by_key(|(r, _)| *r);
-    // The pane's order rides the nodes now: rank k becomes position (k+1)·GAP. A pinned
-    // node without a rank keeps no position and shows after the ranked ones, in pin order.
+    // The pane's order rides the nodes: EVERY pinned record gets a place — the ranked
+    // ones in rank order, then any pinned without a rank (a file from before ranks, or a
+    // Clear Completed archive) in document order — as (k+1)·GAP. Import mints fresh
+    // nodes, so placing them clobbers nothing, and leaving any unplaced would put the
+    // next pin above them and force a renumber on the first drag.
     let index: HashMap<Uuid, usize> = out.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
-    for (k, (_, id)) in ranked.iter().enumerate() {
-        out[index[id]].focus_position = Some((k as i64 + 1) * crate::model::GAP);
+    let placed = ranked.into_iter().map(|(_, id)| id).chain(unranked);
+    for (k, id) in placed.enumerate() {
+        out[index[&id]].focus_position = Some((k as i64 + 1) * crate::model::GAP);
     }
-    Imported {
-        recs: out,
-        collapsed,
-        focus_order: ranked.into_iter().map(|(_, id)| id).collect(),
-    }
+    Imported { recs: out, collapsed }
 }
 
 pub fn encode(doc: &OutlineDocument) -> Result<String, String> {
@@ -390,11 +390,7 @@ mod tests {
         let doc = document(&s, &roots, &HashSet::from([a]), true);
         let json = encode(&doc).unwrap();
         let parsed = decode(&json).unwrap();
-        let Imported {
-            recs,
-            collapsed,
-            focus_order,
-        } = to_records(&parsed);
+        let Imported { recs, collapsed } = to_records(&parsed);
         assert_eq!(recs.len(), 2);
         assert_eq!(collapsed.len(), 1);
         let ra = recs.iter().find(|r| r.text == "root A").unwrap();
@@ -411,8 +407,7 @@ mod tests {
         assert!(ra.prefers_executing, "the Building/Executing choice survives a backup");
         assert_eq!(rb.stage, Stage::Planning, "an unstaged node comes back at the default");
         assert!(!rb.prefers_executing);
-        assert_eq!(focus_order, vec![rb.id, ra.id]);
-        // ...and the order arrives as gapped positions on the nodes themselves.
+        // The rank order arrives as gapped positions on the nodes themselves.
         assert_eq!(rb.focus_position, Some(GAP));
         assert_eq!(ra.focus_position, Some(2 * GAP));
         // Fresh ids on import (never reuse the file's).
@@ -468,9 +463,40 @@ mod tests {
         let imported = to_records(&doc);
         let flagged = imported.recs.iter().find(|r| r.text == "flagged").unwrap();
         let unflagged = imported.recs.iter().find(|r| r.text == "unflagged").unwrap();
-        assert_eq!(imported.focus_order, vec![flagged.id]);
         assert_eq!(flagged.focus_position, Some(GAP));
         assert_eq!(unflagged.focus_position, None, "no place in a pane it is not in");
+    }
+
+    #[test]
+    fn import_places_every_pinned_node_ranked_first_then_in_document_order() {
+        // A pinned node without a rank (a file from before ranks, or a Clear Completed
+        // archive) still gets a place: after the ranked ones, in document order.
+        let json = r#"{
+            "format": "promptflow.outline", "version": 1,
+            "exportedAt": "2026-08-13T00:00:00Z",
+            "roots": [
+                {"uuid": "11111111-1111-1111-1111-111111111111", "text": "unranked first",
+                 "note": "", "kind": "bulletPoint", "isCompleted": false,
+                 "isCollapsed": false, "boldRanges": [], "position": 0,
+                 "createdAt": "2026-08-13T00:00:00Z", "updatedAt": "2026-08-13T00:00:00Z",
+                 "isHighlighted": true, "children": []},
+                {"uuid": "22222222-2222-2222-2222-222222222222", "text": "ranked",
+                 "note": "", "kind": "bulletPoint", "isCompleted": false,
+                 "isCollapsed": false, "boldRanges": [], "position": 1024,
+                 "createdAt": "2026-08-13T00:00:00Z", "updatedAt": "2026-08-13T00:00:00Z",
+                 "isHighlighted": true, "focusRank": 0, "children": []},
+                {"uuid": "33333333-3333-3333-3333-333333333333", "text": "unranked last",
+                 "note": "", "kind": "bulletPoint", "isCompleted": false,
+                 "isCollapsed": false, "boldRanges": [], "position": 2048,
+                 "createdAt": "2026-08-13T00:00:00Z", "updatedAt": "2026-08-13T00:00:00Z",
+                 "isHighlighted": true, "children": []}
+            ]
+        }"#;
+        let imported = to_records(&decode(json).unwrap());
+        let at = |t: &str| imported.recs.iter().find(|r| r.text == t).unwrap().focus_position;
+        assert_eq!(at("ranked"), Some(GAP));
+        assert_eq!(at("unranked first"), Some(2 * GAP));
+        assert_eq!(at("unranked last"), Some(3 * GAP));
     }
 
     #[test]

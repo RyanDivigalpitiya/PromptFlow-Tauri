@@ -29,10 +29,13 @@ if (isMobile || import.meta.env.DEV) {
 // renders, so the pane never paints a fallback order and then jumps — the store's own
 // per-store flag makes every call after the first a no-op, whichever window wins.
 async function start() {
-  try {
-    await invoke("migrate_focus_order", { order: readLegacyFocusOrder() });
-  } catch {
-    // An older store or the QA stub: the pane falls back to pin order.
+  const legacy = readLegacyFocusOrder();
+  if (legacy !== null) {
+    try {
+      await invoke("migrate_focus_order", { order: legacy });
+    } catch {
+      // The QA stub, or a store that refused: the pane falls back to creation order.
+    }
   }
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>

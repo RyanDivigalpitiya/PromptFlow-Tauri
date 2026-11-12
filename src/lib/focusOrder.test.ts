@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { compareFocus, sortFocusMembers } from "./focusOrder";
 import type { NodeRec } from "./types";
 
-const rec = (id: string, focusPosition: number | null, pinnedAt: number, extra: Partial<NodeRec> = {}): NodeRec => ({
+const rec = (id: string, focusPosition: number | null, created: number, extra: Partial<NodeRec> = {}): NodeRec => ({
   id,
   parent: null,
   position: 0,
@@ -18,18 +18,18 @@ const rec = (id: string, focusPosition: number | null, pinnedAt: number, extra: 
   boldRanges: [],
   italicRanges: [],
   underlineRanges: [],
-  createdAt: 1,
-  // The content clock must never decide anything here.
-  updatedAt: 9000 - pinnedAt,
-  structureUpdatedAt: pinnedAt,
+  createdAt: created,
+  // Neither clock may decide anything: both run against creation order here.
+  updatedAt: 9000 - created,
+  structureUpdatedAt: 9000 - created,
   completedAt: null,
   ...extra,
 });
 
 describe("compareFocus — the twin of promptflow-core's focus_order", () => {
-  it("orders positions first, then unpositioned pins by pin time, then by id", () => {
+  it("orders positions first, then unpositioned pins by creation, then by id", () => {
     // The same six records, in the same scrambled order, as the Rust test
-    // `focus_order_positions_first_then_pin_order_then_id`.
+    // `focus_order_positions_first_then_creation_order_then_id`.
     const id = (n: number) => `00000000-0000-0000-0000-00000000000${n}`;
     const v = [
       rec(id(5), null, 300),
