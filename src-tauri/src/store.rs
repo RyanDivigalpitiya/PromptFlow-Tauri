@@ -355,6 +355,59 @@ pub fn normalized_url(url: &str) -> &str {
     url.trim().trim_end_matches('/')
 }
 
+/// What a window tells the join fold (D8.15) about its mirror.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoldAsk {
+    /// The rev of the snapshot this window FIRST loaded, this session.
+    pub first_rev: u64,
+    /// Its mirror's rev now.
+    pub rev: u64,
+    /// The bootstrap rev it has already folded (the bootstrap delta itself, or an earlier
+    /// answer), if any.
+    pub folded_rev: Option<u64>,
+}
+
+/// What the join fold tells a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub enum FoldAnswer {
+    /// Nothing to fold here.
+    Nothing,
+    /// The window's mirror is behind the joined outline (it missed the bootstrap delta and
+    /// has not noticed the gap yet): reload it, then ask again.
+    Resync { rev: u64 },
+    /// Fold the whole outline — the joined one, which the mirror now holds — and remember
+    /// `rev` as folded.
+    Fold { rev: u64 },
+}
+
+/// The join fold's decision, pure (D8.15). `session` is the rev this session's bootstrap
+/// committed at; `pending`, whether the durable mark is still set — no window has folded
+/// since a Join's outline landed (a kill right after the commit included). Returns the
+/// answer and whether the durable mark is now spent.
+///
+/// It was one store-wide flag, taken by whichever window asked first: a window that
+/// missed the bootstrap delta and had not yet noticed the rev gap took it and folded the
+/// OLD ids (its mirror's), then its reload painted the joined outline expanded; and a
+/// window that had already folded took it from under another that still needed it. Now a
+/// window behind the bootstrap is told to reload first, and every window that existed
+/// before the Join folds once, however many others have.
+pub fn join_fold_answer(session: Option<u64>, pending: bool, ask: FoldAsk) -> (FoldAnswer, bool) {
+    match session {
+        Some(r) if ask.rev < r => (FoldAnswer::Resync { rev: r }, false),
+        Some(r) if ask.folded_rev.is_some_and(|f| f >= r) => (FoldAnswer::Nothing, true),
+        // It existed before the Join, or no window has folded yet (its page reloaded
+        // before it could).
+        Some(r) if ask.first_rev < r || pending => (FoldAnswer::Fold { rev: r }, true),
+        // Opened after the Join, once another window folded: left as it opened.
+        Some(_) => (FoldAnswer::Nothing, false),
+        // A mark from before this launch: the first window to ask folds.
+        None if pending => (FoldAnswer::Fold { rev: 0 }, true),
+        None => (FoldAnswer::Nothing, false),
+    }
+}
+
 /// Whether a launch may write the welcome outline into an EMPTY store: only one that was
 /// never configured (no mode AND no server URL — an empty store with a hub behind it is a
 /// device waiting to be filled, not a first launch), and never on mobile, which only ever
@@ -403,6 +456,10 @@ pub struct Store {
     /// Bumped whenever the conflicts list may have changed (an apply that kept text, a
     /// dismiss), so a window can tell "the same count, different entries" from no change.
     conflicts_rev: u64,
+    /// The rev THIS SESSION's Join bootstrap committed at (D8.15), for `take_join_fold`:
+    /// `rev` restarts at 0 with every launch, so it means nothing across one — the durable
+    /// `joinFold` mark covers that.
+    join_fold_rev: Option<u64>,
 }
 
 impl Store {
@@ -419,6 +476,7 @@ impl Store {
             db,
             sync: SyncState::default(),
             conflicts_rev: 0,
+            join_fold_rev: None,
         };
         store.rebuild_index();
         store.refresh_sync();
@@ -2771,19 +2829,22 @@ impl Store {
             &Accepted::default(),
         )?;
         self.refresh_sync();
+        self.join_fold_rev = Some(delta.rev);
         delta.origin = "sync-bootstrap".into();
         Ok(Some(delta))
     }
 
-    /// Take the join-fold mark (D8.15): whether the joined outline is still to be folded, and
-    /// the mark gone either way. A window takes it when it loads and on every
-    /// `sync://config`; the bootstrap delta itself folds every window that receives it.
-    pub fn take_join_fold(&mut self) -> Result<bool, String> {
-        if self.get_setting(JOIN_FOLD_KEY).as_deref() != Some("1") {
-            return Ok(false);
+    /// Ask the join fold (D8.15) from where a window's mirror stands — see `join_fold_answer`.
+    /// The bootstrap delta folds every window that receives it; this is for the ones that did
+    /// not, asked when a window loads, after every reload of its mirror and on every
+    /// `sync://config`. The durable mark goes once it has done its job.
+    pub fn take_join_fold(&mut self, ask: FoldAsk) -> Result<FoldAnswer, String> {
+        let pending = self.get_setting(JOIN_FOLD_KEY).as_deref() == Some("1");
+        let (answer, spent) = join_fold_answer(self.join_fold_rev, pending, ask);
+        if spent && pending {
+            persist::write_settings(&mut self.db, &[], &[JOIN_FOLD_KEY])?;
         }
-        persist::write_settings(&mut self.db, &[], &[JOIN_FOLD_KEY])?;
-        Ok(true)
+        Ok(answer)
     }
 
     /// Stop: the hub answering is not the one this store seeded or joined. Recorded (so
@@ -3925,6 +3986,7 @@ impl Store {
             db: persist::open_in_memory().unwrap(),
             sync: SyncState::default(),
             conflicts_rev: 0,
+            join_fold_rev: None,
         }
     }
 }
@@ -5858,15 +5920,52 @@ mod tests {
         assert_eq!(s.get_setting(JOIN_FOLD_KEY).as_deref(), Some("1"));
     }
 
-    /// Taking the mark answers once, and clears it.
+    /// A mark from before this launch: the first window to ask folds, and spends it.
     #[test]
     fn taking_the_fold_mark_clears_it() {
         let mut s = Store::open_in_memory_for_tests();
-        assert!(!s.take_join_fold().unwrap(), "none to take");
+        let ask = FoldAsk { first_rev: 0, rev: 0, folded_rev: None };
+        assert_eq!(s.take_join_fold(ask).unwrap(), FoldAnswer::Nothing, "none to take");
         s.set_setting(JOIN_FOLD_KEY, "1").unwrap();
-        assert!(s.take_join_fold().unwrap());
-        assert!(!s.take_join_fold().unwrap(), "taken");
+        assert_eq!(s.take_join_fold(ask).unwrap(), FoldAnswer::Fold { rev: 0 });
+        assert_eq!(s.take_join_fold(ask).unwrap(), FoldAnswer::Nothing, "taken");
         assert_eq!(s.get_setting(JOIN_FOLD_KEY), None);
+    }
+
+    /// D8.15, whatever a window missed (the Phase 8 review's #7): one behind the joined
+    /// outline is told to reload BEFORE it folds anything (it used to take the mark and fold
+    /// its old ids); every window that existed before the Join folds once, though another
+    /// took the durable mark first; a window the bootstrap delta itself folded, or one
+    /// opened after the Join once another has folded, is left alone.
+    #[test]
+    fn the_join_fold_reaches_every_window_once_whatever_it_missed() {
+        use FoldAnswer::*;
+        let r = 40;
+        let ask = |first_rev, rev, folded_rev| FoldAsk { first_rev, rev, folded_rev };
+        assert_eq!(join_fold_answer(Some(r), true, ask(10, 39, None)), (Resync { rev: r }, false), "behind: reload first");
+        assert_eq!(join_fold_answer(Some(r), true, ask(10, 40, None)), (Fold { rev: r }, true), "caught up: fold");
+        assert_eq!(join_fold_answer(Some(r), false, ask(10, 41, None)), (Fold { rev: r }, true), "a second window that missed it too");
+        assert_eq!(join_fold_answer(Some(r), true, ask(10, 40, Some(40))), (Nothing, true), "the delta folded it");
+        assert_eq!(join_fold_answer(Some(r), false, ask(45, 45, None)), (Nothing, false), "opened after, another folded");
+        assert_eq!(join_fold_answer(Some(r), true, ask(45, 45, None)), (Fold { rev: r }, true), "opened after, none folded yet");
+        assert_eq!(join_fold_answer(Some(r), false, ask(10, 40, Some(12))), (Fold { rev: r }, true), "an earlier Join's fold");
+        assert_eq!(join_fold_answer(None, true, ask(0, 3, None)), (Fold { rev: 0 }, true), "a mark from before a relaunch");
+        assert_eq!(join_fold_answer(None, false, ask(0, 3, None)), (Nothing, false));
+        // …through the store: the bootstrap records its rev; a window behind it is not
+        // spent on, one at it folds, a second that existed before folds too.
+        let dir = tempdir::TempDir::new("pf-fold").unwrap();
+        let mut s = Store::open_in_memory_for_tests();
+        s.set_server("http://127.0.0.1:1", "").unwrap();
+        s.configure_sync(SyncPhase::Unconfigured, join_target(dir.path())).unwrap();
+        let p = NodeRec::new("parent".into(), NodeKind::BulletPoint, None, 0);
+        let c = NodeRec::new("child".into(), NodeKind::BulletPoint, Some(p.id), 0);
+        let d = s.apply_bootstrap(s.sync_epoch(), &snapshot_of(&[p, c], Some("hub-j"), 7)).unwrap().unwrap();
+        assert_eq!(s.take_join_fold(ask(0, d.rev - 1, None)).unwrap(), Resync { rev: d.rev });
+        assert_eq!(s.get_setting(JOIN_FOLD_KEY).as_deref(), Some("1"), "not spent on a stale mirror");
+        assert_eq!(s.take_join_fold(ask(0, d.rev, None)).unwrap(), Fold { rev: d.rev });
+        assert_eq!(s.get_setting(JOIN_FOLD_KEY), None);
+        assert_eq!(s.take_join_fold(ask(0, d.rev, None)).unwrap(), Fold { rev: d.rev }, "the other window");
+        assert_eq!(s.take_join_fold(ask(0, d.rev, Some(d.rev))).unwrap(), Nothing, "once each");
     }
 
     /// §4.3 step 6: a first-run store (no node, the shipped templates untouched) is joined

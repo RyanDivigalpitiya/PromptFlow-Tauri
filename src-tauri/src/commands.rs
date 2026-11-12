@@ -1081,11 +1081,12 @@ pub async fn sync_pair() -> Result<PairOut, String> {
     Err("Pairing codes are pasted on the iPad or iPhone — this Mac hands them out (Copy pairing code).".into())
 }
 
-/// Take the join-fold mark (D8.15): `true` once after a Join's outline landed, so a window
-/// that missed the bootstrap delta folds it too.
+/// Ask the join fold (D8.15) from where this window's mirror stands: fold the joined
+/// outline, reload first, or nothing (`store::join_fold_answer`). How a window that missed
+/// the bootstrap delta folds it too — once, at its own rev.
 #[tauri::command]
-pub fn take_join_fold(state: State<StoreState>) -> Result<bool, String> {
-    state.lock().unwrap().take_join_fold()
+pub fn take_join_fold(state: State<StoreState>, ask: crate::store::FoldAsk) -> Result<crate::store::FoldAnswer, String> {
+    state.lock().unwrap().take_join_fold(ask)
 }
 
 /// The status with a fresh `pending` and conflicts count. ASYNC, off the main thread

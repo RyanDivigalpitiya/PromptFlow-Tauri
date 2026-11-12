@@ -21,6 +21,12 @@ const nodes = new Map<string, NodeRec>();
 const children = new Map<ParentKey, string[]>();
 let rev = 0;
 let loaded = false;
+/** The rev of the first snapshot this window loaded — what the join fold asks with (a
+ * window that existed before a Join folds the joined outline once, D8.15). */
+let firstRev: number | null = null;
+/** Called after every full reload (the first load, a rev-gap resync): what a window that
+ * missed a delta does about it once it has caught up (`joinFold.ts`). */
+const reloadedHooks: (() => void)[] = [];
 
 let structureVersion = 0;
 const structureListeners = new Set<() => void>();
@@ -256,6 +262,7 @@ function applyDelta(delta: Delta) {
 async function load(snapshot: Snapshot) {
   rebuildAll(snapshot.nodes);
   rev = snapshot.rev;
+  if (firstRev === null) firstRev = snapshot.rev;
   loaded = true;
   for (const id of nodes.keys()) bumpNode(id);
   notifyStructure();
@@ -283,6 +290,7 @@ async function reload(): Promise<void> {
   } finally {
     reloading = false;
   }
+  for (const h of reloadedHooks) h();
 }
 
 /** Start the mirror: initial snapshot + the delta subscription. Idempotent. */
@@ -335,6 +343,18 @@ export const mirror = {
   },
   rev(): number {
     return rev;
+  },
+  /** The rev of the first snapshot this window loaded (0 before any). */
+  firstRev(): number {
+    return firstRev ?? 0;
+  },
+  /** Reload from a full snapshot now — what a window told it is behind does. */
+  resync(): Promise<void> {
+    return reload();
+  },
+  /** Run `fn` after every full reload of this window's mirror. */
+  onReloaded(fn: () => void): void {
+    reloadedHooks.push(fn);
   },
   structureVersion(): number {
     return structureVersion;

@@ -293,11 +293,22 @@ function tauriStub(snapshot) {
         if (window.__PF_QA_PAIR_ERROR) throw window.__PF_QA_PAIR_ERROR;
         return window.__PF_QA_PAIR_RESULT ?? { outcome: "paired", hubNodes: 63, hubTemplates: 3, backup: null };
       }
-      // The join-fold mark (D8.15): taken once.
+      // The join fold (D8.15): the store's decision (`store::join_fold_answer`, pinned by
+      // `the_join_fold_reaches_every_window_once_whatever_it_missed`), modelled here so the
+      // window's half can be driven. `__PF_QA_JOIN_FOLD` is the durable mark,
+      // `__PF_QA_JOIN_FOLD_REV` this session's bootstrap rev.
       if (cmd === "take_join_fold") {
-        const v = !!window.__PF_QA_JOIN_FOLD;
-        window.__PF_QA_JOIN_FOLD = false;
-        return v;
+        const { firstRev, rev: at, foldedRev } = args.ask;
+        const r = window.__PF_QA_JOIN_FOLD_REV ?? null;
+        const pending = !!window.__PF_QA_JOIN_FOLD;
+        let answer = { action: "nothing" };
+        let spent = false;
+        if (r != null && at < r) answer = { action: "resync", rev: r };
+        else if (r != null && foldedRev != null && foldedRev >= r) spent = true;
+        else if (r != null && (firstRev < r || pending)) [answer, spent] = [{ action: "fold", rev: r }, true];
+        else if (r == null && pending) [answer, spent] = [{ action: "fold", rev: 0 }, true];
+        if (spent) window.__PF_QA_JOIN_FOLD = false;
+        return answer;
       }
       // The Mac's Copy pairing code: the answer never carries the code (it went onto the
       // pasteboard from Rust).
@@ -362,6 +373,15 @@ function tauriStub(snapshot) {
    * only testable half is the round trip either side of it: the invoke that opens it,
    * and what the app does with the selection it sends back. */
   window.__PF_QA_EVENT = (event, payload) => emit(event, payload);
+  /** Apply `ops` to the tree and move the rev on WITHOUT broadcasting — a delta this window
+   * missed (a webview suspended through it). Answers the new rev. */
+  window.__PF_QA_MISS = (ops) => {
+    for (const op of ops) {
+      if (op.type === "upsert") nodes.set(op.node.id, { ...op.node });
+      else nodes.delete(op.id);
+    }
+    return ++rev;
+  };
   window.__PF_QA_DELTA = (ops, origin = "w1") => {
     for (const op of ops) {
       if (op.type === "upsert") nodes.set(op.node.id, { ...op.node });
@@ -3829,6 +3849,44 @@ const foldAtLoad = await fdp.evaluate(() => ({
 }));
 await fdp.close();
 
+// A window that MISSED the bootstrap delta and has not noticed the rev gap yet (the review's
+// #7): the `sync://config` after the Join asks the fold, is told to reload first — it used to
+// fold its old ids and then reload the joined outline expanded — and folds the JOINED
+// outline once it holds it.
+const fgp = await b.newPage({ viewport: { width: 1100, height: 800 }, deviceScaleFactor: 2, colorScheme: "dark" });
+fgp.on("pageerror", (e) => errors.push(String(e)));
+await fgp.addInitScript(tauriStub, { rev: 1, nodes: [node("old1", null, 1024, "The old outline", "bulletPoint"), node("old2", "old1", 1024, "Its child", "bulletPoint")], canUndo: false, canRedo: false });
+await fgp.goto(URL_, { waitUntil: "domcontentloaded" });
+await fgp.waitForSelector(".node-row", { timeout: 15000 });
+await fgp.waitForTimeout(200);
+const gapBefore = await fgp.evaluate(() => [...document.querySelectorAll(".node-row")].map((r) => r.textContent.trim()));
+await fgp.evaluate(() => {
+  const T = 1700000000;
+  const n = (id, parent, position, text) => ({ id, parent, position, text, note: "", kind: "bulletPoint", isCompleted: false, completedAt: null, isHighlighted: false, createdAt: T, updatedAt: T, structureUpdatedAt: T, boldRanges: [], italicRanges: [], underlineRanges: [], focusPosition: null, stage: "planning", prefersExecuting: false, isCollapsed: false });
+  window.__PF_QA_MISS([{ type: "delete", id: "old2" }, { type: "delete", id: "old1" }]);
+  const r = window.__PF_QA_MISS([
+    { type: "upsert", node: n("g1", null, 1024, "Gap root") },
+    { type: "upsert", node: n("g2", "g1", 1024, "Gap child") },
+    { type: "upsert", node: n("g3", "g2", 1024, "Gap grandchild") },
+    { type: "upsert", node: n("g4", null, 2048, "Gap second root") },
+  ]);
+  window.__PF_QA_JOIN_FOLD = true;
+  window.__PF_QA_JOIN_FOLD_REV = r;
+  window.__PF_QA_GAP_CALLS = window.__PF_QA_CALLS.length;
+  window.__PF_QA_EVENT("sync://config", null);
+});
+await fgp.waitForTimeout(500);
+const gapAfter = await fgp.evaluate(() => {
+  const after = window.__PF_QA_CALLS.slice(window.__PF_QA_GAP_CALLS);
+  return {
+    rows: [...document.querySelectorAll(".node-row")].map((r) => r.textContent.trim()),
+    answers: after.filter((c) => c.cmd === "take_join_fold").map((c) => c.args.ask),
+    snapshots: after.filter((c) => c.cmd === "snapshot").length,
+    markLeft: !!window.__PF_QA_JOIN_FOLD,
+  };
+});
+await fgp.close();
+
 // ---- 15. Mobile: the sync indicator and its popover (Phase 8.5) -------------------------
 // On mobile the indicator is always there once the phase is known (D8.16), and a tap opens
 // the popover, which follows the SPARC Design System's popover construction: placed on
@@ -4061,6 +4119,7 @@ const pairChecksMobile = [
   ["mobile: Settings has no Data section and no Finder; the server is read-only, a fresh code can be pasted", !mobileSettings.sections.includes("Data") && !mobileSettings.finder && mobileSettings.server === "Server http://127.0.0.1:47011" && mobileSettings.repair && mobileSettings.fields === 0],
   ["mobile: Settings ▸ Sync's Send the deletions takes TWO taps — the first only arms it, the second sends one", mobileHoldOne.calls === 0 && mobileHoldOne.label === "Tap again to send them" && mobileHoldTwo.calls === 1 && mobileHoldTwo.label === "Send the deletions"],
   ["mobile: no pairing screen is ever painted while the phase is still unknown", flashed.shell && !flashed.seen],
+  ["fold: a window that MISSED the bootstrap delta is told to reload first, then folds the JOINED outline (only its roots) — not its old ids", gapBefore.some((t) => t.includes("The old outline")) && gapAfter.snapshots >= 1 && gapAfter.answers.length >= 2 && gapAfter.answers[0].rev < gapAfter.answers.at(-1).rev && gapAfter.rows.length === 2 && gapAfter.rows[0].includes("Gap root") && gapAfter.rows[1].includes("Gap second root") && !gapAfter.markLeft],
   ["fold: a window that loads with the store's join-fold mark folds the whole outline — only the roots (the Mac too)", foldAtLoad.taken >= 1 && foldAtLoad.rows.length === 2 && foldAtLoad.rows[0].includes("Fold root") && foldAtLoad.rows[1].includes("Fold second root")],
 ];
 
@@ -4322,7 +4381,7 @@ console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stW
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
 console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsaved, syncResaved, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveAskJoined, syncLeaveAfterPhase, syncLeaveAskSeeded, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads, syncInsets }));
-console.log("pair    :", JSON.stringify({ mobileNoIdFootnote, syncNoIdFootnote, pairTouch, pairMarginTap, cardInsets, mobileHoldOne, mobileHoldTwo, syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));
+console.log("pair    :", JSON.stringify({ gapBefore, gapAfter, mobileNoIdFootnote, syncNoIdFootnote, pairTouch, pairMarginTap, cardInsets, mobileHoldOne, mobileHoldTwo, syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));
 console.log("popover :", JSON.stringify({ popBeforeResize, popGoneResize, popTouch, popIndicatorOk, popOpen, popStates, syncNowCalls, popHold, holdAfterOne, holdAfterTwo, popRowRest, popRowHover, popWithConflicts, popReview, popClosingClick, popClosingEsc, popReduced, popPads, upIndicator, upPop, indicatorEarly }));
 console.log("conflict:", JSON.stringify({ kIndicator, kOpen, kPads, kInsets, kRest, kHover, kAfter, kCopy, kCopyTpl, kDismiss, kSameCount, kAsk, kAskPads, kAll, kGone, kBoth }));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));

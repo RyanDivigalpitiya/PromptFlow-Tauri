@@ -43,7 +43,7 @@
 import { flushSync } from "react-dom";
 import { flattenDrillRoot, flattenRoots, type RenderRow } from "../lib/flatten";
 import { anchorRowId, diffRows } from "../lib/rowBands";
-import { foldParents } from "./joinFold";
+import { foldParents, noteFolded } from "./joinFold";
 import { mirror, setStructureCommit } from "./mirror";
 import { measureFrames } from "./perfMeter";
 import { useWindowState } from "./windowState";
@@ -843,6 +843,8 @@ setStructureCommit((c, publish) => {
   // `hasChildren` is right here.
   if (c.origin === "sync-bootstrap") {
     foldParents(c.inserted);
+    // The mirror's rev is the delta's by now: this window has folded THIS Join's outline.
+    noteFolded(mirror.rev());
     publish();
     return;
   }
