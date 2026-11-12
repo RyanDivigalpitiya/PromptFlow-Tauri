@@ -8,6 +8,7 @@ mod ios_sync;
 mod macos_defaults;
 mod model;
 mod persist;
+pub mod pairing;
 pub mod seed;
 pub mod templates;
 pub mod pacer;
