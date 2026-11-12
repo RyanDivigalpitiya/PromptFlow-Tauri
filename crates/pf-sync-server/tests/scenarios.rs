@@ -1486,3 +1486,524 @@ async fn the_tripwire_holds_an_outline_at_about_the_same_count_in_any_delete_ord
     );
     assert!(hi - lo <= 75, "the delete order must not move the hold much: {held:?}");
 }
+
+// MARK: - Phase 5.3: what the status surface counts (syncs, conflicts, devices, integrity)
+//
+// Read through `pf_sync_server::status`'s own query functions on the hub's connection, so
+// these pin the numbers the listener serves, not a parallel computation.
+
+/// Two devices at a shared starting point: X created on A, both synced.
+async fn two_devices_sharing_x(hub: &Hub) -> (Device, Device, Uuid) {
+    let mut a = Device::new("mac");
+    let mut b = Device::new("ipad");
+    let x = a.create("shared");
+    a.sync(hub).await;
+    b.sync(hub).await;
+    (a, b, x)
+}
+
+/// A push body sent as is, for re-sending the same bytes.
+fn push_body(device: &str, ops: serde_json::Value, templates: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "protocolVersion": 1, "deviceId": device, "ops": ops, "templateOps": templates })
+}
+
+#[tokio::test]
+async fn the_days_are_fourteen_consecutive_zero_filled_and_end_today() {
+    let hub = Hub::new().await;
+    let days = hub.days().await;
+    assert_eq!(days.len(), 14);
+    assert!(days.iter().all(|d| d.syncs == 0 && d.conflicts == 0), "zero-filled: {days:?}");
+    // Consecutive, oldest first, by the database's own calendar arithmetic.
+    for w in days.windows(2) {
+        let next: String = hub
+            .with_conn(|c| {
+                c.query_row("SELECT date(?1, '+1 day')", [&w[0].date], |r| r.get(0)).unwrap()
+            })
+            .await;
+        assert_eq!(next, w[1].date, "{days:?}");
+    }
+    let today: String = hub
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT date(?1 / 1000, 'unixepoch', 'localtime')",
+                [now_ms()],
+                |r| r.get(0),
+            )
+            .unwrap()
+        })
+        .await;
+    assert_eq!(days.last().unwrap().date, today, "today is the last entry");
+
+    let mut a = Device::new("mac");
+    a.create("one");
+    a.sync(&hub).await;
+    assert_eq!(hub.today().await, (1, 0), "a push with an edit lands in today's entry");
+    let totals = pf_sync_server::status::totals(&hub.days().await);
+    assert_eq!((totals.syncs_today, totals.syncs_14d, totals.conflicts_14d), (1, 1, 0));
+}
+
+#[tokio::test]
+async fn the_counts_survive_reopening_an_on_disk_hub() {
+    let dir = std::env::temp_dir().join(format!("pf-hub-scenario-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sync.sqlite");
+    {
+        let hub = Hub::on_disk(&path).await;
+        let mut a = Device::new("mac");
+        a.create("one");
+        a.sync(&hub).await;
+        a.create("two");
+        a.sync(&hub).await;
+        assert_eq!(hub.today().await, (2, 0));
+    }
+    let hub = Hub::on_disk(&path).await;
+    assert_eq!(hub.today().await, (2, 0), "the counts live in the database, not the process");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The D8 flow: both devices edit X offline, the NEWER edit reaches the hub first, and the
+/// older one is pushed after — it lost to a newer edit the hub already held.
+#[tokio::test]
+async fn the_d8_flow_counts_one_conflict() {
+    let hub = Hub::new().await;
+    let (mut a, mut b, x) = two_devices_sharing_x(&hub).await;
+    a.edit_text(x, "mac's version", 2_000);
+    b.edit_text(x, "studio's version", 3_000);
+    b.sync(&hub).await;
+    a.sync(&hub).await;
+    let (syncs, conflicts) = hub.today().await;
+    assert_eq!(conflicts, 1, "{syncs} syncs");
+    assert_eq!(a.text(x), "studio's version");
+}
+
+/// T1's flow (the older edit synced first) is not a conflict at the hub: nothing pushed
+/// ever lost. (With clocks AFTER the node's creation tick — T1 itself edits at 1000,
+/// below the harness's creation clock of 1001, so its first edit really is stale.)
+#[tokio::test]
+async fn t1_counts_no_conflict() {
+    let hub = Hub::new().await;
+    let (mut a, mut b, x) = two_devices_sharing_x(&hub).await;
+    a.edit_text(x, "from A", 2_000);
+    a.sync(&hub).await;
+    b.edit_text(x, "from B", 3_000);
+    b.pull(&hub).await;
+    b.sync(&hub).await;
+    a.sync(&hub).await;
+    let (syncs, conflicts) = hub.today().await;
+    assert!(syncs >= 3);
+    assert_eq!(conflicts, 0);
+}
+
+/// A whole-node image carries the group its device never touched. Moved here, typed there:
+/// the mover's stale CONTENT group loses — but its clock is one the hub already accepted,
+/// so nothing was lost (in either arrival order).
+#[tokio::test]
+async fn moved_here_typed_there_is_not_a_conflict() {
+    for typer_first in [true, false] {
+        let hub = Hub::new().await;
+        let (mut a, mut b, x) = two_devices_sharing_x(&hub).await;
+        a.set_position(x, 9 * 1024, 3_000);
+        b.edit_text(x, "typed there", 4_000);
+        if typer_first {
+            b.sync(&hub).await;
+            let r = a.push(&hub).await;
+            assert_eq!(r[0].outcome, Outcome::Partial, "the content group lost");
+            assert_eq!(r[0].reason, Some(Reason::Stale));
+        } else {
+            a.sync(&hub).await;
+            let r = b.push(&hub).await;
+            assert_eq!(r[0].outcome, Outcome::Partial, "the structure group lost");
+        }
+        a.sync(&hub).await;
+        b.sync(&hub).await;
+        assert_eq!(hub.today().await.1, 0, "typer_first = {typer_first}");
+        assert_eq!(a.text(x), "typed there");
+        assert_eq!(b.position_of(x), 9 * 1024);
+    }
+}
+
+/// Re-offering untouched nodes (a sync switched back on, a 410) — every image older than
+/// the hub's — loses nothing, and is not a sync either: it wrote nothing.
+#[tokio::test]
+async fn an_untouched_reoffer_is_neither_a_conflict_nor_a_sync() {
+    let hub = Hub::new().await;
+    let (mut a, mut b, x) = two_devices_sharing_x(&hub).await;
+    let y = a.create("second");
+    a.sync(&hub).await;
+    b.sync(&hub).await;
+    b.edit_text(x, "edited on B", 5_000);
+    b.set_position(y, 7 * 1024, 5_000);
+    b.sync(&hub).await;
+    let before = hub.today().await;
+    let results = a.push_full_state(&hub).await;
+    assert!(results.iter().all(|r| r.outcome != Outcome::Applied), "every image was stale");
+    assert_eq!(hub.today().await, before, "no sync, no conflict");
+}
+
+/// An identical re-push writes nothing and is not a sync (T6's free re-push, counted).
+#[tokio::test]
+async fn an_identical_reoffer_is_not_a_sync() {
+    let hub = Hub::new().await;
+    let mut a = Device::new("mac");
+    a.create("one");
+    a.create("two");
+    a.sync(&hub).await;
+    assert_eq!(hub.today().await, (1, 0));
+    a.push_full_state(&hub).await;
+    a.push_full_state(&hub).await;
+    assert_eq!(hub.today().await, (1, 0), "nothing written, nothing counted");
+}
+
+/// An image the hub ACCEPTED, superseded since by another device's newer edit, and then
+/// re-sent (a replay after a lost response) lost nothing new.
+#[tokio::test]
+async fn a_lost_then_re_pushed_already_accepted_image_is_not_a_conflict() {
+    let hub = Hub::new().await;
+    let (mut a, mut b, x) = two_devices_sharing_x(&hub).await;
+    a.edit_text(x, "accepted", 2_000);
+    let image = a.get(x).unwrap().clone();
+    a.sync(&hub).await;
+    b.sync(&hub).await;
+    b.edit_text(x, "newer", 3_000);
+    b.sync(&hub).await;
+    let replay = push_body("mac", serde_json::json!([{ "type": "upsert", "node": image }]), serde_json::json!([]));
+    let r = hub.raw_push(&replay, false).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json["results"][0]["outcome"], "rejected");
+    assert_eq!(hub.today().await.1, 0);
+}
+
+/// A delete made before another device's newer edit loses to it: a lost edit.
+#[tokio::test]
+async fn a_delete_against_a_newer_edit_is_a_conflict() {
+    let hub = Hub::new().await;
+    let (mut a, mut b, x) = two_devices_sharing_x(&hub).await;
+    b.edit_text(x, "kept alive", 5_000);
+    b.sync(&hub).await;
+    a.delete_subtree(x, 4_000);
+    let r = a.push(&hub).await;
+    assert_eq!(r[0].outcome, Outcome::Rejected);
+    assert_eq!(hub.today().await.1, 1);
+}
+
+/// A template saved on top of an older version, after another device's newer save
+/// reached the hub, lost to it.
+#[tokio::test]
+async fn a_stale_template_save_is_a_conflict() {
+    let hub = Hub::new().await;
+    let mut a = Device::new("mac");
+    let mut b = Device::new("ipad");
+    a.save_template(PLAN, "Plan", "# Plan", 1_000);
+    a.sync(&hub).await;
+    b.sync(&hub).await;
+    a.save_template(PLAN, "Plan", "# Plan, from the Mac", 2_000);
+    b.save_template(PLAN, "Plan", "# Plan, from the iPad", 3_000);
+    b.sync(&hub).await;
+    a.sync(&hub).await;
+    assert_eq!(hub.today().await.1, 1);
+    // …and a stale template DELETE lost to a newer save the same way.
+    let hub = Hub::new().await;
+    let mut a = Device::new("mac");
+    let mut b = Device::new("ipad");
+    a.save_template(PLAN, "Plan", "# Plan", 1_000);
+    a.sync(&hub).await;
+    b.sync(&hub).await;
+    b.save_template(PLAN, "Plan", "# Plan, edited", 9_000);
+    b.sync(&hub).await;
+    a.delete_template(PLAN, 5_000);
+    a.sync(&hub).await;
+    assert_eq!(hub.today().await.1, 1);
+}
+
+/// An exact tie is hub-authoritative and never a conflict (whoever lands second simply
+/// adopts the first) — T12's flow, counted.
+#[tokio::test]
+async fn a_tie_is_not_a_conflict() {
+    let hub = Hub::new().await;
+    let (mut a, mut b, x) = two_devices_sharing_x(&hub).await;
+    a.edit_text(x, "mac wins?", 7_000);
+    b.edit_text(x, "ipad wins?", 7_000);
+    a.sync(&hub).await;
+    let r = b.push(&hub).await;
+    assert_eq!(r[0].reason, Some(Reason::Tie));
+    assert_eq!(hub.today().await.1, 0);
+}
+
+/// A conflict is counted only beside its sync: a push whose ONLY op is a lost edit (it
+/// wrote nothing) is still one sync, with one conflict — never a conflict on its own.
+#[tokio::test]
+async fn conflicts_never_exceed_syncs() {
+    let hub = Hub::new().await;
+    let (mut a, mut b, x) = two_devices_sharing_x(&hub).await;
+    let base = hub.today().await;
+    a.edit_text(x, "older", 2_000);
+    b.edit_text(x, "newer", 3_000);
+    b.sync(&hub).await;
+    let r = a.push(&hub).await; // A pushes WITHOUT pulling: its one op loses
+    assert_eq!(r[0].outcome, Outcome::Rejected);
+    let (syncs, conflicts) = hub.today().await;
+    assert_eq!((syncs - base.0, conflicts - base.1), (2, 1), "B's push, and A's losing one");
+    for d in hub.days().await {
+        assert!(d.conflicts <= d.syncs, "{d:?}");
+    }
+}
+
+/// A refused op (a clock far ahead, a template the hub calls invalid) is not an edit the
+/// hub accepted: a device that re-sends it at every poll adds no syncs — only the
+/// integrity counters, which count each refusal.
+#[tokio::test]
+async fn a_refused_op_repushed_is_not_a_sync() {
+    let hub = Hub::new().await;
+    let mut skewed = harness::node(Uuid::new_v4(), "broken clock", 0, 0);
+    let far = now_ms() + MAX_FUTURE_SKEW_MS + 3_600_000;
+    skewed.updated_at = far;
+    skewed.structure_updated_at = far;
+    let body = push_body(
+        "mac",
+        serde_json::json!([{ "type": "upsert", "node": skewed }]),
+        serde_json::json!([{ "type": "upsert", "template": { "id": "a:b", "name": "Colon", "body": "# x", "createdAt": 1, "updatedAt": 1 } }]),
+    );
+    for _ in 0..3 {
+        let r = hub.raw_push(&body, false).await;
+        assert_eq!(r.status, 200);
+        assert_eq!(r.json["results"][0]["reason"], "clockSkew");
+        assert_eq!(r.json["templateResults"][0]["reason"], "invalid");
+    }
+    assert_eq!(hub.today().await, (0, 0), "three refused pushes are no syncs");
+    let i = hub.integrity().await;
+    assert_eq!((i.refused_clock_skew, i.refused_invalid), (3, 3), "each refusal counted");
+}
+
+/// The integrity counters: an orphan repair, a cycle refused as invalid.
+#[tokio::test]
+async fn the_integrity_counters_count_repairs_and_refusals() {
+    let hub = Hub::new().await;
+    let mut a = Device::new("mac");
+    let mut b = Device::new("ipad");
+    let p = a.create("parent");
+    let x = a.create("child");
+    a.sync(&hub).await;
+    b.sync(&hub).await;
+    b.delete_subtree(p, 5_000);
+    b.sync(&hub).await;
+    a.move_under(x, Some(p), 6_000); // under a dead parent: repaired to the root
+    a.push(&hub).await;
+    assert_eq!(hub.integrity().await.orphan_repairs, 1);
+
+    // A mutual move: whichever lands second has its structure refused as a cycle.
+    let hub = Hub::new().await;
+    let mut a = Device::new("mac");
+    let mut b = Device::new("ipad");
+    let n1 = a.create("one");
+    let n2 = a.create("two");
+    a.sync(&hub).await;
+    b.sync(&hub).await;
+    a.move_under(n1, Some(n2), 3_000);
+    b.move_under(n2, Some(n1), 4_000);
+    a.sync(&hub).await;
+    b.sync(&hub).await;
+    let i = hub.integrity().await;
+    assert_eq!((i.orphan_repairs, i.refused_invalid), (0, 1));
+}
+
+// Device reports (query parameters).
+
+/// A report is never a reason to refuse a sync request: garbage in every field still
+/// pulls, pushes and snapshots, and keys the hub does not know are ignored.
+#[tokio::test]
+async fn a_garbage_report_never_fails_a_pull_a_push_or_a_snapshot() {
+    let hub = Hub::new().await;
+    let junk = "fieldSet=abc&queued=lots&label=%ZZ%00&replaces=,,,&colour=blue&model=";
+    let r = hub.raw_changes_q(0, "mac", junk).await;
+    assert_eq!(r.status, 200, "{:?}", r.json);
+    let r = hub.raw_snapshot_q(&format!("device=mac&{junk}")).await;
+    assert_eq!(r.status, 200, "{:?}", r.json);
+    let body = push_body("mac", serde_json::json!([]), serde_json::json!([]));
+    let r = hub.raw_push_q(&body, junk, false).await;
+    assert_eq!(r.status, 200, "{:?}", r.json);
+    let row = hub.device_row("mac").await.unwrap();
+    assert_eq!(row.label, "%ZZ", "the control character stripped, the rest kept as text");
+    assert_eq!((row.field_set, row.queued), (0, 0), "unparsable numbers are no value");
+}
+
+/// What every client before 5.3 sends — no report at all — is served as before, and its
+/// row reads as "never reported": empty strings and zeros, never null.
+#[tokio::test]
+async fn no_report_reads_as_never_reported() {
+    let hub = Hub::new().await;
+    let mut a = Device::new("mac");
+    a.create("one");
+    a.sync(&hub).await;
+    let row = hub.device_row("mac").await.unwrap();
+    assert_eq!((row.label.as_str(), row.model.as_str(), row.app_version.as_str()), ("", "", ""));
+    assert_eq!((row.field_set, row.queued, row.held_deletes), (0, 0, 0));
+    assert!(row.last_push_at.is_some() && row.last_pull_at.is_some());
+    assert!(row.last_push_at.unwrap().ends_with('Z'));
+}
+
+/// The report is recorded where the device speaks, and a field it leaves out keeps what
+/// it said last.
+#[tokio::test]
+async fn a_report_is_recorded_and_a_missing_field_keeps_its_last_value() {
+    let hub = Hub::new().await;
+    let mut a = Device::new("mac");
+    a.report = "label=Office+Mac&model=Mac17%2C6&appVersion=0.1.0&fieldSet=5&queued=2".into();
+    a.create("one");
+    a.sync(&hub).await;
+    let row = hub.device_row("mac").await.unwrap();
+    assert_eq!(
+        (row.label.as_str(), row.model.as_str(), row.app_version.as_str(), row.field_set),
+        ("Office Mac", "Mac17,6", "0.1.0", 5)
+    );
+    a.report = "queued=0".into();
+    a.sync(&hub).await;
+    let row = hub.device_row("mac").await.unwrap();
+    assert_eq!((row.label.as_str(), row.queued), ("Office Mac", 0));
+}
+
+/// A snapshot that names its device records the pull — its cursor is the snapshot's
+/// `latestSeq` — so a JOINING device is visible before it ever pushes. One naming the
+/// reserved `server` id is served and recorded nowhere; one naming nobody records nothing.
+#[tokio::test]
+async fn a_snapshot_naming_its_device_records_the_pull() {
+    let hub = Hub::new().await;
+    let mut a = Device::new("mac");
+    a.create("one");
+    a.create("two");
+    a.sync(&hub).await;
+    let latest = hub.latest_seq().await;
+
+    let r = hub.raw_snapshot_q("device=ipad&label=iPad&fieldSet=5&queued=0").await;
+    assert_eq!(r.status, 200);
+    assert_eq!(hub.last_pull_seq("ipad").await, Some(latest));
+    let row = hub.device_row("ipad").await.unwrap();
+    assert_eq!((row.label.as_str(), row.behind), ("iPad", 0));
+    assert!(row.last_pull_at.is_some() && row.last_push_at.is_none());
+
+    let r = hub.raw_snapshot_q("device=server&label=Sneaky").await;
+    assert_eq!(r.status, 200, "a bootstrap never fails on a name");
+    let r = hub.raw_snapshot_q("").await;
+    assert_eq!(r.status, 200);
+    let ids: Vec<String> = hub.devices().await.into_iter().map(|d| d.id).collect();
+    assert_eq!(ids.len(), 2, "mac and ipad only: {ids:?}");
+}
+
+/// `behind` counts the log rows past the device's last pull that are not its own.
+#[tokio::test]
+async fn behind_counts_what_the_device_has_not_pulled() {
+    let hub = Hub::new().await;
+    let (mut a, mut b, x) = two_devices_sharing_x(&hub).await;
+    assert_eq!(hub.device_row("ipad").await.unwrap().behind, 0);
+    a.edit_text(x, "one", 2_000);
+    a.sync(&hub).await;
+    a.create("two");
+    a.sync(&hub).await;
+    assert_eq!(hub.device_row("ipad").await.unwrap().behind, 2);
+    assert_eq!(hub.device_row("mac").await.unwrap().behind, 0, "its own rows never count");
+    b.pull(&hub).await;
+    assert_eq!(hub.device_row("ipad").await.unwrap().behind, 0);
+}
+
+/// Sixty nodes created and synced on `a`; then every one deleted locally, so the next push
+/// is over the tripwire.
+async fn a_device_about_to_be_held(hub: &Hub) -> Device {
+    let mut a = Device::new("mac");
+    let ids: Vec<Uuid> = (0..60).map(|i| a.create(&format!("node {i}"))).collect();
+    a.sync(hub).await;
+    for id in &ids {
+        a.delete_subtree(*id, now_ms());
+    }
+    a
+}
+
+/// A 428 records the deletes it holds — and NOTHING of its report: the pull's queue
+/// length stands. The next successful push clears the hold.
+#[tokio::test]
+async fn a_held_push_shows_its_deletes_and_keeps_the_pulls_queued() {
+    let hub = Hub::new().await;
+    let mut a = a_device_about_to_be_held(&hub).await;
+    a.report = "queued=60".into();
+    a.pull(&hub).await;
+    a.report = "queued=999&label=From+the+428".into();
+    let r = a.try_push(&hub, false).await;
+    assert_eq!(r.status, 428);
+    let row = hub.device_row("mac").await.unwrap();
+    assert_eq!(row.held_deletes, 60);
+    assert_eq!(row.queued, 60, "a refused push records no report");
+    assert_eq!(row.label, "");
+
+    a.report = "queued=0".into();
+    let r = a.try_push(&hub, true).await;
+    assert_eq!(r.status, 200);
+    let row = hub.device_row("mac").await.unwrap();
+    assert_eq!((row.held_deletes, row.queued), (0, 0));
+}
+
+/// A device whose FIRST push is held has no row yet: the hold still shows.
+#[tokio::test]
+async fn a_hold_on_a_device_with_no_row_yet_still_shows() {
+    let hub = Hub::new().await;
+    let mut a = a_device_about_to_be_held(&hub).await;
+    a.id = "fresh-id".into();
+    let r = a.try_push(&hub, false).await;
+    assert_eq!(r.status, 428);
+    assert_eq!(hub.device_row("fresh-id").await.unwrap().held_deletes, 60);
+}
+
+/// A report of an empty queue means nothing is held.
+#[tokio::test]
+async fn a_report_of_an_empty_queue_clears_the_hold() {
+    let hub = Hub::new().await;
+    let mut a = a_device_about_to_be_held(&hub).await;
+    assert_eq!(a.try_push(&hub, false).await.status, 428);
+    assert_eq!(hub.device_row("mac").await.unwrap().held_deletes, 60);
+    let r = hub.raw_changes_q(0, "mac", "queued=0").await;
+    assert_eq!(r.status, 200);
+    assert_eq!(hub.device_row("mac").await.unwrap().held_deletes, 0);
+}
+
+/// The note of a hold is best effort: a failure to write it must never turn the 428 the
+/// device acts on (it offers Confirm) into a 500.
+#[tokio::test]
+async fn a_hold_that_cannot_be_noted_is_still_a_428() {
+    let hub = Hub::new().await;
+    let mut a = a_device_about_to_be_held(&hub).await;
+    hub.with_conn(|c| {
+        c.execute_batch(
+            "CREATE TRIGGER no_holds_u BEFORE UPDATE ON devices WHEN NEW.held_deletes > 0
+               BEGIN SELECT RAISE(ABORT, 'no holds'); END;
+             CREATE TRIGGER no_holds_i BEFORE INSERT ON devices WHEN NEW.held_deletes > 0
+               BEGIN SELECT RAISE(ABORT, 'no holds'); END;",
+        )
+        .unwrap()
+    })
+    .await;
+    let r = a.try_push(&hub, false).await;
+    assert_eq!(r.status, 428, "{:?}", r.json);
+    assert!(r.json["deletes"].as_u64().is_some());
+}
+
+/// A Seed or a Join re-mints a device's id; the new id names the old one (`replaces`) and
+/// the hub retires its row — otherwise a device that left with deletes held would show
+/// them held forever under an id that never speaks again. Never itself, never `server`.
+#[tokio::test]
+async fn a_replaced_device_id_is_retired() {
+    let hub = Hub::new().await;
+    let mut old = a_device_about_to_be_held(&hub).await;
+    assert_eq!(old.try_push(&hub, false).await.status, 428);
+    assert_eq!(hub.device_row("mac").await.unwrap().held_deletes, 60);
+
+    let r = hub.raw_changes_q(0, "mac-2", "replaces=mac,mac-2,server").await;
+    assert_eq!(r.status, 200);
+    let ids: Vec<String> = hub.devices().await.into_iter().map(|d| d.id).collect();
+    assert_eq!(ids, vec!["mac-2".to_string()], "the old row is gone; the new one stays");
+
+    // On a snapshot (a joiner) and on a push the same.
+    hub.raw_changes_q(0, "old-a", "").await;
+    hub.raw_changes_q(0, "old-b", "").await;
+    assert_eq!(hub.raw_snapshot_q("device=new-a&replaces=old-a").await.status, 200);
+    let body = push_body("new-b", serde_json::json!([]), serde_json::json!([]));
+    assert_eq!(hub.raw_push_q(&body, "replaces=old-b", false).await.status, 200);
+    let ids: Vec<String> = hub.devices().await.into_iter().map(|d| d.id).collect();
+    assert!(!ids.contains(&"old-a".to_string()) && !ids.contains(&"old-b".to_string()), "{ids:?}");
+}

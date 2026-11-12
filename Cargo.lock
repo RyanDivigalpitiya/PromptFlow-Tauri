@@ -853,6 +853,7 @@ name = "pf-sync-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "form_urlencoded",
  "http-body-util",
  "jsonwebtoken",
  "promptflow-core",

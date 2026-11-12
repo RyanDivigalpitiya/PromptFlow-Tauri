@@ -18,10 +18,11 @@ use promptflow_core::merge::{
 use promptflow_core::model::now_ms;
 use promptflow_core::model::GAP;
 use promptflow_core::wire::{
-    mass_delete_threshold, order_parents_first, ChangesResponse, DeviceHealth, HealthResponse,
-    OpResult, Outcome, PushRequest, PushResponse, Reason, SeqOp, SnapshotResponse, TemplateOp,
-    TemplateResult, TemplateSeqOp, TemplateTombstone, TombstoneRef, WireNode, WireOp,
-    WireTemplate, FIELD_SET, MASS_DELETE_WINDOW_MS, PROTOCOL_VERSION, SERVER_DEVICE_ID,
+    mass_delete_threshold, order_parents_first, ChangesResponse, DeviceHealth, DeviceReport,
+    HealthResponse, OpResult, Outcome, PushRequest, PushResponse, Reason, SeqOp,
+    SnapshotResponse, TemplateOp, TemplateResult, TemplateSeqOp, TemplateTombstone,
+    TombstoneRef, WireNode, WireOp, WireTemplate, FIELD_SET, MASS_DELETE_WINDOW_MS,
+    PROTOCOL_VERSION, SERVER_DEVICE_ID,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::{HashMap, HashSet};
@@ -72,6 +73,9 @@ CREATE TABLE IF NOT EXISTS templates (
   server_seq INTEGER NOT NULL,
   payload    TEXT NOT NULL              -- WireTemplate JSON (decoded/re-encoded, like nodes)
 );
+-- APPEND-ONLY, and never truncated: no `DELETE FROM oplog` exists anywhere. The conflicts
+-- rule (`seen`) reads a record's whole clock history from it, so any future compaction must
+-- keep each record's clocks or replace that rule.
 CREATE TABLE IF NOT EXISTS oplog (
   seq       INTEGER PRIMARY KEY AUTOINCREMENT,
   device_id TEXT NOT NULL,
@@ -89,10 +93,35 @@ CREATE TABLE IF NOT EXISTS devices (
   last_pull_seq INTEGER,
   -- A mass-delete confirmation covers the device until this instant, so one press
   -- releases a whole chunked burst instead of demanding one press per chunk.
-  confirmed_until INTEGER
+  confirmed_until INTEGER,
+  -- What the device last said about itself (`DeviceReport`, query parameters), for the
+  -- status surface. NULL until a build that reports has spoken.
+  label         TEXT,
+  model         TEXT,
+  app_version   TEXT,
+  field_set     INTEGER,
+  queued        INTEGER,
+  last_pull_at  INTEGER,
+  -- The live nodes the device's last REFUSED push (a 428) would have killed, cascades
+  -- included; zeroed by its next successful push or a report of an empty queue. The hub
+  -- holds nothing itself — the deletes wait in the device's own queue.
+  held_deletes  INTEGER NOT NULL DEFAULT 0,
+  held_at       INTEGER
 );
--- Key/value facts about the database itself: `hub_id`, its identity, and `restore_gen`,
--- how many times it has been restored from a backup (`--mark-restored`).
+-- Accepted pushes and conflicts per calendar day, in the hub's local time zone — the
+-- status surface's ACTIVITY chart. A conflict is counted only beside its sync, in the same
+-- statement, so a day's conflicts can never exceed its syncs.
+CREATE TABLE IF NOT EXISTS daily_stats (
+  day       TEXT PRIMARY KEY,           -- YYYY-MM-DD
+  syncs     INTEGER NOT NULL DEFAULT 0,
+  conflicts INTEGER NOT NULL DEFAULT 0
+);
+-- All-time counters for this database: `orphan_repairs`, `refused_clock_skew`,
+-- `refused_invalid` (see `Hub::push`).
+CREATE TABLE IF NOT EXISTS counters (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+-- Key/value facts about the database itself: `hub_id`, its identity, `restore_gen`, how
+-- many times it has been restored from a backup (`--mark-restored`), and `last_sync_at`,
+-- the instant of the last push that counted as a sync.
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
@@ -100,6 +129,12 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 const HUB_ID_KEY: &str = "hub_id";
 /// The `meta` key holding this database's restore generation (absent = 0).
 const RESTORE_GEN_KEY: &str = "restore_gen";
+/// The `meta` key holding the instant (ms) of the last push that counted as a sync.
+pub const LAST_SYNC_AT_KEY: &str = "last_sync_at";
+/// `counters` keys.
+pub const ORPHAN_REPAIRS: &str = "orphan_repairs";
+pub const REFUSED_CLOCK_SKEW: &str = "refused_clock_skew";
+pub const REFUSED_INVALID: &str = "refused_invalid";
 
 pub type HubResult<T> = Result<T, HubError>;
 
@@ -184,8 +219,24 @@ impl Hub {
         // existed — CREATE IF NOT EXISTS never alters an existing table.
         let _ = conn.execute("ALTER TABLE devices ADD COLUMN confirmed_until INTEGER", []);
         let _ = conn.execute("ALTER TABLE oplog ADD COLUMN cause_device TEXT", []);
+        // …and before the status surface (Phase 5.3): the device report, the pull instant
+        // and the held deletes. An error means the column is already there.
+        for col in [
+            "label TEXT",
+            "model TEXT",
+            "app_version TEXT",
+            "field_set INTEGER",
+            "queued INTEGER",
+            "last_pull_at INTEGER",
+            "held_deletes INTEGER NOT NULL DEFAULT 0",
+            "held_at INTEGER",
+        ] {
+            let _ = conn.execute(&format!("ALTER TABLE devices ADD COLUMN {col}"), []);
+        }
         conn.execute_batch(
-            "CREATE INDEX IF NOT EXISTS idx_oplog_cause ON oplog(cause_device, server_ts);",
+            "CREATE INDEX IF NOT EXISTS idx_oplog_cause ON oplog(cause_device, server_ts);
+             -- The conflicts rule looks up one record's history by (record, op).
+             CREATE INDEX IF NOT EXISTS idx_oplog_node ON oplog(node_id, op);",
         )?;
         // The identity is minted ONCE, for a NEW database only (see the field), and only
         // ever read after that.
@@ -221,6 +272,21 @@ impl Hub {
     /// came from different instants it would skip every op that landed between them,
     /// permanently.
     pub fn snapshot(&mut self) -> HubResult<SnapshotResponse> {
+        self.snapshot_for(None, &DeviceReport::default())
+    }
+
+    /// `snapshot`, for a device that named itself (`?device=`): its row records the pull —
+    /// `last_pull_seq` is the snapshot's `latestSeq`, which the device adopts as its cursor —
+    /// and its report, in the SAME transaction. This is what makes a joining device visible
+    /// on the status surface before it has ever pushed. A request naming no device records
+    /// nothing, and one naming the reserved `server` id is served but never recorded (a
+    /// bootstrap must never fail on a name).
+    pub fn snapshot_for(
+        &mut self,
+        device: Option<&str>,
+        report: &DeviceReport,
+    ) -> HubResult<SnapshotResponse> {
+        let now = now_ms();
         let tx = self.conn.transaction()?;
         let nodes = {
             let mut stmt = tx.prepare("SELECT payload FROM nodes WHERE deleted = 0")?;
@@ -255,6 +321,9 @@ impl Hub {
         };
         let latest_seq = latest_seq(&tx)?;
         let restore_gen = restore_gen(&tx)?;
+        if let Some(device) = device.filter(|d| !d.is_empty() && *d != SERVER_DEVICE_ID) {
+            note_pull(&tx, device, latest_seq, now, report)?;
+        }
         tx.commit()?;
         Ok(SnapshotResponse {
             protocol_version: PROTOCOL_VERSION,
@@ -275,6 +344,17 @@ impl Hub {
     /// of payload, whichever comes first. Either way `latestSeq` names the last row
     /// SCANNED and `hasMore` says the log goes on, and the client pulls again at once.
     pub fn changes(&mut self, since: i64, device: &str) -> HubResult<ChangesResponse> {
+        self.changes_for(since, device, &DeviceReport::default())
+    }
+
+    /// `changes`, recording the pull (`last_pull_seq`, `last_pull_at`) and the device's
+    /// report in the page's own transaction.
+    pub fn changes_for(
+        &mut self,
+        since: i64,
+        device: &str,
+        report: &DeviceReport,
+    ) -> HubResult<ChangesResponse> {
         if device == SERVER_DEVICE_ID {
             return Err(HubError::BadRequest(format!(
                 "`{SERVER_DEVICE_ID}` is a reserved device id"
@@ -339,11 +419,7 @@ impl Hub {
         // log's end — on either cap. (A page of exactly MAX_CHANGES rows that happens to
         // reach the end is NOT truncated, so the client does not come back for nothing.)
         let has_more = scanned_max < latest;
-        tx.execute(
-            "INSERT INTO devices (device_id, last_pull_seq) VALUES (?1, ?2)
-             ON CONFLICT(device_id) DO UPDATE SET last_pull_seq = excluded.last_pull_seq",
-            params![device, scanned_max],
-        )?;
+        note_pull(&tx, device, scanned_max, now_ms(), report)?;
         let restore_gen = restore_gen(&tx)?;
         tx.commit()?;
         Ok(ChangesResponse {
@@ -362,6 +438,12 @@ impl Hub {
     /// This database's identity (see the field).
     pub fn hub_id(&self) -> Option<&str> {
         self.hub_id.as_deref()
+    }
+
+    /// Run `f` on the hub's own connection — for tests that read what the status surface
+    /// reads (`status`'s query functions take a `&Connection`), or that reach under the API.
+    pub fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> T) -> T {
+        f(&self.conn)
     }
 
     /// The mandatory LAST step of a restore from backup: bump the restored database's
@@ -421,6 +503,20 @@ impl Hub {
     /// Merge a device's ops. ONE transaction: either every op in the batch lands with
     /// its repairs and cascades, or none does.
     pub fn push(&mut self, req: &PushRequest, confirm_mass_delete: bool) -> HubResult<PushResponse> {
+        self.push_for(req, confirm_mass_delete, &DeviceReport::default())
+    }
+
+    /// `push`, recording the device's report — on SUCCESS only, inside the push's own
+    /// transaction. A refused push (428, or a 413 before it ever reaches here) records no
+    /// report: the earlier pull's stands. A push that carried at least one EDIT is counted
+    /// as a sync for today, and as a conflict when one of its edits lost to a newer one
+    /// already here (see `Applied`).
+    pub fn push_for(
+        &mut self,
+        req: &PushRequest,
+        confirm_mass_delete: bool,
+        report: &DeviceReport,
+    ) -> HubResult<PushResponse> {
         if req.device_id.is_empty() {
             return Err(HubError::BadRequest("deviceId is required".into()));
         }
@@ -445,7 +541,8 @@ impl Hub {
         //       through it — a device's recently-applied deletes now count with it;
         //   (3) a confirmation released ONE request, so a chunked burst would demand a
         //       press per chunk — a confirm now covers the device for the same window.
-        // Checked BEFORE the transaction opens, so a refused batch leaves no trace.
+        // Checked BEFORE the transaction opens, so a refused batch leaves no trace in the
+        // replica or the oplog (only the device's `held_deletes`, for the status surface).
         // Clients never set the confirm header on their own — it is an explicit user
         // action in each app's sync-error UI.
         let confirmed_standing: bool = self
@@ -501,6 +598,19 @@ impl Hub {
                 )? as usize;
                 let deletes = doomed.len() + recent;
                 if deletes > threshold {
+                    // What the status surface shows as "deletes held": the live nodes THIS
+                    // refused push would kill, cascades included (not the recent kills it
+                    // was weighed with). Best effort and an upsert — a device whose very
+                    // first push is held has no row yet, and a failure to note it must
+                    // never turn the 428 the device acts on into a 500.
+                    if let Err(e) = self.conn.execute(
+                        "INSERT INTO devices (device_id, held_deletes, held_at) VALUES (?1, ?2, ?3)
+                         ON CONFLICT(device_id) DO UPDATE SET
+                           held_deletes = excluded.held_deletes, held_at = excluded.held_at",
+                        params![req.device_id, doomed.len() as i64, now],
+                    ) {
+                        tracing::warn!(device = %req.device_id, "could not note the held deletes: {e}");
+                    }
                     return Err(HubError::MassDelete { deletes, threshold });
                 }
             }
@@ -525,9 +635,11 @@ impl Hub {
         // applied: a client matches them against its own outbox by id, and handing back a
         // reshuffled list would be a gratuitous way to get that wrong.
         let mut by_id: std::collections::HashMap<Uuid, OpResult> = std::collections::HashMap::new();
+        let mut tally = Tally::default();
         for op in &ops {
-            let r = apply_op(&tx, &req.device_id, op, now)?;
-            by_id.insert(r.id, r);
+            let a = apply_op(&tx, &req.device_id, op, now)?;
+            tally.node(&a);
+            by_id.insert(a.result.id, a.result);
         }
         let mut results = Vec::with_capacity(req.ops.len());
         for op in &req.ops {
@@ -542,8 +654,9 @@ impl Hub {
         // build does not know names nothing, and gets no result.
         let mut template_by_id: HashMap<String, TemplateResult> = HashMap::new();
         for op in &req.template_ops {
-            if let Some(r) = apply_template_op(&tx, &req.device_id, op, now)? {
-                template_by_id.insert(r.id.clone(), r);
+            if let Some(a) = apply_template_op(&tx, &req.device_id, op, now)? {
+                tally.template(&a);
+                template_by_id.insert(a.result.id.clone(), a.result);
             }
         }
         let mut template_results = Vec::with_capacity(req.template_ops.len());
@@ -552,11 +665,8 @@ impl Hub {
                 template_results.push(r);
             }
         }
-        tx.execute(
-            "INSERT INTO devices (device_id, last_push_at) VALUES (?1, ?2)
-             ON CONFLICT(device_id) DO UPDATE SET last_push_at = excluded.last_push_at",
-            params![req.device_id, now],
-        )?;
+        note_push(&tx, &req.device_id, now, report)?;
+        tally.record(&tx, now)?;
         let latest_seq = latest_seq(&tx)?;
         let restore_gen = restore_gen(&tx)?;
         tx.commit()?;
@@ -571,6 +681,205 @@ impl Hub {
     }
 }
 
+// MARK: - What one op did
+
+/// One op's answer plus what the status surface counts from it.
+///
+/// * `wrote` — the hub stored something FROM it (a row, a tombstone). A refusal (clock
+///   skew, invalid), an identical re-push and a delete of what is already dead write
+///   nothing.
+/// * `lost_edit` — it carried an EDIT that lost to a newer one already here: a clock group
+///   older than what is stored, whose content differs, and whose clock this hub has NEVER
+///   accepted for this record (`seen`). That last clause is what keeps a whole-node image
+///   from counting the group its device never touched: "moved here, typed there" pushes a
+///   stale content group, but its clock is in the log already. Ties, refusals and records
+///   the hub never had are never lost edits.
+/// * `repaired` — tree validation moved it (`UpsertMerge::repaired`).
+///
+/// An op is an EDIT for the daily count when it `wrote` or is a `lost_edit`.
+#[derive(Debug)]
+pub struct Applied<R> {
+    pub result: R,
+    pub wrote: bool,
+    pub lost_edit: bool,
+    pub repaired: bool,
+}
+
+impl<R> Applied<R> {
+    fn new(result: R) -> Self {
+        Applied {
+            result,
+            wrote: false,
+            lost_edit: false,
+            repaired: false,
+        }
+    }
+}
+
+/// Has this hub ever accepted `clock` at `path` for this record under this op string?
+/// Reads the WHOLE history, which is why the oplog is never truncated (see SCHEMA).
+fn seen(tx: &Connection, record: &str, op: &str, path: &str, clock: i64) -> HubResult<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM oplog WHERE node_id = ?1 AND op = ?2 AND json_extract(payload, ?3) = ?4)",
+        params![record, op, path, clock],
+        |r| r.get(0),
+    )?)
+}
+
+/// What one push adds to the daily counts and the integrity counters.
+#[derive(Default)]
+struct Tally {
+    /// Ops that wrote something or lost an edit — the push is a SYNC when this is > 0.
+    edits: usize,
+    /// Ops whose edit lost — the push is a CONFLICT when this is > 0.
+    lost: usize,
+    orphan_repairs: i64,
+    refused_clock_skew: i64,
+    refused_invalid: i64,
+}
+
+impl Tally {
+    fn node(&mut self, a: &Applied<OpResult>) {
+        self.edit(a.wrote, a.lost_edit);
+        let r = &a.result;
+        if a.repaired && r.reason != Some(Reason::Invalid) {
+            self.orphan_repairs += 1;
+        }
+        match r.reason {
+            Some(Reason::Invalid) => self.refused_invalid += 1,
+            Some(Reason::ClockSkew) => self.refused_clock_skew += 1,
+            _ => {}
+        }
+    }
+
+    fn template(&mut self, a: &Applied<TemplateResult>) {
+        self.edit(a.wrote, a.lost_edit);
+        let r = &a.result;
+        if r.outcome == Outcome::Rejected {
+            match r.reason {
+                Some(Reason::Invalid) => self.refused_invalid += 1,
+                Some(Reason::ClockSkew) => self.refused_clock_skew += 1,
+                _ => {}
+            }
+        }
+    }
+
+    fn edit(&mut self, wrote: bool, lost: bool) {
+        if wrote || lost {
+            self.edits += 1;
+        }
+        if lost {
+            self.lost += 1;
+        }
+    }
+
+    /// Inside the push's transaction. A push with no edit is not a sync — an idle re-offer,
+    /// a refused row a device keeps re-sending, a template the hub will not take: counting
+    /// those would measure how long an app sat open, not what synced. The conflict rides
+    /// the SAME statement as its sync, so a day's conflicts never exceed its syncs.
+    ///
+    /// The integrity counters count every REFUSAL, all-time for this database — so one row
+    /// a device keeps re-sending (a clock far ahead, a template the hub calls invalid) adds
+    /// one at each push that carries it.
+    fn record(&self, tx: &Connection, now: i64) -> HubResult<()> {
+        if self.edits > 0 {
+            tx.execute(
+                "INSERT INTO daily_stats (day, syncs, conflicts)
+                 VALUES (date(?1 / 1000, 'unixepoch', 'localtime'), 1, ?2)
+                 ON CONFLICT(day) DO UPDATE SET
+                   syncs = syncs + 1, conflicts = conflicts + excluded.conflicts",
+                params![now, (self.lost > 0) as i64],
+            )?;
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![LAST_SYNC_AT_KEY, now.to_string()],
+            )?;
+        }
+        for (key, n) in [
+            (ORPHAN_REPAIRS, self.orphan_repairs),
+            (REFUSED_CLOCK_SKEW, self.refused_clock_skew),
+            (REFUSED_INVALID, self.refused_invalid),
+        ] {
+            if n > 0 {
+                tx.execute(
+                    "INSERT INTO counters (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = value + excluded.value",
+                    params![key, n],
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+// MARK: - The device row
+
+/// The report's columns, written with COALESCE so a field the device did not send keeps
+/// what it said last.
+const REPORT_SET: &str = "label = COALESCE(excluded.label, devices.label),
+       model = COALESCE(excluded.model, devices.model),
+       app_version = COALESCE(excluded.app_version, devices.app_version),
+       field_set = COALESCE(excluded.field_set, devices.field_set),
+       queued = COALESCE(excluded.queued, devices.queued)";
+
+/// A pull (a changes page, or a snapshot naming its device): the cursor it handed out, the
+/// instant, and the report. Then `after_report`.
+fn note_pull(
+    tx: &Connection,
+    device: &str,
+    seq: i64,
+    now: i64,
+    r: &DeviceReport,
+) -> HubResult<()> {
+    tx.execute(
+        &format!(
+            "INSERT INTO devices (device_id, last_pull_seq, last_pull_at, label, model, app_version, field_set, queued)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(device_id) DO UPDATE SET
+               last_pull_seq = excluded.last_pull_seq, last_pull_at = excluded.last_pull_at,
+               {REPORT_SET}"
+        ),
+        params![device, seq, now, r.label, r.model, r.app_version, r.field_set, r.queued],
+    )?;
+    after_report(tx, device, r)
+}
+
+/// A SUCCESSFUL push: its instant and report, and no deletes held any more — the queue the
+/// 428 weighed has moved on.
+fn note_push(tx: &Connection, device: &str, now: i64, r: &DeviceReport) -> HubResult<()> {
+    tx.execute(
+        &format!(
+            "INSERT INTO devices (device_id, last_push_at, label, model, app_version, field_set, queued)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(device_id) DO UPDATE SET
+               last_push_at = excluded.last_push_at, held_deletes = 0, held_at = NULL,
+               {REPORT_SET}"
+        ),
+        params![device, now, r.label, r.model, r.app_version, r.field_set, r.queued],
+    )?;
+    after_report(tx, device, r)
+}
+
+/// What any report implies beyond its columns: an EMPTY queue holds no deletes; and the
+/// ids a device used before a Seed or a Join re-minted its own (`replaces`) are retired —
+/// otherwise a device that left sync with deletes held, and came back as a new id, would
+/// show those deletes held forever under an id that never speaks again.
+fn after_report(tx: &Connection, device: &str, r: &DeviceReport) -> HubResult<()> {
+    if r.queued == Some(0) {
+        tx.execute(
+            "UPDATE devices SET held_deletes = 0, held_at = NULL WHERE device_id = ?1",
+            params![device],
+        )?;
+    }
+    for old in &r.replaces {
+        if old != device && old != SERVER_DEVICE_ID {
+            tx.execute("DELETE FROM devices WHERE device_id = ?1", params![old])?;
+        }
+    }
+    Ok(())
+}
+
 // MARK: - One template op
 
 fn apply_template_op(
@@ -578,14 +887,14 @@ fn apply_template_op(
     device: &str,
     op: &TemplateOp,
     now: i64,
-) -> HubResult<Option<TemplateResult>> {
+) -> HubResult<Option<Applied<TemplateResult>>> {
     let (id, clock) = match op {
         TemplateOp::Upsert { template } => (template.id.as_str(), template.updated_at),
         TemplateOp::Delete { id, deleted_at } => (id.as_str(), *deleted_at),
         TemplateOp::Unknown => return Ok(None),
     };
     if let Some(r) = template_clock_guard(id, clock, now) {
-        return Ok(Some(r));
+        return Ok(Some(Applied::new(r)));
     }
     // EXACTLY the client's rules (promptflow-core's `template`): a template no client
     // could have stored is refused, never rewritten. `rejected/invalid` carries no
@@ -597,17 +906,31 @@ fn apply_template_op(
     };
     if let Some(why) = invalid {
         tracing::warn!(device, template = %id, "refusing a template: {why}");
-        return Ok(Some(TemplateResult {
+        return Ok(Some(Applied::new(TemplateResult {
             id: id.to_string(),
             outcome: Outcome::Rejected,
             reason: Some(Reason::Invalid),
             current: None,
-        }));
+        })));
     }
     let stored = read_stored_template(tx, id)?;
     match op {
         TemplateOp::Upsert { template } => {
             let m = merge_template_upsert(template, &stored, Side::Hub);
+            // Before anything is written: the rule asks what the log held BEFORE this op.
+            let lost_edit = match (&stored, m.outcome) {
+                (_, Outcome::Applied) => false,
+                (StoredTemplate::Live(s), _) => {
+                    template.updated_at < s.updated_at
+                        && (template.name != s.name || template.body != s.body)
+                        && !seen(tx, id, OP_TEMPLATE_UPSERT, "$.updatedAt", template.updated_at)?
+                }
+                (StoredTemplate::Tombstone { .. }, _) => {
+                    !seen(tx, id, OP_TEMPLATE_UPSERT, "$.updatedAt", template.updated_at)?
+                }
+                (StoredTemplate::Missing, _) => false,
+            };
+            let wrote = m.write.is_some();
             if let Some(write) = &m.write {
                 // As for nodes: a row the hub had to change (here, only ever its own
                 // `createdAt`) is filed under "server" so it reaches the pusher's pull.
@@ -622,15 +945,28 @@ fn apply_template_op(
                 )?;
                 put_template(tx, write, seq)?;
             }
-            Ok(Some(TemplateResult {
-                id: id.to_string(),
-                outcome: m.outcome,
-                reason: m.reason,
-                current: m.current,
+            Ok(Some(Applied {
+                result: TemplateResult {
+                    id: id.to_string(),
+                    outcome: m.outcome,
+                    reason: m.reason,
+                    current: m.current,
+                },
+                wrote,
+                lost_edit,
+                repaired: false,
             }))
         }
         TemplateOp::Delete { deleted_at, .. } => {
             let m = merge_template_delete(*deleted_at, &stored, Side::Hub);
+            let lost_edit = match &stored {
+                StoredTemplate::Live(s) if m.outcome == Outcome::Rejected => {
+                    *deleted_at < s.updated_at
+                        && !seen(tx, id, OP_TEMPLATE_DELETE, "$.deletedAt", *deleted_at)?
+                }
+                _ => false,
+            };
+            let wrote = m.write_tombstone.is_some();
             if let Some(at) = m.write_tombstone {
                 let payload = serde_json::to_string(&TemplateTombstone {
                     id: id.to_string(),
@@ -639,11 +975,16 @@ fn apply_template_op(
                 let seq = append_oplog(tx, device, id, OP_TEMPLATE_DELETE, &payload, now)?;
                 put_template_tombstone(tx, id, at, seq)?;
             }
-            Ok(Some(TemplateResult {
-                id: id.to_string(),
-                outcome: m.outcome,
-                reason: m.reason,
-                current: m.current,
+            Ok(Some(Applied {
+                result: TemplateResult {
+                    id: id.to_string(),
+                    outcome: m.outcome,
+                    reason: m.reason,
+                    current: m.current,
+                },
+                wrote,
+                lost_edit,
+                repaired: false,
             }))
         }
         TemplateOp::Unknown => Ok(None),
@@ -711,20 +1052,28 @@ fn put_template_tombstone(tx: &Transaction, id: &str, deleted_at: i64, seq: i64)
 
 // MARK: - One op
 
-fn apply_op(tx: &Transaction, device: &str, op: &WireOp, now: i64) -> HubResult<OpResult> {
+fn apply_op(tx: &Transaction, device: &str, op: &WireOp, now: i64) -> HubResult<Applied<OpResult>> {
     match op {
         WireOp::Upsert { node } => apply_upsert(tx, device, node, now),
         WireOp::Delete { id, deleted_at } => apply_delete(tx, device, *id, *deleted_at, now),
     }
 }
 
-fn apply_upsert(tx: &Transaction, device: &str, node: &WireNode, now: i64) -> HubResult<OpResult> {
+fn apply_upsert(
+    tx: &Transaction,
+    device: &str,
+    node: &WireNode,
+    now: i64,
+) -> HubResult<Applied<OpResult>> {
     if let Some(res) = clock_guard(node.id, node.newest_clock(), now) {
-        return Ok(res);
+        return Ok(Applied::new(res));
     }
     let stored = read_stored(tx, node.id)?;
     let tree = TxTree { tx };
     let m = merge_upsert(node, &stored, &tree, Side::Hub);
+    // Weighed BEFORE this op writes anything: the rule asks whether the losing group's
+    // clock was ever accepted here, and the log must not yet hold this op's own row.
+    let lost_edit = node_lost_edit(tx, node, &stored, m.outcome)?;
 
     if let Some(write) = &m.write {
         // A row the hub had to change is filed under the RESERVED device id, so
@@ -742,11 +1091,47 @@ fn apply_upsert(tx: &Transaction, device: &str, node: &WireNode, now: i64) -> Hu
         )?;
         put_node(tx, write, seq)?;
     }
-    Ok(OpResult {
-        id: node.id,
-        outcome: m.outcome,
-        reason: m.reason,
-        current: m.current,
+    Ok(Applied {
+        result: OpResult {
+            id: node.id,
+            outcome: m.outcome,
+            reason: m.reason,
+            current: m.current,
+        },
+        wrote: m.write.is_some(),
+        lost_edit,
+        repaired: m.repaired,
+    })
+}
+
+/// The lost-edit rule for an upsert (see `Applied`), per clock group.
+fn node_lost_edit(
+    tx: &Connection,
+    node: &WireNode,
+    stored: &Stored,
+    outcome: Outcome,
+) -> HubResult<bool> {
+    if outcome == Outcome::Applied {
+        return Ok(false);
+    }
+    let id = node.id.to_string();
+    Ok(match stored {
+        Stored::Live(s) => {
+            (node.updated_at < s.updated_at
+                && !node.same_content(s)
+                && !seen(tx, &id, OP_UPSERT, "$.updatedAt", node.updated_at)?)
+                || (node.structure_updated_at < s.structure_updated_at
+                    && !node.same_structure(s)
+                    && !seen(tx, &id, OP_UPSERT, "$.structureUpdatedAt", node.structure_updated_at)?)
+        }
+        // Refused by a tombstone (a resurrect is `Applied`/`Partial` with a write): an
+        // edit the hub never saw died with the node.
+        Stored::Tombstone { .. } => {
+            outcome == Outcome::Rejected
+                && (!seen(tx, &id, OP_UPSERT, "$.updatedAt", node.updated_at)?
+                    || !seen(tx, &id, OP_UPSERT, "$.structureUpdatedAt", node.structure_updated_at)?)
+        }
+        Stored::Missing => false,
     })
 }
 
@@ -756,12 +1141,21 @@ fn apply_delete(
     id: Uuid,
     deleted_at: i64,
     now: i64,
-) -> HubResult<OpResult> {
+) -> HubResult<Applied<OpResult>> {
     if let Some(res) = clock_guard(id, deleted_at, now) {
-        return Ok(res);
+        return Ok(Applied::new(res));
     }
     let stored = read_stored(tx, id)?;
     let m = merge_delete(deleted_at, &stored, Side::Hub);
+    // A delete that lost to a newer edit (a tie never counts), unless this exact delete
+    // was accepted here before (a replay).
+    let lost_edit = match &stored {
+        Stored::Live(s) if m.outcome == Outcome::Rejected => {
+            deleted_at < s.newest_clock()
+                && !seen(tx, &id.to_string(), OP_DELETE, "$.deletedAt", deleted_at)?
+        }
+        _ => false,
+    };
 
     if let Some(at) = m.write_tombstone {
         // `cascade` is set exactly when the delete killed a LIVE node; a delete of an id
@@ -828,11 +1222,16 @@ fn apply_delete(
             }
         }
     }
-    Ok(OpResult {
-        id,
-        outcome: m.outcome,
-        reason: m.reason,
-        current: m.current,
+    Ok(Applied {
+        result: OpResult {
+            id,
+            outcome: m.outcome,
+            reason: m.reason,
+            current: m.current,
+        },
+        wrote: m.write_tombstone.is_some(),
+        lost_edit,
+        repaired: false,
     })
 }
 

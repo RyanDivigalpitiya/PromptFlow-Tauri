@@ -13,6 +13,8 @@ promptflow-core = { path = "../promptflow-core" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }
+# The device report's raw query (`api.rs`) — already in the lockfile through core.
+form_urlencoded = "1"
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
 rusqlite = { version = "0.40.1", features = ["bundled"] }

@@ -106,8 +106,30 @@ impl Hub {
     }
 
     pub async fn raw_changes(&self, since: i64, device: &str) -> Raw {
+        self.raw_changes_q(since, device, "").await
+    }
+
+    /// A changes request with extra query parameters (a device report) appended.
+    pub async fn raw_changes_q(&self, since: i64, device: &str, extra: &str) -> Raw {
+        let extra = if extra.is_empty() { String::new() } else { format!("&{extra}") };
         self.send(
-            Request::get(format!("/v1/changes?since={since}&device={device}"))
+            Request::get(format!("/v1/changes?since={since}&device={device}{extra}"))
+                .header("authorization", format!("Bearer {BEARER}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+    }
+
+    /// A snapshot with a raw query string (`device=…&label=…`); empty = none at all.
+    pub async fn raw_snapshot_q(&self, query: &str) -> Raw {
+        let uri = if query.is_empty() {
+            "/v1/snapshot".to_string()
+        } else {
+            format!("/v1/snapshot?{query}")
+        };
+        self.send(
+            Request::get(uri)
                 .header("authorization", format!("Bearer {BEARER}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -119,10 +141,24 @@ impl Hub {
         self.raw_push_bytes(body.to_string().into_bytes(), confirm).await
     }
 
+    /// A push with a raw query string (a device report).
+    pub async fn raw_push_q(&self, body: &serde_json::Value, query: &str, confirm: bool) -> Raw {
+        self.raw_push_bytes_q(body.to_string().into_bytes(), query, confirm).await
+    }
+
     /// A push body sent as given — for bodies no `serde_json::Value` would produce (too
     /// large, not JSON at all).
     pub async fn raw_push_bytes(&self, body: Vec<u8>, confirm: bool) -> Raw {
-        let mut req = Request::post("/v1/push")
+        self.raw_push_bytes_q(body, "", confirm).await
+    }
+
+    pub async fn raw_push_bytes_q(&self, body: Vec<u8>, query: &str, confirm: bool) -> Raw {
+        let uri = if query.is_empty() {
+            "/v1/push".to_string()
+        } else {
+            format!("/v1/push?{query}")
+        };
+        let mut req = Request::post(uri)
             .header("authorization", format!("Bearer {BEARER}"))
             .header("content-type", "application/json");
         if confirm {
@@ -174,6 +210,51 @@ impl Hub {
         let hub = self.inner.lock().await;
         hub.health().unwrap()
     }
+
+    // What the status surface reads — through its own query functions, on this hub's
+    // connection.
+
+    pub async fn with_conn<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> T) -> T {
+        let hub = self.inner.lock().await;
+        hub.with_conn(f)
+    }
+
+    pub async fn days(&self) -> Vec<pf_sync_server::status::Day> {
+        self.with_conn(|c| pf_sync_server::status::days(c, now_ms()).unwrap()).await
+    }
+
+    /// Today's (syncs, conflicts).
+    pub async fn today(&self) -> (i64, i64) {
+        let d = self.days().await;
+        let last = d.last().unwrap();
+        (last.syncs, last.conflicts)
+    }
+
+    pub async fn devices(&self) -> Vec<pf_sync_server::status::DeviceStats> {
+        self.with_conn(|c| pf_sync_server::status::devices(c).unwrap()).await
+    }
+
+    pub async fn device_row(&self, id: &str) -> Option<pf_sync_server::status::DeviceStats> {
+        self.devices().await.into_iter().find(|d| d.id == id)
+    }
+
+    pub async fn integrity(&self) -> pf_sync_server::status::Integrity {
+        self.with_conn(|c| pf_sync_server::status::integrity(c).unwrap()).await
+    }
+
+    /// The raw `last_pull_seq` (the status surface serves only `behind`).
+    pub async fn last_pull_seq(&self, id: &str) -> Option<i64> {
+        self.with_conn(|c| {
+            c.query_row(
+                "SELECT last_pull_seq FROM devices WHERE device_id = ?1",
+                [id],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .ok()
+            .flatten()
+        })
+        .await
+    }
 }
 
 // MARK: - A device replica
@@ -198,6 +279,9 @@ pub struct Device {
     clock: i64,
     /// The body size of every page the last `pull` read, in order.
     pub pull_page_bytes: Vec<usize>,
+    /// A device report (`label=…&queued=…`) sent with every pull and push; empty = none,
+    /// which is what every client before Phase 5.3 sends.
+    pub report: String,
 }
 
 impl Device {
@@ -215,6 +299,7 @@ impl Device {
             seq: 0,
             clock: 1_000,
             pull_page_bytes: Vec::new(),
+            report: String::new(),
         }
     }
 
@@ -501,7 +586,7 @@ impl Device {
 
     /// ONE page. `None` = the hub answered 410 and we re-bootstrapped instead.
     pub async fn pull_page(&mut self, hub: &Hub) -> Option<ChangesResponse> {
-        let raw = hub.raw_changes(self.cursor, &self.id).await;
+        let raw = hub.raw_changes_q(self.cursor, &self.id, &self.report).await;
         if raw.status == StatusCode::GONE.as_u16() {
             self.bootstrap(hub).await;
             return None;
@@ -578,7 +663,7 @@ impl Device {
             template_ops,
         })
         .unwrap();
-        let raw = hub.raw_push(&body, confirm).await;
+        let raw = hub.raw_push_q(&body, &self.report, confirm).await;
         if raw.status == 200 {
             let res: PushResponse = serde_json::from_value(raw.json.clone()).unwrap();
             self.process_results(&res.results);
@@ -607,7 +692,7 @@ impl Device {
             template_ops,
         })
         .unwrap();
-        let raw = hub.raw_push(&body, confirm).await;
+        let raw = hub.raw_push_q(&body, &self.report, confirm).await;
         assert_eq!(raw.status, 200, "unexpected push failure: {:?}", raw.json);
         let res: PushResponse = serde_json::from_value(raw.json).unwrap();
         self.process_results(&res.results);

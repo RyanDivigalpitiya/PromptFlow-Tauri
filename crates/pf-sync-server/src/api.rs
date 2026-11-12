@@ -6,13 +6,13 @@
 use crate::auth::{self, AuthError, ACCESS_JWT_HEADER};
 use crate::config::Config;
 use crate::hub::{Hub, HubError};
-use axum::extract::{Query, State};
+use axum::extract::{Query, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use promptflow_core::wire::{
-    ErrorResponse, PushRequest, CONFIRM_MASS_DELETE_HEADER, PROTOCOL_VERSION,
+    DeviceReport, ErrorResponse, PushRequest, CONFIRM_MASS_DELETE_HEADER, PROTOCOL_VERSION,
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -114,26 +114,58 @@ fn check(state: &AppState, headers: &HeaderMap) -> Result<(), AuthError> {
 }
 
 // MARK: - Endpoints
+//
+// The device report (`DeviceReport`: label, model, appVersion, fieldSet, queued, replaces)
+// rides as query parameters on the three data routes and is read from the RAW query —
+// never through a typed `Query`, whose rejection would answer a pull or a push 400 for a
+// malformed `fieldSet`. A sync request is never refused for what a device said about
+// itself.
 
-async fn snapshot(State(state): State<AppState>) -> Response {
+/// The device report in a raw query string (absent = an empty report).
+fn report_of(raw: &Option<String>) -> DeviceReport {
+    raw.as_deref().map(DeviceReport::from_query).unwrap_or_default()
+}
+
+/// One plain parameter from a raw query (the last one, as `DeviceReport` reads them).
+fn param(raw: &Option<String>, key: &str) -> Option<String> {
+    let raw = raw.as_deref()?;
+    form_urlencoded::parse(raw.as_bytes())
+        .filter(|(k, _)| k == key)
+        .last()
+        .map(|(_, v)| v.into_owned())
+}
+
+/// `?device=` names the device, so a JOINING device — whose first request is this
+/// snapshot — shows on the status surface before it ever pushes.
+async fn snapshot(State(state): State<AppState>, RawQuery(raw): RawQuery) -> Response {
+    let device = param(&raw, "device");
+    let report = report_of(&raw);
     let mut hub = state.hub.lock().await;
-    match hub.snapshot() {
+    match hub.snapshot_for(device.as_deref(), &report) {
         Ok(r) => Json(r).into_response(),
         Err(e) => hub_error(e),
     }
 }
 
+/// UNCHANGED since v1, and it must stay without `deny_unknown_fields`: an older hub reads
+/// a newer client's report parameters through exactly this struct, and ignores them
+/// (pinned by `old_changes_query_ignores_report_params`).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ChangesQuery {
+pub struct ChangesQuery {
     #[serde(default)]
-    since: i64,
-    device: String,
+    pub since: i64,
+    pub device: String,
 }
 
-async fn changes(State(state): State<AppState>, Query(q): Query<ChangesQuery>) -> Response {
+async fn changes(
+    State(state): State<AppState>,
+    Query(q): Query<ChangesQuery>,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    let report = report_of(&raw);
     let mut hub = state.hub.lock().await;
-    match hub.changes(q.since, &q.device) {
+    match hub.changes_for(q.since, &q.device, &report) {
         Ok(r) => Json(r).into_response(),
         Err(e) => hub_error(e),
     }
@@ -142,6 +174,7 @@ async fn changes(State(state): State<AppState>, Query(q): Query<ChangesQuery>) -
 async fn push(
     State(state): State<AppState>,
     headers: HeaderMap,
+    RawQuery(raw): RawQuery,
     body: Result<Json<PushRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let Json(req) = match body {
@@ -177,8 +210,9 @@ async fn push(
         .map(|v| v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
 
+    let report = report_of(&raw);
     let mut hub = state.hub.lock().await;
-    match hub.push(&req, confirm) {
+    match hub.push_for(&req, confirm, &report) {
         Ok(r) => Json(r).into_response(),
         Err(e) => hub_error(e),
     }
@@ -227,5 +261,24 @@ fn hub_error(e: HubError) -> Response {
             tracing::error!("hub error: {other}");
             error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The never-deny rule an OLDER hub depends on: a newer client's report parameters —
+    /// garbage included — deserialize into the unchanged `ChangesQuery` and are ignored.
+    /// A `deny_unknown_fields` here (or a typed report field) would 400 every pull from a
+    /// client one release ahead of the hub.
+    #[test]
+    fn old_changes_query_ignores_report_params() {
+        let uri: axum::http::Uri = "/v1/changes?since=4&device=mac&label=Ryan%27s+Mac\
+            &model=Mac17%2C6&appVersion=0.2.0&fieldSet=abc&queued=-3&replaces=old&colour=blue"
+            .parse()
+            .unwrap();
+        let Query(q) = Query::<ChangesQuery>::try_from_uri(&uri).expect("ignored, never refused");
+        assert_eq!((q.since, q.device.as_str()), (4, "mac"));
     }
 }

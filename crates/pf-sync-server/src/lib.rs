@@ -9,6 +9,7 @@ pub mod api;
 pub mod auth;
 pub mod config;
 pub mod hub;
+pub mod status;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
