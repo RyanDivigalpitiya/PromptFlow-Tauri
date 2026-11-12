@@ -90,7 +90,7 @@ export interface SyncConfig {
 export type PairOut =
   | { outcome: "paired"; hubNodes: number; hubTemplates: number; backup: string | null }
   | { outcome: "refreshed" }
-  | { outcome: "confirm"; preview: JoinPreview };
+  | { outcome: "confirm"; preview: JoinPreview; pasteMark: number | null };
 
 /** What "Copy pairing code" answers — never the code, which went onto the pasteboard from
  * Rust (`commands::CopyOut`). */
@@ -139,8 +139,16 @@ interface SyncState {
   confirmMassDelete(): void;
   /** Paste a pairing code, compare-and-set on `expected` (the phase the caller shows).
    * `fromPaste`: it came from a paste event, so the system pasteboard may be cleared of it
-   * once paired. The code is never kept here. */
-  pair(code: string, confirmed: boolean, fromPaste: boolean, expected: SyncPhase): Promise<PairOut>;
+   * once paired — only if nothing was copied since the PASTE: a confirmation hands back the
+   * `pasteMark` its ask answered (the count read when the code was pasted), and the backend
+   * never re-reads it. The code is never kept here. */
+  pair(
+    code: string,
+    confirmed: boolean,
+    fromPaste: boolean,
+    expected: SyncPhase,
+    pasteMark?: number | null,
+  ): Promise<PairOut>;
   /** The Mac: put a pairing code on the pasteboard (from Rust). */
   copyPairingCode(): Promise<CopyOut>;
   /** Set by a pairing that joined: the hub's outline size, for the joining screen. */
@@ -226,8 +234,8 @@ export const useSync = create<SyncState>((set, get) => ({
     void invoke("sync_confirm_mass_delete");
   },
 
-  async pair(code, confirmed, fromPaste, expected) {
-    const out = await invoke<PairOut>("sync_pair", { code, expected, confirmed, fromPaste });
+  async pair(code, confirmed, fromPaste, expected, pasteMark = null) {
+    const out = await invoke<PairOut>("sync_pair", { code, expected, confirmed, fromPaste, pasteMark });
     if (out.outcome === "paired") set({ joining: { hubNodes: out.hubNodes } });
     return out;
   },

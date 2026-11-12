@@ -925,7 +925,7 @@ pub async fn sync_copy_pairing_code() -> Result<CopyOut, String> {
 }
 
 /// What a paste answers the panel: `{outcome: "paired", hubNodes, hubTemplates, backup}`,
-/// `{outcome: "refreshed"}` or `{outcome: "confirm", preview}`.
+/// `{outcome: "refreshed"}` or `{outcome: "confirm", preview, pasteMark}`.
 #[derive(Debug, serde::Serialize)]
 #[serde(tag = "outcome", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum PairOut {
@@ -937,7 +937,30 @@ pub enum PairOut {
     Refreshed,
     Confirm {
         preview: crate::sync::JoinPreview,
+        /// The pasteboard's count when the code was pasted (`paste_mark`), for the panel to
+        /// hand back with "Replace and pair". A count, never the pasteboard's contents.
+        paste_mark: Option<isize>,
     },
+}
+
+/// The pasteboard count a pasted code's clear is keyed to (attack-security m6): read ONCE,
+/// when the code was pasted — the first call — and carried through the ask, so "Replace and
+/// pair" clears the code only if nothing was copied since the PASTE. Read again at the
+/// confirmation, as it first was, it matched whatever the user copied while the ask was up,
+/// and the clear wiped that instead. A typed code clears nothing.
+pub fn paste_mark(
+    from_paste: bool,
+    confirmed: bool,
+    carried: Option<isize>,
+    read_now: impl FnOnce() -> Option<isize>,
+) -> Option<isize> {
+    if !from_paste {
+        return None;
+    }
+    if confirmed {
+        return carried;
+    }
+    read_now()
 }
 
 /// Whether the spike harness (`src/spike/`) may run: never on a RELEASE build of a store set
@@ -950,10 +973,11 @@ pub fn spike_allowed(release: bool, mode_set: bool) -> bool {
 
 /// Paste a pairing code (the iPad and iPhone): see `sync::pair_with`. `from_paste` says the
 /// code came from a paste event, so the system pasteboard may be cleared of it once paired
-/// (only if nothing was copied since — attack-security m6). After a Join: the wipe's delta
-/// to every window, the status reset, `sync://config`, a cycle now; on a release build the
-/// spike harness goes off and its log is deleted (attack-security M3). The code is never
-/// logged.
+/// (only if nothing was copied since the paste — attack-security m6; `paste_mark` is the
+/// count the ask handed back, so the confirmation never re-reads it). After a Join: the
+/// wipe's delta to every window, the status reset, `sync://config`, a cycle now; on a
+/// release build the spike harness goes off and its log is deleted (attack-security M3).
+/// The code is never logged.
 #[cfg(mobile)]
 #[tauri::command]
 pub async fn sync_pair(
@@ -962,15 +986,21 @@ pub async fn sync_pair(
     expected: crate::store::SyncPhase,
     confirmed: bool,
     from_paste: bool,
+    paste_mark: Option<isize>,
 ) -> Result<PairOut, String> {
     let handle = app.clone();
     let out = tauri::async_runtime::spawn_blocking(move || -> Result<PairOut, String> {
         let state = handle.state::<StoreState>();
         let paths = handle.state::<AppPaths>();
         #[cfg(target_os = "ios")]
-        let pasted_at = from_paste.then(|| crate::ios_sync::pasteboard_count(&handle)).flatten();
+        let pasted_at = self::paste_mark(from_paste, confirmed, paste_mark, || {
+            crate::ios_sync::pasteboard_count(&handle)
+        });
         #[cfg(not(target_os = "ios"))]
-        let _ = from_paste;
+        let pasted_at: Option<isize> = {
+            let _ = (from_paste, paste_mark);
+            None
+        };
         let dir = crate::archive::archive_dir(&paths.0);
         let mut store_keys = crate::sync::keychain::store_pair;
         let outcome = crate::sync::pair_with(
@@ -1004,7 +1034,7 @@ pub async fn sync_pair(
         Ok(match outcome {
             crate::sync::PairOutcome::NeedsConfirm(preview) => {
                 crate::sync_trace!("pair confirm");
-                PairOut::Confirm { preview }
+                PairOut::Confirm { preview, paste_mark: pasted_at }
             }
             crate::sync::PairOutcome::Refreshed { reminted } => {
                 crate::sync_trace!("pair refreshed reminted={reminted}");
@@ -1454,8 +1484,8 @@ mod tests {
         );
         assert_eq!(serde_json::to_value(PairOut::Refreshed).unwrap(), serde_json::json!({"outcome": "refreshed"}));
         assert_eq!(
-            serde_json::to_value(PairOut::Confirm { preview }).unwrap(),
-            serde_json::json!({"outcome": "confirm", "preview": {"hubNodes": 63, "hubTemplates": 3, "localNodes": 11046, "localTemplates": 3}})
+            serde_json::to_value(PairOut::Confirm { preview, paste_mark: Some(17) }).unwrap(),
+            serde_json::json!({"outcome": "confirm", "preview": {"hubNodes": 63, "hubTemplates": 3, "localNodes": 11046, "localTemplates": 3}, "pasteMark": 17})
         );
         assert_eq!(
             serde_json::to_value(CopyOut { clears_in_secs: 120, hub_nodes: 63 }).unwrap(),
@@ -1515,6 +1545,19 @@ mod tests {
     }
 
     /// attack-security M3: the spike harness never runs on a paired release build.
+    /// attack-security m6, on the confirm path: the count is read once, at the paste, and
+    /// the confirmation hands back the one the ask carried — it never reads the pasteboard
+    /// again (what the user copied while the ask was up must survive the clear).
+    #[test]
+    fn a_pastes_count_is_read_once_at_the_paste_and_carried_through_the_ask() {
+        let never = || -> Option<isize> { panic!("the confirmation re-read the pasteboard") };
+        assert_eq!(paste_mark(true, false, None, || Some(41)), Some(41), "the paste reads it");
+        assert_eq!(paste_mark(true, true, Some(41), never), Some(41), "the confirmation carries it");
+        assert_eq!(paste_mark(true, true, None, never), None, "nothing carried, nothing cleared");
+        assert_eq!(paste_mark(false, false, Some(41), never), None, "a typed code clears nothing");
+        assert_eq!(paste_mark(false, true, Some(41), never), None);
+    }
+
     #[test]
     fn the_spike_harness_is_off_on_a_paired_release_build() {
         assert!(spike_allowed(false, true), "a debug build keeps it (the 8.6 check)");

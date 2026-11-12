@@ -3568,9 +3568,13 @@ const pairPads = await padsOf(pm, [".pair-card", ".pair-input", ".pair-submit", 
 await pm.evaluate(() => (window.__PF_QA_PAIR_ERROR = undefined));
 // A store with an outline of its own: the backend asks first; the ask states both counts
 // and where the backup goes; "Replace and pair" re-sends THE SAME code, confirmed.
-await pm.evaluate(() => (window.__PF_QA_PAIR_RESULT = { outcome: "confirm", preview: { hubNodes: 63, hubTemplates: 3, localNodes: 11046, localTemplates: 3 } }));
+// The ask carries the pasteboard count the paste was read at (`pasteMark`), and "Replace
+// and pair" must hand THAT back — re-read at the confirmation, the clear would wipe whatever
+// the user copied while the ask was up (attack-security m6).
+await pm.evaluate(() => (window.__PF_QA_PAIR_RESULT = { outcome: "confirm", preview: { hubNodes: 63, hubTemplates: 3, localNodes: 11046, localTemplates: 3 }, pasteMark: 17 }));
 await pastePair(QA_GOLDEN_CODE);
 await pm.waitForSelector(".pair-ask", { timeout: 5000 });
+const askCall = (await pairCalls()).at(-1);
 const ask = await pm.evaluate((t) => ({
   text: document.querySelector(".pair-ask")?.textContent.replace(/\s+/g, " ").trim() ?? null,
   inDom: document.documentElement.outerHTML.includes(t),
@@ -3882,8 +3886,9 @@ const pairChecksMobile = [
   ["mobile: a TYPED code is never in the DOM (an uncontrolled field); Pair sends it (fromPaste: false) and empties the field", !typedInDom && typedCall?.code === QA_GOLDEN_CODE && typedCall.fromPaste === false && typedAfter.value === "" && !typedAfter.inDom],
   ["mobile: while the hub is asked the field says busy (aria-busy, a status line) and is NOT disabled — it keeps focus", busyView.disabled === false && busyView.ariaBusy === "true" && busyView.focused && busyView.status === "Checking the code with the hub…"],
   ["mobile: a refusal is shown verbatim (role=alert) and the field keeps focus — never disabled", refused.error === PAIR_REFUSAL && refused.role === "alert" && refused.focused && refused.disabled === false],
-  ["mobile: a store with its own outline is ASKED first: both counts, the templates, where the backup goes and that it needs a Mac — no code in the DOM, nothing more sent", /^Replace this device's 11046 nodes and 3 prompt templates with the hub's 63 nodes and 3 templates\? Everything here is backed up first, to pre-join-….json in this app's own storage — getting it back from there needs a Mac\./.test(ask.text ?? "") && !ask.inDom && callsAtAsk === 4],
+  ["mobile: a store with its own outline is ASKED first: both counts, the templates, where the backup goes and that it needs a Mac — no code in the DOM, nothing more sent", /^Replace this device's 11046 nodes and 3 prompt templates with the hub's 63 nodes and 3 templates\? Everything here is backed up first, to a pre-join backup in this app's own storage — getting it back from there needs a Mac\./.test(ask.text ?? "") && !ask.inDom && callsAtAsk === 4],
   ["mobile: …Replace and pair re-sends the SAME code, confirmed", confirmedCall?.code === QA_GOLDEN_CODE && confirmedCall.confirmed === true && confirmedCall.fromPaste === true],
+  ["mobile: …and hands back the pasteboard count the PASTE was read at (the ask's pasteMark) — the paste itself carried none", askCall?.pasteMark == null && confirmedCall?.pasteMark === 17],
   ["mobile: every padded box of the pairing screen is padded equally on all four sides (computed)", [".pair-card", ".pair-input", ".pair-submit", ".pair-error", ".pair-ask", ".pair-ask .mini-btn"].every((k) => pairPads[k] && new Set(pairPads[k]).size === 1 && pairPads[k][0] !== "0px")],
   ["mobile: joinPending with no rows: the screen says it is fetching the hub's outline (63 nodes) — no field, no banner", joiningView.screen && joiningView.status === "Joining — fetching the hub's outline (63 nodes)…" && !joiningView.field && !joiningView.banner],
   ["mobile: …and goes away by itself when the joined outline lands — FOLDED: only the two roots render", !joinedView.screen && joinedView.rows.length === 2 && joinedView.rows[0].includes("Joined root") && joinedView.rows[1].includes("Second root")],

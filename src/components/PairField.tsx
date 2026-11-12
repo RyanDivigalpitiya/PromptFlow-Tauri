@@ -23,7 +23,10 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
  *   (attack-platform 9): busy is `aria-busy` and a status line;
  * - when the store has an outline of its own, the backend asks first: the code waits in a
  *   ref (never state, never the DOM) until Cancel or "Replace and pair", and is dropped on
- *   unmount or when the phase moves.
+ *   unmount or when the phase moves. With it waits the pasteboard count the paste was read
+ *   at (`pasteMark`), which "Replace and pair" hands back — so the code is cleared off the
+ *   pasteboard only if nothing was copied since the PASTE, and something the user copied
+ *   while the ask was up survives.
  * Not `type=password` (iOS would offer to save it to Passwords); `-webkit-text-security`
  * masks typed characters. `spellCheck={false}` is deliberate here: no substitution may
  * touch a code. */
@@ -38,8 +41,9 @@ export function PairField({
 }) {
   const pair = useSync((s) => s.pair);
   const input = useRef<HTMLInputElement>(null);
-  /** The code awaiting the confirmation — in a ref only, never rendered. */
-  const held = useRef<{ code: string; fromPaste: boolean } | null>(null);
+  /** The code awaiting the confirmation — in a ref only, never rendered — and the
+   * pasteboard count its paste was read at. */
+  const held = useRef<{ code: string; fromPaste: boolean; pasteMark: number | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ask, setAsk] = useState<JoinPreview | null>(null);
@@ -58,7 +62,7 @@ export function PairField({
 
   const refocus = () => setTimeout(() => input.current?.focus(), 0);
 
-  const submit = async (code: string, fromPaste: boolean, confirmed: boolean) => {
+  const submit = async (code: string, fromPaste: boolean, confirmed: boolean, pasteMark: number | null = null) => {
     setError(null);
     if (code.length > MAX_PAIRING_PASTE) {
       setError(NOT_A_CODE);
@@ -67,9 +71,9 @@ export function PairField({
     }
     setBusy(true);
     try {
-      const out = await pair(code, confirmed, fromPaste, expected);
+      const out = await pair(code, confirmed, fromPaste, expected, pasteMark);
       if (out.outcome === "confirm") {
-        held.current = { code, fromPaste };
+        held.current = { code, fromPaste, pasteMark: out.pasteMark ?? null };
         setAsk(out.preview);
       } else {
         held.current = null;
@@ -143,8 +147,8 @@ export function PairField({
             Replace this device's {plural(ask.localNodes, "node")} and{" "}
             {plural(ask.localTemplates, "prompt template")} with the hub's{" "}
             {plural(ask.hubNodes, "node")} and {plural(ask.hubTemplates, "template")}? Everything
-            here is backed up first, to pre-join-….json in this app's own storage — getting it
-            back from there needs a Mac.
+            here is backed up first, to a pre-join backup in this app's own storage — getting
+            it back from there needs a Mac.
           </div>
           <div className="settings-actions">
             <button
@@ -163,7 +167,7 @@ export function PairField({
                 const h = held.current;
                 held.current = null;
                 setAsk(null);
-                if (h) void submit(h.code, h.fromPaste, true);
+                if (h) void submit(h.code, h.fromPaste, true, h.pasteMark);
               }}
             >
               Replace and pair

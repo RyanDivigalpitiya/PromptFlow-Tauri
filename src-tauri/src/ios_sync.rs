@@ -226,7 +226,9 @@ pub fn pasteboard_count(app: &tauri::AppHandle) -> Option<isize> {
 }
 
 /// Once paired, the code comes off the iPad's pasteboard — only if nothing was copied
-/// since it was pasted (`count`), so whatever the user copied next is left alone.
+/// since it was pasted: `count` is the one read when the code was pasted
+/// (`commands::paste_mark`) and carried through the ask, never re-read at "Replace and
+/// pair" — so whatever the user copied after the paste is left alone.
 pub fn clear_pasteboard_if_unchanged(app: &tauri::AppHandle, count: isize) {
     let _ = app.run_on_main_thread(move || {
         let pb = objc2_ui_kit::UIPasteboard::generalPasteboard();
