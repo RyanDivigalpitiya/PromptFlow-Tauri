@@ -68,12 +68,19 @@ impl HubProcess {
         // Build it here rather than assuming somebody already did. The workspace has its
         // own `target/`, separate from `src-tauri/target/`, so this takes a different
         // package lock than the test run holding us — no deadlock.
-        let built = Command::new(env!("CARGO"))
-            .args(["build", "-p", "pf-sync-server", "--quiet"])
-            .current_dir(&root)
-            .status()
-            .expect("could not run cargo to build the hub");
-        assert!(built.success(), "the hub failed to build");
+        // ONCE per test process: the tests run in parallel, and a `cargo build` that
+        // re-links the binary (after a workspace run built it with other features) while
+        // another test is spawning it made that spawn fail — a flake, not a hub bug.
+        static BUILT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let built = *BUILT.get_or_init(|| {
+            Command::new(env!("CARGO"))
+                .args(["build", "-p", "pf-sync-server", "--quiet"])
+                .current_dir(&root)
+                .status()
+                .expect("could not run cargo to build the hub")
+                .success()
+        });
+        assert!(built, "the hub failed to build");
 
         let bin = root.join("target/debug/promptflow-sync");
         assert!(bin.exists(), "no hub binary at {}", bin.display());
@@ -113,7 +120,7 @@ impl HubProcess {
     /// Start the binary (again) on the same home, database and port.
     fn spawn(&mut self) {
         for attempt in 0..5 {
-            let mut child = Command::new(&self.bin)
+            let spawned = Command::new(&self.bin)
                 .env("HOME", &self.home)
                 // Never a config from the shell running the tests (a playground's, say):
                 // this hub's is the one under its own HOME.
@@ -121,8 +128,18 @@ impl HubProcess {
                 .env("RUST_LOG", "info")
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
-                .spawn()
-                .expect("could not start the hub");
+                .spawn();
+            // A spawn that fails is retried like a hub that never says it is listening
+            // (e.g. the binary momentarily busy) — only the last attempt gives up.
+            let mut child = match spawned {
+                Ok(c) => c,
+                Err(e) if attempt < 4 => {
+                    eprintln!("hub spawn failed ({e}); retrying");
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+                Err(e) => panic!("could not start the hub: {e}"),
+            };
             // Wait for the line that says it is listening, rather than sleeping and
             // hoping. `tracing_subscriber::fmt()` writes to STDOUT, not stderr.
             let stdout = child.stdout.take().unwrap();

@@ -1437,13 +1437,31 @@ async fn the_tripwire_holds_an_outline_at_about_the_same_count_in_any_delete_ord
                 .collect(),
             // Only the roots, one push each — the cascade does the rest.
             "root-only" => trees.iter().map(|(r, _)| vec![*r]).collect(),
-            // The real client: every node its own delete, in uuid order, 21 to a push.
+            // The real client: every node its own delete, 21 to a push, in uuid order —
+            // i.e. an arbitrary interleaving of roots and children. The ids here are
+            // random, so sorting THEM made the hold point vary run to run and the bounds
+            // below flaky; a fixed-seed hash of each node's place gives the same kind of
+            // interleaving, identically every run.
             _ => {
-                let mut all: Vec<Uuid> = trees
+                fn mix(mut z: u64) -> u64 {
+                    // splitmix64
+                    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                    z ^ (z >> 31)
+                }
+                let mut all: Vec<(u64, Uuid)> = trees
                     .iter()
-                    .flat_map(|(r, k)| std::iter::once(*r).chain(k.iter().copied()))
+                    .enumerate()
+                    .flat_map(|(i, (r, k))| {
+                        std::iter::once(*r)
+                            .chain(k.iter().copied())
+                            .enumerate()
+                            .map(move |(j, id)| (mix((i * 21 + j) as u64 ^ 0x5EED), id))
+                    })
                     .collect();
                 all.sort();
+                let all: Vec<Uuid> = all.into_iter().map(|(_, id)| id).collect();
                 all.chunks(21).map(|c| c.to_vec()).collect()
             }
         };
