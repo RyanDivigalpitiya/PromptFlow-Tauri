@@ -27,6 +27,26 @@ export interface SyncStatus {
   /** The hub is not the one this device seeded or joined (NeedsAttention): why, and the
    * way out. */
   attention: string | null;
+  /** Entries in the conflicts list — text a sync merge replaced, kept on this device. */
+  conflicts: number;
+  /** Moves whenever the list may have changed (a capture, a dismiss in ANY window): what a
+   * window re-reads the list on, since a dismiss plus a capture leaves the count as it was. */
+  conflictsRev: number;
+}
+
+/** One entry of the conflicts list (`persist::Conflict`). A template's entry carries its
+ * name as `lostText` and its body as `lostNote`. */
+export interface Conflict {
+  id: number;
+  record: "node" | "template";
+  recordId: string;
+  cause: "replaced" | "deleted" | "overwritten";
+  lostText: string;
+  lostNote: string;
+  lostAt: number;
+  wonText: string | null;
+  wonAt: number | null;
+  capturedAt: number;
 }
 
 /** Where this device stands with the hub — `store::SyncPhase`, decided by the store. */
@@ -94,6 +114,11 @@ interface SyncState {
   joinPreview(): Promise<JoinPreview>;
   syncNow(): void;
   confirmMassDelete(): void;
+  /** The conflicts list, newest first. */
+  loadConflicts(): Promise<Conflict[]>;
+  /** Each publishes the new count to every window (`sync://status`). */
+  dismissConflict(id: number): Promise<boolean>;
+  dismissAllConflicts(): Promise<number>;
 }
 
 const idle: SyncStatus = {
@@ -106,6 +131,8 @@ const idle: SyncStatus = {
   blockedDeletes: null,
   notice: null,
   attention: null,
+  conflicts: 0,
+  conflictsRev: 0,
 };
 
 export const useSync = create<SyncState>((set, get) => ({
@@ -161,6 +188,18 @@ export const useSync = create<SyncState>((set, get) => ({
 
   confirmMassDelete() {
     void invoke("sync_confirm_mass_delete");
+  },
+
+  loadConflicts() {
+    return invoke<Conflict[]>("sync_conflicts");
+  },
+
+  dismissConflict(id) {
+    return invoke<boolean>("sync_dismiss_conflict", { id });
+  },
+
+  dismissAllConflicts() {
+    return invoke<number>("sync_dismiss_conflicts");
   },
 }));
 

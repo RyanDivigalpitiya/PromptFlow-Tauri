@@ -1,13 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { causeLabel, copyText, preview } from "../lib/conflicts";
 import { exportNotice, importNotice, type ExportOut, type ImportOut } from "../lib/dataNotices";
 import { OutlineLayout, Theme } from "../lib/layout";
 import { setHideCompleted } from "../state/controller";
 import { mirror } from "../state/mirror";
 import { useSettings } from "../state/settings";
-import { agoLabel, useSync, type JoinPreview, type SyncPhase } from "../state/sync";
+import { agoLabel, useSync, type Conflict, type JoinPreview, type SyncPhase } from "../state/sync";
 import { useWindowState } from "../state/windowState";
 
 function todayStamp(): string {
@@ -25,6 +26,110 @@ const PHASE_LABEL: Record<SyncPhase, string> = {
   joined: "Joined to the hub",
   needsAttention: "Stopped",
 };
+
+/** The conflicts list (D8): text a sync merge replaced, kept on this device, newest first,
+ * each with Copy and Dismiss. Shown in ANY phase whenever it holds something — the list
+ * outlives a Leave and a Join. Re-read on opening and on every `conflictsRev` (a capture,
+ * or a dismiss in any window), since a dismiss plus a capture leaves the count as it was.
+ *
+ * Copy writes the WHOLE kept text synchronously inside the click — the entry already holds
+ * it — because WebKit on iOS allows a clipboard write only while the click's user
+ * activation lasts. Dismiss all asks in-app first (never `window.confirm`, which an iPad's
+ * webview may not show): the kept text is the last copy there is. */
+function ConflictsList() {
+  const count = useSync((s) => s.status.conflicts);
+  const rev = useSync((s) => s.status.conflictsRev);
+  const { loadConflicts, dismissConflict, dismissAllConflicts } = useSync.getState();
+  const focus = useSettings((s) => s.settingsFocus);
+  const [list, setList] = useState<Conflict[]>([]);
+  const [copied, setCopied] = useState<number | null>(null);
+  const [askAll, setAskAll] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let live = true;
+    loadConflicts()
+      .then((l) => live && setList(l))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rev]);
+
+  const shown = count > 0 && list.length > 0;
+  // Opened from the sync indicator: bring the list into view, once.
+  useEffect(() => {
+    if (shown && focus === "sync-conflicts") {
+      ref.current?.scrollIntoView({ block: "nearest" });
+      useSettings.getState().clearSettingsFocus();
+    }
+  }, [shown, focus]);
+
+  if (!shown) return null;
+
+  const copy = (c: Conflict) => {
+    void navigator.clipboard?.writeText(copyText(c)).catch(() => {});
+    setCopied(c.id);
+    setTimeout(() => setCopied((id) => (id === c.id ? null : id)), 1500);
+  };
+
+  return (
+    <div className="sync-conflicts-block" ref={ref}>
+      <div className="sync-conflicts-head">
+        <span>Kept from sync conflicts · {list.length}</span>
+        <button className="mini-btn" onClick={() => setAskAll(true)}>
+          Dismiss all
+        </button>
+      </div>
+      {askAll && (
+        <div className="sync-ask" role="alertdialog">
+          <div className="sync-ask-text">
+            Dismiss all {list.length}? The kept text is gone for good.
+          </div>
+          <div className="settings-actions">
+            <button className="mini-btn" onClick={() => setAskAll(false)}>
+              Cancel
+            </button>
+            <button
+              className="mini-btn mini-btn-danger"
+              onClick={() => {
+                setAskAll(false);
+                void dismissAllConflicts().catch(() => {});
+              }}
+            >
+              Dismiss all
+            </button>
+          </div>
+        </div>
+      )}
+      <ul className="sync-conflicts">
+        {list.map((c) => (
+          <li key={c.id} className="sync-conflict" data-cause={c.cause}>
+            <div className="sync-conflict-meta">
+              {causeLabel(c)} · {agoLabel(c.capturedAt)}
+            </div>
+            <div className="sync-conflict-lost">{preview(c.lostText)}</div>
+            {c.lostNote.length > 0 && (
+              <div className="sync-conflict-note">{preview(c.lostNote)}</div>
+            )}
+            {c.cause !== "deleted" && c.wonText != null && (
+              <div className="sync-conflict-won">Now: {preview(c.wonText, 120)}</div>
+            )}
+            <div className="sync-conflict-actions">
+              <button className="mini-btn" onClick={() => copy(c)}>
+                {copied === c.id ? "Copied" : "Copy"}
+              </button>
+              <button className="mini-btn" onClick={() => void dismissConflict(c.id).catch(() => {})}>
+                Dismiss
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 /** Sync configuration and state.
  *
@@ -353,6 +458,7 @@ function SyncSection() {
           </button>
         </div>
       )}
+      <ConflictsList />
       <div className="settings-footnote">
         this device: {config.deviceId.slice(0, 8)}
       </div>

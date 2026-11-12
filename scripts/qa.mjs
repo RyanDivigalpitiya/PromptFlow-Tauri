@@ -241,8 +241,28 @@ function tauriStub(snapshot) {
             blockedDeletes: null,
             notice: null,
             attention: null,
+            conflicts: (window.__PF_QA_CONFLICTS ?? []).length,
+            conflictsRev: window.__PF_QA_CONFLICTS_REV ?? 0,
           }
         );
+      // The conflicts list (D8): `__PF_QA_CONFLICTS` is the backend's list, newest first.
+      // A dismiss is APPLIED here (unlike the store's mutations): the list re-reads on the
+      // `sync://status` it answers with, as every window does, and the re-read is part of
+      // what is under test. Both answer exactly as the commands do.
+      if (cmd === "sync_conflicts") return [...(window.__PF_QA_CONFLICTS ?? [])];
+      if (cmd === "sync_dismiss_conflict" || cmd === "sync_dismiss_conflicts") {
+        const list = window.__PF_QA_CONFLICTS ?? [];
+        const keep = cmd === "sync_dismiss_conflict" ? list.filter((c) => c.id !== args.id) : [];
+        const gone = list.length - keep.length;
+        window.__PF_QA_CONFLICTS = keep;
+        window.__PF_QA_CONFLICTS_REV = (window.__PF_QA_CONFLICTS_REV ?? 0) + 1;
+        emit("sync://status", {
+          ...(window.__PF_QA_STATUS_NOW ?? {}),
+          conflicts: keep.length,
+          conflictsRev: window.__PF_QA_CONFLICTS_REV,
+        });
+        return cmd === "sync_dismiss_conflict" ? gone > 0 : gone;
+      }
       // Seed / Join / Leave: recorded, never applied. The store's compare-and-set is
       // modelled — a window acting on a phase that moved underneath it is refused with the
       // store's own words — and `__PF_QA_SYNC_ERROR` stands in for any other refusal.
@@ -3081,6 +3101,215 @@ const syncChecks = [
   ["sync: the ask and mass-delete boxes' VISIBLE insets are equal on all four sides (to the buttons and text they hold)", insetsEqual(".sync-ask") && insetsEqual(".sync-confirm") && syncInsets[".sync-ask"].length >= 2],
 ];
 
+// ---- 13. Settings ▸ Sync: the conflicts list (D8) ---------------------------------
+// Text a sync merge replaced is kept on the device (`cargo test` and the e2e suite pin
+// WHAT is kept; this pins how it is shown). The TopBar flags it in any phase — a plain
+// cloud with an amber dot, not the failure's slashed one — and a click opens Settings with
+// the list scrolled into view. Copy writes exactly `copyText` (the clipboard is stubbed
+// and its argument recorded); Dismiss sends the id; Dismiss all asks in-app first. Every
+// padded box is equal on all four sides, measured as COMPUTED padding, and an entry's
+// hover arrives instantly and fades out (computed `transition-duration` in both states).
+// A short viewport, so the Sync section starts below the sheet's fold and "scrolled into
+// view" has something to prove.
+const kp = await b.newPage({
+  viewport: { width: 1100, height: 640 },
+  deviceScaleFactor: 2,
+  colorScheme: "dark",
+});
+kp.on("pageerror", (e) => errors.push(String(e)));
+kp.on("console", (m) => {
+  if (m.type() === "error") errors.push(m.text());
+});
+await kp.addInitScript(tauriStub, SNAPSHOT);
+await kp.addInitScript(() => {
+  window.__PF_QA_CLIP = [];
+  const clip = { writeText: async (t) => void window.__PF_QA_CLIP.push(t) };
+  Object.defineProperty(navigator, "clipboard", { value: clip, configurable: true });
+});
+await kp.goto(URL_, { waitUntil: "domcontentloaded" });
+await kp.waitForSelector(".node-row", { timeout: 15000 });
+await kp.addStyleTag({ content: "html,body{background:#101014 !important}" });
+const T0 = Date.now();
+const CONFLICTS = [
+  { id: 13, record: "node", recordId: "n1", cause: "overwritten", lostText: "the iPad's line, typed offline", lostNote: "",
+    lostAt: T0 - 9000, wonText: "the Mac's line, newer", wonAt: T0 - 5000, capturedAt: T0 - 60_000 },
+  { id: 12, record: "node", recordId: "n2", cause: "replaced", lostText: "  my draft\nsecond line", lostNote: "my note",
+    lostAt: T0 - 9000, wonText: "their newer draft", wonAt: T0 - 4000, capturedAt: T0 - 3_600_000 },
+  { id: 11, record: "template", recordId: "Plan", cause: "deleted", lostText: "Plan", lostNote: "# Plan\n- one",
+    lostAt: T0 - 9000, wonText: null, wonAt: T0 - 3000, capturedAt: T0 - 86_400_000 },
+];
+const STATUS_KEPT = {
+  // Not configured — the list outlives a Leave — and no failures: the flag is for the list.
+  configured: false, syncing: false, lastSyncedAt: null, error: null, failures: 0,
+  pending: 0, blockedDeletes: null, notice: null, attention: null,
+};
+await kp.evaluate(
+  ([list, st]) => {
+    window.__PF_QA_CONFLICTS = list;
+    window.__PF_QA_CONFLICTS_REV = 1;
+    window.__PF_QA_STATUS_NOW = st;
+    window.__PF_QA_EVENT("sync://status", { ...st, conflicts: list.length, conflictsRev: 1 });
+  },
+  [CONFLICTS, STATUS_KEPT],
+);
+await kp.waitForSelector(".sync-indicator", { timeout: 5000 });
+const kIndicator = await kp.evaluate(() => {
+  const b = document.querySelector(".sync-indicator");
+  const dot = b.querySelector(".sync-indicator-dot");
+  const dcs = dot && getComputedStyle(dot);
+  return {
+    title: b.title,
+    label: b.getAttribute("aria-label"),
+    slash: !!b.querySelector("line"),
+    dot: !!dot,
+    dotColor: dcs?.backgroundColor ?? null,
+    dotPadding: dcs ? [dcs.paddingTop, dcs.paddingRight, dcs.paddingBottom, dcs.paddingLeft] : null,
+  };
+});
+await shot("conflicts-indicator", kp.locator(".topbar"));
+await kp.locator(".sync-indicator").click();
+await kp.waitForSelector(".sync-conflict", { timeout: 5000 });
+await kp.waitForTimeout(150);
+const kOpen = await kp.evaluate(() => {
+  const panel = document.querySelector(".settings-panel");
+  const block = document.querySelector(".sync-conflicts-block");
+  const p = panel.getBoundingClientRect();
+  const r = block.getBoundingClientRect();
+  return {
+    scrolled: panel.scrollTop > 0,
+    inView: r.top >= p.top - 0.5 && r.top < p.bottom,
+    head: document.querySelector(".sync-conflicts-head span").textContent,
+    rows: [...document.querySelectorAll(".sync-conflict")].map((li) => ({
+      meta: li.querySelector(".sync-conflict-meta").textContent,
+      lost: li.querySelector(".sync-conflict-lost").textContent,
+      note: li.querySelector(".sync-conflict-note")?.textContent ?? null,
+      won: li.querySelector(".sync-conflict-won")?.textContent ?? null,
+      lostWhiteSpace: getComputedStyle(li.querySelector(".sync-conflict-lost")).whiteSpace,
+    })),
+  };
+});
+// Computed padding on every padded box the list adds (and the box it sits in).
+const kPads = await kp.evaluate(() => {
+  const out = {};
+  for (const sel of [".sync-conflict", ".sync-conflict .mini-btn", ".sync-conflicts-head .mini-btn", ".settings-panel"]) {
+    out[sel] = [...document.querySelectorAll(sel)].map((el) => {
+      const cs = getComputedStyle(el);
+      return [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft];
+    });
+  }
+  // The bare containers stay bare.
+  for (const sel of [".sync-conflicts", ".sync-conflicts-block", ".sync-conflicts-head", ".sync-conflict-actions"]) {
+    const cs = getComputedStyle(document.querySelector(sel));
+    out[sel] = [[cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft]];
+  }
+  return out;
+});
+// The VISIBLE inset of an entry: from its edge to the text and buttons it holds.
+const kInsets = await kp.evaluate(() =>
+  [...document.querySelectorAll(".sync-conflict")].map((box) => {
+    const b = box.getBoundingClientRect();
+    const painted = [...box.querySelectorAll("*")].filter(
+      (el) => el.tagName === "BUTTON" || (!el.closest("button") && [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())),
+    );
+    const rs = painted.map((el) => el.getBoundingClientRect());
+    const u = { top: Math.min(...rs.map((r) => r.top)), bottom: Math.max(...rs.map((r) => r.bottom)), left: Math.min(...rs.map((r) => r.left)) };
+    const cs = getComputedStyle(box);
+    return [u.top - b.top, b.bottom - u.bottom, u.left - b.left].map((v) => +v.toFixed(2)).concat([parseFloat(cs.paddingTop)]);
+  }),
+);
+// Row hover: instant in, ~200ms out — read as COMPUTED durations in both states.
+const kRow = kp.locator(".sync-conflict").nth(1);
+await kp.mouse.move(5, 5);
+const kRest = await kRow.evaluate((el) => getComputedStyle(el).transitionDuration);
+await kRow.hover();
+const kHover = await kRow.evaluate((el) => ({ d: getComputedStyle(el).transitionDuration, bg: getComputedStyle(el).backgroundColor }));
+await shot("conflicts-list", kp.locator(".settings-panel"));
+await kp.mouse.move(5, 5);
+const kAfter = await kRow.evaluate((el) => getComputedStyle(el).transitionDuration);
+// Copy: exactly `copyText` — the node's text, a blank line, its note — and the button says so.
+await kRow.getByRole("button", { name: "Copy" }).click();
+const kCopy = await kp.evaluate(() => ({
+  clip: window.__PF_QA_CLIP.at(-1) ?? null,
+  label: document.querySelectorAll(".sync-conflict")[1].querySelector(".sync-conflict-actions button").textContent,
+}));
+// A template's Copy is its body.
+await kp.locator(".sync-conflict").nth(2).getByRole("button", { name: "Copy" }).click();
+const kCopyTpl = await kp.evaluate(() => window.__PF_QA_CLIP.at(-1) ?? null);
+// Dismiss: the id goes, and the list re-reads on the status that answers it.
+await kp.locator(".sync-conflict").first().getByRole("button", { name: "Dismiss" }).click();
+await kp.waitForFunction(() => document.querySelectorAll(".sync-conflict").length === 2, null, { timeout: 5000 });
+const kDismiss = await kp.evaluate(() => ({
+  call: window.__PF_QA_CALLS.filter((c) => c.cmd === "sync_dismiss_conflict").map((c) => c.args).at(-1) ?? null,
+  rows: [...document.querySelectorAll(".sync-conflict-lost")].map((e) => e.textContent),
+  label: document.querySelector(".sync-indicator")?.getAttribute("aria-label") ?? null,
+}));
+// Another window dismissed one entry and a pull kept a new one: the COUNT is unchanged,
+// and the list must still re-read — it follows `conflictsRev`, not the count.
+await kp.evaluate((st) => {
+  const list = window.__PF_QA_CONFLICTS;
+  window.__PF_QA_CONFLICTS = [
+    { id: 14, record: "node", recordId: "n3", cause: "replaced", lostText: "kept in another window's absence", lostNote: "",
+      lostAt: 1, wonText: "theirs", wonAt: 2, capturedAt: Date.now() },
+    list[list.length - 1],
+  ];
+  window.__PF_QA_CONFLICTS_REV += 1;
+  window.__PF_QA_EVENT("sync://status", { ...st, conflicts: 2, conflictsRev: window.__PF_QA_CONFLICTS_REV });
+}, STATUS_KEPT);
+await kp.waitForTimeout(200);
+const kSameCount = await kp.evaluate(() => [...document.querySelectorAll(".sync-conflict-lost")].map((e) => e.textContent));
+// Dismiss all asks in-app first; Cancel sends nothing.
+await kp.locator(".sync-conflicts-head").getByRole("button", { name: "Dismiss all" }).click();
+const kAsk = await kp.evaluate(() => ({
+  ask: document.querySelector(".sync-conflicts-block .sync-ask")?.textContent.replace(/\s+/g, " ").trim() ?? null,
+  calls: window.__PF_QA_CALLS.filter((c) => c.cmd === "sync_dismiss_conflicts").length,
+}));
+const kAskPads = await kp.evaluate(() => {
+  const ask = document.querySelector(".sync-conflicts-block .sync-ask");
+  if (!ask) return ["0px"];
+  const cs = getComputedStyle(ask);
+  return [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft];
+});
+if (kAsk.ask) {
+  await shot("conflicts-dismiss-all", kp.locator(".settings-panel"));
+  await kp.locator(".sync-conflicts-block .sync-ask").getByRole("button", { name: "Dismiss all" }).click();
+}
+await kp.waitForFunction(() => !document.querySelector(".sync-conflict"), null, { timeout: 5000 }).catch(() => {});
+const kGone = await kp.evaluate(() => ({
+  calls: window.__PF_QA_CALLS.filter((c) => c.cmd === "sync_dismiss_conflicts").length,
+  list: !!document.querySelector(".sync-conflicts-block"),
+  indicator: !!document.querySelector(".sync-indicator"),
+}));
+// Trouble AND kept text: the slashed cloud keeps its alarm, and the dot and the count ride on it.
+await kp.evaluate((st) => {
+  window.__PF_QA_CONFLICTS = [{ id: 20, record: "node", recordId: "n1", cause: "replaced", lostText: "x", lostNote: "", lostAt: 1, wonText: "y", wonAt: 2, capturedAt: Date.now() }];
+  window.__PF_QA_EVENT("sync://status", { ...st, configured: true, failures: 2, error: "the sync server is not answering", conflicts: 1, conflictsRev: 9 });
+}, STATUS_KEPT);
+await kp.waitForTimeout(100);
+const kBoth = await kp.evaluate(() => {
+  const b = document.querySelector(".sync-indicator");
+  return b && { label: b.getAttribute("aria-label"), title: b.title, slash: !!b.querySelector("line"), dot: !!b.querySelector(".sync-indicator-dot") };
+});
+const allEqual = (pads) => pads.length > 0 && pads.every((p) => new Set(p).size === 1 && p[0] !== "0px");
+const allZero = (pads) => pads.every((p) => p.every((v) => v === "0px"));
+const conflictChecks = [
+  ["conflicts: the indicator shows with no failures (any phase), a plain cloud with an amber dot, and its title names the count", kIndicator.title === "3 sync conflicts kept — see Settings ▸ Sync" && kIndicator.label === kIndicator.title && !kIndicator.slash && kIndicator.dot && /255, 186, 74/.test(kIndicator.dotColor ?? "")],
+  ["conflicts: …the dot is a bare circle (no padding)", allZero([kIndicator.dotPadding ?? ["1px"]])],
+  ["conflicts: a click opens Settings with the list scrolled into view", kOpen.scrolled && kOpen.inView],
+  ["conflicts: entries newest first, each with its cause", kOpen.head === "Kept from sync conflicts · 3" && kOpen.rows.length === 3 && kOpen.rows[0].meta.startsWith("Another device's edit — replaced by yours ·") && kOpen.rows[1].meta.startsWith("Your edit — replaced by a newer one from another device ·") && kOpen.rows[2].meta.startsWith("Your template edit — the template was deleted on another device ·")],
+  ["conflicts: the kept text as typed (pre-wrap), its note, and what it is now — no 'now' for a delete", kOpen.rows[1].lost === "  my draft\nsecond line" && kOpen.rows[1].lostWhiteSpace === "pre-wrap" && kOpen.rows[1].note === "my note" && kOpen.rows[1].won === "Now: their newer draft" && kOpen.rows[2].won === null && kOpen.rows[2].note === "# Plan\n- one"],
+  ["conflicts: Copy writes exactly copyText (text, blank line, note) and says Copied", kCopy.clip === "  my draft\nsecond line\n\nmy note" && kCopy.label === "Copied"],
+  ["conflicts: …a template's Copy is its body", kCopyTpl === "# Plan\n- one"],
+  ["conflicts: Dismiss sends the id and the row goes (the list re-reads on the answering status)", kDismiss.call?.id === 13 && JSON.stringify(kDismiss.rows) === JSON.stringify(["  my draft\nsecond line", "Plan"]) && kDismiss.label === "2 sync conflicts kept — see Settings ▸ Sync"],
+  ["conflicts: the list re-reads on conflictsRev — a same-count change from another window shows", JSON.stringify(kSameCount) === JSON.stringify(["kept in another window's absence", "Plan"])],
+  ["conflicts: Dismiss all asks in-app first, saying the text goes for good", /^Dismiss all 2\? The kept text is gone for good\./.test(kAsk.ask ?? "") && kAsk.calls === 0],
+  ["conflicts: …and once confirmed the list and the indicator are gone", kGone.calls === 1 && !kGone.list && !kGone.indicator],
+  ["conflicts: failures AND kept text: the slashed cloud, the dot, and both in the label", kBoth?.slash && kBoth.dot && kBoth.label === "Sync needs attention · 1 sync conflict kept — see Settings ▸ Sync" && /the sync server is not answering · 1 sync conflict kept/.test(kBoth.title)],
+  ["conflicts: every padded box is padded equally on all four sides (computed)", allEqual(kPads[".sync-conflict"]) && allEqual(kPads[".sync-conflict .mini-btn"]) && allEqual(kPads[".sync-conflicts-head .mini-btn"]) && allEqual(kPads[".settings-panel"]) && allEqual([kAskPads])],
+  ["conflicts: the bare list, head and actions row carry no padding", allZero(kPads[".sync-conflicts"]) && allZero(kPads[".sync-conflicts-block"]) && allZero(kPads[".sync-conflicts-head"]) && allZero(kPads[".sync-conflict-actions"])],
+  ["conflicts: an entry's VISIBLE insets are its padding on top, bottom and left (to the text and buttons)", kInsets.length === 3 && kInsets.every(([t, bt, l, p]) => Math.max(t, bt, l) - Math.min(t, bt, l) <= 0.6 && Math.abs(l - p) <= 0.6)],
+  ["conflicts: row hover arrives instantly and fades out (computed 0.2s at rest, 0s hovered, 0.2s after)", kRest === "0.2s" && kHover.d === "0s" && kAfter === "0.2s" && /255, 186, 74, 0\.14/.test(kHover.bg)],
+];
+
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
 const distinct = (xs) => new Set(xs.filter((v) => v != null)).size;
 // The tick's ink as a fraction of its own circle's diameter — the one number that says
@@ -3302,6 +3531,7 @@ const checks = [
   ...stageChecks,
   ...dockChecks,
   ...syncChecks,
+  ...conflictChecks,
   ["no page errors", errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -3336,6 +3566,7 @@ console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stW
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
 console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsaved, syncResaved, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveAskJoined, syncLeaveAfterPhase, syncLeaveAskSeeded, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads, syncInsets }));
+console.log("conflict:", JSON.stringify({ kIndicator, kOpen, kPads, kInsets, kRest, kHover, kAfter, kCopy, kCopyTpl, kDismiss, kSameCount, kAsk, kAskPads, kGone, kBoth }));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

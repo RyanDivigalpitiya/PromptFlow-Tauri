@@ -780,7 +780,34 @@ pub fn sync_status(state: State<StoreState>) -> Result<crate::sync::SyncStatus, 
     let store = state.lock().unwrap();
     let mut s = crate::sync::status();
     s.pending = store.pending_count();
+    s.conflicts = store.conflict_count();
+    s.conflicts_rev = store.conflicts_rev();
     Ok(s)
+}
+
+/// The conflicts list (D8), newest first — whole, so the panel's Copy can write the text
+/// to the clipboard synchronously inside the click (WebKit on iOS allows it only there).
+#[tauri::command]
+pub fn sync_conflicts(state: State<StoreState>) -> Result<Vec<crate::persist::Conflict>, String> {
+    state.lock().unwrap().conflicts()
+}
+
+/// Dismiss one entry, and tell every window the new count. Whether it was still there.
+#[tauri::command]
+pub fn sync_dismiss_conflict(app: AppHandle, state: State<StoreState>, id: i64) -> Result<bool, String> {
+    let mut store = state.lock().unwrap();
+    let gone = store.dismiss_conflict(id)?;
+    crate::sync::publish_conflicts(&app, &store);
+    Ok(gone)
+}
+
+/// Dismiss every entry (the panel asks first, in-app). How many there were.
+#[tauri::command]
+pub fn sync_dismiss_conflicts(app: AppHandle, state: State<StoreState>) -> Result<usize, String> {
+    let mut store = state.lock().unwrap();
+    let n = store.dismiss_all_conflicts()?;
+    crate::sync::publish_conflicts(&app, &store);
+    Ok(n)
 }
 
 #[tauri::command]

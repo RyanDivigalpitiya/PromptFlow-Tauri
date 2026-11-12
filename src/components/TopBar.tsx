@@ -26,7 +26,9 @@ function DrillTitle({ id }: { id: string }) {
 }
 
 /** A cloud with a slash, shown ONLY while sync has failed repeatedly, is holding back a
- * large delete, or has stopped on a hub this device does not know.
+ * large delete, or has stopped on a hub this device does not know — and a plain cloud
+ * with an amber dot while the conflicts list holds text a merge replaced (in any phase:
+ * the list outlives a Leave). Either way the dot says "something was kept for you".
  *
  * Deliberately absent the rest of the time — including during an ordinary cycle. A
  * spinner that blinks on every keystroke's debounce would train the eye to ignore this
@@ -39,13 +41,23 @@ function SyncIndicator({ scale }: { scale: number }) {
   // A device stopped by a hub it does not know shows at once: nothing will clear it but
   // the user leaving sync, so there is no "one dropped request" to wait out.
   const stopped = status.attention != null;
-  if (!stopped && (!status.configured || (status.failures < 2 && !blocked))) return null;
+  const trouble = stopped || (status.configured && (status.failures >= 2 || blocked));
+  const conflicts = status.conflicts;
+  if (!trouble && conflicts <= 0) return null;
+  const kept =
+    conflicts > 0
+      ? `${conflicts} sync conflict${conflicts === 1 ? "" : "s"} kept — see Settings ▸ Sync`
+      : null;
+  const label = trouble ? (kept ? `Sync needs attention · ${kept}` : "Sync needs attention") : kept!;
+  const title = trouble ? [status.error ?? "Sync needs attention", kept].filter(Boolean).join(" · ") : kept!;
   return (
     <button
-      className="bar-btn sync-indicator"
-      onClick={() => useSettings.getState().openSettings(true)}
-      title={status.error ?? "Sync needs attention"}
-      aria-label="Sync needs attention"
+      className={`bar-btn sync-indicator${trouble ? "" : " sync-indicator-kept"}`}
+      onClick={() =>
+        useSettings.getState().openSettings(true, conflicts > 0 ? "sync-conflicts" : undefined)
+      }
+      title={title}
+      aria-label={label}
     >
       <svg
         width={14 * scale}
@@ -57,8 +69,9 @@ function SyncIndicator({ scale }: { scale: number }) {
         strokeLinecap="round"
       >
         <path d="M4 10.4 A2.4 2.4 0 0 1 4.2 5.7 A3.1 3.1 0 0 1 10.1 5.2 A2.6 2.6 0 0 1 10.2 10.4 Z" />
-        <line x1="2.4" y1="12.2" x2="11.6" y2="2.4" strokeWidth="1.3" />
+        {trouble && <line x1="2.4" y1="12.2" x2="11.6" y2="2.4" strokeWidth="1.3" />}
       </svg>
+      {conflicts > 0 && <span className="sync-indicator-dot" aria-hidden="true" />}
     </button>
   );
 }

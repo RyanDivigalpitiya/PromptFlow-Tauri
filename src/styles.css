@@ -2123,9 +2123,119 @@ body {
 }
 
 /* Shown only for the persistent-failure state (see SyncIndicator) — an icon that appears
-   during every ordinary cycle is an icon nobody reads. */
+   during every ordinary cycle is an icon nobody reads — or while the conflicts list holds
+   something. `position: relative` anchors the amber dot. */
 .sync-indicator {
+  position: relative;
   color: #ff8f8f;
+}
+
+/* Conflicts kept and nothing wrong otherwise: a plain cloud, not an alarm. */
+.sync-indicator-kept {
+  color: var(--text-dim);
+}
+
+/* "Something was kept for you": an amber dot on the cloud's shoulder. A bare circle — no
+   padding; its size is its box. */
+.sync-indicator-dot {
+  position: absolute;
+  top: 0.3em;
+  right: 0.3em;
+  width: 0.38em;
+  height: 0.38em;
+  border-radius: 50%;
+  background: #ffba4a;
+  pointer-events: none;
+}
+
+/* ---------- Settings ▸ Sync: the conflicts list (D8) ---------- */
+
+/* Bare — no fill, so no padding. */
+.sync-conflicts-block {
+  margin-top: 0.62em;
+}
+
+.sync-conflicts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* The list itself is bare too: each entry is the padded box. */
+.sync-conflicts {
+  list-style: none;
+  padding: 0;
+  margin: 0.46em 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.31em;
+}
+
+/* One kept text. Equal padding on all four sides (house rule), and the row-hover rule: the
+   brighter fill arrives INSTANTLY and fades out over 200ms — the duration lives on the base
+   rule (the fade-out runs once :hover no longer matches) and :hover zeroes it (the arrival),
+   as on `.focus-stage`. */
+.sync-conflict {
+  padding: 0.62em;
+  border-radius: 0.46em;
+  background: rgba(255, 186, 74, 0.08);
+  color: var(--text-dim);
+  font-size: 0.92em;
+  transition: background-color 200ms ease;
+}
+
+.sync-conflict:hover {
+  background: rgba(255, 186, 74, 0.14);
+  transition-duration: 0s;
+}
+
+.sync-conflict-meta {
+  font-size: 0.92em;
+  line-height: 1.4;
+}
+
+/* The kept text: as it was typed (newlines and leading spaces), four lines at most here —
+   Copy takes all of it. */
+.sync-conflict-lost {
+  margin-top: 0.31em;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+
+.sync-conflict-note {
+  margin-top: 0.23em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.sync-conflict-won {
+  margin-top: 0.23em;
+  font-size: 0.92em;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+/* The box's own padding is the whole inset (as in `.sync-ask .settings-actions`): the row
+   adds only the gap above it. */
+.sync-conflict-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 0.46em;
+  padding: 0;
 }
 
 /* ---------- Focus pane ---------- */

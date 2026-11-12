@@ -33,12 +33,18 @@ const defaults: Persisted = {
   bgTint: Theme.defaultBgTint,
 };
 
+/** A part of the sheet to bring into view as it opens — the sync indicator opens it on the
+ * conflicts list. Consumed (cleared) by whatever scrolls to it. */
+export type SettingsFocus = "sync-conflicts";
+
 interface SettingsState extends Persisted {
   autoArchive: boolean;
   settingsOpen: boolean;
+  settingsFocus: SettingsFocus | null;
   set(patch: Partial<Persisted>): void;
   setAutoArchive(on: boolean): void;
-  openSettings(open: boolean): void;
+  openSettings(open: boolean, focus?: SettingsFocus): void;
+  clearSettingsFocus(): void;
   loadBackend(): Promise<void>;
 }
 
@@ -46,6 +52,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
   ...load(),
   autoArchive: true,
   settingsOpen: false,
+  settingsFocus: null,
 
   set(patch) {
     set(patch);
@@ -66,8 +73,11 @@ export const useSettings = create<SettingsState>((set, get) => ({
     set({ autoArchive: on });
     void invoke("set_setting", { key: "autoArchive", value: on ? "1" : "0" });
   },
-  openSettings(open) {
-    set({ settingsOpen: open });
+  openSettings(open, focus) {
+    set({ settingsOpen: open, settingsFocus: open ? (focus ?? null) : null });
+  },
+  clearSettingsFocus() {
+    set({ settingsFocus: null });
   },
   async loadBackend() {
     const v = await invoke<string | null>("get_setting", { key: "autoArchive" });

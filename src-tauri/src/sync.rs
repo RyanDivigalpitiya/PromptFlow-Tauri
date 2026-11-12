@@ -111,6 +111,12 @@ pub struct SyncStatus {
     /// Set when the hub is not the one this device seeded or joined (NeedsAttention): the
     /// reason, and the way out. The TopBar indicator shows at once for it.
     pub attention: Option<String>,
+    /// Entries in the conflicts list (D8) — text a sync merge replaced, kept on this
+    /// device. Shown in ANY phase: the list outlives a Leave or a Join.
+    pub conflicts: i64,
+    /// Moves whenever the list may have changed (a capture, a dismiss in any window), so a
+    /// window re-reads it even when the count came out the same.
+    pub conflicts_rev: u64,
 }
 
 impl Default for SyncStatus {
@@ -125,6 +131,8 @@ impl Default for SyncStatus {
             blocked_deletes: None,
             notice: None,
             attention: None,
+            conflicts: 0,
+            conflicts_rev: 0,
         }
     }
 }
@@ -136,6 +144,18 @@ fn status_cell() -> &'static Mutex<SyncStatus> {
 
 pub fn status() -> SyncStatus {
     status_cell().lock().unwrap().clone()
+}
+
+/// Publish the conflicts list's count to every window. Call it while HOLDING the store lock
+/// the count was read under (store before status, the order `commands::sync_status` takes
+/// them in): read under the lock and published after it, a dismiss in between would be
+/// painted over by the older, higher count.
+pub fn publish_conflicts(app: &AppHandle, store: &Store) {
+    let (n, rev) = (store.conflict_count(), store.conflicts_rev());
+    publish(app, |s| {
+        s.conflicts = n;
+        s.conflicts_rev = rev;
+    });
 }
 
 fn publish(app: &AppHandle, f: impl FnOnce(&mut SyncStatus)) {
@@ -537,11 +557,14 @@ pub fn emit_config(app: &AppHandle) {
 }
 
 /// Start the status afresh after a configuration change: a 428 banner or an error from
-/// the old configuration says nothing about the new one.
+/// the old configuration says nothing about the new one. The conflicts list is not the
+/// configuration's — it outlives a Leave and a Join — so its count stays.
 pub fn reset_status(app: &AppHandle, configured: bool) {
     publish(app, |s| {
         *s = SyncStatus {
             configured,
+            conflicts: s.conflicts,
+            conflicts_rev: s.conflicts_rev,
             ..SyncStatus::default()
         }
     });
@@ -553,6 +576,8 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
     };
     let (configured, before) = {
         let store = state.lock().unwrap();
+        // A list kept before a Leave is still there to show, configured or not.
+        publish_conflicts(app, &store);
         (
             store.sync_enabled() && store.sync_mode().is_some(),
             (store.sync_phase(), store.sync_epoch()),
@@ -588,6 +613,10 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
     });
     let after = {
         let store = state.lock().unwrap();
+        // Whatever the outcome below — a pull can keep text and the push then fail, be
+        // held by a 428, or be abandoned — the list's count goes out now, under the lock it
+        // was read with; nothing after this touches it.
+        publish_conflicts(app, &store);
         (store.sync_phase(), store.sync_epoch())
     };
     let effects = after_cycle(before, after);
