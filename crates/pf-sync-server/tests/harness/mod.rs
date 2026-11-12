@@ -481,12 +481,21 @@ impl Device {
     pub async fn pull(&mut self, hub: &Hub) {
         self.pull_page_bytes.clear();
         loop {
+            let before = self.cursor;
             let Some(page) = self.pull_page(hub).await else {
                 return;
             };
             if !page.has_more {
                 return;
             }
+            // The client's own guard: a page that claims more without moving the cursor
+            // would loop forever. Here it is a hub regression, so it FAILS rather than
+            // hanging the suite (tokio tests have no timeout).
+            assert!(
+                page.latest_seq > before,
+                "hasMore without progress: cursor {before} → {}",
+                page.latest_seq
+            );
         }
     }
 

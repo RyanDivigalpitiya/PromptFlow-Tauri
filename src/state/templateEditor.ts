@@ -13,8 +13,8 @@ export interface TemplateDraft {
   name: string;
   body: string;
   /** The stored row's clock when the sheet opened (null for a new one). A save carries it
-   * as its `base`, so it can never overwrite an edit that arrived from another device
-   * while the sheet was up — the store answers `conflict` instead. */
+   * as its `base`, so it can never overwrite an edit made elsewhere (another device, or
+   * another window here) while the sheet was up — the store answers `conflict` instead. */
   updatedAt: number | null;
   /** Bumped on every open, so a second open — even of the same template — remounts the
    * sheet and starts from what is stored, not from the last sheet's unsaved state. */

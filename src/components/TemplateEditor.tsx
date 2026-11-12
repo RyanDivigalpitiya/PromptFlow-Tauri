@@ -313,7 +313,8 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
   const [body, setBody] = useState(draft.body);
   const [error, setError] = useState<string | null>(null);
   // Set when a save found the stored row newer than the one this sheet opened on: it was
-  // edited on another device meanwhile, and nothing was written over it.
+  // edited meanwhile — on another device, or in another window on this one — and nothing
+  // was written over it.
   const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
   const nameRef = useRef<HTMLInputElement | null>(null);
@@ -342,7 +343,7 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
     if (!canSave) return;
     // Nothing changed: Save (or ⌘S / ⌘Enter, the natural way to dismiss the sheet) just
     // closes. Sending the text the sheet opened with would stamp it NOW and revert an edit
-    // another device made while the sheet was up — with nobody having typed a thing.
+    // made elsewhere while the sheet was up — with nobody having typed a thing.
     if (!isNew && !dirty) {
       close();
       return;
@@ -454,7 +455,7 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
         </div>
         {conflict && (
           <div className="tpl-notice" role="status">
-            Changed on another device — reopen to see it
+            Changed elsewhere since you opened it — reopen to see it
           </div>
         )}
         {error && (

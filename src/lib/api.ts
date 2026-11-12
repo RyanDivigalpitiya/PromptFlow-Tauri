@@ -144,11 +144,11 @@ export const api = {
   promptTemplates: () => invoke<PromptTemplate[]>("prompt_templates"),
 
   /** Create (`id` null, or one that no longer exists) or update a template. `base` is the
-   * `updatedAt` the editor opened on: when the stored row has moved on since (another
-   * device's edit arrived meanwhile) the answer is `conflict` and nothing is written.
-   * Otherwise the row as stored — a NEW template's id comes back here, and the editor's
-   * next save must name it or it would create a second copy. Rejects with a sentence when
-   * the name or body is unusable. */
+   * `updatedAt` the editor opened on: when the stored row has moved on since (an edit made
+   * elsewhere meanwhile) the answer is `conflict` and nothing is written. Otherwise the row
+   * as stored, with the id a NEW template was given. (The sheet closes on any answer but
+   * `conflict`, so nothing re-saves through it today.) Rejects with a sentence when the
+   * name or body is unusable. */
   savePromptTemplate: (id: string | null, name: string, body: string, base: number | null) =>
     invoke<SaveTemplateResult>("save_prompt_template", { id, name, body, base }),
 
@@ -170,7 +170,7 @@ export interface PromptTemplate {
 }
 
 /** `templates::SaveOutcome`. `unchanged` = the name and body already were the stored row,
- * so nothing was written (and no fresh clock could beat another device's edit). */
+ * so nothing was written (and no fresh clock could beat an edit made elsewhere). */
 export type SaveTemplateResult =
   | { status: "saved" | "unchanged"; template: PromptTemplate }
   | { status: "conflict" };

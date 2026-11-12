@@ -2474,7 +2474,8 @@ impl Store {
             .map_err(|e| e.to_string())
     }
 
-    // MARK: Prompt templates (device-local rows in the same file — see templates.rs)
+    // MARK: Prompt templates (rows in the same file, synced as the second record type — see
+    // templates.rs; their queue is `template_outbox`, written in the same transaction)
 
     /// Every template, sorted by name. A read error is logged and reads as none, so a
     /// broken table costs the menus their templates and nothing else.
