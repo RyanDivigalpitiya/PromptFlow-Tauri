@@ -244,7 +244,9 @@ pub fn decode(json: &str) -> Result<OutlineDocument, String> {
 
 // MARK: Archiver (completed-task hygiene)
 
-/// Retention for auto-archive: completed units older than this age out.
+/// Retention for auto-archive: completed units older than this age out. Read only by the
+/// desktop's launch sweep — mobile never auto-archives.
+#[cfg_attr(mobile, allow(dead_code))]
 pub const RETENTION_MS: i64 = 3 * 24 * 60 * 60 * 1000;
 
 /// The top-most COMPLETED nodes whose ENTIRE subtree qualifies (all completed, and —

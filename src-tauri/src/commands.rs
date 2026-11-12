@@ -376,10 +376,24 @@ pub fn redo(app: AppHandle, state: State<StoreState>) -> Result<(), String> {
 
 // MARK: Windows / dev
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn new_window(app: AppHandle) -> Result<String, String> {
     crate::spawn_window(&app).map_err(|e| e.to_string())
 }
+
+/// Mobile has one resizable window (D5 in the mobile plan): ⌘N does nothing there.
+#[cfg(mobile)]
+#[tauri::command]
+pub fn new_window() -> Result<String, String> {
+    Err("one window on mobile".into())
+}
+
+/// The ⋯ and Templates menus are native NSMenus on the desktop. Mobile gets in-app ones
+/// built from the same pure item lists (`row_menu_items`, `topbar_menu_items`); until
+/// then both commands refuse rather than pretend.
+#[cfg(mobile)]
+const NATIVE_MENUS_DESKTOP_ONLY: &str = "native menus are desktop-only";
 
 /// Seed a synthetic tree for performance testing (adds to the existing outline).
 #[tauri::command]
@@ -691,6 +705,13 @@ pub fn row_menu_items(
 /// existing drill / copy / delete / template gestures. Item ids encode
 /// `pf-row:<action>:<window-label>:<node-uuid>`. Built + shown on the main thread
 /// (AppKit menus are main-thread only; a `#[tauri::command]` may run off it).
+#[cfg(mobile)]
+#[tauri::command]
+pub fn popup_row_menu() -> Result<(), String> {
+    Err(NATIVE_MENUS_DESKTOP_ONLY.into())
+}
+
+#[cfg(desktop)]
 #[tauri::command]
 pub fn popup_row_menu(
     app: AppHandle,
@@ -757,6 +778,13 @@ pub fn popup_row_menu(
 /// owns its dismissal, keyboard navigation and screen-edge placement. The selection comes
 /// back to the OPENING window as a `templates-menu-action` event; item ids are
 /// `pf-tpl:<window>:<action>` (see `templates::topbar_menu_items` and `lib.rs`).
+#[cfg(mobile)]
+#[tauri::command]
+pub fn popup_templates_menu() -> Result<(), String> {
+    Err(NATIVE_MENUS_DESKTOP_ONLY.into())
+}
+
+#[cfg(desktop)]
 #[tauri::command]
 pub fn popup_templates_menu(
     app: AppHandle,

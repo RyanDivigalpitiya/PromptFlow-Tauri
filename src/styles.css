@@ -153,6 +153,15 @@ body,
   background: transparent;
 }
 
+/* Mobile (`data-platform`, stamped before first paint — see lib/platform.ts) has no
+   window glass: the page itself is the solid background, so an overscroll or a
+   safe-area margin never shows anything but #151515. Keep in step with
+   MOBILE_BACKGROUND. */
+:root[data-platform="mobile"],
+:root[data-platform="mobile"] body {
+  background: #151515;
+}
+
 body {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui,
     sans-serif;

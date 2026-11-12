@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "com.ryandiv.promptflow-mobile",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "PromptFlow",
+        "theme": "Dark",
+        "backgroundColor": "#151515"
+      }
+    ]
+  },
+  "bundle": {
+    "iOS": {
+      "developmentTeam": "8CFYV5CWDL"
+    }
+  }
+}

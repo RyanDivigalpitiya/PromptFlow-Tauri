@@ -135,11 +135,23 @@ pub struct SyncConfig {
 
 /// Secrets live in the login Keychain, reached through the `security` CLI — the same
 /// place `scripts/sync-status.sh` reads them from, so there is one home for them on this
-/// Mac rather than two.
+/// Mac rather than two. iOS has no `security` CLI and cannot spawn processes; its own
+/// Keychain arrives with the mobile sync client, and until then it holds no secrets.
 pub mod keychain {
     pub const BEARER: &str = "pf-sync-bearer";
     pub const ACCESS_SECRET: &str = "pf-sync-access-client-secret";
 
+    #[cfg(mobile)]
+    pub fn read(_service: &str) -> Option<String> {
+        None
+    }
+
+    #[cfg(mobile)]
+    pub fn write(_service: &str, _value: &str) -> Result<(), String> {
+        Err("no keychain on mobile yet".into())
+    }
+
+    #[cfg(desktop)]
     pub fn read(service: &str) -> Option<String> {
         let out = std::process::Command::new("security")
             .args(["find-generic-password", "-s", service, "-w"])
@@ -152,6 +164,7 @@ pub mod keychain {
         (!v.is_empty()).then_some(v)
     }
 
+    #[cfg(desktop)]
     pub fn write(service: &str, value: &str) -> Result<(), String> {
         let user = std::env::var("USER").unwrap_or_else(|_| "promptflow".into());
         let out = std::process::Command::new("security")

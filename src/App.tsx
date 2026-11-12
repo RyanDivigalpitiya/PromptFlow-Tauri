@@ -32,6 +32,7 @@ import {
   templateEditorOpen,
 } from "./state/templateEditor";
 import { useWindowState } from "./state/windowState";
+import { isMobile, MOBILE_BACKGROUND } from "./lib/platform";
 
 /** Keys while a NODE selection is live (nothing is first responder then) — the
  * OutlineSelectionKeyMonitor port. Runs in capture phase; every combo it doesn't
@@ -402,8 +403,9 @@ export default function App() {
   }, []);
 
   const bgTint = useSettings((s) => s.bgTint);
+  // Mobile has no glass behind the window to tint, so its background is solid.
   const shellStyle = {
-    background: `rgba(10, 10, 14, ${bgTint})`,
+    background: isMobile ? MOBILE_BACKGROUND : `rgba(10, 10, 14, ${bgTint})`,
   } as React.CSSProperties;
 
   const focusLayout = useWindowState((s) => s.focusPaneLayout);

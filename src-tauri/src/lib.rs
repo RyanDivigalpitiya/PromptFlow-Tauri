@@ -9,20 +9,32 @@ pub mod templates;
 pub mod store;
 pub mod sync;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use tauri::{AppHandle, Manager};
+
+// Desktop-only native surface: the menu bar, the ⌘N window builder, window effects and
+// launch geometry. `desktop` / `mobile` are the cfg aliases tauri-build emits. The iOS
+// build has one window (D5), no menu bar and no glass, so none of this exists there.
+#[cfg(desktop)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(desktop)]
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+#[cfg(desktop)]
 use tauri::utils::config::WindowEffectsConfig;
+#[cfg(desktop)]
 use tauri::window::{Effect as WindowEffect, EffectState as WindowEffectState};
-use tauri::{AppHandle, Emitter, Manager, TitleBarStyle, WebviewUrl, WebviewWindowBuilder};
+#[cfg(desktop)]
+use tauri::{Emitter, TitleBarStyle, WebviewUrl, WebviewWindowBuilder};
 
 use commands::StoreState;
 use store::Store;
 
+#[cfg(desktop)]
 static WINDOW_SEQ: AtomicUsize = AtomicUsize::new(1);
 
 /// Spawn an additional outline window (⌘N / File → New Window). Every window is a full
 /// peer: same URL, own per-window view state, mirror synced by the store's delta events.
+#[cfg(desktop)]
 pub fn spawn_window(app: &AppHandle) -> tauri::Result<String> {
     let label = loop {
         let n = WINDOW_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -75,6 +87,7 @@ pub fn spawn_window(app: &AppHandle) -> tauri::Result<String> {
 
 /// Fraction of the screen's usable WIDTH the app opens at. Height is always the full
 /// work area, and the window is centred horizontally in it.
+#[cfg(desktop)]
 const LAUNCH_WIDTH_FRACTION: f64 = 0.75;
 
 /// Place the app's first window at its launch default: full work-area height, 75% of the
@@ -93,6 +106,7 @@ const LAUNCH_WIDTH_FRACTION: f64 = 0.75;
 ///
 /// ⌘N peers deliberately keep their own cascade (see `spawn_window`): this is where the
 /// app OPENS, not a rule imposed on every window.
+#[cfg(desktop)]
 fn place_launch_window(win: &tauri::WebviewWindow) {
     let Some(monitor) = win
         .current_monitor()
@@ -132,6 +146,7 @@ fn store_path(app: &AppHandle) -> std::path::PathBuf {
         .join("promptflow.sqlite")
 }
 
+#[cfg(desktop)]
 fn build_menu(
     app: &AppHandle,
 ) -> tauri::Result<(tauri::menu::Menu<tauri::Wry>, tauri::menu::Submenu<tauri::Wry>)> {
@@ -192,9 +207,12 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     macos_defaults::register_text_substitution_defaults();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_dialog::init());
+    #[cfg(mobile)]
+    let builder = builder.plugin(mobile_platform_plugin());
+    builder
         .setup(|app| {
             let path = store_path(app.handle());
             let mut store = Store::open(&path).map_err(std::io::Error::other)?;
@@ -216,133 +234,23 @@ pub fn run() {
             if let Err(e) = store.seed_templates() {
                 eprintln!("prompt templates: {e}");
             }
+            // PROMPTFLOW_DEMO_SEED=1 adds the ~11k-node perf tree (`seed_demo(40, 25,
+            // 10)`, what ⌘⌃⇧7 adds in-app) at launch, once per store: a store already
+            // that big is left alone. For devices, where the dev hotkey may never reach
+            // the page — pass it through `simctl launch` / `devicectl … process launch`.
+            if std::env::var("PROMPTFLOW_DEMO_SEED").is_ok() && store.node_count() < 1000 {
+                let _ = store.insert_tree(seed::demo_tree(40, 25, 10));
+                store.clear_history();
+            }
             app.manage(Mutex::new(store) as StoreState);
             app.manage(commands::AppPaths(path.clone()));
 
-            // Auto-archive sweep (deferred a few seconds so windows can load first):
-            // completed units older than the retention age out to a JSON archive, then
-            // delete. Gated by the "autoArchive" setting (default on).
-            let handle = app.handle().clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(4));
-                let Some(state) = handle.try_state::<StoreState>() else {
-                    return;
-                };
-                let mut store = state.lock().unwrap();
-                if store.get_setting("autoArchive").as_deref() == Some("0") {
-                    return;
-                }
-                let cutoff = model::now_ms() - archive::RETENTION_MS;
-                let units = archive::collect(&store, Some(cutoff));
-                if units.is_empty() {
-                    return;
-                }
-                let dir = archive::archive_dir(&path);
-                let doc = archive::document(&store, &units, &Default::default(), &[]);
-                let Ok(_) = archive::write_archive(&dir, &doc) else {
-                    return; // backup failed ⇒ delete nothing
-                };
-                if let Ok(delta) = store.delete_archived(&units) {
-                    if !delta.ops.is_empty() {
-                        let mut d = delta;
-                        d.origin = "auto-archive".into();
-                        let _ = handle.emit("store://delta", &d);
-                    }
-                }
-            });
-
-            // The sync loop: its own thread, its own 3 s grace before the first cycle,
-            // and — the rule that matters — no network I/O ever under the store mutex.
-            sync::spawn(app.handle().clone());
-
-            let (menu, window_menu) = build_menu(app.handle())?;
-            app.set_menu(menu)?;
-            // Must come AFTER set_menu: muda resolves the submenu's NSMenu from
-            // the INSTALLED main menu and silently no-ops if it isn't there yet.
-            // Registration makes AppKit auto-append the system window-management
-            // items (Fill / Center / Move & Resize / Full Screen Tile / Move to
-            // <display> / Bring All to Front + the open-window list) — the same
-            // set the SwiftUI original gets for free.
-            #[cfg(target_os = "macos")]
-            window_menu.set_as_windows_menu_for_nsapp()?;
-            #[cfg(not(target_os = "macos"))]
-            let _ = &window_menu;
-            app.on_menu_event(|app, event| match event.id().0.as_str() {
-                // Native row (⋯) menu selection: id = pf-row:<action>:<window>:<node>.
-                // Route it back to the window that opened the menu so the frontend runs
-                // its own drill/copy/delete logic on the right node.
-                s if s.starts_with("pf-row:") => {
-                    let mut parts = s.splitn(4, ':');
-                    let _ = parts.next(); // "pf-row"
-                    if let (Some(action), Some(label), Some(node)) =
-                        (parts.next(), parts.next(), parts.next())
-                    {
-                        #[derive(Clone, serde::Serialize)]
-                        struct RowMenuAction<'a> {
-                            action: &'a str,
-                            node: &'a str,
-                        }
-                        let _ = app.emit_to(
-                            tauri::EventTarget::webview_window(label),
-                            "row-menu-action",
-                            RowMenuAction { action, node },
-                        );
-                    }
-                }
-                // The TopBar Templates menu: id = pf-tpl:<window>:<action>, where the
-                // action is `new` or `edit-<template id>`. The action is LAST, so the
-                // splitn(3) leaves it whole.
-                s if s.starts_with("pf-tpl:") => {
-                    let mut parts = s.splitn(3, ':');
-                    let _ = parts.next(); // "pf-tpl"
-                    if let (Some(label), Some(action)) = (parts.next(), parts.next()) {
-                        #[derive(Clone, serde::Serialize)]
-                        struct TemplatesMenuAction<'a> {
-                            action: &'a str,
-                        }
-                        let _ = app.emit_to(
-                            tauri::EventTarget::webview_window(label),
-                            "templates-menu-action",
-                            TemplatesMenuAction { action },
-                        );
-                    }
-                }
-                "pf-new-window" => {
-                    let _ = spawn_window(app);
-                }
-                "pf-undo" => {
-                    if let Some(state) = app.try_state::<StoreState>() {
-                        if let Ok(delta) = state.lock().unwrap().undo() {
-                            if !delta.ops.is_empty() {
-                                let mut d = delta;
-                                d.origin = "undo".into();
-                                let _ = app.emit("store://delta", &d);
-                            }
-                        }
-                    }
-                }
-                "pf-redo" => {
-                    if let Some(state) = app.try_state::<StoreState>() {
-                        if let Ok(delta) = state.lock().unwrap().redo() {
-                            if !delta.ops.is_empty() {
-                                let mut d = delta;
-                                d.origin = "redo".into();
-                                let _ = app.emit("store://delta", &d);
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            });
-
-            // Last in setup, so the window appears with the menu already installed. `show`
-            // runs even if the placement bailed: the config keeps the window hidden purely
-            // so the resize can't be seen, and a window that never appears at all is far
-            // worse than one at the placeholder size.
-            if let Some(main) = app.get_webview_window("main") {
-                place_launch_window(&main);
-                let _ = main.show();
-            }
+            // Mobile runs none of the desktop half: no auto-archive (the Mac is the only
+            // archiver — a mobile sweep is what mass-deleted the adopted outline in the
+            // August bootstrap), no sync loop yet (Phase 8 starts it on its own
+            // triggers), no menu bar, and its window is shown by its own config.
+            #[cfg(desktop)]
+            desktop_setup(app, path)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -399,4 +307,145 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// Stamps `<html data-platform="mobile">` at document start, before any page script or
+/// first paint, so the frontend's `lib/platform.ts` answers "mobile?" synchronously and
+/// the CSS can key on it. Desktop registers nothing: the absent attribute is the desktop.
+#[cfg(mobile)]
+fn mobile_platform_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("pf-platform")
+        .js_init_script(r#"document.documentElement.dataset.platform = "mobile";"#)
+        .build()
+}
+
+/// The desktop half of `setup`: the auto-archive sweep, the sync loop, the menu bar and
+/// its event routing, and the first window's launch geometry.
+#[cfg(desktop)]
+fn desktop_setup(app: &mut tauri::App, path: std::path::PathBuf) -> tauri::Result<()> {
+    // Auto-archive sweep (deferred a few seconds so windows can load first):
+    // completed units older than the retention age out to a JSON archive, then
+    // delete. Gated by the "autoArchive" setting (default on).
+    let handle = app.handle().clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        let Some(state) = handle.try_state::<StoreState>() else {
+            return;
+        };
+        let mut store = state.lock().unwrap();
+        if store.get_setting("autoArchive").as_deref() == Some("0") {
+            return;
+        }
+        let cutoff = model::now_ms() - archive::RETENTION_MS;
+        let units = archive::collect(&store, Some(cutoff));
+        if units.is_empty() {
+            return;
+        }
+        let dir = archive::archive_dir(&path);
+        let doc = archive::document(&store, &units, &Default::default(), &[]);
+        let Ok(_) = archive::write_archive(&dir, &doc) else {
+            return; // backup failed ⇒ delete nothing
+        };
+        if let Ok(delta) = store.delete_archived(&units) {
+            if !delta.ops.is_empty() {
+                let mut d = delta;
+                d.origin = "auto-archive".into();
+                let _ = handle.emit("store://delta", &d);
+            }
+        }
+    });
+
+    // The sync loop: its own thread, its own 3 s grace before the first cycle,
+    // and — the rule that matters — no network I/O ever under the store mutex.
+    sync::spawn(app.handle().clone());
+
+    let (menu, window_menu) = build_menu(app.handle())?;
+    app.set_menu(menu)?;
+    // Must come AFTER set_menu: muda resolves the submenu's NSMenu from
+    // the INSTALLED main menu and silently no-ops if it isn't there yet.
+    // Registration makes AppKit auto-append the system window-management
+    // items (Fill / Center / Move & Resize / Full Screen Tile / Move to
+    // <display> / Bring All to Front + the open-window list) — the same
+    // set the SwiftUI original gets for free.
+    #[cfg(target_os = "macos")]
+    window_menu.set_as_windows_menu_for_nsapp()?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = &window_menu;
+    app.on_menu_event(|app, event| match event.id().0.as_str() {
+        // Native row (⋯) menu selection: id = pf-row:<action>:<window>:<node>.
+        // Route it back to the window that opened the menu so the frontend runs
+        // its own drill/copy/delete logic on the right node.
+        s if s.starts_with("pf-row:") => {
+            let mut parts = s.splitn(4, ':');
+            let _ = parts.next(); // "pf-row"
+            if let (Some(action), Some(label), Some(node)) =
+                (parts.next(), parts.next(), parts.next())
+            {
+                #[derive(Clone, serde::Serialize)]
+                struct RowMenuAction<'a> {
+                    action: &'a str,
+                    node: &'a str,
+                }
+                let _ = app.emit_to(
+                    tauri::EventTarget::webview_window(label),
+                    "row-menu-action",
+                    RowMenuAction { action, node },
+                );
+            }
+        }
+        // The TopBar Templates menu: id = pf-tpl:<window>:<action>, where the
+        // action is `new` or `edit-<template id>`. The action is LAST, so the
+        // splitn(3) leaves it whole.
+        s if s.starts_with("pf-tpl:") => {
+            let mut parts = s.splitn(3, ':');
+            let _ = parts.next(); // "pf-tpl"
+            if let (Some(label), Some(action)) = (parts.next(), parts.next()) {
+                #[derive(Clone, serde::Serialize)]
+                struct TemplatesMenuAction<'a> {
+                    action: &'a str,
+                }
+                let _ = app.emit_to(
+                    tauri::EventTarget::webview_window(label),
+                    "templates-menu-action",
+                    TemplatesMenuAction { action },
+                );
+            }
+        }
+        "pf-new-window" => {
+            let _ = spawn_window(app);
+        }
+        "pf-undo" => {
+            if let Some(state) = app.try_state::<StoreState>() {
+                if let Ok(delta) = state.lock().unwrap().undo() {
+                    if !delta.ops.is_empty() {
+                        let mut d = delta;
+                        d.origin = "undo".into();
+                        let _ = app.emit("store://delta", &d);
+                    }
+                }
+            }
+        }
+        "pf-redo" => {
+            if let Some(state) = app.try_state::<StoreState>() {
+                if let Ok(delta) = state.lock().unwrap().redo() {
+                    if !delta.ops.is_empty() {
+                        let mut d = delta;
+                        d.origin = "redo".into();
+                        let _ = app.emit("store://delta", &d);
+                    }
+                }
+            }
+        }
+        _ => {}
+    });
+
+    // Last in setup, so the window appears with the menu already installed. `show`
+    // runs even if the placement bailed: the config keeps the window hidden purely
+    // so the resize can't be seen, and a window that never appears at all is far
+    // worse than one at the placeholder size.
+    if let Some(main) = app.get_webview_window("main") {
+        place_launch_window(&main);
+        let _ = main.show();
+    }
+    Ok(())
 }
