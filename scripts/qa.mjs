@@ -3643,6 +3643,21 @@ const mobileSettings = await pm.evaluate(() => {
   };
 });
 await pm.screenshot({ path: `${OUT}/14-mobile-settings.png` });
+// Mobile Settings ▸ Sync's hold takes TWO taps, as the popover's does (attack-security m16 —
+// one `SendDeletions` for both): the first only arms it. (The Mac's one click is pinned in 12d.)
+await pm.evaluate(() =>
+  window.__PF_QA_EVENT("sync://status", {
+    configured: true, syncing: false, lastSyncedAt: null, error: "sync paused", failures: 1, pending: 0,
+    blockedDeletes: 62, holdKills: 62, holdThreshold: 50, notice: null, attention: null, conflicts: 0, conflictsRev: 0,
+  }),
+);
+await pm.waitForSelector(".settings-panel .sync-confirm .mini-btn", { timeout: 3000 });
+const mobileConfirms = () => pm.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "sync_confirm_mass_delete").length);
+const mobileHoldBtn = pm.locator(".settings-panel .sync-confirm .mini-btn");
+await mobileHoldBtn.click();
+const mobileHoldOne = { calls: await mobileConfirms(), label: ((await mobileHoldBtn.textContent()) ?? "").trim() };
+await mobileHoldBtn.click();
+const mobileHoldTwo = { calls: await mobileConfirms(), label: ((await mobileHoldBtn.textContent()) ?? "").trim() };
 
 // No flash: a store whose phase is still on its way paints NO pairing screen — sampled
 // every frame while `sync_phase` takes 300 ms (here the answer is "joined", with no rows).
@@ -3894,6 +3909,7 @@ const pairChecksMobile = [
   ["mobile: …and goes away by itself when the joined outline lands — FOLDED: only the two roots render", !joinedView.screen && joinedView.rows.length === 2 && joinedView.rows[0].includes("Joined root") && joinedView.rows[1].includes("Second root")],
   ["mobile: …and the parents inside it are folded too: opening the root shows its child, not the grandchild", joinedOpened.some((t) => t.includes("Joined child")) && !joinedOpened.some((t) => t.includes("Joined grandchild"))],
   ["mobile: Settings has no Data section and no Finder; the server is read-only, a fresh code can be pasted", !mobileSettings.sections.includes("Data") && !mobileSettings.finder && mobileSettings.server === "Server http://127.0.0.1:47011" && mobileSettings.repair && mobileSettings.fields === 0],
+  ["mobile: Settings ▸ Sync's Send the deletions takes TWO taps — the first only arms it, the second sends one", mobileHoldOne.calls === 0 && mobileHoldOne.label === "Tap again to send them" && mobileHoldTwo.calls === 1 && mobileHoldTwo.label === "Send the deletions"],
   ["mobile: no pairing screen is ever painted while the phase is still unknown", flashed.shell && !flashed.seen],
   ["fold: a window that loads with the store's join-fold mark folds the whole outline — only the roots (the Mac too)", foldAtLoad.taken >= 1 && foldAtLoad.rows.length === 2 && foldAtLoad.rows[0].includes("Fold root") && foldAtLoad.rows[1].includes("Fold second root")],
 ];
@@ -4156,7 +4172,7 @@ console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stW
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
 console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsaved, syncResaved, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveAskJoined, syncLeaveAfterPhase, syncLeaveAskSeeded, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads, syncInsets }));
-console.log("pair    :", JSON.stringify({ syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));
+console.log("pair    :", JSON.stringify({ mobileHoldOne, mobileHoldTwo, syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));
 console.log("popover :", JSON.stringify({ popIndicatorOk, popOpen, popStates, syncNowCalls, popHold, holdAfterOne, holdAfterTwo, popRowRest, popRowHover, popWithConflicts, popReview, popClosingClick, popClosingEsc, popReduced, popPads, upIndicator, upPop, indicatorEarly }));
 console.log("conflict:", JSON.stringify({ kIndicator, kOpen, kPads, kInsets, kRest, kHover, kAfter, kCopy, kCopyTpl, kDismiss, kSameCount, kAsk, kAskPads, kAll, kGone, kBoth }));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));

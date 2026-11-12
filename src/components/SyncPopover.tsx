@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { popoverModel } from "../lib/syncPopover";
 import { useSettings } from "../state/settings";
 import { useSync, type SyncStatus } from "../state/sync";
+import { SendDeletions } from "./SendDeletions";
 import {
   placePopover,
   POPOVER_BLUR,
@@ -20,8 +21,6 @@ import {
 /** How often the open popover re-reads the status — a fresh "waiting to send" count, and the
  * "synced … ago" line ticking. Stops when it closes. */
 const REFRESH_MS = 2000;
-/** How long the first tap on "Send the deletions" stays armed for the second. */
-const ARM_MS = 4000;
 
 /** The mobile sync popover (Phase 8.5, design D8.16): where sync stands, what is waiting,
  * Sync Now, the conflicts flag and the mass-delete hold with its consequence — opened from
@@ -34,8 +33,9 @@ const ARM_MS = 4000;
  * the grow-out-of-the-trigger motion; dismissed by an outside pointerdown or Escape, both
  * in CAPTURE; inert while closing.
  *
- * "Send the deletions" takes TWO taps on a touch screen (attack-security m16): a delete that
- * size is not undone by the hub, and a confirmation covers the device for ten minutes. */
+ * "Send the deletions" takes TWO taps on a touch screen (attack-security m16; `SendDeletions`,
+ * shared with Settings ▸ Sync): a delete that size is not undone by the hub, and a
+ * confirmation covers the device for ten minutes. */
 export function SyncPopover({
   anchor,
   phase,
@@ -49,10 +49,9 @@ export function SyncPopover({
 }) {
   const syncPhase = useSync((s) => s.phase);
   const status = useSync((s) => s.status);
-  const { syncNow, confirmMassDelete } = useSync.getState();
+  const { syncNow } = useSync.getState();
   const [box, setBox] = useState<PopoverBox | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  const [armed, setArmed] = useState(false);
   const panelW = Math.round(300 * scale);
 
   // Placement — on OPEN only (never on closing: a panel on its way out has finished moving).
@@ -109,13 +108,6 @@ export function SyncPopover({
     };
   }, [phase, hide, anchor]);
 
-  // The first tap's arming lapses.
-  useEffect(() => {
-    if (!armed) return;
-    const t = window.setTimeout(() => setArmed(false), ARM_MS);
-    return () => window.clearTimeout(t);
-  }, [armed]);
-
   if (phase === "hidden" || !box) return null;
   const closing = phase === "closing";
   const m = popoverModel(syncPhase, status, now);
@@ -169,19 +161,7 @@ export function SyncPopover({
         {m.hold && (
           <div className="sync-confirm sync-pop-hold">
             <div>{m.hold}</div>
-            <button
-              className="mini-btn mini-btn-danger"
-              onClick={() => {
-                if (!armed) {
-                  setArmed(true);
-                  return;
-                }
-                setArmed(false);
-                confirmMassDelete();
-              }}
-            >
-              {armed ? "Tap again to send them" : "Send the deletions"}
-            </button>
+            <SendDeletions twoTaps className="mini-btn mini-btn-danger" />
           </div>
         )}
         {m.conflicts > 0 && (

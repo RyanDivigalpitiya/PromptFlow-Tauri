@@ -8,6 +8,7 @@ import { OutlineLayout, Theme } from "../lib/layout";
 import { isMobile } from "../lib/platform";
 import { holdText } from "../lib/syncPopover";
 import { PairField } from "./PairField";
+import { SendDeletions } from "./SendDeletions";
 import { setHideCompleted } from "../state/controller";
 import { mirror } from "../state/mirror";
 import { useSettings } from "../state/settings";
@@ -166,7 +167,6 @@ function SyncSection() {
     configure,
     joinPreview,
     syncNow,
-    confirmMassDelete,
     copyPairingCode,
   } = useSync();
   const [url, setUrl] = useState<string | null>(null);
@@ -528,9 +528,8 @@ function SyncSection() {
       {status.blockedDeletes != null && status.blockedDeletes > 0 && (
         <div className="sync-confirm">
           <div>{holdText(status.holdKills, status.holdThreshold, status.blockedDeletes, mobile)}</div>
-          <button className="mini-btn" onClick={confirmMassDelete}>
-            Send the deletions
-          </button>
+          {/* Two taps on a touch screen, as in the popover; one click on the Mac. */}
+          <SendDeletions twoTaps={mobile} className="mini-btn" />
         </div>
       )}
       {mobile && configured && (
