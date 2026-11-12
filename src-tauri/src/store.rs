@@ -2101,6 +2101,15 @@ impl Store {
         persist::template_outbox_count(&self.db)
     }
 
+    /// Send refused template rows to the back of the queue (see
+    /// `persist::rotate_template_rows`).
+    pub fn rotate_template_rows(&mut self, rows: &[(String, i64)]) -> Result<(), String> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        persist::rotate_template_rows(&mut self.db, rows)
+    }
+
     /// Everything owed to the hub, both record types — what the panel's "N waiting to
     /// send" counts, so rows stuck behind a hub that cannot take them are visible.
     pub fn pending_count(&self) -> i64 {
@@ -4486,6 +4495,27 @@ mod tests {
         s.apply_remote(&answer, None, &[(a, row.queued_at)]).unwrap();
         assert_eq!(s.get(a).map(|n| n.text.as_str()), Some("edited in the same ms"));
         assert_eq!(s.outbox_count(), 0);
+    }
+
+    /// A refused template row moves to the BACK of the queue, still owed; a row re-queued
+    /// since it was read (its guard is older) is left where it is.
+    #[test]
+    fn a_refused_template_row_rotates_to_the_back_of_the_queue() {
+        let mut s = sync_store();
+        let a = saved(s.save_template(None, "A", "a", None).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let b = saved(s.save_template(None, "B", "b", None).unwrap());
+        let rows = s.template_outbox_batch(10).unwrap();
+        assert_eq!(rows[0].template_id, a.id);
+        let read_a = rows[0].queued_at;
+        s.rotate_template_rows(&[(a.id.clone(), read_a)]).unwrap();
+        let order: Vec<String> = template_rows(&s).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(order, vec![b.id.clone(), a.id.clone()], "still owed, but behind B");
+        assert_eq!(s.template_outbox_count(), 2);
+        // A stale guard touches nothing.
+        s.rotate_template_rows(&[(b.id.clone(), 0)]).unwrap();
+        let order: Vec<String> = template_rows(&s).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(order, vec![b.id, a.id]);
     }
 
     const OUTBOX_TABLE: &str = "CREATE TABLE template_outbox (template_id TEXT PRIMARY KEY,

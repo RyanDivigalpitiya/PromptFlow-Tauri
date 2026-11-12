@@ -320,21 +320,23 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
         s.syncing = true;
     });
 
-    // A cycle that PULLED successfully and then failed to push has already committed the
-    // remote changes to SQLite and bumped `rev`. Dropping the deltas on the error path
-    // would leave every window rendering an outline that no longer exists — and a
-    // keystroke there sends the stale text back with a fresh clock, which wins. The 428
-    // path makes this permanent, because it repeats every cycle until the user confirms.
-    let (outcome, deltas, notice) =
-        match run_cycle(agent, state.inner(), &cfg, cursor, confirm_mass_delete) {
-            Ok(c) => (Ok(()), c.deltas, c.notice),
-            Err((e, deltas)) => (Err(e), deltas, None),
-        };
-    for d in deltas {
-        emit(app, d);
-    }
-    match outcome {
-        Ok(()) => {}
+    // Every applied change is broadcast THE MOMENT it is committed — each pulled page,
+    // the snapshot, the push's repairs — never held until the cycle ends. With paging and
+    // 413 retries a cycle can run for minutes, and a window still showing the pre-page
+    // outline sends any keystroke on a remotely-changed node back as stale text with a
+    // fresh clock, which wins. (It also means a cycle that pulled and then failed to push
+    // has already told every window; the 428 path repeats every cycle until the user
+    // confirms, and dropping its deltas would strand the windows for that whole time.)
+    let outcome = run_cycle_with(
+        agent,
+        state.inner(),
+        &cfg,
+        cursor,
+        confirm_mass_delete,
+        &mut |d| emit(app, d),
+    );
+    let notice = match outcome {
+        Ok(c) => c.notice,
         Err(CycleError::MassDelete) => {
             let pending_deletes = state.lock().unwrap().outbox_delete_count();
             publish(app, |s| {
@@ -357,7 +359,7 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
             });
             return;
         }
-    }
+    };
 
     let pending = state.lock().unwrap().pending_count();
     publish(app, |s| {
@@ -381,7 +383,8 @@ pub enum CycleError {
 /// What a cycle that did not fail hands back.
 #[derive(Default)]
 pub struct Cycle {
-    /// The deltas the caller must broadcast, in order.
+    /// The deltas, in order — filled only by `run_cycle`, the collecting form;
+    /// `run_cycle_with` hands each one to its callback as it is committed instead.
     pub deltas: Vec<crate::store::Delta>,
     /// See `SyncStatus::notice`.
     pub notice: Option<String>,
@@ -398,7 +401,9 @@ pub struct Cycle {
 /// outline between devices, and it should not be the one part that is only ever exercised
 /// by hand.
 ///
-/// Returns the deltas the caller must broadcast; it emits nothing itself.
+/// The collecting form of `run_cycle_with`: every delta comes back in `Cycle::deltas`
+/// (or beside the error) instead of through a callback — what a test that only wants the
+/// outcome uses.
 pub fn run_cycle(
     agent: &ureq::Agent,
     state: &StoreState,
@@ -406,6 +411,31 @@ pub fn run_cycle(
     cursor: i64,
     confirm_mass_delete: bool,
 ) -> Result<Cycle, (CycleError, Vec<crate::store::Delta>)> {
+    let mut deltas = Vec::new();
+    let r = run_cycle_with(agent, state, cfg, cursor, confirm_mass_delete, &mut |d| {
+        deltas.push(d)
+    });
+    match r {
+        Ok(mut c) => {
+            c.deltas = deltas;
+            Ok(c)
+        }
+        Err(e) => Err((e, deltas)),
+    }
+}
+
+/// ONE sync cycle, handing each delta to `on_delta` as soon as the change it describes is
+/// committed — after each pulled page, after a snapshot, after the push's repairs — and
+/// always with the store lock RELEASED, so the callback may take it. It emits nothing
+/// itself; the app's callback broadcasts.
+pub fn run_cycle_with(
+    agent: &ureq::Agent,
+    state: &StoreState,
+    cfg: &SyncConfig,
+    cursor: i64,
+    confirm_mass_delete: bool,
+    on_delta: &mut dyn FnMut(crate::store::Delta),
+) -> Result<Cycle, CycleError> {
     let mut out = Cycle::default();
     // (2) PULL — no lock held — and (3) APPLY, page by page. Each page lands in one lock
     // and one SQLite transaction with ITS cursor, so a crash mid-way resumes where it
@@ -415,8 +445,8 @@ pub fn run_cycle(
     loop {
         let pulled = match get_changes(agent, cfg, cursor) {
             Ok(r) => r,
-            Err(SyncError::Gone) => return recover_from_snapshot(agent, state, cfg, out),
-            Err(e) => return Err((CycleError::Failed(e.to_string()), out.deltas)),
+            Err(SyncError::Gone) => return recover_from_snapshot(agent, state, cfg, out, on_delta),
+            Err(e) => return Err(CycleError::Failed(e.to_string())),
         };
         out.pages += 1;
         if !pulled.ops.is_empty() || !pulled.template_ops.is_empty() || pulled.latest_seq != cursor
@@ -432,8 +462,8 @@ pub fn run_cycle(
                 &[],
             );
             match applied {
-                Ok(d) => out.deltas.push(d),
-                Err(e) => return Err((CycleError::Failed(e), out.deltas)),
+                Ok(d) => on_delta(d),
+                Err(e) => return Err(CycleError::Failed(e)),
             }
         }
         // A page that claims more but did not move the cursor would spin; leave the rest
@@ -447,18 +477,19 @@ pub fn run_cycle(
 
     // (4) Snapshot both outboxes under the lock, release, PUSH. A cycle with nodes OR
     // templates to send pushes; one with neither is done.
-    let (batch, pending, template_rows) = {
+    let (batch, pending, template_rows, templates_queued) = {
         let store = state.lock().unwrap();
         let read = store.outbox_batch(PUSH_BATCH).and_then(|b| {
             Ok((
                 b,
                 store.outbox_pending_ids()?,
                 store.template_outbox_batch(TEMPLATE_BATCH_ROWS)?,
+                store.template_outbox_count(),
             ))
         });
         match read {
             Ok(r) => r,
-            Err(e) => return Err((CycleError::Failed(e), out.deltas)),
+            Err(e) => return Err(CycleError::Failed(e)),
         }
     };
     let mut node_ops = if batch.is_empty() {
@@ -488,12 +519,12 @@ pub fn run_cycle(
                     template_ops.truncate(t);
                     out.halvings += 1;
                 }
-                None => return Err((CycleError::Failed(explain(413, "")), out.deltas)),
+                None => return Err(CycleError::Failed(explain(413, ""))),
             },
             // NEVER retried automatically. The UI surfaces the count and offers a
             // confirm-once action, which is the only thing that sets the header.
-            Err(SyncError::MassDelete) => return Err((CycleError::MassDelete, out.deltas)),
-            Err(e) => return Err((CycleError::Failed(e.to_string()), out.deltas)),
+            Err(SyncError::MassDelete) => return Err(CycleError::MassDelete),
+            Err(e) => return Err(CycleError::Failed(e.to_string())),
         }
     };
     let shipped = node_ops.len();
@@ -528,19 +559,23 @@ pub fn run_cycle(
         }
     }
     let shipped_rows = &template_rows[..shipped_templates];
-    let (template_clear, template_repairs, notice) =
-        template_answers(shipped_rows, &response.template_results);
-    out.notice = notice;
-    let applied = state.lock().unwrap().apply_remote_with_templates(
-        &repairs,
-        &template_repairs,
-        None,
-        &clear,
-        &template_clear,
-    );
+    let answers = template_answers(shipped_rows, &response.template_results, templates_queued);
+    out.notice = answers.notice;
+    let template_clear = answers.clear;
+    let applied = {
+        let mut store = state.lock().unwrap();
+        store
+            .apply_remote_with_templates(&repairs, &answers.repairs, None, &clear, &template_clear)
+            .and_then(|d| {
+                // Still owed, but at the back of the queue — kept at the head they would
+                // fill every push's byte window and starve every template behind them.
+                store.rotate_template_rows(&answers.refused)?;
+                Ok(d)
+            })
+    };
     match applied {
-        Ok(d) => out.deltas.push(d),
-        Err(e) => return Err((CycleError::Failed(e), out.deltas)),
+        Ok(d) => on_delta(d),
+        Err(e) => return Err(CycleError::Failed(e)),
     }
 
     // More queued than one batch could carry — or rows deferred behind their parents, or
@@ -577,11 +612,12 @@ fn recover_from_snapshot(
     agent: &ureq::Agent,
     state: &StoreState,
     cfg: &SyncConfig,
-    mut out: Cycle,
-) -> Result<Cycle, (CycleError, Vec<crate::store::Delta>)> {
+    out: Cycle,
+    on_delta: &mut dyn FnMut(crate::store::Delta),
+) -> Result<Cycle, CycleError> {
     let snap = match get_snapshot(agent, cfg) {
         Ok(s) => s,
-        Err(e) => return Err((CycleError::Failed(e), out.deltas)),
+        Err(e) => return Err(CycleError::Failed(e)),
     };
     let ops: Vec<WireOp> = snap.nodes.into_iter().map(WireOp::upsert).collect();
     let template_ops: Vec<TemplateOp> = snap
@@ -602,8 +638,8 @@ fn recover_from_snapshot(
         .unwrap()
         .apply_snapshot(&ops, &template_ops, snap.latest_seq);
     match applied {
-        Ok(delta) => out.deltas.push(delta),
-        Err(e) => return Err((CycleError::Failed(e), out.deltas)),
+        Ok(delta) => on_delta(delta),
+        Err(e) => return Err(CycleError::Failed(e)),
     }
     nudge(Nudge::Now);
     Ok(out)
@@ -638,28 +674,43 @@ fn halved(nodes: usize, templates: usize) -> Option<(usize, usize)> {
     Some((n, keep - n))
 }
 
-/// What a push's `templateResults` mean for the queue: which rows to clear (each under
-/// the `queued_at` it was read with), which `current`s to merge, and what — if anything —
-/// to tell the user.
-///
+/// What a push's `templateResults` mean for the queue.
+struct TemplateAnswers {
+    /// Rows to clear, each under the `queued_at` it was read with.
+    clear: Vec<(String, i64)>,
+    /// `current`s to merge.
+    repairs: Vec<TemplateOp>,
+    /// Rows the hub refused with nothing to converge to: kept, and sent to the back.
+    refused: Vec<(String, i64)>,
+    /// What to tell the user, if anything.
+    notice: Option<String>,
+}
+
 /// The node rule, with one difference that follows from it: a rejection that carries NO
 /// `current` stays queued. For nodes that is only a clock-skew rejection; for templates it
 /// is also `invalid` (the hub enforces the client's own rules, so only a build from a
 /// different set of rules reaches it). Clearing either would drop the change from the
 /// queue having reached nobody while the panel reported a clean sync; kept, it stays in
-/// "N waiting" and the notice says why. A hub that answered NO template results to a push
-/// that sent some predates templates, and is named as such.
+/// "N waiting", the notice says why, and it moves to the back of the queue so it cannot
+/// starve the rows behind it. A hub that answered NO template results to a push that sent
+/// some predates templates; the notice then counts every template still queued
+/// (`queued_total`), not just the slice this push carried.
 fn template_answers(
     shipped: &[crate::persist::TemplateOutboxRow],
     results: &[promptflow_core::wire::TemplateResult],
-) -> (Vec<(String, i64)>, Vec<TemplateOp>, Option<String>) {
+    queued_total: i64,
+) -> TemplateAnswers {
     let queued: std::collections::HashMap<&str, i64> = shipped
         .iter()
         .map(|r| (r.template_id.as_str(), r.queued_at))
         .collect();
-    let mut clear = Vec::new();
-    let mut repairs = Vec::new();
-    let mut refused: Vec<String> = Vec::new();
+    let mut out = TemplateAnswers {
+        clear: Vec::new(),
+        repairs: Vec::new(),
+        refused: Vec::new(),
+        notice: None,
+    };
+    let mut named: Vec<String> = Vec::new();
     for r in results {
         let stays = r.outcome == Outcome::Rejected && r.current.is_none();
         if stays {
@@ -675,26 +726,29 @@ fn template_answers(
                 Some(Reason::ClockSkew) => "this Mac's clock is far ahead of the server's",
                 _ => "the server will not accept it",
             };
-            refused.push(format!("“{name}” ({why})"));
+            named.push(format!("“{name}” ({why})"));
+            if let Some(at) = queued.get(r.id.as_str()) {
+                out.refused.push((r.id.clone(), *at));
+            }
         } else if let Some(at) = queued.get(r.id.as_str()) {
-            clear.push((r.id.clone(), *at));
+            out.clear.push((r.id.clone(), *at));
         }
         if let Some(c) = &r.current {
-            repairs.push(c.clone().into_op());
+            out.repairs.push(c.clone().into_op());
         }
     }
-    let notice = if !shipped.is_empty() && results.is_empty() {
+    out.notice = if !shipped.is_empty() && results.is_empty() {
+        let n = queued_total.max(shipped.len() as i64);
         Some(format!(
-            "The sync server predates template sync, so {} template{} cannot be sent until it is updated.",
-            shipped.len(),
-            if shipped.len() == 1 { "" } else { "s" }
+            "The sync server predates template sync, so {n} template{} cannot be sent until it is updated.",
+            if n == 1 { "" } else { "s" }
         ))
-    } else if !refused.is_empty() {
-        Some(format!("A template could not sync: {}.", refused.join(", ")))
+    } else if !named.is_empty() {
+        Some(format!("A template could not sync: {}.", named.join(", ")))
     } else {
         None
     };
-    (clear, repairs, notice)
+    out
 }
 
 /// What actually ships from a drained batch. An upsert whose parent has a pending
@@ -1019,18 +1073,21 @@ mod tests {
             TemplateResult { id: "c".into(), outcome: Outcome::Rejected, reason: Some(Reason::Invalid), current: None },
             TemplateResult { id: "d".into(), outcome: Outcome::Rejected, reason: Some(Reason::ClockSkew), current: None },
         ];
-        let (clear, repairs, notice) = template_answers(&shipped, &results);
-        assert_eq!(clear, vec![("a".to_string(), 10), ("b".to_string(), 11)]);
-        assert_eq!(repairs, vec![TemplateOp::Delete { id: "b".into(), deleted_at: 9 }]);
-        let notice = notice.expect("what stays queued is named");
+        let a = template_answers(&shipped, &results, 4);
+        assert_eq!(a.clear, vec![("a".to_string(), 10), ("b".to_string(), 11)]);
+        assert_eq!(a.repairs, vec![TemplateOp::Delete { id: "b".into(), deleted_at: 9 }]);
+        assert_eq!(a.refused, vec![("c".to_string(), 12), ("d".to_string(), 13)], "kept, to rotate");
+        let notice = a.notice.expect("what stays queued is named");
         assert!(notice.contains("Name c") && notice.contains("Name d"), "{notice}");
 
-        // A hub that predates templates answers none of them.
-        let (clear, repairs, notice) = template_answers(&shipped, &[]);
-        assert!(clear.is_empty() && repairs.is_empty());
-        assert!(notice.unwrap().contains("predates template sync"));
+        // A hub that predates templates answers none of them — and the notice counts every
+        // template still queued, not just the slice this push could carry.
+        let a = template_answers(&shipped, &[], 37);
+        assert!(a.clear.is_empty() && a.repairs.is_empty() && a.refused.is_empty());
+        let notice = a.notice.unwrap();
+        assert!(notice.contains("predates template sync") && notice.contains("37 templates"), "{notice}");
         // And a push that sent none says nothing.
-        assert_eq!(template_answers(&[], &[]).2, None);
+        assert_eq!(template_answers(&[], &[], 0).notice, None);
     }
 
     #[test]

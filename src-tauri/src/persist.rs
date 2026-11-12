@@ -620,6 +620,29 @@ pub fn template_outbox_batch(db: &Connection, limit: usize) -> Result<Vec<Templa
     Ok(out)
 }
 
+/// Move template rows to the BACK of the queue without clearing them — each guarded by
+/// the `queued_at` it was read with, so a row re-queued since (a fresh edit) is left
+/// alone. For rows the hub refused with nothing to converge to (clock skew, invalid): they
+/// stay owed, but kept at the head they would fill every push's byte window and starve
+/// every template queued behind them.
+pub fn rotate_template_rows(db: &mut Connection, rows: &[(String, i64)]) -> Result<(), String> {
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    {
+        let mut stmt = tx
+            .prepare_cached(
+                "UPDATE template_outbox
+                 SET queued_at = (SELECT MAX(MAX(queued_at) + 1, ?3) FROM template_outbox)
+                 WHERE template_id = ?1 AND queued_at <= ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        for (id, guard) in rows {
+            stmt.execute(params![id, guard, now_ms()])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
 pub fn template_outbox_count(db: &Connection) -> i64 {
     db.query_row("SELECT COUNT(*) FROM template_outbox", [], |r| r.get(0))
         .unwrap_or(0)

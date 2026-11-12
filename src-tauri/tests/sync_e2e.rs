@@ -14,7 +14,7 @@
 
 use promptflow_core::wire::WireNode;
 use promptflow_tauri_lib::store::Store;
-use promptflow_tauri_lib::sync::{run_cycle, Cycle, CycleError, SyncConfig};
+use promptflow_tauri_lib::sync::{run_cycle, run_cycle_with, Cycle, CycleError, SyncConfig};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -195,6 +195,17 @@ impl Device {
                 }
                 c
             }
+            Err(CycleError::MassDelete) => panic!("{}: unexpected mass-delete refusal", self.name),
+            Err(CycleError::Failed(e)) => panic!("{}: sync failed: {e}", self.name),
+        }
+    }
+
+    /// One cycle through `run_cycle_with`, handing each delta to `on_delta` as the app's
+    /// broadcast would get it — the store lock is free while it runs.
+    fn sync_observed(&self, on_delta: &mut dyn FnMut(promptflow_tauri_lib::store::Delta)) -> Cycle {
+        let cursor = self.with(|s| s.sync_cursor().unwrap_or(0));
+        match run_cycle_with(&agent(), &self.store, &self.cfg, cursor, false, on_delta) {
+            Ok(c) => c,
             Err(CycleError::MassDelete) => panic!("{}: unexpected mass-delete refusal", self.name),
             Err(CycleError::Failed(e)) => panic!("{}: sync failed: {e}", self.name),
         }
@@ -984,9 +995,78 @@ fn a_device_far_behind_catches_up_in_byte_capped_pages() {
         mac.sync();
     }
 
-    let report = studio.sync_report();
+    // The studio has an edit of its own queued, so its push comes after every page — and
+    // each page's change must reach the windows when THAT page lands, not when the whole
+    // cycle ends: a window left showing the pre-page state can send a keystroke on a
+    // remotely-changed node back as stale text with a fresh clock, which wins.
+    let mine = typed(&studio, "typed on the studio meanwhile");
+    let mut queued_at_each_delta: Vec<i64> = Vec::new();
+    let report = studio.sync_observed(&mut |_| {
+        queued_at_each_delta.push(studio.with(|s| s.outbox_count()))
+    });
     assert!(report.pages >= 3, "{} pages", report.pages);
     assert_eq!(studio.template(&t.id).unwrap().body, body(40), "current after one cycle");
+    assert!(queued_at_each_delta.len() > report.pages, "a delta per page, then the push's: {queued_at_each_delta:?}");
+    assert!(
+        queued_at_each_delta[..report.pages].iter().all(|&n| n == 1),
+        "every page's delta was handed over BEFORE the push: {queued_at_each_delta:?}"
+    );
+    assert_eq!(queued_at_each_delta.last(), Some(&0), "and the push's after it");
+    mac.sync();
+    assert_eq!(mac.text(mine).as_deref(), Some("typed on the studio meanwhile"), "and its own edit went up");
+}
+
+/// A template the hub refuses with nothing to converge to (here, a clock more than a day
+/// ahead) stays queued — but at the BACK of the queue. Kept at the head, a few large ones
+/// filled every push's 1 MiB window and starved every template queued behind them, and
+/// nothing ever cleared, so the loop never came back early either.
+#[test]
+fn a_template_the_hub_refuses_does_not_starve_the_ones_behind_it() {
+    use promptflow_core::template::MAX_BODY_BYTES;
+    use promptflow_core::wire::{TemplateOp, WireTemplate};
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+
+    // Four ~256 KB templates on a clock 25 h ahead. (Such a row reaches a device only from
+    // a peer with a broken clock; it is planted through the remote-apply path, and an
+    // edit on top of it is stamped one past it — skewed too — and queued.)
+    let skew = promptflow_core::model::now_ms() + 25 * 3_600_000;
+    for i in 0..4 {
+        mac.with(|s| {
+            let body = format!("# Skewed {i}\n{}", "x".repeat(MAX_BODY_BYTES - 64));
+            let t = WireTemplate {
+                id: format!("skewed-{i}"),
+                name: format!("Skewed {i}"),
+                body: body.clone(),
+                created_at: 1,
+                updated_at: skew,
+            };
+            s.apply_remote_with_templates(&[], &[TemplateOp::Upsert { template: t.clone() }], None, &[], &[])
+                .unwrap();
+            saved(s.save_template(Some(&t.id), &t.name, &format!("{body} (edited)"), Some(skew)).unwrap());
+        });
+    }
+    let good = mac.with(|s| saved(s.save_template(None, "Good", "# fine", None).unwrap()));
+
+    let first = mac.sync_report();
+    assert!(
+        first.notice.as_deref().is_some_and(|n| n.contains("clock is far ahead")),
+        "the refusal is named: {:?}",
+        first.notice
+    );
+    studio.sync();
+    assert!(studio.template(&good.id).is_none(), "the setup must starve it in the first push");
+    assert_eq!(mac.with(|s| s.template_outbox_count()), 5, "the refused rows are still owed");
+
+    mac.sync();
+    studio.sync();
+    assert_eq!(
+        studio.template(&good.id).map(|t| t.body),
+        Some("# fine".into()),
+        "the good template got past the refused ones"
+    );
+    assert_eq!(mac.with(|s| s.template_outbox_count()), 4, "and only the refused ones remain");
 }
 
 /// m1: a push over the hub's 32 MiB body limit comes back 413 (the REAL status), and the
