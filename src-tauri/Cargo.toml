@@ -41,6 +41,9 @@ ureq = { version = "3", features = ["rustls", "json"] }
 # The keychain namespace of a non-production store is a hash of its path (see
 # `sync::keychain`). Already in the tree (via tauri), so this pulls in nothing new.
 sha2 = "0.10"
+# `sysctlbyname("hw.model")` for the device report's model (sync.rs `model()`) — already in
+# the lockfile through tauri.
+libc = "0.2"
 
 # macOS only: register WebKit's text-substitution defaults before any webview
 # exists (see src/macos_defaults.rs). Both crates are already in the tree via

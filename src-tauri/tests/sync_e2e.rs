@@ -372,6 +372,8 @@ impl Device {
         let mut store = Store::open(&dir.path().join("promptflow.sqlite")).unwrap();
         store.set_server(url, "").unwrap();
         store.device_id().unwrap();
+        // What it calls itself on the hub's status surface.
+        store.set_setting(client::LABEL_KEY, name).unwrap();
         Device {
             name,
             store: Mutex::new(store),
@@ -509,6 +511,11 @@ fn tick() {
     std::thread::sleep(Duration::from_millis(2));
 }
 
+/// The hub's own count of conflicts over 14 days (status surface, contract v1).
+fn conflicts_14d(hub: &HubProcess) -> i64 {
+    hub.stats()["totals"]["conflicts_14d"].as_i64().unwrap()
+}
+
 /// The conflicts list (D8): (cause, kept text), newest first.
 fn kept(dev: &Device) -> Vec<(String, String)> {
     dev.with(|s| {
@@ -609,6 +616,10 @@ fn two_desktops_converge_through_the_real_hub() {
     // and the Mac, whose accepted edit was simply replaced, keeps nothing (D8, both ways).
     assert_eq!(kept(&studio), vec![("overwritten".into(), "mac's version".into())]);
     assert!(kept(&mac).is_empty(), "the mac's own accepted edit is not a conflict here");
+    // …and the hub counted none: every push it took was newer than what it held (the
+    // contract's "lost to a newer one already on the hub" — order-dependent, Q3), and the
+    // move-here-type-there whole image above carried only groups it had seen.
+    assert_eq!(conflicts_14d(&hub), 0);
 
     // --- a second cycle with nothing to say is silent ---
     mac.sync();
@@ -2141,6 +2152,7 @@ fn a_text_edit_that_loses_is_kept_on_the_device_that_lost() {
     assert_eq!(c.won_text.as_deref(), Some("studio's version"));
     assert!(kept(&studio).is_empty());
     assert_eq!(mac.with(|s| s.pending_count()), 0, "the stale image went, lost, and cleared");
+    assert_eq!(conflicts_14d(&hub), 1, "the hub counted the Mac's losing push");
 }
 
 /// The push-answer race: the Mac's pull saw nothing of X, then — between its pull and its
@@ -2173,6 +2185,7 @@ fn the_push_answer_race_keeps_the_text() {
     assert_eq!(kept(&mac), vec![("replaced".into(), "mac's version".into())]);
     studio.sync();
     assert!(kept(&studio).is_empty());
+    assert_eq!(conflicts_14d(&hub), 1);
 }
 
 /// attack-data M2, the MIRROR of that race: the studio's OLDER edit reaches the hub between
@@ -2209,6 +2222,7 @@ fn the_mirror_race_keeps_the_older_text_on_the_device_that_won() {
     }
     assert_eq!(kept(&mac), vec![("overwritten".into(), "studio's version, older".into())]);
     assert!(kept(&studio).is_empty(), "the studio's accepted edit was simply replaced");
+    assert_eq!(conflicts_14d(&hub), 0, "both pushes were newer than what the hub held");
 }
 
 /// attack-data M1 through the real hub: the studio completed X; the Mac's first draft
@@ -2239,6 +2253,7 @@ fn typing_on_after_a_partial_merge_keeps_nothing() {
     }
     assert!(kept(&mac).is_empty(), "draft 1 is the Mac's own: {:?}", kept(&mac));
     assert!(kept(&studio).is_empty());
+    assert_eq!(conflicts_14d(&hub), 0);
 }
 
 /// Not a conflict: one device completes a node while the other retypes it. Both edits
@@ -2263,6 +2278,7 @@ fn a_completion_against_a_retype_keeps_nothing() {
         assert_eq!((n.text.as_str(), n.is_completed), ("retyped on the studio", true), "{}", dev.name);
         assert!(kept(dev).is_empty(), "{} keeps nothing", dev.name);
     }
+    assert_eq!(conflicts_14d(&hub), 0, "a whole image's untouched group is not a lost edit");
 }
 
 /// A remote delete of a node being edited here: its text is kept — and so is a pending
@@ -2299,6 +2315,7 @@ fn a_remote_delete_of_a_node_being_edited_keeps_the_text() {
         vec![("deleted".into(), "child, edited".into()), ("deleted".into(), "parent, edited".into())]
     );
     assert!(kept(&studio).is_empty());
+    assert_eq!(conflicts_14d(&hub), 1, "the Mac's edits lost to the tombstones: one push");
 }
 
 /// The template twin of the losing device's entry: the newer save reaches the hub first;
@@ -2328,6 +2345,7 @@ fn a_template_save_that_loses_is_kept() {
     assert_eq!(c.len(), 1);
     assert_eq!((c[0].record.as_str(), c[0].cause.as_str(), c[0].lost_text.as_str(), c[0].lost_note.as_str()), ("template", "replaced", "Plan", "mac's body"));
     assert!(kept(&studio).is_empty());
+    assert_eq!(conflicts_14d(&hub), 1);
 }
 
 // MARK: - The background flush (Phase 5.2), driving the real cycle
@@ -2465,4 +2483,162 @@ fn the_status_surface_answers_tokenless_and_the_sync_port_does_not() {
     );
     hub.reset();
     assert_eq!(hub.status_health()["service"], "ok", "the status surface is back after a restart");
+}
+
+// MARK: - Devices report themselves (Phase 5.3, the client half)
+
+fn device_row(stats: &serde_json::Value, id: &str) -> Option<serde_json::Value> {
+    stats["devices"].as_array().unwrap().iter().find(|d| d["id"] == id).cloned()
+}
+
+fn id_of(dev: &Device) -> String {
+    dev.with(|s| s.device_id().unwrap())
+}
+
+/// Every changes, snapshot and push request carries the device's report: the status
+/// surface lists each device under its label, model, app version and field set, with its
+/// queue, its last push and pull, and how far behind it is.
+#[test]
+fn each_device_reports_itself_on_the_status_surface() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+    typed(&mac, "something to push");
+    mac.sync();
+    // Straight after the push, before any pull: the push's own report says the queue as it
+    // stands once the hub took it — not the count the pull saw before it.
+    let d = device_row(&hub.stats(), &id_of(&mac)).unwrap();
+    assert_eq!(d["queued"], 0, "the push reported what it left, not what it found: {d}");
+    studio.sync();
+    mac.sync();
+    let stats = hub.stats();
+    assert_eq!(stats["devices"].as_array().unwrap().len(), 2, "{stats}");
+    for dev in [&mac, &studio] {
+        let d = device_row(&stats, &id_of(dev)).unwrap_or_else(|| panic!("{} not listed: {stats}", dev.name));
+        assert_eq!(d["label"], dev.name);
+        assert_eq!(d["app_version"], client::APP_VERSION);
+        assert_eq!(d["field_set"], promptflow_core::wire::FIELD_SET);
+        assert_eq!(d["model"], client::model(), "the hardware identifier");
+        assert_eq!(d["queued"], 0, "{}: a drained queue reads 0", dev.name);
+        assert_eq!(d["held_deletes"], 0);
+        assert_eq!(d["behind"], 0, "{}: pulled up to date", dev.name);
+        assert!(d["last_pull_at"].is_string());
+    }
+    assert!(device_row(&stats, &id_of(&mac)).unwrap()["last_push_at"].is_string());
+    assert!(stats["totals"]["syncs_today"].as_i64().unwrap() >= 1);
+    assert!(stats["last_sync_at"].is_string());
+    assert_eq!(hub.status_health()["apps"], "ok");
+}
+
+/// A Join's first request is the snapshot: it names the device and its report, so a
+/// joining device shows on the status surface before it has pulled a page or pushed
+/// anything — and `behind` reads 0 once it has the snapshot.
+#[test]
+fn a_joining_device_is_visible_from_its_snapshot_alone() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    typed(&mac, "the outline");
+    mac.sync();
+    let ipad = Device::fresh("ipad", &hub.url);
+    ipad.join().unwrap();
+    let c = ipad.sync_report();
+    assert!(c.bootstrapped, "the bootstrap alone");
+    let d = device_row(&hub.stats(), &id_of(&ipad)).expect("the joining device is listed");
+    assert_eq!(d["label"], "ipad");
+    assert!(d["last_pull_at"].is_string());
+    assert!(d["last_push_at"].is_null(), "it has pushed nothing");
+    assert_eq!(d["behind"], 0);
+}
+
+/// 55 deletes, over the hub's threshold of 50 for a 60-node outline.
+fn held_studio(hub: &HubProcess) -> (Device, Device) {
+    let mac = Device::new("mac", hub);
+    let studio = Device::new("studio", hub);
+    let recs: Vec<promptflow_core::NodeRec> = (0..60)
+        .map(|i| promptflow_core::NodeRec::new(format!("n{i}"), promptflow_core::NodeKind::BulletPoint, None, i * 1024))
+        .collect();
+    mac.with(|s| s.insert_tree(recs).unwrap());
+    mac.sync();
+    studio.sync();
+    tick();
+    let roots = studio.with(|s| s.roots());
+    for id in roots.iter().take(55) {
+        studio.with(|s| s.delete(*id).unwrap());
+    }
+    assert!(matches!(studio.try_sync(), Err(CycleError::MassDelete)));
+    (mac, studio)
+}
+
+/// A refused (428) push: the status surface shows the deletes the hub is holding for that
+/// device and the queue its pull reported; the confirmed push clears both.
+#[test]
+fn a_held_push_shows_held_deletes_and_keeps_queued() {
+    let hub = HubProcess::start();
+    let (_mac, studio) = held_studio(&hub);
+    let d = device_row(&hub.stats(), &id_of(&studio)).unwrap();
+    assert_eq!(d["held_deletes"], 55, "{d}");
+    assert_eq!(d["queued"], 55, "the pull's report stands: a 428 records none");
+    studio.sync_confirming_deletes();
+    let d = device_row(&hub.stats(), &id_of(&studio)).unwrap();
+    assert_eq!((d["held_deletes"].as_i64(), d["queued"].as_i64()), (Some(0), Some(0)));
+}
+
+/// attack-contract M2: a device held by a 428 that LEAVES sync and joins again re-mints
+/// its id. Its first request under the new id names the old one (`replaces`), and the hub
+/// retires that row — no "55 deletes held" left under an id that will never speak again.
+#[test]
+fn a_device_that_leaves_and_joins_again_retires_its_old_row() {
+    let hub = HubProcess::start();
+    let (mac, studio) = held_studio(&hub);
+    let old = id_of(&studio);
+    studio.leave();
+    studio.join().unwrap();
+    let new = id_of(&studio);
+    assert_ne!(old, new, "the Join re-minted the id");
+    assert_eq!(studio.with(|s| s.retired_device_ids()), vec![old.clone()], "waiting to be told");
+    studio.sync(); // the bootstrap: a snapshot request naming `replaces`
+    let stats = hub.stats();
+    assert!(device_row(&stats, &old).is_none(), "the old row is retired: {stats}");
+    assert_eq!(device_row(&stats, &new).unwrap()["held_deletes"], 0);
+    assert_eq!(stats["devices"].as_array().unwrap().len(), 2, "mac and the new studio");
+    assert!(studio.with(|s| s.retired_device_ids()).is_empty(), "told once, then forgotten");
+    assert_eq!(studio.count(), mac.count(), "and the join adopted the hub's outline");
+}
+
+/// The Seed and Join PREFLIGHTS ask `/v1/health` under an id about to be re-minted: they
+/// carry no report, so no row is ever made for an id that never syncs.
+#[test]
+fn the_preflights_report_nothing() {
+    let fake = FakeHub::serving(serde_json::json!({
+        "protocolVersion": 1, "latestSeq": 0, "liveNodes": 0, "tombstones": 0,
+        "liveTemplates": 0, "templateTombstones": 0, "fieldSet": promptflow_core::wire::FIELD_SET,
+        "hubId": "fake-hub", "uptime": 1, "perDevice": []
+    }));
+    let mac = Device::fresh("mac", &fake.url);
+    mac.seed().unwrap();
+    let ipad = Device::fresh("ipad", &fake.url);
+    assert!(client::join_preview(&agent(), &ipad.store, &ipad.secrets).is_err(), "nothing to join");
+    let lines = fake.requests.lock().unwrap().clone();
+    assert!(lines.len() >= 2, "{lines:?}");
+    for l in &lines {
+        assert!(l.starts_with("GET /v1/health HTTP"), "a preflight carried a query: {l}");
+    }
+}
+
+/// The status surface never serves outline text, template names or bodies, or the bearer
+/// — through the real binary, with distinctive canaries everywhere a device writes text.
+#[test]
+fn the_status_surface_serves_no_outline_text_through_the_real_binary() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let a = typed(&mac, "PFCANARY-node-text");
+    mac.with(|s| {
+        s.set_note(a, "PFCANARY-node-note".into()).unwrap();
+        s.save_template(None, "PFCANARY-template-name", "PFCANARY-template-body", None).unwrap();
+    });
+    mac.sync();
+    let bodies = format!("{} {}", hub.status_health(), hub.stats());
+    assert!(hub.stats()["database"]["live_nodes"].as_i64().unwrap() >= 1, "the data is there");
+    assert!(!bodies.contains("PFCANARY"), "outline text on the status surface: {bodies}");
+    assert!(!bodies.contains(BEARER), "the bearer on the status surface");
 }

@@ -2565,12 +2565,15 @@ impl Store {
                 )?;
                 let backup = crate::archive::write_pre_join(backup_dir, &doc)?;
                 let device = Uuid::new_v4().to_string();
+                let retired = self.retired_with_current();
                 persist::wipe_for_join(
                     &mut self.db,
                     &set(&[
                         (MODE_KEY, SyncMode::Join.raw()),
                         (ENABLED_KEY, "1"),
                         (DEVICE_KEY, &device),
+                        // Not `sync.*`, so the wipe keeps it either way.
+                        (crate::sync::RETIRED_KEY, &retired),
                         (EPOCH_KEY, &epoch),
                         // The hub the preflight weighed: the bootstrap accepts no other.
                         (HUB_ID_KEY, &hub_id),
@@ -2691,6 +2694,7 @@ impl Store {
         }
         let templates = crate::templates::load_wire(&self.db)?;
         let settings = vec![
+            (crate::sync::RETIRED_KEY.to_string(), self.retired_with_current()),
             (DEVICE_KEY.to_string(), Uuid::new_v4().to_string()),
             (HUB_ID_KEY.to_string(), hub_id.to_string()),
             (RESTORE_GEN_KEY.to_string(), restore_gen.to_string()),
@@ -2796,6 +2800,59 @@ impl Store {
         let id = Uuid::new_v4().to_string();
         self.set_setting(crate::sync::DEVICE_KEY, &id)?;
         Ok(id)
+    }
+
+    /// The ids this device used before a Seed or a Join re-minted its own, not yet told to
+    /// the hub (`crate::sync::RETIRED_KEY`, sent as the report's `replaces`).
+    pub fn retired_device_ids(&self) -> Vec<String> {
+        self.get_setting(crate::sync::RETIRED_KEY)
+            .map(|v| {
+                v.split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The retired list with the CURRENT id added — what a re-mint records in the same
+    /// transaction as the new id, so the hub can retire the old row (and the deletes it
+    /// may still show held) once the new id reports. Capped at the report's limit.
+    fn retired_with_current(&self) -> String {
+        let mut ids = self.retired_device_ids();
+        if let Some(cur) = self
+            .get_setting(crate::sync::DEVICE_KEY)
+            .filter(|c| !c.is_empty())
+        {
+            if !ids.contains(&cur) {
+                ids.push(cur);
+            }
+        }
+        let max = promptflow_core::wire::DeviceReport::REPLACES_MAX;
+        if ids.len() > max {
+            ids.drain(..ids.len() - max);
+        }
+        ids.join(",")
+    }
+
+    /// The hub has heard `told` (a request carrying them as `replaces` was answered):
+    /// forget them. Ids retired since stay.
+    pub fn forget_retired(&mut self, told: &[String]) -> Result<(), String> {
+        let left: Vec<String> = self
+            .retired_device_ids()
+            .into_iter()
+            .filter(|id| !told.contains(id))
+            .collect();
+        if left.is_empty() {
+            persist::write_settings(&mut self.db, &[], &[crate::sync::RETIRED_KEY])
+        } else {
+            persist::write_settings(
+                &mut self.db,
+                &[(crate::sync::RETIRED_KEY.to_string(), left.join(","))],
+                &[],
+            )
+        }
     }
 
     /// `None` = never synced. The distinction matters: it is what tells a first

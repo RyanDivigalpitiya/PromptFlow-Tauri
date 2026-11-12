@@ -13,8 +13,8 @@
 use crate::commands::StoreState;
 use crate::store::{Configured, PushPermit, Store, SyncMode, SyncPhase, SyncTarget};
 use promptflow_core::wire::{
-    order_parents_first, ChangesResponse, Current, ErrorResponse, HealthResponse, Outcome,
-    PushRequest, PushResponse, Reason, SnapshotResponse, TemplateOp, WireOp,
+    order_parents_first, ChangesResponse, Current, DeviceReport, ErrorResponse, HealthResponse,
+    Outcome, PushRequest, PushResponse, Reason, SnapshotResponse, TemplateOp, WireOp,
     CONFIRM_MASS_DELETE_HEADER, FIELD_SET, PROTOCOL_VERSION,
 };
 use serde::Serialize;
@@ -47,6 +47,20 @@ pub const EPOCH_KEY: &str = "sync.epoch";
 pub const ATTENTION_KEY: &str = "sync.attention";
 /// The hub's restore generation, as last seen (`restoreGen`, FIELD_SET 5; absent = 0).
 pub const RESTORE_GEN_KEY: &str = "sync.restore_gen";
+/// What this device calls itself on the hub's status surface (the report's `label`). NOT
+/// `sync.*`, so a Join's wipe keeps it; not on the webview's allow-list (Phase 5 sets it
+/// only from a test or the playground); absent = `default_label`.
+pub const LABEL_KEY: &str = "deviceLabel";
+/// The ids this device used before a Seed or a Join re-minted its own, comma-separated,
+/// until a request carrying them as the report's `replaces` has been answered — so the hub
+/// retires their rows, deletes they still show held included (attack-contract M2). Written
+/// in the SAME transaction as the new id (the seed's settings, the Join wipe's own set,
+/// after it clears `sync.*`), so a crash can never leave a new id with its old one
+/// forgotten. Named outside `sync.*` because it is about this device, not its
+/// configuration — Leave keeps it, and the next request still tells the hub.
+pub const RETIRED_KEY: &str = "deviceRetired";
+/// The app version the report states — the crate's, pinned to `tauri.conf.json`'s.
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// How a 4.2 build worded a stop for an answer that named no hub — dropped at open now
 /// (`Store::migrate_sync_settings`): a missing identity is a failure of one cycle, not a
@@ -468,6 +482,97 @@ fn hub_config(store: &mut Store, secrets: &Secrets) -> Result<SyncConfig, String
     })
 }
 
+// MARK: - The device report (Phase 5.3)
+
+/// The hardware model — `hw.model` on a Mac ("Mac17,6"), `hw.machine` on an iPhone or iPad
+/// ("iPad16,6"), and in the simulator the model it simulates (`hw.machine` there is the
+/// host's arch; attack-ops m-7). A hardware identifier, not a marketing name — there is no
+/// cheap way to that. Read once; "" when unknown.
+pub fn model() -> &'static str {
+    static MODEL: OnceLock<String> = OnceLock::new();
+    MODEL.get_or_init(|| {
+        if cfg!(target_os = "ios") {
+            if let Ok(m) = std::env::var("SIMULATOR_MODEL_IDENTIFIER") {
+                return m;
+            }
+        }
+        sysctl_string(if cfg!(target_os = "ios") { "hw.machine" } else { "hw.model" })
+            .unwrap_or_default()
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn sysctl_string(name: &str) -> Option<String> {
+    let cname = std::ffi::CString::new(name).ok()?;
+    let mut len: libc::size_t = 0;
+    // SAFETY: the first call asks only for the length; the second writes at most `len`
+    // bytes into a buffer of exactly that size.
+    unsafe {
+        if libc::sysctlbyname(cname.as_ptr(), std::ptr::null_mut(), &mut len, std::ptr::null_mut(), 0) != 0
+            || len == 0
+        {
+            return None;
+        }
+        let mut buf = vec![0u8; len];
+        if libc::sysctlbyname(cname.as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) != 0 {
+            return None;
+        }
+        buf.truncate(len);
+        let s = String::from_utf8_lossy(&buf).trim_end_matches('\0').trim().to_string();
+        (!s.is_empty()).then_some(s)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+fn sysctl_string(_name: &str) -> Option<String> {
+    None
+}
+
+/// The label: the `deviceLabel` setting (trimmed, capped like the hub caps it) when it
+/// says anything, else "Mac" on a Mac and "iPad" / "iPhone" from the model on iOS.
+pub fn label_for(setting: Option<&str>, model: &str, ios: bool) -> String {
+    let set: String = setting
+        .map(|s| s.trim().chars().take(DeviceReport::LABEL_MAX).collect::<String>())
+        .unwrap_or_default();
+    if !set.trim().is_empty() {
+        return set.trim().to_string();
+    }
+    match (ios, model) {
+        (false, _) => "Mac".into(),
+        (true, m) if m.starts_with("iPhone") => "iPhone".into(),
+        (true, m) if m.starts_with("iPad") => "iPad".into(),
+        (true, _) => "iPad or iPhone".into(),
+    }
+}
+
+/// What this device says about itself on every changes, snapshot and push request —
+/// read under the store lock at a cycle's start (`model` is read before it).
+fn report_of(store: &Store, model: &str) -> DeviceReport {
+    DeviceReport {
+        label: Some(label_for(
+            store.get_setting(LABEL_KEY).as_deref(),
+            model,
+            cfg!(target_os = "ios"),
+        )),
+        model: Some(model.to_string()),
+        app_version: Some(APP_VERSION.to_string()),
+        field_set: Some(FIELD_SET),
+        queued: Some(store.pending_count()),
+        replaces: store.retired_device_ids(),
+    }
+    .sanitized()
+}
+
+/// The report as query parameters to append after `&` (or nothing).
+fn and_report(report: &DeviceReport) -> String {
+    let q = report.to_query();
+    if q.is_empty() {
+        q
+    } else {
+        format!("&{q}")
+    }
+}
+
 /// What a cycle needs from the store, read under ONE lock at its start: the phase and
 /// the epoch it is valid for, the cursor, the hub this device recorded, and where to
 /// send. Every later lock compares the epoch (see `Store::sync_epoch`).
@@ -480,9 +585,12 @@ struct Begin {
     restore_gen: i64,
     attention: Option<String>,
     cfg: SyncConfig,
+    /// What this device says about itself on this cycle's requests (never on health).
+    report: DeviceReport,
 }
 
 fn begin(state: &StoreState, secrets: &Secrets) -> Result<Begin, CycleError> {
+    let model = model(); // a syscall, once — outside the lock
     let mut store = state.lock().unwrap();
     if !store.sync_enabled() || store.sync_mode().is_none() {
         return Err(CycleError::NotConfigured);
@@ -496,6 +604,7 @@ fn begin(state: &StoreState, secrets: &Secrets) -> Result<Begin, CycleError> {
         hub_id: store.sync_hub_id().map(str::to_string),
         restore_gen: store.sync_restore_gen(),
         attention: store.sync_attention().map(str::to_string),
+        report: report_of(&store, model),
         cfg,
     })
 }
@@ -924,7 +1033,7 @@ pub fn run_cycle_with(
     // behind catches up in one cycle, in pages small enough to read.
     let mut cursor = b.cursor;
     loop {
-        let pulled = match get_changes(agent, cfg, cursor) {
+        let pulled = match get_changes(agent, cfg, cursor, &b.report) {
             Ok(r) => r,
             Err(SyncError::Gone) => return recover_from_snapshot(agent, state, &b, out, on_delta),
             Err(e) => return Err(CycleError::Failed(e.to_string())),
@@ -974,14 +1083,19 @@ pub fn run_cycle_with(
     // (4) Under the lock: the PUSH GATE — a permit only `Store::may_push` can mint, and
     // only for a Seeded or Joined store that is switched on — then both outboxes. Release,
     // and PUSH. A cycle with nodes OR templates to send pushes; one with neither is done.
-    let (permit, batch, pending, template_rows, templates_queued) = {
-        let store = state.lock().unwrap();
+    let (permit, batch, pending, template_rows, templates_queued, pending_total) = {
+        let mut store = state.lock().unwrap();
         if store.sync_epoch() != b.epoch {
             return Err(CycleError::Abandoned);
+        }
+        // The pull carried the retired ids and was answered: the hub has retired them.
+        if !b.report.replaces.is_empty() {
+            let _ = store.forget_retired(&b.report.replaces);
         }
         let Some(permit) = store.may_push() else {
             return Ok(out);
         };
+        let pending_total = store.pending_count();
         let read = store.outbox_batch(PUSH_BATCH).and_then(|b| {
             Ok((
                 b,
@@ -991,7 +1105,7 @@ pub fn run_cycle_with(
             ))
         });
         match read {
-            Ok((b, p, t, q)) => (permit, b, p, t, q),
+            Ok((b, p, t, q)) => (permit, b, p, t, q, pending_total),
             Err(e) => return Err(CycleError::Failed(e)),
         }
     };
@@ -1011,7 +1125,12 @@ pub fn run_cycle_with(
         return Ok(out);
     }
     let response = loop {
-        match push(agent, cfg, &permit, &node_ops, &template_ops, confirm_mass_delete) {
+        // The queue as it will stand once the hub has taken this request — so the status
+        // surface's QUEUED does not show the pre-push count until the next pull. Recomputed
+        // for every halving.
+        let mut report = b.report.clone();
+        report.queued = Some((pending_total - node_ops.len() as i64 - template_ops.len() as i64).max(0));
+        match push(agent, cfg, &permit, &node_ops, &template_ops, confirm_mass_delete, &report) {
             Ok(r) => break r,
             // Over the hub's body limit: send the first half and leave the rest queued.
             // `node_ops` is parents-first, so a prefix never strands a child its parent
@@ -1285,7 +1404,7 @@ fn bootstrap(
     mut out: Cycle,
     on_delta: &mut dyn FnMut(crate::store::Delta),
 ) -> Result<Cycle, CycleError> {
-    let snap = get_snapshot(agent, &b.cfg).map_err(CycleError::Failed)?;
+    let snap = get_snapshot(agent, &b.cfg, &b.report).map_err(CycleError::Failed)?;
     // Only the hub the Join's preflight weighed (recorded by the configure) is adopted.
     match weigh_answer(b, snap.hub_id.as_deref(), snap.restore_gen) {
         Answer::Same | Answer::Restored => {}
@@ -1297,6 +1416,10 @@ fn bootstrap(
         Ok(Some(d)) => on_delta(d),
         Ok(None) => return Err(CycleError::Abandoned),
         Err(e) => return Err(CycleError::Failed(e)),
+    }
+    // The snapshot request carried the retired ids (a Join re-mints the id) and was answered.
+    if !b.report.replaces.is_empty() {
+        let _ = state.lock().unwrap().forget_retired(&b.report.replaces);
     }
     out.bootstrapped = true;
     out.come_back_now = true;
@@ -1403,7 +1526,7 @@ fn recover_from_snapshot(
     mut out: Cycle,
     on_delta: &mut dyn FnMut(crate::store::Delta),
 ) -> Result<Cycle, CycleError> {
-    let snap = match get_snapshot(agent, &b.cfg) {
+    let snap = match get_snapshot(agent, &b.cfg, &b.report) {
         Ok(s) => s,
         Err(e) => return Err(CycleError::Failed(e)),
     };
@@ -1650,15 +1773,19 @@ fn explain(status: u16, body: &str) -> String {
     }
 }
 
+/// `/v1/changes`, with the device report beside the cursor (an older hub ignores it: its
+/// query has no `deny_unknown_fields`).
 fn get_changes(
     agent: &ureq::Agent,
     cfg: &SyncConfig,
     since: i64,
+    report: &DeviceReport,
 ) -> Result<ChangesResponse, SyncError> {
     let url = format!(
-        "{}/v1/changes?since={since}&device={}",
+        "{}/v1/changes?since={since}&device={}{}",
         cfg.url,
-        urlencode(&cfg.device_id)
+        urlencode(&cfg.device_id),
+        and_report(report)
     );
     let mut req = agent.get(&url);
     for (k, v) in auth_headers(cfg) {
@@ -1682,6 +1809,8 @@ fn read_reply<T: serde::de::DeserializeOwned>(
         .read_json::<T>()
 }
 
+/// `/v1/health` carries NO report: the Seed and Join preflights ask it under a device id
+/// that is about to be re-minted, which would leave a row for an id that never syncs.
 fn get_health(agent: &ureq::Agent, cfg: &SyncConfig) -> Result<HealthResponse, String> {
     let mut req = agent.get(&format!("{}/v1/health", cfg.url));
     for (k, v) in auth_headers(cfg) {
@@ -1691,8 +1820,20 @@ fn get_health(agent: &ureq::Agent, cfg: &SyncConfig) -> Result<HealthResponse, S
     read_reply::<HealthResponse>(&mut res).map_err(|e| format!("could not read the hub's health: {e}"))
 }
 
-fn get_snapshot(agent: &ureq::Agent, cfg: &SyncConfig) -> Result<SnapshotResponse, String> {
-    let mut req = agent.get(&format!("{}/v1/snapshot", cfg.url));
+/// `/v1/snapshot`, naming this device and its report — which is what makes a joining
+/// device visible on the status surface before it has pulled a single page. (An older hub
+/// reads no query here at all.)
+fn get_snapshot(
+    agent: &ureq::Agent,
+    cfg: &SyncConfig,
+    report: &DeviceReport,
+) -> Result<SnapshotResponse, String> {
+    let mut req = agent.get(&format!(
+        "{}/v1/snapshot?device={}{}",
+        cfg.url,
+        urlencode(&cfg.device_id),
+        and_report(report)
+    ));
     for (k, v) in auth_headers(cfg) {
         req = req.header(k, &v);
     }
@@ -1708,6 +1849,7 @@ fn push(
     ops: &[WireOp],
     template_ops: &[TemplateOp],
     confirm_mass_delete: bool,
+    report: &DeviceReport,
 ) -> Result<PushResponse, SyncError> {
     let body = serde_json::to_vec(&PushRequest {
         protocol_version: PROTOCOL_VERSION,
@@ -1716,9 +1858,13 @@ fn push(
         template_ops: template_ops.to_vec(),
     })
     .map_err(|e| SyncError::Message(e.to_string()))?;
-    let mut req = agent
-        .post(&format!("{}/v1/push", cfg.url))
-        .header("Content-Type", "application/json");
+    let q = report.to_query();
+    let url = if q.is_empty() {
+        format!("{}/v1/push", cfg.url)
+    } else {
+        format!("{}/v1/push?{q}", cfg.url)
+    };
+    let mut req = agent.post(&url).header("Content-Type", "application/json");
     for (k, v) in auth_headers(cfg) {
         req = req.header(k, &v);
     }
@@ -1778,6 +1924,52 @@ fn urlencode(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::model::{NodeKind, NodeRec};
+
+    /// The label: the setting, trimmed and capped, when it says anything; else the
+    /// platform's own word, from the model on iOS.
+    #[test]
+    fn the_label_is_the_setting_else_the_platform() {
+        assert_eq!(label_for(Some("  Studio  "), "Mac17,6", false), "Studio");
+        assert_eq!(label_for(Some("   "), "Mac17,6", false), "Mac");
+        assert_eq!(label_for(None, "Mac17,6", false), "Mac");
+        assert_eq!(label_for(None, "iPad16,6", true), "iPad");
+        assert_eq!(label_for(None, "iPhone17,1", true), "iPhone");
+        assert_eq!(label_for(None, "arm64", true), "iPad or iPhone");
+        assert_eq!(label_for(Some(&"x".repeat(100)), "", false).chars().count(), DeviceReport::LABEL_MAX);
+    }
+
+    /// The report a cycle sends: camelCase, this build's FIELD_SET and version, the queue,
+    /// a label with any character in it encoded — and decoded back to itself by the hub's
+    /// own reader.
+    #[test]
+    fn the_report_states_this_build_and_its_queue() {
+        let mut s = Store::open_in_memory_for_tests();
+        s.set_setting(LABEL_KEY, "Ryan's iPad ✓&x").unwrap();
+        let r = report_of(&s, "iPad16,6");
+        assert_eq!(r.label.as_deref(), Some("Ryan's iPad ✓&x"));
+        assert_eq!((r.field_set, r.queued), (Some(FIELD_SET), Some(0)));
+        assert_eq!(r.app_version.as_deref(), Some(APP_VERSION));
+        let q = r.to_query();
+        assert!(q.contains("fieldSet=") && q.contains("appVersion=") && !q.contains("field_set"), "{q}");
+        assert_eq!(DeviceReport::from_query(&q), r);
+        assert!(and_report(&r).starts_with('&'));
+        assert_eq!(and_report(&DeviceReport::default()), "");
+    }
+
+    /// The report's app version is the crate's — keep it the app's own.
+    #[test]
+    fn the_reported_version_is_the_apps_version() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["version"], APP_VERSION, "tauri.conf.json and Cargo.toml disagree");
+    }
+
+    /// This Mac knows its model.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_knows_its_model() {
+        assert!(model().starts_with("Mac") || model().contains(','), "hw.model: {:?}", model());
+    }
 
     /// attack-data minor 8: a flush runs the ordinary `cycle` and reads its outcome — more
     /// to do, or a configuration that moved under it, goes again; a failure or a hold stops
