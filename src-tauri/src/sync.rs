@@ -105,9 +105,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(if cfg!(mobile) { 30 } els
 
 // MARK: - The dev trace (Phase 8, D8.20)
 
-/// Whether `sync_trace!` prints: a DEBUG build launched with `PROMPTFLOW_SYNC_TRACE=1`
-/// (on iOS through `SIMCTL_CHILD_PROMPTFLOW_SYNC_TRACE`, captured with `simctl launch
-/// --stderr=`). Read once. A release build never traces.
+/// Whether `sync_trace!` prints: a DEBUG build launched with `PROMPTFLOW_SYNC_TRACE=1` (on
+/// iOS through `SIMCTL_CHILD_PROMPTFLOW_SYNC_TRACE`). There tauri routes stderr into the
+/// unified log, so `simctl launch --stderr=` gets nothing: read it with `simctl spawn <udid>
+/// log stream` (CLAUDE.md, *The iOS target*). Read once. A release build never traces.
 pub fn trace_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| cfg!(debug_assertions) && std::env::var("PROMPTFLOW_SYNC_TRACE").is_ok_and(|v| v == "1"))
@@ -873,7 +874,8 @@ pub fn agent() -> ureq::Agent {
 /// Redirects are NOT followed (attack-security m1): ureq would carry the Cloudflare Access
 /// headers to any `Location`, plain http included, and Access answers a bad service token
 /// with a 302 to its login page — which, followed, read as "could not read the hub's
-/// health". A 3xx is answered as Access's refusal instead (`ACCESS_REDIRECT`).
+/// health". A 3xx is answered as Access's refusal instead: `explain(403, "")` wherever a
+/// reply's status is read, and `health_fail`'s 3xx arm for health.
 fn agent_with(connect: Duration, global: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(connect))
@@ -1068,13 +1070,19 @@ fn flush_now(app: &AppHandle, deadline: Instant) -> Flushed {
             let store = state.lock().unwrap();
             store.may_push().is_some() && store.pending_count() > 0
         },
-        |_left| {
-            let before = local_commits();
-            let ran = cycle(app, Net::until(&agent, deadline), false);
-            sync_trace!("flush round {ran:?}");
-            flush_round(ran, local_commits() != before)
-        },
+        |_left| flush_round_counted(local_commits, || cycle(app, Net::until(&agent, deadline), false)),
     )
+}
+
+/// One flush round: `run` (the ordinary cycle), and whether a local edit was committed
+/// WHILE it ran — `commits` read before and after (`local_commits`, which `nudge(Commit)`
+/// counts). Such an edit is owed and the round could not have carried it, so the flush goes
+/// again (`flush_round`).
+fn flush_round_counted(commits: impl Fn() -> u64, run: impl FnOnce() -> Ran) -> Result<bool, String> {
+    let before = commits();
+    let ran = run();
+    sync_trace!("flush round {ran:?}");
+    flush_round(ran, commits() != before)
 }
 
 /// What one flush round's cycle means for the flush (attack-data minor 8): more to do now →
@@ -3535,6 +3543,32 @@ mod tests {
         assert!(matches!(health_fail(500, hub_body), HealthFail::Message(m) if m.contains("unauthorized")));
         let agent = agent();
         assert_eq!(agent.config().max_redirects(), 0, "the sync agent follows no redirect");
+    }
+
+    /// attack-platform minor 2, at the flush's call site: a round goes again when a local
+    /// edit was committed WHILE it ran (the last keystrokes before Home reach the store after
+    /// the flush began) — counted around the round itself, so one committed before it began
+    /// is not this round's, and a failure stops the flush whatever was committed.
+    #[test]
+    fn a_flush_round_goes_again_when_an_edit_was_committed_while_it_ran() {
+        use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+        let n = AtomicU64::new(0);
+        let commits = || n.load(SeqCst);
+        let done = || Ran::Done { again: false };
+        assert_eq!(flush_round_counted(commits, done), Ok(false), "nothing committed: done");
+        let typed_meanwhile = || {
+            n.fetch_add(1, SeqCst);
+            Ran::Done { again: false }
+        };
+        assert_eq!(flush_round_counted(commits, typed_meanwhile), Ok(true), "an edit landed during the round: again");
+        n.fetch_add(1, SeqCst);
+        assert_eq!(flush_round_counted(commits, done), Ok(false), "committed before the round: not this round's");
+        let failed_meanwhile = || {
+            n.fetch_add(1, SeqCst);
+            Ran::Failed("no network".into())
+        };
+        assert_eq!(flush_round_counted(commits, failed_meanwhile), Err("no network".into()));
+        assert_eq!(flush_round_counted(commits, || Ran::Done { again: true }), Ok(true));
     }
 
     /// The review's Cloudflare case: a 52x or 530 page (the tunnel down, the origin

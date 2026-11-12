@@ -740,8 +740,11 @@ mod tests {
         assert_eq!(all.len(), taken, "an id was ended twice");
     }
 
-    /// The `Resumed` + `Focused(true)` pair, and the launch cycle: a foreground within 2 s
-    /// of the last cycle's end with nothing owed runs nothing; a later one does.
+    /// A repeated `Foreground` with the pacer already in the foreground — once tao's
+    /// `Resumed` + `Focused(true)` pair; `lifecycle_step` now sends `Foreground` only on
+    /// leaving the background, so iOS produces none, but the rule stands for any repeat —
+    /// and the launch cycle: within 2 s of the last cycle's end with nothing owed it runs
+    /// nothing; a later one does.
     #[test]
     fn a_foreground_right_after_a_cycle_is_deduplicated() {
         let t0 = Instant::now();
