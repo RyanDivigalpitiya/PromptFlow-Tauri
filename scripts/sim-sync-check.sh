@@ -1,0 +1,552 @@
+#!/bin/bash
+# The Phase 8 check, UNATTENDED: the mobile sync client in the iPad SIMULATOR against a fresh
+# LOCAL playground hub — never Ryan's store, keychain, hub or devices. Exit 0 or 1.
+#
+#   PF_SIM_APP=<a DEBUG simulator .app built from a worktree at the commit under test> \
+#     scripts/sim-sync-check.sh
+#
+#   PF_SIM_UDID   the simulator (default 90246A0F-7BF0-4713-A9A5-B542E2FFD926, the iPad Pro
+#                 13-inch (M5), iOS 26.5); a physical device's id is refused
+#   PF_SIM_SHA    the commit the app was built from (recorded in the transcript)
+#
+# What it drives, each line `ok:` or `FAILED:` (then exit 1):
+#   1  a playground hub and a Mac device (L, B with 60 children, X), seeded;
+#   2  a first run: an empty store, the pairing screen, no sync key at all;
+#   3  six wrong codes pasted (not a code, damaged, a wrong bearer, a reset hub, a remote
+#      URL, an unreachable hub): each refused in its own words, the field empty, nothing
+#      written to the store, no device on the hub;
+#   4  the right code: joined, folded (only L B X), the store verified field for field
+#      against the hub, the code cleared off the simulator's pasteboard;
+#   4b the NON-TRIVIAL join (attack-security M5 — the real iPad holds ~11k demo nodes): a
+#      second store with PROMPTFLOW_DEMO_SEED, pasted in Settings, ASKED with its counts,
+#      confirmed, backed up (a whole-store document holding every node), wiped, joined —
+#      and relaunched with the demo seed again, which is now ignored (attack-security M4);
+#   5  an edit typed in the simulator reaches the Mac;
+#   6  a Mac edit reaches the simulator at the 15 s poll;
+#   7  (poll 600) a background flush pushes an edit typed just before Home; a Mac edit made
+#      while in the background arrives on the RETURN, not at a poll;
+#   8  (poll 600) Sync Now, discriminating: still old 6 s after the Mac's edit, new within
+#      6 s of the tap;
+#   9  the keychain round trip: a reinstall over the app, and a store carried into a NEW
+#      container (uninstall, install, copy back), both still sync;
+#   10 trouble (the hub down, two failures: the red indicator, "Waiting to send 1"), then
+#      the conflicts flag (the simulator's older edit kept as "replaced");
+#   11 the hold: L and B deleted as a block (62 nodes), the popover says what it would kill
+#      and the limit, /stats shows 62 held, two taps send it;
+#   12 the hub's view (/health, /stats); 13 privacy (no code, no bearer, no masked key
+#      leaked; the recorder's private targets masked).
+#
+# Evidence: target/sync-playground/sim-check-<ts>/ — transcript.log, NN-*.png, app-log.txt
+# (the [pf-sync] trace, read from the simulator's unified log: tauri routes stderr there, so
+# `simctl launch --stderr=` gets nothing), spike.jsonl, health.json, stats.json, verify.txt,
+# latencies.txt, wrong-codes.txt. Codes are never printed — only their length.
+#
+# Rails: refuses any *ALLOW_REMOTE_SYNC in the environment; unsets every inherited
+# SIMCTL_CHILD_* (a demo seed from an earlier pass would add 11k nodes); refuses while
+# Simulator.app runs (its pasteboard sync would carry codes onto this Mac's pasteboard and
+# through Universal Clipboard — attack-security m7); refuses an app that is not the mobile
+# bundle, or not a debug build (the trace must say `launch identity=ns:`); never opens
+# Simulator.app; the playground refuses SPARC's and the production hub's ports.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUNDLE=com.ryandiv.promptflow-mobile
+U="${PF_SIM_UDID:-90246A0F-7BF0-4713-A9A5-B542E2FFD926}"
+APP="${PF_SIM_APP:?set PF_SIM_APP to a debug simulator build of the commit under test}"
+SHA="${PF_SIM_SHA:-unknown}"
+
+die() { printf 'sim-sync-check: %s\n' "$*" >&2; exit 2; }
+
+# ---- rails (judged before anything starts) ---------------------------------------------
+env | grep -q '^[A-Z_]*ALLOW_REMOTE_SYNC=' && die "an ALLOW_REMOTE_SYNC variable is set — this check reaches nothing but a loopback hub"
+for v in $(env | sed -n 's/^\(SIMCTL_CHILD_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+case "$U" in 4ACFB26F*|4CE17E70*|00008*) die "that is a physical device — the check runs only in a simulator" ;; esac
+xcrun simctl list devices | grep -q "($U)" || die "no simulator $U"
+if pgrep -x Simulator >/dev/null; then die "Simulator.app is running — quit it first (its pasteboard sync would put pairing codes on this Mac's pasteboard)"; fi
+for t in jq sqlite3 swiftc python3 sips; do command -v "$t" >/dev/null || die "this needs $t"; done
+[ -d "$APP" ] || die "no app at $APP"
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = "$BUNDLE" ] || die "$APP is not $BUNDLE"
+
+TS=$(date +%Y%m%d-%H%M%S)
+LEAF="pf8-$TS.sqlite"
+LEAF2="pf8-demo-$TS.sqlite"
+[[ "$LEAF" =~ ^[A-Za-z0-9._-]+$ && "$LEAF2" =~ ^[A-Za-z0-9._-]+$ ]] || die "store leaf names"
+BASE=$(mktemp -d "${TMPDIR:-/tmp}/pf-sim-check.XXXXXX")
+BASE=$(cd "$BASE" && pwd -P)
+EV="$REPO/target/sync-playground/sim-check-$TS"
+mkdir -p "$EV"
+export PF_PLAYGROUND_DIR="$BASE/playground"
+PG="$REPO/scripts/sync-playground.sh"
+SIMKEYS="$BASE/pf-simkeys"
+H="$BASE/h.py"
+LOGPID=""
+
+cleanup() {
+  local code=$?
+  [ -n "$LOGPID" ] && kill "$LOGPID" 2>/dev/null || true
+  "$PG" down >/dev/null 2>&1 || true
+  xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1 || true
+  [ -n "${DATA:-}" ] && [ -f "$DATA/spike.jsonl" ] && cp "$DATA/spike.jsonl" "$EV/spike.jsonl" 2>/dev/null || true
+  echo "evidence: $EV"
+  sleep 0.5
+  [ -f "$BASE/transcript.log" ] && cp "$BASE/transcript.log" "$EV/transcript.log"
+  exit "$code"
+}
+trap cleanup EXIT
+
+# ---- helpers (python for the JSON) ------------------------------------------------------
+cat >"$H" <<'PY'
+import json, sys
+cmd = sys.argv[1]
+
+def lines(path, since):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            out = f.read().splitlines()
+    except FileNotFoundError:
+        return []
+    return out[since:]
+
+def records(path, since):
+    for l in lines(path, since):
+        try:
+            yield json.loads(l)
+        except ValueError:
+            pass
+
+if cmd == "count":                     # count PATH
+    print(len(lines(sys.argv[2], 0)))
+elif cmd == "dom-since":               # dom-since PATH N → the last dom record after line N
+    doms = [r for r in records(sys.argv[2], int(sys.argv[3])) if r.get("type") == "dom"]
+    if not doms:
+        sys.exit(1)
+    print(json.dumps(doms[-1]))
+elif cmd == "pointer-since":           # pointer-since PATH N → the first pointerdown after N
+    for r in records(sys.argv[2], int(sys.argv[3])):
+        if r.get("type") == "pointerdown":
+            print(json.dumps(r))
+            sys.exit(0)
+    sys.exit(1)
+elif cmd == "calibrate":               # calibrate R1x R1y P1json R2x R2y P2json → ax bx ay by
+    r1x, r1y, p1, r2x, r2y, p2 = float(sys.argv[2]), float(sys.argv[3]), json.loads(sys.argv[4]), float(sys.argv[5]), float(sys.argv[6]), json.loads(sys.argv[7])
+    ax = (p2["x"] - p1["x"]) / (r2x - r1x); bx = p1["x"] - ax * r1x
+    ay = (p2["y"] - p1["y"]) / (r2y - r1y); by = p1["y"] - ay * r1y
+    print(ax, bx, ay, by)
+elif cmd == "tap-ratio":               # tap-ratio DOMJSON SEL ax bx ay by → "rx,ry"
+    dom = json.loads(open(sys.argv[2]).read()); sel = sys.argv[3]
+    ax, bx, ay, by = map(float, sys.argv[4:8])
+    t = dom.get("targets", {}).get(sel)
+    if not t:
+        print(f"no {sel} on screen", file=sys.stderr); sys.exit(1)
+    if not t.get("hit"):
+        print(f"{sel} is covered at its centre", file=sys.stderr); sys.exit(1)
+    cx, cy = t["x"] + t["w"] / 2, t["y"] + t["h"] / 2
+    print(f"{(cx - bx) / ax:.4f},{(cy - by) / ay:.4f}")
+elif cmd == "privacy":                 # privacy PATH → every private key masked, every private input empty
+    keys = inputs = 0
+    bad = []
+    for r in records(sys.argv[2], 0):
+        if r.get("target") != "private":
+            continue
+        if r.get("type") in ("keydown", "keyup"):
+            keys += 1
+            if r.get("key") != "•" or "code" in r:
+                bad.append(r)
+        elif r.get("type") in ("beforeinput", "input", "compositionstart", "compositionupdate", "compositionend"):
+            inputs += 1
+            if r.get("data") is not None:
+                bad.append(r)
+    print(f"{keys} private keys, {inputs} private inputs, {len(bad)} unmasked")
+    sys.exit(1 if bad or keys == 0 else 0)
+elif cmd == "backup-nodes":            # backup-nodes FILE → the node count of a promptflow.outline document
+    doc = json.load(open(sys.argv[2]))
+    assert doc.get("format") == "promptflow.outline", doc.get("format")
+    def n(xs):
+        return sum(1 + n(x.get("children", [])) for x in xs)
+    print(n(doc.get("roots", [])))
+PY
+
+say() { echo "$*"; }
+ok() { echo "  ok: $*"; }
+fail() { echo "FAILED: $*"; exit 1; }
+sk() { "$SIMKEYS" "$U" "$@"; }
+a() { "$PG" a "$@"; }
+sq() { sqlite3 -readonly "$STORE" "$1"; }
+sq2() { sqlite3 -readonly "$STORE2" "$1"; }
+jl() { echo "$DATA/spike.jsonl"; }
+jl_count() { python3 "$H" count "$(jl)"; }
+trace_count() { wc -l <"$EV/app-log.txt" | tr -d ' '; }
+trace_since() { tail -n +"$(($1 + 1))" "$EV/app-log.txt" | grep -E "$2"; }
+shot() { xcrun simctl io "$U" screenshot "$EV/$1.png" >/dev/null 2>&1; }
+container() {
+  C=$(xcrun simctl get_app_container "$U" "$BUNDLE" data)
+  DATA="$C/Library/Application Support/$BUNDLE"
+  STORE="$DATA/$LEAF"
+  STORE2="$DATA/$LEAF2"
+}
+
+# until_ok SECS LABEL CMD… — poll every 0.5 s; the elapsed seconds go to $ELAPSED.
+until_ok() {
+  local secs=$1 label=$2; shift 2
+  local t0 now
+  t0=$(python3 -c 'import time; print(time.time())')
+  while true; do
+    if eval "$*" >/dev/null 2>&1; then
+      now=$(python3 -c 'import time; print(time.time())')
+      ELAPSED=$(python3 -c "print(f'{$now - $t0:.1f}')")
+      return 0
+    fi
+    now=$(python3 -c 'import time; print(time.time())')
+    if python3 -c "import sys; sys.exit(0 if $now - $t0 > $secs else 1)"; then
+      fail "$label (not within ${secs} s)"
+    fi
+    sleep 0.5
+  done
+}
+
+# launch POLL [ENV=…] — the app on the check's store (the same env every time), a fresh
+# process; waits for its trace's launch line and a first dump, then folds the spike panel.
+launch_store() {
+  local leaf=$1 poll=$2; shift 2
+  local mark; mark=$(trace_count)
+  env "$@" SIMCTL_CHILD_PROMPTFLOW_STORE="$leaf" SIMCTL_CHILD_PROMPTFLOW_SPIKE=1 \
+    SIMCTL_CHILD_PROMPTFLOW_SYNC_TRACE=1 SIMCTL_CHILD_PROMPTFLOW_SYNC_POLL_SECS="$poll" \
+    xcrun simctl launch --terminate-running-process "$U" "$BUNDLE" >/dev/null
+  until_ok 30 "the app traces its launch" "trace_since $mark 'launch identity='"
+  LAUNCH_MARK=$mark
+  dump
+  sk f9 >/dev/null
+}
+launch() { launch_store "$LEAF" "$@"; }
+# Bring the running app back to the front (the same env, no new process).
+resume() {
+  SIMCTL_CHILD_PROMPTFLOW_STORE="$LEAF" SIMCTL_CHILD_PROMPTFLOW_SPIKE=1 SIMCTL_CHILD_PROMPTFLOW_SYNC_TRACE=1 \
+    xcrun simctl launch "$U" "$BUNDLE" >/dev/null
+}
+
+# dump — F10, then the page's `dom` record into $BASE/dom.json. F10 is pressed again every
+# 2 s: right after a launch the key can arrive before the spike harness has its handler.
+dump() {
+  local n i; n=$(jl_count)
+  for i in $(seq 0 99); do
+    [ $((i % 8)) = 0 ] && sk f10 >/dev/null
+    sleep 0.25
+    if python3 "$H" dom-since "$(jl)" "$n" >"$BASE/dom.json" 2>/dev/null; then return 0; fi
+  done
+  fail "the page answered no F10 dump"
+}
+dj() { jq -r "$1" "$BASE/dom.json"; }
+
+# calibrate — two taps on empty screen, read back as pointerdowns: the screen-ratio → CSS-px
+# map, per axis (the webview starts below the status bar).
+calibrate() {
+  local n p1 p2
+  n=$(jl_count); sk "tap:0.30,0.62" >/dev/null; sleep 1
+  p1=$(python3 "$H" pointer-since "$(jl)" "$n") || fail "calibration tap 1 never reached the page"
+  n=$(jl_count); sk "tap:0.70,0.82" >/dev/null; sleep 1
+  p2=$(python3 "$H" pointer-since "$(jl)" "$n") || fail "calibration tap 2 never reached the page"
+  CAL=$(python3 "$H" calibrate 0.30 0.62 "$p1" 0.70 0.82 "$p2")
+  ok "taps calibrated (css = a·ratio + b: $CAL)"
+}
+
+# tapon SEL — a finger on SEL's centre; the page must say the pointerdown landed on SEL.
+tapon() {
+  local sel=$1 r n p hit
+  dump
+  r=$(python3 "$H" tap-ratio "$BASE/dom.json" "$sel" $CAL) || fail "cannot tap $sel"
+  n=$(jl_count)
+  sk "tap:$r" >/dev/null
+  for _ in $(seq 1 12); do
+    sleep 0.25
+    p=$(python3 "$H" pointer-since "$(jl)" "$n") && break
+  done
+  [ -n "${p:-}" ] || fail "the tap on $sel never reached the page"
+  hit=$(printf '%s' "$p" | jq -r '.hit')
+  [ "$hit" = "$sel" ] || fail "the tap aimed at $sel landed on ${hit}"
+  sleep 0.4
+}
+
+simtext() { sq "select text from nodes where id='$1'"; }
+latency() { echo "$1: $2 s" >>"$EV/latencies.txt"; echo "  latency $1: $2 s"; }
+
+body() {
+  say "Phase 8 check — app $(basename "$APP") built from $SHA, simulator $U, store leaf $LEAF"
+  say "--- build the hub, the driver and simkeys"
+  "$PG" up 2>&1 | tail -1
+  swiftc -O "$REPO/scripts/simkeys.swift" -o "$SIMKEYS" 2>&1 | grep -v warning || true
+  [ -x "$SIMKEYS" ] || fail "simkeys did not build"
+  local status_url hub_url bearer
+  hub_url=$("$PG" info | sed -n 's/^url=//p')
+  status_url=$("$PG" info | sed -n 's/^status_url=//p')
+  bearer=$(cat "$("$PG" info | sed -n 's/^bearer_file=//p')")
+  stats() { curl -s -m 5 "$status_url/stats"; }
+
+  say "--- 1. the hub and the Mac: L, B (60 children), X, seeded"
+  L=$(a add "PF8-L"); B=$(a add "PF8-B"); a add-tree "$B" 60; X=$(a add "PF8-X")
+  a seed
+  [ "$(curl -s -m 5 "$status_url/stats" | jq '.database.live_nodes')" = 63 ] || fail "the hub holds 63 nodes"
+  ok "a seeded 63 nodes (L=$L B=$B X=$X)"
+  CODE=$(a pair-code)
+  ok "a's pairing code issued (${#CODE} characters)"
+
+  say "--- 2. a first run"
+  xcrun simctl bootstatus "$U" -b >/dev/null
+  xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1 || true
+  xcrun simctl uninstall "$U" "$BUNDLE" >/dev/null 2>&1 || true
+  xcrun simctl install "$U" "$APP"
+  container
+  : >"$EV/app-log.txt"
+  xcrun simctl spawn "$U" log stream --style compact \
+    --predicate 'process == "PromptFlow" AND (eventMessage CONTAINS "[pf-sync" OR eventMessage CONTAINS "PROMPTFLOW_")' \
+    >>"$EV/app-log.txt" 2>/dev/null &
+  LOGPID=$!
+  sleep 2
+  launch 15
+  trace_since "$LAUNCH_MARK" 'launch identity=ns:[0-9a-f]+ poll=15 remote=0' >/dev/null || fail "not a debug build in the simulator (no 'launch identity=ns:… remote=0')"
+  until_ok 10 "the network watch's baseline" "trace_since $LAUNCH_MARK 'net baseline'"
+  [ "$(sq 'select count(*) from nodes')" = 0 ] || fail "a first run is empty"
+  [ -z "$(sq "select key from settings where key like 'sync.%'")" ] || fail "a first run holds a sync key"
+  [ "$(dj '.pairScreen')" = true ] && [ "$(dj '.rows | length')" = 0 ] || fail "the pairing screen, no rows"
+  [[ "$(dj '.indicator.cls')" == *sync-indicator-unpaired* ]] || fail "the not-paired indicator"
+  shot 01-first-run
+  ok "empty, the pairing screen, the not-paired cloud, no sync key; trace: launch (ns, poll 15, remote=0) and the net baseline"
+  calibrate
+
+  say "--- 3. wrong codes"
+  local unreach; unreach=$("$REPO/src-tauri/target/debug/examples/sync_playground" free-ports 1)
+  paste_code() { # paste_code VARIANT… → pastes, dumps
+    if [ "$1" = "--text" ]; then printf '%s' "$2" | xcrun simctl pbcopy "$U"; else a pair-code "$@" | tr -d '\n' | xcrun simctl pbcopy "$U"; fi
+    tapon .pair-input
+    sk cmd+v >/dev/null
+    sleep 2.5
+    dump
+  }
+  local i=0 want variant msg
+  while IFS='|' read -r want variant; do
+    i=$((i + 1))
+    # shellcheck disable=SC2086
+    if [ "${variant%% *}" = "--text" ]; then paste_code --text "${variant#--text }"; else paste_code $variant; fi
+    msg=$(dj '.texts.pairError // ""')
+    printf '%s\t%s\n' "${variant%% *}" "$msg" >>"$EV/wrong-codes.txt"
+    [[ "$msg" == *"$want"* ]] || fail "wrong code $i ($variant): expected '$want', got '$msg'"
+    [ "$(dj '.pairValueLength')" = 0 ] || fail "wrong code $i: the code went INTO the field"
+    [ -z "$(sq "select key from settings where key like 'sync.%'")" ] || fail "wrong code $i wrote a sync key"
+    [ "$(sq 'select count(*) from nodes')" = 0 ] || fail "wrong code $i wrote nodes"
+    [ "$(stats | jq '.devices | length')" = 1 ] || fail "wrong code $i left a device on the hub"
+    shot "02-wrong-$i"
+    ok "wrong code $i refused: $msg"
+  done <<EOF
+isn't a pairing code|--text hello world
+damaged or incomplete|--tamper
+refused this code's credentials|--wrong-bearer
+has since been reset|--hub-id 00000000-0000-0000-0000-000000000000
+localhost|--url https://pf-sync.example.invalid
+could not reach the sync server|--url http://127.0.0.1:$unreach
+EOF
+
+  say "--- 4. the right code"
+  printf '%s' "$CODE" | xcrun simctl pbcopy "$U"
+  tapon .pair-input
+  sk cmd+v >/dev/null
+  until_ok 30 "joined with the hub's 63 nodes" \
+    "[ \"\$(sq \"select value from settings where key='sync.mode'\")\" = join ] && [ \"\$(sq \"select value from settings where key='sync.bootstrapped'\")\" = 1 ] && [ \"\$(sq 'select count(*) from nodes')\" = 63 ]"
+  latency "paste to joined" "$ELAPSED"
+  sleep 1
+  dump
+  [ "$(dj '.rows | join(",")')" = "$L,$B,$X" ] || fail "the joined outline arrives folded: rows $(dj '.rows | length')"
+  [ "$(dj '.pairValueLength // 0')" = 0 ] || fail "the code in the field"
+  [ "$(xcrun simctl pbpaste "$U")" != "$CODE" ] || fail "the code is still on the simulator's pasteboard"
+  shot 03-joined-folded
+  mkdir -p "$PF_PLAYGROUND_DIR/sim"
+  rm -f "$PF_PLAYGROUND_DIR/sim/promptflow.sqlite"
+  sqlite3 -readonly "$STORE" "VACUUM INTO '$PF_PLAYGROUND_DIR/sim/promptflow.sqlite'"
+  "$PG" sim verify >"$EV/verify.txt" 2>&1 || { cat "$EV/verify.txt"; fail "the simulator's store differs from the hub"; }
+  ok "joined: only L B X shown (B's 60 children folded), the code cleared off the pasteboard; $(cat "$EV/verify.txt")"
+
+  say "--- 5. simulator → Mac"
+  sk f12 "text: from-sim" >/dev/null
+  until_ok 25 "the Mac has the simulator's edit" "a sync && a expect-text $L 'PF8-L from-sim'"
+  latency "simulator edit to Mac" "$ELAPSED"
+  ok "typed in the simulator, read on the Mac"
+
+  say "--- 6. Mac → simulator at the 15 s poll"
+  a edit "$X" "PF8-X mac-1"; a sync
+  until_ok 25 "the simulator has the Mac's edit" "[ \"\$(simtext $X)\" = 'PF8-X mac-1' ]"
+  latency "Mac edit to simulator (poll 15)" "$ELAPSED"
+  ok "the Mac's edit arrived"
+
+  say "--- 4b. the non-trivial join: an outline of its own, asked, backed up, replaced"
+  launch_store "$LEAF2" 15 SIMCTL_CHILD_PROMPTFLOW_DEMO_SEED=1
+  until_ok 30 "the demo outline" "[ \"\$(sq2 'select count(*) from nodes')\" -gt 10000 ]"
+  local demo; demo=$(sq2 'select count(*) from nodes')
+  tapon .sync-indicator
+  tapon .sync-pop-row
+  printf '%s' "$CODE" | xcrun simctl pbcopy "$U"
+  tapon .pair-input
+  sk cmd+v >/dev/null
+  until_ok 15 "the in-app ask" "dump && [ -n \"\$(dj '.texts.pairAsk // empty')\" ]"
+  local askt; askt=$(dj '.texts.pairAsk')
+  [[ "$askt" == *"Replace this device's $demo nodes"* && "$askt" == *"the hub's 63 nodes"* && "$askt" == *"needs a Mac"* ]] || fail "the ask names the counts and the backup: $askt"
+  [ "$(sq2 "select value from settings where key='sync.mode'")" = "" ] || fail "asking wrote the mode"
+  shot 04b-ask
+  tapon ".pair-ask .mini-btn-danger"
+  until_ok 60 "the demo store joined" \
+    "[ \"\$(sq2 \"select value from settings where key='sync.bootstrapped'\")\" = 1 ] && [ \"\$(sq2 'select count(*) from nodes')\" = 63 ]"
+  # The newest: the first store's own Join wrote one too (of nothing — a Join always backs up).
+  local backup; backup=$(ls -t "$DATA"/Archive/pre-join-*.json 2>/dev/null | head -1)
+  [ -n "$backup" ] || fail "no pre-join backup in the app's Archive"
+  [ "$(python3 "$H" backup-nodes "$backup")" = "$demo" ] || fail "the backup holds every node ($demo)"
+  shot 04b-joined
+  ok "asked ($demo nodes vs the hub's 63), backed up whole to $(basename "$backup"), wiped, joined with 63"
+  local m2; m2=$(trace_count)
+  launch_store "$LEAF2" 15 SIMCTL_CHILD_PROMPTFLOW_DEMO_SEED=1
+  sleep 4
+  [ "$(sq2 'select count(*) from nodes')" = 63 ] || fail "a demo seed on a joined store must be ignored"
+  trace_since "$m2" 'PROMPTFLOW_DEMO_SEED ignored' >/dev/null || fail "the app did not say it ignored the demo seed"
+  ok "relaunched with PROMPTFLOW_DEMO_SEED: ignored on a joined store (63 nodes)"
+
+  say "--- 7. the background flush, and the pull on return (poll 600)"
+  launch 600
+  until_ok 20 "the launch cycle" "trace_since $LAUNCH_MARK 'cycle Done'"
+  local m7; m7=$(trace_count)
+  sk f12 "text: bg" >/dev/null
+  sleep 0.4
+  xcrun simctl launch "$U" com.apple.Preferences >/dev/null
+  until_ok 25 "the Mac has the edit flushed at Home" "a sync && a expect-text $L 'PF8-L from-sim bg'"
+  latency "edit flushed at Home to Mac" "$ELAPSED"
+  until_ok 10 "a resign-active flush" "trace_since $m7 'lifecycle WillResignActive -> Some\\(Flush\\)'"
+  until_ok 10 "the app in the background" "trace_since $m7 'lifecycle DidEnterBackground -> Some\\(Background\\)'"
+  until_ok 10 "a flush that sent" "trace_since $m7 'flush end Sent'"
+  until_ok 10 "the background task ended" "trace_since $m7 'task end'"
+  a edit "$X" "PF8-X bg-mac"; a sync
+  sleep 2
+  [ "$(simtext "$X")" != "PF8-X bg-mac" ] || fail "bg-mac arrived while the app was in the background (the step cannot discriminate)"
+  local m7b; m7b=$(trace_count)
+  resume
+  until_ok 8 "the Mac's background-time edit on the RETURN (poll is 600)" "[ \"\$(simtext $X)\" = 'PF8-X bg-mac' ]"
+  latency "return to pull (poll 600; after simctl launch returned)" "$ELAPSED"
+  until_ok 5 "a foreground on return" "trace_since $m7b 'lifecycle (WillEnterForeground|DidBecomeActive) -> Some\\(Foreground\\)'"
+  ok "flushed at Home (resign-active), backgrounded, the task ended; pulled on return"
+
+  say "--- 8. Sync Now, discriminating (poll 600)"
+  sleep 1
+  a edit "$X" "PF8-X mac-2"; a sync
+  sleep 6
+  [ "$(simtext "$X")" != "PF8-X mac-2" ] || fail "mac-2 arrived with no Sync Now (the step cannot discriminate)"
+  local m8; m8=$(trace_count)
+  tapon .sync-indicator
+  shot 05-popover-synced
+  tapon .sync-pop-now
+  until_ok 6 "Sync Now brings mac-2" "[ \"\$(simtext $X)\" = 'PF8-X mac-2' ]"
+  latency "Sync Now to arrival (after the tap's 0.4 s settle)" "$ELAPSED"
+  # (The unified log can split two threads' lines written in the same instant — "nudge Now"
+  # and "step Cycle" once came out as one mangled entry — so the cycle is read off its
+  # outcome line, written a moment later.)
+  until_ok 5 "Now → a cycle in the trace" "trace_since $m8 'nudge Now' && trace_since $m8 'cycle (Done|Failed)'"
+  shot 06-after-sync-now
+  sk escape >/dev/null
+  ok "still old after 6 s; new within ${ELAPSED} s of the tap"
+
+  say "--- 9. the keychain round trip: reinstall, and a store in a NEW container"
+  xcrun simctl terminate "$U" "$BUNDLE"
+  xcrun simctl install "$U" "$APP"
+  container
+  launch 15
+  a edit "$X" "PF8-X mac-3"; a sync
+  until_ok 25 "synced after a reinstall over the app" "[ \"\$(simtext $X)\" = 'PF8-X mac-3' ]"
+  ok "reinstalled over itself: the bearer read back, mac-3 arrived"
+  xcrun simctl terminate "$U" "$BUNDLE"
+  cp "$DATA/spike.jsonl" "$EV/spike-before-move.jsonl" 2>/dev/null || true
+  mkdir -p "$BASE/carry"
+  local oldc="$C"
+  cp "$DATA/$LEAF"* "$BASE/carry/"
+  xcrun simctl uninstall "$U" "$BUNDLE"
+  xcrun simctl install "$U" "$APP"
+  container
+  [ "$C" != "$oldc" ] || say "  (the container path came back the same)"
+  mkdir -p "$DATA"
+  cp "$BASE/carry/"* "$DATA/"
+  launch 15
+  a edit "$X" "PF8-X mac-4"; a sync
+  until_ok 25 "synced from a NEW container" "[ \"\$(simtext $X)\" = 'PF8-X mac-4' ]"
+  ok "a store carried into a new container ($( [ "$C" != "$oldc" ] && echo moved || echo same path)) found its keychain items and synced"
+
+  say "--- 10. trouble, then the conflicts flag (poll 600)"
+  launch 600
+  until_ok 20 "the launch cycle" "trace_since $LAUNCH_MARK 'cycle Done'"
+  "$PG" down >/dev/null
+  sk f12 "text: simside" >/dev/null
+  sleep 4
+  tapon .sync-indicator
+  tapon .sync-pop-now
+  sleep 2.5
+  dump
+  [[ "$(dj '.indicator.cls')" == *sync-indicator-trouble* ]] || fail "two failures: the trouble indicator ($(dj '.indicator.cls'))"
+  [[ "$(dj '.texts.popFacts // ""')" == *"Waiting to send 1"* ]] || fail "the popover says what is waiting: $(dj '.texts.popFacts')"
+  shot 07-trouble
+  sk escape >/dev/null
+  a edit "$L" "PF8-L macside"
+  "$PG" up >/dev/null 2>&1
+  a sync
+  tapon .sync-indicator
+  tapon .sync-pop-now
+  until_ok 15 "the simulator keeps its older edit as replaced" \
+    "[ \"\$(sq \"select count(*) from sync_conflicts where cause='replaced' and lost_text like '%simside%'\")\" = 1 ]"
+  [ "$(simtext "$L")" = "PF8-L macside" ] || fail "the newer Mac edit won"
+  sk escape >/dev/null
+  sleep 0.5
+  dump
+  [ "$(dj '.indicator.dot')" = true ] || fail "the amber dot"
+  shot 08-conflicts-flag
+  ok "hub down: the red indicator and 'Waiting to send 1'; back up: the simulator's older edit kept as replaced, the dot shown"
+
+  say "--- 11. the hold"
+  local m11; m11=$(trace_count)
+  sk f12 sleep:300 shift+down sleep:300 backspace >/dev/null
+  until_ok 20 "a 428 holding 62" "trace_since $m11 'hold kills=62 threshold=50'"
+  tapon .sync-indicator
+  sleep 2.2
+  dump
+  local holdt; holdt=$(dj '.texts.popHold // ""')
+  [[ "$holdt" == *"You deleted 62 nodes here"* && "$holdt" == *"its limit is 50"* && "$holdt" == *"the Mac included"* ]] || fail "the hold's consequence: $holdt"
+  [ "$(stats | jq '[.devices[].held_deletes] | max')" = 62 ] || fail "/stats shows 62 held"
+  shot 09-hold
+  tapon ".sync-pop-hold .mini-btn-danger"
+  tapon ".sync-pop-hold .mini-btn-danger"
+  until_ok 25 "the deletes reach the Mac" "a sync && a expect-gone $L && a expect-gone $B"
+  until_ok 10 "the hold cleared on /stats" "[ \"\$(curl -s -m 5 $status_url/stats | jq '[.devices[].held_deletes] | max')\" = 0 ]"
+  shot 10-after-confirm
+  ok "62 held, said (kills, limit, the Mac included), two taps sent them"
+
+  say "--- 12. the hub's view"
+  curl -s -m 5 "$status_url/health" >"$EV/health.json"
+  stats >"$EV/stats.json"
+  jq -e '.service == "ok" and .database == "ok" and .apps == "ok"' "$EV/health.json" >/dev/null || fail "health: $(cat "$EV/health.json")"
+  jq -e '[.devices[] | select(.label == "iPad" and (.model | startswith("iPad")))] | length == 2' "$EV/stats.json" >/dev/null || fail "two simulator devices as iPad / iPad*"
+  jq -e 'all(.devices[]; .queued == 0)' "$EV/stats.json" >/dev/null || fail "a device still has something queued"
+  jq -e '[.devices[].field_set] | unique | length == 1' "$EV/stats.json" >/dev/null || fail "field sets differ"
+  jq -e '.integrity.orphan_repairs == 0' "$EV/stats.json" >/dev/null || fail "orphan repairs"
+  ok "health ok; the two simulator stores report as iPad (model $(jq -r '[.devices[] | select(.label=="iPad")][0].model' "$EV/stats.json")); nothing queued; one field set; no orphan repairs"
+
+  say "--- 13. privacy"
+  cp "$DATA/spike.jsonl" "$EV/spike.jsonl"
+  local mid="${CODE:60:32}"
+  for f in "$EV/spike.jsonl" "$EV/spike-before-move.jsonl" "$EV/app-log.txt" "$BASE/transcript.log" "$EV/health.json" "$EV/stats.json" "$EV/wrong-codes.txt"; do
+    grep -qi 'pfpair' "$f" && fail "a pairing code in $(basename "$f")"
+    grep -qF "$mid" "$f" && fail "a piece of the code in $(basename "$f")"
+    grep -qF "$bearer" "$f" && fail "the bearer in $(basename "$f")"
+  done
+  grep -q 'PF8-' "$EV/health.json" "$EV/stats.json" && fail "outline text on the status surface"
+  cat "$EV/spike-before-move.jsonl" "$EV/spike.jsonl" >"$BASE/spike-all.jsonl" 2>/dev/null || true
+  python3 "$H" privacy "$BASE/spike-all.jsonl" || fail "the recorder kept something typed into a private field"
+  ok "no code, no piece of it, no bearer anywhere; no outline text on the status surface; every key and input on the pairing field masked ($(python3 "$H" privacy "$BASE/spike-all.jsonl"))"
+
+  echo
+  cat "$EV/latencies.txt"
+  echo "PHASE 8 CHECK PASSED"
+}
+
+# The body runs in THIS shell (not a pipeline's subshell), so the EXIT trap sees what it
+# set up — the log stream's pid, the app's data directory.
+exec > >(tee "$BASE/transcript.log") 2>&1
+body
