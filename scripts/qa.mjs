@@ -4891,6 +4891,87 @@ const gesture = await (async () => {
   checks.push(["gesture L1: a press on another glyph after a lost release (no pointerdown) is a NEW press — the stale drag is dropped uncommitted, the checkbox toggles once", l1Glyph.pdowns === 1 && l1Glyph.ghost === 1 && l1Glyph.ghostAfterPress === 0 && l1Glyph.done.length === 1 && l1Glyph.done[0].cmd === "toggle_completed" && l1Glyph.done[0].args.node === "n1b"]);
   log.b3 = { g20, g20Lp, g21, g21b, g22, g23, g24, g24b, l1Glyph };
 
+  // ---- B. the sweep (C4) ------------------------------------------------------------------------
+  const textAt = async (pg, text) => {
+    const bb = await rowIn(pg, text).locator(".node-text-wrap").first().boundingBox();
+    return { x: bb.x + 8, y: bb.y + bb.height / 2 };
+  };
+  const selecting = (pg) => pg.locator(".selecting-nodes").count();
+  const sA = await textAt(xp, SEL_A);
+  const sB = await rowIn(xp, SEL_B).boundingBox();
+  const sP = await rowIn(xp, "Prompt drafts").boundingBox();
+
+  // G25 — a pointercancel mid sweep ends it like Escape: nothing selected, the outline selectable
+  // again, and the real moves after it select nothing.
+  await xp.mouse.move(sA.x, sA.y);
+  await xp.mouse.down();
+  await xp.mouse.move(sB.x + 120, sB.y + sB.height / 2, { steps: 8 });
+  await xp.waitForTimeout(60);
+  const g25During = (await selectedIn(xp)).length;
+  await cancelAt(xp, sB.x + 120, sB.y + sB.height / 2);
+  await xp.waitForTimeout(60);
+  const g25Cancelled = { selected: (await selectedIn(xp)).length, selecting: await selecting(xp) };
+  await xp.mouse.move(sP.x + 120, sP.y + sP.height / 2, { steps: 6 });
+  await xp.waitForTimeout(60);
+  const g25Later = (await selectedIn(xp)).length;
+  await xp.mouse.up();
+  await xp.waitForTimeout(60);
+  checks.push(["gesture G25: a pointercancel mid sweep ends it — nothing selected, text selectable again, and the real moves after it select nothing", g25During >= 2 && g25Cancelled.selected === 0 && g25Cancelled.selecting === 0 && g25Later === 0]);
+
+  // G26 — a FINGER dragging from a row's text across rows starts no sweep in Phase 10 (Phase 12
+  // designs touch selection): nothing selected, and the caret stays where it was.
+  await caretIn(xp, "After the nested divider");
+  const g26Drag = await touchDrag(xp, sA.x, sA.y, 0, sP.y + sP.height / 2 - sA.y, `document.querySelectorAll(".node-row.selected").length`);
+  await xp.waitForTimeout(80);
+  const g26 = { ...g26Drag, focused: await focusedIn(xp), selected: (await selectedIn(xp)).length };
+  checks.push(["gesture G26: a finger dragging across rows selects nothing and leaves the caret where it was", g26.seen === 0 && g26.selected === 0 && g26.focused === "After the nested divider"]);
+
+  // G27 — a press no pointerdown armed still sweeps: compat mousedown + mousemoves across rows
+  // form a node selection, and the mouseup ends the sweep (the selection stays).
+  await xp.keyboard.press("Escape");
+  await compatPress(xp, sA.x, sA.y, [[sA.x + 30, sA.y], [sB.x + 120, sB.y + sB.height / 2], [sB.x + 120, sB.y + sB.height]]);
+  await xp.waitForTimeout(80);
+  const g27 = { selected: await selectedIn(xp), selecting: await selecting(xp) };
+  await xp.keyboard.press("Escape");
+  await xp.waitForTimeout(60);
+  checks.push(["gesture G27: a press no pointerdown armed still sweeps — a node selection forms, and the mouseup ends the sweep", g27.selected.length >= 2 && g27.selected[0] === SEL_A + " to add a node" && g27.selecting === 0]);
+
+  // L1 (sweep) — after a lost release, a press on another row's text (no pointerdown) starts a
+  // NEW sweep from there; the stale one is dropped. And with Shift held, dropping the stale
+  // sweep must NOT clear the anchor the shift-press is about to extend.
+  const sT = await textAt(xp, "Tail node");
+  await xp.mouse.move(sA.x, sA.y);
+  await xp.mouse.down();
+  await xp.mouse.move(sB.x + 120, sB.y + sB.height / 2, { steps: 8 });
+  await xp.mouse.move(sT.x, sT.y, { steps: 8 });
+  await xp.mouse.down();
+  await xp.mouse.move(sP.x + 120, sP.y + sP.height / 2, { steps: 8 });
+  await xp.waitForTimeout(60);
+  await xp.mouse.up();
+  await xp.waitForTimeout(60);
+  const l1SweepSel = await selectedIn(xp);
+  await xp.mouse.move(sA.x, sA.y, { steps: 4 }); // a plain move after the release changes nothing
+  await xp.waitForTimeout(60);
+  const l1Sweep = { selected: l1SweepSel, afterMove: await selectedIn(xp), selecting: await selecting(xp) };
+  await xp.keyboard.press("Escape");
+  await xp.waitForTimeout(60);
+  const sD = await textAt(xp, "After the nested divider");
+  await xp.mouse.move(sA.x, sA.y);
+  await xp.mouse.down();
+  await xp.mouse.move(sB.x + 120, sB.y + sB.height / 2, { steps: 8 });
+  await xp.mouse.move(sD.x, sD.y, { steps: 6 });
+  await xp.keyboard.down("Shift");
+  await xp.mouse.down();
+  await xp.mouse.up();
+  await xp.keyboard.up("Shift");
+  await xp.waitForTimeout(80);
+  const l1Shift = await selectedIn(xp);
+  await xp.keyboard.press("Escape");
+  await xp.waitForTimeout(60);
+  checks.push(["gesture L1: a press on another row after a lost release (no pointerdown) starts a NEW sweep there; the stale one is gone", JSON.stringify(l1Sweep.selected) === JSON.stringify(["child of the prompt", "Tail node"]) && JSON.stringify(l1Sweep.afterMove) === JSON.stringify(l1Sweep.selected) && l1Sweep.selecting === 0]);
+  checks.push(["gesture L1: …and a SHIFT-press there keeps the anchor: dropping the stale sweep does not clear it (n1a…n1d)", JSON.stringify(l1Shift) === JSON.stringify([SEL_A + " to add a node", SEL_B, "(divider)", "After the nested divider"])]);
+  log.b4 = { g25: { g25During, g25Cancelled, g25Later }, g26, g27, l1Sweep, l1Shift };
+
   return { checks, log };
 })();
 const gestureChecks = gesture.checks;

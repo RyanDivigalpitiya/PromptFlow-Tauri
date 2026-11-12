@@ -1,3 +1,4 @@
+import { PressMark, trackPress, type PressSource } from "../lib/pointerSession";
 import { endAnimNow, isAnimating } from "./collapseAnim";
 import { visibleRows } from "./controller";
 import { contentY, dragEnv, startEdgeAutoScroll } from "./dragGesture";
@@ -16,9 +17,12 @@ import { useWindowState } from "./windowState";
  * native text selection under the pointer, so the takeover clears that selection and
  * makes the outline's text unselectable (`.selecting-nodes`) for the rest of the drag.
  *
- * Armed in the CAPTURE phase on the scroll host, and deliberately passive at mousedown
- * (no preventDefault, no stopPropagation): every row handler underneath still runs, so
- * a press that never turns into a drag behaves exactly as it did before. */
+ * Armed in the CAPTURE phase on the scroll host — at pointerdown for a MOUSE, at the compat
+ * mousedown for a press no pointerdown armed (`lib/pointerSession.ts`) — and deliberately
+ * passive at both (no preventDefault, no stopPropagation, anywhere): every row handler
+ * underneath still runs, so a press that never turns into a drag behaves exactly as it did
+ * before. Escape and a pointercancel end it and clear the selection; a new press drops a
+ * stale sweep WITHOUT clearing (a shift-press is about to extend from its anchor). */
 
 const DRAG_THRESHOLD = 4;
 
@@ -48,14 +52,44 @@ function dropTextSelection() {
   if (sel && sel.rangeCount > 0 && !sel.isCollapsed) sel.removeAllRanges();
 }
 
-export function selectionMouseDown(e: React.MouseEvent) {
+/** The live sweep, for a new press to drop (cleanup only: a shift-press after a lost release
+ * must keep the anchor it is about to extend), and which press a pointerdown armed. */
+let abortSweep: (() => void) | null = null;
+const sweepMark = new PressMark();
+
+/** "Is this a plain press that may start a sweep" — ONE definition for both entry points. */
+function sweepGuard(e: React.MouseEvent): boolean {
   // ctrl-click is a secondary click on macOS; ⌘/⌥ presses carry no selection meaning.
-  if (e.button !== 0 || e.metaKey || e.altKey || e.ctrlKey) return;
+  if (e.button !== 0 || e.metaKey || e.altKey || e.ctrlKey) return false;
   const host = e.currentTarget as HTMLElement;
   // A press in the scrollbar gutter belongs to the scrollbar.
-  if (e.clientX > host.getBoundingClientRect().left + host.clientWidth) return;
+  if (e.clientX > host.getBoundingClientRect().left + host.clientWidth) return false;
+  return !(e.target as HTMLElement).closest(EXCLUDED);
+}
+
+/** `.outline-scroll`'s pointerdown, CAPTURE phase: a MOUSE arms the sweep here — passively,
+ * like the mousedown before it (no preventDefault, no stopPropagation: every row handler
+ * underneath still runs, and the compat mousedown must still place the caret or start the
+ * native text selection this gesture only takes over later). */
+export function selectionPointerDown(e: React.PointerEvent) {
+  if (e.pointerType !== "mouse" || !sweepGuard(e)) return;
+  sweepMark.set(e);
+  armSweep({ pointerId: e.pointerId }, e);
+}
+
+/** `.outline-scroll`'s mousedown, CAPTURE phase: arms the sweep for a press no pointerdown
+ * armed (a chorded button, a press after a lost release — and, until Phase 12 designs touch
+ * selection, a finger's tap, which is still only a press without a drag). Capture is how it
+ * sees presses the prompt row's `.tap-trailing` stops from bubbling. */
+export function selectionMouseDown(e: React.MouseEvent) {
+  if (sweepMark.take(e) || !sweepGuard(e)) return;
+  armSweep("mouse", e);
+}
+
+function armSweep(src: PressSource, e: React.MouseEvent) {
+  abortSweep?.();
+  const host = e.currentTarget as HTMLElement;
   const target = e.target as HTMLElement;
-  if (target.closest(EXCLUDED)) return;
 
   // Any plain press in the outline drops a live selection — the row/background handlers
   // cover only some of these surfaces, and a stale tint under a fresh caret reads as a
@@ -127,13 +161,14 @@ export function selectionMouseDown(e: React.MouseEvent) {
     stopAutoScroll = startEdgeAutoScroll(() => lastY, extend);
   };
 
+  let endPress = () => {};
   const cleanup = () => {
-    window.removeEventListener("mousemove", onMove);
-    window.removeEventListener("mouseup", onUp);
+    endPress();
     window.removeEventListener("keydown", onKey, true);
     document.removeEventListener("selectionchange", dropTextSelection);
     stopAutoScroll?.();
     host.classList.remove("selecting-nodes");
+    if (abortSweep === cleanup) abortSweep = null;
   };
 
   const onMove = (ev: MouseEvent) => {
@@ -163,9 +198,16 @@ export function selectionMouseDown(e: React.MouseEvent) {
 
   const onUp = () => cleanup();
 
-  window.addEventListener("mousemove", onMove);
-  window.addEventListener("mouseup", onUp);
+  /** The press was taken away: end it as Escape does — nothing stays selected. */
+  const onCancel = () => {
+    const was = active;
+    cleanup();
+    if (was) useSelection.getState().clear();
+  };
+
+  endPress = trackPress(src, { move: onMove, up: onUp, cancel: onCancel });
   window.addEventListener("keydown", onKey, true);
+  abortSweep = cleanup;
 }
 
 // Module-level state must never be split across HMR generations — a hot update that

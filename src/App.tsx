@@ -220,14 +220,19 @@ const SELECTION_KEEPING_PRESS = ".glyph-slot, .prompt-line-bullet";
  * bar, the focus pane or the settings popover left a tinted block on screen with nothing
  * acting on it — it read as stuck.
  *
- * Window-level and CAPTURE phase, so it resolves before React's root listeners and
- * therefore before `selectionMouseDown` reads the anchor. Two exemptions:
+ * Window-level and CAPTURE phase, so it resolves before React's root listeners. It stays a
+ * MOUSEDOWN listener under the pointer gestures (Phase 10): no pointer event is ever
+ * cancelled, so every press still delivers its mousedown — and on iOS a mousedown follows
+ * only a TAP, so a finger landing to scroll never ends a selection. The sweep now arms at
+ * pointerdown, i.e. BEFORE this runs; nothing depends on the old order: the sweep clears on
+ * its own at a plain press, reads its anchor only when it begins, and the glyph reads
+ * `selectionIds()` at its drag threshold. Two exemptions:
  *   • SHIFT, because that press EXTENDS the selection — RowEditor's static branch and the
  *     mouse sweep both resolve their range from the surviving anchor.
  *   • a glyph press on a row that is itself a MEMBER, because that drags the whole block:
  *     `dragGesture` reads `selectionIds()` at its 4px threshold, long after this ran.
- * The modifier guard otherwise matches `selectionMouseDown`'s, so "is this a plain press"
- * has ONE definition across the two handlers.
+ * The modifier guard otherwise matches the sweep's (`sweepGuard`), so "is this a plain
+ * press" has ONE definition across the two.
  *
  * `Element`, not `HTMLElement`: half the glyph column is SVG (`<circle>`, `<path>`), and
  * an instanceof HTMLElement test would miss exactly the presses the exemption is for. */
