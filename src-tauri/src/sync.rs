@@ -1582,6 +1582,26 @@ mod tests {
         assert_eq!(template_answers(&[], &[], 0).notice, None);
     }
 
+    /// Every reply is read under `MAX_REPLY_BYTES`: past ureq's 10 MB default (a snapshot
+    /// is the whole outline in one body), and never unbounded — `with_config()` without
+    /// its `.limit()` reads with NO limit at all, which a refactor could drop unnoticed.
+    #[test]
+    fn every_reply_is_read_under_the_64_mb_limit() {
+        use std::io::Read;
+        let reply = |n: u64| {
+            let json = std::io::Cursor::new(b"\"".to_vec())
+                .chain(std::io::repeat(b'a').take(n))
+                .chain(std::io::Cursor::new(b"\"".to_vec()));
+            ureq::http::Response::new(ureq::Body::builder().reader(json))
+        };
+        let s: String = read_reply(&mut reply(12 << 20)).expect("a 12 MB reply reads");
+        assert_eq!(s.len(), 12 << 20);
+        assert!(
+            read_reply::<String>(&mut reply(MAX_REPLY_BYTES)).is_err(),
+            "a reply past the cap must be refused, not read whole"
+        );
+    }
+
     /// The keychain item names, both modes — computed, never looked up: no test may run
     /// the `security` CLI (it would reach the login Keychain, Ryan's real one).
     #[test]
