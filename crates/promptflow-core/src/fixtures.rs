@@ -1,16 +1,17 @@
-//! The cross-language contract fixtures.
+//! The protocol's contract fixtures.
 //!
-//! `fixtures/*.json` beside this crate are the SHARED source of truth for the wire
-//! format, the merge rules and the style-run splice. `cargo test` here asserts the Rust
-//! implementation against them; `SyncContractTests` in the SwiftUI repo decodes the same
-//! files and asserts its hand-written Swift against them. The two implementations meet
-//! at these bytes and nowhere else.
+//! `fixtures/*.json` beside this crate are the written record of the wire format, the
+//! merge rules (nodes and templates) and the style-run splice. `cargo test` asserts this
+//! crate against them. They were born cross-language — an abandoned Swift client once
+//! hand-mirrored the merge and was pinned to these same bytes — and they stay the
+//! language-neutral statement of the protocol: every client today runs this crate, but a
+//! second implementation would meet this one here and nowhere else.
 //!
 //! Comparison is **value-identical after decode**, never byte equality — two JSON
 //! serializers will not agree on key order, and requiring them to would make the
 //! fixtures a serializer test instead of a protocol test.
 //!
-//! Any protocol change edits the fixtures FIRST, in one commit with both suites.
+//! Any protocol change edits the fixtures FIRST, in one commit with the suites.
 //! `PF_REGEN_FIXTURES=1 cargo test -p promptflow-core` rewrites the `expected` halves
 //! from the current Rust implementation — a review aid for authoring new cases, never
 //! a way to make a red suite green.
@@ -24,8 +25,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-/// Where the fixture directory sits relative to this source file. The Swift side walks
-/// up from `#filePath` to find the sibling checkout; here `CARGO_MANIFEST_DIR` is exact.
+/// Where the fixture directory sits: beside this crate's manifest.
 pub fn fixtures_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")
 }
@@ -439,6 +439,10 @@ mod tests {
         std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("reading {}: {e}", p.display()))
     }
 
+    fn load<T: DeserializeOwned>(name: &str) -> T {
+        serde_json::from_str(&read(name)).unwrap_or_else(|e| panic!("parsing {name}: {e}"))
+    }
+
     fn write(name: &str, value: &impl Serialize) {
         let p = fixtures_dir().join(name);
         let json = serde_json::to_string_pretty(value).unwrap();
@@ -446,103 +450,97 @@ mod tests {
         eprintln!("regenerated {}", p.display());
     }
 
-    #[test]
-    fn wire_nodes_round_trip() {
-        let mut file: WireNodeFile = serde_json::from_str(&read("wire_nodes.json")).unwrap();
+    /// Each suite's comparison is a function over a parsed file, returning EVERY case that
+    /// disagrees (a protocol change usually moves several at once, and the set is what says
+    /// which rule moved). With `regen` it instead rewrites the expected halves in place.
+    /// The `#[test]`s run these on the files on disk; `the_checks_can_actually_fail` runs
+    /// the very same functions on in-memory corrupted copies.
+    fn wire_nodes_failures(file: &mut WireNodeFile, regen: bool) -> Vec<String> {
+        let mut failures = Vec::new();
         for case in &mut file.cases {
-            let decoded: WireNode = serde_json::from_value(case.json.clone())
-                .unwrap_or_else(|e| panic!("{}: decode failed: {e}", case.name));
+            let decoded: WireNode = match serde_json::from_value(case.json.clone()) {
+                Ok(d) => d,
+                Err(e) => {
+                    failures.push(format!("{}: decode failed: {e}", case.name));
+                    continue;
+                }
+            };
             let reencoded = serde_json::to_value(&decoded).unwrap();
-            if regenerating() {
+            if regen {
                 case.canonical = reencoded;
                 continue;
             }
-            assert_eq!(
-                reencoded, case.canonical,
-                "{}: re-encode differs from the canonical form",
-                case.name
-            );
-            // And the canonical form must itself decode to the same value — the
-            // property the Swift side asserts, since its encoder orders keys its own
-            // way.
-            let again: WireNode = serde_json::from_value(case.canonical.clone()).unwrap();
-            assert_eq!(again, decoded, "{}: canonical form is not stable", case.name);
-        }
-        if regenerating() {
-            write("wire_nodes.json", &file);
-        }
-    }
-
-    #[test]
-    fn merge_vectors_match() {
-        let mut file: MergeFile = serde_json::from_str(&read("merge_vectors.json")).unwrap();
-        for case in &mut file.cases {
-            let actual = run_merge_case(case);
-            if regenerating() {
-                case.expected = actual;
+            if reencoded != case.canonical {
+                failures.push(format!("{}: re-encode differs from the canonical form", case.name));
                 continue;
             }
-            assert_eq!(actual, case.expected, "merge vector `{}`", case.name);
+            // And the canonical form must itself decode to the same value — what a second
+            // implementation, ordering keys its own way, would assert.
+            match serde_json::from_value::<WireNode>(case.canonical.clone()) {
+                Ok(again) if again == decoded => {}
+                _ => failures.push(format!("{}: canonical form is not stable", case.name)),
+            }
         }
-        if regenerating() {
-            write("merge_vectors.json", &file);
-        }
+        failures
     }
 
-    #[test]
-    fn wire_templates_round_trip() {
-        let mut file: WireTemplateFile =
-            serde_json::from_str(&read("wire_templates.json")).unwrap();
+    fn merge_failures(file: &mut MergeFile, regen: bool) -> Vec<String> {
+        let mut failures = Vec::new();
         for case in &mut file.cases {
-            let actual = run_wire_template_case(case).unwrap_or_else(|e| panic!("{e}"));
-            if regenerating() {
+            let actual = run_merge_case(case);
+            if regen {
+                case.expected = actual;
+            } else if actual != case.expected {
+                failures.push(format!(
+                    "merge vector `{}`\n  expected {:?}\n  actual   {:?}",
+                    case.name, case.expected, actual
+                ));
+            }
+        }
+        failures
+    }
+
+    fn wire_template_failures(file: &mut WireTemplateFile, regen: bool) -> Vec<String> {
+        let mut failures = Vec::new();
+        for case in &mut file.cases {
+            let actual = match run_wire_template_case(case) {
+                Ok(a) => a,
+                Err(e) => {
+                    failures.push(e);
+                    continue;
+                }
+            };
+            if regen {
                 if case.canonical.is_some() {
                     case.canonical = Some(actual);
                 }
-                continue;
-            }
-            if let Some(canonical) = &case.canonical {
-                assert_eq!(
-                    &actual, canonical,
-                    "{}: re-encode differs from the canonical form",
-                    case.name
-                );
+            } else if let Some(canonical) = &case.canonical {
+                if &actual != canonical {
+                    failures.push(format!("{}: re-encode differs from the canonical form", case.name));
+                }
             }
         }
-        if regenerating() {
-            write("wire_templates.json", &file);
-        }
+        failures
     }
 
-    #[test]
-    fn template_vectors_match() {
-        let mut file: TemplateMergeFile =
-            serde_json::from_str(&read("template_vectors.json")).unwrap();
-        // Every disagreement, not just the first: a merge change usually moves several
-        // vectors at once, and the set is what tells you which rule moved.
+    fn template_merge_failures(file: &mut TemplateMergeFile, regen: bool) -> Vec<String> {
         let mut failures = Vec::new();
         for case in &mut file.cases {
             let actual = run_template_merge_case(case);
-            if regenerating() {
+            if regen {
                 case.expected = actual;
-                continue;
-            }
-            if actual != case.expected {
+            } else if actual != case.expected {
                 failures.push(format!(
                     "template vector `{}`\n  expected {:?}\n  actual   {:?}",
                     case.name, case.expected, actual
                 ));
             }
         }
-        if regenerating() {
-            write("template_vectors.json", &file);
-        }
-        assert!(failures.is_empty(), "{} failing:\n{}", failures.len(), failures.join("\n"));
+        failures
     }
 
-    #[test]
-    fn splice_vectors_match() {
-        let mut file: SpliceFile = serde_json::from_str(&read("splice_vectors.json")).unwrap();
+    fn splice_failures(file: &mut SpliceFile, regen: bool) -> Vec<String> {
+        let mut failures = Vec::new();
         for case in &mut file.cases {
             let actual = crate::splice::splice_ranges(
                 &case.ranges,
@@ -551,59 +549,125 @@ mod tests {
                 case.length,
                 case.replacement_length,
             );
-            if regenerating() {
+            if regen {
                 case.expected = actual;
-                continue;
+            } else if actual != case.expected {
+                failures.push(format!(
+                    "splice vector `{}`: expected {:?}, got {:?}",
+                    case.name, case.expected, actual
+                ));
             }
-            assert_eq!(actual, case.expected, "splice vector `{}`", case.name);
         }
-        if regenerating() {
-            write("splice_vectors.json", &file);
-        }
+        failures
     }
 
-    /// A verifier that passes everything proves nothing: corrupt one expectation and
-    /// the suite above must notice.
+    /// Run one suite over its file on disk: rewrite it when regenerating, else fail with
+    /// every disagreeing case.
+    fn run_suite<F: Serialize + DeserializeOwned>(
+        name: &str,
+        failures_of: fn(&mut F, bool) -> Vec<String>,
+    ) {
+        let mut file: F = load(name);
+        let failures = failures_of(&mut file, regenerating());
+        if regenerating() {
+            write(name, &file);
+        }
+        assert!(failures.is_empty(), "{name}: {} failing:\n{}", failures.len(), failures.join("\n"));
+    }
+
+    #[test]
+    fn wire_nodes_round_trip() {
+        run_suite::<WireNodeFile>("wire_nodes.json", wire_nodes_failures);
+    }
+
+    #[test]
+    fn merge_vectors_match() {
+        run_suite::<MergeFile>("merge_vectors.json", merge_failures);
+    }
+
+    #[test]
+    fn wire_templates_round_trip() {
+        run_suite::<WireTemplateFile>("wire_templates.json", wire_template_failures);
+    }
+
+    #[test]
+    fn template_vectors_match() {
+        run_suite::<TemplateMergeFile>("template_vectors.json", template_merge_failures);
+    }
+
+    #[test]
+    fn splice_vectors_match() {
+        run_suite::<SpliceFile>("splice_vectors.json", splice_failures);
+    }
+
+    /// A verifier that passes everything proves nothing. Each suite's OWN comparison is run
+    /// on an in-memory copy of its file with one expectation corrupted, and must report
+    /// exactly that case — so dropping a comparison, or a suite that returns early, fails
+    /// here. The corruptions are believable wrong answers, not noise.
     #[test]
     fn the_checks_can_actually_fail() {
-        let file: SpliceFile = serde_json::from_str(&read("splice_vectors.json")).unwrap();
-        let case = &file.cases[0];
-        let mut wrong = case.expected.clone();
-        wrong.push(999);
-        let actual = crate::splice::splice_ranges(
-            &case.ranges,
-            case.old_length,
-            case.location,
-            case.length,
-            case.replacement_length,
-        );
-        assert_ne!(actual, wrong);
+        fn caught(failures: &[String], case: &str) {
+            assert!(
+                failures.len() == 1 && failures[0].contains(case),
+                "the corrupted case `{case}` must be the one failure reported: {failures:?}"
+            );
+        }
 
-        // A template merge case: hand the identical re-push the answer the brief first
-        // proposed (a tie that echoes the whole body back) and the runner must disagree.
-        let file: TemplateMergeFile =
-            serde_json::from_str(&read("template_vectors.json")).unwrap();
-        let case = file
+        // An encoder that writes a key the canonical form lacks. (Dropping a DEFAULTED key
+        // — the decode is unchanged — is what only the re-encode comparison can see; a
+        // changed value would also trip the stability check behind it.)
+        let mut f: WireNodeFile = load("wire_nodes.json");
+        let c = f
             .cases
-            .iter()
+            .iter_mut()
+            .find(|c| c.canonical.get("boldRanges").is_some_and(|v| v == &serde_json::json!([])))
+            .expect("a node case with empty bold ranges");
+        let name = c.name.clone();
+        c.canonical.as_object_mut().unwrap().remove("boldRanges");
+        caught(&wire_nodes_failures(&mut f, false), &name);
+
+        // A merge that applied what it should have refused.
+        let mut f: MergeFile = load("merge_vectors.json");
+        let c = f
+            .cases
+            .iter_mut()
+            .find(|c| c.expected.outcome == Outcome::Rejected)
+            .expect("a rejected merge vector");
+        let name = c.name.clone();
+        c.expected.outcome = Outcome::Applied;
+        caught(&merge_failures(&mut f, false), &name);
+
+        // An older hub's health read as one that holds templates. (Self-consistent as a
+        // canonical form, so only the re-encode comparison can catch it.)
+        let mut f: WireTemplateFile = load("wire_templates.json");
+        let c = f
+            .cases
+            .iter_mut()
+            .find(|c| c.name.starts_with("health from an older hub"))
+            .expect("the older-hub health case");
+        let name = c.name.clone();
+        c.canonical.as_mut().unwrap()["fieldSet"] = serde_json::json!(3);
+        caught(&wire_template_failures(&mut f, false), &name);
+
+        // The answer the brief first proposed for an identical re-push: a tie that echoes
+        // the whole stored body back.
+        let mut f: TemplateMergeFile = load("template_vectors.json");
+        let c = f
+            .cases
+            .iter_mut()
             .find(|c| c.name.starts_with("hub: an identical re-push"))
             .expect("the identical re-push vector");
-        let mut wrong = run_template_merge_case(case);
-        assert_eq!(wrong, case.expected, "the vector itself must pass");
-        wrong.outcome = Outcome::Rejected;
-        wrong.reason = Some(Reason::Tie);
-        assert_ne!(run_template_merge_case(case), wrong);
+        let name = c.name.clone();
+        let FixtureStoredTemplate::Live { template } = &c.stored else { panic!() };
+        c.expected.outcome = Outcome::Rejected;
+        c.expected.reason = Some(Reason::Tie);
+        c.expected.current = Some(TemplateCurrent::Template(template.clone()));
+        caught(&template_merge_failures(&mut f, false), &name);
 
-        // And a template wire case: a node-only push that grew an empty `templateOps`
-        // key must be caught by the canonical comparison.
-        let file: WireTemplateFile = serde_json::from_str(&read("wire_templates.json")).unwrap();
-        let case = file
-            .cases
-            .iter()
-            .find(|c| c.name.starts_with("a node-only push"))
-            .expect("the node-only push case");
-        let mut wrong = case.canonical.clone().unwrap();
-        wrong["templateOps"] = serde_json::json!([]);
-        assert_ne!(run_wire_template_case(case).unwrap(), wrong);
+        // A splice that grew a run.
+        let mut f: SpliceFile = load("splice_vectors.json");
+        let name = f.cases[0].name.clone();
+        f.cases[0].expected.push(999);
+        caught(&splice_failures(&mut f, false), &name);
     }
 }

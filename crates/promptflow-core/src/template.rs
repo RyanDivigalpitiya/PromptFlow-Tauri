@@ -5,9 +5,11 @@
 //! The rules live here rather than in the app because the hub has to enforce them too.
 //! If the two sides validated differently, a template one of them accepted would be
 //! `rejected/invalid` by the other, which carries no `current` to converge from — the
-//! local row would sit divergent and never sync. So the hub refuses exactly what a client
-//! would refuse to save, a client skips (on apply) exactly what it would refuse, and
-//! "valid" means the same bytes everywhere.
+//! local row would sit divergent and never sync. So both sides run `check`: a template is
+//! valid when it is something a client COULD have stored — a safe id, and a name and body
+//! `validate` leaves unchanged. The hub refuses anything else, and a client skips it on
+//! apply. That only holds because `validate` is idempotent (whatever it stores, `check`
+//! accepts), which `whatever_validate_accepts_check_accepts` pins.
 
 use crate::wire::WireTemplate;
 
@@ -42,9 +44,13 @@ pub fn is_safe_template_id(id: &str) -> bool {
 /// a first-line `# ` reading as a heading; and a trailing newline would be a blank last
 /// line in every prompt the template fills. Only `\n` is trimmed, because a trailing space
 /// can be meaningful (`- ` waiting to be filled in).
+///
+/// It must be IDEMPOTENT — `check` refuses whatever `validate` would change, so a body
+/// that normalizes differently the second time is one a client saves and the hub refuses
+/// forever. Hence EVERY leading BOM, not just one: stripping one of two left a BOM that the
+/// next pass would strip (`whatever_validate_accepts_check_accepts`).
 pub fn normalize_body(raw: &str) -> String {
-    raw.strip_prefix('\u{feff}')
-        .unwrap_or(raw)
+    raw.trim_start_matches('\u{feff}')
         .replace("\r\n", "\n")
         .replace('\r', "\n")
         .trim_end_matches('\n')
@@ -135,6 +141,50 @@ mod tests {
             validate("  Launch ", "- ship\n\n").unwrap(),
             ("Launch".to_string(), "- ship".to_string())
         );
+    }
+
+    /// `validate` must be IDEMPOTENT: whatever it accepts, it stores in a form `check`
+    /// accepts. Otherwise a client saves a template the hub refuses as `invalid` forever —
+    /// it stays queued, re-uploads every poll and never reaches another device. Checked
+    /// exhaustively over every sequence of up to four fragments chosen for the conventions
+    /// `normalize_body` handles (a doubled leading BOM was the case that broke it).
+    #[test]
+    fn whatever_validate_accepts_check_accepts() {
+        let frags = [
+            "", "\u{feff}", "\u{feff}\u{feff}", "\r", "\n", "\r\n", " ", "\t", "# Title", "body",
+            "- ",
+        ];
+        let mut accepted = 0;
+        let mut seqs: Vec<String> = vec![String::new()];
+        for _ in 0..4 {
+            let mut next = Vec::new();
+            for s in &seqs {
+                for f in frags {
+                    next.push(format!("{s}{f}"));
+                }
+            }
+            seqs.extend(next);
+            seqs.sort();
+            seqs.dedup();
+        }
+        for name in ["Plan", "  Plan ", "\u{feff}Plan"] {
+            for body in &seqs {
+                if let Ok((n, b)) = validate(name, body) {
+                    accepted += 1;
+                    let stored = tpl("id", &n, &b);
+                    assert!(
+                        check(&stored).is_ok(),
+                        "validate({name:?}, {body:?}) stored ({n:?}, {b:?}), which check refuses: {:?}",
+                        check(&stored)
+                    );
+                }
+            }
+        }
+        assert!(accepted > 1000, "the sweep must exercise the accepting path: {accepted}");
+        // The case that broke it, by name.
+        let (_, b) = validate("N", "\u{feff}\u{feff}# Title\nbody").unwrap();
+        assert_eq!(b, "# Title\nbody");
+        assert!(validate("N", "\u{feff}\u{feff}\n").is_err(), "BOMs alone are a blank body");
     }
 
     /// The hub's rule and a client's: what `validate` would change was never stored by a

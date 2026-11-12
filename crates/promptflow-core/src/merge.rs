@@ -1,10 +1,12 @@
 //! Per-node last-writer-wins merge with TWO clocks — the one implementation of the
 //! protocol's §3.4, used by:
 //!   * the hub, merging a pushed op into its stored state;
-//!   * the Tauri client, merging a pulled op or a push response's `current` into local
-//!     state;
-//!   * the Swift client, which hand-mirrors it and is pinned to this one by the shared
-//!     fixtures in `fixtures/merge_vectors.json`.
+//!   * the Tauri client — desktop and the iOS build alike — merging a pulled op or a push
+//!     response's `current` into local state.
+//!
+//! Pinned by `fixtures/merge_vectors.json` and `fixtures/template_vectors.json`, the
+//! protocol's written record (an abandoned Swift client once hand-mirrored this file
+//! against them; nothing does now).
 //!
 //! TIE POLICY (global): **the hub is canonical, and ties converge to hub state.** On
 //! the hub an equal clock means the stored value stands; on a client an equal clock
