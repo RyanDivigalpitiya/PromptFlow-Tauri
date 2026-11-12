@@ -53,17 +53,23 @@ require_access = true
 # On the mini it binds the TAILNET address too, so FLEET reads it in its ordinary poll:
 #   status_bind = ["127.0.0.1", "100.71.221.96"]   # confirm the tailnet IP first
 # Accepted: loopback (127.0.0.0/8, ::1) and Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48).
-# Refused (that listener is dropped, logged; the hub keeps syncing): 0.0.0.0, ::, any
-# other address; ports below 1024, 9000–9010 (SPARC) and the sync `port`.
-# `status_port = 0` turns the listener off — that is also the ROLLBACK for a status
-# problem (never an older binary: every binary before the hub identity breaks every
-# 4.2+ client).
+# Refused, each with a log line and never stopping the hub: an ADDRESS that is 0.0.0.0, ::
+# or anything else drops that address's listener; a PORT below 1024, in 9000–9010 (SPARC)
+# or equal to the sync `port` — the default 9274 included — drops EVERY status listener.
+# `status_port = 0` turns the listener off on a 5.3+ binary (`--status-off`); the KEY stays,
+# so it is no way back to a binary from before 5.3, which refuses any status key.
 #
 # ⚠ DEPLOY ORDER. A hub binary from before 5.3 (the mini's August one) refuses a config
-# holding either key at its next start and EXITS 0 — which `KeepAlive{SuccessfulExit:
-# false}` reads as "stop restarting me": a silent sync outage. So: deploy the new binary
-# with NEITHER key; check it; then add the key with `scripts/sync-deploy.sh
-# --status-bind IP` (which runs the new binary's `--check-config` before it restarts
-# anything); and on any rollback remove the keys FIRST.
+# holding EITHER key — `status_port = 0` included — at its next start and EXITS 0, which
+# `KeepAlive{SuccessfulExit: false}` reads as "stop restarting me": a silent sync outage.
+# So: deploy the new binary with NEITHER key (`scripts/sync-deploy.sh`, which keeps August's
+# as promptflow-sync.prev); check it; then add the key with `scripts/sync-deploy.sh
+# --status-bind IP` (the candidate config is checked with the new binary's `--check-config`
+# before it is installed or anything restarts). To roll back, ONLY `scripts/sync-deploy.sh
+# --rollback`: when .prev predates the keys (it does after the first deploy) it removes
+# both from this file itself (keeping a backup) before it swaps the binary — and a
+# rollback to August's binary is a rollback to "sync off": it names no hub identity, and
+# every 4.2+ client fails each cycle against it (nothing is lost). Never edit the keys by
+# hand: a misspelt key name is the exit-0 outage above.
 # status_bind = "127.0.0.1"
 # status_port = 9274

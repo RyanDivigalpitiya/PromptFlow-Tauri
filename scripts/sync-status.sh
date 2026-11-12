@@ -9,9 +9,14 @@
 # With no argument it asks the PRODUCTION hub THROUGH the tunnel — so a green answer proves
 # the whole chain (DNS, Cloudflare edge, Access, the tunnel connector, the LaunchAgent, the
 # database) — with this Mac's login-Keychain credentials, then its tokenless status surface
-# (Phase 5.3) over the tailnet at $PF_SYNC_STATUS_URL (default http://100.71.221.96:9274).
-# That mode reads production secrets and reaches the mini: run it by hand, never from a
-# script, a test or a playground.
+# (Phase 5.3) over the tailnet at $PF_SYNC_STATUS_URL (default http://100.71.221.96:9274 —
+# the mini's — but ONLY when the tunnel half is the production hub; with PF_SYNC_URL pointed
+# elsewhere there is no default, and without PF_SYNC_STATUS_URL the status half is skipped,
+# never read from the mini under another hub's answer). That mode reads production secrets
+# and reaches the mini: run it by hand, never from a script, a test or a playground.
+#
+# Any other argument is refused (exit 2) before anything is read or contacted — a typo like
+# `--stat URL` used to fall through to the attended production mode.
 #
 # `--stats URL` reads ONLY the tokenless status surface at URL (`/health` and `/stats`):
 # no Keychain, no tunnel, no bearer. The URL is required — there is deliberately no
@@ -25,8 +30,20 @@
 set -euo pipefail
 
 PROD_URL="https://pf-sync.ryan-div.com"
+PROD_STATUS_URL="http://100.71.221.96:9274"
 URL="${PF_SYNC_URL:-$PROD_URL}"
-STATUS_URL="${PF_SYNC_STATUS_URL:-http://100.71.221.96:9274}"
+if [ "$URL" = "$PROD_URL" ]; then
+  STATUS_URL="${PF_SYNC_STATUS_URL:-$PROD_STATUS_URL}"
+else
+  STATUS_URL="${PF_SYNC_STATUS_URL:-}"   # another hub: never the mini's by default
+fi
+
+usage() { sed -n '4,7p' "$0" >&2; exit 2; }
+case "${1:-}" in
+  ""|--raw) [ $# -le 1 ] || usage ;;
+  --stats|--stats-raw) [ $# = 2 ] || usage ;;
+  *) echo "sync-status.sh: unknown argument '$1' — nothing was read or contacted" >&2; usage ;;
+esac
 
 need_jq() {
   command -v jq >/dev/null 2>&1 || { echo "this needs jq (brew install jq)" >&2; exit 1; }
@@ -157,5 +174,10 @@ fi
 # The status surface — on the tailnet, deployed by Phase 6. Its absence is said, never an
 # error: the exit code stays the tunnel's.
 echo
+if [ -z "$STATUS_URL" ]; then
+  echo "status surface: skipped — PF_SYNC_URL is not the production hub, so there is no default"
+  echo "  (set PF_SYNC_STATUS_URL to that hub's status surface)"
+  exit 0
+fi
 echo "status surface ($STATUS_URL):"
 status_report "$STATUS_URL" | sed 's/^/  /' || echo "  status surface not answering (deployed in Phase 6)"
