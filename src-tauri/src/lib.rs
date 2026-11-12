@@ -4,7 +4,7 @@ pub mod commands;
 mod macos_defaults;
 mod model;
 mod persist;
-mod seed;
+pub mod seed;
 pub mod templates;
 pub mod store;
 pub mod sync;
@@ -253,13 +253,11 @@ pub fn run() {
                 )
             };
             sync::keychain::init(identity);
-            // The welcome seed is SKIPPED when sync is configured: an empty store with a
-            // hub behind it is a device waiting to be filled, not a first launch, and
-            // seeding it would push a second copy of the welcome outline at everyone.
-            // The first sync cycle bootstraps it instead.
-            if store.is_empty()
-                && !store.sync_enabled()
-                && std::env::var("PROMPTFLOW_NO_SEED").is_err()
+            // The welcome seed runs only on a store that was NEVER configured (no sync
+            // mode and no server URL), and never on mobile: an empty store with a hub
+            // behind it is a device waiting to be filled, not a first launch, and seeding
+            // it would push a second copy of the welcome outline at everyone.
+            if store.welcome_seed_allowed_here() && std::env::var("PROMPTFLOW_NO_SEED").is_err()
             {
                 let _ = store.insert_tree(seed::welcome_tree());
                 store.clear_history(); // the seed is not an undoable user action
@@ -357,6 +355,8 @@ pub fn run() {
             commands::popup_templates_menu,
             commands::sync_get_config,
             commands::sync_set_config,
+            commands::sync_configure,
+            commands::sync_join_preview,
             commands::sync_status,
             commands::sync_now,
             commands::sync_confirm_mass_delete,
@@ -398,7 +398,7 @@ fn ios_keyboard_focus<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
 fn desktop_setup(app: &mut tauri::App, path: std::path::PathBuf) -> tauri::Result<()> {
     // Auto-archive sweep (deferred a few seconds so windows can load first):
     // completed units older than the retention age out to a JSON archive, then
-    // delete. Gated by the "autoArchive" setting (default on).
+    // delete. Gated by the "autoArchive" setting (default on), and never on a joiner.
     let handle = app.handle().clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(4));
@@ -406,7 +406,9 @@ fn desktop_setup(app: &mut tauri::App, path: std::path::PathBuf) -> tauri::Resul
             return;
         };
         let mut store = state.lock().unwrap();
-        if store.get_setting("autoArchive").as_deref() == Some("0") {
+        // The user's toggle, and never on a store that JOINED: the seeding Mac is the
+        // only archiver (a joiner's sweep mass-deleted the adopted outline in August).
+        if !store.auto_archive_allowed_here() {
             return;
         }
         let cutoff = model::now_ms() - archive::RETENTION_MS;

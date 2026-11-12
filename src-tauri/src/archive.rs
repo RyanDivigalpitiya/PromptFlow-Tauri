@@ -333,15 +333,46 @@ pub fn archive_dir(store_path: &Path) -> PathBuf {
 /// one case the backup-first guarantee must never allow. So open with `create_new` and
 /// disambiguate with a counter: a collision makes a NEW file instead of overwriting one.
 pub fn write_archive(dir: &Path, doc: &OutlineDocument) -> Result<PathBuf, String> {
+    write_new(dir, "PromptFlow Archive ", &encode(doc)?)
+}
+
+/// What a Join writes before it wipes anything: the whole outline as an ordinary
+/// `promptflow.outline` document — so File ▸ Import reads it back, ignoring the extra
+/// key — plus every prompt template, which that format has no place for, as the sync
+/// wire carries them.
+#[derive(Serialize)]
+struct PreJoinBackup<'a> {
+    #[serde(flatten)]
+    outline: &'a OutlineDocument,
+    templates: &'a [promptflow_core::wire::WireTemplate],
+}
+
+/// Write the pre-join backup to `<dir>/pre-join-<ts>.json`; returns the path. The Join
+/// aborts, touching nothing, if this fails.
+pub fn write_pre_join(
+    dir: &Path,
+    doc: &OutlineDocument,
+    templates: &[promptflow_core::wire::WireTemplate],
+) -> Result<PathBuf, String> {
+    let json = serde_json::to_string_pretty(&PreJoinBackup {
+        outline: doc,
+        templates,
+    })
+    .map_err(|e| e.to_string())?;
+    write_new(dir, "pre-join-", &json)
+}
+
+/// A NEW file `<prefix><local timestamp>.json` (or `… (n).json`) in `dir` — never over
+/// an existing one, see `write_archive`.
+fn write_new(dir: &Path, prefix: &str, json: &str) -> Result<PathBuf, String> {
     use std::io::Write;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
-    let json = encode(doc)?;
     for n in 0..1000 {
         let name = if n == 0 {
-            format!("PromptFlow Archive {stamp}.json")
+            format!("{prefix}{stamp}.json")
         } else {
-            format!("PromptFlow Archive {stamp} ({n}).json")
+            format!("{prefix}{stamp} ({n}).json")
         };
         let path = dir.join(name);
         match std::fs::OpenOptions::new()

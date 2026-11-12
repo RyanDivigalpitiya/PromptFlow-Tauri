@@ -12,13 +12,16 @@
 //! check on real hardware are the UI ones (does the panel say the right thing, does the
 //! indicator appear), not the convergence.
 
-use promptflow_core::wire::WireNode;
-use promptflow_tauri_lib::store::Store;
-use promptflow_tauri_lib::sync::{run_cycle, run_cycle_with, Cycle, CycleError, SyncConfig};
-use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use promptflow_core::wire::{HealthResponse, SnapshotResponse, WireNode};
+use promptflow_tauri_lib::store::{Configured, Store, SyncPhase, SyncTarget};
+use promptflow_tauri_lib::sync::{
+    self as client, run_cycle, run_cycle_with, Cycle, CycleError, Secrets, CURSOR_KEY,
+    HUB_ID_KEY, MODE_KEY, SEEDED_KEY,
+};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -27,15 +30,16 @@ const BEARER: &str = "e2e-bearer-token-0123456789abcdef0123456789abcdef";
 // MARK: - A hub, for real
 
 struct HubProcess {
-    child: Child,
+    child: Option<Child>,
     pub url: String,
+    bin: PathBuf,
+    home: PathBuf,
     _dir: tempdir::TempDir,
 }
 
 impl Drop for HubProcess {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.stop();
     }
 }
 
@@ -89,41 +93,168 @@ impl HubProcess {
             ),
         )
         .unwrap();
+        let mut hub = HubProcess {
+            child: None,
+            url: format!("http://127.0.0.1:{port}"),
+            bin,
+            home,
+            _dir: dir,
+        };
+        hub.spawn();
+        hub
+    }
 
-        let mut child = Command::new(&bin)
-            .env("HOME", &home)
-            .env("RUST_LOG", "info")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("could not start the hub");
-
-        // Wait for the line that says it is listening, rather than sleeping and hoping.
-        // `tracing_subscriber::fmt()` writes to STDOUT, not stderr.
-        let stdout = child.stdout.take().unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if line.contains("listening on") {
-                    let _ = tx.send(());
+    /// Start the binary (again) on the same home, database and port.
+    fn spawn(&mut self) {
+        for attempt in 0..5 {
+            let mut child = Command::new(&self.bin)
+                .env("HOME", &self.home)
+                .env("RUST_LOG", "info")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("could not start the hub");
+            // Wait for the line that says it is listening, rather than sleeping and
+            // hoping. `tracing_subscriber::fmt()` writes to STDOUT, not stderr.
+            let stdout = child.stdout.take().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if line.contains("listening on") {
+                        let _ = tx.send(());
+                    }
+                    eprintln!("[hub] {line}");
                 }
-                eprintln!("[hub] {line}");
+            });
+            if rx.recv_timeout(Duration::from_secs(20)).is_ok() {
+                self.child = Some(child);
+                return;
             }
-        });
-        if rx.recv_timeout(Duration::from_secs(20)).is_err() {
+            // A restart can race the old socket for the port: try again.
             let _ = child.kill();
             let status = child.wait();
-            panic!(
-                "the hub never reported that it was listening (exit: {status:?}) — \
-                 see the [hub] lines above"
-            );
+            if attempt == 4 {
+                panic!(
+                    "the hub never reported that it was listening (exit: {status:?}) — \
+                     see the [hub] lines above"
+                );
+            }
+            std::thread::sleep(Duration::from_millis(300));
         }
+    }
 
-        HubProcess {
-            child,
-            url: format!("http://127.0.0.1:{port}"),
-            _dir: dir,
+    fn stop(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
         }
+    }
+
+    fn db_dir(&self) -> PathBuf {
+        self.home.join("PromptFlow-Sync")
+    }
+
+    fn db_files(&self) -> Vec<PathBuf> {
+        ["sync.sqlite", "sync.sqlite-wal", "sync.sqlite-shm"]
+            .iter()
+            .map(|f| self.db_dir().join(f))
+            .collect()
+    }
+
+    /// A RESET, as Phase 6 does it: stop, move the database aside, start on a fresh one —
+    /// which mints a new identity.
+    fn reset(&mut self) {
+        self.stop();
+        for f in self.db_files() {
+            let _ = std::fs::remove_file(f);
+        }
+        self.spawn();
+    }
+
+    /// A copy of the database as it stands (the hub stopped for the copy, then started).
+    fn save_db(&mut self) -> tempdir::TempDir {
+        self.stop();
+        let saved = tempdir::TempDir::new("pf-hub-backup").unwrap();
+        for f in self.db_files() {
+            if f.exists() && !f.to_string_lossy().ends_with("-shm") {
+                std::fs::copy(&f, saved.path().join(f.file_name().unwrap())).unwrap();
+            }
+        }
+        self.spawn();
+        saved
+    }
+
+    /// RESTORE a saved copy: the same database — so the same identity — from earlier.
+    fn restore_db(&mut self, saved: &tempdir::TempDir) {
+        self.stop();
+        for f in self.db_files() {
+            let _ = std::fs::remove_file(&f);
+        }
+        for e in std::fs::read_dir(saved.path()).unwrap() {
+            let e = e.unwrap();
+            std::fs::copy(e.path(), self.db_dir().join(e.file_name())).unwrap();
+        }
+        self.spawn();
+    }
+
+    fn get(&self, path: &str) -> serde_json::Value {
+        let mut res = agent()
+            .get(&format!("{}{path}", self.url))
+            .header("Authorization", &format!("Bearer {BEARER}"))
+            .call()
+            .unwrap_or_else(|e| panic!("GET {path}: {e}"));
+        res.body_mut()
+            .with_config()
+            .limit(256 << 20)
+            .read_json()
+            .unwrap()
+    }
+
+    fn health(&self) -> HealthResponse {
+        serde_json::from_value(self.get("/v1/health")).unwrap()
+    }
+
+    fn snapshot(&self) -> SnapshotResponse {
+        serde_json::from_value(self.get("/v1/snapshot")).unwrap()
+    }
+}
+
+/// A stand-in for a hub binary from before this build: it answers every request with the
+/// same health body (and records what it was asked), so a seed against an OLD hub can be
+/// refused for real, over HTTP.
+struct FakeHub {
+    url: String,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl FakeHub {
+    fn serving(health: serde_json::Value) -> FakeHub {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let body = health.to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let line = String::from_utf8_lossy(&buf).lines().next().unwrap_or("").to_string();
+                seen.lock().unwrap().push(line);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        FakeHub { url, requests }
     }
 }
 
@@ -132,8 +263,8 @@ impl HubProcess {
 struct Device {
     name: &'static str,
     store: Mutex<Store>,
-    cfg: SyncConfig,
-    _dir: tempdir::TempDir,
+    secrets: Secrets,
+    dir: tempdir::TempDir,
 }
 
 fn agent() -> ureq::Agent {
@@ -144,30 +275,49 @@ fn agent() -> ureq::Agent {
 }
 
 impl Device {
+    /// A store that has already SEEDED this hub (mode=seed, seeded=1, the hub's identity
+    /// recorded) and is switched on — the state the real Seed leaves, written directly so
+    /// that any number of devices can share one hub without each having to be its first.
+    /// It is what every test that is about the ordinary cycle, not about seeding or
+    /// joining, starts from. (There is no "enabled with no mode" phase any more.)
     fn new(name: &'static str, hub: &HubProcess) -> Device {
+        let dev = Device::fresh(name, &hub.url);
+        let hub_id = hub.health().hub_id.expect("the hub names itself");
+        dev.with(|s| {
+            s.set_setting(MODE_KEY, "seed").unwrap();
+            s.set_setting(SEEDED_KEY, "1").unwrap();
+            s.set_setting(HUB_ID_KEY, &hub_id).unwrap();
+            s.set_sync_enabled(true).unwrap();
+            assert_eq!(s.sync_phase(), SyncPhase::Seeded);
+        });
+        dev
+    }
+
+    /// A NEVER-configured store whose Settings already name this server (what the panel
+    /// writes before Seed or Join is pressed), with its window's focus-order migration
+    /// done and its device id minted.
+    fn fresh(name: &'static str, url: &str) -> Device {
+        let dev = Device::unmigrated(name, url);
+        dev.with(|s| s.migrate_focus_order(&[]).unwrap());
+        dev
+    }
+
+    /// `fresh`, before any window has loaded: the focus-order migration has not run.
+    fn unmigrated(name: &'static str, url: &str) -> Device {
         let dir = tempdir::TempDir::new("pf-store").unwrap();
         let mut store = Store::open(&dir.path().join("promptflow.sqlite")).unwrap();
-        // Production writes the hub URL into settings when sync is configured
-        // (sync_set_config); the off-period tombstone journal keys on it, so the
-        // harness store must carry it too, not just the SyncConfig handed to run_cycle.
-        store
-            .set_setting(promptflow_tauri_lib::sync::URL_KEY, &hub.url)
-            .unwrap();
-        store.set_sync_enabled(true).unwrap();
-        let device_id = store.device_id().unwrap();
+        store.set_server(url, "").unwrap();
+        store.device_id().unwrap();
         Device {
             name,
-            cfg: SyncConfig {
-                url: hub.url.clone(),
-                device_id,
+            store: Mutex::new(store),
+            // Empty Access credentials: this local hub has no tunnel in front, which is
+            // exactly the shape the Phase 3 gate calls for.
+            secrets: Secrets {
                 bearer: BEARER.into(),
-                // Empty Access credentials: this local hub has no tunnel in front, which
-                // is exactly the shape the Phase 3 gate calls for.
-                access_client_id: String::new(),
                 access_client_secret: String::new(),
             },
-            store: Mutex::new(store),
-            _dir: dir,
+            dir,
         }
     }
 
@@ -175,9 +325,40 @@ impl Device {
         f(&mut self.store.lock().unwrap())
     }
 
+    fn phase(&self) -> SyncPhase {
+        self.with(|s| s.sync_phase())
+    }
+
+    fn backup_dir(&self) -> PathBuf {
+        self.dir.path().join("Archive")
+    }
+
+    /// Settings ▸ Sync ▸ Seed: the preflight against the hub, then the configuration.
+    fn seed(&self) -> Result<(), String> {
+        let phase = self.phase();
+        client::configure_seed(&agent(), &self.store, &self.secrets, phase)
+    }
+
+    /// Settings ▸ Sync ▸ Join: the preflight, then the backup-first wipe.
+    fn join(&self) -> Result<Configured, String> {
+        self.join_into(&self.backup_dir())
+    }
+
+    fn join_into(&self, backup_dir: &Path) -> Result<Configured, String> {
+        let phase = self.phase();
+        client::configure_join(&agent(), &self.store, &self.secrets, phase, backup_dir)
+    }
+
+    fn leave(&self) {
+        self.with(|s| {
+            let p = s.sync_phase();
+            s.configure_sync(p, SyncTarget::Leave).unwrap();
+        });
+    }
+
     fn sync(&self) {
-        let cursor = self.with(|s| s.sync_cursor().unwrap_or(0));
         if std::env::var("PF_E2E_TRACE").is_ok() {
+            let cursor = self.with(|s| s.sync_cursor().unwrap_or(0));
             let out: Vec<String> = self.with(|s| s.outbox_batch(50).unwrap())
                 .iter().map(|r| format!("{:?}", r.op)).collect();
             eprintln!("[{} cycle] cursor={cursor} outbox={out:#?}", self.name);
@@ -187,41 +368,45 @@ impl Device {
 
     /// `sync`, handing back what the cycle reported (pages pulled, 413 halvings, notice).
     fn sync_report(&self) -> Cycle {
-        let cursor = self.with(|s| s.sync_cursor().unwrap_or(0));
-        match run_cycle(&agent(), &self.store, &self.cfg, cursor, false).map_err(|(e, _)| e) {
+        match run_cycle(&agent(), &self.store, &self.secrets, false).map_err(|(e, _)| e) {
             Ok(c) => {
                 if std::env::var("PF_E2E_TRACE").is_ok() {
                     for d in &c.deltas { eprintln!("[{} applied] {:?}", self.name, d.ops); }
                 }
                 c
             }
-            Err(CycleError::MassDelete) => panic!("{}: unexpected mass-delete refusal", self.name),
-            Err(CycleError::Failed(e)) => panic!("{}: sync failed: {e}", self.name),
+            Err(e) => panic!("{}: sync failed: {e:?}", self.name),
         }
+    }
+
+    /// Cycles until nothing is left to send — what the desktop thread's "come back now"
+    /// does on its own.
+    fn sync_until_sent(&self) {
+        for _ in 0..20 {
+            let c = self.sync_report();
+            if !c.come_back_now && self.with(|s| s.pending_count()) == 0 {
+                return;
+            }
+        }
+        panic!("{}: the queue never drained", self.name);
     }
 
     /// One cycle through `run_cycle_with`, handing each delta to `on_delta` as the app's
     /// broadcast would get it — the store lock is free while it runs.
     fn sync_observed(&self, on_delta: &mut dyn FnMut(promptflow_tauri_lib::store::Delta)) -> Cycle {
-        let cursor = self.with(|s| s.sync_cursor().unwrap_or(0));
-        match run_cycle_with(&agent(), &self.store, &self.cfg, cursor, false, on_delta) {
+        match run_cycle_with(&agent(), &self.store, &self.secrets, false, on_delta) {
             Ok(c) => c,
-            Err(CycleError::MassDelete) => panic!("{}: unexpected mass-delete refusal", self.name),
-            Err(CycleError::Failed(e)) => panic!("{}: sync failed: {e}", self.name),
+            Err(e) => panic!("{}: sync failed: {e:?}", self.name),
         }
     }
 
     fn sync_confirming_deletes(&self) {
-        let cursor = self.with(|s| s.sync_cursor().unwrap_or(0));
-        run_cycle(&agent(), &self.store, &self.cfg, cursor, true)
+        run_cycle(&agent(), &self.store, &self.secrets, true)
             .unwrap_or_else(|_| panic!("{}: confirmed sync failed", self.name));
     }
 
-    fn try_sync(&self) -> Result<(), CycleError> {
-        let cursor = self.with(|s| s.sync_cursor().unwrap_or(0));
-        run_cycle(&agent(), &self.store, &self.cfg, cursor, false)
-            .map(|_| ())
-            .map_err(|(e, _)| e)
+    fn try_sync(&self) -> Result<Cycle, CycleError> {
+        run_cycle(&agent(), &self.store, &self.secrets, false).map_err(|(e, _)| e)
     }
 
     fn text(&self, id: Uuid) -> Option<String> {
@@ -234,6 +419,16 @@ impl Device {
 
     fn count(&self) -> usize {
         self.with(|s| s.node_count())
+    }
+
+    /// The store file and its WAL, byte for byte — "nothing local changed" at its most
+    /// literal.
+    fn file_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for f in ["promptflow.sqlite", "promptflow.sqlite-wal"] {
+            out.extend(std::fs::read(self.dir.path().join(f)).unwrap_or_default());
+        }
+        out
     }
 }
 
@@ -490,51 +685,32 @@ fn undoing_a_reorder_never_overwrites_remote_typing() {
     }
 }
 
-/// The first-configuration seed, end to end: a store that predates sync hands its WHOLE
-/// outline over, and a fresh device picks all of it up.
+/// Seeding, end to end: a store that predates sync hands its WHOLE outline over, and a
+/// device that joins afterwards adopts all of it, ids preserved.
 #[test]
-fn a_pre_existing_outline_seeds_the_hub_on_first_configuration() {
+fn a_pre_existing_outline_seeds_the_hub_and_a_joiner_adopts_it() {
     let hub = HubProcess::start();
 
     // A store written before sync existed: nothing is queued.
-    let dir = tempdir::TempDir::new("pf-store-legacy").unwrap();
-    let mut legacy = Store::open(&dir.path().join("promptflow.sqlite")).unwrap();
+    let mac = Device::fresh("mac", &hub.url);
     let mut ids = Vec::new();
     for i in 0..12 {
-        let (_, out) = legacy
-            .append_root(promptflow_core::NodeKind::BulletPoint)
-            .unwrap();
-        let id = out.new_node.unwrap();
-        legacy
-            .set_text(id, format!("older than sync {i}"), None, None, None)
-            .unwrap();
-        ids.push(id);
+        ids.push(typed(&mac, &format!("older than sync {i}")));
     }
-    assert_eq!(legacy.outbox_count(), 0, "nothing queued before configuration");
+    assert_eq!(mac.with(|s| s.outbox_count()), 0, "nothing queued before configuration");
 
-    // Configure. This is what `sync_set_config` does on the user's behalf.
-    legacy.set_sync_enabled(true).unwrap();
-    assert!(legacy.sync_cursor().is_none(), "never synced");
-    assert_eq!(legacy.enqueue_all_live().unwrap(), 12);
-    let device_id = legacy.device_id().unwrap();
+    // Configure. This is what Settings ▸ Sync ▸ Seed does on the user's behalf.
+    mac.seed().unwrap();
+    assert_eq!(mac.with(|s| s.outbox_count()), 0, "Seed itself queues nothing");
+    let c = mac.sync_report();
+    assert_eq!(c.seeded, Some(12), "the first cycle seeds the whole store");
+    assert_eq!(mac.phase(), SyncPhase::Seeded);
+    assert_eq!(mac.with(|s| s.outbox_count()), 0, "…and pushes it in the same cycle");
 
-    let mac = Device {
-        name: "mac",
-        cfg: SyncConfig {
-            url: hub.url.clone(),
-            device_id,
-            bearer: BEARER.into(),
-            access_client_id: String::new(),
-            access_client_secret: String::new(),
-        },
-        store: Mutex::new(legacy),
-        _dir: dir,
-    };
-    mac.sync();
-
-    let fresh = Device::new("fresh", &hub);
+    let fresh = Device::fresh("fresh", &hub.url);
+    fresh.join().unwrap();
     fresh.sync();
-    assert_eq!(fresh.count(), 12, "a new device receives the whole outline");
+    assert_eq!(fresh.count(), 12, "a joiner receives the whole outline");
     for id in &ids {
         assert!(fresh.text(*id).is_some(), "ids are PRESERVED, never re-minted");
     }
@@ -676,48 +852,32 @@ fn an_edit_newer_than_our_queued_delete_still_resurrects_it() {
 }
 
 /// The batch-ordering guarantee, end to end, on the path that actually fires it: the
-/// first-configuration seed stamps ONE `queued_at` on every row, so `outbox_batch`'s
-/// tiebreak degenerates to uuid order — arbitrary with respect to the tree. Tree
-/// validation repairs a node whose parent it cannot find by moving it to the ROOT, and the
-/// repair does not move the structure clock, so the sender adopts the flattening too.
-/// Half of a nested outline would end up at the top level, non-undoably, on the very first
-/// sync Ryan ever runs.
+/// seed queues EVERY live node at once. Tree validation repairs a node whose parent it
+/// cannot find by moving it to the ROOT, and the repair does not move the structure
+/// clock, so the sender adopts the flattening too. Half of a nested outline would end up
+/// at the top level, non-undoably, on the very first sync Ryan ever runs.
 #[test]
 fn a_first_sync_of_a_nested_outline_does_not_flatten_it() {
     let hub = HubProcess::start();
-
-    let dir = tempdir::TempDir::new("pf-store-nested").unwrap();
-    let mut legacy = Store::open(&dir.path().join("promptflow.sqlite")).unwrap();
+    let mac = Device::fresh("mac", &hub.url);
     // Enough nodes that uuid order is very unlikely to happen to be parent-first: 12
     // roots, each with a child and a grandchild.
     let mut expected: Vec<(Uuid, Option<Uuid>)> = Vec::new();
-    for i in 0..12 {
-        let (_, r) = legacy.append_root(promptflow_core::NodeKind::BulletPoint).unwrap();
-        let root = r.new_node.unwrap();
-        legacy.set_text(root, format!("root {i}"), None, None, None).unwrap();
-        let (_, c) = legacy.append_child(root, promptflow_core::NodeKind::BulletPoint).unwrap();
-        let child = c.new_node.unwrap();
-        let (_, g) = legacy.append_child(child, promptflow_core::NodeKind::BulletPoint).unwrap();
-        let grandchild = g.new_node.unwrap();
-        expected.push((root, None));
-        expected.push((child, Some(root)));
-        expected.push((grandchild, Some(child)));
-    }
-    legacy.set_sync_enabled(true).unwrap();
-    let device_id = legacy.device_id().unwrap();
-
-    let mac = Device {
-        name: "mac",
-        cfg: SyncConfig {
-            url: hub.url.clone(),
-            device_id,
-            bearer: BEARER.into(),
-            access_client_id: String::new(),
-            access_client_secret: String::new(),
-        },
-        store: Mutex::new(legacy),
-        _dir: dir,
-    };
+    mac.with(|legacy| {
+        for i in 0..12 {
+            let (_, r) = legacy.append_root(promptflow_core::NodeKind::BulletPoint).unwrap();
+            let root = r.new_node.unwrap();
+            legacy.set_text(root, format!("root {i}"), None, None, None).unwrap();
+            let (_, c) = legacy.append_child(root, promptflow_core::NodeKind::BulletPoint).unwrap();
+            let child = c.new_node.unwrap();
+            let (_, g) = legacy.append_child(child, promptflow_core::NodeKind::BulletPoint).unwrap();
+            let grandchild = g.new_node.unwrap();
+            expected.push((root, None));
+            expected.push((child, Some(root)));
+            expected.push((grandchild, Some(child)));
+        }
+    });
+    mac.seed().unwrap();
     mac.sync();
 
     // The hub holds the tree, not a pile of roots...
@@ -731,8 +891,10 @@ fn a_first_sync_of_a_nested_outline_does_not_flatten_it() {
 
     // ...and a device bootstrapping from the snapshot gets the tree too, which is a
     // separate ordering (SQLite's row order, one-pass applied).
-    let fresh = Device::new("fresh", &hub);
-    fresh.sync();
+    let fresh = Device::fresh("fresh", &hub.url);
+    fresh.join().unwrap();
+    let c = fresh.sync_report();
+    assert!(c.bootstrapped);
     assert_eq!(fresh.count(), 36);
     for (id, parent) in &expected {
         assert_eq!(fresh.node(*id).map(|n| n.parent), Some(*parent));
@@ -1109,4 +1271,590 @@ fn a_413_halves_the_batch_and_still_syncs() {
     fresh.with(|s| s.set_setting(promptflow_tauri_lib::sync::CURSOR_KEY, "999999").unwrap());
     fresh.sync(); // 410 → a ~36 MB snapshot
     assert_eq!(fresh.count(), 500, "a snapshot past 10 MB is still readable");
+}
+
+// MARK: - Seed and Join (step 4.2)
+
+/// What a node IS, structurally, for a parent-for-parent comparison (the runbook's
+/// "verify structure, not count").
+fn shape(n: &WireNode) -> (Option<Uuid>, i64, String, String, bool, bool, Option<i64>, String) {
+    (
+        n.parent,
+        n.position,
+        n.text.clone(),
+        format!("{:?}", n.kind),
+        n.is_completed,
+        n.is_highlighted,
+        n.focus_position,
+        format!("{:?}", n.stage),
+    )
+}
+
+fn template_shape(dev: &Device) -> Vec<(String, String, String, i64)> {
+    let mut t: Vec<_> = dev.with(|s| {
+        s.templates()
+            .into_iter()
+            .map(|t| (t.id, t.name, t.body, t.updated_at))
+            .collect()
+    });
+    t.sort();
+    t
+}
+
+/// The Mac's world for the Seed / Join tests: three levels and 36+ nodes, three pins
+/// reordered in the pane, a completed node, a non-default stage, a custom template and an
+/// edited default. Built with sync OFF, then seeded and pushed.
+fn seeded_mac(hub: &HubProcess) -> Device {
+    use promptflow_core::{NodeKind, Stage};
+    let mac = Device::fresh("mac", &hub.url);
+    let pins = mac.with(|s| {
+        let mut pins = Vec::new();
+        for i in 0..4 {
+            let (_, r) = s.append_root(NodeKind::Checkbox).unwrap();
+            let r = r.new_node.unwrap();
+            s.set_text(r, format!("project {i}"), None, None, None).unwrap();
+            for j in 0..4 {
+                let (_, c) = s.append_child(r, NodeKind::Checkbox).unwrap();
+                let c = c.new_node.unwrap();
+                s.set_text(c, format!("task {i}.{j}"), None, None, None).unwrap();
+                for k in 0..2 {
+                    let (_, g) = s.append_child(c, NodeKind::BulletPoint).unwrap();
+                    let g = g.new_node.unwrap();
+                    s.set_text(g, format!("step {i}.{j}.{k}"), None, None, None).unwrap();
+                }
+            }
+            if i < 3 {
+                s.set_highlighted(r, true).unwrap();
+                pins.push(r);
+            }
+        }
+        s.move_focus(pins[2], None).unwrap(); // reordered: 2, 0, 1
+        s.set_stage(pins[0], Stage::Testing).unwrap();
+        let done = s.ordered_children(s.roots()[3])[0];
+        s.toggle_completed(done).unwrap();
+        s.seed_templates().unwrap();
+        let plan = s.template("New-Feature-Plan").unwrap().expect("a shipped default");
+        s.save_template(Some(&plan.id), "My Plan", "# My Plan\n- edited", Some(plan.updated_at))
+            .unwrap();
+        s.save_template(None, "Launch", "- ship it", None).unwrap();
+        pins
+    });
+    assert_eq!(mac.with(|s| s.focus_members()), vec![pins[2], pins[0], pins[1]]);
+    mac.seed().unwrap();
+    mac.sync_until_sent();
+    assert_eq!(mac.phase(), SyncPhase::Seeded);
+    mac
+}
+
+/// A first launch, imitated: the welcome outline and the shipped templates — and, with a
+/// server URL saved but sync off, a journalled node delete and a journalled template
+/// delete already waiting, which a Join must never let reach the hub.
+fn first_launch(name: &'static str, hub: &HubProcess) -> Device {
+    let dev = Device::fresh(name, &hub.url);
+    dev.with(|s| {
+        s.insert_tree(promptflow_tauri_lib::seed::welcome_tree()).unwrap();
+        s.clear_history();
+        s.seed_templates().unwrap();
+        let victim = s.roots()[0];
+        s.delete(victim).unwrap();
+        let t = s.templates()[0].id.clone();
+        s.delete_template(&t).unwrap();
+        assert!(s.outbox_count() >= 1, "a journal row before the join");
+        assert!(s.template_outbox_count() >= 1, "a template journal row before the join");
+    });
+    dev
+}
+
+/// THE acceptance test of step 4.2. A joiner adopts the seeder's world wholesale — every
+/// node with its parent, position, text, kind, completion, pin, pane place and stage, and
+/// every template — and offers NOTHING of its own: not its welcome outline, not its
+/// templates, not the journal rows it had before the join. What it types after the join
+/// is queued, held by the push gate through its first (bootstrap-only) cycle, and sent on
+/// the next.
+#[test]
+fn a_joiner_adopts_the_seeders_world_and_offers_nothing_of_its_own() {
+    let hub = HubProcess::start();
+    let mac = seeded_mac(&hub);
+    let mac_nodes: Vec<WireNode> = mac.with(|s| s.snapshot().nodes.iter().map(WireNode::from).collect());
+    assert!(mac_nodes.len() >= 30);
+
+    let ipad = first_launch("ipad", &hub);
+    let welcome: Vec<String> = ipad.with(|s| s.snapshot().nodes.iter().map(|n| n.text.clone()).collect());
+    let old_device = ipad.with(|s| s.device_id().unwrap());
+    let done = ipad.join().unwrap();
+
+    // Wiped, whole.
+    assert_eq!(ipad.count(), 0);
+    assert_eq!(ipad.with(|s| (s.outbox_count(), s.template_outbox_count())), (0, 0));
+    assert!(ipad.with(|s| s.templates().is_empty()));
+    assert!(!ipad.with(|s| s.snapshot().can_undo), "no undo across a join");
+    assert_eq!(ipad.with(|s| s.sync_cursor()), None);
+    assert_ne!(ipad.with(|s| s.device_id().unwrap()), old_device, "a fresh device id");
+    assert_eq!(
+        ipad.with(|s| s.get_setting("promptTemplatesSeeded")).as_deref(),
+        Some("1")
+    );
+    assert_eq!(ipad.phase(), SyncPhase::JoinPending);
+    let backup = done.backup.expect("a backup was written");
+    assert!(backup.exists() && backup.starts_with(ipad.backup_dir()));
+    let backed: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&backup).unwrap()).unwrap();
+    assert!(!backed["templates"].as_array().unwrap().is_empty(), "the backup holds the templates");
+
+    // Typed before the first pull: queued, and held.
+    let mine = typed(&ipad, "typed on the iPad before its first pull");
+    assert_eq!(ipad.with(|s| s.outbox_count()), 1);
+    let ipad_device = ipad.with(|s| s.device_id().unwrap());
+
+    let c1 = ipad.sync_report();
+    assert!(c1.bootstrapped && c1.come_back_now, "cycle 1 is the bootstrap and nothing else");
+    let health = hub.health();
+    assert!(
+        !health.per_device.iter().any(|d| d.device_id == ipad_device && d.last_push_at.is_some()),
+        "the joiner pushed nothing in its bootstrap cycle"
+    );
+    assert!(hub.snapshot().nodes.iter().all(|n| n.id != mine));
+    assert_eq!(ipad.with(|s| s.sync_cursor()), Some(health.latest_seq));
+    assert_eq!(ipad.with(|s| s.outbox_count()), 1, "still queued");
+    assert_eq!(ipad.phase(), SyncPhase::Joined);
+
+    ipad.sync(); // cycle 2: it goes up
+    assert!(hub.snapshot().nodes.iter().any(|n| n.id == mine));
+    assert_eq!(ipad.with(|s| s.outbox_count()), 0);
+
+    // Structure, not count: every Mac node, as the Mac has it.
+    for n in &mac_nodes {
+        let theirs = ipad.node(n.id).unwrap_or_else(|| panic!("missing {:?}", n.text));
+        assert_eq!(shape(&theirs), shape(n), "{:?}", n.text);
+    }
+    assert_eq!(template_shape(&ipad), template_shape(&mac), "templates equal by id, name, body, clock");
+    let texts: Vec<String> = ipad.with(|s| s.snapshot().nodes.iter().map(|n| n.text.clone()).collect());
+    for w in welcome.iter().filter(|w| !w.is_empty()) {
+        assert!(!texts.contains(w), "welcome text {w:?} on the joiner");
+    }
+    let h = hub.health();
+    assert_eq!(h.tombstones, 0, "nothing of the joiner's old world reached the hub as a tombstone");
+    assert_eq!(h.template_tombstones, 0);
+    assert_eq!(h.live_nodes as usize, mac_nodes.len() + 1);
+    assert_eq!(h.live_templates as usize, template_shape(&mac).len());
+
+    mac.sync();
+    assert_eq!(mac.text(mine).as_deref(), Some("typed on the iPad before its first pull"));
+}
+
+/// A seed never lands on a hub that holds anything — live nodes or only tombstones — or
+/// one older than this app, and its refusal never suggests Join (which would wipe the
+/// Mac, the only good copy). Refused at the button (the preflight) AND by the cycle, which
+/// changes nothing local: the store's bytes are the same before and after, and the hub's
+/// log has not moved.
+#[test]
+fn a_seeder_refuses_a_hub_that_already_holds_data() {
+    let hub = HubProcess::start();
+    let first = Device::new("first", &hub);
+    typed(&first, "already here");
+    first.sync();
+    let seq = hub.health().latest_seq;
+    assert!(seq > 0);
+
+    let mac = Device::fresh("mac", &hub.url);
+    typed(&mac, "the Mac's own");
+    let err = mac.seed().unwrap_err();
+    assert!(err.contains("reset its database before seeding"), "{err}");
+    assert!(!err.to_lowercase().contains("join"), "never suggests Join: {err}");
+    assert_eq!(mac.phase(), SyncPhase::Unconfigured, "a refused preflight configures nothing");
+
+    // Configured past the preflight (the hub filled up in between): the cycle refuses.
+    mac.with(|s| s.configure_sync(SyncPhase::Unconfigured, SyncTarget::Seed).unwrap());
+    let before = mac.file_bytes();
+    match mac.try_sync() {
+        Err(CycleError::Failed(e)) => {
+            assert!(e.contains("already holds data") && !e.to_lowercase().contains("join"), "{e}")
+        }
+        other => panic!("expected a refusal, got {:?}", other.map(|_| ())),
+    }
+    assert_eq!(mac.file_bytes(), before, "nothing local changed");
+    assert_eq!(mac.phase(), SyncPhase::SeedPending);
+    assert_eq!(hub.health().latest_seq, seq, "and nothing reached the hub");
+
+    // A hub holding ONLY tombstones stays refused: its tombstones would kill the seeder's
+    // matching ids.
+    let ghosts = HubProcess::start();
+    let deleter = Device::new("deleter", &ghosts);
+    let id = typed(&deleter, "made and deleted while sync was off");
+    deleter.with(|s| {
+        s.set_sync_enabled(false).unwrap();
+        s.delete(id).unwrap(); // journalled
+        s.set_sync_enabled(true).unwrap();
+        // Nothing live is re-offered: the only queued row is the delete.
+        let rows = s.outbox_batch(10).unwrap();
+        assert!(rows.iter().all(|r| r.op.is_delete()), "{}", rows.len());
+    });
+    deleter.sync();
+    let h = ghosts.health();
+    assert_eq!((h.live_nodes, h.tombstones), (0, 1));
+    let seeder = Device::fresh("seeder", &ghosts.url);
+    let err = seeder.seed().unwrap_err();
+    assert!(err.contains("0 live, 1 tombstones"), "{err}");
+
+    // A hub OLDER than this app (no fieldSet 4, no identity) is refused before and during.
+    let old = FakeHub::serving(serde_json::json!({
+        "protocolVersion": 1, "latestSeq": 0, "liveNodes": 0, "tombstones": 0,
+        "liveTemplates": 0, "templateTombstones": 0, "fieldSet": 3, "uptime": 1, "perDevice": []
+    }));
+    let mac = Device::fresh("mac2", &old.url);
+    let err = mac.seed().unwrap_err();
+    assert!(err.contains("older than this app") && err.contains("redeploy"), "{err}");
+    mac.with(|s| s.configure_sync(SyncPhase::Unconfigured, SyncTarget::Seed).unwrap());
+    let before = mac.file_bytes();
+    assert!(matches!(mac.try_sync(), Err(CycleError::Failed(e)) if e.contains("older than this app")));
+    assert_eq!(mac.file_bytes(), before);
+    let asked = old.requests.lock().unwrap().clone();
+    assert!(asked.iter().all(|r| r.starts_with("GET /v1/health")), "only health was asked: {asked:?}");
+}
+
+/// The Mac as it really is (dev plan Phase 6, step 7): sync off with the URL set, a stale
+/// cursor from the August hub, MORE THAN 600 journalled deletes (so a push of them would
+/// span two batches, and the second used to trip the wire), eleven delete rows naming
+/// nodes that are live again, pins whose legacy order was already migrated, the two
+/// shipped templates — and more live nodes than one push batch carries. The seed purges
+/// the journal, drops the cursor, re-mints the device id and hands over exactly the live
+/// world: no 428 across the batches, not one tombstone on the hub.
+#[test]
+fn a_seeder_shaped_like_ryans_store_seeds_without_tripping_the_wire() {
+    use promptflow_core::model::NodeRec;
+    use promptflow_core::NodeKind;
+    let hub = HubProcess::start();
+    let mac = Device::unmigrated("mac", &hub.url);
+    let pins = mac.with(|s| {
+        // > 500 live nodes: 11 roots × 49 children = 550.
+        let mut roots = Vec::new();
+        for i in 0..11 {
+            let (_, r) = s.append_root(NodeKind::BulletPoint).unwrap();
+            let r = r.new_node.unwrap();
+            s.set_text(r, format!("area {i}"), None, None, None).unwrap();
+            for j in 0..49 {
+                let (_, c) = s.append_child(r, NodeKind::Checkbox).unwrap();
+                s.set_text(c.new_node.unwrap(), format!("item {i}.{j}"), None, None, None).unwrap();
+            }
+            roots.push(r);
+        }
+        // 650 scratch nodes made and deleted with the URL set and sync off: journalled.
+        for i in 0..650 {
+            let (_, x) = s.append_root(NodeKind::BulletPoint).unwrap();
+            let x = x.new_node.unwrap();
+            s.set_text(x, format!("scratch {i}"), None, None, None).unwrap();
+            s.delete(x).unwrap();
+        }
+        // Eleven delete rows that name nodes alive again (deleted, then undone).
+        for r in &roots {
+            let kid = s.ordered_children(*r)[0];
+            s.delete(kid).unwrap();
+            s.undo().unwrap();
+        }
+        // Three pins from before the pane's order was node data: no positions yet…
+        let mut pins = Vec::new();
+        for i in 0..3 {
+            let mut p = NodeRec::new(format!("pinned {i}"), NodeKind::Checkbox, None, (100 + i) * 1024);
+            p.is_highlighted = true;
+            pins.push(p.id);
+            s.insert_tree(vec![p]).unwrap();
+        }
+        // …then the window's one-time migration from the device's old order.
+        s.migrate_focus_order(&[pins[2], pins[0], pins[1]]).unwrap();
+        s.clear_history();
+        s.set_setting(CURSOR_KEY, "1225").unwrap();
+        s.seed_templates().unwrap();
+        pins
+    });
+    let journal = mac.with(|s| s.outbox_delete_count());
+    assert!(journal > 600, "{journal} journalled deletes");
+    let live = mac.count();
+    assert_eq!(live, 11 + 11 * 49 + 3);
+    let old_device = mac.with(|s| s.device_id().unwrap());
+
+    mac.seed().unwrap();
+    let mut cycles = 0;
+    loop {
+        match mac.try_sync() {
+            Ok(c) => {
+                cycles += 1;
+                if !c.come_back_now && mac.with(|s| s.pending_count()) == 0 {
+                    break;
+                }
+            }
+            Err(e) => panic!("cycle {cycles}: {e:?}"),
+        }
+        assert!(cycles < 10);
+    }
+    assert!(cycles >= 2, "the seed spans two push batches ({cycles} cycles)");
+    let h = hub.health();
+    assert_eq!(h.tombstones, 0, "the purged journal never reached the hub");
+    assert_eq!(h.live_nodes as usize, live);
+    assert_eq!(h.live_templates, 2, "the two shipped templates");
+    assert_ne!(mac.with(|s| s.device_id().unwrap()), old_device, "a fresh device id");
+    // The cursor is the NEW hub's: 1225 was dropped, not carried (no 410 needed).
+    assert!(mac.with(|s| s.sync_cursor()).unwrap() <= h.latest_seq);
+    // And the migrated pane order travelled whole.
+    let joiner = Device::fresh("ipad", &hub.url);
+    joiner.join().unwrap();
+    joiner.sync();
+    assert_eq!(joiner.with(|s| s.focus_members()), vec![pins[2], pins[0], pins[1]]);
+    assert_eq!(joiner.count(), live);
+}
+
+/// Join refuses a hub with nothing to adopt — and so cannot block the Mac's seed either
+/// (a joiner's first push would make the log non-empty, refusing every seed after it).
+/// The refusal touches nothing: no backup, no wipe.
+#[test]
+fn join_refuses_an_empty_hub() {
+    let hub = HubProcess::start();
+    let ipad = first_launch("ipad", &hub);
+    let (n, rows) = (ipad.count(), ipad.with(|s| s.outbox_count()));
+    let err = ipad.join().err().expect("refused");
+    assert!(err.contains("nothing to join") && err.contains("seed"), "{err}");
+    assert_eq!(ipad.phase(), SyncPhase::Unconfigured);
+    assert_eq!((ipad.count(), ipad.with(|s| s.outbox_count())), (n, rows));
+    assert!(!ipad.backup_dir().exists(), "not even a backup");
+    assert_eq!(hub.health().latest_seq, 0);
+    // The Mac can still seed it.
+    let mac = Device::fresh("mac", &hub.url);
+    typed(&mac, "the real outline");
+    mac.seed().unwrap();
+}
+
+/// BACKUP FIRST: a Join whose backup cannot be written aborts with the store exactly as it
+/// was — every node, every template, the journal, the phase.
+#[test]
+fn join_is_backup_first() {
+    let hub = HubProcess::start();
+    let _mac = seeded_mac(&hub);
+    let ipad = first_launch("ipad", &hub);
+    let blocker = ipad.dir.path().join("not-a-directory");
+    std::fs::write(&blocker, "a file where the archive folder would go").unwrap();
+    let before = (
+        ipad.count(),
+        ipad.with(|s| s.templates().len()),
+        ipad.with(|s| s.outbox_count()),
+        ipad.with(|s| s.template_outbox_count()),
+    );
+    let bytes = ipad.file_bytes();
+    let err = ipad.join_into(&blocker.join("Archive")).err().expect("refused");
+    assert!(!err.is_empty());
+    assert_eq!(
+        (
+            ipad.count(),
+            ipad.with(|s| s.templates().len()),
+            ipad.with(|s| s.outbox_count()),
+            ipad.with(|s| s.template_outbox_count()),
+        ),
+        before
+    );
+    assert_eq!(ipad.file_bytes(), bytes, "not one byte of the store moved");
+    assert_eq!(ipad.phase(), SyncPhase::Unconfigured);
+}
+
+/// A joiner switched OFF before its first pull, edited, and switched back on: while
+/// JoinPending every commit queues whatever `enabled` says (and nothing is re-offered),
+/// so those edits reach the hub — and nothing from before the join does.
+#[test]
+fn a_joiner_switched_off_before_its_bootstrap_still_syncs_its_edits() {
+    let hub = HubProcess::start();
+    let mac = seeded_mac(&hub);
+    let ipad = first_launch("ipad", &hub);
+    let welcome: Vec<String> = ipad.with(|s| s.snapshot().nodes.iter().map(|n| n.text.clone()).collect());
+    ipad.join().unwrap();
+    ipad.with(|s| s.set_sync_enabled(false).unwrap());
+    let mine: Vec<Uuid> = (0..3).map(|i| typed(&ipad, &format!("typed while off {i}"))).collect();
+    assert_eq!(ipad.with(|s| s.outbox_count()), 3, "queued although off");
+    ipad.with(|s| s.set_sync_enabled(true).unwrap());
+    assert_eq!(ipad.with(|s| s.outbox_count()), 3, "and nothing re-offered on the way back on");
+    ipad.sync(); // the bootstrap
+    ipad.sync(); // the push
+    let on_hub: Vec<String> = hub.snapshot().nodes.iter().map(|n| n.text.clone()).collect();
+    for id in &mine {
+        assert!(hub.snapshot().nodes.iter().any(|n| n.id == *id));
+    }
+    for w in welcome.iter().filter(|w| !w.is_empty()) {
+        assert!(!on_hub.contains(w), "{w:?} from before the join reached the hub");
+    }
+    assert_eq!(hub.health().tombstones, 0);
+    mac.sync();
+    assert_eq!(mac.text(mine[0]).as_deref(), Some("typed while off 0"));
+}
+
+/// A hub RESET (a fresh database, so a new identity) is detected by every device — by a
+/// device whose cursor the new log cannot serve (410, then a snapshot from a different
+/// hub) and by one whose cursor it CAN serve, which before identities silently pulled the
+/// new world's tail onto its old one. Both stop pushing (NeedsAttention), with their edits
+/// still queued. The way out: the Mac leaves and seeds again (the purge drops what it
+/// journalled meanwhile); the iPad leaves and joins again, and converges.
+#[test]
+fn a_hub_reset_is_detected() {
+    let mut hub = HubProcess::start();
+    let mac = seeded_mac(&hub);
+    let ipad = Device::fresh("ipad", &hub.url);
+    ipad.join().unwrap();
+    ipad.sync();
+    assert_eq!(ipad.phase(), SyncPhase::Joined);
+    let first_hub = hub.health().hub_id;
+
+    hub.reset();
+    assert_ne!(hub.health().hub_id, first_hub);
+
+    // The Mac: its cursor is past the new log's end → 410 → a snapshot from another hub.
+    let doomed = mac.with(|s| s.roots()[0]);
+    match mac.try_sync() {
+        Err(CycleError::NeedsAttention(r)) => assert!(r.contains("reset or replaced") && r.contains("seed"), "{r}"),
+        other => panic!("expected NeedsAttention, got {:?}", other.map(|_| ())),
+    }
+    assert_eq!(mac.phase(), SyncPhase::NeedsAttention);
+    let edit = typed(&mac, "typed while stopped");
+    tick();
+    mac.with(|s| s.delete(doomed).unwrap());
+    assert!(matches!(mac.try_sync(), Err(CycleError::NeedsAttention(_))));
+    assert_eq!(hub.health().latest_seq, 0, "a stopped device pushes nothing");
+    assert!(mac.with(|s| s.outbox_count()) > 0, "its edits stay queued");
+
+    // Leave, then Seed again: the purge drops the stopped period's journal.
+    mac.leave();
+    mac.seed().unwrap();
+    mac.sync_until_sent();
+    // Then more work, so the new log runs past the iPad's old cursor.
+    let ipad_cursor = ipad.with(|s| s.sync_cursor().unwrap());
+    while hub.health().latest_seq <= ipad_cursor {
+        typed(&mac, "more on the new hub");
+        mac.sync();
+    }
+    let h = hub.health();
+    assert_eq!(h.tombstones, 0, "the re-seed carried no tombstone");
+    assert!(mac.node(edit).is_some() && mac.node(doomed).is_none());
+
+    // The iPad: the new log CAN serve its cursor — the page names another hub.
+    let unsent = typed(&ipad, "typed on the iPad after the reset");
+    match ipad.try_sync() {
+        Err(CycleError::NeedsAttention(r)) => assert!(r.contains("join it again"), "{r}"),
+        other => panic!("expected NeedsAttention, got {:?}", other.map(|_| ())),
+    }
+    assert!(hub.snapshot().nodes.iter().all(|n| n.id != unsent), "nothing went to the wrong hub");
+    assert!(ipad.node(edit).is_none(), "and nothing of the new world was merged into the old");
+
+    // Leave, then Join again (backup first): it converges on the Mac's world.
+    ipad.leave();
+    let done = ipad.join().unwrap();
+    assert!(done.backup.unwrap().exists());
+    ipad.sync();
+    ipad.sync();
+    assert_eq!(ipad.phase(), SyncPhase::Joined);
+    let mac_nodes: Vec<WireNode> = mac.with(|s| s.snapshot().nodes.iter().map(WireNode::from).collect());
+    assert_eq!(ipad.count(), mac_nodes.len());
+    for n in &mac_nodes {
+        assert_eq!(shape(&ipad.node(n.id).unwrap()), shape(n));
+    }
+}
+
+/// A RESTORE (the same database put back from a backup, so the same identity) is not a
+/// reset: a Seeded and a Joined device alike meet a 410, merge the snapshot — nodes and
+/// templates — and re-offer their whole world, so work the restored hub lost comes back
+/// from the devices that still have it.
+#[test]
+fn a_same_hub_restore_410_re_offers_on_seeded_and_joined() {
+    let mut hub = HubProcess::start();
+    let mac = seeded_mac(&hub);
+    let ipad = Device::fresh("ipad", &hub.url);
+    ipad.join().unwrap();
+    ipad.sync();
+    let saved = hub.save_db();
+    let id = hub.health().hub_id;
+
+    // Work the backup will not have — on both, nodes and templates.
+    let m = typed(&mac, "the Mac's, after the backup");
+    let mt = mac.with(|s| match s.save_template(None, "After", "# after", None).unwrap() {
+        promptflow_tauri_lib::templates::SaveOutcome::Saved { template } => template.id,
+        other => panic!("{other:?}"),
+    });
+    let i = typed(&ipad, "the iPad's, after the backup");
+    let it = ipad.with(|s| match s.save_template(None, "iPad's", "# ipad", None).unwrap() {
+        promptflow_tauri_lib::templates::SaveOutcome::Saved { template } => template.id,
+        other => panic!("{other:?}"),
+    });
+    for _ in 0..2 {
+        mac.sync();
+        ipad.sync();
+    }
+
+    hub.restore_db(&saved);
+    assert_eq!(hub.health().hub_id, id, "a restore is the same hub");
+    assert!(hub.snapshot().nodes.iter().all(|n| n.id != m && n.id != i), "the restore lost them");
+
+    // Both come back before either has pushed (a device that comes back AFTER another
+    // has re-offered into the restored log may find its cursor served — see the 4.2
+    // notes; the other device's re-offer then carries what it had pulled).
+    for dev in [&mac, &ipad] {
+        let c = dev.sync_report(); // 410 → same hub → merge and re-offer
+        assert!(c.come_back_now, "{}", dev.name);
+        assert!(dev.with(|s| s.outbox_count()) > 0, "{}: nodes re-offered", dev.name);
+        assert!(dev.with(|s| s.template_outbox_count()) > 0, "{}: templates re-offered", dev.name);
+    }
+    for dev in [&mac, &ipad] {
+        dev.sync_until_sent();
+    }
+    assert_eq!((mac.phase(), ipad.phase()), (SyncPhase::Seeded, SyncPhase::Joined));
+    let snap = hub.snapshot();
+    for want in [m, i] {
+        assert!(snap.nodes.iter().any(|n| n.id == want), "a node only the devices had is back");
+    }
+    for want in [&mt, &it] {
+        assert!(snap.templates.iter().any(|t| &t.id == want), "a template only the devices had is back");
+    }
+    mac.sync();
+    ipad.sync();
+    assert_eq!(mac.text(i).as_deref(), Some("the iPad's, after the backup"));
+    assert_eq!(ipad.text(m).as_deref(), Some("the Mac's, after the backup"));
+}
+
+/// The configuration EPOCH: a cycle that began before a configuration change (here a
+/// switch off and on again, which leaves the phase Seeded and the store free to push) is
+/// abandoned at its next lock — nothing it had in hand is pushed under the new one. And
+/// the push gate is weighed at push time under the lock: a device that stopped (here
+/// marked NeedsAttention, which moves no epoch) between its pull and its push does not
+/// push.
+#[test]
+fn a_cycle_in_flight_across_configure_is_abandoned() {
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+    let shared = typed(&studio, "from the studio");
+    studio.sync();
+
+    let local = typed(&mac, "queued on the Mac");
+    let mut flipped = false;
+    let r = run_cycle_with(&agent(), &mac.store, &mac.secrets, false, &mut |_| {
+        if !flipped {
+            flipped = true;
+            // Another window switches sync off and on while the pulled page lands.
+            mac.with(|s| {
+                s.set_sync_enabled(false).unwrap();
+                s.set_sync_enabled(true).unwrap();
+            });
+        }
+    });
+    assert!(matches!(r, Err(CycleError::Abandoned)), "{:?}", r.map(|_| ()));
+    assert!(mac.text(shared).is_some(), "the page that landed before the change stands");
+    assert!(hub.snapshot().nodes.iter().all(|n| n.id != local), "nothing was pushed");
+    assert!(mac.with(|s| s.outbox_count()) > 0, "and the queue is intact");
+    mac.sync();
+    assert!(hub.snapshot().nodes.iter().any(|n| n.id == local), "the next cycle sends it");
+
+    // The gate itself, at push time.
+    tick();
+    studio.with(|s| s.set_text(shared, "edited on the studio".into(), None, None, None).unwrap());
+    studio.sync();
+    let later = typed(&mac, "queued again");
+    let r = run_cycle_with(&agent(), &mac.store, &mac.secrets, false, &mut |_| {
+        mac.with(|s| {
+            let e = s.sync_epoch();
+            assert!(s.mark_needs_attention(e, "stopped elsewhere").unwrap());
+        });
+    });
+    assert!(r.is_ok(), "{:?}", r.map(|_| ()));
+    assert!(hub.snapshot().nodes.iter().all(|n| n.id != later), "the gate held the push");
 }

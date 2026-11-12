@@ -11,11 +11,11 @@
 //! than introducing an async runtime into the app process.
 
 use crate::commands::StoreState;
-use crate::store::Store;
+use crate::store::{Configured, PushPermit, Store, SyncMode, SyncPhase, SyncTarget};
 use promptflow_core::wire::{
-    order_parents_first, ChangesResponse, Current, ErrorResponse, Outcome, PushRequest,
-    PushResponse, Reason, SnapshotResponse, TemplateOp, WireOp, CONFIRM_MASS_DELETE_HEADER,
-    PROTOCOL_VERSION,
+    order_parents_first, ChangesResponse, Current, ErrorResponse, HealthResponse, Outcome,
+    PushRequest, PushResponse, Reason, SnapshotResponse, TemplateOp, WireOp,
+    CONFIRM_MASS_DELETE_HEADER, FIELD_SET, PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -31,6 +31,18 @@ pub const DEVICE_KEY: &str = "sync.device_id";
 pub const CURSOR_KEY: &str = "sync.cursor";
 pub const URL_KEY: &str = "sync.url";
 pub const CLIENT_ID_KEY: &str = "sync.access_client_id";
+/// `seed` | `join`: how this store entered sync (see `store::SyncPhase`).
+pub const MODE_KEY: &str = "sync.mode";
+/// "1" once `seed_for_hub` has queued the whole store for an empty hub.
+pub const SEEDED_KEY: &str = "sync.seeded";
+/// "1" once a joiner's first snapshot has landed (`apply_bootstrap`).
+pub const BOOTSTRAPPED_KEY: &str = "sync.bootstrapped";
+/// The `hubId` of the hub this store seeded or joined.
+pub const HUB_ID_KEY: &str = "sync.hub_id";
+/// The configuration epoch (see `Store::sync_epoch`).
+pub const EPOCH_KEY: &str = "sync.epoch";
+/// Set (to the reason) when the hub stopped being the one this store knew.
+pub const ATTENTION_KEY: &str = "sync.attention";
 
 /// Quiet time after the last commit before a cycle runs, so a typing burst is one push
 /// rather than one per keystroke.
@@ -38,7 +50,7 @@ const DEBOUNCE: Duration = Duration::from_secs(2);
 /// Idle poll. v1 has no push channel; a WebSocket ping is the Phase 5 nicety.
 const IDLE_POLL: Duration = Duration::from_secs(30);
 /// Ops per push. Well under Cloudflare's 100 MB body cap with room to spare, and small
-/// enough that a first-configuration seed of a big outline makes visible progress. A
+/// enough that the seed of a big outline makes visible progress. A
 /// batch of very long prompts can still pass the hub's own 32 MiB limit; its 413 halves
 /// the request (`halved`) rather than failing the cycle.
 const PUSH_BATCH: usize = 500;
@@ -81,6 +93,9 @@ pub struct SyncStatus {
     /// Something to know that is not a failure: templates the hub refused (they stay
     /// queued and counted in `pending`), or a hub too old to take templates at all.
     pub notice: Option<String>,
+    /// Set when the hub is not the one this device seeded or joined (NeedsAttention): the
+    /// reason, and the way out. The TopBar indicator shows at once for it.
+    pub attention: Option<String>,
 }
 
 impl Default for SyncStatus {
@@ -94,6 +109,7 @@ impl Default for SyncStatus {
             pending: 0,
             blocked_deletes: None,
             notice: None,
+            attention: None,
         }
     }
 }
@@ -335,25 +351,73 @@ pub mod keychain {
     }
 }
 
-fn load_config(store: &mut Store) -> Option<SyncConfig> {
-    if !store.sync_enabled() {
-        return None;
+/// The two secrets a cycle sends — read from the keychain by the app, handed in by a test.
+#[derive(Debug, Clone, Default)]
+pub struct Secrets {
+    pub bearer: String,
+    pub access_client_secret: String,
+}
+
+impl Secrets {
+    /// This process's own (namespaced) keychain items. Spawns `security` twice, so call it
+    /// OUTSIDE the store lock.
+    pub fn from_keychain() -> Secrets {
+        Secrets {
+            bearer: keychain::read(keychain::Kind::Bearer).unwrap_or_default(),
+            access_client_secret: keychain::read(keychain::Kind::AccessSecret)
+                .unwrap_or_default(),
+        }
     }
-    let url = store.get_setting(URL_KEY)?;
-    if url.is_empty() {
-        return None;
+}
+
+/// Where to send, from the store's settings plus `secrets` — for the Seed and Join
+/// preflights, which run before a mode exists. Refuses an empty URL, a remote one this
+/// process may not reach (`keychain::check_url`), and a missing bearer.
+fn hub_config(store: &mut Store, secrets: &Secrets) -> Result<SyncConfig, String> {
+    let url = store.get_setting(URL_KEY).unwrap_or_default();
+    if url.trim().is_empty() {
+        return Err("set the server URL first".into());
     }
-    if keychain::check_url(&url).is_err() {
-        return None;
+    keychain::check_url(&url)?;
+    if secrets.bearer.is_empty() {
+        return Err("no bearer token is saved for this server — enter it and save first".into());
     }
-    let bearer = keychain::read(keychain::Kind::Bearer)?;
-    let device_id = store.device_id().ok()?;
-    Some(SyncConfig {
-        url: url.trim_end_matches('/').to_string(),
-        device_id,
-        bearer,
+    Ok(SyncConfig {
+        url: url.trim().trim_end_matches('/').to_string(),
+        device_id: store.device_id()?,
+        bearer: secrets.bearer.clone(),
         access_client_id: store.get_setting(CLIENT_ID_KEY).unwrap_or_default(),
-        access_client_secret: keychain::read(keychain::Kind::AccessSecret).unwrap_or_default(),
+        access_client_secret: secrets.access_client_secret.clone(),
+    })
+}
+
+/// What a cycle needs from the store, read under ONE lock at its start: the phase and
+/// the epoch it is valid for, the cursor, the hub this device recorded, and where to
+/// send. Every later lock compares the epoch (see `Store::sync_epoch`).
+struct Begin {
+    phase: SyncPhase,
+    mode: Option<SyncMode>,
+    epoch: i64,
+    cursor: i64,
+    hub_id: Option<String>,
+    attention: Option<String>,
+    cfg: SyncConfig,
+}
+
+fn begin(state: &StoreState, secrets: &Secrets) -> Result<Begin, CycleError> {
+    let mut store = state.lock().unwrap();
+    if !store.sync_enabled() || store.sync_mode().is_none() {
+        return Err(CycleError::NotConfigured);
+    }
+    let cfg = hub_config(&mut store, secrets).map_err(CycleError::Failed)?;
+    Ok(Begin {
+        phase: store.sync_phase(),
+        mode: store.sync_mode(),
+        epoch: store.sync_epoch(),
+        cursor: store.sync_cursor().unwrap_or(0),
+        hub_id: store.sync_hub_id().map(str::to_string),
+        attention: store.sync_attention().map(str::to_string),
+        cfg,
     })
 }
 
@@ -365,17 +429,22 @@ pub fn spawn(app: AppHandle) {
     std::thread::spawn(move || run(app, rx));
 }
 
-fn run(app: AppHandle, rx: Receiver<Nudge>) {
-    let agent = ureq::Agent::config_builder()
+/// One agent with the loop's timeouts — the thread's, and each Seed / Join preflight's.
+pub fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_global(Some(REQUEST_TIMEOUT))
         .build()
-        .new_agent();
+        .new_agent()
+}
+
+fn run(app: AppHandle, rx: Receiver<Nudge>) {
+    let agent = agent();
 
     // Let the windows load before the first cycle, exactly as the auto-archive sweep
     // does — a cold launch has enough to do.
     std::thread::sleep(Duration::from_secs(3));
-    first_configuration(&app);
+    cycle(&app, &agent, false);
 
     loop {
         let mut confirm_mass_delete = false;
@@ -405,56 +474,45 @@ fn run(app: AppHandle, rx: Receiver<Nudge>) {
     }
 }
 
-/// The first time sync is configured on a store that already holds an outline, queue
-/// ALL of it. Guarded by the CURSOR's absence, not by the outbox being empty: the outbox
-/// only ever collects post-configuration edits, so without this the hub would start
-/// empty forever while the Mac showed a healthy "last synced" (test T16).
-pub fn first_configuration(app: &AppHandle) {
-    let Some(state) = app.try_state::<StoreState>() else {
-        return;
-    };
-    let mut store = state.lock().unwrap();
-    if !store.sync_enabled() || store.sync_cursor().is_some() {
-        return;
-    }
-    let queued = store
-        .enqueue_all_live()
-        .and_then(|n| Ok((n, store.enqueue_all_templates()?)));
-    match queued {
-        Ok((n, t)) => tracing_line(
-            app,
-            &format!("sync: queued {n} existing nodes and {t} templates for the hub"),
-        ),
-        Err(e) => tracing_line(app, &format!("sync: could not seed the outbox: {e}")),
-    }
+/// Tell every window the configuration changed (a Seed, a Join, a Leave, a toggle, a
+/// device stopped by a hub it does not know), so a Settings panel left open elsewhere
+/// re-reads its phase instead of offering an action that no longer applies.
+pub fn emit_config(app: &AppHandle) {
+    let _ = app.emit("sync://config", ());
 }
 
-fn tracing_line(app: &AppHandle, msg: &str) {
-    eprintln!("[sync] {msg}");
-    let _ = app.emit("sync://log", msg);
+/// Start the status afresh after a configuration change: a 428 banner or an error from
+/// the old configuration says nothing about the new one.
+pub fn reset_status(app: &AppHandle, configured: bool) {
+    publish(app, |s| {
+        *s = SyncStatus {
+            configured,
+            ..SyncStatus::default()
+        }
+    });
 }
 
 fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
     let Some(state) = app.try_state::<StoreState>() else {
         return;
     };
-
-    // (1) Read what we need under the lock, then RELEASE it before any I/O.
-    let (cfg, cursor) = {
-        let mut store = state.lock().unwrap();
-        match load_config(&mut store) {
-            Some(c) => (c, store.sync_cursor().unwrap_or(0)),
-            None => {
-                publish(app, |s| {
-                    s.configured = false;
-                    s.error = None;
-                    s.blocked_deletes = None;
-                    s.notice = None;
-                });
-                return;
-            }
-        }
+    let configured = {
+        let store = state.lock().unwrap();
+        store.sync_enabled() && store.sync_mode().is_some()
     };
+    if !configured {
+        publish(app, |s| {
+            s.configured = false;
+            s.syncing = false;
+            s.error = None;
+            s.blocked_deletes = None;
+            s.notice = None;
+            s.attention = None;
+        });
+        return;
+    }
+    // The keychain is read OUTSIDE the store lock: it spawns a process.
+    let secrets = Secrets::from_keychain();
     publish(app, |s| {
         s.configured = true;
         s.syncing = true;
@@ -467,16 +525,39 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
     // fresh clock, which wins. (It also means a cycle that pulled and then failed to push
     // has already told every window; the 428 path repeats every cycle until the user
     // confirms, and dropping its deltas would strand the windows for that whole time.)
-    let outcome = run_cycle_with(
-        agent,
-        state.inner(),
-        &cfg,
-        cursor,
-        confirm_mass_delete,
-        &mut |d| emit(app, d),
-    );
-    let notice = match outcome {
-        Ok(c) => c.notice,
+    let outcome = run_cycle_with(agent, state.inner(), &secrets, confirm_mass_delete, &mut |d| {
+        emit(app, d)
+    });
+    let c = match outcome {
+        Ok(c) => c,
+        Err(CycleError::NotConfigured) => {
+            publish(app, |s| {
+                s.configured = false;
+                s.syncing = false;
+            });
+            return;
+        }
+        Err(CycleError::Abandoned) => {
+            // The configuration moved under the cycle; whoever moved it has already
+            // reset the status. Go again under the new one.
+            publish(app, |s| s.syncing = false);
+            nudge(Nudge::Now);
+            return;
+        }
+        Err(CycleError::NeedsAttention(reason)) => {
+            // Every later cycle answers the same without a request; only the FIRST tells
+            // the windows their phase moved.
+            let first = status().attention.is_none();
+            publish(app, |s| {
+                s.syncing = false;
+                s.error = Some(reason.clone());
+                s.attention = Some(reason);
+            });
+            if first {
+                emit_config(app);
+            }
+            return;
+        }
         Err(CycleError::MassDelete) => {
             let pending_deletes = state.lock().unwrap().outbox_delete_count();
             publish(app, |s| {
@@ -501,23 +582,42 @@ fn cycle(app: &AppHandle, agent: &ureq::Agent, confirm_mass_delete: bool) {
         }
     };
 
+    if c.seeded.is_some() || c.bootstrapped {
+        // A phase moved (SeedPending → Seeded, JoinPending → Joined): every panel re-reads.
+        emit_config(app);
+    }
+    if c.come_back_now {
+        nudge(Nudge::Now);
+    }
     let pending = state.lock().unwrap().pending_count();
     publish(app, |s| {
         s.syncing = false;
         s.failures = 0;
         s.error = None;
+        s.attention = None;
         s.blocked_deletes = None;
         s.last_synced_at = Some(promptflow_core::model::now_ms());
         s.pending = pending;
-        s.notice = notice;
+        s.notice = c.notice;
     });
 }
 
 /// What a cycle can fail with. The mass-delete case is separate because it is not an
-/// error the user should retry — it needs a decision from them.
+/// error the user should retry — it needs a decision from them; so is a hub this device
+/// does not recognise, which needs them to leave sync and seed or join again.
+#[derive(Debug)]
 pub enum CycleError {
+    /// Sync is switched off, or this store has no mode (it has not seeded or joined).
+    NotConfigured,
     MassDelete,
     Failed(String),
+    /// The hub answering is not the one this device seeded or joined — its database was
+    /// reset or replaced. Recorded (the phase is NeedsAttention), and nothing more is
+    /// pulled or pushed until the user leaves sync.
+    NeedsAttention(String),
+    /// The configuration changed (Seed, Join, Leave, a switch) while this cycle was in
+    /// flight. Nothing it fetched after that point was applied; nothing was pushed.
+    Abandoned,
 }
 
 /// What a cycle that did not fail hands back.
@@ -532,6 +632,15 @@ pub struct Cycle {
     pub pages: usize,
     /// How many times a 413 halved the push.
     pub halvings: usize,
+    /// There is more to do right away: a full push batch, rows deferred or cut by a 413,
+    /// a snapshot just merged, a joiner's bootstrap just landed. The DESKTOP thread
+    /// answers it with `nudge(Now)`; a caller without that thread (a test, the mobile loop
+    /// to come) simply runs another cycle.
+    pub come_back_now: bool,
+    /// This cycle seeded the hub: that many nodes were queued for it (SeedPending).
+    pub seeded: Option<usize>,
+    /// This cycle was a joiner's bootstrap and nothing else (JoinPending).
+    pub bootstrapped: bool,
 }
 
 /// ONE sync cycle: pull → apply → push → apply the repairs that came back.
@@ -547,14 +656,11 @@ pub struct Cycle {
 pub fn run_cycle(
     agent: &ureq::Agent,
     state: &StoreState,
-    cfg: &SyncConfig,
-    cursor: i64,
+    secrets: &Secrets,
     confirm_mass_delete: bool,
 ) -> Result<Cycle, (CycleError, Vec<crate::store::Delta>)> {
     let mut deltas = Vec::new();
-    let r = run_cycle_with(agent, state, cfg, cursor, confirm_mass_delete, &mut |d| {
-        deltas.push(d)
-    });
+    let r = run_cycle_with(agent, state, secrets, confirm_mass_delete, &mut |d| deltas.push(d));
     match r {
         Ok(mut c) => {
             c.deltas = deltas;
@@ -568,39 +674,75 @@ pub fn run_cycle(
 /// committed — after each pulled page, after a snapshot, after the push's repairs — and
 /// always with the store lock RELEASED, so the callback may take it. It emits nothing
 /// itself; the app's callback broadcasts.
+///
+/// What it does depends on the phase it begins in (`Store::sync_phase`):
+/// SeedPending weighs the hub and seeds it, then carries on as Seeded; JoinPending fetches
+/// the snapshot, lands it (`apply_bootstrap`) and returns WITHOUT pushing; Seeded and
+/// Joined run the ordinary pull → push; NeedsAttention does nothing at all. The epoch is
+/// captured with the cursor and compared at every later lock: if the configuration moved
+/// in between, the cycle is abandoned before it applies anything else.
 pub fn run_cycle_with(
     agent: &ureq::Agent,
     state: &StoreState,
-    cfg: &SyncConfig,
-    cursor: i64,
+    secrets: &Secrets,
     confirm_mass_delete: bool,
     on_delta: &mut dyn FnMut(crate::store::Delta),
 ) -> Result<Cycle, CycleError> {
     let mut out = Cycle::default();
+    let mut b = begin(state, secrets)?;
+    match b.phase {
+        SyncPhase::Unconfigured => return Err(CycleError::NotConfigured),
+        SyncPhase::NeedsAttention => {
+            return Err(CycleError::NeedsAttention(b.attention.clone().unwrap_or_default()))
+        }
+        SyncPhase::JoinPending => return bootstrap(agent, state, &b, out, on_delta),
+        SyncPhase::SeedPending => {
+            out.seeded = Some(seed_step(agent, state, &b)?);
+            // The seed re-minted the device id and dropped the old cursor: read them again,
+            // at the same epoch, and go on as a Seeded device.
+            let again = begin(state, secrets)?;
+            if again.epoch != b.epoch || again.phase != SyncPhase::Seeded {
+                return Err(CycleError::Abandoned);
+            }
+            b = again;
+        }
+        SyncPhase::Seeded | SyncPhase::Joined => {}
+    }
+    let cfg = &b.cfg;
+
     // (2) PULL — no lock held — and (3) APPLY, page by page. Each page lands in one lock
     // and one SQLite transaction with ITS cursor, so a crash mid-way resumes where it
     // stopped. While the hub says there is more, pull again at once: a device that fell
     // behind catches up in one cycle, in pages small enough to read.
-    let mut cursor = cursor;
+    let mut cursor = b.cursor;
     loop {
         let pulled = match get_changes(agent, cfg, cursor) {
             Ok(r) => r,
-            Err(SyncError::Gone) => return recover_from_snapshot(agent, state, cfg, out, on_delta),
+            Err(SyncError::Gone) => return recover_from_snapshot(agent, state, &b, out, on_delta),
             Err(e) => return Err(CycleError::Failed(e.to_string())),
         };
+        if !same_hub(b.hub_id.as_deref(), pulled.hub_id.as_deref()) {
+            return stop_for_unknown_hub(state, &b, pulled.hub_id.as_deref());
+        }
         out.pages += 1;
         if !pulled.ops.is_empty() || !pulled.template_ops.is_empty() || pulled.latest_seq != cursor
         {
             let ops: Vec<WireOp> = pulled.ops.into_iter().map(|e| e.op).collect();
             let template_ops: Vec<TemplateOp> =
                 pulled.template_ops.into_iter().map(|e| e.op).collect();
-            let applied = state.lock().unwrap().apply_remote_with_templates(
-                &ops,
-                &template_ops,
-                Some(pulled.latest_seq),
-                &[],
-                &[],
-            );
+            let applied = {
+                let mut store = state.lock().unwrap();
+                if store.sync_epoch() != b.epoch {
+                    return Err(CycleError::Abandoned);
+                }
+                store.apply_remote_with_templates(
+                    &ops,
+                    &template_ops,
+                    Some(pulled.latest_seq),
+                    &[],
+                    &[],
+                )
+            };
             match applied {
                 Ok(d) => on_delta(d),
                 Err(e) => return Err(CycleError::Failed(e)),
@@ -615,10 +757,17 @@ pub fn run_cycle_with(
         }
     }
 
-    // (4) Snapshot both outboxes under the lock, release, PUSH. A cycle with nodes OR
-    // templates to send pushes; one with neither is done.
-    let (batch, pending, template_rows, templates_queued) = {
+    // (4) Under the lock: the PUSH GATE — a permit only `Store::may_push` can mint, and
+    // only for a Seeded or Joined store that is switched on — then both outboxes. Release,
+    // and PUSH. A cycle with nodes OR templates to send pushes; one with neither is done.
+    let (permit, batch, pending, template_rows, templates_queued) = {
         let store = state.lock().unwrap();
+        if store.sync_epoch() != b.epoch {
+            return Err(CycleError::Abandoned);
+        }
+        let Some(permit) = store.may_push() else {
+            return Ok(out);
+        };
         let read = store.outbox_batch(PUSH_BATCH).and_then(|b| {
             Ok((
                 b,
@@ -628,7 +777,7 @@ pub fn run_cycle_with(
             ))
         });
         match read {
-            Ok(r) => r,
+            Ok((b, p, t, q)) => (permit, b, p, t, q),
             Err(e) => return Err(CycleError::Failed(e)),
         }
     };
@@ -648,7 +797,7 @@ pub fn run_cycle_with(
         return Ok(out);
     }
     let response = loop {
-        match push(agent, cfg, &node_ops, &template_ops, confirm_mass_delete) {
+        match push(agent, cfg, &permit, &node_ops, &template_ops, confirm_mass_delete) {
             Ok(r) => break r,
             // Over the hub's body limit: send the first half and leave the rest queued.
             // `node_ops` is parents-first, so a prefix never strands a child its parent
@@ -667,6 +816,12 @@ pub fn run_cycle_with(
             Err(e) => return Err(CycleError::Failed(e.to_string())),
         }
     };
+    // The pull named the right hub a moment ago; a push answered by a different one (it
+    // was swapped in between) has landed somewhere this device does not belong. Apply
+    // nothing of it — the queue stays as it was — and stop.
+    if !same_hub(b.hub_id.as_deref(), response.hub_id.as_deref()) {
+        return stop_for_unknown_hub(state, &b, response.hub_id.as_deref());
+    }
     let shipped = node_ops.len();
     let shipped_templates = template_ops.len();
 
@@ -704,6 +859,9 @@ pub fn run_cycle_with(
     let template_clear = answers.clear;
     let applied = {
         let mut store = state.lock().unwrap();
+        if store.sync_epoch() != b.epoch {
+            return Err(CycleError::Abandoned);
+        }
         store
             .apply_remote_with_templates(&repairs, &answers.repairs, None, &clear, &template_clear)
             .and_then(|d| {
@@ -723,13 +881,187 @@ pub fn run_cycle_with(
     // CLEARED one: a hub that cannot take them (too old, or refusing one) answers the
     // same way every time, and "rows remain → go again" would then upload the same bytes
     // back to back forever. The idle poll retries those.
-    if come_back_now(
+    out.come_back_now = come_back_now(
         (batch.len(), shipped),
         (template_rows.len(), shipped_templates, template_clear.len()),
-    ) {
-        nudge(Nudge::Now);
-    }
+    );
     Ok(out)
+}
+
+/// Whether an answer came from the hub this device seeded or joined. Strict: a device
+/// with no recorded hub, or an answer naming none (a hub that predates identities, put
+/// back in place of a newer one), never matches.
+fn same_hub(recorded: Option<&str>, answer: Option<&str>) -> bool {
+    recorded.is_some() && recorded == answer
+}
+
+/// Why a device stopped: what the hub did, and the way out for THIS device's mode.
+fn unknown_hub_reason(mode: Option<SyncMode>, answer: Option<&str>) -> String {
+    let what = if answer.is_none() {
+        "no longer says which hub it is (an older build may have replaced it)"
+    } else {
+        "is not the hub this device synced with — its database was reset or replaced"
+    };
+    let way_out = match mode {
+        Some(SyncMode::Join) => "Leave sync, then join it again",
+        _ => "Leave sync, then seed it again from this Mac once it is empty",
+    };
+    format!(
+        "The server at this address {what}. Sync has stopped here, so nothing goes into an \
+         outline this device does not belong to. {way_out}."
+    )
+}
+
+/// Record NeedsAttention (at the cycle's epoch) and stop the cycle.
+fn stop_for_unknown_hub(
+    state: &StoreState,
+    b: &Begin,
+    answer: Option<&str>,
+) -> Result<Cycle, CycleError> {
+    let reason = unknown_hub_reason(b.mode, answer);
+    match state.lock().unwrap().mark_needs_attention(b.epoch, &reason) {
+        Ok(true) => Err(CycleError::NeedsAttention(reason)),
+        Ok(false) => Err(CycleError::Abandoned),
+        Err(e) => Err(CycleError::Failed(e)),
+    }
+}
+
+/// Whether a hub may be SEEDED. The refusals never suggest Join: a seed refused because
+/// the hub holds data is exactly the moment a Join would wipe this Mac — the only good
+/// copy — and replace it with whatever the hub holds.
+///
+/// The test is `latestSeq == 0` — an empty LOG, not merely no live nodes. A hub holding
+/// only tombstones must stay refused: each of the seeder's ids it holds a tombstone for
+/// would come back as the losing upsert's `current`, and the merge would delete this
+/// Mac's own node.
+pub fn seedable(h: &HealthResponse) -> Result<(), String> {
+    if h.latest_seq != 0 {
+        return Err(format!(
+            "the hub already holds data ({} live, {} tombstones, seq {}): reset its database before seeding",
+            h.live_nodes, h.tombstones, h.latest_seq
+        ));
+    }
+    if h.field_set < FIELD_SET || h.hub_id.is_none() {
+        return Err(format!(
+            "the hub is older than this app (fieldSet {} < {FIELD_SET}): redeploy it first",
+            h.field_set
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a hub may be JOINED: it holds an outline to adopt (a joiner of an empty hub
+/// would also stop the Mac ever seeding it, since its first push makes the log non-empty)
+/// and it is current.
+pub fn joinable(h: &HealthResponse) -> Result<(), String> {
+    if h.field_set < FIELD_SET || h.hub_id.is_none() {
+        return Err(format!(
+            "the hub is older than this app (fieldSet {} < {FIELD_SET}): redeploy it first",
+            h.field_set
+        ));
+    }
+    if h.live_nodes == 0 {
+        return Err("nothing to join: the hub holds no outline yet — seed it from the Mac first".into());
+    }
+    Ok(())
+}
+
+/// The SeedPending step: weigh the hub with NO lock held, then seed under the lock.
+fn seed_step(agent: &ureq::Agent, state: &StoreState, b: &Begin) -> Result<usize, CycleError> {
+    let health = get_health(agent, &b.cfg).map_err(CycleError::Failed)?;
+    seedable(&health).map_err(CycleError::Failed)?;
+    let hub_id = health.hub_id.as_deref().unwrap_or_default();
+    match state.lock().unwrap().seed_for_hub(b.epoch, hub_id) {
+        Ok(Some(n)) => Ok(n),
+        Ok(None) => Err(CycleError::Abandoned),
+        Err(e) => Err(CycleError::Failed(e)),
+    }
+}
+
+/// The JoinPending step: the snapshot with NO lock held, then `apply_bootstrap` under it.
+/// Never pushes in the same cycle — whatever the user typed since the wipe goes up on the
+/// next one, against the outline it now sits in.
+fn bootstrap(
+    agent: &ureq::Agent,
+    state: &StoreState,
+    b: &Begin,
+    mut out: Cycle,
+    on_delta: &mut dyn FnMut(crate::store::Delta),
+) -> Result<Cycle, CycleError> {
+    let snap = get_snapshot(agent, &b.cfg).map_err(CycleError::Failed)?;
+    let applied = state.lock().unwrap().apply_bootstrap(b.epoch, &snap);
+    match applied {
+        Ok(Some(d)) => on_delta(d),
+        Ok(None) => return Err(CycleError::Abandoned),
+        Err(e) => return Err(CycleError::Failed(e)),
+    }
+    out.bootstrapped = true;
+    out.come_back_now = true;
+    Ok(out)
+}
+
+/// The preflight a Seed button runs before it configures anything: the same weighing as
+/// the cycle's, so a refused seed is said at once and leaves the store untouched. The
+/// cycle weighs the hub again before it seeds.
+pub fn configure_seed(
+    agent: &ureq::Agent,
+    state: &StoreState,
+    secrets: &Secrets,
+    expected: SyncPhase,
+) -> Result<(), String> {
+    let cfg = hub_config(&mut state.lock().unwrap(), secrets)?;
+    seedable(&get_health(agent, &cfg)?)?;
+    state
+        .lock()
+        .unwrap()
+        .configure_sync(expected, SyncTarget::Seed)
+        .map(|_| ())
+}
+
+/// What a Join's confirmation states: both counts, and where the backup goes.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinPreview {
+    pub hub_nodes: i64,
+    pub hub_templates: i64,
+    pub local_nodes: usize,
+    pub local_templates: usize,
+}
+
+/// The Join confirmation's numbers — and its refusals, before anyone is asked anything.
+pub fn join_preview(
+    agent: &ureq::Agent,
+    state: &StoreState,
+    secrets: &Secrets,
+) -> Result<JoinPreview, String> {
+    let cfg = hub_config(&mut state.lock().unwrap(), secrets)?;
+    let health = get_health(agent, &cfg)?;
+    joinable(&health)?;
+    let store = state.lock().unwrap();
+    Ok(JoinPreview {
+        hub_nodes: health.live_nodes,
+        hub_templates: health.live_templates,
+        local_nodes: store.node_count(),
+        local_templates: store.templates().len(),
+    })
+}
+
+/// Join: weigh the hub again (NO lock held) — refusing one with nothing to adopt — then,
+/// under the lock, the backup-first wipe (`Store::configure_sync`). The first cycle after
+/// it fetches the snapshot.
+pub fn configure_join(
+    agent: &ureq::Agent,
+    state: &StoreState,
+    secrets: &Secrets,
+    expected: SyncPhase,
+    backup_dir: &std::path::Path,
+) -> Result<Configured, String> {
+    let cfg = hub_config(&mut state.lock().unwrap(), secrets)?;
+    joinable(&get_health(agent, &cfg)?)?;
+    state
+        .lock()
+        .unwrap()
+        .configure_sync(expected, SyncTarget::Join { backup_dir })
 }
 
 /// Whether a push leaves work that should go at once rather than at the next poll.
@@ -745,20 +1077,26 @@ fn come_back_now(nodes: (usize, usize), templates: (usize, usize, usize)) -> boo
     more_nodes || more_templates
 }
 
-/// The 410 path: the hub cannot serve our cursor (v1: only reachable if it was restored
-/// from a backup). Re-bootstrap from the snapshot, merged through the SAME apply path — a
-/// snapshot is just a very large pull — templates included.
+/// The 410 path: the hub cannot serve our cursor. Only a hub whose log no longer covers
+/// it does that — and since a RESET hub now names a new identity, a 410 from the SAME hub
+/// means one restored from a backup. Re-bootstrap from the snapshot, merged through the
+/// SAME apply path — a snapshot is just a very large pull — templates included, and
+/// re-offer this device's whole world; that holds for a Seeded and a Joined device alike.
+/// A snapshot from a DIFFERENT hub (or none) stops the device instead.
 fn recover_from_snapshot(
     agent: &ureq::Agent,
     state: &StoreState,
-    cfg: &SyncConfig,
-    out: Cycle,
+    b: &Begin,
+    mut out: Cycle,
     on_delta: &mut dyn FnMut(crate::store::Delta),
 ) -> Result<Cycle, CycleError> {
-    let snap = match get_snapshot(agent, cfg) {
+    let snap = match get_snapshot(agent, &b.cfg) {
         Ok(s) => s,
         Err(e) => return Err(CycleError::Failed(e)),
     };
+    if !same_hub(b.hub_id.as_deref(), snap.hub_id.as_deref()) {
+        return stop_for_unknown_hub(state, b, snap.hub_id.as_deref());
+    }
     let ops: Vec<WireOp> = snap.nodes.into_iter().map(WireOp::upsert).collect();
     let template_ops: Vec<TemplateOp> = snap
         .templates
@@ -771,17 +1109,21 @@ fn recover_from_snapshot(
     // templates alike — would never be offered to the hub again, and the first time any
     // device touched one of those rows its older copy would win. Both ends would show a
     // healthy "last synced" throughout. So `apply_snapshot` re-offers everything, in the
-    // SAME transaction as the cursor: a failure leaves no cursor, and the next cycle meets
-    // the 410 again.
-    let applied = state
-        .lock()
-        .unwrap()
-        .apply_snapshot(&ops, &template_ops, snap.latest_seq);
+    // SAME transaction as the cursor: a failure leaves no cursor — and no merge either, so
+    // there are no deltas a window could have missed — and the next cycle meets the 410
+    // again.
+    let applied = {
+        let mut store = state.lock().unwrap();
+        if store.sync_epoch() != b.epoch {
+            return Err(CycleError::Abandoned);
+        }
+        store.apply_snapshot(&ops, &template_ops, snap.latest_seq)
+    };
     match applied {
         Ok(delta) => on_delta(delta),
         Err(e) => return Err(CycleError::Failed(e)),
     }
-    nudge(Nudge::Now);
+    out.come_back_now = true;
     Ok(out)
 }
 
@@ -1024,6 +1366,15 @@ fn read_reply<T: serde::de::DeserializeOwned>(
         .read_json::<T>()
 }
 
+fn get_health(agent: &ureq::Agent, cfg: &SyncConfig) -> Result<HealthResponse, String> {
+    let mut req = agent.get(&format!("{}/v1/health", cfg.url));
+    for (k, v) in auth_headers(cfg) {
+        req = req.header(k, &v);
+    }
+    let mut res = req.call().map_err(transport)?;
+    read_reply::<HealthResponse>(&mut res).map_err(|e| format!("could not read the hub's health: {e}"))
+}
+
 fn get_snapshot(agent: &ureq::Agent, cfg: &SyncConfig) -> Result<SnapshotResponse, String> {
     let mut req = agent.get(&format!("{}/v1/snapshot", cfg.url));
     for (k, v) in auth_headers(cfg) {
@@ -1037,6 +1388,7 @@ fn get_snapshot(agent: &ureq::Agent, cfg: &SyncConfig) -> Result<SnapshotRespons
 fn push(
     agent: &ureq::Agent,
     cfg: &SyncConfig,
+    _permit: &PushPermit,
     ops: &[WireOp],
     template_ops: &[TemplateOp],
     confirm_mass_delete: bool,

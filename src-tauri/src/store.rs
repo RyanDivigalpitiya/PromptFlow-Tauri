@@ -209,6 +209,122 @@ fn split_ranges(ranges: &[i64], at: i64) -> (Vec<i64>, Vec<i64>) {
     (head, tail)
 }
 
+// MARK: - Sync phases
+
+/// How a store entered the sync world (`sync.mode`). Chosen once, from Unconfigured, and
+/// fixed until the user leaves sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncMode {
+    /// This device's outline becomes the hub's. Only the Mac seeds, and only an empty hub.
+    Seed,
+    /// This device adopts the hub's outline, its own wiped (backup first).
+    Join,
+}
+
+impl SyncMode {
+    pub fn raw(self) -> &'static str {
+        match self {
+            SyncMode::Seed => "seed",
+            SyncMode::Join => "join",
+        }
+    }
+
+    pub fn from_raw(s: &str) -> Option<SyncMode> {
+        match s {
+            "seed" => Some(SyncMode::Seed),
+            "join" => Some(SyncMode::Join),
+            _ => None,
+        }
+    }
+}
+
+/// Where a store stands with the hub — derived from the cached `sync.*` settings, never
+/// stored as such. `enabled` is orthogonal: a configured device switched off keeps its
+/// phase.
+///
+/// | Phase | Settings | May push | Its next cycle |
+/// |---|---|---|---|
+/// | Unconfigured | no `sync.mode` | – | nothing (not configured) |
+/// | SeedPending | mode=seed, no `sync.seeded` | no | weigh the hub, then `seed_for_hub`, then a normal cycle |
+/// | Seeded | mode=seed, seeded=1 | yes | normal |
+/// | JoinPending | mode=join, no `sync.bootstrapped` | no | the snapshot ONLY (`apply_bootstrap`), then straight back |
+/// | Joined | mode=join, bootstrapped=1 | yes | normal |
+/// | NeedsAttention | a mode, and `sync.attention` | no | nothing: the hub is not the one it knew |
+///
+/// There is deliberately no "enabled with no mode" phase: every pre-4.2 store reads as
+/// Unconfigured, and has to Seed or Join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncPhase {
+    Unconfigured,
+    SeedPending,
+    Seeded,
+    JoinPending,
+    Joined,
+    NeedsAttention,
+}
+
+/// The cached `sync.*` settings (see `Store::refresh_sync`).
+#[derive(Debug, Clone, Default)]
+struct SyncState {
+    enabled: bool,
+    mode: Option<SyncMode>,
+    seeded: bool,
+    bootstrapped: bool,
+    epoch: i64,
+    hub_id: Option<String>,
+    attention: Option<String>,
+}
+
+/// Permission to push, minted ONLY by `Store::may_push` (the field is private to this
+/// module) and required by `sync::push` — so no path through the loop can reach the hub
+/// with a push from a store that may not make one.
+#[derive(Debug)]
+pub struct PushPermit(());
+
+/// Where `configure_sync` moves a store.
+pub enum SyncTarget<'a> {
+    Seed,
+    /// `backup_dir` receives `pre-join-<ts>.json` before anything is wiped.
+    Join { backup_dir: &'a std::path::Path },
+    Leave,
+}
+
+/// What a configuration change hands back: the wipe's delta and the backup it wrote
+/// (Join only).
+#[derive(Debug, Default)]
+pub struct Configured {
+    pub delta: Option<Delta>,
+    pub backup: Option<std::path::PathBuf>,
+}
+
+/// `configure_sync`'s compare-and-set failure.
+pub const CHANGED_ELSEWHERE: &str = "sync was changed in another window — look again";
+const ALREADY_CONFIGURED: &str = "this device is already set up to sync — leave sync first";
+/// An import while JoinPending.
+pub const JOINING: &str = "joining — waiting for the hub; import once its outline has arrived";
+
+/// Whether a launch may write the welcome outline into an EMPTY store: only one that was
+/// never configured (no mode AND no server URL — an empty store with a hub behind it is a
+/// device waiting to be filled, not a first launch), and never on mobile, which only ever
+/// joins and starts empty.
+pub fn welcome_seed_allowed(
+    is_empty: bool,
+    mode: Option<SyncMode>,
+    url: Option<&str>,
+    mobile: bool,
+) -> bool {
+    is_empty && !mobile && mode.is_none() && url.is_none_or(|u| u.trim().is_empty())
+}
+
+/// Whether the auto-archive sweep may run: the user's toggle (on unless "0"), and never
+/// on a store that JOINED — the seeding Mac is the only archiver, and a joiner's sweep is
+/// what mass-deleted the adopted outline in the August bootstrap.
+pub fn auto_archive_allowed(setting: Option<&str>, mode: Option<SyncMode>) -> bool {
+    setting != Some("0") && mode != Some(SyncMode::Join)
+}
+
 // MARK: - Store
 
 pub struct Store {
@@ -220,10 +336,11 @@ pub struct Store {
     redo_stack: Vec<UndoEntry>,
     tx: Option<TxData>,
     db: Connection,
-    /// Whether every commit also queues its changes for the hub. Read from the
-    /// `settings` table at open and updated when the user configures sync — one flag so
-    /// no mutation has to know sync exists.
-    sync_enabled: bool,
+    /// The sync settings that decide what a commit queues and what the loop may do — the
+    /// phase (see `SyncPhase`), `enabled` and the epoch. Read from the `settings` table at
+    /// open and re-read whenever a `sync.*` key is written, so no mutation has to ask
+    /// SQLite whether sync exists.
+    sync: SyncState,
 }
 
 impl Store {
@@ -238,10 +355,10 @@ impl Store {
             redo_stack: Vec::new(),
             tx: None,
             db,
-            sync_enabled: false,
+            sync: SyncState::default(),
         };
         store.rebuild_index();
-        store.sync_enabled = store.get_setting(crate::sync::ENABLED_KEY).as_deref() == Some("1");
+        store.refresh_sync();
         Ok(store)
     }
 
@@ -419,14 +536,14 @@ impl Store {
     /// the first non-empty pull, so a configure→seed→disable sequence would journal
     /// nothing under a cursor test and the hole would reopen exactly where it bit.
     fn journal_deletes(&self) -> bool {
-        !self.sync_enabled
+        !self.enqueues()
             && self
                 .get_setting(crate::sync::URL_KEY)
                 .is_some_and(|u| !u.is_empty())
     }
 
     fn commit(&mut self, coalesce: Option<CoalesceKey>) -> Result<Delta, String> {
-        let enqueue = self.sync_enabled;
+        let enqueue = self.enqueues();
         self.commit_with(coalesce, Vec::new(), enqueue)
     }
 
@@ -544,11 +661,12 @@ impl Store {
         // AND move the tree without bumping `rev` or emitting a delta — a silent,
         // permanent divergence between the store and every window.
         let journal_deletes = self.journal_deletes();
+        let enqueue = self.enqueues();
         if let Err(e) = persist::apply_plan(
             &mut self.db,
             persist::ApplyPlan::local(
                 images.iter().map(|(id, r)| (*id, r.as_ref())).collect(),
-                self.sync_enabled,
+                enqueue,
                 journal_deletes,
             ),
         ) {
@@ -580,11 +698,12 @@ impl Store {
         );
         // Persist before mutating — see the note in `undo`.
         let journal_deletes = self.journal_deletes();
+        let enqueue = self.enqueues();
         if let Err(e) = persist::apply_plan(
             &mut self.db,
             persist::ApplyPlan::local(
                 images.iter().map(|(id, r)| (*id, r.as_ref())).collect(),
-                self.sync_enabled,
+                enqueue,
                 journal_deletes,
             ),
         ) {
@@ -1981,6 +2100,12 @@ impl Store {
     /// data), is reachable from no root, and a walk left it behind — alive, invisible, and
     /// still offered to the hub. That was the shape of bug #11's surviving islands.
     pub fn replace_all(&mut self, recs: Vec<NodeRec>) -> Result<Delta, String> {
+        // A device waiting for its first pull after a Join holds only what the user typed
+        // since the wipe; an import here would mint a second copy of an outline the hub is
+        // about to hand over, and the gate would push both (August link 5).
+        if self.sync_phase() == SyncPhase::JoinPending {
+            return Err(JOINING.into());
+        }
         self.begin();
         let all: Vec<Uuid> = self.nodes.keys().copied().collect();
         for id in all {
@@ -2013,36 +2138,407 @@ impl Store {
     // MARK: Sync (see `sync.rs` for the loop that drives all of this)
 
     pub fn sync_enabled(&self) -> bool {
-        self.sync_enabled
+        self.sync.enabled
     }
 
-    /// Turn queueing on or off.
-    ///
-    /// Turning it ON always re-queues every live node, not only the first time. While it
-    /// was off nothing was queued at all, so an afternoon of edits and deletes exists
-    /// nowhere but here — and the outbox, being a queue of pending work rather than a log,
-    /// cannot say what was missed. Re-offering the whole store is the only thing that can:
-    /// it is idempotent by construction (the hub writes nothing where a merged result
-    /// equals what it holds, so a converged re-push costs no oplog entry and no sequence),
-    /// and without it the panel reports a healthy "last synced, 0 pending" over an outline
-    /// the hub stopped hearing about.
-    ///
-    /// DELETES made while it was off are the part a queue of what exists cannot express,
-    /// which is why they were journalled as they happened (`journal_deletes`, for nodes and
-    /// templates alike) and are already waiting in the outboxes.
-    ///
-    /// Templates are re-offered the same way and for the same reason: a save while sync
-    /// was off queued nothing. (An unchanged one costs the hub nothing — an identical
-    /// re-push is `applied` with no write and no echo.)
-    pub fn set_sync_enabled(&mut self, on: bool) -> Result<(), String> {
-        let was = self.sync_enabled;
-        self.sync_enabled = on;
-        self.set_setting(crate::sync::ENABLED_KEY, if on { "1" } else { "0" })?;
-        if on && !was {
-            self.enqueue_all_live()?;
-            self.enqueue_all_templates()?;
+    /// Re-read every `sync.*` setting the phase depends on.
+    fn refresh_sync(&mut self) {
+        use crate::sync::{
+            ATTENTION_KEY, BOOTSTRAPPED_KEY, ENABLED_KEY, EPOCH_KEY, HUB_ID_KEY, MODE_KEY,
+            SEEDED_KEY,
+        };
+        let get = |k: &str| self.get_setting(k).filter(|v| !v.is_empty());
+        self.sync = SyncState {
+            enabled: get(ENABLED_KEY).as_deref() == Some("1"),
+            mode: get(MODE_KEY).as_deref().and_then(SyncMode::from_raw),
+            seeded: get(SEEDED_KEY).as_deref() == Some("1"),
+            bootstrapped: get(BOOTSTRAPPED_KEY).as_deref() == Some("1"),
+            epoch: get(EPOCH_KEY).and_then(|v| v.parse().ok()).unwrap_or(0),
+            hub_id: get(HUB_ID_KEY),
+            attention: get(ATTENTION_KEY),
+        };
+    }
+
+    pub fn sync_mode(&self) -> Option<SyncMode> {
+        self.sync.mode
+    }
+
+    /// Where this store stands — see `SyncPhase`. `enabled` is NOT part of it: a
+    /// configured device switched off keeps its phase and picks up where it left off.
+    pub fn sync_phase(&self) -> SyncPhase {
+        match self.sync.mode {
+            None => SyncPhase::Unconfigured,
+            Some(_) if self.sync.attention.is_some() => SyncPhase::NeedsAttention,
+            Some(SyncMode::Seed) if self.sync.seeded => SyncPhase::Seeded,
+            Some(SyncMode::Seed) => SyncPhase::SeedPending,
+            Some(SyncMode::Join) if self.sync.bootstrapped => SyncPhase::Joined,
+            Some(SyncMode::Join) => SyncPhase::JoinPending,
         }
+    }
+
+    /// Bumped by every change of configuration — Seed, Join, Leave, a switch on or off.
+    /// A sync cycle captures it with its cursor and abandons itself at its next lock if it
+    /// moved, so nothing it fetched for the OLD configuration lands in the new one.
+    pub fn sync_epoch(&self) -> i64 {
+        self.sync.epoch
+    }
+
+    /// The identity of the hub this store seeded or joined (`hubId`), once it has.
+    pub fn sync_hub_id(&self) -> Option<&str> {
+        self.sync.hub_id.as_deref()
+    }
+
+    /// Why this store stopped syncing, in NeedsAttention.
+    pub fn sync_attention(&self) -> Option<&str> {
+        self.sync.attention.as_deref()
+    }
+
+    /// The ONLY way to obtain a `PushPermit`, and `sync::push` cannot run without one:
+    /// switched on, and Seeded or Joined. A device whose seed has not run, whose first
+    /// pull after a Join has not landed, or whose hub is not the one it knew, never pushes.
+    pub fn may_push(&self) -> Option<PushPermit> {
+        (self.sync.enabled && matches!(self.sync_phase(), SyncPhase::Seeded | SyncPhase::Joined))
+            .then_some(PushPermit(()))
+    }
+
+    /// Whether switching sync back on re-offers the whole store. Only once its first
+    /// exchange with the hub is done: a pending seed enqueues everything itself, and a
+    /// pending join must offer nothing but what the user typed since the wipe.
+    fn may_offer(&self) -> bool {
+        matches!(self.sync_phase(), SyncPhase::Seeded | SyncPhase::Joined)
+    }
+
+    /// Whether a commit queues its changes. Any configured device that is switched on —
+    /// and a JoinPending device ALWAYS, switched on or off: its store was just wiped, so
+    /// every row in it is the user's own work since, and the push gate holds the queue
+    /// until the bootstrap has landed. (Switched off and not queueing, those edits would
+    /// exist nowhere but here, and JoinPending never re-offers.)
+    fn enqueues(&self) -> bool {
+        (self.sync.enabled && self.sync.mode.is_some())
+            || self.sync_phase() == SyncPhase::JoinPending
+    }
+
+    /// Turn sync on or off for a configured store. Bumps the epoch, so a cycle in flight
+    /// across the switch is abandoned rather than pushing after it was turned off.
+    ///
+    /// Turning it ON in Seeded or Joined re-queues every live node and every template, in
+    /// the same transaction. While it was off nothing was queued, so an afternoon of edits
+    /// exists nowhere but here — and the outbox, being a queue of pending work rather than
+    /// a log, cannot say what was missed. Re-offering is idempotent by construction (the
+    /// hub writes nothing where a merged result equals what it holds). DELETES made while
+    /// it was off are what a queue of what exists cannot express, which is why they were
+    /// journalled as they happened (`journal_deletes`) and are already waiting.
+    ///
+    /// A store with no mode cannot be switched on: it has to Seed or Join first — the
+    /// "legacy" enabled-with-no-mode phase is gone from production.
+    pub fn set_sync_enabled(&mut self, on: bool) -> Result<(), String> {
+        use crate::sync::{ENABLED_KEY, EPOCH_KEY};
+        if on && self.sync.mode.is_none() {
+            return Err("sync has no mode on this device yet — seed the hub or join it first".into());
+        }
+        if on == self.sync.enabled {
+            return Ok(());
+        }
+        let templates = if on && self.may_offer() {
+            Some(crate::templates::load_wire(&self.db)?)
+        } else {
+            None
+        };
+        let mut plan = persist::ApplyPlan::local(Vec::new(), false, false);
+        plan.settings = vec![
+            (ENABLED_KEY.into(), if on { "1" } else { "0" }.into()),
+            (EPOCH_KEY.into(), (self.sync.epoch + 1).to_string()),
+        ];
+        plan.reoffer = templates.map(|templates| persist::Reoffer {
+            nodes: &self.nodes,
+            templates,
+        });
+        persist::apply_plan(&mut self.db, plan)?;
+        self.refresh_sync();
         Ok(())
+    }
+
+    /// Move between phases — Seed, Join or Leave — if, and only if, the store is still in
+    /// the phase the caller saw (`expected`); otherwise "changed in another window".
+    /// That compare-and-set is what stops a Settings window left open on a stale phase
+    /// from acting on it (a stale "Join" over a store another window just seeded would
+    /// wipe it). Every transition bumps the epoch. Nothing here touches the network:
+    /// Seed and Join each have a preflight in `sync.rs`, and the hub is weighed again by
+    /// the first cycle.
+    ///
+    /// - **Seed** (desktop only), from Unconfigured: `sync.mode=seed`, switched on.
+    ///   Queues nothing — the first cycle checks the hub is empty and current, and then
+    ///   `seed_for_hub` queues everything in one transaction. Refused until the focus
+    ///   pane's order has been migrated (a window does that when it loads), so the Mac's
+    ///   pane order cannot be skipped.
+    /// - **Join**, from Unconfigured: BACKUP FIRST — the whole outline and every template
+    ///   to `<backup_dir>/pre-join-<ts>.json`, and nothing is touched if that fails — then
+    ///   the store is wiped in ONE transaction (see `persist::wipe_for_join`), never
+    ///   through `commit`, which would queue every node as a junk tombstone (the URL is
+    ///   already set). Not undoable; the delta deletes every removed id.
+    /// - **Leave**, from any phase: back to Unconfigured. Clears the mode, the seed and
+    ///   bootstrap marks, the cursor and the recorded hub; keeps the outline and the
+    ///   outbox journal; switches off.
+    pub fn configure_sync(
+        &mut self,
+        expected: SyncPhase,
+        to: SyncTarget<'_>,
+    ) -> Result<Configured, String> {
+        use crate::sync::{
+            ATTENTION_KEY, BOOTSTRAPPED_KEY, CURSOR_KEY, DEVICE_KEY, ENABLED_KEY, EPOCH_KEY,
+            HUB_ID_KEY, MODE_KEY, SEEDED_KEY,
+        };
+        let phase = self.sync_phase();
+        if phase != expected {
+            return Err(CHANGED_ELSEWHERE.into());
+        }
+        let epoch = (self.sync.epoch + 1).to_string();
+        let set = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        match to {
+            SyncTarget::Leave => {
+                persist::write_settings(
+                    &mut self.db,
+                    &set(&[(ENABLED_KEY, "0"), (EPOCH_KEY, &epoch)]),
+                    &[MODE_KEY, SEEDED_KEY, BOOTSTRAPPED_KEY, CURSOR_KEY, HUB_ID_KEY, ATTENTION_KEY],
+                )?;
+                self.refresh_sync();
+                Ok(Configured::default())
+            }
+            SyncTarget::Seed => {
+                if cfg!(mobile) {
+                    return Err("only the Mac seeds the hub".into());
+                }
+                if phase != SyncPhase::Unconfigured {
+                    return Err(ALREADY_CONFIGURED.into());
+                }
+                self.require_url()?;
+                if self.get_setting(FOCUS_ORDER_MIGRATED).is_none() {
+                    return Err(
+                        "open a window first so the focus pane's order is carried over, then seed"
+                            .into(),
+                    );
+                }
+                persist::write_settings(
+                    &mut self.db,
+                    &set(&[(MODE_KEY, SyncMode::Seed.raw()), (ENABLED_KEY, "1"), (EPOCH_KEY, &epoch)]),
+                    &[SEEDED_KEY, BOOTSTRAPPED_KEY, HUB_ID_KEY, ATTENTION_KEY],
+                )?;
+                self.refresh_sync();
+                Ok(Configured::default())
+            }
+            SyncTarget::Join { backup_dir } => {
+                if phase != SyncPhase::Unconfigured {
+                    return Err(ALREADY_CONFIGURED.into());
+                }
+                self.require_url()?;
+                // BACKUP FIRST, and abort if it cannot be written: nothing below can be
+                // undone, and this file is the only copy of what is about to go.
+                let doc = crate::archive::document(self, &self.backup_roots(), &HashSet::new(), true);
+                let templates = crate::templates::load_wire(&self.db)?;
+                let backup = crate::archive::write_pre_join(backup_dir, &doc, &templates)?;
+                let device = Uuid::new_v4().to_string();
+                persist::wipe_for_join(
+                    &mut self.db,
+                    &set(&[
+                        (MODE_KEY, SyncMode::Join.raw()),
+                        (ENABLED_KEY, "1"),
+                        (DEVICE_KEY, &device),
+                        (EPOCH_KEY, &epoch),
+                        // The joiner adopts the hub's templates and the hub's pane order;
+                        // neither one-time local step may run over them afterwards.
+                        (crate::templates::SEEDED_KEY, "1"),
+                        (FOCUS_ORDER_MIGRATED, "1"),
+                    ]),
+                )?;
+                let mut removed: Vec<Uuid> = self.nodes.keys().copied().collect();
+                removed.sort();
+                self.nodes.clear();
+                self.children.clear();
+                self.clear_history();
+                if !removed.is_empty() {
+                    self.rev += 1;
+                }
+                self.refresh_sync();
+                Ok(Configured {
+                    delta: Some(Delta {
+                        rev: self.rev,
+                        origin: "sync-join".into(),
+                        ops: removed.into_iter().map(|id| DeltaOp::Delete { id }).collect(),
+                        can_undo: false,
+                        can_redo: false,
+                    }),
+                    backup: Some(backup),
+                })
+            }
+        }
+    }
+
+    /// Save the server URL and the Access client id. The URL cannot change while a mode
+    /// is set: a device seeded or joined to one hub and pointed at another would merge one
+    /// world into the other (a test hub's nodes into the real store, then back out to
+    /// production). Leave sync first. (A changed URL that slips past this still meets the
+    /// hub identity check.)
+    pub fn set_server(&mut self, url: &str, access_client_id: &str) -> Result<(), String> {
+        let stored = self.get_setting(crate::sync::URL_KEY).unwrap_or_default();
+        if self.sync.mode.is_some() && url.trim() != stored.trim() {
+            return Err("leave sync first to point this device at a different server".into());
+        }
+        persist::write_settings(
+            &mut self.db,
+            &[
+                (crate::sync::URL_KEY.to_string(), url.trim().to_string()),
+                (crate::sync::CLIENT_ID_KEY.to_string(), access_client_id.trim().to_string()),
+            ],
+            &[],
+        )?;
+        self.refresh_sync();
+        Ok(())
+    }
+
+    fn require_url(&self) -> Result<(), String> {
+        if self
+            .get_setting(crate::sync::URL_KEY)
+            .is_some_and(|u| !u.trim().is_empty())
+        {
+            Ok(())
+        } else {
+            Err("set the server URL first".into())
+        }
+    }
+
+    /// The roots a full backup walks: every real root, then — for anything no root
+    /// reaches (an orphan whose parent is gone, a loop of nodes parenting each other) —
+    /// its topmost unreached ancestor, so the backup holds EVERY node, as the wipe after it
+    /// deletes every node.
+    fn backup_roots(&self) -> Vec<Uuid> {
+        let mut roots = self.roots();
+        let mut reached: HashSet<Uuid> = HashSet::new();
+        for r in &roots {
+            reached.extend(self.descendants(*r));
+        }
+        let mut rest: Vec<Uuid> = self
+            .nodes
+            .keys()
+            .copied()
+            .filter(|id| !reached.contains(id))
+            .collect();
+        rest.sort();
+        for id in rest {
+            if reached.contains(&id) {
+                continue;
+            }
+            let mut top = id;
+            let mut seen = HashSet::from([id]);
+            while let Some(p) = self.nodes.get(&top).and_then(|n| n.parent) {
+                if !self.nodes.contains_key(&p) || reached.contains(&p) || !seen.insert(p) {
+                    break;
+                }
+                top = p;
+            }
+            roots.push(top);
+            reached.extend(self.descendants(top));
+        }
+        roots
+    }
+
+    /// The seed step, under the lock, once the cycle has seen the hub is empty and current.
+    /// Re-checks the phase is still SeedPending at the epoch the cycle began with (`None`
+    /// = abandon the cycle), then in ONE transaction: purge BOTH outboxes (a delete journal
+    /// against a fresh hub names nothing it holds, and on Ryan's store it is 2,306 rows
+    /// that would arrive as pre-emptive tombstones), delete the stale cursor, re-mint the
+    /// device id (a copied or restored store must not share one), record the hub's
+    /// identity, queue every live node parents-first and every template, and mark it done.
+    pub fn seed_for_hub(&mut self, epoch: i64, hub_id: &str) -> Result<Option<usize>, String> {
+        use crate::sync::{CURSOR_KEY, DEVICE_KEY, HUB_ID_KEY, SEEDED_KEY};
+        if self.sync_phase() != SyncPhase::SeedPending || self.sync.epoch != epoch {
+            return Ok(None);
+        }
+        let templates = crate::templates::load_wire(&self.db)?;
+        let settings = vec![
+            (DEVICE_KEY.to_string(), Uuid::new_v4().to_string()),
+            (HUB_ID_KEY.to_string(), hub_id.to_string()),
+            (SEEDED_KEY.to_string(), "1".to_string()),
+        ];
+        persist::seed_for_hub(&mut self.db, &self.nodes, &templates, &settings, &[CURSOR_KEY])?;
+        self.refresh_sync();
+        Ok(Some(self.nodes.len()))
+    }
+
+    /// A joiner's first pull: the hub's snapshot, merged (nodes parents-first, and
+    /// templates) with the ordinary client merge, and in the SAME transaction the cursor
+    /// it is current as of, the hub's identity and the bootstrapped mark. Re-checks
+    /// JoinPending at the cycle's epoch (`None` = abandon). A snapshot that does not say
+    /// which hub it came from is refused: there would be nothing to recognise a reset by.
+    /// The delta's origin is `sync-bootstrap`, so a window can tell the joined outline
+    /// arriving from an ordinary pull.
+    pub fn apply_bootstrap(
+        &mut self,
+        epoch: i64,
+        snap: &promptflow_core::wire::SnapshotResponse,
+    ) -> Result<Option<Delta>, String> {
+        use crate::sync::{BOOTSTRAPPED_KEY, HUB_ID_KEY};
+        use promptflow_core::wire::{TemplateOp, WireOp};
+        if self.sync_phase() != SyncPhase::JoinPending || self.sync.epoch != epoch {
+            return Ok(None);
+        }
+        let Some(hub_id) = snap.hub_id.as_deref().filter(|h| !h.is_empty()) else {
+            return Err("the hub's snapshot does not say which hub it is — redeploy the hub".into());
+        };
+        let ops: Vec<WireOp> = snap.nodes.iter().cloned().map(WireOp::upsert).collect();
+        let template_ops: Vec<TemplateOp> = snap
+            .templates
+            .iter()
+            .cloned()
+            .map(|template| TemplateOp::Upsert { template })
+            .collect();
+        let mut delta = self.apply_remote_inner(
+            &ops,
+            &template_ops,
+            Some(snap.latest_seq),
+            &[],
+            &[],
+            false,
+            vec![
+                (HUB_ID_KEY.to_string(), hub_id.to_string()),
+                (BOOTSTRAPPED_KEY.to_string(), "1".to_string()),
+            ],
+        )?;
+        self.refresh_sync();
+        delta.origin = "sync-bootstrap".into();
+        Ok(Some(delta))
+    }
+
+    /// Stop: the hub answering is not the one this store seeded or joined. Recorded (so
+    /// the next launch stops too) unless the configuration moved since the cycle began —
+    /// `false` then, and the cycle is abandoned instead.
+    pub fn mark_needs_attention(&mut self, epoch: i64, reason: &str) -> Result<bool, String> {
+        if self.sync.epoch != epoch || self.sync.mode.is_none() {
+            return Ok(false);
+        }
+        persist::write_settings(
+            &mut self.db,
+            &[(crate::sync::ATTENTION_KEY.to_string(), reason.to_string())],
+            &[],
+        )?;
+        self.refresh_sync();
+        Ok(true)
+    }
+
+    /// Whether this launch may write the welcome outline (see `welcome_seed_allowed`).
+    pub fn welcome_seed_allowed_here(&self) -> bool {
+        welcome_seed_allowed(
+            self.is_empty(),
+            self.sync.mode,
+            self.get_setting(crate::sync::URL_KEY).as_deref(),
+            cfg!(mobile),
+        )
+    }
+
+    /// Whether the auto-archive sweep may run (see `auto_archive_allowed`).
+    pub fn auto_archive_allowed_here(&self) -> bool {
+        auto_archive_allowed(self.get_setting("autoArchive").as_deref(), self.sync.mode)
     }
 
     /// This store's device id, minted once and never regenerated. Echo exclusion on the
@@ -2163,7 +2659,15 @@ impl Store {
         clear_outbox: &[(Uuid, i64)],
         clear_template_outbox: &[(String, i64)],
     ) -> Result<Delta, String> {
-        self.apply_remote_inner(ops, template_ops, cursor, clear_outbox, clear_template_outbox, false)
+        self.apply_remote_inner(
+            ops,
+            template_ops,
+            cursor,
+            clear_outbox,
+            clear_template_outbox,
+            false,
+            Vec::new(),
+        )
     }
 
     /// The 410 path: merge a `/v1/snapshot` (nodes and templates) and RE-OFFER this
@@ -2181,7 +2685,7 @@ impl Store {
         template_ops: &[promptflow_core::wire::TemplateOp],
         cursor: i64,
     ) -> Result<Delta, String> {
-        self.apply_remote_inner(ops, template_ops, Some(cursor), &[], &[], true)
+        self.apply_remote_inner(ops, template_ops, Some(cursor), &[], &[], true, Vec::new())
     }
 
     fn apply_remote_inner(
@@ -2192,6 +2696,7 @@ impl Store {
         clear_outbox: &[(Uuid, i64)],
         clear_template_outbox: &[(String, i64)],
         reoffer: bool,
+        extra_settings: Vec<(String, String)>,
     ) -> Result<Delta, String> {
         use promptflow_core::merge::{merge_delete, merge_upsert, Side};
         use promptflow_core::wire::{apply_wire_to_rec, WireOp};
@@ -2327,6 +2832,7 @@ impl Store {
             settings: cursor
                 .map(|c| (crate::sync::CURSOR_KEY.to_string(), c.to_string()))
                 .into_iter()
+                .chain(extra_settings)
                 .collect(),
             clear_outbox: clear_outbox.to_vec(),
             template_changes,
@@ -2470,6 +2976,9 @@ impl Store {
             .ok()
     }
 
+    /// Write one setting. A `sync.*` key re-reads the cached sync state, so a write here
+    /// can never leave the phase this store acts on out of step with the one on disk.
+    /// (The webview cannot reach `sync.*` at all — `commands::set_setting` is allow-listed.)
     pub fn set_setting(&mut self, key: &str, value: &str) -> Result<(), String> {
         self.db
             .execute(
@@ -2477,8 +2986,11 @@ impl Store {
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 [key, value],
             )
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        if key.starts_with("sync.") {
+            self.refresh_sync();
+        }
+        Ok(())
     }
 
     // MARK: Prompt templates (rows in the same file, synced as the second record type — see
@@ -2579,9 +3091,10 @@ impl Store {
 
     fn write_templates(&mut self, changes: Vec<(String, persist::TemplateWrite)>) -> Result<(), String> {
         let journal = self.journal_deletes();
+        let enqueue = self.enqueues();
         persist::apply_plan(
             &mut self.db,
-            persist::ApplyPlan::templates(changes, self.sync_enabled, journal),
+            persist::ApplyPlan::templates(changes, enqueue, journal),
         )
     }
 
@@ -2661,7 +3174,7 @@ impl Store {
             redo_stack: Vec::new(),
             tx: None,
             db: persist::open_in_memory().unwrap(),
-            sync_enabled: false,
+            sync: SyncState::default(),
         }
     }
 }
@@ -3940,9 +4453,16 @@ mod tests {
 
     use promptflow_core::wire::{WireNode, WireOp};
 
+    /// A store that has SEEDED a hub (the state `seed_for_hub` leaves) and is switched on —
+    /// the phase every ordinary outbox test runs in.
     fn sync_store() -> Store {
         let mut s = mem_store();
+        s.set_setting(crate::sync::URL_KEY, "http://127.0.0.1:1").unwrap();
+        s.set_setting(crate::sync::MODE_KEY, "seed").unwrap();
+        s.set_setting(crate::sync::SEEDED_KEY, "1").unwrap();
+        s.set_setting(crate::sync::HUB_ID_KEY, "hub-a").unwrap();
         s.set_sync_enabled(true).unwrap();
+        assert_eq!(s.sync_phase(), SyncPhase::Seeded);
         s
     }
 
@@ -4020,7 +4540,7 @@ mod tests {
         );
     }
 
-    /// The 2026-08-12 seed's local half: the first-configuration sweep must drain
+    /// The 2026-08-12 seed's local half: the seed's sweep must drain
     /// parents before children ACROSS push batches — batches are queue prefixes, so a
     /// global parent-first order is what keeps a chunk boundary from stranding a child
     /// on the hub as a permanently-flattened orphan.
@@ -4056,22 +4576,426 @@ mod tests {
         }
     }
 
-    /// T16's local half: the outbox only ever collects post-configuration edits, so a
-    /// store that predates sync must be swept into it explicitly or the hub starts empty
-    /// forever while the Mac reports a healthy sync.
-    #[test]
-    fn first_configuration_queues_the_whole_existing_store() {
-        let mut s = mem_store(); // sync OFF: these are pre-configuration edits
-        for _ in 0..7 {
-            s.append_root(NodeKind::BulletPoint).unwrap();
-        }
-        assert!(queued(&s).is_empty());
-        assert_eq!(s.sync_cursor(), None, "never synced");
+    // MARK: The sync phases (step 4.2)
 
+    use crate::sync::{
+        ATTENTION_KEY, BOOTSTRAPPED_KEY, CURSOR_KEY, DEVICE_KEY, ENABLED_KEY, EPOCH_KEY,
+        HUB_ID_KEY, MODE_KEY, SEEDED_KEY, URL_KEY,
+    };
+
+    /// A never-configured store with a server URL saved — what Settings ▸ Sync looks like
+    /// before Seed or Join — whose window has loaded (the focus order is migrated).
+    fn configurable_store() -> Store {
+        let mut s = mem_store();
+        s.set_setting(URL_KEY, "http://127.0.0.1:1").unwrap();
+        s.migrate_focus_order(&[]).unwrap();
+        s
+    }
+
+    fn sync_settings(s: &Store) -> Vec<(String, String)> {
+        let mut stmt = s
+            .db
+            .prepare("SELECT key, value FROM settings WHERE key LIKE 'sync.%' ORDER BY key")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    fn snapshot_of(nodes: &[NodeRec], hub: Option<&str>, seq: i64) -> promptflow_core::wire::SnapshotResponse {
+        promptflow_core::wire::SnapshotResponse {
+            protocol_version: 1,
+            nodes: nodes.iter().map(WireNode::from).collect(),
+            templates: vec![],
+            latest_seq: seq,
+            hub_id: hub.map(str::to_string),
+        }
+    }
+
+    /// The phase table, walked: Unconfigured → Seed → SeedPending → (seed) → Seeded →
+    /// Leave → Unconfigured → Join → JoinPending → (bootstrap) → Joined → (an unknown hub)
+    /// → NeedsAttention → Leave. Only Seeded and Joined, switched on, may push; every
+    /// transition bumps the epoch.
+    #[test]
+    fn the_sync_phases_follow_the_table() {
+        let dir = tempdir::TempDir::new("pf-phase").unwrap();
+        let mut s = configurable_store();
+        let pushes = |s: &Store| s.may_push().is_some();
+        assert_eq!(s.sync_phase(), SyncPhase::Unconfigured);
+        assert!(!pushes(&s));
+        let e0 = s.sync_epoch();
+
+        s.configure_sync(SyncPhase::Unconfigured, SyncTarget::Seed).unwrap();
+        assert_eq!(s.sync_phase(), SyncPhase::SeedPending);
+        assert!(s.sync_enabled() && !pushes(&s), "a pending seed never pushes");
+        assert!(s.sync_epoch() > e0);
+        let e1 = s.sync_epoch();
+        assert_eq!(s.seed_for_hub(e1, "hub-a").unwrap(), Some(0));
+        assert_eq!(s.sync_phase(), SyncPhase::Seeded);
+        assert_eq!(s.sync_hub_id(), Some("hub-a"));
+        assert!(pushes(&s));
+        s.set_sync_enabled(false).unwrap();
+        assert!(!pushes(&s), "switched off, nothing pushes");
+        assert!(s.sync_epoch() > e1, "a switch is a configuration change");
         s.set_sync_enabled(true).unwrap();
-        assert_eq!(s.enqueue_all_live().unwrap(), 7);
-        assert_eq!(queued(&s).len(), 7);
-        assert!(queued(&s).iter().all(|(_, is_delete)| !is_delete));
+
+        s.configure_sync(SyncPhase::Seeded, SyncTarget::Leave).unwrap();
+        assert_eq!(s.sync_phase(), SyncPhase::Unconfigured);
+        assert!(!s.sync_enabled() && s.sync_hub_id().is_none());
+
+        s.configure_sync(SyncPhase::Unconfigured, SyncTarget::Join { backup_dir: dir.path() })
+            .unwrap();
+        assert_eq!(s.sync_phase(), SyncPhase::JoinPending);
+        assert!(s.sync_enabled() && !pushes(&s), "a pending join never pushes");
+        let snap = snapshot_of(&[], Some("hub-b"), 0);
+        let d = s.apply_bootstrap(s.sync_epoch(), &snap).unwrap().expect("applied");
+        assert_eq!(d.origin, "sync-bootstrap");
+        assert_eq!(s.sync_phase(), SyncPhase::Joined);
+        assert_eq!(s.sync_cursor(), Some(0), "a joiner of an empty hub still has a cursor");
+        assert!(pushes(&s));
+
+        assert!(s.mark_needs_attention(s.sync_epoch(), "reset").unwrap());
+        assert_eq!(s.sync_phase(), SyncPhase::NeedsAttention);
+        assert_eq!(s.sync_attention(), Some("reset"));
+        assert!(!pushes(&s), "an unknown hub stops pushing");
+        s.configure_sync(SyncPhase::NeedsAttention, SyncTarget::Leave).unwrap();
+        assert_eq!(s.sync_phase(), SyncPhase::Unconfigured);
+        assert!(s.sync_attention().is_none());
+        assert_eq!(s.sync_cursor(), None);
+    }
+
+    /// The mode is chosen once: Seed and Join only from Unconfigured, and every change is
+    /// compare-and-set on the phase the caller saw.
+    #[test]
+    fn the_mode_is_fixed_once_chosen_and_every_change_is_compare_and_set() {
+        let dir = tempdir::TempDir::new("pf-phase").unwrap();
+        let mut s = configurable_store();
+        s.configure_sync(SyncPhase::Unconfigured, SyncTarget::Seed).unwrap();
+        let err = s
+            .configure_sync(SyncPhase::Unconfigured, SyncTarget::Join { backup_dir: dir.path() })
+            .unwrap_err();
+        assert_eq!(err, CHANGED_ELSEWHERE, "a window still showing Unconfigured cannot Join");
+        let err = s
+            .configure_sync(SyncPhase::SeedPending, SyncTarget::Join { backup_dir: dir.path() })
+            .unwrap_err();
+        assert_eq!(err, ALREADY_CONFIGURED, "a pending seed cannot become a join");
+        assert_eq!(s.node_count(), 0);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing was even backed up");
+        let e = s.sync_epoch();
+        s.seed_for_hub(e, "hub-a").unwrap();
+        assert_eq!(
+            s.configure_sync(SyncPhase::Seeded, SyncTarget::Seed).unwrap_err(),
+            ALREADY_CONFIGURED,
+            "the mode is fixed once pushed"
+        );
+        assert_eq!(
+            s.configure_sync(SyncPhase::Joined, SyncTarget::Leave).unwrap_err(),
+            CHANGED_ELSEWHERE
+        );
+        assert_eq!(s.sync_phase(), SyncPhase::Seeded);
+        // A store with no mode cannot simply be switched on: there is no legacy phase.
+        let mut fresh = configurable_store();
+        assert!(fresh.set_sync_enabled(true).is_err());
+        assert!(!fresh.sync_enabled());
+    }
+
+    #[test]
+    fn seed_is_refused_until_the_focus_order_is_migrated() {
+        let mut s = mem_store();
+        s.set_setting(URL_KEY, "http://127.0.0.1:1").unwrap();
+        let err = s.configure_sync(SyncPhase::Unconfigured, SyncTarget::Seed).unwrap_err();
+        assert!(err.contains("focus pane's order"), "{err}");
+        assert_eq!(s.sync_phase(), SyncPhase::Unconfigured);
+        s.migrate_focus_order(&[]).unwrap();
+        s.configure_sync(SyncPhase::Unconfigured, SyncTarget::Seed).unwrap();
+        // And there is nothing to seed TO without a server.
+        let mut bare = mem_store();
+        bare.migrate_focus_order(&[]).unwrap();
+        assert!(bare.configure_sync(SyncPhase::Unconfigured, SyncTarget::Seed).is_err());
+    }
+
+    /// The seed, in one transaction, on a store shaped like Ryan's: a delete journal and a
+    /// template journal from an earlier hub, a stale cursor, an old device id. Afterwards:
+    /// both outboxes hold exactly the live world, parents first; no cursor; a fresh device
+    /// id; the hub recorded. And a seed whose epoch or phase moved does nothing at all.
+    #[test]
+    fn seed_for_hub_purges_both_journals_drops_the_cursor_and_queues_everything() {
+        let mut s = configurable_store();
+        let (_, a) = s.append_root(NodeKind::BulletPoint).unwrap();
+        let a = a.new_node.unwrap();
+        let (_, b) = s.append_child(a, NodeKind::BulletPoint).unwrap();
+        let b = b.new_node.unwrap();
+        let (_, gone) = s.append_root(NodeKind::BulletPoint).unwrap();
+        s.delete(gone.new_node.unwrap()).unwrap(); // journalled: URL set, sync off
+        s.save_template(None, "T", "# T", None).unwrap();
+        let t = s.templates()[0].id.clone();
+        s.save_template(None, "Doomed", "# D", None).unwrap();
+        let doomed = s.templates().into_iter().find(|x| x.name == "Doomed").unwrap().id;
+        s.delete_template(&doomed).unwrap(); // journalled too
+        assert_eq!(s.outbox_delete_count(), 1);
+        assert_eq!(s.template_outbox_count(), 1);
+        s.set_setting(CURSOR_KEY, "1225").unwrap();
+        let old_device = s.device_id().unwrap();
+
+        s.configure_sync(SyncPhase::Unconfigured, SyncTarget::Seed).unwrap();
+        assert_eq!(s.outbox_count(), 1, "configuring queues nothing");
+        let before = sync_settings(&s);
+        // A cycle that began before a configuration change does nothing.
+        assert_eq!(s.seed_for_hub(s.sync_epoch() - 1, "hub-a").unwrap(), None);
+        assert_eq!(sync_settings(&s), before);
+        assert_eq!(s.outbox_delete_count(), 1, "the stale seed purged nothing");
+
+        assert_eq!(s.seed_for_hub(s.sync_epoch(), "hub-a").unwrap(), Some(2));
+        let rows = s.outbox_batch(100).unwrap();
+        assert_eq!(rows.iter().map(|r| r.node_id).collect::<Vec<_>>(), vec![a, b], "parents first");
+        assert!(rows.iter().all(|r| !r.op.is_delete()), "the delete journal was purged");
+        let trows = s.template_outbox_batch(100).unwrap();
+        assert_eq!(trows.iter().map(|r| r.template_id.clone()).collect::<Vec<_>>(), vec![t]);
+        assert!(trows.iter().all(|r| matches!(r.op, promptflow_core::wire::TemplateOp::Upsert { .. })));
+        assert_eq!(s.sync_cursor(), None, "the old hub's cursor is gone");
+        assert_ne!(s.device_id().unwrap(), old_device, "a fresh device id");
+        assert_eq!(s.sync_hub_id(), Some("hub-a"));
+        assert_eq!(s.sync_phase(), SyncPhase::Seeded);
+        // Done once: a second call is refused (the phase moved on).
+        assert_eq!(s.seed_for_hub(s.sync_epoch(), "hub-a").unwrap(), None);
+    }
+
+    /// The Join wipe: WHOLE TABLES and every `sync.*` key but the server URL and the
+    /// Access client id, in one transaction, after a backup holding every node (an orphan
+    /// included) and every template.
+    #[test]
+    fn a_join_backs_up_then_wipes_everything_but_the_server() {
+        let dir = tempdir::TempDir::new("pf-join").unwrap();
+        let mut s = configurable_store();
+        s.set_setting(crate::sync::CLIENT_ID_KEY, "client.access").unwrap();
+        s.set_setting("autoArchive", "0").unwrap();
+        s.insert_tree(crate::seed::welcome_tree()).unwrap();
+        let orphan = NodeRec::new("an orphan".into(), NodeKind::BulletPoint, Some(Uuid::new_v4()), 0);
+        let orphan_id = orphan.id;
+        s.insert_tree(vec![orphan]).unwrap();
+        s.seed_templates().unwrap();
+        let victim = s.roots()[0];
+        s.delete(victim).unwrap(); // a journal row (URL set, off)
+        let tid = s.templates()[0].id.clone();
+        s.delete_template(&tid).unwrap(); // a template journal row
+        let first = s.roots()[0];
+        s.set_text(first, "typed".into(), None, None, None).unwrap(); // undo history
+        let ids: HashSet<Uuid> = s.nodes.keys().copied().collect();
+        let n = ids.len();
+        let templates_before = s.templates().len();
+        for (k, v) in [(CURSOR_KEY, "1225"), (HUB_ID_KEY, "old"), ("sync.templates_offered", "1")] {
+            s.set_setting(k, v).unwrap();
+        }
+        let old_device = s.device_id().unwrap();
+        assert!(s.outbox_count() > 0 && s.template_outbox_count() > 0);
+
+        let done = s
+            .configure_sync(SyncPhase::Unconfigured, SyncTarget::Join { backup_dir: dir.path() })
+            .unwrap();
+        // The backup holds every node — the orphan too — and every template.
+        let path = done.backup.unwrap();
+        assert!(path.file_name().unwrap().to_string_lossy().starts_with("pre-join-"));
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut count = 0;
+        fn walk(v: &serde_json::Value, count: &mut usize, texts: &mut Vec<String>) {
+            for e in v.as_array().unwrap() {
+                *count += 1;
+                texts.push(e["text"].as_str().unwrap().to_string());
+                walk(&e["children"], count, texts);
+            }
+        }
+        let mut texts = Vec::new();
+        walk(&json["roots"], &mut count, &mut texts);
+        assert_eq!(count, n, "every node is in the backup");
+        assert!(texts.iter().any(|t| t == "an orphan"), "an orphan too: {texts:?}");
+        assert_eq!(json["templates"].as_array().unwrap().len(), templates_before);
+        assert!(templates_before > 0);
+        assert!(crate::archive::decode(&std::fs::read_to_string(&path).unwrap()).is_ok(), "importable");
+        assert!(ids.contains(&orphan_id));
+
+        // Wiped: memory, disk, both outboxes, the templates, the history.
+        let d = done.delta.unwrap();
+        assert_eq!(d.ops.len(), n, "the delta deletes every removed id");
+        assert!(d.ops.iter().all(|op| matches!(op, DeltaOp::Delete { id } if ids.contains(id))));
+        assert_eq!(s.node_count(), 0);
+        assert!(persist::load_all(&s.db).unwrap().is_empty());
+        assert_eq!((s.outbox_count(), s.template_outbox_count()), (0, 0));
+        assert!(s.templates().is_empty());
+        assert!(s.undo_stack.is_empty() && s.redo_stack.is_empty());
+        // Every sync.* key but the two, then the join's own.
+        let keys: Vec<String> = sync_settings(&s).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(
+            keys,
+            vec![CLIENT_ID_KEY_S, DEVICE_KEY, ENABLED_KEY, EPOCH_KEY, MODE_KEY, URL_KEY],
+            "every other sync.* key is gone"
+        );
+        assert_ne!(s.device_id().unwrap(), old_device, "a fresh device id");
+        assert_eq!(s.get_setting(MODE_KEY).as_deref(), Some("join"));
+        assert_eq!(s.get_setting(crate::templates::SEEDED_KEY).as_deref(), Some("1"));
+        assert_eq!(s.get_setting(FOCUS_ORDER_MIGRATED).as_deref(), Some("1"));
+        assert_eq!(s.get_setting("autoArchive").as_deref(), Some("0"), "non-sync settings stay");
+        assert_eq!(s.get_setting(URL_KEY).as_deref(), Some("http://127.0.0.1:1"));
+        // Nothing ever re-seeds the templates on the joiner.
+        assert_eq!(s.seed_templates().unwrap(), 0);
+        assert!(!s.auto_archive_allowed_here() && !s.welcome_seed_allowed_here());
+    }
+
+    const CLIENT_ID_KEY_S: &str = crate::sync::CLIENT_ID_KEY;
+
+    /// BACKUP FIRST: a Join whose backup cannot be written touches nothing.
+    #[test]
+    fn a_join_whose_backup_fails_changes_nothing() {
+        let dir = tempdir::TempDir::new("pf-join").unwrap();
+        let blocker = dir.path().join("a-file");
+        std::fs::write(&blocker, "not a directory").unwrap();
+        let mut s = configurable_store();
+        s.insert_tree(crate::seed::welcome_tree()).unwrap();
+        s.seed_templates().unwrap();
+        let (n, t, before) = (s.node_count(), s.templates().len(), sync_settings(&s));
+        let err = s
+            .configure_sync(
+                SyncPhase::Unconfigured,
+                SyncTarget::Join { backup_dir: &blocker.join("Archive") },
+            )
+            .unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!((s.node_count(), s.templates().len()), (n, t));
+        assert_eq!(persist::load_all(&s.db).unwrap().len(), n);
+        assert_eq!(sync_settings(&s), before);
+        assert_eq!(s.sync_phase(), SyncPhase::Unconfigured);
+    }
+
+    /// While JoinPending EVERY commit queues, switched on or off: the store was just
+    /// wiped, so every row is the user's own, and the push gate holds them. Switching on
+    /// again re-offers nothing (only Seeded and Joined re-offer), and import is refused.
+    #[test]
+    fn a_join_pending_store_queues_every_commit_and_refuses_an_import() {
+        let dir = tempdir::TempDir::new("pf-join").unwrap();
+        let mut s = configurable_store();
+        s.configure_sync(SyncPhase::Unconfigured, SyncTarget::Join { backup_dir: dir.path() })
+            .unwrap();
+        s.set_sync_enabled(false).unwrap();
+        let (_, a) = s.append_root(NodeKind::BulletPoint).unwrap();
+        let a = a.new_node.unwrap();
+        s.set_text(a, "typed while off".into(), None, None, None).unwrap();
+        s.save_template(None, "Mine", "# Mine", None).unwrap();
+        assert_eq!(queued(&s), vec![(a, false)], "queued although switched off");
+        assert_eq!(s.template_outbox_count(), 1);
+        s.set_sync_enabled(true).unwrap();
+        assert_eq!(queued(&s), vec![(a, false)], "and switching on re-offers nothing more");
+        assert!(s.may_push().is_none());
+
+        let err = s.replace_all(vec![NodeRec::new("imported".into(), NodeKind::BulletPoint, None, 0)]);
+        assert_eq!(err.unwrap_err(), JOINING);
+        assert_eq!(s.node_count(), 1);
+
+        // Once Joined, an import is the ordinary (428-guarded) replace again.
+        s.apply_bootstrap(s.sync_epoch(), &snapshot_of(&[], Some("hub"), 3)).unwrap();
+        assert!(s.replace_all(vec![]).is_ok());
+    }
+
+    /// Switching on re-offers the whole store only in Seeded and Joined.
+    #[test]
+    fn switching_on_re_offers_only_once_seeded_or_joined() {
+        let mut s = configurable_store();
+        let (_, a) = s.append_root(NodeKind::BulletPoint).unwrap();
+        let a = a.new_node.unwrap();
+        s.configure_sync(SyncPhase::Unconfigured, SyncTarget::Seed).unwrap();
+        s.set_sync_enabled(false).unwrap();
+        s.set_sync_enabled(true).unwrap();
+        assert!(queued(&s).is_empty(), "a pending seed re-offers nothing — it enqueues everything itself");
+        s.seed_for_hub(s.sync_epoch(), "hub").unwrap();
+        s.apply_remote(&[], None, &[(a, i64::MAX)]).unwrap(); // acknowledged
+        assert!(queued(&s).is_empty());
+        s.set_sync_enabled(false).unwrap();
+        s.set_sync_enabled(true).unwrap();
+        assert_eq!(queued(&s), vec![(a, false)], "Seeded re-offers on the way back on");
+    }
+
+    /// Leave keeps the outline and the journal (Seed purges it, Join wipes it — Leave
+    /// destroys nothing) and clears every phase mark.
+    #[test]
+    fn leaving_sync_keeps_the_outline_and_the_journal() {
+        let mut s = sync_store();
+        let (_, a) = s.append_root(NodeKind::BulletPoint).unwrap();
+        let a = a.new_node.unwrap();
+        s.set_setting(CURSOR_KEY, "40").unwrap();
+        s.configure_sync(SyncPhase::Seeded, SyncTarget::Leave).unwrap();
+        assert_eq!(s.sync_phase(), SyncPhase::Unconfigured);
+        assert!(s.get(a).is_some());
+        assert_eq!(queued(&s), vec![(a, false)]);
+        for k in [MODE_KEY, SEEDED_KEY, BOOTSTRAPPED_KEY, CURSOR_KEY, HUB_ID_KEY, ATTENTION_KEY] {
+            assert_eq!(s.get_setting(k), None, "{k}");
+        }
+        // Configured-but-off from here: deletes keep journalling.
+        s.delete(a).unwrap();
+        assert_eq!(queued(&s), vec![(a, true)]);
+    }
+
+    /// The server cannot be changed under a mode — only the Access client id beside it.
+    #[test]
+    fn the_server_cannot_change_under_a_mode() {
+        let mut s = configurable_store();
+        s.set_server("http://127.0.0.1:2", "").unwrap();
+        s.configure_sync(SyncPhase::Unconfigured, SyncTarget::Seed).unwrap();
+        let err = s.set_server("http://127.0.0.1:3", "").unwrap_err();
+        assert!(err.contains("leave sync first"), "{err}");
+        assert_eq!(s.get_setting(URL_KEY).as_deref(), Some("http://127.0.0.1:2"));
+        s.set_server(" http://127.0.0.1:2 ", "new-client").unwrap();
+        assert_eq!(s.get_setting(crate::sync::CLIENT_ID_KEY).as_deref(), Some("new-client"));
+        s.configure_sync(SyncPhase::SeedPending, SyncTarget::Leave).unwrap();
+        s.set_server("http://127.0.0.1:3", "").unwrap();
+        assert_eq!(s.get_setting(URL_KEY).as_deref(), Some("http://127.0.0.1:3"));
+    }
+
+    /// The bootstrap: one step, re-checked, and refused from a hub that does not say which
+    /// it is.
+    #[test]
+    fn apply_bootstrap_lands_the_snapshot_cursor_and_hub_in_one_step() {
+        let dir = tempdir::TempDir::new("pf-join").unwrap();
+        let mut s = configurable_store();
+        s.configure_sync(SyncPhase::Unconfigured, SyncTarget::Join { backup_dir: dir.path() })
+            .unwrap();
+        let p = NodeRec::new("parent".into(), NodeKind::BulletPoint, None, 0);
+        let c = NodeRec::new("child".into(), NodeKind::BulletPoint, Some(p.id), 0);
+        // Child first: the merge orders parents first itself.
+        let snap = snapshot_of(&[c.clone(), p.clone()], Some("hub-a"), 7);
+        assert_eq!(s.apply_bootstrap(s.sync_epoch() + 1, &snap).unwrap().map(|_| ()), None, "a moved epoch");
+        assert!(s.apply_bootstrap(s.sync_epoch(), &snapshot_of(&[p.clone()], None, 7)).is_err());
+        assert_eq!(s.node_count(), 0, "a refused snapshot lands nothing");
+        assert_eq!(s.sync_phase(), SyncPhase::JoinPending);
+
+        let d = s.apply_bootstrap(s.sync_epoch(), &snap).unwrap().unwrap();
+        assert_eq!(d.ops.len(), 2);
+        assert_eq!(s.get(c.id).unwrap().parent, Some(p.id), "nested, not repaired to the root");
+        assert_eq!(s.sync_cursor(), Some(7));
+        assert_eq!(s.sync_hub_id(), Some("hub-a"));
+        assert_eq!(s.get_setting(BOOTSTRAPPED_KEY).as_deref(), Some("1"));
+        assert!(queued(&s).is_empty(), "the hub's own outline is never queued back to it");
+        assert!(s.undo_stack.is_empty());
+        assert_eq!(s.apply_bootstrap(s.sync_epoch(), &snap).unwrap().map(|_| ()), None, "once");
+    }
+
+    /// The welcome outline and the auto-archive sweep, as the pure rules they are.
+    #[test]
+    fn the_welcome_and_auto_archive_gates() {
+        use SyncMode::*;
+        // Welcome: an EMPTY store that was NEVER configured, and never on mobile.
+        assert!(welcome_seed_allowed(true, None, None, false));
+        assert!(welcome_seed_allowed(true, None, Some("  "), false));
+        assert!(!welcome_seed_allowed(false, None, None, false), "not empty");
+        assert!(!welcome_seed_allowed(true, None, Some("https://hub"), false), "a URL is configuration");
+        assert!(!welcome_seed_allowed(true, Some(Join), None, false));
+        assert!(!welcome_seed_allowed(true, Some(Seed), None, false));
+        assert!(!welcome_seed_allowed(true, None, None, true), "mobile only ever joins");
+        // Auto-archive: the toggle, and never on a joiner.
+        assert!(auto_archive_allowed(None, None));
+        assert!(auto_archive_allowed(Some("1"), Some(Seed)), "the seeding Mac archives");
+        assert!(!auto_archive_allowed(Some("0"), None));
+        assert!(!auto_archive_allowed(None, Some(Join)), "JoinPending, Joined, or stopped: never");
+        assert!(!auto_archive_allowed(Some("1"), Some(Join)));
     }
 
     /// A row stamped into the future (`enqueue_all_live` stamps `start + i`) is read by a

@@ -485,6 +485,83 @@ pub fn apply_plan(db: &mut Connection, plan: ApplyPlan<'_>) -> Result<(), String
     tx.commit().map_err(|e| e.to_string())
 }
 
+/// Write and delete settings in ONE transaction — a phase change is several keys, and a
+/// crash between them must not leave half of one.
+pub fn write_settings(
+    db: &mut Connection,
+    set: &[(String, String)],
+    delete: &[&str],
+) -> Result<(), String> {
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    put_settings_tx(&tx, set, delete)?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+fn put_settings_tx(
+    tx: &rusqlite::Transaction<'_>,
+    set: &[(String, String)],
+    delete: &[&str],
+) -> Result<(), String> {
+    for k in delete {
+        tx.execute("DELETE FROM settings WHERE key = ?1", params![k])
+            .map_err(|e| e.to_string())?;
+    }
+    for (k, v) in set {
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![k, v],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// The seed, in ONE transaction: purge BOTH outboxes, apply the settings (`delete` first —
+/// the stale cursor — then `set`: a fresh device id, the hub's identity, the seeded mark),
+/// and queue every live node parents-first (`enqueue_all_live`'s order and increasing
+/// stamps) and every template. Either all of it lands or none of it: a half-seeded store
+/// would push a purged journal's worth of nothing, or a cursor from the old hub.
+pub fn seed_for_hub(
+    db: &mut Connection,
+    nodes: &HashMap<Uuid, NodeRec>,
+    templates: &[WireTemplate],
+    set: &[(String, String)],
+    delete: &[&str],
+) -> Result<(), String> {
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    tx.execute_batch("DELETE FROM outbox; DELETE FROM template_outbox;")
+        .map_err(|e| e.to_string())?;
+    put_settings_tx(&tx, set, delete)?;
+    let now = now_ms();
+    enqueue_nodes_tx(&tx, nodes, next_queued_at(&tx, "outbox", now)?)?;
+    enqueue_templates_tx(&tx, templates, next_queued_at(&tx, "template_outbox", now)?)?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// The Join wipe, in ONE transaction: WHOLE TABLES — every node, both outboxes, every
+/// template — never a walk from the roots (an island unreachable from any root survived
+/// exactly that walk in bug #11 and was re-uploaded). Every `sync.*` setting goes except
+/// the server URL and the Access client id, then `set` is written (the join mode, a fresh
+/// device id, the bumped epoch, the two one-time-step marks). Deliberately NOT through
+/// `apply_plan`: with the URL set, a delete there would journal every node as a junk
+/// tombstone for the hub.
+pub fn wipe_for_join(db: &mut Connection, set: &[(String, String)]) -> Result<(), String> {
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    tx.execute_batch(
+        "DELETE FROM nodes;
+         DELETE FROM outbox;
+         DELETE FROM template_outbox;
+         DELETE FROM prompt_templates;
+         DELETE FROM settings
+           WHERE substr(key, 1, 5) = 'sync.'
+             AND key NOT IN ('sync.url', 'sync.access_client_id');",
+    )
+    .map_err(|e| e.to_string())?;
+    put_settings_tx(&tx, set, &[])?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
 /// One queued op, as the sync loop reads it.
 pub struct OutboxRow {
     pub node_id: Uuid,
@@ -679,9 +756,10 @@ pub fn template_outbox_count(db: &Connection) -> i64 {
         .unwrap_or(0)
 }
 
-/// Queue EVERY template — the template half of `enqueue_all_live`, for the same moments
-/// (sync switched on, the first configuration; the 410 re-offer runs the same body inside
-/// its own plan, `ApplyPlan::reoffer`, so it commits with the cursor). One transaction; an
+/// Queue EVERY template — the template half of `enqueue_all_live`, for the same moment
+/// (sync switched back on in Seeded or Joined; the seed and the 410 re-offer run the same
+/// body inside their own transactions — the re-offer's commits with its cursor). One
+/// transaction; an
 /// identical re-offer costs the hub nothing (it is `applied` with no write and no echo).
 /// Like `enqueue_all_live`'s ON CONFLICT, it also replaces a stale journalled tombstone of
 /// a template that exists again.
@@ -749,9 +827,10 @@ pub fn outbox_delete_count(db: &Connection) -> i64 {
     .unwrap_or(0)
 }
 
-/// First-configuration seeding: queue EVERY live node in one transaction. Without it
-/// the outbox would only ever carry post-configuration edits, and the hub would start
-/// empty forever while the Mac believed it was syncing (test T16).
+/// Queue EVERY live node in one transaction (switching sync back on; the seed and the 410
+/// re-offer run the same body inside their own transactions). Without it the outbox would
+/// only ever carry post-configuration edits, and the hub would start empty forever while
+/// the Mac believed it was syncing (test T16).
 pub fn enqueue_all_live(db: &mut Connection, nodes: &HashMap<Uuid, NodeRec>) -> Result<usize, String> {
     // PRE-ORDER, with queued_at increasing per row, so the outbox drains parents before
     // children ACROSS push batches. A single queued_at drained ORDER BY (queued_at,

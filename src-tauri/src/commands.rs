@@ -1,7 +1,7 @@
 use crate::model::{NodeKind, Stage};
 use crate::store::{Delta, MutationOut, Snapshot, Store};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use uuid::Uuid;
 
 pub type StoreState = Mutex<Store>;
@@ -574,34 +574,61 @@ pub struct SyncConfigOut {
     pub url: String,
     pub access_client_id: String,
     pub enabled: bool,
-    /// Whether each secret is PRESENT in the login Keychain. The values themselves never
-    /// cross into the webview: a renderer process has no business holding them, and the
-    /// panel only needs to know whether to show "set" or "not set".
+    /// Whether each secret is PRESENT in this process's keychain items (namespaced; see
+    /// `sync::keychain`). The values themselves never cross into the webview: a renderer
+    /// process has no business holding them, and the panel only needs to know whether to
+    /// show "set" or "not set".
     pub has_bearer: bool,
     pub has_access_secret: bool,
     pub device_id: String,
+    /// `seed` | `join`, once chosen.
+    pub mode: Option<crate::store::SyncMode>,
+    /// Where the store stands (see `store::SyncPhase`) — what the panel offers, and the
+    /// `expected` it sends back with any change.
+    pub phase: crate::store::SyncPhase,
+    /// NeedsAttention's reason and way out.
+    pub attention: Option<String>,
+    /// Only the Mac seeds.
+    pub can_seed: bool,
 }
 
 #[tauri::command]
 pub fn sync_get_config(state: State<StoreState>) -> Result<SyncConfigOut, String> {
-    let mut store = state.lock().unwrap();
-    let device_id = store.device_id()?;
+    let (url, access_client_id, enabled, device_id, mode, phase, attention) = {
+        let mut store = state.lock().unwrap();
+        (
+            store.get_setting(crate::sync::URL_KEY).unwrap_or_default(),
+            store.get_setting(crate::sync::CLIENT_ID_KEY).unwrap_or_default(),
+            store.sync_enabled(),
+            store.device_id()?,
+            store.sync_mode(),
+            store.sync_phase(),
+            store.sync_attention().map(str::to_string),
+        )
+    };
+    // Outside the lock: each read spawns a process.
     Ok(SyncConfigOut {
-        url: store.get_setting(crate::sync::URL_KEY).unwrap_or_default(),
-        access_client_id: store
-            .get_setting(crate::sync::CLIENT_ID_KEY)
-            .unwrap_or_default(),
-        enabled: store.sync_enabled(),
+        url,
+        access_client_id,
+        enabled,
         has_bearer: crate::sync::keychain::read(crate::sync::keychain::Kind::Bearer).is_some(),
         has_access_secret: crate::sync::keychain::read(crate::sync::keychain::Kind::AccessSecret)
             .is_some(),
         device_id,
+        mode,
+        phase,
+        attention,
+        can_seed: cfg!(desktop),
     })
 }
 
-/// Save the configuration. Secrets go to the login Keychain; an EMPTY secret means
-/// "leave what is already there alone", so the panel can show a blank field without
-/// wiping a working credential every time it is saved.
+/// Save the server and credentials, and switch a CONFIGURED store on or off. Secrets go
+/// to the keychain; an EMPTY secret means "leave what is already there alone", so the
+/// panel can show a blank field without wiping a working credential every time it is
+/// saved. Seeding, joining and leaving are `sync_configure`.
+///
+/// The URL cannot change while a mode is set: a device seeded or joined to one hub and
+/// pointed at another would merge one world into the other. Leave sync first.
 #[tauri::command]
 pub fn sync_set_config(
     app: AppHandle,
@@ -614,23 +641,106 @@ pub fn sync_set_config(
 ) -> Result<(), String> {
     // A dev build or a PROMPTFLOW_STORE run never points at a remote hub by accident.
     crate::sync::keychain::check_url(&url)?;
-    {
+    let configured = {
         let mut store = state.lock().unwrap();
-        store.set_setting(crate::sync::URL_KEY, url.trim())?;
-        store.set_setting(crate::sync::CLIENT_ID_KEY, access_client_id.trim())?;
+        store.set_server(&url, &access_client_id)?;
         if let Some(b) = bearer.filter(|b| !b.is_empty()) {
             crate::sync::keychain::write(crate::sync::keychain::Kind::Bearer, b.trim())?;
         }
         if let Some(s) = access_client_secret.filter(|s| !s.is_empty()) {
             crate::sync::keychain::write(crate::sync::keychain::Kind::AccessSecret, s.trim())?;
         }
+        let toggled = enabled != store.sync_enabled();
         store.set_sync_enabled(enabled)?;
+        toggled.then(|| store.sync_enabled() && store.sync_mode().is_some())
+    };
+    if let Some(configured) = configured {
+        crate::sync::reset_status(&app, configured);
+        crate::sync::emit_config(&app);
     }
-    // Seeding runs OUTSIDE the lock above (it takes its own) and before the first cycle,
-    // so a store that predates sync hands its whole outline to the hub.
-    crate::sync::first_configuration(&app);
     crate::sync::nudge(crate::sync::Nudge::Now);
     Ok(())
+}
+
+/// What `sync_configure` hands back: the Join backup's path.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigureOut {
+    pub backup: Option<String>,
+}
+
+/// Seed, Join or Leave — `action` is `seed` | `join` | `leave` — compare-and-set on the
+/// phase the panel showed (`expected`), so a stale window fails "changed in another
+/// window" instead of acting. Seed and Join reach the hub first (their preflights), so
+/// this runs off the main thread. Every change resets the status, tells every window
+/// (`sync://config`) and wakes the loop.
+#[tauri::command]
+pub async fn sync_configure(
+    app: AppHandle,
+    action: String,
+    expected: crate::store::SyncPhase,
+) -> Result<ConfigureOut, String> {
+    let handle = app.clone();
+    let out = tauri::async_runtime::spawn_blocking(move || -> Result<ConfigureOut, String> {
+        let state = handle.state::<StoreState>();
+        let paths = handle.state::<AppPaths>();
+        match action.as_str() {
+            "seed" => {
+                let secrets = crate::sync::Secrets::from_keychain();
+                crate::sync::configure_seed(&crate::sync::agent(), &state, &secrets, expected)?;
+                Ok(ConfigureOut { backup: None })
+            }
+            "join" => {
+                let secrets = crate::sync::Secrets::from_keychain();
+                let dir = crate::archive::archive_dir(&paths.0);
+                let done = crate::sync::configure_join(
+                    &crate::sync::agent(),
+                    &state,
+                    &secrets,
+                    expected,
+                    &dir,
+                )?;
+                if let Some(d) = done.delta.filter(|d| !d.ops.is_empty()) {
+                    let _ = handle.emit("store://delta", &d);
+                }
+                Ok(ConfigureOut {
+                    backup: done.backup.map(|p| p.to_string_lossy().into_owned()),
+                })
+            }
+            "leave" => {
+                state
+                    .lock()
+                    .unwrap()
+                    .configure_sync(expected, crate::store::SyncTarget::Leave)?;
+                Ok(ConfigureOut { backup: None })
+            }
+            other => Err(format!("unknown sync action {other:?}")),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let configured = {
+        let state = app.state::<StoreState>();
+        let store = state.lock().unwrap();
+        store.sync_enabled() && store.sync_mode().is_some()
+    };
+    crate::sync::reset_status(&app, configured);
+    crate::sync::emit_config(&app);
+    crate::sync::nudge(crate::sync::Nudge::Now);
+    Ok(out)
+}
+
+/// The Join confirmation's numbers — this device's nodes and templates, the hub's — or
+/// the reason there is nothing to join. Reaches the hub, so off the main thread.
+#[tauri::command]
+pub async fn sync_join_preview(app: AppHandle) -> Result<crate::sync::JoinPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<StoreState>();
+        let secrets = crate::sync::Secrets::from_keychain();
+        crate::sync::join_preview(&crate::sync::agent(), &state, &secrets)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -678,8 +788,18 @@ pub fn get_setting(state: State<StoreState>, key: String) -> Result<Option<Strin
     Ok(state.lock().unwrap().get_setting(&key))
 }
 
+/// The settings the WEBVIEW may write: the auto-archive toggle and the spike harness's
+/// flags. Nothing else — above all no `sync.*` key, which would move a phase, an epoch or
+/// a cursor behind the store's back.
+pub fn settable_from_webview(key: &str) -> bool {
+    key == "autoArchive" || key.starts_with("spike")
+}
+
 #[tauri::command]
 pub fn set_setting(state: State<StoreState>, key: String, value: String) -> Result<(), String> {
+    if !settable_from_webview(&key) {
+        return Err(format!("the setting {key:?} cannot be written from a window"));
+    }
     state.lock().unwrap().set_setting(&key, &value)
 }
 
@@ -940,6 +1060,21 @@ mod tests {
 
     /// The keys `PromptTemplate` in api.ts reads. qa.mjs stubs this same shape, so a
     /// mismatch here would pass there and break the editor in the real app.
+    /// The webview may write the auto-archive toggle and the spike flags — never a
+    /// `sync.*` key, which would move a phase, an epoch or a cursor behind the store.
+    #[test]
+    fn the_webview_may_set_only_allow_listed_settings() {
+        for ok in ["autoArchive", "spike", "spikeBench", "spikeFocus"] {
+            assert!(settable_from_webview(ok), "{ok}");
+        }
+        for no in [
+            "sync.mode", "sync.enabled", "sync.cursor", "sync.epoch", "sync.hub_id", "sync.url",
+            "focusOrderMigrated", "promptTemplatesSeeded", "autoarchive", "",
+        ] {
+            assert!(!settable_from_webview(no), "{no}");
+        }
+    }
+
     #[test]
     fn a_template_has_the_shape_the_editor_reads() {
         assert_eq!(
