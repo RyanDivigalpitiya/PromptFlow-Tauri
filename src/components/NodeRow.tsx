@@ -8,7 +8,7 @@ import {
 import { api } from "../lib/api";
 import { OutlineLayout } from "../lib/layout";
 import { addRelative, drillInto, toggleCollapse } from "../state/controller";
-import { glyphMouseDown } from "../state/dragGesture";
+import { glyphMouseDown, glyphPointerDown } from "../state/dragGesture";
 import { mirror, nodeVersion, subscribeNode } from "../state/mirror";
 import {
   completingVersion,
@@ -335,6 +335,7 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
         width: OutlineLayout.bulletHitSize(p.fontSize),
         height: OutlineLayout.lineHeight(p.fontSize),
       }}
+      onPointerDown={(e) => glyphPointerDown(e, p.nodeId, p.depth, rec.kind)}
       onMouseDown={(e) => glyphMouseDown(e, p.nodeId, p.depth, rec.kind)}
     >
       <Glyph
@@ -521,6 +522,9 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
                       ? p.highlightColor
                       : "rgba(255,255,255,0.35)",
                 }}
+                onPointerDown={(e) =>
+                  glyphPointerDown(e, p.nodeId, p.depth, rec.kind)
+                }
                 onMouseDown={(e) =>
                   glyphMouseDown(e, p.nodeId, p.depth, rec.kind)
                 }

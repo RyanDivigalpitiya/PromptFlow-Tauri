@@ -1,4 +1,5 @@
 import { api } from "../lib/api";
+import { PressMark, trackPress, type PressSource } from "../lib/pointerSession";
 import { OutlineLayout } from "../lib/layout";
 import type { NodeKind } from "../lib/types";
 import { endAnimNow, isAnimating, suppressGlideOnce } from "./collapseAnim";
@@ -8,9 +9,8 @@ import { mirror } from "./mirror";
 import { selectionIds, useSelection } from "./selection";
 import { useWindowState } from "./windowState";
 
-/** The glyph's mousedown state machine: a still press-and-release is a CLICK (bullet →
- * drill, checkbox → toggle complete); moving past a threshold becomes a DRAG driving
- * the drop projection. Dragging a member of the live multi-selection drags the BLOCK. */
+/** The glyph's press machine (see `armGlyph` below) and the edge auto-scroll and drag
+ * geometry it shares with the multi-select sweep. */
 
 const DRAG_THRESHOLD = 4;
 const EDGE_BAND = 44;
@@ -87,19 +87,26 @@ function buildCandidates(subtree: Set<string>): DropCandidate[] {
   return out;
 }
 
-export function glyphMouseDown(
-  e: React.MouseEvent,
+/** The glyph's press machine — a MOUSE arms it at pointerdown, every other press at the
+ * compat mousedown (`lib/pointerSession.ts`): a still press-and-release is a CLICK (bullet →
+ * drill, checkbox → toggle complete); moving past a threshold becomes a DRAG driving the
+ * drop projection. Dragging a member of the live multi-selection drags the BLOCK. Escape
+ * and a pointercancel abort a drag (nothing commits, and a cancelled still press does
+ * nothing either). */
+
+let abortGlyph: (() => void) | null = null;
+const glyphMark = new PressMark();
+
+function armGlyph(
+  src: PressSource,
+  startClientX: number,
+  startClientY: number,
   nodeId: string,
   depth: number,
   kind: NodeKind,
 ) {
-  if (e.button !== 0) return;
-  e.preventDefault();
-  // The drop projection reads the virtualizer's (un-animated) frames, so never let a
-  // gesture start against rows that are still mid-glide.
-  if (isAnimating()) endAnimNow();
-  const startClientX = e.clientX;
-  const startClientY = e.clientY;
+  // A live press here is stale (its release was lost): drop it, commit nothing.
+  abortGlyph?.();
   let dragging = false;
   let lastClientX = startClientX;
   let lastClientY = startClientY;
@@ -161,19 +168,26 @@ export function glyphMouseDown(
     if (dragging) reproject();
   };
 
+  let endPress = () => {};
   const cleanup = () => {
-    window.removeEventListener("mousemove", onMove);
-    window.removeEventListener("mouseup", onUp);
+    endPress();
     window.removeEventListener("keydown", onKey, true);
     stopAutoScroll?.();
+    if (abortGlyph === abort) abortGlyph = null;
+  };
+
+  /** Escape, a pointercancel, or a new press while this one is still live: put the outline
+   * back as it was, commit nothing — no drop, and no still-click action either. */
+  const abort = () => {
+    cleanup();
+    if (dragging) useDrag.getState().reset();
   };
 
   const onKey = (ev: KeyboardEvent) => {
     if (ev.key === "Escape" && dragging) {
       ev.preventDefault();
       ev.stopPropagation();
-      cleanup();
-      useDrag.getState().reset();
+      abort();
     }
   };
 
@@ -207,9 +221,44 @@ export function glyphMouseDown(
     })();
   };
 
-  window.addEventListener("mousemove", onMove);
-  window.addEventListener("mouseup", onUp);
+  endPress = trackPress(src, { move: onMove, up: onUp, cancel: abort });
   window.addEventListener("keydown", onKey, true);
+  abortGlyph = abort;
+}
+
+/** The glyph's pointerdown: a MOUSE arms the machine here. Records and listens only — it
+ * never `preventDefault`s (that would silence the compat mousedown below, and with it the
+ * window's outside-press clear) and never touches the DOM (a re-render that detached the
+ * glyph would send the mousedown to a node no longer in the document). */
+export function glyphPointerDown(
+  e: React.PointerEvent,
+  nodeId: string,
+  depth: number,
+  kind: NodeKind,
+) {
+  if (e.button !== 0 || e.pointerType !== "mouse") return;
+  glyphMark.set(e);
+  armGlyph({ pointerId: e.pointerId }, e.clientX, e.clientY, nodeId, depth, kind);
+}
+
+/** The compat mousedown (a mouse press gets one right after its pointerdown; a finger's tap
+ * only once it lifts): keeps the caret and starts no native text selection
+ * (`preventDefault`), ends a running animation, and arms the machine for a press no
+ * pointerdown armed — a finger's tap on the iPad, a chorded button, a press after a lost
+ * release. `endAnimNow()` stays HERE and not in the pointerdown: it flushes a teardown, and a
+ * pointerdown handler must never risk detaching the node it was pressed on. */
+export function glyphMouseDown(
+  e: React.MouseEvent,
+  nodeId: string,
+  depth: number,
+  kind: NodeKind,
+) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  // The drop projection reads the virtualizer's (un-animated) frames, so never let a
+  // gesture start against rows that are still mid-glide.
+  if (isAnimating()) endAnimNow();
+  if (!glyphMark.take(e)) armGlyph("mouse", e.clientX, e.clientY, nodeId, depth, kind);
 }
 
 // Module-level state must never be split across HMR generations — a hot update that

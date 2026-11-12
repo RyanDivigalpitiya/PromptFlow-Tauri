@@ -4763,6 +4763,134 @@ const gesture = await (async () => {
   checks.push(["gesture L1: …and on the grip — the stale resize is put back, and the new press commits the width it started from", l1Grip.saved === l1Grip.start && l1Grip.state.widthVar === `${l1Grip.start}px` && !/resizing/.test(l1Grip.state.cls)]);
   log.b2 = { g14, g22h, g16, g15, g17, g18, g19, l1Handle, l1Grip };
 
+  // ---- B. the glyph (C3) ----------------------------------------------------------------------
+  // On xp, where G2's staged delta has made n4 a child of "A prompt with children".
+  const drilledIn = (pg) => rowIn(pg, "Welcome to PromptFlow").count().then((n) => n === 0);
+  const ghostAt = (pg) => pg.evaluate(() => {
+    const g = document.querySelector(".drag-ghost");
+    return g ? `${Math.round(g.getBoundingClientRect().left)},${Math.round(g.getBoundingClientRect().top)}` : null;
+  });
+  const promptBox2 = await rowIn(xp, "Prompt drafts").boundingBox();
+
+  // G20 — a pointercancel mid glyph-drag: the ghost goes, the real release commits nothing and
+  // drills nowhere. (On lp below: and the auto-scroll stops.)
+  const tail2 = await centre(glyphIn(xp, "Tail node"));
+  n0 = await callCount(xp);
+  await xp.mouse.move(tail2.x, tail2.y);
+  await xp.mouse.down();
+  await xp.mouse.move(tail2.x, promptBox2.y + promptBox2.height * 0.25, { steps: 8 });
+  await xp.waitForTimeout(60);
+  const g20During = await ghosts(xp);
+  await cancelAt(xp, tail2.x, promptBox2.y + promptBox2.height * 0.25);
+  await xp.waitForTimeout(60);
+  const g20Cancelled = await ghosts(xp);
+  await xp.mouse.up();
+  await xp.waitForTimeout(250);
+  const g20 = { during: g20During, cancelled: g20Cancelled, done: await doneSince(xp, n0), drilled: await drilledIn(xp) };
+  await lp.evaluate(() => (document.querySelector(".outline-scroll").scrollTop = 0));
+  await lp.waitForTimeout(150);
+  const r3b = await centre(glyphIn(lp, "Row 03"));
+  n0 = await callCount(lp);
+  await lp.mouse.move(r3b.x, r3b.y);
+  await lp.mouse.down();
+  await lp.mouse.move(r3b.x, band.y + band.height - 20, { steps: 10 });
+  const g20Reached = await pollScroll(400);
+  await cancelAt(lp, r3b.x, band.y + band.height - 20);
+  const g20Stop1 = await scroll();
+  await lp.waitForTimeout(200);
+  const g20Stop2 = await scroll();
+  const g20LpGhost = await ghosts(lp);
+  await lp.mouse.up();
+  await lp.waitForTimeout(150);
+  const g20Lp = { reached: g20Reached, stop1: g20Stop1, stop2: g20Stop2, ghost: g20LpGhost, done: await doneSince(lp, n0) };
+  checks.push(["gesture G20: a pointercancel mid glyph-drag takes the ghost down; the real release moves nothing and drills nowhere", g20.during === 1 && g20.cancelled === 0 && g20.done.length === 0 && !g20.drilled]);
+  checks.push(["gesture G20: …and a cancel during edge auto-scroll stops the scrolling", g20Lp.reached >= 400 && g20Lp.stop1.top === g20Lp.stop2.top && g20Lp.stop1.top < g20Lp.stop1.max - 100 && g20Lp.ghost === 0 && g20Lp.done.length === 0]);
+
+  // G21 — a cancelled STILL press does nothing at the release: no toggle on a checkbox, and
+  // no drill from a prompt's bar (the second glyph site, `.prompt-line-bullet`).
+  const chk = await centre(glyphIn(xp, SEL_B));
+  n0 = await callCount(xp);
+  await xp.mouse.move(chk.x, chk.y);
+  await xp.mouse.down();
+  await cancelAt(xp, chk.x, chk.y);
+  await xp.mouse.up();
+  await xp.waitForTimeout(200);
+  const g21 = await doneSince(xp, n0);
+  const bar = await centre(rowIn(xp, "You are a helpful coding agent").locator(".prompt-line-bullet").first());
+  n0 = await callCount(xp);
+  await xp.mouse.move(bar.x, bar.y);
+  await xp.mouse.down();
+  await cancelAt(xp, bar.x, bar.y);
+  await xp.mouse.up();
+  await xp.waitForTimeout(250);
+  const g21b = { done: await doneSince(xp, n0), drilled: await drilledIn(xp) };
+  checks.push(["gesture G21: a still press on a checkbox's glyph, cancelled, toggles nothing at the release", g21.length === 0]);
+  checks.push(["gesture G21: …and one on a prompt's bar, cancelled, drills nowhere (the bar is armed by its own pointerdown)", g21b.done.length === 0 && !g21b.drilled]);
+
+  // G22 — a second pointer's moves and release never reach a glyph drag: the ghost stays where
+  // the real pointer put it, and the real release commits exactly one move_node_to.
+  n0 = await callCount(xp);
+  await xp.mouse.move(tail2.x, tail2.y);
+  await xp.mouse.down();
+  await xp.mouse.move(tail2.x, promptBox2.y + promptBox2.height * 0.25, { steps: 8 });
+  await xp.waitForTimeout(60);
+  const g22Before = await ghostAt(xp);
+  await xp.evaluate(({ x, y }) => {
+    for (const type of ["pointermove", "pointerup"])
+      document.elementFromPoint(x, y).dispatchEvent(new PointerEvent(type, { pointerId: 2, pointerType: "mouse", clientX: x + 150, clientY: y + 150, bubbles: true, composed: true }));
+  }, { x: tail2.x, y: promptBox2.y + promptBox2.height * 0.25 });
+  await xp.waitForTimeout(60);
+  const g22After = await ghostAt(xp);
+  await xp.mouse.up();
+  await xp.waitForTimeout(150);
+  const g22 = { before: g22Before, after: g22After, done: await doneSince(xp, n0) };
+  checks.push(["gesture G22: a second pointer's move and release never reach a glyph drag — the ghost stays put and live; the real release commits ONE move_node_to", g22.before !== null && g22.after === g22.before && g22.done.length === 1 && g22.done[0].cmd === "move_node_to" && g22.done[0].args.node === "n4"]);
+
+  // G23 — a FINGER dragging a glyph arms nothing in Phase 10: no ghost, no invoke, no drill.
+  n0 = await callCount(xp);
+  const g23Drag = await touchDrag(xp, tail2.x, tail2.y, 0, -60, `!!document.querySelector(".drag-ghost")`);
+  await xp.waitForTimeout(250);
+  const g23 = { ...g23Drag, done: await doneSince(xp, n0), drilled: await drilledIn(xp) };
+  checks.push(["gesture G23: a finger dragging a glyph arms nothing — no ghost, nothing sent, no drill", g23.seen === false && g23.done.length === 0 && !g23.drilled]);
+
+  // G24 — the compat path: a press no pointerdown armed still toggles a checkbox, once; and a
+  // finger's TAP as iOS delivers it (touch pointerdown + pointerup, THEN the compat mousedown,
+  // mouseup and click — measured in the iPad simulator) toggles it once too.
+  n0 = await callCount(xp);
+  await compatPress(xp, chk.x, chk.y);
+  await xp.waitForTimeout(600);
+  const g24 = await doneSince(xp, n0);
+  n0 = await callCount(xp);
+  await compatPress(xp, chk.x, chk.y, [], true);
+  await xp.waitForTimeout(600);
+  const g24b = await doneSince(xp, n0);
+  checks.push(["gesture G24: a press no pointerdown armed toggles a checkbox's glyph exactly once", g24.length === 1 && g24[0].cmd === "toggle_completed" && g24[0].args.node === "n1b"]);
+  checks.push(["gesture G24: …and so does a finger's tap, in iOS's own order (touch pointer events, then the compat mouse events)", g24b.length === 1 && g24b[0].cmd === "toggle_completed" && g24b[0].args.node === "n1b"]);
+
+  // L1 (glyph) — attack-webkit's shape: a drag of one glyph whose release was lost, then a press
+  // on ANOTHER glyph (no pointerdown) and a release. The new press is the one that counts: one
+  // toggle of the checkbox, and the stale drag commits nothing.
+  n0 = await callCount(xp);
+  const pdowns0 = await xp.evaluate(() => window.__PF_QA_PDOWN.filter((p) => p.trusted).length);
+  await xp.mouse.move(tail2.x, tail2.y);
+  await xp.mouse.down();
+  await xp.mouse.move(chk.x, chk.y, { steps: 8 });
+  await xp.waitForTimeout(60);
+  const l1GlyphGhost = await ghosts(xp);
+  await xp.mouse.down();
+  await xp.waitForTimeout(40);
+  const l1GlyphGhost2 = await ghosts(xp);
+  await xp.mouse.up();
+  await xp.waitForTimeout(600);
+  const l1Glyph = {
+    pdowns: (await xp.evaluate(() => window.__PF_QA_PDOWN.filter((p) => p.trusted).length)) - pdowns0,
+    ghost: l1GlyphGhost,
+    ghostAfterPress: l1GlyphGhost2,
+    done: await doneSince(xp, n0),
+  };
+  checks.push(["gesture L1: a press on another glyph after a lost release (no pointerdown) is a NEW press — the stale drag is dropped uncommitted, the checkbox toggles once", l1Glyph.pdowns === 1 && l1Glyph.ghost === 1 && l1Glyph.ghostAfterPress === 0 && l1Glyph.done.length === 1 && l1Glyph.done[0].cmd === "toggle_completed" && l1Glyph.done[0].args.node === "n1b"]);
+  log.b3 = { g20, g20Lp, g21, g21b, g22, g23, g24, g24b, l1Glyph };
+
   return { checks, log };
 })();
 const gestureChecks = gesture.checks;
