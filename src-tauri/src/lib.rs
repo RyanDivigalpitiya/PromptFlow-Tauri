@@ -190,6 +190,17 @@ mod tests {
     /// auto-archive sweep — goes through `commands::broadcast_local`, which also nudges the
     /// sync loop. A bare emit here reaches every window and the hub only at the next poll
     /// (the menu's ⌘Z did, until 5.2).
+    /// The playground's driver never touches a keychain: it names no keychain read or
+    /// write and no way to the `security` CLI (attack-ops m-1). Its bearer comes from the
+    /// playground's own file, and `check` runs it with no PATH as a second rail.
+    #[test]
+    fn the_playground_reads_no_keychain() {
+        let src = include_str!("../examples/sync_playground.rs");
+        for banned in ["from_keychain", "keychain::read", "keychain::write", "\"security\"", "Command::new"] {
+            assert!(!src.contains(banned), "the playground driver names {banned}");
+        }
+    }
+
     #[test]
     fn this_file_emits_no_delta_of_its_own() {
         let src = include_str!("lib.rs");

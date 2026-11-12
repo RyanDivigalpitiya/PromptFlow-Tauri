@@ -44,3 +44,26 @@ access_certs_url = "https://pf-sync.ryan-div.com/cdn-cgi/access/certs"
 # convergence gate). With it false the bearer token is the ONLY credential, which is
 # why the port binds to loopback unconditionally. Never false on the mini.
 require_access = true
+
+# ---- The status surface (Phase 5.3): a second, tokenless, READ-ONLY listener ----------
+# `GET /health` and `GET /stats` — counts and timings only, never outline text, never
+# anything from this file — for SPARC FLEET's PromptFlow row (contract v1 in the mobile
+# plan). Never routed by the tunnel. Defaults: 127.0.0.1, port 9274.
+#
+# On the mini it binds the TAILNET address too, so FLEET reads it in its ordinary poll:
+#   status_bind = ["127.0.0.1", "100.71.221.96"]   # confirm the tailnet IP first
+# Accepted: loopback (127.0.0.0/8, ::1) and Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48).
+# Refused (that listener is dropped, logged; the hub keeps syncing): 0.0.0.0, ::, any
+# other address; ports below 1024, 9000–9010 (SPARC) and the sync `port`.
+# `status_port = 0` turns the listener off — that is also the ROLLBACK for a status
+# problem (never an older binary: every binary before the hub identity breaks every
+# 4.2+ client).
+#
+# ⚠ DEPLOY ORDER. A hub binary from before 5.3 (the mini's August one) refuses a config
+# holding either key at its next start and EXITS 0 — which `KeepAlive{SuccessfulExit:
+# false}` reads as "stop restarting me": a silent sync outage. So: deploy the new binary
+# with NEITHER key; check it; then add the key with `scripts/sync-deploy.sh
+# --status-bind IP` (which runs the new binary's `--check-config` before it restarts
+# anything); and on any rollback remove the keys FIRST.
+# status_bind = "127.0.0.1"
+# status_port = 9274
