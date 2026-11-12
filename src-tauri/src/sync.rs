@@ -841,10 +841,15 @@ pub fn agent() -> ureq::Agent {
     agent_with(CONNECT_TIMEOUT, REQUEST_TIMEOUT)
 }
 
+/// Redirects are NOT followed (attack-security m1): ureq would carry the Cloudflare Access
+/// headers to any `Location`, plain http included, and Access answers a bad service token
+/// with a 302 to its login page — which, followed, read as "could not read the hub's
+/// health". A 3xx is answered as Access's refusal instead (`ACCESS_REDIRECT`).
 fn agent_with(connect: Duration, global: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(connect))
         .timeout_global(Some(global))
+        .max_redirects(0)
         .build()
         .new_agent()
 }
@@ -1821,8 +1826,26 @@ pub fn configure_join(
     expected: SyncPhase,
     backup_dir: &std::path::Path,
 ) -> Result<Configured, String> {
+    configure_join_pinned(agent, state, secrets, expected, backup_dir, None)
+}
+
+/// `configure_join`, refusing — BEFORE anything is backed up or wiped — a hub that is not
+/// `expect_hub` (a pairing code's `h`, D8.6): a hub reset and seeded again since the code
+/// was copied must not be joined silently while the Mac that issued the code stops on it.
+pub fn configure_join_pinned<'a>(
+    net: impl Into<Net<'a>>,
+    state: &StoreState,
+    secrets: &Secrets,
+    expected: SyncPhase,
+    backup_dir: &std::path::Path,
+    expect_hub: Option<&str>,
+) -> Result<Configured, String> {
+    let net: Net = net.into();
     let cfg = hub_config(&mut state.lock().unwrap(), secrets)?;
-    let health = get_health(Net::new(agent), &cfg)?;
+    let health = get_health(net, &cfg)?;
+    if expect_hub.is_some_and(|h| health.hub_id.as_deref() != Some(h)) {
+        return Err(HUB_RESET_SINCE_CODE.into());
+    }
     joinable(&health)?;
     // Tied to THIS hub, at THIS address: the configure refuses if the saved server moved
     // meanwhile, and the bootstrap refuses a snapshot from any other hub.
@@ -1835,6 +1858,238 @@ pub fn configure_join(
             url: cfg.url.clone(),
         },
     )
+}
+
+// MARK: - Pairing (Phase 8.2): the Mac issues a code, the iPad pastes it
+
+/// A code whose hub has since been reset: its `h` no longer names the hub at its URL.
+pub const HUB_RESET_SINCE_CODE: &str =
+    "This code is for a hub that has since been reset — copy a fresh code on the Mac.";
+/// The Mac's refusal of the same thing (its own recorded hub is not the one answering).
+pub const HUB_RESET_SINCE_SEED: &str = "The hub at this address is not the one this Mac synced with — it was reset; this Mac will notice at its next sync.";
+/// A 401 from the hub to a code's bearer.
+pub const CODE_CREDENTIALS_REFUSED: &str = "The hub refused this code's credentials — its bearer may have changed since the code was copied. Copy a fresh code on the Mac.";
+/// Cloudflare Access refused a code's service token (403, a 3xx, or a non-hub 401).
+pub const CODE_ACCESS_REFUSED: &str =
+    "Cloudflare Access refused this code's service token — copy a fresh code on the Mac.";
+
+/// What the Mac hands out — the code (never logged, never returned to the webview) and
+/// the hub's size, which the panel's notice states.
+pub struct Issued {
+    pub code: String,
+    pub hub_nodes: i64,
+}
+
+impl std::fmt::Debug for Issued {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Issued")
+            .field("code", &redacted(&self.code))
+            .field("hub_nodes", &self.hub_nodes)
+            .finish()
+    }
+}
+
+/// The Mac's pairing code for its own hub (D8.5, §4.2). Refused unless this Mac is Seeded or
+/// Joined, switched on and holds its credentials (`pairing::may_issue`); the URL passes
+/// `keychain::check_url` (through `hub_config`) and `pairing::url_policy` BEFORE any request
+/// (attack-security m11); and the hub answering must be the one this Mac recorded and
+/// joinable. It takes `secrets` and reads no keychain itself, so a test and the playground
+/// can issue codes.
+pub fn pairing_code_for<'a>(
+    net: impl Into<Net<'a>>,
+    state: &StoreState,
+    secrets: &Secrets,
+    now_ms: i64,
+) -> Result<Issued, String> {
+    let net: Net = net.into();
+    let (cfg, recorded_hub) = {
+        let mut store = state.lock().unwrap();
+        let client_id = store.get_setting(CLIENT_ID_KEY).unwrap_or_default();
+        crate::pairing::may_issue(
+            store.sync_phase(),
+            store.sync_enabled(),
+            !secrets.bearer.trim().is_empty(),
+            !client_id.trim().is_empty(),
+            !secrets.access_client_secret.trim().is_empty(),
+        )?;
+        (hub_config(&mut store, secrets)?, store.sync_hub_id().map(str::to_string))
+    };
+    crate::pairing::url_policy(&cfg.url, false)?;
+    let health = get_health(net, &cfg)?;
+    if health.hub_id.is_none() || health.hub_id != recorded_hub {
+        return Err(HUB_RESET_SINCE_SEED.into());
+    }
+    joinable(&health)?;
+    let code = crate::pairing::encode(&crate::pairing::Payload {
+        u: crate::store::normalized_url(&cfg.url).to_string(),
+        h: recorded_hub.unwrap_or_default(),
+        b: cfg.bearer.trim().to_string(),
+        ci: cfg.access_client_id.trim().to_string(),
+        cs: cfg.access_client_secret.trim().to_string(),
+        fs: FIELD_SET,
+        t: now_ms,
+    });
+    Ok(Issued {
+        code,
+        hub_nodes: health.live_nodes,
+    })
+}
+
+/// Where a pasted code takes this device (D8.10).
+#[derive(Debug, PartialEq, Eq)]
+pub enum PairRoute {
+    /// Never configured: join the code's hub.
+    Join,
+    /// Already joined (or joining) THIS hub at THIS address: the code refreshes its
+    /// credentials only — a Join would wipe both outboxes, and with them unsent edits.
+    Refresh,
+    Refuse(String),
+}
+
+/// The pure route decision. URLs compare normalized (a stored trailing "/" is the same
+/// server — attack-security m13).
+pub fn pair_route(
+    phase: SyncPhase,
+    mode: Option<SyncMode>,
+    stored_url: &str,
+    stored_hub: Option<&str>,
+    code_url: &str,
+    code_hub: &str,
+) -> PairRoute {
+    if phase == SyncPhase::Unconfigured {
+        return PairRoute::Join;
+    }
+    let same = crate::store::normalized_url(stored_url) == crate::store::normalized_url(code_url)
+        && stored_hub == Some(code_hub);
+    match mode {
+        Some(SyncMode::Seed) => PairRoute::Refuse("This device seeded the hub — it already holds its credentials.".into()),
+        Some(SyncMode::Join) if same && phase != SyncPhase::NeedsAttention => PairRoute::Refresh,
+        _ => PairRoute::Refuse(
+            "This device already syncs with another hub — leave sync in Settings ▸ Sync, then paste the code again.".into(),
+        ),
+    }
+}
+
+/// The keychain, as pairing reaches it — injected, because the integration tests compile the
+/// library without `cfg(test)` and a real write there would run `security` against the login
+/// Keychain. The app passes `keychain::read_checked` and `keychain::store_pair`.
+pub struct PairKeys<'k> {
+    /// Whether this device's keychain holds a bearer now (or why it cannot say).
+    pub has_bearer: &'k dyn Fn() -> Result<bool, String>,
+    /// Store the code's secrets (bearer first; the Access secret written or deleted).
+    pub store: &'k mut dyn FnMut(&Secrets) -> Result<(), String>,
+}
+
+/// What a paste did.
+#[derive(Debug)]
+pub enum PairOutcome {
+    /// Joined: backed up (when there was anything), wiped and pinned; the first cycle fetches
+    /// the hub's outline.
+    Paired {
+        hub_nodes: i64,
+        hub_templates: i64,
+        backup: Option<std::path::PathBuf>,
+        delta: Option<crate::store::Delta>,
+    },
+    /// The same hub: the credentials refreshed — and the device id re-minted when the
+    /// keychain had lost the bearer (a restored device; attack-security M1).
+    Refreshed { reminted: bool },
+    /// The device holds an outline or edited templates of its own: ask before replacing them.
+    NeedsConfirm(JoinPreview),
+}
+
+/// Paste a code (§4.3, D8.7): decode → the URL rules → health with the code's own
+/// credentials, IN MEMORY (a wrong code is a 401 that changes nothing, and health carries
+/// no device report, so it leaves no hub row) → the hub must be the code's and joinable →
+/// the route → (ask, when the store is not trivial) → keychain → server → the pinned Join.
+/// Nothing is written before the hub has accepted the code, and no device id is minted
+/// for the attempt (attack-security m14).
+#[allow(clippy::too_many_arguments)]
+pub fn pair_with<'a>(
+    net: impl Into<Net<'a>>,
+    state: &StoreState,
+    code: &str,
+    expected: SyncPhase,
+    confirmed: bool,
+    backup_dir: &std::path::Path,
+    release_device: bool,
+    keys: PairKeys,
+) -> Result<PairOutcome, String> {
+    let net: Net = net.into();
+    let p = crate::pairing::decode(code).map_err(|e| e.to_string())?;
+    crate::pairing::url_policy(&p.u, release_device)?;
+    keychain::check_url(&p.u)?;
+    if p.fs > FIELD_SET {
+        return Err("The Mac that made this code runs a newer PromptFlow — update this app first.".into());
+    }
+    let (phase, mode, stored_url, stored_hub) = {
+        let store = state.lock().unwrap();
+        (
+            store.sync_phase(),
+            store.sync_mode(),
+            store.get_setting(URL_KEY).unwrap_or_default(),
+            store.sync_hub_id().map(str::to_string),
+        )
+    };
+    if phase != expected {
+        return Err(crate::store::CHANGED_ELSEWHERE.into());
+    }
+    let secrets = Secrets {
+        bearer: p.b.clone(),
+        access_client_secret: p.cs.clone(),
+    };
+    let cfg = SyncConfig {
+        url: crate::store::normalized_url(&p.u).to_string(),
+        device_id: String::new(),
+        bearer: p.b.clone(),
+        access_client_id: p.ci.clone(),
+        access_client_secret: p.cs.clone(),
+    };
+    let health = get_health_checked(net, &cfg).map_err(|e| match e {
+        HealthFail::Credentials => CODE_CREDENTIALS_REFUSED.to_string(),
+        HealthFail::Access => CODE_ACCESS_REFUSED.to_string(),
+        HealthFail::Message(m) => m,
+    })?;
+    if health.hub_id.as_deref() != Some(p.h.as_str()) {
+        return Err(HUB_RESET_SINCE_CODE.into());
+    }
+    joinable(&health)?;
+    match pair_route(phase, mode, &stored_url, stored_hub.as_deref(), &p.u, &p.h) {
+        PairRoute::Refuse(why) => Err(why),
+        PairRoute::Refresh => {
+            let lost_bearer = !(keys.has_bearer)()?;
+            (keys.store)(&secrets)?;
+            state
+                .lock()
+                .unwrap()
+                .refresh_pairing(&stored_url, &p.ci, lost_bearer)?;
+            Ok(PairOutcome::Refreshed { reminted: lost_bearer })
+        }
+        PairRoute::Join => {
+            if !confirmed {
+                let store = state.lock().unwrap();
+                if !store.trivial_for_pairing()? {
+                    return Ok(PairOutcome::NeedsConfirm(JoinPreview {
+                        hub_nodes: health.live_nodes,
+                        hub_templates: health.live_templates,
+                        local_nodes: store.node_count(),
+                        local_templates: store.templates().len(),
+                    }));
+                }
+            }
+            // From here on the code has been accepted. The keychain first: a write that
+            // fails leaves the store untouched.
+            (keys.store)(&secrets)?;
+            state.lock().unwrap().set_server(&cfg.url, &p.ci)?;
+            let done = configure_join_pinned(net, state, &secrets, expected, backup_dir, Some(&p.h))?;
+            Ok(PairOutcome::Paired {
+                hub_nodes: health.live_nodes,
+                hub_templates: health.live_templates,
+                backup: done.backup,
+                delta: done.delta,
+            })
+        }
+    }
 }
 
 /// Whether a push leaves work that should go at once rather than at the next poll.
@@ -2131,6 +2386,7 @@ fn get_changes(
         req = req.header(k, &v);
     }
     match req.call() {
+        Ok(res) if res.status().is_redirection() => Err(SyncError::Message(explain(403, ""))),
         Ok(mut res) => read_reply::<ChangesResponse>(&mut res)
             .map_err(|e| SyncError::Message(format!("could not read the hub's reply: {e}"))),
         Err(ureq::Error::StatusCode(410)) => Err(SyncError::Gone),
@@ -2151,12 +2407,63 @@ fn read_reply<T: serde::de::DeserializeOwned>(
 /// `/v1/health` carries NO report: the Seed and Join preflights ask it under a device id
 /// that is about to be re-minted, which would leave a row for an id that never syncs.
 fn get_health(net: Net, cfg: &SyncConfig) -> Result<HealthResponse, String> {
-    let mut req = net.bound(net.agent.get(&format!("{}/v1/health", cfg.url)))?;
+    get_health_checked(net, cfg).map_err(|e| e.to_string())
+}
+
+/// Why a health request was refused — told apart, because pairing words each differently.
+#[derive(Debug, PartialEq)]
+pub enum HealthFail {
+    /// A 401 from the HUB (its own error body): the bearer is wrong.
+    Credentials,
+    /// Cloudflare Access refused: a 403, a 3xx to its login page, or a 401 whose body is
+    /// not the hub's (Access's "401 for service auth").
+    Access,
+    Message(String),
+}
+
+impl std::fmt::Display for HealthFail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HealthFail::Credentials => write!(f, "{}", explain(401, "")),
+            HealthFail::Access => write!(f, "{}", explain(403, "")),
+            HealthFail::Message(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+/// Which refusal a status (and its body) is — pure, so the 401 rule is pinned by a test.
+fn health_fail(status: u16, body: &str) -> HealthFail {
+    match status {
+        300..=399 | 403 => HealthFail::Access,
+        401 if serde_json::from_str::<ErrorResponse>(body).is_ok() => HealthFail::Credentials,
+        401 => HealthFail::Access,
+        s => HealthFail::Message(explain(s, body)),
+    }
+}
+
+/// `/v1/health`, reading the status itself (not as a ureq error) so a 401's body can say
+/// whether the HUB refused the bearer or Cloudflare Access refused the request.
+fn get_health_checked(net: Net, cfg: &SyncConfig) -> Result<HealthResponse, HealthFail> {
+    let req = net
+        .bound(net.agent.get(&format!("{}/v1/health", cfg.url)))
+        .map_err(HealthFail::Message)?;
+    let mut req = req.config().http_status_as_error(false).build();
     for (k, v) in auth_headers(cfg) {
         req = req.header(k, &v);
     }
-    let mut res = req.call().map_err(transport)?;
-    read_reply::<HealthResponse>(&mut res).map_err(|e| format!("could not read the hub's health: {e}"))
+    let mut res = req.call().map_err(|e| HealthFail::Message(transport(e)))?;
+    let status = res.status().as_u16();
+    if status != 200 {
+        let body = res
+            .body_mut()
+            .with_config()
+            .limit(64 << 10)
+            .read_to_string()
+            .unwrap_or_default();
+        return Err(health_fail(status, &body));
+    }
+    read_reply::<HealthResponse>(&mut res)
+        .map_err(|e| HealthFail::Message(format!("could not read the hub's health: {e}")))
 }
 
 /// `/v1/snapshot`, naming this device and its report — which is what makes a joining
@@ -2177,6 +2484,9 @@ fn get_snapshot(
         req = req.header(k, &v);
     }
     let mut res = req.call().map_err(transport)?;
+    if res.status().is_redirection() {
+        return Err(explain(403, ""));
+    }
     read_reply::<SnapshotResponse>(&mut res)
         .map_err(|e| format!("could not read the hub's snapshot: {e}"))
 }
@@ -2215,6 +2525,7 @@ fn push(
     }
     let len = body.len();
     match req.send(&body[..]) {
+        Ok(res) if res.status().is_redirection() => Err(SyncError::Message(explain(403, ""))),
         Ok(mut res) => read_reply::<PushResponse>(&mut res)
             .map_err(|e| SyncError::Message(format!("could not read the hub's reply: {e}"))),
         Err(ureq::Error::StatusCode(428)) => Err(SyncError::MassDelete),
@@ -3075,6 +3386,56 @@ mod tests {
         assert_eq!(trace_calls("x sync_trace!(\"a {}\",\n f(b)) y").len(), 1);
     }
 
+    /// D8.10 and attack-security m13: only a joined (or joining) device whose server and
+    /// hub are the code's refreshes; a never-configured one joins; anything else is refused
+    /// with the way out.
+    #[test]
+    fn the_pair_route_refreshes_only_for_the_same_hub_and_url_on_a_joined_device() {
+        use SyncPhase::*;
+        let (u, h) = ("http://127.0.0.1:47011", "hub-1");
+        let route = |phase, mode, url: &str, hub: Option<&str>| pair_route(phase, mode, url, hub, u, h);
+        assert_eq!(route(Unconfigured, None, "", None), PairRoute::Join);
+        assert_eq!(route(Joined, Some(SyncMode::Join), u, Some(h)), PairRoute::Refresh);
+        assert_eq!(route(JoinPending, Some(SyncMode::Join), "http://127.0.0.1:47011/", Some(h)), PairRoute::Refresh, "a trailing slash is the same server");
+        assert!(matches!(route(Joined, Some(SyncMode::Join), u, Some("hub-2")), PairRoute::Refuse(m) if m.contains("another hub")));
+        assert!(matches!(route(Joined, Some(SyncMode::Join), "http://127.0.0.1:1", Some(h)), PairRoute::Refuse(_)));
+        assert!(matches!(route(NeedsAttention, Some(SyncMode::Join), u, Some(h)), PairRoute::Refuse(_)));
+        assert!(matches!(route(Seeded, Some(SyncMode::Seed), u, Some(h)), PairRoute::Refuse(m) if m.contains("seeded")));
+    }
+
+    /// attack-security m11: the Mac's code is refused for a URL this process may not reach
+    /// with `check_url`'s own words — the check runs before any request (a request to this
+    /// URL was never made: the answer is the policy's, not a transport error's).
+    #[test]
+    fn the_issuer_checks_the_url_before_any_request() {
+        use crate::sync::{ENABLED_KEY, HUB_ID_KEY, MODE_KEY, SEEDED_KEY};
+        let mut s = Store::open_in_memory_for_tests();
+        s.set_setting(URL_KEY, "https://hub.invalid").unwrap();
+        s.set_setting(MODE_KEY, "seed").unwrap();
+        s.set_setting(SEEDED_KEY, "1").unwrap();
+        s.set_setting(HUB_ID_KEY, "hub").unwrap();
+        s.set_sync_enabled(true).unwrap();
+        let _ = ENABLED_KEY;
+        let state = std::sync::Mutex::new(s);
+        let secrets = Secrets { bearer: "b".into(), access_client_secret: String::new() };
+        let err = pairing_code_for(&agent(), &state, &secrets, 0).unwrap_err();
+        assert!(err.contains("localhost") && !err.contains("could not reach"), "{err}");
+    }
+
+    /// attack-security m1: a 401 is the HUB's only when its body is the hub's own error;
+    /// a redirect, a 403 or another 401 is Cloudflare Access.
+    #[test]
+    fn a_401_is_the_hubs_only_when_its_body_says_so() {
+        let hub_body = r#"{"protocolVersion":1,"error":"unauthorized"}"#;
+        assert_eq!(health_fail(401, hub_body), HealthFail::Credentials);
+        assert_eq!(health_fail(401, "<html>Access denied</html>"), HealthFail::Access);
+        assert_eq!(health_fail(403, ""), HealthFail::Access);
+        assert_eq!(health_fail(302, ""), HealthFail::Access);
+        assert!(matches!(health_fail(500, hub_body), HealthFail::Message(m) if m.contains("unauthorized")));
+        let agent = agent();
+        assert_eq!(agent.config().max_redirects(), 0, "the sync agent follows no redirect");
+    }
+
     /// attack-security m10: no `Debug` of what a cycle carries prints a secret.
     #[test]
     fn debug_never_prints_a_secret() {
@@ -3091,6 +3452,8 @@ mod tests {
             assert!(text.contains("<redacted>"), "{text}");
         }
         assert!(format!("{:?}", Secrets::default()).contains("<empty>"));
+        let issued = Issued { code: "pfpair1-CANARY".into(), hub_nodes: 1 };
+        assert!(!format!("{issued:?}").contains("CANARY"));
     }
 
     #[test]

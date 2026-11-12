@@ -614,6 +614,10 @@ pub struct SyncConfigOut {
     pub attention: Option<String>,
     /// Only the Mac seeds.
     pub can_seed: bool,
+    /// The iPad and iPhone pair by pasting a code (Phase 8.2).
+    pub can_pair: bool,
+    /// Only the Mac hands codes out.
+    pub can_copy_pairing: bool,
 }
 
 /// Only the phase — what a window's launch needs (the joining banner). Reads no keychain
@@ -635,12 +639,15 @@ pub async fn sync_get_config(app: AppHandle) -> Result<SyncConfigOut, String> {
 
 fn config_out(state: &StoreState) -> Result<SyncConfigOut, String> {
     let (url, access_client_id, enabled, device_id, mode, phase, attention) = {
-        let mut store = state.lock().unwrap();
+        let store = state.lock().unwrap();
         (
             store.get_setting(crate::sync::URL_KEY).unwrap_or_default(),
             store.get_setting(crate::sync::CLIENT_ID_KEY).unwrap_or_default(),
             store.sync_enabled(),
-            store.device_id()?,
+            // Read, never minted: opening Settings (or a failed pairing re-reading it) must
+            // leave no `sync.*` key behind (attack-verify 14). A device gets its id when it
+            // seeds or joins.
+            store.get_setting(crate::sync::DEVICE_KEY).unwrap_or_default(),
             store.sync_mode(),
             store.sync_phase(),
             store.sync_attention().map(str::to_string),
@@ -659,6 +666,8 @@ fn config_out(state: &StoreState) -> Result<SyncConfigOut, String> {
         phase,
         attention,
         can_seed: cfg!(desktop),
+        can_pair: cfg!(mobile),
+        can_copy_pairing: cfg!(desktop),
     })
 }
 
@@ -850,6 +859,198 @@ pub async fn sync_join_preview(app: AppHandle) -> Result<crate::sync::JoinPrevie
     .map_err(|e| e.to_string())?
 }
 
+// MARK: Pairing (Phase 8.2)
+
+/// What "Copy pairing code" answers: how long until the Mac's clipboard is cleared of it,
+/// and the hub's size. NEVER the code — it went onto the pasteboard from Rust.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyOut {
+    pub clears_in_secs: u64,
+    pub hub_nodes: i64,
+}
+
+/// The command's body, pure: issue a code, hand it to `put` (the pasteboard), answer
+/// without it (attack-verify 13 — what pins "the code never comes back" is this, not a
+/// struct's shape).
+pub fn copy_pairing_code_with(
+    issue: impl FnOnce() -> Result<crate::sync::Issued, String>,
+    put: impl FnOnce(String) -> Result<(), String>,
+    clears_in_secs: u64,
+) -> Result<CopyOut, String> {
+    let issued = issue()?;
+    let hub_nodes = issued.hub_nodes;
+    put(issued.code)?;
+    Ok(CopyOut { clears_in_secs, hub_nodes })
+}
+
+/// Settings ▸ Sync ▸ Copy pairing code (the Mac): the code goes onto the general pasteboard,
+/// concealed and transient, and is cleared from it in two minutes if untouched. Reaches the
+/// hub (it is weighed first), so off the main thread.
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn sync_copy_pairing_code(app: AppHandle) -> Result<CopyOut, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<StoreState>();
+        let secrets = crate::sync::Secrets::from_keychain();
+        let out = copy_pairing_code_with(
+            || crate::sync::pairing_code_for(&crate::sync::agent(), &state, &secrets, promptflow_core::now_ms()),
+            |code| put_on_pasteboard(&app, code),
+            CLEAR_AFTER_SECS,
+        );
+        crate::sync_trace!("copy pairing {}", if out.is_ok() { "issued" } else { "refused" });
+        out
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(desktop)]
+const CLEAR_AFTER_SECS: u64 = 120;
+
+#[cfg(all(desktop, target_os = "macos"))]
+fn put_on_pasteboard(app: &AppHandle, code: String) -> Result<(), String> {
+    crate::pasteboard::put_and_clear_later(app, code)
+}
+
+#[cfg(all(desktop, not(target_os = "macos")))]
+fn put_on_pasteboard(_app: &AppHandle, _code: String) -> Result<(), String> {
+    Err("copying a pairing code needs a Mac".into())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn sync_copy_pairing_code() -> Result<CopyOut, String> {
+    Err("Copy pairing code is on the Mac".into())
+}
+
+/// What a paste answers the panel: `{outcome: "paired", hubNodes, hubTemplates, backup}`,
+/// `{outcome: "refreshed"}` or `{outcome: "confirm", preview}`.
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "outcome", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum PairOut {
+    Paired {
+        hub_nodes: i64,
+        hub_templates: i64,
+        backup: Option<String>,
+    },
+    Refreshed,
+    Confirm {
+        preview: crate::sync::JoinPreview,
+    },
+}
+
+/// Whether the spike harness (`src/spike/`) may run: never on a RELEASE build of a store set
+/// up to sync — it logs every key and input to `spike.jsonl` and shows the last ones on
+/// screen, which on a paired device is the user's real typing (attack-security M3). A debug
+/// build keeps it (the 8.6 check reads its log).
+pub fn spike_allowed(release: bool, mode_set: bool) -> bool {
+    !(release && mode_set)
+}
+
+/// Paste a pairing code (the iPad and iPhone): see `sync::pair_with`. `from_paste` says the
+/// code came from a paste event, so the system pasteboard may be cleared of it once paired
+/// (only if nothing was copied since — attack-security m6). After a Join: the wipe's delta
+/// to every window, the status reset, `sync://config`, a cycle now; on a release build the
+/// spike harness goes off and its log is deleted (attack-security M3). The code is never
+/// logged.
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn sync_pair(
+    app: AppHandle,
+    code: String,
+    expected: crate::store::SyncPhase,
+    confirmed: bool,
+    from_paste: bool,
+) -> Result<PairOut, String> {
+    let handle = app.clone();
+    let out = tauri::async_runtime::spawn_blocking(move || -> Result<PairOut, String> {
+        let state = handle.state::<StoreState>();
+        let paths = handle.state::<AppPaths>();
+        #[cfg(target_os = "ios")]
+        let pasted_at = from_paste.then(|| crate::ios_sync::pasteboard_count(&handle)).flatten();
+        #[cfg(not(target_os = "ios"))]
+        let _ = from_paste;
+        let dir = crate::archive::archive_dir(&paths.0);
+        let mut store_keys = crate::sync::keychain::store_pair;
+        let outcome = crate::sync::pair_with(
+            &crate::sync::agent(),
+            &state,
+            &code,
+            expected,
+            confirmed,
+            &dir,
+            crate::pairing::RELEASE_DEVICE,
+            crate::sync::PairKeys {
+                has_bearer: &|| {
+                    crate::sync::keychain::read_checked(crate::sync::keychain::Kind::Bearer).map(|b| b.is_some())
+                },
+                store: &mut store_keys,
+            },
+        );
+        let outcome = match outcome {
+            Ok(o) => o,
+            Err(e) => {
+                crate::sync_trace!("pair refused");
+                return Err(e);
+            }
+        };
+        #[cfg(target_os = "ios")]
+        if !matches!(outcome, crate::sync::PairOutcome::NeedsConfirm(_)) {
+            if let Some(count) = pasted_at {
+                crate::ios_sync::clear_pasteboard_if_unchanged(&handle, count);
+            }
+        }
+        Ok(match outcome {
+            crate::sync::PairOutcome::NeedsConfirm(preview) => {
+                crate::sync_trace!("pair confirm");
+                PairOut::Confirm { preview }
+            }
+            crate::sync::PairOutcome::Refreshed { reminted } => {
+                crate::sync_trace!("pair refreshed reminted={reminted}");
+                PairOut::Refreshed
+            }
+            crate::sync::PairOutcome::Paired { hub_nodes, hub_templates, backup, delta } => {
+                crate::sync_trace!("pair paired hub_nodes={hub_nodes}");
+                if let Some(d) = delta.filter(|d| !d.ops.is_empty()) {
+                    let _ = handle.emit("store://delta", &d);
+                }
+                if !spike_allowed(!cfg!(debug_assertions), true) {
+                    let _ = state.lock().unwrap().set_setting("spike", "0");
+                    let _ = std::fs::remove_file(paths.0.with_file_name("spike.jsonl"));
+                    let _ = handle.emit("spike://off", ());
+                }
+                PairOut::Paired {
+                    hub_nodes,
+                    hub_templates,
+                    backup: backup.map(|p| p.to_string_lossy().into_owned()),
+                }
+            }
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if !matches!(out, PairOut::Confirm { .. }) {
+        let configured = {
+            let state = app.state::<StoreState>();
+            let store = state.lock().unwrap();
+            store.sync_enabled() && store.sync_mode().is_some()
+        };
+        crate::sync::reset_status(&app, configured);
+        crate::sync::emit_config(&app);
+        crate::sync::nudge(crate::sync::Nudge::Now);
+    }
+    Ok(out)
+}
+
+/// The Mac never pairs (attack-security m4): its credentials are entered in Settings, and
+/// a pairing would write the INSTALLED app's keychain items.
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn sync_pair() -> Result<PairOut, String> {
+    Err("Pairing codes are pasted on the iPad or iPhone — this Mac hands them out (Copy pairing code).".into())
+}
+
 #[tauri::command]
 pub fn sync_status(state: State<StoreState>) -> Result<crate::sync::SyncStatus, String> {
     let store = state.lock().unwrap();
@@ -905,8 +1106,11 @@ pub fn sync_confirm_mass_delete() {
 /// instrumentation for Phase 1 of the mobile plan; a store whose `spike` setting is unset
 /// never calls it.
 #[tauri::command]
-pub fn spike_log(paths: State<AppPaths>, lines: Vec<String>) -> Result<(), String> {
+pub fn spike_log(state: State<StoreState>, paths: State<AppPaths>, lines: Vec<String>) -> Result<(), String> {
     use std::io::Write;
+    if !spike_allowed(!cfg!(debug_assertions), state.lock().unwrap().sync_mode().is_some()) {
+        return Err("the spike harness is off on a paired release build".into());
+    }
     let path = paths.0.with_file_name("spike.jsonl");
     let mut f = std::fs::OpenOptions::new()
         .create(true)
@@ -1214,14 +1418,32 @@ mod tests {
             phase: SyncPhase::JoinPending,
             attention: None,
             can_seed: true,
+            can_pair: false,
+            can_copy_pairing: true,
         };
         assert_eq!(
             serde_json::to_value(&out).unwrap(),
             serde_json::json!({
                 "url": "http://127.0.0.1:1", "accessClientId": "id", "enabled": true,
                 "hasBearer": true, "hasAccessSecret": false, "deviceId": "dev", "mode": "join",
-                "phase": "joinPending", "attention": null, "canSeed": true
+                "phase": "joinPending", "attention": null, "canSeed": true,
+                "canPair": false, "canCopyPairing": true
             })
+        );
+        // Pairing (8.2): the three answers a paste can get, and Copy's — which has no code.
+        let preview = crate::sync::JoinPreview { hub_nodes: 63, hub_templates: 3, local_nodes: 11046, local_templates: 3 };
+        assert_eq!(
+            serde_json::to_value(PairOut::Paired { hub_nodes: 63, hub_templates: 3, backup: Some("/a/pre-join-x.json".into()) }).unwrap(),
+            serde_json::json!({"outcome": "paired", "hubNodes": 63, "hubTemplates": 3, "backup": "/a/pre-join-x.json"})
+        );
+        assert_eq!(serde_json::to_value(PairOut::Refreshed).unwrap(), serde_json::json!({"outcome": "refreshed"}));
+        assert_eq!(
+            serde_json::to_value(PairOut::Confirm { preview }).unwrap(),
+            serde_json::json!({"outcome": "confirm", "preview": {"hubNodes": 63, "hubTemplates": 3, "localNodes": 11046, "localTemplates": 3}})
+        );
+        assert_eq!(
+            serde_json::to_value(CopyOut { clears_in_secs: 120, hub_nodes: 63 }).unwrap(),
+            serde_json::json!({"clearsInSecs": 120, "hubNodes": 63})
         );
         let phases = [
             (SyncPhase::Unconfigured, "unconfigured"),
@@ -1246,6 +1468,42 @@ mod tests {
             serde_json::to_value(ConfigureOut { backup: Some("/a/pre-join-x.json".into()) }).unwrap(),
             serde_json::json!({"backup": "/a/pre-join-x.json"})
         );
+    }
+
+    /// attack-verify 13 (M8.2g): "Copy pairing code" puts the code on the pasteboard and
+    /// answers WITHOUT it — the answer is what reaches the webview.
+    #[test]
+    fn copy_pairing_code_hands_the_code_to_the_pasteboard_and_never_to_the_window() {
+        let put = std::cell::RefCell::new(None::<String>);
+        let out = copy_pairing_code_with(
+            || Ok(crate::sync::Issued { code: "pfpair1-secretcode".into(), hub_nodes: 63 }),
+            |c| {
+                *put.borrow_mut() = Some(c);
+                Ok(())
+            },
+            120,
+        )
+        .unwrap();
+        assert_eq!(put.borrow().as_deref(), Some("pfpair1-secretcode"));
+        let json = serde_json::to_string(&out).unwrap();
+        assert!(!json.contains("pfpair"), "{json}");
+        assert!(!format!("{out:?}").contains("pfpair"));
+        // A refusal puts nothing on the pasteboard.
+        let none = std::cell::RefCell::new(false);
+        let r = copy_pairing_code_with(|| Err("Turn sync on first".into()), |_| {
+            *none.borrow_mut() = true;
+            Ok(())
+        }, 120);
+        assert_eq!(r.unwrap_err(), "Turn sync on first");
+        assert!(!*none.borrow());
+    }
+
+    /// attack-security M3: the spike harness never runs on a paired release build.
+    #[test]
+    fn the_spike_harness_is_off_on_a_paired_release_build() {
+        assert!(spike_allowed(false, true), "a debug build keeps it (the 8.6 check)");
+        assert!(spike_allowed(true, false), "an unpaired release build (Phase 1's iPad)");
+        assert!(!spike_allowed(true, true));
     }
 
     /// attack-security m4: on mobile `sync_set_config` is the switch alone — the saved URL

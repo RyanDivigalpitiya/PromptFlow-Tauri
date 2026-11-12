@@ -6,6 +6,8 @@ mod ios_keychain;
 mod ios_sync;
 #[cfg(target_os = "macos")]
 mod macos_defaults;
+#[cfg(target_os = "macos")]
+mod pasteboard;
 mod model;
 mod persist;
 pub mod pairing;
@@ -252,8 +254,35 @@ mod tests {
     #[test]
     fn the_playground_reads_no_keychain() {
         let src = include_str!("../examples/sync_playground.rs");
-        for banned in ["from_keychain", "keychain::read", "keychain::write", "\"security\"", "Command::new"] {
+        for banned in [
+            "from_keychain",
+            "keychain::read",
+            "keychain::write",
+            "keychain::delete",
+            "read_checked",
+            "Secrets::load",
+            "store_pair",
+            "\"security\"",
+            "Command::new",
+        ] {
             assert!(!src.contains(banned), "the playground driver names {banned}");
+        }
+    }
+
+    /// The e2e suite runs the library WITHOUT `cfg(test)`, so the real keychain is one call
+    /// away: it must name no way to it — pairing's keychain is the `PairKeys` it injects.
+    #[test]
+    fn sync_e2e_never_names_the_keychain() {
+        let src = include_str!("../tests/sync_e2e.rs");
+        for banned in [
+            "keychain::",
+            "from_keychain",
+            "Secrets::load",
+            "read_checked",
+            "store_pair",
+            "\"security\"",
+        ] {
+            assert!(!src.contains(banned), "sync_e2e.rs names {banned}");
         }
     }
 
@@ -492,8 +521,17 @@ pub fn run() {
             // launch from the home screen, which carries no environment, keeps it.
             // PROMPTFLOW_SPIKE_BENCH=1 asks the next page load to run the frame
             // benchmark once; the page clears the flag when it starts.
+            //
+            // Never on a RELEASE build of a store set up to sync (attack-security M3): the
+            // harness logs every key and input, and shows the last ones on screen — on a
+            // paired device, the user's real typing. Such a store has it switched off here,
+            // whatever the variable says.
+            let spike_ok = commands::spike_allowed(!cfg!(debug_assertions), store.sync_mode().is_some());
             if let Ok(v) = std::env::var("PROMPTFLOW_SPIKE") {
-                let _ = store.set_setting("spike", if v == "0" { "0" } else { "1" });
+                let _ = store.set_setting("spike", if v == "0" || !spike_ok { "0" } else { "1" });
+            }
+            if !spike_ok && store.get_setting("spike").as_deref() == Some("1") {
+                let _ = store.set_setting("spike", "0");
             }
             if std::env::var("PROMPTFLOW_SPIKE_BENCH").is_ok() {
                 if dev_seeds {
@@ -577,6 +615,8 @@ pub fn run() {
             commands::sync_set_config,
             commands::sync_configure,
             commands::sync_join_preview,
+            commands::sync_pair,
+            commands::sync_copy_pairing_code,
             commands::sync_status,
             commands::sync_conflicts,
             commands::sync_dismiss_conflict,
@@ -585,8 +625,16 @@ pub fn run() {
             commands::sync_confirm_mass_delete,
             commands::spike_log,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_app, _event| {
+            // A pairing code still on the Mac's pasteboard comes off it at quit, if untouched
+            // (attack-security m6): the 120 s timer dies with the process.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Exit = _event {
+                pasteboard::clear_on_exit();
+            }
+        });
 }
 
 /// Stamps `<html data-platform="mobile">` at document start, before any page script or

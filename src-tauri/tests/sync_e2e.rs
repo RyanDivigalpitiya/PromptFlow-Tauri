@@ -2812,3 +2812,333 @@ fn the_status_surface_serves_no_outline_text_through_the_real_binary() {
     assert!(!bodies.contains("PFCANARY"), "outline text on the status surface: {bodies}");
     assert!(!bodies.contains(BEARER), "the bearer on the status surface");
 }
+
+// MARK: - Pairing (Phase 8.2): the Mac's code, pasted on a blank device
+
+/// What a pairing's keychain saw: whether it held a bearer, and every store asked of it.
+/// The real keychain is never reached from this file (`sync_e2e_never_names_the_keychain`).
+struct FakeKeys {
+    holds_bearer: bool,
+    stored: std::cell::RefCell<Vec<Secrets>>,
+}
+
+impl FakeKeys {
+    fn new(holds_bearer: bool) -> FakeKeys {
+        FakeKeys { holds_bearer, stored: std::cell::RefCell::new(Vec::new()) }
+    }
+}
+
+impl Device {
+    /// A NEVER-configured store with no server set — a first launch on the iPad, before the
+    /// paste. No device id is minted: pairing must not need one.
+    fn blank(name: &'static str) -> Device {
+        let dir = tempdir::TempDir::new("pf-store").unwrap();
+        let store = Store::open(&dir.path().join("promptflow.sqlite")).unwrap();
+        let dev = Device {
+            name,
+            store: Mutex::new(store),
+            secrets: Secrets { bearer: BEARER.into(), access_client_secret: String::new() },
+            dir,
+        };
+        dev.with(|s| {
+            s.set_setting(client::LABEL_KEY, name).unwrap();
+            s.seed_templates().unwrap();
+        });
+        dev
+    }
+
+    /// Paste `code` on this device, its keychain the `keys` given.
+    fn paste(&self, code: &str, confirmed: bool, keys: &FakeKeys) -> Result<client::PairOutcome, String> {
+        let phase = self.phase();
+        let has = keys.holds_bearer;
+        let mut store = |s: &Secrets| -> Result<(), String> {
+            keys.stored.borrow_mut().push(s.clone());
+            Ok(())
+        };
+        client::pair_with(
+            &agent(),
+            &self.store,
+            code,
+            phase,
+            confirmed,
+            &self.backup_dir(),
+            false,
+            client::PairKeys { has_bearer: &move || Ok(has), store: &mut store },
+        )
+    }
+
+    fn device_id_setting(&self) -> Option<String> {
+        self.with(|s| s.get_setting(client::DEVICE_KEY))
+    }
+
+    fn settings_dump(&self) -> Vec<(String, Option<String>)> {
+        let keys = [
+            client::DEVICE_KEY, client::URL_KEY, client::CLIENT_ID_KEY, MODE_KEY, client::ENABLED_KEY,
+            HUB_ID_KEY, CURSOR_KEY, SEEDED_KEY, client::BOOTSTRAPPED_KEY, client::EPOCH_KEY,
+        ];
+        self.with(|s| keys.iter().map(|k| (k.to_string(), s.get_setting(k))).collect())
+    }
+
+    fn texts(&self) -> std::collections::BTreeSet<String> {
+        self.with(|s| s.snapshot().nodes.into_iter().map(|n| n.text).collect())
+    }
+}
+
+/// The seeding Mac's code, as "Copy pairing code" makes it (the pasteboard aside).
+fn code_of(mac: &Device) -> String {
+    client::pairing_code_for(&agent(), &mac.store, &mac.secrets, promptflow_core::now_ms())
+        .expect("the Mac issues a code")
+        .code
+}
+
+/// A Mac that has seeded `hub` with a few nodes, switched on.
+fn mac_with_nodes(hub: &HubProcess, texts: &[&str]) -> Device {
+    let mac = Device::new("mac", hub);
+    for t in texts {
+        typed(&mac, t);
+        tick();
+    }
+    mac.sync_until_sent();
+    mac
+}
+
+/// The same code with one field changed — what a damaged or stale copy looks like.
+fn recoded(code: &str, f: impl FnOnce(&mut promptflow_tauri_lib::pairing::Payload)) -> String {
+    let mut p = promptflow_tauri_lib::pairing::decode(code).unwrap();
+    f(&mut p);
+    promptflow_tauri_lib::pairing::encode(&p)
+}
+
+/// After a RESET, a hub that is not empty — seeded by another Mac — so a stale code or pin
+/// meets a JOINABLE hub with a different identity, the case D8.6 exists for (an empty hub
+/// would be refused for being empty whether or not the pin was checked — attack-verify M4).
+fn reset_and_reseed(hub: &mut HubProcess) -> Device {
+    hub.reset();
+    mac_with_nodes(hub, &["the other world"])
+}
+
+/// E8.1 — the whole happy path: the Mac's code pairs a blank store, which joins.
+#[test]
+fn a_pairing_code_from_the_seeder_pairs_a_blank_store_and_it_joins() {
+    let hub = HubProcess::start();
+    let mac = mac_with_nodes(&hub, &["alpha", "beta", "gamma"]);
+    let ipad = Device::blank("ipad");
+    let keys = FakeKeys::new(false);
+    let out = ipad.paste(&code_of(&mac), false, &keys).unwrap();
+    assert!(matches!(out, client::PairOutcome::Paired { hub_nodes: 3, backup: Some(_), .. }), "{out:?}");
+    assert_eq!(*keys.stored.borrow(), vec![mac.secrets.clone()], "the Mac's own secrets, stored once");
+    assert_eq!(ipad.phase(), SyncPhase::JoinPending);
+    ipad.sync_until_sent();
+    assert_eq!(ipad.phase(), SyncPhase::Joined);
+    assert_eq!(ipad.texts(), mac.texts());
+    let labels: Vec<String> = hub.stats()["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(labels.contains(&"ipad".to_string()), "{labels:?}");
+}
+
+/// E8.2 — a code whose bearer the hub does not know is refused with the code's own words,
+/// and NOTHING changes: not a byte of the store, no keychain write, no backup, no hub row.
+#[test]
+fn a_wrong_bearer_code_is_refused_and_changes_nothing() {
+    let hub = HubProcess::start();
+    let mac = mac_with_nodes(&hub, &["alpha"]);
+    let ipad = Device::blank("ipad");
+    let devices = hub.stats()["devices"].as_array().unwrap().len();
+    let (bytes, settings) = (ipad.file_bytes(), ipad.settings_dump());
+    let keys = FakeKeys::new(false);
+    let bad = recoded(&code_of(&mac), |p| p.b = "not-the-bearer".into());
+    let err = ipad.paste(&bad, false, &keys).unwrap_err();
+    assert_eq!(err, client::CODE_CREDENTIALS_REFUSED);
+    assert_eq!(ipad.file_bytes(), bytes, "not one byte of the store moved");
+    assert_eq!(ipad.settings_dump(), settings);
+    assert_eq!(ipad.device_id_setting(), None, "no device id minted for an attempt");
+    assert!(keys.stored.borrow().is_empty(), "the keychain was never written");
+    assert!(!ipad.backup_dir().exists(), "no backup");
+    assert_eq!(hub.stats()["devices"].as_array().unwrap().len(), devices, "health leaves no hub row");
+    assert_eq!(ipad.phase(), SyncPhase::Unconfigured);
+}
+
+/// E8.3 — a code copied before the hub was RESET (and seeded again) names the old hub: the
+/// paste is refused in exactly those words, and nothing changes.
+#[test]
+fn a_code_for_a_reset_hub_is_refused_and_changes_nothing() {
+    let mut hub = HubProcess::start();
+    let mac = mac_with_nodes(&hub, &["alpha"]);
+    let code = code_of(&mac);
+    let _other = reset_and_reseed(&mut hub);
+    let ipad = Device::blank("ipad");
+    let bytes = ipad.file_bytes();
+    let keys = FakeKeys::new(false);
+    assert_eq!(ipad.paste(&code, false, &keys).unwrap_err(), client::HUB_RESET_SINCE_CODE);
+    assert_eq!(ipad.file_bytes(), bytes);
+    assert!(keys.stored.borrow().is_empty() && !ipad.backup_dir().exists());
+    assert_eq!(ipad.phase(), SyncPhase::Unconfigured);
+}
+
+/// E8.4 — the pin itself: a Join pinned to the OLD hub refuses the new one BEFORE any
+/// backup or wipe, while the same Join unpinned would go ahead.
+#[test]
+fn a_join_pinned_to_one_hub_refuses_another_before_any_backup() {
+    let mut hub = HubProcess::start();
+    let _mac = mac_with_nodes(&hub, &["alpha"]);
+    let old = hub.health().hub_id.unwrap();
+    let _other = reset_and_reseed(&mut hub);
+    let dev = Device::fresh("ipad", &hub.url);
+    typed(&dev, "mine");
+    let bytes = dev.file_bytes();
+    let err = client::configure_join_pinned(&agent(), &dev.store, &dev.secrets, SyncPhase::Unconfigured, &dev.backup_dir(), Some(&old))
+        .unwrap_err();
+    assert_eq!(err, client::HUB_RESET_SINCE_CODE);
+    assert!(!dev.backup_dir().exists(), "refused before the backup");
+    assert_eq!(dev.file_bytes(), bytes);
+    assert_eq!(dev.phase(), SyncPhase::Unconfigured);
+    // …and with no pin the very same Join would have proceeded.
+    client::configure_join_pinned(&agent(), &dev.store, &dev.secrets, SyncPhase::Unconfigured, &dev.backup_dir(), None).unwrap();
+    assert_eq!(dev.phase(), SyncPhase::JoinPending);
+}
+
+/// E8.5 — the same hub's code on a joined device refreshes its credentials and nothing
+/// else: the device id, the cursor, the queue and the kept conflicts all stay, and the
+/// queued edit still goes up.
+#[test]
+fn a_same_hub_code_refreshes_credentials_without_a_rejoin() {
+    let hub = HubProcess::start();
+    let mac = mac_with_nodes(&hub, &["alpha"]);
+    let code = code_of(&mac);
+    let ipad = Device::blank("ipad");
+    ipad.paste(&code, false, &FakeKeys::new(false)).unwrap();
+    ipad.sync_until_sent();
+    let id = typed(&ipad, "typed on the iPad, not yet sent");
+    let before = (
+        ipad.device_id_setting(),
+        ipad.with(|s| s.sync_cursor()),
+        ipad.with(|s| s.pending_count()),
+        ipad.with(|s| s.conflict_count()),
+        ipad.count(),
+    );
+    assert!(before.2 > 0, "an edit is queued");
+    let keys = FakeKeys::new(true);
+    let out = ipad.paste(&code, false, &keys).unwrap();
+    assert!(matches!(out, client::PairOutcome::Refreshed { reminted: false }), "{out:?}");
+    assert_eq!(keys.stored.borrow().len(), 1, "the keychain refreshed once");
+    assert_eq!(
+        (
+            ipad.device_id_setting(),
+            ipad.with(|s| s.sync_cursor()),
+            ipad.with(|s| s.pending_count()),
+            ipad.with(|s| s.conflict_count()),
+            ipad.count(),
+        ),
+        before
+    );
+    assert_eq!(ipad.phase(), SyncPhase::Joined);
+    ipad.sync_until_sent();
+    mac.sync();
+    assert_eq!(mac.text(id).as_deref(), Some("typed on the iPad, not yet sent"));
+}
+
+/// E8.5b (attack-security M1) — a device RESTORED from another one's backup carries its
+/// store and so its device id, but not its ThisDeviceOnly bearer. Pasting a code there is a
+/// refresh WITH a fresh device id: otherwise the hub, which never sends a device its own
+/// id's ops, would keep each of the two from ever seeing the other's edits.
+#[test]
+fn a_restored_device_without_its_bearer_gets_a_new_id_and_both_sync() {
+    let hub = HubProcess::start();
+    let mac = mac_with_nodes(&hub, &["alpha"]);
+    let code = code_of(&mac);
+    let ipad = Device::blank("ipad");
+    ipad.paste(&code, false, &FakeKeys::new(false)).unwrap();
+    ipad.sync_until_sent();
+    // The restore: the same store, byte for byte, on another device.
+    let restored_dir = tempdir::TempDir::new("pf-store").unwrap();
+    ipad.with(|_| {
+        for f in ["promptflow.sqlite", "promptflow.sqlite-wal"] {
+            let from = ipad.dir.path().join(f);
+            if from.exists() {
+                std::fs::copy(&from, restored_dir.path().join(f)).unwrap();
+            }
+        }
+    });
+    let restored = Device {
+        name: "restored",
+        store: Mutex::new(Store::open(&restored_dir.path().join("promptflow.sqlite")).unwrap()),
+        secrets: Secrets { bearer: BEARER.into(), access_client_secret: String::new() },
+        dir: restored_dir,
+    };
+    assert_eq!(restored.device_id_setting(), ipad.device_id_setting(), "the restore carried the id");
+    let out = restored.paste(&code, false, &FakeKeys::new(false)).unwrap();
+    assert!(matches!(out, client::PairOutcome::Refreshed { reminted: true }), "{out:?}");
+    assert_ne!(restored.device_id_setting(), ipad.device_id_setting(), "a device id of its own");
+    // Edits flow both ways between the two.
+    let a = typed(&ipad, "from the original");
+    tick();
+    let b = typed(&restored, "from the restored copy");
+    ipad.sync_until_sent();
+    restored.sync_until_sent();
+    ipad.sync();
+    assert_eq!(restored.text(a).as_deref(), Some("from the original"));
+    assert_eq!(ipad.text(b).as_deref(), Some("from the restored copy"));
+}
+
+/// E8.6 (and attack-security M5) — a store with an outline of its own is not replaced
+/// without asking: the first paste only answers the counts and writes nothing; confirmed,
+/// it backs up first — a whole-store document holding every node — then joins.
+#[test]
+fn a_non_trivial_store_asks_first_and_joins_only_when_confirmed() {
+    let hub = HubProcess::start();
+    let mac = mac_with_nodes(&hub, &["alpha", "beta"]);
+    let code = code_of(&mac);
+    let ipad = Device::blank("ipad");
+    ipad.with(|s| {
+        s.insert_tree(promptflow_tauri_lib::seed::demo_tree(3, 4, 5)).unwrap();
+        s.clear_history();
+    });
+    let local = ipad.count();
+    assert!(local > 50, "a real outline of its own: {local}");
+    let bytes = ipad.file_bytes();
+    let keys = FakeKeys::new(false);
+    let out = ipad.paste(&code, false, &keys).unwrap();
+    match out {
+        client::PairOutcome::NeedsConfirm(p) => {
+            assert_eq!((p.hub_nodes, p.local_nodes), (2, local));
+        }
+        other => panic!("asked nothing: {other:?}"),
+    }
+    assert_eq!(ipad.file_bytes(), bytes, "asking wrote nothing");
+    assert!(keys.stored.borrow().is_empty() && !ipad.backup_dir().exists());
+    let out = ipad.paste(&code, true, &keys).unwrap();
+    let backup = match out {
+        client::PairOutcome::Paired { backup: Some(b), .. } => b,
+        other => panic!("not paired: {other:?}"),
+    };
+    let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&backup).unwrap()).unwrap();
+    fn count(nodes: &serde_json::Value) -> usize {
+        nodes.as_array().map_or(0, |a| a.iter().map(|n| 1 + count(&n["children"])).sum())
+    }
+    assert_eq!(doc["format"], "promptflow.outline", "a whole-store document");
+    let in_backup = count(&doc["roots"]);
+    assert_eq!(in_backup, local, "the backup holds every node the wipe removed");
+    ipad.sync_until_sent();
+    assert_eq!(ipad.phase(), SyncPhase::Joined);
+    assert_eq!(ipad.texts(), mac.texts());
+}
+
+/// E8.8 — the Mac refuses to hand out a code while switched off, and for a hub that is no
+/// longer the one it seeded.
+#[test]
+fn the_issuer_refuses_a_switched_off_mac_and_a_reset_hub() {
+    let mut hub = HubProcess::start();
+    let mac = mac_with_nodes(&hub, &["alpha"]);
+    mac.with(|s| s.set_sync_enabled(false).unwrap());
+    let err = client::pairing_code_for(&agent(), &mac.store, &mac.secrets, 0).unwrap_err();
+    assert!(err.starts_with("Turn sync on first"), "{err}");
+    mac.with(|s| s.set_sync_enabled(true).unwrap());
+    assert!(client::pairing_code_for(&agent(), &mac.store, &mac.secrets, 0).is_ok());
+    let _other = reset_and_reseed(&mut hub);
+    let err = client::pairing_code_for(&agent(), &mac.store, &mac.secrets, 0).unwrap_err();
+    assert_eq!(err, client::HUB_RESET_SINCE_SEED);
+}

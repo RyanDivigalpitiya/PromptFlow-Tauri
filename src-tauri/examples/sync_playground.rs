@@ -20,6 +20,11 @@
 //!   sync_playground DIR DEV verify                 the hub's snapshot == this store: every
 //!                                                  WireNode field per id (clocks included),
 //!                                                  every WireTemplate field per id
+//!   sync_playground DIR DEV pair-code [--wrong-bearer | --tamper | --hub-id H | --url U]
+//!                                                  this (seeded) device's pairing code, as
+//!                                                  Copy pairing code makes it — or a stale or
+//!                                                  damaged one — on stdout, nothing else
+//!                                                  (Phase 8's simulator check pastes it)
 //!
 //! Exit codes: 0 ok · 1 an expectation failed · 2 usage or a refusal · 3 a sync error.
 //!
@@ -597,6 +602,37 @@ fn main() {
             }
         }
         "verify" => verify(&state.lock().unwrap(), &i, &sec),
+        "pair-code" => {
+            use promptflow_tauri_lib::pairing;
+            let issued = client::pairing_code_for(&client::agent(), &state, &sec, promptflow_core::now_ms())
+                .unwrap_or_else(|e| usage(&e));
+            let flag = |name: &str| rest.iter().position(|x| x == name).map(|k| rest.get(k + 1).cloned());
+            let recode = |code: &str, f: &dyn Fn(&mut pairing::Payload)| {
+                let mut p = pairing::decode(code).unwrap_or_else(|e| usage(&e.to_string()));
+                f(&mut p);
+                pairing::encode(&p)
+            };
+            let mut code = issued.code;
+            if rest.iter().any(|x| x == "--wrong-bearer") {
+                code = recode(&code, &|p| p.b = format!("wrong-{}", uuid::Uuid::new_v4().simple()));
+            }
+            if let Some(h) = flag("--hub-id") {
+                let h = h.unwrap_or_else(|| usage("--hub-id wants an id"));
+                code = recode(&code, &|p| p.h = h.clone());
+            }
+            if let Some(u) = flag("--url") {
+                let u = u.unwrap_or_else(|| usage("--url wants a URL"));
+                code = recode(&code, &|p| p.u = u.clone());
+            }
+            if rest.iter().any(|x| x == "--tamper") {
+                // One base32 character in the middle, changed to another.
+                let mut b = code.into_bytes();
+                let mid = b.len() / 2;
+                b[mid] = if b[mid] == b'a' { b'b' } else { b'a' };
+                code = String::from_utf8(b).unwrap();
+            }
+            println!("{code}");
+        }
         other => usage(&format!("unknown command {other:?}")),
     }
 }

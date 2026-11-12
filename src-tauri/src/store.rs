@@ -2802,6 +2802,38 @@ impl Store {
         auto_archive_allowed(self.get_setting("autoArchive").as_deref(), self.sync.mode)
     }
 
+    /// Whether pairing may join without asking (§4.3 step 6): no node at all, and every
+    /// template still the shipped default at its fixed clock — a first run. Anything else is
+    /// the user's (Ryan's real iPad holds the ~11k-node demo outline), so the Join asks first.
+    pub fn trivial_for_pairing(&self) -> Result<bool, String> {
+        Ok(self.node_count() == 0
+            && self
+                .templates_wire()?
+                .iter()
+                .all(|t| t.updated_at == promptflow_core::template::DEFAULT_TEMPLATE_CLOCK))
+    }
+
+    /// A same-hub pairing code on a joined (or joining) device: the server line is written
+    /// back AS STORED (attack-security m13 — `set_server` compares trimmed text, and the
+    /// route already compared normalized URLs) with the code's Access id, and — when the
+    /// keychain had lost its bearer, which is what a device restored from another one's
+    /// backup looks like — a FRESH device id in the same transaction (attack-security M1):
+    /// the hub never sends a device its own id's ops, so two devices sharing one would never
+    /// see each other's edits. The cursor, both outboxes and the marks stay; the old id is
+    /// NOT retired (it is still alive on the original device).
+    pub fn refresh_pairing(&mut self, stored_url: &str, access_client_id: &str, remint: bool) -> Result<(), String> {
+        let mut set = vec![
+            (crate::sync::URL_KEY.to_string(), stored_url.trim().to_string()),
+            (crate::sync::CLIENT_ID_KEY.to_string(), access_client_id.trim().to_string()),
+        ];
+        if remint {
+            set.push((crate::sync::DEVICE_KEY.to_string(), Uuid::new_v4().to_string()));
+        }
+        persist::write_settings(&mut self.db, &set, &[])?;
+        self.refresh_sync();
+        Ok(())
+    }
+
     /// This store's device id, minted once and never regenerated. Echo exclusion on the
     /// hub is keyed on it: a device that re-minted its id on every launch would pull
     /// back every op it had just pushed.
@@ -5784,6 +5816,43 @@ mod tests {
         assert!(queued(&s).is_empty(), "the hub's own outline is never queued back to it");
         assert!(s.undo_stack.is_empty());
         assert_eq!(s.apply_bootstrap(s.sync_epoch(), &snap).unwrap().map(|_| ()), None, "once");
+    }
+
+    /// §4.3 step 6: a first-run store (no node, the shipped templates untouched) is joined
+    /// without asking; one node typed, or one template edited, and the Join asks first.
+    #[test]
+    fn a_first_run_store_is_trivial_for_pairing_and_a_typed_node_or_an_edited_template_is_not() {
+        let mut s = Store::open_in_memory_for_tests();
+        s.seed_templates().unwrap();
+        assert!(s.templates_wire().unwrap().len() > 0, "the defaults are there");
+        assert!(s.trivial_for_pairing().unwrap(), "a first run");
+        let (_, out) = s.append_root(NodeKind::BulletPoint).unwrap();
+        assert!(!s.trivial_for_pairing().unwrap(), "a node");
+        s.delete(out.new_node.unwrap()).unwrap();
+        assert!(s.trivial_for_pairing().unwrap(), "empty again");
+        let id = s.templates_wire().unwrap()[0].id.clone();
+        s.save_template(Some(&id), "Renamed", "# changed", None).unwrap();
+        assert!(!s.trivial_for_pairing().unwrap(), "an edited template");
+    }
+
+    /// attack-security M1: a refresh writes the server back as stored, and re-mints the
+    /// device id only when asked (the keychain had lost its bearer) — keeping the cursor
+    /// and retiring nothing.
+    #[test]
+    fn a_pairing_refresh_remints_the_device_id_only_when_the_bearer_was_lost() {
+        use crate::sync::{CURSOR_KEY, DEVICE_KEY, RETIRED_KEY, URL_KEY};
+        let mut s = Store::open_in_memory_for_tests();
+        s.set_setting(URL_KEY, "http://127.0.0.1:47011/").unwrap();
+        s.set_setting(CURSOR_KEY, "42").unwrap();
+        let id = s.device_id().unwrap();
+        s.refresh_pairing("http://127.0.0.1:47011/", "", false).unwrap();
+        assert_eq!(s.get_setting(DEVICE_KEY).as_deref(), Some(id.as_str()), "kept");
+        assert_eq!(s.get_setting(URL_KEY).as_deref(), Some("http://127.0.0.1:47011/"), "as stored");
+        s.refresh_pairing("http://127.0.0.1:47011/", "", true).unwrap();
+        let new = s.get_setting(DEVICE_KEY).unwrap();
+        assert_ne!(new, id, "re-minted");
+        assert_eq!(s.sync_cursor(), Some(42), "the cursor stays");
+        assert_eq!(s.get_setting(RETIRED_KEY), None, "the old id is alive elsewhere: not retired");
     }
 
     /// The welcome outline and the auto-archive sweep, as the pure rules they are.

@@ -209,3 +209,33 @@ fn start_network_watch() {
     }
     std::mem::forget(handler);
 }
+
+// MARK: - The pasteboard a pairing code was pasted from (attack-security m6)
+
+/// `UIPasteboard.generalPasteboard.changeCount` — read on the main thread (reading it
+/// raises no paste banner). `None` when the main thread did not answer.
+pub fn pasteboard_count(app: &tauri::AppHandle) -> Option<isize> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let pb = objc2_ui_kit::UIPasteboard::generalPasteboard();
+        // SAFETY: on the main thread.
+        let _ = tx.send(unsafe { pb.changeCount() });
+    })
+    .ok()?;
+    rx.recv_timeout(Duration::from_secs(5)).ok()
+}
+
+/// Once paired, the code comes off the iPad's pasteboard — only if nothing was copied
+/// since it was pasted (`count`), so whatever the user copied next is left alone.
+pub fn clear_pasteboard_if_unchanged(app: &tauri::AppHandle, count: isize) {
+    let _ = app.run_on_main_thread(move || {
+        let pb = objc2_ui_kit::UIPasteboard::generalPasteboard();
+        // SAFETY: on the main thread; an empty item list is a valid one.
+        unsafe {
+            if pb.changeCount() == count {
+                pb.setItems(&objc2_foundation::NSArray::new());
+                sync_trace!("pasteboard cleared");
+            }
+        }
+    });
+}

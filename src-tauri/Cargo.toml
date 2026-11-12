@@ -55,7 +55,12 @@ objc2-foundation = { version = "0.3", features = [
   "NSString",
   "NSDictionary",
   "NSValue",
+  "NSData",
+  "NSArray",
 ] }
+# Pairing's transport (`pasteboard.rs`, Phase 8.2): the code goes onto the general
+# pasteboard from Rust, concealed and transient, and comes off it again. In the tree via tao.
+objc2-app-kit = { version = "0.3", features = ["NSPasteboard"] }
 
 # iOS only: make the WKWebView the hardware keyboard's first responder once the page has
 # loaded (see `ios_keyboard_focus` in src/lib.rs); the iOS Keychain (`ios_keychain.rs`, raw
@@ -71,11 +76,13 @@ objc2-foundation = { version = "0.3", features = [
   "NSError",
   "NSNotification",
   "NSOperation",
+  "NSArray",
+  "NSDictionary",
   "block2",
 ] }
 # The sync triggers (`ios_sync.rs`, Phase 8.4): UIApplication's lifecycle notifications and
 # its background task, and the blocks they take. In the tree through tao.
-objc2-ui-kit = { version = "0.3", features = ["UIApplication", "UIResponder", "block2"] }
+objc2-ui-kit = { version = "0.3", features = ["UIApplication", "UIResponder", "UIPasteboard", "block2"] }
 block2 = "0.6"
 
 [dev-dependencies]
