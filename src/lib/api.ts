@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Delta, MutationOut, NodeKind, Snapshot, Stage } from "./types";
 
 /** Typed wrappers over the Rust store commands. Every mutation's delta arrives back
@@ -199,3 +199,21 @@ export function onTemplatesMenuAction(
 }
 
 
+/** Which pinned rows of the focus pane hide their stage bar — ONE set for every window,
+ * broadcast by the window whose disc click changed it, with the stamp every window weighs
+ * it by (see `lib/paneSync.ts`). The pane's ORDER needs no broadcast: it is node data. */
+export interface FocusPaneSync {
+  stagesHidden: string[];
+  at: number;
+  from: string;
+}
+
+export function emitFocusPaneSync(s: FocusPaneSync): Promise<void> {
+  return emit("focus-pane-sync", s);
+}
+
+export function onFocusPaneSync(
+  cb: (s: FocusPaneSync) => void,
+): Promise<UnlistenFn> {
+  return listen<FocusPaneSync>("focus-pane-sync", (e) => cb(e.payload));
+}

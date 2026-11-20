@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { confirmAction } from "../lib/confirm";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { causeLabel, copyText, preview } from "../lib/conflicts";
 import { count, plural } from "../lib/counts";
@@ -601,7 +602,7 @@ export function SettingsPanel() {
       filters: [{ name: "PromptFlow Outline", extensions: ["json"] }],
     });
     if (typeof path !== "string") return;
-    const ok = window.confirm(
+    const ok = await confirmAction(
       "Importing replaces the ENTIRE outline in every window. This cannot be undone. " +
         "Prompt templates in the file are added or updated; none are deleted. Continue?",
     );
@@ -634,7 +635,7 @@ export function SettingsPanel() {
       setNotice("Nothing completed to clear.");
       return;
     }
-    const ok = window.confirm(
+    const ok = await confirmAction(
       `Archive and remove ${plural(info.nodes, "completed node")} ` +
         `(${plural(info.units, "top-level item")})? ` +
         "They are saved to an archive file first. This cannot be undone in-app.",

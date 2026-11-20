@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { FocusPane } from "./components/FocusPane";
+import { useFocusPane } from "./state/focusPane";
 import { OutlineView } from "./components/OutlineView";
 import { PairScreen } from "./components/PairScreen";
 import { SettingsPanel } from "./components/SettingsPanel";
@@ -7,6 +8,7 @@ import { TemplateEditor } from "./components/TemplateEditor";
 import { TopBar } from "./components/TopBar";
 import {
   api,
+  onFocusPaneSync,
   onRowMenuAction,
   onTemplatesMenuAction,
 } from "./lib/api";
@@ -260,7 +262,10 @@ export default function App() {
 
   // Deleted nodes must never linger as focus/drill/history targets.
   useEffect(() => {
-    return mirror.onDeleted((ids) => useWindowState.getState().purgeDeleted(ids));
+    return mirror.onDeleted((ids) => {
+      useWindowState.getState().purgeDeleted(ids);
+      useFocusPane.getState().purgeDeleted(ids);
+    });
   }, []);
 
   // A structural change can move/remove selection members — re-resolve.
@@ -305,6 +310,14 @@ export default function App() {
         dbg(`templates-menu-action ${action} failed: ${String(e)}`),
       );
     });
+    return () => void un.then((f) => f());
+  }, []);
+
+  // The focus pane is ONE pane across every window: a disc click in another window
+  // arrives here (see focusPane's applyRemote). Its order needs no broadcast — it is node
+  // data, so every window derives it from the same records.
+  useEffect(() => {
+    const un = onFocusPaneSync((s) => useFocusPane.getState().applyRemote(s));
     return () => void un.then((f) => f());
   }, []);
 

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { confirmAction } from "../lib/confirm";
 import { selectionOffsets, serializeEditor, setSelectionOffsets } from "../lib/caret";
 import { deleteKind, deleteRange } from "../lib/deleteRange";
 import { resolveKey } from "../lib/keys";
@@ -334,8 +335,8 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const requestClose = () => {
-    if (dirty && !window.confirm("Discard your changes to this template?")) return;
+  const requestClose = async () => {
+    if (dirty && !(await confirmAction("Discard your changes to this template?"))) return;
     close();
   };
 
@@ -368,7 +369,7 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
 
   const remove = async () => {
     if (draft.id === null) return;
-    if (!window.confirm(`Delete “${draft.name}”? This cannot be undone.`)) return;
+    if (!(await confirmAction(`Delete “${draft.name}”? This cannot be undone.`))) return;
     try {
       await api.deletePromptTemplate(draft.id);
       close();

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { api } from "../lib/api";
+import { confirmAction } from "../lib/confirm";
 import { flattenDrillRoot, flattenRoots, type RenderRow } from "../lib/flatten";
 
 /** Dev diagnostics to the terminal (see commands::log_msg). */
@@ -217,7 +218,7 @@ export async function confirmDelete(nodeId: string) {
   if (!mirror.get(nodeId)) return; // a blur-prune may have beaten this
   const count = mirror.descendantsCount(nodeId) - 1;
   if (count >= 10) {
-    const ok = window.confirm(
+    const ok = await confirmAction(
       `Delete this node and its ${count} nested items? (⌘Z undoes)`,
     );
     if (!ok) return;

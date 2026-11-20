@@ -151,10 +151,17 @@ function tauriStub(snapshot) {
   const emit = (event, payload) => {
     for (const id of subs.get(event) ?? []) window[`_${id}`]?.({ event, id, payload });
   };
+  // A page is the window `snapshot.label` (default "main"). The focus pane's broadcast is
+  // relayed to every page of the same browser CONTEXT — the two-window section's pages —
+  // and to the sender itself, as Tauri's `emit` reaches every webview. Other sections each
+  // run in their own context, so nothing reaches them.
+  const label = snapshot.label ?? "main";
+  const relay = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("pf-qa-events");
+  if (relay) relay.onmessage = (m) => emit(m.data.event, m.data.payload);
   window.__TAURI_INTERNALS__ = {
     metadata: {
-      currentWindow: { label: "main" },
-      currentWebview: { windowLabel: "main", label: "main" },
+      currentWindow: { label },
+      currentWebview: { windowLabel: label, label },
     },
     transformCallback(cb, once) {
       const id = next++;
@@ -184,6 +191,11 @@ function tauriStub(snapshot) {
       }
       if (cmd === "plugin:event|unlisten") {
         subs.get(args.event)?.delete(args.eventId);
+        return null;
+      }
+      if (cmd === "plugin:event|emit" && args.event === "focus-pane-sync") {
+        emit(args.event, args.payload);
+        relay?.postMessage({ event: args.event, payload: args.payload });
         return null;
       }
       if (cmd.startsWith("plugin:event|")) return 0;
@@ -355,6 +367,19 @@ function tauriStub(snapshot) {
         };
       }
       if (cmd === "delete_prompt_template" || cmd === "popup_templates_menu") return null;
+      // The dialog plugin's `confirm()` (lib/confirm.ts) is `plugin:dialog|message` with OK /
+      // Cancel buttons, resolving to the label pressed. Every question is recorded; the
+      // answer is Cancel unless a step arms `__PF_QA_ACCEPT_NEXT` for the next one.
+      if (cmd === "plugin:dialog|message") {
+        (window.__PF_QA_DIALOGS ??= []).push(args.message);
+        const ok = window.__PF_QA_ACCEPT_NEXT === true;
+        window.__PF_QA_ACCEPT_NEXT = false;
+        return ok ? "Ok" : "Cancel";
+      }
+      if (cmd === "plugin:dialog|open") return window.__PF_QA_OPEN_PATH ?? null;
+      if (cmd === "completed_units_info") return { units: 1, nodes: 3 };
+      if (cmd === "clear_completed") return { archived: 3, path: "/tmp/qa-archive.json" };
+      if (cmd === "import_from_file") return { imported: 0, collapsed: [], templates: { imported: 0, unchanged: 0, skipped: 0 } };
       return { newNode: null, expand: [], moved: false };
     },
   };
@@ -2013,6 +2038,10 @@ const enterMidItem = await tabAt(7, ["Enter"]);
  * the same string prompt m2 holds — and the two DOMs are compared line by line. */
 const tplCalls = (cmd) =>
   mp.evaluate((c) => window.__PF_QA_CALLS.filter((x) => x.cmd === c), cmd);
+/** Questions asked through the dialog plugin — the only way the app may ask (lib/confirm.ts). */
+const dialogCount = () => mp.evaluate(() => (window.__PF_QA_DIALOGS ?? []).length);
+/** Browser-NATIVE dialogs: `window.confirm` / `alert`. The app must raise none — in the real
+ * app `window.confirm` is async and never waited for, which is the bug this replaced. */
 const tplDialogs = [];
 mp.on("dialog", (d) => {
   tplDialogs.push(d.message());
@@ -2135,11 +2164,11 @@ await mp.keyboard.press("Meta+z");
 await mp.waitForTimeout(60);
 const undoAfter = (await tplCalls("undo")).length;
 // Escape on a DIRTY sheet asks first; dismissing the question keeps the sheet.
-const dialogsBefore = tplDialogs.length;
+const dialogsBefore = await dialogCount();
 await mp.keyboard.press("Escape");
 await mp.waitForTimeout(80);
 const tplDirtyEscape = {
-  asked: tplDialogs.length === dialogsBefore + 1,
+  asked: (await dialogCount()) === dialogsBefore + 1,
   stillOpen: (await mp.locator(".tpl-sheet").count()) === 1,
 };
 // Save sends what is in the fields, under the id it was opened with, and closes.
@@ -2185,15 +2214,26 @@ const tplClosedAfterCreate = (await mp.locator(".tpl-sheet").count()) === 0;
 
 /** A CLEAN sheet closes on Escape without asking; Delete asks, then deletes by id. */
 await openTpl("edit-New-Feature-Discuss-Plan");
-const dialogsBeforeClean = tplDialogs.length;
+const dialogsBeforeClean = await dialogCount();
 await mp.keyboard.press("Escape");
 await mp.waitForTimeout(80);
 const tplCleanEscape = {
-  asked: tplDialogs.length !== dialogsBeforeClean,
+  asked: (await dialogCount()) !== dialogsBeforeClean,
   closed: (await mp.locator(".tpl-sheet").count()) === 0,
 };
 await openTpl("edit-New-Feature-Discuss-Plan");
-mp.__acceptNextDialog = true;
+// Delete asks; Cancel deletes NOTHING and keeps the sheet (the bug: it deleted anyway).
+const tplDeleteAsk0 = await dialogCount();
+await mp.locator(".tpl-btn-danger").click();
+await mp.waitForTimeout(150);
+const tplDeleteCancelled = {
+  asked: (await dialogCount()) === tplDeleteAsk0 + 1,
+  deletes: (await tplCalls("delete_prompt_template")).length,
+  open: (await mp.locator(".tpl-sheet").count()) === 1,
+};
+await mp.evaluate(() => {
+  window.__PF_QA_ACCEPT_NEXT = true;
+});
 await mp.locator(".tpl-btn-danger").click();
 await mp.waitForTimeout(150);
 const tplDelete = (await tplCalls("delete_prompt_template")).at(-1);
@@ -2258,8 +2298,10 @@ const tplConflict = await mp.evaluate(() => {
 const tplConflictText = tplConflict.open ? await tplText() : null;
 if (tplConflict.open) {
   await shot("template-editor-conflict", mp.locator(".tpl-sheet"));
-  // The edit is unsaved, so Escape asks first — say yes.
-  mp.__acceptNextDialog = true;
+  // The edit is unsaved, so Escape asks first (through the dialog plugin) — say yes.
+  await mp.evaluate(() => {
+    window.__PF_QA_ACCEPT_NEXT = true;
+  });
   await mp.keyboard.press("Escape");
   await mp.waitForTimeout(100);
 }
@@ -2685,8 +2727,8 @@ const discCalls = await sp.evaluate(
   (m) => window.__PF_QA_CALLS.slice(m).map((c) => c.cmd).filter((c) => c !== "log_msg" && !c.startsWith("plugin:")),
   discCallMark,
 );
-await sp.waitForTimeout(300); // past windowState's 250ms persist debounce
-const discPersisted = await sp.evaluate(() => JSON.parse(localStorage.getItem("pf.win.main") ?? "{}").focusStagesHidden);
+// The hidden set is ONE set for every window, persisted at once under its own key.
+const discPersisted = await sp.evaluate(() => JSON.parse(localStorage.getItem("pf.focusStagesHidden") ?? "null"));
 await shot("focus-stages-hidden", sp.locator(".focus-pane-shell"));
 const discShow = await discToggle("Show stages");
 const discReshown = await discGeom();
@@ -2782,7 +2824,7 @@ const stageChecks = [
   ["stage toggle: …only that row — every other bar stays open at its height", discHidden.slice(1).every((g, i) => near(g.row, discShown[i + 1].row, 0.01) && near(g.clip, discShown[i + 1].clip, 0.01) && !g.inert && g.hit)],
   ["stage toggle: …the hidden bar is inert and no click target, and the disc now says Show stages", discHidden[0].inert && !discHidden[0].hit && discHidden[0].expanded === "false" && discHidden[0].label === "Show stages"],
   ["stage toggle: …sends nothing to the store and leaves the outline editor's caret where it was", discCalls.length === 0 && discEditingBefore !== null && discEditingAfter === discEditingBefore],
-  ["stage toggle: the hidden set persists with the window's state", JSON.stringify(discPersisted) === '["st1"]'],
+  ["stage toggle: the hidden set persists device-wide (pf.focusStagesHidden), not in the window's state", JSON.stringify(discPersisted) === '["st1"]'],
   ["stage toggle: clicking again OPENS it on the same clock, to the same height, the fill still on its stage", drawerOk(discShow, 0, discShown[0].clip) && near(discReshown[0].row, discShown[0].row, 0.01) && !discReshown[0].inert && discReshown[0].hit && barOk(discBarBack, 3, 4, 1)],
   ["stage toggle: a hidden bar survives an un-pin and re-pin, and the row arrives shut instead of closing", discUnpinned && !!discRepinned && near(discRepinned.clip, 0, 0.01) && discRepinned.running === 0 && discRepinned.inert],
 ];
@@ -2859,7 +2901,6 @@ const dockChecks = [
   ["dock: ⌥⇧F toggles the same sidebar", dockKey.open && dockKey.sidebar && near(dockKey.shellW, 280) && dockKey.pressed === "true"],
 ];
 
-// ---- Report ------------------------------------------------------------------
 // ---- 12. Settings ▸ Sync: Seed, Join, Leave, NeedsAttention -----------------------
 // What the panel OFFERS follows the store's phase (`config.phase`): Unconfigured offers
 // Seed (the Mac only) and Join; a configured device shows its mode, the switch and Leave
@@ -4976,6 +5017,171 @@ const gesture = await (async () => {
 })();
 const gestureChecks = gesture.checks;
 
+// ---- 17. Two windows share ONE focus pane (the 2026-11-20 desktop hotfix) -----------
+// Every window shows one pane. Its ORDER is node data here, so a reorder reaches the other
+// windows by the store's own delta, which this stub never applies (the Rust and e2e suites
+// pin that half). What this section pins is the hotfix's other half: which rows hide their
+// stage bar is ONE set, so a disc click in one window lands in the other, while whether the
+// pane is open, and its width, stay per window. Two pages in ONE browser context are two
+// windows: they share localStorage, and the stub relays `focus-pane-sync` between them as
+// Tauri's `emit` does.
+const twoCtx = await b.newContext({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 2, colorScheme: "dark" });
+const twoWin = async (label, width) => {
+  const p = await twoCtx.newPage();
+  p.on("pageerror", (e) => errors.push(String(e)));
+  p.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  await p.addInitScript(tauriStub, { rev: 1, nodes: STAGE_NODES, canUndo: false, canRedo: false, label });
+  // Seeded only once per context: the second window must find what the first one wrote.
+  await p.addInitScript(
+    (seed) => {
+      if (localStorage.getItem("pf.focusOrder") === null) localStorage.setItem("pf.focusOrder", JSON.stringify(seed.order));
+      const key = `pf.win.${seed.label}`;
+      if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(seed.win));
+    },
+    {
+      label,
+      order: ["st1", "st2", "st3"],
+      win: { collapsed: [], hideCompleted: false, fontSize: 16, drill: null, focusPaneExpanded: true, focusPaneLayout: "sidebar", focusSidebarWidth: width, focusTopHeight: "auto" },
+    },
+  );
+  await p.goto(URL_, { waitUntil: "domcontentloaded" });
+  await p.waitForSelector(".focus-row", { timeout: 15000 });
+  await p.waitForTimeout(450); // past the pane's open animation
+  return p;
+};
+const wa = await twoWin("main", 280);
+const wb = await twoWin("w1", 340);
+const paneTitles = (p) => p.evaluate(() => [...document.querySelectorAll(".focus-row .focus-title")].map((t) => t.textContent));
+const stagesShut = (p) =>
+  p.evaluate(() => [...document.querySelectorAll(".focus-row .focus-index")].map((d) => d.getAttribute("aria-label") === "Show stages"));
+const paneGeom = (p) =>
+  p.evaluate(() => {
+    const shell = document.querySelector(".focus-pane-shell");
+    return { open: shell.classList.contains("open"), w: Math.round(shell.getBoundingClientRect().width) };
+  });
+const twoBefore = { a: await paneTitles(wa), b: await paneTitles(wb) };
+// Window B: the first row's disc hides its stage bar — in BOTH windows.
+// (Every disc click names no label: a window that missed a broadcast must fail a check
+// below, not time out looking for a disc that never changed.)
+await wb.locator(".focus-row").first().locator(".focus-index").click();
+await wb.waitForTimeout(200);
+const twoAfterDisc = { a: await stagesShut(wa), b: await stagesShut(wb) };
+const twoStoredStages = await wa.evaluate(() => JSON.parse(localStorage.getItem("pf.focusStagesHidden") ?? "null"));
+// Window A: the same disc shows it again — in BOTH windows.
+await wa.locator(".focus-row").first().locator(".focus-index").click();
+await wa.waitForTimeout(200);
+const twoAfterBack = { a: await stagesShut(wa), b: await stagesShut(wb) };
+// Hide it once more from B, then a broadcast OLDER than the last change a window made or
+// applied: stamped at the epoch, claiming nothing is hidden. Both windows ignore it.
+await wb.locator(".focus-row").first().locator(".focus-index").click();
+await wb.waitForTimeout(200);
+await wa.evaluate(() =>
+  new BroadcastChannel("pf-qa-events").postMessage({
+    event: "focus-pane-sync",
+    payload: { stagesHidden: [], at: 1, from: "w9" },
+  }),
+);
+await wb.waitForTimeout(200);
+const twoAfterStale = { a: await stagesShut(wa), b: await stagesShut(wb) };
+// Per window: each kept its own width, and closing the pane in A leaves B's open.
+const twoWidths = { a: await paneGeom(wa), b: await paneGeom(wb) };
+await wa.locator('.topbar button[aria-label="Focus sidebar"]').click();
+await wa.waitForTimeout(450);
+const twoAfterClose = { a: await paneGeom(wa), b: await paneGeom(wb) };
+await twoCtx.close();
+
+/** The first launch of the shared set: a store whose windows kept the hidden set per
+ * window starts the shared set from the MAIN window's. */
+const migCtx = await b.newContext({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 2, colorScheme: "dark" });
+const mig = await migCtx.newPage();
+mig.on("pageerror", (e) => errors.push(String(e)));
+await mig.addInitScript(tauriStub, { rev: 1, nodes: STAGE_NODES, canUndo: false, canRedo: false });
+await mig.addInitScript(() => {
+  if (localStorage.getItem("pf.focusOrder") !== null) return;
+  localStorage.setItem("pf.focusOrder", JSON.stringify(["st1", "st2", "st3"]));
+  localStorage.setItem(
+    "pf.win.main",
+    JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 16, drill: null, focusPaneExpanded: true, focusPaneLayout: "sidebar", focusSidebarWidth: 280, focusTopHeight: "auto", focusStagesHidden: ["st2"] }),
+  );
+});
+await mig.goto(URL_, { waitUntil: "domcontentloaded" });
+await mig.waitForSelector(".focus-row", { timeout: 15000 });
+await mig.waitForTimeout(300);
+const migShut = await stagesShut(mig);
+const migStored = await mig.evaluate(() => JSON.parse(localStorage.getItem("pf.focusStagesHidden") ?? "null"));
+await migCtx.close();
+
+const twoChecks = [
+  ["two windows: both show the same pane, in the same order", JSON.stringify(twoBefore.a) === JSON.stringify(twoBefore.b) && twoBefore.a.length === 3],
+  ["two windows: a disc click in one hides that row's stage bar in BOTH", JSON.stringify(twoAfterDisc.a) === "[true,false,false]" && JSON.stringify(twoAfterDisc.b) === "[true,false,false]"],
+  ["two windows: …and a click in the other shows it again in BOTH", JSON.stringify(twoAfterBack.a) === "[false,false,false]" && JSON.stringify(twoAfterBack.b) === "[false,false,false]"],
+  ["two windows: the hidden set is stored once, device-wide", JSON.stringify(twoStoredStages) === '["st1"]'],
+  ["two windows: an OLDER broadcast is ignored", JSON.stringify(twoAfterStale.a) === "[true,false,false]" && JSON.stringify(twoAfterStale.b) === "[true,false,false]"],
+  ["two windows: each keeps its OWN width", near(twoWidths.a.w, 280) && near(twoWidths.b.w, 340)],
+  ["two windows: closing the pane in one leaves the other open", !twoAfterClose.a.open && twoAfterClose.b.open],
+  ["first launch: the shared hidden set starts from the main window's", JSON.stringify(migShut) === "[false,true,false]" && JSON.stringify(migStored) === '["st2"]'],
+];
+
+// ---- 18. Confirmations WAIT for the answer (the 2026-11-20 desktop hotfix) -----------
+// In the real app `window.confirm` is the dialog plugin's ASYNC replacement, so reading it
+// synchronously went ahead before the user answered: Cancel did nothing. Every question
+// now goes through the plugin's `confirm()` and is awaited (lib/confirm.ts). Here: Cancel
+// does nothing, and OK does the thing — Clear Completed, Import, and ⋯ ▸ Delete on a
+// subtree of 10+.
+const CONFIRM_NODES = [
+  node("cf1", null, 0, "A big parent", "bulletPoint"),
+  ...Array.from({ length: 11 }, (_, i) => node(`cf1c${i}`, "cf1", i * 1024, `Child ${i}`, "bulletPoint")),
+  node("cf2", null, 1024, "Done already", "checkbox", { isCompleted: true, completedAt: 1 }),
+];
+const cq = await b.newPage({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 2, colorScheme: "dark" });
+cq.on("pageerror", (e) => errors.push(String(e)));
+cq.on("console", (m) => {
+  if (m.type() === "error") errors.push(m.text());
+});
+const cqNative = [];
+cq.on("dialog", (d) => {
+  cqNative.push(d.message());
+  void d.dismiss();
+});
+await cq.addInitScript(tauriStub, { rev: 1, nodes: CONFIRM_NODES, canUndo: false, canRedo: false });
+await cq.goto(URL_, { waitUntil: "domcontentloaded" });
+await cq.waitForSelector(".node-row", { timeout: 15000 });
+await cq.waitForTimeout(300);
+const cqCalls = (cmd) => cq.evaluate((c) => window.__PF_QA_CALLS.filter((x) => x.cmd === c).length, cmd);
+const cqAsked = () => cq.evaluate(() => (window.__PF_QA_DIALOGS ?? []).length);
+const cqArm = () => cq.evaluate(() => { window.__PF_QA_ACCEPT_NEXT = true; });
+/** Press `click`, answering Cancel then OK: what was asked, and how often `cmd` ran. */
+const cancelThenOk = async (click, cmd) => {
+  const a0 = await cqAsked();
+  await click();
+  await cq.waitForTimeout(150);
+  const cancel = { asked: (await cqAsked()) - a0, ran: await cqCalls(cmd) };
+  await cqArm();
+  await click();
+  await cq.waitForTimeout(150);
+  return { cancel, ok: { asked: (await cqAsked()) - a0, ran: await cqCalls(cmd) } };
+};
+await cq.locator('.topbar button[title="Settings"]').click();
+await cq.waitForTimeout(200);
+const cqClear = await cancelThenOk(() => cq.getByText("Clear Completed…").click(), "clear_completed");
+await cq.evaluate(() => { window.__PF_QA_OPEN_PATH = "/tmp/qa-outline.json"; });
+const cqImport = await cancelThenOk(() => cq.getByText("Import Outline…").click(), "import_from_file");
+await cq.keyboard.press("Escape");
+await cq.waitForTimeout(150);
+const cqDelete = await cancelThenOk(
+  () => cq.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "cf1" })),
+  "delete_node",
+);
+const confirmChecks = [
+  ["confirm: Clear Completed — Cancel archives nothing; OK archives", cqClear.cancel.asked === 1 && cqClear.cancel.ran === 0 && cqClear.ok.asked === 2 && cqClear.ok.ran === 1],
+  ["confirm: Import — Cancel imports nothing; OK imports", cqImport.cancel.asked === 1 && cqImport.cancel.ran === 0 && cqImport.ok.asked === 2 && cqImport.ok.ran === 1],
+  ["confirm: ⋯ ▸ Delete on 10+ nested — Cancel deletes nothing; OK deletes", cqDelete.cancel.asked === 1 && cqDelete.cancel.ran === 0 && cqDelete.ok.asked === 2 && cqDelete.ok.ran === 1],
+  ["confirm: no browser-native dialog is ever raised", cqNative.length === 0],
+];
+
+// ---- Report ------------------------------------------------------------------
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
 const distinct = (xs) => new Set(xs.filter((v) => v != null)).size;
 // The tick's ink as a fraction of its own circle's diameter — the one number that says
@@ -5186,6 +5392,7 @@ const checks = [
   ["tpl: typed markdown renders as it is typed (heading, then a bullet)", JSON.stringify(tplNewBody.lines) === '["md-line","md-line md-li"]' && eq(tplNewBody.h1Size, 24, 0.2) && !tplNewBody.placeholder],
   ["tpl: ⌘S creates it with NO id (the backend mints one) and no base", tplCreate?.args.id === null && tplCreate.args.base === null && tplCreate.args.name === "Launch Checklist" && tplCreate.args.body === "# Launch\n- ship it" && tplClosedAfterCreate],
   ["tpl: a clean sheet closes on Escape without asking", !tplCleanEscape.asked && tplCleanEscape.closed],
+  ["tpl: Delete asks, and Cancel deletes NOTHING and keeps the sheet", tplDeleteCancelled.asked && tplDeleteCancelled.deletes === 0 && tplDeleteCancelled.open],
   ["tpl: Delete asks, then deletes by id and closes", tplDelete?.args.id === "New-Feature-Discuss-Plan" && tplClosedAfterDelete],
   ["tpl: Save with nothing changed sends nothing and just closes", tplNoop.sent === 0 && tplNoop.closed],
   ["tpl: …and so does ⌘S on an unedited sheet", tplNoopKey.sent === 0 && tplNoopKey.closed],
@@ -5193,6 +5400,7 @@ const checks = [
   ["tpl: a save over a row edited elsewhere carries its base and gets a calm notice, not an error", typeof tplConflictOpenClock === "number" && tplConflictCall?.args.base === tplConflictOpenClock && tplConflict.notice === "Changed elsewhere since you opened it — reopen to see it" && tplConflict.role === "status" && !tplConflict.error],
   ["tpl: …and the sheet stays open with the edit in it", tplConflict.open && tplConflictText === MD_TEXT + " (mine)" && tplClosedAfterConflict],
   ["tpl: the conflict notice is padded equally on all four sides", tplConflict.paddingEqual],
+  ["tpl: no browser-native dialog is ever raised (window.confirm is async in the app)", tplDialogs.length === 0],
   ["tpl: every padded box in the sheet is padded equally on all four sides", tplPadding.every((x) => x.equal)],
   ...stageChecks,
   ...dockChecks,
@@ -5201,6 +5409,8 @@ const checks = [
   ...pairChecksMobile,
   ...popChecks,
   ...gestureChecks,
+  ...twoChecks,
+  ...confirmChecks,
   ["no page errors", errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -5239,6 +5449,8 @@ console.log("pair    :", JSON.stringify({ gapBefore, gapAfter, mobileNoIdFootnot
 console.log("popover :", JSON.stringify({ popBeforeResize, popGoneResize, popTouch, popIndicatorOk, popOpen, popStates, syncNowCalls, popHold, holdAfterOne, holdAfterTwo, popRowRest, popRowHover, popWithConflicts, popReview, popClosingClick, popClosingEsc, popReduced, popPads, upIndicator, upPop, indicatorEarly }));
 console.log("conflict:", JSON.stringify({ kIndicator, kOpen, kPads, kInsets, kRest, kHover, kAfter, kCopy, kCopyTpl, kDismiss, kSameCount, kAsk, kAskPads, kAll, kGone, kBoth }));
 console.log("gesture :", JSON.stringify(gesture.log));
+console.log("confirm :", JSON.stringify({ cqClear, cqImport, cqDelete, cqNative }));
+console.log("two win :", JSON.stringify({ twoBefore, twoAfterDisc, twoAfterBack, twoStoredStages, twoAfterStale, twoWidths, twoAfterClose, migShut, migStored }));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;
