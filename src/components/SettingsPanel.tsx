@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { confirmAction } from "../lib/confirm";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { emitFocusOrderAdopt } from "../lib/api";
 import { OutlineLayout, Theme } from "../lib/layout";
@@ -189,7 +190,7 @@ export function SettingsPanel() {
       filters: [{ name: "PromptFlow Outline", extensions: ["json"] }],
     });
     if (typeof path !== "string") return;
-    const ok = window.confirm(
+    const ok = await confirmAction(
       "Importing replaces the ENTIRE outline in every window. This cannot be undone. Continue?",
     );
     if (!ok) return;
@@ -221,7 +222,7 @@ export function SettingsPanel() {
       setNotice("Nothing completed to clear.");
       return;
     }
-    const ok = window.confirm(
+    const ok = await confirmAction(
       `Archive and remove ${info.nodes} completed node${info.nodes === 1 ? "" : "s"} ` +
         `(${info.units} top-level item${info.units === 1 ? "" : "s"})? ` +
         "They are saved to an archive file first. This cannot be undone in-app.",

@@ -246,6 +246,19 @@ function tauriStub(snapshot) {
       if (cmd === "save_prompt_template")
         return { id: args.id ?? "qa-new-template", name: args.name.trim(), body: args.body };
       if (cmd === "delete_prompt_template" || cmd === "popup_templates_menu") return null;
+      // The dialog plugin's `confirm()` (lib/confirm.ts) is `plugin:dialog|message` with OK /
+      // Cancel buttons, resolving to the label pressed. Every question is recorded; the
+      // answer is Cancel unless a step arms `__PF_QA_ACCEPT_NEXT` for the next one.
+      if (cmd === "plugin:dialog|message") {
+        (window.__PF_QA_DIALOGS ??= []).push(args.message);
+        const ok = window.__PF_QA_ACCEPT_NEXT === true;
+        window.__PF_QA_ACCEPT_NEXT = false;
+        return ok ? "Ok" : "Cancel";
+      }
+      if (cmd === "plugin:dialog|open") return window.__PF_QA_OPEN_PATH ?? null;
+      if (cmd === "completed_units_info") return { units: 1, nodes: 3 };
+      if (cmd === "clear_completed") return { archived: 3, path: "/tmp/qa-archive.json" };
+      if (cmd === "import_from_file") return { imported: 0, collapsed: [], focusOrder: [], rev };
       return { newNode: null, expand: [], moved: false };
     },
   };
@@ -1862,6 +1875,10 @@ const enterMidItem = await tabAt(7, ["Enter"]);
  * the same string prompt m2 holds — and the two DOMs are compared line by line. */
 const tplCalls = (cmd) =>
   mp.evaluate((c) => window.__PF_QA_CALLS.filter((x) => x.cmd === c), cmd);
+/** Questions asked through the dialog plugin — the only way the app may ask (lib/confirm.ts). */
+const dialogCount = () => mp.evaluate(() => (window.__PF_QA_DIALOGS ?? []).length);
+/** Browser-NATIVE dialogs: `window.confirm` / `alert`. The app must raise none — in the real
+ * app `window.confirm` is async and never waited for, which is the bug this replaced. */
 const tplDialogs = [];
 mp.on("dialog", (d) => {
   tplDialogs.push(d.message());
@@ -1983,11 +2000,11 @@ await mp.keyboard.press("Meta+z");
 await mp.waitForTimeout(60);
 const undoAfter = (await tplCalls("undo")).length;
 // Escape on a DIRTY sheet asks first; dismissing the question keeps the sheet.
-const dialogsBefore = tplDialogs.length;
+const dialogsBefore = await dialogCount();
 await mp.keyboard.press("Escape");
 await mp.waitForTimeout(80);
 const tplDirtyEscape = {
-  asked: tplDialogs.length === dialogsBefore + 1,
+  asked: (await dialogCount()) === dialogsBefore + 1,
   stillOpen: (await mp.locator(".tpl-sheet").count()) === 1,
 };
 // Save sends what is in the fields, under the id it was opened with, and closes.
@@ -2033,15 +2050,26 @@ const tplClosedAfterCreate = (await mp.locator(".tpl-sheet").count()) === 0;
 
 /** A CLEAN sheet closes on Escape without asking; Delete asks, then deletes by id. */
 await openTpl("edit-New-Feature-Discuss-Plan");
-const dialogsBeforeClean = tplDialogs.length;
+const dialogsBeforeClean = await dialogCount();
 await mp.keyboard.press("Escape");
 await mp.waitForTimeout(80);
 const tplCleanEscape = {
-  asked: tplDialogs.length !== dialogsBeforeClean,
+  asked: (await dialogCount()) !== dialogsBeforeClean,
   closed: (await mp.locator(".tpl-sheet").count()) === 0,
 };
 await openTpl("edit-New-Feature-Discuss-Plan");
-mp.__acceptNextDialog = true;
+// Delete asks; Cancel deletes NOTHING and keeps the sheet (the bug: it deleted anyway).
+const tplDeleteAsk0 = await dialogCount();
+await mp.locator(".tpl-btn-danger").click();
+await mp.waitForTimeout(150);
+const tplDeleteCancelled = {
+  asked: (await dialogCount()) === tplDeleteAsk0 + 1,
+  deletes: (await tplCalls("delete_prompt_template")).length,
+  open: (await mp.locator(".tpl-sheet").count()) === 1,
+};
+await mp.evaluate(() => {
+  window.__PF_QA_ACCEPT_NEXT = true;
+});
 await mp.locator(".tpl-btn-danger").click();
 await mp.waitForTimeout(150);
 const tplDelete = (await tplCalls("delete_prompt_template")).at(-1);
@@ -2745,6 +2773,63 @@ const twoChecks = [
   ["first launch: the shared hidden set starts from the main window's", JSON.stringify(migShut) === "[false,true,false]" && JSON.stringify(migStored) === '["st2"]'],
 ];
 
+// ---- 13. Confirmations WAIT for the answer --------------------------------------
+// In the real app `window.confirm` is the dialog plugin's ASYNC replacement, so reading it
+// synchronously went ahead before the user answered: Cancel did nothing. Every question
+// now goes through the plugin's `confirm()` and is awaited (lib/confirm.ts). Here: Cancel
+// does nothing, and OK does the thing — Clear Completed, Import, and ⋯ ▸ Delete on a
+// subtree of 10+.
+const CONFIRM_NODES = [
+  node("cf1", null, 0, "A big parent", "bulletPoint"),
+  ...Array.from({ length: 11 }, (_, i) => node(`cf1c${i}`, "cf1", i * 1024, `Child ${i}`, "bulletPoint")),
+  node("cf2", null, 1024, "Done already", "checkbox", { isCompleted: true, completedAt: 1 }),
+];
+const cq = await b.newPage({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 2, colorScheme: "dark" });
+cq.on("pageerror", (e) => errors.push(String(e)));
+cq.on("console", (m) => {
+  if (m.type() === "error") errors.push(m.text());
+});
+const cqNative = [];
+cq.on("dialog", (d) => {
+  cqNative.push(d.message());
+  void d.dismiss();
+});
+await cq.addInitScript(tauriStub, { rev: 1, nodes: CONFIRM_NODES, canUndo: false, canRedo: false });
+await cq.goto(URL_, { waitUntil: "domcontentloaded" });
+await cq.waitForSelector(".node-row", { timeout: 15000 });
+await cq.waitForTimeout(300);
+const cqCalls = (cmd) => cq.evaluate((c) => window.__PF_QA_CALLS.filter((x) => x.cmd === c).length, cmd);
+const cqAsked = () => cq.evaluate(() => (window.__PF_QA_DIALOGS ?? []).length);
+const cqArm = () => cq.evaluate(() => { window.__PF_QA_ACCEPT_NEXT = true; });
+/** Press `click`, answering Cancel then OK: what was asked, and how often `cmd` ran. */
+const cancelThenOk = async (click, cmd) => {
+  const a0 = await cqAsked();
+  await click();
+  await cq.waitForTimeout(150);
+  const cancel = { asked: (await cqAsked()) - a0, ran: await cqCalls(cmd) };
+  await cqArm();
+  await click();
+  await cq.waitForTimeout(150);
+  return { cancel, ok: { asked: (await cqAsked()) - a0, ran: await cqCalls(cmd) } };
+};
+await cq.locator('.topbar button[title="Settings"]').click();
+await cq.waitForTimeout(200);
+const cqClear = await cancelThenOk(() => cq.getByText("Clear Completed…").click(), "clear_completed");
+await cq.evaluate(() => { window.__PF_QA_OPEN_PATH = "/tmp/qa-outline.json"; });
+const cqImport = await cancelThenOk(() => cq.getByText("Import Outline…").click(), "import_from_file");
+await cq.keyboard.press("Escape");
+await cq.waitForTimeout(150);
+const cqDelete = await cancelThenOk(
+  () => cq.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "cf1" })),
+  "delete_node",
+);
+const confirmChecks = [
+  ["confirm: Clear Completed — Cancel archives nothing; OK archives", cqClear.cancel.asked === 1 && cqClear.cancel.ran === 0 && cqClear.ok.asked === 2 && cqClear.ok.ran === 1],
+  ["confirm: Import — Cancel imports nothing; OK imports", cqImport.cancel.asked === 1 && cqImport.cancel.ran === 0 && cqImport.ok.asked === 2 && cqImport.ok.ran === 1],
+  ["confirm: ⋯ ▸ Delete on 10+ nested — Cancel deletes nothing; OK deletes", cqDelete.cancel.asked === 1 && cqDelete.cancel.ran === 0 && cqDelete.ok.asked === 2 && cqDelete.ok.ran === 1],
+  ["confirm: no browser-native dialog is ever raised", cqNative.length === 0],
+];
+
 // ---- Report ------------------------------------------------------------------
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
 const distinct = (xs) => new Set(xs.filter((v) => v != null)).size;
@@ -2952,11 +3037,14 @@ const checks = [
   ["tpl: typed markdown renders as it is typed (heading, then a bullet)", JSON.stringify(tplNewBody.lines) === '["md-line","md-line md-li"]' && eq(tplNewBody.h1Size, 24, 0.2) && !tplNewBody.placeholder],
   ["tpl: ⌘S creates it with NO id (the backend mints one)", tplCreate?.args.id === null && tplCreate.args.name === "Launch Checklist" && tplCreate.args.body === "# Launch\n- ship it" && tplClosedAfterCreate],
   ["tpl: a clean sheet closes on Escape without asking", !tplCleanEscape.asked && tplCleanEscape.closed],
+  ["tpl: Delete asks, and Cancel deletes NOTHING and keeps the sheet", tplDeleteCancelled.asked && tplDeleteCancelled.deletes === 0 && tplDeleteCancelled.open],
   ["tpl: Delete asks, then deletes by id and closes", tplDelete?.args.id === "New-Feature-Discuss-Plan" && tplClosedAfterDelete],
+  ["tpl: no browser-native dialog is ever raised (window.confirm is async in the app)", tplDialogs.length === 0],
   ["tpl: every padded box in the sheet is padded equally on all four sides", tplPadding.every((x) => x.equal)],
   ...stageChecks,
   ...dockChecks,
   ...twoChecks,
+  ...confirmChecks,
   ["no page errors", errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -2990,6 +3078,7 @@ console.log("  hover :", JSON.stringify({ hoverIn, hoverOut }), "| calls", JSON.
 console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stWide[0].track, narrow: stNarrow[0].track }));
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
+console.log("confirm :", JSON.stringify({ cqClear, cqImport, cqDelete, cqNative }));
 console.log("two win :", JSON.stringify({ twoBefore, twoAfterDrag, twoAfterDisc, twoStoredStages, twoAfterStale, twoWidths, twoAfterClose, migShut, migStored }));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
