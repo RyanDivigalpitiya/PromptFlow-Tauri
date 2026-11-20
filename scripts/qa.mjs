@@ -140,10 +140,17 @@ function tauriStub(snapshot) {
   const emit = (event, payload) => {
     for (const id of subs.get(event) ?? []) window[`_${id}`]?.({ event, id, payload });
   };
+  // A page is the window `snapshot.label` (default "main"). The focus pane's broadcast is
+  // relayed to every page of the same browser CONTEXT — the two-window section's pages —
+  // and to the sender itself, as Tauri's `emit` reaches every webview. Other sections each
+  // run in their own context, so nothing reaches them.
+  const label = snapshot.label ?? "main";
+  const relay = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("pf-qa-events");
+  if (relay) relay.onmessage = (m) => emit(m.data.event, m.data.payload);
   window.__TAURI_INTERNALS__ = {
     metadata: {
-      currentWindow: { label: "main" },
-      currentWebview: { windowLabel: "main", label: "main" },
+      currentWindow: { label },
+      currentWebview: { windowLabel: label, label },
     },
     transformCallback(cb, once) {
       const id = next++;
@@ -173,6 +180,11 @@ function tauriStub(snapshot) {
       }
       if (cmd === "plugin:event|unlisten") {
         subs.get(args.event)?.delete(args.eventId);
+        return null;
+      }
+      if (cmd === "plugin:event|emit" && args.event === "focus-pane-sync") {
+        emit(args.event, args.payload);
+        relay?.postMessage({ event: args.event, payload: args.payload });
         return null;
       }
       if (cmd.startsWith("plugin:event|")) return 0;
@@ -2454,8 +2466,8 @@ const discCalls = await sp.evaluate(
   (m) => window.__PF_QA_CALLS.slice(m).map((c) => c.cmd).filter((c) => c !== "log_msg" && !c.startsWith("plugin:")),
   discCallMark,
 );
-await sp.waitForTimeout(300); // past windowState's 250ms persist debounce
-const discPersisted = await sp.evaluate(() => JSON.parse(localStorage.getItem("pf.win.main") ?? "{}").focusStagesHidden);
+// The hidden set is ONE set for every window, persisted at once under its own key.
+const discPersisted = await sp.evaluate(() => JSON.parse(localStorage.getItem("pf.focusStagesHidden") ?? "null"));
 await shot("focus-stages-hidden", sp.locator(".focus-pane-shell"));
 const discShow = await discToggle("Show stages");
 const discReshown = await discGeom();
@@ -2550,7 +2562,7 @@ const stageChecks = [
   ["stage toggle: …only that row — every other bar stays open at its height", discHidden.slice(1).every((g, i) => near(g.row, discShown[i + 1].row, 0.01) && near(g.clip, discShown[i + 1].clip, 0.01) && !g.inert && g.hit)],
   ["stage toggle: …the hidden bar is inert and no click target, and the disc now says Show stages", discHidden[0].inert && !discHidden[0].hit && discHidden[0].expanded === "false" && discHidden[0].label === "Show stages"],
   ["stage toggle: …sends nothing to the store and leaves the outline editor's caret where it was", discCalls.length === 0 && discEditingBefore !== null && discEditingAfter === discEditingBefore],
-  ["stage toggle: the hidden set persists with the window's state", JSON.stringify(discPersisted) === '["st1"]'],
+  ["stage toggle: the hidden set persists device-wide (pf.focusStagesHidden), not in the window's state", JSON.stringify(discPersisted) === '["st1"]'],
   ["stage toggle: clicking again OPENS it on the same clock, to the same height, the fill still on its stage", drawerOk(discShow, 0, discShown[0].clip) && near(discReshown[0].row, discShown[0].row, 0.01) && !discReshown[0].inert && discReshown[0].hit && barOk(discBarBack, 3, 4, 1)],
   ["stage toggle: a hidden bar survives an un-pin and re-pin, and the row arrives shut instead of closing", discUnpinned && !!discRepinned && near(discRepinned.clip, 0, 0.01) && discRepinned.running === 0 && discRepinned.inert],
 ];
@@ -2626,6 +2638,111 @@ const dockChecks = [
   ["dock: …and the window now persists the sidebar dock", dockPersisted === "sidebar"],
   ["dock: clicking it again HIDES the sidebar", !dockClosed.open && near(dockClosed.shellW, 0) && near(dockClosed.outlineLeft, 0) && dockClosed.pressed === "false" && dockClosed.title === "Show focus sidebar (⌥⇧F)"],
   ["dock: ⌥⇧F toggles the same sidebar", dockKey.open && dockKey.sidebar && near(dockKey.shellW, 280) && dockKey.pressed === "true"],
+];
+
+// ---- 12. Two windows share ONE focus pane ------------------------------------
+// The pane's ORDER and which rows hide their stage bar are one state across every window:
+// a drag or a disc click in one window lands in the other. Whether the pane is open, and
+// its width, stay per window. Two pages in ONE browser context are two windows: they share
+// localStorage, and the stub relays `focus-pane-sync` between them as Tauri's `emit` does.
+const twoCtx = await b.newContext({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 2, colorScheme: "dark" });
+const twoWin = async (label, width) => {
+  const p = await twoCtx.newPage();
+  p.on("pageerror", (e) => errors.push(String(e)));
+  p.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  await p.addInitScript(tauriStub, { rev: 1, nodes: STAGE_NODES, canUndo: false, canRedo: false, label });
+  // Seeded only once per context: the second window must find what the first one wrote.
+  await p.addInitScript(
+    (seed) => {
+      if (localStorage.getItem("pf.focusOrder") === null) localStorage.setItem("pf.focusOrder", JSON.stringify(seed.order));
+      const key = `pf.win.${seed.label}`;
+      if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(seed.win));
+    },
+    {
+      label,
+      order: ["st1", "st2", "st3"],
+      win: { collapsed: [], hideCompleted: false, fontSize: 16, drill: null, focusPaneExpanded: true, focusPaneLayout: "sidebar", focusSidebarWidth: width, focusTopHeight: "auto" },
+    },
+  );
+  await p.goto(URL_, { waitUntil: "domcontentloaded" });
+  await p.waitForSelector(".focus-row", { timeout: 15000 });
+  await p.waitForTimeout(450); // past the pane's open animation
+  return p;
+};
+const wa = await twoWin("main", 280);
+const wb = await twoWin("w1", 340);
+const paneTitles = (p) => p.evaluate(() => [...document.querySelectorAll(".focus-row .focus-title")].map((t) => t.textContent));
+const stagesShut = (p) =>
+  p.evaluate(() => [...document.querySelectorAll(".focus-row .focus-index")].map((d) => d.getAttribute("aria-label") === "Show stages"));
+const paneGeom = (p) =>
+  p.evaluate(() => {
+    const shell = document.querySelector(".focus-pane-shell");
+    return { open: shell.classList.contains("open"), w: Math.round(shell.getBoundingClientRect().width) };
+  });
+const twoBefore = { a: await paneTitles(wa), b: await paneTitles(wb) };
+// Window A: drag the first row's handle to below the second row.
+const twoHandle = await wa.locator(".focus-row").first().locator(".focus-handle").boundingBox();
+const twoRow2 = await wa.locator(".focus-row").nth(1).boundingBox();
+await wa.mouse.move(twoHandle.x + twoHandle.width / 2, twoHandle.y + twoHandle.height / 2);
+await wa.mouse.down();
+await wa.mouse.move(twoHandle.x + twoHandle.width / 2, twoRow2.y + twoRow2.height * 0.85, { steps: 8 });
+await wa.mouse.up();
+await wa.waitForTimeout(200);
+const twoAfterDrag = { a: await paneTitles(wa), b: await paneTitles(wb) };
+// Window B: the first row's disc hides its stage bar — in BOTH windows.
+await wb.locator(".focus-row").first().locator('.focus-index[aria-label="Hide stages"]').click();
+await wb.waitForTimeout(200);
+const twoAfterDisc = { a: await stagesShut(wa), b: await stagesShut(wb) };
+const twoStoredStages = await wa.evaluate(() => JSON.parse(localStorage.getItem("pf.focusStagesHidden") ?? "null"));
+// A broadcast OLDER than the last change a window made or applied is ignored: here, one
+// stamped at the epoch, claiming the original order with nothing hidden.
+await wa.evaluate(() =>
+  new BroadcastChannel("pf-qa-events").postMessage({
+    event: "focus-pane-sync",
+    payload: { order: ["st1", "st2", "st3"], stagesHidden: [], at: 1, from: "w9" },
+  }),
+);
+await wb.waitForTimeout(200);
+const twoAfterStale = { a: await paneTitles(wa), b: await paneTitles(wb), bShut: await stagesShut(wb) };
+// Per window: each kept its own width, and closing the pane in A leaves B's open.
+const twoWidths = { a: await paneGeom(wa), b: await paneGeom(wb) };
+await wa.locator('.topbar button[aria-label="Focus sidebar"]').click();
+await wa.waitForTimeout(450);
+const twoAfterClose = { a: await paneGeom(wa), b: await paneGeom(wb) };
+await twoCtx.close();
+
+/** The first launch of the shared set: a store whose windows kept the hidden set per
+ * window starts the shared set from the MAIN window's. */
+const migCtx = await b.newContext({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 2, colorScheme: "dark" });
+const mig = await migCtx.newPage();
+mig.on("pageerror", (e) => errors.push(String(e)));
+await mig.addInitScript(tauriStub, { rev: 1, nodes: STAGE_NODES, canUndo: false, canRedo: false });
+await mig.addInitScript(() => {
+  if (localStorage.getItem("pf.focusOrder") !== null) return;
+  localStorage.setItem("pf.focusOrder", JSON.stringify(["st1", "st2", "st3"]));
+  localStorage.setItem(
+    "pf.win.main",
+    JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 16, drill: null, focusPaneExpanded: true, focusPaneLayout: "sidebar", focusSidebarWidth: 280, focusTopHeight: "auto", focusStagesHidden: ["st2"] }),
+  );
+});
+await mig.goto(URL_, { waitUntil: "domcontentloaded" });
+await mig.waitForSelector(".focus-row", { timeout: 15000 });
+await mig.waitForTimeout(300);
+const migShut = await stagesShut(mig);
+const migStored = await mig.evaluate(() => JSON.parse(localStorage.getItem("pf.focusStagesHidden") ?? "null"));
+await migCtx.close();
+
+const twoChecks = [
+  ["two windows: both start with the same pane", JSON.stringify(twoBefore.a) === JSON.stringify(twoBefore.b) && twoBefore.a.length === 3],
+  ["two windows: a drag in one reorders the pane in the OTHER", twoAfterDrag.a[0] === twoBefore.a[1] && twoAfterDrag.a[1] === twoBefore.a[0] && JSON.stringify(twoAfterDrag.b) === JSON.stringify(twoAfterDrag.a)],
+  ["two windows: a disc click in one hides that row's stage bar in BOTH", JSON.stringify(twoAfterDisc.a) === "[true,false,false]" && JSON.stringify(twoAfterDisc.b) === "[true,false,false]"],
+  ["two windows: the hidden set is stored once, device-wide", JSON.stringify(twoStoredStages) === '["st2"]'],
+  ["two windows: an OLDER broadcast is ignored", JSON.stringify(twoAfterStale.b) === JSON.stringify(twoAfterDrag.a) && JSON.stringify(twoAfterStale.bShut) === "[true,false,false]"],
+  ["two windows: each keeps its OWN width", near(twoWidths.a.w, 280) && near(twoWidths.b.w, 340)],
+  ["two windows: closing the pane in one leaves the other open", !twoAfterClose.a.open && twoAfterClose.b.open],
+  ["first launch: the shared hidden set starts from the main window's", JSON.stringify(migShut) === "[false,true,false]" && JSON.stringify(migStored) === '["st2"]'],
 ];
 
 // ---- Report ------------------------------------------------------------------
@@ -2839,6 +2956,7 @@ const checks = [
   ["tpl: every padded box in the sheet is padded equally on all four sides", tplPadding.every((x) => x.equal)],
   ...stageChecks,
   ...dockChecks,
+  ...twoChecks,
   ["no page errors", errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -2872,6 +2990,7 @@ console.log("  hover :", JSON.stringify({ hoverIn, hoverOut }), "| calls", JSON.
 console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stWide[0].track, narrow: stNarrow[0].track }));
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
+console.log("two win :", JSON.stringify({ twoBefore, twoAfterDrag, twoAfterDisc, twoStoredStages, twoAfterStale, twoWidths, twoAfterClose, migShut, migStored }));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

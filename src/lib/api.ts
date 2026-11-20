@@ -196,6 +196,27 @@ export function emitFocusOrderAdopt(
   return emit("focus-order-adopt", { order, rev });
 }
 
+/** The focus pane's whole shared state — its order and the pinned rows whose stage bar is
+ * hidden — broadcast by the window that changed it, with the stamp every window weighs it
+ * by (see `lib/paneSync.ts`). Every window shows ONE pane; only whether it is open and
+ * its width stay per window. */
+export interface FocusPaneSync {
+  order: string[];
+  stagesHidden: string[];
+  at: number;
+  from: string;
+}
+
+export function emitFocusPaneSync(s: FocusPaneSync): Promise<void> {
+  return emit("focus-pane-sync", s);
+}
+
+export function onFocusPaneSync(
+  cb: (s: FocusPaneSync) => void,
+): Promise<UnlistenFn> {
+  return listen<FocusPaneSync>("focus-pane-sync", (e) => cb(e.payload));
+}
+
 export function onFocusOrderAdopt(
   cb: (order: string[], rev: number) => void,
 ): Promise<UnlistenFn> {

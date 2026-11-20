@@ -200,7 +200,7 @@ function FocusRow({
 }) {
   const rec = useNodeRec(id);
   const task = useCurrentTask(id);
-  const stagesHidden = useWindowState((s) => s.focusStagesHidden.has(id));
+  const stagesHidden = useFocusPane((s) => s.stagesHidden.has(id));
   if (!rec) return null;
   // The whole row navigates to the CURRENT TASK — that is the node the row is pointing
   // at. With nothing left to do under it, it falls back to the pinned node itself.
@@ -228,7 +228,7 @@ function FocusRow({
           aria-label={stagesHidden ? "Show stages" : "Hide stages"}
           style={{ ["--focus-accent" as string]: accent } as React.CSSProperties}
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => useWindowState.getState().toggleFocusStages(id)}
+          onClick={() => useFocusPane.getState().toggleStages(id)}
         >
           {index + 1}
         </span>

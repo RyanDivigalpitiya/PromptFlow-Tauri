@@ -7,6 +7,7 @@ import { TopBar } from "./components/TopBar";
 import {
   api,
   onFocusOrderAdopt,
+  onFocusPaneSync,
   onRowMenuAction,
   onTemplatesMenuAction,
 } from "./lib/api";
@@ -205,7 +206,10 @@ export default function App() {
 
   // Deleted nodes must never linger as focus/drill/history targets.
   useEffect(() => {
-    return mirror.onDeleted((ids) => useWindowState.getState().purgeDeleted(ids));
+    return mirror.onDeleted((ids) => {
+      useWindowState.getState().purgeDeleted(ids);
+      useFocusPane.getState().purgeDeleted(ids);
+    });
   }, []);
 
   // A structural change can move/remove selection members — re-resolve.
@@ -250,6 +254,13 @@ export default function App() {
     const un = onFocusOrderAdopt((order, rev) =>
       useFocusPane.getState().adopt(order, rev),
     );
+    return () => void un.then((f) => f());
+  }, []);
+
+  // The focus pane is ONE pane across every window: a reorder or a disc click in another
+  // window arrives here (see focusPane's applyRemote).
+  useEffect(() => {
+    const un = onFocusPaneSync((s) => useFocusPane.getState().applyRemote(s));
     return () => void un.then((f) => f());
   }, []);
 

@@ -1,12 +1,23 @@
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { create } from "zustand";
+import { emitFocusPaneSync, type FocusPaneSync } from "../lib/api";
+import { isNewer, nextStamp, type Stamp } from "../lib/paneSync";
 import { mirror } from "./mirror";
 
 /** The focus pane's DEVICE-LOCAL priority order over the highlighted (⌘⇧F) nodes —
- * the FocusOrderStore port. The highlighted SET lives on the nodes (shared store);
- * only the pane's order is per-device. Reconcile appends newcomers to the BOTTOM in
- * (updatedAt, id) order and prunes anything no longer highlighted. */
+ * the FocusOrderStore port — and which pinned rows have their stage bar hidden. The
+ * highlighted SET lives on the nodes (shared store); the order and the hidden-stage set
+ * are device-local, and ONE pane across every window: a reorder or a disc click in any
+ * window broadcasts the whole state and every other window adopts it (see `share` and
+ * `applyRemote`). Whether the pane is open, and its width, stay per window
+ * (`windowState`). Reconcile appends newcomers to the BOTTOM in (updatedAt, id) order and
+ * prunes anything no longer highlighted. */
 
 const KEY = "pf.focusOrder";
+/** The pinned rows whose stage bar is hidden — device-wide since every window shares the
+ * pane. It used to be per window, inside `pf.win.<label>`. */
+const STAGES_KEY = "pf.focusStagesHidden";
+const self = getCurrentWebviewWindow().label;
 
 function load(): string[] {
   try {
@@ -20,10 +31,10 @@ function load(): string[] {
 
 /** The DEVICE's persisted order, read fresh — for the outline export. Every mutation
  * (move/adopt/reconcile, in any window) persists synchronously, so the key is never
- * behind any window's memory; a peer window's memory, seeded once at module init, CAN
- * be behind the key (a drag in another window broadcasts nothing), and exporting that
- * stale copy would silently record a pre-drag order into a disaster-recovery file.
- * Falls back to this window's memory only when the key is empty/unreadable. */
+ * behind any window's memory. A peer window's memory now follows a drag through the
+ * broadcast, but that arrives asynchronously, so the key stays the safer read for a
+ * disaster-recovery file. Falls back to this window's memory only when the key is
+ * empty/unreadable. */
 export function persistedFocusOrder(): string[] {
   const stored = load();
   return stored.length ? stored : useFocusPane.getState().order;
@@ -41,15 +52,74 @@ function persist(order: string[]) {
   }
 }
 
+const idList = (v: unknown): string[] | null =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : null;
+
+/** The shared hidden-stage set. The first time it is read, it does not exist yet: it
+ * starts from what the main window had hidden when this was per window (else the device
+ * seed a fresh window inherited), and is written at once so every window starts from the
+ * same set. */
+function loadStages(): Set<string> {
+  try {
+    const raw = localStorage.getItem(STAGES_KEY);
+    if (raw !== null) return new Set(idList(JSON.parse(raw)) ?? []);
+    let ids: string[] = [];
+    for (const key of ["pf.win.main", "pf.lastWindowState"]) {
+      const w = localStorage.getItem(key);
+      const got = w ? idList(JSON.parse(w)?.focusStagesHidden) : null;
+      if (got) {
+        ids = got;
+        break;
+      }
+    }
+    localStorage.setItem(STAGES_KEY, JSON.stringify(ids));
+    return new Set(ids);
+  } catch {
+    return new Set();
+  }
+}
+
+function persistStages(ids: Set<string>) {
+  try {
+    localStorage.setItem(STAGES_KEY, JSON.stringify([...ids]));
+  } catch {
+    // best-effort
+  }
+}
+
+/** The stamp of the last change this window made or applied — see `lib/paneSync.ts`. */
+let last: Stamp | null = null;
+
+/** Tell every other window what the pane now is. Only a USER change broadcasts (a drag,
+ * a disc click): a reconcile is derived from the shared store, so every window computes
+ * the same one on its own, and an import is broadcast by its own `focus-order-adopt`. */
+function share(order: string[], stagesHidden: Set<string>) {
+  last = nextStamp(last, Date.now(), self);
+  void emitFocusPaneSync({ order, stagesHidden: [...stagesHidden], ...last }).catch(
+    () => {},
+  );
+}
+
 interface FocusPaneState {
   order: string[];
+  /** Pinned nodes whose STAGE selector is hidden (the row's numbered disc toggles it).
+   * Kept across an un-pin, so a re-pin looks the way it was left; pruned only on delete. */
+  stagesHidden: Set<string>;
   reconcile(): void;
   move(from: number, to: number): void;
   adopt(order: string[], rev: number): void;
+  toggleStages(id: string): void;
+  /** Drop deleted nodes from the hidden-stage set (the mirror's delete hook). Every
+   * window prunes the same ids from the same set, so nothing is broadcast. */
+  purgeDeleted(ids: Set<string>): void;
+  /** Another window's broadcast: adopt it when it is newer than what this window last
+   * made or applied. */
+  applyRemote(s: FocusPaneSync): void;
 }
 
 export const useFocusPane = create<FocusPaneState>((set, get) => ({
   order: load(),
+  stagesHidden: loadStages(),
 
   reconcile() {
     const highlighted = mirror.highlightedIds();
@@ -90,6 +160,39 @@ export const useFocusPane = create<FocusPaneState>((set, get) => ({
     order.splice(Math.max(0, Math.min(to, order.length)), 0, x);
     set({ order });
     persist(order);
+    share(order, get().stagesHidden);
+  },
+
+  toggleStages(id) {
+    const next = new Set(get().stagesHidden);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    set({ stagesHidden: next });
+    persistStages(next);
+    share(get().order, next);
+  },
+
+  purgeDeleted(ids) {
+    const cur = get().stagesHidden;
+    if (![...cur].some((id) => ids.has(id))) return;
+    const next = new Set(cur);
+    for (const id of ids) next.delete(id);
+    set({ stagesHidden: next });
+    persistStages(next);
+  },
+
+  applyRemote(s) {
+    if (s.from === self) return; // Tauri delivers a broadcast to its sender too
+    const stamp = { at: s.at, from: s.from };
+    if (!isNewer(stamp, last)) return;
+    last = stamp;
+    const stagesHidden = new Set(s.stagesHidden);
+    set({ order: [...s.order], stagesHidden });
+    persist(s.order);
+    persistStages(stagesHidden);
+    // A pin this window has seen and the sender had not yet is appended here exactly as
+    // the sender will append it when its own delta lands.
+    get().reconcile();
   },
 
   /** Replace the order wholesale — an outline import carries the exporting device's
