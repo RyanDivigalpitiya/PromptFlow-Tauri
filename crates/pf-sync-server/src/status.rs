@@ -14,6 +14,10 @@
 //! transaction, which under WAL neither waits for a push nor holds one up. Opening per
 //! request also notices a database that was moved aside.
 //!
+//! FLEET's two intake rules, held on both routes and pinned by the `golden_*` tests in
+//! `tests/scenarios.rs`: every time is `YYYY-MM-DDTHH:MM:SSZ` or null (*Times*, below), and
+//! `/stats`'s `database` is ALWAYS an object — on the 503 answer too, its unknowns null.
+//!
 //! Every query takes a plain `&rusqlite::Connection`, so the scenario tests run them on
 //! the in-process hub too (`Hub::with_conn`).
 
@@ -25,6 +29,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use promptflow_core::model::now_ms;
+use rusqlite::types::Value;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use std::net::SocketAddr;
@@ -34,9 +39,6 @@ use std::time::Duration;
 
 /// How many days `/stats` reports, oldest first, today last.
 pub const DAYS: i64 = 14;
-
-/// `strftime` to the contract's time format: extended ISO 8601, whole seconds, `Z`.
-const ISO: &str = "%Y-%m-%dT%H:%M:%SZ";
 
 /// One calendar day, in the hub's local time zone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -137,31 +139,29 @@ pub fn database(conn: &Connection) -> rusqlite::Result<DatabaseStats> {
     })
 }
 
-/// When the last push that counted as a sync landed; `None` = never.
+/// When the last push that counted as a sync landed; `None` = never — or a stored value
+/// that is not an instant (see `stored_instant`), which is unknown and never "1970".
 pub fn last_sync_at(conn: &Connection) -> rusqlite::Result<Option<String>> {
     Ok(conn
         .query_row(
-            &format!(
-                "SELECT strftime('{ISO}', CAST(value AS INTEGER) / 1000, 'unixepoch')
-                   FROM meta WHERE key = ?1"
-            ),
+            "SELECT value FROM meta WHERE key = ?1",
             params![crate::hub::LAST_SYNC_AT_KEY],
-            |r| r.get::<_, Option<String>>(0),
+            |r| r.get::<_, Value>(0),
         )
         .optional()?
-        .flatten())
+        .and_then(stored_instant))
 }
 
 /// Every device that ever spoke, except the hub's own `server` id, most recently active
 /// first. A field a device never reported is served as `""` / 0 (never null), and only the
-/// two instants may be null ("never").
+/// two instants may be null ("never", or a stored value that is not an instant).
 pub fn devices(conn: &Connection) -> rusqlite::Result<Vec<DeviceStats>> {
-    let mut stmt = conn.prepare(&format!(
+    let mut stmt = conn.prepare(
         "SELECT d.device_id,
                 COALESCE(d.label, ''), COALESCE(d.model, ''), COALESCE(d.app_version, ''),
                 MAX(COALESCE(d.field_set, 0), 0),
-                strftime('{ISO}', d.last_push_at / 1000, 'unixepoch'),
-                strftime('{ISO}', d.last_pull_at / 1000, 'unixepoch'),
+                d.last_push_at,
+                d.last_pull_at,
                 (SELECT COUNT(*) FROM oplog o
                   WHERE o.seq > COALESCE(d.last_pull_seq, 0) AND o.device_id <> d.device_id),
                 MAX(COALESCE(d.queued, 0), 0),
@@ -169,8 +169,8 @@ pub fn devices(conn: &Connection) -> rusqlite::Result<Vec<DeviceStats>> {
            FROM devices d
           WHERE d.device_id <> ?1
           ORDER BY MAX(COALESCE(d.last_push_at, 0), COALESCE(d.last_pull_at, 0)) DESC,
-                   d.device_id"
-    ))?;
+                   d.device_id",
+    )?;
     let rows = stmt.query_map(params![promptflow_core::wire::SERVER_DEVICE_ID], |r| {
         Ok(DeviceStats {
             id: r.get(0)?,
@@ -178,8 +178,8 @@ pub fn devices(conn: &Connection) -> rusqlite::Result<Vec<DeviceStats>> {
             model: r.get(2)?,
             app_version: r.get(3)?,
             field_set: r.get(4)?,
-            last_push_at: r.get(5)?,
-            last_pull_at: r.get(6)?,
+            last_push_at: stored_instant(r.get(5)?),
+            last_pull_at: stored_instant(r.get(6)?),
             behind: r.get(7)?,
             queued: r.get(8)?,
             held_deletes: r.get(9)?,
@@ -247,11 +247,44 @@ pub fn has_identity(conn: &Connection) -> rusqlite::Result<bool> {
 }
 
 // MARK: - Times
+//
+// Every time either route serves goes through `iso_utc` — none is formatted by SQLite —
+// so they cannot disagree, and each is `YYYY-MM-DDTHH:MM:SSZ` or null, never anything
+// else (FLEET's intake: `YYYY-MM-DDTHH:MM:SS[.fff]` then `Z` or `±HH:MM`). `days[].date`
+// is a DATE, `YYYY-MM-DD`, from SQLite's `date()` over the hub's own clock.
+
+/// The first and last instants a four-digit year can write: 0000-01-01T00:00:00.000Z and
+/// 9999-12-31T23:59:59.999Z. Outside them a year would need a sign or a fifth digit.
+pub const ISO_MIN_MS: i64 = -62_167_219_200_000;
+pub const ISO_MAX_MS: i64 = 253_402_300_799_999;
+
+/// A STORED instant (ms since the epoch, as the hub writes it) in the contract's format,
+/// or `None` — served as null, "unknown" — when the stored value is not one: NULL, text
+/// that is not a whole number (`meta.value` is TEXT), a REAL, a blob, or a number no
+/// four-digit year can write. Never "1970-01-01T00:00:00Z" for garbage: SQLite's
+/// `CAST('garbage' AS INTEGER)` is 0, which is how the old `strftime` read served it.
+/// A stored 0 IS the epoch, and is served as such.
+pub fn stored_instant(v: Value) -> Option<String> {
+    let ms = match v {
+        Value::Integer(n) => n,
+        Value::Text(t) => t.parse::<i64>().ok()?,
+        Value::Null | Value::Real(_) | Value::Blob(_) => return None,
+    };
+    (ISO_MIN_MS..=ISO_MAX_MS).contains(&ms).then(|| civil_utc(ms))
+}
 
 /// `ms` since the epoch as the contract's UTC time: `YYYY-MM-DDTHH:MM:SSZ`, whole seconds
-/// (FLEET's ISO check and jq's `fromdateiso8601` both refuse fractions). Civil-from-days,
-/// so it needs no date crate; pinned against SQLite's own `strftime`.
+/// (FLEET's ISO check and jq's `fromdateiso8601` both refuse fractions). For the hub's own
+/// clock (`computed_at`, `started_at`, `requests.since`), which the contract never makes
+/// null: a clock outside years 0000–9999 is clamped to the nearer end rather than written
+/// with a sign or a fifth digit (`now_ms` already reads a clock before 1970 as 0).
 pub fn iso_utc(ms: i64) -> String {
+    civil_utc(ms.clamp(ISO_MIN_MS, ISO_MAX_MS))
+}
+
+/// Civil-from-days, so it needs no date crate; pinned against SQLite's own `strftime`.
+/// Only ever called inside `ISO_MIN_MS..=ISO_MAX_MS`.
+fn civil_utc(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
@@ -408,6 +441,8 @@ pub struct Stats {
     pub service: &'static str,
     pub stats_version: u32,
     pub computed_at: String,
+    /// A struct, not an `Option`: on the 200 path it is an object of four integers, by
+    /// type (the 503 answer's is `DatabaseUnread`).
     pub database: DatabaseStats,
     pub last_sync_at: Option<String>,
     pub totals: Totals,
@@ -456,6 +491,64 @@ pub fn stats_of(
     }
 }
 
+/// `/stats`'s `database` when the database could not be read: contract v1's four keys,
+/// each null where it is unknown — never 0, which FLEET would draw as an empty hub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DatabaseUnread {
+    /// The database file's length on disk, when it can be stat'ed (SQLite refusing a file
+    /// does not make its size unknown); null when there is no file at the path. On the
+    /// 200 path `bytes` is SQLite's page count × page size, which is the file's length
+    /// once the WAL is checkpointed.
+    pub bytes: Option<i64>,
+    pub live_nodes: Option<i64>,
+    pub tombstones: Option<i64>,
+    pub templates: Option<i64>,
+}
+
+/// `/stats` when the database could not be read, answered with 503: the envelope, a
+/// `database` that is ALWAYS an object (FLEET's intake: never null, never absent) holding
+/// only what is still known, and the fixed `error` phrase. No other figure: a `days` or
+/// `last_sync_at` would read as "nothing happened", which is not what is known.
+#[derive(Debug, Serialize)]
+pub struct StatsUnavailable {
+    pub service: &'static str,
+    pub stats_version: u32,
+    pub computed_at: String,
+    pub database: DatabaseUnread,
+    pub error: &'static str,
+}
+
+/// The 503 body, from the database file's length (`None` = not stat-able as a file).
+pub fn stats_unavailable(bytes: Option<i64>, now: i64) -> StatsUnavailable {
+    StatsUnavailable {
+        service: "promptflow-sync",
+        stats_version: 1,
+        computed_at: iso_utc(now),
+        database: DatabaseUnread {
+            bytes,
+            live_nodes: None,
+            tombstones: None,
+            templates: None,
+        },
+        error: UNREADABLE,
+    }
+}
+
+/// The length of the file at `path` — a regular file only (a directory's size is no
+/// database's), off the async threads and given up after 1 s like any other read here.
+async fn file_bytes(path: PathBuf) -> Option<i64> {
+    let task = tokio::task::spawn_blocking(move || {
+        std::fs::metadata(&path)
+            .ok()
+            .filter(|m| m.is_file())
+            .and_then(|m| i64::try_from(m.len()).ok())
+    });
+    match tokio::time::timeout(Duration::from_secs(1), task).await {
+        Ok(Ok(bytes)) => bytes,
+        _ => None,
+    }
+}
+
 async fn stats(State(s): State<StatusState>) -> Response {
     let now = now_ms();
     match read_db(s.db_path.clone(), move |c| read_stats(c, now)).await {
@@ -463,12 +556,7 @@ async fn stats(State(s): State<StatusState>) -> Response {
         // Unknown, not zero: FLEET draws `—` rather than a chart of nothing.
         None => (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "service": "promptflow-sync",
-                "stats_version": 1,
-                "computed_at": iso_utc(now),
-                "error": UNREADABLE,
-            })),
+            Json(stats_unavailable(file_bytes(s.db_path.clone()).await, now)),
         )
             .into_response(),
     }
@@ -527,8 +615,10 @@ pub async fn serve_with_backoff(
 mod tests {
     use super::*;
 
-    /// The hand-rolled date maths agrees with SQLite's `strftime` — the format the device
-    /// rows are served in — across leap years, a century and the epoch.
+    /// The hand-rolled date maths agrees with SQLite's `strftime` across leap years, a
+    /// century, the epoch and both ends of the four-digit years. (SQLite truncates a
+    /// negative `ms / 1000` toward zero, so it is handed whole seconds: -1 ms is
+    /// 1969-12-31T23:59:59.999, which `iso_utc` floors to :59, as it must.)
     #[test]
     fn iso_utc_agrees_with_sqlite() {
         let c = Connection::open_in_memory().unwrap();
@@ -541,6 +631,8 @@ mod tests {
             1_762_890_716_000, // 2025-11-11
             4_102_444_799_999, // 2099-12-31T23:59:59.999
             -1,                // a clock before 1970 still formats
+            ISO_MIN_MS,        // 0000-01-01T00:00:00Z
+            ISO_MAX_MS,        // 9999-12-31T23:59:59Z
         ] {
             let sqlite: String = c
                 .query_row(
@@ -550,7 +642,51 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(iso_utc(ms), sqlite, "{ms}");
+            assert_eq!(stored_instant(Value::Integer(ms)).as_deref(), Some(sqlite.as_str()), "{ms}");
         }
+        assert_eq!(iso_utc(ISO_MIN_MS), "0000-01-01T00:00:00Z");
+        assert_eq!(iso_utc(ISO_MAX_MS), "9999-12-31T23:59:59Z");
+    }
+
+    /// Past either end of the four-digit years the old maths wrote `-001-12-31T…`,
+    /// `10000-01-01T…` or `292278994-…` (and SQLite's `strftime` wrote `-249-10-15T…` below
+    /// year 0 and NULL above 9999): the hub's own clock is clamped, a stored value is
+    /// unknown.
+    #[test]
+    fn a_time_past_the_four_digit_years_is_clamped_or_unknown() {
+        for (ms, clamped) in [
+            (ISO_MIN_MS - 1, "0000-01-01T00:00:00Z"),
+            (-70_000_000_000_000, "0000-01-01T00:00:00Z"),
+            (i64::MIN, "0000-01-01T00:00:00Z"),
+            (ISO_MAX_MS + 1, "9999-12-31T23:59:59Z"),
+            (1_000_000_000_000_000, "9999-12-31T23:59:59Z"),
+            (i64::MAX, "9999-12-31T23:59:59Z"),
+        ] {
+            assert_eq!(iso_utc(ms), clamped, "{ms}");
+            assert_eq!(stored_instant(Value::Integer(ms)), None, "{ms}");
+        }
+    }
+
+    /// A stored value that is not a whole number of ms is unknown (null), never the epoch;
+    /// a stored 0 IS the epoch.
+    #[test]
+    fn a_stored_value_that_is_not_an_instant_is_unknown_never_1970() {
+        for v in [
+            Value::Null,
+            Value::Text("garbage".into()),
+            Value::Text(String::new()),
+            Value::Text("12abc".into()),
+            Value::Text(" 1763251200000".into()),
+            Value::Text("1.7632e12".into()),
+            Value::Text("99999999999999999999".into()),
+            Value::Real(1_763_251_200_000.5),
+            Value::Blob(vec![0]),
+        ] {
+            assert_eq!(stored_instant(v.clone()), None, "{v:?}");
+        }
+        assert_eq!(stored_instant(Value::Text("1763251200000".into())).as_deref(), Some("2025-11-16T00:00:00Z"));
+        assert_eq!(stored_instant(Value::Integer(0)).as_deref(), Some("1970-01-01T00:00:00Z"));
+        assert_eq!(stored_instant(Value::Text("0".into())).as_deref(), Some("1970-01-01T00:00:00Z"));
     }
 
     fn hub_with_devices(rows: &[(&str, Option<i64>, Option<i64>, Option<i64>)]) -> crate::hub::Hub {

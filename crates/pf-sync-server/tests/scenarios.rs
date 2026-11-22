@@ -2238,6 +2238,22 @@ fn sorted(k: &[&str]) -> Vec<String> {
     v
 }
 
+/// FLEET's intake rule (a), as FLEET states it: `YYYY-MM-DDTHH:MM:SS[.fff]` then `Z` or
+/// `±HH:MM`. ASCII digits only (`\d` would take any Unicode digit).
+const FLEET_TIME: &str =
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{3})?(Z|[+-][0-9]{2}:[0-9]{2})$";
+
+/// `days[].date`: a DATE, `YYYY-MM-DD`, and nothing more.
+const FLEET_DATE: &str = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$";
+
+fn fleet_time(s: &str) -> bool {
+    regex_automata::meta::Regex::new(FLEET_TIME).unwrap().is_match(s)
+}
+
+fn fleet_date(s: &str) -> bool {
+    regex_automata::meta::Regex::new(FLEET_DATE).unwrap().is_match(s)
+}
+
 /// `YYYY-MM-DDTHH:MM:SSZ` — what FLEET's ISO check and jq's `fromdateiso8601` accept.
 fn is_iso_z(s: &str) -> bool {
     let b = s.as_bytes();
@@ -2252,9 +2268,10 @@ fn is_iso_z(s: &str) -> bool {
 }
 
 /// FLEET's `/stats` intake, as `SERVER-TAB.md` describes it: any failure blanks every
-/// number on the card. Non-negative integers (a bool is not an int), exactly 14
-/// consecutive days oldest first, no day with more conflicts than syncs, totals equal to
-/// the day sums, unique device ids, and extended ISO times with a zone.
+/// number on the card. Non-negative integers (a bool is not an int), `database` an object
+/// (rule b), exactly 14 consecutive days oldest first, no day with more conflicts than
+/// syncs, totals equal to the day sums, unique device ids, and times as rule (a) writes
+/// them (`FLEET_TIME`).
 async fn fleet_intake(hub: &Hub, s: &serde_json::Value) -> Result<(), String> {
     fn count(v: &serde_json::Value, what: &str) -> Result<i64, String> {
         match v.as_i64() {
@@ -2265,12 +2282,15 @@ async fn fleet_intake(hub: &Hub, s: &serde_json::Value) -> Result<(), String> {
     fn time(v: &serde_json::Value, what: &str, nullable: bool) -> Result<(), String> {
         match v {
             serde_json::Value::Null if nullable => Ok(()),
-            serde_json::Value::String(t) if is_iso_z(t) => Ok(()),
+            serde_json::Value::String(t) if fleet_time(t) => Ok(()),
             _ => Err(format!("{what}: not an ISO time: {v}")),
         }
     }
     time(&s["computed_at"], "computed_at", false)?;
     time(&s["last_sync_at"], "last_sync_at", true)?;
+    if !s["database"].is_object() {
+        return Err(format!("database is not an object: {}", s["database"]));
+    }
     for k in ["bytes", "live_nodes", "tombstones", "templates"] {
         count(&s["database"][k], k)?;
     }
@@ -2467,7 +2487,9 @@ async fn status_answers_while_a_push_holds_the_hub() {
 }
 
 /// A database the listener cannot read is UNKNOWN, not zero: `/stats` answers 503 with an
-/// error and no figures, and `/health` says so while still answering.
+/// error, a `database` whose every figure is null, and no other figure; `/health` says so
+/// while still answering. (`golden_an_unreadable_database_answers_503_with_database_an_object`
+/// pins every way a database can be unreadable.)
 #[tokio::test]
 async fn an_unreadable_database_is_unknown_not_zero() {
     use tower::ServiceExt;
@@ -2489,8 +2511,9 @@ async fn an_unreadable_database_is_unknown_not_zero() {
     };
     let (status, j) = call("/stats").await;
     assert_eq!(status, 503);
-    assert_eq!(keys(&j), sorted(&["service", "stats_version", "computed_at", "error"]));
+    assert_eq!(keys(&j), sorted(&["service", "stats_version", "computed_at", "database", "error"]));
     assert_eq!(j["error"], "cannot read the database");
+    assert_eq!(j["database"], serde_json::json!({ "bytes": null, "live_nodes": null, "tombstones": null, "templates": null }));
     let (status, j) = call("/health").await;
     assert_eq!(status, 200);
     assert_eq!((j["service"].as_str(), j["database"].as_str()), (Some("ok"), Some("error")));
@@ -2577,6 +2600,346 @@ async fn the_status_listener_serves_two_get_routes_and_nothing_else() {
             .await
             .unwrap();
         assert_eq!(res.status().as_u16(), 405);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// MARK: - FLEET's intake rules, pinned (golden)
+//
+// The FLEET Claude's two intake requirements for the status surface:
+//   (a) every timestamp is `YYYY-MM-DDTHH:MM:SS[.fff]` followed by `Z` or `±HH:MM`;
+//   (b) in `/stats`, `database` is ALWAYS an object — never null, never absent.
+// Each test below drives the REAL status router and checks every time-valued place in the
+// body, found by walking it, so a time added later under any `*_at` / `since` key is held
+// to the rule without anyone remembering to list it here.
+
+/// Every time-valued place in a status body: `(path, value)` for each key ending `_at` or
+/// named `since`, each `date`, and any OTHER string shaped like a date — which the caller
+/// expects to be none (a time served under a name that hides it).
+#[derive(Default, Debug)]
+struct TimePlaces {
+    times: Vec<(String, serde_json::Value)>,
+    dates: Vec<(String, serde_json::Value)>,
+    stray: Vec<(String, String)>,
+}
+
+fn time_places(v: &serde_json::Value) -> TimePlaces {
+    fn walk(v: &serde_json::Value, path: &str, key: &str, out: &mut TimePlaces) {
+        match v {
+            serde_json::Value::Object(m) => {
+                for (k, x) in m {
+                    let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                    walk(x, &p, k, out);
+                }
+            }
+            serde_json::Value::Array(a) => {
+                for (i, x) in a.iter().enumerate() {
+                    walk(x, &format!("{path}[{i}]"), key, out);
+                }
+            }
+            _ if key.ends_with("_at") || key == "since" => out.times.push((path.to_string(), v.clone())),
+            _ if key == "date" => out.dates.push((path.to_string(), v.clone())),
+            serde_json::Value::String(s)
+                if s.len() >= 10 && s.as_bytes()[..10].iter().enumerate().all(|(i, c)| match i {
+                    4 | 7 => *c == b'-',
+                    _ => c.is_ascii_digit(),
+                }) =>
+            {
+                out.stray.push((path.to_string(), s.clone()))
+            }
+            _ => {}
+        }
+    }
+    let mut out = TimePlaces::default();
+    walk(v, "", "", &mut out);
+    out
+}
+
+/// Whether `t` names a real instant: SQLite reads it and writes it back byte for byte (a
+/// regex alone passes `2025-02-30T25:61:00Z`).
+fn round_trips(t: &str, fmt: &str) -> bool {
+    let c = rusqlite::Connection::open_in_memory().unwrap();
+    c.query_row("SELECT strftime(?1, ?2)", [fmt, t], |r| r.get::<_, Option<String>>(0))
+        .unwrap()
+        .as_deref()
+        == Some(t)
+}
+
+/// Rule (a) over a whole body: every time null (where `nullable`) or FLEET's format — and
+/// the contract's own narrower form, whole seconds and `Z`, a real instant — every date
+/// `YYYY-MM-DD` and a real day, and no stray time. Returns the time places' paths.
+fn assert_fleet_times(body: &serde_json::Value, nullable: &[&str]) -> Vec<String> {
+    let places = time_places(body);
+    for (path, v) in &places.times {
+        match v {
+            serde_json::Value::Null => {
+                let generic = path.split('.').map(|seg| seg.split('[').next().unwrap()).collect::<Vec<_>>().join(".");
+                assert!(nullable.contains(&generic.as_str()), "{path} is null, and is never null: {body}");
+            }
+            serde_json::Value::String(t) => {
+                assert!(fleet_time(t), "{path} = {t:?} breaks FLEET's rule (a)");
+                assert!(is_iso_z(t), "{path} = {t:?} is not the contract's whole-second Z form");
+                assert!(round_trips(t, "%Y-%m-%dT%H:%M:%SZ"), "{path} = {t:?} is not a real instant");
+            }
+            other => panic!("{path} is neither a time nor null: {other}"),
+        }
+    }
+    for (path, v) in &places.dates {
+        let d = v.as_str().unwrap_or_else(|| panic!("{path} is not a string: {v}"));
+        assert!(fleet_date(d), "{path} = {d:?} is not YYYY-MM-DD");
+        assert!(round_trips(d, "%Y-%m-%d"), "{path} = {d:?} is not a real day");
+    }
+    assert!(places.stray.is_empty(), "a time served under a name that is not a time's: {:?}", places.stray);
+    places.times.iter().map(|(p, _)| p.clone()).collect()
+}
+
+/// One GET to the status router over `state` — the real router, as the binary serves it.
+async fn status_call(state: &pf_sync_server::status::StatusState, path: &str) -> (u16, serde_json::Value, String) {
+    use tower::ServiceExt;
+    let res = pf_sync_server::status::router(state.clone())
+        .oneshot(axum::http::Request::get(path).body(axum::body::Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = res.status().as_u16();
+    let bytes = http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    (status, serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: not JSON ({e}): {text}")), text)
+}
+
+/// GOLDEN (1). A healthy `/stats`: every time on it — `computed_at`, `last_sync_at`, each
+/// device's `last_push_at` / `last_pull_at` (one of them never pushed: null), `requests.since`
+/// — is FLEET's rule (a), is exactly the stored instant (or this request's clock), and
+/// every `days[].date` is a bare `YYYY-MM-DD` ending today; `database` is an object of
+/// exactly contract v1's four non-negative integers.
+#[tokio::test]
+async fn golden_stats_every_time_meets_fleets_rule_and_database_is_an_object() {
+    let (hub, dir) = hub_on_disk("golden-times").await;
+    let mut a = Device::new("mac");
+    a.create("one");
+    a.create("two");
+    a.sync(&hub).await;
+    a.sync(&hub).await;
+    assert_eq!(hub.raw_changes(0, "ipad").await.status, 200, "a device that only ever pulled");
+
+    let before = now_ms();
+    let s = hub.raw_status("/stats", &[]).await;
+    let after = now_ms();
+    assert_eq!(s.status, 200, "{}", s.json);
+    let j = &s.json;
+
+    // (b): an object, exactly the four keys, each a non-negative integer.
+    assert!(j["database"].is_object(), "database: {}", j["database"]);
+    assert_eq!(keys(&j["database"]), sorted(&["bytes", "live_nodes", "tombstones", "templates"]));
+    for k in ["bytes", "live_nodes", "tombstones", "templates"] {
+        assert!(j["database"][k].as_i64().is_some_and(|n| n >= 0), "database.{k}: {}", j["database"][k]);
+    }
+    assert_eq!(j["database"]["live_nodes"], 2);
+    assert!(j["database"]["bytes"].as_i64().unwrap() > 0);
+
+    // (a): every time on the body, found by walking it.
+    let mut paths = assert_fleet_times(j, &["last_sync_at", "devices.last_push_at", "devices.last_pull_at"]);
+    paths.sort();
+    assert_eq!(
+        paths,
+        sorted(&[
+            "computed_at",
+            "last_sync_at",
+            "devices[0].last_push_at",
+            "devices[0].last_pull_at",
+            "devices[1].last_push_at",
+            "devices[1].last_pull_at",
+            "requests.since",
+        ]),
+        "the time places moved: {j}"
+    );
+
+    // …and each is the RIGHT instant, not merely well-formed.
+    let iso = pf_sync_server::status::iso_utc;
+    let computed = j["computed_at"].as_str().unwrap();
+    assert!(iso(before).as_str() <= computed && computed <= iso(after).as_str(), "computed_at {computed} outside [{before}, {after}]");
+    assert_eq!(j["requests"]["since"], iso(hub.metrics.started_at_ms));
+    let (stored_sync, mac_push, mac_pull, ipad_pull): (String, i64, i64, i64) = hub
+        .with_conn(|c| {
+            let at = |q: &str| c.query_row(q, [], |r| r.get::<_, i64>(0)).unwrap();
+            (
+                c.query_row("SELECT value FROM meta WHERE key = 'last_sync_at'", [], |r| r.get(0)).unwrap(),
+                at("SELECT last_push_at FROM devices WHERE device_id = 'mac'"),
+                at("SELECT last_pull_at FROM devices WHERE device_id = 'mac'"),
+                at("SELECT last_pull_at FROM devices WHERE device_id = 'ipad'"),
+            )
+        })
+        .await;
+    assert_eq!(j["last_sync_at"], iso(stored_sync.parse().unwrap()));
+    let device = |id: &str| j["devices"].as_array().unwrap().iter().find(|d| d["id"] == id).unwrap().clone();
+    assert_eq!((device("mac")["last_push_at"].clone(), device("mac")["last_pull_at"].clone()), (iso(mac_push).into(), iso(mac_pull).into()));
+    let ipad = device("ipad");
+    assert!(ipad.as_object().unwrap().contains_key("last_push_at") && ipad["last_push_at"].is_null(), "never pushed: null, present: {ipad}");
+    assert_eq!(ipad["last_pull_at"], iso(ipad_pull));
+
+    // days[].date is a DATE: 14 of them, the last today in the hub's local time.
+    let dates: Vec<&str> = j["days"].as_array().unwrap().iter().map(|d| d["date"].as_str().unwrap()).collect();
+    assert_eq!(dates.len(), 14);
+    let today: String = hub
+        .with_conn(|c| c.query_row("SELECT date(?1 / 1000, 'unixepoch', 'localtime')", [after], |r| r.get(0)).unwrap())
+        .await;
+    assert_eq!(dates[13], today);
+    fleet_intake(&hub, j).await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// GOLDEN (1b). A stored time that is not an instant is served as null — unknown — never
+/// as "1970-01-01T00:00:00Z" (what SQLite's `CAST('garbage' AS INTEGER)` = 0 made of it)
+/// and never as a year with a sign (`-249-10-15T…`, which `strftime` wrote) or a fifth
+/// digit; a stored 0 IS the epoch and is served as such.
+#[tokio::test]
+async fn golden_a_stored_time_that_is_not_an_instant_is_null_never_1970() {
+    let (hub, dir) = hub_on_disk("golden-garbage").await;
+    hub.with_conn(|c| {
+        c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_sync_at', 'garbage')", []).unwrap();
+        c.execute_batch(
+            "INSERT INTO devices (device_id, last_push_at, last_pull_at) VALUES
+               ('textual',  'abc',               NULL),
+               ('empty',    '',                  '12abc'),
+               ('ancient',  -70000000000000,     NULL),
+               ('future',   1000000000000000,    NULL),
+               ('fraction', 1763251200000.5,     NULL),
+               ('epoch',    0,                   1763251200000);",
+        )
+        .unwrap();
+    })
+    .await;
+    let s = hub.raw_status("/stats", &[]).await;
+    assert_eq!(s.status, 200, "{}", s.json);
+    let j = &s.json;
+    assert_fleet_times(j, &["last_sync_at", "devices.last_push_at", "devices.last_pull_at"]);
+    assert!(j["last_sync_at"].is_null(), "a stored 'garbage' is unknown, not 1970: {}", j["last_sync_at"]);
+    let device = |id: &str| j["devices"].as_array().unwrap().iter().find(|d| d["id"] == id).unwrap_or_else(|| panic!("{id}: {j}")).clone();
+    for id in ["textual", "empty", "ancient", "future", "fraction"] {
+        let d = device(id);
+        assert!(d["last_push_at"].is_null() && d["last_pull_at"].is_null(), "{id}: {d}");
+    }
+    let epoch = device("epoch");
+    assert_eq!((epoch["last_push_at"].as_str(), epoch["last_pull_at"].as_str()), (Some("1970-01-01T00:00:00Z"), Some("2025-11-16T00:00:00Z")));
+    fleet_intake(&hub, j).await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// GOLDEN (2). Every way the status listener can fail to read the database answers 503
+/// with `database` an OBJECT of contract v1's four keys: the three counts null (unknown,
+/// never 0), and `bytes` the file's length when there is a file to stat, else null. The
+/// envelope and the error phrase stay; `computed_at` is rule (a); the path is never served;
+/// and `/health` says "error" while its `started_at` stays rule (a).
+#[tokio::test]
+async fn golden_an_unreadable_database_answers_503_with_database_an_object() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("pf-hub-unreadable-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // A real hub database, then four ways to spoil one.
+    let real = dir.join("real.sqlite");
+    {
+        let hub = Hub::on_disk(&real).await;
+        let mut a = Device::new("mac");
+        a.create("one");
+        a.sync(&hub).await;
+    }
+    let corrupt = dir.join("corrupt.sqlite");
+    std::fs::copy(&real, &corrupt).unwrap();
+    {
+        use std::io::{Seek, Write};
+        let mut f = std::fs::OpenOptions::new().write(true).open(&corrupt).unwrap();
+        f.seek(std::io::SeekFrom::Start(0)).unwrap();
+        f.write_all(&[0xAB; 100]).unwrap(); // the 100-byte header: "file is not a database"
+    }
+    let locked = dir.join("locked.sqlite");
+    std::fs::copy(&real, &locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let locked_bites = std::fs::File::open(&locked).is_err(); // false as root: skip that case
+    let text = dir.join("text.sqlite");
+    std::fs::write(&text, "not a database\n".repeat(200)).unwrap();
+    let foreign = dir.join("foreign.sqlite");
+    rusqlite::Connection::open(&foreign).unwrap().execute_batch("CREATE TABLE unrelated (x);").unwrap();
+    let a_dir = dir.join("a-directory.sqlite");
+    std::fs::create_dir_all(&a_dir).unwrap();
+    let len = |p: &std::path::Path| std::fs::metadata(p).unwrap().len() as i64;
+
+    let mut cases: Vec<(&str, std::path::PathBuf, Option<i64>)> = vec![
+        ("no file at the path", dir.join("missing/sync.sqlite"), None),
+        ("a directory at the path", a_dir.clone(), None),
+        ("a hub database with its header overwritten", corrupt.clone(), Some(len(&corrupt))),
+        ("a text file", text.clone(), Some(3000)),
+        ("a SQLite file that is not a hub's", foreign.clone(), Some(len(&foreign))),
+    ];
+    if locked_bites {
+        cases.push(("a hub database nobody may read (mode 000)", locked.clone(), Some(len(&locked))));
+    }
+    let metrics = std::sync::Arc::new(pf_sync_server::metrics::Metrics::new(now_ms()));
+    for (name, path, bytes) in cases {
+        let state = pf_sync_server::status::StatusState { db_path: path.clone(), metrics: metrics.clone() };
+        let (status, j, raw) = status_call(&state, "/stats").await;
+        assert_eq!(status, 503, "{name}: {j}");
+        assert_eq!(keys(&j), sorted(&["service", "stats_version", "computed_at", "database", "error"]), "{name}");
+        assert_eq!((j["service"].as_str(), j["stats_version"].as_i64(), j["error"].as_str()), (Some("promptflow-sync"), Some(1), Some("cannot read the database")), "{name}");
+        // (b): an object, never null, never absent — the counts null, `bytes` what stat says.
+        assert!(j["database"].is_object(), "{name}: database is {}", j["database"]);
+        assert_eq!(keys(&j["database"]), sorted(&["bytes", "live_nodes", "tombstones", "templates"]), "{name}");
+        for k in ["live_nodes", "tombstones", "templates"] {
+            assert!(j["database"][k].is_null(), "{name}: {k} is unknown, not {}", j["database"][k]);
+        }
+        assert_eq!(j["database"]["bytes"].as_i64(), bytes, "{name}: {}", j["database"]);
+        // (a)
+        assert_eq!(assert_fleet_times(&j, &[]), vec!["computed_at".to_string()], "{name}");
+        assert!(!raw.contains(&dir.display().to_string()) && !raw.contains("sqlite"), "{name}: the path is never served: {raw}");
+
+        let (status, h, _) = status_call(&state, "/health").await;
+        assert_eq!((status, h["database"].as_str()), (200, Some("error")), "{name}: {h}");
+        assert_eq!(assert_fleet_times(&h, &[]), vec!["started_at".to_string()], "{name}");
+    }
+    // The same files, readable again, serve 200 — the 503 was the file, not the router.
+    let ok = pf_sync_server::status::StatusState { db_path: real, metrics };
+    assert_eq!(status_call(&ok, "/stats").await.0, 200);
+    let _ = std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// GOLDEN (3). `/health`'s `started_at` is rule (a) and exactly the process's start — on a
+/// healthy database and an unreadable one — and stays rule (a) for a clock outside the
+/// four-digit years (clamped: the contract never makes it null), as does `/stats`'s
+/// `requests.since`, which is the same instant.
+#[tokio::test]
+async fn golden_health_started_at_meets_fleets_rule() {
+    let (hub, dir) = hub_on_disk("golden-health").await;
+    let iso = pf_sync_server::status::iso_utc;
+    let h = hub.raw_status("/health", &[]).await;
+    assert_eq!((h.status, h.json["database"].as_str()), (200, Some("ok")), "{}", h.json);
+    assert_eq!(assert_fleet_times(&h.json, &[]), vec!["started_at".to_string()]);
+    assert_eq!(h.json["started_at"], iso(hub.metrics.started_at_ms));
+
+    let unreadable = pf_sync_server::status::StatusState {
+        db_path: dir.join("missing/sync.sqlite"),
+        metrics: hub.metrics.clone(),
+    };
+    let (status, j, _) = status_call(&unreadable, "/health").await;
+    assert_eq!((status, j["database"].as_str()), (200, Some("error")));
+    assert_eq!(j["started_at"], iso(hub.metrics.started_at_ms));
+
+    for (clock, want) in [
+        (0, "1970-01-01T00:00:00Z"),
+        (i64::MAX, "9999-12-31T23:59:59Z"),
+        (1_000_000_000_000_000, "9999-12-31T23:59:59Z"),
+        (-70_000_000_000_000, "0000-01-01T00:00:00Z"),
+    ] {
+        let state = pf_sync_server::status::StatusState {
+            db_path: hub.db_path.clone().unwrap(),
+            metrics: std::sync::Arc::new(pf_sync_server::metrics::Metrics::new(clock)),
+        };
+        let (_, h, _) = status_call(&state, "/health").await;
+        assert_fleet_times(&h, &[]);
+        assert_eq!(h["started_at"], want, "a clock at {clock}");
+        let (status, s, _) = status_call(&state, "/stats").await;
+        assert_eq!(status, 200);
+        assert_fleet_times(&s, &["last_sync_at", "devices.last_push_at", "devices.last_pull_at"]);
+        assert_eq!(s["requests"]["since"], want, "a clock at {clock}");
     }
     let _ = std::fs::remove_dir_all(dir);
 }
