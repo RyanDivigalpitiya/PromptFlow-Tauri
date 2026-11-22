@@ -309,7 +309,7 @@ window "main" ── React + zustand mirror ──┐            ┌── windo
   layer any delta that changed a node's PARENT (a position-only change — ⌥↑/↓, a
   same-level drag — reaches the same seam but takes the reorder path, never the glide) — so ⌘Z and another window's edit glide with ONE implementation, and a
   no-op Tab emits no delta and arms nothing. THREE flushSync commits: flags → new depths
-  + inverted offset (transition OFF) → release. **`paddingLeft` is never animated** (each
+  \+ inverted offset (transition OFF) → release. **`paddingLeft` is never animated** (each
   intermediate value re-wraps text, changes row height, and makes the ResizeObserver
   reposition the list every frame); the row is laid out at its final indent and
   TRANSLATED back. The offset is a `--pf-glide-x` custom property on `.node-row` that
