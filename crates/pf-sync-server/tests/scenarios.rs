@@ -2693,6 +2693,36 @@ fn assert_fleet_times(body: &serde_json::Value, nullable: &[&str]) -> Vec<String
     places.times.iter().map(|(p, _)| p.clone()).collect()
 }
 
+/// The checkers above, checked: a verifier that passes everything proves nothing. FLEET's
+/// rule takes `.fff` and an offset and refuses the rest; a regex-valid but impossible
+/// instant fails the round trip; a time under a name that hides it is found.
+#[test]
+fn the_fleet_time_checks_refuse_what_fleet_refuses() {
+    for ok in ["2026-11-22T14:54:17Z", "2026-11-22T14:54:17.123Z", "2026-11-22T14:54:17+05:30", "2026-11-22T14:54:17.000-08:00"] {
+        assert!(fleet_time(ok), "{ok}");
+    }
+    for bad in [
+        "2026-11-22 14:54:17Z",
+        "2026-11-22T14:54:17",
+        "2026-11-22T14:54Z",
+        "2026-11-22T14:54:17.12Z",
+        "2026-11-22T14:54:17+0530",
+        "-249-10-15T19:33:20Z",
+        "10000-01-01T00:00:00Z",
+        "",
+        "2026-11-22T14:54:17Z ",
+        "\u{0663}026-11-22T14:54:17Z",
+    ] {
+        assert!(!fleet_time(bad), "{bad:?}");
+    }
+    assert!(fleet_date("2026-11-22") && !fleet_date("2026-11-22T00:00:00Z") && !fleet_date("26-11-22"));
+    assert!(round_trips("2024-02-29T12:00:00Z", "%Y-%m-%dT%H:%M:%SZ"));
+    assert!(!round_trips("2025-02-29T12:00:00Z", "%Y-%m-%dT%H:%M:%SZ") && !round_trips("2025-02-30", "%Y-%m-%d"));
+    let p = time_places(&serde_json::json!({ "seen": "2026-11-22T14:54:17Z", "date": "2026-11-22", "x": [{ "last_at": null }] }));
+    assert_eq!((p.times.len(), p.dates.len(), p.stray.len()), (1, 1, 1), "{p:?}");
+    assert_eq!(p.stray[0].0, "seen");
+}
+
 /// One GET to the status router over `state` — the real router, as the binary serves it.
 async fn status_call(state: &pf_sync_server::status::StatusState, path: &str) -> (u16, serde_json::Value, String) {
     use tower::ServiceExt;
