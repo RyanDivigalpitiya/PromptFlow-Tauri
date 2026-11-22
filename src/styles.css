@@ -2551,16 +2551,65 @@ body {
   overflow: hidden;
 }
 
-/* The hold's "Hold down button" hint, bottom-left of the footer (the Design System's Hold
-   To Confirm Button notes). Bare text: no padding. */
+/* A delete confirm's texts (the preview and the question), the confirm column's gap between
+   them: what scrolls when the question is taller than the window, so the answers below never
+   leave it (M0, beside Modal.css's PromptFlow rules). */
+.ask-texts {
+  display: flex;
+  flex-direction: column;
+  gap: 1em;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* The hold's "Hold down button" hint, bottom-left of the footer: the Design System's demo
+   caption, `mr-auto text-[0.6875rem] text-white/40` round a `text-trim block` span (P2) — a
+   quiet caption, not a button label. Bare text: no padding. */
 .ask-hold-hint {
   margin-right: auto;
-  color: rgb(var(--color-ink) / 0.6);
+  font-size: 0.6875em;
+  color: rgb(var(--color-ink) / 0.4);
+}
+.ask-hold-hint-label {
+  display: block;
+}
+
+/* The two answers of the hold's footer, one unit: in a narrow window the footer wraps the
+   hint and THIS apart, never Cancel from the hold (M0). */
+.ask-answers {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+}
+
+/* The hold footer's Cancel: the Design System's demo — `p-3`, the hold's own 0.75em on all
+   four sides (Modal.css's `.sds-btn` is the Confirm Modal's `p-4`; this outranks it) — with
+   the instant-in / fade-out hover, at the house 200ms (P2). */
+.sds-btn.ask-hold-cancel {
+  padding: 0.75em;
+  transition: background-color 200ms cubic-bezier(0, 0, 0.2, 1), color 200ms cubic-bezier(0, 0, 0.2, 1);
+}
+.sds-btn.ask-hold-cancel:enabled:hover {
+  transition-duration: 0s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sds-btn.ask-hold-cancel {
+    transition: none;
+  }
 }
 
 /* The hold button's slot: the `[data-ask-confirm]` a tap is aimed at, sized by the button. */
 .ask-hold-slot {
   display: flex;
+}
+
+/* After an answer: a transparent catcher for the second press of a double click or tap,
+   above the outline where the dialog was (M1; AskHost's ASK_PRESS_GUARD_MS). */
+.ask-press-guard {
+  position: fixed;
+  inset: 0;
+  z-index: 75;
+  background: transparent;
 }
 
 /* ---------- Focus pane ---------- */

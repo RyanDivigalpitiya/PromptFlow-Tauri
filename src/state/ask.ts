@@ -34,9 +34,14 @@ export type AskQuestion = Omit<AskRequest, "id" | "resolve">;
 
 interface AskState {
   req: AskRequest | null;
+  /** The id of the last question ANSWERED (0 before any): set in the same update that takes
+   * the question down, so AskHost's press catcher (M1) is in the very render that removes
+   * the dialog — the second press of a double click can never get there first. A question
+   * replaced by a newer one is not "answered" here: the newer dialog takes its place. */
+  answered: number;
 }
 
-export const useAsk = create<AskState>(() => ({ req: null }));
+export const useAsk = create<AskState>(() => ({ req: null, answered: 0 }));
 
 let nextId = 0;
 
@@ -59,7 +64,7 @@ export function requestAsk(q: AskQuestion): Promise<boolean> {
 export function answerAsk(ok: boolean, id?: number): void {
   const req = useAsk.getState().req;
   if (!req || (id !== undefined && req.id !== id)) return;
-  useAsk.setState({ req: null });
+  useAsk.setState({ req: null, answered: req.id });
   req.resolve(ok);
 }
 

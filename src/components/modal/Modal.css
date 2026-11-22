@@ -10,13 +10,26 @@
    scale 1, never 16 × 0.875.
 
    Equal padding everywhere (the house rule): the header and the body are one value
-   (`1.25em`), the scrim another (`1em`), and each button one value on all four sides. */
+   (`1.25em`), the scrim another (`1em`), and each button one value on all four sides.
+
+   PromptFlow: the dialog FITS the visible window (M0) — each rule below marked
+   "PromptFlow (M0)". The Design System lets a tall dialog scroll the whole scrim and a
+   footer overflow its dialog; in PromptFlow's narrow windows at a large font that pushed
+   Cancel off the dialog's start edge and the ✕ off its end, leaving only the destructive
+   answer on screen. Here the scrim covers the VISIBLE part of the page (`--pf-vv-*`, kept by
+   lib/windowChrome.ts on mobile: above the shortcuts bar or the soft keyboard; the whole
+   window on the desktop), the dialog is never taller than it, its body's texts scroll while
+   the header and the answers stay, the footer wraps, and the title shrinks beside the ✕. */
 
 /* `fixed inset-0 z-50 flex overflow-y-auto bg-black/80 p-4` — PromptFlow: z 75 (above the
    template sheet's 60 and the popovers' 70, below the app notice's 80). */
 .sds-modal-scrim {
   position: fixed;
   inset: 0;
+  /* PromptFlow (M0): the visible part of the page, not the whole layout viewport. */
+  top: var(--pf-vv-top, 0px);
+  bottom: auto;
+  height: var(--pf-vv-h, 100%);
   z-index: 75;
   display: flex;
   overflow-y: auto;
@@ -42,6 +55,10 @@
   border-radius: 1em;
   background: rgb(var(--color-dashboard));
   box-shadow: 0 25px 50px -12px rgb(0 0 0 / 0.25);
+  /* PromptFlow (M0): never taller than the scrim's box; a column, so the body can give way. */
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
 }
 /* `max-w-md` (a confirm) and `max-w-4xl` (the default). */
 .sds-max-w-md {
@@ -73,6 +90,8 @@
 .sds-modal-head {
   padding: 1.25em;
   line-height: 1;
+  /* PromptFlow (M0): the title row and the ✕ never scroll away. */
+  flex: none;
 }
 /* `flex items-start justify-between gap-3 leading-none`. */
 .sds-modal-toprow {
@@ -88,6 +107,8 @@
   align-items: flex-start;
   gap: 0.75em;
   line-height: 1;
+  /* PromptFlow (M0): it may shrink, so a long title wraps rather than pushing the ✕ out. */
+  min-width: 0;
 }
 /* The ✕ and the back chevron: `inline-flex items-center justify-center leading-none
    text-white/60 transition-colors hover:text-off-white`, over the button reset a SPARC app
@@ -124,6 +145,8 @@
   letter-spacing: 0.025em;
   text-transform: uppercase;
   color: rgb(var(--color-off-white));
+  /* PromptFlow (M0): a word wider than the room breaks rather than overflowing. */
+  overflow-wrap: anywhere;
 }
 /* The eyebrow: the title's size, ink at 40%. */
 .sds-modal-eyebrow {
@@ -142,6 +165,12 @@
 /* The body: `p-5`, the header's value. */
 .sds-modal-body {
   padding: 1.25em;
+}
+/* PromptFlow (M0): the (non-animated) body gives way to the window, as a column. */
+.sds-modal-dialog > .sds-modal-body {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 /* AnimatedBody: `overflow-hidden`, and `transition-[height] duration-300 ease-out
    motion-reduce:transition-none` once the first height is in. */
@@ -170,6 +199,14 @@
   display: flex;
   flex-direction: column;
   gap: 1em;
+  /* PromptFlow (M0). */
+  min-height: 0;
+}
+/* PromptFlow (M0): the Confirm Modal's text is what scrolls in a dialog taller than the
+   window (AskHost's delete confirms wrap theirs in `.ask-texts`, styles.css). */
+.sds-confirm-col > .sds-confirm-text {
+  min-height: 0;
+  overflow-y: auto;
 }
 /* `text-sm text-off-white` (Tailwind's text-sm: 14px on a 20px line). */
 .sds-confirm-text {
@@ -194,6 +231,10 @@
   align-items: center;
   justify-content: flex-end;
   gap: 0.5em;
+  /* PromptFlow (M0): the answers never scroll away, and wrap rather than spill past the
+     dialog's START edge (an end-justified row that overflows loses its first item, Cancel). */
+  flex: none;
+  flex-wrap: wrap;
 }
 
 /* A dialog button's frame: the button reset Tailwind's preflight gives a SPARC app, and the

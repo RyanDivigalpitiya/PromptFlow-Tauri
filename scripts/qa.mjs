@@ -4110,7 +4110,7 @@ const askLook = (pg) =>
       const cs = getComputedStyle(el);
       return [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft];
     };
-    const hint = scrim.querySelector(".ask-hold-hint");
+    const hint = scrim.querySelector(".ask-hold-hint-label");
     const hold = scrim.querySelector("[data-hold-button]");
     return {
       open: true,
@@ -4124,6 +4124,7 @@ const askLook = (pg) =>
       scrimPad: pads(".sds-modal-scrim") ?? [getComputedStyle(scrim).paddingTop, getComputedStyle(scrim).paddingRight, getComputedStyle(scrim).paddingBottom, getComputedStyle(scrim).paddingLeft],
       z: getComputedStyle(scrim).zIndex,
       hint: hint ? getComputedStyle(hint).visibility : null,
+      hintLook: hint ? { font: getComputedStyle(hint).fontSize, color: getComputedStyle(hint).color } : null,
       hold: hold ? { shape: hold.getAttribute("data-hold-button"), state: hold.getAttribute("data-delete-hold"), sweep: hold.firstElementChild?.getBoundingClientRect().width ?? null } : null,
     };
   });
@@ -4174,6 +4175,79 @@ await askPage.waitForTimeout(150);
 await askPage.click("[data-ask-confirm]");
 await askPage.waitForTimeout(200);
 const askAfterConfirm = { open: (await askLook(askPage)).open, deletes: await askCount("delete_node"), args: await askPage.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "delete_node").map((c) => c.args)) };
+// M2: while it is up, a paste and a cut — what the iPadOS menu bar's Edit ▸ Paste and Cut
+// send, with no key before them — change nothing behind it. The row editor commits both
+// itself (onPaste / onCut), so they are swallowed in capture like the keys.
+await askPage.locator(".node-row", { hasText: "Keep the caret here" }).locator(".node-text-wrap").click();
+await askPage.waitForTimeout(120);
+await askDelete();
+await askPage.waitForTimeout(150);
+const askClipSetTexts = await askCount("set_text");
+const askClip = await askPage.evaluate(() => {
+  const ed = document.querySelector(".node-editor");
+  // A selection for the cut to take (a collapsed one cuts nothing either way).
+  const r = document.createRange();
+  r.selectNodeContents(ed);
+  getSelection().removeAllRanges();
+  getSelection().addRange(r);
+  const fire = (type) => {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", "PASTED BEHIND THE ASK");
+    const ev = new ClipboardEvent(type, { clipboardData: dt, bubbles: true, cancelable: true, composed: true });
+    ed.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  };
+  return { paste: fire("paste"), cut: fire("cut") };
+});
+await askPage.waitForTimeout(150);
+const askAfterClip = {
+  ...askClip,
+  setTexts: (await askCount("set_text")) - askClipSetTexts,
+  text: await askPage.evaluate(() => document.querySelector(".node-editor")?.textContent ?? null),
+  still: (await askLook(askPage)).open,
+};
+await askPage.keyboard.press("Escape");
+await askPage.waitForTimeout(500);
+// M1: a double click on an answer — its first press answers, and its second is caught for a
+// moment instead of landing on the outline where the dialog was. Every mousedown is
+// recorded by what it hit.
+await askPage.evaluate(() => {
+  window.__PF_QA_DOWNS = [];
+  window.addEventListener(
+    "mousedown",
+    (e) => {
+      const t = e.target instanceof Element ? e.target : null;
+      window.__PF_QA_DOWNS.push(!t ? null : t.closest("[data-ask-guard]") ? "guard" : t.closest("[data-modal-backdrop]") ? "ask" : t.closest(".node-row") ? "row" : "outline");
+    },
+    true,
+  );
+});
+const askDbl = async (sel) => {
+  await askDelete();
+  await askPage.waitForTimeout(150);
+  const box = await askPage.locator(sel).boundingBox();
+  const n = await askPage.evaluate(() => {
+    window.__PF_QA_DOWNS.length = 0;
+    return window.__PF_QA_CALLS.length;
+  });
+  await askPage.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+  await askPage.waitForTimeout(150);
+  const guardUp = await askPage.evaluate(() => !!document.querySelector("[data-ask-guard]"));
+  await askPage.waitForTimeout(450);
+  return {
+    downs: await askPage.evaluate(() => window.__PF_QA_DOWNS.slice()),
+    calls: await askPage.evaluate((k) => window.__PF_QA_CALLS.slice(k).map((c) => c.cmd).filter((c) => !c.startsWith("plugin:")), n),
+    open: (await askLook(askPage)).open,
+    guardUp,
+    guardGone: await askPage.evaluate(() => !document.querySelector("[data-ask-guard]")),
+    active: await askActive(askPage),
+  };
+};
+const askDblDelete = await askDbl("[data-ask-confirm]");
+// (A confirmed delete moves the outline's focus itself; for Cancel the caret must stay.)
+await askPage.locator(".node-row", { hasText: "Keep the caret here" }).locator(".node-text-wrap").click();
+await askPage.waitForTimeout(120);
+const askDblCancel = await askDbl("[data-ask-cancel]");
 
 // The template sheet: its Discard is the Confirm Modal; Escape over the sheet closes only
 // the ask (attack-p2-1 M2's twin of Q2.42).
@@ -4188,6 +4262,17 @@ await askPage.keyboard.press("Escape");
 await askPage.waitForTimeout(150);
 const askDiscardLook = await askLook(askPage);
 await askPage.screenshot({ path: `${OUT}/shell-ask-discard.png` });
+// M2: …and the template DRAFT behind the Discard ask takes no paste either.
+const askDraftPaste = await askPage.evaluate(async () => {
+  const ed = document.querySelector(".tpl-editor");
+  const before = ed.textContent;
+  const dt = new DataTransfer();
+  dt.setData("text/plain", "PASTED BEHIND THE ASK");
+  ed.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true, composed: true }));
+  // The editor re-renders from its draft: read it after React has.
+  await new Promise((r) => setTimeout(r, 100));
+  return { same: ed.textContent === before, pasted: ed.textContent.includes("PASTED BEHIND THE ASK") };
+});
 await askPage.keyboard.press("Escape");
 await askPage.waitForTimeout(150);
 const askDiscardEscape = { ask: (await askLook(askPage)).open, sheet: (await askPage.locator(".tpl-sheet").count()) === 1 };
@@ -4205,6 +4290,14 @@ await askPage.locator(".tpl-btn-danger").click();
 await askPage.waitForTimeout(150);
 const askHoldLook = await askLook(askPage);
 await askPage.screenshot({ path: `${OUT}/shell-ask-hold.png` });
+// P2: its Cancel wears the instant-in / fade-out hover (the house 200ms).
+const askHoldCancel = askPage.locator("[data-ask-cancel]");
+const askHoldCancelHover = { rest: await askHoldCancel.evaluate((el) => getComputedStyle(el).transitionDuration) };
+await askHoldCancel.hover();
+askHoldCancelHover.hover = await askHoldCancel.evaluate((el) => getComputedStyle(el).transitionDuration);
+askHoldCancelHover.bg = await askHoldCancel.evaluate((el) => getComputedStyle(el).backgroundColor);
+await askPage.mouse.move(4, 4);
+askHoldCancelHover.left = await askHoldCancel.evaluate((el) => getComputedStyle(el).transitionDuration);
 // A quick click on it deletes nothing and reveals the hint.
 await askPage.locator("button.sds-hold").click();
 await askPage.waitForTimeout(150);
@@ -5283,6 +5376,122 @@ await gearDeskPage.waitForSelector(".node-row", { timeout: 15000 });
 const gearDesk = await gearOf(gearDeskPage);
 await gearDeskPage.close();
 
+// ---- 14b · the ask fits the window at any font (M0) ----------------------------------------
+// The ask is sized in em off the chrome's scale, which ⌘+ takes up to 2.2. In a narrow window
+// (Slide Over, an iPhone) that pushed Cancel off the dialog's start edge and the ✕ off its
+// end, leaving only the destructive answer on screen. Now its scale is capped by the window
+// (`askScale`), the footer wraps with its two answers as one unit, the title shrinks beside
+// the ✕, the scrim is the VISIBLE part of the page (above the shortcuts bar or the keyboard),
+// and a question taller than that scrolls its texts while its header and answers stay. Here:
+// 375×812 and 600×900 iPad pages and a 390×844 iPhone, at the font's cap and at 26, each of
+// the three confirms (the amber delete, the hold, the Discard) with every button — the ✕
+// and both answers — wholly inside the DIALOG and the dialog inside the window.
+/** The open ask: its em, whether the dialog is inside the window (or `box`, the visible
+ * part), and each of its buttons inside the dialog and the window. */
+const fitAsk = (pg, box = null) =>
+  pg.evaluate((box) => {
+    const dlg = document.querySelector('[data-modal-backdrop] [role="dialog"]');
+    if (!dlg) return { open: false };
+    const d = dlg.getBoundingClientRect();
+    const inside = (r, o) => r.left >= o.left - 0.5 && r.right <= o.right + 0.5 && r.top >= o.top - 0.5 && r.bottom <= o.bottom + 0.5;
+    const win = box ?? { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+    const buttons = [...dlg.querySelectorAll("button")].map((b) => {
+      const r = b.getBoundingClientRect();
+      return { label: (b.getAttribute("aria-label") ?? b.textContent).trim().slice(0, 16), inDialog: inside(r, d), inWindow: inside(r, win) };
+    });
+    const texts = dlg.querySelector(".ask-texts, .sds-confirm-col > .sds-confirm-text");
+    return {
+      open: true,
+      em: parseFloat(getComputedStyle(dlg.parentElement).fontSize),
+      dialog: inside(d, win),
+      w: Math.round(d.width),
+      h: Math.round(d.height),
+      buttons,
+      fits: buttons.length >= 3 && buttons.every((b) => b.inDialog && b.inWindow),
+      textsScroll: texts ? texts.scrollHeight > texts.clientHeight + 1 : null,
+    };
+  }, box);
+/** ⌘+ until the font stops growing (its cap), or ⌘0 then ⌘+ to `size`. */
+const fitFont = async (pg, size) => {
+  await pg.keyboard.press("Meta+0");
+  for (let i = 0; i < (size === "cap" ? 30 : size - 14); i++) await pg.keyboard.press("Meta+=");
+  await pg.waitForTimeout(150);
+};
+const fitOpenSheet = async (pg) => {
+  await pg.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "edit-New-Feature-Discuss-Plan" }));
+  await pg.waitForSelector(".tpl-sheet");
+  await pg.waitForTimeout(150);
+};
+const fitCases = [];
+for (const sz of [
+  { w: 375, h: 812, idiom: "pad" },
+  { w: 390, h: 844, idiom: "phone" },
+  { w: 600, h: 900, idiom: "pad" },
+]) {
+  const pg = await shellPage(SW_SNAPSHOT, { width: sz.w, height: sz.h, idiom: sz.idiom });
+  await pg.waitForTimeout(200);
+  for (const font of ["cap", 26]) {
+    await fitFont(pg, font);
+    // The amber delete (⋯ ▸ Delete on 10 nested).
+    await pg.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "swbig" }));
+    await pg.waitForTimeout(250);
+    const amber = await fitAsk(pg);
+    if (sz.w === 375 && font === "cap") await pg.screenshot({ path: `${OUT}/shell-ask-fit-375-amber.png` });
+    await pg.keyboard.press("Escape");
+    await pg.waitForTimeout(500);
+    // The hold (a template's Delete…), then a quick click on it: the hint revealed.
+    await fitOpenSheet(pg);
+    await pg.locator(".tpl-btn-danger").click();
+    await pg.waitForTimeout(250);
+    const hold = await fitAsk(pg);
+    await pg.locator("button.sds-hold").click();
+    await pg.waitForTimeout(200);
+    const hint = await pg.evaluate(() => {
+      const h = document.querySelector(".ask-hold-hint-label").getBoundingClientRect();
+      const c = document.querySelector("[data-ask-cancel]").getBoundingClientRect();
+      const d = document.querySelector('[data-modal-backdrop] [role="dialog"]').getBoundingClientRect();
+      const apart = h.right <= c.left + 0.5 || h.bottom <= c.top + 0.5 || h.top >= c.bottom - 0.5;
+      return { shown: getComputedStyle(document.querySelector(".ask-hold-hint-label")).visibility === "visible", apart, inDialog: h.left >= d.left - 0.5 && h.right <= d.right + 0.5 };
+    });
+    if (sz.w === 375 && font === "cap") await pg.screenshot({ path: `${OUT}/shell-ask-fit-375-hold.png` });
+    await pg.keyboard.press("Escape");
+    await pg.waitForTimeout(500);
+    // The Discard (the sheet edited, then Escape).
+    await pg.locator(".tpl-name").click();
+    await pg.keyboard.press("End");
+    await pg.keyboard.type(" x");
+    await pg.keyboard.press("Escape");
+    await pg.waitForTimeout(250);
+    const discard = await fitAsk(pg);
+    await pg.click("[data-ask-confirm]");
+    await pg.waitForTimeout(500);
+    fitCases.push({ size: `${sz.w}x${sz.h}-${sz.idiom}`, font, amber, hold, hint, discard, sheetGone: (await pg.locator(".tpl-sheet").count()) === 0 });
+  }
+  await pg.close();
+}
+// The visible part of the page: a keyboard (or the shortcuts bar) leaves 450 of 800 visible —
+// the ask stays in those 450; and a visible box too short for the whole question (300 at the
+// font's cap, 375 wide) scrolls its texts and keeps every button on screen.
+const fitVv = async (w, h, vvH, font) => {
+  const pg = await shellPage(SW_SNAPSHOT, { width: w, height: h });
+  await pg.waitForTimeout(200);
+  if (font) await fitFont(pg, font);
+  await pg.evaluate((vvH) => {
+    const fake = Object.assign(new EventTarget(), { offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0, width: innerWidth, height: vvH, scale: 1 });
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: fake });
+    window.dispatchEvent(new Event("resize"));
+  }, vvH);
+  await pg.waitForTimeout(250);
+  await pg.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "swbig" }));
+  await pg.waitForTimeout(250);
+  const look = await fitAsk(pg, { left: 0, top: 0, right: w, bottom: vvH });
+  const scrimH = await pg.evaluate(() => Math.round(document.querySelector("[data-modal-backdrop]").getBoundingClientRect().height));
+  await pg.close();
+  return { ...look, scrimH };
+};
+const fitKeyboard = await fitVv(1024, 800, 450, null);
+const fitShort = await fitVv(375, 812, 300, "cap");
+
 const swSummary = swSweep.map((s) => ({
   size: `${s.w}x${s.h}${s.idiom ? "-" + s.idiom : ""}`,
   sidebar: s.look.sidebar,
@@ -5318,7 +5527,12 @@ const shellChecks = [
   ["ask: Delete deletes the subtree, once", !askAfterConfirm.open && askAfterConfirm.deletes === 1 && askAfterConfirm.args[0]?.node === "ak1"],
   ["ask: the template sheet's Discard is the Confirm Modal — Cancel, then a green Discard — each padded 16px all round", askDiscardLook.title === "Discard Changes" && JSON.stringify(askDiscardLook.buttons.map((x) => x.label)) === '["Cancel","Discard"]' && askDiscardLook.buttons[1].bg === "rgba(6, 255, 154, 0.8)" && askEqualPads(askDiscardLook) && askEqualInsets(askDiscardLook) && askDiscardLook.buttons.every((x) => x.pad[0] === "16px")],
   ["ask: Escape over the template sheet closes ONLY the ask — the sheet stays; asked again, Discard closes it", !askDiscardEscape.ask && askDiscardEscape.sheet && askDiscardAgain && !askDiscarded.ask && !askDiscarded.sheet],
-  ["ask: a template's Delete (nothing undoes it) is a HOLD — red, idle, its hint hidden — padded 12px all round, its label 12px from top and bottom and centred in a box as wide as its widest state; Cancel 16px", askHoldLook.title === "Delete Template" && askHoldLook.hold?.shape === "hold" && askHoldLook.hold.state === "idle" && askHoldLook.hint === "hidden" && askHoldLook.buttons[1]?.color === "rgb(255, 143, 143)" && askHoldLook.buttons[1].pad.every((v) => v === "12px") && Math.abs(askHoldLook.buttons[1].insets[0] - 12) <= 0.5 && Math.abs(askHoldLook.buttons[1].insets[2] - 12) <= 0.5 && Math.abs(askHoldLook.buttons[1].insets[1] - askHoldLook.buttons[1].insets[3]) <= 1 && askHoldLook.buttons[0].pad.every((v) => v === "16px") && askHoldLook.buttons[0].insets.every((v) => Math.abs(v - 16) <= 0.5)],
+  ["ask: a template's Delete (nothing undoes it) is a HOLD — red, idle, its hint hidden — padded 12px all round, its label 12px from top and bottom and centred in a box as wide as its widest state; its Cancel the hold's 12px all round (the Design System's demo footer, P2)", askHoldLook.title === "Delete Template" && askHoldLook.hold?.shape === "hold" && askHoldLook.hold.state === "idle" && askHoldLook.hint === "hidden" && askHoldLook.buttons[1]?.color === "rgb(255, 143, 143)" && askHoldLook.buttons[1].pad.every((v) => v === "12px") && Math.abs(askHoldLook.buttons[1].insets[0] - 12) <= 0.5 && Math.abs(askHoldLook.buttons[1].insets[2] - 12) <= 0.5 && Math.abs(askHoldLook.buttons[1].insets[1] - askHoldLook.buttons[1].insets[3]) <= 1 && askHoldLook.buttons[0].pad.every((v) => v === "12px") && askHoldLook.buttons[0].insets.every((v) => Math.abs(v - 12) <= 0.5)],
+  ["ask: …the hold's Cancel hover arrives INSTANTLY (0s hovered) and fades out over 200ms, ink at 5%; the hint a quiet 11px caption at ink 40% (P2)", askHoldCancelHover.rest === "0.2s, 0.2s" && askHoldCancelHover.hover.split(", ").every((d) => d === "0s") && askHoldCancelHover.left === "0.2s, 0.2s" && askHoldCancelHover.bg === "rgba(255, 255, 255, 0.05)" && askHoldLook.hintLook?.font === "11px" && askHoldLook.hintLook.color === "rgba(255, 255, 255, 0.4)"],
+  ["ask: while it is up, a paste and a cut on the row editor behind it — the iPad menu bar's Edit ▸ Paste / Cut — are swallowed: nothing set, the text whole (M2)", askAfterClip.paste && askAfterClip.cut && askAfterClip.setTexts === 0 && askAfterClip.text === "Keep the caret here" && askAfterClip.still],
+  ["ask: …and the template draft behind the Discard ask takes no paste (M2)", askDraftPaste.same && !askDraftPaste.pasted],
+  ["ask: a double click on Delete deletes once — the second press lands on the catcher, not the outline, and the catcher is gone 400ms later (M1)", JSON.stringify(askDblDelete.downs) === '["ask","guard"]' && JSON.stringify(askDblDelete.calls) === '["delete_node"]' && !askDblDelete.open && askDblDelete.guardUp && askDblDelete.guardGone],
+  ["ask: …and a double click on Cancel deletes nothing, its second press caught too, and the caret stays in its row (M1)", JSON.stringify(askDblCancel.downs) === '["ask","guard"]' && askDblCancel.calls.length === 0 && !askDblCancel.open && askDblCancel.guardGone && askDblCancel.active.editor && (askDblCancel.active.row ?? "").includes("Keep the caret here")],
   ["ask: a quick click on the hold deletes nothing and reveals \"Hold down button\"", askHoldClick.deletes === 0 && askHoldClick.look.open && askHoldClick.look.hint === "visible"],
   ["ask: a hold dragged off the button before the countdown ends is cancelled — nothing deleted", askHoldDragged.deletes === 0 && askHoldDragged.look.open && askHoldDragged.look.hold?.state === "idle"],
   ["ask: held, it counts down (2 after a second) while the sweep fills", askHoldMid?.state === "2" && askHoldMid.sweep > 0],
@@ -5393,6 +5607,10 @@ const shellChecks = [
   ["sweep: the pane is padded 18px on all four sides at every size, on both docks", swSweep.every((s) => s.look.panePad.every((v) => v === "18px"))],
   ["sweep: the Templates menu opens inside the window at every size, pinned to its button's right edge", swSweep.every((s) => s.tpl.open && swInside(s.tpl.rect, s.look.iw) && Math.abs(s.tpl.rect.right - (s.tplBtn.x + s.tplBtn.width)) <= 1)],
   ["sweep: a row's ⋯ menu opens inside the window at every size, below its row", swSweep.every((s) => s.row.open && swInside(s.row.rect, s.look.iw) && s.row.side === "below" && s.row.rect.top >= 0 && s.row.rect.bottom <= s.look.ih)],
+  ["ask fit: at the font's cap and at 26, in 375 and 600 iPad windows and a 390 iPhone, every confirm — the amber delete, the hold, the Discard — keeps the ✕ and both answers wholly inside the dialog, and the dialog inside the window; its em capped by the window (M0)", fitCases.length === 6 && fitCases.every((c) => [c.amber, c.hold, c.discard].every((a) => a.open && a.dialog && a.fits) && c.sheetGone) && fitCases.filter((c) => c.font === "cap" && c.size.startsWith("375")).every((c) => c.amber.em <= 375 / 17.5 + 0.01)],
+  ["ask fit: …and the hold's hint, revealed, sits inside the dialog and clear of Cancel — the answers wrap as one unit (M0)", fitCases.every((c) => c.hint.shown && c.hint.apart && c.hint.inDialog)],
+  ["ask fit: with a keyboard leaving 450 of 800 visible, the ask stays in the visible 450 — its scrim that tall, the dialog and every button inside it (M0, the visual viewport)", fitKeyboard.open && fitKeyboard.scrimH === 450 && fitKeyboard.dialog && fitKeyboard.fits],
+  ["ask fit: a visible box too short for the whole question scrolls its texts, while the ✕ and both answers stay on screen (M0)", fitShort.open && fitShort.textsScroll === true && fitShort.dialog && fitShort.fits],
   ["sweep: the ask fits the window at every size — the dialog (448 wide, the scrim's 16px each side of it at 375: 343), its two answers and every button on screen; Escape answers no", swSweep.every((s) => s.ask.open && s.ask.w === Math.min(448, s.w - 32) && s.ask.inside && s.ask.answers === 2 && s.ask.buttonsInside && s.askGone && s.deletes === 0)],
   ["sweep: Settings opens inside the window at every size, UI Style and Sync only", swSweep.every((s) => s.settings.open && s.settings.inside && JSON.stringify(s.settings.sections) === '["UI Style","Sync"]')],
   ["sweep: the desktop's control page (1100×760) — the sidebar, 280, the outline beside it; 84px for the traffic lights; no width stamp; its Settings whole", !swD.platform && swD.width === null && swD.sidebar && swD.open && swD.shell.w === 280 && swD.outline.left === 280 && swD.bar.padLeft === "84px" && swD.bar.padRight === "14px" && swDSettings.inside && JSON.stringify(swDSettings.sections) === '["UI Style","Data","Sync"]'],
@@ -7158,12 +7376,13 @@ console.log("dock2   :", JSON.stringify({ plWide, plNarrow, plNoAnimSeen, plNoAn
 console.log("settings:", JSON.stringify({ stMobile, stAt600, stAt375, stD }));
 console.log("strip   :", JSON.stringify({ vhTall, vhShort, vhSideTall, vhSideShort, vhD, vhDS }));
 console.log("cmd-n   :", JSON.stringify({ nBefore, nInRow, nNothing }));
+console.log("ask fit :", JSON.stringify({ fitCases, fitKeyboard, fitShort }));
 console.log("pf-vh   :", JSON.stringify({ pvLoad, pvResized, pvIos, pvLate, pvD }));
 console.log("gear    :", JSON.stringify({ gearMobile, gearDesk }));
 console.log("sizes   :", JSON.stringify({ swSummary, desktop: { sidebar: swD.sidebar, shell: swD.shell.w, outline: swD.outline.left, bar: [swD.bar.padLeft, swD.bar.padRight] } }));
 console.log("menu    :", JSON.stringify({ mBullet, mBulletSpec, mToggled, mPrompt: mPrompt.rows, mLine: mLine.rows, mTpl, mTplRect, mTplCalls, mTplOpened, mRest, mHover, mLeft, mReduced, mReducedHover, mPhantom, mAfterPhantom, mCopied, mClosing, mAfterEsc, mAfterKey, mOutside, mScrolled, mResized, mCtx, mCtxAt, mCtxEditor, mSelBefore, mSelAtOpen, mSelEsc, mApplied, mAsk, mAskCancel, mAskDone, mScaled, mScaledTpl, mPopOpen, mPopAfterPhantom, mNative, mDesktop }));
 console.log("undo    :", JSON.stringify(zKeys));
-console.log("ask     :", JSON.stringify({ askCaretBefore, askDeleteLook, askKeys, askAfterEscape, askAfterCancel, askAfterScrim, askAfterConfirm, askDiscardLook, askDiscardEscape, askDiscardAgain, askDiscarded, askHoldLook, askHoldClick, askHoldDragged, askHoldMid, askHoldDone, askPluginCalls, askDesktop }));
+console.log("ask     :", JSON.stringify({ askCaretBefore, askDeleteLook, askKeys, askAfterEscape, askAfterCancel, askAfterScrim, askAfterConfirm, askAfterClip, askDblDelete, askDblCancel, askDraftPaste, askHoldCancelHover, askDiscardLook, askDiscardEscape, askDiscardAgain, askDiscarded, askHoldLook, askHoldClick, askHoldDragged, askHoldMid, askHoldDone, askPluginCalls, askDesktop }));
 console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsaved, syncResaved, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveAskJoined, syncLeaveAfterPhase, syncLeaveAskSeeded, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads, syncInsets }));
 console.log("pair    :", JSON.stringify({ gapBefore, gapAfter, mobileNoIdFootnote, syncNoIdFootnote, pairTouch, pairMarginTap, cardInsets, mobileHoldOne, mobileHoldTwo, syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));
 console.log("popover :", JSON.stringify({ popBeforeResize, popGoneResize, popTouch, popIndicatorOk, popOpen, popStates, syncNowCalls, popHold, holdAfterOne, holdAfterTwo, popRowRest, popRowHover, popWithConflicts, popReview, popClosingClick, popClosingEsc, popReduced, popPads, upIndicator, upPop, indicatorEarly }));

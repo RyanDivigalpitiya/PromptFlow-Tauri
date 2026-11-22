@@ -52,4 +52,23 @@ describe("the in-app confirm's question", () => {
     answerAsk(true, useAsk.getState().req!.id);
     await expect(second).resolves.toBe(true);
   });
+
+  it("says which question was ANSWERED in the update that takes it down (AskHost's press catcher, M1); a replaced one is not", async () => {
+    const first = requestAsk(q("first"));
+    const firstId = useAsk.getState().req!.id;
+    const answeredBefore = useAsk.getState().answered;
+    const second = requestAsk(q("second"));
+    await expect(first).resolves.toBe(false);
+    expect(useAsk.getState().answered).toBe(answeredBefore);
+    const secondId = useAsk.getState().req!.id;
+    expect(secondId).not.toBe(firstId);
+    let seen: { req: unknown; answered: number } | null = null;
+    const un = useAsk.subscribe((s) => {
+      seen ??= { req: s.req, answered: s.answered };
+    });
+    answerAsk(true, secondId);
+    un();
+    expect(seen).toEqual({ req: null, answered: secondId });
+    await expect(second).resolves.toBe(true);
+  });
 });
