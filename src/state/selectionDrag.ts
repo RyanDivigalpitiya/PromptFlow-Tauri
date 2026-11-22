@@ -78,9 +78,10 @@ export function selectionPointerDown(e: React.PointerEvent) {
 }
 
 /** `.outline-scroll`'s mousedown, CAPTURE phase: arms the sweep for a press no pointerdown
- * armed (a chorded button, a press after a lost release — and, until Phase 12 designs touch
- * selection, a finger's tap, which is still only a press without a drag). Capture is how it
- * sees presses the prompt row's `.tap-trailing` stops from bubbling. */
+ * armed (a left press under a held middle button, a press after a lost release — and, until
+ * Phase 12 designs touch selection, a finger's tap, which is still only a press without a
+ * drag). Capture is how it sees presses the prompt row's `.tap-trailing` stops from
+ * bubbling. */
 export function selectionMouseDown(e: React.MouseEvent) {
   if (sweepMark.take(e) || !sweepGuard(e)) return;
   armSweep("mouse", e);

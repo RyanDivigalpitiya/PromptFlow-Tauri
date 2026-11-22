@@ -4188,9 +4188,11 @@ const pairChecksMobile = [
 // shift-click and shift-sweep, a release outside the window, :hover during a drag, the top
 // dock's grip and its snap, edge auto-scroll. Part B, landing with each conversion: that the
 // pointer path is the one running — a pointercancel aborts, a foreign pointerId is ignored, a
-// touch arms nothing, a press no pointerdown armed still works, and the pointerdown is never
-// cancelled. Its own pages: the main fixture (`xp`, whose rows the sweeps above anchor on),
-// eighty rows for auto-scroll (`lp`), and a focus pane with three short rows (`fq`).
+// touch arms nothing, a press no pointerdown armed still works, the pointerdown is never
+// cancelled, and under a chord a press ends at its LEFT release (M1-M7). Its own pages: the
+// main fixture (`xp`, whose rows the sweeps above anchor on), eighty rows for auto-scroll
+// (`lp`), a focus pane with three short rows (`fq`), and a fresh copy of the main fixture for
+// the chords (`cp`).
 const gesture = await (async () => {
   const checks = [];
   const log = {};
@@ -4605,15 +4607,20 @@ const gesture = await (async () => {
   /** A FINGER pressing at (x, y) and dragging by (dx, dy): pointerType "touch", pointerId 7,
    * every event aimed at the pressed element (a touch is implicitly captured), and no compat
    * mouse events — iOS sends those only for a TAP, after its pointerup (measured in the iPad
-   * simulator). `probe` is read in the page between the last move and the release. */
+   * simulator). `probe` is read in the page between the last move and the release, two
+   * animation frames after the moves. React commits what a probe looks for only after the
+   * dispatch returns — the zustand-driven ghost and selection in a microtask, the focus pane's
+   * drop marker (a useState set in a pointermove listener) in a Scheduler task — so a probe
+   * read synchronously would see nothing even when the finger HAD armed the gesture. */
   const touchDrag = (pg, x, y, dx, dy, probe = "null") =>
     pg.evaluate(
-      ({ x, y, dx, dy, probe }) => {
+      async ({ x, y, dx, dy, probe }) => {
         const t = document.elementFromPoint(x, y);
         const ev = (type, px, py, buttons) =>
           t.dispatchEvent(new PointerEvent(type, { pointerId: 7, pointerType: "touch", isPrimary: true, button: type === "pointermove" ? -1 : 0, buttons, clientX: px, clientY: py, bubbles: true, cancelable: true, composed: true }));
         ev("pointerdown", x, y, 1);
         for (let i = 1; i <= 6; i++) ev("pointermove", x + (dx * i) / 6, y + (dy * i) / 6, 1);
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
         const seen = new Function(`return (${probe});`)();
         ev("pointerup", x + dx, y + dy, 0);
         return { target: t.className?.baseVal ?? t.className, seen };
@@ -4622,7 +4629,8 @@ const gesture = await (async () => {
     );
   /** A press NO pointerdown armed — the compat path: a mousedown on the element under (x, y),
    * then mousemoves and a mouseup at the elements under each point. It is how a finger's tap
-   * arrives on iOS, how a chorded button arrives, and how a press after a lost release arrives. */
+   * arrives on iOS, how a left press under a held middle button arrives, and how a press after
+   * a lost release arrives. */
   const compatPress = (pg, x, y, path = [], tap = false) =>
     pg.evaluate(
       ({ x, y, path, tap }) => {
@@ -4727,6 +4735,41 @@ const gesture = await (async () => {
   const g16 = { start: g16Start, saved: g16Saved, during: g16During, after: g16After, savedAfter: (await persisted()).focusTopHeight };
   checks.push(["gesture G16: a pointercancel mid top-grip drag restores content-fit — no .fixed-top, no var, no .resizing/.snapping, the height back — and commits nothing", g16Saved === "auto" && / fixed-top/.test(g16During.cls) && !/fixed-top|resizing|snapping/.test(g16After.cls) && g16After.topVar === "" && Math.abs(g16After.h - g16Start.h) < 1 && g16.savedAfter === "auto"]);
 
+  // G16b — the same cancel from a FIXED height, the other half of what the abort restores:
+  // `.fixed-top` stays and the height var goes back to the committed px — not to the drag's
+  // last value, and not to content-fit. +40 and released first (G12's commit), then +60 and
+  // cancelled, then snapped back to "auto" so the sections after this start as before.
+  gc = await centre(grip);
+  await fq.mouse.move(gc.x, gc.y);
+  await fq.mouse.down();
+  await fq.mouse.move(gc.x, gc.y + 40, { steps: 6 });
+  await fq.mouse.up();
+  await fq.waitForTimeout(500);
+  const g16bFixed = { ...(await paneState()), saved: (await persisted()).focusTopHeight };
+  gc = await centre(grip);
+  await fq.mouse.move(gc.x, gc.y);
+  await fq.mouse.down();
+  await fq.mouse.move(gc.x, gc.y + 60, { steps: 6 });
+  await fq.waitForTimeout(60);
+  const g16bDuring = await paneState();
+  await cancelAt(fq, gc.x, gc.y + 60);
+  await fq.mouse.up();
+  await fq.waitForTimeout(500);
+  const g16bAfter = { ...(await paneState()), saved: (await persisted()).focusTopHeight };
+  const g16b = { fixed: g16bFixed, during: g16bDuring, after: g16bAfter };
+  checks.push(["gesture G16b: …and from a FIXED height a cancel keeps .fixed-top and puts the committed px back — not the drag's, not content-fit — and commits nothing", typeof g16bFixed.saved === "number" && / fixed-top/.test(g16bFixed.cls) && g16bFixed.topVar === `${g16bFixed.saved}px` && g16bDuring.topVar !== g16bFixed.topVar && / fixed-top/.test(g16bAfter.cls) && !/resizing|snapping/.test(g16bAfter.cls) && g16bAfter.topVar === g16bFixed.topVar && Math.abs(g16bAfter.h - g16bFixed.h) < 1 && g16bAfter.saved === g16bFixed.saved]);
+  // …then back to content-fit the way G12 does it (its own check, so a miss here never reads as
+  // a cancel regression): the grip dropped at the measured content + 4 snaps to "auto".
+  const g16bGeom = await topGeom();
+  gc = await centre(grip);
+  await fq.mouse.move(gc.x, gc.y);
+  await fq.mouse.down();
+  await fq.mouse.move(gc.x, gc.y + (g16bGeom.content + 4 - g16bGeom.h), { steps: 6 });
+  await fq.mouse.up();
+  await fq.waitForTimeout(500);
+  g16b.reset = (await persisted()).focusTopHeight;
+  checks.push(["gesture G16b: …after which the grip still arms, and a drop within 12px of the content snaps back to \"auto\"", g16b.reset === "auto"]);
+
   // G15 — the sidebar grip: a cancel puts the width var back to the width React rendered and
   // drops .resizing; the real release then commits nothing.
   await dockTo("sidebar");
@@ -4802,7 +4845,7 @@ const gesture = await (async () => {
   const l1Grip = { start: l1WStart, saved: (await persisted()).focusSidebarWidth, state: await paneState() };
   checks.push(["gesture L1: a press after a lost release (no pointerdown) on a handle is a NEW press — the stale drag is dropped, its marker gone, nothing moved", !l1Handle.mid && l1Handle.done.length === 0]);
   checks.push(["gesture L1: …and on the grip — the stale resize is put back, and the new press commits the width it started from", l1Grip.saved === l1Grip.start && l1Grip.state.widthVar === `${l1Grip.start}px` && !/resizing/.test(l1Grip.state.cls)]);
-  log.b2 = { g14, g22h, g16, g15, g17, g18, g19, l1Handle, l1Grip };
+  log.b2 = { g14, g22h, g16, g16b, g15, g17, g18, g19, l1Handle, l1Grip };
 
   // ---- B. the glyph (C3) ----------------------------------------------------------------------
   // On xp, where G2's staged delta has made n4 a child of "A prompt with children".
@@ -5012,6 +5055,205 @@ const gesture = await (async () => {
   checks.push(["gesture L1: a press on another row after a lost release (no pointerdown) starts a NEW sweep there; the stale one is gone", JSON.stringify(l1Sweep.selected) === JSON.stringify(["child of the prompt", "Tail node"]) && JSON.stringify(l1Sweep.afterMove) === JSON.stringify(l1Sweep.selected) && l1Sweep.selecting === 0]);
   checks.push(["gesture L1: …and a SHIFT-press there keeps the anchor: dropping the stale sweep does not clear it (n1a…n1d)", JSON.stringify(l1Shift) === JSON.stringify([SEL_A + " to add a node", SEL_B, "(divider)", "After the nested divider"])]);
   log.b4 = { g25: { g25During, g25Cancelled, g25Later }, g26, g27, l1Sweep, l1Shift };
+
+  // ---- B. chords: a press ends at its LEFT release, whatever else is held -----------------------
+  // A second button pressed during a left press is a chord, and WebKit reports the left's release
+  // differently then (measured): with a MIDDLE button still down (or a RIGHT pressed before the
+  // left) it is a pointermove (button 0, buttons 4) and the pointerup waits for the LAST button;
+  // once a RIGHT press's contextmenu has run its default and reset WebKit's chord tracking
+  // (headless; on a real Mac the native menu takes the events that follow), the right's release
+  // is a pointerup of its own with the left still held. Before Phase 10 a gesture ended at its
+  // first mouseup — the left's, unless another button came up first (M2, M3); a pointer press
+  // that ended only at a pointerup ran on under the middle button and committed at ITS release.
+  // A fresh copy of the main fixture (`cp`); the pane chords on `fq`.
+  const cp = await newPage(NODES, WIN());
+  const cTail = await centre(glyphIn(cp, "Tail node"));
+  const cPrompt = await rowIn(cp, "Prompt drafts").boundingBox();
+  const cDrop = { x: cTail.x, y: cPrompt.y + cPrompt.height * 0.25 }; // G1's drop: {n4, root, after n2}
+  const isG1Drop = (c) => c?.cmd === "move_node_to" && c.args.node === "n4" && c.args.newParent === null && c.args.after === "n2";
+
+  // M1 (glyph) — drag the Tail node's glyph to G1's drop, press the MIDDLE button, release the
+  // LEFT: the drop commits there, once; a move with only the middle held raises no ghost and the
+  // middle's release sends nothing more.
+  n0 = await callCount(cp);
+  await cp.mouse.move(cTail.x, cTail.y);
+  await cp.mouse.down();
+  await cp.mouse.move(cDrop.x, cDrop.y, { steps: 8 });
+  await cp.waitForTimeout(60);
+  const m1During = await ghosts(cp);
+  await cp.mouse.down({ button: "middle" });
+  await cp.mouse.up();
+  await cp.waitForTimeout(150);
+  const m1AtLeft = { done: await doneSince(cp, n0), ghost: await ghosts(cp) };
+  await cp.mouse.move(cDrop.x, cDrop.y + 120, { steps: 6 });
+  await cp.waitForTimeout(60);
+  const m1MiddleOnly = await ghosts(cp);
+  await cp.mouse.up({ button: "middle" });
+  await cp.waitForTimeout(150);
+  const m1 = { during: m1During, atLeft: m1AtLeft, middleOnly: m1MiddleOnly, done: await doneSince(cp, n0) };
+  checks.push(["gesture M1: a glyph drag chorded with the MIDDLE button ends at the LEFT release — the drop commits there, once; nothing follows the middle", m1.during === 1 && m1.atLeft.ghost === 0 && m1.atLeft.done.length === 1 && isG1Drop(m1.atLeft.done[0]) && m1.middleOnly === 0 && m1.done.length === 1]);
+
+  // M1b (glyph, a still press) — a checkbox's glyph pressed, the middle with it, the left
+  // released: ONE toggle, at the left's release.
+  const cChk = await centre(glyphIn(cp, SEL_B));
+  n0 = await callCount(cp);
+  await cp.mouse.move(cChk.x, cChk.y);
+  await cp.mouse.down();
+  await cp.mouse.down({ button: "middle" });
+  await cp.mouse.up();
+  await cp.waitForTimeout(150);
+  const m1bAtLeft = await doneSince(cp, n0);
+  await cp.mouse.move(cChk.x, cChk.y + 60, { steps: 6 });
+  await cp.waitForTimeout(60);
+  const m1bGhost = await ghosts(cp);
+  await cp.mouse.up({ button: "middle" });
+  await cp.waitForTimeout(600); // the completion animation
+  const m1b = { atLeft: m1bAtLeft, ghost: m1bGhost, done: await doneSince(cp, n0) };
+  checks.push(["gesture M1b: …and a still press on a checkbox chorded the same way toggles it ONCE, at the left release", m1b.atLeft.length === 1 && m1b.atLeft[0].cmd === "toggle_completed" && m1b.atLeft[0].args.node === "n1b" && m1b.ghost === 0 && m1b.done.length === 1]);
+
+  // M2 (glyph, the other order) — the MIDDLE pressed and released first: the left press runs on
+  // (a ghost while the left drags) and ends at the LEFT release with G1's drop. Before Phase 10
+  // the middle's mouseup ended it (a still click: a drill into the Tail node).
+  n0 = await callCount(cp);
+  await cp.mouse.move(cTail.x, cTail.y);
+  await cp.mouse.down();
+  await cp.mouse.down({ button: "middle" });
+  await cp.mouse.up({ button: "middle" });
+  await cp.waitForTimeout(60);
+  const m2AfterMiddle = await doneSince(cp, n0);
+  await cp.mouse.move(cDrop.x, cDrop.y, { steps: 8 });
+  await cp.waitForTimeout(60);
+  const m2During = await ghosts(cp);
+  await cp.mouse.up();
+  await cp.waitForTimeout(150);
+  const m2 = { afterMiddle: m2AfterMiddle, during: m2During, done: await doneSince(cp, n0), drilled: await drilledIn(cp) };
+  checks.push(["gesture M2: with the middle pressed and released FIRST, a glyph drag runs on to the LEFT release and commits its drop there", m2.afterMiddle.length === 0 && m2.during === 1 && m2.done.length === 1 && isG1Drop(m2.done[0]) && !m2.drilled]);
+
+  // M3 (glyph, a RIGHT chord) — the right pressed and released mid-press: its pointerup is not the
+  // left's. The drag that follows raises a ghost and commits at the left release.
+  n0 = await callCount(cp);
+  await cp.mouse.move(cTail.x, cTail.y);
+  await cp.mouse.down();
+  await cp.mouse.down({ button: "right" });
+  await cp.mouse.up({ button: "right" });
+  await cp.waitForTimeout(60);
+  const m3AfterRight = await doneSince(cp, n0);
+  await cp.mouse.move(cDrop.x, cDrop.y, { steps: 8 });
+  await cp.waitForTimeout(60);
+  const m3During = await ghosts(cp);
+  await cp.mouse.up();
+  await cp.waitForTimeout(150);
+  const m3 = { afterRight: m3AfterRight, during: m3During, done: await doneSince(cp, n0), drilled: await drilledIn(cp) };
+  checks.push(["gesture M3: …and so does one with the RIGHT button pressed and released first (its pointerup is not the left's)", m3.afterRight.length === 0 && m3.during === 1 && m3.done.length === 1 && isG1Drop(m3.done[0]) && !m3.drilled]);
+  if (m2.drilled || m3.drilled) {
+    // A failed M2 or M3 drilled into the Tail node; start M4 from the whole outline again (the
+    // init script re-seeds the window state on every load).
+    await cp.reload({ waitUntil: "domcontentloaded" });
+    await cp.waitForSelector(".node-row", { timeout: 15000 });
+    await cp.waitForTimeout(450);
+  }
+
+  // M4 (sweep) — a sweep from n1a's text across n1b, the middle pressed, the left released: the
+  // sweep ends there (the selection stays, the outline selectable again), and a move with only
+  // the middle held extends nothing.
+  const cA = await textAt(cp, SEL_A);
+  const cB = await rowIn(cp, SEL_B).boundingBox();
+  await cp.mouse.move(cA.x, cA.y);
+  await cp.mouse.down();
+  await cp.mouse.move(cB.x + 120, cB.y + cB.height / 2, { steps: 8 });
+  await cp.waitForTimeout(60);
+  const m4During = await selectedIn(cp);
+  await cp.mouse.down({ button: "middle" });
+  await cp.mouse.up();
+  await cp.waitForTimeout(60);
+  const m4AtLeft = { selected: await selectedIn(cp), selecting: await selecting(cp) };
+  await cp.mouse.move(cPrompt.x + 120, cPrompt.y + cPrompt.height / 2, { steps: 8 });
+  await cp.waitForTimeout(60);
+  const m4MiddleOnly = await selectedIn(cp);
+  await cp.mouse.up({ button: "middle" });
+  await cp.waitForTimeout(60);
+  const m4 = { during: m4During, atLeft: m4AtLeft, middleOnly: m4MiddleOnly, after: await selectedIn(cp) };
+  await cp.keyboard.press("Escape");
+  await cp.waitForTimeout(60);
+  const m4Pair = JSON.stringify([SEL_A + " to add a node", SEL_B]);
+  checks.push(["gesture M4: a sweep chorded with the middle button ends at the LEFT release — the selection stays, and a move with only the middle held extends nothing", JSON.stringify(m4.during) === m4Pair && JSON.stringify(m4.atLeft.selected) === m4Pair && m4.atLeft.selecting === 0 && JSON.stringify(m4.middleOnly) === m4Pair && JSON.stringify(m4.after) === m4Pair]);
+
+  // M7 (glyph) — a move of the press's OWN pointer that reads the left as already up, with no
+  // button change (`button` -1, `buttons` 0), is ONLY a move: WebKit on macOS fills `buttons`
+  // from the hardware when the UI process takes the event, so a move made just before the
+  // release and taken just after it looks exactly like this while the real release is still
+  // queued behind it. The drag must survive it (the ghost stays) and the real release commit
+  // G1's drop, once. Synthetic, like `cancelAt`: Playwright keeps the button down, so it cannot
+  // send this shape itself. Two things show the move was really the POINTER session's to hear:
+  // the press was armed by its own pointerdown (exactly one more trusted one), and the move,
+  // sent 3px below the real pointer, moves the ghost down by about that much (`h.move` ran on
+  // it; Playwright delivers the real pointer at a whole pixel and `cDrop.y` is fractional, so
+  // the shift is 3–4px) — a compat-armed press would ignore a pointermove and leave the ghost
+  // where it was.
+  const pdowns = () => cp.evaluate(() => window.__PF_QA_PDOWN.filter((p) => p.trusted).length);
+  const ghostTop = () => cp.evaluate(() => document.querySelector(".drag-ghost")?.getBoundingClientRect().top ?? null);
+  n0 = await callCount(cp);
+  const m7Pd0 = await pdowns();
+  await cp.mouse.move(cTail.x, cTail.y);
+  await cp.mouse.down();
+  await cp.mouse.move(cDrop.x, cDrop.y, { steps: 8 });
+  await cp.waitForTimeout(60);
+  const m7During = { ghost: await ghosts(cp), top: await ghostTop(), pdowns: (await pdowns()) - m7Pd0 };
+  const m7Id = await cp.evaluate(({ x, y }) => {
+    const id = window.__PF_QA_PDOWN.filter((p) => p.trusted).at(-1)?.id ?? -1;
+    (document.elementFromPoint(x, y) ?? document.body).dispatchEvent(new PointerEvent("pointermove", { pointerId: id, pointerType: "mouse", isPrimary: true, button: -1, buttons: 0, clientX: x, clientY: y + 3, bubbles: true, composed: true }));
+    return id;
+  }, cDrop);
+  await cp.waitForTimeout(60);
+  const m7Stale = { ghost: await ghosts(cp), top: await ghostTop(), done: await doneSince(cp, n0) };
+  await cp.mouse.up();
+  await cp.waitForTimeout(150);
+  const m7 = { during: m7During, id: m7Id, stale: m7Stale, done: await doneSince(cp, n0), drilled: await drilledIn(cp) };
+  checks.push(["gesture M7: a move that reads the left as already up (button -1, buttons 0 — a move taken late) is only a move: the pointer-armed drag follows it and survives, and the real release commits G1's drop, once", m7.during.ghost === 1 && m7.during.pdowns === 1 && m7.id === 1 && m7.stale.ghost === 1 && m7.during.top !== null && m7.stale.top - m7.during.top > 2 && m7.stale.top - m7.during.top < 4.5 && m7.stale.done.length === 0 && m7.done.length === 1 && isG1Drop(m7.done[0]) && !m7.drilled]);
+
+  // M5 (grip) — the sidebar grip dragged +40, the middle pressed, the left released: +40 commits
+  // there and .resizing goes; a move with only the middle held changes nothing.
+  await dockTo("sidebar");
+  const m5Start = (await persisted()).focusSidebarWidth;
+  gc = await centre(grip);
+  await fq.mouse.move(gc.x, gc.y);
+  await fq.mouse.down();
+  await fq.mouse.move(gc.x + 40, gc.y, { steps: 4 });
+  await fq.waitForTimeout(60);
+  await fq.mouse.down({ button: "middle" });
+  await fq.mouse.up();
+  await fq.waitForTimeout(350); // the persist debounce
+  const m5AtLeft = { saved: (await persisted()).focusSidebarWidth, state: await paneState() };
+  await fq.mouse.move(gc.x + 160, gc.y, { steps: 4 });
+  await fq.waitForTimeout(60);
+  const m5MiddleOnly = await paneState();
+  await fq.mouse.up({ button: "middle" });
+  await fq.waitForTimeout(350);
+  const m5 = { start: m5Start, atLeft: m5AtLeft, middleOnly: m5MiddleOnly, saved: (await persisted()).focusSidebarWidth };
+  checks.push(["gesture M5: the grip chorded with the middle button commits its width at the LEFT release, and a move with only the middle held changes nothing", m5.atLeft.saved === m5Start + 40 && !/resizing/.test(m5.atLeft.state.cls) && m5.middleOnly.widthVar === `${m5Start + 40}px` && m5.saved === m5Start + 40]);
+
+  // M6 (handle) — "Pinned three" dragged above "Pinned one", the middle pressed, the left
+  // released: one move_focus there, the marker gone, and nothing follows the middle.
+  const m6From = await centre(handleOf("Pinned three"));
+  const m6To = (await fq.locator(".focus-row", { hasText: "Pinned one" }).boundingBox()).y + 2;
+  n0 = await callCount(fq);
+  await fq.mouse.move(m6From.x, m6From.y);
+  await fq.mouse.down();
+  await fq.mouse.move(m6From.x, m6To, { steps: 6 });
+  await fq.waitForTimeout(60);
+  const m6During = (await paneState()).marker;
+  await fq.mouse.down({ button: "middle" });
+  await fq.mouse.up();
+  await fq.waitForTimeout(120);
+  const m6AtLeft = { done: await doneSince(fq, n0), marker: (await paneState()).marker };
+  await fq.mouse.move(m6From.x, m6From.y + 40, { steps: 6 });
+  await fq.waitForTimeout(60);
+  const m6MiddleOnly = (await paneState()).marker;
+  await fq.mouse.up({ button: "middle" });
+  await fq.waitForTimeout(120);
+  const m6 = { during: m6During, atLeft: m6AtLeft, middleOnly: m6MiddleOnly, done: await doneSince(fq, n0) };
+  checks.push(["gesture M6: a handle drag chorded with the middle button commits ONE move_focus at the LEFT release; nothing follows the middle", m6.during && !m6.atLeft.marker && m6.atLeft.done.length === 1 && m6.atLeft.done[0].cmd === "move_focus" && m6.atLeft.done[0].args.node === "q3" && m6.atLeft.done[0].args.after === null && !m6.middleOnly && m6.done.length === 1]);
+  log.chord = { m1, m1b, m2, m3, m4, m7, m5, m6 };
 
   return { checks, log };
 })();

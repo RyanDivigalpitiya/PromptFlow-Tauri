@@ -333,7 +333,8 @@ export function FocusPane() {
 
   /** The compat mousedown: keeps the outline editor's caret and starts no text selection
    * (`preventDefault`, as before), and arms the drag for a press no pointerdown armed — a
-   * finger's tap on the iPad, a chorded button, a press after a lost release. */
+   * finger's tap on the iPad, a left press under a held middle button, a press after a lost
+   * release. */
   function onHandleMouseDown(e: React.MouseEvent, dragId: string) {
     if (e.button !== 0) return;
     e.preventDefault();

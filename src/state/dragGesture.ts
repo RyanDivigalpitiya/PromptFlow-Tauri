@@ -244,9 +244,10 @@ export function glyphPointerDown(
 /** The compat mousedown (a mouse press gets one right after its pointerdown; a finger's tap
  * only once it lifts): keeps the caret and starts no native text selection
  * (`preventDefault`), ends a running animation, and arms the machine for a press no
- * pointerdown armed — a finger's tap on the iPad, a chorded button, a press after a lost
- * release. `endAnimNow()` stays HERE and not in the pointerdown: it flushes a teardown, and a
- * pointerdown handler must never risk detaching the node it was pressed on. */
+ * pointerdown armed — a finger's tap on the iPad, a left press under a held middle button,
+ * a press after a lost release. `endAnimNow()` stays HERE and not in the pointerdown: it
+ * flushes a teardown, and a pointerdown handler must never risk detaching the node it was
+ * pressed on. */
 export function glyphMouseDown(
   e: React.MouseEvent,
   nodeId: string,
