@@ -23,7 +23,7 @@
 #[cfg(desktop)]
 mod desktop;
 #[cfg(desktop)]
-pub use desktop::spawn_window;
+pub use desktop::{nsmenu_plan, render_nsmenu, spawn_window};
 #[cfg(target_os = "ios")]
 mod ios;
 #[cfg(mobile)]

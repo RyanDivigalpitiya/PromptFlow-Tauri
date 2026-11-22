@@ -243,13 +243,6 @@ fn clip(name: &str) -> String {
     name.chars().take(MAX_NAME_CHARS).collect::<String>().trim_end().to_string()
 }
 
-/// A name as an NSMenu item title. On macOS muda treats a lone `&` as a mnemonic marker
-/// and eats it, so it has to be doubled — and "Discuss & Plan" is exactly the kind of name
-/// a template gets.
-pub fn menu_label(name: &str) -> String {
-    name.replace('&', "&&")
-}
-
 /// The ⋯ submenu action for a template: `tpl-<id>`. `id` is colon-free (see `Template`),
 /// which is what keeps `platform/desktop.rs`'s `splitn(4, ':')` parse of
 /// `pf-row:<action>:<window>:<node>` intact.
@@ -257,19 +250,6 @@ pub fn menu_action(id: &str) -> String {
     format!("tpl-{id}")
 }
 
-/// The TopBar Templates menu's CONTENTS, as `(action, label)` — pure, so `cargo test` can
-/// pin them without an NSMenu. One `edit-<id>` per template, then `new`. Item ids are
-/// `pf-tpl:<window>:<action>`, parsed with `splitn(3, ':')`, so the action is the LAST
-/// field and a colon in it could not misroute the event — but the ids are colon-free
-/// anyway, and the test says so.
-pub fn topbar_menu_items(templates: &[Template]) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = templates
-        .iter()
-        .map(|t| (format!("edit-{}", t.id), menu_label(&t.name)))
-        .collect();
-    out.push(("new".into(), "New Template…".into()));
-    out
-}
 
 #[cfg(test)]
 mod tests {
@@ -442,28 +422,24 @@ mod tests {
         assert_eq!(seed_name("a-b", &format!("# {}", "é".repeat(90)), &none).chars().count(), MAX_NAME_CHARS);
     }
 
-    /// muda eats a lone `&` as a mnemonic marker on macOS.
-    #[test]
-    fn menu_labels_double_the_ampersand() {
-        assert_eq!(menu_label("Context & Problem"), "Context && Problem");
-        assert_eq!(menu_label("plain"), "plain");
-        assert_eq!(menu_label("A & B & C"), "A && B && C");
-    }
-
+    /// The TopBar Templates menu (`menus::templates_menu`) over a real table: every
+    /// template in the table's order, by RAW name, then a separator and "New Template…".
     #[test]
     fn the_topbar_menu_lists_every_template_then_new() {
+        use crate::menus::{templates_menu, MenuEntry, Tone};
         let db = db();
         seed(&db, 1).unwrap();
         let made = "0b9c6f1e-1111-4111-8111-111111111111";
         put(&db, made, "A & B", "x", 1);
-        let items = topbar_menu_items(&load(&db).unwrap());
+        let item = |action: String, label: &str| MenuEntry::Item { action, label: label.into(), tone: Tone::Default };
         assert_eq!(
-            items,
+            templates_menu(&load(&db).unwrap()),
             vec![
-                (format!("edit-{made}"), "A && B".to_string()),
-                ("edit-New-Feature-Discuss-Plan".into(), "New Feature: Discuss && Plan".into()),
-                ("edit-New-Feature-Plan".into(), "New Feature: Plan".into()),
-                ("new".into(), "New Template…".into()),
+                item(format!("edit-{made}"), "A & B"),
+                item("edit-New-Feature-Discuss-Plan".into(), "New Feature: Discuss & Plan"),
+                item("edit-New-Feature-Plan".into(), "New Feature: Plan"),
+                MenuEntry::Separator,
+                item("new".into(), "New Template…"),
             ]
         );
     }
@@ -471,7 +447,11 @@ mod tests {
     /// An empty table still offers a way to make one.
     #[test]
     fn an_empty_topbar_menu_still_offers_new() {
-        assert_eq!(topbar_menu_items(&[]), vec![("new".into(), "New Template…".into())]);
+        use crate::menus::{templates_menu, MenuEntry, Tone};
+        assert_eq!(
+            templates_menu(&[]),
+            vec![MenuEntry::Item { action: "new".into(), label: "New Template…".into(), tone: Tone::Default }]
+        );
     }
 
     /// Every item must come back out of `platform/desktop.rs`'s parse intact, or the selection is
@@ -479,10 +459,14 @@ mod tests {
     /// colon; only the id reaches the item id.)
     #[test]
     fn every_topbar_item_survives_the_menu_route() {
+        use crate::menus::{templates_menu, MenuEntry};
         let db = db();
         seed(&db, 1).unwrap();
         put(&db, "0b9c6f1e-2222-4222-8222-222222222222", "a:b", "x", 1);
-        for (action, _) in topbar_menu_items(&load(&db).unwrap()) {
+        let menu = templates_menu(&load(&db).unwrap());
+        assert_eq!(menu.len(), 5, "three templates, a separator and New");
+        for entry in menu {
+            let MenuEntry::Item { action, .. } = entry else { continue };
             assert!(!action.contains(':'), "`{action}` has a colon");
             let item = format!("pf-tpl:w12:{action}");
             let parts: Vec<&str> = item.splitn(3, ':').collect();

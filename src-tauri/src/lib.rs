@@ -8,6 +8,7 @@ mod ios_sync;
 mod macos_defaults;
 #[cfg(target_os = "macos")]
 mod pasteboard;
+pub mod menus;
 mod model;
 mod persist;
 pub mod pairing;
@@ -369,6 +370,8 @@ pub fn run() {
             commands::delete_prompt_template,
             #[cfg(desktop)]
             commands::popup_templates_menu,
+            commands::row_menu_spec,
+            commands::templates_menu_spec,
             commands::sync_get_config,
             commands::sync_phase,
             commands::sync_set_config,

@@ -1196,68 +1196,43 @@ pub fn set_setting(state: State<StoreState>, key: String, value: String) -> Resu
     state.lock().unwrap().set_setting(&key, &value)
 }
 
-/// The row (⋯) menu's CONTENTS, decided per node kind — pure, so `cargo test` can pin
-/// them without an NSMenu. `items` are the entries above the separator; `templates` is the
-/// "Prompt Templates" submenu, empty when there is none.
-///
-/// Every action string must be colon-free: `platform/desktop.rs` parses item ids as
-/// `pf-row:<action>:<window>:<node>` with `splitn(4, ':')`, so a colon would shift the
-/// window label and `emit_to` would silently no-op on a label that does not exist.
-#[derive(Debug, PartialEq)]
-pub struct RowMenu {
-    pub items: Vec<(String, String)>,
-    pub templates: Vec<(String, String)>,
+/// The ⋯ menu's contents for `node`, for the in-app menus (mobile; `menus::row_menu`). Read
+/// under the store lock exactly as `popup_row_menu` reads them. ASYNC and off the main
+/// thread, like `sync_status`: a sync command runs on the main thread on iOS, and the lock
+/// can be held by a large pull — a main-thread wait there would freeze touch handling.
+#[tauri::command]
+pub async fn row_menu_spec(app: AppHandle, node: Uuid) -> Result<Vec<crate::menus::MenuEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<StoreState>();
+        let store = state.lock().unwrap();
+        let kind = store.get(node).ok_or("node not found")?.kind;
+        let has_children = !store.ordered_children(node).is_empty();
+        Ok(crate::menus::row_menu(kind, has_children, &store.templates()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-pub fn row_menu_items(
-    kind: NodeKind,
-    has_children: bool,
-    templates: &[crate::templates::Template],
-) -> RowMenu {
-    let mut items: Vec<(String, String)> = Vec::new();
-    if kind != NodeKind::Line {
-        items.push(("zoom".into(), "Zoom In".into()));
-    }
-    match kind {
-        NodeKind::PromptDraft => {
-            items.push(("copy-md".into(), "Copy Markdown".into()));
-            items.push(("copy-raw".into(), "Copy Raw".into()));
-            if has_children {
-                items.push(("copy-subtree".into(), "Copy Subtree".into()));
-            }
-        }
-        NodeKind::Line => {}
-        _ => items.push(("copy".into(), "Copy".into())),
-    }
-    // Prompts only: this fills the panel's text, and the other kinds have no panel. A
-    // template on a bullet would silently convert the node, which is not what a menu
-    // item called "New Feature: Plan" says it does.
-    let subs = if kind == NodeKind::PromptDraft {
-        templates
-            .iter()
-            .map(|t| {
-                (
-                    crate::templates::menu_action(&t.id),
-                    crate::templates::menu_label(&t.name),
-                )
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    RowMenu {
-        items,
-        templates: subs,
-    }
+/// The TopBar Templates menu's contents, for the in-app menus (`menus::templates_menu`).
+/// Async and off the main thread, like `row_menu_spec`.
+#[tauri::command]
+pub async fn templates_menu_spec(app: AppHandle) -> Result<Vec<crate::menus::MenuEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<StoreState>();
+        let templates = state.lock().unwrap().templates();
+        Ok(crate::menus::templates_menu(&templates))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-/// Native row context menu for the ⋯ button — built per node kind, popped up at the
-/// button. The chosen item is routed back to the OPENING window as a `row-menu-action`
-/// event (see the app-wide menu handler in `platform/desktop.rs`), so the frontend reuses its
-/// existing drill / copy / delete / template gestures. Item ids encode
-/// `pf-row:<action>:<window-label>:<node-uuid>`. Built + shown on the main thread
-/// (AppKit menus are main-thread only; a `#[tauri::command]` may run off it). Desktop
-/// only, and not registered on mobile (`generate_handler!`'s `#[cfg(desktop)]` entry).
+/// Native row context menu for the ⋯ button — built per node kind (`menus::row_menu`),
+/// popped up at the button. The chosen item is routed back to the OPENING window as a
+/// `row-menu-action` event (see the app-wide menu handler in `platform/desktop.rs`), so the
+/// frontend reuses its existing drill / copy / delete / template gestures. Item ids encode
+/// `pf-row:<action>:<window-label>:<node-uuid>`. Built + shown on the main thread (AppKit
+/// menus are main-thread only; a `#[tauri::command]` may run off it). Desktop only, and
+/// not registered on mobile (`generate_handler!`'s `#[cfg(desktop)]` entry).
 #[cfg(desktop)]
 #[tauri::command]
 pub fn popup_row_menu(
@@ -1272,46 +1247,19 @@ pub fn popup_row_menu(
     // lock is dropped before the main-thread hop — `State<StoreState>` is not `Send`
     // into that closure, and `popup_menu_at` blocks the main thread for the menu's whole
     // lifetime, which is no place to be holding the mutex every keystroke waits on.
-    let menu_spec = {
+    let entries = {
         let store = state.lock().unwrap();
         let kind = store.get(node).ok_or("node not found")?.kind;
         let has_children = !store.ordered_children(node).is_empty();
-        row_menu_items(kind, has_children, &store.templates())
+        crate::menus::row_menu(kind, has_children, &store.templates())
     };
     let label = window.label().to_string();
+    let plan = crate::platform::nsmenu_plan(&entries, &|action| format!("pf-row:{action}:{label}:{node}"));
     let win = window.clone();
     window
         .run_on_main_thread(move || {
-            use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
-            let result = (|| -> tauri::Result<()> {
-                let id = |action: &str| format!("pf-row:{action}:{label}:{node}");
-                let mut items = Vec::new();
-                for (action, text) in &menu_spec.items {
-                    items.push(MenuItemBuilder::with_id(id(action), text).build(&app)?);
-                }
-                let mut b = MenuBuilder::new(&app);
-                for it in &items {
-                    b = b.item(it);
-                }
-                // A `Submenu` is an `IsMenuItem`, and its children fire the SAME
-                // `app.on_menu_event` as any other item — so the `pf-row:` routing in
-                // platform/desktop.rs needs no knowledge that this is nested.
-                if !menu_spec.templates.is_empty() {
-                    let mut sb = SubmenuBuilder::new(&app, "Prompt Templates");
-                    for (action, text) in &menu_spec.templates {
-                        sb = sb.text(id(action), text);
-                    }
-                    let sub = sb.build()?;
-                    b = b.item(&sub);
-                }
-                if !menu_spec.items.is_empty() || !menu_spec.templates.is_empty() {
-                    b = b.separator();
-                }
-                let del = MenuItemBuilder::with_id(id("delete"), "Delete").build(&app)?;
-                let menu = b.item(&del).build()?;
-                win.popup_menu_at(&menu, tauri::LogicalPosition::new(x, y))?;
-                Ok(())
-            })();
+            let result = crate::platform::render_nsmenu(&app, &plan)
+                .and_then(|menu| win.popup_menu_at(&menu, tauri::LogicalPosition::new(x, y)));
             if let Err(e) = result {
                 eprintln!("popup_row_menu: {e}");
             }
@@ -1320,12 +1268,12 @@ pub fn popup_row_menu(
     Ok(())
 }
 
-/// The TopBar's Templates menu: every template (choosing one opens it in the editor),
-/// then "New Template…". A native NSMenu for the same reasons the ⋯ menu is one — AppKit
-/// owns its dismissal, keyboard navigation and screen-edge placement. The selection comes
-/// back to the OPENING window as a `templates-menu-action` event; item ids are
-/// `pf-tpl:<window>:<action>` (see `templates::topbar_menu_items` and `platform/desktop.rs`).
-/// Desktop only, like `popup_row_menu`.
+/// The TopBar's Templates menu (`menus::templates_menu`): every template (choosing one opens
+/// it in the editor), then "New Template…". A native NSMenu for the same reasons the ⋯ menu
+/// is one — AppKit owns its dismissal, keyboard navigation and screen-edge placement. The
+/// selection comes back to the OPENING window as a `templates-menu-action` event; item ids
+/// are `pf-tpl:<window>:<action>` (routed in `platform/desktop.rs`). Desktop only, like
+/// `popup_row_menu`.
 #[cfg(desktop)]
 #[tauri::command]
 pub fn popup_templates_menu(
@@ -1336,28 +1284,14 @@ pub fn popup_templates_menu(
     y: f64,
 ) -> Result<(), String> {
     // Read under the lock, popped without it — see `popup_row_menu`.
-    let items = crate::templates::topbar_menu_items(&state.lock().unwrap().templates());
+    let entries = crate::menus::templates_menu(&state.lock().unwrap().templates());
     let label = window.label().to_string();
+    let plan = crate::platform::nsmenu_plan(&entries, &|action| format!("pf-tpl:{label}:{action}"));
     let win = window.clone();
     window
         .run_on_main_thread(move || {
-            use tauri::menu::{MenuBuilder, MenuItemBuilder};
-            let result = (|| -> tauri::Result<()> {
-                let mut b = MenuBuilder::new(&app);
-                let last = items.len() - 1;
-                for (i, (action, text)) in items.iter().enumerate() {
-                    // "New Template…" is set off from the list it adds to.
-                    if i == last && i > 0 {
-                        b = b.separator();
-                    }
-                    let item =
-                        MenuItemBuilder::with_id(format!("pf-tpl:{label}:{action}"), text)
-                            .build(&app)?;
-                    b = b.item(&item);
-                }
-                win.popup_menu_at(&b.build()?, tauri::LogicalPosition::new(x, y))?;
-                Ok(())
-            })();
+            let result = crate::platform::render_nsmenu(&app, &plan)
+                .and_then(|menu| win.popup_menu_at(&menu, tauri::LogicalPosition::new(x, y)));
             if let Err(e) = result {
                 eprintln!("popup_templates_menu: {e}");
             }
@@ -1624,87 +1558,6 @@ mod tests {
         assert_eq!(
             serde_json::to_value(SaveOutcome::Conflict).unwrap(),
             serde_json::json!({ "status": "conflict" })
-        );
-    }
-
-    #[test]
-    fn only_a_prompt_gets_the_templates_submenu() {
-        let list = vec![tpl("New-Feature-Plan", "New Feature: Plan")];
-        assert_eq!(
-            row_menu_items(NodeKind::PromptDraft, false, &list).templates,
-            vec![(
-                "tpl-New-Feature-Plan".to_string(),
-                "New Feature: Plan".to_string()
-            )]
-        );
-        for kind in [NodeKind::BulletPoint, NodeKind::Checkbox, NodeKind::Line] {
-            assert!(
-                row_menu_items(kind, false, &list).templates.is_empty(),
-                "{kind:?} must not offer templates"
-            );
-        }
-    }
-
-    /// No templates ⇒ no submenu at all, rather than an empty one to click into.
-    #[test]
-    fn an_empty_table_produces_no_submenu() {
-        assert!(row_menu_items(NodeKind::PromptDraft, false, &[]).templates.is_empty());
-    }
-
-    /// The failure mode is a SILENTLY misrouted event: `platform/desktop.rs` splits the item id with
-    /// `splitn(4, ':')`, so a colon in an action shifts the window label and `emit_to`
-    /// no-ops on a label that does not exist. Nothing would appear to happen.
-    #[test]
-    fn no_action_string_contains_a_colon() {
-        let list = vec![
-            tpl("A-B_c.1", "A & B"),
-            tpl("0b7e2a8c-1f0e-4f43-9a51-3f8e0c2d9b11", "Made in the app"),
-        ];
-        for kind in [
-            NodeKind::BulletPoint,
-            NodeKind::Checkbox,
-            NodeKind::PromptDraft,
-            NodeKind::Line,
-        ] {
-            for has_children in [false, true] {
-                let m = row_menu_items(kind, has_children, &list);
-                for (action, _) in m.items.iter().chain(m.templates.iter()) {
-                    assert!(!action.contains(':'), "{kind:?}: action `{action}` has a colon");
-                }
-            }
-        }
-    }
-
-    /// The per-kind map the row-interaction spec records, unchanged by this feature.
-    #[test]
-    fn the_existing_per_kind_items_are_untouched() {
-        let acts = |k, c| {
-            row_menu_items(k, c, &[])
-                .items
-                .into_iter()
-                .map(|(a, _)| a)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(acts(NodeKind::Line, false), Vec::<String>::new());
-        assert_eq!(acts(NodeKind::BulletPoint, false), vec!["zoom", "copy"]);
-        assert_eq!(
-            acts(NodeKind::PromptDraft, false),
-            vec!["zoom", "copy-md", "copy-raw"]
-        );
-        assert_eq!(
-            acts(NodeKind::PromptDraft, true),
-            vec!["zoom", "copy-md", "copy-raw", "copy-subtree"]
-        );
-    }
-
-    /// A `&` in a template's name must reach AppKit doubled, or muda eats it as a
-    /// mnemonic marker and "Discuss & Plan" renders as "Discuss  Plan".
-    #[test]
-    fn a_template_name_keeps_its_ampersand() {
-        let list = vec![tpl("x", "Discuss & Plan")];
-        assert_eq!(
-            row_menu_items(NodeKind::PromptDraft, false, &list).templates[0].1,
-            "Discuss && Plan"
         );
     }
 }

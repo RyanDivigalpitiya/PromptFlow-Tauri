@@ -11,6 +11,7 @@ use tauri::window::{Effect as WindowEffect, EffectState as WindowEffectState};
 use tauri::{AppHandle, Emitter, Manager, TitleBarStyle, WebviewUrl, WebviewWindowBuilder};
 
 use crate::commands::StoreState;
+use crate::menus::MenuEntry;
 
 static WINDOW_SEQ: AtomicUsize = AtomicUsize::new(1);
 
@@ -159,6 +160,65 @@ fn build_menu(
     Ok((menu, window_menu))
 }
 
+/// One NSMenu entry, ready to build: what `nsmenu_plan` turns a menu model into. Pure, so
+/// `cargo test` pins the native menus' exact items, ids, titles and separators without
+/// AppKit.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NsItem {
+    Item { id: String, title: String },
+    Submenu { title: String, items: Vec<NsItem> },
+    Separator,
+}
+
+/// A label as an NSMenu item title. On macOS muda treats a lone `&` as a mnemonic marker
+/// and eats it, so it has to be doubled — and "Discuss & Plan" is exactly the kind of name
+/// a template gets. The ONLY place `&` is escaped: the menu model (`menus.rs`) and the
+/// in-app menus carry raw names.
+pub fn nsmenu_label(name: &str) -> String {
+    name.replace('&', "&&")
+}
+
+/// The NSMenu for a menu model: an item per `Item` (its id from `id(action)`), a submenu
+/// per `Group`, a separator per `Separator` — every title through `nsmenu_label`.
+pub fn nsmenu_plan(entries: &[MenuEntry], id: &dyn Fn(&str) -> String) -> Vec<NsItem> {
+    entries
+        .iter()
+        .map(|e| match e {
+            MenuEntry::Item { action, label, .. } => NsItem::Item { id: id(action), title: nsmenu_label(label) },
+            MenuEntry::Group { label, items } => NsItem::Submenu { title: nsmenu_label(label), items: nsmenu_plan(items, id) },
+            MenuEntry::Separator => NsItem::Separator,
+        })
+        .collect()
+}
+
+/// Build a plan as a native menu. Main thread only (AppKit menus are), so the popup
+/// commands call it inside `run_on_main_thread`. A `Submenu` is an `IsMenuItem`, and its
+/// children fire the SAME `app.on_menu_event` as any other item — so the `pf-row:` routing
+/// in `setup` needs no knowledge that an item is nested.
+pub fn render_nsmenu(app: &AppHandle, plan: &[NsItem]) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    let mut b = MenuBuilder::new(app);
+    for it in plan {
+        b = match it {
+            NsItem::Item { id, title } => b.text(id.as_str(), title),
+            NsItem::Submenu { title, items } => b.item(&render_submenu(app, title, items)?),
+            NsItem::Separator => b.separator(),
+        };
+    }
+    b.build()
+}
+
+fn render_submenu(app: &AppHandle, title: &str, plan: &[NsItem]) -> tauri::Result<tauri::menu::Submenu<tauri::Wry>> {
+    let mut b = SubmenuBuilder::new(app, title);
+    for it in plan {
+        b = match it {
+            NsItem::Item { id, title } => b.text(id.as_str(), title),
+            NsItem::Submenu { title, items } => b.item(&render_submenu(app, title, items)?),
+            NsItem::Separator => b.separator(),
+        };
+    }
+    b.build()
+}
+
 /// The desktop half of `setup`: the auto-archive sweep, the sync loop, the menu bar and
 /// its event routing, and the first window's launch geometry.
 pub fn setup(app: &mut tauri::App, path: std::path::PathBuf) -> tauri::Result<()> {
@@ -271,4 +331,133 @@ pub fn setup(app: &mut tauri::App, path: std::path::PathBuf) -> tauri::Result<()
         let _ = main.show();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::menus::{row_menu, templates_menu};
+    use crate::model::NodeKind;
+    use crate::templates::Template;
+
+    fn tpl(id: &str, name: &str) -> Template {
+        Template { id: id.into(), name: name.into(), body: "x".into(), updated_at: 7 }
+    }
+
+    const NODE: &str = "0b7e2a8c-1f0e-4f43-9a51-3f8e0c2d9b11";
+
+    /// `popup_row_menu`'s ids: `pf-row:<action>:<window>:<node>`.
+    fn row_ids(a: &str) -> String {
+        format!("pf-row:{a}:w3:{NODE}")
+    }
+
+    fn it(action: &str, title: &str) -> NsItem {
+        NsItem::Item { id: row_ids(action), title: title.into() }
+    }
+
+    /// The ⋯ NSMenu is exactly what it was before the menu model existed: the per-kind
+    /// items, the "Prompt Templates" submenu on a prompt (titles `&`-doubled), a separator
+    /// iff anything is above, and Delete — written out here, item for item, for every kind.
+    #[test]
+    fn the_row_nsmenu_is_unchanged() {
+        let plan = |k, c, t: &[Template]| nsmenu_plan(&row_menu(k, c, t), &row_ids);
+        let tpls = vec![tpl("x", "Discuss & Plan"), tpl("y", "Other")];
+        let del = it("delete", "Delete");
+        assert_eq!(plan(NodeKind::BulletPoint, false, &tpls), [it("zoom", "Zoom In"), it("copy", "Copy"), NsItem::Separator, del.clone()]);
+        assert_eq!(plan(NodeKind::Checkbox, true, &[]), [it("zoom", "Zoom In"), it("copy", "Copy"), NsItem::Separator, del.clone()]);
+        assert_eq!(plan(NodeKind::Line, false, &tpls), [del.clone()]);
+        assert_eq!(
+            plan(NodeKind::PromptDraft, false, &[]),
+            [it("zoom", "Zoom In"), it("copy-md", "Copy Markdown"), it("copy-raw", "Copy Raw"), NsItem::Separator, del.clone()]
+        );
+        assert_eq!(
+            plan(NodeKind::PromptDraft, true, &tpls),
+            [
+                it("zoom", "Zoom In"),
+                it("copy-md", "Copy Markdown"),
+                it("copy-raw", "Copy Raw"),
+                it("copy-subtree", "Copy Subtree"),
+                NsItem::Submenu {
+                    title: "Prompt Templates".into(),
+                    items: vec![it("tpl-x", "Discuss && Plan"), it("tpl-y", "Other")],
+                },
+                NsItem::Separator,
+                del,
+            ]
+        );
+    }
+
+    /// The Templates NSMenu: every template (`edit-<id>`, title `&`-doubled), a separator,
+    /// "New Template…" — and "New Template…" alone for an empty table. Ids are
+    /// `pf-tpl:<window>:<action>`.
+    #[test]
+    fn the_templates_nsmenu_is_unchanged() {
+        let ids = |a: &str| format!("pf-tpl:w3:{a}");
+        let item = |a: &str, t: &str| NsItem::Item { id: ids(a), title: t.into() };
+        let tpls = vec![tpl("0b9c6f1e-1111-4111-8111-111111111111", "A & B"), tpl("New-Feature-Plan", "New Feature: Plan")];
+        assert_eq!(
+            nsmenu_plan(&templates_menu(&tpls), &ids),
+            [
+                item("edit-0b9c6f1e-1111-4111-8111-111111111111", "A && B"),
+                item("edit-New-Feature-Plan", "New Feature: Plan"),
+                NsItem::Separator,
+                item("new", "New Template…"),
+            ]
+        );
+        assert_eq!(nsmenu_plan(&templates_menu(&[]), &ids), [item("new", "New Template…")]);
+    }
+
+    /// A `&` in a template's name must reach AppKit doubled, or muda eats it as a
+    /// mnemonic marker and "Discuss & Plan" renders as "Discuss  Plan". The model keeps it
+    /// raw (`menus::tests::row_menu_keeps_raw_names`); the renderer doubles it.
+    #[test]
+    fn a_template_name_keeps_its_ampersand() {
+        let plan = nsmenu_plan(&row_menu(NodeKind::PromptDraft, false, &[tpl("x", "Discuss & Plan")]), &row_ids);
+        let sub = plan.iter().find_map(|i| match i {
+            NsItem::Submenu { items, .. } => Some(items.clone()),
+            _ => None,
+        });
+        assert_eq!(sub, Some(vec![it("tpl-x", "Discuss && Plan")]));
+    }
+
+    /// muda eats a lone `&` as a mnemonic marker on macOS.
+    #[test]
+    fn menu_labels_double_the_ampersand() {
+        assert_eq!(nsmenu_label("Context & Problem"), "Context && Problem");
+        assert_eq!(nsmenu_label("plain"), "plain");
+        assert_eq!(nsmenu_label("A & B & C"), "A && B && C");
+    }
+
+    /// Every item comes back out of `setup`'s parse of its id intact — the action, the
+    /// window and the node — or the selection would reach a window that does not exist and
+    /// nothing would happen. (A NAME may hold a colon; only the id reaches the item id.)
+    #[test]
+    fn every_nsmenu_item_survives_the_menu_route() {
+        fn flat(plan: &[NsItem], out: &mut Vec<String>) {
+            for i in plan {
+                match i {
+                    NsItem::Item { id, .. } => out.push(id.clone()),
+                    NsItem::Submenu { items, .. } => flat(items, out),
+                    NsItem::Separator => {}
+                }
+            }
+        }
+        let tpls = vec![tpl("0b9c6f1e-2222-4222-8222-222222222222", "a:b"), tpl("A-B_c.1", "x")];
+        let mut ids = Vec::new();
+        for kind in [NodeKind::BulletPoint, NodeKind::Checkbox, NodeKind::PromptDraft, NodeKind::Line] {
+            flat(&nsmenu_plan(&row_menu(kind, true, &tpls), &row_ids), &mut ids);
+        }
+        for id in &ids {
+            let parts: Vec<&str> = id.splitn(4, ':').collect();
+            assert_eq!((parts[0], parts[2], parts[3]), ("pf-row", "w3", NODE), "{id}");
+        }
+        let mut tids = Vec::new();
+        flat(&nsmenu_plan(&templates_menu(&tpls), &|a| format!("pf-tpl:w12:{a}")), &mut tids);
+        for id in &tids {
+            let parts: Vec<&str> = id.splitn(3, ':').collect();
+            assert_eq!(parts[..2], ["pf-tpl", "w12"], "{id}");
+            assert!(!parts[2].contains(':'), "{id}");
+        }
+        assert_eq!(tids.len(), 3);
+    }
 }
