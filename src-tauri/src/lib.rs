@@ -220,6 +220,60 @@ mod tests {
         assert!(pbx_targets.iter().all(|l| *l == "IPHONEOS_DEPLOYMENT_TARGET = 16.4;"), "{pbx_targets:?}");
         assert_eq!(conf["bundle"]["iOS"]["minimumSystemVersion"], "16.4");
     }
+
+    /// The home screen shows PromptFlow's own icon (mobile plan 2.8), not the Tauri logo
+    /// `tauri ios init` left: every file the app icon set's Contents.json names is
+    /// byte-for-byte the one in `icons/ios` (the SwiftUI app's icon). And none carries an
+    /// alpha channel — an App Store or TestFlight upload rejects an app icon with one
+    /// (ITMS-90717; attack-p2-1 m4): PNG colour type 2, truecolour, and no tRNS chunk.
+    #[test]
+    fn the_ios_icon_is_promptflows() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let set = root.join("gen/apple/Assets.xcassets/AppIcon.appiconset");
+        let contents: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(set.join("Contents.json")).unwrap()).unwrap();
+        let mut names: Vec<String> = contents["images"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["filename"].as_str().map(str::to_string))
+            .collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 18, "the set names 18 files");
+        for name in &names {
+            let shipped = std::fs::read(set.join(name)).unwrap();
+            let ours = std::fs::read(root.join("icons/ios").join(name)).unwrap();
+            assert!(shipped == ours, "{name} is not PromptFlow's icon (icons/ios/{name})");
+            assert_eq!(&shipped[12..16], b"IHDR", "{name} is a PNG");
+            assert_eq!(shipped[25], 2, "{name} is truecolour with no alpha channel");
+            assert!(!shipped.windows(4).any(|w| w == b"tRNS"), "{name} has no transparency chunk");
+        }
+    }
+
+    /// No white (or black) flash before the page paints (mobile plan 2.8): the launch screen
+    /// is the app's own background, #151515 in sRGB — the colour the webview and the page are
+    /// (tauri.ios.conf.json's backgroundColor, lib/platform.ts's MOBILE_BACKGROUND) — never
+    /// systemBackgroundColor, which a dark app shows as #000 and a light device as white.
+    #[test]
+    fn the_launch_screen_is_the_app_background() {
+        let sb = include_str!("../gen/apple/LaunchScreen.storyboard");
+        assert!(!sb.contains("systemBackgroundColor"), "no system background colour");
+        let line = sb
+            .lines()
+            .find(|l| l.contains(r#"<color key="backgroundColor""#))
+            .expect("the launch view names its background");
+        assert!(line.contains(r#"customColorSpace="sRGB""#), "sRGB: {line}");
+        for channel in ["red", "green", "blue"] {
+            let at = line.find(&format!("{channel}=\"")).unwrap_or_else(|| panic!("{channel} in {line}")) + channel.len() + 2;
+            let value: f64 = line[at..].split('"').next().unwrap().parse().unwrap();
+            assert_eq!((value * 255.0).round(), 21.0, "{channel} is 0x15: {line}");
+        }
+        assert!(line.contains(r#"alpha="1""#), "opaque: {line}");
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.ios.conf.json")).unwrap();
+        assert_eq!(conf["app"]["windows"][0]["backgroundColor"], "#151515", "the webview's");
+        assert!(include_str!("../../src/lib/platform.ts").contains(r##"MOBILE_BACKGROUND = "#151515""##), "the page's");
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

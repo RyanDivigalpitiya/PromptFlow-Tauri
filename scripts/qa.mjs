@@ -5036,6 +5036,34 @@ await vhDeskSide.waitForTimeout(450);
 const vhDS = await vhLook(vhDeskSide);
 await vhDeskSide.close();
 
+// ---- 14b · ⌘N on mobile (Phase 2 C11) ------------------------------------------------------
+// The app is one window on mobile (2.8): ⌘N is absent — no new_window (it is not even
+// registered there), no menu item carrying it (the iPad menu bar's new-scene group is
+// removed), and the page gives it no meaning of its own. With the caret in a row and with
+// nothing focused, it makes no node, types nothing and asks for no window (Q2.43).
+const nPage = await shellPage(TB_SNAPSHOT);
+await nPage.waitForTimeout(200);
+const N_MAKERS = ["new_window", "commit_new_node", "append_root", "append_child", "insert_sibling_after", "insert_new_node_relative"];
+const nLook = () =>
+  nPage.evaluate((makers) => ({
+    makers: window.__PF_QA_CALLS.filter((c) => makers.includes(c.cmd)).map((c) => c.cmd),
+    rows: document.querySelectorAll(".node-row").length,
+    setTexts: window.__PF_QA_CALLS.filter((c) => c.cmd === "set_text").length,
+    editorText: document.querySelector(".node-editor")?.textContent ?? null,
+  }), N_MAKERS);
+const nBefore = await nLook();
+await nPage.locator('.node-row[data-node-id="tb1"] .node-text-wrap').click();
+await nPage.waitForTimeout(120);
+await nPage.keyboard.press("Meta+n");
+await nPage.waitForTimeout(250);
+const nInRow = await nLook();
+await nPage.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null));
+await nPage.waitForTimeout(120);
+await nPage.keyboard.press("Meta+n");
+await nPage.waitForTimeout(250);
+const nNothing = await nLook();
+await nPage.close();
+
 const shellChecks = [
   ["shell: a mobile page reads its stamps — platform mobile, idiom pad — and is regular at 1024", shellStamps.platform === "mobile" && shellStamps.idiom === "pad" && shellStamps.width === "regular"],
   ["shell: data-width follows a live resize at the ±1 boundary — 699 compact, 700 regular, back to regular", shellAt699 === "compact" && shellAt700 === "regular" && shellBack === "regular"],
@@ -5122,6 +5150,8 @@ const shellChecks = [
   ["strip: …the same basis as the drag clamp: 0.6 × the body's own height", [vhTall, vhShort].every((l) => Math.abs(vhPx(l.maxH) - 0.6 * l.bodyH) <= 0.5)],
   ["strip: a mobile SIDEBAR is uncapped — the body's full height at 1024×1366 and at 1032×700 (attack-p2-0 M1)", [vhSideTall, vhSideShort].every((l) => l.sidebar && l.open && l.maxH === "none" && Math.abs(l.h - l.bodyH) <= 0.5)],
   ["strip: the desktop's strip (switcher on) keeps 60vh of the window, and its sidebar none (Q2.20, D)", !vhD.sidebar && vhD.open && Math.abs(vhPx(vhD.maxH) - 0.6 * vhD.innerH) <= 0.5 && vhDS.sidebar && vhDS.maxH === "none" && Math.abs(vhDS.h - vhDS.bodyH) <= 0.5],
+  // ⌘N (C11).
+  ["⌘N: on mobile it makes no node, types nothing and asks for no window — with the caret in a row and with nothing focused (Q2.43)", nInRow.makers.length === 0 && nNothing.makers.length === 0 && nInRow.rows === nBefore.rows && nNothing.rows === nBefore.rows && nInRow.editorText === "Some text" && nInRow.setTexts === 0],
   ["menu: the desktop's ⋯ and Templates still pop the native menus at the button's bottom-left; no in-app menu, no spec read; a right-click opens nothing and prevents nothing (Q2.41)", mDesktop.row.length === 1 && mDesktop.row[0].node === "mb1" && mEq(mDesktop.row[0].x, mDeskBtnRect.x) && mEq(mDesktop.row[0].y, mDeskBtnRect.y + mDeskBtnRect.height) && mDesktop.tpl.length === 1 && mEq(mDesktop.tpl[0].x, mDeskTplRect.x) && mEq(mDesktop.tpl[0].y, mDeskTplRect.y + mDeskTplRect.height) && mDesktop.specs === 0 && !mDesktop.inApp && mDesktop.ctxPrevented === false],
 ];
 
@@ -6877,6 +6907,7 @@ console.log("topbar  :", JSON.stringify({ tbPlain, tbWc, tbWcMidBurst, tbWcAfter
 console.log("dock2   :", JSON.stringify({ plWide, plNarrow, plNoAnimSeen, plNoAnimAfter, plBack, plStored, plSw, plPh, plCap760, plCap700, plCap1600, plD, plDeskStored }));
 console.log("settings:", JSON.stringify({ stMobile, stAt600, stAt375, stD }));
 console.log("strip   :", JSON.stringify({ vhTall, vhShort, vhSideTall, vhSideShort, vhD, vhDS }));
+console.log("cmd-n   :", JSON.stringify({ nBefore, nInRow, nNothing }));
 console.log("menu    :", JSON.stringify({ mBullet, mBulletSpec, mToggled, mPrompt: mPrompt.rows, mLine: mLine.rows, mTpl, mTplRect, mTplCalls, mTplOpened, mRest, mHover, mLeft, mReduced, mReducedHover, mPhantom, mAfterPhantom, mCopied, mClosing, mAfterEsc, mAfterKey, mOutside, mScrolled, mResized, mCtx, mCtxAt, mCtxEditor, mSelBefore, mSelAtOpen, mSelEsc, mApplied, mAsk, mAskCancel, mAskDone, mScaled, mScaledTpl, mPopOpen, mPopAfterPhantom, mNative, mDesktop }));
 console.log("undo    :", JSON.stringify(zKeys));
 console.log("ask     :", JSON.stringify({ askCaretBefore, askDeleteLook, askKeys, askAfterEscape, askAfterCancel, askAfterScrim, askAfterConfirm, askDiscardLook, askDiscardEscape, askDiscardAgain, askDiscarded, askHoldLook, askHoldClick, askHoldDragged, askHoldMid, askHoldDone, askPluginCalls, askDesktop }));
