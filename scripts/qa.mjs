@@ -5235,6 +5235,24 @@ await pvPage.waitForSelector(".tpl-sheet");
 await pvPage.evaluate(() => document.documentElement.style.setProperty("--pf-vh", "500px"));
 await shellFrames(pvPage);
 const pvIos = await pvLook(pvPage);
+// V0: a resize can report a height the frame then leaves, with no resize after it (the
+// simulator's F8 fired its resize at 1344 and settled at 1324 ~20 ms later). The page reads
+// the height again a frame after the resize and once it has rested, so the later height
+// lands with no event of its own — as do the visible box's vars (--pf-vv-top / --pf-vv-h).
+const pvLate = await pvPage.evaluate(async () => {
+  const root = document.documentElement;
+  const vars = () => ({ vh: root.style.getPropertyValue("--pf-vh"), vvTop: root.style.getPropertyValue("--pf-vv-top"), vvH: root.style.getPropertyValue("--pf-vv-h") });
+  let h = 777;
+  Object.defineProperty(window, "innerHeight", { configurable: true, get: () => h });
+  window.dispatchEvent(new Event("resize"));
+  const atResize = vars();
+  h = 757;
+  await new Promise((r) => setTimeout(r, 400));
+  const after = vars();
+  const maxH = getComputedStyle(document.querySelector(".focus-pane-shell")).maxHeight;
+  delete window.innerHeight;
+  return { atResize, after, maxH, vvH: Math.round(visualViewport.height) };
+});
 await pvPage.close();
 const pvDesk = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
 pvDesk.on("pageerror", (e) => errors.push(String(e)));
@@ -5382,6 +5400,7 @@ const shellChecks = [
   ["vh: mobile keeps --pf-vh at the page's own height — 1366 at load, 800 after the resize", pvLoad.pfVh === "1366px" && pvLoad.innerH === 1366 && pvResized.pfVh === "800px" && pvResized.innerH === 800],
   ["vh: the strip's cap and the template sheet read it, not 100vh — a page 500 tall where 100vh says 800: the cap 0.6 × (500 − 44), the sheet 500 − 88", Math.abs(parseFloat(pvIos.maxH) - 0.6 * (500 - 44)) <= 0.5 && Math.abs(pvIos.sheetH - (500 - 88)) <= 0.5],
   ["vh: the desktop sets no --pf-vh, and its template sheet keeps 100vh (min(760 − 88, 52em))", pvD.pfVh === "" && Math.abs(pvD.sheetH - Math.min(760 - 88, 52 * pvD.sheetEm)) <= 0.5],
+  ["vh: a resize that reports a height the frame then leaves, with no resize after it, still lands — --pf-vh and the strip's cap follow the later height within the rest; the visible box's vars are kept beside it (V0)", pvLate.atResize.vh === "777px" && pvLate.after.vh === "757px" && Math.abs(parseFloat(pvLate.maxH) - 0.6 * (757 - 44)) <= 0.5 && pvLate.after.vvTop === "0px" && pvLate.after.vvH === `${pvLate.vvH}px`],
   ["gear: mobile's Settings gear asks for its text form (U+2699 U+FE0E), the desktop's is the bare U+2699", JSON.stringify(gearMobile) === '["2699","fe0e"]' && JSON.stringify(gearDesk) === '["2699"]'],
   ["menu: the desktop's ⋯ and Templates still pop the native menus at the button's bottom-left; no in-app menu, no spec read; a right-click opens nothing and prevents nothing (Q2.41)", mDesktop.row.length === 1 && mDesktop.row[0].node === "mb1" && mEq(mDesktop.row[0].x, mDeskBtnRect.x) && mEq(mDesktop.row[0].y, mDeskBtnRect.y + mDeskBtnRect.height) && mDesktop.tpl.length === 1 && mEq(mDesktop.tpl[0].x, mDeskTplRect.x) && mEq(mDesktop.tpl[0].y, mDeskTplRect.y + mDeskTplRect.height) && mDesktop.specs === 0 && !mDesktop.inApp && mDesktop.ctxPrevented === false],
 ];
@@ -7139,7 +7158,7 @@ console.log("dock2   :", JSON.stringify({ plWide, plNarrow, plNoAnimSeen, plNoAn
 console.log("settings:", JSON.stringify({ stMobile, stAt600, stAt375, stD }));
 console.log("strip   :", JSON.stringify({ vhTall, vhShort, vhSideTall, vhSideShort, vhD, vhDS }));
 console.log("cmd-n   :", JSON.stringify({ nBefore, nInRow, nNothing }));
-console.log("pf-vh   :", JSON.stringify({ pvLoad, pvResized, pvIos, pvD }));
+console.log("pf-vh   :", JSON.stringify({ pvLoad, pvResized, pvIos, pvLate, pvD }));
 console.log("gear    :", JSON.stringify({ gearMobile, gearDesk }));
 console.log("sizes   :", JSON.stringify({ swSummary, desktop: { sidebar: swD.sidebar, shell: swD.shell.w, outline: swD.outline.left, bar: [swD.bar.padLeft, swD.bar.padRight] } }));
 console.log("menu    :", JSON.stringify({ mBullet, mBulletSpec, mToggled, mPrompt: mPrompt.rows, mLine: mLine.rows, mTpl, mTplRect, mTplCalls, mTplOpened, mRest, mHover, mLeft, mReduced, mReducedHover, mPhantom, mAfterPhantom, mCopied, mClosing, mAfterEsc, mAfterKey, mOutside, mScrolled, mResized, mCtx, mCtxAt, mCtxEditor, mSelBefore, mSelAtOpen, mSelEsc, mApplied, mAsk, mAskCancel, mAskDone, mScaled, mScaledTpl, mPopOpen, mPopAfterPhantom, mNative, mDesktop }));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { barPressKeepsCaret, keepCaretOnBarPress, RESIZE_SETTLE_MS, viewportHeightCss, wcLeftCss } from "./windowChrome";
+import { barPressKeepsCaret, keepCaretOnBarPress, RESIZE_SETTLE_MS, viewportHeightCss, visibleBoxOf, wcLeftCss } from "./windowChrome";
 
 /** A press target that answers `closest` the way a DOM element would: `control` is the
  * selector-matching ancestor it sits in, if any. */
@@ -69,5 +69,20 @@ describe("the page's height (--pf-vh)", () => {
   it("is 0 for a height that is not one, never NaN", () => {
     expect(viewportHeightCss(Number.NaN)).toBe("0px");
     expect(viewportHeightCss(-5)).toBe("0px");
+  });
+});
+
+describe("the visible part of the page (attack-p2-1 m2)", () => {
+  it("is the visual viewport, above the shortcuts bar or the keyboard", () => {
+    expect(visibleBoxOf({ offsetLeft: 0, offsetTop: 0, width: 1032, height: 1273 }, 1032, 1324)).toEqual({ left: 0, top: 0, width: 1032, height: 1273 });
+    expect(visibleBoxOf({ offsetLeft: 0, offsetTop: 120, width: 1032, height: 700 }, 1032, 1324)).toEqual({ left: 0, top: 120, width: 1032, height: 700 });
+  });
+
+  it("is the whole window where there is no visual viewport, or it answers nothing usable", () => {
+    const whole = { left: 0, top: 0, width: 800, height: 600 };
+    expect(visibleBoxOf(null, 800, 600)).toEqual(whole);
+    expect(visibleBoxOf(undefined, 800, 600)).toEqual(whole);
+    expect(visibleBoxOf({ offsetLeft: 0, offsetTop: 0, width: 0, height: 600 }, 800, 600)).toEqual(whole);
+    expect(visibleBoxOf({ offsetLeft: 0, offsetTop: Number.NaN, width: 800, height: 600 }, 800, 600)).toEqual(whole);
   });
 });

@@ -23,7 +23,8 @@
 #       760, 700, 699 and 600 wide, 600×700 and 1032×700, then back (spike F8, the debug-only
 #       viewport hook — iPadOS windowed mode cannot be entered or resized unattended): the
 #       sidebar from 700 up with the outline ≥ 420, the strip below under the TopBar, the
-#       strip's cap 0.6 × (the page − 44), and the editor's caret and text through every switch;
+#       strip's cap 0.6 × (the page − 44) — polled until it settles (V0) —, and the editor's caret
+#       and text through every switch;
 #   S3  the Templates menu (right-aligned, ending "New Template…"), New Template… opens the
 #       sheet, Escape closes it;
 #   S4  a template's Delete… asks (the Hold To Confirm Button): Cancel deletes nothing; a held
@@ -431,8 +432,16 @@ body() {
       [ "$(dj '(.shell.outlineRect.y - .shell.shellRect.y - .shell.shellRect.h) | fabs <= 1')" = true ] || fail "S2: at $w the outline ($(djc .shell.outlineRect)) is not under the strip ($(djc .shell.shellRect))"
       # The strip's cap on the drag clamp's basis: 0.6 × (the PAGE − the TopBar), the page
       # being innerHeight, never 100vh (on iOS that is the frame, safe-area insets included).
-      python3 -c "import sys; sys.exit(0 if abs(float('$(dj .shell.shellMaxH)'.rstrip('px')) - 0.6 * ($(dj .h) - 44)) <= 0.5 else 1)" \
-        || fail "S2: at ${w}×$(dj .h) the strip's cap is $(dj .shell.shellMaxH), not 0.6 × ($(dj .h) − 44) (100vh here is $(dj .shell.vh100))"
+      # Polled until it holds (V0): a frame change can fire its resize with a height the
+      # frame then leaves, and the page reads the height again a frame later and once the
+      # resize has rested — a cap still stale after 5 s is the bug, not the timing.
+      local cap_ok='((.shell.shellMaxH | rtrimstr("px") | tonumber) - 0.6 * (.h - 44)) | fabs <= 0.5' cap_end
+      cap_end=$(( $(date +%s) + 5 ))
+      until jq -e "$cap_ok" "$BASE/dom.json" >/dev/null 2>&1; do
+        [ "$(date +%s)" -ge "$cap_end" ] && fail "S2: at ${w}×$(dj .h) the strip's cap is still $(dj .shell.shellMaxH) after 5 s, not 0.6 × ($(dj .h) − 44) (100vh here is $(dj .shell.vh100))"
+        sleep 0.4
+        dump
+      done
     fi
     note "  at ${w}×$(dj .h): the $(dj .shell.layout), shell $(djc .shell.shellRect), outline $(djc .shell.outlineRect), cap $(dj .shell.shellMaxH), 100vh = $(dj .shell.vh100)px"
   }

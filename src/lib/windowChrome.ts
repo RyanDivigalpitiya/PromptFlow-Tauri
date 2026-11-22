@@ -17,7 +17,17 @@ import type { ChromeInsets } from "./types";
  *   1324px page; the Phase 2 check found it). So `--pf-vh` on `<html>` carries the page's
  *   own height, `innerHeight`, set before the first render and again in every `resize`
  *   (before that frame's layout), and the mobile CSS that sizes by the window's height
- *   reads it (the focus pane's strip cap, the template sheet).
+ *   reads it (the focus pane's strip cap, the template sheet). A `resize` is not the last
+ *   word: iOS can fire it mid-change with a height the frame then leaves (the Phase 2
+ *   check caught a 1344 that settled at 1324 ~20 ms later, with no resize after it — V0),
+ *   so the height is read AGAIN a frame after every resize and once the resize has rested
+ *   (`RESIZE_SETTLE_MS`), and on the visual viewport's own resize and an orientation
+ *   change — every read writes only a changed value.
+ * - **The visible part of the page.** The iPadOS shortcuts bar and the soft keyboard cover
+ *   the bottom of the page without changing `innerHeight`: only the VISUAL viewport shrinks
+ *   (attack-p2-1 m2). `visibleViewport()` answers it for placement in JS (the in-app menus),
+ *   and `--pf-vv-top` / `--pf-vv-h` carry it for CSS (the ask's scrim), kept by the same
+ *   reads.
  * - **A press on the bare strip keeps the caret.** On the desktop tauri's drag.js claims a
  *   press on `data-tauri-drag-region` (it prevents the mousedown's default, which is what
  *   keeps the editor focused, then drags the window). Mobile has no window to drag and no
@@ -63,17 +73,71 @@ export function viewportHeightCss(innerHeight: number): string {
   return `${Number.isFinite(innerHeight) && innerHeight > 0 ? Math.round(innerHeight) : 0}px`;
 }
 
-/** Keep `--pf-vh` and `--pf-wc-left` current, from `main.tsx` before the first render
- * (mobile only: `caps.layoutViewportHeight`, `caps.windowChromeInsets`). The desktop gets
- * no property and no listener. */
+/** The part of the page the user can see, in the page's own (layout viewport) px: the
+ * visual viewport where there is one — above the shortcuts bar or the soft keyboard on iOS —
+ * else the whole window. */
+export interface VisibleBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** The visible box from a `visualViewport` (or none) and the window's size. Pure: a viewport
+ * that answers nothing usable is the whole window. */
+export function visibleBoxOf(
+  vv: { offsetLeft: number; offsetTop: number; width: number; height: number } | null | undefined,
+  innerWidth: number,
+  innerHeight: number,
+): VisibleBox {
+  const whole = { left: 0, top: 0, width: innerWidth, height: innerHeight };
+  if (!vv) return whole;
+  const ok = [vv.offsetLeft, vv.offsetTop, vv.width, vv.height].every(Number.isFinite) && vv.width > 0 && vv.height > 0;
+  return ok ? { left: vv.offsetLeft, top: vv.offsetTop, width: vv.width, height: vv.height } : whole;
+}
+
+/** The visible part of the page now (see `visibleBoxOf`). */
+export function visibleViewport(): VisibleBox {
+  if (typeof window === "undefined") return { left: 0, top: 0, width: 0, height: 0 };
+  return visibleBoxOf(window.visualViewport, window.innerWidth, window.innerHeight);
+}
+
+/** Keep `--pf-vh`, `--pf-vv-top` / `--pf-vv-h` and `--pf-wc-left` current, from `main.tsx`
+ * before the first render (mobile only: `caps.layoutViewportHeight`,
+ * `caps.windowChromeInsets`). The desktop gets no property and no listener. */
 export function installWindowChrome(): void {
   if (installed || typeof window === "undefined") return;
   installed = true;
   const root = document.documentElement;
   if (caps.layoutViewportHeight) {
-    const keepHeight = () => root.style.setProperty("--pf-vh", viewportHeightCss(window.innerHeight));
+    const set = (name: string, value: string) => {
+      if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
+    };
+    const keepHeight = () => {
+      set("--pf-vh", viewportHeightCss(window.innerHeight));
+      const v = visibleViewport();
+      set("--pf-vv-top", `${Math.round(v.top)}px`);
+      set("--pf-vv-h", viewportHeightCss(v.height));
+    };
     keepHeight();
-    window.addEventListener("resize", keepHeight);
+    // Read again a frame after the resize and once it has rested (V0): a resize can report
+    // a height the frame then leaves, with no resize after it.
+    let frame = 0;
+    let rest: ReturnType<typeof setTimeout> | null = null;
+    const onResize = () => {
+      keepHeight();
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(keepHeight);
+      if (rest !== null) clearTimeout(rest);
+      rest = setTimeout(() => {
+        rest = null;
+        keepHeight();
+      }, RESIZE_SETTLE_MS);
+    };
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    window.visualViewport?.addEventListener("resize", onResize);
+    window.visualViewport?.addEventListener("scroll", keepHeight);
   }
   if (!caps.windowChromeInsets) return;
   let asked = 0;
