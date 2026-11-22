@@ -5247,6 +5247,24 @@ await pvDesk.waitForTimeout(150);
 const pvD = await pvLook(pvDesk);
 await pvDesk.close();
 
+// ---- 14b · the Settings gear as text on mobile (found in the Phase 2 check's shots) ------
+// iOS draws a bare ⚙ as the colour emoji — a metal cog among the TopBar's line icons — so
+// mobile asks for the text gear with U+FE0E (caps.textGlyphSelector). The Mac's WebKit draws
+// the bare one as text already, and the selector would change its font: the desktop keeps
+// the bare gear.
+const gearOf = (pg) =>
+  pg.evaluate(() => [...(document.querySelector('.topbar .bar-btn[title="Settings"]')?.textContent ?? "")].map((c) => c.codePointAt(0).toString(16)));
+const gearPage = await shellPage(TB_SNAPSHOT);
+const gearMobile = await gearOf(gearPage);
+await gearPage.close();
+const gearDeskPage = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+gearDeskPage.on("pageerror", (e) => errors.push(String(e)));
+await gearDeskPage.addInitScript(tauriStub, TB_SNAPSHOT);
+await gearDeskPage.goto(URL_, { waitUntil: "domcontentloaded" });
+await gearDeskPage.waitForSelector(".node-row", { timeout: 15000 });
+const gearDesk = await gearOf(gearDeskPage);
+await gearDeskPage.close();
+
 const swSummary = swSweep.map((s) => ({
   size: `${s.w}x${s.h}${s.idiom ? "-" + s.idiom : ""}`,
   sidebar: s.look.sidebar,
@@ -5364,6 +5382,7 @@ const shellChecks = [
   ["vh: mobile keeps --pf-vh at the page's own height — 1366 at load, 800 after the resize", pvLoad.pfVh === "1366px" && pvLoad.innerH === 1366 && pvResized.pfVh === "800px" && pvResized.innerH === 800],
   ["vh: the strip's cap and the template sheet read it, not 100vh — a page 500 tall where 100vh says 800: the cap 0.6 × (500 − 44), the sheet 500 − 88", Math.abs(parseFloat(pvIos.maxH) - 0.6 * (500 - 44)) <= 0.5 && Math.abs(pvIos.sheetH - (500 - 88)) <= 0.5],
   ["vh: the desktop sets no --pf-vh, and its template sheet keeps 100vh (min(760 − 88, 52em))", pvD.pfVh === "" && Math.abs(pvD.sheetH - Math.min(760 - 88, 52 * pvD.sheetEm)) <= 0.5],
+  ["gear: mobile's Settings gear asks for its text form (U+2699 U+FE0E), the desktop's is the bare U+2699", JSON.stringify(gearMobile) === '["2699","fe0e"]' && JSON.stringify(gearDesk) === '["2699"]'],
   ["menu: the desktop's ⋯ and Templates still pop the native menus at the button's bottom-left; no in-app menu, no spec read; a right-click opens nothing and prevents nothing (Q2.41)", mDesktop.row.length === 1 && mDesktop.row[0].node === "mb1" && mEq(mDesktop.row[0].x, mDeskBtnRect.x) && mEq(mDesktop.row[0].y, mDeskBtnRect.y + mDeskBtnRect.height) && mDesktop.tpl.length === 1 && mEq(mDesktop.tpl[0].x, mDeskTplRect.x) && mEq(mDesktop.tpl[0].y, mDeskTplRect.y + mDeskTplRect.height) && mDesktop.specs === 0 && !mDesktop.inApp && mDesktop.ctxPrevented === false],
 ];
 
@@ -7121,6 +7140,7 @@ console.log("settings:", JSON.stringify({ stMobile, stAt600, stAt375, stD }));
 console.log("strip   :", JSON.stringify({ vhTall, vhShort, vhSideTall, vhSideShort, vhD, vhDS }));
 console.log("cmd-n   :", JSON.stringify({ nBefore, nInRow, nNothing }));
 console.log("pf-vh   :", JSON.stringify({ pvLoad, pvResized, pvIos, pvD }));
+console.log("gear    :", JSON.stringify({ gearMobile, gearDesk }));
 console.log("sizes   :", JSON.stringify({ swSummary, desktop: { sidebar: swD.sidebar, shell: swD.shell.w, outline: swD.outline.left, bar: [swD.bar.padLeft, swD.bar.padRight] } }));
 console.log("menu    :", JSON.stringify({ mBullet, mBulletSpec, mToggled, mPrompt: mPrompt.rows, mLine: mLine.rows, mTpl, mTplRect, mTplCalls, mTplOpened, mRest, mHover, mLeft, mReduced, mReducedHover, mPhantom, mAfterPhantom, mCopied, mClosing, mAfterEsc, mAfterKey, mOutside, mScrolled, mResized, mCtx, mCtxAt, mCtxEditor, mSelBefore, mSelAtOpen, mSelEsc, mApplied, mAsk, mAskCancel, mAskDone, mScaled, mScaledTpl, mPopOpen, mPopAfterPhantom, mNative, mDesktop }));
 console.log("undo    :", JSON.stringify(zKeys));

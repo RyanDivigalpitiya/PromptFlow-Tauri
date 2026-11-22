@@ -310,7 +310,10 @@ export function TopBar() {
           onClick={() => useSettings.getState().openSettings(true)}
           title="Settings"
         >
-          ⚙
+          {/* iOS draws a bare ⚙ as the colour emoji, a metal cog among the TopBar's line
+              icons (the Phase 2 check's shots); U+FE0E asks for the text gear there. The
+              Mac's WebKit draws the bare one as text already, and FE0E would change its font. */}
+          {caps.textGlyphSelector ? "\u2699\uFE0E" : "\u2699"}
         </button>
       </div>
     </div>

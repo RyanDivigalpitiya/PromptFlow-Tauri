@@ -82,6 +82,7 @@ describe("outside a page (no stamp)", () => {
         caps.contextRowMenu ||
         caps.windowChromeInsets ||
         caps.layoutViewportHeight ||
+        caps.textGlyphSelector ||
         caps.pointerWatch,
     ).toBe(false);
     expect(Object.isFrozen(caps)).toBe(true);

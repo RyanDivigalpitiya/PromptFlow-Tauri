@@ -64,6 +64,10 @@ export const caps: Readonly<{
   /** `100vh` is not the page's height (iOS: it is the WKWebView's frame, safe-area insets
    * included), so `--pf-vh` on `<html>` carries the page's own (`innerHeight`). */
   layoutViewportHeight: boolean;
+  /** A symbol the system draws as a colour emoji unless asked for text (iOS: ⚙) carries
+   * U+FE0E. The Mac's WebKit draws them as text already, and the selector would change the
+   * font it picks. */
+  textGlyphSelector: boolean;
   /** `<html data-pointer>` follows the last press's pointer kind. */
   pointerWatch: boolean;
 }> = Object.freeze({
@@ -80,6 +84,7 @@ export const caps: Readonly<{
   contextRowMenu: mobile,
   windowChromeInsets: mobile,
   layoutViewportHeight: mobile,
+  textGlyphSelector: mobile,
   pointerWatch: mobile,
 });
 
