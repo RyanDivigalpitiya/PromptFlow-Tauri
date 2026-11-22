@@ -29,7 +29,14 @@
   opacity: 0.5;
 }
 /* `touch-none select-none` while it demands a hold. PromptFlow: and no iOS long-press
-   callout, which would land on a finger held for the countdown and cancel it. */
+   callout, which would land on a finger held for the countdown and cancel it.
+   `touch-none` is the Design System's, and a held FINGER needs it: no finger is still for
+   three seconds, and with `touch-action: auto` a drift of a few points can be taken by iOS
+   for a pan (the scrim's scroll, the web view's bounce), which fires a pointercancel — and
+   the hook ends a hold on pointercancel. With it, only the hook's own drag-away test can end
+   the hold. It is the one touch-action Phase 2 sets — a deviation from design-p2 §8.1's
+   "no touch-action anywhere", recorded in CLAUDE.md (V3); the button is no Phase 10
+   element (qa G19 holds). */
 .sds-hold-armed {
   touch-action: none;
   user-select: none;

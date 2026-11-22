@@ -3848,7 +3848,7 @@ await pm.evaluate(() => {
   window.__PF_QA_SYNC_CONFIG = { ...window.__PF_QA_SYNC_CONFIG, phase: "joined" };
   window.__PF_QA_EVENT("sync://config", null);
 });
-await pm.locator(".topbar .bar-btn", { hasText: "⚙" }).click();
+await pm.locator('.topbar .bar-btn[title="Settings"]').click();
 await pm.waitForSelector(".settings-panel", { timeout: 5000 });
 await pm.waitForTimeout(150);
 const mobileNoIdFootnote = await (async () => {
@@ -5496,15 +5496,34 @@ await pvDesk.waitForTimeout(150);
 const pvD = await pvLook(pvDesk);
 await pvDesk.close();
 
-// ---- 14b · the Settings gear as text on mobile (found in the Phase 2 check's shots) ------
-// iOS draws a bare ⚙ as the colour emoji — a metal cog among the TopBar's line icons — so
-// mobile asks for the text gear with U+FE0E (caps.textGlyphSelector). The Mac's WebKit draws
-// the bare one as text already, and the selector would change its font: the desktop keeps
-// the bare gear.
+// ---- 14b · the Settings gear on mobile (found in the Phase 2 check's shots) ---------------
+// iOS draws a bare ⚙ as the colour emoji — a metal cog among the TopBar's line icons — and its
+// text form (U+FE0E) came out smaller and lower than its neighbours (V5), so mobile DRAWS its
+// gear (caps.drawnGear): an SVG on the neighbours' 14-unit grid. Measured against the
+// Templates icon beside it: the same box, the same centre line, at the default font and at
+// ⌘+ (the TopBar's scale). The Mac keeps the bare U+2699 text it always had.
 const gearOf = (pg) =>
-  pg.evaluate(() => [...(document.querySelector('.topbar .bar-btn[title="Settings"]')?.textContent ?? "")].map((c) => c.codePointAt(0).toString(16)));
+  pg.evaluate(() => {
+    const btn = document.querySelector('.topbar .bar-btn[title="Settings"]');
+    const svg = btn?.querySelector("svg");
+    const nb = document.querySelector('.topbar .bar-btn[aria-label="Templates"] svg');
+    const box = (el) => {
+      const r = el.getBoundingClientRect();
+      return { w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10, cy: Math.round((r.top + r.height / 2) * 10) / 10, cx: Math.round((r.left + r.width / 2) * 10) / 10 };
+    };
+    return {
+      text: [...(btn?.textContent ?? "")].map((c) => c.codePointAt(0).toString(16)),
+      svg: svg ? { ...box(svg), stroke: getComputedStyle(svg.querySelector("path")).strokeWidth, color: getComputedStyle(svg).color } : null,
+      neighbour: nb ? { ...box(nb), color: getComputedStyle(nb).color } : null,
+      btn: btn ? box(btn) : null,
+    };
+  });
 const gearPage = await shellPage(TB_SNAPSHOT);
 const gearMobile = await gearOf(gearPage);
+await gearPage.locator(".topbar-right").screenshot({ path: `${OUT}/shell-topbar-gear.png` });
+for (let i = 0; i < 8; i++) await gearPage.keyboard.press("Meta+=");
+await gearPage.waitForTimeout(150);
+const gearMobileBig = await gearOf(gearPage);
 await gearPage.close();
 const gearDeskPage = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
 gearDeskPage.on("pageerror", (e) => errors.push(String(e)));
@@ -5807,7 +5826,7 @@ const shellChecks = [
   ["vh: the strip's cap and the template sheet read it, not 100vh — a page 500 tall where 100vh says 800: the cap 0.6 × (500 − 44), the sheet 500 − 88", Math.abs(parseFloat(pvIos.maxH) - 0.6 * (500 - 44)) <= 0.5 && Math.abs(pvIos.sheetH - (500 - 88)) <= 0.5],
   ["vh: the desktop sets no --pf-vh, and its template sheet keeps 100vh (min(760 − 88, 52em))", pvD.pfVh === "" && Math.abs(pvD.sheetH - Math.min(760 - 88, 52 * pvD.sheetEm)) <= 0.5],
   ["vh: a resize that reports a height the frame then leaves, with no resize after it, still lands — --pf-vh and the strip's cap follow the later height within the rest; the visible box's vars are kept beside it (V0)", pvLate.atResize.vh === "777px" && pvLate.after.vh === "757px" && Math.abs(parseFloat(pvLate.maxH) - 0.6 * (757 - 44)) <= 0.5 && pvLate.after.vvTop === "0px" && pvLate.after.vvH === `${pvLate.vvH}px`],
-  ["gear: mobile's Settings gear asks for its text form (U+2699 U+FE0E), the desktop's is the bare U+2699", JSON.stringify(gearMobile) === '["2699","fe0e"]' && JSON.stringify(gearDesk) === '["2699"]'],
+  ["gear: mobile's Settings gear is DRAWN on its neighbours' grid — the Templates icon's box exactly and its centre line, its stroke and colour — at the default font and at ⌘+ (V5); the desktop's is the bare U+2699 text it always was", [gearMobile, gearMobileBig].every((g) => g.text.length === 0 && g.svg && g.neighbour && g.svg.w === g.neighbour.w && g.svg.h === g.neighbour.h && Math.abs(g.svg.cy - g.neighbour.cy) <= 0.5 && g.svg.stroke === "1.1px" && g.svg.color === g.neighbour.color) && gearMobileBig.svg.w > gearMobile.svg.w && JSON.stringify(gearDesk.text) === '["2699"]' && gearDesk.svg === null],
   ["menu: a ⋯ still waiting for its rows (the store's lock held) is CANCELLED by a press on another row, a key, a scroll, or a second press on it — no menu ever appears late; the press's caret lands (M4, attack-p2-1 m7)", mPendPress.panels === 0 && !mPendPress.look.open && mPendPress.look.active.node === "mb2" && mPendKey === 0 && mPendScroll === 0 && mPendTwice === 0],
   ["menu: …untouched, it shows ONE inert \"Loading…\" row after 150ms, and the rows fill that same panel when they come (M4, m7)", JSON.stringify(mLoading?.rows) === '[["Loading…","true","unavailable"]]' && mFilled.look.open && mRowsOf(mFilled.look) === '["Zoom In","Copy","—","Delete"]' && mFilled.same && mFilled.panels === 1],
   ["menu: …and a press elsewhere while it says \"Loading…\" closes it for good (M4)", mPendShown.panels === 1 && !mPendShown.look.open],
@@ -7572,7 +7591,7 @@ console.log("cmd-n   :", JSON.stringify({ nBefore, nInRow, nNothing }));
 console.log("menu z  :", JSON.stringify({ zmFree, zmAsk, zmSheet, zmAfter }));
 console.log("ask fit :", JSON.stringify({ fitCases, fitKeyboard, fitShort, fitVvMenu }));
 console.log("pf-vh   :", JSON.stringify({ pvLoad, pvResized, pvIos, pvLate, pvD }));
-console.log("gear    :", JSON.stringify({ gearMobile, gearDesk }));
+console.log("gear    :", JSON.stringify({ gearMobile, gearMobileBig, gearDesk }));
 console.log("sizes   :", JSON.stringify({ swSummary, desktop: { sidebar: swD.sidebar, shell: swD.shell.w, outline: swD.outline.left, bar: [swD.bar.padLeft, swD.bar.padRight] } }));
 console.log("menu    :", JSON.stringify({ mBullet, mBulletSpec, mToggled, mPrompt: mPrompt.rows, mLine: mLine.rows, mTpl, mTplRect, mTplCalls, mTplOpened, mRest, mHover, mLeft, mReduced, mReducedHover, mPhantom, mAfterPhantom, mCopied, mClosing, mAfterEsc, mAfterKey, mOutside, mScrolled, mResized, mCtx, mCtxAt, mCtxEditor, mSelBefore, mSelAtOpen, mSelEsc, mApplied, mAsk, mAskCancel, mAskDone, mScaled, mScaledTpl, mPopOpen, mPopAfterPhantom, mNative, mPendPress, mPendKey, mPendScroll, mPendTwice, mLoading, mFilled, mPendShown, mChord, mDeleted, mDesktop }));
 console.log("undo    :", JSON.stringify(zKeys));

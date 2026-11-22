@@ -156,6 +156,31 @@ function TemplatesGlyph({ size }: { size: number }) {
   );
 }
 
+/** The Settings gear on mobile (V5): drawn on the same 14-unit grid, stroke and box as its
+ * neighbours, so it matches their size and sits on their line. The ⚙ glyph cannot: iOS draws
+ * a bare one as the colour emoji, and its text form (U+FE0E) falls back to a font whose ink
+ * came out ~18px against the neighbours' 22–24 and 1.5pt low (the Phase 2 check's shots) —
+ * and qa's WebKit picks another font again, so no nudge could be tuned in both. Eight teeth
+ * and a ring, outlined like the Templates page beside it. */
+function GearGlyph({ size }: { size: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 14 14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M5.79 2.93 L6.03 1.49 L7.97 1.49 L8.21 2.93 L9.03 3.27 L10.21 2.41 L11.59 3.79 L10.73 4.97 L11.07 5.79 L12.51 6.03 L12.51 7.97 L11.07 8.21 L10.73 9.03 L11.59 10.21 L10.21 11.59 L9.03 10.73 L8.21 11.07 L7.97 12.51 L6.03 12.51 L5.79 11.07 L4.97 10.73 L3.79 11.59 L2.41 10.21 L3.27 9.03 L2.93 8.21 L1.49 7.97 L1.49 6.03 L2.93 5.79 L3.27 4.97 L2.41 3.79 L3.79 2.41 L4.97 3.27 Z" />
+      <circle cx="7" cy="7" r="1.75" />
+    </svg>
+  );
+}
+
 /** The window chrome strip: nav back/forward/home, the drill title, hide-completed.
  * Chrome-less: no background or divider — it reads as part of the content area,
  * with the traffic lights vertically centered on the same line (trafficLightPosition).
@@ -310,10 +335,9 @@ export function TopBar() {
           onClick={() => useSettings.getState().openSettings(true)}
           title="Settings"
         >
-          {/* iOS draws a bare ⚙ as the colour emoji, a metal cog among the TopBar's line
-              icons (the Phase 2 check's shots); U+FE0E asks for the text gear there. The
-              Mac's WebKit draws the bare one as text already, and FE0E would change its font. */}
-          {caps.textGlyphSelector ? "\u2699\uFE0E" : "\u2699"}
+          {/* Mobile draws its gear (GearGlyph, V5); the Mac keeps the bare ⚙, which its WebKit
+              draws as text, exactly as before. */}
+          {caps.drawnGear ? <GearGlyph size={14 * ts} /> : "\u2699"}
         </button>
       </div>
     </div>

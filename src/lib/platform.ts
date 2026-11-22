@@ -64,10 +64,10 @@ export const caps: Readonly<{
   /** `100vh` is not the page's height (iOS: it is the WKWebView's frame, safe-area insets
    * included), so `--pf-vh` on `<html>` carries the page's own (`innerHeight`). */
   layoutViewportHeight: boolean;
-  /** A symbol the system draws as a colour emoji unless asked for text (iOS: ⚙) carries
-   * U+FE0E. The Mac's WebKit draws them as text already, and the selector would change the
-   * font it picks. */
-  textGlyphSelector: boolean;
+  /** The TopBar's Settings gear is drawn (an SVG on its neighbours' 14-unit grid), not the
+   * ⚙ glyph: iOS draws a bare ⚙ as the colour emoji, and its text form falls back to a font
+   * smaller and lower than the neighbour icons (V5). The Mac keeps its text ⚙. */
+  drawnGear: boolean;
   /** `<html data-pointer>` follows the last press's pointer kind. */
   pointerWatch: boolean;
 }> = Object.freeze({
@@ -84,7 +84,7 @@ export const caps: Readonly<{
   contextRowMenu: mobile,
   windowChromeInsets: mobile,
   layoutViewportHeight: mobile,
-  textGlyphSelector: mobile,
+  drawnGear: mobile,
   pointerWatch: mobile,
 });
 
