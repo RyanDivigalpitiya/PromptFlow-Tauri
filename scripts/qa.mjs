@@ -3940,6 +3940,104 @@ const gapAfter = await fgp.evaluate(() => {
 });
 await fgp.close();
 
+// ---- 14b. Mobile shell (Phase 2): the platform module at iPad sizes -------------------
+// Phase 2's mobile pages. `shellPage` is `mobilePage`'s proven route rewrite (attack-p2-0
+// N4) stamping what the pf-platform plugin stamps on a real device — `<html
+// data-platform="mobile" data-idiom="pad|phone">` — over a JOINED store, so the outline
+// shows (no pairing card). Not Playwright's isMobile/hasTouch: the iPad's trackpad is a
+// mouse. Later Phase 2 steps add their checks to this section (the in-app menus, the
+// dock by width, Settings, the TopBar); its checks are `shellChecks`.
+const SHELL_JOINED = { url: "http://127.0.0.1:47011", accessClientId: "", enabled: true, hasBearer: true, hasAccessSecret: false, deviceId: "d", mode: "join", phase: "joined", attention: null, canSeed: false, canPair: true, canCopyPairing: false };
+const shellPage = async (snapshot, { width = 1024, height = 1366, idiom = "pad", init = () => {} } = {}) => {
+  const p = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark" });
+  p.on("pageerror", (e) => errors.push(String(e)));
+  p.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  await p.route(URL_ + "/", async (route) => {
+    const res = await route.fetch();
+    const stamp = idiom ? ` data-platform="mobile" data-idiom="${idiom}"` : ' data-platform="mobile"';
+    const html = (await res.text()).replace("<html lang=\"en\">", `<html lang="en"${stamp}>`);
+    await route.fulfill({ response: res, body: html, headers: { ...res.headers(), "content-type": "text/html" } });
+  });
+  await p.addInitScript(tauriStub, snapshot);
+  await p.addInitScript((cfg) => {
+    window.__PF_QA_SYNC_CONFIG = cfg;
+  }, SHELL_JOINED);
+  await p.addInitScript(init);
+  await p.goto(URL_, { waitUntil: "domcontentloaded" });
+  await p.waitForSelector(".node-row", { timeout: 15000 });
+  return p;
+};
+const shellStampsOf = (pg) =>
+  pg.evaluate(() => {
+    const d = document.documentElement.dataset;
+    return { platform: d.platform ?? null, idiom: d.idiom ?? null, width: d.width ?? null, pointer: d.pointer ?? null };
+  });
+const shellFrames = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+// Q2.5: the platform module's answers — the stamps it reads and the ones it keeps current —
+// and none of them on the desktop.
+const shellMain = await shellPage(SNAPSHOT);
+const shellStamps = await shellStampsOf(shellMain);
+await shellMain.setViewportSize({ width: 699, height: 1366 });
+await shellFrames(shellMain);
+const shellAt699 = (await shellStampsOf(shellMain)).width;
+await shellMain.setViewportSize({ width: 700, height: 1366 });
+await shellFrames(shellMain);
+const shellAt700 = (await shellStampsOf(shellMain)).width;
+await shellMain.setViewportSize({ width: 1024, height: 1366 });
+await shellFrames(shellMain);
+const shellBack = (await shellStampsOf(shellMain)).width;
+const shellPhonePage = await shellPage(SNAPSHOT, { width: 1100, height: 800, idiom: "phone" });
+const shellPhone = await shellStampsOf(shellPhonePage);
+await shellPhonePage.close();
+const shellDesktop = await shellStampsOf(page);
+
+// Q2.44: the pointer watch only RECORDS in pointerdown (Phase 10 rules 2 and 3) and
+// publishes a frame after the release: a capture listener registered AFTER the watch's
+// still reads the old kind during a touch's pointerdown, the press is never cancelled, and
+// the kind lands two frames after its pointerup — or its pointercancel.
+const shellPointer = await shellMain.evaluate(async () => {
+  const html = document.documentElement;
+  const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const out = { initial: html.dataset.pointer ?? null };
+  let seenInDown = null;
+  window.addEventListener("pointerdown", () => (seenInDown = html.dataset.pointer ?? null), { capture: true, once: true });
+  const row = document.querySelector(".node-row");
+  const r = row.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, composed: true, clientX: r.left + 40, clientY: r.top + r.height / 2 };
+  const down = new PointerEvent("pointerdown", { ...at, pointerType: "touch", pointerId: 7, isPrimary: true });
+  row.dispatchEvent(down);
+  out.inDown = seenInDown;
+  out.afterDown = html.dataset.pointer ?? null;
+  out.downPrevented = down.defaultPrevented;
+  row.dispatchEvent(new PointerEvent("pointerup", { ...at, pointerType: "touch", pointerId: 7, isPrimary: true }));
+  out.afterUp = html.dataset.pointer ?? null;
+  await frames();
+  out.afterFrames = html.dataset.pointer ?? null;
+  row.dispatchEvent(new PointerEvent("pointerdown", { ...at, pointerType: "pen", pointerId: 9 }));
+  row.dispatchEvent(new PointerEvent("pointercancel", { ...at, pointerType: "pen", pointerId: 9 }));
+  await frames();
+  out.afterPenCancel = html.dataset.pointer ?? null;
+  return out;
+});
+await shellMain.mouse.click(512, 22);
+await shellFrames(shellMain);
+shellPointer.afterMouse = (await shellStampsOf(shellMain)).pointer;
+await shellMain.close();
+
+const shellChecks = [
+  ["shell: a mobile page reads its stamps — platform mobile, idiom pad — and is regular at 1024", shellStamps.platform === "mobile" && shellStamps.idiom === "pad" && shellStamps.width === "regular"],
+  ["shell: data-width follows a live resize at the ±1 boundary — 699 compact, 700 regular, back to regular", shellAt699 === "compact" && shellAt700 === "regular" && shellBack === "regular"],
+  ["shell: an iPhone (data-idiom phone) is compact even at 1100", shellPhone.idiom === "phone" && shellPhone.width === "compact"],
+  ["shell: the desktop page carries none of the new stamps (no data-width, data-pointer, data-idiom)", shellDesktop.platform === null && shellDesktop.width === null && shellDesktop.pointer === null && shellDesktop.idiom === null],
+  ["shell: the pointer watch seeds data-pointer as mouse (a fine pointer)", shellPointer.initial === "mouse" && shellStamps.pointer === "mouse"],
+  ["shell: a touch pointerdown is only RECORDED — a later capture listener and the stamp still read mouse; nothing cancels it", shellPointer.inDown === "mouse" && shellPointer.afterDown === "mouse" && shellPointer.afterUp === "mouse" && !shellPointer.downPrevented],
+  ["shell: …and the kind is published two frames after its pointerup (touch), or its pointercancel (pen)", shellPointer.afterFrames === "touch" && shellPointer.afterPenCancel === "pen"],
+  ["shell: a mouse click brings it back to mouse", shellPointer.afterMouse === "mouse"],
+];
+
 // ---- 15. Mobile: the sync indicator and its popover (Phase 8.5) -------------------------
 // On mobile the indicator is always there once the phase is known (D8.16), and a tap opens
 // the popover, which follows the SPARC Design System's popover construction: placed on
@@ -5646,6 +5744,7 @@ const checks = [
   ["tpl: every padded box in the sheet is padded equally on all four sides", tplPadding.every((x) => x.equal)],
   ...stageChecks,
   ...dockChecks,
+  ...shellChecks,
   ...syncChecks,
   ...conflictChecks,
   ...pairChecksMobile,
@@ -5686,6 +5785,7 @@ console.log("  hover :", JSON.stringify({ hoverIn, hoverOut }), "| calls", JSON.
 console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stWide[0].track, narrow: stNarrow[0].track }));
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
+console.log("shell   :", JSON.stringify({ shellStamps, shellAt699, shellAt700, shellBack, shellPhone, shellDesktop, shellPointer }));
 console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsaved, syncResaved, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveAskJoined, syncLeaveAfterPhase, syncLeaveAskSeeded, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads, syncInsets }));
 console.log("pair    :", JSON.stringify({ gapBefore, gapAfter, mobileNoIdFootnote, syncNoIdFootnote, pairTouch, pairMarginTap, cardInsets, mobileHoldOne, mobileHoldTwo, syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));
 console.log("popover :", JSON.stringify({ popBeforeResize, popGoneResize, popTouch, popIndicatorOk, popOpen, popStates, syncNowCalls, popHold, holdAfterOne, holdAfterTwo, popRowRest, popRowHover, popWithConflicts, popReview, popClosingClick, popClosingEsc, popReduced, popPads, upIndicator, upPop, indicatorEarly }));

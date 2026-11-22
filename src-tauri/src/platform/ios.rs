@@ -56,6 +56,21 @@ fn exclude_from_backup(dir: &Path) -> Result<(), String> {
         .map_err(|e| e.localizedDescription().to_string())
 }
 
+/// The device's idiom for the page's stamp: "phone" on an iPhone, "pad" otherwise (an iPad,
+/// a Mac running the iPad app). Off the main thread UIKit cannot be asked, and the answer
+/// falls back to "pad".
+pub(super) fn idiom() -> &'static str {
+    use objc2_ui_kit::{UIDevice, UIUserInterfaceIdiom};
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return "pad";
+    };
+    if UIDevice::currentDevice(mtm).userInterfaceIdiom() == UIUserInterfaceIdiom::Phone {
+        "phone"
+    } else {
+        "pad"
+    }
+}
+
 /// Make the page's WKWebView the first responder, so a hardware keyboard reaches the page
 /// from launch — as on the Mac, where the window is key and every shortcut works before
 /// anything is clicked. Without it iPadOS routes keys to nothing until the first touch

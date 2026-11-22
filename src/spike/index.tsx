@@ -19,6 +19,7 @@ import { SpikePanel } from "./SpikePanel";
 import { visibleRows } from "../state/controller";
 import { useWindowState } from "../state/windowState";
 import { mirror } from "../state/mirror";
+import { idiom, lastPointerKind, widthClass } from "../lib/platform";
 
 /** F10: one `dom` line for the Phase 8 simulator check (`scripts/sim-sync-check.sh`) —
  * the viewport, the outline's visible NODE rows, each tap target's rect (and whether a
@@ -209,6 +210,11 @@ export async function bootSpike() {
   spikeLog("session", {
     ua: navigator.userAgent,
     platform: document.documentElement.dataset.platform ?? "desktop",
+    // What lib/platform.ts made of the stamps (Phase 2.1): the idiom UIKit gave the
+    // pf-platform plugin, the width class and the pointer watch's seed.
+    idiom,
+    widthClass: widthClass(),
+    pointer: lastPointerKind(),
     w: window.innerWidth,
     h: window.innerHeight,
     dpr: window.devicePixelRatio,

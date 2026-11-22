@@ -1,7 +1,7 @@
 import { useMemo, useRef, useSyncExternalStore } from "react";
 import { api } from "../lib/api";
 import { OutlineLayout } from "../lib/layout";
-import { isMobile } from "../lib/platform";
+import { caps } from "../lib/platform";
 import { indicatorView } from "../lib/syncIndicator";
 import { usePopoverPhase } from "./popover/PopoverTail";
 import { SyncPopover } from "./SyncPopover";
@@ -41,12 +41,12 @@ function DrillTitle({ id }: { id: string }) {
 function SyncIndicator({ scale }: { scale: number }) {
   const status = useSync((s) => s.status);
   const phase = useSync((s) => s.phase);
-  const view = indicatorView(phase, status, isMobile);
+  const view = indicatorView(phase, status, caps.syncPopover);
   const anchor = useRef<HTMLButtonElement>(null);
   const pop = usePopoverPhase();
   if (!view.show) return null;
   // The Mac keeps exactly the classes it had; mobile names its variant.
-  const cls = isMobile
+  const cls = caps.syncPopover
     ? `bar-btn sync-indicator sync-indicator-${view.variant}`
     : `bar-btn sync-indicator${view.variant === "trouble" ? "" : " sync-indicator-kept"}`;
   return (
@@ -55,7 +55,7 @@ function SyncIndicator({ scale }: { scale: number }) {
         ref={anchor}
         className={cls}
         onClick={() => {
-          if (isMobile) {
+          if (caps.syncPopover) {
             if (pop.phase === "open") pop.hide();
             else pop.show();
             return;
@@ -64,7 +64,7 @@ function SyncIndicator({ scale }: { scale: number }) {
         }}
         title={view.title}
         aria-label={view.label}
-        aria-expanded={isMobile ? pop.phase === "open" : undefined}
+        aria-expanded={caps.syncPopover ? pop.phase === "open" : undefined}
       >
         <svg
           width={14 * scale}
@@ -80,7 +80,7 @@ function SyncIndicator({ scale }: { scale: number }) {
         </svg>
         {view.dot && <span className="sync-indicator-dot" aria-hidden="true" />}
       </button>
-      {isMobile && <SyncPopover anchor={anchor} phase={pop.phase} hide={pop.hide} scale={scale} />}
+      {caps.syncPopover && <SyncPopover anchor={anchor} phase={pop.phase} hide={pop.hide} scale={scale} />}
     </>
   );
 }

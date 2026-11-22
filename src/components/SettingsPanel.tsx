@@ -7,7 +7,7 @@ import { causeLabel, copyText, preview } from "../lib/conflicts";
 import { count, plural } from "../lib/counts";
 import { exportNotice, importNotice, type ExportOut, type ImportOut } from "../lib/dataNotices";
 import { OutlineLayout, Theme } from "../lib/layout";
-import { isMobile } from "../lib/platform";
+import { caps } from "../lib/platform";
 import { holdText } from "../lib/syncPopover";
 import { PairField } from "./PairField";
 import { SendDeletions } from "./SendDeletions";
@@ -715,7 +715,7 @@ export function SettingsPanel() {
         {/* Mobile has no Data section (Phase 8 takes 2.6's sync-touching slice, D8.19):
             export and import go through the Mac, the Mac is the only archiver, and there
             is no Finder to reveal anything in. */}
-        {!isMobile && (
+        {caps.dataSection && (
           <>
             <div className="settings-section">Data</div>
             <label className="settings-row">

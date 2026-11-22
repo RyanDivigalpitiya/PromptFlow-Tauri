@@ -36,7 +36,7 @@ import { useWindowState } from "./state/windowState";
 import { useSync } from "./state/sync";
 import { useNotice } from "./state/notice";
 import { takeJoinFold } from "./state/joinFold";
-import { isMobile, MOBILE_BACKGROUND } from "./lib/platform";
+import { caps, MOBILE_BACKGROUND } from "./lib/platform";
 import { looksLikePairingCode, PAIRING_CODE_REFUSED } from "./lib/pairingCode";
 
 /** While a Join waits for the hub's outline, say so — rather than show an empty outline
@@ -472,7 +472,7 @@ export default function App() {
   const bgTint = useSettings((s) => s.bgTint);
   // Mobile has no glass behind the window to tint, so its background is solid.
   const shellStyle = {
-    background: isMobile ? MOBILE_BACKGROUND : `rgba(10, 10, 14, ${bgTint})`,
+    background: caps.solidBackground ? MOBILE_BACKGROUND : `rgba(10, 10, 14, ${bgTint})`,
   } as React.CSSProperties;
 
   const focusLayout = useWindowState((s) => s.focusPaneLayout);
@@ -483,7 +483,7 @@ export default function App() {
   // to type into. Only once the phase is KNOWN: a joined device must never flash it while
   // `sync_phase` is still on its way.
   const showPair =
-    isMobile && nodes === 0 && (phase === "unconfigured" || phase === "joinPending");
+    caps.pairingFirstRun && nodes === 0 && (phase === "unconfigured" || phase === "joinPending");
 
   if (!ready) return <div className="app-shell" style={shellStyle} />;
   return (

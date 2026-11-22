@@ -74,6 +74,16 @@ pub fn setup(app: &mut tauri::App, path: std::path::PathBuf) -> tauri::Result<()
     }
 }
 
+/// The page's platform stamp, run at document start by mobile's `pf-platform` plugin:
+/// `<html data-platform="mobile" data-idiom="…">`. `src/lib/platform.ts` is the only reader
+/// (`the_page_stamp_is_what_platform_ts_reads`).
+#[cfg_attr(not(mobile), allow(dead_code))]
+pub(crate) fn stamp_script(idiom: &str) -> String {
+    format!(
+        "document.documentElement.dataset.platform = \"mobile\"; document.documentElement.dataset.idiom = \"{idiom}\";"
+    )
+}
+
 /// The app's run events. macOS: a pairing code still on the pasteboard comes off it at
 /// quit, if untouched (attack-security m6) — the 120 s timer dies with the process.
 pub fn on_run_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, ev: &tauri::RunEvent) {
@@ -208,6 +218,22 @@ mod tests {
         }
         // …and only those: every other entry is registered everywhere.
         assert_eq!(block.matches(concat!("#[cfg(", "desktop)]")).count(), 3);
+    }
+
+    /// The stamp mobile writes is exactly what `src/lib/platform.ts` reads: the platform
+    /// "mobile", and the idiom "phone" or "pad" — the frontend tests `dataset.idiom ===
+    /// "phone"`, so a renamed attribute or value would leave an iPhone docking like an iPad.
+    #[test]
+    fn the_page_stamp_is_what_platform_ts_reads() {
+        assert_eq!(
+            super::stamp_script("phone"),
+            r#"document.documentElement.dataset.platform = "mobile"; document.documentElement.dataset.idiom = "phone";"#
+        );
+        let ts = include_str!("../../../src/lib/platform.ts");
+        assert!(ts.contains(r#"dataset.platform === "mobile""#), "platform.ts reads the platform");
+        assert!(ts.contains(r#"dataset.idiom === "phone""#), "platform.ts reads the idiom");
+        let ios = include_str!("ios.rs");
+        assert!(ios.contains(r#""phone""#) && ios.contains(r#""pad""#), "ios.rs answers phone or pad");
     }
 
     /// The capabilities split by platform: the desktop's permissions exactly as before, on

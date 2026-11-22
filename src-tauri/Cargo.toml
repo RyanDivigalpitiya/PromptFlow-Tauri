@@ -84,8 +84,10 @@ objc2-foundation = { version = "0.3", features = [
   "block2",
 ] }
 # The sync triggers (`ios_sync.rs`, Phase 8.4): UIApplication's lifecycle notifications and
-# its background task, and the blocks they take. In the tree through tao.
-objc2-ui-kit = { version = "0.3", features = ["UIApplication", "UIResponder", "UIPasteboard", "block2"] }
+# its background task, and the blocks they take; the device idiom the page is stamped with
+# (`platform/ios.rs`, Phase 2.1 — in the crate's default features, named so it stays). In
+# the tree through tao.
+objc2-ui-kit = { version = "0.3", features = ["UIApplication", "UIResponder", "UIPasteboard", "UIDevice", "block2"] }
 block2 = "0.6"
 
 [dev-dependencies]
