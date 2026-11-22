@@ -5064,6 +5064,165 @@ await nPage.waitForTimeout(250);
 const nNothing = await nLook();
 await nPage.close();
 
+// ---- 14b · the iPad-size sweep (Phase 2 C12) -----------------------------------------------
+// The rules above at the sizes an iPad's windows come in (2.9): the window widths measured
+// on Ryan's iPad at gate 1 (1600, 1239, 907 and 890 × 1148), the simulator's full screen in
+// portrait (1032×1376), one under the threshold (699×1148), a narrow window (600×900), one
+// as narrow as Slide Over with the window controls measured over the strip (375×812,
+// attack-p2-1 m9), an iPhone-idiom page (1100×800) and the desktop's control page
+// (1100×760). At each, with the pane open: the dock the width decides and the stamp that
+// says so, the outline's room beside or under the pane, nothing wider than the window, the
+// TopBar's insets and its three groups in order, the pane's equal padding, both in-app menus
+// and the ask kept inside the window, and Settings inside it. A shot of each:
+// shell-<w>x<h>.png (the 375 page's menu and ask too).
+const SW_NODES = placePinned([
+  node("sw1", null, 0, "Ship the iPad shell", "checkbox", { isHighlighted: true }),
+  node("sw2", null, 1024, "Tune the width threshold in the simulator", "checkbox", { isHighlighted: true }),
+  node("sw3", null, 2048, "Plan the next phase", "bulletPoint"),
+  node("sw3a", "sw3", 0, "Keyboard and caret parity on iPadOS", "bulletPoint"),
+  node("sw3b", "sw3", 1024, "Fingers on the outline", "checkbox"),
+  node("sw4", null, 3072, "Review the mobile shell against its spec and list what changed since the red team", "promptDraft"),
+  node("swl", null, 4096, "", "line"),
+  node("swbig", null, 5120, "A long list", "bulletPoint"),
+  ...Array.from({ length: 10 }, (_, i) => node(`swbig${i}`, "swbig", i * 1024, `Item ${i + 1}`, "bulletPoint")),
+]);
+const SW_SNAPSHOT = { rev: 1, nodes: SW_NODES, canUndo: false, canRedo: false, templates: MENU_TEMPLATES };
+const SW_SIZES = [
+  { w: 1600, h: 1148 },
+  { w: 1239, h: 1148 },
+  { w: 907, h: 1148 },
+  { w: 890, h: 1148 },
+  { w: 1032, h: 1376 },
+  { w: 699, h: 1148 },
+  { w: 600, h: 900 },
+  { w: 375, h: 812, wc: 72 },
+  { w: 1100, h: 800, idiom: "phone" },
+];
+/** The page as laid out: the stamps, the dock and the outline's box, the page's scroll
+ * width, the TopBar's insets and its groups' edges, and the pane's padding. */
+const swLook = (pg) =>
+  pg.evaluate(() => {
+    const r1 = (v) => Math.round(v * 10) / 10;
+    const box = (el) => {
+      const r = el.getBoundingClientRect();
+      return { left: r1(r.left), top: r1(r.top), right: r1(r.right), bottom: r1(r.bottom), w: r1(r.width), h: r1(r.height) };
+    };
+    const bar = document.querySelector(".topbar");
+    const bcs = getComputedStyle(bar);
+    const pcs = getComputedStyle(document.querySelector(".focus-pane"));
+    const d = document.documentElement.dataset;
+    return {
+      iw: innerWidth,
+      ih: innerHeight,
+      width: d.width ?? null,
+      idiom: d.idiom ?? null,
+      platform: d.platform ?? null,
+      sidebar: document.querySelector(".app-body").classList.contains("sidebar"),
+      open: document.querySelector(".focus-pane-shell").classList.contains("open"),
+      shell: box(document.querySelector(".focus-pane-shell")),
+      outline: box(document.querySelector(".outline-scroll")),
+      scrollW: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
+      bar: { ...box(bar), padLeft: bcs.paddingLeft, padRight: bcs.paddingRight },
+      left: box(document.querySelector(".topbar-left")),
+      center: box(document.querySelector(".topbar-center")),
+      right: box(document.querySelector(".topbar-right")),
+      // Every TopBar control's box: none may leave the window.
+      controls: [...bar.querySelectorAll("button")].map(box),
+      panePad: [pcs.paddingTop, pcs.paddingRight, pcs.paddingBottom, pcs.paddingLeft],
+    };
+  });
+/** The open ask's dialog box and its buttons' boxes, against the window. */
+const swAskBox = (pg) =>
+  pg.evaluate(() => {
+    const dlg = document.querySelector('[data-modal-backdrop] [role="dialog"]');
+    if (!dlg) return { open: false };
+    const inside = (r) => r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+    // Its answers (Cancel and the action), and every button it has (the header's ✕ too).
+    const answers = dlg.querySelectorAll("button.sds-btn, button.sds-btn-delete, button.sds-hold").length;
+    const buttons = [...dlg.querySelectorAll("button")].map((b) => b.getBoundingClientRect());
+    const r = dlg.getBoundingClientRect();
+    return { open: true, w: Math.round(r.width), inside: inside(r), answers, buttonsInside: buttons.every(inside) };
+  });
+const swInside = (rect, iw) => rect.left >= -0.5 && rect.right <= iw + 0.5;
+const swSweep = [];
+for (const sz of SW_SIZES) {
+  const pg = await shellPage(SW_SNAPSHOT, {
+    width: sz.w,
+    height: sz.h,
+    idiom: sz.idiom ?? "pad",
+    // The window controls over the strip, as Q2.7 measures them (only the 375 page has them).
+    init: sz.wc
+      ? () => {
+          window.__PF_QA_WC = { left: 72, top_overlap: 20, raw: [0, 24, 72, 44] };
+        }
+      : () => {},
+  });
+  await pg.waitForTimeout(200);
+  await pg.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+  await pg.waitForTimeout(450);
+  const look = await swLook(pg);
+  const name = `shell-${sz.w}x${sz.h}${sz.idiom === "phone" ? "-phone" : ""}`;
+  await pg.screenshot({ path: `${OUT}/${name}.png` });
+  // The Templates menu, from its TopBar button: inside the window, and pinned to the
+  // button's right edge wherever it fits.
+  const tplBtn = await pg.locator('.topbar-right .bar-btn[aria-label="Templates"]').boundingBox();
+  await pg.locator('.topbar-right .bar-btn[aria-label="Templates"]').click();
+  await pg.waitForTimeout(250);
+  const tpl = await menuLook(pg);
+  await pg.keyboard.press("Escape");
+  await pg.waitForTimeout(250);
+  // A row's ⋯: the bullet with children, its button at the row's right end.
+  await pg.locator('.node-row[data-node-id="sw3"] .row-action[aria-label="Node menu"]').first().click();
+  await pg.waitForTimeout(250);
+  const row = await menuLook(pg);
+  if (sz.w === 375) await pg.screenshot({ path: `${OUT}/shell-menu-375.png` });
+  await pg.keyboard.press("Escape");
+  await pg.waitForTimeout(250);
+  // The ask: ⋯ ▸ Delete on the long list (10 below it).
+  await pg.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "swbig" }));
+  await pg.waitForSelector("[data-modal-backdrop]", { timeout: 3000 }).catch(() => {});
+  await pg.waitForTimeout(250);
+  const ask = await swAskBox(pg);
+  if (sz.w === 375) await pg.screenshot({ path: `${OUT}/shell-ask-375.png` });
+  await pg.keyboard.press("Escape");
+  await pg.waitForTimeout(250);
+  const askGone = (await swAskBox(pg)).open === false;
+  const deletes = await pg.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "delete_node").length);
+  const settings = await stOpen(pg);
+  swSweep.push({ ...sz, look, tplBtn, tpl, row, ask, askGone, deletes, settings });
+  await pg.close();
+}
+// The desktop's control page: its sidebar by its own rule, 84px for the traffic lights, no
+// mobile stamp; Settings inside the window.
+const swDesk = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+swDesk.on("pageerror", (e) => errors.push(String(e)));
+await swDesk.addInitScript(tauriStub, SW_SNAPSHOT);
+await swDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await swDesk.waitForSelector(".node-row", { timeout: 15000 });
+await swDesk.waitForTimeout(200);
+await swDesk.locator('.topbar-right .bar-btn[aria-label="Focus sidebar"]').click();
+await swDesk.waitForTimeout(450);
+const swD = await swLook(swDesk);
+await swDesk.screenshot({ path: `${OUT}/shell-desktop-1100x760.png` });
+const swDSettings = await stOpen(swDesk);
+await swDesk.close();
+/** Does the sweep's page `s` take the dock its width decides (700 up the sidebar on an
+ * iPad; an iPhone always the strip)? */
+const swWantsSidebar = (s) => (s.idiom ?? "pad") === "pad" && s.w >= 700;
+const swSummary = swSweep.map((s) => ({
+  size: `${s.w}x${s.h}${s.idiom ? "-" + s.idiom : ""}`,
+  sidebar: s.look.sidebar,
+  width: s.look.width,
+  shell: [s.look.shell.left, s.look.shell.top, s.look.shell.w, s.look.shell.h],
+  outline: [s.look.outline.left, s.look.outline.top, s.look.outline.w],
+  scrollW: s.look.scrollW,
+  bar: [s.look.bar.padLeft, s.look.bar.padRight],
+  tpl: s.tpl.open ? [s.tpl.rect.left, s.tpl.rect.right] : null,
+  row: s.row.open ? [s.row.rect.left, s.row.rect.right, s.row.side] : null,
+  ask: s.ask.open ? s.ask.w : null,
+  settings: s.settings.open ? [s.settings.rect.left, s.settings.rect.right] : null,
+}));
+
 const shellChecks = [
   ["shell: a mobile page reads its stamps — platform mobile, idiom pad — and is regular at 1024", shellStamps.platform === "mobile" && shellStamps.idiom === "pad" && shellStamps.width === "regular"],
   ["shell: data-width follows a live resize at the ±1 boundary — 699 compact, 700 regular, back to regular", shellAt699 === "compact" && shellAt700 === "regular" && shellBack === "regular"],
@@ -5152,6 +5311,17 @@ const shellChecks = [
   ["strip: the desktop's strip (switcher on) keeps 60vh of the window, and its sidebar none (Q2.20, D)", !vhD.sidebar && vhD.open && Math.abs(vhPx(vhD.maxH) - 0.6 * vhD.innerH) <= 0.5 && vhDS.sidebar && vhDS.maxH === "none" && Math.abs(vhDS.h - vhDS.bodyH) <= 0.5],
   // ⌘N (C11).
   ["⌘N: on mobile it makes no node, types nothing and asks for no window — with the caret in a row and with nothing focused (Q2.43)", nInRow.makers.length === 0 && nNothing.makers.length === 0 && nInRow.rows === nBefore.rows && nNothing.rows === nBefore.rows && nInRow.editorText === "Some text" && nInRow.setTexts === 0],
+  // The iPad-size sweep (C12).
+  ["sweep: every size — 1600, 1239, 907, 890 × 1148, 1032×1376, 699×1148, 600×900, 375×812 and an iPhone at 1100×800 — took the dock its width decides (the sidebar from 700 up on an iPad, the strip below and on an iPhone), the pane open, and the width stamp agrees", swSweep.length === 9 && swSweep.every((s) => s.look.platform === "mobile" && s.look.open && s.look.sidebar === swWantsSidebar(s) && s.look.width === (swWantsSidebar(s) ? "regular" : "compact"))],
+  ["sweep: a sidebar is 280 wide with the outline beside it, at least 420; a strip spans the window under the TopBar with the outline under it", swSweep.every((s) => (s.look.sidebar ? s.look.shell.left === 0 && s.look.shell.w === 280 && s.look.outline.left === 280 && s.look.outline.w === s.look.iw - 280 && s.look.outline.w >= 420 : s.look.shell.left === 0 && s.look.shell.top === 44 && s.look.shell.w === s.look.iw && s.look.outline.top === s.look.shell.bottom && s.look.outline.w === s.look.iw))],
+  ["sweep: nothing is wider than the window — no sideways scroll at any size", swSweep.every((s) => s.look.scrollW <= s.look.iw) && swD.scrollW <= swD.iw],
+  ["sweep: the TopBar fits every size — 14px on the right, on the left 14 or the window controls' 72 (375), its three groups in order, every control inside the window", swSweep.every((s) => s.look.bar.padRight === "14px" && s.look.bar.padLeft === `${s.wc ?? 14}px` && s.look.left.left >= (s.wc ?? 14) - 0.5 && s.look.left.right <= s.look.center.left + 0.5 && s.look.center.right <= s.look.right.left + 0.5 && Math.abs(s.look.right.right - (s.look.iw - 14)) <= 0.5 && s.look.controls.every((c) => swInside(c, s.look.iw)))],
+  ["sweep: the pane is padded 18px on all four sides at every size, on both docks", swSweep.every((s) => s.look.panePad.every((v) => v === "18px"))],
+  ["sweep: the Templates menu opens inside the window at every size, pinned to its button's right edge", swSweep.every((s) => s.tpl.open && swInside(s.tpl.rect, s.look.iw) && Math.abs(s.tpl.rect.right - (s.tplBtn.x + s.tplBtn.width)) <= 1)],
+  ["sweep: a row's ⋯ menu opens inside the window at every size, below its row", swSweep.every((s) => s.row.open && swInside(s.row.rect, s.look.iw) && s.row.side === "below" && s.row.rect.top >= 0 && s.row.rect.bottom <= s.look.ih)],
+  ["sweep: the ask fits the window at every size — the dialog (448 wide, the scrim's 16px each side of it at 375: 343), its two answers and every button on screen; Escape answers no", swSweep.every((s) => s.ask.open && s.ask.w === Math.min(448, s.w - 32) && s.ask.inside && s.ask.answers === 2 && s.ask.buttonsInside && s.askGone && s.deletes === 0)],
+  ["sweep: Settings opens inside the window at every size, UI Style and Sync only", swSweep.every((s) => s.settings.open && s.settings.inside && JSON.stringify(s.settings.sections) === '["UI Style","Sync"]')],
+  ["sweep: the desktop's control page (1100×760) — the sidebar, 280, the outline beside it; 84px for the traffic lights; no width stamp; its Settings whole", !swD.platform && swD.width === null && swD.sidebar && swD.open && swD.shell.w === 280 && swD.outline.left === 280 && swD.bar.padLeft === "84px" && swD.bar.padRight === "14px" && swDSettings.inside && JSON.stringify(swDSettings.sections) === '["UI Style","Data","Sync"]'],
   ["menu: the desktop's ⋯ and Templates still pop the native menus at the button's bottom-left; no in-app menu, no spec read; a right-click opens nothing and prevents nothing (Q2.41)", mDesktop.row.length === 1 && mDesktop.row[0].node === "mb1" && mEq(mDesktop.row[0].x, mDeskBtnRect.x) && mEq(mDesktop.row[0].y, mDeskBtnRect.y + mDeskBtnRect.height) && mDesktop.tpl.length === 1 && mEq(mDesktop.tpl[0].x, mDeskTplRect.x) && mEq(mDesktop.tpl[0].y, mDeskTplRect.y + mDeskTplRect.height) && mDesktop.specs === 0 && !mDesktop.inApp && mDesktop.ctxPrevented === false],
 ];
 
@@ -6908,6 +7078,7 @@ console.log("dock2   :", JSON.stringify({ plWide, plNarrow, plNoAnimSeen, plNoAn
 console.log("settings:", JSON.stringify({ stMobile, stAt600, stAt375, stD }));
 console.log("strip   :", JSON.stringify({ vhTall, vhShort, vhSideTall, vhSideShort, vhD, vhDS }));
 console.log("cmd-n   :", JSON.stringify({ nBefore, nInRow, nNothing }));
+console.log("sizes   :", JSON.stringify({ swSummary, desktop: { sidebar: swD.sidebar, shell: swD.shell.w, outline: swD.outline.left, bar: [swD.bar.padLeft, swD.bar.padRight] } }));
 console.log("menu    :", JSON.stringify({ mBullet, mBulletSpec, mToggled, mPrompt: mPrompt.rows, mLine: mLine.rows, mTpl, mTplRect, mTplCalls, mTplOpened, mRest, mHover, mLeft, mReduced, mReducedHover, mPhantom, mAfterPhantom, mCopied, mClosing, mAfterEsc, mAfterKey, mOutside, mScrolled, mResized, mCtx, mCtxAt, mCtxEditor, mSelBefore, mSelAtOpen, mSelEsc, mApplied, mAsk, mAskCancel, mAskDone, mScaled, mScaledTpl, mPopOpen, mPopAfterPhantom, mNative, mDesktop }));
 console.log("undo    :", JSON.stringify(zKeys));
 console.log("ask     :", JSON.stringify({ askCaretBefore, askDeleteLook, askKeys, askAfterEscape, askAfterCancel, askAfterScrim, askAfterConfirm, askDiscardLook, askDiscardEscape, askDiscardAgain, askDiscarded, askHoldLook, askHoldClick, askHoldDragged, askHoldMid, askHoldDone, askPluginCalls, askDesktop }));
