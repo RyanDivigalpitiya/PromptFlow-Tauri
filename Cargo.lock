@@ -857,6 +857,7 @@ dependencies = [
  "http-body-util",
  "jsonwebtoken",
  "promptflow-core",
+ "regex-automata",
  "rusqlite",
  "serde",
  "serde_json",

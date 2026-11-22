@@ -34,3 +34,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+# The golden status tests match every served time against FLEET's intake rule as a
+# REGEX. Already in the lockfile (through tracing-subscriber), so no new crate.
+regex-automata = "0.4"
