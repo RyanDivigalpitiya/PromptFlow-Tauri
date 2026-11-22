@@ -20,6 +20,8 @@ use objc2_ui_kit::{
     UIMenuElement, UIMenuOptions, UIMenuSystemElementGroupPreference, UIMenuUndoRedo,
 };
 
+use tauri::Emitter;
+
 use crate::store::Store;
 
 /// Everything iOS starts once the store is managed: the sync loop's lifecycle and network
@@ -36,11 +38,20 @@ pub(super) fn setup(app: &mut tauri::App) -> tauri::Result<()> {
 
 // MARK: - The main menu (mobile plan 2.3)
 //
-// iPadOS 26 gives every app a menu bar (and the hold-⌘ list) built from a default main
-// menu, and tao declares no `buildMenuWithBuilder:`, so until this the iPad showed the
+// iPadOS builds every app a default main menu — shown as the hold-⌘ list with a hardware
+// keyboard since iPadOS 15 (`UIMenuSystem.mainSystem`, iOS 13+), and as the menu bar from
+// iPadOS 26 — and tao declares no `buildMenuWithBuilder:`, so until this the iPad showed the
 // system's: an Edit ▸ Undo / Redo that acted on WebKit's own undo stack (not the outline's
 // store), a Format menu that ran WebKit's editing commands on the page's controlled editor,
 // and File ▸ New Window into an app that is one window (D2.8).
+//
+// ONLY iPadOS 26 AND LATER GET THIS FIX (R2). What it uses — `UIMainMenuSystem`, its
+// configuration and the element-group preferences — is iOS 26 API, behind the
+// `objc2::available!` guard. iPadOS 16.4–18 (the deployment target admits them) keep the
+// system's default menu, an accepted gap: Ryan's devices run 26 and later (design-p2
+// §3.7). Were it ever needed there, the fix is a `buildMenuWithBuilder:` added to tao's app
+// delegate class (`class_addMethod`) that removes `UIMenuFormat` and calls `undo_redo` —
+// and on 26 that override would be skipped, as below.
 //
 // ⚠ THERE IS ONE MAIN-MENU CONFIGURATION PER APP, AND THIS IS IT. `setBuildConfiguration:
 // buildHandler:` sets the configuration and the build handler every later rebuild uses, so
@@ -51,12 +62,24 @@ pub(super) fn setup(app: &mut tauri::App) -> tauri::Result<()> {
 //     `build_main_menu` — the EXTENSION POINT. Phase 3's key-command bridge (⌘= / ⌘− / ⌘0
 //     while editing, …) adds its own contributor there (`view_commands(builder, app)`, say),
 //     beside `undo_redo`.
+// Two traps at that point (R7):
+//   - with a build handler set, UIKit no longer calls `-buildMenuWithBuilder:` on iPadOS 26
+//     (UIMainMenuSystem.h: the handler is used "instead of calling" it), so a responder's
+//     override added later is silently SKIPPED, not merged: menu content goes in
+//     `build_main_menu`, never in a responder;
+//   - the "never a ⌘Z or ⌘N key input" pin reads THIS file only. A contributor must be
+//     defined here (`platform::tests::every_menu_contributor_is_defined_in_ios_rs`), and
+//     Phase 3, whose key table lives elsewhere (`native_keys::MENU`, attack-p3-1 B1), must
+//     extend that pin to read its table too.
 // `platform::tests::the_main_menu_is_configured_once` pins that `setBuildConfiguration`
 // appears exactly once in the crate's source, here.
 
 /// The app's ONE main-menu configuration (mobile plan 2.3), set once, on the main thread,
-/// from `setup`. Before iPadOS 26 there is no such system and nothing is done (the
-/// deployment target is below 26, where calling it would fault).
+/// from `setup`. `UIMainMenuSystem` and its configuration are iOS 26 API: before iPadOS 26
+/// nothing is done by choice (the default main menu stays — see the MARK, R2), and the guard
+/// must stay FIRST, because the deployment target (16.4) admits systems where the classes
+/// are missing and resolving one panics at every launch
+/// (`platform::tests::every_ios_26_call_is_behind_the_availability_guard`, R1).
 fn install_main_menu(app: tauri::AppHandle) {
     if !objc2::available!(ios = 26.0) {
         return;
@@ -91,59 +114,98 @@ fn main_menu_configuration(mtm: MainThreadMarker) -> Retained<UIMainMenuSystemCo
 ///
 /// THE EXTENSION POINT. Each contributor edits the menu it is handed and nothing else; a
 /// later phase adds its own contributor HERE — never a second `setBuildConfiguration` call,
-/// which would silently replace this whole configuration (see the MARK above). A contributor
-/// must never give ⌘Z or ⌘N a key equivalent: ⌘Z is claimed by the page first (App.tsx; the
-/// template sheet's own fields claim theirs), and there is no new window (`platform::tests::
-/// the_ios_menu_routes_undo_through_the_store`).
+/// which would silently replace this whole configuration (see the MARK above) — and defines
+/// it in this file (R7). A contributor must never give ⌘Z or ⌘N a key equivalent: ⌘Z is
+/// claimed by the page first (App.tsx; the template sheet's own fields claim theirs), and
+/// there is no new window (`platform::tests::the_ios_menu_routes_undo_through_the_page`).
+///
+/// A debug build traces what was actually INSTALLED (R0): the simulator check requires
+/// "undo/redo replaced", so a build where the Undo group moved or vanished fails there.
 fn build_main_menu(builder: &ProtocolObject<dyn UIMenuBuilder>, app: &tauri::AppHandle) {
-    undo_redo(builder, app);
+    let undo = undo_redo(builder, app);
     // Phase 3: the key-command bridge's contributor goes here.
     #[cfg(debug_assertions)]
-    eprintln!("[pf-shell] main menu built: undo/redo → store");
+    eprintln!("[pf-shell] main menu built: undo/redo {}", undo.trace());
+    #[cfg(not(debug_assertions))]
+    let _ = undo;
 }
 
-/// Edit ▸ Undo / Redo act on the OUTLINE's store — `commands::undo_local` / `redo_local`,
-/// the one undo path the `undo` / `redo` commands and the Mac's Edit menu also take — as two
-/// actions with NO key equivalents: ⌘Z and ⇧⌘Z stay the page's, which sees them first and
-/// claims them (App.tsx), exactly as on the Mac. The system's Undo group is replaced whole
-/// with an inline group of the two (attack-p2-1 m5: replacing a menu needs no block that
-/// returns an array). Each runs off the main thread: the store's lock can be held by a
-/// large pull.
-fn undo_redo(builder: &ProtocolObject<dyn UIMenuBuilder>, app: &tauri::AppHandle) {
+/// What `undo_redo` did to the menu it was handed (R0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UndoRedoInstall {
+    /// The system's Undo group was replaced by the app's.
+    Replaced,
+    /// There was no Undo group: the app's went in at the start of Edit.
+    InsertedAtEditStart,
+    /// Nothing went in — no main thread, no Undo group and no Edit menu, or the menu did
+    /// not hold the app's group afterwards.
+    NotInstalled,
+}
+
+impl UndoRedoInstall {
+    /// The debug trace's words (the simulator check greps "undo/redo replaced").
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    fn trace(self) -> &'static str {
+        match self {
+            UndoRedoInstall::Replaced => "replaced",
+            UndoRedoInstall::InsertedAtEditStart => "inserted at the start of Edit",
+            UndoRedoInstall::NotInstalled => "NOT installed",
+        }
+    }
+}
+
+/// The identifier of the app's Undo / Redo group (re-queried after it goes in, R0).
+const UNDO_REDO_GROUP: &str = "com.ryandiv.promptflow.undo-redo";
+
+/// Edit ▸ Undo / Redo act on the OUTLINE's store — THROUGH THE PAGE (M2): each emits
+/// `menu-undo-redo` ("undo" / "redo") to the page, which runs it through the one undo path
+/// (`api.undo` → the `undo` command → `commands::undo_local`) unless a question or the
+/// template sheet is up — then it is refused, so the menu bar can never change the outline
+/// behind a modal (App.tsx). As two actions with NO key equivalents: ⌘Z and ⇧⌘Z stay the
+/// page's, which sees them first and claims them (App.tsx), exactly as on the Mac. The
+/// system's Undo group is replaced whole with an inline group of the two (attack-p2-1 m5:
+/// replacing a menu needs no block that returns an array). Answers what it installed.
+fn undo_redo(builder: &ProtocolObject<dyn UIMenuBuilder>, app: &tauri::AppHandle) -> UndoRedoInstall {
     let Some(mtm) = MainThreadMarker::new() else {
-        return;
+        return UndoRedoInstall::NotInstalled;
     };
     let undo_app = app.clone();
     let undo = store_action(mtm, "Undo", "com.ryandiv.promptflow.undo", move || {
-        let app = undo_app.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let _ = crate::commands::undo_local(&app);
-        });
+        let _ = undo_app.emit(MENU_UNDO_REDO_EVENT, "undo");
     });
     let redo_app = app.clone();
     let redo = store_action(mtm, "Redo", "com.ryandiv.promptflow.redo", move || {
-        let app = redo_app.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let _ = crate::commands::redo_local(&app);
-        });
+        let _ = redo_app.emit(MENU_UNDO_REDO_EVENT, "redo");
     });
     let children = NSArray::from_retained_slice(&[undo, redo]);
+    let group_id = NSString::from_str(UNDO_REDO_GROUP);
     let group = UIMenu::menuWithTitle_image_identifier_options_children(
         &NSString::from_str(""),
         None,
-        Some(&NSString::from_str("com.ryandiv.promptflow.undo-redo")),
+        Some(&group_id),
         UIMenuOptions::DisplayInline,
         &children,
         mtm,
     );
     // SAFETY: UIMenuUndoRedo and UIMenuEdit are UIKit's own identifier constants (iOS 13+).
     let (undo_redo_id, edit_id) = unsafe { (UIMenuUndoRedo, UIMenuEdit) };
-    if builder.menuForIdentifier(undo_redo_id).is_some() {
+    let how = if builder.menuForIdentifier(undo_redo_id).is_some() {
         builder.replaceMenuForIdentifier_withMenu(undo_redo_id, &group);
+        UndoRedoInstall::Replaced
     } else if builder.menuForIdentifier(edit_id).is_some() {
         builder.insertChildMenu_atStartOfMenuForIdentifier(&group, edit_id);
+        UndoRedoInstall::InsertedAtEditStart
+    } else {
+        UndoRedoInstall::NotInstalled
+    };
+    if builder.menuForIdentifier(&group_id).is_none() {
+        return UndoRedoInstall::NotInstalled;
     }
+    how
 }
+
+/// The event the iPad menu bar's Undo / Redo send to the page (App.tsx listens).
+pub(crate) const MENU_UNDO_REDO_EVENT: &str = "menu-undo-redo";
 
 /// A menu action with a title and an identifier and NO key equivalent (a `UIAction` carries
 /// none), running `run` on the main thread when chosen.
@@ -190,6 +252,9 @@ pub struct ChromeInsets {
 /// clear. The page asks at load and once a resize settles (`lib/windowChrome.ts`); qa stubs
 /// the answer. Off the main thread for the store's sake like every async command, it waits
 /// at most a second for the main thread.
+///
+/// The availability guard stays FIRST: the regions are iOS 26 API, and the deployment target
+/// (16.4) admits systems without them (R1).
 #[tauri::command]
 pub async fn window_chrome_insets(webview: tauri::Webview) -> Result<ChromeInsets, String> {
     if !objc2::available!(ios = 26.0) {
@@ -217,6 +282,8 @@ pub async fn window_chrome_insets(webview: tauri::Webview) -> Result<ChromeInset
 }
 
 /// UIKit's measurements of the WKWebView, on the main thread (`with_webview` runs there).
+/// The layout regions are iOS 26 API: reached only from `window_chrome_insets`, behind its
+/// availability guard (R1).
 fn measure_chrome(wk: *mut std::ffi::c_void) -> ChromeInsets {
     use objc2_ui_kit::{UIView, UIViewLayoutRegion, UIViewLayoutRegionAdaptivityAxis};
     if MainThreadMarker::new().is_none() {
@@ -250,8 +317,11 @@ fn measure_chrome(wk: *mut std::ffi::c_void) -> ChromeInsets {
 /// answers the frame's size as set.
 ///
 /// A DEBUG build only — not even compiled into a release — and only for a store whose spike
-/// harness is on (`commands::spike_allowed`, and the `spike` setting a `PROMPTFLOW_SPIKE=1`
-/// launch writes). `platform::tests::the_viewport_hook_is_debug_and_ios_only` pins both.
+/// harness is on: the `spike` setting a `PROMPTFLOW_SPIKE=1` launch writes is the real gate.
+/// `commands::spike_allowed` is asked too, as D2.11 says, but in a debug-only function it
+/// always answers yes (the policy keeps the harness in debug builds — R4); it would only
+/// bite if the hook were ever compiled into a release. `platform::tests::
+/// the_viewport_hook_is_debug_and_ios_only` pins the cfg and both calls.
 #[cfg(debug_assertions)]
 #[tauri::command]
 pub async fn spike_viewport(
@@ -265,6 +335,7 @@ pub async fn spike_viewport(
             let state = webview.app_handle().state::<crate::commands::StoreState>();
             let store = state.lock().unwrap();
             let harness_on = store.get_setting("spike").as_deref() == Some("1");
+            // Always allowed here (a debug build); `harness_on` is the gate that refuses (R4).
             if !crate::commands::spike_allowed(!cfg!(debug_assertions), store.sync_mode().is_some()) || !harness_on {
                 return Err("the viewport hook answers only the spike harness".to_string());
             }

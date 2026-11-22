@@ -12,6 +12,7 @@ import {
   api,
   onFocusPaneSync,
   onRowMenuAction,
+  onMenuUndoRedo,
   onTemplatesMenuAction,
 } from "./lib/api";
 import { endAnimNow } from "./state/collapseAnim";
@@ -304,6 +305,18 @@ export default function App() {
       void performRowMenuAction(action, node).catch((e) =>
         dbg(`row-menu-action ${action} failed: ${String(e)}`),
       );
+    });
+    return () => void un.then((f) => f());
+  }, []);
+
+  // The iPad main menu's Edit ▸ Undo / Redo (M2) reach the store through here, so they are
+  // refused while a question or the template sheet is up — the menu bar must never change
+  // the outline behind a modal, as ⌘Z is swallowed there below. The Mac's menu bar goes to
+  // the store directly (its clicked Edit ▸ Undo behind the sheet is the accepted gap).
+  useEffect(() => {
+    const un = onMenuUndoRedo((which) => {
+      if (askOpen() || templateEditorOpen()) return;
+      void (which === "undo" ? api.undo() : api.redo()).catch((e) => dbg(`menu ${which} failed: ${String(e)}`));
     });
     return () => void un.then((f) => f());
   }, []);

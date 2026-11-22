@@ -4675,33 +4675,41 @@ await mpg.evaluate(() => {
 });
 const mPanels = () => mpg.evaluate(() => window.__PF_QA_PANELS);
 const mWaitOut = () => mpg.waitForTimeout(900);
-// A press on another row's text 100ms after the tap.
+// Presses by point, read beforehand: a locator click waits on actionability first, which
+// can outlast the 150ms before "Loading…" shows.
+const mCentre = async (loc) => {
+  const r = await loc.boundingBox();
+  return [r.x + r.width / 2, r.y + r.height / 2];
+};
+const mB1 = await mCentre(menuBtn("mb1"));
+const mT2 = await mCentre(menuRow("mb2").locator(".node-text-wrap"));
+// A press on another row's text 60ms after the tap.
 let mP0 = await mPanels();
-await menuBtn("mb1").click();
-await mpg.waitForTimeout(100);
-await menuRow("mb2").locator(".node-text-wrap").click();
+await mpg.mouse.click(...mB1);
+await mpg.waitForTimeout(60);
+await mpg.mouse.click(...mT2);
 await mWaitOut();
 const mPendPress = { panels: (await mPanels()) - mP0, look: await menuLook(mpg) };
 // A key (nothing focused): "q".
 await mpg.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null));
 mP0 = await mPanels();
-await menuBtn("mb1").click();
+await mpg.mouse.click(...mB1);
 await mpg.waitForTimeout(60);
 await mpg.keyboard.press("q");
 await mWaitOut();
 const mPendKey = (await mPanels()) - mP0;
 // A scroll of the outline.
 mP0 = await mPanels();
-await menuBtn("mb1").click();
+await mpg.mouse.click(...mB1);
 await mpg.waitForTimeout(60);
 await mpg.evaluate(() => document.querySelector(".outline-scroll").dispatchEvent(new Event("scroll")));
 await mWaitOut();
 const mPendScroll = (await mPanels()) - mP0;
 // A second press on the same ⋯ before anything showed.
 mP0 = await mPanels();
-await menuBtn("mb1").click();
+await mpg.mouse.click(...mB1);
 await mpg.waitForTimeout(60);
-await menuBtn("mb1").click();
+await mpg.mouse.click(...mB1);
 await mWaitOut();
 const mPendTwice = (await mPanels()) - mP0;
 // Untouched: "Loading…" at 300ms, the rows at 900 in the same panel.
@@ -4811,6 +4819,36 @@ const zKeys = await zPage.evaluate(() => ({
   focused: document.activeElement?.tagName ?? null,
 }));
 await zPage.close();
+// M2: the iPad menu bar's Edit ▸ Undo / Redo come to the page (`menu-undo-redo`, from
+// platform/ios.rs) and run the store's undo — but never behind a question or the template
+// sheet, where they would change the outline the user cannot see.
+const zmPage = await shellPage({ rev: 1, nodes: ASK_NODES, canUndo: false, canRedo: false });
+await zmPage.waitForTimeout(200);
+const zmCounts = () => zmPage.evaluate(() => ({ undo: window.__PF_QA_CALLS.filter((c) => c.cmd === "undo").length, redo: window.__PF_QA_CALLS.filter((c) => c.cmd === "redo").length }));
+const zmMenu = async (which) => {
+  await zmPage.evaluate((w) => window.__PF_QA_EVENT("menu-undo-redo", w), which);
+  await zmPage.waitForTimeout(120);
+};
+await zmMenu("undo");
+await zmMenu("redo");
+const zmFree = await zmCounts();
+await zmPage.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "ak1" }));
+await zmPage.waitForSelector("[data-modal-backdrop]");
+await zmMenu("undo");
+await zmMenu("redo");
+const zmAsk = await zmCounts();
+await zmPage.keyboard.press("Escape");
+await zmPage.waitForTimeout(500);
+await zmPage.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+await zmPage.waitForSelector(".tpl-sheet");
+await zmMenu("undo");
+await zmMenu("redo");
+const zmSheet = await zmCounts();
+await zmPage.keyboard.press("Escape");
+await zmPage.waitForTimeout(300);
+await zmMenu("undo");
+const zmAfter = { ...(await zmCounts()), sheet: (await zmPage.locator(".tpl-sheet").count()) === 1 };
+await zmPage.close();
 
 // ---- 14b · the TopBar on mobile (Phase 2 C7) ----------------------------------------------
 // No traffic lights and no window to drag on mobile (2.4): the strip's left inset is its
@@ -5712,6 +5750,7 @@ const shellChecks = [
   ["menu: mobile never pops a native menu", mNative.row === 0 && mNative.tpl === 0],
   // ⌘Z (C6).
   ["undo: on mobile with nothing focused, ⌘Z undoes and ⇧⌘Z redoes the store — the page's keys, the menu bar's items carrying none (Q2.45)", zKeys.undo === 1 && zKeys.redo === 1 && zKeys.focused === "BODY"],
+  ["undo: the iPad menu bar's Edit ▸ Undo / Redo reach the page and undo / redo the store — refused while a question or the template sheet is up, and working again once it is gone (M2)", zmFree.undo === 1 && zmFree.redo === 1 && zmAsk.undo === 1 && zmAsk.redo === 1 && zmSheet.undo === 1 && zmSheet.redo === 1 && !zmAfter.sheet && zmAfter.undo === 2],
   // The TopBar (C7).
   ["topbar: on mobile the strip's left inset is its right one — 14px both sides — with no window controls measured (Q2.6)", tbPlain.padLeft === "14px" && tbPlain.padRight === "14px" && tbPlain.wcLeft === "0px" && tbAskedAtLoad === 1],
   ["topbar: the iPadOS window controls measured at 72px — the strip clears them and ‹ starts past them (Q2.7)", tbWc.padLeft === "72px" && tbWc.padRight === "14px" && tbWc.wcLeft === "72px" && tbWc.backLeft >= 72 && tbWcAsked === 1],
@@ -7530,6 +7569,7 @@ console.log("dock2   :", JSON.stringify({ plWide, plNarrow, plNoAnimSeen, plNoAn
 console.log("settings:", JSON.stringify({ stMobile, stAt600, stAt375, stD }));
 console.log("strip   :", JSON.stringify({ vhTall, vhShort, vhSideTall, vhSideShort, vhD, vhDS }));
 console.log("cmd-n   :", JSON.stringify({ nBefore, nInRow, nNothing }));
+console.log("menu z  :", JSON.stringify({ zmFree, zmAsk, zmSheet, zmAfter }));
 console.log("ask fit :", JSON.stringify({ fitCases, fitKeyboard, fitShort, fitVvMenu }));
 console.log("pf-vh   :", JSON.stringify({ pvLoad, pvResized, pvIos, pvLate, pvD }));
 console.log("gear    :", JSON.stringify({ gearMobile, gearDesk }));

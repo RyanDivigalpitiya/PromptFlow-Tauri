@@ -209,6 +209,14 @@ export function onTemplatesMenuAction(
   );
 }
 
+/** The iPad main menu's Edit ▸ Undo / Redo (`platform::ios::undo_redo`, M2): "undo" or
+ * "redo", for the page to run through the one undo path — or refuse behind a modal. */
+export function onMenuUndoRedo(cb: (which: "undo" | "redo") => void): Promise<UnlistenFn> {
+  return listen<string>("menu-undo-redo", (e) => {
+    if (e.payload === "undo" || e.payload === "redo") cb(e.payload);
+  });
+}
+
 
 /** Which pinned rows of the focus pane hide their stage bar — ONE set for every window,
  * broadcast by the window whose disc click changed it, with the stamp every window weighs

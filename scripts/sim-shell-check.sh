@@ -36,7 +36,8 @@
 #       brings it back;
 #   S9  Settings: UI Style and Sync only, no Background dim;
 #   S10 the clipboard keys in a row (⌘A ⌘X ⌘V, the recorder's cut and paste taken over by the
-#       editor), ⌘Z and ⇧⌘Z changing the store; the main menu BUILT by now (attack-p2-1 m1);
+#       editor), ⌘Z and ⇧⌘Z changing the store; the main menu BUILT by now (attack-p2-1 m1),
+#       its Undo / Redo group REPLACING the system's — the trace says what was installed (R0);
 #   S11 informational, never fails: does ⌘= reach the page while editing, and ⌘Z with
 #       nothing focused (for Phase 3.1);
 #   S12 ⌘N makes nothing;
@@ -386,7 +387,7 @@ body() {
   [ "$(dj .shell.dragRegions)" = 0 ] || fail "S1: a drag region on the page"
   [ "$(dj .shell.nodeCount)" = "$(sq 'select count(*) from nodes')" ] || fail "S1: the page's node count $(dj .shell.nodeCount) is not the store's"
   note "window controls (full screen): $(grep -o '\[pf-shell\] chrome left=.*' "$EV/app-log.txt" | head -1)"
-  note "the main menu: $(grep -o '\[pf-shell\] main menu [a-z]*' "$EV/app-log.txt" | sed 's/\[pf-shell\] //' | sort -u | tr '\n' ';')"
+  note "the main menu: $(grep -o '\[pf-shell\] main menu [a-z]*.*' "$EV/app-log.txt" | sed 's/\[pf-shell\] //' | sort -u | tr '\n' ';')"
   shot 01-launch
   ok "mobile, ${FULL_W}×${FULL_H}, the $want_layout ($(dj .shell.widthClass)); TopBar left $(dj .shell.topbarPadLeft) = max(14, controls $(dj .shell.wcLeft)); no drag region; the main menu configured (a debug build); $(dj .shell.nodeCount) nodes"
 
@@ -646,7 +647,12 @@ body() {
   until_ok 5 "S10: ⇧⌘Z changes it back" "[ \"\$(sq \"select text from nodes where id = '$crow'\")\" = \"\$(printf '%s' \"\$typed\")\" ]"
   ok "⌘Z and ⇧⌘Z undid and redid in the store"
   grep -q '\[pf-shell\] main menu built' "$EV/app-log.txt" || fail "S10: the iOS main menu was never BUILT (only configured)"
-  ok "the iOS main menu was built (attack-p2-1 m1)"
+  # R0: what the build INSTALLED, not that it ran — the app's Undo / Redo group in place of
+  # the system's (any other outcome leaves Edit ▸ Undo on WebKit's stack).
+  if grep -q '\[pf-shell\] main menu built: undo/redo NOT installed' "$EV/app-log.txt" || ! grep -q '\[pf-shell\] main menu built: undo/redo replaced' "$EV/app-log.txt"; then
+    fail "S10: the main menu's Undo / Redo did not replace the system's ($(grep -o '\[pf-shell\] main menu built.*' "$EV/app-log.txt" | sort -u | tr '\n' ';'))"
+  fi
+  ok "the iOS main menu was built, its Undo / Redo replacing the system's (attack-p2-1 m1, R0)"
 
   say "--- S11. informational: ⌘= while editing, ⌘Z with nothing focused"
   sk f12 >/dev/null

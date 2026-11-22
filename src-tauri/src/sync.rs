@@ -3472,19 +3472,30 @@ mod tests {
     }
 
     /// D8.20: the dev trace never carries a secret or a pairing code — no call in any file
-    /// that traces mentions one, in its format string or its arguments.
+    /// that traces mentions one, in its format string or its arguments. EVERY Rust file under
+    /// `src/` is read from disk (R5: the hand list this replaced missed the seam's other
+    /// files, pairing.rs and ios_keychain.rs), so a file added later is covered unlisted.
     #[test]
     fn no_trace_line_names_a_secret_or_a_code() {
-        let files = [
-            ("sync.rs", include_str!("sync.rs")),
-            ("ios_sync.rs", include_str!("ios_sync.rs")),
-            ("commands.rs", include_str!("commands.rs")),
-            ("lib.rs", include_str!("lib.rs")),
-            // The launch keychain clean-up's trace (moved out of lib.rs with the seam).
-            ("platform/ios.rs", include_str!("platform/ios.rs")),
-        ];
+        fn walk(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<(String, String)>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, base, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+                    out.push((rel, std::fs::read_to_string(&p).unwrap()));
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        walk(&src, &src, &mut files);
+        for must in ["sync.rs", "ios_sync.rs", "commands.rs", "lib.rs", "platform/ios.rs", "platform/mobile.rs", "pairing.rs", "ios_keychain.rs"] {
+            assert!(files.iter().any(|(n, _)| n == must), "the scan reads {must}");
+        }
         let mut seen = 0;
-        for (name, src) in files {
+        for (name, src) in &files {
             for call in trace_calls(&code_only(src)) {
                 seen += 1;
                 let lower = call.to_lowercase();

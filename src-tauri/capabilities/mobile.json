@@ -1,11 +1,10 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "mobile",
-  "description": "Capability for the one mobile window: no window dragging (there is no window to drag) and no opener (nothing on mobile reveals or opens a file)",
+  "description": "Capability for the one mobile window: no window dragging (there is no window to drag), no opener (nothing on mobile reveals or opens a file) and no dialog (confirmations ask in-app; the file dialogs are only in Settings ▸ Data, which mobile hides)",
   "windows": ["*"],
   "platforms": ["iOS", "android"],
   "permissions": [
-    "core:default",
-    "dialog:default"
+    "core:default"
   ]
 }
