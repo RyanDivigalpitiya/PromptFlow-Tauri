@@ -66,7 +66,7 @@ objc2-foundation = { version = "0.3", features = [
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
 
 # iOS only: make the WKWebView the hardware keyboard's first responder once the page has
-# loaded (see `ios_keyboard_focus` in src/lib.rs); the iOS Keychain (`ios_keychain.rs`, raw
+# loaded (see `platform::ios::keyboard_focus` in src/platform/ios.rs); the iOS Keychain (`ios_keychain.rs`, raw
 # SecItem over CoreFoundation); the app-data directory kept out of backups. All already in
 # the tree via tauri (core-foundation-sys through iana-time-zone), so nothing new is fetched.
 [target.'cfg(target_os = "ios")'.dependencies]

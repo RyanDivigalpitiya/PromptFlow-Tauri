@@ -201,7 +201,7 @@ body {
 
 /* ---------- Top bar (overlay title bar: traffic lights float at the left) ----------
    Chrome-less: no fill, no divider — visually continuous with the outline below.
-   Height pairs with trafficLightPosition {x:18, y:24} (tauri.conf.json + lib.rs) so
+   Height pairs with trafficLightPosition {x:18, y:24} (tauri.conf.json + platform/desktop.rs) so
    the lights, nav buttons, and right-side buttons all center on the same line. */
 
 .topbar {

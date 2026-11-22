@@ -1658,7 +1658,7 @@ const foldStep = [foldX[1] - foldX[0], foldX[2] - foldX[1]];
 // The menu itself is INVISIBLE here — it is a native NSMenu running AppKit's modal loop —
 // so what is testable is the round trip either side of it: the invoke that opens it, and
 // what the app does with the selection Rust routes back (staged with __PF_QA_EVENT).
-// The menu's CONTENTS are `cargo test`'s job (`commands::tests::row_menu_items`), and the
+// The menu's CONTENTS are `cargo test`'s job (`menus::tests`, and `platform::desktop`'s nsmenu tests), and the
 // two suites meet on the action string `tpl-<id>`.
 //
 // Its own page and fixture: the sweep sections above anchor on "the last row" and on the
