@@ -4732,6 +4732,179 @@ const tbDeskSheet = await tbLook(tbDesk);
 const tbDeskAsked = await tbCount(tbDesk, "window_chrome_insets");
 await tbDesk.close();
 
+// ---- 14b · the focus pane placed by width (Phase 2 C8) -------------------------------------
+// On mobile the window's WIDTH places the focus pane (2.5): a sidebar from 700 CSS px up
+// (the default 280 + the outline's 420 floor), the top strip below it, an iPhone always the
+// strip — live as the window is resized, never persisted, never switched by hand (no ★, no
+// switcher, whatever `pf.focusDockSwitcher` says). The sidebar never squeezes the outline
+// under 420. The pane's padding is ONE value, 18px, on both docks and on the desktop too
+// (Q11, Ryan's equal-padding rule): its rows' outer half-gaps reach back into it, so the ink
+// sits 18px in from every edge and every row box stays where the pane's gestures measure it.
+const PL_NODES = placePinned([
+  node("pl1", null, 0, "Pinned one", "checkbox", { isHighlighted: true }),
+  node("pl2", null, 1024, "Pinned two", "checkbox", { isHighlighted: true }),
+  node("pl3", null, 2048, "Keep the caret here", "bulletPoint"),
+]);
+const PL_SNAPSHOT = { rev: 1, nodes: PL_NODES, canUndo: false, canRedo: false };
+/** The dock as laid out: the body's class, the shell's box and state, the outline's box, the
+ * focus button, and the pane's computed padding with its rows' (or empty line's) box offsets
+ * from the pane's padding box — first box's top, last box's bottom, the content's left. */
+const plLook = (pg) =>
+  pg.evaluate(() => {
+    const r1 = (v) => Math.round(v * 10) / 10;
+    const body = document.querySelector(".app-body");
+    const shell = document.querySelector(".focus-pane-shell");
+    const pane = document.querySelector(".focus-pane");
+    const sr = shell.getBoundingClientRect();
+    const or = document.querySelector(".outline-scroll").getBoundingClientRect();
+    const tr = document.querySelector(".topbar").getBoundingClientRect();
+    const pb = pane.getBoundingClientRect();
+    const pcs = getComputedStyle(pane);
+    // The pane's PADDING box: its border (the strip's bottom rule, the sidebar's right one)
+    // is not padding.
+    const pr = {
+      top: pb.top + parseFloat(pcs.borderTopWidth),
+      bottom: pb.bottom - parseFloat(pcs.borderBottomWidth),
+      left: pb.left + parseFloat(pcs.borderLeftWidth),
+    };
+    const items = [...pane.querySelectorAll(".focus-row, .focus-empty")];
+    const first = items[0]?.getBoundingClientRect();
+    const last = items.at(-1)?.getBoundingClientRect();
+    const firstPadTop = items[0] ? parseFloat(getComputedStyle(items[0]).paddingTop) : 0;
+    const lastPadBottom = items.at(-1) ? parseFloat(getComputedStyle(items.at(-1)).paddingBottom) : 0;
+    const btn = document.querySelector('.topbar-right .bar-btn[aria-pressed]');
+    const fill = btn?.querySelector('rect[fill="currentColor"]');
+    const a = document.activeElement;
+    return {
+      sidebar: body.classList.contains("sidebar"),
+      open: shell.classList.contains("open"),
+      noAnim: shell.classList.contains("no-anim"),
+      shell: { left: r1(sr.left), top: r1(sr.top), w: r1(sr.width), h: r1(sr.height), bottom: r1(sr.bottom) },
+      body: { top: r1(body.getBoundingClientRect().top), h: r1(body.getBoundingClientRect().height) },
+      outline: { left: r1(or.left), top: r1(or.top), w: r1(or.width) },
+      topbarBottom: r1(tr.bottom),
+      glyph: fill ? `${fill.getAttribute("width")}x${fill.getAttribute("height")}` : null,
+      button: btn ? { label: btn.getAttribute("aria-label"), title: btn.getAttribute("title") } : null,
+      stars: [...document.querySelectorAll(".topbar button")].filter((x) => x.textContent.includes("★")).length,
+      switchers: document.querySelectorAll('button[aria-label="Switch focus pane layout"]').length,
+      panePad: [pcs.paddingTop, pcs.paddingRight, pcs.paddingBottom, pcs.paddingLeft],
+      // Row BOX edges from the pane's border box, and the CONTENT (ink) edges: the first
+      // box's content top, the last's content bottom, and the content's left.
+      firstBoxTop: first ? r1(first.top - pr.top) : null,
+      lastBoxBottom: last ? r1(pr.bottom - last.bottom) : null,
+      inkTop: first ? r1(first.top + firstPadTop - pr.top) : null,
+      inkBottom: last ? r1(pr.bottom - (last.bottom - lastPadBottom)) : null,
+      inkLeft: first ? r1(first.left - pr.left) : null,
+      rows: items.length,
+      editorRow: a?.classList?.contains("node-editor") ? a.closest(".node-row")?.getAttribute("data-node-id") ?? null : null,
+    };
+  });
+/** Every `.no-anim` the shell wears from now on, as the class list changes. */
+const plWatchNoAnim = (pg) =>
+  pg.evaluate(() => {
+    window.__PF_QA_NOANIM = [];
+    const shell = document.querySelector(".focus-pane-shell");
+    new MutationObserver(() => window.__PF_QA_NOANIM.push(shell.classList.contains("no-anim"))).observe(shell, { attributes: true, attributeFilter: ["class"] });
+  });
+const plResize = async (pg, width, height = 1366) => {
+  await pg.setViewportSize({ width, height });
+  await shellFrames(pg);
+};
+
+// Q2.12: regular at 1024 — the sidebar, 280 wide, the outline beside it at 280.
+const plPage = await shellPage(PL_SNAPSHOT);
+await plPage.waitForTimeout(200);
+const plRest = await plLook(plPage);
+await plPage.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+await plPage.waitForTimeout(450);
+const plWide = await plLook(plPage);
+await plPage.screenshot({ path: `${OUT}/shell-dock-1024.png` });
+await plPage.locator('.node-row[data-node-id="pl3"] .node-text-wrap').click();
+await plPage.waitForTimeout(120);
+const plCaret = (await plLook(plPage)).editorRow;
+// Q2.13, Q2.11: compact at 699 — the strip, under the TopBar, the outline under it; the
+// switch frame without transitions; the button draws the strip.
+await plWatchNoAnim(plPage);
+await plResize(plPage, 699);
+const plNarrow = await plLook(plPage);
+const plNoAnimSeen = await plPage.evaluate(() => window.__PF_QA_NOANIM.slice());
+await shellFrames(plPage);
+const plNoAnimAfter = (await plLook(plPage)).noAnim;
+await plPage.screenshot({ path: `${OUT}/shell-dock-699.png` });
+// Q2.14: the ±1 boundary, live.
+await plResize(plPage, 700);
+const plAt700 = await plLook(plPage);
+await plResize(plPage, 699);
+const plAt699 = await plLook(plPage);
+// Q2.15: back to regular — the sidebar, still open, the caret where it was.
+await plResize(plPage, 1024);
+await plPage.waitForTimeout(300);
+const plBack = await plLook(plPage);
+const plStored = await plPage.evaluate(() =>
+  Object.keys(localStorage)
+    .filter((k) => k.startsWith("pf.win.") || k === "pf.lastWindowState")
+    .map((k) => JSON.parse(localStorage.getItem(k) ?? "{}")),
+);
+await plPage.close();
+
+// Q2.16: mobile ignores the switcher key AND a persisted top dock: a sidebar at 1024, no ★,
+// no switcher.
+const plSwitcher = await shellPage(PL_SNAPSHOT, {
+  init: () => {
+    localStorage.setItem("pf.focusDockSwitcher", "1");
+    localStorage.setItem("pf.win.main", JSON.stringify({
+      collapsed: [], hideCompleted: false, fontSize: 16, drill: null,
+      focusPaneExpanded: true, focusPaneLayout: "top", focusSidebarWidth: 280, focusTopHeight: "auto",
+    }));
+  },
+});
+await plSwitcher.waitForTimeout(450);
+const plSw = await plLook(plSwitcher);
+await plSwitcher.close();
+
+// Q2.17: an iPhone is the strip at any width — here with nothing pinned, the empty line
+// inset 18px on all four sides like a row.
+const plPhone = await shellPage({ rev: 1, nodes: [node("pe1", null, 0, "Nothing pinned", "bulletPoint")], canUndo: false, canRedo: false }, { width: 1100, height: 800, idiom: "phone" });
+await plPhone.waitForTimeout(200);
+await plPhone.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+await plPhone.waitForTimeout(450);
+const plPh = await plLook(plPhone);
+await plPhone.close();
+
+// Q2.19: a sidebar persisted 640 wide in a 760 window keeps the outline at 420 (and at 700,
+// the 280 that is left); the cap is mobile's.
+const plCap = await shellPage(PL_SNAPSHOT, {
+  width: 760,
+  height: 1000,
+  init: () => {
+    localStorage.setItem("pf.win.main", JSON.stringify({
+      collapsed: [], hideCompleted: false, fontSize: 16, drill: null,
+      focusPaneExpanded: true, focusPaneLayout: "sidebar", focusSidebarWidth: 640, focusTopHeight: "auto",
+    }));
+  },
+});
+await plCap.waitForTimeout(450);
+const plCap760 = await plLook(plCap);
+await plResize(plCap, 700, 1000);
+const plCap700 = await plLook(plCap);
+await plResize(plCap, 1600, 1000);
+const plCap1600 = await plLook(plCap);
+await plCap.close();
+
+// Q2.18 (D): the desktop at 700 wide is the sidebar, as ever; its pane padded 18px all
+// round, its rows where they always were.
+const plDesk = await b.newPage({ viewport: { width: 700, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+plDesk.on("pageerror", (e) => errors.push(String(e)));
+await plDesk.addInitScript(tauriStub, PL_SNAPSHOT);
+await plDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await plDesk.waitForSelector(".node-row", { timeout: 15000 });
+await plDesk.waitForTimeout(200);
+await plDesk.locator('.topbar-right .bar-btn[aria-label="Focus sidebar"]').click();
+await plDesk.waitForTimeout(450);
+const plD = await plLook(plDesk);
+const plDeskStored = await plDesk.evaluate(() => JSON.parse(localStorage.getItem("pf.win.main") ?? "{}").focusPaneLayout ?? null);
+await plDesk.close();
+
 const shellChecks = [
   ["shell: a mobile page reads its stamps — platform mobile, idiom pad — and is regular at 1024", shellStamps.platform === "mobile" && shellStamps.idiom === "pad" && shellStamps.width === "regular"],
   ["shell: data-width follows a live resize at the ±1 boundary — 699 compact, 700 regular, back to regular", shellAt699 === "compact" && shellAt700 === "regular" && shellBack === "regular"],
@@ -4795,6 +4968,20 @@ const shellChecks = [
   ["topbar: …and a press on the template sheet's strip keeps the caret in the template's name, the sheet open (attack-p2-1 m10)", (tbStripBefore.cls ?? "").includes("tpl-name") && (tbAfterStrip.active.cls ?? "").includes("tpl-name") && tbAfterStrip.sheet && tbAfterStrip.drags === 0],
   ["topbar: the mobile focus button names the PANE — Show / Hide focus pane (⌥⇧F) — and draws the sidebar it is at 1024 (Q2.11)", tbPlain.focus?.label === "Focus pane" && tbPlain.focus.title === "Show focus pane (⌥⇧F)" && tbOpen.focus?.title === "Hide focus pane (⌥⇧F)" && tbPlain.focus.glyph === "4.1x10.8"],
   ["topbar: the desktop keeps 84px for the traffic lights, its deep drag region, the sheet strip's region, its focus SIDEBAR words, and never asks for window controls (Q2.10)", tbDeskLook.padLeft === "84px" && tbDeskLook.padRight === "14px" && tbDeskLook.barDrag === "deep" && tbDeskLook.focus?.label === "Focus sidebar" && tbDeskLook.focus.title === "Show focus sidebar (⌥⇧F)" && tbDeskLook.focus.glyph === "4.1x10.8" && tbDeskSheet.stripDrag === "true" && tbDeskLook.wcLeft === "" && tbDeskAsked === 0],
+  // The focus pane placed by width (C8).
+  ["dock: at 1024 the pane is the sidebar — opened, 280 wide, the outline beside it at 280 (Q2.12)", plRest.sidebar && !plRest.open && plWide.sidebar && plWide.open && plWide.shell.w === 280 && plWide.outline.left === 280],
+  ["dock: at 699 it is the top strip — under the TopBar, the outline under it; the switch frame wears .no-anim, gone two frames later (Q2.13)", !plNarrow.sidebar && plNarrow.open && plNarrow.shell.top === plNarrow.topbarBottom && plNarrow.topbarBottom === 44 && plNarrow.outline.top === plNarrow.shell.bottom && plNoAnimSeen[0] === true && plNoAnimAfter === false],
+  ["dock: the ±1 boundary, live — 700 the sidebar, 699 the strip (Q2.14)", plAt700.sidebar && !plAt699.sidebar],
+  ["dock: back at 1024 the sidebar again, still open, and the caret never left its row through every switch (Q2.15)", plBack.sidebar && plBack.open && plBack.shell.w === 280 && plCaret === "pl3" && plNarrow.editorRow === "pl3" && plAt700.editorRow === "pl3" && plBack.editorRow === "pl3"],
+  ["dock: the mobile focus button draws the dock the pane is in — the sidebar at 1024, the strip at 699 (Q2.11)", plWide.glyph === "4.1x10.8" && plNarrow.glyph === "10.8x4.1" && plNarrow.button?.label === "Focus pane" && plNarrow.button.title === "Hide focus pane (⌥⇧F)"],
+  ["dock: mobile never persists the dock — no stored window state names a layout", plStored.length > 0 && plStored.every((o) => !("focusPaneLayout" in o))],
+  ["dock: mobile ignores pf.focusDockSwitcher and a persisted top dock — the sidebar at 1024, no ★, no switcher (Q2.16)", plSw.sidebar && plSw.open && plSw.stars === 0 && plSw.switchers === 0 && plSw.button?.label === "Focus pane"],
+  ["dock: an iPhone is the top strip even at 1100 (Q2.17)", !plPh.sidebar && plPh.open && plPh.glyph === "10.8x4.1"],
+  ["dock: a sidebar persisted 640 wide never squeezes the outline under 420 — 340 at 760, 280 at 700, all 640 at 1600 (Q2.19)", plCap760.sidebar && plCap760.shell.w <= 340 && plCap760.outline.w >= 420 && plCap700.shell.w === 280 && plCap700.outline.w === 420 && plCap1600.shell.w === 640],
+  ["dock: the desktop at 700 wide is the sidebar, as ever, and still persists it (Q2.18)", plD.sidebar && plD.open && plD.shell.w === 280 && plD.button?.label === "Focus sidebar" && plDeskStored === "sidebar"],
+  ["dock: the pane is padded 18px on all four sides on every dock — mobile sidebar, mobile strip, the desktop's sidebar (Q11, the house rule)", [plWide, plNarrow, plPh, plD].every((l) => l.panePad.every((v) => v === "18px"))],
+  ["dock: …its rows' ink 18px in from the top, bottom and left, their boxes where the pane's gestures measure them (6px from the top and the bottom) — on both docks and the desktop", [plWide, plD].every((l) => l.inkTop === 18 && l.inkLeft === 18 && l.firstBoxTop === 6) && plNarrow.inkTop === 18 && plNarrow.inkBottom === 18 && plNarrow.lastBoxBottom === 6 && plNarrow.inkLeft === 18],
+  ["dock: …and the empty line is inset 18px on all four sides like a row (it was 10px top and bottom)", plPh.rows === 1 && plPh.inkTop === 18 && plPh.inkBottom === 18 && plPh.inkLeft === 18],
   ["menu: the desktop's ⋯ and Templates still pop the native menus at the button's bottom-left; no in-app menu, no spec read; a right-click opens nothing and prevents nothing (Q2.41)", mDesktop.row.length === 1 && mDesktop.row[0].node === "mb1" && mEq(mDesktop.row[0].x, mDeskBtnRect.x) && mEq(mDesktop.row[0].y, mDeskBtnRect.y + mDeskBtnRect.height) && mDesktop.tpl.length === 1 && mEq(mDesktop.tpl[0].x, mDeskTplRect.x) && mEq(mDesktop.tpl[0].y, mDeskTplRect.y + mDeskTplRect.height) && mDesktop.specs === 0 && !mDesktop.inApp && mDesktop.ctxPrevented === false],
 ];
 
@@ -6547,6 +6734,7 @@ console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
 console.log("shell   :", JSON.stringify({ shellStamps, shellAt699, shellAt700, shellBack, shellPhone, shellDesktop, shellPointer }));
 console.log("topbar  :", JSON.stringify({ tbPlain, tbWc, tbWcMidBurst, tbWcAfter, tbAfterBar, tbAfterStrip, tbDeskLook, tbDeskSheet: tbDeskSheet.stripDrag }));
+console.log("dock2   :", JSON.stringify({ plWide, plNarrow, plNoAnimSeen, plNoAnimAfter, plBack, plStored, plSw, plPh, plCap760, plCap700, plCap1600, plD, plDeskStored }));
 console.log("menu    :", JSON.stringify({ mBullet, mBulletSpec, mToggled, mPrompt: mPrompt.rows, mLine: mLine.rows, mTpl, mTplRect, mTplCalls, mTplOpened, mRest, mHover, mLeft, mReduced, mReducedHover, mPhantom, mAfterPhantom, mCopied, mClosing, mAfterEsc, mAfterKey, mOutside, mScrolled, mResized, mCtx, mCtxAt, mCtxEditor, mSelBefore, mSelAtOpen, mSelEsc, mApplied, mAsk, mAskCancel, mAskDone, mScaled, mScaledTpl, mPopOpen, mPopAfterPhantom, mNative, mDesktop }));
 console.log("undo    :", JSON.stringify(zKeys));
 console.log("ask     :", JSON.stringify({ askCaretBefore, askDeleteLook, askKeys, askAfterEscape, askAfterCancel, askAfterScrim, askAfterConfirm, askDiscardLook, askDiscardEscape, askDiscardAgain, askDiscarded, askHoldLook, askHoldClick, askHoldDragged, askHoldMid, askHoldDone, askPluginCalls, askDesktop }));

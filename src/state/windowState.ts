@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { OutlineLayout } from "../lib/layout";
+import { caps, dockFor, onWidthClassChange, widthClass } from "../lib/platform";
 
 /** Per-WINDOW view state — collapse, drill navigation, focus, font size, hide-completed.
  * The outline DATA is shared through the Rust store; everything here deliberately
@@ -24,14 +25,20 @@ export type FocusPaneLayout = "top" | "sidebar";
  * shows/hides it. The top dock is NOT deleted — it is kept, working and covered by qa.mjs,
  * as the reference for the iPadOS port — it is just unreachable here. The device-local key
  * `pf.focusDockSwitcher` = "1" brings the switcher back (read once, at launch); qa.mjs sets
- * it on the two pages that exercise both docks. */
-export const FOCUS_DOCK_SWITCHER = (() => {
-  try {
-    return localStorage.getItem("pf.focusDockSwitcher") === "1";
-  } catch {
-    return false;
-  }
-})();
+ * it on the two pages that exercise both docks.
+ *
+ * Never on mobile (`caps.dockByWidth`, mobile plan 2.5): there the window's WIDTH places the
+ * pane — a sidebar when regular, the top strip when compact, an iPhone always the strip —
+ * live as the window is resized, never persisted and never switched by hand. */
+export const FOCUS_DOCK_SWITCHER =
+  !caps.dockByWidth &&
+  (() => {
+    try {
+      return localStorage.getItem("pf.focusDockSwitcher") === "1";
+    } catch {
+      return false;
+    }
+  })();
 
 export const FOCUS_SIDEBAR_MIN = 180;
 export const FOCUS_SIDEBAR_MAX = 640;
@@ -69,7 +76,8 @@ interface WindowState {
   /** The focus pane (⌥⇧F / the TopBar's sidebar button) — per window. */
   focusPaneExpanded: boolean;
   /** Where the focus pane docks: top strip or left sidebar — per window. Always "sidebar"
-   * unless `FOCUS_DOCK_SWITCHER` is on. */
+   * unless `FOCUS_DOCK_SWITCHER` is on; on mobile, the window's width class's dock
+   * (`dockFor`), derived live and never persisted. */
   focusPaneLayout: FocusPaneLayout;
   /** The left-sidebar width in px (resizable, persisted) — per window. */
   focusSidebarWidth: number;
@@ -190,8 +198,13 @@ export const useWindowState = create<WindowState>((set, get) => ({
   keepVisible: new Set(),
   focusPaneExpanded: initial.focusPaneExpanded ?? false,
   // A window persisted in the top dock must not be stranded there with no switcher to
-  // leave it, so the persisted value is honoured only while the switcher is offered.
-  focusPaneLayout: FOCUS_DOCK_SWITCHER ? (initial.focusPaneLayout ?? "top") : "sidebar",
+  // leave it, so the persisted value is honoured only while the switcher is offered. On
+  // mobile the width decides, and nothing persisted is read.
+  focusPaneLayout: caps.dockByWidth
+    ? dockFor(widthClass())
+    : FOCUS_DOCK_SWITCHER
+      ? (initial.focusPaneLayout ?? "top")
+      : "sidebar",
   focusSidebarWidth: clampSidebarWidth(initial.focusSidebarWidth ?? 280),
   focusTopHeight: clampTopHeight(initial.focusTopHeight ?? "auto"),
 
@@ -367,7 +380,9 @@ useWindowState.subscribe((s) => {
       fontSize: s.fontSize,
       drill: s.drill,
       focusPaneExpanded: s.focusPaneExpanded,
-      focusPaneLayout: s.focusPaneLayout,
+      // Mobile's dock is the window's width, never a stored choice (`undefined` is left out
+      // of the JSON); the desktop's payload is unchanged.
+      focusPaneLayout: caps.dockByWidth ? undefined : s.focusPaneLayout,
       focusSidebarWidth: s.focusSidebarWidth,
       focusTopHeight: s.focusTopHeight,
     };
@@ -382,6 +397,12 @@ useWindowState.subscribe((s) => {
 });
 
 export const windowLabel = label;
+
+// Mobile: the pane follows the window's width class live — a window resize, a split view —
+// and FocusPane pins `.no-anim` for the frame of the switch, so it never morphs.
+if (caps.dockByWidth) {
+  onWidthClassChange((w) => useWindowState.setState({ focusPaneLayout: dockFor(w) }));
+}
 
 // Module-level state must never be split across HMR generations — a hot update that
 // swapped this module would strand components on a fresh empty instance. Decline hot
