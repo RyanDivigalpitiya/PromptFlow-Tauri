@@ -248,14 +248,16 @@ pub fn has_identity(conn: &Connection) -> rusqlite::Result<bool> {
 
 // MARK: - Times
 //
-// Every time either route serves goes through `iso_utc` — none is formatted by SQLite —
-// so they cannot disagree, and each is `YYYY-MM-DDTHH:MM:SSZ` or null, never anything
-// else (FLEET's intake: `YYYY-MM-DDTHH:MM:SS[.fff]` then `Z` or `±HH:MM`). `days[].date`
+// Every time either route serves is formatted by `civil_utc` — through `iso_utc` for the
+// hub's own clock, through `stored_instant` for a stored value; none by SQLite — so they
+// cannot disagree, and each is `YYYY-MM-DDTHH:MM:SSZ` or null, never anything else (FLEET's intake: `YYYY-MM-DDTHH:MM:SS[.fff]` then `Z` or `±HH:MM`). `days[].date`
 // is a DATE, `YYYY-MM-DD`, from SQLite's `date()` over the hub's own clock.
 
-/// The first and last instants a four-digit year can write: 0000-01-01T00:00:00.000Z and
-/// 9999-12-31T23:59:59.999Z. Outside them a year would need a sign or a fifth digit.
-pub const ISO_MIN_MS: i64 = -62_167_219_200_000;
+/// The first and last instants served: 0001-01-01T00:00:00.000Z and 9999-12-31T23:59:59.999Z.
+/// Past 9999 a year would need a fifth digit. The floor is year 0001, not 0000, although
+/// four digits could write 0000: FLEET's intake parses every time with Python's `datetime`,
+/// which has no year 0, and one time it cannot parse blanks the WHOLE `/stats` card.
+pub const ISO_MIN_MS: i64 = -62_135_596_800_000;
 pub const ISO_MAX_MS: i64 = 253_402_300_799_999;
 
 /// A STORED instant (ms since the epoch, as the hub writes it) in the contract's format,
@@ -276,7 +278,7 @@ pub fn stored_instant(v: Value) -> Option<String> {
 /// `ms` since the epoch as the contract's UTC time: `YYYY-MM-DDTHH:MM:SSZ`, whole seconds
 /// (FLEET's ISO check and jq's `fromdateiso8601` both refuse fractions). For the hub's own
 /// clock (`computed_at`, `started_at`, `requests.since`), which the contract never makes
-/// null: a clock outside years 0000–9999 is clamped to the nearer end rather than written
+/// null: a clock outside years 0001–9999 is clamped to the nearer end rather than written
 /// with a sign or a fifth digit (`now_ms` already reads a clock before 1970 as 0).
 pub fn iso_utc(ms: i64) -> String {
     civil_utc(ms.clamp(ISO_MIN_MS, ISO_MAX_MS))
@@ -633,7 +635,7 @@ mod tests {
             1_762_890_716_000, // 2025-11-11
             4_102_444_799_999, // 2099-12-31T23:59:59.999
             -1,                // a clock before 1970 still formats
-            ISO_MIN_MS,        // 0000-01-01T00:00:00Z
+            ISO_MIN_MS,        // 0001-01-01T00:00:00Z
             ISO_MAX_MS,        // 9999-12-31T23:59:59Z
         ] {
             let sqlite: String = c
@@ -646,7 +648,7 @@ mod tests {
             assert_eq!(iso_utc(ms), sqlite, "{ms}");
             assert_eq!(stored_instant(Value::Integer(ms)).as_deref(), Some(sqlite.as_str()), "{ms}");
         }
-        assert_eq!(iso_utc(ISO_MIN_MS), "0000-01-01T00:00:00Z");
+        assert_eq!(iso_utc(ISO_MIN_MS), "0001-01-01T00:00:00Z");
         assert_eq!(iso_utc(ISO_MAX_MS), "9999-12-31T23:59:59Z");
     }
 
@@ -657,9 +659,10 @@ mod tests {
     #[test]
     fn a_time_past_the_four_digit_years_is_clamped_or_unknown() {
         for (ms, clamped) in [
-            (ISO_MIN_MS - 1, "0000-01-01T00:00:00Z"),
-            (-70_000_000_000_000, "0000-01-01T00:00:00Z"),
-            (i64::MIN, "0000-01-01T00:00:00Z"),
+            (ISO_MIN_MS - 1, "0001-01-01T00:00:00Z"),
+            (-62_150_000_000_000, "0001-01-01T00:00:00Z"), // year 0000: writable, but FLEET refuses it
+            (-70_000_000_000_000, "0001-01-01T00:00:00Z"),
+            (i64::MIN, "0001-01-01T00:00:00Z"),
             (ISO_MAX_MS + 1, "9999-12-31T23:59:59Z"),
             (1_000_000_000_000_000, "9999-12-31T23:59:59Z"),
             (i64::MAX, "9999-12-31T23:59:59Z"),

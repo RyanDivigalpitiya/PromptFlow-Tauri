@@ -2238,16 +2238,19 @@ fn sorted(k: &[&str]) -> Vec<String> {
     v
 }
 
-/// FLEET's intake rule (a), as FLEET states it: `YYYY-MM-DDTHH:MM:SS[.fff]` then `Z` or
-/// `±HH:MM`. ASCII digits only (`\d` would take any Unicode digit).
+/// FLEET's intake rule (a), as FLEET's code checks it (`_iso_time` in its server_status
+/// backend): `YYYY-MM-DDTHH:MM:SS`, an optional fraction of any length, then `Z` or `±HH:MM`
+/// — and then Python's `datetime.fromisoformat`, which has no year 0 (`fleet_time` adds that
+/// floor; `round_trips` checks the rest of "a real instant"). ASCII digits only (`\d` would
+/// take any Unicode digit).
 const FLEET_TIME: &str =
-    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{3})?(Z|[+-][0-9]{2}:[0-9]{2})$";
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$";
 
 /// `days[].date`: a DATE, `YYYY-MM-DD`, and nothing more.
 const FLEET_DATE: &str = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$";
 
 fn fleet_time(s: &str) -> bool {
-    regex_automata::meta::Regex::new(FLEET_TIME).unwrap().is_match(s)
+    regex_automata::meta::Regex::new(FLEET_TIME).unwrap().is_match(s) && !s.starts_with("0000-")
 }
 
 fn fleet_date(s: &str) -> bool {
@@ -2698,14 +2701,15 @@ fn assert_fleet_times(body: &serde_json::Value, nullable: &[&str]) -> Vec<String
 /// instant fails the round trip; a time under a name that hides it is found.
 #[test]
 fn the_fleet_time_checks_refuse_what_fleet_refuses() {
-    for ok in ["2026-11-22T14:54:17Z", "2026-11-22T14:54:17.123Z", "2026-11-22T14:54:17+05:30", "2026-11-22T14:54:17.000-08:00"] {
+    for ok in ["2026-11-22T14:54:17Z", "2026-11-22T14:54:17.123Z", "2026-11-22T14:54:17.12Z", "2026-11-22T14:54:17+05:30", "2026-11-22T14:54:17.000-08:00", "0001-01-01T00:00:00Z"] {
         assert!(fleet_time(ok), "{ok}");
     }
     for bad in [
         "2026-11-22 14:54:17Z",
         "2026-11-22T14:54:17",
         "2026-11-22T14:54Z",
-        "2026-11-22T14:54:17.12Z",
+        "2026-11-22T14:54:17.Z",
+        "0000-07-18T07:06:40Z",
         "2026-11-22T14:54:17+0530",
         "-249-10-15T19:33:20Z",
         "10000-01-01T00:00:00Z",
@@ -2831,6 +2835,7 @@ async fn golden_a_stored_time_that_is_not_an_instant_is_null_never_1970() {
                ('textual',  'abc',               NULL),
                ('empty',    '',                  '12abc'),
                ('ancient',  -70000000000000,     NULL),
+               ('year0000', -62150000000000,     NULL),
                ('future',   1000000000000000,    NULL),
                ('fraction', 1763251200000.5,     NULL),
                ('epoch',    0,                   1763251200000);",
@@ -2844,7 +2849,7 @@ async fn golden_a_stored_time_that_is_not_an_instant_is_null_never_1970() {
     assert_fleet_times(j, &["last_sync_at", "devices.last_push_at", "devices.last_pull_at"]);
     assert!(j["last_sync_at"].is_null(), "a stored 'garbage' is unknown, not 1970: {}", j["last_sync_at"]);
     let device = |id: &str| j["devices"].as_array().unwrap().iter().find(|d| d["id"] == id).unwrap_or_else(|| panic!("{id}: {j}")).clone();
-    for id in ["textual", "empty", "ancient", "future", "fraction"] {
+    for id in ["textual", "empty", "ancient", "year0000", "future", "fraction"] {
         let d = device(id);
         assert!(d["last_push_at"].is_null() && d["last_pull_at"].is_null(), "{id}: {d}");
     }
@@ -2957,7 +2962,7 @@ async fn golden_health_started_at_meets_fleets_rule() {
         (0, "1970-01-01T00:00:00Z"),
         (i64::MAX, "9999-12-31T23:59:59Z"),
         (1_000_000_000_000_000, "9999-12-31T23:59:59Z"),
-        (-70_000_000_000_000, "0000-01-01T00:00:00Z"),
+        (-70_000_000_000_000, "0001-01-01T00:00:00Z"),
     ] {
         let state = pf_sync_server::status::StatusState {
             db_path: hub.db_path.clone().unwrap(),
