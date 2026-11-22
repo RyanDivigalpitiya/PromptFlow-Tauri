@@ -409,6 +409,9 @@ function tauriStub(snapshot) {
         if (!c) throw `qa: no row-menu fixture case for ${n.kind} / children ${hasChildren} / ${ids}`;
         return c.entries;
       }
+      // The iPadOS window controls' footprint over the page (mobile Phase 2.4,
+      // `platform::ios::window_chrome_insets`): none, unless a page arms `__PF_QA_WC`.
+      if (cmd === "window_chrome_insets") return window.__PF_QA_WC ?? { left: 0, top_overlap: 0, raw: [0, 0, 0, 0] };
       return { newNode: null, expand: [], moved: false };
     },
   };
@@ -4616,6 +4619,119 @@ const zKeys = await zPage.evaluate(() => ({
 }));
 await zPage.close();
 
+// ---- 14b · the TopBar on mobile (Phase 2 C7) ----------------------------------------------
+// No traffic lights and no window to drag on mobile (2.4): the strip's left inset is its
+// right one, 14px, or the iPadOS window controls' measured footprint (`window_chrome_insets`
+// → `--pf-wc-left`, asked at load and again once a resize settles — attack-p2-1 m6); no drag
+// region anywhere; a press on the bare strip — and on the template sheet's, which covers it
+// (attack-p2-1 m10) — keeps the caret, as drag.js's mousedown does on the Mac; the focus
+// button names the PANE and draws the dock it is in. The desktop keeps all of its own.
+const TB_NODES = [
+  node("tb1", null, 0, "Some text", "bulletPoint"),
+  node("tb2", null, 1024, "", "bulletPoint"),
+  node("tb3", null, 2048, "More text", "bulletPoint"),
+];
+const TB_SNAPSHOT = { rev: 1, nodes: TB_NODES, canUndo: false, canRedo: false };
+const tbCount = (pg, cmd) => pg.evaluate((c) => window.__PF_QA_CALLS.filter((x) => x.cmd === c).length, cmd);
+/** The strip as laid out: its computed side padding, ‹'s left edge, the drag regions on the
+ * page, `--pf-wc-left`, and the focus button's names and glyph (the filled rect's size). */
+const tbLook = (pg) =>
+  pg.evaluate(() => {
+    const bar = document.querySelector(".topbar");
+    const cs = getComputedStyle(bar);
+    const back = document.querySelector(".topbar-left .bar-btn");
+    const focus = document.querySelector('.topbar-right .bar-btn[aria-pressed]');
+    const fill = focus?.querySelector('rect[fill="currentColor"]');
+    return {
+      padLeft: cs.paddingLeft,
+      padRight: cs.paddingRight,
+      backLeft: back.getBoundingClientRect().left,
+      dragRegions: document.querySelectorAll("[data-tauri-drag-region]").length,
+      barDrag: bar.getAttribute("data-tauri-drag-region"),
+      stripDrag: document.querySelector(".tpl-drag-strip")?.getAttribute("data-tauri-drag-region") ?? null,
+      wcLeft: document.documentElement.style.getPropertyValue("--pf-wc-left"),
+      focus: focus
+        ? { label: focus.getAttribute("aria-label"), title: focus.getAttribute("title"), glyph: fill ? `${fill.getAttribute("width")}x${fill.getAttribute("height")}` : null }
+        : null,
+    };
+  });
+const tbActive = (pg) =>
+  pg.evaluate(() => {
+    const a = document.activeElement;
+    return { cls: a?.className ?? null, node: a?.closest?.(".node-row")?.getAttribute("data-node-id") ?? null };
+  });
+
+// Q2.6, Q2.8, Q2.11: no controls measured — 14px both sides; no drag region; the focus
+// button names the pane and, at 1024 (a sidebar), draws the sidebar.
+const tbPage = await shellPage(TB_SNAPSHOT);
+await tbPage.waitForTimeout(200);
+const tbPlain = await tbLook(tbPage);
+const tbAskedAtLoad = await tbCount(tbPage, "window_chrome_insets");
+await tbPage.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+await tbPage.waitForTimeout(350);
+const tbOpen = await tbLook(tbPage);
+// Q2.9: the caret in an EMPTY row (a blur would prune it), a press on the bare strip: the
+// caret stays, nothing is pruned, no window drag is asked for.
+await tbPage.locator('.node-row[data-node-id="tb2"]').click({ position: { x: 200, y: 10 } });
+await tbPage.waitForTimeout(120);
+const tbCaretBefore = await tbActive(tbPage);
+const tbBarRect = await tbPage.locator(".topbar-center").boundingBox();
+await tbPage.mouse.click(tbBarRect.x + tbBarRect.width / 2, tbBarRect.y + tbBarRect.height / 2);
+await tbPage.waitForTimeout(150);
+const tbAfterBar = { active: await tbActive(tbPage), deletes: await tbCount(tbPage, "delete_node"), drags: await tbCount(tbPage, "plugin:window|start_dragging") };
+// …and the template sheet's strip, over a template field with the caret in it.
+await tbPage.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+await tbPage.waitForSelector(".tpl-sheet");
+await tbPage.waitForTimeout(200);
+await tbPage.locator(".tpl-name").click();
+await tbPage.waitForTimeout(100);
+const tbSheet = await tbLook(tbPage);
+const tbStripBefore = await tbActive(tbPage);
+const tbStripRect = await tbPage.locator(".tpl-drag-strip").boundingBox();
+await tbPage.mouse.click(tbStripRect.x + tbStripRect.width / 2, tbStripRect.y + tbStripRect.height / 2);
+await tbPage.waitForTimeout(150);
+const tbAfterStrip = { active: await tbActive(tbPage), sheet: (await tbPage.locator(".tpl-sheet").count()) === 1, drags: await tbCount(tbPage, "plugin:window|start_dragging") };
+await tbPage.close();
+
+// Q2.7: the controls measured at 72px — the strip clears them, ‹ starts past them; a resize
+// asks again ONCE it settles (a burst of three asks once), and the new answer lands.
+const tbWcPage = await shellPage(TB_SNAPSHOT, {
+  init: () => {
+    window.__PF_QA_WC = { left: 72, top_overlap: 20, raw: [0, 24, 72, 44] };
+  },
+});
+await tbWcPage.waitForTimeout(200);
+const tbWc = await tbLook(tbWcPage);
+await tbWcPage.screenshot({ path: `${OUT}/shell-topbar-wc72.png`, clip: { x: 0, y: 0, width: 400, height: 44 } });
+const tbWcAsked = await tbCount(tbWcPage, "window_chrome_insets");
+await tbWcPage.evaluate(() => {
+  window.__PF_QA_WC = { left: 0, top_overlap: 0, raw: [0, 24, 0, 24] };
+});
+await tbWcPage.setViewportSize({ width: 1000, height: 1366 });
+await tbWcPage.setViewportSize({ width: 980, height: 1366 });
+await tbWcPage.setViewportSize({ width: 960, height: 1366 });
+const tbWcMidBurst = await tbCount(tbWcPage, "window_chrome_insets");
+await tbWcPage.waitForTimeout(400);
+const tbWcAfter = { asked: await tbCount(tbWcPage, "window_chrome_insets"), look: await tbLook(tbWcPage) };
+await tbWcPage.close();
+
+// Q2.10, Q2.8 (D): the desktop keeps its 84px for the traffic lights, its deep drag region,
+// the template sheet strip's region, its focus button's words and the sidebar glyph, and
+// never asks for the window controls.
+const tbDesk = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+tbDesk.on("pageerror", (e) => errors.push(String(e)));
+await tbDesk.addInitScript(tauriStub, TB_SNAPSHOT);
+await tbDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await tbDesk.waitForSelector(".node-row", { timeout: 15000 });
+await tbDesk.waitForTimeout(200);
+const tbDeskLook = await tbLook(tbDesk);
+await tbDesk.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+await tbDesk.waitForSelector(".tpl-sheet");
+await tbDesk.waitForTimeout(150);
+const tbDeskSheet = await tbLook(tbDesk);
+const tbDeskAsked = await tbCount(tbDesk, "window_chrome_insets");
+await tbDesk.close();
+
 const shellChecks = [
   ["shell: a mobile page reads its stamps — platform mobile, idiom pad — and is regular at 1024", shellStamps.platform === "mobile" && shellStamps.idiom === "pad" && shellStamps.width === "regular"],
   ["shell: data-width follows a live resize at the ±1 boundary — 699 compact, 700 regular, back to regular", shellAt699 === "compact" && shellAt700 === "regular" && shellBack === "regular"],
@@ -4670,6 +4786,15 @@ const shellChecks = [
   ["menu: mobile never pops a native menu", mNative.row === 0 && mNative.tpl === 0],
   // ⌘Z (C6).
   ["undo: on mobile with nothing focused, ⌘Z undoes and ⇧⌘Z redoes the store — the page's keys, the menu bar's items carrying none (Q2.45)", zKeys.undo === 1 && zKeys.redo === 1 && zKeys.focused === "BODY"],
+  // The TopBar (C7).
+  ["topbar: on mobile the strip's left inset is its right one — 14px both sides — with no window controls measured (Q2.6)", tbPlain.padLeft === "14px" && tbPlain.padRight === "14px" && tbPlain.wcLeft === "0px" && tbAskedAtLoad === 1],
+  ["topbar: the iPadOS window controls measured at 72px — the strip clears them and ‹ starts past them (Q2.7)", tbWc.padLeft === "72px" && tbWc.padRight === "14px" && tbWc.wcLeft === "72px" && tbWc.backLeft >= 72 && tbWcAsked === 1],
+  ["topbar: a resize asks again ONCE it settles — a burst of three, one question — and the new answer lands (Q2.7, attack-p2-1 m6)", tbWcMidBurst === tbWcAsked && tbWcAfter.asked === tbWcAsked + 1 && tbWcAfter.look.padLeft === "14px" && tbWcAfter.look.wcLeft === "0px"],
+  ["topbar: no drag region on mobile — not the strip, not the template sheet's (Q2.8)", tbPlain.dragRegions === 0 && tbPlain.barDrag === null && tbSheet.dragRegions === 0 && tbSheet.stripDrag === null],
+  ["topbar: a press on the bare strip keeps the caret in its (empty) row — nothing pruned, no window drag asked for (Q2.9)", tbCaretBefore.node === "tb2" && (tbCaretBefore.cls ?? "").includes("node-editor") && tbAfterBar.active.node === "tb2" && (tbAfterBar.active.cls ?? "").includes("node-editor") && tbAfterBar.deletes === 0 && tbAfterBar.drags === 0],
+  ["topbar: …and a press on the template sheet's strip keeps the caret in the template's name, the sheet open (attack-p2-1 m10)", (tbStripBefore.cls ?? "").includes("tpl-name") && (tbAfterStrip.active.cls ?? "").includes("tpl-name") && tbAfterStrip.sheet && tbAfterStrip.drags === 0],
+  ["topbar: the mobile focus button names the PANE — Show / Hide focus pane (⌥⇧F) — and draws the sidebar it is at 1024 (Q2.11)", tbPlain.focus?.label === "Focus pane" && tbPlain.focus.title === "Show focus pane (⌥⇧F)" && tbOpen.focus?.title === "Hide focus pane (⌥⇧F)" && tbPlain.focus.glyph === "4.1x10.8"],
+  ["topbar: the desktop keeps 84px for the traffic lights, its deep drag region, the sheet strip's region, its focus SIDEBAR words, and never asks for window controls (Q2.10)", tbDeskLook.padLeft === "84px" && tbDeskLook.padRight === "14px" && tbDeskLook.barDrag === "deep" && tbDeskLook.focus?.label === "Focus sidebar" && tbDeskLook.focus.title === "Show focus sidebar (⌥⇧F)" && tbDeskLook.focus.glyph === "4.1x10.8" && tbDeskSheet.stripDrag === "true" && tbDeskLook.wcLeft === "" && tbDeskAsked === 0],
   ["menu: the desktop's ⋯ and Templates still pop the native menus at the button's bottom-left; no in-app menu, no spec read; a right-click opens nothing and prevents nothing (Q2.41)", mDesktop.row.length === 1 && mDesktop.row[0].node === "mb1" && mEq(mDesktop.row[0].x, mDeskBtnRect.x) && mEq(mDesktop.row[0].y, mDeskBtnRect.y + mDeskBtnRect.height) && mDesktop.tpl.length === 1 && mEq(mDesktop.tpl[0].x, mDeskTplRect.x) && mEq(mDesktop.tpl[0].y, mDeskTplRect.y + mDeskTplRect.height) && mDesktop.specs === 0 && !mDesktop.inApp && mDesktop.ctxPrevented === false],
 ];
 
@@ -6421,6 +6546,7 @@ console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stW
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
 console.log("shell   :", JSON.stringify({ shellStamps, shellAt699, shellAt700, shellBack, shellPhone, shellDesktop, shellPointer }));
+console.log("topbar  :", JSON.stringify({ tbPlain, tbWc, tbWcMidBurst, tbWcAfter, tbAfterBar, tbAfterStrip, tbDeskLook, tbDeskSheet: tbDeskSheet.stripDrag }));
 console.log("menu    :", JSON.stringify({ mBullet, mBulletSpec, mToggled, mPrompt: mPrompt.rows, mLine: mLine.rows, mTpl, mTplRect, mTplCalls, mTplOpened, mRest, mHover, mLeft, mReduced, mReducedHover, mPhantom, mAfterPhantom, mCopied, mClosing, mAfterEsc, mAfterKey, mOutside, mScrolled, mResized, mCtx, mCtxAt, mCtxEditor, mSelBefore, mSelAtOpen, mSelEsc, mApplied, mAsk, mAskCancel, mAskDone, mScaled, mScaledTpl, mPopOpen, mPopAfterPhantom, mNative, mDesktop }));
 console.log("undo    :", JSON.stringify(zKeys));
 console.log("ask     :", JSON.stringify({ askCaretBefore, askDeleteLook, askKeys, askAfterEscape, askAfterCancel, askAfterScrim, askAfterConfirm, askDiscardLook, askDiscardEscape, askDiscardAgain, askDiscarded, askHoldLook, askHoldClick, askHoldDragged, askHoldMid, askHoldDone, askPluginCalls, askDesktop }));

@@ -2,6 +2,7 @@ import { useMemo, useRef, useSyncExternalStore } from "react";
 import { OutlineLayout } from "../lib/layout";
 import { caps } from "../lib/platform";
 import { indicatorView } from "../lib/syncIndicator";
+import { keepCaretOnBarPress } from "../lib/windowChrome";
 import { usePopoverPhase } from "./popover/PopoverTail";
 import { SyncPopover } from "./SyncPopover";
 import { dbg, setHideCompleted } from "../state/controller";
@@ -158,7 +159,13 @@ function TemplatesGlyph({ size }: { size: number }) {
 /** The window chrome strip: nav back/forward/home, the drill title, hide-completed.
  * Chrome-less: no background or divider — it reads as part of the content area,
  * with the traffic lights vertically centered on the same line (trafficLightPosition).
- * "deep" drag region: anywhere in the strip drags the window except the buttons. */
+ * "deep" drag region: anywhere in the strip drags the window except the buttons.
+ *
+ * On mobile (`caps.windowDrag` off) there is no window to drag and no traffic lights: no
+ * drag region, a press on the bare strip keeps the caret (`keepCaretOnBarPress`, standing in
+ * for what drag.js's mousedown does on the desktop), and the left inset clears the iPadOS
+ * window controls by measurement (`lib/windowChrome.ts`, styles.css). The focus button
+ * there draws the dock the pane is in — the window's width decides it (`caps.dockByWidth`). */
 export function TopBar() {
   const drill = useWindowState((s) => s.drill);
   const canBack = useWindowState((s) => s.back.length > 0);
@@ -169,11 +176,14 @@ export function TopBar() {
   const fontSize = useWindowState((s) => s.fontSize);
   const ts = topbarScale(fontSize);
   const s = useWindowState.getState;
+  // The desktop's pane is always the sidebar; mobile's docks by the window's width.
+  const paneWord = caps.dockByWidth ? "pane" : "sidebar";
 
   return (
     <div
       className="topbar"
-      data-tauri-drag-region="deep"
+      data-tauri-drag-region={caps.windowDrag ? "deep" : undefined}
+      onMouseDown={caps.windowDrag ? undefined : keepCaretOnBarPress}
       style={{ fontSize: 16 * ts }}
     >
       <div className="topbar-left">
@@ -250,11 +260,11 @@ export function TopBar() {
           <button
             className={"bar-btn" + (focusPane ? " active" : "")}
             onClick={() => s().toggleFocusPane()}
-            title={focusPane ? "Hide focus sidebar (⌥⇧F)" : "Show focus sidebar (⌥⇧F)"}
-            aria-label="Focus sidebar"
+            title={`${focusPane ? "Hide" : "Show"} focus ${paneWord} (⌥⇧F)`}
+            aria-label={`Focus ${paneWord}`}
             aria-pressed={focusPane}
           >
-            <DockGlyph dock="sidebar" size={14 * ts} />
+            <DockGlyph dock={caps.dockByWidth ? focusLayout : "sidebar"} size={14 * ts} />
           </button>
         )}
         <button

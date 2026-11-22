@@ -185,6 +185,21 @@ mod tests {
         }
         assert!(yml.lines().any(|l| l.trim() == "- sdk: Network.framework"), "project.yml links Network.framework");
     }
+
+    /// The iOS app is dark whatever the device's appearance (mobile plan 2.4). The key is in
+    /// `project.yml` (the spec xcodegen writes the plist from) AND in the committed plist,
+    /// which is what the build reads: `tauri ios build` did not regenerate it here (measured
+    /// at Phase 2's C7 — the built app's Info.plist is the committed one), so a key in
+    /// `project.yml` alone never reaches the app (attack-p2-1 m3). It sits where xcodegen
+    /// would put it (keys sorted), so a regeneration leaves it in place.
+    #[test]
+    fn the_ios_app_is_dark() {
+        let yml = include_str!("../gen/apple/project.yml");
+        let plist = include_str!("../gen/apple/promptflow-tauri_iOS/Info.plist");
+        assert!(yml.lines().any(|l| l.trim() == "UIUserInterfaceStyle: Dark"), "project.yml says Dark");
+        let at = plist.find("<key>UIUserInterfaceStyle</key>").expect("the committed Info.plist names the style");
+        assert!(plist[at..].lines().nth(1).is_some_and(|l| l.trim() == "<string>Dark</string>"), "…as Dark");
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -387,6 +402,8 @@ pub fn run() {
             commands::sync_now,
             commands::sync_confirm_mass_delete,
             commands::spike_log,
+            #[cfg(target_os = "ios")]
+            platform::ios::window_chrome_insets,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

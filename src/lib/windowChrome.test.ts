@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+import { barPressKeepsCaret, keepCaretOnBarPress, RESIZE_SETTLE_MS, wcLeftCss } from "./windowChrome";
+
+/** A press target that answers `closest` the way a DOM element would: `control` is the
+ * selector-matching ancestor it sits in, if any. */
+const at = (control: string | null) => ({
+  closest: (selector: string) => (control !== null && selector.split(", ").includes(control) ? {} : null),
+});
+
+describe("a press on the bare strip (mobile: no drag region)", () => {
+  it("keeps the caret for a primary press on the strip itself", () => {
+    expect(barPressKeepsCaret({ button: 0, target: at(null) })).toBe(true);
+  });
+
+  it("leaves a press on a control inside the strip to the control", () => {
+    for (const c of ["button", "input", "a", "[contenteditable]", "textarea", "select", "label"]) {
+      expect(barPressKeepsCaret({ button: 0, target: at(c) })).toBe(false);
+    }
+  });
+
+  it("leaves any other button's press alone (a right-click is the system's)", () => {
+    expect(barPressKeepsCaret({ button: 2, target: at(null) })).toBe(false);
+    expect(barPressKeepsCaret({ button: 1, target: at(null) })).toBe(false);
+  });
+
+  it("never prevents a press it cannot place", () => {
+    expect(barPressKeepsCaret({ button: 0, target: null })).toBe(false);
+    expect(barPressKeepsCaret({ button: 0, target: {} })).toBe(false);
+  });
+
+  it("prevents the mousedown's default exactly when it keeps the caret", () => {
+    let prevented = 0;
+    const press = (button: number, control: string | null) =>
+      keepCaretOnBarPress({ button, target: at(control), preventDefault: () => void prevented++ });
+    press(0, null);
+    press(0, "button");
+    press(2, null);
+    expect(prevented).toBe(1);
+  });
+});
+
+describe("the window controls' inset", () => {
+  it("is the measured footprint in whole page px", () => {
+    expect(wcLeftCss({ left: 72, top_overlap: 20, raw: [0, 24, 72, 44] })).toBe("72px");
+    expect(wcLeftCss({ left: 71.6 })).toBe("72px");
+  });
+
+  it("is 0 for no controls, a negative or a non-number, and no answer", () => {
+    expect(wcLeftCss({ left: 0 })).toBe("0px");
+    expect(wcLeftCss({ left: -5 })).toBe("0px");
+    expect(wcLeftCss({ left: Number.NaN })).toBe("0px");
+    expect(wcLeftCss({})).toBe("0px");
+    expect(wcLeftCss(null)).toBe("0px");
+    expect(wcLeftCss(undefined)).toBe("0px");
+  });
+
+  it("is re-measured once a resize settles, not on every frame of it", () => {
+    expect(RESIZE_SETTLE_MS).toBeGreaterThanOrEqual(100);
+    expect(RESIZE_SETTLE_MS).toBeLessThanOrEqual(250);
+  });
+});

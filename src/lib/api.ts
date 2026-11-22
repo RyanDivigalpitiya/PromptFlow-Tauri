@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { Delta, MenuEntry, MutationOut, NodeKind, Snapshot, Stage } from "./types";
+import type { ChromeInsets, Delta, MenuEntry, MutationOut, NodeKind, Snapshot, Stage } from "./types";
 
 /** Typed wrappers over the Rust store commands. Every mutation's delta arrives back
  * through `onDelta` (broadcast to every window); the return value carries only the
@@ -134,6 +134,10 @@ export const api = {
 
   /** The TopBar Templates menu's entries (`menus::templates_menu`), for the in-app menu. */
   templatesMenuSpec: () => invoke<MenuEntry[]>("templates_menu_spec"),
+
+  /** The iPadOS window controls' footprint over the page (`platform::ios::
+   * window_chrome_insets`; iOS only — `lib/windowChrome.ts` asks). */
+  windowChromeInsets: () => invoke<ChromeInsets>("window_chrome_insets"),
 
   /** Pop up the native row (⋯) context menu at (x, y) in window coordinates. */
   popupRowMenu: (node: string, x: number, y: number) =>

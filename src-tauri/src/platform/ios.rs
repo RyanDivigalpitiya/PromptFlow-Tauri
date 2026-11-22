@@ -1,7 +1,8 @@
 //! The iOS half of the platform seam (mobile plan 2.1): the WKWebView as the hardware
 //! keyboard's first responder, the app's data kept out of backups, the launch clean-up of
 //! an unpaired store's keychain items, the iOS lifecycle triggers of the sync loop (all
-//! moved here from `lib.rs` verbatim), and the iPadOS main menu (mobile plan 2.3). The
+//! moved here from `lib.rs` verbatim), the iPadOS main menu (mobile plan 2.3) and the
+//! iPadOS window controls' measurement (mobile plan 2.4). The
 //! keychain itself (`ios_keychain.rs`, behind `sync::keychain`) and the pairing pasteboard
 //! stay where Phase 8 reviewed them.
 
@@ -163,6 +164,76 @@ fn store_action(
         )
     };
     Retained::into_super(action)
+}
+
+// MARK: - The window controls (mobile plan 2.4)
+
+/// The iPadOS window controls over the page, as `window_chrome_insets` answers them:
+/// `left` is how far the TopBar must clear them (`platform::chrome_left`), `top_overlap` how
+/// far below the page's top they reach, and `raw` what UIKit measured on the WKWebView —
+/// `[safe.left, safe.top, horizontally adapted left, vertically adapted top]`, in points —
+/// for the Phase 2 check's evidence.
+#[derive(serde::Serialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChromeInsets {
+    left: f64,
+    top_overlap: f64,
+    raw: [f64; 4],
+}
+
+/// Measure the iPadOS window controls' footprint over the page (mobile plan 2.4). tao
+/// hard-codes the scene's windowing-control style to `minimalStyle`, whose controls sit in
+/// the window's top-left corner — over the TopBar's ‹ › in a resizable window. UIKit says
+/// where through the iPadOS 26 layout regions adapted round that corner
+/// (`safeAreaLayoutRegionWithCornerAdaptation:`), read on the WKWebView on the main
+/// thread. Before iPadOS 26 there are no such controls (and no such regions): nothing to
+/// clear. The page asks at load and once a resize settles (`lib/windowChrome.ts`); qa stubs
+/// the answer. Off the main thread for the store's sake like every async command, it waits
+/// at most a second for the main thread.
+#[tauri::command]
+pub async fn window_chrome_insets(webview: tauri::Webview) -> Result<ChromeInsets, String> {
+    if !objc2::available!(ios = 26.0) {
+        return Ok(ChromeInsets::default());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        webview
+            .with_webview(move |pw| {
+                let _ = tx.send(measure_chrome(pw.inner()));
+            })
+            .map_err(|e| e.to_string())?;
+        let insets = rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .map_err(|_| "the window controls could not be measured".to_string())?;
+        #[cfg(debug_assertions)]
+        eprintln!(
+            "[pf-shell] chrome left={} top_overlap={} raw={:?}",
+            insets.left, insets.top_overlap, insets.raw
+        );
+        Ok(insets)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// UIKit's measurements of the WKWebView, on the main thread (`with_webview` runs there).
+fn measure_chrome(wk: *mut std::ffi::c_void) -> ChromeInsets {
+    use objc2_ui_kit::{UIView, UIViewLayoutRegion, UIViewLayoutRegionAdaptivityAxis};
+    if MainThreadMarker::new().is_none() {
+        return ChromeInsets::default();
+    }
+    // SAFETY: tauri hands `with_webview` the live WKWebView, a UIView, on the main thread.
+    let Some(view) = (unsafe { (wk as *const UIView).as_ref() }) else {
+        return ChromeInsets::default();
+    };
+    let safe = view.safeAreaInsets();
+    let adapted = |axis| view.edgeInsetsForLayoutRegion(&UIViewLayoutRegion::safeAreaLayoutRegionWithCornerAdaptation(axis));
+    let h = adapted(UIViewLayoutRegionAdaptivityAxis::Horizontal);
+    let v = adapted(UIViewLayoutRegionAdaptivityAxis::Vertical);
+    ChromeInsets {
+        left: super::chrome_left(h.left, safe.left, v.top, safe.top),
+        top_overlap: (v.top - safe.top).max(0.0),
+        raw: [safe.left, safe.top, h.left, v.top],
+    }
 }
 
 /// What iOS does as soon as the store is open, before anything can read a secret.

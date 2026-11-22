@@ -5,9 +5,11 @@ import { selectionOffsets, serializeEditor, setSelectionOffsets } from "../lib/c
 import { deleteKind, deleteRange } from "../lib/deleteRange";
 import { resolveKey } from "../lib/keys";
 import { OutlineLayout } from "../lib/layout";
+import { caps } from "../lib/platform";
 import { bulletAtCaret, hasMarkdown, indentLines } from "../lib/mdLines";
 import { buildRunDom, type StyleSet } from "../lib/runs";
 import { TextHistory, type EditKind, type TextSnap } from "../lib/textHistory";
+import { keepCaretOnBarPress } from "../lib/windowChrome";
 import { applyWrap, wrapAction } from "../lib/wrap";
 import { useSelection } from "../state/selection";
 import { useTemplateEditor, type TemplateDraft } from "../state/templateEditor";
@@ -410,8 +412,14 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
       }}
     >
       {/* The backdrop covers the TopBar strip, which is the window's drag handle — so
-          the strip it covers drags the window too. */}
-      <div className="tpl-drag-strip" data-tauri-drag-region />
+          the strip it covers drags the window too. Mobile has no window to drag: there the
+          strip only keeps the template field's caret through a press on it, as the TopBar's
+          does (lib/windowChrome.ts; attack-p2-1 m10). */}
+      <div
+        className="tpl-drag-strip"
+        data-tauri-drag-region={caps.windowDrag ? true : undefined}
+        onMouseDown={caps.windowDrag ? undefined : keepCaretOnBarPress}
+      />
       <div
         className="tpl-sheet"
         role="dialog"

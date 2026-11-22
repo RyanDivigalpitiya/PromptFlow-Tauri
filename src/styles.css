@@ -2445,6 +2445,15 @@ body {
   right: min(0px, calc(50% - 22px));
 }
 
+/* The TopBar on mobile (mobile plan 2.4). There are no traffic lights to clear, so the
+   strip's left inset is its right one (14px) — or the iPadOS window controls' footprint
+   where they lie over the strip (`--pf-wc-left`, measured by lib/windowChrome.ts). A bare
+   strip, no fill and no border: this is clearance, not a box's padding, so the house
+   equal-padding rule's exemption applies (the desktop's 84px left is the same kind). */
+:root[data-platform="mobile"] .topbar {
+  padding-left: max(14px, var(--pf-wc-left, 0px));
+}
+
 .pair-status {
   margin-top: 0.46em;
   color: var(--text-dim);

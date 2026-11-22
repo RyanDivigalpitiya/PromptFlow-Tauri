@@ -64,6 +64,10 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         CFBundleShortVersionString: 0.1.0
         CFBundleVersion: "0.1.0"
+        # The app is dark whatever the device's own appearance (mobile plan 2.4): the status
+        # bar, system alerts and pickers follow it. tauri.ios.conf.json's "theme": "Dark" is
+        # applied by neither tao nor wry on iOS.
+        UIUserInterfaceStyle: Dark
     entitlements:
       path: promptflow-tauri_iOS/promptflow-tauri_iOS.entitlements
     scheme:

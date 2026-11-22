@@ -87,7 +87,9 @@ objc2-foundation = { version = "0.3", features = [
 # its background task, and the blocks they take; the device idiom the page is stamped with
 # (`platform/ios.rs`, Phase 2.1 — in the crate's default features, named so it stays); the
 # iPadOS 26 main menu (`platform/ios.rs`, Phase 2.3 — its configuration, builder, menus and
-# actions, likewise named). In the tree through tao.
+# actions, likewise named); the window controls' measurement (`platform/ios.rs`, Phase 2.4 —
+# a view's safe area and the corner-adapted layout regions, in UIEdgeInsets of CGFloat,
+# likewise named). In the tree through tao.
 objc2-ui-kit = { version = "0.3", features = [
   "UIApplication",
   "UIResponder",
@@ -101,6 +103,10 @@ objc2-ui-kit = { version = "0.3", features = [
   "UIAction",
   "UICommand",
   "UIImage",
+  "UIView",
+  "UIViewLayoutRegion",
+  "UIGeometry",
+  "objc2-core-foundation",
   "block2",
 ] }
 block2 = "0.6"

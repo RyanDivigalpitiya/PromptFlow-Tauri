@@ -9,7 +9,9 @@
 //!   schedule.
 //! - `ios.rs`: the WKWebView as first responder, backups, the launch keychain clean-up and
 //!   the lifecycle triggers. It is where the iOS main menu is configured (Phase 2's C6) —
-//!   ONE configuration for the whole app, which later phases extend rather than replace.
+//!   ONE configuration for the whole app, which later phases extend rather than replace —
+//!   and where the iPadOS window controls are measured (`window_chrome_insets`, Phase 2's
+//!   C7; registered from `lib.rs`, hence `pub(crate)`).
 //!
 //! Policy rules written as `cfg!` (commands::sync_get_config's can_seed / can_pair /
 //! can_copy_pairing, store.rs's seed refusals, sync.rs's timeouts and model label,
@@ -25,7 +27,7 @@ mod desktop;
 #[cfg(desktop)]
 pub use desktop::{nsmenu_plan, render_nsmenu, spawn_window};
 #[cfg(target_os = "ios")]
-mod ios;
+pub(crate) mod ios;
 #[cfg(mobile)]
 mod mobile;
 
@@ -82,6 +84,28 @@ pub(crate) fn stamp_script(idiom: &str) -> String {
     format!(
         "document.documentElement.dataset.platform = \"mobile\"; document.documentElement.dataset.idiom = \"{idiom}\";"
     )
+}
+
+/// How far the iPadOS window controls reach over the page's top-left corner, in page px
+/// (mobile plan 2.4) — pure and platform-neutral, so the Mac's tests pin it; `ios.rs` feeds
+/// it UIKit's measurements of the WKWebView (`window_chrome_insets`).
+///
+/// The page is laid out inside the safe area (`viewport-fit` stays `auto`), so its top-left
+/// corner is the safe area's. The controls sit in the window's top-left corner. When they
+/// reach no lower than the safe area's top — the region adapted VERTICALLY round the
+/// corner insets its top no further than the plain safe area does — the page's top strip
+/// is clear of them and nothing is needed. Otherwise the strip clears them by how much
+/// further the region adapted HORIZONTALLY round the corner insets its left edge than the
+/// plain safe area does. Never negative, and a measurement that is not a number is none.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) fn chrome_left(adapted_h_left: f64, safe_left: f64, adapted_v_top: f64, safe_top: f64) -> f64 {
+    let overlaps = adapted_v_top - safe_top > 0.0;
+    let left = adapted_h_left - safe_left;
+    if overlaps && left.is_finite() && left > 0.0 {
+        left
+    } else {
+        0.0
+    }
 }
 
 /// The app's run events. macOS: a pairing code still on the pasteboard comes off it at
@@ -293,6 +317,43 @@ mod tests {
         }
         // …and only those: every other entry is registered everywhere.
         assert_eq!(block.matches(concat!("#[cfg(", "desktop)]")).count(), 3);
+    }
+
+    /// The window-controls measurement is an iOS command, registered on iOS alone — there are
+    /// no iPadOS window controls anywhere else (the Mac's traffic lights are cleared by the
+    /// TopBar's fixed 84px, a three-part coupling of its own).
+    #[test]
+    fn the_window_controls_are_measured_on_ios_only() {
+        let block = handler_block();
+        let entry = concat!("platform::ios::window_chrome_", "insets,");
+        assert_eq!(block.matches(entry).count(), 1, "window_chrome_insets is registered once");
+        let at = block.find(entry).unwrap();
+        assert!(
+            block[..at].trim_end().ends_with(concat!("#[cfg(target_os = ", "\"ios\")]")),
+            "window_chrome_insets' handler entry is #[cfg(target_os = \"ios\")]"
+        );
+        let ios = code_only(include_str!("ios.rs"));
+        assert_eq!(ios.matches(concat!("pub async fn window_chrome_", "insets(")).count(), 1);
+        assert!(ios.contains(concat!("super::chrome_", "left(")), "ios.rs measures through the tested rule");
+    }
+
+    /// The controls' footprint (mobile plan 2.4): nothing when they stay above the page's
+    /// top; otherwise how much further the horizontally adapted left inset reaches than the
+    /// plain one — never negative, and never a NaN reaching the page.
+    #[test]
+    fn chrome_left_clears_the_controls_only_where_they_overlap_the_page() {
+        use super::chrome_left;
+        // The controls in a strip of their own above the page: no vertical overlap.
+        assert_eq!(chrome_left(80.0, 0.0, 24.0, 24.0), 0.0);
+        assert_eq!(chrome_left(80.0, 0.0, 20.0, 24.0), 0.0);
+        // Over the page's top-left: clear their reach past the plain safe area.
+        assert_eq!(chrome_left(82.0, 0.0, 50.0, 24.0), 82.0);
+        assert_eq!(chrome_left(100.0, 20.0, 40.0, 24.0), 80.0);
+        // Never negative; nothing measured, nothing cleared.
+        assert_eq!(chrome_left(10.0, 20.0, 40.0, 24.0), 0.0);
+        assert_eq!(chrome_left(0.0, 0.0, 0.0, 0.0), 0.0);
+        assert_eq!(chrome_left(f64::NAN, 0.0, 40.0, 0.0), 0.0);
+        assert_eq!(chrome_left(80.0, 0.0, f64::NAN, 0.0), 0.0);
     }
 
     /// The stamp mobile writes is exactly what `src/lib/platform.ts` reads: the platform

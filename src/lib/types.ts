@@ -118,3 +118,12 @@ export type MenuEntry =
   /** A submenu on the Mac; in-app, a divider-led run with no caption (decision Q2). */
   | { kind: "group"; label: string; items: MenuEntry[] }
   | { kind: "separator" };
+
+/** The iPadOS window controls over the page — `platform::ios::ChromeInsets`: `left` is how
+ * far the TopBar clears them (page px), `top_overlap` how far below the page's top they
+ * reach, `raw` UIKit's own measurements `[safe.left, safe.top, adapted left, adapted top]`. */
+export interface ChromeInsets {
+  left: number;
+  top_overlap: number;
+  raw: number[];
+}
