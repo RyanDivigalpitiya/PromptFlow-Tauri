@@ -1,3 +1,5 @@
+// @sparc-design-system component=buttons/action-buttons sha=8c1ff77 role=adopted
+// Copied from SPARC_DESIGN_SYSTEM — tune it there and re-adopt; a change made here goes back with /promote-ui-component.
 // Adopted from the SPARC Design System — components/buttons/action-buttons, rev 1,
 // SPARC_DESIGN_SYSTEM @ 8c1ff77 (identical at 661641e). PromptFlow takes ONE of its three
 // exports, the one it uses (the delete confirm's button in `AskHost.tsx`), and translates

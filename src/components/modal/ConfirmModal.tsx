@@ -1,3 +1,5 @@
+// @sparc-design-system component=modals-dialogs/confirm-modal sha=8c1ff77 role=adopted
+// Copied from SPARC_DESIGN_SYSTEM — tune it there and re-adopt; a change made here goes back with /promote-ui-component.
 // Adopted from the SPARC Design System — components/modals-dialogs/confirm-modal, rev 1,
 // SPARC_DESIGN_SYSTEM @ 8c1ff77 (identical at 661641e), on its Modal (./Modal). Ported AS
 // WRITTEN apart from what PromptFlow has to translate, each marked "PromptFlow:" below:

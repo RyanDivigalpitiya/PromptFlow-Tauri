@@ -1,3 +1,5 @@
+// @sparc-design-system component=popups-menus/row-actions-menu sha=8c1ff77 role=adopted
+// Copied from SPARC_DESIGN_SYSTEM — tune it there and re-adopt; a change made here goes back with /promote-ui-component.
 // Adopted from the SPARC Design System — components/popups-menus/row-actions-menu, rev 2,
 // SPARC_DESIGN_SYSTEM @ 8c1ff77 (RowActionsMenu.tsx identical at 661641e), beside the
 // popover tail already adopted at the same sha (./PopoverTail). Ported AS WRITTEN apart
