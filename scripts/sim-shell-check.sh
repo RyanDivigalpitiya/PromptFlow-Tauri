@@ -25,15 +25,20 @@
 #       sidebar from 700 up with the outline ≥ 420, the strip below under the TopBar, the
 #       strip's cap 0.6 × (the page − 44) — polled until it settles (V0) —, and the editor's caret
 #       and text through every switch;
-#   S3  the Templates menu (right-aligned, ending "New Template…"), New Template… opens the
-#       sheet, Escape closes it;
+#   S3  the Templates menu (its right edge ON the Templates button's — the layout, not the
+#       request — ending "New Template…", its templates the store's), New Template… opens
+#       the sheet, Escape closes it;
 #   S4  a template's Delete… asks (the Hold To Confirm Button): Cancel deletes nothing; a held
 #       finger deletes it (the store's prompt_templates, read with sqlite3 -readonly);
 #   S5  a row's ⋯ opens the in-app menu with the entries its kind gets (menus_fixture.json);
-#   S6  Copy writes the row to the pasteboard INSIDE the tap (xcrun simctl pbpaste);
-#   S7  an EMPTY prompt's ⋯ ▸ a template fills it — never pruned — and the editor stays on it;
-#   S8  ⋯ ▸ Delete on a root with 275 below asks: Cancel keeps it, Delete deletes it, ⌘Z
-#       brings it back;
+#   S6  Copy puts the row on the pasteboard (xcrun simctl pbpaste), and its write ran INSIDE
+#       the tap's click: the recorder's `clipboard-write` record reads `window.event` at the
+#       call, qa's Q2.29 oracle on the real IPC and a real finger (T2) — the pasteboard alone
+#       cannot tell, since WebKit's activation outlives an IPC round trip;
+#   S7  an EMPTY prompt's ⋯ ▸ a template fills it — never pruned — and the editor stays on it
+#       (its menu's templates read from the store, however many S4 left);
+#   S8  ⋯ ▸ Delete on the first root (the demo's 275 below it, and the prompt S7 added: 276)
+#       asks: Cancel keeps it, Delete deletes it, ⌘Z brings it back;
 #   S9  Settings: UI Style and Sync only, no Background dim;
 #   S10 the clipboard keys in a row (⌘A ⌘X ⌘V, the recorder's cut and paste taken over by the
 #       editor), ⌘Z and ⇧⌘Z changing the store; the main menu BUILT by now (attack-p2-1 m1),
@@ -56,7 +61,8 @@
 # the start and again before every read or write of the simulator's pasteboard; refuses an app
 # that is not the mobile bundle, and a release build (the debug-only `[pf-shell] main menu
 # configured` line must appear); never opens Simulator.app; uninstalls the app and removes its
-# scratch directory at the end, on a failure too. Helpers copied from sim-sync-check.sh
+# scratch directory at the end, on a failure too. Every tap names what it landed on: the tap
+# target's selector, and for a menu item its index among the menu's items (T6). Helpers copied from sim-sync-check.sh
 # (until_ok, dump, calibrate, tapon, shot, the python $H); extracting a shared
 # scripts/sim-common.sh is later cleanup.
 set -euo pipefail
@@ -77,7 +83,10 @@ done
 die() { printf 'sim-shell-check: %s\n' "$*" >&2; exit 2; }
 
 # ---- rails (judged before anything starts) ---------------------------------------------
-env | grep -q '^[A-Z_]*ALLOW_REMOTE_SYNC=' && die "an ALLOW_REMOTE_SYNC variable is set — this check reaches no hub at all"
+# On grep's own status (T8): as `env | grep -q … && die`, under pipefail, `env` took SIGPIPE when
+# grep stopped reading at its match with more than a pipe's worth still to write (a large
+# environment), the pipeline failed, and `&& die` was skipped. Names only, every one read.
+if grep -q 'ALLOW_REMOTE_SYNC$' < <(compgen -e); then die "an ALLOW_REMOTE_SYNC variable is set — this check reaches no hub at all"; fi
 for v in $(env | sed -n 's/^\(SIMCTL_CHILD_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 case "$U" in 4ACFB26F*|4CE17E70*|00008*) die "that is a physical device — the check runs only in a simulator" ;; esac
 xcrun simctl list devices | grep -q "($U)" || die "no simulator $U"
@@ -300,10 +309,11 @@ calibrate() {
   ok "taps calibrated (page px = a·ratio + b: $CAL)"
 }
 
-# tap_rect WHAT RECTJSON HIT — a finger on the rect's centre; the page must say the
-# pointerdown landed on HIT (a TAP_TARGETS selector).
+# tap_rect WHAT RECTJSON HIT [ITEM] — a finger on the rect's centre; the page must say the
+# pointerdown landed on HIT (a TAP_TARGETS selector) and, for a menu item, on the ITEM'th of
+# the menu's items (T6: every item matches the one selector, so a tap a row off would pass it).
 tap_rect() {
-  local what=$1 rect=$2 want=$3 r n p="" hit
+  local what=$1 rect=$2 want=$3 want_item=${4:-} r n p="" hit item
   r=$(python3 "$H" ratio "$rect" $CAL) || fail "cannot tap $what"
   n=$(jl_count)
   sk "tap:$r" >/dev/null
@@ -314,6 +324,14 @@ tap_rect() {
   [ -n "$p" ] || fail "the tap on $what never reached the page"
   hit=$(printf '%s' "$p" | jq -r '.hit')
   [ "$hit" = "$want" ] || fail "the tap aimed at $what landed on ${hit}"
+  if [ -n "$want_item" ]; then
+    item=$(printf '%s' "$p" | jq -r '.item')
+    if [ "$item" != "$want_item" ]; then
+      local landed=none
+      [[ "$item" =~ ^[0-9]+$ ]] && landed=$(jq -r --argjson i "$item" '.shell.menu.items[$i].label // "none"' "$BASE/dom.json")
+      fail "the tap aimed at $what (item $want_item) landed on item $item (\"$landed\")"
+    fi
+  fi
   sleep 0.4
 }
 # tapon SEL — a TAP_TARGETS selector's own rect (the dump's `targets`).
@@ -321,10 +339,12 @@ tapon() {
   dump
   tap_rect "$1" "$(jq -c --arg s "$1" '.targets[$s]' "$BASE/dom.json")" "$1"
 }
-# tap_item LABEL — the open in-app menu's item.
+# tap_item LABEL — the open in-app menu's item; the tap must land on THAT item.
 tap_item() {
   dump
-  tap_rect "the menu's \"$1\"" "$(jq -c --arg l "$1" '[.shell.menu.items[] | select(.label == $l)][0]' "$BASE/dom.json")" '[data-row-actions-menu] [role="menuitem"]'
+  local i; i=$(jq -r --arg l "$1" '[.shell.menu.items[].label] | index($l) // empty' "$BASE/dom.json")
+  [ -n "$i" ] || fail "the menu has no \"$1\" ($(djc '[.shell.menu.items[].label]'))"
+  tap_rect "the menu's \"$1\"" "$(jq -c --argjson i "$i" '.shell.menu.items[$i]' "$BASE/dom.json")" '[data-row-actions-menu] [role="menuitem"]' "$i"
 }
 # tap_rowmenu NODE — that row's ⋯.
 tap_rowmenu() {
@@ -376,7 +396,10 @@ body() {
   [ "$(printf '%s' "$session" | jq -r .platform)" = mobile ] || fail "the page is not stamped mobile"
   note "session: idiom $(printf '%s' "$session" | jq -r .idiom), width class $(printf '%s' "$session" | jq -r .widthClass), pointer seed $(printf '%s' "$session" | jq -r .pointer), $(printf '%s' "$session" | jq -r '"\(.w)x\(.h)"') at dpr $(printf '%s' "$session" | jq -r .dpr), maxTouchPoints $(printf '%s' "$session" | jq -r .maxTouchPoints)"
   until_ok 30 "the store holds the demo seed" "[ \"\$(sq 'select count(*) from nodes')\" -gt 10000 ]"
-  until_ok 20 "the window controls measured" "grep -q '\[pf-shell\] chrome left=' '$EV/app-log.txt'"
+  # The WHOLE line, its raw insets closed (V4): `log stream` is still writing app-log.txt, and a
+  # read mid-line cut the evidence off at "raw=[0.0,".
+  local chrome_line='\[pf-shell\] chrome left=[^ ]* top_overlap=[^ ]* raw=\[[^]]*\]'
+  until_ok 20 "the window controls measured" "grep -q '$chrome_line' '$EV/app-log.txt'"
   dump_until 20 "the outline on screen" '(.rows | length) > 10'
   FULL_W=$(dj .w); FULL_H=$(dj .h)
   local want_layout=top; [ "$FULL_W" -ge 700 ] && want_layout=sidebar
@@ -386,7 +409,7 @@ body() {
     || fail "S1: the TopBar's left inset $(dj .shell.topbarPadLeft) is not max(14, the window controls' $(dj .shell.wcLeft))"
   [ "$(dj .shell.dragRegions)" = 0 ] || fail "S1: a drag region on the page"
   [ "$(dj .shell.nodeCount)" = "$(sq 'select count(*) from nodes')" ] || fail "S1: the page's node count $(dj .shell.nodeCount) is not the store's"
-  note "window controls (full screen): $(grep -o '\[pf-shell\] chrome left=.*' "$EV/app-log.txt" | head -1)"
+  note "window controls (full screen): $(grep -o "$chrome_line" "$EV/app-log.txt" | head -1)"
   note "the main menu: $(grep -o '\[pf-shell\] main menu [a-z]*.*' "$EV/app-log.txt" | sed 's/\[pf-shell\] //' | sort -u | tr '\n' ';')"
   shot 01-launch
   ok "mobile, ${FULL_W}×${FULL_H}, the $want_layout ($(dj .shell.widthClass)); TopBar left $(dj .shell.topbarPadLeft) = max(14, controls $(dj .shell.wcLeft)); no drag region; the main menu configured (a debug build); $(dj .shell.nodeCount) nodes"
@@ -475,13 +498,18 @@ body() {
   say "--- S3. the Templates menu"
   tapon '.topbar-right .bar-btn[aria-label="Templates"]'
   dump_until 5 "S3: the Templates menu opens" '.shell.menu.open == true'
-  [ "$(dj .shell.menu.align)" = right ] || fail "S3: the Templates menu is aligned $(dj .shell.menu.align)"
+  # Right-aligned is the LAYOUT (T4): the panel's right edge on the Templates button's — not
+  # the `align` the opener asked for, which only a changed literal could make fail. Both boxes
+  # are rounded field by field, hence 2.
+  local tb='.targets[".topbar-right .bar-btn[aria-label=\"Templates\"]"]'
+  [ "$(dj "((.shell.menu.panel.x + .shell.menu.panel.w) - ($tb.x + $tb.w)) | fabs <= 2")" = true ] \
+    || fail "S3: the menu's right edge is at $(dj '.shell.menu.panel.x + .shell.menu.panel.w'), the Templates button's at $(dj "$tb.x + $tb.w")"
   [ "$(dj '.shell.menu.rows[-1]')" = "New Template…" ] || fail "S3: the Templates menu ends $(dj '.shell.menu.rows[-1]')"
   [ "$(dj '.shell.menu.panel.x >= 0 and .shell.menu.panel.x + .shell.menu.panel.w <= .w')" = true ] || fail "S3: the menu leaves the window"
   local templates; templates=$(djc '[.shell.menu.rows[] | select(. != "—" and . != "New Template…")]')
-  [ "$templates" = "$(sq "select json_group_array(name) from (select name from prompt_templates order by name)")" ] || fail "S3: the menu's templates $templates are not the store's"
+  [ "$templates" = "$(sq "select json_group_array(name) from (select name from prompt_templates order by lower(name), id)")" ] || fail "S3: the menu's templates $templates are not the store's"
   shot 05-templates-menu
-  ok "right-aligned, inside the window: $(djc .shell.menu.rows)"
+  ok "its right edge on the Templates button's, inside the window: $(djc .shell.menu.rows)"
   tap_item "New Template…"
   dump_until 5 "S3: New Template… opens the sheet" '.shell.tplSheet == true and .shell.tplTitle == "New Template"'
   shot 06-template-new
@@ -547,12 +575,20 @@ body() {
 
   say "--- S6. Copy, inside the tap"
   printf 'pf-shell-check %s' "$TS" | sim_pbcopy
+  n=$(jl_count)
   tap_item Copy
   dump_until 5 "S6: Copy closes the menu" '.shell.menu.open == false'
   sleep 0.5
+  # Where the write RAN (T2): the recorder's clipboard-write record, `window.event` at the call
+  # (qa's Q2.29 oracle). The pasteboard cannot say — WebKit's activation outlives an IPC round
+  # trip, so a write after one await still lands here, and on a device a slower one does not.
+  local writes; writes=$(python3 "$H" all-since "$(jl)" "$n" clipboard-write)
+  [ "$(printf '%s' "$writes" | jq length)" = 1 ] || fail "S6: Copy made $(printf '%s' "$writes" | jq length) clipboard writes, not one"
+  [ "$(printf '%s' "$writes" | jq '.[0].inClick')" = true ] \
+    || fail "S6: Copy's write ran OUTSIDE the tap's click (window.event was $(printf '%s' "$writes" | jq -c '.[0].event')) — on a device the activation can be gone by then, and nothing is copied"
   sim_pbpaste
   [ "$(printf '%s\n' "$PB" | head -1)" = "- $(sq "select text from nodes where id = '$row'")" ] || fail "S6: the pasteboard does not hold the row (${#PB} characters)"
-  ok "the pasteboard holds \"- <the row's text>\" (${#PB} characters): written inside the tap"
+  ok "the pasteboard holds \"- <the row's text>\" (${#PB} characters), written inside the tap's click (the recorder's clipboard-write)"
 
   say "--- S7. a template onto an EMPTY prompt"
   sk f12 sleep:400 enter sleep:500 >/dev/null
@@ -566,8 +602,12 @@ body() {
   dump
   [ "$(dj .shell.menu.open)" = true ] || tap_rowmenu "$empty"
   dump_until 5 "S7: the empty prompt's menu opens" '.shell.menu.open == true'
-  local left; left=$(sq "select name from prompt_templates order by name limit 1")
-  [ "$(djc .shell.menu.rows)" = "$(jq -cn --arg t "$left" '["Zoom In","Copy Markdown","Copy Raw","—",$t,"—","Delete"]')" ] || fail "S7: the empty prompt's menu is $(djc .shell.menu.rows)"
+  # The templates from the store, in templates::load's order (T5): however many the repo seeds
+  # and S4 left, never a count written in here.
+  local names left; names=$(sq "select json_group_array(name) from (select name from prompt_templates order by lower(name), id)")
+  [ "$(printf '%s' "$names" | jq length)" -ge 1 ] || fail "S7: no template left to apply (S4 deleted one of $t0)"
+  left=$(printf '%s' "$names" | jq -r '.[0]')
+  [ "$(djc .shell.menu.rows)" = "$(jq -cn --argjson t "$names" '["Zoom In","Copy Markdown","Copy Raw","—"] + $t + ["—","Delete"]')" ] || fail "S7: the empty prompt's menu is $(djc .shell.menu.rows), its templates not the store's $names"
   tap_item "$left"
   until_ok 5 "S7: the template fills the prompt" "[ \"\$(sq \"select text = (select body from prompt_templates where name = '${left//\'/\'\'}') from nodes where id = '$empty'\")\" = 1 ]"
   dump_until 5 "S7: the editor stays on the prompt" ".shell.editorNode == \"$empty\" and .shell.menu.open == false"

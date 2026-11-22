@@ -185,6 +185,26 @@ function tapHit(t: EventTarget | null): string | null {
   return TAP_TARGETS.find((sel) => t.closest(sel)) ?? null;
 }
 
+/** Which of an open in-app menu's items a press landed on — its index among the panel's
+ * `[role="menuitem"]`s, the order the F10 dump lists them in — or null (T6: every item matches
+ * the one TAP_TARGETS selector, so a tap a row off would pass the check). An index, never the
+ * label, which can be a template's name. */
+export function menuItemIndex(t: EventTarget | null): number | null {
+  if (!(t instanceof Element)) return null;
+  const item = t.closest('[role="menuitem"]');
+  const panel = item?.closest("[data-row-actions-menu]");
+  if (!item || !panel) return null;
+  return Array.from(panel.querySelectorAll('[role="menuitem"]')).indexOf(item);
+}
+
+/** Whether a clipboard write is running INSIDE a click's dispatch: `window.event` is set only
+ * while a listener runs, so a write after any await reads another event or none (T2 — qa's
+ * Q2.29 oracle). */
+export function writeContext(): { event: string | null; inClick: boolean } {
+  const ev = (window as Window & { event?: Event }).event;
+  return { event: ev?.type ?? null, inClick: ev?.type === "click" };
+}
+
 let installed = false;
 const cleanups: (() => void)[] = [];
 
@@ -328,6 +348,7 @@ export function installRecorder() {
       sy: Math.round(e.screenY),
       target: describe(e.target),
       hit: tapHit(e.target),
+      item: menuItemIndex(e.target),
     });
   });
   // Phase 10: every gesture ABORTS on a pointercancel, so whether iPadOS sends one (for a
@@ -403,6 +424,32 @@ export function installRecorder() {
       },
       false,
     );
+  }
+  // The clipboard WRITE (T2): whether `navigator.clipboard.writeText` ran while a click was
+  // dispatching. iOS WebKit takes a write only inside a gesture's activation, and the pasteboard
+  // cannot show where the write ran — the activation outlives an IPC round trip in the
+  // simulator, not on every device — so the Phase 2 check's S6 reads this, as qa's Q2.29 reads
+  // its own spy. Never the text.
+  // Put back exactly what was there: the prototype's method (WebKit's Clipboard), or an own
+  // one (a page — qa — that stubbed the clipboard with a plain object before this ran).
+  const clip = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+  if (clip && typeof clip.writeText === "function") {
+    const original = clip.writeText;
+    const hadOwn = Object.prototype.hasOwnProperty.call(clip, "writeText");
+    const wrapped = function (this: Clipboard, data: string): Promise<void> {
+      spikeLog("clipboard-write", writeContext());
+      return original.call(clip, data);
+    };
+    try {
+      clip.writeText = wrapped;
+      cleanups.push(() => {
+        if (clip.writeText !== wrapped) return;
+        if (hadOwn) clip.writeText = original;
+        else Reflect.deleteProperty(clip, "writeText");
+      });
+    } catch {
+      // A clipboard whose writeText cannot be replaced: the record is lost, never the write.
+    }
   }
   on("wheel", (e) => {
     useRecorder.setState((s) => ({
