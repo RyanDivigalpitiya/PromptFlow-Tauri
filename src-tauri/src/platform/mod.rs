@@ -159,23 +159,98 @@ mod tests {
     /// Every local change the seam announces — the menu bar's Undo / Redo, the
     /// auto-archive sweep — goes through `commands::broadcast_local`, which also nudges the
     /// sync loop; a bare emit reaches every window and the hub only at the next poll (the
-    /// menu's ⌘Z did, until 5.2). And there is ONE undo path: the menu bar calls
-    /// `commands::undo_local` / `redo_local`, exactly as the `undo` / `redo` commands do,
-    /// never the store's own `undo()`. Every needle is built with `concat!`, so this test's
-    /// own text never matches it. (The iOS main menu's half — the same two calls once each
-    /// in `platform/ios.rs` — is pinned with the menu itself, Phase 2's C6.)
+    /// menu's ⌘Z did, until 5.2). And there is ONE undo path: the Mac's menu bar and the
+    /// iPad's main menu call `commands::undo_local` / `redo_local`, exactly as the `undo` /
+    /// `redo` commands do — once each in `platform/desktop.rs` and once each in
+    /// `platform/ios.rs` — never the store's own `undo()`. Every needle is built with
+    /// `concat!`, so this test's own text never matches it.
     #[test]
     fn no_platform_file_emits_a_delta_of_its_own() {
         let files = seam_files();
         let bare = concat!(".emit(\"store://", "delta\"");
         assert_eq!(count_in(&files, bare), vec![], "emit through commands::broadcast_local");
         let desktop = vec![("platform/desktop.rs".to_string(), 1)];
+        let both = vec![("platform/desktop.rs".to_string(), 1), ("platform/ios.rs".to_string(), 1)];
         assert_eq!(count_in(&files, concat!("commands::broadcast_", "local(")), desktop, "the sweep's broadcast, and nothing else");
         assert_eq!(count_in(&files, concat!("delta, \"auto-", "archive\")")), desktop);
-        assert_eq!(count_in(&files, concat!("commands::undo_", "local(")), desktop, "the menu bar's Undo");
-        assert_eq!(count_in(&files, concat!("commands::redo_", "local(")), desktop, "the menu bar's Redo");
+        assert_eq!(count_in(&files, concat!("commands::undo_", "local(")), both, "the menu bar's Undo, on the Mac and the iPad");
+        assert_eq!(count_in(&files, concat!("commands::redo_", "local(")), both, "the menu bar's Redo, on the Mac and the iPad");
         for direct in [concat!(".un", "do()"), concat!(".re", "do()")] {
             assert_eq!(count_in(&files, direct), vec![], "{direct} on a store: use commands::undo_local / redo_local");
+        }
+    }
+
+    /// A source text without its `//` comments (doc comments included), so a pin counts
+    /// CODE: the comments that explain a rule may name what it forbids.
+    fn code_only(src: &str) -> String {
+        src.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Every `.rs` file under `src/`, by path relative to it.
+    fn crate_sources() -> Vec<(String, String)> {
+        fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, base, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let rel = p.strip_prefix(base).unwrap().to_string_lossy().to_string();
+                    out.push((rel, std::fs::read_to_string(&p).unwrap()));
+                }
+            }
+        }
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut out = Vec::new();
+        walk(&src, &src, &mut out);
+        out.sort();
+        out
+    }
+
+    /// There is ONE main-menu configuration per app (`setBuildConfiguration:buildHandler:`
+    /// sets the configuration every later rebuild uses, so a second call anywhere silently
+    /// replaces the first — attack-p3-1 B1). It is made once, in `platform/ios.rs`, and
+    /// whatever a later phase adds to the iPad's menu goes into that one build handler
+    /// (`build_main_menu`, the extension point), never a configuration of its own.
+    #[test]
+    fn the_main_menu_is_configured_once() {
+        let needle = concat!("setBuild", "Configuration");
+        let hits: Vec<(String, usize)> = crate_sources()
+            .into_iter()
+            .map(|(n, t)| {
+                let c = code_only(&t).matches(needle).count();
+                (n, c)
+            })
+            .filter(|(_, c)| *c > 0)
+            .collect();
+        assert_eq!(hits, vec![("platform/ios.rs".to_string(), 1)], "one main-menu configuration, in platform/ios.rs");
+        let ios = code_only(include_str!("ios.rs"));
+        assert_eq!(ios.matches(concat!("fn build_main_", "menu(")).count(), 1, "one build handler body");
+        assert_eq!(ios.matches(concat!("build_main_", "menu(builder, &app)")).count(), 1, "the handler runs the extension point");
+    }
+
+    /// The iPad's Edit ▸ Undo / Redo act on the outline's store, through the one undo path
+    /// (`commands::undo_local` / `redo_local`, never a store's `undo()`), the text-formatting
+    /// and new-scene groups are removed, and no main-menu entry gives ⌘Z or ⌘N a key
+    /// equivalent — ⌘Z is the page's (App.tsx claims it first, as on the Mac), and the app is
+    /// one window. A `UIKeyCommand` is allowed (Phase 3's bridge adds some): only a key input
+    /// of "z" or "n" is not. Needles built with `concat!`.
+    #[test]
+    fn the_ios_menu_routes_undo_through_the_store() {
+        let ios = code_only(include_str!("ios.rs"));
+        for needle in [
+            concat!("commands::undo_", "local("),
+            concat!("commands::redo_", "local("),
+            concat!("setTextFormatting", "Preference(UIMenuSystemElementGroupPreference::Removed)"),
+            concat!("setNewScene", "Preference(UIMenuSystemElementGroupPreference::Removed)"),
+            concat!("undo_", "redo(builder, app)"),
+        ] {
+            assert_eq!(ios.matches(needle).count(), 1, "platform/ios.rs: {needle}");
+        }
+        for direct in [concat!(".un", "do()"), concat!(".re", "do()")] {
+            assert!(!ios.contains(direct), "{direct} on a store: use commands::undo_local / redo_local");
+        }
+        for key in ["\"z\"", "\"Z\"", "\"n\"", "\"N\""] {
+            assert!(!ios.contains(key), "no main-menu entry carries the key input {key} (⌘Z is the page's; there is no new window)");
         }
     }
 

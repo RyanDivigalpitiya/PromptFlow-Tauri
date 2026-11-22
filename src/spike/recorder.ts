@@ -312,6 +312,11 @@ export function installRecorder() {
       button: e.button,
       x: Math.round(e.clientX),
       y: Math.round(e.clientY),
+      // iPadOS's fake mouse press (button 0 on <html> at (−1, −1), attack-p2-1 M1) is told
+      // apart from a real one by these.
+      primary: e.isPrimary,
+      sx: Math.round(e.screenX),
+      sy: Math.round(e.screenY),
       target: describe(e.target),
       hit: tapHit(e.target),
     });
@@ -359,6 +364,35 @@ export function installRecorder() {
   on("contextmenu", (e) => {
     spikeLog("contextmenu", { target: describe(e.target) });
   });
+  // …and whether the page's own handlers prevented it (the two-finger click's row menu does,
+  // outside an editor) — read in the bubble phase, after them.
+  on(
+    "contextmenu",
+    (e) => {
+      spikeLog("contextmenu-done", { prevented: e.defaultPrevented });
+    },
+    false,
+  );
+  // The clipboard (mobile plan 2.3, for 3.5): which copy / cut / paste reached the page, on
+  // what, carrying which TYPES — never the data. A pairing field is "private" like every
+  // other record of it. In capture, what arrived; in the bubble phase, whether the page's
+  // handlers took it over (the row editor prevents all three to keep the text raw).
+  for (const type of ["copy", "cut", "paste"] as const) {
+    on(type, (e) => {
+      spikeLog("clipboard", {
+        type,
+        target: tapHit(e.target) ?? describe(e.target),
+        types: e.clipboardData ? [...e.clipboardData.types] : null,
+      });
+    });
+    on(
+      type,
+      (e) => {
+        spikeLog("clipboard-done", { type, prevented: e.defaultPrevented });
+      },
+      false,
+    );
+  }
   on("wheel", (e) => {
     useRecorder.setState((s) => ({
       pointer: {

@@ -459,7 +459,11 @@ export default function App() {
         if (s.focusId && mirror.hasChildren(s.focusId))
           setCollapsed(s.focusId, false);
       } else if (!e.shiftKey && (e.key === "z" || e.key === "Z")) {
-        // Normally consumed by the native Edit menu; fallback if it wasn't.
+        // The page sees ⌘Z first and claims it, so this IS the outline's ⌘Z — on the Mac,
+        // whose Edit ▸ Undo carries the ⌘Z key equivalent but fires only for a ⌘Z the page
+        // left unprevented (which this preventDefault makes none), and on the iPad, whose
+        // menu-bar Undo carries no key equivalent at all (platform/ios.rs). Both menus'
+        // Undo items, when CLICKED, go to the same store undo directly.
         e.preventDefault();
         void api.undo();
       } else if (e.shiftKey && (e.key === "z" || e.key === "Z")) {

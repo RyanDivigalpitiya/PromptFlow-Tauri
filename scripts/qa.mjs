@@ -4598,6 +4598,24 @@ await mDesk.close();
 const mRowsOf = (look) => JSON.stringify(look.rows);
 const mEq = (a, b) => Math.abs(a - b) <= 0.6;
 
+// ---- 14b · ⌘Z on mobile (Phase 2 C6) ------------------------------------------------------
+// The iPad's menu-bar Undo / Redo carry NO key equivalent (platform/ios.rs), so ⌘Z and ⇧⌘Z
+// stay the page's: with nothing focused they reach App.tsx and undo / redo the store, as
+// on the Mac (Q2.45). The menu itself is native — the cargo pins and the simulator hold it.
+const zPage = await shellPage(SNAPSHOT);
+await zPage.waitForTimeout(200);
+await zPage.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null));
+await zPage.keyboard.press("Meta+z");
+await zPage.waitForTimeout(80);
+await zPage.keyboard.press("Meta+Shift+z");
+await zPage.waitForTimeout(80);
+const zKeys = await zPage.evaluate(() => ({
+  undo: window.__PF_QA_CALLS.filter((c) => c.cmd === "undo").length,
+  redo: window.__PF_QA_CALLS.filter((c) => c.cmd === "redo").length,
+  focused: document.activeElement?.tagName ?? null,
+}));
+await zPage.close();
+
 const shellChecks = [
   ["shell: a mobile page reads its stamps — platform mobile, idiom pad — and is regular at 1024", shellStamps.platform === "mobile" && shellStamps.idiom === "pad" && shellStamps.width === "regular"],
   ["shell: data-width follows a live resize at the ±1 boundary — 699 compact, 700 regular, back to regular", shellAt699 === "compact" && shellAt700 === "regular" && shellBack === "regular"],
@@ -4650,6 +4668,8 @@ const shellChecks = [
   ["menu: both menus ride ⌘+/⌘− — at scale 1.5 the panel is 312 wide at 24px, its rows padded 12px all round (attack-p2-0 M2)", mScaled.rect.width === 312 && mScaled.font === "24px" && mScaled.itemPad.every((v) => v === "12px") && mScaledTpl.rect.width === 312 && mScaledTpl.itemPad.every((v) => v === "12px")],
   ["menu: the sync popover ignores the fake press too (attack-p2-1 M1)", mPopOpen && mPopAfterPhantom],
   ["menu: mobile never pops a native menu", mNative.row === 0 && mNative.tpl === 0],
+  // ⌘Z (C6).
+  ["undo: on mobile with nothing focused, ⌘Z undoes and ⇧⌘Z redoes the store — the page's keys, the menu bar's items carrying none (Q2.45)", zKeys.undo === 1 && zKeys.redo === 1 && zKeys.focused === "BODY"],
   ["menu: the desktop's ⋯ and Templates still pop the native menus at the button's bottom-left; no in-app menu, no spec read; a right-click opens nothing and prevents nothing (Q2.41)", mDesktop.row.length === 1 && mDesktop.row[0].node === "mb1" && mEq(mDesktop.row[0].x, mDeskBtnRect.x) && mEq(mDesktop.row[0].y, mDeskBtnRect.y + mDeskBtnRect.height) && mDesktop.tpl.length === 1 && mEq(mDesktop.tpl[0].x, mDeskTplRect.x) && mEq(mDesktop.tpl[0].y, mDeskTplRect.y + mDeskTplRect.height) && mDesktop.specs === 0 && !mDesktop.inApp && mDesktop.ctxPrevented === false],
 ];
 
@@ -6402,6 +6422,7 @@ console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
 console.log("shell   :", JSON.stringify({ shellStamps, shellAt699, shellAt700, shellBack, shellPhone, shellDesktop, shellPointer }));
 console.log("menu    :", JSON.stringify({ mBullet, mBulletSpec, mToggled, mPrompt: mPrompt.rows, mLine: mLine.rows, mTpl, mTplRect, mTplCalls, mTplOpened, mRest, mHover, mLeft, mReduced, mReducedHover, mPhantom, mAfterPhantom, mCopied, mClosing, mAfterEsc, mAfterKey, mOutside, mScrolled, mResized, mCtx, mCtxAt, mCtxEditor, mSelBefore, mSelAtOpen, mSelEsc, mApplied, mAsk, mAskCancel, mAskDone, mScaled, mScaledTpl, mPopOpen, mPopAfterPhantom, mNative, mDesktop }));
+console.log("undo    :", JSON.stringify(zKeys));
 console.log("ask     :", JSON.stringify({ askCaretBefore, askDeleteLook, askKeys, askAfterEscape, askAfterCancel, askAfterScrim, askAfterConfirm, askDiscardLook, askDiscardEscape, askDiscardAgain, askDiscarded, askHoldLook, askHoldClick, askHoldDragged, askHoldMid, askHoldDone, askPluginCalls, askDesktop }));
 console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsaved, syncResaved, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveAskJoined, syncLeaveAfterPhase, syncLeaveAskSeeded, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads, syncInsets }));
 console.log("pair    :", JSON.stringify({ gapBefore, gapAfter, mobileNoIdFootnote, syncNoIdFootnote, pairTouch, pairMarginTap, cardInsets, mobileHoldOne, mobileHoldTwo, syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));
