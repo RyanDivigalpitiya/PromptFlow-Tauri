@@ -6,9 +6,10 @@ import {
   type CSSProperties,
 } from "react";
 import { OutlineLayout } from "../lib/layout";
+import { caps } from "../lib/platform";
 import { addRelative, dbg, drillInto, toggleCollapse } from "../state/controller";
 import { glyphMouseDown, glyphPointerDown } from "../state/dragGesture";
-import { openRowMenu } from "../state/menus";
+import { keyboardClick, openRowMenu, useMenuOpenFrom } from "../state/menus";
 import { mirror, nodeVersion, subscribeNode } from "../state/mirror";
 import {
   completingVersion,
@@ -114,8 +115,13 @@ function TrailingCluster(p: {
     </button>
   );
 
+  // m8: on mobile the ⋯ says it opens a menu, and whether THIS row's is open (its trigger is
+  // this button); the Mac's native menu is modal, and its DOM stays as it was.
+  const menuEl = useRef<HTMLButtonElement>(null);
+  const menuOpen = useMenuOpenFrom(menuEl);
   const menuBtn = (
     <button
+      ref={menuEl}
       className="row-action"
       style={{ width: slot }}
       tabIndex={-1}
@@ -137,9 +143,11 @@ function TrailingCluster(p: {
         // back as a `row-menu-action` event (see controller). On mobile, the in-app
         // menu from the same model (state/menus.ts → MenuHost). A second click on the
         // same ⋯ closes the in-app one.
-        void openRowMenu(p.nodeId, e.currentTarget).catch((err) => dbg(`row menu failed: ${String(err)}`));
+        void openRowMenu(p.nodeId, e.currentTarget, { keyboard: keyboardClick(e) }).catch((err) => dbg(`row menu failed: ${String(err)}`));
       }}
       aria-label="Node menu"
+      aria-haspopup={caps.nativeMenus ? undefined : "menu"}
+      aria-expanded={caps.nativeMenus ? undefined : menuOpen}
     >
       ⋯
     </button>

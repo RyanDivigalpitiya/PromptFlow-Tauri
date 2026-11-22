@@ -45,6 +45,15 @@
 //      pointerdown, only the compat mousedown. Closing is idempotent, so the mousedown of an
 //      ordinary press that already closed it does nothing. Neither listener prevents
 //      anything.
+//  11. A menu opened from the KEYBOARD (`focusFirst`: Enter or Space on its focused trigger,
+//      attack-p2-1 m8) puts focus on its first enabled item once its rows are in, and while
+//      focus is inside it the keys walk it: ↓ / Tab and ↑ / ⇧Tab step through the enabled
+//      items (round the ends), Home and End jump, Enter and Space are left to the focused
+//      item's own activation, Escape closes it as ever and focus goes back to the trigger;
+//      any other key still closes it (translation 6). A menu opened by a press takes no focus
+//      — the caret stays in the row editor — so a press-opened menu keeps translation 6 as
+//      written. The trigger itself says `aria-haspopup="menu"` and `aria-expanded` (NodeRow,
+//      TopBar), as the Design System's kebab below does.
 // Everything else — placement on open, the portal, the tail, the scroller, the three
 // phases, the capture-phase dismissal, inert and `aria-hidden` while closing, the focus
 // guard, the tones, the disabled kinds and the QA hooks — is the Design System's,
@@ -174,7 +183,8 @@ export type RowAction = {
    * `[role="menuitem"]` counts and `textContent` joins are unaffected — and a
    * `separator` role would announce itself as a third thing in a menu of two
    * actions. (This menu has no roving-tabindex arrow-key path to be a stop on;
-   * every item is a real focusable button and Tab walks them.)
+   * every item is a real focusable button and Tab walks them.) (PromptFlow: the
+   * keyboard path of translation 11 walks the items only, never a divider.)
    */
   separatorBefore?: boolean;
   /**
@@ -275,6 +285,7 @@ export function RowActionsPanel({
   hide: hideHost,
   ignore,
   scale = 1,
+  focusFirst = false,
 }: {
   anchor: MenuAnchor;
   align: "left" | "right";
@@ -283,10 +294,17 @@ export function RowActionsPanel({
   hide: () => void;
   ignore?: Element | null;
   scale?: number;
+  /** PromptFlow: opened from the keyboard — focus to the first enabled item (translation 11). */
+  focusFirst?: boolean;
 }) {
   const [box, setBox] = useState<PopoverBox | null>(null);
   const panelW = panelWidth(scale);
   const menuRef = useRef<HTMLDivElement>(null);
+  const focusedFirst = useRef(false);
+
+  /** PromptFlow: the items the keyboard can reach — every enabled one (translation 11). */
+  const enabledItems = (): HTMLElement[] =>
+    Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])') ?? []);
 
   const hide = () => {
     // ⚠ TAKE FOCUS OUT BEFORE `aria-hidden` GOES ON. The closing panel is stamped
@@ -342,6 +360,18 @@ export function RowActionsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
 
+  // PromptFlow: a keyboard open puts focus on the first enabled item, once — after placement,
+  // and after a "Loading…" panel (whose one row is inert) has been filled (translation 11).
+  useEffect(() => {
+    if (!focusFirst || focusedFirst.current || phase !== "open" || !box) return;
+    const first = enabledItems()[0];
+    if (first) {
+      first.focus();
+      focusedFirst.current = true;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusFirst, phase, box, actions]);
+
   // Dismissal. See the two capture notes in the header.
   useEffect(() => {
     if (phase !== "open") return undefined;
@@ -354,6 +384,37 @@ export function RowActionsPanel({
       hide();
     };
     const onKey = (e: KeyboardEvent) => {
+      // PromptFlow: with focus inside the menu (a keyboard open), the keys walk it
+      // (translation 11). Each is this layer's alone, said all three ways as Escape is.
+      const active = document.activeElement;
+      if (e.key !== "Escape" && active instanceof HTMLElement && menuRef.current?.contains(active)) {
+        if (e.key === "Enter" || e.key === " ") {
+          // The focused item's own activation runs it (its click hides the menu first).
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          return;
+        }
+        const items = enabledItems();
+        const at = items.indexOf(active);
+        const n = items.length;
+        const to =
+          e.key === "ArrowDown" || (e.key === "Tab" && !e.shiftKey)
+            ? (at + 1) % n
+            : e.key === "ArrowUp" || (e.key === "Tab" && e.shiftKey)
+              ? (at - 1 + n) % n
+              : e.key === "Home"
+                ? 0
+                : e.key === "End"
+                  ? n - 1
+                  : null;
+        if (to !== null && n > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          items[to].focus();
+          return;
+        }
+      }
       if (e.key !== "Escape") {
         // PromptFlow: any other key closes the menu and goes on to whatever has focus
         // (decision Q4). A modifier alone is not a key yet.

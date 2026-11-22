@@ -4818,6 +4818,64 @@ await mpg.evaluate(() => window.__PF_QA_DELTA([{ type: "delete", id: "mb1" }]));
 await menuSettle();
 const mDeleted = { opened: mDelOpen, after: (await menuLook(mpg)).open };
 
+// m8 (attack-p2-1): the ⋯ and the Templates button say they open a menu, and whether THEIRS is
+// open; a menu opened from the KEYBOARD — Enter on its focused trigger — takes focus onto its
+// first item, ↓ / ↑ / Tab / ⇧Tab / Home / End walk the items (round the ends, never onto a
+// divider) and reach nothing behind, Enter runs the focused one, and Escape closes it with
+// focus back on its trigger. Opened by a click, it takes no focus (Q2.24 onwards).
+const mAria = () =>
+  mpg.evaluate(() => {
+    const at = (b) => (b ? [b.getAttribute("aria-haspopup"), b.getAttribute("aria-expanded")] : null);
+    return {
+      row: at(document.querySelector('.node-row[data-node-id="mb2"] .row-action[aria-label="Node menu"]')),
+      other: at(document.querySelector('.node-row[data-node-id="mp1"] .row-action[aria-label="Node menu"]')),
+      tpl: at(document.querySelector('.topbar-right .bar-btn[aria-label="Templates"]')),
+    };
+  });
+/** What has focus: a menu item by its label, else the element's aria-label or tag. */
+const mFocus = () =>
+  mpg.evaluate(() => {
+    const a = document.activeElement;
+    return a?.getAttribute("role") === "menuitem" ? a.textContent : (a?.getAttribute("aria-label") ?? a?.tagName ?? null);
+  });
+const mOutlineCalls = () => mpg.evaluate(() => window.__PF_QA_CALLS.filter((c) => !c.cmd.startsWith("plugin:") && !c.cmd.endsWith("_spec")).length);
+const mKb = { rest: await mAria(), before: await mFocus() };
+await menuBtn("mb2").click();
+await menuSettle();
+mKb.clicked = { aria: await mAria(), focus: await mFocus() };
+await mpg.keyboard.press("Escape");
+await menuSettle();
+mKb.closed = await mAria();
+await mTplBtn.focus();
+await mpg.keyboard.press("Enter");
+await menuSettle();
+mKb.tpl = { aria: await mAria(), focus: await mFocus() };
+const mCallsBeforeWalk = await mOutlineCalls();
+mKb.walk = [];
+for (const k of ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp", "Home", "End", "Tab", "Shift+Tab"]) {
+  await mpg.keyboard.press(k);
+  mKb.walk.push(await mFocus());
+}
+mKb.walkCalls = (await mOutlineCalls()) - mCallsBeforeWalk;
+mKb.walkOpen = (await menuLook(mpg)).open;
+await mpg.keyboard.press("Escape");
+await menuSettle();
+mKb.escaped = { open: (await menuLook(mpg)).open, focus: await mFocus(), aria: await mAria() };
+await mpg.keyboard.press("Enter");
+await menuSettle();
+await mpg.keyboard.press("End");
+await mpg.keyboard.press("Enter");
+await menuSettle();
+mKb.ran = { sheet: await mpg.evaluate(() => document.querySelector("#tpl-sheet-title")?.textContent ?? null), open: (await menuLook(mpg)).open };
+await mpg.keyboard.press("Escape");
+await menuSettle();
+await menuBtn("mb2").focus();
+await mpg.keyboard.press("Enter");
+await menuSettle();
+mKb.row = { aria: await mAria(), focus: await mFocus() };
+await mpg.keyboard.press("Escape");
+await menuSettle();
+mKb.rowBack = await mFocus();
 await mpg.close();
 
 // Q2.41 (D): the desktop keeps its native menus; no in-app menu ever, and a right-click
@@ -4847,6 +4905,8 @@ const mDesktop = await mDesk.evaluate(() => ({
   specs: window.__PF_QA_CALLS.filter((c) => c.cmd === "row_menu_spec" || c.cmd === "templates_menu_spec").length,
   inApp: !!document.querySelector("[data-row-actions-menu]"),
   ctxPrevented: window.__PF_QA_CTX.at(-1) ?? null,
+  // m8 is mobile's: the desktop's triggers carry neither attribute, as before.
+  aria: [...document.querySelectorAll('.row-action[aria-label="Node menu"], .topbar-right .bar-btn[aria-label="Templates"]')].filter((b) => b.hasAttribute("aria-haspopup") || b.hasAttribute("aria-expanded")).length,
 }));
 await mDesk.close();
 const mRowsOf = (look) => JSON.stringify(look.rows);
@@ -5886,7 +5946,10 @@ const shellChecks = [
   ["menu: …and a press elsewhere while it says \"Loading…\" closes it for good (M4)", mPendShown.panels === 1 && !mPendShown.look.open],
   ["menu: a LEFT press made while the right is held — no pointerdown on mobile, where the row's contextmenu is prevented — closes the open menu through its compat mousedown (M3)", mChord.opened && !mChord.after],
   ["menu: a row menu closes when its node is deleted under it — a sync, an undo, another window (M5)", mDeleted.opened && !mDeleted.after],
-  ["menu: the desktop's ⋯ and Templates still pop the native menus at the button's bottom-left; no in-app menu, no spec read; a right-click opens nothing and prevents nothing (Q2.41)", mDesktop.row.length === 1 && mDesktop.row[0].node === "mb1" && mEq(mDesktop.row[0].x, mDeskBtnRect.x) && mEq(mDesktop.row[0].y, mDeskBtnRect.y + mDeskBtnRect.height) && mDesktop.tpl.length === 1 && mEq(mDesktop.tpl[0].x, mDeskTplRect.x) && mEq(mDesktop.tpl[0].y, mDeskTplRect.y + mDeskTplRect.height) && mDesktop.specs === 0 && !mDesktop.inApp && mDesktop.ctxPrevented === false],
+  ["menu: the ⋯ and Templates say aria-haspopup=menu, and aria-expanded true only on the trigger whose menu is up — a click opens it with no focus moved (attack-p2-1 m8)", JSON.stringify(mKb.rest) === '{"row":["menu","false"],"other":["menu","false"],"tpl":["menu","false"]}' && JSON.stringify(mKb.clicked.aria) === '{"row":["menu","true"],"other":["menu","false"],"tpl":["menu","false"]}' && mKb.clicked.focus === mKb.before && !["Zoom In", "Copy", "Delete"].includes(mKb.clicked.focus) && JSON.stringify(mKb.closed) === JSON.stringify(mKb.rest)],
+  ["menu: opened from the keyboard (Enter on the focused Templates button) its first item has focus; ↓ ↓ ↓ ↑ Home End Tab ⇧Tab walk the items round the ends, never a divider, reaching nothing behind; Escape gives focus back to the button; Enter on New Template… runs it (m8)", JSON.stringify(mKb.tpl.aria.tpl) === '["menu","true"]' && mKb.tpl.focus === "New Feature: Discuss & Plan" && JSON.stringify(mKb.walk) === JSON.stringify(["Other", "New Template…", "New Feature: Discuss & Plan", "New Template…", "New Feature: Discuss & Plan", "New Template…", "New Feature: Discuss & Plan", "New Template…"]) && mKb.walkCalls === 0 && mKb.walkOpen && !mKb.escaped.open && mKb.escaped.focus === "Templates" && JSON.stringify(mKb.escaped.aria.tpl) === '["menu","false"]' && mKb.ran.sheet === "New Template" && !mKb.ran.open],
+  ["menu: …and the ⋯ opened from the keyboard focuses its first item, Zoom In, and Escape gives focus back to the ⋯ (m8)", JSON.stringify(mKb.row.aria.row) === '["menu","true"]' && mKb.row.focus === "Zoom In" && mKb.rowBack === "Node menu"],
+  ["menu: the desktop's ⋯ and Templates still pop the native menus at the button's bottom-left; no in-app menu, no spec read; a right-click opens nothing and prevents nothing (Q2.41)", mDesktop.row.length === 1 && mDesktop.row[0].node === "mb1" && mEq(mDesktop.row[0].x, mDeskBtnRect.x) && mEq(mDesktop.row[0].y, mDeskBtnRect.y + mDeskBtnRect.height) && mDesktop.tpl.length === 1 && mEq(mDesktop.tpl[0].x, mDeskTplRect.x) && mEq(mDesktop.tpl[0].y, mDeskTplRect.y + mDeskTplRect.height) && mDesktop.specs === 0 && !mDesktop.inApp && mDesktop.ctxPrevented === false && mDesktop.aria === 0],
 ];
 
 // ---- 15. Mobile: the sync indicator and its popover (Phase 8.5) -------------------------

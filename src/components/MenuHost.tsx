@@ -99,6 +99,7 @@ export function MenuHost() {
       hide={closeMenus}
       ignore={shown.trigger}
       scale={shown.scale}
+      focusFirst={shown.focusFirst}
     />
   );
 }

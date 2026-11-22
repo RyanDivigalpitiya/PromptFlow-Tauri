@@ -6,7 +6,7 @@ import { keepCaretOnBarPress } from "../lib/windowChrome";
 import { usePopoverPhase } from "./popover/PopoverTail";
 import { SyncPopover } from "./SyncPopover";
 import { dbg, setHideCompleted } from "../state/controller";
-import { openTemplatesMenu } from "../state/menus";
+import { keyboardClick, openTemplatesMenu, useMenuOpenFrom } from "../state/menus";
 import { mirror, nodeVersion, subscribeNode } from "../state/mirror";
 import { useSettings } from "../state/settings";
 import { useSync } from "../state/sync";
@@ -203,6 +203,9 @@ export function TopBar() {
   const s = useWindowState.getState;
   // The desktop's pane is always the sidebar; mobile's docks by the window's width.
   const paneWord = caps.dockByWidth ? "pane" : "sidebar";
+  // m8: whether the Templates menu is the one up (its trigger is this button).
+  const tplEl = useRef<HTMLButtonElement>(null);
+  const tplOpen = useMenuOpenFrom(tplEl);
 
   return (
     <div
@@ -311,6 +314,7 @@ export function TopBar() {
           </svg>
         </button>
         <button
+          ref={tplEl}
           className="bar-btn"
           // Kept off the focus chain, like the ⋯ button: dismissing the menu should leave
           // the caret where it was. Choosing a template opens the editor, which takes
@@ -322,10 +326,14 @@ export function TopBar() {
             // back as a `templates-menu-action` event (App.tsx). On mobile, the in-app
             // menu from the same model, pinned to the button's right edge at this strip's
             // scale (state/menus.ts → MenuHost).
-            void openTemplatesMenu(e.currentTarget, ts).catch((err) => dbg(`templates menu failed: ${String(err)}`));
+            void openTemplatesMenu(e.currentTarget, ts, { keyboard: keyboardClick(e) }).catch((err) => dbg(`templates menu failed: ${String(err)}`));
           }}
           title="Templates"
           aria-label="Templates"
+          // m8: on mobile it says it opens a menu, and whether that menu is open (the Mac's
+          // native menu is modal, and its DOM stays as it was).
+          aria-haspopup={caps.nativeMenus ? undefined : "menu"}
+          aria-expanded={caps.nativeMenus ? undefined : tplOpen}
         >
           <TemplatesGlyph size={14 * ts} />
         </button>

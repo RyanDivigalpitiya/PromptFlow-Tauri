@@ -33,7 +33,13 @@ import { useWindowState } from "./windowState";
  *    a pull says it heard; from then the panel's own dismissal rules apply, and the rows
  *    fill it in place when they come.
  * The menu also closes when the node it acts on is deleted — by a sync, an undo, another
- * window (M5; MenuHost's `mirror.onDeleted` hook). */
+ * window (M5; MenuHost's `mirror.onDeleted` hook).
+ *
+ * OPENED FROM THE KEYBOARD (attack-p2-1 m8) — Enter or Space on its focused trigger, a click
+ * with no pointer behind it (`detail` 0) — the menu takes focus onto its first item, so the
+ * keys walk it (RowActionsMenu, translation 11). Opened by a press, it takes no focus: the
+ * caret stays in the row editor, which is the point of the whole design. Each trigger says it
+ * opens a menu, and whether its menu is open (`aria-haspopup`, `aria-expanded`). */
 
 export type OpenMenu = {
   /** Bumped per open, so a re-open remounts the panel and places it afresh. */
@@ -50,7 +56,20 @@ export type OpenMenu = {
   nodeId?: string;
   /** Still waiting for its rows: `actions` is the one inert "Loading…" row (M4). */
   loading?: boolean;
+  /** Opened from the keyboard: focus goes to its first item (m8). */
+  focusFirst?: boolean;
 };
+
+/** How a menu was asked for. */
+export type OpenVia = { keyboard?: boolean };
+
+/** Whether a trigger's click came from the keyboard (m8): Enter or Space on the focused button
+ * fires a click with no pointer behind it (`detail` 0), on the button that has focus. A press
+ * never focuses either trigger (both prevent their mousedown), so a pointer's click is never
+ * taken for one. */
+export function keyboardClick(e: { detail: number; currentTarget: EventTarget | null }): boolean {
+  return e.detail === 0 && e.currentTarget !== null && document.activeElement === e.currentTarget;
+}
 
 /** How long an open may wait for its rows before the panel shows a "Loading…" row (M4). Far
  * above an unlocked store's answer (a few ms), so a normal open never flashes it. */
@@ -133,7 +152,8 @@ async function openInApp(
   scale: number,
   entries: () => Promise<MenuEntry[]>,
   run: (action: string) => void,
-  nodeId?: string,
+  nodeId: string | undefined,
+  via: OpenVia,
 ): Promise<void> {
   // 1. The same trigger while its menu is open — or still on its way — closes it.
   const cur = useMenus.getState().open;
@@ -161,7 +181,7 @@ async function openInApp(
     unwatch();
     // From here the open panel's own dismissal rules apply (any of them closes the menu,
     // and closeMenus drops the rows still on their way).
-    useMenus.setState({ open: { id, anchor, align, actions: [LOADING_ROW], trigger, scale: fit, nodeId, loading: true } });
+    useMenus.setState({ open: { id, anchor, align, actions: [LOADING_ROW], trigger, scale: fit, nodeId, loading: true, focusFirst: via.keyboard } });
   }, MENU_LOADING_AFTER_MS);
   stopPending = () => {
     unwatch();
@@ -179,13 +199,13 @@ async function openInApp(
   if (pending !== id) return;
   cancelPending();
   // 7. Open — or fill the panel already showing "Loading…", in place (same id).
-  useMenus.setState({ open: { id, anchor, align, actions: toActions(list, run), trigger, scale: fit, nodeId } });
+  useMenus.setState({ open: { id, anchor, align, actions: toActions(list, run), trigger, scale: fit, nodeId, focusFirst: via.keyboard } });
 }
 
 /** The ⋯ menu for `nodeId`, from its button (dropping from the button's bottom-left, as
  * the NSMenu does) or from a POINT (a two-finger click: the tail on the point). A point
  * has no route on the Mac, whose right-click is unchanged. */
-export function openRowMenu(nodeId: string, at: Element | { x: number; y: number }): Promise<void> {
+export function openRowMenu(nodeId: string, at: Element | { x: number; y: number }, via: OpenVia = {}): Promise<void> {
   if (caps.nativeMenus) {
     if (!(at instanceof Element)) return Promise.resolve();
     const r = at.getBoundingClientRect();
@@ -205,7 +225,15 @@ export function openRowMenu(nodeId: string, at: Element | { x: number; y: number
     () => api.rowMenuSpec(nodeId),
     run,
     nodeId,
+    via,
   );
+}
+
+/** Whether the menu up is the one opened from `ref`'s element (its trigger's `aria-expanded`,
+ * m8). The ref is read when the menus change, so a row re-renders only when its own answer
+ * flips — and mounting one costs no extra render. */
+export function useMenuOpenFrom(ref: { readonly current: Element | null }): boolean {
+  return useMenus((s) => s.open !== null && s.open.trigger !== null && s.open.trigger === ref.current);
 }
 
 /** Close the row menu acting on any of `ids` — open, or still on its way (M5). */
@@ -216,12 +244,12 @@ export function closeMenusFor(ids: Set<string>): void {
 
 /** The TopBar Templates menu, from its button — pinned to the button's right edge in-app
  * (the TopBar's right group), at the TopBar's own scale. */
-export function openTemplatesMenu(at: Element, scale: number): Promise<void> {
+export function openTemplatesMenu(at: Element, scale: number, via: OpenVia = {}): Promise<void> {
   const r = at.getBoundingClientRect();
   if (caps.nativeMenus) return api.popupTemplatesMenu(r.left, r.bottom);
   const run = (action: string) =>
     void handleTemplatesMenuAction(action).catch((e) => dbg(`templates menu ${action} failed: ${String(e)}`));
-  return openInApp(at, rectOf(at), "right", scale, () => api.templatesMenuSpec(), run);
+  return openInApp(at, rectOf(at), "right", scale, () => api.templatesMenuSpec(), run, undefined, via);
 }
 
 if (import.meta.hot) {
