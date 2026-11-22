@@ -5209,6 +5209,44 @@ await swDesk.close();
 /** Does the sweep's page `s` take the dock its width decides (700 up the sidebar on an
  * iPad; an iPhone always the strip)? */
 const swWantsSidebar = (s) => (s.idiom ?? "pad") === "pad" && s.w >= 700;
+// ---- 14b · the page's own height on mobile (found by the Phase 2 check in the simulator) ----
+// On iOS `100vh` is the WKWebView's FRAME, safe-area insets included — taller than the page
+// they leave (the simulator's full screen: 1376 over a 1324px page) — so a cap written in vh
+// measured the wrong height there. In Playwright the two agree, which is why Q2.20 could
+// not see it. Mobile keeps `--pf-vh` at innerHeight (lib/windowChrome.ts), before the first
+// render and in every resize, and the strip's cap and the template sheet read it. Here: the
+// variable at load and after a resize, then the page made shorter than 100vh, as iOS has it.
+const pvPage = await shellPage(VH_SNAPSHOT, { width: 699, height: 1366, init: VH_OPEN });
+await pvPage.waitForTimeout(450);
+const pvLook = (pg) =>
+  pg.evaluate(() => ({
+    pfVh: document.documentElement.style.getPropertyValue("--pf-vh"),
+    innerH: innerHeight,
+    maxH: getComputedStyle(document.querySelector(".focus-pane-shell")).maxHeight,
+    sheetH: document.querySelector(".tpl-sheet")?.getBoundingClientRect().height ?? null,
+    sheetEm: document.querySelector(".tpl-sheet") ? parseFloat(getComputedStyle(document.querySelector(".tpl-sheet")).fontSize) : null,
+  }));
+const pvLoad = await pvLook(pvPage);
+await pvPage.setViewportSize({ width: 699, height: 800 });
+await shellFrames(pvPage);
+const pvResized = await pvLook(pvPage);
+await pvPage.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+await pvPage.waitForSelector(".tpl-sheet");
+await pvPage.evaluate(() => document.documentElement.style.setProperty("--pf-vh", "500px"));
+await shellFrames(pvPage);
+const pvIos = await pvLook(pvPage);
+await pvPage.close();
+const pvDesk = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+pvDesk.on("pageerror", (e) => errors.push(String(e)));
+await pvDesk.addInitScript(tauriStub, VH_SNAPSHOT);
+await pvDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await pvDesk.waitForSelector(".node-row", { timeout: 15000 });
+await pvDesk.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+await pvDesk.waitForSelector(".tpl-sheet");
+await pvDesk.waitForTimeout(150);
+const pvD = await pvLook(pvDesk);
+await pvDesk.close();
+
 const swSummary = swSweep.map((s) => ({
   size: `${s.w}x${s.h}${s.idiom ? "-" + s.idiom : ""}`,
   sidebar: s.look.sidebar,
@@ -5322,6 +5360,10 @@ const shellChecks = [
   ["sweep: the ask fits the window at every size — the dialog (448 wide, the scrim's 16px each side of it at 375: 343), its two answers and every button on screen; Escape answers no", swSweep.every((s) => s.ask.open && s.ask.w === Math.min(448, s.w - 32) && s.ask.inside && s.ask.answers === 2 && s.ask.buttonsInside && s.askGone && s.deletes === 0)],
   ["sweep: Settings opens inside the window at every size, UI Style and Sync only", swSweep.every((s) => s.settings.open && s.settings.inside && JSON.stringify(s.settings.sections) === '["UI Style","Sync"]')],
   ["sweep: the desktop's control page (1100×760) — the sidebar, 280, the outline beside it; 84px for the traffic lights; no width stamp; its Settings whole", !swD.platform && swD.width === null && swD.sidebar && swD.open && swD.shell.w === 280 && swD.outline.left === 280 && swD.bar.padLeft === "84px" && swD.bar.padRight === "14px" && swDSettings.inside && JSON.stringify(swDSettings.sections) === '["UI Style","Data","Sync"]'],
+  // The page's own height (the Phase 2 check's finding).
+  ["vh: mobile keeps --pf-vh at the page's own height — 1366 at load, 800 after the resize", pvLoad.pfVh === "1366px" && pvLoad.innerH === 1366 && pvResized.pfVh === "800px" && pvResized.innerH === 800],
+  ["vh: the strip's cap and the template sheet read it, not 100vh — a page 500 tall where 100vh says 800: the cap 0.6 × (500 − 44), the sheet 500 − 88", Math.abs(parseFloat(pvIos.maxH) - 0.6 * (500 - 44)) <= 0.5 && Math.abs(pvIos.sheetH - (500 - 88)) <= 0.5],
+  ["vh: the desktop sets no --pf-vh, and its template sheet keeps 100vh (min(760 − 88, 52em))", pvD.pfVh === "" && Math.abs(pvD.sheetH - Math.min(760 - 88, 52 * pvD.sheetEm)) <= 0.5],
   ["menu: the desktop's ⋯ and Templates still pop the native menus at the button's bottom-left; no in-app menu, no spec read; a right-click opens nothing and prevents nothing (Q2.41)", mDesktop.row.length === 1 && mDesktop.row[0].node === "mb1" && mEq(mDesktop.row[0].x, mDeskBtnRect.x) && mEq(mDesktop.row[0].y, mDeskBtnRect.y + mDeskBtnRect.height) && mDesktop.tpl.length === 1 && mEq(mDesktop.tpl[0].x, mDeskTplRect.x) && mEq(mDesktop.tpl[0].y, mDeskTplRect.y + mDeskTplRect.height) && mDesktop.specs === 0 && !mDesktop.inApp && mDesktop.ctxPrevented === false],
 ];
 
@@ -7078,6 +7120,7 @@ console.log("dock2   :", JSON.stringify({ plWide, plNarrow, plNoAnimSeen, plNoAn
 console.log("settings:", JSON.stringify({ stMobile, stAt600, stAt375, stD }));
 console.log("strip   :", JSON.stringify({ vhTall, vhShort, vhSideTall, vhSideShort, vhD, vhDS }));
 console.log("cmd-n   :", JSON.stringify({ nBefore, nInRow, nNothing }));
+console.log("pf-vh   :", JSON.stringify({ pvLoad, pvResized, pvIos, pvD }));
 console.log("sizes   :", JSON.stringify({ swSummary, desktop: { sidebar: swD.sidebar, shell: swD.shell.w, outline: swD.outline.left, bar: [swD.bar.padLeft, swD.bar.padRight] } }));
 console.log("menu    :", JSON.stringify({ mBullet, mBulletSpec, mToggled, mPrompt: mPrompt.rows, mLine: mLine.rows, mTpl, mTplRect, mTplCalls, mTplOpened, mRest, mHover, mLeft, mReduced, mReducedHover, mPhantom, mAfterPhantom, mCopied, mClosing, mAfterEsc, mAfterKey, mOutside, mScrolled, mResized, mCtx, mCtxAt, mCtxEditor, mSelBefore, mSelAtOpen, mSelEsc, mApplied, mAsk, mAskCancel, mAskDone, mScaled, mScaledTpl, mPopOpen, mPopAfterPhantom, mNative, mDesktop }));
 console.log("undo    :", JSON.stringify(zKeys));

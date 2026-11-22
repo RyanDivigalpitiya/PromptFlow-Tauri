@@ -81,6 +81,7 @@ describe("outside a page (no stamp)", () => {
         caps.spikeHarness ||
         caps.contextRowMenu ||
         caps.windowChromeInsets ||
+        caps.layoutViewportHeight ||
         caps.pointerWatch,
     ).toBe(false);
     expect(Object.isFrozen(caps)).toBe(true);

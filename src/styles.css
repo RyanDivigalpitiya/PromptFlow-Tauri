@@ -1776,7 +1776,9 @@ body {
 .tpl-sheet {
   position: relative;
   width: min(100%, 58em);
-  height: min(calc(100vh - 88px), 52em);
+  /* `--pf-vh` is the page's own height on mobile (see the focus pane's strip cap): on iOS
+     100vh is the WKWebView's frame, safe-area insets included. Unset on the desktop. */
+  height: min(calc(var(--pf-vh, 100vh) - 88px), 52em);
   display: flex;
   flex-direction: column;
   gap: 0.85em;
@@ -2467,14 +2469,17 @@ body {
 /* The focus pane's top strip on mobile (mobile plan 2.7): its cap on the SAME basis as
    FocusPane's drag clamp — 0.6 × the body below the 44px TopBar, not 0.6 × the whole
    window (the base rule's 60vh), so a content-fit strip and a dragged one stop at the same
-   height in a window of any size (`vh` follows the WKWebView's frame: wry sets no viewport
-   insets, so dvh = svh = lvh = vh there). Only the STRIP: the sidebar is the body's full
+   height in a window of any size. The page's height is `--pf-vh` (lib/windowChrome.ts keeps
+   it at `innerHeight`), NOT `100vh`: on iOS `vh` follows the WKWebView's FRAME, the
+   safe-area insets included, so it is taller than the page the insets leave (the
+   simulator's full screen: 100vh = 1376 over a 1324px page — the Phase 2 check, S2). Only
+   the STRIP: the sidebar is the body's full
    height (attack-p2-0 M1 — unscoped, this rule's specificity ties the sidebar's
    `max-height: none` and file order would decide). `container-type: size` on .app-body
    would say it directly, but its layout containment would make .app-body the containing
    block of the FIXED .drag-ghost, which is placed in viewport px. */
 :root[data-platform="mobile"] .app-body:not(.sidebar) .focus-pane-shell {
-  max-height: calc((100vh - 44px) * 0.6);
+  max-height: calc((var(--pf-vh, 100vh) - 44px) * 0.6);
 }
 
 .pair-status {

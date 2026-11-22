@@ -61,6 +61,9 @@ export const caps: Readonly<{
   contextRowMenu: boolean;
   /** The TopBar clears the iPadOS window controls by a measured inset. */
   windowChromeInsets: boolean;
+  /** `100vh` is not the page's height (iOS: it is the WKWebView's frame, safe-area insets
+   * included), so `--pf-vh` on `<html>` carries the page's own (`innerHeight`). */
+  layoutViewportHeight: boolean;
   /** `<html data-pointer>` follows the last press's pointer kind. */
   pointerWatch: boolean;
 }> = Object.freeze({
@@ -76,6 +79,7 @@ export const caps: Readonly<{
   spikeHarness: mobile,
   contextRowMenu: mobile,
   windowChromeInsets: mobile,
+  layoutViewportHeight: mobile,
   pointerWatch: mobile,
 });
 

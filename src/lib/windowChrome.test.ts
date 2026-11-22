@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { barPressKeepsCaret, keepCaretOnBarPress, RESIZE_SETTLE_MS, wcLeftCss } from "./windowChrome";
+import { barPressKeepsCaret, keepCaretOnBarPress, RESIZE_SETTLE_MS, viewportHeightCss, wcLeftCss } from "./windowChrome";
 
 /** A press target that answers `closest` the way a DOM element would: `control` is the
  * selector-matching ancestor it sits in, if any. */
@@ -57,5 +57,17 @@ describe("the window controls' inset", () => {
   it("is re-measured once a resize settles, not on every frame of it", () => {
     expect(RESIZE_SETTLE_MS).toBeGreaterThanOrEqual(100);
     expect(RESIZE_SETTLE_MS).toBeLessThanOrEqual(250);
+  });
+});
+
+describe("the page's height (--pf-vh)", () => {
+  it("is innerHeight in whole px", () => {
+    expect(viewportHeightCss(1324)).toBe("1324px");
+    expect(viewportHeightCss(667.5)).toBe("668px");
+  });
+
+  it("is 0 for a height that is not one, never NaN", () => {
+    expect(viewportHeightCss(Number.NaN)).toBe("0px");
+    expect(viewportHeightCss(-5)).toBe("0px");
   });
 });

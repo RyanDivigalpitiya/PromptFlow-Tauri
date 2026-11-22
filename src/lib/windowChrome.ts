@@ -12,6 +12,12 @@ import type { ChromeInsets } from "./types";
  *   px; the mobile `.topbar` pads its left edge by `max(14px, var(--pf-wc-left))`. A
  *   measurement, not a guess: in a full-screen window, or before iPadOS 26, it is 0 and the
  *   strip's left inset is its right one.
+ * - **The page's height.** On iOS `100vh` is the WKWebView's FRAME, safe-area insets
+ *   included — taller than the page they leave (the simulator's full screen: 1376 over a
+ *   1324px page; the Phase 2 check found it). So `--pf-vh` on `<html>` carries the page's
+ *   own height, `innerHeight`, set before the first render and again in every `resize`
+ *   (before that frame's layout), and the mobile CSS that sizes by the window's height
+ *   reads it (the focus pane's strip cap, the template sheet).
  * - **A press on the bare strip keeps the caret.** On the desktop tauri's drag.js claims a
  *   press on `data-tauri-drag-region` (it prevents the mousedown's default, which is what
  *   keeps the editor focused, then drags the window). Mobile has no window to drag and no
@@ -52,12 +58,24 @@ export function wcLeftCss(insets: Partial<ChromeInsets> | null | undefined): str
 
 let installed = false;
 
-/** Keep `--pf-wc-left` current, from `main.tsx` before the first render (mobile only:
- * `caps.windowChromeInsets`). The desktop gets no property and no listener. */
+/** `--pf-vh` for a page height: whole px. Pure. */
+export function viewportHeightCss(innerHeight: number): string {
+  return `${Number.isFinite(innerHeight) && innerHeight > 0 ? Math.round(innerHeight) : 0}px`;
+}
+
+/** Keep `--pf-vh` and `--pf-wc-left` current, from `main.tsx` before the first render
+ * (mobile only: `caps.layoutViewportHeight`, `caps.windowChromeInsets`). The desktop gets
+ * no property and no listener. */
 export function installWindowChrome(): void {
-  if (installed || !caps.windowChromeInsets || typeof window === "undefined") return;
+  if (installed || typeof window === "undefined") return;
   installed = true;
   const root = document.documentElement;
+  if (caps.layoutViewportHeight) {
+    const keepHeight = () => root.style.setProperty("--pf-vh", viewportHeightCss(window.innerHeight));
+    keepHeight();
+    window.addEventListener("resize", keepHeight);
+  }
+  if (!caps.windowChromeInsets) return;
   let asked = 0;
   const measure = () => {
     const mine = ++asked;
