@@ -31,6 +31,18 @@
 //   8. Hover: instant in, a 200ms fade out (PromptFlow's house rule for every row, list and
 //      menu — decision Q12, overriding the Design System's 300ms), reduced motion drops the
 //      fade, never the highlight.
+//   9. Placement within the VISIBLE part of the page (`visibleViewport`, attack-p2-1 m2):
+//      the iPadOS shortcuts bar and the soft keyboard cover the bottom of the page without
+//      changing `innerHeight`, so a menu placed against the window put its last item —
+//      Delete — under them. The anchor is taken into the visual viewport's frame, placed
+//      there, and the box brought back; the visual viewport's resize closes it, as the
+//      window's does.
+//  10. The outside press is a `pointerdown` OR a compat `mousedown` (M3): on mobile MenuHost
+//      prevents a row's contextmenu, so WebKit keeps tracking the chord, and a left press
+//      made under a held right — like a press after a lost release — arrives with NO
+//      pointerdown, only the compat mousedown. Closing is idempotent, so the mousedown of an
+//      ordinary press that already closed it does nothing. Neither listener prevents
+//      anything.
 // Everything else — placement on open, the portal, the tail, the scroller, the three
 // phases, the capture-phase dismissal, inert and `aria-hidden` while closing, the focus
 // guard, the tones, the disabled kinds and the QA hooks — is the Design System's,
@@ -69,7 +81,8 @@
 // Props-driven and stateless with respect to the app: the caller builds `actions`
 // per row. Self-contained on purpose — a SPARC UI Component never imports its host
 // app, so its glyphs and the hover class string are written out here.
-// (PromptFlow: one import from the app — `isPhantomPress`, translation 3.)
+// (PromptFlow: two imports from the app — `isPhantomPress`, translation 3, and
+// `visibleViewport`, translation 9.)
 
 import {
   Fragment,
@@ -83,6 +96,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { isPhantomPress } from "../../lib/platform";
+import { visibleViewport } from "../../lib/windowChrome";
 import {
   POPOVER_BLUR,
   POPOVER_DIVIDER,
@@ -298,31 +312,38 @@ export function RowActionsPanel({
   // fading out. A panel on its way out is finished moving.
   useLayoutEffect(() => {
     if (phase !== "open") return;
-    setBox(
-      placePopover({
-        rect: anchor,
-        panelW,
-        viewportW: window.innerWidth,
-        viewportH: window.innerHeight,
-        // PromptFlow: the host says which edge — the ⋯ menu drops from the button's
-        // bottom-left as the Mac's NSMenu does; Templates, in the TopBar's right group,
-        // is pinned to its right edge.
-        align,
-        // A row menu opens DOWNWARD by default and only flips near the foot of a
-        // long table — opening upward would cover the rows the operator was
-        // just reading.
-        prefer: "below",
-        // The corner the bump must not run into, plus its own reach.
-        tailInset: POPOVER_RADIUS + TAIL_REACH,
-      }),
-    );
+    // PromptFlow: placed in the visible part of the page, then brought back to the layout
+    // viewport a fixed panel is positioned in (translation 9).
+    const vv = visibleViewport();
+    const local = placePopover({
+      rect: { left: anchor.left - vv.left, right: anchor.right - vv.left, top: anchor.top - vv.top, bottom: anchor.bottom - vv.top },
+      panelW,
+      viewportW: vv.width,
+      viewportH: vv.height,
+      // PromptFlow: the host says which edge — the ⋯ menu drops from the button's
+      // bottom-left as the Mac's NSMenu does; Templates, in the TopBar's right group,
+      // is pinned to its right edge.
+      align,
+      // A row menu opens DOWNWARD by default and only flips near the foot of a
+      // long table — opening upward would cover the rows the operator was
+      // just reading.
+      prefer: "below",
+      // The corner the bump must not run into, plus its own reach.
+      tailInset: POPOVER_RADIUS + TAIL_REACH,
+    });
+    setBox({
+      ...local,
+      left: local.left + vv.left,
+      top: local.top === undefined ? undefined : local.top + vv.top,
+      bottom: local.bottom === undefined ? undefined : local.bottom + (window.innerHeight - (vv.top + vv.height)),
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
 
   // Dismissal. See the two capture notes in the header.
   useEffect(() => {
     if (phase !== "open") return undefined;
-    const onDown = (e: PointerEvent) => {
+    const onDown = (e: PointerEvent | MouseEvent) => {
       // PromptFlow: iPadOS's fake press is nobody's press (translation 3).
       if (isPhantomPress(e)) return;
       const t = e.target as Node | null;
@@ -353,15 +374,23 @@ export function RowActionsPanel({
       hide();
     };
     window.addEventListener("pointerdown", onDown, true);
+    // PromptFlow: a press with no pointerdown arrives as its compat mousedown (translation 10).
+    window.addEventListener("mousedown", onDown, true);
     window.addEventListener("keydown", onKey, true);
     // capture=true so scrolls inside the table's overflow container close it too.
     window.addEventListener("scroll", onScrollResize, true);
     window.addEventListener("resize", onScrollResize);
+    // PromptFlow: the visible part of the page changing size (the keyboard, the shortcuts
+    // bar) moves what the panel was placed against (translation 9).
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", onScrollResize);
     return () => {
       window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("mousedown", onDown, true);
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("scroll", onScrollResize, true);
       window.removeEventListener("resize", onScrollResize);
+      vv?.removeEventListener("resize", onScrollResize);
     };
     // `phase` alone: `hide` is a fresh closure each render but reads only refs and
     // the stable `hidePhase`, so re-subscribing on it would churn listeners for
@@ -559,8 +588,9 @@ export function RowActionsPanel({
   );
 }
 
-/** PromptFlow: keys that are only a modifier — pressed alone, they do not close the menu. */
-const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock", "Fn", "FnLock", "Hyper", "Super", "OS"]);
+/** PromptFlow: keys that are only a modifier — pressed alone, they do not close the menu (nor
+ *  cancel one still on its way, `state/menus.ts`). */
+export const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock", "Fn", "FnLock", "Hyper", "Super", "OS"]);
 
 /** The Design System's kebab, composing the panel as it was written. PromptFlow does not
  *  use it (its host opens the panel; translation 2); it is kept so a Design System update

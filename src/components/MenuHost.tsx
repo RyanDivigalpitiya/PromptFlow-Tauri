@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import { caps, isPhantomPress } from "../lib/platform";
 import { dbg } from "../state/controller";
-import { closeMenus, openRowMenu, useMenus, type OpenMenu } from "../state/menus";
+import { closeMenus, closeMenusFor, openRowMenu, useMenus, type OpenMenu } from "../state/menus";
+import { mirror } from "../state/mirror";
 import { usePopoverPhase } from "./popover/PopoverTail";
 import { RowActionsPanel } from "./popover/RowActionsMenu";
 
@@ -32,6 +33,12 @@ function editableFocused(): boolean {
  *    <html> while something editable has focus (attack-p2-1 M1): it is nobody's press, and
  *    its default would blur the editor and prune an empty node. Both are MOUSEDOWN
  *    handlers — no pointer event is ever cancelled (CLAUDE.md, *Pointer gestures*, rule 2).
+ *    Preventing the row's contextmenu means WebKit keeps tracking the chord: a left press
+ *    under a held right then arrives with no pointerdown, only its compat mousedown — the
+ *    panel closes on that too (RowActionsMenu, translation 10; M3).
+ *
+ * A row menu whose node is deleted — by a sync, an undo, another window — closes, open or
+ * still on its way (M5): its items would close it and do nothing, which reads as if they ran.
  */
 export function MenuHost() {
   const open = useMenus((s) => s.open);
@@ -47,6 +54,12 @@ export function MenuHost() {
       hide();
     }
   }, [open, show, hide]);
+
+  // M5: the node a row menu acts on is gone.
+  useEffect(() => {
+    if (caps.nativeMenus) return;
+    return mirror.onDeleted((ids) => closeMenusFor(ids));
+  }, []);
 
   useEffect(() => {
     if (!caps.contextRowMenu) return;

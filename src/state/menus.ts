@@ -1,9 +1,10 @@
 import { create } from "zustand";
-import type { MenuAnchor, RowAction } from "../components/popover/RowActionsMenu";
+import { MODIFIER_KEYS, type MenuAnchor, type RowAction } from "../components/popover/RowActionsMenu";
 import { api } from "../lib/api";
+import { menuScale } from "../lib/chromeFit";
 import { OutlineLayout } from "../lib/layout";
 import { pointAnchor, toActions } from "../lib/menuModel";
-import { caps } from "../lib/platform";
+import { caps, isPhantomPress } from "../lib/platform";
 import type { MenuEntry } from "../lib/types";
 import { dbg, performRowMenuAction } from "./controller";
 import { useSelection } from "./selection";
@@ -15,7 +16,24 @@ import { useWindowState } from "./windowState";
  * as before: the same `popup_row_menu` / `popup_templates_menu` calls, at the button's
  * bottom-left. Elsewhere they are in-app, following the SPARC Design System's Row Actions
  * Menu: ONE menu per window, drawn by `MenuHost` from `useMenus`, its rows read from the
- * same model the NSMenus are built from (`row_menu_spec` / `templates_menu_spec`). */
+ * same model the NSMenus are built from (`row_menu_spec` / `templates_menu_spec`).
+ *
+ * WHILE AN OPEN WAITS FOR ITS ROWS (M4, attack-p2-1 m7). The rows come from the store, whose
+ * lock a large pull can hold for seconds. Decided: the open is CANCELLABLE, and after a beat
+ * it SHOWS — never the menu built in the page from the mirror, which would be a second copy
+ * of `menus.rs`'s model (D2.4: one model feeds both renderers) with the templates still
+ * behind the lock. So:
+ *  - until the rows arrive, the user's next press anywhere but the trigger, any key that is
+ *    not a lone modifier, a scroll or a resize CANCELS the open (`watchPending`: window
+ *    capture listeners that only record — nothing is prevented), and a second press on the
+ *    same trigger cancels it too; a cancelled open's late answer is dropped, so the menu
+ *    never pops up over whatever the user did next;
+ *  - an open still waiting after `MENU_LOADING_AFTER_MS` shows the panel at once with one
+ *    inert "Loading…" row (the Row Actions Menu's `unavailable` entry), so a ⋯ tapped during
+ *    a pull says it heard; from then the panel's own dismissal rules apply, and the rows
+ *    fill it in place when they come.
+ * The menu also closes when the node it acts on is deleted — by a sync, an undo, another
+ * window (M5; MenuHost's `mirror.onDeleted` hook). */
 
 export type OpenMenu = {
   /** Bumped per open, so a re-open remounts the panel and places it afresh. */
@@ -26,20 +44,75 @@ export type OpenMenu = {
   /** The element that opened it: a press there does not dismiss it, and a second click
    * on it closes it (null for a point — a two-finger click). */
   trigger: Element | null;
-  /** The chrome scale it rides (⌘+/⌘−). */
+  /** The chrome scale it rides (⌘+/⌘−), capped by the window (`menuScale`, M0). */
   scale: number;
+  /** The node a row menu acts on (none for the Templates menu): its deletion closes it (M5). */
+  nodeId?: string;
+  /** Still waiting for its rows: `actions` is the one inert "Loading…" row (M4). */
+  loading?: boolean;
 };
+
+/** How long an open may wait for its rows before the panel shows a "Loading…" row (M4). Far
+ * above an unlocked store's answer (a few ms), so a normal open never flashes it. */
+export const MENU_LOADING_AFTER_MS = 150;
+
+/** The one row a waiting menu shows: inert, its own glyph-less "unavailable" look. */
+const LOADING_ROW: RowAction = { key: "pf-loading", label: "Loading…", onClick: () => {}, disabled: true, disabledKind: "unavailable" };
 
 export const useMenus = create<{ open: OpenMenu | null }>(() => ({ open: null }));
 
 let seq = 0;
 /** The open request still waiting for its entries; an answer for any other is stale. */
 let pending = 0;
+/** The element that asked for it (a second press there cancels it), and the node it is for. */
+let pendingTrigger: Element | null = null;
+let pendingNode: string | null = null;
+/** Stops `watchPending`'s listeners and the loading timer. */
+let stopPending: (() => void) | null = null;
+
+function cancelPending(): void {
+  pending = 0;
+  pendingTrigger = null;
+  pendingNode = null;
+  stopPending?.();
+  stopPending = null;
+}
 
 /** Close whichever menu is open (and drop one still on its way). */
 export function closeMenus(): void {
-  pending = 0;
+  cancelPending();
   if (useMenus.getState().open) useMenus.setState({ open: null });
+}
+
+/** While an open waits for its rows (M4): the user's next press outside `trigger`, key, scroll
+ * or resize cancels it. Window CAPTURE listeners that only record — nothing is prevented, no
+ * pointer event's default touched (CLAUDE.md, *Pointer gestures*, rule 2). A press is a
+ * pointerdown or a mousedown (a press no pointerdown armed — a left under a held right, a
+ * press after a lost release — arrives as the compat mousedown alone); iPadOS's fake
+ * (−1, −1) press is nobody's. Returns the remover. */
+function watchPending(trigger: Element | null): () => void {
+  const onPress = (e: Event) => {
+    if (isPhantomPress(e as MouseEvent)) return;
+    const t = e.target instanceof Node ? e.target : null;
+    if (trigger && t && trigger.contains(t)) return; // its own trigger: the click decides
+    cancelPending();
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (!MODIFIER_KEYS.has(e.key)) cancelPending();
+  };
+  const onMove = () => cancelPending();
+  window.addEventListener("pointerdown", onPress, true);
+  window.addEventListener("mousedown", onPress, true);
+  window.addEventListener("keydown", onKey, true);
+  window.addEventListener("scroll", onMove, true);
+  window.addEventListener("resize", onMove);
+  return () => {
+    window.removeEventListener("pointerdown", onPress, true);
+    window.removeEventListener("mousedown", onPress, true);
+    window.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("scroll", onMove, true);
+    window.removeEventListener("resize", onMove);
+  };
 }
 
 function rectOf(el: Element): MenuAnchor {
@@ -60,10 +133,11 @@ async function openInApp(
   scale: number,
   entries: () => Promise<MenuEntry[]>,
   run: (action: string) => void,
+  nodeId?: string,
 ): Promise<void> {
-  // 1. The same trigger while its menu is open closes it.
+  // 1. The same trigger while its menu is open — or still on its way — closes it.
   const cur = useMenus.getState().open;
-  if (trigger && cur?.trigger === trigger) {
+  if (trigger && (cur?.trigger === trigger || pendingTrigger === trigger)) {
     closeMenus();
     return;
   }
@@ -71,16 +145,41 @@ async function openInApp(
   //    Escape (App.tsx's capture listener, which runs before the menu's) would otherwise
   //    clear it AND close the menu with one press.
   useSelection.getState().clear();
-  // 3. The anchor was read synchronously by the caller, before anything could move.
+  // 3. The anchor was read synchronously by the caller, before anything could move. The
+  //    scale is capped by the window, so the panel is never wider than it (M0).
   const id = ++seq;
+  const fit = menuScale(scale, window.innerWidth);
+  // A newer open replaces one still waiting (and any menu up).
+  closeMenus();
   pending = id;
-  // 4. The entries, off the main thread on iOS (the commands are async).
-  const list = await entries();
-  // 5. A newer open (or a close) since then: drop this answer.
+  pendingTrigger = trigger;
+  pendingNode = nodeId ?? null;
+  // 4. Until the rows arrive, the user's next move cancels it; after a beat, it shows.
+  const unwatch = watchPending(trigger);
+  const loading = window.setTimeout(() => {
+    if (pending !== id) return;
+    unwatch();
+    // From here the open panel's own dismissal rules apply (any of them closes the menu,
+    // and closeMenus drops the rows still on their way).
+    useMenus.setState({ open: { id, anchor, align, actions: [LOADING_ROW], trigger, scale: fit, nodeId, loading: true } });
+  }, MENU_LOADING_AFTER_MS);
+  stopPending = () => {
+    unwatch();
+    window.clearTimeout(loading);
+  };
+  // 5. The entries, off the main thread on iOS (the commands are async).
+  let list: MenuEntry[];
+  try {
+    list = await entries();
+  } catch (e) {
+    if (pending === id) closeMenus();
+    throw e;
+  }
+  // 6. A newer open (or a cancel, or a close) since then: drop this answer.
   if (pending !== id) return;
-  pending = 0;
-  // 6. Open.
-  useMenus.setState({ open: { id, anchor, align, actions: toActions(list, run), trigger, scale } });
+  cancelPending();
+  // 7. Open — or fill the panel already showing "Loading…", in place (same id).
+  useMenus.setState({ open: { id, anchor, align, actions: toActions(list, run), trigger, scale: fit, nodeId } });
 }
 
 /** The ⋯ menu for `nodeId`, from its button (dropping from the button's bottom-left, as
@@ -105,7 +204,14 @@ export function openRowMenu(nodeId: string, at: Element | { x: number; y: number
     rowMenuScale(),
     () => api.rowMenuSpec(nodeId),
     run,
+    nodeId,
   );
+}
+
+/** Close the row menu acting on any of `ids` — open, or still on its way (M5). */
+export function closeMenusFor(ids: Set<string>): void {
+  const o = useMenus.getState().open;
+  if ((o?.nodeId && ids.has(o.nodeId)) || (pending !== 0 && pendingNode !== null && ids.has(pendingNode))) closeMenus();
 }
 
 /** The TopBar Templates menu, from its button — pinned to the button's right edge in-app

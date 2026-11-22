@@ -8,8 +8,12 @@
  * through the compat `mousedown`, so it behaves exactly as it always has until Phase 11 gives
  * touch a path of its own. (A left press after a RIGHT press does get a pointerdown when the
  * right's contextmenu ran its default, which resets WebKit's chord tracking — measured in
- * headless WebKit; nothing in the app prevents a contextmenu, and on a real Mac the native
- * menu then takes the mouse events that follow.)
+ * headless WebKit. On the Mac nothing prevents a contextmenu, and the native menu then takes
+ * the mouse events that follow. On MOBILE MenuHost prevents a row's contextmenu (it opens
+ * the in-app row menu instead), so there a left press under a held right gets NO
+ * pointerdown — a pointermove `button` 0 `buttons` 3 plus the compat mousedown, as with a
+ * middle; measured in headless WebKit, iPadOS unmeasured — and arrives through the compat
+ * arm like any other; the open row menu closes on that mousedown too.)
  *
  * The rules (CLAUDE.md ▸ Pointer gestures), and why each one:
  *   1. Only a `pointerType === "mouse"` pointerdown arms; anything else arrives through the
