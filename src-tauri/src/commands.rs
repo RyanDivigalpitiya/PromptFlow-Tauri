@@ -11,7 +11,8 @@ pub type StoreState = Mutex<Store>;
 /// ONE way a local change is announced — a command's, the menu bar's Undo / Redo, the
 /// auto-archive sweep's — so none of them reaches the hub only at the next poll (the menu's
 /// ⌘Z used to: it emitted the delta itself and never nudged). No-op mutations don't
-/// broadcast. `lib.rs` is pinned to emit no delta of its own.
+/// broadcast. `lib.rs` and the platform seam are pinned to emit no delta of their own
+/// (`platform::tests::no_platform_file_emits_a_delta_of_its_own`).
 pub fn broadcast_local(app: &AppHandle, mut delta: Delta, origin: &str) {
     if delta.ops.is_empty() {
         return;
@@ -27,6 +28,25 @@ pub fn broadcast_local(app: &AppHandle, mut delta: Delta, origin: &str) {
 
 fn emit_delta(app: &AppHandle, delta: Delta, origin: &str) {
     broadcast_local(app, delta, origin);
+}
+
+/// The ONE undo path: the `undo` command, the desktop menu bar's Edit ▸ Undo and the iOS
+/// main menu all call it — the store's global undo (one history shared by every window),
+/// announced through `broadcast_local`. No store (setup has not managed it yet) is an
+/// error the menu bar ignores, as it always did.
+pub fn undo_local(app: &AppHandle) -> Result<(), String> {
+    let state = app.try_state::<StoreState>().ok_or("no store")?;
+    let delta = state.lock().unwrap().undo()?;
+    broadcast_local(app, delta, "undo");
+    Ok(())
+}
+
+/// `undo_local`'s twin: the `redo` command, Edit ▸ Redo and the iOS main menu.
+pub fn redo_local(app: &AppHandle) -> Result<(), String> {
+    let state = app.try_state::<StoreState>().ok_or("no store")?;
+    let delta = state.lock().unwrap().redo()?;
+    broadcast_local(app, delta, "redo");
+    Ok(())
 }
 
 fn run_mutation(
@@ -397,39 +417,25 @@ pub fn delete_block(
 // MARK: Undo / redo
 
 #[tauri::command]
-pub fn undo(app: AppHandle, state: State<StoreState>) -> Result<(), String> {
-    let delta = state.lock().unwrap().undo()?;
-    emit_delta(&app, delta, "undo");
-    Ok(())
+pub fn undo(app: AppHandle) -> Result<(), String> {
+    undo_local(&app)
 }
 
 #[tauri::command]
-pub fn redo(app: AppHandle, state: State<StoreState>) -> Result<(), String> {
-    let delta = state.lock().unwrap().redo()?;
-    emit_delta(&app, delta, "redo");
-    Ok(())
+pub fn redo(app: AppHandle) -> Result<(), String> {
+    redo_local(&app)
 }
 
 // MARK: Windows / dev
 
+/// ⌘N / File ▸ New Window. Desktop only: mobile has one resizable window (D5 in the mobile
+/// plan), and the command is not registered there at all (`generate_handler!`'s
+/// `#[cfg(desktop)]` entry), so ⌘N does nothing.
 #[cfg(desktop)]
 #[tauri::command]
 pub fn new_window(app: AppHandle) -> Result<String, String> {
-    crate::spawn_window(&app).map_err(|e| e.to_string())
+    crate::platform::spawn_window(&app).map_err(|e| e.to_string())
 }
-
-/// Mobile has one resizable window (D5 in the mobile plan): ⌘N does nothing there.
-#[cfg(mobile)]
-#[tauri::command]
-pub fn new_window() -> Result<String, String> {
-    Err("one window on mobile".into())
-}
-
-/// The ⋯ and Templates menus are native NSMenus on the desktop. Mobile gets in-app ones
-/// built from the same pure item lists (`row_menu_items`, `topbar_menu_items`); until
-/// then both commands refuse rather than pretend.
-#[cfg(mobile)]
-const NATIVE_MENUS_DESKTOP_ONLY: &str = "native menus are desktop-only";
 
 /// Seed a synthetic tree for performance testing (adds to the existing outline).
 #[tauri::command]
@@ -1194,7 +1200,7 @@ pub fn set_setting(state: State<StoreState>, key: String, value: String) -> Resu
 /// them without an NSMenu. `items` are the entries above the separator; `templates` is the
 /// "Prompt Templates" submenu, empty when there is none.
 ///
-/// Every action string must be colon-free: `lib.rs` parses item ids as
+/// Every action string must be colon-free: `platform/desktop.rs` parses item ids as
 /// `pf-row:<action>:<window>:<node>` with `splitn(4, ':')`, so a colon would shift the
 /// window label and `emit_to` would silently no-op on a label that does not exist.
 #[derive(Debug, PartialEq)]
@@ -1247,16 +1253,11 @@ pub fn row_menu_items(
 
 /// Native row context menu for the ⋯ button — built per node kind, popped up at the
 /// button. The chosen item is routed back to the OPENING window as a `row-menu-action`
-/// event (see the app-wide menu handler in `lib.rs`), so the frontend reuses its
+/// event (see the app-wide menu handler in `platform/desktop.rs`), so the frontend reuses its
 /// existing drill / copy / delete / template gestures. Item ids encode
 /// `pf-row:<action>:<window-label>:<node-uuid>`. Built + shown on the main thread
-/// (AppKit menus are main-thread only; a `#[tauri::command]` may run off it).
-#[cfg(mobile)]
-#[tauri::command]
-pub fn popup_row_menu() -> Result<(), String> {
-    Err(NATIVE_MENUS_DESKTOP_ONLY.into())
-}
-
+/// (AppKit menus are main-thread only; a `#[tauri::command]` may run off it). Desktop
+/// only, and not registered on mobile (`generate_handler!`'s `#[cfg(desktop)]` entry).
 #[cfg(desktop)]
 #[tauri::command]
 pub fn popup_row_menu(
@@ -1294,7 +1295,7 @@ pub fn popup_row_menu(
                 }
                 // A `Submenu` is an `IsMenuItem`, and its children fire the SAME
                 // `app.on_menu_event` as any other item — so the `pf-row:` routing in
-                // lib.rs needs no knowledge that this is nested.
+                // platform/desktop.rs needs no knowledge that this is nested.
                 if !menu_spec.templates.is_empty() {
                     let mut sb = SubmenuBuilder::new(&app, "Prompt Templates");
                     for (action, text) in &menu_spec.templates {
@@ -1323,13 +1324,8 @@ pub fn popup_row_menu(
 /// then "New Template…". A native NSMenu for the same reasons the ⋯ menu is one — AppKit
 /// owns its dismissal, keyboard navigation and screen-edge placement. The selection comes
 /// back to the OPENING window as a `templates-menu-action` event; item ids are
-/// `pf-tpl:<window>:<action>` (see `templates::topbar_menu_items` and `lib.rs`).
-#[cfg(mobile)]
-#[tauri::command]
-pub fn popup_templates_menu() -> Result<(), String> {
-    Err(NATIVE_MENUS_DESKTOP_ONLY.into())
-}
-
+/// `pf-tpl:<window>:<action>` (see `templates::topbar_menu_items` and `platform/desktop.rs`).
+/// Desktop only, like `popup_row_menu`.
 #[cfg(desktop)]
 #[tauri::command]
 pub fn popup_templates_menu(
@@ -1655,7 +1651,7 @@ mod tests {
         assert!(row_menu_items(NodeKind::PromptDraft, false, &[]).templates.is_empty());
     }
 
-    /// The failure mode is a SILENTLY misrouted event: `lib.rs` splits the item id with
+    /// The failure mode is a SILENTLY misrouted event: `platform/desktop.rs` splits the item id with
     /// `splitn(4, ':')`, so a colon in an action shifts the window label and `emit_to`
     /// no-ops on a label that does not exist. Nothing would appear to happen.
     #[test]

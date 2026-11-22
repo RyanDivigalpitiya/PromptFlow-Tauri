@@ -35,7 +35,7 @@ pub struct Template {
     /// Opaque and COLON-FREE by construction: a seeded default's is its file stem (checked
     /// by `every_default_has_a_safe_id`), a new one's is a UUID, and one that arrived
     /// from the hub passed `promptflow_core::template::check`. Menu item ids embed it and
-    /// `lib.rs` splits them on ':' — see `menu_action`.
+    /// `platform/desktop.rs` splits them on ':' — see `menu_action`.
     pub id: String,
     pub name: String,
     pub body: String,
@@ -251,7 +251,7 @@ pub fn menu_label(name: &str) -> String {
 }
 
 /// The ⋯ submenu action for a template: `tpl-<id>`. `id` is colon-free (see `Template`),
-/// which is what keeps `lib.rs`'s `splitn(4, ':')` parse of
+/// which is what keeps `platform/desktop.rs`'s `splitn(4, ':')` parse of
 /// `pf-row:<action>:<window>:<node>` intact.
 pub fn menu_action(id: &str) -> String {
     format!("tpl-{id}")
@@ -474,7 +474,7 @@ mod tests {
         assert_eq!(topbar_menu_items(&[]), vec![("new".into(), "New Template…".into())]);
     }
 
-    /// Every item must come back out of `lib.rs`'s parse intact, or the selection is
+    /// Every item must come back out of `platform/desktop.rs`'s parse intact, or the selection is
     /// routed to a window that does not exist and nothing happens. (A NAME may hold a
     /// colon; only the id reaches the item id.)
     #[test]

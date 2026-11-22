@@ -841,7 +841,7 @@ fn begin(state: &StoreState, secrets: &Secrets) -> Result<Begin, CycleError> {
 
 // MARK: - The thread
 
-/// The desktop's loop (`desktop_setup`).
+/// The desktop's loop (`platform::desktop::setup`).
 pub fn spawn(app: AppHandle) {
     spawn_with(app, Schedule::DESKTOP);
 }
@@ -3480,6 +3480,8 @@ mod tests {
             ("ios_sync.rs", include_str!("ios_sync.rs")),
             ("commands.rs", include_str!("commands.rs")),
             ("lib.rs", include_str!("lib.rs")),
+            // The launch keychain clean-up's trace (moved out of lib.rs with the seam).
+            ("platform/ios.rs", include_str!("platform/ios.rs")),
         ];
         let mut seen = 0;
         for (name, src) in files {
