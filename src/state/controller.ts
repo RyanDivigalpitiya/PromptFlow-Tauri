@@ -215,13 +215,20 @@ export async function deleteAndFocusPrev(nodeId: string) {
 /** Delete a node's whole subtree, confirming when it's big (the
  * bulletDeleteWarningThreshold port). */
 export async function confirmDelete(nodeId: string) {
-  if (!mirror.get(nodeId)) return; // a blur-prune may have beaten this
+  const rec = mirror.get(nodeId);
+  if (!rec) return; // a blur-prune may have beaten this
   const count = mirror.descendantsCount(nodeId) - 1;
   if (count >= 10) {
+    // ⌘Z undoes it, so on mobile this is the amber delete confirm (`state/ask.ts`); the
+    // Mac's alert shows the message alone, as it always did.
     const ok = await confirmAction(
       `Delete this node and its ${count} nested items? (⌘Z undoes)`,
+      { title: "Delete", confirmLabel: "Delete", tone: "delete", preview: rec.text },
     );
     if (!ok) return;
+    // The question can stay up while another window (or a sync) deletes the node: deleting
+    // it again would only fail into the debug log (attack-p2-0 N10).
+    if (!mirror.get(nodeId)) return;
   }
   await deleteAndFocusPrev(nodeId);
 }

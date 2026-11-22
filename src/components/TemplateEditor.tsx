@@ -335,8 +335,25 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // A second Escape, ✕ or backdrop press while the question is up does nothing. Released
+  // in a `finally`, so whatever happens to the question the sheet can always close again
+  // (attack-p2-0 N1).
+  const asking = useRef(false);
   const requestClose = async () => {
-    if (dirty && !(await confirmAction("Discard your changes to this template?"))) return;
+    if (asking.current) return;
+    if (dirty) {
+      asking.current = true;
+      try {
+        const ok = await confirmAction("Discard your changes to this template?", {
+          title: "Discard Changes",
+          confirmLabel: "Discard",
+          tone: "confirm",
+        });
+        if (!ok) return;
+      } finally {
+        asking.current = false;
+      }
+    }
     close();
   };
 
@@ -369,7 +386,14 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
 
   const remove = async () => {
     if (draft.id === null) return;
-    if (!(await confirmAction(`Delete “${draft.name}”? This cannot be undone.`))) return;
+    // Irreversible (the hub keeps the tombstone), so on mobile the confirm is a hold
+    // (`state/ask.ts`); the Mac's alert is unchanged.
+    const ok = await confirmAction(`Delete “${draft.name}”? This cannot be undone.`, {
+      title: "Delete Template",
+      confirmLabel: "Delete",
+      tone: "delete-permanent",
+    });
+    if (!ok) return;
     try {
       await api.deletePromptTemplate(draft.id);
       close();

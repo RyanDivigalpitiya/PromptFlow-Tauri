@@ -1,16 +1,11 @@
 /* Adopted from the SPARC Design System — components/popups-menus/popover-tail, rev 2,
    SPARC_DESIGN_SYSTEM @ 8c1ff77 (see PopoverTail.tsx's header). The keyframes and the
-   reduced-motion block are the Design System's, unchanged; the two blocks first below are
-   PromptFlow's translations of what a SPARC app gets from Tailwind and its theme. */
+   reduced-motion block are the Design System's, unchanged; the block first below is
+   PromptFlow's translation of what a SPARC app gets from Tailwind.
 
-/* PromptFlow: the two theme tokens the chrome names, as PromptFlow's own values — the
-   panel's fill is the Settings sheet's (rgba(30, 30, 36, 0.97)), a step lighter than the
-   outline it opens over; ink is white (PromptFlow is dark only). Space-separated channels,
-   as `rgb(var(--…) / a)` needs. */
-:root {
-  --color-grey-medium: 30 30 36;
-  --color-ink: 255 255 255;
-}
+   PromptFlow: the two theme tokens the chrome names (`--color-grey-medium`, `--color-ink`)
+   live in `../sparc-tokens.css` with every other Design System token PromptFlow's adopted
+   components name (moved there from here in mobile Phase 2, values unchanged). */
 
 /* PromptFlow: the tail's `absolute rotate-45` (Tailwind in a SPARC app). */
 .popover-tail {

@@ -2500,6 +2500,32 @@ body {
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
 }
 
+/* ---------- The in-app confirm (mobile Phase 2: AskHost.tsx) ----------
+   Built on the SPARC Design System's Modal (components/modal/Modal.css); these are the
+   PromptFlow parts a delete confirm adds around it. */
+
+/* A delete confirm's preview of what goes: the node's text, quoted, at most two lines.
+   Bare text (no fill, no border), so there is no padding to equalise. */
+.ask-preview {
+  font-weight: 700;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+/* The hold's "Hold down button" hint, bottom-left of the footer (the Design System's Hold
+   To Confirm Button notes). Bare text: no padding. */
+.ask-hold-hint {
+  margin-right: auto;
+  color: rgb(var(--color-ink) / 0.6);
+}
+
+/* The hold button's slot: the `[data-ask-confirm]` a tap is aimed at, sized by the button. */
+.ask-hold-slot {
+  display: flex;
+}
+
 /* ---------- Focus pane ---------- */
 
 /* Drawer: ⌥⇧F slides the strip open/closed by animating the grid track 0fr↔1fr, the

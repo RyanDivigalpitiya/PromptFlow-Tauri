@@ -3,6 +3,7 @@ import { FocusPane } from "./components/FocusPane";
 import { useFocusPane } from "./state/focusPane";
 import { OutlineView } from "./components/OutlineView";
 import { PairScreen } from "./components/PairScreen";
+import { AskHost } from "./components/AskHost";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { TemplateEditor } from "./components/TemplateEditor";
 import { TopBar } from "./components/TopBar";
@@ -25,6 +26,7 @@ import {
   setCollapsed,
   setCollapsedAll,
 } from "./state/controller";
+import { askOpen } from "./state/ask";
 import { mirror, startMirror, subscribeStructure } from "./state/mirror";
 import { selectionIds, useSelection } from "./state/selection";
 import { useSettings } from "./state/settings";
@@ -375,8 +377,10 @@ export default function App() {
   // Window-level shortcuts (the OutlineView keyboardShortcuts / commands port).
   useEffect(() => {
     const onSelKey = (e: KeyboardEvent) => {
-      // The template editor is modal: no node selection acts behind it.
-      if (templateEditorOpen()) return;
+      // The template editor is modal, and so is the in-app confirm: no node selection acts
+      // behind either. (This listener registers before AskHost's, so the ask's own key
+      // swallow cannot reach it first.)
+      if (templateEditorOpen() || askOpen()) return;
       handleSelectionKey(e);
     };
     window.addEventListener("keydown", onSelKey, true);
@@ -505,6 +509,8 @@ export default function App() {
       )}
       <SettingsPanel />
       <TemplateEditor />
+      {/* The in-app confirm, where `confirmAction()` has no native alert (mobile). */}
+      {!caps.nativeConfirm && <AskHost />}
       <AppNotice />
     </div>
   );

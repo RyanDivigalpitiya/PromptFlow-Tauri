@@ -4027,6 +4027,194 @@ await shellFrames(shellMain);
 shellPointer.afterMouse = (await shellStampsOf(shellMain)).pointer;
 await shellMain.close();
 
+// ---- 14b · the in-app confirm (Phase 2 C5b): `confirmAction()` on mobile ----------------
+// Mobile has no native alert: `confirmAction()` asks through AskHost, following the SPARC
+// Design System — its Confirm Modal for a non-destructive step (Discard), a delete confirm
+// on its Modal for a delete (amber, ⌘Z undoes), and its Hold To Confirm Button for a
+// delete nothing undoes (a template). Never the dialog plugin (attack-p2-0 N1: its iOS
+// alert resolves only from its buttons). Modal, keyboard-swallowing and focus-keeping
+// (attack-p2-1 M2): Tab never indents the row behind it, Escape closes only the ask.
+const ASK_NODES = [
+  node("ak1", null, 0, "A big parent", "bulletPoint"),
+  ...Array.from({ length: 11 }, (_, i) => node(`ak1c${i}`, "ak1", i * 1024, `Child ${i}`, "bulletPoint")),
+  node("ak2", null, 1024, "Keep the caret here", "bulletPoint"),
+];
+const askPage = await shellPage({ rev: 1, nodes: ASK_NODES, canUndo: false, canRedo: false });
+await askPage.waitForTimeout(200);
+const askCount = (cmd) => askPage.evaluate((c) => window.__PF_QA_CALLS.filter((x) => x.cmd === c).length, cmd);
+/** The ask on screen: whether it is up, what its dialog says it is, its texts, and every
+ * button's computed padding and LABEL insets (the label's box inside the button's padding
+ * box: top, right, bottom, left — equal padding round a trimmed label reads as equal ink). */
+const askLook = (pg) =>
+  pg.evaluate(() => {
+    const scrim = document.querySelector("[data-modal-backdrop]");
+    if (!scrim) return { open: false };
+    const dlg = scrim.querySelector('[role="dialog"]');
+    const labelId = dlg?.getAttribute("aria-labelledby");
+    const r1 = (v) => Math.round(v * 10) / 10;
+    const buttons = [...scrim.querySelectorAll("button.sds-btn, button.sds-btn-delete, button.sds-hold")].map((b) => {
+      const cs = getComputedStyle(b);
+      const br = b.getBoundingClientRect();
+      const label = [...b.querySelectorAll(".text-trim")].find((s) => getComputedStyle(s).visibility !== "hidden") ?? b;
+      const lr = label.getBoundingClientRect();
+      return {
+        label: label.textContent,
+        cls: b.className,
+        pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft],
+        insets: [lr.top - br.top, br.right - lr.right, br.bottom - lr.bottom, lr.left - br.left].map(r1),
+        color: getComputedStyle(label).color,
+        bg: cs.backgroundColor,
+      };
+    });
+    const pads = (sel) => {
+      const el = scrim.querySelector(sel);
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      return [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft];
+    };
+    const hint = scrim.querySelector(".ask-hold-hint");
+    const hold = scrim.querySelector("[data-hold-button]");
+    return {
+      open: true,
+      role: dlg?.getAttribute("role") ?? null,
+      modal: dlg?.getAttribute("aria-modal") ?? null,
+      title: labelId ? document.getElementById(labelId)?.textContent ?? null : null,
+      texts: [...scrim.querySelectorAll(".sds-confirm-text")].map((e) => e.textContent),
+      buttons,
+      headPad: pads(".sds-modal-head"),
+      bodyPad: pads(".sds-modal-body"),
+      scrimPad: pads(".sds-modal-scrim") ?? [getComputedStyle(scrim).paddingTop, getComputedStyle(scrim).paddingRight, getComputedStyle(scrim).paddingBottom, getComputedStyle(scrim).paddingLeft],
+      z: getComputedStyle(scrim).zIndex,
+      hint: hint ? getComputedStyle(hint).visibility : null,
+      hold: hold ? { shape: hold.getAttribute("data-hold-button"), state: hold.getAttribute("data-delete-hold"), sweep: hold.firstElementChild?.getBoundingClientRect().width ?? null } : null,
+    };
+  });
+const askActive = (pg) =>
+  pg.evaluate(() => {
+    const a = document.activeElement;
+    return { editor: !!a?.classList?.contains("node-editor"), row: a?.closest?.(".node-row")?.textContent ?? null, tag: a?.tagName ?? null };
+  });
+// The caret sits in a row, as it would when ⋯ ▸ Delete is chosen on another one.
+await askPage.locator(".node-row", { hasText: "Keep the caret here" }).locator(".node-text-wrap").click();
+await askPage.waitForTimeout(120);
+const askCaretBefore = await askActive(askPage);
+const askDelete = () => askPage.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "ak1" }));
+await askDelete();
+await askPage.waitForTimeout(150);
+const askDeleteLook = await askLook(askPage);
+await askPage.screenshot({ path: `${OUT}/shell-ask-delete.png` });
+// Tab and a typed letter while it is up: swallowed — no indent behind it, no text typed.
+await askPage.keyboard.press("Tab");
+await askPage.keyboard.type("q");
+await askPage.waitForTimeout(120);
+const askKeys = {
+  indents: (await askCount("indent_node")) + (await askCount("outdent_node")),
+  setTexts: await askCount("set_text"),
+  text: await askPage.evaluate(() => document.querySelector(".node-editor")?.textContent ?? null),
+  still: (await askLook(askPage)).open,
+  active: await askActive(askPage),
+};
+// Escape answers NO and closes only the ask: the row editor behind still has the caret.
+await askPage.keyboard.press("Escape");
+await askPage.waitForTimeout(120);
+const askAfterEscape = { open: (await askLook(askPage)).open, deletes: await askCount("delete_node"), active: await askActive(askPage) };
+// Cancel answers NO, and pressing it never takes the caret.
+await askDelete();
+await askPage.waitForTimeout(150);
+await askPage.click("[data-ask-cancel]");
+await askPage.waitForTimeout(150);
+const askAfterCancel = { open: (await askLook(askPage)).open, deletes: await askCount("delete_node"), active: await askActive(askPage) };
+// The scrim answers NO too (a press AND release on it).
+await askDelete();
+await askPage.waitForTimeout(150);
+await askPage.mouse.click(6, 6);
+await askPage.waitForTimeout(150);
+const askAfterScrim = { open: (await askLook(askPage)).open, deletes: await askCount("delete_node") };
+// Delete answers YES: exactly one delete.
+await askDelete();
+await askPage.waitForTimeout(150);
+await askPage.click("[data-ask-confirm]");
+await askPage.waitForTimeout(200);
+const askAfterConfirm = { open: (await askLook(askPage)).open, deletes: await askCount("delete_node"), args: await askPage.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "delete_node").map((c) => c.args)) };
+
+// The template sheet: its Discard is the Confirm Modal; Escape over the sheet closes only
+// the ask (attack-p2-1 M2's twin of Q2.42).
+const askOpenSheet = () =>
+  askPage.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "edit-New-Feature-Discuss-Plan" }));
+await askOpenSheet();
+await askPage.waitForSelector(".tpl-sheet");
+await askPage.locator(".tpl-name").click();
+await askPage.keyboard.press("End");
+await askPage.keyboard.type(" (edited)");
+await askPage.keyboard.press("Escape");
+await askPage.waitForTimeout(150);
+const askDiscardLook = await askLook(askPage);
+await askPage.screenshot({ path: `${OUT}/shell-ask-discard.png` });
+await askPage.keyboard.press("Escape");
+await askPage.waitForTimeout(150);
+const askDiscardEscape = { ask: (await askLook(askPage)).open, sheet: (await askPage.locator(".tpl-sheet").count()) === 1 };
+await askPage.keyboard.press("Escape");
+await askPage.waitForTimeout(150);
+const askDiscardAgain = (await askLook(askPage)).open;
+await askPage.click("[data-ask-confirm]");
+await askPage.waitForTimeout(150);
+const askDiscarded = { ask: (await askLook(askPage)).open, sheet: (await askPage.locator(".tpl-sheet").count()) === 1 };
+
+// The template's Delete — nothing undoes it — is a HOLD.
+await askOpenSheet();
+await askPage.waitForSelector(".tpl-sheet");
+await askPage.locator(".tpl-btn-danger").click();
+await askPage.waitForTimeout(150);
+const askHoldLook = await askLook(askPage);
+await askPage.screenshot({ path: `${OUT}/shell-ask-hold.png` });
+// A quick click on it deletes nothing and reveals the hint.
+await askPage.locator("button.sds-hold").click();
+await askPage.waitForTimeout(150);
+const askHoldClick = { look: await askLook(askPage), deletes: await askCount("delete_prompt_template") };
+// Held, then dragged off it before the countdown ends: cancelled (with no pointer capture,
+// leaving the button is the drag-away cancel).
+const askHoldBox = await askPage.locator("button.sds-hold").boundingBox();
+const askHoldAt = { x: askHoldBox.x + askHoldBox.width / 2, y: askHoldBox.y + askHoldBox.height / 2 };
+await askPage.mouse.move(askHoldAt.x, askHoldAt.y);
+await askPage.mouse.down();
+await askPage.waitForTimeout(600);
+await askPage.mouse.move(askHoldAt.x, askHoldAt.y - askHoldBox.height * 2, { steps: 4 });
+await askPage.waitForTimeout(3000);
+await askPage.mouse.up();
+await askPage.waitForTimeout(150);
+const askHoldDragged = { look: await askLook(askPage), deletes: await askCount("delete_prompt_template") };
+// Held to the end: deleted, once, and the sheet closes.
+await askPage.mouse.move(askHoldAt.x, askHoldAt.y);
+await askPage.mouse.down();
+await askPage.waitForTimeout(1300);
+const askHoldMid = (await askLook(askPage)).hold;
+await askPage.waitForTimeout(2000);
+await askPage.mouse.up();
+await askPage.waitForTimeout(200);
+const askHoldDone = {
+  ask: (await askLook(askPage)).open,
+  deletes: await askPage.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "delete_prompt_template").map((c) => c.args.id)),
+  sheet: (await askPage.locator(".tpl-sheet").count()) === 1,
+};
+const askPluginCalls = await askCount("plugin:dialog|message");
+await askPage.close();
+// The desktop control: the same delete asks the native alert, and no in-app ask exists.
+const askDesk = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+askDesk.on("pageerror", (e) => errors.push(String(e)));
+await askDesk.addInitScript(tauriStub, { rev: 1, nodes: ASK_NODES, canUndo: false, canRedo: false });
+await askDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await askDesk.waitForSelector(".node-row", { timeout: 15000 });
+await askDesk.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "ak1" }));
+await askDesk.waitForTimeout(200);
+const askDesktop = await askDesk.evaluate(() => ({
+  asked: (window.__PF_QA_DIALOGS ?? []).length,
+  inApp: !!document.querySelector("[data-modal-backdrop]"),
+  deletes: window.__PF_QA_CALLS.filter((c) => c.cmd === "delete_node").length,
+}));
+await askDesk.close();
+const askEqualPads = (look) => look.buttons.length > 0 && look.buttons.every((x) => new Set(x.pad).size === 1);
+const askEqualInsets = (look) => look.buttons.every((x) => Math.max(...x.insets) - Math.min(...x.insets) <= 1);
+
 const shellChecks = [
   ["shell: a mobile page reads its stamps — platform mobile, idiom pad — and is regular at 1024", shellStamps.platform === "mobile" && shellStamps.idiom === "pad" && shellStamps.width === "regular"],
   ["shell: data-width follows a live resize at the ±1 boundary — 699 compact, 700 regular, back to regular", shellAt699 === "compact" && shellAt700 === "regular" && shellBack === "regular"],
@@ -4036,6 +4224,24 @@ const shellChecks = [
   ["shell: a touch pointerdown is only RECORDED — a later capture listener and the stamp still read mouse; nothing cancels it", shellPointer.inDown === "mouse" && shellPointer.afterDown === "mouse" && shellPointer.afterUp === "mouse" && !shellPointer.downPrevented],
   ["shell: …and the kind is published two frames after its pointerup (touch), or its pointercancel (pen)", shellPointer.afterFrames === "touch" && shellPointer.afterPenCancel === "pen"],
   ["shell: a mouse click brings it back to mouse", shellPointer.afterMouse === "mouse"],
+  // The in-app confirm (C5b).
+  ["ask: ⋯ ▸ Delete on 10+ nested asks IN-APP — a dialog (role=dialog, aria-modal) named by its title — never through the dialog plugin", askDeleteLook.open && askDeleteLook.role === "dialog" && askDeleteLook.modal === "true" && askDeleteLook.title === "Delete" && askPluginCalls === 0],
+  ["ask: …showing what goes, then the question", JSON.stringify(askDeleteLook.texts) === JSON.stringify(["“A big parent”", "Delete this node and its 11 nested items? (⌘Z undoes)"])],
+  ["ask: …Cancel first, then the Action Buttons' delete button in AMBER (⌘Z undoes it)", JSON.stringify(askDeleteLook.buttons.map((x) => x.label)) === '["Cancel","Delete"]' && askDeleteLook.buttons[1].cls.includes("sds-btn-delete-undoable") && askDeleteLook.buttons[1].color === "rgb(255, 195, 107)"],
+  ["ask: each button is padded 16px on all four sides round its trimmed label (equal ink); header and body 20px, scrim 16px; z 75", askEqualPads(askDeleteLook) && askEqualInsets(askDeleteLook) && askDeleteLook.buttons.every((x) => x.pad[0] === "16px") && askDeleteLook.headPad.every((v) => v === "20px") && askDeleteLook.bodyPad.every((v) => v === "20px") && askDeleteLook.scrimPad.every((v) => v === "16px") && askDeleteLook.z === "75"],
+  ["ask: while it is up, Tab and a typed letter are swallowed — nothing indents behind it, nothing is typed, the caret stays in its row (attack-p2-1 M2)", askCaretBefore.editor && askKeys.indents === 0 && askKeys.setTexts === 0 && askKeys.text === "Keep the caret here" && askKeys.still && askKeys.active.editor && (askKeys.active.row ?? "").includes("Keep the caret here")],
+  ["ask: Escape closes it, deletes nothing, and the row editor behind keeps the caret", !askAfterEscape.open && askAfterEscape.deletes === 0 && askAfterEscape.active.editor && (askAfterEscape.active.row ?? "").includes("Keep the caret here")],
+  ["ask: Cancel deletes nothing, and pressing it never takes the caret", !askAfterCancel.open && askAfterCancel.deletes === 0 && askAfterCancel.active.editor],
+  ["ask: a press and release on the scrim answers no", !askAfterScrim.open && askAfterScrim.deletes === 0],
+  ["ask: Delete deletes the subtree, once", !askAfterConfirm.open && askAfterConfirm.deletes === 1 && askAfterConfirm.args[0]?.node === "ak1"],
+  ["ask: the template sheet's Discard is the Confirm Modal — Cancel, then a green Discard — each padded 16px all round", askDiscardLook.title === "Discard Changes" && JSON.stringify(askDiscardLook.buttons.map((x) => x.label)) === '["Cancel","Discard"]' && askDiscardLook.buttons[1].bg === "rgba(6, 255, 154, 0.8)" && askEqualPads(askDiscardLook) && askEqualInsets(askDiscardLook) && askDiscardLook.buttons.every((x) => x.pad[0] === "16px")],
+  ["ask: Escape over the template sheet closes ONLY the ask — the sheet stays; asked again, Discard closes it", !askDiscardEscape.ask && askDiscardEscape.sheet && askDiscardAgain && !askDiscarded.ask && !askDiscarded.sheet],
+  ["ask: a template's Delete (nothing undoes it) is a HOLD — red, idle, its hint hidden — padded 12px all round, its label 12px from top and bottom and centred in a box as wide as its widest state; Cancel 16px", askHoldLook.title === "Delete Template" && askHoldLook.hold?.shape === "hold" && askHoldLook.hold.state === "idle" && askHoldLook.hint === "hidden" && askHoldLook.buttons[1]?.color === "rgb(255, 143, 143)" && askHoldLook.buttons[1].pad.every((v) => v === "12px") && Math.abs(askHoldLook.buttons[1].insets[0] - 12) <= 0.5 && Math.abs(askHoldLook.buttons[1].insets[2] - 12) <= 0.5 && Math.abs(askHoldLook.buttons[1].insets[1] - askHoldLook.buttons[1].insets[3]) <= 1 && askHoldLook.buttons[0].pad.every((v) => v === "16px") && askHoldLook.buttons[0].insets.every((v) => Math.abs(v - 16) <= 0.5)],
+  ["ask: a quick click on the hold deletes nothing and reveals \"Hold down button\"", askHoldClick.deletes === 0 && askHoldClick.look.open && askHoldClick.look.hint === "visible"],
+  ["ask: a hold dragged off the button before the countdown ends is cancelled — nothing deleted", askHoldDragged.deletes === 0 && askHoldDragged.look.open && askHoldDragged.look.hold?.state === "idle"],
+  ["ask: held, it counts down (2 after a second) while the sweep fills", askHoldMid?.state === "2" && askHoldMid.sweep > 0],
+  ["ask: …and held to the end it deletes the template, once, and the sheet closes", !askHoldDone.ask && JSON.stringify(askHoldDone.deletes) === '["New-Feature-Discuss-Plan"]' && !askHoldDone.sheet],
+  ["ask: the desktop still asks its native alert, and has no in-app ask", askDesktop.asked === 1 && !askDesktop.inApp && askDesktop.deletes === 0],
 ];
 
 // ---- 15. Mobile: the sync indicator and its popover (Phase 8.5) -------------------------
@@ -5786,6 +5992,7 @@ console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stW
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
 console.log("shell   :", JSON.stringify({ shellStamps, shellAt699, shellAt700, shellBack, shellPhone, shellDesktop, shellPointer }));
+console.log("ask     :", JSON.stringify({ askCaretBefore, askDeleteLook, askKeys, askAfterEscape, askAfterCancel, askAfterScrim, askAfterConfirm, askDiscardLook, askDiscardEscape, askDiscardAgain, askDiscarded, askHoldLook, askHoldClick, askHoldDragged, askHoldMid, askHoldDone, askPluginCalls, askDesktop }));
 console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsaved, syncResaved, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveAskJoined, syncLeaveAfterPhase, syncLeaveAskSeeded, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads, syncInsets }));
 console.log("pair    :", JSON.stringify({ gapBefore, gapAfter, mobileNoIdFootnote, syncNoIdFootnote, pairTouch, pairMarginTap, cardInsets, mobileHoldOne, mobileHoldTwo, syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));
 console.log("popover :", JSON.stringify({ popBeforeResize, popGoneResize, popTouch, popIndicatorOk, popOpen, popStates, syncNowCalls, popHold, holdAfterOne, holdAfterTwo, popRowRest, popRowHover, popWithConflicts, popReview, popClosingClick, popClosingEsc, popReduced, popPads, upIndicator, upPop, indicatorEarly }));

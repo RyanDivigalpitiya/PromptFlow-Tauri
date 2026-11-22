@@ -5,7 +5,9 @@
 //     `position: absolute; transform: rotate(45deg)`);
 //   · the panel's `shadow-2xl` → `POPOVER_SHADOW` (Tailwind's value, as a CSS string);
 //   · the two tokens the chrome names (`--color-grey-medium`, `--color-ink`) are defined
-//     in PopoverTail.css, as PromptFlow's own values (its Settings sheet's fill).
+//     in `../sparc-tokens.css` (they were in PopoverTail.css until mobile Phase 2 gathered
+//     every adopted component's tokens there), as PromptFlow's own values (its Settings
+//     sheet's fill).
 // The rest — the geometry, placement, the open-state hook, the motion — is the Design
 // System's, unchanged. Update it from there, never by hand here.
 //

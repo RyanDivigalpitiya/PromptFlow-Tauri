@@ -1,0 +1,50 @@
+/* PromptFlow's values for the SPARC Design System tokens its adopted components name
+   (SPARC_DESIGN_SYSTEM @ 8c1ff77 — `themes/tokens.json` lists them). A SPARC app gets
+   these from its theme through Tailwind; PromptFlow has neither, so each adopted component
+   reads them here as `rgb(var(--color-…) / a)`, the form Tailwind's token colours compile
+   to. PromptFlow is dark only, so each token has ONE value: PromptFlow's own colour for
+   that role, never the Design System theme's (the components must look like this app).
+   Space-separated channels, as `rgb(var(--…) / a)` needs. Imported once, from main.tsx.
+
+   Used by: popover/PopoverTail (grey-medium, ink), popover/RowActionsMenu (off-white,
+   warning-text, status-red), modal/Modal (dashboard, off-white, ink), modal/ConfirmModal
+   (status-green), buttons/HoldToConfirmButton (status-red, off-white, delete-hold),
+   buttons/buttonStyles (status-red, warning-text, off-white). */
+:root {
+  /* A popover's fill: the Settings sheet's rgba(30, 30, 36, 0.97), a step lighter than the
+     outline it opens over. (Moved here from PopoverTail.css, value unchanged.) */
+  --color-grey-medium: 30 30 36;
+  /* Ink: white (dark only). (Moved here from PopoverTail.css, value unchanged.) */
+  --color-ink: 255 255 255;
+  /* Body text: PromptFlow's `--text` (white at 92%), as the solid it reads as. */
+  --color-off-white: 235 235 235;
+  /* The amber of PromptFlow's notices (#ffc36b): the reversible destruction. */
+  --color-warning-text: 255 195 107;
+  /* The red of PromptFlow's error text (#ff8f8f): the irreversible one. */
+  --color-status-red: 255 143 143;
+  /* PromptFlow's `--complete` (#06ff9a), the green a confirm wears. */
+  --color-status-green: 6 255 154;
+  /* A dialog's fill: the template sheet's opaque rgb(30, 30, 36). */
+  --color-dashboard: 30 30 36;
+  /* The maroon a hold-to-delete sweeps — the Design System's dark-theme value (#5A1A27):
+     off-white reads on it, and it sits under PromptFlow's lighter red without blending in. */
+  --color-delete-hold: 90 26 39;
+}
+
+/* `.text-trim` — the SPARC Design System's two blocks, copied verbatim from its
+   `app/styles.css` @ 8c1ff77 (the `css` dependency of the Row Actions Menu, the Modal, the
+   Confirm Modal, the Hold To Confirm Button and the Action Buttons). A trimmed label is
+   its cap band, so a control's padding IS its whole visible gap — which is what makes
+   equal padding on all four sides read as equal. Only these two blocks: never the
+   Design System's separate rule that trims every <button>, which would change every
+   button in this app. */
+@supports (text-box: trim-both cap alphabetic) {
+  .text-trim {
+    text-box: trim-both cap alphabetic;
+  }
+}
+@supports not (text-box: trim-both cap alphabetic) {
+  .text-trim {
+    line-height: 1;
+  }
+}

@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
 import { caps, installPlatformWatches } from "./lib/platform";
 import { readLegacyFocusOrder } from "./state/focusPane";
+import "./components/sparc-tokens.css";
 import "./styles.css";
 
 // Surface frontend failures in the dev terminal — a webview has no visible console.
