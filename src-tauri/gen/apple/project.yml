@@ -1,8 +1,11 @@
 name: promptflow-tauri
 options:
   bundleIdPrefix: com.ryandiv.promptflow-mobile
+  # iOS 16.4: what the page's CSS already needs (@property, color-mix, container queries —
+  # mobile plan 2.7); keep in step with tauri.ios.conf.json's bundle.iOS.minimumSystemVersion
+  # and the pbxproj's IPHONEOS_DEPLOYMENT_TARGET.
   deploymentTarget:
-    iOS: 15.0
+    iOS: 16.4
 fileGroups: [../../src]
 configs:
   debug: debug

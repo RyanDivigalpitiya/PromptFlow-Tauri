@@ -4965,6 +4965,77 @@ await stDesk.waitForTimeout(200);
 const stD = await stOpen(stDesk);
 await stDesk.close();
 
+// ---- 14b · the top strip's cap on mobile (Phase 2 C10) --------------------------------------
+// The strip's height cap on the SAME basis as FocusPane's drag clamp (2.7): 0.6 × the body
+// under the 44px TopBar, not 60vh of the window — so a content-fit strip with many pins
+// stops exactly where a drag would. Only the strip: the mobile SIDEBAR stays the body's full
+// height (attack-p2-0 M1), and the desktop keeps 60vh in its (switcher-only) strip.
+const VH_NODES = placePinned(Array.from({ length: 14 }, (_, i) => node(`vh${i}`, null, i * 1024, `Pinned ${i}`, "checkbox", { isHighlighted: true })));
+const VH_SNAPSHOT = { rev: 1, nodes: VH_NODES, canUndo: false, canRedo: false };
+const VH_OPEN = () => {
+  localStorage.setItem("pf.win.main", JSON.stringify({
+    collapsed: [], hideCompleted: false, fontSize: 16, drill: null,
+    focusPaneExpanded: true, focusPaneLayout: "top", focusSidebarWidth: 280, focusTopHeight: "auto",
+  }));
+};
+/** The shell's computed cap and box against the body, with the window's height. */
+const vhLook = (pg) =>
+  pg.evaluate(() => {
+    const shell = document.querySelector(".focus-pane-shell");
+    const body = document.querySelector(".app-body");
+    return {
+      sidebar: body.classList.contains("sidebar"),
+      open: shell.classList.contains("open"),
+      maxH: getComputedStyle(shell).maxHeight,
+      h: shell.getBoundingClientRect().height,
+      bodyH: body.getBoundingClientRect().height,
+      innerH: innerHeight,
+    };
+  });
+const vhCap = (l) => 0.6 * (l.innerH - 44);
+const vhPx = (v) => parseFloat(v);
+// Q2.20: the strip at 699×1366 and 699×800 — the cap is 0.6 × (window − 44), and fourteen
+// pins fill it to exactly that.
+const vhPage = await shellPage(VH_SNAPSHOT, { width: 699, height: 1366, init: VH_OPEN });
+await vhPage.waitForTimeout(450);
+const vhTall = await vhLook(vhPage);
+await vhPage.setViewportSize({ width: 699, height: 800 });
+await shellFrames(vhPage);
+await vhPage.waitForTimeout(100);
+const vhShort = await vhLook(vhPage);
+await vhPage.screenshot({ path: `${OUT}/shell-strip-699x800.png` });
+// attack-p2-0 M1: a SIDEBAR on mobile is the body's full height, uncapped — at 1024×1366
+// and at a short 1032×700.
+await vhPage.setViewportSize({ width: 1024, height: 1366 });
+await shellFrames(vhPage);
+await vhPage.waitForTimeout(100);
+const vhSideTall = await vhLook(vhPage);
+await vhPage.setViewportSize({ width: 1032, height: 700 });
+await shellFrames(vhPage);
+await vhPage.waitForTimeout(100);
+const vhSideShort = await vhLook(vhPage);
+await vhPage.close();
+// Q2.20 (D): the desktop's strip (switcher on) keeps 60vh of the window; its sidebar, none.
+const vhDesk = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+vhDesk.on("pageerror", (e) => errors.push(String(e)));
+await vhDesk.addInitScript(tauriStub, VH_SNAPSHOT);
+await vhDesk.addInitScript(() => localStorage.setItem("pf.focusDockSwitcher", "1"));
+await vhDesk.addInitScript(VH_OPEN);
+await vhDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await vhDesk.waitForSelector(".node-row", { timeout: 15000 });
+await vhDesk.waitForTimeout(450);
+const vhD = await vhLook(vhDesk);
+await vhDesk.close();
+const vhDeskSide = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+vhDeskSide.on("pageerror", (e) => errors.push(String(e)));
+await vhDeskSide.addInitScript(tauriStub, VH_SNAPSHOT);
+await vhDeskSide.addInitScript(VH_OPEN);
+await vhDeskSide.goto(URL_, { waitUntil: "domcontentloaded" });
+await vhDeskSide.waitForSelector(".node-row", { timeout: 15000 });
+await vhDeskSide.waitForTimeout(450);
+const vhDS = await vhLook(vhDeskSide);
+await vhDeskSide.close();
+
 const shellChecks = [
   ["shell: a mobile page reads its stamps — platform mobile, idiom pad — and is regular at 1024", shellStamps.platform === "mobile" && shellStamps.idiom === "pad" && shellStamps.width === "regular"],
   ["shell: data-width follows a live resize at the ±1 boundary — 699 compact, 700 regular, back to regular", shellAt699 === "compact" && shellAt700 === "regular" && shellBack === "regular"],
@@ -5046,6 +5117,11 @@ const shellChecks = [
   ["settings: on mobile the panel is UI Style and Sync only; UI Style is Highlight color and Indent guides — no Background dim, no range, no data action (Q2.21)", stMobile.open && JSON.stringify(stMobile.sections) === '["UI Style","Sync"]' && JSON.stringify(stMobile.uiRows) === '["Highlight color","Indent guides"]' && stMobile.ranges === 0 && stMobile.dataActions.length === 0],
   ["settings: …and it stays inside a narrow window — 600×900 and 375×812 (Q2.22)", stMobile.inside && stAt600.open && stAt600.inside && stAt375.open && stAt375.inside],
   ["settings: the desktop keeps UI Style, Data and Sync, Background dim among its rows, and every data action (Q2.23)", JSON.stringify(stD.sections) === '["UI Style","Data","Sync"]' && JSON.stringify(stD.uiRows) === '["Highlight color","Indent guides","Background dim"]' && stD.ranges === 1 && stD.dataActions.length === 4],
+  // The top strip's cap (C10).
+  ["strip: on mobile its cap is 0.6 × (window − the 44px TopBar) — 699×1366 and 699×800 — and fourteen pins fill it to exactly that (Q2.20)", [vhTall, vhShort].every((l) => !l.sidebar && l.open && Math.abs(vhPx(l.maxH) - vhCap(l)) <= 0.5 && Math.abs(l.h - vhCap(l)) <= 0.5)],
+  ["strip: …the same basis as the drag clamp: 0.6 × the body's own height", [vhTall, vhShort].every((l) => Math.abs(vhPx(l.maxH) - 0.6 * l.bodyH) <= 0.5)],
+  ["strip: a mobile SIDEBAR is uncapped — the body's full height at 1024×1366 and at 1032×700 (attack-p2-0 M1)", [vhSideTall, vhSideShort].every((l) => l.sidebar && l.open && l.maxH === "none" && Math.abs(l.h - l.bodyH) <= 0.5)],
+  ["strip: the desktop's strip (switcher on) keeps 60vh of the window, and its sidebar none (Q2.20, D)", !vhD.sidebar && vhD.open && Math.abs(vhPx(vhD.maxH) - 0.6 * vhD.innerH) <= 0.5 && vhDS.sidebar && vhDS.maxH === "none" && Math.abs(vhDS.h - vhDS.bodyH) <= 0.5],
   ["menu: the desktop's ⋯ and Templates still pop the native menus at the button's bottom-left; no in-app menu, no spec read; a right-click opens nothing and prevents nothing (Q2.41)", mDesktop.row.length === 1 && mDesktop.row[0].node === "mb1" && mEq(mDesktop.row[0].x, mDeskBtnRect.x) && mEq(mDesktop.row[0].y, mDeskBtnRect.y + mDeskBtnRect.height) && mDesktop.tpl.length === 1 && mEq(mDesktop.tpl[0].x, mDeskTplRect.x) && mEq(mDesktop.tpl[0].y, mDeskTplRect.y + mDeskTplRect.height) && mDesktop.specs === 0 && !mDesktop.inApp && mDesktop.ctxPrevented === false],
 ];
 
@@ -6800,6 +6876,7 @@ console.log("shell   :", JSON.stringify({ shellStamps, shellAt699, shellAt700, s
 console.log("topbar  :", JSON.stringify({ tbPlain, tbWc, tbWcMidBurst, tbWcAfter, tbAfterBar, tbAfterStrip, tbDeskLook, tbDeskSheet: tbDeskSheet.stripDrag }));
 console.log("dock2   :", JSON.stringify({ plWide, plNarrow, plNoAnimSeen, plNoAnimAfter, plBack, plStored, plSw, plPh, plCap760, plCap700, plCap1600, plD, plDeskStored }));
 console.log("settings:", JSON.stringify({ stMobile, stAt600, stAt375, stD }));
+console.log("strip   :", JSON.stringify({ vhTall, vhShort, vhSideTall, vhSideShort, vhD, vhDS }));
 console.log("menu    :", JSON.stringify({ mBullet, mBulletSpec, mToggled, mPrompt: mPrompt.rows, mLine: mLine.rows, mTpl, mTplRect, mTplCalls, mTplOpened, mRest, mHover, mLeft, mReduced, mReducedHover, mPhantom, mAfterPhantom, mCopied, mClosing, mAfterEsc, mAfterKey, mOutside, mScrolled, mResized, mCtx, mCtxAt, mCtxEditor, mSelBefore, mSelAtOpen, mSelEsc, mApplied, mAsk, mAskCancel, mAskDone, mScaled, mScaledTpl, mPopOpen, mPopAfterPhantom, mNative, mDesktop }));
 console.log("undo    :", JSON.stringify(zKeys));
 console.log("ask     :", JSON.stringify({ askCaretBefore, askDeleteLook, askKeys, askAfterEscape, askAfterCancel, askAfterScrim, askAfterConfirm, askDiscardLook, askDiscardEscape, askDiscardAgain, askDiscarded, askHoldLook, askHoldClick, askHoldDragged, askHoldMid, askHoldDone, askPluginCalls, askDesktop }));

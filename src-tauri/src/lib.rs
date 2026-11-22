@@ -200,6 +200,26 @@ mod tests {
         let at = plist.find("<key>UIUserInterfaceStyle</key>").expect("the committed Info.plist names the style");
         assert!(plist[at..].lines().nth(1).is_some_and(|l| l.trim() == "<string>Dark</string>"), "…as Dark");
     }
+
+    /// The iOS deployment target is 16.4 (mobile plan 2.7) — what the page's CSS already
+    /// needs (`@property`, `color-mix`, container queries) — in all three places that say it.
+    /// The committed `project.pbxproj` is the one the build reads (`IPHONEOS_DEPLOYMENT_TARGET`
+    /// sets the binary's minos and the bundle's MinimumOSVersion; measured at Phase 2's C10:
+    /// a `tauri ios build` rewrites neither it nor the plist); `project.yml` and
+    /// `tauri.ios.conf.json`'s `minimumSystemVersion` are what a regeneration and a
+    /// `tauri ios init` write it from (attack-p2-1 m3).
+    #[test]
+    fn the_ios_deployment_target_is_16_4() {
+        let yml = include_str!("../gen/apple/project.yml");
+        let pbx = include_str!("../gen/apple/promptflow-tauri.xcodeproj/project.pbxproj");
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.ios.conf.json")).unwrap();
+        let yml_target: Vec<&str> = yml.lines().map(str::trim).filter(|l| l.starts_with("iOS: ")).collect();
+        assert_eq!(yml_target, ["iOS: 16.4"], "project.yml's deploymentTarget");
+        let pbx_targets: Vec<&str> = pbx.lines().map(str::trim).filter(|l| l.starts_with("IPHONEOS_DEPLOYMENT_TARGET")).collect();
+        assert!(!pbx_targets.is_empty(), "the pbxproj names its deployment target");
+        assert!(pbx_targets.iter().all(|l| *l == "IPHONEOS_DEPLOYMENT_TARGET = 16.4;"), "{pbx_targets:?}");
+        assert_eq!(conf["bundle"]["iOS"]["minimumSystemVersion"], "16.4");
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

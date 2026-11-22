@@ -2464,6 +2464,19 @@ body {
   width: min(var(--focus-sidebar-width, 280px), max(180px, 100vw - 420px));
 }
 
+/* The focus pane's top strip on mobile (mobile plan 2.7): its cap on the SAME basis as
+   FocusPane's drag clamp — 0.6 × the body below the 44px TopBar, not 0.6 × the whole
+   window (the base rule's 60vh), so a content-fit strip and a dragged one stop at the same
+   height in a window of any size (`vh` follows the WKWebView's frame: wry sets no viewport
+   insets, so dvh = svh = lvh = vh there). Only the STRIP: the sidebar is the body's full
+   height (attack-p2-0 M1 — unscoped, this rule's specificity ties the sidebar's
+   `max-height: none` and file order would decide). `container-type: size` on .app-body
+   would say it directly, but its layout containment would make .app-body the containing
+   block of the FIXED .drag-ghost, which is placed in viewport px. */
+:root[data-platform="mobile"] .app-body:not(.sidebar) .focus-pane-shell {
+  max-height: calc((100vh - 44px) * 0.6);
+}
+
 .pair-status {
   margin-top: 0.46em;
   color: var(--text-dim);

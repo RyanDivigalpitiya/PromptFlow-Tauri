@@ -13,7 +13,8 @@
   },
   "bundle": {
     "iOS": {
-      "developmentTeam": "8CFYV5CWDL"
+      "developmentTeam": "8CFYV5CWDL",
+      "minimumSystemVersion": "16.4"
     }
   }
 }
