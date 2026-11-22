@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { count } from "../lib/counts";
+import { isPhantomPress } from "../lib/platform";
 import { popoverModel } from "../lib/syncPopover";
 import { useSettings } from "../state/settings";
 import { useSync, type SyncStatus } from "../state/sync";
@@ -94,6 +95,10 @@ export function SyncPopover({
   useEffect(() => {
     if (phase !== "open") return;
     const down = (e: PointerEvent) => {
+      // iPadOS's fake mouse press (a pointerdown on <html> at (−1, −1), before a finger tap
+      // that follows trackpad use) is nobody's press: dismissing on it would close the
+      // popover under the tap meant for its Sync Now (attack-p2-1 M1). Never cancelled.
+      if (isPhantomPress(e)) return;
       const t = e.target instanceof Node ? e.target : null;
       if (t && (document.querySelector(".sync-pop")?.contains(t) || anchor.current?.contains(t))) return;
       hide();

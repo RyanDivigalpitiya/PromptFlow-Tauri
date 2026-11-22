@@ -5,10 +5,10 @@ import {
   useSyncExternalStore,
   type CSSProperties,
 } from "react";
-import { api } from "../lib/api";
 import { OutlineLayout } from "../lib/layout";
-import { addRelative, drillInto, toggleCollapse } from "../state/controller";
+import { addRelative, dbg, drillInto, toggleCollapse } from "../state/controller";
 import { glyphMouseDown, glyphPointerDown } from "../state/dragGesture";
+import { openRowMenu } from "../state/menus";
 import { mirror, nodeVersion, subscribeNode } from "../state/mirror";
 import {
   completingVersion,
@@ -132,11 +132,12 @@ function TrailingCluster(p: {
         e.preventDefault();
       }}
       onClick={(e) => {
-        // Open the NATIVE macOS row menu at the button, dropping down from its
-        // bottom-left. Rust builds the items per node kind and routes the
-        // selection back as a `row-menu-action` event (see controller).
-        const r = e.currentTarget.getBoundingClientRect();
-        void api.popupRowMenu(p.nodeId, r.left, r.bottom);
+        // On the Mac, the NATIVE row menu at the button, dropping down from its
+        // bottom-left: Rust builds the items per node kind and routes the selection
+        // back as a `row-menu-action` event (see controller). On mobile, the in-app
+        // menu from the same model (state/menus.ts → MenuHost). A second click on the
+        // same ⋯ closes the in-app one.
+        void openRowMenu(p.nodeId, e.currentTarget).catch((err) => dbg(`row menu failed: ${String(err)}`));
       }}
       aria-label="Node menu"
     >
@@ -407,6 +408,9 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
   return (
     <div
       ref={rowRef}
+      // The row's node, for the two-finger click's row menu on mobile (MenuHost). DOM
+      // only: no CSS keys on it.
+      data-node-id={p.nodeId}
       className={
         "node-row kind-" +
         rec.kind +

@@ -1,11 +1,11 @@
 import { useMemo, useRef, useSyncExternalStore } from "react";
-import { api } from "../lib/api";
 import { OutlineLayout } from "../lib/layout";
 import { caps } from "../lib/platform";
 import { indicatorView } from "../lib/syncIndicator";
 import { usePopoverPhase } from "./popover/PopoverTail";
 import { SyncPopover } from "./SyncPopover";
-import { setHideCompleted } from "../state/controller";
+import { dbg, setHideCompleted } from "../state/controller";
+import { openTemplatesMenu } from "../state/menus";
 import { mirror, nodeVersion, subscribeNode } from "../state/mirror";
 import { useSettings } from "../state/settings";
 import { useSync } from "../state/sync";
@@ -282,11 +282,12 @@ export function TopBar() {
           // focus itself.
           onMouseDown={(e) => e.preventDefault()}
           onClick={(e) => {
-            // A native NSMenu (Rust builds it from the templates table), popped under the
-            // button's leading edge exactly as the ⋯ menu is. The choice comes back as a
-            // `templates-menu-action` event (App.tsx).
-            const r = e.currentTarget.getBoundingClientRect();
-            void api.popupTemplatesMenu(r.left, r.bottom);
+            // On the Mac, a native NSMenu (Rust builds it from the templates table), popped
+            // under the button's leading edge exactly as the ⋯ menu is; the choice comes
+            // back as a `templates-menu-action` event (App.tsx). On mobile, the in-app
+            // menu from the same model, pinned to the button's right edge at this strip's
+            // scale (state/menus.ts → MenuHost).
+            void openTemplatesMenu(e.currentTarget, ts).catch((err) => dbg(`templates menu failed: ${String(err)}`));
           }}
           title="Templates"
           aria-label="Templates"

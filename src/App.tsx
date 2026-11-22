@@ -4,6 +4,7 @@ import { useFocusPane } from "./state/focusPane";
 import { OutlineView } from "./components/OutlineView";
 import { PairScreen } from "./components/PairScreen";
 import { AskHost } from "./components/AskHost";
+import { MenuHost } from "./components/MenuHost";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { TemplateEditor } from "./components/TemplateEditor";
 import { TopBar } from "./components/TopBar";
@@ -508,6 +509,8 @@ export default function App() {
         </>
       )}
       <SettingsPanel />
+      {/* The window's one in-app menu (the ⋯ and Templates menus on mobile; idle on the Mac). */}
+      <MenuHost />
       <TemplateEditor />
       {/* The in-app confirm, where `confirmAction()` has no native alert (mobile). */}
       {!caps.nativeConfirm && <AskHost />}

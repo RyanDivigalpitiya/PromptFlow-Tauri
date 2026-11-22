@@ -16,6 +16,7 @@
  */
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { execSync } from "node:child_process";
 
 /** Playwright is deliberately NOT a project dependency, so it is resolved from wherever
@@ -180,6 +181,10 @@ function tauriStub(snapshot) {
     convertFileSrc: (p) => p,
     async invoke(cmd, args) {
       calls.push({ cmd, args });
+      // A page that sets `__PF_QA_ASYNC_IPC` gets every answer in a LATER task, as the real
+      // IPC to Rust always arrives — not in the microtasks of the event that asked, which
+      // would still run inside that event's dispatch (the in-app menus' Copy check needs it).
+      if (window.__PF_QA_ASYNC_IPC) await new Promise((r) => setTimeout(r, 0));
       if (cmd === "snapshot")
         return { ...snapshot, rev, nodes: [...nodes.values()] };
       if (cmd === "get_settings") return { autoArchive: false };
@@ -380,6 +385,30 @@ function tauriStub(snapshot) {
       if (cmd === "completed_units_info") return { units: 1, nodes: 3 };
       if (cmd === "clear_completed") return { archived: 3, path: "/tmp/qa-archive.json" };
       if (cmd === "import_from_file") return { imported: 0, collapsed: [], templates: { imported: 0, unchanged: 0, skipped: 0 } };
+      // The in-app menus' contents (mobile Phase 2): served from `src-tauri/src/menus_fixture.json`
+      // — the literal `menus_match_the_qa_fixture` pins to the store's own `menus::row_menu` /
+      // `templates_menu` — as `window.__PF_QA_MENUS` (shellPage hands it in). The case is the
+      // node's kind, whether it has children in THIS tree, and the page's templates
+      // (`snapshot.templates`, else the default list above). No case is an error, never an
+      // empty menu: a fixture gap must not read as a menu that shows nothing.
+      if (cmd === "row_menu_spec" || cmd === "templates_menu_spec") {
+        const fx = window.__PF_QA_MENUS;
+        if (!fx) throw "qa: this page has no menus fixture";
+        if (window.__PF_QA_MENU_DELAY) await new Promise((r) => setTimeout(r, window.__PF_QA_MENU_DELAY));
+        const ids = JSON.stringify((snapshot.templates ?? [{ id: "New-Feature-Discuss-Plan" }]).map((t) => t.id));
+        const same = (c) => JSON.stringify(c.templates.map((t) => t.id)) === ids;
+        if (cmd === "templates_menu_spec") {
+          const c = fx.templatesMenu.find(same);
+          if (!c) throw `qa: no templates-menu fixture case for ${ids}`;
+          return c.entries;
+        }
+        const n = nodes.get(args.node);
+        if (!n) throw "node not found";
+        const hasChildren = [...nodes.values()].some((x) => x.parent === n.id);
+        const c = fx.rowMenu.find((x) => x.kind === n.kind && x.hasChildren === hasChildren && same(x));
+        if (!c) throw `qa: no row-menu fixture case for ${n.kind} / children ${hasChildren} / ${ids}`;
+        return c.entries;
+      }
       return { newNode: null, expand: [], moved: false };
     },
   };
@@ -3948,6 +3977,9 @@ await fgp.close();
 // mouse. Later Phase 2 steps add their checks to this section (the in-app menus, the
 // dock by width, Settings, the TopBar); its checks are `shellChecks`.
 const SHELL_JOINED = { url: "http://127.0.0.1:47011", accessClientId: "", enabled: true, hasBearer: true, hasAccessSecret: false, deviceId: "d", mode: "join", phase: "joined", attention: null, canSeed: false, canPair: true, canCopyPairing: false };
+// The in-app menus' fixture (`menus_match_the_qa_fixture` pins it to the store's model),
+// handed to every shell page's stub as `__PF_QA_MENUS`.
+const MENUS_FIXTURE = JSON.parse(readFileSync(new URL("../src-tauri/src/menus_fixture.json", import.meta.url), "utf8"));
 const shellPage = async (snapshot, { width = 1024, height = 1366, idiom = "pad", init = () => {} } = {}) => {
   const p = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark" });
   p.on("pageerror", (e) => errors.push(String(e)));
@@ -3964,6 +3996,9 @@ const shellPage = async (snapshot, { width = 1024, height = 1366, idiom = "pad",
   await p.addInitScript((cfg) => {
     window.__PF_QA_SYNC_CONFIG = cfg;
   }, SHELL_JOINED);
+  await p.addInitScript((m) => {
+    window.__PF_QA_MENUS = m;
+  }, MENUS_FIXTURE);
   await p.addInitScript(init);
   await p.goto(URL_, { waitUntil: "domcontentloaded" });
   await p.waitForSelector(".node-row", { timeout: 15000 });
@@ -4215,6 +4250,354 @@ await askDesk.close();
 const askEqualPads = (look) => look.buttons.length > 0 && look.buttons.every((x) => new Set(x.pad).size === 1);
 const askEqualInsets = (look) => look.buttons.every((x) => Math.max(...x.insets) - Math.min(...x.insets) <= 1);
 
+// ---- 14b · the in-app menus (Phase 2 C5a): the SPARC Design System's Row Actions Menu ----
+// On mobile the ⋯ and Templates menus are in-app, following the SPARC Design System's Row
+// Actions Menu, their rows from the same model the Mac's NSMenus use (served from
+// `menus_fixture.json`). One menu per window (MenuHost), opened from a button or from the
+// point of a two-finger click; sized in em off the chrome's scale (attack-p2-0 M2); hover
+// instant in, a 200 ms fade out (PromptFlow's house rule, Q12); iPadOS's fake (−1, −1)
+// presses ignored (attack-p2-1 M1); a Copy written INSIDE the click (attack-p2-0 M4).
+const MENU_TEMPLATES = [
+  { id: "New-Feature-Discuss-Plan", name: "New Feature: Discuss & Plan", body: "# New Feature: Discuss & Plan\n\n- one" },
+  { id: "Other", name: "Other", body: "other" },
+];
+const MENU_NODES = [
+  node("mb1", null, 0, "A bullet", "bulletPoint"),
+  node("mb2", null, 1024, "Copy me", "bulletPoint"),
+  node("mb2c", "mb2", 0, "and my child", "bulletPoint"),
+  node("mp1", null, 2048, "A prompt with children", "promptDraft"),
+  node("mp1c", "mp1", 0, "the prompt's child", "bulletPoint"),
+  node("mp2", null, 3072, "", "promptDraft"),
+  node("ml1", null, 4096, "", "line"),
+  node("mbig", null, 5120, "Ten below", "bulletPoint"),
+  ...Array.from({ length: 10 }, (_, i) => node(`mbig${i}`, "mbig", i * 1024, `Below ${i}`, "bulletPoint")),
+];
+const MENU_SNAPSHOT = { rev: 1, nodes: MENU_NODES, canUndo: false, canRedo: false, templates: MENU_TEMPLATES };
+const mpg = await shellPage(MENU_SNAPSHOT);
+await mpg.waitForTimeout(250);
+// From here every answer arrives in a later task, as real IPC does.
+await mpg.evaluate(() => { window.__PF_QA_ASYNC_IPC = true; });
+// A writeText spy that records whether the write happened WHILE a click was dispatching:
+// `window.event` is set only while a listener runs, so a write after any await reads
+// undefined there (attack-p2-0 M4 — the bubble-listener depth count could not fail).
+await mpg.evaluate(() => {
+  window.__PF_QA_CLIP = [];
+  const clip = {
+    writeText: (text) => {
+      window.__PF_QA_CLIP.push({ text, inClick: window.event?.type === "click" });
+      return Promise.resolve();
+    },
+  };
+  Object.defineProperty(navigator, "clipboard", { value: clip, configurable: true });
+  // Whether the page's own handlers prevented each contextmenu, read after them (bubble).
+  window.__PF_QA_CTX = [];
+  window.addEventListener("contextmenu", (e) => window.__PF_QA_CTX.push(e.defaultPrevented));
+});
+const menuCalls = (cmd) => mpg.evaluate((c) => window.__PF_QA_CALLS.filter((x) => x.cmd === c).map((x) => x.args ?? null), cmd);
+const menuRow = (id) => mpg.locator(`.node-row[data-node-id="${id}"]`);
+const menuBtn = (id) => menuRow(id).locator('.row-action[aria-label="Node menu"]').first();
+const menuSettle = () => mpg.waitForTimeout(200);
+/** The open menu as drawn: its rows in order (a divider as "—"), each row's tone and box,
+ * the panel's surface, the tail, and what is focused. */
+const menuLook = (pg) =>
+  pg.evaluate(() => {
+    const panel = document.querySelector("[data-row-actions-menu]");
+    const a = document.activeElement;
+    const active = { editor: !!a?.classList?.contains("node-editor"), node: a?.closest?.(".node-row")?.dataset.nodeId ?? null };
+    if (!panel) return { open: false, active };
+    const rows = [];
+    for (const el of panel.querySelectorAll('[role="menuitem"], [data-row-actions-divider]')) {
+      rows.push(el.hasAttribute("data-row-actions-divider") ? "—" : el.textContent);
+    }
+    const items = [...panel.querySelectorAll('[role="menuitem"]')];
+    const it = items[0];
+    const lab = it.querySelector(".ram-label");
+    const ics = getComputedStyle(it);
+    const ir = it.getBoundingClientRect();
+    // The label's CONTENT box (its trimmed cap band): its `py-1 -my-1` clip headroom is
+    // padding on a box with no fill, which the ink never reaches.
+    const lcs = getComputedStyle(lab);
+    const lb = lab.getBoundingClientRect();
+    const lr = { top: lb.top + parseFloat(lcs.paddingTop), bottom: lb.bottom - parseFloat(lcs.paddingBottom) };
+    const pcs = getComputedStyle(panel);
+    const pr = panel.getBoundingClientRect();
+    const tail = panel.querySelector(".popover-tail")?.getBoundingClientRect() ?? null;
+    const scroller = getComputedStyle(panel.querySelector(".ram-scroller"));
+    return {
+      open: true,
+      side: panel.getAttribute("data-row-actions-menu"),
+      rows,
+      tones: items.map((x) => [...x.classList].find((c) => c.startsWith("ram-tone-"))),
+      colors: items.map((x) => getComputedStyle(x).color),
+      rect: { left: pr.left, right: pr.right, top: pr.top, bottom: pr.bottom, width: pr.width },
+      font: pcs.fontSize,
+      border: pcs.borderTopWidth,
+      outline: pcs.outlineStyle,
+      fill: pcs.backgroundColor,
+      ariaHidden: panel.getAttribute("aria-hidden"),
+      pointer: pcs.pointerEvents,
+      tail: tail && { cx: tail.left + tail.width / 2, top: tail.top, bottom: tail.bottom },
+      itemPad: [ics.paddingTop, ics.paddingRight, ics.paddingBottom, ics.paddingLeft],
+      itemH: ir.height,
+      labelH: lr.bottom - lr.top,
+      labelFont: getComputedStyle(lab).fontSize,
+      labelInsets: [lr.top - ir.top, lr.bottom - ir.bottom].map((v) => Math.round(v * 10) / 10),
+      scrollerPad: [scroller.paddingTop, scroller.paddingRight, scroller.paddingBottom, scroller.paddingLeft],
+      active,
+    };
+  });
+/** Click an open menu's item; a menu that is not there is a FAILED check below, not a stall. */
+const menuClickItem = async (label) => {
+  await mpg.locator('[data-row-actions-menu] [role="menuitem"]', { hasText: label }).first().click({ timeout: 3000 }).catch(() => {});
+  await menuSettle();
+};
+
+// Q2.24: a bullet's ⋯.
+await menuBtn("mb1").click();
+await menuSettle();
+const mBullet = await menuLook(mpg);
+const mBulletSpec = await menuCalls("row_menu_spec");
+const mBulletNative = (await menuCalls("popup_row_menu")).length;
+await mpg.screenshot({ path: `${OUT}/shell-menu-row.png` });
+// Q2.34: a second click on the same ⋯ closes it.
+await menuBtn("mb1").click();
+await menuSettle();
+const mToggled = (await menuLook(mpg)).open;
+// Q2.25 / Q2.26: a prompt with children and two templates; a line.
+await menuBtn("mp1").click();
+await menuSettle();
+const mPrompt = await menuLook(mpg);
+await mpg.keyboard.press("Escape");
+await menuSettle();
+await menuRow("ml1").hover();
+// A divider's actions open between its handle and its rule (--divider-actions-dur): let
+// them finish opening before pressing one.
+await mpg.waitForTimeout(300);
+await menuBtn("ml1").click();
+await menuSettle();
+const mLine = await menuLook(mpg);
+await mpg.keyboard.press("Escape");
+await menuSettle();
+// Q2.27: Templates.
+const mTplBtn = mpg.locator('.topbar-right .bar-btn[aria-label="Templates"]');
+const mTplRect = await mTplBtn.boundingBox();
+await mTplBtn.click();
+await menuSettle();
+const mTpl = await menuLook(mpg);
+const mTplCalls = { spec: (await menuCalls("templates_menu_spec")).length, native: (await menuCalls("popup_templates_menu")).length };
+await mpg.screenshot({ path: `${OUT}/shell-menu-templates.png` });
+// "New Template…" opens the editor; Escape closes the clean sheet.
+await menuClickItem("New Template…");
+const mTplOpened = await mpg.evaluate(() => document.querySelector("#tpl-sheet-title")?.textContent ?? null);
+await mpg.keyboard.press("Escape");
+await menuSettle();
+
+// Q2.39 / Q2.40: the look and the hover, on the bullet's menu.
+await menuBtn("mb1").click();
+await menuSettle();
+const mItem = mpg.locator('[data-row-actions-menu] [role="menuitem"]').first();
+const mRest = await mItem.evaluate((el) => ({ dur: getComputedStyle(el).transitionDuration, bg: getComputedStyle(el).backgroundColor }));
+await mItem.hover();
+const mHover = await mItem.evaluate((el) => ({ dur: getComputedStyle(el).transitionDuration, bg: getComputedStyle(el).backgroundColor }));
+await mpg.locator('[data-row-actions-menu] [role="menuitem"]').nth(1).hover();
+const mLeft = await mItem.evaluate((el) => ({ dur: getComputedStyle(el).transitionDuration }));
+await mpg.emulateMedia({ reducedMotion: "reduce" });
+const mReduced = await mItem.evaluate((el) => getComputedStyle(el).transitionDuration);
+await mItem.hover();
+const mReducedHover = await mItem.evaluate((el) => getComputedStyle(el).backgroundColor);
+await mpg.emulateMedia({ reducedMotion: "no-preference" });
+await mpg.keyboard.press("Escape");
+await menuSettle();
+
+// Attack-p2-1 M1: iPadOS's fake (−1, −1) press on <html> neither closes an open menu nor —
+// while an editor has the caret — takes it; the next click on an item still runs.
+await menuRow("mb1").locator(".node-text-wrap").click();
+// The caret to the end of the row (End scrolls on macOS's WebKit rather than moving it).
+await mpg.evaluate(() => {
+  const r = document.createRange();
+  r.selectNodeContents(document.querySelector(".node-editor"));
+  r.collapse(false);
+  getSelection().removeAllRanges();
+  getSelection().addRange(r);
+});
+await menuSettle();
+await menuBtn("mb2").click();
+await menuSettle();
+const mPhantom = await mpg.evaluate(() => {
+  const html = document.documentElement;
+  const at = { bubbles: true, cancelable: true, composed: true, clientX: -1, clientY: -1, button: 0, buttons: 1 };
+  const down = new PointerEvent("pointerdown", { ...at, pointerType: "mouse", pointerId: 1, isPrimary: true });
+  html.dispatchEvent(down);
+  const md = new MouseEvent("mousedown", at);
+  html.dispatchEvent(md);
+  html.dispatchEvent(new PointerEvent("pointerup", { ...at, buttons: 0, pointerType: "mouse", pointerId: 1, isPrimary: true }));
+  html.dispatchEvent(new MouseEvent("mouseup", { ...at, buttons: 0 }));
+  return { pointerPrevented: down.defaultPrevented, mousePrevented: md.defaultPrevented };
+});
+await menuSettle();
+const mAfterPhantom = await menuLook(mpg);
+// Q2.29: "Copy" writes the subtree INSIDE the item's click.
+await menuClickItem("Copy");
+const mCopied = await mpg.evaluate(() => window.__PF_QA_CLIP.slice());
+const mAfterCopy = await menuLook(mpg);
+
+// Q2.31 / Q2.33: Escape closes the menu (inert and hidden while it goes), and reaches no row
+// handler — the caret stays in its row, its text whole.
+await menuBtn("mb2").click();
+await menuSettle();
+const mEscBefore = await mpg.evaluate(() => document.querySelector(".node-editor")?.textContent ?? null);
+await mpg.keyboard.press("Escape");
+const mClosing = await menuLook(mpg);
+await menuSettle();
+const mAfterEsc = { look: await menuLook(mpg), text: await mpg.evaluate(() => document.querySelector(".node-editor")?.textContent ?? null) };
+// Q2.38: any other key closes it and goes on to the editor.
+await menuBtn("mb2").click();
+await menuSettle();
+await mpg.keyboard.type("q");
+await menuSettle();
+const mAfterKey = { look: await menuLook(mpg), text: await mpg.evaluate(() => document.querySelector(".node-editor")?.textContent ?? null) };
+// Q2.32: an outside press, a scroll of the outline, a resize — each closes it.
+await menuBtn("mb2").click();
+await menuSettle();
+await mpg.mouse.click(512, 22);
+await menuSettle();
+const mOutside = (await menuLook(mpg)).open;
+await menuBtn("mb2").click();
+await menuSettle();
+await mpg.evaluate(() => document.querySelector(".outline-scroll").dispatchEvent(new Event("scroll")));
+await menuSettle();
+const mScrolled = (await menuLook(mpg)).open;
+await menuBtn("mb2").click();
+await menuSettle();
+await mpg.setViewportSize({ width: 1000, height: 1366 });
+await menuSettle();
+const mResized = (await menuLook(mpg)).open;
+await mpg.setViewportSize({ width: 1024, height: 1366 });
+await menuSettle();
+
+// Q2.35 / Q2.36: the two-finger click. On a row's text: that row's menu, its tail on the
+// click's x, the system menu prevented — and the caret, in another row, stays.
+await menuRow("mb1").locator(".node-text-wrap").click();
+await menuSettle();
+const mCtxTarget = await menuRow("mp1").locator(".node-text-wrap").boundingBox();
+const mCtxAt = { x: mCtxTarget.x + 30, y: mCtxTarget.y + mCtxTarget.height / 2 };
+await mpg.mouse.click(mCtxAt.x, mCtxAt.y, { button: "right" });
+await menuSettle();
+const mCtx = { look: await menuLook(mpg), prevented: await mpg.evaluate(() => window.__PF_QA_CTX.at(-1)), spec: (await menuCalls("row_menu_spec")).at(-1) };
+await mpg.screenshot({ path: `${OUT}/shell-menu-context.png` });
+await mpg.keyboard.press("Escape");
+await menuSettle();
+// Inside the live editor: left to the system's edit menu.
+const mEdBox = await mpg.locator(".node-editor").boundingBox();
+await mpg.mouse.click(mEdBox.x + 10, mEdBox.y + mEdBox.height / 2, { button: "right" });
+await menuSettle();
+const mCtxEditor = { open: (await menuLook(mpg)).open, prevented: await mpg.evaluate(() => window.__PF_QA_CTX.at(-1)) };
+await mpg.mouse.click(512, 22);
+await menuSettle();
+// Q2.37: with a node selection live, a two-finger click ends it as the menu opens; Escape
+// then closes the menu and nothing else.
+await menuRow("mb1").locator(".node-text-wrap").click();
+await menuRow("mb2").locator(".node-text-wrap").click({ modifiers: ["Shift"] });
+await menuSettle();
+const mSelBefore = await mpg.evaluate(() => document.querySelectorAll(".node-row.selected").length);
+await mpg.mouse.click(mCtxAt.x, mCtxAt.y, { button: "right" });
+await menuSettle();
+const mSelAtOpen = { open: (await menuLook(mpg)).open, selected: await mpg.evaluate(() => document.querySelectorAll(".node-row.selected").length) };
+const mCallsBeforeEsc = await mpg.evaluate(() => window.__PF_QA_CALLS.length);
+await mpg.keyboard.press("Escape");
+await menuSettle();
+const mSelEsc = { open: (await menuLook(mpg)).open, calls: (await mpg.evaluate(() => window.__PF_QA_CALLS.length)) - mCallsBeforeEsc };
+
+// Q2.28: an EMPTY prompt, the caret in it: ⋯ → a template fills it, and the prune never
+// fires (the item's mousedown keeps the caret).
+await menuRow("mp2").locator(".prompt-panel").click({ position: { x: 200, y: 12 } });
+await menuSettle();
+await menuBtn("mp2").click();
+await menuSettle();
+const mEmptyMenu = await menuLook(mpg);
+await menuClickItem("New Feature: Discuss & Plan");
+await mpg.waitForTimeout(150);
+const mApplied = {
+  apply: await menuCalls("apply_prompt_template"),
+  deletes: (await menuCalls("delete_node")).length,
+  editor: await mpg.evaluate(() => !!document.querySelector('.node-row[data-node-id="mp2"] .node-editor')),
+};
+// Q2.30: ⋯ ▸ Delete on 10+ nested asks in-app; Cancel deletes nothing; Delete deletes once.
+await menuBtn("mbig").click();
+await menuSettle();
+await menuClickItem("Delete");
+const mAsk = await mpg.evaluate(() => document.querySelector('[data-modal-backdrop] [role="dialog"]') ? document.querySelector(".sds-confirm-text:last-of-type")?.textContent ?? "" : null);
+await mpg.click("[data-ask-cancel]");
+await menuSettle();
+const mAskCancel = (await menuCalls("delete_node")).length;
+await menuBtn("mbig").click();
+await menuSettle();
+await menuClickItem("Delete");
+await mpg.click("[data-ask-confirm]");
+await menuSettle();
+const mAskDone = (await menuCalls("delete_node")).map((x) => x.node);
+
+// M2: the menus ride ⌘+/⌘− — at scale 1.5 the panel is 312 wide, its rows padded 12px.
+for (let i = 0; i < 7; i++) await mpg.keyboard.press("Meta+=");
+await menuSettle();
+await menuBtn("mb1").click();
+await menuSettle();
+const mScaled = await menuLook(mpg);
+await mpg.keyboard.press("Escape");
+await mTplBtn.click();
+await menuSettle();
+const mScaledTpl = await menuLook(mpg);
+await mpg.keyboard.press("Escape");
+await mpg.keyboard.press("Meta+0");
+await menuSettle();
+
+// Attack-p2-1 M1 for the sync popover: the fake press does not close it either.
+await mpg.locator(".sync-indicator").click();
+await menuSettle();
+const mPopOpen = await mpg.evaluate(() => !!document.querySelector(".sync-pop"));
+await mpg.evaluate(() => {
+  const at = { bubbles: true, cancelable: true, composed: true, clientX: -1, clientY: -1, button: 0, buttons: 1 };
+  document.documentElement.dispatchEvent(new PointerEvent("pointerdown", { ...at, pointerType: "mouse", pointerId: 1, isPrimary: true }));
+});
+await menuSettle();
+const mPopAfterPhantom = await mpg.evaluate(() => !!document.querySelector(".sync-pop:not([aria-hidden])"));
+await mpg.keyboard.press("Escape");
+await menuSettle();
+const mNative = { row: (await menuCalls("popup_row_menu")).length, tpl: (await menuCalls("popup_templates_menu")).length };
+await mpg.close();
+
+// Q2.41 (D): the desktop keeps its native menus; no in-app menu ever, and a right-click
+// opens nothing.
+const mDesk = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+mDesk.on("pageerror", (e) => errors.push(String(e)));
+await mDesk.addInitScript(tauriStub, MENU_SNAPSHOT);
+await mDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await mDesk.waitForSelector(".node-row", { timeout: 15000 });
+await mDesk.waitForTimeout(200);
+await mDesk.evaluate(() => {
+  window.__PF_QA_CTX = [];
+  window.addEventListener("contextmenu", (e) => window.__PF_QA_CTX.push(e.defaultPrevented));
+});
+const mDeskBtn = mDesk.locator('.node-row[data-node-id="mb1"] .row-action[aria-label="Node menu"]').first();
+const mDeskBtnRect = await mDeskBtn.boundingBox();
+await mDeskBtn.click();
+const mDeskTpl = mDesk.locator('.topbar-right .bar-btn[aria-label="Templates"]');
+const mDeskTplRect = await mDeskTpl.boundingBox();
+await mDeskTpl.click();
+const mDeskTxt = await mDesk.locator('.node-row[data-node-id="mp1"] .node-text-wrap').boundingBox();
+await mDesk.mouse.click(mDeskTxt.x + 20, mDeskTxt.y + mDeskTxt.height / 2, { button: "right" });
+await mDesk.waitForTimeout(200);
+const mDesktop = await mDesk.evaluate(() => ({
+  row: window.__PF_QA_CALLS.filter((c) => c.cmd === "popup_row_menu").map((c) => c.args),
+  tpl: window.__PF_QA_CALLS.filter((c) => c.cmd === "popup_templates_menu").map((c) => c.args),
+  specs: window.__PF_QA_CALLS.filter((c) => c.cmd === "row_menu_spec" || c.cmd === "templates_menu_spec").length,
+  inApp: !!document.querySelector("[data-row-actions-menu]"),
+  ctxPrevented: window.__PF_QA_CTX.at(-1) ?? null,
+}));
+await mDesk.close();
+const mRowsOf = (look) => JSON.stringify(look.rows);
+const mEq = (a, b) => Math.abs(a - b) <= 0.6;
+
 const shellChecks = [
   ["shell: a mobile page reads its stamps — platform mobile, idiom pad — and is regular at 1024", shellStamps.platform === "mobile" && shellStamps.idiom === "pad" && shellStamps.width === "regular"],
   ["shell: data-width follows a live resize at the ±1 boundary — 699 compact, 700 regular, back to regular", shellAt699 === "compact" && shellAt700 === "regular" && shellBack === "regular"],
@@ -4242,6 +4625,32 @@ const shellChecks = [
   ["ask: held, it counts down (2 after a second) while the sweep fills", askHoldMid?.state === "2" && askHoldMid.sweep > 0],
   ["ask: …and held to the end it deletes the template, once, and the sheet closes", !askHoldDone.ask && JSON.stringify(askHoldDone.deletes) === '["New-Feature-Discuss-Plan"]' && !askHoldDone.sheet],
   ["ask: the desktop still asks its native alert, and has no in-app ask", askDesktop.asked === 1 && !askDesktop.inApp && askDesktop.deletes === 0],
+  // The in-app menus (C5a).
+  ["menu: ⋯ on a bullet opens the in-app menu — Zoom In, Copy, a divider, Delete in amber — asked of row_menu_spec once, never the native popup (Q2.24)", mBullet.open && mRowsOf(mBullet) === '["Zoom In","Copy","—","Delete"]' && mBullet.tones.at(-1) === "ram-tone-warning" && mBullet.colors.at(-1) === "rgb(255, 195, 107)" && JSON.stringify(mBulletSpec) === '[{"node":"mb1"}]' && mBulletNative === 0],
+  ["menu: a second click on the same ⋯ closes it (Q2.34)", !mToggled],
+  ["menu: a prompt with children and two templates — its copies, then the templates as a divider-led run with raw names, then Delete (Q2.25)", mRowsOf(mPrompt) === JSON.stringify(["Zoom In", "Copy Markdown", "Copy Raw", "Copy Subtree", "—", "New Feature: Discuss & Plan", "Other", "—", "Delete"])],
+  ["menu: a line — Delete alone, no divider (Q2.26)", mRowsOf(mLine) === '["Delete"]'],
+  ["menu: Templates — the templates, a divider, New Template…; pinned to the button's right edge; templates_menu_spec, no native popup (Q2.27)", mRowsOf(mTpl) === JSON.stringify(["New Feature: Discuss & Plan", "Other", "—", "New Template…"]) && Math.abs(mTpl.rect.right - (mTplRect.x + mTplRect.width)) <= 1 && mTplCalls.spec === 1 && mTplCalls.native === 0],
+  ["menu: …and New Template… opens the editor on a new template", mTplOpened === "New Template"],
+  ["menu: the look — rows padded 8px on all four sides round a trimmed 12px label (equal ink), the scroller 4px all round, no border, no outline, the popover fill, the tail on the top edge of a menu below its button; 208 wide at scale 1 (Q2.39)", mBullet.itemPad.every((v) => v === "8px") && mBullet.labelFont === "12px" && mBullet.labelH > 7 && mBullet.labelH < 10 && Math.abs(mBullet.itemH - (16 + mBullet.labelH)) <= 1 && Math.abs(mBullet.labelInsets[0] - 8) <= 0.6 && Math.abs(mBullet.labelInsets[1] + 8) <= 0.6 && mBullet.scrollerPad.every((v) => v === "4px") && mBullet.border === "0px" && mBullet.outline === "none" && mBullet.fill === "rgba(30, 30, 36, 0.97)" && mBullet.side === "below" && mBullet.tail && Math.abs(mBullet.tail.top + (mBullet.tail.bottom - mBullet.tail.top) / 2 - mBullet.rect.top) <= 1 && mBullet.rect.width === 208 && mBullet.font === "16px"],
+  ["menu: hover arrives INSTANTLY (0s while hovered) and fades out over 200ms (un-hovered), ink at 5% (Q2.40, PromptFlow's house rule)", mRest.dur.split(", ").every((d) => d === "0.2s") && mHover.dur.split(", ").every((d) => d === "0s") && mLeft.dur.split(", ").every((d) => d === "0.2s") && mHover.bg === "rgba(255, 255, 255, 0.05)" && mRest.bg === "rgba(0, 0, 0, 0)"],
+  ["menu: under reduced motion the fade goes, the highlight stays", mReduced.split(", ").every((d) => d === "0s") && mReducedHover === "rgba(255, 255, 255, 0.05)"],
+  ["menu: iPadOS's fake (−1, −1) press on <html> leaves the menu open and the caret in its row — its mousedown prevented, its pointerdown never (attack-p2-1 M1)", mAfterPhantom.open && mAfterPhantom.active.editor && mAfterPhantom.active.node === "mb1" && mPhantom.mousePrevented && !mPhantom.pointerPrevented],
+  ["menu: …and the next click on an item still runs it", mCopied.length === 1 && !mAfterCopy.open],
+  ["menu: Copy writes the subtree INSIDE the item's click (window.event is the click), so iOS's user activation holds (Q2.29)", mCopied[0]?.text === "- Copy me\n  - and my child" && mCopied[0].inClick === true],
+  ["menu: Escape closes it, and reaches no row handler — the caret and its text stay (Q2.31)", !mAfterEsc.look.open && mAfterEsc.look.active.editor && mAfterEsc.look.active.node === "mb1" && mAfterEsc.text === mEscBefore],
+  ["menu: while it closes it is inert and hidden — pointer-events none, aria-hidden (Q2.33)", mClosing.open && mClosing.pointer === "none" && mClosing.ariaHidden === "true"],
+  ["menu: any other key closes it and goes on to the editor (Q2.38)", !mAfterKey.look.open && mAfterKey.text === "A bulletq"],
+  ["menu: an outside press, a scroll of the outline and a resize each close it (Q2.32)", !mOutside && !mScrolled && !mResized],
+  ["menu: a two-finger click on a row's text opens THAT row's menu, its tail on the click, the system menu prevented — and the caret in another row stays (Q2.35)", mCtx.look.open && mCtx.spec?.node === "mp1" && mRowsOf(mCtx.look) === JSON.stringify(["Zoom In", "Copy Markdown", "Copy Raw", "Copy Subtree", "—", "New Feature: Discuss & Plan", "Other", "—", "Delete"]) && Math.abs(mCtx.look.tail.cx - mCtxAt.x) <= 1 && mCtx.prevented === true && mCtx.look.active.editor && mCtx.look.active.node === "mb1"],
+  ["menu: …inside the live editor it is left to the system's edit menu — no in-app menu, nothing prevented (Q2.36)", !mCtxEditor.open && mCtxEditor.prevented === false],
+  ["menu: a live node selection ends as the menu opens; Escape then closes the menu and nothing else (Q2.37)", mSelBefore === 2 && mSelAtOpen.open && mSelAtOpen.selected === 0 && !mSelEsc.open && mSelEsc.calls === 0],
+  ["menu: an EMPTY prompt with the caret in it — ⋯ ▸ a template fills it, once; no prune; the editor still on it (Q2.28)", mEmptyMenu.open && JSON.stringify(mApplied.apply) === '[{"node":"mp2","template":"New-Feature-Discuss-Plan"}]' && mApplied.deletes === 0 && mApplied.editor],
+  ["menu: ⋯ ▸ Delete on 10+ nested asks in-app; Cancel deletes nothing; Delete deletes it once (Q2.30)", mAsk === "Delete this node and its 10 nested items? (⌘Z undoes)" && mAskCancel === 0 && JSON.stringify(mAskDone) === '["mbig"]'],
+  ["menu: both menus ride ⌘+/⌘− — at scale 1.5 the panel is 312 wide at 24px, its rows padded 12px all round (attack-p2-0 M2)", mScaled.rect.width === 312 && mScaled.font === "24px" && mScaled.itemPad.every((v) => v === "12px") && mScaledTpl.rect.width === 312 && mScaledTpl.itemPad.every((v) => v === "12px")],
+  ["menu: the sync popover ignores the fake press too (attack-p2-1 M1)", mPopOpen && mPopAfterPhantom],
+  ["menu: mobile never pops a native menu", mNative.row === 0 && mNative.tpl === 0],
+  ["menu: the desktop's ⋯ and Templates still pop the native menus at the button's bottom-left; no in-app menu, no spec read; a right-click opens nothing and prevents nothing (Q2.41)", mDesktop.row.length === 1 && mDesktop.row[0].node === "mb1" && mEq(mDesktop.row[0].x, mDeskBtnRect.x) && mEq(mDesktop.row[0].y, mDeskBtnRect.y + mDeskBtnRect.height) && mDesktop.tpl.length === 1 && mEq(mDesktop.tpl[0].x, mDeskTplRect.x) && mEq(mDesktop.tpl[0].y, mDeskTplRect.y + mDeskTplRect.height) && mDesktop.specs === 0 && !mDesktop.inApp && mDesktop.ctxPrevented === false],
 ];
 
 // ---- 15. Mobile: the sync indicator and its popover (Phase 8.5) -------------------------
@@ -5992,6 +6401,7 @@ console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stW
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
 console.log("shell   :", JSON.stringify({ shellStamps, shellAt699, shellAt700, shellBack, shellPhone, shellDesktop, shellPointer }));
+console.log("menu    :", JSON.stringify({ mBullet, mBulletSpec, mToggled, mPrompt: mPrompt.rows, mLine: mLine.rows, mTpl, mTplRect, mTplCalls, mTplOpened, mRest, mHover, mLeft, mReduced, mReducedHover, mPhantom, mAfterPhantom, mCopied, mClosing, mAfterEsc, mAfterKey, mOutside, mScrolled, mResized, mCtx, mCtxAt, mCtxEditor, mSelBefore, mSelAtOpen, mSelEsc, mApplied, mAsk, mAskCancel, mAskDone, mScaled, mScaledTpl, mPopOpen, mPopAfterPhantom, mNative, mDesktop }));
 console.log("ask     :", JSON.stringify({ askCaretBefore, askDeleteLook, askKeys, askAfterEscape, askAfterCancel, askAfterScrim, askAfterConfirm, askDiscardLook, askDiscardEscape, askDiscardAgain, askDiscarded, askHoldLook, askHoldClick, askHoldDragged, askHoldMid, askHoldDone, askPluginCalls, askDesktop }));
 console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsaved, syncResaved, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveAskJoined, syncLeaveAfterPhase, syncLeaveAskSeeded, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads, syncInsets }));
 console.log("pair    :", JSON.stringify({ gapBefore, gapAfter, mobileNoIdFootnote, syncNoIdFootnote, pairTouch, pairMarginTap, cardInsets, mobileHoldOne, mobileHoldTwo, syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));

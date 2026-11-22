@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { Delta, MutationOut, NodeKind, Snapshot, Stage } from "./types";
+import type { Delta, MenuEntry, MutationOut, NodeKind, Snapshot, Stage } from "./types";
 
 /** Typed wrappers over the Rust store commands. Every mutation's delta arrives back
  * through `onDelta` (broadcast to every window); the return value carries only the
@@ -127,6 +127,13 @@ export const api = {
 
   seedDemo: (roots: number, children: number, grandchildren: number) =>
     invoke<number>("seed_demo", { roots, children, grandchildren }),
+
+  /** The ⋯ menu's entries for `node` (`menus::row_menu`) — what the in-app menu shows on
+   * mobile, from the same model as the Mac's NSMenu. */
+  rowMenuSpec: (node: string) => invoke<MenuEntry[]>("row_menu_spec", { node }),
+
+  /** The TopBar Templates menu's entries (`menus::templates_menu`), for the in-app menu. */
+  templatesMenuSpec: () => invoke<MenuEntry[]>("templates_menu_spec"),
 
   /** Pop up the native row (⋯) context menu at (x, y) in window coordinates. */
   popupRowMenu: (node: string, x: number, y: number) =>
