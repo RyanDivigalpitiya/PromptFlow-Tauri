@@ -377,6 +377,8 @@ function tauriStub(snapshot) {
       // answer is Cancel unless a step arms `__PF_QA_ACCEPT_NEXT` for the next one.
       if (cmd === "plugin:dialog|message") {
         (window.__PF_QA_DIALOGS ??= []).push(args.message);
+        // …and which buttons it asked for: `confirm()` sends "OkCancel" (Q2.2, T10).
+        (window.__PF_QA_DIALOG_BUTTONS ??= []).push(args.buttons ?? null);
         const ok = window.__PF_QA_ACCEPT_NEXT === true;
         window.__PF_QA_ACCEPT_NEXT = false;
         return ok ? "Ok" : "Cancel";
@@ -4327,6 +4329,42 @@ const askHoldDone = {
   deletes: await askPage.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "delete_prompt_template").map((c) => c.args.id)),
   sheet: (await askPage.locator(".tpl-sheet").count()) === 1,
 };
+// T0 (the ask half of attack-p2-0 M2): the ask rides ⌘+/⌘− like the menus. Seven ⌘+ take the
+// font to 21, scale 1.5 — 24px to the em, which a 1024 window does not cap — so every size the
+// confirms have at scale 1 is half as big again. Each confirm is read at that size.
+for (let i = 0; i < 7; i++) await askPage.keyboard.press("Meta+=");
+await askPage.waitForTimeout(150);
+/** The open ask's em, the dialog's width and max-width, and the window's width. */
+const askBox = () =>
+  askPage.evaluate(() => {
+    const scrim = document.querySelector("[data-modal-backdrop]");
+    const dlg = scrim?.querySelector('[role="dialog"]');
+    return dlg ? { em: getComputedStyle(scrim).fontSize, w: Math.round(dlg.getBoundingClientRect().width), maxW: getComputedStyle(dlg).maxWidth, iw: innerWidth } : null;
+  });
+await askDelete();
+await askPage.waitForTimeout(150);
+const askScaled = { del: { look: await askLook(askPage), box: await askBox() } };
+await askPage.keyboard.press("Escape");
+await askPage.waitForTimeout(500);
+await askOpenSheet();
+await askPage.waitForSelector(".tpl-sheet");
+await askPage.locator(".tpl-name").click();
+await askPage.keyboard.press("End");
+await askPage.keyboard.type(" (scaled)");
+await askPage.keyboard.press("Escape");
+await askPage.waitForTimeout(150);
+askScaled.discard = { look: await askLook(askPage), box: await askBox() };
+await askPage.click("[data-ask-confirm]");
+await askPage.waitForTimeout(500);
+await askOpenSheet();
+await askPage.waitForSelector(".tpl-sheet");
+await askPage.locator(".tpl-btn-danger").click();
+await askPage.waitForTimeout(150);
+askScaled.hold = { look: await askLook(askPage), box: await askBox() };
+await askPage.keyboard.press("Escape");
+await askPage.waitForTimeout(500);
+await askPage.keyboard.press("Meta+0");
+await askPage.waitForTimeout(150);
 const askPluginCalls = await askCount("plugin:dialog|message");
 await askPage.close();
 // The desktop control: the same delete asks the native alert, and no in-app ask exists.
@@ -4361,7 +4399,8 @@ const MENU_NODES = [
   node("mb1", null, 0, "A bullet", "bulletPoint"),
   node("mb2", null, 1024, "Copy me", "bulletPoint"),
   node("mb2c", "mb2", 0, "and my child", "bulletPoint"),
-  node("mp1", null, 2048, "A prompt with children", "promptDraft"),
+  // "prompt" in bold, so the prompt's Copy Markdown and Copy Raw write different texts (T1).
+  node("mp1", null, 2048, "A prompt with children", "promptDraft", { boldRanges: [2, 6] }),
   node("mp1c", "mp1", 0, "the prompt's child", "bulletPoint"),
   node("mp2", null, 3072, "", "promptDraft"),
   node("ml1", null, 4096, "", "line"),
@@ -4536,6 +4575,16 @@ const mAfterPhantom = await menuLook(mpg);
 await menuClickItem("Copy");
 const mCopied = await mpg.evaluate(() => window.__PF_QA_CLIP.slice());
 const mAfterCopy = await menuLook(mpg);
+// …and so does each of a prompt's three copies (T1) — Copy Markdown, Copy Raw and Copy
+// Subtree, PromptFlow's core use — each its own case in performRowMenuAction, each reopened.
+const mPromptCopies = [];
+for (const label of ["Copy Markdown", "Copy Raw", "Copy Subtree"]) {
+  await menuBtn("mp1").click();
+  await menuSettle();
+  const k = await mpg.evaluate(() => window.__PF_QA_CLIP.length);
+  await menuClickItem(label);
+  mPromptCopies.push(await mpg.evaluate((k) => window.__PF_QA_CLIP.slice(k), k));
+}
 
 // Q2.31 / Q2.33: Escape closes the menu (inert and hidden while it goes), and reaches no row
 // handler — the caret stays in its row, its text whole.
@@ -4768,6 +4817,7 @@ const mDelOpen = (await menuLook(mpg)).open;
 await mpg.evaluate(() => window.__PF_QA_DELTA([{ type: "delete", id: "mb1" }]));
 await menuSettle();
 const mDeleted = { opened: mDelOpen, after: (await menuLook(mpg)).open };
+
 await mpg.close();
 
 // Q2.41 (D): the desktop keeps its native menus; no in-app menu ever, and a right-click
@@ -4909,7 +4959,7 @@ const tbCaretBefore = await tbActive(tbPage);
 const tbBarRect = await tbPage.locator(".topbar-center").boundingBox();
 await tbPage.mouse.click(tbBarRect.x + tbBarRect.width / 2, tbBarRect.y + tbBarRect.height / 2);
 await tbPage.waitForTimeout(150);
-const tbAfterBar = { active: await tbActive(tbPage), deletes: await tbCount(tbPage, "delete_node"), drags: await tbCount(tbPage, "plugin:window|start_dragging") };
+const tbAfterBar = { active: await tbActive(tbPage), deletes: await tbCount(tbPage, "delete_node") };
 // …and the template sheet's strip, over a template field with the caret in it.
 await tbPage.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
 await tbPage.waitForSelector(".tpl-sheet");
@@ -4921,7 +4971,7 @@ const tbStripBefore = await tbActive(tbPage);
 const tbStripRect = await tbPage.locator(".tpl-drag-strip").boundingBox();
 await tbPage.mouse.click(tbStripRect.x + tbStripRect.width / 2, tbStripRect.y + tbStripRect.height / 2);
 await tbPage.waitForTimeout(150);
-const tbAfterStrip = { active: await tbActive(tbPage), sheet: (await tbPage.locator(".tpl-sheet").count()) === 1, drags: await tbCount(tbPage, "plugin:window|start_dragging") };
+const tbAfterStrip = { active: await tbActive(tbPage), sheet: (await tbPage.locator(".tpl-sheet").count()) === 1 };
 await tbPage.close();
 
 // Q2.7: the controls measured at 72px — the strip clears them, ‹ starts past them; a resize
@@ -5742,6 +5792,7 @@ const shellChecks = [
   ["ask: held, it counts down (2 after a second) while the sweep fills", askHoldMid?.state === "2" && askHoldMid.sweep > 0],
   ["ask: …and held to the end it deletes the template, once, and the sheet closes", !askHoldDone.ask && JSON.stringify(askHoldDone.deletes) === '["New-Feature-Discuss-Plan"]' && !askHoldDone.sheet],
   ["ask: the desktop still asks its native alert, and has no in-app ask", askDesktop.asked === 1 && !askDesktop.inApp && askDesktop.deletes === 0],
+  ["ask: it rides ⌘+/⌘− — at scale 1.5 (font 21) its em is 24px: each confirm's dialog 28em (672 wide), the scrim 24px, header and body 30px all round; the amber delete's and the Discard's answers 24px on all four sides round equal label insets; the hold and its Cancel 18px (0.75em) (T0, attack-p2-0 M2)", ["del", "discard", "hold"].every((k) => askScaled[k].look.open && askScaled[k].box?.em === "24px" && askScaled[k].box.maxW === "672px" && askScaled[k].box.w === Math.min(672, askScaled[k].box.iw - 48) && askScaled[k].look.scrimPad.every((v) => v === "24px") && askScaled[k].look.headPad?.every((v) => v === "30px") && askScaled[k].look.bodyPad?.every((v) => v === "30px") && askEqualPads(askScaled[k].look)) && askEqualInsets(askScaled.del.look) && askEqualInsets(askScaled.discard.look) && JSON.stringify(askScaled.del.look.buttons.map((x) => [x.label, x.pad[0]])) === '[["Cancel","24px"],["Delete","24px"]]' && JSON.stringify(askScaled.discard.look.buttons.map((x) => [x.label, x.pad[0]])) === '[["Cancel","24px"],["Discard","24px"]]' && askScaled.hold.look.buttons.length === 2 && askScaled.hold.look.buttons.every((x) => x.pad[0] === "18px")],
   // The in-app menus (C5a).
   ["menu: ⋯ on a bullet opens the in-app menu — Zoom In, Copy, a divider, Delete in amber — asked of row_menu_spec once, never the native popup (Q2.24)", mBullet.open && mRowsOf(mBullet) === '["Zoom In","Copy","—","Delete"]' && mBullet.tones.at(-1) === "ram-tone-warning" && mBullet.colors.at(-1) === "rgb(255, 195, 107)" && JSON.stringify(mBulletSpec) === '[{"node":"mb1"}]' && mBulletNative === 0],
   ["menu: a second click on the same ⋯ closes it (Q2.34)", !mToggled],
@@ -5755,6 +5806,7 @@ const shellChecks = [
   ["menu: iPadOS's fake (−1, −1) press on <html> leaves the menu open and the caret in its row — its mousedown prevented, its pointerdown never (attack-p2-1 M1)", mAfterPhantom.open && mAfterPhantom.active.editor && mAfterPhantom.active.node === "mb1" && mPhantom.mousePrevented && !mPhantom.pointerPrevented],
   ["menu: …and the next click on an item still runs it", mCopied.length === 1 && !mAfterCopy.open],
   ["menu: Copy writes the subtree INSIDE the item's click (window.event is the click), so iOS's user activation holds (Q2.29)", mCopied[0]?.text === "- Copy me\n  - and my child" && mCopied[0].inClick === true],
+  ["menu: …and a prompt's Copy Markdown (its bold as **…**), Copy Raw (the bare text) and Copy Subtree (the bulleted subtree) each write once, INSIDE the item's click (T1, Q2.29)", JSON.stringify(mPromptCopies) === JSON.stringify([[{ text: "A **prompt** with children", inClick: true }], [{ text: "A prompt with children", inClick: true }], [{ text: "- A prompt with children\n  - the prompt's child", inClick: true }]])],
   ["menu: Escape closes it, and reaches no row handler — the caret and its text stay (Q2.31)", !mAfterEsc.look.open && mAfterEsc.look.active.editor && mAfterEsc.look.active.node === "mb1" && mAfterEsc.text === mEscBefore],
   ["menu: while it closes it is inert and hidden — pointer-events none, aria-hidden (Q2.33)", mClosing.open && mClosing.pointer === "none" && mClosing.ariaHidden === "true"],
   ["menu: any other key closes it and goes on to the editor (Q2.38)", !mAfterKey.look.open && mAfterKey.text === "A bulletq"],
@@ -5775,8 +5827,10 @@ const shellChecks = [
   ["topbar: the iPadOS window controls measured at 72px — the strip clears them and ‹ starts past them (Q2.7)", tbWc.padLeft === "72px" && tbWc.padRight === "14px" && tbWc.wcLeft === "72px" && tbWc.backLeft >= 72 && tbWcAsked === 1],
   ["topbar: a resize asks again ONCE it settles — a burst of three, one question — and the new answer lands (Q2.7, attack-p2-1 m6)", tbWcMidBurst === tbWcAsked && tbWcAfter.asked === tbWcAsked + 1 && tbWcAfter.look.padLeft === "14px" && tbWcAfter.look.wcLeft === "0px"],
   ["topbar: no drag region on mobile — not the strip, not the template sheet's (Q2.8)", tbPlain.dragRegions === 0 && tbPlain.barDrag === null && tbSheet.dragRegions === 0 && tbSheet.stripDrag === null],
-  ["topbar: a press on the bare strip keeps the caret in its (empty) row — nothing pruned, no window drag asked for (Q2.9)", tbCaretBefore.node === "tb2" && (tbCaretBefore.cls ?? "").includes("node-editor") && tbAfterBar.active.node === "tb2" && (tbAfterBar.active.cls ?? "").includes("node-editor") && tbAfterBar.deletes === 0 && tbAfterBar.drags === 0],
-  ["topbar: …and a press on the template sheet's strip keeps the caret in the template's name, the sheet open (attack-p2-1 m10)", (tbStripBefore.cls ?? "").includes("tpl-name") && (tbAfterStrip.active.cls ?? "").includes("tpl-name") && tbAfterStrip.sheet && tbAfterStrip.drags === 0],
+  // (No "no window drag" clause: only tauri's drag.js asks for one, and qa never loads it, so
+  // the clause could not fail — T9. That no drag can start is Q2.8's: there is no region.)
+  ["topbar: a press on the bare strip keeps the caret in its (empty) row — nothing pruned (Q2.9)", tbCaretBefore.node === "tb2" && (tbCaretBefore.cls ?? "").includes("node-editor") && tbAfterBar.active.node === "tb2" && (tbAfterBar.active.cls ?? "").includes("node-editor") && tbAfterBar.deletes === 0],
+  ["topbar: …and a press on the template sheet's strip keeps the caret in the template's name, the sheet open (attack-p2-1 m10)", (tbStripBefore.cls ?? "").includes("tpl-name") && (tbAfterStrip.active.cls ?? "").includes("tpl-name") && tbAfterStrip.sheet],
   ["topbar: the mobile focus button names the PANE — Show / Hide focus pane (⌥⇧F) — and draws the sidebar it is at 1024 (Q2.11)", tbPlain.focus?.label === "Focus pane" && tbPlain.focus.title === "Show focus pane (⌥⇧F)" && tbOpen.focus?.title === "Hide focus pane (⌥⇧F)" && tbPlain.focus.glyph === "4.1x10.8"],
   ["topbar: the desktop keeps 84px for the traffic lights, its deep drag region, the sheet strip's region, its focus SIDEBAR words, and never asks for window controls (Q2.10)", tbDeskLook.padLeft === "84px" && tbDeskLook.padRight === "14px" && tbDeskLook.barDrag === "deep" && tbDeskLook.focus?.label === "Focus sidebar" && tbDeskLook.focus.title === "Show focus sidebar (⌥⇧F)" && tbDeskLook.focus.glyph === "4.1x10.8" && tbDeskSheet.stripDrag === "true" && tbDeskLook.wcLeft === "" && tbDeskAsked === 0],
   // The focus pane placed by width (C8).
@@ -7311,11 +7365,13 @@ const cqDelete = await cancelThenOk(
   () => cq.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "cf1" })),
   "delete_node",
 );
+const cqButtons = await cq.evaluate(() => window.__PF_QA_DIALOG_BUTTONS ?? []);
 const confirmChecks = [
   ["confirm: Clear Completed — Cancel archives nothing; OK archives", cqClear.cancel.asked === 1 && cqClear.cancel.ran === 0 && cqClear.ok.asked === 2 && cqClear.ok.ran === 1],
   ["confirm: Import — Cancel imports nothing; OK imports", cqImport.cancel.asked === 1 && cqImport.cancel.ran === 0 && cqImport.ok.asked === 2 && cqImport.ok.ran === 1],
   ["confirm: ⋯ ▸ Delete on 10+ nested — Cancel deletes nothing; OK deletes", cqDelete.cancel.asked === 1 && cqDelete.cancel.ran === 0 && cqDelete.ok.asked === 2 && cqDelete.ok.ran === 1],
   ["confirm: no browser-native dialog is ever raised", cqNative.length === 0],
+  ["confirm: every desktop question is the plugin's OK / Cancel alert — `buttons: \"OkCancel\"`, six times (Q2.2, T10)", cqButtons.length === 6 && cqButtons.every((x) => x === "OkCancel")],
 ];
 
 // ---- Report ------------------------------------------------------------------
