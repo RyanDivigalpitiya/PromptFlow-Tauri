@@ -11,7 +11,8 @@
 //!   the lifecycle triggers. It is where the iOS main menu is configured (Phase 2's C6) —
 //!   ONE configuration for the whole app, which later phases extend rather than replace —
 //!   and where the iPadOS window controls are measured (`window_chrome_insets`, Phase 2's
-//!   C7; registered from `lib.rs`, hence `pub(crate)`).
+//!   C7; registered from `lib.rs`, hence `pub(crate)`). In a DEBUG build only, the Phase 2
+//!   check's viewport hook (`spike_viewport`, the spike harness's F8).
 //!
 //! Policy rules written as `cfg!` (commands::sync_get_config's can_seed / can_pair /
 //! can_copy_pairing, store.rs's seed refusals, sync.rs's timeouts and model label,
@@ -347,6 +348,30 @@ mod tests {
         let ios = code_only(include_str!("ios.rs"));
         assert_eq!(ios.matches(concat!("pub async fn window_chrome_", "insets(")).count(), 1);
         assert!(ios.contains(concat!("super::chrome_", "left(")), "ios.rs measures through the tested rule");
+    }
+
+    /// The Phase 2 check's viewport hook (spike F8, D2.11) resizes the WKWebView, so it must
+    /// never ship: it is registered only for a DEBUG iOS build and compiled only into one, and
+    /// even there it answers only a store whose spike harness is on.
+    #[test]
+    fn the_viewport_hook_is_debug_and_ios_only() {
+        let block = handler_block();
+        let entry = concat!("platform::ios::spike_", "viewport,");
+        assert_eq!(block.matches(entry).count(), 1, "spike_viewport is registered once");
+        let at = block.find(entry).unwrap();
+        assert!(
+            block[..at].trim_end().ends_with(concat!("#[cfg(all(target_os = \"ios\", ", "debug_assertions))]")),
+            "spike_viewport's handler entry is #[cfg(all(target_os = \"ios\", debug_assertions))]"
+        );
+        let ios = code_only(include_str!("ios.rs"));
+        let def = ios.find(concat!("pub async fn spike_", "viewport(")).expect("ios.rs defines spike_viewport");
+        let attrs: Vec<&str> = ios[..def].lines().rev().map(str::trim).skip_while(|l| l.is_empty()).take_while(|l| l.starts_with("#[")).collect();
+        assert!(attrs.contains(&concat!("#[cfg(debug_", "assertions)]")), "spike_viewport is compiled into a debug build only: {attrs:?}");
+        let set = ios.find(concat!("fn set_", "viewport(")).expect("ios.rs sets the frame in set_viewport");
+        assert!(ios[..set].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "set_viewport is debug-only too");
+        let body = &ios[def..set];
+        assert!(body.contains(concat!("commands::spike_", "allowed(")), "spike_viewport asks commands::spike_allowed");
+        assert!(body.contains(concat!("get_setting(\"", "spike\")")), "spike_viewport needs the spike harness on");
     }
 
     /// The controls' footprint (mobile plan 2.4): nothing when they stay above the page's

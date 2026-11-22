@@ -20,6 +20,7 @@ import { visibleRows } from "../state/controller";
 import { useWindowState } from "../state/windowState";
 import { mirror } from "../state/mirror";
 import { idiom, lastPointerKind, widthClass } from "../lib/platform";
+import { useMenus } from "../state/menus";
 
 /** F10: one `dom` line for the Phase 8 simulator check (`scripts/sim-sync-check.sh`) —
  * the viewport, the outline's visible NODE rows, each tap target's rect (and whether a
@@ -66,7 +67,141 @@ function dumpDom() {
     seen: Object.keys(useRecorder.getState().seen),
     focused: document.activeElement?.className ?? null,
     gest: gestureGeometry(),
+    shell: shellGeometry(),
   });
+  void flush();
+}
+
+/** The Phase 2 check (`scripts/sim-shell-check.sh`): the mobile shell as laid out — the
+ * dock, the width class, the pointer kind, the TopBar's left inset against the measured
+ * window controls, the pane's and the outline's boxes (and the strip's cap, and what 100vh
+ * is), an in-app menu's rows with each item's box, the ask, the template sheet, Settings'
+ * sections and UI Style rows, the focused editor's text LENGTH and its node, the node
+ * count, the font size, and each row's ⋯ by node ID. Labels are the app's own fixed
+ * strings and template names; never a row's text or a field's value. */
+function shellGeometry() {
+  const rect = (el: Element | null | undefined) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+  };
+  /** A rect, and whether a tap at its centre lands on `el` itself. */
+  const target = (el: Element | null | undefined) => {
+    const r = rect(el);
+    if (!el || !r) return null;
+    const at = document.elementFromPoint(r.x + r.w / 2, r.y + r.h / 2);
+    return { ...r, hit: !!at && (at === el || el.contains(at)) };
+  };
+  const bar = document.querySelector(".topbar");
+  const shell = document.querySelector(".focus-pane-shell");
+  const panel = document.querySelector("[data-row-actions-menu]");
+  const dlg = document.querySelector('[data-modal-backdrop] [role="dialog"]');
+  const titleId = dlg?.getAttribute("aria-labelledby");
+  const a = document.activeElement;
+  const editor = a instanceof HTMLElement && a.classList.contains("node-editor") ? a : null;
+  const settings = document.querySelector(".settings-panel");
+  const uiRows: string[] = [];
+  if (settings) {
+    let section: string | null = null;
+    for (const el of settings.children) {
+      if (el.classList.contains("settings-section")) section = el.textContent?.trim() ?? null;
+      else if (section === "UI Style" && el.classList.contains("settings-row")) uiRows.push(el.querySelector("span")?.textContent?.trim() ?? "");
+    }
+  }
+  // What 100vh is in px right now (the strip's cap is written in vh: does vh follow the
+  // WKWebView's frame?).
+  const probe = document.createElement("div");
+  probe.style.cssText = "position:fixed;left:0;top:0;width:0;height:100vh;visibility:hidden;pointer-events:none";
+  document.body.appendChild(probe);
+  const vh100 = Math.round(probe.getBoundingClientRect().height * 10) / 10;
+  probe.remove();
+  const rowMenus: Record<string, unknown>[] = [];
+  for (const row of document.querySelectorAll<HTMLElement>(".node-row[data-node-id]")) {
+    const r = row.getBoundingClientRect();
+    if (r.bottom < 0 || r.top > window.innerHeight) continue;
+    const t = target(row.querySelector('.row-action[aria-label="Node menu"]'));
+    if (t) rowMenus.push({ id: row.dataset.nodeId, ...t });
+  }
+  const open = useMenus.getState().open;
+  return {
+    layout: document.querySelector(".app-body")?.classList.contains("sidebar") ? "sidebar" : "top",
+    paneOpen: !!shell?.classList.contains("open"),
+    widthClass: widthClass(),
+    idiom,
+    pointer: lastPointerKind(),
+    topbarPadLeft: bar ? parseFloat(getComputedStyle(bar).paddingLeft) : null,
+    topbarBottom: bar ? Math.round(bar.getBoundingClientRect().bottom * 10) / 10 : null,
+    wcLeft: parseFloat(document.documentElement.style.getPropertyValue("--pf-wc-left")) || 0,
+    dragRegions: document.querySelectorAll("[data-tauri-drag-region]").length,
+    shellRect: rect(shell),
+    shellMaxH: shell ? getComputedStyle(shell).maxHeight : null,
+    outlineRect: rect(document.querySelector(".outline-scroll")),
+    vh100,
+    menu: {
+      open: !!panel && panel.getAttribute("aria-hidden") !== "true",
+      align: open?.align ?? null,
+      side: panel?.getAttribute("data-row-actions-menu") ?? null,
+      panel: rect(panel),
+      rows: panel
+        ? [...panel.querySelectorAll('[role="menuitem"], [data-row-actions-divider]')].map((el) =>
+            el.hasAttribute("data-row-actions-divider") ? "—" : (el.textContent ?? ""),
+          )
+        : [],
+      items: panel
+        ? [...panel.querySelectorAll('[role="menuitem"]')].map((el) => ({ label: el.textContent ?? "", ...target(el) }))
+        : [],
+    },
+    ask: {
+      open: !!dlg,
+      title: titleId ? (document.getElementById(titleId)?.textContent ?? null) : null,
+      hold: dlg?.querySelector("[data-hold-button]")?.getAttribute("data-delete-hold") ?? null,
+      confirm: target(dlg?.querySelector("[data-ask-confirm]")),
+      cancel: target(dlg?.querySelector("[data-ask-cancel]")),
+    },
+    tplSheet: !!document.querySelector(".tpl-sheet"),
+    tplTitle: document.querySelector("#tpl-sheet-title")?.textContent ?? null,
+    settingsSections: settings ? [...settings.querySelectorAll(".settings-section")].map((x) => x.textContent?.trim() ?? "") : null,
+    settingsRows: settings ? uiRows : null,
+    focusedTextLength: editor ? (editor.textContent ?? "").length : null,
+    editorNode: editor?.closest(".node-row")?.getAttribute("data-node-id") ?? null,
+    nodeCount: mirror.nodeCount(),
+    fontSize: useWindowState.getState().fontSize,
+    rowMenus,
+  };
+}
+
+/** F8 (the Phase 2 check, D2.11): one step of the page's size per press, through the
+ * debug-only `spike_viewport` command, which sets the WKWebView's frame inside the
+ * full-screen window — the widths either side of the dock's threshold, a narrow window,
+ * two short ones (the strip's cap and the sidebar at 700 high), then the whole window back
+ * (null). A `viewport` line follows each press: the size asked for, the frame set, whether
+ * a `resize` reached the page within 1.5 s, and the page's size after it. */
+const VIEWPORT_STEPS: ([number, number] | null)[] = [[760, 0], [700, 0], [699, 0], [600, 0], [600, 700], [1032, 700], null];
+let viewportStep = 0;
+async function stepViewport() {
+  const step = viewportStep % VIEWPORT_STEPS.length;
+  viewportStep += 1;
+  const size = VIEWPORT_STEPS[step];
+  const resized = new Promise<boolean>((resolve) => {
+    const done = (v: boolean) => {
+      clearTimeout(timer);
+      window.removeEventListener("resize", onResize);
+      resolve(v);
+    };
+    const onResize = () => done(true);
+    const timer = setTimeout(() => done(false), 1500);
+    window.addEventListener("resize", onResize);
+  });
+  let frame: [number, number] | null = null;
+  let error: string | null = null;
+  try {
+    frame = await invoke<[number, number]>("spike_viewport", size ? { width: size[0], height: size[1] || null } : {});
+  } catch (e) {
+    error = String(e);
+  }
+  const didResize = await resized;
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  spikeLog("viewport", { step, asked: size, frame, error, resized: didResize, w: window.innerWidth, h: window.innerHeight });
   void flush();
 }
 
@@ -173,15 +308,24 @@ export async function bootSpike() {
   // Test hooks for the unattended simulator passes (`scripts/simkeys.swift` drives them):
   // F12 focuses a plain leaf row's editor, F11 drops focus, so each shortcut can be tried
   // in a known context; F10 dumps what the Phase 8 sync check needs to see (`dumpDom`); F9
-  // folds this panel away so it covers nothing a tap aims at. F-keys are in no layer of
-  // the matrix; plain F9–F12 only.
+  // folds this panel away so it covers nothing a tap aims at; F8 steps the page's size
+  // (`stepViewport`, the Phase 2 check — a debug build only). F-keys are in no layer of
+  // the matrix; plain F8–F12 only.
   window.addEventListener(
     "keydown",
     (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      if (e.code !== "F12" && e.code !== "F11" && e.code !== "F10" && e.code !== "F9") return;
+      if (e.code !== "F12" && e.code !== "F11" && e.code !== "F10" && e.code !== "F9" && e.code !== "F8") return;
+      // The harness's keys are never the app's: not even a capture listener registered
+      // after this one on the window (an open in-app menu closes on any other key, Q4)
+      // may see them, or F10 would close the menu it is dumping.
       e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation();
+      if (e.code === "F8") {
+        void stepViewport();
+        return;
+      }
       if (e.code === "F10") {
         dumpDom();
         return;

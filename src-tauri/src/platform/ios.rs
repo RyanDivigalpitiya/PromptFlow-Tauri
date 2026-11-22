@@ -1,8 +1,9 @@
 //! The iOS half of the platform seam (mobile plan 2.1): the WKWebView as the hardware
 //! keyboard's first responder, the app's data kept out of backups, the launch clean-up of
 //! an unpaired store's keychain items, the iOS lifecycle triggers of the sync loop (all
-//! moved here from `lib.rs` verbatim), the iPadOS main menu (mobile plan 2.3) and the
-//! iPadOS window controls' measurement (mobile plan 2.4). The
+//! moved here from `lib.rs` verbatim), the iPadOS main menu (mobile plan 2.3), the
+//! iPadOS window controls' measurement (mobile plan 2.4) and, in a debug build only, the
+//! Phase 2 check's viewport hook (`spike_viewport`). The
 //! keychain itself (`ios_keychain.rs`, behind `sync::keychain`) and the pairing pasteboard
 //! stay where Phase 8 reviewed them.
 
@@ -234,6 +235,85 @@ fn measure_chrome(wk: *mut std::ffi::c_void) -> ChromeInsets {
         top_overlap: (v.top - safe.top).max(0.0),
         raw: [safe.left, safe.top, h.left, v.top],
     }
+}
+
+// MARK: - The debug viewport hook (the Phase 2 check, D2.11)
+
+/// The spike harness's F8 (`src/spike/index.tsx`, driven by `scripts/sim-shell-check.sh`):
+/// narrow the page inside its full-screen window, because iPadOS windowed mode can be neither
+/// entered nor resized unattended (`simkeys` only taps and types; a CGEvent never reaches a
+/// simulator app). It sets the WKWebView's frame to `width` × `height` points from the
+/// window's top-left corner, each clamped to its superview (a `height` of 0, or none, keeps
+/// the full height), and stops the frame following the window; with no `width` it puts the
+/// frame back on the superview's bounds and its flexible width and height. What the page gets
+/// is real iOS WebKit layout at that size and real `resize` and `matchMedia` events. It
+/// answers the frame's size as set.
+///
+/// A DEBUG build only — not even compiled into a release — and only for a store whose spike
+/// harness is on (`commands::spike_allowed`, and the `spike` setting a `PROMPTFLOW_SPIKE=1`
+/// launch writes). `platform::tests::the_viewport_hook_is_debug_and_ios_only` pins both.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn spike_viewport(
+    webview: tauri::Webview,
+    width: Option<f64>,
+    height: Option<f64>,
+) -> Result<[f64; 2], String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || {
+        {
+            let state = webview.app_handle().state::<crate::commands::StoreState>();
+            let store = state.lock().unwrap();
+            let harness_on = store.get_setting("spike").as_deref() == Some("1");
+            if !crate::commands::spike_allowed(!cfg!(debug_assertions), store.sync_mode().is_some()) || !harness_on {
+                return Err("the viewport hook answers only the spike harness".to_string());
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        webview
+            .with_webview(move |pw| {
+                let _ = tx.send(set_viewport(pw.inner(), width, height));
+            })
+            .map_err(|e| e.to_string())?;
+        let size = rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .map_err(|_| "the viewport could not be set".to_string())??;
+        eprintln!("[pf-shell] viewport {}x{}", size[0], size[1]);
+        Ok(size)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The F8 frame change itself, on the main thread (`with_webview` runs there).
+#[cfg(debug_assertions)]
+fn set_viewport(wk: *mut std::ffi::c_void, width: Option<f64>, height: Option<f64>) -> Result<[f64; 2], String> {
+    use objc2_ui_kit::{UIView, UIViewAutoresizing};
+    if MainThreadMarker::new().is_none() {
+        return Err("not on the main thread".to_string());
+    }
+    // SAFETY: tauri hands `with_webview` the live WKWebView, a UIView, on the main thread.
+    let Some(view) = (unsafe { (wk as *const UIView).as_ref() }) else {
+        return Err("no webview".to_string());
+    };
+    let Some(window_view) = view.superview() else {
+        return Err("the webview is not in a view".to_string());
+    };
+    let full = window_view.bounds();
+    let mut frame = full;
+    match width {
+        Some(w) => {
+            frame.size.width = w.clamp(1.0, full.size.width);
+            frame.size.height = match height {
+                Some(h) if h > 0.0 => h.min(full.size.height),
+                _ => full.size.height,
+            };
+            view.setAutoresizingMask(UIViewAutoresizing::None);
+        }
+        None => view.setAutoresizingMask(UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight),
+    }
+    view.setFrame(frame);
+    Ok([frame.size.width, frame.size.height])
 }
 
 /// What iOS does as soon as the store is open, before anything can read a secret.

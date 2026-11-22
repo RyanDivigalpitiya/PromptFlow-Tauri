@@ -169,6 +169,15 @@ export const TAP_TARGETS = [
   ".sync-indicator",
   ".sync-pop",
   ".pair-card",
+  // The Phase 2 check (`scripts/sim-shell-check.sh`): the TopBar's Templates and Settings,
+  // a row's ⋯, an in-app menu's item, the template sheet's Delete…, and the ask's answers.
+  '.topbar-right .bar-btn[aria-label="Templates"]',
+  '.topbar-right .bar-btn[title="Settings"]',
+  '.row-action[aria-label="Node menu"]',
+  '[data-row-actions-menu] [role="menuitem"]',
+  ".tpl-btn-danger",
+  "[data-ask-confirm]",
+  "[data-ask-cancel]",
 ] as const;
 
 function tapHit(t: EventTarget | null): string | null {
@@ -377,10 +386,12 @@ export function installRecorder() {
   // what, carrying which TYPES — never the data. A pairing field is "private" like every
   // other record of it. In capture, what arrived; in the bubble phase, whether the page's
   // handlers took it over (the row editor prevents all three to keep the text raw).
+  // The event's name is `event`: a record's `type` is its kind ("clipboard",
+  // "clipboard-done"), which a payload key of the same name would overwrite.
   for (const type of ["copy", "cut", "paste"] as const) {
     on(type, (e) => {
       spikeLog("clipboard", {
-        type,
+        event: type,
         target: tapHit(e.target) ?? describe(e.target),
         types: e.clipboardData ? [...e.clipboardData.types] : null,
       });
@@ -388,7 +399,7 @@ export function installRecorder() {
     on(
       type,
       (e) => {
-        spikeLog("clipboard-done", { type, prevented: e.defaultPrevented });
+        spikeLog("clipboard-done", { event: type, prevented: e.defaultPrevented });
       },
       false,
     );
