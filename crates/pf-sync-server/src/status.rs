@@ -535,7 +535,9 @@ pub fn stats_unavailable(bytes: Option<i64>, now: i64) -> StatsUnavailable {
 }
 
 /// The length of the file at `path` — a regular file only (a directory's size is no
-/// database's), off the async threads and given up after 1 s like any other read here.
+/// database's) — off the async threads, and given up after 1 s (a stat that hangs is a
+/// disk that hangs: the size is then unknown too). The main file only, never its `-wal`:
+/// before a checkpoint this is less than the 200 path's page count × page size.
 async fn file_bytes(path: PathBuf) -> Option<i64> {
     let task = tokio::task::spawn_blocking(move || {
         std::fs::metadata(&path)
