@@ -700,17 +700,21 @@ export function SettingsPanel() {
             />
           </span>
         </label>
-        <label className="settings-row">
-          <span>Background dim</span>
-          <input
-            type="range"
-            min={0}
-            max={Theme.maxBgTint}
-            step={0.05}
-            value={s.bgTint}
-            onChange={(e) => s.set({ bgTint: Number(e.target.value) })}
-          />
-        </label>
+        {/* The wash it dims lies over the window's glass; mobile has no glass (a solid
+            #151515, caps.solidBackground), so nothing to dim (mobile plan 2.6). */}
+        {caps.backgroundDim && (
+          <label className="settings-row">
+            <span>Background dim</span>
+            <input
+              type="range"
+              min={0}
+              max={Theme.maxBgTint}
+              step={0.05}
+              value={s.bgTint}
+              onChange={(e) => s.set({ bgTint: Number(e.target.value) })}
+            />
+          </label>
+        )}
 
         {/* Mobile has no Data section (Phase 8 takes 2.6's sync-touching slice, D8.19):
             export and import go through the Mac, the Mac is the only archiver, and there

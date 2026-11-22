@@ -302,11 +302,23 @@ mod tests {
 
     /// D2.3: a desktop-only command does not exist on mobile — its handler entry carries
     /// `#[cfg(desktop)]`, which tauri-macros copies onto its match arm, rather than a mobile
-    /// stub that refuses. (Phase 2's C9 adds the five data commands.)
+    /// stub that refuses. The window and the native menus (C2), and the five data commands
+    /// (C9): Settings ▸ Data is the desktop's alone — export and import go through the Mac,
+    /// and the Mac is the only archiver, so a mobile `clear_completed` (archive, then delete,
+    /// on a joined device) must not even be callable.
     #[test]
     fn desktop_only_commands_are_not_registered_on_mobile() {
         let block = handler_block();
-        for name in ["new_window", "popup_row_menu", "popup_templates_menu"] {
+        for name in [
+            "new_window",
+            "popup_row_menu",
+            "popup_templates_menu",
+            "export_to_file",
+            "import_from_file",
+            "completed_units_info",
+            "clear_completed",
+            "archive_dir_path",
+        ] {
             let entry = format!("commands::{name},");
             assert_eq!(block.matches(&entry).count(), 1, "{name} is registered once");
             let at = block.find(&entry).unwrap();
@@ -316,7 +328,7 @@ mod tests {
             );
         }
         // …and only those: every other entry is registered everywhere.
-        assert_eq!(block.matches(concat!("#[cfg(", "desktop)]")).count(), 3);
+        assert_eq!(block.matches(concat!("#[cfg(", "desktop)]")).count(), 8);
     }
 
     /// The window-controls measurement is an iOS command, registered on iOS alone — there are

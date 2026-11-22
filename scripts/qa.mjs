@@ -4905,6 +4905,66 @@ const plD = await plLook(plDesk);
 const plDeskStored = await plDesk.evaluate(() => JSON.parse(localStorage.getItem("pf.win.main") ?? "{}").focusPaneLayout ?? null);
 await plDesk.close();
 
+// ---- 14b · Settings on mobile (Phase 2 C9) -----------------------------------------------
+// Mobile's Settings are UI Style and Sync only (2.6): no Data section (export and import go
+// through the Mac, the Mac is the only archiver) and no Background dim (there is no glass
+// for its wash to dim). The panel stays inside a narrow window. The desktop keeps all three
+// sections and the dim. (The data commands themselves are unregistered on mobile —
+// `desktop_only_commands_are_not_registered_on_mobile`.)
+/** The open Settings panel: its section titles, the UI Style rows' names, any range input,
+ * any data action, and its rect against the viewport. */
+const stLook = (pg) =>
+  pg.evaluate(() => {
+    const panel = document.querySelector(".settings-panel");
+    if (!panel) return { open: false };
+    const r = panel.getBoundingClientRect();
+    const uiRows = [];
+    let section = null;
+    for (const el of panel.children) {
+      if (el.classList.contains("settings-section")) section = el.textContent.trim();
+      else if (section === "UI Style" && el.classList.contains("settings-row")) uiRows.push(el.querySelector("span")?.textContent.trim() ?? null);
+    }
+    return {
+      open: true,
+      sections: [...panel.querySelectorAll(".settings-section")].map((x) => x.textContent.trim()),
+      uiRows,
+      ranges: panel.querySelectorAll('input[type="range"]').length,
+      dataActions: [...panel.querySelectorAll("button")].map((x) => x.textContent.trim()).filter((t) => /^(Export|Import|Clear Completed|Reveal)/.test(t)),
+      rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
+      inside: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight,
+    };
+  });
+const stOpen = async (pg) => {
+  await pg.locator('.topbar-right .bar-btn[title="Settings"]').click();
+  await pg.waitForSelector(".settings-panel");
+  await pg.waitForTimeout(150);
+  return stLook(pg);
+};
+// Q2.21: the iPad at 1024.
+const stPage = await shellPage(TB_SNAPSHOT);
+await stPage.waitForTimeout(200);
+const stMobile = await stOpen(stPage);
+await stPage.screenshot({ path: `${OUT}/shell-settings-1024.png` });
+// Q2.22: a narrow window — 600×900, and a Slide Over-wide 375×812 (attack-p2-1 m9) — keeps
+// the whole panel on screen.
+await stPage.setViewportSize({ width: 600, height: 900 });
+await shellFrames(stPage);
+const stAt600 = await stLook(stPage);
+await stPage.setViewportSize({ width: 375, height: 812 });
+await shellFrames(stPage);
+const stAt375 = await stLook(stPage);
+await stPage.screenshot({ path: `${OUT}/shell-settings-375.png` });
+await stPage.close();
+// Q2.23 (D): the desktop keeps UI Style, Data and Sync, and the dim.
+const stDesk = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+stDesk.on("pageerror", (e) => errors.push(String(e)));
+await stDesk.addInitScript(tauriStub, TB_SNAPSHOT);
+await stDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await stDesk.waitForSelector(".node-row", { timeout: 15000 });
+await stDesk.waitForTimeout(200);
+const stD = await stOpen(stDesk);
+await stDesk.close();
+
 const shellChecks = [
   ["shell: a mobile page reads its stamps — platform mobile, idiom pad — and is regular at 1024", shellStamps.platform === "mobile" && shellStamps.idiom === "pad" && shellStamps.width === "regular"],
   ["shell: data-width follows a live resize at the ±1 boundary — 699 compact, 700 regular, back to regular", shellAt699 === "compact" && shellAt700 === "regular" && shellBack === "regular"],
@@ -4982,6 +5042,10 @@ const shellChecks = [
   ["dock: the pane is padded 18px on all four sides on every dock — mobile sidebar, mobile strip, the desktop's sidebar (Q11, the house rule)", [plWide, plNarrow, plPh, plD].every((l) => l.panePad.every((v) => v === "18px"))],
   ["dock: …its rows' ink 18px in from the top, bottom and left, their boxes where the pane's gestures measure them (6px from the top and the bottom) — on both docks and the desktop", [plWide, plD].every((l) => l.inkTop === 18 && l.inkLeft === 18 && l.firstBoxTop === 6) && plNarrow.inkTop === 18 && plNarrow.inkBottom === 18 && plNarrow.lastBoxBottom === 6 && plNarrow.inkLeft === 18],
   ["dock: …and the empty line is inset 18px on all four sides like a row (it was 10px top and bottom)", plPh.rows === 1 && plPh.inkTop === 18 && plPh.inkBottom === 18 && plPh.inkLeft === 18],
+  // Settings on mobile (C9).
+  ["settings: on mobile the panel is UI Style and Sync only; UI Style is Highlight color and Indent guides — no Background dim, no range, no data action (Q2.21)", stMobile.open && JSON.stringify(stMobile.sections) === '["UI Style","Sync"]' && JSON.stringify(stMobile.uiRows) === '["Highlight color","Indent guides"]' && stMobile.ranges === 0 && stMobile.dataActions.length === 0],
+  ["settings: …and it stays inside a narrow window — 600×900 and 375×812 (Q2.22)", stMobile.inside && stAt600.open && stAt600.inside && stAt375.open && stAt375.inside],
+  ["settings: the desktop keeps UI Style, Data and Sync, Background dim among its rows, and every data action (Q2.23)", JSON.stringify(stD.sections) === '["UI Style","Data","Sync"]' && JSON.stringify(stD.uiRows) === '["Highlight color","Indent guides","Background dim"]' && stD.ranges === 1 && stD.dataActions.length === 4],
   ["menu: the desktop's ⋯ and Templates still pop the native menus at the button's bottom-left; no in-app menu, no spec read; a right-click opens nothing and prevents nothing (Q2.41)", mDesktop.row.length === 1 && mDesktop.row[0].node === "mb1" && mEq(mDesktop.row[0].x, mDeskBtnRect.x) && mEq(mDesktop.row[0].y, mDeskBtnRect.y + mDeskBtnRect.height) && mDesktop.tpl.length === 1 && mEq(mDesktop.tpl[0].x, mDeskTplRect.x) && mEq(mDesktop.tpl[0].y, mDeskTplRect.y + mDeskTplRect.height) && mDesktop.specs === 0 && !mDesktop.inApp && mDesktop.ctxPrevented === false],
 ];
 
@@ -6735,6 +6799,7 @@ console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKe
 console.log("shell   :", JSON.stringify({ shellStamps, shellAt699, shellAt700, shellBack, shellPhone, shellDesktop, shellPointer }));
 console.log("topbar  :", JSON.stringify({ tbPlain, tbWc, tbWcMidBurst, tbWcAfter, tbAfterBar, tbAfterStrip, tbDeskLook, tbDeskSheet: tbDeskSheet.stripDrag }));
 console.log("dock2   :", JSON.stringify({ plWide, plNarrow, plNoAnimSeen, plNoAnimAfter, plBack, plStored, plSw, plPh, plCap760, plCap700, plCap1600, plD, plDeskStored }));
+console.log("settings:", JSON.stringify({ stMobile, stAt600, stAt375, stD }));
 console.log("menu    :", JSON.stringify({ mBullet, mBulletSpec, mToggled, mPrompt: mPrompt.rows, mLine: mLine.rows, mTpl, mTplRect, mTplCalls, mTplOpened, mRest, mHover, mLeft, mReduced, mReducedHover, mPhantom, mAfterPhantom, mCopied, mClosing, mAfterEsc, mAfterKey, mOutside, mScrolled, mResized, mCtx, mCtxAt, mCtxEditor, mSelBefore, mSelAtOpen, mSelEsc, mApplied, mAsk, mAskCancel, mAskDone, mScaled, mScaledTpl, mPopOpen, mPopAfterPhantom, mNative, mDesktop }));
 console.log("undo    :", JSON.stringify(zKeys));
 console.log("ask     :", JSON.stringify({ askCaretBefore, askDeleteLook, askKeys, askAfterEscape, askAfterCancel, askAfterScrim, askAfterConfirm, askDiscardLook, askDiscardEscape, askDiscardAgain, askDiscarded, askHoldLook, askHoldClick, askHoldDragged, askHoldMid, askHoldDone, askPluginCalls, askDesktop }));

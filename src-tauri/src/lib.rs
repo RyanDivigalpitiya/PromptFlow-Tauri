@@ -370,10 +370,15 @@ pub fn run() {
             commands::seed_demo,
             commands::node_count,
             commands::log_msg,
+            #[cfg(desktop)]
             commands::export_to_file,
+            #[cfg(desktop)]
             commands::import_from_file,
+            #[cfg(desktop)]
             commands::completed_units_info,
+            #[cfg(desktop)]
             commands::clear_completed,
+            #[cfg(desktop)]
             commands::archive_dir_path,
             commands::get_setting,
             commands::set_setting,
