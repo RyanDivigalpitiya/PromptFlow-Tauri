@@ -10,8 +10,10 @@
 #   PF_SIM_UDID   the simulator (default 90246A0F-7BF0-4713-A9A5-B542E2FFD926, the iPad Pro
 #                 13-inch (M5), iOS 26.5); a physical device's id is refused
 #   PF_SIM_SHA    the commit the app was built from (recorded in the transcript and README)
-#   --save-shots  also write downscaled copies (sips -Z 1400) of shots 01–11 and a README
-#                 saying what each shows to docs/mobile/phase2/
+#   --save-shots  also write small copies of shots 01–11 and a README saying what each shows
+#                 to docs/mobile/phase2/: half size (1032×1376), 128-colour palette PNGs, 11 cropped
+#                 to the dock — about 1 MB for the set, and over SHOTS_BUDGET (1.5 MB) the check
+#                 fails, so a re-run can never add megabytes to the history (needs Pillow)
 #
 # What it drives, each line `ok:` or `FAILED:` (then exit 1):
 #   S1  launch: mobile, the dock its width decides, the TopBar's left inset max(14, the
@@ -79,6 +81,7 @@ case "$U" in 4ACFB26F*|4CE17E70*|00008*) die "that is a physical device — the 
 xcrun simctl list devices | grep -q "($U)" || die "no simulator $U"
 if pgrep -x Simulator >/dev/null; then die "Simulator.app is running — quit it first (its pasteboard sync would mix this Mac's clipboard into the check)"; fi
 for t in jq sqlite3 swiftc python3 sips; do command -v "$t" >/dev/null || die "this needs $t"; done
+[ -z "$SAVE_SHOTS" ] || python3 -c 'from PIL import Image; Image.Quantize.MAXCOVERAGE' 2>/dev/null || die "--save-shots needs Pillow 9.1 or later (python3 -m pip install --user pillow)"
 [ -d "$APP" ] || die "no app at $APP"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = "$BUNDLE" ] || die "$APP is not $BUNDLE"
 
@@ -180,6 +183,15 @@ elif cmd == "point":                   # point X Y ax bx ay by → "rx,ry" for a
     x, y = float(sys.argv[2]), float(sys.argv[3])
     ax, bx, ay, by = map(float, sys.argv[4:8])
     print(f"{(x - bx) / ax:.4f},{(y - by) / ay:.4f}")
+elif cmd == "shrink":                  # shrink SRC DST [BOTTOM] → a half-size 128-colour palette PNG (BOTTOM: keep only that fraction of the bottom)
+    from PIL import Image
+    im = Image.open(sys.argv[2]).convert("RGB")
+    if len(sys.argv) > 4:
+        im = im.crop((0, round(im.height * (1 - float(sys.argv[4]))), im.width, im.height))
+    im = im.resize((im.width // 2, im.height // 2), Image.LANCZOS)
+    # MAXCOVERAGE keeps the small runs of colour (the hold's red label, the amber Delete) that
+    # median cut folds into grey; no dithering, so text stays crisp.
+    im.quantize(colors=128, method=Image.Quantize.MAXCOVERAGE, dither=Image.Dither.NONE).save(sys.argv[3], optimize=True)
 elif cmd == "expect-rows":             # expect-rows FIXTURE KIND HASCHILDREN → the in-app rows ("—" a divider) for a non-prompt
     f = json.load(open(sys.argv[2]))
     kind, kids = sys.argv[3], sys.argv[4] == "1"
@@ -701,21 +713,33 @@ until_ok_quiet() {
   return 1
 }
 
-# save_shots — sips -Z 1400 copies of shots 01–11 and a README saying what each shows.
+# save_shots — small copies of shots 01–11 (`$H shrink`: half size, a 128-colour palette, 11
+# cropped to the bottom 13% of the home screen, where the dock is) and a README saying what each
+# shows. The set is about 1 MB; over SHOTS_BUDGET it fails rather than commit-sized megabytes.
+SHOTS_BUDGET=1500000
 save_shots() {
-  local out="$REPO/docs/mobile/phase2" s
+  local out="$REPO/docs/mobile/phase2" s total
   mkdir -p "$out"
   rm -f "$out"/[0-9][0-9]-*.png
-  for s in "${SHOTS[@]}"; do sips -Z 1400 "$EV/$s.png" --out "$out/$s.png" >/dev/null; done
+  for s in "${SHOTS[@]}"; do
+    case "$s" in
+      11-home-icon) python3 "$H" shrink "$EV/$s.png" "$out/$s.png" 0.13 ;;
+      *) python3 "$H" shrink "$EV/$s.png" "$out/$s.png" ;;
+    esac
+  done
+  total=$(cat "$out"/[0-9][0-9]-*.png | wc -c | tr -d ' ')
+  [ "$total" -le "$SHOTS_BUDGET" ] || fail "the saved shots are $total bytes, over the $SHOTS_BUDGET budget — each re-save is permanent history"
   local name runtime
   name=$(xcrun simctl list devices | sed -n "s/^ *\(.*\) ($U) .*/\1/p" | head -1)
   runtime=$(xcrun simctl list devices | awk -v u="($U)" '/^-- /{rt=$0} index($0,u){print rt; exit}' | sed 's/^-- \(.*\) --$/\1/')
   {
     echo "# Phase 2 — the mobile shell in the iPad simulator"
     echo
-    echo "Screenshots from \`scripts/sim-shell-check.sh --save-shots\` (the Phase 2 check), taken of a debug build of \`$SHA\` in the $name simulator ($runtime) on a throwaway demo-seeded store, downscaled to 1400 px high. The full-resolution shots, the transcript and the evidence stay in \`target/sim-shell-check/<ts>/\`."
+    echo "Screenshots from \`scripts/sim-shell-check.sh --save-shots\` (the Phase 2 check), taken of a debug build of \`$SHA\` in the $name simulator ($runtime) on a throwaway demo-seeded store, at half size (1032 × 1376) as 128-colour palette PNGs, about 1 MB for the set. The full-resolution shots, the transcript and the evidence stay in \`target/sim-shell-check/<ts>/\`."
     echo
     echo "Shots 03 and 04 narrow the page inside a full-screen window with the spike harness's F8 (the debug-only \`spike_viewport\` hook), because iPadOS windowed mode can be neither entered nor resized unattended: the dark band to the right of the page is the window's background, not the app."
+    echo
+    echo "The SPIKE badge at the bottom right of every shot of the app is the debug harness's panel, folded. The bar at the bottom of 02, 03, 04, 06 and 08 (keyboard, B I U, arrows, dictation) is iPadOS's shortcuts bar over a focused editor, which Phase 3 hides."
     echo
     for s in "${SHOTS[@]}"; do
       case "$s" in
@@ -727,9 +751,9 @@ save_shots() {
         06-template-new) echo "- \`06-template-new.png\` — New Template… opened the template sheet." ;;
         07-ask-delete-template) echo "- \`07-ask-delete-template.png\` — a template's Delete… asks with the SPARC Design System's Hold To Confirm Button: nothing undoes a template delete." ;;
         08-row-menu) echo "- \`08-row-menu.png\` — a row's ⋯ menu, in-app: Zoom In, Copy, a divider, Delete in amber (⌘Z undoes it)." ;;
-        09-ask-delete-node) echo "- \`09-ask-delete-node.png\` — ⋯ ▸ Delete on a root with 275 below it asks in-app, the delete button amber." ;;
+        09-ask-delete-node) echo "- \`09-ask-delete-node.png\` — ⋯ ▸ Delete on the first root (the demo's 275 below it, and the prompt S7 added) asks in-app; its delete button is amber, because ⌘Z undoes it." ;;
         10-settings) echo "- \`10-settings.png\` — Settings on mobile: UI Style (Highlight color, Indent guides) and Sync only." ;;
-        11-home-icon) echo "- \`11-home-icon.png\` — the home screen after ⌘H, with PromptFlow's icon (the check itself compares the built app's icon files with \`src-tauri/icons/ios\`)." ;;
+        11-home-icon) echo "- \`11-home-icon.png\` — the bottom of the home screen after ⌘H, cropped to the dock: PromptFlow's icon among the recent apps (the check itself compares the built app's icon files with \`src-tauri/icons/ios\`)." ;;
       esac
     done
   } >"$out/README.md"

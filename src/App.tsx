@@ -98,9 +98,11 @@ function handleSelectionKey(e: KeyboardEvent): boolean {
     sel.refresh();
   };
   if (e.key === "Escape") {
-    // No ⋯-menu guard needed: that menu is a native NSMenu running AppKit's own modal
-    // loop, so while it's open Escape closes IT and never reaches the webview at all.
-    // One layer per press, for free.
+    // No ⋯-menu guard needed. On the Mac that menu is a native NSMenu running AppKit's own
+    // modal loop, so while it's open Escape closes IT and never reaches the webview at all.
+    // On mobile the in-app menu cannot be open over a live selection — opening it ends the
+    // selection (`openRowMenu`) — and its own capture listener takes the Escape. One layer
+    // per press, either way.
     e.preventDefault();
     sel.clear();
     return true;
