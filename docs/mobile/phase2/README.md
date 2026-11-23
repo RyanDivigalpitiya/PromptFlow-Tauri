@@ -1,6 +1,6 @@
 # Phase 2 — the mobile shell in the iPad simulator
 
-Screenshots from `scripts/sim-shell-check.sh --save-shots` (the Phase 2 check), taken of a debug build of `b28946b` in the iPad Pro 13-inch (M5) simulator (iOS 26.5) on a throwaway demo-seeded store, at half size (1032 × 1376) as 128-colour palette PNGs, about 1 MB for the set. The full-resolution shots, the transcript and the evidence stay in `target/sim-shell-check/<ts>/`.
+Screenshots from `scripts/sim-shell-check.sh --save-shots` (the Phase 2 check), taken of a debug build of `unknown` in the iPad Pro 13-inch (M5) simulator (iOS 26.5) on a throwaway demo-seeded store, at half size (1032 × 1376) as 128-colour palette PNGs, about 1 MB for the set. The full-resolution shots, the transcript and the evidence stay in `target/sim-shell-check/<ts>/`.
 
 Shots 03 and 04 narrow the page inside a full-screen window with the spike harness's F8 (the debug-only `spike_viewport` hook), because iPadOS windowed mode can be neither entered nor resized unattended: the dark band to the right of the page is the window's background, not the app.
 
