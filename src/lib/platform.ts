@@ -73,6 +73,10 @@ export const caps: Readonly<{
   /** The text surfaces carry the iOS keyboard's traits — smart punctuation, autocorrect,
    * auto-capitalisation and inline predictions off (`lib/textTraits.ts`, Phase 3.2). */
   keyboardTraits: boolean;
+  /** The page takes native code's `input://key` (a View command, an edit action, UIKit's undo)
+   * as one synthetic keydown, and claims the View commands' trusted keys (`lib/nativeInput.ts`,
+   * Phase 3.1). */
+  nativeKeyBridge: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -90,6 +94,7 @@ export const caps: Readonly<{
   drawnGear: mobile,
   pointerWatch: mobile,
   keyboardTraits: mobile,
+  nativeKeyBridge: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

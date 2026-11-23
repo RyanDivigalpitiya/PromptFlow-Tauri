@@ -8,6 +8,9 @@ import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 import { MATRIX, type MatrixRow } from "./matrix";
 import { sigOf } from "./recorder";
+// The View commands' signatures, in `native_keys::MENU`'s order (cargo pins the two together); the
+// `via` derivation below reads them from the page's own table.
+import { MENU_SIGS } from "../lib/nativeInput";
 
 const ROOT = join(__dirname, "..", "..");
 const read = (rel: string) => readFileSync(join(ROOT, rel), "utf8");
@@ -72,10 +75,6 @@ const CONTEXTS = ["editor", "blurred", "sheet"];
 /** The check's groups (design-p3 §13.2). */
 const GROUPS = ["launch", "assistant", "menu", "keys:editor", "keys:blurred", "keys:sheet", "actions", "format", "history", "typing", "deletes", "moves", "clipboard", "caret"];
 
-/** The View commands' signatures, in `native_keys::MENU`'s order. Phase 3.1's page half moves
- * this list to `lib/nativeInput.ts` (`MENU_SIGS`, which cargo pins to the native table); the
- * derivation below reads it from there then. */
-const MENU_SIGS = ["⌘Equal", "⌘Minus", "⌘Digit0", "⌘BracketLeft", "⌘BracketRight", "⌘KeyE", "⌘KeyD", "⌘⇧KeyE", "⌘⇧KeyD", "⌥⇧KeyF"];
 
 /** simkeys' key names (scripts/simkeys.swift `usage`) and modifiers. */
 const SIMKEY_NAMES = new Set([

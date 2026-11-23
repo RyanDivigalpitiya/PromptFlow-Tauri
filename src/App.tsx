@@ -41,6 +41,7 @@ import { useSync } from "./state/sync";
 import { useNotice } from "./state/notice";
 import { takeJoinFold } from "./state/joinFold";
 import { caps, MOBILE_BACKGROUND } from "./lib/platform";
+import { installNativeInput } from "./lib/nativeInput";
 import { looksLikePairingCode, PAIRING_CODE_REFUSED } from "./lib/pairingCode";
 
 /** While a Join waits for the hub's outline, say so — rather than show an empty outline
@@ -492,6 +493,13 @@ export default function App() {
       window.removeEventListener("keydown", onSelKey, true);
     };
   }, []);
+
+  // iOS: the native key bridge (Phase 3.1). A View command, an edit action or UIKit's undo
+  // arrives from native code as ONE synthetic keydown at the focused element, so every handler
+  // above runs exactly as for the key; and a View command's trusted key that nothing prevented
+  // is claimed. Declared AFTER the window-level shortcuts, so the claim (window bubble) runs
+  // after App's own handler. The desktop never listens.
+  useEffect(() => (caps.nativeKeyBridge ? installNativeInput() : undefined), []);
 
   const bgTint = useSettings((s) => s.bgTint);
   // Mobile has no glass behind the window to tint, so its background is solid.

@@ -17,6 +17,7 @@
 import { create } from "zustand";
 import { spikeLog } from "./log";
 import { MATRIX, type MatrixRow } from "./matrix";
+import { bridgedVia } from "../lib/nativeInput";
 
 /** Modifier+code signature: the identity a key has whatever layout or Option rewrite
  * does to `e.key` (⌥⇧F types "Ï" on a Mac). */
@@ -176,17 +177,11 @@ export function keydownRecord(
     target,
     matrix: rows ? rows.map((r) => r.id) : null,
     // Phase 3: whether the key came from the keyboard (trusted) or was dispatched by the page,
-    // and by which route — omitted for a private target, like its signature.
+    // and by which route (`bridgedVia`: native, synthetic, or the bridge's menu / action / undo,
+    // and the page's own history / input) — omitted for a private target, like its signature.
     trusted: priv ? undefined : e.isTrusted,
-    via: priv ? undefined : viaOf(e),
+    via: priv ? undefined : bridgedVia(e),
   };
-}
-
-/** A keydown's route into the page (Phase 3): "native" from the keyboard, "synthetic" when the
- * page dispatched it. C3a replaces this with `bridgedVia` (`lib/nativeInput.ts`), which also
- * names the native bridge's routes. */
-function viaOf(e: Pick<Event, "isTrusted">): string {
-  return e.isTrusted ? "native" : "synthetic";
 }
 
 /** What a tap may be aimed at in the Phase 8 simulator check (`scripts/sim-sync-check.sh`),

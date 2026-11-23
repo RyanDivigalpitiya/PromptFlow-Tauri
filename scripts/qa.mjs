@@ -7725,6 +7725,185 @@ const kbChecks = [
   ["19 · traits: the desktop page — none of the four attributes on the row, the note, the sheet's name or body (Text Replacement stays alive)", ["row", "note", "sheet"].every((k) => traitsDesktop[k].length > 0 && traitsDesktop[k].every(bare)) && !!findSurface(traitsDesktop.note, "note-textarea") && !!findSurface(traitsDesktop.sheet, "tpl-name")],
 ];
 
+// ---- 19 · the native key bridge (Phase 3.1, the page half) -----------------------------------
+// Native code turns a View command (⌘= ⌘− ⌘0 ⌘[ ⌘] ⌘E ⌘D ⌘⇧E ⌘⇧D ⌥⇧F), an edit action or UIKit's
+// undo into ONE `input://key` event, and the page dispatches ONE untrusted keydown where a real one
+// would have gone (`lib/nativeInput.ts`), so every handler runs as for the key. Sent here as the
+// stub's event, exactly as tauri delivers it. The ⌘= payload is `native_keys`' own serde literal,
+// verbatim — cargo pins that it occurs in this file, so the two suites meet at the string.
+const NATIVE_EQUAL = '{"key":"=","code":"Equal","meta":true,"shift":false,"alt":false,"ctrl":false,"via":"menu"}';
+const nk = (key, code, m = {}, via = "menu") => ({ key, code, meta: !!m.meta, shift: !!m.shift, alt: !!m.alt, ctrl: !!m.ctrl, via });
+const VIEW_PAYLOADS = {
+  "⌘Equal": JSON.parse(NATIVE_EQUAL),
+  "⌘Minus": nk("-", "Minus", { meta: true }),
+  "⌘Digit0": nk("0", "Digit0", { meta: true }),
+  "⌘BracketLeft": nk("[", "BracketLeft", { meta: true }),
+  "⌘BracketRight": nk("]", "BracketRight", { meta: true }),
+  "⌘KeyE": nk("e", "KeyE", { meta: true }),
+  "⌘KeyD": nk("d", "KeyD", { meta: true }),
+  "⌘⇧KeyE": nk("e", "KeyE", { meta: true, shift: true }),
+  "⌘⇧KeyD": nk("d", "KeyD", { meta: true, shift: true }),
+  "⌥⇧KeyF": nk("Ï", "KeyF", { alt: true, shift: true }),
+};
+const UNDO_PAYLOAD = nk("z", "KeyZ", { meta: true }, "undo");
+/** Send one payload as native code would, and let it land (a collapse animates: `settle` waits it out). */
+const bridgeKey = async (pg, p, settle = 0) => {
+  await pg.evaluate((x) => window.__PF_QA_EVENT("input://key", x), p);
+  await kbFrames(pg);
+  if (settle) await pg.waitForTimeout(settle);
+};
+/** What a bridged key can move: the font (the store's and the computed size of the first row and of
+ * the sheet's body), the drill, the collapsed set, the focus pane, the focused row and its caret,
+ * the body's text, and the invokes. */
+const bridgeState = (pg) =>
+  pg.evaluate(async () => {
+    const { useWindowState } = await window.__PF_APP_IMPORT("/src/state/windowState.ts");
+    const { selectionOffsets, serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+    const ws = useWindowState.getState();
+    const row = document.querySelector(".node-row");
+    const a = document.activeElement;
+    const ed = a instanceof HTMLElement && a.classList.contains("node-editor") ? a : null;
+    const sel = ed ? selectionOffsets(ed) : null;
+    const tpl = document.querySelector(".tpl-editor");
+    return {
+      font: ws.fontSize,
+      rowPx: row ? parseFloat(getComputedStyle(row).fontSize) : null,
+      tplPx: tpl ? parseFloat(getComputedStyle(tpl).fontSize) : null,
+      body: tpl ? serializeEditor(tpl) : null,
+      drill: ws.drill,
+      collapsed: [...ws.collapsed].sort(),
+      pane: ws.focusPaneExpanded,
+      paneOpen: !!document.querySelector(".focus-pane-shell.open"),
+      active: ed ? `editor:${ed.closest(".node-row")?.getAttribute("data-node-id")}` : !a || a === document.body ? "body" : a.closest(".tpl-editor") ? "tpl-editor" : a.className,
+      sel: sel ? [sel.start, sel.end] : null,
+      // Every invoke but the debug log's (`dbg` → `log_msg`, which records, never acts).
+      calls: window.__PF_QA_CALLS.filter((c) => c.cmd !== "log_msg").length,
+      cmds: window.__PF_QA_CALLS.map((c) => c.cmd),
+      undoCalls: window.__PF_QA_CALLS.filter((c) => c.cmd === "undo" || c.cmd === "redo").length,
+      firstShown: !!document.querySelector('.node-row[data-node-id="p3first"]'),
+    };
+  });
+/** A real bullet click: the glyph of `id`'s row, pressed and released in place (a drill). */
+const clickBullet = async (pg, id) => {
+  const r = await pg.evaluate((i) => {
+    const g = document.querySelector(`.node-row[data-node-id="${i}"] .glyph-slot`)?.getBoundingClientRect();
+    return g ? { x: g.left + g.width / 2, y: g.top + g.height / 2 } : null;
+  }, id);
+  if (!r) return false;
+  await pg.mouse.click(r.x, r.y);
+  await kbFrames(pg);
+  await pg.waitForTimeout(150);
+  return true;
+};
+
+const bridgeRun = { font: [], fold: [], all: [], pane: [], drill: [], sheet: [], claim: {}, ask: [], desk: [] };
+{
+  const pg = kbm;
+  // A PARENT focused, its caret at the end of "ctx": `first` and the staged leaf are its children.
+  const leaf = p3Leaf(null);
+  bridgeRun.ctx = await pg.evaluate(P3_STAGE, { ...leaf.args, focus: { id: "p3ctx", at: "end", sel: [3, 3] } });
+  bridgeRun.font.push(await bridgeState(pg));
+  for (const k of ["⌘Equal", "⌘Equal", "⌘Minus", "⌘Digit0"]) {
+    await bridgeKey(pg, VIEW_PAYLOADS[k]);
+    bridgeRun.font.push(await bridgeState(pg));
+  }
+  bridgeRun.fold.push(await bridgeState(pg));
+  for (const k of ["⌘KeyE", "⌘KeyD"]) {
+    await bridgeKey(pg, VIEW_PAYLOADS[k], 600);
+    bridgeRun.fold.push(await bridgeState(pg));
+  }
+  for (const k of ["⌘⇧KeyE", "⌘⇧KeyD"]) {
+    await bridgeKey(pg, VIEW_PAYLOADS[k], 600);
+    bridgeRun.all.push(await bridgeState(pg));
+  }
+  bridgeRun.pane.push(await bridgeState(pg));
+  for (const k of ["⌥⇧KeyF", "⌥⇧KeyF"]) {
+    await bridgeKey(pg, VIEW_PAYLOADS[k], 400);
+    bridgeRun.pane.push(await bridgeState(pg));
+  }
+  // The drill: a bullet click into `ctx`, another into `first`; then ⌘[ back ONE level and ⌘] forward.
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+  bridgeRun.clicked = (await clickBullet(pg, "p3ctx")) && (await clickBullet(pg, "p3first"));
+  bridgeRun.drill.push(await bridgeState(pg));
+  for (const k of ["⌘BracketLeft", "⌘BracketRight"]) {
+    await bridgeKey(pg, VIEW_PAYLOADS[k], 200);
+    bridgeRun.drill.push(await bridgeState(pg));
+  }
+  // The template sheet: ⌘= scales its body, ⌘[ does nothing; UIKit's undo undoes the BODY.
+  bridgeRun.sheetCtx = await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+  bridgeRun.sheet.push(await bridgeState(pg));
+  for (const k of ["⌘Equal", "⌘BracketLeft"]) {
+    await bridgeKey(pg, VIEW_PAYLOADS[k]);
+    bridgeRun.sheet.push(await bridgeState(pg));
+  }
+  await pg.keyboard.type("xyz", { delay: 20 });
+  await kbFrames(pg);
+  bridgeRun.sheet.push(await bridgeState(pg));
+  await bridgeKey(pg, UNDO_PAYLOAD, 100);
+  bridgeRun.sheet.push(await bridgeState(pg));
+  // The claim (insurance; M3.22): a TRUSTED ⌘[ in the sheet's body is prevented on mobile — nothing
+  // else prevents ⌘[ there — and ⌥⇧F is not (the Mac types "Ï"); on the desktop page neither is.
+  for (const [name, p] of [["mobile", kbm], ["desktop", dp]]) {
+    await p.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+    bridgeRun.claim[`${name}:back`] = (await kbPress(p, "Meta+BracketLeft", "⌘BracketLeft")).rec;
+    await p.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+    bridgeRun.claim[`${name}:pane`] = (await kbPress(p, "Alt+Shift+KeyF", "⌥⇧KeyF")).rec;
+  }
+  // Behind an ask (⋯ ▸ Delete on a subtree of ten): every payload is swallowed with the question up.
+  const big = [{ type: "upsert", node: P3_NODE("p3big", null, -8192, "big") }, ...Array.from({ length: 10 }, (_, i) => ({ type: "upsert", node: P3_NODE(`p3big${i}`, "p3big", i * 1024, `kid ${i}`) }))];
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: big });
+  await pg.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "p3big" }));
+  bridgeRun.askUp = await pg.evaluate(async () => {
+    const { askOpen } = await window.__PF_APP_IMPORT("/src/state/ask.ts");
+    for (let i = 0; i < 60 && !askOpen(); i++) await new Promise((r) => requestAnimationFrame(r));
+    return askOpen();
+  });
+  bridgeRun.ask.push(await bridgeState(pg));
+  for (const p of [...Object.values(VIEW_PAYLOADS), UNDO_PAYLOAD]) await bridgeKey(pg, p);
+  await pg.waitForTimeout(300);
+  bridgeRun.ask.push(await bridgeState(pg));
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "delete", id: leaf.id }, ...big.map((o) => ({ type: "delete", id: o.node.id })).reverse()] });
+}
+{
+  // The desktop page takes no `input://key`: the ten payloads and the undo change nothing.
+  const leaf = p3Leaf(null);
+  await dp.evaluate(P3_STAGE, { ...leaf.args, focus: { id: "p3ctx", at: "end", sel: [3, 3] } });
+  bridgeRun.desk.push(await bridgeState(dp));
+  for (const p of [...Object.values(VIEW_PAYLOADS), UNDO_PAYLOAD]) await bridgeKey(dp, p);
+  await dp.waitForTimeout(300);
+  bridgeRun.desk.push(await bridgeState(dp));
+  await dp.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "delete", id: leaf.id }] });
+}
+if (process.env.PF_QA_P3_TRACE) {
+  const fresh = (a, b) => b.cmds.slice(a.cmds.length);
+  console.log("bridge new invokes: ask", JSON.stringify(fresh(...bridgeRun.ask)), "desk", JSON.stringify(fresh(...bridgeRun.desk)), "fold", JSON.stringify(fresh(bridgeRun.fold[0], bridgeRun.fold[2])));
+}
+{
+  const [f0, f1, f2, f3, f4] = bridgeRun.font;
+  const kept = (s) => s.active === "editor:p3ctx" && JSON.stringify(s.sel) === "[3,3]";
+  const [d0, d1, d2] = bridgeRun.fold;
+  const [a1, a2] = bridgeRun.all;
+  const [p0, p1, p2] = bridgeRun.pane;
+  const [r0, r1, r2] = bridgeRun.drill;
+  const [t0, t1, t2, t3, t4] = bridgeRun.sheet;
+  const [k0, k1] = bridgeRun.ask;
+  const [w0, w1] = bridgeRun.desk;
+  const same = (a, b) => a.font === b.font && a.rowPx === b.rowPx && a.drill === b.drill && JSON.stringify(a.collapsed) === JSON.stringify(b.collapsed) && a.pane === b.pane && a.calls === b.calls;
+  const c = bridgeRun.claim;
+  kbChecks.push(
+    ["19 · bridge: ⌘= ⌘= ⌘− ⌘0 from the View menu move the font +1, +1, −1 and back to the default — the first row's computed size with it, ONE step per payload — and the focused row keeps its caret", f0.font === 14 && f1.font === 15 && f2.font === 16 && f3.font === 15 && f4.font === 14 && f1.rowPx === f0.rowPx + 1 && f2.rowPx === f0.rowPx + 2 && f3.rowPx === f0.rowPx + 1 && f4.rowPx === f0.rowPx && [f0, f1, f2, f3, f4].every(kept)],
+    ["19 · bridge: ⌘E / ⌘D on a focused parent hide and show its children, and the row keeps focus and its caret", d0.firstShown && d1.collapsed.includes("p3ctx") && !d1.firstShown && !d2.collapsed.includes("p3ctx") && d2.firstShown && [d0, d1, d2].every(kept)],
+    ["19 · bridge: ⌘⇧E / ⌘⇧D collapse and expand every parent", a1.collapsed.includes("p3ctx") && a1.collapsed.includes("n1") && a1.collapsed.includes("n3") && a2.collapsed.length === 0],
+    ["19 · bridge: ⌥⇧F toggles the focus pane open and shut", p1.pane !== p0.pane && p1.paneOpen !== p0.paneOpen && p2.pane === p0.pane && p2.paneOpen === p0.paneOpen],
+    ["19 · bridge: after a bullet-click drill (ctx, then first), ⌘[ goes back ONE level and ⌘] forward again", bridgeRun.clicked && r0.drill === "p3first" && r1.drill === "p3ctx" && r2.drill === "p3first"],
+    ["19 · bridge: with the template sheet open, ⌘= scales the body's computed font one step and ⌘[ changes nothing", p3ContextHeld(bridgeRun.sheetCtx, "sheet") && t1.tplPx === t0.tplPx + 1 && t1.font === t0.font + 1 && t2.font === t1.font && t2.drill === t1.drill && t2.body === "abc"],
+    ["19 · bridge: UIKit's undo (via undo) with the sheet's body focused undoes the BODY's typing, and no undo reaches the store", t3.body === "abcxyz" && t4.body === "abc" && t4.undoCalls === t0.undoCalls],
+    ["19 · claim: on mobile a TRUSTED ⌘[ in the sheet's body is prevented (claimMenuKeys — nothing else prevents it there) and ⌥⇧F is not; on the desktop page neither is (M3.22)", c["mobile:back"]?.prevented === true && c["mobile:pane"]?.prevented === false && c["desktop:back"]?.prevented === false && c["desktop:pane"]?.prevented === false],
+    ["19 · bridge behind an ask (⋯ ▸ Delete on ten): none of the ten payloads nor UIKit's undo moves the font, the drill, the collapsed set or the pane, and nothing is invoked", bridgeRun.askUp === true && same(k0, k1)],
+    ["19 · bridge: the desktop page takes no input://key — the ten payloads and the undo change nothing and invoke nothing", same(w0, w1) && w0.active === w1.active && JSON.stringify(w0.sel) === JSON.stringify(w1.sel)],
+  );
+}
+
 // ---- 19a. The per-character style keys, pinned before the refactor (Phase 3) ---------------------
 // ⌘B / ⌘I / ⌘U over a selection in a ROW (RowEditor's own keydown, not the block ⌘B over a node
 // selection): written and seen green on the old RowEditor (C1), so Phase 3.3's `toggleStyle`
