@@ -3003,9 +3003,6 @@ mod tests {
     fn plan_push_defers_a_child_whose_parent_missed_the_batch() {
         let parent = NodeRec::new("p".into(), NodeKind::BulletPoint, None, 0);
         let child = NodeRec::new("c".into(), NodeKind::BulletPoint, Some(parent.id), 0);
-        let batch = vec![upsert_row(&child, 1)];
-        let pending: std::collections::HashSet<Uuid> =
-            [child.id, parent.id].into_iter().collect();
         let other = NodeRec::new("o".into(), NodeKind::BulletPoint, None, 0);
         let batch2 = vec![upsert_row(&child, 1), upsert_row(&other, 2)];
         let pending2: std::collections::HashSet<Uuid> =
