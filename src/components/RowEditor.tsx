@@ -36,6 +36,7 @@ import {
   type RunSegment,
   type StyleSet,
 } from "../lib/runs";
+import { MOBILE_TEXT_TRAITS } from "../lib/textTraits";
 import type { NodeRec } from "../lib/types";
 import { applyWrap, wrapAction } from "../lib/wrap";
 import {
@@ -718,6 +719,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
         className="node-text-wrap node-editor"
         style={wrapperStyle(rec, p.highlightColor)}
         contentEditable
+        {...MOBILE_TEXT_TRAITS}
         onInput={onInput}
         onKeyDown={onKeyDown}
         onBlur={onBlur}
@@ -755,6 +757,8 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
         // from the app's WebContinuousSpellCheckingEnabled default with a bare
         // boolForKey:, and we never set it, so absent ⇒ NO. Smart quotes/dashes DO
         // ride along on this gate — they are turned off in macos_defaults.rs.
+        // …on the desktop. On iOS, `MOBILE_TEXT_TRAITS` sets it, because there the iOS
+        // keyboard, not WebCore's TextChecker, owns substitution (lib/textTraits.ts).
       />
     );
   }
@@ -852,6 +856,7 @@ export const NoteEditor = memo(function NoteEditor(p: {
           className="node-textarea note-textarea"
           value={value}
           rows={1}
+          {...MOBILE_TEXT_TRAITS}
           onChange={(e) => {
             setLocal(e.target.value);
             void api.setNote(p.nodeId, e.target.value);
@@ -871,7 +876,9 @@ export const NoteEditor = memo(function NoteEditor(p: {
             if (s.focusId === p.nodeId && s.focusField === "note") s.clearFocus();
           }}
           // Same gate as the main editor above — spellCheck={false} would disable
-          // macOS Text Replacement in notes too. This <textarea> is React-
+          // macOS Text Replacement in notes too — on the desktop. On iOS,
+          // `MOBILE_TEXT_TRAITS` sets it, because there the iOS keyboard, not WebCore's
+          // TextChecker, owns substitution. This <textarea> is React-
           // controlled, and React skips writing .value when it already matches, so
           // unlike the contenteditable its DOM survives the input dispatch on its
           // own and needs no domMatchesRuns equivalent.

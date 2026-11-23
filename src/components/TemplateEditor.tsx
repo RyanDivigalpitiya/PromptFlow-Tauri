@@ -8,6 +8,7 @@ import { OutlineLayout } from "../lib/layout";
 import { caps } from "../lib/platform";
 import { bulletAtCaret, hasMarkdown, indentLines } from "../lib/mdLines";
 import { buildRunDom, type StyleSet } from "../lib/runs";
+import { MOBILE_TEXT_TRAITS } from "../lib/textTraits";
 import { TextHistory, type EditKind, type TextSnap } from "../lib/textHistory";
 import { keepCaretOnBarPress } from "../lib/windowChrome";
 import { applyWrap, wrapAction } from "../lib/wrap";
@@ -35,8 +36,10 @@ const NO_STYLES: StyleSet = Object.freeze({ bold: [], italic: [], underline: [] 
  * render or edit a line differently.
  *
  * The same text-substitution rules apply as in RowEditor: no `spellCheck={false}` (it
- * is WebKit's hard gate on macOS Text Replacement), and `buildRunDom` skips the rebuild
- * when the DOM already matches, so a substitution pass is never handed a detached tree. */
+ * is WebKit's hard gate on macOS Text Replacement) on the desktop — on iOS,
+ * `MOBILE_TEXT_TRAITS` sets it, because there the iOS keyboard, not WebCore's TextChecker,
+ * owns substitution — and `buildRunDom` skips the rebuild when the DOM already matches, so
+ * a substitution pass is never handed a detached tree. */
 function MarkdownEditor(p: {
   initial: string;
   fontSize: number;
@@ -266,6 +269,7 @@ function MarkdownEditor(p: {
         ref={edRef}
         className="tpl-editor"
         contentEditable
+        {...MOBILE_TEXT_TRAITS}
         role="textbox"
         aria-multiline="true"
         aria-label="Template text"
@@ -465,6 +469,7 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
             className="tpl-name"
             value={name}
             maxLength={80}
+            {...MOBILE_TEXT_TRAITS}
             placeholder="e.g. New Feature: Plan"
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => {

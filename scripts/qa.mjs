@@ -7449,8 +7449,9 @@ const confirmChecks = [
 // old shape as a throwaway CONTROL, and the self-check below requires the two to disagree, so the
 // check is seen to discriminate. It also spies on `document.execCommand` and `Selection.modify`,
 // and watches the two editors for formatting elements WebKit would add on its own. The checks
-// stage state through the app's OWN modules (`await import("/src/state/…")` returns the app's
-// instance on the Vite dev server), exactly as the simulator's context hooks do (§9.2).
+// stage state through the app's OWN modules (a dynamic import of the URL the page loaded
+// `/src/state/…` from returns the app's instance on the Vite dev server — `__PF_APP_IMPORT`),
+// exactly as the simulator's context hooks do (§9.2).
 const kbInit = () => {
   // An unprevented Backspace (with nothing focused), ⌘[ or ⌘] is history navigation in
   // Playwright's WebKit — the app's WKWebView has no history to go to. Same-document entries
@@ -7462,6 +7463,17 @@ const kbInit = () => {
   } catch {
     // no history to pad
   }
+  // The APP's own instance of a module: the URL the page actually loaded it from. On a Vite dev
+  // server that has seen an edit, importers name a changed module with a `?t=` stamp, and a bare
+  // `import("/src/…")` would load a SECOND instance — a store nobody renders.
+  window.__PF_APP_IMPORT = (path) => {
+    const hit = performance
+      .getEntriesByType("resource")
+      .map((e) => e.name)
+      .filter((n) => new URL(n).pathname === path)
+      .pop();
+    return import(hit ?? path);
+  };
   const log = (window.__PF_KB_LOG = []);
   const control = (window.__PF_KB_CONTROL = []);
   const sig = (e) =>
@@ -7519,12 +7531,12 @@ const kbInit = () => {
 /** Staging through the app's own modules (the simulator's ⇧F11 / ⇧F12 / F7, §9.2), in the page. */
 const P3_STAGE = async ({ ctx, ops, focus, sheet }) => {
   const frames = (n = 2) => new Promise((r) => { const t = (k) => (k <= 0 ? r() : requestAnimationFrame(() => t(k - 1))); t(n); });
-  const { useWindowState } = await import("/src/state/windowState.ts");
-  const { useSelection } = await import("/src/state/selection.ts");
-  const { useTemplateEditor } = await import("/src/state/templateEditor.ts");
-  const { closeMenus } = await import("/src/state/menus.ts");
-  const { askOpen, answerAsk } = await import("/src/state/ask.ts");
-  const { selectionOffsets, setSelectionOffsets, serializeEditor } = await import("/src/lib/caret.ts");
+  const { useWindowState } = await window.__PF_APP_IMPORT("/src/state/windowState.ts");
+  const { useSelection } = await window.__PF_APP_IMPORT("/src/state/selection.ts");
+  const { useTemplateEditor } = await window.__PF_APP_IMPORT("/src/state/templateEditor.ts");
+  const { closeMenus } = await window.__PF_APP_IMPORT("/src/state/menus.ts");
+  const { askOpen, answerAsk } = await window.__PF_APP_IMPORT("/src/state/ask.ts");
+  const { selectionOffsets, setSelectionOffsets, serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
   // The reset every hook does first: ask answered "no", sheet closed without asking, menus
   // closed, node selection cleared, the window put back as the first hook found it, focus dropped.
   if (askOpen()) answerAsk(false);
@@ -7665,6 +7677,54 @@ const kbSelfOk = kbSelf.equal.rec?.prevented === true && kbSelf.back.rec?.preven
 const kbSelfDiscriminates = kbSelf.equal.control?.prevented === false && kbSelf.back.control?.prevented === false;
 if (!kbSelfOk) console.log("qa: the logger cannot see App's preventDefault — section 20 writes no truth file", JSON.stringify(kbSelf));
 
+// The mobile page Phase 3 checks on (section 13 already owns `kp`).
+const kbm = await p3Mobile();
+
+// ---- 19 · the keyboard traits (Phase 3.2) ---------------------------------------------------
+// On mobile every text surface carries the four attributes that turn the iOS keyboard's smart
+// punctuation, autocorrect, auto-capitalisation and inline predictions off (`lib/textTraits.ts`):
+// the row editor, the note, the template sheet's name and body — and every other text input,
+// textarea and contenteditable reachable there, the pairing field (`[data-private]`) aside. On the
+// desktop NONE of them: `spellcheck="false"` is WebKit's hard gate on macOS Text Replacement.
+const P3_TRAITS = ["spellcheck", "autocorrect", "autocapitalize", "writingsuggestions"];
+const TRAITS_ON = { spellcheck: "false", autocorrect: "off", autocapitalize: "none", writingsuggestions: "false" };
+const traitsSweep = (pg) =>
+  pg.evaluate((names) => {
+    const els = [...document.querySelectorAll('input[type="text"], input:not([type]), textarea, [contenteditable]')].filter((el) => !el.closest("[data-private]"));
+    return els.map((el) => ({ el: el.className || el.tagName.toLowerCase(), attrs: Object.fromEntries(names.map((n) => [n, el.getAttribute(n)])) }));
+  }, P3_TRAITS);
+/** The four surfaces, each reached as a user reaches it, and what each (and everything editable
+ * beside it) carries. */
+const traitsOf = async (pg) => {
+  const out = {};
+  const leaf = p3Leaf(null);
+  await pg.evaluate(P3_STAGE, leaf.args);
+  out.row = await traitsSweep(pg);
+  await pg.evaluate(async (id) => {
+    const { useWindowState } = await window.__PF_APP_IMPORT("/src/state/windowState.ts");
+    useWindowState.getState().focusNode(id, "note");
+    for (let i = 0; i < 60 && !document.querySelector(".note-textarea"); i++) await new Promise((r) => requestAnimationFrame(r));
+  }, leaf.id);
+  out.note = await traitsSweep(pg);
+  await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+  out.sheet = await traitsSweep(pg);
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "delete", id: leaf.id }] });
+  return out;
+};
+const traitsMobile = await traitsOf(kbm);
+const traitsDesktop = await traitsOf(dp);
+const findSurface = (list, cls) => list.find((x) => typeof x.el === "string" && x.el.split(" ").includes(cls));
+const carries = (x) => !!x && P3_TRAITS.every((n) => x.attrs[n] === TRAITS_ON[n]);
+const bare = (x) => !!x && P3_TRAITS.every((n) => x.attrs[n] === null);
+/** Section 19's checks (Phase 3; each step adds its own). */
+const kbChecks = [
+  ["19 · traits: mobile — the row editor carries spellcheck=false, autocorrect=off, autocapitalize=none, writingsuggestions=false", carries(findSurface(traitsMobile.row, "node-editor"))],
+  ["19 · traits: mobile — so does the note", carries(findSurface(traitsMobile.note, "note-textarea"))],
+  ["19 · traits: mobile — and the template sheet's name and body", carries(findSurface(traitsMobile.sheet, "tpl-name")) && carries(findSurface(traitsMobile.sheet, "tpl-editor"))],
+  ["19 · traits: mobile — every text input, textarea and contenteditable reachable there carries them (the pairing field aside)", [...traitsMobile.row, ...traitsMobile.note, ...traitsMobile.sheet].length >= 4 && [...traitsMobile.row, ...traitsMobile.note, ...traitsMobile.sheet].every(carries)],
+  ["19 · traits: the desktop page — none of the four attributes on the row, the note, the sheet's name or body (Text Replacement stays alive)", ["row", "note", "sheet"].every((k) => traitsDesktop[k].length > 0 && traitsDesktop[k].every(bare)) && !!findSurface(traitsDesktop.note, "note-textarea") && !!findSurface(traitsDesktop.sheet, "tpl-name")],
+];
+
 // ---- 19a. The per-character style keys, pinned before the refactor (Phase 3) ---------------------
 // ⌘B / ⌘I / ⌘U over a selection in a ROW (RowEditor's own keydown, not the block ⌘B over a node
 // selection): written and seen green on the old RowEditor (C1), so Phase 3.3's `toggleStyle`
@@ -7682,7 +7742,7 @@ const styleCase = async (pg, which, n) => {
   await pg.waitForTimeout(60);
   return pg.evaluate(
     async ({ id, f, got }) => {
-      const { selectionOffsets } = await import("/src/lib/caret.ts");
+      const { selectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
       const calls = window.__PF_QA_CALLS.filter((c) => c.cmd === "set_text" && c.args.node === id);
       const last = calls[calls.length - 1]?.args ?? null;
       const ed = document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`);
@@ -7704,7 +7764,6 @@ const styleCase = async (pg, which, n) => {
   );
 };
 const styleRuns = {};
-const kbm = await p3Mobile();
 for (const [name, pg] of [["desktop", dp], ["mobile", kbm]]) {
   let n = 0;
   for (const which of ["bold", "italic", "underline", "collapsed"]) styleRuns[`${name}:${which}`] = await styleCase(pg, which, ++n);
@@ -7787,7 +7846,7 @@ for (const fx of PARITY_FIX.fixtures) {
   else for (const step of fx.keys.split(" ")) await dp.keyboard.press(PW_STEP(step));
   await dp.waitForTimeout(80);
   const got = await dp.evaluate(async (id) => {
-    const { selectionOffsets, serializeEditor } = await import("/src/lib/caret.ts");
+    const { selectionOffsets, serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
     const ed = document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`);
     const calls = window.__PF_QA_CALLS.filter((c) => c.cmd === "set_text" && c.args.node === id);
     const sel = ed ? selectionOffsets(ed) : null;
@@ -8087,6 +8146,7 @@ const checks = [
   ...gestureChecks,
   ...twoChecks,
   ...confirmChecks,
+  ...kbChecks,
   ...styleChecks,
   ...editTruthChecks,
   ["no page errors", errors.length === 0],
@@ -8144,6 +8204,7 @@ console.log("gesture :", JSON.stringify(gesture.log));
 console.log("confirm :", JSON.stringify({ cqClear, cqImport, cqDelete, cqNative }));
 console.log("two win :", JSON.stringify({ twoBefore, twoAfterDisc, twoAfterBack, twoStoredStages, twoAfterStale, twoWidths, twoAfterClose, migShut, migStored }));
 console.log("kb self:", JSON.stringify(kbSelf));
+console.log("traits  :", JSON.stringify({ mobile: traitsMobile, desktop: traitsDesktop }));
 console.log("style   :", JSON.stringify(styleRuns));
 console.log("fixtures:", JSON.stringify(fixtureRuns.filter((r) => !r.ok)), `${fixtureRuns.filter((r) => r.ok).length}/${fixtureRuns.length} ok`);
 console.log("truth   :", JSON.stringify({ held: truthHeld, broken: truthBroken.slice(0, 3), uncompared: truthUncompared }));

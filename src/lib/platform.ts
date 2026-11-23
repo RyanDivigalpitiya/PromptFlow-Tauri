@@ -70,6 +70,9 @@ export const caps: Readonly<{
   drawnGear: boolean;
   /** `<html data-pointer>` follows the last press's pointer kind. */
   pointerWatch: boolean;
+  /** The text surfaces carry the iOS keyboard's traits — smart punctuation, autocorrect,
+   * auto-capitalisation and inline predictions off (`lib/textTraits.ts`, Phase 3.2). */
+  keyboardTraits: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -86,6 +89,7 @@ export const caps: Readonly<{
   layoutViewportHeight: mobile,
   drawnGear: mobile,
   pointerWatch: mobile,
+  keyboardTraits: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The
