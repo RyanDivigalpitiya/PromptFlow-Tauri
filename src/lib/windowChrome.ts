@@ -1,0 +1,163 @@
+import { api } from "./api";
+import { caps } from "./platform";
+import type { ChromeInsets } from "./types";
+
+/** The window's chrome on mobile (mobile plan 2.4): what the TopBar strip does where the
+ * desktop has traffic lights and a drag handle.
+ *
+ * - **The iPadOS window controls.** In a resizable iPadOS 26 window the system draws its
+ *   window controls over the page's top-left corner — over ‹ and ›. The page asks the app
+ *   where they are (`window_chrome_insets`, measured by UIKit on the WKWebView) at load and
+ *   once a resize settles, and keeps `--pf-wc-left` on `<html>` at their footprint in page
+ *   px; the mobile `.topbar` pads its left edge by `max(14px, var(--pf-wc-left))`. A
+ *   measurement, not a guess: in a full-screen window, or before iPadOS 26, it is 0 and the
+ *   strip's left inset is its right one.
+ * - **The page's height.** On iOS `100vh` is the WKWebView's FRAME, safe-area insets
+ *   included — taller than the page they leave (the simulator's full screen: 1376 over a
+ *   1324px page; the Phase 2 check found it). So `--pf-vh` on `<html>` carries the page's
+ *   own height, `innerHeight`, set before the first render and again in every `resize`
+ *   (before that frame's layout), and the mobile CSS that sizes by the window's height
+ *   reads it (the focus pane's strip cap, the template sheet). A `resize` is not the last
+ *   word: iOS can fire it mid-change with a height the frame then leaves (the Phase 2
+ *   check caught a 1344 that settled at 1324 ~20 ms later, with no resize after it — V0),
+ *   so the height is read AGAIN a frame after every resize and once the resize has rested
+ *   (`RESIZE_SETTLE_MS`), and on the visual viewport's own resize and an orientation
+ *   change — every read writes only a changed value.
+ * - **The visible part of the page.** The iPadOS shortcuts bar and the soft keyboard cover
+ *   the bottom of the page without changing `innerHeight`: only the VISUAL viewport shrinks
+ *   (attack-p2-1 m2). `visibleViewport()` answers it for placement in JS (the in-app menus),
+ *   and `--pf-vv-top` / `--pf-vv-h` carry it for CSS (the ask's scrim), kept by the same
+ *   reads.
+ * - **A press on the bare strip keeps the caret.** On the desktop tauri's drag.js claims a
+ *   press on `data-tauri-drag-region` (it prevents the mousedown's default, which is what
+ *   keeps the editor focused, then drags the window). Mobile has no window to drag and no
+ *   drag region (`caps.windowDrag`), so the strip prevents that default itself —
+ *   `keepCaretOnBarPress`, a MOUSEDOWN handler (Phase 10 rule 2: never a pointer event). */
+
+/** How long a live resize must rest before the controls are measured again. Each
+ * measurement runs on the main thread, which is the thread animating a window drag
+ * (attack-p2-1 m6), so it waits for the drag to settle rather than following every frame. */
+export const RESIZE_SETTLE_MS = 150;
+
+/** What a press on the strip lands on that must keep its own default: a control (it
+ * clicks, focuses or edits). */
+const BAR_CONTROL = "button, input, textarea, select, a, label, [contenteditable]";
+
+/** Whether a press on a bare strip (the TopBar, the template sheet's top strip) must have its
+ * default prevented to keep the caret where it is: a primary-button press on the strip
+ * itself, not on a control inside it. Pure. */
+export function barPressKeepsCaret(e: { button: number; target: unknown }): boolean {
+  if (e.button !== 0) return false;
+  const t = e.target as { closest?: (selector: string) => unknown } | null;
+  if (!t || typeof t.closest !== "function") return false;
+  return t.closest(BAR_CONTROL) == null;
+}
+
+/** The strip's onMouseDown where it is not a drag region (mobile). */
+export function keepCaretOnBarPress(e: { button: number; target: unknown; preventDefault(): void }): void {
+  if (barPressKeepsCaret(e)) e.preventDefault();
+}
+
+/** `--pf-wc-left` for a measurement: whole page px, never negative, and 0 for an answer
+ * that is not one. Pure. */
+export function wcLeftCss(insets: Partial<ChromeInsets> | null | undefined): string {
+  const left = insets?.left;
+  const px = typeof left === "number" && Number.isFinite(left) && left > 0 ? Math.round(left) : 0;
+  return `${px}px`;
+}
+
+let installed = false;
+
+/** `--pf-vh` for a page height: whole px. Pure. */
+export function viewportHeightCss(innerHeight: number): string {
+  return `${Number.isFinite(innerHeight) && innerHeight > 0 ? Math.round(innerHeight) : 0}px`;
+}
+
+/** The part of the page the user can see, in the page's own (layout viewport) px: the
+ * visual viewport where there is one — above the shortcuts bar or the soft keyboard on iOS —
+ * else the whole window. */
+export interface VisibleBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** The visible box from a `visualViewport` (or none) and the window's size. Pure: a viewport
+ * that answers nothing usable is the whole window. */
+export function visibleBoxOf(
+  vv: { offsetLeft: number; offsetTop: number; width: number; height: number } | null | undefined,
+  innerWidth: number,
+  innerHeight: number,
+): VisibleBox {
+  const whole = { left: 0, top: 0, width: innerWidth, height: innerHeight };
+  if (!vv) return whole;
+  const ok = [vv.offsetLeft, vv.offsetTop, vv.width, vv.height].every(Number.isFinite) && vv.width > 0 && vv.height > 0;
+  return ok ? { left: vv.offsetLeft, top: vv.offsetTop, width: vv.width, height: vv.height } : whole;
+}
+
+/** The visible part of the page now (see `visibleBoxOf`). */
+export function visibleViewport(): VisibleBox {
+  if (typeof window === "undefined") return { left: 0, top: 0, width: 0, height: 0 };
+  return visibleBoxOf(window.visualViewport, window.innerWidth, window.innerHeight);
+}
+
+/** Keep `--pf-vh`, `--pf-vv-top` / `--pf-vv-h` and `--pf-wc-left` current, from `main.tsx`
+ * before the first render (mobile only: `caps.layoutViewportHeight`,
+ * `caps.windowChromeInsets`). The desktop gets no property and no listener. */
+export function installWindowChrome(): void {
+  if (installed || typeof window === "undefined") return;
+  installed = true;
+  const root = document.documentElement;
+  if (caps.layoutViewportHeight) {
+    const set = (name: string, value: string) => {
+      if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
+    };
+    const keepHeight = () => {
+      set("--pf-vh", viewportHeightCss(window.innerHeight));
+      const v = visibleViewport();
+      set("--pf-vv-top", `${Math.round(v.top)}px`);
+      set("--pf-vv-h", viewportHeightCss(v.height));
+    };
+    keepHeight();
+    // Read again a frame after the resize and once it has rested (V0): a resize can report
+    // a height the frame then leaves, with no resize after it.
+    let frame = 0;
+    let rest: ReturnType<typeof setTimeout> | null = null;
+    const onResize = () => {
+      keepHeight();
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(keepHeight);
+      if (rest !== null) clearTimeout(rest);
+      rest = setTimeout(() => {
+        rest = null;
+        keepHeight();
+      }, RESIZE_SETTLE_MS);
+    };
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    window.visualViewport?.addEventListener("resize", onResize);
+    window.visualViewport?.addEventListener("scroll", keepHeight);
+  }
+  if (!caps.windowChromeInsets) return;
+  let asked = 0;
+  const measure = () => {
+    const mine = ++asked;
+    api
+      .windowChromeInsets()
+      .then((insets) => {
+        // A later question answers for a later window size.
+        if (mine === asked) root.style.setProperty("--pf-wc-left", wcLeftCss(insets));
+      })
+      .catch((e: unknown) => console.warn(`window controls not measured: ${String(e)}`));
+  };
+  measure();
+  let settle: ReturnType<typeof setTimeout> | null = null;
+  window.addEventListener("resize", () => {
+    if (settle !== null) clearTimeout(settle);
+    settle = setTimeout(() => {
+      settle = null;
+      measure();
+    }, RESIZE_SETTLE_MS);
+  });
+}

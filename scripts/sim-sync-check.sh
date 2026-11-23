@@ -72,7 +72,11 @@ SHA="${PF_SIM_SHA:-unknown}"
 die() { printf 'sim-sync-check: %s\n' "$*" >&2; exit 2; }
 
 # ---- rails (judged before anything starts) ---------------------------------------------
-env | grep -q '^[A-Z_]*ALLOW_REMOTE_SYNC=' && die "an ALLOW_REMOTE_SYNC variable is set — this check reaches nothing but a loopback hub"
+# On grep's own status: as `env | grep -q … && die`, under pipefail, `env` took SIGPIPE when grep
+# stopped reading at its match with more than a pipe's worth still to write (a large
+# environment), the pipeline failed, and `&& die` was skipped (Phase 2 review, T8). Names only,
+# every one read.
+if grep -q 'ALLOW_REMOTE_SYNC$' < <(compgen -e); then die "an ALLOW_REMOTE_SYNC variable is set — this check reaches nothing but a loopback hub"; fi
 for v in $(env | sed -n 's/^\(SIMCTL_CHILD_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 case "$U" in 4ACFB26F*|4CE17E70*|00008*) die "that is a physical device — the check runs only in a simulator" ;; esac
 xcrun simctl list devices | grep -q "($U)" || die "no simulator $U"

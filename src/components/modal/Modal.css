@@ -1,0 +1,279 @@
+/* The SPARC Design System's Modal (components/modals-dialogs/modal) and Confirm Modal
+   (components/modals-dialogs/confirm-modal), SPARC_DESIGN_SYSTEM @ 8c1ff77 — PromptFlow's
+   translation of their Tailwind classes (see Modal.tsx's and ConfirmModal.tsx's headers).
+
+   EVERY SIZE IS EM off the scrim's inline font-size (`16 × scale` px), so at scale 1 each
+   one is the Design System's rem exactly, and the dialog rides ⌘+/⌘− with the rest of the
+   chrome (attack-p2-0 M2). Where a Tailwind class put a TEXT size on a padded control
+   (`text-sm p-4`), the text size sits on the control's LABEL here, so the control's own em
+   stays the dialog's and its padding stays the Design System's rem: `p-4` is 16 px at
+   scale 1, never 16 × 0.875.
+
+   Equal padding everywhere (the house rule): the header and the body are one value
+   (`1.25em`), the scrim another (`1em`), and each button one value on all four sides.
+
+   PromptFlow: the dialog FITS the visible window (M0) — each rule below marked
+   "PromptFlow (M0)". The Design System lets a tall dialog scroll the whole scrim and a
+   footer overflow its dialog; in PromptFlow's narrow windows at a large font that pushed
+   Cancel off the dialog's start edge and the ✕ off its end, leaving only the destructive
+   answer on screen. Here the scrim covers the VISIBLE part of the page (`--pf-vv-*`, kept by
+   lib/windowChrome.ts on mobile: above the shortcuts bar or the soft keyboard; the whole
+   window on the desktop), the dialog is never taller than it, its body's texts scroll while
+   the header and the answers stay, the footer wraps, and the title shrinks beside the ✕. */
+
+/* `fixed inset-0 z-50 flex overflow-y-auto bg-black/80 p-4` — PromptFlow: z 75 (above the
+   template sheet's 60 and the popovers' 70, below the app notice's 80). */
+.sds-modal-scrim {
+  position: fixed;
+  inset: 0;
+  /* PromptFlow (M0): the visible part of the page, not the whole layout viewport. */
+  top: var(--pf-vv-top, 0px);
+  bottom: auto;
+  height: var(--pf-vv-h, 100%);
+  z-index: 75;
+  display: flex;
+  overflow-y: auto;
+  background: rgb(0 0 0 / 0.8);
+  padding: 1em;
+  box-sizing: border-box;
+  line-height: 1.5;
+}
+
+/* `animated`: `transition-opacity duration-200 ease-out motion-reduce:transition-none`. */
+.sds-modal-anim {
+  transition: opacity 200ms cubic-bezier(0, 0, 0.2, 1);
+}
+.sds-modal-anim.sds-modal-out {
+  opacity: 0;
+}
+
+/* `m-auto w-full overflow-hidden rounded-2xl bg-dashboard shadow-2xl`. */
+.sds-modal-dialog {
+  margin: auto;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 1em;
+  background: rgb(var(--color-dashboard));
+  box-shadow: 0 25px 50px -12px rgb(0 0 0 / 0.25);
+  /* PromptFlow (M0): never taller than the scrim's box; a column, so the body can give way. */
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+/* `max-w-md` (a confirm) and `max-w-4xl` (the default). */
+.sds-max-w-md {
+  max-width: 28em;
+}
+.sds-max-w-4xl {
+  max-width: 56em;
+}
+/* Not animated: `transition-[max-width] duration-300 ease-in-out` (a dialog that widens
+   between views). */
+.sds-modal-dialog-static {
+  transition: max-width 300ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+/* Animated: `origin-center transition-[max-width,opacity,transform] duration-200 ease-out`,
+   `scale-100 opacity-100` / `scale-95 opacity-0`. */
+.sds-modal-dialog-anim {
+  transform-origin: center;
+  transition-property: max-width, opacity, transform;
+  transition-duration: 200ms;
+  transition-timing-function: cubic-bezier(0, 0, 0.2, 1);
+}
+.sds-modal-dialog-anim.sds-modal-dialog-out {
+  transform: scale(0.95);
+  opacity: 0;
+}
+
+/* The header: `p-5 leading-none` — the SAME 1.25em as the body, so the title, the ✕ and
+   the body's content share one inset on every edge. */
+.sds-modal-head {
+  padding: 1.25em;
+  line-height: 1;
+  /* PromptFlow (M0): the title row and the ✕ never scroll away. */
+  flex: none;
+}
+/* `flex items-start justify-between gap-3 leading-none`. */
+.sds-modal-toprow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75em;
+  line-height: 1;
+}
+/* `flex items-start gap-3 leading-none`. */
+.sds-modal-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75em;
+  line-height: 1;
+  /* PromptFlow (M0): it may shrink, so a long title wraps rather than pushing the ✕ out. */
+  min-width: 0;
+}
+/* The ✕ and the back chevron: `inline-flex items-center justify-center leading-none
+   text-white/60 transition-colors hover:text-off-white`, over the button reset a SPARC app
+   gets from Tailwind's preflight. A bare glyph (no fill, no border): nothing renders a
+   padding, so it has none. */
+.sds-modal-iconbtn {
+  appearance: none;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  color: rgb(var(--color-ink) / 0.6);
+  transition: color 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+.sds-modal-iconbtn:hover {
+  color: rgb(var(--color-off-white));
+}
+/* `h-5 w-5`. */
+.sds-modal-glyph {
+  width: 1.25em;
+  height: 1.25em;
+}
+/* `text-2xl font-bold uppercase leading-none tracking-wide text-off-white`. */
+.sds-modal-title {
+  margin: 0;
+  font-size: 1.5em;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.025em;
+  text-transform: uppercase;
+  color: rgb(var(--color-off-white));
+  /* PromptFlow (M0): a word wider than the room breaks rather than overflowing. */
+  overflow-wrap: anywhere;
+}
+/* The eyebrow: the title's size, ink at 40%. */
+.sds-modal-eyebrow {
+  color: rgb(var(--color-ink) / 0.4);
+}
+/* TITLE_ROW_NUDGE, `mt-[calc((1.25rem_-_0.72em)/2)]`: half the difference between the
+   buttons' 1.25rem and one trimmed title line. The title is 1.5em of the dialog, so the
+   dialog's 1.25em is 20/24 of the title's own em. */
+.sds-modal-nudge {
+  margin-top: calc((20em / 24 - 0.72em) / 2);
+}
+/* `mt-3` under an eyebrow: 0.75rem, i.e. 12/24 of the title's em. */
+.sds-modal-title-below {
+  margin-top: 0.5em;
+}
+/* The body: `p-5`, the header's value. */
+.sds-modal-body {
+  padding: 1.25em;
+}
+/* PromptFlow (M0): the (non-animated) body gives way to the window, as a column. */
+.sds-modal-dialog > .sds-modal-body {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* AnimatedBody: `overflow-hidden`, and `transition-[height] duration-300 ease-out
+   motion-reduce:transition-none` once the first height is in. */
+.sds-modal-grow {
+  overflow: hidden;
+}
+.sds-modal-grow-anim {
+  transition: height 300ms cubic-bezier(0, 0, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sds-modal-anim,
+  .sds-modal-dialog-anim,
+  .sds-modal-grow-anim {
+    transition: none;
+  }
+  .sds-modal-dialog-anim.sds-modal-dialog-out {
+    transform: none;
+  }
+}
+
+/* ---- The Confirm Modal ------------------------------------------------------------ */
+
+/* `flex flex-col gap-4`. */
+.sds-confirm-col {
+  display: flex;
+  flex-direction: column;
+  gap: 1em;
+  /* PromptFlow (M0). */
+  min-height: 0;
+}
+/* PromptFlow (M0): the Confirm Modal's text is what scrolls in a dialog taller than the
+   window (AskHost's delete confirms wrap theirs in `.ask-texts`, styles.css). */
+.sds-confirm-col > .sds-confirm-text {
+  min-height: 0;
+  overflow-y: auto;
+}
+/* `text-sm text-off-white` (Tailwind's text-sm: 14px on a 20px line). */
+.sds-confirm-text {
+  margin: 0;
+  font-size: 0.875em;
+  line-height: calc(20 / 14);
+  color: rgb(var(--color-off-white));
+  overflow-wrap: anywhere;
+}
+/* `text-sm text-status-red`. */
+.sds-confirm-error {
+  margin: 0;
+  font-size: 0.875em;
+  line-height: calc(20 / 14);
+  color: rgb(var(--color-status-red));
+}
+/* `mt-2 flex items-center justify-end gap-2` — 8px more than the column's gap above the
+   buttons, so they read as the dialog's footer. */
+.sds-confirm-foot {
+  margin-top: 0.5em;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5em;
+  /* PromptFlow (M0): the answers never scroll away, and wrap rather than spill past the
+     dialog's START edge (an end-justified row that overflows loses its first item, Cancel). */
+  flex: none;
+  flex-wrap: wrap;
+}
+
+/* A dialog button's frame: the button reset Tailwind's preflight gives a SPARC app, and the
+   `rounded p-4 leading-none` both of the Confirm Modal's buttons wear. `p-4` is 1em of the
+   DIALOG (its text size is on the label, `.sds-btn-label`), one value on all four sides. */
+.sds-btn {
+  appearance: none;
+  margin: 0;
+  border: 0;
+  font: inherit;
+  line-height: 1;
+  padding: 1em;
+  border-radius: 0.25em;
+}
+.sds-btn:disabled {
+  opacity: 0.5;
+}
+/* A button's label: `text-trim block` (a block span trims to its cap band in any engine)
+   at the button's `text-sm`. */
+.sds-btn-label {
+  display: block;
+  font-size: 0.875em;
+}
+/* Cancel: `text-white/70 enabled:hover:bg-white/5 enabled:hover:text-off-white` — no
+   transition (a button, not a row). */
+.sds-btn-cancel {
+  background: transparent;
+  color: rgb(var(--color-ink) / 0.7);
+}
+.sds-btn-cancel:enabled:hover {
+  background: rgb(var(--color-ink) / 0.05);
+  color: rgb(var(--color-off-white));
+}
+/* The confirm: `bg-status-green/80 font-bold text-black enabled:hover:bg-status-green`. */
+.sds-btn-confirm {
+  background: rgb(var(--color-status-green) / 0.8);
+  font-weight: 700;
+  color: #000;
+}
+.sds-btn-confirm:enabled:hover {
+  background: rgb(var(--color-status-green));
+}

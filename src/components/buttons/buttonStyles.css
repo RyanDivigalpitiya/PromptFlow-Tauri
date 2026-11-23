@@ -1,0 +1,35 @@
+/* The SPARC Design System's Action Buttons (components/buttons/action-buttons) @ 8c1ff77 —
+   PromptFlow's translation of `deleteButtonClass` (see buttonStyles.ts).
+
+   `text-trim rounded bg-status-red/10 p-4 font-bold text-status-red transition-colors
+   enabled:hover:bg-status-red/30 disabled:opacity-50`, over the button reset Tailwind's
+   preflight gives a SPARC app. `p-4` is 1em of the dialog the button sits in (its text
+   size and trim are on its label), one value on all four sides. */
+.sds-btn-delete {
+  appearance: none;
+  margin: 0;
+  border: 0;
+  font: inherit;
+  font-weight: 700;
+  line-height: 1;
+  padding: 1em;
+  border-radius: 0.25em;
+  background: rgb(var(--color-status-red) / 0.1);
+  color: rgb(var(--color-status-red));
+  transition: color 150ms cubic-bezier(0.4, 0, 0.2, 1), background-color 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+.sds-btn-delete:enabled:hover {
+  background: rgb(var(--color-status-red) / 0.3);
+}
+.sds-btn-delete:disabled {
+  opacity: 0.5;
+}
+
+/* PromptFlow: the warning (amber) tone, for a delete ⌘Z undoes. */
+.sds-btn-delete-undoable {
+  background: rgb(var(--color-warning-text) / 0.1);
+  color: rgb(var(--color-warning-text));
+}
+.sds-btn-delete-undoable:enabled:hover {
+  background: rgb(var(--color-warning-text) / 0.3);
+}

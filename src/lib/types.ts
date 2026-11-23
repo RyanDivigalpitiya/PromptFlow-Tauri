@@ -109,3 +109,21 @@ export interface MutationOut {
 export function inheritableKind(kind: NodeKind): NodeKind {
   return kind === "line" ? "bulletPoint" : kind;
 }
+
+/** One entry of a menu — `menus::MenuEntry` (src-tauri/src/menus.rs), the ONE model behind
+ * both the Mac's NSMenus and the in-app menus mobile shows (`row_menu_spec`,
+ * `templates_menu_spec`). Labels are RAW: "Discuss & Plan" as written. */
+export type MenuEntry =
+  | { kind: "item"; action: string; label: string; tone: "default" | "warning" }
+  /** A submenu on the Mac; in-app, a divider-led run with no caption (decision Q2). */
+  | { kind: "group"; label: string; items: MenuEntry[] }
+  | { kind: "separator" };
+
+/** The iPadOS window controls over the page — `platform::ios::ChromeInsets`: `left` is how
+ * far the TopBar clears them (page px), `top_overlap` how far below the page's top they
+ * reach, `raw` UIKit's own measurements `[safe.left, safe.top, adapted left, adapted top]`. */
+export interface ChromeInsets {
+  left: number;
+  top_overlap: number;
+  raw: number[];
+}

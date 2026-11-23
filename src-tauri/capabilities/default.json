@@ -3,6 +3,7 @@
   "identifier": "default",
   "description": "Capability for every outline window (main + the ⌘N-spawned w* peers)",
   "windows": ["*"],
+  "platforms": ["macOS", "windows", "linux"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

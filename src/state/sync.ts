@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { takeJoinFold } from "./joinFold";
-import { isMobile } from "../lib/platform";
+import { caps } from "../lib/platform";
 
 /** Sync status, mirrored from the Rust sync thread.
  *
@@ -281,7 +281,7 @@ void useSync
 // On mobile the TopBar's sync indicator is always there (D8.16), so it needs the status from
 // the first frame — primed by the store at launch, no keychain (D8.18). The Mac reads it
 // only from events and from Settings, exactly as before.
-if (isMobile) {
+if (caps.syncPopover) {
   void invoke<SyncStatus>("sync_status")
     .then((status) => useSync.setState({ status }))
     .catch(() => {});

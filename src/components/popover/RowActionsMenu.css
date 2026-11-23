@@ -1,0 +1,131 @@
+/* The SPARC Design System's Row Actions Menu (components/popups-menus/row-actions-menu) @
+   8c1ff77 — PromptFlow's translation of its Tailwind classes (see RowActionsMenu.tsx).
+
+   EVERY SIZE IS EM off the panel's inline font-size (`16 × scale` px), so at scale 1 each
+   one is the Design System's rem, and the menu rides ⌘+/⌘− with the chrome that opened it
+   (attack-p2-0 M2). An item's `text-xs` sits on its LABEL, so the item's own em — and with
+   it the `p-2` — stays the panel's: 8px at scale 1, one value on all four sides. */
+
+/* The panel: `z-[70] shadow-2xl` (the shadow is inline, `POPOVER_SHADOW`). */
+.ram-panel {
+  z-index: 70;
+  line-height: 1.5;
+}
+
+/* The scroller: `relative flex flex-col overflow-y-auto p-1` — equal on all four sides. */
+.ram-scroller {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: 0.25em;
+}
+
+/* An entry: `flex w-full items-center gap-2 rounded p-2 text-left font-bold`, over the
+   button reset Tailwind's preflight gives a SPARC app. */
+.ram-item {
+  appearance: none;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.5em;
+  border-radius: 0.25em;
+  padding: 0.5em;
+  text-align: left;
+  font-weight: 700;
+}
+/* Its label: `text-trim -my-1 min-w-0 flex-1 truncate py-1` at the entry's `text-xs`
+   (Tailwind's 12px on a 16px line). The `py-1 -my-1` is clip headroom for `truncate`, not
+   padding: the label has no fill, and the entry's box is unchanged by it. */
+.ram-label {
+  font-size: 0.75em;
+  line-height: calc(16 / 12);
+  min-width: 0;
+  flex: 1 1 0%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-block: calc(4em / 12);
+  margin-block: calc(-4em / 12);
+}
+/* The leading glyph's box: `h-4 w-4 flex-none`. */
+.ram-icon {
+  width: 1em;
+  height: 1em;
+  flex: none;
+}
+
+/* Tones: `text-off-white`, `text-warning-text` (never `warning`), `text-status-red`. */
+.ram-tone-default {
+  color: rgb(var(--color-off-white));
+}
+.ram-tone-warning {
+  color: rgb(var(--color-warning-text));
+}
+.ram-tone-danger {
+  color: rgb(var(--color-status-red));
+}
+
+/* Hover: ink at 5%, INSTANT in, a fade out. The duration sits on the resting rule, so it
+   governs the leave; the hovered rule zeroes it, so the highlight arrives at once.
+   PromptFlow: 200ms — the house rule for every row, list and menu (decision Q12), not the
+   Design System's 300ms. Reduced motion drops the fade, never the highlight. */
+.ram-hover {
+  transition: background-color 200ms cubic-bezier(0, 0, 0.2, 1), color 200ms cubic-bezier(0, 0, 0.2, 1);
+}
+.ram-hover:hover {
+  background: rgb(var(--color-ink) / 0.05);
+  transition-duration: 0s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ram-hover {
+    transition: none;
+  }
+}
+
+/* Inert entries: `aria-disabled:cursor-default aria-disabled:hover:bg-transparent`, and
+   `aria-disabled:opacity-40` (refused) / `-60` (unavailable). */
+.ram-item[aria-disabled="true"] {
+  cursor: default;
+}
+.ram-item[aria-disabled="true"]:hover {
+  background: transparent;
+}
+.ram-refused[aria-disabled="true"] {
+  opacity: 0.4;
+}
+.ram-unavailable[aria-disabled="true"] {
+  opacity: 0.6;
+}
+
+/* A divider: `mx-[0.5rem] my-1 h-px flex-none` (its colour is inline, POPOVER_DIVIDER). */
+.ram-divider {
+  margin: 0.25em 0.5em;
+  height: 1px;
+  flex: none;
+}
+
+/* The Design System's kebab (unused by PromptFlow): `rounded p-1.5 text-white/60
+   enabled:hover:bg-white/5 enabled:hover:text-off-white disabled:opacity-50`. */
+.ram-kebab {
+  appearance: none;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  line-height: 0;
+  border-radius: 0.25em;
+  padding: 0.375em;
+  color: rgb(var(--color-ink) / 0.6);
+}
+.ram-kebab:enabled:hover {
+  background: rgb(var(--color-ink) / 0.05);
+  color: rgb(var(--color-off-white));
+}
+.ram-kebab:disabled {
+  opacity: 0.5;
+}

@@ -3,6 +3,8 @@ import { FocusPane } from "./components/FocusPane";
 import { useFocusPane } from "./state/focusPane";
 import { OutlineView } from "./components/OutlineView";
 import { PairScreen } from "./components/PairScreen";
+import { AskHost } from "./components/AskHost";
+import { MenuHost } from "./components/MenuHost";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { TemplateEditor } from "./components/TemplateEditor";
 import { TopBar } from "./components/TopBar";
@@ -10,6 +12,7 @@ import {
   api,
   onFocusPaneSync,
   onRowMenuAction,
+  onMenuUndoRedo,
   onTemplatesMenuAction,
 } from "./lib/api";
 import { endAnimNow } from "./state/collapseAnim";
@@ -25,6 +28,7 @@ import {
   setCollapsed,
   setCollapsedAll,
 } from "./state/controller";
+import { askOpen } from "./state/ask";
 import { mirror, startMirror, subscribeStructure } from "./state/mirror";
 import { selectionIds, useSelection } from "./state/selection";
 import { useSettings } from "./state/settings";
@@ -36,7 +40,7 @@ import { useWindowState } from "./state/windowState";
 import { useSync } from "./state/sync";
 import { useNotice } from "./state/notice";
 import { takeJoinFold } from "./state/joinFold";
-import { isMobile, MOBILE_BACKGROUND } from "./lib/platform";
+import { caps, MOBILE_BACKGROUND } from "./lib/platform";
 import { looksLikePairingCode, PAIRING_CODE_REFUSED } from "./lib/pairingCode";
 
 /** While a Join waits for the hub's outline, say so — rather than show an empty outline
@@ -95,9 +99,11 @@ function handleSelectionKey(e: KeyboardEvent): boolean {
     sel.refresh();
   };
   if (e.key === "Escape") {
-    // No ⋯-menu guard needed: that menu is a native NSMenu running AppKit's own modal
-    // loop, so while it's open Escape closes IT and never reaches the webview at all.
-    // One layer per press, for free.
+    // No ⋯-menu guard needed. On the Mac that menu is a native NSMenu running AppKit's own
+    // modal loop, so while it's open Escape closes IT and never reaches the webview at all.
+    // On mobile the in-app menu cannot be open over a live selection — opening it ends the
+    // selection (`openRowMenu`) — and its own capture listener takes the Escape. One layer
+    // per press, either way.
     e.preventDefault();
     sel.clear();
     return true;
@@ -303,6 +309,18 @@ export default function App() {
     return () => void un.then((f) => f());
   }, []);
 
+  // The iPad main menu's Edit ▸ Undo / Redo (M2) reach the store through here, so they are
+  // refused while a question or the template sheet is up — the menu bar must never change
+  // the outline behind a modal, as ⌘Z is swallowed there below. The Mac's menu bar goes to
+  // the store directly (its clicked Edit ▸ Undo behind the sheet is the accepted gap).
+  useEffect(() => {
+    const un = onMenuUndoRedo((which) => {
+      if (askOpen() || templateEditorOpen()) return;
+      void (which === "undo" ? api.undo() : api.redo()).catch((e) => dbg(`menu ${which} failed: ${String(e)}`));
+    });
+    return () => void un.then((f) => f());
+  }, []);
+
   // The TopBar Templates menu is native too; its choice opens the template editor.
   useEffect(() => {
     const un = onTemplatesMenuAction((action) => {
@@ -375,8 +393,10 @@ export default function App() {
   // Window-level shortcuts (the OutlineView keyboardShortcuts / commands port).
   useEffect(() => {
     const onSelKey = (e: KeyboardEvent) => {
-      // The template editor is modal: no node selection acts behind it.
-      if (templateEditorOpen()) return;
+      // The template editor is modal, and so is the in-app confirm: no node selection acts
+      // behind either. (This listener registers before AskHost's, so the ask's own key
+      // swallow cannot reach it first.)
+      if (templateEditorOpen() || askOpen()) return;
       handleSelectionKey(e);
     };
     window.addEventListener("keydown", onSelKey, true);
@@ -454,7 +474,11 @@ export default function App() {
         if (s.focusId && mirror.hasChildren(s.focusId))
           setCollapsed(s.focusId, false);
       } else if (!e.shiftKey && (e.key === "z" || e.key === "Z")) {
-        // Normally consumed by the native Edit menu; fallback if it wasn't.
+        // The page sees ⌘Z first and claims it, so this IS the outline's ⌘Z — on the Mac,
+        // whose Edit ▸ Undo carries the ⌘Z key equivalent but fires only for a ⌘Z the page
+        // left unprevented (which this preventDefault makes none), and on the iPad, whose
+        // menu-bar Undo carries no key equivalent at all (platform/ios.rs). Both menus'
+        // Undo items, when CLICKED, go to the same store undo directly.
         e.preventDefault();
         void api.undo();
       } else if (e.shiftKey && (e.key === "z" || e.key === "Z")) {
@@ -472,7 +496,7 @@ export default function App() {
   const bgTint = useSettings((s) => s.bgTint);
   // Mobile has no glass behind the window to tint, so its background is solid.
   const shellStyle = {
-    background: isMobile ? MOBILE_BACKGROUND : `rgba(10, 10, 14, ${bgTint})`,
+    background: caps.solidBackground ? MOBILE_BACKGROUND : `rgba(10, 10, 14, ${bgTint})`,
   } as React.CSSProperties;
 
   const focusLayout = useWindowState((s) => s.focusPaneLayout);
@@ -483,7 +507,7 @@ export default function App() {
   // to type into. Only once the phase is KNOWN: a joined device must never flash it while
   // `sync_phase` is still on its way.
   const showPair =
-    isMobile && nodes === 0 && (phase === "unconfigured" || phase === "joinPending");
+    caps.pairingFirstRun && nodes === 0 && (phase === "unconfigured" || phase === "joinPending");
 
   if (!ready) return <div className="app-shell" style={shellStyle} />;
   return (
@@ -504,7 +528,11 @@ export default function App() {
         </>
       )}
       <SettingsPanel />
+      {/* The window's one in-app menu (the ⋯ and Templates menus on mobile; idle on the Mac). */}
+      <MenuHost />
       <TemplateEditor />
+      {/* The in-app confirm, where `confirmAction()` has no native alert (mobile). */}
+      {!caps.nativeConfirm && <AskHost />}
       <AppNotice />
     </div>
   );

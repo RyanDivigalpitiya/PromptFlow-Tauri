@@ -2,8 +2,10 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
-import { isMobile } from "./lib/platform";
+import { caps, installPlatformWatches } from "./lib/platform";
+import { installWindowChrome } from "./lib/windowChrome";
 import { readLegacyFocusOrder } from "./state/focusPane";
+import "./components/sparc-tokens.css";
 import "./styles.css";
 
 // Surface frontend failures in the dev terminal — a webview has no visible console.
@@ -17,10 +19,16 @@ window.addEventListener("unhandledrejection", (e) =>
   report(`unhandled rejection: ${String(e.reason)}`),
 );
 
+// Mobile's width-class and pointer-kind watches (lib/platform.ts), and the iPadOS window
+// controls' inset the TopBar clears (lib/windowChrome.ts), before the first render; the
+// desktop gets none.
+installPlatformWatches();
+installWindowChrome();
+
 // The mobile spike's measuring harness (Phase 1 of the mobile plan): fetched only on
 // mobile or in a dev build, and it stands itself down unless the store's `spike`
 // setting is on.
-if (isMobile || import.meta.env.DEV) {
+if (caps.spikeHarness || import.meta.env.DEV) {
   void import("./spike").then((m) => m.bootSpike()).catch(() => {});
 }
 

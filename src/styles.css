@@ -201,7 +201,7 @@ body {
 
 /* ---------- Top bar (overlay title bar: traffic lights float at the left) ----------
    Chrome-less: no fill, no divider — visually continuous with the outline below.
-   Height pairs with trafficLightPosition {x:18, y:24} (tauri.conf.json + lib.rs) so
+   Height pairs with trafficLightPosition {x:18, y:24} (tauri.conf.json + platform/desktop.rs) so
    the lights, nav buttons, and right-side buttons all center on the same line. */
 
 .topbar {
@@ -1776,7 +1776,9 @@ body {
 .tpl-sheet {
   position: relative;
   width: min(100%, 58em);
-  height: min(calc(100vh - 88px), 52em);
+  /* `--pf-vh` is the page's own height on mobile (see the focus pane's strip cap): on iOS
+     100vh is the WKWebView's frame, safe-area insets included. Unset on the desktop. */
+  height: min(calc(var(--pf-vh, 100vh) - 88px), 52em);
   display: flex;
   flex-direction: column;
   gap: 0.85em;
@@ -2445,6 +2447,41 @@ body {
   right: min(0px, calc(50% - 22px));
 }
 
+/* The TopBar on mobile (mobile plan 2.4). There are no traffic lights to clear, so the
+   strip's left inset is its right one (14px) — or the iPadOS window controls' footprint
+   where they lie over the strip (`--pf-wc-left`, measured by lib/windowChrome.ts). A bare
+   strip, no fill and no border: this is clearance, not a box's padding, so the house
+   equal-padding rule's exemption applies (the desktop's 84px left is the same kind). */
+:root[data-platform="mobile"] .topbar {
+  padding-left: max(14px, var(--pf-wc-left, 0px));
+}
+
+/* The focus pane's sidebar on mobile (mobile plan 2.5): the window's width places the pane
+   (a sidebar from REGULAR_MIN_WIDTH, 700px, up — lib/platform.ts), and however wide a wider
+   window left the sidebar, the outline keeps OUTLINE_MIN (420px; keep in step) beside it,
+   down to the sidebar's own 180px floor. Accepted edge: a grip drag past the cap stops
+   visually but commits the dragged width (Phase 11.6 revisits the grips on touch). */
+:root[data-platform="mobile"] .app-body.sidebar .focus-pane-shell.open,
+:root[data-platform="mobile"] .app-body.sidebar .focus-pane {
+  width: min(var(--focus-sidebar-width, 280px), max(180px, 100vw - 420px));
+}
+
+/* The focus pane's top strip on mobile (mobile plan 2.7): its cap on the SAME basis as
+   FocusPane's drag clamp — 0.6 × the body below the 44px TopBar, not 0.6 × the whole
+   window (the base rule's 60vh), so a content-fit strip and a dragged one stop at the same
+   height in a window of any size. The page's height is `--pf-vh` (lib/windowChrome.ts keeps
+   it at `innerHeight`), NOT `100vh`: on iOS `vh` follows the WKWebView's FRAME, the
+   safe-area insets included, so it is taller than the page the insets leave (the
+   simulator's full screen: 100vh = 1376 over a 1324px page — the Phase 2 check, S2). Only
+   the STRIP: the sidebar is the body's full
+   height (attack-p2-0 M1 — unscoped, this rule's specificity ties the sidebar's
+   `max-height: none` and file order would decide). `container-type: size` on .app-body
+   would say it directly, but its layout containment would make .app-body the containing
+   block of the FIXED .drag-ghost, which is placed in viewport px. */
+:root[data-platform="mobile"] .app-body:not(.sidebar) .focus-pane-shell {
+  max-height: calc((var(--pf-vh, 100vh) - 44px) * 0.6);
+}
+
 .pair-status {
   margin-top: 0.46em;
   color: var(--text-dim);
@@ -2500,6 +2537,81 @@ body {
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
 }
 
+/* ---------- The in-app confirm (mobile Phase 2: AskHost.tsx) ----------
+   Built on the SPARC Design System's Modal (components/modal/Modal.css); these are the
+   PromptFlow parts a delete confirm adds around it. */
+
+/* A delete confirm's preview of what goes: the node's text, quoted, at most two lines.
+   Bare text (no fill, no border), so there is no padding to equalise. */
+.ask-preview {
+  font-weight: 700;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+/* A delete confirm's texts (the preview and the question), the confirm column's gap between
+   them: what scrolls when the question is taller than the window, so the answers below never
+   leave it (M0, beside Modal.css's PromptFlow rules). */
+.ask-texts {
+  display: flex;
+  flex-direction: column;
+  gap: 1em;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* The hold's "Hold down button" hint, bottom-left of the footer: the Design System's demo
+   caption, `mr-auto text-[0.6875rem] text-white/40` round a `text-trim block` span (P2) — a
+   quiet caption, not a button label. Bare text: no padding. */
+.ask-hold-hint {
+  margin-right: auto;
+  font-size: 0.6875em;
+  color: rgb(var(--color-ink) / 0.4);
+}
+.ask-hold-hint-label {
+  display: block;
+}
+
+/* The two answers of the hold's footer, one unit: in a narrow window the footer wraps the
+   hint and THIS apart, never Cancel from the hold (M0). */
+.ask-answers {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+}
+
+/* The hold footer's Cancel: the Design System's demo — `p-3`, the hold's own 0.75em on all
+   four sides (Modal.css's `.sds-btn` is the Confirm Modal's `p-4`; this outranks it) — with
+   the instant-in / fade-out hover, at the house 200ms (P2). */
+.sds-btn.ask-hold-cancel {
+  padding: 0.75em;
+  transition: background-color 200ms cubic-bezier(0, 0, 0.2, 1), color 200ms cubic-bezier(0, 0, 0.2, 1);
+}
+.sds-btn.ask-hold-cancel:enabled:hover {
+  transition-duration: 0s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sds-btn.ask-hold-cancel {
+    transition: none;
+  }
+}
+
+/* The hold button's slot: the `[data-ask-confirm]` a tap is aimed at, sized by the button. */
+.ask-hold-slot {
+  display: flex;
+}
+
+/* After an answer: a transparent catcher for the second press of a double click or tap,
+   above the outline where the dialog was (M1; AskHost's ASK_PRESS_GUARD_MS). */
+.ask-press-guard {
+  position: fixed;
+  inset: 0;
+  z-index: 75;
+  background: transparent;
+}
+
 /* ---------- Focus pane ---------- */
 
 /* Drawer: ⌥⇧F slides the strip open/closed by animating the grid track 0fr↔1fr, the
@@ -2533,13 +2645,20 @@ body {
   overflow: hidden;
 }
 
+/* The pane has a fill and a border, so its padding is ONE value on all four sides (the
+   house equal-padding rule, both docks — mobile plan 2.5's Q11): 18px. Rows are spaced by
+   their own 12px vertical padding (`.focus-row`, below), which puts 12px of empty row box
+   above the first row's ink and below the last's; those two half-gaps reach back into the
+   pane's padding (the negative margins under `.focus-row`), so the ink sits 18px in from
+   every edge — and every row box stays exactly where FocusPane.tsx's gap test, drop marker
+   and top-strip snap (its PANE_PAD_BOTTOM, 6) measure it. */
 .focus-pane {
   position: relative;
   max-height: 100%;
   overflow-y: auto;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(255, 255, 255, 0.025);
-  padding: 6px 18px;
+  padding: 18px;
 }
 
 /* ---- Fixed top height ----
@@ -2661,19 +2780,33 @@ body {
   background: color-mix(in srgb, var(--accent) 55%, transparent) !important;
 }
 
+/* Bare text (no fill, no border), spaced like a row: its 12px half-gaps reach into the
+   pane's padding as a row's do, so its ink too sits 18px in from every edge. */
 .focus-empty {
   color: var(--text-faint);
   font-size: 0.85em;
   font-style: italic;
-  padding: 4px 0;
+  padding: 12px 0;
+}
+
+/* The pane's first and last rows (or the empty line) pull their outer half-gap back into
+   the pane's 18px padding — see `.focus-pane`. (The drop marker is absolutely placed, so it
+   is never the one; `of` picks the last ROW whatever follows it.) */
+.focus-pane > :first-child {
+  margin-top: -12px;
+}
+
+.focus-pane > :nth-last-child(1 of .focus-row, .focus-empty) {
+  margin-bottom: -12px;
 }
 
 /* Rows are spaced by their OWN vertical padding, not by a gap on the pane: the row box
    then spans the whole space, so the drag's gap test (a row's midpoint) and its marker (a
    row's top edge) both land centred in the space between two rows. 12px is 24px between
-   one row's ink and the next, and with the pane's 6px top/bottom padding it puts the first
-   and last rows 18px from the pane's edges — equal to its 18px side inset. No fill and no
-   border, so the zero horizontal padding paints nothing; the pane owns the side inset. */
+   one row's ink and the next; the first and last rows' outer 12px reaches back into the
+   pane's 18px padding (above), so their ink sits 18px from the pane's edges — equal to its
+   18px side inset. No fill and no border, so the zero horizontal padding paints nothing;
+   the pane owns the side inset. */
 .focus-row {
   display: flex;
   align-items: flex-start;

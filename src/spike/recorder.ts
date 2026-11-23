@@ -169,11 +169,40 @@ export const TAP_TARGETS = [
   ".sync-indicator",
   ".sync-pop",
   ".pair-card",
+  // The Phase 2 check (`scripts/sim-shell-check.sh`): the TopBar's Templates and Settings,
+  // a row's ⋯, an in-app menu's item, the template sheet's Delete…, and the ask's answers.
+  '.topbar-right .bar-btn[aria-label="Templates"]',
+  '.topbar-right .bar-btn[title="Settings"]',
+  '.row-action[aria-label="Node menu"]',
+  '[data-row-actions-menu] [role="menuitem"]',
+  ".tpl-btn-danger",
+  "[data-ask-confirm]",
+  "[data-ask-cancel]",
 ] as const;
 
 function tapHit(t: EventTarget | null): string | null {
   if (!(t instanceof Element)) return null;
   return TAP_TARGETS.find((sel) => t.closest(sel)) ?? null;
+}
+
+/** Which of an open in-app menu's items a press landed on — its index among the panel's
+ * `[role="menuitem"]`s, the order the F10 dump lists them in — or null (T6: every item matches
+ * the one TAP_TARGETS selector, so a tap a row off would pass the check). An index, never the
+ * label, which can be a template's name. */
+export function menuItemIndex(t: EventTarget | null): number | null {
+  if (!(t instanceof Element)) return null;
+  const item = t.closest('[role="menuitem"]');
+  const panel = item?.closest("[data-row-actions-menu]");
+  if (!item || !panel) return null;
+  return Array.from(panel.querySelectorAll('[role="menuitem"]')).indexOf(item);
+}
+
+/** Whether a clipboard write is running INSIDE a click's dispatch: `window.event` is set only
+ * while a listener runs, so a write after any await reads another event or none (T2 — qa's
+ * Q2.29 oracle). */
+export function writeContext(): { event: string | null; inClick: boolean } {
+  const ev = (window as Window & { event?: Event }).event;
+  return { event: ev?.type ?? null, inClick: ev?.type === "click" };
 }
 
 let installed = false;
@@ -312,8 +341,14 @@ export function installRecorder() {
       button: e.button,
       x: Math.round(e.clientX),
       y: Math.round(e.clientY),
+      // iPadOS's fake mouse press (button 0 on <html> at (−1, −1), attack-p2-1 M1) is told
+      // apart from a real one by these.
+      primary: e.isPrimary,
+      sx: Math.round(e.screenX),
+      sy: Math.round(e.screenY),
       target: describe(e.target),
       hit: tapHit(e.target),
+      item: menuItemIndex(e.target),
     });
   });
   // Phase 10: every gesture ABORTS on a pointercancel, so whether iPadOS sends one (for a
@@ -359,6 +394,63 @@ export function installRecorder() {
   on("contextmenu", (e) => {
     spikeLog("contextmenu", { target: describe(e.target) });
   });
+  // …and whether the page's own handlers prevented it (the two-finger click's row menu does,
+  // outside an editor) — read in the bubble phase, after them.
+  on(
+    "contextmenu",
+    (e) => {
+      spikeLog("contextmenu-done", { prevented: e.defaultPrevented });
+    },
+    false,
+  );
+  // The clipboard (mobile plan 2.3, for 3.5): which copy / cut / paste reached the page, on
+  // what, carrying which TYPES — never the data. A pairing field is "private" like every
+  // other record of it. In capture, what arrived; in the bubble phase, whether the page's
+  // handlers took it over (the row editor prevents all three to keep the text raw).
+  // The event's name is `event`: a record's `type` is its kind ("clipboard",
+  // "clipboard-done"), which a payload key of the same name would overwrite.
+  for (const type of ["copy", "cut", "paste"] as const) {
+    on(type, (e) => {
+      spikeLog("clipboard", {
+        event: type,
+        target: tapHit(e.target) ?? describe(e.target),
+        types: e.clipboardData ? [...e.clipboardData.types] : null,
+      });
+    });
+    on(
+      type,
+      (e) => {
+        spikeLog("clipboard-done", { event: type, prevented: e.defaultPrevented });
+      },
+      false,
+    );
+  }
+  // The clipboard WRITE (T2): whether `navigator.clipboard.writeText` ran while a click was
+  // dispatching. iOS WebKit takes a write only inside a gesture's activation, and the pasteboard
+  // cannot show where the write ran — the activation outlives an IPC round trip in the
+  // simulator, not on every device — so the Phase 2 check's S6 reads this, as qa's Q2.29 reads
+  // its own spy. Never the text.
+  // Put back exactly what was there: the prototype's method (WebKit's Clipboard), or an own
+  // one (a page — qa — that stubbed the clipboard with a plain object before this ran).
+  const clip = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+  if (clip && typeof clip.writeText === "function") {
+    const original = clip.writeText;
+    const hadOwn = Object.prototype.hasOwnProperty.call(clip, "writeText");
+    const wrapped = function (this: Clipboard, data: string): Promise<void> {
+      spikeLog("clipboard-write", writeContext());
+      return original.call(clip, data);
+    };
+    try {
+      clip.writeText = wrapped;
+      cleanups.push(() => {
+        if (clip.writeText !== wrapped) return;
+        if (hadOwn) clip.writeText = original;
+        else Reflect.deleteProperty(clip, "writeText");
+      });
+    } catch {
+      // A clipboard whose writeText cannot be replaced: the record is lost, never the write.
+    }
+  }
   on("wheel", (e) => {
     useRecorder.setState((s) => ({
       pointer: {

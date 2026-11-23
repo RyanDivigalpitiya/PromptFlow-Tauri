@@ -1,6 +1,11 @@
 /** The shortcut matrix the spike checks on the iPad — every key combination the desktop
  * app reacts to, from the three keyboard layers and the native menu bar. Built from
- * the code (Phase 1, step 1.6a); `recorder.ts` matches arrivals by `code` + modifiers. */
+ * the code (Phase 1, step 1.6a); `recorder.ts` matches arrivals by `code` + modifiers.
+ *
+ * A dated record: each row's `source` and `context` cite file:line as the code stood in
+ * Phase 1. The code has moved since — the menu bar and its routes (`lib.rs:158-194`,
+ * `lib.rs:414-438` below) are in `src-tauri/src/platform/desktop.rs` since mobile Phase 2 —
+ * so read a citation as where to start looking, never as a map. */
 
 export interface MatrixRow {
   id: string;

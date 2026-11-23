@@ -215,13 +215,20 @@ export async function deleteAndFocusPrev(nodeId: string) {
 /** Delete a node's whole subtree, confirming when it's big (the
  * bulletDeleteWarningThreshold port). */
 export async function confirmDelete(nodeId: string) {
-  if (!mirror.get(nodeId)) return; // a blur-prune may have beaten this
+  const rec = mirror.get(nodeId);
+  if (!rec) return; // a blur-prune may have beaten this
   const count = mirror.descendantsCount(nodeId) - 1;
   if (count >= 10) {
+    // ⌘Z undoes it, so on mobile this is the amber delete confirm (`state/ask.ts`); the
+    // Mac's alert shows the message alone, as it always did.
     const ok = await confirmAction(
       `Delete this node and its ${count} nested items? (⌘Z undoes)`,
+      { title: "Delete", confirmLabel: "Delete", tone: "delete", preview: rec.text },
     );
     if (!ok) return;
+    // The question can stay up while another window (or a sync) deletes the node: deleting
+    // it again would only fail into the debug log (attack-p2-0 N10).
+    if (!mirror.get(nodeId)) return;
   }
   await deleteAndFocusPrev(nodeId);
 }
@@ -356,7 +363,7 @@ export async function performRowMenuAction(action: string, nodeId: string) {
   const rec = mirror.get(nodeId);
   if (!rec) return;
   // The Prompt Templates submenu. Its items are `tpl-<id>`, and the id is colon-free by
-  // construction (templates.rs) because lib.rs parses the item id with splitn(4, ':'). This
+  // construction (templates.rs) because platform/desktop.rs parses the item id with splitn(4, ':'). This
   // is a PREFIX branch rather than a switch case because the set is data, not code.
   if (action.startsWith(TEMPLATE_ACTION_PREFIX)) {
     await applyTemplate(nodeId, action.slice(TEMPLATE_ACTION_PREFIX.length));

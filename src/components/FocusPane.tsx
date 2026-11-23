@@ -470,9 +470,12 @@ export function FocusPane() {
         FOCUS_TOP_MAX_FRACTION,
     );
     const SNAP_PX = 12;
-    const PANE_PAD_BOTTOM = 6; // .focus-pane bottom padding
+    // The pane's EFFECTIVE inset below the last row's border box: its 18px padding less the
+    // last row's 12px pull-back (`margin-bottom: -12px`, styles.css; mobile plan 2.5 Q11).
+    // Not the padding itself — set to 18, the snap would land 12px below the last row (M6).
+    const PANE_PAD_BOTTOM = 6;
     // Natural content height (independent of the pane's current height, which fill:100%
-    // would otherwise inflate scrollHeight to): last row's bottom + the pane's bottom pad.
+    // would otherwise inflate scrollHeight to): last row's bottom + that effective inset.
     const contentHeight = (): number => {
       if (!pane) return startH;
       const rows = pane.querySelectorAll(".focus-row, .focus-empty");

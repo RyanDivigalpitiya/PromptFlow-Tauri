@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { Delta, MutationOut, NodeKind, Snapshot, Stage } from "./types";
+import type { ChromeInsets, Delta, MenuEntry, MutationOut, NodeKind, Snapshot, Stage } from "./types";
 
 /** Typed wrappers over the Rust store commands. Every mutation's delta arrives back
  * through `onDelta` (broadcast to every window); the return value carries only the
@@ -128,6 +128,17 @@ export const api = {
   seedDemo: (roots: number, children: number, grandchildren: number) =>
     invoke<number>("seed_demo", { roots, children, grandchildren }),
 
+  /** The ⋯ menu's entries for `node` (`menus::row_menu`) — what the in-app menu shows on
+   * mobile, from the same model as the Mac's NSMenu. */
+  rowMenuSpec: (node: string) => invoke<MenuEntry[]>("row_menu_spec", { node }),
+
+  /** The TopBar Templates menu's entries (`menus::templates_menu`), for the in-app menu. */
+  templatesMenuSpec: () => invoke<MenuEntry[]>("templates_menu_spec"),
+
+  /** The iPadOS window controls' footprint over the page (`platform::ios::
+   * window_chrome_insets`; iOS only — `lib/windowChrome.ts` asks). */
+  windowChromeInsets: () => invoke<ChromeInsets>("window_chrome_insets"),
+
   /** Pop up the native row (⋯) context menu at (x, y) in window coordinates. */
   popupRowMenu: (node: string, x: number, y: number) =>
     invoke<void>("popup_row_menu", { node, x, y }),
@@ -196,6 +207,14 @@ export function onTemplatesMenuAction(
   return listen<{ action: string }>("templates-menu-action", (e) =>
     cb(e.payload.action),
   );
+}
+
+/** The iPad main menu's Edit ▸ Undo / Redo (`platform::ios::undo_redo`, M2): "undo" or
+ * "redo", for the page to run through the one undo path — or refuse behind a modal. */
+export function onMenuUndoRedo(cb: (which: "undo" | "redo") => void): Promise<UnlistenFn> {
+  return listen<string>("menu-undo-redo", (e) => {
+    if (e.payload === "undo" || e.payload === "redo") cb(e.payload);
+  });
 }
 
 

@@ -1,5 +1,6 @@
+// @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { keyTrace } from "./recorder";
+import { keyTrace, menuItemIndex } from "./recorder";
 
 describe("keyTrace", () => {
   it("counts an ordinary key under its signature and names the matrix rows it hit", () => {
@@ -26,3 +27,19 @@ describe("keyTrace", () => {
     }
   });
 });
+
+describe("menuItemIndex (the Phase 2 check's menu taps, T6)", () => {
+  it("names the item a press landed on by its index among the open menu's items — never its label", () => {
+    document.body.innerHTML =
+      '<div data-row-actions-menu="below"><button role="menuitem"><span>Zoom In</span></button>' +
+      '<div data-row-actions-divider></div><button role="menuitem"><span id="in">Copy</span></button></div>' +
+      '<button id="out" role="menuitem">not in a menu</button>';
+    expect(menuItemIndex(document.getElementById("in"))).toBe(1);
+    expect(menuItemIndex(document.getElementById("out"))).toBeNull();
+    expect(menuItemIndex(null)).toBeNull();
+  });
+});
+
+// writeContext (T2) reads `window.event`, which happy-dom does not set: its oracle is checked in
+// WebKit — qa's Q2.29 uses the same expression, and the Phase 2 check's S6 failed on a build
+// whose Copy awaited an IPC before its write.

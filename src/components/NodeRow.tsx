@@ -5,10 +5,11 @@ import {
   useSyncExternalStore,
   type CSSProperties,
 } from "react";
-import { api } from "../lib/api";
 import { OutlineLayout } from "../lib/layout";
-import { addRelative, drillInto, toggleCollapse } from "../state/controller";
+import { caps } from "../lib/platform";
+import { addRelative, dbg, drillInto, toggleCollapse } from "../state/controller";
 import { glyphMouseDown, glyphPointerDown } from "../state/dragGesture";
+import { keyboardClick, openRowMenu, useMenuOpenFrom } from "../state/menus";
 import { mirror, nodeVersion, subscribeNode } from "../state/mirror";
 import {
   completingVersion,
@@ -114,8 +115,13 @@ function TrailingCluster(p: {
     </button>
   );
 
+  // m8: on mobile the ⋯ says it opens a menu, and whether THIS row's is open (its trigger is
+  // this button); the Mac's native menu is modal, and its DOM stays as it was.
+  const menuEl = useRef<HTMLButtonElement>(null);
+  const menuOpen = useMenuOpenFrom(menuEl);
   const menuBtn = (
     <button
+      ref={menuEl}
       className="row-action"
       style={{ width: slot }}
       tabIndex={-1}
@@ -132,13 +138,16 @@ function TrailingCluster(p: {
         e.preventDefault();
       }}
       onClick={(e) => {
-        // Open the NATIVE macOS row menu at the button, dropping down from its
-        // bottom-left. Rust builds the items per node kind and routes the
-        // selection back as a `row-menu-action` event (see controller).
-        const r = e.currentTarget.getBoundingClientRect();
-        void api.popupRowMenu(p.nodeId, r.left, r.bottom);
+        // On the Mac, the NATIVE row menu at the button, dropping down from its
+        // bottom-left: Rust builds the items per node kind and routes the selection
+        // back as a `row-menu-action` event (see controller). On mobile, the in-app
+        // menu from the same model (state/menus.ts → MenuHost). A second click on the
+        // same ⋯ closes the in-app one.
+        void openRowMenu(p.nodeId, e.currentTarget, { keyboard: keyboardClick(e) }).catch((err) => dbg(`row menu failed: ${String(err)}`));
       }}
       aria-label="Node menu"
+      aria-haspopup={caps.nativeMenus ? undefined : "menu"}
+      aria-expanded={caps.nativeMenus ? undefined : menuOpen}
     >
       ⋯
     </button>
@@ -407,6 +416,9 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
   return (
     <div
       ref={rowRef}
+      // The row's node, for the two-finger click's row menu on mobile (MenuHost). DOM
+      // only: no CSS keys on it.
+      data-node-id={p.nodeId}
       className={
         "node-row kind-" +
         rec.kind +

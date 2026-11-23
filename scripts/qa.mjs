@@ -16,6 +16,7 @@
  */
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { execSync } from "node:child_process";
 
 /** Playwright is deliberately NOT a project dependency, so it is resolved from wherever
@@ -180,6 +181,10 @@ function tauriStub(snapshot) {
     convertFileSrc: (p) => p,
     async invoke(cmd, args) {
       calls.push({ cmd, args });
+      // A page that sets `__PF_QA_ASYNC_IPC` gets every answer in a LATER task, as the real
+      // IPC to Rust always arrives — not in the microtasks of the event that asked, which
+      // would still run inside that event's dispatch (the in-app menus' Copy check needs it).
+      if (window.__PF_QA_ASYNC_IPC) await new Promise((r) => setTimeout(r, 0));
       if (cmd === "snapshot")
         return { ...snapshot, rev, nodes: [...nodes.values()] };
       if (cmd === "get_settings") return { autoArchive: false };
@@ -372,6 +377,8 @@ function tauriStub(snapshot) {
       // answer is Cancel unless a step arms `__PF_QA_ACCEPT_NEXT` for the next one.
       if (cmd === "plugin:dialog|message") {
         (window.__PF_QA_DIALOGS ??= []).push(args.message);
+        // …and which buttons it asked for: `confirm()` sends "OkCancel" (Q2.2, T10).
+        (window.__PF_QA_DIALOG_BUTTONS ??= []).push(args.buttons ?? null);
         const ok = window.__PF_QA_ACCEPT_NEXT === true;
         window.__PF_QA_ACCEPT_NEXT = false;
         return ok ? "Ok" : "Cancel";
@@ -380,6 +387,33 @@ function tauriStub(snapshot) {
       if (cmd === "completed_units_info") return { units: 1, nodes: 3 };
       if (cmd === "clear_completed") return { archived: 3, path: "/tmp/qa-archive.json" };
       if (cmd === "import_from_file") return { imported: 0, collapsed: [], templates: { imported: 0, unchanged: 0, skipped: 0 } };
+      // The in-app menus' contents (mobile Phase 2): served from `src-tauri/src/menus_fixture.json`
+      // — the literal `menus_match_the_qa_fixture` pins to the store's own `menus::row_menu` /
+      // `templates_menu` — as `window.__PF_QA_MENUS` (shellPage hands it in). The case is the
+      // node's kind, whether it has children in THIS tree, and the page's templates
+      // (`snapshot.templates`, else the default list above). No case is an error, never an
+      // empty menu: a fixture gap must not read as a menu that shows nothing.
+      if (cmd === "row_menu_spec" || cmd === "templates_menu_spec") {
+        const fx = window.__PF_QA_MENUS;
+        if (!fx) throw "qa: this page has no menus fixture";
+        if (window.__PF_QA_MENU_DELAY) await new Promise((r) => setTimeout(r, window.__PF_QA_MENU_DELAY));
+        const ids = JSON.stringify((snapshot.templates ?? [{ id: "New-Feature-Discuss-Plan" }]).map((t) => t.id));
+        const same = (c) => JSON.stringify(c.templates.map((t) => t.id)) === ids;
+        if (cmd === "templates_menu_spec") {
+          const c = fx.templatesMenu.find(same);
+          if (!c) throw `qa: no templates-menu fixture case for ${ids}`;
+          return c.entries;
+        }
+        const n = nodes.get(args.node);
+        if (!n) throw "node not found";
+        const hasChildren = [...nodes.values()].some((x) => x.parent === n.id);
+        const c = fx.rowMenu.find((x) => x.kind === n.kind && x.hasChildren === hasChildren && same(x));
+        if (!c) throw `qa: no row-menu fixture case for ${n.kind} / children ${hasChildren} / ${ids}`;
+        return c.entries;
+      }
+      // The iPadOS window controls' footprint over the page (mobile Phase 2.4,
+      // `platform::ios::window_chrome_insets`): none, unless a page arms `__PF_QA_WC`.
+      if (cmd === "window_chrome_insets") return window.__PF_QA_WC ?? { left: 0, top_overlap: 0, raw: [0, 0, 0, 0] };
       return { newNode: null, expand: [], moved: false };
     },
   };
@@ -1626,7 +1660,7 @@ const foldStep = [foldX[1] - foldX[0], foldX[2] - foldX[1]];
 // The menu itself is INVISIBLE here — it is a native NSMenu running AppKit's modal loop —
 // so what is testable is the round trip either side of it: the invoke that opens it, and
 // what the app does with the selection Rust routes back (staged with __PF_QA_EVENT).
-// The menu's CONTENTS are `cargo test`'s job (`commands::tests::row_menu_items`), and the
+// The menu's CONTENTS are `cargo test`'s job (`menus::tests`, and `platform::desktop`'s nsmenu tests), and the
 // two suites meet on the action string `tpl-<id>`.
 //
 // Its own page and fixture: the sweep sections above anchor on "the last row" and on the
@@ -3816,7 +3850,7 @@ await pm.evaluate(() => {
   window.__PF_QA_SYNC_CONFIG = { ...window.__PF_QA_SYNC_CONFIG, phase: "joined" };
   window.__PF_QA_EVENT("sync://config", null);
 });
-await pm.locator(".topbar .bar-btn", { hasText: "⚙" }).click();
+await pm.locator('.topbar .bar-btn[title="Settings"]').click();
 await pm.waitForSelector(".settings-panel", { timeout: 5000 });
 await pm.waitForTimeout(150);
 const mobileNoIdFootnote = await (async () => {
@@ -3939,6 +3973,1984 @@ const gapAfter = await fgp.evaluate(() => {
   };
 });
 await fgp.close();
+
+// ---- 14b. Mobile shell (Phase 2): the platform module at iPad sizes -------------------
+// Phase 2's mobile pages. `shellPage` is `mobilePage`'s proven route rewrite (attack-p2-0
+// N4) stamping what the pf-platform plugin stamps on a real device — `<html
+// data-platform="mobile" data-idiom="pad|phone">` — over a JOINED store, so the outline
+// shows (no pairing card). Not Playwright's isMobile/hasTouch: the iPad's trackpad is a
+// mouse. Later Phase 2 steps add their checks to this section (the in-app menus, the
+// dock by width, Settings, the TopBar); its checks are `shellChecks`.
+const SHELL_JOINED = { url: "http://127.0.0.1:47011", accessClientId: "", enabled: true, hasBearer: true, hasAccessSecret: false, deviceId: "d", mode: "join", phase: "joined", attention: null, canSeed: false, canPair: true, canCopyPairing: false };
+// The in-app menus' fixture (`menus_match_the_qa_fixture` pins it to the store's model),
+// handed to every shell page's stub as `__PF_QA_MENUS`.
+const MENUS_FIXTURE = JSON.parse(readFileSync(new URL("../src-tauri/src/menus_fixture.json", import.meta.url), "utf8"));
+const shellPage = async (snapshot, { width = 1024, height = 1366, idiom = "pad", init = () => {} } = {}) => {
+  const p = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark" });
+  p.on("pageerror", (e) => errors.push(String(e)));
+  p.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  await p.route(URL_ + "/", async (route) => {
+    const res = await route.fetch();
+    const stamp = idiom ? ` data-platform="mobile" data-idiom="${idiom}"` : ' data-platform="mobile"';
+    const html = (await res.text()).replace("<html lang=\"en\">", `<html lang="en"${stamp}>`);
+    await route.fulfill({ response: res, body: html, headers: { ...res.headers(), "content-type": "text/html" } });
+  });
+  await p.addInitScript(tauriStub, snapshot);
+  await p.addInitScript((cfg) => {
+    window.__PF_QA_SYNC_CONFIG = cfg;
+  }, SHELL_JOINED);
+  await p.addInitScript((m) => {
+    window.__PF_QA_MENUS = m;
+  }, MENUS_FIXTURE);
+  await p.addInitScript(init);
+  await p.goto(URL_, { waitUntil: "domcontentloaded" });
+  await p.waitForSelector(".node-row", { timeout: 15000 });
+  return p;
+};
+const shellStampsOf = (pg) =>
+  pg.evaluate(() => {
+    const d = document.documentElement.dataset;
+    return { platform: d.platform ?? null, idiom: d.idiom ?? null, width: d.width ?? null, pointer: d.pointer ?? null };
+  });
+const shellFrames = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+// Q2.5: the platform module's answers — the stamps it reads and the ones it keeps current —
+// and none of them on the desktop.
+const shellMain = await shellPage(SNAPSHOT);
+const shellStamps = await shellStampsOf(shellMain);
+await shellMain.setViewportSize({ width: 699, height: 1366 });
+await shellFrames(shellMain);
+const shellAt699 = (await shellStampsOf(shellMain)).width;
+await shellMain.setViewportSize({ width: 700, height: 1366 });
+await shellFrames(shellMain);
+const shellAt700 = (await shellStampsOf(shellMain)).width;
+await shellMain.setViewportSize({ width: 1024, height: 1366 });
+await shellFrames(shellMain);
+const shellBack = (await shellStampsOf(shellMain)).width;
+const shellPhonePage = await shellPage(SNAPSHOT, { width: 1100, height: 800, idiom: "phone" });
+const shellPhone = await shellStampsOf(shellPhonePage);
+await shellPhonePage.close();
+const shellDesktop = await shellStampsOf(page);
+
+// Q2.44: the pointer watch only RECORDS in pointerdown (Phase 10 rules 2 and 3) and
+// publishes a frame after the release: a capture listener registered AFTER the watch's
+// still reads the old kind during a touch's pointerdown, the press is never cancelled, and
+// the kind lands two frames after its pointerup — or its pointercancel.
+const shellPointer = await shellMain.evaluate(async () => {
+  const html = document.documentElement;
+  const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const out = { initial: html.dataset.pointer ?? null };
+  let seenInDown = null;
+  window.addEventListener("pointerdown", () => (seenInDown = html.dataset.pointer ?? null), { capture: true, once: true });
+  const row = document.querySelector(".node-row");
+  const r = row.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, composed: true, clientX: r.left + 40, clientY: r.top + r.height / 2 };
+  const down = new PointerEvent("pointerdown", { ...at, pointerType: "touch", pointerId: 7, isPrimary: true });
+  row.dispatchEvent(down);
+  out.inDown = seenInDown;
+  out.afterDown = html.dataset.pointer ?? null;
+  out.downPrevented = down.defaultPrevented;
+  row.dispatchEvent(new PointerEvent("pointerup", { ...at, pointerType: "touch", pointerId: 7, isPrimary: true }));
+  out.afterUp = html.dataset.pointer ?? null;
+  await frames();
+  out.afterFrames = html.dataset.pointer ?? null;
+  row.dispatchEvent(new PointerEvent("pointerdown", { ...at, pointerType: "pen", pointerId: 9 }));
+  row.dispatchEvent(new PointerEvent("pointercancel", { ...at, pointerType: "pen", pointerId: 9 }));
+  await frames();
+  out.afterPenCancel = html.dataset.pointer ?? null;
+  return out;
+});
+await shellMain.mouse.click(512, 22);
+await shellFrames(shellMain);
+shellPointer.afterMouse = (await shellStampsOf(shellMain)).pointer;
+await shellMain.close();
+
+// ---- 14b · the in-app confirm (Phase 2 C5b): `confirmAction()` on mobile ----------------
+// Mobile has no native alert: `confirmAction()` asks through AskHost, following the SPARC
+// Design System — its Confirm Modal for a non-destructive step (Discard), a delete confirm
+// on its Modal for a delete (amber, ⌘Z undoes), and its Hold To Confirm Button for a
+// delete nothing undoes (a template). Never the dialog plugin (attack-p2-0 N1: its iOS
+// alert resolves only from its buttons). Modal, keyboard-swallowing and focus-keeping
+// (attack-p2-1 M2): Tab never indents the row behind it, Escape closes only the ask.
+const ASK_NODES = [
+  node("ak1", null, 0, "A big parent", "bulletPoint"),
+  ...Array.from({ length: 11 }, (_, i) => node(`ak1c${i}`, "ak1", i * 1024, `Child ${i}`, "bulletPoint")),
+  node("ak2", null, 1024, "Keep the caret here", "bulletPoint"),
+];
+const askPage = await shellPage({ rev: 1, nodes: ASK_NODES, canUndo: false, canRedo: false });
+await askPage.waitForTimeout(200);
+const askCount = (cmd) => askPage.evaluate((c) => window.__PF_QA_CALLS.filter((x) => x.cmd === c).length, cmd);
+/** The ask on screen: whether it is up, what its dialog says it is, its texts, and every
+ * button's computed padding and LABEL insets (the label's box inside the button's padding
+ * box: top, right, bottom, left — equal padding round a trimmed label reads as equal ink). */
+const askLook = (pg) =>
+  pg.evaluate(() => {
+    const scrim = document.querySelector("[data-modal-backdrop]");
+    if (!scrim) return { open: false };
+    const dlg = scrim.querySelector('[role="dialog"]');
+    const labelId = dlg?.getAttribute("aria-labelledby");
+    const r1 = (v) => Math.round(v * 10) / 10;
+    const buttons = [...scrim.querySelectorAll("button.sds-btn, button.sds-btn-delete, button.sds-hold")].map((b) => {
+      const cs = getComputedStyle(b);
+      const br = b.getBoundingClientRect();
+      const label = [...b.querySelectorAll(".text-trim")].find((s) => getComputedStyle(s).visibility !== "hidden") ?? b;
+      const lr = label.getBoundingClientRect();
+      return {
+        label: label.textContent,
+        cls: b.className,
+        pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft],
+        insets: [lr.top - br.top, br.right - lr.right, br.bottom - lr.bottom, lr.left - br.left].map(r1),
+        color: getComputedStyle(label).color,
+        bg: cs.backgroundColor,
+      };
+    });
+    const pads = (sel) => {
+      const el = scrim.querySelector(sel);
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      return [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft];
+    };
+    const hint = scrim.querySelector(".ask-hold-hint-label");
+    const hold = scrim.querySelector("[data-hold-button]");
+    return {
+      open: true,
+      role: dlg?.getAttribute("role") ?? null,
+      modal: dlg?.getAttribute("aria-modal") ?? null,
+      title: labelId ? document.getElementById(labelId)?.textContent ?? null : null,
+      texts: [...scrim.querySelectorAll(".sds-confirm-text")].map((e) => e.textContent),
+      buttons,
+      headPad: pads(".sds-modal-head"),
+      bodyPad: pads(".sds-modal-body"),
+      scrimPad: pads(".sds-modal-scrim") ?? [getComputedStyle(scrim).paddingTop, getComputedStyle(scrim).paddingRight, getComputedStyle(scrim).paddingBottom, getComputedStyle(scrim).paddingLeft],
+      z: getComputedStyle(scrim).zIndex,
+      hint: hint ? getComputedStyle(hint).visibility : null,
+      hintLook: hint ? { font: getComputedStyle(hint).fontSize, color: getComputedStyle(hint).color } : null,
+      hold: hold ? { shape: hold.getAttribute("data-hold-button"), state: hold.getAttribute("data-delete-hold"), sweep: hold.firstElementChild?.getBoundingClientRect().width ?? null } : null,
+    };
+  });
+const askActive = (pg) =>
+  pg.evaluate(() => {
+    const a = document.activeElement;
+    return { editor: !!a?.classList?.contains("node-editor"), row: a?.closest?.(".node-row")?.textContent ?? null, tag: a?.tagName ?? null };
+  });
+// The caret sits in a row, as it would when ⋯ ▸ Delete is chosen on another one.
+await askPage.locator(".node-row", { hasText: "Keep the caret here" }).locator(".node-text-wrap").click();
+await askPage.waitForTimeout(120);
+const askCaretBefore = await askActive(askPage);
+const askDelete = () => askPage.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "ak1" }));
+await askDelete();
+await askPage.waitForTimeout(150);
+const askDeleteLook = await askLook(askPage);
+await askPage.screenshot({ path: `${OUT}/shell-ask-delete.png` });
+// Tab and a typed letter while it is up: swallowed — no indent behind it, no text typed.
+await askPage.keyboard.press("Tab");
+await askPage.keyboard.type("q");
+await askPage.waitForTimeout(120);
+const askKeys = {
+  indents: (await askCount("indent_node")) + (await askCount("outdent_node")),
+  setTexts: await askCount("set_text"),
+  text: await askPage.evaluate(() => document.querySelector(".node-editor")?.textContent ?? null),
+  still: (await askLook(askPage)).open,
+  active: await askActive(askPage),
+};
+// Escape answers NO and closes only the ask: the row editor behind still has the caret.
+await askPage.keyboard.press("Escape");
+await askPage.waitForTimeout(120);
+const askAfterEscape = { open: (await askLook(askPage)).open, deletes: await askCount("delete_node"), active: await askActive(askPage) };
+// Cancel answers NO, and pressing it never takes the caret.
+await askDelete();
+await askPage.waitForTimeout(150);
+await askPage.click("[data-ask-cancel]");
+await askPage.waitForTimeout(150);
+const askAfterCancel = { open: (await askLook(askPage)).open, deletes: await askCount("delete_node"), active: await askActive(askPage) };
+// The scrim answers NO too (a press AND release on it).
+await askDelete();
+await askPage.waitForTimeout(150);
+await askPage.mouse.click(6, 6);
+await askPage.waitForTimeout(150);
+const askAfterScrim = { open: (await askLook(askPage)).open, deletes: await askCount("delete_node") };
+// Delete answers YES: exactly one delete.
+await askDelete();
+await askPage.waitForTimeout(150);
+await askPage.click("[data-ask-confirm]");
+await askPage.waitForTimeout(200);
+const askAfterConfirm = { open: (await askLook(askPage)).open, deletes: await askCount("delete_node"), args: await askPage.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "delete_node").map((c) => c.args)) };
+// M2: while it is up, a paste and a cut — what the iPadOS menu bar's Edit ▸ Paste and Cut
+// send, with no key before them — change nothing behind it. The row editor commits both
+// itself (onPaste / onCut), so they are swallowed in capture like the keys.
+await askPage.locator(".node-row", { hasText: "Keep the caret here" }).locator(".node-text-wrap").click();
+await askPage.waitForTimeout(120);
+await askDelete();
+await askPage.waitForTimeout(150);
+const askClipSetTexts = await askCount("set_text");
+const askClip = await askPage.evaluate(() => {
+  const ed = document.querySelector(".node-editor");
+  // A selection for the cut to take (a collapsed one cuts nothing either way).
+  const r = document.createRange();
+  r.selectNodeContents(ed);
+  getSelection().removeAllRanges();
+  getSelection().addRange(r);
+  const fire = (type) => {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", "PASTED BEHIND THE ASK");
+    const ev = new ClipboardEvent(type, { clipboardData: dt, bubbles: true, cancelable: true, composed: true });
+    ed.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  };
+  return { paste: fire("paste"), cut: fire("cut") };
+});
+await askPage.waitForTimeout(150);
+const askAfterClip = {
+  ...askClip,
+  setTexts: (await askCount("set_text")) - askClipSetTexts,
+  text: await askPage.evaluate(() => document.querySelector(".node-editor")?.textContent ?? null),
+  still: (await askLook(askPage)).open,
+};
+await askPage.keyboard.press("Escape");
+await askPage.waitForTimeout(500);
+// M1: a double click on an answer — its first press answers, and its second is caught for a
+// moment instead of landing on the outline where the dialog was. Every mousedown is
+// recorded by what it hit.
+await askPage.evaluate(() => {
+  window.__PF_QA_DOWNS = [];
+  window.addEventListener(
+    "mousedown",
+    (e) => {
+      const t = e.target instanceof Element ? e.target : null;
+      window.__PF_QA_DOWNS.push(!t ? null : t.closest("[data-ask-guard]") ? "guard" : t.closest("[data-modal-backdrop]") ? "ask" : t.closest(".node-row") ? "row" : "outline");
+    },
+    true,
+  );
+});
+const askDbl = async (sel) => {
+  await askDelete();
+  await askPage.waitForTimeout(150);
+  const box = await askPage.locator(sel).boundingBox();
+  const n = await askPage.evaluate(() => {
+    window.__PF_QA_DOWNS.length = 0;
+    return window.__PF_QA_CALLS.length;
+  });
+  await askPage.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+  await askPage.waitForTimeout(150);
+  const guardUp = await askPage.evaluate(() => !!document.querySelector("[data-ask-guard]"));
+  await askPage.waitForTimeout(450);
+  return {
+    downs: await askPage.evaluate(() => window.__PF_QA_DOWNS.slice()),
+    calls: await askPage.evaluate((k) => window.__PF_QA_CALLS.slice(k).map((c) => c.cmd).filter((c) => !c.startsWith("plugin:")), n),
+    open: (await askLook(askPage)).open,
+    guardUp,
+    guardGone: await askPage.evaluate(() => !document.querySelector("[data-ask-guard]")),
+    active: await askActive(askPage),
+  };
+};
+const askDblDelete = await askDbl("[data-ask-confirm]");
+// (A confirmed delete moves the outline's focus itself; for Cancel the caret must stay.)
+await askPage.locator(".node-row", { hasText: "Keep the caret here" }).locator(".node-text-wrap").click();
+await askPage.waitForTimeout(120);
+const askDblCancel = await askDbl("[data-ask-cancel]");
+
+// The template sheet: its Discard is the Confirm Modal; Escape over the sheet closes only
+// the ask (attack-p2-1 M2's twin of Q2.42).
+const askOpenSheet = () =>
+  askPage.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "edit-New-Feature-Discuss-Plan" }));
+await askOpenSheet();
+await askPage.waitForSelector(".tpl-sheet");
+await askPage.locator(".tpl-name").click();
+await askPage.keyboard.press("End");
+await askPage.keyboard.type(" (edited)");
+await askPage.keyboard.press("Escape");
+await askPage.waitForTimeout(150);
+const askDiscardLook = await askLook(askPage);
+await askPage.screenshot({ path: `${OUT}/shell-ask-discard.png` });
+// M2: …and the template DRAFT behind the Discard ask takes no paste either.
+const askDraftPaste = await askPage.evaluate(async () => {
+  const ed = document.querySelector(".tpl-editor");
+  const before = ed.textContent;
+  const dt = new DataTransfer();
+  dt.setData("text/plain", "PASTED BEHIND THE ASK");
+  ed.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true, composed: true }));
+  // The editor re-renders from its draft: read it after React has.
+  await new Promise((r) => setTimeout(r, 100));
+  return { same: ed.textContent === before, pasted: ed.textContent.includes("PASTED BEHIND THE ASK") };
+});
+await askPage.keyboard.press("Escape");
+await askPage.waitForTimeout(150);
+const askDiscardEscape = { ask: (await askLook(askPage)).open, sheet: (await askPage.locator(".tpl-sheet").count()) === 1 };
+await askPage.keyboard.press("Escape");
+await askPage.waitForTimeout(150);
+const askDiscardAgain = (await askLook(askPage)).open;
+await askPage.click("[data-ask-confirm]");
+await askPage.waitForTimeout(150);
+const askDiscarded = { ask: (await askLook(askPage)).open, sheet: (await askPage.locator(".tpl-sheet").count()) === 1 };
+
+// The template's Delete — nothing undoes it — is a HOLD.
+await askOpenSheet();
+await askPage.waitForSelector(".tpl-sheet");
+await askPage.locator(".tpl-btn-danger").click();
+await askPage.waitForTimeout(150);
+const askHoldLook = await askLook(askPage);
+await askPage.screenshot({ path: `${OUT}/shell-ask-hold.png` });
+// P2: its Cancel wears the instant-in / fade-out hover (the house 200ms).
+const askHoldCancel = askPage.locator("[data-ask-cancel]");
+const askHoldCancelHover = { rest: await askHoldCancel.evaluate((el) => getComputedStyle(el).transitionDuration) };
+await askHoldCancel.hover();
+askHoldCancelHover.hover = await askHoldCancel.evaluate((el) => getComputedStyle(el).transitionDuration);
+askHoldCancelHover.bg = await askHoldCancel.evaluate((el) => getComputedStyle(el).backgroundColor);
+await askPage.mouse.move(4, 4);
+askHoldCancelHover.left = await askHoldCancel.evaluate((el) => getComputedStyle(el).transitionDuration);
+// A quick click on it deletes nothing and reveals the hint.
+await askPage.locator("button.sds-hold").click();
+await askPage.waitForTimeout(150);
+const askHoldClick = { look: await askLook(askPage), deletes: await askCount("delete_prompt_template") };
+// Held, then dragged off it before the countdown ends: cancelled (with no pointer capture,
+// leaving the button is the drag-away cancel).
+const askHoldBox = await askPage.locator("button.sds-hold").boundingBox();
+const askHoldAt = { x: askHoldBox.x + askHoldBox.width / 2, y: askHoldBox.y + askHoldBox.height / 2 };
+await askPage.mouse.move(askHoldAt.x, askHoldAt.y);
+await askPage.mouse.down();
+await askPage.waitForTimeout(600);
+await askPage.mouse.move(askHoldAt.x, askHoldAt.y - askHoldBox.height * 2, { steps: 4 });
+await askPage.waitForTimeout(3000);
+await askPage.mouse.up();
+await askPage.waitForTimeout(150);
+const askHoldDragged = { look: await askLook(askPage), deletes: await askCount("delete_prompt_template") };
+// Held to the end: deleted, once, and the sheet closes.
+await askPage.mouse.move(askHoldAt.x, askHoldAt.y);
+await askPage.mouse.down();
+await askPage.waitForTimeout(1300);
+const askHoldMid = (await askLook(askPage)).hold;
+await askPage.waitForTimeout(2000);
+await askPage.mouse.up();
+await askPage.waitForTimeout(200);
+const askHoldDone = {
+  ask: (await askLook(askPage)).open,
+  deletes: await askPage.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "delete_prompt_template").map((c) => c.args.id)),
+  sheet: (await askPage.locator(".tpl-sheet").count()) === 1,
+};
+// T0 (the ask half of attack-p2-0 M2): the ask rides ⌘+/⌘− like the menus. Seven ⌘+ take the
+// font to 21, scale 1.5 — 24px to the em, which a 1024 window does not cap — so every size the
+// confirms have at scale 1 is half as big again. Each confirm is read at that size.
+for (let i = 0; i < 7; i++) await askPage.keyboard.press("Meta+=");
+await askPage.waitForTimeout(150);
+/** The open ask's em, the dialog's width and max-width, and the window's width. */
+const askBox = () =>
+  askPage.evaluate(() => {
+    const scrim = document.querySelector("[data-modal-backdrop]");
+    const dlg = scrim?.querySelector('[role="dialog"]');
+    return dlg ? { em: getComputedStyle(scrim).fontSize, w: Math.round(dlg.getBoundingClientRect().width), maxW: getComputedStyle(dlg).maxWidth, iw: innerWidth } : null;
+  });
+await askDelete();
+await askPage.waitForTimeout(150);
+const askScaled = { del: { look: await askLook(askPage), box: await askBox() } };
+await askPage.keyboard.press("Escape");
+await askPage.waitForTimeout(500);
+await askOpenSheet();
+await askPage.waitForSelector(".tpl-sheet");
+await askPage.locator(".tpl-name").click();
+await askPage.keyboard.press("End");
+await askPage.keyboard.type(" (scaled)");
+await askPage.keyboard.press("Escape");
+await askPage.waitForTimeout(150);
+askScaled.discard = { look: await askLook(askPage), box: await askBox() };
+await askPage.click("[data-ask-confirm]");
+await askPage.waitForTimeout(500);
+await askOpenSheet();
+await askPage.waitForSelector(".tpl-sheet");
+await askPage.locator(".tpl-btn-danger").click();
+await askPage.waitForTimeout(150);
+askScaled.hold = { look: await askLook(askPage), box: await askBox() };
+await askPage.keyboard.press("Escape");
+await askPage.waitForTimeout(500);
+await askPage.keyboard.press("Meta+0");
+await askPage.waitForTimeout(150);
+const askPluginCalls = await askCount("plugin:dialog|message");
+await askPage.close();
+// The desktop control: the same delete asks the native alert, and no in-app ask exists.
+const askDesk = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+askDesk.on("pageerror", (e) => errors.push(String(e)));
+await askDesk.addInitScript(tauriStub, { rev: 1, nodes: ASK_NODES, canUndo: false, canRedo: false });
+await askDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await askDesk.waitForSelector(".node-row", { timeout: 15000 });
+await askDesk.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "ak1" }));
+await askDesk.waitForTimeout(200);
+const askDesktop = await askDesk.evaluate(() => ({
+  asked: (window.__PF_QA_DIALOGS ?? []).length,
+  inApp: !!document.querySelector("[data-modal-backdrop]"),
+  deletes: window.__PF_QA_CALLS.filter((c) => c.cmd === "delete_node").length,
+}));
+await askDesk.close();
+const askEqualPads = (look) => look.buttons.length > 0 && look.buttons.every((x) => new Set(x.pad).size === 1);
+const askEqualInsets = (look) => look.buttons.every((x) => Math.max(...x.insets) - Math.min(...x.insets) <= 1);
+
+// ---- 14b · the in-app menus (Phase 2 C5a): the SPARC Design System's Row Actions Menu ----
+// On mobile the ⋯ and Templates menus are in-app, following the SPARC Design System's Row
+// Actions Menu, their rows from the same model the Mac's NSMenus use (served from
+// `menus_fixture.json`). One menu per window (MenuHost), opened from a button or from the
+// point of a two-finger click; sized in em off the chrome's scale (attack-p2-0 M2); hover
+// instant in, a 200 ms fade out (PromptFlow's house rule, Q12); iPadOS's fake (−1, −1)
+// presses ignored (attack-p2-1 M1); a Copy written INSIDE the click (attack-p2-0 M4).
+const MENU_TEMPLATES = [
+  { id: "New-Feature-Discuss-Plan", name: "New Feature: Discuss & Plan", body: "# New Feature: Discuss & Plan\n\n- one" },
+  { id: "Other", name: "Other", body: "other" },
+];
+const MENU_NODES = [
+  node("mb1", null, 0, "A bullet", "bulletPoint"),
+  node("mb2", null, 1024, "Copy me", "bulletPoint"),
+  node("mb2c", "mb2", 0, "and my child", "bulletPoint"),
+  // "prompt" in bold, so the prompt's Copy Markdown and Copy Raw write different texts (T1).
+  node("mp1", null, 2048, "A prompt with children", "promptDraft", { boldRanges: [2, 6] }),
+  node("mp1c", "mp1", 0, "the prompt's child", "bulletPoint"),
+  node("mp2", null, 3072, "", "promptDraft"),
+  node("ml1", null, 4096, "", "line"),
+  node("mbig", null, 5120, "Ten below", "bulletPoint"),
+  ...Array.from({ length: 10 }, (_, i) => node(`mbig${i}`, "mbig", i * 1024, `Below ${i}`, "bulletPoint")),
+];
+const MENU_SNAPSHOT = { rev: 1, nodes: MENU_NODES, canUndo: false, canRedo: false, templates: MENU_TEMPLATES };
+const mpg = await shellPage(MENU_SNAPSHOT);
+await mpg.waitForTimeout(250);
+// From here every answer arrives in a later task, as real IPC does.
+await mpg.evaluate(() => { window.__PF_QA_ASYNC_IPC = true; });
+// A writeText spy that records whether the write happened WHILE a click was dispatching:
+// `window.event` is set only while a listener runs, so a write after any await reads
+// undefined there (attack-p2-0 M4 — the bubble-listener depth count could not fail).
+await mpg.evaluate(() => {
+  window.__PF_QA_CLIP = [];
+  const clip = {
+    writeText: (text) => {
+      window.__PF_QA_CLIP.push({ text, inClick: window.event?.type === "click" });
+      return Promise.resolve();
+    },
+  };
+  Object.defineProperty(navigator, "clipboard", { value: clip, configurable: true });
+  // Whether the page's own handlers prevented each contextmenu, read after them (bubble).
+  window.__PF_QA_CTX = [];
+  window.addEventListener("contextmenu", (e) => window.__PF_QA_CTX.push(e.defaultPrevented));
+});
+const menuCalls = (cmd) => mpg.evaluate((c) => window.__PF_QA_CALLS.filter((x) => x.cmd === c).map((x) => x.args ?? null), cmd);
+const menuRow = (id) => mpg.locator(`.node-row[data-node-id="${id}"]`);
+const menuBtn = (id) => menuRow(id).locator('.row-action[aria-label="Node menu"]').first();
+const menuSettle = () => mpg.waitForTimeout(200);
+/** The open menu as drawn: its rows in order (a divider as "—"), each row's tone and box,
+ * the panel's surface, the tail, and what is focused. */
+const menuLook = (pg) =>
+  pg.evaluate(() => {
+    const panel = document.querySelector("[data-row-actions-menu]");
+    const a = document.activeElement;
+    const active = { editor: !!a?.classList?.contains("node-editor"), node: a?.closest?.(".node-row")?.dataset.nodeId ?? null };
+    if (!panel) return { open: false, active };
+    const rows = [];
+    for (const el of panel.querySelectorAll('[role="menuitem"], [data-row-actions-divider]')) {
+      rows.push(el.hasAttribute("data-row-actions-divider") ? "—" : el.textContent);
+    }
+    const items = [...panel.querySelectorAll('[role="menuitem"]')];
+    const it = items[0];
+    const lab = it.querySelector(".ram-label");
+    const ics = getComputedStyle(it);
+    const ir = it.getBoundingClientRect();
+    // The label's CONTENT box (its trimmed cap band): its `py-1 -my-1` clip headroom is
+    // padding on a box with no fill, which the ink never reaches.
+    const lcs = getComputedStyle(lab);
+    const lb = lab.getBoundingClientRect();
+    const lr = { top: lb.top + parseFloat(lcs.paddingTop), bottom: lb.bottom - parseFloat(lcs.paddingBottom) };
+    const pcs = getComputedStyle(panel);
+    const pr = panel.getBoundingClientRect();
+    const tail = panel.querySelector(".popover-tail")?.getBoundingClientRect() ?? null;
+    const scroller = getComputedStyle(panel.querySelector(".ram-scroller"));
+    return {
+      open: true,
+      side: panel.getAttribute("data-row-actions-menu"),
+      rows,
+      tones: items.map((x) => [...x.classList].find((c) => c.startsWith("ram-tone-"))),
+      colors: items.map((x) => getComputedStyle(x).color),
+      rect: { left: pr.left, right: pr.right, top: pr.top, bottom: pr.bottom, width: pr.width },
+      font: pcs.fontSize,
+      border: pcs.borderTopWidth,
+      outline: pcs.outlineStyle,
+      fill: pcs.backgroundColor,
+      ariaHidden: panel.getAttribute("aria-hidden"),
+      pointer: pcs.pointerEvents,
+      tail: tail && { cx: tail.left + tail.width / 2, top: tail.top, bottom: tail.bottom },
+      itemPad: [ics.paddingTop, ics.paddingRight, ics.paddingBottom, ics.paddingLeft],
+      itemH: ir.height,
+      labelH: lr.bottom - lr.top,
+      labelFont: getComputedStyle(lab).fontSize,
+      labelInsets: [lr.top - ir.top, lr.bottom - ir.bottom].map((v) => Math.round(v * 10) / 10),
+      scrollerPad: [scroller.paddingTop, scroller.paddingRight, scroller.paddingBottom, scroller.paddingLeft],
+      active,
+    };
+  });
+/** Click an open menu's item; a menu that is not there is a FAILED check below, not a stall. */
+const menuClickItem = async (label) => {
+  await mpg.locator('[data-row-actions-menu] [role="menuitem"]', { hasText: label }).first().click({ timeout: 3000 }).catch(() => {});
+  await menuSettle();
+};
+
+// Q2.24: a bullet's ⋯.
+await menuBtn("mb1").click();
+await menuSettle();
+const mBullet = await menuLook(mpg);
+const mBulletSpec = await menuCalls("row_menu_spec");
+const mBulletNative = (await menuCalls("popup_row_menu")).length;
+await mpg.screenshot({ path: `${OUT}/shell-menu-row.png` });
+// Q2.34: a second click on the same ⋯ closes it.
+await menuBtn("mb1").click();
+await menuSettle();
+const mToggled = (await menuLook(mpg)).open;
+// Q2.25 / Q2.26: a prompt with children and two templates; a line.
+await menuBtn("mp1").click();
+await menuSettle();
+const mPrompt = await menuLook(mpg);
+await mpg.keyboard.press("Escape");
+await menuSettle();
+await menuRow("ml1").hover();
+// A divider's actions open between its handle and its rule (--divider-actions-dur): let
+// them finish opening before pressing one.
+await mpg.waitForTimeout(300);
+await menuBtn("ml1").click();
+await menuSettle();
+const mLine = await menuLook(mpg);
+await mpg.keyboard.press("Escape");
+await menuSettle();
+// Q2.27: Templates.
+const mTplBtn = mpg.locator('.topbar-right .bar-btn[aria-label="Templates"]');
+const mTplRect = await mTplBtn.boundingBox();
+await mTplBtn.click();
+await menuSettle();
+const mTpl = await menuLook(mpg);
+const mTplCalls = { spec: (await menuCalls("templates_menu_spec")).length, native: (await menuCalls("popup_templates_menu")).length };
+await mpg.screenshot({ path: `${OUT}/shell-menu-templates.png` });
+// "New Template…" opens the editor; Escape closes the clean sheet.
+await menuClickItem("New Template…");
+const mTplOpened = await mpg.evaluate(() => document.querySelector("#tpl-sheet-title")?.textContent ?? null);
+await mpg.keyboard.press("Escape");
+await menuSettle();
+
+// Q2.39 / Q2.40: the look and the hover, on the bullet's menu.
+await menuBtn("mb1").click();
+await menuSettle();
+const mItem = mpg.locator('[data-row-actions-menu] [role="menuitem"]').first();
+const mRest = await mItem.evaluate((el) => ({ dur: getComputedStyle(el).transitionDuration, bg: getComputedStyle(el).backgroundColor }));
+await mItem.hover();
+const mHover = await mItem.evaluate((el) => ({ dur: getComputedStyle(el).transitionDuration, bg: getComputedStyle(el).backgroundColor }));
+await mpg.locator('[data-row-actions-menu] [role="menuitem"]').nth(1).hover();
+const mLeft = await mItem.evaluate((el) => ({ dur: getComputedStyle(el).transitionDuration }));
+await mpg.emulateMedia({ reducedMotion: "reduce" });
+const mReduced = await mItem.evaluate((el) => getComputedStyle(el).transitionDuration);
+await mItem.hover();
+const mReducedHover = await mItem.evaluate((el) => getComputedStyle(el).backgroundColor);
+await mpg.emulateMedia({ reducedMotion: "no-preference" });
+await mpg.keyboard.press("Escape");
+await menuSettle();
+
+// Attack-p2-1 M1: iPadOS's fake (−1, −1) press on <html> neither closes an open menu nor —
+// while an editor has the caret — takes it; the next click on an item still runs.
+await menuRow("mb1").locator(".node-text-wrap").click();
+// The caret to the end of the row (End scrolls on macOS's WebKit rather than moving it).
+await mpg.evaluate(() => {
+  const r = document.createRange();
+  r.selectNodeContents(document.querySelector(".node-editor"));
+  r.collapse(false);
+  getSelection().removeAllRanges();
+  getSelection().addRange(r);
+});
+await menuSettle();
+await menuBtn("mb2").click();
+await menuSettle();
+const mPhantom = await mpg.evaluate(() => {
+  const html = document.documentElement;
+  const at = { bubbles: true, cancelable: true, composed: true, clientX: -1, clientY: -1, button: 0, buttons: 1 };
+  const down = new PointerEvent("pointerdown", { ...at, pointerType: "mouse", pointerId: 1, isPrimary: true });
+  html.dispatchEvent(down);
+  const md = new MouseEvent("mousedown", at);
+  html.dispatchEvent(md);
+  html.dispatchEvent(new PointerEvent("pointerup", { ...at, buttons: 0, pointerType: "mouse", pointerId: 1, isPrimary: true }));
+  html.dispatchEvent(new MouseEvent("mouseup", { ...at, buttons: 0 }));
+  return { pointerPrevented: down.defaultPrevented, mousePrevented: md.defaultPrevented };
+});
+await menuSettle();
+const mAfterPhantom = await menuLook(mpg);
+// Q2.29: "Copy" writes the subtree INSIDE the item's click.
+await menuClickItem("Copy");
+const mCopied = await mpg.evaluate(() => window.__PF_QA_CLIP.slice());
+const mAfterCopy = await menuLook(mpg);
+// …and so does each of a prompt's three copies (T1) — Copy Markdown, Copy Raw and Copy
+// Subtree, PromptFlow's core use — each its own case in performRowMenuAction, each reopened.
+const mPromptCopies = [];
+for (const label of ["Copy Markdown", "Copy Raw", "Copy Subtree"]) {
+  await menuBtn("mp1").click();
+  await menuSettle();
+  const k = await mpg.evaluate(() => window.__PF_QA_CLIP.length);
+  await menuClickItem(label);
+  mPromptCopies.push(await mpg.evaluate((k) => window.__PF_QA_CLIP.slice(k), k));
+}
+
+// Q2.31 / Q2.33: Escape closes the menu (inert and hidden while it goes), and reaches no row
+// handler — the caret stays in its row, its text whole.
+await menuBtn("mb2").click();
+await menuSettle();
+const mEscBefore = await mpg.evaluate(() => document.querySelector(".node-editor")?.textContent ?? null);
+await mpg.keyboard.press("Escape");
+const mClosing = await menuLook(mpg);
+await menuSettle();
+const mAfterEsc = { look: await menuLook(mpg), text: await mpg.evaluate(() => document.querySelector(".node-editor")?.textContent ?? null) };
+// Q2.38: any other key closes it and goes on to the editor.
+await menuBtn("mb2").click();
+await menuSettle();
+await mpg.keyboard.type("q");
+await menuSettle();
+const mAfterKey = { look: await menuLook(mpg), text: await mpg.evaluate(() => document.querySelector(".node-editor")?.textContent ?? null) };
+// Q2.32: an outside press, a scroll of the outline, a resize — each closes it.
+await menuBtn("mb2").click();
+await menuSettle();
+await mpg.mouse.click(512, 22);
+await menuSettle();
+const mOutside = (await menuLook(mpg)).open;
+await menuBtn("mb2").click();
+await menuSettle();
+await mpg.evaluate(() => document.querySelector(".outline-scroll").dispatchEvent(new Event("scroll")));
+await menuSettle();
+const mScrolled = (await menuLook(mpg)).open;
+await menuBtn("mb2").click();
+await menuSettle();
+await mpg.setViewportSize({ width: 1000, height: 1366 });
+await menuSettle();
+const mResized = (await menuLook(mpg)).open;
+await mpg.setViewportSize({ width: 1024, height: 1366 });
+await menuSettle();
+
+// Q2.35 / Q2.36: the two-finger click. On a row's text: that row's menu, its tail on the
+// click's x, the system menu prevented — and the caret, in another row, stays.
+await menuRow("mb1").locator(".node-text-wrap").click();
+await menuSettle();
+const mCtxTarget = await menuRow("mp1").locator(".node-text-wrap").boundingBox();
+const mCtxAt = { x: mCtxTarget.x + 30, y: mCtxTarget.y + mCtxTarget.height / 2 };
+await mpg.mouse.click(mCtxAt.x, mCtxAt.y, { button: "right" });
+await menuSettle();
+const mCtx = { look: await menuLook(mpg), prevented: await mpg.evaluate(() => window.__PF_QA_CTX.at(-1)), spec: (await menuCalls("row_menu_spec")).at(-1) };
+await mpg.screenshot({ path: `${OUT}/shell-menu-context.png` });
+await mpg.keyboard.press("Escape");
+await menuSettle();
+// Inside the live editor: left to the system's edit menu.
+const mEdBox = await mpg.locator(".node-editor").boundingBox();
+await mpg.mouse.click(mEdBox.x + 10, mEdBox.y + mEdBox.height / 2, { button: "right" });
+await menuSettle();
+const mCtxEditor = { open: (await menuLook(mpg)).open, prevented: await mpg.evaluate(() => window.__PF_QA_CTX.at(-1)) };
+await mpg.mouse.click(512, 22);
+await menuSettle();
+// Q2.37: with a node selection live, a two-finger click ends it as the menu opens; Escape
+// then closes the menu and nothing else.
+await menuRow("mb1").locator(".node-text-wrap").click();
+await menuRow("mb2").locator(".node-text-wrap").click({ modifiers: ["Shift"] });
+await menuSettle();
+const mSelBefore = await mpg.evaluate(() => document.querySelectorAll(".node-row.selected").length);
+await mpg.mouse.click(mCtxAt.x, mCtxAt.y, { button: "right" });
+await menuSettle();
+const mSelAtOpen = { open: (await menuLook(mpg)).open, selected: await mpg.evaluate(() => document.querySelectorAll(".node-row.selected").length) };
+const mCallsBeforeEsc = await mpg.evaluate(() => window.__PF_QA_CALLS.length);
+await mpg.keyboard.press("Escape");
+await menuSettle();
+const mSelEsc = { open: (await menuLook(mpg)).open, calls: (await mpg.evaluate(() => window.__PF_QA_CALLS.length)) - mCallsBeforeEsc };
+
+// Q2.28: an EMPTY prompt, the caret in it: ⋯ → a template fills it, and the prune never
+// fires (the item's mousedown keeps the caret).
+await menuRow("mp2").locator(".prompt-panel").click({ position: { x: 200, y: 12 } });
+await menuSettle();
+await menuBtn("mp2").click();
+await menuSettle();
+const mEmptyMenu = await menuLook(mpg);
+await menuClickItem("New Feature: Discuss & Plan");
+await mpg.waitForTimeout(150);
+const mApplied = {
+  apply: await menuCalls("apply_prompt_template"),
+  deletes: (await menuCalls("delete_node")).length,
+  editor: await mpg.evaluate(() => !!document.querySelector('.node-row[data-node-id="mp2"] .node-editor')),
+};
+// Q2.30: ⋯ ▸ Delete on 10+ nested asks in-app; Cancel deletes nothing; Delete deletes once.
+await menuBtn("mbig").click();
+await menuSettle();
+await menuClickItem("Delete");
+const mAsk = await mpg.evaluate(() => document.querySelector('[data-modal-backdrop] [role="dialog"]') ? document.querySelector(".sds-confirm-text:last-of-type")?.textContent ?? "" : null);
+await mpg.click("[data-ask-cancel]");
+await menuSettle();
+const mAskCancel = (await menuCalls("delete_node")).length;
+await menuBtn("mbig").click();
+await menuSettle();
+await menuClickItem("Delete");
+await mpg.click("[data-ask-confirm]");
+await menuSettle();
+const mAskDone = (await menuCalls("delete_node")).map((x) => x.node);
+
+// M2: the menus ride ⌘+/⌘− — at scale 1.5 the panel is 312 wide, its rows padded 12px.
+for (let i = 0; i < 7; i++) await mpg.keyboard.press("Meta+=");
+await menuSettle();
+await menuBtn("mb1").click();
+await menuSettle();
+const mScaled = await menuLook(mpg);
+await mpg.keyboard.press("Escape");
+await mTplBtn.click();
+await menuSettle();
+const mScaledTpl = await menuLook(mpg);
+await mpg.keyboard.press("Escape");
+await mpg.keyboard.press("Meta+0");
+await menuSettle();
+
+// Attack-p2-1 M1 for the sync popover: the fake press does not close it either.
+await mpg.locator(".sync-indicator").click();
+await menuSettle();
+const mPopOpen = await mpg.evaluate(() => !!document.querySelector(".sync-pop"));
+await mpg.evaluate(() => {
+  const at = { bubbles: true, cancelable: true, composed: true, clientX: -1, clientY: -1, button: 0, buttons: 1 };
+  document.documentElement.dispatchEvent(new PointerEvent("pointerdown", { ...at, pointerType: "mouse", pointerId: 1, isPrimary: true }));
+});
+await menuSettle();
+const mPopAfterPhantom = await mpg.evaluate(() => !!document.querySelector(".sync-pop:not([aria-hidden])"));
+await mpg.keyboard.press("Escape");
+await menuSettle();
+const mNative = { row: (await menuCalls("popup_row_menu")).length, tpl: (await menuCalls("popup_templates_menu")).length };
+
+// M4 (attack-p2-1 m7): the rows come from the store, whose lock a pull can hold. With the
+// answer held back 600ms: the user's next press elsewhere, a key, a scroll, or a second
+// press on the same ⋯ CANCELS the open — no menu ever appears, late, over what they did
+// next; untouched, the panel shows a "Loading…" row after 150ms and the rows fill that SAME
+// panel when they come. Every panel that ever appears is recorded.
+await mpg.evaluate(() => {
+  window.__PF_QA_PANELS = 0;
+  new MutationObserver((ms) => {
+    for (const m of ms) for (const n of m.addedNodes) if (n instanceof Element && n.matches("[data-row-actions-menu]")) window.__PF_QA_PANELS++;
+  }).observe(document.body, { childList: true });
+  window.__PF_QA_MENU_DELAY = 600;
+});
+const mPanels = () => mpg.evaluate(() => window.__PF_QA_PANELS);
+const mWaitOut = () => mpg.waitForTimeout(900);
+// Presses by point, read beforehand: a locator click waits on actionability first, which
+// can outlast the 150ms before "Loading…" shows.
+const mCentre = async (loc) => {
+  const r = await loc.boundingBox();
+  return [r.x + r.width / 2, r.y + r.height / 2];
+};
+const mB1 = await mCentre(menuBtn("mb1"));
+const mT2 = await mCentre(menuRow("mb2").locator(".node-text-wrap"));
+// A press on another row's text 60ms after the tap.
+let mP0 = await mPanels();
+await mpg.mouse.click(...mB1);
+await mpg.waitForTimeout(60);
+await mpg.mouse.click(...mT2);
+await mWaitOut();
+const mPendPress = { panels: (await mPanels()) - mP0, look: await menuLook(mpg) };
+// A key (nothing focused): "q".
+await mpg.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null));
+mP0 = await mPanels();
+await mpg.mouse.click(...mB1);
+await mpg.waitForTimeout(60);
+await mpg.keyboard.press("q");
+await mWaitOut();
+const mPendKey = (await mPanels()) - mP0;
+// A scroll of the outline.
+mP0 = await mPanels();
+await mpg.mouse.click(...mB1);
+await mpg.waitForTimeout(60);
+await mpg.evaluate(() => document.querySelector(".outline-scroll").dispatchEvent(new Event("scroll")));
+await mWaitOut();
+const mPendScroll = (await mPanels()) - mP0;
+// A second press on the same ⋯ before anything showed.
+mP0 = await mPanels();
+await mpg.mouse.click(...mB1);
+await mpg.waitForTimeout(60);
+await mpg.mouse.click(...mB1);
+await mWaitOut();
+const mPendTwice = (await mPanels()) - mP0;
+// Untouched: "Loading…" at 300ms, the rows at 900 in the same panel.
+mP0 = await mPanels();
+await menuBtn("mb1").click();
+await mpg.waitForTimeout(300);
+const mLoading = await mpg.evaluate(() => {
+  const p = document.querySelector("[data-row-actions-menu]");
+  window.__PF_QA_LOADING_PANEL = p;
+  return p ? { rows: [...p.querySelectorAll('[role="menuitem"]')].map((x) => [x.textContent, x.getAttribute("aria-disabled"), x.getAttribute("data-row-action-disabled")]) } : null;
+});
+await mpg.waitForTimeout(600);
+const mFilled = { look: await menuLook(mpg), same: await mpg.evaluate(() => window.__PF_QA_LOADING_PANEL?.isConnected === true && document.querySelector("[data-row-actions-menu]") === window.__PF_QA_LOADING_PANEL), panels: (await mPanels()) - mP0 };
+await mpg.keyboard.press("Escape");
+await menuSettle();
+// …and a press elsewhere while it shows "Loading…" closes it: no rows arrive later.
+mP0 = await mPanels();
+await menuBtn("mb1").click();
+await mpg.waitForTimeout(300);
+await menuRow("mb2").locator(".node-text-wrap").click();
+await mWaitOut();
+const mPendShown = { panels: (await mPanels()) - mP0, look: await menuLook(mpg) };
+await mpg.evaluate(() => {
+  window.__PF_QA_MENU_DELAY = 0;
+});
+
+// M3: on mobile a row's contextmenu is prevented, so WebKit keeps tracking the chord and a
+// LEFT press made while the right is held can arrive with no pointerdown — a pointermove
+// (`button` 0, `buttons` 3) and the compat mousedown, measured in a fresh page; whether it
+// does depends on the page's history, so the shape is dispatched as measured. The open menu
+// closes on that mousedown too; nothing is prevented.
+await mpg.mouse.click(mCtxAt.x, mCtxAt.y, { button: "right" });
+await menuSettle();
+const mChordOpen = (await menuLook(mpg)).open;
+const mChordPress = await mpg.evaluate(() => {
+  const t = document.querySelector('.node-row[data-node-id="mbig"] .node-text-wrap');
+  const r = t.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, composed: true, clientX: r.left + 20, clientY: r.top + r.height / 2, button: 0, buttons: 3 };
+  t.dispatchEvent(new PointerEvent("pointermove", { ...at, pointerType: "mouse", pointerId: 1, isPrimary: true }));
+  const md = new MouseEvent("mousedown", at);
+  t.dispatchEvent(md);
+  return { prevented: md.defaultPrevented };
+});
+await menuSettle();
+const mChord = { opened: mChordOpen, after: (await menuLook(mpg)).open, ...mChordPress };
+await mpg.evaluate(() => {
+  const t = document.querySelector('.node-row[data-node-id="mbig"] .node-text-wrap');
+  t.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, composed: true, button: 0, buttons: 2 }));
+});
+await menuSettle();
+
+// M5: a row menu whose node is deleted (a sync, an undo, another window) closes.
+await menuBtn("mb1").click();
+await menuSettle();
+const mDelOpen = (await menuLook(mpg)).open;
+await mpg.evaluate(() => window.__PF_QA_DELTA([{ type: "delete", id: "mb1" }]));
+await menuSettle();
+const mDeleted = { opened: mDelOpen, after: (await menuLook(mpg)).open };
+
+// m8 (attack-p2-1): the ⋯ and the Templates button say they open a menu, and whether THEIRS is
+// open; a menu opened from the KEYBOARD — Enter on its focused trigger — takes focus onto its
+// first item, ↓ / ↑ / Tab / ⇧Tab / Home / End walk the items (round the ends, never onto a
+// divider) and reach nothing behind, Enter runs the focused one, and Escape closes it with
+// focus back on its trigger. Opened by a click, it takes no focus (Q2.24 onwards).
+const mAria = () =>
+  mpg.evaluate(() => {
+    const at = (b) => (b ? [b.getAttribute("aria-haspopup"), b.getAttribute("aria-expanded")] : null);
+    return {
+      row: at(document.querySelector('.node-row[data-node-id="mb2"] .row-action[aria-label="Node menu"]')),
+      other: at(document.querySelector('.node-row[data-node-id="mp1"] .row-action[aria-label="Node menu"]')),
+      tpl: at(document.querySelector('.topbar-right .bar-btn[aria-label="Templates"]')),
+    };
+  });
+/** What has focus: a menu item by its label, else the element's aria-label or tag. */
+const mFocus = () =>
+  mpg.evaluate(() => {
+    const a = document.activeElement;
+    return a?.getAttribute("role") === "menuitem" ? a.textContent : (a?.getAttribute("aria-label") ?? a?.tagName ?? null);
+  });
+const mOutlineCalls = () => mpg.evaluate(() => window.__PF_QA_CALLS.filter((c) => !c.cmd.startsWith("plugin:") && !c.cmd.endsWith("_spec")).length);
+const mKb = { rest: await mAria(), before: await mFocus() };
+await menuBtn("mb2").click();
+await menuSettle();
+mKb.clicked = { aria: await mAria(), focus: await mFocus() };
+await mpg.keyboard.press("Escape");
+await menuSettle();
+mKb.closed = await mAria();
+await mTplBtn.focus();
+await mpg.keyboard.press("Enter");
+await menuSettle();
+mKb.tpl = { aria: await mAria(), focus: await mFocus() };
+const mCallsBeforeWalk = await mOutlineCalls();
+mKb.walk = [];
+for (const k of ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp", "Home", "End", "Tab", "Shift+Tab"]) {
+  await mpg.keyboard.press(k);
+  mKb.walk.push(await mFocus());
+}
+mKb.walkCalls = (await mOutlineCalls()) - mCallsBeforeWalk;
+mKb.walkOpen = (await menuLook(mpg)).open;
+await mpg.keyboard.press("Escape");
+await menuSettle();
+mKb.escaped = { open: (await menuLook(mpg)).open, focus: await mFocus(), aria: await mAria() };
+await mpg.keyboard.press("Enter");
+await menuSettle();
+await mpg.keyboard.press("End");
+await mpg.keyboard.press("Enter");
+await menuSettle();
+mKb.ran = { sheet: await mpg.evaluate(() => document.querySelector("#tpl-sheet-title")?.textContent ?? null), open: (await menuLook(mpg)).open };
+await mpg.keyboard.press("Escape");
+await menuSettle();
+await menuBtn("mb2").focus();
+await mpg.keyboard.press("Enter");
+await menuSettle();
+mKb.row = { aria: await mAria(), focus: await mFocus() };
+await mpg.keyboard.press("Escape");
+await menuSettle();
+mKb.rowBack = await mFocus();
+await mpg.close();
+
+// Q2.41 (D): the desktop keeps its native menus; no in-app menu ever, and a right-click
+// opens nothing.
+const mDesk = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+mDesk.on("pageerror", (e) => errors.push(String(e)));
+await mDesk.addInitScript(tauriStub, MENU_SNAPSHOT);
+await mDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await mDesk.waitForSelector(".node-row", { timeout: 15000 });
+await mDesk.waitForTimeout(200);
+await mDesk.evaluate(() => {
+  window.__PF_QA_CTX = [];
+  window.addEventListener("contextmenu", (e) => window.__PF_QA_CTX.push(e.defaultPrevented));
+});
+const mDeskBtn = mDesk.locator('.node-row[data-node-id="mb1"] .row-action[aria-label="Node menu"]').first();
+const mDeskBtnRect = await mDeskBtn.boundingBox();
+await mDeskBtn.click();
+const mDeskTpl = mDesk.locator('.topbar-right .bar-btn[aria-label="Templates"]');
+const mDeskTplRect = await mDeskTpl.boundingBox();
+await mDeskTpl.click();
+const mDeskTxt = await mDesk.locator('.node-row[data-node-id="mp1"] .node-text-wrap').boundingBox();
+await mDesk.mouse.click(mDeskTxt.x + 20, mDeskTxt.y + mDeskTxt.height / 2, { button: "right" });
+await mDesk.waitForTimeout(200);
+const mDesktop = await mDesk.evaluate(() => ({
+  row: window.__PF_QA_CALLS.filter((c) => c.cmd === "popup_row_menu").map((c) => c.args),
+  tpl: window.__PF_QA_CALLS.filter((c) => c.cmd === "popup_templates_menu").map((c) => c.args),
+  specs: window.__PF_QA_CALLS.filter((c) => c.cmd === "row_menu_spec" || c.cmd === "templates_menu_spec").length,
+  inApp: !!document.querySelector("[data-row-actions-menu]"),
+  ctxPrevented: window.__PF_QA_CTX.at(-1) ?? null,
+  // m8 is mobile's: the desktop's triggers carry neither attribute, as before.
+  aria: [...document.querySelectorAll('.row-action[aria-label="Node menu"], .topbar-right .bar-btn[aria-label="Templates"]')].filter((b) => b.hasAttribute("aria-haspopup") || b.hasAttribute("aria-expanded")).length,
+}));
+await mDesk.close();
+const mRowsOf = (look) => JSON.stringify(look.rows);
+const mEq = (a, b) => Math.abs(a - b) <= 0.6;
+
+// ---- 14b · ⌘Z on mobile (Phase 2 C6) ------------------------------------------------------
+// The iPad's menu-bar Undo / Redo carry NO key equivalent (platform/ios.rs), so ⌘Z and ⇧⌘Z
+// stay the page's: with nothing focused they reach App.tsx and undo / redo the store, as
+// on the Mac (Q2.45). The menu itself is native — the cargo pins and the simulator hold it.
+const zPage = await shellPage(SNAPSHOT);
+await zPage.waitForTimeout(200);
+await zPage.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null));
+await zPage.keyboard.press("Meta+z");
+await zPage.waitForTimeout(80);
+await zPage.keyboard.press("Meta+Shift+z");
+await zPage.waitForTimeout(80);
+const zKeys = await zPage.evaluate(() => ({
+  undo: window.__PF_QA_CALLS.filter((c) => c.cmd === "undo").length,
+  redo: window.__PF_QA_CALLS.filter((c) => c.cmd === "redo").length,
+  focused: document.activeElement?.tagName ?? null,
+}));
+await zPage.close();
+// M2: the iPad menu bar's Edit ▸ Undo / Redo come to the page (`menu-undo-redo`, from
+// platform/ios.rs) and run the store's undo — but never behind a question or the template
+// sheet, where they would change the outline the user cannot see.
+const zmPage = await shellPage({ rev: 1, nodes: ASK_NODES, canUndo: false, canRedo: false });
+await zmPage.waitForTimeout(200);
+const zmCounts = () => zmPage.evaluate(() => ({ undo: window.__PF_QA_CALLS.filter((c) => c.cmd === "undo").length, redo: window.__PF_QA_CALLS.filter((c) => c.cmd === "redo").length }));
+const zmMenu = async (which) => {
+  await zmPage.evaluate((w) => window.__PF_QA_EVENT("menu-undo-redo", w), which);
+  await zmPage.waitForTimeout(120);
+};
+await zmMenu("undo");
+await zmMenu("redo");
+const zmFree = await zmCounts();
+await zmPage.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "ak1" }));
+await zmPage.waitForSelector("[data-modal-backdrop]");
+await zmMenu("undo");
+await zmMenu("redo");
+const zmAsk = await zmCounts();
+await zmPage.keyboard.press("Escape");
+await zmPage.waitForTimeout(500);
+await zmPage.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+await zmPage.waitForSelector(".tpl-sheet");
+await zmMenu("undo");
+await zmMenu("redo");
+const zmSheet = await zmCounts();
+await zmPage.keyboard.press("Escape");
+await zmPage.waitForTimeout(300);
+await zmMenu("undo");
+const zmAfter = { ...(await zmCounts()), sheet: (await zmPage.locator(".tpl-sheet").count()) === 1 };
+await zmPage.close();
+
+// ---- 14b · the TopBar on mobile (Phase 2 C7) ----------------------------------------------
+// No traffic lights and no window to drag on mobile (2.4): the strip's left inset is its
+// right one, 14px, or the iPadOS window controls' measured footprint (`window_chrome_insets`
+// → `--pf-wc-left`, asked at load and again once a resize settles — attack-p2-1 m6); no drag
+// region anywhere; a press on the bare strip — and on the template sheet's, which covers it
+// (attack-p2-1 m10) — keeps the caret, as drag.js's mousedown does on the Mac; the focus
+// button names the PANE and draws the dock it is in. The desktop keeps all of its own.
+const TB_NODES = [
+  node("tb1", null, 0, "Some text", "bulletPoint"),
+  node("tb2", null, 1024, "", "bulletPoint"),
+  node("tb3", null, 2048, "More text", "bulletPoint"),
+];
+const TB_SNAPSHOT = { rev: 1, nodes: TB_NODES, canUndo: false, canRedo: false };
+const tbCount = (pg, cmd) => pg.evaluate((c) => window.__PF_QA_CALLS.filter((x) => x.cmd === c).length, cmd);
+/** The strip as laid out: its computed side padding, ‹'s left edge, the drag regions on the
+ * page, `--pf-wc-left`, and the focus button's names and glyph (the filled rect's size). */
+const tbLook = (pg) =>
+  pg.evaluate(() => {
+    const bar = document.querySelector(".topbar");
+    const cs = getComputedStyle(bar);
+    const back = document.querySelector(".topbar-left .bar-btn");
+    const focus = document.querySelector('.topbar-right .bar-btn[aria-pressed]');
+    const fill = focus?.querySelector('rect[fill="currentColor"]');
+    return {
+      padLeft: cs.paddingLeft,
+      padRight: cs.paddingRight,
+      backLeft: back.getBoundingClientRect().left,
+      dragRegions: document.querySelectorAll("[data-tauri-drag-region]").length,
+      barDrag: bar.getAttribute("data-tauri-drag-region"),
+      stripDrag: document.querySelector(".tpl-drag-strip")?.getAttribute("data-tauri-drag-region") ?? null,
+      wcLeft: document.documentElement.style.getPropertyValue("--pf-wc-left"),
+      focus: focus
+        ? { label: focus.getAttribute("aria-label"), title: focus.getAttribute("title"), glyph: fill ? `${fill.getAttribute("width")}x${fill.getAttribute("height")}` : null }
+        : null,
+    };
+  });
+const tbActive = (pg) =>
+  pg.evaluate(() => {
+    const a = document.activeElement;
+    return { cls: a?.className ?? null, node: a?.closest?.(".node-row")?.getAttribute("data-node-id") ?? null };
+  });
+
+// Q2.6, Q2.8, Q2.11: no controls measured — 14px both sides; no drag region; the focus
+// button names the pane and, at 1024 (a sidebar), draws the sidebar.
+const tbPage = await shellPage(TB_SNAPSHOT);
+await tbPage.waitForTimeout(200);
+const tbPlain = await tbLook(tbPage);
+const tbAskedAtLoad = await tbCount(tbPage, "window_chrome_insets");
+await tbPage.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+await tbPage.waitForTimeout(350);
+const tbOpen = await tbLook(tbPage);
+// Q2.9: the caret in an EMPTY row (a blur would prune it), a press on the bare strip: the
+// caret stays, nothing is pruned, no window drag is asked for.
+await tbPage.locator('.node-row[data-node-id="tb2"]').click({ position: { x: 200, y: 10 } });
+await tbPage.waitForTimeout(120);
+const tbCaretBefore = await tbActive(tbPage);
+const tbBarRect = await tbPage.locator(".topbar-center").boundingBox();
+await tbPage.mouse.click(tbBarRect.x + tbBarRect.width / 2, tbBarRect.y + tbBarRect.height / 2);
+await tbPage.waitForTimeout(150);
+const tbAfterBar = { active: await tbActive(tbPage), deletes: await tbCount(tbPage, "delete_node") };
+// …and the template sheet's strip, over a template field with the caret in it.
+await tbPage.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+await tbPage.waitForSelector(".tpl-sheet");
+await tbPage.waitForTimeout(200);
+await tbPage.locator(".tpl-name").click();
+await tbPage.waitForTimeout(100);
+const tbSheet = await tbLook(tbPage);
+const tbStripBefore = await tbActive(tbPage);
+const tbStripRect = await tbPage.locator(".tpl-drag-strip").boundingBox();
+await tbPage.mouse.click(tbStripRect.x + tbStripRect.width / 2, tbStripRect.y + tbStripRect.height / 2);
+await tbPage.waitForTimeout(150);
+const tbAfterStrip = { active: await tbActive(tbPage), sheet: (await tbPage.locator(".tpl-sheet").count()) === 1 };
+await tbPage.close();
+
+// Q2.7: the controls measured at 72px — the strip clears them, ‹ starts past them; a resize
+// asks again ONCE it settles (a burst of three asks once), and the new answer lands.
+const tbWcPage = await shellPage(TB_SNAPSHOT, {
+  init: () => {
+    window.__PF_QA_WC = { left: 72, top_overlap: 20, raw: [0, 24, 72, 44] };
+  },
+});
+await tbWcPage.waitForTimeout(200);
+const tbWc = await tbLook(tbWcPage);
+await tbWcPage.screenshot({ path: `${OUT}/shell-topbar-wc72.png`, clip: { x: 0, y: 0, width: 400, height: 44 } });
+const tbWcAsked = await tbCount(tbWcPage, "window_chrome_insets");
+await tbWcPage.evaluate(() => {
+  window.__PF_QA_WC = { left: 0, top_overlap: 0, raw: [0, 24, 0, 24] };
+});
+await tbWcPage.setViewportSize({ width: 1000, height: 1366 });
+await tbWcPage.setViewportSize({ width: 980, height: 1366 });
+await tbWcPage.setViewportSize({ width: 960, height: 1366 });
+const tbWcMidBurst = await tbCount(tbWcPage, "window_chrome_insets");
+await tbWcPage.waitForTimeout(400);
+const tbWcAfter = { asked: await tbCount(tbWcPage, "window_chrome_insets"), look: await tbLook(tbWcPage) };
+await tbWcPage.close();
+
+// Q2.10, Q2.8 (D): the desktop keeps its 84px for the traffic lights, its deep drag region,
+// the template sheet strip's region, its focus button's words and the sidebar glyph, and
+// never asks for the window controls.
+const tbDesk = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+tbDesk.on("pageerror", (e) => errors.push(String(e)));
+await tbDesk.addInitScript(tauriStub, TB_SNAPSHOT);
+await tbDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await tbDesk.waitForSelector(".node-row", { timeout: 15000 });
+await tbDesk.waitForTimeout(200);
+const tbDeskLook = await tbLook(tbDesk);
+await tbDesk.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+await tbDesk.waitForSelector(".tpl-sheet");
+await tbDesk.waitForTimeout(150);
+const tbDeskSheet = await tbLook(tbDesk);
+const tbDeskAsked = await tbCount(tbDesk, "window_chrome_insets");
+await tbDesk.close();
+
+// ---- 14b · the focus pane placed by width (Phase 2 C8) -------------------------------------
+// On mobile the window's WIDTH places the focus pane (2.5): a sidebar from 700 CSS px up
+// (the default 280 + the outline's 420 floor), the top strip below it, an iPhone always the
+// strip — live as the window is resized, never persisted, never switched by hand (no ★, no
+// switcher, whatever `pf.focusDockSwitcher` says). The sidebar never squeezes the outline
+// under 420. The pane's padding is ONE value, 18px, on both docks and on the desktop too
+// (Q11, Ryan's equal-padding rule): its rows' outer half-gaps reach back into it, so the ink
+// sits 18px in from every edge and every row box stays where the pane's gestures measure it.
+const PL_NODES = placePinned([
+  node("pl1", null, 0, "Pinned one", "checkbox", { isHighlighted: true }),
+  node("pl2", null, 1024, "Pinned two", "checkbox", { isHighlighted: true }),
+  node("pl3", null, 2048, "Keep the caret here", "bulletPoint"),
+]);
+const PL_SNAPSHOT = { rev: 1, nodes: PL_NODES, canUndo: false, canRedo: false };
+/** The dock as laid out: the body's class, the shell's box and state, the outline's box, the
+ * focus button, and the pane's computed padding with its rows' (or empty line's) box offsets
+ * from the pane's padding box — first box's top, last box's bottom, the content's left. */
+const plLook = (pg) =>
+  pg.evaluate(() => {
+    const r1 = (v) => Math.round(v * 10) / 10;
+    const body = document.querySelector(".app-body");
+    const shell = document.querySelector(".focus-pane-shell");
+    const pane = document.querySelector(".focus-pane");
+    const sr = shell.getBoundingClientRect();
+    const or = document.querySelector(".outline-scroll").getBoundingClientRect();
+    const tr = document.querySelector(".topbar").getBoundingClientRect();
+    const pb = pane.getBoundingClientRect();
+    const pcs = getComputedStyle(pane);
+    // The pane's PADDING box: its border (the strip's bottom rule, the sidebar's right one)
+    // is not padding.
+    const pr = {
+      top: pb.top + parseFloat(pcs.borderTopWidth),
+      bottom: pb.bottom - parseFloat(pcs.borderBottomWidth),
+      left: pb.left + parseFloat(pcs.borderLeftWidth),
+    };
+    const items = [...pane.querySelectorAll(".focus-row, .focus-empty")];
+    const first = items[0]?.getBoundingClientRect();
+    const last = items.at(-1)?.getBoundingClientRect();
+    const firstPadTop = items[0] ? parseFloat(getComputedStyle(items[0]).paddingTop) : 0;
+    const lastPadBottom = items.at(-1) ? parseFloat(getComputedStyle(items.at(-1)).paddingBottom) : 0;
+    const btn = document.querySelector('.topbar-right .bar-btn[aria-pressed]');
+    const fill = btn?.querySelector('rect[fill="currentColor"]');
+    const a = document.activeElement;
+    return {
+      sidebar: body.classList.contains("sidebar"),
+      open: shell.classList.contains("open"),
+      noAnim: shell.classList.contains("no-anim"),
+      shell: { left: r1(sr.left), top: r1(sr.top), w: r1(sr.width), h: r1(sr.height), bottom: r1(sr.bottom) },
+      body: { top: r1(body.getBoundingClientRect().top), h: r1(body.getBoundingClientRect().height) },
+      outline: { left: r1(or.left), top: r1(or.top), w: r1(or.width) },
+      topbarBottom: r1(tr.bottom),
+      glyph: fill ? `${fill.getAttribute("width")}x${fill.getAttribute("height")}` : null,
+      button: btn ? { label: btn.getAttribute("aria-label"), title: btn.getAttribute("title") } : null,
+      stars: [...document.querySelectorAll(".topbar button")].filter((x) => x.textContent.includes("★")).length,
+      switchers: document.querySelectorAll('button[aria-label="Switch focus pane layout"]').length,
+      panePad: [pcs.paddingTop, pcs.paddingRight, pcs.paddingBottom, pcs.paddingLeft],
+      // Row BOX edges from the pane's border box, and the CONTENT (ink) edges: the first
+      // box's content top, the last's content bottom, and the content's left.
+      firstBoxTop: first ? r1(first.top - pr.top) : null,
+      lastBoxBottom: last ? r1(pr.bottom - last.bottom) : null,
+      inkTop: first ? r1(first.top + firstPadTop - pr.top) : null,
+      inkBottom: last ? r1(pr.bottom - (last.bottom - lastPadBottom)) : null,
+      inkLeft: first ? r1(first.left - pr.left) : null,
+      rows: items.length,
+      editorRow: a?.classList?.contains("node-editor") ? a.closest(".node-row")?.getAttribute("data-node-id") ?? null : null,
+    };
+  });
+/** Every `.no-anim` the shell wears from now on, as the class list changes. */
+const plWatchNoAnim = (pg) =>
+  pg.evaluate(() => {
+    window.__PF_QA_NOANIM = [];
+    const shell = document.querySelector(".focus-pane-shell");
+    new MutationObserver(() => window.__PF_QA_NOANIM.push(shell.classList.contains("no-anim"))).observe(shell, { attributes: true, attributeFilter: ["class"] });
+  });
+const plResize = async (pg, width, height = 1366) => {
+  await pg.setViewportSize({ width, height });
+  await shellFrames(pg);
+};
+
+// Q2.12: regular at 1024 — the sidebar, 280 wide, the outline beside it at 280.
+const plPage = await shellPage(PL_SNAPSHOT);
+await plPage.waitForTimeout(200);
+const plRest = await plLook(plPage);
+await plPage.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+await plPage.waitForTimeout(450);
+const plWide = await plLook(plPage);
+await plPage.screenshot({ path: `${OUT}/shell-dock-1024.png` });
+await plPage.locator('.node-row[data-node-id="pl3"] .node-text-wrap').click();
+await plPage.waitForTimeout(120);
+const plCaret = (await plLook(plPage)).editorRow;
+// Q2.13, Q2.11: compact at 699 — the strip, under the TopBar, the outline under it; the
+// switch frame without transitions; the button draws the strip.
+await plWatchNoAnim(plPage);
+await plResize(plPage, 699);
+const plNarrow = await plLook(plPage);
+const plNoAnimSeen = await plPage.evaluate(() => window.__PF_QA_NOANIM.slice());
+await shellFrames(plPage);
+const plNoAnimAfter = (await plLook(plPage)).noAnim;
+await plPage.screenshot({ path: `${OUT}/shell-dock-699.png` });
+// Q2.14: the ±1 boundary, live.
+await plResize(plPage, 700);
+const plAt700 = await plLook(plPage);
+await plResize(plPage, 699);
+const plAt699 = await plLook(plPage);
+// Q2.15: back to regular — the sidebar, still open, the caret where it was.
+await plResize(plPage, 1024);
+await plPage.waitForTimeout(300);
+const plBack = await plLook(plPage);
+const plStored = await plPage.evaluate(() =>
+  Object.keys(localStorage)
+    .filter((k) => k.startsWith("pf.win.") || k === "pf.lastWindowState")
+    .map((k) => JSON.parse(localStorage.getItem(k) ?? "{}")),
+);
+await plPage.close();
+
+// Q2.16: mobile ignores the switcher key AND a persisted top dock: a sidebar at 1024, no ★,
+// no switcher.
+const plSwitcher = await shellPage(PL_SNAPSHOT, {
+  init: () => {
+    localStorage.setItem("pf.focusDockSwitcher", "1");
+    localStorage.setItem("pf.win.main", JSON.stringify({
+      collapsed: [], hideCompleted: false, fontSize: 16, drill: null,
+      focusPaneExpanded: true, focusPaneLayout: "top", focusSidebarWidth: 280, focusTopHeight: "auto",
+    }));
+  },
+});
+await plSwitcher.waitForTimeout(450);
+const plSw = await plLook(plSwitcher);
+await plSwitcher.close();
+
+// Q2.17: an iPhone is the strip at any width — here with nothing pinned, the empty line
+// inset 18px on all four sides like a row.
+const plPhone = await shellPage({ rev: 1, nodes: [node("pe1", null, 0, "Nothing pinned", "bulletPoint")], canUndo: false, canRedo: false }, { width: 1100, height: 800, idiom: "phone" });
+await plPhone.waitForTimeout(200);
+await plPhone.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+await plPhone.waitForTimeout(450);
+const plPh = await plLook(plPhone);
+await plPhone.close();
+
+// Q2.19: a sidebar persisted 640 wide in a 760 window keeps the outline at 420 (and at 700,
+// the 280 that is left); the cap is mobile's.
+const plCap = await shellPage(PL_SNAPSHOT, {
+  width: 760,
+  height: 1000,
+  init: () => {
+    localStorage.setItem("pf.win.main", JSON.stringify({
+      collapsed: [], hideCompleted: false, fontSize: 16, drill: null,
+      focusPaneExpanded: true, focusPaneLayout: "sidebar", focusSidebarWidth: 640, focusTopHeight: "auto",
+    }));
+  },
+});
+await plCap.waitForTimeout(450);
+const plCap760 = await plLook(plCap);
+await plResize(plCap, 700, 1000);
+const plCap700 = await plLook(plCap);
+await plResize(plCap, 1600, 1000);
+const plCap1600 = await plLook(plCap);
+await plCap.close();
+
+// Q2.18 (D): the desktop at 700 wide is the sidebar, as ever; its pane padded 18px all
+// round, its rows where they always were.
+const plDesk = await b.newPage({ viewport: { width: 700, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+plDesk.on("pageerror", (e) => errors.push(String(e)));
+await plDesk.addInitScript(tauriStub, PL_SNAPSHOT);
+await plDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await plDesk.waitForSelector(".node-row", { timeout: 15000 });
+await plDesk.waitForTimeout(200);
+await plDesk.locator('.topbar-right .bar-btn[aria-label="Focus sidebar"]').click();
+await plDesk.waitForTimeout(450);
+const plD = await plLook(plDesk);
+const plDeskStored = await plDesk.evaluate(() => JSON.parse(localStorage.getItem("pf.win.main") ?? "{}").focusPaneLayout ?? null);
+await plDesk.close();
+
+// ---- 14b · Settings on mobile (Phase 2 C9) -----------------------------------------------
+// Mobile's Settings are UI Style and Sync only (2.6): no Data section (export and import go
+// through the Mac, the Mac is the only archiver) and no Background dim (there is no glass
+// for its wash to dim). The panel stays inside a narrow window. The desktop keeps all three
+// sections and the dim. (The data commands themselves are unregistered on mobile —
+// `desktop_only_commands_are_not_registered_on_mobile`.)
+/** The open Settings panel: its section titles, the UI Style rows' names, any range input,
+ * any data action, and its rect against the viewport. */
+const stLook = (pg) =>
+  pg.evaluate(() => {
+    const panel = document.querySelector(".settings-panel");
+    if (!panel) return { open: false };
+    const r = panel.getBoundingClientRect();
+    const uiRows = [];
+    let section = null;
+    for (const el of panel.children) {
+      if (el.classList.contains("settings-section")) section = el.textContent.trim();
+      else if (section === "UI Style" && el.classList.contains("settings-row")) uiRows.push(el.querySelector("span")?.textContent.trim() ?? null);
+    }
+    return {
+      open: true,
+      sections: [...panel.querySelectorAll(".settings-section")].map((x) => x.textContent.trim()),
+      uiRows,
+      ranges: panel.querySelectorAll('input[type="range"]').length,
+      dataActions: [...panel.querySelectorAll("button")].map((x) => x.textContent.trim()).filter((t) => /^(Export|Import|Clear Completed|Reveal)/.test(t)),
+      rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
+      inside: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight,
+    };
+  });
+const stOpen = async (pg) => {
+  await pg.locator('.topbar-right .bar-btn[title="Settings"]').click();
+  await pg.waitForSelector(".settings-panel");
+  await pg.waitForTimeout(150);
+  return stLook(pg);
+};
+// Q2.21: the iPad at 1024.
+const stPage = await shellPage(TB_SNAPSHOT);
+await stPage.waitForTimeout(200);
+const stMobile = await stOpen(stPage);
+await stPage.screenshot({ path: `${OUT}/shell-settings-1024.png` });
+// Q2.22: a narrow window — 600×900, and a Slide Over-wide 375×812 (attack-p2-1 m9) — keeps
+// the whole panel on screen.
+await stPage.setViewportSize({ width: 600, height: 900 });
+await shellFrames(stPage);
+const stAt600 = await stLook(stPage);
+await stPage.setViewportSize({ width: 375, height: 812 });
+await shellFrames(stPage);
+const stAt375 = await stLook(stPage);
+await stPage.screenshot({ path: `${OUT}/shell-settings-375.png` });
+await stPage.close();
+// Q2.23 (D): the desktop keeps UI Style, Data and Sync, and the dim.
+const stDesk = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+stDesk.on("pageerror", (e) => errors.push(String(e)));
+await stDesk.addInitScript(tauriStub, TB_SNAPSHOT);
+await stDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await stDesk.waitForSelector(".node-row", { timeout: 15000 });
+await stDesk.waitForTimeout(200);
+const stD = await stOpen(stDesk);
+await stDesk.close();
+
+// ---- 14b · the top strip's cap on mobile (Phase 2 C10) --------------------------------------
+// The strip's height cap on the SAME basis as FocusPane's drag clamp (2.7): 0.6 × the body
+// under the 44px TopBar, not 60vh of the window — so a content-fit strip with many pins
+// stops exactly where a drag would. Only the strip: the mobile SIDEBAR stays the body's full
+// height (attack-p2-0 M1), and the desktop keeps 60vh in its (switcher-only) strip.
+const VH_NODES = placePinned(Array.from({ length: 14 }, (_, i) => node(`vh${i}`, null, i * 1024, `Pinned ${i}`, "checkbox", { isHighlighted: true })));
+const VH_SNAPSHOT = { rev: 1, nodes: VH_NODES, canUndo: false, canRedo: false };
+const VH_OPEN = () => {
+  localStorage.setItem("pf.win.main", JSON.stringify({
+    collapsed: [], hideCompleted: false, fontSize: 16, drill: null,
+    focusPaneExpanded: true, focusPaneLayout: "top", focusSidebarWidth: 280, focusTopHeight: "auto",
+  }));
+};
+/** The shell's computed cap and box against the body, with the window's height. */
+const vhLook = (pg) =>
+  pg.evaluate(() => {
+    const shell = document.querySelector(".focus-pane-shell");
+    const body = document.querySelector(".app-body");
+    return {
+      sidebar: body.classList.contains("sidebar"),
+      open: shell.classList.contains("open"),
+      maxH: getComputedStyle(shell).maxHeight,
+      h: shell.getBoundingClientRect().height,
+      bodyH: body.getBoundingClientRect().height,
+      innerH: innerHeight,
+    };
+  });
+const vhCap = (l) => 0.6 * (l.innerH - 44);
+const vhPx = (v) => parseFloat(v);
+// Q2.20: the strip at 699×1366 and 699×800 — the cap is 0.6 × (window − 44), and fourteen
+// pins fill it to exactly that.
+const vhPage = await shellPage(VH_SNAPSHOT, { width: 699, height: 1366, init: VH_OPEN });
+await vhPage.waitForTimeout(450);
+const vhTall = await vhLook(vhPage);
+await vhPage.setViewportSize({ width: 699, height: 800 });
+await shellFrames(vhPage);
+await vhPage.waitForTimeout(100);
+const vhShort = await vhLook(vhPage);
+await vhPage.screenshot({ path: `${OUT}/shell-strip-699x800.png` });
+// attack-p2-0 M1: a SIDEBAR on mobile is the body's full height, uncapped — at 1024×1366
+// and at a short 1032×700.
+await vhPage.setViewportSize({ width: 1024, height: 1366 });
+await shellFrames(vhPage);
+await vhPage.waitForTimeout(100);
+const vhSideTall = await vhLook(vhPage);
+await vhPage.setViewportSize({ width: 1032, height: 700 });
+await shellFrames(vhPage);
+await vhPage.waitForTimeout(100);
+const vhSideShort = await vhLook(vhPage);
+await vhPage.close();
+// Q2.20 (D): the desktop's strip (switcher on) keeps 60vh of the window; its sidebar, none.
+const vhDesk = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+vhDesk.on("pageerror", (e) => errors.push(String(e)));
+await vhDesk.addInitScript(tauriStub, VH_SNAPSHOT);
+await vhDesk.addInitScript(() => localStorage.setItem("pf.focusDockSwitcher", "1"));
+await vhDesk.addInitScript(VH_OPEN);
+await vhDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await vhDesk.waitForSelector(".node-row", { timeout: 15000 });
+await vhDesk.waitForTimeout(450);
+const vhD = await vhLook(vhDesk);
+await vhDesk.close();
+const vhDeskSide = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+vhDeskSide.on("pageerror", (e) => errors.push(String(e)));
+await vhDeskSide.addInitScript(tauriStub, VH_SNAPSHOT);
+await vhDeskSide.addInitScript(VH_OPEN);
+await vhDeskSide.goto(URL_, { waitUntil: "domcontentloaded" });
+await vhDeskSide.waitForSelector(".node-row", { timeout: 15000 });
+await vhDeskSide.waitForTimeout(450);
+const vhDS = await vhLook(vhDeskSide);
+await vhDeskSide.close();
+
+// ---- 14b · ⌘N on mobile (Phase 2 C11) ------------------------------------------------------
+// The app is one window on mobile (2.8): ⌘N is absent — no new_window (it is not even
+// registered there), no menu item carrying it (the iPad menu bar's new-scene group is
+// removed), and the page gives it no meaning of its own. With the caret in a row and with
+// nothing focused, it makes no node, types nothing and asks for no window (Q2.43).
+const nPage = await shellPage(TB_SNAPSHOT);
+await nPage.waitForTimeout(200);
+const N_MAKERS = ["new_window", "commit_new_node", "append_root", "append_child", "insert_sibling_after", "insert_new_node_relative"];
+const nLook = () =>
+  nPage.evaluate((makers) => ({
+    makers: window.__PF_QA_CALLS.filter((c) => makers.includes(c.cmd)).map((c) => c.cmd),
+    rows: document.querySelectorAll(".node-row").length,
+    setTexts: window.__PF_QA_CALLS.filter((c) => c.cmd === "set_text").length,
+    editorText: document.querySelector(".node-editor")?.textContent ?? null,
+  }), N_MAKERS);
+const nBefore = await nLook();
+await nPage.locator('.node-row[data-node-id="tb1"] .node-text-wrap').click();
+await nPage.waitForTimeout(120);
+await nPage.keyboard.press("Meta+n");
+await nPage.waitForTimeout(250);
+const nInRow = await nLook();
+await nPage.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null));
+await nPage.waitForTimeout(120);
+await nPage.keyboard.press("Meta+n");
+await nPage.waitForTimeout(250);
+const nNothing = await nLook();
+await nPage.close();
+
+// ---- 14b · the iPad-size sweep (Phase 2 C12) -----------------------------------------------
+// The rules above at the sizes an iPad's windows come in (2.9): the window widths measured
+// on Ryan's iPad at gate 1 (1600, 1239, 907 and 890 × 1148), the simulator's full screen in
+// portrait (1032×1376), one under the threshold (699×1148), a narrow window (600×900), one
+// as narrow as Slide Over with the window controls measured over the strip (375×812,
+// attack-p2-1 m9), an iPhone-idiom page (1100×800) and the desktop's control page
+// (1100×760). At each, with the pane open: the dock the width decides and the stamp that
+// says so, the outline's room beside or under the pane, nothing wider than the window, the
+// TopBar's insets and its three groups in order, the pane's equal padding, both in-app menus
+// and the ask kept inside the window, and Settings inside it. A shot of each:
+// shell-<w>x<h>.png (the 375 page's menu and ask too).
+const SW_NODES = placePinned([
+  node("sw1", null, 0, "Ship the iPad shell", "checkbox", { isHighlighted: true }),
+  node("sw2", null, 1024, "Tune the width threshold in the simulator", "checkbox", { isHighlighted: true }),
+  node("sw3", null, 2048, "Plan the next phase", "bulletPoint"),
+  node("sw3a", "sw3", 0, "Keyboard and caret parity on iPadOS", "bulletPoint"),
+  node("sw3b", "sw3", 1024, "Fingers on the outline", "checkbox"),
+  node("sw4", null, 3072, "Review the mobile shell against its spec and list what changed since the red team", "promptDraft"),
+  node("swl", null, 4096, "", "line"),
+  node("swbig", null, 5120, "A long list", "bulletPoint"),
+  ...Array.from({ length: 10 }, (_, i) => node(`swbig${i}`, "swbig", i * 1024, `Item ${i + 1}`, "bulletPoint")),
+]);
+const SW_SNAPSHOT = { rev: 1, nodes: SW_NODES, canUndo: false, canRedo: false, templates: MENU_TEMPLATES };
+const SW_SIZES = [
+  { w: 1600, h: 1148 },
+  { w: 1239, h: 1148 },
+  { w: 907, h: 1148 },
+  { w: 890, h: 1148 },
+  { w: 1032, h: 1376 },
+  { w: 699, h: 1148 },
+  { w: 600, h: 900 },
+  { w: 375, h: 812, wc: 72 },
+  { w: 1100, h: 800, idiom: "phone" },
+];
+/** The page as laid out: the stamps, the dock and the outline's box, the page's scroll
+ * width, the TopBar's insets and its groups' edges, and the pane's padding. */
+const swLook = (pg) =>
+  pg.evaluate(() => {
+    const r1 = (v) => Math.round(v * 10) / 10;
+    const box = (el) => {
+      const r = el.getBoundingClientRect();
+      return { left: r1(r.left), top: r1(r.top), right: r1(r.right), bottom: r1(r.bottom), w: r1(r.width), h: r1(r.height) };
+    };
+    const bar = document.querySelector(".topbar");
+    const bcs = getComputedStyle(bar);
+    const pcs = getComputedStyle(document.querySelector(".focus-pane"));
+    const d = document.documentElement.dataset;
+    return {
+      iw: innerWidth,
+      ih: innerHeight,
+      width: d.width ?? null,
+      idiom: d.idiom ?? null,
+      platform: d.platform ?? null,
+      sidebar: document.querySelector(".app-body").classList.contains("sidebar"),
+      open: document.querySelector(".focus-pane-shell").classList.contains("open"),
+      shell: box(document.querySelector(".focus-pane-shell")),
+      outline: box(document.querySelector(".outline-scroll")),
+      scrollW: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
+      bar: { ...box(bar), padLeft: bcs.paddingLeft, padRight: bcs.paddingRight },
+      left: box(document.querySelector(".topbar-left")),
+      center: box(document.querySelector(".topbar-center")),
+      right: box(document.querySelector(".topbar-right")),
+      // Every TopBar control's box: none may leave the window.
+      controls: [...bar.querySelectorAll("button")].map(box),
+      panePad: [pcs.paddingTop, pcs.paddingRight, pcs.paddingBottom, pcs.paddingLeft],
+    };
+  });
+/** The open ask's dialog box and its buttons' boxes, against the window. */
+const swAskBox = (pg) =>
+  pg.evaluate(() => {
+    const dlg = document.querySelector('[data-modal-backdrop] [role="dialog"]');
+    if (!dlg) return { open: false };
+    const inside = (r) => r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+    // Its answers (Cancel and the action), and every button it has (the header's ✕ too).
+    const answers = dlg.querySelectorAll("button.sds-btn, button.sds-btn-delete, button.sds-hold").length;
+    const buttons = [...dlg.querySelectorAll("button")].map((b) => b.getBoundingClientRect());
+    const r = dlg.getBoundingClientRect();
+    return { open: true, w: Math.round(r.width), inside: inside(r), answers, buttonsInside: buttons.every(inside) };
+  });
+const swInside = (rect, iw) => rect.left >= -0.5 && rect.right <= iw + 0.5;
+const swSweep = [];
+for (const sz of SW_SIZES) {
+  const pg = await shellPage(SW_SNAPSHOT, {
+    width: sz.w,
+    height: sz.h,
+    idiom: sz.idiom ?? "pad",
+    // The window controls over the strip, as Q2.7 measures them (only the 375 page has them).
+    init: sz.wc
+      ? () => {
+          window.__PF_QA_WC = { left: 72, top_overlap: 20, raw: [0, 24, 72, 44] };
+        }
+      : () => {},
+  });
+  await pg.waitForTimeout(200);
+  await pg.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+  await pg.waitForTimeout(450);
+  const look = await swLook(pg);
+  const name = `shell-${sz.w}x${sz.h}${sz.idiom === "phone" ? "-phone" : ""}`;
+  await pg.screenshot({ path: `${OUT}/${name}.png` });
+  // The Templates menu, from its TopBar button: inside the window, and pinned to the
+  // button's right edge wherever it fits.
+  const tplBtn = await pg.locator('.topbar-right .bar-btn[aria-label="Templates"]').boundingBox();
+  await pg.locator('.topbar-right .bar-btn[aria-label="Templates"]').click();
+  await pg.waitForTimeout(250);
+  const tpl = await menuLook(pg);
+  await pg.keyboard.press("Escape");
+  await pg.waitForTimeout(250);
+  // A row's ⋯: the bullet with children, its button at the row's right end.
+  await pg.locator('.node-row[data-node-id="sw3"] .row-action[aria-label="Node menu"]').first().click();
+  await pg.waitForTimeout(250);
+  const row = await menuLook(pg);
+  if (sz.w === 375) await pg.screenshot({ path: `${OUT}/shell-menu-375.png` });
+  await pg.keyboard.press("Escape");
+  await pg.waitForTimeout(250);
+  // The ask: ⋯ ▸ Delete on the long list (10 below it).
+  await pg.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "swbig" }));
+  await pg.waitForSelector("[data-modal-backdrop]", { timeout: 3000 }).catch(() => {});
+  await pg.waitForTimeout(250);
+  const ask = await swAskBox(pg);
+  if (sz.w === 375) await pg.screenshot({ path: `${OUT}/shell-ask-375.png` });
+  await pg.keyboard.press("Escape");
+  await pg.waitForTimeout(250);
+  const askGone = (await swAskBox(pg)).open === false;
+  const deletes = await pg.evaluate(() => window.__PF_QA_CALLS.filter((c) => c.cmd === "delete_node").length);
+  const settings = await stOpen(pg);
+  swSweep.push({ ...sz, look, tplBtn, tpl, row, ask, askGone, deletes, settings });
+  await pg.close();
+}
+// The desktop's control page: its sidebar by its own rule, 84px for the traffic lights, no
+// mobile stamp; Settings inside the window.
+const swDesk = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+swDesk.on("pageerror", (e) => errors.push(String(e)));
+await swDesk.addInitScript(tauriStub, SW_SNAPSHOT);
+await swDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await swDesk.waitForSelector(".node-row", { timeout: 15000 });
+await swDesk.waitForTimeout(200);
+await swDesk.locator('.topbar-right .bar-btn[aria-label="Focus sidebar"]').click();
+await swDesk.waitForTimeout(450);
+const swD = await swLook(swDesk);
+await swDesk.screenshot({ path: `${OUT}/shell-desktop-1100x760.png` });
+const swDSettings = await stOpen(swDesk);
+await swDesk.close();
+/** Does the sweep's page `s` take the dock its width decides (700 up the sidebar on an
+ * iPad; an iPhone always the strip)? */
+const swWantsSidebar = (s) => (s.idiom ?? "pad") === "pad" && s.w >= 700;
+// ---- 14b · the page's own height on mobile (found by the Phase 2 check in the simulator) ----
+// On iOS `100vh` is the WKWebView's FRAME, safe-area insets included — taller than the page
+// they leave (the simulator's full screen: 1376 over a 1324px page) — so a cap written in vh
+// measured the wrong height there. In Playwright the two agree, which is why Q2.20 could
+// not see it. Mobile keeps `--pf-vh` at innerHeight (lib/windowChrome.ts), before the first
+// render and in every resize, and the strip's cap and the template sheet read it. Here: the
+// variable at load and after a resize, then the page made shorter than 100vh, as iOS has it.
+const pvPage = await shellPage(VH_SNAPSHOT, { width: 699, height: 1366, init: VH_OPEN });
+await pvPage.waitForTimeout(450);
+const pvLook = (pg) =>
+  pg.evaluate(() => ({
+    pfVh: document.documentElement.style.getPropertyValue("--pf-vh"),
+    innerH: innerHeight,
+    maxH: getComputedStyle(document.querySelector(".focus-pane-shell")).maxHeight,
+    sheetH: document.querySelector(".tpl-sheet")?.getBoundingClientRect().height ?? null,
+    sheetEm: document.querySelector(".tpl-sheet") ? parseFloat(getComputedStyle(document.querySelector(".tpl-sheet")).fontSize) : null,
+  }));
+const pvLoad = await pvLook(pvPage);
+await pvPage.setViewportSize({ width: 699, height: 800 });
+await shellFrames(pvPage);
+const pvResized = await pvLook(pvPage);
+await pvPage.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+await pvPage.waitForSelector(".tpl-sheet");
+await pvPage.evaluate(() => document.documentElement.style.setProperty("--pf-vh", "500px"));
+await shellFrames(pvPage);
+const pvIos = await pvLook(pvPage);
+// V0: a resize can report a height the frame then leaves, with no resize after it (the
+// simulator's F8 fired its resize at 1344 and settled at 1324 ~20 ms later). The page reads
+// the height again a frame after the resize and once it has rested, so the later height
+// lands with no event of its own — as do the visible box's vars (--pf-vv-top / --pf-vv-h).
+const pvLate = await pvPage.evaluate(async () => {
+  const root = document.documentElement;
+  const vars = () => ({ vh: root.style.getPropertyValue("--pf-vh"), vvTop: root.style.getPropertyValue("--pf-vv-top"), vvH: root.style.getPropertyValue("--pf-vv-h") });
+  let h = 777;
+  Object.defineProperty(window, "innerHeight", { configurable: true, get: () => h });
+  window.dispatchEvent(new Event("resize"));
+  const atResize = vars();
+  h = 757;
+  await new Promise((r) => setTimeout(r, 400));
+  const after = vars();
+  const maxH = getComputedStyle(document.querySelector(".focus-pane-shell")).maxHeight;
+  delete window.innerHeight;
+  return { atResize, after, maxH, vvH: Math.round(visualViewport.height) };
+});
+await pvPage.close();
+const pvDesk = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+pvDesk.on("pageerror", (e) => errors.push(String(e)));
+await pvDesk.addInitScript(tauriStub, VH_SNAPSHOT);
+await pvDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await pvDesk.waitForSelector(".node-row", { timeout: 15000 });
+await pvDesk.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+await pvDesk.waitForSelector(".tpl-sheet");
+await pvDesk.waitForTimeout(150);
+const pvD = await pvLook(pvDesk);
+await pvDesk.close();
+
+// ---- 14b · the Settings gear on mobile (found in the Phase 2 check's shots) ---------------
+// iOS draws a bare ⚙ as the colour emoji — a metal cog among the TopBar's line icons — and its
+// text form (U+FE0E) came out smaller and lower than its neighbours (V5), so mobile DRAWS its
+// gear (caps.drawnGear): an SVG on the neighbours' 14-unit grid. Measured against the
+// Templates icon beside it: the same box, the same centre line, at the default font and at
+// ⌘+ (the TopBar's scale). The Mac keeps the bare U+2699 text it always had.
+const gearOf = (pg) =>
+  pg.evaluate(() => {
+    const btn = document.querySelector('.topbar .bar-btn[title="Settings"]');
+    const svg = btn?.querySelector("svg");
+    const nb = document.querySelector('.topbar .bar-btn[aria-label="Templates"] svg');
+    const box = (el) => {
+      const r = el.getBoundingClientRect();
+      return { w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10, cy: Math.round((r.top + r.height / 2) * 10) / 10, cx: Math.round((r.left + r.width / 2) * 10) / 10 };
+    };
+    return {
+      text: [...(btn?.textContent ?? "")].map((c) => c.codePointAt(0).toString(16)),
+      svg: svg ? { ...box(svg), stroke: getComputedStyle(svg.querySelector("path")).strokeWidth, color: getComputedStyle(svg).color } : null,
+      neighbour: nb ? { ...box(nb), color: getComputedStyle(nb).color } : null,
+      btn: btn ? box(btn) : null,
+    };
+  });
+const gearPage = await shellPage(TB_SNAPSHOT);
+const gearMobile = await gearOf(gearPage);
+await gearPage.locator(".topbar-right").screenshot({ path: `${OUT}/shell-topbar-gear.png` });
+for (let i = 0; i < 8; i++) await gearPage.keyboard.press("Meta+=");
+await gearPage.waitForTimeout(150);
+const gearMobileBig = await gearOf(gearPage);
+await gearPage.close();
+const gearDeskPage = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+gearDeskPage.on("pageerror", (e) => errors.push(String(e)));
+await gearDeskPage.addInitScript(tauriStub, TB_SNAPSHOT);
+await gearDeskPage.goto(URL_, { waitUntil: "domcontentloaded" });
+await gearDeskPage.waitForSelector(".node-row", { timeout: 15000 });
+const gearDesk = await gearOf(gearDeskPage);
+await gearDeskPage.close();
+
+// ---- 14b · the ask fits the window at any font (M0) ----------------------------------------
+// The ask is sized in em off the chrome's scale, which ⌘+ takes up to 2.2. In a narrow window
+// (Slide Over, an iPhone) that pushed Cancel off the dialog's start edge and the ✕ off its
+// end, leaving only the destructive answer on screen. Now its scale is capped by the window
+// (`askScale`), the footer wraps with its two answers as one unit, the title shrinks beside
+// the ✕, the scrim is the VISIBLE part of the page (above the shortcuts bar or the keyboard),
+// and a question taller than that scrolls its texts while its header and answers stay. Here:
+// 375×812 and 600×900 iPad pages and a 390×844 iPhone, at the font's cap and at 26, each of
+// the three confirms (the amber delete, the hold, the Discard) with every button — the ✕
+// and both answers — wholly inside the DIALOG and the dialog inside the window.
+/** The open ask: its em, whether the dialog is inside the window (or `box`, the visible
+ * part), and each of its buttons inside the dialog and the window. */
+const fitAsk = (pg, box = null) =>
+  pg.evaluate((box) => {
+    const dlg = document.querySelector('[data-modal-backdrop] [role="dialog"]');
+    if (!dlg) return { open: false };
+    const d = dlg.getBoundingClientRect();
+    const inside = (r, o) => r.left >= o.left - 0.5 && r.right <= o.right + 0.5 && r.top >= o.top - 0.5 && r.bottom <= o.bottom + 0.5;
+    const win = box ?? { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+    const buttons = [...dlg.querySelectorAll("button")].map((b) => {
+      const r = b.getBoundingClientRect();
+      return { label: (b.getAttribute("aria-label") ?? b.textContent).trim().slice(0, 16), inDialog: inside(r, d), inWindow: inside(r, win) };
+    });
+    const texts = dlg.querySelector(".ask-texts, .sds-confirm-col > .sds-confirm-text");
+    return {
+      open: true,
+      em: parseFloat(getComputedStyle(dlg.parentElement).fontSize),
+      dialog: inside(d, win),
+      w: Math.round(d.width),
+      h: Math.round(d.height),
+      buttons,
+      fits: buttons.length >= 3 && buttons.every((b) => b.inDialog && b.inWindow),
+      textsScroll: texts ? texts.scrollHeight > texts.clientHeight + 1 : null,
+    };
+  }, box);
+/** ⌘+ until the font stops growing (its cap), or ⌘0 then ⌘+ to `size`. */
+const fitFont = async (pg, size) => {
+  await pg.keyboard.press("Meta+0");
+  for (let i = 0; i < (size === "cap" ? 30 : size - 14); i++) await pg.keyboard.press("Meta+=");
+  await pg.waitForTimeout(150);
+};
+const fitOpenSheet = async (pg) => {
+  await pg.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "edit-New-Feature-Discuss-Plan" }));
+  await pg.waitForSelector(".tpl-sheet");
+  await pg.waitForTimeout(150);
+};
+const fitCases = [];
+for (const sz of [
+  { w: 375, h: 812, idiom: "pad" },
+  { w: 390, h: 844, idiom: "phone" },
+  { w: 600, h: 900, idiom: "pad" },
+]) {
+  const pg = await shellPage(SW_SNAPSHOT, { width: sz.w, height: sz.h, idiom: sz.idiom });
+  await pg.waitForTimeout(200);
+  for (const font of ["cap", 26]) {
+    await fitFont(pg, font);
+    // M0's menu half: the Templates menu and a row's ⋯, inside the window less 8px a side.
+    await pg.locator('.topbar-right .bar-btn[aria-label="Templates"]').click();
+    await pg.waitForTimeout(250);
+    const tplMenu = await menuLook(pg);
+    await pg.keyboard.press("Escape");
+    await pg.waitForTimeout(250);
+    await pg.locator('.node-row[data-node-id="sw3"] .row-action[aria-label="Node menu"]').first().click();
+    await pg.waitForTimeout(250);
+    const rowMenu = await menuLook(pg);
+    if (sz.w === 375 && font === "cap") await pg.screenshot({ path: `${OUT}/shell-menu-fit-375.png` });
+    await pg.keyboard.press("Escape");
+    await pg.waitForTimeout(250);
+    const menusIn = [tplMenu, rowMenu].every((m) => m.open && m.rect.left >= 8 - 0.5 && m.rect.right <= sz.w - 8 + 0.5);
+    // The amber delete (⋯ ▸ Delete on 10 nested).
+    await pg.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "swbig" }));
+    await pg.waitForTimeout(250);
+    const amber = await fitAsk(pg);
+    if (sz.w === 375 && font === "cap") await pg.screenshot({ path: `${OUT}/shell-ask-fit-375-amber.png` });
+    await pg.keyboard.press("Escape");
+    await pg.waitForTimeout(500);
+    // The hold (a template's Delete…), then a quick click on it: the hint revealed.
+    await fitOpenSheet(pg);
+    await pg.locator(".tpl-btn-danger").click();
+    await pg.waitForTimeout(250);
+    const hold = await fitAsk(pg);
+    await pg.locator("button.sds-hold").click();
+    await pg.waitForTimeout(200);
+    const hint = await pg.evaluate(() => {
+      const h = document.querySelector(".ask-hold-hint-label").getBoundingClientRect();
+      const c = document.querySelector("[data-ask-cancel]").getBoundingClientRect();
+      const d = document.querySelector('[data-modal-backdrop] [role="dialog"]').getBoundingClientRect();
+      const apart = h.right <= c.left + 0.5 || h.bottom <= c.top + 0.5 || h.top >= c.bottom - 0.5;
+      return { shown: getComputedStyle(document.querySelector(".ask-hold-hint-label")).visibility === "visible", apart, inDialog: h.left >= d.left - 0.5 && h.right <= d.right + 0.5 };
+    });
+    if (sz.w === 375 && font === "cap") await pg.screenshot({ path: `${OUT}/shell-ask-fit-375-hold.png` });
+    await pg.keyboard.press("Escape");
+    await pg.waitForTimeout(500);
+    // The Discard (the sheet edited, then Escape).
+    await pg.locator(".tpl-name").click();
+    await pg.keyboard.press("End");
+    await pg.keyboard.type(" x");
+    await pg.keyboard.press("Escape");
+    await pg.waitForTimeout(250);
+    const discard = await fitAsk(pg);
+    await pg.click("[data-ask-confirm]");
+    await pg.waitForTimeout(500);
+    fitCases.push({ size: `${sz.w}x${sz.h}-${sz.idiom}`, font, menus: { tpl: tplMenu.open ? [tplMenu.rect.left, tplMenu.rect.right, tplMenu.font] : null, row: rowMenu.open ? [rowMenu.rect.left, rowMenu.rect.right, rowMenu.font] : null, inside: menusIn }, amber, hold, hint, discard, sheetGone: (await pg.locator(".tpl-sheet").count()) === 0 });
+  }
+  await pg.close();
+}
+// The visible part of the page: a keyboard (or the shortcuts bar) leaves 450 of 800 visible —
+// the ask stays in those 450; and a visible box too short for the whole question (300 at the
+// font's cap, 375 wide) scrolls its texts and keeps every button on screen.
+const fitVv = async (w, h, vvH, font) => {
+  const pg = await shellPage(SW_SNAPSHOT, { width: w, height: h });
+  await pg.waitForTimeout(200);
+  if (font) await fitFont(pg, font);
+  await pg.evaluate((vvH) => {
+    const fake = Object.assign(new EventTarget(), { offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0, width: innerWidth, height: vvH, scale: 1 });
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: fake });
+    window.dispatchEvent(new Event("resize"));
+  }, vvH);
+  await pg.waitForTimeout(250);
+  await pg.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "swbig" }));
+  await pg.waitForTimeout(250);
+  const look = await fitAsk(pg, { left: 0, top: 0, right: w, bottom: vvH });
+  const scrimH = await pg.evaluate(() => Math.round(document.querySelector("[data-modal-backdrop]").getBoundingClientRect().height));
+  await pg.close();
+  return { ...look, scrimH };
+};
+const fitKeyboard = await fitVv(1024, 800, 450, null);
+const fitShort = await fitVv(375, 812, 300, "cap");
+// attack-p2-1 m2: a row's ⋯ just above where the keyboard starts (450 of 800 visible) opens
+// within the visible 450 — upward, where below there is no room above the keyboard (with
+// innerHeight it would open downward under it) — and the visible box changing size closes it.
+const fitVvMenu = await (async () => {
+  const pg = await shellPage(SW_SNAPSHOT, { width: 1024, height: 800 });
+  await pg.waitForTimeout(200);
+  await pg.evaluate(() => {
+    const fake = Object.assign(new EventTarget(), { offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0, width: innerWidth, height: 450, scale: 1 });
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: fake });
+    window.dispatchEvent(new Event("resize"));
+  });
+  await pg.waitForTimeout(250);
+  // The row whose ⋯ sits lowest while still 20–110px above the keyboard's edge.
+  const id = await pg.evaluate(() => {
+    let best = null;
+    for (const b of document.querySelectorAll('.node-row[data-node-id] .row-action[aria-label="Node menu"]')) {
+      const r = b.getBoundingClientRect();
+      if (r.bottom <= 430 && r.bottom >= 340 && (!best || r.bottom > best.bottom)) best = { bottom: r.bottom, id: b.closest(".node-row").dataset.nodeId };
+    }
+    return best?.id ?? null;
+  });
+  if (!id) {
+    await pg.close();
+    return { id: null };
+  }
+  await pg.locator(`.node-row[data-node-id="${id}"] .row-action[aria-label="Node menu"]`).first().click();
+  await pg.waitForTimeout(250);
+  const look = await menuLook(pg);
+  await pg.evaluate(() => window.visualViewport.dispatchEvent(new Event("resize")));
+  await pg.waitForTimeout(250);
+  const afterResize = (await menuLook(pg)).open;
+  await pg.close();
+  return { id, open: look.open, side: look.side, rect: look.open ? [look.rect.top, look.rect.bottom] : null, inside: look.open && look.rect.top >= 0 && look.rect.bottom <= 450 - 8 + 0.5, afterResize };
+})();
+
+const swSummary = swSweep.map((s) => ({
+  size: `${s.w}x${s.h}${s.idiom ? "-" + s.idiom : ""}`,
+  sidebar: s.look.sidebar,
+  width: s.look.width,
+  shell: [s.look.shell.left, s.look.shell.top, s.look.shell.w, s.look.shell.h],
+  outline: [s.look.outline.left, s.look.outline.top, s.look.outline.w],
+  scrollW: s.look.scrollW,
+  bar: [s.look.bar.padLeft, s.look.bar.padRight],
+  tpl: s.tpl.open ? [s.tpl.rect.left, s.tpl.rect.right] : null,
+  row: s.row.open ? [s.row.rect.left, s.row.rect.right, s.row.side] : null,
+  ask: s.ask.open ? s.ask.w : null,
+  settings: s.settings.open ? [s.settings.rect.left, s.settings.rect.right] : null,
+}));
+
+const shellChecks = [
+  ["shell: a mobile page reads its stamps — platform mobile, idiom pad — and is regular at 1024", shellStamps.platform === "mobile" && shellStamps.idiom === "pad" && shellStamps.width === "regular"],
+  ["shell: data-width follows a live resize at the ±1 boundary — 699 compact, 700 regular, back to regular", shellAt699 === "compact" && shellAt700 === "regular" && shellBack === "regular"],
+  ["shell: an iPhone (data-idiom phone) is compact even at 1100", shellPhone.idiom === "phone" && shellPhone.width === "compact"],
+  ["shell: the desktop page carries none of the new stamps (no data-width, data-pointer, data-idiom)", shellDesktop.platform === null && shellDesktop.width === null && shellDesktop.pointer === null && shellDesktop.idiom === null],
+  ["shell: the pointer watch seeds data-pointer as mouse (a fine pointer)", shellPointer.initial === "mouse" && shellStamps.pointer === "mouse"],
+  ["shell: a touch pointerdown is only RECORDED — a later capture listener and the stamp still read mouse; nothing cancels it", shellPointer.inDown === "mouse" && shellPointer.afterDown === "mouse" && shellPointer.afterUp === "mouse" && !shellPointer.downPrevented],
+  ["shell: …and the kind is published two frames after its pointerup (touch), or its pointercancel (pen)", shellPointer.afterFrames === "touch" && shellPointer.afterPenCancel === "pen"],
+  ["shell: a mouse click brings it back to mouse", shellPointer.afterMouse === "mouse"],
+  // The in-app confirm (C5b).
+  ["ask: ⋯ ▸ Delete on 10+ nested asks IN-APP — a dialog (role=dialog, aria-modal) named by its title — never through the dialog plugin", askDeleteLook.open && askDeleteLook.role === "dialog" && askDeleteLook.modal === "true" && askDeleteLook.title === "Delete" && askPluginCalls === 0],
+  ["ask: …showing what goes, then the question", JSON.stringify(askDeleteLook.texts) === JSON.stringify(["“A big parent”", "Delete this node and its 11 nested items? (⌘Z undoes)"])],
+  ["ask: …Cancel first, then the Action Buttons' delete button in AMBER (⌘Z undoes it)", JSON.stringify(askDeleteLook.buttons.map((x) => x.label)) === '["Cancel","Delete"]' && askDeleteLook.buttons[1].cls.includes("sds-btn-delete-undoable") && askDeleteLook.buttons[1].color === "rgb(255, 195, 107)"],
+  ["ask: each button is padded 16px on all four sides round its trimmed label (equal ink); header and body 20px, scrim 16px; z 75", askEqualPads(askDeleteLook) && askEqualInsets(askDeleteLook) && askDeleteLook.buttons.every((x) => x.pad[0] === "16px") && askDeleteLook.headPad.every((v) => v === "20px") && askDeleteLook.bodyPad.every((v) => v === "20px") && askDeleteLook.scrimPad.every((v) => v === "16px") && askDeleteLook.z === "75"],
+  ["ask: while it is up, Tab and a typed letter are swallowed — nothing indents behind it, nothing is typed, the caret stays in its row (attack-p2-1 M2)", askCaretBefore.editor && askKeys.indents === 0 && askKeys.setTexts === 0 && askKeys.text === "Keep the caret here" && askKeys.still && askKeys.active.editor && (askKeys.active.row ?? "").includes("Keep the caret here")],
+  ["ask: Escape closes it, deletes nothing, and the row editor behind keeps the caret", !askAfterEscape.open && askAfterEscape.deletes === 0 && askAfterEscape.active.editor && (askAfterEscape.active.row ?? "").includes("Keep the caret here")],
+  ["ask: Cancel deletes nothing, and pressing it never takes the caret", !askAfterCancel.open && askAfterCancel.deletes === 0 && askAfterCancel.active.editor],
+  ["ask: a press and release on the scrim answers no", !askAfterScrim.open && askAfterScrim.deletes === 0],
+  ["ask: Delete deletes the subtree, once", !askAfterConfirm.open && askAfterConfirm.deletes === 1 && askAfterConfirm.args[0]?.node === "ak1"],
+  ["ask: the template sheet's Discard is the Confirm Modal — Cancel, then a green Discard — each padded 16px all round", askDiscardLook.title === "Discard Changes" && JSON.stringify(askDiscardLook.buttons.map((x) => x.label)) === '["Cancel","Discard"]' && askDiscardLook.buttons[1].bg === "rgba(6, 255, 154, 0.8)" && askEqualPads(askDiscardLook) && askEqualInsets(askDiscardLook) && askDiscardLook.buttons.every((x) => x.pad[0] === "16px")],
+  ["ask: Escape over the template sheet closes ONLY the ask — the sheet stays; asked again, Discard closes it", !askDiscardEscape.ask && askDiscardEscape.sheet && askDiscardAgain && !askDiscarded.ask && !askDiscarded.sheet],
+  ["ask: a template's Delete (nothing undoes it) is a HOLD — red, idle, its hint hidden — padded 12px all round, its label 12px from top and bottom and centred in a box as wide as its widest state; its Cancel the hold's 12px all round (the Design System's demo footer, P2)", askHoldLook.title === "Delete Template" && askHoldLook.hold?.shape === "hold" && askHoldLook.hold.state === "idle" && askHoldLook.hint === "hidden" && askHoldLook.buttons[1]?.color === "rgb(255, 143, 143)" && askHoldLook.buttons[1].pad.every((v) => v === "12px") && Math.abs(askHoldLook.buttons[1].insets[0] - 12) <= 0.5 && Math.abs(askHoldLook.buttons[1].insets[2] - 12) <= 0.5 && Math.abs(askHoldLook.buttons[1].insets[1] - askHoldLook.buttons[1].insets[3]) <= 1 && askHoldLook.buttons[0].pad.every((v) => v === "12px") && askHoldLook.buttons[0].insets.every((v) => Math.abs(v - 12) <= 0.5)],
+  ["ask: …the hold's Cancel hover arrives INSTANTLY (0s hovered) and fades out over 200ms, ink at 5%; the hint a quiet 11px caption at ink 40% (P2)", askHoldCancelHover.rest === "0.2s, 0.2s" && askHoldCancelHover.hover.split(", ").every((d) => d === "0s") && askHoldCancelHover.left === "0.2s, 0.2s" && askHoldCancelHover.bg === "rgba(255, 255, 255, 0.05)" && askHoldLook.hintLook?.font === "11px" && askHoldLook.hintLook.color === "rgba(255, 255, 255, 0.4)"],
+  ["ask: while it is up, a paste and a cut on the row editor behind it — the iPad menu bar's Edit ▸ Paste / Cut — are swallowed: nothing set, the text whole (M2)", askAfterClip.paste && askAfterClip.cut && askAfterClip.setTexts === 0 && askAfterClip.text === "Keep the caret here" && askAfterClip.still],
+  ["ask: …and the template draft behind the Discard ask takes no paste (M2)", askDraftPaste.same && !askDraftPaste.pasted],
+  ["ask: a double click on Delete deletes once — the second press lands on the catcher, not the outline, and the catcher is gone 400ms later (M1)", JSON.stringify(askDblDelete.downs) === '["ask","guard"]' && JSON.stringify(askDblDelete.calls) === '["delete_node"]' && !askDblDelete.open && askDblDelete.guardUp && askDblDelete.guardGone],
+  ["ask: …and a double click on Cancel deletes nothing, its second press caught too, and the caret stays in its row (M1)", JSON.stringify(askDblCancel.downs) === '["ask","guard"]' && askDblCancel.calls.length === 0 && !askDblCancel.open && askDblCancel.guardGone && askDblCancel.active.editor && (askDblCancel.active.row ?? "").includes("Keep the caret here")],
+  ["ask: a quick click on the hold deletes nothing and reveals \"Hold down button\"", askHoldClick.deletes === 0 && askHoldClick.look.open && askHoldClick.look.hint === "visible"],
+  ["ask: a hold dragged off the button before the countdown ends is cancelled — nothing deleted", askHoldDragged.deletes === 0 && askHoldDragged.look.open && askHoldDragged.look.hold?.state === "idle"],
+  ["ask: held, it counts down (2 after a second) while the sweep fills", askHoldMid?.state === "2" && askHoldMid.sweep > 0],
+  ["ask: …and held to the end it deletes the template, once, and the sheet closes", !askHoldDone.ask && JSON.stringify(askHoldDone.deletes) === '["New-Feature-Discuss-Plan"]' && !askHoldDone.sheet],
+  ["ask: the desktop still asks its native alert, and has no in-app ask", askDesktop.asked === 1 && !askDesktop.inApp && askDesktop.deletes === 0],
+  ["ask: it rides ⌘+/⌘− — at scale 1.5 (font 21) its em is 24px: each confirm's dialog 28em (672 wide), the scrim 24px, header and body 30px all round; the amber delete's and the Discard's answers 24px on all four sides round equal label insets; the hold and its Cancel 18px (0.75em) (T0, attack-p2-0 M2)", ["del", "discard", "hold"].every((k) => askScaled[k].look.open && askScaled[k].box?.em === "24px" && askScaled[k].box.maxW === "672px" && askScaled[k].box.w === Math.min(672, askScaled[k].box.iw - 48) && askScaled[k].look.scrimPad.every((v) => v === "24px") && askScaled[k].look.headPad?.every((v) => v === "30px") && askScaled[k].look.bodyPad?.every((v) => v === "30px") && askEqualPads(askScaled[k].look)) && askEqualInsets(askScaled.del.look) && askEqualInsets(askScaled.discard.look) && JSON.stringify(askScaled.del.look.buttons.map((x) => [x.label, x.pad[0]])) === '[["Cancel","24px"],["Delete","24px"]]' && JSON.stringify(askScaled.discard.look.buttons.map((x) => [x.label, x.pad[0]])) === '[["Cancel","24px"],["Discard","24px"]]' && askScaled.hold.look.buttons.length === 2 && askScaled.hold.look.buttons.every((x) => x.pad[0] === "18px")],
+  // The in-app menus (C5a).
+  ["menu: ⋯ on a bullet opens the in-app menu — Zoom In, Copy, a divider, Delete in amber — asked of row_menu_spec once, never the native popup (Q2.24)", mBullet.open && mRowsOf(mBullet) === '["Zoom In","Copy","—","Delete"]' && mBullet.tones.at(-1) === "ram-tone-warning" && mBullet.colors.at(-1) === "rgb(255, 195, 107)" && JSON.stringify(mBulletSpec) === '[{"node":"mb1"}]' && mBulletNative === 0],
+  ["menu: a second click on the same ⋯ closes it (Q2.34)", !mToggled],
+  ["menu: a prompt with children and two templates — its copies, then the templates as a divider-led run with raw names, then Delete (Q2.25)", mRowsOf(mPrompt) === JSON.stringify(["Zoom In", "Copy Markdown", "Copy Raw", "Copy Subtree", "—", "New Feature: Discuss & Plan", "Other", "—", "Delete"])],
+  ["menu: a line — Delete alone, no divider (Q2.26)", mRowsOf(mLine) === '["Delete"]'],
+  ["menu: Templates — the templates, a divider, New Template…; pinned to the button's right edge; templates_menu_spec, no native popup (Q2.27)", mRowsOf(mTpl) === JSON.stringify(["New Feature: Discuss & Plan", "Other", "—", "New Template…"]) && Math.abs(mTpl.rect.right - (mTplRect.x + mTplRect.width)) <= 1 && mTplCalls.spec === 1 && mTplCalls.native === 0],
+  ["menu: …and New Template… opens the editor on a new template", mTplOpened === "New Template"],
+  ["menu: the look — rows padded 8px on all four sides round a trimmed 12px label (equal ink), the scroller 4px all round, no border, no outline, the popover fill, the tail on the top edge of a menu below its button; 208 wide at scale 1 (Q2.39)", mBullet.itemPad.every((v) => v === "8px") && mBullet.labelFont === "12px" && mBullet.labelH > 7 && mBullet.labelH < 10 && Math.abs(mBullet.itemH - (16 + mBullet.labelH)) <= 1 && Math.abs(mBullet.labelInsets[0] - 8) <= 0.6 && Math.abs(mBullet.labelInsets[1] + 8) <= 0.6 && mBullet.scrollerPad.every((v) => v === "4px") && mBullet.border === "0px" && mBullet.outline === "none" && mBullet.fill === "rgba(30, 30, 36, 0.97)" && mBullet.side === "below" && mBullet.tail && Math.abs(mBullet.tail.top + (mBullet.tail.bottom - mBullet.tail.top) / 2 - mBullet.rect.top) <= 1 && mBullet.rect.width === 208 && mBullet.font === "16px"],
+  ["menu: hover arrives INSTANTLY (0s while hovered) and fades out over 200ms (un-hovered), ink at 5% (Q2.40, PromptFlow's house rule)", mRest.dur.split(", ").every((d) => d === "0.2s") && mHover.dur.split(", ").every((d) => d === "0s") && mLeft.dur.split(", ").every((d) => d === "0.2s") && mHover.bg === "rgba(255, 255, 255, 0.05)" && mRest.bg === "rgba(0, 0, 0, 0)"],
+  ["menu: under reduced motion the fade goes, the highlight stays", mReduced.split(", ").every((d) => d === "0s") && mReducedHover === "rgba(255, 255, 255, 0.05)"],
+  ["menu: iPadOS's fake (−1, −1) press on <html> leaves the menu open and the caret in its row — its mousedown prevented, its pointerdown never (attack-p2-1 M1)", mAfterPhantom.open && mAfterPhantom.active.editor && mAfterPhantom.active.node === "mb1" && mPhantom.mousePrevented && !mPhantom.pointerPrevented],
+  ["menu: …and the next click on an item still runs it", mCopied.length === 1 && !mAfterCopy.open],
+  ["menu: Copy writes the subtree INSIDE the item's click (window.event is the click), so iOS's user activation holds (Q2.29)", mCopied[0]?.text === "- Copy me\n  - and my child" && mCopied[0].inClick === true],
+  ["menu: …and a prompt's Copy Markdown (its bold as **…**), Copy Raw (the bare text) and Copy Subtree (the bulleted subtree) each write once, INSIDE the item's click (T1, Q2.29)", JSON.stringify(mPromptCopies) === JSON.stringify([[{ text: "A **prompt** with children", inClick: true }], [{ text: "A prompt with children", inClick: true }], [{ text: "- A prompt with children\n  - the prompt's child", inClick: true }]])],
+  ["menu: Escape closes it, and reaches no row handler — the caret and its text stay (Q2.31)", !mAfterEsc.look.open && mAfterEsc.look.active.editor && mAfterEsc.look.active.node === "mb1" && mAfterEsc.text === mEscBefore],
+  ["menu: while it closes it is inert and hidden — pointer-events none, aria-hidden (Q2.33)", mClosing.open && mClosing.pointer === "none" && mClosing.ariaHidden === "true"],
+  ["menu: any other key closes it and goes on to the editor (Q2.38)", !mAfterKey.look.open && mAfterKey.text === "A bulletq"],
+  ["menu: an outside press, a scroll of the outline and a resize each close it (Q2.32)", !mOutside && !mScrolled && !mResized],
+  ["menu: a two-finger click on a row's text opens THAT row's menu, its tail on the click, the system menu prevented — and the caret in another row stays (Q2.35)", mCtx.look.open && mCtx.spec?.node === "mp1" && mRowsOf(mCtx.look) === JSON.stringify(["Zoom In", "Copy Markdown", "Copy Raw", "Copy Subtree", "—", "New Feature: Discuss & Plan", "Other", "—", "Delete"]) && Math.abs(mCtx.look.tail.cx - mCtxAt.x) <= 1 && mCtx.prevented === true && mCtx.look.active.editor && mCtx.look.active.node === "mb1"],
+  ["menu: …inside the live editor it is left to the system's edit menu — no in-app menu, nothing prevented (Q2.36)", !mCtxEditor.open && mCtxEditor.prevented === false],
+  ["menu: a live node selection ends as the menu opens; Escape then closes the menu and nothing else (Q2.37)", mSelBefore === 2 && mSelAtOpen.open && mSelAtOpen.selected === 0 && !mSelEsc.open && mSelEsc.calls === 0],
+  ["menu: an EMPTY prompt with the caret in it — ⋯ ▸ a template fills it, once; no prune; the editor still on it (Q2.28)", mEmptyMenu.open && JSON.stringify(mApplied.apply) === '[{"node":"mp2","template":"New-Feature-Discuss-Plan"}]' && mApplied.deletes === 0 && mApplied.editor],
+  ["menu: ⋯ ▸ Delete on 10+ nested asks in-app; Cancel deletes nothing; Delete deletes it once (Q2.30)", mAsk === "Delete this node and its 10 nested items? (⌘Z undoes)" && mAskCancel === 0 && JSON.stringify(mAskDone) === '["mbig"]'],
+  ["menu: both menus ride ⌘+/⌘− — at scale 1.5 the panel is 312 wide at 24px, its rows padded 12px all round (attack-p2-0 M2)", mScaled.rect.width === 312 && mScaled.font === "24px" && mScaled.itemPad.every((v) => v === "12px") && mScaledTpl.rect.width === 312 && mScaledTpl.itemPad.every((v) => v === "12px")],
+  ["menu: the sync popover ignores the fake press too (attack-p2-1 M1)", mPopOpen && mPopAfterPhantom],
+  ["menu: mobile never pops a native menu", mNative.row === 0 && mNative.tpl === 0],
+  // ⌘Z (C6).
+  ["undo: on mobile with nothing focused, ⌘Z undoes and ⇧⌘Z redoes the store — the page's keys, the menu bar's items carrying none (Q2.45)", zKeys.undo === 1 && zKeys.redo === 1 && zKeys.focused === "BODY"],
+  ["undo: the iPad menu bar's Edit ▸ Undo / Redo reach the page and undo / redo the store — refused while a question or the template sheet is up, and working again once it is gone (M2)", zmFree.undo === 1 && zmFree.redo === 1 && zmAsk.undo === 1 && zmAsk.redo === 1 && zmSheet.undo === 1 && zmSheet.redo === 1 && !zmAfter.sheet && zmAfter.undo === 2],
+  // The TopBar (C7).
+  ["topbar: on mobile the strip's left inset is its right one — 14px both sides — with no window controls measured (Q2.6)", tbPlain.padLeft === "14px" && tbPlain.padRight === "14px" && tbPlain.wcLeft === "0px" && tbAskedAtLoad === 1],
+  ["topbar: the iPadOS window controls measured at 72px — the strip clears them and ‹ starts past them (Q2.7)", tbWc.padLeft === "72px" && tbWc.padRight === "14px" && tbWc.wcLeft === "72px" && tbWc.backLeft >= 72 && tbWcAsked === 1],
+  ["topbar: a resize asks again ONCE it settles — a burst of three, one question — and the new answer lands (Q2.7, attack-p2-1 m6)", tbWcMidBurst === tbWcAsked && tbWcAfter.asked === tbWcAsked + 1 && tbWcAfter.look.padLeft === "14px" && tbWcAfter.look.wcLeft === "0px"],
+  ["topbar: no drag region on mobile — not the strip, not the template sheet's (Q2.8)", tbPlain.dragRegions === 0 && tbPlain.barDrag === null && tbSheet.dragRegions === 0 && tbSheet.stripDrag === null],
+  // (No "no window drag" clause: only tauri's drag.js asks for one, and qa never loads it, so
+  // the clause could not fail — T9. That no drag can start is Q2.8's: there is no region.)
+  ["topbar: a press on the bare strip keeps the caret in its (empty) row — nothing pruned (Q2.9)", tbCaretBefore.node === "tb2" && (tbCaretBefore.cls ?? "").includes("node-editor") && tbAfterBar.active.node === "tb2" && (tbAfterBar.active.cls ?? "").includes("node-editor") && tbAfterBar.deletes === 0],
+  ["topbar: …and a press on the template sheet's strip keeps the caret in the template's name, the sheet open (attack-p2-1 m10)", (tbStripBefore.cls ?? "").includes("tpl-name") && (tbAfterStrip.active.cls ?? "").includes("tpl-name") && tbAfterStrip.sheet],
+  ["topbar: the mobile focus button names the PANE — Show / Hide focus pane (⌥⇧F) — and draws the sidebar it is at 1024 (Q2.11)", tbPlain.focus?.label === "Focus pane" && tbPlain.focus.title === "Show focus pane (⌥⇧F)" && tbOpen.focus?.title === "Hide focus pane (⌥⇧F)" && tbPlain.focus.glyph === "4.1x10.8"],
+  ["topbar: the desktop keeps 84px for the traffic lights, its deep drag region, the sheet strip's region, its focus SIDEBAR words, and never asks for window controls (Q2.10)", tbDeskLook.padLeft === "84px" && tbDeskLook.padRight === "14px" && tbDeskLook.barDrag === "deep" && tbDeskLook.focus?.label === "Focus sidebar" && tbDeskLook.focus.title === "Show focus sidebar (⌥⇧F)" && tbDeskLook.focus.glyph === "4.1x10.8" && tbDeskSheet.stripDrag === "true" && tbDeskLook.wcLeft === "" && tbDeskAsked === 0],
+  // The focus pane placed by width (C8).
+  ["dock: at 1024 the pane is the sidebar — opened, 280 wide, the outline beside it at 280 (Q2.12)", plRest.sidebar && !plRest.open && plWide.sidebar && plWide.open && plWide.shell.w === 280 && plWide.outline.left === 280],
+  ["dock: at 699 it is the top strip — under the TopBar, the outline under it; the switch frame wears .no-anim, gone two frames later (Q2.13)", !plNarrow.sidebar && plNarrow.open && plNarrow.shell.top === plNarrow.topbarBottom && plNarrow.topbarBottom === 44 && plNarrow.outline.top === plNarrow.shell.bottom && plNoAnimSeen[0] === true && plNoAnimAfter === false],
+  ["dock: the ±1 boundary, live — 700 the sidebar, 699 the strip (Q2.14)", plAt700.sidebar && !plAt699.sidebar],
+  ["dock: back at 1024 the sidebar again, still open, and the caret never left its row through every switch (Q2.15)", plBack.sidebar && plBack.open && plBack.shell.w === 280 && plCaret === "pl3" && plNarrow.editorRow === "pl3" && plAt700.editorRow === "pl3" && plBack.editorRow === "pl3"],
+  ["dock: the mobile focus button draws the dock the pane is in — the sidebar at 1024, the strip at 699 (Q2.11)", plWide.glyph === "4.1x10.8" && plNarrow.glyph === "10.8x4.1" && plNarrow.button?.label === "Focus pane" && plNarrow.button.title === "Hide focus pane (⌥⇧F)"],
+  ["dock: mobile never persists the dock — no stored window state names a layout", plStored.length > 0 && plStored.every((o) => !("focusPaneLayout" in o))],
+  ["dock: mobile ignores pf.focusDockSwitcher and a persisted top dock — the sidebar at 1024, no ★, no switcher (Q2.16)", plSw.sidebar && plSw.open && plSw.stars === 0 && plSw.switchers === 0 && plSw.button?.label === "Focus pane"],
+  ["dock: an iPhone is the top strip even at 1100 (Q2.17)", !plPh.sidebar && plPh.open && plPh.glyph === "10.8x4.1"],
+  ["dock: a sidebar persisted 640 wide never squeezes the outline under 420 — 340 at 760, 280 at 700, all 640 at 1600 (Q2.19)", plCap760.sidebar && plCap760.shell.w <= 340 && plCap760.outline.w >= 420 && plCap700.shell.w === 280 && plCap700.outline.w === 420 && plCap1600.shell.w === 640],
+  ["dock: the desktop at 700 wide is the sidebar, as ever, and still persists it (Q2.18)", plD.sidebar && plD.open && plD.shell.w === 280 && plD.button?.label === "Focus sidebar" && plDeskStored === "sidebar"],
+  ["dock: the pane is padded 18px on all four sides on every dock — mobile sidebar, mobile strip, the desktop's sidebar (Q11, the house rule)", [plWide, plNarrow, plPh, plD].every((l) => l.panePad.every((v) => v === "18px"))],
+  ["dock: …its rows' ink 18px in from the top, bottom and left, their boxes where the pane's gestures measure them (6px from the top and the bottom) — on both docks and the desktop", [plWide, plD].every((l) => l.inkTop === 18 && l.inkLeft === 18 && l.firstBoxTop === 6) && plNarrow.inkTop === 18 && plNarrow.inkBottom === 18 && plNarrow.lastBoxBottom === 6 && plNarrow.inkLeft === 18],
+  ["dock: …and the empty line is inset 18px on all four sides like a row (it was 10px top and bottom)", plPh.rows === 1 && plPh.inkTop === 18 && plPh.inkBottom === 18 && plPh.inkLeft === 18],
+  // Settings on mobile (C9).
+  ["settings: on mobile the panel is UI Style and Sync only; UI Style is Highlight color and Indent guides — no Background dim, no range, no data action (Q2.21)", stMobile.open && JSON.stringify(stMobile.sections) === '["UI Style","Sync"]' && JSON.stringify(stMobile.uiRows) === '["Highlight color","Indent guides"]' && stMobile.ranges === 0 && stMobile.dataActions.length === 0],
+  ["settings: …and it stays inside a narrow window — 600×900 and 375×812 (Q2.22)", stMobile.inside && stAt600.open && stAt600.inside && stAt375.open && stAt375.inside],
+  ["settings: the desktop keeps UI Style, Data and Sync, Background dim among its rows, and every data action (Q2.23)", JSON.stringify(stD.sections) === '["UI Style","Data","Sync"]' && JSON.stringify(stD.uiRows) === '["Highlight color","Indent guides","Background dim"]' && stD.ranges === 1 && stD.dataActions.length === 4],
+  // The top strip's cap (C10).
+  ["strip: on mobile its cap is 0.6 × (window − the 44px TopBar) — 699×1366 and 699×800 — and fourteen pins fill it to exactly that (Q2.20)", [vhTall, vhShort].every((l) => !l.sidebar && l.open && Math.abs(vhPx(l.maxH) - vhCap(l)) <= 0.5 && Math.abs(l.h - vhCap(l)) <= 0.5)],
+  ["strip: …the same basis as the drag clamp: 0.6 × the body's own height", [vhTall, vhShort].every((l) => Math.abs(vhPx(l.maxH) - 0.6 * l.bodyH) <= 0.5)],
+  ["strip: a mobile SIDEBAR is uncapped — the body's full height at 1024×1366 and at 1032×700 (attack-p2-0 M1)", [vhSideTall, vhSideShort].every((l) => l.sidebar && l.open && l.maxH === "none" && Math.abs(l.h - l.bodyH) <= 0.5)],
+  ["strip: the desktop's strip (switcher on) keeps 60vh of the window, and its sidebar none (Q2.20, D)", !vhD.sidebar && vhD.open && Math.abs(vhPx(vhD.maxH) - 0.6 * vhD.innerH) <= 0.5 && vhDS.sidebar && vhDS.maxH === "none" && Math.abs(vhDS.h - vhDS.bodyH) <= 0.5],
+  // ⌘N (C11).
+  ["⌘N: on mobile it makes no node, types nothing and asks for no window — with the caret in a row and with nothing focused (Q2.43)", nInRow.makers.length === 0 && nNothing.makers.length === 0 && nInRow.rows === nBefore.rows && nNothing.rows === nBefore.rows && nInRow.editorText === "Some text" && nInRow.setTexts === 0],
+  // The iPad-size sweep (C12).
+  ["sweep: every size — 1600, 1239, 907, 890 × 1148, 1032×1376, 699×1148, 600×900, 375×812 and an iPhone at 1100×800 — took the dock its width decides (the sidebar from 700 up on an iPad, the strip below and on an iPhone), the pane open, and the width stamp agrees", swSweep.length === 9 && swSweep.every((s) => s.look.platform === "mobile" && s.look.open && s.look.sidebar === swWantsSidebar(s) && s.look.width === (swWantsSidebar(s) ? "regular" : "compact"))],
+  ["sweep: a sidebar is 280 wide with the outline beside it, at least 420; a strip spans the window under the TopBar with the outline under it", swSweep.every((s) => (s.look.sidebar ? s.look.shell.left === 0 && s.look.shell.w === 280 && s.look.outline.left === 280 && s.look.outline.w === s.look.iw - 280 && s.look.outline.w >= 420 : s.look.shell.left === 0 && s.look.shell.top === 44 && s.look.shell.w === s.look.iw && s.look.outline.top === s.look.shell.bottom && s.look.outline.w === s.look.iw))],
+  ["sweep: nothing is wider than the window — no sideways scroll at any size", swSweep.every((s) => s.look.scrollW <= s.look.iw) && swD.scrollW <= swD.iw],
+  ["sweep: the TopBar fits every size — 14px on the right, on the left 14 or the window controls' 72 (375), its three groups in order, every control inside the window", swSweep.every((s) => s.look.bar.padRight === "14px" && s.look.bar.padLeft === `${s.wc ?? 14}px` && s.look.left.left >= (s.wc ?? 14) - 0.5 && s.look.left.right <= s.look.center.left + 0.5 && s.look.center.right <= s.look.right.left + 0.5 && Math.abs(s.look.right.right - (s.look.iw - 14)) <= 0.5 && s.look.controls.every((c) => swInside(c, s.look.iw)))],
+  ["sweep: the pane is padded 18px on all four sides at every size, on both docks", swSweep.every((s) => s.look.panePad.every((v) => v === "18px"))],
+  ["sweep: the Templates menu opens inside the window at every size, pinned to its button's right edge", swSweep.every((s) => s.tpl.open && swInside(s.tpl.rect, s.look.iw) && Math.abs(s.tpl.rect.right - (s.tplBtn.x + s.tplBtn.width)) <= 1)],
+  ["sweep: a row's ⋯ menu opens inside the window at every size, below its row", swSweep.every((s) => s.row.open && swInside(s.row.rect, s.look.iw) && s.row.side === "below" && s.row.rect.top >= 0 && s.row.rect.bottom <= s.look.ih)],
+  ["ask fit: at the font's cap and at 26, in 375 and 600 iPad windows and a 390 iPhone, every confirm — the amber delete, the hold, the Discard — keeps the ✕ and both answers wholly inside the dialog, and the dialog inside the window; its em capped by the window (M0)", fitCases.length === 6 && fitCases.every((c) => [c.amber, c.hold, c.discard].every((a) => a.open && a.dialog && a.fits) && c.sheetGone) && fitCases.filter((c) => c.font === "cap" && c.size.startsWith("375")).every((c) => c.amber.em <= 375 / 17.5 + 0.01)],
+  ["menu fit: at the font's cap and at 26, in 375 and 600 iPad windows and a 390 iPhone, the Templates menu and a row's ⋯ stay inside the window less 8px a side — their scale capped by it (M0)", fitCases.length === 6 && fitCases.every((c) => c.menus.inside)],
+  ["menu fit: a ⋯ just above the keyboard (450 of 800 visible) opens within the visible 450 — upward — and the visible box changing size closes it (attack-p2-1 m2)", fitVvMenu.id !== null && fitVvMenu.open && fitVvMenu.side === "above" && fitVvMenu.inside && !fitVvMenu.afterResize],
+  ["ask fit: …and the hold's hint, revealed, sits inside the dialog and clear of Cancel — the answers wrap as one unit (M0)", fitCases.every((c) => c.hint.shown && c.hint.apart && c.hint.inDialog)],
+  ["ask fit: with a keyboard leaving 450 of 800 visible, the ask stays in the visible 450 — its scrim that tall, the dialog and every button inside it (M0, the visual viewport)", fitKeyboard.open && fitKeyboard.scrimH === 450 && fitKeyboard.dialog && fitKeyboard.fits],
+  ["ask fit: a visible box too short for the whole question scrolls its texts, while the ✕ and both answers stay on screen (M0)", fitShort.open && fitShort.textsScroll === true && fitShort.dialog && fitShort.fits],
+  ["sweep: the ask fits the window at every size — the dialog (448 wide, the scrim's 16px each side of it at 375: 343), its two answers and every button on screen; Escape answers no", swSweep.every((s) => s.ask.open && s.ask.w === Math.min(448, s.w - 32) && s.ask.inside && s.ask.answers === 2 && s.ask.buttonsInside && s.askGone && s.deletes === 0)],
+  ["sweep: Settings opens inside the window at every size, UI Style and Sync only", swSweep.every((s) => s.settings.open && s.settings.inside && JSON.stringify(s.settings.sections) === '["UI Style","Sync"]')],
+  ["sweep: the desktop's control page (1100×760) — the sidebar, 280, the outline beside it; 84px for the traffic lights; no width stamp; its Settings whole", !swD.platform && swD.width === null && swD.sidebar && swD.open && swD.shell.w === 280 && swD.outline.left === 280 && swD.bar.padLeft === "84px" && swD.bar.padRight === "14px" && swDSettings.inside && JSON.stringify(swDSettings.sections) === '["UI Style","Data","Sync"]'],
+  // The page's own height (the Phase 2 check's finding).
+  ["vh: mobile keeps --pf-vh at the page's own height — 1366 at load, 800 after the resize", pvLoad.pfVh === "1366px" && pvLoad.innerH === 1366 && pvResized.pfVh === "800px" && pvResized.innerH === 800],
+  ["vh: the strip's cap and the template sheet read it, not 100vh — a page 500 tall where 100vh says 800: the cap 0.6 × (500 − 44), the sheet 500 − 88", Math.abs(parseFloat(pvIos.maxH) - 0.6 * (500 - 44)) <= 0.5 && Math.abs(pvIos.sheetH - (500 - 88)) <= 0.5],
+  ["vh: the desktop sets no --pf-vh, and its template sheet keeps 100vh (min(760 − 88, 52em))", pvD.pfVh === "" && Math.abs(pvD.sheetH - Math.min(760 - 88, 52 * pvD.sheetEm)) <= 0.5],
+  ["vh: a resize that reports a height the frame then leaves, with no resize after it, still lands — --pf-vh and the strip's cap follow the later height within the rest; the visible box's vars are kept beside it (V0)", pvLate.atResize.vh === "777px" && pvLate.after.vh === "757px" && Math.abs(parseFloat(pvLate.maxH) - 0.6 * (757 - 44)) <= 0.5 && pvLate.after.vvTop === "0px" && pvLate.after.vvH === `${pvLate.vvH}px`],
+  ["gear: mobile's Settings gear is DRAWN on its neighbours' grid — the Templates icon's box exactly and its centre line, its stroke and colour — at the default font and at ⌘+ (V5); the desktop's is the bare U+2699 text it always was", [gearMobile, gearMobileBig].every((g) => g.text.length === 0 && g.svg && g.neighbour && g.svg.w === g.neighbour.w && g.svg.h === g.neighbour.h && Math.abs(g.svg.cy - g.neighbour.cy) <= 0.5 && g.svg.stroke === "1.1px" && g.svg.color === g.neighbour.color) && gearMobileBig.svg.w > gearMobile.svg.w && JSON.stringify(gearDesk.text) === '["2699"]' && gearDesk.svg === null],
+  ["menu: a ⋯ still waiting for its rows (the store's lock held) is CANCELLED by a press on another row, a key, a scroll, or a second press on it — no menu ever appears late; the press's caret lands (M4, attack-p2-1 m7)", mPendPress.panels === 0 && !mPendPress.look.open && mPendPress.look.active.node === "mb2" && mPendKey === 0 && mPendScroll === 0 && mPendTwice === 0],
+  ["menu: …untouched, it shows ONE inert \"Loading…\" row after 150ms, and the rows fill that same panel when they come (M4, m7)", JSON.stringify(mLoading?.rows) === '[["Loading…","true","unavailable"]]' && mFilled.look.open && mRowsOf(mFilled.look) === '["Zoom In","Copy","—","Delete"]' && mFilled.same && mFilled.panels === 1],
+  ["menu: …and a press elsewhere while it says \"Loading…\" closes it for good (M4)", mPendShown.panels === 1 && !mPendShown.look.open],
+  ["menu: a LEFT press made while the right is held — no pointerdown on mobile, where the row's contextmenu is prevented — closes the open menu through its compat mousedown (M3)", mChord.opened && !mChord.after],
+  ["menu: a row menu closes when its node is deleted under it — a sync, an undo, another window (M5)", mDeleted.opened && !mDeleted.after],
+  ["menu: the ⋯ and Templates say aria-haspopup=menu, and aria-expanded true only on the trigger whose menu is up — a click opens it with no focus moved (attack-p2-1 m8)", JSON.stringify(mKb.rest) === '{"row":["menu","false"],"other":["menu","false"],"tpl":["menu","false"]}' && JSON.stringify(mKb.clicked.aria) === '{"row":["menu","true"],"other":["menu","false"],"tpl":["menu","false"]}' && mKb.clicked.focus === mKb.before && !["Zoom In", "Copy", "Delete"].includes(mKb.clicked.focus) && JSON.stringify(mKb.closed) === JSON.stringify(mKb.rest)],
+  ["menu: opened from the keyboard (Enter on the focused Templates button) its first item has focus; ↓ ↓ ↓ ↑ Home End Tab ⇧Tab walk the items round the ends, never a divider, reaching nothing behind; Escape gives focus back to the button; Enter on New Template… runs it (m8)", JSON.stringify(mKb.tpl.aria.tpl) === '["menu","true"]' && mKb.tpl.focus === "New Feature: Discuss & Plan" && JSON.stringify(mKb.walk) === JSON.stringify(["Other", "New Template…", "New Feature: Discuss & Plan", "New Template…", "New Feature: Discuss & Plan", "New Template…", "New Feature: Discuss & Plan", "New Template…"]) && mKb.walkCalls === 0 && mKb.walkOpen && !mKb.escaped.open && mKb.escaped.focus === "Templates" && JSON.stringify(mKb.escaped.aria.tpl) === '["menu","false"]' && mKb.ran.sheet === "New Template" && !mKb.ran.open],
+  ["menu: …and the ⋯ opened from the keyboard focuses its first item, Zoom In, and Escape gives focus back to the ⋯ (m8)", JSON.stringify(mKb.row.aria.row) === '["menu","true"]' && mKb.row.focus === "Zoom In" && mKb.rowBack === "Node menu"],
+  ["menu: the desktop's ⋯ and Templates still pop the native menus at the button's bottom-left; no in-app menu, no spec read; a right-click opens nothing and prevents nothing (Q2.41)", mDesktop.row.length === 1 && mDesktop.row[0].node === "mb1" && mEq(mDesktop.row[0].x, mDeskBtnRect.x) && mEq(mDesktop.row[0].y, mDeskBtnRect.y + mDeskBtnRect.height) && mDesktop.tpl.length === 1 && mEq(mDesktop.tpl[0].x, mDeskTplRect.x) && mEq(mDesktop.tpl[0].y, mDeskTplRect.y + mDeskTplRect.height) && mDesktop.specs === 0 && !mDesktop.inApp && mDesktop.ctxPrevented === false && mDesktop.aria === 0],
+];
 
 // ---- 15. Mobile: the sync indicator and its popover (Phase 8.5) -------------------------
 // On mobile the indicator is always there once the phase is known (D8.16), and a tap opens
@@ -5416,11 +7428,13 @@ const cqDelete = await cancelThenOk(
   () => cq.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "cf1" })),
   "delete_node",
 );
+const cqButtons = await cq.evaluate(() => window.__PF_QA_DIALOG_BUTTONS ?? []);
 const confirmChecks = [
   ["confirm: Clear Completed — Cancel archives nothing; OK archives", cqClear.cancel.asked === 1 && cqClear.cancel.ran === 0 && cqClear.ok.asked === 2 && cqClear.ok.ran === 1],
   ["confirm: Import — Cancel imports nothing; OK imports", cqImport.cancel.asked === 1 && cqImport.cancel.ran === 0 && cqImport.ok.asked === 2 && cqImport.ok.ran === 1],
   ["confirm: ⋯ ▸ Delete on 10+ nested — Cancel deletes nothing; OK deletes", cqDelete.cancel.asked === 1 && cqDelete.cancel.ran === 0 && cqDelete.ok.asked === 2 && cqDelete.ok.ran === 1],
   ["confirm: no browser-native dialog is ever raised", cqNative.length === 0],
+  ["confirm: every desktop question is the plugin's OK / Cancel alert — `buttons: \"OkCancel\"`, six times (Q2.2, T10)", cqButtons.length === 6 && cqButtons.every((x) => x === "OkCancel")],
 ];
 
 // ---- Report ------------------------------------------------------------------
@@ -5646,6 +7660,7 @@ const checks = [
   ["tpl: every padded box in the sheet is padded equally on all four sides", tplPadding.every((x) => x.equal)],
   ...stageChecks,
   ...dockChecks,
+  ...shellChecks,
   ...syncChecks,
   ...conflictChecks,
   ...pairChecksMobile,
@@ -5686,6 +7701,20 @@ console.log("  hover :", JSON.stringify({ hoverIn, hoverOut }), "| calls", JSON.
 console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stWide[0].track, narrow: stNarrow[0].track }));
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
+console.log("shell   :", JSON.stringify({ shellStamps, shellAt699, shellAt700, shellBack, shellPhone, shellDesktop, shellPointer }));
+console.log("topbar  :", JSON.stringify({ tbPlain, tbWc, tbWcMidBurst, tbWcAfter, tbAfterBar, tbAfterStrip, tbDeskLook, tbDeskSheet: tbDeskSheet.stripDrag }));
+console.log("dock2   :", JSON.stringify({ plWide, plNarrow, plNoAnimSeen, plNoAnimAfter, plBack, plStored, plSw, plPh, plCap760, plCap700, plCap1600, plD, plDeskStored }));
+console.log("settings:", JSON.stringify({ stMobile, stAt600, stAt375, stD }));
+console.log("strip   :", JSON.stringify({ vhTall, vhShort, vhSideTall, vhSideShort, vhD, vhDS }));
+console.log("cmd-n   :", JSON.stringify({ nBefore, nInRow, nNothing }));
+console.log("menu z  :", JSON.stringify({ zmFree, zmAsk, zmSheet, zmAfter }));
+console.log("ask fit :", JSON.stringify({ fitCases, fitKeyboard, fitShort, fitVvMenu }));
+console.log("pf-vh   :", JSON.stringify({ pvLoad, pvResized, pvIos, pvLate, pvD }));
+console.log("gear    :", JSON.stringify({ gearMobile, gearMobileBig, gearDesk }));
+console.log("sizes   :", JSON.stringify({ swSummary, desktop: { sidebar: swD.sidebar, shell: swD.shell.w, outline: swD.outline.left, bar: [swD.bar.padLeft, swD.bar.padRight] } }));
+console.log("menu    :", JSON.stringify({ mBullet, mBulletSpec, mToggled, mPrompt: mPrompt.rows, mLine: mLine.rows, mTpl, mTplRect, mTplCalls, mTplOpened, mRest, mHover, mLeft, mReduced, mReducedHover, mPhantom, mAfterPhantom, mCopied, mClosing, mAfterEsc, mAfterKey, mOutside, mScrolled, mResized, mCtx, mCtxAt, mCtxEditor, mSelBefore, mSelAtOpen, mSelEsc, mApplied, mAsk, mAskCancel, mAskDone, mScaled, mScaledTpl, mPopOpen, mPopAfterPhantom, mNative, mPendPress, mPendKey, mPendScroll, mPendTwice, mLoading, mFilled, mPendShown, mChord, mDeleted, mDesktop }));
+console.log("undo    :", JSON.stringify(zKeys));
+console.log("ask     :", JSON.stringify({ askCaretBefore, askDeleteLook, askKeys, askAfterEscape, askAfterCancel, askAfterScrim, askAfterConfirm, askAfterClip, askDblDelete, askDblCancel, askDraftPaste, askHoldCancelHover, askDiscardLook, askDiscardEscape, askDiscardAgain, askDiscarded, askHoldLook, askHoldClick, askHoldDragged, askHoldMid, askHoldDone, askPluginCalls, askDesktop }));
 console.log("sync    :", JSON.stringify({ syncLaunchCalls, syncUnconf, syncUnsaved, syncResaved, syncJoinAsk, syncAfterCancel, syncJoinCall, syncSeeded, syncStaleLeave, syncLeaveAskJoined, syncLeaveAfterPhase, syncLeaveAskSeeded, syncLeaveCall, syncAttention, syncJoining, syncSeedRefused, syncMobile, syncPads, syncInsets }));
 console.log("pair    :", JSON.stringify({ gapBefore, gapAfter, mobileNoIdFootnote, syncNoIdFootnote, pairTouch, pairMarginTap, cardInsets, mobileHoldOne, mobileHoldTwo, syncMobile, copyWhileSeeding, copyDone, copyRefused, strayCode, strayNotice, strayWrapped, strayOrdinary, mobileTook, firstRun, pasted, typedInDom, typedAfter, busyView, refused, ask, pairPads, joiningView, joinedView, mobileSettings, flashed, joinedView, joinedOpened, foldAtLoad }));
 console.log("popover :", JSON.stringify({ popBeforeResize, popGoneResize, popTouch, popIndicatorOk, popOpen, popStates, syncNowCalls, popHold, holdAfterOne, holdAfterTwo, popRowRest, popRowHover, popWithConflicts, popReview, popClosingClick, popClosingEsc, popReduced, popPads, upIndicator, upPop, indicatorEarly }));

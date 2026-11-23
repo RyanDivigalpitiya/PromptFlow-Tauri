@@ -1,0 +1,90 @@
+/* The SPARC Design System's Hold To Confirm Button (components/buttons/hold-to-confirm-button)
+   @ 8c1ff77 — PromptFlow's translation of its Tailwind classes (see HoldToConfirmButton.tsx).
+
+   `relative grid items-center justify-items-center overflow-hidden rounded
+   bg-status-red/10 p-3 text-sm font-bold transition-colors disabled:cursor-not-allowed
+   disabled:opacity-50`, over the button reset Tailwind's preflight gives a SPARC app.
+   `p-3` is 0.75em of the dialog the button sits in (the `text-sm` is on each label), one
+   value on all four sides. */
+.sds-hold {
+  appearance: none;
+  margin: 0;
+  border: 0;
+  font: inherit;
+  font-weight: 700;
+  line-height: 1;
+  position: relative;
+  display: grid;
+  align-items: center;
+  justify-items: center;
+  overflow: hidden;
+  padding: 0.75em;
+  border-radius: 0.25em;
+  background: rgb(var(--color-status-red) / 0.1);
+  color: rgb(var(--color-status-red));
+  transition: color 150ms cubic-bezier(0.4, 0, 0.2, 1), background-color 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+.sds-hold:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+/* `touch-none select-none` while it demands a hold. PromptFlow: and no iOS long-press
+   callout, which would land on a finger held for the countdown and cancel it.
+   `touch-none` is the Design System's, and a held FINGER needs it: no finger is still for
+   three seconds, and with `touch-action: auto` a drift of a few points can be taken by iOS
+   for a pan (the scrim's scroll, the web view's bounce), which fires a pointercancel — and
+   the hook ends a hold on pointercancel. With it, only the hook's own drag-away test can end
+   the hold. It is the one touch-action Phase 2 sets — a deviation from design-p2 §8.1's
+   "no touch-action anywhere", recorded in CLAUDE.md (V3); the button is no Phase 10
+   element (qa G19 holds). */
+.sds-hold-armed {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+/* At rest: `text-status-red enabled:hover:bg-status-red/30`; held: `text-off-white` and no
+   hover. */
+.sds-hold:enabled:not(.sds-hold-holding):hover {
+  background: rgb(var(--color-status-red) / 0.3);
+}
+.sds-hold-holding {
+  color: rgb(var(--color-off-white));
+}
+/* The sweep: `pointer-events-none absolute left-0 top-0 bottom-0 bg-delete-hold
+   ease-linear` (its width and duration are inline). NO reduced-motion rule: the fill IS
+   the countdown. */
+.sds-hold-sweep {
+  pointer-events: none;
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: rgb(var(--color-delete-hold));
+  transition-timing-function: linear;
+}
+/* Each stacked label: `text-trim relative col-start-1 row-start-1 whitespace-nowrap`, at
+   the button's `text-sm`. */
+.sds-hold-label {
+  position: relative;
+  grid-column-start: 1;
+  grid-row-start: 1;
+  white-space: nowrap;
+  font-size: 0.875em;
+}
+/* `invisible`: still occupies its cell (which is the whole mechanism). */
+.sds-invisible {
+  visibility: hidden;
+}
+/* `sr-only`. */
+.sds-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}

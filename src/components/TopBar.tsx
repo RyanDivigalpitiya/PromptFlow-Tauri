@@ -1,11 +1,12 @@
 import { useMemo, useRef, useSyncExternalStore } from "react";
-import { api } from "../lib/api";
 import { OutlineLayout } from "../lib/layout";
-import { isMobile } from "../lib/platform";
+import { caps } from "../lib/platform";
 import { indicatorView } from "../lib/syncIndicator";
+import { keepCaretOnBarPress } from "../lib/windowChrome";
 import { usePopoverPhase } from "./popover/PopoverTail";
 import { SyncPopover } from "./SyncPopover";
-import { setHideCompleted } from "../state/controller";
+import { dbg, setHideCompleted } from "../state/controller";
+import { keyboardClick, openTemplatesMenu, useMenuOpenFrom } from "../state/menus";
 import { mirror, nodeVersion, subscribeNode } from "../state/mirror";
 import { useSettings } from "../state/settings";
 import { useSync } from "../state/sync";
@@ -41,12 +42,12 @@ function DrillTitle({ id }: { id: string }) {
 function SyncIndicator({ scale }: { scale: number }) {
   const status = useSync((s) => s.status);
   const phase = useSync((s) => s.phase);
-  const view = indicatorView(phase, status, isMobile);
+  const view = indicatorView(phase, status, caps.syncPopover);
   const anchor = useRef<HTMLButtonElement>(null);
   const pop = usePopoverPhase();
   if (!view.show) return null;
   // The Mac keeps exactly the classes it had; mobile names its variant.
-  const cls = isMobile
+  const cls = caps.syncPopover
     ? `bar-btn sync-indicator sync-indicator-${view.variant}`
     : `bar-btn sync-indicator${view.variant === "trouble" ? "" : " sync-indicator-kept"}`;
   return (
@@ -55,7 +56,7 @@ function SyncIndicator({ scale }: { scale: number }) {
         ref={anchor}
         className={cls}
         onClick={() => {
-          if (isMobile) {
+          if (caps.syncPopover) {
             if (pop.phase === "open") pop.hide();
             else pop.show();
             return;
@@ -64,7 +65,7 @@ function SyncIndicator({ scale }: { scale: number }) {
         }}
         title={view.title}
         aria-label={view.label}
-        aria-expanded={isMobile ? pop.phase === "open" : undefined}
+        aria-expanded={caps.syncPopover ? pop.phase === "open" : undefined}
       >
         <svg
           width={14 * scale}
@@ -80,7 +81,7 @@ function SyncIndicator({ scale }: { scale: number }) {
         </svg>
         {view.dot && <span className="sync-indicator-dot" aria-hidden="true" />}
       </button>
-      {isMobile && <SyncPopover anchor={anchor} phase={pop.phase} hide={pop.hide} scale={scale} />}
+      {caps.syncPopover && <SyncPopover anchor={anchor} phase={pop.phase} hide={pop.hide} scale={scale} />}
     </>
   );
 }
@@ -155,10 +156,41 @@ function TemplatesGlyph({ size }: { size: number }) {
   );
 }
 
+/** The Settings gear on mobile (V5): drawn on the same 14-unit grid, stroke and box as its
+ * neighbours, so it matches their size and sits on their line. The ⚙ glyph cannot: iOS draws
+ * a bare one as the colour emoji, and its text form (U+FE0E) falls back to a font whose ink
+ * came out ~18px against the neighbours' 22–24 and 1.5pt low (the Phase 2 check's shots) —
+ * and qa's WebKit picks another font again, so no nudge could be tuned in both. Eight teeth
+ * and a ring, outlined like the Templates page beside it. */
+function GearGlyph({ size }: { size: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 14 14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M5.79 2.93 L6.03 1.49 L7.97 1.49 L8.21 2.93 L9.03 3.27 L10.21 2.41 L11.59 3.79 L10.73 4.97 L11.07 5.79 L12.51 6.03 L12.51 7.97 L11.07 8.21 L10.73 9.03 L11.59 10.21 L10.21 11.59 L9.03 10.73 L8.21 11.07 L7.97 12.51 L6.03 12.51 L5.79 11.07 L4.97 10.73 L3.79 11.59 L2.41 10.21 L3.27 9.03 L2.93 8.21 L1.49 7.97 L1.49 6.03 L2.93 5.79 L3.27 4.97 L2.41 3.79 L3.79 2.41 L4.97 3.27 Z" />
+      <circle cx="7" cy="7" r="1.75" />
+    </svg>
+  );
+}
+
 /** The window chrome strip: nav back/forward/home, the drill title, hide-completed.
  * Chrome-less: no background or divider — it reads as part of the content area,
  * with the traffic lights vertically centered on the same line (trafficLightPosition).
- * "deep" drag region: anywhere in the strip drags the window except the buttons. */
+ * "deep" drag region: anywhere in the strip drags the window except the buttons.
+ *
+ * On mobile (`caps.windowDrag` off) there is no window to drag and no traffic lights: no
+ * drag region, a press on the bare strip keeps the caret (`keepCaretOnBarPress`, standing in
+ * for what drag.js's mousedown does on the desktop), and the left inset clears the iPadOS
+ * window controls by measurement (`lib/windowChrome.ts`, styles.css). The focus button
+ * there draws the dock the pane is in — the window's width decides it (`caps.dockByWidth`). */
 export function TopBar() {
   const drill = useWindowState((s) => s.drill);
   const canBack = useWindowState((s) => s.back.length > 0);
@@ -169,11 +201,17 @@ export function TopBar() {
   const fontSize = useWindowState((s) => s.fontSize);
   const ts = topbarScale(fontSize);
   const s = useWindowState.getState;
+  // The desktop's pane is always the sidebar; mobile's docks by the window's width.
+  const paneWord = caps.dockByWidth ? "pane" : "sidebar";
+  // m8: whether the Templates menu is the one up (its trigger is this button).
+  const tplEl = useRef<HTMLButtonElement>(null);
+  const tplOpen = useMenuOpenFrom(tplEl);
 
   return (
     <div
       className="topbar"
-      data-tauri-drag-region="deep"
+      data-tauri-drag-region={caps.windowDrag ? "deep" : undefined}
+      onMouseDown={caps.windowDrag ? undefined : keepCaretOnBarPress}
       style={{ fontSize: 16 * ts }}
     >
       <div className="topbar-left">
@@ -250,11 +288,11 @@ export function TopBar() {
           <button
             className={"bar-btn" + (focusPane ? " active" : "")}
             onClick={() => s().toggleFocusPane()}
-            title={focusPane ? "Hide focus sidebar (⌥⇧F)" : "Show focus sidebar (⌥⇧F)"}
-            aria-label="Focus sidebar"
+            title={`${focusPane ? "Hide" : "Show"} focus ${paneWord} (⌥⇧F)`}
+            aria-label={`Focus ${paneWord}`}
             aria-pressed={focusPane}
           >
-            <DockGlyph dock="sidebar" size={14 * ts} />
+            <DockGlyph dock={caps.dockByWidth ? focusLayout : "sidebar"} size={14 * ts} />
           </button>
         )}
         <button
@@ -276,20 +314,26 @@ export function TopBar() {
           </svg>
         </button>
         <button
+          ref={tplEl}
           className="bar-btn"
           // Kept off the focus chain, like the ⋯ button: dismissing the menu should leave
           // the caret where it was. Choosing a template opens the editor, which takes
           // focus itself.
           onMouseDown={(e) => e.preventDefault()}
           onClick={(e) => {
-            // A native NSMenu (Rust builds it from the templates table), popped under the
-            // button's leading edge exactly as the ⋯ menu is. The choice comes back as a
-            // `templates-menu-action` event (App.tsx).
-            const r = e.currentTarget.getBoundingClientRect();
-            void api.popupTemplatesMenu(r.left, r.bottom);
+            // On the Mac, a native NSMenu (Rust builds it from the templates table), popped
+            // under the button's leading edge exactly as the ⋯ menu is; the choice comes
+            // back as a `templates-menu-action` event (App.tsx). On mobile, the in-app
+            // menu from the same model, pinned to the button's right edge at this strip's
+            // scale (state/menus.ts → MenuHost).
+            void openTemplatesMenu(e.currentTarget, ts, { keyboard: keyboardClick(e) }).catch((err) => dbg(`templates menu failed: ${String(err)}`));
           }}
           title="Templates"
           aria-label="Templates"
+          // m8: on mobile it says it opens a menu, and whether that menu is open (the Mac's
+          // native menu is modal, and its DOM stays as it was).
+          aria-haspopup={caps.nativeMenus ? undefined : "menu"}
+          aria-expanded={caps.nativeMenus ? undefined : tplOpen}
         >
           <TemplatesGlyph size={14 * ts} />
         </button>
@@ -299,7 +343,9 @@ export function TopBar() {
           onClick={() => useSettings.getState().openSettings(true)}
           title="Settings"
         >
-          ⚙
+          {/* Mobile draws its gear (GearGlyph, V5); the Mac keeps the bare ⚙, which its WebKit
+              draws as text, exactly as before. */}
+          {caps.drawnGear ? <GearGlyph size={14 * ts} /> : "\u2699"}
         </button>
       </div>
     </div>

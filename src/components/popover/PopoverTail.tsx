@@ -1,3 +1,5 @@
+// @sparc-design-system component=popups-menus/popover-tail sha=8c1ff77 role=adopted
+// Copied from SPARC_DESIGN_SYSTEM — tune it there and re-adopt; a change made here goes back with /promote-ui-component.
 // Adopted from the SPARC Design System — components/popups-menus/popover-tail, rev 2,
 // SPARC_DESIGN_SYSTEM @ 8c1ff77. Ported AS WRITTEN; PromptFlow has no Tailwind and no
 // theme tokens, so exactly three things are translated, each marked "PromptFlow:" below:
@@ -5,7 +7,9 @@
 //     `position: absolute; transform: rotate(45deg)`);
 //   · the panel's `shadow-2xl` → `POPOVER_SHADOW` (Tailwind's value, as a CSS string);
 //   · the two tokens the chrome names (`--color-grey-medium`, `--color-ink`) are defined
-//     in PopoverTail.css, as PromptFlow's own values (its Settings sheet's fill).
+//     in `../sparc-tokens.css` (they were in PopoverTail.css until mobile Phase 2 gathered
+//     every adopted component's tokens there), as PromptFlow's own values (its Settings
+//     sheet's fill).
 // The rest — the geometry, placement, the open-state hook, the motion — is the Design
 // System's, unchanged. Update it from there, never by hand here.
 //

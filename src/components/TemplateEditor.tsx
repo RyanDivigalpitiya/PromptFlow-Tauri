@@ -5,9 +5,11 @@ import { selectionOffsets, serializeEditor, setSelectionOffsets } from "../lib/c
 import { deleteKind, deleteRange } from "../lib/deleteRange";
 import { resolveKey } from "../lib/keys";
 import { OutlineLayout } from "../lib/layout";
+import { caps } from "../lib/platform";
 import { bulletAtCaret, hasMarkdown, indentLines } from "../lib/mdLines";
 import { buildRunDom, type StyleSet } from "../lib/runs";
 import { TextHistory, type EditKind, type TextSnap } from "../lib/textHistory";
+import { keepCaretOnBarPress } from "../lib/windowChrome";
 import { applyWrap, wrapAction } from "../lib/wrap";
 import { useSelection } from "../state/selection";
 import { useTemplateEditor, type TemplateDraft } from "../state/templateEditor";
@@ -335,8 +337,25 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // A second Escape, ✕ or backdrop press while the question is up does nothing. Released
+  // in a `finally`, so whatever happens to the question the sheet can always close again
+  // (attack-p2-0 N1).
+  const asking = useRef(false);
   const requestClose = async () => {
-    if (dirty && !(await confirmAction("Discard your changes to this template?"))) return;
+    if (asking.current) return;
+    if (dirty) {
+      asking.current = true;
+      try {
+        const ok = await confirmAction("Discard your changes to this template?", {
+          title: "Discard Changes",
+          confirmLabel: "Discard",
+          tone: "confirm",
+        });
+        if (!ok) return;
+      } finally {
+        asking.current = false;
+      }
+    }
     close();
   };
 
@@ -369,7 +388,14 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
 
   const remove = async () => {
     if (draft.id === null) return;
-    if (!(await confirmAction(`Delete “${draft.name}”? This cannot be undone.`))) return;
+    // Irreversible (the hub keeps the tombstone), so on mobile the confirm is a hold
+    // (`state/ask.ts`); the Mac's alert is unchanged.
+    const ok = await confirmAction(`Delete “${draft.name}”? This cannot be undone.`, {
+      title: "Delete Template",
+      confirmLabel: "Delete",
+      tone: "delete-permanent",
+    });
+    if (!ok) return;
     try {
       await api.deletePromptTemplate(draft.id);
       close();
@@ -386,8 +412,14 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
       }}
     >
       {/* The backdrop covers the TopBar strip, which is the window's drag handle — so
-          the strip it covers drags the window too. */}
-      <div className="tpl-drag-strip" data-tauri-drag-region />
+          the strip it covers drags the window too. Mobile has no window to drag: there the
+          strip only keeps the template field's caret through a press on it, as the TopBar's
+          does (lib/windowChrome.ts; attack-p2-1 m10). */}
+      <div
+        className="tpl-drag-strip"
+        data-tauri-drag-region={caps.windowDrag ? true : undefined}
+        onMouseDown={caps.windowDrag ? undefined : keepCaretOnBarPress}
+      />
       <div
         className="tpl-sheet"
         role="dialog"

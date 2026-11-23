@@ -7,7 +7,8 @@
 // A step is a combination like `cmd+shift+f`, `alt+up`, `shift+tab`, `ctrl+h`, `escape`,
 // `enter`, or `text:Some words` (typed key by key, shift added for capitals and
 // symbols), `tap:0.6,0.5` (screen ratios) or `tappx:1238,1376` (screenshot pixels; set
-// SIMKEYS_SCREEN=WxH, default 2064x2752), or `sleep:250` (ms). Modifiers: cmd, ctrl, alt, shift.
+// SIMKEYS_SCREEN=WxH, default 2064x2752), `hold:0.6,0.5,3500` (a finger held still for that
+// many ms, screen ratios), or `sleep:250` (ms). Modifiers: cmd, ctrl, alt, shift.
 // A MOUSE (pointerType "mouse", what the iPad's trackpad is to a page — see "a mouse" below),
 // in screen POINTS (the screenshot's pixels ÷ 2): `mouse` (add it and home it), `mmove:x,y`,
 // `mdown` / `mup` (left button), `mrdown` / `mrup` (secondary), `mdrag:x1,y1,x2,y2`.
@@ -321,6 +322,15 @@ for step in args.dropFirst(2) {
     touch(x, y, down: true)
     usleep(60_000)
     touch(x, y, down: false)
+    usleep(tap)
+  } else if step.hasPrefix("hold:") {
+    // hold:0.5,0.3,3500 — a finger pressed and held still for that many ms (screen ratios):
+    // the SPARC Design System's Hold To Confirm Button, a long-press.
+    let v = step.dropFirst(5).split(separator: ",").compactMap { Double($0) }
+    guard v.count == 3 else { fputs("simkeys: bad \(step)\n", stderr); exit(2) }
+    touch(v[0], v[1], down: true)
+    usleep(useconds_t(max(0, v[2]) * 1000))
+    touch(v[0], v[1], down: false)
     usleep(tap)
   } else if step.hasPrefix("text:") {
     for ch in step.dropFirst(5) {
