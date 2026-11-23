@@ -89,7 +89,9 @@ objc2-foundation = { version = "0.3", features = [
 # iPadOS 26 main menu (`platform/ios.rs`, Phase 2.3 — its configuration, builder, menus and
 # actions, likewise named); the window controls' measurement (`platform/ios.rs`, Phase 2.4 —
 # a view's safe area and the corner-adapted layout regions, in UIEdgeInsets of CGFloat,
-# likewise named). In the tree through tao.
+# likewise named). Phase 3 (the keyboard): the debug build's dump of the built main menu's
+# key commands (`platform/ios.rs` `trace_menu_keys`) reads each `UIKeyCommand`'s input,
+# flags, action and title (`UIKeyCommand`, `UIMenuLeaf`). In the tree through tao.
 objc2-ui-kit = { version = "0.3", features = [
   "UIApplication",
   "UIResponder",
@@ -102,6 +104,8 @@ objc2-ui-kit = { version = "0.3", features = [
   "UIMenuElement",
   "UIAction",
   "UICommand",
+  "UIKeyCommand",
+  "UIMenuLeaf",
   "UIImage",
   "UIView",
   "UIViewLayoutRegion",

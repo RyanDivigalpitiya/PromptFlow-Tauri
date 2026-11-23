@@ -126,8 +126,53 @@ fn build_main_menu(builder: &ProtocolObject<dyn UIMenuBuilder>, app: &tauri::App
     // Phase 3: the key-command bridge's contributor goes here.
     #[cfg(debug_assertions)]
     eprintln!("[pf-shell] main menu built: undo/redo {}", undo.trace());
+    #[cfg(debug_assertions)]
+    trace_menu_keys(builder);
     #[cfg(not(debug_assertions))]
     let _ = undo;
+}
+
+/// The Phase 3 check's key dump (debug builds only; behaviour-free): every `UIKeyCommand`
+/// in the BUILT main menu, one short line each — `[pf-shell] menu key: <action> <input as
+/// hex code points> <modifierFlags as decimal> <title>` — then `[pf-shell] menu keys:
+/// <count>`, which the check requires along with that many key lines. Short lines, each
+/// written whole in one write, because a unified-log entry can be cut between writes. The
+/// check reads it for the View commands Phase 3 installs and for any OTHER key command on a
+/// matrix signature (a collision with the page's shortcuts: the system's Find group's ⌘E,
+/// say).
+#[cfg(debug_assertions)]
+fn trace_menu_keys(builder: &ProtocolObject<dyn UIMenuBuilder>) {
+    use objc2_ui_kit::{UIKeyCommand, UIMenuRoot};
+    use std::io::Write;
+    fn walk(menu: &UIMenu, n: &mut usize) {
+        for el in menu.children().iter() {
+            if let Some(sub) = el.downcast_ref::<UIMenu>() {
+                walk(sub, n);
+            } else if let Some(k) = el.downcast_ref::<UIKeyCommand>() {
+                let input = k.input().map(|s| s.to_string()).unwrap_or_default();
+                let hex: Vec<String> = input.chars().map(|c| format!("{:04X}", c as u32)).collect();
+                let hex = if hex.is_empty() { "-".to_string() } else { hex.join("+") };
+                // SAFETY: reading a key command's selector has no precondition.
+                let action = unsafe { k.action() }
+                    .map(|s| s.name().to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "nil".to_string());
+                // ONE write per line: `eprintln!` writes its pieces separately, and tauri's
+                // stderr reader cut a line between two of them into two unified-log entries
+                // (measured at C1: "findAndReplace: 0066 1572864" here, its title in the next).
+                let line = format!("[pf-shell] menu key: {action} {hex} {} {}\n", k.modifierFlags().0, k.title());
+                let _ = std::io::stderr().write_all(line.as_bytes());
+                *n += 1;
+            }
+        }
+    }
+    // SAFETY: UIMenuRoot is UIKit's own identifier constant (iOS 13+).
+    let root = unsafe { UIMenuRoot };
+    let mut n = 0usize;
+    if let Some(menu) = builder.menuForIdentifier(root) {
+        walk(&menu, &mut n);
+    }
+    let line = format!("[pf-shell] menu keys: {n}\n");
+    let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
 /// What `undo_redo` did to the menu it was handed (R0).

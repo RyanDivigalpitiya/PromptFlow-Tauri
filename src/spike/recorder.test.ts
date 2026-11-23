@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { keyTrace, menuItemIndex } from "./recorder";
+import { keydownRecord, keyTrace, MASKED, menuItemIndex } from "./recorder";
 
 describe("keyTrace", () => {
   it("counts an ordinary key under its signature and names the matrix rows it hit", () => {
@@ -25,6 +25,21 @@ describe("keyTrace", () => {
       expect(t.seen).toEqual(before);
       expect(t.rows).toBeNull();
     }
+  });
+});
+
+describe("keydownRecord (Phase 3's `trusted` and `via`)", () => {
+  const ev = { key: "v", code: "KeyV", keyCode: 86, repeat: false, isComposing: false, defaultPrevented: false, isTrusted: true };
+  it("says whether the key was the keyboard's and by which route", () => {
+    expect(keydownRecord(ev, "⌘KeyV", "editor", null)).toMatchObject({ sig: "⌘KeyV", trusted: true, via: "native" });
+    expect(keydownRecord({ ...ev, isTrusted: false }, "⌘KeyV", "body", null)).toMatchObject({ trusted: false, via: "synthetic" });
+  });
+  it("keeps neither of them — nor the signature, key or code — for a key at a private target", () => {
+    const r = keydownRecord(ev, "⌘KeyV", "private", null);
+    expect(r.sig).toBe(MASKED);
+    expect(r.key).toBe(MASKED);
+    for (const k of ["code", "keyCode", "trusted", "via"]) expect(r[k], k).toBeUndefined();
+    expect(JSON.parse(JSON.stringify(r))).not.toHaveProperty("via");
   });
 });
 

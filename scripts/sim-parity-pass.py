@@ -1,0 +1,625 @@
+#!/usr/bin/env python3
+"""The Phase 3 EFFECTS pass in the iPad simulator, unattended (design-p3 §9.4): what typing,
+deleting, UIKit's actions, undo and a click DO to the outline — where `sim-shortcut-pass.py`
+judges which keys arrive and how.
+
+Usage:  python3 scripts/sim-parity-pass.py <udid> --out <dir> [--groups <gating, comma list>] [--first-focus]
+
+The app must be installed with the spike on and running, on a demo-seeded throwaway store, and
+nothing in this launch may have pressed F3 or F4 before (each walks parityFixtures.json in file
+order, and every `fixture` / `action` record names its id, so a desync fails loudly).
+scripts/sim-phase3-check.sh launches it and runs this twice: `--first-focus` right after launch,
+the full run later.
+
+  --first-focus  ONLY the first-focus assistant read (group `assistant`, §6.3): ⇧F12 — the first
+                 editable focus since launch, when WebKit builds its accessory view and writes its
+                 groups into the input assistant item — then 600 ms, F10: `edit.vvh === edit.ih`
+                 and `edit.native.assistant` the swizzled class with 0 leading and 0 trailing groups.
+  the full run   deletes / moves (each fixture: F4, its keys, F10, against `expect` — the DESKTOP
+                 page's result); typing (§9.5: four gating rows, four informational); actions,
+                 format, history (F3's steps through UIKit, F6's WebKit undo, after the store's 2 s
+                 text coalescing has passed); caret (↑ / ↓ across rows, a MOUSE click on a static
+                 row's character k — aimed and checked as the Phase 10 pointer pass aims —, and an
+                 informational finger tap); assistant again, late; clipboard (⇧⌘C's markdown on the
+                 simulator's pasteboard); and, informational, ⌘= held for 1.5 s (key repeat).
+
+Every judged step starts from a state it checks: a fixture's `fixture` record (its id, the staged
+text and caret, the editor focused), an action step's `action` record (its step, `sent`), the
+history steps' coalescing gap measured on the page's own clock. A step whose harness state could
+not be trusted — a context record missing or wrong, a pointer that will not settle, a coalescing
+wait cut short — is INCONCLUSIVE, never a failed step.
+
+Rails (copied from scripts/sim-pointer-pass.py, so a standalone run is as safe as one inside the
+check; a shared module is later cleanup): a physical device's id is refused; Simulator.app is
+refused at the start AND before every pasteboard read; the installed app must be the mobile
+bundle; every inherited SIMCTL_CHILD_* is unset. Exit 0 every gating group passed, 1 a gating
+group failed, 2 INCONCLUSIVE (and no gating group failed). A record-only group never changes the
+exit code. Evidence: report.json in the out directory.
+"""
+import json, os, plistlib, statistics, subprocess, sys, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BUNDLE = "com.ryandiv.promptflow-mobile"
+
+args = sys.argv[1:]
+if not args:
+    sys.exit("usage: sim-parity-pass.py <udid> --out <dir> [--groups G] [--first-focus]")
+udid = args.pop(0)
+opts = {"first-focus": False}
+while args:
+    a = args.pop(0)
+    if a == "--first-focus":
+        opts["first-focus"] = True
+    elif a in ("--out", "--groups"):
+        opts[a[2:]] = args.pop(0) if args else ""
+    else:
+        sys.exit(f"sim-parity-pass: unknown argument {a}")
+out = opts.get("out") or os.path.join(ROOT, "target", "sim-parity", time.strftime("%Y%m%d-%H%M%S"))
+gating = {g for g in (opts.get("groups") or "").split(",") if g}
+
+
+def refuse(msg):
+    print(f"sim-parity-pass: refused: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+# ---- rails (copied from scripts/sim-pointer-pass.py) ------------------------------------------
+if udid.startswith(("4ACFB26F", "4CE17E70", "00008")):
+    refuse("that is a physical device — this pass runs only in a simulator")
+if f"({udid})" not in subprocess.check_output(["xcrun", "simctl", "list", "devices"], text=True):
+    refuse(f"no simulator {udid}")
+
+
+def no_simulator_app():
+    """Simulator.app syncs its pasteboard with this Mac's: refused at the start, and again before
+    every read of the simulator's pasteboard."""
+    if subprocess.run(["pgrep", "-x", "Simulator"], capture_output=True).returncode == 0:
+        refuse("Simulator.app is running — quit it first; this pass drives the simulator headlessly")
+
+
+no_simulator_app()
+for k in [k for k in os.environ if k.startswith("SIMCTL_CHILD_")]:
+    del os.environ[k]
+try:
+    app_dir = subprocess.check_output(["xcrun", "simctl", "get_app_container", udid, BUNDLE, "app"], text=True, stderr=subprocess.DEVNULL).strip()
+    info = plistlib.load(open(os.path.join(app_dir, "Info.plist"), "rb"))
+except (subprocess.CalledProcessError, OSError):
+    refuse(f"{BUNDLE} is not installed in {udid}")
+if info.get("CFBundleIdentifier") != BUNDLE:
+    refuse(f"the installed app is not the mobile bundle ({info.get('CFBundleIdentifier')})")
+os.makedirs(out, exist_ok=True)
+
+container = subprocess.check_output(["xcrun", "simctl", "get_app_container", udid, BUNDLE, "data"], text=True).strip()
+log_path = os.path.join(container, "Library/Application Support", BUNDLE, "spike.jsonl")
+APP_LOG = os.environ.get("PF_P3_APP_LOG")  # the [pf-shell / [pf-input lines, when the check streams them
+
+simkeys = os.environ.get("SIMKEYS") or os.path.join(out, "simkeys")
+if not os.environ.get("SIMKEYS"):
+    subprocess.run(["swiftc", "-O", os.path.join(ROOT, "scripts/simkeys.swift"), "-o", simkeys], check=True)
+MOUSE_AT = os.environ["SIMKEYS_MOUSE"] = os.path.join(out, "mouse-at")
+_px = (os.environ.get("SIMKEYS_SCREEN") or "2064x2752").split("x")
+SCREEN_PT = (int(_px[0]) / 2, int(_px[1]) / 2)
+
+FIX = json.load(open(os.path.join(ROOT, "src/spike/parityFixtures.json")))
+SIM_FIXTURES = [f for f in FIX["fixtures"] if not f.get("qaOnly")]
+STEPS = FIX["actionSteps"]
+
+
+class Inconclusive(Exception):
+    """The harness cannot trust its own state: no verdict on the app."""
+
+
+def sim(*steps):
+    subprocess.run([simkeys, udid, *[str(s) for s in steps]], check=True)
+
+
+def lines_now():
+    return open(log_path).read().splitlines() if os.path.exists(log_path) else []
+
+
+def records(since=0):
+    out = []
+    for l in lines_now()[since:]:
+        if l.strip():
+            try:
+                out.append(json.loads(l))
+            except ValueError:
+                pass
+    return out
+
+
+def wait_for(since, pred, secs):
+    end = time.time() + secs
+    while True:
+        hit = [e for e in records(since) if pred(e)]
+        if hit or time.time() > end:
+            return hit
+        time.sleep(0.1)
+
+
+def dump():
+    n = len(lines_now())
+    sim("f10")
+    got = wait_for(n, lambda e: e.get("type") == "dom", 5)
+    if not got:
+        raise Inconclusive("F10 wrote no dom line")
+    return got[-1]
+
+
+def app_log_since(mark):
+    if not APP_LOG or not os.path.exists(APP_LOG):
+        return []
+    return open(APP_LOG, errors="replace").read().splitlines()[mark:]
+
+
+def app_log_mark():
+    if not APP_LOG or not os.path.exists(APP_LOG):
+        return 0
+    return len(open(APP_LOG, errors="replace").read().splitlines())
+
+
+report = {"udid": udid, "gating": sorted(gating), "groups": {}, "steps": [], "informational": {}}
+
+
+def step(group, name, ok, inconclusive=None, **evidence):
+    """One judged step: ok, a failure, or (inconclusive=reason) no verdict."""
+    verdict = "INCONCLUSIVE" if inconclusive else ("pass" if ok else "FAIL")
+    rec = {"group": group, "step": name, "verdict": verdict, **evidence}
+    if inconclusive:
+        rec["why"] = inconclusive
+    report["steps"].append(rec)
+    tag = "" if group in gating else " (record)"
+    line = json.dumps(evidence, ensure_ascii=False)
+    print(f"{'ok' if verdict == 'pass' else verdict}: {group} · {name}{tag} {line[:260]}{(' — ' + inconclusive) if inconclusive else ''}")
+    return verdict == "pass"
+
+
+def info_row(name, **evidence):
+    report["informational"][name] = evidence
+    print(f"info: {name} {json.dumps(evidence, ensure_ascii=False)[:300]}")
+
+
+def edit_of(d):
+    return d.get("edit") or {}
+
+
+def stage_fixture(want):
+    """F4, and the `fixture` record that says it staged `want`, with the editor focused."""
+    n = len(lines_now())
+    sim("f4")
+    got = wait_for(n, lambda e: e.get("type") == "fixture", 8)
+    if not got:
+        raise Inconclusive(f"F4 logged no fixture record (wanted {want['id']})")
+    r = got[-1]
+    if r.get("fixture") != want["id"]:
+        raise Inconclusive(f"F4 staged {r.get('fixture')}, not {want['id']} — the fixtures are out of step")
+    if r.get("text") != want["text"] or r.get("sel") != want["caret"] or r.get("active") != "editor":
+        raise Inconclusive(f"{want['id']} staged as {r.get('text')!r} at {r.get('sel')} ({r.get('active')})")
+    return r
+
+
+def settle_text(want_text=None, secs=3.0):
+    """F10 until the store's text has caught up with the editor's (a set_text round trip), or
+    equals `want_text`; answers the last dump."""
+    end = time.time() + secs
+    while True:
+        d = dump()
+        e = edit_of(d)
+        if want_text is not None and e.get("text") == want_text:
+            return d
+        if want_text is None and e.get("domText") in (None, e.get("text")):
+            return d
+        if time.time() > end:
+            return d
+        time.sleep(0.25)
+
+
+def play(keys):
+    if keys.startswith("text:"):
+        sim(keys)
+    else:
+        sim(*keys.split(" "))
+
+
+# ---- the pointer (copied from scripts/sim-pointer-pass.py: calibrate, settle, aim, click) ------
+OFF = [0.0, 0.0]
+AIM_TOL = 1.0
+AIM_TRIES = 6
+aims = {"presses": 0, "corrected": 0, "moves": 0, "worst": 0.0}
+
+
+def set_mouse_at(x, y):
+    mask = "0"
+    try:
+        parts = open(MOUSE_AT).read().strip().split(",")
+        if len(parts) == 3:
+            mask = parts[2]
+    except OSError:
+        pass
+    with open(MOUSE_AT, "w") as f:
+        f.write(f"{x},{y},{mask}")
+
+
+def pointer_now():
+    d = dump()
+    p = d["gest"]["pointer"]
+    if not p or p.get("type") != "mouse":
+        return d, None
+    return d, (p["x"] + OFF[0], p["y"] + OFF[1])
+
+
+def settle(x, y, what):
+    for attempt in range(AIM_TRIES):
+        d, at = pointer_now()
+        if at is None:
+            sim(f"mmove:{x + 3},{y + 3}", "sleep:80", f"mmove:{x},{y}", "sleep:150")
+            continue
+        off = max(abs(at[0] - x), abs(at[1] - y))
+        if attempt == 0:
+            aims["worst"] = max(aims["worst"], round(off, 1))
+        if off <= AIM_TOL:
+            if attempt > 0:
+                aims["corrected"] += 1
+            return d
+        aims["moves"] += 1
+        set_mouse_at(*at)
+        sim(f"mmove:{x},{y}", "sleep:150")
+    raise Inconclusive(f"the pointer would not settle on {what} at ({x:.1f}, {y:.1f}) in {AIM_TRIES} tries")
+
+
+def aim(x, y, what):
+    aims["presses"] += 1
+    sim(f"mmove:{x},{y}", "sleep:150")
+    return settle(x, y, what)
+
+
+def click(x, y, what):
+    aim(x, y, what)
+    sim("mdown", "sleep:80", "mup")
+
+
+def calibrate():
+    rx, ry = 0.30, 0.04
+    tx, ty = rx * SCREEN_PT[0], ry * SCREEN_PT[1]
+    sim(f"tap:{rx},{ry}", "sleep:700")
+    p = dump()["gest"]["pointer"]
+    if not p or p.get("type") != "touch":
+        raise Inconclusive(f"the calibration tap never reached the page: {p}")
+    OFF[0], OFF[1] = tx - p["x"], ty - p["y"]
+    A, B = (516.0, 688.0), (716.0, 488.0)
+    homes = []
+    for _ in range(3):
+        if os.path.exists(MOUSE_AT):
+            os.remove(MOUSE_AT)
+        sim("mouse", "sleep:300", f"mmove:{A[0]},{A[1]}", "sleep:300")
+        _, at_a = pointer_now()
+        sim(f"mmove:{B[0]},{B[1]}", "sleep:300")
+        _, at_b = pointer_now()
+        homes.append({"a": at_a, "b": at_b})
+        if at_a and at_b:
+            err_a = max(abs(at_a[0] - A[0]), abs(at_a[1] - A[1]))
+            st = (at_b[0] - at_a[0], at_b[1] - at_a[1])
+            err_step = max(abs(st[0] - (B[0] - A[0])), abs(st[1] - (B[1] - A[1])))
+            if err_a <= AIM_TOL and err_step <= AIM_TOL:
+                report["calibration"] = {"offset": OFF[:], "homes": homes}
+                return
+    report["calibration"] = {"offset": OFF[:], "homes": homes}
+    raise Inconclusive(f"inconsistent calibration after 3 homes: {json.dumps(homes)}")
+
+
+def run_group(group, fn):
+    """Run one group; an Inconclusive inside it marks the group's current step and moves on."""
+    try:
+        fn()
+    except Inconclusive as e:
+        step(group, "harness", False, inconclusive=str(e))
+
+
+# ---- --first-focus: the assistant read at the first editable focus ------------------------------
+def first_focus():
+    n = len(lines_now())
+    sim("shift+f12")
+    ctx = wait_for(n, lambda e: e.get("type") == "context" and e.get("ctx") == "editor", 8)
+    if not ctx or ctx[-1].get("active") != "editor":
+        raise Inconclusive(f"⇧F12 did not focus its staged leaf: {ctx[-1] if ctx else None}")
+    time.sleep(0.6)
+    e = edit_of(dump())
+    a = (e.get("native") or {}).get("assistant") if isinstance(e.get("native"), dict) else None
+    swizzled = isinstance(a, dict) and str(a.get("class", "")).startswith("PFEmptyAssistantItem_") and a.get("leading") == 0 and a.get("trailing") == 0
+    step("assistant", "first focus: no shortcuts bar (vvh == ih) and the item swizzled with 0 / 0 groups", e.get("vvh") == e.get("ih") and swizzled,
+         vvh=e.get("vvh"), ih=e.get("ih"), native=e.get("native"))
+
+
+# ---- the full run -------------------------------------------------------------------------------
+fixtures = iter(SIM_FIXTURES)
+steps_iter = iter(STEPS)
+
+
+def next_fixture(group):
+    f = next(fixtures)
+    if f["group"] != group and not (group in ("actions", "format", "history", "caret", "clipboard") and f["group"] in ("actions", "format", "history", "caret", "clipboard")):
+        raise Inconclusive(f"the next fixture is {f['id']} ({f['group']}), not a {group} one")
+    return f
+
+
+def keyed_fixtures(group):
+    for _ in [f for f in SIM_FIXTURES if f["group"] == group]:
+        f = next_fixture(group)
+        try:
+            stage_fixture(f)
+        except Inconclusive as e:
+            step(group, f["id"], False, inconclusive=str(e))
+            continue
+        n = len(lines_now())
+        play(f["keys"])
+        time.sleep(0.4)
+        d = settle_text(f["expect"]["text"])
+        e = edit_of(d)
+        got_text, got_sel = e.get("text"), e.get("sel")
+        ok = got_text == f["expect"]["text"] and got_sel == f["expect"]["caret"]
+        ins = [r for r in records(n) if r.get("type") in ("beforeinput", "input")]
+        if group == "typing":
+            evidence = dict(text=got_text, sel=got_sel, want=f["expect"]["text"], substituted=any(r.get("substituted") for r in ins), replacement=any(r.get("inputType") == "insertReplacementText" for r in ins))
+            if f.get("informational"):
+                info_row(f["id"], **evidence)
+                continue
+            ok = ok and not evidence["substituted"] and not evidence["replacement"]
+            if f["id"] == "type-burst":
+                lat = [r.get("ms") for r in records(n) if r.get("type") == "latency" and isinstance(r.get("ms"), (int, float))]
+                info_row("typing latency (keydown to paint, ms)", n=len(lat), p50=statistics.median(lat) if lat else None)
+            step(group, f["id"], ok, **evidence)
+        else:
+            step(group, f["id"], ok, text=got_text, sel=got_sel, want=f["expect"])
+
+
+def send_step(want):
+    """F3, and its `action` record (named `want`); answers (record, the records since its
+    `action-begin`, the app-log lines since)."""
+    s = next(steps_iter)
+    if s["step"] != want:
+        raise Inconclusive(f"the next action step is {s['step']}, not {want}")
+    n = len(lines_now())
+    mark = app_log_mark()
+    sim("f3")
+    got = wait_for(n, lambda e: e.get("type") == "action" and e.get("step") == want, 6)
+    if not got:
+        raise Inconclusive(f"F3 logged no action record for {want}")
+    time.sleep(0.6)
+    recs = records(n)
+    begin = next((i for i, r in enumerate(recs) if r.get("type") == "action-begin" and r.get("step") == want), 0)
+    return got[-1], recs[begin:], app_log_since(mark)
+
+
+MODIFIER_CODES = {"ShiftLeft", "ShiftRight", "MetaLeft", "MetaRight", "AltLeft", "AltRight", "ControlLeft", "ControlRight", "CapsLock"}
+
+
+def page_keys(recs, sig=None):
+    """The keydowns a step caused: not the harness's own F-key, nor a lone modifier."""
+    out = []
+    for r in recs:
+        if r.get("type") != "keydown" or r.get("code") in MODIFIER_CODES:
+            continue
+        sg = r.get("sig") or ""
+        if sg.lstrip("⇧").startswith("F") and sg.lstrip("⇧")[1:].isdigit():
+            continue
+        if sig is None or sg == sig:
+            out.append(r)
+    return out
+
+
+def belt_line(lines, selector, outcome):
+    return any(f"[pf-input] belt {selector} {outcome}" in l for l in lines)
+
+
+def actions_group():
+    f = next_fixture("actions")
+    stage_fixture(f)
+    base = edit_of(dump()).get("fontSize")
+    rec, recs, log = send_step("size-up")
+    kd = page_keys(recs, "⌘Equal")
+    fs = edit_of(dump()).get("fontSize")
+    step("actions", "increaseSize: nil → a bridged ⌘= via action, font +1, the belt's trace", rec.get("sent") is True and len(kd) == 1 and kd[0].get("via") == "action" and fs == (base or 0) + 1 and belt_line(log, "increaseSize:", "emitted"),
+         sent=rec.get("sent"), error=rec.get("error"), keydowns=[k.get("via") for k in kd], font=[base, fs])
+    rec, recs, log = send_step("size-down")
+    fs2 = edit_of(dump()).get("fontSize")
+    step("actions", "decreaseSize: nil → font back", rec.get("sent") is True and fs2 == base and belt_line(log, "decreaseSize:", "emitted"), sent=rec.get("sent"), font=fs2)
+    for name, sel, sender in (("align-left-key", "alignLeft:", "UIKeyCommand"), ("align-left-nil", "alignLeft:", "nil"), ("align-center-nil", "alignCenter:", "nil")):
+        rec, recs, log = send_step(name)
+        kd = page_keys(recs)
+        bi = [r for r in recs if r.get("type") == "beforeinput-done"]
+        step("actions", f"{sel} {sender} → swallowed: no keydown, no beforeinput, the belt's trace", rec.get("sent") is True and not kd and not bi and belt_line(log, sel, f"swallowed sender={sender}"),
+             sent=rec.get("sent"), error=rec.get("error"), keydowns=len(kd), beforeinput=[b.get("inputType") for b in bi])
+    rec, recs, _ = send_step("command-menu")
+    kd = page_keys(recs, "⌘Equal")
+    fs3 = edit_of(dump()).get("fontSize")
+    step("actions", "pfNativeCommand: from the text-bigger command → a bridged ⌘= via menu, font +1", rec.get("sent") is True and len(kd) == 1 and kd[0].get("via") == "menu" and fs3 == (base or 0) + 1,
+         sent=rec.get("sent"), error=rec.get("error"), keydowns=[k.get("via") for k in kd], font=fs3)
+    sim("cmd+0", "sleep:400")
+    for name in ("command-nil", "command-object"):
+        rec, recs, _ = send_step(name)
+        kd = page_keys(recs)
+        alive = edit_of(dump()) != {}
+        step("actions", f"pfNativeCommand: {name.split('-')[1]} sender → nothing sent to the page, and the app is still alive", rec.get("sent") is True and not kd and alive,
+             sent=rec.get("sent"), error=rec.get("error"), keydowns=len(kd), alive=alive)
+
+
+def format_group():
+    for which, inputType, key in (("bold", "formatBold", "bold"), ("italic", "formatItalic", "italic"), ("underline", "formatUnderline", "underline")):
+        f = next_fixture("format")
+        try:
+            stage_fixture(f)
+        except Inconclusive as e:
+            step("format", which, False, inconclusive=str(e))
+            next(steps_iter)
+            continue
+        rec, recs, _ = send_step(which)
+        bi = [r for r in recs if r.get("type") == "beforeinput-done" and r.get("inputType") == inputType]
+        e = edit_of(settle_text())
+        step("format", f"toggle{which.capitalize()}: nil → the store's {which} ranges [0,5], the beforeinput claimed", rec.get("sent") is True and e.get(key) == [0, 5] and len(bi) == 1 and bi[0].get("prevented") is True,
+             sent=rec.get("sent"), error=rec.get("error"), ranges=e.get(key), beforeinput=[(b.get("inputType"), b.get("prevented")) for b in bi])
+
+
+def coalesced_edit(f):
+    """The history steps' staging (§9.3): F4, then wait until 2.5 s past the fixture's own time
+    — the store merges a set_text into the last within 2 s — F10 (the pre-edit text), `x`, F10
+    (the post-edit text). The gap is measured on the page's clock, in one session."""
+    r = stage_fixture(f)
+    wall = r.get("wallMs")
+    if isinstance(wall, (int, float)):
+        left = wall / 1000 + 2.5 - time.time()
+        if left > 0:
+            time.sleep(left)
+    pre = edit_of(dump()).get("text")
+    n = len(lines_now())
+    sim("text:x")
+    kx = wait_for(n, lambda e: e.get("type") == "keydown" and e.get("sig") == "KeyX", 3)
+    post = edit_of(settle_text(pre + "x" if isinstance(pre, str) else None)).get("text")
+    if not kx or kx[0].get("s") != r.get("s"):
+        raise Inconclusive("the typed x never reached the page in the fixture's session")
+    gap = kx[0]["t"] - r["t"]
+    if gap < 2500:
+        raise Inconclusive(f"the edit came {gap:.0f} ms after the staging, inside the store's coalescing window")
+    return pre, post, gap
+
+
+def history_group():
+    f = next_fixture("history")
+    try:
+        pre, post, gap = coalesced_edit(f)
+        rec, recs, _ = send_step("undo")
+        kd = page_keys(recs, "⌘KeyZ")
+        t1 = edit_of(settle_text(pre)).get("text")
+        step("history", "undo: nil → ONE bridged ⌘Z via undo; the store text back to the pre-edit dump's", rec.get("sent") is True and len(kd) == 1 and kd[0].get("via") == "undo" and t1 == pre,
+             sent=rec.get("sent"), error=rec.get("error"), keydowns=[k.get("via") for k in kd], text=t1, pre=pre, gap=gap)
+        rec, recs, _ = send_step("redo")
+        kd = page_keys(recs, "⌘⇧KeyZ")
+        t2 = edit_of(settle_text(post)).get("text")
+        step("history", "redo: nil → ONE bridged ⇧⌘Z via undo; the store text back to the post-edit dump's", rec.get("sent") is True and len(kd) == 1 and kd[0].get("via") == "undo" and t2 == post,
+             sent=rec.get("sent"), error=rec.get("error"), keydowns=[k.get("via") for k in kd], text=t2, post=post)
+    except Inconclusive as e:
+        step("history", "undo: / redo:", False, inconclusive=str(e))
+    f = next_fixture("history")
+    try:
+        pre, post, gap = coalesced_edit(f)
+        n = len(lines_now())
+        sim("f6")
+        h = wait_for(n, lambda e: e.get("type") == "history", 4)
+        time.sleep(0.6)
+        kd = page_keys(records(n), "⌘KeyZ")
+        t1 = edit_of(settle_text(pre)).get("text")
+        step("history", "F6 (WebKit's own undo) → ONE bridged ⌘Z via undo; the store text back to the pre-edit dump's", bool(h) and len(kd) == 1 and kd[0].get("via") == "undo" and t1 == pre,
+             sent=h[-1].get("sent") if h else None, keydowns=[k.get("via") for k in kd], text=t1, pre=pre, gap=gap)
+    except Inconclusive as e:
+        step("history", "F6", False, inconclusive=str(e))
+
+
+def caret_group():
+    # ↑ / ↓ across rows (§6.2), from the staged leaf.
+    n = len(lines_now())
+    sim("shift+f12")
+    ctx = wait_for(n, lambda e: e.get("type") == "context" and e.get("ctx") == "editor", 8)
+    if not ctx or ctx[-1].get("active") != "editor":
+        raise Inconclusive("⇧F12 did not focus its staged leaf")
+    leaf = ctx[-1]["node"]
+    d = dump()
+    rows = d.get("rows") or []
+    nxt = rows[rows.index(leaf) + 1] if leaf in rows and rows.index(leaf) + 1 < len(rows) else None
+    sim("down", "sleep:400")
+    down = edit_of(dump()).get("focusId")
+    sim("up", "sleep:400")
+    up = edit_of(dump()).get("focusId")
+    step("caret", "↓ moves to the next row, ↑ comes back", nxt is not None and down == nxt and up == leaf, leaf=leaf, next=nxt, down=down, up=up)
+    # The mouse click on a static row's character k (§6.1).
+    f = next_fixture("caret")
+    r = stage_fixture(f)
+    sim("f11", "sleep:300")
+    n = len(lines_now())
+    sim("f5")
+    a = wait_for(n, lambda e: e.get("type") == "aim", 4)
+    if not a or a[-1].get("x") is None or a[-1].get("fixture") != f["id"]:
+        raise Inconclusive(f"F5 gave no point to click: {a[-1] if a else None}")
+    k = a[-1]["k"]
+    calibrate()
+    click(a[-1]["x"] + OFF[0], a[-1]["y"] + OFF[1], f"character {k} of {f['id']}")
+    sim("sleep:500")
+    e = edit_of(dump())
+    s0 = (e.get("sel") or [None])[0]
+    step("caret", "a MOUSE click on character k of a static row puts the caret there (k ± 1)", e.get("focusId") == r["node"] and isinstance(s0, int) and abs(s0 - k) <= 1, k=k, focus=e.get("focusId"), sel=e.get("sel"))
+    # The finger tap, informational (Phase 11.1): did the first tap focus the row, or the second?
+    sim("f11", "sleep:300")
+    px, py = (a[-1]["x"] + OFF[0]) * 2, (a[-1]["y"] + OFF[1]) * 2
+    sim(f"tappx:{px},{py}", "sleep:700")
+    e1 = edit_of(dump())
+    taps = 1 if e1.get("focusId") == r["node"] else None
+    if taps is None:
+        sim(f"tappx:{px},{py}", "sleep:700")
+        e2 = edit_of(dump())
+        taps = 2 if e2.get("focusId") == r["node"] else 0
+    info_row("finger tap on a static row", focused_after_taps=taps, sel=edit_of(dump()).get("sel"), k=k)
+
+
+def clipboard_group():
+    f = next_fixture("clipboard")
+    stage_fixture(f)
+    sim(*f["keys"].split(" "), "sleep:600")
+    no_simulator_app()
+    pb = subprocess.run(["xcrun", "simctl", "pbpaste", udid], capture_output=True, text=True).stdout
+    step("clipboard", "⇧⌘C puts the desktop's markdown on the pasteboard (never bridged)", pb == f["expectClipboard"], pasteboard=pb, want=f["expectClipboard"])
+
+
+def assistant_late():
+    sim("shift+f12", "sleep:600")
+    e = edit_of(dump())
+    a = (e.get("native") or {}).get("assistant") if isinstance(e.get("native"), dict) else None
+    swizzled = isinstance(a, dict) and str(a.get("class", "")).startswith("PFEmptyAssistantItem_") and a.get("leading") == 0 and a.get("trailing") == 0
+    step("assistant", "late (after many focuses): vvh == ih and the item still swizzled with 0 / 0", e.get("vvh") == e.get("ih") and swizzled, vvh=e.get("vvh"), ih=e.get("ih"), native=e.get("native"))
+
+
+def held_repeat():
+    for hook, ctx in (("shift+f12", "editor"), ("shift+f11", "blurred")):
+        sim(hook, "sleep:900")
+        n = len(lines_now())
+        sim("keydown:cmd", "keydown:=", "sleep:1500", "keyup:=", "keyup:cmd", "sleep:700")
+        kd = [r for r in records(n) if r.get("type") == "keydown" and r.get("sig") == "⌘Equal"]
+        info_row(f"⌘= held 1.5 s ({ctx})", keydowns=len(kd), repeats=sum(1 for r in kd if r.get("repeat")), via=sorted({r.get("via") for r in kd if r.get("via")}))
+    sim("shift+f11", "sleep:600")
+
+
+try:
+    if opts["first-focus"]:
+        run_group("assistant", first_focus)
+    else:
+        run_group("deletes", lambda: keyed_fixtures("deletes"))
+        run_group("moves", lambda: keyed_fixtures("moves"))
+        run_group("typing", lambda: keyed_fixtures("typing"))
+        run_group("actions", actions_group)
+        run_group("format", format_group)
+        run_group("history", history_group)
+        run_group("caret", caret_group)
+        run_group("clipboard", clipboard_group)
+        run_group("assistant", assistant_late)
+        held_repeat()
+finally:
+    report["aim"] = aims
+    groups = {}
+    for s in report["steps"]:
+        g = groups.setdefault(s["group"], {"status": "pass", "gating": s["group"] in gating, "failed": [], "inconclusive": []})
+        if s["verdict"] == "FAIL":
+            g["failed"].append(s["step"])
+        elif s["verdict"] == "INCONCLUSIVE":
+            g["inconclusive"].append(f"{s['step']}: {s.get('why')}")
+    for g in groups.values():
+        g["status"] = "FAIL" if g["failed"] else ("INCONCLUSIVE" if g["inconclusive"] else "pass")
+    report["groups"] = groups
+    name = "report-first-focus.json" if opts["first-focus"] else "report.json"
+    json.dump(report, open(os.path.join(out, name), "w"), ensure_ascii=False, indent=1)
+    for k, g in groups.items():
+        print(f"{k}: {g['status']}{'' if g['gating'] else ' (record)'}")
+
+gate = [g for g in report["groups"].values() if g["gating"]]
+if any(g["status"] == "FAIL" for g in gate):
+    sys.exit(1)
+if any(g["status"] == "INCONCLUSIVE" for g in gate):
+    print("INCONCLUSIVE, not green — re-run")
+    sys.exit(2)
+sys.exit(0)

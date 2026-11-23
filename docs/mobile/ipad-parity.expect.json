@@ -1,0 +1,19 @@
+{
+  "schema": 2,
+  "_doc": "Phase 3's expectations for the simulator check (design-p3 §7), written BY HAND, never recorded from a run of the system under test. `via` is DERIVED and vitest checks it (src/spike/parity.test.ts): the nine ⌘ View commands arrive through the menu in every context, ⌥⇧F through it only when nothing is focused, every other key natively; a run may move an expectation only through an `exceptions` entry whose `evidence` is a file under docs/mobile/. Everything else the judge derives: arrival exactly once, the context's target, and `prevented` from the desktop page's truth (ipad-parity.desktop.json) where it is `compared`, unless a gating claim says otherwise. `gating` names the check's groups that fail the check at this commit; the rest are run, judged and printed (record).",
+  "gating": [],
+  "contexts": {
+    "editor": { "hook": "⇧F12", "target": "editor", "state": "staged-leaf" },
+    "blurred": { "hook": "⇧F11", "target": "body", "state": "restored" },
+    "sheet": { "hook": "F7", "target": "editor", "state": "staged-sheet", "layers": ["template-editor", "window"] }
+  },
+  "notSent": ["⌘KeyH", "⌘⌥KeyH", "⌘KeyQ", "⌘KeyW", "⌘KeyM", "⌘⌃KeyF"],
+  "systemReserved": { "⌘⇧Digit3": "iPadOS screenshot", "⌘⇧Digit4": "iPadOS screenshot", "⌃Enter": "iPadOS-reserved, ~3 s key blackout" },
+  "via": {
+    "editor": { "*": "native", "⌘Equal": "menu", "⌘Minus": "menu", "⌘Digit0": "menu", "⌘BracketLeft": "menu", "⌘BracketRight": "menu", "⌘KeyE": "menu", "⌘KeyD": "menu", "⌘⇧KeyE": "menu", "⌘⇧KeyD": "menu" },
+    "sheet": { "*": "native", "⌘Equal": "menu", "⌘Minus": "menu", "⌘Digit0": "menu", "⌘BracketLeft": "menu", "⌘BracketRight": "menu", "⌘KeyE": "menu", "⌘KeyD": "menu", "⌘⇧KeyE": "menu", "⌘⇧KeyD": "menu" },
+    "blurred": { "*": "native", "⌘Equal": "menu", "⌘Minus": "menu", "⌘Digit0": "menu", "⌘BracketLeft": "menu", "⌘BracketRight": "menu", "⌘KeyE": "menu", "⌘KeyD": "menu", "⌘⇧KeyE": "menu", "⌘⇧KeyD": "menu", "⌥⇧KeyF": "menu" }
+  },
+  "exceptions": [],
+  "claims": []
+}

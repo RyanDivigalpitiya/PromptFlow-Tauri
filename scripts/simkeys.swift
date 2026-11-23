@@ -9,6 +9,9 @@
 // symbols), `tap:0.6,0.5` (screen ratios) or `tappx:1238,1376` (screenshot pixels; set
 // SIMKEYS_SCREEN=WxH, default 2064x2752), `hold:0.6,0.5,3500` (a finger held still for that
 // many ms, screen ratios), or `sleep:250` (ms). Modifiers: cmd, ctrl, alt, shift.
+// `keydown:<key-or-modifier>` / `keyup:<key-or-modifier>` press or release ONE key and leave it
+// so (Phase 3: a held ⌘= — `keydown:cmd keydown:= sleep:1500 keyup:= keyup:cmd` — shows key
+// repeat); not `hold:` (a finger) and not `down` / `up` (the arrows).
 // A MOUSE (pointerType "mouse", what the iPad's trackpad is to a page — see "a mouse" below),
 // in screen POINTS (the screenshot's pixels ÷ 2): `mouse` (add it and home it), `mmove:x,y`,
 // `mdown` / `mup` (left button), `mrdown` / `mrup` (secondary), `mdrag:x1,y1,x2,y2`.
@@ -331,6 +334,15 @@ for step in args.dropFirst(2) {
     touch(v[0], v[1], down: true)
     usleep(useconds_t(max(0, v[2]) * 1000))
     touch(v[0], v[1], down: false)
+    usleep(tap)
+  } else if step.hasPrefix("keydown:") || step.hasPrefix("keyup:") {
+    // One key or modifier, pressed or released alone: a held key repeats until its keyup.
+    let down = step.hasPrefix("keydown:")
+    let name = String(step.drop(while: { $0 != ":" }).dropFirst()).lowercased()
+    guard let u = modifier[name] ?? usage[name] else {
+      fputs("simkeys: unknown key in \(step)\n", stderr); exit(2)
+    }
+    send(usage: u, down: down)
     usleep(tap)
   } else if step.hasPrefix("text:") {
     for ch in step.dropFirst(5) {

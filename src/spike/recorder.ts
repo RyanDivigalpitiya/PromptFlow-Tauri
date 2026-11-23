@@ -137,7 +137,7 @@ export function keyTrace(
   };
 }
 
-function describe(t: EventTarget | null): string {
+export function describe(t: EventTarget | null): string {
   if (!(t instanceof Element)) return t === window ? "window" : "?";
   if (t.closest("[data-private]")) return PRIVATE;
   if (t instanceof HTMLElement && t.isContentEditable) return "editor";
@@ -154,6 +154,40 @@ function stampOf(e: Event): number {
 }
 
 const TYPOGRAPHIC = /[‘’“”–—…]/;
+
+/** What a keydown's log line holds, read after the whole dispatch (`prevented`). A PRIVATE
+ * target keeps no signature, key, code or matrix row — and no `trusted` / `via` either (Phase 3's
+ * fields), which would say what reached the pairing field and how. */
+export function keydownRecord(
+  e: Pick<KeyboardEvent, "key" | "code" | "keyCode" | "repeat" | "isComposing" | "defaultPrevented" | "isTrusted">,
+  sig: string,
+  target: string,
+  rows: MatrixRow[] | null,
+): Record<string, unknown> {
+  const priv = target === PRIVATE;
+  return {
+    sig: priv ? MASKED : sig,
+    key: priv ? MASKED : e.key,
+    code: priv ? undefined : e.code,
+    keyCode: priv ? undefined : e.keyCode,
+    repeat: e.repeat,
+    composing: e.isComposing,
+    prevented: e.defaultPrevented,
+    target,
+    matrix: rows ? rows.map((r) => r.id) : null,
+    // Phase 3: whether the key came from the keyboard (trusted) or was dispatched by the page,
+    // and by which route — omitted for a private target, like its signature.
+    trusted: priv ? undefined : e.isTrusted,
+    via: priv ? undefined : viaOf(e),
+  };
+}
+
+/** A keydown's route into the page (Phase 3): "native" from the keyboard, "synthetic" when the
+ * page dispatched it. C3a replaces this with `bridgedVia` (`lib/nativeInput.ts`), which also
+ * names the native bridge's routes. */
+function viaOf(e: Pick<Event, "isTrusted">): string {
+  return e.isTrusted ? "native" : "synthetic";
+}
 
 /** What a tap may be aimed at in the Phase 8 simulator check (`scripts/sim-sync-check.sh`),
  * most specific first: a pointerdown names the first of these its target lies inside, so
@@ -246,17 +280,7 @@ export function installRecorder() {
     const rows = trace.rows;
     // Read after the whole dispatch: whether the page acted on it.
     setTimeout(() => {
-      spikeLog("keydown", {
-        sig: priv ? MASKED : sig,
-        key: priv ? MASKED : e.key,
-        code: priv ? undefined : e.code,
-        keyCode: priv ? undefined : e.keyCode,
-        repeat: e.repeat,
-        composing: e.isComposing,
-        prevented: e.defaultPrevented,
-        target,
-        matrix: rows ? rows.map((r) => r.id) : null,
-      });
+      spikeLog("keydown", keydownRecord(e, sig, target, rows));
       if (!rows) return;
       const cur = useRecorder.getState().arrivals[sig];
       useRecorder.setState((s) => ({
@@ -318,6 +342,12 @@ export function installRecorder() {
     spikeLog(ev, { inputType: ie.inputType, data, target: sample.target, substituted });
   };
   on("beforeinput", input("beforeinput"));
+  // Phase 3: whether the page took a beforeinput over — read after the whole dispatch, as a
+  // keydown's `prevented` is (so gate 3's recorded pass shows an edit menu's Bold claimed).
+  on("beforeinput", (e) => {
+    const inputType = (e as InputEvent).inputType;
+    setTimeout(() => spikeLog("beforeinput-done", { inputType, prevented: e.defaultPrevented }), 0);
+  });
   on("input", input("input"));
   on("compositionstart", input("compositionstart"));
   on("compositionupdate", input("compositionupdate"));

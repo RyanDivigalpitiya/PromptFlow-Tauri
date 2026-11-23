@@ -1,0 +1,5900 @@
+{
+ "udid": "90246A0F-7BF0-4713-A9A5-B542E2FFD926",
+ "gating": [],
+ "contexts": {
+  "editor": {
+   "⌘KeyB": {
+    "combo": "cmd+b",
+    "context": {
+     "s": "1795405659775",
+     "t": 9700,
+     "type": "context",
+     "ctx": "editor",
+     "node": "cddde623-c6ea-4e48-9ee9-37297d330056",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "b",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘KeyI": {
+    "combo": "cmd+i",
+    "context": {
+     "s": "1795405659775",
+     "t": 10983,
+     "type": "context",
+     "ctx": "editor",
+     "node": "cd93544a-f12d-4e46-b2e4-2ab3dd5f71fa",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "i",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘KeyU": {
+    "combo": "cmd+u",
+    "context": {
+     "s": "1795405659775",
+     "t": 12214,
+     "type": "context",
+     "ctx": "editor",
+     "node": "c31eae21-e488-4f40-8ddf-132d3e46b654",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "u",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧KeyC": {
+    "combo": "cmd+shift+c",
+    "context": {
+     "s": "1795405659775",
+     "t": 13430,
+     "type": "context",
+     "ctx": "editor",
+     "node": "261ec389-754c-41da-ad4e-7d8f0922998b",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "c",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Digit1": {
+    "combo": "cmd+1",
+    "context": {
+     "s": "1795405659775",
+     "t": 14728,
+     "type": "context",
+     "ctx": "editor",
+     "node": "a563457b-668d-4080-bf15-22deeec43507",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "1",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Digit2": {
+    "combo": "cmd+2",
+    "context": {
+     "s": "1795405659775",
+     "t": 16006,
+     "type": "context",
+     "ctx": "editor",
+     "node": "79eee5d7-50e3-4f0e-844c-9fb0106754b6",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "2",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Digit3": {
+    "combo": "cmd+3",
+    "context": {
+     "s": "1795405659775",
+     "t": 17346,
+     "type": "context",
+     "ctx": "editor",
+     "node": "bf270cf6-b779-49cb-94aa-b91d8d3e3079",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "3",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Digit4": {
+    "combo": "cmd+4",
+    "context": {
+     "s": "1795405659775",
+     "t": 18901,
+     "type": "context",
+     "ctx": "editor",
+     "node": "a1529f43-efe1-4f79-83af-4f7f4bc470b0",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "4",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧KeyF": {
+    "combo": "cmd+shift+f",
+    "context": {
+     "s": "1795405659775",
+     "t": 20156,
+     "type": "context",
+     "ctx": "editor",
+     "node": "2f71b6eb-4cdd-4311-b43c-1333fdaeb318",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "f",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧KeyN": {
+    "combo": "cmd+shift+n",
+    "context": {
+     "s": "1795405659775",
+     "t": 21402,
+     "type": "context",
+     "ctx": "editor",
+     "node": "2fb45fc6-0480-482a-af81-d1d912867eb2",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "n",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌥ArrowUp": {
+    "combo": "alt+up",
+    "context": {
+     "s": "1795405659775",
+     "t": 22749,
+     "type": "context",
+     "ctx": "editor",
+     "node": "7ba3df60-58de-4a15-baa6-9629782b11f1",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "ArrowUp",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌥ArrowDown": {
+    "combo": "alt+down",
+    "context": {
+     "s": "1795405659775",
+     "t": 23954,
+     "type": "context",
+     "ctx": "editor",
+     "node": "28bde692-121e-46c1-ae13-38b14dc1b313",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "ArrowDown",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘ArrowUp": {
+    "combo": "cmd+up",
+    "context": {
+     "s": "1795405659775",
+     "t": 25233,
+     "type": "context",
+     "ctx": "editor",
+     "node": "fef4dd15-d361-459a-b70e-95906de00226",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "ArrowUp",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘ArrowDown": {
+    "combo": "cmd+down",
+    "context": {
+     "s": "1795405659775",
+     "t": 26565,
+     "type": "context",
+     "ctx": "editor",
+     "node": "01ce7385-365f-4ee3-9952-b9a3a1ffc515",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "ArrowDown",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Escape": {
+    "combo": "escape",
+    "context": {
+     "s": "1795405659775",
+     "t": 28201,
+     "type": "context",
+     "ctx": "editor",
+     "node": "9cb1688a-d277-465e-8cf4-f80a1850b36a",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "Escape",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Enter": {
+    "combo": "enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 29383,
+     "type": "context",
+     "ctx": "editor",
+     "node": "ce56d743-b44b-48da-b85b-79a4b1562362",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧Enter": {
+    "combo": "shift+enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 30680,
+     "type": "context",
+     "ctx": "editor",
+     "node": "895c38d8-462a-4a47-b691-a4f4239843c2",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌥Enter": {
+    "combo": "alt+enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 31928,
+     "type": "context",
+     "ctx": "editor",
+     "node": "26e114da-9e96-4c7b-92a0-adc816dbb131",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Enter": {
+    "combo": "cmd+enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 33498,
+     "type": "context",
+     "ctx": "editor",
+     "node": "dfad496a-8ab9-4e25-8aa4-b5106ddad9fc",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Tab": {
+    "combo": "tab",
+    "context": {
+     "s": "1795405659775",
+     "t": 34714,
+     "type": "context",
+     "ctx": "editor",
+     "node": "a986338b-122d-4236-95d9-b32cb82fd183",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "Tab",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧Tab": {
+    "combo": "shift+tab",
+    "context": {
+     "s": "1795405659775",
+     "t": 36066,
+     "type": "context",
+     "ctx": "editor",
+     "node": "1cf89089-2e16-49c7-a65c-a8eff83c88f7",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "Tab",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Backspace": {
+    "combo": "backspace",
+    "context": {
+     "s": "1795405659775",
+     "t": 37317,
+     "type": "context",
+     "ctx": "editor",
+     "node": "2d4675ba-6f26-40aa-899f-60dee351eb53",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "Backspace",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌥Backspace": {
+    "combo": "alt+backspace",
+    "context": {
+     "s": "1795405659775",
+     "t": 38546,
+     "type": "context",
+     "ctx": "editor",
+     "node": "62b57626-0d91-4ce7-887e-eef5eff14487",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "Backspace",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Backspace": {
+    "combo": "cmd+backspace",
+    "context": {
+     "s": "1795405659775",
+     "t": 40059,
+     "type": "context",
+     "ctx": "editor",
+     "node": "190f6df4-c402-4185-86b8-6e9aa78eb718",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "Backspace",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Delete": {
+    "combo": "delete",
+    "context": {
+     "s": "1795405659775",
+     "t": 41304,
+     "type": "context",
+     "ctx": "editor",
+     "node": "0ba7b963-5d77-40a2-9ea6-e291aeaa763d",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "Delete",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌥Delete": {
+    "combo": "alt+delete",
+    "context": {
+     "s": "1795405659775",
+     "t": 42645,
+     "type": "context",
+     "ctx": "editor",
+     "node": "f13bfe29-fc9b-4ec5-96bc-5005cfa30b9d",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "Delete",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Delete": {
+    "combo": "cmd+delete",
+    "context": {
+     "s": "1795405659775",
+     "t": 43920,
+     "type": "context",
+     "ctx": "editor",
+     "node": "f98df2ea-6786-4c3c-bc9a-3b47362f1bd5",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "Delete",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌃KeyH": {
+    "combo": "ctrl+h",
+    "context": {
+     "s": "1795405659775",
+     "t": 45170,
+     "type": "context",
+     "ctx": "editor",
+     "node": "c9817e00-4173-460c-84e8-ae625f003226",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "h",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌃KeyD": {
+    "combo": "ctrl+d",
+    "context": {
+     "s": "1795405659775",
+     "t": 46414,
+     "type": "context",
+     "ctx": "editor",
+     "node": "c0c4e603-3807-43ce-b3e5-40e5845f0aa1",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "d",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "ArrowUp": {
+    "combo": "up",
+    "context": {
+     "s": "1795405659775",
+     "t": 47687,
+     "type": "context",
+     "ctx": "editor",
+     "node": "85b5c12d-a46d-4932-9bbb-963aa35846b7",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "ArrowUp",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "ArrowDown": {
+    "combo": "down",
+    "context": {
+     "s": "1795405659775",
+     "t": 48903,
+     "type": "context",
+     "ctx": "editor",
+     "node": "8440655f-6559-453e-98bd-1ec25e2d8831",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "ArrowDown",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧ArrowUp": {
+    "combo": "shift+up",
+    "context": {
+     "s": "1795405659775",
+     "t": 50153,
+     "type": "context",
+     "ctx": "editor",
+     "node": "98181812-ce63-4883-aa79-89b86cd9a325",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "ArrowUp",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧ArrowDown": {
+    "combo": "shift+down",
+    "context": {
+     "s": "1795405659775",
+     "t": 51466,
+     "type": "context",
+     "ctx": "editor",
+     "node": "e2672b65-2cde-4893-be4a-08a4171def08",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "ArrowDown",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧Quote": {
+    "combo": "shift+'",
+    "context": {
+     "s": "1795405659775",
+     "t": 53200,
+     "type": "context",
+     "ctx": "editor",
+     "node": "8ad12c52-4a36-4555-8cc6-4abaa9c5b352",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "\"",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Quote": {
+    "combo": "'",
+    "context": {
+     "s": "1795405659775",
+     "t": 54535,
+     "type": "context",
+     "ctx": "editor",
+     "node": "32ce2938-0609-4b6f-ab84-8a6eb8493cc0",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "'",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Backquote": {
+    "combo": "`",
+    "context": {
+     "s": "1795405659775",
+     "t": 55739,
+     "type": "context",
+     "ctx": "editor",
+     "node": "0bf7d19a-f082-47ac-884e-ebd67342db11",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "`",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧Digit9": {
+    "combo": "shift+9",
+    "context": {
+     "s": "1795405659775",
+     "t": 56999,
+     "type": "context",
+     "ctx": "editor",
+     "node": "7f63fd87-66f3-4855-a5ca-d32d3171906f",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "(",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "BracketLeft": {
+    "combo": "[",
+    "context": {
+     "s": "1795405659775",
+     "t": 58249,
+     "type": "context",
+     "ctx": "editor",
+     "node": "b2e1c9e0-0acf-43d0-b3c5-2dbf83f6a95b",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "[",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧BracketLeft": {
+    "combo": "shift+[",
+    "context": {
+     "s": "1795405659775",
+     "t": 59854,
+     "type": "context",
+     "ctx": "editor",
+     "node": "c6fcf987-c383-4f42-bc66-822da4ac8d26",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "{",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧Digit1": {
+    "combo": "cmd+shift+1",
+    "context": {
+     "s": "1795405659775",
+     "t": 61129,
+     "type": "context",
+     "ctx": "editor",
+     "node": "95f63db6-0014-4cac-bec8-d7e3b9a5bc17",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "1",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧Digit2": {
+    "combo": "cmd+shift+2",
+    "context": {
+     "s": "1795405659775",
+     "t": 62289,
+     "type": "context",
+     "ctx": "editor",
+     "node": "ee6e62b8-89ff-4284-b0fe-4006620f9664",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "2",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "KeyA": {
+    "combo": "a",
+    "context": {
+     "s": "1795405659775",
+     "t": 63568,
+     "type": "context",
+     "ctx": "editor",
+     "node": "89d8418f-52f2-46bb-9fff-a01d2c680b67",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "a",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘KeyC": {
+    "combo": "cmd+c",
+    "context": {
+     "s": "1795405659775",
+     "t": 64835,
+     "type": "context",
+     "ctx": "editor",
+     "node": "53173529-d038-4e75-ba09-98d61682542f",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "c",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌥⇧KeyF": {
+    "combo": "alt+shift+f",
+    "context": {
+     "s": "1795405659775",
+     "t": 66370,
+     "type": "context",
+     "ctx": "editor",
+     "node": "d0bde660-3b90-445a-9d9d-662a04dac1ef",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "Ï",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Equal": {
+    "combo": "cmd+=",
+    "context": {
+     "s": "1795405659775",
+     "t": 67683,
+     "type": "context",
+     "ctx": "editor",
+     "node": "8e48cd30-b364-4955-b2af-85044ebfef57",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "=",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘NumpadAdd": {
+    "combo": "cmd+numpadadd",
+    "context": {
+     "s": "1795405659775",
+     "t": 68903,
+     "type": "context",
+     "ctx": "editor",
+     "node": "7dd8b284-033c-4a87-a0b7-8b483f4eb46c",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "+",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Minus": {
+    "combo": "cmd+-",
+    "context": {
+     "s": "1795405659775",
+     "t": 70083,
+     "type": "context",
+     "ctx": "editor",
+     "node": "57f5c02f-0972-475f-8883-e83f8e854bc7",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "-",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘Digit0": {
+    "combo": "cmd+0",
+    "context": {
+     "s": "1795405659775",
+     "t": 71389,
+     "type": "context",
+     "ctx": "editor",
+     "node": "05e5060c-d2d1-459c-911d-6652e496204a",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "0",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘BracketLeft": {
+    "combo": "cmd+[",
+    "context": {
+     "s": "1795405659775",
+     "t": 72660,
+     "type": "context",
+     "ctx": "editor",
+     "node": "c2c69334-8fc3-40d0-a8bf-1217f2b24754",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "[",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘BracketRight": {
+    "combo": "cmd+]",
+    "context": {
+     "s": "1795405659775",
+     "t": 73978,
+     "type": "context",
+     "ctx": "editor",
+     "node": "64432d9a-ea0c-4a24-a9f7-df0980261df0",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "]",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘KeyE": {
+    "combo": "cmd+e",
+    "context": {
+     "s": "1795405659775",
+     "t": 75136,
+     "type": "context",
+     "ctx": "editor",
+     "node": "cf6b42fb-1198-4f83-81eb-26f965408374",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "e",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘KeyD": {
+    "combo": "cmd+d",
+    "context": {
+     "s": "1795405659775",
+     "t": 76482,
+     "type": "context",
+     "ctx": "editor",
+     "node": "ab6df9d4-8ee9-43a1-95dd-c868555aca2b",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "d",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘⇧KeyE": {
+    "combo": "cmd+shift+e",
+    "context": {
+     "s": "1795405659775",
+     "t": 77641,
+     "type": "context",
+     "ctx": "editor",
+     "node": "cf899593-40b9-4ddd-89f7-5fc137577354",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "e",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘⇧KeyD": {
+    "combo": "cmd+shift+d",
+    "context": {
+     "s": "1795405659775",
+     "t": 78957,
+     "type": "context",
+     "ctx": "editor",
+     "node": "6b499a36-dbc7-432f-a340-5f149baa4492",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "d",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘KeyZ": {
+    "combo": "cmd+z",
+    "context": {
+     "s": "1795405659775",
+     "t": 80330,
+     "type": "context",
+     "ctx": "editor",
+     "node": "cc44e69a-4be4-44cd-8f19-1cdcb151a155",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "z",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧KeyZ": {
+    "combo": "cmd+shift+z",
+    "context": {
+     "s": "1795405659775",
+     "t": 81482,
+     "type": "context",
+     "ctx": "editor",
+     "node": "f63b2c88-5757-431c-a3b5-8c2f5752ee99",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "z",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⌃⇧Digit7": {
+    "combo": "cmd+ctrl+shift+7",
+    "context": {
+     "s": "1795405659775",
+     "t": 82807,
+     "type": "context",
+     "ctx": "editor",
+     "node": "4a630a57-9dcb-41b9-862f-68fa303e2edc",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "&",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⌃⇧Digit8": {
+    "combo": "cmd+ctrl+shift+8",
+    "context": {
+     "s": "1795405659775",
+     "t": 84022,
+     "type": "context",
+     "ctx": "editor",
+     "node": "6857aa74-3700-4587-906b-7d5c28b416e7",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "*",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧BracketLeft": {
+    "combo": "cmd+shift+[",
+    "context": {
+     "s": "1795405659775",
+     "t": 85289,
+     "type": "context",
+     "ctx": "editor",
+     "node": "7b5cd2f2-1e29-4575-b45f-8a9a89388572",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "vias": [],
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "FAIL",
+    "reasons": [
+     "arrived 0× (want exactly once)"
+    ]
+   },
+   "⌘⇧BracketRight": {
+    "combo": "cmd+shift+]",
+    "context": {
+     "s": "1795405659775",
+     "t": 88580,
+     "type": "context",
+     "ctx": "editor",
+     "node": "15ac8883-b2bb-46f2-a8b8-a87ca5bf4645",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "vias": [],
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "FAIL",
+    "reasons": [
+     "arrived 0× (want exactly once)"
+    ]
+   },
+   "⌘KeyS": {
+    "combo": "cmd+s",
+    "context": {
+     "s": "1795405659775",
+     "t": 91755,
+     "type": "context",
+     "ctx": "editor",
+     "node": "f47f6e41-5a50-4959-b988-32208e902fce",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "s",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧KeyS": {
+    "combo": "cmd+shift+s",
+    "context": {
+     "s": "1795405659775",
+     "t": 93003,
+     "type": "context",
+     "ctx": "editor",
+     "node": "85237ded-113e-4554-9405-b5d04d9bb702",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "s",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧Enter": {
+    "combo": "cmd+shift+enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 94330,
+     "type": "context",
+     "ctx": "editor",
+     "node": "4308137c-e240-4b9e-85da-e2c2887d9551",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘KeyN": {
+    "combo": "cmd+n",
+    "context": {
+     "s": "1795405659775",
+     "t": 95496,
+     "type": "context",
+     "ctx": "editor",
+     "node": "1a04cdbe-65de-4a9d-b818-c46973254738",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "n",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘KeyX": {
+    "combo": "cmd+x",
+    "context": {
+     "s": "1795405659775",
+     "t": 96698,
+     "type": "context",
+     "ctx": "editor",
+     "node": "60285b1b-14b3-47e2-86a2-d835bf8c679d",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "x",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘KeyV": {
+    "combo": "cmd+v",
+    "context": {
+     "s": "1795405659775",
+     "t": 98040,
+     "type": "context",
+     "ctx": "editor",
+     "node": "a3c63280-9534-4bed-857c-b5a6affad0d0",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "v",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘KeyA": {
+    "combo": "cmd+a",
+    "context": {
+     "s": "1795405659775",
+     "t": 99345,
+     "type": "context",
+     "ctx": "editor",
+     "node": "b2c37373-8cd8-4e90-8de6-c3cc29c0c8c7",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "a",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌃Enter": {
+    "combo": "ctrl+enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 100934,
+     "type": "context",
+     "ctx": "editor",
+     "node": "92e3154d-d22f-49e2-aa31-6f79b92e83fa",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "vias": [],
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧Digit3": {
+    "combo": "cmd+shift+3",
+    "context": {
+     "s": "1795405659775",
+     "t": 105761,
+     "type": "context",
+     "ctx": "editor",
+     "node": "de855ef3-5a76-46aa-92bf-e019580fce44",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "vias": [],
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧Digit4": {
+    "combo": "cmd+shift+4",
+    "context": {
+     "s": "1795405659775",
+     "t": 109366,
+     "type": "context",
+     "ctx": "editor",
+     "node": "e3fad69e-a39a-45b5-a9ec-af0765a11bac",
+     "parent": "48b26460-a2b3-4d97-9166-8d8aa09b22ab",
+     "prevSibling": "49cae1dd-1860-4818-ae04-845a56d291e7",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "selection": false,
+     "drill": null,
+     "active": "editor"
+    },
+    "hookResent": false,
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "vias": [],
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "pass",
+    "reasons": []
+   }
+  },
+  "blurred": {
+   "⌘KeyB": {
+    "combo": "cmd+b",
+    "context": {
+     "s": "1795405659775",
+     "t": 112760,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "b",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘KeyI": {
+    "combo": "cmd+i",
+    "context": {
+     "s": "1795405659775",
+     "t": 113993,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "i",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘KeyU": {
+    "combo": "cmd+u",
+    "context": {
+     "s": "1795405659775",
+     "t": 115225,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "u",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧KeyC": {
+    "combo": "cmd+shift+c",
+    "context": {
+     "s": "1795405659775",
+     "t": 116476,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "c",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Digit1": {
+    "combo": "cmd+1",
+    "context": {
+     "s": "1795405659775",
+     "t": 117726,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "1",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Digit2": {
+    "combo": "cmd+2",
+    "context": {
+     "s": "1795405659775",
+     "t": 118975,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "2",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Digit3": {
+    "combo": "cmd+3",
+    "context": {
+     "s": "1795405659775",
+     "t": 120226,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "3",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Digit4": {
+    "combo": "cmd+4",
+    "context": {
+     "s": "1795405659775",
+     "t": 121476,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "4",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧KeyF": {
+    "combo": "cmd+shift+f",
+    "context": {
+     "s": "1795405659775",
+     "t": 122708,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "f",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧KeyN": {
+    "combo": "cmd+shift+n",
+    "context": {
+     "s": "1795405659775",
+     "t": 123959,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "n",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌥ArrowUp": {
+    "combo": "alt+up",
+    "context": {
+     "s": "1795405659775",
+     "t": 125192,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "ArrowUp",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌥ArrowDown": {
+    "combo": "alt+down",
+    "context": {
+     "s": "1795405659775",
+     "t": 126457,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "ArrowDown",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘ArrowUp": {
+    "combo": "cmd+up",
+    "context": {
+     "s": "1795405659775",
+     "t": 127710,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "ArrowUp",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘ArrowDown": {
+    "combo": "cmd+down",
+    "context": {
+     "s": "1795405659775",
+     "t": 128991,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "ArrowDown",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Escape": {
+    "combo": "escape",
+    "context": {
+     "s": "1795405659775",
+     "t": 130292,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "Escape",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Enter": {
+    "combo": "enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 131541,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "Enter",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧Enter": {
+    "combo": "shift+enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 132792,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "Enter",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌥Enter": {
+    "combo": "alt+enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 134057,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "Enter",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Enter": {
+    "combo": "cmd+enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 135275,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "Enter",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Tab": {
+    "combo": "tab",
+    "context": {
+     "s": "1795405659775",
+     "t": 136524,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "Tab",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧Tab": {
+    "combo": "shift+tab",
+    "context": {
+     "s": "1795405659775",
+     "t": 137758,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "Tab",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Backspace": {
+    "combo": "backspace",
+    "context": {
+     "s": "1795405659775",
+     "t": 138992,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "Backspace",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌥Backspace": {
+    "combo": "alt+backspace",
+    "context": {
+     "s": "1795405659775",
+     "t": 140225,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "Backspace",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Backspace": {
+    "combo": "cmd+backspace",
+    "context": {
+     "s": "1795405659775",
+     "t": 141457,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "Backspace",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Delete": {
+    "combo": "delete",
+    "context": {
+     "s": "1795405659775",
+     "t": 142692,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "Delete",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌥Delete": {
+    "combo": "alt+delete",
+    "context": {
+     "s": "1795405659775",
+     "t": 143941,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "Delete",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Delete": {
+    "combo": "cmd+delete",
+    "context": {
+     "s": "1795405659775",
+     "t": 145175,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "Delete",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌃KeyH": {
+    "combo": "ctrl+h",
+    "context": {
+     "s": "1795405659775",
+     "t": 146424,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "h",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌃KeyD": {
+    "combo": "ctrl+d",
+    "context": {
+     "s": "1795405659775",
+     "t": 147657,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "d",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "ArrowUp": {
+    "combo": "up",
+    "context": {
+     "s": "1795405659775",
+     "t": 148891,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "ArrowUp",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "ArrowDown": {
+    "combo": "down",
+    "context": {
+     "s": "1795405659775",
+     "t": 150125,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "ArrowDown",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧ArrowUp": {
+    "combo": "shift+up",
+    "context": {
+     "s": "1795405659775",
+     "t": 151358,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "ArrowUp",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧ArrowDown": {
+    "combo": "shift+down",
+    "context": {
+     "s": "1795405659775",
+     "t": 152593,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "ArrowDown",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧Quote": {
+    "combo": "shift+'",
+    "context": {
+     "s": "1795405659775",
+     "t": 153841,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "\"",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Quote": {
+    "combo": "'",
+    "context": {
+     "s": "1795405659775",
+     "t": 155074,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "'",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Backquote": {
+    "combo": "`",
+    "context": {
+     "s": "1795405659775",
+     "t": 156342,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "`",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧Digit9": {
+    "combo": "shift+9",
+    "context": {
+     "s": "1795405659775",
+     "t": 157575,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "(",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "BracketLeft": {
+    "combo": "[",
+    "context": {
+     "s": "1795405659775",
+     "t": 158824,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "[",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧BracketLeft": {
+    "combo": "shift+[",
+    "context": {
+     "s": "1795405659775",
+     "t": 160090,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "{",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧Digit1": {
+    "combo": "cmd+shift+1",
+    "context": {
+     "s": "1795405659775",
+     "t": 161325,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "1",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧Digit2": {
+    "combo": "cmd+shift+2",
+    "context": {
+     "s": "1795405659775",
+     "t": 162590,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "2",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "KeyA": {
+    "combo": "a",
+    "context": {
+     "s": "1795405659775",
+     "t": 163825,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "a",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘KeyC": {
+    "combo": "cmd+c",
+    "context": {
+     "s": "1795405659775",
+     "t": 165075,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "c",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌥⇧KeyF": {
+    "combo": "alt+shift+f",
+    "context": {
+     "s": "1795405659775",
+     "t": 166325,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "body",
+    "key": "Ï",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘Equal": {
+    "combo": "cmd+=",
+    "context": {
+     "s": "1795405659775",
+     "t": 167558,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "body",
+    "key": "=",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘NumpadAdd": {
+    "combo": "cmd+numpadadd",
+    "context": {
+     "s": "1795405659775",
+     "t": 168858,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "body",
+    "key": "+",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Minus": {
+    "combo": "cmd+-",
+    "context": {
+     "s": "1795405659775",
+     "t": 170108,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "body",
+    "key": "-",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘Digit0": {
+    "combo": "cmd+0",
+    "context": {
+     "s": "1795405659775",
+     "t": 171407,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "body",
+    "key": "0",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘BracketLeft": {
+    "combo": "cmd+[",
+    "context": {
+     "s": "1795405659775",
+     "t": 172625,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "body",
+    "key": "[",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘BracketRight": {
+    "combo": "cmd+]",
+    "context": {
+     "s": "1795405659775",
+     "t": 173876,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "body",
+    "key": "]",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘KeyE": {
+    "combo": "cmd+e",
+    "context": {
+     "s": "1795405659775",
+     "t": 175109,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "body",
+    "key": "e",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘KeyD": {
+    "combo": "cmd+d",
+    "context": {
+     "s": "1795405659775",
+     "t": 176342,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "body",
+    "key": "d",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘⇧KeyE": {
+    "combo": "cmd+shift+e",
+    "context": {
+     "s": "1795405659775",
+     "t": 177575,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "body",
+    "key": "e",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘⇧KeyD": {
+    "combo": "cmd+shift+d",
+    "context": {
+     "s": "1795405659775",
+     "t": 178891,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "body",
+    "key": "d",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘KeyZ": {
+    "combo": "cmd+z",
+    "context": {
+     "s": "1795405659775",
+     "t": 180092,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "body",
+    "key": "z",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧KeyZ": {
+    "combo": "cmd+shift+z",
+    "context": {
+     "s": "1795405659775",
+     "t": 181342,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "body",
+    "key": "z",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⌃⇧Digit7": {
+    "combo": "cmd+ctrl+shift+7",
+    "context": {
+     "s": "1795405659775",
+     "t": 182609,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "&",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⌃⇧Digit8": {
+    "combo": "cmd+ctrl+shift+8",
+    "context": {
+     "s": "1795405659775",
+     "t": 183857,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "*",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧BracketLeft": {
+    "combo": "cmd+shift+[",
+    "context": {
+     "s": "1795405659775",
+     "t": 185109,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "vias": [],
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "FAIL",
+    "reasons": [
+     "arrived 0× (want exactly once)"
+    ]
+   },
+   "⌘⇧BracketRight": {
+    "combo": "cmd+shift+]",
+    "context": {
+     "s": "1795405659775",
+     "t": 188077,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "vias": [],
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "FAIL",
+    "reasons": [
+     "arrived 0× (want exactly once)"
+    ]
+   },
+   "⌘KeyS": {
+    "combo": "cmd+s",
+    "context": {
+     "s": "1795405659775",
+     "t": 191007,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "s",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧KeyS": {
+    "combo": "cmd+shift+s",
+    "context": {
+     "s": "1795405659775",
+     "t": 192242,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "s",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧Enter": {
+    "combo": "cmd+shift+enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 193509,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "Enter",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘KeyN": {
+    "combo": "cmd+n",
+    "context": {
+     "s": "1795405659775",
+     "t": 194742,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "n",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘KeyX": {
+    "combo": "cmd+x",
+    "context": {
+     "s": "1795405659775",
+     "t": 196009,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "x",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘KeyV": {
+    "combo": "cmd+v",
+    "context": {
+     "s": "1795405659775",
+     "t": 197259,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "v",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘KeyA": {
+    "combo": "cmd+a",
+    "context": {
+     "s": "1795405659775",
+     "t": 198509,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "body",
+    "key": "a",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌃Enter": {
+    "combo": "ctrl+enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 199759,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "vias": [],
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧Digit3": {
+    "combo": "cmd+shift+3",
+    "context": {
+     "s": "1795405659775",
+     "t": 204259,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "vias": [],
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧Digit4": {
+    "combo": "cmd+shift+4",
+    "context": {
+     "s": "1795405659775",
+     "t": 207607,
+     "type": "context",
+     "ctx": "blurred",
+     "selection": false,
+     "drill": null,
+     "active": "body"
+    },
+    "hookResent": false,
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "vias": [],
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "pass",
+    "reasons": []
+   }
+  },
+  "sheet": {
+   "⌘KeyB": {
+    "combo": "cmd+b",
+    "context": {
+     "s": "1795405659775",
+     "t": 211074,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "b",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘KeyI": {
+    "combo": "cmd+i",
+    "context": {
+     "s": "1795405659775",
+     "t": 212358,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "i",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘KeyU": {
+    "combo": "cmd+u",
+    "context": {
+     "s": "1795405659775",
+     "t": 213525,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "u",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Escape": {
+    "combo": "escape",
+    "context": {
+     "s": "1795405659775",
+     "t": 214774,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "Escape",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Enter": {
+    "combo": "enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 216024,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧Enter": {
+    "combo": "shift+enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 217342,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌥Enter": {
+    "combo": "alt+enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 218574,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Enter": {
+    "combo": "cmd+enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 219800,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Tab": {
+    "combo": "tab",
+    "context": {
+     "s": "1795405659775",
+     "t": 221091,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "Tab",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧Tab": {
+    "combo": "shift+tab",
+    "context": {
+     "s": "1795405659775",
+     "t": 222324,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "Tab",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Backspace": {
+    "combo": "backspace",
+    "context": {
+     "s": "1795405659775",
+     "t": 223533,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "Backspace",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌥Backspace": {
+    "combo": "alt+backspace",
+    "context": {
+     "s": "1795405659775",
+     "t": 224857,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "Backspace",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Backspace": {
+    "combo": "cmd+backspace",
+    "context": {
+     "s": "1795405659775",
+     "t": 226074,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "Backspace",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Delete": {
+    "combo": "delete",
+    "context": {
+     "s": "1795405659775",
+     "t": 227307,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "Delete",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌥Delete": {
+    "combo": "alt+delete",
+    "context": {
+     "s": "1795405659775",
+     "t": 228524,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "Delete",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Delete": {
+    "combo": "cmd+delete",
+    "context": {
+     "s": "1795405659775",
+     "t": 229883,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "Delete",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌃KeyH": {
+    "combo": "ctrl+h",
+    "context": {
+     "s": "1795405659775",
+     "t": 231140,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "h",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌃KeyD": {
+    "combo": "ctrl+d",
+    "context": {
+     "s": "1795405659775",
+     "t": 232440,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "d",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧Quote": {
+    "combo": "shift+'",
+    "context": {
+     "s": "1795405659775",
+     "t": 233674,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "\"",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Quote": {
+    "combo": "'",
+    "context": {
+     "s": "1795405659775",
+     "t": 234874,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "'",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "Backquote": {
+    "combo": "`",
+    "context": {
+     "s": "1795405659775",
+     "t": 236124,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "`",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧Digit9": {
+    "combo": "shift+9",
+    "context": {
+     "s": "1795405659775",
+     "t": 237341,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "(",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "BracketLeft": {
+    "combo": "[",
+    "context": {
+     "s": "1795405659775",
+     "t": 238567,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "[",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⇧BracketLeft": {
+    "combo": "shift+[",
+    "context": {
+     "s": "1795405659775",
+     "t": 239857,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "{",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "KeyA": {
+    "combo": "a",
+    "context": {
+     "s": "1795405659775",
+     "t": 241140,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "a",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌥⇧KeyF": {
+    "combo": "alt+shift+f",
+    "context": {
+     "s": "1795405659775",
+     "t": 242390,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "Ï",
+    "body": "abcÏ",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Equal": {
+    "combo": "cmd+=",
+    "context": {
+     "s": "1795405659775",
+     "t": 243707,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "=",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘NumpadAdd": {
+    "combo": "cmd+numpadadd",
+    "context": {
+     "s": "1795405659775",
+     "t": 245444,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "+",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘Minus": {
+    "combo": "cmd+-",
+    "context": {
+     "s": "1795405659775",
+     "t": 246641,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "-",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘Digit0": {
+    "combo": "cmd+0",
+    "context": {
+     "s": "1795405659775",
+     "t": 247907,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "0",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘BracketLeft": {
+    "combo": "cmd+[",
+    "context": {
+     "s": "1795405659775",
+     "t": 249191,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "[",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘BracketRight": {
+    "combo": "cmd+]",
+    "context": {
+     "s": "1795405659775",
+     "t": 250386,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "]",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘KeyE": {
+    "combo": "cmd+e",
+    "context": {
+     "s": "1795405659775",
+     "t": 251617,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "e",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘KeyD": {
+    "combo": "cmd+d",
+    "context": {
+     "s": "1795405659775",
+     "t": 252907,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "d",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘⇧KeyE": {
+    "combo": "cmd+shift+e",
+    "context": {
+     "s": "1795405659775",
+     "t": 254157,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "e",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘⇧KeyD": {
+    "combo": "cmd+shift+d",
+    "context": {
+     "s": "1795405659775",
+     "t": 255407,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "d",
+    "verdict": "FAIL",
+    "reasons": [
+     "via native (want menu)"
+    ]
+   },
+   "⌘KeyZ": {
+    "combo": "cmd+z",
+    "context": {
+     "s": "1795405659775",
+     "t": 256641,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "z",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧KeyZ": {
+    "combo": "cmd+shift+z",
+    "context": {
+     "s": "1795405659775",
+     "t": 257883,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "z",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⌃⇧Digit7": {
+    "combo": "cmd+ctrl+shift+7",
+    "context": {
+     "s": "1795405659775",
+     "t": 259174,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "&",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⌃⇧Digit8": {
+    "combo": "cmd+ctrl+shift+8",
+    "context": {
+     "s": "1795405659775",
+     "t": 260424,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": false,
+    "target": "editor",
+    "key": "*",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧BracketLeft": {
+    "combo": "cmd+shift+[",
+    "context": {
+     "s": "1795405659775",
+     "t": 261690,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "vias": [],
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "FAIL",
+    "reasons": [
+     "arrived 0× (want exactly once)"
+    ]
+   },
+   "⌘⇧BracketRight": {
+    "combo": "cmd+shift+]",
+    "context": {
+     "s": "1795405659775",
+     "t": 264934,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "vias": [],
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "FAIL",
+    "reasons": [
+     "arrived 0× (want exactly once)"
+    ]
+   },
+   "⌘KeyS": {
+    "combo": "cmd+s",
+    "context": {
+     "s": "1795405659775",
+     "t": 268083,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "s",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧KeyS": {
+    "combo": "cmd+shift+s",
+    "context": {
+     "s": "1795405659775",
+     "t": 269374,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "s",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌘⇧Enter": {
+    "combo": "cmd+shift+enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 270607,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "vias": [
+     "native"
+    ],
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass",
+    "reasons": []
+   },
+   "⌃Enter": {
+    "combo": "ctrl+enter",
+    "context": {
+     "s": "1795405659775",
+     "t": 271857,
+     "type": "context",
+     "ctx": "sheet",
+     "active": "editor",
+     "focused": "body",
+     "text": "abc",
+     "sel": [
+      3,
+      3
+     ],
+     "harness": true,
+     "selection": false,
+     "drill": null
+    },
+    "hookResent": false,
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "vias": [],
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "pass",
+    "reasons": []
+   }
+  }
+ },
+ "groups": {
+  "keys:editor": {
+   "status": "FAIL",
+   "gating": false,
+   "presses": 70,
+   "failed": {
+    "⌘Equal": [
+     "via native (want menu)"
+    ],
+    "⌘Minus": [
+     "via native (want menu)"
+    ],
+    "⌘Digit0": [
+     "via native (want menu)"
+    ],
+    "⌘BracketLeft": [
+     "via native (want menu)"
+    ],
+    "⌘BracketRight": [
+     "via native (want menu)"
+    ],
+    "⌘KeyE": [
+     "via native (want menu)"
+    ],
+    "⌘KeyD": [
+     "via native (want menu)"
+    ],
+    "⌘⇧KeyE": [
+     "via native (want menu)"
+    ],
+    "⌘⇧KeyD": [
+     "via native (want menu)"
+    ],
+    "⌘⇧BracketLeft": [
+     "arrived 0× (want exactly once)"
+    ],
+    "⌘⇧BracketRight": [
+     "arrived 0× (want exactly once)"
+    ]
+   },
+   "inconclusive": {},
+   "routes": {
+    "native": [
+     "ArrowDown",
+     "ArrowUp",
+     "Backquote",
+     "Backspace",
+     "BracketLeft",
+     "Delete",
+     "Enter",
+     "Escape",
+     "KeyA",
+     "Quote",
+     "Tab",
+     "⇧ArrowDown",
+     "⇧ArrowUp",
+     "⇧BracketLeft",
+     "⇧Digit9",
+     "⇧Enter",
+     "⇧Quote",
+     "⇧Tab",
+     "⌃KeyD",
+     "⌃KeyH",
+     "⌘ArrowDown",
+     "⌘ArrowUp",
+     "⌘Backspace",
+     "⌘BracketLeft",
+     "⌘BracketRight",
+     "⌘Delete",
+     "⌘Digit0",
+     "⌘Digit1",
+     "⌘Digit2",
+     "⌘Digit3",
+     "⌘Digit4",
+     "⌘Enter",
+     "⌘Equal",
+     "⌘KeyA",
+     "⌘KeyB",
+     "⌘KeyC",
+     "⌘KeyD",
+     "⌘KeyE",
+     "⌘KeyI",
+     "⌘KeyN",
+     "⌘KeyS",
+     "⌘KeyU",
+     "⌘KeyV",
+     "⌘KeyX",
+     "⌘KeyZ",
+     "⌘Minus",
+     "⌘NumpadAdd",
+     "⌘⇧Digit1",
+     "⌘⇧Digit2",
+     "⌘⇧Enter",
+     "⌘⇧KeyC",
+     "⌘⇧KeyD",
+     "⌘⇧KeyE",
+     "⌘⇧KeyF",
+     "⌘⇧KeyN",
+     "⌘⇧KeyS",
+     "⌘⇧KeyZ",
+     "⌘⌃⇧Digit7",
+     "⌘⌃⇧Digit8",
+     "⌥ArrowDown",
+     "⌥ArrowUp",
+     "⌥Backspace",
+     "⌥Delete",
+     "⌥Enter",
+     "⌥⇧KeyF"
+    ]
+   }
+  },
+  "keys:blurred": {
+   "status": "FAIL",
+   "gating": false,
+   "presses": 70,
+   "failed": {
+    "⌥⇧KeyF": [
+     "via native (want menu)"
+    ],
+    "⌘Equal": [
+     "via native (want menu)"
+    ],
+    "⌘Minus": [
+     "via native (want menu)"
+    ],
+    "⌘Digit0": [
+     "via native (want menu)"
+    ],
+    "⌘BracketLeft": [
+     "via native (want menu)"
+    ],
+    "⌘BracketRight": [
+     "via native (want menu)"
+    ],
+    "⌘KeyE": [
+     "via native (want menu)"
+    ],
+    "⌘KeyD": [
+     "via native (want menu)"
+    ],
+    "⌘⇧KeyE": [
+     "via native (want menu)"
+    ],
+    "⌘⇧KeyD": [
+     "via native (want menu)"
+    ],
+    "⌘⇧BracketLeft": [
+     "arrived 0× (want exactly once)"
+    ],
+    "⌘⇧BracketRight": [
+     "arrived 0× (want exactly once)"
+    ]
+   },
+   "inconclusive": {},
+   "routes": {
+    "native": [
+     "ArrowDown",
+     "ArrowUp",
+     "Backquote",
+     "Backspace",
+     "BracketLeft",
+     "Delete",
+     "Enter",
+     "Escape",
+     "KeyA",
+     "Quote",
+     "Tab",
+     "⇧ArrowDown",
+     "⇧ArrowUp",
+     "⇧BracketLeft",
+     "⇧Digit9",
+     "⇧Enter",
+     "⇧Quote",
+     "⇧Tab",
+     "⌃KeyD",
+     "⌃KeyH",
+     "⌘ArrowDown",
+     "⌘ArrowUp",
+     "⌘Backspace",
+     "⌘BracketLeft",
+     "⌘BracketRight",
+     "⌘Delete",
+     "⌘Digit0",
+     "⌘Digit1",
+     "⌘Digit2",
+     "⌘Digit3",
+     "⌘Digit4",
+     "⌘Enter",
+     "⌘Equal",
+     "⌘KeyA",
+     "⌘KeyB",
+     "⌘KeyC",
+     "⌘KeyD",
+     "⌘KeyE",
+     "⌘KeyI",
+     "⌘KeyN",
+     "⌘KeyS",
+     "⌘KeyU",
+     "⌘KeyV",
+     "⌘KeyX",
+     "⌘KeyZ",
+     "⌘Minus",
+     "⌘NumpadAdd",
+     "⌘⇧Digit1",
+     "⌘⇧Digit2",
+     "⌘⇧Enter",
+     "⌘⇧KeyC",
+     "⌘⇧KeyD",
+     "⌘⇧KeyE",
+     "⌘⇧KeyF",
+     "⌘⇧KeyN",
+     "⌘⇧KeyS",
+     "⌘⇧KeyZ",
+     "⌘⌃⇧Digit7",
+     "⌘⌃⇧Digit8",
+     "⌥ArrowDown",
+     "⌥ArrowUp",
+     "⌥Backspace",
+     "⌥Delete",
+     "⌥Enter",
+     "⌥⇧KeyF"
+    ]
+   }
+  },
+  "keys:sheet": {
+   "status": "FAIL",
+   "gating": false,
+   "presses": 46,
+   "failed": {
+    "⌘Equal": [
+     "via native (want menu)"
+    ],
+    "⌘Minus": [
+     "via native (want menu)"
+    ],
+    "⌘Digit0": [
+     "via native (want menu)"
+    ],
+    "⌘BracketLeft": [
+     "via native (want menu)"
+    ],
+    "⌘BracketRight": [
+     "via native (want menu)"
+    ],
+    "⌘KeyE": [
+     "via native (want menu)"
+    ],
+    "⌘KeyD": [
+     "via native (want menu)"
+    ],
+    "⌘⇧KeyE": [
+     "via native (want menu)"
+    ],
+    "⌘⇧KeyD": [
+     "via native (want menu)"
+    ],
+    "⌘⇧BracketLeft": [
+     "arrived 0× (want exactly once)"
+    ],
+    "⌘⇧BracketRight": [
+     "arrived 0× (want exactly once)"
+    ]
+   },
+   "inconclusive": {},
+   "routes": {
+    "native": [
+     "Backquote",
+     "Backspace",
+     "BracketLeft",
+     "Delete",
+     "Enter",
+     "Escape",
+     "KeyA",
+     "Quote",
+     "Tab",
+     "⇧BracketLeft",
+     "⇧Digit9",
+     "⇧Enter",
+     "⇧Quote",
+     "⇧Tab",
+     "⌃KeyD",
+     "⌃KeyH",
+     "⌘Backspace",
+     "⌘BracketLeft",
+     "⌘BracketRight",
+     "⌘Delete",
+     "⌘Digit0",
+     "⌘Enter",
+     "⌘Equal",
+     "⌘KeyB",
+     "⌘KeyD",
+     "⌘KeyE",
+     "⌘KeyI",
+     "⌘KeyS",
+     "⌘KeyU",
+     "⌘KeyZ",
+     "⌘Minus",
+     "⌘NumpadAdd",
+     "⌘⇧Enter",
+     "⌘⇧KeyD",
+     "⌘⇧KeyE",
+     "⌘⇧KeyS",
+     "⌘⇧KeyZ",
+     "⌘⌃⇧Digit7",
+     "⌘⌃⇧Digit8",
+     "⌥Backspace",
+     "⌥Delete",
+     "⌥Enter",
+     "⌥⇧KeyF"
+    ]
+   }
+  }
+ }
+}

@@ -1,0 +1,660 @@
+{
+  "_doc": "Phase 3's fixtures (design-p3 §9.3). Every `expect` is the DESKTOP page's result, measured by qa's section 20 (Playwright WebKit's mac editing commands) — never the iPad's. F4 stages the fixtures that are not `qaOnly` in file order; F3 sends `actionSteps` in order. `keys` is a simkeys step — a combination (several, space-separated, pressed in turn) or `text:` typed key by key; null for a fixture that is only staged (the actions, history and caret steps act on it). `informational` rows are recorded, never judged. Measured by qa at C1: two of the spec's guesses were the desktop's own — `del-md-cross` (⌥⌫ across the newline in a markdown prompt: the model path takes the word AND the newline, `- - two`@2) and `del-softwrap` (⌘⌫ stops at the visual line start at qa's 1024-px width) — and the desktop's values are written in. `expectClipboard` is what the page wrote to the clipboard (⇧⌘C's markdown), measured on the desktop page by qa.",
+  "fixtures": [
+    {
+      "id": "del-word",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world foo",
+      "caret": [
+        15,
+        15
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "hello world ",
+        "caret": [
+          12,
+          12
+        ]
+      }
+    },
+    {
+      "id": "del-line",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world foo",
+      "caret": [
+        15,
+        15
+      ],
+      "keys": "cmd+backspace",
+      "expect": {
+        "text": "",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "del-punct",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "foo, bar",
+      "caret": [
+        8,
+        8
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "foo, ",
+        "caret": [
+          5,
+          5
+        ]
+      }
+    },
+    {
+      "id": "del-hyphen",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "a-b c",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "a-b ",
+        "caret": [
+          4,
+          4
+        ]
+      }
+    },
+    {
+      "id": "del-accent",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "héllo wörld",
+      "caret": [
+        11,
+        11
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "héllo ",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-emoji",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "x 😀😀",
+      "caret": [
+        6,
+        6
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "x ",
+        "caret": [
+          2,
+          2
+        ]
+      }
+    },
+    {
+      "id": "del-range",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world",
+      "caret": [
+        0,
+        5
+      ],
+      "keys": "cmd+backspace",
+      "expect": {
+        "text": " world",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "del-prompt-line",
+      "group": "deletes",
+      "kind": "promptDraft",
+      "text": "line one\nline two",
+      "caret": [
+        17,
+        17
+      ],
+      "keys": "cmd+backspace",
+      "expect": {
+        "text": "line one\n",
+        "caret": [
+          9,
+          9
+        ]
+      }
+    },
+    {
+      "id": "del-md-inline",
+      "group": "deletes",
+      "kind": "promptDraft",
+      "text": "- one\n- two",
+      "caret": [
+        11,
+        11
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "- one\n- ",
+        "caret": [
+          8,
+          8
+        ]
+      }
+    },
+    {
+      "id": "del-md-cross",
+      "group": "deletes",
+      "kind": "promptDraft",
+      "text": "- one\n- two",
+      "caret": [
+        6,
+        6
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "- - two",
+        "caret": [
+          2,
+          2
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-ctrl-d",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "abc",
+      "caret": [
+        1,
+        1
+      ],
+      "keys": "ctrl+d",
+      "expect": {
+        "text": "ac",
+        "caret": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "id": "del-softwrap",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega",
+      "caret": [
+        247,
+        247
+      ],
+      "keys": "cmd+backspace",
+      "expect": {
+        "text": "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega alpha beta ",
+        "caret": [
+          135,
+          135
+        ]
+      },
+      "qaOnly": true
+    },
+    {
+      "id": "mv-word",
+      "group": "moves",
+      "kind": "bulletPoint",
+      "text": "one two three",
+      "caret": [
+        13,
+        13
+      ],
+      "keys": "alt+left",
+      "expect": {
+        "text": "one two three",
+        "caret": [
+          8,
+          8
+        ]
+      }
+    },
+    {
+      "id": "mv-line",
+      "group": "moves",
+      "kind": "bulletPoint",
+      "text": "one two three",
+      "caret": [
+        13,
+        13
+      ],
+      "keys": "cmd+left",
+      "expect": {
+        "text": "one two three",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "mv-word-extend",
+      "group": "moves",
+      "kind": "bulletPoint",
+      "text": "one two three",
+      "caret": [
+        13,
+        13
+      ],
+      "keys": "alt+shift+left",
+      "expect": {
+        "text": "one two three",
+        "caret": [
+          8,
+          13
+        ]
+      }
+    },
+    {
+      "id": "mv-top",
+      "group": "moves",
+      "kind": "bulletPoint",
+      "text": "a\nb",
+      "caret": [
+        3,
+        3
+      ],
+      "keys": "cmd+up",
+      "expect": {
+        "text": "a\nb",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "type-smart",
+      "group": "typing",
+      "kind": "bulletPoint",
+      "text": "",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "text:\"hi\" it's -- ...",
+      "expect": {
+        "text": "\"hi\" it's -- ...",
+        "caret": [
+          16,
+          16
+        ]
+      }
+    },
+    {
+      "id": "type-teh",
+      "group": "typing",
+      "kind": "bulletPoint",
+      "text": "",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "text:teh ",
+      "expect": {
+        "text": "teh ",
+        "caret": [
+          4,
+          4
+        ]
+      }
+    },
+    {
+      "id": "type-a",
+      "group": "typing",
+      "kind": "bulletPoint",
+      "text": "",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "text:a",
+      "expect": {
+        "text": "a",
+        "caret": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "id": "type-double-space",
+      "group": "typing",
+      "kind": "bulletPoint",
+      "text": "",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "text:word  x",
+      "expect": {
+        "text": "word  x",
+        "caret": [
+          7,
+          7
+        ]
+      },
+      "informational": true
+    },
+    {
+      "id": "type-burst",
+      "group": "typing",
+      "kind": "bulletPoint",
+      "text": "",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "text:The quick brown fox jumps over 13 lazy dogs; then (maybe) 42 more: x=y+z! Is it? [yes] {no} <ok> @home #tag $5 %10 ^up &and *star _under |pipe ~tilde a/b\\c. Zebras 7 8 9 and QUICK words, done. more pl",
+      "expect": {
+        "text": "The quick brown fox jumps over 13 lazy dogs; then (maybe) 42 more: x=y+z! Is it? [yes] {no} <ok> @home #tag $5 %10 ^up &and *star _under |pipe ~tilde a/b\\c. Zebras 7 8 9 and QUICK words, done. more pl",
+        "caret": [
+          200,
+          200
+        ]
+      }
+    },
+    {
+      "id": "type-omw",
+      "group": "typing",
+      "kind": "bulletPoint",
+      "text": "",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "text:omw ",
+      "expect": {
+        "text": "omw ",
+        "caret": [
+          4,
+          4
+        ]
+      },
+      "informational": true
+    },
+    {
+      "id": "type-math",
+      "group": "typing",
+      "kind": "bulletPoint",
+      "text": "",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "text:12*3=",
+      "expect": {
+        "text": "12*3=",
+        "caret": [
+          5,
+          5
+        ]
+      },
+      "informational": true
+    },
+    {
+      "id": "type-math-spaced",
+      "group": "typing",
+      "kind": "bulletPoint",
+      "text": "",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "text:x = 2+2=",
+      "expect": {
+        "text": "x = 2+2=",
+        "caret": [
+          8,
+          8
+        ]
+      },
+      "informational": true
+    },
+    {
+      "id": "font",
+      "group": "actions",
+      "kind": "bulletPoint",
+      "text": "abc",
+      "caret": [
+        3,
+        3
+      ],
+      "keys": null,
+      "expect": {
+        "text": "abc",
+        "caret": [
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "id": "bold",
+      "group": "format",
+      "kind": "bulletPoint",
+      "text": "hello world",
+      "caret": [
+        0,
+        5
+      ],
+      "keys": null,
+      "expect": {
+        "text": "hello world",
+        "caret": [
+          0,
+          5
+        ]
+      }
+    },
+    {
+      "id": "italic",
+      "group": "format",
+      "kind": "bulletPoint",
+      "text": "hello world",
+      "caret": [
+        0,
+        5
+      ],
+      "keys": null,
+      "expect": {
+        "text": "hello world",
+        "caret": [
+          0,
+          5
+        ]
+      }
+    },
+    {
+      "id": "underline",
+      "group": "format",
+      "kind": "bulletPoint",
+      "text": "hello world",
+      "caret": [
+        0,
+        5
+      ],
+      "keys": null,
+      "expect": {
+        "text": "hello world",
+        "caret": [
+          0,
+          5
+        ]
+      }
+    },
+    {
+      "id": "undo-me",
+      "group": "history",
+      "kind": "bulletPoint",
+      "text": "undo me",
+      "caret": [
+        7,
+        7
+      ],
+      "keys": null,
+      "expect": {
+        "text": "undo me",
+        "caret": [
+          7,
+          7
+        ]
+      }
+    },
+    {
+      "id": "undo-me-webkit",
+      "group": "history",
+      "kind": "bulletPoint",
+      "text": "undo me",
+      "caret": [
+        7,
+        7
+      ],
+      "keys": null,
+      "expect": {
+        "text": "undo me",
+        "caret": [
+          7,
+          7
+        ]
+      }
+    },
+    {
+      "id": "caret",
+      "group": "caret",
+      "kind": "bulletPoint",
+      "text": "the quick brown fox",
+      "caret": [
+        19,
+        19
+      ],
+      "keys": null,
+      "expect": {
+        "text": "the quick brown fox",
+        "caret": [
+          19,
+          19
+        ]
+      }
+    },
+    {
+      "id": "copy-md",
+      "group": "clipboard",
+      "kind": "bulletPoint",
+      "text": "hello world",
+      "caret": [
+        0,
+        5
+      ],
+      "keys": "cmd+b cmd+shift+c",
+      "expect": {
+        "text": "hello world",
+        "caret": [
+          0,
+          5
+        ]
+      },
+      "expectClipboard": "**hello**"
+    }
+  ],
+  "actionSteps": [
+    {
+      "step": "size-up",
+      "action": "increaseSize:",
+      "sender": "nil",
+      "fixture": "font"
+    },
+    {
+      "step": "size-down",
+      "action": "decreaseSize:",
+      "sender": "nil"
+    },
+    {
+      "step": "align-left-key",
+      "action": "alignLeft:",
+      "sender": "key"
+    },
+    {
+      "step": "align-left-nil",
+      "action": "alignLeft:",
+      "sender": "nil"
+    },
+    {
+      "step": "align-center-nil",
+      "action": "alignCenter:",
+      "sender": "nil"
+    },
+    {
+      "step": "command-menu",
+      "action": "pfNativeCommand:",
+      "sender": "menu",
+      "command": "text-bigger"
+    },
+    {
+      "step": "command-nil",
+      "action": "pfNativeCommand:",
+      "sender": "nil"
+    },
+    {
+      "step": "command-object",
+      "action": "pfNativeCommand:",
+      "sender": "object"
+    },
+    {
+      "step": "bold",
+      "action": "toggleBoldface:",
+      "sender": "nil",
+      "fixture": "bold"
+    },
+    {
+      "step": "italic",
+      "action": "toggleItalics:",
+      "sender": "nil",
+      "fixture": "italic"
+    },
+    {
+      "step": "underline",
+      "action": "toggleUnderline:",
+      "sender": "nil",
+      "fixture": "underline"
+    },
+    {
+      "step": "undo",
+      "action": "undo:",
+      "sender": "nil",
+      "fixture": "undo-me"
+    },
+    {
+      "step": "redo",
+      "action": "redo:",
+      "sender": "nil"
+    }
+  ]
+}

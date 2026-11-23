@@ -1,0 +1,20 @@
+[pf-shell] main menu configured: text formatting and new scene removed
+[pf-shell] main menu built: undo/redo replaced
+[pf-shell] menu key: orderFrontPreferencesPanel: 002C 1048576 PromptFlow Settings…
+[pf-shell] menu key: performClose: 0077 1048576 Close
+[pf-shell] menu key: duplicate: 0053 1179648 Duplicate
+[pf-shell] menu key: print: 0070 1048576 Print
+[pf-shell] menu key: cut: 0078 1048576 Cut
+[pf-shell] menu key: copy: 0063 1048576 Copy
+[pf-shell] menu key: paste: 0076 1048576 Paste
+[pf-shell] menu key: pasteAndMatchStyle: 0076 1703936 Paste and Match Style
+[pf-shell] menu key: selectAll: 0061 1048576 Select All
+[pf-shell] menu key: find: 0066 1048576 Find
+[pf-shell] menu key: findAndReplace: 0066 1572864 Find & Replace
+[pf-shell] menu key: findNext: 0067 1048576 Find Next
+[pf-shell] menu key: findPrevious: 0067 1179648 Find Previous
+[pf-shell] menu key: useSelectionForFind: 0065 1048576 Use Selection for Find
+[pf-shell] menu key: toggleSidebar: 0073 1310720 Show Sidebar
+[pf-shell] menu key: toggleInspector: 0069 1310720 Show Inspector
+[pf-shell] menu key: showHelp: 003F 1048576 
+[pf-shell] menu keys: 17

@@ -1,0 +1,913 @@
+{
+ "schema": 2,
+ "source": "Playwright WebKit 26.5, Vite dev server (DEV)",
+ "contexts": {
+  "editor": {
+   "⌘KeyB": {
+    "prevented": true,
+    "pwKey": "b",
+    "compared": true
+   },
+   "⌘KeyI": {
+    "prevented": true,
+    "pwKey": "i",
+    "compared": true
+   },
+   "⌘KeyU": {
+    "prevented": true,
+    "pwKey": "u",
+    "compared": true
+   },
+   "⌘⇧KeyC": {
+    "prevented": true,
+    "pwKey": "C",
+    "compared": true
+   },
+   "⌘Digit1": {
+    "prevented": true,
+    "pwKey": "1",
+    "compared": true
+   },
+   "⌘Digit2": {
+    "prevented": true,
+    "pwKey": "2",
+    "compared": true
+   },
+   "⌘Digit3": {
+    "prevented": true,
+    "pwKey": "3",
+    "compared": true
+   },
+   "⌘Digit4": {
+    "prevented": true,
+    "pwKey": "4",
+    "compared": true
+   },
+   "⌘⇧KeyF": {
+    "prevented": true,
+    "pwKey": "F",
+    "compared": true
+   },
+   "⌘⇧KeyN": {
+    "prevented": true,
+    "pwKey": "N",
+    "compared": true
+   },
+   "⌥ArrowUp": {
+    "prevented": true,
+    "pwKey": "ArrowUp",
+    "compared": true
+   },
+   "⌥ArrowDown": {
+    "prevented": true,
+    "pwKey": "ArrowDown",
+    "compared": true
+   },
+   "⌘ArrowUp": {
+    "prevented": false,
+    "pwKey": "ArrowUp",
+    "compared": true
+   },
+   "⌘ArrowDown": {
+    "prevented": false,
+    "pwKey": "ArrowDown",
+    "compared": true
+   },
+   "Escape": {
+    "prevented": true,
+    "pwKey": "Escape",
+    "compared": true
+   },
+   "Enter": {
+    "prevented": true,
+    "pwKey": "Enter",
+    "compared": true
+   },
+   "⇧Enter": {
+    "prevented": true,
+    "pwKey": "Enter",
+    "compared": true
+   },
+   "⌥Enter": {
+    "prevented": true,
+    "pwKey": "Enter",
+    "compared": true
+   },
+   "⌘Enter": {
+    "prevented": true,
+    "pwKey": "Enter",
+    "compared": true
+   },
+   "Tab": {
+    "prevented": true,
+    "pwKey": "Tab",
+    "compared": true
+   },
+   "⇧Tab": {
+    "prevented": true,
+    "pwKey": "Tab",
+    "compared": true
+   },
+   "Backspace": {
+    "prevented": false,
+    "pwKey": "Backspace",
+    "compared": true
+   },
+   "⌥Backspace": {
+    "prevented": false,
+    "pwKey": "Backspace",
+    "compared": true
+   },
+   "⌘Backspace": {
+    "prevented": false,
+    "pwKey": "Backspace",
+    "compared": true
+   },
+   "Delete": {
+    "prevented": false,
+    "pwKey": "Delete",
+    "compared": true
+   },
+   "⌥Delete": {
+    "prevented": false,
+    "pwKey": "Delete",
+    "compared": true
+   },
+   "⌘Delete": {
+    "prevented": false,
+    "pwKey": "Delete",
+    "compared": true
+   },
+   "⌃KeyH": {
+    "prevented": false,
+    "pwKey": "h",
+    "compared": true
+   },
+   "⌃KeyD": {
+    "prevented": false,
+    "pwKey": "d",
+    "compared": true
+   },
+   "ArrowUp": {
+    "prevented": true,
+    "pwKey": "ArrowUp",
+    "compared": true
+   },
+   "ArrowDown": {
+    "prevented": true,
+    "pwKey": "ArrowDown",
+    "compared": true
+   },
+   "⇧ArrowUp": {
+    "prevented": true,
+    "pwKey": "ArrowUp",
+    "compared": true
+   },
+   "⇧ArrowDown": {
+    "prevented": true,
+    "pwKey": "ArrowDown",
+    "compared": true
+   },
+   "⇧Quote": {
+    "prevented": false,
+    "pwKey": "\"",
+    "compared": true
+   },
+   "Quote": {
+    "prevented": false,
+    "pwKey": "'",
+    "compared": true
+   },
+   "Backquote": {
+    "prevented": false,
+    "pwKey": "`",
+    "compared": true
+   },
+   "⇧Digit9": {
+    "prevented": false,
+    "pwKey": "(",
+    "compared": true
+   },
+   "BracketLeft": {
+    "prevented": false,
+    "pwKey": "[",
+    "compared": true
+   },
+   "⇧BracketLeft": {
+    "prevented": false,
+    "pwKey": "{",
+    "compared": true
+   },
+   "⌘⇧Digit1": {
+    "prevented": false,
+    "pwKey": "!",
+    "compared": false
+   },
+   "⌘⇧Digit2": {
+    "prevented": false,
+    "pwKey": "@",
+    "compared": false
+   },
+   "KeyA": {
+    "prevented": false,
+    "pwKey": "a",
+    "compared": true
+   },
+   "⌘KeyC": {
+    "prevented": false,
+    "pwKey": "c",
+    "compared": true
+   },
+   "⌥⇧KeyF": {
+    "prevented": true,
+    "pwKey": "F",
+    "compared": true
+   },
+   "⌘Equal": {
+    "prevented": true,
+    "pwKey": "=",
+    "compared": true
+   },
+   "⌘NumpadAdd": {
+    "prevented": true,
+    "pwKey": "+",
+    "compared": true
+   },
+   "⌘Minus": {
+    "prevented": true,
+    "pwKey": "-",
+    "compared": true
+   },
+   "⌘Digit0": {
+    "prevented": true,
+    "pwKey": "0",
+    "compared": true
+   },
+   "⌘BracketLeft": {
+    "prevented": true,
+    "pwKey": "[",
+    "compared": true
+   },
+   "⌘BracketRight": {
+    "prevented": true,
+    "pwKey": "]",
+    "compared": true
+   },
+   "⌘KeyE": {
+    "prevented": true,
+    "pwKey": "e",
+    "compared": true
+   },
+   "⌘KeyD": {
+    "prevented": true,
+    "pwKey": "d",
+    "compared": true
+   },
+   "⌘⇧KeyE": {
+    "prevented": true,
+    "pwKey": "E",
+    "compared": true
+   },
+   "⌘⇧KeyD": {
+    "prevented": true,
+    "pwKey": "D",
+    "compared": true
+   },
+   "⌘KeyZ": {
+    "prevented": true,
+    "pwKey": "z",
+    "compared": true
+   },
+   "⌘⇧KeyZ": {
+    "prevented": true,
+    "pwKey": "Z",
+    "compared": true
+   },
+   "⌘⌃⇧Digit7": {
+    "prevented": true,
+    "pwKey": "&",
+    "compared": false,
+    "devOnly": true
+   },
+   "⌘⌃⇧Digit8": {
+    "prevented": true,
+    "pwKey": "*",
+    "compared": false,
+    "devOnly": true
+   },
+   "⌘⇧BracketLeft": {
+    "prevented": false,
+    "pwKey": "{",
+    "compared": false
+   },
+   "⌘⇧BracketRight": {
+    "prevented": false,
+    "pwKey": "}",
+    "compared": false
+   },
+   "⌘KeyS": {
+    "prevented": false,
+    "pwKey": "s",
+    "compared": true
+   },
+   "⌘⇧KeyS": {
+    "prevented": false,
+    "pwKey": "S",
+    "compared": true
+   },
+   "⌘⇧Enter": {
+    "prevented": true,
+    "pwKey": "Enter",
+    "compared": true
+   },
+   "⌘KeyN": {
+    "prevented": false,
+    "pwKey": "n",
+    "compared": true
+   },
+   "⌘KeyX": {
+    "prevented": false,
+    "pwKey": "x",
+    "compared": true
+   },
+   "⌘KeyV": {
+    "prevented": false,
+    "pwKey": "v",
+    "compared": true
+   },
+   "⌘KeyA": {
+    "prevented": false,
+    "pwKey": "a",
+    "compared": true
+   }
+  },
+  "blurred": {
+   "⌘KeyB": {
+    "prevented": false,
+    "pwKey": "b",
+    "compared": true
+   },
+   "⌘KeyI": {
+    "prevented": false,
+    "pwKey": "i",
+    "compared": true
+   },
+   "⌘KeyU": {
+    "prevented": false,
+    "pwKey": "u",
+    "compared": true
+   },
+   "⌘⇧KeyC": {
+    "prevented": false,
+    "pwKey": "C",
+    "compared": true
+   },
+   "⌘Digit1": {
+    "prevented": false,
+    "pwKey": "1",
+    "compared": true
+   },
+   "⌘Digit2": {
+    "prevented": false,
+    "pwKey": "2",
+    "compared": true
+   },
+   "⌘Digit3": {
+    "prevented": false,
+    "pwKey": "3",
+    "compared": true
+   },
+   "⌘Digit4": {
+    "prevented": false,
+    "pwKey": "4",
+    "compared": true
+   },
+   "⌘⇧KeyF": {
+    "prevented": false,
+    "pwKey": "F",
+    "compared": true
+   },
+   "⌘⇧KeyN": {
+    "prevented": false,
+    "pwKey": "N",
+    "compared": true
+   },
+   "⌥ArrowUp": {
+    "prevented": false,
+    "pwKey": "ArrowUp",
+    "compared": true
+   },
+   "⌥ArrowDown": {
+    "prevented": false,
+    "pwKey": "ArrowDown",
+    "compared": true
+   },
+   "⌘ArrowUp": {
+    "prevented": false,
+    "pwKey": "ArrowUp",
+    "compared": true
+   },
+   "⌘ArrowDown": {
+    "prevented": false,
+    "pwKey": "ArrowDown",
+    "compared": true
+   },
+   "Escape": {
+    "prevented": false,
+    "pwKey": "Escape",
+    "compared": true
+   },
+   "Enter": {
+    "prevented": false,
+    "pwKey": "Enter",
+    "compared": true
+   },
+   "⇧Enter": {
+    "prevented": false,
+    "pwKey": "Enter",
+    "compared": true
+   },
+   "⌥Enter": {
+    "prevented": false,
+    "pwKey": "Enter",
+    "compared": true
+   },
+   "⌘Enter": {
+    "prevented": false,
+    "pwKey": "Enter",
+    "compared": true
+   },
+   "Tab": {
+    "prevented": false,
+    "pwKey": "Tab",
+    "compared": true
+   },
+   "⇧Tab": {
+    "prevented": false,
+    "pwKey": "Tab",
+    "compared": true
+   },
+   "Backspace": {
+    "prevented": false,
+    "pwKey": "Backspace",
+    "compared": true
+   },
+   "⌥Backspace": {
+    "prevented": false,
+    "pwKey": "Backspace",
+    "compared": true
+   },
+   "⌘Backspace": {
+    "prevented": false,
+    "pwKey": "Backspace",
+    "compared": true
+   },
+   "Delete": {
+    "prevented": false,
+    "pwKey": "Delete",
+    "compared": true
+   },
+   "⌥Delete": {
+    "prevented": false,
+    "pwKey": "Delete",
+    "compared": true
+   },
+   "⌘Delete": {
+    "prevented": false,
+    "pwKey": "Delete",
+    "compared": true
+   },
+   "⌃KeyH": {
+    "prevented": false,
+    "pwKey": "h",
+    "compared": true
+   },
+   "⌃KeyD": {
+    "prevented": false,
+    "pwKey": "d",
+    "compared": true
+   },
+   "ArrowUp": {
+    "prevented": false,
+    "pwKey": "ArrowUp",
+    "compared": true
+   },
+   "ArrowDown": {
+    "prevented": false,
+    "pwKey": "ArrowDown",
+    "compared": true
+   },
+   "⇧ArrowUp": {
+    "prevented": false,
+    "pwKey": "ArrowUp",
+    "compared": true
+   },
+   "⇧ArrowDown": {
+    "prevented": false,
+    "pwKey": "ArrowDown",
+    "compared": true
+   },
+   "⇧Quote": {
+    "prevented": false,
+    "pwKey": "\"",
+    "compared": true
+   },
+   "Quote": {
+    "prevented": false,
+    "pwKey": "'",
+    "compared": true
+   },
+   "Backquote": {
+    "prevented": false,
+    "pwKey": "`",
+    "compared": true
+   },
+   "⇧Digit9": {
+    "prevented": false,
+    "pwKey": "(",
+    "compared": true
+   },
+   "BracketLeft": {
+    "prevented": false,
+    "pwKey": "[",
+    "compared": true
+   },
+   "⇧BracketLeft": {
+    "prevented": false,
+    "pwKey": "{",
+    "compared": true
+   },
+   "⌘⇧Digit1": {
+    "prevented": false,
+    "pwKey": "!",
+    "compared": false
+   },
+   "⌘⇧Digit2": {
+    "prevented": false,
+    "pwKey": "@",
+    "compared": false
+   },
+   "KeyA": {
+    "prevented": false,
+    "pwKey": "a",
+    "compared": true
+   },
+   "⌘KeyC": {
+    "prevented": false,
+    "pwKey": "c",
+    "compared": true
+   },
+   "⌥⇧KeyF": {
+    "prevented": true,
+    "pwKey": "F",
+    "compared": true
+   },
+   "⌘Equal": {
+    "prevented": true,
+    "pwKey": "=",
+    "compared": true
+   },
+   "⌘NumpadAdd": {
+    "prevented": true,
+    "pwKey": "+",
+    "compared": true
+   },
+   "⌘Minus": {
+    "prevented": true,
+    "pwKey": "-",
+    "compared": true
+   },
+   "⌘Digit0": {
+    "prevented": true,
+    "pwKey": "0",
+    "compared": true
+   },
+   "⌘BracketLeft": {
+    "prevented": true,
+    "pwKey": "[",
+    "compared": true
+   },
+   "⌘BracketRight": {
+    "prevented": true,
+    "pwKey": "]",
+    "compared": true
+   },
+   "⌘KeyE": {
+    "prevented": true,
+    "pwKey": "e",
+    "compared": true
+   },
+   "⌘KeyD": {
+    "prevented": true,
+    "pwKey": "d",
+    "compared": true
+   },
+   "⌘⇧KeyE": {
+    "prevented": true,
+    "pwKey": "E",
+    "compared": true
+   },
+   "⌘⇧KeyD": {
+    "prevented": true,
+    "pwKey": "D",
+    "compared": true
+   },
+   "⌘KeyZ": {
+    "prevented": true,
+    "pwKey": "z",
+    "compared": true
+   },
+   "⌘⇧KeyZ": {
+    "prevented": true,
+    "pwKey": "Z",
+    "compared": true
+   },
+   "⌘⌃⇧Digit7": {
+    "prevented": true,
+    "pwKey": "&",
+    "compared": false,
+    "devOnly": true
+   },
+   "⌘⌃⇧Digit8": {
+    "prevented": true,
+    "pwKey": "*",
+    "compared": false,
+    "devOnly": true
+   },
+   "⌘⇧BracketLeft": {
+    "prevented": false,
+    "pwKey": "{",
+    "compared": false
+   },
+   "⌘⇧BracketRight": {
+    "prevented": false,
+    "pwKey": "}",
+    "compared": false
+   },
+   "⌘KeyS": {
+    "prevented": false,
+    "pwKey": "s",
+    "compared": true
+   },
+   "⌘⇧KeyS": {
+    "prevented": false,
+    "pwKey": "S",
+    "compared": true
+   },
+   "⌘⇧Enter": {
+    "prevented": false,
+    "pwKey": "Enter",
+    "compared": true
+   },
+   "⌘KeyN": {
+    "prevented": false,
+    "pwKey": "n",
+    "compared": true
+   },
+   "⌘KeyX": {
+    "prevented": false,
+    "pwKey": "x",
+    "compared": true
+   },
+   "⌘KeyV": {
+    "prevented": false,
+    "pwKey": "v",
+    "compared": true
+   },
+   "⌘KeyA": {
+    "prevented": false,
+    "pwKey": "a",
+    "compared": true
+   }
+  },
+  "sheet": {
+   "⌘KeyB": {
+    "prevented": true,
+    "pwKey": "b",
+    "compared": true
+   },
+   "⌘KeyI": {
+    "prevented": true,
+    "pwKey": "i",
+    "compared": true
+   },
+   "⌘KeyU": {
+    "prevented": true,
+    "pwKey": "u",
+    "compared": true
+   },
+   "Escape": {
+    "prevented": true,
+    "pwKey": "Escape",
+    "compared": true
+   },
+   "Enter": {
+    "prevented": true,
+    "pwKey": "Enter",
+    "compared": true
+   },
+   "⇧Enter": {
+    "prevented": true,
+    "pwKey": "Enter",
+    "compared": true
+   },
+   "⌥Enter": {
+    "prevented": true,
+    "pwKey": "Enter",
+    "compared": true
+   },
+   "⌘Enter": {
+    "prevented": true,
+    "pwKey": "Enter",
+    "compared": true
+   },
+   "Tab": {
+    "prevented": true,
+    "pwKey": "Tab",
+    "compared": true
+   },
+   "⇧Tab": {
+    "prevented": true,
+    "pwKey": "Tab",
+    "compared": true
+   },
+   "Backspace": {
+    "prevented": false,
+    "pwKey": "Backspace",
+    "compared": true
+   },
+   "⌥Backspace": {
+    "prevented": false,
+    "pwKey": "Backspace",
+    "compared": true
+   },
+   "⌘Backspace": {
+    "prevented": false,
+    "pwKey": "Backspace",
+    "compared": true
+   },
+   "Delete": {
+    "prevented": false,
+    "pwKey": "Delete",
+    "compared": true
+   },
+   "⌥Delete": {
+    "prevented": false,
+    "pwKey": "Delete",
+    "compared": true
+   },
+   "⌘Delete": {
+    "prevented": false,
+    "pwKey": "Delete",
+    "compared": true
+   },
+   "⌃KeyH": {
+    "prevented": false,
+    "pwKey": "h",
+    "compared": true
+   },
+   "⌃KeyD": {
+    "prevented": false,
+    "pwKey": "d",
+    "compared": true
+   },
+   "⇧Quote": {
+    "prevented": false,
+    "pwKey": "\"",
+    "compared": true
+   },
+   "Quote": {
+    "prevented": false,
+    "pwKey": "'",
+    "compared": true
+   },
+   "Backquote": {
+    "prevented": false,
+    "pwKey": "`",
+    "compared": true
+   },
+   "⇧Digit9": {
+    "prevented": false,
+    "pwKey": "(",
+    "compared": true
+   },
+   "BracketLeft": {
+    "prevented": false,
+    "pwKey": "[",
+    "compared": true
+   },
+   "⇧BracketLeft": {
+    "prevented": false,
+    "pwKey": "{",
+    "compared": true
+   },
+   "KeyA": {
+    "prevented": false,
+    "pwKey": "a",
+    "compared": true
+   },
+   "⌥⇧KeyF": {
+    "prevented": false,
+    "pwKey": "F",
+    "compared": true
+   },
+   "⌘Equal": {
+    "prevented": true,
+    "pwKey": "=",
+    "compared": true
+   },
+   "⌘NumpadAdd": {
+    "prevented": true,
+    "pwKey": "+",
+    "compared": true
+   },
+   "⌘Minus": {
+    "prevented": true,
+    "pwKey": "-",
+    "compared": true
+   },
+   "⌘Digit0": {
+    "prevented": true,
+    "pwKey": "0",
+    "compared": true
+   },
+   "⌘BracketLeft": {
+    "prevented": false,
+    "pwKey": "[",
+    "compared": true
+   },
+   "⌘BracketRight": {
+    "prevented": false,
+    "pwKey": "]",
+    "compared": true
+   },
+   "⌘KeyE": {
+    "prevented": false,
+    "pwKey": "e",
+    "compared": true
+   },
+   "⌘KeyD": {
+    "prevented": false,
+    "pwKey": "d",
+    "compared": true
+   },
+   "⌘⇧KeyE": {
+    "prevented": false,
+    "pwKey": "E",
+    "compared": true
+   },
+   "⌘⇧KeyD": {
+    "prevented": false,
+    "pwKey": "D",
+    "compared": true
+   },
+   "⌘KeyZ": {
+    "prevented": true,
+    "pwKey": "z",
+    "compared": true
+   },
+   "⌘⇧KeyZ": {
+    "prevented": true,
+    "pwKey": "Z",
+    "compared": true
+   },
+   "⌘⌃⇧Digit7": {
+    "prevented": false,
+    "pwKey": "&",
+    "compared": false,
+    "devOnly": true
+   },
+   "⌘⌃⇧Digit8": {
+    "prevented": false,
+    "pwKey": "*",
+    "compared": false,
+    "devOnly": true
+   },
+   "⌘⇧BracketLeft": {
+    "prevented": false,
+    "pwKey": "{",
+    "compared": false
+   },
+   "⌘⇧BracketRight": {
+    "prevented": false,
+    "pwKey": "}",
+    "compared": false
+   },
+   "⌘KeyS": {
+    "prevented": true,
+    "pwKey": "s",
+    "compared": true
+   },
+   "⌘⇧KeyS": {
+    "prevented": true,
+    "pwKey": "S",
+    "compared": true
+   },
+   "⌘⇧Enter": {
+    "prevented": true,
+    "pwKey": "Enter",
+    "compared": true
+   }
+  }
+ }
+}

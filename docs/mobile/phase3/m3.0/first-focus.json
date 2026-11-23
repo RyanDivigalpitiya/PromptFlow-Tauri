@@ -1,0 +1,33 @@
+{
+ "udid": "90246A0F-7BF0-4713-A9A5-B542E2FFD926",
+ "gating": [],
+ "groups": {
+  "assistant": {
+   "status": "FAIL",
+   "gating": false,
+   "failed": [
+    "first focus: no shortcuts bar (vvh == ih) and the item swizzled with 0 / 0 groups"
+   ],
+   "inconclusive": []
+  }
+ },
+ "steps": [
+  {
+   "group": "assistant",
+   "step": "first focus: no shortcuts bar (vvh == ih) and the item swizzled with 0 / 0 groups",
+   "verdict": "FAIL",
+   "vvh": 1324,
+   "ih": 1324,
+   "native": {
+    "error": "Command spike_input_state not found"
+   }
+  }
+ ],
+ "informational": {},
+ "aim": {
+  "presses": 0,
+  "corrected": 0,
+  "moves": 0,
+  "worst": 0.0
+ }
+}
