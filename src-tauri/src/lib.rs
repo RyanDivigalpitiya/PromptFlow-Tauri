@@ -222,6 +222,26 @@ mod tests {
         assert_eq!(conf["bundle"]["iOS"]["minimumSystemVersion"], "16.4");
     }
 
+    /// A trackpad pinch reaches the app as ONE transform event, never two touches, only while
+    /// indirect input is on: UIKit 26.5 answers YES with no key for an app linked on iOS 17 or
+    /// later, but a later SDK's default — or a `false` here — would turn the pinch back into
+    /// touches that the native recognizer's transform-only filter drops silently, and would
+    /// change Phase 10's pointer path (R2: native-ios 10). So the key is stated, true, once in
+    /// project.yml and once in the committed Info.plist (which `tauri ios build` does not
+    /// regenerate).
+    #[test]
+    fn the_trackpad_pinch_is_a_transform_event() {
+        let yml = include_str!("../gen/apple/project.yml");
+        let plist = include_str!("../gen/apple/promptflow-tauri_iOS/Info.plist");
+        let key = concat!("UIApplicationSupportsIndirect", "InputEvents");
+        let yml_lines: Vec<&str> = yml.lines().map(str::trim).filter(|l| l.starts_with(key)).collect();
+        assert_eq!(yml_lines, [format!("{key}: true").as_str()], "project.yml states the key, true");
+        let entry = format!("<key>{key}</key>");
+        assert_eq!(plist.matches(&entry).count(), 1, "the committed Info.plist names the key once");
+        let after = &plist[plist.find(&entry).unwrap() + entry.len()..];
+        assert!(after.trim_start().starts_with("<true/>"), "…and it is true");
+    }
+
     /// The home screen shows PromptFlow's own icon (mobile plan 2.8), not the Tauri logo
     /// `tauri ios init` left: every file the app icon set's Contents.json names is
     /// byte-for-byte the one in `icons/ios` (the SwiftUI app's icon). And none carries an

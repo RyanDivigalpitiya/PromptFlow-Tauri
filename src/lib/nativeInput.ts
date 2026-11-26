@@ -105,6 +105,21 @@ export function bridgedVia(e: Pick<Event, "isTrusted">): NativeVia {
   return VIA.get(e) ?? (e.isTrusted ? "native" : "synthetic");
 }
 
+/** What `input://pinch` carries (`native_keys::Pinch`): the trackpad pinch's phase and, while it
+ * changes, its scale — cumulative from the start, as WebKit's `gesturechange` has it. */
+export interface NativePinchPayload {
+  phase: "start" | "change" | "end";
+  scale?: number;
+}
+
+/** The shape guard for `input://pinch`: a known phase, and a finite scale on every change. */
+export function isNativePinchPayload(p: unknown): p is NativePinchPayload {
+  if (typeof p !== "object" || p === null) return false;
+  const o = p as Record<string, unknown>;
+  if (o.phase === "change") return typeof o.scale === "number" && Number.isFinite(o.scale) && o.scale > 0;
+  return o.phase === "start" || o.phase === "end";
+}
+
 /** The shape guard for `input://key`: a key description with booleans for every modifier, sent by
  * one of the NATIVE routes. A page-only route (`history`, `input`) is never accepted from native
  * code. */

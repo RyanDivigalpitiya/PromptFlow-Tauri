@@ -142,7 +142,7 @@ pub const NEVER_BRIDGED: &[(&str, bool, bool, bool, bool)] = &[
 /// The page listens for these (`src/lib/api.ts` `onNativeKey` / `onNativePinch`).
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub const KEY_EVENT: &str = "input://key";
-#[allow(dead_code)]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub const PINCH_EVENT: &str = "input://pinch";
 
 /// What `input://key` carries: the key, and which native route sent it — `"menu"` (a View
@@ -157,7 +157,7 @@ pub struct Payload {
 
 /// What `input://pinch` carries: `"start"`, `"change"` (with the scale, cumulative from the
 /// start) or `"end"`.
-#[allow(dead_code)]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 #[derive(Clone, serde::Serialize)]
 pub struct Pinch {
     pub phase: &'static str,

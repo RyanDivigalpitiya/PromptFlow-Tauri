@@ -10,6 +10,7 @@ import {
   dispatchKey,
   ENTER_KEY,
   isNativeKeyPayload,
+  isNativePinchPayload,
   MENU_SIGS,
   PAGE_SYNTHESIZED,
   REDO_KEY,
@@ -45,6 +46,15 @@ describe("isNativeKeyPayload", () => {
     expect(isNativeKeyPayload({ ...EQUAL, key: 61, via: "menu" })).toBe(false);
     expect(isNativeKeyPayload({ ...EQUAL, key: "", via: "menu" })).toBe(false);
     for (const p of [null, undefined, "x", 3, [], true]) expect(isNativeKeyPayload(p), String(p)).toBe(false);
+  });
+});
+
+describe("isNativePinchPayload", () => {
+  it("accepts native_keys::Pinch's three phases as serde writes them, a change only with a finite positive scale", () => {
+    for (const p of ['{"phase":"start"}', '{"phase":"change","scale":1.5}', '{"phase":"end"}']) expect(isNativePinchPayload(JSON.parse(p)), p).toBe(true);
+    for (const p of [{ phase: "change" }, { phase: "change", scale: Number.NaN }, { phase: "change", scale: Infinity }, { phase: "change", scale: 0 }, { phase: "change", scale: "1.5" }, { phase: "begin" }, {}, null, "start", 3]) {
+      expect(isNativePinchPayload(p), JSON.stringify(p)).toBe(false);
+    }
   });
 });
 

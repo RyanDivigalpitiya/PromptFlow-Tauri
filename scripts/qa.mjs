@@ -7904,6 +7904,129 @@ if (process.env.PF_QA_P3_TRACE) {
   );
 }
 
+// ---- 19 · the pinch (Phase 3.1): the trackpad's native route and WebKit's finger route ----------
+// iPadOS hands the page no `gesture*` event for a TRACKPAD pinch (a transform event, never two
+// touches), so a native recognizer sends `input://pinch` ({phase, scale}) and App scales from the
+// SAME anchor the `gesture*` route uses: anchored, never compounding; a second start mid-gesture
+// leaves the anchor alone; a change after the end does nothing. Either route obeys what a key does
+// on mobile (principle 8): behind a question nothing moves (AskHost swallows keys, never gestures),
+// and a start closes an open in-app menu. WebKit's FINGER pinch (`gesture*`) gets the same two
+// guards, on mobile only. The desktop's `gesture*` path — which no qa check pinned before — is
+// pinned first, on `dp`, and was seen green on the old code; the desktop takes no `input://pinch`.
+const nativePinch = async (pg, phase, scale) => {
+  await pg.evaluate(([ph, sc]) => window.__PF_QA_EVENT("input://pinch", sc === null ? { phase: ph } : { phase: ph, scale: sc }), [phase, scale ?? null]);
+  await kbFrames(pg);
+};
+/** A finger pinch's `gesture*` event as iOS WebKit sends it: App reads only its `scale`. */
+const fingerPinch = async (pg, type, scale) => {
+  await pg.evaluate(([t, sc]) => {
+    const e = new Event(t, { bubbles: true, cancelable: true });
+    Object.defineProperty(e, "scale", { value: sc });
+    document.body.dispatchEvent(e);
+  }, [type, scale]);
+  await kbFrames(pg);
+};
+const pinchFont = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().fontSize);
+/** Whether an in-app menu is OPEN — the menus' own state: a closed panel stays in the DOM through
+ * its exit animation (inert, aria-hidden), so its presence says nothing. */
+const pinchMenuUp = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/menus.ts")).useMenus.getState().open !== null);
+/** Open a row's in-app ⋯ menu (the app's own `openRowMenu`) and wait for it to show. */
+const pinchOpenMenu = (pg) =>
+  pg.evaluate(async () => {
+    const { openRowMenu } = await window.__PF_APP_IMPORT("/src/state/menus.ts");
+    const row = document.querySelector(".node-row[data-node-id]");
+    if (!row) return false;
+    void openRowMenu(row.getAttribute("data-node-id"), row);
+    const { useMenus } = await window.__PF_APP_IMPORT("/src/state/menus.ts");
+    for (let i = 0; i < 90 && !(useMenus.getState().open && document.querySelector('[data-row-actions-menu]:not([aria-hidden="true"])')); i++) await new Promise((r) => requestAnimationFrame(r));
+    return useMenus.getState().open !== null && !!document.querySelector('[data-row-actions-menu]:not([aria-hidden="true"])');
+  });
+const pinchRun = {};
+{
+  // The desktop's finger route: gesturestart + gesturechange (scale 1.5) → round(base × 1.5).
+  await dp.evaluate(P3_STAGE, { ctx: "blurred" });
+  const base = await pinchFont(dp);
+  await fingerPinch(dp, "gesturestart", 1);
+  await fingerPinch(dp, "gesturechange", 1.5);
+  const moved = await pinchFont(dp);
+  await fingerPinch(dp, "gestureend", 1.5);
+  // …and the native route is not listened for on the desktop.
+  await dp.evaluate(P3_STAGE, { ctx: "blurred" });
+  await nativePinch(dp, "start");
+  await nativePinch(dp, "change", 1.5);
+  await nativePinch(dp, "end");
+  pinchRun.desk = { base, moved, native: await pinchFont(dp) };
+  await dp.evaluate(P3_STAGE, { ctx: "blurred" });
+}
+{
+  const pg = kbm;
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+  const base = await pinchFont(pg);
+  const seq = [];
+  await nativePinch(pg, "start");
+  await nativePinch(pg, "change", 1.5);
+  seq.push(await pinchFont(pg));
+  await nativePinch(pg, "change", 1.25);
+  seq.push(await pinchFont(pg));
+  // A second start mid-gesture: the anchor stays the first one's.
+  await nativePinch(pg, "start");
+  await nativePinch(pg, "change", 1.5);
+  seq.push(await pinchFont(pg));
+  await nativePinch(pg, "end");
+  // A change with no start after the end: nothing.
+  await nativePinch(pg, "change", 2);
+  seq.push(await pinchFont(pg));
+  pinchRun.native = { base, seq };
+  // A start with an in-app ⋯ menu open closes it — on both routes.
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+  const up1 = await pinchOpenMenu(pg);
+  await nativePinch(pg, "start");
+  const after1 = await pinchMenuUp(pg);
+  await nativePinch(pg, "end");
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+  const up2 = await pinchOpenMenu(pg);
+  await fingerPinch(pg, "gesturestart", 1);
+  const after2 = await pinchMenuUp(pg);
+  await fingerPinch(pg, "gestureend", 1);
+  pinchRun.menu = { up1, after1, up2, after2 };
+  // Behind a question (⋯ ▸ Delete on a subtree of ten): neither route moves the font.
+  const big = [{ type: "upsert", node: P3_NODE("p3pinchbig", null, -8192, "big") }, ...Array.from({ length: 10 }, (_, i) => ({ type: "upsert", node: P3_NODE(`p3pinchbig${i}`, "p3pinchbig", i * 1024, `kid ${i}`) }))];
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: big });
+  await pg.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "p3pinchbig" }));
+  const askUp = await pg.evaluate(async () => {
+    const { askOpen } = await window.__PF_APP_IMPORT("/src/state/ask.ts");
+    for (let i = 0; i < 60 && !askOpen(); i++) await new Promise((r) => requestAnimationFrame(r));
+    return askOpen();
+  });
+  const before = await pinchFont(pg);
+  await nativePinch(pg, "start");
+  await nativePinch(pg, "change", 1.5);
+  const nativeBehind = await pinchFont(pg);
+  await nativePinch(pg, "end");
+  await fingerPinch(pg, "gesturestart", 1);
+  await fingerPinch(pg, "gesturechange", 1.5);
+  const fingerBehind = await pinchFont(pg);
+  await fingerPinch(pg, "gestureend", 1.5);
+  pinchRun.ask = { askUp, before, nativeBehind, fingerBehind };
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: big.map((o) => ({ type: "delete", id: o.node.id })).reverse() });
+}
+if (process.env.PF_QA_P3_TRACE) console.log("pinch", JSON.stringify(pinchRun));
+{
+  const clampRound = (x) => Math.min(40, Math.max(9, Math.round(x)));
+  const { desk, native, menu, ask } = pinchRun;
+  const b = native.base;
+  kbChecks.push(
+    ["19 · pinch: the DESKTOP page's finger route — gesturestart then gesturechange (scale 1.5) sets the font to round(base × 1.5) (pinned on the old code first; the desktop's guard)", desk.moved === clampRound(desk.base * 1.5) && desk.moved !== desk.base],
+    ["19 · pinch: the desktop page takes no input://pinch — the font stays", desk.native === desk.base],
+    ["19 · pinch: input://pinch start + change 1.5 → round(base × 1.5); change 1.25 → round(base × 1.25), anchored at the start, never compounding", native.seq[0] === clampRound(b * 1.5) && native.seq[1] === clampRound(b * 1.25) && native.seq[0] !== b],
+    ["19 · pinch: a second start mid-gesture leaves the anchor alone (change 1.5 → round(base × 1.5) again)", native.seq[2] === clampRound(b * 1.5)],
+    ["19 · pinch: after the end, a change with no start changes nothing", native.seq[3] === native.seq[2]],
+    ["19 · pinch: a native start with an in-app ⋯ menu open closes it", menu.up1 === true && menu.after1 === false],
+    ["19 · pinch: a finger gesturestart with an in-app ⋯ menu open closes it (mobile)", menu.up2 === true && menu.after2 === false],
+    ["19 · pinch behind an ask (⋯ ▸ Delete on ten): neither a native pinch nor a finger pinch moves the font", ask.askUp === true && ask.nativeBehind === ask.before && ask.fingerBehind === ask.before],
+  );
+}
+
 // ---- 19a. The per-character style keys, pinned before the refactor (Phase 3) ---------------------
 // ⌘B / ⌘I / ⌘U over a selection in a ROW (RowEditor's own keydown, not the block ⌘B over a node
 // selection): written and seen green on the old RowEditor (C1), so Phase 3.3's `toggleStyle`

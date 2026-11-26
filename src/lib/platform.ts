@@ -77,6 +77,10 @@ export const caps: Readonly<{
    * as one synthetic keydown, and claims the View commands' trusted keys (`lib/nativeInput.ts`,
    * Phase 3.1). */
   nativeKeyBridge: boolean;
+  /** The page takes native code's `input://pinch` (the trackpad pinch, which iPadOS hands no
+   * `gesture*` event, Phase 3.1), and every pinch route — that one and WebKit's finger
+   * `gesture*` — stands down behind a question and closes an open in-app menu, as a key does. */
+  nativePinch: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -95,6 +99,7 @@ export const caps: Readonly<{
   pointerWatch: mobile,
   keyboardTraits: mobile,
   nativeKeyBridge: mobile,
+  nativePinch: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

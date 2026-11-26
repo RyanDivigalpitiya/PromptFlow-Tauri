@@ -13,6 +13,7 @@ import {
   onFocusPaneSync,
   onRowMenuAction,
   onMenuUndoRedo,
+  onNativePinch,
   onTemplatesMenuAction,
 } from "./lib/api";
 import { endAnimNow } from "./state/collapseAnim";
@@ -29,6 +30,7 @@ import {
   setCollapsedAll,
 } from "./state/controller";
 import { askOpen } from "./state/ask";
+import { closeMenus } from "./state/menus";
 import { mirror, startMirror, subscribeStructure } from "./state/mirror";
 import { selectionIds, useSelection } from "./state/selection";
 import { useSettings } from "./state/settings";
@@ -41,7 +43,7 @@ import { useSync } from "./state/sync";
 import { useNotice } from "./state/notice";
 import { takeJoinFold } from "./state/joinFold";
 import { caps, MOBILE_BACKGROUND } from "./lib/platform";
-import { installNativeInput } from "./lib/nativeInput";
+import { installNativeInput, isNativePinchPayload } from "./lib/nativeInput";
 import { looksLikePairingCode, PAIRING_CODE_REFUSED } from "./lib/pairingCode";
 
 /** While a Join waits for the hub's outline, say so — rather than show an empty outline
@@ -344,14 +346,25 @@ export default function App() {
   // proprietary gesture events with a cumulative scale; size = anchor × scale,
   // rounded and clamped, exactly like the SwiftUI app. Some configurations send
   // ctrl+wheel instead — same mapping through an accumulated float.
+  //
+  // Mobile (`caps.nativePinch`, Phase 3.1): iOS WebKit sends `gesture*` only for a two-finger
+  // TOUCH pinch, and a pinch obeys what a key does there (principle 8) — AskHost swallows keys,
+  // never gestures, so the handlers refuse it behind a question themselves, and its start closes
+  // an open in-app menu (whose anchor row it would move). The trackpad's pinch arrives from a
+  // native recognizer instead (`input://pinch`, below), sharing the same anchor.
   useEffect(() => {
     let anchor = 0;
     const start = (e: Event) => {
       e.preventDefault();
+      if (caps.nativePinch) {
+        if (askOpen()) return;
+        closeMenus();
+      }
       anchor = useWindowState.getState().fontSize;
     };
     const change = (e: Event) => {
       e.preventDefault();
+      if (caps.nativePinch && askOpen()) return;
       const scale = (e as { scale?: number }).scale;
       if (anchor > 0 && typeof scale === "number") {
         // A scale change invalidates every px offset an animation is mid-way through
@@ -383,11 +396,32 @@ export default function App() {
     window.addEventListener("gesturechange", change, { passive: false });
     window.addEventListener("gestureend", end, { passive: false });
     window.addEventListener("wheel", wheel, { passive: false });
+    // iOS: the trackpad pinch (a transform event, never touches) from the native recognizer on
+    // the web view's superview. A start anchors only once, so a later WebKit that also sent
+    // `gesture*` could not re-anchor mid-gesture; behind a question nothing moves.
+    const unPinch = caps.nativePinch
+      ? onNativePinch((p) => {
+          if (!isNativePinchPayload(p)) return;
+          if (p.phase === "end") {
+            anchor = 0;
+            return;
+          }
+          if (askOpen()) return;
+          if (p.phase === "start") {
+            closeMenus();
+            if (anchor === 0) anchor = useWindowState.getState().fontSize;
+          } else if (anchor > 0 && p.scale !== undefined) {
+            endAnimNow();
+            useWindowState.getState().setFont(anchor * p.scale);
+          }
+        })
+      : null;
     return () => {
       window.removeEventListener("gesturestart", start);
       window.removeEventListener("gesturechange", change);
       window.removeEventListener("gestureend", end);
       window.removeEventListener("wheel", wheel);
+      void unPinch?.then((f) => f());
     };
   }, []);
 

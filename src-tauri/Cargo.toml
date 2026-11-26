@@ -93,8 +93,10 @@ objc2-foundation = { version = "0.3", features = [
 # key commands (`platform/ios.rs` `trace_menu_keys`) reads each `UIKeyCommand`'s input,
 # flags, action and title (`UIKeyCommand`, `UIMenuLeaf`); the View commands (`view_commands`,
 # key commands that repeat while held) and the debug action hook, which sends one UIKit action
-# through the responder chain (`UIApplication sendAction:to:from:forEvent:`, `UIEvent`). In the
-# tree through tao.
+# through the responder chain (`UIApplication sendAction:to:from:forEvent:`, `UIEvent`); the
+# trackpad pinch (`ios_input.rs`: a `UIPinchGestureRecognizer` on the web view's superview,
+# taking only transform events — `UIGestureRecognizer`, `UIPinchGestureRecognizer`, `UIEvent`). In
+# the tree through tao.
 objc2-ui-kit = { version = "0.3", features = [
   "UIApplication",
   "UIResponder",
@@ -110,6 +112,8 @@ objc2-ui-kit = { version = "0.3", features = [
   "UIKeyCommand",
   "UIMenuLeaf",
   "UIEvent",
+  "UIGestureRecognizer",
+  "UIPinchGestureRecognizer",
   "UIImage",
   "UIView",
   "UIViewLayoutRegion",

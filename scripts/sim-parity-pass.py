@@ -109,6 +109,17 @@ class Inconclusive(Exception):
     """The harness cannot trust its own state: no verdict on the app."""
 
 
+class AppEnded(Exception):
+    """The app under test is gone — it crashed during the step. A verdict on the app: FAIL."""
+
+
+def app_alive():
+    """Whether the app's process still runs (a simulator app is a process on this Mac; matched by
+    this simulator's UDID in its path, so no other PromptFlow can answer)."""
+    pat = f"CoreSimulator/Devices/{udid}/.*/PromptFlow\\.app/PromptFlow"
+    return subprocess.run(["pgrep", "-f", pat], capture_output=True).returncode == 0
+
+
 def sim(*steps):
     subprocess.run([simkeys, udid, *[str(s) for s in steps]], check=True)
 
@@ -308,9 +319,12 @@ def calibrate():
 
 
 def run_group(group, fn):
-    """Run one group; an Inconclusive inside it marks the group's current step and moves on."""
+    """Run one group; an Inconclusive inside it marks the group's current step and moves on; the
+    app ending inside it is that group's FAILURE (M3.25: an unchecked sender ends the app)."""
     try:
         fn()
+    except AppEnded as e:
+        step(group, "the app ended during a step", False, why=str(e))
     except Inconclusive as e:
         step(group, "harness", False, inconclusive=str(e))
 
@@ -405,6 +419,8 @@ def send_step(want):
     sim("f3")
     got = wait_for(n, lambda e: e.get("type") == "action" and e.get("step") == want, 6)
     if not got:
+        if not app_alive():
+            raise AppEnded(f"F3's {want} step: no action record, and the app's process is gone")
         raise Inconclusive(f"F3 logged no action record for {want}")
     time.sleep(0.6)
     recs = records(n)

@@ -17,7 +17,9 @@
 import { create } from "zustand";
 import { spikeLog } from "./log";
 import { MATRIX, type MatrixRow } from "./matrix";
-import { bridgedVia } from "../lib/nativeInput";
+import { bridgedVia, isNativePinchPayload } from "../lib/nativeInput";
+import { onNativePinch } from "../lib/api";
+import { caps } from "../lib/platform";
 
 /** Modifier+code signature: the identity a key has whatever layout or Option rewrite
  * does to `e.key` (⌥⇧F types "Ï" on a Mac). */
@@ -496,6 +498,23 @@ export function installRecorder() {
     };
     window.addEventListener(g, fn, { capture: true, passive: true });
     cleanups.push(() => window.removeEventListener(g, fn, { capture: true }));
+  }
+  // Phase 3.1: the trackpad pinch from the native recognizer (`input://pinch`, mobile only) —
+  // its start, its end, and its first change and every fifth after with the scale, so gate 3's
+  // recorded pass can show a pinch without a record per frame.
+  if (caps.nativePinch) {
+    let changes = 0;
+    const un = onNativePinch((p) => {
+      if (!isNativePinchPayload(p)) return;
+      if (p.phase === "change") {
+        changes += 1;
+        if (changes % 5 === 1) spikeLog("pinch", { phase: p.phase, scale: p.scale, n: changes });
+        return;
+      }
+      if (p.phase === "start") changes = 0;
+      spikeLog("pinch", { phase: p.phase, ...(p.phase === "end" ? { changes } : {}) });
+    });
+    cleanups.push(() => void un.then((f) => f()));
   }
 
   const sizes = () => {

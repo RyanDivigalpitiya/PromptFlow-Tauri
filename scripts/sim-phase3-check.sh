@@ -366,7 +366,8 @@ body() {
   # them while launch is record-only, so the baseline judges everything).
   local need=("class=!REFUSED")
   if [[ ",$GATING," != *",launch,"* ]] || [[ ",$GATING," == *",actions,"* ]]; then need+=("belt=6/6" "command=ok"); fi
-  if [[ ",$GATING," != *",launch,"* ]]; then need+=("pinch=ok"); fi
+  # The pinch's recognizer is launch's own field from C4 on (design-p3 §13.2).
+  need+=("pinch=ok")
   if [[ ",$GATING," != *",launch,"* ]] || [[ ",$GATING," == *",history,"* ]]; then need+=("undo=ok" "internal=capped(WKNSUndoManager)" "shake=off"); fi
   if [[ ",$GATING," != *",launch,"* ]] || [[ ",$GATING," == *",assistant,"* ]]; then need+=("assistant=ok(PFEmptyAssistantItem_*"); fi
   sleep 1
