@@ -1,10 +1,11 @@
-//! iOS native input (mobile plan 3.1 and 3.3; design-p3 §3.2–§3.5, §5.5): the native half of the
-//! key bridge — the action target of the main menu's View commands (`pfNativeCommand:` on tao's
-//! app delegate), the belt for UIKit's edit ACTIONS on the web view's class, the trackpad pinch's
-//! recognizer on the web view's superview (`input://pinch`), the web view's undo manager
+//! iOS native input (mobile plan 3.1, 3.3 and 3.4; design-p3 §3.2–§3.5, §5.5, §6.3): the native
+//! half of the key bridge — the action target of the main menu's View commands (`pfNativeCommand:`
+//! on tao's app delegate), the belt for UIKit's edit ACTIONS on the web view's class, the trackpad
+//! pinch's recognizer on the web view's superview (`input://pinch`), the web view's undo manager
 //! (`PFUndoManager`: the three-finger gestures, UIKit's `undo:` / `redo:`, WebKit's own
-//! `execCommand("undo")`) with WebKit's internal one capped and shake-to-edit off, and the debug
-//! build's read-back of all of it. Each turns what iPadOS will not hand the page as a key into ONE
+//! `execCommand("undo")`) with WebKit's internal one capped and shake-to-edit off — and the
+//! hardware keyboard's shortcuts bar hidden (the input assistant item moved onto a subclass whose
+//! group setters store nothing), and the debug build's read-back of all of it. Each turns what iPadOS will not hand the page as a key into ONE
 //! `input://key` event (`native_keys::Payload`); the page dispatches ONE synthetic keydown where
 //! a real one would have gone (`src/lib/nativeInput.ts`). Native code never calls page logic, and
 //! nothing here runs an undo itself: the page's ⌘Z does (the store's one undo path, or the focused
@@ -29,12 +30,12 @@
 
 use std::ffi::{c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use objc2::rc::{Retained, Weak};
-use objc2::runtime::{AnyClass, AnyObject, Imp, NSObject, ProtocolObject, Sel};
+use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, Imp, NSObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly};
-use objc2_foundation::{NSObjectProtocol, NSString, NSUndoManager};
+use objc2_foundation::{NSArray, NSObjectProtocol, NSString, NSUndoManager};
 use objc2_ui_kit::{
     UICommand, UIEvent, UIEventType, UIGestureRecognizer, UIGestureRecognizerDelegate, UIGestureRecognizerState,
     UIPinchGestureRecognizer, UIView,
@@ -272,7 +273,11 @@ fn install(wk: *mut c_void) {
     if install_undo(cls, wk) == AddOutcome::Present {
         present.push(format!("undoManager=PRESENT({})", cls.name().to_string_lossy()));
     }
-    // (d) the input assistant item (3.4) joins here.
+    // (d) The input assistant item (3.4): moved onto a subclass whose two group setters store
+    // nothing, and emptied — fetched once now, so before any focus.
+    if install_assistant(cls, wk) == AddOutcome::Present {
+        present.push(format!("inputAssistantItem=PRESENT({})", cls.name().to_string_lossy()));
+    }
     #[cfg(debug_assertions)]
     trace(&installed_line(&cls.name().to_string_lossy(), Some(cls), wk, &present));
     #[cfg(not(debug_assertions))]
@@ -284,8 +289,12 @@ fn install(wk: *mut c_void) {
 /// ours; whether the web view's superview holds our pinch recognizer; whether the class answers
 /// `undoManager` with ours; WebKit's internal undo manager, read through WebKit's ORIGINAL getter
 /// (`capped(<class>)` when it keeps one level, `uncapped(<class>)` otherwise); shake-to-edit as
-/// UIApplication reports it; and, until the step that builds it, `assistant` absent. A selector
-/// found already on the class is named (`<selector>=PRESENT(<class>)`), which the check refuses.
+/// UIApplication reports it; and the input assistant item, read through WebKit's ORIGINAL getter
+/// (which never empties it): `absent` unless the class answers `inputAssistantItem` with ours;
+/// then `ok(<class>)` when the item was moved onto our subclass (its class read with
+/// `object_getClass`, never `-class`) and both group lists are empty, else
+/// `unemptied(<class>,<leading>/<trailing>)`. A selector found already on the class is named (`<selector>=PRESENT(<class>)`),
+/// which the check refuses.
 #[cfg(debug_assertions)]
 fn installed_line(class: &str, cls: Option<&AnyClass>, wk: &AnyObject, present: &[String]) -> String {
     let belt = native_keys::ACTIONS
@@ -309,8 +318,20 @@ fn installed_line(class: &str, cls: Option<&AnyClass>, wk: &AnyObject, present: 
         }
         None => "absent".to_string(),
     };
+    let ours = cls.is_some_and(|c| answers_with(c, sel!(inputAssistantItem), getter_imp(assistant_item)));
+    let assistant = match original_get(wk, sel!(inputAssistantItem)) {
+        Some(item) if ours => {
+            let (l, t) = group_counts(&item);
+            if moved_over(&item).is_some() && l == 0 && t == 0 {
+                format!("ok({})", class_name(&item))
+            } else {
+                format!("unemptied({},{l}/{t})", class_name(&item))
+            }
+        }
+        _ => "absent".to_string(),
+    };
     let mut line = format!(
-        "[pf-input] installed: class={class} belt={belt}/{} command={command} pinch={pinch} undo={undo} internal={internal} shake={} assistant=absent",
+        "[pf-input] installed: class={class} belt={belt}/{} command={command} pinch={pinch} undo={undo} internal={internal} shake={} assistant={assistant}",
         native_keys::ACTIONS.len(),
         if shake { "on" } else { "off" },
     );
@@ -588,6 +609,160 @@ fn install_undo(cls: &AnyClass, wk: &AnyObject) -> AddOutcome {
     out
 }
 
+// MARK: - The shortcuts bar (3.4; design-p3 §6.3)
+//
+// With a hardware keyboard, iPadOS draws the first responder's `inputAssistantItem` as the
+// shortcuts bar under the edited row (undo / redo / paste, and WebKit's previous / next chevrons
+// and Done), covering the bottom of the outline without changing `innerHeight`. The Mac has no
+// such bar. `-[WKContentView inputAssistantItem]` forwards to the web view, so the first
+// responder's item IS the web view's — and WebKit refills it: at the first editable focus
+// `-[WKContentView formAccessoryView]` builds `WKFormAccessoryView` from the SAME item, reading
+// its groups, adding its chevrons and Done, and writing them back through the item's two setters
+// (R2: native-ios 2). A getter that only cleared the groups would be refilled behind its back.
+// So the item is MOVED, once, onto a runtime subclass of its own class whose two setters store an
+// EMPTY array whatever they are handed — every later write, WebKit's or UIKit's, stores nothing —
+// and the getter empties it once more should anything have filled it before the move. The item is
+// fetched once at install, so this happens before any focus. A direct ivar write would not be
+// caught; none is known.
+//
+// The subclass adds no ivars (the instance's size is unchanged — the shape KVO itself uses), and
+// its setters call the IMP of the class it was BUILT over, captured then: a KVO subclass laid over
+// ours later answers `-class` with OUR class, so a superclass worked out at call time would be our
+// own and the setter would call itself for ever (Revision 2's minor 5). An item that is ALREADY
+// under KVO (`NSKVONotifying_…`) is never moved: KVO keeps its bookkeeping in its own class's
+// indexed ivars, which a subclass of it would not have — the getter's emptying is all it gets, and
+// the trace says so.
+
+/// Each runtime subclass, with the class it was built over.
+static EMPTY_ITEM_CLASSES: Mutex<Vec<(&'static AnyClass, &'static AnyClass)>> = Mutex::new(Vec::new());
+
+/// The runtime subclasses' name prefix (`PFEmptyAssistantItem_<the class built over>`).
+const EMPTY_ITEM: &str = "PFEmptyAssistantItem_";
+
+/// An item already under KVO is traced once, not on every query.
+#[cfg(debug_assertions)]
+static KVO_TRACED: AtomicBool = AtomicBool::new(false);
+
+/// The class our subclass in `item`'s class chain was built over — found from `object_getClass`
+/// (a KVO subclass over ours included), never `-class`. None when the item was never moved.
+fn moved_over(item: &AnyObject) -> Option<&'static AnyClass> {
+    let classes = EMPTY_ITEM_CLASSES.lock().ok()?;
+    let mut c = Some(item.class());
+    while let Some(k) = c {
+        if let Some((_, over)) = classes.iter().find(|(ours, _)| *ours == k) {
+            return Some(over);
+        }
+        c = k.superclass();
+    }
+    None
+}
+
+type SetterFn = extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject);
+
+/// `setLeadingBarButtonGroups:` / `setTrailingBarButtonGroups:` on a moved item: the class it was
+/// moved from stores an EMPTY array, whatever this was handed. A debug build traces each write and
+/// what it was handed, so the check sees WebKit's own write caught (Revision 2's minor 1).
+extern "C-unwind" fn set_groups_empty(this: &AnyObject, cmd: Sel, _groups: *mut AnyObject) {
+    #[cfg(debug_assertions)]
+    {
+        // SAFETY: a non-null argument is the NSArray handed to the setter.
+        let n: usize = unsafe { _groups.as_ref() }.map_or(0, |a| unsafe { msg_send![a, count] });
+        let side = if cmd == sel!(setLeadingBarButtonGroups:) { "leading" } else { "trailing" };
+        trace(&format!("[pf-input] assistant write emptied {side} n={n}"));
+    }
+    let Some(over) = moved_over(this) else { return };
+    let Some(m) = over.instance_method(cmd) else { return };
+    // SAFETY: the original setter of the class the item was moved from: (self, _cmd, NSArray).
+    let f = unsafe { std::mem::transmute::<Imp, SetterFn>(m.implementation()) };
+    let empty = NSArray::<AnyObject>::new();
+    f(this, cmd, Retained::as_ptr(&empty) as *mut AnyObject);
+}
+
+/// Our subclass of `over`, built and registered once.
+fn empty_item_class(over: &'static AnyClass) -> Option<&'static AnyClass> {
+    let mut classes = EMPTY_ITEM_CLASSES.lock().ok()?;
+    if let Some((ours, _)) = classes.iter().find(|(_, o)| *o == over) {
+        return Some(ours);
+    }
+    let name = CString::new(format!("{EMPTY_ITEM}{}", over.name().to_string_lossy())).ok()?;
+    let mut b = ClassBuilder::new(&name, over)?;
+    // SAFETY: both setters take (self, _cmd, NSArray) and return nothing, as `set_groups_empty`.
+    unsafe {
+        b.add_method(sel!(setLeadingBarButtonGroups:), set_groups_empty as extern "C-unwind" fn(_, _, _));
+        b.add_method(sel!(setTrailingBarButtonGroups:), set_groups_empty as extern "C-unwind" fn(_, _, _));
+    }
+    let ours = b.register();
+    classes.push((ours, over));
+    Some(ours)
+}
+
+/// The two group counts of an assistant item.
+fn group_counts(item: &AnyObject) -> (usize, usize) {
+    // SAFETY: a UITextInputAssistantItem's two group properties answer an NSArray (or nil).
+    let (l, t): (*mut AnyObject, *mut AnyObject) =
+        unsafe { (msg_send![item, leadingBarButtonGroups], msg_send![item, trailingBarButtonGroups]) };
+    // SAFETY: a non-null answer is an NSArray.
+    let n = |a: *mut AnyObject| unsafe { a.as_ref() }.map_or(0, |a| unsafe { msg_send![a, count] });
+    (n(l), n(t))
+}
+
+/// Move `item` onto our subclass (once), then empty its groups if anything filled them.
+fn empty_assistant_item(item: &AnyObject) {
+    if moved_over(item).is_none() {
+        let cur = item.class();
+        let name = cur.name().to_string_lossy().into_owned();
+        if name.starts_with("NSKVONotifying_") {
+            #[cfg(debug_assertions)]
+            if !KVO_TRACED.swap(true, Ordering::SeqCst) {
+                trace(&format!("[pf-input] assistant item not moved: {name} is under KVO"));
+            }
+        } else if let Some(ours) = empty_item_class(cur) {
+            // Compared BEFORE the move: `object_setClass` has already moved the object when it
+            // answers the old class (Revision 2's minor 5).
+            if item.class() == cur {
+                // SAFETY: `ours` is a subclass of the item's own class that adds no ivars.
+                let _old = unsafe { AnyObject::set_class(item, ours) };
+            }
+        }
+    }
+    let (l, t) = group_counts(item);
+    if l > 0 || t > 0 {
+        let empty = NSArray::<AnyObject>::new();
+        // SAFETY: both setters take an NSArray of UIBarButtonItemGroup; an empty one is that.
+        unsafe {
+            let _: () = msg_send![item, setLeadingBarButtonGroups: &*empty];
+            let _: () = msg_send![item, setTrailingBarButtonGroups: &*empty];
+        }
+    }
+}
+
+/// WebKit's ORIGINAL `-[WKWebView <sel>]` getter, to call.
+fn original_getter(sel: Sel) -> Option<GetterFn> {
+    let m = AnyClass::get(c"WKWebView")?.instance_method(sel)?;
+    // SAFETY: an object-returning getter with no arguments.
+    Some(unsafe { std::mem::transmute::<Imp, GetterFn>(m.implementation()) })
+}
+
+/// `-[WryWebView inputAssistantItem]`: WebKit's own item, moved and emptied.
+extern "C-unwind" fn assistant_item(this: &AnyObject, cmd: Sel) -> *mut AnyObject {
+    let Some(orig) = original_getter(cmd) else { return std::ptr::null_mut() };
+    let item = orig(this, cmd);
+    // SAFETY: the getter answers a live item or nil.
+    if let Some(i) = unsafe { item.as_ref() } {
+        empty_assistant_item(i);
+    }
+    item
+}
+
+/// The input assistant item, once, through the one method-list check, then fetched through the
+/// web view so it is moved and empty BEFORE any focus.
+fn install_assistant(cls: &AnyClass, wk: &AnyObject) -> AddOutcome {
+    let out = add_if_absent(cls, sel!(inputAssistantItem), getter_imp(assistant_item), c"@@:");
+    // SAFETY: every UIResponder answers `inputAssistantItem`.
+    let _: *mut AnyObject = unsafe { msg_send![wk, inputAssistantItem] };
+    out
+}
+
 // MARK: - The debug build's read of the input state (spike F10's `edit.native`)
 
 
@@ -612,12 +787,15 @@ pub(super) fn input_state(wk: *mut c_void) -> serde_json::Value {
     };
     // SAFETY: a non-null array is an NSArray, which answers `count`.
     let count = |arr: *mut AnyObject| -> Option<usize> { unsafe { arr.as_ref() }.map(|a| unsafe { msg_send![a, count] }) };
+    // The item's class as `object_getClass` answers it (a KVO subclass laid over ours shows as
+    // `NSKVONotifying_PFEmptyAssistantItem_…`), and the class our subclass was built over.
     let assistant = match original_get(wk, sel!(inputAssistantItem)) {
         Some(item) => {
             // SAFETY: a UITextInputAssistantItem's two group properties answer an NSArray.
             let (leading, trailing): (*mut AnyObject, *mut AnyObject) =
                 unsafe { (msg_send![&*item, leadingBarButtonGroups], msg_send![&*item, trailingBarButtonGroups]) };
-            json!({ "class": class_name(&item), "leading": count(leading), "trailing": count(trailing) })
+            let over = moved_over(&item).map(|c| c.name().to_string_lossy().into_owned());
+            json!({ "class": class_name(&item), "movedFrom": over, "leading": count(leading), "trailing": count(trailing) })
         }
         None => json!(null),
     };

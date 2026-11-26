@@ -8370,6 +8370,71 @@ if (process.env.PF_QA_P3_TRACE) console.log("name history", JSON.stringify(nameR
   );
 }
 
+// ---- 19 · click-to-caret (Phase 3.4) ----------------------------------------------------------------
+// A trackpad click is a mouse event, and a static row's mousedown places the caret from the point
+// (RowEditor's `textOffsetFromPoint`; Phase 10 keeps it on mousedown). A mouse click at the LEFT
+// EDGE + 1 px of character k of a static row — a Range rect over [k, k+1] — puts the caret at k, for
+// every k of the row's text, on the desktop page and on the mobile one. Aimed at the edge because a
+// point INSIDE a glyph resolves to the nearer boundary, a coin flip on the font's metrics (R2:
+// parity-phase2 13: the centre gave k for 12 of 18 characters, the left edge + 1 px 18 of 18). The
+// simulator clicks the same point with its virtual mouse (sim-parity-pass.py, group `caret`).
+const CARET_TEXT = "the quick brown fox";
+const caretRun = async (pg, label) => {
+  const id = `p3caret${label}`;
+  const out = { staged: await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "upsert", node: P3_NODE(id, null, -16384, CARET_TEXT) }] }), clicks: [] };
+  for (let k = 0; k < CARET_TEXT.length; k++) {
+    await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+    const pt = await pg.evaluate(
+      ({ id, k }) => {
+        const stat = document.querySelector(`.node-row[data-node-id="${id}"] .node-text-static`);
+        if (!stat) return null;
+        const w = document.createTreeWalker(stat, NodeFilter.SHOW_TEXT);
+        let left = k;
+        while (w.nextNode()) {
+          const t = w.currentNode;
+          if (left < t.data.length) {
+            const r = document.createRange();
+            r.setStart(t, left);
+            r.setEnd(t, left + 1);
+            const b = r.getClientRects()[0] ?? r.getBoundingClientRect();
+            return { x: b.left + 1, y: b.top + b.height / 2 };
+          }
+          left -= t.data.length;
+        }
+        return null;
+      },
+      { id, k },
+    );
+    if (!pt) {
+      out.clicks.push({ k, got: null, why: "no static text" });
+      continue;
+    }
+    await pg.mouse.click(pt.x, pt.y);
+    await kbFrames(pg);
+    out.clicks.push({
+      k,
+      got: await pg.evaluate(async (id) => {
+        const { selectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+        const ed = document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`);
+        if (!ed || document.activeElement !== ed) return null;
+        const s = selectionOffsets(ed);
+        return s.start === s.end ? s.start : [s.start, s.end];
+      }, id),
+    });
+  }
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "delete", id }] });
+  return out;
+};
+const caretRuns = { desktop: await caretRun(dp, "desktop"), mobile: await caretRun(kbm, "mobile") };
+if (process.env.PF_QA_P3_TRACE) console.log("click-to-caret", JSON.stringify(caretRuns));
+for (const [label, page] of [["the desktop page", "desktop"], ["the mobile page", "mobile"]]) {
+  const r = caretRuns[page];
+  kbChecks.push([
+    `19 · click-to-caret: ${label} — a mouse click at the left edge + 1 px of character k of a static row puts the caret at k, for every k of \`${CARET_TEXT}\` (${CARET_TEXT.length} clicks)`,
+    r.staged.active === "body" && r.clicks.length === CARET_TEXT.length && r.clicks.every((c) => c.got === c.k),
+  ]);
+}
+
 // ---- 19a. The per-character style keys, pinned before the refactor (Phase 3) ---------------------
 // ⌘B / ⌘I / ⌘U over a selection in a ROW (RowEditor's own keydown, not the block ⌘B over a node
 // selection): written and seen green on the old RowEditor (C1), so Phase 3.3's `toggleStyle`

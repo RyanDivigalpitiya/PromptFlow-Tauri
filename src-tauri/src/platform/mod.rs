@@ -19,8 +19,9 @@
 //!   action target on tao's app delegate, the belt for UIKit's edit actions on the web view's
 //!   class (taken from the instance), the trackpad pinch, and the web view's undo manager
 //!   (`PFUndoManager`, with WebKit's internal one capped and shake-to-edit off), each turning
-//!   what iPadOS will not hand the page as a key into ONE `input://key` (`native_keys`), and the
-//!   debug build's read-back of every install.
+//!   what iPadOS will not hand the page as a key into ONE `input://key` (`native_keys`); the
+//!   shortcuts bar hidden (Phase 3.4: the input assistant item moved onto a runtime subclass whose
+//!   group setters store nothing); and the debug build's read-back of every install.
 //!
 //! Policy rules written as `cfg!` (commands::sync_get_config's can_seed / can_pair /
 //! can_copy_pairing, store.rs's seed refusals, sync.rs's timeouts and model label,
@@ -538,6 +539,47 @@ mod tests {
         }
         let undo = fn_body(&input, concat!("fn install_", "undo("));
         assert!(undo.contains(concat!("add_if_absent(cls, sel!(undoManager), getter_imp(undo_", "manager)")), "install_undo adds undoManager through add_if_absent");
+        let assistant = fn_body(&input, concat!("fn install_", "assistant("));
+        assert!(assistant.contains(concat!("add_if_absent(cls, sel!(inputAssistantItem), getter_imp(assistant_", "item)")), "install_assistant adds inputAssistantItem through add_if_absent");
+    }
+
+    /// Phase 3.4 (design-p3 §6.3, R2: native-ios 2): WebKit writes its chevrons and Done into the
+    /// first responder's input assistant item through the item's own setters, so a getter that
+    /// only cleared the groups was refilled. The item is MOVED (`object_setClass`) onto a runtime
+    /// subclass — built with `ClassBuilder`, named `PFEmptyAssistantItem_<class>` — whose two group
+    /// setters store an empty array; the getter is fetched once at install, so this happens before
+    /// any focus. Revision 2's minor 5: the setters call the IMP of the class the subclass was
+    /// BUILT over (`moved_over`, found from `object_getClass`), never a superclass worked out at
+    /// call time through `-class` or `msg_send![super(…)]`, which a KVO subclass over ours would
+    /// turn into our own; the item's class is compared BEFORE the move; and an item already under
+    /// KVO is never moved. Minor 1: each setter traces what it was handed. Needles built with
+    /// `concat!`.
+    #[test]
+    fn the_shortcuts_bar_item_is_moved_onto_an_empty_subclass() {
+        let input = code_only(include_str!("ios_input.rs"));
+        let install = fn_body(&input, concat!("fn ", "install("));
+        assert!(install.contains(concat!("install_", "assistant(cls, wk)")), "install installs the assistant item");
+        let pre = fn_body(&input, concat!("fn install_", "assistant("));
+        assert!(pre.contains(concat!("msg_send![wk, input", "AssistantItem]")), "the item is fetched (and so moved) at install, before any focus");
+        let getter = fn_body(&input, concat!("extern \"C-unwind\" fn assistant_", "item("));
+        assert!(getter.contains(concat!("original_", "getter(cmd)")) && getter.contains(concat!("empty_assistant_", "item(i)")), "the getter calls WebKit's own and empties what it answers");
+        let build = fn_body(&input, concat!("fn empty_item_", "class("));
+        assert!(build.contains(concat!("ClassBuilder::", "new(")) && build.contains(concat!("EMPTY_", "ITEM")), "a runtime subclass named PFEmptyAssistantItem_<class>");
+        for setter in [concat!("sel!(setLeading", "BarButtonGroups:)"), concat!("sel!(setTrailing", "BarButtonGroups:)")] {
+            assert!(build.contains(setter), "the subclass overrides {setter}");
+        }
+        assert!(input.contains(concat!("const EMPTY_ITEM: &str = \"PFEmptyAssistant", "Item_\";")));
+        let set = fn_body(&input, concat!("extern \"C-unwind\" fn set_groups_", "empty("));
+        assert!(set.contains(concat!("moved_", "over(this)")) && set.contains(concat!("NSArray::<AnyObject>::", "new()")), "the setter stores an empty array through the class it was built over");
+        assert!(!set.contains("super(") && !set.contains(concat!("msg_send![this, ", "class]")), "never a superclass worked out at call time");
+        assert!(set.contains(concat!("assistant write ", "emptied")), "each write is traced (Revision 2's minor 1)");
+        let moved = fn_body(&input, concat!("fn moved_", "over("));
+        assert!(moved.contains(concat!("item.", "class()")) && moved.contains(concat!(".super", "class()")), "the class chain from object_getClass");
+        let empty = fn_body(&input, concat!("fn empty_assistant_", "item("));
+        assert!(empty.contains(concat!("starts_with(\"NSKVONotifying_", "\")")), "an item under KVO is never moved");
+        let cmp = empty.find(concat!("item.class() == ", "cur")).expect("the class is compared before the move");
+        let mv = empty.find(concat!("AnyObject::set_", "class(item, ours)")).expect("the item is moved with set_class");
+        assert!(cmp < mv, "compared BEFORE the move");
     }
 
     /// Phase 3.3 (design-p3 §5.5): everything UIKit routes through the responder chain's

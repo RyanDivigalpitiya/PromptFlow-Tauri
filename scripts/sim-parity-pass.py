@@ -13,8 +13,12 @@ the full run later.
 
   --first-focus  ONLY the first-focus assistant read (group `assistant`, §6.3): ⇧F12 — the first
                  editable focus since launch, when WebKit builds its accessory view and writes its
-                 groups into the input assistant item — then 600 ms, F10: `edit.vvh === edit.ih`
-                 and `edit.native.assistant` the swizzled class with 0 leading and 0 trailing groups.
+                 groups into the input assistant item — then 600 ms, F10: `edit.vvh === edit.ih`,
+                 `edit.native.assistant` moved onto PromptFlow's subclass with 0 leading and 0
+                 trailing groups, AND the app log shows that write caught — a `[pf-input] assistant
+                 write emptied <side> n=<k>` line with k ≥ 1 since the ⇧F12 (Revision 2's minor 1: so
+                 the setters' removal, M3.17b, fails whether or not anything re-reads the item
+                 through the getter afterwards).
   the full run   deletes / moves (each fixture: F4, its keys, F10, against `expect` — the DESKTOP
                  page's result); typing (§9.5: four gating rows, four informational); actions,
                  format, history (F3's steps through UIKit, F6's WebKit undo, after the store's 2 s
@@ -36,7 +40,7 @@ bundle; every inherited SIMCTL_CHILD_* is unset. Exit 0 every gating group passe
 group failed, 2 INCONCLUSIVE (and no gating group failed). A record-only group never changes the
 exit code. Evidence: report.json in the out directory.
 """
-import json, os, plistlib, statistics, subprocess, sys, time
+import json, os, plistlib, re, statistics, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUNDLE = "com.ryandiv.promptflow-mobile"
@@ -330,7 +334,22 @@ def run_group(group, fn):
 
 
 # ---- --first-focus: the assistant read at the first editable focus ------------------------------
+EMPTY_ITEM = re.compile(r"^(NSKVONotifying_)?PFEmptyAssistantItem_")
+WRITE = re.compile(r"\[pf-input\] assistant write emptied (leading|trailing) n=(\d+)")
+
+
+def assistant_emptied(e):
+    """`edit.native.assistant`, read through WebKit's ORIGINAL getter (which never empties it):
+    the item's class — `object_getClass`, so a KVO subclass UIKit lays over ours later shows as
+    `NSKVONotifying_PFEmptyAssistantItem_…`, still ours underneath — and 0 / 0 groups."""
+    a = (e.get("native") or {}).get("assistant") if isinstance(e.get("native"), dict) else None
+    return isinstance(a, dict) and bool(EMPTY_ITEM.match(str(a.get("class", "")))) and a.get("leading") == 0 and a.get("trailing") == 0
+
+
 def first_focus():
+    if not APP_LOG:
+        raise Inconclusive("the app log is not streamed here (PF_P3_APP_LOG), so WebKit's write into the item cannot be seen")
+    mark = app_log_mark()
     n = len(lines_now())
     sim("shift+f12")
     ctx = wait_for(n, lambda e: e.get("type") == "context" and e.get("ctx") == "editor", 8)
@@ -338,10 +357,11 @@ def first_focus():
         raise Inconclusive(f"⇧F12 did not focus its staged leaf: {ctx[-1] if ctx else None}")
     time.sleep(0.6)
     e = edit_of(dump())
-    a = (e.get("native") or {}).get("assistant") if isinstance(e.get("native"), dict) else None
-    swizzled = isinstance(a, dict) and str(a.get("class", "")).startswith("PFEmptyAssistantItem_") and a.get("leading") == 0 and a.get("trailing") == 0
-    step("assistant", "first focus: no shortcuts bar (vvh == ih) and the item swizzled with 0 / 0 groups", e.get("vvh") == e.get("ih") and swizzled,
-         vvh=e.get("vvh"), ih=e.get("ih"), native=e.get("native"))
+    time.sleep(0.5)  # the log stream lags the app a little
+    writes = [(m.group(1), int(m.group(2))) for m in (WRITE.search(l) for l in app_log_since(mark)) if m]
+    caught = [w for w in writes if w[1] >= 1]
+    step("assistant", "first focus: no shortcuts bar (vvh == ih), the item moved with 0 / 0 groups, and WebKit's write into it caught (n ≥ 1)", e.get("vvh") == e.get("ih") and assistant_emptied(e) and bool(caught),
+         vvh=e.get("vvh"), ih=e.get("ih"), native=e.get("native"), writes=writes)
 
 
 # ---- the full run -------------------------------------------------------------------------------
@@ -611,9 +631,7 @@ def clipboard_group():
 def assistant_late():
     sim("shift+f12", "sleep:600")
     e = edit_of(dump())
-    a = (e.get("native") or {}).get("assistant") if isinstance(e.get("native"), dict) else None
-    swizzled = isinstance(a, dict) and str(a.get("class", "")).startswith("PFEmptyAssistantItem_") and a.get("leading") == 0 and a.get("trailing") == 0
-    step("assistant", "late (after many focuses): vvh == ih and the item still swizzled with 0 / 0", e.get("vvh") == e.get("ih") and swizzled, vvh=e.get("vvh"), ih=e.get("ih"), native=e.get("native"))
+    step("assistant", "late (after many focuses): vvh == ih and the item still moved with 0 / 0", e.get("vvh") == e.get("ih") and assistant_emptied(e), vvh=e.get("vvh"), ih=e.get("ih"), native=e.get("native"))
 
 
 def held_repeat():
