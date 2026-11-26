@@ -67,8 +67,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 
 # iOS only: make the WKWebView the hardware keyboard's first responder once the page has
 # loaded (see `platform::ios::keyboard_focus` in src/platform/ios.rs); the iOS Keychain (`ios_keychain.rs`, raw
-# SecItem over CoreFoundation); the app-data directory kept out of backups. All already in
-# the tree via tauri (core-foundation-sys through iana-time-zone), so nothing new is fetched.
+# SecItem over CoreFoundation); the app-data directory kept out of backups; Phase 3's undo manager
+# (`platform/ios_input.rs` `PFUndoManager`, an `NSUndoManager` subclass, and the cap on WebKit's
+# own internal manager — `NSUndoManager`). All already in the tree via tauri (core-foundation-sys
+# through iana-time-zone), so nothing new is fetched.
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.6"
 core-foundation-sys = "0.8"
@@ -81,6 +83,7 @@ objc2-foundation = { version = "0.3", features = [
   "NSOperation",
   "NSArray",
   "NSDictionary",
+  "NSUndoManager",
   "block2",
 ] }
 # The sync triggers (`ios_sync.rs`, Phase 8.4): UIApplication's lifecycle notifications and

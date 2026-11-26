@@ -165,8 +165,9 @@ pub struct Pinch {
     pub scale: Option<f64>,
 }
 
-/// The debug action hook's whitelist (§9.2): the only selectors `spike_send_action` will send.
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+/// The debug action hook's whitelist (§9.2): the only selectors `spike_send_action` will send
+/// (read only by a DEBUG iOS build).
+#[cfg_attr(not(all(target_os = "ios", debug_assertions)), allow(dead_code))]
 pub const ACTION_HOOK: &[&str] = &[
     "increaseSize:",
     "decreaseSize:",
@@ -184,7 +185,7 @@ pub const ACTION_HOOK: &[&str] = &[
 /// …and the only senders it will build: none, a `UIKeyCommand`, a plain `NSObject` (the sender
 /// that would crash a `pfNativeCommand:` that read `propertyList` unchecked, R2: native-ios 7),
 /// or the View command `command` names.
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[cfg_attr(not(all(target_os = "ios", debug_assertions)), allow(dead_code))]
 pub const ACTION_HOOK_SENDERS: &[&str] = &["nil", "key", "object", "menu"];
 
 #[cfg(test)]

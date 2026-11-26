@@ -1,10 +1,14 @@
-//! iOS native input (mobile plan 3.1; design-p3 §3.2–§3.5): the native half of the key bridge —
-//! the action target of the main menu's View commands (`pfNativeCommand:` on tao's app
-//! delegate), the belt for UIKit's edit ACTIONS on the web view's class, the trackpad pinch's
-//! recognizer on the web view's superview (`input://pinch`), and the debug build's read-back of
-//! all three. Each turns what iPadOS will not hand the page as a key into ONE
+//! iOS native input (mobile plan 3.1 and 3.3; design-p3 §3.2–§3.5, §5.5): the native half of the
+//! key bridge — the action target of the main menu's View commands (`pfNativeCommand:` on tao's
+//! app delegate), the belt for UIKit's edit ACTIONS on the web view's class, the trackpad pinch's
+//! recognizer on the web view's superview (`input://pinch`), the web view's undo manager
+//! (`PFUndoManager`: the three-finger gestures, UIKit's `undo:` / `redo:`, WebKit's own
+//! `execCommand("undo")`) with WebKit's internal one capped and shake-to-edit off, and the debug
+//! build's read-back of all of it. Each turns what iPadOS will not hand the page as a key into ONE
 //! `input://key` event (`native_keys::Payload`); the page dispatches ONE synthetic keydown where
-//! a real one would have gone (`src/lib/nativeInput.ts`). Native code never calls page logic.
+//! a real one would have gone (`src/lib/nativeInput.ts`). Native code never calls page logic, and
+//! nothing here runs an undo itself: the page's ⌘Z does (the store's one undo path, or the focused
+//! field's own history).
 //!
 //! Rules every install here obeys:
 //! - The web view's class is taken FROM THE INSTANCE (`-class`), never by name: wry declares
@@ -24,13 +28,13 @@
 //! reads this file too): the main menu itself is `platform/ios.rs`'s.
 
 use std::ffi::{c_void, CStr, CString};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::OnceLock;
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyClass, AnyObject, Imp, NSObject, ProtocolObject, Sel};
-use objc2::{define_class, msg_send, sel, ClassType, MainThreadMarker, MainThreadOnly};
-use objc2_foundation::{NSObjectProtocol, NSString};
+use objc2::{define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2_foundation::{NSObjectProtocol, NSString, NSUndoManager};
 use objc2_ui_kit::{
     UICommand, UIEvent, UIEventType, UIGestureRecognizer, UIGestureRecognizerDelegate, UIGestureRecognizerState,
     UIPinchGestureRecognizer, UIView,
@@ -102,7 +106,8 @@ fn add_if_absent(cls: &AnyClass, sel: Sel, imp: Imp, types: &CStr) -> AddOutcome
 }
 
 /// Whether `cls` answers `sel` with `imp` (looked up through its superclasses, as a message
-/// send would) — the read-back.
+/// send would) — the debug trace's read-back.
+#[cfg(debug_assertions)]
 fn answers_with(cls: &AnyClass, sel: Sel, imp: Imp) -> bool {
     cls.instance_method(sel).is_some_and(|m| m.implementation() as usize == imp as usize)
 }
@@ -262,7 +267,12 @@ fn install(wk: *mut c_void) {
     // the web view — `-[WKContentView deferringGestureRecognizer:…]` defers recognizers on or
     // under the web view, and an ancestor still receives the event (A0-7).
     install_pinch(wk);
-    // (c) the undo manager and shake (3.3) and (d) the input assistant item (3.4) join here.
+    // (c) The undo manager and shake (3.3): `undoManager` answers PFUndoManager, WebKit's own
+    // internal manager is capped, and shake-to-edit is off.
+    if install_undo(cls, wk) == AddOutcome::Present {
+        present.push(format!("undoManager=PRESENT({})", cls.name().to_string_lossy()));
+    }
+    // (d) the input assistant item (3.4) joins here.
     #[cfg(debug_assertions)]
     trace(&installed_line(&cls.name().to_string_lossy(), Some(cls), wk, &present));
     #[cfg(not(debug_assertions))]
@@ -271,9 +281,11 @@ fn install(wk: *mut c_void) {
 
 /// The install trace, every field READ BACK from the runtime: the class; how many belt actions
 /// the class answers with OUR imp; whether the app delegate answers `pfNativeCommand:` with
-/// ours; whether the web view's superview holds our pinch recognizer; and, until the steps that
-/// build them, `undo`, `internal` and `assistant` absent and shake as UIApplication reports it. A selector found already on the class is
-/// named (`<selector>=PRESENT(<class>)`), which the check refuses.
+/// ours; whether the web view's superview holds our pinch recognizer; whether the class answers
+/// `undoManager` with ours; WebKit's internal undo manager, read through WebKit's ORIGINAL getter
+/// (`capped(<class>)` when it keeps one level, `uncapped(<class>)` otherwise); shake-to-edit as
+/// UIApplication reports it; and, until the step that builds it, `assistant` absent. A selector
+/// found already on the class is named (`<selector>=PRESENT(<class>)`), which the check refuses.
 #[cfg(debug_assertions)]
 fn installed_line(class: &str, cls: Option<&AnyClass>, wk: &AnyObject, present: &[String]) -> String {
     let belt = native_keys::ACTIONS
@@ -288,8 +300,17 @@ fn installed_line(class: &str, cls: Option<&AnyClass>, wk: &AnyObject, present: 
         .map(|mtm| objc2_ui_kit::UIApplication::sharedApplication(mtm).applicationSupportsShakeToEdit())
         .unwrap_or(true);
     let pinch = if pinch_installed(wk) { "ok" } else { "absent" };
+    let undo = if cls.is_some_and(|c| answers_with(c, sel!(undoManager), getter_imp(undo_manager))) { "ok" } else { "absent" };
+    let internal = match original_get(wk, sel!(undoManager)) {
+        Some(m) => {
+            // SAFETY: WebKit's internal manager is an NSUndoManager, which answers `levelsOfUndo`.
+            let levels: usize = unsafe { msg_send![&*m, levelsOfUndo] };
+            format!("{}({})", if levels == 1 { "capped" } else { "uncapped" }, class_name(&m))
+        }
+        None => "absent".to_string(),
+    };
     let mut line = format!(
-        "[pf-input] installed: class={class} belt={belt}/{} command={command} pinch={pinch} undo=absent internal=absent shake={} assistant=absent",
+        "[pf-input] installed: class={class} belt={belt}/{} command={command} pinch={pinch} undo={undo} internal={internal} shake={} assistant=absent",
         native_keys::ACTIONS.len(),
         if shake { "on" } else { "off" },
     );
@@ -407,20 +428,168 @@ extern "C-unwind" fn belt_action(_this: &AnyObject, cmd: Sel, _sender: *mut AnyO
     trace(&format!("[pf-input] belt {name} {_what} sender={}", sender_name(_sender)));
 }
 
-// MARK: - The debug build's read of the input state (spike F10's `edit.native`)
+// MARK: - System undo (3.3; design-p3 §5.5)
+//
+// UIKit routes every undo that is not a key through the responder chain's `undoManager`: the
+// three-finger swipe and tap (`UIUndoGestureInteraction`: `[[firstResponder undoManager]
+// canUndo]`, then `undo`), the `undo:` / `redo:` actions (`-[UIWindow undo:]`), and WebKit's own
+// `execCommand("undo")` (`PageClientImpl::canUndoRedo` / `executeUndoRedo`, which ask
+// `[contentView undoManager]`). WKContentView has no `undoManager` of its own, so the chain
+// reaches `-[WKWebView undoManager]`, which answers WebKit's INTERNAL manager — the one WebKit
+// registers its `WebUndoStep`s into, so an undo there unapplied WebKit's DOM edit behind the
+// controlled editor (C5's history belt caught that as `historyUndo`). The web view's class now
+// answers `PFUndoManager` instead: its undo and redo are ONE bridged ⌘Z / ⇧⌘Z (`via: "undo"`)
+// at the focused element, exactly as the keys would be — the store's undo, the template body's
+// or the name field's own history, nothing behind an ask. The menu bar's Edit ▸ Undo / Redo keep
+// Phase 2's route (`menu-undo-redo`, `platform/ios.rs`), refused behind an ask or the sheet.
+
+/// The leaked `PFUndoManager` the web view's `undoManager` answers (+0): one window (D5).
+static PF_UNDO: AtomicPtr<AnyObject> = AtomicPtr::new(std::ptr::null_mut());
+
+/// PFUndoManager's state: the web view, weakly, to re-fetch WebKit's internal manager from.
+pub struct UndoIvars {
+    webview: Weak<AnyObject>,
+}
+
+define_class!(
+    /// The web view's undo manager as UIKit sees it (design-p3 §5.5). Its undo and redo send the
+    /// page ONE bridged ⌘Z / ⇧⌘Z and run nothing themselves; it always CAN undo and redo
+    /// (WebKit's own `WKNSKeyEventSimulatorUndoManager` answers YES too; an empty store undo is a
+    /// no-op, and the page refuses one behind an ask), which is why shake-to-edit is off; it
+    /// keeps one level, and holds nothing. Clearing it clears WebKit's CURRENT internal manager,
+    /// re-fetched on every call, so `clearAllEditCommands` still reaches whichever manager WebKit
+    /// registers its steps into.
+    #[unsafe(super(NSUndoManager, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PFUndoManager"]
+    #[ivars = UndoIvars]
+    struct PFUndoManager;
+
+    unsafe impl NSObjectProtocol for PFUndoManager {}
+
+    impl PFUndoManager {
+        #[unsafe(method(undo))]
+        fn system_undo(&self) {
+            #[cfg(debug_assertions)]
+            trace("[pf-input] system undo: undo");
+            emit_key(native_keys::UNDO, "undo");
+        }
+
+        #[unsafe(method(redo))]
+        fn system_redo(&self) {
+            #[cfg(debug_assertions)]
+            trace("[pf-input] system undo: redo");
+            emit_key(native_keys::REDO, "undo");
+        }
+
+        #[unsafe(method(canUndo))]
+        fn can_undo(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(canRedo))]
+        fn can_redo(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(removeAllActions))]
+        fn remove_all_actions(&self) {
+            if let Some(m) = self.ivars().webview.load().and_then(|wk| current_internal(&wk)) {
+                m.removeAllActions();
+            }
+        }
+
+        #[unsafe(method(removeAllActionsWithTarget:))]
+        fn remove_all_actions_with_target(&self, target: Option<&AnyObject>) {
+            let Some(target) = target else { return };
+            if let Some(m) = self.ivars().webview.load().and_then(|wk| current_internal(&wk)) {
+                // SAFETY: `target` is a live object; NSUndoManager drops its actions on it.
+                unsafe { m.removeAllActionsWithTarget(target) };
+            }
+        }
+    }
+);
+
+impl PFUndoManager {
+    fn new(webview: &AnyObject, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(UndoIvars { webview: Weak::new(webview) });
+        // SAFETY: NSUndoManager's designated initializer.
+        let this: Retained<Self> = unsafe { msg_send![super(this), init] };
+        this.setLevelsOfUndo(1);
+        this
+    }
+}
+
+type GetterFn = extern "C-unwind" fn(&AnyObject, Sel) -> *mut AnyObject;
+
+fn getter_imp(f: GetterFn) -> Imp {
+    // SAFETY: as `imp_of`: the runtime stores an IMP as an untyped function pointer.
+    unsafe { std::mem::transmute::<GetterFn, Imp>(f) }
+}
 
 /// What WebKit's ORIGINAL `-[WKWebView <sel>]` answers for `wk` — called through WKWebView's own
-/// IMP, so no override Phase 3 adds on the subclass can change what is reported.
-#[cfg(debug_assertions)]
-fn original_get(wk: &AnyObject, sel: Sel) -> Option<&AnyObject> {
+/// IMP (or the one it inherits), so no override Phase 3 adds on the subclass can change what is
+/// answered: the internal undo manager, re-fetched; the input assistant item, reported.
+fn original_get(wk: &AnyObject, sel: Sel) -> Option<Retained<AnyObject>> {
     let base = AnyClass::get(c"WKWebView")?;
     let m = base.instance_method(sel)?;
-    type Getter = extern "C-unwind" fn(&AnyObject, Sel) -> *mut AnyObject;
     // SAFETY: an object-returning getter with no arguments, called on a WKWebView.
-    let f = unsafe { std::mem::transmute::<Imp, Getter>(m.implementation()) };
-    // SAFETY: the getter answers an object or nil; it lives while the main thread runs this call.
-    unsafe { f(wk, sel).as_ref() }
+    let f = unsafe { std::mem::transmute::<Imp, GetterFn>(m.implementation()) };
+    // SAFETY: the getter answers an object or nil, alive for this call; retained to keep it.
+    unsafe { Retained::retain(f(wk, sel)) }
 }
+
+/// WebKit's CURRENT internal undo manager (`-[WKContentView undoManagerForWebView]` creates one
+/// of two, lazily — a `WKNSUndoManager`, or a `WKNSKeyEventSimulatorUndoManager` for a hidden
+/// contenteditable), read through WebKit's original getter, and capped: any instance that keeps
+/// more than one level is set to one (traced once), so WebKit's `WebUndoStep`s — and the DOM
+/// they retain — no longer pile up without bound now that nothing ever undoes them.
+fn current_internal(wk: &AnyObject) -> Option<Retained<NSUndoManager>> {
+    let m = original_get(wk, sel!(undoManager))?;
+    if m.class() == PFUndoManager::class() {
+        return None;
+    }
+    let m = m.downcast::<NSUndoManager>().ok()?;
+    if m.levelsOfUndo() != 1 {
+        m.setLevelsOfUndo(1);
+        #[cfg(debug_assertions)]
+        trace(&format!("[pf-input] internal undo manager capped: {}", m.class().name().to_string_lossy()));
+    }
+    Some(m)
+}
+
+/// `-[WryWebView undoManager]`: WebKit's internal manager re-fetched and capped, then
+/// PFUndoManager (+0, leaked) — or, should it not exist yet, WebKit's own answer.
+extern "C-unwind" fn undo_manager(this: &AnyObject, _cmd: Sel) -> *mut AnyObject {
+    let internal = current_internal(this);
+    let ours = PF_UNDO.load(Ordering::Acquire);
+    if !ours.is_null() {
+        return ours;
+    }
+    internal.map_or(std::ptr::null_mut(), |m| Retained::autorelease_ptr(m).cast::<AnyObject>())
+}
+
+/// The undo manager, once, through the one method-list check: PFUndoManager made (and leaked),
+/// `undoManager` added to the web view's class, WebKit's internal manager capped now (nothing
+/// is focused, so it is the `WKNSUndoManager`), and shake-to-edit off — with `canUndo` always
+/// YES, a shake would raise the system's Undo alert on every shake; the Mac has no shake, and
+/// ⌘Z and the three-finger gestures remain.
+fn install_undo(cls: &AnyClass, wk: &AnyObject) -> AddOutcome {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return AddOutcome::Failed;
+    };
+    if PF_UNDO.load(Ordering::Acquire).is_null() {
+        let ours = PFUndoManager::new(wk, mtm);
+        PF_UNDO.store(Retained::into_raw(ours).cast::<AnyObject>(), Ordering::Release);
+    }
+    let out = add_if_absent(cls, sel!(undoManager), getter_imp(undo_manager), c"@@:");
+    let _ = current_internal(wk);
+    objc2_ui_kit::UIApplication::sharedApplication(mtm).setApplicationSupportsShakeToEdit(false);
+    out
+}
+
+// MARK: - The debug build's read of the input state (spike F10's `edit.native`)
+
 
 #[cfg(debug_assertions)]
 fn class_name(o: &AnyObject) -> String {
@@ -447,16 +616,16 @@ pub(super) fn input_state(wk: *mut c_void) -> serde_json::Value {
         Some(item) => {
             // SAFETY: a UITextInputAssistantItem's two group properties answer an NSArray.
             let (leading, trailing): (*mut AnyObject, *mut AnyObject) =
-                unsafe { (msg_send![item, leadingBarButtonGroups], msg_send![item, trailingBarButtonGroups]) };
-            json!({ "class": class_name(item), "leading": count(leading), "trailing": count(trailing) })
+                unsafe { (msg_send![&*item, leadingBarButtonGroups], msg_send![&*item, trailingBarButtonGroups]) };
+            json!({ "class": class_name(&item), "leading": count(leading), "trailing": count(trailing) })
         }
         None => json!(null),
     };
     let internal = match original_get(wk, sel!(undoManager)) {
         Some(m) => {
             // SAFETY: an NSUndoManager answers `levelsOfUndo` (an NSUInteger).
-            let levels: usize = unsafe { msg_send![m, levelsOfUndo] };
-            json!({ "class": class_name(m), "levels": levels })
+            let levels: usize = unsafe { msg_send![&*m, levelsOfUndo] };
+            json!({ "class": class_name(&m), "levels": levels })
         }
         None => json!(null),
     };

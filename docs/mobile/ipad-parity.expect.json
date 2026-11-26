@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "_doc": "Phase 3's expectations for the simulator check (design-p3 §7), written BY HAND, never recorded from a run of the system under test. `via` is DERIVED and vitest checks it (src/spike/parity.test.ts): the nine ⌘ View commands arrive through the menu in every context, ⌥⇧F through it only when nothing is focused, every other key natively; a run may move an expectation only through an `exceptions` entry whose `evidence` is a file under docs/mobile/. Everything else the judge derives: arrival exactly once, the context's target, and `prevented` from the desktop page's truth (ipad-parity.desktop.json) where it is `compared`, unless a gating claim says otherwise. `simulatorLost` names the signatures the SIMULATOR never delivers while the real folio did (each with its evidence under docs/mobile/ and its folio line): the check sends and records them and judges nothing about them, and they are never system-reserved. `gating` names the check's groups that fail the check at this commit; the rest are run, judged and printed (record).",
-  "gating": ["launch", "menu", "keys:editor", "keys:blurred", "keys:sheet", "actions", "typing", "format", "deletes", "moves"],
+  "gating": ["launch", "menu", "keys:editor", "keys:blurred", "keys:sheet", "actions", "typing", "format", "deletes", "moves", "history"],
   "contexts": {
     "editor": { "hook": "⇧F12", "target": "editor", "state": "staged-leaf" },
     "blurred": { "hook": "⇧F11", "target": "body", "state": "restored" },

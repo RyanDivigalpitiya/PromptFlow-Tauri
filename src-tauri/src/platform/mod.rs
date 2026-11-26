@@ -15,10 +15,12 @@
 //!   are contributed (Phase 3.1, `view_commands`). In a DEBUG build only, the Phase 2 check's
 //!   viewport hook (`spike_viewport`, the spike harness's F8) and the Phase 3 check's action
 //!   hook and input-state read (`spike_send_action`, `spike_input_state`).
-//! - `ios_input.rs` (Phase 3.1): the native half of the key bridge — the View commands' action
-//!   target on tao's app delegate and the belt for UIKit's edit actions on the web view's class
-//!   (taken from the instance), each turning what iPadOS will not hand the page as a key into ONE
-//!   `input://key` (`native_keys`), and the debug build's read-back of every install.
+//! - `ios_input.rs` (Phase 3.1, 3.3): the native half of the key bridge — the View commands'
+//!   action target on tao's app delegate, the belt for UIKit's edit actions on the web view's
+//!   class (taken from the instance), the trackpad pinch, and the web view's undo manager
+//!   (`PFUndoManager`, with WebKit's internal one capped and shake-to-edit off), each turning
+//!   what iPadOS will not hand the page as a key into ONE `input://key` (`native_keys`), and the
+//!   debug build's read-back of every install.
 //!
 //! Policy rules written as `cfg!` (commands::sync_get_config's can_seed / can_pair /
 //! can_copy_pairing, store.rs's seed refusals, sync.rs's timeouts and model label,
@@ -529,11 +531,50 @@ mod tests {
         let add = body.find(needle).expect("the add is inside add_if_absent");
         assert!(list < add, "the method list is read before the add");
         assert!(input.contains("enum AddOutcome") && body.contains(concat!("AddOutcome::", "Present")));
-        // The belt and the command target both go through it.
+        // The belt, the command target and the undo manager all go through it.
         for (f, sel) in [(concat!("pub(super) fn install_command_", "target("), "native_command"), (concat!("fn ", "install("), "belt_action")] {
             let b = fn_body(&input, f);
             assert!(b.contains(&format!("add_if_absent(cls, sel, imp_of({sel})")), "{f} installs {sel} through add_if_absent");
         }
+        let undo = fn_body(&input, concat!("fn install_", "undo("));
+        assert!(undo.contains(concat!("add_if_absent(cls, sel!(undoManager), getter_imp(undo_", "manager)")), "install_undo adds undoManager through add_if_absent");
+    }
+
+    /// Phase 3.3 (design-p3 §5.5): everything UIKit routes through the responder chain's
+    /// `undoManager` — the three-finger gestures, `undo:` / `redo:`, WebKit's own
+    /// `execCommand("undo")` — reaches the page as ONE bridged ⌘Z / ⇧⌘Z (`via: "undo"`) and runs
+    /// nothing itself: the web view's class answers `PFUndoManager` (installed from `install`,
+    /// through the method-list check), whose undo and redo emit the UNDO / REDO keys, which
+    /// always can undo and redo, and which clears WebKit's CURRENT internal manager, re-fetched
+    /// through WebKit's original getter and capped at one level on every query and every clear;
+    /// and shake-to-edit is off, since a shake would otherwise raise the system's Undo alert.
+    /// (The seam pin above already forbids a store undo here.) Needles built with `concat!`.
+    #[test]
+    fn the_system_undo_goes_to_the_page() {
+        let input = code_only(include_str!("ios_input.rs"));
+        let install = fn_body(&input, concat!("fn ", "install("));
+        assert!(install.contains(concat!("install_", "undo(cls, wk)")), "install installs the undo manager");
+        let undo = fn_body(&input, concat!("fn install_", "undo("));
+        assert!(undo.contains(concat!("setApplicationSupportsShake", "ToEdit(false)")), "shake-to-edit is off");
+        assert!(undo.contains(concat!("current_", "internal(wk)")), "WebKit's internal manager is capped at install");
+        for (method, body_has) in [
+            (concat!("fn system_", "undo("), concat!("emit_key(native_keys::UNDO, ", "\"undo\")")),
+            (concat!("fn system_", "redo("), concat!("emit_key(native_keys::REDO, ", "\"undo\")")),
+            (concat!("fn can_", "undo("), "true"),
+            (concat!("fn can_", "redo("), "true"),
+            (concat!("fn remove_all_", "actions("), concat!("current_", "internal(")),
+            (concat!("fn remove_all_actions_with_", "target("), concat!("current_", "internal(")),
+        ] {
+            assert!(fn_body(&input, method).contains(body_has), "{method} has {body_has}");
+        }
+        for (sel, method) in [("undo", "system_undo"), ("redo", "system_redo"), ("canUndo", "can_undo"), ("canRedo", "can_redo")] {
+            let at = input.find(&format!("#[unsafe(method({sel}))]")).unwrap_or_else(|| panic!("PFUndoManager implements {sel}"));
+            assert!(input[at..].trim_start_matches(|c: char| c != '\n').trim_start().starts_with(&format!("fn {method}(")), "{sel} is {method}");
+        }
+        let getter = fn_body(&input, concat!("extern \"C-unwind\" fn undo_", "manager("));
+        assert!(getter.contains(concat!("current_", "internal(this)")), "every query re-fetches and caps WebKit's internal manager");
+        let fetch = fn_body(&input, concat!("fn current_", "internal("));
+        assert!(fetch.contains(concat!("original_get(wk, sel!(undo", "Manager))")) && fetch.contains(concat!("setLevelsOf", "Undo(1)")), "re-fetched through WebKit's original getter, and capped");
     }
 
     /// The text of `lib.rs`'s `generate_handler![ … ]` — brackets matched, since the
