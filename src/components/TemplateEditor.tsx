@@ -7,6 +7,7 @@ import { resolveKey } from "../lib/keys";
 import { OutlineLayout } from "../lib/layout";
 import { caps } from "../lib/platform";
 import { bulletAtCaret, hasMarkdown, indentLines } from "../lib/mdLines";
+import { useEditCommandClaims, type EditClaimOps } from "../lib/mobileInput";
 import { buildRunDom, type StyleSet } from "../lib/runs";
 import { MOBILE_TEXT_TRAITS } from "../lib/textTraits";
 import { TextHistory, type EditKind, type TextSnap } from "../lib/textHistory";
@@ -58,6 +59,11 @@ function MarkdownEditor(p: {
    * shows up afterwards as `input`) is undone back to. */
   const before = useRef<TextSnap | null>(null);
   const md = hasMarkdown(value);
+  // Mobile only: the keyless edits iPadOS sends as `beforeinput` are claimed as in a row
+  // (lib/mobileInput.ts) — but with no `style`, since a template has no style runs: the edit
+  // menu's Bold is swallowed, as ⌘B is here. Refreshed below on every render.
+  const editOps = useRef<EditClaimOps | null>(null);
+  useEditCommandClaims(edRef, true, editOps);
 
   useLayoutEffect(() => {
     const el = edRef.current;
@@ -132,6 +138,7 @@ function MarkdownEditor(p: {
       ...sel,
     });
   };
+  editOps.current = { insertModel: (text) => insert(text, "edit"), composing };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (composing.current || e.nativeEvent.isComposing) return;

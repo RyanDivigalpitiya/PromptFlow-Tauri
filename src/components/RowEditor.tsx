@@ -36,6 +36,7 @@ import {
   type RunSegment,
   type StyleSet,
 } from "../lib/runs";
+import { useEditCommandClaims, type EditClaimOps, type StyleWhich } from "../lib/mobileInput";
 import { MOBILE_TEXT_TRAITS } from "../lib/textTraits";
 import type { NodeRec } from "../lib/types";
 import { applyWrap, wrapAction } from "../lib/wrap";
@@ -348,6 +349,14 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.isFocused, focusEpoch]);
 
+  // Mobile only (`caps.editCommandClaims`): the keyless edits iPadOS sends as `beforeinput` — the
+  // edit menu's Bold / Italic / Underline, its other formats and lists, WebKit's own undo, a
+  // paragraph, a dictated newline — are claimed while this row is the live editor and run this
+  // component's own code (lib/mobileInput.ts). `editOps` is refreshed below on every render, so the
+  // claim always runs the current render's `toggleStyle` and `insertText`.
+  const editOps = useRef<EditClaimOps | null>(null);
+  useEditCommandClaims(edRef, p.isFocused, editOps);
+
   if (!rec) return null;
 
   const send = (text: string) => {
@@ -407,6 +416,29 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     const next = value.slice(0, sel.start) + ins + value.slice(sel.end);
     commitText(next, sel.start + ins.length);
   };
+
+  /** ⌘B / ⌘I / ⌘U over [selStart, selEnd): the style's runs toggled there, the selection kept,
+   * the text re-sent with its runs. The keydown's path — and, on mobile, the edit menu's Bold /
+   * Italic / Underline, which arrive as `formatBold` / `formatItalic` / `formatUnderline`. */
+  const toggleStyle = (which: StyleWhich, selStart: number, selEnd: number) => {
+    const runs = which === "bold" ? localBold : which === "italic" ? localItalic : localUnderline;
+    runs.current = toggleBold(runs.current, value.length, selStart, selEnd);
+    caretReq.current = { start: selStart, end: selEnd };
+    setStyleEpoch((v) => v + 1);
+    send(value);
+  };
+
+  // Only the live editor's: a static row (thousands of them) attaches no claim.
+  if (p.isFocused)
+    editOps.current = {
+      style: (which) => {
+        const el = edRef.current;
+        const sel = (el && selectionOffsets(el)) ?? { start: value.length, end: value.length };
+        toggleStyle(which, sel.start, sel.end);
+      },
+      insertModel: insertText,
+      composing,
+    };
 
   const selectedRaw = (): string => {
     const el = edRef.current;
@@ -487,26 +519,17 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     if (meta && !e.altKey && !e.ctrlKey) {
       if (!e.shiftKey && (e.key === "b" || e.key === "B")) {
         e.preventDefault();
-        localBold.current = toggleBold(localBold.current, value.length, selStart, selEnd);
-        caretReq.current = { start: selStart, end: selEnd };
-        setStyleEpoch((v) => v + 1);
-        send(value);
+        toggleStyle("bold", selStart, selEnd);
         return;
       }
       if (!e.shiftKey && (e.key === "i" || e.key === "I")) {
         e.preventDefault();
-        localItalic.current = toggleBold(localItalic.current, value.length, selStart, selEnd);
-        caretReq.current = { start: selStart, end: selEnd };
-        setStyleEpoch((v) => v + 1);
-        send(value);
+        toggleStyle("italic", selStart, selEnd);
         return;
       }
       if (!e.shiftKey && (e.key === "u" || e.key === "U")) {
         e.preventDefault();
-        localUnderline.current = toggleBold(localUnderline.current, value.length, selStart, selEnd);
-        caretReq.current = { start: selStart, end: selEnd };
-        setStyleEpoch((v) => v + 1);
-        send(value);
+        toggleStyle("underline", selStart, selEnd);
         return;
       }
       if (e.shiftKey && (e.key === "c" || e.key === "C")) {

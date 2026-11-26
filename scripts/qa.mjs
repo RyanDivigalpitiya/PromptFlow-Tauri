@@ -8027,6 +8027,168 @@ if (process.env.PF_QA_P3_TRACE) console.log("pinch", JSON.stringify(pinchRun));
   );
 }
 
+// ---- 19 · the controlled editors under iPadOS input (Phase 3.3): format, history, Enter, newlines --
+// iPadOS also reaches a controlled editor's DOM by KEYLESS routes, each only a cancelable
+// `beforeinput`: the edit menu's Bold / Italic / Underline (`formatBold` …), its other formats and
+// its lists (`insertUnorderedList` would build <ul><li>), WebKit's own undo stack (`historyUndo`), a
+// paragraph and a line break, a dictated newline (`insertText` holding one). On mobile the row editor
+// and the template body claim them (`lib/mobileInput.ts`): a style runs the ⌘B / ⌘I / ⌘U code
+// (`toggleStyle`; the template body has none and swallows it), the rest is swallowed, routed as ONE
+// synthetic key (⌘Z, Enter, ⇧Enter — `PAGE_SYNTHESIZED`) or spliced as a paste of the text would be;
+// a `""` beforeinput is never cancelled (principle 5). Driven here by `execCommand` and Playwright's
+// `insertText`, which fire exactly those events (design-p3 §0, P1). The desktop page attaches nothing.
+let edN = 0;
+/** What the claims checks read after one action: the logger's beforeinputs and keydowns, the
+ * formatting elements WebKit added, the spies, the invokes since `mark`, the row's last set_text,
+ * its DOM, the first run's computed style, the focus, and (in a sheet) the body. */
+const edRead = (pg, id, mark) =>
+  pg.evaluate(
+    async ({ id, mark }) => {
+      const { serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const calls = window.__PF_QA_CALLS.slice(mark).filter((c) => c.cmd !== "log_msg");
+      const sets = id ? calls.filter((c) => c.cmd === "set_text" && c.args.node === id) : [];
+      const last = sets[sets.length - 1]?.args ?? null;
+      const ed = id ? document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`) : null;
+      const tpl = document.querySelector(".tpl-editor");
+      let run = null;
+      if (ed) {
+        const t = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT).nextNode();
+        const cs = t?.parentElement ? getComputedStyle(t.parentElement) : null;
+        if (cs) run = { weight: cs.fontWeight, style: cs.fontStyle, decoration: cs.textDecorationLine };
+      }
+      const a = document.activeElement;
+      return {
+        before: window.__PF_KB_LOG.filter((x) => x.type === "beforeinput").map((x) => ({ inputType: x.inputType, prevented: x.prevented, trusted: x.trusted })),
+        keys: window.__PF_KB_LOG.filter((x) => x.type === "keydown").map((x) => ({ sig: x.sig, trusted: x.trusted, prevented: x.prevented, target: x.target })),
+        added: window.__PF_KB_ADDED.slice(),
+        spy: window.__PF_KB_SPY.slice(),
+        cmds: calls.map((c) => c.cmd),
+        newNode: calls.find((c) => c.cmd === "commit_new_node")?.args ?? null,
+        sets: sets.length,
+        last: last && { text: last.text, bold: last.boldRanges, italic: last.italicRanges, underline: last.underlineRanges },
+        dom: ed ? serializeEditor(ed) : null,
+        body: tpl ? serializeEditor(tpl) : null,
+        active: a === ed && ed ? "editor" : a && tpl && a === tpl ? "body" : !a || a === document.body ? "none" : a.className,
+        run,
+      };
+    },
+    { id, mark },
+  );
+/** Clear the logger, the observer and the spies; answer the invoke mark. */
+const edMark = (pg) =>
+  pg.evaluate(() => {
+    window.__PF_KB_LOG.length = 0;
+    window.__PF_KB_ADDED.length = 0;
+    window.__PF_KB_SPY.length = 0;
+    return window.__PF_QA_CALLS.length;
+  });
+/** One action on a fresh row (`kind`, `text`, the selection `sel`) focused on `pg`: optionally
+ * typed into first (`type`, before the mark), then an `exec` ([command, value]) or Playwright's
+ * `insertText(insert)`. */
+const edRun = async (pg, { kind = "bulletPoint", text, sel, type, exec, insert }) => {
+  const id = `p3ed${++edN}`;
+  const f = await pg.evaluate(P3_STAGE, { ctx: "ed", ops: [{ type: "upsert", node: P3_NODE(id, null, -12288 - edN, text, kind) }], focus: { id, at: "at", sel } });
+  if (type) {
+    await pg.keyboard.type(type, { delay: 15 });
+    await kbFrames(pg);
+  }
+  const mark = await edMark(pg);
+  if (exec) await pg.evaluate(([c, v]) => document.execCommand(c, false, v ?? undefined), exec);
+  if (insert != null) await pg.keyboard.insertText(insert);
+  await kbFrames(pg);
+  await pg.waitForTimeout(80);
+  const got = await edRead(pg, id, mark);
+  return { ...got, staged: f.text === text && JSON.stringify(f.sel) === JSON.stringify(sel) && f.active === "editor" };
+};
+/** The same on the staged template sheet (body `abc`, caret at 3): `sel` re-selects first. */
+const edSheet = async (pg, { sel, type, exec }) => {
+  const f = await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+  if (sel) await pg.evaluate(async (s) => (await window.__PF_APP_IMPORT("/src/lib/caret.ts")).setSelectionOffsets(document.querySelector(".tpl-editor"), s[0], s[1]), sel);
+  if (type) {
+    await pg.keyboard.type(type, { delay: 15 });
+    await kbFrames(pg);
+  }
+  const mark = await edMark(pg);
+  if (exec) await pg.evaluate(([c, v]) => document.execCommand(c, false, v ?? undefined), exec);
+  await kbFrames(pg);
+  await pg.waitForTimeout(80);
+  const got = await edRead(pg, null, mark);
+  return { ...got, staged: p3ContextHeld(f, "sheet") };
+};
+const HW = { text: "hello world", sel: [0, 5] };
+const edRuns = {};
+for (const [name, pg] of [["mobile", kbm], ["desktop", dp]]) {
+  const r = (edRuns[name] = {});
+  for (const [k, cmd] of [["bold", "bold"], ["italic", "italic"], ["underline", "underline"], ["strike", "strikeThrough"], ["ul", "insertUnorderedList"], ["ol", "insertOrderedList"]]) r[k] = await edRun(pg, { ...HW, exec: [cmd] });
+  r.size = await edRun(pg, { ...HW, exec: ["fontSize", "5"] });
+  // The history belt: typing leaves an entry on WebKit's own undo stack, and its undo is claimed.
+  r.undo = await edRun(pg, { text: "undo me", sel: [7, 7], type: "x", exec: ["undo"] });
+  if (name === "mobile") {
+    r.para = await edRun(pg, { text: "ab", sel: [1, 1], exec: ["insertParagraph"] });
+    r.lineBreak = await edRun(pg, { text: "ab", sel: [1, 1], exec: ["insertLineBreak"] });
+    r.nl = await edRun(pg, { text: "ab", sel: [1, 1], insert: "\n" });
+    r.mixed = await edRun(pg, { text: "ab", sel: [1, 1], insert: "x\ny" });
+    r.promptNl = await edRun(pg, { kind: "promptDraft", text: "ab", sel: [1, 1], insert: "\n" });
+    r.sheetBold = await edSheet(pg, { sel: [0, 3], exec: ["bold"] });
+    r.sheetPara = await edSheet(pg, { exec: ["insertParagraph"] });
+    r.sheetUndo = await edSheet(pg, { type: "x", exec: ["undo"] });
+    await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+    // Behind a question (⋯ ▸ Delete on ten), with the caret still in the row behind it (the ask
+    // takes no focus): neither the edit menu's Bold nor a dictated newline reaches the row.
+    const id = `p3ed${++edN}`;
+    const big = [{ type: "upsert", node: P3_NODE("p3edbig", null, -8192, "big") }, ...Array.from({ length: 10 }, (_, i) => ({ type: "upsert", node: P3_NODE(`p3edbig${i}`, "p3edbig", i * 1024, `kid ${i}`) }))];
+    await pg.evaluate(P3_STAGE, { ctx: "ed", ops: [...big, { type: "upsert", node: P3_NODE(id, null, -12288 - edN, "hello world") }], focus: { id, at: "at", sel: [0, 5] } });
+    await pg.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "p3edbig" }));
+    const askUp = await pg.evaluate(async () => {
+      const { askOpen } = await window.__PF_APP_IMPORT("/src/state/ask.ts");
+      for (let i = 0; i < 60 && !askOpen(); i++) await new Promise((res) => requestAnimationFrame(res));
+      return askOpen();
+    });
+    const mark = await edMark(pg);
+    const activeBefore = (await edRead(pg, id, mark)).active;
+    await pg.evaluate(() => document.execCommand("bold"));
+    await pg.keyboard.insertText("\n");
+    await kbFrames(pg);
+    await pg.waitForTimeout(80);
+    r.ask = { askUp, activeBefore, ...(await edRead(pg, id, mark)) };
+    await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "delete", id }, ...big.map((o) => ({ type: "delete", id: o.node.id })).reverse()] });
+  }
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+}
+if (process.env.PF_QA_P3_TRACE) console.log("claims", JSON.stringify(edRuns));
+{
+  const m = edRuns.mobile;
+  const d = edRuns.desktop;
+  const bi = (x, t) => x.before.find((b) => b.inputType === t) ?? null;
+  const claimed = (x, t) => x.staged && bi(x, t)?.prevented === true && bi(x, t)?.trusted === true;
+  const none = (x, tags) => !x.added.some((t) => tags.includes(t));
+  const styled = (x, which) => {
+    const want = { bold: [], italic: [], underline: [] };
+    want[which] = [0, 5];
+    return !!x.last && x.last.text === "hello world" && JSON.stringify([x.last.bold, x.last.italic, x.last.underline]) === JSON.stringify([want.bold, want.italic, want.underline]);
+  };
+  const keyed = (x, sig) => x.keys.filter((k) => k.sig === sig && k.trusted === false && k.target === "editor");
+  const noSplit = (x) => none(x, ["DIV"]) && x.newNode === null;
+  kbChecks.push(
+    ["19 · claims: the edit menu's Bold (execCommand bold) over [0,5] in a row — formatBold prevented, WebKit added no B / STRONG / FONT, the last set_text carries bold [0,5] (italic and underline []), the run paints 700", claimed(m.bold, "formatBold") && none(m.bold, ["B", "STRONG", "FONT"]) && styled(m.bold, "bold") && m.bold.run?.weight === "700"],
+    ["19 · claims: …Italic: formatItalic prevented, no I / EM, italic [0,5], the run paints italic", claimed(m.italic, "formatItalic") && none(m.italic, ["I", "EM", "FONT"]) && styled(m.italic, "italic") && m.italic.run?.style === "italic"],
+    ["19 · claims: …Underline: formatUnderline prevented, no U, underline [0,5], the run paints an underline", claimed(m.underline, "formatUnderline") && none(m.underline, ["U", "FONT"]) && styled(m.underline, "underline") && (m.underline.run?.decoration ?? "").includes("underline")],
+    ["19 · claims: strike-through (formatStrikeThrough) is prevented: no S / STRIKE, and no set_text", claimed(m.strike, "formatStrikeThrough") && none(m.strike, ["S", "STRIKE", "FONT"]) && m.strike.sets === 0],
+    ["19 · claims: the edit menu's lists (insertUnorderedList / insertOrderedList) are prevented: no UL / OL / LI, and no set_text (R2: native-ios 5)", claimed(m.ul, "insertUnorderedList") && claimed(m.ol, "insertOrderedList") && none(m.ul, ["UL", "OL", "LI", "DIV"]) && none(m.ol, ["UL", "OL", "LI", "DIV"]) && m.ul.sets === 0 && m.ol.sets === 0],
+    ["19 · claims: a font size (execCommand fontSize, a \"\" beforeinput) is NOT prevented (principle 5) and no text change is sent", m.size.staged && bi(m.size, "")?.prevented === false && m.size.sets === 0],
+    ["19 · claims: the history belt — after typing x, WebKit's own undo (execCommand undo) is prevented as historyUndo and becomes ONE untrusted ⌘Z at the row (App's, prevented), an `undo` invoke, the DOM NOT reverted, and the app calls no execCommand of its own", claimed(m.undo, "historyUndo") && keyed(m.undo, "⌘KeyZ").length === 1 && keyed(m.undo, "⌘KeyZ")[0].prevented === true && m.undo.cmds.filter((c) => c === "undo").length === 1 && m.undo.dom === "undo mex" && m.undo.spy.length === 1 && m.undo.spy[0].cmd === "undo"],
+    ["19 · claims: a paragraph (execCommand insertParagraph) in bullet `ab` at 1 is Enter — ONE untrusted Enter keydown, a commit_new_node splitting `a` | `b`, no DIV", claimed(m.para, "insertParagraph") && keyed(m.para, "Enter").length === 1 && m.para.newNode?.before === "a" && m.para.newNode?.after === "b" && none(m.para, ["DIV"])],
+    ["19 · claims: a line break (insertLineBreak) is ⇧Enter — set_text `a\\nb`, no DIV, no new node", claimed(m.lineBreak, "insertLineBreak") && keyed(m.lineBreak, "⇧Enter").length === 1 && m.lineBreak.last?.text === "a\nb" && noSplit(m.lineBreak)],
+    ["19 · claims: a lone dictated newline (insertText \"\\n\") in a bullet is Enter — a commit_new_node, no DIV", m.nl.staged && keyed(m.nl, "Enter").length === 1 && m.nl.newNode?.before === "a" && m.nl.newNode?.after === "b" && none(m.nl, ["DIV"])],
+    ["19 · claims: text holding a newline (insertText \"x\\ny\") is spliced at the caret as a paste would — set_text `ax\\nyb`, no DIV, no new node (A0-4)", claimed(m.mixed, "insertText") && m.mixed.last?.text === "ax\nyb" && noSplit(m.mixed)],
+    ["19 · claims: a lone newline in a PROMPT is Enter there too — a newline in its text (set_text `a\\nb`), no DIV", m.promptNl.staged && keyed(m.promptNl, "Enter").length === 1 && m.promptNl.last?.text === "a\nb" && noSplit(m.promptNl)],
+    ["19 · claims: the template body swallows the edit menu's Bold (no style runs, as its ⌘B): formatBold prevented, no B, the body still `abc`, nothing invoked", m.sheetBold.staged && bi(m.sheetBold, "formatBold")?.prevented === true && none(m.sheetBold, ["B", "STRONG", "FONT"]) && m.sheetBold.body === "abc" && m.sheetBold.cmds.length === 0],
+    ["19 · claims: …a paragraph there is its Enter (the body reads `abc\\n`), and WebKit's own undo after typing x is ITS undo (back to `abc`, no store undo)", m.sheetPara.staged && bi(m.sheetPara, "insertParagraph")?.prevented === true && m.sheetPara.body === "abc\n" && m.sheetUndo.staged && bi(m.sheetUndo, "historyUndo")?.prevented === true && m.sheetUndo.body === "abc" && !m.sheetUndo.cmds.includes("undo")],
+    ["19 · claims behind an ask (⋯ ▸ Delete on ten), the caret still in the row behind: the edit menu's Bold and a dictated newline change nothing — no set_text, no new node, no B, the text unchanged", m.ask.askUp === true && m.ask.activeBefore === "editor" && m.ask.sets === 0 && m.ask.newNode === null && none(m.ask, ["B", "STRONG", "FONT", "DIV"]) && m.ask.dom === "hello world"],
+    ["19 · claims: the DESKTOP page attaches nothing — its Bold (execCommand bold) is not prevented and sends no set_text, and its WebKit undo is WebKit's (no `undo` invoke)", d.bold.staged && bi(d.bold, "formatBold")?.prevented === false && d.bold.sets === 0 && d.undo.staged && bi(d.undo, "historyUndo")?.prevented === false && !d.undo.cmds.includes("undo")],
+  );
+}
+
 // ---- 19a. The per-character style keys, pinned before the refactor (Phase 3) ---------------------
 // ⌘B / ⌘I / ⌘U over a selection in a ROW (RowEditor's own keydown, not the block ⌘B over a node
 // selection): written and seen green on the old RowEditor (C1), so Phase 3.3's `toggleStyle`

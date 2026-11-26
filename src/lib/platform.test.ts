@@ -86,7 +86,8 @@ describe("outside a page (no stamp)", () => {
         caps.pointerWatch ||
         caps.keyboardTraits ||
         caps.nativeKeyBridge ||
-        caps.nativePinch,
+        caps.nativePinch ||
+        caps.editCommandClaims,
     ).toBe(false);
     expect(Object.isFrozen(caps)).toBe(true);
     expect(lastPointerKind()).toBe("mouse");

@@ -81,6 +81,11 @@ export const caps: Readonly<{
    * `gesture*` event, Phase 3.1), and every pinch route — that one and WebKit's finger
    * `gesture*` — stands down behind a question and closes an open in-app menu, as a key does. */
   nativePinch: boolean;
+  /** The two controlled editors (a row's text and the template body) claim the keyless edits
+   * iPadOS sends as `beforeinput` — the edit menu's Bold / Italic / Underline, its other formats
+   * and lists, WebKit's own undo, a paragraph, a dictated newline — and route each through the
+   * app's own code (`lib/mobileInput.ts`, Phase 3.3). */
+  editCommandClaims: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -100,6 +105,7 @@ export const caps: Readonly<{
   keyboardTraits: mobile,
   nativeKeyBridge: mobile,
   nativePinch: mobile,
+  editCommandClaims: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The
