@@ -9,6 +9,9 @@
 #   PF_SIM_UDID   the simulator (default 90246A0F-7BF0-4713-A9A5-B542E2FFD926, the iPad Pro
 #                 13-inch (M5), iOS 26.5); a physical device's id is refused
 #   PF_SIM_SHA    the commit the app was built from (recorded in the summary)
+#   PF_P3_STEPS   a MUTATION run's shortcut: only these steps after launch (comma list of
+#                 first-focus, menu, keys, effects, shots; default all). A gating group whose step
+#                 did not run is `not run`, which fails the check, so such a run is never green.
 #
 # The groups (docs/mobile/ipad-parity.expect.json's `gating` names those that fail the check at
 # this commit; every other group is run, judged and printed `(record)`):
@@ -75,6 +78,9 @@ H="$BASE/h.py"
 GROUPS_TXT="$EV/groups.txt"
 : >"$GROUPS_TXT"
 GATING=$(jq -r '.gating | join(",")' "$EXPECT")
+STEPS="${PF_P3_STEPS:-first-focus,menu,keys,effects,shots}"
+[[ "$STEPS" =~ ^[a-z,-]+$ ]] || die "PF_P3_STEPS names steps (first-focus, menu, keys, effects, shots)"
+step_on() { [[ ",$STEPS," == *",$1,"* ]]; }
 LOGPID=""
 LOGPID2=""
 INSTALLED=""
@@ -272,6 +278,8 @@ elif cmd == "summary":                     # summary EV GATING DESKTOP → summa
                     p = keys.get("contexts", {}).get(ctx, {}).get(k) or {}
                     unc[f"{ctx}:{k}"] = {"ios": p.get("key"), "playwright": v.get("pwKey")}
         out.append("uncompared (iOS key vs Playwright's): " + json.dumps(unc, ensure_ascii=False))
+        ex = {f"{g}:{k}": v for g, rep in keys.get("groups", {}).items() for k, v in (rep.get("exempt") or {}).items()}
+        out.append("exempt (simulator-only losses, never judged): " + json.dumps(ex, ensure_ascii=False))
     out.append("install: " + why.get("launch", ""))
     if ff:
         a = [s for s in ff.get("steps", []) if s.get("group") == "assistant"]
@@ -318,8 +326,8 @@ body() {
   local name runtime
   name=$(xcrun simctl list devices | sed -n "s/^ *\(.*\) ($U) .*/\1/p" | head -1)
   runtime=$(xcrun simctl list devices | awk -v u="($U)" '/^-- /{rt=$0} index($0,u){print rt; exit}' | sed 's/^-- \(.*\) --$/\1/')
-  say "Phase 3 check — app $(basename "$APP") built from $SHA, simulator $U ($name, $runtime), store leaf $LEAF; gating: ${GATING:-none}"
-  echo "app $APP, built from $SHA; simulator $U ($name, $runtime); store $LEAF; gating ${GATING:-none}; $(date)" >"$EV/evidence.txt"
+  say "Phase 3 check — app $(basename "$APP") built from $SHA, simulator $U ($name, $runtime), store leaf $LEAF; gating: ${GATING:-none}; steps: launch,$STEPS"
+  echo "app $APP, built from $SHA; simulator $U ($name, $runtime); store $LEAF; gating ${GATING:-none}; steps launch,$STEPS; $(date)" >"$EV/evidence.txt"
   say "--- build the driver"
   swiftc -O "$REPO/scripts/simkeys.swift" -o "$SIMKEYS" 2>&1 | grep -v warning || true
   [ -x "$SIMKEYS" ] || fail "simkeys did not build"
@@ -365,42 +373,52 @@ body() {
   local inst; inst=$(python3 "$H" installed "$EV/app-log.txt" "${need[@]}")
   group launch "$(printf '%s' "$inst" | cut -d' ' -f1)" "$(printf '%s' "$inst" | sed 's/^[A-Za-z]* *//')"
 
-  say "--- 2. first focus (the input assistant item, at the first editable focus since launch)"
   local rc=0
-  PF_P3_APP_LOG="$EV/app-log.txt" python3 -u "$REPO/scripts/sim-parity-pass.py" "$U" --first-focus --out "$EV/parity" --groups "$GATING" || rc=$?
-  note "first focus: exit $rc"
+  if step_on first-focus; then
+    say "--- 2. first focus (the input assistant item, at the first editable focus since launch)"
+    PF_P3_APP_LOG="$EV/app-log.txt" python3 -u "$REPO/scripts/sim-parity-pass.py" "$U" --first-focus --out "$EV/parity" --groups "$GATING" || rc=$?
+    note "first focus: exit $rc"
+  fi
 
-  say "--- 3. menu (the built main menu's key commands)"
-  sk shift+f11 sleep:800 keydown:cmd sleep:1500 keyup:cmd sleep:300 cmd+k sleep:300 escape sleep:300 >/dev/null
-  local menu=""
-  for i in $(seq 1 20); do
-    menu=$(python3 "$H" menu "$EV/app-log.txt" "$REPO" "$(jq -c .notSent "$EXPECT")")
-    case "$menu" in "FAIL the main menu was never BUILT"*|"FAIL no complete key dump"*) sleep 0.5 ;; *) break ;; esac
-  done
-  group menu "$(printf '%s' "$menu" | cut -d' ' -f1)" "$(printf '%s' "$menu" | sed 's/^[A-Za-z]* *//')"
+  if step_on menu; then
+    say "--- 3. menu (the built main menu's key commands)"
+    sk shift+f11 sleep:800 keydown:cmd sleep:1500 keyup:cmd sleep:300 cmd+k sleep:300 escape sleep:300 >/dev/null
+    local menu=""
+    for i in $(seq 1 20); do
+      menu=$(python3 "$H" menu "$EV/app-log.txt" "$REPO" "$(jq -c .notSent "$EXPECT")")
+      case "$menu" in "FAIL the main menu was never BUILT"*|"FAIL no complete key dump"*) sleep 0.5 ;; *) break ;; esac
+    done
+    group menu "$(printf '%s' "$menu" | cut -d' ' -f1)" "$(printf '%s' "$menu" | sed 's/^[A-Za-z]* *//')"
+  fi
 
-  say "--- 4. keys (every press after its context hook)"
-  rc=0
-  python3 -u "$REPO/scripts/sim-shortcut-pass.py" "$U" --expect "$EXPECT" --desktop "$DESKTOP" --groups "$GATING" --out "$EV/keys.json" >"$EV/keys.txt" 2>&1 || rc=$?
-  grep -E '^keys:|INCONCLUSIVE' "$EV/keys.txt" || true
-  note "keys: exit $rc"
+  if step_on keys; then
+    say "--- 4. keys (every press after its context hook)"
+    rc=0
+    python3 -u "$REPO/scripts/sim-shortcut-pass.py" "$U" --expect "$EXPECT" --desktop "$DESKTOP" --groups "$GATING" --out "$EV/keys.json" >"$EV/keys.txt" 2>&1 || rc=$?
+    grep -E '^keys:|INCONCLUSIVE' "$EV/keys.txt" || true
+    note "keys: exit $rc"
+  fi
 
-  say "--- 5–6. the effects (actions, format, history, typing, deletes, moves, clipboard, caret, assistant)"
-  rc=0
-  PF_P3_APP_LOG="$EV/app-log.txt" python3 -u "$REPO/scripts/sim-parity-pass.py" "$U" --out "$EV/parity" --groups "$GATING" >"$EV/parity.txt" 2>&1 || rc=$?
-  grep -E '^[a-z:]+: (pass|FAIL|INCONCLUSIVE)' "$EV/parity.txt" || true
-  note "effects: exit $rc"
+  if step_on effects; then
+    say "--- 5–6. the effects (actions, format, history, typing, deletes, moves, clipboard, caret, assistant)"
+    rc=0
+    PF_P3_APP_LOG="$EV/app-log.txt" python3 -u "$REPO/scripts/sim-parity-pass.py" "$U" --out "$EV/parity" --groups "$GATING" >"$EV/parity.txt" 2>&1 || rc=$?
+    grep -E '^[a-z:]+: (pass|FAIL|INCONCLUSIVE)' "$EV/parity.txt" || true
+    note "effects: exit $rc"
+  fi
 
-  say "--- 7. informational shots"
-  sk shift+f11 sleep:600 >/dev/null
-  sk keydown:cmd sleep:1500 >/dev/null
-  xcrun simctl io "$U" screenshot "$EV/hold-cmd.png" >/dev/null 2>&1 || true
-  sk keyup:cmd >/dev/null
-  sk shift+f12 sleep:1200 >/dev/null
-  xcrun simctl io "$U" screenshot "$EV/editing.png" >/dev/null 2>&1 || true
-  xcrun simctl spawn "$U" notifyutil -p com.apple.UIKit.SimulatorShake >/dev/null 2>&1 || true
-  sleep 1
-  xcrun simctl io "$U" screenshot "$EV/shake.png" >/dev/null 2>&1 || true
+  if step_on shots; then
+    say "--- 7. informational shots"
+    sk shift+f11 sleep:600 >/dev/null
+    sk keydown:cmd sleep:1500 >/dev/null
+    xcrun simctl io "$U" screenshot "$EV/hold-cmd.png" >/dev/null 2>&1 || true
+    sk keyup:cmd >/dev/null
+    sk shift+f12 sleep:1200 >/dev/null
+    xcrun simctl io "$U" screenshot "$EV/editing.png" >/dev/null 2>&1 || true
+    xcrun simctl spawn "$U" notifyutil -p com.apple.UIKit.SimulatorShake >/dev/null 2>&1 || true
+    sleep 1
+    xcrun simctl io "$U" screenshot "$EV/shake.png" >/dev/null 2>&1 || true
+  fi
 
   say "--- 8. summary"
   local verdict; verdict=$(python3 "$H" summary "$EV" "$GATING" "$DESKTOP")

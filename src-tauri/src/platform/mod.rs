@@ -11,8 +11,14 @@
 //!   the lifecycle triggers. It is where the iOS main menu is configured (Phase 2's C6) —
 //!   ONE configuration for the whole app, which later phases extend rather than replace —
 //!   and where the iPadOS window controls are measured (`window_chrome_insets`, Phase 2's
-//!   C7; registered from `lib.rs`, hence `pub(crate)`). In a DEBUG build only, the Phase 2
-//!   check's viewport hook (`spike_viewport`, the spike harness's F8).
+//!   C7; registered from `lib.rs`, hence `pub(crate)`), and where the main menu's View commands
+//!   are contributed (Phase 3.1, `view_commands`). In a DEBUG build only, the Phase 2 check's
+//!   viewport hook (`spike_viewport`, the spike harness's F8) and the Phase 3 check's action
+//!   hook and input-state read (`spike_send_action`, `spike_input_state`).
+//! - `ios_input.rs` (Phase 3.1): the native half of the key bridge — the View commands' action
+//!   target on tao's app delegate and the belt for UIKit's edit actions on the web view's class
+//!   (taken from the instance), each turning what iPadOS will not hand the page as a key into ONE
+//!   `input://key` (`native_keys`), and the debug build's read-back of every install.
 //!
 //! Policy rules written as `cfg!` (commands::sync_get_config's can_seed / can_pair /
 //! can_copy_pairing, store.rs's seed refusals, sync.rs's timeouts and model label,
@@ -29,6 +35,8 @@ mod desktop;
 pub use desktop::{nsmenu_plan, render_nsmenu, spawn_window};
 #[cfg(target_os = "ios")]
 pub(crate) mod ios;
+#[cfg(target_os = "ios")]
+mod ios_input;
 #[cfg(mobile)]
 mod mobile;
 
@@ -42,7 +50,8 @@ pub fn before_builder() {
 }
 
 /// The platform's plugins and page hooks. Mobile: the `pf-platform` stamp. iOS: the
-/// WKWebView made first responder once the page has loaded.
+/// WKWebView made first responder once the page has loaded, and the native input installed on
+/// it (Phase 3.1, `ios_input::install_on_webview`).
 pub fn builder<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
     #[cfg(mobile)]
     let b = b.plugin(mobile::plugin());
@@ -50,6 +59,7 @@ pub fn builder<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
     let b = b.on_page_load(|webview, payload| {
         if payload.event() == tauri::webview::PageLoadEvent::Finished {
             ios::keyboard_focus(webview);
+            ios_input::install_on_webview(webview);
         }
     });
     b
@@ -277,23 +287,28 @@ mod tests {
     /// emits `menu-undo-redo` to the page, which runs the one undo path (`api.undo` → the
     /// `undo` command → `commands::undo_local`) unless a question or the template sheet is up
     /// — so the menu bar never changes the outline behind a modal — and never a store's
-    /// `undo()` directly. The text-formatting and new-scene groups are removed, and no
-    /// main-menu entry gives ⌘Z or ⌘N a key equivalent — ⌘Z is the page's (App.tsx claims it
-    /// first, as on the Mac), and the app is one window. A `UIKeyCommand` is allowed (Phase
-    /// 3's bridge adds some): only a key input of "z" or "n" is not — and that check reads
-    /// `platform/ios.rs` ONLY (R7): every contributor is defined here
-    /// (`every_menu_contributor_is_defined_in_ios_rs`), and Phase 3, whose key table lives
-    /// elsewhere (`native_keys::MENU`, attack-p3-1 B1), must extend it to read that table.
-    /// Needles built with `concat!`.
+    /// `undo()` directly. The text-formatting, new-scene, find and document groups are removed
+    /// (the last two Phase 3.1's: their ⌘E and ⌘⇧S sat on the page's Collapse and the template
+    /// sheet's save), and no main-menu entry gives ⌘Z or ⌘N a key equivalent — ⌘Z is the page's
+    /// (App.tsx claims it first, as on the Mac), and the app is one window. A `UIKeyCommand` is
+    /// allowed (Phase 3's View commands): only a key input of "z" or "n" is not — and that check
+    /// reads `platform/ios.rs` (R7: every contributor is defined there,
+    /// `every_menu_contributor_is_defined_in_ios_rs`) AND the table Phase 3's contributor builds
+    /// its key commands from (`native_keys::MENU`, attack-p3-1 B1 — extended, never weakened).
+    /// Needles built with `concat!`, and split so this file's own text never matches the iOS 26
+    /// needles of the availability pin below.
     #[test]
     fn the_ios_menu_routes_undo_through_the_page() {
         let ios = code_only(include_str!("ios.rs"));
         for needle in [
             concat!("emit(MENU_UNDO_REDO_", "EVENT, \"undo\")"),
             concat!("emit(MENU_UNDO_REDO_", "EVENT, \"redo\")"),
-            concat!("setTextFormatting", "Preference(UIMenuSystemElementGroupPreference::Removed)"),
-            concat!("setNewScene", "Preference(UIMenuSystemElementGroupPreference::Removed)"),
+            concat!("setTextFormatting", "Preference(UIMenuSystemElement", "GroupPreference::Removed)"),
+            concat!("setNewScene", "Preference(UIMenuSystemElement", "GroupPreference::Removed)"),
+            concat!("setFinding", "Preference(UIMenuSystemElement", "GroupPreference::Removed)"),
+            concat!("setDocument", "Preference(UIMenuSystemElement", "GroupPreference::Removed)"),
             concat!("undo_", "redo(builder, app)"),
+            concat!("view_", "commands(builder)"),
         ] {
             assert_eq!(ios.matches(needle).count(), 1, "platform/ios.rs: {needle}");
         }
@@ -304,6 +319,12 @@ mod tests {
         for key in ["\"z\"", "\"Z\"", "\"n\"", "\"N\""] {
             assert!(!ios.contains(key), "no main-menu entry carries the key input {key} (⌘Z is the page's; there is no new window)");
         }
+        // Phase 3's View commands are built from native_keys::MENU, so its inputs are read too.
+        assert!(!crate::native_keys::MENU.is_empty());
+        for c in crate::native_keys::MENU {
+            assert!(!c.input.eq_ignore_ascii_case("z") && !c.input.eq_ignore_ascii_case("n"), "the View command {} carries the key input {:?}", c.id, c.input);
+        }
+        assert!(ios.contains(concat!("crate::native_keys::", "MENU")), "view_commands builds from native_keys::MENU");
         // The page's half: it listens for that event and refuses it behind a modal.
         let api = include_str!("../../../src/lib/api.ts");
         assert!(api.contains(concat!("\"menu-undo-", "redo\"")), "api.ts listens for the iPad menu's Undo / Redo");
@@ -333,12 +354,19 @@ mod tests {
 
     /// R1: the deployment target is iOS 16.4, and every iOS 26-only call — `UIMainMenuSystem`
     /// and its configuration, the element-group preferences, the corner-adapted layout
-    /// regions — resolves its class at run time and panics where it is missing, at every
-    /// launch. So each is reached only behind `objc2::available!(ios = 26.0)`: that guard is
-    /// the FIRST statement of `install_main_menu` and of `window_chrome_insets`, each such
-    /// name appears only inside those two or the two functions they alone call
-    /// (`main_menu_configuration`, `measure_chrome`), and `build_main_menu` runs only from the
-    /// build handler `install_main_menu` sets. Needles built with `concat!`.
+    /// regions, a menu leaf's repeat behaviour — resolves its class at run time and panics where
+    /// it is missing, at every launch. So each is reached only behind `objc2::available!(ios =
+    /// 26.0)`: that guard is the FIRST statement of `install_main_menu` and of
+    /// `window_chrome_insets`; each such name appears in `platform/ios.rs` only inside those
+    /// two, the two functions they alone call (`main_menu_configuration`, `measure_chrome`) and
+    /// the View contributor (`view_commands`, run only from `build_main_menu`, which runs only
+    /// from the build handler `install_main_menu` sets); and the preferences only inside the
+    /// configuration. The needles are read over EVERY seam file (R2: native-ios 8 —
+    /// `ios_input.rs`, which holds the belt, was scanned by no availability check): the other
+    /// platform files and `lib.rs` contain none of them, and `mod.rs`'s code does not either (its
+    /// tests name them, split with `concat!`, so the tests are left out). A new iOS 26 API joins
+    /// the list in the commit that first uses it; one that is banned and never used is checked
+    /// absent, never "used" (Revision 2's minor 3). Needles built with `concat!`.
     #[test]
     fn every_ios_26_call_is_behind_the_availability_guard() {
         let ios = code_only(include_str!("ios.rs"));
@@ -350,19 +378,44 @@ mod tests {
         }
         let config = fn_body(&ios, concat!("fn main_menu_", "configuration("));
         let measure = fn_body(&ios, concat!("fn measure_", "chrome("));
-        for api in [
-            concat!("UIMainMenuSystem", "::"),
-            concat!("UIMainMenuSystemConfiguration", "::"),
-            concat!("UIMenuSystemElementGroupPreference", "::"),
-            concat!("UIViewLayoutRegion", "::"),
-            concat!("edgeInsetsFor", "LayoutRegion"),
-            concat!("setBuild", "Configuration"),
-        ] {
+        let view = fn_body(&ios, concat!("fn view_", "commands("));
+        let used: [(&str, &[&str]); 10] = [
+            (concat!("UIMainMenuSystem", "::"), &[install, config]),
+            (concat!("UIMainMenuSystemConfiguration", "::"), &[install, config]),
+            (concat!("UIMenuSystemElementGroupPreference", "::"), &[config]),
+            (concat!("UIViewLayoutRegion", "::"), &[measure]),
+            (concat!("edgeInsetsFor", "LayoutRegion"), &[measure]),
+            (concat!("setBuild", "Configuration"), &[install]),
+            (concat!("UIMenuElementRepeatBehavior", "::"), &[view]),
+            (concat!("setRepeat", "Behavior"), &[view]),
+            (concat!("setFinding", "Preference"), &[config]),
+            (concat!("setDocument", "Preference"), &[config]),
+        ];
+        let banned = [concat!("UIContextMenu", "System"), concat!("UIMenuNew", "Item")];
+        for (api, bodies) in used {
             let total = ios.matches(api).count();
-            let inside: usize = [install, config, measure].iter().map(|b| b.matches(api).count()).sum();
+            let inside: usize = bodies.iter().map(|b| b.matches(api).count()).sum();
             assert!(total > 0, "{api} is used in ios.rs");
-            assert_eq!(inside, total, "{api} is used outside the guarded functions");
+            assert_eq!(inside, total, "{api} is used outside its guarded functions");
         }
+        for api in banned {
+            assert_eq!(ios.matches(api).count(), 0, "{api} is not used (add it to the guarded list when it is)");
+        }
+        // Every other seam file holds none of them; mod.rs's code (its tests aside) neither.
+        let module = include_str!("mod.rs");
+        let module_code = code_only(&module[..module.find(concat!("#[cfg(test)]\nmod ", "tests")).expect("mod.rs has its tests")]);
+        let needles: Vec<&str> = used.iter().map(|(a, _)| *a).chain(banned).collect();
+        for (name, text) in seam_files() {
+            let code = match name.as_str() {
+                "platform/ios.rs" => continue,
+                "platform/mod.rs" => module_code.clone(),
+                _ => code_only(&text),
+            };
+            for api in &needles {
+                assert!(!code.contains(api), "{name} uses the iOS 26 API {api}: it belongs in ios.rs, behind the guard");
+            }
+        }
+        assert!(seam_files().iter().any(|(n, _)| n == "platform/ios_input.rs"), "the scan sees the native input");
         for (callee, caller, call) in [
             (concat!("main_menu_", "configuration("), install, concat!("main_menu_", "configuration(mtm)")),
             (concat!("measure_", "chrome("), insets, concat!("measure_", "chrome(")),
@@ -370,6 +423,116 @@ mod tests {
         ] {
             assert_eq!(ios.matches(callee).count(), 2, "{callee} is defined and called once");
             assert_eq!(caller.matches(call).count(), 1, "{callee} is called from its guarded caller");
+        }
+        let build = fn_body(&ios, concat!("fn build_main_", "menu("));
+        assert_eq!(ios.matches(concat!("view_", "commands(")).count(), 2, "view_commands is defined and called once");
+        assert_eq!(build.matches(concat!("view_", "commands(builder)")).count(), 1, "view_commands runs only from build_main_menu");
+    }
+
+    /// The View commands' action target (`pfNativeCommand:` on tao's app delegate) is added
+    /// BEFORE the main menu's configuration is set, so the first build already finds a target
+    /// (A0-14).
+    #[test]
+    fn the_command_target_is_added_before_the_configuration() {
+        let ios = code_only(include_str!("ios.rs"));
+        let install = fn_body(&ios, concat!("fn install_main_", "menu("));
+        let target = install.find(concat!("install_command_", "target(")).expect("install_main_menu adds the command target");
+        let config = install.find(concat!("setBuild", "Configuration")).expect("install_main_menu sets the configuration");
+        assert!(target < config, "the command target goes in before the configuration is set");
+        let input = code_only(include_str!("ios_input.rs"));
+        assert!(input.contains(concat!("pub(super) fn install_command_", "target(")));
+    }
+
+    /// A0-1: wry declares its web view class with objc2's `define_class!` and no `#[name]`, so
+    /// its runtime name carries the module path and the crate version, and a lookup by
+    /// "WryWebView" finds nothing. The native input takes the class FROM THE INSTANCE (`-class`)
+    /// and checks that `WKWebView` is among its superclasses. Needle built with `concat!`.
+    #[test]
+    fn the_webview_class_is_taken_from_the_instance() {
+        let input = code_only(include_str!("ios_input.rs"));
+        assert!(!input.contains(concat!("AnyClass::get(c\"Wry", "WebView\")")), "no by-name lookup of wry's class");
+        assert!(!input.contains(concat!("c\"Wry", "WebView")), "no wry class name at all");
+        let body = fn_body(&input, concat!("fn webview_", "class("));
+        assert!(body.contains(concat!("msg_send![wk, ", "class]")), "the class comes from the instance: {body}");
+        assert!(body.contains(concat!("c\"WKWeb", "View\"")) && body.contains(concat!(".super", "class()")), "the class is checked to descend from WKWebView");
+        let install = fn_body(&input, concat!("fn ", "install("));
+        assert!(install.contains(concat!("webview_", "class(wk)")), "install takes the class from webview_class");
+    }
+
+    /// The Phase 3 check's action hook and input-state read (spike F3 / F10) send UIKit actions
+    /// and read native state, so they must never ship: registered only for a DEBUG iOS build,
+    /// compiled only into one, answering only a store whose spike harness is on, and the hook
+    /// sends only its whitelisted selectors from its four senders. As the viewport hook is.
+    #[test]
+    fn the_action_hook_is_debug_and_ios_only() {
+        let block = handler_block();
+        let ios = code_only(include_str!("ios.rs"));
+        for name in ["spike_send_action", "spike_input_state"] {
+            let entry = format!("platform::ios::{name},");
+            assert_eq!(block.matches(&entry).count(), 1, "{name} is registered once");
+            let at = block.find(&entry).unwrap();
+            assert!(
+                block[..at].trim_end().ends_with(concat!("#[cfg(all(target_os = \"ios\", ", "debug_assertions))]")),
+                "{name}'s handler entry is #[cfg(all(target_os = \"ios\", debug_assertions))]"
+            );
+            let sig = format!("pub async fn {name}(");
+            let def = ios.find(&sig).unwrap_or_else(|| panic!("ios.rs defines {name}"));
+            let attrs: Vec<&str> = ios[..def].lines().rev().map(str::trim).skip_while(|l| l.is_empty()).take_while(|l| l.starts_with("#[")).collect();
+            assert!(attrs.contains(&concat!("#[cfg(debug_", "assertions)]")), "{name} is compiled into a debug build only: {attrs:?}");
+            let body = fn_body(&ios, &sig);
+            assert!(body.contains(concat!("commands::spike_", "allowed(")), "{name} asks commands::spike_allowed");
+            assert!(body.contains(concat!("get_setting(\"", "spike\")")), "{name} refuses a store whose spike harness is off");
+        }
+        let hook = fn_body(&ios, concat!("pub async fn spike_send_", "action("));
+        assert!(hook.contains(concat!("native_keys::ACTION_", "HOOK.contains(")), "the hook checks its selector whitelist");
+        assert!(hook.contains(concat!("native_keys::ACTION_HOOK_", "SENDERS.contains(")), "the hook checks its senders");
+        let send = ios.find(concat!("fn send_", "action(")).expect("ios.rs sends in send_action");
+        assert!(ios[..send].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "send_action is debug-only too");
+        let input = code_only(include_str!("ios_input.rs"));
+        let state = input.find(concat!("pub(super) fn input_", "state(")).expect("ios_input.rs reads the input state");
+        assert!(input[..state].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "input_state is debug-only");
+    }
+
+    /// R2: native-ios 7 — `pfNativeCommand:` ends every responder chain, so any object can
+    /// arrive as its sender, and `-propertyList` exists only on `UICommand`: the class check
+    /// comes before the first `propertyList`.
+    #[test]
+    fn the_command_target_checks_its_sender() {
+        let input = code_only(include_str!("ios_input.rs"));
+        let body = fn_body(&input, concat!("fn native_", "command("));
+        let check = body.find(concat!("isKind", "OfClass")).expect("native_command checks its sender's class");
+        let plist = body.find(concat!("property", "List")).expect("native_command reads the property list");
+        assert!(check < plist, "the sender's class is checked before propertyList is read");
+        assert!(body[check..plist].contains("return"), "a sender that is not a UICommand returns before propertyList: {}", &body[check..plist]);
+        assert!(body[..check].contains(concat!("sender.as_", "ref()")), "a nil sender returns first");
+    }
+
+    /// R2: native-ios 11 — `class_addMethod` answers NO, silently, when the class ITSELF
+    /// already implements the selector. So the crate's one `class_addMethod` is inside
+    /// `add_if_absent`, which reads the class's own method list first, and every install goes
+    /// through it.
+    #[test]
+    fn no_selector_is_added_without_the_method_list_check() {
+        let needle = concat!("class_add", "Method");
+        let hits: Vec<(String, usize)> = crate_sources()
+            .into_iter()
+            .map(|(n, t)| {
+                let c = code_only(&t).matches(needle).count();
+                (n, c)
+            })
+            .filter(|(_, c)| *c > 0)
+            .collect();
+        assert_eq!(hits, vec![("platform/ios_input.rs".to_string(), 1)], "one class_add-Method, in ios_input.rs");
+        let input = code_only(include_str!("ios_input.rs"));
+        let body = fn_body(&input, concat!("fn add_if_", "absent("));
+        let list = body.find(concat!("instance_", "methods()")).expect("add_if_absent reads the class's own method list");
+        let add = body.find(needle).expect("the add is inside add_if_absent");
+        assert!(list < add, "the method list is read before the add");
+        assert!(input.contains("enum AddOutcome") && body.contains(concat!("AddOutcome::", "Present")));
+        // The belt and the command target both go through it.
+        for (f, sel) in [(concat!("pub(super) fn install_command_", "target("), "native_command"), (concat!("fn ", "install("), "belt_action")] {
+            let b = fn_body(&input, f);
+            assert!(b.contains(&format!("add_if_absent(cls, sel, imp_of({sel})")), "{f} installs {sel} through add_if_absent");
         }
     }
 

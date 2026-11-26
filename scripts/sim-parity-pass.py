@@ -372,9 +372,31 @@ def keyed_fixtures(group):
             step(group, f["id"], ok, text=got_text, sel=got_sel, want=f["expect"])
 
 
+def hook_lines(mark, step, secs=5.0):
+    """The app-log lines between `[pf-input] action-hook <step> begin` and its `end` — printed by
+    `spike_send_action` on the main thread around `sendAction`, so a step's belt trace is judged
+    in ITS window, never the neighbours' (Revision 2's minor 2: the trace precedes the step's own
+    page record). None when the log is not streamed here (a standalone run) or the bracket never
+    closed within `secs` (the log stream lags the app a little)."""
+    if not APP_LOG:
+        return None
+    begin_tag, end_tag = f"[pf-input] action-hook {step} begin", f"[pf-input] action-hook {step} end"
+    end = time.time() + secs
+    while True:
+        lines = app_log_since(mark)
+        b = next((i for i, l in enumerate(lines) if begin_tag in l), None)
+        e = next((i for i, l in enumerate(lines) if end_tag in l and (b is None or i > b)), None)
+        if b is not None and e is not None:
+            return lines[b + 1:e]
+        if time.time() > end:
+            return None
+        time.sleep(0.2)
+
+
 def send_step(want):
     """F3, and its `action` record (named `want`); answers (record, the records since its
-    `action-begin`, the app-log lines since)."""
+    `action-begin`, the app-log lines between the hook's begin and end — None when they could
+    not be read)."""
     s = next(steps_iter)
     if s["step"] != want:
         raise Inconclusive(f"the next action step is {s['step']}, not {want}")
@@ -387,7 +409,7 @@ def send_step(want):
     time.sleep(0.6)
     recs = records(n)
     begin = next((i for i, r in enumerate(recs) if r.get("type") == "action-begin" and r.get("step") == want), 0)
-    return got[-1], recs[begin:], app_log_since(mark)
+    return got[-1], recs[begin:], hook_lines(mark, want) if got[-1].get("sent") is True else []
 
 
 MODIFIER_CODES = {"ShiftLeft", "ShiftRight", "MetaLeft", "MetaRight", "AltLeft", "AltRight", "ControlLeft", "ControlRight", "CapsLock"}
@@ -408,6 +430,9 @@ def page_keys(recs, sig=None):
 
 
 def belt_line(lines, selector, outcome):
+    """Whether the step's own hook window holds the belt's trace (`lines` from `hook_lines`)."""
+    if lines is None:
+        raise Inconclusive("the action hook's begin / end trace was not seen in the app log, so the belt's trace cannot be judged")
     return any(f"[pf-input] belt {selector} {outcome}" in l for l in lines)
 
 

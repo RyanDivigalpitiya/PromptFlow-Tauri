@@ -10,6 +10,7 @@ mod macos_defaults;
 mod pasteboard;
 pub mod menus;
 mod model;
+mod native_keys;
 mod persist;
 pub mod pairing;
 mod platform;
@@ -485,6 +486,10 @@ pub fn run() {
             platform::ios::window_chrome_insets,
             #[cfg(all(target_os = "ios", debug_assertions))]
             platform::ios::spike_viewport,
+            #[cfg(all(target_os = "ios", debug_assertions))]
+            platform::ios::spike_send_action,
+            #[cfg(all(target_os = "ios", debug_assertions))]
+            platform::ios::spike_input_state,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

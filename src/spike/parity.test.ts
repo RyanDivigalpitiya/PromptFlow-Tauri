@@ -54,6 +54,7 @@ interface Expect {
   contexts: Record<string, { hook: string; target: string; state: string; layers?: string[] }>;
   notSent: string[];
   systemReserved: Record<string, string>;
+  simulatorLost: Record<string, { evidence: string; folio: string }>;
   via: Record<string, Record<string, string>>;
   exceptions: Exception[];
   claims: Claim[];
@@ -148,6 +149,23 @@ describe("ipad-parity.expect.json (§7)", () => {
       for (const x of c.ctx) expect(CONTEXTS).toContain(x);
       expect(GROUPS).toContain(c.group);
       expect(typeof c.prevented).toBe("boolean");
+    }
+  });
+
+  it("exempts only ⌘⇧[ / ⌘⇧] as simulator-only losses, each with evidence under docs/mobile/, never system-reserved, re-checked at gate 3", () => {
+    // The folio delivered both at gate 1 (the plan's 1.7 verdict); the simulator never does
+    // (docs/mobile/phase3/m3.0/). The lead's decision, 2026-11-26: exempt from the simulator's
+    // keys gating with that evidence — never system-reserved, never notSent.
+    expect(Object.keys(EXPECT.simulatorLost).sort()).toEqual(["⌘⇧BracketLeft", "⌘⇧BracketRight"]);
+    for (const [s, v] of Object.entries(EXPECT.simulatorLost)) {
+      expect(SIGS.has(s), s).toBe(true);
+      expect(s in EXPECT.systemReserved, `${s} is not system-reserved`).toBe(false);
+      expect(EXPECT.notSent.includes(s), `${s} is still sent`).toBe(false);
+      expect(v.evidence.startsWith("docs/mobile/"), v.evidence).toBe(true);
+      expect(existsSync(join(ROOT, v.evidence)), `${v.evidence} exists`).toBe(true);
+      // …which cites both: the gate-1 verdict's words and the M3.0 run's evidence directory.
+      for (const cite of ["⌘⇧[ ⌘⇧].", "docs/mobile/phase3/m3.0/", "re-check at gate 3"]) expect(read(v.evidence), `${v.evidence} cites ${cite}`).toContain(cite);
+      expect(v.folio).toBe("arrived at gate 1; re-check at gate 3");
     }
   });
 
