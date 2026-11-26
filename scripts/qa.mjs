@@ -8189,6 +8189,140 @@ if (process.env.PF_QA_P3_TRACE) console.log("claims", JSON.stringify(edRuns));
   );
 }
 
+// ---- 19 · the modified deletes (Phase 3.3): ⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦, route and result --------------------
+// iPadOS does not delete as the Mac does (gate 1: ⌥⌫ took ONE character and ⌘⌫ nothing; the 26.5
+// simulator empties `x 😀😀` on ⌥⌫ and its smart delete takes a selection's following space on ⌘⌫),
+// so on mobile the editors claim the four keys on a non-empty field and remove the Mac's range
+// themselves (`lib/editKeys.ts`): a word worked out in the page (iOS's ICU word breaks skip an
+// emoji the Mac's take), a line edge read back from WebCore's `Selection.modify(…, "lineboundary")`
+// — the visual line is layout —, a selection as it is; removed as the editor's own model splice,
+// never `execCommand("delete")`, which in iOS WebKit smart-deletes a neighbouring space too
+// (measured at C6). Every deletes fixture is played with Playwright's keys on the mobile page AND
+// the desktop page: the two results are equal and equal its `expect` (the desktop's, written at
+// C1), the soft-wrap one included. The ROUTE is this table's, never derived from the code under
+// test: `claim` — on mobile prevented, the spies saw ONLY the line edge's modify (a word or a
+// selection: nothing at all) and no execCommand; on the desktop neither; `model` — a markdown
+// delete across a line, spliced in the model on both pages (lib/deleteRange.ts); `native` —
+// unclaimed on both. Then the note, the template body and its name field: one ⌥⌫ and one ⌘⌫
+// each, the same assertions.
+const DEL_FIX = JSON.parse(readFileSync(new URL("../src/spike/parityFixtures.json", import.meta.url), "utf8")).fixtures.filter((f) => f.group === "deletes");
+const DEL_ROUTE = {
+  "del-word": ["claim", "word"],
+  "del-line": ["claim", "lineboundary"],
+  "del-punct": ["claim", "word"],
+  "del-hyphen": ["claim", "word"],
+  "del-accent": ["claim", "word"],
+  "del-emoji": ["claim", "word"],
+  "del-range": ["claim", null],
+  "del-prompt-line": ["claim", "lineboundary"],
+  "del-md-inline": ["claim", "word"],
+  "del-md-cross": ["model", null],
+  "del-fwd-ctrl-d": ["native", null],
+  "del-softwrap": ["claim", "lineboundary"],
+};
+/** simkeys' step names as Playwright keys ("alt+backspace" → "Alt+Backspace"). */
+const pwKeys = (k) => k.split("+").map((p) => ({ cmd: "Meta", ctrl: "Control", alt: "Alt", shift: "Shift", backspace: "Backspace", delete: "Delete" })[p] ?? p).join("+");
+const keySigOf = (k) => {
+  const parts = k.split("+");
+  const code = parts.pop();
+  const m = new Set(parts);
+  return `${m.has("cmd") ? "⌘" : ""}${m.has("ctrl") ? "⌃" : ""}${m.has("alt") ? "⌥" : ""}${m.has("shift") ? "⇧" : ""}${({ backspace: "Backspace", delete: "Delete" })[code] ?? `Key${code.toUpperCase()}`}`;
+};
+/** The route's evidence: the keydown's `prevented`, and what the spies saw. */
+const delEvidence = (pg, sig) =>
+  pg.evaluate((s) => ({ prevented: window.__PF_KB_LOG.find((x) => x.type === "keydown" && x.sig === s)?.prevented ?? null, spy: window.__PF_KB_SPY.map((x) => (x.fn === "modify" ? `modify ${x.alter} ${x.dir} ${x.gran}` : `exec ${x.cmd}`)) }), sig);
+let delN = 0;
+const delRun = async (pg, fx) => {
+  const id = `p3del${++delN}`;
+  const f = await pg.evaluate(P3_STAGE, { ctx: "del", ops: [{ type: "upsert", node: P3_NODE(id, null, -14336 - delN, fx.text, fx.kind) }], focus: { id, at: "at", sel: fx.caret } });
+  await edMark(pg);
+  await pg.keyboard.press(pwKeys(fx.keys));
+  await kbFrames(pg);
+  await pg.waitForTimeout(80);
+  const ev = await delEvidence(pg, keySigOf(fx.keys));
+  const got = await pg.evaluate(async (id) => {
+    const { selectionOffsets, serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+    const ed = document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`);
+    const sets = window.__PF_QA_CALLS.filter((c) => c.cmd === "set_text" && c.args.node === id);
+    const sel = ed ? selectionOffsets(ed) : null;
+    return { text: sets.length ? sets[sets.length - 1].args.text : ed ? serializeEditor(ed) : null, sel: sel && [sel.start, sel.end] };
+  }, id);
+  return { staged: f.text === fx.text && JSON.stringify(f.sel) === JSON.stringify(fx.caret) && f.active === "editor", ...got, ...ev };
+};
+/** A text control's ⌥⌫ or ⌘⌫: `abc def` typed into the note, the template body (after its `abc`,
+ * so a space and `def`) or the name, the caret at its end, then the key. */
+const delField = async (pg, field, combo) => {
+  const id = `p3del${++delN}`;
+  if (field === "note") {
+    await pg.evaluate(P3_STAGE, { ctx: "del", ops: [{ type: "upsert", node: P3_NODE(id, null, -14336 - delN, "row") }], focus: { id, at: "end", sel: [3, 3] } });
+    await pg.evaluate(async (i) => {
+      (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusNode(i, "note");
+      for (let k = 0; k < 60 && document.activeElement?.classList?.contains("note-textarea") !== true; k++) await new Promise((r) => requestAnimationFrame(r));
+    }, id);
+    await pg.keyboard.type("abc def", { delay: 15 });
+  } else {
+    await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+    if (field === "name") {
+      await pg.evaluate(() => document.querySelector(".tpl-name")?.focus());
+      await pg.keyboard.type("abc def", { delay: 15 });
+    } else await pg.keyboard.type(" def", { delay: 15 });
+  }
+  await kbFrames(pg);
+  await edMark(pg);
+  await pg.keyboard.press(combo);
+  await kbFrames(pg);
+  await pg.waitForTimeout(80);
+  const ev = await delEvidence(pg, combo === "Alt+Backspace" ? "⌥Backspace" : "⌘Backspace");
+  const got = await pg.evaluate(async (f) => {
+    const { serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+    const el = f === "note" ? document.querySelector(".note-textarea") : f === "name" ? document.querySelector(".tpl-name") : document.querySelector(".tpl-editor");
+    const a = document.activeElement;
+    return { text: !el ? null : f === "body" ? serializeEditor(el) : el.value, focused: !!el && a === el };
+  }, field);
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: field === "note" ? [{ type: "delete", id }] : [] });
+  return { ...got, ...ev };
+};
+const delRuns = { mobile: {}, desktop: {} };
+for (const [name, pg] of [["mobile", kbm], ["desktop", dp]]) {
+  for (const fx of DEL_FIX) delRuns[name][fx.id] = await delRun(pg, fx);
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+  for (const field of ["note", "body", "name"]) for (const combo of ["Alt+Backspace", "Meta+Backspace"]) delRuns[name][`${field}:${combo}`] = await delField(pg, field, combo);
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+}
+if (process.env.PF_QA_P3_TRACE) console.log("deletes", JSON.stringify(delRuns));
+{
+  const routeOk = (r, route, gran, mobile, sel) => {
+    if (route === "native") return r.prevented === false && r.spy.length === 0;
+    if (route === "model") return r.prevented === true && r.spy.length === 0;
+    if (!mobile) return r.prevented === false && r.spy.length === 0;
+    const dir = sel.startsWith("⌥Delete") || sel.startsWith("⌘Delete") ? "forward" : "backward";
+    const want = gran === "lineboundary" ? [`modify extend ${dir} lineboundary`] : [];
+    return r.prevented === true && JSON.stringify(r.spy) === JSON.stringify(want);
+  };
+  kbChecks.push(["19 · deletes: every deletes fixture has its route in this table (claim / model / native)", DEL_FIX.length >= 12 && DEL_FIX.every((f) => DEL_ROUTE[f.id]) && Object.keys(DEL_ROUTE).length === DEL_FIX.length]);
+  for (const fx of DEL_FIX) {
+    const [route, gran] = DEL_ROUTE[fx.id] ?? ["?", null];
+    const m = delRuns.mobile[fx.id];
+    const d = delRuns.desktop[fx.id];
+    const same = (r) => r.staged && r.text === fx.expect.text && JSON.stringify(r.sel) === JSON.stringify(fx.expect.caret);
+    const sig = keySigOf(fx.keys);
+    kbChecks.push([
+      `19 · deletes: ${fx.id} (${fx.keys}) — the mobile and desktop pages both give ${JSON.stringify(fx.expect.text)} at ${JSON.stringify(fx.expect.caret)}; route ${route}${route === "claim" ? ` (mobile: prevented, ${gran === "lineboundary" ? "the line edge read by modify, " : ""}spliced in the model, no execCommand; desktop: native)` : ""}`,
+      same(m) && same(d) && routeOk(m, route, gran, true, sig) && routeOk(d, route, gran, false, sig),
+    ]);
+  }
+  for (const field of ["note", "body", "name"]) {
+    const ok = ["Alt+Backspace", "Meta+Backspace"].every((combo) => {
+      const m = delRuns.mobile[`${field}:${combo}`];
+      const d = delRuns.desktop[`${field}:${combo}`];
+      const want = combo === "Alt+Backspace" ? "abc " : "";
+      const gran = combo === "Alt+Backspace" ? "word" : "lineboundary";
+      return m.text === want && d.text === want && m.focused && d.focused && m.prevented === true && JSON.stringify(m.spy) === JSON.stringify(gran === "lineboundary" ? ["modify extend backward lineboundary"] : []) && d.prevented === false && d.spy.length === 0;
+    });
+    kbChecks.push([`19 · deletes: the ${field === "note" ? "note (a textarea)" : field === "body" ? "template body" : "template name (an input)"} — ⌥⌫ on \`abc def\` leaves \`abc \` and ⌘⌫ empties it, on both pages; on mobile prevented and removed by the field's own edit (no execCommand), on the desktop native`, ok]);
+  }
+}
+
 // ---- 19a. The per-character style keys, pinned before the refactor (Phase 3) ---------------------
 // ⌘B / ⌘I / ⌘U over a selection in a ROW (RowEditor's own keydown, not the block ⌘B over a node
 // selection): written and seen green on the old RowEditor (C1), so Phase 3.3's `toggleStyle`

@@ -86,6 +86,10 @@ export const caps: Readonly<{
    * and lists, WebKit's own undo, a paragraph, a dictated newline — and route each through the
    * app's own code (`lib/mobileInput.ts`, Phase 3.3). */
   editCommandClaims: boolean;
+  /** ⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦ delete a word or to the visual line's edge as on the Mac — through
+   * WebCore's own `Selection.modify` — where iPadOS deletes one character or nothing
+   * (`lib/editKeys.ts`, Phase 3.3). */
+  modifiedDeleteClaims: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -106,6 +110,7 @@ export const caps: Readonly<{
   nativeKeyBridge: mobile,
   nativePinch: mobile,
   editCommandClaims: mobile,
+  modifiedDeleteClaims: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

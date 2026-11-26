@@ -3,6 +3,7 @@ import { api } from "../lib/api";
 import { confirmAction } from "../lib/confirm";
 import { selectionOffsets, serializeEditor, setSelectionOffsets } from "../lib/caret";
 import { deleteKind, deleteRange } from "../lib/deleteRange";
+import { claimControlDelete, deleteClaimFor, editableLineEdge, editRange } from "../lib/editKeys";
 import { resolveKey } from "../lib/keys";
 import { OutlineLayout } from "../lib/layout";
 import { caps } from "../lib/platform";
@@ -209,6 +210,16 @@ function MarkdownEditor(p: {
           return;
         }
       }
+    }
+
+    // Mobile only: the Mac's ⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦ (lib/editKeys.ts), as in a row: its range removed
+    // as one model edit, undoable on its own.
+    const del = deleteClaimFor(e.nativeEvent, value);
+    if (del) {
+      e.preventDefault();
+      const r = editRange(del, value, start, end, () => editableLineEdge(el, del.dir));
+      if (r.from !== r.to) commit(value.slice(0, r.from) + value.slice(r.to), r.from, r.from, "edit", here);
+      return;
     }
 
     if (e.key === "Enter" && !meta && !e.ctrlKey) {
@@ -480,6 +491,8 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
             placeholder="e.g. New Feature: Plan"
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => {
+              // Mobile only: the Mac's ⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦ (lib/editKeys.ts).
+              if (claimControlDelete(e, e.currentTarget)) return;
               // Enter moves on to the body — a name is one line, and the body is what
               // you came to write.
               if (e.key !== "Enter" || e.metaKey || e.nativeEvent.isComposing) return;

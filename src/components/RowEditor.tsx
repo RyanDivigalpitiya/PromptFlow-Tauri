@@ -19,6 +19,7 @@ import {
 import { resolveKey, type EditorKey } from "../lib/keys";
 import { Theme } from "../lib/layout";
 import { deleteKind, deleteRange } from "../lib/deleteRange";
+import { claimControlDelete, deleteClaimFor, editableLineEdge, editRange } from "../lib/editKeys";
 import {
   bulletAtCaret,
   hasMarkdown,
@@ -639,6 +640,19 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       }
     }
 
+    // Mobile only: ⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦ remove the Mac's range — its word, or to the visual line's
+    // edge as WebCore lays it out — as a model splice (lib/editKeys.ts); iPadOS deletes one
+    // character, or nothing. After the markdown block, so a delete across a line stays that
+    // block's; an EMPTY text is left to resolveKey's deleteEmpty below (its key map ignores
+    // modifiers), as on the Mac.
+    const del = deleteClaimFor(e.nativeEvent, value);
+    if (del) {
+      e.preventDefault();
+      const r = editRange(del, value, selStart, selEnd, () => editableLineEdge(el, del.dir));
+      if (r.from !== r.to) commitText(value.slice(0, r.from) + value.slice(r.to), r.from);
+      return;
+    }
+
     let key: EditorKey = "other";
     if (e.key === "Enter") key = "enter";
     else if (e.key === "Tab") key = e.shiftKey ? "backtab" : "tab";
@@ -885,6 +899,9 @@ export const NoteEditor = memo(function NoteEditor(p: {
             void api.setNote(p.nodeId, e.target.value);
           }}
           onKeyDown={(e) => {
+            // Mobile only: the Mac's ⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦ (lib/editKeys.ts). A textarea has no IME
+            // guard of its own; the claim stands down while composing.
+            if (claimControlDelete(e, e.currentTarget)) return;
             const s = useWindowState.getState();
             if (
               e.key === "Escape" ||
