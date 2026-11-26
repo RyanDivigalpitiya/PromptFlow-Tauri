@@ -343,6 +343,23 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
   const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
   const nameRef = useRef<HTMLInputElement | null>(null);
+  // Mobile only (`caps.nameFieldHistory`): the name's own undo history. The desktop asks WebKit
+  // for the field's native undo (`execCommand`), but on iOS that goes WebKit → UIKit's undo
+  // manager → PromptFlow's (platform/ios_input.rs), which sends a ⌘Z back to the page — to the
+  // sheet's ⌘Z branch below, and round again, for ever (design-p3 §5.4). So on mobile every
+  // change records the state it leaves (the text, and the selection `onSelect` last saw), and
+  // ⌘Z / ⇧⌘Z step through that, the caret put back after the render.
+  const nameHist = useRef(new TextHistory());
+  const nameSel = useRef<{ start: number; end: number }>({ start: draft.name.length, end: draft.name.length });
+  const nameCaret = useRef<{ start: number; end: number } | null>(null);
+  useLayoutEffect(() => {
+    const req = nameCaret.current;
+    const el = nameRef.current;
+    if (!req || !el) return;
+    nameCaret.current = null;
+    el.setSelectionRange(req.start, req.end);
+    nameSel.current = req;
+  });
   const isNew = draft.id === null;
   // The chrome rides ⌘+/⌘− the way the Settings sheet does; the BODY renders at the
   // outline's own font size, because it has to look exactly like the prompt it becomes.
@@ -469,6 +486,19 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
             // menu's Undo, which is the outline's.
             e.preventDefault();
             e.stopPropagation();
+            if (caps.nameFieldHistory) {
+              // Mobile: the name's model history (above). Any other target that gets here
+              // (a button) has nothing to undo.
+              const el = nameRef.current;
+              if (!el || e.target !== el) return;
+              const cur = { text: name, start: el.selectionStart ?? name.length, end: el.selectionEnd ?? name.length };
+              const snap = e.shiftKey ? nameHist.current.redo(cur) : nameHist.current.undo(cur);
+              if (snap) {
+                nameCaret.current = { start: snap.start, end: snap.end };
+                setName(snap.text);
+              }
+              return;
+            }
             document.execCommand(e.shiftKey ? "redo" : "undo");
           }
         }}
@@ -489,7 +519,18 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
             maxLength={80}
             {...MOBILE_TEXT_TRAITS}
             placeholder="e.g. New Feature: Plan"
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              if (caps.nameFieldHistory) nameHist.current.record({ text: name, ...nameSel.current }, "type");
+              setName(e.target.value);
+            }}
+            onSelect={
+              caps.nameFieldHistory
+                ? (e) => {
+                    const t = e.currentTarget;
+                    nameSel.current = { start: t.selectionStart ?? 0, end: t.selectionEnd ?? 0 };
+                  }
+                : undefined
+            }
             onKeyDown={(e) => {
               // Mobile only: the Mac's ⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦ (lib/editKeys.ts).
               if (claimControlDelete(e, e.currentTarget)) return;

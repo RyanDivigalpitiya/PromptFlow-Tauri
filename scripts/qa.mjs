@@ -8323,6 +8323,53 @@ if (process.env.PF_QA_P3_TRACE) console.log("deletes", JSON.stringify(delRuns));
   }
 }
 
+// ---- 19 · the template name's history (Phase 3.3) ---------------------------------------------------
+// The sheet's ⌘Z for the NAME field asks WebKit for the field's native undo (`execCommand("undo")`) on
+// the desktop. On iOS that would go WebKit → UIKit's undo manager → PromptFlow's, which sends a ⌘Z back
+// to the page — to the same branch, for ever (design-p3 §5.4) — so on mobile the name keeps a model
+// history (`TextHistory`) and ⌘Z / ⇧⌘Z step through it, the caret put back; the spy proves no
+// execCommand undo or redo is ever called there, and UIKit's own undo (the bridged ⌘Z, via undo)
+// lands in the same history. The desktop page keeps execCommand.
+const nameState = (pg) =>
+  pg.evaluate(() => {
+    const el = document.querySelector(".tpl-name");
+    return { name: el?.value ?? null, sel: el ? [el.selectionStart, el.selectionEnd] : null, focused: !!el && document.activeElement === el, spy: window.__PF_KB_SPY.filter((x) => x.fn === "execCommand").map((x) => x.cmd) };
+  });
+const nameRuns = {};
+for (const [label, pg] of [["mobile", kbm], ["desktop", dp]]) {
+  const r = (nameRuns[label] = {});
+  r.ctx = await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+  await pg.evaluate(() => document.querySelector(".tpl-name")?.focus());
+  await pg.keyboard.type("Name", { delay: 20 });
+  await kbFrames(pg);
+  r.typed = await nameState(pg);
+  await edMark(pg);
+  await pg.keyboard.press("Meta+z");
+  await kbFrames(pg);
+  r.undone = await nameState(pg);
+  if (label === "mobile") {
+    await edMark(pg);
+    await pg.keyboard.press("Meta+Shift+z");
+    await kbFrames(pg);
+    r.redone = await nameState(pg);
+    // UIKit's undo (PFUndoManager's bridged ⌘Z, via undo) with the name focused: the same history.
+    await edMark(pg);
+    await bridgeKey(pg, UNDO_PAYLOAD, 60);
+    r.bridged = await nameState(pg);
+  }
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+}
+if (process.env.PF_QA_P3_TRACE) console.log("name history", JSON.stringify(nameRuns));
+{
+  const m = nameRuns.mobile;
+  const d = nameRuns.desktop;
+  kbChecks.push(
+    ["19 · name history: on mobile ⌘Z in the template name undoes the typed `Name` from the field's own history (empty, caret at 0), and no execCommand undo / redo is called", p3ContextHeld(m.ctx, "sheet") && m.typed.name === "Name" && m.typed.focused && m.undone.name === "" && JSON.stringify(m.undone.sel) === "[0,0]" && m.undone.focused && m.undone.spy.length === 0],
+    ["19 · name history: …⇧⌘Z redoes it (`Name`, caret at 4), and UIKit's undo (a bridged ⌘Z, via undo) undoes it again — still no execCommand", m.redone.name === "Name" && JSON.stringify(m.redone.sel) === "[4,4]" && m.redone.spy.length === 0 && m.bridged.name === "" && m.bridged.spy.length === 0],
+    ["19 · name history: the DESKTOP page keeps WebKit's own undo for the name — its ⌘Z calls execCommand(\"undo\")", p3ContextHeld(d.ctx, "sheet") && d.typed.name === "Name" && JSON.stringify(d.undone.spy) === '["undo"]'],
+  );
+}
+
 // ---- 19a. The per-character style keys, pinned before the refactor (Phase 3) ---------------------
 // ⌘B / ⌘I / ⌘U over a selection in a ROW (RowEditor's own keydown, not the block ⌘B over a node
 // selection): written and seen green on the old RowEditor (C1), so Phase 3.3's `toggleStyle`

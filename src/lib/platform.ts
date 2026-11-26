@@ -90,6 +90,10 @@ export const caps: Readonly<{
    * WebCore's own `Selection.modify` — where iPadOS deletes one character or nothing
    * (`lib/editKeys.ts`, Phase 3.3). */
   modifiedDeleteClaims: boolean;
+  /** The template sheet's NAME field keeps a model history (`TextHistory`) for its ⌘Z / ⇧⌘Z
+   * instead of `execCommand("undo")`: on iOS WebKit's undo is UIKit's undo manager, which the
+   * page's bridge turns back into a ⌘Z — an endless loop (Phase 3.3). */
+  nameFieldHistory: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -111,6 +115,7 @@ export const caps: Readonly<{
   nativePinch: mobile,
   editCommandClaims: mobile,
   modifiedDeleteClaims: mobile,
+  nameFieldHistory: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The
