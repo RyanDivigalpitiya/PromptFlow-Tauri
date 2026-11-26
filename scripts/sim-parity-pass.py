@@ -35,7 +35,7 @@ wait cut short — is INCONCLUSIVE, never a failed step.
 
 Rails (copied from scripts/sim-pointer-pass.py, so a standalone run is as safe as one inside the
 check; a shared module is later cleanup): a physical device's id is refused; Simulator.app is
-refused at the start AND before every pasteboard read; the installed app must be the mobile
+refused at the start AND before every pasteboard read or write; the installed app must be the mobile
 bundle; every inherited SIMCTL_CHILD_* is unset. Exit 0 every gating group passed, 1 a gating
 group failed, 2 INCONCLUSIVE (and no gating group failed). A record-only group never changes the
 exit code. Evidence: report.json in the out directory.
@@ -76,7 +76,7 @@ if f"({udid})" not in subprocess.check_output(["xcrun", "simctl", "list", "devic
 
 def no_simulator_app():
     """Simulator.app syncs its pasteboard with this Mac's: refused at the start, and again before
-    every read of the simulator's pasteboard."""
+    every read or write of the simulator's pasteboard."""
     if subprocess.run(["pgrep", "-x", "Simulator"], capture_output=True).returncode == 0:
         refuse("Simulator.app is running — quit it first; this pass drives the simulator headlessly")
 
@@ -622,6 +622,16 @@ def caret_group():
 def clipboard_group():
     f = next_fixture("clipboard")
     stage_fixture(f)
+    # A sentinel first: the simulator's pasteboard outlives the app (an earlier run's ⇧⌘C left
+    # `**hello**` there), so without it a ⇧⌘C that wrote nothing would read as a pass. Written and
+    # read back behind the same Simulator.app refusal as every pasteboard access.
+    sentinel = f"pf-phase3-clipboard-sentinel-{int(time.time() * 1000)}"
+    no_simulator_app()
+    subprocess.run(["xcrun", "simctl", "pbcopy", udid], input=sentinel, text=True, check=True)
+    no_simulator_app()
+    before = subprocess.run(["xcrun", "simctl", "pbpaste", udid], capture_output=True, text=True).stdout
+    if before != sentinel:
+        raise Inconclusive(f"the pasteboard did not take the sentinel (read back {before!r})")
     sim(*f["keys"].split(" "), "sleep:600")
     no_simulator_app()
     pb = subprocess.run(["xcrun", "simctl", "pbpaste", udid], capture_output=True, text=True).stdout

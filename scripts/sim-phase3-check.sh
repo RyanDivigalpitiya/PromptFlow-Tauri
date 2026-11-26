@@ -12,6 +12,11 @@
 #   PF_P3_STEPS   a MUTATION run's shortcut: only these steps after launch (comma list of
 #                 first-focus, menu, keys, effects, shots; default all). A gating group whose step
 #                 did not run is `not run`, which fails the check, so such a run is never green.
+#   PF_P3_SELFTEST  <verdict>[:<secs>] (pass, FAIL, INCONCLUSIVE, or `fail` — a step's own fail):
+#                 the check's EXIT CODES alone, with no simulator, app or repo file touched — the
+#                 verdict goes through the same mapping, EXIT trap and transcript as a real run's,
+#                 after <secs> seconds. src/spike/phase3Check.test.ts pins 0 / 1 / 2 with it, and
+#                 that a save to this file during a run changes nothing.
 #
 # The groups (docs/mobile/ipad-parity.expect.json's `gating` names those that fail the check at
 # this commit; every other group is run, judged and printed `(record)`):
@@ -28,7 +33,7 @@
 #
 # Exit: 0 every gating group passed; 1 a gating group FAILED; 2 INCONCLUSIVE, not green — the
 # harness could not trust its own context or pointer and nothing gating failed; re-run, never
-# counted. A refusal (a rail) is 2 too, and says so. Evidence: target/sim-phase3-check/<ts>/ —
+# counted. A refusal (a rail) is 2 too, and says so. Never 127: see the last line. Evidence: target/sim-phase3-check/<ts>/ —
 # summary.txt, judgement.txt (every group's failures, gating or not), keys.json, parity/,
 # app-log.txt (the [pf-shell] and [pf-input] lines), app-log-all.txt (everything the app
 # logged), spike.jsonl, the shots. A FAILED line and the evidence path go to the transcript on
@@ -37,7 +42,7 @@
 # Rails (as scripts/sim-shell-check.sh, verbatim in spirit): refuses any *ALLOW_REMOTE_SYNC in the
 # environment (judged on grep's own status over the variables' NAMES); unsets every inherited
 # SIMCTL_CHILD_*; refuses a physical device's id; refuses while Simulator.app runs — at the start
-# and before every pasteboard read (the two passes carry the same rails themselves); never opens
+# and before every pasteboard read or write (the two passes carry the same rails themselves); never opens
 # Simulator.app; refuses an app that is not the mobile bundle, and a release build (the debug-only
 # `[pf-shell] main menu configured` line must appear); on exit, a failure too, it releases any
 # latched modifier, terminates and uninstalls the app and removes its scratch directory. Only a
@@ -48,23 +53,30 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUNDLE=com.ryandiv.promptflow-mobile
 U="${PF_SIM_UDID:-90246A0F-7BF0-4713-A9A5-B542E2FFD926}"
-APP="${PF_SIM_APP:?set PF_SIM_APP to a debug simulator build of the commit under test}"
 SHA="${PF_SIM_SHA:-unknown}"
 EXPECT="$REPO/docs/mobile/ipad-parity.expect.json"
 DESKTOP="$REPO/docs/mobile/ipad-parity.desktop.json"
+SELFTEST="${PF_P3_SELFTEST:-}"
 
 die() { printf 'sim-phase3-check: refused: %s\n' "$*" >&2; exit 2; }
 
 # ---- rails (judged before anything starts) ---------------------------------------------
 if grep -q 'ALLOW_REMOTE_SYNC$' < <(compgen -e); then die "an ALLOW_REMOTE_SYNC variable is set — this check reaches no hub at all"; fi
 for v in $(env | sed -n 's/^\(SIMCTL_CHILD_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
-case "$U" in 4ACFB26F*|4CE17E70*|00008*) die "that is a physical device — the check runs only in a simulator" ;; esac
-xcrun simctl list devices | grep -q "($U)" || die "no simulator $U"
-if pgrep -x Simulator >/dev/null; then die "Simulator.app is running — quit it first (its pasteboard sync would mix this Mac's clipboard into the check)"; fi
-for t in jq swiftc python3; do command -v "$t" >/dev/null || die "this needs $t"; done
-[ -d "$APP" ] || die "no app at $APP"
-[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = "$BUNDLE" ] || die "$APP is not $BUNDLE"
-[ -f "$EXPECT" ] && [ -f "$DESKTOP" ] || die "the expect and desktop files are missing under docs/mobile/"
+if [ -n "$SELFTEST" ]; then
+  # The self-test touches no simulator, no app and no repo file, so it needs none of the rails below.
+  [[ "$SELFTEST" =~ ^(pass|FAIL|INCONCLUSIVE|fail)(:[0-9]+)?$ ]] || die "PF_P3_SELFTEST is pass, FAIL, INCONCLUSIVE or fail, with an optional :<seconds>"
+else
+  APP="${PF_SIM_APP:-}"
+  [ -n "$APP" ] || die "set PF_SIM_APP to a debug simulator build of the commit under test"
+  case "$U" in 4ACFB26F*|4CE17E70*|00008*) die "that is a physical device — the check runs only in a simulator" ;; esac
+  xcrun simctl list devices | grep -q "($U)" || die "no simulator $U"
+  if pgrep -x Simulator >/dev/null; then die "Simulator.app is running — quit it first (its pasteboard sync would mix this Mac's clipboard into the check)"; fi
+  for t in jq swiftc python3; do command -v "$t" >/dev/null || die "this needs $t"; done
+  [ -d "$APP" ] || die "no app at $APP"
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = "$BUNDLE" ] || die "$APP is not $BUNDLE"
+  [ -f "$EXPECT" ] && [ -f "$DESKTOP" ] || die "the expect and desktop files are missing under docs/mobile/"
+fi
 
 TS=$(date +%Y%m%d-%H%M%S)
 LEAF="pf3-$TS.sqlite"
@@ -72,12 +84,14 @@ LEAF="pf3-$TS.sqlite"
 BASE=$(mktemp -d "${TMPDIR:-/tmp}/pf-phase3-check.XXXXXX")
 BASE=$(cd "$BASE" && pwd -P)
 EV="$REPO/target/sim-phase3-check/$TS"
+[ -z "$SELFTEST" ] || EV="$BASE/ev"
 mkdir -p "$EV" "$EV/parity"
 SIMKEYS="$BASE/pf-simkeys"
 H="$BASE/h.py"
 GROUPS_TXT="$EV/groups.txt"
 : >"$GROUPS_TXT"
-GATING=$(jq -r '.gating | join(",")' "$EXPECT")
+GATING=""
+[ -n "$SELFTEST" ] || GATING=$(jq -r '.gating | join(",")' "$EXPECT")
 STEPS="${PF_P3_STEPS:-first-focus,menu,keys,effects,shots}"
 [[ "$STEPS" =~ ^[a-z,-]+$ ]] || die "PF_P3_STEPS names steps (first-focus, menu, keys, effects, shots)"
 step_on() { [[ ",$STEPS," == *",$1,"* ]]; }
@@ -95,7 +109,7 @@ cleanup() {
   [ "$code" = 0 ] && code=$RESULT
   # A key latched down (a held ⌘, a press cut off mid-step) would act on everything after.
   [ -x "$SIMKEYS" ] && "$SIMKEYS" "$U" keyup:cmd keyup:shift keyup:alt keyup:ctrl >/dev/null 2>&1
-  xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1
+  [ -n "$INSTALLED" ] && xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1
   [ -n "${DATA:-}" ] && [ -f "$DATA/spike.jsonl" ] && cp "$DATA/spike.jsonl" "$EV/spike.jsonl" 2>/dev/null
   [ -n "$LOGPID" ] && kill "$LOGPID" 2>/dev/null
   [ -n "$LOGPID2" ] && kill "$LOGPID2" 2>/dev/null
@@ -425,7 +439,13 @@ body() {
   local verdict; verdict=$(python3 "$H" summary "$EV" "$GATING" "$DESKTOP")
   cat "$EV/summary.txt"
   if [ -s "$EV/judgement.txt" ]; then say "judgement (every group, gating or not):"; cat "$EV/judgement.txt"; fi
-  case "$verdict" in
+  finish "$verdict"
+}
+
+# The verdict → the exit code the EXIT trap takes (0 / 1 / 2). Only a body that reached it can
+# exit 0; a refusal or a step's `fail` never does.
+finish() {
+  case "$1" in
     pass) RESULT=0; say "PHASE 3 CHECK PASSED (gating: ${GATING:-none})" ;;
     INCONCLUSIVE) RESULT=2; echo "INCONCLUSIVE, not green — re-run" >&3 ;;
     *) RESULT=1; echo "FAILED: a gating group failed (see $EV/summary.txt)" >&3 ;;
@@ -433,8 +453,21 @@ body() {
   PASSED=1
 }
 
-# The body runs in THIS shell (not a pipeline's subshell), so the EXIT trap sees what it set
-# up — the log streams' pids, the app's data directory, the verdict.
-exec > >(tee "$BASE/transcript.log") 2>&1
-exec 3>&1
-body
+# PF_P3_SELFTEST's body: no simulator and no app — its verdict straight into `finish`, or a
+# step's own `fail`, after the seconds it names.
+selftest() {
+  local v="${SELFTEST%%:*}"
+  [[ "$SELFTEST" == *:* ]] && sleep "${SELFTEST#*:}"
+  if [ "$v" = fail ]; then fail "self-test: a step failed"; fi
+  finish "$v"
+}
+
+# The last command is ONE line — a brace group ending in `exit` — because bash reads a script AS
+# IT RUNS IT. With `body` alone on the last line, a save to this file during a run (the check
+# takes about eight minutes) had bash carry on reading at its old byte offset in the NEW text and
+# run whatever stood there: C3a's first run (2026-11-26, the script edited meanwhile) printed
+# "line 422: 1: command not found" and exited 127, not 2 — a 7-byte growth put the tail of
+# `exec 3>&1` under the offset. A group is parsed whole before it runs, and its `exit` leaves
+# nothing more to read. The body runs in THIS shell (not a pipeline's subshell), so the EXIT trap
+# sees what it set up — the log streams' pids, the app's data directory, the verdict.
+{ exec > >(tee "$BASE/transcript.log") 2>&1; exec 3>&1; if [ -n "$SELFTEST" ]; then selftest; else body; fi; exit; }

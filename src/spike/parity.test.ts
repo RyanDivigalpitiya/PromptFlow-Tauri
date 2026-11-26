@@ -1,8 +1,9 @@
 // Phase 3's drift guard (design-p3 §7, §10.1): the fixtures the simulator and qa play, the
 // hand-written expectations and the derivation of their `via`, the desktop page's truth that
-// the judge compares against, the harness's F-key owners, and the letter-case rule the truth's
-// `compared` flags rely on. Read from the files with fs (node environment), so a change to any
-// of them is checked against the others.
+// the judge compares against, the harness's F-key owners, the letter-case rule the truth's
+// `compared` flags rely on, and (step 3.5) the parity doc against the matrix, the matrix's
+// `file :: needle` sources against the code, and every check group gating. Read from the files
+// with fs (node environment), so a change to any of them is checked against the others.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -68,6 +69,20 @@ interface Truth {
 const FIX = json<{ fixtures: Fixture[]; actionSteps: ActionStep[] }>("src/spike/parityFixtures.json");
 const EXPECT = json<Expect>("docs/mobile/ipad-parity.expect.json");
 const TRUTH = json<Truth>("docs/mobile/ipad-parity.desktop.json");
+const DOC = read("docs/mobile/ipad-parity.md");
+interface SimReport {
+  schema: number;
+  run: { evidence: string; sha: string; simulator: string; gating: string[] };
+  groups: Record<string, string>;
+}
+const SIM = json<SimReport>("docs/mobile/ipad-parity.sim.json");
+
+/** A `file :: needle` reference (a matrix row's `source` holds one or more, joined by " ; "). */
+const parseRef = (ref: string) => {
+  const m = /^(\S+) :: (.+)$/.exec(ref);
+  return m ? { file: m[1], needle: m[2] } : null;
+};
+const sourceRefs = (r: MatrixRow) => r.source.split(" ; ").map(parseRef);
 
 const sig = (r: MatrixRow) => sigOf(r.code, r);
 const SIGS = new Set(MATRIX.map(sig));
@@ -184,18 +199,63 @@ describe("ipad-parity.expect.json (§7)", () => {
   });
 
   it("points every claim's `why` at real code: a `file :: needle` whose file holds the needle", () => {
-    const parse = (why: string) => {
-      const m = /^(\S+) :: (.+)$/.exec(why);
-      return m ? { file: m[1], needle: m[2] } : null;
-    };
-    expect(parse("src/App.tsx :: const onKey = (e: KeyboardEvent)")).toEqual({ file: "src/App.tsx", needle: "const onKey = (e: KeyboardEvent)" });
+    expect(parseRef("src/App.tsx :: const onKey = (e: KeyboardEvent)")).toEqual({ file: "src/App.tsx", needle: "const onKey = (e: KeyboardEvent)" });
     expect(read("src/App.tsx")).toContain("const onKey = (e: KeyboardEvent)");
     for (const c of EXPECT.claims) {
-      const w = parse(c.why);
+      const w = parseRef(c.why);
       expect(w, c.why).not.toBeNull();
       expect(existsSync(join(ROOT, w!.file)), w!.file).toBe(true);
       expect(read(w!.file), c.why).toContain(w!.needle);
     }
+  });
+});
+
+describe("step 3.5: every group gates, the matrix points at the code, the parity doc covers the matrix (§7)", () => {
+  it("gates every one of the check's groups — none is record-only any more", () => {
+    expect([...EXPECT.gating].sort()).toEqual([...GROUPS].sort());
+    expect(new Set(EXPECT.gating).size).toBe(EXPECT.gating.length);
+  });
+
+  it("gives every matrix row a `source` of `file :: needle` pairs whose file exists and holds the needle — never a line number", () => {
+    const bad: string[] = [];
+    for (const r of MATRIX) {
+      for (const ref of sourceRefs(r)) {
+        if (!ref) bad.push(`${r.id}: not a \`file :: needle\`: ${r.source}`);
+        else if (!existsSync(join(ROOT, ref.file))) bad.push(`${r.id}: no file ${ref.file}`);
+        else if (!read(ref.file).includes(ref.needle)) bad.push(`${r.id}: ${ref.file} no longer holds ${JSON.stringify(ref.needle)}`);
+      }
+      // A line citation anywhere in the row's prose would drift the way the old sources did.
+      for (const [field, text] of [["context", r.context], ["action", r.action], ["source", r.source]] as const)
+        if (/[\w/.-]+\.(tsx?|rs):\d/.test(text)) bad.push(`${r.id}: its ${field} cites a line number`);
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it("names the DEV gate in every devOnly row's needle and `e.code ===` in every matchesOn-code row's", () => {
+    for (const r of MATRIX.filter((x) => x.devOnly)) expect(r.source, r.id).toContain("import.meta.env.DEV");
+    for (const r of MATRIX.filter((x) => x.matchesOn === "code")) expect(r.source, r.id).toContain("e.code ===");
+  });
+
+  it("has a row in docs/mobile/ipad-parity.md for every matrix id, and for every behaviour §7 lists", () => {
+    const rowOf = (id: string) => DOC.split("\n").find((l) => l.startsWith("| ") && l.includes(`\`${id}\``));
+    expect(MATRIX.filter((r) => !rowOf(r.id)).map((r) => r.id)).toEqual([]);
+    const BEHAVIOURS = [
+      "trackpad-pinch", "finger-pinch-behind-an-ask", "globe-delete", "ctrl-enter", "edit-menu-biu", "edit-menu-lists-indent", "edit-menu-font-size",
+      "three-finger-undo", "shake", "dictation-lone-newline", "dictation-mixed-newline", "text-replacement", "smart-punctuation", "autocorrect",
+      "auto-capitalisation", "double-space-period", "math-results", "click-caret", "tap-caret", "arrows-across-rows", "caret-moves", "shortcuts-bar",
+      "hold-cmd-list", "menu-bar-undo-redo", "in-app-menu-keys", "key-repeat", "typing-burst",
+    ];
+    expect(BEHAVIOURS.filter((b) => !rowOf(`behaviour:${b}`))).toEqual([]);
+    // Every matrix row's desktop cell says which of the three it is (§7).
+    for (const r of MATRIX) expect(rowOf(r.id), r.id).toMatch(/\| (measured|unmeasured|DEV only|not judged)\b/);
+  });
+
+  it("commits, as docs/mobile/ipad-parity.sim.json, a GREEN run with every group gating — evidence, never an oracle", () => {
+    expect(SIM.schema).toBe(1);
+    expect([...SIM.run.gating].sort()).toEqual([...GROUPS].sort());
+    expect(Object.fromEntries(GROUPS.map((g) => [g, SIM.groups[g]]))).toEqual(Object.fromEntries(GROUPS.map((g) => [g, "pass"])));
+    // The parity doc cites the run it was filled from.
+    expect(DOC).toContain(SIM.run.evidence);
   });
 });
 

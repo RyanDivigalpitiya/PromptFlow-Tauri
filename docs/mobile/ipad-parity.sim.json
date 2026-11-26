@@ -1,0 +1,2874 @@
+{
+ "schema": 1,
+ "_doc": "The latest GREEN Phase 3 simulator check (scripts/sim-phase3-check.sh), copied in at step 3.5 (design-p3 §7) — EVIDENCE, never an oracle: nothing reads it to judge a run (the judge's inputs are ipad-parity.expect.json and ipad-parity.desktop.json). docs/mobile/ipad-parity.md's simulator column is filled from it. Node ids are the harness's throwaway store's.",
+ "run": {
+  "evidence": "target/sim-phase3-check/20261126-162055",
+  "sha": "4800305+C10 working tree",
+  "app": "c10/PromptFlow.app",
+  "simulator": "90246A0F-7BF0-4713-A9A5-B542E2FFD926 (iPad Pro 13-inch (M5), iOS 26.5)",
+  "store": "pf3-20261126-162055.sqlite",
+  "gating": [
+   "launch",
+   "assistant",
+   "menu",
+   "keys:editor",
+   "keys:blurred",
+   "keys:sheet",
+   "actions",
+   "format",
+   "history",
+   "typing",
+   "deletes",
+   "moves",
+   "clipboard",
+   "caret"
+  ],
+  "steps": "launch,first-focus,menu,keys,effects,shots",
+  "date": "Thu Nov 26 16:20:55 EST 2026"
+ },
+ "groups": {
+  "launch": "pass",
+  "menu": "pass",
+  "keys:editor": "pass",
+  "keys:blurred": "pass",
+  "keys:sheet": "pass",
+  "assistant": "pass",
+  "deletes": "pass",
+  "moves": "pass",
+  "typing": "pass",
+  "actions": "pass",
+  "format": "pass",
+  "history": "pass",
+  "caret": "pass",
+  "clipboard": "pass"
+ },
+ "install": "class=wry::wkwebview::class::wry_web_view::WryWebView0.57.2 belt=6/6 command=ok pinch=ok undo=ok internal=capped(WKNSUndoManager) shake=off assistant=ok(PFEmptyAssistantItem_UISystemDefaultTextInputAssistantItem)",
+ "menu": {
+  "built": "main menu built: undo/redo replaced; view commands inserted at the start of View (10)",
+  "keys": [
+   {
+    "action": "orderFrontPreferencesPanel:",
+    "input": "002C",
+    "flags": 1048576,
+    "title": "PromptFlow Settings…"
+   },
+   {
+    "action": "performClose:",
+    "input": "0077",
+    "flags": 1048576,
+    "title": "Close"
+   },
+   {
+    "action": "print:",
+    "input": "0070",
+    "flags": 1048576,
+    "title": "Print"
+   },
+   {
+    "action": "cut:",
+    "input": "0078",
+    "flags": 1048576,
+    "title": "Cut"
+   },
+   {
+    "action": "copy:",
+    "input": "0063",
+    "flags": 1048576,
+    "title": "Copy"
+   },
+   {
+    "action": "paste:",
+    "input": "0076",
+    "flags": 1048576,
+    "title": "Paste"
+   },
+   {
+    "action": "pasteAndMatchStyle:",
+    "input": "0076",
+    "flags": 1703936,
+    "title": "Paste and Match Style"
+   },
+   {
+    "action": "selectAll:",
+    "input": "0061",
+    "flags": 1048576,
+    "title": "Select All"
+   },
+   {
+    "action": "pfNativeCommand:",
+    "input": "003D",
+    "flags": 1048576,
+    "title": "Increase Text Size"
+   },
+   {
+    "action": "pfNativeCommand:",
+    "input": "002D",
+    "flags": 1048576,
+    "title": "Decrease Text Size"
+   },
+   {
+    "action": "pfNativeCommand:",
+    "input": "0030",
+    "flags": 1048576,
+    "title": "Actual Text Size"
+   },
+   {
+    "action": "pfNativeCommand:",
+    "input": "005B",
+    "flags": 1048576,
+    "title": "Back"
+   },
+   {
+    "action": "pfNativeCommand:",
+    "input": "005D",
+    "flags": 1048576,
+    "title": "Forward"
+   },
+   {
+    "action": "pfNativeCommand:",
+    "input": "0065",
+    "flags": 1048576,
+    "title": "Collapse"
+   },
+   {
+    "action": "pfNativeCommand:",
+    "input": "0064",
+    "flags": 1048576,
+    "title": "Expand"
+   },
+   {
+    "action": "pfNativeCommand:",
+    "input": "0065",
+    "flags": 1179648,
+    "title": "Collapse All"
+   },
+   {
+    "action": "pfNativeCommand:",
+    "input": "0064",
+    "flags": 1179648,
+    "title": "Expand All"
+   },
+   {
+    "action": "pfNativeCommand:",
+    "input": "0066",
+    "flags": 655360,
+    "title": "Focus Pane"
+   },
+   {
+    "action": "toggleSidebar:",
+    "input": "0073",
+    "flags": 1310720,
+    "title": "Show Sidebar"
+   },
+   {
+    "action": "toggleInspector:",
+    "input": "0069",
+    "flags": 1310720,
+    "title": "Show Inspector"
+   },
+   {
+    "action": "showHelp:",
+    "input": "003F",
+    "flags": 1048576,
+    "title": ""
+   }
+  ]
+ },
+ "keys": {
+  "editor": {
+   "⌘KeyB": {
+    "combo": "cmd+b",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "b",
+    "verdict": "pass"
+   },
+   "⌘KeyI": {
+    "combo": "cmd+i",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "i",
+    "verdict": "pass"
+   },
+   "⌘KeyU": {
+    "combo": "cmd+u",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "u",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyC": {
+    "combo": "cmd+shift+c",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "c",
+    "verdict": "pass"
+   },
+   "⌘Digit1": {
+    "combo": "cmd+1",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "1",
+    "verdict": "pass"
+   },
+   "⌘Digit2": {
+    "combo": "cmd+2",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "2",
+    "verdict": "pass"
+   },
+   "⌘Digit3": {
+    "combo": "cmd+3",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "3",
+    "verdict": "pass"
+   },
+   "⌘Digit4": {
+    "combo": "cmd+4",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "4",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyF": {
+    "combo": "cmd+shift+f",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "f",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyN": {
+    "combo": "cmd+shift+n",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "n",
+    "verdict": "pass"
+   },
+   "⌥ArrowUp": {
+    "combo": "alt+up",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "ArrowUp",
+    "verdict": "pass"
+   },
+   "⌥ArrowDown": {
+    "combo": "alt+down",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "ArrowDown",
+    "verdict": "pass"
+   },
+   "⌘ArrowUp": {
+    "combo": "cmd+up",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "ArrowUp",
+    "verdict": "pass"
+   },
+   "⌘ArrowDown": {
+    "combo": "cmd+down",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "ArrowDown",
+    "verdict": "pass"
+   },
+   "Escape": {
+    "combo": "escape",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Escape",
+    "verdict": "pass"
+   },
+   "Enter": {
+    "combo": "enter",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass"
+   },
+   "⇧Enter": {
+    "combo": "shift+enter",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass"
+   },
+   "⌥Enter": {
+    "combo": "alt+enter",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass"
+   },
+   "⌘Enter": {
+    "combo": "cmd+enter",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass"
+   },
+   "Tab": {
+    "combo": "tab",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Tab",
+    "verdict": "pass"
+   },
+   "⇧Tab": {
+    "combo": "shift+tab",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Tab",
+    "verdict": "pass"
+   },
+   "Backspace": {
+    "combo": "backspace",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "Backspace",
+    "verdict": "pass"
+   },
+   "⌥Backspace": {
+    "combo": "alt+backspace",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Backspace",
+    "verdict": "pass"
+   },
+   "⌘Backspace": {
+    "combo": "cmd+backspace",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Backspace",
+    "verdict": "pass"
+   },
+   "Delete": {
+    "combo": "delete",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "Delete",
+    "verdict": "pass"
+   },
+   "⌥Delete": {
+    "combo": "alt+delete",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Delete",
+    "verdict": "pass"
+   },
+   "⌘Delete": {
+    "combo": "cmd+delete",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Delete",
+    "verdict": "pass"
+   },
+   "⌃KeyH": {
+    "combo": "ctrl+h",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "h",
+    "verdict": "pass"
+   },
+   "⌃KeyD": {
+    "combo": "ctrl+d",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "d",
+    "verdict": "pass"
+   },
+   "ArrowUp": {
+    "combo": "up",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "ArrowUp",
+    "verdict": "pass"
+   },
+   "ArrowDown": {
+    "combo": "down",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "ArrowDown",
+    "verdict": "pass"
+   },
+   "⇧ArrowUp": {
+    "combo": "shift+up",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "ArrowUp",
+    "verdict": "pass"
+   },
+   "⇧ArrowDown": {
+    "combo": "shift+down",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "ArrowDown",
+    "verdict": "pass"
+   },
+   "⇧Quote": {
+    "combo": "shift+'",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "\"",
+    "verdict": "pass"
+   },
+   "Quote": {
+    "combo": "'",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "'",
+    "verdict": "pass"
+   },
+   "Backquote": {
+    "combo": "`",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "`",
+    "verdict": "pass"
+   },
+   "⇧Digit9": {
+    "combo": "shift+9",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "(",
+    "verdict": "pass"
+   },
+   "BracketLeft": {
+    "combo": "[",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "[",
+    "verdict": "pass"
+   },
+   "⇧BracketLeft": {
+    "combo": "shift+[",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "{",
+    "verdict": "pass"
+   },
+   "⌘⇧Digit1": {
+    "combo": "cmd+shift+1",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "1",
+    "verdict": "pass"
+   },
+   "⌘⇧Digit2": {
+    "combo": "cmd+shift+2",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "2",
+    "verdict": "pass"
+   },
+   "KeyA": {
+    "combo": "a",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "a",
+    "verdict": "pass"
+   },
+   "⌘KeyC": {
+    "combo": "cmd+c",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "c",
+    "verdict": "pass"
+   },
+   "⌥⇧KeyF": {
+    "combo": "alt+shift+f",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Ï",
+    "verdict": "pass"
+   },
+   "⌘Equal": {
+    "combo": "cmd+=",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "editor",
+    "key": "=",
+    "verdict": "pass"
+   },
+   "⌘NumpadAdd": {
+    "combo": "cmd+numpadadd",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "+",
+    "verdict": "pass"
+   },
+   "⌘Minus": {
+    "combo": "cmd+-",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "editor",
+    "key": "-",
+    "verdict": "pass"
+   },
+   "⌘Digit0": {
+    "combo": "cmd+0",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "editor",
+    "key": "0",
+    "verdict": "pass"
+   },
+   "⌘BracketLeft": {
+    "combo": "cmd+[",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "editor",
+    "key": "[",
+    "verdict": "pass"
+   },
+   "⌘BracketRight": {
+    "combo": "cmd+]",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "editor",
+    "key": "]",
+    "verdict": "pass"
+   },
+   "⌘KeyE": {
+    "combo": "cmd+e",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "editor",
+    "key": "e",
+    "verdict": "pass"
+   },
+   "⌘KeyD": {
+    "combo": "cmd+d",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "editor",
+    "key": "d",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyE": {
+    "combo": "cmd+shift+e",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "editor",
+    "key": "e",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyD": {
+    "combo": "cmd+shift+d",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "editor",
+    "key": "d",
+    "verdict": "pass"
+   },
+   "⌘KeyZ": {
+    "combo": "cmd+z",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "z",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyZ": {
+    "combo": "cmd+shift+z",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "z",
+    "verdict": "pass"
+   },
+   "⌘⌃⇧Digit7": {
+    "combo": "cmd+ctrl+shift+7",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "&",
+    "verdict": "pass"
+   },
+   "⌘⌃⇧Digit8": {
+    "combo": "cmd+ctrl+shift+8",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "*",
+    "verdict": "pass"
+   },
+   "⌘⇧BracketLeft": {
+    "combo": "cmd+shift+[",
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "exempt",
+    "note": "simulator-only loss, arrived 0× (arrived at gate 1; re-check at gate 3; docs/mobile/phase3/simulator-lost.md)"
+   },
+   "⌘⇧BracketRight": {
+    "combo": "cmd+shift+]",
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "exempt",
+    "note": "simulator-only loss, arrived 0× (arrived at gate 1; re-check at gate 3; docs/mobile/phase3/simulator-lost.md)"
+   },
+   "⌘KeyS": {
+    "combo": "cmd+s",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "s",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyS": {
+    "combo": "cmd+shift+s",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "s",
+    "verdict": "pass"
+   },
+   "⌘⇧Enter": {
+    "combo": "cmd+shift+enter",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass"
+   },
+   "⌘KeyN": {
+    "combo": "cmd+n",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "n",
+    "verdict": "pass"
+   },
+   "⌘KeyX": {
+    "combo": "cmd+x",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "x",
+    "verdict": "pass"
+   },
+   "⌘KeyV": {
+    "combo": "cmd+v",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "v",
+    "verdict": "pass"
+   },
+   "⌘KeyA": {
+    "combo": "cmd+a",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "a",
+    "verdict": "pass"
+   },
+   "⌃Enter": {
+    "combo": "ctrl+enter",
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "pass"
+   },
+   "⌘⇧Digit3": {
+    "combo": "cmd+shift+3",
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "pass"
+   },
+   "⌘⇧Digit4": {
+    "combo": "cmd+shift+4",
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "pass"
+   }
+  },
+  "blurred": {
+   "⌘KeyB": {
+    "combo": "cmd+b",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "b",
+    "verdict": "pass"
+   },
+   "⌘KeyI": {
+    "combo": "cmd+i",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "i",
+    "verdict": "pass"
+   },
+   "⌘KeyU": {
+    "combo": "cmd+u",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "u",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyC": {
+    "combo": "cmd+shift+c",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "c",
+    "verdict": "pass"
+   },
+   "⌘Digit1": {
+    "combo": "cmd+1",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "1",
+    "verdict": "pass"
+   },
+   "⌘Digit2": {
+    "combo": "cmd+2",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "2",
+    "verdict": "pass"
+   },
+   "⌘Digit3": {
+    "combo": "cmd+3",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "3",
+    "verdict": "pass"
+   },
+   "⌘Digit4": {
+    "combo": "cmd+4",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "4",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyF": {
+    "combo": "cmd+shift+f",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "f",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyN": {
+    "combo": "cmd+shift+n",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "n",
+    "verdict": "pass"
+   },
+   "⌥ArrowUp": {
+    "combo": "alt+up",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "ArrowUp",
+    "verdict": "pass"
+   },
+   "⌥ArrowDown": {
+    "combo": "alt+down",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "ArrowDown",
+    "verdict": "pass"
+   },
+   "⌘ArrowUp": {
+    "combo": "cmd+up",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "ArrowUp",
+    "verdict": "pass"
+   },
+   "⌘ArrowDown": {
+    "combo": "cmd+down",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "ArrowDown",
+    "verdict": "pass"
+   },
+   "Escape": {
+    "combo": "escape",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "Escape",
+    "verdict": "pass"
+   },
+   "Enter": {
+    "combo": "enter",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "Enter",
+    "verdict": "pass"
+   },
+   "⇧Enter": {
+    "combo": "shift+enter",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "Enter",
+    "verdict": "pass"
+   },
+   "⌥Enter": {
+    "combo": "alt+enter",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "Enter",
+    "verdict": "pass"
+   },
+   "⌘Enter": {
+    "combo": "cmd+enter",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "Enter",
+    "verdict": "pass"
+   },
+   "Tab": {
+    "combo": "tab",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "Tab",
+    "verdict": "pass"
+   },
+   "⇧Tab": {
+    "combo": "shift+tab",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "Tab",
+    "verdict": "pass"
+   },
+   "Backspace": {
+    "combo": "backspace",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "Backspace",
+    "verdict": "pass"
+   },
+   "⌥Backspace": {
+    "combo": "alt+backspace",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "Backspace",
+    "verdict": "pass"
+   },
+   "⌘Backspace": {
+    "combo": "cmd+backspace",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "Backspace",
+    "verdict": "pass"
+   },
+   "Delete": {
+    "combo": "delete",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "Delete",
+    "verdict": "pass"
+   },
+   "⌥Delete": {
+    "combo": "alt+delete",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "Delete",
+    "verdict": "pass"
+   },
+   "⌘Delete": {
+    "combo": "cmd+delete",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "Delete",
+    "verdict": "pass"
+   },
+   "⌃KeyH": {
+    "combo": "ctrl+h",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "h",
+    "verdict": "pass"
+   },
+   "⌃KeyD": {
+    "combo": "ctrl+d",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "d",
+    "verdict": "pass"
+   },
+   "ArrowUp": {
+    "combo": "up",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "ArrowUp",
+    "verdict": "pass"
+   },
+   "ArrowDown": {
+    "combo": "down",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "ArrowDown",
+    "verdict": "pass"
+   },
+   "⇧ArrowUp": {
+    "combo": "shift+up",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "ArrowUp",
+    "verdict": "pass"
+   },
+   "⇧ArrowDown": {
+    "combo": "shift+down",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "ArrowDown",
+    "verdict": "pass"
+   },
+   "⇧Quote": {
+    "combo": "shift+'",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "\"",
+    "verdict": "pass"
+   },
+   "Quote": {
+    "combo": "'",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "'",
+    "verdict": "pass"
+   },
+   "Backquote": {
+    "combo": "`",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "`",
+    "verdict": "pass"
+   },
+   "⇧Digit9": {
+    "combo": "shift+9",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "(",
+    "verdict": "pass"
+   },
+   "BracketLeft": {
+    "combo": "[",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "[",
+    "verdict": "pass"
+   },
+   "⇧BracketLeft": {
+    "combo": "shift+[",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "{",
+    "verdict": "pass"
+   },
+   "⌘⇧Digit1": {
+    "combo": "cmd+shift+1",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "1",
+    "verdict": "pass"
+   },
+   "⌘⇧Digit2": {
+    "combo": "cmd+shift+2",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "2",
+    "verdict": "pass"
+   },
+   "KeyA": {
+    "combo": "a",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "a",
+    "verdict": "pass"
+   },
+   "⌘KeyC": {
+    "combo": "cmd+c",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "c",
+    "verdict": "pass"
+   },
+   "⌥⇧KeyF": {
+    "combo": "alt+shift+f",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "body",
+    "key": "Ï",
+    "verdict": "pass"
+   },
+   "⌘Equal": {
+    "combo": "cmd+=",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "body",
+    "key": "=",
+    "verdict": "pass"
+   },
+   "⌘NumpadAdd": {
+    "combo": "cmd+numpadadd",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "body",
+    "key": "+",
+    "verdict": "pass"
+   },
+   "⌘Minus": {
+    "combo": "cmd+-",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "body",
+    "key": "-",
+    "verdict": "pass"
+   },
+   "⌘Digit0": {
+    "combo": "cmd+0",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "body",
+    "key": "0",
+    "verdict": "pass"
+   },
+   "⌘BracketLeft": {
+    "combo": "cmd+[",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "body",
+    "key": "[",
+    "verdict": "pass"
+   },
+   "⌘BracketRight": {
+    "combo": "cmd+]",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "body",
+    "key": "]",
+    "verdict": "pass"
+   },
+   "⌘KeyE": {
+    "combo": "cmd+e",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "body",
+    "key": "e",
+    "verdict": "pass"
+   },
+   "⌘KeyD": {
+    "combo": "cmd+d",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "body",
+    "key": "d",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyE": {
+    "combo": "cmd+shift+e",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "body",
+    "key": "e",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyD": {
+    "combo": "cmd+shift+d",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "body",
+    "key": "d",
+    "verdict": "pass"
+   },
+   "⌘KeyZ": {
+    "combo": "cmd+z",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "body",
+    "key": "z",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyZ": {
+    "combo": "cmd+shift+z",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "body",
+    "key": "z",
+    "verdict": "pass"
+   },
+   "⌘⌃⇧Digit7": {
+    "combo": "cmd+ctrl+shift+7",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "&",
+    "verdict": "pass"
+   },
+   "⌘⌃⇧Digit8": {
+    "combo": "cmd+ctrl+shift+8",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "*",
+    "verdict": "pass"
+   },
+   "⌘⇧BracketLeft": {
+    "combo": "cmd+shift+[",
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "exempt",
+    "note": "simulator-only loss, arrived 0× (arrived at gate 1; re-check at gate 3; docs/mobile/phase3/simulator-lost.md)"
+   },
+   "⌘⇧BracketRight": {
+    "combo": "cmd+shift+]",
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "exempt",
+    "note": "simulator-only loss, arrived 0× (arrived at gate 1; re-check at gate 3; docs/mobile/phase3/simulator-lost.md)"
+   },
+   "⌘KeyS": {
+    "combo": "cmd+s",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "s",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyS": {
+    "combo": "cmd+shift+s",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "s",
+    "verdict": "pass"
+   },
+   "⌘⇧Enter": {
+    "combo": "cmd+shift+enter",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "Enter",
+    "verdict": "pass"
+   },
+   "⌘KeyN": {
+    "combo": "cmd+n",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "n",
+    "verdict": "pass"
+   },
+   "⌘KeyX": {
+    "combo": "cmd+x",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "x",
+    "verdict": "pass"
+   },
+   "⌘KeyV": {
+    "combo": "cmd+v",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "v",
+    "verdict": "pass"
+   },
+   "⌘KeyA": {
+    "combo": "cmd+a",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "body",
+    "key": "a",
+    "verdict": "pass"
+   },
+   "⌃Enter": {
+    "combo": "ctrl+enter",
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "pass"
+   },
+   "⌘⇧Digit3": {
+    "combo": "cmd+shift+3",
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "pass"
+   },
+   "⌘⇧Digit4": {
+    "combo": "cmd+shift+4",
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "pass"
+   }
+  },
+  "sheet": {
+   "⌘KeyB": {
+    "combo": "cmd+b",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "b",
+    "verdict": "pass"
+   },
+   "⌘KeyI": {
+    "combo": "cmd+i",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "i",
+    "verdict": "pass"
+   },
+   "⌘KeyU": {
+    "combo": "cmd+u",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "u",
+    "verdict": "pass"
+   },
+   "Escape": {
+    "combo": "escape",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Escape",
+    "verdict": "pass"
+   },
+   "Enter": {
+    "combo": "enter",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass"
+   },
+   "⇧Enter": {
+    "combo": "shift+enter",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass"
+   },
+   "⌥Enter": {
+    "combo": "alt+enter",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass"
+   },
+   "⌘Enter": {
+    "combo": "cmd+enter",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass"
+   },
+   "Tab": {
+    "combo": "tab",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Tab",
+    "verdict": "pass"
+   },
+   "⇧Tab": {
+    "combo": "shift+tab",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Tab",
+    "verdict": "pass"
+   },
+   "Backspace": {
+    "combo": "backspace",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "Backspace",
+    "verdict": "pass"
+   },
+   "⌥Backspace": {
+    "combo": "alt+backspace",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Backspace",
+    "verdict": "pass"
+   },
+   "⌘Backspace": {
+    "combo": "cmd+backspace",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Backspace",
+    "verdict": "pass"
+   },
+   "Delete": {
+    "combo": "delete",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "Delete",
+    "verdict": "pass"
+   },
+   "⌥Delete": {
+    "combo": "alt+delete",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Delete",
+    "verdict": "pass"
+   },
+   "⌘Delete": {
+    "combo": "cmd+delete",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Delete",
+    "verdict": "pass"
+   },
+   "⌃KeyH": {
+    "combo": "ctrl+h",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "h",
+    "verdict": "pass"
+   },
+   "⌃KeyD": {
+    "combo": "ctrl+d",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "d",
+    "verdict": "pass"
+   },
+   "⇧Quote": {
+    "combo": "shift+'",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "\"",
+    "verdict": "pass"
+   },
+   "Quote": {
+    "combo": "'",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "'",
+    "verdict": "pass"
+   },
+   "Backquote": {
+    "combo": "`",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "`",
+    "verdict": "pass"
+   },
+   "⇧Digit9": {
+    "combo": "shift+9",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "(",
+    "verdict": "pass"
+   },
+   "BracketLeft": {
+    "combo": "[",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "[",
+    "verdict": "pass"
+   },
+   "⇧BracketLeft": {
+    "combo": "shift+[",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "{",
+    "verdict": "pass"
+   },
+   "KeyA": {
+    "combo": "a",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "a",
+    "verdict": "pass"
+   },
+   "⌥⇧KeyF": {
+    "combo": "alt+shift+f",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "Ï",
+    "verdict": "pass",
+    "body": "abcÏ"
+   },
+   "⌘Equal": {
+    "combo": "cmd+=",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "editor",
+    "key": "=",
+    "verdict": "pass"
+   },
+   "⌘NumpadAdd": {
+    "combo": "cmd+numpadadd",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "+",
+    "verdict": "pass"
+   },
+   "⌘Minus": {
+    "combo": "cmd+-",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "editor",
+    "key": "-",
+    "verdict": "pass"
+   },
+   "⌘Digit0": {
+    "combo": "cmd+0",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "editor",
+    "key": "0",
+    "verdict": "pass"
+   },
+   "⌘BracketLeft": {
+    "combo": "cmd+[",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": false,
+    "target": "editor",
+    "key": "[",
+    "verdict": "pass"
+   },
+   "⌘BracketRight": {
+    "combo": "cmd+]",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": false,
+    "target": "editor",
+    "key": "]",
+    "verdict": "pass"
+   },
+   "⌘KeyE": {
+    "combo": "cmd+e",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": false,
+    "target": "editor",
+    "key": "e",
+    "verdict": "pass"
+   },
+   "⌘KeyD": {
+    "combo": "cmd+d",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": false,
+    "target": "editor",
+    "key": "d",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyE": {
+    "combo": "cmd+shift+e",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": false,
+    "target": "editor",
+    "key": "e",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyD": {
+    "combo": "cmd+shift+d",
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": false,
+    "target": "editor",
+    "key": "d",
+    "verdict": "pass"
+   },
+   "⌘KeyZ": {
+    "combo": "cmd+z",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "z",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyZ": {
+    "combo": "cmd+shift+z",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "z",
+    "verdict": "pass"
+   },
+   "⌘⌃⇧Digit7": {
+    "combo": "cmd+ctrl+shift+7",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "&",
+    "verdict": "pass"
+   },
+   "⌘⌃⇧Digit8": {
+    "combo": "cmd+ctrl+shift+8",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": false,
+    "target": "editor",
+    "key": "*",
+    "verdict": "pass"
+   },
+   "⌘⇧BracketLeft": {
+    "combo": "cmd+shift+[",
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "exempt",
+    "note": "simulator-only loss, arrived 0× (arrived at gate 1; re-check at gate 3; docs/mobile/phase3/simulator-lost.md)"
+   },
+   "⌘⇧BracketRight": {
+    "combo": "cmd+shift+]",
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "exempt",
+    "note": "simulator-only loss, arrived 0× (arrived at gate 1; re-check at gate 3; docs/mobile/phase3/simulator-lost.md)"
+   },
+   "⌘KeyS": {
+    "combo": "cmd+s",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "s",
+    "verdict": "pass"
+   },
+   "⌘⇧KeyS": {
+    "combo": "cmd+shift+s",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "s",
+    "verdict": "pass"
+   },
+   "⌘⇧Enter": {
+    "combo": "cmd+shift+enter",
+    "arrived": true,
+    "count": 1,
+    "trusted": true,
+    "via": "native",
+    "prevented": true,
+    "target": "editor",
+    "key": "Enter",
+    "verdict": "pass"
+   },
+   "⌃Enter": {
+    "combo": "ctrl+enter",
+    "arrived": false,
+    "count": 0,
+    "trusted": null,
+    "via": null,
+    "prevented": null,
+    "target": null,
+    "key": null,
+    "verdict": "pass"
+   }
+  }
+ },
+ "effects": [
+  {
+   "group": "deletes",
+   "step": "del-word",
+   "verdict": "pass",
+   "text": "hello world ",
+   "sel": [
+    12,
+    12
+   ],
+   "want": {
+    "text": "hello world ",
+    "caret": [
+     12,
+     12
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-line",
+   "verdict": "pass",
+   "text": "",
+   "sel": [
+    0,
+    0
+   ],
+   "want": {
+    "text": "",
+    "caret": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-punct",
+   "verdict": "pass",
+   "text": "foo, ",
+   "sel": [
+    5,
+    5
+   ],
+   "want": {
+    "text": "foo, ",
+    "caret": [
+     5,
+     5
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-hyphen",
+   "verdict": "pass",
+   "text": "a-b ",
+   "sel": [
+    4,
+    4
+   ],
+   "want": {
+    "text": "a-b ",
+    "caret": [
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-accent",
+   "verdict": "pass",
+   "text": "héllo ",
+   "sel": [
+    6,
+    6
+   ],
+   "want": {
+    "text": "héllo ",
+    "caret": [
+     6,
+     6
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-emoji",
+   "verdict": "pass",
+   "text": "x ",
+   "sel": [
+    2,
+    2
+   ],
+   "want": {
+    "text": "x ",
+    "caret": [
+     2,
+     2
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-range",
+   "verdict": "pass",
+   "text": " world",
+   "sel": [
+    0,
+    0
+   ],
+   "want": {
+    "text": " world",
+    "caret": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-prompt-line",
+   "verdict": "pass",
+   "text": "line one\n",
+   "sel": [
+    9,
+    9
+   ],
+   "want": {
+    "text": "line one\n",
+    "caret": [
+     9,
+     9
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-md-inline",
+   "verdict": "pass",
+   "text": "- one\n- ",
+   "sel": [
+    8,
+    8
+   ],
+   "want": {
+    "text": "- one\n- ",
+    "caret": [
+     8,
+     8
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-md-cross",
+   "verdict": "pass",
+   "text": "- - two",
+   "sel": [
+    2,
+    2
+   ],
+   "want": {
+    "text": "- - two",
+    "caret": [
+     2,
+     2
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-fwd-ctrl-d",
+   "verdict": "pass",
+   "text": "ac",
+   "sel": [
+    1,
+    1
+   ],
+   "want": {
+    "text": "ac",
+    "caret": [
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "group": "moves",
+   "step": "mv-word",
+   "verdict": "pass",
+   "text": "one two three",
+   "sel": [
+    8,
+    8
+   ],
+   "want": {
+    "text": "one two three",
+    "caret": [
+     8,
+     8
+    ]
+   }
+  },
+  {
+   "group": "moves",
+   "step": "mv-line",
+   "verdict": "pass",
+   "text": "one two three",
+   "sel": [
+    0,
+    0
+   ],
+   "want": {
+    "text": "one two three",
+    "caret": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "group": "moves",
+   "step": "mv-word-extend",
+   "verdict": "pass",
+   "text": "one two three",
+   "sel": [
+    8,
+    13
+   ],
+   "want": {
+    "text": "one two three",
+    "caret": [
+     8,
+     13
+    ]
+   }
+  },
+  {
+   "group": "moves",
+   "step": "mv-top",
+   "verdict": "pass",
+   "text": "a\nb",
+   "sel": [
+    0,
+    0
+   ],
+   "want": {
+    "text": "a\nb",
+    "caret": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "group": "typing",
+   "step": "type-smart",
+   "verdict": "pass",
+   "text": "\"hi\" it's -- ...",
+   "sel": [
+    16,
+    16
+   ],
+   "want": "\"hi\" it's -- ...",
+   "substituted": false,
+   "replacement": false
+  },
+  {
+   "group": "typing",
+   "step": "type-teh",
+   "verdict": "pass",
+   "text": "teh ",
+   "sel": [
+    4,
+    4
+   ],
+   "want": "teh ",
+   "substituted": false,
+   "replacement": false
+  },
+  {
+   "group": "typing",
+   "step": "type-a",
+   "verdict": "pass",
+   "text": "a",
+   "sel": [
+    1,
+    1
+   ],
+   "want": "a",
+   "substituted": false,
+   "replacement": false
+  },
+  {
+   "group": "typing",
+   "step": "type-burst",
+   "verdict": "pass",
+   "text": "The quick brown fox jumps over 13 lazy dogs; then (maybe) 42 more: x=y+z! Is it? [yes] {no} <ok> @home #tag $5 %10 ^up &and *star _under |pipe ~tilde a/b\\c. Zebras 7 8 9 and QUICK words, done. more pl",
+   "sel": [
+    200,
+    200
+   ],
+   "want": "The quick brown fox jumps over 13 lazy dogs; then (maybe) 42 more: x=y+z! Is it? [yes] {no} <ok> @home #tag $5 %10 ^up &and *star _under |pipe ~tilde a/b\\c. Zebras 7 8 9 and QUICK words, done. more pl",
+   "substituted": false,
+   "replacement": false
+  },
+  {
+   "group": "actions",
+   "step": "increaseSize: nil → a bridged ⌘= via action, font +1, the belt's trace",
+   "verdict": "pass",
+   "sent": true,
+   "error": null,
+   "keydowns": [
+    "action"
+   ],
+   "font": [
+    14,
+    15
+   ]
+  },
+  {
+   "group": "actions",
+   "step": "decreaseSize: nil → font back",
+   "verdict": "pass",
+   "sent": true,
+   "font": 14
+  },
+  {
+   "group": "actions",
+   "step": "alignLeft: UIKeyCommand → swallowed: no keydown, no beforeinput, the belt's trace",
+   "verdict": "pass",
+   "sent": true,
+   "error": null,
+   "keydowns": 0,
+   "beforeinput": []
+  },
+  {
+   "group": "actions",
+   "step": "alignLeft: nil → swallowed: no keydown, no beforeinput, the belt's trace",
+   "verdict": "pass",
+   "sent": true,
+   "error": null,
+   "keydowns": 0,
+   "beforeinput": []
+  },
+  {
+   "group": "actions",
+   "step": "alignCenter: nil → swallowed: no keydown, no beforeinput, the belt's trace",
+   "verdict": "pass",
+   "sent": true,
+   "error": null,
+   "keydowns": 0,
+   "beforeinput": []
+  },
+  {
+   "group": "actions",
+   "step": "pfNativeCommand: from the text-bigger command → a bridged ⌘= via menu, font +1",
+   "verdict": "pass",
+   "sent": true,
+   "error": null,
+   "keydowns": [
+    "menu"
+   ],
+   "font": 15
+  },
+  {
+   "group": "actions",
+   "step": "pfNativeCommand: nil sender → nothing sent to the page, and the app is still alive",
+   "verdict": "pass",
+   "sent": true,
+   "error": null,
+   "keydowns": 0,
+   "alive": true
+  },
+  {
+   "group": "actions",
+   "step": "pfNativeCommand: object sender → nothing sent to the page, and the app is still alive",
+   "verdict": "pass",
+   "sent": true,
+   "error": null,
+   "keydowns": 0,
+   "alive": true
+  },
+  {
+   "group": "format",
+   "step": "toggleBold: nil → the store's bold ranges [0,5], the beforeinput claimed",
+   "verdict": "pass",
+   "sent": true,
+   "error": null,
+   "ranges": [
+    0,
+    5
+   ],
+   "beforeinput": [
+    [
+     "formatBold",
+     true
+    ]
+   ]
+  },
+  {
+   "group": "format",
+   "step": "toggleItalic: nil → the store's italic ranges [0,5], the beforeinput claimed",
+   "verdict": "pass",
+   "sent": true,
+   "error": null,
+   "ranges": [
+    0,
+    5
+   ],
+   "beforeinput": [
+    [
+     "formatItalic",
+     true
+    ]
+   ]
+  },
+  {
+   "group": "format",
+   "step": "toggleUnderline: nil → the store's underline ranges [0,5], the beforeinput claimed",
+   "verdict": "pass",
+   "sent": true,
+   "error": null,
+   "ranges": [
+    0,
+    5
+   ],
+   "beforeinput": [
+    [
+     "formatUnderline",
+     true
+    ]
+   ]
+  },
+  {
+   "group": "history",
+   "step": "undo: nil → ONE bridged ⌘Z via undo; the store text back to the pre-edit dump's",
+   "verdict": "pass",
+   "sent": true,
+   "error": null,
+   "keydowns": [
+    "undo"
+   ],
+   "text": "undo me",
+   "pre": "undo me",
+   "gap": 2797
+  },
+  {
+   "group": "history",
+   "step": "redo: nil → ONE bridged ⇧⌘Z via undo; the store text back to the post-edit dump's",
+   "verdict": "pass",
+   "sent": true,
+   "error": null,
+   "keydowns": [
+    "undo"
+   ],
+   "text": "undo mex",
+   "post": "undo mex"
+  },
+  {
+   "group": "history",
+   "step": "F6 (WebKit's own undo) → ONE bridged ⌘Z via undo; the store text back to the pre-edit dump's",
+   "verdict": "pass",
+   "sent": true,
+   "keydowns": [
+    "undo"
+   ],
+   "text": "undo me",
+   "pre": "undo me",
+   "gap": 2839
+  },
+  {
+   "group": "caret",
+   "step": "↓ moves to the next row, ↑ comes back",
+   "verdict": "pass"
+  },
+  {
+   "group": "caret",
+   "step": "a MOUSE click on character k of a static row puts the caret there (k ± 1)",
+   "verdict": "pass",
+   "k": 9,
+   "sel": [
+    9,
+    9
+   ]
+  },
+  {
+   "group": "clipboard",
+   "step": "⇧⌘C puts the desktop's markdown on the pasteboard (never bridged)",
+   "verdict": "pass",
+   "pasteboard": "**hello**",
+   "want": "**hello**"
+  },
+  {
+   "group": "assistant",
+   "step": "late (after many focuses): vvh == ih and the item still moved with 0 / 0",
+   "verdict": "pass",
+   "vvh": 1324,
+   "ih": 1324,
+   "native": {
+    "assistant": {
+     "class": "PFEmptyAssistantItem_UISystemDefaultTextInputAssistantItem",
+     "leading": 0,
+     "movedFrom": "UISystemDefaultTextInputAssistantItem",
+     "trailing": 0
+    },
+    "internalUndo": {
+     "class": "WKNSUndoManager",
+     "levels": 1
+    },
+    "shakeToEdit": false,
+    "undoManager": "PFUndoManager"
+   }
+  }
+ ],
+ "firstFocus": [
+  {
+   "group": "assistant",
+   "step": "first focus: no shortcuts bar (vvh == ih), the item moved with 0 / 0 groups, and WebKit's write into it caught (n ≥ 1)",
+   "verdict": "pass",
+   "vvh": 1324,
+   "ih": 1324,
+   "native": {
+    "assistant": {
+     "class": "PFEmptyAssistantItem_UISystemDefaultTextInputAssistantItem",
+     "leading": 0,
+     "movedFrom": "UISystemDefaultTextInputAssistantItem",
+     "trailing": 0
+    },
+    "internalUndo": {
+     "class": "WKNSUndoManager",
+     "levels": 1
+    },
+    "shakeToEdit": false,
+    "undoManager": "PFUndoManager"
+   },
+   "writes": [
+    [
+     "leading",
+     1
+    ],
+    [
+     "trailing",
+     1
+    ]
+   ]
+  }
+ ],
+ "informational": {
+  "type-double-space": {
+   "text": "word. x",
+   "sel": [
+    7,
+    7
+   ],
+   "want": "word  x",
+   "substituted": false,
+   "replacement": true
+  },
+  "typing latency (keydown to paint, ms)": {
+   "n": 200,
+   "p50": 14.0
+  },
+  "type-omw": {
+   "text": "On my way! \n",
+   "sel": [
+    11,
+    11
+   ],
+   "want": "omw ",
+   "substituted": false,
+   "replacement": true
+  },
+  "type-math": {
+   "text": "12*3=",
+   "sel": [
+    5,
+    5
+   ],
+   "want": "12*3=",
+   "substituted": false,
+   "replacement": false
+  },
+  "type-math-spaced": {
+   "text": "x = 2+2=",
+   "sel": [
+    8,
+    8
+   ],
+   "want": "x = 2+2=",
+   "substituted": false,
+   "replacement": false
+  },
+  "finger tap on a static row": {
+   "focused_after_taps": 1,
+   "sel": [
+    9,
+    9
+   ],
+   "k": 9
+  },
+  "⌘= held 1.5 s (editor)": {
+   "keydowns": 13,
+   "repeats": 0,
+   "via": [
+    "menu"
+   ]
+  },
+  "⌘= held 1.5 s (blurred)": {
+   "keydowns": 13,
+   "repeats": 0,
+   "via": [
+    "menu"
+   ]
+  }
+ },
+ "calibration": {
+  "offset": [
+   0.0999999999999659,
+   32.04
+  ],
+  "homes": [
+   {
+    "a": [
+     516.0999999999997,
+     688.04
+    ],
+    "b": [
+     716.0999999999997,
+     488.04
+    ]
+   }
+  ]
+ }
+}
