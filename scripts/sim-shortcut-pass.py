@@ -33,7 +33,11 @@ signature that is not system-reserved arrives exactly once, at the context's tar
 DEV-only, unless a gating claim says otherwise; the reserved ones do not arrive; and in the
 sheet ⌥⇧F leaves the body `abcÏ`. ⌃Enter, ⌘⇧3 and ⌘⇧4 go LAST in each context, with a 3.5 s
 settle after ⌃Enter and then Escape: on iPadOS 26.5 ⌃Return opens the edit menu over an
-editable, which takes every key until it is dismissed (its "key blackout"). Groups: keys:editor, keys:blurred, keys:sheet; those in
+editable, which takes every key until it is dismissed (its "key blackout"). ⌘⇧4 takes a
+screenshot AND opens it in the system's full-screen Markup editor, which takes every later key
+(measured at C3a: every hook after the blurred context's ⌘⇧4 was lost, and the effects pass
+after it); so after ⌘⇧3 / ⌘⇧4 the pass looks at the screen and, when Markup is up, closes it
+with its ✕ (`markup_up`, `dismiss_markup`). Groups: keys:editor, keys:blurred, keys:sheet; those in
 --groups gate, the rest are judged and reported as record.
 
 Not sent: combinations that are SYSTEM shortcuts on iPadOS 26 and would take the app off
@@ -49,7 +53,7 @@ Exit codes: 0 every gating group passed; 1 a gating group failed; 2 INCONCLUSIVE
 could not trust its own context (or a rail refused) and no gating group failed. A record-only
 group never changes the exit code.
 """
-import json, os, plistlib, re, subprocess, sys, time
+import json, os, plistlib, re, struct, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUNDLE = "com.ryandiv.promptflow-mobile"
@@ -277,6 +281,60 @@ def context_ok(ctx, r):
     return None
 
 
+SHOTS = tempfile.mkdtemp(prefix="pf-shortcut-pass-")
+
+
+def box_luminance(bmp, rx, ry, r=12):
+    """The mean luminance of a (2r)² box centred on (rx, ry) of a 32-bit BMP as `sips` writes it
+    (BI_BITFIELDS, its masks in the header)."""
+    off = struct.unpack_from("<I", bmp, 10)[0]
+    w, h = struct.unpack_from("<ii", bmp, 18)
+    bpp, comp = struct.unpack_from("<HI", bmp, 28)
+    if bpp != 32:
+        return None
+    masks = struct.unpack_from("<III", bmp, 54) if comp == 3 else (0x00FF0000, 0x0000FF00, 0x000000FF)
+    shifts = [(m & -m).bit_length() - 1 for m in masks]
+    top_down = h < 0
+    h = abs(h)
+    cx, cy = int(rx * w), int(ry * h)
+    total, n = 0.0, 0
+    for y in range(max(0, cy - r), min(h, cy + r)):
+        row = y if top_down else h - 1 - y
+        for x in range(max(0, cx - r), min(w, cx + r)):
+            v = struct.unpack_from("<I", bmp, off + (row * w + x) * 4)[0]
+            rr, gg, bb = ((v & m) >> sh for m, sh in zip(masks, shifts))
+            total += 0.299 * rr + 0.587 * gg + 0.114 * bb
+            n += 1
+    return total / n if n else None
+
+
+def markup_up():
+    """Whether the system's screenshot Markup editor covers the screen: its solid ✓ button lights
+    the top-right corner (luminance > 120; the app's TopBar there is ≤ 63) while its glass ✕
+    greys the top-left (60–140; the app's ≈ 24, the home screen's ≈ 21). Calibrated on the C3a
+    run's shots and Phase 2's (`target/sim-shell-check/…`)."""
+    png, bmp = os.path.join(SHOTS, "screen.png"), os.path.join(SHOTS, "screen.bmp")
+    subprocess.run(["xcrun", "simctl", "io", udid, "screenshot", png], capture_output=True)
+    subprocess.run(["sips", "-s", "format", "bmp", png, "--out", bmp], capture_output=True)
+    try:
+        data = open(bmp, "rb").read()
+    except OSError:
+        return False
+    done, close = box_luminance(data, 0.968, 0.039), box_luminance(data, 0.030, 0.039)
+    return done is not None and close is not None and done > 120 and 60 < close < 140
+
+
+def dismiss_markup():
+    """Close the screenshot Markup editor with its ✕ when it is up (a tap; no key reaches it —
+    Escape does not close it). Answers whether it was up."""
+    if not markup_up():
+        return False
+    subprocess.run([simkeys, udid, "tap:0.030,0.039", "sleep:1500"], check=True)
+    if markup_up():
+        subprocess.run([simkeys, udid, "tap:0.030,0.039", "sleep:1500"], check=True)
+    return True
+
+
 def wait_for(since, pred, secs):
     end = time.time() + secs
     while True:
@@ -331,6 +389,10 @@ for ctx in ("editor", "blurred", "sheet"):
                 # it until dismissed — the "blackout". Escape closes it (or, with no menu up,
                 # reaches the page, which the next hook resets anyway).
                 subprocess.run([simkeys, udid, "escape", "sleep:500"], check=True)
+            else:
+                # ⌘⇧4 opens the screenshot in the system's Markup editor, over the app, and it
+                # takes every key after it: closed here, and the report says so.
+                p["markupClosed"] = dismiss_markup()
         else:
             wait_for(n1, lambda e: e.get("type") == "keydown" and e.get("sig") == k, 2.0)
             time.sleep(0.6)  # one more flush: a second delivery would land by now
