@@ -358,10 +358,11 @@ define_class!(
     unsafe impl UIGestureRecognizerDelegate for PinchBridge {
         /// Only a TRANSFORM event — a trackpad pinch, with indirect input on (Info.plist's
         /// `UIApplicationSupportsIndirectInputEvents`, pinned) — never touches: a finger pinch
-        /// stays with WebKit and its `gesture*` events (Phase 11.4's to tune).
+        /// stays with WebKit and its `gesture*` events (Phase 11.4's to tune). The rule is
+        /// `native_keys::pinch_receives`, which cargo pins.
         #[unsafe(method(gestureRecognizer:shouldReceiveEvent:))]
         fn should_receive_event(&self, _recognizer: &UIGestureRecognizer, event: &UIEvent) -> bool {
-            event.r#type() == UIEventType::Transform
+            native_keys::pinch_receives(event.r#type().0)
         }
 
         /// Never in the way of WebKit's own recognizers.
@@ -373,20 +374,25 @@ define_class!(
 
     impl PinchBridge {
         /// Began → `start`; Changed → `change` with the scale (cumulative from the start, as
-        /// WebKit's `gesturechange`); Ended, Cancelled or Failed → `end`.
+        /// WebKit's `gesturechange`); Ended, Cancelled or Failed → `end`
+        /// (`native_keys::pinch_phase`, which cargo pins).
         #[unsafe(method(pinch:))]
         fn pinch(&self, recognizer: &UIPinchGestureRecognizer) {
-            let p = match recognizer.state() {
-                UIGestureRecognizerState::Began => Pinch { phase: "start", scale: None },
-                UIGestureRecognizerState::Changed => Pinch { phase: "change", scale: Some(recognizer.scale()) },
-                UIGestureRecognizerState::Ended | UIGestureRecognizerState::Cancelled | UIGestureRecognizerState::Failed => {
-                    Pinch { phase: "end", scale: None }
-                }
-                _ => return,
-            };
-            emit_pinch(p);
+            if let Some(p) = native_keys::pinch_phase(recognizer.state().0, recognizer.scale()) {
+                emit_pinch(p);
+            }
         }
     }
+);
+
+// The pure rules above use UIKit's values; these hold them to objc2-ui-kit's, at compile time.
+const _: () = assert!(UIEventType::Transform.0 == native_keys::TRANSFORM_EVENT);
+const _: () = assert!(
+    UIGestureRecognizerState::Began.0 == native_keys::PINCH_BEGAN
+        && UIGestureRecognizerState::Changed.0 == native_keys::PINCH_CHANGED
+        && UIGestureRecognizerState::Ended.0 == native_keys::PINCH_ENDED
+        && UIGestureRecognizerState::Cancelled.0 == native_keys::PINCH_CANCELLED
+        && UIGestureRecognizerState::Failed.0 == native_keys::PINCH_FAILED
 );
 
 /// The recognizer: `pinch:` to a (leaked) `PFPinchBridge`, which is also its delegate; touches

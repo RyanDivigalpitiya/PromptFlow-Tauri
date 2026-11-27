@@ -169,11 +169,46 @@ pub struct Payload {
 /// What `input://pinch` carries: `"start"`, `"change"` (with the scale, cumulative from the
 /// start) or `"end"`.
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-#[derive(Clone, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Pinch {
     pub phase: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scale: Option<f64>,
+}
+
+/// UIKit's `UIEventTypeTransform` (`UIEvent.h`): a trackpad pinch or rotation, with indirect input
+/// on (`UIApplicationSupportsIndirectInputEvents`, pinned in `lib.rs`). `platform/ios_input.rs`
+/// asserts at compile time that it is `UIEventType::Transform`.
+pub const TRANSFORM_EVENT: isize = 14;
+
+/// UIKit's `UIGestureRecognizerState`s the pinch reads (`UIGestureRecognizer.h`; asserted against
+/// objc2-ui-kit's at compile time in `platform/ios_input.rs`).
+pub const PINCH_BEGAN: isize = 1;
+pub const PINCH_CHANGED: isize = 2;
+pub const PINCH_ENDED: isize = 3;
+pub const PINCH_CANCELLED: isize = 4;
+pub const PINCH_FAILED: isize = 5;
+
+/// Whether the native pinch recognizer takes an event of UIKit type `event_type`
+/// (`gestureRecognizer:shouldReceiveEvent:`): a TRANSFORM only. A finger's touches stay with
+/// WebKit and its `gesture*` events, so a two-finger touch pinch never drives both routes at once
+/// (review R3; how a finger pinch FEELS is Phase 11.4's).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn pinch_receives(event_type: isize) -> bool {
+    event_type == TRANSFORM_EVENT
+}
+
+/// The `input://pinch` the recognizer sends in UIKit state `state`: Began → `start`, Changed →
+/// `change` with the scale (cumulative from the start, as WebKit's `gesturechange`), Ended,
+/// Cancelled or Failed → `end`, anything else (Possible) → nothing.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn pinch_phase(state: isize, scale: f64) -> Option<Pinch> {
+    match state {
+        PINCH_BEGAN => Some(Pinch { phase: "start", scale: None }),
+        PINCH_CHANGED => Some(Pinch { phase: "change", scale: Some(scale) }),
+        PINCH_ENDED | PINCH_CANCELLED | PINCH_FAILED => Some(Pinch { phase: "end", scale: None }),
+        _ => None,
+    }
 }
 
 /// The debug action hook's whitelist (§9.2): the only selectors `spike_send_action` will send
@@ -376,6 +411,26 @@ mod tests {
         for ev in [KEY_EVENT, PINCH_EVENT] {
             assert!(api.contains(&format!("\"{ev}\"")), "api.ts listens for {ev}");
         }
+    }
+
+    /// R3: the native pinch takes TRANSFORM events only — never a finger's touches, presses,
+    /// scrolls or hovers — and maps the recognizer's states to start / change / end exactly.
+    #[test]
+    fn the_native_pinch_takes_transforms_only_and_maps_its_states() {
+        assert!(pinch_receives(TRANSFORM_EVENT));
+        // UIEventType: Touches 0, Motion 1, RemoteControl 2, Presses 3, Scroll 10, Hover 11.
+        for other in [0, 1, 2, 3, 10, 11] {
+            assert!(!pinch_receives(other), "event type {other}");
+        }
+        assert_eq!(pinch_phase(0, 1.0), None, "Possible sends nothing");
+        assert_eq!(pinch_phase(PINCH_BEGAN, 1.0), Some(Pinch { phase: "start", scale: None }));
+        assert_eq!(pinch_phase(PINCH_CHANGED, 1.25), Some(Pinch { phase: "change", scale: Some(1.25) }));
+        for end in [PINCH_ENDED, PINCH_CANCELLED, PINCH_FAILED] {
+            assert_eq!(pinch_phase(end, 2.0), Some(Pinch { phase: "end", scale: None }), "state {end}");
+        }
+        assert_eq!((PINCH_BEGAN, PINCH_CHANGED, PINCH_ENDED, PINCH_CANCELLED, PINCH_FAILED), (1, 2, 3, 4, 5));
+        // …and what the page's `isNativePinchPayload` accepts is what it serializes to.
+        assert_eq!(serde_json::to_string(&pinch_phase(PINCH_BEGAN, 1.0).unwrap()).unwrap(), r#"{"phase":"start"}"#);
     }
 
     #[test]

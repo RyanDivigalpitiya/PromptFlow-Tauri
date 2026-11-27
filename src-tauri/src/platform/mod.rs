@@ -600,6 +600,27 @@ mod tests {
         assert!(empty.contains(concat!("assistant item held leading=", "{l} trailing={t}")));
     }
 
+    /// R3: the native pinch takes TRANSFORM events only (`native_keys::pinch_receives`, tested
+    /// there), beside WebKit's recognizers, from the web view's SUPERVIEW, never cancelling its
+    /// touches, and maps the recognizer's states through `native_keys::pinch_phase`; UIKit's
+    /// values are held to the pure rules' at compile time.
+    #[test]
+    fn the_native_pinch_is_transform_only_on_the_superview() {
+        let input = code_only(include_str!("ios_input.rs"));
+        let squash = |b: &str| b.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(squash(fn_body(&input, concat!("fn should_receive_", "event("))), concat!("{ native_keys::pinch_", "receives(event.r#type().0) }"));
+        assert_eq!(squash(fn_body(&input, concat!("fn simultan", "eously("))), "{ true }");
+        let pinch = fn_body(&input, concat!("fn pinch(&self, recognizer: &UIPinch", "GestureRecognizer)"));
+        assert!(pinch.contains(concat!("native_keys::pinch_phase(recognizer.state().0, ", "recognizer.scale())")) && pinch.contains(concat!("emit_", "pinch(p)")), "{pinch}");
+        let install = fn_body(&input, concat!("fn install_", "pinch("));
+        for needle in [concat!("view.super", "view()"), concat!("setCancelsTouchesIn", "View(false)"), concat!("setDelegate(Some(Protocol", "Object::from_ref(&*bridge)))"), concat!("superview.addGesture", "Recognizer(&recognizer)")] {
+            assert!(install.contains(needle), "install_pinch: {needle}");
+        }
+        assert!(fn_body(&input, concat!("fn ", "install(")).contains(concat!("install_", "pinch(wk)")), "install installs the pinch");
+        assert!(input.contains(concat!("assert!(UIEventType::Transform.0 == native_keys::TRANSFORM_", "EVENT)")), "the transform type held to UIKit's");
+        assert!(input.contains(concat!("UIGestureRecognizerState::Failed.0 == native_keys::PINCH_", "FAILED")), "the states held to UIKit's");
+    }
+
     /// Phase 3.3 (design-p3 §5.5): everything UIKit routes through the responder chain's
     /// `undoManager` — the three-finger gestures, `undo:` / `redo:`, WebKit's own
     /// `execCommand("undo")` — reaches the page as ONE bridged ⌘Z / ⇧⌘Z (`via: "undo"`) and runs
