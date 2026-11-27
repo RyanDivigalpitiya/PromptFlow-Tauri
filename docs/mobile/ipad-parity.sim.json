@@ -2,11 +2,11 @@
  "schema": 1,
  "_doc": "The latest GREEN Phase 3 simulator check (scripts/sim-phase3-check.sh), copied in at step 3.5 (design-p3 §7) — EVIDENCE, never an oracle: nothing reads it to judge a run (the judge's inputs are ipad-parity.expect.json and ipad-parity.desktop.json). docs/mobile/ipad-parity.md's simulator column is filled from it. Node ids are the harness's throwaway store's.",
  "run": {
-  "evidence": "target/sim-phase3-check/20261126-162055",
-  "sha": "4800305+C10 working tree",
-  "app": "c10/PromptFlow.app",
+  "evidence": "target/sim-phase3-check/20261126-201455",
+  "sha": "00efc0c",
+  "app": "fixA/PromptFlow.app",
   "simulator": "90246A0F-7BF0-4713-A9A5-B542E2FFD926 (iPad Pro 13-inch (M5), iOS 26.5)",
-  "store": "pf3-20261126-162055.sqlite",
+  "store": "pf3-20261126-201455.sqlite",
   "gating": [
    "launch",
    "assistant",
@@ -24,7 +24,7 @@
    "caret"
   ],
   "steps": "launch,first-focus,menu,keys,effects,shots",
-  "date": "Thu Nov 26 16:20:55 EST 2026"
+  "date": "Thu Nov 26 20:14:55 EST 2026"
  },
  "groups": {
   "launch": "pass",
@@ -2424,6 +2424,499 @@
    }
   },
   {
+   "group": "deletes",
+   "step": "del-emoji-one",
+   "verdict": "pass",
+   "text": "",
+   "sel": [
+    0,
+    0
+   ],
+   "want": {
+    "text": "",
+    "caret": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-emoji-thumb",
+   "verdict": "pass",
+   "text": "Great ",
+   "sel": [
+    6,
+    6
+   ],
+   "want": {
+    "text": "Great ",
+    "caret": [
+     6,
+     6
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-emoji-three",
+   "verdict": "pass",
+   "text": "x 😀",
+   "sel": [
+    4,
+    4
+   ],
+   "want": {
+    "text": "x 😀",
+    "caret": [
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-skin-pair",
+   "verdict": "pass",
+   "text": "x 👍🏽",
+   "sel": [
+    6,
+    6
+   ],
+   "want": {
+    "text": "x 👍🏽",
+    "caret": [
+     6,
+     6
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-flags",
+   "verdict": "pass",
+   "text": "x 🇯🇵",
+   "sel": [
+    6,
+    6
+   ],
+   "want": {
+    "text": "x 🇯🇵",
+    "caret": [
+     6,
+     6
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-tm",
+   "verdict": "pass",
+   "text": "Brand",
+   "sel": [
+    5,
+    5
+   ],
+   "want": {
+    "text": "Brand",
+    "caret": [
+     5,
+     5
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-ja",
+   "verdict": "pass",
+   "text": "日本語の",
+   "sel": [
+    4,
+    4
+   ],
+   "want": {
+    "text": "日本語の",
+    "caret": [
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-ja-kana",
+   "verdict": "pass",
+   "text": "これはテスト",
+   "sel": [
+    6,
+    6
+   ],
+   "want": {
+    "text": "これはテスト",
+    "caret": [
+     6,
+     6
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-zh",
+   "verdict": "pass",
+   "text": "我今天去商店",
+   "sel": [
+    6,
+    6
+   ],
+   "want": {
+    "text": "我今天去商店",
+    "caret": [
+     6,
+     6
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-zh-short",
+   "verdict": "pass",
+   "text": "中文测试",
+   "sel": [
+    4,
+    4
+   ],
+   "want": {
+    "text": "中文测试",
+    "caret": [
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-th",
+   "verdict": "pass",
+   "text": "สวัสดี",
+   "sel": [
+    6,
+    6
+   ],
+   "want": {
+    "text": "สวัสดี",
+    "caret": [
+     6,
+     6
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-fwd-ja",
+   "verdict": "pass",
+   "text": "のテキスト",
+   "sel": [
+    0,
+    0
+   ],
+   "want": {
+    "text": "のテキスト",
+    "caret": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-fwd-emoji-pair",
+   "verdict": "pass",
+   "text": "😀 x",
+   "sel": [
+    0,
+    0
+   ],
+   "want": {
+    "text": "😀 x",
+    "caret": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-fwd-emoji-word",
+   "verdict": "pass",
+   "text": "😀 x",
+   "sel": [
+    0,
+    0
+   ],
+   "want": {
+    "text": "😀 x",
+    "caret": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-fwd-emoji-mid",
+   "verdict": "pass",
+   "text": "x😀 y",
+   "sel": [
+    1,
+    1
+   ],
+   "want": {
+    "text": "x😀 y",
+    "caret": [
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-fwd-word",
+   "verdict": "pass",
+   "text": "hello foo",
+   "sel": [
+    5,
+    5
+   ],
+   "want": {
+    "text": "hello foo",
+    "caret": [
+     5,
+     5
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-fwd-punct",
+   "verdict": "pass",
+   "text": "foo",
+   "sel": [
+    3,
+    3
+   ],
+   "want": {
+    "text": "foo",
+    "caret": [
+     3,
+     3
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-fwd-sel",
+   "verdict": "pass",
+   "text": " world",
+   "sel": [
+    0,
+    0
+   ],
+   "want": {
+    "text": " world",
+    "caret": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-fwd-md-inline",
+   "verdict": "pass",
+   "text": "- \n- two",
+   "sel": [
+    2,
+    2
+   ],
+   "want": {
+    "text": "- \n- two",
+    "caret": [
+     2,
+     2
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-fwd-md-cross",
+   "verdict": "pass",
+   "text": "- one",
+   "sel": [
+    5,
+    5
+   ],
+   "want": {
+    "text": "- one",
+    "caret": [
+     5,
+     5
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-fwd-line",
+   "verdict": "pass",
+   "text": "hello world foo",
+   "sel": [
+    5,
+    5
+   ],
+   "want": {
+    "text": "hello world foo",
+    "caret": [
+     5,
+     5
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-fwd-line-sel",
+   "verdict": "pass",
+   "text": "hello world",
+   "sel": [
+    0,
+    5
+   ],
+   "want": {
+    "text": "hello world",
+    "caret": [
+     0,
+     5
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-fwd-line-end",
+   "verdict": "pass",
+   "text": "line one\nline two",
+   "sel": [
+    8,
+    8
+   ],
+   "want": {
+    "text": "line one\nline two",
+    "caret": [
+     8,
+     8
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-fwd-line-md",
+   "verdict": "pass",
+   "text": "- one\n- two",
+   "sel": [
+    3,
+    3
+   ],
+   "want": {
+    "text": "- one\n- two",
+    "caret": [
+     3,
+     3
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-fwd-line-md-end",
+   "verdict": "pass",
+   "text": "- one- two",
+   "sel": [
+    5,
+    5
+   ],
+   "want": {
+    "text": "- one- two",
+    "caret": [
+     5,
+     5
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-note-word",
+   "verdict": "pass",
+   "text": "hello world ",
+   "sel": [
+    12,
+    12
+   ],
+   "want": {
+    "text": "hello world ",
+    "caret": [
+     12,
+     12
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-note-fwd-word",
+   "verdict": "pass",
+   "text": "hello foo",
+   "sel": [
+    5,
+    5
+   ],
+   "want": {
+    "text": "hello foo",
+    "caret": [
+     5,
+     5
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-note-fwd-line",
+   "verdict": "pass",
+   "text": "hello world foo",
+   "sel": [
+    5,
+    5
+   ],
+   "want": {
+    "text": "hello world foo",
+    "caret": [
+     5,
+     5
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-ctrl-alt",
+   "verdict": "pass",
+   "text": "hello world ",
+   "sel": [
+    12,
+    12
+   ],
+   "want": {
+    "text": "hello world ",
+    "caret": [
+     12,
+     12
+    ]
+   }
+  },
+  {
    "group": "moves",
    "step": "mv-word",
    "verdict": "pass",
@@ -2542,6 +3035,20 @@
    "want": "The quick brown fox jumps over 13 lazy dogs; then (maybe) 42 more: x=y+z! Is it? [yes] {no} <ok> @home #tag $5 %10 ^up &and *star _under |pipe ~tilde a/b\\c. Zebras 7 8 9 and QUICK words, done. more pl",
    "substituted": false,
    "replacement": false
+  },
+  {
+   "group": "typing",
+   "step": "type-omw",
+   "verdict": "pass",
+   "text": "On my way! ",
+   "sel": [
+    11,
+    11
+   ],
+   "want": "omw ",
+   "substituted": false,
+   "replacement": true,
+   "accepted": "On my way! "
   },
   {
    "group": "actions",
@@ -2682,7 +3189,7 @@
    ],
    "text": "undo me",
    "pre": "undo me",
-   "gap": 2797
+   "gap": 2844
   },
   {
    "group": "history",
@@ -2706,7 +3213,7 @@
    ],
    "text": "undo me",
    "pre": "undo me",
-   "gap": 2839
+   "gap": 2851
   },
   {
    "group": "caret",
@@ -2798,17 +3305,7 @@
   },
   "typing latency (keydown to paint, ms)": {
    "n": 200,
-   "p50": 14.0
-  },
-  "type-omw": {
-   "text": "On my way! \n",
-   "sel": [
-    11,
-    11
-   ],
-   "want": "omw ",
-   "substituted": false,
-   "replacement": true
+   "p50": 13.0
   },
   "type-math": {
    "text": "12*3=",
