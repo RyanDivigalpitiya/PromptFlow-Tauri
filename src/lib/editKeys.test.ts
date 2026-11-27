@@ -8,8 +8,10 @@ import { describe, expect, it } from "vitest";
 import PARITY from "../spike/parityFixtures.json";
 import CORPUS from "./macWordBreaks.fixture.json";
 import { deleteRange } from "./deleteRange";
-import { claimControlDelete, deleteClaimFor, deleteInControl, editRange, macWordRange, mobileEditFor, type NativeEdit } from "./editKeys";
+import { appKitWord, claimControlDelete, controlCaretStops, deleteClaimFor, deleteInControl, editRange, graphemeStops, listStops, macWordRange, mobileEditFor, plainStop, type NativeEdit } from "./editKeys";
 import { hasMarkdown } from "./mdLines";
+import { buildRunDom } from "./runs";
+import { textRuns } from "./caret";
 
 const ev = (key: string, mods: Partial<Record<"metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "isComposing", boolean>> = {}) => ({
   key,
@@ -77,12 +79,43 @@ const viaWord = (f: (typeof FIXTURES)[number]) => {
   return !f.text.slice(r.from, r.to).includes("\n");
 };
 
+/** The corpus: the Mac's ⌥⌫ / ⌥⌦ for every UTF-16 offset of a few hundred strings, short and after
+ * (⌥⌫) or before (⌥⌦) a 300-unit filler — scripts/mac-word-corpus.mjs on a Mac: AppKit's own answer
+ * (the call macOS WebKit makes) and macOS WebKit's own caret positions. `inside` names the offsets
+ * that are not caret positions; a third element is AppKit's answer when WebKit moved it. */
+interface CorpusString {
+  cls: string;
+  text: string;
+  pad?: "before" | "after";
+  inside: number[];
+  backward?: number[][];
+  forward?: number[][];
+}
+const WORD_CORPUS = CORPUS as unknown as { probe: { os: string; webkit: string }; cases: number; fill: string; strings: CorpusString[] };
+const fullText = (s: CorpusString) => (s.pad === "before" ? WORD_CORPUS.fill + s.text : s.pad === "after" ? s.text + WORD_CORPUS.fill : s.text);
+/** A corpus string's caret positions: every offset but its `inside` ones. */
+const stopsOf = (s: CorpusString) => {
+  const inside = new Set(s.inside);
+  const t = fullText(s);
+  return Array.from({ length: t.length + 1 }, (_, k) => k).filter((k) => !inside.has(k));
+};
+/** The desktop's caret positions for a text the corpus has (short), else ICU's graphemes. */
+const STOPS = new Map(WORD_CORPUS.strings.filter((s) => !s.pad).map((s) => [s.text, stopsOf(s)]));
+const stopsFor = (text: string) => (STOPS.has(text) ? listStops(STOPS.get(text)!) : graphemeStops(text));
+
 describe("macWordRange: the Mac's word, not ICU's", () => {
   it("gives the desktop page's own result for every ⌥⌫ / ⌥⌦ fixture at a caret", () => {
     const back = (f: (typeof FIXTURES)[number]) => f.keys === "alt+backspace" || f.keys === "ctrl+alt+backspace";
     const word = FIXTURES.filter((f) => f.group === "deletes" && (back(f) || f.keys === "alt+delete") && f.caret[0] === f.caret[1] && viaWord(f));
-    expect(word.map((f) => f.id)).toEqual(expect.arrayContaining(["del-word", "del-punct", "del-emoji", "del-emoji-one", "del-ja", "del-th", "del-fwd-ja", "del-fwd-emoji-mid", "del-fwd-word", "del-fwd-md-inline", "del-note-word", "del-note-fwd-word", "del-ctrl-alt"]));
-    for (const f of word) expect(cut(f.text, macWordRange(f.text, f.caret[0], back(f) ? "backward" : "forward")), f.id).toEqual(f.expect);
+    expect(word.map((f) => f.id)).toEqual(expect.arrayContaining(["del-word", "del-punct", "del-emoji", "del-emoji-one", "del-ja", "del-th", "del-fwd-ja", "del-fwd-emoji-mid", "del-fwd-word", "del-fwd-md-inline", "del-note-word", "del-note-fwd-word", "del-ctrl-alt", "del-long-astral-fwd", "del-long-nnbsp", "del-long-nnbsp-fwd", "del-long-zh", "del-long-th", "del-long-km", "del-long-lo", "del-my-kinzi", "del-my-end", "del-my-fwd", "del-pair-caret"]));
+    // A markdown prompt's runs are its editor's: one text node per line and mark (buildRunDom).
+    const runsOf = (f: (typeof FIXTURES)[number]) => {
+      if (!(f.kind === "promptDraft" && hasMarkdown(f.text))) return [0];
+      const el = document.createElement("div");
+      buildRunDom(el, f.text, { bold: [], italic: [], underline: [] }, true);
+      return textRuns(el);
+    };
+    for (const f of word) expect(cut(f.text, macWordRange(f.text, f.caret[0], back(f) ? "backward" : "forward", stopsFor(f.text), runsOf(f))), f.id).toEqual(f.expect);
   });
   it("steps over spaces, newlines and punctuation, then takes ONE word — a dictionary word of its own, never the run", () => {
     expect(macWordRange("foo, ", 5, "backward")).toEqual({ from: 0, to: 5 });
@@ -102,104 +135,200 @@ describe("macWordRange: the Mac's word, not ICU's", () => {
     expect(macWordRange("go 🇨🇦", 7, "backward")).toEqual({ from: 3, to: 7 });
     expect(macWordRange("x .5", 4, "backward")).toEqual({ from: 2, to: 4 });
   });
-  it("forward: over the non-word, then one word — an emoji one at a time", () => {
+  it("forward: over the non-word, then one word — an emoji one at a time; a segment ending in a mark or U+202F is a word", () => {
     expect(macWordRange("hello world foo", 5, "forward")).toEqual({ from: 5, to: 11 });
     expect(macWordRange("foo, bar", 3, "forward")).toEqual({ from: 3, to: 8 });
     expect(macWordRange("x 😀😀 y", 1, "forward")).toEqual({ from: 1, to: 4 });
     expect(macWordRange("abc", 3, "forward")).toEqual({ from: 3, to: 3 });
+    expect(macWordRange("#️⃣ tag", 0, "forward")).toEqual({ from: 0, to: 3 });
+    expect(macWordRange("Bonjour !", 0, "forward")).toEqual({ from: 0, to: 8 });
+    expect(macWordRange("a‿ x", 0, "forward")).toEqual({ from: 0, to: 4 });
   });
-  it("in a text longer than 256 units before the caret, an astral character after whitespace is the word itself", () => {
+  it("past 256 units AppKit searches a window: from inside an astral letter (⌥⌦ takes ONE), to U+202F (both ways), and an astral character after a blank is the word itself", () => {
     const pad = "lorem ".repeat(50);
+    // ⌥⌦: 𝐇𝐞𝐥𝐥𝐨 loses 𝐇 alone once more than 256 units follow; in a short text the word.
+    expect(macWordRange(`𝐇𝐞𝐥𝐥𝐨 ${pad}`, 0, "forward")).toEqual({ from: 0, to: 2 });
+    expect(macWordRange("𝐇𝐞𝐥𝐥𝐨 x", 0, "forward")).toEqual({ from: 0, to: 10 });
+    // U+202F ends the window, though ICU's word rules join across it.
+    expect(macWordRange(`1 234 567 ${pad}`, 0, "forward")).toEqual({ from: 0, to: 1 });
+    expect(macWordRange(`${pad}1 234 567`, pad.length + 9, "backward")).toEqual({ from: pad.length + 6, to: pad.length + 9 });
+    expect(macWordRange("1 234 567", 9, "backward")).toEqual({ from: 0, to: 9 });
     expect(macWordRange(`${pad}great job 😀`, pad.length + 12, "backward")).toEqual({ from: pad.length + 10, to: pad.length + 12 });
     expect(macWordRange("great job 😀", 12, "backward")).toEqual({ from: 6, to: 12 });
+    // The switch is between 256 and 257 units on the searched side.
+    expect(macWordRange(`abc def ${"a".repeat(248)}`, 0, "forward")).toEqual({ from: 0, to: 7 });
+    expect(macWordRange(`abc def ${"a".repeat(249)}`, 0, "forward")).toEqual({ from: 0, to: 3 });
   });
-  it("finds a word beyond its first window, and a long run with no word in it", () => {
+  it("past 256 units AppKit's window takes ONE unit after the caret: a dictionary word straddling it is seen whole", () => {
+    const pad = "lorem ".repeat(50);
+    expect(macWordRange(`${pad}我今天去商店买东西`, pad.length + 8, "backward")).toEqual({ from: pad.length + 6, to: pad.length + 8 });
+    expect(macWordRange(`${pad}สวัสดีครับ`, pad.length + 4, "backward")).toEqual({ from: pad.length + 1, to: pad.length + 4 });
+    expect(macWordRange(`${pad}ພາສາລາວ`, pad.length + 4, "backward")).toEqual({ from: pad.length + 2, to: pad.length + 4 });
+    // …and without the context run (a short text) the word before the caret only.
+    expect(macWordRange("我今天去商店买东西", 8, "backward")).toEqual({ from: 7, to: 8 });
+  });
+  it("a window is the run between blanks, however long — and a BOM is no blank", () => {
+    expect(macWordRange("x".repeat(10) + "﻿" + "y".repeat(1100), 1111, "backward")).toEqual({ from: 0, to: 1111 });
+    expect(macWordRange("x".repeat(10) + "﻿" + "y".repeat(1100), 0, "forward")).toEqual({ from: 0, to: 1111 });
     expect(macWordRange("word ".repeat(400) + "end", 2003, "backward")).toEqual({ from: 2000, to: 2003 });
     expect(macWordRange("x" + " ".repeat(3000), 3001, "backward")).toEqual({ from: 0, to: 3001 });
     expect(macWordRange(" ".repeat(3000) + "x", 0, "forward")).toEqual({ from: 0, to: 3001 });
     expect(macWordRange("a".repeat(3000), 3000, "backward")).toEqual({ from: 0, to: 3000 });
     expect(macWordRange("x".repeat(2000) + " y", 0, "forward")).toEqual({ from: 0, to: 2000 });
+    expect(macWordRange("y " + "-".repeat(3000) + "abc" + "-".repeat(3000), 6005, "backward")).toEqual({ from: 3002, to: 6005 });
+  });
+  it("hands AppKit the caret's own text node first, as WebKit's iterators do (a formatting run, a markdown line) — measured on the desktop page", () => {
+    const fill = "lorem ipsum dolor sit amet ".repeat(12).slice(0, 300) + " ";
+    const g = graphemeStops;
+    // In a node of its own `x 1 234` is short: ICU joins the number, where the one-node long text stops at U+202F.
+    const t1 = `${fill}x 1\u202f234`;
+    expect(macWordRange(t1, t1.length, "backward", g(t1), [0, fill.length])).toEqual({ from: t1.length - 5, to: t1.length });
+    expect(macWordRange(t1, t1.length, "backward", g(t1))).toEqual({ from: t1.length - 3, to: t1.length });
+    // A node that is all ideographs before the caret needs more context: the node before is added.
+    const t2 = `${fill}我今天去商店买东西`;
+    expect(macWordRange(t2, fill.length + 8, "backward", g(t2), [0, fill.length])).toEqual({ from: fill.length + 6, to: fill.length + 8 });
+    // ⌥⌦: a short node first; the next is added only while AppKit's answer is the node's end.
+    const t3 = `𝐇𝐞𝐥𝐥𝐨 x ${fill}`;
+    expect(macWordRange(t3, 0, "forward", g(t3), [0, 13])).toEqual({ from: 0, to: 10 });
+    expect(macWordRange(t3, 0, "forward", g(t3))).toEqual({ from: 0, to: 2 });
+    const t4 = `𝐇𝐞𝐥𝐥𝐨 ${fill}`;
+    expect(macWordRange(t4, 0, "forward", g(t4), [0, 10])).toEqual({ from: 0, to: 2 });
+  });
+  it("snaps to WebKit's caret positions: a caret inside a pair or a cluster first, then AppKit's answer; nothing left, one position", () => {
+    // 🏃🏼 is one caret position wide: a caret at 1 is WebKit's at 4.
+    expect(macWordRange("🏃🏼 run", 1, "backward")).toEqual({ from: 0, to: 4 });
+    expect(macWordRange("🏃🏼 run", 1, "forward")).toEqual({ from: 4, to: 8 });
+    // Myanmar: WebKit's clusters are [0,1,5,7,9…] (`လာ` is one, ICU's graphemes split it): AppKit's
+    // answer inside the kinzi is moved to 5, the caret itself, so ⌥⌫ takes the cluster before it;
+    // at 22 the page's positions give the Mac's ပါ where ICU's would leave half of it.
+    const my = "မင်္ဂလာပါ ကျေးဇူးတင်ပါတယ် ရန်ကုန်မြို့";
+    expect(STOPS.get(my)!.slice(0, 5)).toEqual([0, 1, 5, 7, 9]);
+    expect(macWordRange(my, 5, "backward", stopsFor(my))).toEqual({ from: 1, to: 5 });
+    expect(macWordRange(my, 6, "backward", stopsFor(my))).toEqual({ from: 0, to: 7 });
+    expect(macWordRange(my, 22, "backward", stopsFor(my))).toEqual({ from: 18, to: 22 });
+    expect(macWordRange(my, 22, "backward", graphemeStops(my))).toEqual({ from: 20, to: 22 });
   });
 });
 
-/** The corpus: AppKit's own word for every grapheme boundary of a few hundred strings, short and
- * after (⌥⌫) or before (⌥⌦) a 300-unit filler — scripts/mac-word-corpus.mjs on a Mac, the call
- * macOS WebKit makes. Every case must match but the named divergence's (docs/mobile/ipad-parity.md,
- * *A Thai or CJK word in a long text*): a ⌥⌫ in a long text for which WebKit showed AppKit the run
- * of context characters AFTER the caret too (the third element, 1), which AppKit answers from its
- * own dictionary and macWordRange cannot see. Exactly which of those differ is pinned below, so a
- * change to either side is seen. */
-const NAMED_DIVERGENCE = [
-  "chinese 我今天去商店买东西 @8",
-  "chinese 我爱你 @2",
-  "japanese 東京タワーに行きました @4",
-  "japanese 東京タワーに行きました @10",
-  "japanese Reactのコンポーネント @12",
-  "thai สวัสดีครับ @4",
-  "thai ภาษาไทยง่ายนิดเดียว @7",
-  "thai ภาษาไทยง่ายนิดเดียว @9",
-  "thai ภาษาไทยง่ายนิดเดียว @11",
-  "thai ประเทศไทย 123 @4",
-  "thai ประเทศไทย 123 @5",
-  "thai ประเทศไทย 123 @6",
-  "thai ประเทศไทย 123 @8",
-  "mixed .สวัสดีカタカナ:👍สวัสดี @5",
-  "mixed .สวัสดีカタカナ:👍สวัสดี @18",
-  "mixed \n[❤สวัสดี中文 @7",
-  "mixed 🏴󠁧󠁢󠁳󠁣󠁴󠁿₂\"สวัสดีテキスト` @20",
-];
-interface CorpusString {
-  cls: string;
-  text: string;
-  pad?: "before" | "after";
-  backward?: number[][];
-  forward?: number[][];
-}
-const WORD_CORPUS = CORPUS as unknown as { probe: { os: string }; cases: number; fill: string; strings: CorpusString[] };
-
-describe(`macWordRange: AppKit's word, case by case (macWordBreaks.fixture.json, ${WORD_CORPUS.probe.os})`, () => {
+describe(`macWordRange: the Mac's ⌥⌫ / ⌥⌦, case by case (macWordBreaks.fixture.json, ${WORD_CORPUS.probe.os}, ${WORD_CORPUS.probe.webkit})`, () => {
   const all = WORD_CORPUS.strings.flatMap((s) => {
-    const text = s.pad === "before" ? WORD_CORPUS.fill + s.text : s.pad === "after" ? s.text + WORD_CORPUS.fill : s.text;
+    const text = fullText(s);
+    const stops = listStops(stopsOf(s));
     const shift = s.pad === "before" ? WORD_CORPUS.fill.length : 0;
-    return [
-      ...(s.backward ?? []).map(([at, from, ctx]) => ({ cls: s.cls, pad: s.pad ?? null, text, at, dir: "backward" as const, want: { from, to: at }, named: s.pad === "before" && ctx === 1, key: `${s.cls} ${s.text} @${at - shift}` })),
-      ...(s.forward ?? []).map(([at, to]) => ({ cls: s.cls, pad: s.pad ?? null, text, at, dir: "forward" as const, want: { from: at, to }, named: false, key: `${s.cls} ${s.text} @${at}` })),
-    ];
+    const one = (dir: "backward" | "forward") => ([at, end, raw]: number[]) => ({ cls: s.cls, pad: s.pad ?? null, text, stops, at, dir, want: dir === "backward" ? { from: end, to: stops.snap(at) } : { from: stops.snap(at), to: end }, raw: raw ?? end, inside: s.inside.includes(at), key: `${s.cls} ${dir} ${JSON.stringify(s.text)} @${at - shift}` });
+    return [...(s.backward ?? []).map(one("backward")), ...(s.forward ?? []).map(one("forward"))];
   });
-  const differs = (c: (typeof all)[number]) => {
-    const got = macWordRange(c.text, c.at, c.dir);
-    return got.from !== c.want.from || got.to !== c.want.to;
+  const off = (c: (typeof all)[number]) => {
+    const got = macWordRange(c.text, c.at, c.dir, c.stops);
+    return got.from === c.want.from && got.to === c.want.to ? null : `${c.key}${c.pad ? ` (${c.pad} the filler)` : ""}: the Mac ${JSON.stringify(c.want)}, got ${JSON.stringify(got)}`;
   };
-  it("holds at least 1,000 cases, short and long, both ways, in every class", () => {
+  it("holds over 10,000 cases, short and long, both ways, from inside clusters too, in every class", () => {
     expect(all.length).toBe(WORD_CORPUS.cases);
-    expect(all.length).toBeGreaterThanOrEqual(1000);
-    const classes = new Set(WORD_CORPUS.strings.map((s) => s.cls));
-    expect([...classes].sort()).toEqual(["apostrophe", "chinese", "digits", "emoji", "hyphen", "japanese", "korean", "latin", "mixed", "rtl", "symbols", "thai", "underscore", "urlPath", "whitespace"]);
+    expect(all.length).toBeGreaterThan(10000);
+    expect([...new Set(WORD_CORPUS.strings.map((s) => s.cls))].sort()).toEqual(["apostrophe", "astral", "chinese", "digits", "emoji", "hyphen", "japanese", "korean", "latin", "mixed", "nnbsp", "rtl", "sa", "symbols", "thai", "underscore", "urlPath", "whitespace"]);
     for (const pad of [null, "before", "after"]) expect(all.some((c) => c.pad === pad), String(pad)).toBe(true);
-  });
-  it("differs from AppKit only in the named divergence, on exactly the carets pinned here", () => {
-    const named = all.filter((c) => c.named);
-    expect(named.length).toBe(213);
-    expect(named.filter(differs).map((c) => c.key)).toEqual(NAMED_DIVERGENCE);
+    expect(all.filter((c) => c.inside).length).toBeGreaterThan(1000);
+    expect(all.filter((c) => c.raw !== (c.dir === "backward" ? c.want.from : c.want.to)).length).toBeGreaterThan(100);
   });
   for (const cls of [...new Set(WORD_CORPUS.strings.map((s) => s.cls))])
-    it(`${cls}: every case outside the named divergence is AppKit's word`, () => {
-      const off = all
-        .filter((c) => c.cls === cls && !c.named)
-        .map((c) => ({ ...c, got: macWordRange(c.text, c.at, c.dir) }))
-        .filter((c) => c.got.from !== c.want.from || c.got.to !== c.want.to)
-        .map((c) => `${c.dir} ${JSON.stringify(c.pad ? c.text.replace(WORD_CORPUS.fill, "<fill>") : c.text)} @${c.at}: AppKit ${JSON.stringify(c.want)}, got ${JSON.stringify(c.got)}`);
-      expect(off).toEqual([]);
+    it(`${cls}: every case is the Mac's`, () => {
+      expect(all.filter((c) => c.cls === cls).map(off).filter(Boolean)).toEqual([]);
     });
+  it("AppKit's own answer, before WebKit moves it, is appKitWord's from the caret WebKit puts there", () => {
+    expect(all.filter((c) => appKitWord(c.text, c.stops.snap(c.at), c.dir) !== c.raw).map((c) => `${c.key}: AppKit ${c.raw}, got ${appKitWord(c.text, c.stops.snap(c.at), c.dir)}`)).toEqual([]);
+  });
+  it("pins the classes the review found (R6 round 2): each is in the corpus and is the Mac's", () => {
+    const cases = (re: RegExp, pad: string | null, dir?: string) => all.filter((c) => c.pad === pad && (!dir || c.dir === dir) && re.test(c.text));
+    // ⌥⌦ over astral letters in a long text; U+202F in a long text, both ways; ⌥⌫ inside an SA or
+    // ID word in a long text (Thai, CJK, Khmer, Lao, Myanmar); Myanmar's clusters; a caret inside a pair.
+    const groups = [
+      cases(/^[\u{1d400}-\u{1d7ff}\u{10330}-\u{1034f}\u{10400}-\u{1044f}\u{1e900}-\u{1e95f}\u{13000}-\u{1342f}]/u, "after", "forward"),
+      cases(/ /, "after", "forward"),
+      cases(/ /, "before", "backward"),
+      cases(/[฀-๿一-鿿ក-៿຀-໿က-႟]/, "before", "backward"),
+      all.filter((c) => /[က-႟]/.test(c.text) && c.pad === null),
+      all.filter((c) => c.inside && /[\ud800-\udbff]/.test(c.text[c.at - 1] ?? "")),
+    ];
+    for (const g of groups) {
+      expect(g.length).toBeGreaterThan(40);
+      expect(g.map(off).filter(Boolean)).toEqual([]);
+    }
+  });
+});
+
+describe("CaretStops", () => {
+  it("listStops: the next position at or after an offset (past the last, the last), and its neighbours", () => {
+    const s = listStops([0, 1, 5, 7]);
+    expect([0, 1, 2, 4, 5, 6, 7, 9].map(s.snap)).toEqual([0, 1, 5, 5, 5, 7, 7, 7]);
+    expect([s.before(5), s.before(1), s.before(0), s.after(1), s.after(7)]).toEqual([1, 0, 0, 5, 7]);
+  });
+  it("graphemeStops: ICU's graphemes, never inside a pair", () => {
+    const s = graphemeStops("a👍🏽b");
+    expect([0, 1, 2, 3, 4, 5, 6].map(s.snap)).toEqual([0, 1, 5, 5, 5, 5, 6]);
+    expect([s.before(5), s.after(1), s.after(6)]).toEqual([1, 5, 6]);
+  });
+  it("plainStop: a page is asked only next to a mark, a format character, a joiner, a modifier, a pair, jamo or a flag", () => {
+    for (const [t, x] of [["hello", 2], ["a b", 1], ["日本", 1], ["x😀", 1], ["😀😀", 2], ["ab\n", 3]] as const) expect(plainStop(t, x), `${t}@${x}`).toBe(true);
+    for (const [t, x] of [["é", 1], ["😀", 1], ["👍🏽", 2], ["a‍b", 2], ["🇯🇵", 2], ["가", 1], ["क्ष", 2], ["x ", 2]] as const) expect(plainStop(t, x), `${t}@${x}`).toBe(false);
+  });
+  /** A text control on a stand-in WebKit: `modify("move", …, "character")` moves the control's caret
+   * from its canonical position (the next of `stops`) to the neighbouring one. */
+  function onWebKit(value: string, stops: number[]) {
+    const ta = document.createElement("textarea");
+    document.body.appendChild(ta);
+    ta.value = value;
+    const st = listStops(stops);
+    const moves: string[] = [];
+    const doc = {
+      getSelection: () =>
+        ({
+          modify: (alter: string, dir: string, gran: string) => {
+            moves.push(`${alter} ${dir} ${gran}`);
+            const c = st.snap(ta.selectionStart ?? 0);
+            const n = dir === "backward" ? st.before(c) : st.after(c);
+            ta.setSelectionRange(n, n);
+          },
+        }) as unknown as Selection,
+    };
+    return { ta, doc, moves };
+  }
+  it("controlCaretStops reads WebKit's own positions by moving the caret, only where plainStop cannot say", () => {
+    const my = "မင်္ဂလာပါ ကျေးဇူးတင်ပါတယ် ရန်ကုန်မြို့";
+    const { ta, doc, moves } = onWebKit(my, STOPS.get(my)!);
+    const s = controlCaretStops(ta, doc);
+    expect([s.snap(2), s.snap(4), s.snap(5), s.before(5), s.after(1)]).toEqual([5, 5, 5, 1, 5]);
+    expect(moves.every((m) => /^move (backward|forward) character$/.test(m))).toBe(true);
+    expect(s.touched).toBe(true);
+    const plain = controlCaretStops(onWebKit("hello world", [...Array(12).keys()]).ta, doc);
+    expect([plain.snap(3), plain.before(3), plain.after(3), plain.touched]).toEqual([3, 2, 4, false]);
+  });
+  it("a text control's ⌥⌫ on WebKit's positions: Myanmar's kinzi goes whole, `ပါ` too (ICU's graphemes would leave half), and a caret inside 🏃🏼 deletes it whole", () => {
+    const my = "မင်္ဂလာပါ ကျေးဇူးတင်ပါတယ် ရန်ကုန်မြို့";
+    const a = onWebKit(my, STOPS.get(my)!);
+    a.ta.setSelectionRange(5, 5);
+    deleteInControl(WORD_BACK, a.ta, a.doc);
+    expect([a.ta.value, a.ta.selectionStart]).toEqual([my.slice(0, 1) + my.slice(5), 1]);
+    const c = onWebKit(my, STOPS.get(my)!);
+    c.ta.setSelectionRange(22, 22);
+    deleteInControl(WORD_BACK, c.ta, c.doc);
+    expect([c.ta.value, c.ta.selectionStart]).toEqual([my.slice(0, 18) + my.slice(22), 18]);
+    const b = onWebKit("🏃🏼 run", [0, 4, 5, 6, 7, 8]);
+    b.ta.setSelectionRange(1, 1);
+    deleteInControl(WORD_BACK, b.ta, b.doc);
+    expect([b.ta.value, b.ta.selectionStart]).toEqual([" run", 0]);
+  });
 });
 
 describe("editRange", () => {
   const never = () => {
     throw new Error("no line edge wanted");
   };
-  it("is the selection when there is one, whatever the key", () => {
+  it("is the selection when there is one, whatever the key — its ends where WebKit puts them", () => {
     expect(editRange(WORD_BACK, "hello world", 0, 5, never)).toEqual({ from: 0, to: 5 });
     expect(editRange(LINE_FWD, "hello world", 5, 0, never)).toEqual({ from: 0, to: 5 });
+    // Measured on the desktop page: [1,5] in 😀abc def removes abc; [1,3] in ab😀cd removes b😀.
+    expect(editRange(WORD_BACK, "😀abc def", 1, 5, never)).toEqual({ from: 2, to: 5 });
+    expect(editRange(WORD_BACK, "ab😀cd", 1, 3, never)).toEqual({ from: 1, to: 4 });
   });
   it("is nothing for ⌘⌦, at a caret or over a selection, and asks no layout", () => {
     expect(editRange(NOTHING, "hello world", 5, 5, never)).toEqual({ from: 5, to: 5 });
@@ -209,11 +338,14 @@ describe("editRange", () => {
     expect(editRange(WORD_BACK, "x 😀😀", 6, 6, never)).toEqual({ from: 2, to: 6 });
     expect(editRange(WORD_FWD, "x 😀😀 y", 1, 1, never)).toEqual({ from: 1, to: 4 });
   });
-  it("to a line edge it is the caret to the edge WebCore reports", () => {
+  it("to a line edge it is the caret — where WebKit puts it — to the edge WebCore reports", () => {
     expect(editRange(LINE_BACK, "line one\nline two", 17, 17, () => 9)).toEqual({ from: 9, to: 17 });
     expect(editRange(LINE_FWD, "line one\nline two", 2, 2, () => 8)).toEqual({ from: 2, to: 8 });
+    const asked: number[] = [];
+    expect(editRange(LINE_BACK, "😀abc", 1, 1, (from) => (asked.push(from), 0))).toEqual({ from: 0, to: 2 });
+    expect(asked).toEqual([2]);
   });
-  it("already at the edge (or with no layout), one grapheme — the newline, never half an emoji", () => {
+  it("already at the edge (or with no layout), one caret position — the newline, never half an emoji", () => {
     expect(editRange(LINE_BACK, "a\nb", 2, 2, () => 2)).toEqual({ from: 1, to: 2 });
     expect(editRange(LINE_FWD, "a\nb", 1, 1, () => 1)).toEqual({ from: 1, to: 2 });
     expect(editRange(LINE_BACK, "x😀", 3, 3, () => null)).toEqual({ from: 1, to: 3 });

@@ -300,6 +300,28 @@ export function serializeEditor(el: HTMLElement): string {
   return out;
 }
 
+/** Where the editor's text nodes and its counted <br>s begin, as serialized-text offsets (0
+ * first): the pieces WebKit's text iterators hand on one at a time — a formatting run, a markdown
+ * line, a line break (lib/editKeys.ts, `appKitWord`). */
+export function textRuns(el: HTMLElement): number[] {
+  const zero = zeroWidthBrs(el);
+  const out = new Set<number>([0]);
+  let total = 0;
+  const walk = (n: Node) => {
+    if (n.nodeType === Node.TEXT_NODE) {
+      out.add(total);
+      total += (n.nodeValue ?? "").length;
+    } else if (n.nodeName === "BR") {
+      if (zero.has(n)) return;
+      out.add(total);
+      total += 1;
+      out.add(total);
+    } else n.childNodes.forEach(walk);
+  };
+  el.childNodes.forEach(walk);
+  return [...out].sort((a, b) => a - b);
+}
+
 function offsetOfPoint(
   root: HTMLElement,
   node: Node,

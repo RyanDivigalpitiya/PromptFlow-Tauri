@@ -19,7 +19,7 @@ import {
 import { resolveKey, type EditorKey } from "../lib/keys";
 import { Theme } from "../lib/layout";
 import { deleteKind, deleteRange } from "../lib/deleteRange";
-import { claimControlDelete, deleteClaimFor, editableLineEdge, editRange } from "../lib/editKeys";
+import { claimControlDelete, deleteClaimFor, editableDeleteRange } from "../lib/editKeys";
 import {
   bulletAtCaret,
   hasMarkdown,
@@ -648,7 +648,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     const del = deleteClaimFor(e.nativeEvent, value);
     if (del) {
       e.preventDefault();
-      const r = editRange(del, value, selStart, selEnd, () => editableLineEdge(el, del.dir));
+      const r = editableDeleteRange(del, el, value, selStart, selEnd);
       if (r.from !== r.to) commitText(value.slice(0, r.from) + value.slice(r.to), r.from);
       return;
     }

@@ -38,10 +38,12 @@
 #   actions, format, history, typing, deletes, moves, clipboard, caret   scripts/sim-parity-pass.py
 # then informational shots (the hold-⌘ list, an edited row, a shake) and $EV/summary.txt.
 #
-# Exit: 0 every gating group passed; 1 a gating group FAILED, or the harness aborted (any other
-# status a step exits with is mapped to 1 and said so); 2 INCONCLUSIVE, not green — the harness
-# could not trust its own context or pointer and nothing gating failed, or a partial run; re-run,
-# never counted. A refusal (a rail) is 2 too, and says so. 143 when it is stopped by a signal.
+# Exit: 0 every gating group passed; 1 a gating group FAILED or did not run (`not run` — a
+# PF_P3_STEPS run that leaves out a gating step), or the harness aborted (any other status a step
+# exits with is mapped to 1 and said so); 2 INCONCLUSIVE, not green — the harness could not trust
+# its own context or pointer and nothing gating failed, or a partial run whose gating steps all ran
+# (it leaves out only `shots`); re-run, never counted. A refusal (a rail) is 2 too, and says so.
+# 143 when it is stopped by a signal.
 # Never 127: see the last line. Each pass's own exit code counts (R11): a pass that crashed, was
 # refused or did not run leaves its groups FAIL / INCONCLUSIVE / `not run`, never green — and
 # `assistant`, which two passes judge, needs both. Evidence: target/sim-phase3-check/<ts>/ —

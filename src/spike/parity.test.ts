@@ -26,6 +26,7 @@ interface Fixture {
   keys: string | null;
   expect: { text: string; caret: [number, number] };
   qaOnly?: boolean;
+  caretInside?: boolean;
   informational?: boolean;
   expectClipboard?: string;
   field?: "note";
@@ -121,10 +122,11 @@ describe("parityFixtures.json (§9.3)", () => {
     for (const f of FIX.fixtures) {
       expect(GROUPS, f.id).toContain(f.group);
       expect(["bulletPoint", "checkbox", "promptDraft"], f.id).toContain(f.kind);
-      for (const [text, [s, e]] of [[f.text, f.caret], [f.expect.text, f.expect.caret]] as const) {
+      for (const [text, [s, e], staged] of [[f.text, f.caret, true], [f.expect.text, f.expect.caret, false]] as const) {
         expect(text, f.id).toBe(text.normalize("NFC"));
         expect(0 <= s && s <= e && e <= text.length, `${f.id}: caret [${s}, ${e}] in ${text.length}`).toBe(true);
-        expect(splitsPair(text, s) || splitsPair(text, e), `${f.id}: a caret inside a surrogate pair`).toBe(false);
+        // Only a `caretInside` fixture stages a caret inside a pair, on purpose; no result ever has one.
+        expect(splitsPair(text, s) || splitsPair(text, e), `${f.id}: a caret inside a surrogate pair`).toBe(staged && f.caretInside === true);
       }
       if (f.keys === null) expect(["actions", "format", "history", "caret"], `${f.id}: only a staged-only fixture has no keys`).toContain(f.group);
       else expect(simkeysStep(f.keys), `${f.id}: ${f.keys}`).toBe(true);
@@ -452,6 +454,8 @@ describe("the parity doc's measured cells against the two files they were filled
       }
       // ---- the judge's verdict ----
       if (c.verdict.startsWith("= desktop (simulator)")) {
+        // A judgement the simulator never made is refused: the row must have been driven.
+        if (!sent.length) bad.push(`${r.id}: "= desktop (simulator)", but the simulator never drove it`);
         for (const x of sent) {
           const p = SIMK[x][s];
           const t = TRUTH.contexts[x]?.[s];
@@ -468,7 +472,7 @@ describe("the parity doc's measured cells against the two files they were filled
     expect(drift(DOC)).toEqual([]);
   });
 
-  it("catch a corrupted cell — the review's two: a measured row's route and count, and an unmeasured row claimed as judged", () => {
+  it("catch a corrupted cell — the review's: a measured row's route and count, an unmeasured row claimed as judged, an undriven row given the simulator's verdict", () => {
     const row = (id: string) => DOC.split("\n").find((l) => l.startsWith("| ") && l.includes(`\`${id}\``))!;
     const b = row("editor:⌘KeyB");
     const bCorrupt = b.replace("measured: prevented (row)", "measured: not prevented (row)").replace("row 1× native, prevented", "row 2× menu, not prevented");
@@ -479,6 +483,12 @@ describe("the parity doc's measured cells against the two files they were filled
     cu[4] = " measured: not prevented (row) ";
     cu[8] = " = desktop (simulator) ";
     expect(drift(DOC.replace(u, cu.join("|"))).length).toBeGreaterThan(0);
+    // …an undriven row given the verdict alone, its simulator cell left as it was (review R6 round 2);
+    const v = row("selection:⇧ArrowUp");
+    const cv = v.split(/(?<!\\)\|/);
+    expect(cv[6].trim()).toBe("simulator: not driven");
+    cv[8] = " = desktop (simulator) ";
+    expect(drift(DOC.replace(v, cv.join("|")))).toEqual([`selection:⇧ArrowUp: "= desktop (simulator)", but the simulator never drove it`]);
     // …and one context's count alone.
     const z = row("window:⌘KeyZ");
     expect(drift(DOC.replace(z, z.replace("nothing focused 1× native", "nothing focused 2× native"))).length).toBeGreaterThan(0);

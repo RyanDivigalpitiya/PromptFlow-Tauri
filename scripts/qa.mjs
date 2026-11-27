@@ -8255,6 +8255,18 @@ const DEL_ROUTE = {
   "del-fwd-emoji-pair": ["claim", "word"],
   "del-fwd-emoji-word": ["claim", "word"],
   "del-fwd-emoji-mid": ["claim", "word"],
+  "del-long-astral-fwd": ["claim", "word"],
+  "del-long-nnbsp": ["claim", "word"],
+  "del-long-nnbsp-fwd": ["claim", "word"],
+  "del-long-zh": ["claim", "word"],
+  "del-long-th": ["claim", "word"],
+  "del-long-km": ["claim", "word"],
+  "del-long-lo": ["claim", "word"],
+  "del-my-kinzi": ["claim", "word"],
+  "del-my-end": ["claim", "word"],
+  "del-my-fwd": ["claim", "word"],
+  "del-pair-caret": ["claim", "word"],
+  "del-md-runs": ["claim", "word"],
 };
 /** simkeys' step names as Playwright keys ("alt+backspace" → "Alt+Backspace"). */
 const pwKeys = (k) => k.split("+").map((p) => ({ cmd: "Meta", ctrl: "Control", alt: "Alt", shift: "Shift", backspace: "Backspace", delete: "Delete" })[p] ?? p).join("+");
@@ -8372,33 +8384,75 @@ for (const [name, pg] of [["mobile", kbm], ["desktop", dp]]) {
   await pg.evaluate(P3_STAGE, { ctx: "blurred" });
 }
 if (process.env.PF_QA_P3_TRACE) console.log("deletes", JSON.stringify(delRuns));
-// The Mac's word, at scale (R6): src/lib/macWordBreaks.fixture.json is AppKit's answer for every
-// grapheme boundary of a few hundred strings, short and after / before a 300-unit filler
-// (scripts/mac-word-corpus.mjs). The mobile page runs `macWordRange` over EVERY case in its own
-// WebKit — the system ICU, the iPad's kind, where vitest runs Node's: each must match but the
-// named divergence's (a ⌥⌫ for which WebKit showed AppKit text after the caret, in a long text —
-// docs/mobile/ipad-parity.md), which are counted. And the desktop page plays a spread sample
-// natively, the divergence's included, so a macOS whose word differs from the file's fails here.
+// The Mac's word, at scale (R6): src/lib/macWordBreaks.fixture.json is the Mac's ⌥⌫ / ⌥⌦ for every
+// UTF-16 offset of a few hundred strings, short and after / before a 300-unit filler
+// (scripts/mac-word-corpus.mjs: AppKit's own answer and macOS WebKit's own caret positions). The
+// mobile page runs `macWordRange` over EVERY case in its own WebKit — the system ICU, the iPad's kind,
+// where vitest runs Node's — on the corpus's caret positions, and each must match, with no
+// exception; it reads its OWN caret positions (`editableCaretStops`, the claim's, on a live
+// editable) for every offset of every short string, and each must be the corpus's; and the desktop
+// page plays a spread sample natively, so a macOS whose word differs from the file's fails here.
 const WORD_FX = JSON.parse(readFileSync(new URL("../src/lib/macWordBreaks.fixture.json", import.meta.url), "utf8"));
-const wordCases = WORD_FX.strings.flatMap((s) => {
-  const text = s.pad === "before" ? WORD_FX.fill + s.text : s.pad === "after" ? s.text + WORD_FX.fill : s.text;
+const wordText = (s) => (s.pad === "before" ? WORD_FX.fill + s.text : s.pad === "after" ? s.text + WORD_FX.fill : s.text);
+const wordCases = WORD_FX.strings.flatMap((s, si) => {
+  const text = wordText(s);
   return [
-    ...(s.backward ?? []).map(([at, from, ctx]) => ({ cls: s.cls, text, at, dir: "backward", from, to: at, named: !!s.pad && ctx === 1 })),
-    ...(s.forward ?? []).map(([at, to]) => ({ cls: s.cls, text, at, dir: "forward", from: at, to, named: false })),
+    ...(s.backward ?? []).map(([at, from]) => ({ si, cls: s.cls, text, at, dir: "backward", end: from })),
+    ...(s.forward ?? []).map(([at, to]) => ({ si, cls: s.cls, text, at, dir: "forward", end: to })),
   ];
 });
-const wordOnMobile = await kbm.evaluate(async (cases) => {
-  const { macWordRange } = await window.__PF_APP_IMPORT("/src/lib/editKeys.ts");
-  const off = [];
-  let named = 0;
-  for (const c of cases) {
-    const r = macWordRange(c.text, c.at, c.dir);
-    if (r.from === c.from && r.to === c.to) continue;
-    if (c.named) named += 1;
-    else off.push({ ...c, text: c.text.length > 40 ? `…${c.text.slice(-40)}` : c.text, got: r });
-  }
-  return { n: cases.length, off: off.slice(0, 20), offCount: off.length, named };
-}, wordCases);
+const wordOnMobile = await kbm.evaluate(
+  async ({ cases, strings, fill }) => {
+    const { macWordRange, listStops, editableCaretStops, graphemeStops } = await window.__PF_APP_IMPORT("/src/lib/editKeys.ts");
+    const text = (s) => (s.pad === "before" ? fill + s.text : s.pad === "after" ? s.text + fill : s.text);
+    const stops = strings.map((s) => {
+      const inside = new Set(s.inside);
+      const t = text(s);
+      return Array.from({ length: t.length + 1 }, (_, k) => k).filter((k) => !inside.has(k));
+    });
+    const lists = stops.map((l) => listStops(l));
+    const off = [];
+    for (const c of cases) {
+      const st = lists[c.si];
+      const r = macWordRange(c.text, c.at, c.dir, st);
+      const want = c.dir === "backward" ? { from: c.end, to: st.snap(c.at) } : { from: st.snap(c.at), to: c.end };
+      if (r.from !== want.from || r.to !== want.to) off.push({ dir: c.dir, at: c.at, text: c.text.length > 40 ? `…${c.text.slice(-40)}` : c.text, want, got: r });
+    }
+    // The page's own caret positions, as the claim reads them, on a live editable laid out as a row.
+    const el = document.createElement("div");
+    el.contentEditable = "true";
+    el.className = "node-text-wrap";
+    el.style.cssText = "position:fixed;left:0;top:0;width:900px;opacity:0;pointer-events:none";
+    document.body.appendChild(el);
+    const caretOff = [];
+    const pureOff = [];
+    let asked = 0;
+    strings.forEach((s, k) => {
+      if (s.pad) return;
+      el.textContent = s.text;
+      if (s.text.endsWith("\n")) el.appendChild(document.createElement("br"));
+      el.focus({ preventScroll: true });
+      const live = editableCaretStops(el, s.text);
+      for (let x = 0; x <= s.text.length; x++) {
+        const want = lists[k].snap(x);
+        const got = live.snap(x);
+        if (got !== want) caretOff.push({ text: s.text, x, want, got });
+      }
+      if (live.touched) asked += 1;
+      // The pure stand-in, where no page can be asked: ICU's graphemes, read around one offset
+      // (`containing`) — each must be the boundary a full walk of the segments gives.
+      const walk = [0, ...[...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s.text)].map((g) => g.index + g.segment.length)];
+      const pure = graphemeStops(s.text);
+      for (let x = 0; x <= s.text.length; x++) {
+        const want = walk.find((p) => p >= x) ?? s.text.length;
+        if (pure.snap(x) !== want) pureOff.push({ text: s.text, x, want, got: pure.snap(x) });
+      }
+    });
+    el.remove();
+    return { n: cases.length, off: off.slice(0, 20), offCount: off.length, caretOff: caretOff.slice(0, 20), caretOffCount: caretOff.length, asked, short: strings.filter((s) => !s.pad).length, pureOff: pureOff.slice(0, 10), pureOffCount: pureOff.length };
+  },
+  { cases: wordCases, strings: WORD_FX.strings, fill: WORD_FX.fill },
+);
 const WORD_SAMPLE = wordCases.filter((_, i) => i % 53 === 0);
 const wordOnDesktop = [];
 {
@@ -8415,15 +8469,68 @@ const wordOnDesktop = [];
       const sel = ed ? selectionOffsets(ed) : null;
       return { text: ed ? serializeEditor(ed) : null, sel: sel && [sel.start, sel.end] };
     }, id);
-    const want = { text: c.text.slice(0, c.from) + c.text.slice(c.to), sel: [c.from, c.from] };
-    wordOnDesktop.push({ ...c, staged: f.text === c.text && JSON.stringify(f.sel) === JSON.stringify([c.at, c.at]), ok: got.text === want.text && JSON.stringify(got.sel) === JSON.stringify(want.sel), got });
+    // The removed range runs from the caret where WebKit puts it (the next caret position, past
+    // the last one the last) to the corpus's end; when nothing is removed the caret is left as staged.
+    const inside = new Set(WORD_FX.strings[c.si].inside);
+    let snapped = c.at;
+    while (inside.has(snapped) && snapped < c.text.length) snapped++;
+    while (inside.has(snapped) && snapped > 0) snapped--;
+    const [a, b] = c.dir === "backward" ? [c.end, snapped] : [snapped, c.end];
+    const want = c.text.slice(0, Math.min(a, b)) + c.text.slice(Math.max(a, b));
+    wordOnDesktop.push({ ...c, staged: f.text === c.text && JSON.stringify(f.sel) === JSON.stringify([c.at, c.at]), ok: got.text === want && (a === b || JSON.stringify(got.sel) === JSON.stringify([Math.min(a, b), Math.min(a, b)])), got });
   }
   await dp.evaluate(P3_STAGE, { ctx: "blurred", ops: prev ? [{ type: "delete", id: prev }] : [] });
 }
 if (process.env.PF_QA_P3_TRACE) console.log("word corpus", JSON.stringify({ mobile: wordOnMobile, desktopOff: wordOnDesktop.filter((r) => !r.ok || !r.staged) }));
+// A formatting run splits a row's text into nodes, and WebKit hands AppKit the caret's own node
+// first: after the 300-unit filler and an `x` made bold with ⌘B, ⌥⌫ at the end of ` 1 234`
+// (U+202F) is a SHORT search, which joins the number — `1 234` goes, where a one-node text loses
+// `234` (measured on the desktop page). Both pages, the runs read from the editor's own DOM.
+const RUN_TEXT = `${WORD_FX.fill}x 1\u202f234`;
+const runOn = async (pg) => {
+  const id = `p3run${++delN}`;
+  // The `x` made bold with the page's own ⌘B, then the caret put at the end.
+  const f = await pg.evaluate(P3_STAGE, { ctx: "del", ops: [{ type: "upsert", node: P3_NODE(id, null, -14336 - delN, RUN_TEXT) }], focus: { id, at: "at", sel: [WORD_FX.fill.length, WORD_FX.fill.length + 1] } });
+  await pg.keyboard.press("Meta+B");
+  await kbFrames(pg);
+  const runs = await pg.evaluate(
+    async ({ id, at }) => {
+      const { setSelectionOffsets, selectionOffsets, textRuns } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const ed = document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`);
+      if (!ed) return null;
+      setSelectionOffsets(ed, at, at);
+      const sel = selectionOffsets(ed);
+      return { runs: textRuns(ed), sel: sel && [sel.start, sel.end] };
+    },
+    { id, at: RUN_TEXT.length },
+  );
+  await kbFrames(pg);
+  await pg.keyboard.press("Alt+Backspace");
+  await kbFrames(pg);
+  await pg.waitForTimeout(80);
+  const got = await pg.evaluate(async (id) => {
+    const { selectionOffsets, serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+    const ed = document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`);
+    const sets = window.__PF_QA_CALLS.filter((c) => c.cmd === "set_text" && c.args.node === id);
+    const sel = ed ? selectionOffsets(ed) : null;
+    return { text: sets.length ? sets[sets.length - 1].args.text : ed ? serializeEditor(ed) : null, sel: sel && [sel.start, sel.end] };
+  }, id);
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "delete", id }] });
+  const L = WORD_FX.fill.length;
+  return { staged: f.text === RUN_TEXT && JSON.stringify(runs?.runs) === JSON.stringify([0, L, L + 1]) && JSON.stringify(runs?.sel) === JSON.stringify([RUN_TEXT.length, RUN_TEXT.length]), runs, ...got };
+};
+const runRuns = { mobile: await runOn(kbm), desktop: await runOn(dp) };
+if (process.env.PF_QA_P3_TRACE) console.log("format run", JSON.stringify(runRuns));
+const runWant = RUN_TEXT.slice(0, -5);
+kbChecks.push([
+  `19 · word: a bold run splits the row — ⌥⌫ at the end of \`${WORD_FX.fill.length} units, x (⌘B), " 1 234"\` removes \`1 234\` (WebKit hands AppKit the caret's own text node) on the mobile page and natively on the desktop page`,
+  ["mobile", "desktop"].every((k) => runRuns[k].staged && runRuns[k].text === runWant && JSON.stringify(runRuns[k].sel) === JSON.stringify([runWant.length, runWant.length])),
+]);
 kbChecks.push(
-  [`19 · word: the corpus (src/lib/macWordBreaks.fixture.json, ${wordCases.length} cases, AppKit's answer on ${WORD_FX.probe.os}) — \`macWordRange\` in the MOBILE page's WebKit gives AppKit's word for every one outside the named divergence (${wordOnMobile.named} of its ${wordCases.filter((c) => c.named).length} differ)`, wordCases.length >= 1000 && wordOnMobile.n === wordCases.length && wordOnMobile.offCount === 0],
-  [`19 · word: …and the DESKTOP page's native ⌥⌫ / ⌥⌦ remove exactly the corpus's word on a spread sample (${WORD_SAMPLE.length} cases, every 53rd), so the file is still this Mac's`, WORD_SAMPLE.length >= 50 && wordOnDesktop.every((r) => r.staged && r.ok)],
+  [`19 · word: the corpus (src/lib/macWordBreaks.fixture.json, ${wordCases.length} cases, the Mac's answer on ${WORD_FX.probe.os}, ${WORD_FX.probe.webkit}) — \`macWordRange\` in the MOBILE page's WebKit gives the Mac's range for every one, no exception`, wordCases.length >= 10000 && wordOnMobile.n === wordCases.length && wordOnMobile.offCount === 0],
+  [`19 · word: …the MOBILE page's own caret positions, as the claim reads them (\`editableCaretStops\`), are the corpus's at every offset of its ${wordOnMobile.short} short strings (asked of the page in ${wordOnMobile.asked}; the rest settled without asking)`, wordOnMobile.short >= 400 && wordOnMobile.caretOffCount === 0 && wordOnMobile.asked >= 50],
+  [`19 · word: …and the pure stand-in (\`graphemeStops\`, ICU's graphemes read around one offset) is a full walk's at every offset there, in JavaScriptCore too (whose \`containing()\` answers the segment before at an astral character's first unit)`, wordOnMobile.pureOffCount === 0],
+  [`19 · word: …and the DESKTOP page's native ⌥⌫ / ⌥⌦ remove exactly the corpus's range on a spread sample (${WORD_SAMPLE.length} cases, every 53rd), so the file is still this Mac's`, WORD_SAMPLE.length >= 200 && wordOnDesktop.every((r) => r.staged && r.ok)],
 );
 {
   const routeOk = (r, route, gran, mobile, sel) => {
@@ -8431,8 +8538,11 @@ kbChecks.push(
     if (route === "model") return r.prevented === true && r.spy.length === 0;
     if (!mobile) return r.prevented === false && r.spy.length === 0;
     const dir = sel.startsWith("⌥Delete") || sel.startsWith("⌘Delete") ? "forward" : "backward";
-    const want = gran === "lineboundary" ? [`modify extend ${dir} lineboundary`] : [];
-    return r.prevented === true && JSON.stringify(r.spy) === JSON.stringify(want);
+    // Besides the line edge, the claim may read the page's own caret positions — a move by
+    // character, never an extend by word and never an execCommand (lib/editKeys.ts, CaretStops).
+    const spy = gran === "lineboundary" ? r.spy.slice(0, -1) : r.spy;
+    const edge = gran === "lineboundary" ? r.spy[r.spy.length - 1] === `modify extend ${dir} lineboundary` : true;
+    return r.prevented === true && edge && spy.every((x) => /^modify move (backward|forward) character$/.test(x));
   };
   kbChecks.push(["19 · deletes: every deletes fixture has its route in this table (claim / model / native)", DEL_FIX.length >= 12 && DEL_FIX.every((f) => DEL_ROUTE[f.id]) && Object.keys(DEL_ROUTE).length === DEL_FIX.length]);
   for (const fx of DEL_FIX) {

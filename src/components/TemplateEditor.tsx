@@ -3,7 +3,7 @@ import { api } from "../lib/api";
 import { confirmAction } from "../lib/confirm";
 import { selectionOffsets, serializeEditor, setSelectionOffsets } from "../lib/caret";
 import { deleteKind, deleteRange } from "../lib/deleteRange";
-import { claimControlDelete, deleteClaimFor, editableLineEdge, editRange } from "../lib/editKeys";
+import { claimControlDelete, deleteClaimFor, editableDeleteRange } from "../lib/editKeys";
 import { resolveKey } from "../lib/keys";
 import { OutlineLayout } from "../lib/layout";
 import { caps } from "../lib/platform";
@@ -223,7 +223,7 @@ function MarkdownEditor(p: {
     const del = deleteClaimFor(e.nativeEvent, value);
     if (del) {
       e.preventDefault();
-      const r = editRange(del, value, start, end, () => editableLineEdge(el, del.dir));
+      const r = editableDeleteRange(del, el, value, start, end);
       if (r.from !== r.to) commit(value.slice(0, r.from) + value.slice(r.to), r.from, r.from, "edit", here);
       return;
     }

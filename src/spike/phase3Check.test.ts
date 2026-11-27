@@ -1,6 +1,7 @@
 // The Phase 3 check's own exit codes (design-p3 §13.1): 0 every gating group passed, 1 one
-// FAILED or the harness aborted (every other status a step exits with is mapped to 1), 2
-// INCONCLUSIVE, a partial run or a refusal — and 143 only when a signal stops it. Run through the
+// FAILED or did not run (a partial run that leaves out a gating step) or the harness aborted (every
+// other status a step exits with is mapped to 1), 2 INCONCLUSIVE, a partial run whose gating steps
+// all ran, or a refusal — and 143 only when a signal stops it. Run through the
 // script's PF_P3_SELFTEST mode, which touches no simulator, no app and no repo file: the verdict
 // goes through the same `finish`, EXIT trap and transcript a real run's does — and with
 // `summary:<dir>`, through the REAL summary over synthetic evidence, so the group-rank merge, the
@@ -158,6 +159,12 @@ describe("scripts/sim-phase3-check.sh's exit codes", () => {
       const r = run({ steps: "first-focus,menu,keys,effects" });
       expect(r.code, r.out).toBe(2);
       expect(r.out).toContain("a partial run (PF_P3_STEPS=first-focus,menu,keys,effects) is never green");
+    });
+
+    it("…and one that leaves out a gating step exits 1, its groups `not run` (review R6 round 2: CLAUDE.md said 2)", () => {
+      const r = run({ steps: "first-focus,menu,keys", passes: { "first-focus": 0, keys: 0, effects: "skipped" }, effects: null });
+      expect(r.code, r.out).toBe(1);
+      for (const g of EFFECTS.filter((x) => x !== "assistant")) expect(r.summary, g).toMatch(new RegExp(`^${g} +not run`, "m"));
     });
   });
 
