@@ -93,6 +93,12 @@ function MarkdownEditor(p: {
   }, []);
 
   const adopt = (next: string, start: number, end: number) => {
+    // Whatever the editor adopts itself — a claimed key's commit, ⌘Z / ⇧⌘Z, a claimed keyless
+    // edit — leaves the keydown's snapshot behind, so the next NATIVE edit with no keydown of its
+    // own (dictation, Scribble, a QuickType or emoji-picker insert) must not record it: it would
+    // undo past this state, or bring an undone one back (review R8). That edit records the state
+    // it actually leaves, `value` as rendered now.
+    before.current = null;
     caretReq.current = { start, end };
     setValue(next);
     setEpoch((v) => v + 1);

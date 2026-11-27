@@ -8498,6 +8498,73 @@ if (process.env.PF_QA_P3_TRACE) console.log("name history", JSON.stringify(nameR
   );
 }
 
+// ---- 19 · the template body's history after a claimed edit (R8) ---------------------------------
+// The body's undo records what a NATIVE edit leaves from the state at its keydown (`before`). A
+// key the editor handles itself (Enter, Tab, a wrap, a markdown splice, ⌘Z / ⇧⌘Z and, on mobile,
+// the claimed ⌥⌫ / ⌘⌫) commits as its own step — and once left that keydown's snapshot behind, so
+// the next KEYLESS edit (dictation, Scribble, a QuickType or emoji-picker insert: an `input` with no
+// keydown) recorded the state from BEFORE the claimed edit: one ⌘Z undid both, the next did nothing,
+// and after a ⌘Z it brought the undone text back. Now `adopt` clears it. On both pages: Enter, a
+// wait past the body's coalescing (textHistory's COALESCE_MS, 1 s), a keyless insert, then two ⌘Zs
+// must reach the state between; and a ⌘Z, then a keyless insert, then ⌘Z must not resurrect the
+// undone text. On mobile also the claimed ⌥⌫ then a keyless insert.
+const tplBody = (pg) =>
+  pg.evaluate(async () => {
+    const { serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+    const el = document.querySelector(".tpl-editor");
+    return el ? serializeEditor(el) : null;
+  });
+const tplKeyless = async (pg, t) => {
+  await pg.evaluate((s) => document.execCommand("insertText", false, s), t);
+  await kbFrames(pg);
+};
+const tplUndo = async (pg) => {
+  await pg.keyboard.press("Meta+z");
+  await kbFrames(pg);
+  return tplBody(pg);
+};
+const tplHist = {};
+for (const [label, pg] of [["mobile", kbm], ["desktop", dp]]) {
+  const r = (tplHist[label] = {});
+  r.enterCtx = await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+  await pg.keyboard.press("Enter");
+  await kbFrames(pg);
+  r.afterEnter = await tplBody(pg);
+  await pg.waitForTimeout(1100);
+  await tplKeyless(pg, "def");
+  r.afterInsert = await tplBody(pg);
+  r.undo1 = await tplUndo(pg);
+  r.undo2 = await tplUndo(pg);
+  r.undoCtx = await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+  await pg.keyboard.type("XY", { delay: 15 });
+  await pg.waitForTimeout(1100);
+  r.undoneXY = await tplUndo(pg);
+  await tplKeyless(pg, "q");
+  r.afterQ = await tplBody(pg);
+  r.undoQ = await tplUndo(pg);
+  if (label === "mobile") {
+    r.delCtx = await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+    await pg.keyboard.type(" def", { delay: 15 });
+    await pg.waitForTimeout(1100);
+    await pg.keyboard.press("Alt+Backspace");
+    await kbFrames(pg);
+    r.afterDel = await tplBody(pg);
+    await pg.waitForTimeout(1100);
+    await tplKeyless(pg, "xyz");
+    r.afterXyz = await tplBody(pg);
+    r.delUndo1 = await tplUndo(pg);
+    r.delUndo2 = await tplUndo(pg);
+  }
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+}
+if (process.env.PF_QA_P3_TRACE) console.log("template body history", JSON.stringify(tplHist));
+for (const [label, r] of Object.entries(tplHist))
+  kbChecks.push(
+    [`19 · body history (${label}): Enter, a keyless insert past the 1 s coalescing, then ⌘Z gives \`abc\\n\` and a second ⌘Z \`abc\` — the claimed Enter and the insert are two steps`, p3ContextHeld(r.enterCtx, "sheet") && r.afterEnter === "abc\n" && r.afterInsert === "abc\ndef" && r.undo1 === "abc\n" && r.undo2 === "abc"],
+    [`19 · body history (${label}): typed \`XY\`, ⌘Z (\`abc\`), a keyless \`q\`, then ⌘Z gives \`abc\` again — never the undone \`abcXY\``, p3ContextHeld(r.undoCtx, "sheet") && r.undoneXY === "abc" && r.afterQ === "abcq" && r.undoQ === "abc"],
+  );
+kbChecks.push(["19 · body history (mobile): the CLAIMED ⌥⌫ (`abc def` → `abc `), a keyless `xyz`, then ⌘Z gives `abc ` and a second ⌘Z `abc def`", p3ContextHeld(tplHist.mobile.delCtx, "sheet") && tplHist.mobile.afterDel === "abc " && tplHist.mobile.afterXyz === "abc xyz" && tplHist.mobile.delUndo1 === "abc " && tplHist.mobile.delUndo2 === "abc def"]);
+
 // ---- 19 · click-to-caret (Phase 3.4) ----------------------------------------------------------------
 // A trackpad click is a mouse event, and a static row's mousedown places the caret from the point
 // (RowEditor's `textOffsetFromPoint`; Phase 10 keeps it on mousedown). A mouse click at the LEFT
