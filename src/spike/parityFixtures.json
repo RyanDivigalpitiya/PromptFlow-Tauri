@@ -219,6 +219,276 @@
       "qaOnly": true
     },
     {
+      "id": "del-emoji-one",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "x 😀",
+      "caret": [
+        4,
+        4
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "del-emoji-thumb",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "Great job 👍",
+      "caret": [
+        12,
+        12
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "Great ",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-emoji-three",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "x 😀😀😀",
+      "caret": [
+        8,
+        8
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "x 😀",
+        "caret": [
+          4,
+          4
+        ]
+      }
+    },
+    {
+      "id": "del-skin-pair",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "x 👍🏽👍🏽",
+      "caret": [
+        10,
+        10
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "x 👍🏽",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-flags",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "x 🇯🇵🇺🇸",
+      "caret": [
+        10,
+        10
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "x 🇯🇵",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-tm",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "Brand™",
+      "caret": [
+        6,
+        6
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "Brand",
+        "caret": [
+          5,
+          5
+        ]
+      }
+    },
+    {
+      "id": "del-ja",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "日本語のテキスト",
+      "caret": [
+        8,
+        8
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "日本語の",
+        "caret": [
+          4,
+          4
+        ]
+      }
+    },
+    {
+      "id": "del-ja-kana",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "これはテストです",
+      "caret": [
+        8,
+        8
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "これはテスト",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-zh",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "我今天去商店买东西",
+      "caret": [
+        9,
+        9
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "我今天去商店",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-zh-short",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "中文测试文本",
+      "caret": [
+        6,
+        6
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "中文测试",
+        "caret": [
+          4,
+          4
+        ]
+      }
+    },
+    {
+      "id": "del-th",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "สวัสดีครับ",
+      "caret": [
+        10,
+        10
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "สวัสดี",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-ja",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "日本語のテキスト",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "のテキスト",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-emoji-pair",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "😀😀 x",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "😀 x",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-emoji-word",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "abc😀 x",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "😀 x",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-emoji-mid",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "x 😀😀 y",
+      "caret": [
+        1,
+        1
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "x😀 y",
+        "caret": [
+          1,
+          1
+        ]
+      }
+    },
+    {
       "id": "mv-word",
       "group": "moves",
       "kind": "bulletPoint",

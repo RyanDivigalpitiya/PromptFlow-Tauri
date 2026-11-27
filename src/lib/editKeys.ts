@@ -6,12 +6,16 @@
  * deleted ONE character and ⌘⌫ nothing. So on mobile the editors claim the four keys on a
  * non-empty field, work out the Mac's range, and remove it as their own model edit.
  *
- * The range, measured in the 26.5 simulator (C6's probe), not assumed:
+ * The range, measured, not assumed:
  *   - to a LINE edge it is WebCore's own `Selection.modify("extend", …, "lineboundary")`, read
- *     back: a soft-wrapped line's VISUAL start is layout, and iOS's agrees with the Mac's;
- *   - a WORD is worked out here (`macWordRange`): iOS's WebCore breaks words with ICU's rules,
- *     where an emoji is no word — its `modify(…, "word")` takes `x 😀😀` back to 0 — while the
- *     Mac's (AppKit's) treats it as one (`x `); everything else measured agreed;
+ *     back: a soft-wrapped line's VISUAL start is layout, and iOS's agrees with the Mac's (the
+ *     26.5 simulator, C6's probe);
+ *   - a WORD is worked out here (`macWordRange`), because the two WebCores find it differently:
+ *     iOS's with ICU's rules, the Mac's by asking AppKit (`-[NSAttributedString
+ *     nextWordFromIndex:forward:]`, through WebCore's findNextWordFromIndex). `macWordRange`
+ *     reproduces AppKit's answer, and `macWordBreaks.fixture.json` — AppKit's own answers for
+ *     8,552 carets (scripts/mac-word-corpus.mjs), each also played on the desktop page — judges
+ *     it; the one class it cannot reproduce is a named divergence (docs/mobile/ipad-parity.md);
  *   - a selection is just itself, as every delete key removes the selection and nothing more.
  * And it is removed by the editor's own model splice (a row's `commitText`, the template body's
  * `commit`) or, in a text control, by `setRangeText` and an `input` event its `onChange` takes —
@@ -55,30 +59,127 @@ interface Segments {
 const Segmenter = (typeof Intl !== "undefined" ? (Intl as unknown as { Segmenter?: new (locale: undefined, o: { granularity: "word" | "grapheme" }) => Segments }).Segmenter : undefined);
 const WORDS = Segmenter ? new Segmenter(undefined, { granularity: "word" }) : null;
 const GRAPHEMES = Segmenter ? new Segmenter(undefined, { granularity: "grapheme" }) : null;
-/** An emoji (or a flag's regional indicators): a word to the Mac, never to ICU's `isWordLike`. */
-const PICTOGRAPH = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
 
-/** The word ⌥⌫ (backward) or ⌥⌦ (forward) removes from a caret at `at`, as the Mac's does: it
- * steps over any run of non-word characters — spaces, newlines, punctuation — and then takes the
- * word, whole graphemes only. A word is ICU's word-like segment or an emoji, and adjoining ones
- * are one word (`😀😀`). */
+/** What AppKit skips before a word: whitespace and newlines, punctuation but `_`, and U+200B.
+ * Everything else — letters, marks, numbers, symbols (`$`, `=`, `™`), emoji, format and
+ * private-use characters — is a word character (measured: every code point to U+2FFFF, each
+ * before " b", through scripts/mac-word-probe.swift). */
+const NON_WORD = /^(?:[\p{Z}\t\n\v\f\r\u0085\u200b]|(?!_)\p{P})$/u;
+const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
+const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff;
+
+/** Whether UTF-16 unit `k` of `t` is a word character to AppKit, which reads code UNITS: a low
+ * surrogate never is, a high surrogate is its code point's answer. */
+function wordUnit(t: string, k: number): boolean {
+  const c = t.charCodeAt(k);
+  if (isLow(c)) return false;
+  return !NON_WORD.test(isHigh(c) && isLow(t.charCodeAt(k + 1)) ? t.slice(k, k + 2) : t[k]);
+}
+
+/** AppKit's whitespace for the long-text rules: what it skips that is not punctuation. */
+const BLANK = /^[\p{Z}\t\n\v\f\r\u0085\u200b]$/u;
+const BLANK_THEN_MARK = /^[\p{Z}\t\n\v\f\r\u0085\u200b]+(?=[\p{M}\p{Cf}])/u;
+
+/** ICU's word boundaries of `t.slice(from, to)`, as offsets into `t`, `from` and `to` included.
+ * `long`: AppKit's answer for a text longer than LONG, where a mark or format character after
+ * whitespace (U+00AD, U+0301, a variation selector) starts a word of its own instead of joining
+ * the whitespace (ICU's rule WB4). */
+function boundaries(t: string, from: number, to: number, long: boolean): number[] {
+  const out = [from];
+  for (const s of WORDS!.segment(t.slice(from, to))) {
+    const blank = long ? BLANK_THEN_MARK.exec(s.segment) : null;
+    if (blank) out.push(from + s.index + blank[0].length);
+    out.push(from + s.index + s.segment.length);
+  }
+  return out;
+}
+
+/** Past this many UTF-16 units before the caret AppKit answers ⌥⌫ a little differently
+ * (measured: the switch is between 256 and 257 units, whatever the text): see `boundaries` and
+ * `wordStart`. */
+const LONG = 256;
+
+/** How much text either side of the caret is segmented at first: the word is looked for in a
+ * window that ends (or starts) on a whitespace character, so its boundaries are the whole text's,
+ * and widened only while everything in it was skipped. */
+const WINDOW = 1024;
+const SPACE = /\s/;
+
+/** ⌥⌫'s word start, AppKit's way, on the text before `at`: step back over non-word code units;
+ * then take the ICU boundary before that point (moved first to its code point's start, as ICU
+ * does — which is why a caret after an astral emoji like 😀 lands one emoji further back); if that
+ * boundary opens a non-word unit, go on from it; a decimal point directly before a digit belongs
+ * to the number (`.5`). */
+function wordStart(t: string, at: number): number {
+  const long = at > LONG;
+  const r = appKitWordStart(t, at, long);
+  return long ? wholeGraphemes(t, r, at) : r;
+}
+
+/** WebKit deletes whole graphemes: an answer inside one (a mark split from the space before it,
+ * above) moves to that grapheme's end, and when that leaves nothing, ⌥⌫ takes the grapheme before
+ * the caret. Only a long text's answers can fall inside one. */
+function wholeGraphemes(t: string, r: number, at: number): number {
+  let from = Math.max(0, r - 64);
+  while (from > 0 && !SPACE.test(t[from])) from--;
+  let before = from;
+  for (const g of GRAPHEMES!.segment(t.slice(from, at))) {
+    const start = from + g.index;
+    if (start >= r) return start < at ? start : before;
+    before = start;
+  }
+  return before;
+}
+
+function appKitWordStart(t: string, at: number, long: boolean): number {
+  let from = Math.max(0, at - WINDOW);
+  for (;;) {
+    while (from > 0 && !SPACE.test(t[from])) from--;
+    const b = boundaries(t, from, at, long);
+    let i = at;
+    for (;;) {
+      while (i > from && !wordUnit(t, i - 1)) i--;
+      if (i === from) break;
+      const astral = i < at && isLow(t.charCodeAt(i)) && isHigh(t.charCodeAt(i - 1));
+      const j = astral ? i - 1 : i;
+      // In a long text an astral character after whitespace, with no whitespace after it, is the
+      // word itself (`… w 😀` takes the 😀; in a short text it takes `w 😀`).
+      if (astral && long && j > 0 && BLANK.test(t[j - 1]) && !(j + 2 < at && BLANK.test(t[j + 2]))) return j;
+      let p = from;
+      for (const x of b) {
+        if (x >= j) break;
+        p = x;
+      }
+      if (wordUnit(t, p)) return p > 0 && /^\p{Nd}/u.test(t.slice(p, p + 2)) && (t[p - 1] === "." || t[p - 1] === "\u066b") ? p - 1 : p;
+      i = p;
+    }
+    if (from === 0) return 0;
+    from = Math.max(0, from - 4 * WINDOW);
+  }
+}
+
+/** ⌥⌦'s word end, AppKit's way, on the text after `at`: step over non-word code units, then take
+ * the ICU boundary after that point. */
+function wordEnd(t: string, at: number): number {
+  let to = Math.min(t.length, at + WINDOW);
+  for (;;) {
+    while (to < t.length && !SPACE.test(t[to])) to++;
+    let i = at;
+    while (i < to && !wordUnit(t, i)) i++;
+    if (i < to) {
+      for (const x of boundaries(t, at, to, false)) if (x > i) return x;
+      return to;
+    }
+    if (to === t.length) return to;
+    to = Math.min(t.length, to + 4 * WINDOW);
+  }
+}
+
+/** The word ⌥⌫ (backward) or ⌥⌦ (forward) removes from a caret at `at`, as the Mac's does —
+ * AppKit's answer (see `wordStart` / `wordEnd`), whole graphemes only. */
 export function macWordRange(text: string, at: number, dir: NativeEdit["dir"]): { from: number; to: number } {
   if (!WORDS) return deleteRange(dir === "backward" ? "wordBack" : "wordForward", text, at, at);
-  const segs = [...WORDS.segment(text)].map((s) => ({ start: s.index, end: s.index + s.segment.length, word: !!s.isWordLike || PICTOGRAPH.test(s.segment) }));
-  if (dir === "backward") {
-    let i = segs.length - 1;
-    while (i >= 0 && segs[i].start >= at) i--;
-    let from = at;
-    while (i >= 0 && !segs[i].word) from = segs[i--].start;
-    while (i >= 0 && segs[i].word) from = segs[i--].start;
-    return { from, to: at };
-  }
-  let i = 0;
-  while (i < segs.length && segs[i].end <= at) i++;
-  let to = at;
-  while (i < segs.length && !segs[i].word) to = segs[i++].end;
-  while (i < segs.length && segs[i].word) to = segs[i++].end;
-  return { from: at, to };
+  return dir === "backward" ? { from: wordStart(text, at), to: at } : { from: at, to: wordEnd(text, at) };
 }
 
 /** One grapheme before or after `at` (an emoji is never split). */

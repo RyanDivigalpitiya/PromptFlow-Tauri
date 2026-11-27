@@ -8203,8 +8203,9 @@ if (process.env.PF_QA_P3_TRACE) console.log("claims", JSON.stringify(edRuns));
 // test: `claim` — on mobile prevented, the spies saw ONLY the line edge's modify (a word or a
 // selection: nothing at all) and no execCommand; on the desktop neither; `model` — a markdown
 // delete across a line, spliced in the model on both pages (lib/deleteRange.ts); `native` —
-// unclaimed on both. Then the note, the template body and its name field: one ⌥⌫ and one ⌘⌫
-// each, the same assertions.
+// unclaimed on both. The review's word strings (R6: single emoji, an emoji triple, a flag pair, a
+// skin-tone pair, ™, Chinese, Japanese, Thai, ⌥⌦ over emoji) are fixtures here too. Then the note,
+// the template body and its name field: one ⌥⌫ and one ⌘⌫ each, the same assertions.
 const DEL_FIX = JSON.parse(readFileSync(new URL("../src/spike/parityFixtures.json", import.meta.url), "utf8")).fixtures.filter((f) => f.group === "deletes");
 const DEL_ROUTE = {
   "del-word": ["claim", "word"],
@@ -8219,6 +8220,21 @@ const DEL_ROUTE = {
   "del-md-cross": ["model", null],
   "del-fwd-ctrl-d": ["native", null],
   "del-softwrap": ["claim", "lineboundary"],
+  "del-emoji-one": ["claim", "word"],
+  "del-emoji-thumb": ["claim", "word"],
+  "del-emoji-three": ["claim", "word"],
+  "del-skin-pair": ["claim", "word"],
+  "del-flags": ["claim", "word"],
+  "del-tm": ["claim", "word"],
+  "del-ja": ["claim", "word"],
+  "del-ja-kana": ["claim", "word"],
+  "del-zh": ["claim", "word"],
+  "del-zh-short": ["claim", "word"],
+  "del-th": ["claim", "word"],
+  "del-fwd-ja": ["claim", "word"],
+  "del-fwd-emoji-pair": ["claim", "word"],
+  "del-fwd-emoji-word": ["claim", "word"],
+  "del-fwd-emoji-mid": ["claim", "word"],
 };
 /** simkeys' step names as Playwright keys ("alt+backspace" → "Alt+Backspace"). */
 const pwKeys = (k) => k.split("+").map((p) => ({ cmd: "Meta", ctrl: "Control", alt: "Alt", shift: "Shift", backspace: "Backspace", delete: "Delete" })[p] ?? p).join("+");
@@ -8290,6 +8306,59 @@ for (const [name, pg] of [["mobile", kbm], ["desktop", dp]]) {
   await pg.evaluate(P3_STAGE, { ctx: "blurred" });
 }
 if (process.env.PF_QA_P3_TRACE) console.log("deletes", JSON.stringify(delRuns));
+// The Mac's word, at scale (R6): src/lib/macWordBreaks.fixture.json is AppKit's answer for every
+// grapheme boundary of a few hundred strings, short and after / before a 300-unit filler
+// (scripts/mac-word-corpus.mjs). The mobile page runs `macWordRange` over EVERY case in its own
+// WebKit — the system ICU, the iPad's kind, where vitest runs Node's: each must match but the
+// named divergence's (a ⌥⌫ for which WebKit showed AppKit text after the caret, in a long text —
+// docs/mobile/ipad-parity.md), which are counted. And the desktop page plays a spread sample
+// natively, the divergence's included, so a macOS whose word differs from the file's fails here.
+const WORD_FX = JSON.parse(readFileSync(new URL("../src/lib/macWordBreaks.fixture.json", import.meta.url), "utf8"));
+const wordCases = WORD_FX.strings.flatMap((s) => {
+  const text = s.pad === "before" ? WORD_FX.fill + s.text : s.pad === "after" ? s.text + WORD_FX.fill : s.text;
+  return [
+    ...(s.backward ?? []).map(([at, from, ctx]) => ({ cls: s.cls, text, at, dir: "backward", from, to: at, named: !!s.pad && ctx === 1 })),
+    ...(s.forward ?? []).map(([at, to]) => ({ cls: s.cls, text, at, dir: "forward", from: at, to, named: false })),
+  ];
+});
+const wordOnMobile = await kbm.evaluate(async (cases) => {
+  const { macWordRange } = await window.__PF_APP_IMPORT("/src/lib/editKeys.ts");
+  const off = [];
+  let named = 0;
+  for (const c of cases) {
+    const r = macWordRange(c.text, c.at, c.dir);
+    if (r.from === c.from && r.to === c.to) continue;
+    if (c.named) named += 1;
+    else off.push({ ...c, text: c.text.length > 40 ? `…${c.text.slice(-40)}` : c.text, got: r });
+  }
+  return { n: cases.length, off: off.slice(0, 20), offCount: off.length, named };
+}, wordCases);
+const WORD_SAMPLE = wordCases.filter((_, i) => i % 53 === 0);
+const wordOnDesktop = [];
+{
+  let prev = null;
+  for (const c of WORD_SAMPLE) {
+    const id = `p3wd${++delN}`;
+    const f = await dp.evaluate(P3_STAGE, { ctx: "del", ops: [...(prev ? [{ type: "delete", id: prev }] : []), { type: "upsert", node: P3_NODE(id, null, -14336 - delN, c.text) }], focus: { id, at: "at", sel: [c.at, c.at] } });
+    prev = id;
+    await dp.keyboard.press(c.dir === "backward" ? "Alt+Backspace" : "Alt+Delete");
+    await kbFrames(dp);
+    const got = await dp.evaluate(async (id) => {
+      const { selectionOffsets, serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const ed = document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`);
+      const sel = ed ? selectionOffsets(ed) : null;
+      return { text: ed ? serializeEditor(ed) : null, sel: sel && [sel.start, sel.end] };
+    }, id);
+    const want = { text: c.text.slice(0, c.from) + c.text.slice(c.to), sel: [c.from, c.from] };
+    wordOnDesktop.push({ ...c, staged: f.text === c.text && JSON.stringify(f.sel) === JSON.stringify([c.at, c.at]), ok: got.text === want.text && JSON.stringify(got.sel) === JSON.stringify(want.sel), got });
+  }
+  await dp.evaluate(P3_STAGE, { ctx: "blurred", ops: prev ? [{ type: "delete", id: prev }] : [] });
+}
+if (process.env.PF_QA_P3_TRACE) console.log("word corpus", JSON.stringify({ mobile: wordOnMobile, desktopOff: wordOnDesktop.filter((r) => !r.ok || !r.staged) }));
+kbChecks.push(
+  [`19 · word: the corpus (src/lib/macWordBreaks.fixture.json, ${wordCases.length} cases, AppKit's answer on ${WORD_FX.probe.os}) — \`macWordRange\` in the MOBILE page's WebKit gives AppKit's word for every one outside the named divergence (${wordOnMobile.named} of its ${wordCases.filter((c) => c.named).length} differ)`, wordCases.length >= 1000 && wordOnMobile.n === wordCases.length && wordOnMobile.offCount === 0],
+  [`19 · word: …and the DESKTOP page's native ⌥⌫ / ⌥⌦ remove exactly the corpus's word on a spread sample (${WORD_SAMPLE.length} cases, every 53rd), so the file is still this Mac's`, WORD_SAMPLE.length >= 50 && wordOnDesktop.every((r) => r.staged && r.ok)],
+);
 {
   const routeOk = (r, route, gran, mobile, sel) => {
     if (route === "native") return r.prevented === false && r.spy.length === 0;
