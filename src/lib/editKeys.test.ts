@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import PARITY from "../spike/parityFixtures.json";
 import CORPUS from "./macWordBreaks.fixture.json";
 import { deleteRange } from "./deleteRange";
-import { appKitWord, claimControlDelete, controlCaretStops, deleteClaimFor, deleteInControl, editRange, graphemeStops, listStops, macWordRange, mobileEditFor, placeCaretAfterDelete, plainStop, type NativeEdit } from "./editKeys";
+import { appKitWord, claimControlDelete, controlCaretStops, deleteClaimFor, deleteInControl, editRange, graphemeStops, listStops, macCaretAtTrailingSeparator, macWordRange, mobileEditFor, placeCaretAfterDelete, plainStop, type NativeEdit } from "./editKeys";
 import { hasMarkdown } from "./mdLines";
 import { buildRunDom } from "./runs";
 import { selectionOffsets, setSelectionOffsets, textRuns } from "./caret";
@@ -70,10 +70,11 @@ describe("mobileEditFor (the table)", () => {
 /** The deletes fixtures (src/spike/parityFixtures.json), each `expect` the DESKTOP page's own result. */
 const FIXTURES = PARITY.fixtures as { id: string; group: string; kind: string; text: string; caret: number[]; keys: string | null; expect: { text: string; caret: number[] } }[];
 const cut = (text: string, r: { from: number; to: number }) => ({ text: text.slice(0, r.from) + text.slice(r.to), caret: [r.from, r.from] });
-/** The fixtures whose caret after the splice only a page can say, because the range's start is no
- * caret position once it is gone: a virama joined to the letter after the removed range, a
- * separator left ending the text (`placeCaretAfterDelete`). vitest judges their text; qa their
- * caret, on both pages. */
+/** The fixtures whose caret after the splice is not the range's start, because that is no caret
+ * position once the range is gone: a virama joined to the letter after the removed range (only a
+ * page can say, `placeCaretAfterDelete`), a separator left ending the text (the Mac's rule,
+ * `macCaretAtTrailingSeparator`, pinned in *CaretStops* on both platforms' walks). vitest judges
+ * their text here; qa their caret, on both pages. */
 const PAGE_CARET = new Set(["del-virama-fwd", "del-virama-flag", "del-virama-bn", "del-virama-kn", "del-note-virama", "del-trailing-ls", "del-trailing-ps"]);
 
 /** A word fixture the model path does not take: in a markdown prompt a range that crosses a newline
@@ -331,28 +332,66 @@ describe("CaretStops", () => {
     };
     return { el, doc, moves };
   }
-  // WebKit's caret positions (CoreFoundation's clusters, walked on the desktop page): a virama
-  // joins the letter after it, and after a separator that ends the text there is none.
+  // WebKit's caret positions (CoreFoundation's clusters, walked on the desktop page; the iPad
+  // simulator's check gave the same caret on every virama fixture): a virama joins the letter after it.
   const WEBKIT_STOPS: Record<string, number[]> = {
     "महान्a end": [0, 1, 3, 6, 7, 8, 9, 10],
     "महान्😀a end": [0, 1, 3, 5, 7, 8, 9, 10, 11, 12],
-    "one\u2028": [0, 1, 2, 3],
     "one end": [0, 1, 2, 3, 4, 5, 6, 7],
   };
-  it("after its splice an editor puts the caret where WebKit's own delete leaves it: the next caret position (past the last, the last), asking the page only where the characters cannot say", () => {
+  it("after its splice an editor puts the caret where WebKit's own delete leaves it: the next caret position, asking the page only where the characters cannot say", () => {
     const a = editableOnWebKit("महान्a end", (t) => WEBKIT_STOPS[t]);
     setSelectionOffsets(a.el, 5);
     placeCaretAfterDelete(a.el, "महान्a end", 5, a.doc);
     expect([selectionOffsets(a.el), a.moves]).toEqual([{ start: 6, end: 6 }, ["move backward character", "move forward character"]]);
-    const b = editableOnWebKit("one\u2028", (t) => WEBKIT_STOPS[t]);
-    setSelectionOffsets(b.el, 4);
-    placeCaretAfterDelete(b.el, "one\u2028", 4, b.doc);
-    expect(selectionOffsets(b.el)).toEqual({ start: 3, end: 3 });
     // A caret position: left as it is, nothing asked.
     const c = editableOnWebKit("one end", (t) => WEBKIT_STOPS[t]);
     setSelectionOffsets(c.el, 4);
     placeCaretAfterDelete(c.el, "one end", 4, c.doc);
     expect([selectionOffsets(c.el), c.moves]).toEqual([{ start: 4, end: 4 }, []]);
+  });
+  // After a separator that ends the text macOS WebKit has no caret position (MAC_WALK, walked on
+  // the desktop page) and iOS WebKit's walk has one (IOS_WALK): the iPad simulator's check
+  // (target/sim-phase3-check/20261127-075953) left the caret there, at 4 of `one` + U+2028, when
+  // the claim placed it by the page's walk.
+  const SEP_TEXTS = ["one\u2028", "one\u2029", "one\u2028two", "one\u2029two"];
+  const MAC_WALK: Record<string, number[]> = Object.fromEntries(SEP_TEXTS.map((t) => [t, [...Array(t.length + 1).keys()].filter((x) => x < t.length || !/[\u2028\u2029]$/.test(t))]));
+  const IOS_WALK: Record<string, number[]> = Object.fromEntries(SEP_TEXTS.map((t) => [t, [...Array(t.length + 1).keys()]]));
+  it("after a delete that leaves a U+2028 / U+2029 ending the text, the caret goes before it, as the Mac's does — by the Mac's rule, never asked of the page, so on iOS WebKit's walk too", () => {
+    expect([MAC_WALK["one\u2028"], IOS_WALK["one\u2028"], MAC_WALK["one\u2028two"]]).toEqual([[0, 1, 2, 3], [0, 1, 2, 3, 4], [0, 1, 2, 3, 4, 5, 6, 7]]);
+    for (const [walk, stopsOf] of [["ios", IOS_WALK], ["mac", MAC_WALK]] as const) {
+      for (const sep of ["\u2028", "\u2029"]) {
+        // A row / the template body: the claim's splice left `one` + sep, the caret at 4.
+        const e = editableOnWebKit(`one${sep}`, (t) => stopsOf[t]);
+        setSelectionOffsets(e.el, 4);
+        placeCaretAfterDelete(e.el, `one${sep}`, 4, e.doc);
+        expect([selectionOffsets(e.el), e.moves], `${walk} editable U+${sep.charCodeAt(0).toString(16)}`).toEqual([{ start: 3, end: 3 }, []]);
+        // The note / the template name: ⌥⌫ at the end, and ⌥⌦ from after the separator (measured on
+        // the desktop page, a textarea and an input alike: `one` + sep, the caret at 3).
+        for (const [ed, at] of [[WORD_BACK, 7], [WORD_FWD, 4]] as const) {
+          const ta = document.createElement("textarea");
+          document.body.appendChild(ta);
+          ta.value = `one${sep}two`;
+          const doc = {
+            getSelection: () =>
+              ({
+                modify: (_a: string, dir: string) => {
+                  const st = listStops(stopsOf[ta.value]);
+                  const c = st.snap(ta.selectionStart ?? 0);
+                  const n = dir === "backward" ? st.before(c) : st.after(c);
+                  ta.setSelectionRange(n, n);
+                },
+              }) as unknown as Selection,
+          };
+          ta.setSelectionRange(at, at);
+          deleteInControl(ed, ta, doc);
+          expect([ta.value, ta.selectionStart, ta.selectionEnd], `${walk} control ${ed.dir} U+${sep.charCodeAt(0).toString(16)}`).toEqual([`one${sep}`, 3, 3]);
+        }
+      }
+    }
+    // Only the very end of a text that ends in one: anywhere else the page's walk says.
+    expect([macCaretAtTrailingSeparator("one\u2028", 4), macCaretAtTrailingSeparator("\u2029", 1), macCaretAtTrailingSeparator("one\u2028\u2028", 5)]).toEqual([3, 0, 4]);
+    expect([macCaretAtTrailingSeparator("one\u2028two", 4), macCaretAtTrailingSeparator("one\u2028", 3), macCaretAtTrailingSeparator("one\n", 4), macCaretAtTrailingSeparator("", 0)]).toEqual([null, null, null, null]);
   });
   it("a text control's ⌥⌦ leaves the caret where WebKit's does too: `महान्😀a end` at 5 loses 😀, the caret at 6 (else the next character would go between the virama and `a`)", () => {
     const ta = document.createElement("textarea");

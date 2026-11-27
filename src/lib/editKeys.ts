@@ -556,7 +556,8 @@ export interface CaretStops {
 }
 
 /** CaretStops from a sorted list of positions (0 first; the text's end last unless the text ends in
- * a line or paragraph separator, after which WebKit has none). */
+ * a line or paragraph separator, after which macOS WebKit has none — iOS WebKit has one,
+ * `macCaretAtTrailingSeparator`). */
 export function listStops(list: readonly number[]): CaretStops {
   const last = list[list.length - 1];
   return {
@@ -591,7 +592,8 @@ export function graphemeStops(text: string): CaretStops {
  * code points that are neither, WebKit always has a caret position, and a page need not be asked. */
 const JOINS_BACK = /[\p{M}\p{Cf}\p{Sk}\u0e33\u0eb3\uff9e\uff9f\u1160-\u11ff\ud7b0-\ud7ff\u{1f1e6}-\u{1f1ff}\u{e0020}-\u{e007f}]/u;
 const JOINS_ON = /[\p{M}\p{Cf}\r\u1100-\u115f\ua960-\ua97f\u{1f1e6}-\u{1f1ff}\u0d4e\u{111c2}\u{111c3}\u{113d1}\u{1193f}\u{11941}\u{11a3a}\u{11a84}-\u{11a89}\u{11d46}\u{11f02}]/u;
-/** Whether offset `x` of `text` is certainly a WebKit caret position. */
+/** Whether offset `x` of `text` is certainly a WebKit caret position, on macOS and iOS alike (the
+ * end of a text ending in a U+2028 / U+2029 is one on iOS only, so it is asked). */
 export function plainStop(text: string, x: number): boolean {
   if (x <= 0) return true;
   if (x >= text.length) return x === text.length && !/[\u2028\u2029]$/.test(text);
@@ -645,16 +647,33 @@ export function editableCaretStops(el: HTMLElement, text: string, doc: Pick<Docu
   );
 }
 
-/** Where WebKit's own delete leaves the caret: at `at` of the edited `text` when that is a caret
- * position, else the next one (VisiblePosition::canonicalPosition, as `snap`; past the last one,
- * the last). The removed range's start can fall inside one of WebKit's clusters once its two sides
- * join — a virama before a letter (measured on the desktop page: `महान्😀a end` with ⌥⌦ at 5
- * leaves `महान्a end` and the caret at 6, past the cluster `न्a`; Bengali and Kannada too) — or
- * after a U+2028 / U+2029 that now ends the text, where WebKit has no caret position (`one` +
- * U+2028 + `two`, ⌥⌫ at the end: the caret at 3, before the separator). So after their splice the
+/** The Mac's caret for a delete that leaves it at the very end of a `text` ending in U+2028 /
+ * U+2029: before the separator (null anywhere else). macOS WebKit has no caret position after a
+ * separator that ends the text — measured on the desktop page in a contenteditable, a textarea and
+ * an input, after ⌥⌫ at the end and ⌥⌦ from after the separator alike (`one` + U+2028 + `two`:
+ * `one` + U+2028, the caret at 3). iOS WebKit's caret walk DOES have one there: the iPad
+ * simulator's check (`target/sim-phase3-check/20261127-075953`) left that caret at 4 when the
+ * page's walk placed it. So this is the Mac's rule, applied as a rule, never asked of the page. */
+export function macCaretAtTrailingSeparator(text: string, at: number): number | null {
+  return at > 0 && at === text.length && /[\u2028\u2029]$/.test(text) ? at - 1 : null;
+}
+
+/** Where the Mac's own delete leaves the caret: at `at` of the edited `text` when that is a caret
+ * position, else the next one (VisiblePosition::canonicalPosition, as `snap`). The removed range's
+ * start can fall inside one of WebKit's clusters once its two sides join — a virama before a letter
+ * (measured on the desktop page: `महान्😀a end` with ⌥⌦ at 5 leaves `महान्a end` and the caret
+ * at 6, past the cluster `न्a`; Bengali and Kannada too). There macOS and iOS WebKit have the same
+ * caret positions (the iPad simulator's check gave the Mac's caret on every virama fixture), so the
  * editors put the caret where the page's own positions say (and `deleteInControl` in a text
- * control, where the next character goes where the selection says). */
+ * control, where the next character goes where the selection says). The one place the two
+ * platforms' positions were measured to differ is the end of a text that now ends in a U+2028 / U+2029: there the
+ * Mac's rule puts it before the separator (`macCaretAtTrailingSeparator`), whatever the page says. */
 export function placeCaretAfterDelete(el: HTMLElement, text: string, at: number, doc: Pick<Document, "getSelection"> = document): void {
+  const mac = macCaretAtTrailingSeparator(text, at);
+  if (mac !== null) {
+    setSelectionOffsets(el, mac, mac);
+    return;
+  }
   const stops = editableCaretStops(el, text, doc);
   const x = stops.snap(at);
   if (x !== at || stops.touched) setSelectionOffsets(el, x, x);
@@ -738,10 +757,11 @@ export function editableDeleteRange(ed: NativeEdit, el: HTMLElement, text: strin
 
 /** The note (a textarea) and the template name (an input): claim the key, remove the Mac's range
  * with `setRangeText` (the caret left at its start — moved on to the next caret position when that
- * start is none, as `placeCaretAfterDelete`: in a text control the next character goes where the
- * selection says, so a caret left inside `न्a` would type between the virama and the letter) and
- * send the `input` event a typed edit sends, so the field's React `onChange` takes the new value
- * as it takes any edit. Answers whether it claimed the key. */
+ * start is none, and before a U+2028 / U+2029 left ending the text, as `placeCaretAfterDelete`: in
+ * a text control the next character goes where the selection says, so a caret left inside `न्a`
+ * would type between the virama and the letter) and send the `input` event a typed edit sends, so
+ * the field's React `onChange` takes the new value as it takes any edit. Answers whether it claimed
+ * the key. */
 export function claimControlDelete(
   e: { nativeEvent: DeleteKeyEvent & { isComposing: boolean }; preventDefault(): void },
   el: HTMLInputElement | HTMLTextAreaElement | null,
@@ -779,9 +799,13 @@ export function deleteInControl(ed: NativeEdit, el: HTMLInputElement | HTMLTextA
     return;
   }
   el.setRangeText("", r.from, r.to, "start");
-  const after = controlCaretStops(el, doc);
-  const x = after.snap(r.from);
-  if (x !== r.from || after.touched) el.setSelectionRange(x, x);
+  const mac = macCaretAtTrailingSeparator(el.value, r.from);
+  if (mac !== null) el.setSelectionRange(mac, mac);
+  else {
+    const after = controlCaretStops(el, doc);
+    const x = after.snap(r.from);
+    if (x !== r.from || after.touched) el.setSelectionRange(x, x);
+  }
   const unit = ed.granularity === "word" ? "Word" : "SoftLine";
   el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: `delete${unit}${ed.dir === "backward" ? "Backward" : "Forward"}` }));
 }
