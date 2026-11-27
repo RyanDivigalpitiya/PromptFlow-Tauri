@@ -42,6 +42,16 @@ exit code. Evidence: report.json in the out directory.
 """
 import json, os, plistlib, re, statistics, subprocess, sys, time
 
+
+def nl_lines(text):
+    """Lines split on "\n" ONLY. str.splitlines() also breaks at U+2028 / U+2029 (and \x1c-\x1e, \x85),
+    which JSON.stringify leaves raw inside a spike.jsonl record, so a record holding one was cut
+    into two unparsable halves and silently dropped."""
+    ls = text.split("\n")
+    if ls and ls[-1] == "":
+        ls.pop()
+    return ls
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUNDLE = "com.ryandiv.promptflow-mobile"
 
@@ -129,7 +139,7 @@ def sim(*steps):
 
 
 def lines_now():
-    return open(log_path).read().splitlines() if os.path.exists(log_path) else []
+    return nl_lines(open(log_path).read()) if os.path.exists(log_path) else []
 
 
 def records(since=0):
@@ -164,13 +174,13 @@ def dump():
 def app_log_since(mark):
     if not APP_LOG or not os.path.exists(APP_LOG):
         return []
-    return open(APP_LOG, errors="replace").read().splitlines()[mark:]
+    return nl_lines(open(APP_LOG, errors="replace").read())[mark:]
 
 
 def app_log_mark():
     if not APP_LOG or not os.path.exists(APP_LOG):
         return 0
-    return len(open(APP_LOG, errors="replace").read().splitlines())
+    return len(nl_lines(open(APP_LOG, errors="replace").read()))
 
 
 report = {"udid": udid, "gating": sorted(gating), "groups": {}, "steps": [], "informational": {}}

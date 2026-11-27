@@ -56,6 +56,16 @@ group never changes the exit code.
 """
 import json, os, plistlib, re, struct, subprocess, sys, tempfile, time
 
+
+def nl_lines(text):
+    """Lines split on "\n" ONLY. str.splitlines() also breaks at U+2028 / U+2029 (and \x1c-\x1e, \x85),
+    which JSON.stringify leaves raw inside a spike.jsonl record, so a record holding one was cut
+    into two unparsable halves and silently dropped."""
+    ls = text.split("\n")
+    if ls and ls[-1] == "":
+        ls.pop()
+    return ls
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUNDLE = "com.ryandiv.promptflow-mobile"
 
@@ -152,7 +162,7 @@ if not simkeys:
     subprocess.run(["swiftc", "-O", os.path.join(ROOT, "scripts/simkeys.swift"), "-o", simkeys], check=True)
 
 def lines_now():
-    return open(log_path).read().splitlines() if os.path.exists(log_path) else []
+    return nl_lines(open(log_path).read()) if os.path.exists(log_path) else []
 
 def records(since):
     out = []

@@ -208,3 +208,44 @@ describe("scripts/sim-phase3-check.sh's exit codes", () => {
   });
 });
 
+
+// The final check of 57abd1c went INCONCLUSIVE on del-trailing-ls / del-trailing-ps: their spike.jsonl
+// records hold a raw U+2028 / U+2029 (JSON.stringify leaves both unescaped), and every reader split
+// the log with Python's str.splitlines(), which also breaks there, so each record became two
+// unparsable halves and was dropped. Every log reader now splits on "\n" only, through nl_lines.
+describe("the simulator checks' log readers", () => {
+  const ROOT = join(__dirname, "..", "..");
+  const READERS = ["scripts/sim-parity-pass.py", "scripts/sim-shortcut-pass.py", "scripts/sim-pointer-pass.py", "scripts/sim-phase3-check.sh"];
+
+  it("never read a log with str.splitlines() (only the check's own groups.txt / passes.txt may)", () => {
+    for (const f of READERS) {
+      const bad = readFileSync(join(ROOT, f), "utf8").split("\n")
+        .filter((l) => /\.splitlines\(\)/.test(l) && !/str\.splitlines\(\) also/.test(l) && !/groups\.txt|passes\.txt/.test(l));
+      expect(bad, f).toEqual([]);
+    }
+  });
+
+  it("keep a record that holds U+2028 or U+2029 whole, and count lines as splitlines did for plain text", () => {
+    const log = [
+      JSON.stringify({ type: "fixture", id: "ls", text: "one two" }),
+      JSON.stringify({ type: "fixture", id: "ps", text: "one two" }),
+      JSON.stringify({ type: "fixture", id: "plain", text: "x" }),
+    ].join("\n") + "\n";
+    const dir = mkdtempSync(join(tmpdir(), "pf-nl-"));
+    try {
+      const logPath = join(dir, "spike.jsonl");
+      writeFileSync(logPath, log, "utf8");
+      for (const f of READERS) {
+        const src = readFileSync(join(ROOT, f), "utf8");
+        const m = src.match(/^def nl_lines\(text\):\n(?:(?: {4}.*)?\n)+/m);
+        expect(m, `${f} defines nl_lines`).not.toBeNull();
+        const probe = join(dir, "probe.py");
+        writeFileSync(probe, `import json, sys\n${m![0]}\nt = open(sys.argv[1], encoding="utf-8").read()\nids = [json.loads(l)["id"] for l in nl_lines(t)]\nassert ids == ["ls", "ps", "plain"], ids\nfor s in ["", "a", "a\\n", "a\\nb", "a\\nb\\n", "\\n", "a\\n\\nb\\n"]:\n    assert nl_lines(s) == s.splitlines(), repr(s)\nprint("ok")\n`, "utf8");
+        const r = spawnSync("python3", ["-I", probe, logPath], { encoding: "utf8", timeout: 20_000 });
+        expect(`${r.stdout}${r.stderr}`.trim(), f).toBe("ok");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -149,10 +149,20 @@ cat >"$H" <<'PY'
 import json, re, sys
 cmd = sys.argv[1]
 
+def nl_lines(text):
+    """Lines split on "\n" ONLY. str.splitlines() also breaks at U+2028 / U+2029 (and \x1c-\x1e, \x85),
+    which JSON.stringify leaves raw inside a spike.jsonl record, so a record holding one was cut
+    into two unparsable halves and silently dropped."""
+    ls = text.split("\n")
+    if ls and ls[-1] == "":
+        ls.pop()
+    return ls
+
+
 def records(path, since=0):
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
-            ls = f.read().splitlines()[since:]
+            ls = nl_lines(f.read())[since:]
     except FileNotFoundError:
         return []
     out = []
@@ -199,7 +209,7 @@ FEEDS = {"first-focus": ["assistant"], "keys": ["keys:editor", "keys:blurred", "
 
 if cmd == "count":                         # count PATH
     try:
-        print(len(open(sys.argv[2], errors="replace").read().splitlines()))
+        print(len(nl_lines(open(sys.argv[2], errors="replace").read())))
     except FileNotFoundError:
         print(0)
 elif cmd == "first-since":                 # first-since PATH N TYPE
@@ -213,7 +223,7 @@ elif cmd == "last-since":                  # last-since PATH N TYPE
     print(json.dumps(rs[-1]))
 elif cmd == "installed":                   # installed APPLOG REQUIRED… → the judged install line
     line = None
-    for l in open(sys.argv[2], errors="replace").read().splitlines():
+    for l in nl_lines(open(sys.argv[2], errors="replace").read()):
         m = re.search(r"\[pf-input\] installed: (.*)$", l)
         if m: line = m.group(1)
     need = sys.argv[3:]
@@ -232,7 +242,7 @@ elif cmd == "installed":                   # installed APPLOG REQUIRED… → th
         elif got != v: bad.append(f"{k}={got} (want {v})")
     print(("FAIL " + "; ".join(bad)) if bad else "pass", "|", line)
 elif cmd == "menu":                        # menu APPLOG REPO NOTSENT_JSON → the judged key dump
-    log = open(sys.argv[2], errors="replace").read().splitlines()
+    log = nl_lines(open(sys.argv[2], errors="replace").read())
     repo, not_sent = sys.argv[3], set(json.loads(sys.argv[4]))
     built = [i for i, l in enumerate(log) if "[pf-shell] main menu built:" in l]
     if not built:
