@@ -5,11 +5,11 @@
 //! (`PFUndoManager`: the three-finger gestures, UIKit's `undo:` / `redo:`, WebKit's own
 //! `execCommand("undo")`) with WebKit's internal one capped and shake-to-edit off — and the
 //! hardware keyboard's shortcuts bar hidden (the input assistant item moved onto a subclass whose
-//! group setters store nothing), and the debug build's read-back of all of it. Each turns what iPadOS will not hand the page as a key into ONE
-//! `input://key` event (`native_keys::Payload`); the page dispatches ONE synthetic keydown where
-//! a real one would have gone (`src/lib/nativeInput.ts`). Native code never calls page logic, and
-//! nothing here runs an undo itself: the page's ⌘Z does (the store's one undo path, or the focused
-//! field's own history).
+//! group setters store nothing), and the debug build's read-back of all of it. Each turns what
+//! iPadOS will not hand the page as a key into ONE `input://key` event (`native_keys::Payload`);
+//! the page dispatches ONE synthetic keydown where a real one would have gone
+//! (`src/lib/nativeInput.ts`). Native code never calls page logic, and nothing here runs an undo
+//! itself: the page's ⌘Z does (the store's one undo path, or the focused field's own history).
 //!
 //! Rules every install here obeys:
 //! - The web view's class is taken FROM THE INSTANCE (`-class`), never by name: wry declares
@@ -293,8 +293,8 @@ fn install(wk: *mut c_void) {
 /// (which never empties it): `absent` unless the class answers `inputAssistantItem` with ours;
 /// then `ok(<class>)` when the item was moved onto our subclass (its class read with
 /// `object_getClass`, never `-class`) and both group lists are empty, else
-/// `unemptied(<class>,<leading>/<trailing>)`. A selector found already on the class is named (`<selector>=PRESENT(<class>)`),
-/// which the check refuses.
+/// `unemptied(<class>,<leading>/<trailing>)`. A selector found already on the class is
+/// named (`<selector>=PRESENT(<class>)`), which the check refuses.
 #[cfg(debug_assertions)]
 fn installed_line(class: &str, cls: Option<&AnyClass>, wk: &AnyObject, present: &[String]) -> String {
     let belt = native_keys::ACTIONS
@@ -659,23 +659,59 @@ fn moved_over(item: &AnyObject) -> Option<&'static AnyClass> {
 
 type SetterFn = extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject);
 
+/// The web view, weakly, for the setter's read-back (a debug build only): set once at install and
+/// leaked, as `PF_UNDO` is (one window, D5).
+#[cfg(debug_assertions)]
+static ASSISTANT_WEBVIEW: AtomicPtr<Weak<AnyObject>> = AtomicPtr::new(std::ptr::null_mut());
+
 /// `setLeadingBarButtonGroups:` / `setTrailingBarButtonGroups:` on a moved item: the class it was
-/// moved from stores an EMPTY array, whatever this was handed. A debug build traces each write and
-/// what it was handed, so the check sees WebKit's own write caught (Revision 2's minor 1).
+/// moved from stores an EMPTY array, whatever this was handed. A debug build traces each write
+/// AFTER the store — `[pf-input] assistant write <side> handed=<n> stored=<k>`, `k` read back
+/// through WebKit's ORIGINAL `inputAssistantItem` getter, never echoed — so the check sees
+/// WebKit's own write caught AND what the item then holds (Revision 2's minor 1; review R2), and
+/// a write this setter could not store says `stored=skipped(…)`.
 extern "C-unwind" fn set_groups_empty(this: &AnyObject, cmd: Sel, _groups: *mut AnyObject) {
     #[cfg(debug_assertions)]
-    {
-        // SAFETY: a non-null argument is the NSArray handed to the setter.
-        let n: usize = unsafe { _groups.as_ref() }.map_or(0, |a| unsafe { msg_send![a, count] });
-        let side = if cmd == sel!(setLeadingBarButtonGroups:) { "leading" } else { "trailing" };
-        trace(&format!("[pf-input] assistant write emptied {side} n={n}"));
-    }
-    let Some(over) = moved_over(this) else { return };
-    let Some(m) = over.instance_method(cmd) else { return };
+    let side = if cmd == sel!(setLeadingBarButtonGroups:) { "leading" } else { "trailing" };
+    // SAFETY: a non-null argument is the NSArray handed to the setter.
+    #[cfg(debug_assertions)]
+    let handed: usize = unsafe { _groups.as_ref() }.map_or(0, |a| unsafe { msg_send![a, count] });
+    let Some(over) = moved_over(this) else {
+        #[cfg(debug_assertions)]
+        trace(&format!("[pf-input] assistant write {side} handed={handed} stored=skipped(not moved)"));
+        return;
+    };
+    let Some(m) = over.instance_method(cmd) else {
+        #[cfg(debug_assertions)]
+        trace(&format!("[pf-input] assistant write {side} handed={handed} stored=skipped(no setter)"));
+        return;
+    };
     // SAFETY: the original setter of the class the item was moved from: (self, _cmd, NSArray).
     let f = unsafe { std::mem::transmute::<Imp, SetterFn>(m.implementation()) };
     let empty = NSArray::<AnyObject>::new();
     f(this, cmd, Retained::as_ptr(&empty) as *mut AnyObject);
+    #[cfg(debug_assertions)]
+    trace(&format!("[pf-input] assistant write {side} handed={handed} stored={}", stored_now(this, side)));
+}
+
+/// What the item holds on `side` NOW (a debug build's read-back): its group count, read through
+/// WebKit's ORIGINAL `inputAssistantItem` getter (which never empties it, unlike ours) and the
+/// item's own getter (our subclass overrides only the setters) — or `other-item` when WebKit's
+/// getter answers another item, `no-webview` / `no-item` when there is nothing to read.
+#[cfg(debug_assertions)]
+fn stored_now(this: &AnyObject, side: &str) -> String {
+    // SAFETY: set once at install from a leaked Box, never freed.
+    let Some(wk) = unsafe { ASSISTANT_WEBVIEW.load(Ordering::Acquire).as_ref() }.and_then(|w| w.load()) else {
+        return "no-webview".to_string();
+    };
+    let Some(item) = original_get(&wk, sel!(inputAssistantItem)) else {
+        return "no-item".to_string();
+    };
+    if !std::ptr::eq::<AnyObject>(&*item, this) {
+        return "other-item".to_string();
+    }
+    let (l, t) = group_counts(&item);
+    (if side == "leading" { l } else { t }).to_string()
 }
 
 /// Our subclass of `over`, built and registered once.
@@ -717,16 +753,27 @@ fn empty_assistant_item(item: &AnyObject) {
                 trace(&format!("[pf-input] assistant item not moved: {name} is under KVO"));
             }
         } else if let Some(ours) = empty_item_class(cur) {
-            // Compared BEFORE the move: `object_setClass` has already moved the object when it
-            // answers the old class (Revision 2's minor 5).
-            if item.class() == cur {
-                // SAFETY: `ours` is a subclass of the item's own class that adds no ivars.
-                let _old = unsafe { AnyObject::set_class(item, ours) };
+            // SAFETY: `ours` is a subclass of the item's own class that adds no ivars.
+            let old = unsafe { AnyObject::set_class(item, ours) };
+            // `object_setClass` swaps the isa and answers the class it REPLACED: anything but the
+            // one read above means the isa changed between the read and the move, so the item goes
+            // back to what it had, unmoved, and the trace says so (Revision 2's minor 5; review R4 —
+            // a second read of `item.class()` before the move could only ever equal the first).
+            if old != cur {
+                // SAFETY: `old` is the class the item had an instant ago.
+                let _ = unsafe { AnyObject::set_class(item, old) };
+                #[cfg(debug_assertions)]
+                trace(&format!("[pf-input] assistant item not moved: its class became {}", old.name().to_string_lossy()));
             }
         }
     }
     let (l, t) = group_counts(item);
     if l > 0 || t > 0 {
+        // The item HELD groups when asked for (a debug build's trace, read from the item itself):
+        // at install, UIKit's own; after it, only what a write our setters did not empty left —
+        // the check's oracle for a moved item that still stores what it is handed (review R2).
+        #[cfg(debug_assertions)]
+        trace(&format!("[pf-input] assistant item held leading={l} trailing={t}"));
         let empty = NSArray::<AnyObject>::new();
         // SAFETY: both setters take an NSArray of UIBarButtonItemGroup; an empty one is that.
         unsafe {
@@ -757,6 +804,10 @@ extern "C-unwind" fn assistant_item(this: &AnyObject, cmd: Sel) -> *mut AnyObjec
 /// The input assistant item, once, through the one method-list check, then fetched through the
 /// web view so it is moved and empty BEFORE any focus.
 fn install_assistant(cls: &AnyClass, wk: &AnyObject) -> AddOutcome {
+    #[cfg(debug_assertions)]
+    if ASSISTANT_WEBVIEW.load(Ordering::Acquire).is_null() {
+        ASSISTANT_WEBVIEW.store(Box::into_raw(Box::new(Weak::new(wk))), Ordering::Release);
+    }
     let out = add_if_absent(cls, sel!(inputAssistantItem), getter_imp(assistant_item), c"@@:");
     // SAFETY: every UIResponder answers `inputAssistantItem`.
     let _: *mut AnyObject = unsafe { msg_send![wk, inputAssistantItem] };
@@ -764,7 +815,6 @@ fn install_assistant(cls: &AnyClass, wk: &AnyObject) -> AddOutcome {
 }
 
 // MARK: - The debug build's read of the input state (spike F10's `edit.native`)
-
 
 #[cfg(debug_assertions)]
 fn class_name(o: &AnyObject) -> String {

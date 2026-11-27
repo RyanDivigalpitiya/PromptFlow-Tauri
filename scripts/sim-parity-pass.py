@@ -344,7 +344,28 @@ def run_group(group, fn):
 
 # ---- --first-focus: the assistant read at the first editable focus ------------------------------
 EMPTY_ITEM = re.compile(r"^(NSKVONotifying_)?PFEmptyAssistantItem_")
-WRITE = re.compile(r"\[pf-input\] assistant write emptied (leading|trailing) n=(\d+)")
+# A write into the item, traced by our setter AFTER its store: what it was handed and what the item
+# then holds, read back through WebKit's original getter (review R2); and the getter finding the
+# item HOLDING groups, read from the item itself, which only a write our setters did not empty can
+# leave after install — the item's own state, whatever setter there is (review V6).
+WRITE = re.compile(r"\[pf-input\] assistant write (leading|trailing) handed=(\d+) stored=(\S+)")
+HELD = re.compile(r"\[pf-input\] assistant item held leading=(\d+) trailing=(\d+)")
+INSTALLED = re.compile(r"\[pf-input\] installed: ")
+
+
+def item_writes(lines):
+    """The writes and the holds in `lines`: ([(side, handed, stored)], [(leading, trailing)])."""
+    writes = [(m.group(1), int(m.group(2)), m.group(3)) for m in (WRITE.search(l) for l in lines) if m]
+    held = [(int(m.group(1)), int(m.group(2))) for m in (HELD.search(l) for l in lines) if m]
+    return writes, held
+
+
+def since_install():
+    """The app log after the LAST `[pf-input] installed:` line (the install's own first fetch, which
+    empties UIKit's default groups, comes before it)."""
+    lines = app_log_since(0)
+    at = max((i for i, l in enumerate(lines) if INSTALLED.search(l)), default=-1)
+    return lines[at + 1:] if at >= 0 else []
 
 
 def assistant_emptied(e):
@@ -367,10 +388,11 @@ def first_focus():
     time.sleep(0.6)
     e = edit_of(dump())
     time.sleep(0.5)  # the log stream lags the app a little
-    writes = [(m.group(1), int(m.group(2))) for m in (WRITE.search(l) for l in app_log_since(mark)) if m]
-    caught = [w for w in writes if w[1] >= 1]
-    step("assistant", "first focus: no shortcuts bar (vvh == ih), the item moved with 0 / 0 groups, and WebKit's write into it caught (n ≥ 1)", e.get("vvh") == e.get("ih") and assistant_emptied(e) and bool(caught),
-         vvh=e.get("vvh"), ih=e.get("ih"), native=e.get("native"), writes=writes)
+    writes, held = item_writes(app_log_since(mark))
+    caught = [w for w in writes if w[1] >= 1 and w[2] == "0"]
+    stored_all_empty = all(w[2] == "0" for w in writes)
+    step("assistant", "first focus: no shortcuts bar (vvh == ih), the item moved with 0 / 0 groups, WebKit's write into it caught (handed ≥ 1) and read back EMPTY, and the item never found holding groups", e.get("vvh") == e.get("ih") and assistant_emptied(e) and bool(caught) and stored_all_empty and not held,
+         vvh=e.get("vvh"), ih=e.get("ih"), native=e.get("native"), writes=writes, held=held)
 
 
 # ---- the full run -------------------------------------------------------------------------------
@@ -661,7 +683,12 @@ def clipboard_group():
 def assistant_late():
     sim("shift+f12", "sleep:600")
     e = edit_of(dump())
-    step("assistant", "late (after many focuses): vvh == ih and the item still moved with 0 / 0", e.get("vvh") == e.get("ih") and assistant_emptied(e), vvh=e.get("vvh"), ih=e.get("ih"), native=e.get("native"))
+    time.sleep(0.5)  # the log stream lags the app a little
+    writes, held = item_writes(since_install()) if APP_LOG else (None, None)
+    if writes is None:
+        raise Inconclusive("the app log is not streamed here (PF_P3_APP_LOG), so the item's writes since install cannot be read")
+    step("assistant", "late (after many focuses): vvh == ih, the item still moved with 0 / 0, every write since install read back empty, and the item never found holding groups", e.get("vvh") == e.get("ih") and assistant_emptied(e) and all(w[2] == "0" for w in writes) and not held,
+         vvh=e.get("vvh"), ih=e.get("ih"), native=e.get("native"), writes=len(writes), held=held)
 
 
 def held_repeat():

@@ -574,14 +574,30 @@ mod tests {
         let set = fn_body(&input, concat!("extern \"C-unwind\" fn set_groups_", "empty("));
         assert!(set.contains(concat!("moved_", "over(this)")) && set.contains(concat!("NSArray::<AnyObject>::", "new()")), "the setter stores an empty array through the class it was built over");
         assert!(!set.contains("super(") && !set.contains(concat!("msg_send![this, ", "class]")), "never a superclass worked out at call time");
-        assert!(set.contains(concat!("assistant write ", "emptied")), "each write is traced (Revision 2's minor 1)");
+        // R2: each write is traced AFTER the store, from a read-back — never an echo of what the
+        // setter was handed — and a write it could not store says so.
+        let store = set.find(concat!("f(this, cmd, Retained::as_ptr(", "&empty)")).expect("the setter stores the EMPTY array");
+        let traced = set.find(concat!("stored={}\", ", "stored_now(this, side)")).expect("the write's trace reads the item back");
+        assert!(store < traced, "traced after the store");
+        assert_eq!(set.matches(concat!("stored=skipped", "(")).count(), 2, "both early returns are traced");
+        assert!(!set.contains(concat!("f(this, cmd, ", "_groups")), "never what it was handed");
+        let back = fn_body(&input, concat!("fn stored_", "now("));
+        assert!(back.contains(concat!("original_get(&wk, sel!(input", "AssistantItem))")) && back.contains(concat!("group_", "counts(&item)")), "read through WebKit's ORIGINAL getter: {back}");
+        let pre = fn_body(&input, concat!("fn install_", "assistant("));
+        assert!(pre.find(concat!("ASSISTANT_WEBVIEW.", "store(")) < pre.find(concat!("msg_send![wk, input", "AssistantItem]")), "the read-back's web view is kept before the first fetch");
         let moved = fn_body(&input, concat!("fn moved_", "over("));
         assert!(moved.contains(concat!("item.", "class()")) && moved.contains(concat!(".super", "class()")), "the class chain from object_getClass");
         let empty = fn_body(&input, concat!("fn empty_assistant_", "item("));
         assert!(empty.contains(concat!("starts_with(\"NSKVONotifying_", "\")")), "an item under KVO is never moved");
-        let cmp = empty.find(concat!("item.class() == ", "cur")).expect("the class is compared before the move");
-        let mv = empty.find(concat!("AnyObject::set_", "class(item, ours)")).expect("the item is moved with set_class");
-        assert!(cmp < mv, "compared BEFORE the move");
+        // R4: the move's guard is the class set_class answers, and a mismatch is undone and traced
+        // (a second read of the item's class before the move could only equal the first).
+        let mv = empty.find(concat!("let old = unsafe { AnyObject::set_", "class(item, ours) };")).expect("the item is moved with set_class, its old class kept");
+        let cmp = empty.find(concat!("if old != ", "cur {")).expect("the class set_class answers is compared with the one read");
+        let undo = empty.find(concat!("AnyObject::set_", "class(item, old)")).expect("a mismatch puts the old class back");
+        assert!(mv < cmp && cmp < undo, "moved, compared, put back");
+        assert!(!empty.contains(concat!("item.class() == ", "cur")), "no tautology");
+        // …and the getter traces an item that HELD groups when asked (R2's oracle of its state).
+        assert!(empty.contains(concat!("assistant item held leading=", "{l} trailing={t}")));
     }
 
     /// Phase 3.3 (design-p3 §5.5): everything UIKit routes through the responder chain's
