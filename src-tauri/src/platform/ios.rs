@@ -108,11 +108,15 @@ fn install_main_menu(app: tauri::AppHandle) {
 /// What the main menu INCLUDES — every preference, in one place (the extension point's
 /// first half): the text-formatting group (Format ▸ Bold / Bigger / Smaller…, which ran
 /// WebKit's editing commands on the outline's controlled editor) and the new-scene group
-/// (File ▸ New Window: the app is one window) are removed. Phase 3.1 removes two more groups
-/// whose keys sit on the page's shortcuts (the Phase 3 check's key dump flags any such
-/// collision): the find group — the app has no find and WebKit's find interaction is off, and its
-/// "Use Selection for Find" took ⌘E, the page's Collapse (A0-13) — and the document group —
-/// PromptFlow is not document-based, and File ▸ Duplicate took ⌘⇧S, the template sheet's save.
+/// (File ▸ New Window: the app is one window) are removed. Removing the text-formatting group
+/// also makes iPadOS take ⌘⇧[ / ⌘⇧] before the page, which `view_commands`' two hidden aliases
+/// take back (R10). Phase 3.1 removes two more groups whose key commands SIT on the page's
+/// shortcuts — menu hygiene, judged by the Phase 3 check's collision rule and the cargo pin, not
+/// a route: neither took its key (⌘E and ⌘⇧S reached the page natively in every context with them
+/// there, M3.0; review V2). The find group — the app has no find and WebKit's find interaction is
+/// off; its "Use Selection for Find" sat on ⌘E, where the View menu's Collapse now is (A0-13) —
+/// and the document group — PromptFlow is not document-based; its File ▸ Duplicate sat on ⌘⇧S,
+/// the template sheet's save, and would have stood on the hold-⌘ list and the menu bar.
 /// Cut, Copy, Paste and Select All stay the system's — WebKit handles them and fires the DOM
 /// events the row editor takes.
 fn main_menu_configuration(mtm: MainThreadMarker) -> Retained<UIMainMenuSystemConfiguration> {

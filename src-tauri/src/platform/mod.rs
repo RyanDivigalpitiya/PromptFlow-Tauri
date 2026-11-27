@@ -291,8 +291,10 @@ mod tests {
     /// `undo` command → `commands::undo_local`) unless a question or the template sheet is up
     /// — so the menu bar never changes the outline behind a modal — and never a store's
     /// `undo()` directly. The text-formatting, new-scene, find and document groups are removed
-    /// (the last two Phase 3.1's: their ⌘E and ⌘⇧S sat on the page's Collapse and the template
-    /// sheet's save), and no main-menu entry gives ⌘Z or ⌘N a key equivalent — ⌘Z is the page's
+    /// (the last two Phase 3.1's menu hygiene: their ⌘E and ⌘⇧S sat on the page's Collapse and
+    /// the template sheet's save, though neither took its key — review V2 — so this pin and the
+    /// Phase 3 check's collision rule are what hold them out), and no main-menu entry gives ⌘Z or
+    /// ⌘N a key equivalent — ⌘Z is the page's
     /// (App.tsx claims it first, as on the Mac), and the app is one window. A `UIKeyCommand` is
     /// allowed (Phase 3's View commands): only a key input of "z" or "n" is not — and that check
     /// reads `platform/ios.rs` (R7: every contributor is defined there,
