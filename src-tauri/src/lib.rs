@@ -242,6 +242,35 @@ mod tests {
         assert!(after.trim_start().starts_with("<true/>"), "…and it is true");
     }
 
+    /// Page zoom stays off on iOS (Phase 11.4): the viewport meta forbids it (`user-scalable=no`,
+    /// `maximum-scale=1.0` — vitest's viewport.test pins both), and WKWebView's property that
+    /// ignores the viewport's scale limits would override that from native code. So no Rust source
+    /// names it — the getter or the setter, in any case (the needle is built with `concat!`, and
+    /// this comment never spells it, so the test is not its own hit).
+    #[test]
+    fn no_page_zoom_override() {
+        let needle = concat!("ignoresviewport", "scalelimits");
+        let mut hits = Vec::new();
+        let mut scanned = 0;
+        let mut stack = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let p = entry.unwrap().path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|e| e == "rs") {
+                    scanned += 1;
+                    let text = std::fs::read_to_string(&p).unwrap().to_lowercase();
+                    if text.contains(needle) {
+                        hits.push(p.display().to_string());
+                    }
+                }
+            }
+        }
+        assert!(scanned > 20, "the walk read the crate's sources ({scanned} files)");
+        assert!(hits.is_empty(), "the page's zoom limits are overridden natively in {hits:?}");
+    }
+
     /// The home screen shows PromptFlow's own icon (mobile plan 2.8), not the Tauri logo
     /// `tauri ios init` left: every file the app icon set's Contents.json names is
     /// byte-for-byte the one in `icons/ios` (the SwiftUI app's icon). And none carries an

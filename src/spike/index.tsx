@@ -19,6 +19,8 @@ import {
 import { SpikePanel } from "./SpikePanel";
 import { visibleRows } from "../state/controller";
 import { useWindowState } from "../state/windowState";
+import { useDrag } from "../state/drag";
+import { isAnimating } from "../state/collapseAnim";
 import { mirror } from "../state/mirror";
 import { idiom, lastPointerKind, widthClass } from "../lib/platform";
 import { closeMenus, useMenus } from "../state/menus";
@@ -79,8 +81,117 @@ async function dumpDom() {
     gest: gestureGeometry(),
     shell: shellGeometry(),
     edit,
+    touch: touchState(),
   });
   void flush();
+}
+
+/** F10's `touch` (Phase 11, `scripts/sim-touch-check.sh`): what a finger did to the outline and
+ * the pane — ids, rects, numbers and flags, never a row's text. EVERY field the code behind it
+ * does not have yet is `null` (design-p11 §4.9, R testability m8): `live` and `slop` until the
+ * arena (C2), `finger` until finger mode (C3), `menu` until the long-press menu (C4), `ghost`
+ * and `keptRow` until the glyph lift (C5), `touchHeld` unless an overflow lock is built,
+ * `lifted` and `paneMarker` until the pane (C10) — so the check's baseline run (M11.0) judges
+ * only signals that exist on its build. */
+function touchState() {
+  const mq = (q: string) => (typeof window.matchMedia === "function" ? window.matchMedia(q).matches : null);
+  const ws = useWindowState.getState();
+  const d = useDrag.getState();
+  const scroller = document.querySelector<HTMLElement>(".outline-scroll");
+  const pane = document.querySelector<HTMLElement>(".focus-pane");
+  const opacityOf = (row: Element | null | undefined) => {
+    const acts = row?.querySelector(".row-actions");
+    return acts ? Number(getComputedStyle(acts).opacity) : null;
+  };
+  const focusedRow = ws.focusId ? document.querySelector(`.node-row[data-node-id="${CSS.escape(ws.focusId)}"]`) : null;
+  const unfocusedRow = [...document.querySelectorAll(".node-row[data-node-id]")].find((r) => {
+    if (r === focusedRow || !r.querySelector(".row-actions")) return false;
+    const b = r.getBoundingClientRect();
+    return b.bottom > 0 && b.top < window.innerHeight;
+  });
+  const sel = document.getSelection();
+  const rect = (el: Element | null | undefined) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+  };
+  const onScreen = (el: Element) => {
+    const b = el.getBoundingClientRect();
+    return b.bottom > 0 && b.top < window.innerHeight && b.height > 0;
+  };
+  // Where the pointer is now (the folio group reads the hovered row's actions).
+  const at = lastPointer ? document.elementFromPoint(lastPointer.x, lastPointer.y)?.closest(".node-row") : null;
+  return {
+    finger: null,
+    media: {
+      anyHoverNone: mq("(any-hover: none)"),
+      anyHoverHover: mq("(any-hover: hover)"),
+      hoverNone: mq("(hover: none)"),
+      anyPointerFine: mq("(any-pointer: fine)"),
+    },
+    vvScale: window.visualViewport?.scale ?? null,
+    live: null,
+    slop: null,
+    menu: null,
+    ghost: null,
+    dimmed: [...d.subtree],
+    marker: d.projection ? { parentId: d.projection.parentId, afterId: d.projection.afterId, depth: d.projection.depth } : null,
+    keptRow: null,
+    touchHeld: null,
+    paneMarker: null,
+    lifted: null,
+    animating: isAnimating(),
+    outlineScrollTop: scroller ? Math.round(scroller.scrollTop) : null,
+    paneScrollTop: pane ? Math.round(pane.scrollTop) : null,
+    paneScrollable: pane ? { scrollHeight: pane.scrollHeight, clientHeight: pane.clientHeight } : null,
+    focusId: ws.focusId,
+    drill: ws.drill,
+    backLen: ws.back.length,
+    collapsed: [...ws.collapsed],
+    rowActions: { focused: opacityOf(focusedRow), unfocused: opacityOf(unfocusedRow), pointer: opacityOf(at) },
+    selection: { len: sel ? sel.toString().length : 0, rangeCount: sel?.rangeCount ?? 0 },
+    fontSize: ws.fontSize,
+    // What the check aims a finger at, beyond `gest`: each visible row's chevron and actions,
+    // each visible add-child row (and the node row just above it — its list's last row), and
+    // each pane member's disc and stage segments.
+    rowControls: [...document.querySelectorAll<HTMLElement>(".vrow")]
+      .map((v) => ({ v, row: visibleRows()[Number(v.dataset.index)], el: v.querySelector<HTMLElement>(".node-row[data-node-id]") }))
+      .filter(({ row, el }) => row?.kind === "node" && !!el && onScreen(el))
+      .sort((a, b) => a.el!.getBoundingClientRect().top - b.el!.getBoundingClientRect().top)
+      .map(({ row, el }) => ({
+        id: row!.nodeId,
+        depth: row!.depth,
+        focused: row!.nodeId === ws.focusId,
+        row: rect(el),
+        chevron: rect(el!.querySelector(".chevron")),
+        add: rect(el!.querySelector(".row-action-add")),
+        zoom: rect(el!.querySelector('.row-action[aria-label="Zoom in"]')),
+        menu: rect(el!.querySelector('.row-action[aria-label="Node menu"]')),
+      })),
+    addRows: [...document.querySelectorAll<HTMLElement>(".vrow")].filter((v) => v.querySelector(".add-child-row") && onScreen(v)).map((v) => {
+      const rows = visibleRows();
+      const i = Number(v.dataset.index);
+      const above = rows[i - 1];
+      return { parent: rows[i]?.nodeId ?? null, above: above?.kind === "node" ? above.nodeId : null, row: rect(v.querySelector(".add-child-row")), btn: rect(v.querySelector(".add-child-btn")) };
+    }),
+    paneRows: [...document.querySelectorAll<HTMLElement>(".focus-pane .focus-row")].filter(onScreen).map((r) => ({
+      id: r.dataset.id ?? null,
+      disc: rect(r.querySelector(".focus-index")),
+      stages: [...r.querySelectorAll(".focus-stage")].map((s) => ({ ...rect(s)!, current: s.classList.contains("current") })),
+    })),
+  };
+}
+
+/** ⇧F9 (Phase 11): slow motion on / off — `--collapse-anim-dur: 3000ms` inline on `<html>`.
+ * `cssDurationMs` reads that property from `document.documentElement`'s computed style, so the
+ * CSS transitions and the teardown timer slow together, and the touch check's `scroll` group has
+ * a three-second collapse to cancel. */
+function toggleSlowMotion() {
+  const root = document.documentElement;
+  const on = root.style.getPropertyValue("--collapse-anim-dur") === "";
+  if (on) root.style.setProperty("--collapse-anim-dur", "3000ms");
+  else root.style.removeProperty("--collapse-anim-dur");
+  spikeLog("slow", { on });
 }
 
 /** The Phase 2 check (`scripts/sim-shell-check.sh`): the mobile shell as laid out — the
@@ -281,7 +392,7 @@ function gestureGeometry() {
 
 /** The harness's keys, each with ONE owner and ONE branch in the listener below (vitest pins
  * the table: `parity.test.ts`). */
-export const HARNESS_KEYS = ["F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "⇧F11", "⇧F12"] as const;
+export const HARNESS_KEYS = ["F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "⇧F9", "⇧F11", "⇧F12"] as const;
 type HarnessKey = (typeof HARNESS_KEYS)[number];
 
 /** The nodes the harness staged: the only ones whose text a record may carry. */
@@ -810,7 +921,8 @@ export async function bootSpike() {
   //   F3–F7    Phase 3: an action through UIKit, a fixture, the point to click, WebKit's own
   //            undo, the template sheet context (see the Phase 3 block above);
   //   F8       the Phase 2 check: a step of the page's size (`stepViewport`, a debug build only);
-  //   F9       fold this panel away so it covers nothing a tap aims at;
+  //   F9       fold this panel away so it covers nothing a tap aims at;  ⇧F9 slow motion on /
+  //            off (Phase 11: `--collapse-anim-dur` 3000ms, `toggleSlowMotion`);
   //   F10      dump what the checks need to see (`dumpDom`);
   //   F11      drop focus;  ⇧F11 the blurred context, RESTORED (Phase 3);
   //   F12      focus a plain leaf row's editor;  ⇧F12 the editor context, STAGED (Phase 3).
@@ -819,7 +931,7 @@ export async function bootSpike() {
   window.addEventListener(
     "keydown",
     (e) => {
-      // Any modifier means "not ours" — but a lone ⇧ on F11 / F12.
+      // Any modifier means "not ours" — but a lone ⇧ on F9, F11 or F12.
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const name = (e.shiftKey ? "⇧" : "") + e.code;
       if (!(HARNESS_KEYS as readonly string[]).includes(name)) return;
@@ -851,6 +963,9 @@ export async function bootSpike() {
           return;
         case "F9":
           window.dispatchEvent(new Event("pf-spike-fold"));
+          return;
+        case "⇧F9":
+          toggleSlowMotion();
           return;
         case "F10":
           void dumpDom();

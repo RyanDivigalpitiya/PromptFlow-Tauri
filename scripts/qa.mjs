@@ -3985,8 +3985,11 @@ const SHELL_JOINED = { url: "http://127.0.0.1:47011", accessClientId: "", enable
 // The in-app menus' fixture (`menus_match_the_qa_fixture` pins it to the store's model),
 // handed to every shell page's stub as `__PF_QA_MENUS`.
 const MENUS_FIXTURE = JSON.parse(readFileSync(new URL("../src-tauri/src/menus_fixture.json", import.meta.url), "utf8"));
-const shellPage = async (snapshot, { width = 1024, height = 1366, idiom = "pad", init = () => {} } = {}) => {
-  const p = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark" });
+const shellPage = async (snapshot, { width = 1024, height = 1366, idiom = "pad", init = () => {}, hasTouch = false } = {}) => {
+  // `hasTouch` (Phase 11's touch pages, section 21): a touchscreen, so `(any-hover: none)` holds
+  // and trusted `touchscreen.tap`s reach the page. Every Phase 2 page opens without one — the
+  // iPad's trackpad is a mouse.
+  const p = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark", hasTouch });
   p.on("pageerror", (e) => errors.push(String(e)));
   p.on("console", (m) => {
     if (m.type() === "error") errors.push(m.text());
@@ -7267,7 +7270,13 @@ const gesture = await (async () => {
   checks.push(["gesture M6: a handle drag chorded with the middle button commits ONE move_focus at the LEFT release; nothing follows the middle", m6.during && !m6.atLeft.marker && m6.atLeft.done.length === 1 && m6.atLeft.done[0].cmd === "move_focus" && m6.atLeft.done[0].args.node === "q3" && m6.atLeft.done[0].args.after === null && !m6.middleOnly && m6.done.length === 1]);
   log.chord = { m1, m1b, m2, m3, m4, m7, m5, m6 };
 
-  return { checks, log };
+  // Section 21 (Phase 11) reuses these pages as its desktop controls, and these helpers.
+  return {
+    checks,
+    log,
+    pages: { xp, fq, lp, cp },
+    helpers: { newPage, WIN, PANE_NODES, touchDrag, compatPress, cancelAt, rowIn, glyphIn, centre, callCount, doneSince, selectedIn, focusedIn, caretIn, ghosts, drilledIn },
+  };
 })();
 const gestureChecks = gesture.checks;
 
@@ -9140,6 +9149,611 @@ const editTruthChecks = [
 await kbm.close();
 await dp.close();
 
+// ---- 21. Touch, part 1 (Phase 11): fingers on the outline -----------------------------------
+// design-p11 §6.3. Its own pages: `tp`, Phase 2's mobile shell page opened WITH a touchscreen (so
+// `(any-hover: none)` holds and trusted `touchscreen.tap`s bring the compat events and a sticky
+// :hover), `fp` the same without one (the folio: a trackpad, hover mode until a finger presses),
+// and `D`, a desktop page whose init script records every listener the page adds (TD4). The
+// desktop controls are section 16's `xp` and `fq`. Each Phase 11 commit adds its own checks here;
+// what holds on the code before Phase 11 (the guards: T6, T23, T76, TD1–TD4, the desktop halves of
+// T13, T14 and T42, and T43–T45 on the folio and the desktop) lands first, with the helpers.
+const touch = await (async () => {
+  const checks = [];
+  const log = {};
+  const { xp, fq } = gesture.pages;
+  const { newPage: deskPage, WIN, PANE_NODES, touchDrag, rowIn, glyphIn, centre, callCount, drilledIn } = gesture.helpers;
+
+  /** Every touch page's init: section 16's pointerdown record; a RESPONDER registry (every element
+   * given a click / mousedown / mouseup / mouseover / mousemove / mouseout listener — what makes a
+   * node a responder to iOS's tap approximation — React's root among them); a window CAPTURE count
+   * of pointer events (`fingerHold`'s self-check: an event dispatched at a node that has left the
+   * document reaches no window listener); the time of the page's last finger event (`unstamp`); a
+   * FRAME HOLD (`__PF_QA_RAF(false)` queues new rAF callbacks, a cancel removes a queued one, and
+   * `__PF_QA_RAF(true)` hands the queue to the real rAF in order — React 19 renders through
+   * MessageChannel, never rAF, so the app keeps rendering while frames are held); an INTERVAL
+   * registry (`__PF_QA_INTERVALS()` is the number still live); and section 19's app-module import. */
+  const TOUCH_INIT = () => {
+    window.__PF_QA_PDOWN = [];
+    window.addEventListener("pointerdown", (e) => window.__PF_QA_PDOWN.push({ id: e.pointerId, type: e.pointerType, trusted: e.isTrusted }), true);
+    const RESP = new WeakMap();
+    const RTYPES = new Set(["click", "mousedown", "mouseup", "mouseover", "mousemove", "mouseout"]);
+    const add0 = EventTarget.prototype.addEventListener;
+    const rem0 = EventTarget.prototype.removeEventListener;
+    EventTarget.prototype.addEventListener = function (type, fn, o) {
+      if (RTYPES.has(type) && this instanceof Element && fn) RESP.set(this, (RESP.get(this) ?? 0) + 1);
+      return add0.call(this, type, fn, o);
+    };
+    EventTarget.prototype.removeEventListener = function (type, fn, o) {
+      if (RTYPES.has(type) && this instanceof Element && fn && RESP.get(this)) RESP.set(this, RESP.get(this) - 1);
+      return rem0.call(this, type, fn, o);
+    };
+    window.__PF_QA_IS_RESPONDER = (el) => (RESP.get(el) ?? 0) > 0;
+    window.__PF_QA_PCOUNT = 0;
+    window.__PF_QA_FH_COUNTING = true;
+    window.__PF_QA_LASTFINGER = 0;
+    for (const t of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) {
+      window.addEventListener(
+        t,
+        (e) => {
+          window.__PF_QA_PCOUNT += 1;
+          if (e.pointerType !== "mouse") window.__PF_QA_LASTFINGER = performance.now();
+        },
+        true,
+      );
+    }
+    const raf0 = window.requestAnimationFrame.bind(window);
+    const caf0 = window.cancelAnimationFrame.bind(window);
+    let held = false;
+    let next = -1;
+    const queued = new Map();
+    const forwarded = new Map();
+    window.requestAnimationFrame = (cb) => {
+      if (!held) return raf0(cb);
+      const id = next--;
+      queued.set(id, cb);
+      return id;
+    };
+    window.cancelAnimationFrame = (id) => {
+      if (queued.delete(id)) return;
+      if (forwarded.has(id)) {
+        caf0(forwarded.get(id));
+        forwarded.delete(id);
+        return;
+      }
+      caf0(id);
+    };
+    window.__PF_QA_RAF = (run) => {
+      held = !run;
+      if (!run) return;
+      const all = [...queued];
+      queued.clear();
+      for (const [id, cb] of all) forwarded.set(id, raf0((t) => (forwarded.delete(id), cb(t))));
+    };
+    const si0 = window.setInterval.bind(window);
+    const ci0 = window.clearInterval.bind(window);
+    const live = new Set();
+    window.setInterval = (fn, ms, ...a) => {
+      const id = si0(fn, ms, ...a);
+      live.add(id);
+      return id;
+    };
+    window.clearInterval = (id) => {
+      live.delete(id);
+      ci0(id);
+    };
+    window.__PF_QA_INTERVALS = () => live.size;
+    window.__PF_APP_IMPORT = (path) => {
+      const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop();
+      return import(hit ?? path);
+    };
+  };
+
+  /** `D`'s init (TD4): every listener the page adds, by target, type and phase, minus every one it
+   * takes off (matched on the same function and phase, as the DOM matches a removal). A `once`
+   * listener removes itself unseen, so it is not kept. */
+  const LISTENER_INIT = () => {
+    const live = [];
+    const cap = (o) => (typeof o === "boolean" ? o : !!o?.capture);
+    const add0 = EventTarget.prototype.addEventListener;
+    const rem0 = EventTarget.prototype.removeEventListener;
+    // `fingerHold`'s pointer counter, registered BEFORE the registry wraps addEventListener: the
+    // harness's own listener is never one of the page's.
+    window.__PF_QA_FH_COUNTING = true;
+    window.__PF_QA_PCOUNT = 0;
+    for (const t of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) add0.call(window, t, () => (window.__PF_QA_PCOUNT += 1), true);
+    EventTarget.prototype.addEventListener = function (type, fn, o) {
+      const c = cap(o);
+      if (fn && !(typeof o === "object" && o?.once) && !live.some((l) => l.target === this && l.type === type && l.fn === fn && l.capture === c)) live.push({ target: this, type, fn, capture: c });
+      return add0.call(this, type, fn, o);
+    };
+    EventTarget.prototype.removeEventListener = function (type, fn, o) {
+      const c = cap(o);
+      const i = live.findIndex((l) => l.target === this && l.type === type && l.fn === fn && l.capture === c);
+      if (i >= 0) live.splice(i, 1);
+      return rem0.call(this, type, fn, o);
+    };
+    window.__PF_QA_LISTENERS = () => live;
+    window.__PF_APP_IMPORT = (path) => {
+      const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop();
+      return import(hit ?? path);
+    };
+  };
+
+  /** A mobile page (Phase 2's shell shape over a joined store) with the touch init. */
+  const touchPage = (snapshot, { hasTouch = true, width = 1024, height = 1366 } = {}) => shellPage(snapshot, { width, height, hasTouch, init: TOUCH_INIT });
+  /** A DESKTOP page (section 16's shape) whose init records every listener (TD4). */
+  const listenerPage = async (nodes, win) => {
+    const pg = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+    pg.on("pageerror", (e) => errors.push(String(e)));
+    pg.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
+    await pg.addInitScript(LISTENER_INIT);
+    await pg.addInitScript(tauriStub, { rev: 1, nodes, canUndo: false, canRedo: false });
+    await pg.addInitScript((w) => localStorage.setItem("pf.win.main", JSON.stringify(w)), win);
+    await pg.goto(URL_, { waitUntil: "domcontentloaded" });
+    await pg.waitForSelector(".node-row", { timeout: 15000 });
+    await pg.addStyleTag({ content: "html,body{background:#101014 !important}" });
+    await pg.waitForTimeout(450);
+    return pg;
+  };
+
+  // ---- helpers (section 21's own; section 16's are untouched) ------------------------------
+  /** The invokes that only READ (section 16's READS, plus the in-app menus' specs, which the long
+   * press's menu asks for), and the haptic, counted on its own (`haptics`). */
+  const READS21 = /^(snapshot|get_settings|get_setting|log_msg|plugin:event\|.*|sync_status|sync_get_config|sync_phase|prompt_templates|take_join_fold|migrate_focus_order|row_menu_spec|templates_menu_spec)$/;
+  const doneSince21 = (pg, n) => pg.evaluate((k) => window.__PF_QA_CALLS.slice(k), n).then((cs) => cs.filter((c) => !READS21.test(c.cmd) && c.cmd !== "haptic_lift"));
+  const callsSince = (pg, n, cmd) => pg.evaluate(({ k, cmd }) => window.__PF_QA_CALLS.slice(k).filter((c) => c.cmd === cmd).length, { k: n, cmd });
+  const haptics = (pg, n) => callsSince(pg, n, "haptic_lift");
+  const frames2 = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+  /** A synthetic finger on a TIMELINE (design-p11 §6.3). At t = 0 a touch `pointerdown` and a
+   * cancelable `touchstart` at the element under (x, y), remembered as the touch's NODE; then each
+   * step at its `t` (ms from the press, with real waits between, so the arena's performance.now()
+   * clock advances): `move` (a pointermove + a cancelable touchmove), `probe` (page expressions
+   * read after two rAFs, finger down), `up` (pointerup + cancelable touchend), `cancel` (a
+   * pointercancel only — later moves send only an uncancelable touchmove and `up` only a touchend,
+   * as iOS does once a pan has taken the pointer), `touchcancel` (pointercancel + touchcancel),
+   * `touchend` (a cancelable touchend at the node and NO pointer event: a release whose pointerup
+   * was lost), `compat` (mousedown, mouseup, click at the NODE at the touch's last point — `always`,
+   * or `ifNotPrevented`: only if the touchend was not prevented), `key` (a real key press),
+   * `freeze` / `thaw` (the frame hold, so a step can land between a claim's timer task and its
+   * frame). Touch events always go to the NODE, even detached; pointer events go to a capture host
+   * that holds the pointer (never in qa: a synthetic id throws), else to the node while it is
+   * connected, else (`route: "live"`) to `elementFromPoint` or `<html>`, or (`route: "origin"`) to
+   * the node anyway — and after each one the window's counter must have seen it, or this throws
+   * `event lost`. Returns the touch events' `prevented` flags, the probes and the arena's trace. */
+  const fingerHold = async (pg, x, y, steps = [], { id = 7, route = "live" } = {}) => {
+    const t0 = Date.now();
+    await pg.evaluate(
+      ({ x, y, id, route }) => {
+        // A page without the touch init (section 16's desktop pages) gets the counter now.
+        if (!window.__PF_QA_FH_COUNTING) {
+          window.__PF_QA_FH_COUNTING = true;
+          window.__PF_QA_PCOUNT = 0;
+          for (const t of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) window.addEventListener(t, () => (window.__PF_QA_PCOUNT += 1), true);
+        }
+        const node = document.elementFromPoint(x, y) ?? document.documentElement;
+        const st = (window.__PF_QA_FH = { node, id, route, x, y, cancelled: false, flags: { touchstart: null, moves: [], touchend: null, touchendStep: null, touchcancel: null }, probes: {}, trace0: window.__PF_QA_TT?.length ?? 0 });
+        const tch = () => document.createTouch(window, st.node, st.id, st.x, st.y, st.x, st.y);
+        // WebKit's TouchEvent takes TouchLists (an array is a TypeError), made by the document.
+        st.touchEv = (type, cancelable) => {
+          const t = tch();
+          const one = document.createTouchList(t);
+          const live = type === "touchend" || type === "touchcancel" ? document.createTouchList() : one;
+          return st.node.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable, composed: true, touches: live, targetTouches: live, changedTouches: one }));
+        };
+        st.pointerEv = (type) => {
+          const hosts = [...document.querySelectorAll(".outline-scroll, .focus-pane, .focus-pane-shell")];
+          const host = hosts.find((h) => {
+            try {
+              return h.hasPointerCapture(st.id);
+            } catch {
+              return false;
+            }
+          });
+          const target = host ?? (st.node.isConnected ? st.node : st.route === "origin" ? st.node : (document.elementFromPoint(st.x, st.y) ?? document.documentElement));
+          const before = window.__PF_QA_PCOUNT;
+          target.dispatchEvent(new PointerEvent(type, { pointerId: st.id, pointerType: "touch", isPrimary: true, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerdown" || type === "pointermove" ? 1 : 0, clientX: st.x, clientY: st.y, bubbles: true, cancelable: true, composed: true }));
+          if (window.__PF_QA_PCOUNT === before) throw new Error(`event lost: ${type} at ${target === st.node ? "the node" : target.className || target.tagName}`);
+        };
+        st.pointerEv("pointerdown");
+        st.flags.touchstart = !st.touchEv("touchstart", true);
+      },
+      { x, y, id, route },
+    );
+    for (const s of [...steps].sort((a, c) => a.t - c.t)) {
+      await pg.waitForTimeout(Math.max(0, t0 + s.t - Date.now()));
+      if (s.do === "key") {
+        await pg.keyboard.press(s.key);
+        continue;
+      }
+      if (s.do === "probe") {
+        await frames2(pg);
+        const got = await pg.evaluate((probe) => {
+          const out = {};
+          for (const [k, expr] of Object.entries(probe)) out[k] = new Function(`return (${expr});`)();
+          return out;
+        }, typeof s.probe === "string" ? { value: s.probe } : s.probe);
+        await pg.evaluate(({ t, got }) => (window.__PF_QA_FH.probes[t] = got), { t: s.t, got });
+        continue;
+      }
+      await pg.evaluate((s) => {
+        const st = window.__PF_QA_FH;
+        if (s.x !== undefined) [st.x, st.y] = [s.x, s.y];
+        switch (s.do) {
+          case "move":
+            if (!st.cancelled) st.pointerEv("pointermove");
+            st.flags.moves.push({ t: s.t, prevented: !st.touchEv("touchmove", !st.cancelled) });
+            break;
+          case "up":
+            if (!st.cancelled) st.pointerEv("pointerup");
+            st.flags.touchend = !st.touchEv("touchend", !st.cancelled);
+            break;
+          case "cancel":
+            st.pointerEv("pointercancel");
+            st.cancelled = true;
+            break;
+          case "touchcancel":
+            if (!st.cancelled) st.pointerEv("pointercancel");
+            st.cancelled = true;
+            st.flags.touchcancel = !st.touchEv("touchcancel", false);
+            break;
+          case "touchend":
+            st.flags.touchendStep = !st.touchEv("touchend", true);
+            break;
+          case "compat": {
+            if (s.mode === "ifNotPrevented" && st.flags.touchend) break;
+            for (const type of ["mousedown", "mouseup", "click"])
+              st.node.dispatchEvent(new MouseEvent(type, { button: 0, buttons: type === "mousedown" ? 1 : 0, clientX: st.x, clientY: st.y, bubbles: true, cancelable: true, composed: true }));
+            st.flags.compatSent = true;
+            break;
+          }
+          case "freeze":
+            window.__PF_QA_RAF(false);
+            break;
+          case "thaw":
+            window.__PF_QA_RAF(true);
+            break;
+        }
+      }, s);
+    }
+    return pg.evaluate(() => {
+      const st = window.__PF_QA_FH;
+      return { flags: st.flags, probes: st.probes, trace: (window.__PF_QA_TT ?? []).slice(st.trace0), node: st.node.className?.baseVal ?? st.node.className };
+    });
+  };
+  /** A trusted finger tap (`page.touchscreen.tap`): on an app page it brings the compat events and
+   * a sticky :hover, and it sends no mouse-type pointermove, so it never clears `data-finger`. */
+  const tap = (pg, x, y) => pg.touchscreen.tap(x, y);
+  /** A synthetic touch pointerdown + pointerup (id 99) at <body> — no arena host — to stamp finger
+   * mode again on a page a check drove with Playwright's mouse. */
+  const restamp = (pg) =>
+    pg.evaluate(() => {
+      for (const type of ["pointerdown", "pointerup"])
+        document.body.dispatchEvent(new PointerEvent(type, { pointerId: 99, pointerType: "touch", isPrimary: true, button: 0, buttons: type === "pointerdown" ? 1 : 0, clientX: 5, clientY: 5, bubbles: true, composed: true }));
+    });
+  /** Back to hover mode: wait until 450 ms after the page's last finger event, move Playwright's
+   * mouse, wait two frames; answers whether `data-finger` is gone (every `fp` check that needs
+   * hover mode starts with it — earlier checks on `fp` stamp it). */
+  const unstamp = async (pg, at = { x: 1000, y: 1300 }) => {
+    const since = await pg.evaluate(() => performance.now() - (window.__PF_QA_LASTFINGER ?? 0));
+    if (since < 450) await pg.waitForTimeout(450 - since);
+    await pg.mouse.move(at.x, at.y);
+    await pg.mouse.move(at.x - 4, at.y - 4);
+    await frames2(pg);
+    await frames2(pg);
+    return pg.evaluate(() => !("finger" in document.documentElement.dataset));
+  };
+  /** ⇧F9's mechanism: the collapse animation's clock at 3 s, or back. */
+  const slow = (pg, on) => pg.evaluate((on) => (on ? document.documentElement.style.setProperty("--collapse-anim-dur", "3000ms") : document.documentElement.style.removeProperty("--collapse-anim-dur")), on);
+  /** A control's box and its `::before` box (the hit cell: its computed offsets read back into
+   * client coordinates; null when it has no content). */
+  const cellOf = (pg, sel, i = 0) =>
+    pg.evaluate(
+      ({ sel, i }) => {
+        const el = document.querySelectorAll(sel)[i];
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el, "::before");
+        const box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, w: r.width, h: r.height };
+        if (cs.content === "none" || cs.content === "normal") return { box, cell: null };
+        const px = (v) => parseFloat(v) || 0;
+        return { box, cell: { left: r.left + px(cs.left), top: r.top + px(cs.top), right: r.right - px(cs.right), bottom: r.bottom - px(cs.bottom) } };
+      },
+      { sel, i },
+    );
+  /** What `elementFromPoint` lands on, named by the control it belongs to. */
+  const CONTROLS = ".glyph-slot, .prompt-line-bullet, .chevron, .row-action, .add-child-btn, .bar-btn, .focus-handle, .focus-index, .focus-stage, .focus-resize-handle, .tap-trailing, .prompt-panel, .editor-hug, .node-row";
+  const probe = (pg, x, y) =>
+    pg.evaluate(
+      ({ x, y, CONTROLS }) => {
+        const el = document.elementFromPoint(x, y);
+        const c = el?.closest(CONTROLS);
+        return c ? { cls: typeof c.className === "string" ? c.className : String(c.className.baseVal), label: c.getAttribute("aria-label"), node: c.closest(".node-row")?.dataset.nodeId ?? null } : null;
+      },
+      { x, y, CONTROLS },
+    );
+  /** A port of WebKit's `qualifyingNodeAtViewportLocation` (FrameIOS.mm), the tap approximation:
+   * hit-test (x, y); walk up to the first RESPONDER (a non-disabled button, input, select, textarea,
+   * a[href], a [tabindex] element, an editable, or an element with a mouse listener — the page's
+   * registry); in an editable, its root editable and no approximation; else the four probes
+   * (−.3, −.3), (−.6, −.6), (+.3, +.3), (−.9, −.9) × r, each offset truncated toward zero as
+   * IntSize does, taking the first probe whose responder is a STRICT descendant of the first one.
+   * Returns where a synthetic click would go, named as `probe` names it. */
+  const iosTapTarget = (pg, x, y, r = 12) =>
+    pg.evaluate(
+      ({ x, y, r, CONTROLS }) => {
+        const responds = (el) =>
+          (el instanceof HTMLButtonElement && !el.disabled) ||
+          ((el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) && !el.disabled) ||
+          (el instanceof HTMLAnchorElement && el.hasAttribute("href")) ||
+          el.hasAttribute?.("tabindex") ||
+          el.isContentEditable ||
+          window.__PF_QA_IS_RESPONDER?.(el);
+        const responderAt = (px, py) => {
+          for (let el = document.elementFromPoint(px, py); el; el = el.parentElement ?? el.getRootNode()?.host ?? null) if (el instanceof Element && responds(el)) return el;
+          return null;
+        };
+        const name = (c0) => {
+          if (!c0) return null;
+          const c = c0.closest(CONTROLS) ?? c0;
+          return { cls: typeof c.className === "string" ? c.className : String(c.className?.baseVal ?? c.tagName), label: c.getAttribute?.("aria-label") ?? null, node: c.closest?.(".node-row")?.dataset.nodeId ?? null, el: c0.className && typeof c0.className === "string" ? c0.className : c0.tagName };
+        };
+        const orig = responderAt(x, y);
+        if (!orig) return null;
+        if (orig.isContentEditable) {
+          let root = orig;
+          while (root.parentElement?.isContentEditable) root = root.parentElement;
+          return name(root);
+        }
+        for (const [fx, fy] of [[-0.3, -0.3], [-0.6, -0.6], [0.3, 0.3], [-0.9, -0.9]]) {
+          const c = responderAt(x + Math.trunc(fx * r), y + Math.trunc(fy * r));
+          if (c && c !== orig && orig.contains(c)) return name(c);
+        }
+        return name(orig);
+      },
+      { x, y, r, CONTROLS },
+    );
+
+  // ---- the pages ---------------------------------------------------------------------------
+  const tp = await touchPage(SNAPSHOT);
+  const fp = await touchPage(SNAPSHOT, { hasTouch: false });
+  // D: the same tree at tp's font (the base, 14) with the focus pane open in the sidebar, so TD4
+  // has a `.focus-pane` to watch; n4 pinned so the pane has a member.
+  const D_NODES = placePinned(NODES.map((n) => (n.id === "n4" ? { ...n, isHighlighted: true } : { ...n })));
+  const D = await listenerPage(D_NODES, WIN({ fontSize: 14, focusPaneExpanded: true, focusPaneLayout: "sidebar" }));
+
+  // ---- guards: what holds before Phase 11 and must keep holding ------------------------------
+  // T6 — the desktop's and the folio's hover reveal is untouched: a hovered row's actions at
+  // opacity 1; and no `pf-focused` anywhere on the desktop page, a row focused or not.
+  const hoverActs = async (pg, text) => {
+    const bb = await pg.locator(".node-row", { hasText: text }).first().locator(".node-text-wrap, .node-text-static").first().boundingBox();
+    await pg.mouse.move(bb.x + 6, bb.y + bb.height / 2);
+    await pg.waitForTimeout(250);
+    return pg.evaluate((text) => {
+      const row = [...document.querySelectorAll(".node-row")].find((r) => r.textContent.includes(text));
+      return Number(getComputedStyle(row.querySelector(".row-actions")).opacity);
+    }, text);
+  };
+  const t6Fp = { unstamped: await unstamp(fp), opacity: await hoverActs(fp, "Tail node") };
+  const t6D = await hoverActs(D, "Tail node");
+  await D.locator(".node-row", { hasText: "Tail node" }).first().locator(".node-text-wrap, .node-text-static").first().click();
+  await D.waitForTimeout(150);
+  const t6DFocused = await D.evaluate(() => ({ pf: document.querySelectorAll(".pf-focused").length, editing: !!document.activeElement?.closest(".node-row") }));
+  await D.keyboard.press("Escape");
+  await D.mouse.move(1050, 740);
+  checks.push(["touch T6: the hover reveal is the Mac's on the desktop page and on the folio (a hovered row's actions at opacity 1, hover mode first); no pf-focused on the desktop page, a row focused or not", t6Fp.unstamped && t6Fp.opacity === 1 && t6D === 1 && t6DFocused.editing && t6DFocused.pf === 0]);
+
+  // T23 — section 16's G23 shape: a 2-frame finger drag of a glyph on the desktop page arms nothing.
+  let n0 = await callCount(xp);
+  const tailXp = await centre(glyphIn(xp, "Tail node"));
+  const t23Drag = await touchDrag(xp, tailXp.x, tailXp.y, 0, -60, `!!document.querySelector(".drag-ghost")`);
+  await xp.waitForTimeout(250);
+  const t23 = { ...t23Drag, done: await doneSince21(xp, n0), drilled: await drilledIn(xp) };
+  checks.push(["touch T23: on the desktop page a finger dragging a glyph arms nothing — no ghost, nothing sent, no drill", t23.seen === false && t23.done.length === 0 && !t23.drilled]);
+
+  // T76 — section 16's G19: the grip is touch-action none; the handle and the glyph are not.
+  const t76 = await fq.evaluate(() => ({
+    grip: getComputedStyle(document.querySelector(".focus-resize-handle")).touchAction,
+    handle: getComputedStyle(document.querySelector(".focus-handle")).touchAction,
+    glyph: getComputedStyle(document.querySelector(".glyph-slot")).touchAction,
+  }));
+  checks.push(["touch T76: touch-action is still none on the grip only (the handle and the glyph keep a finger's scroll)", t76.grip === "none" && t76.handle !== "none" && t76.glyph !== "none"]);
+
+  // TD1 — on the desktop page a finger held 600 ms on a row's static text opens no menu, asks for
+  // none, and its touchend is not prevented.
+  const textOf = async (pg, text) => {
+    const bb = await rowIn(pg, text).locator(".node-text-wrap, .node-text-static").first().boundingBox();
+    return { x: bb.x + Math.min(30, bb.width / 2), y: bb.y + bb.height / 2 };
+  };
+  n0 = await callCount(xp);
+  const afterText = await textOf(xp, "After the nested divider");
+  const td1Hold = await fingerHold(xp, afterText.x, afterText.y, [{ t: 600, do: "probe", probe: { menu: `!!document.querySelector("[data-row-actions-menu]")` } }, { t: 650, do: "up" }]);
+  await xp.waitForTimeout(150);
+  const td1 = { hold: td1Hold, menus: (await callsSince(xp, n0, "row_menu_spec")) + (await callsSince(xp, n0, "popup_row_menu")), done: await doneSince21(xp, n0) };
+  checks.push(["touch TD1: on the desktop page a finger held 600 ms on a row's text opens no menu (no row_menu_spec, no popup_row_menu), and its touchend is not prevented", td1.hold.probes[600].menu === false && td1.menus === 0 && td1.hold.flags.touchend === false && td1.done.length === 0]);
+
+  // TD2 — …held 600 ms on a glyph and then moved 60 px: no ghost, no touchmove prevented, nothing sent.
+  n0 = await callCount(xp);
+  const td2Hold = await fingerHold(xp, tailXp.x, tailXp.y, [
+    { t: 600, do: "move", x: tailXp.x, y: tailXp.y - 20 },
+    { t: 640, do: "move", x: tailXp.x, y: tailXp.y - 40 },
+    { t: 680, do: "move", x: tailXp.x, y: tailXp.y - 60 },
+    { t: 700, do: "probe", probe: { ghost: `!!document.querySelector(".drag-ghost")` } },
+    { t: 750, do: "up" },
+  ]);
+  await xp.waitForTimeout(250);
+  const td2 = { hold: td2Hold, done: await doneSince21(xp, n0), drilled: await drilledIn(xp) };
+  checks.push(["touch TD2: on the desktop page a finger held 600 ms on a glyph and moved 60 px shows no ghost, prevents no touchmove, sends nothing", td2.hold.probes[700].ghost === false && td2.hold.flags.moves.length === 3 && td2.hold.flags.moves.every((m) => !m.prevented) && td2.done.length === 0 && !td2.drilled]);
+
+  // TD3 — …and a 150 ms rightward swipe of 120 px from the outline's left + 8, drilled in, goes
+  // nowhere.
+  await xp.evaluate(async () => (await (window.__PF_APP_IMPORT ?? ((p) => import(p)))("/src/state/windowState.ts")).useWindowState.getState().drillIn("n1"));
+  await xp.waitForTimeout(200);
+  const scrollBox = await xp.locator(".outline-scroll").boundingBox();
+  const td3Y = scrollBox.y + scrollBox.height / 2;
+  const td3X = scrollBox.x + 8;
+  const td3Before = await xp.evaluate(async () => (await (window.__PF_APP_IMPORT ?? ((p) => import(p)))("/src/state/windowState.ts")).useWindowState.getState().drill);
+  await fingerHold(xp, td3X, td3Y, [
+    ...[1, 2, 3, 4, 5, 6].map((i) => ({ t: i * 25, do: "move", x: td3X + i * 20, y: td3Y })),
+    { t: 160, do: "up" },
+  ]);
+  await xp.waitForTimeout(200);
+  const td3After = await xp.evaluate(async () => (await (window.__PF_APP_IMPORT ?? ((p) => import(p)))("/src/state/windowState.ts")).useWindowState.getState().drill);
+  await xp.evaluate(async () => (await (window.__PF_APP_IMPORT ?? ((p) => import(p)))("/src/state/windowState.ts")).useWindowState.getState().goBack());
+  await xp.waitForTimeout(200);
+  checks.push(["touch TD3: on the desktop page a rightward finger swipe from the outline's leading edge, drilled in, changes nothing (drill n1 before and after)", td3Before === "n1" && td3After === "n1" && !(await drilledIn(xp))]);
+
+  // TD4 — the desktop page gains no touch listener, no lostpointercapture listener and no
+  // mouseover listener on a row, an add-child row, the bottom add or the pane (or inside them),
+  // and its window keeps exactly the mousedown / mouseup / click / pointerdown listeners it had
+  // before Phase 11 — after load, after a mouse glyph drag, and after a 600 ms finger hold. The
+  // baseline below was recorded on the tree Phase 11 started from (5c3be81), by this same read.
+  // Recorded by this read on the Phase 11 harness commit (no product change since 5c3be81).
+  const TD4_WINDOW_BASELINE = { "click (capture)": 1, "mousedown (capture)": 2, "mouseup (capture)": 1, "pointerdown (capture)": 1 };
+  const td4Read = () =>
+    D.evaluate(() => {
+      const L = window.__PF_QA_LISTENERS();
+      const BAD = new Set(["touchstart", "touchmove", "touchend", "touchcancel", "lostpointercapture", "mouseover"]);
+      const elementHits = L.filter((l) => l.target instanceof Element && BAD.has(l.type) && l.target.closest(".node-row, .bottom-add, .focus-pane")).map((l) => `${l.type}@${l.target.className}`);
+      const win = {};
+      for (const l of L) {
+        if (l.target !== window || !["mousedown", "mouseup", "click", "pointerdown"].includes(l.type)) continue;
+        const k = `${l.type}${l.capture ? " (capture)" : ""}`;
+        win[k] = (win[k] ?? 0) + 1;
+      }
+      return { elementHits, win: Object.fromEntries(Object.entries(win).sort(([a], [c]) => (a < c ? -1 : 1))) };
+    });
+  const td4Load = await td4Read();
+  const dTail = await centre(D.locator(".node-row", { hasText: "Prompt drafts" }).first().locator(".glyph-slot").first());
+  const dFirst = await D.locator(".node-row", { hasText: "Welcome to PromptFlow" }).first().boundingBox();
+  await D.mouse.move(dTail.x, dTail.y);
+  await D.mouse.down();
+  await D.mouse.move(dTail.x, dFirst.y + 2, { steps: 6 });
+  await D.waitForTimeout(60);
+  await D.keyboard.press("Escape");
+  await D.mouse.up();
+  await D.waitForTimeout(120);
+  const td4Drag = await td4Read();
+  const dText = await textOf(D, "After the nested divider");
+  await fingerHold(D, dText.x, dText.y, [{ t: 600, do: "up" }]);
+  await D.waitForTimeout(150);
+  const td4Hold = await td4Read();
+  log.td4 = { td4Load, td4Drag, td4Hold };
+  const td4WinOk = (r) => JSON.stringify(r.win) === JSON.stringify(TD4_WINDOW_BASELINE);
+  checks.push(["touch TD4: the desktop page adds no touch, lostpointercapture or mouseover listener on a row, an add-child row, the bottom add or the pane (or inside them) — after load, a mouse drag, a finger hold", [td4Load, td4Drag, td4Hold].every((r) => r.elementHits.length === 0)]);
+  checks.push(["touch TD4: …and its window's mousedown / mouseup / click / pointerdown listeners are exactly the pre-Phase-11 set (the baseline committed beside this check), at all three moments", [td4Load, td4Drag, td4Hold].every(td4WinOk)]);
+
+  // T13 (the desktop half) — static row text keeps its selectable text on the desktop page.
+  const t13D = await D.evaluate(() => getComputedStyle(document.querySelector(".node-text-static")).webkitUserSelect);
+  checks.push(["touch T13 (desktop): static row text is still webkitUserSelect text on the desktop page", t13D === "text"]);
+  // T14 (the desktop half) — WebKit's default tap highlight is untouched on the desktop page.
+  const t14D = await D.evaluate(() => getComputedStyle(document.querySelector(".bar-btn")).webkitTapHighlightColor);
+  checks.push(["touch T14 (desktop): the desktop page keeps WebKit's default tap highlight, rgba(0, 0, 0, 0.4)", t14D === "rgba(0, 0, 0, 0.4)"]);
+
+  // T42 (the desktop half) — every outline control is the same size on the touch page as on the
+  // desktop page at the same font (the look unchanged), and none has a ::before on the desktop
+  // page or on the folio before a finger.
+  const boxesOf = (pg) =>
+    pg.evaluate(() => {
+      const one = (sel) => {
+        const el = document.querySelector(`.outline-scroll ${sel}`);
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { w: +r.width.toFixed(2), h: +r.height.toFixed(2), before: getComputedStyle(el, "::before").content };
+      };
+      return { glyph: one(".glyph-slot"), bar: one(".prompt-line-bullet"), chevron: one(".chevron"), add: one(".row-action-add"), zoom: one('.row-action[aria-label="Zoom in"]'), menu: one('.row-action[aria-label="Node menu"]'), addChild: one(".add-child-btn") };
+    });
+  const t42 = { tp: await boxesOf(tp), D: await boxesOf(D), fp: (await unstamp(fp)) ? await boxesOf(fp) : null };
+  const t42Same = Object.keys(t42.tp).every((k) => t42.tp[k] && t42.D[k] && Math.abs(t42.tp[k].w - t42.D[k].w) <= 0.5 && Math.abs(t42.tp[k].h - t42.D[k].h) <= 0.5);
+  const noBefore = (set) => !!set && Object.values(set).every((c) => c && (c.before === "none" || c.before === "normal"));
+  checks.push(["touch T42: every outline control (glyph, prompt bar, chevron, + / zoom / ⋯, add-child) is the same size on the touch page as on the desktop page at the same font", t42Same]);
+  checks.push(["touch T42: …and none has a ::before on the desktop page, or on the folio before a finger", noBefore(t42.D) && noBefore(t42.fp)]);
+  log.t42 = t42;
+
+  // T43–T45 — the folio's TRACKPAD keeps the Mac's hit areas (Phase 11's cells are a finger's
+  // only): checked on the folio in hover mode and on the desktop page, both with the mouse.
+  const t43 = async (pg) => {
+    const n = await callCount(pg);
+    await pg.keyboard.press("Escape");
+    const a = await pg.locator(".node-row", { hasText: "Welcome to PromptFlow" }).first().boundingBox();
+    const c = await pg.locator(".node-row", { hasText: "Prompt drafts" }).first().boundingBox();
+    const scroller = await pg.locator(".outline-scroll").boundingBox();
+    await pg.mouse.move(scroller.x + 5, a.y + a.height / 2);
+    await pg.mouse.down();
+    await pg.mouse.move(scroller.x + 60, c.y + c.height / 2, { steps: 8 });
+    await pg.waitForTimeout(60);
+    await pg.mouse.up();
+    await pg.waitForTimeout(120);
+    const sel = await pg.evaluate(() => document.querySelectorAll(".node-row.selected").length);
+    const done = (await doneSince21(pg, n)).filter((c) => c.cmd === "move_node_to" || c.cmd === "move_block_to");
+    await pg.keyboard.press("Escape");
+    await pg.waitForTimeout(60);
+    return { sel, done: done.length };
+  };
+  const t44 = async (pg) => {
+    const n = await callCount(pg);
+    const g = await pg.evaluate(() => {
+      const row = [...document.querySelectorAll(".node-row")].find((r) => r.textContent.includes("A checkbox child"));
+      const slot = row.querySelector(".glyph-slot");
+      const ink = [...slot.querySelectorAll("svg, circle, rect, path")].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0);
+      const s = slot.getBoundingClientRect();
+      const text = row.querySelector(".node-text-wrap, .node-text-static").getBoundingClientRect();
+      return { inkRight: Math.max(...ink.map((r) => r.right)), slotRight: s.right, textLeft: text.left, y: s.top + s.height / 2 };
+    });
+    const x = Math.max(g.inkRight + 3, g.slotRight + 0.5);
+    await pg.mouse.click(x, g.y);
+    await pg.waitForTimeout(250);
+    return { x, g, done: (await doneSince21(pg, n)).length, inGap: x > g.slotRight && x < g.textLeft };
+  };
+  const t45 = async (pg) => {
+    const n = await callCount(pg);
+    const tb = await textOf(pg, "After the nested divider");
+    await pg.mouse.click(tb.x, tb.y);
+    await pg.waitForTimeout(150);
+    const m = await pg.evaluate(() => {
+      const row = [...document.querySelectorAll(".node-row")].find((r) => r.textContent.includes("After the nested divider"));
+      const r = row.querySelector('.row-action[aria-label="Node menu"]').getBoundingClientRect();
+      return { x: r.right + 8, y: r.top + r.height / 2 };
+    });
+    await pg.mouse.move(m.x, m.y);
+    await pg.waitForTimeout(150);
+    await pg.mouse.click(m.x, m.y);
+    await pg.waitForTimeout(200);
+    const after = await pg.evaluate(() => {
+      const ed = document.activeElement;
+      const row = ed?.closest(".node-row");
+      const sel = getSelection();
+      let atEnd = false;
+      if (ed?.isContentEditable && sel.rangeCount) {
+        const pre = sel.getRangeAt(0).cloneRange();
+        pre.selectNodeContents(ed);
+        pre.setEnd(sel.getRangeAt(0).endContainer, sel.getRangeAt(0).endOffset);
+        atEnd = pre.toString().length === ed.textContent.length;
+      }
+      return { row: row?.textContent.includes("After the nested divider") ?? false, atEnd, menu: !!document.querySelector("[data-row-actions-menu]") };
+    });
+    const menus = (await callsSince(pg, n, "row_menu_spec")) + (await callsSince(pg, n, "popup_row_menu"));
+    await pg.keyboard.press("Escape");
+    await pg.waitForTimeout(80);
+    return { ...after, menus };
+  };
+  const t43Fp = { unstamped: await unstamp(fp), ...(await t43(fp)) };
+  const t43Xp = await t43(xp);
+  checks.push(["touch T43: a press-drag in a depth-0 row's leading margin (+5 px) sweeps three rows with the trackpad on the folio, as on the Mac — no move", t43Fp.unstamped && t43Fp.sel === 3 && t43Fp.done === 0 && t43Xp.sel === 3 && t43Xp.done === 0]);
+  const t44Fp = { unstamped: await unstamp(fp), ...(await t44(fp)) };
+  const t44Xp = await t44(xp);
+  checks.push(["touch T44: a click in a checkbox glyph's glyph–text gap (3 px right of its ink) sends nothing, on the folio's trackpad as on the Mac", t44Fp.unstamped && t44Fp.inGap && t44Fp.done === 0 && t44Xp.inGap && t44Xp.done === 0]);
+  const t45Fp = { unstamped: await unstamp(fp), ...(await t45(fp)) };
+  const t45Xp = await t45(xp);
+  checks.push(["touch T45: a click 8 px right of the focused row's ⋯ focuses that row at its end and opens no menu, on the folio's trackpad as on the Mac", t45Fp.unstamped && t45Fp.row && t45Fp.atEnd && !t45Fp.menu && t45Fp.menus === 0 && t45Xp.row && t45Xp.atEnd && t45Xp.menus === 0]);
+  log.guards = { t6: { t6Fp, t6D, t6DFocused }, t23, t76, td1: { flags: td1.hold.flags, menus: td1.menus }, td2: td2.hold.flags, td3: { td3Before, td3After }, t13D, t14D, t43: { t43Fp, t43Xp }, t44: { t44Fp, t44Xp }, t45: { t45Fp, t45Xp } };
+
+  return { checks, log, pages: { tp, fp, D }, helpers: { fingerHold, tap, restamp, unstamp, slow, cellOf, probe, iosTapTarget, doneSince21, haptics, callsSince } };
+})();
+const touchChecks = touch.checks;
+
 // ---- Report ------------------------------------------------------------------
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
 const distinct = (xs) => new Set(xs.filter((v) => v != null)).size;
@@ -9374,6 +9988,7 @@ const checks = [
   ...kbChecks,
   ...styleChecks,
   ...editTruthChecks,
+  ...touchChecks,
   ["no page errors", errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -9433,6 +10048,7 @@ console.log("traits  :", JSON.stringify({ mobile: traitsMobile, desktop: traitsD
 console.log("style   :", JSON.stringify(styleRuns));
 console.log("fixtures:", JSON.stringify(fixtureRuns.filter((r) => !r.ok)), `${fixtureRuns.filter((r) => r.ok).length}/${fixtureRuns.length} ok`);
 console.log("truth   :", JSON.stringify({ held: truthHeld, broken: truthBroken.slice(0, 3), uncompared: truthUncompared }));
+console.log("touch   :", JSON.stringify(touch.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

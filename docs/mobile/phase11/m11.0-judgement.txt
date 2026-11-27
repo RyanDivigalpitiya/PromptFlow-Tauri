@@ -1,0 +1,86 @@
+M11.0 — the Phase 11 touch check (scripts/sim-touch-check.sh, PF_TOUCH_BASELINE=1) on the debug simulator build of the harness commit: 5c3be81 plus simkeys' finger verbs, the recorder's touch and compat records, F10 `touch` and ⇧F9 — no product change. iPad Pro 13-inch (M5), iOS 26.5, 2026-11-27, a throwaway demo-seeded store. Every check of every group was judged; only launch and harness gate at C1.
+
+Runs: target/sim-touch-check/20261127-100756 (every group) and target/sim-touch-check/20261127-101613 (scroll and pane judged again after two harness fixes: the scroll group's chevron tap is retried once, because before 11.1 a finger's first tap on a row is iOS's hover; and the disc's stage-bar toggle is read from the member below it, because the folded bar stays in the DOM). The earlier run 20261127-100120 is superseded: its groups did not start at the top of the outline.
+
+Verdicts by group (as the spec expected: every feature group FAILS, every guard PASSES):
+- launch: pass (gating)
+- harness: pass (gating)
+- pan-threshold: record — T = 9.0 pt
+- two-finger: record — fpinch reached the page
+- first-tap: FAIL
+- row-menu: FAIL
+- reorder: FAIL
+- cells: FAIL
+- scroll: FAIL
+- zoom: pass (guard)
+- swipe: FAIL
+- pane: FAIL
+- haptic: FAIL
+- folio: FAIL
+
+Facts measured for the first time:
+- P0: with the virtual mouse removed (`simkeys nomouse`) the page reads (any-hover: none) true, (hover: none) true, (any-pointer: fine) false, as launched — no reboot was needed.
+- P0c, UIKit's pan threshold as this build sees it: a finger moved 1 pt every 50 ms straight down the outline was taken by the pan at 9.0 pt in all three runs; moved rightward from the edge zone (+1 pt of y every 4 pt) it was never taken within 30 pt. T = 9.0, so C2 sets SLOP_PX = clamp(T − 4, 6, 10) = 6.
+- two-finger: `fpinch` reached the page — two distinct touch pointerIds and one gesturestart. Per design-p11 §8.2 a later commit (C5) adds a gating `two-finger` group (a lift, then fpinch: the lift aborted, the store unchanged) and §8.4 drops its item.
+- first-tap: a finger's first tap on an unfocused row's TEXT was swallowed too (0 compat mousedowns, nothing focused) — iOS's content-change observer took it for a hover, because the row's hidden controls appear under :hover. So the row-text half of first-tap IS discriminating.
+- row-menu: a 700 ms hold on a row's text opened nothing and selected a 6-character word (D11.9's baseline); its touchend was not prevented; no contextmenu fired.
+- reorder: every hold-then-move was taken by iOS's pan (one touch pointercancel per press) and moved nothing; a still 700 ms hold on a bullet's glyph DRILLED (iOS sent its click after the long press) — discriminating for 11.2's put-back.
+- folio: with the simulator's mouse attached and hovering a row, no stray mouse pointermove followed a finger tap in the next 600 ms.
+
+Non-discriminating at M11.0 (they passed where their group fails): first-tap's ⋯ tap (the text tap before it had left the row hovered, so the ⋯ was visible); row-menu's "no un-prevented compat event", "nothing focused" and "no in-app menu in the live editor"; reorder's "ghost and dim gone after the up"; cells' tap 2 pt above a list's last glyph (the hazard it guards exists only once the tap regions do, C7); swipe's "with nothing to go back to, nothing changes"; scroll's twin (no pan: still animating at 1 s); haptic's "one line per lift" (0 for 0). The guards that passed as designed: launch, harness, zoom, reorder's glyph TAP drill, cells' tap below a list's last row, and the pane's stage-segment and disc taps.
+
+Every check, in order (ok / FAILED / INCONCLUSIVE, group: check):
+ok      launch: taps calibrated (page px = a·ratio + b: 1032.5 0.25 1376.3157894736842 -32.05263157894737)
+ok      launch: launched: 47 rows on screen, a debug build, (any-hover: none) as launched
+ok      harness: a finger pan reached the page and scrolled the outline (0 → 932)
+FAILED  first-tap: one tap on an unfocused row's text focuses it
+FAILED  first-tap: …with exactly one non-phantom compat mousedown
+ok      first-tap: ONE tap on the focused row's ⋯ opens its menu
+FAILED  row-menu: a 700 ms hold on a row's text opens its menu within 1 s
+FAILED  row-menu: …which is still open 600 ms after the lift
+FAILED  row-menu: …no word was selected
+ok      row-menu: …no un-prevented compat mousedown or click reached the page
+ok      row-menu: …nothing was focused by it
+FAILED  row-menu: …its anchor within 4 px of the hold point
+ok      row-menu: a hold inside the LIVE editor opens no in-app menu
+FAILED  reorder: still: no touch pointercancel anywhere in the press
+FAILED  reorder: still: the store moved the note to after the row three below (aadb55e7-db80-4b79-b90e-1265a268dd18)
+FAILED  reorder: still: the row is dimmed mid-drag
+FAILED  reorder: still: a drop marker mid-drag
+FAILED  reorder: still: the arena's live press is the lift, with a ghost
+FAILED  reorder: still: the projection moved by the second dump (still the lift)
+FAILED  reorder: jitter ×5: no pointercancel and ONE move each (0 of 5)
+FAILED  reorder: drift ×5 (SLOP_PX − 2 before the claim): no pointercancel and ONE move each (0 of 5)
+FAILED  reorder: park: no touch pointercancel
+FAILED  reorder: park: ONE store move
+FAILED  reorder: park: the outline auto-scrolled
+FAILED  reorder: park: the grabbed row is off-screen and still mounted (kept), the lift live
+ok      reorder: park: ghost and dim gone after the up
+FAILED  reorder: a still 700 ms hold on a glyph drills nowhere and moves nothing
+ok      reorder: a TAP on a bullet's glyph drills into it
+FAILED  cells: a tap 6 pt left of a task's glyph box (inside its finger cell) drills into it
+FAILED  cells: a tap 9 pt right of the focused row's ⋯ (inside its cell) opens the menu
+FAILED  cells: 4 pt right of an unfocused parent's chevron: that row focused, not collapsed, no node added
+FAILED  cells: row N+1 4 pt below the boundary, 5 pt right of row N's chevron: N+1 focused, N not collapsed
+ok      cells: 2 pt above the bottom of a list's last glyph: its own action (toggled), no node added
+ok      cells: 4 pt below a list's last row (its add-child row's empty space): focus unchanged, no node added
+FAILED  scroll: a finger pan during the (slowed) collapse animation ends it
+ok      scroll: …and the same animation with no pan is still running at 1 s (the twin)
+ok      zoom: a double tap leaves the page at scale 1 and the font as it was
+FAILED  swipe: (+300, ±30) swipes ×10 each go back one level (0 of 10)
+FAILED  swipe: slow-start swipes ×5 go back (0 of 5)
+ok      swipe: with nothing to go back to, a swipe changes nothing
+FAILED  pane: a 700 ms hold on member 5's handle, moved up to member 2: the store's focus order has it before member 2
+FAILED  pane: …the row lifted and the marker shown mid-drag
+FAILED  pane: a handle's jitter ×5: no pointercancel and one move each (0 of 5)
+FAILED  pane: a handle lift parked in the pane's bottom band: the pane scrolled, the marker followed
+FAILED  pane: a finger on the grip's cell, +60: the shell grew 60 ± 3 mid-drag and kept it, no pointercancel
+ok      pane: a tap on a stage segment sets that node's stage
+ok      pane: a tap on its disc toggles its stage bar (the member below moves)
+FAILED  haptic: there were lifts to judge
+ok      haptic: one haptic line per lift (0 for 0)
+FAILED  folio: with the trackpad over B: hover mode (finger mode off), B's ⋯ shown by the hover, A's at rest
+FAILED  folio: ONE finger tap on row C's text focuses C, with exactly one non-phantom compat mousedown
+FAILED  folio: …and 600 ms later finger mode is still on
+FAILED  folio: ONE finger tap on the focused row's ⋯ (the trackpad over another row) opens its menu
+FAILED  folio: the trackpad's next move (over 400 ms after the finger) clears finger mode within two dumps
