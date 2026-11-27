@@ -22,7 +22,7 @@ scripts/sync-playground.sh check   # the Phase 5 check, unattended: a local hub,
 PF_SIM_APP=<debug sim .app> scripts/sim-sync-check.sh   # the Phase 8 check, unattended: the iPad SIMULATOR against a local hub (see The iOS target)
 PF_SIM_APP=<debug sim .app> python3 scripts/sim-pointer-pass.py   # the Phase 10 pass: the gestures driven by a MOUSE in the iPad simulator, every press aimed (see Pointer gestures)
 PF_SIM_APP=<debug sim .app> scripts/sim-shell-check.sh [--save-shots]   # the Phase 2 check, unattended: the mobile shell in the iPad simulator (see The mobile shell)
-PF_SIM_APP=<debug sim .app> scripts/sim-phase3-check.sh   # the Phase 3 check, unattended: keyboard, typing and caret parity in the iPad simulator; exit 0 green, 1 a gating group failed, 2 INCONCLUSIVE — never green, re-run (see The iOS target)
+PF_SIM_APP=<debug sim .app> scripts/sim-phase3-check.sh   # the Phase 3 check, unattended: keyboard, typing and caret parity in the iPad simulator; exit 0 green, 1 a gating group failed (or the harness aborted), 2 INCONCLUSIVE or a partial run — never green, re-run (see The iOS target)
 npx tsc --noEmit             # typecheck (strict; noUnusedLocals/Parameters)
 npm run dev & node scripts/qa.mjs [outDir]   # headless visual QA in WebKit, 622 checks (see below; PF_QA_URL points it at another dev server)
 ```

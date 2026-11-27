@@ -2,11 +2,11 @@
  "schema": 1,
  "_doc": "The latest GREEN Phase 3 simulator check (scripts/sim-phase3-check.sh), copied in at step 3.5 (design-p3 §7) — EVIDENCE, never an oracle: nothing reads it to judge a run (the judge's inputs are ipad-parity.expect.json and ipad-parity.desktop.json). docs/mobile/ipad-parity.md's simulator column is filled from it. Node ids are the harness's throwaway store's.",
  "run": {
-  "evidence": "target/sim-phase3-check/20261126-211655",
-  "sha": "166851a+R10 (uncommitted)",
-  "app": "r10/PromptFlow.app",
+  "evidence": "target/sim-phase3-check/20261126-223257",
+  "sha": "d2c29e7",
+  "app": "fixB/PromptFlow.app",
   "simulator": "90246A0F-7BF0-4713-A9A5-B542E2FFD926 (iPad Pro 13-inch (M5), iOS 26.5)",
-  "store": "pf3-20261126-211655.sqlite",
+  "store": "pf3-20261126-223257.sqlite",
   "gating": [
    "launch",
    "assistant",
@@ -24,7 +24,7 @@
    "caret"
   ],
   "steps": "launch,first-focus,menu,keys,effects,shots",
-  "date": "Thu Nov 26 21:16:56 EST 2026"
+  "date": "Thu Nov 26 22:32:57 EST 2026"
  },
  "groups": {
   "launch": "pass",
@@ -3195,7 +3195,7 @@
    ],
    "text": "undo me",
    "pre": "undo me",
-   "gap": 2854
+   "gap": 2855
   },
   {
    "group": "history",
@@ -3219,7 +3219,7 @@
    ],
    "text": "undo me",
    "pre": "undo me",
-   "gap": 2870
+   "gap": 2871
   },
   {
    "group": "caret",
@@ -3245,7 +3245,7 @@
   },
   {
    "group": "assistant",
-   "step": "late (after many focuses): vvh == ih and the item still moved with 0 / 0",
+   "step": "late (after many focuses): vvh == ih, the item still moved with 0 / 0, every write since install read back empty, and the item never found holding groups",
    "verdict": "pass",
    "vvh": 1324,
    "ih": 1324,
@@ -3262,13 +3262,15 @@
     },
     "shakeToEdit": false,
     "undoManager": "PFUndoManager"
-   }
+   },
+   "writes": 2,
+   "held": []
   }
  ],
  "firstFocus": [
   {
    "group": "assistant",
-   "step": "first focus: no shortcuts bar (vvh == ih), the item moved with 0 / 0 groups, and WebKit's write into it caught (n ≥ 1)",
+   "step": "first focus: no shortcuts bar (vvh == ih), the item moved with 0 / 0 groups, WebKit's write into it caught (handed ≥ 1) and read back EMPTY, and the item never found holding groups",
    "verdict": "pass",
    "vvh": 1324,
    "ih": 1324,
@@ -3289,13 +3291,16 @@
    "writes": [
     [
      "leading",
-     1
+     1,
+     "0"
     ],
     [
      "trailing",
-     1
+     1,
+     "0"
     ]
-   ]
+   ],
+   "held": []
   }
  ],
  "informational": {
@@ -3364,11 +3369,21 @@
   "homes": [
    {
     "a": [
-     516.1000000000001,
+     516.0999999999997,
+     672.0789423370361
+    ],
+    "b": [
+     716.0999999999997,
+     472.04
+    ]
+   },
+   {
+    "a": [
+     516.0999999999997,
      688.04
     ],
     "b": [
-     716.1000000000001,
+     716.0999999999997,
      488.04
     ]
    }
