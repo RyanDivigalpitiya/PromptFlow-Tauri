@@ -199,7 +199,8 @@ def edit_of(d):
 
 
 def stage_fixture(want):
-    """F4, and the `fixture` record that says it staged `want`, with the editor focused."""
+    """F4, and the `fixture` record that says it staged `want`, with the editor focused — or, for a
+    `field: note` fixture, the row's note textarea, holding `text` with `caret` selected."""
     n = len(lines_now())
     sim("f4")
     got = wait_for(n, lambda e: e.get("type") == "fixture", 8)
@@ -208,21 +209,22 @@ def stage_fixture(want):
     r = got[-1]
     if r.get("fixture") != want["id"]:
         raise Inconclusive(f"F4 staged {r.get('fixture')}, not {want['id']} — the fixtures are out of step")
-    if r.get("text") != want["text"] or r.get("sel") != want["caret"] or r.get("active") != "editor":
+    if r.get("text") != want["text"] or r.get("sel") != want["caret"] or r.get("active") != ("textarea" if want.get("field") == "note" else "editor"):
         raise Inconclusive(f"{want['id']} staged as {r.get('text')!r} at {r.get('sel')} ({r.get('active')})")
     return r
 
 
-def settle_text(want_text=None, secs=3.0):
-    """F10 until the store's text has caught up with the editor's (a set_text round trip), or
-    equals `want_text`; answers the last dump."""
+def settle_text(want_text=None, secs=3.0, note=False):
+    """F10 until the store's text (or, `note`, the row's note) has caught up with the editor's (a
+    set_text / set_note round trip), or equals `want_text`; answers the last dump."""
+    store, dom = ("note", "noteDom") if note else ("text", "domText")
     end = time.time() + secs
     while True:
         d = dump()
         e = edit_of(d)
-        if want_text is not None and e.get("text") == want_text:
+        if want_text is not None and e.get(store) == want_text and e.get(dom) in (None, want_text):
             return d
-        if want_text is None and e.get("domText") in (None, e.get("text")):
+        if want_text is None and e.get(dom) in (None, e.get(store)):
             return d
         if time.time() > end:
             return d
@@ -386,11 +388,15 @@ def keyed_fixtures(group):
             continue
         n = len(lines_now())
         play(f["keys"])
-        time.sleep(0.4)
-        d = settle_text(f["expect"]["text"])
+        note = f.get("field") == "note"
+        # A press that must change nothing (⌘⌦: the Mac binds no command to it) gets longer to
+        # show a wrong edit; its DOM is judged too, so an edit the store has not caught yet fails.
+        time.sleep(1.0 if f["expect"]["text"] == f["text"] else 0.4)
+        d = settle_text(f["expect"]["text"], note=note)
         e = edit_of(d)
-        got_text, got_sel = e.get("text"), e.get("sel")
-        ok = got_text == f["expect"]["text"] and got_sel == f["expect"]["caret"]
+        got_text, got_sel = (e.get("note"), e.get("noteSel")) if note else (e.get("text"), e.get("sel"))
+        dom = e.get("noteDom") if note else e.get("domText")
+        ok = got_text == f["expect"]["text"] and got_sel == f["expect"]["caret"] and dom in (None, got_text)
         ins = [r for r in records(n) if r.get("type") in ("beforeinput", "input")]
         if group == "typing":
             evidence = dict(text=got_text, sel=got_sel, want=f["expect"]["text"], substituted=any(r.get("substituted") for r in ins), replacement=any(r.get("inputType") == "insertReplacementText" for r in ins))

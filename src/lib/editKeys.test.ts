@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // The Mac's modified deletes on mobile (design-p3 §5.2, §10.1): `mobileEditFor`'s full table and its
-// nulls (⌫ ⌦ ⌃H ⌃D ⌘⌥⌫, composition); the Mac's word, judged case by case against AppKit's own
+// nulls (⌫ ⌦ ⌃H ⌃D ⌘⌥⌫, composition), ⌃⌥⌫ as ⌥⌫ and ⌘⌦ as nothing; the Mac's word, judged case by case against AppKit's own
 // answers (macWordBreaks.fixture.json, scripts/mac-word-corpus.mjs) and against the DESKTOP page's
 // results in parityFixtures.json; the range a caret, a selection and a line edge give; a text
 // control's edit; and that the desktop claims nothing.
@@ -25,19 +25,21 @@ const WORD_BACK: NativeEdit = { dir: "backward", granularity: "word" };
 const WORD_FWD: NativeEdit = { dir: "forward", granularity: "word" };
 const LINE_BACK: NativeEdit = { dir: "backward", granularity: "lineboundary" };
 const LINE_FWD: NativeEdit = { dir: "forward", granularity: "lineboundary" };
+const NOTHING: NativeEdit = { dir: "forward", granularity: "none" };
 
 describe("mobileEditFor (the table)", () => {
-  it("⌥⌫ word back, ⌘⌫ to the line start, ⌥⌦ word forward, ⌘⌦ to the line end", () => {
+  it("⌥⌫ and ⌃⌥⌫ word back (both the Mac's deleteWordBackward:), ⌘⌫ to the line start, ⌥⌦ word forward, ⌘⌦ claimed and nothing (the Mac's noop:)", () => {
     expect(mobileEditFor(ev("Backspace", { altKey: true }))).toEqual(WORD_BACK);
+    expect(mobileEditFor(ev("Backspace", { ctrlKey: true, altKey: true }))).toEqual(WORD_BACK);
     expect(mobileEditFor(ev("Backspace", { metaKey: true }))).toEqual(LINE_BACK);
     expect(mobileEditFor(ev("Delete", { altKey: true }))).toEqual(WORD_FWD);
-    expect(mobileEditFor(ev("Delete", { metaKey: true }))).toEqual(LINE_FWD);
+    expect(mobileEditFor(ev("Delete", { metaKey: true }))).toEqual(NOTHING);
   });
   it("ignores shift, as deleteKind does", () => {
     expect(mobileEditFor(ev("Backspace", { altKey: true, shiftKey: true }))).toEqual(WORD_BACK);
-    expect(mobileEditFor(ev("Delete", { metaKey: true, shiftKey: true }))).toEqual(LINE_FWD);
+    expect(mobileEditFor(ev("Delete", { metaKey: true, shiftKey: true }))).toEqual(NOTHING);
   });
-  it("claims nothing else: ⌫ ⌦ ⌃H ⌃D ⌘⌥⌫ ⌘⌥⌦ ⌃⌥⌫ ⌘⌃⌫, any other key", () => {
+  it("claims nothing else: ⌫ ⌦ ⌃H ⌃D ⌘⌥⌫ ⌘⌥⌦ ⌃⌥⌦ ⌘⌃⌫ ⌃⌫, any other key", () => {
     for (const e of [
       ev("Backspace"),
       ev("Delete"),
@@ -45,8 +47,9 @@ describe("mobileEditFor (the table)", () => {
       ev("d", { ctrlKey: true }),
       ev("Backspace", { metaKey: true, altKey: true }),
       ev("Delete", { metaKey: true, altKey: true }),
-      ev("Backspace", { ctrlKey: true, altKey: true }),
+      ev("Delete", { ctrlKey: true, altKey: true }),
       ev("Backspace", { ctrlKey: true, metaKey: true }),
+      ev("Backspace", { ctrlKey: true }),
       ev("ArrowLeft", { altKey: true }),
       ev("a", { metaKey: true }),
     ])
@@ -76,9 +79,10 @@ const viaWord = (f: (typeof FIXTURES)[number]) => {
 
 describe("macWordRange: the Mac's word, not ICU's", () => {
   it("gives the desktop page's own result for every ⌥⌫ / ⌥⌦ fixture at a caret", () => {
-    const word = FIXTURES.filter((f) => f.group === "deletes" && (f.keys === "alt+backspace" || f.keys === "alt+delete") && f.caret[0] === f.caret[1] && viaWord(f));
-    expect(word.map((f) => f.id)).toEqual(expect.arrayContaining(["del-word", "del-punct", "del-emoji", "del-emoji-one", "del-ja", "del-th", "del-fwd-ja", "del-fwd-emoji-mid"]));
-    for (const f of word) expect(cut(f.text, macWordRange(f.text, f.caret[0], f.keys === "alt+backspace" ? "backward" : "forward")), f.id).toEqual(f.expect);
+    const back = (f: (typeof FIXTURES)[number]) => f.keys === "alt+backspace" || f.keys === "ctrl+alt+backspace";
+    const word = FIXTURES.filter((f) => f.group === "deletes" && (back(f) || f.keys === "alt+delete") && f.caret[0] === f.caret[1] && viaWord(f));
+    expect(word.map((f) => f.id)).toEqual(expect.arrayContaining(["del-word", "del-punct", "del-emoji", "del-emoji-one", "del-ja", "del-th", "del-fwd-ja", "del-fwd-emoji-mid", "del-fwd-word", "del-fwd-md-inline", "del-note-word", "del-note-fwd-word", "del-ctrl-alt"]));
+    for (const f of word) expect(cut(f.text, macWordRange(f.text, f.caret[0], back(f) ? "backward" : "forward")), f.id).toEqual(f.expect);
   });
   it("steps over spaces, newlines and punctuation, then takes ONE word — a dictionary word of its own, never the run", () => {
     expect(macWordRange("foo, ", 5, "backward")).toEqual({ from: 0, to: 5 });
@@ -197,6 +201,10 @@ describe("editRange", () => {
     expect(editRange(WORD_BACK, "hello world", 0, 5, never)).toEqual({ from: 0, to: 5 });
     expect(editRange(LINE_FWD, "hello world", 5, 0, never)).toEqual({ from: 0, to: 5 });
   });
+  it("is nothing for ⌘⌦, at a caret or over a selection, and asks no layout", () => {
+    expect(editRange(NOTHING, "hello world", 5, 5, never)).toEqual({ from: 5, to: 5 });
+    expect(editRange(NOTHING, "hello world", 0, 5, never)).toEqual({ from: 0, to: 0 });
+  });
   it("a caret's word is macWordRange's, with no layout asked", () => {
     expect(editRange(WORD_BACK, "x 😀😀", 6, 6, never)).toEqual({ from: 2, to: 6 });
     expect(editRange(WORD_FWD, "x 😀😀 y", 1, 1, never)).toEqual({ from: 1, to: 4 });
@@ -240,6 +248,11 @@ describe("a text control's edit", () => {
     deleteInControl(LINE_BACK, ta, lineTo(ta, 4));
     expect([ta.value, ta.selectionStart]).toEqual(["one\n", 4]);
     expect(inputs).toEqual(["deleteSoftLineBackward"]);
+  });
+  it("⌘⌦ changes nothing: the value, the selection kept, no input", () => {
+    const { ta, inputs } = control("hello world", 0, 5);
+    deleteInControl(NOTHING, ta);
+    expect([ta.value, ta.selectionStart, ta.selectionEnd, inputs]).toEqual(["hello world", 0, 5, []]);
   });
   it("removes a selection and nothing more; with nothing to remove it sends nothing", () => {
     const a = control("hello world", 0, 5);

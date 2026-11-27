@@ -296,6 +296,8 @@ interface Fixture {
   keys: string | null;
   expect: { text: string; caret: [number, number] };
   qaOnly?: boolean;
+  /** `note`: `text` is the row's NOTE, and the caret is in its textarea (the row reads "note"). */
+  field?: "note";
 }
 interface ActionStep {
   step: string;
@@ -327,6 +329,9 @@ async function until(ok: () => boolean, max = 60): Promise<boolean> {
 /** The row editor of a node, when it is the live one. */
 const editorOf = (id: string) =>
   document.querySelector<HTMLElement>(`.node-row[data-node-id="${CSS.escape(id)}"] .node-editor`);
+/** A node's note textarea, when it is the live one. */
+const noteOf = (id: string) =>
+  document.querySelector<HTMLTextAreaElement>(`.node-row[data-node-id="${CSS.escape(id)}"] .note-textarea`);
 
 /** Wait until the store's delta has brought `id` the text `text`. */
 const landed = (id: string, text: string) => until(() => mirror.get(id)?.text === text, 120);
@@ -557,7 +562,8 @@ async function stageFixture() {
   fixtureAt += 1;
   await resetContext();
   await sleep(60);
-  const node = await stageRoot(fixture.kind, fixture.text);
+  const note = fixture.field === "note";
+  const node = await stageRoot(fixture.kind, note ? "note" : fixture.text);
   if (!node) {
     spikeLog("fixture", { fixture: fixture.id, node: null, error: "could not stage" });
     void flush();
@@ -568,6 +574,32 @@ async function stageFixture() {
   const wallMs = Date.now();
   lastFixture = { fixture, node };
   const [s, e] = fixture.caret;
+  if (note) {
+    // The row's note: set, then its textarea focused (the editor puts the caret at its end) and
+    // the fixture's selection put in it.
+    await api.setNote(node, fixture.text);
+    await until(() => mirror.get(node)?.note === fixture.text, 120);
+    useWindowState.getState().focusNode(node, "note");
+    await until(() => {
+      const ta = noteOf(node);
+      return !!ta && document.activeElement === ta;
+    });
+    await frames(1);
+    const ta = noteOf(node);
+    ta?.setSelectionRange(s, e);
+    await frames(1);
+    spikeLog("fixture", {
+      fixture: fixture.id,
+      node,
+      wallMs,
+      field: "note",
+      text: ta ? ta.value : null,
+      sel: ta ? [ta.selectionStart, ta.selectionEnd] : null,
+      active: describe(document.activeElement),
+    });
+    void flush();
+    return;
+  }
   useWindowState.getState().focusNode(node, "main", { type: "at", offset: s });
   await until(() => {
     const el = editorOf(node);
@@ -672,6 +704,8 @@ async function editState() {
   const nodeId = focusId ?? lastFixture?.node ?? null;
   const shown = nodeId && FIXTURE_NODES.has(nodeId) ? mirror.get(nodeId) : undefined;
   const sel = ed ? selectionOffsets(ed) : null;
+  // A note fixture's textarea: its value is the store's note once the edit lands.
+  const ta = a instanceof HTMLTextAreaElement && a.classList.contains("note-textarea") && focusId && FIXTURE_NODES.has(focusId) ? a : null;
   const vv = window.visualViewport;
   const draft = useTemplateEditor.getState().draft;
   const body = document.querySelector<HTMLElement>(".tpl-editor");
@@ -698,6 +732,9 @@ async function editState() {
     underline: shown ? shown.underlineRanges : null,
     done: shown ? shown.isCompleted : null,
     sel: sel ? [sel.start, sel.end] : null,
+    note: shown ? shown.note : null,
+    noteDom: ta ? ta.value : null,
+    noteSel: ta ? [ta.selectionStart, ta.selectionEnd] : null,
     fontSize: ws.fontSize,
     drill: ws.drill,
     collapsedCount: ws.collapsed.size,

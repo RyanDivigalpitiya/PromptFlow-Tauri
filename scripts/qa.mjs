@@ -8220,6 +8220,20 @@ const DEL_ROUTE = {
   "del-md-cross": ["model", null],
   "del-fwd-ctrl-d": ["native", null],
   "del-softwrap": ["claim", "lineboundary"],
+  "del-fwd-word": ["claim", "word"],
+  "del-fwd-punct": ["claim", "word"],
+  "del-fwd-sel": ["claim", null],
+  "del-fwd-md-inline": ["claim", "word"],
+  "del-fwd-md-cross": ["model", null],
+  "del-fwd-line": ["claim", "none"],
+  "del-fwd-line-sel": ["claim", "none"],
+  "del-fwd-line-end": ["claim", "none"],
+  "del-fwd-line-md": ["claim", "none"],
+  "del-fwd-line-md-end": ["model", null],
+  "del-note-word": ["claim", "word"],
+  "del-note-fwd-word": ["claim", "word"],
+  "del-note-fwd-line": ["claim", "none"],
+  "del-ctrl-alt": ["claim", "word"],
   "del-emoji-one": ["claim", "word"],
   "del-emoji-thumb": ["claim", "word"],
   "del-emoji-three": ["claim", "word"],
@@ -8248,8 +8262,42 @@ const keySigOf = (k) => {
 const delEvidence = (pg, sig) =>
   pg.evaluate((s) => ({ prevented: window.__PF_KB_LOG.find((x) => x.type === "keydown" && x.sig === s)?.prevented ?? null, spy: window.__PF_KB_SPY.map((x) => (x.fn === "modify" ? `modify ${x.alter} ${x.dir} ${x.gran}` : `exec ${x.cmd}`)) }), sig);
 let delN = 0;
+/** A `field: note` fixture: the row's note holds `text`, its textarea focused with `caret`
+ * selected (the editor first puts the caret at its end). Answers what the textarea holds. */
+const stageNote = async (pg, id, fx, position) => {
+  await pg.evaluate(P3_STAGE, { ctx: "del", ops: [{ type: "upsert", node: { ...P3_NODE(id, null, position, "note", fx.kind), note: fx.text } }] });
+  return pg.evaluate(
+    async ({ id, sel }) => {
+      (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusNode(id, "note");
+      const ta = () => document.querySelector(`.node-row[data-node-id="${id}"] .note-textarea`);
+      for (let k = 0; k < 60 && !(ta() && document.activeElement === ta()); k++) await new Promise((r) => requestAnimationFrame(r));
+      await new Promise((r) => requestAnimationFrame(r));
+      const el = ta();
+      if (!el || document.activeElement !== el) return { text: null, sel: null, active: "none" };
+      el.setSelectionRange(sel[0], sel[1]);
+      return { text: el.value, sel: [el.selectionStart, el.selectionEnd], active: "note" };
+    },
+    { id, sel: fx.caret },
+  );
+};
+/** What a note fixture's textarea holds now. */
+const noteNow = (pg, id) =>
+  pg.evaluate((id) => {
+    const el = document.querySelector(`.node-row[data-node-id="${id}"] .note-textarea`);
+    const sets = window.__PF_QA_CALLS.filter((c) => c.cmd === "set_note" && c.args.node === id);
+    return { text: el ? el.value : sets.length ? sets[sets.length - 1].args.note : null, sel: el ? [el.selectionStart, el.selectionEnd] : null };
+  }, id);
 const delRun = async (pg, fx) => {
   const id = `p3del${++delN}`;
+  if (fx.field === "note") {
+    const f = await stageNote(pg, id, fx, -14336 - delN);
+    await edMark(pg);
+    await pg.keyboard.press(pwKeys(fx.keys));
+    await kbFrames(pg);
+    await pg.waitForTimeout(80);
+    const ev = await delEvidence(pg, keySigOf(fx.keys));
+    return { staged: f.text === fx.text && JSON.stringify(f.sel) === JSON.stringify(fx.caret) && f.active === "note", ...(await noteNow(pg, id)), ...ev };
+  }
   const f = await pg.evaluate(P3_STAGE, { ctx: "del", ops: [{ type: "upsert", node: P3_NODE(id, null, -14336 - delN, fx.text, fx.kind) }], focus: { id, at: "at", sel: fx.caret } });
   await edMark(pg);
   await pg.keyboard.press(pwKeys(fx.keys));
@@ -8265,8 +8313,9 @@ const delRun = async (pg, fx) => {
   }, id);
   return { staged: f.text === fx.text && JSON.stringify(f.sel) === JSON.stringify(fx.caret) && f.active === "editor", ...got, ...ev };
 };
-/** A text control's ⌥⌫ or ⌘⌫: `abc def` typed into the note, the template body (after its `abc`,
- * so a space and `def`) or the name, the caret at its end, then the key. */
+/** A text control's modified delete: `abc def` typed into the note, the template body (after its
+ * `abc`, so a space and `def`) or the name, the caret at its end — or, for ⌥⌦ / ⌘⌦, after `abc` —
+ * then the key. */
 const delField = async (pg, field, combo) => {
   const id = `p3del${++delN}`;
   if (field === "note") {
@@ -8284,11 +8333,18 @@ const delField = async (pg, field, combo) => {
     } else await pg.keyboard.type(" def", { delay: 15 });
   }
   await kbFrames(pg);
+  if (combo.endsWith("Delete"))
+    await pg.evaluate(async (f) => {
+      const { setSelectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const el = f === "note" ? document.querySelector(".note-textarea") : f === "name" ? document.querySelector(".tpl-name") : document.querySelector(".tpl-editor");
+      if (f === "body") setSelectionOffsets(el, 3, 3);
+      else el.setSelectionRange(3, 3);
+    }, field);
   await edMark(pg);
   await pg.keyboard.press(combo);
   await kbFrames(pg);
   await pg.waitForTimeout(80);
-  const ev = await delEvidence(pg, combo === "Alt+Backspace" ? "⌥Backspace" : "⌘Backspace");
+  const ev = await delEvidence(pg, { "Alt+Backspace": "⌥Backspace", "Meta+Backspace": "⌘Backspace", "Alt+Delete": "⌥Delete", "Meta+Delete": "⌘Delete" }[combo]);
   const got = await pg.evaluate(async (f) => {
     const { serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
     const el = f === "note" ? document.querySelector(".note-textarea") : f === "name" ? document.querySelector(".tpl-name") : document.querySelector(".tpl-editor");
@@ -8299,10 +8355,14 @@ const delField = async (pg, field, combo) => {
   return { ...got, ...ev };
 };
 const delRuns = { mobile: {}, desktop: {} };
+/** Each text control's keys: ⌥⌫ at the end leaves `abc `, ⌘⌫ there empties it, ⌥⌦ after `abc`
+ * leaves `abc`, and ⌘⌦ there changes nothing (the Mac binds no command to it: `noop:`). */
+const FIELD_COMBOS = ["Alt+Backspace", "Meta+Backspace", "Alt+Delete", "Meta+Delete"];
+const FIELD_WANT = { "Alt+Backspace": ["abc ", "word"], "Meta+Backspace": ["", "lineboundary"], "Alt+Delete": ["abc", "word"], "Meta+Delete": ["abc def", "none"] };
 for (const [name, pg] of [["mobile", kbm], ["desktop", dp]]) {
   for (const fx of DEL_FIX) delRuns[name][fx.id] = await delRun(pg, fx);
   await pg.evaluate(P3_STAGE, { ctx: "blurred" });
-  for (const field of ["note", "body", "name"]) for (const combo of ["Alt+Backspace", "Meta+Backspace"]) delRuns[name][`${field}:${combo}`] = await delField(pg, field, combo);
+  for (const field of ["note", "body", "name"]) for (const combo of FIELD_COMBOS) delRuns[name][`${field}:${combo}`] = await delField(pg, field, combo);
   await pg.evaluate(P3_STAGE, { ctx: "blurred" });
 }
 if (process.env.PF_QA_P3_TRACE) console.log("deletes", JSON.stringify(delRuns));
@@ -8376,19 +8436,18 @@ kbChecks.push(
     const same = (r) => r.staged && r.text === fx.expect.text && JSON.stringify(r.sel) === JSON.stringify(fx.expect.caret);
     const sig = keySigOf(fx.keys);
     kbChecks.push([
-      `19 · deletes: ${fx.id} (${fx.keys}) — the mobile and desktop pages both give ${JSON.stringify(fx.expect.text)} at ${JSON.stringify(fx.expect.caret)}; route ${route}${route === "claim" ? ` (mobile: prevented, ${gran === "lineboundary" ? "the line edge read by modify, " : ""}spliced in the model, no execCommand; desktop: native)` : ""}`,
+      `19 · deletes: ${fx.id} (${fx.keys}) — the mobile and desktop pages both give ${JSON.stringify(fx.expect.text)} at ${JSON.stringify(fx.expect.caret)}; route ${route}${route === "claim" ? (gran === "none" ? " (mobile: prevented, nothing removed, no execCommand; desktop: native — the Mac's noop:)" : ` (mobile: prevented, ${gran === "lineboundary" ? "the line edge read by modify, " : ""}spliced in the model, no execCommand; desktop: native)`) : ""}`,
       same(m) && same(d) && routeOk(m, route, gran, true, sig) && routeOk(d, route, gran, false, sig),
     ]);
   }
   for (const field of ["note", "body", "name"]) {
-    const ok = ["Alt+Backspace", "Meta+Backspace"].every((combo) => {
+    const ok = FIELD_COMBOS.every((combo) => {
       const m = delRuns.mobile[`${field}:${combo}`];
       const d = delRuns.desktop[`${field}:${combo}`];
-      const want = combo === "Alt+Backspace" ? "abc " : "";
-      const gran = combo === "Alt+Backspace" ? "word" : "lineboundary";
+      const [want, gran] = FIELD_WANT[combo];
       return m.text === want && d.text === want && m.focused && d.focused && m.prevented === true && JSON.stringify(m.spy) === JSON.stringify(gran === "lineboundary" ? ["modify extend backward lineboundary"] : []) && d.prevented === false && d.spy.length === 0;
     });
-    kbChecks.push([`19 · deletes: the ${field === "note" ? "note (a textarea)" : field === "body" ? "template body" : "template name (an input)"} — ⌥⌫ on \`abc def\` leaves \`abc \` and ⌘⌫ empties it, on both pages; on mobile prevented and removed by the field's own edit (no execCommand), on the desktop native`, ok]);
+    kbChecks.push([`19 · deletes: the ${field === "note" ? "note (a textarea)" : field === "body" ? "template body" : "template name (an input)"} — on \`abc def\` ⌥⌫ leaves \`abc \`, ⌘⌫ empties it, ⌥⌦ after \`abc\` leaves \`abc\` and ⌘⌦ there changes nothing, on both pages; on mobile prevented and done by the field's own edit (no execCommand), on the desktop native`, ok]);
   }
 }
 
@@ -8615,6 +8674,14 @@ const PW_STEP = (k) => k.split("+").map((p) => ({ cmd: "Meta", ctrl: "Control", 
 for (const fx of PARITY_FIX.fixtures) {
   if (fx.keys == null) continue;
   const id = `p3fx${++fixN}`;
+  if (fx.field === "note") {
+    const f = await stageNote(dp, id, fx, -16384 - fixN);
+    for (const step of fx.keys.split(" ")) await dp.keyboard.press(PW_STEP(step));
+    await dp.waitForTimeout(80);
+    const got = await noteNow(dp, id);
+    fixtureRuns.push({ id: fx.id, staged: { text: f.text, sel: f.sel }, text: got.text, sel: got.sel, clip: [], ok: f.text === fx.text && JSON.stringify(f.sel) === JSON.stringify(fx.caret) && got.text === fx.expect.text && JSON.stringify(got.sel) === JSON.stringify(fx.expect.caret) });
+    continue;
+  }
   const f = await dp.evaluate(P3_STAGE, {
     ctx: "fixture",
     ops: [{ type: "upsert", node: P3_NODE(id, null, -16384 - fixN, fx.text, fx.kind) }],

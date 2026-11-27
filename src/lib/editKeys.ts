@@ -1,10 +1,15 @@
 /** The Mac's modified deletes on mobile (mobile plan 3.3; design-p3 §5.2). Stateless, so it needs
  * no HMR footer.
  *
- * On the Mac ⌥⌫ deletes the word before the caret, ⌘⌫ everything back to the start of the visual
- * line, and ⌥⌦ / ⌘⌦ the same forwards. iPadOS does not keep to that: at gate 1 on the folio ⌥⌫
- * deleted ONE character and ⌘⌫ nothing. So on mobile the editors claim the four keys on a
- * non-empty field, work out the Mac's range, and remove it as their own model edit.
+ * On the Mac ⌥⌫ (and ⌃⌥⌫, AppKit's other `deleteWordBackward:`) deletes the word before the caret,
+ * ⌘⌫ everything back to the start of the visual line, ⌥⌦ the word after it — and ⌘⌦ nothing at
+ * all: AppKit's key bindings give it no command (`noop:`; measured with interpretKeyEvents, and
+ * the desktop page leaves the text and the selection as they were). iPadOS does not keep to that:
+ * at gate 1 on the folio ⌥⌫ deleted ONE character and ⌘⌫ nothing. So on mobile the editors claim
+ * these keys on a non-empty field, work out the Mac's range, and remove it as their own model
+ * edit — for ⌘⌦, none: the key is claimed and nothing is removed. A markdown prompt's delete
+ * across a line still runs first, on both platforms (`lib/deleteRange.ts`), so ⌘⌦ at a prompt
+ * line's end joins the lines there as it does on the Mac.
  *
  * The range, measured, not assumed:
  *   - to a LINE edge it is WebCore's own `Selection.modify("extend", …, "lineboundary")`, read
@@ -22,8 +27,8 @@
  * never `execCommand("delete")`, which in iOS WebKit SMART-deletes (measured: every word or
  * selection it removed took a neighbouring space too: `hello world foo` → `hello world`).
  *
- * Not claimed: plain ⌫ / ⌦, ⌃H / ⌃D (the Mac's own aliases, native on the iPad too), ⌘⌥⌫, a key
- * during IME composition (A0-11), and an EMPTY field — an empty row's ⌥⌫ / ⌘⌫ is resolveKey's
+ * Not claimed: plain ⌫ / ⌦, ⌃H / ⌃D (the Mac's own aliases, native on the iPad too), ⌘⌥⌫, any
+ * other ⌃ combination, a key during IME composition (A0-11), and an EMPTY field — an empty row's ⌥⌫ / ⌘⌫ is resolveKey's
  * `deleteEmpty` (its key map ignores modifiers), as on the Mac. The desktop claims nothing. */
 
 import { selectionOffsets } from "./caret";
@@ -32,17 +37,23 @@ import { caps } from "./platform";
 
 export interface NativeEdit {
   dir: "backward" | "forward";
-  granularity: "word" | "lineboundary";
+  /** `none`: the key is claimed and removes nothing (⌘⌦, which the Mac binds to no command). */
+  granularity: "word" | "lineboundary" | "none";
 }
 
 /** Mobile only: the Mac's modified deletes, which iPadOS turns into a one-char delete (⌥⌫) or
  * nothing (⌘⌫). Shift ignored, as in `deleteKind`. Null during IME composition (A0-11). */
 export function mobileEditFor(e: DeleteKeyEvent & { isComposing: boolean }): NativeEdit | null {
-  // Exactly one of ⌘ / ⌥: neither is a plain delete, both is ⌘⌥⌫; ⌃ is the Mac's ⌃H / ⌃D family.
-  if (e.isComposing || e.ctrlKey || e.metaKey === e.altKey) return null;
+  if (e.isComposing) return null;
   const back = e.key === "Backspace";
   if (!back && e.key !== "Delete") return null;
-  return { dir: back ? "backward" : "forward", granularity: e.metaKey ? "lineboundary" : "word" };
+  // ⌃⌥⌫ is the Mac's deleteWordBackward: as ⌥⌫ is; every other ⌃ combination is the ⌃H / ⌃D
+  // family's or the system's.
+  if (e.ctrlKey) return back && e.altKey && !e.metaKey ? { dir: "backward", granularity: "word" } : null;
+  // Exactly one of ⌘ / ⌥: neither is a plain delete, both is ⌘⌥⌫.
+  if (e.metaKey === e.altKey) return null;
+  if (e.altKey) return { dir: back ? "backward" : "forward", granularity: "word" };
+  return back ? { dir: "backward", granularity: "lineboundary" } : { dir: "forward", granularity: "none" };
 }
 
 /** The claim, asked at each call site: the edit when the platform claims modified deletes, the
@@ -193,10 +204,11 @@ function graphemeStep(text: string, at: number, dir: NativeEdit["dir"]): { from:
   return { from: at, to: at };
 }
 
-/** The [from, to) `ed` removes from `text` with the selection [start, end): the selection when
- * there is one; a caret's word (`macWordRange`); or the caret to its VISUAL line's edge, which
- * `lineEdge` answers from WebCore's own layout (null when it cannot) — and, when the caret is
- * already at that edge, one grapheme, as WebKit's own ⌘⌫ / ⌘⌦ take the newline there. */
+/** The [from, to) `ed` removes from `text` with the selection [start, end): nothing for ⌘⌦ (the
+ * Mac's leaves even a selection alone); the selection when there is one; a caret's word
+ * (`macWordRange`); or the caret back to its VISUAL line's start, which `lineEdge` answers from
+ * WebCore's own layout (null when it cannot) — and, when the caret is already there, one
+ * grapheme, as WebKit's own ⌘⌫ takes the newline there. */
 export function editRange(
   ed: NativeEdit,
   text: string,
@@ -204,6 +216,7 @@ export function editRange(
   end: number,
   lineEdge: () => number | null,
 ): { from: number; to: number } {
+  if (ed.granularity === "none") return { from: start, to: start };
   if (start !== end) return { from: Math.min(start, end), to: Math.max(start, end) };
   if (ed.granularity === "word") return macWordRange(text, start, ed.dir);
   const edge = lineEdge();

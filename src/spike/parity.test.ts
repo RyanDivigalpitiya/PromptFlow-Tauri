@@ -28,6 +28,7 @@ interface Fixture {
   qaOnly?: boolean;
   informational?: boolean;
   expectClipboard?: string;
+  field?: "note";
 }
 interface ActionStep {
   step: string;

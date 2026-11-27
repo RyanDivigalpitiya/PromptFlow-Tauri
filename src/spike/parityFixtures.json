@@ -489,6 +489,261 @@
       }
     },
     {
+      "id": "del-fwd-word",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world foo",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "hello foo",
+        "caret": [
+          5,
+          5
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-punct",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "foo, bar",
+      "caret": [
+        3,
+        3
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "foo",
+        "caret": [
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-sel",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world",
+      "caret": [
+        0,
+        5
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": " world",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-md-inline",
+      "group": "deletes",
+      "kind": "promptDraft",
+      "text": "- one\n- two",
+      "caret": [
+        2,
+        2
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "- \n- two",
+        "caret": [
+          2,
+          2
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-md-cross",
+      "group": "deletes",
+      "kind": "promptDraft",
+      "text": "- one\n- two",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "- one",
+        "caret": [
+          5,
+          5
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-line",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world foo",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "cmd+delete",
+      "expect": {
+        "text": "hello world foo",
+        "caret": [
+          5,
+          5
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-line-sel",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world",
+      "caret": [
+        0,
+        5
+      ],
+      "keys": "cmd+delete",
+      "expect": {
+        "text": "hello world",
+        "caret": [
+          0,
+          5
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-line-end",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "line one\nline two",
+      "caret": [
+        8,
+        8
+      ],
+      "keys": "cmd+delete",
+      "expect": {
+        "text": "line one\nline two",
+        "caret": [
+          8,
+          8
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-line-md",
+      "group": "deletes",
+      "kind": "promptDraft",
+      "text": "- one\n- two",
+      "caret": [
+        3,
+        3
+      ],
+      "keys": "cmd+delete",
+      "expect": {
+        "text": "- one\n- two",
+        "caret": [
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-line-md-end",
+      "group": "deletes",
+      "kind": "promptDraft",
+      "text": "- one\n- two",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "cmd+delete",
+      "expect": {
+        "text": "- one- two",
+        "caret": [
+          5,
+          5
+        ]
+      }
+    },
+    {
+      "id": "del-note-word",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world foo",
+      "caret": [
+        15,
+        15
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "hello world ",
+        "caret": [
+          12,
+          12
+        ]
+      },
+      "field": "note"
+    },
+    {
+      "id": "del-note-fwd-word",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world foo",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "hello foo",
+        "caret": [
+          5,
+          5
+        ]
+      },
+      "field": "note"
+    },
+    {
+      "id": "del-note-fwd-line",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world foo",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "cmd+delete",
+      "expect": {
+        "text": "hello world foo",
+        "caret": [
+          5,
+          5
+        ]
+      },
+      "field": "note"
+    },
+    {
+      "id": "del-ctrl-alt",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world foo",
+      "caret": [
+        15,
+        15
+      ],
+      "keys": "ctrl+alt+backspace",
+      "expect": {
+        "text": "hello world ",
+        "caret": [
+          12,
+          12
+        ]
+      }
+    },
+    {
       "id": "mv-word",
       "group": "moves",
       "kind": "bulletPoint",
