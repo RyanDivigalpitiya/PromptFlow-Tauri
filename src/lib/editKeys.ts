@@ -114,11 +114,12 @@ function needsContext(c: number): boolean {
 
 /** AppKit's blank: what its search skips before a word and, in a long text, where its window
  * ends — whitespace, newlines and U+200B (U+202F included, though ICU's word rules join across
- * it). Measured for every code point to U+2FFFF and the tags, short and long. */
-const BLANK = /^[\p{Z}\t\n\v\f\r\u0085\u200b]$/u;
+ * it). Measured for every code point to U+2FFFF and the tags, short and long. A code unit test:
+ * every blank is a BMP character, so a surrogate is never one (vitest holds it to the regex's
+ * `\p{Z}`, unit by unit). */
+const isBlankUnit = (c: number) => c === 0x20 || (c >= 0x09 && c <= 0x0d) || c === 0x85 || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200b) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000;
 /** What AppKit does not count as a word: a blank, or punctuation but `_`. */
-const NON_WORD = /^(?:[\p{Z}\t\n\v\f\r\u0085\u200b]|(?!_)\p{P})$/u;
-const isBlank = (s: string, k: number) => BLANK.test(s[k]);
+const NON_WORD = /^(?:[\p{Z}\t\n\v\f\r\u0085​]|(?!_)\p{P})$/u;
 const ND = /^\p{Nd}$/u;
 /** Past this many UTF-16 units on the side it searches (before the caret for ⌥⌫, after it for
  * ⌥⌦), AppKit hands ICU a window of the text instead of the whole of it (traced: the switch is
@@ -127,6 +128,57 @@ const LONG = 256;
 /** A guard, never reached by real text: AppKit's search steps over one non-word ICU segment at a
  * time, and stops here after this many in a row. */
 const STEPS = 10000;
+
+/** Word boundaries that hold in ANY text (ICU's word rules, root and Apple's: a rule joins only the
+ * classes it names, so between these nothing can join, whatever precedes or follows). Measured
+ * against every class on both sides — letters of each script, digits, kana, ideographs, Hangul,
+ * Thai, `_` and the other connectors, every MID character, marks, joiners, format characters,
+ * flags, emoji, blanks, lone surrogates — on Node's ICU and on the system ICU WebKit uses (vitest
+ * and qa hold the table to it):
+ *   - BREAK_BEFORE: Word_Break Other, not Extended_Pictographic, no dictionary script — nothing
+ *     joins to it, so a boundary is always before it (and after it, but before a mark);
+ *   - MID: MidLetter, MidNum, MidNumLet and the quotes — two of them never join, nor one after a
+ *     BREAK_BEFORE character or after an ideograph, kana or Hangul syllable (IDEO: ICU's word rules
+ *     take those out of the letters a MID character joins). */
+const BREAK_BEFORE = 1;
+const MID = 2;
+const IDEO = 4;
+const WB = new Uint8Array(0x10000);
+for (const ch of "!#$%&()*+-/<=>?@[\\]^`{|}~¡¢£¤¥¦§«¬°±¶»¿×÷‐‑‒–—―‖‗†‡•‣‥…‰‱′″‴‵‶‷‸‹›※⁂⁃⁅⁆⁎⁏⁐⁑⁒⁓⁕⁖⁗⁘⁙⁚⁛⁜⁝⁞№←→−∙∞≈≠≤≥■□●○★☆♪€₩₹₽฿๏๚๛၊။।॥។៕៖៙៚؛؟٪٭۔、。〈〉《》「」『』【】〒〓〔〕〖〗〘〙〚〛〜〝〞〟〠・！（）？［］｛｝＃＄％＆＊＋－／＜＝＞＠＼＾｀｜～｟｠｡｢｣､﹙﹚﹝﹞")
+  WB[ch.charCodeAt(0)] |= BREAK_BEFORE;
+for (const ch of ".,;:'\"·’‘․﹒＇．，；;։،٬⁄︐︔﹐﹔·՟״‧︓：﹕") WB[ch.charCodeAt(0)] |= MID;
+for (const [a, b] of [[0x3005, 0x3005], [0x3041, 0x3096], [0x30a1, 0x30fa], [0x30fc, 0x30fc], [0x3400, 0x4dbf], [0x4e00, 0x9fff], [0xf900, 0xfaff], [0xac00, 0xd7a3], [0xff66, 0xff9d]])
+  for (let c = a; c <= b; c++) WB[c] |= IDEO;
+
+/** A dictionary script (ICU's word breaks there come from a dictionary run over the whole run, so
+ * no boundary is local): the Line_Break SA scripts, Han, kana, Hangul syllables. A superset. */
+const DICT = /[\p{sc=Thai}\p{sc=Lao}\p{sc=Myanmar}\p{sc=Khmer}\p{sc=Tai_Le}\p{sc=New_Tai_Lue}\p{sc=Tai_Tham}\p{sc=Tai_Viet}\p{sc=Ahom}\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}〱-〵゛゜゠ーｰ가-힣]/u;
+const DICT_BMP = new Uint8Array(0x10000); // 0 not yet asked, 1 no, 2 yes
+const isDict = (c: number) => {
+  if (c < 0x0e00) return false;
+  if (c > 0xffff) return DICT.test(String.fromCodePoint(c));
+  return (DICT_BMP[c] ||= DICT.test(String.fromCharCode(c)) ? 2 : 1) === 2;
+};
+
+/** Whether a word boundary is between the code units `prev` and `c` in any text. */
+const boundaryBetween = (prev: number, c: number) => {
+  const f = WB[c];
+  if (f & BREAK_BEFORE) return true;
+  return (f & MID) !== 0 && (WB[prev] & (BREAK_BEFORE | MID | IDEO)) !== 0;
+};
+/** Whether offset `x` of `text` is a word boundary in any text that holds `text[x - 1]` and
+ * `text[x]` (exported for vitest and qa, which hold it to ICU). */
+export function anyTextBoundary(text: string, x: number): boolean {
+  return x > 0 && x < text.length && boundaryBetween(text.charCodeAt(x - 1), text.charCodeAt(x));
+}
+
+/** How far a window reaches once the answer is no longer near: past this, a window starts (⌥⌫) or
+ * ends (⌥⌦) at the first boundary of any text — far enough that the punctuation steps of a run of
+ * punctuation share it, near enough to cost nothing. */
+const WIDE = 1024;
+/** How far the search looks for AppKit's own window edge (a blank) or a boundary of any text before
+ * a dictionary run is read in part (two windows, FAR and 2 × FAR units, their answers compared). */
+const FAR = 4096;
 
 /** The segment containing offset `k` — asked at the LOW surrogate when `k` starts an astral
  * character: JavaScriptCore's `containing()` (Playwright's WebKit 26.5, measured) answers the
@@ -158,6 +210,73 @@ class IcuWords {
   }
 }
 
+/** The text WebKit hands AppKit: `text`'s [lo, hi), read in place — never copied whole — with an
+ * unpaired surrogate read as U+FFFD, as WebKit replaces them (unpaired within [lo, hi): a pair a
+ * window's edge splits stays a pair, as it did when the whole text was replaced first). */
+class Handed {
+  readonly length: number;
+  constructor(
+    private text: string,
+    private lo: number,
+    private hi: number,
+  ) {
+    this.length = hi - lo;
+  }
+  unit(k: number): number {
+    const i = this.lo + k;
+    const c = this.text.charCodeAt(i);
+    if (c < 0xd800 || c > 0xdfff) return c;
+    if (c <= 0xdbff) return i + 1 < this.hi && isLow(this.text.charCodeAt(i + 1)) ? c : 0xfffd;
+    return i > this.lo && isHigh(this.text.charCodeAt(i - 1)) ? c : 0xfffd;
+  }
+  cpAt(k: number): number {
+    const c = this.unit(k);
+    return isHigh(c) ? this.text.codePointAt(this.lo + k)! : c;
+  }
+  cpBefore(k: number): number {
+    const c = this.unit(k - 1);
+    return isLow(c) ? this.text.codePointAt(this.lo + k - 2)! : c;
+  }
+  blank(k: number): boolean {
+    return isBlankUnit(this.text.charCodeAt(this.lo + k));
+  }
+  /** `anyTextBoundary` at `k` (0 < k < length). */
+  safe(k: number): boolean {
+    return boundaryBetween(this.text.charCodeAt(this.lo + k - 1), this.text.charCodeAt(this.lo + k));
+  }
+  /** Whether [a, b) holds a dictionary-script character. */
+  dict(a: number, b: number): boolean {
+    for (let k = a; k < b; k++) if (this.text.charCodeAt(this.lo + k) >= 0x0e00 && isDict(this.cpAt(k))) return true;
+    return false;
+  }
+  /** [a, b) as the string ICU is handed. */
+  slice(a: number, b: number): string {
+    const s = this.text.slice(this.lo + a, this.lo + b);
+    if (!/[\ud800-\udfff]/.test(s)) return s;
+    const u: number[] = [];
+    for (let k = a; k < b; k++) u.push(this.unit(k));
+    let out = "";
+    for (let k = 0; k < u.length; k += 4096) out += String.fromCharCode(...u.slice(k, k + 4096));
+    return out;
+  }
+}
+
+/** One ICU window of the long search: [from, to) of the handed text, and whether its answers are
+ * AppKit's own window's (`exact`) or two windows' agreed answer in a dictionary run. */
+interface Window {
+  from: number;
+  to: number;
+  w: IcuWords;
+  exact: boolean;
+  /** Whether it holds a dictionary-script character — a boundary there may be a dictionary's, not
+   * a rule's (asked only when a step would keep the window). */
+  dict: () => boolean;
+  /** ⌥⌦: the window ends at AppKit's own end (a blank, the text's end); else one past `lastSafe`,
+   * a boundary of any text. */
+  toExact: boolean;
+  lastSafe: number;
+}
+
 /** AppKit's `-[NSAttributedString nextWordFromIndex:forward:]` on `s`, the text WebKit hands it,
  * from `index` — reproduced from its ICU calls (an interposed libicucore logged every text it set
  * and every `following` / `preceding`, for both regimes):
@@ -173,8 +292,20 @@ class IcuWords {
  *   (`x .5` loses `.5`). Up to 256 units before `index` ICU is handed the text before `index`;
  *   past that, only the run back to the previous blank, plus ONE unit after the point — which
  *   is how a dictionary word of Thai, Lao, Khmer, Myanmar or CJK straddling the caret is seen
- *   (`…我今天去商店买东|西` loses `买东`), and why a mark after a blank starts a word of its own. */
-function appKit(s: string, index: number, forward: boolean): number {
+ *   (`…我今天去商店买东|西` loses `买东`), and why a mark after a blank starts a word of its own.
+ *
+ * `s` is `text`'s [lo, hi), read in place (`Handed`). Past 256 units its cost is bounded by what
+ * the answer needs, not by the run AppKit hands ICU: ICU gives the same boundaries from a boundary
+ * of any text (`anyTextBoundary`) as from the run's start, and to one past one as to the run's
+ * end, so a window reaches at most to the first such boundary WIDE units away, and the
+ * punctuation steps of one run share one window while it still gives AppKit's answer. Only two
+ * shapes are read further: a run with no such boundary and no dictionary script (one word,
+ * however long — AppKit's answer is its edge, and it is read to there, as AppKit reads it), and a
+ * dictionary run longer than FAR with neither a blank nor such a boundary, which is read FAR and
+ * 2 × FAR units back (⌥⌫) or on (⌥⌦) and the two answers compared — kept when they agree, the
+ * windows doubled until they do or the run's edge is reached. */
+function appKit(text: string, lo: number, hi: number, index: number, forward: boolean): number {
+  const s = new Handed(text, lo, hi);
   const len = s.length;
   const long = forward ? len - index > LONG : index > LONG;
   const windows = new Map<string, IcuWords>();
@@ -184,50 +315,156 @@ function appKit(s: string, index: number, forward: boolean): number {
     if (!w) windows.set(key, (w = new IcuWords(s.slice(from, to))));
     return w;
   };
+  // ⌥⌫'s ICU answer at q (K: q moved to its code point's start) in the window [X, to).
+  const precedingIn = (w: IcuWords, X: number, q: number) => {
+    const b = w.preceding(q - X);
+    return b < 0 ? X : X + b;
+  };
+  // ⌥⌦'s, from st, in the window [st0, to).
+  const followingIn = (w: IcuWords, st0: number, st: number, to: number) => {
+    const b = w.following(st - st0);
+    return b < 0 ? to : st0 + b;
+  };
+  /** ⌥⌫'s long window for the point q (K its code point's start) — AppKit's own [from, to), from
+   * the run's start (the largest offset ≤ q - 1 at 0 or after a blank), or the part of it from a
+   * boundary of any text before K; in a long dictionary run, two windows' agreed answer. */
+  const dictIn = (a: number, b: number) => {
+    let d: boolean | undefined;
+    return () => (d ??= s.dict(a, b));
+  };
+  const backWindow = (q: number, K: number, to: number): Window => {
+    const make = (X: number, exact: boolean): Window => ({ from: X, to, w: icu(X, to), exact, dict: dictIn(X, to), toExact: true, lastSafe: -1 });
+    let far = -1;
+    let f = Math.max(0, q - 1);
+    for (; ; f--) {
+      if (f <= 0 || s.blank(f - 1)) return make(Math.max(f, 0), true);
+      if (f <= K - 1 && s.safe(f)) {
+        far = f;
+        if (q - f >= WIDE) return make(f, true);
+      }
+      if (q - f > FAR) break;
+    }
+    if (far >= 0) return make(far, true);
+    if (!s.dict(f, to)) {
+      for (; ; f--) if (f <= 0 || s.blank(f - 1) || (f <= K - 1 && s.safe(f))) return make(Math.max(f, 0), true);
+    }
+    // A dictionary run with neither: FAR and 2 × FAR units back, doubled until the two agree.
+    const edge = (x: number) => (x > 0 && isLow(s.unit(x)) ? x - 1 : x);
+    let x1 = edge(q - FAR);
+    let span = FAR;
+    for (;;) {
+      let x2 = -1;
+      for (f = x1 - 1; f > x1 - 1 - span; f--)
+        if (f <= 0 || s.blank(f - 1) || (f <= K - 1 && s.safe(f))) {
+          x2 = Math.max(f, 0);
+          break;
+        }
+      if (x2 >= 0) return make(x2, true);
+      x2 = edge(x1 - span);
+      const a1 = precedingIn(icu(x1, to), x1, q);
+      const a2 = precedingIn(icu(x2, to), x2, q);
+      if (a1 === a2 && a1 > x1) return make(x2, false);
+      x1 = x2;
+      span *= 2;
+    }
+  };
+  /** ⌥⌦'s long window from st — AppKit's own [st, E), E the next blank or the end, or the part of
+   * it to one past a boundary of any text after st; in a long dictionary run, two windows' agreed
+   * answer. */
+  const fwdWindow = (st: number): Window => {
+    const make = (to: number, toExact: boolean, lastSafe: number, exact = true): Window => ({ from: st, to, w: icu(st, to), exact, dict: dictIn(st, to), toExact, lastSafe });
+    let far = -1;
+    let y = st + 1;
+    for (; ; y++) {
+      if (y >= len || s.blank(y)) return make(y, true, -1);
+      if (s.safe(y)) {
+        far = y;
+        if (y - st >= WIDE) return make(y + 1, false, y);
+      }
+      if (y - st > FAR) break;
+    }
+    if (far >= 0) return make(far + 1, false, far);
+    if (!s.dict(st, y)) {
+      for (; ; y++) {
+        if (y >= len || s.blank(y)) return make(y, true, -1);
+        if (s.safe(y)) return make(y + 1, false, y);
+      }
+    }
+    const edge = (x: number) => (x < len && isLow(s.unit(x)) ? x + 1 : x);
+    let y1 = edge(st + FAR);
+    let span = FAR;
+    for (;;) {
+      let y2 = -1;
+      let safe2 = false;
+      for (y = y1; y < y1 + span; y++) {
+        if (y >= len || s.blank(y)) {
+          y2 = y;
+          break;
+        }
+        if (s.safe(y)) {
+          y2 = y + 1;
+          safe2 = true;
+          break;
+        }
+      }
+      if (y2 >= 0) return make(y2, !safe2, safe2 ? y2 - 1 : -1);
+      y2 = edge(y1 + span);
+      const a1 = followingIn(icu(st, y1), st, st, y1);
+      const a2 = followingIn(icu(st, y2), st, st, y2);
+      if (a1 === a2 && a1 < y1) return make(y2, false, -1, false);
+      y1 = y2;
+      span *= 2;
+    }
+  };
+  let cur: Window | null = null;
   let pos = index;
   for (let step = 0; step < STEPS; step++) {
     if (forward) {
       if (pos >= len) return len;
       let st = pos;
-      while (st < len && isBlank(s, st)) st++;
+      while (st < len && s.blank(st)) st++;
       if (st >= len) return len;
-      if (isHigh(s.charCodeAt(st))) st++;
-      let from = pos;
-      let to = len;
-      if (long) {
-        from = st;
-        to = st + 1;
-        while (to < len && !isBlank(s, to)) to++;
+      if (isHigh(s.unit(st))) st++;
+      let r: number;
+      if (!long) r = followingIn(icu(pos, len), pos, st, len);
+      else {
+        // The step's own window [st, E) gives what the last one gives from st when st is a rule
+        // boundary there (a dictionary-free window, or a boundary of any text) and ICU's match
+        // from st ends inside it.
+        const c = cur;
+        const keep = c !== null && c.exact && st === pos && st > c.from && st < c.to && (c.toExact || st + 1 <= c.lastSafe) && (s.safe(st) || (WB[s.unit(st - 1)] & BREAK_BEFORE) !== 0 || !c.dict());
+        if (!keep) cur = fwdWindow(st);
+        r = followingIn(cur!.w, cur!.from, st, cur!.to);
       }
-      const b = icu(from, to).following(st - from);
-      const r = b < 0 ? to : from + b;
-      const c = cpBefore(s, r);
+      const c = s.cpBefore(r);
       if (c === 0x202f || !NON_WORD.test(String.fromCodePoint(c))) return r;
       pos = r;
     } else {
       if (pos <= 0) return 0;
       let p = pos;
-      while (p > 0 && isBlank(s, p - 1)) p--;
+      while (p > 0 && s.blank(p - 1)) p--;
       if (p === 0) return 0;
       // The point ICU is asked about: after an astral character, its low surrogate — or, when
       // blanks were stepped over, its high one (ICU moves either to the code point's start).
       let q = p;
-      if (isLow(s.charCodeAt(p - 1))) q = p === pos ? p - 1 : p - 2;
+      if (isLow(s.unit(p - 1))) q = p === pos ? p - 1 : p - 2;
       let from = 0;
-      let to = index;
-      if (long) {
-        to = Math.min(q + 1, len);
-        from = Math.max(0, q - 1);
-        while (from > 0 && !isBlank(s, from - 1)) from--;
+      let w: IcuWords;
+      if (!long) w = icu(0, index);
+      else {
+        const to = Math.min(q + 1, len);
+        const K = q < to && q >= 1 && isLow(s.unit(q)) ? q - 1 : q;
+        // The step's window ends one unit past q, inside the last one: up to the boundary pos the
+        // last one found, the two have the same boundaries when pos is a rule boundary there.
+        const c = cur;
+        const keep = c !== null && c.exact && p === pos && c.from <= K - 1 && to <= c.to && (s.safe(pos) || !c.dict());
+        if (!keep) cur = backWindow(q, K, to);
+        from = cur!.from;
+        w = cur!.w;
       }
-      const w = icu(from, to);
-      const b = w.preceding(q - from);
-      const r = b < 0 ? from : from + b;
-      if (!NON_WORD.test(String.fromCodePoint(cpAt(s, r)))) {
-        if (r > from && ND.test(String.fromCodePoint(cpAt(s, r))) && (s[r - 1] === "." || s[r - 1] === "\u066b")) {
-          const b2 = w.preceding(r - from);
-          return b2 < 0 ? from : from + b2;
-        }
+      const r = precedingIn(w, from, q);
+      if (!NON_WORD.test(String.fromCodePoint(s.cpAt(r)))) {
+        if (r > from && ND.test(String.fromCodePoint(s.cpAt(r))) && (s.unit(r - 1) === 0x2e || s.unit(r - 1) === 0x66b)) return precedingIn(w, from, r);
         return r;
       }
       pos = r;
@@ -236,14 +473,24 @@ function appKit(s: string, index: number, forward: boolean): number {
   return pos;
 }
 
-const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
-
-/** Whether every code point of `s` needs context (WebCore's word-boundary context run). */
-function allContext(s: string): boolean {
-  for (let k = 0; k < s.length; ) {
-    const c = cpAt(s, k);
-    if (!needsContext(c)) return false;
-    k += c > 0xffff ? 2 : 1;
+/** Whether every code point of `text`'s [a, b) needs context (WebCore's word-boundary context
+ * run), asked from `fromEnd`'s side: the answer is the same, and the first that does not is
+ * found near the caret. */
+function allContext(text: string, a: number, b: number, fromEnd: boolean): boolean {
+  if (fromEnd) {
+    for (let k = b; k > a; ) {
+      const c = text.charCodeAt(k - 1);
+      const pair = isLow(c) && k - 2 >= a && isHigh(text.charCodeAt(k - 2));
+      if (!needsContext(pair ? text.codePointAt(k - 2)! : c)) return false;
+      k -= pair ? 2 : 1;
+    }
+    return true;
+  }
+  for (let k = a; k < b; ) {
+    const c = text.charCodeAt(k);
+    const pair = isHigh(c) && k + 1 < b && isLow(text.charCodeAt(k + 1));
+    if (!needsContext(pair ? text.codePointAt(k)! : c)) return false;
+    k += pair ? 2 : 1;
   }
   return true;
 }
@@ -259,35 +506,38 @@ function allContext(s: string): boolean {
  *     after a 300-unit node, `x 1 234` in a node of its own loses `1 234` on the Mac, where the
  *     one-node text loses `234`), then the node before (⌥⌫: while AppKit's answer is within the
  *     node's first unit, or the node's text before the caret is all context characters) or after
- *     (⌥⌦: while the answer is the node's end, or its text is all context characters). */
+ *     (⌥⌦: while the answer is the node's end, or its text is all context characters).
+ * Of the context run after the caret AppKit's search reads one unit (its long window's last), so
+ * two are gathered — the second only to tell whether the first is half of a pair. */
 export function appKitWord(text: string, at: number, dir: NativeEdit["dir"], runs: readonly number[] = [0]): number {
-  const clean = (s: string) => (LONE_SURROGATE.test(s) ? s.replace(new RegExp(LONE_SURROGATE.source, "g"), "\ufffd") : s);
   const len = text.length;
   if (dir === "forward") {
     const after = (x: number) => runs.find((r) => r > x) ?? len;
     let end = after(at);
     for (;;) {
-      const s = text.slice(at, end);
-      if (end < len && allContext(s)) {
+      if (end < len && allContext(text, at, end, false)) {
         end = after(end);
         continue;
       }
-      const next = appKit(clean(s), 0, true);
-      if (next !== s.length || end >= len) return at + next;
+      const next = appKit(text, at, end, 0, true);
+      if (next !== end - at || end >= len) return at + next;
       end = after(end);
     }
   }
   let suffix = at;
   if (at > 0 && needsContext(cpBefore(text, at)))
-    while (suffix < len && needsContext(cpAt(text, suffix))) suffix += cpAt(text, suffix) > 0xffff ? 2 : 1;
-  const before = (x: number) => [...runs].reverse().find((r) => r < x) ?? 0;
+    while (suffix < len && suffix < at + 2 && needsContext(cpAt(text, suffix))) suffix += cpAt(text, suffix) > 0xffff ? 2 : 1;
+  const before = (x: number) => {
+    for (let i = runs.length - 1; i >= 0; i--) if (runs[i] < x) return runs[i];
+    return 0;
+  };
   let start = before(at);
   for (;;) {
-    if (start > 0 && allContext(text.slice(start, at))) {
+    if (start > 0 && allContext(text, start, at, true)) {
       start = before(start);
       continue;
     }
-    const next = appKit(clean(text.slice(start, suffix)), at - start, false);
+    const next = appKit(text, start, suffix, at - start, false);
     if (next > 1 || start === 0) return start + next;
     start = before(start);
   }

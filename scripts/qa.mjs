@@ -8532,6 +8532,69 @@ kbChecks.push(
   [`19 · word: …and the pure stand-in (\`graphemeStops\`, ICU's graphemes read around one offset) is a full walk's at every offset there, in JavaScriptCore too (whose \`containing()\` answers the segment before at an astral character's first unit)`, wordOnMobile.pureOffCount === 0],
   [`19 · word: …and the DESKTOP page's native ⌥⌫ / ⌥⌦ remove exactly the corpus's range on a spread sample (${WORD_SAMPLE.length} cases, every 53rd), so the file is still this Mac's`, WORD_SAMPLE.length >= 200 && wordOnDesktop.every((r) => r.staged && r.ok)],
 );
+// The search is bounded by what its answer needs (review, Phase 3; lib/editKeys.ts, `appKit`): past
+// 256 units a window starts (⌥⌫) or ends one unit past (⌥⌦) a boundary of any text, never at
+// AppKit's whole blank-free run, and the punctuation steps of one run share it. In the MOBILE
+// page's JavaScriptCore — the system ICU, the iPad's kind — every such boundary (`anyTextBoundary`)
+// is one ICU's word breaks give, against every class on both sides; and the claim's search on the
+// review's 4,256,149-unit rows and its punctuation runs takes milliseconds, where the whole-window
+// search took 38 ms to 3.2 s (25.7 s for 1,000 dashes after a blank-free run).
+const bounded = await kbm.evaluate(async () => {
+  const { anyTextBoundary, appKitWord } = await window.__PF_APP_IMPORT("/src/lib/editKeys.ts");
+  const W = new Intl.Segmenter(undefined, { granularity: "word" });
+  const ch = (c) => String.fromCharCode(c);
+  const units = Array.from({ length: 0x10000 }, (_, c) => c).filter((c) => c < 0xd800 || c > 0xdfff);
+  const before = units.filter((c) => anyTextBoundary("a" + ch(c), 1));
+  const mid = units.filter((c) => !before.includes(c) && anyTextBoundary("." + ch(c), 1));
+  const ideo = units.filter((c) => !before.includes(c) && !mid.includes(c) && anyTextBoundary(ch(c) + ".", 1));
+  const FEW = ["a", "Z", "é", "1", "٣", "א", "ア", "ｱ", "漢", "ひ", "한", "ก", "_", "‿", ".", ",", ":", "'", '"', "\u0301", "\u200d", "\u00ad", "\u{1f1e6}", "😀", "©", "+", " ", "\ufffd", "\ud800", "\udc00", "x\u0301", "\u05d0'", "a."];
+  const off = [];
+  const judge = (pairs) => {
+    for (const [a, b] of pairs) {
+      let s = "";
+      const at = [];
+      for (const x of FEW) for (const y of FEW) {
+        at.push(s.length + x.length + a.length);
+        s += x + a + b + y + "\n";
+      }
+      const bounds = new Set([...W.segment(s)].map((g) => g.index));
+      if (!at.every((k) => bounds.has(k))) off.push(a + b);
+    }
+  };
+  judge(before.flatMap((c) => FEW.map((x) => [x, ch(c)])));
+  judge(mid.flatMap((m) => [...before, ...mid].map((p) => [ch(p), ch(m)])));
+  judge(mid.flatMap((m) => ideo.filter((_, i) => i % 499 === 0).map((h) => [ch(h), ch(m)])));
+  // The review's rows, 4,256,149 units, and its punctuation runs.
+  const N = 4256149;
+  let seed = 0x7e57c0de;
+  const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 4294967296);
+  const block = (alphabet, n) => Array.from({ length: n }, () => alphabet[Math.floor(rnd() * alphabet.length)]).join("");
+  const fill = (unit) => unit.repeat(Math.ceil(N / unit.length)).slice(0, N);
+  const b64 = fill(block("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", 8191));
+  const rows = {
+    spindump: fill("  10  mach_msg2_trap + 8 (libsystem_kernel.dylib + 4520) [0x18d2a1b3c]\n—"),
+    prose: fill("the quick brown fox jumps over the lazy dog, élève déjà 10:30 AM 1 234 567 "),
+    base64: b64,
+    cjk: fill("我今天去商店买东西这是一个测试数据库连接失败人工智能中华人民共和国今日は天気がいいですね東京タワープログラミング"),
+    thai: fill("สวัสดีครับภาษาไทยขอบคุณมากค่ะกรุงเทพมหานครประเทศไทยโปรแกรมเมอร์"),
+    json: fill('{"id":12,"name":"item12","tags":["a","b"],"v":341.07},') + "]}}",
+  };
+  const cases = [];
+  for (const [name, t] of Object.entries(rows)) cases.push([`${name} end ⌥⌫`, t, t.length, "backward"], [`${name} start ⌥⌦`, t, 0, "forward"], [`${name} mid ⌥⌫`, t, N >> 1, "backward"]);
+  cases.push(["base64 + 100 dashes ⌥⌫", b64 + "-".repeat(100), N + 100, "backward"], ["100 parens + base64 ⌥⌦", "(".repeat(100) + b64, 0, "forward"], ["10,001 dashes ⌥⌫", "-".repeat(10001), 10001, "backward"], ["Loading + 9,994 dots ⌥⌫", "Loading" + ".".repeat(9994), 10001, "backward"]);
+  appKitWord("warm up", 7, "backward");
+  const times = cases.map(([name, t, at, dir]) => {
+    const t0 = performance.now();
+    const r = appKitWord(t, at, dir);
+    return { name, ms: performance.now() - t0, r };
+  });
+  return { before: before.length, mid: mid.length, ideo: ideo.length, off: off.slice(0, 10), offCount: off.length, times, slow: times.filter((x) => x.ms > 25).map((x) => `${x.name} ${x.ms.toFixed(1)} ms`) };
+});
+if (process.env.PF_QA_P3_TRACE) console.log("bounded search", JSON.stringify(bounded));
+kbChecks.push(
+  [`19 · word: every boundary of any text the bounded search starts or ends a window at (${bounded.before} break-before, ${bounded.mid} MID and ${bounded.ideo} ideograph / kana / Hangul units) is one in the MOBILE page's ICU, after and before every class`, bounded.before > 150 && bounded.mid > 25 && bounded.ideo === 39502 && bounded.offCount === 0],
+  [`19 · word: …and the claim's search costs milliseconds on 4,256,149-unit rows (a spindump, prose, base64, CJK, Thai, minified JSON: ${bounded.times.length - 4} of them) and on the punctuation runs (100 dashes after base64, 100 parens before it, 10,001 dashes, \`Loading\` + 9,994 dots): each under 25 ms in the mobile page's JavaScriptCore`, bounded.times.length === 22 && bounded.slow.length === 0],
+);
 {
   const routeOk = (r, route, gran, mobile, sel) => {
     if (route === "native") return r.prevented === false && r.spy.length === 0;
