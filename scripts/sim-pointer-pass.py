@@ -53,6 +53,16 @@ the app at the end, on a failure too. Never touches the pasteboard or the networ
 """
 import json, os, plistlib, subprocess, sys, time
 
+
+def nl_lines(text):
+    """Lines split on "\n" ONLY. str.splitlines() also breaks at U+2028 / U+2029 (and \x1c-\x1e, \x85),
+    which JSON.stringify leaves raw inside a spike.jsonl record, so a record holding one was cut
+    into two unparsable halves and silently dropped."""
+    ls = text.split("\n")
+    if ls and ls[-1] == "":
+        ls.pop()
+    return ls
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUNDLE = "com.ryandiv.promptflow-mobile"
 udid = sys.argv[1] if len(sys.argv) > 1 else "90246A0F-7BF0-4713-A9A5-B542E2FFD926"
@@ -106,7 +116,7 @@ log_path = None
 def lines():
     if not log_path or not os.path.exists(log_path):
         return []
-    return [json.loads(l) for l in open(log_path).read().splitlines() if l.strip()]
+    return [json.loads(l) for l in nl_lines(open(log_path).read()) if l.strip()]
 
 def dump():
     """F10, then the newest `dom` line."""

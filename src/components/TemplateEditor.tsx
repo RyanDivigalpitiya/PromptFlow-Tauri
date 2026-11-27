@@ -3,11 +3,14 @@ import { api } from "../lib/api";
 import { confirmAction } from "../lib/confirm";
 import { selectionOffsets, serializeEditor, setSelectionOffsets } from "../lib/caret";
 import { deleteKind, deleteRange } from "../lib/deleteRange";
+import { claimControlDelete, deleteClaimFor, editableDeleteRange, placeCaretAfterDelete } from "../lib/editKeys";
 import { resolveKey } from "../lib/keys";
 import { OutlineLayout } from "../lib/layout";
 import { caps } from "../lib/platform";
 import { bulletAtCaret, hasMarkdown, indentLines } from "../lib/mdLines";
+import { useEditCommandClaims, type EditClaimOps } from "../lib/mobileInput";
 import { buildRunDom, type StyleSet } from "../lib/runs";
+import { MOBILE_TEXT_TRAITS } from "../lib/textTraits";
 import { TextHistory, type EditKind, type TextSnap } from "../lib/textHistory";
 import { keepCaretOnBarPress } from "../lib/windowChrome";
 import { applyWrap, wrapAction } from "../lib/wrap";
@@ -35,8 +38,10 @@ const NO_STYLES: StyleSet = Object.freeze({ bold: [], italic: [], underline: [] 
  * render or edit a line differently.
  *
  * The same text-substitution rules apply as in RowEditor: no `spellCheck={false}` (it
- * is WebKit's hard gate on macOS Text Replacement), and `buildRunDom` skips the rebuild
- * when the DOM already matches, so a substitution pass is never handed a detached tree. */
+ * is WebKit's hard gate on macOS Text Replacement) on the desktop — on iOS,
+ * `MOBILE_TEXT_TRAITS` sets it, because there the iOS keyboard, not WebCore's TextChecker,
+ * owns substitution — and `buildRunDom` skips the rebuild when the DOM already matches, so
+ * a substitution pass is never handed a detached tree. */
 function MarkdownEditor(p: {
   initial: string;
   fontSize: number;
@@ -48,13 +53,19 @@ function MarkdownEditor(p: {
   const [value, setValue] = useState(p.initial);
   /** Bumped to force a rebuild check when the text did not change (stray browser DOM). */
   const [epoch, setEpoch] = useState(0);
-  const caretReq = useRef<{ start: number; end: number } | null>(null);
+  /** Caret to restore after the next rebuild; `snap` as RowEditor's (lib/editKeys.ts, `placeCaretAfterDelete`). */
+  const caretReq = useRef<{ start: number; end: number; snap?: boolean } | null>(null);
   const composing = useRef(false);
   const history = useRef(new TextHistory());
   /** The state at the last keydown — what a NATIVE edit (ordinary typing, which only
    * shows up afterwards as `input`) is undone back to. */
   const before = useRef<TextSnap | null>(null);
   const md = hasMarkdown(value);
+  // Mobile only: the keyless edits iPadOS sends as `beforeinput` are claimed as in a row
+  // (lib/mobileInput.ts) — but with no `style`, since a template has no style runs: the edit
+  // menu's Bold is swallowed, as ⌘B is here. Refreshed below on every render.
+  const editOps = useRef<EditClaimOps | null>(null);
+  useEditCommandClaims(edRef, true, editOps);
 
   useLayoutEffect(() => {
     const el = edRef.current;
@@ -68,6 +79,7 @@ function MarkdownEditor(p: {
       if (!cur || cur.start !== req.start || cur.end !== req.end) {
         setSelectionOffsets(el, req.start, req.end);
       }
+      if (req.snap && req.start === req.end) placeCaretAfterDelete(el, value, req.start);
       caretReq.current = null;
     }
   }, [value, epoch, md, p.fontSize]);
@@ -82,8 +94,14 @@ function MarkdownEditor(p: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const adopt = (next: string, start: number, end: number) => {
-    caretReq.current = { start, end };
+  const adopt = (next: string, start: number, end: number, snap = false) => {
+    // Whatever the editor adopts itself — a claimed key's commit, ⌘Z / ⇧⌘Z, a claimed keyless
+    // edit — leaves the keydown's snapshot behind, so the next NATIVE edit with no keydown of its
+    // own (dictation, Scribble, a QuickType or emoji-picker insert) must not record it: it would
+    // undo past this state, or bring an undone one back (review R8). That edit records the state
+    // it actually leaves, `value` as rendered now.
+    before.current = null;
+    caretReq.current = { start, end, snap };
     setValue(next);
     setEpoch((v) => v + 1);
     p.onChange(next);
@@ -96,9 +114,10 @@ function MarkdownEditor(p: {
     end: number,
     kind: EditKind,
     from: TextSnap,
+    snap = false,
   ) => {
     history.current.record(from, kind);
-    adopt(next, start, end);
+    adopt(next, start, end, snap);
   };
 
   const onInput = () => {
@@ -129,6 +148,7 @@ function MarkdownEditor(p: {
       ...sel,
     });
   };
+  editOps.current = { insertModel: (text) => insert(text, "edit"), composing };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (composing.current || e.nativeEvent.isComposing) return;
@@ -201,6 +221,16 @@ function MarkdownEditor(p: {
       }
     }
 
+    // Mobile only: the Mac's ⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦ (lib/editKeys.ts), as in a row: its range removed
+    // as one model edit, undoable on its own.
+    const del = deleteClaimFor(e.nativeEvent, value);
+    if (del) {
+      e.preventDefault();
+      const r = editableDeleteRange(del, el, value, start, end);
+      if (r.from !== r.to) commit(value.slice(0, r.from) + value.slice(r.to), r.from, r.from, "edit", here, true);
+      return;
+    }
+
     if (e.key === "Enter" && !meta && !e.ctrlKey) {
       // Routed through the SAME truth table a prompt node uses, so a bullet carries and
       // an empty one ends the list exactly as it does there. ⌥Enter — a new NODE in a
@@ -266,6 +296,7 @@ function MarkdownEditor(p: {
         ref={edRef}
         className="tpl-editor"
         contentEditable
+        {...MOBILE_TEXT_TRAITS}
         role="textbox"
         aria-multiline="true"
         aria-label="Template text"
@@ -321,6 +352,23 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
   const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState(false);
   const nameRef = useRef<HTMLInputElement | null>(null);
+  // Mobile only (`caps.nameFieldHistory`): the name's own undo history. The desktop asks WebKit
+  // for the field's native undo (`execCommand`), but on iOS that goes WebKit → UIKit's undo
+  // manager → PromptFlow's (platform/ios_input.rs), which sends a ⌘Z back to the page — to the
+  // sheet's ⌘Z branch below, and round again, for ever (design-p3 §5.4). So on mobile every
+  // change records the state it leaves (the text, and the selection `onSelect` last saw), and
+  // ⌘Z / ⇧⌘Z step through that, the caret put back after the render.
+  const nameHist = useRef(new TextHistory());
+  const nameSel = useRef<{ start: number; end: number }>({ start: draft.name.length, end: draft.name.length });
+  const nameCaret = useRef<{ start: number; end: number } | null>(null);
+  useLayoutEffect(() => {
+    const req = nameCaret.current;
+    const el = nameRef.current;
+    if (!req || !el) return;
+    nameCaret.current = null;
+    el.setSelectionRange(req.start, req.end);
+    nameSel.current = req;
+  });
   const isNew = draft.id === null;
   // The chrome rides ⌘+/⌘− the way the Settings sheet does; the BODY renders at the
   // outline's own font size, because it has to look exactly like the prompt it becomes.
@@ -447,6 +495,19 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
             // menu's Undo, which is the outline's.
             e.preventDefault();
             e.stopPropagation();
+            if (caps.nameFieldHistory) {
+              // Mobile: the name's model history (above). Any other target that gets here
+              // (a button) has nothing to undo.
+              const el = nameRef.current;
+              if (!el || e.target !== el) return;
+              const cur = { text: name, start: el.selectionStart ?? name.length, end: el.selectionEnd ?? name.length };
+              const snap = e.shiftKey ? nameHist.current.redo(cur) : nameHist.current.undo(cur);
+              if (snap) {
+                nameCaret.current = { start: snap.start, end: snap.end };
+                setName(snap.text);
+              }
+              return;
+            }
             document.execCommand(e.shiftKey ? "redo" : "undo");
           }
         }}
@@ -465,9 +526,23 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
             className="tpl-name"
             value={name}
             maxLength={80}
+            {...MOBILE_TEXT_TRAITS}
             placeholder="e.g. New Feature: Plan"
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              if (caps.nameFieldHistory) nameHist.current.record({ text: name, ...nameSel.current }, "type");
+              setName(e.target.value);
+            }}
+            onSelect={
+              caps.nameFieldHistory
+                ? (e) => {
+                    const t = e.currentTarget;
+                    nameSel.current = { start: t.selectionStart ?? 0, end: t.selectionEnd ?? 0 };
+                  }
+                : undefined
+            }
             onKeyDown={(e) => {
+              // Mobile only: the Mac's ⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦ (lib/editKeys.ts).
+              if (claimControlDelete(e, e.currentTarget)) return;
               // Enter moves on to the body — a name is one line, and the body is what
               // you came to write.
               if (e.key !== "Enter" || e.metaKey || e.nativeEvent.isComposing) return;

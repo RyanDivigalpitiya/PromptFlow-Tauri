@@ -83,7 +83,13 @@ describe("outside a page (no stamp)", () => {
         caps.windowChromeInsets ||
         caps.layoutViewportHeight ||
         caps.drawnGear ||
-        caps.pointerWatch,
+        caps.pointerWatch ||
+        caps.keyboardTraits ||
+        caps.nativeKeyBridge ||
+        caps.nativePinch ||
+        caps.editCommandClaims ||
+        caps.modifiedDeleteClaims ||
+        caps.nameFieldHistory,
     ).toBe(false);
     expect(Object.isFrozen(caps)).toBe(true);
     expect(lastPointerKind()).toBe("mouse");

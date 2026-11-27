@@ -16,7 +16,7 @@
  */
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync } from "node:fs";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { execSync } from "node:child_process";
 
 /** Playwright is deliberately NOT a project dependency, so it is resolved from wherever
@@ -7437,6 +7437,1709 @@ const confirmChecks = [
   ["confirm: every desktop question is the plugin's OK / Cancel alert — `buttons: \"OkCancel\"`, six times (Q2.2, T10)", cqButtons.length === 6 && cqButtons.every((x) => x === "OkCancel")],
 ];
 
+// ---- 19. Mobile keyboard parity (Phase 3): the logger, and its self-check --------------------
+// Phase 3's sections share one init script (`kbInit`) on every page they open: it records each
+// `keydown` and `beforeinput` with whether the page PREVENTED it — read after the WHOLE dispatch.
+// The logger is a window CAPTURE listener that does nothing in the listener but schedule its
+// read in a LATER TASK (`setTimeout(…, 0)`), after every listener of every phase (R2:
+// parity-phase2 1, the blocker): App's shortcut handler (window BUBBLE) registers after an init
+// script's listener, so a bubble logger registered first, read synchronously, read
+// `defaultPrevented` before App had prevented anything — and so did a microtask, because for a
+// trusted event the microtask checkpoint runs after EACH listener. The same script registers that
+// old shape as a throwaway CONTROL, and the self-check below requires the two to disagree, so the
+// check is seen to discriminate. It also spies on `document.execCommand` and `Selection.modify`,
+// and watches the two editors for formatting elements WebKit would add on its own. The checks
+// stage state through the app's OWN modules (a dynamic import of the URL the page loaded
+// `/src/state/…` from returns the app's instance on the Vite dev server — `__PF_APP_IMPORT`),
+// exactly as the simulator's context hooks do (§9.2).
+const kbInit = () => {
+  // An unprevented Backspace (with nothing focused), ⌘[ or ⌘] is history navigation in
+  // Playwright's WebKit — the app's WKWebView has no history to go to. Same-document entries
+  // keep those presses inside this document (the measurement is the page's `preventDefault`,
+  // not where the browser would go), and the load count says whether one ever left it.
+  try {
+    sessionStorage.setItem("pf-kb-loads", String(Number(sessionStorage.getItem("pf-kb-loads") ?? 0) + 1));
+    for (let i = 0; i < 400; i++) history.pushState({ pfKb: i }, "", location.href);
+  } catch {
+    // no history to pad
+  }
+  // The APP's own instance of a module: the URL the page actually loaded it from. On a Vite dev
+  // server that has seen an edit, importers name a changed module with a `?t=` stamp, and a bare
+  // `import("/src/…")` would load a SECOND instance — a store nobody renders.
+  window.__PF_APP_IMPORT = (path) => {
+    const hit = performance
+      .getEntriesByType("resource")
+      .map((e) => e.name)
+      .filter((n) => new URL(n).pathname === path)
+      .pop();
+    return import(hit ?? path);
+  };
+  const log = (window.__PF_KB_LOG = []);
+  const control = (window.__PF_KB_CONTROL = []);
+  const sig = (e) =>
+    `${e.metaKey ? "⌘" : ""}${e.ctrlKey ? "⌃" : ""}${e.altKey ? "⌥" : ""}${e.shiftKey ? "⇧" : ""}${e.code && e.code !== "Unidentified" ? e.code : e.key}`;
+  const describe = (t) => {
+    if (!(t instanceof Element)) return "?";
+    if (t.isContentEditable) return t.closest(".tpl-editor") ? "body" : "editor";
+    if (t instanceof HTMLInputElement) return t.classList.contains("tpl-name") ? "name" : "input";
+    if (t instanceof HTMLTextAreaElement) return "textarea";
+    return t.tagName.toLowerCase();
+  };
+  for (const type of ["keydown", "beforeinput"]) {
+    window.addEventListener(
+      type,
+      (e) => {
+        const rec = { type, key: e.key, code: e.code, sig: type === "keydown" ? sig(e) : null, inputType: e.inputType ?? null, target: describe(e.target), trusted: e.isTrusted };
+        setTimeout(() => log.push({ ...rec, prevented: e.defaultPrevented }), 0);
+      },
+      true,
+    );
+    // The OLD shape (M3.27's negative control): window BUBBLE, registered first, read at once.
+    window.addEventListener(type, (e) => control.push({ type, key: e.key, sig: type === "keydown" ? sig(e) : null, prevented: e.defaultPrevented }));
+  }
+  const spied = (window.__PF_KB_SPY = []);
+  const exec = Document.prototype.execCommand;
+  Document.prototype.execCommand = function (cmd, ...rest) {
+    spied.push({ fn: "execCommand", cmd });
+    return exec.call(this, cmd, ...rest);
+  };
+  const modify = Selection.prototype.modify;
+  if (modify) {
+    Selection.prototype.modify = function (alter, dir, gran) {
+      spied.push({ fn: "modify", alter, dir, gran });
+      return modify.call(this, alter, dir, gran);
+    };
+  }
+  // What the page writes to the clipboard (⇧⌘C's markdown): recorded, then written as before.
+  const clip = (window.__PF_KB_CLIP = []);
+  if (navigator.clipboard?.writeText) {
+    const write = navigator.clipboard.writeText.bind(navigator.clipboard);
+    navigator.clipboard.writeText = (t) => {
+      clip.push(t);
+      return write(t).catch(() => {});
+    };
+  }
+  const added = (window.__PF_KB_ADDED = []);
+  const WATCH = new Set(["B", "STRONG", "I", "EM", "U", "FONT", "S", "STRIKE", "DIV", "UL", "OL", "LI"]);
+  new MutationObserver((ms) => {
+    for (const m of ms)
+      for (const n of m.addedNodes)
+        if (n instanceof Element && WATCH.has(n.tagName) && n.closest(".node-editor, .tpl-editor")) added.push(n.tagName);
+  }).observe(document, { subtree: true, childList: true });
+};
+
+/** Staging through the app's own modules (the simulator's ⇧F11 / ⇧F12 / F7, §9.2), in the page. */
+const P3_STAGE = async ({ ctx, ops, focus, sheet }) => {
+  const frames = (n = 2) => new Promise((r) => { const t = (k) => (k <= 0 ? r() : requestAnimationFrame(() => t(k - 1))); t(n); });
+  const { useWindowState } = await window.__PF_APP_IMPORT("/src/state/windowState.ts");
+  const { useSelection } = await window.__PF_APP_IMPORT("/src/state/selection.ts");
+  const { useTemplateEditor } = await window.__PF_APP_IMPORT("/src/state/templateEditor.ts");
+  const { closeMenus } = await window.__PF_APP_IMPORT("/src/state/menus.ts");
+  const { askOpen, answerAsk } = await window.__PF_APP_IMPORT("/src/state/ask.ts");
+  const { selectionOffsets, setSelectionOffsets, serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+  // The reset every hook does first: ask answered "no", sheet closed without asking, menus
+  // closed, node selection cleared, the window put back as the first hook found it, focus dropped.
+  if (askOpen()) answerAsk(false);
+  useTemplateEditor.getState().close();
+  closeMenus();
+  useSelection.getState().clear();
+  const ws = useWindowState.getState();
+  if (!window.__PF_P3_SNAP) {
+    window.__PF_P3_SNAP = { collapsed: [...ws.collapsed], drill: ws.drill, back: [...ws.back], forward: [...ws.forward], hideCompleted: ws.hideCompleted, fontSize: ws.fontSize, focusPaneExpanded: ws.focusPaneExpanded };
+  } else {
+    const s = window.__PF_P3_SNAP;
+    useWindowState.setState({ collapsed: new Set(s.collapsed), drill: s.drill, back: [...s.back], forward: [...s.forward], hideCompleted: s.hideCompleted, fontSize: s.fontSize, focusPaneExpanded: s.focusPaneExpanded });
+  }
+  document.activeElement?.blur?.();
+  useWindowState.getState().focusNode(null);
+  await frames(2);
+  await new Promise((r) => setTimeout(r, 20));
+  if (ops?.length) {
+    window.__PF_QA_DELTA(ops);
+    await frames(2);
+  }
+  const until = async (ok, max = 90) => {
+    for (let i = 0; i < max; i++) {
+      if (ok()) return true;
+      await frames(1);
+    }
+    return ok();
+  };
+  const active = () => {
+    const a = document.activeElement;
+    if (!(a instanceof Element) || a === document.body) return "body";
+    if (a.closest(".tpl-editor")) return "body-editor";
+    if (a.classList.contains("node-editor")) return "editor";
+    if (a.classList.contains("tpl-name")) return "name";
+    return a.tagName.toLowerCase();
+  };
+  const facts = (extra) => ({ ctx, selection: useSelection.getState().isActive(), drill: useWindowState.getState().drill, active: active(), ...extra });
+  if (focus) {
+    const ed = () => document.querySelector(`.node-row[data-node-id="${focus.id}"] .node-editor`);
+    useWindowState.getState().focusNode(focus.id, "main", focus.at === "end" ? { type: "end" } : { type: "at", offset: focus.sel[0] });
+    await until(() => !!ed() && document.activeElement === ed());
+    const el = ed();
+    if (el && focus.sel && focus.sel[1] !== focus.sel[0]) setSelectionOffsets(el, focus.sel[0], focus.sel[1]);
+    await frames(1);
+    const sel = el ? selectionOffsets(el) : null;
+    return facts({ node: focus.id, text: el ? serializeEditor(el) : null, sel: sel ? [sel.start, sel.end] : null });
+  }
+  if (sheet) {
+    useTemplateEditor.setState({ draft: { id: null, name: "", body: "abc", updatedAt: null, epoch: (window.__PF_P3_EPOCH = (window.__PF_P3_EPOCH ?? 1e9) + 1) } });
+    await until(() => !!document.querySelector(".tpl-sheet"));
+    await frames(2);
+    const body = document.querySelector(".tpl-editor");
+    body?.focus({ preventScroll: true });
+    if (body) setSelectionOffsets(body, 3, 3);
+    await frames(1);
+    const sel = body ? selectionOffsets(body) : null;
+    return facts({ text: body ? serializeEditor(body) : null, sel: sel ? [sel.start, sel.end] : null });
+  }
+  return facts({});
+};
+
+const P3_NODE = (id, parent, position, text, kind = "bulletPoint") => node(id, parent, position, text, kind);
+/** The staged-leaf contract (§9.2): `ctx` (a root bullet, first in the outline) whose children are
+ * the plain leaf `first` and, LAST, the plain leaf `abc` — a fresh id each time, the previous one
+ * deleted. Answers the stage args. */
+let p3LeafN = 0;
+const p3Leaf = (prev) => {
+  const id = `p3leaf${++p3LeafN}`;
+  return {
+    id,
+    args: {
+      ctx: "editor",
+      ops: [
+        ...(prev ? [{ type: "delete", id: prev }] : []),
+        { type: "upsert", node: P3_NODE("p3ctx", null, -4096, "ctx") },
+        { type: "upsert", node: P3_NODE("p3first", "p3ctx", 0, "first") },
+        { type: "upsert", node: P3_NODE(id, "p3ctx", 1024 + p3LeafN, "abc") },
+      ],
+      focus: { id, at: "end", sel: [3, 3] },
+    },
+  };
+};
+/** A context as the simulator's judge requires it (§7): the expected active element, no node
+ * selection, not drilled, and (editor / sheet) the staged text with the caret at 3. */
+const p3ContextHeld = (f, want) =>
+  !!f && f.selection === false && f.drill === null &&
+  (want === "blurred" ? f.active === "body" : want === "sheet" ? f.active === "body-editor" && f.text === "abc" && JSON.stringify(f.sel) === "[3,3]" : f.active === "editor" && f.text === "abc" && JSON.stringify(f.sel) === "[3,3]");
+
+/** A Playwright key for a matrix row: its modifiers, then its CODE ("Meta+Shift+BracketLeft"). */
+const pwCombo = (r) => [r.meta && "Meta", r.ctrl && "Control", r.alt && "Alt", r.shift && "Shift", r.code].filter(Boolean).join("+");
+const kbFrames = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0)))));
+/** Press `combo` and answer the logger's (and the control's) record of that keydown. */
+const kbPress = async (pg, combo, sig) => {
+  await pg.evaluate(() => {
+    window.__PF_KB_LOG.length = 0;
+    window.__PF_KB_CONTROL.length = 0;
+  });
+  await pg.keyboard.press(combo);
+  await kbFrames(pg);
+  return pg.evaluate((s) => ({
+    rec: window.__PF_KB_LOG.find((x) => x.type === "keydown" && x.sig === s) ?? null,
+    control: window.__PF_KB_CONTROL.find((x) => x.type === "keydown" && x.sig === s) ?? null,
+  }), sig);
+};
+
+const P3_SNAPSHOT = { rev: 1, nodes: NODES.map((n) => ({ ...n })), canUndo: false, canRedo: false };
+/** The DESKTOP page Phase 3 compares against: the same stub and snapshot, 1024 × 1366 so soft wraps
+ * match the mobile page's. */
+const p3Desktop = async () => {
+  const p = await b.newPage({ viewport: { width: 1024, height: 1366 }, deviceScaleFactor: 2, colorScheme: "dark" });
+  p.on("pageerror", (e) => errors.push(String(e)));
+  p.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  await p.addInitScript(tauriStub, P3_SNAPSHOT);
+  await p.addInitScript(kbInit);
+  await p.goto(URL_, { waitUntil: "domcontentloaded" });
+  await p.waitForSelector(".node-row", { timeout: 15000 });
+  await p.waitForTimeout(200);
+  return p;
+};
+const p3Mobile = () => shellPage(P3_SNAPSHOT, { init: kbInit });
+
+const dp = await p3Desktop();
+// The self-check, before anything is judged or written: ⌘= in a focused row and ⌘[ with nothing
+// focused are prevented ONLY by App's window-bubble handler, so the logger must read `true` for
+// both — and the old shape, `false`, or the check has stopped discriminating (M3.27).
+const kbSelf = {};
+{
+  let s = p3Leaf(null);
+  kbSelf.editorCtx = await dp.evaluate(P3_STAGE, s.args);
+  kbSelf.equal = await kbPress(dp, "Meta+Equal", "⌘Equal");
+  kbSelf.blurredCtx = await dp.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "delete", id: s.id }] });
+  kbSelf.back = await kbPress(dp, "Meta+BracketLeft", "⌘BracketLeft");
+  await dp.evaluate(P3_STAGE, { ctx: "blurred" });
+}
+const kbSelfOk = kbSelf.equal.rec?.prevented === true && kbSelf.back.rec?.prevented === true;
+const kbSelfDiscriminates = kbSelf.equal.control?.prevented === false && kbSelf.back.control?.prevented === false;
+if (!kbSelfOk) console.log("qa: the logger cannot see App's preventDefault — section 20 writes no truth file", JSON.stringify(kbSelf));
+
+// The mobile page Phase 3 checks on (section 13 already owns `kp`).
+const kbm = await p3Mobile();
+
+// ---- 19 · the keyboard traits (Phase 3.2) ---------------------------------------------------
+// On mobile every text surface carries the four attributes that turn the iOS keyboard's smart
+// punctuation, autocorrect, auto-capitalisation and inline predictions off (`lib/textTraits.ts`):
+// the row editor, the note, the template sheet's name and body — and every other text input,
+// textarea and contenteditable reachable there, the pairing field (`[data-private]`) aside. On the
+// desktop NONE of them: `spellcheck="false"` is WebKit's hard gate on macOS Text Replacement.
+const P3_TRAITS = ["spellcheck", "autocorrect", "autocapitalize", "writingsuggestions"];
+const TRAITS_ON = { spellcheck: "false", autocorrect: "off", autocapitalize: "none", writingsuggestions: "false" };
+const traitsSweep = (pg) =>
+  pg.evaluate((names) => {
+    const els = [...document.querySelectorAll('input[type="text"], input:not([type]), textarea, [contenteditable]')].filter((el) => !el.closest("[data-private]"));
+    return els.map((el) => ({ el: el.className || el.tagName.toLowerCase(), attrs: Object.fromEntries(names.map((n) => [n, el.getAttribute(n)])) }));
+  }, P3_TRAITS);
+/** The four surfaces, each reached as a user reaches it, and what each (and everything editable
+ * beside it) carries. */
+const traitsOf = async (pg) => {
+  const out = {};
+  const leaf = p3Leaf(null);
+  await pg.evaluate(P3_STAGE, leaf.args);
+  out.row = await traitsSweep(pg);
+  await pg.evaluate(async (id) => {
+    const { useWindowState } = await window.__PF_APP_IMPORT("/src/state/windowState.ts");
+    useWindowState.getState().focusNode(id, "note");
+    for (let i = 0; i < 60 && !document.querySelector(".note-textarea"); i++) await new Promise((r) => requestAnimationFrame(r));
+  }, leaf.id);
+  out.note = await traitsSweep(pg);
+  await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+  out.sheet = await traitsSweep(pg);
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "delete", id: leaf.id }] });
+  return out;
+};
+const traitsMobile = await traitsOf(kbm);
+const traitsDesktop = await traitsOf(dp);
+const findSurface = (list, cls) => list.find((x) => typeof x.el === "string" && x.el.split(" ").includes(cls));
+const carries = (x) => !!x && P3_TRAITS.every((n) => x.attrs[n] === TRAITS_ON[n]);
+const bare = (x) => !!x && P3_TRAITS.every((n) => x.attrs[n] === null);
+/** Section 19's checks (Phase 3; each step adds its own). */
+const kbChecks = [
+  ["19 · traits: mobile — the row editor carries spellcheck=false, autocorrect=off, autocapitalize=none, writingsuggestions=false", carries(findSurface(traitsMobile.row, "node-editor"))],
+  ["19 · traits: mobile — so does the note", carries(findSurface(traitsMobile.note, "note-textarea"))],
+  ["19 · traits: mobile — and the template sheet's name and body", carries(findSurface(traitsMobile.sheet, "tpl-name")) && carries(findSurface(traitsMobile.sheet, "tpl-editor"))],
+  ["19 · traits: mobile — every text input, textarea and contenteditable reachable there carries them (the pairing field aside)", [...traitsMobile.row, ...traitsMobile.note, ...traitsMobile.sheet].length >= 4 && [...traitsMobile.row, ...traitsMobile.note, ...traitsMobile.sheet].every(carries)],
+  ["19 · traits: the desktop page — none of the four attributes on the row, the note, the sheet's name or body (Text Replacement stays alive)", ["row", "note", "sheet"].every((k) => traitsDesktop[k].length > 0 && traitsDesktop[k].every(bare)) && !!findSurface(traitsDesktop.note, "note-textarea") && !!findSurface(traitsDesktop.sheet, "tpl-name")],
+];
+
+// ---- 19 · the native key bridge (Phase 3.1, the page half) -----------------------------------
+// Native code turns a View command (⌘= ⌘− ⌘0 ⌘[ ⌘] ⌘E ⌘D ⌘⇧E ⌘⇧D ⌥⇧F), an edit action or UIKit's
+// undo into ONE `input://key` event, and the page dispatches ONE untrusted keydown where a real one
+// would have gone (`lib/nativeInput.ts`), so every handler runs as for the key. Sent here as the
+// stub's event, exactly as tauri delivers it. The ⌘= payload is `native_keys`' own serde literal,
+// verbatim — cargo pins that it occurs in this file, so the two suites meet at the string.
+const NATIVE_EQUAL = '{"key":"=","code":"Equal","meta":true,"shift":false,"alt":false,"ctrl":false,"via":"menu"}';
+const nk = (key, code, m = {}, via = "menu") => ({ key, code, meta: !!m.meta, shift: !!m.shift, alt: !!m.alt, ctrl: !!m.ctrl, via });
+const VIEW_PAYLOADS = {
+  "⌘Equal": JSON.parse(NATIVE_EQUAL),
+  "⌘Minus": nk("-", "Minus", { meta: true }),
+  "⌘Digit0": nk("0", "Digit0", { meta: true }),
+  "⌘BracketLeft": nk("[", "BracketLeft", { meta: true }),
+  "⌘BracketRight": nk("]", "BracketRight", { meta: true }),
+  // Back's and Forward's hidden aliases (R10): the matrix's own key, "[" / "]" with ⌘⇧.
+  "⌘⇧BracketLeft": nk("[", "BracketLeft", { meta: true, shift: true }),
+  "⌘⇧BracketRight": nk("]", "BracketRight", { meta: true, shift: true }),
+  "⌘KeyE": nk("e", "KeyE", { meta: true }),
+  "⌘KeyD": nk("d", "KeyD", { meta: true }),
+  "⌘⇧KeyE": nk("e", "KeyE", { meta: true, shift: true }),
+  "⌘⇧KeyD": nk("d", "KeyD", { meta: true, shift: true }),
+  "⌥⇧KeyF": nk("Ï", "KeyF", { alt: true, shift: true }),
+};
+const UNDO_PAYLOAD = nk("z", "KeyZ", { meta: true }, "undo");
+/** Send one payload as native code would, and let it land (a collapse animates: `settle` waits it out). */
+const bridgeKey = async (pg, p, settle = 0) => {
+  await pg.evaluate((x) => window.__PF_QA_EVENT("input://key", x), p);
+  await kbFrames(pg);
+  if (settle) await pg.waitForTimeout(settle);
+};
+/** What a bridged key can move: the font (the store's and the computed size of the first row and of
+ * the sheet's body), the drill, the collapsed set, the focus pane, the focused row and its caret,
+ * the body's text, and the invokes. */
+const bridgeState = (pg) =>
+  pg.evaluate(async () => {
+    const { useWindowState } = await window.__PF_APP_IMPORT("/src/state/windowState.ts");
+    const { selectionOffsets, serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+    const ws = useWindowState.getState();
+    const row = document.querySelector(".node-row");
+    const a = document.activeElement;
+    const ed = a instanceof HTMLElement && a.classList.contains("node-editor") ? a : null;
+    const sel = ed ? selectionOffsets(ed) : null;
+    const tpl = document.querySelector(".tpl-editor");
+    return {
+      font: ws.fontSize,
+      rowPx: row ? parseFloat(getComputedStyle(row).fontSize) : null,
+      tplPx: tpl ? parseFloat(getComputedStyle(tpl).fontSize) : null,
+      body: tpl ? serializeEditor(tpl) : null,
+      drill: ws.drill,
+      collapsed: [...ws.collapsed].sort(),
+      pane: ws.focusPaneExpanded,
+      paneOpen: !!document.querySelector(".focus-pane-shell.open"),
+      active: ed ? `editor:${ed.closest(".node-row")?.getAttribute("data-node-id")}` : !a || a === document.body ? "body" : a.closest(".tpl-editor") ? "tpl-editor" : a.className,
+      sel: sel ? [sel.start, sel.end] : null,
+      // Every invoke but the debug log's (`dbg` → `log_msg`, which records, never acts).
+      calls: window.__PF_QA_CALLS.filter((c) => c.cmd !== "log_msg").length,
+      cmds: window.__PF_QA_CALLS.map((c) => c.cmd),
+      undoCalls: window.__PF_QA_CALLS.filter((c) => c.cmd === "undo" || c.cmd === "redo").length,
+      firstShown: !!document.querySelector('.node-row[data-node-id="p3first"]'),
+    };
+  });
+/** A real bullet click: the glyph of `id`'s row, pressed and released in place (a drill). */
+const clickBullet = async (pg, id) => {
+  const r = await pg.evaluate((i) => {
+    const g = document.querySelector(`.node-row[data-node-id="${i}"] .glyph-slot`)?.getBoundingClientRect();
+    return g ? { x: g.left + g.width / 2, y: g.top + g.height / 2 } : null;
+  }, id);
+  if (!r) return false;
+  await pg.mouse.click(r.x, r.y);
+  await kbFrames(pg);
+  await pg.waitForTimeout(150);
+  return true;
+};
+
+const bridgeRun = { font: [], fold: [], all: [], pane: [], drill: [], sheet: [], claim: {}, claimCtx: {}, ask: [], desk: [] };
+{
+  const pg = kbm;
+  // A PARENT focused, its caret at the end of "ctx": `first` and the staged leaf are its children.
+  const leaf = p3Leaf(null);
+  bridgeRun.ctx = await pg.evaluate(P3_STAGE, { ...leaf.args, focus: { id: "p3ctx", at: "end", sel: [3, 3] } });
+  bridgeRun.font.push(await bridgeState(pg));
+  for (const k of ["⌘Equal", "⌘Equal", "⌘Minus", "⌘Digit0"]) {
+    await bridgeKey(pg, VIEW_PAYLOADS[k]);
+    bridgeRun.font.push(await bridgeState(pg));
+  }
+  bridgeRun.fold.push(await bridgeState(pg));
+  for (const k of ["⌘KeyE", "⌘KeyD"]) {
+    await bridgeKey(pg, VIEW_PAYLOADS[k], 600);
+    bridgeRun.fold.push(await bridgeState(pg));
+  }
+  for (const k of ["⌘⇧KeyE", "⌘⇧KeyD"]) {
+    await bridgeKey(pg, VIEW_PAYLOADS[k], 600);
+    bridgeRun.all.push(await bridgeState(pg));
+  }
+  bridgeRun.pane.push(await bridgeState(pg));
+  for (const k of ["⌥⇧KeyF", "⌥⇧KeyF"]) {
+    await bridgeKey(pg, VIEW_PAYLOADS[k], 400);
+    bridgeRun.pane.push(await bridgeState(pg));
+  }
+  // The drill: a bullet click into `ctx`, another into `first`; then ⌘[ back ONE level and ⌘] forward,
+  // and the same again from their hidden aliases ⌘⇧[ / ⌘⇧] (R10).
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+  bridgeRun.clicked = (await clickBullet(pg, "p3ctx")) && (await clickBullet(pg, "p3first"));
+  bridgeRun.drill.push(await bridgeState(pg));
+  for (const k of ["⌘BracketLeft", "⌘BracketRight", "⌘⇧BracketLeft", "⌘⇧BracketRight"]) {
+    await bridgeKey(pg, VIEW_PAYLOADS[k], 200);
+    bridgeRun.drill.push(await bridgeState(pg));
+  }
+  // The template sheet: ⌘= scales its body, ⌘[ does nothing; UIKit's undo undoes the BODY.
+  bridgeRun.sheetCtx = await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+  bridgeRun.sheet.push(await bridgeState(pg));
+  for (const k of ["⌘Equal", "⌘BracketLeft"]) {
+    await bridgeKey(pg, VIEW_PAYLOADS[k]);
+    bridgeRun.sheet.push(await bridgeState(pg));
+  }
+  await pg.keyboard.type("xyz", { delay: 20 });
+  await kbFrames(pg);
+  bridgeRun.sheet.push(await bridgeState(pg));
+  await bridgeKey(pg, UNDO_PAYLOAD, 100);
+  bridgeRun.sheet.push(await bridgeState(pg));
+  // The claim (insurance; M3.22): a TRUSTED ⌘[ in the sheet's body is prevented on mobile — nothing
+  // else prevents ⌘[ there — and ⌥⇧F is not (the Mac types "Ï"); on the desktop page neither is.
+  // Each press is judged only against a sheet its stage confirms (review R18): with the sheet not
+  // staged, App's own ⌘[ would prevent it on its own.
+  for (const [name, p] of [["mobile", kbm], ["desktop", dp]]) {
+    bridgeRun.claimCtx[`${name}:back`] = await p.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+    bridgeRun.claim[`${name}:back`] = (await kbPress(p, "Meta+BracketLeft", "⌘BracketLeft")).rec;
+    bridgeRun.claimCtx[`${name}:pane`] = await p.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+    bridgeRun.claim[`${name}:pane`] = (await kbPress(p, "Alt+Shift+KeyF", "⌥⇧KeyF")).rec;
+  }
+  // Behind an ask (⋯ ▸ Delete on a subtree of ten): every payload is swallowed with the question up.
+  const big = [{ type: "upsert", node: P3_NODE("p3big", null, -8192, "big") }, ...Array.from({ length: 10 }, (_, i) => ({ type: "upsert", node: P3_NODE(`p3big${i}`, "p3big", i * 1024, `kid ${i}`) }))];
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: big });
+  await pg.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "p3big" }));
+  bridgeRun.askUp = await pg.evaluate(async () => {
+    const { askOpen } = await window.__PF_APP_IMPORT("/src/state/ask.ts");
+    for (let i = 0; i < 60 && !askOpen(); i++) await new Promise((r) => requestAnimationFrame(r));
+    return askOpen();
+  });
+  bridgeRun.ask.push(await bridgeState(pg));
+  for (const p of [...Object.values(VIEW_PAYLOADS), UNDO_PAYLOAD]) await bridgeKey(pg, p);
+  await pg.waitForTimeout(300);
+  bridgeRun.ask.push(await bridgeState(pg));
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "delete", id: leaf.id }, ...big.map((o) => ({ type: "delete", id: o.node.id })).reverse()] });
+}
+{
+  // The desktop page takes no `input://key`: the twelve View payloads and the undo change nothing.
+  const leaf = p3Leaf(null);
+  await dp.evaluate(P3_STAGE, { ...leaf.args, focus: { id: "p3ctx", at: "end", sel: [3, 3] } });
+  bridgeRun.desk.push(await bridgeState(dp));
+  for (const p of [...Object.values(VIEW_PAYLOADS), UNDO_PAYLOAD]) await bridgeKey(dp, p);
+  await dp.waitForTimeout(300);
+  bridgeRun.desk.push(await bridgeState(dp));
+  await dp.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "delete", id: leaf.id }] });
+}
+if (process.env.PF_QA_P3_TRACE) {
+  const fresh = (a, b) => b.cmds.slice(a.cmds.length);
+  console.log("bridge new invokes: ask", JSON.stringify(fresh(...bridgeRun.ask)), "desk", JSON.stringify(fresh(...bridgeRun.desk)), "fold", JSON.stringify(fresh(bridgeRun.fold[0], bridgeRun.fold[2])));
+}
+{
+  const [f0, f1, f2, f3, f4] = bridgeRun.font;
+  const kept = (s) => s.active === "editor:p3ctx" && JSON.stringify(s.sel) === "[3,3]";
+  const [d0, d1, d2] = bridgeRun.fold;
+  const [a1, a2] = bridgeRun.all;
+  const [p0, p1, p2] = bridgeRun.pane;
+  const [r0, r1, r2, r3, r4] = bridgeRun.drill;
+  const [t0, t1, t2, t3, t4] = bridgeRun.sheet;
+  const [k0, k1] = bridgeRun.ask;
+  const [w0, w1] = bridgeRun.desk;
+  const same = (a, b) => a.font === b.font && a.rowPx === b.rowPx && a.drill === b.drill && JSON.stringify(a.collapsed) === JSON.stringify(b.collapsed) && a.pane === b.pane && a.calls === b.calls;
+  const c = bridgeRun.claim;
+  kbChecks.push(
+    ["19 · bridge: ⌘= ⌘= ⌘− ⌘0 from the View menu move the font +1, +1, −1 and back to the default — the first row's computed size with it, ONE step per payload — and the focused row keeps its caret", f0.font === 14 && f1.font === 15 && f2.font === 16 && f3.font === 15 && f4.font === 14 && f1.rowPx === f0.rowPx + 1 && f2.rowPx === f0.rowPx + 2 && f3.rowPx === f0.rowPx + 1 && f4.rowPx === f0.rowPx && [f0, f1, f2, f3, f4].every(kept)],
+    ["19 · bridge: ⌘E / ⌘D on a focused parent hide and show its children, and the row keeps focus and its caret", d0.firstShown && d1.collapsed.includes("p3ctx") && !d1.firstShown && !d2.collapsed.includes("p3ctx") && d2.firstShown && [d0, d1, d2].every(kept)],
+    ["19 · bridge: ⌘⇧E / ⌘⇧D collapse and expand every parent", a1.collapsed.includes("p3ctx") && a1.collapsed.includes("n1") && a1.collapsed.includes("n3") && a2.collapsed.length === 0],
+    ["19 · bridge: ⌥⇧F toggles the focus pane open and shut", p1.pane !== p0.pane && p1.paneOpen !== p0.paneOpen && p2.pane === p0.pane && p2.paneOpen === p0.paneOpen],
+    ["19 · bridge: after a bullet-click drill (ctx, then first), ⌘[ goes back ONE level and ⌘] forward again — and so do their hidden aliases ⌘⇧[ / ⌘⇧] (R10)", bridgeRun.clicked && r0.drill === "p3first" && r1.drill === "p3ctx" && r2.drill === "p3first" && r3.drill === "p3ctx" && r4.drill === "p3first"],
+    ["19 · bridge: with the template sheet open, ⌘= scales the body's computed font one step and ⌘[ changes nothing", p3ContextHeld(bridgeRun.sheetCtx, "sheet") && t1.tplPx === t0.tplPx + 1 && t1.font === t0.font + 1 && t2.font === t1.font && t2.drill === t1.drill && t2.body === "abc"],
+    ["19 · bridge: UIKit's undo (via undo) with the sheet's body focused undoes the BODY's typing, and no undo reaches the store", t3.body === "abcxyz" && t4.body === "abc" && t4.undoCalls === t0.undoCalls],
+    ["19 · claim: on mobile a TRUSTED ⌘[ in the sheet's body is prevented (claimMenuKeys — nothing else prevents it there) and ⌥⇧F is not; on the desktop page neither is — each press in a sheet its stage confirmed (M3.22, R18)", ["mobile:back", "mobile:pane", "desktop:back", "desktop:pane"].every((k) => p3ContextHeld(bridgeRun.claimCtx[k], "sheet")) && c["mobile:back"]?.prevented === true && c["mobile:pane"]?.prevented === false && c["desktop:back"]?.prevented === false && c["desktop:pane"]?.prevented === false],
+    ["19 · bridge behind an ask (⋯ ▸ Delete on ten): none of the twelve View payloads nor UIKit's undo moves the font, the drill, the collapsed set or the pane, and nothing is invoked", bridgeRun.askUp === true && same(k0, k1)],
+    ["19 · bridge: the desktop page takes no input://key — the twelve View payloads and the undo change nothing and invoke nothing", same(w0, w1) && w0.active === w1.active && JSON.stringify(w0.sel) === JSON.stringify(w1.sel)],
+  );
+}
+
+// ---- 19 · the pinch (Phase 3.1): the trackpad's native route and WebKit's finger route ----------
+// iPadOS hands the page no `gesture*` event for a TRACKPAD pinch (a transform event, never two
+// touches), so a native recognizer sends `input://pinch` ({phase, scale}) and App scales from the
+// SAME anchor the `gesture*` route uses: anchored, never compounding; a second start mid-gesture
+// leaves the anchor alone; a change after the end does nothing. Either route obeys what a key does
+// on mobile (principle 8): behind a question nothing moves (AskHost swallows keys, never gestures),
+// and a start closes an open in-app menu. WebKit's FINGER pinch (`gesture*`) gets the same two
+// guards, on mobile only. The desktop's `gesture*` path — which no qa check pinned before — is
+// pinned first, on `dp`, and was seen green on the old code; the desktop takes no `input://pinch`.
+const nativePinch = async (pg, phase, scale) => {
+  await pg.evaluate(([ph, sc]) => window.__PF_QA_EVENT("input://pinch", sc === null ? { phase: ph } : { phase: ph, scale: sc }), [phase, scale ?? null]);
+  await kbFrames(pg);
+};
+/** A finger pinch's `gesture*` event as iOS WebKit sends it: App reads only its `scale`. */
+const fingerPinch = async (pg, type, scale) => {
+  await pg.evaluate(([t, sc]) => {
+    const e = new Event(t, { bubbles: true, cancelable: true });
+    Object.defineProperty(e, "scale", { value: sc });
+    document.body.dispatchEvent(e);
+  }, [type, scale]);
+  await kbFrames(pg);
+};
+const pinchFont = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().fontSize);
+/** Whether an in-app menu is OPEN — the menus' own state: a closed panel stays in the DOM through
+ * its exit animation (inert, aria-hidden), so its presence says nothing. */
+const pinchMenuUp = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/menus.ts")).useMenus.getState().open !== null);
+/** Open a row's in-app ⋯ menu (the app's own `openRowMenu`) and wait for it to show. */
+const pinchOpenMenu = (pg) =>
+  pg.evaluate(async () => {
+    const { openRowMenu } = await window.__PF_APP_IMPORT("/src/state/menus.ts");
+    const row = document.querySelector(".node-row[data-node-id]");
+    if (!row) return false;
+    void openRowMenu(row.getAttribute("data-node-id"), row);
+    const { useMenus } = await window.__PF_APP_IMPORT("/src/state/menus.ts");
+    for (let i = 0; i < 90 && !(useMenus.getState().open && document.querySelector('[data-row-actions-menu]:not([aria-hidden="true"])')); i++) await new Promise((r) => requestAnimationFrame(r));
+    return useMenus.getState().open !== null && !!document.querySelector('[data-row-actions-menu]:not([aria-hidden="true"])');
+  });
+const pinchRun = {};
+{
+  // The desktop's finger route: gesturestart + gesturechange (scale 1.5) → round(base × 1.5).
+  await dp.evaluate(P3_STAGE, { ctx: "blurred" });
+  const base = await pinchFont(dp);
+  await fingerPinch(dp, "gesturestart", 1);
+  await fingerPinch(dp, "gesturechange", 1.5);
+  const moved = await pinchFont(dp);
+  await fingerPinch(dp, "gestureend", 1.5);
+  // …and the native route is not listened for on the desktop.
+  await dp.evaluate(P3_STAGE, { ctx: "blurred" });
+  await nativePinch(dp, "start");
+  await nativePinch(dp, "change", 1.5);
+  await nativePinch(dp, "end");
+  pinchRun.desk = { base, moved, native: await pinchFont(dp) };
+  await dp.evaluate(P3_STAGE, { ctx: "blurred" });
+}
+{
+  const pg = kbm;
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+  const base = await pinchFont(pg);
+  const seq = [];
+  await nativePinch(pg, "start");
+  await nativePinch(pg, "change", 1.5);
+  seq.push(await pinchFont(pg));
+  await nativePinch(pg, "change", 1.25);
+  seq.push(await pinchFont(pg));
+  // A second start mid-gesture: the anchor stays the first one's.
+  await nativePinch(pg, "start");
+  await nativePinch(pg, "change", 1.5);
+  seq.push(await pinchFont(pg));
+  await nativePinch(pg, "end");
+  // A change with no start after the end: nothing.
+  await nativePinch(pg, "change", 2);
+  seq.push(await pinchFont(pg));
+  pinchRun.native = { base, seq };
+  // A start with an in-app ⋯ menu open closes it — on both routes.
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+  const up1 = await pinchOpenMenu(pg);
+  await nativePinch(pg, "start");
+  const after1 = await pinchMenuUp(pg);
+  await nativePinch(pg, "end");
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+  const up2 = await pinchOpenMenu(pg);
+  await fingerPinch(pg, "gesturestart", 1);
+  const after2 = await pinchMenuUp(pg);
+  await fingerPinch(pg, "gestureend", 1);
+  pinchRun.menu = { up1, after1, up2, after2 };
+  // Behind a question (⋯ ▸ Delete on a subtree of ten): neither route moves the font.
+  const big = [{ type: "upsert", node: P3_NODE("p3pinchbig", null, -8192, "big") }, ...Array.from({ length: 10 }, (_, i) => ({ type: "upsert", node: P3_NODE(`p3pinchbig${i}`, "p3pinchbig", i * 1024, `kid ${i}`) }))];
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: big });
+  await pg.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "p3pinchbig" }));
+  const askUp = await pg.evaluate(async () => {
+    const { askOpen } = await window.__PF_APP_IMPORT("/src/state/ask.ts");
+    for (let i = 0; i < 60 && !askOpen(); i++) await new Promise((r) => requestAnimationFrame(r));
+    return askOpen();
+  });
+  const before = await pinchFont(pg);
+  await nativePinch(pg, "start");
+  await nativePinch(pg, "change", 1.5);
+  const nativeBehind = await pinchFont(pg);
+  await nativePinch(pg, "end");
+  await fingerPinch(pg, "gesturestart", 1);
+  await fingerPinch(pg, "gesturechange", 1.5);
+  const fingerBehind = await pinchFont(pg);
+  await fingerPinch(pg, "gestureend", 1.5);
+  pinchRun.ask = { askUp, before, nativeBehind, fingerBehind };
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: big.map((o) => ({ type: "delete", id: o.node.id })).reverse() });
+}
+if (process.env.PF_QA_P3_TRACE) console.log("pinch", JSON.stringify(pinchRun));
+{
+  const clampRound = (x) => Math.min(40, Math.max(9, Math.round(x)));
+  const { desk, native, menu, ask } = pinchRun;
+  const b = native.base;
+  kbChecks.push(
+    ["19 · pinch: the DESKTOP page's finger route — gesturestart then gesturechange (scale 1.5) sets the font to round(base × 1.5) (pinned on the old code first; the desktop's guard)", desk.moved === clampRound(desk.base * 1.5) && desk.moved !== desk.base],
+    ["19 · pinch: the desktop page takes no input://pinch — the font stays", desk.native === desk.base],
+    ["19 · pinch: input://pinch start + change 1.5 → round(base × 1.5); change 1.25 → round(base × 1.25), anchored at the start, never compounding", native.seq[0] === clampRound(b * 1.5) && native.seq[1] === clampRound(b * 1.25) && native.seq[0] !== b],
+    ["19 · pinch: a second start mid-gesture leaves the anchor alone (change 1.5 → round(base × 1.5) again)", native.seq[2] === clampRound(b * 1.5)],
+    ["19 · pinch: after the end, a change with no start changes nothing", native.seq[3] === native.seq[2]],
+    ["19 · pinch: a native start with an in-app ⋯ menu open closes it", menu.up1 === true && menu.after1 === false],
+    ["19 · pinch: a finger gesturestart with an in-app ⋯ menu open closes it (mobile)", menu.up2 === true && menu.after2 === false],
+    ["19 · pinch behind an ask (⋯ ▸ Delete on ten): neither a native pinch nor a finger pinch moves the font", ask.askUp === true && ask.nativeBehind === ask.before && ask.fingerBehind === ask.before],
+  );
+}
+
+// ---- 19 · the controlled editors under iPadOS input (Phase 3.3): format, history, Enter, newlines --
+// iPadOS also reaches a controlled editor's DOM by KEYLESS routes, each only a cancelable
+// `beforeinput`: the edit menu's Bold / Italic / Underline (`formatBold` …), its other formats and
+// its lists (`insertUnorderedList` would build <ul><li>), WebKit's own undo stack (`historyUndo`), a
+// paragraph and a line break, a dictated newline (`insertText` holding one). On mobile the row editor
+// and the template body claim them (`lib/mobileInput.ts`): a style runs the ⌘B / ⌘I / ⌘U code
+// (`toggleStyle`; the template body has none and swallows it), the rest is swallowed, routed as ONE
+// synthetic key (⌘Z, Enter, ⇧Enter — `PAGE_SYNTHESIZED`) or spliced as a paste of the text would be;
+// a `""` beforeinput is never cancelled (principle 5). Driven here by `execCommand` and Playwright's
+// `insertText`, which fire exactly those events (design-p3 §0, P1). The desktop page attaches nothing.
+let edN = 0;
+/** What the claims checks read after one action: the logger's beforeinputs and keydowns, the
+ * formatting elements WebKit added, the spies, the invokes since `mark`, the row's last set_text,
+ * its DOM, the first run's computed style, the focus, and (in a sheet) the body. */
+const edRead = (pg, id, mark) =>
+  pg.evaluate(
+    async ({ id, mark }) => {
+      const { serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const calls = window.__PF_QA_CALLS.slice(mark).filter((c) => c.cmd !== "log_msg");
+      const sets = id ? calls.filter((c) => c.cmd === "set_text" && c.args.node === id) : [];
+      const last = sets[sets.length - 1]?.args ?? null;
+      const ed = id ? document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`) : null;
+      const tpl = document.querySelector(".tpl-editor");
+      let run = null;
+      if (ed) {
+        const t = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT).nextNode();
+        const cs = t?.parentElement ? getComputedStyle(t.parentElement) : null;
+        if (cs) run = { weight: cs.fontWeight, style: cs.fontStyle, decoration: cs.textDecorationLine };
+      }
+      const a = document.activeElement;
+      return {
+        before: window.__PF_KB_LOG.filter((x) => x.type === "beforeinput").map((x) => ({ inputType: x.inputType, prevented: x.prevented, trusted: x.trusted })),
+        keys: window.__PF_KB_LOG.filter((x) => x.type === "keydown").map((x) => ({ sig: x.sig, trusted: x.trusted, prevented: x.prevented, target: x.target })),
+        added: window.__PF_KB_ADDED.slice(),
+        spy: window.__PF_KB_SPY.slice(),
+        cmds: calls.map((c) => c.cmd),
+        newNode: calls.find((c) => c.cmd === "commit_new_node")?.args ?? null,
+        sets: sets.length,
+        last: last && { text: last.text, bold: last.boldRanges, italic: last.italicRanges, underline: last.underlineRanges },
+        dom: ed ? serializeEditor(ed) : null,
+        body: tpl ? serializeEditor(tpl) : null,
+        active: a === ed && ed ? "editor" : a && tpl && a === tpl ? "body" : !a || a === document.body ? "none" : a.className,
+        run,
+      };
+    },
+    { id, mark },
+  );
+/** Clear the logger, the observer and the spies; answer the invoke mark. */
+const edMark = (pg) =>
+  pg.evaluate(() => {
+    window.__PF_KB_LOG.length = 0;
+    window.__PF_KB_ADDED.length = 0;
+    window.__PF_KB_SPY.length = 0;
+    return window.__PF_QA_CALLS.length;
+  });
+/** One action on a fresh row (`kind`, `text`, the selection `sel`) focused on `pg`: optionally
+ * typed into first (`type`, before the mark), then an `exec` ([command, value]) or Playwright's
+ * `insertText(insert)`. */
+const edRun = async (pg, { kind = "bulletPoint", text, sel, type, exec, insert }) => {
+  const id = `p3ed${++edN}`;
+  const f = await pg.evaluate(P3_STAGE, { ctx: "ed", ops: [{ type: "upsert", node: P3_NODE(id, null, -12288 - edN, text, kind) }], focus: { id, at: "at", sel } });
+  if (type) {
+    await pg.keyboard.type(type, { delay: 15 });
+    await kbFrames(pg);
+  }
+  const mark = await edMark(pg);
+  if (exec) await pg.evaluate(([c, v]) => document.execCommand(c, false, v ?? undefined), exec);
+  if (insert != null) await pg.keyboard.insertText(insert);
+  await kbFrames(pg);
+  await pg.waitForTimeout(80);
+  const got = await edRead(pg, id, mark);
+  return { ...got, staged: f.text === text && JSON.stringify(f.sel) === JSON.stringify(sel) && f.active === "editor" };
+};
+/** The same on the staged template sheet (body `abc`, caret at 3): `sel` re-selects first. */
+const edSheet = async (pg, { sel, type, exec }) => {
+  const f = await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+  if (sel) await pg.evaluate(async (s) => (await window.__PF_APP_IMPORT("/src/lib/caret.ts")).setSelectionOffsets(document.querySelector(".tpl-editor"), s[0], s[1]), sel);
+  if (type) {
+    await pg.keyboard.type(type, { delay: 15 });
+    await kbFrames(pg);
+  }
+  const mark = await edMark(pg);
+  if (exec) await pg.evaluate(([c, v]) => document.execCommand(c, false, v ?? undefined), exec);
+  await kbFrames(pg);
+  await pg.waitForTimeout(80);
+  const got = await edRead(pg, null, mark);
+  return { ...got, staged: p3ContextHeld(f, "sheet") };
+};
+const HW = { text: "hello world", sel: [0, 5] };
+const edRuns = {};
+for (const [name, pg] of [["mobile", kbm], ["desktop", dp]]) {
+  const r = (edRuns[name] = {});
+  for (const [k, cmd] of [["bold", "bold"], ["italic", "italic"], ["underline", "underline"], ["strike", "strikeThrough"], ["ul", "insertUnorderedList"], ["ol", "insertOrderedList"]]) r[k] = await edRun(pg, { ...HW, exec: [cmd] });
+  r.size = await edRun(pg, { ...HW, exec: ["fontSize", "5"] });
+  // The history belt: typing leaves an entry on WebKit's own undo stack, and its undo is claimed.
+  r.undo = await edRun(pg, { text: "undo me", sel: [7, 7], type: "x", exec: ["undo"] });
+  if (name === "mobile") {
+    r.para = await edRun(pg, { text: "ab", sel: [1, 1], exec: ["insertParagraph"] });
+    r.lineBreak = await edRun(pg, { text: "ab", sel: [1, 1], exec: ["insertLineBreak"] });
+    r.nl = await edRun(pg, { text: "ab", sel: [1, 1], insert: "\n" });
+    r.mixed = await edRun(pg, { text: "ab", sel: [1, 1], insert: "x\ny" });
+    r.promptNl = await edRun(pg, { kind: "promptDraft", text: "ab", sel: [1, 1], insert: "\n" });
+    r.sheetBold = await edSheet(pg, { sel: [0, 3], exec: ["bold"] });
+    r.sheetPara = await edSheet(pg, { exec: ["insertParagraph"] });
+    r.sheetUndo = await edSheet(pg, { type: "x", exec: ["undo"] });
+    await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+    // Behind a question (⋯ ▸ Delete on ten), with the caret still in the row behind it (the ask
+    // takes no focus): neither the edit menu's Bold nor a dictated newline reaches the row.
+    const id = `p3ed${++edN}`;
+    const big = [{ type: "upsert", node: P3_NODE("p3edbig", null, -8192, "big") }, ...Array.from({ length: 10 }, (_, i) => ({ type: "upsert", node: P3_NODE(`p3edbig${i}`, "p3edbig", i * 1024, `kid ${i}`) }))];
+    await pg.evaluate(P3_STAGE, { ctx: "ed", ops: [...big, { type: "upsert", node: P3_NODE(id, null, -12288 - edN, "hello world") }], focus: { id, at: "at", sel: [0, 5] } });
+    await pg.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "p3edbig" }));
+    const askUp = await pg.evaluate(async () => {
+      const { askOpen } = await window.__PF_APP_IMPORT("/src/state/ask.ts");
+      for (let i = 0; i < 60 && !askOpen(); i++) await new Promise((res) => requestAnimationFrame(res));
+      return askOpen();
+    });
+    const mark = await edMark(pg);
+    const activeBefore = (await edRead(pg, id, mark)).active;
+    await pg.evaluate(() => document.execCommand("bold"));
+    await pg.keyboard.insertText("\n");
+    await kbFrames(pg);
+    await pg.waitForTimeout(80);
+    r.ask = { askUp, activeBefore, ...(await edRead(pg, id, mark)) };
+    await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "delete", id }, ...big.map((o) => ({ type: "delete", id: o.node.id })).reverse()] });
+  }
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+}
+if (process.env.PF_QA_P3_TRACE) console.log("claims", JSON.stringify(edRuns));
+{
+  const m = edRuns.mobile;
+  const d = edRuns.desktop;
+  const bi = (x, t) => x.before.find((b) => b.inputType === t) ?? null;
+  const claimed = (x, t) => x.staged && bi(x, t)?.prevented === true && bi(x, t)?.trusted === true;
+  const none = (x, tags) => !x.added.some((t) => tags.includes(t));
+  const styled = (x, which) => {
+    const want = { bold: [], italic: [], underline: [] };
+    want[which] = [0, 5];
+    return !!x.last && x.last.text === "hello world" && JSON.stringify([x.last.bold, x.last.italic, x.last.underline]) === JSON.stringify([want.bold, want.italic, want.underline]);
+  };
+  const keyed = (x, sig) => x.keys.filter((k) => k.sig === sig && k.trusted === false && k.target === "editor");
+  const noSplit = (x) => none(x, ["DIV"]) && x.newNode === null;
+  kbChecks.push(
+    ["19 · claims: the edit menu's Bold (execCommand bold) over [0,5] in a row — formatBold prevented, WebKit added no B / STRONG / FONT, the last set_text carries bold [0,5] (italic and underline []), the run paints 700", claimed(m.bold, "formatBold") && none(m.bold, ["B", "STRONG", "FONT"]) && styled(m.bold, "bold") && m.bold.run?.weight === "700"],
+    ["19 · claims: …Italic: formatItalic prevented, no I / EM, italic [0,5], the run paints italic", claimed(m.italic, "formatItalic") && none(m.italic, ["I", "EM", "FONT"]) && styled(m.italic, "italic") && m.italic.run?.style === "italic"],
+    ["19 · claims: …Underline: formatUnderline prevented, no U, underline [0,5], the run paints an underline", claimed(m.underline, "formatUnderline") && none(m.underline, ["U", "FONT"]) && styled(m.underline, "underline") && (m.underline.run?.decoration ?? "").includes("underline")],
+    ["19 · claims: strike-through (formatStrikeThrough) is prevented: no S / STRIKE, and no set_text", claimed(m.strike, "formatStrikeThrough") && none(m.strike, ["S", "STRIKE", "FONT"]) && m.strike.sets === 0],
+    ["19 · claims: the edit menu's lists (insertUnorderedList / insertOrderedList) are prevented: no UL / OL / LI, and no set_text (R2: native-ios 5)", claimed(m.ul, "insertUnorderedList") && claimed(m.ol, "insertOrderedList") && none(m.ul, ["UL", "OL", "LI", "DIV"]) && none(m.ol, ["UL", "OL", "LI", "DIV"]) && m.ul.sets === 0 && m.ol.sets === 0],
+    ["19 · claims: a font size (execCommand fontSize, a \"\" beforeinput) is NOT prevented (principle 5) and no text change is sent", m.size.staged && bi(m.size, "")?.prevented === false && m.size.sets === 0],
+    ["19 · claims: the history belt — after typing x, WebKit's own undo (execCommand undo) is prevented as historyUndo and becomes ONE untrusted ⌘Z at the row (App's, prevented), an `undo` invoke, the DOM NOT reverted, and the app calls no execCommand of its own", claimed(m.undo, "historyUndo") && keyed(m.undo, "⌘KeyZ").length === 1 && keyed(m.undo, "⌘KeyZ")[0].prevented === true && m.undo.cmds.filter((c) => c === "undo").length === 1 && m.undo.dom === "undo mex" && m.undo.spy.length === 1 && m.undo.spy[0].cmd === "undo"],
+    ["19 · claims: a paragraph (execCommand insertParagraph) in bullet `ab` at 1 is Enter — ONE untrusted Enter keydown, a commit_new_node splitting `a` | `b`, no DIV", claimed(m.para, "insertParagraph") && keyed(m.para, "Enter").length === 1 && m.para.newNode?.before === "a" && m.para.newNode?.after === "b" && none(m.para, ["DIV"])],
+    ["19 · claims: a line break (insertLineBreak) is ⇧Enter — set_text `a\\nb`, no DIV, no new node", claimed(m.lineBreak, "insertLineBreak") && keyed(m.lineBreak, "⇧Enter").length === 1 && m.lineBreak.last?.text === "a\nb" && noSplit(m.lineBreak)],
+    ["19 · claims: a lone dictated newline (insertText \"\\n\") in a bullet is Enter — a commit_new_node, no DIV", m.nl.staged && keyed(m.nl, "Enter").length === 1 && m.nl.newNode?.before === "a" && m.nl.newNode?.after === "b" && none(m.nl, ["DIV"])],
+    ["19 · claims: text holding a newline (insertText \"x\\ny\") is spliced at the caret as a paste would — set_text `ax\\nyb`, no DIV, no new node (A0-4)", claimed(m.mixed, "insertText") && m.mixed.last?.text === "ax\nyb" && noSplit(m.mixed)],
+    ["19 · claims: a lone newline in a PROMPT is Enter there too — a newline in its text (set_text `a\\nb`), no DIV", m.promptNl.staged && keyed(m.promptNl, "Enter").length === 1 && m.promptNl.last?.text === "a\nb" && noSplit(m.promptNl)],
+    ["19 · claims: the template body swallows the edit menu's Bold (no style runs, as its ⌘B): formatBold prevented, no B, the body still `abc`, nothing invoked", m.sheetBold.staged && bi(m.sheetBold, "formatBold")?.prevented === true && none(m.sheetBold, ["B", "STRONG", "FONT"]) && m.sheetBold.body === "abc" && m.sheetBold.cmds.length === 0],
+    ["19 · claims: …a paragraph there is its Enter (the body reads `abc\\n`), and WebKit's own undo after typing x is ITS undo (back to `abc`, no store undo)", m.sheetPara.staged && bi(m.sheetPara, "insertParagraph")?.prevented === true && m.sheetPara.body === "abc\n" && m.sheetUndo.staged && bi(m.sheetUndo, "historyUndo")?.prevented === true && m.sheetUndo.body === "abc" && !m.sheetUndo.cmds.includes("undo")],
+    ["19 · claims behind an ask (⋯ ▸ Delete on ten), the caret still in the row behind: the edit menu's Bold and a dictated newline change nothing — no set_text, no new node, no B, the text unchanged", m.ask.askUp === true && m.ask.activeBefore === "editor" && m.ask.sets === 0 && m.ask.newNode === null && none(m.ask, ["B", "STRONG", "FONT", "DIV"]) && m.ask.dom === "hello world"],
+    ["19 · claims: the DESKTOP page attaches nothing — its Bold (execCommand bold) is not prevented and sends no set_text, and its WebKit undo is WebKit's (no `undo` invoke)", d.bold.staged && bi(d.bold, "formatBold")?.prevented === false && d.bold.sets === 0 && d.undo.staged && bi(d.undo, "historyUndo")?.prevented === false && !d.undo.cmds.includes("undo")],
+  );
+}
+
+// ---- 19 · the modified deletes (Phase 3.3): ⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦, route and result --------------------
+// iPadOS does not delete as the Mac does (gate 1: ⌥⌫ took ONE character and ⌘⌫ nothing; the 26.5
+// simulator empties `x 😀😀` on ⌥⌫ and its smart delete takes a selection's following space on ⌘⌫),
+// so on mobile the editors claim the four keys on a non-empty field and remove the Mac's range
+// themselves (`lib/editKeys.ts`): a word worked out in the page (iOS's ICU word breaks skip an
+// emoji the Mac's take), a line edge read back from WebCore's `Selection.modify(…, "lineboundary")`
+// — the visual line is layout —, a selection as it is; removed as the editor's own model splice,
+// never `execCommand("delete")`, which in iOS WebKit smart-deletes a neighbouring space too
+// (measured at C6). Every deletes fixture is played with Playwright's keys on the mobile page AND
+// the desktop page: the two results are equal and equal its `expect` (the desktop's, written at
+// C1), the soft-wrap one included. The ROUTE is this table's, never derived from the code under
+// test: `claim` — on mobile prevented, the spies saw ONLY the line edge's modify (a word or a
+// selection: nothing at all) and no execCommand; on the desktop neither; `model` — a markdown
+// delete across a line, spliced in the model on both pages (lib/deleteRange.ts); `native` —
+// unclaimed on both. The review's word strings (R6: single emoji, an emoji triple, a flag pair, a
+// skin-tone pair, ™, Chinese, Japanese, Thai, ⌥⌦ over emoji) are fixtures here too. Then the note,
+// the template body and its name field: one ⌥⌫ and one ⌘⌫ each, the same assertions.
+const DEL_FIX = JSON.parse(readFileSync(new URL("../src/spike/parityFixtures.json", import.meta.url), "utf8")).fixtures.filter((f) => f.group === "deletes");
+const DEL_ROUTE = {
+  "del-word": ["claim", "word"],
+  "del-line": ["claim", "lineboundary"],
+  "del-punct": ["claim", "word"],
+  "del-hyphen": ["claim", "word"],
+  "del-accent": ["claim", "word"],
+  "del-emoji": ["claim", "word"],
+  "del-range": ["claim", null],
+  "del-prompt-line": ["claim", "lineboundary"],
+  "del-md-inline": ["claim", "word"],
+  "del-md-cross": ["model", null],
+  "del-fwd-ctrl-d": ["native", null],
+  "del-softwrap": ["claim", "lineboundary"],
+  "del-fwd-word": ["claim", "word"],
+  "del-fwd-punct": ["claim", "word"],
+  "del-fwd-sel": ["claim", null],
+  "del-fwd-md-inline": ["claim", "word"],
+  "del-fwd-md-cross": ["model", null],
+  "del-fwd-line": ["claim", "none"],
+  "del-fwd-line-sel": ["claim", "none"],
+  "del-fwd-line-end": ["claim", "none"],
+  "del-fwd-line-md": ["claim", "none"],
+  "del-fwd-line-md-end": ["model", null],
+  "del-note-word": ["claim", "word"],
+  "del-note-fwd-word": ["claim", "word"],
+  "del-note-fwd-line": ["claim", "none"],
+  "del-ctrl-alt": ["claim", "word"],
+  "del-emoji-one": ["claim", "word"],
+  "del-emoji-thumb": ["claim", "word"],
+  "del-emoji-three": ["claim", "word"],
+  "del-skin-pair": ["claim", "word"],
+  "del-flags": ["claim", "word"],
+  "del-tm": ["claim", "word"],
+  "del-ja": ["claim", "word"],
+  "del-ja-kana": ["claim", "word"],
+  "del-zh": ["claim", "word"],
+  "del-zh-short": ["claim", "word"],
+  "del-th": ["claim", "word"],
+  "del-fwd-ja": ["claim", "word"],
+  "del-fwd-emoji-pair": ["claim", "word"],
+  "del-fwd-emoji-word": ["claim", "word"],
+  "del-fwd-emoji-mid": ["claim", "word"],
+  "del-long-astral-fwd": ["claim", "word"],
+  "del-long-nnbsp": ["claim", "word"],
+  "del-long-nnbsp-fwd": ["claim", "word"],
+  "del-long-zh": ["claim", "word"],
+  "del-long-th": ["claim", "word"],
+  "del-long-km": ["claim", "word"],
+  "del-long-lo": ["claim", "word"],
+  "del-my-kinzi": ["claim", "word"],
+  "del-my-end": ["claim", "word"],
+  "del-my-fwd": ["claim", "word"],
+  "del-pair-caret": ["claim", "word"],
+  "del-md-runs": ["claim", "word"],
+  "del-virama-fwd": ["claim", "word"],
+  "del-virama-flag": ["claim", "word"],
+  "del-virama-bn": ["claim", "word"],
+  "del-virama-kn": ["claim", "word"],
+  "del-note-virama": ["claim", "word"],
+  "del-trailing-ls": ["claim", "word"],
+  "del-trailing-ps": ["claim", "word"],
+};
+/** simkeys' step names as Playwright keys ("alt+backspace" → "Alt+Backspace"). */
+const pwKeys = (k) => k.split("+").map((p) => ({ cmd: "Meta", ctrl: "Control", alt: "Alt", shift: "Shift", backspace: "Backspace", delete: "Delete" })[p] ?? p).join("+");
+const keySigOf = (k) => {
+  const parts = k.split("+");
+  const code = parts.pop();
+  const m = new Set(parts);
+  return `${m.has("cmd") ? "⌘" : ""}${m.has("ctrl") ? "⌃" : ""}${m.has("alt") ? "⌥" : ""}${m.has("shift") ? "⇧" : ""}${({ backspace: "Backspace", delete: "Delete" })[code] ?? `Key${code.toUpperCase()}`}`;
+};
+/** The route's evidence: the keydown's `prevented`, and what the spies saw. */
+const delEvidence = (pg, sig) =>
+  pg.evaluate((s) => ({ prevented: window.__PF_KB_LOG.find((x) => x.type === "keydown" && x.sig === s)?.prevented ?? null, spy: window.__PF_KB_SPY.map((x) => (x.fn === "modify" ? `modify ${x.alter} ${x.dir} ${x.gran}` : `exec ${x.cmd}`)) }), sig);
+let delN = 0;
+/** A `field: note` fixture: the row's note holds `text`, its textarea focused with `caret`
+ * selected (the editor first puts the caret at its end). Answers what the textarea holds. */
+const stageNote = async (pg, id, fx, position) => {
+  await pg.evaluate(P3_STAGE, { ctx: "del", ops: [{ type: "upsert", node: { ...P3_NODE(id, null, position, "note", fx.kind), note: fx.text } }] });
+  return pg.evaluate(
+    async ({ id, sel }) => {
+      (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusNode(id, "note");
+      const ta = () => document.querySelector(`.node-row[data-node-id="${id}"] .note-textarea`);
+      for (let k = 0; k < 60 && !(ta() && document.activeElement === ta()); k++) await new Promise((r) => requestAnimationFrame(r));
+      await new Promise((r) => requestAnimationFrame(r));
+      const el = ta();
+      if (!el || document.activeElement !== el) return { text: null, sel: null, active: "none" };
+      el.setSelectionRange(sel[0], sel[1]);
+      return { text: el.value, sel: [el.selectionStart, el.selectionEnd], active: "note" };
+    },
+    { id, sel: fx.caret },
+  );
+};
+/** What a note fixture's textarea holds now. */
+const noteNow = (pg, id) =>
+  pg.evaluate((id) => {
+    const el = document.querySelector(`.node-row[data-node-id="${id}"] .note-textarea`);
+    const sets = window.__PF_QA_CALLS.filter((c) => c.cmd === "set_note" && c.args.node === id);
+    return { text: el ? el.value : sets.length ? sets[sets.length - 1].args.note : null, sel: el ? [el.selectionStart, el.selectionEnd] : null };
+  }, id);
+const delRun = async (pg, fx) => {
+  const id = `p3del${++delN}`;
+  if (fx.field === "note") {
+    const f = await stageNote(pg, id, fx, -14336 - delN);
+    await edMark(pg);
+    await pg.keyboard.press(pwKeys(fx.keys));
+    await kbFrames(pg);
+    await pg.waitForTimeout(80);
+    const ev = await delEvidence(pg, keySigOf(fx.keys));
+    return { staged: f.text === fx.text && JSON.stringify(f.sel) === JSON.stringify(fx.caret) && f.active === "note", ...(await noteNow(pg, id)), ...ev };
+  }
+  const f = await pg.evaluate(P3_STAGE, { ctx: "del", ops: [{ type: "upsert", node: P3_NODE(id, null, -14336 - delN, fx.text, fx.kind) }], focus: { id, at: "at", sel: fx.caret } });
+  await edMark(pg);
+  await pg.keyboard.press(pwKeys(fx.keys));
+  await kbFrames(pg);
+  await pg.waitForTimeout(80);
+  const ev = await delEvidence(pg, keySigOf(fx.keys));
+  const got = await pg.evaluate(async (id) => {
+    const { selectionOffsets, serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+    const ed = document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`);
+    const sets = window.__PF_QA_CALLS.filter((c) => c.cmd === "set_text" && c.args.node === id);
+    const sel = ed ? selectionOffsets(ed) : null;
+    return { text: sets.length ? sets[sets.length - 1].args.text : ed ? serializeEditor(ed) : null, sel: sel && [sel.start, sel.end] };
+  }, id);
+  return { staged: f.text === fx.text && JSON.stringify(f.sel) === JSON.stringify(fx.caret) && f.active === "editor", ...got, ...ev };
+};
+/** A text control's modified delete: `abc def` typed into the note, the template body (after its
+ * `abc`, so a space and `def`) or the name, the caret at its end — or, for ⌥⌦ / ⌘⌦, after `abc` —
+ * then the key. */
+const delField = async (pg, field, combo) => {
+  const id = `p3del${++delN}`;
+  if (field === "note") {
+    await pg.evaluate(P3_STAGE, { ctx: "del", ops: [{ type: "upsert", node: P3_NODE(id, null, -14336 - delN, "row") }], focus: { id, at: "end", sel: [3, 3] } });
+    await pg.evaluate(async (i) => {
+      (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusNode(i, "note");
+      for (let k = 0; k < 60 && document.activeElement?.classList?.contains("note-textarea") !== true; k++) await new Promise((r) => requestAnimationFrame(r));
+    }, id);
+    await pg.keyboard.type("abc def", { delay: 15 });
+  } else {
+    await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+    if (field === "name") {
+      await pg.evaluate(() => document.querySelector(".tpl-name")?.focus());
+      await pg.keyboard.type("abc def", { delay: 15 });
+    } else await pg.keyboard.type(" def", { delay: 15 });
+  }
+  await kbFrames(pg);
+  if (combo.endsWith("Delete"))
+    await pg.evaluate(async (f) => {
+      const { setSelectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const el = f === "note" ? document.querySelector(".note-textarea") : f === "name" ? document.querySelector(".tpl-name") : document.querySelector(".tpl-editor");
+      if (f === "body") setSelectionOffsets(el, 3, 3);
+      else el.setSelectionRange(3, 3);
+    }, field);
+  await edMark(pg);
+  await pg.keyboard.press(combo);
+  await kbFrames(pg);
+  await pg.waitForTimeout(80);
+  const ev = await delEvidence(pg, { "Alt+Backspace": "⌥Backspace", "Meta+Backspace": "⌘Backspace", "Alt+Delete": "⌥Delete", "Meta+Delete": "⌘Delete" }[combo]);
+  const got = await pg.evaluate(async (f) => {
+    const { serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+    const el = f === "note" ? document.querySelector(".note-textarea") : f === "name" ? document.querySelector(".tpl-name") : document.querySelector(".tpl-editor");
+    const a = document.activeElement;
+    return { text: !el ? null : f === "body" ? serializeEditor(el) : el.value, focused: !!el && a === el };
+  }, field);
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: field === "note" ? [{ type: "delete", id }] : [] });
+  return { ...got, ...ev };
+};
+/** The caret after the splice where the removed range's start is no caret position once it is
+ * gone (a virama joined to the letter after it), in the template body and the template name: ⌥⌦
+ * on `ক্😀a end` at 2, then `Z` typed — the text, the caret between, and where `Z` went. */
+const VIRAMA = { text: "ক্😀a end", at: 2, left: "ক্a end", caret: [3, 3], typed: "ক্aZ end" };
+const delViramaField = async (pg, field) => {
+  await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+  const staged = await pg.evaluate(
+    async ({ field, text, at }) => {
+      const { useTemplateEditor } = await window.__PF_APP_IMPORT("/src/state/templateEditor.ts");
+      const { setSelectionOffsets, selectionOffsets, serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const frame = () => new Promise((r) => requestAnimationFrame(r));
+      if (field === "body") {
+        useTemplateEditor.setState({ draft: { id: null, name: "", body: text, updatedAt: null, epoch: (window.__PF_P3_EPOCH = (window.__PF_P3_EPOCH ?? 1e9) + 1) } });
+        for (let k = 0; k < 10; k++) await frame();
+        const el = document.querySelector(".tpl-editor");
+        el?.focus({ preventScroll: true });
+        if (el) setSelectionOffsets(el, at, at);
+        await frame();
+        const sel = el ? selectionOffsets(el) : null;
+        return { text: el ? serializeEditor(el) : null, sel: sel && [sel.start, sel.end] };
+      }
+      const el = document.querySelector(".tpl-name");
+      el?.focus();
+      await frame();
+      return { focused: document.activeElement === el };
+    },
+    { field, text: VIRAMA.text, at: VIRAMA.at },
+  );
+  if (field === "name") {
+    await pg.keyboard.insertText(VIRAMA.text);
+    await kbFrames(pg);
+    Object.assign(staged, await pg.evaluate((at) => {
+      const el = document.querySelector(".tpl-name");
+      el.setSelectionRange(at, at);
+      return { text: el.value, sel: [el.selectionStart, el.selectionEnd] };
+    }, VIRAMA.at));
+  }
+  await edMark(pg);
+  await pg.keyboard.press("Alt+Delete");
+  await kbFrames(pg);
+  await pg.waitForTimeout(80);
+  const read = (f) =>
+    pg.evaluate(async (f) => {
+      const { selectionOffsets, serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const el = document.querySelector(f === "body" ? ".tpl-editor" : ".tpl-name");
+      if (!el) return { text: null, sel: null };
+      if (f === "name") return { text: el.value, sel: [el.selectionStart, el.selectionEnd] };
+      const sel = selectionOffsets(el);
+      return { text: serializeEditor(el), sel: sel && [sel.start, sel.end] };
+    }, f);
+  const after = await read(field);
+  const ev = await delEvidence(pg, "⌥Delete");
+  await pg.keyboard.type("Z");
+  await kbFrames(pg);
+  const typed = (await read(field)).text;
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+  return { staged: staged.text === VIRAMA.text && JSON.stringify(staged.sel) === JSON.stringify([VIRAMA.at, VIRAMA.at]), ...after, typed, ...ev };
+};
+const delRuns = { mobile: {}, desktop: {} };
+/** Each text control's keys: ⌥⌫ at the end leaves `abc `, ⌘⌫ there empties it, ⌥⌦ after `abc`
+ * leaves `abc`, and ⌘⌦ there changes nothing (the Mac binds no command to it: `noop:`). */
+const FIELD_COMBOS = ["Alt+Backspace", "Meta+Backspace", "Alt+Delete", "Meta+Delete"];
+const FIELD_WANT = { "Alt+Backspace": ["abc ", "word"], "Meta+Backspace": ["", "lineboundary"], "Alt+Delete": ["abc", "word"], "Meta+Delete": ["abc def", "none"] };
+for (const [name, pg] of [["mobile", kbm], ["desktop", dp]]) {
+  for (const fx of DEL_FIX) delRuns[name][fx.id] = await delRun(pg, fx);
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+  for (const field of ["note", "body", "name"]) for (const combo of FIELD_COMBOS) delRuns[name][`${field}:${combo}`] = await delField(pg, field, combo);
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+  for (const field of ["body", "name"]) delRuns[name][`virama:${field}`] = await delViramaField(pg, field);
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+}
+if (process.env.PF_QA_P3_TRACE) console.log("deletes", JSON.stringify(delRuns));
+// The Mac's word, at scale (R6): src/lib/macWordBreaks.fixture.json is the Mac's ⌥⌫ / ⌥⌦ for every
+// UTF-16 offset of a few hundred strings, short and after / before a 300-unit filler
+// (scripts/mac-word-corpus.mjs: AppKit's own answer and macOS WebKit's own caret positions). The
+// mobile page runs `macWordRange` over EVERY case in its own WebKit — the system ICU, the iPad's kind,
+// where vitest runs Node's — on the corpus's caret positions, and each must match, with no
+// exception; it reads its OWN caret positions (`editableCaretStops`, the claim's, on a live
+// editable) for every offset of every short string, and each must be the corpus's; and the desktop
+// page plays a spread sample natively, so a macOS whose word differs from the file's fails here.
+const WORD_FX = JSON.parse(readFileSync(new URL("../src/lib/macWordBreaks.fixture.json", import.meta.url), "utf8"));
+const wordText = (s) => (s.pad === "before" ? WORD_FX.fill + s.text : s.pad === "after" ? s.text + WORD_FX.fill : s.text);
+const wordCases = WORD_FX.strings.flatMap((s, si) => {
+  const text = wordText(s);
+  return [
+    ...(s.backward ?? []).map(([at, from]) => ({ si, cls: s.cls, text, at, dir: "backward", end: from })),
+    ...(s.forward ?? []).map(([at, to]) => ({ si, cls: s.cls, text, at, dir: "forward", end: to })),
+  ];
+});
+const wordOnMobile = await kbm.evaluate(
+  async ({ cases, strings, fill }) => {
+    const { macWordRange, listStops, editableCaretStops, graphemeStops } = await window.__PF_APP_IMPORT("/src/lib/editKeys.ts");
+    const text = (s) => (s.pad === "before" ? fill + s.text : s.pad === "after" ? s.text + fill : s.text);
+    const stops = strings.map((s) => {
+      const inside = new Set(s.inside);
+      const t = text(s);
+      return Array.from({ length: t.length + 1 }, (_, k) => k).filter((k) => !inside.has(k));
+    });
+    const lists = stops.map((l) => listStops(l));
+    const off = [];
+    for (const c of cases) {
+      const st = lists[c.si];
+      const r = macWordRange(c.text, c.at, c.dir, st);
+      const want = c.dir === "backward" ? { from: c.end, to: st.snap(c.at) } : { from: st.snap(c.at), to: c.end };
+      if (r.from !== want.from || r.to !== want.to) off.push({ dir: c.dir, at: c.at, text: c.text.length > 40 ? `…${c.text.slice(-40)}` : c.text, want, got: r });
+    }
+    // The page's own caret positions, as the claim reads them, on a live editable laid out as a row.
+    const el = document.createElement("div");
+    el.contentEditable = "true";
+    el.className = "node-text-wrap";
+    el.style.cssText = "position:fixed;left:0;top:0;width:900px;opacity:0;pointer-events:none";
+    document.body.appendChild(el);
+    const caretOff = [];
+    const pureOff = [];
+    let asked = 0;
+    strings.forEach((s, k) => {
+      if (s.pad) return;
+      el.textContent = s.text;
+      if (s.text.endsWith("\n")) el.appendChild(document.createElement("br"));
+      el.focus({ preventScroll: true });
+      const live = editableCaretStops(el, s.text);
+      for (let x = 0; x <= s.text.length; x++) {
+        const want = lists[k].snap(x);
+        const got = live.snap(x);
+        if (got !== want) caretOff.push({ text: s.text, x, want, got });
+      }
+      if (live.touched) asked += 1;
+      // The pure stand-in, where no page can be asked: ICU's graphemes, read around one offset
+      // (`containing`) — each must be the boundary a full walk of the segments gives.
+      const walk = [0, ...[...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s.text)].map((g) => g.index + g.segment.length)];
+      const pure = graphemeStops(s.text);
+      for (let x = 0; x <= s.text.length; x++) {
+        const want = walk.find((p) => p >= x) ?? s.text.length;
+        if (pure.snap(x) !== want) pureOff.push({ text: s.text, x, want, got: pure.snap(x) });
+      }
+    });
+    el.remove();
+    return { n: cases.length, off: off.slice(0, 20), offCount: off.length, caretOff: caretOff.slice(0, 20), caretOffCount: caretOff.length, asked, short: strings.filter((s) => !s.pad).length, pureOff: pureOff.slice(0, 10), pureOffCount: pureOff.length };
+  },
+  { cases: wordCases, strings: WORD_FX.strings, fill: WORD_FX.fill },
+);
+const WORD_SAMPLE = wordCases.filter((_, i) => i % 53 === 0);
+const wordOnDesktop = [];
+{
+  let prev = null;
+  for (const c of WORD_SAMPLE) {
+    const id = `p3wd${++delN}`;
+    const f = await dp.evaluate(P3_STAGE, { ctx: "del", ops: [...(prev ? [{ type: "delete", id: prev }] : []), { type: "upsert", node: P3_NODE(id, null, -14336 - delN, c.text) }], focus: { id, at: "at", sel: [c.at, c.at] } });
+    prev = id;
+    await dp.keyboard.press(c.dir === "backward" ? "Alt+Backspace" : "Alt+Delete");
+    await kbFrames(dp);
+    const got = await dp.evaluate(async (id) => {
+      const { selectionOffsets, serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const ed = document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`);
+      const sel = ed ? selectionOffsets(ed) : null;
+      return { text: ed ? serializeEditor(ed) : null, sel: sel && [sel.start, sel.end] };
+    }, id);
+    // The removed range runs from the caret where WebKit puts it (the next caret position, past
+    // the last one the last) to the corpus's end; when nothing is removed the caret is left as staged.
+    const inside = new Set(WORD_FX.strings[c.si].inside);
+    let snapped = c.at;
+    while (inside.has(snapped) && snapped < c.text.length) snapped++;
+    while (inside.has(snapped) && snapped > 0) snapped--;
+    const [a, b] = c.dir === "backward" ? [c.end, snapped] : [snapped, c.end];
+    const want = c.text.slice(0, Math.min(a, b)) + c.text.slice(Math.max(a, b));
+    wordOnDesktop.push({ ...c, staged: f.text === c.text && JSON.stringify(f.sel) === JSON.stringify([c.at, c.at]), ok: got.text === want && (a === b || JSON.stringify(got.sel) === JSON.stringify([Math.min(a, b), Math.min(a, b)])), got });
+  }
+  await dp.evaluate(P3_STAGE, { ctx: "blurred", ops: prev ? [{ type: "delete", id: prev }] : [] });
+}
+if (process.env.PF_QA_P3_TRACE) console.log("word corpus", JSON.stringify({ mobile: wordOnMobile, desktopOff: wordOnDesktop.filter((r) => !r.ok || !r.staged) }));
+// A formatting run splits a row's text into nodes, and WebKit hands AppKit the caret's own node
+// first: after the 300-unit filler and an `x` made bold with ⌘B, ⌥⌫ at the end of ` 1 234`
+// (U+202F) is a SHORT search, which joins the number — `1 234` goes, where a one-node text loses
+// `234` (measured on the desktop page). Both pages, the runs read from the editor's own DOM.
+const RUN_TEXT = `${WORD_FX.fill}x 1\u202f234`;
+const runOn = async (pg) => {
+  const id = `p3run${++delN}`;
+  // The `x` made bold with the page's own ⌘B, then the caret put at the end.
+  const f = await pg.evaluate(P3_STAGE, { ctx: "del", ops: [{ type: "upsert", node: P3_NODE(id, null, -14336 - delN, RUN_TEXT) }], focus: { id, at: "at", sel: [WORD_FX.fill.length, WORD_FX.fill.length + 1] } });
+  await pg.keyboard.press("Meta+B");
+  await kbFrames(pg);
+  const runs = await pg.evaluate(
+    async ({ id, at }) => {
+      const { setSelectionOffsets, selectionOffsets, textRuns } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const ed = document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`);
+      if (!ed) return null;
+      setSelectionOffsets(ed, at, at);
+      const sel = selectionOffsets(ed);
+      return { runs: textRuns(ed), sel: sel && [sel.start, sel.end] };
+    },
+    { id, at: RUN_TEXT.length },
+  );
+  await kbFrames(pg);
+  await pg.keyboard.press("Alt+Backspace");
+  await kbFrames(pg);
+  await pg.waitForTimeout(80);
+  const got = await pg.evaluate(async (id) => {
+    const { selectionOffsets, serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+    const ed = document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`);
+    const sets = window.__PF_QA_CALLS.filter((c) => c.cmd === "set_text" && c.args.node === id);
+    const sel = ed ? selectionOffsets(ed) : null;
+    return { text: sets.length ? sets[sets.length - 1].args.text : ed ? serializeEditor(ed) : null, sel: sel && [sel.start, sel.end] };
+  }, id);
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "delete", id }] });
+  const L = WORD_FX.fill.length;
+  return { staged: f.text === RUN_TEXT && JSON.stringify(runs?.runs) === JSON.stringify([0, L, L + 1]) && JSON.stringify(runs?.sel) === JSON.stringify([RUN_TEXT.length, RUN_TEXT.length]), runs, ...got };
+};
+const runRuns = { mobile: await runOn(kbm), desktop: await runOn(dp) };
+if (process.env.PF_QA_P3_TRACE) console.log("format run", JSON.stringify(runRuns));
+const runWant = RUN_TEXT.slice(0, -5);
+kbChecks.push([
+  `19 · word: a bold run splits the row — ⌥⌫ at the end of \`${WORD_FX.fill.length} units, x (⌘B), " 1 234"\` removes \`1 234\` (WebKit hands AppKit the caret's own text node) on the mobile page and natively on the desktop page`,
+  ["mobile", "desktop"].every((k) => runRuns[k].staged && runRuns[k].text === runWant && JSON.stringify(runRuns[k].sel) === JSON.stringify([runWant.length, runWant.length])),
+]);
+kbChecks.push(
+  [`19 · word: the corpus (src/lib/macWordBreaks.fixture.json, ${wordCases.length} cases, the Mac's answer on ${WORD_FX.probe.os}, ${WORD_FX.probe.webkit}) — \`macWordRange\` in the MOBILE page's WebKit gives the Mac's range for every one, no exception`, wordCases.length >= 10000 && wordOnMobile.n === wordCases.length && wordOnMobile.offCount === 0],
+  [`19 · word: …the MOBILE page's own caret positions, as the claim reads them (\`editableCaretStops\`), are the corpus's at every offset of its ${wordOnMobile.short} short strings (asked of the page in ${wordOnMobile.asked}; the rest settled without asking)`, wordOnMobile.short >= 400 && wordOnMobile.caretOffCount === 0 && wordOnMobile.asked >= 50],
+  [`19 · word: …and the pure stand-in (\`graphemeStops\`, ICU's graphemes read around one offset) is a full walk's at every offset there, in JavaScriptCore too (whose \`containing()\` answers the segment before at an astral character's first unit)`, wordOnMobile.pureOffCount === 0],
+  [`19 · word: …and the DESKTOP page's native ⌥⌫ / ⌥⌦ remove exactly the corpus's range on a spread sample (${WORD_SAMPLE.length} cases, every 53rd), so the file is still this Mac's`, WORD_SAMPLE.length >= 200 && wordOnDesktop.every((r) => r.staged && r.ok)],
+);
+// The search is bounded by what its answer needs (review, Phase 3; lib/editKeys.ts, `appKit`): past
+// 256 units a window starts (⌥⌫) or ends one unit past (⌥⌦) a boundary of any text, never at
+// AppKit's whole blank-free run, and the punctuation steps of one run share it. In the MOBILE
+// page's JavaScriptCore — the system ICU, the iPad's kind — every such boundary (`anyTextBoundary`)
+// is one ICU's word breaks give, against every class on both sides; and the claim's search on the
+// review's 4,256,149-unit rows and its punctuation runs takes milliseconds, where the whole-window
+// search took 38 ms to 3.2 s (25.7 s for 1,000 dashes after a blank-free run).
+const bounded = await kbm.evaluate(async () => {
+  const { anyTextBoundary, appKitWord } = await window.__PF_APP_IMPORT("/src/lib/editKeys.ts");
+  const W = new Intl.Segmenter(undefined, { granularity: "word" });
+  const ch = (c) => String.fromCharCode(c);
+  const units = Array.from({ length: 0x10000 }, (_, c) => c).filter((c) => c < 0xd800 || c > 0xdfff);
+  const before = units.filter((c) => anyTextBoundary("a" + ch(c), 1));
+  const mid = units.filter((c) => !before.includes(c) && anyTextBoundary("." + ch(c), 1));
+  const ideo = units.filter((c) => !before.includes(c) && !mid.includes(c) && anyTextBoundary(ch(c) + ".", 1));
+  const FEW = ["a", "Z", "é", "1", "٣", "א", "ア", "ｱ", "漢", "ひ", "한", "ก", "_", "‿", ".", ",", ":", "'", '"', "\u0301", "\u200d", "\u00ad", "\u{1f1e6}", "😀", "©", "+", " ", "\ufffd", "\ud800", "\udc00", "x\u0301", "\u05d0'", "a."];
+  const off = [];
+  const judge = (pairs) => {
+    for (const [a, b] of pairs) {
+      let s = "";
+      const at = [];
+      for (const x of FEW) for (const y of FEW) {
+        at.push(s.length + x.length + a.length);
+        s += x + a + b + y + "\n";
+      }
+      const bounds = new Set([...W.segment(s)].map((g) => g.index));
+      if (!at.every((k) => bounds.has(k))) off.push(a + b);
+    }
+  };
+  judge(before.flatMap((c) => FEW.map((x) => [x, ch(c)])));
+  judge(mid.flatMap((m) => [...before, ...mid].map((p) => [ch(p), ch(m)])));
+  judge(mid.flatMap((m) => ideo.filter((_, i) => i % 499 === 0).map((h) => [ch(h), ch(m)])));
+  // The review's rows, 4,256,149 units, and its punctuation runs.
+  const N = 4256149;
+  let seed = 0x7e57c0de;
+  const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 4294967296);
+  const block = (alphabet, n) => Array.from({ length: n }, () => alphabet[Math.floor(rnd() * alphabet.length)]).join("");
+  const fill = (unit) => unit.repeat(Math.ceil(N / unit.length)).slice(0, N);
+  const b64 = fill(block("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", 8191));
+  const rows = {
+    spindump: fill("  10  mach_msg2_trap + 8 (libsystem_kernel.dylib + 4520) [0x18d2a1b3c]\n—"),
+    prose: fill("the quick brown fox jumps over the lazy dog, élève déjà 10:30 AM 1 234 567 "),
+    base64: b64,
+    cjk: fill("我今天去商店买东西这是一个测试数据库连接失败人工智能中华人民共和国今日は天気がいいですね東京タワープログラミング"),
+    thai: fill("สวัสดีครับภาษาไทยขอบคุณมากค่ะกรุงเทพมหานครประเทศไทยโปรแกรมเมอร์"),
+    json: fill('{"id":12,"name":"item12","tags":["a","b"],"v":341.07},') + "]}}",
+  };
+  const cases = [];
+  for (const [name, t] of Object.entries(rows)) cases.push([`${name} end ⌥⌫`, t, t.length, "backward"], [`${name} start ⌥⌦`, t, 0, "forward"], [`${name} mid ⌥⌫`, t, N >> 1, "backward"]);
+  cases.push(["base64 + 100 dashes ⌥⌫", b64 + "-".repeat(100), N + 100, "backward"], ["100 parens + base64 ⌥⌦", "(".repeat(100) + b64, 0, "forward"], ["10,001 dashes ⌥⌫", "-".repeat(10001), 10001, "backward"], ["Loading + 9,994 dots ⌥⌫", "Loading" + ".".repeat(9994), 10001, "backward"]);
+  appKitWord("warm up", 7, "backward");
+  const times = cases.map(([name, t, at, dir]) => {
+    const t0 = performance.now();
+    const r = appKitWord(t, at, dir);
+    return { name, ms: performance.now() - t0, r };
+  });
+  return { before: before.length, mid: mid.length, ideo: ideo.length, off: off.slice(0, 10), offCount: off.length, times, slow: times.filter((x) => x.ms > 25).map((x) => `${x.name} ${x.ms.toFixed(1)} ms`) };
+});
+if (process.env.PF_QA_P3_TRACE) console.log("bounded search", JSON.stringify(bounded));
+kbChecks.push(
+  [`19 · word: every boundary of any text the bounded search starts or ends a window at (${bounded.before} break-before, ${bounded.mid} MID and ${bounded.ideo} ideograph / kana / Hangul units) is one in the MOBILE page's ICU, after and before every class`, bounded.before > 150 && bounded.mid > 25 && bounded.ideo === 39502 && bounded.offCount === 0],
+  [`19 · word: …and the claim's search costs milliseconds on 4,256,149-unit rows (a spindump, prose, base64, CJK, Thai, minified JSON: ${bounded.times.length - 4} of them) and on the punctuation runs (100 dashes after base64, 100 parens before it, 10,001 dashes, \`Loading\` + 9,994 dots): each under 25 ms in the mobile page's JavaScriptCore`, bounded.times.length === 22 && bounded.slow.length === 0],
+);
+{
+  const routeOk = (r, route, gran, mobile, sel) => {
+    if (route === "native") return r.prevented === false && r.spy.length === 0;
+    if (route === "model") return r.prevented === true && r.spy.length === 0;
+    if (!mobile) return r.prevented === false && r.spy.length === 0;
+    const dir = sel.startsWith("⌥Delete") || sel.startsWith("⌘Delete") ? "forward" : "backward";
+    // Besides the line edge, the claim may read the page's own caret positions — a move by
+    // character, never an extend by word and never an execCommand (lib/editKeys.ts, CaretStops).
+    const spy = gran === "lineboundary" ? r.spy.slice(0, -1) : r.spy;
+    const edge = gran === "lineboundary" ? r.spy[r.spy.length - 1] === `modify extend ${dir} lineboundary` : true;
+    return r.prevented === true && edge && spy.every((x) => /^modify move (backward|forward) character$/.test(x));
+  };
+  kbChecks.push(["19 · deletes: every deletes fixture has its route in this table (claim / model / native)", DEL_FIX.length >= 12 && DEL_FIX.every((f) => DEL_ROUTE[f.id]) && Object.keys(DEL_ROUTE).length === DEL_FIX.length]);
+  for (const fx of DEL_FIX) {
+    const [route, gran] = DEL_ROUTE[fx.id] ?? ["?", null];
+    const m = delRuns.mobile[fx.id];
+    const d = delRuns.desktop[fx.id];
+    const same = (r) => r.staged && r.text === fx.expect.text && JSON.stringify(r.sel) === JSON.stringify(fx.expect.caret);
+    const sig = keySigOf(fx.keys);
+    kbChecks.push([
+      `19 · deletes: ${fx.id} (${fx.keys}) — the mobile and desktop pages both give ${JSON.stringify(fx.expect.text)} at ${JSON.stringify(fx.expect.caret)}; route ${route}${route === "claim" ? (gran === "none" ? " (mobile: prevented, nothing removed, no execCommand; desktop: native — the Mac's noop:)" : ` (mobile: prevented, ${gran === "lineboundary" ? "the line edge read by modify, " : ""}spliced in the model, no execCommand; desktop: native)`) : ""}`,
+      same(m) && same(d) && routeOk(m, route, gran, true, sig) && routeOk(d, route, gran, false, sig),
+    ]);
+  }
+  for (const field of ["note", "body", "name"]) {
+    const ok = FIELD_COMBOS.every((combo) => {
+      const m = delRuns.mobile[`${field}:${combo}`];
+      const d = delRuns.desktop[`${field}:${combo}`];
+      const [want, gran] = FIELD_WANT[combo];
+      return m.text === want && d.text === want && m.focused && d.focused && m.prevented === true && JSON.stringify(m.spy) === JSON.stringify(gran === "lineboundary" ? ["modify extend backward lineboundary"] : []) && d.prevented === false && d.spy.length === 0;
+    });
+    kbChecks.push([`19 · deletes: the ${field === "note" ? "note (a textarea)" : field === "body" ? "template body" : "template name (an input)"} — on \`abc def\` ⌥⌫ leaves \`abc \`, ⌘⌫ empties it, ⌥⌦ after \`abc\` leaves \`abc\` and ⌘⌦ there changes nothing, on both pages; on mobile prevented and done by the field's own edit (no execCommand), on the desktop native`, ok]);
+  }
+  for (const field of ["body", "name"]) {
+    const m = delRuns.mobile[`virama:${field}`];
+    const d = delRuns.desktop[`virama:${field}`];
+    const same = (r) => r.staged && r.text === VIRAMA.left && JSON.stringify(r.sel) === JSON.stringify(VIRAMA.caret) && r.typed === VIRAMA.typed;
+    kbChecks.push([`19 · deletes: the ${field === "body" ? "template body" : "template name (an input)"} — ⌥⌦ on \`${VIRAMA.text}\` at ${VIRAMA.at} leaves \`${VIRAMA.left}\` with the caret at ${VIRAMA.caret[0]}, past the cluster the virama now makes with \`a\`, and \`Z\` typed then lands after \`a\`, on both pages (mobile prevented, its claim's splice; the desktop native)`, same(m) && same(d) && m.prevented === true && d.prevented === false && m.spy.every((x) => /^modify move (backward|forward) character$/.test(x)) && d.spy.length === 0]);
+  }
+}
+
+// ---- 19 · the template name's history (Phase 3.3) ---------------------------------------------------
+// The sheet's ⌘Z for the NAME field asks WebKit for the field's native undo (`execCommand("undo")`) on
+// the desktop. On iOS that would go WebKit → UIKit's undo manager → PromptFlow's, which sends a ⌘Z back
+// to the page — to the same branch, for ever (design-p3 §5.4) — so on mobile the name keeps a model
+// history (`TextHistory`) and ⌘Z / ⇧⌘Z step through it, the caret put back; the spy proves no
+// execCommand undo or redo is ever called there, and UIKit's own undo (the bridged ⌘Z, via undo)
+// lands in the same history. The desktop page keeps execCommand.
+const nameState = (pg) =>
+  pg.evaluate(() => {
+    const el = document.querySelector(".tpl-name");
+    return { name: el?.value ?? null, sel: el ? [el.selectionStart, el.selectionEnd] : null, focused: !!el && document.activeElement === el, spy: window.__PF_KB_SPY.filter((x) => x.fn === "execCommand").map((x) => x.cmd) };
+  });
+const nameRuns = {};
+for (const [label, pg] of [["mobile", kbm], ["desktop", dp]]) {
+  const r = (nameRuns[label] = {});
+  r.ctx = await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+  await pg.evaluate(() => document.querySelector(".tpl-name")?.focus());
+  await pg.keyboard.type("Name", { delay: 20 });
+  await kbFrames(pg);
+  r.typed = await nameState(pg);
+  await edMark(pg);
+  await pg.keyboard.press("Meta+z");
+  await kbFrames(pg);
+  r.undone = await nameState(pg);
+  if (label === "mobile") {
+    await edMark(pg);
+    await pg.keyboard.press("Meta+Shift+z");
+    await kbFrames(pg);
+    r.redone = await nameState(pg);
+    // UIKit's undo (PFUndoManager's bridged ⌘Z, via undo) with the name focused: the same history.
+    await edMark(pg);
+    await bridgeKey(pg, UNDO_PAYLOAD, 60);
+    r.bridged = await nameState(pg);
+  }
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+}
+if (process.env.PF_QA_P3_TRACE) console.log("name history", JSON.stringify(nameRuns));
+{
+  const m = nameRuns.mobile;
+  const d = nameRuns.desktop;
+  kbChecks.push(
+    ["19 · name history: on mobile ⌘Z in the template name undoes the typed `Name` from the field's own history (empty, caret at 0), and no execCommand undo / redo is called", p3ContextHeld(m.ctx, "sheet") && m.typed.name === "Name" && m.typed.focused && m.undone.name === "" && JSON.stringify(m.undone.sel) === "[0,0]" && m.undone.focused && m.undone.spy.length === 0],
+    ["19 · name history: …⇧⌘Z redoes it (`Name`, caret at 4), and UIKit's undo (a bridged ⌘Z, via undo) undoes it again — still no execCommand", m.redone.name === "Name" && JSON.stringify(m.redone.sel) === "[4,4]" && m.redone.spy.length === 0 && m.bridged.name === "" && m.bridged.spy.length === 0],
+    ["19 · name history: the DESKTOP page keeps WebKit's own undo for the name — its ⌘Z calls execCommand(\"undo\")", p3ContextHeld(d.ctx, "sheet") && d.typed.name === "Name" && JSON.stringify(d.undone.spy) === '["undo"]'],
+  );
+}
+
+// ---- 19 · the template body's history after a claimed edit (R8) ---------------------------------
+// The body's undo records what a NATIVE edit leaves from the state at its keydown (`before`). A
+// key the editor handles itself (Enter, Tab, a wrap, a markdown splice, ⌘Z / ⇧⌘Z and, on mobile,
+// the claimed ⌥⌫ / ⌘⌫) commits as its own step — and once left that keydown's snapshot behind, so
+// the next KEYLESS edit (dictation, Scribble, a QuickType or emoji-picker insert: an `input` with no
+// keydown) recorded the state from BEFORE the claimed edit: one ⌘Z undid both, the next did nothing,
+// and after a ⌘Z it brought the undone text back. Now `adopt` clears it. On both pages: Enter, a
+// wait past the body's coalescing (textHistory's COALESCE_MS, 1 s), a keyless insert, then two ⌘Zs
+// must reach the state between; and a ⌘Z, then a keyless insert, then ⌘Z must not resurrect the
+// undone text. On mobile also the claimed ⌥⌫ then a keyless insert.
+const tplBody = (pg) =>
+  pg.evaluate(async () => {
+    const { serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+    const el = document.querySelector(".tpl-editor");
+    return el ? serializeEditor(el) : null;
+  });
+const tplKeyless = async (pg, t) => {
+  await pg.evaluate((s) => document.execCommand("insertText", false, s), t);
+  await kbFrames(pg);
+};
+const tplUndo = async (pg) => {
+  await pg.keyboard.press("Meta+z");
+  await kbFrames(pg);
+  return tplBody(pg);
+};
+const tplHist = {};
+for (const [label, pg] of [["mobile", kbm], ["desktop", dp]]) {
+  const r = (tplHist[label] = {});
+  r.enterCtx = await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+  await pg.keyboard.press("Enter");
+  await kbFrames(pg);
+  r.afterEnter = await tplBody(pg);
+  await pg.waitForTimeout(1100);
+  await tplKeyless(pg, "def");
+  r.afterInsert = await tplBody(pg);
+  r.undo1 = await tplUndo(pg);
+  r.undo2 = await tplUndo(pg);
+  r.undoCtx = await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+  await pg.keyboard.type("XY", { delay: 15 });
+  await pg.waitForTimeout(1100);
+  r.undoneXY = await tplUndo(pg);
+  await tplKeyless(pg, "q");
+  r.afterQ = await tplBody(pg);
+  r.undoQ = await tplUndo(pg);
+  if (label === "mobile") {
+    r.delCtx = await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+    await pg.keyboard.type(" def", { delay: 15 });
+    await pg.waitForTimeout(1100);
+    await pg.keyboard.press("Alt+Backspace");
+    await kbFrames(pg);
+    r.afterDel = await tplBody(pg);
+    await pg.waitForTimeout(1100);
+    await tplKeyless(pg, "xyz");
+    r.afterXyz = await tplBody(pg);
+    r.delUndo1 = await tplUndo(pg);
+    r.delUndo2 = await tplUndo(pg);
+  }
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+}
+if (process.env.PF_QA_P3_TRACE) console.log("template body history", JSON.stringify(tplHist));
+for (const [label, r] of Object.entries(tplHist))
+  kbChecks.push(
+    [`19 · body history (${label}): Enter, a keyless insert past the 1 s coalescing, then ⌘Z gives \`abc\\n\` and a second ⌘Z \`abc\` — the claimed Enter and the insert are two steps`, p3ContextHeld(r.enterCtx, "sheet") && r.afterEnter === "abc\n" && r.afterInsert === "abc\ndef" && r.undo1 === "abc\n" && r.undo2 === "abc"],
+    [`19 · body history (${label}): typed \`XY\`, ⌘Z (\`abc\`), a keyless \`q\`, then ⌘Z gives \`abc\` again — never the undone \`abcXY\``, p3ContextHeld(r.undoCtx, "sheet") && r.undoneXY === "abc" && r.afterQ === "abcq" && r.undoQ === "abc"],
+  );
+kbChecks.push(["19 · body history (mobile): the CLAIMED ⌥⌫ (`abc def` → `abc `), a keyless `xyz`, then ⌘Z gives `abc ` and a second ⌘Z `abc def`", p3ContextHeld(tplHist.mobile.delCtx, "sheet") && tplHist.mobile.afterDel === "abc " && tplHist.mobile.afterXyz === "abc xyz" && tplHist.mobile.delUndo1 === "abc " && tplHist.mobile.delUndo2 === "abc def"]);
+
+// ---- 19 · a keyless replacement of a whole row leaves no phantom newline (R9) --------------------
+// When a keyless insertion with a space in it replaces a row's WHOLE text — iPadOS's Text
+// Replacement (`omw ` → "On my way!" fires over the whole `omw`, before the space), and on either
+// platform an IME commit or any `insertText` over a whole-row selection — WebKit removes the run
+// spans and leaves its placeholder `<br>` after the bare text: `On my way!<br>`, read here at the
+// `input` event. The serializer counted that <br> as a newline, so the row stored
+// "On my way!\n" (measured on both pages, and `On my way! \n` in the simulator), a blank line
+// that rendered, persisted and synced. It is zero-width now (`zeroWidthBrs`: a final <br> straight
+// under the editor after bare text). A genuine trailing newline never takes that shape — ⇧Enter and
+// a paste are model edits rendered by buildRunDom — and stays.
+const r9N = { n: 0 };
+const r9Run = async (pg, { text, sel, act }) => {
+  const id = `p3r9${++r9N.n}`;
+  const f = await pg.evaluate(P3_STAGE, { ctx: "r9", ops: [{ type: "upsert", node: P3_NODE(id, null, -18432 - r9N.n, text) }], focus: { id, at: "at", sel } });
+  const mark = await pg.evaluate(() => window.__PF_QA_CALLS.length);
+  await act(pg);
+  await kbFrames(pg);
+  await pg.waitForTimeout(80);
+  const got = await pg.evaluate(({ id, mark }) => window.__PF_QA_CALLS.slice(mark).filter((c) => c.cmd === "set_text" && c.args.node === id).map((c) => c.args.text), { id, mark });
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "delete", id }] });
+  return { staged: f.text === text && JSON.stringify(f.sel) === JSON.stringify(sel), sets: got, last: got[got.length - 1] ?? null };
+};
+const r9Exec = (c, v) => (pg) => pg.evaluate(([c, v]) => document.execCommand(c, false, v), [c, v]);
+const r9Runs = {};
+for (const [label, pg] of [["mobile", kbm], ["desktop", dp]]) {
+  r9Runs[label] = {
+    replace: await r9Run(pg, { text: "omw", sel: [0, 3], act: r9Exec("insertText", "On my way!") }),
+    // The IME-shaped route: while composing the editor neither serializes nor rebuilds, so a
+    // whole-row delete leaves WebKit's placeholder and the commit lands in front of it.
+    ime: await r9Run(pg, {
+      text: "omw",
+      sel: [0, 3],
+      act: async (p) => {
+        await p.evaluate(() => document.activeElement.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" })));
+        await r9Exec("delete")(p);
+        await r9Exec("insertText", "hello there")(p);
+        await p.evaluate(() => document.activeElement.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "hello there" })));
+      },
+    }),
+    shiftEnter: await r9Run(pg, { text: "abc", sel: [3, 3], act: (p) => p.keyboard.press("Shift+Enter") }),
+    paste: await r9Run(pg, {
+      text: "abc",
+      sel: [3, 3],
+      act: (p) =>
+        p.evaluate(() => {
+          const dt = new DataTransfer();
+          dt.setData("text/plain", "x\n");
+          document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+        }),
+    }),
+  };
+}
+if (process.env.PF_QA_P3_TRACE) console.log("whole-row replacement", JSON.stringify(r9Runs));
+for (const [label, r] of Object.entries(r9Runs))
+  kbChecks.push(
+    [`19 · replacement (${label}): \`omw\` selected whole, a keyless insertText "On my way!" stores "On my way!" — no trailing newline`, r.replace.staged && r.replace.last === "On my way!"],
+    [`19 · replacement (${label}): …the IME-shaped route (composing: the whole row deleted, then "hello there" committed in front of WebKit's placeholder) stores "hello there"`, r.ime.staged && r.ime.last === "hello there"],
+    [`19 · replacement (${label}): a GENUINE trailing newline stays — ⇧Enter at the end of \`abc\` stores "abc\\n", a paste of "x\\n" there "abcx\\n"`, r.shiftEnter.staged && r.shiftEnter.last === "abc\n" && r.paste.staged && r.paste.last === "abcx\n"],
+  );
+
+// ---- 19 · click-to-caret (Phase 3.4) ----------------------------------------------------------------
+// A trackpad click is a mouse event, and a static row's mousedown places the caret from the point
+// (RowEditor's `textOffsetFromPoint`; Phase 10 keeps it on mousedown). A mouse click at the LEFT
+// EDGE + 1 px of character k of a static row — a Range rect over [k, k+1] — puts the caret at k, for
+// every k of the row's text, on the desktop page and on the mobile one. Aimed at the edge because a
+// point INSIDE a glyph resolves to the nearer boundary, a coin flip on the font's metrics (R2:
+// parity-phase2 13: the centre gave k for 12 of 18 characters, the left edge + 1 px 18 of 18). The
+// simulator clicks the same point with its virtual mouse (sim-parity-pass.py, group `caret`).
+const CARET_TEXT = "the quick brown fox";
+const caretRun = async (pg, label) => {
+  const id = `p3caret${label}`;
+  const out = { staged: await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "upsert", node: P3_NODE(id, null, -16384, CARET_TEXT) }] }), clicks: [] };
+  for (let k = 0; k < CARET_TEXT.length; k++) {
+    await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+    const pt = await pg.evaluate(
+      ({ id, k }) => {
+        const stat = document.querySelector(`.node-row[data-node-id="${id}"] .node-text-static`);
+        if (!stat) return null;
+        const w = document.createTreeWalker(stat, NodeFilter.SHOW_TEXT);
+        let left = k;
+        while (w.nextNode()) {
+          const t = w.currentNode;
+          if (left < t.data.length) {
+            const r = document.createRange();
+            r.setStart(t, left);
+            r.setEnd(t, left + 1);
+            const b = r.getClientRects()[0] ?? r.getBoundingClientRect();
+            return { x: b.left + 1, y: b.top + b.height / 2 };
+          }
+          left -= t.data.length;
+        }
+        return null;
+      },
+      { id, k },
+    );
+    if (!pt) {
+      out.clicks.push({ k, got: null, why: "no static text" });
+      continue;
+    }
+    await pg.mouse.click(pt.x, pt.y);
+    await kbFrames(pg);
+    out.clicks.push({
+      k,
+      got: await pg.evaluate(async (id) => {
+        const { selectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+        const ed = document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`);
+        if (!ed || document.activeElement !== ed) return null;
+        const s = selectionOffsets(ed);
+        return s.start === s.end ? s.start : [s.start, s.end];
+      }, id),
+    });
+  }
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "delete", id }] });
+  return out;
+};
+const caretRuns = { desktop: await caretRun(dp, "desktop"), mobile: await caretRun(kbm, "mobile") };
+if (process.env.PF_QA_P3_TRACE) console.log("click-to-caret", JSON.stringify(caretRuns));
+for (const [label, page] of [["the desktop page", "desktop"], ["the mobile page", "mobile"]]) {
+  const r = caretRuns[page];
+  kbChecks.push([
+    `19 · click-to-caret: ${label} — a mouse click at the left edge + 1 px of character k of a static row puts the caret at k, for every k of \`${CARET_TEXT}\` (${CARET_TEXT.length} clicks)`,
+    r.staged.active === "body" && r.clicks.length === CARET_TEXT.length && r.clicks.every((c) => c.got === c.k),
+  ]);
+}
+
+// ---- 19a. The per-character style keys, pinned before the refactor (Phase 3) ---------------------
+// ⌘B / ⌘I / ⌘U over a selection in a ROW (RowEditor's own keydown, not the block ⌘B over a node
+// selection): written and seen green on the old RowEditor (C1), so Phase 3.3's `toggleStyle`
+// factor-out must keep it green (R2: parity-phase2 4; M3.26). Each case from a fresh row
+// `hello world` with [0, 5] selected, on the desktop page (`dp`) and on the mobile one (`kbm`; section 13 already owns `kp`).
+const styleCase = async (pg, which, n) => {
+  const id = `p3style${which}${n}`;
+  const f = await pg.evaluate(P3_STAGE, {
+    ctx: "style",
+    ops: [{ type: "upsert", node: P3_NODE(id, null, -8192 - n, "hello world") }],
+    focus: { id, at: "at", sel: which === "collapsed" ? [3, 3] : [0, 5] },
+  });
+  const key = which === "collapsed" ? "b" : which[0];
+  const got = await kbPress(pg, `Meta+${key}`, `⌘Key${key.toUpperCase()}`);
+  await pg.waitForTimeout(60);
+  return pg.evaluate(
+    async ({ id, f, got }) => {
+      const { selectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const calls = window.__PF_QA_CALLS.filter((c) => c.cmd === "set_text" && c.args.node === id);
+      const last = calls[calls.length - 1]?.args ?? null;
+      const ed = document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`);
+      const sel = ed ? selectionOffsets(ed) : null;
+      // The run holding the first character, as painted.
+      let run = null;
+      if (ed) {
+        const w = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
+        const t = w.nextNode();
+        const el = t?.parentElement;
+        if (el) {
+          const cs = getComputedStyle(el);
+          run = { weight: cs.fontWeight, style: cs.fontStyle, decoration: cs.textDecorationLine };
+        }
+      }
+      return { staged: f.sel, prevented: got.rec?.prevented ?? null, sets: calls.length, last: last && { text: last.text, bold: last.boldRanges, italic: last.italicRanges, underline: last.underlineRanges }, sel: sel && [sel.start, sel.end], run };
+    },
+    { id, f, got },
+  );
+};
+const styleRuns = {};
+for (const [name, pg] of [["desktop", dp], ["mobile", kbm]]) {
+  let n = 0;
+  for (const which of ["bold", "italic", "underline", "collapsed"]) styleRuns[`${name}:${which}`] = await styleCase(pg, which, ++n);
+}
+const styleOk = (r, which) => {
+  if (!r || r.prevented !== true || !r.last || r.last.text !== "hello world") return false;
+  const want = { bold: [], italic: [], underline: [] };
+  if (which !== "collapsed") want[which] = [0, 5];
+  if (JSON.stringify([r.last.bold, r.last.italic, r.last.underline]) !== JSON.stringify([want.bold, want.italic, want.underline])) return false;
+  if (which === "collapsed") return true;
+  if (JSON.stringify(r.sel) !== "[0,5]") return false;
+  if (which === "bold") return r.run?.weight === "700";
+  if (which === "italic") return r.run?.style === "italic";
+  return (r.run?.decoration ?? "").includes("underline");
+};
+const styleChecks = [];
+for (const name of ["desktop", "mobile"]) {
+  for (const which of ["bold", "italic", "underline"])
+    styleChecks.push([`19a: ${name} — ⌘${which[0].toUpperCase()} over [0,5] in a row is prevented; the last set_text has ${which} [0,5] and the other two []; the selection stays [0,5]; the run paints it`, styleOk(styleRuns[`${name}:${which}`], which)]);
+  styleChecks.push([`19a: ${name} — ⌘B on a collapsed caret is prevented and leaves the three range arrays [] [] []`, styleOk(styleRuns[`${name}:collapsed`], "collapsed")]);
+}
+
+// ---- 20. Editing keys and shortcuts, the desktop page's truth (Phase 3) -------------------------
+// The DESKTOP page — the shipping React code, DOM and handlers in Playwright's macOS WebKit on the
+// Vite DEV server, with Playwright's synthesized keys, read after every handler has run — is the
+// oracle the simulator's judge compares against (design-p3 §7). What it stands for: whether the
+// page's own handlers prevent a key with THAT key, code and modifiers in THAT staged state. What
+// it does NOT: the real Mac's `key` for a shifted punctuation or ⌥ key (Playwright's own US layout:
+// ⌘⇧[ is "{"), the text a key types under ⌥ / ⌘, a production build, AppKit's menu bar or text
+// substitution. So each entry carries `pwKey` (what Playwright delivered) and `compared` (true only
+// where that is the matrix row's key, a letter's case aside, or the row matches on `code`); the
+// judge uses `prevented` only where `compared`, and never for a `devOnly` row. One honest gap: the
+// stub records mutations without applying them (all but `toggle_completed`), so a press that would
+// change the leaf changes nothing here — `prevented` is decided before any mutation lands.
+const PARITY_FIX = JSON.parse(readFileSync(new URL("../src/spike/parityFixtures.json", import.meta.url), "utf8"));
+const EXPECT_FILE = JSON.parse(readFileSync(new URL("../docs/mobile/ipad-parity.expect.json", import.meta.url), "utf8"));
+const MATRIX_SRC = readFileSync(new URL("../src/spike/matrix.ts", import.meta.url), "utf8");
+const MATRIX_ROWS = [...MATRIX_SRC.matchAll(/\{ id: "([^"]+)", combo: "(?:[^"\\]|\\.)*", key: "((?:[^"\\]|\\.)*)", code: "([^"]+)", meta: (true|false), ctrl: (true|false), alt: (true|false), shift: (true|false), layer: "([^"]+)"([^\n]*)/g)].map((m) => ({
+  id: m[1], key: JSON.parse(`"${m[2]}"`), code: m[3], meta: m[4] === "true", ctrl: m[5] === "true", alt: m[6] === "true", shift: m[7] === "true", layer: m[8],
+  devOnly: / devOnly: true(,| \})/.test(m[9]), matchesOn: / matchesOn: "code"(,| \})/.test(m[9]) ? "code" : null,
+}));
+const rowSig = (r) => `${r.meta ? "⌘" : ""}${r.ctrl ? "⌃" : ""}${r.alt ? "⌥" : ""}${r.shift ? "⇧" : ""}${r.code}`;
+const truthSigs = new Map();
+for (const r of MATRIX_ROWS) {
+  const s = rowSig(r);
+  const cur = truthSigs.get(s) ?? { sig: s, rows: [] };
+  cur.rows.push(r);
+  truthSigs.set(s, cur);
+}
+const notSent = new Set(EXPECT_FILE.notSent);
+const reserved = new Set(Object.keys(EXPECT_FILE.systemReserved));
+/** The contexts and the signatures each sends: the sheet only the template editor's and the
+ * window's (§9.4). */
+const TRUTH_CTX = {
+  editor: [...truthSigs.values()].filter((x) => !notSent.has(x.sig) && !reserved.has(x.sig)),
+  blurred: [...truthSigs.values()].filter((x) => !notSent.has(x.sig) && !reserved.has(x.sig)),
+  sheet: [...truthSigs.values()].filter((x) => !notSent.has(x.sig) && !reserved.has(x.sig) && x.rows.some((r) => r.layer === "template-editor" || r.layer === "window")),
+};
+/** `compared` (§7): Playwright's key IS the row's key — a single letter's case aside — or the
+ * row's handlers match on `code`. */
+const comparedFor = (rows, pwKey) =>
+  rows.some((r) => r.matchesOn === "code") ||
+  rows.some((r) => pwKey === r.key || (/^[a-z]$/i.test(r.key) && typeof pwKey === "string" && pwKey.toLowerCase() === r.key.toLowerCase()));
+
+// The fixtures, played natively on the desktop page: each must equal its `expect` (the desktop's
+// own result, written into the file at C1).
+const fixtureRuns = [];
+let fixN = 0;
+const PW_STEP = (k) => k.split("+").map((p) => ({ cmd: "Meta", ctrl: "Control", alt: "Alt", shift: "Shift", backspace: "Backspace", delete: "Delete", left: "ArrowLeft", right: "ArrowRight", up: "ArrowUp", down: "ArrowDown", enter: "Enter", tab: "Tab", escape: "Escape" })[p] ?? (p.length === 1 ? p : p)).join("+");
+for (const fx of PARITY_FIX.fixtures) {
+  if (fx.keys == null) continue;
+  const id = `p3fx${++fixN}`;
+  if (fx.field === "note") {
+    const f = await stageNote(dp, id, fx, -16384 - fixN);
+    for (const step of fx.keys.split(" ")) await dp.keyboard.press(PW_STEP(step));
+    await dp.waitForTimeout(80);
+    const got = await noteNow(dp, id);
+    fixtureRuns.push({ id: fx.id, staged: { text: f.text, sel: f.sel }, text: got.text, sel: got.sel, clip: [], ok: f.text === fx.text && JSON.stringify(f.sel) === JSON.stringify(fx.caret) && got.text === fx.expect.text && JSON.stringify(got.sel) === JSON.stringify(fx.expect.caret) });
+    continue;
+  }
+  const f = await dp.evaluate(P3_STAGE, {
+    ctx: "fixture",
+    ops: [{ type: "upsert", node: P3_NODE(id, null, -16384 - fixN, fx.text, fx.kind) }],
+    focus: { id, at: "at", sel: fx.caret },
+  });
+  await dp.evaluate(() => (window.__PF_KB_CLIP.length = 0));
+  if (fx.keys.startsWith("text:")) await dp.keyboard.type(fx.keys.slice(5), { delay: 5 });
+  else for (const step of fx.keys.split(" ")) await dp.keyboard.press(PW_STEP(step));
+  await dp.waitForTimeout(80);
+  const got = await dp.evaluate(async (id) => {
+    const { selectionOffsets, serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+    const ed = document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`);
+    const calls = window.__PF_QA_CALLS.filter((c) => c.cmd === "set_text" && c.args.node === id);
+    const sel = ed ? selectionOffsets(ed) : null;
+    return { text: calls.length ? calls[calls.length - 1].args.text : null, dom: ed ? serializeEditor(ed) : null, sel: sel && [sel.start, sel.end], clip: window.__PF_KB_CLIP.slice() };
+  }, id);
+  const text = got.text ?? got.dom;
+  const clipOk = fx.expectClipboard == null || (got.clip.length === 1 && got.clip[0] === fx.expectClipboard);
+  fixtureRuns.push({ id: fx.id, staged: { text: f.text, sel: f.sel }, text, sel: got.sel, clip: got.clip, ok: clipOk && f.text === fx.text && JSON.stringify(f.sel) === JSON.stringify(fx.caret) && text === fx.expect.text && JSON.stringify(got.sel) === JSON.stringify(fx.expect.caret) });
+}
+await dp.evaluate(P3_STAGE, { ctx: "blurred" });
+
+// The truth: every sent, non-reserved signature, in each context, from its staged state.
+const truth = { editor: {}, blurred: {}, sheet: {} };
+const truthHeld = { editor: 0, blurred: 0, sheet: 0 };
+const truthBroken = [];
+let prevLeaf = null;
+for (const [ctx, list] of Object.entries(TRUTH_CTX)) {
+  for (const x of list) {
+    let args;
+    if (ctx === "editor") {
+      const s = p3Leaf(prevLeaf);
+      prevLeaf = s.id;
+      args = s.args;
+    } else if (ctx === "sheet") args = { ctx: "sheet", sheet: true };
+    else args = { ctx: "blurred" };
+    const f = await dp.evaluate(P3_STAGE, args);
+    if (!p3ContextHeld(f, ctx)) {
+      truthBroken.push({ ctx, sig: x.sig, f });
+      continue;
+    }
+    truthHeld[ctx] += 1;
+    if (process.env.PF_QA_P3_TRACE) console.log("truth press:", ctx, x.sig);
+    const got = await kbPress(dp, pwCombo(x.rows[0]), x.sig);
+    const pwKey = got.rec?.key ?? null;
+    const devOnly = x.rows.some((r) => r.devOnly);
+    truth[ctx][x.sig] = { prevented: got.rec?.prevented ?? null, pwKey, compared: !devOnly && comparedFor(x.rows, pwKey), ...(devOnly ? { devOnly: true } : {}) };
+  }
+}
+await dp.evaluate(P3_STAGE, { ctx: "blurred" });
+const truthLoads = await dp.evaluate(() => sessionStorage.getItem("pf-kb-loads"));
+const truthFile = { schema: 2, source: `Playwright WebKit ${b.version()}, Vite dev server (DEV)`, contexts: truth };
+const TRUTH_PATH = new URL("../docs/mobile/ipad-parity.desktop.json", import.meta.url);
+let committedTruth = null;
+try {
+  committedTruth = JSON.parse(readFileSync(TRUTH_PATH, "utf8"));
+} catch {
+  committedTruth = null;
+}
+if (process.env.PF_QA_PARITY_OUT && kbSelfOk && kbSelfDiscriminates && truthBroken.length === 0) {
+  writeFileSync(process.env.PF_QA_PARITY_OUT, JSON.stringify(truthFile, null, 1) + "\n");
+  console.log(`qa: wrote the desktop page's truth to ${process.env.PF_QA_PARITY_OUT}`);
+}
+const truthSame = !!committedTruth && JSON.stringify(committedTruth.contexts) === JSON.stringify(truth);
+const truthUncompared = Object.fromEntries(Object.entries(truth).map(([c, m]) => [c, Object.entries(m).filter(([, v]) => !v.compared && !v.devOnly).map(([k, v]) => `${k}(${JSON.stringify(v.pwKey)})`)]));
+const editTruthChecks = [
+  ["20: the logger reads App's preventDefault — ⌘= in a row and ⌘[ blurred log prevented (the self-check, run before anything is judged or written)", kbSelfOk],
+  ["20: …and the old shape (window bubble, registered first, read at once) logs NOT prevented for the same two presses: the self-check discriminates (M3.27)", kbSelfDiscriminates],
+  ["20: the self-check's own contexts held (a staged leaf focused at 3; blurred)", p3ContextHeld(kbSelf.editorCtx, "editor") && p3ContextHeld(kbSelf.blurredCtx, "blurred")],
+  [`20: every fixture played natively on the desktop page equals its \`expect\` (${fixtureRuns.length})`, fixtureRuns.length > 0 && fixtureRuns.every((r) => r.ok)],
+  ["20: every press started from its context's staged state (the active element, no selection, not drilled, `abc` at 3)", truthBroken.length === 0 && truthHeld.editor === TRUTH_CTX.editor.length && truthHeld.blurred === TRUTH_CTX.blurred.length && truthHeld.sheet === TRUTH_CTX.sheet.length],
+  ["20: no press navigated the desktop page away (it loaded once)", truthLoads === "1"],
+  ["20: every sent, non-reserved signature reached the logger in each context", Object.values(truth).every((m) => Object.values(m).every((v) => v.prevented !== null))],
+  ["20: the desktop page's truth equals the committed docs/mobile/ipad-parity.desktop.json (re-generate it with PF_QA_PARITY_OUT on a deliberate desktop change)", truthSame],
+];
+
+await kbm.close();
+await dp.close();
+
 // ---- Report ------------------------------------------------------------------
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
 const distinct = (xs) => new Set(xs.filter((v) => v != null)).size;
@@ -7668,6 +9371,9 @@ const checks = [
   ...gestureChecks,
   ...twoChecks,
   ...confirmChecks,
+  ...kbChecks,
+  ...styleChecks,
+  ...editTruthChecks,
   ["no page errors", errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -7722,6 +9428,11 @@ console.log("conflict:", JSON.stringify({ kIndicator, kOpen, kPads, kInsets, kRe
 console.log("gesture :", JSON.stringify(gesture.log));
 console.log("confirm :", JSON.stringify({ cqClear, cqImport, cqDelete, cqNative }));
 console.log("two win :", JSON.stringify({ twoBefore, twoAfterDisc, twoAfterBack, twoStoredStages, twoAfterStale, twoWidths, twoAfterClose, migShut, migStored }));
+console.log("kb self:", JSON.stringify(kbSelf));
+console.log("traits  :", JSON.stringify({ mobile: traitsMobile, desktop: traitsDesktop }));
+console.log("style   :", JSON.stringify(styleRuns));
+console.log("fixtures:", JSON.stringify(fixtureRuns.filter((r) => !r.ok)), `${fixtureRuns.filter((r) => r.ok).length}/${fixtureRuns.length} ok`);
+console.log("truth   :", JSON.stringify({ held: truthHeld, broken: truthBroken.slice(0, 3), uncompared: truthUncompared }));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

@@ -17,6 +17,9 @@
 import { create } from "zustand";
 import { spikeLog } from "./log";
 import { MATRIX, type MatrixRow } from "./matrix";
+import { bridgedVia, isNativePinchPayload } from "../lib/nativeInput";
+import { onNativePinch } from "../lib/api";
+import { caps } from "../lib/platform";
 
 /** Modifier+code signature: the identity a key has whatever layout or Option rewrite
  * does to `e.key` (⌥⇧F types "Ï" on a Mac). */
@@ -137,7 +140,7 @@ export function keyTrace(
   };
 }
 
-function describe(t: EventTarget | null): string {
+export function describe(t: EventTarget | null): string {
   if (!(t instanceof Element)) return t === window ? "window" : "?";
   if (t.closest("[data-private]")) return PRIVATE;
   if (t instanceof HTMLElement && t.isContentEditable) return "editor";
@@ -154,6 +157,34 @@ function stampOf(e: Event): number {
 }
 
 const TYPOGRAPHIC = /[‘’“”–—…]/;
+
+/** What a keydown's log line holds, read after the whole dispatch (`prevented`). A PRIVATE
+ * target keeps no signature, key, code or matrix row — and no `trusted` / `via` either (Phase 3's
+ * fields), which would say what reached the pairing field and how. */
+export function keydownRecord(
+  e: Pick<KeyboardEvent, "key" | "code" | "keyCode" | "repeat" | "isComposing" | "defaultPrevented" | "isTrusted">,
+  sig: string,
+  target: string,
+  rows: MatrixRow[] | null,
+): Record<string, unknown> {
+  const priv = target === PRIVATE;
+  return {
+    sig: priv ? MASKED : sig,
+    key: priv ? MASKED : e.key,
+    code: priv ? undefined : e.code,
+    keyCode: priv ? undefined : e.keyCode,
+    repeat: e.repeat,
+    composing: e.isComposing,
+    prevented: e.defaultPrevented,
+    target,
+    matrix: rows ? rows.map((r) => r.id) : null,
+    // Phase 3: whether the key came from the keyboard (trusted) or was dispatched by the page,
+    // and by which route (`bridgedVia`: native, synthetic, or the bridge's menu / action / undo,
+    // and the page's own history / input) — omitted for a private target, like its signature.
+    trusted: priv ? undefined : e.isTrusted,
+    via: priv ? undefined : bridgedVia(e),
+  };
+}
 
 /** What a tap may be aimed at in the Phase 8 simulator check (`scripts/sim-sync-check.sh`),
  * most specific first: a pointerdown names the first of these its target lies inside, so
@@ -246,17 +277,7 @@ export function installRecorder() {
     const rows = trace.rows;
     // Read after the whole dispatch: whether the page acted on it.
     setTimeout(() => {
-      spikeLog("keydown", {
-        sig: priv ? MASKED : sig,
-        key: priv ? MASKED : e.key,
-        code: priv ? undefined : e.code,
-        keyCode: priv ? undefined : e.keyCode,
-        repeat: e.repeat,
-        composing: e.isComposing,
-        prevented: e.defaultPrevented,
-        target,
-        matrix: rows ? rows.map((r) => r.id) : null,
-      });
+      spikeLog("keydown", keydownRecord(e, sig, target, rows));
       if (!rows) return;
       const cur = useRecorder.getState().arrivals[sig];
       useRecorder.setState((s) => ({
@@ -318,6 +339,12 @@ export function installRecorder() {
     spikeLog(ev, { inputType: ie.inputType, data, target: sample.target, substituted });
   };
   on("beforeinput", input("beforeinput"));
+  // Phase 3: whether the page took a beforeinput over — read after the whole dispatch, as a
+  // keydown's `prevented` is (so gate 3's recorded pass shows an edit menu's Bold claimed).
+  on("beforeinput", (e) => {
+    const inputType = (e as InputEvent).inputType;
+    setTimeout(() => spikeLog("beforeinput-done", { inputType, prevented: e.defaultPrevented }), 0);
+  });
   on("input", input("input"));
   on("compositionstart", input("compositionstart"));
   on("compositionupdate", input("compositionupdate"));
@@ -471,6 +498,23 @@ export function installRecorder() {
     };
     window.addEventListener(g, fn, { capture: true, passive: true });
     cleanups.push(() => window.removeEventListener(g, fn, { capture: true }));
+  }
+  // Phase 3.1: the trackpad pinch from the native recognizer (`input://pinch`, mobile only) —
+  // its start, its end, and its first change and every fifth after with the scale, so gate 3's
+  // recorded pass can show a pinch without a record per frame.
+  if (caps.nativePinch) {
+    let changes = 0;
+    const un = onNativePinch((p) => {
+      if (!isNativePinchPayload(p)) return;
+      if (p.phase === "change") {
+        changes += 1;
+        if (changes % 5 === 1) spikeLog("pinch", { phase: p.phase, scale: p.scale, n: changes });
+        return;
+      }
+      if (p.phase === "start") changes = 0;
+      spikeLog("pinch", { phase: p.phase, ...(p.phase === "end" ? { changes } : {}) });
+    });
+    cleanups.push(() => void un.then((f) => f()));
   }
 
   const sizes = () => {

@@ -70,6 +70,31 @@ export const caps: Readonly<{
   drawnGear: boolean;
   /** `<html data-pointer>` follows the last press's pointer kind. */
   pointerWatch: boolean;
+  /** The text surfaces carry the iOS keyboard's traits — smart punctuation, autocorrect,
+   * auto-capitalisation and inline predictions off (`lib/textTraits.ts`, Phase 3.2). */
+  keyboardTraits: boolean;
+  /** The page takes native code's `input://key` (a View command, an edit action, UIKit's undo)
+   * as one synthetic keydown, and claims the View commands' trusted keys (`lib/nativeInput.ts`,
+   * Phase 3.1). */
+  nativeKeyBridge: boolean;
+  /** The page takes native code's `input://pinch` (the trackpad pinch, which iPadOS hands no
+   * `gesture*` event, Phase 3.1), and every pinch route — that one and WebKit's finger
+   * `gesture*` — stands down behind a question and closes an open in-app menu, as a key does. */
+  nativePinch: boolean;
+  /** The two controlled editors (a row's text and the template body) claim the keyless edits
+   * iPadOS sends as `beforeinput` — the edit menu's Bold / Italic / Underline, its other formats
+   * and lists, WebKit's own undo, a paragraph, a dictated newline — and route each through the
+   * app's own code (`lib/mobileInput.ts`, Phase 3.3). */
+  editCommandClaims: boolean;
+  /** ⌥⌫ / ⌃⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦ do what the Mac's do — a word (`macWordRange`, AppKit's word), back
+   * to the visual line's start (WebCore's `modify(…, "lineboundary")`, read back), or for ⌘⌦
+   * nothing — removed as each editor's own model splice, never `execCommand("delete")`, where
+   * iPadOS deletes one character or nothing (`lib/editKeys.ts`, Phase 3.3). */
+  modifiedDeleteClaims: boolean;
+  /** The template sheet's NAME field keeps a model history (`TextHistory`) for its ⌘Z / ⇧⌘Z
+   * instead of `execCommand("undo")`: on iOS WebKit's undo is UIKit's undo manager, which the
+   * page's bridge turns back into a ⌘Z — an endless loop (Phase 3.3). */
+  nameFieldHistory: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -86,6 +111,12 @@ export const caps: Readonly<{
   layoutViewportHeight: mobile,
   drawnGear: mobile,
   pointerWatch: mobile,
+  keyboardTraits: mobile,
+  nativeKeyBridge: mobile,
+  nativePinch: mobile,
+  editCommandClaims: mobile,
+  modifiedDeleteClaims: mobile,
+  nameFieldHistory: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

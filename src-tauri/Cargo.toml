@@ -67,8 +67,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 
 # iOS only: make the WKWebView the hardware keyboard's first responder once the page has
 # loaded (see `platform::ios::keyboard_focus` in src/platform/ios.rs); the iOS Keychain (`ios_keychain.rs`, raw
-# SecItem over CoreFoundation); the app-data directory kept out of backups. All already in
-# the tree via tauri (core-foundation-sys through iana-time-zone), so nothing new is fetched.
+# SecItem over CoreFoundation); the app-data directory kept out of backups; Phase 3's undo manager
+# (`platform/ios_input.rs` `PFUndoManager`, an `NSUndoManager` subclass, and the cap on WebKit's
+# own internal manager — `NSUndoManager`). All already in the tree via tauri (core-foundation-sys
+# through iana-time-zone), so nothing new is fetched.
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.6"
 core-foundation-sys = "0.8"
@@ -81,6 +83,7 @@ objc2-foundation = { version = "0.3", features = [
   "NSOperation",
   "NSArray",
   "NSDictionary",
+  "NSUndoManager",
   "block2",
 ] }
 # The sync triggers (`ios_sync.rs`, Phase 8.4): UIApplication's lifecycle notifications and
@@ -89,7 +92,14 @@ objc2-foundation = { version = "0.3", features = [
 # iPadOS 26 main menu (`platform/ios.rs`, Phase 2.3 — its configuration, builder, menus and
 # actions, likewise named); the window controls' measurement (`platform/ios.rs`, Phase 2.4 —
 # a view's safe area and the corner-adapted layout regions, in UIEdgeInsets of CGFloat,
-# likewise named). In the tree through tao.
+# likewise named). Phase 3 (the keyboard): the debug build's dump of the built main menu's
+# key commands (`platform/ios.rs` `trace_menu_keys`) reads each `UIKeyCommand`'s input,
+# flags, action and title (`UIKeyCommand`, `UIMenuLeaf`); the View commands (`view_commands`,
+# key commands that repeat while held) and the debug action hook, which sends one UIKit action
+# through the responder chain (`UIApplication sendAction:to:from:forEvent:`, `UIEvent`); the
+# trackpad pinch (`ios_input.rs`: a `UIPinchGestureRecognizer` on the web view's superview,
+# taking only transform events — `UIGestureRecognizer`, `UIPinchGestureRecognizer`, `UIEvent`). In
+# the tree through tao.
 objc2-ui-kit = { version = "0.3", features = [
   "UIApplication",
   "UIResponder",
@@ -102,6 +112,11 @@ objc2-ui-kit = { version = "0.3", features = [
   "UIMenuElement",
   "UIAction",
   "UICommand",
+  "UIKeyCommand",
+  "UIMenuLeaf",
+  "UIEvent",
+  "UIGestureRecognizer",
+  "UIPinchGestureRecognizer",
   "UIImage",
   "UIView",
   "UIViewLayoutRegion",

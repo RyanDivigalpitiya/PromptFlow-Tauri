@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { keyTrace, menuItemIndex } from "./recorder";
+import { keydownRecord, keyTrace, MASKED, menuItemIndex, sigOf } from "./recorder";
+import { MATRIX } from "./matrix";
+import { dispatchKey, keySig, UNDO_KEY } from "../lib/nativeInput";
 
 describe("keyTrace", () => {
   it("counts an ordinary key under its signature and names the matrix rows it hit", () => {
@@ -25,6 +27,51 @@ describe("keyTrace", () => {
       expect(t.seen).toEqual(before);
       expect(t.rows).toBeNull();
     }
+  });
+});
+
+describe("keydownRecord (Phase 3's `trusted` and `via`)", () => {
+  const ev = { key: "v", code: "KeyV", keyCode: 86, repeat: false, isComposing: false, defaultPrevented: false, isTrusted: true };
+  it("says whether the key was the keyboard's and by which route", () => {
+    expect(keydownRecord(ev, "⌘KeyV", "editor", null)).toMatchObject({ sig: "⌘KeyV", trusted: true, via: "native" });
+    expect(keydownRecord({ ...ev, isTrusted: false }, "⌘KeyV", "body", null)).toMatchObject({ trusted: false, via: "synthetic" });
+  });
+  it("keeps neither of them — nor the signature, key or code — for a key at a private target", () => {
+    const r = keydownRecord(ev, "⌘KeyV", "private", null);
+    expect(r.sig).toBe(MASKED);
+    expect(r.key).toBe(MASKED);
+    for (const k of ["code", "keyCode", "trusted", "via"]) expect(r[k], k).toBeUndefined();
+    expect(JSON.parse(JSON.stringify(r))).not.toHaveProperty("via");
+  });
+});
+
+describe("the bridge's routes in the record (Phase 3.1)", () => {
+  it("names a bridged keydown by the route that dispatched it, and keeps it from a private target", () => {
+    document.body.innerHTML = "";
+    let got: Record<string, unknown> | null = null;
+    let priv: Record<string, unknown> | null = null;
+    const on = (e: Event) => {
+      const k = e as KeyboardEvent;
+      got = keydownRecord(k, keySig(k), "body", null);
+      priv = keydownRecord(k, keySig(k), "private", null);
+    };
+    window.addEventListener("keydown", on);
+    dispatchKey(UNDO_KEY, "undo");
+    window.removeEventListener("keydown", on);
+    expect(got).toMatchObject({ sig: "⌘KeyZ", via: "undo" });
+    expect(got!.trusted).not.toBe(true); // untrusted (happy-dom leaves isTrusted undefined; WebKit says false)
+    expect(priv).not.toHaveProperty("via", "undo");
+    expect(priv!.via).toBeUndefined();
+  });
+
+  it("keySig (lib/nativeInput.ts) is the recorder's signature on every matrix row", () => {
+    for (const r of MATRIX) {
+      const e = { code: r.code, key: r.key, metaKey: r.meta, ctrlKey: r.ctrl, altKey: r.alt, shiftKey: r.shift };
+      expect(keySig(e), r.id).toBe(sigOf(r.code, r));
+    }
+    // …and the recorder's fallback to the key when iOS reports no code.
+    expect(keySig({ code: "Unidentified", key: "Delete", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false })).toBe("Delete");
+    expect(keySig({ code: "", key: "q", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })).toBe("⌘q");
   });
 });
 

@@ -55,6 +55,12 @@ targets:
         # One scene only — the mobile app has one resizable window (plan D5).
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+        # A trackpad pinch reaches the app as ONE transform event, never two touches (Phase 3.1:
+        # the native pinch recognizer takes only those, platform/ios_input.rs; Phase 10's pointer
+        # path assumes indirect input too). UIKit 26.5 already answers YES for an app linked on
+        # iOS 17 or later with no key; stated here so a later SDK's default cannot change the
+        # route (lib.rs `the_trackpad_pinch_is_a_transform_event`).
+        UIApplicationSupportsIndirectInputEvents: true
         UIRequiredDeviceCapabilities: [arm64, metal]
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

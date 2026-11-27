@@ -214,7 +214,18 @@ function isSentinel(n: Node): boolean {
  * no-text case is the same placeholder in a fully emptied editor, and skipping it is
  * what keeps a just-emptied node counting as empty (so Backspace still deletes it). A
  * <br> that carries a newline of its OWN — text dropped into the editor, the one
- * insertion path we don't intercept — still serializes as "\n". */
+ * insertion path we don't intercept — still serializes as "\n".
+ *
+ * One more placeholder, told apart by shape: when a keyless insertion with a space in it
+ * replaces the WHOLE text (iPadOS's Text Replacement fires over the whole `omw`; an IME
+ * commit or any insertText over a whole-row selection on either platform), WebKit removes
+ * the run spans and leaves the bare text straight under the editor with its placeholder
+ * after it — `On my way!<br>`, measured at the `input` event on the desktop page and the
+ * mobile one. Counted, it stored "On my way!\n": a blank line that rendered, persisted and
+ * synced (review R9). A final <br> after text draws no line of its own (measured: as tall
+ * as the text alone), and buildRunDom
+ * never leaves text outside a span, so a final <br> straight under the editor right after
+ * a bare text node is zero-width too; `<span>hello</span><br>` still counts. */
 function zeroWidthBrs(el: HTMLElement): Set<Node> {
   const parts: { node: Node; br: boolean; text: string }[] = [];
   const walk = (n: Node) => {
@@ -264,6 +275,12 @@ function zeroWidthBrs(el: HTMLElement): Set<Node> {
       .map((p) => p.text)
       .join("");
     if (before === "" || before.endsWith("\n")) zero.add(parts[i].node);
+    else {
+      let k = i - 1;
+      while (k >= 0 && (zero.has(parts[k].node) || parts[k].text === "")) k--;
+      const prev = k >= 0 ? parts[k] : null;
+      if (prev && !prev.br && prev.node.parentNode === el && parts[i].node.parentNode === el) zero.add(parts[i].node);
+    }
   }
   return zero;
 }
@@ -281,6 +298,28 @@ export function serializeEditor(el: HTMLElement): string {
   };
   el.childNodes.forEach(walk);
   return out;
+}
+
+/** Where the editor's text nodes and its counted <br>s begin, as serialized-text offsets (0
+ * first): the pieces WebKit's text iterators hand on one at a time — a formatting run, a markdown
+ * line, a line break (lib/editKeys.ts, `appKitWord`). */
+export function textRuns(el: HTMLElement): number[] {
+  const zero = zeroWidthBrs(el);
+  const out = new Set<number>([0]);
+  let total = 0;
+  const walk = (n: Node) => {
+    if (n.nodeType === Node.TEXT_NODE) {
+      out.add(total);
+      total += (n.nodeValue ?? "").length;
+    } else if (n.nodeName === "BR") {
+      if (zero.has(n)) return;
+      out.add(total);
+      total += 1;
+      out.add(total);
+    } else n.childNodes.forEach(walk);
+  };
+  el.childNodes.forEach(walk);
+  return [...out].sort((a, b) => a - b);
 }
 
 function offsetOfPoint(

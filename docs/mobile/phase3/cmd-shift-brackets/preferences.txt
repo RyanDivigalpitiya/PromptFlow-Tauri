@@ -1,0 +1,36 @@
+R10's probe, 2026-11-26: one debug simulator build of 166851a (this branch before the fix; never committed) whose main-menu preferences came from a launch variable (tf = textFormattingPreference, ns = newScenePreference, fi = findingPreference, do = documentPreference, each set Removed; HEAD sets all four), and whose `a-` variants added ⌘⇧[ / ⌘⇧] to the View group as shown key commands, as hidden ones, or as a UICommandAlternate on Back / Forward. Same simulator and runtime as bisect.txt; a throwaway demo-seeded store; blurred = ⇧F11, editor = ⇧F12, sheet = F7, then cmd+shift+[ and cmd+shift+] once each. Each line: the BracketLeft / BracketRight keydowns the page recorded, with its key, whether the page prevented it, and its route.
+
+noconfig: no setBuildConfiguration call  [prefs='(no configuration set)'; built menu key commands=None]
+    blurred  ⌘⇧BracketLeft key='[' prevented via native; ⌘⇧BracketRight key=']' prevented via native
+    editor   nothing arrived (0x)
+noprefs: a configuration with NO group removed  [prefs=''; built menu key commands=26]
+    blurred  ⌘⇧BracketLeft key='[' prevented via native; ⌘⇧BracketRight key=']' prevented via native
+    editor   nothing arrived (0x)
+p-tf: text formatting removed, alone  [prefs='tf'; built menu key commands=18]
+    blurred  nothing arrived (0x)
+    editor   nothing arrived (0x)
+p-ns: new scene removed, alone  [prefs='ns'; built menu key commands=25]
+    blurred  ⌘⇧BracketLeft key='[' prevented via native; ⌘⇧BracketRight key=']' prevented via native
+    editor   nothing arrived (0x)
+p-fi: finding removed, alone  [prefs='fi'; built menu key commands=21]
+    blurred  ⌘⇧BracketLeft key='[' prevented via native; ⌘⇧BracketRight key=']' prevented via native
+    editor   nothing arrived (0x)
+p-do: document removed, alone  [prefs='do'; built menu key commands=25]
+    blurred  ⌘⇧BracketLeft key='[' prevented via native; ⌘⇧BracketRight key=']' prevented via native
+    editor   nothing arrived (0x)
+a-visible: HEAD's four removed + ⌘⇧[ / ⌘⇧] as SHOWN key commands  [prefs='tf,ns,fi,do'; built menu key commands=23]
+    blurred  ⌘⇧BracketLeft key='[' prevented via menu; ⌘⇧BracketRight key=']' prevented via menu
+    editor   ⌘⇧BracketLeft key='[' prevented via menu; ⌘⇧BracketRight key=']' prevented via menu
+    sheet    ⌘⇧BracketLeft key='[' not prevented via menu; ⌘⇧BracketRight key=']' not prevented via menu
+a-hidden: HEAD's four removed + ⌘⇧[ / ⌘⇧] as HIDDEN key commands  [prefs='tf,ns,fi,do'; built menu key commands=23]
+    blurred  ⌘⇧BracketLeft key='[' prevented via menu; ⌘⇧BracketRight key=']' prevented via menu
+    editor   ⌘⇧BracketLeft key='[' prevented via menu; ⌘⇧BracketRight key=']' prevented via menu
+    sheet    ⌘⇧BracketLeft key='[' not prevented via menu; ⌘⇧BracketRight key=']' not prevented via menu
+a-alt1: HEAD's four removed + a UICommandAlternate (⇧) on Back / Forward  [prefs='tf,ns,fi,do'; built menu key commands=21]
+    blurred  ⌘BracketLeft key='[' prevented via menu; ⌘BracketRight key=']' prevented via menu
+    editor   ⌘BracketLeft key='[' prevented via menu; ⌘BracketRight key=']' prevented via menu
+    sheet    ⌘BracketLeft key='[' not prevented via menu; ⌘BracketRight key=']' not prevented via menu
+a-alt2: HEAD's four removed + a UICommandAlternate (⌘⇧) on Back / Forward  [prefs='tf,ns,fi,do'; built menu key commands=21]
+    blurred  ⌘BracketLeft key='[' prevented via menu; ⌘BracketRight key=']' prevented via menu
+    editor   ⌘BracketLeft key='[' prevented via menu; ⌘BracketRight key=']' prevented via menu
+    sheet    ⌘BracketLeft key='[' not prevented via menu; ⌘BracketRight key=']' not prevented via menu

@@ -19,6 +19,7 @@ import {
 import { resolveKey, type EditorKey } from "../lib/keys";
 import { Theme } from "../lib/layout";
 import { deleteKind, deleteRange } from "../lib/deleteRange";
+import { claimControlDelete, deleteClaimFor, editableDeleteRange, placeCaretAfterDelete } from "../lib/editKeys";
 import {
   bulletAtCaret,
   hasMarkdown,
@@ -36,6 +37,8 @@ import {
   type RunSegment,
   type StyleSet,
 } from "../lib/runs";
+import { useEditCommandClaims, type EditClaimOps, type StyleWhich } from "../lib/mobileInput";
+import { MOBILE_TEXT_TRAITS } from "../lib/textTraits";
 import type { NodeRec } from "../lib/types";
 import { applyWrap, wrapAction } from "../lib/wrap";
 import {
@@ -215,8 +218,9 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
   const localBold = useRef<number[]>([]);
   const localItalic = useRef<number[]>([]);
   const localUnderline = useRef<number[]>([]);
-  /** Caret to restore after the next run-DOM rebuild. */
-  const caretReq = useRef<{ start: number; end: number } | null>(null);
+  /** Caret to restore after the next run-DOM rebuild; `snap`: a claimed delete's, moved on to the
+   * page's next caret position when it is none (lib/editKeys.ts, `placeCaretAfterDelete`). */
+  const caretReq = useRef<{ start: number; end: number; snap?: boolean } | null>(null);
   const composing = useRef(false);
 
   const focusEpoch = useWindowState((s) => (p.isFocused ? s.focusEpoch : 0));
@@ -325,6 +329,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       if (!cur || cur.start !== req.start || cur.end !== req.end) {
         setSelectionOffsets(el, req.start, req.end);
       }
+      if (req.snap && req.start === req.end) placeCaretAfterDelete(el, value, req.start);
       caretReq.current = null;
     }
   }, [p.isFocused, value, styleEpoch, md]);
@@ -346,6 +351,14 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     setSelectionOffsets(el, at);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.isFocused, focusEpoch]);
+
+  // Mobile only (`caps.editCommandClaims`): the keyless edits iPadOS sends as `beforeinput` — the
+  // edit menu's Bold / Italic / Underline, its other formats and lists, WebKit's own undo, a
+  // paragraph, a dictated newline — are claimed while this row is the live editor and run this
+  // component's own code (lib/mobileInput.ts). `editOps` is refreshed below on every render, so the
+  // claim always runs the current render's `toggleStyle` and `insertText`.
+  const editOps = useRef<EditClaimOps | null>(null);
+  useEditCommandClaims(edRef, p.isFocused, editOps);
 
   if (!rec) return null;
 
@@ -372,12 +385,12 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
 
   /** Adopt an edited text: adjust every style run across the splice, then render,
    * restore the caret, and persist. */
-  const commitText = (next: string, caretStart: number, caretEnd = caretStart) => {
+  const commitText = (next: string, caretStart: number, caretEnd = caretStart, snap = false) => {
     const prev = local ?? rec.text;
     localBold.current = adjustRangesForEdit(localBold.current, prev, next);
     localItalic.current = adjustRangesForEdit(localItalic.current, prev, next);
     localUnderline.current = adjustRangesForEdit(localUnderline.current, prev, next);
-    caretReq.current = { start: caretStart, end: caretEnd };
+    caretReq.current = { start: caretStart, end: caretEnd, snap };
     setLocal(next);
     setStyleEpoch((v) => v + 1);
     send(next);
@@ -406,6 +419,29 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     const next = value.slice(0, sel.start) + ins + value.slice(sel.end);
     commitText(next, sel.start + ins.length);
   };
+
+  /** ⌘B / ⌘I / ⌘U over [selStart, selEnd): the style's runs toggled there, the selection kept,
+   * the text re-sent with its runs. The keydown's path — and, on mobile, the edit menu's Bold /
+   * Italic / Underline, which arrive as `formatBold` / `formatItalic` / `formatUnderline`. */
+  const toggleStyle = (which: StyleWhich, selStart: number, selEnd: number) => {
+    const runs = which === "bold" ? localBold : which === "italic" ? localItalic : localUnderline;
+    runs.current = toggleBold(runs.current, value.length, selStart, selEnd);
+    caretReq.current = { start: selStart, end: selEnd };
+    setStyleEpoch((v) => v + 1);
+    send(value);
+  };
+
+  // Only the live editor's: a static row (thousands of them) attaches no claim.
+  if (p.isFocused)
+    editOps.current = {
+      style: (which) => {
+        const el = edRef.current;
+        const sel = (el && selectionOffsets(el)) ?? { start: value.length, end: value.length };
+        toggleStyle(which, sel.start, sel.end);
+      },
+      insertModel: insertText,
+      composing,
+    };
 
   const selectedRaw = (): string => {
     const el = edRef.current;
@@ -486,26 +522,17 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     if (meta && !e.altKey && !e.ctrlKey) {
       if (!e.shiftKey && (e.key === "b" || e.key === "B")) {
         e.preventDefault();
-        localBold.current = toggleBold(localBold.current, value.length, selStart, selEnd);
-        caretReq.current = { start: selStart, end: selEnd };
-        setStyleEpoch((v) => v + 1);
-        send(value);
+        toggleStyle("bold", selStart, selEnd);
         return;
       }
       if (!e.shiftKey && (e.key === "i" || e.key === "I")) {
         e.preventDefault();
-        localItalic.current = toggleBold(localItalic.current, value.length, selStart, selEnd);
-        caretReq.current = { start: selStart, end: selEnd };
-        setStyleEpoch((v) => v + 1);
-        send(value);
+        toggleStyle("italic", selStart, selEnd);
         return;
       }
       if (!e.shiftKey && (e.key === "u" || e.key === "U")) {
         e.preventDefault();
-        localUnderline.current = toggleBold(localUnderline.current, value.length, selStart, selEnd);
-        caretReq.current = { start: selStart, end: selEnd };
-        setStyleEpoch((v) => v + 1);
-        send(value);
+        toggleStyle("underline", selStart, selEnd);
         return;
       }
       if (e.shiftKey && (e.key === "c" || e.key === "C")) {
@@ -615,6 +642,19 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       }
     }
 
+    // Mobile only: ⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦ remove the Mac's range — its word, or to the visual line's
+    // edge as WebCore lays it out — as a model splice (lib/editKeys.ts); iPadOS deletes one
+    // character, or nothing. After the markdown block, so a delete across a line stays that
+    // block's; an EMPTY text is left to resolveKey's deleteEmpty below (its key map ignores
+    // modifiers), as on the Mac.
+    const del = deleteClaimFor(e.nativeEvent, value);
+    if (del) {
+      e.preventDefault();
+      const r = editableDeleteRange(del, el, value, selStart, selEnd);
+      if (r.from !== r.to) commitText(value.slice(0, r.from) + value.slice(r.to), r.from, r.from, true);
+      return;
+    }
+
     let key: EditorKey = "other";
     if (e.key === "Enter") key = "enter";
     else if (e.key === "Tab") key = e.shiftKey ? "backtab" : "tab";
@@ -718,6 +758,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
         className="node-text-wrap node-editor"
         style={wrapperStyle(rec, p.highlightColor)}
         contentEditable
+        {...MOBILE_TEXT_TRAITS}
         onInput={onInput}
         onKeyDown={onKeyDown}
         onBlur={onBlur}
@@ -755,6 +796,8 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
         // from the app's WebContinuousSpellCheckingEnabled default with a bare
         // boolForKey:, and we never set it, so absent ⇒ NO. Smart quotes/dashes DO
         // ride along on this gate — they are turned off in macos_defaults.rs.
+        // …on the desktop. On iOS, `MOBILE_TEXT_TRAITS` sets it, because there the iOS
+        // keyboard, not WebCore's TextChecker, owns substitution (lib/textTraits.ts).
       />
     );
   }
@@ -852,11 +895,15 @@ export const NoteEditor = memo(function NoteEditor(p: {
           className="node-textarea note-textarea"
           value={value}
           rows={1}
+          {...MOBILE_TEXT_TRAITS}
           onChange={(e) => {
             setLocal(e.target.value);
             void api.setNote(p.nodeId, e.target.value);
           }}
           onKeyDown={(e) => {
+            // Mobile only: the Mac's ⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦ (lib/editKeys.ts). A textarea has no IME
+            // guard of its own; the claim stands down while composing.
+            if (claimControlDelete(e, e.currentTarget)) return;
             const s = useWindowState.getState();
             if (
               e.key === "Escape" ||
@@ -871,7 +918,9 @@ export const NoteEditor = memo(function NoteEditor(p: {
             if (s.focusId === p.nodeId && s.focusField === "note") s.clearFocus();
           }}
           // Same gate as the main editor above — spellCheck={false} would disable
-          // macOS Text Replacement in notes too. This <textarea> is React-
+          // macOS Text Replacement in notes too — on the desktop. On iOS,
+          // `MOBILE_TEXT_TRAITS` sets it, because there the iOS keyboard, not WebCore's
+          // TextChecker, owns substitution. This <textarea> is React-
           // controlled, and React skips writing .value when it already matches, so
           // unlike the contenteditable its DOM survives the input dispatch on its
           // own and needs no domMatchesRuns equivalent.

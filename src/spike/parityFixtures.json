@@ -1,0 +1,1535 @@
+{
+  "_doc": "Phase 3's fixtures (design-p3 §9.3). Every `expect` is the DESKTOP page's result, measured by qa's section 20 (Playwright WebKit's mac editing commands) — never the iPad's. F4 stages the fixtures that are not `qaOnly` in file order; F3 sends `actionSteps` in order. `keys` is a simkeys step — a combination (several, space-separated, pressed in turn) or `text:` typed key by key; null for a fixture that is only staged (the actions, history and caret steps act on it). `informational` rows are recorded, never judged. Measured by qa at C1: two of the spec's guesses were the desktop's own — `del-md-cross` (⌥⌫ across the newline in a markdown prompt: the model path takes the word AND the newline, `- - two`@2) and `del-softwrap` (⌘⌫ stops at the visual line start at qa's 1024-px width) — and the desktop's values are written in. `expectClipboard` is what the page wrote to the clipboard (⇧⌘C's markdown), measured on the desktop page by qa. `acceptMobile` is a second result the simulator also accepts for a typing row: the iPad's Text Replacement (Q2: kept), which the desktop page cannot fire — so `type-omw` is judged, and fails on the phantom trailing newline the serializer used to add (review R9). `caretInside` marks a fixture staged with its caret INSIDE a surrogate pair on purpose — a caret WebKit itself never shows (review R6, round 2): the Mac moves it to the next caret position before it deletes, and so must the claim.",
+  "fixtures": [
+    {
+      "id": "del-word",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world foo",
+      "caret": [
+        15,
+        15
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "hello world ",
+        "caret": [
+          12,
+          12
+        ]
+      }
+    },
+    {
+      "id": "del-line",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world foo",
+      "caret": [
+        15,
+        15
+      ],
+      "keys": "cmd+backspace",
+      "expect": {
+        "text": "",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "del-punct",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "foo, bar",
+      "caret": [
+        8,
+        8
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "foo, ",
+        "caret": [
+          5,
+          5
+        ]
+      }
+    },
+    {
+      "id": "del-hyphen",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "a-b c",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "a-b ",
+        "caret": [
+          4,
+          4
+        ]
+      }
+    },
+    {
+      "id": "del-accent",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "héllo wörld",
+      "caret": [
+        11,
+        11
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "héllo ",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-emoji",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "x 😀😀",
+      "caret": [
+        6,
+        6
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "x ",
+        "caret": [
+          2,
+          2
+        ]
+      }
+    },
+    {
+      "id": "del-range",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world",
+      "caret": [
+        0,
+        5
+      ],
+      "keys": "cmd+backspace",
+      "expect": {
+        "text": " world",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "del-prompt-line",
+      "group": "deletes",
+      "kind": "promptDraft",
+      "text": "line one\nline two",
+      "caret": [
+        17,
+        17
+      ],
+      "keys": "cmd+backspace",
+      "expect": {
+        "text": "line one\n",
+        "caret": [
+          9,
+          9
+        ]
+      }
+    },
+    {
+      "id": "del-md-inline",
+      "group": "deletes",
+      "kind": "promptDraft",
+      "text": "- one\n- two",
+      "caret": [
+        11,
+        11
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "- one\n- ",
+        "caret": [
+          8,
+          8
+        ]
+      }
+    },
+    {
+      "id": "del-md-cross",
+      "group": "deletes",
+      "kind": "promptDraft",
+      "text": "- one\n- two",
+      "caret": [
+        6,
+        6
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "- - two",
+        "caret": [
+          2,
+          2
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-ctrl-d",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "abc",
+      "caret": [
+        1,
+        1
+      ],
+      "keys": "ctrl+d",
+      "expect": {
+        "text": "ac",
+        "caret": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "id": "del-softwrap",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega",
+      "caret": [
+        247,
+        247
+      ],
+      "keys": "cmd+backspace",
+      "expect": {
+        "text": "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega alpha beta ",
+        "caret": [
+          135,
+          135
+        ]
+      },
+      "qaOnly": true
+    },
+    {
+      "id": "del-emoji-one",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "x 😀",
+      "caret": [
+        4,
+        4
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "del-emoji-thumb",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "Great job 👍",
+      "caret": [
+        12,
+        12
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "Great ",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-emoji-three",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "x 😀😀😀",
+      "caret": [
+        8,
+        8
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "x 😀",
+        "caret": [
+          4,
+          4
+        ]
+      }
+    },
+    {
+      "id": "del-skin-pair",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "x 👍🏽👍🏽",
+      "caret": [
+        10,
+        10
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "x 👍🏽",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-flags",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "x 🇯🇵🇺🇸",
+      "caret": [
+        10,
+        10
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "x 🇯🇵",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-tm",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "Brand™",
+      "caret": [
+        6,
+        6
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "Brand",
+        "caret": [
+          5,
+          5
+        ]
+      }
+    },
+    {
+      "id": "del-ja",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "日本語のテキスト",
+      "caret": [
+        8,
+        8
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "日本語の",
+        "caret": [
+          4,
+          4
+        ]
+      }
+    },
+    {
+      "id": "del-ja-kana",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "これはテストです",
+      "caret": [
+        8,
+        8
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "これはテスト",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-zh",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "我今天去商店买东西",
+      "caret": [
+        9,
+        9
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "我今天去商店",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-zh-short",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "中文测试文本",
+      "caret": [
+        6,
+        6
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "中文测试",
+        "caret": [
+          4,
+          4
+        ]
+      }
+    },
+    {
+      "id": "del-th",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "สวัสดีครับ",
+      "caret": [
+        10,
+        10
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "สวัสดี",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-ja",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "日本語のテキスト",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "のテキスト",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-emoji-pair",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "😀😀 x",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "😀 x",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-emoji-word",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "abc😀 x",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "😀 x",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-emoji-mid",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "x 😀😀 y",
+      "caret": [
+        1,
+        1
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "x😀 y",
+        "caret": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-word",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world foo",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "hello foo",
+        "caret": [
+          5,
+          5
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-punct",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "foo, bar",
+      "caret": [
+        3,
+        3
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "foo",
+        "caret": [
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-sel",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world",
+      "caret": [
+        0,
+        5
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": " world",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-md-inline",
+      "group": "deletes",
+      "kind": "promptDraft",
+      "text": "- one\n- two",
+      "caret": [
+        2,
+        2
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "- \n- two",
+        "caret": [
+          2,
+          2
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-md-cross",
+      "group": "deletes",
+      "kind": "promptDraft",
+      "text": "- one\n- two",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "- one",
+        "caret": [
+          5,
+          5
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-line",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world foo",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "cmd+delete",
+      "expect": {
+        "text": "hello world foo",
+        "caret": [
+          5,
+          5
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-line-sel",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world",
+      "caret": [
+        0,
+        5
+      ],
+      "keys": "cmd+delete",
+      "expect": {
+        "text": "hello world",
+        "caret": [
+          0,
+          5
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-line-end",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "line one\nline two",
+      "caret": [
+        8,
+        8
+      ],
+      "keys": "cmd+delete",
+      "expect": {
+        "text": "line one\nline two",
+        "caret": [
+          8,
+          8
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-line-md",
+      "group": "deletes",
+      "kind": "promptDraft",
+      "text": "- one\n- two",
+      "caret": [
+        3,
+        3
+      ],
+      "keys": "cmd+delete",
+      "expect": {
+        "text": "- one\n- two",
+        "caret": [
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "id": "del-fwd-line-md-end",
+      "group": "deletes",
+      "kind": "promptDraft",
+      "text": "- one\n- two",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "cmd+delete",
+      "expect": {
+        "text": "- one- two",
+        "caret": [
+          5,
+          5
+        ]
+      }
+    },
+    {
+      "id": "del-note-word",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world foo",
+      "caret": [
+        15,
+        15
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "hello world ",
+        "caret": [
+          12,
+          12
+        ]
+      },
+      "field": "note"
+    },
+    {
+      "id": "del-note-fwd-word",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world foo",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "hello foo",
+        "caret": [
+          5,
+          5
+        ]
+      },
+      "field": "note"
+    },
+    {
+      "id": "del-note-fwd-line",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world foo",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "cmd+delete",
+      "expect": {
+        "text": "hello world foo",
+        "caret": [
+          5,
+          5
+        ]
+      },
+      "field": "note"
+    },
+    {
+      "id": "del-ctrl-alt",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "hello world foo",
+      "caret": [
+        15,
+        15
+      ],
+      "keys": "ctrl+alt+backspace",
+      "expect": {
+        "text": "hello world ",
+        "caret": [
+          12,
+          12
+        ]
+      }
+    },
+    {
+      "id": "del-long-astral-fwd",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "𝐁𝐨𝐥𝐝 𝐭𝐢𝐭𝐥𝐞 then We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next re",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "𝐨𝐥𝐝 𝐭𝐢𝐭𝐥𝐞 then We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next re",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "del-long-nnbsp",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "Nous avons revu le budget de l’année avec toute l’équipe hier après-midi, dans la grande salle du deuxième étage, et après une longue discussion sur les priorités du trimestre et les dépenses de matériel, nous sommes arrivés à un accord : le total prévu s’élève à 1 234 567",
+      "caret": [
+        273,
+        273
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "Nous avons revu le budget de l’année avec toute l’équipe hier après-midi, dans la grande salle du deuxième étage, et après une longue discussion sur les priorités du trimestre et les dépenses de matériel, nous sommes arrivés à un accord : le total prévu s’élève à 1 234 ",
+        "caret": [
+          270,
+          270
+        ]
+      }
+    },
+    {
+      "id": "del-long-nnbsp-fwd",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "1 234 567 is the total we agreed on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next re",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": " 234 567 is the total we agreed on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next re",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "del-long-zh",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next re我今天去商店买东西",
+      "caret": [
+        305,
+        305
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next re我今天去商店西",
+        "caret": [
+          303,
+          303
+        ]
+      }
+    },
+    {
+      "id": "del-long-th",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next reสวัสดีครับ",
+      "caret": [
+        301,
+        301
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next reสดีครับ",
+        "caret": [
+          298,
+          298
+        ]
+      }
+    },
+    {
+      "id": "del-long-km",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next reសួស្តីពិភពលោក",
+      "caret": [
+        303,
+        303
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next reសួពិភពលោក",
+        "caret": [
+          299,
+          299
+        ]
+      }
+    },
+    {
+      "id": "del-long-lo",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next reພາສາລາວ",
+      "caret": [
+        301,
+        301
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next reພາລາວ",
+        "caret": [
+          299,
+          299
+        ]
+      }
+    },
+    {
+      "id": "del-my-kinzi",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "မင်္ဂလာပါ ကျေးဇူးတင်ပါတယ် ရန်ကုန်မြို့",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "မလာပါ ကျေးဇူးတင်ပါတယ် ရန်ကုန်မြို့",
+        "caret": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "id": "del-my-end",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "မင်္ဂလာပါ ကျေးဇူးတင်ပါတယ် ရန်ကုန်မြို့",
+      "caret": [
+        38,
+        38
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "မင်္ဂလာပါ ကျေးဇူးတင်ပါတယ် ရန်ကု",
+        "caret": [
+          31,
+          31
+        ]
+      }
+    },
+    {
+      "id": "del-my-fwd",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "မင်္ဂလာပါ ကျေးဇူးတင်ပါတယ် ရန်ကုန်မြို့",
+      "caret": [
+        10,
+        10
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "မင်္ဂလာပါ တယ် ရန်ကုန်မြို့",
+        "caret": [
+          10,
+          10
+        ]
+      }
+    },
+    {
+      "id": "del-pair-caret",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "🏃🏼 run",
+      "caret": [
+        1,
+        1
+      ],
+      "caretInside": true,
+      "keys": "alt+backspace",
+      "expect": {
+        "text": " run",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "del-md-runs",
+      "group": "deletes",
+      "kind": "promptDraft",
+      "text": "# Plan\nWe went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next relea\nx 1 234",
+      "caret": [
+        315,
+        315
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "# Plan\nWe went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next relea\nx ",
+        "caret": [
+          310,
+          310
+        ]
+      }
+    },
+    {
+      "id": "del-virama-fwd",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "महान्😀a end",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "महान्a end",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-virama-flag",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "महान्🇮🇳क end",
+      "caret": [
+        9,
+        9
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "महान्क end",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-virama-bn",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "ক্🇮🇳a end",
+      "caret": [
+        6,
+        6
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "ক্a end",
+        "caret": [
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "id": "del-virama-kn",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "ಕನ್ನಡ್123字 end",
+      "caret": [
+        6,
+        6
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "ಕನ್ನಡ್字 end",
+        "caret": [
+          7,
+          7
+        ]
+      }
+    },
+    {
+      "id": "del-note-virama",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "महान्😀a end",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "महान्a end",
+        "caret": [
+          6,
+          6
+        ]
+      },
+      "field": "note"
+    },
+    {
+      "id": "del-trailing-ls",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "one two",
+      "caret": [
+        7,
+        7
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "one ",
+        "caret": [
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "id": "del-trailing-ps",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "one two",
+      "caret": [
+        7,
+        7
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "one ",
+        "caret": [
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "id": "mv-word",
+      "group": "moves",
+      "kind": "bulletPoint",
+      "text": "one two three",
+      "caret": [
+        13,
+        13
+      ],
+      "keys": "alt+left",
+      "expect": {
+        "text": "one two three",
+        "caret": [
+          8,
+          8
+        ]
+      }
+    },
+    {
+      "id": "mv-line",
+      "group": "moves",
+      "kind": "bulletPoint",
+      "text": "one two three",
+      "caret": [
+        13,
+        13
+      ],
+      "keys": "cmd+left",
+      "expect": {
+        "text": "one two three",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "mv-word-extend",
+      "group": "moves",
+      "kind": "bulletPoint",
+      "text": "one two three",
+      "caret": [
+        13,
+        13
+      ],
+      "keys": "alt+shift+left",
+      "expect": {
+        "text": "one two three",
+        "caret": [
+          8,
+          13
+        ]
+      }
+    },
+    {
+      "id": "mv-top",
+      "group": "moves",
+      "kind": "bulletPoint",
+      "text": "a\nb",
+      "caret": [
+        3,
+        3
+      ],
+      "keys": "cmd+up",
+      "expect": {
+        "text": "a\nb",
+        "caret": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "type-smart",
+      "group": "typing",
+      "kind": "bulletPoint",
+      "text": "",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "text:\"hi\" it's -- ...",
+      "expect": {
+        "text": "\"hi\" it's -- ...",
+        "caret": [
+          16,
+          16
+        ]
+      }
+    },
+    {
+      "id": "type-teh",
+      "group": "typing",
+      "kind": "bulletPoint",
+      "text": "",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "text:teh ",
+      "expect": {
+        "text": "teh ",
+        "caret": [
+          4,
+          4
+        ]
+      }
+    },
+    {
+      "id": "type-a",
+      "group": "typing",
+      "kind": "bulletPoint",
+      "text": "",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "text:a",
+      "expect": {
+        "text": "a",
+        "caret": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "id": "type-double-space",
+      "group": "typing",
+      "kind": "bulletPoint",
+      "text": "",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "text:word  x",
+      "expect": {
+        "text": "word  x",
+        "caret": [
+          7,
+          7
+        ]
+      },
+      "informational": true
+    },
+    {
+      "id": "type-burst",
+      "group": "typing",
+      "kind": "bulletPoint",
+      "text": "",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "text:The quick brown fox jumps over 13 lazy dogs; then (maybe) 42 more: x=y+z! Is it? [yes] {no} <ok> @home #tag $5 %10 ^up &and *star _under |pipe ~tilde a/b\\c. Zebras 7 8 9 and QUICK words, done. more pl",
+      "expect": {
+        "text": "The quick brown fox jumps over 13 lazy dogs; then (maybe) 42 more: x=y+z! Is it? [yes] {no} <ok> @home #tag $5 %10 ^up &and *star _under |pipe ~tilde a/b\\c. Zebras 7 8 9 and QUICK words, done. more pl",
+        "caret": [
+          200,
+          200
+        ]
+      }
+    },
+    {
+      "id": "type-omw",
+      "group": "typing",
+      "kind": "bulletPoint",
+      "text": "",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "text:omw ",
+      "expect": {
+        "text": "omw ",
+        "caret": [
+          4,
+          4
+        ]
+      },
+      "acceptMobile": {
+        "text": "On my way! ",
+        "caret": [
+          11,
+          11
+        ]
+      }
+    },
+    {
+      "id": "type-math",
+      "group": "typing",
+      "kind": "bulletPoint",
+      "text": "",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "text:12*3=",
+      "expect": {
+        "text": "12*3=",
+        "caret": [
+          5,
+          5
+        ]
+      },
+      "informational": true
+    },
+    {
+      "id": "type-math-spaced",
+      "group": "typing",
+      "kind": "bulletPoint",
+      "text": "",
+      "caret": [
+        0,
+        0
+      ],
+      "keys": "text:x = 2+2=",
+      "expect": {
+        "text": "x = 2+2=",
+        "caret": [
+          8,
+          8
+        ]
+      },
+      "informational": true
+    },
+    {
+      "id": "font",
+      "group": "actions",
+      "kind": "bulletPoint",
+      "text": "abc",
+      "caret": [
+        3,
+        3
+      ],
+      "keys": null,
+      "expect": {
+        "text": "abc",
+        "caret": [
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "id": "bold",
+      "group": "format",
+      "kind": "bulletPoint",
+      "text": "hello world",
+      "caret": [
+        0,
+        5
+      ],
+      "keys": null,
+      "expect": {
+        "text": "hello world",
+        "caret": [
+          0,
+          5
+        ]
+      }
+    },
+    {
+      "id": "italic",
+      "group": "format",
+      "kind": "bulletPoint",
+      "text": "hello world",
+      "caret": [
+        0,
+        5
+      ],
+      "keys": null,
+      "expect": {
+        "text": "hello world",
+        "caret": [
+          0,
+          5
+        ]
+      }
+    },
+    {
+      "id": "underline",
+      "group": "format",
+      "kind": "bulletPoint",
+      "text": "hello world",
+      "caret": [
+        0,
+        5
+      ],
+      "keys": null,
+      "expect": {
+        "text": "hello world",
+        "caret": [
+          0,
+          5
+        ]
+      }
+    },
+    {
+      "id": "undo-me",
+      "group": "history",
+      "kind": "bulletPoint",
+      "text": "undo me",
+      "caret": [
+        7,
+        7
+      ],
+      "keys": null,
+      "expect": {
+        "text": "undo me",
+        "caret": [
+          7,
+          7
+        ]
+      }
+    },
+    {
+      "id": "undo-me-webkit",
+      "group": "history",
+      "kind": "bulletPoint",
+      "text": "undo me",
+      "caret": [
+        7,
+        7
+      ],
+      "keys": null,
+      "expect": {
+        "text": "undo me",
+        "caret": [
+          7,
+          7
+        ]
+      }
+    },
+    {
+      "id": "caret",
+      "group": "caret",
+      "kind": "bulletPoint",
+      "text": "the quick brown fox",
+      "caret": [
+        19,
+        19
+      ],
+      "keys": null,
+      "expect": {
+        "text": "the quick brown fox",
+        "caret": [
+          19,
+          19
+        ]
+      }
+    },
+    {
+      "id": "copy-md",
+      "group": "clipboard",
+      "kind": "bulletPoint",
+      "text": "hello world",
+      "caret": [
+        0,
+        5
+      ],
+      "keys": "cmd+b cmd+shift+c",
+      "expect": {
+        "text": "hello world",
+        "caret": [
+          0,
+          5
+        ]
+      },
+      "expectClipboard": "**hello**"
+    }
+  ],
+  "actionSteps": [
+    {
+      "step": "size-up",
+      "action": "increaseSize:",
+      "sender": "nil",
+      "fixture": "font"
+    },
+    {
+      "step": "size-down",
+      "action": "decreaseSize:",
+      "sender": "nil"
+    },
+    {
+      "step": "align-left-key",
+      "action": "alignLeft:",
+      "sender": "key"
+    },
+    {
+      "step": "align-left-nil",
+      "action": "alignLeft:",
+      "sender": "nil"
+    },
+    {
+      "step": "align-center-nil",
+      "action": "alignCenter:",
+      "sender": "nil"
+    },
+    {
+      "step": "command-menu",
+      "action": "pfNativeCommand:",
+      "sender": "menu",
+      "command": "text-bigger"
+    },
+    {
+      "step": "command-nil",
+      "action": "pfNativeCommand:",
+      "sender": "nil"
+    },
+    {
+      "step": "command-object",
+      "action": "pfNativeCommand:",
+      "sender": "object"
+    },
+    {
+      "step": "bold",
+      "action": "toggleBoldface:",
+      "sender": "nil",
+      "fixture": "bold"
+    },
+    {
+      "step": "italic",
+      "action": "toggleItalics:",
+      "sender": "nil",
+      "fixture": "italic"
+    },
+    {
+      "step": "underline",
+      "action": "toggleUnderline:",
+      "sender": "nil",
+      "fixture": "underline"
+    },
+    {
+      "step": "undo",
+      "action": "undo:",
+      "sender": "nil",
+      "fixture": "undo-me"
+    },
+    {
+      "step": "redo",
+      "action": "redo:",
+      "sender": "nil"
+    }
+  ]
+}

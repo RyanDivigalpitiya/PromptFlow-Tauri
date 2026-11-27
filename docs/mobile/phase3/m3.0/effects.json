@@ -1,0 +1,656 @@
+{
+ "udid": "90246A0F-7BF0-4713-A9A5-B542E2FFD926",
+ "gating": [],
+ "groups": {
+  "deletes": {
+   "status": "FAIL",
+   "gating": false,
+   "failed": [
+    "del-emoji",
+    "del-range"
+   ],
+   "inconclusive": []
+  },
+  "moves": {
+   "status": "pass",
+   "gating": false,
+   "failed": [],
+   "inconclusive": []
+  },
+  "typing": {
+   "status": "FAIL",
+   "gating": false,
+   "failed": [
+    "type-smart",
+    "type-teh",
+    "type-a",
+    "type-burst"
+   ],
+   "inconclusive": []
+  },
+  "actions": {
+   "status": "FAIL",
+   "gating": false,
+   "failed": [
+    "increaseSize: nil → a bridged ⌘= via action, font +1, the belt's trace",
+    "decreaseSize: nil → font back",
+    "alignLeft: UIKeyCommand → swallowed: no keydown, no beforeinput, the belt's trace",
+    "alignLeft: nil → swallowed: no keydown, no beforeinput, the belt's trace",
+    "alignCenter: nil → swallowed: no keydown, no beforeinput, the belt's trace",
+    "pfNativeCommand: from the text-bigger command → a bridged ⌘= via menu, font +1",
+    "pfNativeCommand: nil sender → nothing sent to the page, and the app is still alive",
+    "pfNativeCommand: object sender → nothing sent to the page, and the app is still alive"
+   ],
+   "inconclusive": []
+  },
+  "format": {
+   "status": "FAIL",
+   "gating": false,
+   "failed": [
+    "toggleBold: nil → the store's bold ranges [0,5], the beforeinput claimed",
+    "toggleItalic: nil → the store's italic ranges [0,5], the beforeinput claimed",
+    "toggleUnderline: nil → the store's underline ranges [0,5], the beforeinput claimed"
+   ],
+   "inconclusive": []
+  },
+  "history": {
+   "status": "FAIL",
+   "gating": false,
+   "failed": [
+    "undo: nil → ONE bridged ⌘Z via undo; the store text back to the pre-edit dump's",
+    "redo: nil → ONE bridged ⇧⌘Z via undo; the store text back to the post-edit dump's",
+    "F6 (WebKit's own undo) → ONE bridged ⌘Z via undo; the store text back to the pre-edit dump's"
+   ],
+   "inconclusive": []
+  },
+  "caret": {
+   "status": "pass",
+   "gating": false,
+   "failed": [],
+   "inconclusive": []
+  },
+  "clipboard": {
+   "status": "pass",
+   "gating": false,
+   "failed": [],
+   "inconclusive": []
+  },
+  "assistant": {
+   "status": "FAIL",
+   "gating": false,
+   "failed": [
+    "late (after many focuses): vvh == ih and the item still swizzled with 0 / 0"
+   ],
+   "inconclusive": []
+  }
+ },
+ "steps": [
+  {
+   "group": "deletes",
+   "step": "del-word",
+   "verdict": "pass",
+   "text": "hello world ",
+   "sel": [
+    12,
+    12
+   ],
+   "want": {
+    "text": "hello world ",
+    "caret": [
+     12,
+     12
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-line",
+   "verdict": "pass",
+   "text": "",
+   "sel": [
+    0,
+    0
+   ],
+   "want": {
+    "text": "",
+    "caret": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-punct",
+   "verdict": "pass",
+   "text": "foo, ",
+   "sel": [
+    5,
+    5
+   ],
+   "want": {
+    "text": "foo, ",
+    "caret": [
+     5,
+     5
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-hyphen",
+   "verdict": "pass",
+   "text": "a-b ",
+   "sel": [
+    4,
+    4
+   ],
+   "want": {
+    "text": "a-b ",
+    "caret": [
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-accent",
+   "verdict": "pass",
+   "text": "héllo ",
+   "sel": [
+    6,
+    6
+   ],
+   "want": {
+    "text": "héllo ",
+    "caret": [
+     6,
+     6
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-emoji",
+   "verdict": "FAIL",
+   "text": "",
+   "sel": [
+    0,
+    0
+   ],
+   "want": {
+    "text": "x ",
+    "caret": [
+     2,
+     2
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-range",
+   "verdict": "FAIL",
+   "text": "world",
+   "sel": [
+    0,
+    0
+   ],
+   "want": {
+    "text": " world",
+    "caret": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-prompt-line",
+   "verdict": "pass",
+   "text": "line one\n",
+   "sel": [
+    9,
+    9
+   ],
+   "want": {
+    "text": "line one\n",
+    "caret": [
+     9,
+     9
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-md-inline",
+   "verdict": "pass",
+   "text": "- one\n- ",
+   "sel": [
+    8,
+    8
+   ],
+   "want": {
+    "text": "- one\n- ",
+    "caret": [
+     8,
+     8
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-md-cross",
+   "verdict": "pass",
+   "text": "- - two",
+   "sel": [
+    2,
+    2
+   ],
+   "want": {
+    "text": "- - two",
+    "caret": [
+     2,
+     2
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-fwd-ctrl-d",
+   "verdict": "pass",
+   "text": "ac",
+   "sel": [
+    1,
+    1
+   ],
+   "want": {
+    "text": "ac",
+    "caret": [
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "group": "moves",
+   "step": "mv-word",
+   "verdict": "pass",
+   "text": "one two three",
+   "sel": [
+    8,
+    8
+   ],
+   "want": {
+    "text": "one two three",
+    "caret": [
+     8,
+     8
+    ]
+   }
+  },
+  {
+   "group": "moves",
+   "step": "mv-line",
+   "verdict": "pass",
+   "text": "one two three",
+   "sel": [
+    0,
+    0
+   ],
+   "want": {
+    "text": "one two three",
+    "caret": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "group": "moves",
+   "step": "mv-word-extend",
+   "verdict": "pass",
+   "text": "one two three",
+   "sel": [
+    8,
+    13
+   ],
+   "want": {
+    "text": "one two three",
+    "caret": [
+     8,
+     13
+    ]
+   }
+  },
+  {
+   "group": "moves",
+   "step": "mv-top",
+   "verdict": "pass",
+   "text": "a\nb",
+   "sel": [
+    0,
+    0
+   ],
+   "want": {
+    "text": "a\nb",
+    "caret": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "group": "typing",
+   "step": "type-smart",
+   "verdict": "FAIL",
+   "text": "“Hi” it’s — …",
+   "sel": [
+    13,
+    13
+   ],
+   "want": "\"hi\" it's -- ...",
+   "substituted": true,
+   "replacement": false
+  },
+  {
+   "group": "typing",
+   "step": "type-teh",
+   "verdict": "FAIL",
+   "text": "The ",
+   "sel": [
+    4,
+    4
+   ],
+   "want": "teh ",
+   "substituted": false,
+   "replacement": true
+  },
+  {
+   "group": "typing",
+   "step": "type-a",
+   "verdict": "FAIL",
+   "text": "A",
+   "sel": [
+    1,
+    1
+   ],
+   "want": "a",
+   "substituted": false,
+   "replacement": false
+  },
+  {
+   "group": "typing",
+   "step": "type-burst",
+   "verdict": "FAIL",
+   "text": "The quick brown fox jumps over 13 lazy dogs; then (maybe) 42 more: x=y+z! Is it? [yes] {no} <ok> @home #tag $5 %10 ^up &and *star _under |pipe ~tilde a/b\\c. Zebras 7 8 9 and QUICK words, done. More pl",
+   "sel": [
+    200,
+    200
+   ],
+   "want": "The quick brown fox jumps over 13 lazy dogs; then (maybe) 42 more: x=y+z! Is it? [yes] {no} <ok> @home #tag $5 %10 ^up &and *star _under |pipe ~tilde a/b\\c. Zebras 7 8 9 and QUICK words, done. more pl",
+   "substituted": false,
+   "replacement": false
+  },
+  {
+   "group": "actions",
+   "step": "increaseSize: nil → a bridged ⌘= via action, font +1, the belt's trace",
+   "verdict": "FAIL",
+   "sent": false,
+   "error": "Command spike_send_action not found",
+   "keydowns": [],
+   "font": [
+    14,
+    14
+   ]
+  },
+  {
+   "group": "actions",
+   "step": "decreaseSize: nil → font back",
+   "verdict": "FAIL",
+   "sent": false,
+   "font": 14
+  },
+  {
+   "group": "actions",
+   "step": "alignLeft: UIKeyCommand → swallowed: no keydown, no beforeinput, the belt's trace",
+   "verdict": "FAIL",
+   "sent": false,
+   "error": "Command spike_send_action not found",
+   "keydowns": 0,
+   "beforeinput": []
+  },
+  {
+   "group": "actions",
+   "step": "alignLeft: nil → swallowed: no keydown, no beforeinput, the belt's trace",
+   "verdict": "FAIL",
+   "sent": false,
+   "error": "Command spike_send_action not found",
+   "keydowns": 0,
+   "beforeinput": []
+  },
+  {
+   "group": "actions",
+   "step": "alignCenter: nil → swallowed: no keydown, no beforeinput, the belt's trace",
+   "verdict": "FAIL",
+   "sent": false,
+   "error": "Command spike_send_action not found",
+   "keydowns": 0,
+   "beforeinput": []
+  },
+  {
+   "group": "actions",
+   "step": "pfNativeCommand: from the text-bigger command → a bridged ⌘= via menu, font +1",
+   "verdict": "FAIL",
+   "sent": false,
+   "error": "Command spike_send_action not found",
+   "keydowns": [],
+   "font": 14
+  },
+  {
+   "group": "actions",
+   "step": "pfNativeCommand: nil sender → nothing sent to the page, and the app is still alive",
+   "verdict": "FAIL",
+   "sent": false,
+   "error": "Command spike_send_action not found",
+   "keydowns": 0,
+   "alive": true
+  },
+  {
+   "group": "actions",
+   "step": "pfNativeCommand: object sender → nothing sent to the page, and the app is still alive",
+   "verdict": "FAIL",
+   "sent": false,
+   "error": "Command spike_send_action not found",
+   "keydowns": 0,
+   "alive": true
+  },
+  {
+   "group": "format",
+   "step": "toggleBold: nil → the store's bold ranges [0,5], the beforeinput claimed",
+   "verdict": "FAIL",
+   "sent": false,
+   "error": "Command spike_send_action not found",
+   "ranges": [],
+   "beforeinput": []
+  },
+  {
+   "group": "format",
+   "step": "toggleItalic: nil → the store's italic ranges [0,5], the beforeinput claimed",
+   "verdict": "FAIL",
+   "sent": false,
+   "error": "Command spike_send_action not found",
+   "ranges": [],
+   "beforeinput": []
+  },
+  {
+   "group": "format",
+   "step": "toggleUnderline: nil → the store's underline ranges [0,5], the beforeinput claimed",
+   "verdict": "FAIL",
+   "sent": false,
+   "error": "Command spike_send_action not found",
+   "ranges": [],
+   "beforeinput": []
+  },
+  {
+   "group": "history",
+   "step": "undo: nil → ONE bridged ⌘Z via undo; the store text back to the pre-edit dump's",
+   "verdict": "FAIL",
+   "sent": false,
+   "error": "Command spike_send_action not found",
+   "keydowns": [],
+   "text": "undo mex",
+   "pre": "undo me",
+   "gap": 2830
+  },
+  {
+   "group": "history",
+   "step": "redo: nil → ONE bridged ⇧⌘Z via undo; the store text back to the post-edit dump's",
+   "verdict": "FAIL",
+   "sent": false,
+   "error": "Command spike_send_action not found",
+   "keydowns": [],
+   "text": "undo mex",
+   "post": "undo mex"
+  },
+  {
+   "group": "history",
+   "step": "F6 (WebKit's own undo) → ONE bridged ⌘Z via undo; the store text back to the pre-edit dump's",
+   "verdict": "FAIL",
+   "sent": true,
+   "keydowns": [],
+   "text": "undo me",
+   "pre": "undo me",
+   "gap": 2813
+  },
+  {
+   "group": "caret",
+   "step": "↓ moves to the next row, ↑ comes back",
+   "verdict": "pass",
+   "leaf": "4f9c65ba-6849-4c18-b73b-f56ebc9361da",
+   "next": "53d644bc-9dd6-4f52-a1d9-7c408e7b00f7",
+   "down": "53d644bc-9dd6-4f52-a1d9-7c408e7b00f7",
+   "up": "4f9c65ba-6849-4c18-b73b-f56ebc9361da"
+  },
+  {
+   "group": "caret",
+   "step": "a MOUSE click on character k of a static row puts the caret there (k ± 1)",
+   "verdict": "pass",
+   "k": 9,
+   "focus": "43a021d5-7ae4-4b17-bd6c-2ec4c5cb01ba",
+   "sel": [
+    9,
+    9
+   ]
+  },
+  {
+   "group": "clipboard",
+   "step": "⇧⌘C puts the desktop's markdown on the pasteboard (never bridged)",
+   "verdict": "pass",
+   "pasteboard": "**hello**",
+   "want": "**hello**"
+  },
+  {
+   "group": "assistant",
+   "step": "late (after many focuses): vvh == ih and the item still swizzled with 0 / 0",
+   "verdict": "FAIL",
+   "vvh": 1273,
+   "ih": 1324,
+   "native": {
+    "error": "Command spike_input_state not found"
+   }
+  }
+ ],
+ "informational": {
+  "type-double-space": {
+   "text": "Word. X",
+   "sel": [
+    7,
+    7
+   ],
+   "want": "word  x",
+   "substituted": false,
+   "replacement": true
+  },
+  "typing latency (keydown to paint, ms)": {
+   "n": 200,
+   "p50": 15.0
+  },
+  "type-omw": {
+   "text": "On my way! \n",
+   "sel": [
+    11,
+    11
+   ],
+   "want": "omw ",
+   "substituted": false,
+   "replacement": true
+  },
+  "type-math": {
+   "text": "12*3=",
+   "sel": [
+    5,
+    5
+   ],
+   "want": "12*3=",
+   "substituted": false,
+   "replacement": false
+  },
+  "type-math-spaced": {
+   "text": "X = 2+2=",
+   "sel": [
+    8,
+    8
+   ],
+   "want": "x = 2+2=",
+   "substituted": false,
+   "replacement": false
+  },
+  "finger tap on a static row": {
+   "focused_after_taps": 1,
+   "sel": [
+    9,
+    9
+   ],
+   "k": 9
+  },
+  "⌘= held 1.5 s (editor)": {
+   "keydowns": 13,
+   "repeats": 12,
+   "via": [
+    "native"
+   ]
+  },
+  "⌘= held 1.5 s (blurred)": {
+   "keydowns": 13,
+   "repeats": 12,
+   "via": [
+    "native"
+   ]
+  }
+ },
+ "calibration": {
+  "offset": [
+   0.0999999999999659,
+   32.04
+  ],
+  "homes": [
+   {
+    "a": [
+     516.1000000000001,
+     688.04
+    ],
+    "b": [
+     716.1000000000001,
+     488.04
+    ]
+   }
+  ]
+ },
+ "aim": {
+  "presses": 1,
+  "corrected": 0,
+  "moves": 0,
+  "worst": 0.1
+ }
+}

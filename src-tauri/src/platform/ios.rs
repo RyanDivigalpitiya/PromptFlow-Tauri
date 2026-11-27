@@ -2,8 +2,10 @@
 //! keyboard's first responder, the app's data kept out of backups, the launch clean-up of
 //! an unpaired store's keychain items, the iOS lifecycle triggers of the sync loop (all
 //! moved here from `lib.rs` verbatim), the iPadOS main menu (mobile plan 2.3), the
-//! iPadOS window controls' measurement (mobile plan 2.4) and, in a debug build only, the
-//! Phase 2 check's viewport hook (`spike_viewport`). The
+//! iPadOS window controls' measurement (mobile plan 2.4), the main menu's View commands (Phase
+//! 3.1: `view_commands`, whose action target and belt live in `ios_input.rs`) and, in a debug
+//! build only, the Phase 2 check's viewport hook (`spike_viewport`) and Phase 3's action hook
+//! and input-state read (`spike_send_action`, `spike_input_state`). The
 //! keychain itself (`ios_keychain.rs`, behind `sync::keychain`) and the pairing pasteboard
 //! stay where Phase 8 reviewed them.
 
@@ -16,8 +18,9 @@ use objc2::runtime::ProtocolObject;
 use objc2::MainThreadMarker;
 use objc2_foundation::{NSArray, NSString};
 use objc2_ui_kit::{
-    UIAction, UIMainMenuSystem, UIMainMenuSystemConfiguration, UIMenu, UIMenuBuilder, UIMenuEdit,
-    UIMenuElement, UIMenuOptions, UIMenuSystemElementGroupPreference, UIMenuUndoRedo,
+    UIAction, UIKeyCommand, UIKeyModifierFlags, UIMainMenuSystem, UIMainMenuSystemConfiguration, UIMenu,
+    UIMenuBuilder, UIMenuEdit, UIMenuElement, UIMenuElementAttributes, UIMenuLeaf, UIMenuOptions,
+    UIMenuSystemElementGroupPreference, UIMenuUndoRedo, UIMenuView,
 };
 
 use tauri::Emitter;
@@ -29,6 +32,8 @@ use crate::store::Store;
 pub(super) fn setup(app: &mut tauri::App) -> tauri::Result<()> {
     crate::ios_sync::start();
     let handle = app.handle().clone();
+    // The native input's emits (Phase 3.1) need the app before anything can send them.
+    super::ios_input::set_app(handle.clone());
     let for_menu = handle.clone();
     if let Err(e) = handle.run_on_main_thread(move || install_main_menu(for_menu)) {
         eprintln!("could not configure the main menu: {e}");
@@ -60,17 +65,16 @@ pub(super) fn setup(app: &mut tauri::App) -> tauri::Result<()> {
 //   - every configuration preference goes in `main_menu_configuration`, and
 //   - every change to the menu's CONTENTS is a contributor function called from
 //     `build_main_menu` — the EXTENSION POINT. Phase 3's key-command bridge (⌘= / ⌘− / ⌘0
-//     while editing, …) adds its own contributor there (`view_commands(builder, app)`, say),
-//     beside `undo_redo`.
+//     while editing, …) adds its own contributor there (`view_commands(builder)`), beside
+//     `undo_redo`, and its one preference (`findingPreference`) in the configuration.
 // Two traps at that point (R7):
 //   - with a build handler set, UIKit no longer calls `-buildMenuWithBuilder:` on iPadOS 26
 //     (UIMainMenuSystem.h: the handler is used "instead of calling" it), so a responder's
 //     override added later is silently SKIPPED, not merged: menu content goes in
 //     `build_main_menu`, never in a responder;
-//   - the "never a ⌘Z or ⌘N key input" pin reads THIS file only. A contributor must be
-//     defined here (`platform::tests::every_menu_contributor_is_defined_in_ios_rs`), and
-//     Phase 3, whose key table lives elsewhere (`native_keys::MENU`, attack-p3-1 B1), must
-//     extend that pin to read its table too.
+//   - the "never a ⌘Z or ⌘N key input" pin reads THIS file, and the table Phase 3's
+//     contributor builds from (`native_keys::MENU`, attack-p3-1 B1). A contributor must be
+//     defined here (`platform::tests::every_menu_contributor_is_defined_in_ios_rs`).
 // `platform::tests::the_main_menu_is_configured_once` pins that `setBuildConfiguration`
 // appears exactly once in the crate's source, here.
 
@@ -87,6 +91,9 @@ fn install_main_menu(app: tauri::AppHandle) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
+    // The View commands' action target goes on the app delegate BEFORE the configuration is set,
+    // so the first build already finds it (A0-14).
+    let _target = super::ios_input::install_command_target(mtm);
     let config = main_menu_configuration(mtm);
     let handler = RcBlock::new(move |builder: NonNull<ProtocolObject<dyn UIMenuBuilder>>| {
         // SAFETY: UIKit hands the build handler a live builder for the length of the call.
@@ -95,18 +102,29 @@ fn install_main_menu(app: tauri::AppHandle) {
     });
     UIMainMenuSystem::sharedSystem(mtm).setBuildConfiguration_buildHandler(&config, Some(&handler));
     #[cfg(debug_assertions)]
-    eprintln!("[pf-shell] main menu configured: text formatting and new scene removed");
+    eprintln!("[pf-shell] main menu configured: text formatting, new scene, find and document removed");
 }
 
 /// What the main menu INCLUDES — every preference, in one place (the extension point's
 /// first half): the text-formatting group (Format ▸ Bold / Bigger / Smaller…, which ran
 /// WebKit's editing commands on the outline's controlled editor) and the new-scene group
-/// (File ▸ New Window: the app is one window) are removed. Cut, Copy, Paste and Select All
-/// stay the system's — WebKit handles them and fires the DOM events the row editor takes.
+/// (File ▸ New Window: the app is one window) are removed. Removing the text-formatting group
+/// also makes iPadOS take ⌘⇧[ / ⌘⇧] before the page, which `view_commands`' two hidden aliases
+/// take back (R10). Phase 3.1 removes two more groups whose key commands SIT on the page's
+/// shortcuts — menu hygiene, judged by the Phase 3 check's collision rule and the cargo pin, not
+/// a route: neither took its key (⌘E and ⌘⇧S reached the page natively in every context with them
+/// there, M3.0; review V2). The find group — the app has no find and WebKit's find interaction is
+/// off; its "Use Selection for Find" sat on ⌘E, where the View menu's Collapse now is (A0-13) —
+/// and the document group — PromptFlow is not document-based; its File ▸ Duplicate sat on ⌘⇧S,
+/// the template sheet's save, and would have stood on the hold-⌘ list and the menu bar.
+/// Cut, Copy, Paste and Select All stay the system's — WebKit handles them and fires the DOM
+/// events the row editor takes.
 fn main_menu_configuration(mtm: MainThreadMarker) -> Retained<UIMainMenuSystemConfiguration> {
     let config = UIMainMenuSystemConfiguration::new(mtm);
     config.setTextFormattingPreference(UIMenuSystemElementGroupPreference::Removed);
     config.setNewScenePreference(UIMenuSystemElementGroupPreference::Removed);
+    config.setFindingPreference(UIMenuSystemElementGroupPreference::Removed);
+    config.setDocumentPreference(UIMenuSystemElementGroupPreference::Removed);
     config
 }
 
@@ -119,15 +137,208 @@ fn main_menu_configuration(mtm: MainThreadMarker) -> Retained<UIMainMenuSystemCo
 /// claimed by the page first (App.tsx; the template sheet's own fields claim theirs), and
 /// there is no new window (`platform::tests::the_ios_menu_routes_undo_through_the_page`).
 ///
-/// A debug build traces what was actually INSTALLED (R0): the simulator check requires
-/// "undo/redo replaced", so a build where the Undo group moved or vanished fails there.
+/// A debug build traces what was actually INSTALLED (R0): the simulator checks require
+/// "undo/redo replaced" (Phase 2) and "view commands inserted … (12)" (Phase 3), so a build
+/// where a group moved or vanished fails there.
 fn build_main_menu(builder: &ProtocolObject<dyn UIMenuBuilder>, app: &tauri::AppHandle) {
     let undo = undo_redo(builder, app);
-    // Phase 3: the key-command bridge's contributor goes here.
+    let view = view_commands(builder);
     #[cfg(debug_assertions)]
-    eprintln!("[pf-shell] main menu built: undo/redo {}", undo.trace());
+    super::ios_input::trace(&format!("[pf-shell] main menu built: undo/redo {}; view commands {}", undo.trace(), view.trace()));
+    #[cfg(debug_assertions)]
+    trace_menu_keys(builder);
     #[cfg(not(debug_assertions))]
-    let _ = undo;
+    let _ = (undo, view);
+}
+
+/// What `view_commands` did to the menu it was handed (R0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewInstall {
+    /// The app's View group went in at the start of the system's View menu.
+    AtStartOfView,
+    /// There was no View menu: a new one, holding the group, went in after Edit.
+    NewViewMenuAfterEdit,
+    /// Nothing went in — no main thread, no View and no Edit menu, or the menu did not hold the
+    /// group afterwards.
+    NotInstalled,
+}
+
+impl ViewInstall {
+    /// The debug trace's words (the Phase 3 check greps "view commands inserted" and the count:
+    /// every key command of the table, the two hidden aliases among them).
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    fn trace(self) -> String {
+        let n = crate::native_keys::MENU.len();
+        match self {
+            ViewInstall::AtStartOfView => format!("inserted at the start of View ({n})"),
+            ViewInstall::NewViewMenuAfterEdit => format!("inserted as a new View menu after Edit ({n})"),
+            ViewInstall::NotInstalled => "NOT installed".to_string(),
+        }
+    }
+}
+
+/// The identifiers of the app's View group and, when the system has no View menu, of the View
+/// menu made to hold it (re-queried after it goes in, R0).
+const VIEW_GROUP: &str = "com.ryandiv.promptflow.view";
+const VIEW_MENU: &str = "com.ryandiv.promptflow.view-menu";
+
+/// The View commands (Phase 3.1; design-p3 §3.2): the hold-⌘ list and the iPadOS 26 menu bar's
+/// View menu — text size, history, outline, focus pane, each an inline section of ONE inline
+/// group (`com.ryandiv.promptflow.view`) of `UIKeyCommand`s built from `native_keys::MENU` (no
+/// key literal in this file, so the ⌘Z / ⌘N pin stays meaningful). Each sends `pfNativeCommand:`
+/// with its id as the property list (`ios_input.rs` turns it into ONE `input://key`) and repeats
+/// while held, as a held ⌘= or ⌘[ does on the Mac. An enabled key command that is not one of the
+/// keyboard's own text-editing commands takes its key before WebKit in every context, editing
+/// included (§3.1), so these keys reach the page through the menu, as one bridged keydown. Two of
+/// the table's twelve, ⌘⇧[ and ⌘⇧], are HIDDEN aliases of Back and Forward: with the
+/// text-formatting group removed, iPadOS 26 takes those two keys before the page in every context
+/// (no key command in the built menu or the responder chain binds them; measured, R10), and a
+/// key command of our own on them takes them back. The group goes at the start of the system's
+/// View menu; with no View menu, into a new one after Edit; with neither, nowhere. Answers what
+/// it installed.
+fn view_commands(builder: &ProtocolObject<dyn UIMenuBuilder>) -> ViewInstall {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return ViewInstall::NotInstalled;
+    };
+    let empty = NSString::from_str("");
+    let sections: Vec<Retained<UIMenuElement>> = (1..=4u8)
+        .map(|section| {
+            let commands: Vec<Retained<UIMenuElement>> = crate::native_keys::MENU
+                .iter()
+                .filter(|c| c.section == section)
+                .map(|c| {
+                    let k = view_key_command(c, mtm);
+                    k.setRepeatBehavior(objc2_ui_kit::UIMenuElementRepeatBehavior::Repeatable);
+                    Retained::into_super(Retained::into_super(k))
+                })
+                .collect();
+            let menu = UIMenu::menuWithTitle_image_identifier_options_children(
+                &empty,
+                None,
+                None,
+                UIMenuOptions::DisplayInline,
+                &NSArray::from_retained_slice(&commands),
+                mtm,
+            );
+            Retained::into_super(menu)
+        })
+        .collect();
+    let group_id = NSString::from_str(VIEW_GROUP);
+    let group = UIMenu::menuWithTitle_image_identifier_options_children(
+        &empty,
+        None,
+        Some(&group_id),
+        UIMenuOptions::DisplayInline,
+        &NSArray::from_retained_slice(&sections),
+        mtm,
+    );
+    // SAFETY: UIMenuView and UIMenuEdit are UIKit's own identifier constants (iOS 13+).
+    let (view_id, edit_id) = unsafe { (UIMenuView, UIMenuEdit) };
+    let how = if builder.menuForIdentifier(view_id).is_some() {
+        builder.insertChildMenu_atStartOfMenuForIdentifier(&group, view_id);
+        ViewInstall::AtStartOfView
+    } else if builder.menuForIdentifier(edit_id).is_some() {
+        let view = UIMenu::menuWithTitle_image_identifier_options_children(
+            &NSString::from_str("View"),
+            None,
+            Some(&NSString::from_str(VIEW_MENU)),
+            UIMenuOptions::empty(),
+            &NSArray::from_retained_slice(&[Retained::into_super(group)]),
+            mtm,
+        );
+        builder.insertSiblingMenu_afterMenuForIdentifier(&view, edit_id);
+        ViewInstall::NewViewMenuAfterEdit
+    } else {
+        ViewInstall::NotInstalled
+    };
+    if builder.menuForIdentifier(&group_id).is_none() {
+        return ViewInstall::NotInstalled;
+    }
+    how
+}
+
+/// One View command's key command — `pfNativeCommand:`, its input and flags, its id as the
+/// property list — as the menu holds it and as the debug action hook's "menu" sender builds it.
+/// An alias (⌘⇧[ / ⌘⇧], `MenuCommand::alias_of`) is HIDDEN: the hold-⌘ list and the menu bar
+/// show Back and Forward once, and the hidden command still takes its key (R10).
+fn view_key_command(c: &crate::native_keys::MenuCommand, mtm: MainThreadMarker) -> Retained<UIKeyCommand> {
+    let mut flags = UIKeyModifierFlags::empty();
+    if c.cmd {
+        flags |= UIKeyModifierFlags::Command;
+    }
+    if c.shift {
+        flags |= UIKeyModifierFlags::Shift;
+    }
+    if c.alt {
+        flags |= UIKeyModifierFlags::Alternate;
+    }
+    let id = NSString::from_str(c.id);
+    let plist: &objc2::runtime::AnyObject = &id;
+    // SAFETY: `pfNativeCommand:` is a valid selector (`ios_input.rs` adds its IMP to the app
+    // delegate before the menu is built), and the property list is an NSString.
+    let k = unsafe {
+        UIKeyCommand::commandWithTitle_image_action_input_modifierFlags_propertyList(
+            &NSString::from_str(c.title),
+            None,
+            objc2::sel!(pfNativeCommand:),
+            &NSString::from_str(c.input),
+            flags,
+            Some(plist),
+            mtm,
+        )
+    };
+    if c.alias_of.is_some() {
+        k.setAttributes(UIMenuElementAttributes::Hidden);
+    }
+    k
+}
+
+/// The Phase 3 check's key dump (debug builds only; behaviour-free): every `UIKeyCommand`
+/// in the BUILT main menu, one short line each — `[pf-shell] menu key: <action> <input as
+/// hex code points> <modifierFlags as decimal> <title>` — then `[pf-shell] menu keys:
+/// <count>`, which the check requires along with that many key lines. Short lines, each
+/// written whole in one write, because a unified-log entry can be cut between writes — and
+/// paced: tauri's stderr reader logs whatever ONE read of the pipe returns as ONE entry, and
+/// the unified log cuts an entry at about 1 KB, so 27 lines written back to back arrived as one
+/// entry ending `<…>`, the count line lost (measured at C3b). Two milliseconds after each line
+/// lets the reader take it alone (a debug build only; ~60 ms per menu build). The
+/// check reads it for the View commands Phase 3 installs and for any OTHER key command on a
+/// matrix signature (a collision with the page's shortcuts: the system's Find group's ⌘E,
+/// say).
+#[cfg(debug_assertions)]
+fn trace_menu_keys(builder: &ProtocolObject<dyn UIMenuBuilder>) {
+    use objc2_ui_kit::{UIKeyCommand, UIMenuRoot};
+    use std::io::Write;
+    fn walk(menu: &UIMenu, n: &mut usize) {
+        for el in menu.children().iter() {
+            if let Some(sub) = el.downcast_ref::<UIMenu>() {
+                walk(sub, n);
+            } else if let Some(k) = el.downcast_ref::<UIKeyCommand>() {
+                let input = k.input().map(|s| s.to_string()).unwrap_or_default();
+                let hex: Vec<String> = input.chars().map(|c| format!("{:04X}", c as u32)).collect();
+                let hex = if hex.is_empty() { "-".to_string() } else { hex.join("+") };
+                // SAFETY: reading a key command's selector has no precondition.
+                let action = unsafe { k.action() }
+                    .map(|s| s.name().to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "nil".to_string());
+                // ONE write per line: `eprintln!` writes its pieces separately, and tauri's
+                // stderr reader cut a line between two of them into two unified-log entries
+                // (measured at C1: "findAndReplace: 0066 1572864" here, its title in the next).
+                let line = format!("[pf-shell] menu key: {action} {hex} {} {}\n", k.modifierFlags().0, k.title());
+                let _ = std::io::stderr().write_all(line.as_bytes());
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                *n += 1;
+            }
+        }
+    }
+    // SAFETY: UIMenuRoot is UIKit's own identifier constant (iOS 13+).
+    let root = unsafe { UIMenuRoot };
+    let mut n = 0usize;
+    if let Some(menu) = builder.menuForIdentifier(root) {
+        walk(&menu, &mut n);
+    }
+    let line = format!("[pf-shell] menu keys: {n}\n");
+    let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
 /// What `undo_redo` did to the menu it was handed (R0).
@@ -385,6 +596,137 @@ fn set_viewport(wk: *mut std::ffi::c_void, width: Option<f64>, height: Option<f6
     }
     view.setFrame(frame);
     Ok([frame.size.width, frame.size.height])
+}
+
+// MARK: - The debug action hook and input-state read (the Phase 3 check, design-p3 §9.2)
+
+/// The spike harness's F3 (`src/spike/index.tsx`, driven by `scripts/sim-parity-pass.py`):
+/// send ONE UIKit action through the real responder chain — `UIApplication sendAction:to:nil
+/// from:sender forEvent:nil`, as a menu, a key command or the system would — so the belt and
+/// the View commands' target are exercised on every simulator run (A1-M6). Only the selectors
+/// `native_keys::ACTION_HOOK` names, from the senders `ACTION_HOOK_SENDERS` names: none, a
+/// `UIKeyCommand` (`[` with ⌘⇧, the align steps'), a plain `NSObject` (the sender that would
+/// crash a `pfNativeCommand:` that read `propertyList` unchecked, R2: native-ios 7), or the View
+/// command `command` names. The call is bracketed by `[pf-input] action-hook <step> begin` and
+/// `… end sent=<bool>` on the main thread, so the check judges a step's belt trace between the
+/// two (Revision 2's minor 2). Answers what `sendAction` answered (YES when a target was found).
+///
+/// A DEBUG build only, gated as `spike_viewport` is (`platform::tests::
+/// the_action_hook_is_debug_and_ios_only`).
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn spike_send_action(
+    webview: tauri::Webview,
+    action: String,
+    sender: String,
+    command: Option<String>,
+    step: Option<String>,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        {
+            use tauri::Manager;
+            let state = webview.app_handle().state::<crate::commands::StoreState>();
+            let store = state.lock().map_err(|e| e.to_string())?;
+            let harness_on = store.get_setting("spike").as_deref() == Some("1");
+            // Always allowed here (a debug build); `harness_on` is the gate that refuses (R4).
+            if !crate::commands::spike_allowed(!cfg!(debug_assertions), store.sync_mode().is_some()) || !harness_on {
+                return Err("the action hook answers only the spike harness".to_string());
+            }
+        }
+        if !crate::native_keys::ACTION_HOOK.contains(&action.as_str()) {
+            return Err(format!("the action hook does not send {action}"));
+        }
+        if !crate::native_keys::ACTION_HOOK_SENDERS.contains(&sender.as_str()) {
+            return Err(format!("the action hook does not build a {sender} sender"));
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        webview
+            .run_on_main_thread(move || {
+                let _ = tx.send(send_action(&action, &sender, command.as_deref(), step.as_deref().unwrap_or("-")));
+            })
+            .map_err(|e| e.to_string())?;
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .map_err(|_| "the action could not be sent".to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The F3 send itself, on the main thread.
+#[cfg(debug_assertions)]
+fn send_action(action: &str, sender: &str, command: Option<&str>, step: &str) -> Result<bool, String> {
+    use objc2::runtime::{AnyObject, NSObject, Sel};
+    use objc2_ui_kit::UIApplication;
+    let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
+    let name = std::ffi::CString::new(action).map_err(|e| e.to_string())?;
+    let sel = Sel::register(&name);
+    let key;
+    let object;
+    let menu;
+    let from: Option<&AnyObject> = match sender {
+        "nil" => None,
+        "key" => {
+            // SAFETY: `sel` is a registered selector; the key command carries no property list.
+            key = unsafe {
+                UIKeyCommand::commandWithTitle_image_action_input_modifierFlags_propertyList(
+                    &NSString::from_str(""),
+                    None,
+                    sel,
+                    &NSString::from_str("["),
+                    UIKeyModifierFlags::Command | UIKeyModifierFlags::Shift,
+                    None,
+                    mtm,
+                )
+            };
+            Some(&key)
+        }
+        "object" => {
+            object = NSObject::new();
+            Some(&object)
+        }
+        "menu" => {
+            let c = command.and_then(crate::native_keys::menu_command).ok_or("the menu sender names no View command")?;
+            menu = view_key_command(c, mtm);
+            Some(&menu)
+        }
+        other => return Err(format!("no {other} sender")),
+    };
+    super::ios_input::trace(&format!("[pf-input] action-hook {step} begin"));
+    // SAFETY: `sel` is a registered selector; the target is found through the responder chain
+    // (nil), and the sender is a live object or nil.
+    let sent = unsafe { UIApplication::sharedApplication(mtm).sendAction_to_from_forEvent(sel, None, from, None) };
+    super::ios_input::trace(&format!("[pf-input] action-hook {step} end sent={sent}"));
+    Ok(sent)
+}
+
+/// The spike harness's F10 `edit.native` (design-p3 §3.3, §9.2): what the native input state
+/// is, read on the main thread WITHOUT any getter Phase 3 overrides (`ios_input::input_state`).
+/// A DEBUG build only, gated as `spike_send_action` is.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn spike_input_state(webview: tauri::Webview) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        {
+            use tauri::Manager;
+            let state = webview.app_handle().state::<crate::commands::StoreState>();
+            let store = state.lock().map_err(|e| e.to_string())?;
+            let harness_on = store.get_setting("spike").as_deref() == Some("1");
+            // Always allowed here (a debug build); `harness_on` is the gate that refuses (R4).
+            if !crate::commands::spike_allowed(!cfg!(debug_assertions), store.sync_mode().is_some()) || !harness_on {
+                return Err("the input-state read answers only the spike harness".to_string());
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        webview
+            .with_webview(move |pw| {
+                let _ = tx.send(super::ios_input::input_state(pw.inner()));
+            })
+            .map_err(|e| e.to_string())?;
+        rx.recv_timeout(std::time::Duration::from_secs(1))
+            .map_err(|_| "the input state could not be read".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// What iOS does as soon as the store is open, before anything can read a secret.

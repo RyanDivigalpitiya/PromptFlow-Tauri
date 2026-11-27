@@ -217,6 +217,19 @@ export function onMenuUndoRedo(cb: (which: "undo" | "redo") => void): Promise<Un
   });
 }
 
+/** iOS: a key native code could not let reach the page as a key — a View command, an edit
+ * action, UIKit's undo (`native_keys::KEY_EVENT`, Phase 3.1). The payload is unchecked here;
+ * `lib/nativeInput.ts` guards its shape before it dispatches anything. */
+export function onNativeKey(cb: (payload: unknown) => void): Promise<UnlistenFn> {
+  return listen<unknown>("input://key", (e) => cb(e.payload));
+}
+
+/** iOS: the trackpad pinch, from a native recognizer (`native_keys::PINCH_EVENT`, Phase 3.1):
+ * `{phase: "start" | "change" | "end", scale?}`, the scale cumulative from the start. */
+export function onNativePinch(cb: (payload: unknown) => void): Promise<UnlistenFn> {
+  return listen<unknown>("input://pinch", (e) => cb(e.payload));
+}
+
 
 /** Which pinned rows of the focus pane hide their stage bar — ONE set for every window,
  * broadcast by the window whose disc click changed it, with the stamp every window weighs

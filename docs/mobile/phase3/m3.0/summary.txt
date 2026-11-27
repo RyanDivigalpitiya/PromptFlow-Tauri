@@ -1,0 +1,19 @@
+launch         record (FAIL)
+assistant      record (FAIL)
+menu           record (FAIL)
+keys:editor    record (FAIL)
+keys:blurred   record (FAIL)
+keys:sheet     record (FAIL)
+actions        record (FAIL)
+format         record (FAIL)
+history        record (FAIL)
+typing         record (FAIL)
+deletes        record (FAIL)
+moves          record
+clipboard      record
+caret          record
+routes: {"blurred:native": 65, "editor:native": 65, "sheet:native": 43}
+routes (menu, action, undo): {}
+uncompared (iOS key vs Playwright's): {"editor:⌘⇧Digit1": {"ios": "1", "playwright": "!"}, "editor:⌘⇧Digit2": {"ios": "2", "playwright": "@"}, "editor:⌘⇧BracketLeft": {"ios": null, "playwright": "{"}, "editor:⌘⇧BracketRight": {"ios": null, "playwright": "}"}, "blurred:⌘⇧Digit1": {"ios": "1", "playwright": "!"}, "blurred:⌘⇧Digit2": {"ios": "2", "playwright": "@"}, "blurred:⌘⇧BracketLeft": {"ios": null, "playwright": "{"}, "blurred:⌘⇧BracketRight": {"ios": null, "playwright": "}"}, "sheet:⌘⇧BracketLeft": {"ios": null, "playwright": "{"}, "sheet:⌘⇧BracketRight": {"ios": null, "playwright": "}"}}
+install: no `[pf-input] installed:` line
+first-focus assistant: {"group": "assistant", "step": "first focus: no shortcuts bar (vvh == ih) and the item swizzled with 0 / 0 groups", "verdict": "FAIL", "vvh": 1324, "ih": 1324, "native": {"error": "Command spike_input_state not found"}}
