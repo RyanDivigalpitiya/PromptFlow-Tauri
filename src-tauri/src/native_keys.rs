@@ -48,6 +48,10 @@ pub struct MenuCommand {
     /// The matrix row (`src/spike/matrix.ts`) the key is — read by the tests that pin the two.
     #[cfg_attr(not(test), allow(dead_code))]
     pub matrix: &'static str,
+    /// `Some(id)`: a HIDDEN key command — UIKit's `Hidden` attribute keeps it out of the hold-⌘
+    /// list and the menu bar, and it still takes its key — standing for a second key of the shown
+    /// command `id`, as the Mac's ⌘⇧[ / ⌘⇧] are ⌘[ / ⌘]'s (App.tsx's one `e.key === "["` branch).
+    pub alias_of: Option<&'static str>,
 }
 
 /// ⌘= — the key `increaseSize:` stands for.
@@ -56,20 +60,27 @@ pub const EQUAL: NativeKey = key("=", "Equal", true, false, false);
 pub const MINUS: NativeKey = key("-", "Minus", true, false, false);
 
 /// The View commands (design-p3 §3.2's table), in the order the menu lists them and
-/// `src/lib/nativeInput.ts` `MENU_SIGS` names them (pinned below). None is ⌘Z or ⌘N
-/// (`platform::tests::the_ios_menu_routes_undo_through_the_page` reads this table too).
+/// `src/lib/nativeInput.ts` `MENU_SIGS` names them (pinned below): the ten the hold-⌘ list and the
+/// menu bar show, and two HIDDEN aliases, ⌘⇧[ and ⌘⇧] (Back's and Forward's second keys). The
+/// aliases are here because iPadOS 26's `textFormattingPreference = Removed` (`platform/ios.rs`)
+/// takes ⌘⇧[ / ⌘⇧] before the page in every context, with no key command in the built menu or
+/// the responder chain to show for it; a key command of our own on them wins, as the shown ones
+/// do (measured in the simulator, R10: `docs/mobile/phase3/cmd-shift-brackets.md`). None is ⌘Z
+/// or ⌘N (`platform::tests::the_ios_menu_routes_undo_through_the_page` reads this table too).
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub const MENU: &[MenuCommand] = &[
-    MenuCommand { id: "text-bigger", title: "Increase Text Size", section: 1, input: "=", cmd: true, shift: false, alt: false, key: EQUAL, matrix: "window:⌘Equal" },
-    MenuCommand { id: "text-smaller", title: "Decrease Text Size", section: 1, input: "-", cmd: true, shift: false, alt: false, key: MINUS, matrix: "window:⌘Minus" },
-    MenuCommand { id: "text-actual", title: "Actual Text Size", section: 1, input: "0", cmd: true, shift: false, alt: false, key: key("0", "Digit0", true, false, false), matrix: "window:⌘Digit0" },
-    MenuCommand { id: "back", title: "Back", section: 2, input: "[", cmd: true, shift: false, alt: false, key: key("[", "BracketLeft", true, false, false), matrix: "window:⌘BracketLeft" },
-    MenuCommand { id: "forward", title: "Forward", section: 2, input: "]", cmd: true, shift: false, alt: false, key: key("]", "BracketRight", true, false, false), matrix: "window:⌘BracketRight" },
-    MenuCommand { id: "collapse", title: "Collapse", section: 3, input: "e", cmd: true, shift: false, alt: false, key: key("e", "KeyE", true, false, false), matrix: "window:⌘KeyE" },
-    MenuCommand { id: "expand", title: "Expand", section: 3, input: "d", cmd: true, shift: false, alt: false, key: key("d", "KeyD", true, false, false), matrix: "window:⌘KeyD" },
-    MenuCommand { id: "collapse-all", title: "Collapse All", section: 3, input: "e", cmd: true, shift: true, alt: false, key: key("e", "KeyE", true, true, false), matrix: "window:⌘⇧KeyE" },
-    MenuCommand { id: "expand-all", title: "Expand All", section: 3, input: "d", cmd: true, shift: true, alt: false, key: key("d", "KeyD", true, true, false), matrix: "window:⌘⇧KeyD" },
-    MenuCommand { id: "focus-pane", title: "Focus Pane", section: 4, input: "f", cmd: false, shift: true, alt: true, key: key("Ï", "KeyF", false, true, true), matrix: "window:⌥⇧KeyF" },
+    MenuCommand { id: "text-bigger", title: "Increase Text Size", section: 1, input: "=", cmd: true, shift: false, alt: false, key: EQUAL, matrix: "window:⌘Equal", alias_of: None },
+    MenuCommand { id: "text-smaller", title: "Decrease Text Size", section: 1, input: "-", cmd: true, shift: false, alt: false, key: MINUS, matrix: "window:⌘Minus", alias_of: None },
+    MenuCommand { id: "text-actual", title: "Actual Text Size", section: 1, input: "0", cmd: true, shift: false, alt: false, key: key("0", "Digit0", true, false, false), matrix: "window:⌘Digit0", alias_of: None },
+    MenuCommand { id: "back", title: "Back", section: 2, input: "[", cmd: true, shift: false, alt: false, key: key("[", "BracketLeft", true, false, false), matrix: "window:⌘BracketLeft", alias_of: None },
+    MenuCommand { id: "forward", title: "Forward", section: 2, input: "]", cmd: true, shift: false, alt: false, key: key("]", "BracketRight", true, false, false), matrix: "window:⌘BracketRight", alias_of: None },
+    MenuCommand { id: "back-shifted", title: "Back", section: 2, input: "[", cmd: true, shift: true, alt: false, key: key("[", "BracketLeft", true, true, false), matrix: "window:⌘⇧BracketLeft", alias_of: Some("back") },
+    MenuCommand { id: "forward-shifted", title: "Forward", section: 2, input: "]", cmd: true, shift: true, alt: false, key: key("]", "BracketRight", true, true, false), matrix: "window:⌘⇧BracketRight", alias_of: Some("forward") },
+    MenuCommand { id: "collapse", title: "Collapse", section: 3, input: "e", cmd: true, shift: false, alt: false, key: key("e", "KeyE", true, false, false), matrix: "window:⌘KeyE", alias_of: None },
+    MenuCommand { id: "expand", title: "Expand", section: 3, input: "d", cmd: true, shift: false, alt: false, key: key("d", "KeyD", true, false, false), matrix: "window:⌘KeyD", alias_of: None },
+    MenuCommand { id: "collapse-all", title: "Collapse All", section: 3, input: "e", cmd: true, shift: true, alt: false, key: key("e", "KeyE", true, true, false), matrix: "window:⌘⇧KeyE", alias_of: None },
+    MenuCommand { id: "expand-all", title: "Expand All", section: 3, input: "d", cmd: true, shift: true, alt: false, key: key("d", "KeyD", true, true, false), matrix: "window:⌘⇧KeyD", alias_of: None },
+    MenuCommand { id: "focus-pane", title: "Focus Pane", section: 4, input: "f", cmd: false, shift: true, alt: true, key: key("Ï", "KeyF", false, true, true), matrix: "window:⌥⇧KeyF", alias_of: None },
 ];
 
 /// The View command named `id` (a key command's `propertyList`).
@@ -247,12 +258,14 @@ mod tests {
 
     #[test]
     fn the_view_commands_are_unique_and_in_four_sections() {
+        let shown: Vec<_> = MENU.iter().filter(|c| c.alias_of.is_none()).collect();
         let ids: HashSet<_> = MENU.iter().map(|c| c.id).collect();
-        let titles: HashSet<_> = MENU.iter().map(|c| c.title).collect();
+        let titles: HashSet<_> = shown.iter().map(|c| c.title).collect();
         let inputs: HashSet<_> = MENU.iter().map(|c| (c.input, c.cmd, c.shift, c.alt)).collect();
-        assert_eq!(MENU.len(), 10, "the ten View commands");
+        assert_eq!(MENU.len(), 12, "the ten shown View commands and two hidden aliases");
+        assert_eq!(shown.len(), 10, "the ten the hold-⌘ list shows");
         assert_eq!(ids.len(), MENU.len(), "unique ids");
-        assert_eq!(titles.len(), MENU.len(), "unique titles");
+        assert_eq!(titles.len(), shown.len(), "unique titles among the shown");
         assert_eq!(inputs.len(), MENU.len(), "unique (input, flags)");
         for s in 1..=4u8 {
             assert!(MENU.iter().any(|c| c.section == s), "section {s} is not empty");
@@ -268,6 +281,28 @@ mod tests {
             assert_eq!(menu_command(c.id).map(|m| m.matrix), Some(c.matrix));
         }
         assert!(menu_command("nope").is_none());
+    }
+
+    /// R10: iPadOS takes ⌘⇧[ / ⌘⇧] before the page once text formatting is removed, so each is a
+    /// HIDDEN alias of the shown command whose key it shares but for ⇧ — in that command's section,
+    /// under its title, bridged as the matrix row's own key (iOS delivered "[" / "]" natively at
+    /// Phase 1, 266a09e); no other command is an alias.
+    #[test]
+    fn the_shifted_brackets_are_hidden_aliases_of_back_and_forward() {
+        let aliases: Vec<_> = MENU.iter().filter(|c| c.alias_of.is_some()).map(|c| (c.matrix, c.alias_of.unwrap())).collect();
+        assert_eq!(aliases, [("window:⌘⇧BracketLeft", "back"), ("window:⌘⇧BracketRight", "forward")]);
+        for c in MENU.iter().filter(|c| c.alias_of.is_some()) {
+            let of = menu_command(c.alias_of.unwrap()).expect("an alias names a command");
+            assert!(of.alias_of.is_none(), "{}: an alias of a shown command", c.id);
+            assert_eq!((c.title, c.section, c.input, c.cmd, c.alt), (of.title, of.section, of.input, of.cmd, of.alt), "{}", c.id);
+            assert!(c.shift && !of.shift, "{}: the same key with ⇧", c.id);
+            assert_eq!((c.key.key, c.key.code), (of.key.key, of.key.code), "{}: the key iOS itself delivers", c.id);
+        }
+        // platform/ios.rs builds an alias HIDDEN — the hold-⌘ list shows the ten.
+        let ios = include_str!("platform/ios.rs");
+        let body = &ios[ios.find("fn view_key_command(").expect("view_key_command")..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(body.contains("if c.alias_of.is_some() {") && body.contains("setAttributes(UIMenuElementAttributes::Hidden)"), "{body}");
     }
 
     #[test]

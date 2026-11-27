@@ -56,7 +56,6 @@ interface Expect {
   contexts: Record<string, { hook: string; target: string; state: string; layers?: string[] }>;
   notSent: string[];
   systemReserved: Record<string, string>;
-  simulatorLost: Record<string, { evidence: string; folio: string }>;
   via: Record<string, Record<string, string>>;
   exceptions: Exception[];
   claims: Claim[];
@@ -168,21 +167,22 @@ describe("ipad-parity.expect.json (§7)", () => {
     }
   });
 
-  it("exempts only ⌘⇧[ / ⌘⇧] as simulator-only losses, each with evidence under docs/mobile/, never system-reserved, re-checked at gate 3", () => {
-    // The folio delivered both at gate 1 (the plan's 1.7 verdict); the simulator never does
-    // (docs/mobile/phase3/m3.0/). The lead's decision, 2026-11-26: exempt from the simulator's
-    // keys gating with that evidence — never system-reserved, never notSent.
-    expect(Object.keys(EXPECT.simulatorLost).sort()).toEqual(["⌘⇧BracketLeft", "⌘⇧BracketRight"]);
-    for (const [s, v] of Object.entries(EXPECT.simulatorLost)) {
+  it("exempts NO signature: ⌘⇧[ / ⌘⇧] are sent and judged like every other key, through the menu (R10)", () => {
+    // R10: the old `simulatorLost` exemption rested on a misread record (plan 1.6(iii): Phase 1's
+    // simulator delivered both with nothing focused). Bisected to Phase 2's
+    // `textFormattingPreference = Removed`, they are now Back's and Forward's hidden aliases in the
+    // View menu, so the judge holds them to "exactly once, by the menu" in every context.
+    expect(Object.keys(EXPECT).sort()).toEqual(["_doc", "claims", "contexts", "exceptions", "gating", "notSent", "schema", "systemReserved", "via"]);
+    for (const s of ["⌘⇧BracketLeft", "⌘⇧BracketRight"]) {
       expect(SIGS.has(s), s).toBe(true);
       expect(s in EXPECT.systemReserved, `${s} is not system-reserved`).toBe(false);
-      expect(EXPECT.notSent.includes(s), `${s} is still sent`).toBe(false);
-      expect(v.evidence.startsWith("docs/mobile/"), v.evidence).toBe(true);
-      expect(existsSync(join(ROOT, v.evidence)), `${v.evidence} exists`).toBe(true);
-      // …which cites both: the gate-1 verdict's words and the M3.0 run's evidence directory.
-      for (const cite of ["⌘⇧[ ⌘⇧].", "docs/mobile/phase3/m3.0/", "re-check at gate 3"]) expect(read(v.evidence), `${v.evidence} cites ${cite}`).toContain(cite);
-      expect(v.folio).toBe("arrived at gate 1; re-check at gate 3");
+      expect(EXPECT.notSent.includes(s), `${s} is sent`).toBe(false);
+      expect(MENU_SIGS as readonly string[], `${s} is a View command's key`).toContain(s);
+      for (const ctx of CONTEXTS) expect(EXPECT.via[ctx][s], `${ctx} ${s}`).toBe("menu");
     }
+    const pass = read("scripts/sim-shortcut-pass.py");
+    expect(pass).not.toMatch(/simulatorLost|"exempt"/);
+    expect(existsSync(join(ROOT, "docs/mobile/phase3/simulator-lost.md"))).toBe(false);
   });
 
   it("derives `via` — never copied from a run: the nine ⌘ View commands through the menu in every context, ⌥⇧F only blurred, every other key native — with only evidenced exceptions", () => {

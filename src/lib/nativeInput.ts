@@ -2,7 +2,8 @@
  * a WeakMap, so it needs no HMR footer.
  *
  * On iPadOS some keys never reach the page as keys. A View command in the main menu (⌘= ⌘− ⌘0
- * ⌘[ ⌘] ⌘E ⌘D ⌘⇧E ⌘⇧D ⌥⇧F — the hold-⌘ list and the menu bar) takes its key before WebKit, an
+ * ⌘[ ⌘] ⌘E ⌘D ⌘⇧E ⌘⇧D ⌥⇧F — the hold-⌘ list and the menu bar — and ⌘⇧[ ⌘⇧], Back's and Forward's
+ * hidden aliases, which iPadOS would otherwise take before the page) takes its key before WebKit, an
  * edit ACTION (`increaseSize:` from the system's own menus) never was a key, and UIKit's undo
  * (the three-finger swipe) goes through `undoManager`. Native code turns each into ONE event,
  * `input://key`, carrying the key it stands for; the page dispatches ONE untrusted keydown where
@@ -43,8 +44,9 @@ export interface NativeKeyPayload extends NativeKey {
 }
 
 /** The View commands' signatures, in `native_keys::MENU`'s order (cargo pins the two together:
- * `src-tauri/src/native_keys.rs`). */
-export const MENU_SIGS = ["⌘Equal", "⌘Minus", "⌘Digit0", "⌘BracketLeft", "⌘BracketRight", "⌘KeyE", "⌘KeyD", "⌘⇧KeyE", "⌘⇧KeyD", "⌥⇧KeyF"] as const;
+ * `src-tauri/src/native_keys.rs`) — the ten the hold-⌘ list shows and the two hidden aliases,
+ * ⌘⇧[ / ⌘⇧] (R10). */
+export const MENU_SIGS = ["⌘Equal", "⌘Minus", "⌘Digit0", "⌘BracketLeft", "⌘BracketRight", "⌘⇧BracketLeft", "⌘⇧BracketRight", "⌘KeyE", "⌘KeyD", "⌘⇧KeyE", "⌘⇧KeyD", "⌥⇧KeyF"] as const;
 
 const key = (k: string, code: string, m: Partial<Omit<NativeKey, "key" | "code">> = {}): NativeKey =>
   Object.freeze({ key: k, code, meta: !!m.meta, shift: !!m.shift, alt: !!m.alt, ctrl: !!m.ctrl });

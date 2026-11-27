@@ -7739,6 +7739,9 @@ const VIEW_PAYLOADS = {
   "⌘Digit0": nk("0", "Digit0", { meta: true }),
   "⌘BracketLeft": nk("[", "BracketLeft", { meta: true }),
   "⌘BracketRight": nk("]", "BracketRight", { meta: true }),
+  // Back's and Forward's hidden aliases (R10): the matrix's own key, "[" / "]" with ⌘⇧.
+  "⌘⇧BracketLeft": nk("[", "BracketLeft", { meta: true, shift: true }),
+  "⌘⇧BracketRight": nk("]", "BracketRight", { meta: true, shift: true }),
   "⌘KeyE": nk("e", "KeyE", { meta: true }),
   "⌘KeyD": nk("d", "KeyD", { meta: true }),
   "⌘⇧KeyE": nk("e", "KeyE", { meta: true, shift: true }),
@@ -7821,11 +7824,12 @@ const bridgeRun = { font: [], fold: [], all: [], pane: [], drill: [], sheet: [],
     await bridgeKey(pg, VIEW_PAYLOADS[k], 400);
     bridgeRun.pane.push(await bridgeState(pg));
   }
-  // The drill: a bullet click into `ctx`, another into `first`; then ⌘[ back ONE level and ⌘] forward.
+  // The drill: a bullet click into `ctx`, another into `first`; then ⌘[ back ONE level and ⌘] forward,
+  // and the same again from their hidden aliases ⌘⇧[ / ⌘⇧] (R10).
   await pg.evaluate(P3_STAGE, { ctx: "blurred" });
   bridgeRun.clicked = (await clickBullet(pg, "p3ctx")) && (await clickBullet(pg, "p3first"));
   bridgeRun.drill.push(await bridgeState(pg));
-  for (const k of ["⌘BracketLeft", "⌘BracketRight"]) {
+  for (const k of ["⌘BracketLeft", "⌘BracketRight", "⌘⇧BracketLeft", "⌘⇧BracketRight"]) {
     await bridgeKey(pg, VIEW_PAYLOADS[k], 200);
     bridgeRun.drill.push(await bridgeState(pg));
   }
@@ -7865,7 +7869,7 @@ const bridgeRun = { font: [], fold: [], all: [], pane: [], drill: [], sheet: [],
   await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "delete", id: leaf.id }, ...big.map((o) => ({ type: "delete", id: o.node.id })).reverse()] });
 }
 {
-  // The desktop page takes no `input://key`: the ten payloads and the undo change nothing.
+  // The desktop page takes no `input://key`: the twelve View payloads and the undo change nothing.
   const leaf = p3Leaf(null);
   await dp.evaluate(P3_STAGE, { ...leaf.args, focus: { id: "p3ctx", at: "end", sel: [3, 3] } });
   bridgeRun.desk.push(await bridgeState(dp));
@@ -7884,7 +7888,7 @@ if (process.env.PF_QA_P3_TRACE) {
   const [d0, d1, d2] = bridgeRun.fold;
   const [a1, a2] = bridgeRun.all;
   const [p0, p1, p2] = bridgeRun.pane;
-  const [r0, r1, r2] = bridgeRun.drill;
+  const [r0, r1, r2, r3, r4] = bridgeRun.drill;
   const [t0, t1, t2, t3, t4] = bridgeRun.sheet;
   const [k0, k1] = bridgeRun.ask;
   const [w0, w1] = bridgeRun.desk;
@@ -7895,12 +7899,12 @@ if (process.env.PF_QA_P3_TRACE) {
     ["19 · bridge: ⌘E / ⌘D on a focused parent hide and show its children, and the row keeps focus and its caret", d0.firstShown && d1.collapsed.includes("p3ctx") && !d1.firstShown && !d2.collapsed.includes("p3ctx") && d2.firstShown && [d0, d1, d2].every(kept)],
     ["19 · bridge: ⌘⇧E / ⌘⇧D collapse and expand every parent", a1.collapsed.includes("p3ctx") && a1.collapsed.includes("n1") && a1.collapsed.includes("n3") && a2.collapsed.length === 0],
     ["19 · bridge: ⌥⇧F toggles the focus pane open and shut", p1.pane !== p0.pane && p1.paneOpen !== p0.paneOpen && p2.pane === p0.pane && p2.paneOpen === p0.paneOpen],
-    ["19 · bridge: after a bullet-click drill (ctx, then first), ⌘[ goes back ONE level and ⌘] forward again", bridgeRun.clicked && r0.drill === "p3first" && r1.drill === "p3ctx" && r2.drill === "p3first"],
+    ["19 · bridge: after a bullet-click drill (ctx, then first), ⌘[ goes back ONE level and ⌘] forward again — and so do their hidden aliases ⌘⇧[ / ⌘⇧] (R10)", bridgeRun.clicked && r0.drill === "p3first" && r1.drill === "p3ctx" && r2.drill === "p3first" && r3.drill === "p3ctx" && r4.drill === "p3first"],
     ["19 · bridge: with the template sheet open, ⌘= scales the body's computed font one step and ⌘[ changes nothing", p3ContextHeld(bridgeRun.sheetCtx, "sheet") && t1.tplPx === t0.tplPx + 1 && t1.font === t0.font + 1 && t2.font === t1.font && t2.drill === t1.drill && t2.body === "abc"],
     ["19 · bridge: UIKit's undo (via undo) with the sheet's body focused undoes the BODY's typing, and no undo reaches the store", t3.body === "abcxyz" && t4.body === "abc" && t4.undoCalls === t0.undoCalls],
     ["19 · claim: on mobile a TRUSTED ⌘[ in the sheet's body is prevented (claimMenuKeys — nothing else prevents it there) and ⌥⇧F is not; on the desktop page neither is (M3.22)", c["mobile:back"]?.prevented === true && c["mobile:pane"]?.prevented === false && c["desktop:back"]?.prevented === false && c["desktop:pane"]?.prevented === false],
-    ["19 · bridge behind an ask (⋯ ▸ Delete on ten): none of the ten payloads nor UIKit's undo moves the font, the drill, the collapsed set or the pane, and nothing is invoked", bridgeRun.askUp === true && same(k0, k1)],
-    ["19 · bridge: the desktop page takes no input://key — the ten payloads and the undo change nothing and invoke nothing", same(w0, w1) && w0.active === w1.active && JSON.stringify(w0.sel) === JSON.stringify(w1.sel)],
+    ["19 · bridge behind an ask (⋯ ▸ Delete on ten): none of the twelve View payloads nor UIKit's undo moves the font, the drill, the collapsed set or the pane, and nothing is invoked", bridgeRun.askUp === true && same(k0, k1)],
+    ["19 · bridge: the desktop page takes no input://key — the twelve View payloads and the undo change nothing and invoke nothing", same(w0, w1) && w0.active === w1.active && JSON.stringify(w0.sel) === JSON.stringify(w1.sel)],
   );
 }
 

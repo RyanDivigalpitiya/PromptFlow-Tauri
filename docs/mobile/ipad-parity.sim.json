@@ -2,11 +2,11 @@
  "schema": 1,
  "_doc": "The latest GREEN Phase 3 simulator check (scripts/sim-phase3-check.sh), copied in at step 3.5 (design-p3 §7) — EVIDENCE, never an oracle: nothing reads it to judge a run (the judge's inputs are ipad-parity.expect.json and ipad-parity.desktop.json). docs/mobile/ipad-parity.md's simulator column is filled from it. Node ids are the harness's throwaway store's.",
  "run": {
-  "evidence": "target/sim-phase3-check/20261126-201455",
-  "sha": "00efc0c",
-  "app": "fixA/PromptFlow.app",
+  "evidence": "target/sim-phase3-check/20261126-211655",
+  "sha": "166851a+R10 (uncommitted)",
+  "app": "r10/PromptFlow.app",
   "simulator": "90246A0F-7BF0-4713-A9A5-B542E2FFD926 (iPad Pro 13-inch (M5), iOS 26.5)",
-  "store": "pf3-20261126-201455.sqlite",
+  "store": "pf3-20261126-211655.sqlite",
   "gating": [
    "launch",
    "assistant",
@@ -24,7 +24,7 @@
    "caret"
   ],
   "steps": "launch,first-focus,menu,keys,effects,shots",
-  "date": "Thu Nov 26 20:14:55 EST 2026"
+  "date": "Thu Nov 26 21:16:56 EST 2026"
  },
  "groups": {
   "launch": "pass",
@@ -44,7 +44,7 @@
  },
  "install": "class=wry::wkwebview::class::wry_web_view::WryWebView0.57.2 belt=6/6 command=ok pinch=ok undo=ok internal=capped(WKNSUndoManager) shake=off assistant=ok(PFEmptyAssistantItem_UISystemDefaultTextInputAssistantItem)",
  "menu": {
-  "built": "main menu built: undo/redo replaced; view commands inserted at the start of View (10)",
+  "built": "main menu built: undo/redo replaced; view commands inserted at the start of View (12)",
   "keys": [
    {
     "action": "orderFrontPreferencesPanel:",
@@ -122,6 +122,18 @@
     "action": "pfNativeCommand:",
     "input": "005D",
     "flags": 1048576,
+    "title": "Forward"
+   },
+   {
+    "action": "pfNativeCommand:",
+    "input": "005B",
+    "flags": 1179648,
+    "title": "Back"
+   },
+   {
+    "action": "pfNativeCommand:",
+    "input": "005D",
+    "flags": 1179648,
     "title": "Forward"
    },
    {
@@ -816,27 +828,25 @@
    },
    "⌘⇧BracketLeft": {
     "combo": "cmd+shift+[",
-    "arrived": false,
-    "count": 0,
-    "trusted": null,
-    "via": null,
-    "prevented": null,
-    "target": null,
-    "key": null,
-    "verdict": "exempt",
-    "note": "simulator-only loss, arrived 0× (arrived at gate 1; re-check at gate 3; docs/mobile/phase3/simulator-lost.md)"
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "editor",
+    "key": "[",
+    "verdict": "pass"
    },
    "⌘⇧BracketRight": {
     "combo": "cmd+shift+]",
-    "arrived": false,
-    "count": 0,
-    "trusted": null,
-    "via": null,
-    "prevented": null,
-    "target": null,
-    "key": null,
-    "verdict": "exempt",
-    "note": "simulator-only loss, arrived 0× (arrived at gate 1; re-check at gate 3; docs/mobile/phase3/simulator-lost.md)"
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "editor",
+    "key": "]",
+    "verdict": "pass"
    },
    "⌘KeyS": {
     "combo": "cmd+s",
@@ -1590,27 +1600,25 @@
    },
    "⌘⇧BracketLeft": {
     "combo": "cmd+shift+[",
-    "arrived": false,
-    "count": 0,
-    "trusted": null,
-    "via": null,
-    "prevented": null,
-    "target": null,
-    "key": null,
-    "verdict": "exempt",
-    "note": "simulator-only loss, arrived 0× (arrived at gate 1; re-check at gate 3; docs/mobile/phase3/simulator-lost.md)"
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "body",
+    "key": "[",
+    "verdict": "pass"
    },
    "⌘⇧BracketRight": {
     "combo": "cmd+shift+]",
-    "arrived": false,
-    "count": 0,
-    "trusted": null,
-    "via": null,
-    "prevented": null,
-    "target": null,
-    "key": null,
-    "verdict": "exempt",
-    "note": "simulator-only loss, arrived 0× (arrived at gate 1; re-check at gate 3; docs/mobile/phase3/simulator-lost.md)"
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": true,
+    "target": "body",
+    "key": "]",
+    "verdict": "pass"
    },
    "⌘KeyS": {
     "combo": "cmd+s",
@@ -2167,27 +2175,25 @@
    },
    "⌘⇧BracketLeft": {
     "combo": "cmd+shift+[",
-    "arrived": false,
-    "count": 0,
-    "trusted": null,
-    "via": null,
-    "prevented": null,
-    "target": null,
-    "key": null,
-    "verdict": "exempt",
-    "note": "simulator-only loss, arrived 0× (arrived at gate 1; re-check at gate 3; docs/mobile/phase3/simulator-lost.md)"
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": false,
+    "target": "editor",
+    "key": "[",
+    "verdict": "pass"
    },
    "⌘⇧BracketRight": {
     "combo": "cmd+shift+]",
-    "arrived": false,
-    "count": 0,
-    "trusted": null,
-    "via": null,
-    "prevented": null,
-    "target": null,
-    "key": null,
-    "verdict": "exempt",
-    "note": "simulator-only loss, arrived 0× (arrived at gate 1; re-check at gate 3; docs/mobile/phase3/simulator-lost.md)"
+    "arrived": true,
+    "count": 1,
+    "trusted": false,
+    "via": "menu",
+    "prevented": false,
+    "target": "editor",
+    "key": "]",
+    "verdict": "pass"
    },
    "⌘KeyS": {
     "combo": "cmd+s",
@@ -3189,7 +3195,7 @@
    ],
    "text": "undo me",
    "pre": "undo me",
-   "gap": 2844
+   "gap": 2854
   },
   {
    "group": "history",
@@ -3213,7 +3219,7 @@
    ],
    "text": "undo me",
    "pre": "undo me",
-   "gap": 2851
+   "gap": 2870
   },
   {
    "group": "caret",
@@ -3305,7 +3311,7 @@
   },
   "typing latency (keydown to paint, ms)": {
    "n": 200,
-   "p50": 13.0
+   "p50": 14.0
   },
   "type-math": {
    "text": "12*3=",
@@ -3358,11 +3364,11 @@
   "homes": [
    {
     "a": [
-     516.0999999999997,
+     516.1000000000001,
      688.04
     ],
     "b": [
-     716.0999999999997,
+     716.1000000000001,
      488.04
     ]
    }

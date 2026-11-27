@@ -1,0 +1,875 @@
+{
+ "label": "p1-266a09e",
+ "worktree": "a throwaway worktree of 266a09e",
+ "app": "its debug simulator build",
+ "results": {
+  "cmd+shift+[": {
+   "editor": [
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 21167,
+      "type": "context",
+      "ctx": "editor",
+      "node": "c9edc24a-d878-4a30-a8c1-5ab9573c2359"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘⇧ShiftLeft",
+       "key": "Shift",
+       "code": "ShiftLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    },
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 22744,
+      "type": "context",
+      "ctx": "editor",
+      "node": "c9edc24a-d878-4a30-a8c1-5ab9573c2359"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘⇧ShiftLeft",
+       "key": "Shift",
+       "code": "ShiftLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    }
+   ],
+   "blurred": [
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 43587,
+      "type": "context",
+      "ctx": "blurred"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘⇧ShiftLeft",
+       "key": "Shift",
+       "code": "ShiftLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘⇧BracketLeft",
+       "key": "[",
+       "code": "BracketLeft",
+       "prevented": true,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    },
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 45203,
+      "type": "context",
+      "ctx": "blurred"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘⇧ShiftLeft",
+       "key": "Shift",
+       "code": "ShiftLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘⇧BracketLeft",
+       "key": "[",
+       "code": "BracketLeft",
+       "prevented": true,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    }
+   ]
+  },
+  "cmd+shift+]": {
+   "editor": [
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 24354,
+      "type": "context",
+      "ctx": "editor",
+      "node": "c9edc24a-d878-4a30-a8c1-5ab9573c2359"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘⇧ShiftLeft",
+       "key": "Shift",
+       "code": "ShiftLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    },
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 25938,
+      "type": "context",
+      "ctx": "editor",
+      "node": "c9edc24a-d878-4a30-a8c1-5ab9573c2359"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘⇧ShiftLeft",
+       "key": "Shift",
+       "code": "ShiftLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    }
+   ],
+   "blurred": [
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 46785,
+      "type": "context",
+      "ctx": "blurred"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘⇧ShiftLeft",
+       "key": "Shift",
+       "code": "ShiftLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘⇧BracketRight",
+       "key": "]",
+       "code": "BracketRight",
+       "prevented": true,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    },
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 48404,
+      "type": "context",
+      "ctx": "blurred"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘⇧ShiftLeft",
+       "key": "Shift",
+       "code": "ShiftLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘⇧BracketRight",
+       "key": "]",
+       "code": "BracketRight",
+       "prevented": true,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    }
+   ]
+  },
+  "cmd+[": {
+   "editor": [
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 27541,
+      "type": "context",
+      "ctx": "editor",
+      "node": "c9edc24a-d878-4a30-a8c1-5ab9573c2359"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘BracketLeft",
+       "key": "[",
+       "code": "BracketLeft",
+       "prevented": true,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    },
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 29152,
+      "type": "context",
+      "ctx": "editor",
+      "node": "c9edc24a-d878-4a30-a8c1-5ab9573c2359"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘BracketLeft",
+       "key": "[",
+       "code": "BracketLeft",
+       "prevented": true,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    }
+   ],
+   "blurred": [
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 49994,
+      "type": "context",
+      "ctx": "blurred"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘BracketLeft",
+       "key": "[",
+       "code": "BracketLeft",
+       "prevented": true,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    },
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 51583,
+      "type": "context",
+      "ctx": "blurred"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘BracketLeft",
+       "key": "[",
+       "code": "BracketLeft",
+       "prevented": true,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    }
+   ]
+  },
+  "cmd+]": {
+   "editor": [
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 30754,
+      "type": "context",
+      "ctx": "editor",
+      "node": "c9edc24a-d878-4a30-a8c1-5ab9573c2359"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘BracketRight",
+       "key": "]",
+       "code": "BracketRight",
+       "prevented": true,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    },
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 32348,
+      "type": "context",
+      "ctx": "editor",
+      "node": "c9edc24a-d878-4a30-a8c1-5ab9573c2359"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘BracketRight",
+       "key": "]",
+       "code": "BracketRight",
+       "prevented": true,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    }
+   ],
+   "blurred": [
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 53187,
+      "type": "context",
+      "ctx": "blurred"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘BracketRight",
+       "key": "]",
+       "code": "BracketRight",
+       "prevented": true,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    },
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 54803,
+      "type": "context",
+      "ctx": "blurred"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘BracketRight",
+       "key": "]",
+       "code": "BracketRight",
+       "prevented": true,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    }
+   ]
+  },
+  "cmd+=": {
+   "editor": [
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 33949,
+      "type": "context",
+      "ctx": "editor",
+      "node": "c9edc24a-d878-4a30-a8c1-5ab9573c2359"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    },
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 35557,
+      "type": "context",
+      "ctx": "editor",
+      "node": "c9edc24a-d878-4a30-a8c1-5ab9573c2359"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    }
+   ],
+   "blurred": [
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 56420,
+      "type": "context",
+      "ctx": "blurred"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘Equal",
+       "key": "=",
+       "code": "Equal",
+       "prevented": true,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    },
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 58032,
+      "type": "context",
+      "ctx": "blurred"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘Equal",
+       "key": "=",
+       "code": "Equal",
+       "prevented": true,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    }
+   ]
+  },
+  "cmd+e": {
+   "editor": [
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 37167,
+      "type": "context",
+      "ctx": "editor",
+      "node": "c9edc24a-d878-4a30-a8c1-5ab9573c2359"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘KeyE",
+       "key": "e",
+       "code": "KeyE",
+       "prevented": true,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    },
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 38793,
+      "type": "context",
+      "ctx": "editor",
+      "node": "c9edc24a-d878-4a30-a8c1-5ab9573c2359"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘KeyE",
+       "key": "e",
+       "code": "KeyE",
+       "prevented": true,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    }
+   ],
+   "blurred": [
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 59646,
+      "type": "context",
+      "ctx": "blurred"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘KeyE",
+       "key": "e",
+       "code": "KeyE",
+       "prevented": true,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    },
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 61265,
+      "type": "context",
+      "ctx": "blurred"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘KeyE",
+       "key": "e",
+       "code": "KeyE",
+       "prevented": true,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    }
+   ]
+  },
+  "cmd+z": {
+   "editor": [
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 40375,
+      "type": "context",
+      "ctx": "editor",
+      "node": "c9edc24a-d878-4a30-a8c1-5ab9573c2359"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘KeyZ",
+       "key": "z",
+       "code": "KeyZ",
+       "prevented": true,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    },
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 41979,
+      "type": "context",
+      "ctx": "editor",
+      "node": "c9edc24a-d878-4a30-a8c1-5ab9573c2359"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      },
+      {
+       "sig": "⌘KeyZ",
+       "key": "z",
+       "code": "KeyZ",
+       "prevented": true,
+       "target": "editor",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    }
+   ],
+   "blurred": [
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 62887,
+      "type": "context",
+      "ctx": "blurred"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    },
+    {
+     "ctx_arrived": true,
+     "context": {
+      "s": "1795743988846",
+      "t": 64484,
+      "type": "context",
+      "ctx": "blurred"
+     },
+     "keydowns": [
+      {
+       "sig": "⌘MetaLeft",
+       "key": "Meta",
+       "code": "MetaLeft",
+       "prevented": false,
+       "target": "body",
+       "via": null,
+       "trusted": null
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

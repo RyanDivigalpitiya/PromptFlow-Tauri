@@ -24,7 +24,8 @@
 #                and the `[pf-input] installed:` line, every field read back from the runtime
 #   assistant    first (scripts/sim-parity-pass.py --first-focus): the FIRST editable focus since
 #                launch, when WebKit writes its groups into the input assistant item; and late
-#   menu         the built main menu's key dump: PromptFlow's ten View commands, once each, and no
+#   menu         the built main menu's key dump: PromptFlow's twelve View key commands (ten shown,
+#                ⌘⇧[ / ⌘⇧] hidden), once each, and no
 #                other key command on a matrix signature but cut: / copy: / paste: / selectAll:
 #   keys:editor, keys:blurred, keys:sheet   scripts/sim-shortcut-pass.py --expect: every press
 #                after its context hook (⇧F12 / ⇧F11 / F7), judged against the desktop page's truth
@@ -165,8 +166,10 @@ def code_of(inp):
 def sig_of(inp, flags):
     return ("⌘" if flags & (1 << 20) else "") + ("⌃" if flags & (1 << 18) else "") + ("⌥" if flags & (1 << 19) else "") + ("⇧" if flags & (1 << 17) else "") + code_of(inp)
 
-# PromptFlow's View commands (design-p3 §3.2): (input, flags) once each, as `native_keys::MENU`.
-VIEW = [("=", 1 << 20), ("-", 1 << 20), ("0", 1 << 20), ("[", 1 << 20), ("]", 1 << 20), ("e", 1 << 20), ("d", 1 << 20),
+# PromptFlow's View commands (design-p3 §3.2): (input, flags) once each, as `native_keys::MENU` —
+# the ten shown and Back's and Forward's hidden aliases, ⌘⇧[ / ⌘⇧] (R10).
+VIEW = [("=", 1 << 20), ("-", 1 << 20), ("0", 1 << 20), ("[", 1 << 20), ("]", 1 << 20),
+        ("[", (1 << 20) | (1 << 17)), ("]", (1 << 20) | (1 << 17)), ("e", 1 << 20), ("d", 1 << 20),
         ("e", (1 << 20) | (1 << 17)), ("d", (1 << 20) | (1 << 17)), ("f", (1 << 19) | (1 << 17))]
 EDIT_ACTIONS = {"cut:", "copy:", "paste:", "selectAll:"}
 
@@ -226,7 +229,7 @@ elif cmd == "menu":                        # menu APPLOG REPO NOTSENT_JSON → t
         print("FAIL no complete key dump (a built line, its key lines and the count line)"); sys.exit(0)
     built_line, keys, count = block
     bad = []
-    if "view commands inserted" not in built_line or "(10)" not in built_line:
+    if "view commands inserted" not in built_line or f"({len(VIEW)})" not in built_line:
         bad.append("the built line installs no View commands: " + built_line.split("[pf-shell] ", 1)[-1])
     if len(keys) != count:
         bad.append(f"{len(keys)} key lines for a count of {count} (a cut log line?)")
@@ -292,8 +295,6 @@ elif cmd == "summary":                     # summary EV GATING DESKTOP → summa
                     p = keys.get("contexts", {}).get(ctx, {}).get(k) or {}
                     unc[f"{ctx}:{k}"] = {"ios": p.get("key"), "playwright": v.get("pwKey")}
         out.append("uncompared (iOS key vs Playwright's): " + json.dumps(unc, ensure_ascii=False))
-        ex = {f"{g}:{k}": v for g, rep in keys.get("groups", {}).items() for k, v in (rep.get("exempt") or {}).items()}
-        out.append("exempt (simulator-only losses, never judged): " + json.dumps(ex, ensure_ascii=False))
     out.append("install: " + why.get("launch", ""))
     if ff:
         a = [s for s in ff.get("steps", []) if s.get("group") == "assistant"]

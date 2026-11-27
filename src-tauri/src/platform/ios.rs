@@ -19,8 +19,8 @@ use objc2::MainThreadMarker;
 use objc2_foundation::{NSArray, NSString};
 use objc2_ui_kit::{
     UIAction, UIKeyCommand, UIKeyModifierFlags, UIMainMenuSystem, UIMainMenuSystemConfiguration, UIMenu,
-    UIMenuBuilder, UIMenuEdit, UIMenuElement, UIMenuLeaf, UIMenuOptions, UIMenuSystemElementGroupPreference,
-    UIMenuUndoRedo, UIMenuView,
+    UIMenuBuilder, UIMenuEdit, UIMenuElement, UIMenuElementAttributes, UIMenuLeaf, UIMenuOptions,
+    UIMenuSystemElementGroupPreference, UIMenuUndoRedo, UIMenuView,
 };
 
 use tauri::Emitter;
@@ -134,7 +134,7 @@ fn main_menu_configuration(mtm: MainThreadMarker) -> Retained<UIMainMenuSystemCo
 /// there is no new window (`platform::tests::the_ios_menu_routes_undo_through_the_page`).
 ///
 /// A debug build traces what was actually INSTALLED (R0): the simulator checks require
-/// "undo/redo replaced" (Phase 2) and "view commands inserted … (10)" (Phase 3), so a build
+/// "undo/redo replaced" (Phase 2) and "view commands inserted … (12)" (Phase 3), so a build
 /// where a group moved or vanished fails there.
 fn build_main_menu(builder: &ProtocolObject<dyn UIMenuBuilder>, app: &tauri::AppHandle) {
     let undo = undo_redo(builder, app);
@@ -160,7 +160,8 @@ enum ViewInstall {
 }
 
 impl ViewInstall {
-    /// The debug trace's words (the Phase 3 check greps "view commands inserted" and the count).
+    /// The debug trace's words (the Phase 3 check greps "view commands inserted" and the count:
+    /// every key command of the table, the two hidden aliases among them).
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     fn trace(self) -> String {
         let n = crate::native_keys::MENU.len();
@@ -184,9 +185,13 @@ const VIEW_MENU: &str = "com.ryandiv.promptflow.view-menu";
 /// with its id as the property list (`ios_input.rs` turns it into ONE `input://key`) and repeats
 /// while held, as a held ⌘= or ⌘[ does on the Mac. An enabled key command that is not one of the
 /// keyboard's own text-editing commands takes its key before WebKit in every context, editing
-/// included (§3.1), so these keys reach the page through the menu, as one bridged keydown. The
-/// group goes at the start of the system's View menu; with no View menu, into a new one after
-/// Edit; with neither, nowhere. Answers what it installed.
+/// included (§3.1), so these keys reach the page through the menu, as one bridged keydown. Two of
+/// the table's twelve, ⌘⇧[ and ⌘⇧], are HIDDEN aliases of Back and Forward: with the
+/// text-formatting group removed, iPadOS 26 takes those two keys before the page in every context
+/// (no key command in the built menu or the responder chain binds them; measured, R10), and a
+/// key command of our own on them takes them back. The group goes at the start of the system's
+/// View menu; with no View menu, into a new one after Edit; with neither, nowhere. Answers what
+/// it installed.
 fn view_commands(builder: &ProtocolObject<dyn UIMenuBuilder>) -> ViewInstall {
     let Some(mtm) = MainThreadMarker::new() else {
         return ViewInstall::NotInstalled;
@@ -250,6 +255,8 @@ fn view_commands(builder: &ProtocolObject<dyn UIMenuBuilder>) -> ViewInstall {
 
 /// One View command's key command — `pfNativeCommand:`, its input and flags, its id as the
 /// property list — as the menu holds it and as the debug action hook's "menu" sender builds it.
+/// An alias (⌘⇧[ / ⌘⇧], `MenuCommand::alias_of`) is HIDDEN: the hold-⌘ list and the menu bar
+/// show Back and Forward once, and the hidden command still takes its key (R10).
 fn view_key_command(c: &crate::native_keys::MenuCommand, mtm: MainThreadMarker) -> Retained<UIKeyCommand> {
     let mut flags = UIKeyModifierFlags::empty();
     if c.cmd {
@@ -265,7 +272,7 @@ fn view_key_command(c: &crate::native_keys::MenuCommand, mtm: MainThreadMarker) 
     let plist: &objc2::runtime::AnyObject = &id;
     // SAFETY: `pfNativeCommand:` is a valid selector (`ios_input.rs` adds its IMP to the app
     // delegate before the menu is built), and the property list is an NSString.
-    unsafe {
+    let k = unsafe {
         UIKeyCommand::commandWithTitle_image_action_input_modifierFlags_propertyList(
             &NSString::from_str(c.title),
             None,
@@ -275,7 +282,11 @@ fn view_key_command(c: &crate::native_keys::MenuCommand, mtm: MainThreadMarker) 
             Some(plist),
             mtm,
         )
+    };
+    if c.alias_of.is_some() {
+        k.setAttributes(UIMenuElementAttributes::Hidden);
     }
+    k
 }
 
 /// The Phase 3 check's key dump (debug builds only; behaviour-free): every `UIKeyCommand`

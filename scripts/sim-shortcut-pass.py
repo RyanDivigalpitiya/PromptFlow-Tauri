@@ -31,9 +31,8 @@ derives everything but `via` (which the expect file pins per key and context): e
 signature that is not system-reserved arrives exactly once, at the context's target; its
 `prevented` equals the desktop page's truth where that truth is `compared` and the row is not
 DEV-only, unless a gating claim says otherwise; the reserved ones do not arrive; and in the
-sheet ⌥⇧F leaves the body `abcÏ`. A signature the expect file lists as `simulatorLost` (one the
-simulator never delivers while the real folio did, with its evidence) is sent and recorded,
-and judged `exempt` — never a pass or a fail. ⌃Enter, ⌘⇧3 and ⌘⇧4 go LAST in each context, with a 3.5 s
+sheet ⌥⇧F leaves the body `abcÏ`. No signature is exempt from that judging (R10 removed the
+old simulator-only exemption of ⌘⇧[ / ⌘⇧]). ⌃Enter, ⌘⇧3 and ⌘⇧4 go LAST in each context, with a 3.5 s
 settle after ⌃Enter and then Escape: on iPadOS 26.5 ⌃Return opens the edit menu over an
 editable, which takes every key until it is dismissed (its "key blackout"). ⌘⇧4 takes a
 screenshot AND opens it in the system's full-screen Markup editor, which takes every later key
@@ -229,8 +228,6 @@ truth = json.load(open(opts["desktop"]))["contexts"]
 gating = {g for g in (opts.get("groups") or "").split(",") if g}
 not_sent = set(expect["notSent"])
 reserved = set(expect["systemReserved"])
-# Simulator-only losses (the folio delivered them at gate 1): sent, recorded, never judged.
-lost = expect.get("simulatorLost", {})
 claims = expect.get("claims", [])
 HOOK = {"editor": "shift+f12", "blurred": "shift+f11", "sheet": "f7"}
 # What the recorder names each context's target (`describe`): a contenteditable is "editor".
@@ -416,13 +413,6 @@ for ctx in ("editor", "blurred", "sheet"):
             key=first.get("key"),
         )
         reasons = []
-        if k in lost:
-            p["verdict"] = "exempt"
-            p["reasons"] = []
-            p["note"] = f"simulator-only loss, arrived {len(kd)}× ({lost[k].get('folio')}; {lost[k].get('evidence')})"
-            presses[k] = p
-            print(f"  {group} {k}: exempt — {p['note']}")
-            continue
         if k in reserved:
             if kd:
                 reasons.append(f"system-reserved ({expect['systemReserved'][k]}) but arrived {len(kd)}×")
@@ -464,7 +454,6 @@ for ctx in ("editor", "blurred", "sheet"):
         "presses": len(presses),
         "failed": {k: presses[k]["reasons"] for k in fails},
         "inconclusive": {k: presses[k]["reasons"] for k in inconc},
-        "exempt": {k: presses[k]["note"] for k, v in presses.items() if v["verdict"] == "exempt"},
         "routes": {via: sorted(k for k, v in presses.items() if v.get("via") == via) for via in sorted({v.get("via") for v in presses.values() if v.get("via")})},
     }
     print(f"{group}: {status}{'' if group in gating else ' (record)'} — {len(presses)} presses, {len(fails)} failed, {len(inconc)} inconclusive")

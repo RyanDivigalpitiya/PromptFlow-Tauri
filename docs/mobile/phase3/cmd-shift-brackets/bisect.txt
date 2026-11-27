@@ -1,0 +1,65 @@
+R10's bisect, 2026-11-26: iPad Pro 13-inch (M5) simulator 90246A0F-7BF0-4713-A9A5-B542E2FFD926, iOS 26.5, headless; a debug simulator build of each commit in a throwaway worktree, on a throwaway demo-seeded store; Phase 1's record-only loop (`simkeys <udid> f12|f11 sleep:150 <combo>`, then the spike log read back) with that commit's own simkeys.swift and recorder; every combo twice per context (editor = F12, a leaf row focused; blurred = F11, nothing focused). Each cell: the non-modifier keydowns the page recorded, per try. Raw records: bisect-<commit>.json.
+
+266a09e - gate 1's build (Phase 1's tree)
+    cmd+shift+[  editor   0x | 0x
+    cmd+shift+[  blurred  ⌘⇧BracketLeft key='[' prevented | ⌘⇧BracketLeft key='[' prevented
+    cmd+shift+]  editor   0x | 0x
+    cmd+shift+]  blurred  ⌘⇧BracketRight key=']' prevented | ⌘⇧BracketRight key=']' prevented
+    cmd+[        editor   ⌘BracketLeft key='[' prevented | ⌘BracketLeft key='[' prevented
+    cmd+[        blurred  ⌘BracketLeft key='[' prevented | ⌘BracketLeft key='[' prevented
+    cmd+]        editor   ⌘BracketRight key=']' prevented | ⌘BracketRight key=']' prevented
+    cmd+]        blurred  ⌘BracketRight key=']' prevented | ⌘BracketRight key=']' prevented
+    cmd+=        editor   0x | 0x
+    cmd+=        blurred  ⌘Equal key='=' prevented | ⌘Equal key='=' prevented
+    cmd+e        editor   ⌘KeyE key='e' prevented | ⌘KeyE key='e' prevented
+    cmd+e        blurred  ⌘KeyE key='e' prevented | ⌘KeyE key='e' prevented
+    cmd+z        editor   ⌘KeyZ key='z' prevented | ⌘KeyZ key='z' prevented
+    cmd+z        blurred  0x | 0x
+
+3733e41 - 05659f9's parent (no main-menu configuration)
+    cmd+shift+[  editor   0x | 0x
+    cmd+shift+[  blurred  ⌘⇧BracketLeft key='[' prevented | ⌘⇧BracketLeft key='[' prevented
+    cmd+shift+]  editor   0x | 0x
+    cmd+shift+]  blurred  ⌘⇧BracketRight key=']' prevented | ⌘⇧BracketRight key=']' prevented
+    cmd+[        editor   ⌘BracketLeft key='[' prevented | ⌘BracketLeft key='[' prevented
+    cmd+[        blurred  ⌘BracketLeft key='[' prevented | ⌘BracketLeft key='[' prevented
+    cmd+]        editor   ⌘BracketRight key=']' prevented | ⌘BracketRight key=']' prevented
+    cmd+]        blurred  ⌘BracketRight key=']' prevented | ⌘BracketRight key=']' prevented
+    cmd+=        editor   0x | 0x
+    cmd+=        blurred  ⌘Equal key='=' prevented | ⌘Equal key='=' prevented
+    cmd+e        editor   ⌘KeyE key='e' prevented | ⌘KeyE key='e' prevented
+    cmd+e        blurred  ⌘KeyE key='e' prevented | ⌘KeyE key='e' prevented
+    cmd+z        editor   ⌘KeyZ key='z' prevented | ⌘KeyZ key='z' prevented
+    cmd+z        blurred  0x | 0x
+
+05659f9 - the iPadOS main menu (mobile 2.3)
+    cmd+shift+[  editor   0x | 0x
+    cmd+shift+[  blurred  0x | 0x
+    cmd+shift+]  editor   0x | 0x
+    cmd+shift+]  blurred  0x | 0x
+    cmd+[        editor   ⌘BracketLeft key='[' prevented | ⌘BracketLeft key='[' prevented
+    cmd+[        blurred  ⌘BracketLeft key='[' prevented | ⌘BracketLeft key='[' prevented
+    cmd+]        editor   ⌘BracketRight key=']' prevented | ⌘BracketRight key=']' prevented
+    cmd+]        blurred  ⌘BracketRight key=']' prevented | ⌘BracketRight key=']' prevented
+    cmd+=        editor   ⌘Equal key='=' prevented | ⌘Equal key='=' prevented
+    cmd+=        blurred  ⌘Equal key='=' prevented | ⌘Equal key='=' prevented
+    cmd+e        editor   ⌘KeyE key='e' prevented | ⌘KeyE key='e' prevented
+    cmd+e        blurred  ⌘KeyE key='e' prevented | ⌘KeyE key='e' prevented
+    cmd+z        editor   ⌘KeyZ key='z' prevented | ⌘KeyZ key='z' prevented
+    cmd+z        blurred  ⌘KeyZ key='z' prevented | ⌘KeyZ key='z' prevented
+
+9863a84 - Phase 2 merged
+    cmd+shift+[  editor   0x | 0x
+    cmd+shift+[  blurred  0x | 0x
+    cmd+shift+]  editor   0x | 0x
+    cmd+shift+]  blurred  0x | 0x
+    cmd+[        editor   ⌘BracketLeft key='[' prevented | ⌘BracketLeft key='[' prevented
+    cmd+[        blurred  ⌘BracketLeft key='[' prevented | ⌘BracketLeft key='[' prevented
+    cmd+]        editor   ⌘BracketRight key=']' prevented | ⌘BracketRight key=']' prevented
+    cmd+]        blurred  ⌘BracketRight key=']' prevented | ⌘BracketRight key=']' prevented
+    cmd+=        editor   ⌘Equal key='=' prevented | ⌘Equal key='=' prevented
+    cmd+=        blurred  ⌘Equal key='=' prevented | ⌘Equal key='=' prevented
+    cmd+e        editor   ⌘KeyE key='e' prevented | ⌘KeyE key='e' prevented
+    cmd+e        blurred  ⌘KeyE key='e' prevented | ⌘KeyE key='e' prevented
+    cmd+z        editor   ⌘KeyZ key='z' prevented | ⌘KeyZ key='z' prevented
+    cmd+z        blurred  ⌘KeyZ key='z' prevented | ⌘KeyZ key='z' prevented

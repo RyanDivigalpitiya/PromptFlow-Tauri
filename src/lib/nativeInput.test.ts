@@ -132,13 +132,13 @@ describe("claimMenuKeys", () => {
   };
 
   it("prevents a trusted keydown with a View command's signature that nothing prevented", () => {
-    expect(MENU_SIGS.length).toBe(10);
+    expect(MENU_SIGS.length).toBe(12);
     for (const s of MENU_SIGS) expect(press(keyOf(s)), s).toBe(true);
   });
 
   it("leaves an untrusted one (the bridge's own), any other key, and one already prevented", () => {
     for (const s of MENU_SIGS) expect(press(keyOf(s), { trusted: () => false, sheetOpen: () => false }), s).toBe(false);
-    for (const s of ["⌘KeyZ", "⌘KeyB", "⌘⇧BracketLeft", "KeyE", "⌘⌥KeyE", "⌘⌃Equal"]) expect(press(keyOf(s)), s).toBe(false);
+    for (const s of ["⌘KeyZ", "⌘KeyB", "⌘⇧Digit1", "KeyE", "⌘⌥KeyE", "⌘⌃Equal"]) expect(press(keyOf(s)), s).toBe(false);
     // One a handler already prevented is not touched again (a spy stands in for the event).
     let calls = 0;
     const done = { ...keyOf("⌘Equal"), defaultPrevented: true, target: document.body, preventDefault: () => calls++ } as unknown as KeyboardEvent;
