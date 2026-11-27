@@ -19,7 +19,7 @@ import {
 import { resolveKey, type EditorKey } from "../lib/keys";
 import { Theme } from "../lib/layout";
 import { deleteKind, deleteRange } from "../lib/deleteRange";
-import { claimControlDelete, deleteClaimFor, editableDeleteRange } from "../lib/editKeys";
+import { claimControlDelete, deleteClaimFor, editableDeleteRange, placeCaretAfterDelete } from "../lib/editKeys";
 import {
   bulletAtCaret,
   hasMarkdown,
@@ -218,8 +218,9 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
   const localBold = useRef<number[]>([]);
   const localItalic = useRef<number[]>([]);
   const localUnderline = useRef<number[]>([]);
-  /** Caret to restore after the next run-DOM rebuild. */
-  const caretReq = useRef<{ start: number; end: number } | null>(null);
+  /** Caret to restore after the next run-DOM rebuild; `snap`: a claimed delete's, moved on to the
+   * page's next caret position when it is none (lib/editKeys.ts, `placeCaretAfterDelete`). */
+  const caretReq = useRef<{ start: number; end: number; snap?: boolean } | null>(null);
   const composing = useRef(false);
 
   const focusEpoch = useWindowState((s) => (p.isFocused ? s.focusEpoch : 0));
@@ -328,6 +329,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       if (!cur || cur.start !== req.start || cur.end !== req.end) {
         setSelectionOffsets(el, req.start, req.end);
       }
+      if (req.snap && req.start === req.end) placeCaretAfterDelete(el, value, req.start);
       caretReq.current = null;
     }
   }, [p.isFocused, value, styleEpoch, md]);
@@ -383,12 +385,12 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
 
   /** Adopt an edited text: adjust every style run across the splice, then render,
    * restore the caret, and persist. */
-  const commitText = (next: string, caretStart: number, caretEnd = caretStart) => {
+  const commitText = (next: string, caretStart: number, caretEnd = caretStart, snap = false) => {
     const prev = local ?? rec.text;
     localBold.current = adjustRangesForEdit(localBold.current, prev, next);
     localItalic.current = adjustRangesForEdit(localItalic.current, prev, next);
     localUnderline.current = adjustRangesForEdit(localUnderline.current, prev, next);
-    caretReq.current = { start: caretStart, end: caretEnd };
+    caretReq.current = { start: caretStart, end: caretEnd, snap };
     setLocal(next);
     setStyleEpoch((v) => v + 1);
     send(next);
@@ -649,7 +651,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     if (del) {
       e.preventDefault();
       const r = editableDeleteRange(del, el, value, selStart, selEnd);
-      if (r.from !== r.to) commitText(value.slice(0, r.from) + value.slice(r.to), r.from);
+      if (r.from !== r.to) commitText(value.slice(0, r.from) + value.slice(r.to), r.from, r.from, true);
       return;
     }
 

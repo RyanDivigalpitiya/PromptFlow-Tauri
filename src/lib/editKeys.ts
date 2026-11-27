@@ -645,6 +645,21 @@ export function editableCaretStops(el: HTMLElement, text: string, doc: Pick<Docu
   );
 }
 
+/** Where WebKit's own delete leaves the caret: at `at` of the edited `text` when that is a caret
+ * position, else the next one (VisiblePosition::canonicalPosition, as `snap`; past the last one,
+ * the last). The removed range's start can fall inside one of WebKit's clusters once its two sides
+ * join — a virama before a letter (measured on the desktop page: `महान्😀a end` with ⌥⌦ at 5
+ * leaves `महान्a end` and the caret at 6, past the cluster `न्a`; Bengali and Kannada too) — or
+ * after a U+2028 / U+2029 that now ends the text, where WebKit has no caret position (`one` +
+ * U+2028 + `two`, ⌥⌫ at the end: the caret at 3, before the separator). So after their splice the
+ * editors put the caret where the page's own positions say (and `deleteInControl` in a text
+ * control, where the next character goes where the selection says). */
+export function placeCaretAfterDelete(el: HTMLElement, text: string, at: number, doc: Pick<Document, "getSelection"> = document): void {
+  const stops = editableCaretStops(el, text, doc);
+  const x = stops.snap(at);
+  if (x !== at || stops.touched) setSelectionOffsets(el, x, x);
+}
+
 /** A text control's caret positions (the note, the template name). */
 export function controlCaretStops(el: HTMLInputElement | HTMLTextAreaElement, doc: Pick<Document, "getSelection"> = document): LiveStops {
   return liveStops(
@@ -722,9 +737,11 @@ export function editableDeleteRange(ed: NativeEdit, el: HTMLElement, text: strin
 }
 
 /** The note (a textarea) and the template name (an input): claim the key, remove the Mac's range
- * with `setRangeText` (the caret left at its start) and send the `input` event a typed edit
- * sends, so the field's React `onChange` takes the new value as it takes any edit. Answers
- * whether it claimed the key. */
+ * with `setRangeText` (the caret left at its start — moved on to the next caret position when that
+ * start is none, as `placeCaretAfterDelete`: in a text control the next character goes where the
+ * selection says, so a caret left inside `न्a` would type between the virama and the letter) and
+ * send the `input` event a typed edit sends, so the field's React `onChange` takes the new value
+ * as it takes any edit. Answers whether it claimed the key. */
 export function claimControlDelete(
   e: { nativeEvent: DeleteKeyEvent & { isComposing: boolean }; preventDefault(): void },
   el: HTMLInputElement | HTMLTextAreaElement | null,
@@ -762,6 +779,9 @@ export function deleteInControl(ed: NativeEdit, el: HTMLInputElement | HTMLTextA
     return;
   }
   el.setRangeText("", r.from, r.to, "start");
+  const after = controlCaretStops(el, doc);
+  const x = after.snap(r.from);
+  if (x !== r.from || after.touched) el.setSelectionRange(x, x);
   const unit = ed.granularity === "word" ? "Word" : "SoftLine";
   el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: `delete${unit}${ed.dir === "backward" ? "Backward" : "Forward"}` }));
 }

@@ -8,10 +8,10 @@ import { describe, expect, it } from "vitest";
 import PARITY from "../spike/parityFixtures.json";
 import CORPUS from "./macWordBreaks.fixture.json";
 import { deleteRange } from "./deleteRange";
-import { appKitWord, claimControlDelete, controlCaretStops, deleteClaimFor, deleteInControl, editRange, graphemeStops, listStops, macWordRange, mobileEditFor, plainStop, type NativeEdit } from "./editKeys";
+import { appKitWord, claimControlDelete, controlCaretStops, deleteClaimFor, deleteInControl, editRange, graphemeStops, listStops, macWordRange, mobileEditFor, placeCaretAfterDelete, plainStop, type NativeEdit } from "./editKeys";
 import { hasMarkdown } from "./mdLines";
 import { buildRunDom } from "./runs";
-import { textRuns } from "./caret";
+import { selectionOffsets, setSelectionOffsets, textRuns } from "./caret";
 
 const ev = (key: string, mods: Partial<Record<"metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "isComposing", boolean>> = {}) => ({
   key,
@@ -70,6 +70,11 @@ describe("mobileEditFor (the table)", () => {
 /** The deletes fixtures (src/spike/parityFixtures.json), each `expect` the DESKTOP page's own result. */
 const FIXTURES = PARITY.fixtures as { id: string; group: string; kind: string; text: string; caret: number[]; keys: string | null; expect: { text: string; caret: number[] } }[];
 const cut = (text: string, r: { from: number; to: number }) => ({ text: text.slice(0, r.from) + text.slice(r.to), caret: [r.from, r.from] });
+/** The fixtures whose caret after the splice only a page can say, because the range's start is no
+ * caret position once it is gone: a virama joined to the letter after the removed range, a
+ * separator left ending the text (`placeCaretAfterDelete`). vitest judges their text; qa their
+ * caret, on both pages. */
+const PAGE_CARET = new Set(["del-virama-fwd", "del-virama-flag", "del-virama-bn", "del-virama-kn", "del-note-virama", "del-trailing-ls", "del-trailing-ps"]);
 
 /** A word fixture the model path does not take: in a markdown prompt a range that crosses a newline
  * is `deleteRange`'s on both platforms (the md block runs first), so it never reaches the word. */
@@ -107,7 +112,7 @@ describe("macWordRange: the Mac's word, not ICU's", () => {
   it("gives the desktop page's own result for every ⌥⌫ / ⌥⌦ fixture at a caret", () => {
     const back = (f: (typeof FIXTURES)[number]) => f.keys === "alt+backspace" || f.keys === "ctrl+alt+backspace";
     const word = FIXTURES.filter((f) => f.group === "deletes" && (back(f) || f.keys === "alt+delete") && f.caret[0] === f.caret[1] && viaWord(f));
-    expect(word.map((f) => f.id)).toEqual(expect.arrayContaining(["del-word", "del-punct", "del-emoji", "del-emoji-one", "del-ja", "del-th", "del-fwd-ja", "del-fwd-emoji-mid", "del-fwd-word", "del-fwd-md-inline", "del-note-word", "del-note-fwd-word", "del-ctrl-alt", "del-long-astral-fwd", "del-long-nnbsp", "del-long-nnbsp-fwd", "del-long-zh", "del-long-th", "del-long-km", "del-long-lo", "del-my-kinzi", "del-my-end", "del-my-fwd", "del-pair-caret"]));
+    expect(word.map((f) => f.id)).toEqual(expect.arrayContaining(["del-word", "del-punct", "del-emoji", "del-emoji-one", "del-ja", "del-th", "del-fwd-ja", "del-fwd-emoji-mid", "del-fwd-word", "del-fwd-md-inline", "del-note-word", "del-note-fwd-word", "del-ctrl-alt", "del-long-astral-fwd", "del-long-nnbsp", "del-long-nnbsp-fwd", "del-long-zh", "del-long-th", "del-long-km", "del-long-lo", "del-my-kinzi", "del-my-end", "del-my-fwd", "del-pair-caret", ...PAGE_CARET]));
     // A markdown prompt's runs are its editor's: one text node per line and mark (buildRunDom).
     const runsOf = (f: (typeof FIXTURES)[number]) => {
       if (!(f.kind === "promptDraft" && hasMarkdown(f.text))) return [0];
@@ -115,7 +120,11 @@ describe("macWordRange: the Mac's word, not ICU's", () => {
       buildRunDom(el, f.text, { bold: [], italic: [], underline: [] }, true);
       return textRuns(el);
     };
-    for (const f of word) expect(cut(f.text, macWordRange(f.text, f.caret[0], back(f) ? "backward" : "forward", stopsFor(f.text), runsOf(f))), f.id).toEqual(f.expect);
+    for (const f of word) {
+      const got = cut(f.text, macWordRange(f.text, f.caret[0], back(f) ? "backward" : "forward", stopsFor(f.text), runsOf(f)));
+      if (PAGE_CARET.has(f.id)) expect([got.text, got.caret[0] === f.expect.caret[0]], f.id).toEqual([f.expect.text, false]);
+      else expect(got, f.id).toEqual(f.expect);
+    }
   });
   it("steps over spaces, newlines and punctuation, then takes ONE word — a dictionary word of its own, never the run", () => {
     expect(macWordRange("foo, ", 5, "backward")).toEqual({ from: 0, to: 5 });
@@ -301,6 +310,68 @@ describe("CaretStops", () => {
     expect(s.touched).toBe(true);
     const plain = controlCaretStops(onWebKit("hello world", [...Array(12).keys()]).ta, doc);
     expect([plain.snap(3), plain.before(3), plain.after(3), plain.touched]).toEqual([3, 2, 4, false]);
+  });
+  /** A contenteditable on a stand-in WebKit whose caret positions are `stopsOf(its text)`. */
+  function editableOnWebKit(text: string, stopsOf: (t: string) => number[]) {
+    const el = document.createElement("div");
+    el.contentEditable = "true";
+    document.body.appendChild(el);
+    el.textContent = text;
+    const moves: string[] = [];
+    const doc = {
+      getSelection: () =>
+        ({
+          modify: (alter: string, dir: string, gran: string) => {
+            moves.push(`${alter} ${dir} ${gran}`);
+            const st = listStops(stopsOf(el.textContent ?? ""));
+            const c = st.snap(selectionOffsets(el)?.start ?? 0);
+            setSelectionOffsets(el, dir === "backward" ? st.before(c) : st.after(c));
+          },
+        }) as unknown as Selection,
+    };
+    return { el, doc, moves };
+  }
+  // WebKit's caret positions (CoreFoundation's clusters, walked on the desktop page): a virama
+  // joins the letter after it, and after a separator that ends the text there is none.
+  const WEBKIT_STOPS: Record<string, number[]> = {
+    "महान्a end": [0, 1, 3, 6, 7, 8, 9, 10],
+    "महान्😀a end": [0, 1, 3, 5, 7, 8, 9, 10, 11, 12],
+    "one\u2028": [0, 1, 2, 3],
+    "one end": [0, 1, 2, 3, 4, 5, 6, 7],
+  };
+  it("after its splice an editor puts the caret where WebKit's own delete leaves it: the next caret position (past the last, the last), asking the page only where the characters cannot say", () => {
+    const a = editableOnWebKit("महान्a end", (t) => WEBKIT_STOPS[t]);
+    setSelectionOffsets(a.el, 5);
+    placeCaretAfterDelete(a.el, "महान्a end", 5, a.doc);
+    expect([selectionOffsets(a.el), a.moves]).toEqual([{ start: 6, end: 6 }, ["move backward character", "move forward character"]]);
+    const b = editableOnWebKit("one\u2028", (t) => WEBKIT_STOPS[t]);
+    setSelectionOffsets(b.el, 4);
+    placeCaretAfterDelete(b.el, "one\u2028", 4, b.doc);
+    expect(selectionOffsets(b.el)).toEqual({ start: 3, end: 3 });
+    // A caret position: left as it is, nothing asked.
+    const c = editableOnWebKit("one end", (t) => WEBKIT_STOPS[t]);
+    setSelectionOffsets(c.el, 4);
+    placeCaretAfterDelete(c.el, "one end", 4, c.doc);
+    expect([selectionOffsets(c.el), c.moves]).toEqual([{ start: 4, end: 4 }, []]);
+  });
+  it("a text control's ⌥⌦ leaves the caret where WebKit's does too: `महान्😀a end` at 5 loses 😀, the caret at 6 (else the next character would go between the virama and `a`)", () => {
+    const ta = document.createElement("textarea");
+    document.body.appendChild(ta);
+    ta.value = "महान्😀a end";
+    const doc = {
+      getSelection: () =>
+        ({
+          modify: (_a: string, dir: string) => {
+            const st = listStops(WEBKIT_STOPS[ta.value]);
+            const c = st.snap(ta.selectionStart ?? 0);
+            const n = dir === "backward" ? st.before(c) : st.after(c);
+            ta.setSelectionRange(n, n);
+          },
+        }) as unknown as Selection,
+    };
+    ta.setSelectionRange(5, 5);
+    deleteInControl(WORD_FWD, ta, doc);
+    expect([ta.value, ta.selectionStart, ta.selectionEnd]).toEqual(["महान्a end", 6, 6]);
   });
   it("a text control's ⌥⌫ on WebKit's positions: Myanmar's kinzi goes whole, `ပါ` too (ICU's graphemes would leave half), and a caret inside 🏃🏼 deletes it whole", () => {
     const my = "မင်္ဂလာပါ ကျေးဇူးတင်ပါတယ် ရန်ကုန်မြို့";

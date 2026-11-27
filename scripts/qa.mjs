@@ -8267,6 +8267,13 @@ const DEL_ROUTE = {
   "del-my-fwd": ["claim", "word"],
   "del-pair-caret": ["claim", "word"],
   "del-md-runs": ["claim", "word"],
+  "del-virama-fwd": ["claim", "word"],
+  "del-virama-flag": ["claim", "word"],
+  "del-virama-bn": ["claim", "word"],
+  "del-virama-kn": ["claim", "word"],
+  "del-note-virama": ["claim", "word"],
+  "del-trailing-ls": ["claim", "word"],
+  "del-trailing-ps": ["claim", "word"],
 };
 /** simkeys' step names as Playwright keys ("alt+backspace" → "Alt+Backspace"). */
 const pwKeys = (k) => k.split("+").map((p) => ({ cmd: "Meta", ctrl: "Control", alt: "Alt", shift: "Shift", backspace: "Backspace", delete: "Delete" })[p] ?? p).join("+");
@@ -8372,6 +8379,64 @@ const delField = async (pg, field, combo) => {
   await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: field === "note" ? [{ type: "delete", id }] : [] });
   return { ...got, ...ev };
 };
+/** The caret after the splice where the removed range's start is no caret position once it is
+ * gone (a virama joined to the letter after it), in the template body and the template name: ⌥⌦
+ * on `ক্😀a end` at 2, then `Z` typed — the text, the caret between, and where `Z` went. */
+const VIRAMA = { text: "ক্😀a end", at: 2, left: "ক্a end", caret: [3, 3], typed: "ক্aZ end" };
+const delViramaField = async (pg, field) => {
+  await pg.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+  const staged = await pg.evaluate(
+    async ({ field, text, at }) => {
+      const { useTemplateEditor } = await window.__PF_APP_IMPORT("/src/state/templateEditor.ts");
+      const { setSelectionOffsets, selectionOffsets, serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const frame = () => new Promise((r) => requestAnimationFrame(r));
+      if (field === "body") {
+        useTemplateEditor.setState({ draft: { id: null, name: "", body: text, updatedAt: null, epoch: (window.__PF_P3_EPOCH = (window.__PF_P3_EPOCH ?? 1e9) + 1) } });
+        for (let k = 0; k < 10; k++) await frame();
+        const el = document.querySelector(".tpl-editor");
+        el?.focus({ preventScroll: true });
+        if (el) setSelectionOffsets(el, at, at);
+        await frame();
+        const sel = el ? selectionOffsets(el) : null;
+        return { text: el ? serializeEditor(el) : null, sel: sel && [sel.start, sel.end] };
+      }
+      const el = document.querySelector(".tpl-name");
+      el?.focus();
+      await frame();
+      return { focused: document.activeElement === el };
+    },
+    { field, text: VIRAMA.text, at: VIRAMA.at },
+  );
+  if (field === "name") {
+    await pg.keyboard.insertText(VIRAMA.text);
+    await kbFrames(pg);
+    Object.assign(staged, await pg.evaluate((at) => {
+      const el = document.querySelector(".tpl-name");
+      el.setSelectionRange(at, at);
+      return { text: el.value, sel: [el.selectionStart, el.selectionEnd] };
+    }, VIRAMA.at));
+  }
+  await edMark(pg);
+  await pg.keyboard.press("Alt+Delete");
+  await kbFrames(pg);
+  await pg.waitForTimeout(80);
+  const read = (f) =>
+    pg.evaluate(async (f) => {
+      const { selectionOffsets, serializeEditor } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const el = document.querySelector(f === "body" ? ".tpl-editor" : ".tpl-name");
+      if (!el) return { text: null, sel: null };
+      if (f === "name") return { text: el.value, sel: [el.selectionStart, el.selectionEnd] };
+      const sel = selectionOffsets(el);
+      return { text: serializeEditor(el), sel: sel && [sel.start, sel.end] };
+    }, f);
+  const after = await read(field);
+  const ev = await delEvidence(pg, "⌥Delete");
+  await pg.keyboard.type("Z");
+  await kbFrames(pg);
+  const typed = (await read(field)).text;
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+  return { staged: staged.text === VIRAMA.text && JSON.stringify(staged.sel) === JSON.stringify([VIRAMA.at, VIRAMA.at]), ...after, typed, ...ev };
+};
 const delRuns = { mobile: {}, desktop: {} };
 /** Each text control's keys: ⌥⌫ at the end leaves `abc `, ⌘⌫ there empties it, ⌥⌦ after `abc`
  * leaves `abc`, and ⌘⌦ there changes nothing (the Mac binds no command to it: `noop:`). */
@@ -8381,6 +8446,8 @@ for (const [name, pg] of [["mobile", kbm], ["desktop", dp]]) {
   for (const fx of DEL_FIX) delRuns[name][fx.id] = await delRun(pg, fx);
   await pg.evaluate(P3_STAGE, { ctx: "blurred" });
   for (const field of ["note", "body", "name"]) for (const combo of FIELD_COMBOS) delRuns[name][`${field}:${combo}`] = await delField(pg, field, combo);
+  await pg.evaluate(P3_STAGE, { ctx: "blurred" });
+  for (const field of ["body", "name"]) delRuns[name][`virama:${field}`] = await delViramaField(pg, field);
   await pg.evaluate(P3_STAGE, { ctx: "blurred" });
 }
 if (process.env.PF_QA_P3_TRACE) console.log("deletes", JSON.stringify(delRuns));
@@ -8627,6 +8694,12 @@ kbChecks.push(
       return m.text === want && d.text === want && m.focused && d.focused && m.prevented === true && JSON.stringify(m.spy) === JSON.stringify(gran === "lineboundary" ? ["modify extend backward lineboundary"] : []) && d.prevented === false && d.spy.length === 0;
     });
     kbChecks.push([`19 · deletes: the ${field === "note" ? "note (a textarea)" : field === "body" ? "template body" : "template name (an input)"} — on \`abc def\` ⌥⌫ leaves \`abc \`, ⌘⌫ empties it, ⌥⌦ after \`abc\` leaves \`abc\` and ⌘⌦ there changes nothing, on both pages; on mobile prevented and done by the field's own edit (no execCommand), on the desktop native`, ok]);
+  }
+  for (const field of ["body", "name"]) {
+    const m = delRuns.mobile[`virama:${field}`];
+    const d = delRuns.desktop[`virama:${field}`];
+    const same = (r) => r.staged && r.text === VIRAMA.left && JSON.stringify(r.sel) === JSON.stringify(VIRAMA.caret) && r.typed === VIRAMA.typed;
+    kbChecks.push([`19 · deletes: the ${field === "body" ? "template body" : "template name (an input)"} — ⌥⌦ on \`${VIRAMA.text}\` at ${VIRAMA.at} leaves \`${VIRAMA.left}\` with the caret at ${VIRAMA.caret[0]}, past the cluster the virama now makes with \`a\`, and \`Z\` typed then lands after \`a\`, on both pages (mobile prevented, its claim's splice; the desktop native)`, same(m) && same(d) && m.prevented === true && d.prevented === false && m.spy.every((x) => /^modify move (backward|forward) character$/.test(x)) && d.spy.length === 0]);
   }
 }
 

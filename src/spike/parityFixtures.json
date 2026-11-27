@@ -961,6 +961,133 @@
       }
     },
     {
+      "id": "del-virama-fwd",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "महान्😀a end",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "महान्a end",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-virama-flag",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "महान्🇮🇳क end",
+      "caret": [
+        9,
+        9
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "महान्क end",
+        "caret": [
+          6,
+          6
+        ]
+      }
+    },
+    {
+      "id": "del-virama-bn",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "ক্🇮🇳a end",
+      "caret": [
+        6,
+        6
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "ক্a end",
+        "caret": [
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "id": "del-virama-kn",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "ಕನ್ನಡ್123字 end",
+      "caret": [
+        6,
+        6
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "ಕನ್ನಡ್字 end",
+        "caret": [
+          7,
+          7
+        ]
+      }
+    },
+    {
+      "id": "del-note-virama",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "महान्😀a end",
+      "caret": [
+        5,
+        5
+      ],
+      "keys": "alt+delete",
+      "expect": {
+        "text": "महान्a end",
+        "caret": [
+          6,
+          6
+        ]
+      },
+      "field": "note"
+    },
+    {
+      "id": "del-trailing-ls",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "one two",
+      "caret": [
+        7,
+        7
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "one ",
+        "caret": [
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "id": "del-trailing-ps",
+      "group": "deletes",
+      "kind": "bulletPoint",
+      "text": "one two",
+      "caret": [
+        7,
+        7
+      ],
+      "keys": "alt+backspace",
+      "expect": {
+        "text": "one ",
+        "caret": [
+          3,
+          3
+        ]
+      }
+    },
+    {
       "id": "mv-word",
       "group": "moves",
       "kind": "bulletPoint",

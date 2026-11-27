@@ -3,7 +3,7 @@ import { api } from "../lib/api";
 import { confirmAction } from "../lib/confirm";
 import { selectionOffsets, serializeEditor, setSelectionOffsets } from "../lib/caret";
 import { deleteKind, deleteRange } from "../lib/deleteRange";
-import { claimControlDelete, deleteClaimFor, editableDeleteRange } from "../lib/editKeys";
+import { claimControlDelete, deleteClaimFor, editableDeleteRange, placeCaretAfterDelete } from "../lib/editKeys";
 import { resolveKey } from "../lib/keys";
 import { OutlineLayout } from "../lib/layout";
 import { caps } from "../lib/platform";
@@ -53,7 +53,8 @@ function MarkdownEditor(p: {
   const [value, setValue] = useState(p.initial);
   /** Bumped to force a rebuild check when the text did not change (stray browser DOM). */
   const [epoch, setEpoch] = useState(0);
-  const caretReq = useRef<{ start: number; end: number } | null>(null);
+  /** Caret to restore after the next rebuild; `snap` as RowEditor's (lib/editKeys.ts, `placeCaretAfterDelete`). */
+  const caretReq = useRef<{ start: number; end: number; snap?: boolean } | null>(null);
   const composing = useRef(false);
   const history = useRef(new TextHistory());
   /** The state at the last keydown — what a NATIVE edit (ordinary typing, which only
@@ -78,6 +79,7 @@ function MarkdownEditor(p: {
       if (!cur || cur.start !== req.start || cur.end !== req.end) {
         setSelectionOffsets(el, req.start, req.end);
       }
+      if (req.snap && req.start === req.end) placeCaretAfterDelete(el, value, req.start);
       caretReq.current = null;
     }
   }, [value, epoch, md, p.fontSize]);
@@ -92,14 +94,14 @@ function MarkdownEditor(p: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const adopt = (next: string, start: number, end: number) => {
+  const adopt = (next: string, start: number, end: number, snap = false) => {
     // Whatever the editor adopts itself — a claimed key's commit, ⌘Z / ⇧⌘Z, a claimed keyless
     // edit — leaves the keydown's snapshot behind, so the next NATIVE edit with no keydown of its
     // own (dictation, Scribble, a QuickType or emoji-picker insert) must not record it: it would
     // undo past this state, or bring an undone one back (review R8). That edit records the state
     // it actually leaves, `value` as rendered now.
     before.current = null;
-    caretReq.current = { start, end };
+    caretReq.current = { start, end, snap };
     setValue(next);
     setEpoch((v) => v + 1);
     p.onChange(next);
@@ -112,9 +114,10 @@ function MarkdownEditor(p: {
     end: number,
     kind: EditKind,
     from: TextSnap,
+    snap = false,
   ) => {
     history.current.record(from, kind);
-    adopt(next, start, end);
+    adopt(next, start, end, snap);
   };
 
   const onInput = () => {
@@ -224,7 +227,7 @@ function MarkdownEditor(p: {
     if (del) {
       e.preventDefault();
       const r = editableDeleteRange(del, el, value, start, end);
-      if (r.from !== r.to) commit(value.slice(0, r.from) + value.slice(r.to), r.from, r.from, "edit", here);
+      if (r.from !== r.to) commit(value.slice(0, r.from) + value.slice(r.to), r.from, r.from, "edit", here, true);
       return;
     }
 
