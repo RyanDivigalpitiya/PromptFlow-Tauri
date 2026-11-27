@@ -8565,6 +8565,66 @@ for (const [label, r] of Object.entries(tplHist))
   );
 kbChecks.push(["19 · body history (mobile): the CLAIMED ⌥⌫ (`abc def` → `abc `), a keyless `xyz`, then ⌘Z gives `abc ` and a second ⌘Z `abc def`", p3ContextHeld(tplHist.mobile.delCtx, "sheet") && tplHist.mobile.afterDel === "abc " && tplHist.mobile.afterXyz === "abc xyz" && tplHist.mobile.delUndo1 === "abc " && tplHist.mobile.delUndo2 === "abc def"]);
 
+// ---- 19 · a keyless replacement of a whole row leaves no phantom newline (R9) --------------------
+// When a keyless insertion with a space in it replaces a row's WHOLE text — iPadOS's Text
+// Replacement (`omw ` → "On my way!" fires over the whole `omw`, before the space), and on either
+// platform an IME commit or any `insertText` over a whole-row selection — WebKit removes the run
+// spans and leaves its placeholder `<br>` after the bare text: `On my way!<br>`, read here at the
+// `input` event. The serializer counted that <br> as a newline, so the row stored
+// "On my way!\n" (measured on both pages, and `On my way! \n` in the simulator), a blank line
+// that rendered, persisted and synced. It is zero-width now (`zeroWidthBrs`: a final <br> straight
+// under the editor after bare text). A genuine trailing newline never takes that shape — ⇧Enter and
+// a paste are model edits rendered by buildRunDom — and stays.
+const r9N = { n: 0 };
+const r9Run = async (pg, { text, sel, act }) => {
+  const id = `p3r9${++r9N.n}`;
+  const f = await pg.evaluate(P3_STAGE, { ctx: "r9", ops: [{ type: "upsert", node: P3_NODE(id, null, -18432 - r9N.n, text) }], focus: { id, at: "at", sel } });
+  const mark = await pg.evaluate(() => window.__PF_QA_CALLS.length);
+  await act(pg);
+  await kbFrames(pg);
+  await pg.waitForTimeout(80);
+  const got = await pg.evaluate(({ id, mark }) => window.__PF_QA_CALLS.slice(mark).filter((c) => c.cmd === "set_text" && c.args.node === id).map((c) => c.args.text), { id, mark });
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "delete", id }] });
+  return { staged: f.text === text && JSON.stringify(f.sel) === JSON.stringify(sel), sets: got, last: got[got.length - 1] ?? null };
+};
+const r9Exec = (c, v) => (pg) => pg.evaluate(([c, v]) => document.execCommand(c, false, v), [c, v]);
+const r9Runs = {};
+for (const [label, pg] of [["mobile", kbm], ["desktop", dp]]) {
+  r9Runs[label] = {
+    replace: await r9Run(pg, { text: "omw", sel: [0, 3], act: r9Exec("insertText", "On my way!") }),
+    // The IME-shaped route: while composing the editor neither serializes nor rebuilds, so a
+    // whole-row delete leaves WebKit's placeholder and the commit lands in front of it.
+    ime: await r9Run(pg, {
+      text: "omw",
+      sel: [0, 3],
+      act: async (p) => {
+        await p.evaluate(() => document.activeElement.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" })));
+        await r9Exec("delete")(p);
+        await r9Exec("insertText", "hello there")(p);
+        await p.evaluate(() => document.activeElement.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "hello there" })));
+      },
+    }),
+    shiftEnter: await r9Run(pg, { text: "abc", sel: [3, 3], act: (p) => p.keyboard.press("Shift+Enter") }),
+    paste: await r9Run(pg, {
+      text: "abc",
+      sel: [3, 3],
+      act: (p) =>
+        p.evaluate(() => {
+          const dt = new DataTransfer();
+          dt.setData("text/plain", "x\n");
+          document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+        }),
+    }),
+  };
+}
+if (process.env.PF_QA_P3_TRACE) console.log("whole-row replacement", JSON.stringify(r9Runs));
+for (const [label, r] of Object.entries(r9Runs))
+  kbChecks.push(
+    [`19 · replacement (${label}): \`omw\` selected whole, a keyless insertText "On my way!" stores "On my way!" — no trailing newline`, r.replace.staged && r.replace.last === "On my way!"],
+    [`19 · replacement (${label}): …the IME-shaped route (composing: the whole row deleted, then "hello there" committed in front of WebKit's placeholder) stores "hello there"`, r.ime.staged && r.ime.last === "hello there"],
+    [`19 · replacement (${label}): a GENUINE trailing newline stays — ⇧Enter at the end of \`abc\` stores "abc\\n", a paste of "x\\n" there "abcx\\n"`, r.shiftEnter.staged && r.shiftEnter.last === "abc\n" && r.paste.staged && r.paste.last === "abcx\n"],
+  );
+
 // ---- 19 · click-to-caret (Phase 3.4) ----------------------------------------------------------------
 // A trackpad click is a mouse event, and a static row's mousedown places the caret from the point
 // (RowEditor's `textOffsetFromPoint`; Phase 10 keeps it on mousedown). A mouse click at the LEFT

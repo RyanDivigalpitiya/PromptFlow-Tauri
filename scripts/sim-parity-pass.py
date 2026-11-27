@@ -403,6 +403,13 @@ def keyed_fixtures(group):
             if f.get("informational"):
                 info_row(f["id"], **evidence)
                 continue
+            alt = f.get("acceptMobile")
+            if alt:
+                # The desktop's result, or the iPad's own substitution (Text Replacement, Q2) —
+                # either, but nothing else: a trailing newline fails (review R9).
+                ok = ok or (got_text == alt["text"] and got_sel == alt["caret"])
+                step(group, f["id"], ok, **evidence, accepted=alt["text"])
+                continue
             ok = ok and not evidence["substituted"] and not evidence["replacement"]
             if f["id"] == "type-burst":
                 lat = [r.get("ms") for r in records(n) if r.get("type") == "latency" and isinstance(r.get("ms"), (int, float))]

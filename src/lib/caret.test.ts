@@ -83,6 +83,16 @@ describe("serializeEditor", () => {
     expect(serializeEditor(editor("<span>hello</span><br><br>"))).toBe("hello\n");
   });
 
+  // R9: WebKit's placeholder after a keyless insertion replaced the WHOLE text — the run spans
+  // gone, the bare text straight under the editor, the <br> after it (measured at the input
+  // event: Text Replacement's `omw` → "On my way!", an IME commit after a whole-row delete).
+  it("skips the placeholder a whole-text replacement leaves after the bare text", () => {
+    expect(serializeEditor(editor("On my way!<br>"))).toBe("On my way!");
+    expect(serializeEditor(editor("hello there<br>"))).toBe("hello there");
+    // …but never one after our own span (the shape the drop rule above keeps).
+    expect(serializeEditor(editor("<span>hello</span><br>"))).toBe("hello\n");
+  });
+
   it("counts a <br> in the middle", () => {
     expect(serializeEditor(editor("<span>a</span><br><span>b</span>"))).toBe("a\nb");
   });

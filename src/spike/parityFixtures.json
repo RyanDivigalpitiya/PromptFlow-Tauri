@@ -1,5 +1,5 @@
 {
-  "_doc": "Phase 3's fixtures (design-p3 §9.3). Every `expect` is the DESKTOP page's result, measured by qa's section 20 (Playwright WebKit's mac editing commands) — never the iPad's. F4 stages the fixtures that are not `qaOnly` in file order; F3 sends `actionSteps` in order. `keys` is a simkeys step — a combination (several, space-separated, pressed in turn) or `text:` typed key by key; null for a fixture that is only staged (the actions, history and caret steps act on it). `informational` rows are recorded, never judged. Measured by qa at C1: two of the spec's guesses were the desktop's own — `del-md-cross` (⌥⌫ across the newline in a markdown prompt: the model path takes the word AND the newline, `- - two`@2) and `del-softwrap` (⌘⌫ stops at the visual line start at qa's 1024-px width) — and the desktop's values are written in. `expectClipboard` is what the page wrote to the clipboard (⇧⌘C's markdown), measured on the desktop page by qa.",
+  "_doc": "Phase 3's fixtures (design-p3 §9.3). Every `expect` is the DESKTOP page's result, measured by qa's section 20 (Playwright WebKit's mac editing commands) — never the iPad's. F4 stages the fixtures that are not `qaOnly` in file order; F3 sends `actionSteps` in order. `keys` is a simkeys step — a combination (several, space-separated, pressed in turn) or `text:` typed key by key; null for a fixture that is only staged (the actions, history and caret steps act on it). `informational` rows are recorded, never judged. Measured by qa at C1: two of the spec's guesses were the desktop's own — `del-md-cross` (⌥⌫ across the newline in a markdown prompt: the model path takes the word AND the newline, `- - two`@2) and `del-softwrap` (⌘⌫ stops at the visual line start at qa's 1024-px width) — and the desktop's values are written in. `expectClipboard` is what the page wrote to the clipboard (⇧⌘C's markdown), measured on the desktop page by qa. `acceptMobile` is a second result the simulator also accepts for a typing row: the iPad's Text Replacement (Q2: kept), which the desktop page cannot fire — so `type-omw` is judged, and fails on the phantom trailing newline the serializer used to add (review R9).",
   "fixtures": [
     {
       "id": "del-word",
@@ -923,7 +923,13 @@
           4
         ]
       },
-      "informational": true
+      "acceptMobile": {
+        "text": "On my way! ",
+        "caret": [
+          11,
+          11
+        ]
+      }
     },
     {
       "id": "type-math",
