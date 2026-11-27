@@ -185,6 +185,24 @@ describe("ipad-parity.expect.json (§7)", () => {
     expect(existsSync(join(ROOT, "docs/mobile/phase3/simulator-lost.md"))).toBe(false);
   });
 
+  it("is the shortcut pass's only source of each context's hook, target and staged state — no tables of its own (R18)", () => {
+    const pass = read("scripts/sim-shortcut-pass.py");
+    // The pass reads them from this file and refuses what it cannot stage…
+    expect(pass).toContain('CTXS = expect["contexts"]');
+    expect(pass).toContain('HOOK = {c: hook_combo(v["hook"]) for c, v in CTXS.items()}');
+    expect(pass).toContain('TARGET = {c: v["target"] for c, v in CTXS.items()}');
+    expect(pass).toContain('STATE = {c: v["state"] for c, v in CTXS.items()}');
+    // …so no context's hook or target is spelled in it any more.
+    for (const lit of ['"shift+f12"', '"shift+f11"', '"f7"', '{"editor": "editor", "blurred": "body"']) expect(pass, lit).not.toContain(lit);
+    // Every state the file names is one `context_ok` judges, and every target one the recorder names.
+    const states = /STATES = \{([^}]*)\}/.exec(pass)![1].split(",").map((x) => x.trim().replace(/"/g, ""));
+    for (const [ctx, c] of Object.entries(EXPECT.contexts)) {
+      expect(states, `${ctx} ${c.state}`).toContain(c.state);
+      expect(["editor", "body"], `${ctx} ${c.target}`).toContain(c.target);
+      expect(c.hook, ctx).toMatch(/^⇧?F\d{1,2}$/);
+    }
+  });
+
   it("derives `via` — never copied from a run: the nine ⌘ View commands through the menu in every context, ⌥⇧F only blurred, every other key native — with only evidenced exceptions", () => {
     for (const ctx of CONTEXTS) {
       const want: Record<string, string> = { "*": "native" };

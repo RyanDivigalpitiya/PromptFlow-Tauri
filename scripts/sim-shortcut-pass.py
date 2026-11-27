@@ -229,10 +229,28 @@ gating = {g for g in (opts.get("groups") or "").split(",") if g}
 not_sent = set(expect["notSent"])
 reserved = set(expect["systemReserved"])
 claims = expect.get("claims", [])
-HOOK = {"editor": "shift+f12", "blurred": "shift+f11", "sheet": "f7"}
-# What the recorder names each context's target (`describe`): a contenteditable is "editor".
-TARGET = {"editor": "editor", "blurred": "body", "sheet": "editor"}
-SHEET_LAYERS = set(expect["contexts"]["sheet"].get("layers", []))
+# Each context's hook, target and staged state come from the expect file (review R18): its `hook`
+# (⇧F12) as simkeys' combination (shift+f12), its `target` as the recorder names it
+# (`describe`: a contenteditable is "editor"), its `state` as the check `context_ok` runs. Anything
+# else is refused, never guessed.
+STATES = {"staged-leaf", "restored", "staged-sheet"}
+
+
+def hook_combo(h):
+    m = re.fullmatch(r"(⇧?)F(\d{1,2})", h or "")
+    if not m:
+        refuse(f"the expect file's hook {h!r} is not ⇧?F<n>")
+    return ("shift+" if m.group(1) else "") + f"f{m.group(2)}"
+
+
+CTXS = expect["contexts"]
+for _c in ("editor", "blurred", "sheet"):
+    if _c not in CTXS or CTXS[_c].get("state") not in STATES or CTXS[_c].get("target") not in ("editor", "body"):
+        refuse(f"the expect file's {_c} context is not one this pass can stage and judge: {CTXS.get(_c)}")
+HOOK = {c: hook_combo(v["hook"]) for c, v in CTXS.items()}
+TARGET = {c: v["target"] for c, v in CTXS.items()}
+STATE = {c: v["state"] for c, v in CTXS.items()}
+SHEET_LAYERS = set(CTXS["sheet"].get("layers", []))
 
 
 def sent_in(ctx):
@@ -261,19 +279,21 @@ def claim_for(ctx, k):
 
 
 def context_ok(ctx, r):
-    """Whether the hook's record shows the context's staged state (design-p3 §7, §9.2)."""
+    """Whether the hook's record shows the context's staged state (design-p3 §7, §9.2) — the
+    expect file's `state` for it: a staged leaf `abc` at 3, the window restored with nothing
+    focused, or the harness's sheet with its body `abc` at 3."""
     if not r:
         return "no context record"
     if r.get("selection") is not False:
         return f"a node selection ({r.get('selection')})"
     if r.get("drill") is not None:
         return f"drilled into {r.get('drill')}"
-    if ctx == "editor":
+    if STATE[ctx] == "staged-leaf":
         if not r.get("node"):
             return "no staged node"
         if r.get("active") != "editor" or r.get("text") != "abc" or r.get("sel") != [3, 3]:
             return f"active {r.get('active')}, text {r.get('text')!r}, sel {r.get('sel')}"
-    elif ctx == "blurred":
+    elif STATE[ctx] == "restored":
         if r.get("active") != "body":
             return f"active {r.get('active')}"
     else:

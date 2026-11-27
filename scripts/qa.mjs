@@ -7799,7 +7799,7 @@ const clickBullet = async (pg, id) => {
   return true;
 };
 
-const bridgeRun = { font: [], fold: [], all: [], pane: [], drill: [], sheet: [], claim: {}, ask: [], desk: [] };
+const bridgeRun = { font: [], fold: [], all: [], pane: [], drill: [], sheet: [], claim: {}, claimCtx: {}, ask: [], desk: [] };
 {
   const pg = kbm;
   // A PARENT focused, its caret at the end of "ctx": `first` and the staged leaf are its children.
@@ -7847,10 +7847,12 @@ const bridgeRun = { font: [], fold: [], all: [], pane: [], drill: [], sheet: [],
   bridgeRun.sheet.push(await bridgeState(pg));
   // The claim (insurance; M3.22): a TRUSTED ⌘[ in the sheet's body is prevented on mobile — nothing
   // else prevents ⌘[ there — and ⌥⇧F is not (the Mac types "Ï"); on the desktop page neither is.
+  // Each press is judged only against a sheet its stage confirms (review R18): with the sheet not
+  // staged, App's own ⌘[ would prevent it on its own.
   for (const [name, p] of [["mobile", kbm], ["desktop", dp]]) {
-    await p.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+    bridgeRun.claimCtx[`${name}:back`] = await p.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
     bridgeRun.claim[`${name}:back`] = (await kbPress(p, "Meta+BracketLeft", "⌘BracketLeft")).rec;
-    await p.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
+    bridgeRun.claimCtx[`${name}:pane`] = await p.evaluate(P3_STAGE, { ctx: "sheet", sheet: true });
     bridgeRun.claim[`${name}:pane`] = (await kbPress(p, "Alt+Shift+KeyF", "⌥⇧KeyF")).rec;
   }
   // Behind an ask (⋯ ▸ Delete on a subtree of ten): every payload is swallowed with the question up.
@@ -7902,7 +7904,7 @@ if (process.env.PF_QA_P3_TRACE) {
     ["19 · bridge: after a bullet-click drill (ctx, then first), ⌘[ goes back ONE level and ⌘] forward again — and so do their hidden aliases ⌘⇧[ / ⌘⇧] (R10)", bridgeRun.clicked && r0.drill === "p3first" && r1.drill === "p3ctx" && r2.drill === "p3first" && r3.drill === "p3ctx" && r4.drill === "p3first"],
     ["19 · bridge: with the template sheet open, ⌘= scales the body's computed font one step and ⌘[ changes nothing", p3ContextHeld(bridgeRun.sheetCtx, "sheet") && t1.tplPx === t0.tplPx + 1 && t1.font === t0.font + 1 && t2.font === t1.font && t2.drill === t1.drill && t2.body === "abc"],
     ["19 · bridge: UIKit's undo (via undo) with the sheet's body focused undoes the BODY's typing, and no undo reaches the store", t3.body === "abcxyz" && t4.body === "abc" && t4.undoCalls === t0.undoCalls],
-    ["19 · claim: on mobile a TRUSTED ⌘[ in the sheet's body is prevented (claimMenuKeys — nothing else prevents it there) and ⌥⇧F is not; on the desktop page neither is (M3.22)", c["mobile:back"]?.prevented === true && c["mobile:pane"]?.prevented === false && c["desktop:back"]?.prevented === false && c["desktop:pane"]?.prevented === false],
+    ["19 · claim: on mobile a TRUSTED ⌘[ in the sheet's body is prevented (claimMenuKeys — nothing else prevents it there) and ⌥⇧F is not; on the desktop page neither is — each press in a sheet its stage confirmed (M3.22, R18)", ["mobile:back", "mobile:pane", "desktop:back", "desktop:pane"].every((k) => p3ContextHeld(bridgeRun.claimCtx[k], "sheet")) && c["mobile:back"]?.prevented === true && c["mobile:pane"]?.prevented === false && c["desktop:back"]?.prevented === false && c["desktop:pane"]?.prevented === false],
     ["19 · bridge behind an ask (⋯ ▸ Delete on ten): none of the twelve View payloads nor UIKit's undo moves the font, the drill, the collapsed set or the pane, and nothing is invoked", bridgeRun.askUp === true && same(k0, k1)],
     ["19 · bridge: the desktop page takes no input://key — the twelve View payloads and the undo change nothing and invoke nothing", same(w0, w1) && w0.active === w1.active && JSON.stringify(w0.sel) === JSON.stringify(w1.sel)],
   );
