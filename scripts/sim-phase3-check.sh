@@ -11,11 +11,17 @@
 #   PF_SIM_SHA    the commit the app was built from (recorded in the summary)
 #   PF_P3_STEPS   a MUTATION run's shortcut: only these steps after launch (comma list of
 #                 first-focus, menu, keys, effects, shots; default all). A gating group whose step
-#                 did not run is `not run`, which fails the check, so such a run is never green.
-#   PF_P3_SELFTEST  <verdict>[:<secs>] (pass, FAIL, INCONCLUSIVE, or `fail` — a step's own fail):
-#                 the check's EXIT CODES alone, with no simulator, app or repo file touched — the
-#                 verdict goes through the same mapping, EXIT trap and transcript as a real run's,
-#                 after <secs> seconds. src/spike/phase3Check.test.ts pins 0 / 1 / 2 with it, and
+#                 did not run is `not run`, which fails the check, and a run whose steps are not
+#                 the default is at best INCONCLUSIVE ("a partial run"), so such a run is never green.
+#   PF_P3_SELFTEST  the check's own logic, with no simulator, app or repo file touched (each goes
+#                 through the same `finish`, EXIT trap and transcript as a real run's):
+#                 <verdict>[:<secs>] (pass, FAIL, INCONCLUSIVE, or `fail` — a step's own fail): that
+#                   verdict, after <secs> seconds;
+#                 summary:<dir> — the REAL summary over synthetic evidence in <dir> (groups.txt,
+#                   passes.txt, keys.json, parity/report*.json; optional `gating` and `steps` files,
+#                   else every group gates and the default steps ran), and its verdict;
+#                 abort:<n> — a step that exits <n> under `set -e`, as a crashed tool would.
+#                 src/spike/phase3Check.test.ts pins 0 / 1 / 2 with it, the summary's mapping, and
 #                 that a save to this file during a run changes nothing.
 #
 # The groups (docs/mobile/ipad-parity.expect.json's `gating` names those that fail the check at
@@ -32,9 +38,13 @@
 #   actions, format, history, typing, deletes, moves, clipboard, caret   scripts/sim-parity-pass.py
 # then informational shots (the hold-⌘ list, an edited row, a shake) and $EV/summary.txt.
 #
-# Exit: 0 every gating group passed; 1 a gating group FAILED; 2 INCONCLUSIVE, not green — the
-# harness could not trust its own context or pointer and nothing gating failed; re-run, never
-# counted. A refusal (a rail) is 2 too, and says so. Never 127: see the last line. Evidence: target/sim-phase3-check/<ts>/ —
+# Exit: 0 every gating group passed; 1 a gating group FAILED, or the harness aborted (any other
+# status a step exits with is mapped to 1 and said so); 2 INCONCLUSIVE, not green — the harness
+# could not trust its own context or pointer and nothing gating failed, or a partial run; re-run,
+# never counted. A refusal (a rail) is 2 too, and says so. 143 when it is stopped by a signal.
+# Never 127: see the last line. Each pass's own exit code counts (R11): a pass that crashed, was
+# refused or did not run leaves its groups FAIL / INCONCLUSIVE / `not run`, never green — and
+# `assistant`, which two passes judge, needs both. Evidence: target/sim-phase3-check/<ts>/ —
 # summary.txt, judgement.txt (every group's failures, gating or not), keys.json, parity/,
 # app-log.txt (the [pf-shell] and [pf-input] lines), app-log-all.txt (everything the app
 # logged), spike.jsonl, the shots. A FAILED line and the evidence path go to the transcript on
@@ -66,7 +76,8 @@ if grep -q 'ALLOW_REMOTE_SYNC$' < <(compgen -e); then die "an ALLOW_REMOTE_SYNC 
 for v in $(env | sed -n 's/^\(SIMCTL_CHILD_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 if [ -n "$SELFTEST" ]; then
   # The self-test touches no simulator, no app and no repo file, so it needs none of the rails below.
-  [[ "$SELFTEST" =~ ^(pass|FAIL|INCONCLUSIVE|fail)(:[0-9]+)?$ ]] || die "PF_P3_SELFTEST is pass, FAIL, INCONCLUSIVE or fail, with an optional :<seconds>"
+  [[ "$SELFTEST" =~ ^((pass|FAIL|INCONCLUSIVE|fail)(:[0-9]+)?|summary:/.+|abort:[0-9]+)$ ]] || die "PF_P3_SELFTEST is pass, FAIL, INCONCLUSIVE or fail (with an optional :<seconds>), summary:<absolute dir> or abort:<n>"
+  if [[ "$SELFTEST" == summary:* ]]; then [ -d "${SELFTEST#summary:}" ] || die "PF_P3_SELFTEST=summary: names no directory"; fi
 else
   APP="${PF_SIM_APP:-}"
   [ -n "$APP" ] || die "set PF_SIM_APP to a debug simulator build of the commit under test"
@@ -93,7 +104,8 @@ GROUPS_TXT="$EV/groups.txt"
 : >"$GROUPS_TXT"
 GATING=""
 [ -n "$SELFTEST" ] || GATING=$(jq -r '.gating | join(",")' "$EXPECT")
-STEPS="${PF_P3_STEPS:-first-focus,menu,keys,effects,shots}"
+DEFAULT_STEPS=first-focus,menu,keys,effects,shots
+STEPS="${PF_P3_STEPS:-$DEFAULT_STEPS}"
 [[ "$STEPS" =~ ^[a-z,-]+$ ]] || die "PF_P3_STEPS names steps (first-focus, menu, keys, effects, shots)"
 step_on() { [[ ",$STEPS," == *",$1,"* ]]; }
 LOGPID=""
@@ -108,6 +120,12 @@ cleanup() {
   set +e
   [ "$code" = 0 ] && [ -z "${PASSED:-}" ] && code=1
   [ "$code" = 0 ] && code=$RESULT
+  # Only `finish` gives 0 or 2 and only a step's `fail` 1; any other status is a step that aborted
+  # under `set -e` (simctl's 149, a tool's own 2, a SIGTRAP's 133…) — never read as INCONCLUSIVE.
+  if [ -z "${PASSED:-}" ] && [ "$code" != 1 ] && [ -z "${STOPPED:-}" ]; then
+    echo "FAILED: the harness aborted (exit $code)" >&3
+    code=1
+  fi
   # A key latched down (a held ⌘, a press cut off mid-step) would act on everything after.
   [ -x "$SIMKEYS" ] && "$SIMKEYS" "$U" keyup:cmd keyup:shift keyup:alt keyup:ctrl >/dev/null 2>&1
   [ -n "$INSTALLED" ] && xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1
@@ -123,7 +141,7 @@ cleanup() {
 }
 trap cleanup EXIT
 # A stopped run cleans up too: a signal ends the shell through `exit`, which runs the trap.
-trap 'exit 143' TERM INT HUP
+trap 'STOPPED=1; exit 143' TERM INT HUP
 
 cat >"$H" <<'PY'
 import json, re, sys
@@ -172,6 +190,10 @@ VIEW = [("=", 1 << 20), ("-", 1 << 20), ("0", 1 << 20), ("[", 1 << 20), ("]", 1 
         ("[", (1 << 20) | (1 << 17)), ("]", (1 << 20) | (1 << 17)), ("e", 1 << 20), ("d", 1 << 20),
         ("e", (1 << 20) | (1 << 17)), ("d", (1 << 20) | (1 << 17)), ("f", (1 << 19) | (1 << 17))]
 EDIT_ACTIONS = {"cut:", "copy:", "paste:", "selectAll:"}
+# The default steps, and which groups each Python pass judges (R11).
+DEFAULT_STEPS = "first-focus,menu,keys,effects,shots"
+FEEDS = {"first-focus": ["assistant"], "keys": ["keys:editor", "keys:blurred", "keys:sheet"],
+         "effects": ["actions", "format", "history", "typing", "deletes", "moves", "clipboard", "caret", "assistant"]}
 
 if cmd == "count":                         # count PATH
     try:
@@ -246,11 +268,16 @@ elif cmd == "menu":                        # menu APPLOG REPO NOTSENT_JSON → t
         if a == "pfNativeCommand:" or s not in sigs or a in EDIT_ACTIONS or s in not_sent: continue
         bad.append(f"{a} on {s} ({t}) collides with the page's shortcut")
     print(("FAIL " + "; ".join(bad)) if bad else "pass", "|", f"{count} key commands: " + ", ".join(f"{a}{sig_of(i, f)}" for a, i, f, _ in decoded))
-elif cmd == "summary":                     # summary EV GATING DESKTOP → summary.txt, judgement.txt; prints the verdict
+elif cmd == "summary":                     # summary EV GATING DESKTOP STEPS → summary.txt, judgement.txt; prints the verdict
     ev, gating = sys.argv[2], [g for g in sys.argv[3].split(",") if g]
+    steps = sys.argv[5] if len(sys.argv) > 5 else DEFAULT_STEPS
     order = ["launch", "assistant", "menu", "keys:editor", "keys:blurred", "keys:sheet", "actions", "format", "history", "typing", "deletes", "moves", "clipboard", "caret"]
     st, why = {}, {}
-    for l in open(f"{ev}/groups.txt", encoding="utf-8").read().splitlines():
+    try:
+        lines = open(f"{ev}/groups.txt", encoding="utf-8").read().splitlines()
+    except OSError:
+        lines = []
+    for l in lines:
         g, s, w = (l.split("\t") + ["", ""])[:3]
         st[g], why[g] = s, w
     def load(p):
@@ -260,16 +287,42 @@ elif cmd == "summary":                     # summary EV GATING DESKTOP → summa
     par = load(f"{ev}/parity/report.json")
     ff = load(f"{ev}/parity/report-first-focus.json")
     judgement = []
+    # FAIL and `not run` both fail the check; a FAIL already there is kept.
+    rank = {"FAIL": 3, "not run": 3, "INCONCLUSIVE": 2, "pass": 1, None: 0}
+    def merge(g, s):
+        if rank.get(s, 0) > rank.get(st.get(g), 0): st[g] = s
     for rep in [r for r in (keys, ff, par) if r]:
         for g, v in rep.get("groups", {}).items():
-            cur = st.get(g)
-            rank = {"FAIL": 3, "INCONCLUSIVE": 2, "pass": 1, None: 0}
-            if rank[v["status"]] > rank.get(cur, 0): st[g] = v["status"]
-            st.setdefault(g, v["status"])
+            merge(g, v["status"])
             if v.get("failed"): judgement.append(f"{g}: FAIL {json.dumps(v['failed'], ensure_ascii=False)}")
             if v.get("inconclusive"): judgement.append(f"{g}: INCONCLUSIVE {json.dumps(v['inconclusive'], ensure_ascii=False)}")
     for g in ("launch", "menu"):
         if st.get(g) in ("FAIL", "INCONCLUSIVE"): judgement.append(f"{g}: {st[g]} {why.get(g, '')}")
+    # R11 — each pass's own exit code counts, and every pass that feeds a group must have judged it
+    # (`assistant` is judged by the first-focus pass AND late by the effects pass; the first-focus
+    # read is the one that catches M3.17b). passes.txt: `<pass>\t<exit code | skipped>` per pass.
+    passes = {}
+    try:
+        for l in open(f"{ev}/passes.txt", encoding="utf-8").read().splitlines():
+            n, rc = (l.split("\t") + [""])[:2]
+            passes[n] = int(rc) if rc.lstrip("-").isdigit() else rc
+    except OSError:
+        pass
+    reports = {"first-focus": ff, "keys": keys, "effects": par}
+    for name, feeds in FEEDS.items():
+        rc, rg = passes.get(name), ((reports[name] or {}).get("groups") or {})
+        ran = isinstance(rc, int)
+        for g in feeds:
+            if g not in rg:
+                s = "INCONCLUSIVE" if rc == 2 else "not run"
+                merge(g, s)
+                judgement.append(f"{g}: {s} — the {name} pass {f'exited {rc} and' if ran else 'did not run, and'} judged nothing for it")
+        if ran and rc != 0:
+            mine = [rg[g]["status"] for g in feeds if g in rg and g in gating]
+            if not ((rc == 1 and "FAIL" in mine) or (rc == 2 and "INCONCLUSIVE" in mine and "FAIL" not in mine)):
+                s = "INCONCLUSIVE" if rc == 2 else "FAIL"
+                for g in feeds: merge(g, s)
+                judgement.append(f"the {name} pass exited {rc}, which its report does not explain: {', '.join(feeds)} {s}")
     out = []
     for g in order:
         s = st.get(g, "not run")
@@ -300,9 +353,14 @@ elif cmd == "summary":                     # summary EV GATING DESKTOP → summa
         a = [s for s in ff.get("steps", []) if s.get("group") == "assistant"]
         out.append("first-focus assistant: " + json.dumps(a[0] if a else None, ensure_ascii=False)[:400])
     open(f"{ev}/summary.txt", "w", encoding="utf-8").write("\n".join(out) + "\n")
-    open(f"{ev}/judgement.txt", "w", encoding="utf-8").write("\n".join(judgement) + "\n")
     gate = [st.get(g, "not run") for g in gating]
-    print("FAIL" if any(s in ("FAIL", "not run") for s in gate) else ("INCONCLUSIVE" if "INCONCLUSIVE" in gate else "pass"))
+    verdict = "FAIL" if any(s in ("FAIL", "not run") for s in gate) else ("INCONCLUSIVE" if "INCONCLUSIVE" in gate else "pass")
+    if verdict == "pass" and steps != DEFAULT_STEPS:
+        verdict = "INCONCLUSIVE"
+        judgement.append(f"a partial run (PF_P3_STEPS={steps}) is never green")
+    open(f"{ev}/summary.txt", "a", encoding="utf-8").write(f"verdict: {verdict}\n")
+    open(f"{ev}/judgement.txt", "w", encoding="utf-8").write("\n".join(judgement) + "\n")
+    print(verdict)
 PY
 
 say() { echo "$*"; }
@@ -316,6 +374,8 @@ container() {
   C=$(xcrun simctl get_app_container "$U" "$BUNDLE" data)
   DATA="$C/Library/Application Support/$BUNDLE"
 }
+# pass_rc PASS CODE — a Python pass's exit code (or `skipped`), which the summary judges (R11).
+pass_rc() { printf '%s\t%s\n' "$1" "$2" >>"$EV/passes.txt"; }
 # group NAME STATUS WHY — one group's result, gating or record.
 group() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$GROUPS_TXT"; echo "  $1: $2$([[ ",$GATING," == *",$1,"* ]] || echo ' (record)') ${3:+— $3}"; }
 until_ok() {
@@ -394,6 +454,9 @@ body() {
     say "--- 2. first focus (the input assistant item, at the first editable focus since launch)"
     PF_P3_APP_LOG="$EV/app-log.txt" python3 -u "$REPO/scripts/sim-parity-pass.py" "$U" --first-focus --out "$EV/parity" --groups "$GATING" || rc=$?
     note "first focus: exit $rc"
+    pass_rc first-focus "$rc"
+  else
+    pass_rc first-focus skipped
   fi
 
   if step_on menu; then
@@ -413,6 +476,9 @@ body() {
     python3 -u "$REPO/scripts/sim-shortcut-pass.py" "$U" --expect "$EXPECT" --desktop "$DESKTOP" --groups "$GATING" --out "$EV/keys.json" >"$EV/keys.txt" 2>&1 || rc=$?
     grep -E '^keys:|INCONCLUSIVE' "$EV/keys.txt" || true
     note "keys: exit $rc"
+    pass_rc keys "$rc"
+  else
+    pass_rc keys skipped
   fi
 
   if step_on effects; then
@@ -421,6 +487,9 @@ body() {
     PF_P3_APP_LOG="$EV/app-log.txt" python3 -u "$REPO/scripts/sim-parity-pass.py" "$U" --out "$EV/parity" --groups "$GATING" >"$EV/parity.txt" 2>&1 || rc=$?
     grep -E '^[a-z:]+: (pass|FAIL|INCONCLUSIVE)' "$EV/parity.txt" || true
     note "effects: exit $rc"
+    pass_rc effects "$rc"
+  else
+    pass_rc effects skipped
   fi
 
   if step_on shots; then
@@ -437,7 +506,7 @@ body() {
   fi
 
   say "--- 8. summary"
-  local verdict; verdict=$(python3 "$H" summary "$EV" "$GATING" "$DESKTOP")
+  local verdict; verdict=$(python3 "$H" summary "$EV" "$GATING" "$DESKTOP" "$STEPS")
   cat "$EV/summary.txt"
   if [ -s "$EV/judgement.txt" ]; then say "judgement (every group, gating or not):"; cat "$EV/judgement.txt"; fi
   finish "$verdict"
@@ -454,13 +523,29 @@ finish() {
   PASSED=1
 }
 
-# PF_P3_SELFTEST's body: no simulator and no app — its verdict straight into `finish`, or a
-# step's own `fail`, after the seconds it names.
+# PF_P3_SELFTEST's body: no simulator and no app — a verdict straight into `finish` (or a step's
+# own `fail`) after the seconds it names; the REAL summary over a directory of synthetic evidence
+# (`summary:<dir>`; its `gating` / `steps` files, else every group and the default steps); or a step
+# that aborts with a status of its own under `set -e` (`abort:<n>`).
 selftest() {
   local v="${SELFTEST%%:*}"
-  [[ "$SELFTEST" == *:* ]] && sleep "${SELFTEST#*:}"
-  if [ "$v" = fail ]; then fail "self-test: a step failed"; fi
-  finish "$v"
+  case "$v" in
+    summary)
+      local dir="${SELFTEST#summary:}" gating steps
+      gating=launch,assistant,menu,keys:editor,keys:blurred,keys:sheet,actions,format,history,typing,deletes,moves,clipboard,caret
+      [ -f "$dir/gating" ] && gating=$(cat "$dir/gating")
+      steps=$DEFAULT_STEPS
+      [ -f "$dir/steps" ] && steps=$(cat "$dir/steps")
+      GATING=$gating
+      local verdict; verdict=$(python3 "$H" summary "$dir" "$gating" /dev/null "$steps")
+      [ -s "$dir/judgement.txt" ] && cat "$dir/judgement.txt"
+      finish "$verdict" ;;
+    abort) (exit "${SELFTEST#abort:}") ;;
+    *)
+      [[ "$SELFTEST" == *:* ]] && sleep "${SELFTEST#*:}"
+      if [ "$v" = fail ]; then fail "self-test: a step failed"; fi
+      finish "$v" ;;
+  esac
 }
 
 # The last command is ONE line — a brace group ending in `exit` — because bash reads a script AS

@@ -326,13 +326,20 @@ def calibrate():
 
 def run_group(group, fn):
     """Run one group; an Inconclusive inside it marks the group's current step and moves on; the
-    app ending inside it is that group's FAILURE (M3.25: an unchecked sender ends the app)."""
+    app ending inside it is that group's FAILURE (M3.25: an unchecked sender ends the app). A tool
+    the pass drives failing (simkeys, simctl: a CalledProcessError) is the harness's, so the group
+    is INCONCLUSIVE; anything else that escapes is the pass's own crash, a FAIL — either way the
+    report says why the pass's exit code is what it is (R11), and the next group still runs."""
     try:
         fn()
     except AppEnded as e:
         step(group, "the app ended during a step", False, why=str(e))
     except Inconclusive as e:
         step(group, "harness", False, inconclusive=str(e))
+    except subprocess.CalledProcessError as e:
+        step(group, "harness", False, inconclusive=f"a tool failed: {e}")
+    except Exception as e:  # noqa: BLE001 — recorded, never swallowed: the group FAILS
+        step(group, "the pass crashed", False, why=f"{type(e).__name__}: {e}")
 
 
 # ---- --first-focus: the assistant read at the first editable focus ------------------------------
