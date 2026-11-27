@@ -485,3 +485,48 @@ describe("the parity doc's measured cells against the two files they were filled
     expect(cellsOf("editor:⌘KeyB")?.n).toBe(8);
   });
 });
+
+describe("the folio column against gate 3's list (V4, V5, R17)", () => {
+  /** The parity doc's *What gate 3 must still show*: design-p3 §13.3's items, by number. */
+  const GATE3 = (() => {
+    const at = DOC.indexOf("## What gate 3 must still show");
+    const rest = DOC.slice(at + 1);
+    const section = rest.slice(0, rest.indexOf("\n## ") === -1 ? undefined : rest.indexOf("\n## "));
+    return new Map([...section.matchAll(/^(\d+)\. (.+)$/gm)].map((m) => [Number(m[1]), m[2]]));
+  })();
+  const ROWS = DOC.split("\n")
+    .filter((l) => l.startsWith("| `"))
+    .map((l) => l.split(/(?<!\\)\|/).slice(1, -1).map((c) => c.trim()))
+    .map((c) => ({ id: c[0].replace(/`/g, ""), shortcut: c[1], folio: c.length === 8 ? c[6] : c[5], cells: c }));
+
+  it("has gate 3's eleven items, numbered as §13.3 numbers them", () => {
+    expect([...GATE3.keys()]).toEqual(Array.from({ length: 11 }, (_, i) => i + 1));
+    // The keys gate 3 must press that gate 1 never pressed where Phase 3 changed their route.
+    for (const k of ["⌘⇧[", "⌘⇧]"]) expect(GATE3.get(1), `item 1 presses ${k}`).toContain(k);
+    expect(GATE3.get(4)).toMatch(/template body/);
+    expect(GATE3.get(3)).toMatch(/Back and Forward listed ONCE/);
+  });
+
+  it("every folio cell is a gate-1 observation, \"pending gate 3 (item N)\" for an item that presses it, or \"not device-checked: <why>\"", () => {
+    const bad: string[] = [];
+    expect(ROWS.length).toBeGreaterThan(150);
+    for (const r of ROWS) {
+      const f = r.folio;
+      const pending = [...f.matchAll(/pending gate 3(?: \(item (\d+))?/g)];
+      if (pending.length) {
+        for (const m of pending) {
+          const item = m[1] ? GATE3.get(Number(m[1])) : undefined;
+          if (!m[1]) bad.push(`${r.id}: "pending gate 3" names no item`);
+          else if (!item) bad.push(`${r.id}: gate 3 has no item ${m[1]}`);
+          // A matrix row's key is pressed by name in the item that is to check it.
+          else if (!r.id.startsWith("behaviour:") && !item.includes(r.shortcut)) bad.push(`${r.id}: item ${m[1]} does not press ${r.shortcut}`);
+        }
+      } else if (f.startsWith("not device-checked")) {
+        if (!/^not device-checked: \S.{15,}/.test(f)) bad.push(`${r.id}: "not device-checked" without its reason`);
+      } else if (/^(—|not pressed|$)/.test(f)) bad.push(`${r.id}: neither a gate-1 observation, a gate-3 item nor "not device-checked": ${f}`);
+      // …and any "gate 3 item N" elsewhere in the row names an item that exists.
+      for (const m of r.cells.join(" | ").matchAll(/gate 3 item (\d+)/g)) if (!GATE3.has(Number(m[1]))) bad.push(`${r.id}: gate 3 has no item ${m[1]}`);
+    }
+    expect(bad).toEqual([]);
+  });
+});
