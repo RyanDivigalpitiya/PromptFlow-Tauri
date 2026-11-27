@@ -2,11 +2,11 @@
  "schema": 1,
  "_doc": "The latest GREEN Phase 3 simulator check (scripts/sim-phase3-check.sh), copied in at step 3.5 (design-p3 §7) — EVIDENCE, never an oracle: nothing reads it to judge a run (the judge's inputs are ipad-parity.expect.json and ipad-parity.desktop.json). docs/mobile/ipad-parity.md's simulator column is filled from it. Node ids are the harness's throwaway store's.",
  "run": {
-  "evidence": "target/sim-phase3-check/20261126-223257",
-  "sha": "d2c29e7",
-  "app": "fixB/PromptFlow.app",
+  "evidence": "target/sim-phase3-check/20261127-082657",
+  "sha": "3158d39",
+  "app": "final2/PromptFlow.app",
   "simulator": "90246A0F-7BF0-4713-A9A5-B542E2FFD926 (iPad Pro 13-inch (M5), iOS 26.5)",
-  "store": "pf3-20261126-223257.sqlite",
+  "store": "pf3-20261127-082657.sqlite",
   "gating": [
    "launch",
    "assistant",
@@ -24,7 +24,7 @@
    "caret"
   ],
   "steps": "launch,first-focus,menu,keys,effects,shots",
-  "date": "Thu Nov 26 22:32:57 EST 2026"
+  "date": "Fri Nov 27 08:26:57 EST 2026"
  },
  "groups": {
   "launch": "pass",
@@ -2923,6 +2923,329 @@
    }
   },
   {
+   "group": "deletes",
+   "step": "del-long-astral-fwd",
+   "verdict": "pass",
+   "text": "𝐨𝐥𝐝 𝐭𝐢𝐭𝐥𝐞 then We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next re",
+   "sel": [
+    0,
+    0
+   ],
+   "want": {
+    "text": "𝐨𝐥𝐝 𝐭𝐢𝐭𝐥𝐞 then We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next re",
+    "caret": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-long-nnbsp",
+   "verdict": "pass",
+   "text": "Nous avons revu le budget de l’année avec toute l’équipe hier après-midi, dans la grande salle du deuxième étage, et après une longue discussion sur les priorités du trimestre et les dépenses de matériel, nous sommes arrivés à un accord : le total prévu s’élève à 1 234 ",
+   "sel": [
+    270,
+    270
+   ],
+   "want": {
+    "text": "Nous avons revu le budget de l’année avec toute l’équipe hier après-midi, dans la grande salle du deuxième étage, et après une longue discussion sur les priorités du trimestre et les dépenses de matériel, nous sommes arrivés à un accord : le total prévu s’élève à 1 234 ",
+    "caret": [
+     270,
+     270
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-long-nnbsp-fwd",
+   "verdict": "pass",
+   "text": " 234 567 is the total we agreed on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next re",
+   "sel": [
+    0,
+    0
+   ],
+   "want": {
+    "text": " 234 567 is the total we agreed on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next re",
+    "caret": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-long-zh",
+   "verdict": "pass",
+   "text": "We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next re我今天去商店西",
+   "sel": [
+    303,
+    303
+   ],
+   "want": {
+    "text": "We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next re我今天去商店西",
+    "caret": [
+     303,
+     303
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-long-th",
+   "verdict": "pass",
+   "text": "We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next reสดีครับ",
+   "sel": [
+    298,
+    298
+   ],
+   "want": {
+    "text": "We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next reสดีครับ",
+    "caret": [
+     298,
+     298
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-long-km",
+   "verdict": "pass",
+   "text": "We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next reសួពិភពលោក",
+   "sel": [
+    299,
+    299
+   ],
+   "want": {
+    "text": "We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next reសួពិភពលោក",
+    "caret": [
+     299,
+     299
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-long-lo",
+   "verdict": "pass",
+   "text": "We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next reພາລາວ",
+   "sel": [
+    299,
+    299
+   ],
+   "want": {
+    "text": "We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next reພາລາວ",
+    "caret": [
+     299,
+     299
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-my-kinzi",
+   "verdict": "pass",
+   "text": "မလာပါ ကျေးဇူးတင်ပါတယ် ရန်ကုန်မြို့",
+   "sel": [
+    1,
+    1
+   ],
+   "want": {
+    "text": "မလာပါ ကျေးဇူးတင်ပါတယ် ရန်ကုန်မြို့",
+    "caret": [
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-my-end",
+   "verdict": "pass",
+   "text": "မင်္ဂလာပါ ကျေးဇူးတင်ပါတယ် ရန်ကု",
+   "sel": [
+    31,
+    31
+   ],
+   "want": {
+    "text": "မင်္ဂလာပါ ကျေးဇူးတင်ပါတယ် ရန်ကု",
+    "caret": [
+     31,
+     31
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-my-fwd",
+   "verdict": "pass",
+   "text": "မင်္ဂလာပါ တယ် ရန်ကုန်မြို့",
+   "sel": [
+    10,
+    10
+   ],
+   "want": {
+    "text": "မင်္ဂလာပါ တယ် ရန်ကုန်မြို့",
+    "caret": [
+     10,
+     10
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-pair-caret",
+   "verdict": "pass",
+   "text": " run",
+   "sel": [
+    0,
+    0
+   ],
+   "want": {
+    "text": " run",
+    "caret": [
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-md-runs",
+   "verdict": "pass",
+   "text": "# Plan\nWe went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next relea\nx ",
+   "sel": [
+    310,
+    310
+   ],
+   "want": {
+    "text": "# Plan\nWe went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next release, and who owns each piece of the work from here on, We went over the whole plan again this morning, line by line, and agreed on what ships first, what waits for the next relea\nx ",
+    "caret": [
+     310,
+     310
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-virama-fwd",
+   "verdict": "pass",
+   "text": "महान्a end",
+   "sel": [
+    6,
+    6
+   ],
+   "want": {
+    "text": "महान्a end",
+    "caret": [
+     6,
+     6
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-virama-flag",
+   "verdict": "pass",
+   "text": "महान्क end",
+   "sel": [
+    6,
+    6
+   ],
+   "want": {
+    "text": "महान्क end",
+    "caret": [
+     6,
+     6
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-virama-bn",
+   "verdict": "pass",
+   "text": "ক্a end",
+   "sel": [
+    3,
+    3
+   ],
+   "want": {
+    "text": "ক্a end",
+    "caret": [
+     3,
+     3
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-virama-kn",
+   "verdict": "pass",
+   "text": "ಕನ್ನಡ್字 end",
+   "sel": [
+    7,
+    7
+   ],
+   "want": {
+    "text": "ಕನ್ನಡ್字 end",
+    "caret": [
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-note-virama",
+   "verdict": "pass",
+   "text": "महान्a end",
+   "sel": [
+    6,
+    6
+   ],
+   "want": {
+    "text": "महान्a end",
+    "caret": [
+     6,
+     6
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-trailing-ls",
+   "verdict": "pass",
+   "text": "one ",
+   "sel": [
+    3,
+    3
+   ],
+   "want": {
+    "text": "one ",
+    "caret": [
+     3,
+     3
+    ]
+   }
+  },
+  {
+   "group": "deletes",
+   "step": "del-trailing-ps",
+   "verdict": "pass",
+   "text": "one ",
+   "sel": [
+    3,
+    3
+   ],
+   "want": {
+    "text": "one ",
+    "caret": [
+     3,
+     3
+    ]
+   }
+  },
+  {
    "group": "moves",
    "step": "mv-word",
    "verdict": "pass",
@@ -3195,7 +3518,7 @@
    ],
    "text": "undo me",
    "pre": "undo me",
-   "gap": 2855
+   "gap": 2887
   },
   {
    "group": "history",
@@ -3219,7 +3542,7 @@
    ],
    "text": "undo me",
    "pre": "undo me",
-   "gap": 2871
+   "gap": 2937
   },
   {
    "group": "caret",
@@ -3316,7 +3639,7 @@
   },
   "typing latency (keydown to paint, ms)": {
    "n": 200,
-   "p50": 14.0
+   "p50": 15.0
   },
   "type-math": {
    "text": "12*3=",
@@ -3347,7 +3670,7 @@
    "k": 9
   },
   "⌘= held 1.5 s (editor)": {
-   "keydowns": 13,
+   "keydowns": 12,
    "repeats": 0,
    "via": [
     "menu"
@@ -3367,16 +3690,6 @@
    32.04
   ],
   "homes": [
-   {
-    "a": [
-     516.0999999999997,
-     672.0789423370361
-    ],
-    "b": [
-     716.0999999999997,
-     472.04
-    ]
-   },
    {
     "a": [
      516.0999999999997,
