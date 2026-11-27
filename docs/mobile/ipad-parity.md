@@ -1,6 +1,6 @@
 # iPad keyboard parity
 
-What every desktop shortcut and editing behaviour does on the iPad, as Phase 3 of the mobile plan left it (step 3.5; the spec is design-p3 §7). One row per shortcut-matrix id (`src/spike/matrix.ts`, 126 rows) and one per behaviour that has no matrix id. Every simulator cell is what a run MEASURED, never what the spec predicted; where the two differed, the measurement is here and the difference is listed under *What the measurements changed*.
+What every desktop shortcut and editing behaviour does on the iPad, as Phase 3 of the mobile plan left it (step 3.5; the spec is design-p3 §7). One row per shortcut-matrix id (`src/spike/matrix.ts`, 126 rows) and one per behaviour that has no matrix id. Every simulator cell is what a run MEASURED, never what the spec predicted; where the two differed, the measurement is here and the difference is listed under *What the measurements changed*. `src/spike/parity.test.ts` holds every matrix row's desktop-truth cell to `ipad-parity.desktop.json` and its simulator cell (each context's count, route and `prevented`) and any "= desktop (simulator)" verdict to `ipad-parity.sim.json`, so a hand edit or a regenerated truth file that leaves a cell behind fails vitest (review R13); the folio column has no machine source.
 
 ## Where each column comes from
 

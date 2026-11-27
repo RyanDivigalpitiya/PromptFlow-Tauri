@@ -358,3 +358,112 @@ describe("letter case (the truth's `compared` folds a letter's case)", () => {
     expect(bad).toEqual([]);
   });
 });
+
+describe("the parity doc's measured cells against the two files they were filled from (R13)", () => {
+  interface SimPress { arrived: boolean; count: number; via: string | null; prevented: boolean | null; verdict: string }
+  const SIMK = (SIM as unknown as { keys: Record<string, Record<string, SimPress>> }).keys;
+  /** The doc's own names for the three contexts. */
+  const CTX_OF: Record<string, string> = { row: "editor", "nothing focused": "blurred", sheet: "sheet" };
+  /** Which contexts a row's layer is pressed in (the shortcut pass's `sent_in`, per layer). */
+  const relevant = (r: MatrixRow) =>
+    r.layer === "editor" ? ["editor"] : r.layer === "template-editor" ? ["sheet"] : r.layer === "window" || r.layer === "menu" ? CONTEXTS : [];
+  /** A matrix row's cells, split on the table's unescaped pipes. */
+  const cellsOf = (id: string) => {
+    const line = DOC.split("\n").find((l) => l.startsWith("| ") && l.includes(`\`${id}\``));
+    if (!line) return null;
+    const cells = line.split(/(?<!\\)\|/).slice(1, -1).map((c) => c.trim());
+    return { truth: cells[3], route: cells[4], sim: cells[5], folio: cells[6], verdict: cells[7], n: cells.length };
+  };
+
+  /** Every disagreement between a row's cells and the two files, as text (empty when none). */
+  function drift(doc: string): string[] {
+    const bad: string[] = [];
+    const rowCells = (id: string) => {
+      const line = doc.split("\n").find((l) => l.startsWith("| ") && l.includes(`\`${id}\``));
+      if (!line) return null;
+      const c = line.split(/(?<!\\)\|/).slice(1, -1).map((x) => x.trim());
+      return { truth: c[3], sim: c[5], verdict: c[7], n: c.length };
+    };
+    for (const r of MATRIX) {
+      const s = sig(r);
+      const c = rowCells(r.id);
+      if (!c) continue; // the coverage test names a missing row
+      if (c.n !== 8) {
+        bad.push(`${r.id}: ${c.n} cells, not 8`);
+        continue;
+      }
+      const ctxs = relevant(r).filter((x) => TRUTH.contexts[x]?.[s]);
+      // ---- the desktop truth cell ----
+      if (c.truth.startsWith("measured:")) {
+        const named = new Map<string, boolean>();
+        for (const m of c.truth.matchAll(/(not prevented|prevented) \(([^)]*)\)/g))
+          for (const n of m[2].split(",").map((x) => x.trim())) named.set(CTX_OF[n] ?? `?${n}`, m[1] === "prevented");
+        if ([...named.keys()].sort().join() !== [...ctxs].sort().join()) bad.push(`${r.id}: the desktop cell names ${[...named.keys()]} — the truth file has ${ctxs}`);
+        for (const [x, p] of named) {
+          const t = TRUTH.contexts[x]?.[s];
+          if (!t) bad.push(`${r.id}: the desktop cell names ${x}, which the truth file lacks`);
+          else if (!t.compared || t.devOnly) bad.push(`${r.id}: "measured" in ${x}, but the truth file has it uncompared${t.devOnly ? " (DEV only)" : ""}`);
+          else if (t.prevented !== p) bad.push(`${r.id}: ${x} ${p ? "prevented" : "not prevented"} in the doc, ${t.prevented ? "prevented" : "not prevented"} in the truth file`);
+        }
+      } else if (c.truth.startsWith("unmeasured:")) {
+        const pw = /Playwright delivers key “([^”]*)”/.exec(c.truth)?.[1];
+        if (!ctxs.length || !ctxs.every((x) => !TRUTH.contexts[x][s].compared && TRUTH.contexts[x][s].pwKey === pw))
+          bad.push(`${r.id}: "unmeasured" (Playwright's “${pw}”) but the truth file has ${JSON.stringify(ctxs.map((x) => TRUTH.contexts[x][s]))}`);
+      } else if (c.truth.startsWith("DEV only")) {
+        if (!ctxs.length || !ctxs.every((x) => TRUTH.contexts[x][s].devOnly)) bad.push(`${r.id}: "DEV only" but the truth file does not mark it`);
+      } else if (c.truth.startsWith("not judged")) {
+        if (ctxs.length && !EXPECT.notSent.includes(s) && !(s in EXPECT.systemReserved)) bad.push(`${r.id}: "not judged" but the truth file measures it in ${ctxs}`);
+      } else bad.push(`${r.id}: an unknown desktop cell: ${c.truth}`);
+      // ---- the simulator cell ----
+      const sent = relevant(r).filter((x) => SIMK[x]?.[s]);
+      if (c.sim === "not sent" || c.sim.startsWith("simulator: not driven")) {
+        if (c.sim === "not sent" && !EXPECT.notSent.includes(s)) bad.push(`${r.id}: "not sent", but it is sent`);
+        if (c.sim.startsWith("simulator: not driven") && sent.length) bad.push(`${r.id}: "not driven", but the report has it in ${sent}`);
+      } else {
+        const said = new Map<string, { n: number; via?: string; prevented?: boolean }>();
+        for (const m of c.sim.matchAll(/(?:^|; )(row|nothing focused|sheet) (\d+)×(?: (\w+), (not prevented|prevented))?/g))
+          said.set(CTX_OF[m[1]], { n: Number(m[2]), via: m[3], prevented: m[4] === undefined ? undefined : m[4] === "prevented" });
+        if ([...said.keys()].sort().join() !== [...sent].sort().join()) bad.push(`${r.id}: the simulator cell names ${[...said.keys()]} — the report has ${sent}`);
+        for (const [x, v] of said) {
+          const p = SIMK[x]?.[s];
+          if (!p) continue;
+          const n = p.arrived ? p.count : 0;
+          if (v.n !== n) bad.push(`${r.id}: ${x} ${v.n}× in the doc, ${n}× in the report`);
+          if (n > 0 && (v.via !== p.via || v.prevented !== p.prevented)) bad.push(`${r.id}: ${x} "${v.via}, ${v.prevented}" in the doc, "${p.via}, ${p.prevented}" in the report`);
+        }
+      }
+      // ---- the judge's verdict ----
+      if (c.verdict.startsWith("= desktop (simulator)")) {
+        for (const x of sent) {
+          const p = SIMK[x][s];
+          const t = TRUTH.contexts[x]?.[s];
+          if (p.verdict !== "pass" || p.count !== 1) bad.push(`${r.id}: "= desktop (simulator)", but ${x} was ${p.verdict}, ${p.count}×`);
+          if (!t?.compared || t.devOnly) bad.push(`${r.id}: "= desktop (simulator)", but the desktop's ${x} is not measured`);
+          else if (t.prevented !== p.prevented && !EXPECT.claims.some((k) => k.sig === s && k.ctx.includes(x))) bad.push(`${r.id}: "= desktop (simulator)", but ${x} prevented ${p.prevented} against the desktop's ${t.prevented}`);
+        }
+      }
+    }
+    return bad;
+  }
+
+  it("agree: every desktop cell with ipad-parity.desktop.json, every simulator cell (N×, route, prevented) and every \"= desktop (simulator)\" with ipad-parity.sim.json", () => {
+    expect(drift(DOC)).toEqual([]);
+  });
+
+  it("catch a corrupted cell — the review's two: a measured row's route and count, and an unmeasured row claimed as judged", () => {
+    const row = (id: string) => DOC.split("\n").find((l) => l.startsWith("| ") && l.includes(`\`${id}\``))!;
+    const b = row("editor:⌘KeyB");
+    const bCorrupt = b.replace("measured: prevented (row)", "measured: not prevented (row)").replace("row 1× native, prevented", "row 2× menu, not prevented");
+    expect(bCorrupt).not.toBe(b);
+    expect(drift(DOC.replace(b, bCorrupt)).length).toBeGreaterThan(0);
+    const u = row("editor:⌘⇧Digit1");
+    const cu = u.split(/(?<!\\)\|/);
+    cu[4] = " measured: not prevented (row) ";
+    cu[8] = " = desktop (simulator) ";
+    expect(drift(DOC.replace(u, cu.join("|"))).length).toBeGreaterThan(0);
+    // …and one context's count alone.
+    const z = row("window:⌘KeyZ");
+    expect(drift(DOC.replace(z, z.replace("nothing focused 1× native", "nothing focused 2× native"))).length).toBeGreaterThan(0);
+    expect(cellsOf("editor:⌘KeyB")?.n).toBe(8);
+  });
+});
