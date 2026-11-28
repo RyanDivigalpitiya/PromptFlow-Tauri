@@ -313,6 +313,15 @@ export function OutlineView() {
         // scroll, so a layout-induced scrollTop clamp on collapse can't self-cancel.)
         if (isAnimating()) endAnimNow();
       }}
+      // 11.4: a finger's pan does what the wheel does. On mobile iOS fires a touch pointercancel
+      // inside the outline exactly when its pan (or a pinch) takes a finger — never for a
+      // programmatic scroll or a layout clamp, which is why neither handler listens to `scroll`. No
+      // compat event follows a cancel, so this may re-render. A key-started animation during a
+      // fling stays: a touch landing on a fling is swallowed whole by WebKit, as the wheel's
+      // inertial scroll is.
+      onPointerCancel={(e) => {
+        if (caps.touchGestures && e.pointerType === "touch" && isAnimating()) endAnimNow();
+      }}
       // Arms the multi-select sweep: at pointerdown for a mouse, at the compat mousedown for
       // a press no pointerdown armed. CAPTURE phase, and passive at both, so it sees every
       // press — including the ones the row handlers below stop from bubbling (the prompt

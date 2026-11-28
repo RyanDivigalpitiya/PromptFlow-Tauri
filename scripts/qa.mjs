@@ -11126,6 +11126,87 @@ const touch = await (async () => {
   checks.push(["touch T49: iOS's tap in an add-child row's empty space 4 px below a list's last row stays on that add-child row, and in the bottom add's top padding 2 px below the last root row on the bottom add — never the row above; a tap at each changes no focus and adds nothing", t49a?.cls?.includes("add-child-row") && /bottom-add/.test(t49b?.el ?? "") && t49Taps.length === 2 && t49Taps.every((r) => r.focus && r.adds === 0)]);
   checks.push(["touch T49: …and on the pane page (sidebar dock, the pane's top at the TopBar's bottom) a tap 3 px into the pane's top padding at the live ‹'s centre stays in the pane (on the pane or its first member), never a TopBar button", Math.abs(t49cGeo.paneTop - t49cGeo.barBottom) <= 4 && t49cGeo.backLive && t49cIn && !!t49c && !/bar-btn/.test(t49c.cls) && /^focus-/.test(t49c.cls)]);
 
+  // ---- 11.4: scrolling and zoom (C8) --------------------------------------------------------------
+  // A finger's pan ends a running expand / collapse animation, as the wheel does: its signal is iOS's
+  // touch pointercancel inside `.outline-scroll` — exactly when a pan (or pinch) takes the finger,
+  // never for a programmatic scroll or a layout clamp. Zoom stays off (the viewport: vitest's and
+  // cargo's pins, the simulator's `zoom`); a finger pinch scales the text as before and, at its
+  // gesturestart, cancels a live touch press.
+  /** lp3: sixty root rows and, last, a root `p` of fifteen children, expanded — scrolled to the
+   * bottom, a collapse of `p` shortens the list under the scroller, whose scrollTop then CLAMPS. */
+  const LP3 = [
+    ...Array.from({ length: 60 }, (_, i) => node(`s${i + 1}`, null, i * 1024, `Root row ${i + 1}`, "bulletPoint")),
+    node("p", null, 60 * 1024, "The parent at the end", "bulletPoint"),
+    ...Array.from({ length: 15 }, (_, i) => node(`p${i + 1}`, "p", i * 1024, `Child ${i + 1}`, "bulletPoint")),
+  ];
+  const lp3 = await touchPage({ rev: 1, nodes: LP3, canUndo: false, canRedo: false });
+  const animOn = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/collapseAnim.ts")).isAnimating());
+  const animEnd = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/collapseAnim.ts")).endAnimNow());
+  const toggleP = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/controller.ts")).toggleCollapse("p"));
+  const cancelOn = (pg, pointerType) =>
+    pg.evaluate((pointerType) => {
+      const row = document.querySelector(".outline-scroll .node-row[data-node-id]");
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new PointerEvent("pointercancel", { pointerId: pointerType === "touch" ? 31 : 1, pointerType, isPrimary: true, clientX: r.left + 60, clientY: r.top + r.height / 2, bubbles: true, cancelable: false, composed: true }));
+    }, pointerType);
+  await slow(lp3, true);
+  // T50 — (a) the clamp: scrolled to the bottom, a collapse of `p` clamps the scroller (a scroll
+  // event) and the animation runs on; (b) a touch pointercancel on a row ends it within a frame;
+  // (c) a MOUSE pointercancel in a fresh collapse leaves it running.
+  const t50Clamp = await lp3.evaluate(async () => {
+    const sc = document.querySelector(".outline-scroll");
+    sc.scrollTop = sc.scrollHeight;
+    await new Promise((r) => setTimeout(r, 300));
+    const top0 = sc.scrollTop;
+    window.__PF_QA_SCROLLS = 0;
+    window.addEventListener("scroll", (e) => e.target === sc && (window.__PF_QA_SCROLLS += 1), true);
+    (await window.__PF_APP_IMPORT("/src/state/controller.ts")).toggleCollapse("p");
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    await new Promise((r) => setTimeout(r, 50));
+    return { top0, top1: sc.scrollTop, scrolls: window.__PF_QA_SCROLLS, animating: (await window.__PF_APP_IMPORT("/src/state/collapseAnim.ts")).isAnimating() };
+  });
+  await cancelOn(lp3, "touch");
+  await frames2(lp3);
+  const t50Touch = await animOn(lp3);
+  // (c): p back open (its animation ended at once), then collapsed again, fresh.
+  await toggleP(lp3);
+  await animEnd(lp3);
+  await frames2(lp3);
+  await toggleP(lp3);
+  await frames2(lp3);
+  const t50MouseBefore = await animOn(lp3);
+  await cancelOn(lp3, "mouse");
+  await frames2(lp3);
+  const t50Mouse = await animOn(lp3);
+  await animEnd(lp3);
+  await slow(lp3, false);
+  log.t50 = { t50Clamp, t50Touch, t50MouseBefore, t50Mouse };
+  checks.push(["touch T50: scrolled to the bottom, a (slowed) collapse that CLAMPS the scroller (a scroll event, scrollTop smaller) does not end its own animation", t50Clamp.scrolls >= 1 && t50Clamp.top1 < t50Clamp.top0 && t50Clamp.animating === true]);
+  checks.push(["touch T50: …a touch pointercancel inside the outline (iOS's pan taking a finger) ends it within a frame, and a MOUSE pointercancel in a fresh collapse does not", t50Touch === false && t50MouseBefore === true && t50Mouse === true]);
+  await lp3.close();
+
+  // T51 — a pinch (gesturestart) aborts a held drag: nothing sent at the finger's up; after its
+  // gestureend the text size is what it was (App's pinch anchor cleared).
+  await unfocus(tp);
+  const t51G = await glyphAt(tp, "n4");
+  const t51Font0 = await wsDo(tp, "return s.fontSize");
+  let t51N = await callCount(tp);
+  const GESTURE = (type, scale) => `const e = new Event("${type}", { bubbles: true, cancelable: true }); Object.defineProperty(e, "scale", { value: ${scale} }); document.body.dispatchEvent(e);`;
+  const t51 = await fingerHold(tp, t51G.x, t51G.y, [
+    ...heldMove(t51G, 30),
+    { t: 680, do: "probe", probe: { ghost: `!!document.querySelector(".drag-ghost")` } },
+    { t: 720, do: "eval", fn: GESTURE("gesturestart", 1) },
+    { t: 760, do: "probe", probe: { ghost: `!!document.querySelector(".drag-ghost")`, live: `(async () => (await window.__PF_APP_IMPORT("/src/lib/touchPress.ts")).liveTouch())()` } },
+    { t: 800, do: "eval", fn: GESTURE("gestureend", 1) },
+    { t: 840, do: "move", x: t51G.x, y: t51G.y - 50 },
+    { t: 880, do: "up" },
+  ]);
+  await tp.waitForTimeout(250);
+  const t51Done = await doneSince21(tp, t51N);
+  const t51Font = await wsDo(tp, "return s.fontSize");
+  log.t51 = { t51, t51Done, t51Font0, t51Font };
+  checks.push(["touch T51: a pinch's gesturestart aborts a held drag (its ghost gone, the arena's press over) and nothing is sent at the finger's up; after the gestureend the text size is unchanged", t51.probes[680]?.ghost === true && t51.probes[760]?.ghost === false && t51.probes[760]?.live === null && t51Done.length === 0 && t51Font === t51Font0]);
+
   log.guards = { t6: { t6Fp, t6D, t6DFocused }, t23, t76, td1: { flags: td1.hold.flags, menus: td1.menus }, td2: td2.hold.flags, td3: { td3Before, td3After }, t13D, t14D, t43: { t43Fp, t43Xp }, t44: { t44Fp, t44Xp }, t45: { t45Fp, t45Xp } };
 
   return { checks, log, pages: { tp, fp, D, pq }, helpers: { fingerHold, tap, restamp, unstamp, slow, cellOf, probe, iosTapTarget, doneSince21, haptics, callsSince } };
