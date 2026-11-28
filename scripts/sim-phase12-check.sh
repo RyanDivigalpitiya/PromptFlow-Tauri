@@ -315,6 +315,30 @@ elif cmd == "point":                   # point X Y ax bx ay by → "rx,ry" for a
     print(ratio_of(x, y, *map(float, sys.argv[4:8])))
 elif cmd == "screen-point":            # screen-point X Y W H → "rx,ry" for a SCREEN point (pt)
     print(f"{float(sys.argv[2]) / float(sys.argv[4]):.4f},{float(sys.argv[3]) / float(sys.argv[5]):.4f}")
+elif cmd == "band":                    # band BMP → the mean luminance of the screen's top-centre band
+    # (where iOS draws a notification banner), from `simctl io screenshot --type=bmp`, with no
+    # imaging library: x 30–70 %, y 0.8–4.5 % of the screen, every 4th pixel; each pixel's middle
+    # two channel values of its sorted bytes, so an alpha byte anywhere never reads as light.
+    import struct
+    with open(sys.argv[2], "rb") as f:
+        b = f.read()
+    off = struct.unpack_from("<I", b, 10)[0]
+    w, h = struct.unpack_from("<ii", b, 18)
+    bpp = struct.unpack_from("<H", b, 28)[0]
+    if bpp not in (24, 32):
+        sys.exit(1)
+    n = bpp // 8
+    stride = ((w * bpp + 31) // 32) * 4
+    H = abs(h)
+    tot = cnt = 0
+    for y in range(int(H * 0.008), int(H * 0.045)):
+        row = (H - 1 - y) if h > 0 else y
+        base = off + row * stride
+        for x in range(int(w * 0.30), int(w * 0.70), 4):
+            px = sorted(b[base + x * n: base + x * n + n])
+            tot += (px[0] + px[1] + px[2]) / 3 if n == 3 else (px[1] + px[2]) / 2
+            cnt += 1
+    print(round(tot / max(cnt, 1), 1))
 elif cmd == "shrink":                  # shrink SRC DST → a half-size 128-colour palette PNG
     from PIL import Image
     im = Image.open(sys.argv[2]).convert("RGB")
@@ -507,6 +531,30 @@ staged_wait() {
   return 1
 }
 
+# banner_clear — a fresh device posts a system notification soon after it boots (since 2026-11-28
+# Settings' "Ready for Apple Intelligence", measured at 13–17 s after boot), and its banner covers the
+# TopBar's middle, where calibration taps: a tap there opens Settings and the run goes INCONCLUSIVE.
+# So calibration waits until 20 s after boot AND the screen's top-centre band has read dark in four
+# screenshots running (a banner reads light: 165 against the TopBar's 21) — up to 120 s, then
+# INCONCLUSIVE. Recorded either way.
+banner_clear() {
+  local bt t lum dark=0 seen=""
+  bt=$(cat "$BASE/boot_t")
+  while :; do
+    t=$(( $(date +%s) - bt ))
+    [ "$t" -ge 120 ] && inconclusive "a system banner was still over the TopBar's middle 120 s after boot (first seen at ${seen:-?})"
+    if xcrun simctl io "$U" screenshot --type=bmp "$BASE/band.bmp" >/dev/null 2>&1 && lum=$(python3 "$H" band "$BASE/band.bmp"); then
+      if awk -v l="$lum" 'BEGIN { exit !(l > 80) }'; then dark=0; [ -n "$seen" ] || seen="$t s after boot (band $lum)"; else dark=$((dark + 1)); fi
+    else
+      dark=0
+    fi
+    [ "$t" -ge 20 ] && [ "$dark" -ge 4 ] && break
+    sleep 0.5
+  done
+  rm -f "$BASE/band.bmp"
+  record "a system banner before calibrating: ${seen:-none seen} (watched to $t s after boot)"
+}
+
 # calibrate — three finger taps where a tap does nothing harmful (the TopBar's bare middle twice,
 # then the outline's trailing edge low down, which at most focuses a row — `blur` drops it), read back
 # as pointerdowns: the screen-ratio → page-px map per axis.
@@ -598,6 +646,7 @@ g_launch() {
   for i in $(seq 1 30); do dump; [ "$(dj '.gest.rows | length')" -gt 10 ] && break; sleep 1; done
   expect "the outline on screen ($(dj '.gest.rows | length') rows)" "[ \"\$(dj '.gest.rows | length')\" -gt 10 ]"
   expect "no soft keyboard has shown yet (no [pf-kb] line with soft=1)" "[ \"\$(python3 '$H' kb-lines '$LOG' 0 | jq '[.[] | select(.soft == 1)] | length')\" = 0 ]"
+  banner_clear
   calibrate
   echo "$CAL" >"$BASE/cal"
   shot 00-launch
@@ -976,15 +1025,21 @@ g_select() {
   expect "Select from a focused row: nothing focused ($(sj .focusId)), exactly one toolbar (no keyboard bar, the selection bar up)" "[ \"\$(sj .focusId)\" = null ] && [ \"\$(sj .bar)\" = null ] && [ \"\$(dj '.p12.selButtons | length')\" -gt 0 ]"
 }
 
-# textsel (12.4, design-p12 §8.2 step 8): `p12-37` focused by a finger and its first word selected
-# — by the system's double tap where the row is above the keyboard (a `sel` record, not collapsed),
-# else (a build that does not yet keep the caret above the keyboard, M12.0: a tap there is the
-# keyboard's) by `stage-select`'s [0, 5], recorded; then a REMOTE edit inserting "XY" at offset 0
-# (the harness's `remote-edit`, which RowEditor did not send) → the editor's text 2 longer and the
-# selection carried to start + 2, end + 2, still not collapsed; the toolbar's Bold then bolds the
-# shifted word.
+# textsel (12.4, design-p12 §8.2 step 8): `p12-37` given the text "hello world" and focused by a
+# finger (`stage-select`, which then stages [0, 5] itself). Where the row is above the keyboard the
+# SYSTEM selects: first one finger tap at the text's end, so the selection is a caret again (iOS's
+# own placement, a collapsed `sel` record) — the double tap then CHANGES it, which is what a `sel`
+# record (a `selectionchange`) can show: over the staged [0, 5] the same double tap selects the same
+# word, fires no `selectionchange` and leaves no record (measured at C7's build: the staged [0, 5]
+# stayed, no record; from a caret, the double tap gave exactly [0, 5], and on "world" [6, 11]) —
+# then `dtap:` on the first word → a `sel` record of exactly [0, 5], not collapsed. Else (a build
+# that does not yet keep the caret above the keyboard, M12.0: a tap there is the keyboard's) the
+# staged [0, 5] is recorded. Then a REMOTE edit inserting "XY" at offset 0 (the harness's
+# `remote-edit`, which RowEditor did not send) → the editor's text 2 longer and the selection carried
+# to start + 2, end + 2, still not collapsed (the insertion is exactly at the selection's start, so
+# §4.6's boundary rule keeps it outside); the toolbar's Bold then bolds the shifted word.
 g_textsel() {
-  local id37 r n l s0 s1 len0 k
+  local id37 r n l s0 s1 len0 k y down
   stage stage-bottom
   dump
   id37=$(node_id p12-37)
@@ -998,11 +1053,21 @@ g_textsel() {
   r=$(text_rect "$id37"); [ -n "$r" ] || inconclusive "p12-37 is not on screen"
   k=$(kb_top_page "$l")
   if echo "$r" | jq -e --argjson k "$k" '.y + .h <= $k' >/dev/null; then
+    y=$(echo "$r" | jq '.y + .h / 2')
     n=$(jl_count)
-    sk "dtap:$(R "$(echo "$r" | jq '.x + 12')" "$(echo "$r" | jq '.y + .h / 2')")" >/dev/null
+    tap_at "$(echo "$r" | jq '.x + .w - 4')" "$y" ".node-row[data-node-id] .node-text-wrap" "$id37"
+    # Past iOS's double-tap interval, so the double tap below starts a gesture of its own.
+    sleep 0.6
+    s0=$(python3 "$H" all-since "$(jl)" "$n" sel | jq -c 'last // empty')
+    echo "$s0" | jq -e '.collapsed == true' >/dev/null 2>&1 || inconclusive "a finger tap at p12-37's end left no caret (the last sel record: ${s0:-none}), so a double tap could not change the selection"
+    record "a finger tap inside the focused editor keeps iOS's own caret placement: the caret at $(echo "$s0" | jq '.start') of $len0"
+    n=$(jl_count)
+    sk "dtap:$(R "$(echo "$r" | jq '.x + 12')" "$y")" >/dev/null
     sleep 1.2
+    down=$(python3 "$H" touch-down "$(jl)" "$n") || inconclusive "the double tap never reached the page"
+    [ "$(echo "$down" | jq -r '.row // "null"')" = "$id37" ] || inconclusive "the double tap meant for p12-37 landed in row $(echo "$down" | jq -r '.row // "null"')"
     s0=$(python3 "$H" all-since "$(jl)" "$n" sel | jq -c '[.[] | select(.collapsed == false)] | last // empty')
-    expect "the system's double tap on the first word selects it (a sel record, not collapsed: ${s0:-none})" "[ -n '$s0' ]"
+    expect "the system's double tap on the first word selects it — a sel record of [0, 5], not collapsed (${s0:-none})" "[ -n '$s0' ] && echo '$s0' | jq -e '.collapsed == false and .start == 0 and .end == 5'"
     [ -n "$s0" ] || s0=$(jq -c '.selected' "$BASE/staged.json")
   else
     record "the double tap: not driven — p12-37's text (bottom $(echo "$r" | jq '.y + .h')) is under the keyboard (top $k) on this build; the selection is stage-select's $s0"
@@ -1184,6 +1249,7 @@ make_device() {
   case "$U" in 4ACFB26F*|4CE17E70*|00008*) return 1 ;; esac
   echo "device: $DEVNAME ($U) created — $type, $rt" >>"$EV/evidence.txt"
   xcrun simctl bootstatus "$U" -b >/dev/null 2>&1 || return 1
+  date +%s >"$BASE/boot_t"
 }
 
 body() {
