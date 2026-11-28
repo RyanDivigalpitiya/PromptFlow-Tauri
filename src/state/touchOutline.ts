@@ -97,8 +97,9 @@ export function swipeCommits(dx: number, dy: number, vx: number, width: number):
 }
 
 /** A non-collapsed text selection live in the focused editable: its handles are the system's
- * (12.4) and can sit near the leading edge, so the swipe stands down. */
-function selectingText(): boolean {
+ * (12.4) and can sit near the leading edge, so the swipe stands down (§4.1.3, design-p12 A8;
+ * pinned by vitest and qa T68). Exported for its tests. */
+export function selectingText(): boolean {
   const a = document.activeElement;
   if (a instanceof HTMLTextAreaElement || a instanceof HTMLInputElement) {
     try {

@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
 // The pure rules only: the recognizers' collaborators (the menus, the controller, the store
@@ -9,7 +10,7 @@ vi.mock("./mirror", () => ({ mirror: { get: () => undefined } }));
 vi.mock("./collapseAnim", () => ({ endAnimNow: vi.fn(), isAnimating: () => false }));
 vi.mock("./windowState", () => ({ useWindowState: { getState: () => ({ goBack: vi.fn() }) } }));
 
-const { classifyOutlineTouch, EDGE_ZONE_PX, swipeClaims, swipeCommits, withKept } = await import("./touchOutline");
+const { classifyOutlineTouch, EDGE_ZONE_PX, selectingText, swipeClaims, swipeCommits, withKept } = await import("./touchOutline");
 
 /** The outline's ownership table (design-p11 §4.1.3, D11.8): what a finger press may become. */
 describe("classifyOutlineTouch", () => {
@@ -101,5 +102,63 @@ describe("withKept", () => {
     expect(withKept([4, 5, 9, 10], 7)).toEqual([4, 5, 7, 9, 10]);
     expect(withKept([4, 5, 6], 40)).toEqual([4, 5, 6, 40]);
     expect(withKept([], 3)).toEqual([3]);
+  });
+});
+
+/** The swipe stands down while a NON-collapsed text selection is live in the focused editable
+ * (§4.1.3, design-p12 A8: the system's selection handles can sit near the leading edge). Review R8. */
+describe("selectingText", () => {
+  const reset = () => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    document.getSelection()?.removeAllRanges();
+    document.body.innerHTML = "";
+  };
+
+  it("a textarea or an input with a range selected: true; a collapsed caret in one: false", () => {
+    for (const tag of ["textarea", "input"] as const) {
+      reset();
+      const el = document.createElement(tag);
+      el.value = "some words here";
+      document.body.appendChild(el);
+      el.focus();
+      el.setSelectionRange(5, 10);
+      expect(selectingText(), tag).toBe(true);
+      el.setSelectionRange(5, 5);
+      expect(selectingText(), tag).toBe(false);
+    }
+  });
+
+  it("a contenteditable with a range inside it: true; collapsed, or a range anchored outside it: false", () => {
+    reset();
+    const ed = document.createElement("div");
+    ed.contentEditable = "true";
+    ed.textContent = "child of the prompt";
+    const outside = document.createElement("p");
+    outside.textContent = "elsewhere";
+    document.body.append(ed, outside);
+    ed.focus();
+    const sel = document.getSelection()!;
+    const range = (node: Node, a: number, b: number) => {
+      const r = document.createRange();
+      r.setStart(node, a);
+      r.setEnd(node, b);
+      sel.removeAllRanges();
+      sel.addRange(r);
+    };
+    range(ed.firstChild!, 6, 8);
+    expect(selectingText()).toBe(true);
+    range(ed.firstChild!, 6, 6);
+    expect(selectingText()).toBe(false);
+    range(outside.firstChild!, 0, 4);
+    expect(selectingText()).toBe(false);
+  });
+
+  it("nothing focused, or a plain element focused: false", () => {
+    reset();
+    expect(selectingText()).toBe(false);
+    const b = document.createElement("button");
+    document.body.appendChild(b);
+    b.focus();
+    expect(selectingText()).toBe(false);
   });
 });

@@ -11536,6 +11536,40 @@ const touch = await (async () => {
   ]);
   await tp.waitForTimeout(150);
   const t67bNav = await nav();
+  // T68 — the swipe stands down under a live text SELECTION in the focused editor (§4.1.3, design-p12
+  // A8: the system's selection handles can sit near the leading edge; review R8 — no check failed with
+  // the rule removed). Drilled in twice, n3b1's editor focused with two characters selected, a full
+  // swipe from the left + 8 claims nothing, leaves the drill and keeps the selection; with the caret
+  // collapsed there the same swipe goes back.
+  const t68Select = (collapse) =>
+    tp.evaluate((collapse) => {
+      const ed = document.querySelector('.node-row[data-node-id="n3b1"] [contenteditable="true"]');
+      if (!ed) return null;
+      ed.focus();
+      const tn = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT).nextNode();
+      if (!tn) return null;
+      const r = document.createRange();
+      r.setStart(tn, 6);
+      r.setEnd(tn, collapse ? 6 : 8);
+      const s = document.getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+      return { text: s.toString(), collapsed: s.isCollapsed };
+    }, collapse);
+  const t68Read = () => tp.evaluate(() => ({ collapsed: document.getSelection().isCollapsed, text: document.getSelection().toString(), focused: !!document.activeElement?.isContentEditable }));
+  await drillTo("n3", "n3b");
+  await wsDo(tp, `s.focusNode("n3b1", "main", { type: "end" })`);
+  await tp.waitForTimeout(250);
+  const t68aSel = await t68Select(false);
+  const t68a = await swipe(8, 6, 20, 25);
+  await tp.waitForTimeout(150);
+  const t68aNav = await nav();
+  const t68aAfter = await t68Read();
+  const t68bSel = await t68Select(true);
+  const t68b = await swipe(8, 6, 20, 25);
+  await tp.waitForTimeout(150);
+  const t68bNav = await nav();
+  await unfocus(tp);
   await drillTo();
   const claimedSwipe = (h) => h.trace.some((r) => r.claim === "swipe");
   log.t60_67 = { edge, t60: { trace: t60.trace, nav: t60Nav }, t61: { trace: t61.trace, nav: t61Nav }, t62: { flags: t62.flags, trace: t62.trace, nav: t62Nav }, t63: { trace: t63.trace, nav: t63Nav }, t64: { trace: t64.trace, nav: t64Nav }, t65: { t65G, nav: t65Nav }, t67a: { flags: t67a.flags, trace: t67a.trace, nav: t67aNav }, t67b: { trace: t67b.trace, nav: t67bNav } };
@@ -11547,6 +11581,8 @@ const touch = await (async () => {
   checks.push(["touch T65: a finger's tap on the depth-0 glyph's cell inside the swipe zone still drills into it, once", t65G.inCell && t65Nav.drill === "n1" && t65Nav.back === 1]);
   checks.push(["touch T67: a claimed swipe whose pointer iOS then cancels follows its touch events — uncancelable touchmoves to +120 and the touchend still go back one level", claimedSwipe(t67a) && t67aNav.drill === "n3" && t67aNav.forward === 1]);
   checks.push(["touch T67: …and one ended by a touchcancel does nothing", claimedSwipe(t67b) && t67bNav.drill === "n3b"]);
+  log.t68 = { t68aSel, t68aNav, t68aAfter, t68bSel, t68bNav, t68aTrace: t68a.trace, t68bTrace: t68b.trace, t68aMoves: t68a.flags.moves };
+  checks.push(["touch T68: with two characters SELECTED in the focused editor, a full swipe from the outline's left + 8 claims nothing, prevents no touchmove, leaves the drill (back 2) and keeps the selection; with the caret collapsed there the same swipe goes back one level (review R8)", t68aSel?.text.length === 2 && !claimedSwipe(t68a) && t68a.flags.moves.every((m) => !m.prevented) && t68aNav.drill === "n3b" && t68aNav.back === 2 && !t68aAfter.collapsed && t68aAfter.text === t68aSel.text && t68bSel?.collapsed === true && claimedSwipe(t68b) && t68bNav.drill === "n3"]);
 
   // ---- 11.6: the focus pane on touch (C10) --------------------------------------------------------
   // A finger's 500 ms hold on a pane handle lifts its row (the arena's `handle` recognizer): the row
