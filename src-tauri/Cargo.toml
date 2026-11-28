@@ -101,7 +101,10 @@ objc2-foundation = { version = "0.3", features = [
 # taking only transform events — `UIGestureRecognizer`, `UIPinchGestureRecognizer`, `UIEvent`).
 # Phase 11: the haptic tick at a finger's lift (`platform/ios.rs` `haptic_lift` —
 # `UIFeedbackGenerator`, `UIImpactFeedbackGenerator`; its `forView:` constructor wants `UIResponder`
-# and `UIView`, already here). In the tree through tao.
+# and `UIView`, already here). Phase 12: the soft keyboard (`platform/ios_keyboard.rs`) — UIKit's
+# keyboard notifications and their userInfo keys (`UIWindow`, which declares them, and the view's
+# `window`), the screen and its coordinate space (`UIScreen`), the web view's root scroll view
+# (`UIScrollView`, which wry already enables). In the tree through tao.
 objc2-ui-kit = { version = "0.3", features = [
   "UIApplication",
   "UIResponder",
@@ -125,10 +128,16 @@ objc2-ui-kit = { version = "0.3", features = [
   "UIView",
   "UIViewLayoutRegion",
   "UIGeometry",
+  "UIWindow",
+  "UIScreen",
+  "UIScrollView",
   "objc2-core-foundation",
   "block2",
 ] }
 block2 = "0.6"
+# Phase 12: the keyboard's frames as `CGRect` (`platform/ios_keyboard.rs`); in the tree through
+# objc2-ui-kit at this version, with nothing more than its CG types asked for.
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 
 [dev-dependencies]
 # The end-to-end sync test spins the REAL hub binary against REAL stores; both want

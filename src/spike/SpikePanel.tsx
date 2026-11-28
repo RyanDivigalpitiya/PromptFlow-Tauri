@@ -44,11 +44,17 @@ function KeyRow({ row }: { row: MatrixRow }) {
 
 export function SpikePanel({ autoBench }: { autoBench: boolean }) {
   const [open, setOpen] = useState(true);
-  // F9 (spike/index.tsx): fold away, so the panel covers nothing a check taps.
+  // F9 (spike/index.tsx): fold away, so the panel covers nothing a check taps; the Phase 12 check's
+  // `fold` / `unfold` commands too.
   useEffect(() => {
     const fold = () => setOpen(false);
+    const unfold = () => setOpen(true);
     window.addEventListener("pf-spike-fold", fold);
-    return () => window.removeEventListener("pf-spike-fold", fold);
+    window.addEventListener("pf-spike-unfold", unfold);
+    return () => {
+      window.removeEventListener("pf-spike-fold", fold);
+      window.removeEventListener("pf-spike-unfold", unfold);
+    };
   }, []);
   const [bench, setBench] = useState<FrameStats[] | null>(null);
   const [benchRunning, setBenchRunning] = useState(false);

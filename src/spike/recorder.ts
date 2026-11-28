@@ -15,12 +15,14 @@
  * key is read after dispatch, from `defaultPrevented`. */
 
 import { create } from "zustand";
+import { listen } from "@tauri-apps/api/event";
 import { spikeLog } from "./log";
 import { MATRIX, type MatrixRow } from "./matrix";
 import { bridgedVia, isNativePinchPayload } from "../lib/nativeInput";
 import { onNativePinch } from "../lib/api";
-import { caps } from "../lib/platform";
+import { caps, platform } from "../lib/platform";
 import { onTouchTrace } from "../lib/touchPress";
+import { selectionOffsets } from "../lib/caret";
 
 /** Modifier+code signature: the identity a key has whatever layout or Option rewrite
  * does to `e.key` (⌥⇧F types "Ï" on a Mac). */
@@ -223,11 +225,29 @@ export const TAP_TARGETS = [
   ".focus-stage",
   ".focus-resize-handle",
   '.topbar-left .bar-btn[title="Back"]',
+  // The Phase 12 check (`scripts/sim-phase12-check.sh`): the keyboard toolbar's and the selection
+  // bar's buttons, the TopBar's Undo / Redo, the harness's probe strip (its control input and P4's
+  // two buttons), a row's text — appended, order kept (`.glyph-slot` is Phase 11's, above).
+  "[data-kb-action]",
+  "[data-sel-action]",
+  '.topbar-right .bar-btn[aria-label="Undo"]',
+  '.topbar-right .bar-btn[aria-label="Redo"]',
+  ".spk-control-input",
+  ".spk-p4-prevented",
+  ".spk-p4-plain",
+  ".node-row[data-node-id] .node-text-wrap",
 ] as const;
 
 function tapHit(t: EventTarget | null): string | null {
   if (!(t instanceof Element)) return null;
   return TAP_TARGETS.find((sel) => t.closest(sel)) ?? null;
+}
+
+/** The outline row a press landed in — its `data-node-id` — or null (Phase 12: a tap one row off
+ * names a different row, so the check can tell a near miss from a hit). */
+export function rowOf(t: EventTarget | null): string | null {
+  if (!(t instanceof Element)) return null;
+  return t.closest<HTMLElement>(".node-row[data-node-id]")?.dataset.nodeId ?? null;
 }
 
 /** Which of an open in-app menu's items a press landed on — its index among the panel's
@@ -390,6 +410,7 @@ export function installRecorder() {
       target: describe(e.target),
       hit: tapHit(e.target),
       item: menuItemIndex(e.target),
+      row: rowOf(e.target),
     });
   });
   // Phase 10: every gesture ABORTS on a pointercancel, so whether iPadOS sends one (for a
@@ -565,6 +586,8 @@ export function installRecorder() {
     cleanups.push(() => void un.then((f) => f()));
   }
 
+  installKeyboardRecords();
+
   const sizes = () => {
     const vv = window.visualViewport;
     const r = {
@@ -586,6 +609,252 @@ export function installRecorder() {
   document.addEventListener("visibilitychange", () =>
     spikeLog("visibility", { state: document.visibilityState }),
   );
+}
+
+// ---- Phase 12 (the soft keyboard): `kb`, `kb-pre`, `kb-settle`, `sel` and `strip` ----------
+//
+// Rects, numbers, ids and flags — never a field's text. Read by `scripts/sim-phase12-check.sh` and
+// by gate 4's read-back.
+
+/** The soft keyboard's floor (page px) — `keyboard_model::SOFT_KEYBOARD_MIN_PX`; Phase 12's C2
+ * moves it to `lib/keyboardModel.ts`, which cargo pins. */
+const SOFT_MIN = 120;
+
+/** What `input://keyboard` carries (`keyboard_model::KeyboardPayload`). */
+export interface KeyboardPayloadLike {
+  phase: string;
+  overlap: number;
+  height: number;
+  duration: number;
+  curve: number;
+  docked: boolean;
+  local: boolean;
+  seq: number;
+}
+
+/** The last keyboard payload the page received (the harness's `stage-nudge` reads its height). */
+export let lastKeyboard: KeyboardPayloadLike | null = null;
+
+/** A `kb` record: the payload, and whether it is a SOFT keyboard (docked and at least 120 tall). */
+export function kbRecord(p: KeyboardPayloadLike): Record<string, unknown> {
+  return {
+    phase: p.phase,
+    overlap: p.overlap,
+    height: p.height,
+    docked: p.docked,
+    local: p.local,
+    soft: p.docked && p.height >= SOFT_MIN,
+    duration: p.duration,
+    seq: p.seq,
+  };
+}
+
+const rnd = (n: number) => Math.round(n * 10) / 10;
+type Box = { x: number; y: number; w: number; h: number };
+const boxOf = (el: Element | null | undefined): Box | null => {
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  return { x: rnd(r.left), y: rnd(r.top), w: rnd(r.width), h: rnd(r.height) };
+};
+
+/** A textarea's caret LINE, from a hidden mirror laid out with its typography and width (the
+ * prefix up to `selectionEnd`, then a marker): a harness reading, not the product's follow. */
+function textareaCaretBox(ta: HTMLTextAreaElement): { top: number; bottom: number } {
+  const cs = getComputedStyle(ta);
+  const m = document.createElement("div");
+  for (const p of [
+    "boxSizing", "width", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth",
+    "borderBottomWidth", "borderLeftWidth", "borderStyle", "fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing",
+    "lineHeight", "textTransform", "wordSpacing", "textIndent", "tabSize",
+  ] as const) {
+    m.style[p] = cs[p];
+  }
+  m.style.position = "absolute";
+  m.style.visibility = "hidden";
+  m.style.left = "-10000px";
+  m.style.top = "0";
+  m.style.whiteSpace = "pre-wrap";
+  m.style.overflowWrap = "break-word";
+  m.textContent = ta.value.slice(0, ta.selectionEnd ?? 0);
+  const mark = document.createElement("span");
+  mark.textContent = "\u200b";
+  m.appendChild(mark);
+  document.body.appendChild(m);
+  const line = mark.offsetHeight || parseFloat(cs.lineHeight) || 16;
+  const off = mark.offsetTop;
+  m.remove();
+  const r = ta.getBoundingClientRect();
+  const top = r.top + (parseFloat(cs.borderTopWidth) || 0) + off - ta.scrollTop;
+  return { top: rnd(top), bottom: rnd(top + line) };
+}
+
+/** The focused field's caret LINE, as a client rect's top and bottom — in a contenteditable a CLONE
+ * of the selection's range collapsed to its focus end (the live selection is never touched); in a
+ * textarea a mirror's (`textareaCaretBox`); in an input its box. Null when the range gives a zero
+ * rect (an empty line): a harness reading, not the product's follow. */
+export function caretBox(): { top: number; bottom: number } | null {
+  const a = document.activeElement;
+  if (!(a instanceof HTMLElement)) return null;
+  if (a instanceof HTMLTextAreaElement) return textareaCaretBox(a);
+  if (a instanceof HTMLInputElement) {
+    const r = a.getBoundingClientRect();
+    return { top: rnd(r.top), bottom: rnd(r.bottom) };
+  }
+  if (!a.isContentEditable) return null;
+  const sel = window.getSelection();
+  if (sel && sel.rangeCount > 0 && sel.focusNode && a.contains(sel.focusNode)) {
+    const r = sel.getRangeAt(0).cloneRange();
+    r.setStart(sel.focusNode, sel.focusOffset);
+    r.collapse(true);
+    const rect = r.getClientRects()[0] ?? r.getBoundingClientRect();
+    if (rect && (rect.height > 0 || rect.top !== 0)) return { top: rnd(rect.top), bottom: rnd(rect.bottom) };
+  }
+  return null;
+}
+
+/** Whether the selection runs backward (its focus before its anchor). */
+function backwardOf(sel: Selection): boolean {
+  if (!sel.anchorNode || !sel.focusNode) return false;
+  if (sel.anchorNode === sel.focusNode) return sel.focusOffset < sel.anchorOffset;
+  return !!(sel.anchorNode.compareDocumentPosition(sel.focusNode) & Node.DOCUMENT_POSITION_PRECEDING);
+}
+
+/** A `sel` record: the field and the selection's offsets and direction — never its text, and for
+ * a private field (the pairing code) not even the offsets. */
+export function selRecord(active: string, s: { start: number; end: number; backward: boolean } | null): Record<string, unknown> {
+  if (active === PRIVATE || !s) return { active, collapsed: null, start: null, end: null, backward: null };
+  return { active, collapsed: s.start === s.end, start: s.start, end: s.end, backward: s.start === s.end ? false : s.backward };
+}
+
+/** The selection in the focused editable, read now (offsets and direction, never text). */
+export function editableSelection(): { start: number; end: number; backward: boolean } | null {
+  const a = document.activeElement;
+  if (a instanceof HTMLTextAreaElement || (a instanceof HTMLInputElement && a.selectionStart !== null)) {
+    const start = a.selectionStart ?? 0;
+    const end = a.selectionEnd ?? start;
+    return { start, end, backward: a.selectionDirection === "backward" };
+  }
+  if (a instanceof HTMLElement && a.isContentEditable) {
+    const off = selectionOffsets(a);
+    const sel = window.getSelection();
+    return off ? { ...off, backward: !!sel && backwardOf(sel) } : null;
+  }
+  return null;
+}
+
+/** The window's focus and the pane's dock for `kb-settle` — handed in by the harness at boot
+ * (`setWindowFacts`), so the recorder imports no window state of its own. */
+let windowFacts: () => { focusId: string | null; dock: string | null } = () => ({ focusId: null, dock: null });
+export function setWindowFacts(f: typeof windowFacts) {
+  windowFacts = f;
+}
+
+/** The keys of a `kb-settle` record, in order (vitest pins them). */
+export const KB_SETTLE_KEYS = [
+  "ih", "iw", "vvh", "vvTop", "docScrollY", "scroller", "caret", "bar", "selBar", "active", "focusId", "pane", "activeRect", "cover",
+] as const;
+
+/** A `kb-settle` record (also what the harness's `dump` writes): the page's geometry once the
+ * keyboard has settled — rects and ids, never text. */
+export function kbSettleFacts(): Record<(typeof KB_SETTLE_KEYS)[number], unknown> {
+  const vv = window.visualViewport;
+  const bar = document.querySelector<HTMLElement>(".kb-bar");
+  const selBar = document.querySelector<HTMLElement>("[data-selection-bar]");
+  const shell = document.querySelector(".focus-pane-shell");
+  const active = document.activeElement;
+  const ws = windowFacts();
+  const cover = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--pf-kb-cover"));
+  return {
+    ih: window.innerHeight,
+    iw: window.innerWidth,
+    vvh: vv ? rnd(vv.height) : null,
+    vvTop: vv ? rnd(vv.offsetTop) : null,
+    docScrollY: rnd(document.scrollingElement?.scrollTop ?? window.scrollY),
+    scroller: boxOf(document.querySelector(".outline-scroll")),
+    caret: caretBox(),
+    bar: bar
+      ? { mode: bar.dataset.mode ?? null, rect: boxOf(bar), actions: [...bar.querySelectorAll<HTMLElement>("[data-kb-action]")].map((b) => b.dataset.kbAction ?? "") }
+      : null,
+    selBar: selBar ? { count: Number(selBar.dataset.count ?? NaN), rect: boxOf(selBar) } : null,
+    active: describe(active),
+    focusId: ws.focusId,
+    pane: { dock: ws.dock, open: !!shell?.classList.contains("open"), forced: shell ? shell.getAttribute("data-forced") === "true" : null },
+    activeRect: active instanceof HTMLElement && active !== document.body ? (() => { const r = active.getBoundingClientRect(); return { top: rnd(r.top), bottom: rnd(r.bottom) }; })() : null,
+    cover: Number.isFinite(cover) ? cover : 0,
+  };
+}
+
+/** Phase 12's listeners: the keyboard event (mobile only — the desktop has no keyboard to
+ * observe), the selection in an editable, and a bar's taps. */
+function installKeyboardRecords() {
+  let lastResize = performance.now();
+  const resized = () => (lastResize = performance.now());
+  on("resize", resized, false);
+  window.visualViewport?.addEventListener("resize", resized);
+  cleanups.push(() => window.visualViewport?.removeEventListener("resize", resized));
+  if (platform === "mobile") {
+    let settle: ReturnType<typeof setTimeout> | null = null;
+    const un = listen<KeyboardPayloadLike>("input://keyboard", (ev) => {
+      const p = ev.payload;
+      lastKeyboard = p;
+      spikeLog("kb", kbRecord(p));
+      // At the event, before anything the page does about it runs a frame.
+      const scroller = document.querySelector<HTMLElement>(".outline-scroll");
+      spikeLog("kb-pre", {
+        seq: p.seq,
+        ih: window.innerHeight,
+        vvh: window.visualViewport ? rnd(window.visualViewport.height) : null,
+        vvTop: window.visualViewport ? rnd(window.visualViewport.offsetTop) : null,
+        docScrollY: rnd(document.scrollingElement?.scrollTop ?? window.scrollY),
+        scroller: scroller ? { scrollTop: rnd(scroller.scrollTop) } : null,
+        caret: caretBox(),
+      });
+      // Once 150 ms have passed with no resize (`windowChrome.ts`'s RESIZE_SETTLE_MS), or 600 ms.
+      const t0 = performance.now();
+      if (settle) clearTimeout(settle);
+      const poll = () => {
+        const now = performance.now();
+        if (now - Math.max(lastResize, t0) >= 150 || now - t0 >= 600) {
+          settle = null;
+          spikeLog("kb-settle", { seq: p.seq, waited: Math.round(now - t0), ...kbSettleFacts() });
+          return;
+        }
+        settle = setTimeout(poll, 25);
+      };
+      settle = setTimeout(poll, 25);
+    });
+    cleanups.push(() => void un.then((f) => f()));
+  }
+  // `sel`: the selection in a focused editable, at most one record per 100 ms — the last change
+  // of a burst always written (a trailing record).
+  let lastSel = -Infinity;
+  let pending: ReturnType<typeof setTimeout> | null = null;
+  const writeSel = () => {
+    pending = null;
+    lastSel = performance.now();
+    const a = document.activeElement;
+    spikeLog("sel", selRecord(describe(a), editableSelection()));
+  };
+  const onSel = () => {
+    const a = document.activeElement;
+    const editable = a instanceof HTMLTextAreaElement || a instanceof HTMLInputElement || (a instanceof HTMLElement && a.isContentEditable);
+    if (!editable || pending) return;
+    const wait = 100 - (performance.now() - lastSel);
+    if (wait <= 0) writeSel();
+    else pending = setTimeout(writeSel, wait);
+  };
+  document.addEventListener("selectionchange", onSel);
+  cleanups.push(() => document.removeEventListener("selectionchange", onSel));
+  // `strip`: a tap on a keyboard-toolbar or selection-bar button.
+  let lastKind = "?";
+  on("pointerdown", (e) => (lastKind = e.pointerType));
+  on("click", (e) => {
+    const t = e.target instanceof Element ? e.target : null;
+    const kb = t?.closest<HTMLElement>("[data-kb-action]");
+    const sb = t?.closest<HTMLElement>("[data-sel-action]");
+    if (!kb && !sb) return;
+    spikeLog("strip", { bar: kb ? "kb" : "sel", action: kb ? kb.dataset.kbAction : sb!.dataset.selAction, active: describe(document.activeElement), via: lastKind });
+  });
 }
 
 export function uninstallRecorder() {

@@ -1,0 +1,1354 @@
+#!/bin/bash
+# The Phase 12 check, UNATTENDED: the soft keyboard in the iPad SIMULATOR (design-p12 §8) — the
+# keyboard's frame and the web view under it, the caret kept in view, the keyboard toolbar, the
+# TopBar's Undo / Redo, touch multi-select and text selection — driven by FINGERS (simkeys' `tap:`,
+# `dtap:`, `hold:`, `fdown` / `fmove` / `fup` / `fdrag`) and DARWIN NOTIFICATIONS (`notifyutil -p
+# com.ryandiv.promptflow-mobile.spike.<cmd>`, the debug harness's command channel), never a key
+# until the last group: a HID key event may switch the simulator into hardware-keyboard mode. Read
+# back from the native `[pf-kb]` trace, the spike recorder's `kb` / `kb-pre` / `kb-settle` / `sel` /
+# `strip` records, the harness's `dom` dump (its `p12` section) and the throwaway demo-seeded
+# store (sqlite3 -readonly). Never Ryan's store, keychain, hub or devices; no network at all (the
+# store is never paired); and never the SHARED simulator's state: the check creates a simulator
+# device of its own and deletes it on the way out.
+#
+#   PF_SIM_APP=<a DEBUG simulator .app built from a worktree at the commit under test> \
+#     [PF_SIM_SHA=…] scripts/sim-phase12-check.sh [--save-shots]
+#
+#   PF_SIM_UDID      the SHARED simulator whose device type and runtime the check's own device copies
+#                    (default 90246A0F-7BF0-4713-A9A5-B542E2FFD926, the iPad Pro 13-inch (M5), iOS
+#                    26.5). It is only READ: never booted, shut down, erased or installed on — other
+#                    agents' checks run there. A physical device's id is refused.
+#   PF_SIM_SHA       the commit the app was built from (transcript, README)
+#   PF_P12_GROUPS    run only these groups (space-separated; launch and soft-probe always run) — a
+#                    partial run's verdict is never green (exit 2), as a mutation run's shortcut
+#   PF_P12_BASELINE=1  the M12.0 baseline (C1's build): every check of every group runs even after one
+#                    fails, so the judgement (m12.0-judgement.txt) sees all of them; avoid-frame's
+#                    docked frame change (kb-nudge) is recorded, not judged (design-p12 §7 M12.0)
+#   --save-shots     also write half-size 128-colour palette PNGs of shots 01–08 and a README to
+#                    docs/mobile/phase12/ (a 1.5 MB budget; over it the check fails)
+#   PF_P12_SELFTEST  the check's own exit logic, with no simulator, app or repo file touched (each goes
+#                    through the same run_group, judge, verdict, EXIT trap and transcript as a real
+#                    run): summary:<dir> — the REAL verdict over synthetic `result.<group>` files in
+#                    <dir> (a group with none is `not run`; an optional `only` file stands for
+#                    PF_P12_GROUPS, an optional `gating` file for the gating list); group:<pass|fail|
+#                    inconclusive|missing|missed|abort:<n>> — every group of the gating list run
+#                    through run_group with a body that passes, `fail`s, says `inconclusive`, finds a
+#                    target missing (the judge's FAIL), misses a present target (INCONCLUSIVE) or exits
+#                    <n> under `set -e`; top:<n> — the body exits <n> before its end; pass:<secs> — a
+#                    green run that sleeps first (a save to this file meanwhile must change nothing).
+#                    PF_P12_GATING (a space-separated list) stands in for the gating file in a
+#                    self-test ONLY. src/spike/phase12Check.test.ts pins 0 / 1 / 2 with it.
+#
+# Exit 0 every GATING group passed and the soft probe found a soft keyboard; 1 a gating group FAILED
+# (or the body did not run to its end — any status but 0, 1 or 2 from the body is mapped to 1, and so
+# is a 2 a group's tool exited with rather than its `inconclusive`); 2 INCONCLUSIVE — the soft probe
+# could not get the simulator out of hardware-keyboard mode, the harness could not trust its finger,
+# its calibration or its staging, a gating group not run, or a partial run: never green, never
+# retried inside a run; 2 too for a refusal (a rail); 143 when a signal stops it. Each step prints
+# `ok:`, `FAILED:` or `INCONCLUSIVE:`; a record-only step prints `(record)`. Non-gating groups still
+# run and are judged (summary.txt); they never change the exit code.
+#
+# THE JUDGE (design-p12 §8.1): a step whose TARGET is missing from the dump — a button, a bar or a
+# menu item that does not exist yet — is that group's FAIL, recorded; a present target the finger
+# missed (the pointerdown's `hit` names another target, or its `row` another row) is INCONCLUSIVE;
+# only the soft probe's outcome makes the RUN inconclusive on its own.
+#
+# Groups, in this order (design-p12 §8.2; docs/mobile/phase12-gating.json lists the ones that gate at
+# this commit, and from C9 every group gates): launch (its own device created and booted, `simkeys
+# hwkb:off`, install, launch, a fold and a dump), soft-probe (never gating: a finger on a row and on
+# a plain control <input> — a soft keyboard, else FAIL, or INCONCLUSIVE when the trace says the
+# device is in hardware-keyboard mode), avoid-frame (D12.1: the web view ends at the keyboard, the
+# visual viewport is the page, the root never pans — a finger pan on the TopBar, and a docked frame
+# CHANGE: `stage-nudge` then `kb-nudge`), avoid-caret (the caret line inside the outline's box and
+# above the keyboard: the last row, a prompt's last line, a note taller than the box), toolbar
+# (12.1), undo (12.5), select (12.3), textsel (12.4), return (informational: the soft keyboard's
+# Return), probes (P1–P6, informational: design-p12 §8.3), and hard LAST (`hwkb:on`; HID keys allowed
+# from here: a hardware keyboard's bar never resizes the page, and the shell clears one that docks).
+#
+# Rails, as scripts/sim-shell-check.sh's (that script is not edited): refuses any *ALLOW_REMOTE_SYNC
+# (judged on grep's own status over the variables' NAMES); unsets every inherited SIMCTL_CHILD_*;
+# refuses a physical device's id; refuses while Simulator.app runs, and never opens it; refuses an
+# app that is not com.ryandiv.promptflow-mobile, and a release build (the debug-only `[pf-shell] main
+# menu configured` line must appear); a throwaway store leaf p12-<ts>.sqlite launched with
+# PROMPTFLOW_STORE, PROMPTFLOW_SPIKE=1 and PROMPTFLOW_DEMO_SEED=1; its OWN simulator device
+# (`pf-p12-<ts>`, the shared device's type and runtime), which the clean-up on EXIT shuts down and
+# deletes — after sending `keyup:cmd keyup:shift keyup:alt keyup:ctrl` and `freset`, terminating and
+# uninstalling the app, and removing its scratch directory, on a failure too. FAILED lines and the
+# evidence path go to the transcript on fd 3. Only a body that ran to its end exits 0. Every log
+# reader splits on "\n" only (JSON.stringify leaves U+2028 raw; Phase 3's lesson).
+#
+# Evidence: target/sim-phase12-check/<ts>/ — transcript.log, evidence.txt (the probes' numbers, the
+# soft-mode route, the raw keyboard frames, the device created and deleted), probes.json, spike.jsonl,
+# app-log.txt ([pf-kb] / [pf-shell] / [pf-input] lines) and app-log-all.txt (the app's whole unified
+# log), summary.txt (per group pass / FAIL / INCONCLUSIVE / record), checks.txt, and the full-size
+# shots.
+set -euo pipefail
+
+# The groups (design-p12 §8.2), in run order. `return` and `probes` are record-only; `soft-probe`
+# never gates (its INCONCLUSIVE makes the run's).
+ALL_GROUPS=(launch soft-probe avoid-frame avoid-caret toolbar undo select textsel return probes hard)
+RECORD_GROUPS=(return probes)
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUNDLE=com.ryandiv.promptflow-mobile
+SHARED="${PF_SIM_UDID:-90246A0F-7BF0-4713-A9A5-B542E2FFD926}"
+SELFTEST="${PF_P12_SELFTEST:-}"
+if [ -n "$SELFTEST" ]; then APP=""; else APP="${PF_SIM_APP:?set PF_SIM_APP to a debug simulator build of the commit under test}"; fi
+SHA="${PF_SIM_SHA:-unknown}"
+BASELINE="${PF_P12_BASELINE:-}"
+ONLY="${PF_P12_GROUPS:-}"
+GATING_FILE="$REPO/docs/mobile/phase12-gating.json"
+NOTIFY_PREFIX=com.ryandiv.promptflow-mobile.spike.
+SAVE_SHOTS=""
+for arg in "$@"; do
+  case "$arg" in
+    --save-shots) SAVE_SHOTS=1 ;;
+    *) printf 'sim-phase12-check: unknown argument %s\n' "$arg" >&2; exit 2 ;;
+  esac
+done
+
+die() { printf 'sim-phase12-check: %s\n' "$*" >&2; exit 2; }
+
+# ---- rails (judged before anything starts) ---------------------------------------------
+# On grep's own status (sim-shell-check.sh's T8): under pipefail `env | grep -q … && die` could
+# skip the die when env took SIGPIPE. Names only, every one read.
+if grep -q 'ALLOW_REMOTE_SYNC$' < <(compgen -e); then die "an ALLOW_REMOTE_SYNC variable is set — this check reaches no hub at all"; fi
+for v in $(env | sed -n 's/^\(SIMCTL_CHILD_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+command -v jq >/dev/null || die "this needs jq"
+# The gating list: docs/mobile/phase12-gating.json ({"schema": 1, "gating": [...]}), each name a group.
+if [ -n "$SELFTEST" ] && [ -n "${PF_P12_GATING+x}" ]; then
+  read -r -a GATING <<<"$PF_P12_GATING"
+else
+  [ -f "$GATING_FILE" ] || die "no $GATING_FILE"
+  [ "$(jq -r '.schema' "$GATING_FILE")" = 1 ] || die "$GATING_FILE: schema 1 expected"
+  read -r -a GATING < <(jq -r '.gating | join(" ")' "$GATING_FILE")
+fi
+for g in "${GATING[@]+"${GATING[@]}"}"; do
+  case " ${ALL_GROUPS[*]} " in *" $g "*) ;; *) die "gating names $g, which is no group" ;; esac
+  case "$g" in soft-probe) die "soft-probe never gates (its INCONCLUSIVE decides the run)" ;; esac
+done
+if [ -n "$SELFTEST" ]; then
+  # The self-test touches no simulator, no app and no repo file, so it needs none of the rails below.
+  [[ "$SELFTEST" =~ ^(summary:/.+|group:(pass|fail|inconclusive|missing|missed|abort:[0-9]+)|top:[0-9]+|pass:[0-9]+)$ ]] || die "PF_P12_SELFTEST is summary:<absolute dir>, group:<pass|fail|inconclusive|missing|missed|abort:<n>>, top:<n> or pass:<seconds>"
+  if [[ "$SELFTEST" == summary:* ]]; then [ -d "${SELFTEST#summary:}" ] || die "PF_P12_SELFTEST=summary: names no directory"; fi
+else
+  case "$SHARED" in 4ACFB26F*|4CE17E70*|00008*) die "that is a physical device — the check runs only in a simulator" ;; esac
+  xcrun simctl list devices | grep -q "($SHARED)" || die "no simulator $SHARED"
+  if pgrep -x Simulator >/dev/null; then die "Simulator.app is running — quit it first (the check drives the simulator headlessly)"; fi
+  for t in sqlite3 swiftc python3; do command -v "$t" >/dev/null || die "this needs $t"; done
+  [ -z "$SAVE_SHOTS" ] || python3 -c 'from PIL import Image; Image.Quantize.MAXCOVERAGE' 2>/dev/null || die "--save-shots needs Pillow 9.1 or later (python3 -m pip install --user pillow)"
+  [ -d "$APP" ] || die "no app at $APP"
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = "$BUNDLE" ] || die "$APP is not $BUNDLE"
+fi
+
+TS=$(date +%Y%m%d-%H%M%S)
+LEAF="p12-$TS.sqlite"
+[[ "$LEAF" =~ ^[A-Za-z0-9._-]+$ ]] || die "store leaf name"
+DEVNAME="pf-p12-$TS"
+BASE=$(mktemp -d "${TMPDIR:-/tmp}/pf-p12-check.XXXXXX")
+BASE=$(cd "$BASE" && pwd -P)
+EV="$REPO/target/sim-phase12-check/$TS"
+[ -z "$SELFTEST" ] || EV="$BASE/ev"
+mkdir -p "$EV"
+SIMKEYS="$BASE/pf-simkeys"
+# The self-test drives no finger: its driver is a no-op.
+[ -z "$SELFTEST" ] || SIMKEYS=/usr/bin/true
+H="$BASE/h.py"
+LOGPID=""
+LOGALLPID=""
+INSTALLED=""
+PASSED=""
+U=""
+: >"$EV/evidence.txt"
+: >"$EV/summary.txt"
+: >"$EV/checks.txt"
+LOG="$EV/app-log.txt"
+: >"$LOG"
+
+exec 3>&2
+
+cleanup() {
+  local code=$?
+  set +e
+  if [ "$code" = 0 ] && [ -z "${PASSED:-}" ]; then echo "FAILED: the body did not run to its end (exit 0)" >&3; code=1; fi
+  # Only the body's own end gives 0 or 2, and `fail` 1: a body that stopped before its end with any
+  # other status (a tool's own 2 under `set -e`, simctl's 149, a SIGTRAP's 133…) is the harness
+  # aborting — never INCONCLUSIVE (Phase 3's lesson, Phase 11's R19). A signal's 143 / 130 stays.
+  if [ -z "${PASSED:-}" ] && [ "$code" != 1 ] && [ "$code" != 143 ] && [ "$code" != 130 ]; then
+    echo "FAILED: the harness aborted (exit $code)" >&3
+    code=1
+  fi
+  [ -f "$BASE/device" ] && U=$(cat "$BASE/device")
+  if [ -n "$U" ]; then
+    # A background finger sequence (simkeys lifts its finger on SIGTERM), then a lift and every
+    # modifier up anyway — whatever ran, nothing is left down.
+    if [ -f "$BASE/fg.pid" ]; then kill "$(cat "$BASE/fg.pid")" 2>/dev/null; sleep 0.3; fi
+    if [ -x "$SIMKEYS" ]; then "$SIMKEYS" "$U" freset keyup:cmd keyup:shift keyup:alt keyup:ctrl >/dev/null 2>&1; fi
+    xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1
+    [ -n "${DATA:-}" ] && [ -f "$DATA/spike.jsonl" ] && cp "$DATA/spike.jsonl" "$EV/spike.jsonl" 2>/dev/null
+  fi
+  [ -n "$LOGPID" ] && kill "$LOGPID" 2>/dev/null
+  [ -n "$LOGALLPID" ] && kill "$LOGALLPID" 2>/dev/null
+  if [ -n "$U" ]; then
+    [ -n "$INSTALLED" ] && xcrun simctl uninstall "$U" "$BUNDLE" >/dev/null 2>&1
+    # The device is this run's own: its name says so, and the shared one is never touched.
+    if [ "$U" != "$SHARED" ] && xcrun simctl list devices | grep -q "$DEVNAME ($U)"; then
+      xcrun simctl shutdown "$U" >/dev/null 2>&1
+      xcrun simctl delete "$U" >/dev/null 2>&1 && echo "device: $DEVNAME ($U) deleted" >>"$EV/evidence.txt"
+    fi
+  fi
+  echo "evidence: $EV" >&3
+  sleep 0.5
+  [ -f "$BASE/transcript.log" ] && cp "$BASE/transcript.log" "$EV/transcript.log"
+  rm -rf "${BASE:?}"
+  exit "$code"
+}
+trap cleanup EXIT
+
+# ---- helpers (python for the JSON; every reader splits on "\n" only) -----------------------
+cat >"$H" <<'PY'
+# -*- coding: utf-8 -*-
+import json, re, sys
+cmd = sys.argv[1]
+
+def lines(path, since):
+    # "\n" only: str.splitlines() also breaks at U+2028 / U+2029, which JSON.stringify leaves raw.
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            out = f.read().split("\n")
+    except FileNotFoundError:
+        return []
+    if out and out[-1] == "":
+        out.pop()
+    return out[since:]
+
+def records(path, since):
+    for l in lines(path, since):
+        try:
+            yield json.loads(l)
+        except ValueError:
+            pass
+
+# One `[pf-kb] <phase> k=v …` trace (the unified log can merge two lines into one entry, so every
+# occurrence in a line is read).
+KB = re.compile(r"\[pf-kb\] (show|change|hide) ((?:[A-Za-z]+=\S+ ?)+)")
+def kb_lines(path, since):
+    out = []
+    for l in lines(path, since):
+        for m in KB.finditer(l):
+            d = {"phase": m.group(1)}
+            for kv in m.group(2).split():
+                k, _, v = kv.partition("=")
+                try:
+                    d[k] = float(v) if re.fullmatch(r"-?[0-9.]+", v) else v
+                except ValueError:
+                    d[k] = v
+            out.append(d)
+    return out
+
+def ratio_of(x, y, ax, bx, ay, by):
+    return f"{(x - bx) / ax:.4f},{(y - by) / ay:.4f}"
+
+if cmd == "count":                     # count PATH
+    print(len(lines(sys.argv[2], 0)))
+elif cmd == "first-since":             # first-since PATH N TYPE
+    for r in records(sys.argv[2], int(sys.argv[3])):
+        if r.get("type") == sys.argv[4]:
+            print(json.dumps(r)); sys.exit(0)
+    sys.exit(1)
+elif cmd == "last-since":              # last-since PATH N TYPE
+    rs = [r for r in records(sys.argv[2], int(sys.argv[3])) if r.get("type") == sys.argv[4]]
+    if not rs:
+        sys.exit(1)
+    print(json.dumps(rs[-1]))
+elif cmd == "all-since":               # all-since PATH N TYPE → a JSON array
+    print(json.dumps([r for r in records(sys.argv[2], int(sys.argv[3])) if r.get("type") == sys.argv[4]]))
+elif cmd == "staged":                  # staged PATH N CMD [KEY] → the first `staged` record of CMD after N (that has KEY)
+    key = sys.argv[5] if len(sys.argv) > 5 else None
+    for r in records(sys.argv[2], int(sys.argv[3])):
+        if r.get("type") == "staged" and r.get("cmd") == sys.argv[4] and (key is None or key in r):
+            print(json.dumps(r)); sys.exit(0)
+    sys.exit(1)
+elif cmd == "dump-settle":             # dump-settle PATH N → the `kb-settle` a dump wrote after N
+    for r in records(sys.argv[2], int(sys.argv[3])):
+        if r.get("type") == "kb-settle" and r.get("from") == "dump":
+            print(json.dumps(r)); sys.exit(0)
+    sys.exit(1)
+elif cmd == "kb-since":                # kb-since PATH N PHASE|any [soft] → the first `kb` record after N of PHASE (soft only)
+    soft = len(sys.argv) > 5 and sys.argv[5] == "soft"
+    for r in records(sys.argv[2], int(sys.argv[3])):
+        if r.get("type") == "kb" and sys.argv[4] in ("any", r.get("phase")) and (not soft or r.get("soft")):
+            print(json.dumps(r)); sys.exit(0)
+    sys.exit(1)
+elif cmd == "settle-since":            # settle-since PATH N → the first keyboard-event `kb-settle` after N
+    for r in records(sys.argv[2], int(sys.argv[3])):
+        if r.get("type") == "kb-settle" and r.get("seq") is not None:
+            print(json.dumps(r)); sys.exit(0)
+    sys.exit(1)
+elif cmd == "kb-lines":                # kb-lines LOG N → the [pf-kb] traces after line N, a JSON array
+    print(json.dumps(kb_lines(sys.argv[2], int(sys.argv[3]))))
+elif cmd == "touch-down":              # touch-down PATH N → the first touch pointerdown after N
+    for r in records(sys.argv[2], int(sys.argv[3])):
+        if r.get("type") == "pointerdown" and r.get("pointerType") == "touch":
+            print(json.dumps(r)); sys.exit(0)
+    sys.exit(1)
+elif cmd == "events":                  # events PATH N → the kb events after N, as "phase@t" with the focus after
+    print(json.dumps([{"phase": r.get("phase"), "t": r.get("t"), "height": r.get("height"), "soft": r.get("soft")} for r in records(sys.argv[2], int(sys.argv[3])) if r.get("type") == "kb"]))
+elif cmd == "keep":                    # keep EVENTSJSON → kept | hide+show | hide (the keyboard across one action)
+    evs = json.loads(sys.argv[2])
+    hides = [e for e in evs if e["phase"] == "hide"]
+    if not hides:
+        print("kept"); sys.exit(0)
+    h = hides[0]["t"]
+    shows = [e for e in evs if e["phase"] in ("show", "change") and e["t"] > h and e["t"] - h <= 600 and (e.get("height") or 0) > 0]
+    print("hide+show" if shows else "hide")
+elif cmd == "calibrate":               # calibrate R1x R1y P1 R2x R2y P2 R3x R3y P3 → ax bx ay by
+    a = sys.argv[2:]
+    r1x, r1y, p1 = float(a[0]), float(a[1]), json.loads(a[2])
+    r2x, p2 = float(a[3]), json.loads(a[5])
+    r3y, p3 = float(a[7]), json.loads(a[8])
+    ax = (p2["x"] - p1["x"]) / (r2x - r1x); bx = p1["x"] - ax * r1x
+    ay = (p3["y"] - p1["y"]) / (r3y - r1y); by = p1["y"] - ay * r1y
+    print(ax, bx, ay, by)
+elif cmd == "point":                   # point X Y ax bx ay by → "rx,ry" for a page point
+    x, y = float(sys.argv[2]), float(sys.argv[3])
+    print(ratio_of(x, y, *map(float, sys.argv[4:8])))
+elif cmd == "screen-point":            # screen-point X Y W H → "rx,ry" for a SCREEN point (pt)
+    print(f"{float(sys.argv[2]) / float(sys.argv[4]):.4f},{float(sys.argv[3]) / float(sys.argv[5]):.4f}")
+elif cmd == "shrink":                  # shrink SRC DST → a half-size 128-colour palette PNG
+    from PIL import Image
+    im = Image.open(sys.argv[2]).convert("RGB")
+    im = im.resize((im.width // 2, im.height // 2), Image.LANCZOS)
+    im.quantize(colors=128, method=Image.Quantize.MAXCOVERAGE, dither=Image.Dither.NONE).save(sys.argv[3], optimize=True)
+PY
+
+say() { echo "$*"; }
+ok() { echo "  ok: $*"; echo "ok      ${GROUP:-?}: $*" >>"$EV/checks.txt"; }
+note() { echo "$*" >>"$EV/evidence.txt"; echo "  note: $*"; }
+record() { echo "  (record) $*"; echo "${GROUP:-?}: $*" >>"$EV/evidence.txt"; }
+# fail — in a group's subshell this ends the group FAILED; at the top level it ends the run.
+fail() {
+  echo "FAILED: ${GROUP:+$GROUP: }$*" >&3
+  echo "FAILED  ${GROUP:-?}: $*" >>"$EV/checks.txt"
+  exit 1
+}
+# missing — the judge's FAIL: the step's TARGET is not in the dump (a button, a bar, a menu item that
+# does not exist on this build). It ends the group FAILED even in the baseline: nothing after it can run.
+missing() {
+  echo "FAILED: ${GROUP:+$GROUP: }missing target: $*" >&3
+  echo "FAILED  ${GROUP:-?}: missing target: $*" >>"$EV/checks.txt"
+  exit 1
+}
+inconclusive() {
+  echo "INCONCLUSIVE: ${GROUP:+$GROUP: }$*" >&3
+  echo "INCONCLUSIVE ${GROUP:-?}: $*" >>"$EV/checks.txt"
+  # The marker run_group reads: only THIS says INCONCLUSIVE — a tool's own exit 2 under `set -e`
+  # (jq's usage error, a refusing pass) is a FAIL (Phase 11's R19).
+  : >"$BASE/group-inconclusive"
+  exit 2
+}
+# expect LABEL CONDITION — a gate. It fails the group; under PF_P12_BASELINE (M12.0) it records the
+# failure and the group goes on, so the judgement sees every check.
+expect() {
+  local label=$1; shift
+  if eval "$*" >/dev/null 2>&1; then
+    ok "$label"
+    return 0
+  fi
+  if [ -n "$BASELINE" ]; then
+    echo "FAILED: ${GROUP:+$GROUP: }$label" >&3
+    echo "FAILED  ${GROUP:-?}: $label" >>"$EV/checks.txt"
+    : >"$BASE/group-failed"
+    return 0
+  fi
+  fail "$label"
+}
+sk() { "$SIMKEYS" "$U" "$@"; }
+sq() { sqlite3 -readonly "$STORE" "$1"; }
+nf() { xcrun simctl spawn "$U" notifyutil -p "$NOTIFY_PREFIX$1" >/dev/null; }
+jl() { echo "$DATA/spike.jsonl"; }
+jl_count() { python3 "$H" count "$(jl)"; }
+log_count() { python3 "$H" count "$LOG"; }
+SHOTS_FILE="$EV/.shots"
+: >"$SHOTS_FILE"
+shot() { xcrun simctl io "$U" screenshot "$EV/$1.png" >/dev/null 2>&1 && echo "$1" >>"$SHOTS_FILE"; }
+container() {
+  C=$(xcrun simctl get_app_container "$U" "$BUNDLE" data)
+  DATA="$C/Library/Application Support/$BUNDLE"
+  STORE="$DATA/$LEAF"
+}
+until_ok() {
+  local secs=$1 label=$2; shift 2
+  local end=$(( $(date +%s) + secs ))
+  while true; do
+    if eval "$*" >/dev/null 2>&1; then return 0; fi
+    [ "$(date +%s)" -gt "$end" ] && fail "$label (not within ${secs} s)"
+    sleep 0.5
+  done
+}
+
+# dump — the harness's F10 through the command channel: the page's `dom` record into $BASE/dom.json
+# and the `kb-settle` it writes beside it into $BASE/settle.json.
+dump() {
+  local n i; n=$(jl_count)
+  nf dump
+  for i in $(seq 1 80); do
+    sleep 0.25
+    if python3 "$H" last-since "$(jl)" "$n" dom >"$BASE/dom.json" 2>/dev/null && python3 "$H" dump-settle "$(jl)" "$n" >"$BASE/settle.json" 2>/dev/null; then return 0; fi
+    [ $((i % 16)) = 0 ] && nf dump
+  done
+  inconclusive "the page answered no dump"
+}
+dj() { jq -r "$1" "$BASE/dom.json"; }
+djc() { jq -c "$1" "$BASE/dom.json"; }
+sj() { jq -r "$1" "$BASE/settle.json"; }
+sjc() { jq -c "$1" "$BASE/settle.json"; }
+# stage CMD [SECS] [KEY] — a harness command, then its `staged` record (with KEY) into $BASE/staged.json.
+stage() {
+  local cmd=$1 secs=${2:-60} key=${3:-} n i; n=$(jl_count)
+  nf "$cmd"
+  for i in $(seq 1 $((secs * 4))); do
+    sleep 0.25
+    if python3 "$H" staged "$(jl)" "$n" "$cmd" $key >"$BASE/staged.json" 2>/dev/null; then return 0; fi
+  done
+  inconclusive "the harness never staged $cmd"
+}
+stj() { jq -r "$1" "$BASE/staged.json"; }
+# R X Y — a page point as simkeys' screen ratios.
+R() { python3 "$H" point "$1" "$2" $CAL; }
+node_id() { dj ".p12.nodes[\"$1\"].id // empty"; }
+# text_rect ID — a row's text rect from the dump's `gest.rows`, or nothing when it is not on screen.
+text_rect() { jq -c --arg id "$1" '[.gest.rows[] | select(.id == $id)][0].text // empty' "$BASE/dom.json"; }
+
+# tap_at X Y HIT [ROW] — a finger tap at a page point; the touch pointerdown it gave must name HIT
+# (the recorder's first-match TAP_TARGETS selector; "-" accepts any) and, given, ROW. A tap that
+# never reached the page, or landed on another target or row, is INCONCLUSIVE (the judge).
+tap_at() {
+  local x=$1 y=$2 want=$3 row=${4:-} n down hit at
+  n=$(jl_count)
+  sk "tap:$(R "$x" "$y")" >/dev/null
+  sleep 0.6
+  down=$(python3 "$H" touch-down "$(jl)" "$n") || { sleep 0.6; down=$(python3 "$H" touch-down "$(jl)" "$n") || inconclusive "the tap at ($x, $y) never reached the page"; }
+  hit=$(echo "$down" | jq -r '.hit // "null"')
+  at=$(echo "$down" | jq -r '.row // "null"')
+  if [ "$want" != "-" ] && [ "$hit" != "$want" ]; then inconclusive "the tap meant for $want at ($x, $y) landed on $hit"; fi
+  if [ -n "$row" ] && [ "$at" != "$row" ]; then inconclusive "the tap meant for row $row landed in row $at"; fi
+  echo "$down" >"$BASE/down.json"
+}
+# tap_row NAME [DX] — a finger tap on a staged row's text, DX px in from its left (default 16), aimed
+# from a fresh dump.
+tap_row() {
+  local id r x y
+  dump
+  id=$(node_id "$1"); [ -n "$id" ] || inconclusive "$1 was not staged"
+  r=$(text_rect "$id"); [ -n "$r" ] || inconclusive "$1 is not on screen"
+  x=$(echo "$r" | jq --argjson dx "${2:-16}" '.x + ([$dx, .w / 2] | min)')
+  y=$(echo "$r" | jq '.y + .h / 2')
+  tap_at "$x" "$y" ".node-row[data-node-id] .node-text-wrap" "$id"
+}
+# kb_wait N PHASE SECS [soft] — a `kb` record of PHASE (or `any`) after line N within SECS → $BASE/kb.json.
+kb_wait() {
+  local n=$1 phase=$2 secs=$3 soft=${4:-} i
+  for i in $(seq 1 $((secs * 5))); do
+    if python3 "$H" kb-since "$(jl)" "$n" "$phase" $soft >"$BASE/kb.json" 2>/dev/null; then return 0; fi
+    sleep 0.2
+  done
+  return 1
+}
+# settle_wait N — the keyboard event's `kb-settle` after line N (up to 3 s) → $BASE/settle.json.
+settle_wait() {
+  local n=$1 i
+  for i in $(seq 1 15); do
+    if python3 "$H" settle-since "$(jl)" "$n" >"$BASE/settle.json" 2>/dev/null; then return 0; fi
+    sleep 0.2
+  done
+  return 1
+}
+# kb_line N PHASE [first] — the LAST (or, with `first`, the FIRST) [pf-kb] trace of PHASE after
+# app-log line N (the log stream lags: up to 3 s) → stdout.
+kb_line() {
+  local n=$1 phase=$2 pick=${3:-last} i out
+  for i in $(seq 1 15); do
+    out=$(python3 "$H" kb-lines "$LOG" "$n" | jq -c --arg p "$phase" --arg k "$pick" '[.[] | select($p == "any" or .phase == $p)] | (if $k == "first" then first else last end) // empty')
+    if [ -n "$out" ]; then echo "$out"; return 0; fi
+    sleep 0.2
+  done
+  return 1
+}
+# soft_up — a soft keyboard is up now (the last `kb` record says so).
+soft_up() { python3 "$H" last-since "$(jl)" 0 kb 2>/dev/null | jq -e '.soft == true and .phase != "hide"' >/dev/null 2>&1; }
+# focus_row NAME — a finger tap on NAME's text, then the soft keyboard up (an event, or one already
+# up) and settled; the settle in $BASE/settle.json.
+focus_row() {
+  local n; n=$(jl_count)
+  tap_row "$1"
+  if kb_wait "$n" any 3 soft; then settle_wait "$n" || true; fi
+  soft_up || inconclusive "no soft keyboard after a finger tap on $1"
+  dump
+}
+# blur_all — focus dropped (the harness's ⇧F11 context, its `context` record) and the keyboard down.
+blur_all() {
+  local n i; n=$(jl_count)
+  nf blur
+  for i in $(seq 1 40); do
+    sleep 0.25
+    python3 "$H" first-since "$(jl)" "$n" context >/dev/null 2>&1 && break
+  done
+  if soft_up; then kb_wait "$n" hide 3 || true; fi
+  sleep 0.4
+}
+# staged_wait N CMD KEY SECS — wait (sending nothing) for a `staged` record of CMD that has KEY, after line N.
+staged_wait() {
+  local n=$1 cmd=$2 key=$3 secs=$4 i
+  for i in $(seq 1 $((secs * 4))); do
+    if python3 "$H" staged "$(jl)" "$n" "$cmd" "$key" >"$BASE/staged.json" 2>/dev/null; then return 0; fi
+    sleep 0.25
+  done
+  return 1
+}
+
+# calibrate — three finger taps where a tap does nothing harmful (the TopBar's bare middle twice,
+# then the outline's trailing edge low down, which at most focuses a row — `blur` drops it), read back
+# as pointerdowns: the screen-ratio → page-px map per axis.
+calibrate() {
+  local n p1 p2 p3
+  n=$(jl_count); sk "tap:0.30,0.04" >/dev/null; sleep 1
+  p1=$(python3 "$H" touch-down "$(jl)" "$n") || inconclusive "calibration tap 1 never reached the page"
+  n=$(jl_count); sk "tap:0.70,0.04" >/dev/null; sleep 1
+  p2=$(python3 "$H" touch-down "$(jl)" "$n") || inconclusive "calibration tap 2 never reached the page"
+  n=$(jl_count); sk "tap:0.97,0.80" >/dev/null; sleep 1
+  p3=$(python3 "$H" touch-down "$(jl)" "$n") || inconclusive "calibration tap 3 never reached the page"
+  CAL=$(python3 "$H" calibrate 0.30 0.04 "$p1" 0.70 0.04 "$p2" 0.97 0.80 "$p3")
+  blur_all
+  ok "taps calibrated (page px = a·ratio + b: $CAL)"
+}
+
+# The store: a node's parent, kind, completion, text and bold ranges (the oracle where the page and
+# the store differ).
+parent_of() { sq "select coalesce(parent, '') from nodes where id = '$1'"; }
+kind_of() { sq "select kind from nodes where id = '$1'"; }
+done_of() { sq "select is_completed from nodes where id = '$1'"; }
+text_of() { sq "select text from nodes where id = '$1'"; }
+bold_of() { sq "select bold_ranges from nodes where id = '$1'"; }
+
+# ---- the groups -----------------------------------------------------------------------------
+GROUP=""
+result() { cat "$BASE/result.$1" 2>/dev/null || echo "not run"; }
+gating() { local g; for g in "${GATING[@]+"${GATING[@]}"}"; do [ "$g" = "$1" ] && return 0; done; return 1; }
+record_only() { local g; for g in "${RECORD_GROUPS[@]}"; do [ "$g" = "$1" ] && return 0; done; return 1; }
+selected() {
+  [ -z "$ONLY" ] && return 0
+  case "$1" in launch|soft-probe) return 0 ;; esac
+  case " $ONLY " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+# run_group NAME FN — the group in a subshell: `fail` / `missing` end it FAILED, `inconclusive`
+# INCONCLUSIVE; a record-only group's verdict is `record` (it gates only on running to its end).
+run_group() {
+  local name=$1 fn=$2 rc=0 v
+  selected "$name" || { echo "not run" >"$BASE/result.$name"; return 0; }
+  say "--- $name$(gating "$name" && echo ' (gating)')$(record_only "$name" && echo ' (record)')"
+  rm -f "$BASE/group-failed" "$BASE/group-inconclusive"
+  # errexit ON inside the group (an unexpected failure ends it), and the subshell not in a
+  # checked context — under `|| rc=$?` bash would switch errexit off inside it.
+  set +e
+  ( set -e; GROUP=$name; "$fn" )
+  rc=$?
+  set -e
+  if [ "$rc" = 0 ] && [ -f "$BASE/group-failed" ]; then rc=1; fi
+  if [ "$rc" = 2 ] && [ ! -f "$BASE/group-inconclusive" ]; then
+    echo "FAILED: $name: a tool exited 2 under set -e (not the group's own INCONCLUSIVE)" >&3
+    rc=1
+  fi
+  case "$rc" in
+    0) v=$(record_only "$name" && echo record || echo pass) ;;
+    2) v=INCONCLUSIVE ;;
+    *) v=FAIL ;;
+  esac
+  echo "$v" >"$BASE/result.$name"
+  printf '%-12s %s%s\n' "$name" "$v" "$(gating "$name" && echo '  (gating)')" >>"$EV/summary.txt"
+  # Whatever a group left behind: no finger down, no probe strip, nothing focused (never a key).
+  if [ -f "$BASE/fg.pid" ]; then kill "$(cat "$BASE/fg.pid")" 2>/dev/null; rm -f "$BASE/fg.pid"; fi
+  if [ -z "$SELFTEST" ]; then
+    sk freset >/dev/null 2>&1 || true
+    if [ -n "${DATA:-}" ]; then nf reset >/dev/null 2>&1 || true; sleep 1; fi
+  fi
+}
+
+# launch — the device (made by the body) put into SOFT-keyboard mode from the host (`hwkb:off`),
+# install, launch, the session record, a DEBUG build, the demo seed, `fold` and a dump with ≥ 10
+# rows; no soft keyboard has shown yet (a non-soft line is tolerated: `ios::keyboard_focus` makes
+# the web view first responder at load); then the taps calibrated.
+g_launch() {
+  local out
+  out=$(sk hwkb:off) || fail "simkeys hwkb:off: CoreSimulator refused ($out)"
+  record "soft-mode route: $out on the check's own device"
+  xcrun simctl install "$U" "$APP"
+  : >"$BASE/installed"
+  container
+  echo "$DATA" >"$BASE/data"
+  SIMCTL_CHILD_PROMPTFLOW_STORE="$LEAF" SIMCTL_CHILD_PROMPTFLOW_DEMO_SEED=1 SIMCTL_CHILD_PROMPTFLOW_SPIKE=1 \
+    xcrun simctl launch --terminate-running-process "$U" "$BUNDLE" >/dev/null
+  until_ok 90 "the spike harness logs its session" "python3 '$H' first-since '$(jl)' 0 session"
+  until_ok 30 "a DEBUG build: the [pf-shell] main menu configured line" "grep -q '\[pf-shell\] main menu configured' '$LOG'"
+  until_ok 30 "the command channel is installed" "grep -q '\[pf-kb\] spike notify: 22 commands' '$LOG'"
+  until_ok 90 "the store holds the demo seed" "[ \"\$(sq 'select count(*) from nodes')\" -gt 10000 ]"
+  nf fold
+  local i
+  for i in $(seq 1 30); do dump; [ "$(dj '.gest.rows | length')" -gt 10 ] && break; sleep 1; done
+  expect "the outline on screen ($(dj '.gest.rows | length') rows)" "[ \"\$(dj '.gest.rows | length')\" -gt 10 ]"
+  expect "no soft keyboard has shown yet (no [pf-kb] line with soft=1)" "[ \"\$(python3 '$H' kb-lines '$LOG' 0 | jq '[.[] | select(.soft == 1)] | length')\" = 0 ]"
+  calibrate
+  echo "$CAL" >"$BASE/cal"
+  shot 00-launch
+  ok "launched: a debug build, the demo seed, $(dj '.gest.rows | length') rows, the page ${CAL:+calibrated}"
+}
+
+# soft-probe (never gating; it decides INCONCLUSIVE, design-p12 §8.2 step 2): a finger on `p12-39`'s
+# text (the last row) → a soft keyboard within 2 s — a `[pf-kb] show … soft=1` line and a `kb`
+# record with soft — then the CONTROL: a finger on the probe strip's plain <input> (WebKit's own tap
+# to focus; its `hit` must name it). The row's keyboard and the control's decide: the row soft →
+# pass; the control soft and the row not → FAIL (the product starts no input session); neither, the
+# trace saying hardware-keyboard mode (`hw=1`) → INCONCLUSIVE; neither otherwise → FAIL. It records
+# the raw frame, the screen, the height, the duration and the curve, and re-reads the docked
+# tolerances against the real frame.
+g_soft_probe() {
+  local n l row ctl line hw r
+  stage stage-bottom
+  [ "$(stj .ok)" = true ] || inconclusive "stage-bottom could not stage p12"
+  dump
+  n=$(jl_count); l=$(log_count)
+  tap_row p12-39
+  row=none
+  if kb_wait "$n" any 2 soft; then row=soft; elif kb_wait "$n" any 1; then row=hard; fi
+  line=$(kb_line "$l" any || true)
+  [ -z "$line" ] || echo "$line" >"$BASE/probe-row-line.json"
+  record "the row: $row — trace $(echo "${line:-null}" | jq -c '{phase, h, overlap, docked, soft, hw, raw, screen, dur, curve} // null' 2>/dev/null)"
+  if [ "$row" = soft ]; then
+    settle_wait "$n" || true
+    # The docked tolerances against the real frame (keyboard_model::DOCK_BOTTOM_TOL / DOCK_MIN_WIDTH_FRAC).
+    if [ -n "$line" ]; then
+      r=$(echo "$line" | jq -r '.raw'); local sw sh
+      sw=$(echo "$line" | jq -r '.screen' | cut -d, -f1); sh=$(echo "$line" | jq -r '.screen' | cut -d, -f2)
+      echo "$r $sw $sh" | awk '{split($1,a,","); printf "  (record) the real frame: raw %s, screen %sx%s — bottom gap %.1f pt (tolerance 2), width %.3f of the screen (floor 0.95), height %.1f (floor 120)\n", $1, $2, $3, $3-(a[2]+a[4]), a[3]/$2, a[4]}' | tee -a "$EV/evidence.txt"
+    fi
+    shot 01a-soft-keyboard-c1
+  fi
+  blur_all
+  stage control-input
+  [ "$(stj '.probe.input != null')" = true ] || inconclusive "the probe strip's control input is not on screen"
+  n=$(jl_count); l=$(log_count)
+  r=$(jq -c '.probe.input' "$BASE/staged.json")
+  tap_at "$(echo "$r" | jq '.x + .w / 2')" "$(echo "$r" | jq '.y + .h / 2')" ".spk-control-input"
+  ctl=none
+  if kb_wait "$n" any 2 soft; then ctl=soft; elif kb_wait "$n" any 1; then ctl=hard; fi
+  line=$(kb_line "$l" any || true)
+  record "the control input: $ctl — trace $(echo "${line:-null}" | jq -c '{phase, h, soft, hw} // null' 2>/dev/null)"
+  hw=$( { cat "$BASE/probe-row-line.json" 2>/dev/null; echo "${line:-}"; } | jq -rs '[.[] | .hw? // empty] | last // "none"')
+  echo "row=$row control=$ctl hw=$hw" >"$BASE/soft-probe.txt"
+  blur_all
+  nf reset; sleep 1
+  case "$row/$ctl" in
+    soft/*) ok "a finger on a row raises the SOFT keyboard (the control: $ctl, hw=$hw)" ;;
+    */soft) fail "the control input gets a soft keyboard and the row does not: a tap on a row starts no input session" ;;
+    *)
+      if [ "$hw" = 1 ] || [ "$hw" = 1.0 ]; then inconclusive "the simulator is in hardware-keyboard mode (neither the row nor the control got a soft keyboard; the trace says hw=1)"; fi
+      if [ "$hw" = none ]; then inconclusive "no keyboard notification at all for the row or the control: hardware-keyboard mode cannot be ruled out"; fi
+      fail "neither the row nor the control got a soft keyboard, and the trace says hw=$hw" ;;
+  esac
+}
+
+# avoid-frame (D12.1, design-p12 §8.2 step 3): with the keyboard up on the last row — the native
+# trace's `webMaxY === kbTop` (±1 pt), the page's `ih === web − safeTop` (±1 px), `vvh === ih`,
+# `vvTop === 0`, `docScrollY === 0`, `root=locked`; then a finger pan from the TopBar's middle as far
+# up as the screen allows (the root must not pan: `vvTop` 0 and the TopBar's top 0 after); then the
+# docked frame CHANGE: `p12-30` focused, `stage-nudge` (the caret line's bottom at
+# `band − 1.5 × KB_NUDGE_PT`), `kb-nudge` → a `[pf-kb] change` with `h` 60 more and `web` 60 less,
+# and after it nothing scrolled (`docScrollY` 0, `vvTop` 0, the TopBar at 0, the caret's top within
+# 1 px); the same after the restoring post and after the keyboard goes down. Under the M12.0
+# baseline the docked frame change is recorded, not judged (at C1 nothing resizes, so its staging
+# lies outside WebKit's reveal window — M12.31 at C2 is its proof).
+g_avoid_frame() {
+  local n l line s web safe tb x y0 y1 n2 l2 grow restore caret0 c
+  stage stage-bottom
+  dump
+  n=$(jl_count); l=$(log_count)
+  focus_row p12-39
+  settle_wait "$n" || true
+  line=$(kb_line "$l" any) || inconclusive "no [pf-kb] trace for the focus"
+  echo "$line" >"$BASE/frame-line.json"
+  record "P2 (show): trace $(echo "$line" | jq -c '{h, overlap, web, webMaxY, kbTop, safeTop, root}'), settle $(sjc '{ih, vvh, vvTop, docScrollY}')"
+  web=$(echo "$line" | jq -r '.web'); safe=$(echo "$line" | jq -r '.safeTop')
+  expect "webMaxY ($(echo "$line" | jq -r .webMaxY)) === kbTop ($(echo "$line" | jq -r .kbTop)) within 1 pt" "echo '$line' | jq -e '((.webMaxY - .kbTop) | fabs) <= 1'"
+  expect "ih ($(sj .ih)) === web − safeTop ($web − $safe) within 1 px" "jq -e --argjson w '$web' --argjson s '$safe' '((.ih - (\$w - \$s)) | fabs) <= 1' '$BASE/settle.json'"
+  expect "vvh ($(sj .vvh)) === ih ($(sj .ih))" "jq -e '((.vvh - .ih) | fabs) <= 1' '$BASE/settle.json'"
+  expect "vvTop === 0 ($(sj .vvTop))" "jq -e '.vvTop == 0' '$BASE/settle.json'"
+  expect "docScrollY === 0 ($(sj .docScrollY))" "jq -e '.docScrollY == 0' '$BASE/settle.json'"
+  expect "root=locked ($(echo "$line" | jq -r .root))" "echo '$line' | jq -e '.root == \"locked\"'"
+  # The pan: from the TopBar's middle straight up to 4 pt below the screen's top — the most a finger
+  # starting on the TopBar can travel up (a 240 pt pan from there would leave the screen).
+  tb=$(djc '.p12.topbar')
+  x=$(echo "$tb" | jq '.x + .w * 0.45'); y0=$(echo "$tb" | jq '.y + .h / 2')
+  local from; from=$(R "$x" "$y0")
+  sk "fdrag:$from,${from%%,*},0.003,50,300" >/dev/null
+  sleep 0.8
+  dump
+  record "P2 (TopBar pan): settle $(sjc '{vvh, vvTop, docScrollY}'), the TopBar's top $(dj .p12.topbar.y)"
+  expect "after a finger pan on the TopBar: vvTop === 0 ($(sj .vvTop)) and the TopBar's top 0 ($(dj .p12.topbar.y)) — the root never pans" "[ \"\$(sj .vvTop)\" = 0 ] && [ \"\$(dj .p12.topbar.y)\" = 0 ]"
+  # The docked frame CHANGE.
+  blur_all
+  focus_row p12-30
+  stage stage-nudge
+  record "stage-nudge: $(jq -c '{band, target, caretBottom, line, boxTop, unstageable, why}' "$BASE/staged.json")"
+  if [ "$(stj .unstageable)" = true ] && [ -z "$BASELINE" ]; then
+    inconclusive "stage-nudge could not stage the caret ($(stj '.why // "out of reach"')) — a landscape launch?"
+  else
+    # Under the baseline an unstageable caret still gets the nudge: its trace (the frame grown, the
+    # root's state on a docked change) is P2's record, judged nowhere.
+    [ "$(stj .unstageable)" != true ] || record "the docked frame change: the caret unstageable here (the nudge is still sent, for P2's record; M12.0 does not judge it)"
+    dump; caret0=$(sj '.caret.top')
+    l2=$(log_count); n2=$(jl_count)
+    nf kb-nudge
+    sleep 0.25
+    # The grown frame is the FIRST change after the nudge (its restore follows 400 ms later).
+    grow=$(kb_line "$l2" change first) || grow=""
+    sleep 0.4
+    dump
+    record "P2 (kb-nudge): $(echo "${grow:-null}" | jq -c '{h, web, root} // null' 2>/dev/null); settle $(sjc '{vvTop, docScrollY, caret}'), the TopBar's top $(dj .p12.topbar.y)"
+    c="[ -n '$grow' ] && echo '$grow' | jq -e --argjson h '$(echo "$line" | jq .h)' --argjson w '$web' '((.h - \$h - 60) | fabs) <= 1 and ((\$w - .web - 60) | fabs) <= 1'"
+    if [ -n "$BASELINE" ]; then
+      record "kb-nudge (not judged at M12.0): change h +60 and web −60: $(eval "$c" >/dev/null 2>&1 && echo yes || echo no); docScrollY $(sj .docScrollY), vvTop $(sj .vvTop), TopBar $(dj .p12.topbar.y), caret top $caret0 → $(sj .caret.top)"
+    else
+      expect "kb-nudge: a [pf-kb] change with h 60 more and web 60 less" "$c"
+      expect "after the grown frame: docScrollY 0, vvTop 0, the TopBar at 0, the caret's top within 1 px ($caret0 → $(sj .caret.top))" "[ \"\$(sj .docScrollY)\" = 0 ] && [ \"\$(sj .vvTop)\" = 0 ] && [ \"\$(dj .p12.topbar.y)\" = 0 ] && jq -e --argjson c '$caret0' '((.caret.top - \$c) | fabs) <= 1' '$BASE/settle.json'"
+    fi
+    sleep 0.6
+    restore=$(kb_line "$l2" change) || restore=""
+    dump
+    if [ -n "$BASELINE" ]; then
+      record "after the restoring post (not judged at M12.0): docScrollY $(sj .docScrollY), vvTop $(sj .vvTop), TopBar $(dj .p12.topbar.y)"
+    else
+      expect "after the restoring post: docScrollY 0, vvTop 0, the TopBar at 0" "[ \"\$(sj .docScrollY)\" = 0 ] && [ \"\$(sj .vvTop)\" = 0 ] && [ \"\$(dj .p12.topbar.y)\" = 0 ]"
+    fi
+  fi
+  blur_all
+  dump
+  expect "after the keyboard went down: docScrollY 0, vvTop 0, the TopBar at 0" "[ \"\$(sj .docScrollY)\" = 0 ] && [ \"\$(sj .vvTop)\" = 0 ] && [ \"\$(dj .p12.topbar.y)\" = 0 ]"
+  record "the globe / emoji key's frame change: not driven (the second route, informational)"
+}
+
+# caret_in — the settle's caret line inside the outline scroller's box AND above the keyboard's top
+# (the trace's kbTop less safeTop, in page px), else false.
+caret_in() {
+  local kbtop=$1
+  jq -e --argjson k "$kbtop" '.caret != null and .scroller != null and .caret.top >= .scroller.y - 0.5 and .caret.bottom <= .scroller.y + .scroller.h + 0.5 and .caret.bottom <= $k + 0.5' "$BASE/settle.json" >/dev/null 2>&1
+}
+kb_top_page() { local line; line=$(kb_line "$1" any) || { echo 1e9; return; }; echo "$line" | jq '.kbTop - .safeTop'; }
+
+# avoid-caret (D12.6, design-p12 §8.2 step 4): the caret line inside the scroller's box and above
+# the keyboard — on the last row, at the end of a prompt's last line, and in a note TALLER than the
+# box (whose top must then be above the box while the caret line is inside it: an element-rect
+# follow would show the note's top and leave the caret below).
+g_avoid_caret() {
+  local n l k r x y
+  stage stage-bottom
+  dump
+  n=$(jl_count); l=$(log_count)
+  focus_row p12-39
+  settle_wait "$n" || true; sleep 0.3; dump
+  k=$(kb_top_page "$l")
+  record "the last row: caret $(sjc .caret), scroller $(sjc .scroller), keyboard top $k"
+  expect "the last row's caret line is inside the outline's box and above the keyboard" "caret_in '$k'"
+  shot 01-soft-keyboard-outline
+  blur_all
+  stage stage-prompt
+  dump
+  r=$(text_rect "$(node_id p12p)"); [ -n "$r" ] || inconclusive "the prompt p12p is not on screen"
+  x=$(echo "$r" | jq '.x + .w - 6'); y=$(echo "$r" | jq '.y + .h - 8')
+  n=$(jl_count); l=$(log_count)
+  tap_at "$x" "$y" - "$(node_id p12p)"
+  kb_wait "$n" any 3 soft || inconclusive "no soft keyboard after a tap on the prompt"
+  settle_wait "$n" || true; sleep 0.3; dump
+  k=$(kb_top_page "$l")
+  record "the prompt's last line: caret $(sjc .caret), scroller $(sjc .scroller), keyboard top $k"
+  expect "the prompt's last line: its caret line inside the box and above the keyboard" "caret_in '$k'"
+  blur_all
+  stage stage-note
+  record "stage-note: $(jq -c '{lines, lineHeight, note, box}' "$BASE/staged.json")"
+  r=$(jq -c '.note' "$BASE/staged.json")
+  [ "$(echo "$r" | jq -r 'if . == null then "none" else "ok" end')" = ok ] || inconclusive "the note is not on screen"
+  dump
+  n=$(jl_count); l=$(log_count)
+  tap_at "$(echo "$r" | jq '.x + 20')" "$(echo "$r" | jq '.y + 8')" - "$(node_id p12-36)"
+  kb_wait "$n" any 3 soft || inconclusive "no soft keyboard after a tap on the static note"
+  settle_wait "$n" || true; sleep 0.4; dump
+  k=$(kb_top_page "$l")
+  [ "$(sj .active)" = textarea ] || inconclusive "the tap on the static note did not focus its textarea ($(sj .active))"
+  record "the note: active $(sjc .activeRect), caret $(sjc .caret), scroller $(sjc .scroller), keyboard top $k"
+  expect "the note (taller than the box): its top is above the box's top" "jq -e '.activeRect.top < .scroller.y' '$BASE/settle.json'"
+  expect "the note: its caret LINE (at its end) is inside the box and above the keyboard" "caret_in '$k'"
+  blur_all
+  record "the top strip at the compact size: out of reach without F8 (a key) — qa A5's alone ($(dj .shell.layout) here)"
+}
+
+# The keyboard toolbar's actions in the table's order (design-p12 §4.3) — the bar's `data-kb-action`s.
+KB_ACTIONS='["outdent","indent","moveUp","moveDown","complete","kind","bold","italic","underline","undo","redo","dismiss"]'
+# tap_kb ACTION — a finger tap on the keyboard toolbar's ACTION button (missing → the judge's FAIL),
+# its `strip` record naming ACTION (another → INCONCLUSIVE); then the keyboard across it: $BASE/keep
+# holds kept | hide+show | hide, and $BASE/stranded "yes" when a hide had no show within 600 ms
+# while a row stayed focused.
+tap_kb() {
+  local a=$1 b n s
+  dump
+  b=$(djc ".p12.kbButtons[\"$a\"] // empty")
+  [ -n "$b" ] || missing "the keyboard toolbar's $a button"
+  n=$(jl_count)
+  tap_at "$(echo "$b" | jq '.x + .w / 2')" "$(echo "$b" | jq '.y + .h / 2')" "[data-kb-action]"
+  sleep 0.9
+  s=$(python3 "$H" last-since "$(jl)" "$n" strip) || inconclusive "the tap on $a made no strip record"
+  [ "$(echo "$s" | jq -r .action)" = "$a" ] || inconclusive "the tap meant for $a hit $(echo "$s" | jq -r .action)"
+  python3 "$H" keep "$(python3 "$H" events "$(jl)" "$n")" >"$BASE/keep"
+  dump
+  if [ "$(cat "$BASE/keep")" = hide ] && [ "$(sj .focusId)" != null ]; then echo yes >"$BASE/stranded"; else echo no >"$BASE/stranded"; fi
+}
+kept_editing() {
+  expect "after $1: the keyboard kept ($(cat "$BASE/keep")), the editor still focused ($(sj .active)), not stranded" "[ \"\$(cat '$BASE/keep')\" = kept ] && [ \"\$(sj .active)\" = editor ] && [ \"\$(cat '$BASE/stranded')\" = no ]"
+}
+
+# toolbar (12.1, design-p12 §8.2 step 5): above the soft keyboard, in `outline` mode with its twelve
+# actions; Indent (the store: `p12-39` under `p12-38`), Outdent (back), Complete, Kind → Checkbox,
+# Undo, each keeping the keyboard and the editor; Bold over a staged [0, 5]; Dismiss — the keyboard
+# down within 1 s, nothing focused, the bar gone.
+g_toolbar() {
+  local id38 id39 id37 b n m idx
+  stage stage-bottom
+  dump
+  id38=$(node_id p12-38); id39=$(node_id p12-39); id37=$(node_id p12-37)
+  focus_row p12-39
+  [ "$(sj '.bar != null')" = true ] || missing "the keyboard toolbar (the settle's bar is null)"
+  expect "the bar is in outline mode with its twelve actions in order ($(sjc '.bar.actions'))" "jq -e --argjson a '$KB_ACTIONS' '.bar.mode == \"outline\" and .bar.actions == \$a' '$BASE/settle.json'"
+  tap_kb indent; kept_editing Indent
+  until_ok 5 "Indent: p12-39's parent is p12-38 in the store" "[ \"\$(parent_of '$id39')\" = '$id38' ]"
+  tap_kb outdent; kept_editing Outdent
+  until_ok 5 "Outdent: p12-39's parent is p12 again" "[ \"\$(parent_of '$id39')\" = '$(node_id p12)' ]"
+  tap_kb complete; kept_editing Complete
+  until_ok 5 "Complete: p12-39 completed in the store" "[ \"\$(done_of '$id39')\" = 1 ]"
+  tap_kb kind
+  dump
+  [ "$(dj .shell.menu.open)" = true ] || missing "the Kind picker's menu"
+  idx=$(dj '[.shell.menu.items[].label] | index("Checkbox") // empty')
+  [ -n "$idx" ] || missing "the Kind picker's Checkbox item"
+  m=$(djc ".shell.menu.items[$idx]")
+  n=$(jl_count)
+  tap_at "$(echo "$m" | jq '.x + .w / 2')" "$(echo "$m" | jq '.y + .h / 2')" '[data-row-actions-menu] [role="menuitem"]'
+  [ "$(jq -r .item "$BASE/down.json")" = "$idx" ] || inconclusive "the tap meant for the picker's item $idx landed on item $(jq -r .item "$BASE/down.json")"
+  sleep 0.8
+  until_ok 5 "Kind → Checkbox: p12-39 is a checkbox in the store" "[ \"\$(kind_of '$id39')\" = checkbox ]"
+  tap_kb undo; kept_editing Undo
+  until_ok 5 "Undo: the last change (the kind) reverted in the store" "[ \"\$(kind_of '$id39')\" = bulletPoint ]"
+  blur_all
+  n=$(jl_count)
+  stage stage-select 30
+  tap_row p12-37
+  staged_wait "$n" stage-select selected 25 || inconclusive "stage-select never selected [0, 5] after the finger's focus"
+  [ "$(stj '.selected.start == 0 and .selected.end == 5')" = true ] || inconclusive "stage-select's selection is $(jq -c .selected "$BASE/staged.json")"
+  tap_kb bold; kept_editing Bold
+  until_ok 5 "Bold over [0, 5]: p12-37's bold ranges are [0, 5] in the store" "[ \"\$(bold_of '$id37' | tr -d ' ')\" = '[0,5]' ]"
+  shot 03-toolbar-after-bold
+  n=$(jl_count)
+  tap_kb dismiss
+  kb_wait "$n" hide 1 || fail "Dismiss: no keyboard hide within 1 s"
+  dump
+  expect "Dismiss: nothing focused ($(sj .focusId)), the bar gone" "[ \"\$(sj .focusId)\" = null ] && [ \"\$(sj .bar)\" = null ]"
+}
+
+# undo (12.5, design-p12 §8.2 step 6): the TopBar's Undo reverts a text change in the store, Redo
+# restores it, the buttons' aria-disabled following the store's history.
+g_undo() {
+  local id37 u r
+  stage stage-bottom
+  stage stage-select 30
+  dump
+  id37=$(node_id p12-37)
+  until_ok 5 "stage-select's text landed" "[ \"\$(text_of '$id37')\" = 'hello world' ]"
+  dump
+  u=$(djc '.targets[".topbar-right .bar-btn[aria-label=\"Undo\"]"] // empty')
+  [ -n "$u" ] && [ "$u" != null ] || missing "the TopBar's Undo"
+  tap_at "$(echo "$u" | jq '.x + .w / 2')" "$(echo "$u" | jq '.y + .h / 2')" '.topbar-right .bar-btn[aria-label="Undo"]'
+  until_ok 5 "TopBar Undo: p12-37's text reverts in the store" "[ \"\$(text_of '$id37')\" = 'p12-37' ]"
+  shot 06-topbar-undo
+  dump
+  r=$(djc '.targets[".topbar-right .bar-btn[aria-label=\"Redo\"]"] // empty')
+  [ -n "$r" ] && [ "$r" != null ] || missing "the TopBar's Redo"
+  tap_at "$(echo "$r" | jq '.x + .w / 2')" "$(echo "$r" | jq '.y + .h / 2')" '.topbar-right .bar-btn[aria-label="Redo"]'
+  until_ok 5 "TopBar Redo: the text is back" "[ \"\$(text_of '$id37')\" = 'hello world' ]"
+}
+
+# selected_count — how many staged rows the dump shows selected.
+selected_count() { dj '[.gest.rows[] | select(.selected)] | length'; }
+# tap_sel ACTION — a finger tap on the selection bar's ACTION (missing → the judge's FAIL).
+tap_sel() {
+  local b n s
+  dump
+  b=$(djc ".p12.selButtons[\"$1\"] // empty")
+  [ -n "$b" ] || missing "the selection bar's $1 button"
+  n=$(jl_count)
+  tap_at "$(echo "$b" | jq '.x + .w / 2')" "$(echo "$b" | jq '.y + .h / 2')" "[data-sel-action]"
+  sleep 0.9
+  s=$(python3 "$H" last-since "$(jl)" "$n" strip) || inconclusive "the tap on $1 made no strip record"
+  [ "$(echo "$s" | jq -r .action)" = "$1" ] || inconclusive "the tap meant for $1 hit $(echo "$s" | jq -r .action)"
+}
+# open_select — the open in-app row menu's Select item tapped (missing → FAIL); Select must come
+# after the copy items, Zoom In first where the menu has it.
+open_select() {
+  local labels idx m
+  dump
+  [ "$(dj .shell.menu.open)" = true ] || missing "the row menu"
+  labels=$(djc '[.shell.menu.items[].label]')
+  idx=$(echo "$labels" | jq -r 'index("Select") // empty')
+  [ -n "$idx" ] || missing "the row menu's Select item (items $labels)"
+  expect "Select comes after the copy items ($labels)" "echo '$labels' | jq -e '((map(startswith(\"Copy\")) | rindex(true)) // -1) < index(\"Select\")'"
+  m=$(djc ".shell.menu.items[$idx]")
+  tap_at "$(echo "$m" | jq '.x + .w / 2')" "$(echo "$m" | jq '.y + .h / 2')" '[data-row-actions-menu] [role="menuitem"]'
+  [ "$(jq -r .item "$BASE/down.json")" = "$idx" ] || inconclusive "the tap meant for Select (item $idx) landed on item $(jq -r .item "$BASE/down.json")"
+  sleep 0.8
+}
+
+# select (12.3, design-p12 §8.2 step 7): a long-press on `p12-20`'s text → the row menu → Select →
+# the selection bar, one selected; finger taps on `p12-22` and `p12-23` extend it to 3 and 4 with
+# nothing focused and no keyboard; the bar's Indent puts the four under `p12-19`; Done ends it. Then
+# from a FOCUSED row (the keyboard up): its ⋯ → Select → the keyboard down, nothing focused, one bar.
+g_select() {
+  local id20 r x y l n ids m
+  stage stage-bottom
+  dump
+  id20=$(node_id p12-20)
+  r=$(text_rect "$id20"); [ -n "$r" ] || inconclusive "p12-20 is not on screen"
+  x=$(echo "$r" | jq '.x + ([16, .w / 2] | min)'); y=$(echo "$r" | jq '.y + .h / 2')
+  n=$(jl_count)
+  sk "hold:$(R "$x" "$y"),700" >/dev/null
+  sleep 0.6
+  python3 "$H" touch-down "$(jl)" "$n" | jq -e --arg id "$id20" '.row == $id' >/dev/null || inconclusive "the long-press meant for p12-20 landed elsewhere"
+  open_select
+  dump
+  expect "Select: the selection bar is up with 1 selected ($(selected_count) rows selected)" "[ \"\$(selected_count)\" = 1 ] && [ \"\$(dj '.p12.selButtons | length')\" -gt 0 ]"
+  shot 04-selection-bar
+  l=$(log_count)
+  tap_row p12-22; dump
+  expect "a tap on p12-22 extends the selection to 3" "[ \"\$(selected_count)\" = 3 ]"
+  tap_row p12-23; dump
+  expect "a tap on p12-23 extends it to 4, nothing focused ($(dj .touch.focusId))" "[ \"\$(selected_count)\" = 4 ] && [ \"\$(dj .touch.focusId)\" = null ]"
+  expect "no keyboard rose while selecting (no [pf-kb] line)" "[ \"\$(python3 '$H' kb-lines '$LOG' '$l' | jq length)\" = 0 ]"
+  tap_sel indent
+  ids="$(node_id p12-20) $(node_id p12-21) $(node_id p12-22) $(node_id p12-23)"
+  for m in $ids; do until_ok 5 "the bar's Indent: $m under p12-19" "[ \"\$(parent_of '$m')\" = '$(node_id p12-19)' ]"; done
+  tap_sel done; dump
+  expect "Done: none selected" "[ \"\$(selected_count)\" = 0 ]"
+  # From a focused row.
+  n=$(jl_count)
+  focus_row p12-30
+  m=$(jq -c --arg id "$(node_id p12-30)" '[.shell.rowMenus[] | select(.id == $id)][0] // empty' "$BASE/dom.json")
+  [ -n "$m" ] || missing "p12-30's ⋯"
+  tap_at "$(echo "$m" | jq '.x + .w / 2')" "$(echo "$m" | jq '.y + .h / 2')" '.row-action[aria-label="Node menu"]'
+  sleep 0.8
+  n=$(jl_count)
+  open_select
+  kb_wait "$n" hide 2 || fail "Select from a focused row: the keyboard did not go down"
+  settle_wait "$n" || true; dump
+  expect "Select from a focused row: nothing focused ($(sj .focusId)), exactly one toolbar (no keyboard bar, the selection bar up)" "[ \"\$(sj .focusId)\" = null ] && [ \"\$(sj .bar)\" = null ] && [ \"\$(dj '.p12.selButtons | length')\" -gt 0 ]"
+}
+
+# textsel (12.4, design-p12 §8.2 step 8): `p12-37` focused by a finger and its first word selected
+# — by the system's double tap where the row is above the keyboard (a `sel` record, not collapsed),
+# else (a build that does not yet keep the caret above the keyboard, M12.0: a tap there is the
+# keyboard's) by `stage-select`'s [0, 5], recorded; then a REMOTE edit inserting "XY" at offset 0
+# (the harness's `remote-edit`, which RowEditor did not send) → the editor's text 2 longer and the
+# selection carried to start + 2, end + 2, still not collapsed; the toolbar's Bold then bolds the
+# shifted word.
+g_textsel() {
+  local id37 r n l s0 s1 len0 k
+  stage stage-bottom
+  dump
+  id37=$(node_id p12-37)
+  n=$(jl_count); l=$(log_count)
+  stage stage-select 30
+  focus_row p12-37
+  staged_wait "$n" stage-select selected 25 || inconclusive "stage-select never selected [0, 5] after the finger's focus"
+  s0=$(jq -c '.selected' "$BASE/staged.json")
+  echo "$s0" | jq -e '.collapsed == false' >/dev/null || inconclusive "stage-select's selection is $s0"
+  len0=$(dj '.shell.focusedTextLength')
+  r=$(text_rect "$id37"); [ -n "$r" ] || inconclusive "p12-37 is not on screen"
+  k=$(kb_top_page "$l")
+  if echo "$r" | jq -e --argjson k "$k" '.y + .h <= $k' >/dev/null; then
+    n=$(jl_count)
+    sk "dtap:$(R "$(echo "$r" | jq '.x + 12')" "$(echo "$r" | jq '.y + .h / 2')")" >/dev/null
+    sleep 1.2
+    s0=$(python3 "$H" all-since "$(jl)" "$n" sel | jq -c '[.[] | select(.collapsed == false)] | last // empty')
+    expect "the system's double tap on the first word selects it (a sel record, not collapsed: ${s0:-none})" "[ -n '$s0' ]"
+    [ -n "$s0" ] || s0=$(jq -c '.selected' "$BASE/staged.json")
+  else
+    record "the double tap: not driven — p12-37's text (bottom $(echo "$r" | jq '.y + .h')) is under the keyboard (top $k) on this build; the selection is stage-select's $s0"
+  fi
+  record "the selection before the remote edit: $(echo "$s0" | jq -c '{start, end, backward}')"
+  stage remote-edit
+  dump
+  shot 05-text-selection
+  expect "remote-edit: the editor's text is 2 longer ($len0 → $(dj .shell.focusedTextLength))" "[ \"\$(dj .shell.focusedTextLength)\" = $((len0 + 2)) ]"
+  s1=$(jq -c '.sel' "$BASE/staged.json")
+  record "after the remote edit: $s1"
+  expect "remote-edit: the selection carried to start + 2, end + 2, still not collapsed" "echo '$s1' | jq -e --argjson a '$s0' '.collapsed == false and .start == (\$a.start + 2) and .end == (\$a.end + 2)'"
+  tap_kb bold
+  until_ok 5 "the toolbar's Bold covers the shifted word in the store" "[ \"\$(bold_of '$id37' | tr -d ' ')\" = \"[\$(echo '$s1' | jq '.start'),\$(echo '$s1' | jq '.end - .start')]\" ]"
+}
+
+# return (informational, design-p12 §8.2 step 9; P5): the soft keyboard's Return key, aimed from the
+# trace's raw frame (its right edge, the middle row: iPadOS's Return), with the last row focused →
+# whether a keydown Enter arrived or only an `insertParagraph`, and whether a row was created.
+g_return() {
+  local n l line x y before after kd bi
+  stage stage-bottom
+  dump
+  n=$(jl_count); l=$(log_count)
+  focus_row p12-39
+  line=$(kb_line "$l" any) || { record "no keyboard trace: Return not driven"; return 0; }
+  x=$(echo "$line" | jq '(.raw | split(",") | map(tonumber)) as $r | $r[0] + $r[2] * 0.93')
+  y=$(echo "$line" | jq '(.raw | split(",") | map(tonumber)) as $r | $r[1] + $r[3] * 0.5')
+  before=$(sq 'select count(*) from nodes')
+  n=$(jl_count)
+  sk "tap:$(python3 "$H" screen-point "$x" "$y" "$(echo "$line" | jq -r '.screen | split(",")[0]')" "$(echo "$line" | jq -r '.screen | split(",")[1]')")" >/dev/null
+  sleep 1.5
+  after=$(sq 'select count(*) from nodes')
+  kd=$(python3 "$H" all-since "$(jl)" "$n" keydown | jq -c '[.[] | select(.key == "Enter")] | length')
+  bi=$(python3 "$H" all-since "$(jl)" "$n" beforeinput | jq -c '[.[] | .inputType] | unique')
+  record "P5 Return at screen ($x, $y): keydown Enter ×$kd, beforeinput $bi, nodes $before → $after"
+  echo "{\"keydownEnter\": $kd, \"beforeinput\": $bi, \"nodesBefore\": $before, \"nodesAfter\": $after}" >"$BASE/p5.json"
+}
+
+# p4_step CMD — one P4 key path in TRUE soft mode: the keyboard across it, kept / hide+show / hide,
+# and STRANDED when a hide had no show within 600 ms while a row stayed focused.
+p4_step() {
+  local cmd=$1 n after keep stranded
+  # A row focused with the keyboard up first — but ⌘[ goes back from p4-drill's drill as it is.
+  [ "$cmd" = p4-back ] || soft_up || focus_row p12-39
+  n=$(jl_count)
+  nf "$cmd"
+  local i; for i in $(seq 1 20); do sleep 0.25; python3 "$H" last-since "$(jl)" "$n" p4-after >"$BASE/p4.json" 2>/dev/null && break; done
+  [ -s "$BASE/p4.json" ] || { echo "\"$cmd\": null" >>"$BASE/p4-list"; return 0; }
+  sleep 0.5
+  keep=$(python3 "$H" keep "$(python3 "$H" events "$(jl)" "$n")")
+  after=$(jq -r '.focusId' "$BASE/p4.json")
+  stranded=no; [ "$keep" = hide ] && [ "$after" != null ] && stranded=yes
+  [ "$keep" = hide ] && [ "$after" = null ] && keep="hide (focus cleared)"
+  record "P4 $cmd: $keep$([ "$stranded" = yes ] && echo ' — STRANDED') (focus after: $after)"
+  echo "\"$cmd\": {\"keyboard\": \"$keep\", \"stranded\": $([ "$stranded" = yes ] && echo true || echo false), \"focusAfter\": \"$after\"}," >>"$BASE/p4-list"
+  rm -f "$BASE/p4.json"
+}
+# p4_button WHICH — a real finger tap on the probe strip's WHICH button with a row focused: kept or hide.
+p4_button() {
+  local which=$1 r n keep p
+  soft_up || focus_row p12-39
+  stage p4-buttons
+  r=$(jq -c ".probe.$which" "$BASE/staged.json")
+  [ "$r" != null ] || { record "P4 button $which: not on screen"; echo "\"button-$which\": null," >>"$BASE/p4-list"; return 0; }
+  n=$(jl_count)
+  tap_at "$(echo "$r" | jq '.x + .w / 2')" "$(echo "$r" | jq '.y + .h / 2')" ".spk-p4-$which"
+  sleep 1.2
+  p=$(python3 "$H" last-since "$(jl)" "$n" p4 | jq -r '.p4 // empty')
+  keep=$(python3 "$H" keep "$(python3 "$H" events "$(jl)" "$n")")
+  record "P4 button $which (click: ${p:-none}): the keyboard $keep"
+  echo "\"button-$which\": \"$keep\"," >>"$BASE/p4-list"
+  nf reset; sleep 0.8
+}
+
+# probes (informational, design-p12 §8.3): P3 the caret on focus (did WebKit scroll anything at the
+# keyboard's event, before the page's frame?); P4 the keyboard across the toolbar's focus changes in
+# TRUE soft mode, then real finger taps on a mousedown-prevented and a plain button; P1 the soft mode
+# itself (`hwkb:on` then off), and LAST whether a HID key flips the device back into hardware mode —
+# the first key this check sends. P2 is avoid-frame's records, P5 `return`'s, and P6 (the floating
+# keyboard: a pinch on it) is not drivable.
+g_probes() {
+  local n l st0 pre line
+  : >"$BASE/p4-list"
+  stage stage-bottom
+  dump
+  st0=$(dj '.touch.outlineScrollTop')
+  n=$(jl_count)
+  focus_row p12-39
+  pre=$(python3 "$H" last-since "$(jl)" "$n" kb-pre || echo null)
+  record "P3: before the tap scrollTop $st0, docScrollY 0; at the keyboard's event (kb-pre) $(echo "$pre" | jq -c '{docScrollY, scroller, caret}')"
+  echo "$pre" >"$BASE/p3.json"
+  for c in p4-enter p4-backspace-empty p4-tab p4-alt-down p4-cmd2 p4-drill p4-back; do p4_step "$c"; done
+  blur_all
+  stage stage-bottom
+  p4_button prevented
+  blur_all
+  stage stage-bottom
+  p4_button plain
+  blur_all
+  # P1: the host's switch both ways, then a HID key's own effect.
+  stage stage-bottom; dump
+  sk hwkb:on >/dev/null || record "P1: hwkb:on refused"
+  n=$(jl_count); l=$(log_count)
+  tap_row p12-39 || true
+  sleep 2
+  line=$(kb_line "$l" any || echo null)
+  record "P1 hwkb:on + a finger focus: $(python3 "$H" kb-since "$(jl)" "$n" any 2>/dev/null | jq -c '{phase, height, soft}' || echo 'no keyboard event'); trace $(echo "$line" | jq -c '{h, soft, hw} // null' 2>/dev/null)"
+  echo "{\"hwkbOn\": $(python3 "$H" kb-since "$(jl)" "$n" any 2>/dev/null || echo null), \"hwkbOnTrace\": $line" >"$BASE/p1.json"
+  blur_all
+  sk hwkb:off >/dev/null
+  n=$(jl_count); l=$(log_count)
+  tap_row p12-39 || true
+  sleep 2
+  line=$(kb_line "$l" any || echo null)
+  record "P1 hwkb:off + a finger focus: $(python3 "$H" kb-since "$(jl)" "$n" any 2>/dev/null | jq -c '{phase, height, soft}' || echo 'no keyboard event'); trace $(echo "$line" | jq -c '{h, soft, hw} // null' 2>/dev/null)"
+  echo ", \"hwkbOff\": $(python3 "$H" kb-since "$(jl)" "$n" any 2>/dev/null || echo null), \"hwkbOffTrace\": $line" >>"$BASE/p1.json"
+  n=$(jl_count); l=$(log_count)
+  sk text:x >/dev/null
+  sleep 2
+  line=$(kb_line "$l" any || echo null)
+  record "P1 then a HID key (text:x): keyboard events $(python3 "$H" events "$(jl)" "$n" | jq -c 'map(.phase)'); trace $(echo "$line" | jq -c '{phase, h, soft, hw} // null' 2>/dev/null)"
+  echo ", \"afterHidKey\": $(python3 "$H" events "$(jl)" "$n"), \"afterHidKeyTrace\": $line}" >>"$BASE/p1.json"
+  blur_all
+  record "P6: the floating keyboard (a pinch on it) is not drivable — gate 4 item 8"
+}
+
+# hard (LAST; HID keys allowed from here; design-p12 §8.2 step 11): `hwkb:on`; a row focused by a
+# finger, a HID key typed → no soft keyboard, no bar, and the web view's height and the page's ih
+# unchanged across the focus and a blur; when a docked frame with overlap > 0 shows, the shell clears
+# it (`--pf-kb-cover`); Phase 3's emptied assistant item read back.
+g_hard() {
+  local n l ih0 ih1 ih2 lines dock a
+  # The host's switch alone leaves a finger's focus a SOFT keyboard (P1, measured at C1: `hwkb:on`
+  # then a tap showed the 365 pt keyboard with the trace saying hw=1); a HID key event is what puts
+  # iOS into hardware-keyboard mode — so a lone ⇧ goes first.
+  sk hwkb:on keydown:shift keyup:shift >/dev/null
+  stage stage-bottom
+  dump; ih0=$(sj .ih)
+  n=$(jl_count); l=$(log_count)
+  tap_row p12-39
+  sk text:x >/dev/null
+  sleep 1.5
+  settle_wait "$n" || true; dump; ih1=$(sj .ih)
+  lines=$(python3 "$H" kb-lines "$LOG" "$l")
+  record "hard: traces $(echo "$lines" | jq -c 'map({phase, h, overlap, docked, soft, web, hw})')"
+  expect "a hardware keyboard: no [pf-kb] line with soft=1" "[ \"\$(echo '$lines' | jq '[.[] | select(.soft == 1)] | length')\" = 0 ]"
+  expect "a hardware keyboard: no keyboard toolbar ($(sj .bar))" "[ \"\$(sj .bar)\" = null ]"
+  dock=$(echo "$lines" | jq -c '[.[] | select(.docked == 1 and .overlap > 0)] | last // empty')
+  a=$(djc '.edit.native.assistant // null')
+  record "Phase 3's assistant item: $a"
+  expect "Phase 3's assistant item is PromptFlow's emptied one, 0 / 0 groups" "echo '$a' | jq -e '(.class | test(\"^(NSKVONotifying_)?PFEmptyAssistantItem_\")) and .leading == 0 and .trailing == 0'"
+  blur_all; dump; ih2=$(sj .ih)
+  expect "the web view's height never changed (web= $(echo "$lines" | jq -c '[.[].web] | unique')) and ih stayed $ih0 ($ih1, $ih2) across the focus and a blur" "[ \"\$(echo '$lines' | jq '[.[].web] | unique | length')\" -le 1 ] && [ '$ih0' = '$ih1' ] && [ '$ih1' = '$ih2' ]"
+  if [ -z "$dock" ]; then
+    record "the cover: n/a — no docked frame with an overlap (Phase 3's emptied assistant item left nothing docked)"
+  else
+    stage stage-bottom; dump
+    n=$(jl_count)
+    tap_row p12-39
+    sleep 1.2; settle_wait "$n" || true; sleep 0.3; dump
+    local ov; ov=$(echo "$dock" | jq .overlap)
+    expect "a docked bar of $ov: the settle's cover equals it ($(sj .cover)), the scroller's box ends at least that far above ih, the caret inside" "jq -e --argjson o '$ov' '((.cover - \$o) | fabs) <= 1 and (.scroller.y + .scroller.h) <= (.ih - \$o + 1) and .caret != null and .caret.bottom <= .scroller.y + .scroller.h + 0.5' '$BASE/settle.json'"
+    blur_all; dump
+    expect "after a blur the cover is 0 ($(sj .cover))" "[ \"\$(sj .cover)\" = 0 ]"
+  fi
+}
+
+# ---- the run --------------------------------------------------------------------------------
+# make_device — the check's OWN simulator: the shared device's type and runtime, created as
+# `pf-p12-<ts>`, booted; the shared device itself is only read. Its UDID goes to $BASE/device, which
+# the clean-up reads to shut it down and delete it.
+make_device() {
+  local type rt
+  read -r type rt < <(xcrun simctl list -j devices | jq -r --arg u "$SHARED" '.devices | to_entries[] | .key as $rt | .value[] | select(.udid == $u) | "\(.deviceTypeIdentifier) \($rt)"') || true
+  [ -n "${type:-}" ] && [ -n "${rt:-}" ] || return 1
+  U=$(xcrun simctl create "$DEVNAME" "$type" "$rt") || return 1
+  echo "$U" >"$BASE/device"
+  case "$U" in 4ACFB26F*|4CE17E70*|00008*) return 1 ;; esac
+  echo "device: $DEVNAME ($U) created — $type, $rt" >>"$EV/evidence.txt"
+  xcrun simctl bootstatus "$U" -b >/dev/null 2>&1 || return 1
+}
+
+body() {
+  say "Phase 12 check — app $(basename "$APP") built from $SHA, a device of its own copied from $SHARED, store leaf $LEAF"
+  say "gating: ${GATING[*]+${GATING[*]}}${BASELINE:+ — the M12.0 BASELINE: every check runs}${ONLY:+ — only: $ONLY}"
+  echo "app $APP, built from $SHA; store $LEAF; gating [${GATING[*]+${GATING[*]}}]; $(date)" >>"$EV/evidence.txt"
+  say "--- build the driver"
+  swiftc -O "$REPO/scripts/simkeys.swift" -o "$SIMKEYS" 2>&1 | grep -v warning || true
+  [ -x "$SIMKEYS" ] || fail "simkeys did not build"
+  say "--- the check's own simulator device"
+  local rc=0
+  if ! make_device; then
+    echo "INCONCLUSIVE: could not create and boot a simulator device of the shared one's type and runtime" >&3
+    rc=2
+  else
+    say "  $DEVNAME ($U) booted"
+    xcrun simctl spawn "$U" log stream --style compact \
+      --predicate 'process == "PromptFlow" AND (eventMessage CONTAINS "[pf-kb" OR eventMessage CONTAINS "[pf-shell" OR eventMessage CONTAINS "[pf-input")' >>"$LOG" 2>/dev/null &
+    LOGPID=$!
+    xcrun simctl spawn "$U" log stream --style compact --predicate 'process == "PromptFlow"' >>"$EV/app-log-all.txt" 2>/dev/null &
+    LOGALLPID=$!
+    sleep 2
+    run_group launch g_launch
+    [ -f "$BASE/installed" ] && INSTALLED=1
+    [ -f "$BASE/data" ] && { DATA=$(cat "$BASE/data"); STORE="$DATA/$LEAF"; }
+    [ -f "$BASE/cal" ] && CAL=$(cat "$BASE/cal")
+    if [ "$(result launch)" != pass ]; then
+      say "the launch did not pass — nothing below can be judged"
+      if [ "$(result launch)" = INCONCLUSIVE ]; then rc=2; else rc=1; fi
+    else
+      run_group soft-probe g_soft_probe
+      [ -f "$BASE/soft-probe.txt" ] && echo "soft probe: $(cat "$BASE/soft-probe.txt")" >>"$EV/evidence.txt"
+      if [ "$(result soft-probe)" = INCONCLUSIVE ]; then
+        say "the soft probe could not get a soft keyboard on a device in soft mode — nothing below can be judged"
+        rc=2
+      else
+        run_group avoid-frame g_avoid_frame
+        run_group avoid-caret g_avoid_caret
+        run_group toolbar g_toolbar
+        run_group undo g_undo
+        run_group select g_select
+        run_group textsel g_textsel
+        run_group return g_return
+        run_group probes g_probes
+        run_group hard g_hard
+      fi
+    fi
+  fi
+  rc=$(judge "$rc")
+  # The probes' numbers, for the plan (design-p12 §8.3, §13).
+  {
+    echo "{"
+    echo "\"softProbe\": \"$(cat "$BASE/soft-probe.txt" 2>/dev/null || echo none)\","
+    echo "\"p1\": $(cat "$BASE/p1.json" 2>/dev/null | tr '\n' ' ' || true)$( [ -f "$BASE/p1.json" ] || echo null),"
+    echo "\"p3\": $(cat "$BASE/p3.json" 2>/dev/null || echo null),"
+    echo "\"p4\": {$(sed '$ s/,$//' "$BASE/p4-list" 2>/dev/null | tr '\n' ' ')},"
+    echo "\"p5\": $(cat "$BASE/p5.json" 2>/dev/null || echo null),"
+    echo "\"frame\": $(cat "$BASE/frame-line.json" 2>/dev/null || cat "$BASE/probe-row-line.json" 2>/dev/null || echo null)"
+    echo "}"
+  } >"$EV/probes.json"
+  jq . "$EV/probes.json" >/dev/null 2>&1 || note "probes.json is not valid JSON (a probe did not run to its end)"
+  echo
+  say "--- summary"
+  cat "$EV/summary.txt"
+  if [ -n "$BASELINE" ]; then
+    {
+      echo "M12.0 — the Phase 12 check on the build before any product change ($SHA), every check judged, none gating."
+      echo "Expected to FAIL (each a discriminating group): avoid-frame (webMaxY ≠ kbTop, vvh < ih, a root pan; its kb-nudge step is recorded, not judged), avoid-caret (the last row's caret under the keyboard), toolbar (no bar: a missing target), undo (no TopBar Undo), select (no Select item), textsel (the remote edit collapses the selection). Expected to PASS: launch, soft-probe. A group that passes here is non-discriminating: it claims no mutation, and its gate-4 item stays."
+      echo
+      cat "$EV/summary.txt"
+      echo
+      cat "$EV/checks.txt"
+    } >"$EV/m12.0-judgement.txt"
+  fi
+  if [ -n "$SAVE_SHOTS" ] && [ "$rc" = 0 ]; then
+    say "--- the shots, downscaled, into docs/mobile/phase12/"
+    save_shots
+  fi
+  echo
+  verdict "$rc"
+  PASSED=1
+  return "$rc"
+}
+
+# judge RC — the run's code from the gating groups' results, unless the body already decided (RC not
+# 0): FAIL beats INCONCLUSIVE beats pass; a gating group `not run` is INCONCLUSIVE; the soft probe's
+# INCONCLUSIVE is the run's whatever gates; a partial run (PF_P12_GROUPS) is never green.
+judge() {
+  local rc=$1 g
+  if [ "$rc" = 0 ]; then
+    for g in "${GATING[@]+"${GATING[@]}"}"; do
+      case "$(result "$g")" in
+        pass|record) ;;
+        INCONCLUSIVE) [ "$rc" = 1 ] || rc=2 ;;
+        "not run") [ "$rc" = 1 ] || rc=2 ;;
+        *) rc=1 ;;
+      esac
+    done
+    if [ "$(result soft-probe)" = INCONCLUSIVE ]; then [ "$rc" = 1 ] || rc=2; fi
+    [ -z "$ONLY" ] || { [ "$rc" = 1 ] || rc=2; }
+  fi
+  echo "$rc"
+}
+verdict() {
+  case "$1" in
+    0) echo "PHASE 12 CHECK PASSED (gating: ${GATING[*]+${GATING[*]}})" ;;
+    2) echo "PHASE 12 CHECK INCONCLUSIVE — re-run it, never count it" ;;
+    *) echo "PHASE 12 CHECK FAILED" ;;
+  esac
+}
+
+# PF_P12_SELFTEST's body: no simulator, no app — the REAL run_group, judge, verdict and EXIT trap.
+selftest() {
+  local v="${SELFTEST%%:*}" arg="${SELFTEST#*:}" g rc=0
+  case "$v" in
+    summary)
+      [ -f "$arg/gating" ] && read -r -a GATING <"$arg/gating"
+      for g in "${ALL_GROUPS[@]}"; do
+        if [ -f "$arg/result.$g" ]; then cp "$arg/result.$g" "$BASE/result.$g"; fi
+        printf '%-12s %s%s\n' "$g" "$(result "$g")" "$(gating "$g" && echo '  (gating)')" >>"$EV/summary.txt"
+      done
+      [ -f "$arg/only" ] && ONLY=$(cat "$arg/only") ;;
+    group)
+      st_group() {
+        case "$arg" in
+          pass) ok "self-test: a group that passes" ;;
+          fail) fail "self-test: a group's gate failed" ;;
+          inconclusive) inconclusive "self-test: a group that cannot be judged" ;;
+          missing) missing "self-test: a target this build does not have" ;;
+          missed) inconclusive "self-test: the tap meant for a present target landed on another" ;;
+          abort:*) (exit "${arg#abort:}") ;;
+        esac
+      }
+      for g in "${GATING[@]+"${GATING[@]}"}"; do run_group "$g" st_group; done ;;
+    # The body ending early: 0 by an `exit` (no end reached), anything else as a tool failing under
+    # `set -e` does.
+    top) if [ "$arg" = 0 ]; then exit 0; fi; (exit "$arg") ;;
+    pass)
+      sleep "$arg"
+      for g in "${GATING[@]+"${GATING[@]}"}"; do echo pass >"$BASE/result.$g"; done ;;
+  esac
+  say "--- summary"
+  cat "$EV/summary.txt"
+  rc=$(judge "$rc")
+  echo
+  verdict "$rc"
+  PASSED=1
+  return "$rc"
+}
+
+SHOTS_BUDGET=1500000
+save_shots() {
+  local out="$REPO/docs/mobile/phase12" s total
+  mkdir -p "$out"
+  rm -f "$out"/[0-9][0-9]-*.png
+  while read -r s; do
+    case "$s" in 0[1-8]-*) python3 "$H" shrink "$EV/$s.png" "$out/$s.png" ;; esac
+  done <"$SHOTS_FILE"
+  total=$(cat "$out"/[0-9][0-9]-*.png 2>/dev/null | wc -c | tr -d ' ')
+  [ "$total" -le "$SHOTS_BUDGET" ] || fail "the saved shots are $total bytes, over the $SHOTS_BUDGET budget — each re-save is permanent history"
+  {
+    echo "# Phase 12 — the soft keyboard, in the iPad simulator"
+    echo
+    echo "Screenshots from \`scripts/sim-phase12-check.sh --save-shots\` (the Phase 12 check), taken of a debug build of \`$SHA\` on a simulator device the check created for itself (the iPad Pro 13-inch (M5)'s type and runtime) on a throwaway demo-seeded store, at half size as 128-colour palette PNGs. The full-resolution shots, the transcript and the evidence stay in \`target/sim-phase12-check/<ts>/\`."
+    echo
+    while read -r s; do
+      case "$s" in
+        01-soft-keyboard-outline) echo "- \`01-soft-keyboard-outline.png\` — the last row being edited at the bottom of the outline, the soft keyboard up." ;;
+        02-kind-menu) echo "- \`02-kind-menu.png\` — the keyboard toolbar's Kind picker open." ;;
+        03-toolbar-after-bold) echo "- \`03-toolbar-after-bold.png\` — the toolbar's Bold over a selected word." ;;
+        04-selection-bar) echo "- \`04-selection-bar.png\` — a touch selection of one row and the selection bar." ;;
+        05-text-selection) echo "- \`05-text-selection.png\` — a word selected by a double tap in the live editor, after a remote edit." ;;
+        06-topbar-undo) echo "- \`06-topbar-undo.png\` — after the TopBar's Undo." ;;
+        07-sheet-over-keyboard) echo "- \`07-sheet-over-keyboard.png\` — the template sheet's body being edited above the keyboard." ;;
+        08-pane-strip-closed) echo "- \`08-pane-strip-closed.png\` — the focus pane's top strip closed while the keyboard is up." ;;
+      esac
+    done <"$SHOTS_FILE"
+  } >"$out/README.md"
+  ok "$(ls "$out"/*.png | wc -l | tr -d ' ') shots ($(du -sh "$out" | cut -f1)) and README.md in docs/mobile/phase12/"
+}
+
+# The body runs in THIS shell, so the EXIT trap sees what it set up. Its last command is one line,
+# so a save to this file mid-run never has bash read stray text (Phase 3's lesson).
+exec > >(tee "$BASE/transcript.log") 2>&1
+exec 3>&1
+{ if [ -n "$SELFTEST" ]; then selftest; else body; fi; exit $?; }

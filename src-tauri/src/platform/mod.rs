@@ -22,6 +22,9 @@
 //!   what iPadOS will not hand the page as a key into ONE `input://key` (`native_keys`); the
 //!   shortcuts bar hidden (Phase 3.4: the input assistant item moved onto a runtime subclass whose
 //!   group setters store nothing); and the debug build's read-back of every install.
+//! - `ios_keyboard.rs` (Phase 12.2): the soft keyboard — UIKit's keyboard notifications observed
+//!   before the builder exists, the keyboard's frame judged on the screen (`keyboard_model`, pure and
+//!   Mac-tested), and ONE `input://keyboard` event to the page per notification.
 //!
 //! Policy rules written as `cfg!` (commands::sync_get_config's can_seed / can_pair /
 //! can_copy_pairing, store.rs's seed refusals, sync.rs's timeouts and model label,
@@ -40,21 +43,27 @@ pub use desktop::{nsmenu_plan, render_nsmenu, spawn_window};
 pub(crate) mod ios;
 #[cfg(target_os = "ios")]
 mod ios_input;
+#[cfg(target_os = "ios")]
+mod ios_keyboard;
 #[cfg(mobile)]
 mod mobile;
 
 /// Before `tauri::Builder` exists. macOS: the text-substitution defaults — the builder
 /// creates the config windows (and their WKWebViews) before `.setup()` runs, and WebKit
 /// latches its TextChecker state once, in the WebProcessPool constructor, so registering
-/// any later is a no-op.
+/// any later is a no-op. iOS: the keyboard observers (Phase 12.2, `ios_keyboard::observe`) — before
+/// the builder creates the WKWebView, and so before WebKit registers its own, on the posting thread.
 pub fn before_builder() {
     #[cfg(target_os = "macos")]
     crate::macos_defaults::register_text_substitution_defaults();
+    #[cfg(target_os = "ios")]
+    ios_keyboard::observe();
 }
 
 /// The platform's plugins and page hooks. Mobile: the `pf-platform` stamp. iOS: the
-/// WKWebView made first responder once the page has loaded, and the native input installed on
-/// it (Phase 3.1, `ios_input::install_on_webview`).
+/// WKWebView made first responder once the page has loaded, the native input installed on
+/// it (Phase 3.1, `ios_input::install_on_webview`), and the keyboard observer handed it (Phase
+/// 12.2, `ios_keyboard::attach`).
 pub fn builder<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
     #[cfg(mobile)]
     let b = b.plugin(mobile::plugin());
@@ -63,6 +72,7 @@ pub fn builder<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
         if payload.event() == tauri::webview::PageLoadEvent::Finished {
             ios::keyboard_focus(webview);
             ios_input::install_on_webview(webview);
+            ios_keyboard::attach(webview);
         }
     });
     b
@@ -886,5 +896,98 @@ mod tests {
         assert_eq!(m, ["core:default"]);
         assert!(!m.iter().any(|p| p.contains("start-dragging") || p.starts_with("opener") || p.starts_with("dialog")));
         assert_ne!(desktop["identifier"], mobile["identifier"], "two capabilities, two names");
+    }
+
+    /// Phase 12.2 (design-p12 §4.1): the keyboard observers are registered BEFORE the builder
+    /// creates the config window's WKWebView — `before_builder`'s code calls
+    /// `ios_keyboard::observe()` under `#[cfg(target_os = "ios")]`, and `lib.rs` calls
+    /// `platform::before_builder()` before `tauri::Builder::default()` — so ours run before
+    /// WebKit's own handlers of the same notification.
+    #[test]
+    fn the_keyboard_observer_is_registered_before_the_builder() {
+        let module = include_str!("mod.rs");
+        let code = code_only(&module[..module.find(concat!("#[cfg(test)]\nmod ", "tests")).expect("mod.rs has its tests")]);
+        let body = fn_body(&code, concat!("pub fn before_", "builder("));
+        let call = concat!("ios_keyboard::", "observe();");
+        let at = body.find(call).expect("before_builder calls ios_keyboard::observe()");
+        assert!(body[..at].trim_end().ends_with(concat!("#[cfg(target_os = \"", "ios\")]")), "under #[cfg(target_os = \"ios\")]: {body}");
+        assert_eq!(code.matches(call).count(), 1, "observed once, from before_builder");
+        let lib = code_only(include_str!("../lib.rs"));
+        let run = fn_body(&lib, concat!("pub fn ", "run("));
+        let before = run.find(concat!("platform::before_", "builder();")).expect("run calls platform::before_builder()");
+        let builder = run.find(concat!("tauri::Builder::", "default()")).expect("run builds tauri::Builder::default()");
+        assert!(before < builder, "before_builder runs before tauri::Builder::default()");
+        // And the web view is handed over at each page load, beside the first-responder hook.
+        let hooks = fn_body(&code, concat!("pub fn ", "builder<"));
+        assert!(hooks.contains(concat!("ios_keyboard::", "attach(webview);")), "on_page_load(Finished) attaches the web view");
+    }
+
+    /// The observer's queue is `None` — the block runs synchronously on the posting (main)
+    /// thread. A main-QUEUE block runs after WebKit's synchronous WillChangeFrame and WillShow
+    /// handlers, which then measure the tall frame (M12.1).
+    #[test]
+    fn the_keyboard_observer_runs_on_the_posting_thread() {
+        let kb = code_only(include_str!("ios_keyboard.rs"));
+        let body = fn_body(&kb, concat!("pub(super) fn ", "observe("));
+        let call = concat!("addObserverForName_object_", "queue_usingBlock(");
+        assert_eq!(kb.matches(call).count(), 1, "one registration site");
+        let args = &body[body.find(call).expect("observe registers the observers") + call.len()..];
+        // The call's own arguments: up to the statement's end, less its closing parenthesis.
+        let args = args[..args.find(';').unwrap()].trim_end().trim_end_matches(')').trim_end();
+        let parts: Vec<&str> = args.split(',').map(str::trim).collect();
+        assert_eq!(parts.len(), 4, "name, object, queue, block: {args}");
+        assert_eq!(parts[2], "None", "the queue is None (the posting thread): {args}");
+        assert!(!kb.contains(concat!("NSOperationQueue::", "mainQueue")), "no main queue anywhere in the keyboard observer");
+        for name in [concat!("UIKeyboardWillChangeFrame", "Notification"), concat!("UIKeyboardWillHide", "Notification")] {
+            assert!(body.contains(name), "observe observes {name}");
+        }
+    }
+
+    /// `ios_keyboard.rs` is a seam file, so Phase 3's availability pin (every iOS 26 needle, over
+    /// every seam file) and the no-delta / one-undo-path pins read it.
+    #[test]
+    fn ios_keyboard_holds_no_ios_26_call() {
+        assert!(seam_files().iter().any(|(n, _)| n == "platform/ios_keyboard.rs"), "the scan sees the keyboard observer");
+        let module = include_str!("mod.rs");
+        assert!(module.contains(concat!("#[cfg(target_os = \"ios\")]\nmod ", "ios_keyboard;")), "ios_keyboard is compiled for iOS only");
+    }
+
+    /// The Phase 12 check's command channel (design-p12 §4.7) never ships: compiled into a DEBUG
+    /// build only, installed only for a store whose spike harness is on, observing ONLY the names
+    /// `keyboard_model::SPIKE_NOTIFY` lists (its callback dispatches by index into that list, so a
+    /// name it does not list reaches nothing — M12.29), and `kb-nudge`'s poster is debug-only too.
+    #[test]
+    fn the_notify_bridge_is_debug_and_ios_only() {
+        let ios = code_only(include_str!("ios.rs"));
+        let debug_only = |sig: &str| {
+            let def = ios.find(sig).unwrap_or_else(|| panic!("ios.rs defines {sig}"));
+            let attrs: Vec<&str> = ios[..def].lines().rev().map(str::trim).skip_while(|l| l.is_empty()).take_while(|l| l.starts_with("#[")).collect();
+            assert!(attrs.contains(&concat!("#[cfg(debug_", "assertions)]")), "{sig} is compiled into a debug build only: {attrs:?}");
+        };
+        for sig in [
+            concat!("fn install_spike_", "notify("),
+            concat!("extern \"C\" fn on_spike_", "notify("),
+            concat!("fn run_spike_", "cmd("),
+            concat!("fn kb_", "nudge("),
+            concat!("static NOTIFY_", "APP:"),
+        ] {
+            debug_only(sig);
+        }
+        let setup = fn_body(&ios, concat!("pub(super) fn ", "setup("));
+        let call = concat!("install_spike_", "notify(app);");
+        let at = setup.find(call).expect("ios::setup installs the command channel");
+        assert!(setup[..at].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "and only in a debug build");
+        let install = fn_body(&ios, concat!("fn install_spike_", "notify("));
+        assert!(install.contains(concat!("get_setting(\"", "spike\")")), "it refuses a store whose spike harness is off");
+        assert!(install.contains(concat!("keyboard_model::SPIKE_", "NOTIFY.iter().enumerate()")), "it registers exactly SPIKE_NOTIFY's names");
+        assert!(install.contains(concat!("keyboard_model::SPIKE_NOTIFY_", "PREFIX")), "each under the fixed prefix");
+        assert_eq!(ios.matches(concat!("CFNotificationCenter", "AddObserver(")).count(), 1, "one registration site");
+        assert!(!install.contains(concat!("std::ptr::null(), on_spike_", "notify")), "never a NULL name (every notification)");
+        let cb = fn_body(&ios, concat!("extern \"C\" fn on_spike_", "notify("));
+        assert!(cb.contains(concat!("keyboard_model::SPIKE_", "NOTIFY.get(i)")), "the callback runs only a listed command");
+        let kb = code_only(include_str!("ios_keyboard.rs"));
+        let def = kb.find(concat!("pub(super) fn ", "nudge(")).expect("ios_keyboard.rs defines nudge");
+        assert!(kb[..def].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "kb-nudge's poster is debug-only");
+        assert_eq!(kb.matches(concat!("postNotificationName_", "object_userInfo(")).count(), 1, "one synthetic post, in nudge");
     }
 }

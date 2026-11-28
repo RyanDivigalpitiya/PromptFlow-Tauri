@@ -8,6 +8,7 @@ mod ios_sync;
 mod macos_defaults;
 #[cfg(target_os = "macos")]
 mod pasteboard;
+mod keyboard_model;
 pub mod menus;
 mod model;
 mod native_keys;

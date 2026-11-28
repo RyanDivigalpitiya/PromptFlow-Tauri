@@ -1,0 +1,370 @@
+//! The soft keyboard's geometry (mobile plan 12.2; design-p12 §4.1, D12.1, D12.2): pure data and
+//! arithmetic, NOT cfg-gated, so the Mac's `cargo test` pins what the iPad decides.
+//!
+//! `platform/ios_keyboard.rs` observes UIKit's keyboard notifications and hands this module the
+//! keyboard's end frame, the screen and the web view's container — EVERY rect in SCREEN
+//! coordinates, so the one translation (the container's `convertRect:toCoordinateSpace:` the
+//! screen's space) is the caller's, and a Stage Manager window whose origin is not the screen's is
+//! judged here (the conversion's effect is what `a_stage_manager_window_is_judged_in_screen_space`
+//! pins). Three answers come out of it:
+//!
+//! - **docked**: the end frame, clipped to the screen, touches the screen's bottom within
+//!   `DOCK_BOTTOM_TOL` and covers `DOCK_MIN_WIDTH_FRAC` of its width — judged against the SCREEN,
+//!   never the container, so a tiled half-width window under a screen-wide keyboard sees it docked;
+//! - **soft**: docked and at least `SOFT_KEYBOARD_MIN_PX` tall on screen (a hardware keyboard's
+//!   bar is docked and shorter);
+//! - **overlap**: how much of the CONTAINER the docked keyboard covers, which only drives the
+//!   resize (a window wholly above the keyboard has none, and still gets the toolbar).
+//!
+//! The page learns all of it from ONE event, `input://keyboard` (`KeyboardPayload`), emitted after
+//! the web view's frame is set.
+
+/// The one event the page learns the keyboard from (`src/lib/api.ts` `onKeyboard`).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub const KEYBOARD_EVENT: &str = "input://keyboard";
+
+/// The soft keyboard's floor, in page px: a docked frame shorter than this is a hardware
+/// keyboard's bar (the iPad's emptied assistant bar is ~46 px; gate 1 measured 1148 → 1102).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub const SOFT_KEYBOARD_MIN_PX: f64 = 120.0;
+
+/// Docked tolerances (iOS 26's glass keyboard; re-read from the soft probe's raw frames, the Phase
+/// 12 check's step 2): the points between the frame's bottom and the screen's…
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub const DOCK_BOTTOM_TOL: f64 = 2.0;
+/// …and the share of the screen's width the frame must cover.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub const DOCK_MIN_WIDTH_FRAC: f64 = 0.95;
+
+/// A rect in screen points, top-left origin (UIKit's).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+impl Rect {
+    fn max_x(&self) -> f64 {
+        self.x + self.w
+    }
+    fn max_y(&self) -> f64 {
+        self.y + self.h
+    }
+    fn is_empty(&self) -> bool {
+        !(self.w > 0.0 && self.h > 0.0)
+    }
+}
+
+/// What the page receives on `input://keyboard` (`src/lib/keyboardModel.ts` `isKeyboardPayload`).
+/// `overlap`, `height` and `duration` are numbers with a fraction on the wire (`400.0`), `curve`
+/// and `seq` integers — the literal `the_payload_serializes_to_the_pinned_literal` holds is the
+/// string qa sends, so the two suites meet there.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct KeyboardPayload {
+    /// "show" | "change" | "hide" (`phase`).
+    pub phase: &'static str,
+    /// The docked keyboard's overlap with the window's container, in points (0 when undocked).
+    pub overlap: f64,
+    /// The end frame's height on screen (0 when hidden).
+    pub height: f64,
+    /// The keyboard's animation, in ms.
+    pub duration: f64,
+    /// UIKit's raw animation curve (7, private, for the keyboard).
+    pub curve: i64,
+    pub docked: bool,
+    /// `UIKeyboardIsLocalUserInfoKey`: false when the keyboard belongs to another app in
+    /// multitasking (absent → true).
+    pub local: bool,
+    /// A process-wide counter: the page drops a payload that is not newer than the last.
+    pub seq: u64,
+}
+
+/// The end frame clipped to the screen. A hiding frame below the screen comes out EMPTY (0 × 0, at
+/// the screen's bottom), as WebKit clips it.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn on_screen(kb: Rect, screen: Rect) -> Rect {
+    let x = kb.x.max(screen.x);
+    let y = kb.y.max(screen.y);
+    let r = kb.max_x().min(screen.max_x());
+    let b = kb.max_y().min(screen.max_y());
+    if r > x && b > y && kb.w.is_finite() && kb.h.is_finite() {
+        Rect { x, y, w: r - x, h: b - y }
+    } else {
+        Rect { x: kb.x.clamp(screen.x, screen.max_x()), y: screen.max_y(), w: 0.0, h: 0.0 }
+    }
+}
+
+/// Docked: the on-screen frame touches the screen's bottom within `DOCK_BOTTOM_TOL` and covers
+/// `DOCK_MIN_WIDTH_FRAC` of its width.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn is_docked(kb: Rect, screen: Rect) -> bool {
+    let o = on_screen(kb, screen);
+    !o.is_empty() && screen.max_y() - o.max_y() <= DOCK_BOTTOM_TOL && o.w >= DOCK_MIN_WIDTH_FRAC * screen.w
+}
+
+/// A soft keyboard: docked and at least `SOFT_KEYBOARD_MIN_PX` tall on screen.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn is_soft(kb: Rect, screen: Rect) -> bool {
+    is_docked(kb, screen) && on_screen(kb, screen).h >= SOFT_KEYBOARD_MIN_PX
+}
+
+/// The on-screen frame's vertical overlap with the container (0 when hidden, undocked — a floating
+/// or split keyboard covers nothing, as WebKit has it — or off the container), clamped to the
+/// container's height. Both rects in screen coordinates.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn overlap(kb: Rect, container: Rect, screen: Rect) -> f64 {
+    if !is_docked(kb, screen) {
+        return 0.0;
+    }
+    let o = on_screen(kb, screen);
+    let across = o.max_x().min(container.max_x()) - o.x.max(container.x);
+    if !(across > 0.0) {
+        return 0.0;
+    }
+    let covered = container.max_y() - o.y.max(container.y);
+    if covered > 0.0 {
+        covered.min(container.h.max(0.0))
+    } else {
+        0.0
+    }
+}
+
+/// The web view's height: the container below the web view's top, less the overlap only for a
+/// SOFT keyboard (a hardware keyboard's bar is cleared by the page, `--pf-kb-cover`), at least 1.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn web_height(container_h: f64, web_top: f64, overlap: f64, soft: bool) -> f64 {
+    let h = container_h - web_top - if soft { overlap } else { 0.0 };
+    if h.is_finite() {
+        h.max(1.0)
+    } else {
+        1.0
+    }
+}
+
+/// The payload's phase from the keyboard's on-screen height before and after: a hide notification
+/// or nothing on screen is "hide"; something where there was nothing, "show"; else "change".
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn phase(prev_height: f64, next_height: f64, hiding: bool) -> &'static str {
+    if hiding || !(next_height > 0.0) {
+        "hide"
+    } else if !(prev_height > 0.0) {
+        "show"
+    } else {
+        "change"
+    }
+}
+
+/// The Darwin notify commands the debug harness accepts (design-p12 §4.7), exactly:
+/// `com.ryandiv.promptflow-mobile.spike.<cmd>` (`platform/ios.rs` `install_spike_notify`). Each but
+/// `kb-nudge`, which native code runs itself, becomes `spike://cmd {cmd}` for the page's harness
+/// (`src/spike/index.tsx`). A key would do, but a HID key event may switch the simulator into
+/// hardware-keyboard mode, which is the one thing the soft-keyboard check must not do.
+#[cfg_attr(any(not(target_os = "ios"), not(debug_assertions)), allow(dead_code))]
+pub const SPIKE_NOTIFY: &[&str] = &[
+    "dump",
+    "fold",
+    "unfold",
+    "stage-bottom",
+    "stage-prompt",
+    "stage-select",
+    "stage-note",
+    "stage-sheet",
+    "stage-nudge",
+    "control-input",
+    "blur",
+    "reset",
+    "remote-edit",
+    "kb-nudge",
+    "p4-enter",
+    "p4-backspace-empty",
+    "p4-tab",
+    "p4-alt-down",
+    "p4-cmd2",
+    "p4-drill",
+    "p4-back",
+    "p4-buttons",
+];
+
+/// The notification name prefix of every `SPIKE_NOTIFY` command.
+#[cfg_attr(any(not(target_os = "ios"), not(debug_assertions)), allow(dead_code))]
+pub const SPIKE_NOTIFY_PREFIX: &str = "com.ryandiv.promptflow-mobile.spike.";
+
+/// `kb-nudge`'s growth of the keyboard's frame, in pt (design-p12 §4.7): the frame grown by this
+/// with its BOTTOM kept, so it stays docked; the page's `stage-nudge` stages against the same value.
+#[cfg_attr(any(not(target_os = "ios"), not(debug_assertions)), allow(dead_code))]
+pub const KB_NUDGE_PT: f64 = 60.0;
+
+/// `kb-nudge`'s frame: `kb` grown by `KB_NUDGE_PT` upward, its bottom kept.
+#[cfg_attr(any(not(target_os = "ios"), not(debug_assertions)), allow(dead_code))]
+pub fn nudged(kb: Rect) -> Rect {
+    Rect { x: kb.x, y: kb.y - KB_NUDGE_PT, w: kb.w, h: kb.h + KB_NUDGE_PT }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The iPad Pro 13-inch (M5) in points, portrait.
+    const SCREEN: Rect = Rect { x: 0.0, y: 0.0, w: 1032.0, h: 1376.0 };
+    const FULL: Rect = SCREEN;
+    /// A docked soft keyboard, 400 pt, full width.
+    const KB: Rect = Rect { x: 0.0, y: 976.0, w: 1032.0, h: 400.0 };
+
+    #[test]
+    fn a_full_width_bottom_keyboard_over_a_full_screen_window_is_docked_soft_and_covers_its_height() {
+        assert!(is_docked(KB, SCREEN));
+        assert!(is_soft(KB, SCREEN));
+        assert_eq!(on_screen(KB, SCREEN).h, 400.0);
+        assert_eq!(overlap(KB, FULL, SCREEN), 400.0);
+        assert_eq!(web_height(FULL.h, 0.0, overlap(KB, FULL, SCREEN), true), 976.0);
+    }
+
+    #[test]
+    fn a_floating_keyboard_is_not_docked_and_covers_nothing() {
+        let floating = Rect { x: 300.0, y: 700.0, w: 320.0, h: 260.0 };
+        assert!(!is_docked(floating, SCREEN));
+        assert!(!is_soft(floating, SCREEN));
+        assert_eq!(overlap(floating, FULL, SCREEN), 0.0);
+        // A full-width frame lifted off the bottom (a keyboard moved up at the same height) is not
+        // docked either — which is why `kb-nudge` GROWS the frame instead.
+        let lifted = Rect { y: KB.y - 60.0, ..KB };
+        assert!(!is_docked(lifted, SCREEN));
+        assert!(is_docked(nudged(KB), SCREEN));
+        assert_eq!(nudged(KB), Rect { x: 0.0, y: 916.0, w: 1032.0, h: 460.0 });
+    }
+
+    #[test]
+    fn a_hiding_frame_below_the_screen_is_empty_on_screen_and_hides() {
+        let gone = Rect { x: 0.0, y: 1376.0, w: 1032.0, h: 400.0 };
+        let o = on_screen(gone, SCREEN);
+        assert_eq!((o.w, o.h), (0.0, 0.0));
+        assert!(!is_docked(gone, SCREEN));
+        assert_eq!(overlap(gone, FULL, SCREEN), 0.0);
+        assert_eq!(phase(400.0, o.h, false), "hide");
+        assert_eq!(web_height(FULL.h, 0.0, 0.0, false), FULL.h);
+    }
+
+    #[test]
+    fn a_46_pt_docked_bar_is_docked_but_not_soft_and_never_resizes() {
+        let bar = Rect { x: 0.0, y: 1330.0, w: 1032.0, h: 46.0 };
+        assert!(is_docked(bar, SCREEN));
+        assert!(!is_soft(bar, SCREEN));
+        let o = overlap(bar, FULL, SCREEN);
+        assert_eq!(o, 46.0, "the bar still covers the container — the page's --pf-kb-cover");
+        assert_eq!(web_height(FULL.h, 0.0, o, is_soft(bar, SCREEN)), FULL.h, "the full container");
+        // The floor, exactly.
+        let at = |h: f64| Rect { x: 0.0, y: 1376.0 - h, w: 1032.0, h };
+        assert!(!is_soft(at(119.0), SCREEN));
+        assert!(is_soft(at(120.0), SCREEN));
+    }
+
+    #[test]
+    fn the_docked_tolerances_hold_at_their_edges() {
+        let up = |d: f64| Rect { y: KB.y - d, ..KB };
+        assert!(is_docked(up(2.0), SCREEN), "2 pt above the bottom is docked");
+        assert!(!is_docked(up(2.5), SCREEN), "2.5 pt is not");
+        let narrow = |w: f64| Rect { w, ..KB };
+        assert!(is_docked(narrow(1032.0 * 0.95), SCREEN));
+        assert!(!is_docked(narrow(1032.0 * 0.94), SCREEN));
+        // A frame wider than the screen (iOS 26's glass keyboard overhangs) is clipped first.
+        assert!(is_docked(Rect { x: -8.0, y: 976.0, w: 1048.0, h: 408.0 }, SCREEN));
+    }
+
+    /// The conversion's effect (M12.3): a Stage Manager window whose SCREEN origin is (200, 150),
+    /// 600 × 900 — its bottom at 1050 — under a 400 pt keyboard whose top is at 976: the keyboard
+    /// covers its bottom 74 pt. Passed at its own origin (0, 0), as a container's bounds are, the
+    /// same window's bottom reads 900, above the keyboard, and the answer is wrong.
+    #[test]
+    fn a_stage_manager_window_is_judged_in_screen_space() {
+        let win = Rect { x: 200.0, y: 150.0, w: 600.0, h: 900.0 };
+        assert!(is_soft(KB, SCREEN));
+        assert_eq!(overlap(KB, win, SCREEN), 74.0);
+        assert_eq!(web_height(win.h, 0.0, overlap(KB, win, SCREEN), true), 826.0);
+        let unconverted = Rect { x: 0.0, y: 0.0, ..win };
+        assert_ne!(overlap(KB, unconverted, SCREEN), 74.0, "the container must be in screen coordinates");
+        assert_eq!(overlap(KB, unconverted, SCREEN), 0.0);
+    }
+
+    #[test]
+    fn a_tiled_half_width_window_under_a_screen_wide_keyboard_is_docked_soft_and_covered_in_part() {
+        let left = Rect { x: 0.0, y: 0.0, w: 512.0, h: 1376.0 };
+        let right = Rect { x: 520.0, y: 0.0, w: 512.0, h: 1376.0 };
+        assert!(is_docked(KB, SCREEN), "docked is judged against the screen, never the container");
+        assert!(is_soft(KB, SCREEN));
+        assert_eq!(overlap(KB, left, SCREEN), 400.0);
+        assert_eq!(overlap(KB, right, SCREEN), 400.0);
+        // A window tiled to the top half ends at 688, above the keyboard's top (976): none.
+        let top_half = Rect { x: 0.0, y: 0.0, w: 1032.0, h: 688.0 };
+        assert_eq!(overlap(KB, top_half, SCREEN), 0.0);
+    }
+
+    #[test]
+    fn a_window_wholly_above_the_keyboard_is_soft_with_no_overlap_and_keeps_its_height() {
+        let above = Rect { x: 100.0, y: 100.0, w: 700.0, h: 800.0 };
+        assert!(is_soft(KB, SCREEN), "it still gets the toolbar");
+        assert_eq!(overlap(KB, above, SCREEN), 0.0);
+        assert_eq!(web_height(above.h, 0.0, 0.0, true), above.h);
+    }
+
+    #[test]
+    fn an_overlap_larger_than_the_container_is_clamped_and_the_web_view_never_goes_below_1() {
+        let low = Rect { x: 0.0, y: 1100.0, w: 1032.0, h: 200.0 };
+        assert_eq!(overlap(KB, low, SCREEN), 200.0, "clamped to the container's height");
+        assert_eq!(web_height(low.h, 0.0, overlap(KB, low, SCREEN), true), 1.0);
+        assert_eq!(web_height(100.0, 0.0, 500.0, true), 1.0);
+        assert_eq!(web_height(100.0, 20.0, 0.0, false), 80.0, "less the web view's top");
+        assert_eq!(web_height(f64::NAN, 0.0, 0.0, false), 1.0);
+    }
+
+    #[test]
+    fn the_phase_runs_show_change_hide() {
+        assert_eq!(phase(0.0, 400.0, false), "show");
+        assert_eq!(phase(400.0, 460.0, false), "change");
+        assert_eq!(phase(460.0, 400.0, false), "change");
+        assert_eq!(phase(400.0, 0.0, false), "hide");
+        assert_eq!(phase(400.0, 400.0, true), "hide", "a WillHide is a hide whatever the frame");
+        assert_eq!(phase(0.0, 46.0, false), "show", "a hardware keyboard's bar shows too");
+    }
+
+    #[test]
+    fn the_payload_serializes_to_the_pinned_literal() {
+        let p = KeyboardPayload { phase: "show", overlap: 400.0, height: 400.0, duration: 250.0, curve: 7, docked: true, local: true, seq: 1 };
+        assert_eq!(
+            serde_json::to_string(&p).unwrap(),
+            r#"{"phase":"show","overlap":400.0,"height":400.0,"duration":250.0,"curve":7,"docked":true,"local":true,"seq":1}"#
+        );
+        assert_eq!(KEYBOARD_EVENT, "input://keyboard");
+    }
+
+    #[test]
+    fn spike_notify_is_exactly_the_harness_list() {
+        assert_eq!(
+            SPIKE_NOTIFY,
+            &[
+                "dump", "fold", "unfold", "stage-bottom", "stage-prompt", "stage-select", "stage-note", "stage-sheet",
+                "stage-nudge", "control-input", "blur", "reset", "remote-edit", "kb-nudge", "p4-enter",
+                "p4-backspace-empty", "p4-tab", "p4-alt-down", "p4-cmd2", "p4-drill", "p4-back", "p4-buttons",
+            ]
+        );
+        assert_eq!(SPIKE_NOTIFY_PREFIX, "com.ryandiv.promptflow-mobile.spike.");
+        for c in SPIKE_NOTIFY {
+            assert!(c.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'), "{c}: a plain name");
+        }
+    }
+
+    /// The page's harness answers every command native code hands it (all but `kb-nudge`, which
+    /// native code runs itself), and stages `stage-nudge` against the same nudge.
+    #[test]
+    fn the_page_harness_handles_every_notify_command_and_the_same_nudge() {
+        let page = include_str!("../../src/spike/index.tsx");
+        assert!(page.contains(&format!("const KB_NUDGE_PT = {};", KB_NUDGE_PT as i64)), "index.tsx stages against KB_NUDGE_PT");
+        for c in SPIKE_NOTIFY.iter().filter(|c| **c != "kb-nudge") {
+            assert!(page.contains(&format!("case \"{c}\":")), "the page's harness has no branch for {c}");
+        }
+        assert!(!page.contains("case \"kb-nudge\":"), "kb-nudge is native code's own");
+    }
+}

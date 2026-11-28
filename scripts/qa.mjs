@@ -415,6 +415,12 @@ function tauriStub(snapshot) {
       // The iPadOS window controls' footprint over the page (mobile Phase 2.4,
       // `platform::ios::window_chrome_insets`): none, unless a page arms `__PF_QA_WC`.
       if (cmd === "window_chrome_insets") return window.__PF_QA_WC ?? { left: 0, top_overlap: 0, raw: [0, 0, 0, 0] };
+      // A section's own answer for a command it names (Phase 12's section 22: `merge_into_prompt`
+      // answered with the folded head, as the store answers it), else the catch-all below.
+      if (typeof window.__PF_QA_ANSWER === "function") {
+        const a = window.__PF_QA_ANSWER(cmd, args);
+        if (a !== undefined) return a;
+      }
       return { newNode: null, expand: [], moved: false };
     },
   };
@@ -12087,6 +12093,224 @@ const touch = await (async () => {
 })();
 const touchChecks = touch.checks;
 
+// ---- 22. Touch, part 2 (Phase 12): the soft keyboard ----------------------------------------
+// design-p12 §6.3. Its own tree, SNAPSHOT_P12: the S1 rows at the top (a COLLAPSED parent, then
+// three sibling bullets, a prompt and one more bullet) and, LAST in the outline, the `p12` root
+// with its forty children `p12-0` … `p12-39` (the soft-keyboard checks' bottom rows). Its pages:
+// `dp`, the desktop control page, and `kp`, the mobile shell WITH a touchscreen (Phase 11's
+// `hasTouch` option of `shellPage`; the spec's `{touch: true}`). Each Phase 12 commit adds its own
+// checks here; what holds on the code before Phase 12 lands first (22a, C1): S1 — the selection
+// keys' invokes, arguments, selection and caret after, pinned BEFORE C6 extracts them into
+// controller.ts — U1, the TopBar's buttons on both pages, and U7a, the two narrow TopBar stagings
+// U7 will rely on, seen green on the old code. The section's stub answers `merge_into_prompt` with
+// its head (`__PF_QA_ANSWER`) and stages the fold's delta, section 8's pattern, so a fold's `.then`
+// runs as in the app.
+const kbd = await (async () => {
+  const checks = [];
+  const log = {};
+  const P12_NODES = [
+    node("s1-prev", null, 0, "S1 previous sibling", "bulletPoint"),
+    node("s1-prev-a", "s1-prev", 0, "S1 previous child", "bulletPoint"),
+    node("s1-a", null, 1024, "S1 row A", "bulletPoint"),
+    node("s1-b", null, 2048, "S1 row B", "bulletPoint"),
+    node("s1-c", null, 3072, "S1 row C", "bulletPoint"),
+    node("s1-d", null, 4096, "S1 a prompt", "promptDraft"),
+    node("s1-e", null, 5120, "S1 row E", "bulletPoint"),
+    node("p12", null, 6144, "p12", "bulletPoint"),
+    ...Array.from({ length: 40 }, (_, i) => node(`p12-${i}`, "p12", i * 1024, `p12-${i}`, "bulletPoint")),
+  ];
+  const SNAPSHOT_P12 = { rev: 1, nodes: P12_NODES, canUndo: false, canRedo: false };
+  /** Every section-22 page's init: the clipboard recorded, `merge_into_prompt` answered with its
+   * head (the first id), and each invoke's window state at the moment it is sent (`__PF_QA_AT`):
+   * the collapsed set and the held-visible set, read from the app's own module. */
+  const KB_INIT = () => {
+    window.__PF_QA_CLIP = [];
+    const clip = { writeText: (text) => (window.__PF_QA_CLIP.push({ text, inClick: window.event?.type === "click" }), Promise.resolve()) };
+    Object.defineProperty(navigator, "clipboard", { value: clip, configurable: true });
+    window.__PF_QA_ANSWER = (cmd, args) => (cmd === "merge_into_prompt" ? { newNode: args.ids[0], expand: [], moved: false } : undefined);
+    window.__PF_QA_AT = [];
+  };
+  const kbPage = async ({ mobile = false, width = 1100, height = 760, init = () => {} } = {}) => {
+    let pg;
+    if (mobile) {
+      pg = await shellPage(SNAPSHOT_P12, { width, height, hasTouch: true, init: () => {} });
+    } else {
+      pg = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark" });
+      pg.on("pageerror", (e) => errors.push(String(e)));
+      pg.on("console", (m) => {
+        if (m.type() === "error") errors.push(m.text());
+      });
+      await pg.addInitScript(tauriStub, SNAPSHOT_P12);
+      await pg.goto(URL_, { waitUntil: "domcontentloaded" });
+      await pg.waitForSelector(".node-row", { timeout: 15000 });
+    }
+    await pg.evaluate(KB_INIT);
+    await pg.evaluate(init);
+    // Each invoke's window state as it is SENT (the app's own module instance, Vite's dev server).
+    await pg.evaluate(async () => {
+      const { useWindowState } = await import("/src/state/windowState.ts");
+      const inv = window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke = (cmd, args, o) => {
+        const s = useWindowState.getState();
+        window.__PF_QA_AT.push({ cmd, collapsed: [...s.collapsed], keepVisible: [...s.keepVisible] });
+        return inv(cmd, args, o);
+      };
+    });
+    await pg.waitForTimeout(200);
+    return pg;
+  };
+  const frames2 = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const rowText = (pg, id) => pg.locator(`.node-row[data-node-id="${id}"] .node-text-wrap`).first();
+  /** Sweep from `from`'s text across to `to`'s row with the mouse and LEAVE the selection live. */
+  const sweep = async (pg, from, to) => {
+    await pg.keyboard.press("Escape");
+    const a = await rowText(pg, from).boundingBox();
+    const z = await pg.locator(`.node-row[data-node-id="${to}"]`).first().boundingBox();
+    await pg.mouse.move(a.x + 8, a.y + a.height / 2);
+    await pg.mouse.down();
+    await pg.mouse.move(z.x + 160, z.y + z.height / 2, { steps: 8 });
+    await pg.waitForTimeout(60);
+    await pg.mouse.up();
+    await pg.waitForTimeout(80);
+    return pg.evaluate(() => [...document.querySelectorAll(".node-row.selected")].map((r) => r.dataset.nodeId));
+  };
+  /** A key over the live selection: the invoke(s) it sent, the selection and the focus after. */
+  const press = async (pg, key) => {
+    const n = await pg.evaluate(() => window.__PF_QA_CALLS.length);
+    await pg.keyboard.press(key);
+    await pg.waitForTimeout(220);
+    return pg.evaluate(async (n) => {
+      const { useWindowState } = await import("/src/state/windowState.ts");
+      const s = useWindowState.getState();
+      return {
+        calls: window.__PF_QA_CALLS.slice(n).filter((c) => !c.cmd.startsWith("plugin:") && c.cmd !== "log_msg"),
+        at: window.__PF_QA_AT.slice(-4),
+        selected: [...document.querySelectorAll(".node-row.selected")].map((r) => r.dataset.nodeId),
+        focusId: s.focusId,
+        caret: s.caretIntent ?? null,
+        clip: window.__PF_QA_CLIP.slice(-1)[0] ?? null,
+      };
+    }, n);
+  };
+  const ABC = ["s1-a", "s1-b", "s1-c"];
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  // ---- 22a · S1 (desktop): the selection keys, pinned on the OLD code before C6 extracts them ----
+  const dp = await kbPage();
+  const s1 = {};
+  s1.swept = await sweep(dp, "s1-a", "s1-c");
+  s1.tab = await press(dp, "Tab");
+  await sweep(dp, "s1-a", "s1-c");
+  s1.shiftTab = await press(dp, "Shift+Tab");
+  await sweep(dp, "s1-a", "s1-c");
+  s1.cmdEnter = await press(dp, "Meta+Enter");
+  await sweep(dp, "s1-a", "s1-c");
+  s1.cmdB = await press(dp, "Meta+b");
+  await sweep(dp, "s1-a", "s1-c");
+  s1.cmdC = await press(dp, "Meta+c");
+  await sweep(dp, "s1-a", "s1-c");
+  s1.backspace = await press(dp, "Backspace");
+  await dp.keyboard.press("Escape");
+  await sweep(dp, "s1-a", "s1-c");
+  s1.fold = await press(dp, "Meta+3");
+  // …and the fold's delta as the store sends it (the head a prompt holding the block's lines, the
+  // other members gone), so the page carries on from the state the app would be in.
+  const head = P12_NODES.find((n) => n.id === "s1-a");
+  await dp.evaluate((h) => window.__PF_QA_DELTA([{ type: "upsert", node: h }, { type: "delete", id: "s1-b" }, { type: "delete", id: "s1-c" }]), { ...head, kind: "promptDraft", text: "- S1 row A\n- S1 row B\n- S1 row C" });
+  await dp.waitForTimeout(700);
+  // The outline's rows as the model has them (a leaving row's DOM lingers through its animation).
+  s1.folded = await dp.evaluate(async () => ({ rows: (await import("/src/state/controller.ts")).visibleRows().filter((r) => r.kind === "node" && r.nodeId.startsWith("s1-")).map((r) => r.nodeId) }));
+  log.s1 = s1;
+  const sel = (r) => same(r.selected, ABC);
+  checks.push(["22a S1 (desktop): a mouse sweep selects the three sibling rows", same(s1.swept, ABC)]);
+  checks.push(["22a S1: Tab over the block — ONE indent_block {ids: [A, B, C], hideCompleted: false}, the selection kept, nothing focused", s1.tab.calls.length === 1 && s1.tab.calls[0].cmd === "indent_block" && same(s1.tab.calls[0].args, { ids: ABC, hideCompleted: false }) && sel(s1.tab) && s1.tab.focusId === null]);
+  checks.push(["22a S1: ⇧Tab — ONE outdent_block {ids}, kept, nothing focused", s1.shiftTab.calls.length === 1 && s1.shiftTab.calls[0].cmd === "outdent_block" && same(s1.shiftTab.calls[0].args, { ids: ABC }) && sel(s1.shiftTab) && s1.shiftTab.focusId === null]);
+  checks.push(["22a S1: ⌘Enter — ONE toggle_completed_block {ids}, kept", s1.cmdEnter.calls.length === 1 && s1.cmdEnter.calls[0].cmd === "toggle_completed_block" && same(s1.cmdEnter.calls[0].args, { ids: ABC }) && sel(s1.cmdEnter) && s1.cmdEnter.focusId === null]);
+  checks.push(["22a S1: ⌘B — ONE toggle_bold_block {ids}, kept", s1.cmdB.calls.length === 1 && s1.cmdB.calls[0].cmd === "toggle_bold_block" && same(s1.cmdB.calls[0].args, { ids: ABC }) && sel(s1.cmdB) && s1.cmdB.focusId === null]);
+  checks.push(["22a S1: ⌘C — no invoke, the block's lines on the clipboard, kept", s1.cmdC.calls.length === 0 && s1.cmdC.clip?.text === "- S1 row A\n- S1 row B\n- S1 row C" && sel(s1.cmdC)]);
+  checks.push(["22a S1: ⌫ — ONE delete_block {ids}, the selection cleared, the caret at the END of the row above (the previous sibling's child, the row on screen above the block)", s1.backspace.calls.length === 1 && s1.backspace.calls[0].cmd === "delete_block" && same(s1.backspace.calls[0].args, { ids: ABC }) && s1.backspace.selected.length === 0 && s1.backspace.focusId === "s1-prev-a" && s1.backspace.caret?.type === "end"]);
+  checks.push(["22a S1: ⌘3 over three bullets — ONE merge_into_prompt {ids}, cleared, the caret at the END of the folded head (the stub's newNode); its delta leaves the head and the rows around it", s1.fold.calls.length === 1 && s1.fold.calls[0].cmd === "merge_into_prompt" && same(s1.fold.calls[0].args, { ids: ABC }) && s1.fold.selected.length === 0 && s1.fold.focusId === "s1-a" && s1.fold.caret?.type === "end" && same(s1.folded.rows, ["s1-prev", "s1-prev-a", "s1-a", "s1-d", "s1-e"])]);
+  await dp.close();
+
+  // With hide-completed ON: Tab expands a COLLAPSED destination BEFORE the invoke; ⌘Enter holds the
+  // block's open members visible; ⌘3 over a range holding a prompt, and over ONE member, converts.
+  const dh = await kbPage();
+  await dh.evaluate(async () => {
+    const { useWindowState } = await import("/src/state/windowState.ts");
+    useWindowState.getState().setHideCompleted(true);
+    useWindowState.getState().setCollapsed("s1-prev", true);
+  });
+  await dh.waitForTimeout(300);
+  const s1h = {};
+  s1h.collapsedBefore = await dh.evaluate(async () => [...(await import("/src/state/windowState.ts")).useWindowState.getState().collapsed]);
+  await sweep(dh, "s1-a", "s1-c");
+  s1h.tab = await press(dh, "Tab");
+  await sweep(dh, "s1-a", "s1-c");
+  s1h.cmdEnter = await press(dh, "Meta+Enter");
+  await sweep(dh, "s1-b", "s1-d");
+  s1h.withPrompt = await press(dh, "Meta+3");
+  await dh.keyboard.press("Escape");
+  await dh.evaluate(async () => {
+    const { useSelection } = await import("/src/state/selection.ts");
+    useSelection.getState().start("s1-e", "s1-e");
+  });
+  await frames2(dh);
+  s1h.one = await press(dh, "Meta+3");
+  log.s1h = s1h;
+  const atOf = (r, cmd) => r.at.find((a) => a.cmd === cmd);
+  checks.push(["22a S1 (hide-completed): Tab on a block whose previous sibling is COLLAPSED — indent_block {ids, hideCompleted: true}, and the sibling is out of the collapsed set BEFORE the invoke is sent", s1h.collapsedBefore.includes("s1-prev") && s1h.tab.calls.some((c) => c.cmd === "indent_block" && same(c.args, { ids: ABC, hideCompleted: true })) && !!atOf(s1h.tab, "indent_block") && !atOf(s1h.tab, "indent_block").collapsed.includes("s1-prev")]);
+  checks.push(["22a S1 (hide-completed): ⌘Enter — toggle_completed_block {ids}, and the block's open members are held visible when it is sent", s1h.cmdEnter.calls.some((c) => c.cmd === "toggle_completed_block" && same(c.args, { ids: ABC })) && !!atOf(s1h.cmdEnter, "toggle_completed_block") && ABC.every((id) => atOf(s1h.cmdEnter, "toggle_completed_block").keepVisible.includes(id))]);
+  checks.push(["22a S1: ⌘3 over a range holding a prompt — set_kind_block {ids: [B, C, D], kind: promptDraft}, no fold", s1h.withPrompt.calls.length === 1 && s1h.withPrompt.calls[0].cmd === "set_kind_block" && same(s1h.withPrompt.calls[0].args, { ids: ["s1-b", "s1-c", "s1-d"], kind: "promptDraft" })]);
+  checks.push(["22a S1: ⌘3 over ONE member — set_kind_block {ids: [E], kind: promptDraft}, no fold", s1h.one.calls.length === 1 && s1h.one.calls[0].cmd === "set_kind_block" && same(s1h.one.calls[0].args, { ids: ["s1-e"], kind: "promptDraft" })]);
+  await dh.close();
+
+  // ---- 22a · U1: the TopBar's buttons, desktop and mobile (C5 adds exactly Undo and Redo on mobile)
+  // Each shown button by its label (else its title); the sync indicator, whose label follows the
+  // sync state, as "sync".
+  const U1_DESKTOP = ["Back", "Forward", "Focus sidebar", "Hide completed", "Templates", "Settings"];
+  const U1_MOBILE = ["Back", "Forward", "Focus pane", "Hide completed", "Templates", "sync", "Settings"];
+  const barButtons = (pg) =>
+    pg.evaluate(() =>
+      [...document.querySelectorAll(".topbar button")]
+        .filter((b) => getComputedStyle(b).display !== "none")
+        .map((b) => (b.classList.contains("sync-indicator") ? "sync" : (b.getAttribute("aria-label") ?? b.getAttribute("title") ?? b.textContent.trim()))),
+    );
+  const du = await kbPage();
+  const kp = await kbPage({ mobile: true, width: 1024, height: 1366 });
+  const u1 = { desktop: await barButtons(du), mobile: await barButtons(kp) };
+  log.u1 = u1;
+  checks.push([`22a U1: the TopBar's buttons on the desktop page are today's ${JSON.stringify(U1_DESKTOP)}`, same(u1.desktop, U1_DESKTOP)]);
+  checks.push([`22a U1: the TopBar's buttons on the mobile page are today's ${JSON.stringify(U1_MOBILE)}`, same(u1.mobile, U1_MOBILE)]);
+  await du.close();
+  await kp.close();
+
+  // ---- 22a · U7a: U7's two narrow stagings on the OLD code — 375 × 812 with the window controls
+  // measured (72) and DRILLED, and 320 wide UNDRILLED: no TopBar control leaves the window. (320
+  // DRILLED needs 334 px today, Phase 2's pre-existing limit — Phase 13's — and is not staged.)
+  const WC = () => {
+    window.__PF_QA_WC = { left: 72, top_overlap: 20, raw: [0, 24, 72, 44] };
+  };
+  const narrow = async (width, height, drilled) => {
+    const pg = await shellPage(SNAPSHOT_P12, { width, height, init: WC });
+    await pg.waitForTimeout(250);
+    if (drilled) {
+      await pg.evaluate(async () => (await import("/src/state/windowState.ts")).useWindowState.getState().drillIn("p12"));
+      await pg.waitForTimeout(300);
+    }
+    const look = await swLook(pg);
+    await pg.screenshot({ path: `${OUT}/kb-u7a-${width}x${height}${drilled ? "-drilled" : ""}.png` });
+    await pg.close();
+    return look;
+  };
+  const u7a = { d375: await narrow(375, 812, true), u320: await narrow(320, 812, false) };
+  log.u7a = { d375: { iw: u7a.d375.iw, pad: u7a.d375.bar.padLeft, controls: u7a.d375.controls.length, right: u7a.d375.right }, u320: { iw: u7a.u320.iw, pad: u7a.u320.bar.padLeft, controls: u7a.u320.controls.length, right: u7a.u320.right } };
+  checks.push(["22a U7a (old code): 375 × 812 DRILLED with the window controls (72) — the TopBar's left inset is 72 and no control leaves the window", u7a.d375.bar.padLeft === "72px" && u7a.d375.controls.length > 0 && u7a.d375.controls.every((c) => swInside(c, u7a.d375.iw)) && u7a.d375.scrollW <= u7a.d375.iw]);
+  checks.push(["22a U7a (old code): 320 wide UNDRILLED with the window controls (72) — no control leaves the window", u7a.u320.bar.padLeft === "72px" && u7a.u320.controls.length > 0 && u7a.u320.controls.every((c) => swInside(c, u7a.u320.iw)) && u7a.u320.scrollW <= u7a.u320.iw]);
+
+  return { checks, log };
+})();
+const kbdChecks = kbd.checks;
+
 // ---- Report ------------------------------------------------------------------
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
 const distinct = (xs) => new Set(xs.filter((v) => v != null)).size;
@@ -12322,6 +12546,7 @@ const checks = [
   ...styleChecks,
   ...editTruthChecks,
   ...touchChecks,
+  ...kbdChecks,
   ["no page errors", errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -12382,6 +12607,7 @@ console.log("style   :", JSON.stringify(styleRuns));
 console.log("fixtures:", JSON.stringify(fixtureRuns.filter((r) => !r.ok)), `${fixtureRuns.filter((r) => r.ok).length}/${fixtureRuns.length} ok`);
 console.log("truth   :", JSON.stringify({ held: truthHeld, broken: truthBroken.slice(0, 3), uncompared: truthUncompared }));
 console.log("touch   :", JSON.stringify(touch.log));
+console.log("kbd     :", JSON.stringify(kbd.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;
