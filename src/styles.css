@@ -1541,7 +1541,12 @@ body {
 }
 
 /* Equal padding on all four sides (Phase 11, design-p11 Q9 — the house rule; it was 4px 10px, which
-   read as squashed): on the Mac and on a finger's drag alike. */
+   read as squashed): on the Mac and on a finger's drag alike. The element also carries the SPARC
+   Design System's `.text-trim` (OutlineView), so its line box is the label's cap band and the 10 px
+   IS the visible gap: untrimmed, `line-height: normal` added ~4 px of leading above the cap and
+   below the baseline (14 px of ink gap there against 11.5 at the sides — Phase 11 review R1). The
+   overflow clip is the padding edge, so descenders still show inside the 10 px. 30.5 px tall at its
+   12 px text (25 before Phase 11; 37 with the padding alone). */
 .drag-ghost {
   position: fixed;
   z-index: 60;

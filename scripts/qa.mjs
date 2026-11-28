@@ -18,6 +18,7 @@ import { createRequire } from "node:module";
 import { existsSync, mkdirSync } from "node:fs";
 import { readFileSync, writeFileSync } from "node:fs";
 import { execSync } from "node:child_process";
+import { inflateSync } from "node:zlib";
 
 /** Playwright is deliberately NOT a project dependency, so it is resolved from wherever
  * it happens to live. The npx cache can hold SEVERAL copies of different versions, each
@@ -9320,7 +9321,8 @@ const touch = await (async () => {
    * was lost), `compat` (mousedown, mouseup, click at the NODE at the touch's last point — `always`,
    * or `ifNotPrevented`: only if the touchend was not prevented), `key` (a real key press),
    * `freeze` / `thaw` (the frame hold, so a step can land between a claim's timer task and its
-   * frame), `eval` (page code at that moment: a second finger, a store delta, a stray event). Touch
+   * frame), `eval` (page code at that moment: a second finger, a store delta, a stray event), `node`
+   * (Node-side code at that moment, after two rAFs — a screenshot of what the finger shows). Touch
    * events always go to the NODE, even detached; pointer events go to a capture host
    * that holds the pointer (never in qa: a synthetic id throws), else to the node while it is
    * connected, else (`route: "live"`) to `elementFromPoint` or `<html>`, or (`route: "origin"`) to
@@ -9369,6 +9371,12 @@ const touch = await (async () => {
       await pg.waitForTimeout(Math.max(0, t0 + s.t - Date.now()));
       if (s.do === "key") {
         await pg.keyboard.press(s.key);
+        continue;
+      }
+      // `node`: Node-side code at that moment, finger down (a screenshot of what the finger shows).
+      if (s.do === "node") {
+        await frames2(pg);
+        await s.fn();
         continue;
       }
       if (s.do === "probe") {
@@ -10863,9 +10871,98 @@ const touch = await (async () => {
   checks.push(["touch T31: …and loses it at every end: the up, a pointercancel, Escape, the orphan rule (nothing sent)", t31.every((r) => r.after.held === false) && t31Done.length === 0]);
   await lp2.close();
 
-  // ---- the drag ghost's equal padding (C6) ---------------------------------------------------------
+  // ---- the drag ghost's equal padding (C6), read as INK (review R1) ---------------------------------
   // T29 — mid-drag, the ghost's COMPUTED padding is 10 px on all four sides, on the desktop page (a
-  // mouse drag) and on the touch page (a finger's lift) alike (design-p11 Q9; the house rule).
+  // mouse drag) and on the touch page (a finger's lift) alike (design-p11 Q9; the house rule) — and,
+  // because Ryan reads the ink and not the box, its INK sits that padding (and the 1 px border) from
+  // the ghost's edge on every side: its label is trimmed to the cap band (the SPARC Design System's
+  // `.text-trim`). Untrimmed, `line-height: normal` put 14 px above the cap and below the baseline
+  // against 11.5 at the sides (the reviewers' measure); `line-height: 1` alone still leaves 13.
+  /** A screenshot PNG (8-bit RGB or RGBA, non-interlaced — Playwright's) to its luminance per pixel. */
+  const pngLuma = (buf) => {
+    let o = 8, w = 0, h = 0, ct = 0;
+    const idat = [];
+    while (o < buf.length) {
+      const len = buf.readUInt32BE(o);
+      const type = buf.toString("ascii", o + 4, o + 8);
+      const data = buf.subarray(o + 8, o + 8 + len);
+      if (type === "IHDR") {
+        [w, h, ct] = [data.readUInt32BE(0), data.readUInt32BE(4), data[9]];
+        if (data[8] !== 8 || data[12] !== 0) throw new Error("pngLuma: not an 8-bit non-interlaced PNG");
+      } else if (type === "IDAT") idat.push(data);
+      else if (type === "IEND") break;
+      o += 12 + len;
+    }
+    const bpp = ct === 6 ? 4 : ct === 2 ? 3 : 0;
+    if (!bpp) throw new Error(`pngLuma: colour type ${ct}`);
+    const raw = inflateSync(Buffer.concat(idat));
+    const stride = w * bpp;
+    const lum = new Float64Array(w * h);
+    let prev = Buffer.alloc(stride);
+    for (let y = 0; y < h; y++) {
+      const f = raw[y * (stride + 1)];
+      const line = Buffer.from(raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)));
+      for (let i = 0; i < stride; i++) {
+        const a = i >= bpp ? line[i - bpp] : 0, up = prev[i], c = i >= bpp ? prev[i - bpp] : 0;
+        let q = 0;
+        if (f === 1) q = a;
+        else if (f === 2) q = up;
+        else if (f === 3) q = (a + up) >> 1;
+        else if (f === 4) {
+          const pp = a + up - c, pa = Math.abs(pp - a), pb = Math.abs(pp - up), pc = Math.abs(pp - c);
+          q = pa <= pb && pa <= pc ? a : pb <= pc ? up : c;
+        }
+        line[i] = (line[i] + q) & 255;
+      }
+      for (let x = 0; x < w; x++) lum[y * w + x] = 0.2126 * line[x * bpp] + 0.7152 * line[x * bpp + 1] + 0.0722 * line[x * bpp + 2];
+      prev = line;
+    }
+    return { w, h, lum };
+  };
+  /** The live drag ghost's INK gaps (CSS px from its border box's edge, DPR 2): a screenshot of it,
+   * ink = luminance 40 over the fill's median, read clear of the 1 px border and the rounded corners;
+   * `top` is the first inked row (the cap or an ascender), `bottom` the BASELINE — the lowest row
+   * with at least a quarter of the busiest row's ink (a descender's stem is a few columns, the glyph
+   * bodies' feet are many) — and `left` / `right` the outermost inked columns. Null with no ghost. */
+  const ghostInk = async (pg) => {
+    const r = await pg.evaluate(() => {
+      const g = document.querySelector(".drag-ghost");
+      if (!g) return null;
+      const b = g.getBoundingClientRect();
+      const cs = getComputedStyle(g);
+      return { x: b.left, y: b.top, w: b.width, h: b.height, radius: parseFloat(cs.borderTopLeftRadius) || 0, border: parseFloat(cs.borderTopWidth) || 0 };
+    });
+    if (!r) return null;
+    const dpr = 2;
+    const cx = Math.floor(r.x), cy = Math.floor(r.y);
+    const img = pngLuma(await pg.screenshot({ clip: { x: cx, y: cy, width: Math.ceil(r.x + r.w) - cx, height: Math.ceil(r.y + r.h) - cy } }));
+    const L = (r.x - cx) * dpr, T = (r.y - cy) * dpr, R = L + r.w * dpr, B = T + r.h * dpr;
+    const inset = Math.ceil((r.border + 1) * dpr), corner = Math.ceil((r.radius + 1) * dpr);
+    const lum = (x, y) => img.lum[y * img.w + x];
+    const inner = [];
+    for (let y = Math.ceil(T) + inset; y < Math.floor(B) - inset; y++) for (let x = Math.ceil(L) + inset; x < Math.floor(R) - inset; x++) inner.push(lum(x, y));
+    inner.sort((a, c) => a - c);
+    const fill = inner[Math.floor(inner.length / 2)];
+    const ink = (x, y) => lum(x, y) > fill + 40;
+    const rows = [];
+    for (let y = Math.ceil(T) + inset; y < Math.floor(B) - inset; y++) {
+      let n = 0;
+      for (let x = Math.ceil(L) + corner; x < Math.floor(R) - corner; x++) if (ink(x, y)) n++;
+      rows.push([y, n]);
+    }
+    const busiest = Math.max(0, ...rows.map(([, n]) => n));
+    const top = rows.find(([, n]) => n > 0)?.[0];
+    const base = [...rows].reverse().find(([, n]) => n > 0 && n >= busiest / 4)?.[0];
+    let left = null, right = null;
+    for (let x = Math.ceil(L) + inset; x < Math.floor(R) - inset; x++) {
+      let hit = false;
+      for (let y = Math.ceil(T) + corner; y < Math.floor(B) - corner && !hit; y++) hit = ink(x, y);
+      if (hit) [left, right] = [left ?? x, x];
+    }
+    if (top === undefined || base === undefined || left === null) return { h: r.h, gaps: null };
+    const px = (v) => Math.round((v / dpr) * 100) / 100;
+    return { h: Math.round(r.h * 100) / 100, gaps: { top: px(top - T), right: px(R - (right + 1)), bottom: px(B - (base + 1)), left: px(left - L) } };
+  };
   const PADS = `(() => { const g = document.querySelector(".drag-ghost"); if (!g) return null; const c = getComputedStyle(g); return [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft]; })()`;
   const dG = await centre(D.locator(".node-row", { hasText: "Prompt drafts" }).first().locator(".glyph-slot").first());
   await D.mouse.move(dG.x, dG.y);
@@ -10873,14 +10970,20 @@ const touch = await (async () => {
   await D.mouse.move(dG.x, dG.y + 40, { steps: 6 });
   await D.waitForTimeout(80);
   const t29D = await D.evaluate((e) => new Function(`return (${e});`)(), PADS);
+  const t29DInk = await ghostInk(D);
   await D.keyboard.press("Escape");
   await D.mouse.up();
   await D.waitForTimeout(120);
   await unfocus(tp);
-  const t29Tp = (await fingerHold(tp, t24G.x, t24G.y, [...heldMove(t24G, 30), { t: 700, do: "probe", probe: { pads: PADS } }, { t: 720, do: "key", key: "Escape" }, { t: 760, do: "up" }])).probes[700].pads;
-  log.t29 = { t29D, t29Tp };
+  let t29TpInk = null;
+  const t29Tp = (await fingerHold(tp, t24G.x, t24G.y, [...heldMove(t24G, 30), { t: 700, do: "probe", probe: { pads: PADS } }, { t: 710, do: "node", fn: async () => (t29TpInk = await ghostInk(tp)) }, { t: 1500, do: "key", key: "Escape" }, { t: 1540, do: "up" }])).probes[700].pads;
+  log.t29 = { t29D, t29Tp, t29DInk, t29TpInk };
   const ten = (p) => Array.isArray(p) && p.length === 4 && p.every((v) => v === "10px");
+  // Every side's ink within 1.25 px of the padding plus the border (11): what is left is a glyph's
+  // side bearing and an ascender's overshoot of the cap band — ink, not leading.
+  const evenInk = (k) => !!k?.gaps && Object.values(k.gaps).every((v) => Math.abs(v - 11) <= 1.25);
   checks.push(["touch T29: the drag ghost's computed padding is 10 px on all four sides mid-drag, on the desktop page and on the touch page", ten(t29D) && ten(t29Tp)]);
+  checks.push(["touch T29: …and it reads as equal INK — the label trimmed to its cap band, so the cap / baseline / left / right ink sits 11 ± 1.25 px (padding + border) from the ghost's edge, on the desktop page and on the touch page (review R1: untrimmed it was 14 above and below, 11.5 at the sides)", evenInk(t29DInk) && evenInk(t29TpInk)]);
 
   // ---- 11.3: hit cells, looks unchanged (C7) ------------------------------------------------------
   // In finger mode each control's invisible ::before CELL takes its row's band and the free room

@@ -71,9 +71,11 @@ function DragOverlay({ fontSize }: { fontSize: number }) {
         </div>
       )}
       {/* A finger's lift (Phase 11.2) puts the ghost above-right of the finger (its bottom edge 16 px
-          above it, `.drag-ghost.touch`), not under the fingertip; the desktop's is unchanged. */}
+          above it, `.drag-ghost.touch`), not under the fingertip; the desktop's is unchanged. Its
+          label is trimmed to its cap band (the SPARC Design System's `.text-trim`), so the ghost's
+          equal padding reads as equal ink (Phase 11 review R1). */}
       <div
-        className={"drag-ghost" + (touch ? " touch" : "")}
+        className={"drag-ghost text-trim" + (touch ? " touch" : "")}
         style={touch ? { left: pointerX + 14, top: pointerY - 16 } : { left: pointerX + 14, top: pointerY + 12 }}
       >
         {ghostText}
