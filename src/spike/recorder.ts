@@ -20,6 +20,7 @@ import { MATRIX, type MatrixRow } from "./matrix";
 import { bridgedVia, isNativePinchPayload } from "../lib/nativeInput";
 import { onNativePinch } from "../lib/api";
 import { caps } from "../lib/platform";
+import { onTouchTrace } from "../lib/touchPress";
 
 /** Modifier+code signature: the identity a key has whatever layout or Option rewrite
  * does to `e.key` (⌥⇧F types "Ï" on a Mac). */
@@ -209,6 +210,19 @@ export const TAP_TARGETS = [
   ".tpl-btn-danger",
   "[data-ask-confirm]",
   "[data-ask-cancel]",
+  // The Phase 11 check (`scripts/sim-touch-check.sh`): the outline's and the pane's finger
+  // targets — appended, so every earlier selector still wins where it matched before.
+  ".glyph-slot",
+  ".prompt-line-bullet",
+  ".chevron",
+  ".row-action-add",
+  '.row-action[aria-label="Zoom in"]',
+  ".add-child-btn",
+  ".focus-handle",
+  ".focus-index",
+  ".focus-stage",
+  ".focus-resize-handle",
+  '.topbar-left .bar-btn[title="Back"]',
 ] as const;
 
 function tapHit(t: EventTarget | null): string | null {
@@ -382,13 +396,47 @@ export function installRecorder() {
   // trackpad drag, a finger pan) is something a pass has to be able to see. And the compat
   // mouse events, which is how a press no pointerdown armed still reaches a gesture.
   on("pointercancel", (e) => {
-    spikeLog("pointercancel", { pointerType: e.pointerType, id: e.pointerId });
+    // Where (Phase 11): P0c measures how far a finger moved before iOS's pan took it.
+    spikeLog("pointercancel", { pointerType: e.pointerType, id: e.pointerId, x: Math.round(e.clientX), y: Math.round(e.clientY) });
   });
   on("mousedown", (e) => {
     spikeLog("mousedown", { button: e.button, buttons: e.buttons, x: Math.round(e.clientX), y: Math.round(e.clientY), target: describe(e.target) });
   });
   on("mouseup", (e) => {
     spikeLog("mouseup", { button: e.button });
+  });
+  // Phase 11: every compat mousedown, mouseup and click, with whether the page prevented it —
+  // read in a LATER task, after the whole dispatch (Phase 3's logger rule) — and whether it is
+  // iPadOS's phantom (negative coordinates). `sim-touch-check.sh`'s `row-menu` gates on an
+  // UN-prevented compat event after a long-press; what the compat belt eats never reaches this
+  // listener (the belt is installed first and stops it), and is its own `touch` trace instead.
+  for (const event of ["mousedown", "mouseup", "click"] as const) {
+    on(event, (e) => {
+      const x = Math.round(e.clientX);
+      const y = Math.round(e.clientY);
+      setTimeout(() => spikeLog("compat", { event, x, y, phantom: e.clientX < 0 || e.clientY < 0, prevented: e.defaultPrevented, target: describe(e.target) }), 0);
+    });
+  }
+  // …and each touch's end, prevented or not (a claimed long-press prevents it, so iOS sends no
+  // compat events), read the same way.
+  on("touchend", (e) => {
+    setTimeout(() => spikeLog("touchend-done", { prevented: e.defaultPrevented, touches: e.touches.length }), 0);
+  });
+  // Phase 11: one `touch` record per decision of the touch arena (a claim and by whom, a tap, a
+  // scroll, a cancel and why, what the compat belt ate, an orphan, a claim whose press ended
+  // before its frame). The trace's own `type` (the event the belt ate) is logged as `event`: a
+  // record's `type` is its kind.
+  cleanups.push(onTouchTrace((r) => spikeLog("touch", { id: r.id, claim: r.claim, reason: r.reason, event: r.type, d: r.d })));
+  // Phase 11: the moves themselves, at most one record per 50 ms per pointer kind — a finger's
+  // (did the simulator's finger move reach the page, and where was it when iOS took it) and the
+  // mouse's (the folio group counts the stray hover moves iOS may send after a finger tap).
+  const moveLogged: Record<string, number> = {};
+  on("pointermove", (e) => {
+    if (e.pointerType !== "touch" && e.pointerType !== "mouse") return;
+    const now = performance.now();
+    if (now - (moveLogged[e.pointerType] ?? -Infinity) < 50) return;
+    moveLogged[e.pointerType] = now;
+    spikeLog("pointermove", { pointerType: e.pointerType, id: e.pointerId, x: Math.round(e.clientX), y: Math.round(e.clientY), buttons: e.buttons });
   });
   on("pointermove", (e) => {
     lastPointer = { x: e.clientX, y: e.clientY, type: e.pointerType, id: e.pointerId };

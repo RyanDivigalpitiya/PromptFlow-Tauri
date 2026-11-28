@@ -39,6 +39,7 @@ import {
 } from "../lib/runs";
 import { useEditCommandClaims, type EditClaimOps, type StyleWhich } from "../lib/mobileInput";
 import { MOBILE_TEXT_TRAITS } from "../lib/textTraits";
+import { tapRegionRef } from "../lib/touchPress";
 import type { NodeRec } from "../lib/types";
 import { applyWrap, wrapAction } from "../lib/wrap";
 import {
@@ -930,6 +931,8 @@ export const NoteEditor = memo(function NoteEditor(p: {
   }
   return (
     <div
+      // A tap region of its own on mobile (Phase 11.3); undefined, so no ref, on the desktop.
+      ref={tapRegionRef}
       className="node-note-static"
       onMouseDown={(e) => {
         e.preventDefault();

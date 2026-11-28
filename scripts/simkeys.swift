@@ -14,7 +14,25 @@
 // repeat); not `hold:` (a finger) and not `down` / `up` (the arrows).
 // A MOUSE (pointerType "mouse", what the iPad's trackpad is to a page — see "a mouse" below),
 // in screen POINTS (the screenshot's pixels ÷ 2): `mouse` (add it and home it), `mmove:x,y`,
-// `mdown` / `mup` (left button), `mrdown` / `mrup` (secondary), `mdrag:x1,y1,x2,y2`.
+// `mdown` / `mup` (left button), `mrdown` / `mrup` (secondary), `mdrag:x1,y1,x2,y2`, and
+// `nomouse` (Phase 11: REMOVE the virtual mouse service, so the page's `(any-hover: none)` is a
+// finger-only iPad's again — the service outlives the process that added it).
+// A MOVING finger (Phase 11), in screen RATIOS like `tap:`: `fdown:x,y[,edge]` (a touch down;
+// `edge` is the builder's IndigoHIDEdge, 0–4, default 0 — for record-only probes of a system edge
+// gesture), `fmove:x,y,ms` (glide the SAME contact from its last point in steps 8 ms apart, each a
+// touch-DOWN message at the new point, as facebook/idb drives a moving finger: the builder never
+// throttles a down, while any other type sent under 16 ms after the last is freed and returns
+// NULL), `fup` (the lift, at the last point), `fdrag:x1,y1,x2,y2,holdms,movems[,holdEndMs]`
+// (= `fdown sleep:holdms fmove sleep:holdEndMs fup`; `holdEndMs` defaults to 150, a still end so
+// the outline does not fling — 0 for a deliberate fling), `freset` (a lift at (0.5, 0.5) with no
+// `fdown`: a clean-up's lift for a finger a killed run left down) and `fpinch:x1,y1,x2,y2,ms`
+// (the builder's two-point form, the message Simulator.app's ⌥-pinch sends: two fingers down
+// halfway between the midpoint and those points, spread to them — a 2× pinch-out with a finite
+// scale). Failure modes: a NULL message lifts the
+// finger (a lift at its last point) and exits 1 — never a crash with a finger down; SIGTERM and
+// SIGINT lift it too; `fmove` / `fup` without an earlier `fdown` in the same run exit 2; a finger
+// still down when the steps end is lifted. Key steps interleave, so a check reads the page
+// mid-gesture: `fdown:… sleep:700 f10 sleep:400 fmove:… f10 sleep:400 fup`.
 //
 // How: the simulator's own HID path, the one Simulator.app uses for a connected Mac
 // keyboard — CoreSimulator finds the device, SimulatorKit's SimDeviceLegacyHIDClient
@@ -124,16 +142,22 @@ func sendRaw(_ msg: UnsafeMutableRawPointer) {
   sem.wait()
 }
 
-/// One touch transition at a point given as a 0…1 ratio of the screen (top-left origin).
-func touch(_ x: Double, _ y: Double, down: Bool) {
+/// The finger this run has down (Phase 11), as screen ratios: where a lift goes, whatever ends the
+/// run — a NULL message, a signal, or the steps running out.
+var fingerAt: (Double, Double)? = nil
+
+/// One touch transition at a point given as a 0…1 ratio of the screen (top-left origin): a down
+/// (also each step of a moving finger) or a lift. False when SimulatorKit built no message.
+@discardableResult
+func touchSend(_ x: Double, _ y: Double, down: Bool, edge: UInt32 = 0) -> Bool {
   var p = CGPoint(x: x, y: y)
-  guard let src = mouseMessage(&p, nil, 0x32, down ? 1 : 2, CGSize(width: 1, height: 1), 0) else {
-    fatalError("simkeys: no touch message")
+  guard let src = mouseMessage(&p, nil, 0x32, down ? 1 : 2, CGSize(width: 1, height: 1), edge) else {
+    return false
   }
   src.storeBytes(of: x, toByteOffset: 0x3C, as: Double.self) // xRatio (unaligned writes: pack 4)
   src.storeBytes(of: y, toByteOffset: 0x44, as: Double.self) // yRatio
   let payload = 0x90, size = 0xB0 + payload
-  guard let m = calloc(1, size) else { fatalError("simkeys: calloc") }
+  guard let m = calloc(1, size) else { free(src); return false }
   m.storeBytes(of: UInt32(payload), toByteOffset: 0x18, as: UInt32.self)
   m.storeBytes(of: UInt8(2), toByteOffset: 0x1C, as: UInt8.self) // single touch
   m.storeBytes(of: UInt32(0xB), toByteOffset: 0x20, as: UInt32.self)
@@ -144,6 +168,81 @@ func touch(_ x: Double, _ y: Double, down: Bool) {
   m.storeBytes(of: UInt32(1), toByteOffset: 0x20 + payload + 0x10, as: UInt32.self)
   m.storeBytes(of: UInt32(2), toByteOffset: 0x20 + payload + 0x14, as: UInt32.self)
   sendRaw(m)
+  return true
+}
+
+/// Lift the finger this run has down, if any (direction 2 at its last point).
+func liftFinger() {
+  guard let (x, y) = fingerAt else { return }
+  fingerAt = nil
+  touchSend(x, y, down: false)
+}
+
+/// A finger transition that must not fail with the finger down: on a NULL message, lift it and
+/// exit 1 (a tap's or a hold's down and up go through here too).
+func touch(_ x: Double, _ y: Double, down: Bool, edge: UInt32 = 0) {
+  if touchSend(x, y, down: down, edge: edge) {
+    fingerAt = down ? (x, y) : nil
+    return
+  }
+  fputs("simkeys: SimulatorKit built no touch message at (\(x), \(y)) — the finger is lifted\n", stderr)
+  liftFinger()
+  exit(1)
+}
+
+// SIGTERM / SIGINT (a check's clean-up killing a background finger sequence) lift the finger
+// first: a finger left down would hold every later tap of the run hostage.
+var signalSources: [DispatchSourceSignal] = []
+for sig in [SIGTERM, SIGINT] {
+  signal(sig, SIG_IGN)
+  let s = DispatchSource.makeSignalSource(signal: sig, queue: DispatchQueue.global())
+  s.setEventHandler {
+    liftFinger()
+    exit(128 + sig)
+  }
+  s.resume()
+  signalSources.append(s)
+}
+
+/// Glide the finger this run has down to (x, y) over `ms`, a touch-DOWN message every 8 ms.
+func fingerTo(_ x: Double, _ y: Double, ms: Double) {
+  guard let (cx, cy) = fingerAt else { fputs("simkeys: fmove without an fdown in this run\n", stderr); exit(2) }
+  let n = max(1, Int((ms / 8).rounded(.up)))
+  for i in 1...n {
+    let t = Double(i) / Double(n)
+    touch(cx + (x - cx) * t, cy + (y - cy) * t, down: true)
+    if i < n { usleep(8_000) }
+  }
+}
+
+/// Two fingers (Phase 11's `two-finger` group): the builder's own two-point message, which is what
+/// Simulator.app's ⌥-pinch sends — the contacts down HALFWAY between the midpoint and (x1, y1) and
+/// (x2, y2), spread to those points over `ms` (a 2× pinch-out), then lifted. They start apart
+/// because WebKit's gesture scale is the contacts' distance over their distance at the start: both
+/// down at the midpoint, as this first did, it was 0/0 — NaN, which emptied the outline until ⌘0
+/// (Phase 11 review R14). Exits 1 if SimulatorKit builds no message.
+func pinch(_ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double, ms: Double) {
+  let (mx, my) = ((x1 + x2) / 2, (y1 + y2) / 2)
+  let (s1, s2) = (CGPoint(x: (mx + x1) / 2, y: (my + y1) / 2), CGPoint(x: (mx + x2) / 2, y: (my + y2) / 2))
+  func send(_ a: CGPoint, _ b: CGPoint, down: Bool) -> Bool {
+    var p1 = a, p2 = b
+    guard let m = mouseMessage(&p1, &p2, 0x32, down ? 1 : 2, CGSize(width: 1, height: 1), 0) else { return false }
+    sendRaw(m)
+    return true
+  }
+  let n = max(1, Int((ms / 8).rounded(.up)))
+  var last = (s1, s2)
+  guard send(last.0, last.1, down: true) else { fputs("simkeys: no two-finger message\n", stderr); exit(1) }
+  for i in 1...n {
+    let t = Double(i) / Double(n)
+    last = (CGPoint(x: s1.x + (x1 - s1.x) * t, y: s1.y + (y1 - s1.y) * t), CGPoint(x: s2.x + (x2 - s2.x) * t, y: s2.y + (y2 - s2.y) * t))
+    guard send(last.0, last.1, down: true) else {
+      _ = send(last.0, last.1, down: false)
+      fputs("simkeys: no two-finger message mid-pinch — lifted\n", stderr); exit(1)
+    }
+    usleep(8_000)
+  }
+  _ = send(last.0, last.1, down: false)
 }
 
 /// The simulated screen in pixels, for `tappx:` (default: iPad Pro 13-inch M5).
@@ -226,6 +325,20 @@ func mouseHome() {
   mouseAt = (400, 0)
 }
 
+/// Remove the virtual mouse service (Phase 11): it outlives the process that added it, so a
+/// finger-only check starts (and ends) with this. Forgets the saved pointer place too — a later
+/// `mouse` homes afresh.
+func mouseRemove() {
+  guard let sym = dlsym(sk, "IndigoHIDMessageToRemoveMouseService"),
+        let msg = unsafeBitCast(sym, to: ServiceFn.self)()
+  else { fputs("simkeys: no remove-mouse message\n", stderr); exit(1) }
+  sendRaw(msg)
+  usleep(300_000)
+  mouseAt = nil
+  mouseMask = 0
+  if let f = mouseState { try? FileManager.default.removeItem(atPath: f) }
+}
+
 /// Where the pointer was left, across invocations: `SIMKEYS_MOUSE=<file>` keeps "x,y,buttons" there,
 /// so a run of separate calls homes ONCE (homing pushes the pointer into a corner and along
 /// an edge, which is nothing to repeat between every step of a pass).
@@ -296,6 +409,45 @@ for step in args.dropFirst(2) {
     usleep(useconds_t((Int(step.dropFirst(6)) ?? 0) * 1000))
   } else if step == "mouse" {
     mouseHome()
+  } else if step == "nomouse" {
+    mouseRemove()
+  } else if step.hasPrefix("fdown:") {
+    // fdown:x,y[,edge] — a finger down (screen ratios), left down for fmove / fup.
+    let v = step.dropFirst(6).split(separator: ",").compactMap { Double($0) }
+    guard v.count == 2 || v.count == 3 else { fputs("simkeys: bad \(step)\n", stderr); exit(2) }
+    if fingerAt != nil { fputs("simkeys: fdown with a finger already down\n", stderr); liftFinger(); exit(2) }
+    let edge = v.count == 3 ? UInt32(max(0, min(4, v[2]))) : 0
+    touch(v[0], v[1], down: true, edge: edge)
+  } else if step.hasPrefix("fmove:") {
+    // fmove:x,y,ms — glide the down finger there.
+    let v = step.dropFirst(6).split(separator: ",").compactMap { Double($0) }
+    guard v.count == 3 else { fputs("simkeys: bad \(step)\n", stderr); liftFinger(); exit(2) }
+    fingerTo(v[0], v[1], ms: max(0, v[2]))
+  } else if step == "fup" {
+    guard fingerAt != nil else { fputs("simkeys: fup without an fdown in this run\n", stderr); exit(2) }
+    let (x, y) = fingerAt!
+    touch(x, y, down: false)
+    usleep(tap)
+  } else if step.hasPrefix("fdrag:") {
+    // fdrag:x1,y1,x2,y2,holdms,movems[,holdEndMs] — down, held still, moved, held still, lifted.
+    let v = step.dropFirst(6).split(separator: ",").compactMap { Double($0) }
+    guard v.count == 6 || v.count == 7 else { fputs("simkeys: bad \(step)\n", stderr); exit(2) }
+    if fingerAt != nil { fputs("simkeys: fdrag with a finger already down\n", stderr); liftFinger(); exit(2) }
+    touch(v[0], v[1], down: true)
+    usleep(useconds_t(max(0, v[4]) * 1000))
+    fingerTo(v[2], v[3], ms: max(0, v[5]))
+    usleep(useconds_t(max(0, v.count == 7 ? v[6] : 150) * 1000))
+    touch(v[2], v[3], down: false)
+    usleep(tap)
+  } else if step == "freset" {
+    // A lift with no fdown: the clean-up's, for a finger a killed run may have left down.
+    fingerAt = nil
+    if !touchSend(0.5, 0.5, down: false) { fputs("simkeys: no touch message for freset\n", stderr); exit(1) }
+    usleep(tap)
+  } else if step.hasPrefix("fpinch:") {
+    let v = step.dropFirst(7).split(separator: ",").compactMap { Double($0) }
+    guard v.count == 5 else { fputs("simkeys: bad \(step)\n", stderr); exit(2) }
+    pinch(v[0], v[1], v[2], v[3], ms: max(0, v[4]))
   } else if step.hasPrefix("mmove:") || step.hasPrefix("mdrag:") {
     // mmove:x,y — glide there; mdrag:x1,y1,x2,y2 — glide to the first point, press, glide to
     // the second, release (screen points).
@@ -365,6 +517,9 @@ for step in args.dropFirst(2) {
     press(mods, key)
   }
 }
+
+// A finger still down when the steps end is lifted (Phase 11): a run never leaves one behind.
+liftFinger()
 
 if let f = mouseState, let (x, y) = mouseAt {
   try? "\(x),\(y),\(mouseMask)".write(toFile: f, atomically: true, encoding: .utf8)

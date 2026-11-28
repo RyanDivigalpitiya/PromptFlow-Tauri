@@ -620,6 +620,15 @@ body() {
   sk f11 >/dev/null
   sleep 0.4
   open_root_delete() {
+    # Phase 11.1 (design-p11 D11.7): for a finger an unfocused row's +, zoom and ⋯ are hidden AND
+    # inert — a tap where they would be focuses the row at its end — and the focused row shows
+    # them. So a finger opens the root's ⋯ as a person would: a tap on its text (it is focused),
+    # then a tap on its ⋯.
+    dump
+    local tx ty
+    read -r tx ty < <(jq -r --arg id "$root" '[.gest.rows[] | select(.id == $id)][0].text | "\(.x + .w / 2) \(.y + .h / 2)"' "$BASE/dom.json")
+    tap_plain "$tx" "$ty"
+    dump_until 5 "S8: a tap on the root's text focuses it" ".shell.editorNode == \"$root\""
     tap_rowmenu "$root"
     sleep 0.6
     dump

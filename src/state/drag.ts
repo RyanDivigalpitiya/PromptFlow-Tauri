@@ -102,6 +102,9 @@ interface DragState {
   projection: DropProjection | null;
   /** Text shown in the floating ghost. */
   ghostText: string;
+  /** A finger's lift (Phase 11.2): the ghost sits above-right of the finger, not under it, and the
+   * grabbed row is kept mounted (OutlineView's `rangeExtractor`). Never set on the desktop. */
+  touch: boolean;
 
   begin(
     nodeId: string,
@@ -111,6 +114,7 @@ interface DragState {
     subtree: Set<string>,
     block: string[],
     ghostText: string,
+    opts?: { touch?: boolean },
   ): void;
   update(x: number, y: number, projection: DropProjection | null): void;
   reset(): void;
@@ -127,8 +131,9 @@ export const useDrag = create<DragState>((set) => ({
   pointerY: 0,
   projection: null,
   ghostText: "",
+  touch: false,
 
-  begin(nodeId, depth, x, y, subtree, block, ghostText) {
+  begin(nodeId, depth, x, y, subtree, block, ghostText, opts) {
     set({
       nodeId,
       block,
@@ -140,6 +145,7 @@ export const useDrag = create<DragState>((set) => ({
       pointerY: y,
       projection: null,
       ghostText,
+      touch: opts?.touch === true,
     });
   },
   update(x, y, projection) {
@@ -153,6 +159,7 @@ export const useDrag = create<DragState>((set) => ({
       grabbedDepth: 0,
       projection: null,
       ghostText: "",
+      touch: false,
     });
   },
 }));

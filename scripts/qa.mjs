@@ -18,6 +18,7 @@ import { createRequire } from "node:module";
 import { existsSync, mkdirSync } from "node:fs";
 import { readFileSync, writeFileSync } from "node:fs";
 import { execSync } from "node:child_process";
+import { inflateSync } from "node:zlib";
 
 /** Playwright is deliberately NOT a project dependency, so it is resolved from wherever
  * it happens to live. The npx cache can hold SEVERAL copies of different versions, each
@@ -3985,8 +3986,11 @@ const SHELL_JOINED = { url: "http://127.0.0.1:47011", accessClientId: "", enable
 // The in-app menus' fixture (`menus_match_the_qa_fixture` pins it to the store's model),
 // handed to every shell page's stub as `__PF_QA_MENUS`.
 const MENUS_FIXTURE = JSON.parse(readFileSync(new URL("../src-tauri/src/menus_fixture.json", import.meta.url), "utf8"));
-const shellPage = async (snapshot, { width = 1024, height = 1366, idiom = "pad", init = () => {} } = {}) => {
-  const p = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark" });
+const shellPage = async (snapshot, { width = 1024, height = 1366, idiom = "pad", init = () => {}, hasTouch = false } = {}) => {
+  // `hasTouch` (Phase 11's touch pages, section 21): a touchscreen, so `(any-hover: none)` holds
+  // and trusted `touchscreen.tap`s reach the page. Every Phase 2 page opens without one — the
+  // iPad's trackpad is a mouse.
+  const p = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark", hasTouch });
   p.on("pageerror", (e) => errors.push(String(e)));
   p.on("console", (m) => {
     if (m.type() === "error") errors.push(m.text());
@@ -7267,7 +7271,13 @@ const gesture = await (async () => {
   checks.push(["gesture M6: a handle drag chorded with the middle button commits ONE move_focus at the LEFT release; nothing follows the middle", m6.during && !m6.atLeft.marker && m6.atLeft.done.length === 1 && m6.atLeft.done[0].cmd === "move_focus" && m6.atLeft.done[0].args.node === "q3" && m6.atLeft.done[0].args.after === null && !m6.middleOnly && m6.done.length === 1]);
   log.chord = { m1, m1b, m2, m3, m4, m7, m5, m6 };
 
-  return { checks, log };
+  // Section 21 (Phase 11) reuses these pages as its desktop controls, and these helpers.
+  return {
+    checks,
+    log,
+    pages: { xp, fq, lp, cp },
+    helpers: { newPage, WIN, PANE_NODES, touchDrag, compatPress, cancelAt, rowIn, glyphIn, centre, callCount, doneSince, selectedIn, focusedIn, caretIn, ghosts, drilledIn },
+  };
 })();
 const gestureChecks = gesture.checks;
 
@@ -9140,6 +9150,2943 @@ const editTruthChecks = [
 await kbm.close();
 await dp.close();
 
+// ---- 21. Touch, part 1 (Phase 11): fingers on the outline -----------------------------------
+// design-p11 §6.3. Its own pages: `tp`, Phase 2's mobile shell page opened WITH a touchscreen (so
+// `(any-hover: none)` holds and trusted `touchscreen.tap`s bring the compat events and a sticky
+// :hover), `fp` the same without one (the folio: a trackpad, hover mode until a finger presses),
+// and `D`, a desktop page whose init script records every listener the page adds (TD4). The
+// desktop controls are section 16's `xp` and `fq`. Each Phase 11 commit adds its own checks here;
+// what holds on the code before Phase 11 (the guards: T6, T23, T76, TD1–TD4, the desktop halves of
+// T13, T14 and T42, and T43–T45 on the folio and the desktop) lands first, with the helpers.
+const touch = await (async () => {
+  const checks = [];
+  const log = {};
+  const { xp, fq } = gesture.pages;
+  const { WIN, touchDrag, rowIn, glyphIn, centre, callCount, drilledIn, ghosts } = gesture.helpers;
+
+  /** Every touch page's init: section 16's pointerdown record; a RESPONDER registry (every element
+   * given a click / mousedown / mouseup / mouseover / mousemove / mouseout listener — what makes a
+   * node a responder to iOS's tap approximation — React's root among them); a window CAPTURE count
+   * of pointer events (`fingerHold`'s self-check: an event dispatched at a node that has left the
+   * document reaches no window listener); the time of the page's last finger event (`unstamp`); a
+   * FRAME HOLD (`__PF_QA_RAF(false)` queues new rAF callbacks, a cancel removes a queued one, and
+   * `__PF_QA_RAF(true)` hands the queue to the real rAF in order — React 19 renders through
+   * MessageChannel, never rAF, so the app keeps rendering while frames are held); an INTERVAL
+   * registry (`__PF_QA_INTERVALS()` is the number still live); and section 19's app-module import. */
+  const TOUCH_INIT = () => {
+    window.__PF_QA_PDOWN = [];
+    window.addEventListener("pointerdown", (e) => window.__PF_QA_PDOWN.push({ id: e.pointerId, type: e.pointerType, trusted: e.isTrusted }), true);
+    const RESP = new WeakMap();
+    const RTYPES = new Set(["click", "mousedown", "mouseup", "mouseover", "mousemove", "mouseout"]);
+    const add0 = EventTarget.prototype.addEventListener;
+    const rem0 = EventTarget.prototype.removeEventListener;
+    EventTarget.prototype.addEventListener = function (type, fn, o) {
+      if (RTYPES.has(type) && this instanceof Element && fn) RESP.set(this, (RESP.get(this) ?? 0) + 1);
+      return add0.call(this, type, fn, o);
+    };
+    EventTarget.prototype.removeEventListener = function (type, fn, o) {
+      if (RTYPES.has(type) && this instanceof Element && fn && RESP.get(this)) RESP.set(this, RESP.get(this) - 1);
+      return rem0.call(this, type, fn, o);
+    };
+    window.__PF_QA_IS_RESPONDER = (el) => (RESP.get(el) ?? 0) > 0;
+    window.__PF_QA_PCOUNT = 0;
+    window.__PF_QA_FH_COUNTING = true;
+    window.__PF_QA_LASTFINGER = 0;
+    for (const t of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) {
+      window.addEventListener(
+        t,
+        (e) => {
+          window.__PF_QA_PCOUNT += 1;
+          if (e.pointerType !== "mouse") window.__PF_QA_LASTFINGER = performance.now();
+        },
+        true,
+      );
+    }
+    const raf0 = window.requestAnimationFrame.bind(window);
+    const caf0 = window.cancelAnimationFrame.bind(window);
+    let held = false;
+    let next = -1;
+    const queued = new Map();
+    const forwarded = new Map();
+    window.requestAnimationFrame = (cb) => {
+      if (!held) return raf0(cb);
+      const id = next--;
+      queued.set(id, cb);
+      return id;
+    };
+    window.cancelAnimationFrame = (id) => {
+      if (queued.delete(id)) return;
+      if (forwarded.has(id)) {
+        caf0(forwarded.get(id));
+        forwarded.delete(id);
+        return;
+      }
+      caf0(id);
+    };
+    window.__PF_QA_RAF = (run) => {
+      held = !run;
+      if (!run) return;
+      const all = [...queued];
+      queued.clear();
+      for (const [id, cb] of all) forwarded.set(id, raf0((t) => (forwarded.delete(id), cb(t))));
+    };
+    const si0 = window.setInterval.bind(window);
+    const ci0 = window.clearInterval.bind(window);
+    const live = new Set();
+    window.setInterval = (fn, ms, ...a) => {
+      const id = si0(fn, ms, ...a);
+      live.add(id);
+      return id;
+    };
+    window.clearInterval = (id) => {
+      live.delete(id);
+      ci0(id);
+    };
+    window.__PF_QA_INTERVALS = () => live.size;
+    window.__PF_APP_IMPORT = (path) => {
+      const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop();
+      return import(hit ?? path);
+    };
+  };
+
+  /** `D`'s init (TD4): every listener the page adds, by target, type and phase, minus every one it
+   * takes off (matched on the same function and phase, as the DOM matches a removal). A `once`
+   * listener is kept too until it has run (review R18: skipping it let a desktop-leaking `{once:
+   * true}` listener pass): it removes itself unseen at its first dispatch, so a companion `once`
+   * listener on the same target, type and phase drops its record then. Each entry also keeps whether
+   * it asked to be passive and its function, whose source names its owner (TD4's identity read). */
+  const LISTENER_INIT = () => {
+    const live = [];
+    const cap = (o) => (typeof o === "boolean" ? o : !!o?.capture);
+    const passive = (o) => typeof o === "object" && o?.passive === true;
+    const add0 = EventTarget.prototype.addEventListener;
+    const rem0 = EventTarget.prototype.removeEventListener;
+    // `fingerHold`'s pointer counter, registered BEFORE the registry wraps addEventListener: the
+    // harness's own listener is never one of the page's.
+    window.__PF_QA_FH_COUNTING = true;
+    window.__PF_QA_PCOUNT = 0;
+    for (const t of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) add0.call(window, t, () => (window.__PF_QA_PCOUNT += 1), true);
+    EventTarget.prototype.addEventListener = function (type, fn, o) {
+      const c = cap(o);
+      if (fn && !live.some((l) => l.target === this && l.type === type && l.fn === fn && l.capture === c)) {
+        const entry = { target: this, type, fn, capture: c, passive: passive(o) };
+        live.push(entry);
+        if (typeof o === "object" && o?.once)
+          add0.call(this, type, () => {
+            const i = live.indexOf(entry);
+            if (i >= 0) live.splice(i, 1);
+          }, { capture: c, once: true });
+      }
+      return add0.call(this, type, fn, o);
+    };
+    EventTarget.prototype.removeEventListener = function (type, fn, o) {
+      const c = cap(o);
+      const i = live.findIndex((l) => l.target === this && l.type === type && l.fn === fn && l.capture === c);
+      if (i >= 0) live.splice(i, 1);
+      return rem0.call(this, type, fn, o);
+    };
+    window.__PF_QA_LISTENERS = () => live;
+    window.__PF_APP_IMPORT = (path) => {
+      const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop();
+      return import(hit ?? path);
+    };
+  };
+
+  /** A mobile page (Phase 2's shell shape over a joined store) with the touch init. */
+  const touchPage = (snapshot, { hasTouch = true, width = 1024, height = 1366 } = {}) => shellPage(snapshot, { width, height, hasTouch, init: TOUCH_INIT });
+  /** A DESKTOP page (section 16's shape) whose init records every listener (TD4). */
+  const listenerPage = async (nodes, win) => {
+    const pg = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+    pg.on("pageerror", (e) => errors.push(String(e)));
+    pg.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
+    await pg.addInitScript(LISTENER_INIT);
+    await pg.addInitScript(tauriStub, { rev: 1, nodes, canUndo: false, canRedo: false });
+    await pg.addInitScript((w) => localStorage.setItem("pf.win.main", JSON.stringify(w)), win);
+    await pg.goto(URL_, { waitUntil: "domcontentloaded" });
+    await pg.waitForSelector(".node-row", { timeout: 15000 });
+    await pg.addStyleTag({ content: "html,body{background:#101014 !important}" });
+    await pg.waitForTimeout(450);
+    return pg;
+  };
+
+  // ---- helpers (section 21's own; section 16's are untouched) ------------------------------
+  /** The invokes that only READ (section 16's READS, plus the in-app menus' specs, which the long
+   * press's menu asks for), and the haptic, counted on its own (`haptics`). */
+  const READS21 = /^(snapshot|get_settings|get_setting|log_msg|plugin:event\|.*|sync_status|sync_get_config|sync_phase|prompt_templates|take_join_fold|migrate_focus_order|row_menu_spec|templates_menu_spec)$/;
+  const doneSince21 = (pg, n) => pg.evaluate((k) => window.__PF_QA_CALLS.slice(k), n).then((cs) => cs.filter((c) => !READS21.test(c.cmd) && c.cmd !== "haptic_lift"));
+  const callsSince = (pg, n, cmd) => pg.evaluate(({ k, cmd }) => window.__PF_QA_CALLS.slice(k).filter((c) => c.cmd === cmd).length, { k: n, cmd });
+  const haptics = (pg, n) => callsSince(pg, n, "haptic_lift");
+  const frames2 = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+  /** A synthetic finger on a TIMELINE (design-p11 §6.3). At t = 0 a touch `pointerdown` and a
+   * cancelable `touchstart` at the element under (x, y), remembered as the touch's NODE; then each
+   * step at its `t` (ms from the press, with real waits between, so the arena's performance.now()
+   * clock advances): `move` (a pointermove + a cancelable touchmove), `probe` (page expressions
+   * read after two rAFs, finger down), `up` (pointerup + cancelable touchend), `cancel` (a
+   * pointercancel only — later moves send only an uncancelable touchmove and `up` only a touchend,
+   * as iOS does once a pan has taken the pointer), `touchcancel` (pointercancel + touchcancel),
+   * `touchend` (a cancelable touchend at the node and NO pointer event: a release whose pointerup
+   * was lost), `compat` (mousedown, mouseup, click at the NODE at the touch's last point — `always`,
+   * or `ifNotPrevented`: only if the touchend was not prevented), `key` (a real key press),
+   * `freeze` / `thaw` (the frame hold, so a step can land between a claim's timer task and its
+   * frame), `eval` (page code at that moment: a second finger, a store delta, a stray event), `node`
+   * (Node-side code at that moment, after two rAFs — a screenshot of what the finger shows). Touch
+   * events always go to the NODE, even detached; pointer events go to a capture host
+   * that holds the pointer (never in qa: a synthetic id throws), else to the node while it is
+   * connected, else (`route: "live"`) to `elementFromPoint` or `<html>`, or (`route: "origin"`) to
+   * the node anyway — and after each one the window's counter must have seen it, or this throws
+   * `event lost`. Returns the touch events' `prevented` flags, the probes and the arena's trace. */
+  const fingerHold = async (pg, x, y, steps = [], { id = 7, route = "live" } = {}) => {
+    const t0 = Date.now();
+    await pg.evaluate(
+      ({ x, y, id, route }) => {
+        // A page without the touch init (section 16's desktop pages) gets the counter now.
+        if (!window.__PF_QA_FH_COUNTING) {
+          window.__PF_QA_FH_COUNTING = true;
+          window.__PF_QA_PCOUNT = 0;
+          for (const t of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) window.addEventListener(t, () => (window.__PF_QA_PCOUNT += 1), true);
+        }
+        const node = document.elementFromPoint(x, y) ?? document.documentElement;
+        const st = (window.__PF_QA_FH = { node, id, route, x, y, cancelled: false, flags: { touchstart: null, moves: [], touchend: null, touchendStep: null, touchcancel: null }, probes: {}, trace0: window.__PF_QA_TT?.length ?? 0 });
+        const tch = () => document.createTouch(window, st.node, st.id, st.x, st.y, st.x, st.y);
+        // WebKit's TouchEvent takes TouchLists (an array is a TypeError), made by the document.
+        st.touchEv = (type, cancelable) => {
+          const t = tch();
+          const one = document.createTouchList(t);
+          const live = type === "touchend" || type === "touchcancel" ? document.createTouchList() : one;
+          return st.node.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable, composed: true, touches: live, targetTouches: live, changedTouches: one }));
+        };
+        st.pointerEv = (type) => {
+          const hosts = [...document.querySelectorAll(".outline-scroll, .focus-pane, .focus-pane-shell")];
+          const host = hosts.find((h) => {
+            try {
+              return h.hasPointerCapture(st.id);
+            } catch {
+              return false;
+            }
+          });
+          const target = host ?? (st.node.isConnected ? st.node : st.route === "origin" ? st.node : (document.elementFromPoint(st.x, st.y) ?? document.documentElement));
+          const before = window.__PF_QA_PCOUNT;
+          target.dispatchEvent(new PointerEvent(type, { pointerId: st.id, pointerType: "touch", isPrimary: true, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerdown" || type === "pointermove" ? 1 : 0, clientX: st.x, clientY: st.y, bubbles: true, cancelable: true, composed: true }));
+          if (window.__PF_QA_PCOUNT === before) throw new Error(`event lost: ${type} at ${target === st.node ? "the node" : target.className || target.tagName}`);
+        };
+        st.pointerEv("pointerdown");
+        st.flags.touchstart = !st.touchEv("touchstart", true);
+      },
+      { x, y, id, route },
+    );
+    for (const s of [...steps].sort((a, c) => a.t - c.t)) {
+      await pg.waitForTimeout(Math.max(0, t0 + s.t - Date.now()));
+      if (s.do === "key") {
+        await pg.keyboard.press(s.key);
+        continue;
+      }
+      // `node`: Node-side code at that moment, finger down (a screenshot of what the finger shows).
+      if (s.do === "node") {
+        await frames2(pg);
+        await s.fn();
+        continue;
+      }
+      if (s.do === "probe") {
+        await frames2(pg);
+        // A probe may be async (an app module read through `__PF_APP_IMPORT`): each is awaited.
+        const got = await pg.evaluate(async (probe) => {
+          const out = {};
+          for (const [k, expr] of Object.entries(probe)) out[k] = await new Function(`return (${expr});`)();
+          return out;
+        }, typeof s.probe === "string" ? { value: s.probe } : s.probe);
+        await pg.evaluate(({ t, got }) => (window.__PF_QA_FH.probes[t] = got), { t: s.t, got });
+        continue;
+      }
+      await pg.evaluate((s) => {
+        const st = window.__PF_QA_FH;
+        if (s.x !== undefined) [st.x, st.y] = [s.x, s.y];
+        switch (s.do) {
+          case "move":
+            if (!st.cancelled) st.pointerEv("pointermove");
+            st.flags.moves.push({ t: s.t, prevented: !st.touchEv("touchmove", !st.cancelled) });
+            break;
+          case "up":
+            if (!st.cancelled) st.pointerEv("pointerup");
+            st.flags.touchend = !st.touchEv("touchend", !st.cancelled);
+            break;
+          case "cancel":
+            st.pointerEv("pointercancel");
+            st.cancelled = true;
+            break;
+          case "touchcancel":
+            if (!st.cancelled) st.pointerEv("pointercancel");
+            st.cancelled = true;
+            st.flags.touchcancel = !st.touchEv("touchcancel", false);
+            break;
+          case "touchend":
+            st.flags.touchendStep = !st.touchEv("touchend", true);
+            break;
+          case "compat": {
+            if (s.mode === "ifNotPrevented" && st.flags.touchend) break;
+            for (const type of ["mousedown", "mouseup", "click"])
+              st.node.dispatchEvent(new MouseEvent(type, { button: 0, buttons: type === "mousedown" ? 1 : 0, clientX: st.x, clientY: st.y, bubbles: true, cancelable: true, composed: true }));
+            st.flags.compatSent = true;
+            break;
+          }
+          case "freeze":
+            window.__PF_QA_RAF(false);
+            break;
+          case "eval":
+            new Function(s.fn)();
+            break;
+          case "thaw":
+            window.__PF_QA_RAF(true);
+            break;
+        }
+      }, s);
+    }
+    return pg.evaluate(() => {
+      const st = window.__PF_QA_FH;
+      return { flags: st.flags, probes: st.probes, trace: (window.__PF_QA_TT ?? []).slice(st.trace0), node: st.node.className?.baseVal ?? st.node.className };
+    });
+  };
+  /** A trusted finger tap (`page.touchscreen.tap`): on an app page it brings the compat events and
+   * a sticky :hover, and it sends no mouse-type pointermove, so it never clears `data-finger`. */
+  const tap = (pg, x, y) => pg.touchscreen.tap(x, y);
+  /** A synthetic touch pointerdown + pointerup (id 99) at <body> — no arena host — to stamp finger
+   * mode again on a page a check drove with Playwright's mouse. */
+  const restamp = (pg) =>
+    pg.evaluate(() => {
+      for (const type of ["pointerdown", "pointerup"])
+        document.body.dispatchEvent(new PointerEvent(type, { pointerId: 99, pointerType: "touch", isPrimary: true, button: 0, buttons: type === "pointerdown" ? 1 : 0, clientX: 5, clientY: 5, bubbles: true, composed: true }));
+    });
+  /** Back to hover mode: wait until 450 ms after the page's last finger event, move Playwright's
+   * mouse, wait two frames; answers whether `data-finger` is gone (every `fp` check that needs
+   * hover mode starts with it — earlier checks on `fp` stamp it). */
+  const unstamp = async (pg, at = { x: 1000, y: 1300 }) => {
+    const since = await pg.evaluate(() => performance.now() - (window.__PF_QA_LASTFINGER ?? 0));
+    if (since < 450) await pg.waitForTimeout(450 - since);
+    await pg.mouse.move(at.x, at.y);
+    await pg.mouse.move(at.x - 4, at.y - 4);
+    await frames2(pg);
+    await frames2(pg);
+    return pg.evaluate(() => !("finger" in document.documentElement.dataset));
+  };
+  /** ⇧F9's mechanism: the collapse animation's clock at 3 s, or back. */
+  const slow = (pg, on) => pg.evaluate((on) => (on ? document.documentElement.style.setProperty("--collapse-anim-dur", "3000ms") : document.documentElement.style.removeProperty("--collapse-anim-dur")), on);
+  /** A control's box and its `::before` box (the hit cell: its computed offsets read back into
+   * client coordinates; null when it has no content). */
+  const cellOf = (pg, sel, i = 0) =>
+    pg.evaluate(
+      ({ sel, i }) => {
+        const el = document.querySelectorAll(sel)[i];
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el, "::before");
+        const box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, w: r.width, h: r.height };
+        if (cs.content === "none" || cs.content === "normal") return { box, cell: null };
+        const px = (v) => parseFloat(v) || 0;
+        return { box, cell: { left: r.left + px(cs.left), top: r.top + px(cs.top), right: r.right - px(cs.right), bottom: r.bottom - px(cs.bottom) } };
+      },
+      { sel, i },
+    );
+  /** What `elementFromPoint` lands on, named by the control it belongs to. */
+  const CONTROLS = ".glyph-slot, .prompt-line-bullet, .chevron, .row-action, .add-child-btn, .bar-btn, .focus-handle, .focus-index, .focus-stage, .focus-resize-handle, .tap-trailing, .prompt-panel, .editor-hug, .node-row";
+  const probe = (pg, x, y) =>
+    pg.evaluate(
+      ({ x, y, CONTROLS }) => {
+        const el = document.elementFromPoint(x, y);
+        const c = el?.closest(CONTROLS);
+        return c ? { cls: typeof c.className === "string" ? c.className : String(c.className.baseVal), label: c.getAttribute("aria-label"), node: c.closest(".node-row")?.dataset.nodeId ?? null } : null;
+      },
+      { x, y, CONTROLS },
+    );
+  /** A port of WebKit's `qualifyingNodeAtViewportLocation` (FrameIOS.mm), the tap approximation:
+   * hit-test (x, y); walk up to the first RESPONDER (a non-disabled button, input, select, textarea,
+   * a[href], a [tabindex] element, an editable, or an element with a mouse listener — the page's
+   * registry); in an editable, its root editable and no approximation; else the four probes
+   * (−.3, −.3), (−.6, −.6), (+.3, +.3), (−.9, −.9) × r, each offset truncated toward zero as
+   * IntSize does, taking the first probe whose responder is a STRICT descendant of the first one.
+   * Returns where a synthetic click would go, named as `probe` names it. */
+  const iosTapTarget = (pg, x, y, r = 12) =>
+    pg.evaluate(
+      ({ x, y, r, CONTROLS }) => {
+        const responds = (el) =>
+          (el instanceof HTMLButtonElement && !el.disabled) ||
+          ((el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) && !el.disabled) ||
+          (el instanceof HTMLAnchorElement && el.hasAttribute("href")) ||
+          el.hasAttribute?.("tabindex") ||
+          el.isContentEditable ||
+          window.__PF_QA_IS_RESPONDER?.(el);
+        const responderAt = (px, py) => {
+          for (let el = document.elementFromPoint(px, py); el; el = el.parentElement ?? el.getRootNode()?.host ?? null) if (el instanceof Element && responds(el)) return el;
+          return null;
+        };
+        const name = (c0) => {
+          if (!c0) return null;
+          const c = c0.closest(CONTROLS) ?? c0;
+          return { cls: typeof c.className === "string" ? c.className : String(c.className?.baseVal ?? c.tagName), label: c.getAttribute?.("aria-label") ?? null, node: c.closest?.(".node-row")?.dataset.nodeId ?? null, el: c0.className && typeof c0.className === "string" ? c0.className : c0.tagName };
+        };
+        const orig = responderAt(x, y);
+        if (!orig) return null;
+        if (orig.isContentEditable) {
+          let root = orig;
+          while (root.parentElement?.isContentEditable) root = root.parentElement;
+          return name(root);
+        }
+        for (const [fx, fy] of [[-0.3, -0.3], [-0.6, -0.6], [0.3, 0.3], [-0.9, -0.9]]) {
+          const c = responderAt(x + Math.trunc(fx * r), y + Math.trunc(fy * r));
+          if (c && c !== orig && orig.contains(c)) return name(c);
+        }
+        return name(orig);
+      },
+      { x, y, r, CONTROLS },
+    );
+
+  // ---- the pages ---------------------------------------------------------------------------
+  const tp = await touchPage(SNAPSHOT);
+  const fp = await touchPage(SNAPSHOT, { hasTouch: false });
+  // D: the same tree at tp's font (the base, 14) with the focus pane open in the sidebar, so TD4
+  // has a `.focus-pane` to watch; n4 pinned so the pane has a member.
+  const D_NODES = placePinned(NODES.map((n) => (n.id === "n4" ? { ...n, isHighlighted: true } : { ...n })));
+  const D = await listenerPage(D_NODES, WIN({ fontSize: 14, focusPaneExpanded: true, focusPaneLayout: "sidebar" }));
+
+  // ---- guards: what holds before Phase 11 and must keep holding ------------------------------
+  // T6 — the desktop's and the folio's hover reveal is untouched: a hovered row's actions at
+  // opacity 1; and no `pf-focused` anywhere on the desktop page, a row focused or not.
+  const hoverActs = async (pg, text) => {
+    const bb = await pg.locator(".node-row", { hasText: text }).first().locator(".node-text-wrap, .node-text-static").first().boundingBox();
+    await pg.mouse.move(bb.x + 6, bb.y + bb.height / 2);
+    await pg.waitForTimeout(250);
+    return pg.evaluate((text) => {
+      const row = [...document.querySelectorAll(".node-row")].find((r) => r.textContent.includes(text));
+      return Number(getComputedStyle(row.querySelector(".row-actions")).opacity);
+    }, text);
+  };
+  const t6Fp = { unstamped: await unstamp(fp), opacity: await hoverActs(fp, "Tail node") };
+  const t6D = await hoverActs(D, "Tail node");
+  await D.locator(".node-row", { hasText: "Tail node" }).first().locator(".node-text-wrap, .node-text-static").first().click();
+  await D.waitForTimeout(150);
+  const t6DFocused = await D.evaluate(() => ({ pf: document.querySelectorAll(".pf-focused").length, editing: !!document.activeElement?.closest(".node-row") }));
+  await D.keyboard.press("Escape");
+  await D.mouse.move(1050, 740);
+  checks.push(["touch T6: the hover reveal is the Mac's on the desktop page and on the folio (a hovered row's actions at opacity 1, hover mode first); no pf-focused on the desktop page, a row focused or not", t6Fp.unstamped && t6Fp.opacity === 1 && t6D === 1 && t6DFocused.editing && t6DFocused.pf === 0]);
+
+  // T23 — section 16's G23 shape: a 2-frame finger drag of a glyph on the desktop page arms nothing.
+  let n0 = await callCount(xp);
+  const tailXp = await centre(glyphIn(xp, "Tail node"));
+  const t23Drag = await touchDrag(xp, tailXp.x, tailXp.y, 0, -60, `!!document.querySelector(".drag-ghost")`);
+  await xp.waitForTimeout(250);
+  const t23 = { ...t23Drag, done: await doneSince21(xp, n0), drilled: await drilledIn(xp) };
+  checks.push(["touch T23: on the desktop page a finger dragging a glyph arms nothing — no ghost, nothing sent, no drill", t23.seen === false && t23.done.length === 0 && !t23.drilled]);
+
+  // T76 — section 16's G19: the grip is touch-action none; the handle and the glyph are not.
+  const t76 = await fq.evaluate(() => ({
+    grip: getComputedStyle(document.querySelector(".focus-resize-handle")).touchAction,
+    handle: getComputedStyle(document.querySelector(".focus-handle")).touchAction,
+    glyph: getComputedStyle(document.querySelector(".glyph-slot")).touchAction,
+  }));
+  checks.push(["touch T76: touch-action is still none on the grip only (the handle and the glyph keep a finger's scroll)", t76.grip === "none" && t76.handle !== "none" && t76.glyph !== "none"]);
+
+  // TD1 — on the desktop page a finger held 600 ms on a row's static text opens no menu, asks for
+  // none, and its touchend is not prevented.
+  const textOf = async (pg, text) => {
+    const bb = await rowIn(pg, text).locator(".node-text-wrap, .node-text-static").first().boundingBox();
+    return { x: bb.x + Math.min(30, bb.width / 2), y: bb.y + bb.height / 2 };
+  };
+  n0 = await callCount(xp);
+  const afterText = await textOf(xp, "After the nested divider");
+  // …and the touch arena watched nothing (C4: its live press, read mid-hold, is null — every gate on
+  // the outline's path to it is mobile-only).
+  const td1Hold = await fingerHold(xp, afterText.x, afterText.y, [{ t: 600, do: "probe", probe: { menu: `!!document.querySelector("[data-row-actions-menu]")`, live: `(async () => (await (window.__PF_APP_IMPORT ?? ((p) => import(p)))("/src/lib/touchPress.ts")).liveTouch())()` } }, { t: 650, do: "up" }]);
+  await xp.waitForTimeout(150);
+  const td1 = { hold: td1Hold, menus: (await callsSince(xp, n0, "row_menu_spec")) + (await callsSince(xp, n0, "popup_row_menu")), done: await doneSince21(xp, n0) };
+  checks.push(["touch TD1: on the desktop page a finger held 600 ms on a row's text opens no menu (no row_menu_spec, no popup_row_menu), the touch arena watches nothing, and its touchend is not prevented", td1.hold.probes[600].menu === false && td1.hold.probes[600].live === null && td1.menus === 0 && td1.hold.flags.touchend === false && td1.done.length === 0]);
+
+  // TD2 — …held 600 ms on a glyph and then moved 60 px: no ghost, no touchmove prevented, nothing sent.
+  n0 = await callCount(xp);
+  const td2Hold = await fingerHold(xp, tailXp.x, tailXp.y, [
+    { t: 600, do: "move", x: tailXp.x, y: tailXp.y - 20 },
+    { t: 640, do: "move", x: tailXp.x, y: tailXp.y - 40 },
+    { t: 680, do: "move", x: tailXp.x, y: tailXp.y - 60 },
+    { t: 700, do: "probe", probe: { ghost: `!!document.querySelector(".drag-ghost")` } },
+    { t: 750, do: "up" },
+  ]);
+  await xp.waitForTimeout(250);
+  const td2 = { hold: td2Hold, done: await doneSince21(xp, n0), drilled: await drilledIn(xp) };
+  checks.push(["touch TD2: on the desktop page a finger held 600 ms on a glyph and moved 60 px shows no ghost, prevents no touchmove, sends nothing", td2.hold.probes[700].ghost === false && td2.hold.flags.moves.length === 3 && td2.hold.flags.moves.every((m) => !m.prevented) && td2.done.length === 0 && !td2.drilled]);
+
+  // TD3 — …and a 150 ms rightward swipe of 120 px from the outline's left + 8, drilled in, goes
+  // nowhere.
+  await xp.evaluate(async () => (await (window.__PF_APP_IMPORT ?? ((p) => import(p)))("/src/state/windowState.ts")).useWindowState.getState().drillIn("n1"));
+  await xp.waitForTimeout(200);
+  const scrollBox = await xp.locator(".outline-scroll").boundingBox();
+  const td3Y = scrollBox.y + scrollBox.height / 2;
+  const td3X = scrollBox.x + 8;
+  const td3Before = await xp.evaluate(async () => (await (window.__PF_APP_IMPORT ?? ((p) => import(p)))("/src/state/windowState.ts")).useWindowState.getState().drill);
+  await fingerHold(xp, td3X, td3Y, [
+    ...[1, 2, 3, 4, 5, 6].map((i) => ({ t: i * 25, do: "move", x: td3X + i * 20, y: td3Y })),
+    { t: 160, do: "up" },
+  ]);
+  await xp.waitForTimeout(200);
+  const td3After = await xp.evaluate(async () => (await (window.__PF_APP_IMPORT ?? ((p) => import(p)))("/src/state/windowState.ts")).useWindowState.getState().drill);
+  await xp.evaluate(async () => (await (window.__PF_APP_IMPORT ?? ((p) => import(p)))("/src/state/windowState.ts")).useWindowState.getState().goBack());
+  await xp.waitForTimeout(200);
+  checks.push(["touch TD3: on the desktop page a rightward finger swipe from the outline's leading edge, drilled in, changes nothing (drill n1 before and after)", td3Before === "n1" && td3After === "n1" && !(await drilledIn(xp))]);
+
+  // TD4 — the desktop page gains no touch listener, no lostpointercapture, gesture or pointercancel
+  // listener and no mouseover listener — on a row, an add-child row, the bottom add or the pane (or
+  // inside them), and nowhere else on the page either: every listener of those kinds the page holds
+  // (by target, type, phase and passive; a `once` one too, until it has run) is exactly the committed
+  // set below, recorded by this same read on the tree Phase 11 started from (C1, 24b9186: no product
+  // change since 5c3be81 — re-recorded there when review R18 added the gesture and pointercancel
+  // types and the `once` listeners) and identical after load, the drag and the hold. That set is
+  // React's root container's own, the window's three gesture listeners (App's trackpad pinch, long
+  // before Phase 11) and, on the outline's
+  // scroller (the touch arena's host on mobile), @tanstack/virtual-core's passive touchstart and
+  // touchend — its iOS scroll deferral (`Virtualizer._willUpdate`, 3.17.4), there since long
+  // before Phase 11 — which the read also checks BY IDENTITY: each scroller listener of those kinds
+  // is virtual-core's (its source reads `_iosTouching`). Playwright's own injected hit-target
+  // interceptor (window capture touchstart / touchend / touchcancel, its source reads
+  // `_hitTargetInterceptor`) is the harness, not the page, and is left out by the same identity
+  // read. Its window keeps exactly the mousedown / mouseup / click / pointerdown listeners it had
+  // before Phase 11. All three read after load, after a mouse glyph drag, and after a 600 ms
+  // finger hold.
+  const TD4_WINDOW_BASELINE = { "click (capture)": 1, "mousedown (capture)": 2, "mouseup (capture)": 1, "pointerdown (capture)": 1 };
+  const TD4_PAGE_BASELINE = {
+    "div#root lostpointercapture": 1,
+    "div#root lostpointercapture (capture)": 1,
+    "div#root mouseover": 1,
+    "div#root mouseover (capture)": 1,
+    "div#root pointercancel": 1,
+    "div#root pointercancel (capture)": 1,
+    "div#root touchcancel": 1,
+    "div#root touchcancel (capture)": 1,
+    "div#root touchend": 1,
+    "div#root touchend (capture)": 1,
+    "div#root touchmove (capture) (passive)": 1,
+    "div#root touchmove (passive)": 1,
+    "div#root touchstart (capture) (passive)": 1,
+    "div#root touchstart (passive)": 1,
+    "div.outline-scroll touchend (passive)": 1,
+    "div.outline-scroll touchstart (passive)": 1,
+    "window gesturechange": 1,
+    "window gestureend": 1,
+    "window gesturestart": 1,
+  };
+  const td4Read = () =>
+    D.evaluate(() => {
+      const L = window.__PF_QA_LISTENERS();
+      const BAD = new Set(["touchstart", "touchmove", "touchend", "touchcancel", "lostpointercapture", "mouseover", "gesturestart", "gesturechange", "gestureend", "pointercancel"]);
+      const elementHits = L.filter((l) => l.target instanceof Element && BAD.has(l.type) && l.target.closest(".node-row, .bottom-add, .focus-pane")).map((l) => `${l.type}@${l.target.className}`);
+      const where = (t) =>
+        t === window ? "window" : t === document ? "document" : t instanceof Element ? `${t.localName}${t.id ? `#${t.id}` : ""}${t.classList[0] ? `.${t.classList[0]}` : ""}` : (t?.constructor?.name ?? "?");
+      const page = {};
+      const harness = (l) => String(l.fn).includes("_hitTargetInterceptor");
+      for (const l of L) {
+        if (!BAD.has(l.type) || harness(l)) continue;
+        const k = `${where(l.target)} ${l.type}${l.capture ? " (capture)" : ""}${l.passive ? " (passive)" : ""}`;
+        page[k] = (page[k] ?? 0) + 1;
+      }
+      const scrollerOwners = L.filter((l) => BAD.has(l.type) && l.target instanceof Element && l.target.matches(".outline-scroll")).map((l) => `${l.type}:${String(l.fn).includes("_iosTouching") ? "virtual-core" : "other"}`).sort();
+      const win = {};
+      for (const l of L) {
+        if (l.target !== window || !["mousedown", "mouseup", "click", "pointerdown"].includes(l.type)) continue;
+        const k = `${l.type}${l.capture ? " (capture)" : ""}`;
+        win[k] = (win[k] ?? 0) + 1;
+      }
+      const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [c]) => (a < c ? -1 : 1)));
+      return { elementHits, page: sorted(page), scrollerOwners, win: sorted(win) };
+    });
+  const td4Load = await td4Read();
+  const dTail = await centre(D.locator(".node-row", { hasText: "Prompt drafts" }).first().locator(".glyph-slot").first());
+  const dFirst = await D.locator(".node-row", { hasText: "Welcome to PromptFlow" }).first().boundingBox();
+  await D.mouse.move(dTail.x, dTail.y);
+  await D.mouse.down();
+  await D.mouse.move(dTail.x, dFirst.y + 2, { steps: 6 });
+  await D.waitForTimeout(60);
+  await D.keyboard.press("Escape");
+  await D.mouse.up();
+  await D.waitForTimeout(120);
+  const td4Drag = await td4Read();
+  const dText = await textOf(D, "After the nested divider");
+  await fingerHold(D, dText.x, dText.y, [{ t: 600, do: "up" }]);
+  await D.waitForTimeout(150);
+  const td4Hold = await td4Read();
+  log.td4 = { td4Load, td4Drag, td4Hold };
+  const td4Same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  checks.push(["touch TD4: the desktop page adds no touch, lostpointercapture, gesture, pointercancel or mouseover listener on a row, an add-child row, the bottom add or the pane (or inside them) — after load, a mouse drag, a finger hold", [td4Load, td4Drag, td4Hold].every((r) => r.elementHits.length === 0)]);
+  checks.push(["touch TD4: …nor anywhere else on the page — its touch, lostpointercapture, gesture, pointercancel and mouseover listeners (target, phase, passive; a `once` one until it runs) are exactly the pre-Phase-11 set committed beside this check, and the outline's scroller holds only virtual-core's own touchstart and touchend (by identity), at all three moments", [td4Load, td4Drag, td4Hold].every((r) => td4Same(r.page, TD4_PAGE_BASELINE) && td4Same(r.scrollerOwners, ["touchend:virtual-core", "touchstart:virtual-core"]))]);
+  checks.push(["touch TD4: …and its window's mousedown / mouseup / click / pointerdown listeners are exactly the pre-Phase-11 set (the baseline committed beside this check), at all three moments", [td4Load, td4Drag, td4Hold].every((r) => td4Same(r.win, TD4_WINDOW_BASELINE))]);
+
+  // T13 (the desktop half) — static row text keeps its selectable text on the desktop page.
+  const t13D = await D.evaluate(() => getComputedStyle(document.querySelector(".node-text-static")).webkitUserSelect);
+  checks.push(["touch T13 (desktop): static row text is still webkitUserSelect text on the desktop page", t13D === "text"]);
+  // T14 (the desktop half) — WebKit's default tap highlight is untouched on the desktop page.
+  const t14D = await D.evaluate(() => getComputedStyle(document.querySelector(".bar-btn")).webkitTapHighlightColor);
+  checks.push(["touch T14 (desktop): the desktop page keeps WebKit's default tap highlight, rgba(0, 0, 0, 0.4)", t14D === "rgba(0, 0, 0, 0.4)"]);
+
+  // T42 (the desktop half) — every outline control is the same size on the touch page as on the
+  // desktop page at the same font (the look unchanged), and none has a ::before on the desktop
+  // page or on the folio before a finger.
+  const boxesOf = (pg) =>
+    pg.evaluate(() => {
+      const one = (sel) => {
+        const el = document.querySelector(`.outline-scroll ${sel}`);
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { w: +r.width.toFixed(2), h: +r.height.toFixed(2), before: getComputedStyle(el, "::before").content };
+      };
+      return { glyph: one(".glyph-slot"), bar: one(".prompt-line-bullet"), chevron: one(".chevron"), add: one(".row-action-add"), zoom: one('.row-action[aria-label="Zoom in"]'), menu: one('.row-action[aria-label="Node menu"]'), addChild: one(".add-child-btn") };
+    });
+  const t42 = { tp: await boxesOf(tp), D: await boxesOf(D), fp: (await unstamp(fp)) ? await boxesOf(fp) : null };
+  const t42Same = Object.keys(t42.tp).every((k) => t42.tp[k] && t42.D[k] && Math.abs(t42.tp[k].w - t42.D[k].w) <= 0.5 && Math.abs(t42.tp[k].h - t42.D[k].h) <= 0.5);
+  const noBefore = (set) => !!set && Object.values(set).every((c) => c && (c.before === "none" || c.before === "normal"));
+  checks.push(["touch T42: every outline control (glyph, prompt bar, chevron, + / zoom / ⋯, add-child) is the same size on the touch page as on the desktop page at the same font", t42Same]);
+  checks.push(["touch T42: …and none has a ::before on the desktop page, or on the folio before a finger", noBefore(t42.D) && noBefore(t42.fp)]);
+  log.t42 = t42;
+
+  // T43–T45 — the folio's TRACKPAD keeps the Mac's hit areas (Phase 11's cells are a finger's
+  // only): checked on the folio in hover mode and on the desktop page, both with the mouse.
+  const t43 = async (pg) => {
+    const n = await callCount(pg);
+    await pg.keyboard.press("Escape");
+    const a = await pg.locator(".node-row", { hasText: "Welcome to PromptFlow" }).first().boundingBox();
+    const c = await pg.locator(".node-row", { hasText: "Prompt drafts" }).first().boundingBox();
+    const scroller = await pg.locator(".outline-scroll").boundingBox();
+    await pg.mouse.move(scroller.x + 5, a.y + a.height / 2);
+    await pg.mouse.down();
+    await pg.mouse.move(scroller.x + 60, c.y + c.height / 2, { steps: 8 });
+    await pg.waitForTimeout(60);
+    await pg.mouse.up();
+    await pg.waitForTimeout(120);
+    const sel = await pg.evaluate(() => document.querySelectorAll(".node-row.selected").length);
+    const done = (await doneSince21(pg, n)).filter((c) => c.cmd === "move_node_to" || c.cmd === "move_block_to");
+    await pg.keyboard.press("Escape");
+    await pg.waitForTimeout(60);
+    return { sel, done: done.length };
+  };
+  const t44 = async (pg) => {
+    const n = await callCount(pg);
+    const g = await pg.evaluate(() => {
+      const row = [...document.querySelectorAll(".node-row")].find((r) => r.textContent.includes("A checkbox child"));
+      const slot = row.querySelector(".glyph-slot");
+      const ink = [...slot.querySelectorAll("svg, circle, rect, path")].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0);
+      const s = slot.getBoundingClientRect();
+      const text = row.querySelector(".node-text-wrap, .node-text-static").getBoundingClientRect();
+      return { inkRight: Math.max(...ink.map((r) => r.right)), slotRight: s.right, textLeft: text.left, y: s.top + s.height / 2 };
+    });
+    const x = Math.max(g.inkRight + 3, g.slotRight + 0.5);
+    await pg.mouse.click(x, g.y);
+    await pg.waitForTimeout(250);
+    return { x, g, done: (await doneSince21(pg, n)).length, inGap: x > g.slotRight && x < g.textLeft };
+  };
+  const t45 = async (pg) => {
+    const n = await callCount(pg);
+    const tb = await textOf(pg, "After the nested divider");
+    await pg.mouse.click(tb.x, tb.y);
+    await pg.waitForTimeout(150);
+    const m = await pg.evaluate(() => {
+      const row = [...document.querySelectorAll(".node-row")].find((r) => r.textContent.includes("After the nested divider"));
+      const r = row.querySelector('.row-action[aria-label="Node menu"]').getBoundingClientRect();
+      return { x: r.right + 8, y: r.top + r.height / 2 };
+    });
+    await pg.mouse.move(m.x, m.y);
+    await pg.waitForTimeout(150);
+    await pg.mouse.click(m.x, m.y);
+    await pg.waitForTimeout(200);
+    const after = await pg.evaluate(() => {
+      const ed = document.activeElement;
+      const row = ed?.closest(".node-row");
+      const sel = getSelection();
+      let atEnd = false;
+      if (ed?.isContentEditable && sel.rangeCount) {
+        const pre = sel.getRangeAt(0).cloneRange();
+        pre.selectNodeContents(ed);
+        pre.setEnd(sel.getRangeAt(0).endContainer, sel.getRangeAt(0).endOffset);
+        atEnd = pre.toString().length === ed.textContent.length;
+      }
+      return { row: row?.textContent.includes("After the nested divider") ?? false, atEnd, menu: !!document.querySelector("[data-row-actions-menu]") };
+    });
+    const menus = (await callsSince(pg, n, "row_menu_spec")) + (await callsSince(pg, n, "popup_row_menu"));
+    await pg.keyboard.press("Escape");
+    await pg.waitForTimeout(80);
+    return { ...after, menus };
+  };
+  const t43Fp = { unstamped: await unstamp(fp), ...(await t43(fp)) };
+  const t43Xp = await t43(xp);
+  checks.push(["touch T43: a press-drag in a depth-0 row's leading margin (+5 px) sweeps three rows with the trackpad on the folio, as on the Mac — no move", t43Fp.unstamped && t43Fp.sel === 3 && t43Fp.done === 0 && t43Xp.sel === 3 && t43Xp.done === 0]);
+  const t44Fp = { unstamped: await unstamp(fp), ...(await t44(fp)) };
+  const t44Xp = await t44(xp);
+  checks.push(["touch T44: a click in a checkbox glyph's glyph–text gap (3 px right of its ink) sends nothing, on the folio's trackpad as on the Mac", t44Fp.unstamped && t44Fp.inGap && t44Fp.done === 0 && t44Xp.inGap && t44Xp.done === 0]);
+  const t45Fp = { unstamped: await unstamp(fp), ...(await t45(fp)) };
+  const t45Xp = await t45(xp);
+  checks.push(["touch T45: a click 8 px right of the focused row's ⋯ focuses that row at its end and opens no menu, on the folio's trackpad as on the Mac", t45Fp.unstamped && t45Fp.row && t45Fp.atEnd && !t45Fp.menu && t45Fp.menus === 0 && t45Xp.row && t45Xp.atEnd && t45Xp.menus === 0]);
+  // ---- 11.0: the one live-press slot (C2) ------------------------------------------------------
+  // L2 — Phase 10's L1 shape ACROSS gestures, on the desktop page: a mouse glyph drag whose
+  // release is lost (a second `mouse.down()` while down gives no pointerdown), then that press on
+  // a pane handle, dragged to a NAMED gap — the top — and released. Arming the handle aborts the
+  // glyph's stale session (its ghost goes at once, it commits nothing): exactly one move_focus.
+  // Before the slot the glyph's session survived the handle's arm and committed a move_node_to at
+  // the release too.
+  await fq.keyboard.press("Escape");
+  await fq.mouse.move(1050, 700);
+  await fq.waitForTimeout(200);
+  n0 = await callCount(fq);
+  const l2Glyph = await centre(glyphIn(fq, "Outline row A"));
+  const l2Handle = await centre(fq.locator(".focus-row", { hasText: "Pinned three" }).locator(".focus-handle"));
+  const l2Top = (await fq.locator(".focus-row", { hasText: "Pinned one" }).boundingBox()).y + 2;
+  await fq.mouse.move(l2Glyph.x, l2Glyph.y);
+  await fq.mouse.down();
+  await fq.mouse.move(l2Glyph.x + 4, l2Glyph.y + 40, { steps: 6 });
+  await fq.waitForTimeout(60);
+  const l2Dragging = await ghosts(fq);
+  await fq.mouse.move(l2Handle.x, l2Handle.y, { steps: 6 });
+  await fq.mouse.down();
+  await fq.waitForTimeout(80);
+  const l2AtArm = await ghosts(fq);
+  await fq.mouse.move(l2Handle.x, l2Top, { steps: 6 });
+  await fq.waitForTimeout(60);
+  await fq.mouse.up();
+  await fq.waitForTimeout(250);
+  const l2 = { dragging: l2Dragging, atArm: l2AtArm, ghostAfter: await ghosts(fq), done: await doneSince21(fq, n0) };
+  checks.push(["touch L2: a mouse glyph drag whose release was lost, then that press on a pane handle — the glyph's session is aborted at the handle's arm (its ghost gone, no move_node_to), and exactly one move_focus names the top gap", l2.dragging === 1 && l2.atArm === 0 && l2.ghostAfter === 0 && l2.done.length === 1 && l2.done[0].cmd === "move_focus" && l2.done[0].args.node === "q3" && l2.done[0].args.after === null]);
+  log.l2 = l2;
+
+  // L3 — the same slot for every OTHER arm site a Playwright mouse can reach (review R2: L2 pinned only
+  // the handle's arm; the slot dropped from armSweep, armSidebarResize and armTopResize passed every
+  // suite). Each pair stages the lost release as L2 does (a second `mouse.down()` while down, so no
+  // pointerdown: the new press arrives through the compat mousedown).
+  //   (a) a glyph drag lost, then that press on another row's TEXT — the sweep's arm aborts the drag:
+  //       its ghost gone at the arm, no move_node_to at the release;
+  //   (b) a sweep lost (rows A–B selected), then that press on the sidebar's GRIP at row A's height,
+  //       dragged right and down past row C — the grip's arm aborts the sweep: the selection never
+  //       grows or moves (only drops), and the grip commits its width;
+  //   (c) the same in the TOP strip (the pane toggled to the top dock): the strip's grip dragged down
+  //       past its 60 % cap, so the pointer goes on into the outline's rows — the selection never
+  //       moves, and the strip commits its height.
+  // A stale sweep re-selects only when its head ROW changes, so each drag crosses rows after the arm.
+  const sameSel = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+  // Section 16's own two reads, on fq (its `persisted` and `selectedIn` are not handed to this section).
+  const persisted = () => fq.evaluate(() => JSON.parse(localStorage.getItem("pf.win.main") ?? "{}"));
+  const selectedIn = (pg) =>
+    pg.evaluate(() => [...document.querySelectorAll(".node-row.selected")].map((r) => (r.classList.contains("kind-line") ? "(divider)" : (r.querySelector(".node-text-wrap, .node-text-static")?.textContent.trim() ?? ""))));
+  /** fq's window state (a desktop page with no app-module hook): the module instance the app loaded. */
+  const fqWs = (body) =>
+    fq.evaluate(async (body) => {
+      const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === "/src/state/windowState.ts").pop();
+      const m = await import(hit ?? "/src/state/windowState.ts");
+      return new Function("s", body)(m.useWindowState.getState());
+    }, body);
+  const l3Clear = async () => {
+    await fq.keyboard.press("Escape");
+    await fq.mouse.move(1050, 700);
+    await fq.waitForTimeout(200);
+  };
+  await l3Clear();
+  n0 = await callCount(fq);
+  const l3aGlyph = await centre(glyphIn(fq, "Outline row A"));
+  const l3aText = await fq.locator(".node-row", { hasText: "Outline row C" }).locator(".node-text-wrap, .node-text-static").first().boundingBox();
+  await fq.mouse.move(l3aGlyph.x, l3aGlyph.y);
+  await fq.mouse.down();
+  await fq.mouse.move(l3aGlyph.x + 2, l3aGlyph.y + 40, { steps: 6 });
+  await fq.waitForTimeout(60);
+  const l3aMid = await ghosts(fq);
+  await fq.mouse.move(l3aText.x + 10, l3aText.y + l3aText.height / 2, { steps: 6 });
+  await fq.mouse.down();
+  await fq.waitForTimeout(80);
+  const l3aAtArm = await ghosts(fq);
+  await fq.mouse.up();
+  await fq.waitForTimeout(250);
+  const l3a = { mid: l3aMid, atArm: l3aAtArm, after: await ghosts(fq), done: (await doneSince21(fq, n0)).map((c) => c.cmd) };
+  /** A sweep from row A's text to row B (lost), then a press on the grip (at row A's height in the
+   * sidebar, at its centre in the strip) dragged by (dx, dy). */
+  const l3Sweep = async (dx, dy) => {
+    await l3Clear();
+    const n = await callCount(fq);
+    const a = await fq.locator(".node-row", { hasText: "Outline row A" }).locator(".node-text-wrap, .node-text-static").first().boundingBox();
+    const bRow = await fq.locator(".node-row", { hasText: "Outline row B" }).boundingBox();
+    const g = await centre(fq.locator(".focus-resize-handle"));
+    if (await fq.evaluate(() => document.querySelector(".app-body").classList.contains("sidebar"))) g.y = a.y + a.height / 2;
+    await fq.mouse.move(a.x + 8, a.y + a.height / 2);
+    await fq.mouse.down();
+    await fq.mouse.move(a.x + 30, bRow.y + bRow.height / 2, { steps: 8 });
+    await fq.waitForTimeout(60);
+    const mid = await selectedIn(fq);
+    await fq.mouse.move(g.x, g.y, { steps: 6 });
+    const beforeArm = await selectedIn(fq);
+    await fq.mouse.down();
+    await fq.waitForTimeout(60);
+    const seen = [];
+    for (let i = 1; i <= 8; i++) {
+      await fq.mouse.move(g.x + (dx * i) / 8, g.y + (dy * i) / 8);
+      await fq.waitForTimeout(16);
+      seen.push(await selectedIn(fq));
+    }
+    await fq.mouse.up();
+    await fq.waitForTimeout(350);
+    return { mid, beforeArm, seen, after: await selectedIn(fq), saved: await persisted(), done: (await doneSince21(fq, n)).map((c) => c.cmd) };
+  };
+  const l3bW0 = (await persisted()).focusSidebarWidth;
+  const l3b = { w0: l3bW0, ...(await l3Sweep(40, 160)) };
+  await fqWs("s.toggleFocusPaneLayout()");
+  await fq.waitForTimeout(500);
+  const l3cTop = await fq.evaluate(() => !document.querySelector(".app-body").classList.contains("sidebar"));
+  const l3c = { top: l3cTop, ...(await l3Sweep(0, 400)) };
+  await fqWs(`s.setFocusTopHeight("auto"); s.toggleFocusPaneLayout(); s.setFocusSidebarWidth(${l3bW0})`);
+  await l3Clear();
+  await fq.waitForTimeout(300);
+  log.l3 = { l3a, l3b, l3c };
+  const l3Kept = (r) => sameSel(r.mid, ["Outline row A", "Outline row B"]) && [...r.seen, r.after].every((x) => x.length === 0 || sameSel(x, r.mid));
+  checks.push(["touch L3: a mouse glyph drag whose release was lost, then that press on another row's text — the SWEEP's arm aborts the drag: its ghost gone at the arm, no move_node_to at the release (review R2)", l3a.mid === 1 && l3a.atArm === 0 && l3a.after === 0 && !l3a.done.includes("move_node_to")]);
+  checks.push(["touch L3: …a sweep whose release was lost (rows A–B), then that press on the sidebar's GRIP at row A, dragged right and down past the last row — the GRIP's arm aborts the sweep: the selection never grows or moves, and the grip commits its +40 width", l3Kept(l3b) && l3b.saved.focusSidebarWidth === l3b.w0 + 40]);
+  checks.push(["touch L3: …and the same press on the TOP strip's grip dragged down past its cap into the outline's rows — the selection never moves, and the strip commits a fixed height", l3c.top && l3Kept(l3c) && typeof l3c.saved.focusTopHeight === "number"]);
+
+  // ---- 11.1: finger mode (C3) ---------------------------------------------------------------------
+  // `<html data-finger>`: stamped synchronously at a finger's (or pen's) pointerdown, cleared only by
+  // a real trackpad event in a frame, once no finger has been down for 400 ms (lib/platform.ts). What
+  // keys on it may only hide, make inert, recolour to rest and size invisible cells; the focused
+  // row's controls key on the STATIC stamp (design-p11 §4.2).
+  const { compatPress, PANE_NODES } = gesture.helpers;
+  const hasFinger = (pg) => pg.evaluate(() => "finger" in document.documentElement.dataset);
+  /** Run `body` (a function body over `s`, the window state, and `arg`) in the page's own module. */
+  const wsDo = (pg, body, arg = null) =>
+    pg.evaluate(
+      async ({ body, arg }) => {
+        const m = await window.__PF_APP_IMPORT("/src/state/windowState.ts");
+        return new Function("s", "arg", body)(m.useWindowState.getState(), arg);
+      },
+      { body, arg },
+    );
+  const unfocus = async (pg) => {
+    await wsDo(pg, "s.clearFocus(); document.activeElement?.blur?.();");
+    await pg.waitForTimeout(150);
+  };
+  /** The resolved colour of a custom property (a probe element's computed colour). */
+  const colorVar = (pg, v) =>
+    pg.evaluate((v) => {
+      const el = document.createElement("span");
+      el.style.color = `var(${v})`;
+      document.body.appendChild(el);
+      const c = getComputedStyle(el).color;
+      el.remove();
+      return c;
+    }, v);
+  const rowSel = (id) => `.node-row[data-node-id="${id}"]`;
+  const centreOf = (pg, sel) =>
+    pg.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+    }, sel);
+  /** The focused editor's row and whether its caret is at the end. */
+  const caretState = (pg) =>
+    pg.evaluate(() => {
+      const ed = document.activeElement;
+      const row = ed?.closest?.(".node-row");
+      const sel = getSelection();
+      let atEnd = false;
+      if (ed?.isContentEditable && sel.rangeCount) {
+        const pre = sel.getRangeAt(0).cloneRange();
+        pre.selectNodeContents(ed);
+        pre.setEnd(sel.getRangeAt(0).endContainer, sel.getRangeAt(0).endOffset);
+        atEnd = pre.toString().length === ed.textContent.length;
+      }
+      return { id: row?.dataset.nodeId ?? null, atEnd };
+    });
+  const menuOpen = (pg) => pg.evaluate(() => !!document.querySelector("[data-row-actions-menu]"));
+
+  // T1 — the stamp at load: the touch page (no hovering pointer) is in finger mode; the folio (a
+  // trackpad) and the desktop page are not.
+  const t1 = { tp: await hasFinger(tp), fp: await hasFinger(fp), D: await hasFinger(D) };
+  checks.push(["touch T1: finger mode is seeded from (any-hover: none): the touch page has data-finger, the folio and the desktop page do not", t1.tp && !t1.fp && !t1.D]);
+
+  // T2 — the stamp is synchronous at a touch or pen pointerdown, and only a real trackpad event
+  // clears it: not within 400 ms of a finger, not iPadOS's phantom press, not at negative
+  // coordinates, not when a finger pressed in the same task (the generation), not while a finger is
+  // down; and a finger whose release was lost outside the arena's hosts stops counting after a
+  // second (the sweep). Run on the folio, in hover mode first.
+  const t2 = await fp.evaluate(async () => {
+    const root = document.documentElement;
+    const has = () => "finger" in root.dataset;
+    const raf2 = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const wait = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
+    const pe = (target, type, id, pointerType, x = 50, y = 50) =>
+      target.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType, isPrimary: true, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerdown" ? 1 : 0, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true }));
+    const mouseMove = (x = 60, y = 60, target = document.body) => pe(target, "pointermove", 1, "mouse", x, y);
+    const clear = async () => {
+      await wait(450);
+      mouseMove();
+      await raf2();
+      return !has();
+    };
+    const out = {};
+    out.start = await clear();
+    // (a) a LATER capture listener of the same pointerdown already reads it.
+    let seen = null;
+    const later = (e) => {
+      if (e.pointerId === 41) seen = has();
+    };
+    window.addEventListener("pointerdown", later, true);
+    pe(document.body, "pointerdown", 41, "touch");
+    window.removeEventListener("pointerdown", later, true);
+    out.sync = seen;
+    pe(document.body, "pointerup", 41, "touch");
+    // (c) the quiet window: 100 ms after the finger's pointerup a mouse move leaves it, 450 ms after clears it.
+    await wait(100);
+    mouseMove();
+    await raf2();
+    out.quiet100 = has();
+    await wait(350);
+    mouseMove();
+    await raf2();
+    out.cleared450 = !has();
+    // (b) a pen stamps too.
+    pe(document.body, "pointerdown", 42, "pen");
+    out.pen = has();
+    pe(document.body, "pointerup", 42, "pen");
+    out.penCleared = await clear();
+    // (d) iPadOS's phantom press (a mouse pointerdown on <html> at (−1, −1)) leaves it.
+    pe(document.body, "pointerdown", 43, "touch");
+    pe(document.body, "pointerup", 43, "touch");
+    await wait(450);
+    pe(root, "pointerdown", 1, "mouse", -1, -1);
+    await raf2();
+    out.phantom = has();
+    // (e) a mouse pointermove at (−1, −1) on <body> leaves it.
+    mouseMove(-1, -1);
+    await raf2();
+    out.negative = has();
+    // (f) a valid mouse move followed in the same task by a touch pointerdown leaves it.
+    mouseMove();
+    pe(document.body, "pointerdown", 44, "touch");
+    await raf2();
+    out.generation = has();
+    pe(document.body, "pointerup", 44, "touch");
+    out.genCleared = await clear();
+    // (g) a mouse event while a finger is down leaves it.
+    pe(document.body, "pointerdown", 45, "touch");
+    await wait(450);
+    mouseMove();
+    await raf2();
+    out.fingerDown = has();
+    pe(document.body, "pointerup", 45, "touch");
+    out.downCleared = await clear();
+    // (ii) a lost release outside the arena's hosts: a touch pointerdown + touchstart at a <div>
+    // appended to <body>, the div removed, its pointerup lost with it, no touchend.
+    const div = document.createElement("div");
+    div.style.cssText = "position:fixed;left:0;top:0;width:40px;height:40px";
+    document.body.appendChild(div);
+    const t0 = performance.now();
+    pe(div, "pointerdown", 46, "touch", 10, 10);
+    const t = document.createTouch(window, div, 46, 10, 10, 10, 10);
+    div.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, cancelable: true, composed: true, touches: document.createTouchList(t), targetTouches: document.createTouchList(t), changedTouches: document.createTouchList(t) }));
+    div.remove();
+    pe(div, "pointerup", 46, "touch", 10, 10);
+    await wait(450 - (performance.now() - t0));
+    mouseMove();
+    await raf2();
+    out.lost450 = has();
+    await wait(1100 - (performance.now() - t0));
+    mouseMove();
+    await raf2();
+    out.lost1100 = !has();
+    return out;
+  });
+  log.t2 = t2;
+  checks.push(["touch T2: a touch pointerdown stamps data-finger synchronously (a later capture listener of the same event reads it), and so does a pen's", t2.start && t2.sync === true && t2.pen]);
+  checks.push(["touch T2: …a mouse pointermove 100 ms after the finger's pointerup leaves it (the quiet window), one 450 ms after clears it within two frames", t2.quiet100 && t2.cleared450 && t2.penCleared]);
+  checks.push(["touch T2: …iPadOS's phantom press leaves it, and so does a mouse move at (−1, −1)", t2.phantom && t2.negative]);
+  checks.push(["touch T2: …a mouse move followed in the same task by a touch pointerdown leaves it (the generation), and so does a mouse move while a finger is down", t2.generation && t2.genCleared && t2.fingerDown && t2.downCleared]);
+  checks.push(["touch T2: …a finger whose release was lost outside the arena's hosts still blocks the clear 450 ms after its press, and no longer at 1100 ms (the sweep)", t2.lost450 && t2.lost1100]);
+
+  // T3 — a finger's sticky :hover reveals nothing: tap row A's text, then focus row B through the
+  // app — A keeps its :hover and its actions stay hidden and inert; B's show.
+  await tp.keyboard.press("Escape");
+  const t3Text = await textOf(tp, "Tail node");
+  await tap(tp, t3Text.x, t3Text.y);
+  await tp.waitForTimeout(200);
+  const t3Tapped = await caretState(tp);
+  await wsDo(tp, "s.focusNode(arg)", "n1d");
+  await tp.waitForTimeout(250);
+  const t3 = await tp.evaluate(() => {
+    const a = document.querySelector('.node-row[data-node-id="n4"]');
+    const b = document.querySelector('.node-row[data-node-id="n1d"]');
+    const acts = (r) => getComputedStyle(r.querySelector(".row-actions"));
+    return { hover: a.matches(":hover"), aOpacity: Number(acts(a).opacity), aEvents: acts(a).pointerEvents, bOpacity: Number(acts(b).opacity), bFocused: b.classList.contains("pf-focused"), finger: "finger" in document.documentElement.dataset };
+  });
+  log.t3 = { t3Tapped, t3 };
+  checks.push(["touch T3: a tapped row keeps its sticky :hover, and in finger mode its actions stay at opacity 0 and inert once another row is focused; that row's show (opacity 1)", t3Tapped.id === "n4" && t3.finger && t3.hover && t3.aOpacity === 0 && t3.aEvents === "none" && t3.bOpacity === 1 && t3.bFocused]);
+
+  // T4 — the focused row shows its +, zoom and ⋯ (opacity 1, live, on the hover reveal's 0.12 s
+  // clock), every other row's stay hidden, and the row carries pf-focused; its note focused, the
+  // same; and on the folio (no finger yet) at rest too — the STATIC stamp.
+  const t4Read = (pg, id) =>
+    pg.evaluate((id) => {
+      const r = document.querySelector(`.node-row[data-node-id="${id}"]`);
+      const cs = getComputedStyle(r.querySelector(".row-actions"));
+      const others = [...document.querySelectorAll(".node-row[data-node-id]")].filter((x) => x !== r && x.querySelector(".row-actions") && !x.matches(":hover"));
+      return { opacity: Number(cs.opacity), events: cs.pointerEvents, dur: cs.transitionDuration, pf: r.classList.contains("pf-focused"), othersOpacity: [...new Set(others.map((x) => Number(getComputedStyle(x.querySelector(".row-actions")).opacity)))], pfCount: document.querySelectorAll(".pf-focused").length, finger: "finger" in document.documentElement.dataset };
+    }, id);
+  await wsDo(tp, "s.focusNode(arg)", "n1a");
+  await tp.waitForTimeout(250);
+  const t4Tp = await t4Read(tp, "n1a");
+  await wsDo(tp, 's.focusNode(arg, "note")', "n1a");
+  await tp.waitForTimeout(250);
+  const t4TpNote = await t4Read(tp, "n1a");
+  await unfocus(tp);
+  const t4FpUnstamped = await unstamp(fp);
+  await wsDo(fp, "s.focusNode(arg)", "n1a");
+  await fp.waitForTimeout(250);
+  const t4Fp = await t4Read(fp, "n1a");
+  await unfocus(fp);
+  log.t4 = { t4Tp, t4TpNote, t4Fp };
+  const t4Ok = (r) => r.opacity === 1 && r.events === "auto" && r.dur === "0.12s" && r.pf && r.pfCount === 1 && r.othersOpacity.length === 1 && r.othersOpacity[0] === 0;
+  checks.push(["touch T4: the focused row's actions show — opacity 1, live, on the 0.12 s clock — with pf-focused, every other row's at 0; its note focused, the same", t4Ok(t4Tp) && t4Ok(t4TpNote)]);
+  checks.push(["touch T4: …and on the folio, before any finger, the focused row's actions show at rest too (the static stamp)", t4FpUnstamped && !t4Fp.finger && t4Ok(t4Fp)]);
+
+  // T5 — a finger's tap on a divider leaves its actions' clip shut: the rule does not shift.
+  const t5Read = () =>
+    tp.evaluate(() => {
+      const row = document.querySelector('.node-row[data-node-id="n1c"]');
+      return { cols: getComputedStyle(row.querySelector(".line-actions")).gridTemplateColumns, ruleLeft: row.querySelector(".node-divider").getBoundingClientRect().left };
+    });
+  const t5Before = await t5Read();
+  const t5Hr = await centreOf(tp, `${rowSel("n1c")} .node-divider`);
+  await tap(tp, t5Hr.x, t5Hr.y);
+  await tp.waitForTimeout(450);
+  const t5After = await t5Read();
+  const t5Hover = await tp.evaluate(() => document.querySelector('.node-row[data-node-id="n1c"] .line-content').matches(":hover"));
+  log.t5 = { t5Before, t5After, t5Hover };
+  checks.push(["touch T5: a tapped divider keeps its actions' clip shut (grid-template-columns 0px) and its rule where it was (± 0.5)", t5Hover && t5Before.cols === "0px" && t5After.cols === "0px" && Math.abs(t5After.ruleLeft - t5Before.ruleLeft) <= 0.5]);
+
+  // T7 — the rest colours under a finger's sticky :hover: chevrons (always shown) stay faint;
+  // a TopBar button stays dim, an active one keeps its accent, the sync indicator keeps red for
+  // trouble and dim otherwise; the add-child + stays at its rest look; on a touch page with the
+  // focus pane open, the grip shows no gradient and a stage segment keeps its rest colour, the lit
+  // one its own.
+  await unfocus(tp);
+  const faint = await colorVar(tp, "--text-faint");
+  const dim = await colorVar(tp, "--text-dim");
+  const accent = await colorVar(tp, "--accent");
+  const textC = await colorVar(tp, "--text");
+  const chevrons = () =>
+    tp.evaluate(() => [...document.querySelectorAll(".outline-scroll .chevron")].map((c) => ({ o: Number(getComputedStyle(c).opacity), c: getComputedStyle(c).color, row: c.closest(".node-row").dataset.nodeId })));
+  const t7Rest = await chevrons();
+  const t7N1 = await textOf(tp, "Welcome to PromptFlow");
+  await tap(tp, t7N1.x, t7N1.y);
+  await tp.waitForTimeout(250);
+  const t7AfterTap = await chevrons();
+  await unfocus(tp);
+  const colorOf = (pg, sel) => pg.evaluate((sel) => { const el = document.querySelector(sel); return el ? { c: getComputedStyle(el).color, o: Number(getComputedStyle(el).opacity), hover: el.matches(":hover") } : null; }, sel);
+  const tapOn = async (pg, sel, wait = 250) => {
+    const c = await centreOf(pg, sel);
+    await tap(pg, c.x, c.y);
+    await pg.waitForTimeout(wait);
+  };
+  // Hide completed: one tap makes it active (its accent under the sticky :hover), the next one
+  // makes it plain again (--text-dim under the same :hover).
+  const hideBtn = '.topbar-right .bar-btn[title$="completed"]';
+  await tapOn(tp, hideBtn);
+  const t7Active = await colorOf(tp, hideBtn);
+  await tapOn(tp, hideBtn);
+  const t7Home = await colorOf(tp, hideBtn);
+  await tapOn(tp, ".topbar .sync-indicator", 300);
+  await tp.keyboard.press("Escape");
+  await tp.waitForTimeout(300);
+  const syncAs = async (status, phase = null) => {
+    await tp.evaluate(
+      async ({ status, phase }) => {
+        if (phase) (await window.__PF_APP_IMPORT("/src/state/sync.ts")).useSync.setState({ phase });
+        window.__PF_QA_EVENT("sync://status", { configured: false, syncing: false, lastSyncedAt: null, error: null, failures: 0, pending: 0, blockedDeletes: null, notice: null, attention: null, conflicts: 0, conflictsRev: 0, ...status });
+      },
+      { status, phase },
+    );
+    await tp.waitForTimeout(150);
+    return tp.evaluate(() => { const el = document.querySelector(".topbar .sync-indicator"); return el ? { cls: el.className, c: getComputedStyle(el).color, hover: el.matches(":hover") } : null; });
+  };
+  const t7Trouble = await syncAs({ configured: true, failures: 2, error: "qa" });
+  const t7Ok = await syncAs({ configured: true });
+  const t7Off = await syncAs({ configured: false });
+  const t7Unpaired = await syncAs({ configured: false }, "unconfigured");
+  await syncAs({ configured: false }, "joined");
+  await tapOn(tp, ".vrow .add-child-row .add-child-btn");
+  const t7Add = await colorOf(tp, ".vrow .add-child-row .add-child-btn:hover");
+  const t7AddCalls = await tp.evaluate(() => window.__PF_QA_CALLS.filter((c) => /^add_|append/.test(c.cmd)).length);
+  await unfocus(tp);
+  // The pane's half, on a touch page with the focus pane open in the sidebar and its stage bars shown.
+  const tq = await shellPage(
+    { rev: 1, nodes: PANE_NODES, canUndo: false, canRedo: false },
+    { hasTouch: true, init: `(${TOUCH_INIT.toString()})(); localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify(WIN({ fontSize: 14, focusPaneExpanded: true, focusPaneLayout: "sidebar" })))});` },
+  );
+  await tq.waitForSelector(".focus-pane .focus-row", { timeout: 5000 });
+  const tqStages = await tq.evaluate(() => [...document.querySelectorAll(".focus-row")][0]?.querySelectorAll(".focus-stage").length ?? 0);
+  const stageOf = (i) => `.focus-row:first-of-type .focus-stage:nth-of-type(${i})`;
+  const tqStage = await tq.evaluate(() => {
+    const row = document.querySelector(".focus-row");
+    const all = [...row.querySelectorAll(".focus-stage")];
+    const lit = all.findIndex((s) => s.classList.contains("current"));
+    const other = all.findIndex((s) => !s.classList.contains("current"));
+    const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height }; };
+    return { lit, other, litBox: lit >= 0 ? box(all[lit]) : null, otherBox: other >= 0 ? box(all[other]) : null };
+  });
+  let t7Stage = null;
+  let t7Lit = null;
+  if (tqStage.otherBox && tqStage.otherBox.w > 0 && tqStage.otherBox.h > 0) {
+    await tap(tq, tqStage.otherBox.x, tqStage.otherBox.y);
+    await tq.waitForTimeout(300);
+    t7Stage = await tq.evaluate((i) => { const s = [...document.querySelector(".focus-row").querySelectorAll(".focus-stage")][i]; return { c: getComputedStyle(s).color, hover: s.matches(":hover"), current: s.classList.contains("current") }; }, tqStage.other);
+  }
+  if (tqStage.litBox && tqStage.litBox.w > 0 && tqStage.litBox.h > 0) {
+    await tap(tq, tqStage.litBox.x, tqStage.litBox.y);
+    await tq.waitForTimeout(300);
+    t7Lit = await tq.evaluate((i) => { const s = [...document.querySelector(".focus-row").querySelectorAll(".focus-stage")][i]; return { c: getComputedStyle(s).color, hover: s.matches(":hover"), current: s.classList.contains("current") }; }, tqStage.lit);
+  }
+  const gripBox = await centreOf(tq, ".focus-resize-handle");
+  await tap(tq, gripBox.x, gripBox.y);
+  await tq.waitForTimeout(300);
+  const t7Grip = await tq.evaluate(() => { const g = document.querySelector(".focus-resize-handle"); return { bg: getComputedStyle(g).backgroundImage, hover: g.matches(":hover"), finger: "finger" in document.documentElement.dataset }; });
+  const restStage = "rgba(255, 255, 255, 0.45)";
+  log.t7 = { faint, dim, accent, t7Rest, t7AfterTap, t7Home, t7Active, t7Trouble, t7Ok, t7Off, t7Unpaired, t7Add, t7AddCalls, tqStages, tqStage, t7Stage, t7Lit, t7Grip };
+  checks.push(["touch T7: every chevron shows at rest (opacity 1, --text-faint), and still after a tap on its row", t7Rest.length >= 3 && t7Rest.every((c) => c.o === 1 && c.c === faint) && t7AfterTap.length === t7Rest.length && t7AfterTap.every((c) => c.o === 1 && c.c === faint)]);
+  checks.push(["touch T7: …under a finger's sticky :hover a TopBar button stays --text-dim and an active one keeps its accent (Hide completed, tapped on and off)", t7Home?.hover && t7Home.c === dim && t7Active?.hover && t7Active.c === accent]);
+  checks.push(["touch T7: …the sync indicator stays #ff8f8f for trouble and --text-dim for ok, off and unpaired", t7Trouble?.hover && /sync-indicator-trouble/.test(t7Trouble.cls) && t7Trouble.c === "rgb(255, 143, 143)" && /sync-indicator-ok/.test(t7Ok?.cls) && t7Ok.c === dim && /sync-indicator-off/.test(t7Off?.cls) && t7Off.c === dim && /sync-indicator-unpaired/.test(t7Unpaired?.cls) && t7Unpaired.c === dim]);
+  checks.push(["touch T7: …the add-child + stays at its rest look (opacity 0.6, --text-faint)", !!t7Add && t7Add.o === 0.6 && t7Add.c === faint]);
+  checks.push(["touch T7: …on the focus pane the grip shows no hover gradient, a stage segment keeps its rest colour and the lit one its own (--text)", t7Grip.hover && t7Grip.finger && t7Grip.bg === "none" && !!t7Stage && t7Stage.hover && !t7Stage.current && t7Stage.c === restStage && !!t7Lit && t7Lit.hover && t7Lit.current && t7Lit.c === textC]);
+  await tq.close();
+
+  // T8 — an unfocused inline row's invisible + and ⋯ are inert in finger mode, and their slots
+  // focus the row at its end (`.tap-trailing`'s forwarder, three slots wide, ending at the
+  // chevron's right edge); the chevron keeps its own pixels. (T8 cannot show M11.4 — the forwarder
+  // is later in tree order and wins these points with or without the inert rule, probe R2; T8b can.)
+  await unfocus(tp);
+  const t8Geo = await tp.evaluate(() => {
+    const r = document.querySelector('.node-row[data-node-id="n1"]');
+    const box = (el) => { const b = el.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2, left: b.left, right: b.right }; };
+    const tt = r.querySelector(".firstline > .tap-trailing");
+    const cs = getComputedStyle(tt, "::before");
+    const ttR = tt.getBoundingClientRect();
+    return { add: box(r.querySelector(".row-action-add")), menu: box(r.querySelector('.row-action[aria-label="Node menu"]')), chevron: box(r.querySelector(".chevron")), fwdLeft: ttR.left - parseFloat(cs.width), fwdContent: cs.content };
+  });
+  const t8At = async (pt) => {
+    await unfocus(tp);
+    const n = await callCount(tp);
+    const hit = await probe(tp, pt.x, pt.y);
+    await compatPress(tp, pt.x, pt.y, [], true);
+    await tp.waitForTimeout(200);
+    const after = { hit, caret: await caretState(tp), menu: await menuOpen(tp), menus: await callsSince(tp, n, "row_menu_spec"), adds: (await doneSince21(tp, n)).filter((c) => /^add_|append/.test(c.cmd)).length, collapsed: await wsDo(tp, "return [...s.collapsed]") };
+    await tp.keyboard.press("Escape");
+    return after;
+  };
+  const t8Add = await t8At(t8Geo.add);
+  const t8Menu = await t8At(t8Geo.menu);
+  await unfocus(tp);
+  const t8ChevN = await callCount(tp);
+  const t8ChevHit = await probe(tp, t8Geo.chevron.x, t8Geo.chevron.y);
+  await compatPress(tp, t8Geo.chevron.x, t8Geo.chevron.y, [], true);
+  await tp.waitForTimeout(450);
+  const t8Chev = { hit: t8ChevHit, collapsed: await wsDo(tp, "return [...s.collapsed]"), done: await doneSince21(tp, t8ChevN) };
+  if (t8Chev.collapsed.includes("n1")) {
+    const c = await centreOf(tp, `${rowSel("n1")} .chevron`);
+    await compatPress(tp, c.x, c.y, [], true);
+    await tp.waitForTimeout(450);
+  }
+  log.t8 = { t8Geo, t8Add, t8Menu, t8Chev };
+  const t8Fwd = (r) => r.hit?.cls === "tap-trailing" && r.caret.id === "n1" && r.caret.atEnd && !r.menu && r.menus === 0 && r.adds === 0;
+  checks.push(["touch T8: a finger's tap on an unfocused row's invisible ⋯ or + (a row with a chevron) lands on .tap-trailing and focuses that row at its end — no menu, no add", t8Fwd(t8Add) && t8Fwd(t8Menu)]);
+  checks.push(["touch T8: …the forwarder's left edge is the chevron's right edge (± 0.5), and a tap on the chevron collapses the row (its own pixels)", t8Geo.fwdContent !== "none" && Math.abs(t8Geo.fwdLeft - t8Geo.chevron.right) <= 0.5 && t8Chev.hit?.cls?.includes("chevron") && t8Chev.collapsed.includes("n1")]);
+
+  // T8b — a prompt's invisible zoom, ⋯ and + (its actions column sits outside the panel) are inert,
+  // and the panel's ::after takes them: a tap focuses the prompt at its end — M11.4's detector (the
+  // unfocused .row-actions, at opacity 0, is a stacking context LATER in tree order than the
+  // ::after, so without the inert rule its buttons take these points: probe R2). The ::after's right
+  // edge is the cluster's; the chevron (positioned in finger mode) keeps its own pixels.
+  await unfocus(tp);
+  const t8bGeo = await tp.evaluate(() => {
+    const r = document.querySelector('.node-row[data-node-id="n3b"]');
+    const box = (el) => { const b = el.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2, left: b.left, right: b.right }; };
+    const panel = r.querySelector(".prompt-panel");
+    const cs = getComputedStyle(panel, "::after");
+    const pr = panel.getBoundingClientRect();
+    return { zoom: box(r.querySelector('.row-action[aria-label="Zoom in"]')), menu: box(r.querySelector('.row-action[aria-label="Node menu"]')), add: box(r.querySelector(".row-action-add")), chevron: box(r.querySelector(".chevron")), clusterRight: r.querySelector(".trailing-cluster").getBoundingClientRect().right, afterRight: pr.right + parseFloat(cs.width), afterContent: cs.content };
+  });
+  const t8bAt = async (pt) => {
+    await unfocus(tp);
+    const n = await callCount(tp);
+    const drill0 = await wsDo(tp, "return s.drill");
+    const hit = await probe(tp, pt.x, pt.y);
+    await compatPress(tp, pt.x, pt.y, [], true);
+    await tp.waitForTimeout(200);
+    const out = { hit, caret: await caretState(tp), menu: await menuOpen(tp), menus: await callsSince(tp, n, "row_menu_spec"), adds: (await doneSince21(tp, n)).filter((c) => /^add_|append/.test(c.cmd)).length, drilled: (await wsDo(tp, "return s.drill")) !== drill0 };
+    await tp.keyboard.press("Escape");
+    if (out.drilled) await wsDo(tp, "s.goBack()");
+    return out;
+  };
+  const t8bZoom = await t8bAt(t8bGeo.zoom);
+  const t8bMenu = await t8bAt(t8bGeo.menu);
+  const t8bAdd = await t8bAt(t8bGeo.add);
+  await unfocus(tp);
+  const t8bChevHit = await probe(tp, t8bGeo.chevron.x, t8bGeo.chevron.y);
+  log.t8b = { t8bGeo, t8bZoom, t8bMenu, t8bAdd, t8bChevHit };
+  const t8bFwd = (r) => r.hit?.cls?.startsWith("prompt-panel") && r.caret.id === "n3b" && r.caret.atEnd && !r.menu && r.menus === 0 && r.adds === 0 && !r.drilled;
+  checks.push(["touch T8b: a finger's tap on an unfocused prompt's invisible zoom, ⋯ or + lands on its panel and focuses the prompt at its end — no menu, no zoom, no add (the inert rule)", t8bFwd(t8bZoom) && t8bFwd(t8bMenu) && t8bFwd(t8bAdd)]);
+  checks.push(["touch T8b: …the panel's ::after ends at the cluster's right edge (± 0.5), and the prompt's chevron keeps its own pixels", t8bGeo.afterContent !== "none" && Math.abs(t8bGeo.afterRight - t8bGeo.clusterRight) <= 0.5 && !!t8bChevHit?.cls?.includes("chevron") && t8bChevHit.node === "n3b"]);
+
+  // T8c — the kind morph's fill (`.prompt-panel.kind-enter::before`) is untouched in finger mode: a
+  // morph staged on an UNFOCUSED bullet row through the store's delta (the morph follows the kind
+  // value, so a peer's change plays it) reads the same ::before on the touch page as on the desktop.
+  const t8cRun = async (pg, id) => {
+    await unfocus(pg);
+    const rec = await pg.evaluate(async (id) => (await window.__PF_APP_IMPORT("/src/state/mirror.ts")).mirror.get(id), id);
+    await pg.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...rec, kind: "promptDraft" });
+    await pg.waitForTimeout(30);
+    const r = await pg.evaluate((id) => {
+      const row = document.querySelector(`.node-row[data-node-id="${id}"]`);
+      const panel = row?.querySelector(".prompt-panel");
+      if (!panel) return null;
+      const cs = getComputedStyle(panel, "::before");
+      return { pf: row.classList.contains("pf-focused"), enter: panel.classList.contains("kind-enter"), top: cs.top, right: cs.right, bottom: cs.bottom, left: cs.left, z: cs.zIndex, bg: cs.backgroundColor, content: cs.content };
+    }, id);
+    await pg.waitForTimeout(500);
+    await pg.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), rec);
+    await pg.waitForTimeout(500);
+    return r;
+  };
+  const t8cTp = await t8cRun(tp, "n1a");
+  const t8cD = await t8cRun(D, "n1a");
+  log.t8c = { t8cTp, t8cD };
+  const t8cShape = (r) => !!r && !r.pf && r.enter && r.top === "-1px" && r.right === "-1px" && r.bottom === "-1px" && r.left === "-1px" && r.z === "auto";
+  checks.push(["touch T8c: a kind morph staged on an unfocused row keeps its fill on the panel's ::before in finger mode — inset −1px, no z-index, the same background as on the desktop page", t8cShape(t8cTp) && t8cShape(t8cD) && t8cTp.bg === t8cD.bg && t8cTp.content === t8cD.content]);
+
+  // T13 (the touch half) — static row text is unselectable on mobile (prefixed), the live editor
+  // stays editable, and a finger's tap at the left edge + 1 px of character k still puts the caret
+  // at k (k = 0 and ⌊len/2⌋, Phase 3's aim rule).
+  await unfocus(tp);
+  const t13Sel = await tp.evaluate(() => ({ text: getComputedStyle(document.querySelector(".node-text-static")).webkitUserSelect, live: document.querySelector(".node-text-static").isContentEditable }));
+  const t13Aim = (k) =>
+    tp.evaluate((k) => {
+      const stat = document.querySelector('.node-row[data-node-id="n1d"] .node-text-static');
+      const w = document.createTreeWalker(stat, NodeFilter.SHOW_TEXT);
+      let left = k;
+      while (w.nextNode()) {
+        const t = w.currentNode;
+        if (left < t.data.length) {
+          const r = document.createRange();
+          r.setStart(t, left);
+          r.setEnd(t, left + 1);
+          const b = r.getClientRects()[0] ?? r.getBoundingClientRect();
+          return { x: b.left + 1, y: b.top + b.height / 2, len: stat.textContent.length };
+        }
+        left -= t.data.length;
+      }
+      return null;
+    }, k);
+  const t13Caret = async (k) => {
+    await unfocus(tp);
+    const pt = await t13Aim(k);
+    await compatPress(tp, pt.x, pt.y, [], true);
+    await tp.waitForTimeout(200);
+    return tp.evaluate(async () => {
+      const { selectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const ed = document.activeElement;
+      if (!ed?.isContentEditable || !ed.closest('.node-row[data-node-id="n1d"]')) return { editable: false, start: null };
+      const s = selectionOffsets(ed);
+      return { editable: true, start: s.start, end: s.end };
+    });
+  };
+  const t13Half = Math.floor("After the nested divider".length / 2);
+  const t13K0 = await t13Caret(0);
+  const t13KHalf = await t13Caret(t13Half);
+  await unfocus(tp);
+  log.t13 = { t13Sel, t13K0, t13KHalf };
+  checks.push(["touch T13: static row text is webkitUserSelect none on the touch page", t13Sel.text === "none" && !t13Sel.live]);
+  checks.push(["touch T13: …and a finger's tap at the left edge + 1 px of character k still puts the live editor's caret at k (k = 0 and ⌊len/2⌋)", t13K0.editable && t13K0.start === 0 && t13K0.end === 0 && t13KHalf.editable && t13KHalf.start === t13Half && t13KHalf.end === t13Half]);
+  // T14 (the touch half) — no grey tap flash on mobile.
+  const t14Tp = await tp.evaluate(() => getComputedStyle(document.querySelector(".bar-btn")).webkitTapHighlightColor);
+  checks.push(["touch T14: the touch page has no tap highlight (rgba(0, 0, 0, 0))", t14Tp === "rgba(0, 0, 0, 0)"]);
+
+  // T15 — the stamp only hides: on the folio with row A focused and the trackpad over row B, a
+  // finger's pointerdown on row C stamps finger mode — and no button, editable, textarea or input
+  // goes from hidden to visible (iOS's content-change observer would take that for a hover).
+  const t15Unstamped = await unstamp(fp);
+  await wsDo(fp, "s.focusNode(arg)", "n1a");
+  await fp.waitForTimeout(250);
+  const t15B = await textOf(fp, "Tail node");
+  await fp.mouse.move(t15B.x, t15B.y);
+  await fp.waitForTimeout(250);
+  const t15 = await fp.evaluate(async () => {
+    const els = () => [...document.querySelectorAll("button, [contenteditable], textarea, input")];
+    const hidden = (el) => {
+      for (let e = el, i = 0; e && i <= 4; e = e.parentElement, i++) {
+        const cs = getComputedStyle(e);
+        if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) === 0) return true;
+      }
+      const r = el.getBoundingClientRect();
+      return r.width === 0 || r.height === 0;
+    };
+    const list = els();
+    const before = list.map(hidden);
+    const c = document.querySelector('.node-row[data-node-id="n1d"] .node-text-static');
+    const r = c.getBoundingClientRect();
+    for (const type of ["pointerdown", "pointerup"])
+      c.dispatchEvent(new PointerEvent(type, { pointerId: 61, pointerType: "touch", isPrimary: true, button: 0, buttons: type === "pointerdown" ? 1 : 0, clientX: r.left + 6, clientY: r.top + r.height / 2, bubbles: true, cancelable: true, composed: true }));
+    const finger = "finger" in document.documentElement.dataset;
+    const read = () => list.map((el, i) => (before[i] && el.isConnected && !hidden(el) ? (el.getAttribute("aria-label") ?? el.className ?? el.tagName) : null)).filter(Boolean);
+    await new Promise((res) => setTimeout(res, 50));
+    const at50 = read();
+    await new Promise((res) => setTimeout(res, 200));
+    const at250 = read();
+    return { count: list.length, hiddenBefore: before.filter(Boolean).length, finger, at50, at250, bOpacityBefore: null };
+  });
+  await unfocus(fp);
+  log.t15 = { t15Unstamped, t15 };
+  checks.push(["touch T15: on the folio a finger's pointerdown stamps finger mode with the focused row's controls shown and the trackpad hovering another row — and nothing goes from hidden to visible (at 50 and 250 ms)", t15Unstamped && t15.finger && t15.count > 10 && t15.hiddenBefore > 0 && t15.at50.length === 0 && t15.at250.length === 0]);
+
+  // ---- 11.1: the long-press row menu (C4) -----------------------------------------------------------
+  // A finger held 500 ms on a row (anywhere but its glyph or the live editor) opens the row's menu at
+  // the press point (the arena's `menu` recognizer, state/touchOutline.ts), in the claim's frame and
+  // only while the press is still live then; the lift is swallowed (the touchend prevention, and the
+  // compat belt installed before React mounts). The arena's trace is read through `onTouchTrace`.
+  const traceHook = (pg) =>
+    pg.evaluate(async () => {
+      if (window.__PF_QA_TT) return;
+      window.__PF_QA_TT = [];
+      (await window.__PF_APP_IMPORT("/src/lib/touchPress.ts")).onTouchTrace((r) => window.__PF_QA_TT.push(r));
+    });
+  await traceHook(tp);
+  await traceHook(fp);
+  const MENU = `(() => { const m = document.querySelector("[data-row-actions-menu]"); return !!m && m.getAttribute("aria-hidden") !== "true"; })()`;
+  const menuRead = (pg) =>
+    pg.evaluate(() => {
+      const m = document.querySelector("[data-row-actions-menu]");
+      if (!m || m.getAttribute("aria-hidden") === "true") return { open: false, items: [], tailX: null };
+      const tail = m.querySelector(".popover-tail")?.getBoundingClientRect();
+      return { open: true, items: [...m.querySelectorAll('[role="menuitem"]')].map((e) => e.textContent.trim()), tailX: tail ? tail.left + tail.width / 2 : null };
+    });
+  const closeMenu = async (pg) => {
+    await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/menus.ts")).closeMenus());
+    await pg.waitForTimeout(300);
+  };
+  const bulletItems = MENUS_FIXTURE.rowMenu.find((c) => c.kind === "bulletPoint" && !c.hasChildren && c.templates.length === 1).entries.filter((e) => e.kind === "item").map((e) => e.label);
+  const selIds = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().resolved?.ids ?? []);
+
+  // T2 (i) — a lost release the ARENA still hears: a finger down on a row's static text (the arena
+  // binds its node), the row deleted by the store, its pointerup lost with it (dispatched at the
+  // detached node, where no window listener hears it) and its touchend at the detached node — the
+  // node's touchend tells finger mode the finger is off the glass (`fingerEnded`), so a trackpad
+  // move 450 ms later clears the stamp. Run on the folio, in hover mode first.
+  const t2iUnstamped = await unstamp(fp);
+  const t2iRec = await fp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/mirror.ts")).mirror.get("n1d"));
+  const t2i = await fp.evaluate(async () => {
+    const has = () => "finger" in document.documentElement.dataset;
+    const raf2 = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const wait = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
+    const node = document.querySelector('.node-row[data-node-id="n1d"] .node-text-static');
+    const b = node.getBoundingClientRect();
+    const [x, y] = [b.left + 8, b.top + b.height / 2];
+    const pe = (target, type) => target.dispatchEvent(new PointerEvent(type, { pointerId: 51, pointerType: "touch", isPrimary: true, button: 0, buttons: type === "pointerdown" ? 1 : 0, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true }));
+    const t = document.createTouch(window, node, 51, x, y, x, y);
+    const te = (type, live) => node.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, composed: true, touches: live ? document.createTouchList(t) : document.createTouchList(), targetTouches: live ? document.createTouchList(t) : document.createTouchList(), changedTouches: document.createTouchList(t) }));
+    pe(node, "pointerdown");
+    te("touchstart", true);
+    const stamped = has();
+    window.__PF_QA_DELTA([{ type: "delete", id: "n1d" }]);
+    await raf2();
+    const detached = !node.isConnected;
+    pe(node, "pointerup");
+    const prevented = !te("touchend", false);
+    const tEnd = performance.now();
+    await wait(450 - (performance.now() - tEnd));
+    window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, pointerType: "mouse", clientX: 60, clientY: 60, bubbles: true, composed: true }));
+    await raf2();
+    const cleared = !has();
+    await wait(300);
+    return { stamped, detached, prevented, cleared, menu: !!document.querySelector("[data-row-actions-menu]") };
+  });
+  await fp.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), t2iRec);
+  await fp.waitForTimeout(200);
+  log.t2i = { t2iUnstamped, t2i };
+  // T2 (j) — a LONG pan (review R5): a finger on a row's static text moves past the slop (the arena
+  // lets go), iOS takes it (a pointercancel — the book ends the finger there, at the pan's START),
+  // and its touchmoves go on for 1.3 s before its touchend. A trackpad move MID-pan (the finger
+  // still on the glass) and one 30 ms after the lift both leave the stamp: the node's touchmoves keep
+  // the finger live in the book, and its touchend — still bound, however long the pan — moves the
+  // book's end to the real lift. A move 450 ms after the lift then clears it. On the folio.
+  const t2jUnstamped = await unstamp(fp);
+  const t2j = await fp.evaluate(async () => {
+    const has = () => "finger" in document.documentElement.dataset;
+    const raf2 = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const wait = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
+    const node = document.querySelector('.node-row[data-node-id="n1d"] .node-text-static');
+    const b = node.getBoundingClientRect();
+    let [x, y] = [b.left + 8, b.top + b.height / 2];
+    const pe = (type) => node.dispatchEvent(new PointerEvent(type, { pointerId: 52, pointerType: "touch", isPrimary: true, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerup" || type === "pointercancel" ? 0 : 1, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true }));
+    const te = (type, cancelable) => {
+      const t = document.createTouch(window, node, 52, x, y, x, y);
+      const ended = type === "touchend";
+      return node.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable, composed: true, touches: ended ? document.createTouchList() : document.createTouchList(t), targetTouches: ended ? document.createTouchList() : document.createTouchList(t), changedTouches: document.createTouchList(t) }));
+    };
+    const mouse = () => window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, pointerType: "mouse", clientX: 60, clientY: 60, bubbles: true, composed: true }));
+    pe("pointerdown");
+    te("touchstart", true);
+    const stamped = has();
+    y += 12;
+    pe("pointermove");
+    te("touchmove", true);
+    pe("pointercancel");
+    const out = { stamped };
+    for (let k = 1; k <= 13; k++) {
+      await wait(100);
+      y += 8;
+      te("touchmove", false);
+      if (k === 8) {
+        mouse();
+        await raf2();
+        out.midPan = has();
+      }
+    }
+    te("touchend", false);
+    await wait(30);
+    mouse();
+    await raf2();
+    out.afterLift = has();
+    await wait(450);
+    mouse();
+    await raf2();
+    out.cleared = !has();
+    return out;
+  });
+  log.t2j = { t2jUnstamped, t2j };
+  checks.push(["touch T2: …a LONG pan (let go, iOS's pointercancel, 1.3 s of touchmoves): a trackpad move mid-pan and one 30 ms after the lift leave the stamp — the finger counted live by its touchmoves and ended at its real lift — and one 450 ms later clears it (review R5)", t2jUnstamped && t2j.stamped && t2j.midPan && t2j.afterLift && t2j.cleared]);
+  checks.push(["touch T2: …a finger whose row was deleted under it (its pointerup lost with the node) is let go at its node's touchend: a trackpad move 450 ms later clears the stamp, and its hold never claims", t2iUnstamped && t2i.stamped && t2i.detached && !t2i.prevented && t2i.cleared && !t2i.menu]);
+
+  // T9 — the long-press opens the row's menu at the press point; a live node selection elsewhere is
+  // cleared at the open; the touchend is prevented, and compat events sent anyway at the row node
+  // are eaten by the belt (three traces), so the menu is still open 300 ms after them.
+  await unfocus(tp);
+  await closeMenu(tp);
+  const t9Text = await textOf(tp, "After the nested divider");
+  const t9Hold = async (steps, prep = null) => {
+    await unfocus(tp);
+    await closeMenu(tp);
+    await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().start("n1a", "n1b"));
+    await tp.waitForTimeout(100);
+    const sel0 = await selIds(tp);
+    if (prep) await tp.evaluate(prep);
+    const n = await callCount(tp);
+    const h = await fingerHold(tp, t9Text.x, t9Text.y, steps);
+    return { h, sel0, n };
+  };
+  const t9 = await t9Hold([
+    { t: 600, do: "up" },
+    { t: 620, do: "compat", mode: "always" },
+    { t: 920, do: "probe", probe: { menu: MENU } },
+  ]);
+  const t9Menu = await menuRead(tp);
+  const t9Sel = await selIds(tp);
+  const t9Belt = t9.h.trace.filter((r) => r.claim === "belt").map((r) => r.type);
+  const t9Done = await doneSince21(tp, t9.n);
+  await closeMenu(tp);
+  log.t9 = { flags: t9.h.flags, probes: t9.h.probes, trace: t9.h.trace, t9Menu, sel0: t9.sel0, t9Sel, t9Belt, t9Done };
+  checks.push(["touch T9: a 600 ms finger hold on a row's text opens that row's menu (a bullet's entries), its tail on the hold point (± 1 px), and clears a live node selection at the open", t9.sel0.length === 2 && t9Menu.open && JSON.stringify(t9Menu.items) === JSON.stringify(bulletItems) && t9Menu.tailX !== null && Math.abs(t9Menu.tailX - t9Text.x) <= 1 && t9Sel.length === 0]);
+  checks.push(["touch T9: …its touchend is prevented, and compat events sent at the row anyway are eaten by the belt (mousedown, mouseup, click traced): the menu is still open 300 ms after them, nothing sent", t9.h.flags.touchend === true && t9.h.flags.compatSent === true && t9.h.probes[920].menu === true && JSON.stringify(t9Belt) === JSON.stringify(["mousedown", "mouseup", "click"]) && t9Done.length === 0]);
+
+  // T9b — …and when compat events follow only an UNprevented touchend, none are sent: the menu open.
+  const t9b = await t9Hold([
+    { t: 600, do: "up" },
+    { t: 620, do: "compat", mode: "ifNotPrevented" },
+    { t: 920, do: "probe", probe: { menu: MENU } },
+  ]);
+  await closeMenu(tp);
+  checks.push(["touch T9b: with the touchend prevented no compat event follows, and the menu is open", t9b.h.flags.touchend === true && !t9b.h.flags.compatSent && t9b.h.probes[920].menu === true]);
+
+  // T9c — a slow store (the menu's rows 300 ms late: the panel shows "Loading…" first): compat
+  // events right after the up never reach `watchPending`, so the open is not cancelled and the menu
+  // fills with its rows.
+  const t9c = await t9Hold(
+    [
+      { t: 600, do: "up" },
+      { t: 610, do: "compat", mode: "always" },
+      { t: 1200, do: "probe", probe: { menu: MENU } },
+    ],
+    () => (window.__PF_QA_MENU_DELAY = 300),
+  );
+  const t9cMenu = await menuRead(tp);
+  await tp.evaluate(() => (window.__PF_QA_MENU_DELAY = 0));
+  await closeMenu(tp);
+  log.t9c = { probes: t9c.h.probes, t9cMenu, trace: t9c.h.trace };
+  checks.push(["touch T9c: with the menu's rows 300 ms late, compat events right after the up do not cancel the open: the menu opens and fills with its rows", t9c.h.probes[1200].menu === true && t9cMenu.open && JSON.stringify(t9cMenu.items) === JSON.stringify(bulletItems)]);
+
+  // T9d — a quick tap on the menu's first item 150 ms after the hold's up reaches the item: a new
+  // finger's pointerdown disarms the belt.
+  const t9d = await t9Hold([{ t: 600, do: "up" }]);
+  await tp.waitForTimeout(80);
+  const t9dItem = await tp.evaluate(() => {
+    const it = document.querySelector('[data-row-actions-menu] [role="menuitem"]');
+    if (!it) return null;
+    const r = it.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, label: it.textContent.trim() };
+  });
+  if (t9dItem) await tap(tp, t9dItem.x, t9dItem.y);
+  await tp.waitForTimeout(300);
+  const t9dDrill = await wsDo(tp, "return s.drill");
+  const t9dBelt = (await tp.evaluate((k) => window.__PF_QA_TT.slice(k), 0)).filter((r) => r.claim === "belt").length;
+  if (t9dDrill) await wsDo(tp, "s.goBack()");
+  await tp.waitForTimeout(150);
+  await closeMenu(tp);
+  log.t9d = { t9dItem, t9dDrill, t9dBelt, touchend: t9d.h.flags.touchend };
+  checks.push(["touch T9d: a finger tap on the long-press menu's first item 150 ms after the hold's up runs it (Zoom In: drilled into the row)", t9dItem?.label === bulletItems[0] && t9dDrill === "n1d"]);
+
+  // T9e — a hold whose finger lifts between the claim's timer task and its frame (frames held at
+  // 450, the up at 560, released at 600) opens nothing: no menu and no row_menu_spec at 900; the
+  // press stayed claimed (its touchend prevented, so no tap either); a `late` trace.
+  const t9e = await t9Hold([
+    { t: 450, do: "freeze" },
+    { t: 560, do: "up" },
+    { t: 600, do: "thaw" },
+    { t: 900, do: "probe", probe: { menu: MENU } },
+  ]);
+  const t9eSpecs = await callsSince(tp, t9e.n, "row_menu_spec");
+  await closeMenu(tp);
+  log.t9e = { flags: t9e.h.flags, probes: t9e.h.probes, trace: t9e.h.trace, t9eSpecs };
+  checks.push(["touch T9e: a hold released before its claim's frame opens no menu (none at 900 ms, no row_menu_spec), its touchend still prevented, and the arena traces it late", t9e.h.probes[900].menu === false && t9eSpecs === 0 && t9e.h.flags.touchend === true && t9e.h.trace.some((r) => r.claim === "late")]);
+
+  // T10 — inside the LIVE editor a hold is the system's: no menu, the touchend not prevented.
+  await wsDo(tp, "s.focusNode(arg)", "n1d");
+  await tp.waitForTimeout(250);
+  const t10Ed = await tp.evaluate(() => {
+    const ed = document.querySelector('.node-row[data-node-id="n1d"] .node-editor');
+    if (!ed) return null;
+    const r = ed.getBoundingClientRect();
+    return { x: r.left + Math.min(30, r.width / 2), y: r.top + r.height / 2 };
+  });
+  const t10 = await fingerHold(tp, t10Ed.x, t10Ed.y, [{ t: 600, do: "probe", probe: { menu: MENU } }, { t: 650, do: "up" }]);
+  await tp.waitForTimeout(200);
+  const t10After = await menuRead(tp);
+  await unfocus(tp);
+  await closeMenu(tp);
+  checks.push(["touch T10: a 600 ms hold inside the live editor opens no in-app menu and leaves its touchend alone (the system's long-press)", !!t10Ed && t10.probes[600].menu === false && !t10After.open && t10.flags.touchend === false]);
+
+  // T11 — a finger that moves 12 px at 200 ms is a scroll: no menu at 600 ms, no touchmove prevented.
+  const t11 = await fingerHold(tp, t9Text.x, t9Text.y, [{ t: 200, do: "move", x: t9Text.x, y: t9Text.y + 12 }, { t: 600, do: "probe", probe: { menu: MENU } }, { t: 650, do: "up" }]);
+  await closeMenu(tp);
+  checks.push(["touch T11: a hold that moves 12 px at 200 ms opens no menu and prevents no touchmove", t11.probes[600].menu === false && t11.flags.moves.length === 1 && t11.flags.moves.every((m) => !m.prevented) && t11.flags.touchend === false]);
+
+  // T12 — a press iOS takes for a pan (a pointercancel at 300 ms) opens no menu.
+  const t12 = await fingerHold(tp, t9Text.x, t9Text.y, [{ t: 300, do: "cancel" }, { t: 700, do: "probe", probe: { menu: MENU } }, { t: 750, do: "up" }]);
+  await closeMenu(tp);
+  checks.push(["touch T12: a hold whose pointer iOS cancels at 300 ms opens no menu", t12.probes[700].menu === false]);
+
+  // ---- 11.2: reorder by long-press on the glyph (C5) ------------------------------------------------
+  // A finger held 500 ms on a glyph LIFTS it (the arena's `lift` recognizer → `armGlyphHeld`): the
+  // desktop's own drag visuals in the claim's frame (a running animation ended first), the ghost
+  // above-right of the finger, the drop marker at once; a lift released where it was picked up is
+  // put back (nothing happens); a moved one drops exactly as a mouse drag does. The grabbed row stays
+  // mounted however far the edge auto-scroll carries it.
+  const LONG2 = Array.from({ length: 80 }, (_, i) => node(`r${i}`, null, i * 1024, `Row ${String(i).padStart(2, "0")}`, "bulletPoint"));
+  const lp2 = await touchPage({ rev: 1, nodes: LONG2, canUndo: false, canRedo: false });
+  await traceHook(lp2);
+  const STATE = {
+    ghost: `!!document.querySelector(".drag-ghost")`,
+    marker: `!!document.querySelector(".drop-marker")`,
+    dimmed: `document.querySelectorAll('.node-row[style*="opacity: 0.35"]').length`,
+    animating: `!!document.querySelector(".rows-animating")`,
+  };
+  const glyphAt = (pg, id) => centreOf(pg, `${rowSel(id)} .glyph-slot`);
+  const moves = (cs) => cs.filter((c) => c.cmd === "move_node_to" || c.cmd === "move_block_to");
+  const dragState = (pg) => pg.evaluate(async () => { const d = (await window.__PF_APP_IMPORT("/src/state/drag.ts")).useDrag.getState(); return { nodeId: d.nodeId, subtree: d.subtree.size, projection: d.projection, touch: d.touch }; });
+  /** A held glyph is never the still click's: whatever drilled (a mutation's), back home — so one
+   * check's drill never moves the next one's rows — and answer what it was. */
+  const homeIfDrilled = async (pg) => {
+    const d = await wsDo(pg, "return s.drill");
+    if (d) {
+      await wsDo(pg, "s.goHome()");
+      await pg.waitForTimeout(250);
+    }
+    return d;
+  };
+
+  // No node selection carried over from the menu's checks (T9e's hold never opened the menu that
+  // clears it): a held member of a live selection drags the whole block (T22d's case).
+  await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().clear());
+  // T20 — the lift ends a running animation (slowed to 3 s, `.rows-animating` present at 450 ms,
+  // the precondition) in its frame: gone at 550; the ghost sits above-right of the finger; the
+  // grabbed row is dimmed to 0.35; a drop marker shows at once — the frame's own `reproject()`: the
+  // glyph (n1a) sits OUTSIDE the scroller's 44 px edge bands, where the edge auto-scroll's tick
+  // would project too.
+  await unfocus(tp);
+  await slow(tp, true);
+  const t20G = await glyphAt(tp, "n1a");
+  const t20Band = await tp.evaluate(() => document.querySelector(".outline-scroll").getBoundingClientRect().top + 44);
+  await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/controller.ts")).toggleCollapse("n3"));
+  const t20 = await fingerHold(tp, t20G.x, t20G.y, [
+    { t: 450, do: "probe", probe: STATE },
+    { t: 550, do: "probe", probe: { ...STATE, ghostBox: `(() => { const g = document.querySelector(".drag-ghost"); if (!g) return null; const r = g.getBoundingClientRect(); return { left: r.left, bottom: r.bottom }; })()`, rowOpacity: `getComputedStyle(document.querySelector('.node-row[data-node-id="n1a"]')).opacity` } },
+    { t: 900, do: "up" },
+  ]);
+  await tp.waitForTimeout(200);
+  const t20Drill = await homeIfDrilled(tp);
+  await slow(tp, false);
+  await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/controller.ts")).toggleCollapse("n3"));
+  await tp.waitForTimeout(800);
+  log.t20 = { t20G, t20Band, probes: t20.probes, trace: t20.trace, t20Drill };
+  const p550 = t20.probes[550];
+  checks.push(["touch T20: a glyph lifted while a (slowed) collapse animation runs ends it in the claim's frame — .rows-animating at 450 ms, gone at 550", t20.probes[450].animating === true && t20.probes[450].ghost === false && p550.animating === false]);
+  checks.push(["touch T20: …the ghost above-right of the finger (its bottom ≤ y − 8, its left right of x), the grabbed row at opacity 0.35, a drop marker at once", p550.ghost && !!p550.ghostBox && p550.ghostBox.bottom <= t20G.y - 8 && p550.ghostBox.left > t20G.x && p550.rowOpacity === "0.35" && p550.marker === true && t20G.y > t20Band + 4 && t20Drill === null]);
+
+  // T20b — a lift whose press ends between the claim's timer task and its frame (frames held at 450,
+  // the end at 560, released at 600) — by its up, a pointercancel, or Escape — never lifts: at 700
+  // and 1200 ms no ghost, no dimmed row, no marker, the drag store empty, no edge-scroll interval
+  // left running (the glyph sits in the bottom 44 px band), the scroller still; nothing sent; a late
+  // trace; and afterwards a mouse-path drag on another glyph moves it (nothing stranded).
+  const t20bTarget = await lp2.evaluate(() => {
+    const sc = document.querySelector(".outline-scroll").getBoundingClientRect();
+    for (const g of document.querySelectorAll(".glyph-slot")) {
+      const r = g.getBoundingClientRect();
+      const y = r.top + r.height / 2;
+      if (y > sc.bottom - 40 && y < sc.bottom - 6) return { x: r.left + r.width / 2, y, id: g.closest(".node-row").dataset.nodeId, bottom: sc.bottom };
+    }
+    return null;
+  });
+  const t20bCase = async (name, end) => {
+    await lp2.waitForTimeout(500);
+    const n = await callCount(lp2);
+    const iv0 = await lp2.evaluate(() => window.__PF_QA_INTERVALS());
+    const PROBE = { ...STATE, intervals: `window.__PF_QA_INTERVALS()`, top: `document.querySelector(".outline-scroll").scrollTop`, drag: `null` };
+    const h = await fingerHold(lp2, t20bTarget.x, t20bTarget.y, [{ t: 450, do: "freeze" }, ...end, { t: 600, do: "thaw" }, { t: 700, do: "probe", probe: PROBE }, { t: 1200, do: "probe", probe: PROBE }]);
+    const d = await dragState(lp2);
+    const done = await doneSince21(lp2, n);
+    const p = [h.probes[700], h.probes[1200]];
+    // No drill either (a hold is never the still click's), and back home if one happened.
+    const drill = await wsDo(lp2, "return s.drill");
+    if (drill) await wsDo(lp2, "s.goHome()");
+    return { name, iv0, p, d, done, drill, late: h.trace.some((r) => r.claim === "late"), ok: p.every((x) => !x.ghost && !x.marker && x.dimmed === 0 && x.intervals === iv0) && p[0].top === p[1].top && d.nodeId === null && d.subtree === 0 && done.length === 0 && drill === null };
+  };
+  const t20b = t20bTarget
+    ? [
+        await t20bCase("up", [{ t: 560, do: "up" }]),
+        await t20bCase("cancel", [{ t: 560, do: "cancel" }, { t: 1300, do: "up" }]),
+        await t20bCase("escape", [{ t: 560, do: "key", key: "Escape" }, { t: 1300, do: "up" }]),
+      ]
+    : [];
+  await lp2.waitForTimeout(500);
+  const t20bAfterN = await callCount(lp2);
+  const t20bOther = await glyphAt(lp2, "r2");
+  if (t20bOther) await compatPress(lp2, t20bOther.x, t20bOther.y, [[t20bOther.x, t20bOther.y + 20], [t20bOther.x, t20bOther.y + 60], [t20bOther.x, t20bOther.y + 80]]);
+  await lp2.waitForTimeout(250);
+  const t20bAfter = moves(await doneSince21(lp2, t20bAfterN));
+  log.t20b = { t20bTarget, t20b, t20bAfter };
+  checks.push(["touch T20b: a lift whose press ends (up, pointercancel, or Escape) before its claim's frame never lifts: no ghost, dim or marker, the drag store empty, no edge-scroll interval left, the scroller still, nothing sent, no drill, a late trace", !!t20bTarget && t20b.length === 3 && t20b.every((c) => c.ok && c.late)]);
+  checks.push(["touch T20b: …and nothing is stranded: a mouse-path drag on another glyph afterwards moves it (one move_node_to)", t20bAfter.length === 1 && t20bAfter[0].args.node === "r2"]);
+
+  // T21 — before the claim a finger's touchmove is never prevented (a 3 px move at 200 ms); after it,
+  // it is (650 ms). Released within 4 px of the claim point: put back, nothing sent.
+  await unfocus(tp);
+  const t21G = await glyphAt(tp, "n4");
+  let n0c5 = await callCount(tp);
+  const t21 = await fingerHold(tp, t21G.x, t21G.y, [{ t: 200, do: "move", x: t21G.x, y: t21G.y + 3 }, { t: 650, do: "move", x: t21G.x, y: t21G.y + 5 }, { t: 720, do: "up" }]);
+  await tp.waitForTimeout(200);
+  const t21Done = await doneSince21(tp, n0c5);
+  const t21Drill = await homeIfDrilled(tp);
+  checks.push(["touch T21: a 3 px move at 200 ms (before the claim) is not prevented; one at 650 ms (after it) is; released within 4 px of the claim point, nothing is sent", t21.flags.moves.length === 2 && t21.flags.moves[0].prevented === false && t21.flags.moves[1].prevented === true && t21Done.length === 0 && t21Drill === null]);
+
+  // T22 — (a) a held glyph moved two rows up and released commits ONE move_node_to, to where the
+  // marker said; (b) a 3 px move instead puts it back: nothing sent, no drill, no toggle, ghost gone;
+  // (c) a right drift of SLOP_PX − 1 at 300 ms (inside the slop) does not count toward the depth: the
+  // drop measures from the CLAIM point, so 12 px right of the pointerdown is 7 px right of the claim
+  // and lands at the SAME depth (from the pointerdown it would round one level deeper).
+  const slopPx = await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/lib/touchPress.ts")).SLOP_PX);
+  const t22aG = await glyphAt(tp, "n4");
+  const t22aUp = await centreOf(tp, `${rowSel("n3b")} .glyph-slot`);
+  n0c5 = await callCount(tp);
+  const t22a = await fingerHold(tp, t22aG.x, t22aG.y, [
+    { t: 600, do: "move", x: t22aG.x, y: (t22aG.y + t22aUp.y) / 2 },
+    { t: 650, do: "move", x: t22aG.x, y: t22aUp.y },
+    { t: 700, do: "probe", probe: { proj: `(async () => { const d = (await window.__PF_APP_IMPORT("/src/state/drag.ts")).useDrag.getState(); return d.projection; })()` } },
+    { t: 720, do: "up" },
+  ]);
+  await tp.waitForTimeout(250);
+  const t22aDone = moves(await doneSince21(tp, n0c5));
+  n0c5 = await callCount(tp);
+  const drill22 = await wsDo(tp, "return s.drill");
+  const t22b = await fingerHold(tp, t22aG.x, t22aG.y, [{ t: 600, do: "move", x: t22aG.x, y: t22aG.y + 3 }, { t: 650, do: "up" }, { t: 800, do: "probe", probe: STATE }]);
+  const t22bDone = await doneSince21(tp, n0c5);
+  const t22bDrill = await homeIfDrilled(tp);
+  const t22cGeo = await tp.evaluate(() => {
+    const g = document.querySelector('.node-row[data-node-id="n1a"] .glyph-slot').getBoundingClientRect();
+    const b = document.querySelector('.node-row[data-node-id="n1b"]').getBoundingClientRect();
+    return { x: g.left + g.width / 2, y: g.top + g.height / 2, ty: b.bottom - 2 };
+  });
+  n0c5 = await callCount(tp);
+  const t22c = await fingerHold(tp, t22cGeo.x, t22cGeo.y, [
+    { t: 300, do: "move", x: t22cGeo.x + (slopPx - 1), y: t22cGeo.y },
+    { t: 650, do: "move", x: t22cGeo.x + 8, y: (t22cGeo.y + t22cGeo.ty) / 2 },
+    { t: 700, do: "move", x: t22cGeo.x + 12, y: t22cGeo.ty },
+    { t: 750, do: "probe", probe: { proj: `(async () => (await window.__PF_APP_IMPORT("/src/state/drag.ts")).useDrag.getState().projection)()` } },
+    { t: 780, do: "up" },
+  ]);
+  await tp.waitForTimeout(250);
+  const t22cDone = moves(await doneSince21(tp, n0c5));
+  log.t22 = { t22aG, t22aUp, a: { probes: t22a.probes, done: t22aDone, trace: t22a.trace }, b: { probes: t22b.probes, done: t22bDone, drill: t22bDrill }, c: { geo: t22cGeo, slopPx, probes: t22c.probes, done: t22cDone } };
+  const proj = t22a.probes[700]?.proj;
+  checks.push(["touch T22: a glyph held 600 ms, moved two rows up and released commits ONE move_node_to, where the drop marker said", t22aDone.length === 1 && t22aDone[0].cmd === "move_node_to" && t22aDone[0].args.node === "n4" && !!proj && t22aDone[0].args.newParent === proj.parentId && t22aDone[0].args.after === proj.afterId]);
+  checks.push(["touch T22: …held and moved only 3 px it is put back: nothing sent, no drill, no toggle, the ghost gone", t22bDone.length === 0 && t22bDrill === null && drill22 === null && t22b.probes[800].ghost === false]);
+  checks.push(["touch T22: …a drift inside the slop before the claim never becomes depth: 12 px right of the pointerdown (SLOP_PX − 1 of it before the claim) drops at the grabbed row's own depth", t22cDone.length === 1 && t22cDone[0].args.node === "n1a" && t22cDone[0].args.newParent === "n1" && t22cDone[0].args.after === "n1b"]);
+
+  // T22d — a held member of a two-row block selection drags the BLOCK (one move_block_to); compat
+  // events sent at its glyph anyway (a selected member's glyph, which the outside-press clear
+  // exempts) are the belt's: no drill, no toggle; the selection is still live 300 ms later, as on
+  // the Mac.
+  await unfocus(tp);
+  await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().start("n1a", "n1b"));
+  await tp.waitForTimeout(150);
+  const t22dG = await glyphAt(tp, "n1a");
+  const t22dTo = await tp.evaluate(() => { const r = document.querySelector('.node-row[data-node-id="n1d"]').getBoundingClientRect(); return r.bottom - 2; });
+  n0c5 = await callCount(tp);
+  const drill22d = await wsDo(tp, "return s.drill");
+  const t22d = await fingerHold(tp, t22dG.x, t22dG.y, [
+    { t: 600, do: "move", x: t22dG.x, y: (t22dG.y + t22dTo) / 2 },
+    { t: 650, do: "move", x: t22dG.x, y: t22dTo },
+    { t: 700, do: "up" },
+    { t: 720, do: "compat", mode: "always" },
+  ]);
+  await tp.waitForTimeout(300);
+  const t22dDone = await doneSince21(tp, n0c5);
+  const t22dSel = await selIds(tp);
+  const t22dDrill = await homeIfDrilled(tp);
+  await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().clear());
+  log.t22d = { t22dDone, t22dSel, t22dDrill, trace: t22d.trace };
+  checks.push(["touch T22d: a held member of a two-row block selection drags the block (ONE move_block_to); compat events at its glyph after the up drill nothing and toggle nothing; the selection is still live 300 ms later", t22dDone.length === 1 && t22dDone[0].cmd === "move_block_to" && drill22d === null && t22dDrill === null && t22dSel.length === 2]);
+
+  // T24 — a glyph held 600 ms still on a bullet, with compat events after its up: no drill from the
+  // hold; 450 ms later a plain finger tap on the same glyph drills once.
+  await unfocus(tp);
+  const t24G = await glyphAt(tp, "n4");
+  const t24 = await fingerHold(tp, t24G.x, t24G.y, [{ t: 600, do: "up" }, { t: 620, do: "compat", mode: "always" }]);
+  await tp.waitForTimeout(250);
+  const t24Hold = await wsDo(tp, "return s.drill");
+  await tp.waitForTimeout(450);
+  await compatPress(tp, t24G.x, t24G.y, [], true);
+  await tp.waitForTimeout(250);
+  const t24Tap = await wsDo(tp, "return s.drill");
+  if (t24Tap) await wsDo(tp, "s.goBack()");
+  await tp.waitForTimeout(250);
+  log.t24 = { t24Hold, t24Tap, touchend: t24.flags.touchend };
+  checks.push(["touch T24: a glyph held still 600 ms drills nothing (compat events after it included); a tap on it 450 ms later drills once", t24Hold === null && t24Tap === "n4"]);
+
+  // T25 — a held drag that iOS cancels (a pointercancel) commits nothing; ghost, dim and marker go.
+  const heldMove = (g, dy) => [{ t: 600, do: "move", x: g.x, y: g.y - dy / 2 }, { t: 650, do: "move", x: g.x, y: g.y - dy }];
+  n0c5 = await callCount(tp);
+  const t25 = await fingerHold(tp, t24G.x, t24G.y, [...heldMove(t24G, 40), { t: 700, do: "probe", probe: STATE }, { t: 750, do: "cancel" }, { t: 900, do: "probe", probe: STATE }, { t: 950, do: "up" }]);
+  await tp.waitForTimeout(200);
+  const t25Done = await doneSince21(tp, n0c5);
+  await homeIfDrilled(tp);
+  checks.push(["touch T25: a held drag cancelled by iOS (a pointercancel) commits nothing, and its ghost, dim and marker go", t25.probes[700].ghost === true && t25Done.length === 0 && !t25.probes[900].ghost && !t25.probes[900].marker && t25.probes[900].dimmed === 0]);
+
+  // T26 — a second finger aborts a held drag (its own press then cancelled, so its watch never lifts);
+  // iPadOS's phantom press does not; a compat mouseup (another finger's tap) neither ends nor commits
+  // it — it commits at its own finger's up.
+  const ev = (body) => ({ do: "eval", fn: body });
+  const secondFinger = `for (const t of ["pointerdown", "pointercancel"]) document.body.dispatchEvent(new PointerEvent(t, { pointerId: 8, pointerType: "touch", isPrimary: false, button: 0, buttons: t === "pointerdown" ? 1 : 0, clientX: 900, clientY: 900, bubbles: true, cancelable: true, composed: true }));`;
+  const phantom = `document.documentElement.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1, clientX: -1, clientY: -1, bubbles: true, cancelable: true, composed: true }));`;
+  const compatUp = `document.body.dispatchEvent(new MouseEvent("mouseup", { button: 0, buttons: 0, clientX: 900, clientY: 900, bubbles: true, cancelable: true, composed: true }));`;
+  const t26Run = async (fn) => {
+    n0c5 = await callCount(tp);
+    const h = await fingerHold(tp, t24G.x, t24G.y, [...heldMove(t24G, 40), { t: 700, ...ev(fn) }, { t: 750, do: "probe", probe: STATE }, { t: 800, do: "up" }]);
+    await tp.waitForTimeout(250);
+    const done = moves(await doneSince21(tp, n0c5));
+    return { probes: h.probes, done, trace: h.trace, drill: await homeIfDrilled(tp) };
+  };
+  const t26a = await t26Run(secondFinger);
+  const t26b = await t26Run(phantom);
+  const t26c = await t26Run(compatUp);
+  log.t26 = { t26a, t26b, t26c };
+  checks.push(["touch T26: a second finger's pointerdown aborts a held drag: nothing sent at the first finger's up", t26a.probes[750].ghost === false && t26a.done.length === 0]);
+  checks.push(["touch T26: …iPadOS's phantom press does not: the drag commits ONE move", t26b.probes[750].ghost === true && t26b.done.length === 1]);
+  checks.push(["touch T26: …nor does a compat mouseup (another finger's tap) end it: still live after it, ONE move at its own finger's up", t26c.probes[750].ghost === true && t26c.done.length === 1]);
+
+  // T27 — the grabbed row stays MOUNTED: a held drag parked 1.5 s in the bottom band auto-scrolls the
+  // outline, the grabbed glyph still in the document though its row is far off-screen, its touchmoves
+  // prevented; moved up two rows and released it commits ONE move — with every pointer event routed
+  // to the touch's own node, as WebKit routes them, and every one of them seen by the window.
+  await lp2.evaluate(() => (document.querySelector(".outline-scroll").scrollTop = 0));
+  await lp2.waitForTimeout(300);
+  const t27G = (await glyphAt(lp2, "r3")) ?? { x: -100, y: -100 };
+  const t27Band = await lp2.evaluate(() => { const r = document.querySelector(".outline-scroll").getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; });
+  const top0 = await lp2.evaluate(() => document.querySelector(".outline-scroll").scrollTop);
+  let t27 = null;
+  let t27Err = null;
+  n0c5 = await callCount(lp2);
+  try {
+    t27 = await fingerHold(
+      lp2,
+      t27G.x,
+      t27G.y,
+      [
+        { t: 600, do: "move", x: t27G.x, y: (t27G.y + t27Band.bottom - 20) / 2 },
+        { t: 650, do: "move", x: t27G.x, y: t27Band.bottom - 20 },
+        { t: 2150, do: "probe", probe: { top: `document.querySelector(".outline-scroll").scrollTop`, connected: `window.__PF_QA_FH.node.isConnected`, offscreen: `window.__PF_QA_FH.node.getBoundingClientRect().bottom < document.querySelector(".outline-scroll").getBoundingClientRect().top` } },
+        { t: 2200, do: "move", x: t27G.x, y: t27Band.bottom - 70 },
+        { t: 2250, do: "up" },
+      ],
+      { route: "origin" },
+    );
+  } catch (e) {
+    t27Err = String(e);
+  }
+  await lp2.waitForTimeout(250);
+  const t27Done = moves(await doneSince21(lp2, n0c5));
+  log.t27 = { t27G, t27Band, top0, probes: t27?.probes, moves: t27?.flags.moves, t27Err, t27Done };
+  const p27 = t27?.probes[2150];
+  checks.push(["touch T27: a held drag parked 1.5 s in the bottom band auto-scrolls the outline, and the grabbed glyph stays in the document with its row far off-screen (kept mounted)", !t27Err && !!p27 && p27.top > top0 + 200 && p27.connected === true && p27.offscreen === true]);
+  checks.push(["touch T27: …its touchmoves are prevented, every pointer event routed to the touch's node reached the window, and the up commits ONE move", !t27Err && t27.flags.moves.length === 3 && t27.flags.moves.every((m) => m.prevented) && t27Done.length === 1 && t27Done[0].args.node === "r3"]);
+
+  // T27b — the ORPHAN: a held drag whose grabbed node the store deletes (the row unmounts); a move
+  // (the touchmove at the detached node still prevented — the node binding); then its touchend with
+  // NO pointerup (lost with the node): at the next task the session is aborted (an `orphan` trace),
+  // ghost and dim gone, nothing sent, and a mouse glyph press then arms normally (the slot is free).
+  await lp2.evaluate(() => (document.querySelector(".outline-scroll").scrollTop = 0));
+  await lp2.waitForTimeout(300);
+  const t27bG = (await glyphAt(lp2, "r5")) ?? { x: -100, y: -100 };
+  const t27bRec = await lp2.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/mirror.ts")).mirror.get("r5"));
+  n0c5 = await callCount(lp2);
+  const t27b = await fingerHold(lp2, t27bG.x, t27bG.y, [
+    { t: 600, do: "move", x: t27bG.x, y: t27bG.y + 30 },
+    { t: 650, do: "probe", probe: STATE },
+    { t: 700, ...ev(`window.__PF_QA_DELTA([{ type: "delete", id: "r5" }]);`) },
+    { t: 800, do: "move", x: t27bG.x, y: t27bG.y + 40 },
+    { t: 850, do: "probe", probe: { connected: `window.__PF_QA_FH.node.isConnected` } },
+    { t: 900, do: "touchend" },
+    { t: 1000, do: "probe", probe: STATE },
+  ]);
+  const t27bDone = await doneSince21(lp2, n0c5);
+  const t27bG2 = await glyphAt(lp2, "r8");
+  let t27bMouse = -1;
+  if (t27bG2) {
+    await lp2.mouse.move(t27bG2.x, t27bG2.y);
+    await lp2.mouse.down();
+    await lp2.mouse.move(t27bG2.x, t27bG2.y + 30, { steps: 5 });
+    await lp2.waitForTimeout(80);
+    t27bMouse = await ghosts(lp2);
+  }
+  await lp2.keyboard.press("Escape");
+  await lp2.mouse.up();
+  await lp2.waitForTimeout(150);
+  await lp2.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), t27bRec);
+  await lp2.waitForTimeout(200);
+  log.t27b = { probes: t27b.probes, flags: t27b.flags, trace: t27b.trace, t27bDone, t27bMouse };
+  checks.push(["touch T27b: a held drag whose node the store deletes keeps its touchmoves prevented at the detached node; its touchend with no pointerup aborts it at the next task (an orphan trace): ghost and dim gone, nothing sent", t27b.probes[650].ghost === true && t27b.probes[850].connected === false && t27b.flags.moves[1]?.prevented === true && t27b.trace.some((r) => r.claim === "orphan") && t27b.probes[1000].ghost === false && t27b.probes[1000].dimmed === 0 && t27bDone.length === 0]);
+  checks.push(["touch T27b: …and a mouse glyph drag afterwards arms normally (the live-press slot is free)", t27bMouse === 1]);
+
+  // T28 — Escape (a hardware key) aborts a held drag: nothing sent.
+  await unfocus(tp);
+  n0c5 = await callCount(tp);
+  const t28 = await fingerHold(tp, t24G.x, t24G.y, [...heldMove(t24G, 40), { t: 700, do: "key", key: "Escape" }, { t: 750, do: "probe", probe: STATE }, { t: 800, do: "up" }]);
+  await tp.waitForTimeout(200);
+  const t28Done = await doneSince21(tp, n0c5);
+  await homeIfDrilled(tp);
+  checks.push(["touch T28: Escape aborts a held drag: its ghost goes and nothing is sent", t28.probes[750].ghost === false && t28Done.length === 0]);
+
+  // T30 — a synthetic pointer's capture throws, so the session runs uncaptured: a lostpointercapture
+  // for its id is then NOT a cancel (one is wired only under a capture really taken — the captured
+  // case is pointerSession.test's): one move committed at the up.
+  n0c5 = await callCount(tp);
+  const t30 = await fingerHold(tp, t24G.x, t24G.y, [...heldMove(t24G, 40), { t: 700, ...ev(`document.dispatchEvent(new PointerEvent("lostpointercapture", { pointerId: 7, pointerType: "touch", bubbles: true, composed: true }));`) }, { t: 750, do: "probe", probe: STATE }, { t: 800, do: "up" }]);
+  await tp.waitForTimeout(250);
+  const t30Done = moves(await doneSince21(tp, n0c5));
+  await homeIfDrilled(tp);
+  checks.push(["touch T30: an uncaptured held drag ignores a lostpointercapture for its pointer: still live, ONE move committed at the up", t30.probes[750].ghost === true && t30Done.length === 1]);
+
+  // T31 (the outline's half) — the overflow lock, built by C5 on its rule's evidence (D11.3: in the
+  // iPad simulator 3 of 5 "fast" lifts got a touch pointercancel after their claim without it):
+  // `.outline-scroll` carries `touch-held` from the claim's TASK (read synchronously with the frames
+  // held, before the claim's frame) to the end and not before, its clientWidth unchanged, and loses
+  // it at every end — the up, a pointercancel, Escape, the orphan rule.
+  const HELD = `document.querySelector(".outline-scroll").classList.contains("touch-held")`;
+  const WIDTH = `document.querySelector(".outline-scroll").clientWidth`;
+  const t31Run = async (name, endSteps) => {
+    await tp.evaluate(() => (window.__PF_QA_T31 = null));
+    const h = await fingerHold(tp, t24G.x, t24G.y, [
+      { t: 430, do: "probe", probe: { held: HELD, w: WIDTH } },
+      { t: 470, do: "freeze" },
+      { t: 540, ...ev(`window.__PF_QA_T31 = ${HELD};`) },
+      { t: 560, do: "thaw" },
+      { t: 620, do: "probe", probe: { held: HELD, w: WIDTH } },
+      ...endSteps,
+      { t: 850, do: "probe", probe: { held: HELD } },
+    ]);
+    await tp.waitForTimeout(200);
+    return { name, before: h.probes[430], during: h.probes[620], after: h.probes[850], inTask: await tp.evaluate(() => window.__PF_QA_T31), drill: await homeIfDrilled(tp) };
+  };
+  n0c5 = await callCount(tp);
+  const t31 = [
+    await t31Run("up", [{ t: 700, do: "up" }]),
+    await t31Run("cancel", [{ t: 700, do: "cancel" }, { t: 760, do: "up" }]),
+    await t31Run("escape", [{ t: 700, do: "key", key: "Escape" }, { t: 760, do: "up" }]),
+    await t31Run("orphan", [{ t: 700, do: "touchend" }]),
+  ];
+  const t31Done = await doneSince21(tp, n0c5);
+  log.t31 = { t31, t31Done };
+  checks.push(["touch T31: the overflow lock — .outline-scroll has touch-held from the claim's task (before its frame), not before the claim, with its clientWidth unchanged", t31.every((r) => r.before.held === false && r.inTask === true && r.during.held === true && r.during.w === r.before.w)]);
+  checks.push(["touch T31: …and loses it at every end: the up, a pointercancel, Escape, the orphan rule (nothing sent)", t31.every((r) => r.after.held === false) && t31Done.length === 0]);
+  await lp2.close();
+
+  // ---- the drag ghost's equal padding (C6), read as INK (review R1) ---------------------------------
+  // T29 — mid-drag, the ghost's COMPUTED padding is 10 px on all four sides, on the desktop page (a
+  // mouse drag) and on the touch page (a finger's lift) alike (design-p11 Q9; the house rule) — and,
+  // because Ryan reads the ink and not the box, its INK sits that padding (and the 1 px border) from
+  // the ghost's edge on every side: its label is trimmed to the cap band (the SPARC Design System's
+  // `.text-trim`). Untrimmed, `line-height: normal` put 14 px above the cap and below the baseline
+  // against 11.5 at the sides (the reviewers' measure); `line-height: 1` alone still leaves 13.
+  /** A screenshot PNG (8-bit RGB or RGBA, non-interlaced — Playwright's) to its luminance per pixel. */
+  const pngLuma = (buf) => {
+    let o = 8, w = 0, h = 0, ct = 0;
+    const idat = [];
+    while (o < buf.length) {
+      const len = buf.readUInt32BE(o);
+      const type = buf.toString("ascii", o + 4, o + 8);
+      const data = buf.subarray(o + 8, o + 8 + len);
+      if (type === "IHDR") {
+        [w, h, ct] = [data.readUInt32BE(0), data.readUInt32BE(4), data[9]];
+        if (data[8] !== 8 || data[12] !== 0) throw new Error("pngLuma: not an 8-bit non-interlaced PNG");
+      } else if (type === "IDAT") idat.push(data);
+      else if (type === "IEND") break;
+      o += 12 + len;
+    }
+    const bpp = ct === 6 ? 4 : ct === 2 ? 3 : 0;
+    if (!bpp) throw new Error(`pngLuma: colour type ${ct}`);
+    const raw = inflateSync(Buffer.concat(idat));
+    const stride = w * bpp;
+    const lum = new Float64Array(w * h);
+    let prev = Buffer.alloc(stride);
+    for (let y = 0; y < h; y++) {
+      const f = raw[y * (stride + 1)];
+      const line = Buffer.from(raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)));
+      for (let i = 0; i < stride; i++) {
+        const a = i >= bpp ? line[i - bpp] : 0, up = prev[i], c = i >= bpp ? prev[i - bpp] : 0;
+        let q = 0;
+        if (f === 1) q = a;
+        else if (f === 2) q = up;
+        else if (f === 3) q = (a + up) >> 1;
+        else if (f === 4) {
+          const pp = a + up - c, pa = Math.abs(pp - a), pb = Math.abs(pp - up), pc = Math.abs(pp - c);
+          q = pa <= pb && pa <= pc ? a : pb <= pc ? up : c;
+        }
+        line[i] = (line[i] + q) & 255;
+      }
+      for (let x = 0; x < w; x++) lum[y * w + x] = 0.2126 * line[x * bpp] + 0.7152 * line[x * bpp + 1] + 0.0722 * line[x * bpp + 2];
+      prev = line;
+    }
+    return { w, h, lum };
+  };
+  /** The live drag ghost's INK gaps (CSS px from its border box's edge, DPR 2): a screenshot of it,
+   * ink = luminance 40 over the fill's median, read clear of the 1 px border and the rounded corners;
+   * `top` is the first inked row (the cap or an ascender), `bottom` the BASELINE — the lowest row
+   * with at least a quarter of the busiest row's ink (a descender's stem is a few columns, the glyph
+   * bodies' feet are many) — and `left` / `right` the outermost inked columns. Null with no ghost. */
+  const ghostInk = async (pg) => {
+    const r = await pg.evaluate(() => {
+      const g = document.querySelector(".drag-ghost");
+      if (!g) return null;
+      const b = g.getBoundingClientRect();
+      const cs = getComputedStyle(g);
+      return { x: b.left, y: b.top, w: b.width, h: b.height, radius: parseFloat(cs.borderTopLeftRadius) || 0, border: parseFloat(cs.borderTopWidth) || 0 };
+    });
+    if (!r) return null;
+    const dpr = 2;
+    const cx = Math.floor(r.x), cy = Math.floor(r.y);
+    const img = pngLuma(await pg.screenshot({ clip: { x: cx, y: cy, width: Math.ceil(r.x + r.w) - cx, height: Math.ceil(r.y + r.h) - cy } }));
+    const L = (r.x - cx) * dpr, T = (r.y - cy) * dpr, R = L + r.w * dpr, B = T + r.h * dpr;
+    const inset = Math.ceil((r.border + 1) * dpr), corner = Math.ceil((r.radius + 1) * dpr);
+    const lum = (x, y) => img.lum[y * img.w + x];
+    const inner = [];
+    for (let y = Math.ceil(T) + inset; y < Math.floor(B) - inset; y++) for (let x = Math.ceil(L) + inset; x < Math.floor(R) - inset; x++) inner.push(lum(x, y));
+    inner.sort((a, c) => a - c);
+    const fill = inner[Math.floor(inner.length / 2)];
+    const ink = (x, y) => lum(x, y) > fill + 40;
+    const rows = [];
+    for (let y = Math.ceil(T) + inset; y < Math.floor(B) - inset; y++) {
+      let n = 0;
+      for (let x = Math.ceil(L) + corner; x < Math.floor(R) - corner; x++) if (ink(x, y)) n++;
+      rows.push([y, n]);
+    }
+    const busiest = Math.max(0, ...rows.map(([, n]) => n));
+    const top = rows.find(([, n]) => n > 0)?.[0];
+    const base = [...rows].reverse().find(([, n]) => n > 0 && n >= busiest / 4)?.[0];
+    let left = null, right = null;
+    for (let x = Math.ceil(L) + inset; x < Math.floor(R) - inset; x++) {
+      let hit = false;
+      for (let y = Math.ceil(T) + corner; y < Math.floor(B) - corner && !hit; y++) hit = ink(x, y);
+      if (hit) [left, right] = [left ?? x, x];
+    }
+    if (top === undefined || base === undefined || left === null) return { h: r.h, gaps: null };
+    const px = (v) => Math.round((v / dpr) * 100) / 100;
+    return { h: Math.round(r.h * 100) / 100, gaps: { top: px(top - T), right: px(R - (right + 1)), bottom: px(B - (base + 1)), left: px(left - L) } };
+  };
+  const PADS = `(() => { const g = document.querySelector(".drag-ghost"); if (!g) return null; const c = getComputedStyle(g); return [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft]; })()`;
+  const dG = await centre(D.locator(".node-row", { hasText: "Prompt drafts" }).first().locator(".glyph-slot").first());
+  await D.mouse.move(dG.x, dG.y);
+  await D.mouse.down();
+  await D.mouse.move(dG.x, dG.y + 40, { steps: 6 });
+  await D.waitForTimeout(80);
+  const t29D = await D.evaluate((e) => new Function(`return (${e});`)(), PADS);
+  const t29DInk = await ghostInk(D);
+  await D.keyboard.press("Escape");
+  await D.mouse.up();
+  await D.waitForTimeout(120);
+  await unfocus(tp);
+  let t29TpInk = null;
+  const t29Tp = (await fingerHold(tp, t24G.x, t24G.y, [...heldMove(t24G, 30), { t: 700, do: "probe", probe: { pads: PADS } }, { t: 710, do: "node", fn: async () => (t29TpInk = await ghostInk(tp)) }, { t: 1500, do: "key", key: "Escape" }, { t: 1540, do: "up" }])).probes[700].pads;
+  log.t29 = { t29D, t29Tp, t29DInk, t29TpInk };
+  const ten = (p) => Array.isArray(p) && p.length === 4 && p.every((v) => v === "10px");
+  // Every side's ink within 1.25 px of the padding plus the border (11): what is left is a glyph's
+  // side bearing and an ascender's overshoot of the cap band — ink, not leading.
+  const evenInk = (k) => !!k?.gaps && Object.values(k.gaps).every((v) => Math.abs(v - 11) <= 1.25);
+  checks.push(["touch T29: the drag ghost's computed padding is 10 px on all four sides mid-drag, on the desktop page and on the touch page", ten(t29D) && ten(t29Tp)]);
+  checks.push(["touch T29: …and it reads as equal INK — the label trimmed to its cap band, so the cap / baseline / left / right ink sits 11 ± 1.25 px (padding + border) from the ghost's edge, on the desktop page and on the touch page (review R1: untrimmed it was 14 above and below, 11.5 at the sides)", evenInk(t29DInk) && evenInk(t29TpInk)]);
+
+  // ---- 11.3: hit cells, looks unchanged (C7) ------------------------------------------------------
+  // In finger mode each control's invisible ::before CELL takes its row's band and the free room
+  // beside it, never a neighbour's (a partition, design-p11 §4.4.1), and every tap region is a
+  // responder of its own — a no-op native mouseover listener (lib/touchPress.ts `tapRegionRef`) — so
+  // iOS's tap approximation never re-aims a finger's tap onto a nearby button (§4.4.2, D11.20).
+  /** The pane page (11.3's and 11.6's): Phase 2's mobile shell with a focus pane of twenty pins in
+   * the sidebar dock, their stage bars shown (so it scrolls), and two outline rows besides. */
+  const PQ_NODES = placePinned([
+    ...Array.from({ length: 20 }, (_, i) => node(`p${i + 1}`, null, i * 1024, `Pinned ${i + 1}`, "checkbox", { isHighlighted: true })),
+    node("o1", null, 20 * 1024, "Outline row A", "bulletPoint"),
+    node("o2", null, 21 * 1024, "Outline row B", "bulletPoint"),
+  ]);
+  const pq = await shellPage(
+    { rev: 1, nodes: PQ_NODES, canUndo: false, canRedo: false },
+    { hasTouch: true, init: `(${TOUCH_INIT.toString()})(); localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify(WIN({ fontSize: 14, focusPaneExpanded: true, focusPaneLayout: "sidebar" })))});` },
+  );
+  await pq.waitForSelector(".focus-pane .focus-row", { timeout: 5000 });
+  await pq.waitForTimeout(300);
+
+  /** T40's read of one control (the `i`th match of `sel`): its cell (the ::before's box, or its own
+   * box when it has none) against the cell design-p11 §4.4.1's table gives it (`expect`, page code
+   * over `el`, its box `r`, and `px`), each edge ± 0.5; whether a hit just inside each corner of the
+   * cell, and at the control's ink centre, is the control (a hit IS the control — its own box, its
+   * contents or its cell); and whether a hit just outside the middle of each EXPECTED edge is
+   * anything but the control. "Just" is 1.5 px, not 1: at a fractional edge (the cluster's buttons
+   * sit at x.09) WebKit's `elementFromPoint` already answers the NEXT box 1 px short of it, in hover
+   * mode as much as in finger mode, with no cell anywhere (measured). A stage segment has no cell:
+   * its own box is read just inside each edge's middle instead of the corners (its track's rounded
+   * clip takes the corners). */
+  const cellRead = (pg, sel, i, expect) =>
+    pg.evaluate(
+      ({ sel, i, expect }) => {
+        const el = document.querySelectorAll(sel)[i];
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el, "::before");
+        const px = (v) => parseFloat(v) || 0;
+        const has = cs.content !== "none" && cs.content !== "normal";
+        const c = has ? { l: r.left + px(cs.left), t: r.top + px(cs.top), r: r.right - px(cs.right), b: r.bottom - px(cs.bottom) } : { l: r.left, t: r.top, r: r.right, b: r.bottom };
+        const e = new Function("el", "r", "px", `return (${expect});`)(el, r, px);
+        const mine = (x, y) => {
+          const h = document.elementFromPoint(x, y);
+          return !!h && (h === el || el.contains(h));
+        };
+        const mx = (c.l + c.r) / 2;
+        const my = (c.t + c.b) / 2;
+        const ex = (e.l + e.r) / 2;
+        const ey = (e.t + e.b) / 2;
+        const fit = ["l", "t", "r", "b"].every((k) => Math.abs(c[k] - e[k]) <= 0.5);
+        const d = 1.5;
+        const inside = has ? [mine(c.l + d, c.t + d), mine(c.r - d, c.t + d), mine(c.l + d, c.b - d), mine(c.r - d, c.b - d)] : [mine(c.l + d, my), mine(c.r - d, my), mine(mx, c.t + d), mine(mx, c.b - d)];
+        const outside = [mine(e.l - d, ey), mine(e.r + d, ey), mine(ex, e.t - d), mine(ex, e.b + d)];
+        const round = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, +v.toFixed(2)]));
+        return { has, fit, cell: round(c), want: round(e), inside, ink: mine(r.left + r.width / 2, r.top + r.height / 2), outside };
+      },
+      { sel, i, expect },
+    );
+  const cellOk = (c) => !!c && c.fit && c.inside.every(Boolean) && c.ink && c.outside.every((o) => !o);
+  // The table's cells, as page code (`el`, its box `r`, `px`). A row's band is its `.node-row` box;
+  // the content starts at `.content`'s left; a prompt's bar spans its panel's padding box.
+  const ROW = `el.closest(".node-row").getBoundingClientRect()`;
+  const GLYPH_CELL = `({ l: r.left - 18, t: ${ROW}.top, r: el.closest(".row-inner").querySelector(".content").getBoundingClientRect().left, b: ${ROW}.bottom })`;
+  const BAR_CELL = `(() => { const row = el.closest(".node-row"); const slot = row.querySelector(".glyph-slot").getBoundingClientRect(); const p = el.closest(".prompt-panel").getBoundingClientRect(); const bw = px(getComputedStyle(el.closest(".prompt-panel")).borderTopWidth); return { l: slot.left - 18, t: p.top + bw, r: p.left, b: p.bottom - bw }; })()`;
+  const ADD_CELL = `({ l: r.left - 18, t: r.top - 3, r: r.right + 0.43 * px(getComputedStyle(el).fontSize), b: r.bottom + 3 })`;
+  const CLUSTER_CELL = (extraR) => `({ l: r.left, t: ${ROW}.top, r: r.right + ${extraR}, b: ${ROW}.bottom })`;
+  const BAR_BTN_CELL = `(() => { const s = el.closest(".topbar").getBoundingClientRect(); return { l: r.left - 2, t: s.top, r: r.right + 2, b: s.bottom }; })()`;
+  const LEAD = `el.closest(".focus-lead").getBoundingClientRect()`;
+  const HANDLE_CELL = `({ l: el.closest(".focus-pane").getBoundingClientRect().left, t: ${LEAD}.top - 12, r: r.right + 4.5, b: ${LEAD}.bottom + 12 })`;
+  const DISC_CELL = `({ l: r.left - 4.5, t: ${LEAD}.top - 12, r: el.closest(".focus-row").querySelector(".focus-body").getBoundingClientRect().left, b: ${LEAD}.bottom + 12 })`;
+  const OWN_BOX = `({ l: r.left, t: r.top, r: r.right, b: r.bottom })`;
+
+  // T40 — every control's cell is where the table puts it, a hit anywhere in it is the control, and
+  // a hit just outside it is not: on the touch page, and on the folio once a finger has stamped it.
+  const t40Outline = async (pg) => {
+    await wsDo(pg, `s.focusNode("n1", "main", { type: "end" })`);
+    await pg.waitForTimeout(250);
+    const out = {
+      glyph0: await cellRead(pg, `${rowSel("n1")} .glyph-slot`, 0, GLYPH_CELL),
+      glyph2: await cellRead(pg, `${rowSel("n3b1")} .glyph-slot`, 0, GLYPH_CELL),
+      bar: await cellRead(pg, `${rowSel("n3a")} .prompt-line-bullet`, 0, BAR_CELL),
+      addChild: await cellRead(pg, `.vrow .add-child-row .add-child-btn`, 0, ADD_CELL),
+      bottomAdd: await cellRead(pg, `.bottom-add .add-child-btn`, 0, ADD_CELL),
+      chevron: await cellRead(pg, `${rowSel("n1")} .chevron`, 0, CLUSTER_CELL(0)),
+      add: await cellRead(pg, `${rowSel("n1")} .row-action-add`, 0, CLUSTER_CELL(0)),
+      zoom: await cellRead(pg, `${rowSel("n1")} .row-action[aria-label="Zoom in"]`, 0, CLUSTER_CELL(0)),
+      menu: await cellRead(pg, `${rowSel("n1")} .row-action[aria-label="Node menu"]`, 0, CLUSTER_CELL(15)),
+    };
+    // The TopBar with the drill on, so ‹ is live and ⌂ shows.
+    await wsDo(pg, `s.drillIn("n1")`);
+    await pg.waitForTimeout(250);
+    const n = await pg.evaluate(() => document.querySelectorAll(".topbar .bar-btn").length);
+    out.bar_btns = [];
+    for (let i = 0; i < n; i++) out.bar_btns.push(await cellRead(pg, ".topbar .bar-btn", i, BAR_BTN_CELL));
+    await wsDo(pg, "s.goBack()");
+    await unfocus(pg);
+    return out;
+  };
+  const t40Pane = async (pg) => ({
+    handle0: await cellRead(pg, ".focus-row .focus-handle", 0, HANDLE_CELL),
+    handle3: await cellRead(pg, ".focus-row .focus-handle", 3, HANDLE_CELL),
+    disc0: await cellRead(pg, ".focus-row .focus-index", 0, DISC_CELL),
+    disc3: await cellRead(pg, ".focus-row .focus-index", 3, DISC_CELL),
+    // The sidebar's stage bar is 2 × 2: a segment in each of its rows.
+    stageTop: await cellRead(pg, ".focus-row:first-of-type .focus-stage", 0, OWN_BOX),
+    stageBottom: await cellRead(pg, ".focus-row:first-of-type .focus-stage", 3, OWN_BOX),
+  });
+  const t40Tp = await t40Outline(tp);
+  await restamp(fp);
+  const t40Fp = { stamped: await hasFinger(fp), ...(await t40Outline(fp)) };
+  const t40Pq = await t40Pane(pq);
+  log.t40 = { t40Tp, t40Fp, t40Pq };
+  const outlineOk = (o) => ["glyph0", "glyph2", "bar", "addChild", "bottomAdd", "chevron", "add", "zoom", "menu"].every((k) => o[k]?.has && cellOk(o[k]));
+  checks.push(["touch T40: in finger mode every outline control's cell is where design-p11's table puts it (± 0.5) — the glyph at depth 0 and 2, a prompt's bar, both add-child +s, a chevron, the focused row's + / zoom / ⋯ — a hit just inside each corner and at the ink centre is the control, just outside each edge is not", outlineOk(t40Tp)]);
+  checks.push(["touch T40: …the same on the folio once a finger has stamped it", t40Fp.stamped && outlineOk(t40Fp)]);
+  checks.push(["touch T40: …and each TopBar button (‹ › ⌂ and the right group) takes the strip's 44 px and half of each 4 px gap", t40Tp.bar_btns.length >= 7 && t40Tp.bar_btns.every((c) => c?.has && cellOk(c))]);
+  checks.push(["touch T40: …on the focus pane a handle and a disc take their row's padding (the handle the pane's padding on its left, the two meeting at their midpoint), and a stage segment's cell is its own box", ["handle0", "handle3", "disc0", "disc3"].every((k) => t40Pq[k]?.has && cellOk(t40Pq[k])) && ["stageTop", "stageBottom"].every((k) => t40Pq[k] && !t40Pq[k].has && cellOk(t40Pq[k]))]);
+
+  // T41 — no cell crosses a row: a vertical scan down the glyph column and down the focused row's ⋯
+  // column over five rows, at each band's centre and 1 px inside its top and bottom (never on a
+  // fractional boundary), resolves each point to the row whose band holds it.
+  await wsDo(tp, `s.focusNode("n1", "main", { type: "end" })`);
+  await tp.waitForTimeout(250);
+  const t41 = await tp.evaluate(() => {
+    const ids = ["n1", "n1a", "n1b", "n1c", "n1d"];
+    const row = (id) => document.querySelector(`.node-row[data-node-id="${id}"]`);
+    const g = row("n1").querySelector(".glyph-slot").getBoundingClientRect();
+    const m = row("n1").querySelector('.row-action[aria-label="Node menu"]').getBoundingClientRect();
+    const miss = [];
+    for (const x of [g.left + g.width / 2, m.left + m.width / 2]) {
+      for (const id of ids) {
+        const b = row(id).getBoundingClientRect();
+        const c = (b.top + b.bottom) / 2;
+        for (const y of [c - (b.height / 2 - 1), c, c + (b.height / 2 - 1)]) {
+          const got = document.elementFromPoint(x, y)?.closest(".node-row")?.dataset.nodeId ?? null;
+          if (got !== id) miss.push({ x: +x.toFixed(1), y: +y.toFixed(1), want: id, got });
+        }
+      }
+    }
+    return { miss, n: 30 };
+  });
+  await unfocus(tp);
+  log.t41 = t41;
+  checks.push(["touch T41: a scan down the glyph column and the focused row's ⋯ column over five rows (each band's centre and 1 px inside its edges) resolves every point to the row whose band holds it", t41.miss.length === 0]);
+
+  // T42 (the touch half) — in finger mode each outline control has its cell (a ::before), at the
+  // same box as the desktop page's (the look unchanged; read above).
+  const t42Tp = await boxesOf(tp);
+  checks.push(["touch T42: …and in finger mode on the touch page each of those controls has its cell (a ::before)", Object.values(t42Tp).every((c) => c && c.before !== "none" && c.before !== "normal")]);
+
+  // T8d — M11.4 on an inline row: 1 px inside the TOP edge of an unfocused row's + cell and 1 px
+  // inside the BOTTOM edge of its ⋯ cell (the row's padding, above and below the forwarder) are
+  // the inert buttons' cells, so a tap there is no button: no add, no menu.
+  await unfocus(tp);
+  const t8dPts = await tp.evaluate(() => {
+    const row = document.querySelector('.node-row[data-node-id="n4"]');
+    const b = row.getBoundingClientRect();
+    const add = row.querySelector(".row-action-add").getBoundingClientRect();
+    const menu = row.querySelector('.row-action[aria-label="Node menu"]').getBoundingClientRect();
+    return [{ x: add.left + add.width / 2, y: b.top + 1 }, { x: menu.left + menu.width / 2, y: b.bottom - 1 }];
+  });
+  const t8d = [];
+  for (const pt of t8dPts) {
+    await unfocus(tp);
+    const n = await callCount(tp);
+    const hit = await tp.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest(".row-action"), pt);
+    await compatPress(tp, pt.x, pt.y, [], true);
+    await tp.waitForTimeout(200);
+    t8d.push({ hit, menu: await menuOpen(tp), menus: await callsSince(tp, n, "row_menu_spec"), adds: (await doneSince21(tp, n)).filter((c) => /^add_|append/.test(c.cmd)).length });
+    await tp.keyboard.press("Escape");
+  }
+  await unfocus(tp);
+  log.t8d = { t8dPts, t8d };
+  checks.push(["touch T8d: on an unfocused inline row, 1 px inside the top of its + cell and the bottom of its ⋯ cell is no button: a tap there adds nothing and opens no menu (the inert rule over the cells)", t8d.length === 2 && t8d.every((r) => !r.hit && !r.menu && r.menus === 0 && r.adds === 0)]);
+
+  // T46–T49 — iOS's tap approximation (`iosTapTarget`, a port of FrameIOS.mm's): a near miss is
+  // never re-aimed onto a neighbour's button, because every tap region is a responder of its own.
+  await unfocus(tp);
+  const geo = await tp.evaluate(() => {
+    const row = (id) => document.querySelector(`.node-row[data-node-id="${id}"]`);
+    const box = (el) => el.getBoundingClientRect().toJSON();
+    return {
+      n1: box(row("n1")),
+      n1Chev: box(row("n1").querySelector(".chevron")),
+      n1Menu: box(row("n1").querySelector('.row-action[aria-label="Node menu"]')),
+      n1aText: box(row("n1a").querySelector(".node-text-static, .node-text-wrap")),
+      n1d: box(row("n1d")),
+      n1dText: box(row("n1d").querySelector(".node-text-static, .node-text-wrap")),
+      n1dGlyph: box(row("n1d").querySelector(".glyph-slot")),
+      n4: box(row("n4")),
+    };
+  });
+  // T46 — 4 px right of an unfocused parent's chevron (over its inert slots), at the band's centre.
+  const t46 = await iosTapTarget(tp, geo.n1Chev.right + 4, geo.n1.top + geo.n1.height / 2);
+  checks.push(["touch T46: iOS's tap 4 px right of an unfocused parent's chevron (over its inert slots) goes to its .tap-trailing, never the chevron", t46?.cls === "tap-trailing" && t46.node === "n1"]);
+  // T47 — row N+1's text 4 px below the boundary and 5 px right of row N's chevron (N unfocused);
+  // then below the FOCUSED row N's ⋯ cell.
+  const t47a = await iosTapTarget(tp, geo.n1Chev.right + 5, geo.n1.bottom + 4);
+  await wsDo(tp, `s.focusNode("n1", "main", { type: "end" })`);
+  await tp.waitForTimeout(250);
+  const t47b = await iosTapTarget(tp, geo.n1Menu.left + geo.n1Menu.width / 2, geo.n1.bottom + 4);
+  await unfocus(tp);
+  log.t46_47 = { geo, t46, t47a, t47b };
+  const inN1aText = (t) => t?.node === "n1a" && /editor-hug/.test(t.cls);
+  checks.push(["touch T47: iOS's tap on row N+1's text 4 px below the boundary, 5 px right of row N's chevron, stays in row N+1's text — and below a FOCUSED row N's ⋯ cell too — never row N's chevron or ⋯", geo.n1aText.right > geo.n1Menu.right && inN1aText(t47a) && inN1aText(t47b)]);
+  // T48 — 2 px above the bottom of a child list's last bullet's glyph cell (the add-child + below).
+  const t48 = await iosTapTarget(tp, geo.n1dGlyph.left + geo.n1dGlyph.width / 2, geo.n1d.bottom - 2);
+  log.t48 = t48;
+  checks.push(["touch T48: iOS's tap 2 px above the bottom of a child list's last bullet's glyph cell stays on that glyph, never the add-child + below", t48?.cls === "glyph-slot" && t48.node === "n1d"]);
+  // T49 — the containers: (a) an add-child row's empty space 4 px below a list's last row; (b) the
+  // bottom add's top padding 2 px below the last root row; (c) the pane's top padding, 3 px below
+  // its top edge at the TopBar's ‹ (live: drilled in) — then a tap at (a) and (b) does nothing. In
+  // (c) the tap may land on the pane's first member (its handle's cell is a probe away), never on
+  // the TopBar.
+  const t49aPt = { x: geo.n1dText.left + 20, y: geo.n1d.bottom + 4 };
+  const t49bPt = { x: geo.n1dText.left + 20, y: geo.n4.bottom + 2 };
+  const t49a = await iosTapTarget(tp, t49aPt.x, t49aPt.y);
+  const t49b = await iosTapTarget(tp, t49bPt.x, t49bPt.y);
+  const t49Taps = [];
+  for (const pt of [t49aPt, t49bPt]) {
+    await unfocus(tp);
+    const n = await callCount(tp);
+    const f0 = await wsDo(tp, "return s.focusId");
+    await compatPress(tp, pt.x, pt.y, [], true);
+    await tp.waitForTimeout(200);
+    t49Taps.push({ focus: (await wsDo(tp, "return s.focusId")) === f0, adds: (await doneSince21(tp, n)).filter((c) => /^add_|append/.test(c.cmd)).length });
+  }
+  await unfocus(tp);
+  await wsDo(pq, `s.drillIn("o1")`);
+  await pq.waitForTimeout(250);
+  const t49cGeo = await pq.evaluate(() => {
+    const pane = document.querySelector(".focus-pane").getBoundingClientRect();
+    const bar = document.querySelector(".topbar").getBoundingClientRect();
+    const back = document.querySelector('.topbar .bar-btn[title="Back"]');
+    const bb = back.getBoundingClientRect();
+    return { paneTop: pane.top, barBottom: bar.bottom, backX: bb.left + bb.width / 2, backLive: !back.disabled };
+  });
+  const t49c = await iosTapTarget(pq, t49cGeo.backX, t49cGeo.paneTop + 3);
+  const t49cIn = await pq.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest(".focus-pane"), { x: t49cGeo.backX, y: t49cGeo.paneTop + 3 });
+  await wsDo(pq, "s.goBack()");
+  await pq.waitForTimeout(200);
+  log.t49 = { t49aPt, t49bPt, t49a, t49b, t49Taps, t49cGeo, t49c };
+  checks.push(["touch T49: iOS's tap in an add-child row's empty space 4 px below a list's last row stays on that add-child row, and in the bottom add's top padding 2 px below the last root row on the bottom add — never the row above; a tap at each changes no focus and adds nothing", t49a?.cls?.includes("add-child-row") && /bottom-add/.test(t49b?.el ?? "") && t49Taps.length === 2 && t49Taps.every((r) => r.focus && r.adds === 0)]);
+  checks.push(["touch T49: …and on the pane page (sidebar dock, the pane's top at the TopBar's bottom) a tap 3 px into the pane's top padding at the live ‹'s centre stays in the pane (on the pane or its first member), never a TopBar button", Math.abs(t49cGeo.paneTop - t49cGeo.barBottom) <= 4 && t49cGeo.backLive && t49cIn && !!t49c && !/bar-btn/.test(t49c.cls) && /^focus-/.test(t49c.cls)]);
+
+  // ---- 11.4: scrolling and zoom (C8) --------------------------------------------------------------
+  // A finger's pan ends a running expand / collapse animation, as the wheel does: its signal is iOS's
+  // touch pointercancel inside `.outline-scroll` — exactly when a pan (or pinch) takes the finger,
+  // never for a programmatic scroll or a layout clamp. Zoom stays off (the viewport: vitest's and
+  // cargo's pins, the simulator's `zoom`); a finger pinch scales the text as before and, at its
+  // gesturestart, cancels a live touch press.
+  /** lp3: sixty root rows and, last, a root `p` of fifteen children, expanded — scrolled to the
+   * bottom, a collapse of `p` shortens the list under the scroller, whose scrollTop then CLAMPS. */
+  const LP3 = [
+    ...Array.from({ length: 60 }, (_, i) => node(`s${i + 1}`, null, i * 1024, `Root row ${i + 1}`, "bulletPoint")),
+    node("p", null, 60 * 1024, "The parent at the end", "bulletPoint"),
+    ...Array.from({ length: 15 }, (_, i) => node(`p${i + 1}`, "p", i * 1024, `Child ${i + 1}`, "bulletPoint")),
+  ];
+  const lp3 = await touchPage({ rev: 1, nodes: LP3, canUndo: false, canRedo: false });
+  const animOn = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/collapseAnim.ts")).isAnimating());
+  const animEnd = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/collapseAnim.ts")).endAnimNow());
+  const toggleP = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/controller.ts")).toggleCollapse("p"));
+  const cancelOn = (pg, pointerType) =>
+    pg.evaluate((pointerType) => {
+      const row = document.querySelector(".outline-scroll .node-row[data-node-id]");
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new PointerEvent("pointercancel", { pointerId: pointerType === "touch" ? 31 : 1, pointerType, isPrimary: true, clientX: r.left + 60, clientY: r.top + r.height / 2, bubbles: true, cancelable: false, composed: true }));
+    }, pointerType);
+  await slow(lp3, true);
+  // T50 — (a) the clamp: scrolled to the bottom, a collapse of `p` clamps the scroller (a scroll
+  // event) and the animation runs on; (b) a touch pointercancel on a row ends it within a frame;
+  // (c) a MOUSE pointercancel in a fresh collapse leaves it running.
+  const t50Clamp = await lp3.evaluate(async () => {
+    const sc = document.querySelector(".outline-scroll");
+    sc.scrollTop = sc.scrollHeight;
+    await new Promise((r) => setTimeout(r, 300));
+    const top0 = sc.scrollTop;
+    window.__PF_QA_SCROLLS = 0;
+    window.addEventListener("scroll", (e) => e.target === sc && (window.__PF_QA_SCROLLS += 1), true);
+    (await window.__PF_APP_IMPORT("/src/state/controller.ts")).toggleCollapse("p");
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    await new Promise((r) => setTimeout(r, 50));
+    return { top0, top1: sc.scrollTop, scrolls: window.__PF_QA_SCROLLS, animating: (await window.__PF_APP_IMPORT("/src/state/collapseAnim.ts")).isAnimating() };
+  });
+  await cancelOn(lp3, "touch");
+  await frames2(lp3);
+  const t50Touch = await animOn(lp3);
+  // (c): p back open (its animation ended at once), then collapsed again, fresh.
+  await toggleP(lp3);
+  await animEnd(lp3);
+  await frames2(lp3);
+  await toggleP(lp3);
+  await frames2(lp3);
+  const t50MouseBefore = await animOn(lp3);
+  await cancelOn(lp3, "mouse");
+  await frames2(lp3);
+  const t50Mouse = await animOn(lp3);
+  await animEnd(lp3);
+  await slow(lp3, false);
+  log.t50 = { t50Clamp, t50Touch, t50MouseBefore, t50Mouse };
+  checks.push(["touch T50: scrolled to the bottom, a (slowed) collapse that CLAMPS the scroller (a scroll event, scrollTop smaller) does not end its own animation", t50Clamp.scrolls >= 1 && t50Clamp.top1 < t50Clamp.top0 && t50Clamp.animating === true]);
+  checks.push(["touch T50: …a touch pointercancel inside the outline (iOS's pan taking a finger) ends it within a frame, and a MOUSE pointercancel in a fresh collapse does not", t50Touch === false && t50MouseBefore === true && t50Mouse === true]);
+  await lp3.close();
+
+  // T51 — a pinch (gesturestart) aborts a held drag: nothing sent at the finger's up; after its
+  // gestureend the text size is what it was (App's pinch anchor cleared).
+  await unfocus(tp);
+  const t51G = await glyphAt(tp, "n4");
+  const t51Font0 = await wsDo(tp, "return s.fontSize");
+  let t51N = await callCount(tp);
+  const GESTURE = (type, scale) => `const e = new Event("${type}", { bubbles: true, cancelable: true }); Object.defineProperty(e, "scale", { value: ${scale} }); document.body.dispatchEvent(e);`;
+  const t51 = await fingerHold(tp, t51G.x, t51G.y, [
+    ...heldMove(t51G, 30),
+    { t: 680, do: "probe", probe: { ghost: `!!document.querySelector(".drag-ghost")` } },
+    { t: 720, do: "eval", fn: GESTURE("gesturestart", 1) },
+    { t: 760, do: "probe", probe: { ghost: `!!document.querySelector(".drag-ghost")`, live: `(async () => (await window.__PF_APP_IMPORT("/src/lib/touchPress.ts")).liveTouch())()` } },
+    { t: 800, do: "eval", fn: GESTURE("gestureend", 1) },
+    { t: 840, do: "move", x: t51G.x, y: t51G.y - 50 },
+    { t: 880, do: "up" },
+  ]);
+  await tp.waitForTimeout(250);
+  const t51Done = await doneSince21(tp, t51N);
+  const t51Font = await wsDo(tp, "return s.fontSize");
+  log.t51 = { t51, t51Done, t51Font0, t51Font };
+  // T51b — a DEGENERATE pinch (two contacts down at one point: WebKit's scale is 0/0, NaN — what the
+  // simulator's `fpinch` sent until review R14) and a zero or infinite scale leave the text size
+  // alone (App's pinch takes only a finite, positive scale, as the native pinch's shape guard does):
+  // the outline keeps its rows. A real scale still sizes it.
+  const t51bFont0 = await wsDo(tp, "return s.fontSize");
+  const t51b = {};
+  for (const [k, sc] of [["nan", "NaN"], ["zero", "0"], ["inf", "Infinity"], ["real", "1.5"]]) {
+    await tp.evaluate((js) => new Function(js)(), GESTURE("gesturestart", 1));
+    await tp.evaluate((js) => new Function(js)(), GESTURE("gesturechange", sc));
+    await tp.evaluate((js) => new Function(js)(), GESTURE("gestureend", sc));
+    await tp.waitForTimeout(150);
+    t51b[k] = { font: await wsDo(tp, "return s.fontSize"), rows: await tp.locator(".node-row").count() };
+    if (k === "real") await wsDo(tp, "s.setFont(arg)", t51bFont0);
+  }
+  await tp.waitForTimeout(150);
+  log.t51b = { t51bFont0, t51b };
+  checks.push(["touch T51b: a pinch whose scale is NaN (a degenerate two-point pinch), 0 or Infinity leaves the text size and the rows as they were; a real 1.5 still sizes it (review R14)", ["nan", "zero", "inf"].every((k) => t51b[k].font === t51bFont0 && t51b[k].rows > 3) && t51b.real.font === Math.round(t51bFont0 * 1.5)]);
+  checks.push(["touch T51: a pinch's gesturestart aborts a held drag (its ghost gone, the arena's press over) and nothing is sent at the finger's up; after the gestureend the text size is unchanged", t51.probes[680]?.ghost === true && t51.probes[760]?.ghost === false && t51.probes[760]?.live === null && t51Done.length === 0 && t51Font === t51Font0]);
+
+  // ---- 11.5: drill-back by edge swipe (C9) --------------------------------------------------------
+  // A finger that starts in the outline's leading 20 px and first moves past the slop rightward, at
+  // least twice as far across as down, is claimed as a back swipe; it follows its TOUCH events (so a
+  // late pointercancel cannot kill it) and, at its end, goes back one level if it went far enough
+  // (72 px, or a fifth of the outline's width) or fast enough (36 px at 0.45 px/ms) — the same
+  // `goBack()` as ‹ and ⌘[, instantly, as they do.
+  const drillTo = async (...ids) => {
+    await wsDo(tp, "s.goHome(); s.restoreDrill(null)");
+    for (const id of ids) await wsDo(tp, "s.drillIn(arg)", id);
+    await tp.waitForTimeout(250);
+  };
+  const nav = () => wsDo(tp, "return { drill: s.drill, back: s.back.length, forward: s.forward.length }");
+  const edge = await tp.evaluate(() => {
+    const r = document.querySelector(".outline-scroll").getBoundingClientRect();
+    return { left: r.left, y: r.top + r.height * 0.6 };
+  });
+  /** A rightward finger from `x0` (the outline's left + x0): `steps` moves of `dx` px, `every` ms
+   * apart, each also `dy` px down, then the up 10 ms after the last. */
+  const swipe = (x0, steps, dx, every, dy = 0, extra = []) =>
+    fingerHold(tp, edge.left + x0, edge.y, [...Array.from({ length: steps }, (_, i) => ({ t: (i + 1) * every, do: "move", x: edge.left + x0 + (i + 1) * dx, y: edge.y + (i + 1) * dy })), { t: steps * every + 10, do: "up" }, ...extra]);
+  // T60 — drilled in twice, a 120 px swipe over 150 ms from the outline's left + 8 goes back ONE
+  // level, with Forward then holding the level it left.
+  await unfocus(tp);
+  await drillTo("n3", "n3b");
+  const t60 = await swipe(8, 6, 20, 25);
+  await tp.waitForTimeout(150);
+  const t60Nav = await nav();
+  // T61 — the same from the left + 40 (outside the zone): nothing.
+  await drillTo("n3", "n3b");
+  const t61 = await swipe(40, 6, 20, 25);
+  await tp.waitForTimeout(150);
+  const t61Nav = await nav();
+  // T62 — from the left + 8, the first past-slop move (+4, +12), then mostly down: nothing, and no
+  // touchmove prevented (its dx > 0, so only the 2:1 rule declines it).
+  await drillTo("n3", "n3b");
+  const t62 = await fingerHold(tp, edge.left + 8, edge.y, [
+    { t: 25, do: "move", x: edge.left + 12, y: edge.y + 12 },
+    ...[2, 3, 4, 5, 6].map((i) => ({ t: i * 25, do: "move", x: edge.left + 8 + 4 + i * 2, y: edge.y + 12 + i * 20 })),
+    { t: 170, do: "up" },
+  ]);
+  await tp.waitForTimeout(150);
+  const t62Nav = await nav();
+  // T63 — 50 px rightward over 400 ms: under the distance and too slow (0.125 px/ms) — nothing.
+  await drillTo("n3", "n3b");
+  const t63 = await swipe(8, 10, 5, 40);
+  await tp.waitForTimeout(150);
+  const t63Nav = await nav();
+  // T64 — with nothing to go back to (a relaunch into a drilled view: `restoreDrill`), a full swipe
+  // does nothing.
+  await wsDo(tp, "s.restoreDrill(arg)", "n3b");
+  await tp.waitForTimeout(250);
+  const t64Errors = errors.length;
+  const t64 = await swipe(8, 6, 50, 25);
+  await tp.waitForTimeout(150);
+  const t64Nav = await nav();
+  // T65 — a TAP on the depth-0 glyph's cell inside the zone still drills, once.
+  await drillTo();
+  const t65G = await tp.evaluate(() => {
+    const row = document.querySelector('.node-row[data-node-id="n1"]');
+    const g = row.querySelector(".glyph-slot").getBoundingClientRect();
+    const sc = document.querySelector(".outline-scroll").getBoundingClientRect();
+    return { x: sc.left + 10, y: g.top + g.height / 2, inCell: document.elementFromPoint(sc.left + 10, g.top + g.height / 2)?.closest(".glyph-slot") === row.querySelector(".glyph-slot") };
+  });
+  await compatPress(tp, t65G.x, t65G.y, [], true);
+  await tp.waitForTimeout(250);
+  const t65Nav = await nav();
+  // T67 — a claimed swipe whose pointer iOS then cancels (its pan) follows its touch events: the
+  // uncancelable touchmoves to +120 and the touchend still go back; one ended by a touchcancel does
+  // nothing.
+  await drillTo("n3", "n3b");
+  const t67a = await fingerHold(tp, edge.left + 8, edge.y, [
+    { t: 25, do: "move", x: edge.left + 28, y: edge.y },
+    { t: 40, do: "cancel" },
+    ...[2, 3, 4, 5, 6].map((i) => ({ t: 25 + i * 20, do: "move", x: edge.left + 8 + i * 20, y: edge.y + i })),
+    { t: 160, do: "up" },
+  ]);
+  await tp.waitForTimeout(150);
+  const t67aNav = await nav();
+  await drillTo("n3", "n3b");
+  const t67b = await fingerHold(tp, edge.left + 8, edge.y, [
+    ...[1, 2, 3, 4, 5, 6].map((i) => ({ t: i * 25, do: "move", x: edge.left + 8 + i * 20, y: edge.y })),
+    { t: 160, do: "touchcancel" },
+  ]);
+  await tp.waitForTimeout(150);
+  const t67bNav = await nav();
+  // T68 — the swipe stands down under a live text SELECTION in the focused editor (§4.1.3, design-p12
+  // A8: the system's selection handles can sit near the leading edge; review R8 — no check failed with
+  // the rule removed). Drilled in twice, n3b1's editor focused with two characters selected, a full
+  // swipe from the left + 8 claims nothing, leaves the drill and keeps the selection; with the caret
+  // collapsed there the same swipe goes back.
+  const t68Select = (collapse) =>
+    tp.evaluate((collapse) => {
+      const ed = document.querySelector('.node-row[data-node-id="n3b1"] [contenteditable="true"]');
+      if (!ed) return null;
+      ed.focus();
+      const tn = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT).nextNode();
+      if (!tn) return null;
+      const r = document.createRange();
+      r.setStart(tn, 6);
+      r.setEnd(tn, collapse ? 6 : 8);
+      const s = document.getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+      return { text: s.toString(), collapsed: s.isCollapsed };
+    }, collapse);
+  const t68Read = () => tp.evaluate(() => ({ collapsed: document.getSelection().isCollapsed, text: document.getSelection().toString(), focused: !!document.activeElement?.isContentEditable }));
+  await drillTo("n3", "n3b");
+  await wsDo(tp, `s.focusNode("n3b1", "main", { type: "end" })`);
+  await tp.waitForTimeout(250);
+  const t68aSel = await t68Select(false);
+  const t68a = await swipe(8, 6, 20, 25);
+  await tp.waitForTimeout(150);
+  const t68aNav = await nav();
+  const t68aAfter = await t68Read();
+  const t68bSel = await t68Select(true);
+  const t68b = await swipe(8, 6, 20, 25);
+  await tp.waitForTimeout(150);
+  const t68bNav = await nav();
+  await unfocus(tp);
+  await drillTo();
+  const claimedSwipe = (h) => h.trace.some((r) => r.claim === "swipe");
+  log.t60_67 = { edge, t60: { trace: t60.trace, nav: t60Nav }, t61: { trace: t61.trace, nav: t61Nav }, t62: { flags: t62.flags, trace: t62.trace, nav: t62Nav }, t63: { trace: t63.trace, nav: t63Nav }, t64: { trace: t64.trace, nav: t64Nav }, t65: { t65G, nav: t65Nav }, t67a: { flags: t67a.flags, trace: t67a.trace, nav: t67aNav }, t67b: { trace: t67b.trace, nav: t67bNav } };
+  checks.push(["touch T60: drilled in twice, a finger swiped 120 px rightward in 150 ms from the outline's left + 8 goes back ONE level (Forward then holds the level it left)", claimedSwipe(t60) && t60Nav.drill === "n3" && t60Nav.forward === 1]);
+  checks.push(["touch T61: …the same swipe from the left + 40 (outside the 20 px zone) does nothing", !claimedSwipe(t61) && t61Nav.drill === "n3b"]);
+  checks.push(["touch T62: a press from the left + 8 whose first past-slop move is (+4, +12), then mostly down, is no swipe: nothing, and no touchmove prevented", !claimedSwipe(t62) && t62Nav.drill === "n3b" && t62.flags.moves.length === 6 && t62.flags.moves.every((m) => !m.prevented)]);
+  checks.push(["touch T63: a claimed swipe of only 50 px over 400 ms (0.125 px/ms) goes nowhere", claimedSwipe(t63) && t63Nav.drill === "n3b" && t63Nav.back === 2]);
+  checks.push(["touch T64: with nothing to go back to (a relaunch into a drilled view), a full swipe changes nothing and raises no error", claimedSwipe(t64) && t64Nav.drill === "n3b" && t64Nav.back === 0 && errors.length === t64Errors]);
+  checks.push(["touch T65: a finger's tap on the depth-0 glyph's cell inside the swipe zone still drills into it, once", t65G.inCell && t65Nav.drill === "n1" && t65Nav.back === 1]);
+  checks.push(["touch T67: a claimed swipe whose pointer iOS then cancels follows its touch events — uncancelable touchmoves to +120 and the touchend still go back one level", claimedSwipe(t67a) && t67aNav.drill === "n3" && t67aNav.forward === 1]);
+  checks.push(["touch T67: …and one ended by a touchcancel does nothing", claimedSwipe(t67b) && t67bNav.drill === "n3b"]);
+  log.t68 = { t68aSel, t68aNav, t68aAfter, t68bSel, t68bNav, t68aTrace: t68a.trace, t68bTrace: t68b.trace, t68aMoves: t68a.flags.moves };
+  checks.push(["touch T68: with two characters SELECTED in the focused editor, a full swipe from the outline's left + 8 claims nothing, prevents no touchmove, leaves the drill (back 2) and keeps the selection; with the caret collapsed there the same swipe goes back one level (review R8)", t68aSel?.text.length === 2 && !claimedSwipe(t68a) && t68a.flags.moves.every((m) => !m.prevented) && t68aNav.drill === "n3b" && t68aNav.back === 2 && !t68aAfter.collapsed && t68aAfter.text === t68aSel.text && t68bSel?.collapsed === true && claimedSwipe(t68b) && t68bNav.drill === "n3"]);
+
+  // ---- 11.6: the focus pane on touch (C10) --------------------------------------------------------
+  // A finger's 500 ms hold on a pane handle lifts its row (the arena's `handle` recognizer): the row
+  // dimmed, the marker at once and edge auto-scroll inside the pane, all in the claim's frame and
+  // only while the press still lives. The grip arms at a finger's own pointerdown (it is
+  // touch-action: none, so nothing competes), its finger cell grows 11 px inward in the sidebar (the
+  // top strip's keeps its 7 px: review R7, T79), a second finger or a pinch aborts it (R9, T81), a finger resizing
+  // shows the desktop's hover gradient, and on mobile a release commits the width the shell is DRAWN
+  // at. The pane's overflow lock is built by its own rule (D11.3: C5 built the outline's). Section
+  // 16's G17 stays verbatim as the desktop guard: on the Mac a finger on the grip or a handle arms
+  // nothing.
+  await traceHook(pq);
+  await wsDo(pq, "s.goHome(); s.restoreDrill(null)");
+  await pq.waitForTimeout(250);
+  const paneTop0 = () => pq.evaluate(() => (document.querySelector(".focus-pane").scrollTop = 0));
+  const handleC = (id) => centreOf(pq, `.focus-row[data-id="${id}"] .focus-handle`);
+  const gripAt = () =>
+    pq.evaluate(() => {
+      const r = document.querySelector(".focus-resize-handle").getBoundingClientRect();
+      const s = document.querySelector(".focus-pane-shell").getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, left: r.left, right: r.right, top: r.top, bottom: r.bottom, shell: { left: s.left, right: s.right, top: s.top, bottom: s.bottom, w: s.width } };
+    });
+  const paneMoves = (cs) => cs.filter((c) => c.cmd === "move_focus");
+  const sideW = () => wsDo(pq, "return s.focusSidebarWidth");
+  /** The pane's state, as page expressions for `fingerHold`'s probes. `above` is the member painted
+   * just above the marker (the dragged one left out): what a drop there names as its `after`. */
+  const PANE = {
+    lifted: `document.querySelector(".focus-pane .focus-row.lifted")?.dataset.id ?? null`,
+    dim: `(() => { const r = document.querySelector(".focus-pane .focus-row.lifted"); return r ? getComputedStyle(r).opacity : null; })()`,
+    marker: `(() => { const m = document.querySelector(".focus-drop-marker"); return m ? parseFloat(m.style.top) : null; })()`,
+    top: `document.querySelector(".focus-pane").scrollTop`,
+    intervals: `window.__PF_QA_INTERVALS()`,
+  };
+  const ABOVE = (drag) =>
+    `(() => { const m = document.querySelector(".focus-drop-marker"); if (!m) return null; const y = m.getBoundingClientRect().top; return [...document.querySelectorAll(".focus-pane .focus-row")].filter((r) => r.dataset.id !== "${drag}" && r.getBoundingClientRect().top < y - 1).pop()?.dataset.id ?? null; })()`;
+
+  // T70 — a finger held on member 5's handle lifts its row in the claim's frame (dimmed to 0.35, the
+  // marker shown at once); moved up three rows and released it commits ONE move_focus naming the
+  // member painted just above the marker; released in place it commits nothing.
+  await paneTop0();
+  const h5 = await handleC("p5");
+  const p2Top = await pq.evaluate(() => document.querySelector('.focus-row[data-id="p2"]').getBoundingClientRect().top);
+  let n70 = await callCount(pq);
+  const t70 = await fingerHold(pq, h5.x, h5.y, [
+    { t: 450, do: "probe", probe: PANE },
+    { t: 560, do: "probe", probe: PANE },
+    { t: 600, do: "move", x: h5.x, y: (h5.y + p2Top) / 2 },
+    { t: 650, do: "move", x: h5.x, y: p2Top + 3 },
+    { t: 700, do: "probe", probe: { ...PANE, above: ABOVE("p5") } },
+    { t: 750, do: "up" },
+  ]);
+  await pq.waitForTimeout(250);
+  const t70Done = paneMoves(await doneSince21(pq, n70));
+  const t70After = await pq.evaluate((PANE) => Object.fromEntries(Object.entries(PANE).map(([k, e]) => [k, new Function(`return (${e});`)()])), PANE);
+  n70 = await callCount(pq);
+  const t70Still = await fingerHold(pq, h5.x, h5.y, [{ t: 600, do: "probe", probe: PANE }, { t: 700, do: "up" }]);
+  await pq.waitForTimeout(250);
+  const t70StillDone = await doneSince21(pq, n70);
+  log.t70 = { h5, p2Top, probes: t70.probes, flags: t70.flags, trace: t70.trace, t70Done, t70After, still: { probes: t70Still.probes, done: t70StillDone } };
+  checks.push(["touch T70: a finger held 500 ms on a pane member's handle lifts it in the claim's frame — the row dimmed to 0.35 and the drop marker shown at once (neither before the claim)", t70.probes[450].lifted === null && t70.probes[450].marker === null && t70.probes[560].lifted === "p5" && t70.probes[560].dim === "0.35" && t70.probes[560].marker !== null && t70.trace.some((r) => r.claim === "handle")]);
+  checks.push(["touch T70: …moved up three rows and released, ONE move_focus naming the member painted just above the marker, and the lift's dim and marker gone", t70.probes[700].above === "p1" && t70Done.length === 1 && t70Done[0].args.node === "p5" && t70Done[0].args.after === t70.probes[700].above && t70After.lifted === null && t70After.marker === null]);
+  checks.push(["touch T70: …and a lift released in place commits nothing", t70Still.probes[600].lifted === "p5" && t70StillDone.length === 0]);
+
+  // T70b — a handle lift whose press ends (its up, or a pointercancel) between the claim's timer task
+  // and its frame (frames held at 450, the end at 560, released at 600) never lifts: at 700 and 1200 no
+  // lifted row, no marker, no edge-scroll interval left running (the handle sits in the pane's bottom
+  // 44 px band), the pane still; no move_focus; a late trace.
+  const t70bTarget = await pq.evaluate(() => {
+    const pane = document.querySelector(".focus-pane");
+    pane.scrollTop = 0;
+    const pr = pane.getBoundingClientRect();
+    const handles = [...document.querySelectorAll(".focus-pane .focus-handle")];
+    const yOf = (h) => {
+      const r = h.getBoundingClientRect();
+      return r.top + r.height / 2;
+    };
+    const first = handles.find((h) => yOf(h) > pr.bottom - 22);
+    if (first) pane.scrollTop = yOf(first) - (pr.bottom - 22);
+    const h = handles.find((h) => yOf(h) > pr.bottom - 40 && yOf(h) < pr.bottom - 6);
+    if (!h) return null;
+    const r = h.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: yOf(h), id: h.closest(".focus-row").dataset.id, top: pane.scrollTop, bottom: pr.bottom, scrollable: pane.scrollHeight > pane.clientHeight };
+  });
+  const t70bCase = async (name, end) => {
+    await pq.waitForTimeout(500);
+    const n = await callCount(pq);
+    const iv0 = await pq.evaluate(() => window.__PF_QA_INTERVALS());
+    const h = await fingerHold(pq, t70bTarget.x, t70bTarget.y, [{ t: 450, do: "freeze" }, ...end, { t: 600, do: "thaw" }, { t: 700, do: "probe", probe: PANE }, { t: 1200, do: "probe", probe: PANE }]);
+    const done = paneMoves(await doneSince21(pq, n));
+    const p = [h.probes[700], h.probes[1200]];
+    return { name, iv0, p, done, late: h.trace.some((r) => r.claim === "late"), ok: p.every((x) => x.lifted === null && x.marker === null && x.intervals === iv0) && p[0].top === p[1].top && done.length === 0 };
+  };
+  const t70b = t70bTarget ? [await t70bCase("up", [{ t: 560, do: "up" }]), await t70bCase("cancel", [{ t: 560, do: "cancel" }, { t: 1300, do: "up" }])] : [];
+  log.t70b = { t70bTarget, t70b };
+  checks.push(["touch T70b: a handle lift whose press ends (up, or a pointercancel) before its claim's frame never lifts: no dimmed row, no marker, no edge-scroll interval left, the pane still (its handle in the bottom band), no move_focus, a late trace", !!t70bTarget && t70bTarget.scrollable && t70b.length === 2 && t70b.every((c) => c.ok && c.late)]);
+
+  // T74 — the pane scrolls (precondition), and a held handle parked in its bottom 44 px band
+  // auto-scrolls it, the marker following (a finger cannot scroll the pane mid-drag, as a trackpad
+  // can on the Mac).
+  await paneTop0();
+  const h2 = await handleC("p2");
+  const paneBox = await pq.evaluate(() => {
+    const p = document.querySelector(".focus-pane");
+    const r = p.getBoundingClientRect();
+    return { bottom: r.bottom, scrollable: p.scrollHeight > p.clientHeight };
+  });
+  const t74 = await fingerHold(pq, h2.x, h2.y, [
+    { t: 600, do: "move", x: h2.x, y: (h2.y + paneBox.bottom - 20) / 2 },
+    { t: 650, do: "move", x: h2.x, y: paneBox.bottom - 20 },
+    { t: 700, do: "probe", probe: PANE },
+    { t: 2150, do: "probe", probe: PANE },
+    { t: 2200, do: "cancel" },
+    { t: 2250, do: "up" },
+  ]);
+  await pq.waitForTimeout(250);
+  log.t74 = { paneBox, probes: t74.probes };
+  checks.push(["touch T74: a held handle parked in the scrolling pane's bottom band auto-scrolls the pane, and the marker follows", paneBox.scrollable && t74.probes[700].lifted === "p2" && t74.probes[2150].top > t74.probes[700].top + 100 && t74.probes[2150].marker > t74.probes[700].marker]);
+
+  // T31 (the pane's half) — the pane's overflow lock, by its own rule (built because C5 built the
+  // outline's): `.focus-pane` carries `touch-held` from the handle claim's TASK (read with the frames
+  // held, before its frame) to the end and not before, its clientWidth unchanged, and loses it at
+  // every end — the up, a pointercancel, an abort (a second finger), the orphan rule.
+  const PHELD = `document.querySelector(".focus-pane").classList.contains("touch-held")`;
+  const PWIDTH = `document.querySelector(".focus-pane").clientWidth`;
+  const POVER = `getComputedStyle(document.querySelector(".focus-pane")).overflowY`;
+  const SECOND_FINGER = `for (const type of ["pointerdown", "pointerup"]) document.body.dispatchEvent(new PointerEvent(type, { pointerId: 8, pointerType: "touch", isPrimary: false, button: 0, buttons: type === "pointerdown" ? 1 : 0, clientX: 5, clientY: 5, bubbles: true, cancelable: true, composed: true }));`;
+  const t31pRun = async (name, endSteps) => {
+    await paneTop0();
+    await pq.evaluate(() => (window.__PF_QA_T31 = null));
+    const h = await fingerHold(pq, h5.x, h5.y, [
+      { t: 430, do: "probe", probe: { held: PHELD, w: PWIDTH, over: POVER } },
+      { t: 470, do: "freeze" },
+      { t: 540, do: "eval", fn: `window.__PF_QA_T31 = ${PHELD};` },
+      { t: 560, do: "thaw" },
+      { t: 620, do: "probe", probe: { held: PHELD, w: PWIDTH, over: POVER, lifted: PANE.lifted } },
+      ...endSteps,
+      { t: 850, do: "probe", probe: { held: PHELD, over: POVER, lifted: PANE.lifted } },
+    ]);
+    await pq.waitForTimeout(200);
+    return { name, before: h.probes[430], during: h.probes[620], after: h.probes[850], inTask: await pq.evaluate(() => window.__PF_QA_T31) };
+  };
+  const n31p = await callCount(pq);
+  const t31p = [
+    await t31pRun("up", [{ t: 700, do: "up" }]),
+    await t31pRun("cancel", [{ t: 700, do: "cancel" }, { t: 760, do: "up" }]),
+    await t31pRun("abort", [{ t: 700, do: "eval", fn: SECOND_FINGER }, { t: 760, do: "up" }]),
+    await t31pRun("orphan", [{ t: 700, do: "touchend" }]),
+  ];
+  const t31pDone = paneMoves(await doneSince21(pq, n31p));
+  log.t31p = { t31p, t31pDone };
+  checks.push(["touch T31: the pane's overflow lock — .focus-pane has touch-held from a handle claim's task (before its frame), not before the claim, its overflow-y hidden while held and its clientWidth unchanged", t31p.every((r) => r.before.held === false && r.before.over === "auto" && r.inTask === true && r.during.held === true && r.during.over === "hidden" && r.during.lifted === "p5" && r.during.w === r.before.w)]);
+  checks.push(["touch T31: …and loses it at every end: the up, a pointercancel, an abort (a second finger), the orphan rule (the pane scrolls again, the lift gone, nothing sent)", t31p.every((r) => r.after.held === false && r.after.over === "auto" && r.after.lifted === null) && t31pDone.length === 0]);
+
+  // T71 — a finger on the grip resizes (`.resizing` while it moves; the width committed +80, or the
+  // drawn cap if that is smaller); a finger dragging a HANDLE (no hold) arms nothing.
+  await paneTop0();
+  const w71 = await sideW();
+  let g = await gripAt();
+  let n71 = await callCount(pq);
+  const t71Grip = await touchDrag(pq, g.x, g.y, 80, 0, `document.querySelector(".focus-pane-shell").className`);
+  await pq.waitForTimeout(250);
+  const t71W = await sideW();
+  const cap71 = await pq.evaluate(() => Math.max(180, window.innerWidth - 420));
+  const h3 = await handleC("p3");
+  const t71Handle = await touchDrag(pq, h3.x, h3.y, 0, -60, `!!document.querySelector(".focus-drop-marker") || !!document.querySelector(".focus-pane .focus-row.lifted")`);
+  await pq.waitForTimeout(250);
+  const t71Done = paneMoves(await doneSince21(pq, n71));
+  log.t71 = { w71, t71Grip, t71W, cap71, t71Handle, t71Done };
+  checks.push(["touch T71: a finger dragging the pane's grip resizes it — .resizing while it moves, the width committed +80 (or the drawn cap)", /focus-resize-handle/.test(t71Grip.target) && /resizing/.test(t71Grip.seen) && t71W === Math.min(w71 + 80, cap71)]);
+  checks.push(["touch T71: …and a finger dragging a handle with no hold arms nothing — no marker, no lifted row, no move_focus", /focus-handle/.test(t71Handle.target) && t71Handle.seen === false && t71Done.length === 0]);
+
+  // T73 — at 1024 px wide a grip drag of +500 commits the width the shell is DRAWN at — the mobile
+  // cap, max(180, 1024 − 420) = 604 — not the dragged one (Phase 2's accepted edge, fixed).
+  await wsDo(pq, "s.setFocusSidebarWidth(280)");
+  await pq.waitForTimeout(300);
+  g = await gripAt();
+  const t73 = await touchDrag(pq, g.x, g.y, 500, 0, `document.querySelector(".focus-pane-shell").getBoundingClientRect().width`);
+  await pq.waitForTimeout(250);
+  const t73W = await sideW();
+  log.t73 = { t73, t73W, inner: await pq.evaluate(() => window.innerWidth) };
+  checks.push(["touch T73: at 1024 px wide a grip drag of +500 commits the shell's DRAWN width, the mobile cap max(180, 1024 − 420) = 604", Math.round(t73.seen) === 604 && t73W === 604]);
+  await wsDo(pq, "s.setFocusSidebarWidth(280)");
+  await pq.waitForTimeout(300);
+
+  // T77 — while a finger resizes, the grip shows the desktop's hover gradient; none once it ends; and
+  // none after a still finger TAP on the grip (its sticky :hover neutralised in finger mode).
+  g = await gripAt();
+  const GRIP_BG = `getComputedStyle(document.querySelector(".focus-resize-handle")).backgroundImage`;
+  const t77During = await touchDrag(pq, g.x, g.y, 20, 0, GRIP_BG);
+  await pq.waitForTimeout(250);
+  const t77After = await pq.evaluate((e) => new Function(`return (${e});`)(), GRIP_BG);
+  g = await gripAt();
+  const w77 = await sideW();
+  await tap(pq, g.x, g.y);
+  await pq.waitForTimeout(350);
+  const t77Tap = await pq.evaluate((e) => ({ bg: new Function(`return (${e});`)(), hover: document.querySelector(".focus-resize-handle").matches(":hover"), resizing: document.querySelector(".focus-pane-shell").classList.contains("resizing") }), GRIP_BG);
+  const w77Tap = await sideW();
+  log.t77 = { t77During, t77After, t77Tap, w77, w77Tap };
+  checks.push(["touch T77: a finger resizing shows the grip's hover gradient; none once it ends; and none after a still finger tap on the grip (its sticky hover neutralised), which commits the width unchanged", /linear-gradient/.test(t77During.seen) && t77After === "none" && t77Tap.bg === "none" && t77Tap.hover === true && !t77Tap.resizing && w77Tap === w77]);
+
+  // T78 — a MOVED finger resize gets no compat mousedown to take its press mark, so its session
+  // forgets the mark 400 ms after it ends: a compat-only (mouse-path) grip drag 450 ms later resizes.
+  g = await gripAt();
+  const w78a = await sideW();
+  await touchDrag(pq, g.x, g.y, 40, 0);
+  await pq.waitForTimeout(450);
+  const w78b = await sideW();
+  g = await gripAt();
+  await compatPress(pq, g.x, g.y, [[g.x + 10, g.y], [g.x + 30, g.y]]);
+  await pq.waitForTimeout(250);
+  const w78c = await sideW();
+  log.t78 = { w78a, w78b, w78c };
+  checks.push(["touch T78: a moved finger resize does not strand the grip's press mark — a compat-only grip drag 450 ms later resizes (+30 committed)", w78b === w78a + 40 && w78c === w78b + 30]);
+  await wsDo(pq, "s.setFocusSidebarWidth(280)");
+  await pq.waitForTimeout(300);
+
+  // T81 — a finger's grip resize is aborted by a SECOND finger or a PINCH, as every claimed press is
+  // (principle 5; review R9: the grip arms outside the arena, so neither reached it, and a pinch whose
+  // first finger landed on the pane's edge resized the pane while the text scaled). A finger on the
+  // grip moved +30, then (a) a second touch pointerdown on an outline row or (b) a `gesturestart`;
+  // then the first finger moves on to +80 and lifts. At once `.resizing` is gone and the shell is put
+  // back (the sidebar's width var, or the strip's content-fit rendering); nothing is committed; the
+  // arena traced the cancel. In both docks (the strip at 600 px wide).
+  const t81Run = (dock, how) =>
+    pq.evaluate(
+      async ({ dock, how }) => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const shell = document.querySelector(".focus-pane-shell");
+        const grip = document.querySelector(".focus-resize-handle");
+        const gb = grip.getBoundingClientRect();
+        const [x0, y0] = [gb.left + gb.width / 2, gb.top + gb.height / 2];
+        const [dx, dy] = dock === "sidebar" ? [1, 0] : [0, 1];
+        const pe = (target, type, id, x, y) =>
+          target.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: "touch", isPrimary: id === 7, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true }));
+        const look = () => ({ resizing: shell.classList.contains("resizing"), fixed: shell.classList.contains("fixed-top"), widthVar: shell.style.getPropertyValue("--focus-sidebar-width"), heightVar: shell.style.getPropertyValue("--focus-top-height") });
+        const t0 = window.__PF_QA_TT.length;
+        const rest = look();
+        pe(grip, "pointerdown", 7, x0, y0);
+        await wait(30);
+        pe(window, "pointermove", 7, x0 + 30 * dx, y0 + 30 * dy);
+        await wait(30);
+        const moved = look();
+        const o = document.querySelector('.node-row[data-node-id="o1"] .editor-hug').getBoundingClientRect();
+        if (how === "second") pe(document.elementFromPoint(o.left + 20, o.top + 6), "pointerdown", 8, o.left + 20, o.top + 6);
+        else window.dispatchEvent(new Event("gesturestart"));
+        await wait(30);
+        const cancelled = look();
+        pe(window, "pointermove", 7, x0 + 80 * dx, y0 + 80 * dy);
+        await wait(30);
+        const later = look();
+        pe(window, "pointerup", 7, x0 + 80 * dx, y0 + 80 * dy);
+        if (how === "second") pe(window, "pointerup", 8, o.left + 20, o.top + 6);
+        else window.dispatchEvent(new Event("gestureend"));
+        await wait(100);
+        return { rest, moved, cancelled, later, trace: window.__PF_QA_TT.slice(t0).filter((t) => t.id === 7) };
+      },
+      { dock, how },
+    );
+  const t81 = [];
+  for (const dock of ["sidebar", "top"]) {
+    if (dock === "top") {
+      await pq.setViewportSize({ width: 600, height: 1366 });
+      await pq.waitForTimeout(700);
+    }
+    for (const how of ["second", "pinch"]) {
+      const before = await wsDo(pq, "return { w: s.focusSidebarWidth, h: s.focusTopHeight }");
+      const n = await callCount(pq);
+      const r = await t81Run(dock, how);
+      await pq.waitForTimeout(250);
+      t81.push({ dock, how, ...r, before, after: await wsDo(pq, "return { w: s.focusSidebarWidth, h: s.focusTopHeight }"), done: await doneSince21(pq, n) });
+    }
+  }
+  await pq.setViewportSize({ width: 1024, height: 1366 });
+  await pq.waitForTimeout(700);
+  log.t81 = t81;
+  const t81Ok = (r) =>
+    r.moved.resizing && !r.cancelled.resizing && !r.later.resizing && r.after.w === r.before.w && r.after.h === r.before.h && r.done.length === 0 &&
+    (r.dock === "sidebar" ? r.cancelled.widthVar === r.rest.widthVar && r.later.widthVar === r.rest.widthVar : !r.cancelled.fixed && r.cancelled.heightVar === r.rest.heightVar && r.later.heightVar === r.rest.heightVar) &&
+    r.trace.some((t) => t.claim === "cancel" && t.reason === (r.how === "second" ? "second-pointer" : "pinch") && t.type === "outside");
+  checks.push(["touch T81: a finger's grip resize is aborted by a second finger's pointerdown and by a gesturestart, in the sidebar and the top strip — `.resizing` gone at once, the shell put back, the first finger's further moves and lift commit nothing, the cancel traced (review R9)", t81.length === 4 && t81.every(t81Ok)]);
+
+  // T72 + T40's grip — the grip's finger cell: in the sidebar its 7 px strip grown 11 px inward over
+  // the pane's right padding, the full length of the edge; the top strip's (a window under 700 px
+  // wide) stays its 7 px — its 18 px is bottom padding a scrolling strip carries at the END of its
+  // content, so an inward cell would cover the member drawn at the visible bottom edge (review R7).
+  const GRIP_SIDE = `({ l: r.right - 18, t: r.top, r: r.right, b: r.bottom })`;
+  const GRIP_STRIP = `({ l: r.left, t: r.bottom - 7, r: r.right, b: r.bottom })`;
+  const onGrip = (x, y) => pq.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest(".focus-resize-handle"), { x, y });
+  g = await gripAt();
+  const t72Side = { dock: await pq.evaluate(() => document.querySelector(".app-body").classList.contains("sidebar")), at17: await onGrip(g.shell.right - 17, g.y), at1: await onGrip(g.shell.right - 1, g.y), at19: await onGrip(g.shell.right - 19, g.y) };
+  const t40GripSide = await cellRead(pq, ".focus-resize-handle", 0, GRIP_SIDE);
+  await pq.setViewportSize({ width: 600, height: 1366 });
+  await pq.waitForTimeout(700);
+  g = await gripAt();
+  const gx = (g.shell.left + g.shell.right) / 2;
+  const t72Strip = { dock: await pq.evaluate(() => !document.querySelector(".app-body").classList.contains("sidebar")), at6: await onGrip(gx, g.shell.bottom - 6), at1: await onGrip(gx, g.shell.bottom - 1), at8: await onGrip(gx, g.shell.bottom - 8), at17: await onGrip(gx, g.shell.bottom - 17) };
+  const t40GripStrip = await cellRead(pq, ".focus-resize-handle", 0, GRIP_STRIP);
+  // T79 — the partition holds in an OVERFLOWING strip (twenty members at 600 px wide, its 60 % cap):
+  // a member's stage segment, disc and handle scrolled so each one's centre sits 12 px above the
+  // strip's bottom edge (the band an 11 px inward cell would cover) — a hit there, and 9 px above the
+  // edge, is that control, never the grip. Review R7: a tap on a segment's lower half there armed a
+  // grip resize and turned the content-fit strip into a fixed height.
+  const t79 = await pq.evaluate(() => {
+    const shell = document.querySelector(".focus-pane-shell");
+    const pane = shell.querySelector(".focus-pane");
+    const out = { overflows: pane.scrollHeight > pane.clientHeight + 40, hits: [] };
+    // A member low enough that bringing it to the edge scrolls DOWN (at scrollTop 0 the middle ones
+    // already sit near the edge and could not be raised).
+    const rows = [...pane.querySelectorAll(".focus-row")];
+    const row = rows[rows.length - 5];
+    const controls = [
+      ["segment", row.querySelectorAll(".focus-stage")[1]],
+      ["disc", row.querySelector(".focus-index")],
+      ["handle", row.querySelector(".focus-handle")],
+    ];
+    for (const [name, el] of controls) {
+      if (!el) {
+        out.hits.push({ name, missing: true });
+        continue;
+      }
+      const edge = shell.getBoundingClientRect().bottom;
+      const r0 = el.getBoundingClientRect();
+      pane.scrollTop += r0.top + r0.height / 2 - (edge - 12);
+      const r = el.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      const at = (y) => {
+        const h = document.elementFromPoint(x, y);
+        return { mine: !!h && (h === el || el.contains(h)), grip: !!h?.closest(".focus-resize-handle") };
+      };
+      out.hits.push({ name, centreAt: +(edge - (r.top + r.height / 2)).toFixed(2), at12: at(edge - 12), at9: at(edge - 9) });
+    }
+    pane.scrollTop = 0;
+    return out;
+  });
+  // T80 — iOS's tap approximation from the outline's background just under the strip (its top inset,
+  // 0–8 px below the strip's bottom edge): the walk starts at the outline (a tap region of its own),
+  // so the probes up into the strip — its grip, its last visible member — are never taken; the tap
+  // stays in the outline (review R10). The model is FrameIOS.mm's (`iosTapTarget`).
+  const t80 = [];
+  for (const off of [0, 2, 4, 6, 8]) {
+    const st = await pq.evaluate(() => document.querySelector(".focus-pane-shell").getBoundingClientRect().bottom);
+    const y = st + off;
+    const hit = await pq.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest(".outline-scroll"), { x: gx, y });
+    t80.push({ off, inOutline: hit, target: await iosTapTarget(pq, gx, y) });
+  }
+  // …and Playwright's own WebKit, whose touch adjustment re-aims a trusted tap's compat events too
+  // (not iOS's algorithm, but it moved these taps onto the grip until the outline was a tap region,
+  // and the strip went from content-fit to a fixed height): a trusted tap 2, 4 and 6 px under the
+  // strip sends its mousedown and click to the outline, and the strip stays "auto".
+  const t80Real = [];
+  for (const off of [2, 4, 6]) {
+    const y = (await pq.evaluate(() => document.querySelector(".focus-pane-shell").getBoundingClientRect().bottom)) + off;
+    const h0 = await wsDo(pq, "return s.focusTopHeight");
+    await pq.evaluate(() => {
+      window.__PF_QA_T80 = [];
+      window.__PF_QA_T80_REC = (e) => window.__PF_QA_T80.push({ type: e.type, inOutline: !!e.target.closest?.(".outline-scroll"), cls: String(e.target.className?.baseVal ?? e.target.className ?? e.target.tagName) });
+      for (const t of ["mousedown", "click"]) window.addEventListener(t, window.__PF_QA_T80_REC, true);
+    });
+    await tap(pq, gx, y);
+    await pq.waitForTimeout(400);
+    const ev = await pq.evaluate(() => {
+      for (const t of ["mousedown", "click"]) window.removeEventListener(t, window.__PF_QA_T80_REC, true);
+      return window.__PF_QA_T80;
+    });
+    t80Real.push({ off, ev, h0, h1: await wsDo(pq, "return s.focusTopHeight") });
+  }
+  await pq.setViewportSize({ width: 1024, height: 1366 });
+  await pq.waitForTimeout(700);
+  log.t72 = { t72Side, t72Strip, t40GripSide, t40GripStrip, t79, t80, t80Real };
+  checks.push(["touch T72: the grip's finger cell — in the sidebar dock a hit 17 px and 1 px inside the shell's right edge is the grip (19 px is not); in the top strip (a 600 px window) the 7 px strip alone: 1 and 6 px inside its bottom edge are the grip, 8 and 17 px are not (review R7)", t72Side.dock && t72Side.at17 && t72Side.at1 && !t72Side.at19 && t72Strip.dock && t72Strip.at6 && t72Strip.at1 && !t72Strip.at8 && !t72Strip.at17]);
+  checks.push(["touch T40: …and the grip's cell is its 7 px strip grown 11 px inward over the full edge in the sidebar, its 7 px strip alone in the top strip — a hit just inside each corner is the grip, just outside each edge is not", [t40GripSide, t40GripStrip].every((c) => c?.has && cellOk(c))]);
+  checks.push(["touch T79: in an OVERFLOWING top strip a member's stage segment, disc and handle scrolled to 12 px above the strip's bottom edge are hit there and 9 px above it — never the grip (review R7: the cells are a partition)", t79.overflows && t79.hits.length === 3 && t79.hits.every((h) => !h.missing && Math.abs(h.centreAt - 12) <= 1 && h.at12.mine && !h.at12.grip && h.at9.mine && !h.at9.grip)]);
+  checks.push(["touch T80: iOS's tap in the outline's background 0–8 px under the top strip stays in the outline — never re-aimed onto the grip or a strip member (review R10: the outline is a tap region)", t80.every((t) => t.inOutline && !!t.target && !/focus-/.test(t.target.cls) && !/focus-/.test(t.target.el ?? ""))]);
+  checks.push(["touch T80: …and a trusted tap 2, 4 and 6 px under the strip (Playwright's own touch adjustment) sends its mousedown and click into the outline, and the strip stays content-fit (it became a fixed 793 px on the grip's compat press)", t80Real.every((t) => t.ev.length === 2 && t.ev.every((e) => e.inOutline) && t.h0 === "auto" && t.h1 === "auto")]);
+
+  // T75 — the pane's taps are unchanged: a finger tap on a stage segment sets that stage (one
+  // set_stage), and on a disc toggles its row's stage bar.
+  await paneTop0();
+  const seg = await pq.evaluate(() => {
+    const row = document.querySelector('.focus-row[data-id="p1"]');
+    const b = [...row.querySelectorAll(".focus-stage")].find((x) => !x.classList.contains("current"));
+    const r = b.getBoundingClientRect();
+    const d = row.querySelector(".focus-index").getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, disc: { x: d.left + d.width / 2, y: d.top + d.height / 2 }, open: !!row.querySelector(".focus-stages-drawer.open") };
+  });
+  const n75 = await callCount(pq);
+  await compatPress(pq, seg.x, seg.y, [], true);
+  await pq.waitForTimeout(250);
+  const t75Stage = (await doneSince21(pq, n75)).filter((c) => c.cmd === "set_stage");
+  await compatPress(pq, seg.disc.x, seg.disc.y, [], true);
+  await pq.waitForTimeout(400);
+  const t75Open = await pq.evaluate(() => !!document.querySelector('.focus-row[data-id="p1"] .focus-stages-drawer.open'));
+  await compatPress(pq, seg.disc.x, seg.disc.y, [], true);
+  await pq.waitForTimeout(400);
+  log.t75 = { seg, t75Stage, t75Open };
+  checks.push(["touch T75: a finger tap on a pane stage segment sets that stage (one set_stage), and one on its disc toggles the row's stage bar", t75Stage.length === 1 && t75Stage[0].args.node === "p1" && seg.open === true && t75Open === false]);
+
+  // T66 — the sidebar's grip and the outline's back swipe never share a pixel: a finger dragged from
+  // the shell's last 10 px (the grip's cell) resizes and leaves the drill alone; a swipe from the
+  // outline's left + 8 then goes back one level.
+  await wsDo(pq, "s.goHome(); s.restoreDrill(null); s.drillIn(arg)", "o1");
+  await pq.waitForTimeout(300);
+  const d66 = await wsDo(pq, "return { drill: s.drill, back: s.back.length }");
+  g = await gripAt();
+  const w66 = await sideW();
+  const t66Grip = await touchDrag(pq, g.shell.right - 10, g.y, 40, 0, `document.querySelector(".focus-pane-shell").className`);
+  await pq.waitForTimeout(300);
+  const w66b = await sideW();
+  const d66b = await wsDo(pq, "return { drill: s.drill, back: s.back.length }");
+  const oe = await pq.evaluate(() => {
+    const r = document.querySelector(".outline-scroll").getBoundingClientRect();
+    return { left: r.left, y: r.top + r.height * 0.5 };
+  });
+  const t66Swipe = await fingerHold(pq, oe.left + 8, oe.y, [...Array.from({ length: 6 }, (_, i) => ({ t: (i + 1) * 25, do: "move", x: oe.left + 8 + (i + 1) * 20, y: oe.y })), { t: 160, do: "up" }]);
+  await pq.waitForTimeout(250);
+  const d66c = await wsDo(pq, "return { drill: s.drill, back: s.back.length }");
+  await wsDo(pq, "s.setFocusSidebarWidth(280); s.goHome(); s.restoreDrill(null)");
+  await pq.waitForTimeout(300);
+  log.t66 = { d66, w66, t66Grip, w66b, d66b, oe, swipeTrace: t66Swipe.trace, d66c };
+  checks.push(["touch T66: in the sidebar dock a finger dragged from the shell's last 10 px resizes the pane and leaves the drill alone; a swipe from the outline's left + 8 then goes back one level", d66.drill === "o1" && /focus-resize-handle/.test(t66Grip.target) && /resizing/.test(t66Grip.seen) && w66b === w66 + 40 && d66b.drill === "o1" && t66Swipe.trace.some((r) => r.claim === "swipe") && d66c.drill === null]);
+
+  // ---- the haptic (C11) -----------------------------------------------------------------------------
+  // H1 — a finger's LIFT asks native code for exactly one haptic tick (`haptic_lift`, from the claim's
+  // frame through `claim.lifted()`): a glyph's, a pane handle's. A tap, the long-press menu, a swipe,
+  // and a lift whose press ended before its frame (T20b's and T70b's up shapes) ask for none. The
+  // tick is counted on its own (`haptics`), never as something the gesture sent.
+  const hapticRun = async (pg, run) => {
+    const n = await callCount(pg);
+    const h = await run();
+    await pg.waitForTimeout(250);
+    return { n: await haptics(pg, n), h };
+  };
+  await unfocus(tp);
+  await closeMenu(tp);
+  await drillTo();
+  const h1G = await glyphAt(tp, "n4");
+  const h1Text = await textOf(tp, "After the nested divider");
+  const GHOST = `!!document.querySelector(".drag-ghost")`;
+  const h1 = {
+    glyph: await hapticRun(tp, () => fingerHold(tp, h1G.x, h1G.y, [{ t: 600, do: "probe", probe: { ghost: GHOST } }, { t: 650, do: "up" }])),
+  };
+  await homeIfDrilled(tp);
+  await paneTop0();
+  h1.handle = await hapticRun(pq, () => fingerHold(pq, h5.x, h5.y, [{ t: 600, do: "probe", probe: PANE }, { t: 650, do: "up" }]));
+  h1.tap = await hapticRun(tp, () => fingerHold(tp, h1Text.x, h1Text.y, [{ t: 80, do: "up" }]));
+  h1.menu = await hapticRun(tp, () => fingerHold(tp, h1Text.x, h1Text.y, [{ t: 650, do: "probe", probe: { menu: MENU } }, { t: 700, do: "up" }]));
+  await closeMenu(tp);
+  await drillTo("n3", "n3b");
+  h1.swipe = await hapticRun(tp, () => swipe(8, 6, 20, 25));
+  h1.swipeNav = await nav();
+  await drillTo();
+  await tp.waitForTimeout(450);
+  h1.lateGlyph = await hapticRun(tp, () => fingerHold(tp, h1G.x, h1G.y, [{ t: 450, do: "freeze" }, { t: 560, do: "up" }, { t: 600, do: "thaw" }, { t: 700, do: "probe", probe: { ghost: GHOST } }]));
+  await homeIfDrilled(tp);
+  await pq.waitForTimeout(450);
+  h1.lateHandle = await hapticRun(pq, () => fingerHold(pq, h5.x, h5.y, [{ t: 450, do: "freeze" }, { t: 560, do: "up" }, { t: 600, do: "thaw" }, { t: 700, do: "probe", probe: PANE }]));
+  const lateOf = (r) => r.h.trace.some((t) => t.claim === "late");
+  log.h1 = Object.fromEntries(Object.entries(h1).map(([k, v]) => [k, v?.h ? { n: v.n, probes: v.h.probes, trace: v.h.trace } : v]));
+  checks.push(["touch H1: a glyph's lift and a pane handle's lift each ask for exactly ONE haptic tick (haptic_lift)", h1.glyph.h.probes[600].ghost === true && h1.glyph.n === 1 && h1.handle.h.probes[600].lifted === "p5" && h1.handle.n === 1]);
+  checks.push(["touch H1: …and a tap, the long-press menu, a back swipe, and a lift whose press ended before its claim's frame (a glyph's, a handle's) ask for none", h1.tap.n === 0 && h1.menu.h.probes[650].menu === true && h1.menu.n === 0 && h1.swipe.h.trace.some((t) => t.claim === "swipe") && h1.swipeNav.drill === "n3" && h1.swipe.n === 0 && lateOf(h1.lateGlyph) && h1.lateGlyph.h.probes[700].ghost === false && h1.lateGlyph.n === 0 && lateOf(h1.lateHandle) && h1.lateHandle.h.probes[700].lifted === null && h1.lateHandle.n === 0]);
+  await closeMenu(tp);
+  await drillTo();
+
+  log.guards = { t6: { t6Fp, t6D, t6DFocused }, t23, t76, td1: { flags: td1.hold.flags, menus: td1.menus }, td2: td2.hold.flags, td3: { td3Before, td3After }, t13D, t14D, t43: { t43Fp, t43Xp }, t44: { t44Fp, t44Xp }, t45: { t45Fp, t45Xp } };
+
+  return { checks, log, pages: { tp, fp, D, pq }, helpers: { fingerHold, tap, restamp, unstamp, slow, cellOf, probe, iosTapTarget, doneSince21, haptics, callsSince } };
+})();
+const touchChecks = touch.checks;
+
 // ---- Report ------------------------------------------------------------------
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
 const distinct = (xs) => new Set(xs.filter((v) => v != null)).size;
@@ -9374,6 +12321,7 @@ const checks = [
   ...kbChecks,
   ...styleChecks,
   ...editTruthChecks,
+  ...touchChecks,
   ["no page errors", errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -9433,6 +12381,7 @@ console.log("traits  :", JSON.stringify({ mobile: traitsMobile, desktop: traitsD
 console.log("style   :", JSON.stringify(styleRuns));
 console.log("fixtures:", JSON.stringify(fixtureRuns.filter((r) => !r.ok)), `${fixtureRuns.filter((r) => r.ok).length}/${fixtureRuns.length} ok`);
 console.log("truth   :", JSON.stringify({ held: truthHeld, broken: truthBroken.slice(0, 3), uncompared: truthUncompared }));
+console.log("touch   :", JSON.stringify(touch.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

@@ -1,4 +1,4 @@
-import { PressMark, trackPress, type PressSource } from "../lib/pointerSession";
+import { claimLivePress, PressMark, trackPress, type PressSource } from "../lib/pointerSession";
 import { endAnimNow, isAnimating } from "./collapseAnim";
 import { visibleRows } from "./controller";
 import { contentY, dragEnv, startEdgeAutoScroll } from "./dragGesture";
@@ -89,6 +89,9 @@ export function selectionMouseDown(e: React.MouseEvent) {
 
 function armSweep(src: PressSource, e: React.MouseEvent) {
   abortSweep?.();
+  // The one live-press slot (Phase 11.0): a live session of any OTHER gesture is aborted; when
+  // another gesture arms, this sweep only cleans up, as its own stale abort does.
+  const releaseSlot = claimLivePress(() => cleanup());
   const host = e.currentTarget as HTMLElement;
   const target = e.target as HTMLElement;
 
@@ -170,6 +173,7 @@ function armSweep(src: PressSource, e: React.MouseEvent) {
     stopAutoScroll?.();
     host.classList.remove("selecting-nodes");
     if (abortSweep === cleanup) abortSweep = null;
+    releaseSlot();
   };
 
   const onMove = (ev: MouseEvent) => {

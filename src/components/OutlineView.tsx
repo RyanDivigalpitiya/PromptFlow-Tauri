@@ -38,6 +38,9 @@ import { useSelection } from "../state/selection";
 import { selectionMouseDown, selectionPointerDown } from "../state/selectionDrag";
 import { useSettings } from "../state/settings";
 import { useWindowState } from "../state/windowState";
+import { caps } from "../lib/platform";
+import { installTouchHost, tapRegionRef, tapRegionWith } from "../lib/touchPress";
+import { outlineTouchDown, withKept } from "../state/touchOutline";
 import { AddChildRow, NodeRow } from "./NodeRow";
 
 /** Drop marker + floating ghost while a drag is live. Only this component re-renders
@@ -48,6 +51,7 @@ function DragOverlay({ fontSize }: { fontSize: number }) {
   const pointerX = useDrag((s) => s.pointerX);
   const pointerY = useDrag((s) => s.pointerY);
   const ghostText = useDrag((s) => s.ghostText);
+  const touch = useDrag((s) => s.touch);
   if (!nodeId) return null;
   const isChildDrop = projection && projection.afterId === null && projection.parentId !== null;
   const ballX = projection
@@ -66,7 +70,14 @@ function DragOverlay({ fontSize }: { fontSize: number }) {
           />
         </div>
       )}
-      <div className="drag-ghost" style={{ left: pointerX + 14, top: pointerY + 12 }}>
+      {/* A finger's lift (Phase 11.2) puts the ghost above-right of the finger (its bottom edge 16 px
+          above it, `.drag-ghost.touch`), not under the fingertip; the desktop's is unchanged. Its
+          label is trimmed to its cap band (the SPARC Design System's `.text-trim`), so the ghost's
+          equal padding reads as equal ink (Phase 11 review R1). */}
+      <div
+        className={"drag-ghost text-trim" + (touch ? " touch" : "")}
+        style={touch ? { left: pointerX + 14, top: pointerY - 16 } : { left: pointerX + 14, top: pointerY + 12 }}
+      >
         {ghostText}
       </div>
     </>
@@ -133,8 +144,23 @@ export function OutlineView() {
     // Drop any live overlay/timer before the container goes away.
     return () => endAnimNow();
   }, []);
+  // The touch arena's up-front guards on the scroller (mobile only, Phase 11): a touchstart that
+  // binds a finger press's node, and a touchmove that prevents only while a claim is live. The
+  // desktop adds no listener.
+  useEffect(() => (caps.touchGestures && scrollRef.current ? installTouchHost(scrollRef.current) : undefined), []);
   const rowEstimate =
     OutlineLayout.lineHeight(fontSize) + OutlineLayout.rowVerticalPadding * 2;
+
+  // A finger's lifted row stays MOUNTED however far the edge auto-scroll carries it (Phase 11.2,
+  // D11.19): its glyph is the touch's target, so its pointer and touch events keep bubbling to
+  // `window` whatever iOS does with pointer capture. `touch` is a finger's only, so on the desktop
+  // this stays null and nothing re-renders.
+  const kept = useDrag((s) => (s.touch ? s.nodeId : null));
+  const keptIndex = useMemo(() => {
+    if (kept === null) return null;
+    const i = rows.findIndex((r) => r.kind === "node" && r.nodeId === kept);
+    return i >= 0 ? i : null;
+  }, [kept, rows]);
 
   // The natural window plus, during any animated row change, the rows that have to
   // GLIDE with the change (see `mountBand`). A row absent from the DOM when the
@@ -168,9 +194,13 @@ export function OutlineView() {
       } else {
         push(Math.min(a0, lo), Math.max(a1, hi)); // they touch — one run
       }
-      return out;
+      // A finger's grabbed row, wherever it is (D11.19): it was rendered and measured before it
+      // left the window, so keeping it costs one off-screen row and no scroll — unlike extending
+      // the window above, which the comment above forbids for never-sized rows. Unchanged while
+      // nothing is kept.
+      return withKept(out, keptIndex);
     },
-    [animTick, rows, rowEstimate],
+    [animTick, rows, rowEstimate, keptIndex],
   );
 
   const virtualizer = useVirtualizer({
@@ -278,18 +308,36 @@ export function OutlineView() {
   return (
     <div
       className="outline-scroll"
-      ref={scrollRef}
+      // A tap region (mobile only; on the desktop this is `scrollRef` itself): a tap on the
+      // outline's background — its top inset, the band under the top strip — starts iOS's tap
+      // approximation at the outline, whose probes then take only the outline's own rows, never the
+      // focus pane's grip or a strip member above it (Phase 11 review R10).
+      ref={tapRegionWith(scrollRef)}
       onWheel={() => {
         // A user scroll mid-animation would make the gated transform transition lag
         // every repositioned row — snap to final positions instead. (Uses wheel, not
         // scroll, so a layout-induced scrollTop clamp on collapse can't self-cancel.)
         if (isAnimating()) endAnimNow();
       }}
+      // 11.4: a finger's pan does what the wheel does. On mobile iOS fires a touch pointercancel
+      // inside the outline exactly when its pan (or a pinch) takes a finger — never for a
+      // programmatic scroll or a layout clamp, which is why neither handler listens to `scroll`. No
+      // compat event follows a cancel, so this may re-render. A key-started animation during a
+      // fling stays: a touch landing on a fling is swallowed whole by WebKit, as the wheel's
+      // inertial scroll is.
+      onPointerCancel={(e) => {
+        if (caps.touchGestures && e.pointerType === "touch" && isAnimating()) endAnimNow();
+      }}
       // Arms the multi-select sweep: at pointerdown for a mouse, at the compat mousedown for
       // a press no pointerdown armed. CAPTURE phase, and passive at both, so it sees every
       // press — including the ones the row handlers below stop from bubbling (the prompt
       // row's trailing tap area stops its mousedown) — without changing what any of them do.
-      onPointerDownCapture={selectionPointerDown}
+      // On mobile a FINGER's pointerdown is also handed to the touch arena with the outline's
+      // recognizers (state/touchOutline.ts, Phase 11); the desktop's path is unchanged.
+      onPointerDownCapture={(e) => {
+        selectionPointerDown(e);
+        if (caps.touchGestures && e.pointerType === "touch") outlineTouchDown(e);
+      }}
       onMouseDownCapture={selectionMouseDown}
       onMouseDown={(e) => {
         // Blank-background click → defocus + clear selection (the clear-tap port).
@@ -402,7 +450,9 @@ export function OutlineView() {
         })}
         <DragOverlay fontSize={fontSize} />
       </div>
-      <div className="bottom-add">
+      {/* Its own tap region on mobile (Phase 11.3): a tap in its padding just under the last row
+          is never re-aimed onto that row. */}
+      <div ref={tapRegionRef} className="bottom-add">
         <button
           className="add-child-btn"
           style={{ width: OutlineLayout.bulletHitSize(fontSize), fontSize }}

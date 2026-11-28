@@ -4,6 +4,13 @@ import { describe, expect, it } from "vitest";
 import {
   caps,
   dockFor,
+  FINGER_QUIET_MS,
+  FINGER_STALE_MS,
+  fingerClearAllowed,
+  fingerGone,
+  fingerMode,
+  fingerSeed,
+  fingerSeen,
   idiom,
   isPhantomPress,
   lastPointerKind,
@@ -11,8 +18,11 @@ import {
   platform,
   pressKind,
   REGULAR_MIN_WIDTH,
+  stampedBy,
+  sweepFingers,
   widthClass,
   widthClassFor,
+  type FingerBook,
 } from "./platform";
 
 describe("the width rule", () => {
@@ -89,11 +99,90 @@ describe("outside a page (no stamp)", () => {
         caps.nativePinch ||
         caps.editCommandClaims ||
         caps.modifiedDeleteClaims ||
-        caps.nameFieldHistory,
+        caps.nameFieldHistory ||
+        caps.touchGestures ||
+        caps.fingerMode ||
+        caps.hapticLift,
     ).toBe(false);
+    expect(fingerMode()).toBe(false);
+    expect(stampedBy(1)).toBe(false);
     expect(Object.isFrozen(caps)).toBe(true);
     expect(lastPointerKind()).toBe("mouse");
     expect(widthClass()).toBe("regular");
+  });
+});
+
+/** Finger mode (Phase 11.1, D11.6): the seed, the clear rule and the finger book, pure. */
+describe("finger mode's rules", () => {
+  it("seeds from (any-hover: none) alone", () => {
+    expect(fingerSeed({ anyHoverNone: true })).toBe(true);
+    expect(fingerSeed({ anyHoverNone: false })).toBe(false);
+  });
+
+  it("lets a mouse event clear it only when not phantom, at non-negative coordinates, with no finger live, 400 ms after the last one", () => {
+    const ok = { phantom: false, clientX: 10, clientY: 10, liveFingers: 0, msSinceFingerEnd: 400 };
+    expect(FINGER_QUIET_MS).toBe(400);
+    expect(fingerClearAllowed(ok)).toBe(true);
+    expect(fingerClearAllowed({ ...ok, clientX: 0, clientY: 0 })).toBe(true);
+    expect(fingerClearAllowed({ ...ok, phantom: true })).toBe(false);
+    expect(fingerClearAllowed({ ...ok, clientX: -1 })).toBe(false);
+    expect(fingerClearAllowed({ ...ok, clientY: -1 })).toBe(false);
+    expect(fingerClearAllowed({ ...ok, liveFingers: 1 })).toBe(false);
+    expect(fingerClearAllowed({ ...ok, msSinceFingerEnd: 399 })).toBe(false);
+    expect(fingerClearAllowed({ ...ok, msSinceFingerEnd: 400.5 })).toBe(true);
+    expect(fingerClearAllowed({ ...ok, msSinceFingerEnd: Infinity })).toBe(true);
+  });
+
+  it("sweeps a finger silent for FINGER_STALE_MS: 999 ms kept, 1000 ms dropped", () => {
+    expect(FINGER_STALE_MS).toBe(1000);
+    const b: FingerBook = fingerSeen({ live: new Map(), endAt: -Infinity }, 7, 100);
+    const kept = sweepFingers(b, 1099);
+    expect(kept.live.has(7)).toBe(true);
+    expect(kept).toBe(b);
+    const gone = sweepFingers(b, 1100);
+    expect(gone.live.has(7)).toBe(false);
+    // The press's end for the sweep is its last event.
+    expect(gone.endAt).toBe(100);
+    // The input is never mutated.
+    expect(b.live.has(7)).toBe(true);
+  });
+
+  it("refreshes an entry at a finger's pointermove, so a moving finger is never swept", () => {
+    let b: FingerBook = fingerSeen({ live: new Map(), endAt: -Infinity }, 7, 100);
+    b = fingerSeen(b, 7, 900);
+    expect(sweepFingers(b, 1500).live.has(7)).toBe(true);
+    expect(sweepFingers(b, 1900).live.has(7)).toBe(false);
+  });
+
+  it("moves endAt to the press's end at a removal, never backwards", () => {
+    let b: FingerBook = fingerSeen(fingerSeen({ live: new Map(), endAt: -Infinity }, 7, 100), 8, 200);
+    b = fingerGone(b, 8, 500);
+    expect(b.endAt).toBe(500);
+    expect([...b.live.keys()]).toEqual([7]);
+    // An earlier end (a stale entry swept later, its last event at 100) never moves it back.
+    b = sweepFingers(b, 1200);
+    expect(b.live.size).toBe(0);
+    expect(b.endAt).toBe(500);
+    // A removal of a finger already gone still moves the end forward (the arena's fingerEnded
+    // after the window's pointerup), and never back.
+    expect(fingerGone(b, 7, 900).endAt).toBe(900);
+    expect(fingerGone(b, 7, 300).endAt).toBe(500);
+  });
+
+  it("is given the count AFTER the sweep: a lost release silent for a second no longer blocks the clear", () => {
+    const b: FingerBook = fingerSeen({ live: new Map(), endAt: -Infinity }, 7, 0);
+    const at = 1100;
+    const before = { phantom: false, clientX: 5, clientY: 5, liveFingers: b.live.size, msSinceFingerEnd: at - b.endAt };
+    expect(fingerClearAllowed(before)).toBe(false);
+    const swept = sweepFingers(b, at);
+    expect(fingerClearAllowed({ ...before, liveFingers: swept.live.size, msSinceFingerEnd: at - swept.endAt })).toBe(true);
+  });
+});
+
+describe("HMR", () => {
+  it("platform.ts declines hot updates: its watches and finger mode's book are module state", () => {
+    const src = readFileSync(join(__dirname, "platform.ts"), "utf8");
+    expect(src.trimEnd().endsWith("if (import.meta.hot) {\n  import.meta.hot.accept(() => import.meta.hot?.invalidate());\n}")).toBe(true);
   });
 });
 
@@ -105,8 +194,8 @@ describe("one platform module", () => {
   it("no other source file reads or writes the stamps", () => {
     const src = join(__dirname, "..");
     const banned = [
-      /dataset\.(platform|idiom|pointer|width)\b/,
-      /data-(platform|idiom|pointer|width)\b/,
+      /dataset\.(platform|idiom|pointer|width|finger)\b/,
+      /data-(platform|idiom|pointer|width|finger)\b/,
       /\bisMobile\b/,
     ];
     const hits: string[] = [];

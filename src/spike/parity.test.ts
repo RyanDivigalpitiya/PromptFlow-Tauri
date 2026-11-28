@@ -314,14 +314,18 @@ describe("ipad-parity.desktop.json — the desktop page's truth (§7, §10.3 sec
 });
 
 describe("the harness's F-keys (§9.2)", () => {
-  const OWNED = ["F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "⇧F11", "⇧F12"];
-  it("index.tsx handles exactly F3–F12 plain and ⇧F11 / ⇧F12, each in one branch", () => {
+  const OWNED = ["F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "⇧F9", "⇧F11", "⇧F12"];
+  it("index.tsx handles exactly F3–F12 plain and ⇧F9 / ⇧F11 / ⇧F12, each in one branch", () => {
     const src = read("src/spike/index.tsx");
     const table = /export const HARNESS_KEYS = \[([^\]]*)\] as const;/.exec(src);
     expect(table).not.toBeNull();
     expect(JSON.parse(`[${table![1]}]`)).toEqual(OWNED);
     const cases = [...src.matchAll(/case "(⇧?F\d+)":/g)].map((m) => m[1]);
     expect([...cases].sort()).toEqual([...OWNED].sort());
+    // The listener's early return lets exactly a lone ⇧ through, on F9, F11 and F12 (Phase 11
+    // added ⇧F9, slow motion): its comment names the three, and the shifted names are those.
+    expect(src).toContain("Any modifier means \"not ours\" — but a lone ⇧ on F9, F11 or F12.");
+    expect(OWNED.filter((k) => k.startsWith("⇧"))).toEqual(["⇧F9", "⇧F11", "⇧F12"]);
   });
 
   it("no file under src/ outside src/spike/ names an F-key", () => {

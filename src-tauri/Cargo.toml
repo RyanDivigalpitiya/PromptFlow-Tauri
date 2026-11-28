@@ -98,8 +98,10 @@ objc2-foundation = { version = "0.3", features = [
 # key commands that repeat while held) and the debug action hook, which sends one UIKit action
 # through the responder chain (`UIApplication sendAction:to:from:forEvent:`, `UIEvent`); the
 # trackpad pinch (`ios_input.rs`: a `UIPinchGestureRecognizer` on the web view's superview,
-# taking only transform events — `UIGestureRecognizer`, `UIPinchGestureRecognizer`, `UIEvent`). In
-# the tree through tao.
+# taking only transform events — `UIGestureRecognizer`, `UIPinchGestureRecognizer`, `UIEvent`).
+# Phase 11: the haptic tick at a finger's lift (`platform/ios.rs` `haptic_lift` —
+# `UIFeedbackGenerator`, `UIImpactFeedbackGenerator`; its `forView:` constructor wants `UIResponder`
+# and `UIView`, already here). In the tree through tao.
 objc2-ui-kit = { version = "0.3", features = [
   "UIApplication",
   "UIResponder",
@@ -117,6 +119,8 @@ objc2-ui-kit = { version = "0.3", features = [
   "UIEvent",
   "UIGestureRecognizer",
   "UIPinchGestureRecognizer",
+  "UIFeedbackGenerator",
+  "UIImpactFeedbackGenerator",
   "UIImage",
   "UIView",
   "UIViewLayoutRegion",

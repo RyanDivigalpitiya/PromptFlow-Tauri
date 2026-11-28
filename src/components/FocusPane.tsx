@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -17,7 +18,20 @@ import {
 import { revealNode, setStage } from "../state/controller";
 import { focusMembers, useFocusPane } from "../state/focusPane";
 import { api } from "../lib/api";
-import { PressMark, trackPress, type PressSource } from "../lib/pointerSession";
+import { caps, stampedBy } from "../lib/platform";
+import { claimLivePress, PressMark, trackPress, type PressSource } from "../lib/pointerSession";
+import {
+  abortOnSecondTouch,
+  BELT_MS,
+  installTouchHost,
+  tapRegionRef,
+  tapRegionWith,
+  watchTouchPress,
+  type TouchClaim,
+  type TouchPoint,
+  type TouchRecognizer,
+} from "../lib/touchPress";
+import { startEdgeAutoScroll } from "../state/dragGesture";
 import {
   mirror,
   nodeVersion,
@@ -38,7 +52,12 @@ import {
  * Clicking the text REVEALS its current task in the outline (the pinned node itself when
  * it has none); clicking the disc shows or hides that row's stage selector; clicking a
  * stage sets it; the handle drag reorders the device-local priority order and shows a
- * drop marker while dragging. */
+ * drop marker while dragging.
+ *
+ * On mobile a FINGER drives it too (Phase 11.6): a 500 ms hold on a handle lifts its row (the
+ * touch arena's `handle` recognizer — the row dimmed, the marker at once, the pane auto-scrolling
+ * in its edge bands, as a finger cannot scroll mid-drag), and the grip arms at a finger's
+ * pointerdown, as nothing competes for it. */
 
 /** Re-render whenever `id`'s node record changes (text/style/kind), so a focus row's
  * title tracks live edits from THIS or any other window — the pane's own structure
@@ -192,12 +211,16 @@ function FocusRow({
   id,
   index,
   accent,
+  lifted,
   onHandlePointerDown,
   onHandleMouseDown,
 }: {
   id: string;
   index: number;
   accent: string;
+  /** A finger's handle lift holds this row (Phase 11.6): dimmed as the outline's drag dims. Never
+   * set by a mouse, so the desktop's class string is unchanged. */
+  lifted: boolean;
   onHandlePointerDown: (e: React.PointerEvent, id: string) => void;
   onHandleMouseDown: (e: React.MouseEvent, id: string) => void;
 }) {
@@ -212,12 +235,14 @@ function FocusRow({
   // edit from any window — a note change is never structural.
   const note = firstNoteLine(rec.note);
   return (
-    <div className="focus-row" data-id={id}>
+    // On mobile the row and each of its parts are tap regions of their own (Phase 11.3).
+    <div ref={tapRegionRef} className={"focus-row" + (lifted ? " lifted" : "")} data-id={id}>
       {/* One title-line-tall box, so the handle and the disc centre on the TITLE rather
           than on the whole row — which grew a stage bar and would otherwise drag them
           down off the name they number. */}
       <span className="focus-lead">
         <span
+          ref={tapRegionRef}
           className="focus-handle"
           onPointerDown={(e) => onHandlePointerDown(e, id)}
           onMouseDown={(e) => onHandleMouseDown(e, id)}
@@ -229,6 +254,7 @@ function FocusRow({
             or hiding a row's detail is not a navigation, so an outline editor keeps its
             caret. */}
         <span
+          ref={tapRegionRef}
           className="focus-index"
           role="button"
           aria-expanded={!stagesHidden}
@@ -241,7 +267,7 @@ function FocusRow({
         </span>
       </span>
       <div className="focus-body">
-        <span className="focus-content" onClick={() => revealNode(target)}>
+        <span ref={tapRegionRef} className="focus-content" onClick={() => revealNode(target)}>
           <span className="focus-title" style={{ color: accent }}>
             {rec.text || "Untitled"}
           </span>
@@ -286,7 +312,11 @@ export function FocusPane() {
 
   // Marker offset (content-space px) while a handle drag is live; null when idle.
   const [markerTop, setMarkerTop] = useState<number | null>(null);
+  // The row a finger's handle lift holds (Phase 11.6), dimmed; null when idle, and always on the
+  // desktop (a mouse never sets it).
+  const [liftedId, setLifted] = useState<string | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
   const prevLayoutRef = useRef(layout);
 
   // A dock switch changes the shell's width/height DISCONTINUOUSLY (top strip auto-height
@@ -314,6 +344,11 @@ export function FocusPane() {
   // mirror, so the structure version is the one dependency: a pin, an un-pin or a
   // reorder from any window or device lands here.
   const members = useMemo(() => focusMembers(), [structureV]);
+
+  // The touch arena's up-front guards on the pane (mobile only, Phase 11.6), as on the outline's
+  // scroller: a touchstart that binds a finger press's node, and a touchmove that prevents only while
+  // a claim is live. The desktop adds no listener.
+  useEffect(() => (caps.touchGestures && paneRef.current ? installTouchHost(paneRef.current) : undefined), []);
 
   // The live handle press and the live grip press (a new press of either kind aborts its
   // stale one first), and which press each one's pointerdown armed — see `PressMark`.
@@ -347,11 +382,26 @@ export function FocusPane() {
    * (a reorder or a pin from another window or device), and committing a press-time index
    * against the new order would move a row the user never touched. Nothing moves until the
    * store's delta comes back, as with every other mutation. A pointercancel takes the marker
-   * down and commits nothing. */
-  function armHandle(src: PressSource, handle: HTMLElement, dragId: string) {
+   * down and commits nothing.
+   *
+   * `held` (Phase 11.6): a finger's long-press, which the touch arena's `handle` recognizer
+   * claimed at 500 ms. Its claim task installs only the session (the press on the claim's touch
+   * source, captured to the pane, and the live-press slot); the lift cue — the row dimmed, the
+   * marker at once at the finger's gap, edge auto-scroll inside the pane — and the haptic run in
+   * the claim's frame, and only while its press is still live then (D11.21, D11.22). A press
+   * that ended before that frame lifted nothing and commits nothing. The desktop's press (no
+   * `held`) is unchanged: no lift, no auto-scroll, no threshold. Returns the session's abort. */
+  function armHandle(
+    src: PressSource,
+    handle: HTMLElement,
+    dragId: string,
+    held?: { claim: TouchClaim; at: TouchPoint },
+  ): (() => void) | null {
     handlePress.current?.();
     const container = handle.closest(".focus-pane") as HTMLElement | null;
-    if (!container) return;
+    if (!container) return null;
+    // The one live-press slot (Phase 11.0): a live session of any other gesture is aborted.
+    const releaseSlot = claimLivePress(() => finish());
 
     // Nearest gap in [0, rows.length]: the insertion slot BEFORE removing the drag row.
     const gapAt = (clientY: number): number => {
@@ -372,16 +422,33 @@ export function FocusPane() {
       return edge - cRect.top + container.scrollTop;
     };
 
+    // The finger's latest point and whether its claim's frame lifted the row (a held press only).
+    let lastY = held ? held.at.y : 0;
+    let lifted = false;
+    let stopAutoScroll: (() => void) | null = null;
+
     let end = () => {};
     const finish = () => {
       end();
+      stopAutoScroll?.();
+      stopAutoScroll = null;
       setMarkerTop(null);
+      if (held) setLifted(null);
       if (handlePress.current === finish) handlePress.current = null;
+      releaseSlot();
+      // Whatever ended the session, a claim's frame still pending is dropped (D11.22).
+      held?.claim.end();
     };
     end = trackPress(src, {
-      move: (ev) => setMarkerTop(markerFor(gapAt(ev.clientY))),
+      move: (ev) => {
+        lastY = ev.clientY;
+        // A held press only records until its claim's frame has lifted the row.
+        if (!held || lifted) setMarkerTop(markerFor(gapAt(ev.clientY)));
+      },
       up: (ev) => {
         finish();
+        // A held press released before its frame lifted anything does nothing (D11.22).
+        if (held && !lifted) return;
         // Name the drop by what the user SAW: the row painted just above the marker (not
         // the dragged one), read off the DOM — never an index into a member list that a
         // delta could have reordered between the last paint and this release.
@@ -401,17 +468,73 @@ export function FocusPane() {
       cancel: finish,
     });
     handlePress.current = finish;
+    if (held) {
+      held.claim.afterFrame(() => {
+        lifted = true;
+        setLifted(dragId);
+        setMarkerTop(markerFor(gapAt(lastY)));
+        stopAutoScroll = startEdgeAutoScroll(
+          () => lastY,
+          () => setMarkerTop(markerFor(gapAt(lastY))),
+          container,
+        );
+        held.claim.lifted();
+      });
+    }
+    return finish;
+  }
+
+  /** The pane's capture-phase pointerdown, a FINGER only (`caps.touchGestures`, Phase 11.6): a
+   * press on a handle (its finger-mode cell included) is handed to the touch arena with one
+   * recognizer, `handle`, whose 500 ms hold lifts the row (`armHandle`'s `held`). A press that
+   * stamped finger mode — the first finger after trackpad use, hit-tested before the cells existed
+   * — is watched wherever it landed and classified at its hold from `elementFromPoint(start)`
+   * (D11.10). The disc, the stage segments and the text keep their taps (the compat path,
+   * unchanged), and a long-press elsewhere in the pane does nothing in Phase 11. Records and
+   * installs listeners only (rule 3). */
+  function paneTouchDown(e: React.PointerEvent) {
+    if (!caps.touchGestures || e.pointerType !== "touch") return;
+    const handleAt = (t: EventTarget | null) =>
+      (t instanceof Element ? t : t instanceof Node ? t.parentElement : null)?.closest<HTMLElement>(".focus-handle") ?? null;
+    const target = e.target;
+    if (!stampedBy(e.pointerId) && !handleAt(target)) return;
+    const handleRecognizer: TouchRecognizer = {
+      name: "handle",
+      hold(at, claim) {
+        const handle = handleAt(claim.stamped ? document.elementFromPoint(claim.start.x, claim.start.y) : target);
+        const dragId = handle?.closest<HTMLElement>(".focus-row")?.dataset.id;
+        if (!handle || !dragId) return null;
+        return armHandle(claim.source, handle, dragId, { claim, at });
+      },
+    };
+    watchTouchPress(e.nativeEvent, e.currentTarget, [handleRecognizer]);
   }
 
   // The grip resizes whichever edge the current dock exposes. Same split as the handle: a
   // mouse arms at pointerdown (never cancelled), and the mousedown keeps the caret, stops a
   // text selection starting across the outline, and arms a press no pointerdown armed.
+  //
+  // A FINGER arms at its own pointerdown too (mobile, Phase 11.6), with no long-press: the grip is
+  // `touch-action: none`, so nothing competes for it, and its touch source is captured to the shell
+  // (which never unmounts) at once. A still tap commits the unchanged width, and its compat
+  // mousedown takes the mark as a mouse's does; a MOVED finger gets no compat mousedown, so its
+  // session forgets the mark BELT_MS after it ends — else the next compat-only press on the grip
+  // would be swallowed — by its token, so the clear never wipes a newer press's mark.
   const armResize = layout === "sidebar" ? armSidebarResize : armTopResize;
   function onResizePointerDown(e: React.PointerEvent) {
-    if (e.button !== 0 || e.pointerType !== "mouse") return;
-    gripMark.current.set(e);
-    armResize({ pointerId: e.pointerId }, e.clientX, e.clientY);
+    if (e.button !== 0) return;
+    if (e.pointerType === "mouse") {
+      gripMark.current.set(e);
+      armResize({ pointerId: e.pointerId }, e.clientX, e.clientY);
+    } else if (caps.touchGestures && e.pointerType === "touch") {
+      const token = gripMark.current.set(e);
+      armResize({ pointerId: e.pointerId, touch: true, captureTo: shellRef.current }, e.clientX, e.clientY, token);
+    }
   }
+  /** A finger's grip press forgets its mark BELT_MS after its session ends (see above). */
+  const forgetGripMark = (token: number | undefined) => {
+    if (token !== undefined) window.setTimeout(() => gripMark.current.clear(token), BELT_MS);
+  };
   function onResizeMouseDown(e: React.MouseEvent) {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -422,11 +545,18 @@ export function FocusPane() {
    * tracks the pointer 1:1) with the drawer transition suppressed via `.resizing`, then
    * commit the final width to per-window state on release, where it persists. A
    * pointercancel puts back the width React rendered — React never re-rendered, so nothing
-   * else would — and commits nothing. */
-  function armSidebarResize(src: PressSource, startX: number) {
+   * else would — and commits nothing.
+   *
+   * On mobile (`caps.dockByWidth`) the release commits the width the shell is DRAWN at: the
+   * mobile CSS caps it at `max(180px, 100vw − 420px)`, so a drag past the cap commits what it
+   * shows, whatever `100vw` and `innerWidth` say (Phase 2's accepted edge, fixed in 11.6). */
+  function armSidebarResize(src: PressSource, startX: number, _startY?: number, token?: number) {
     gripPress.current?.();
     const shell = shellRef.current;
     if (!shell) return;
+    const releaseSlot = claimLivePress(() => abort());
+    // A finger's resize: a second finger or a pinch aborts it, as it aborts every claimed press (R9).
+    const releaseCancels = abortOnSecondTouch(src, () => abort());
     const startW = useWindowState.getState().focusSidebarWidth;
     const widthAt = (ev: MouseEvent) =>
       clampSidebarWidth(startW + (ev.clientX - startX));
@@ -436,6 +566,9 @@ export function FocusPane() {
       end();
       shell.classList.remove("resizing");
       if (gripPress.current === abort) gripPress.current = null;
+      releaseSlot();
+      releaseCancels();
+      forgetGripMark(token);
     };
     const abort = () => {
       finish();
@@ -444,8 +577,9 @@ export function FocusPane() {
     end = trackPress(src, {
       move: (ev) => shell.style.setProperty("--focus-sidebar-width", `${widthAt(ev)}px`),
       up: (ev) => {
+        const drawn = caps.dockByWidth ? clampSidebarWidth(Math.round(shell.getBoundingClientRect().width)) : null;
         finish();
-        useWindowState.getState().setFocusSidebarWidth(widthAt(ev));
+        useWindowState.getState().setFocusSidebarWidth(drawn ?? widthAt(ev));
       },
       cancel: abort,
     });
@@ -458,10 +592,12 @@ export function FocusPane() {
    * bottom edge on the last pinned row as pins are added. Commits per-window on release. A
    * pointercancel puts back exactly what React rendered — `.fixed-top` or not, and the
    * height var or none — and commits nothing. */
-  function armTopResize(src: PressSource, _startX: number, startY: number) {
+  function armTopResize(src: PressSource, _startX: number, startY: number, token?: number) {
     gripPress.current?.();
     const shell = shellRef.current;
     if (!shell) return;
+    const releaseSlot = claimLivePress(() => abort());
+    const releaseCancels = abortOnSecondTouch(src, () => abort());
     const pane = shell.querySelector<HTMLElement>(".focus-pane");
     const body = shell.closest<HTMLElement>(".app-body");
     const startH = shell.getBoundingClientRect().height;
@@ -511,6 +647,9 @@ export function FocusPane() {
       end();
       shell.classList.remove("resizing", "snapping");
       if (gripPress.current === abort) gripPress.current = null;
+      releaseSlot();
+      releaseCancels();
+      forgetGripMark(token);
     };
     const abort = () => {
       finish();
@@ -560,7 +699,17 @@ export function FocusPane() {
       style={shellStyle}
     >
       <div className="focus-pane-clip">
-        <div className="focus-pane" style={{ fontSize }}>
+        {/* A tap region on mobile (Phase 11.3): a tap in its padding is never re-aimed onto a
+            TopBar button. Its capture pointerdown hands a finger's press on a handle to the
+            touch arena (Phase 11.6); the desktop's handlers return at once. */}
+        <div
+          ref={tapRegionWith(paneRef)}
+          className="focus-pane"
+          style={{ fontSize }}
+          onPointerDownCapture={(e) => {
+            if (caps.touchGestures && e.pointerType === "touch") paneTouchDown(e);
+          }}
+        >
           {members.length === 0 ? (
             <div className="focus-empty">
               Highlight nodes with ⌘⇧F to pin them here.
@@ -573,6 +722,7 @@ export function FocusPane() {
                   id={id}
                   index={i}
                   accent={accent}
+                  lifted={liftedId === id}
                   onHandlePointerDown={onHandlePointerDown}
                   onHandleMouseDown={onHandleMouseDown}
                 />
@@ -592,9 +742,11 @@ export function FocusPane() {
           )}
         </div>
       </div>
-      {/* Right-edge resize grip — only interactive in the sidebar layout (CSS hides it in
-          the top strip and while collapsed). */}
+      {/* The resize grip — on whichever edge the current dock exposes (the sidebar's right, the
+          top strip's bottom); CSS hides it while collapsed. On mobile a finger's cell widens the
+          sidebar's inward (Phase 11.6); the top strip's stays its 7 px strip (review R7). */}
       <div
+        ref={tapRegionRef}
         className="focus-resize-handle"
         onPointerDown={onResizePointerDown}
         onMouseDown={onResizeMouseDown}

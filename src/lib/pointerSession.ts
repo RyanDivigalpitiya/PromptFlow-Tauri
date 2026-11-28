@@ -15,9 +15,15 @@
  * middle; measured in headless WebKit, iPadOS unmeasured — and arrives through the compat
  * arm like any other; the open row menu closes on that mousedown too.)
  *
+ * Phase 11 gives a FINGER its own path (`lib/touchPress.ts`, the touch arena): a finger press the
+ * arena CLAIMS (a long-press, an early swipe) arms its gesture with a touch source —
+ * `{pointerId, touch: true, captureTo}` — which has no compat-mouseup backstop and is captured to a
+ * host that never unmounts; a finger's TAP still arrives through the compat mousedown, as before.
+ *
  * The rules (CLAUDE.md ▸ Pointer gestures), and why each one:
  *   1. Only a `pointerType === "mouse"` pointerdown arms; anything else arrives through the
- *      compat mousedown ("mouse" source here).
+ *      compat mousedown ("mouse" source here) — except a finger press the touch arena claims,
+ *      which arms with a touch source at its claim.
  *   2. NEVER `preventDefault()` a pointer event. A cancelled pointerdown silences the compat
  *      mousedown/mousemove/mouseup (measured in WebKit) — starving the window's
  *      `clearSelectionOnOutsidePress`, every React `onMouseDown`, and tauri's drag region —
@@ -29,17 +35,23 @@
  *      steals focus. Class toggles on a stable ancestor are fine.
  *   4. No `setPointerCapture` for a mouse: moves and the release outside the window reach
  *      `window` anyway, and capture would pin `:hover` to the pressed element and retarget the
- *      compat events.
+ *      compat events. A touch is captured at its claim (never at a pointerdown, so a tap's compat
+ *      events are never retargeted), to its `captureTo` host, inside a `try`.
  *   5. A POINTER session filters by its `pointerId`, ends when the LEFT button goes up
  *      (whichever event WebKit reports that with — see `trackPress`), and a `pointercancel`
  *      ABORTS it: restore, never commit, never a still-click's action. A compat ("mouse")
  *      session ends at its first mouseup of any button, exactly as before Phase 10.
  *
- * Stateless: every press gets its own closure, so this module needs no HMR footer. */
+ * One live press at a time (`claimLivePress`, Phase 10's review finding 5, landed in Phase 11):
+ * arming ANY gesture aborts the live session of every other first — a stale press of one gesture
+ * whose release was lost no longer survives another gesture's press to commit at the next
+ * release. That slot makes this module STATEFUL, so it declines HMR (the footer): a hot update
+ * would split the slot across two module instances and silently stop the cross-gesture abort. */
 
-/** Who a press belongs to: a pointer (the mouse, armed at pointerdown), or the compat
- * mouse events of a press no pointerdown armed. */
-export type PressSource = { pointerId: number } | "mouse";
+/** Who a press belongs to: a pointer (the mouse, armed at pointerdown; or a finger the touch
+ * arena claimed — `touch`, with no compat-mouseup backstop, captured to `captureTo`), or the
+ * compat mouse events of a press no pointerdown armed. */
+export type PressSource = { pointerId: number; touch?: true; captureTo?: Element | null } | "mouse";
 
 export interface PressHandlers {
   move(ev: MouseEvent): void;
@@ -104,6 +116,11 @@ const LEFT = 1;
  * removes them without calling anything and may be called any number of times. */
 export function trackPress(source: PressSource, h: PressHandlers): () => void {
   const pointer = source !== "mouse";
+  // A TOUCH source (Phase 11, D11.5): no compat-mouseup backstop — a MouseEvent has no
+  // pointerId, so during a live finger drag a trackpad click or another finger's tap would END
+  // it as an up, and the glyph, the handle and the grip commit on up. The backstop exists only
+  // for the Mac mouse's late-release shapes.
+  const touch = pointer && source.touch === true;
   const mine = (ev: Event) =>
     source === "mouse" || (ev as PointerEvent).pointerId === source.pointerId;
   let live = true;
@@ -139,25 +156,87 @@ export function trackPress(source: PressSource, h: PressHandlers): () => void {
     end();
     h.cancel();
   };
+  /** Under explicit capture, losing it is the press taken away (D11.4) — heard only when the
+   * capture was really taken: under implicit capture a re-render that detaches the pressed node
+   * fires lostpointercapture too, and cancelling on that would kill a live drag. And only the HOST
+   * losing it: taking capture moves a touch's implicit capture off the pressed node, which gets a
+   * lostpointercapture of its own for the same pointer at the next pointer event — measured in the
+   * iPad simulator (Phase 11 C5): a finger that moved inside the slop before its lift (so WebKit had
+   * already made the glyph's implicit capture active) had its lift cancelled at its first move
+   * after the claim, when the still hold's did not. At a normal end the pointerup is handled first
+   * and removes this listener, so the lostpointercapture that follows it is never heard. */
+  const onLostCapture = (ev: Event) => {
+    if (!live || !mine(ev) || ev.target !== captured) return;
+    end();
+    h.cancel();
+  };
   const moveType = pointer ? "pointermove" : "mousemove";
   const upType = pointer ? "pointerup" : "mouseup";
+  let captured: Element | null = null;
   function end() {
     if (!live) return;
     live = false;
     window.removeEventListener(moveType, onMove);
     window.removeEventListener(upType, onUp);
     if (pointer) {
-      window.removeEventListener("mouseup", onLeftMouseUp);
+      if (!touch) window.removeEventListener("mouseup", onLeftMouseUp);
       window.removeEventListener("pointercancel", onCancel);
+    }
+    if (captured) {
+      window.removeEventListener("lostpointercapture", onLostCapture);
+      const host = captured;
+      captured = null;
+      try {
+        if (host.hasPointerCapture(source !== "mouse" ? source.pointerId : -1)) host.releasePointerCapture(source !== "mouse" ? source.pointerId : -1);
+      } catch {
+        // the pointer is gone already
+      }
     }
   }
   window.addEventListener(moveType, onMove);
   window.addEventListener(upType, onUp);
   if (pointer) {
-    window.addEventListener("mouseup", onLeftMouseUp);
+    if (!touch) window.addEventListener("mouseup", onLeftMouseUp);
     window.addEventListener("pointercancel", onCancel);
   }
+  if (touch && source.captureTo) {
+    try {
+      source.captureTo.setPointerCapture(source.pointerId);
+      captured = source.captureTo;
+    } catch {
+      // A synthetic pointer (qa) throws NotFoundError: the session runs on window listeners alone.
+    }
+    // `if (captured)` is subsumed since Phase 11 C5 by onLostCapture's own `ev.target !== captured`
+    // (no event's target is a null `captured`) — kept, the cheaper of the two. So Phase 11's mutation
+    // M11.18, dropping this guard alone, is EQUIVALENT; its live form drops both (review R13), and
+    // pointerSession.test's "a capture that throws …" and the implicit-capture case, and qa's T30, fail it.
+    if (captured) window.addEventListener("lostpointercapture", onLostCapture);
+  }
   return end;
+}
+
+/** The one live press (Phase 10 review finding 5, landed in Phase 11.0): arming ANY gesture aborts
+ * the live session of every other first — each arm calls this right after its own stale-press
+ * abort and before installing its listeners. Returns the release, which the session calls when it
+ * ends (idempotent; it releases only if it still owns the slot, so a stale session's late release
+ * never frees a newer one's). */
+let slot: (() => void) | null = null;
+let claims = 0;
+export function claimLivePress(abort: () => void): () => void {
+  const stale = slot;
+  slot = null;
+  if (stale && stale !== abort) stale();
+  slot = abort;
+  claims += 1;
+  return () => {
+    if (slot === abort) slot = null;
+  };
+}
+
+/** How many times the slot has been claimed — the touch arena's way to see whether a
+ * recognizer's arm took the slot itself (it then takes none of its own). */
+export function slotClaims(): number {
+  return claims;
 }
 
 /** Which press a gesture's pointerdown armed, so its compat mousedown can tell "the same
@@ -167,9 +246,12 @@ export function trackPress(source: PressSource, h: PressHandlers): () => void {
  * identifies the press; a mark is consumed by the first mousedown that reads it. */
 export class PressMark {
   private target: EventTarget | null = null;
-  /** The pointerdown armed this press. */
-  set(e: { target: EventTarget | null }) {
+  private token = 0;
+  /** The pointerdown armed this press. Returns the mark's token (callers may ignore it). */
+  set(e: { target: EventTarget | null }): number {
     this.target = e.target;
+    this.token += 1;
+    return this.token;
   }
   /** At the compat mousedown: did THIS press's pointerdown arm the gesture? Clears the mark. */
   take(e: { target: EventTarget | null }): boolean {
@@ -177,4 +259,16 @@ export class PressMark {
     this.target = null;
     return armed;
   }
+  /** Forget a mark whose press will get no compat mousedown (a moved or cancelled touch on the
+   * grip) — else the next compat-only press on the same node is swallowed. With a token it clears
+   * only that mark, so a delayed clear never wipes a newer press's mark on the same node. */
+  clear(token?: number): void {
+    if (token === undefined || token === this.token) this.target = null;
+  }
+}
+
+// Module-level state (the live-press slot) must never be split across HMR generations — decline
+// hot updates so an edit here triggers a FULL reload instead.
+if (import.meta.hot) {
+  import.meta.hot.accept(() => import.meta.hot?.invalidate());
 }

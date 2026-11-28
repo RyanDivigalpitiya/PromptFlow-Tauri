@@ -5,7 +5,8 @@
 //! iPadOS window controls' measurement (mobile plan 2.4), the main menu's View commands (Phase
 //! 3.1: `view_commands`, whose action target and belt live in `ios_input.rs`) and, in a debug
 //! build only, the Phase 2 check's viewport hook (`spike_viewport`) and Phase 3's action hook
-//! and input-state read (`spike_send_action`, `spike_input_state`). The
+//! and input-state read (`spike_send_action`, `spike_input_state`), and the haptic tick at a
+//! finger's lift (Phase 11, `haptic_lift`). The
 //! keychain itself (`ios_keychain.rs`, behind `sync::keychain`) and the pairing pasteboard
 //! stay where Phase 8 reviewed them.
 
@@ -513,6 +514,50 @@ fn measure_chrome(wk: *mut std::ffi::c_void) -> ChromeInsets {
         top_overlap: (v.top - safe.top).max(0.0),
         raw: [safe.left, safe.top, h.left, v.top],
     }
+}
+
+// MARK: - The haptic tick at a finger's lift (Phase 11, design-p11 §4.8, D11.14)
+
+/// A medium impact as a finger's long-press LIFTS something — a glyph for reorder, a focus pane
+/// member by its handle (the archived iPad app's `UIImpactFeedbackGenerator(style: .medium)`; a
+/// page cannot vibrate). The page asks once per lift, from the touch arena's claim frame
+/// (`claim.lifted()`), behind `caps.hapticLift`; registered for iOS alone. UIKit is reached only on
+/// the main thread, inside `with_webview`.
+#[tauri::command]
+pub async fn haptic_lift(webview: tauri::Webview) -> Result<(), String> {
+    webview.with_webview(|pw| haptic_tick(pw.inner())).map_err(|e| e.to_string())
+}
+
+thread_local! {
+    /// One generator for the app's life: `feedbackGeneratorWithStyle:forView:` attaches it to the
+    /// view as an interaction, so a generator per lift would pile interactions onto the WKWebView.
+    static HAPTIC: std::cell::OnceCell<Retained<objc2_ui_kit::UIImpactFeedbackGenerator>> = const { std::cell::OnceCell::new() };
+}
+
+/// On the main thread (`with_webview` runs there). iOS 17.5 and later take the generator that
+/// attaches to the WKWebView; the 16.4 deployment target's older systems take the deprecated
+/// initializer, its only way there. Kept warm (`prepare`) for the next lift.
+fn haptic_tick(wk: *mut std::ffi::c_void) {
+    use objc2_ui_kit::{UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UIView};
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    // SAFETY: tauri hands `with_webview` the live WKWebView, a UIView, on the main thread.
+    let Some(view) = (unsafe { (wk as *const UIView).as_ref() }) else { return };
+    HAPTIC.with(|cell| {
+        let g = cell.get_or_init(|| {
+            if objc2::available!(ios = 17.5) {
+                UIImpactFeedbackGenerator::feedbackGeneratorWithStyle_forView(UIImpactFeedbackStyle::Medium, view)
+            } else {
+                // reason: the replacement needs iOS 17.5 and the deployment target is 16.4.
+                #[allow(deprecated)]
+                let g = UIImpactFeedbackGenerator::initWithStyle(mtm.alloc(), UIImpactFeedbackStyle::Medium);
+                g
+            }
+        });
+        g.impactOccurred();
+        g.prepare();
+    });
+    #[cfg(debug_assertions)]
+    eprintln!("[pf-touch] haptic lift");
 }
 
 // MARK: - The debug viewport hook (the Phase 2 check, D2.11)

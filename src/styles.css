@@ -1540,11 +1540,18 @@ body {
   opacity: 0.85;
 }
 
+/* Equal padding on all four sides (Phase 11, design-p11 Q9 — the house rule; it was 4px 10px, which
+   read as squashed): on the Mac and on a finger's drag alike. The element also carries the SPARC
+   Design System's `.text-trim` (OutlineView), so its line box is the label's cap band and the 10 px
+   IS the visible gap: untrimmed, `line-height: normal` added ~4 px of leading above the cap and
+   below the baseline (14 px of ink gap there against 11.5 at the sides — Phase 11 review R1). The
+   overflow clip is the padding edge, so descenders still show inside the 10 px. 30.5 px tall at its
+   12 px text (25 before Phase 11; 37 with the padding alone). */
 .drag-ghost {
   position: fixed;
   z-index: 60;
   max-width: 320px;
-  padding: 4px 10px;
+  padding: 10px;
   border-radius: 7px;
   background: rgba(40, 40, 48, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.16);
@@ -2480,6 +2487,303 @@ body {
    block of the FIXED .drag-ghost, which is placed in viewport px. */
 :root[data-platform="mobile"] .app-body:not(.sidebar) .focus-pane-shell {
   max-height: calc((var(--pf-vh, 100vh) - 44px) * 0.6);
+}
+
+/* ---------- Touch, part 1 (Phase 11): fingers on the outline ----------
+   11.1 finger mode — hover reveals nothing for a finger, and NOTHING keyed on data-finger makes a
+   button or an editable visible: iOS's content-change observer takes anything actionable that
+   becomes visible between a tap's touchstart and its synthetic mousemove as a hover, and drops the
+   tap. `data-finger` (lib/platform.ts) is stamped synchronously at a finger's pointerdown and may
+   only hide, make inert, recolour to rest and size invisible hit cells; what a finger must SEE
+   keys on the static `data-platform` stamp. Each rule outranks the desktop rule it neutralises,
+   and the transitions are left as written, so the desktop's instant-in / fade-out pairs are never
+   made symmetric. The folio's trackpad clears the stamp, and with it all of this. */
+:root[data-finger] .firstline:hover .row-actions,
+:root[data-finger] .prompt-wrap:hover .row-actions,
+:root[data-finger] .line-content:hover .row-actions {
+  opacity: 0;
+}
+
+:root[data-finger] .line-content:hover .line-actions {
+  grid-template-columns: 0fr;
+}
+
+:root[data-finger] .firstline:hover .chevron,
+:root[data-finger] .prompt-wrap:hover .chevron,
+:root[data-finger] .chevron:hover,
+:root[data-finger] .row-action:hover {
+  color: var(--text-faint);
+}
+
+/* Rest colours restated; the states that keep their own are excluded or restated. */
+:root[data-finger] .bar-btn:hover:not(:disabled):not(.active):not(.sync-indicator) {
+  color: var(--text-dim);
+}
+
+/* An active button's rest colour is its accent; the desktop's hover (`.bar-btn:hover`, which
+   outranks `.bar-btn.active`) would paint it --text under a finger's sticky :hover. */
+:root[data-finger] .bar-btn.active:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+/* `.sync-indicator`'s own (trouble) red; its kept / ok / off / unpaired variants are dim. */
+:root[data-finger] .bar-btn.sync-indicator:hover:not(:disabled) {
+  color: #ff8f8f;
+}
+
+:root[data-finger] .bar-btn.sync-indicator:is(.sync-indicator-kept, .sync-indicator-ok, .sync-indicator-off, .sync-indicator-unpaired):hover:not(:disabled) {
+  color: var(--text-dim);
+}
+
+:root[data-finger] .add-child-btn:hover {
+  opacity: 0.6;
+  color: var(--text-faint);
+}
+
+:root[data-finger] .focus-stage:hover:not(.current) {
+  color: rgba(255, 255, 255, 0.45);
+}
+
+:root[data-finger] .focus-pane-shell.open:not(.resizing) .focus-resize-handle:hover {
+  background: none;
+}
+
+:root[data-finger] .row-actions {
+  pointer-events: none;
+}
+
+/* Positioned in finger mode (it moves nothing — it holds only its svg) so the chevron keeps its own
+   pixels against a prompt panel's ::after below, which is positioned and comes EARLIER in tree
+   order. */
+:root[data-finger] .chevron {
+  position: relative;
+}
+
+/* The focused row's controls, on the STATIC stamp (D11.7: on the folio too), after the hover-off
+   rules it must outrank on equal specificity (both (0,5,0)). They fade in on the desktop hover
+   reveal's own clock (.row-actions' 0.12s). */
+:root[data-platform="mobile"] .node-row.pf-focused .row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* An unfocused row's inert action slots focus the row at its end — `.tap-trailing`'s and the
+   panel's own onMouseDown — through boxes OUTSIDE the element's own box and with no z-index, so
+   they cover only inert space. Never `.prompt-panel::before`, the kind morph's fill layer. Inline
+   rows only for `.tap-trailing`'s: a prompt's sits inside its panel right after its text, where a
+   leftward box would take the text's last three slots. A slot is `disclosureWidth`,
+   `round(1em, 1px)` of the row font. */
+:root[data-finger] .node-row:not(.pf-focused) .firstline:not(.prompt)>.tap-trailing {
+  position: relative;
+}
+
+:root[data-finger] .node-row:not(.pf-focused) .firstline:not(.prompt)>.tap-trailing::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 100%;
+  width: calc(3 * round(1em, 1px));
+}
+
+/* A prompt's actions column sits OUTSIDE its panel: the cluster's 0.28em margin plus its two
+   slots (zoom and ⋯ over +), or three with a chevron (which, positioned and later in the DOM,
+   keeps its own pixels). */
+:root[data-finger] .node-row:not(.pf-focused) .prompt-panel::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 100%;
+  width: calc(0.28em + 2 * round(1em, 1px));
+}
+
+:root[data-finger] .node-row:not(.pf-focused) .prompt-wrap:has(.chevron) .prompt-panel::after {
+  width: calc(0.28em + 3 * round(1em, 1px));
+}
+
+/* Static row text is unselectable on mobile (D11.9), so a long-press is the app's (the row menu),
+   never iOS's word selection. Prefixed: WebKit ignores the bare property. The live editor stays
+   selectable (a contenteditable always is), and click-to-caret is unaffected. */
+:root[data-platform="mobile"] .node-text-static,
+:root[data-platform="mobile"] .node-note-static,
+:root[data-platform="mobile"] .node-text-wrap:not(.node-editor) {
+  -webkit-user-select: none;
+}
+
+/* No grey flash on a finger's tap (D11.16): the controls answer a press with their own colour, and
+   the Mac has none. Inherited. */
+:root[data-platform="mobile"] {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 11.2: a finger's drag ghost sits above-right of the finger (OutlineView puts its top 16 px above
+   it), never under the fingertip. */
+:root[data-platform="mobile"] .drag-ghost.touch {
+  transform: translateY(-100%);
+}
+
+/* The overflow lock (D11.3, lib/touchPress.ts `TOUCH_HELD`): while a finger's claimed press is live
+   the outline's own pan is off, so iOS cannot take a finger that moves fast right after its lift;
+   the edge auto-scroll's scrollTop writes still scroll it. The scroller's look is unchanged (iOS's
+   scrollbars overlay the content). */
+:root[data-platform="mobile"] .outline-scroll.touch-held {
+  overflow-y: hidden;
+}
+
+/* 11.3 touch cells — a PARTITION: each control's invisible ::before takes its row's band and the
+   free room beside it, never a neighbour's (a hit there IS the control, its handlers unchanged).
+   Behind the control's own content (z-index -1 in its own stacking context — Phase 8's lesson:
+   `isolation` keeps the cell above the row's non-positioned boxes for hit-testing while it paints
+   under the control). FINGER MODE ONLY: the folio's trackpad keeps the Mac's hit areas (a margin
+   drag still sweeps, a click in the glyph–text gap does nothing). A cell makes nothing visible, so
+   the stamp that brings it is no content change for iOS's observer. The row pitch is 24.9 px at the
+   default font, so 44 pt cannot hold vertically: a cell is its row's band (design-p11 §4.4, Q5).
+   The extensions are per control below. Only the TopBar's buttons: `.bar-btn` also serves the
+   settings panel and the template sheet, whose neighbours these extensions do not know. The grip
+   (11.6) is already positioned, so it is in the isolation and cell lists but not the next one. */
+:root[data-finger] :is(.glyph-slot, .prompt-line-bullet, .chevron, .row-action, .add-child-btn, .topbar .bar-btn, .focus-handle, .focus-index, .focus-resize-handle) {
+  isolation: isolate;
+}
+
+:root[data-finger] :is(.row-action, .add-child-btn, .topbar .bar-btn, .focus-handle, .focus-index) {
+  position: relative;
+}
+
+:root[data-finger] :is(.glyph-slot, .prompt-line-bullet, .chevron, .row-action, .add-child-btn, .topbar .bar-btn, .focus-handle, .focus-index, .focus-resize-handle)::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: calc(-1 * var(--cell-t, 0px));
+  right: calc(-1 * var(--cell-r, 0px));
+  bottom: calc(-1 * var(--cell-b, 0px));
+  left: calc(-1 * var(--cell-l, 0px));
+}
+
+/* The glyph, and the add-child +, which stands in its column: up and down the row's 3 px padding;
+   left 18 px (the document inset at depth 0, the indent gutter deeper — the guides take no
+   pointer); right exactly `.content`'s 0.43em margin, never the text (a cell steals what it
+   overlaps). 42 × 24.9 at the default font. */
+:root[data-finger] .glyph-slot,
+:root[data-finger] .add-child-btn {
+  --cell-t: 3px;
+  --cell-b: 3px;
+  --cell-l: 18px;
+  --cell-r: 0.43em;
+}
+
+/* A prompt's bar (2 px) takes the glyph column's span beside its panel, as the slot's cell does:
+   from the slot's cell's left edge to the panel's, worked back from the slot's width
+   (OutlineLayout.bulletHitSize) and the bar's (NodeRow's promptBarWidth), both in the row's em,
+   and the bar's place (NodeRow centres it with glyphGap·scale, 6/14 em, where `.content`'s margin
+   is 0.43em); up and down its 0.3em to the panel's padding edges. The bar's 0.001px makes WebKit's
+   float calc round 2.5 px up at the default font, as JS's Math.round does (else the cell sat 0.5 px
+   off, measured); at every whole font size 2.5·f/14 is a whole number of 1/28 px, so no other size
+   is within 0.001 px of a half. */
+:root[data-finger] .prompt-line-bullet {
+  --pf-slot-w: round(1em * 18 / 14, 1px);
+  --pf-bar-w: max(1px, round(1em * 2.5 / 14 + 0.001px, 1px) - 1px);
+  --cell-t: 0.3em;
+  --cell-b: 0.3em;
+  --cell-l: calc(var(--pf-slot-w) / 2 - var(--pf-bar-w) / 2 + 18px + 0.43em - 1em * 6 / 14);
+  --cell-r: calc(var(--pf-slot-w) / 2 - var(--pf-bar-w) / 2 + 1em * 6 / 14);
+}
+
+/* The trailing cluster: up and down the row's 3 px padding, nothing sideways (its neighbours are
+   live buttons or the forwarded slots); the LAST action of a run — ⋯ inline, and ⋯ and the lone +
+   in a prompt's two lines — takes 15 px more on its right, over `.tap-trailing` or the row's right
+   padding. A prompt's two lines never reach into each other (at a one-line panel they are 1.4 px
+   apart): its top line extends only up, its bottom line only down. A row with a note keeps the
+   note's first line its own: its cluster extends only up. */
+:root[data-finger] :is(.chevron, .row-action) {
+  --cell-t: 3px;
+  --cell-b: 3px;
+}
+
+:root[data-finger] .row-actions>.row-action:last-child {
+  --cell-r: 15px;
+}
+
+:root[data-finger] .prompt-cluster>.cluster-line:first-child :is(.chevron, .row-action),
+:root[data-finger] .content:has(> :is(.node-note-static, .note-wrap))>.firstline>.trailing-cluster :is(.chevron, .row-action) {
+  --cell-b: 0px;
+}
+
+:root[data-finger] .prompt-cluster>.cluster-line:last-child .row-action {
+  --cell-t: 0px;
+}
+
+/* The TopBar's buttons: up and down to the strip's 44 px, half the 4 px gap on each side. */
+:root[data-finger] .topbar .bar-btn {
+  --cell-t: max(0px, (44px - 1.5em) / 2);
+  --cell-b: max(0px, (44px - 1.5em) / 2);
+  --cell-l: 2px;
+  --cell-r: 2px;
+}
+
+/* The focus pane's handle ⠿ and disc: up and down to their row's 12 px padding, worked from their
+   title-line box (`.focus-lead`, var(--focus-title-lh) of the row's em, in which each is centred:
+   the handle's own em is 0.9 of the row's, the disc's 0.66 — their font-size rules above; 100% is
+   the control's own height); the handle left over the pane's 18 px padding and right to the
+   handle–disc midpoint (half its 9 px margin), the disc from that midpoint to the text (its 11 px
+   margin). The stage segments get none: they already tile their track, whose clip would cut it. */
+:root[data-finger] .focus-handle {
+  --cell-t: calc(12px + (var(--focus-title-lh) * 1em / 0.9 - 100%) / 2);
+  --cell-b: calc(12px + (var(--focus-title-lh) * 1em / 0.9 - 100%) / 2);
+  --cell-l: 18px;
+  --cell-r: 4.5px;
+}
+
+:root[data-finger] .focus-index {
+  --cell-t: calc(12px + (var(--focus-title-lh) * 1em / 0.66 - 100%) / 2);
+  --cell-b: calc(12px + (var(--focus-title-lh) * 1em / 0.66 - 100%) / 2);
+  --cell-l: 4.5px;
+  --cell-r: 11px;
+}
+
+/* The focus pane's grip (11.6): in the SIDEBAR its 7 px strip grows 11 px INWARD, over the pane's
+   18 px right padding — the shell's `overflow: hidden` clips anything outward — so a finger's grip
+   is 18 px wide, the full length of the edge; that padding never scrolls under it (the pane scrolls
+   vertically), so the cell covers nothing a member draws. The TOP strip's grip keeps its 7 px: its
+   18 px is BOTTOM padding, which a scrolling strip carries at the end of its content, so an inward
+   cell would sit over whatever member is drawn at the visible bottom edge (its stage segments,
+   handle and disc), and even at rest the last row's half-gap (`margin-bottom: -12px`) reaches 12 px
+   into it, where the last member's handle and disc cells are — the cells are a partition
+   (design-p11 §4.4.1; Phase 11 review R7). The pane's 1 px border stays its resting mark. */
+:root[data-finger] .app-body.sidebar .focus-resize-handle {
+  --cell-l: 11px;
+}
+
+/* While a finger resizes, the grip shows the desktop's hover gradient (a finger has no hover to
+   show it); a still tap leaves none (finger mode neutralises the sticky :hover, above). */
+:root[data-finger] .app-body.sidebar .focus-pane-shell.open.resizing .focus-resize-handle {
+  background: linear-gradient(
+    to right,
+    transparent,
+    color-mix(in srgb, var(--accent) 45%, transparent)
+  );
+}
+
+:root[data-finger] .app-body:not(.sidebar) .focus-pane-shell.open.resizing .focus-resize-handle {
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    color-mix(in srgb, var(--accent) 45%, transparent)
+  );
+}
+
+/* A finger's handle lift (11.6): the lifted row dimmed as the outline's drag dims its subtree. */
+:root[data-platform="mobile"] .focus-row.lifted {
+  opacity: 0.35;
+}
+
+/* The pane's overflow lock (D11.3, lib/touchPress.ts `TOUCH_HELD`), by its own rule: built because
+   C5 built the outline's (the same race in the same engine — ten handle runs are weaker evidence
+   than the outline's). While a finger's claimed handle press is live the pane's own pan is off, so
+   iOS cannot take a finger that moves fast right after the lift; the edge auto-scroll's scrollTop
+   writes still scroll it. */
+:root[data-platform="mobile"] .focus-pane.touch-held {
+  overflow-y: hidden;
 }
 
 .pair-status {

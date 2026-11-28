@@ -729,6 +729,73 @@ mod tests {
         assert!(ios.contains(concat!("super::chrome_", "left(")), "ios.rs measures through the tested rule");
     }
 
+    /// Phase 11's haptic tick at a finger's lift (design-p11 §6.2, D11.14) is an iOS command:
+    /// registered for iOS alone; reaching UIKit only through `with_webview`, on the main thread;
+    /// its iOS 17.5 constructor — the file's ONE `feedbackGeneratorWithStyle_forView` — behind
+    /// `objc2::available!(ios = 17.5)`; the deprecated `initWithStyle` once, in that guard's else
+    /// branch, under `#[allow(deprecated)]` with a `reason:` comment (the deployment target is 16.4);
+    /// and no other UIKit feedback call anywhere in the crate. Needles built with `concat!`.
+    #[test]
+    fn the_haptic_is_ios_only_guarded_and_on_the_main_thread() {
+        let block = handler_block();
+        let entry = concat!("platform::ios::haptic_", "lift,");
+        assert_eq!(block.matches(entry).count(), 1, "haptic_lift is registered once");
+        let at = block.find(entry).unwrap();
+        assert!(
+            block[..at].trim_end().ends_with(concat!("#[cfg(target_os = ", "\"ios\")]")),
+            "haptic_lift's handler entry is #[cfg(target_os = \"ios\")]"
+        );
+        let raw = include_str!("ios.rs");
+        let ios = code_only(raw);
+        let feedback = concat!("Feedback", "Generator");
+        let cmd = fn_body(&ios, concat!("pub async fn haptic_", "lift("));
+        assert!(cmd.contains(concat!(".with_", "webview(|pw| haptic_", "tick(pw.inner()))")), "haptic_lift reaches UIKit through with_webview: {cmd}");
+        assert!(!cmd.contains(feedback), "…and only through it");
+        let tick = fn_body(&ios, concat!("fn haptic_", "tick("));
+        assert!(tick.contains(concat!("MainThreadMarker::", "new() else { return }")), "haptic_tick returns off the main thread");
+        let modern = concat!("feedbackGeneratorWithStyle_", "forView(");
+        assert_eq!(ios.matches(modern).count(), 1, "one forView: constructor in ios.rs");
+        let guard = concat!("if objc2::available!(ios = ", "17.5) {");
+        assert_eq!(ios.matches(guard).count(), 1, "one 17.5 guard in ios.rs");
+        let g = tick.find(guard).expect("the 17.5 guard is in haptic_tick");
+        let m = tick.find(modern).expect("the forView: constructor is in haptic_tick");
+        let old = concat!("initWith", "Style(");
+        assert_eq!(ios.matches(old).count(), 1, "initWithStyle is called once in ios.rs");
+        let o = tick.find(old).expect("initWithStyle is in haptic_tick");
+        let els = g + tick[g..].find("} else {").expect("the guard has an else branch");
+        assert!(g < m && m < els && els < o, "the forView: constructor in the guard's branch, initWithStyle in its else");
+        // The raw source (comments kept): the reason, then the allow, on the lines before the call.
+        let lines: Vec<&str> = fn_body(raw, concat!("fn haptic_", "tick(")).lines().map(str::trim).collect();
+        let i = lines.iter().position(|l| l.contains(old)).expect("the call's line");
+        assert!(i >= 2 && lines[i - 1] == concat!("#[allow(", "deprecated)]") && lines[i - 2].starts_with("// reason: "), "initWithStyle under #[allow(deprecated)] and its reason: {:?}", &lines[i.saturating_sub(2)..=i]);
+        // Every feedback generator in ios.rs is the haptic's (its command, the kept generator, the tick)…
+        let from = ios.find(concat!("pub async fn haptic_", "lift(")).unwrap();
+        let to = ios.find(tick).unwrap() + tick.len();
+        assert_eq!(ios[from..to].matches(feedback).count(), ios.matches(feedback).count(), "a feedback generator outside the haptic's code in ios.rs");
+        // …and no other file in the crate makes one.
+        fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        walk(&src, &mut files);
+        assert!(files.len() > 10, "the walk sees the crate");
+        for f in files {
+            if f.ends_with("platform/ios.rs") {
+                continue;
+            }
+            let code = code_only(&std::fs::read_to_string(&f).unwrap());
+            assert!(!code.contains(feedback), "{} makes a UIKit feedback call: only platform/ios.rs's haptic does", f.display());
+        }
+    }
+
     /// The Phase 2 check's viewport hook (spike F8, D2.11) resizes the WKWebView, so it must
     /// never ship: it is registered only for a DEBUG iOS build and compiled only into one, and
     /// even there it answers only a store whose spike harness is on — the `spike` setting is
