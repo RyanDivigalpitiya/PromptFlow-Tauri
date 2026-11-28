@@ -7,9 +7,12 @@ import type { TouchClaim, TouchPoint, TouchRecognizer, TouchTrace } from "./touc
 vi.mock("./platform", async (importOriginal) => {
   const m = await importOriginal<typeof import("./platform")>();
   // `fingerEnded` and `stampedBy` spied (finger mode, Phase 11.1): the arena's node listeners call
-  // the first, and a press asks the second at its pointerdown.
-  return { ...m, caps: Object.freeze({ ...m.caps, touchGestures: true }), fingerEnded: vi.fn(m.fingerEnded), stampedBy: vi.fn(m.stampedBy) };
+  // the first, and a press asks the second at its pointerdown. The haptic (Phase 11, C11) is asked
+  // for as on iOS, through a spied `api.hapticLift`.
+  return { ...m, caps: Object.freeze({ ...m.caps, touchGestures: true, hapticLift: true }), fingerEnded: vi.fn(m.fingerEnded), stampedBy: vi.fn(m.stampedBy) };
 });
+const hapticLift = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("./api", () => ({ api: { hapticLift } }));
 
 type Arena = typeof import("./touchPress");
 type Session = typeof import("./pointerSession");
@@ -34,6 +37,7 @@ beforeEach(() => {
   frames = [];
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
   document.body.innerHTML = "";
+  hapticLift.mockClear();
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -461,6 +465,9 @@ describe("the claim's frame (D11.22)", () => {
       expect(log).not.toContain("frame");
       expect(claim()!.live).toBe(false);
       expect(tr.find((t) => t.claim === "late")?.reason).toBeTruthy();
+      // …and a dead claim's lifted() asks for no haptic.
+      claim()!.lifted();
+      expect(hapticLift).not.toHaveBeenCalled();
       // still claimed: its node's touch events are still prevented, unless the touch already ended
       if (!["the node's touchend", "a touchcancel", "the orphan rule"].includes(name)) {
         expect(finger.touch("touchmove", node, 7, 101, 100)).toBe(true);
@@ -469,15 +476,21 @@ describe("the claim's frame (D11.22)", () => {
     });
   }
 
-  it("a claim still live at its frame runs the frame's work, once", async () => {
+  it("a claim still live at its frame runs the frame's work, once — its lifted() one haptic tick", async () => {
     const { T, P } = await fresh();
     const log: string[] = [];
-    const { r } = holdRec(P, log);
+    const { r, claim } = holdRec(P, log);
     const { node } = host(T, () => [r]);
     finger.down(node);
     vi.advanceTimersByTime(500);
+    expect(hapticLift).not.toHaveBeenCalled();
     flushFrames();
     expect(log).toEqual(["hold@500", "frame"]);
+    // The frame's lifted() asked for ONE haptic tick (caps.hapticLift); a second ask in the same
+    // claim asks for none.
+    expect(hapticLift).toHaveBeenCalledTimes(1);
+    claim()!.lifted();
+    expect(hapticLift).toHaveBeenCalledTimes(1);
     finger.up(node, 7, 100, 100);
     expect(log).toEqual(["hold@500", "frame", "up"]);
   });

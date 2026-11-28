@@ -11584,6 +11584,48 @@ const touch = await (async () => {
   log.t66 = { d66, w66, t66Grip, w66b, d66b, oe, swipeTrace: t66Swipe.trace, d66c };
   checks.push(["touch T66: in the sidebar dock a finger dragged from the shell's last 10 px resizes the pane and leaves the drill alone; a swipe from the outline's left + 8 then goes back one level", d66.drill === "o1" && /focus-resize-handle/.test(t66Grip.target) && /resizing/.test(t66Grip.seen) && w66b === w66 + 40 && d66b.drill === "o1" && t66Swipe.trace.some((r) => r.claim === "swipe") && d66c.drill === null]);
 
+  // ---- the haptic (C11) -----------------------------------------------------------------------------
+  // H1 — a finger's LIFT asks native code for exactly one haptic tick (`haptic_lift`, from the claim's
+  // frame through `claim.lifted()`): a glyph's, a pane handle's. A tap, the long-press menu, a swipe,
+  // and a lift whose press ended before its frame (T20b's and T70b's up shapes) ask for none. The
+  // tick is counted on its own (`haptics`), never as something the gesture sent.
+  const hapticRun = async (pg, run) => {
+    const n = await callCount(pg);
+    const h = await run();
+    await pg.waitForTimeout(250);
+    return { n: await haptics(pg, n), h };
+  };
+  await unfocus(tp);
+  await closeMenu(tp);
+  await drillTo();
+  const h1G = await glyphAt(tp, "n4");
+  const h1Text = await textOf(tp, "After the nested divider");
+  const GHOST = `!!document.querySelector(".drag-ghost")`;
+  const h1 = {
+    glyph: await hapticRun(tp, () => fingerHold(tp, h1G.x, h1G.y, [{ t: 600, do: "probe", probe: { ghost: GHOST } }, { t: 650, do: "up" }])),
+  };
+  await homeIfDrilled(tp);
+  await paneTop0();
+  h1.handle = await hapticRun(pq, () => fingerHold(pq, h5.x, h5.y, [{ t: 600, do: "probe", probe: PANE }, { t: 650, do: "up" }]));
+  h1.tap = await hapticRun(tp, () => fingerHold(tp, h1Text.x, h1Text.y, [{ t: 80, do: "up" }]));
+  h1.menu = await hapticRun(tp, () => fingerHold(tp, h1Text.x, h1Text.y, [{ t: 650, do: "probe", probe: { menu: MENU } }, { t: 700, do: "up" }]));
+  await closeMenu(tp);
+  await drillTo("n3", "n3b");
+  h1.swipe = await hapticRun(tp, () => swipe(8, 6, 20, 25));
+  h1.swipeNav = await nav();
+  await drillTo();
+  await tp.waitForTimeout(450);
+  h1.lateGlyph = await hapticRun(tp, () => fingerHold(tp, h1G.x, h1G.y, [{ t: 450, do: "freeze" }, { t: 560, do: "up" }, { t: 600, do: "thaw" }, { t: 700, do: "probe", probe: { ghost: GHOST } }]));
+  await homeIfDrilled(tp);
+  await pq.waitForTimeout(450);
+  h1.lateHandle = await hapticRun(pq, () => fingerHold(pq, h5.x, h5.y, [{ t: 450, do: "freeze" }, { t: 560, do: "up" }, { t: 600, do: "thaw" }, { t: 700, do: "probe", probe: PANE }]));
+  const lateOf = (r) => r.h.trace.some((t) => t.claim === "late");
+  log.h1 = Object.fromEntries(Object.entries(h1).map(([k, v]) => [k, v?.h ? { n: v.n, probes: v.h.probes, trace: v.h.trace } : v]));
+  checks.push(["touch H1: a glyph's lift and a pane handle's lift each ask for exactly ONE haptic tick (haptic_lift)", h1.glyph.h.probes[600].ghost === true && h1.glyph.n === 1 && h1.handle.h.probes[600].lifted === "p5" && h1.handle.n === 1]);
+  checks.push(["touch H1: …and a tap, the long-press menu, a back swipe, and a lift whose press ended before its claim's frame (a glyph's, a handle's) ask for none", h1.tap.n === 0 && h1.menu.h.probes[650].menu === true && h1.menu.n === 0 && h1.swipe.h.trace.some((t) => t.claim === "swipe") && h1.swipeNav.drill === "n3" && h1.swipe.n === 0 && lateOf(h1.lateGlyph) && h1.lateGlyph.h.probes[700].ghost === false && h1.lateGlyph.n === 0 && lateOf(h1.lateHandle) && h1.lateHandle.h.probes[700].lifted === null && h1.lateHandle.n === 0]);
+  await closeMenu(tp);
+  await drillTo();
+
   log.guards = { t6: { t6Fp, t6D, t6DFocused }, t23, t76, td1: { flags: td1.hold.flags, menus: td1.menus }, td2: td2.hold.flags, td3: { td3Before, td3After }, t13D, t14D, t43: { t43Fp, t43Xp }, t44: { t44Fp, t44Xp }, t45: { t45Fp, t45Xp } };
 
   return { checks, log, pages: { tp, fp, D, pq }, helpers: { fingerHold, tap, restamp, unstamp, slow, cellOf, probe, iosTapTarget, doneSince21, haptics, callsSince } };

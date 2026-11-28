@@ -1,3 +1,4 @@
+import { api } from "./api";
 import { caps, fingerEnded, isPhantomPress, stampedBy } from "./platform";
 import { claimLivePress, slotClaims, type PressSource } from "./pointerSession";
 
@@ -79,8 +80,9 @@ export interface TouchClaim {
   /** The recognizer's session has ended, whatever ended it (its cleanup calls this): drops a
    * pending afterFrame. Idempotent. */
   end(): void;
-  /** The claim lifted something (call it from afterFrame). A no-op once the claim is not live;
-   * the haptic tick at a lift (11.x, `caps.hapticLift`) is fired from here. */
+  /** The claim lifted something (call it from afterFrame): the haptic tick at a lift
+   * (`caps.hapticLift`, the iOS command `haptic_lift`), at most once per claim, and none once the
+   * claim is not live. */
   lifted(): void;
 }
 
@@ -198,6 +200,7 @@ class ClaimImpl implements TouchClaim {
   stamped: boolean;
   private alive = true;
   private ended = false;
+  private didLift = false;
   /** What ended it, for a dropped frame's `late` trace. */
   deadReason: string | null = null;
   private press: Press;
@@ -235,8 +238,9 @@ class ClaimImpl implements TouchClaim {
     sessionEnded(this.press);
   }
   lifted() {
-    if (!this.alive) return;
-    // 11.x (`caps.hapticLift`): the haptic tick lands here.
+    if (!this.alive || this.didLift) return;
+    this.didLift = true;
+    if (caps.hapticLift) void api.hapticLift();
   }
 }
 

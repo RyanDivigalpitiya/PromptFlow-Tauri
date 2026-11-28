@@ -101,7 +101,8 @@ describe("outside a page (no stamp)", () => {
         caps.modifiedDeleteClaims ||
         caps.nameFieldHistory ||
         caps.touchGestures ||
-        caps.fingerMode,
+        caps.fingerMode ||
+        caps.hapticLift,
     ).toBe(false);
     expect(fingerMode()).toBe(false);
     expect(stampedBy(1)).toBe(false);

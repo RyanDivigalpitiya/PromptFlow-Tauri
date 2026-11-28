@@ -106,6 +106,9 @@ export const caps: Readonly<{
    * reveals nothing for a finger, an unfocused row's hidden actions are inert, and the focused
    * row shows its +, zoom and ⋯ — that last on the STATIC stamp, so the folio's too. */
   fingerMode: boolean;
+  /** A finger's lift (the glyph's, a focus pane handle's) asks native code for a haptic tick
+   * (`haptic_lift`, an iOS command; Phase 11, D11.14) — a page cannot vibrate. */
+  hapticLift: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -130,6 +133,7 @@ export const caps: Readonly<{
   nameFieldHistory: mobile,
   touchGestures: mobile,
   fingerMode: mobile,
+  hapticLift: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

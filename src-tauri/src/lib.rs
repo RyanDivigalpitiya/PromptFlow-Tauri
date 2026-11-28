@@ -533,6 +533,8 @@ pub fn run() {
             commands::spike_log,
             #[cfg(target_os = "ios")]
             platform::ios::window_chrome_insets,
+            #[cfg(target_os = "ios")]
+            platform::ios::haptic_lift,
             #[cfg(all(target_os = "ios", debug_assertions))]
             platform::ios::spike_viewport,
             #[cfg(all(target_os = "ios", debug_assertions))]
