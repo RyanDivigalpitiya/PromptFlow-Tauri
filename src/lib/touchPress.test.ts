@@ -708,6 +708,47 @@ describe("tapRegionRef and installTouchHost", () => {
     expect(T.tapRegionRef!(null)).toBeUndefined();
   });
 
+  it("tapRegionWith fills the element's own ref and makes it a tap region — one stable callback per ref, cleared on detach", async () => {
+    const { T } = await fresh();
+    const ref: { current: HTMLDivElement | null } = { current: null };
+    const cb = T.tapRegionWith(ref);
+    expect(typeof cb).toBe("function");
+    expect(T.tapRegionWith(ref)).toBe(cb);
+    expect(T.tapRegionWith({ current: null })).not.toBe(cb);
+    const el = document.createElement("div");
+    const added: string[] = [];
+    const removed: string[] = [];
+    el.addEventListener = ((t: string) => added.push(t)) as typeof el.addEventListener;
+    el.removeEventListener = ((t: string) => removed.push(t)) as typeof el.removeEventListener;
+    const cleanup = (cb as (el: HTMLDivElement | null) => () => void)(el);
+    expect(ref.current).toBe(el);
+    expect(added).toEqual(["mouseover"]);
+    cleanup();
+    expect(ref.current).toBeNull();
+    expect(removed).toEqual(["mouseover"]);
+  });
+
+  it("on the desktop tapRegionRef is undefined and tapRegionWith hands back the ref itself", async () => {
+    vi.resetModules();
+    vi.doMock("./platform", async (importOriginal) => {
+      const m = await importOriginal<typeof import("./platform")>();
+      return { ...m, caps: Object.freeze({ ...m.caps, touchGestures: false }) };
+    });
+    try {
+      const T = await import("./touchPress");
+      const ref = { current: null };
+      expect(T.tapRegionRef).toBeUndefined();
+      expect(T.tapRegionWith(ref)).toBe(ref);
+    } finally {
+      // Back to this file's touch-device platform (its hoisted mock) for the tests after this one.
+      vi.doMock("./platform", async (importOriginal) => {
+        const m = await importOriginal<typeof import("./platform")>();
+        return { ...m, caps: Object.freeze({ ...m.caps, touchGestures: true }), fingerEnded: vi.fn(m.fingerEnded), stampedBy: vi.fn(m.stampedBy) };
+      });
+      vi.resetModules();
+    }
+  });
+
   it("the host's touchmove guard prevents only while a claim is live", async () => {
     const { T, P } = await fresh();
     const { r } = holdRec(P, []);

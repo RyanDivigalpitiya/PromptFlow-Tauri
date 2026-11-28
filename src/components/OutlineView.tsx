@@ -39,7 +39,7 @@ import { selectionMouseDown, selectionPointerDown } from "../state/selectionDrag
 import { useSettings } from "../state/settings";
 import { useWindowState } from "../state/windowState";
 import { caps } from "../lib/platform";
-import { installTouchHost } from "../lib/touchPress";
+import { installTouchHost, tapRegionRef } from "../lib/touchPress";
 import { outlineTouchDown, withKept } from "../state/touchOutline";
 import { AddChildRow, NodeRow } from "./NodeRow";
 
@@ -435,7 +435,9 @@ export function OutlineView() {
         })}
         <DragOverlay fontSize={fontSize} />
       </div>
-      <div className="bottom-add">
+      {/* Its own tap region on mobile (Phase 11.3): a tap in its padding just under the last row
+          is never re-aimed onto that row. */}
+      <div ref={tapRegionRef} className="bottom-add">
         <button
           className="add-child-btn"
           style={{ width: OutlineLayout.bulletHitSize(fontSize), fontSize }}

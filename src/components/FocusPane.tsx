@@ -18,6 +18,7 @@ import { revealNode, setStage } from "../state/controller";
 import { focusMembers, useFocusPane } from "../state/focusPane";
 import { api } from "../lib/api";
 import { claimLivePress, PressMark, trackPress, type PressSource } from "../lib/pointerSession";
+import { tapRegionRef } from "../lib/touchPress";
 import {
   mirror,
   nodeVersion,
@@ -212,12 +213,14 @@ function FocusRow({
   // edit from any window — a note change is never structural.
   const note = firstNoteLine(rec.note);
   return (
-    <div className="focus-row" data-id={id}>
+    // On mobile the row and each of its parts are tap regions of their own (Phase 11.3).
+    <div ref={tapRegionRef} className="focus-row" data-id={id}>
       {/* One title-line-tall box, so the handle and the disc centre on the TITLE rather
           than on the whole row — which grew a stage bar and would otherwise drag them
           down off the name they number. */}
       <span className="focus-lead">
         <span
+          ref={tapRegionRef}
           className="focus-handle"
           onPointerDown={(e) => onHandlePointerDown(e, id)}
           onMouseDown={(e) => onHandleMouseDown(e, id)}
@@ -229,6 +232,7 @@ function FocusRow({
             or hiding a row's detail is not a navigation, so an outline editor keeps its
             caret. */}
         <span
+          ref={tapRegionRef}
           className="focus-index"
           role="button"
           aria-expanded={!stagesHidden}
@@ -241,7 +245,7 @@ function FocusRow({
         </span>
       </span>
       <div className="focus-body">
-        <span className="focus-content" onClick={() => revealNode(target)}>
+        <span ref={tapRegionRef} className="focus-content" onClick={() => revealNode(target)}>
           <span className="focus-title" style={{ color: accent }}>
             {rec.text || "Untitled"}
           </span>
@@ -567,7 +571,9 @@ export function FocusPane() {
       style={shellStyle}
     >
       <div className="focus-pane-clip">
-        <div className="focus-pane" style={{ fontSize }}>
+        {/* A tap region on mobile (Phase 11.3): a tap in its padding is never re-aimed onto a
+            TopBar button. */}
+        <div ref={tapRegionRef} className="focus-pane" style={{ fontSize }}>
           {members.length === 0 ? (
             <div className="focus-empty">
               Highlight nodes with ⌘⇧F to pin them here.
@@ -602,6 +608,7 @@ export function FocusPane() {
       {/* Right-edge resize grip — only interactive in the sidebar layout (CSS hides it in
           the top strip and while collapsed). */}
       <div
+        ref={tapRegionRef}
         className="focus-resize-handle"
         onPointerDown={onResizePointerDown}
         onMouseDown={onResizeMouseDown}

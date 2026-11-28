@@ -722,6 +722,29 @@ export const tapRegionRef: ((el: HTMLElement | null) => void | (() => void)) | u
     }
   : undefined;
 
+const composedRegions = new WeakMap<object, (el: HTMLElement | null) => () => void>();
+/** `tapRegionRef` for an element that already has a ref object: one callback that fills `ref` and
+ * makes the element a tap region, the SAME function for that ref every render (kept per ref
+ * object), so React never detaches and re-attaches it. On the desktop it is `ref` itself — the
+ * element's ref exactly as it was. */
+export function tapRegionWith<T extends HTMLElement>(ref: { current: T | null }): { current: T | null } | ((el: T | null) => () => void) {
+  const region = tapRegionRef;
+  if (!region) return ref;
+  let cb = composedRegions.get(ref);
+  if (!cb) {
+    cb = (el) => {
+      ref.current = el as T | null;
+      const off = region(el);
+      return () => {
+        ref.current = null;
+        if (off) off();
+      };
+    };
+    composedRegions.set(ref, cb);
+  }
+  return cb;
+}
+
 /** The live touch press, for the spike's F10 and Phase 12's recognizers: its pointer, the
  * recognizer that claimed it (null before a claim) and whether it is claimed. */
 export function liveTouch(): { pointerId: number; name: string | null; claimed: boolean } | null {

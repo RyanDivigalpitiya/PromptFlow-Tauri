@@ -7,6 +7,7 @@ import {
 } from "react";
 import { OutlineLayout } from "../lib/layout";
 import { caps } from "../lib/platform";
+import { tapRegionRef, tapRegionWith } from "../lib/touchPress";
 import { addRelative, dbg, drillInto, toggleCollapse } from "../state/controller";
 import { glyphMouseDown, glyphPointerDown } from "../state/dragGesture";
 import { keyboardClick, openRowMenu, useMenuOpenFrom } from "../state/menus";
@@ -339,6 +340,7 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
 
   const glyph = (
     <span
+      ref={tapRegionRef}
       className="glyph-slot"
       style={{
         width: OutlineLayout.bulletHitSize(p.fontSize),
@@ -390,7 +392,7 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
   // parity) — rendered by the prompt branch below, not inline after the text.
   const firstLine = (
     <div className={"firstline" + (isPrompt ? " prompt" : "")}>
-      <div className={"editor-hug" + (isPrompt ? " full" : "")}>
+      <div ref={tapRegionRef} className={"editor-hug" + (isPrompt ? " full" : "")}>
         <RowEditor
           nodeId={p.nodeId}
           isFocused={p.isFocused}
@@ -401,6 +403,7 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
       </div>
       {!isPrompt && cluster}
       <div
+        ref={tapRegionRef}
         className="tap-trailing"
         onMouseDown={(e) => {
           e.preventDefault();
@@ -415,7 +418,11 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
 
   return (
     <div
-      ref={rowRef}
+      // On mobile the row, its glyph, its text, its trailing area and a prompt's panel and bar
+      // are each a tap region of their own (lib/touchPress.ts `tapRegionRef`, Phase 11.3): iOS's
+      // tap approximation then never re-aims a finger's tap onto a nearby button. The desktop's
+      // refs are exactly as they were.
+      ref={tapRegionWith(rowRef)}
       // The row's node, for the two-finger click's row menu on mobile (MenuHost). DOM
       // only: no CSS keys on it.
       data-node-id={p.nodeId}
@@ -492,7 +499,7 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
           <div className="content">
             <div className="prompt-wrap">
             <div
-              ref={promptPanelRef}
+              ref={tapRegionWith(promptPanelRef)}
               // Any live morph on a row that IS a prompt is one INTO a prompt (`morph.to`
               // is always the current kind), so `kind-enter` here is unambiguous — the
               // same test `.prompt-line-bullet` below already uses.
@@ -524,7 +531,7 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
               }}
             >
               <span
-                ref={promptBarRef}
+                ref={tapRegionWith(promptBarRef)}
                 // The prompt half of the kind morph. Any live morph on a row that IS a
                 // prompt is one INTO a prompt (`morph.to` is always the current kind), so
                 // the bar fades up from nothing while the old bullet/checkbox — drawn by
@@ -586,6 +593,7 @@ export const AddChildRow = memo(function AddChildRow(p: {
   const indent = OutlineLayout.indentAt(p.depth, p.fontSize);
   return (
     <div
+      ref={tapRegionRef}
       className={
         "node-row add-child-row" +
         (p.isEntering ? " entering" : "") +

@@ -2626,6 +2626,116 @@ body {
   overflow-y: hidden;
 }
 
+/* 11.3 touch cells — a PARTITION: each control's invisible ::before takes its row's band and the
+   free room beside it, never a neighbour's (a hit there IS the control, its handlers unchanged).
+   Behind the control's own content (z-index -1 in its own stacking context — Phase 8's lesson:
+   `isolation` keeps the cell above the row's non-positioned boxes for hit-testing while it paints
+   under the control). FINGER MODE ONLY: the folio's trackpad keeps the Mac's hit areas (a margin
+   drag still sweeps, a click in the glyph–text gap does nothing). A cell makes nothing visible, so
+   the stamp that brings it is no content change for iOS's observer. The row pitch is 24.9 px at the
+   default font, so 44 pt cannot hold vertically: a cell is its row's band (design-p11 §4.4, Q5).
+   The extensions are per control below; the focus pane's grip gets its cell with 11.6. Only the
+   TopBar's buttons: `.bar-btn` also serves the settings panel and the template sheet, whose
+   neighbours these extensions do not know. */
+:root[data-finger] :is(.glyph-slot, .prompt-line-bullet, .chevron, .row-action, .add-child-btn, .topbar .bar-btn, .focus-handle, .focus-index) {
+  isolation: isolate;
+}
+
+:root[data-finger] :is(.row-action, .add-child-btn, .topbar .bar-btn, .focus-handle, .focus-index) {
+  position: relative;
+}
+
+:root[data-finger] :is(.glyph-slot, .prompt-line-bullet, .chevron, .row-action, .add-child-btn, .topbar .bar-btn, .focus-handle, .focus-index)::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: calc(-1 * var(--cell-t, 0px));
+  right: calc(-1 * var(--cell-r, 0px));
+  bottom: calc(-1 * var(--cell-b, 0px));
+  left: calc(-1 * var(--cell-l, 0px));
+}
+
+/* The glyph, and the add-child +, which stands in its column: up and down the row's 3 px padding;
+   left 18 px (the document inset at depth 0, the indent gutter deeper — the guides take no
+   pointer); right exactly `.content`'s 0.43em margin, never the text (a cell steals what it
+   overlaps). 42 × 24.9 at the default font. */
+:root[data-finger] .glyph-slot,
+:root[data-finger] .add-child-btn {
+  --cell-t: 3px;
+  --cell-b: 3px;
+  --cell-l: 18px;
+  --cell-r: 0.43em;
+}
+
+/* A prompt's bar (2 px) takes the glyph column's span beside its panel, as the slot's cell does:
+   from the slot's cell's left edge to the panel's, worked back from the slot's width
+   (OutlineLayout.bulletHitSize) and the bar's (NodeRow's promptBarWidth), both in the row's em,
+   and the bar's place (NodeRow centres it with glyphGap·scale, 6/14 em, where `.content`'s margin
+   is 0.43em); up and down its 0.3em to the panel's padding edges. The bar's 0.001px makes WebKit's
+   float calc round 2.5 px up at the default font, as JS's Math.round does (else the cell sat 0.5 px
+   off, measured); at every whole font size 2.5·f/14 is a whole number of 1/28 px, so no other size
+   is within 0.001 px of a half. */
+:root[data-finger] .prompt-line-bullet {
+  --pf-slot-w: round(1em * 18 / 14, 1px);
+  --pf-bar-w: max(1px, round(1em * 2.5 / 14 + 0.001px, 1px) - 1px);
+  --cell-t: 0.3em;
+  --cell-b: 0.3em;
+  --cell-l: calc(var(--pf-slot-w) / 2 - var(--pf-bar-w) / 2 + 18px + 0.43em - 1em * 6 / 14);
+  --cell-r: calc(var(--pf-slot-w) / 2 - var(--pf-bar-w) / 2 + 1em * 6 / 14);
+}
+
+/* The trailing cluster: up and down the row's 3 px padding, nothing sideways (its neighbours are
+   live buttons or the forwarded slots); the LAST action of a run — ⋯ inline, and ⋯ and the lone +
+   in a prompt's two lines — takes 15 px more on its right, over `.tap-trailing` or the row's right
+   padding. A prompt's two lines never reach into each other (at a one-line panel they are 1.4 px
+   apart): its top line extends only up, its bottom line only down. A row with a note keeps the
+   note's first line its own: its cluster extends only up. */
+:root[data-finger] :is(.chevron, .row-action) {
+  --cell-t: 3px;
+  --cell-b: 3px;
+}
+
+:root[data-finger] .row-actions>.row-action:last-child {
+  --cell-r: 15px;
+}
+
+:root[data-finger] .prompt-cluster>.cluster-line:first-child :is(.chevron, .row-action),
+:root[data-finger] .content:has(> :is(.node-note-static, .note-wrap))>.firstline>.trailing-cluster :is(.chevron, .row-action) {
+  --cell-b: 0px;
+}
+
+:root[data-finger] .prompt-cluster>.cluster-line:last-child .row-action {
+  --cell-t: 0px;
+}
+
+/* The TopBar's buttons: up and down to the strip's 44 px, half the 4 px gap on each side. */
+:root[data-finger] .topbar .bar-btn {
+  --cell-t: max(0px, (44px - 1.5em) / 2);
+  --cell-b: max(0px, (44px - 1.5em) / 2);
+  --cell-l: 2px;
+  --cell-r: 2px;
+}
+
+/* The focus pane's handle ⠿ and disc: up and down to their row's 12 px padding, worked from their
+   title-line box (`.focus-lead`, var(--focus-title-lh) of the row's em, in which each is centred:
+   the handle's own em is 0.9 of the row's, the disc's 0.66 — their font-size rules above; 100% is
+   the control's own height); the handle left over the pane's 18 px padding and right to the
+   handle–disc midpoint (half its 9 px margin), the disc from that midpoint to the text (its 11 px
+   margin). The stage segments get none: they already tile their track, whose clip would cut it. */
+:root[data-finger] .focus-handle {
+  --cell-t: calc(12px + (var(--focus-title-lh) * 1em / 0.9 - 100%) / 2);
+  --cell-b: calc(12px + (var(--focus-title-lh) * 1em / 0.9 - 100%) / 2);
+  --cell-l: 18px;
+  --cell-r: 4.5px;
+}
+
+:root[data-finger] .focus-index {
+  --cell-t: calc(12px + (var(--focus-title-lh) * 1em / 0.66 - 100%) / 2);
+  --cell-b: calc(12px + (var(--focus-title-lh) * 1em / 0.66 - 100%) / 2);
+  --cell-l: 4.5px;
+  --cell-r: 11px;
+}
+
 .pair-status {
   margin-top: 0.46em;
   color: var(--text-dim);

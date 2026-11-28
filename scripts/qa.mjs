@@ -10882,9 +10882,253 @@ const touch = await (async () => {
   const ten = (p) => Array.isArray(p) && p.length === 4 && p.every((v) => v === "10px");
   checks.push(["touch T29: the drag ghost's computed padding is 10 px on all four sides mid-drag, on the desktop page and on the touch page", ten(t29D) && ten(t29Tp)]);
 
+  // ---- 11.3: hit cells, looks unchanged (C7) ------------------------------------------------------
+  // In finger mode each control's invisible ::before CELL takes its row's band and the free room
+  // beside it, never a neighbour's (a partition, design-p11 §4.4.1), and every tap region is a
+  // responder of its own — a no-op native mouseover listener (lib/touchPress.ts `tapRegionRef`) — so
+  // iOS's tap approximation never re-aims a finger's tap onto a nearby button (§4.4.2, D11.20).
+  /** The pane page (11.3's and 11.6's): Phase 2's mobile shell with a focus pane of twenty pins in
+   * the sidebar dock, their stage bars shown (so it scrolls), and two outline rows besides. */
+  const PQ_NODES = placePinned([
+    ...Array.from({ length: 20 }, (_, i) => node(`p${i + 1}`, null, i * 1024, `Pinned ${i + 1}`, "checkbox", { isHighlighted: true })),
+    node("o1", null, 20 * 1024, "Outline row A", "bulletPoint"),
+    node("o2", null, 21 * 1024, "Outline row B", "bulletPoint"),
+  ]);
+  const pq = await shellPage(
+    { rev: 1, nodes: PQ_NODES, canUndo: false, canRedo: false },
+    { hasTouch: true, init: `(${TOUCH_INIT.toString()})(); localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify(WIN({ fontSize: 14, focusPaneExpanded: true, focusPaneLayout: "sidebar" })))});` },
+  );
+  await pq.waitForSelector(".focus-pane .focus-row", { timeout: 5000 });
+  await pq.waitForTimeout(300);
+
+  /** T40's read of one control (the `i`th match of `sel`): its cell (the ::before's box, or its own
+   * box when it has none) against the cell design-p11 §4.4.1's table gives it (`expect`, page code
+   * over `el`, its box `r`, and `px`), each edge ± 0.5; whether a hit just inside each corner of the
+   * cell, and at the control's ink centre, is the control (a hit IS the control — its own box, its
+   * contents or its cell); and whether a hit just outside the middle of each EXPECTED edge is
+   * anything but the control. "Just" is 1.5 px, not 1: at a fractional edge (the cluster's buttons
+   * sit at x.09) WebKit's `elementFromPoint` already answers the NEXT box 1 px short of it, in hover
+   * mode as much as in finger mode, with no cell anywhere (measured). A stage segment has no cell:
+   * its own box is read just inside each edge's middle instead of the corners (its track's rounded
+   * clip takes the corners). */
+  const cellRead = (pg, sel, i, expect) =>
+    pg.evaluate(
+      ({ sel, i, expect }) => {
+        const el = document.querySelectorAll(sel)[i];
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el, "::before");
+        const px = (v) => parseFloat(v) || 0;
+        const has = cs.content !== "none" && cs.content !== "normal";
+        const c = has ? { l: r.left + px(cs.left), t: r.top + px(cs.top), r: r.right - px(cs.right), b: r.bottom - px(cs.bottom) } : { l: r.left, t: r.top, r: r.right, b: r.bottom };
+        const e = new Function("el", "r", "px", `return (${expect});`)(el, r, px);
+        const mine = (x, y) => {
+          const h = document.elementFromPoint(x, y);
+          return !!h && (h === el || el.contains(h));
+        };
+        const mx = (c.l + c.r) / 2;
+        const my = (c.t + c.b) / 2;
+        const ex = (e.l + e.r) / 2;
+        const ey = (e.t + e.b) / 2;
+        const fit = ["l", "t", "r", "b"].every((k) => Math.abs(c[k] - e[k]) <= 0.5);
+        const d = 1.5;
+        const inside = has ? [mine(c.l + d, c.t + d), mine(c.r - d, c.t + d), mine(c.l + d, c.b - d), mine(c.r - d, c.b - d)] : [mine(c.l + d, my), mine(c.r - d, my), mine(mx, c.t + d), mine(mx, c.b - d)];
+        const outside = [mine(e.l - d, ey), mine(e.r + d, ey), mine(ex, e.t - d), mine(ex, e.b + d)];
+        const round = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, +v.toFixed(2)]));
+        return { has, fit, cell: round(c), want: round(e), inside, ink: mine(r.left + r.width / 2, r.top + r.height / 2), outside };
+      },
+      { sel, i, expect },
+    );
+  const cellOk = (c) => !!c && c.fit && c.inside.every(Boolean) && c.ink && c.outside.every((o) => !o);
+  // The table's cells, as page code (`el`, its box `r`, `px`). A row's band is its `.node-row` box;
+  // the content starts at `.content`'s left; a prompt's bar spans its panel's padding box.
+  const ROW = `el.closest(".node-row").getBoundingClientRect()`;
+  const GLYPH_CELL = `({ l: r.left - 18, t: ${ROW}.top, r: el.closest(".row-inner").querySelector(".content").getBoundingClientRect().left, b: ${ROW}.bottom })`;
+  const BAR_CELL = `(() => { const row = el.closest(".node-row"); const slot = row.querySelector(".glyph-slot").getBoundingClientRect(); const p = el.closest(".prompt-panel").getBoundingClientRect(); const bw = px(getComputedStyle(el.closest(".prompt-panel")).borderTopWidth); return { l: slot.left - 18, t: p.top + bw, r: p.left, b: p.bottom - bw }; })()`;
+  const ADD_CELL = `({ l: r.left - 18, t: r.top - 3, r: r.right + 0.43 * px(getComputedStyle(el).fontSize), b: r.bottom + 3 })`;
+  const CLUSTER_CELL = (extraR) => `({ l: r.left, t: ${ROW}.top, r: r.right + ${extraR}, b: ${ROW}.bottom })`;
+  const BAR_BTN_CELL = `(() => { const s = el.closest(".topbar").getBoundingClientRect(); return { l: r.left - 2, t: s.top, r: r.right + 2, b: s.bottom }; })()`;
+  const LEAD = `el.closest(".focus-lead").getBoundingClientRect()`;
+  const HANDLE_CELL = `({ l: el.closest(".focus-pane").getBoundingClientRect().left, t: ${LEAD}.top - 12, r: r.right + 4.5, b: ${LEAD}.bottom + 12 })`;
+  const DISC_CELL = `({ l: r.left - 4.5, t: ${LEAD}.top - 12, r: el.closest(".focus-row").querySelector(".focus-body").getBoundingClientRect().left, b: ${LEAD}.bottom + 12 })`;
+  const OWN_BOX = `({ l: r.left, t: r.top, r: r.right, b: r.bottom })`;
+
+  // T40 — every control's cell is where the table puts it, a hit anywhere in it is the control, and
+  // a hit just outside it is not: on the touch page, and on the folio once a finger has stamped it.
+  const t40Outline = async (pg) => {
+    await wsDo(pg, `s.focusNode("n1", "main", { type: "end" })`);
+    await pg.waitForTimeout(250);
+    const out = {
+      glyph0: await cellRead(pg, `${rowSel("n1")} .glyph-slot`, 0, GLYPH_CELL),
+      glyph2: await cellRead(pg, `${rowSel("n3b1")} .glyph-slot`, 0, GLYPH_CELL),
+      bar: await cellRead(pg, `${rowSel("n3a")} .prompt-line-bullet`, 0, BAR_CELL),
+      addChild: await cellRead(pg, `.vrow .add-child-row .add-child-btn`, 0, ADD_CELL),
+      bottomAdd: await cellRead(pg, `.bottom-add .add-child-btn`, 0, ADD_CELL),
+      chevron: await cellRead(pg, `${rowSel("n1")} .chevron`, 0, CLUSTER_CELL(0)),
+      add: await cellRead(pg, `${rowSel("n1")} .row-action-add`, 0, CLUSTER_CELL(0)),
+      zoom: await cellRead(pg, `${rowSel("n1")} .row-action[aria-label="Zoom in"]`, 0, CLUSTER_CELL(0)),
+      menu: await cellRead(pg, `${rowSel("n1")} .row-action[aria-label="Node menu"]`, 0, CLUSTER_CELL(15)),
+    };
+    // The TopBar with the drill on, so ‹ is live and ⌂ shows.
+    await wsDo(pg, `s.drillIn("n1")`);
+    await pg.waitForTimeout(250);
+    const n = await pg.evaluate(() => document.querySelectorAll(".topbar .bar-btn").length);
+    out.bar_btns = [];
+    for (let i = 0; i < n; i++) out.bar_btns.push(await cellRead(pg, ".topbar .bar-btn", i, BAR_BTN_CELL));
+    await wsDo(pg, "s.goBack()");
+    await unfocus(pg);
+    return out;
+  };
+  const t40Pane = async (pg) => ({
+    handle0: await cellRead(pg, ".focus-row .focus-handle", 0, HANDLE_CELL),
+    handle3: await cellRead(pg, ".focus-row .focus-handle", 3, HANDLE_CELL),
+    disc0: await cellRead(pg, ".focus-row .focus-index", 0, DISC_CELL),
+    disc3: await cellRead(pg, ".focus-row .focus-index", 3, DISC_CELL),
+    // The sidebar's stage bar is 2 × 2: a segment in each of its rows.
+    stageTop: await cellRead(pg, ".focus-row:first-of-type .focus-stage", 0, OWN_BOX),
+    stageBottom: await cellRead(pg, ".focus-row:first-of-type .focus-stage", 3, OWN_BOX),
+  });
+  const t40Tp = await t40Outline(tp);
+  await restamp(fp);
+  const t40Fp = { stamped: await hasFinger(fp), ...(await t40Outline(fp)) };
+  const t40Pq = await t40Pane(pq);
+  log.t40 = { t40Tp, t40Fp, t40Pq };
+  const outlineOk = (o) => ["glyph0", "glyph2", "bar", "addChild", "bottomAdd", "chevron", "add", "zoom", "menu"].every((k) => o[k]?.has && cellOk(o[k]));
+  checks.push(["touch T40: in finger mode every outline control's cell is where design-p11's table puts it (± 0.5) — the glyph at depth 0 and 2, a prompt's bar, both add-child +s, a chevron, the focused row's + / zoom / ⋯ — a hit just inside each corner and at the ink centre is the control, just outside each edge is not", outlineOk(t40Tp)]);
+  checks.push(["touch T40: …the same on the folio once a finger has stamped it", t40Fp.stamped && outlineOk(t40Fp)]);
+  checks.push(["touch T40: …and each TopBar button (‹ › ⌂ and the right group) takes the strip's 44 px and half of each 4 px gap", t40Tp.bar_btns.length >= 7 && t40Tp.bar_btns.every((c) => c?.has && cellOk(c))]);
+  checks.push(["touch T40: …on the focus pane a handle and a disc take their row's padding (the handle the pane's padding on its left, the two meeting at their midpoint), and a stage segment's cell is its own box", ["handle0", "handle3", "disc0", "disc3"].every((k) => t40Pq[k]?.has && cellOk(t40Pq[k])) && ["stageTop", "stageBottom"].every((k) => t40Pq[k] && !t40Pq[k].has && cellOk(t40Pq[k]))]);
+
+  // T41 — no cell crosses a row: a vertical scan down the glyph column and down the focused row's ⋯
+  // column over five rows, at each band's centre and 1 px inside its top and bottom (never on a
+  // fractional boundary), resolves each point to the row whose band holds it.
+  await wsDo(tp, `s.focusNode("n1", "main", { type: "end" })`);
+  await tp.waitForTimeout(250);
+  const t41 = await tp.evaluate(() => {
+    const ids = ["n1", "n1a", "n1b", "n1c", "n1d"];
+    const row = (id) => document.querySelector(`.node-row[data-node-id="${id}"]`);
+    const g = row("n1").querySelector(".glyph-slot").getBoundingClientRect();
+    const m = row("n1").querySelector('.row-action[aria-label="Node menu"]').getBoundingClientRect();
+    const miss = [];
+    for (const x of [g.left + g.width / 2, m.left + m.width / 2]) {
+      for (const id of ids) {
+        const b = row(id).getBoundingClientRect();
+        const c = (b.top + b.bottom) / 2;
+        for (const y of [c - (b.height / 2 - 1), c, c + (b.height / 2 - 1)]) {
+          const got = document.elementFromPoint(x, y)?.closest(".node-row")?.dataset.nodeId ?? null;
+          if (got !== id) miss.push({ x: +x.toFixed(1), y: +y.toFixed(1), want: id, got });
+        }
+      }
+    }
+    return { miss, n: 30 };
+  });
+  await unfocus(tp);
+  log.t41 = t41;
+  checks.push(["touch T41: a scan down the glyph column and the focused row's ⋯ column over five rows (each band's centre and 1 px inside its edges) resolves every point to the row whose band holds it", t41.miss.length === 0]);
+
+  // T42 (the touch half) — in finger mode each outline control has its cell (a ::before), at the
+  // same box as the desktop page's (the look unchanged; read above).
+  const t42Tp = await boxesOf(tp);
+  checks.push(["touch T42: …and in finger mode on the touch page each of those controls has its cell (a ::before)", Object.values(t42Tp).every((c) => c && c.before !== "none" && c.before !== "normal")]);
+
+  // T8d — M11.4 on an inline row: 1 px inside the TOP edge of an unfocused row's + cell and 1 px
+  // inside the BOTTOM edge of its ⋯ cell (the row's padding, above and below the forwarder) are
+  // the inert buttons' cells, so a tap there is no button: no add, no menu.
+  await unfocus(tp);
+  const t8dPts = await tp.evaluate(() => {
+    const row = document.querySelector('.node-row[data-node-id="n4"]');
+    const b = row.getBoundingClientRect();
+    const add = row.querySelector(".row-action-add").getBoundingClientRect();
+    const menu = row.querySelector('.row-action[aria-label="Node menu"]').getBoundingClientRect();
+    return [{ x: add.left + add.width / 2, y: b.top + 1 }, { x: menu.left + menu.width / 2, y: b.bottom - 1 }];
+  });
+  const t8d = [];
+  for (const pt of t8dPts) {
+    await unfocus(tp);
+    const n = await callCount(tp);
+    const hit = await tp.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest(".row-action"), pt);
+    await compatPress(tp, pt.x, pt.y, [], true);
+    await tp.waitForTimeout(200);
+    t8d.push({ hit, menu: await menuOpen(tp), menus: await callsSince(tp, n, "row_menu_spec"), adds: (await doneSince21(tp, n)).filter((c) => /^add_|append/.test(c.cmd)).length });
+    await tp.keyboard.press("Escape");
+  }
+  await unfocus(tp);
+  log.t8d = { t8dPts, t8d };
+  checks.push(["touch T8d: on an unfocused inline row, 1 px inside the top of its + cell and the bottom of its ⋯ cell is no button: a tap there adds nothing and opens no menu (the inert rule over the cells)", t8d.length === 2 && t8d.every((r) => !r.hit && !r.menu && r.menus === 0 && r.adds === 0)]);
+
+  // T46–T49 — iOS's tap approximation (`iosTapTarget`, a port of FrameIOS.mm's): a near miss is
+  // never re-aimed onto a neighbour's button, because every tap region is a responder of its own.
+  await unfocus(tp);
+  const geo = await tp.evaluate(() => {
+    const row = (id) => document.querySelector(`.node-row[data-node-id="${id}"]`);
+    const box = (el) => el.getBoundingClientRect().toJSON();
+    return {
+      n1: box(row("n1")),
+      n1Chev: box(row("n1").querySelector(".chevron")),
+      n1Menu: box(row("n1").querySelector('.row-action[aria-label="Node menu"]')),
+      n1aText: box(row("n1a").querySelector(".node-text-static, .node-text-wrap")),
+      n1d: box(row("n1d")),
+      n1dText: box(row("n1d").querySelector(".node-text-static, .node-text-wrap")),
+      n1dGlyph: box(row("n1d").querySelector(".glyph-slot")),
+      n4: box(row("n4")),
+    };
+  });
+  // T46 — 4 px right of an unfocused parent's chevron (over its inert slots), at the band's centre.
+  const t46 = await iosTapTarget(tp, geo.n1Chev.right + 4, geo.n1.top + geo.n1.height / 2);
+  checks.push(["touch T46: iOS's tap 4 px right of an unfocused parent's chevron (over its inert slots) goes to its .tap-trailing, never the chevron", t46?.cls === "tap-trailing" && t46.node === "n1"]);
+  // T47 — row N+1's text 4 px below the boundary and 5 px right of row N's chevron (N unfocused);
+  // then below the FOCUSED row N's ⋯ cell.
+  const t47a = await iosTapTarget(tp, geo.n1Chev.right + 5, geo.n1.bottom + 4);
+  await wsDo(tp, `s.focusNode("n1", "main", { type: "end" })`);
+  await tp.waitForTimeout(250);
+  const t47b = await iosTapTarget(tp, geo.n1Menu.left + geo.n1Menu.width / 2, geo.n1.bottom + 4);
+  await unfocus(tp);
+  log.t46_47 = { geo, t46, t47a, t47b };
+  const inN1aText = (t) => t?.node === "n1a" && /editor-hug/.test(t.cls);
+  checks.push(["touch T47: iOS's tap on row N+1's text 4 px below the boundary, 5 px right of row N's chevron, stays in row N+1's text — and below a FOCUSED row N's ⋯ cell too — never row N's chevron or ⋯", geo.n1aText.right > geo.n1Menu.right && inN1aText(t47a) && inN1aText(t47b)]);
+  // T48 — 2 px above the bottom of a child list's last bullet's glyph cell (the add-child + below).
+  const t48 = await iosTapTarget(tp, geo.n1dGlyph.left + geo.n1dGlyph.width / 2, geo.n1d.bottom - 2);
+  log.t48 = t48;
+  checks.push(["touch T48: iOS's tap 2 px above the bottom of a child list's last bullet's glyph cell stays on that glyph, never the add-child + below", t48?.cls === "glyph-slot" && t48.node === "n1d"]);
+  // T49 — the containers: (a) an add-child row's empty space 4 px below a list's last row; (b) the
+  // bottom add's top padding 2 px below the last root row; (c) the pane's top padding, 3 px below
+  // its top edge at the TopBar's ‹ (live: drilled in) — then a tap at (a) and (b) does nothing. In
+  // (c) the tap may land on the pane's first member (its handle's cell is a probe away), never on
+  // the TopBar.
+  const t49aPt = { x: geo.n1dText.left + 20, y: geo.n1d.bottom + 4 };
+  const t49bPt = { x: geo.n1dText.left + 20, y: geo.n4.bottom + 2 };
+  const t49a = await iosTapTarget(tp, t49aPt.x, t49aPt.y);
+  const t49b = await iosTapTarget(tp, t49bPt.x, t49bPt.y);
+  const t49Taps = [];
+  for (const pt of [t49aPt, t49bPt]) {
+    await unfocus(tp);
+    const n = await callCount(tp);
+    const f0 = await wsDo(tp, "return s.focusId");
+    await compatPress(tp, pt.x, pt.y, [], true);
+    await tp.waitForTimeout(200);
+    t49Taps.push({ focus: (await wsDo(tp, "return s.focusId")) === f0, adds: (await doneSince21(tp, n)).filter((c) => /^add_|append/.test(c.cmd)).length });
+  }
+  await unfocus(tp);
+  await wsDo(pq, `s.drillIn("o1")`);
+  await pq.waitForTimeout(250);
+  const t49cGeo = await pq.evaluate(() => {
+    const pane = document.querySelector(".focus-pane").getBoundingClientRect();
+    const bar = document.querySelector(".topbar").getBoundingClientRect();
+    const back = document.querySelector('.topbar .bar-btn[title="Back"]');
+    const bb = back.getBoundingClientRect();
+    return { paneTop: pane.top, barBottom: bar.bottom, backX: bb.left + bb.width / 2, backLive: !back.disabled };
+  });
+  const t49c = await iosTapTarget(pq, t49cGeo.backX, t49cGeo.paneTop + 3);
+  const t49cIn = await pq.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest(".focus-pane"), { x: t49cGeo.backX, y: t49cGeo.paneTop + 3 });
+  await wsDo(pq, "s.goBack()");
+  await pq.waitForTimeout(200);
+  log.t49 = { t49aPt, t49bPt, t49a, t49b, t49Taps, t49cGeo, t49c };
+  checks.push(["touch T49: iOS's tap in an add-child row's empty space 4 px below a list's last row stays on that add-child row, and in the bottom add's top padding 2 px below the last root row on the bottom add — never the row above; a tap at each changes no focus and adds nothing", t49a?.cls?.includes("add-child-row") && /bottom-add/.test(t49b?.el ?? "") && t49Taps.length === 2 && t49Taps.every((r) => r.focus && r.adds === 0)]);
+  checks.push(["touch T49: …and on the pane page (sidebar dock, the pane's top at the TopBar's bottom) a tap 3 px into the pane's top padding at the live ‹'s centre stays in the pane (on the pane or its first member), never a TopBar button", Math.abs(t49cGeo.paneTop - t49cGeo.barBottom) <= 4 && t49cGeo.backLive && t49cIn && !!t49c && !/bar-btn/.test(t49c.cls) && /^focus-/.test(t49c.cls)]);
+
   log.guards = { t6: { t6Fp, t6D, t6DFocused }, t23, t76, td1: { flags: td1.hold.flags, menus: td1.menus }, td2: td2.hold.flags, td3: { td3Before, td3After }, t13D, t14D, t43: { t43Fp, t43Xp }, t44: { t44Fp, t44Xp }, t45: { t45Fp, t45Xp } };
 
-  return { checks, log, pages: { tp, fp, D }, helpers: { fingerHold, tap, restamp, unstamp, slow, cellOf, probe, iosTapTarget, doneSince21, haptics, callsSince } };
+  return { checks, log, pages: { tp, fp, D, pq }, helpers: { fingerHold, tap, restamp, unstamp, slow, cellOf, probe, iosTapTarget, doneSince21, haptics, callsSince } };
 })();
 const touchChecks = touch.checks;
 
