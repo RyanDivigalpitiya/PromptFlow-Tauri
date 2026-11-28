@@ -1540,11 +1540,13 @@ body {
   opacity: 0.85;
 }
 
+/* Equal padding on all four sides (Phase 11, design-p11 Q9 — the house rule; it was 4px 10px, which
+   read as squashed): on the Mac and on a finger's drag alike. */
 .drag-ghost {
   position: fixed;
   z-index: 60;
   max-width: 320px;
-  padding: 4px 10px;
+  padding: 10px;
   border-radius: 7px;
   background: rgba(40, 40, 48, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.16);

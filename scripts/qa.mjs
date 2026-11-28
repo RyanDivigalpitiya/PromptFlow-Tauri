@@ -10863,6 +10863,25 @@ const touch = await (async () => {
   checks.push(["touch T31: …and loses it at every end: the up, a pointercancel, Escape, the orphan rule (nothing sent)", t31.every((r) => r.after.held === false) && t31Done.length === 0]);
   await lp2.close();
 
+  // ---- the drag ghost's equal padding (C6) ---------------------------------------------------------
+  // T29 — mid-drag, the ghost's COMPUTED padding is 10 px on all four sides, on the desktop page (a
+  // mouse drag) and on the touch page (a finger's lift) alike (design-p11 Q9; the house rule).
+  const PADS = `(() => { const g = document.querySelector(".drag-ghost"); if (!g) return null; const c = getComputedStyle(g); return [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft]; })()`;
+  const dG = await centre(D.locator(".node-row", { hasText: "Prompt drafts" }).first().locator(".glyph-slot").first());
+  await D.mouse.move(dG.x, dG.y);
+  await D.mouse.down();
+  await D.mouse.move(dG.x, dG.y + 40, { steps: 6 });
+  await D.waitForTimeout(80);
+  const t29D = await D.evaluate((e) => new Function(`return (${e});`)(), PADS);
+  await D.keyboard.press("Escape");
+  await D.mouse.up();
+  await D.waitForTimeout(120);
+  await unfocus(tp);
+  const t29Tp = (await fingerHold(tp, t24G.x, t24G.y, [...heldMove(t24G, 30), { t: 700, do: "probe", probe: { pads: PADS } }, { t: 720, do: "key", key: "Escape" }, { t: 760, do: "up" }])).probes[700].pads;
+  log.t29 = { t29D, t29Tp };
+  const ten = (p) => Array.isArray(p) && p.length === 4 && p.every((v) => v === "10px");
+  checks.push(["touch T29: the drag ghost's computed padding is 10 px on all four sides mid-drag, on the desktop page and on the touch page", ten(t29D) && ten(t29Tp)]);
+
   log.guards = { t6: { t6Fp, t6D, t6DFocused }, t23, t76, td1: { flags: td1.hold.flags, menus: td1.menus }, td2: td2.hold.flags, td3: { td3Before, td3After }, t13D, t14D, t43: { t43Fp, t43Xp }, t44: { t44Fp, t44Xp }, t45: { t45Fp, t45Xp } };
 
   return { checks, log, pages: { tp, fp, D }, helpers: { fingerHold, tap, restamp, unstamp, slow, cellOf, probe, iosTapTarget, doneSince21, haptics, callsSince } };
