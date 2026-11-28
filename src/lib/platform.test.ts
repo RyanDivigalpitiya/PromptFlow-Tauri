@@ -104,7 +104,8 @@ describe("outside a page (no stamp)", () => {
         caps.fingerMode ||
         caps.hapticLift ||
         caps.keyboardAvoidance ||
-        caps.keyboardToolbar,
+        caps.keyboardToolbar ||
+        caps.visibleUndo,
     ).toBe(false);
     expect(fingerMode()).toBe(false);
     expect(stampedBy(1)).toBe(false);

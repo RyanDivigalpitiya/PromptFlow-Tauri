@@ -381,7 +381,7 @@ until_ok() {
   local secs=$1 label=$2; shift 2
   local end=$(( $(date +%s) + secs ))
   while true; do
-    if eval "$*" >/dev/null 2>&1; then return 0; fi
+    if eval "$*" >/dev/null 2>&1; then ok "$label"; return 0; fi
     [ "$(date +%s)" -gt "$end" ] && fail "$label (not within ${secs} s)"
     sleep 0.5
   done

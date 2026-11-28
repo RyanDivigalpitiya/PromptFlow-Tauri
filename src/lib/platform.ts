@@ -118,6 +118,10 @@ export const caps: Readonly<{
    * soft keyboard of this app's while a field is focused, its buttons the desktop's keys dispatched
    * at that field (`TOOLBAR_KEYS`, `via: "toolbar"`), with Undo / Redo and the one Dismiss. */
   keyboardToolbar: boolean;
+  /** Undo and Redo in the TopBar (Phase 12.5, D12.8): two drawn buttons first in its right group,
+   * `aria-disabled` from the store's history, refused behind a question or the template sheet as
+   * the iPad menu bar's Undo is, and hidden below 420 CSS px of window width. */
+  visibleUndo: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -145,6 +149,7 @@ export const caps: Readonly<{
   hapticLift: mobile,
   keyboardAvoidance: mobile,
   keyboardToolbar: mobile,
+  visibleUndo: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

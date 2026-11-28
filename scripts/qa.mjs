@@ -9380,6 +9380,8 @@ const touch = await (async () => {
           target.dispatchEvent(new PointerEvent(type, { pointerId: st.id, pointerType: "touch", isPrimary: true, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerdown" || type === "pointermove" ? 1 : 0, clientX: st.x, clientY: st.y, bubbles: true, cancelable: true, composed: true }));
           if (window.__PF_QA_PCOUNT === before) throw new Error(`event lost: ${type} at ${target === st.node ? "the node" : target.className || target.tagName}`);
         };
+        // When the finger went down (page clock): a probe can read how late it ran (T20's `dt`).
+        st.tDown = performance.now();
         st.pointerEv("pointerdown");
         st.flags.touchstart = !st.touchEv("touchstart", true);
       },
@@ -10716,7 +10718,7 @@ const touch = await (async () => {
   // No node selection carried over from the menu's checks (T9e's hold never opened the menu that
   // clears it): a held member of a live selection drags the whole block (T22d's case).
   await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().clear());
-  // T20 — the lift ends a running animation (slowed to 3 s, `.rows-animating` present at 450 ms,
+  // T20 — the lift ends a running animation (slowed to 3 s, `.rows-animating` present at 400 ms,
   // the precondition) in its frame: gone at 550; the ghost sits above-right of the finger; the
   // grabbed row is dimmed to 0.35; a drop marker shows at once — the frame's own `reproject()`: the
   // glyph (n1a) sits OUTSIDE the scroller's 44 px edge bands, where the edge auto-scroll's tick
@@ -10727,8 +10729,13 @@ const touch = await (async () => {
   const t20Band = await tp.evaluate(() => document.querySelector(".outline-scroll").getBoundingClientRect().top + 44);
   await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/controller.ts")).toggleCollapse("n3"));
   const t20 = await fingerHold(tp, t20G.x, t20G.y, [
-    { t: 450, do: "probe", probe: STATE },
-    { t: 550, do: "probe", probe: { ...STATE, ghostBox: `(() => { const g = document.querySelector(".drag-ghost"); if (!g) return null; const r = g.getBoundingClientRect(); return { left: r.left, bottom: r.bottom }; })()`, rowOpacity: `getComputedStyle(document.querySelector('.node-row[data-node-id="n1a"]')).opacity` } },
+    // The precondition's probe at 400, not 450 (Phase 12 C5): a probe runs after two frames and a
+    // round trip, measured at 480 ms after the press on C4's tree and 518 on C5's, against the
+    // claim at 500 — a 20 ms margin that C5's two TopBar buttons used up in this page, though a
+    // fresh page shows the same frame cadence and claim time with them and without. `dt` records
+    // when each probe really ran, and the check requires the first to have run before the claim.
+    { t: 400, do: "probe", probe: { ...STATE, dt: "Math.round(performance.now() - window.__PF_QA_FH.tDown)" } },
+    { t: 550, do: "probe", probe: { ...STATE, dt: "Math.round(performance.now() - window.__PF_QA_FH.tDown)", ghostBox: `(() => { const g = document.querySelector(".drag-ghost"); if (!g) return null; const r = g.getBoundingClientRect(); return { left: r.left, bottom: r.bottom }; })()`, rowOpacity: `getComputedStyle(document.querySelector('.node-row[data-node-id="n1a"]')).opacity` } },
     { t: 900, do: "up" },
   ]);
   await tp.waitForTimeout(200);
@@ -10738,7 +10745,7 @@ const touch = await (async () => {
   await tp.waitForTimeout(800);
   log.t20 = { t20G, t20Band, probes: t20.probes, trace: t20.trace, t20Drill };
   const p550 = t20.probes[550];
-  checks.push(["touch T20: a glyph lifted while a (slowed) collapse animation runs ends it in the claim's frame — .rows-animating at 450 ms, gone at 550", t20.probes[450].animating === true && t20.probes[450].ghost === false && p550.animating === false]);
+  checks.push(["touch T20: a glyph lifted while a (slowed) collapse animation runs ends it in the claim's frame — .rows-animating at 400 ms (that probe run before the 500 ms claim), gone at 550", t20.probes[400].dt < 500 && t20.probes[400].animating === true && t20.probes[400].ghost === false && p550.animating === false]);
   checks.push(["touch T20: …the ghost above-right of the finger (its bottom ≤ y − 8, its left right of x), the grabbed row at opacity 0.35, a drop marker at once", p550.ghost && !!p550.ghostBox && p550.ghostBox.bottom <= t20G.y - 8 && p550.ghostBox.left > t20G.x && p550.rowOpacity === "0.35" && p550.marker === true && t20G.y > t20Band + 4 && t20Drill === null]);
 
   // T20b — a lift whose press ends between the claim's timer task and its frame (frames held at 450,
@@ -12346,7 +12353,9 @@ const kbd = await (async () => {
   // Each shown button by its label (else its title); the sync indicator, whose label follows the
   // sync state, as "sync".
   const U1_DESKTOP = ["Back", "Forward", "Focus sidebar", "Hide completed", "Templates", "Settings"];
-  const U1_MOBILE = ["Back", "Forward", "Focus pane", "Hide completed", "Templates", "sync", "Settings"];
+  // C5 (12.5): the mobile strip gains exactly Undo and Redo, first in its right group; the
+  // desktop's is C1's, unchanged.
+  const U1_MOBILE = ["Back", "Forward", "Undo", "Redo", "Focus pane", "Hide completed", "Templates", "sync", "Settings"];
   const barButtons = (pg) =>
     pg.evaluate(() =>
       [...document.querySelectorAll(".topbar button")]
@@ -12358,7 +12367,7 @@ const kbd = await (async () => {
   const u1 = { desktop: await barButtons(du), mobile: await barButtons(kp) };
   log.u1 = u1;
   checks.push([`22a U1: the TopBar's buttons on the desktop page are today's ${JSON.stringify(U1_DESKTOP)}`, same(u1.desktop, U1_DESKTOP)]);
-  checks.push([`22a U1: the TopBar's buttons on the mobile page are today's ${JSON.stringify(U1_MOBILE)}`, same(u1.mobile, U1_MOBILE)]);
+  checks.push([`22a U1 (from C5): the TopBar's buttons on the mobile page are C1's plus Undo and Redo first in the right group, ${JSON.stringify(U1_MOBILE)}`, same(u1.mobile, U1_MOBILE)]);
   await du.close();
   await kp.close();
 
@@ -13550,6 +13559,167 @@ const kbd = await (async () => {
     checks.push([`22b A7 (${name}): the sheet is --pf-vh − --pf-bottom-bar − 88 tall within 1 px (${Math.round(r.sheetH)} vs ${Math.round(r.vh - r.bar - 88)})`, Math.abs(r.sheetH - (r.vh - r.bar - 88)) <= 1]);
     checks.push([`22b A7 (${name}): the backdrop still covers the page (inset 0) with a bottom padding of 16 + the bar, and the sheet ends above the bar`, r.inset.every((v) => v === "0px") && Math.abs(r.padB - (16 + r.bar)) <= 0.5 && r.sheetBottom <= r.ih - r.bar + 0.5]);
   }
+
+  // ---- 22d · visible undo and redo in the TopBar (C5) --------------------------------------------
+  // Mobile only (`caps.visibleUndo`): Undo and Redo first in the TopBar's right group, `aria-disabled`
+  // (never `disabled`) from the store's own history, their mousedown prevented (the caret and the
+  // soft keyboard stay), refused behind a question or the template sheet as the iPad menu bar's are,
+  // and hidden below 420 CSS px of window width. U1 (22a) shows the mobile page gained exactly these
+  // two and the desktop nothing.
+  const topUndo = (pg) =>
+    pg.evaluate(() => {
+      const get = (l) => document.querySelector(`.topbar-right .bar-btn[aria-label="${l}"]`);
+      const look = (b) => {
+        if (!b) return null;
+        const r = b.getBoundingClientRect();
+        const cs = getComputedStyle(b);
+        return { aria: b.getAttribute("aria-disabled"), disabledAttr: b.hasAttribute("disabled"), keeps: b.hasAttribute("data-keeps-selection"), display: cs.display, opacity: cs.opacity, x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+      };
+      const first = document.querySelector(".topbar-right")?.firstElementChild;
+      return { undo: look(get("Undo")), redo: look(get("Redo")), first: first?.getAttribute("aria-label") ?? null };
+    });
+  const tapTop = async (pg, label) => {
+    const bb = await pg.locator(`.topbar-right .bar-btn[aria-label="${label}"]`).boundingBox({ timeout: 2000 }).catch(() => null);
+    if (!bb) return false;
+    await pg.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+    await settle(pg, 80);
+    return true;
+  };
+
+  // U2: the buttons follow the store's history flags.
+  const pu2 = await p12Page();
+  const u2 = { first: await topUndo(pu2) };
+  await history(pu2, false, false);
+  await settle(pu2, 40);
+  u2.none = await topUndo(pu2);
+  await history(pu2, true, true);
+  await settle(pu2, 40);
+  u2.both = await topUndo(pu2);
+  await history(pu2, true, false);
+  await settle(pu2, 40);
+  u2.undoOnly = await topUndo(pu2);
+  await pu2.close();
+  log.u2 = u2;
+  checks.push(["22d U2: the TopBar's Undo and Redo lead its right group; aria-disabled with nothing to undo or redo, live with both, each following its own flag — never the `disabled` attribute", u2.first.first === "Undo" && u2.none.undo?.aria === "true" && u2.none.redo?.aria === "true" && u2.none.undo.opacity === "0.3" && u2.both.undo?.aria === null && u2.both.redo?.aria === null && u2.undoOnly.undo?.aria === null && u2.undoOnly.redo?.aria === "true" && [u2.none, u2.both].every((l) => !l.undo.disabledAttr && !l.redo.disabledAttr)]);
+
+  // U3 / U6: with a row being edited (the soft keyboard up), a trusted finger tap on Undo sends ONE
+  // undo and leaves the editor focused, the same row in focus; Redo sends redo; and an inert Redo
+  // (nothing to redo) keeps the editor and sends nothing.
+  const pu3 = await p12Page();
+  await history(pu3, true, true);
+  await kbOnRow(pu3, "p12-20");
+  const u3 = {};
+  {
+    let n = await callCount(pu3);
+    await tapTop(pu3, "Undo");
+    u3.undo = { calls: await callsSince(pu3, n), focus: await focusOf(pu3) };
+    await history(pu3, true, true);
+    await settle(pu3, 40);
+    n = await callCount(pu3);
+    await tapTop(pu3, "Redo");
+    u3.redo = { calls: await callsSince(pu3, n), focus: await focusOf(pu3) };
+    await history(pu3, true, false);
+    await settle(pu3, 40);
+    n = await callCount(pu3);
+    await tapTop(pu3, "Redo");
+    u3.inert = { calls: await callsSince(pu3, n), focus: await focusOf(pu3), look: await topUndo(pu3) };
+    u3.bar = await barThere(pu3);
+  }
+  await pu3.close();
+  log.u3 = u3;
+  checks.push(["22d U3: with a row being edited, a trusted finger tap on the TopBar's Undo sends ONE undo and the row's editor stays focused (focus id unchanged); Redo sends redo, likewise", same(u3.undo.calls.map((c) => c.cmd), ["undo"]) && editing(u3.undo.focus, "p12-20") && same(u3.redo.calls.map((c) => c.cmd), ["redo"]) && editing(u3.redo.focus, "p12-20") && u3.bar]);
+  checks.push(["22d U6: with nothing to redo, a finger tap on the TopBar's Redo (aria-disabled) keeps the editor focused and sends no redo", u3.inert.look.redo?.aria === "true" && editing(u3.inert.focus, "p12-20") && !u3.inert.calls.some((c) => c.cmd === "redo")]);
+
+  // U4: behind an ask the point at Undo is the ask's, and the button's own click sends no undo (the
+  // gate itself, not only the scrim); with the template sheet open its backdrop covers the buttons,
+  // and their click sends none.
+  const pu4 = await p12Page();
+  await history(pu4, true, true);
+  await settle(pu4, 40);
+  const u4 = {};
+  const clickTop = (pg, label) =>
+    pg.evaluate((l) => {
+      const b = document.querySelector(`.topbar-right .bar-btn[aria-label="${l}"]`);
+      if (!b) return { missing: true };
+      const r = b.getBoundingClientRect();
+      const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      b.click();
+      return { onIt: !!at && (at === b || b.contains(at)), atAsk: !!at?.closest(".sds-modal-scrim"), atSheet: !!at?.closest(".tpl-backdrop") };
+    }, label);
+  await pu4.evaluate(async () => {
+    void (await window.__PF_APP_IMPORT("/src/lib/confirm.ts")).confirmAction("Delete it?", { title: "Delete" });
+  });
+  await pu4.waitForSelector(".sds-modal-scrim", { timeout: 5000 });
+  await settle(pu4, 300);
+  {
+    const n = await callCount(pu4);
+    u4.ask = { undo: await clickTop(pu4, "Undo"), redo: await clickTop(pu4, "Redo") };
+    await pu4.waitForTimeout(120);
+    u4.ask.calls = await callsSince(pu4, n);
+  }
+  await pu4.close();
+  const pu4b = await p12Page();
+  await history(pu4b, true, true);
+  await pu4b.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+  await pu4b.waitForSelector(".tpl-sheet", { timeout: 5000 });
+  await settle(pu4b, 300);
+  {
+    const n = await callCount(pu4b);
+    u4.sheet = { undo: await clickTop(pu4b, "Undo"), redo: await clickTop(pu4b, "Redo") };
+    await pu4b.waitForTimeout(120);
+    u4.sheet.calls = await callsSince(pu4b, n);
+  }
+  await pu4b.close();
+  log.u4 = u4;
+  checks.push(["22d U4: behind an ask the point at Undo and Redo is the ask's scrim, and the buttons' own clicks send no undo or redo", u4.ask.undo.atAsk && !u4.ask.undo.onIt && u4.ask.redo.atAsk && !u4.ask.calls.some((c) => c.cmd === "undo" || c.cmd === "redo")]);
+  checks.push(["22d U4: with the template sheet open its backdrop covers Undo and Redo, and their clicks send no undo or redo", u4.sheet.undo.atSheet && !u4.sheet.undo.onIt && u4.sheet.redo.atSheet && !u4.sheet.calls.some((c) => c.cmd === "undo" || c.cmd === "redo")]);
+
+  // U5: the drawn glyphs sit on the strip's line — each the Templates icon's box size and its centre
+  // line within 0.5 px (the gear's check), at the default font and at ⌘+ ×4.
+  const glyphLine = (pg) =>
+    pg.evaluate(() => {
+      const box = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10, cy: r.top + r.height / 2, cx: r.left + r.width / 2 };
+      };
+      const svg = (l) => document.querySelector(`.topbar .bar-btn[aria-label="${l}"] svg`);
+      const btn = (l) => document.querySelector(`.topbar .bar-btn[aria-label="${l}"]`);
+      const path = svg("Undo")?.querySelector("path");
+      return { undo: box(svg("Undo")), redo: box(svg("Redo")), tpl: box(svg("Templates")), undoBtn: box(btn("Undo")), redoBtn: box(btn("Redo")), stroke: path ? getComputedStyle(path).strokeWidth : null };
+    });
+  const pu5 = await p12Page();
+  const u5 = { rest: await glyphLine(pu5) };
+  await pu5.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().setFont(22));
+  await settle(pu5, 150);
+  u5.big = await glyphLine(pu5);
+  await pu5.close();
+  log.u5 = u5;
+  const onLine = (g) => ["undo", "redo"].every((k) => !!g[k] && !!g[`${k}Btn`] && g[k].w === g.tpl.w && g[k].h === g.tpl.h && Math.abs(g[k].cy - g.tpl.cy) <= 0.5 && Math.abs(g[k].cx - g[`${k}Btn`].cx) <= 0.5 && Math.abs(g[k].cy - g[`${k}Btn`].cy) <= 0.5);
+  checks.push(["22d U5: Undo's and Redo's glyphs are the Templates icon's box and centre line within 0.5 px, centred in their buttons, on the 1.1 stroke — at the default font and a larger one", onLine(u5.rest) && onLine(u5.big) && u5.big.undo?.w > u5.rest.undo?.w && u5.rest.stroke === "1.1px"]);
+
+  // U7: Phase 2's "no control leaves the window" (swLook) at 375 × 812 DRILLED and 320 UNDRILLED with
+  // the window controls measured (72): Undo and Redo are not shown there (below 420 px) and nothing
+  // leaves the window; at 1024 they are shown, and nothing leaves it either.
+  const narrowU = async (width, height, drilled) => {
+    const pg = await shellPage(SNAPSHOT_P12, { width, height, init: WC });
+    await pg.waitForTimeout(250);
+    if (drilled) {
+      await pg.evaluate(async () => (await import("/src/state/windowState.ts")).useWindowState.getState().drillIn("p12"));
+      await pg.waitForTimeout(300);
+    }
+    const look = await swLook(pg);
+    look.undo = await topUndo(pg);
+    await pg.screenshot({ path: `${OUT}/kb-u7-${width}x${height}${drilled ? "-drilled" : ""}.png` });
+    await pg.close();
+    return look;
+  };
+  const u7 = { d375: await narrowU(375, 812, true), u320: await narrowU(320, 812, false), w1024: await narrowU(1024, 1366, true) };
+  log.u7 = Object.fromEntries(Object.entries(u7).map(([k, v]) => [k, { iw: v.iw, controls: v.controls.length, right: v.right, undo: v.undo.undo?.display, redo: v.undo.redo?.display }]));
+  const fits = (l) => l.bar.padLeft === "72px" && l.controls.length > 0 && l.controls.every((c) => swInside(c, l.iw)) && l.scrollW <= l.iw;
+  checks.push(["22d U7: 375 × 812 drilled, the window controls measured — Undo and Redo not shown (below 420 px), no control leaves the window", u7.d375.undo.undo?.display === "none" && u7.d375.undo.redo?.display === "none" && fits(u7.d375)]);
+  checks.push(["22d U7: 320 wide undrilled, likewise — Undo and Redo not shown, no control leaves the window", u7.u320.undo.undo?.display === "none" && u7.u320.undo.redo?.display === "none" && fits(u7.u320)]);
+  checks.push(["22d U7: at 1024 (drilled) Undo and Redo are shown and no control leaves the window", u7.w1024.undo.undo?.display !== "none" && u7.w1024.undo.redo?.display !== "none" && u7.w1024.undo.undo?.w > 0 && fits(u7.w1024)]);
 
   return { checks, log };
 })();

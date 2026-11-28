@@ -2878,6 +2878,28 @@ body {
   bottom: calc(24px + var(--pf-bottom-bar, 0px));
 }
 
+/* The TopBar's Undo / Redo (12.5, TopBar.tsx `UndoRedo`). Inert is `aria-disabled` (a `disabled`
+   button's press would blur the row being edited): the strip's disabled ink, and the hover held at
+   the rest colour (`.bar-btn:hover:not(:disabled)` would brighten it under a trackpad; a finger's
+   hover is finger mode's to neutralise). */
+:root[data-platform="mobile"] .bar-btn[aria-disabled="true"] {
+  opacity: 0.3;
+}
+
+:root[data-platform="mobile"] .bar-btn[aria-disabled="true"]:hover {
+  color: var(--text-dim);
+}
+
+/* Below 420 CSS px of window width the strip has no room for them: Phase 2's strip does not wrap
+   (`.topbar-left` / `.topbar-right` are `flex: none`), and with the window controls measured a
+   drilled 375 px strip would need 394 px with the two. The keyboard toolbar, the menu bar and ⌘Z
+   still undo there. */
+@media (max-width: 419.98px) {
+  :root[data-platform="mobile"] .topbar-right .bar-btn[data-undo] {
+    display: none;
+  }
+}
+
 /* ---------- The in-app confirm (mobile Phase 2: AskHost.tsx) ----------
    Built on the SPARC Design System's Modal (components/modal/Modal.css); these are the
    PromptFlow parts a delete confirm adds around it. */
