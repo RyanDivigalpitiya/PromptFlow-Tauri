@@ -4,8 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 // mirror, the glyph's machine) reach Tauri at import, so they are stubbed.
 vi.mock("./menus", () => ({ openRowMenu: vi.fn() }));
 vi.mock("./controller", () => ({ dbg: vi.fn(), visibleRows: () => [] }));
+vi.mock("./dragGesture", () => ({ armGlyphHeld: vi.fn() }));
+vi.mock("./mirror", () => ({ mirror: { get: () => undefined } }));
 
-const { classifyOutlineTouch, EDGE_ZONE_PX } = await import("./touchOutline");
+const { classifyOutlineTouch, EDGE_ZONE_PX, withKept } = await import("./touchOutline");
 
 /** The outline's ownership table (design-p11 §4.1.3, D11.8): what a finger press may become. */
 describe("classifyOutlineTouch", () => {
@@ -35,5 +37,21 @@ describe("classifyOutlineTouch", () => {
     expect(classifyOutlineTouch({ ...base, rowNodeId: "a", xFromLeading: 8 })).toEqual({ hold: "menu", swipe: true });
     expect(classifyOutlineTouch({ ...base, xFromLeading: 0 })).toEqual({ hold: null, swipe: true });
     expect(classifyOutlineTouch({ ...base, rowNodeId: "a", xFromLeading: 20.5 })).toEqual({ hold: "menu", swipe: false });
+  });
+});
+
+/** D11.19: the grabbed row's index merged into the virtualizer's window. */
+describe("withKept", () => {
+  it("leaves the indexes as they are with nothing kept, or the kept one already in them", () => {
+    const w = [4, 5, 6, 7];
+    expect(withKept(w, null)).toBe(w);
+    expect(withKept(w, 5)).toBe(w);
+  });
+
+  it("puts a kept index below, inside a gap of, or above the window in order, once", () => {
+    expect(withKept([4, 5, 6], 1)).toEqual([1, 4, 5, 6]);
+    expect(withKept([4, 5, 9, 10], 7)).toEqual([4, 5, 7, 9, 10]);
+    expect(withKept([4, 5, 6], 40)).toEqual([4, 5, 6, 40]);
+    expect(withKept([], 3)).toEqual([3]);
   });
 });

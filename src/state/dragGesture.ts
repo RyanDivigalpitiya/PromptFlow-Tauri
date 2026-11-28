@@ -1,5 +1,6 @@
 import { api } from "../lib/api";
 import { claimLivePress, PressMark, trackPress, type PressSource } from "../lib/pointerSession";
+import type { TouchClaim, TouchPoint } from "../lib/touchPress";
 import { OutlineLayout } from "../lib/layout";
 import type { NodeKind } from "../lib/types";
 import { endAnimNow, isAnimating, suppressGlideOnce } from "./collapseAnim";
@@ -42,15 +43,20 @@ export function contentY(clientY: number): number {
   return clientY - rect.top + el.scrollTop;
 }
 
-/** Edge auto-scroll for a live pointer gesture: while the pointer sits in the outline's
+/** Edge auto-scroll for a live pointer gesture: while the pointer sits in the scroller's
  * top/bottom band, scroll it and re-run the caller's projection (the pointer hasn't
- * moved, but the content under it has). Returns the stopper. */
+ * moved, but the content under it has). The scroller is `el` — the focus pane's for its
+ * handle (Phase 11.6) — or, by default, the outline's: `env.scrollEl` read at EVERY tick, so a
+ * drag follows an OutlineView remount's republished scroller (never a captured copy). Its bands
+ * are measured against the scroller's box, also per tick (Phase 12.2 clamps the bottom one under
+ * the soft keyboard). Returns the stopper. */
 export function startEdgeAutoScroll(
   getClientY: () => number,
   onScroll: () => void,
+  scroller?: HTMLElement | null,
 ): () => void {
   const id = window.setInterval(() => {
-    const el = env.scrollEl;
+    const el = scroller ?? env.scrollEl;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const y = getClientY();
@@ -92,7 +98,13 @@ function buildCandidates(subtree: Set<string>): DropCandidate[] {
  * drill, checkbox → toggle complete); moving past a threshold becomes a DRAG driving the
  * drop projection. Dragging a member of the live multi-selection drags the BLOCK. Escape
  * and a pointercancel abort a drag (nothing commits, and a cancelled still press does
- * nothing either). */
+ * nothing either).
+ *
+ * A finger's long-press enters the same machine already LIFTED (`armGlyphHeld`, Phase 11.2): the
+ * touch arena claimed the press at 500 ms, so it starts from the finger's position AT THE CLAIM,
+ * its lift cue (the desktop's own drag visuals) comes in the claim's frame, and a lift released
+ * where it was picked up is "put back" — nothing happens, never the still click's drill or
+ * toggle. */
 
 let abortGlyph: (() => void) | null = null;
 const glyphMark = new PressMark();
@@ -104,12 +116,16 @@ function armGlyph(
   nodeId: string,
   depth: number,
   kind: NodeKind,
-) {
+  held: { claim: TouchClaim } | null = null,
+): () => void {
   // A live press here is stale (its release was lost): drop it, commit nothing. Then the one
   // live-press slot: a live session of any OTHER gesture is aborted too (Phase 11.0).
   abortGlyph?.();
   const releaseSlot = claimLivePress(() => abort());
   let dragging = false;
+  /** A held press moved more than DRAG_THRESHOLD from the claim point (sticky): only then is its
+   * release a drop. */
+  let movedPastThreshold = false;
   let lastClientX = startClientX;
   let lastClientY = startClientY;
   let stopAutoScroll: (() => void) | null = null;
@@ -137,6 +153,7 @@ function armGlyph(
         subtree,
         block,
         ghost,
+        held ? { touch: true } : undefined,
       );
     stopAutoScroll = startEdgeAutoScroll(() => lastClientY, reproject);
   };
@@ -160,6 +177,13 @@ function armGlyph(
   const onMove = (ev: MouseEvent) => {
     lastClientX = ev.clientX;
     lastClientY = ev.clientY;
+    if (held) {
+      // Lifted already: a move only records until the claim's frame has begun the drag (the
+      // frame projects from the latest point), and then reprojects.
+      if (Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY) > DRAG_THRESHOLD) movedPastThreshold = true;
+      if (dragging) reproject();
+      return;
+    }
     if (!dragging) {
       const dist = Math.hypot(
         ev.clientX - startClientX,
@@ -177,6 +201,8 @@ function armGlyph(
     stopAutoScroll?.();
     if (abortGlyph === abort) abortGlyph = null;
     releaseSlot();
+    // Whatever ended the session, a claim's frame still pending is dropped (D11.22).
+    held?.claim.end();
   };
 
   /** Escape, a pointercancel, or a new press while this one is still live: put the outline
@@ -187,7 +213,8 @@ function armGlyph(
   };
 
   const onKey = (ev: KeyboardEvent) => {
-    if (ev.key === "Escape" && dragging) {
+    // A held press takes Escape before its frame too (D11.22): it is lifted from the claim on.
+    if (ev.key === "Escape" && (dragging || held)) {
       ev.preventDefault();
       ev.stopPropagation();
       abort();
@@ -196,6 +223,12 @@ function armGlyph(
 
   const onUp = () => {
     cleanup();
+    if (held && (!dragging || !movedPastThreshold)) {
+      // Put back (Q4): released where it was picked up — or before its frame lifted it at all —
+      // so nothing happens: no drop, no drill, no toggle.
+      if (dragging) useDrag.getState().reset();
+      return;
+    }
     if (!dragging) {
       // A still click: bullet/prompt → drill in; checkbox → toggle complete.
       if (kind === "checkbox") void toggleCompleted(nodeId);
@@ -227,6 +260,30 @@ function armGlyph(
   endPress = trackPress(src, { move: onMove, up: onUp, cancel: abort });
   window.addEventListener("keydown", onKey, true);
   abortGlyph = abort;
+  if (held) {
+    // The lift cue, in the claim's frame and only while its press is still live (D11.21, D11.22):
+    // a running animation ended (the projection reads un-animated frames — touch gets no glyph
+    // mousedown, where a mouse ends it), the desktop's own drag visuals (the subtree dimmed, the
+    // ghost), the drop marker at once at the row's own place, then the claim told it lifted.
+    held.claim.afterFrame(() => {
+      if (isAnimating()) endAnimNow();
+      beginDrag();
+      reproject();
+      held.claim.lifted();
+    });
+  }
+  return abort;
+}
+
+/** A glyph LIFTED by a finger's long-press (Phase 11.2): the same machine as `armGlyph`, entered
+ * already dragging. Called from the touch arena's `lift` recognizer in its claim's timer task,
+ * finger down: this task only installs the session (its `trackPress` on the claim's touch source,
+ * the Escape listener, the live-press slot); the lift cue runs in `claim.afterFrame`. `at` is the
+ * finger's position at the claim, so the slop it drifted during the hold never becomes a depth
+ * change. Returns the session's abort (the arena runs it on a second finger, a pinch or the slot;
+ * Escape, a pointercancel, a lost capture and the orphan rule reach it too). */
+export function armGlyphHeld(claim: TouchClaim, at: TouchPoint, nodeId: string, depth: number, kind: NodeKind): () => void {
+  return armGlyph(claim.source, at.x, at.y, nodeId, depth, kind, { claim });
 }
 
 /** The glyph's pointerdown: a MOUSE arms the machine here. Records and listens only — it

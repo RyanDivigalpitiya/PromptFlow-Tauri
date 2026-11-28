@@ -158,11 +158,15 @@ export function trackPress(source: PressSource, h: PressHandlers): () => void {
   };
   /** Under explicit capture, losing it is the press taken away (D11.4) — heard only when the
    * capture was really taken: under implicit capture a re-render that detaches the pressed node
-   * fires lostpointercapture too, and cancelling on that would kill a live drag. At a normal end
-   * the pointerup is handled first and removes this listener, so the lostpointercapture that
-   * follows it is never heard. */
+   * fires lostpointercapture too, and cancelling on that would kill a live drag. And only the HOST
+   * losing it: taking capture moves a touch's implicit capture off the pressed node, which gets a
+   * lostpointercapture of its own for the same pointer at the next pointer event — measured in the
+   * iPad simulator (Phase 11 C5): a finger that moved inside the slop before its lift (so WebKit had
+   * already made the glyph's implicit capture active) had its lift cancelled at its first move
+   * after the claim, when the still hold's did not. At a normal end the pointerup is handled first
+   * and removes this listener, so the lostpointercapture that follows it is never heard. */
   const onLostCapture = (ev: Event) => {
-    if (!live || !mine(ev)) return;
+    if (!live || !mine(ev) || ev.target !== captured) return;
     end();
     h.cancel();
   };

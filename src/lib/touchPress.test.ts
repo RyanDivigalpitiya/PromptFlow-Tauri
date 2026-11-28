@@ -352,6 +352,42 @@ describe("the orphan rule", () => {
   });
 });
 
+describe("the overflow lock (D11.3, built by C5 on its rule's evidence)", () => {
+  const ends: [string, (node: Element, T: Arena) => void][] = [
+    ["the up", (node) => finger.up(node, 7, 100, 100)],
+    ["a pointercancel", (node) => finger.pointer("pointercancel", node, 7, 100, 100)],
+    ["a second finger", (node) => finger.pointer("pointerdown", node, 8, 300, 300)],
+    ["the orphan rule (a touchend with no pointerup)", (node) => finger.touch("touchend", node, 7, 100, 100)],
+    ["the session's own end (Escape, say)", (_node, T) => T.cancelLiveTouch("escape")],
+  ];
+  for (const [name, end] of ends) {
+    it(`the host carries touch-held from the claim's task — not before — and loses it at ${name}`, async () => {
+      const { T, P } = await fresh();
+      const log: string[] = [];
+      const { r } = holdRec(P, log);
+      const { h, node } = host(T, () => [r]);
+      finger.down(node);
+      vi.advanceTimersByTime(499);
+      expect(h.classList.contains(T.TOUCH_HELD)).toBe(false);
+      vi.advanceTimersByTime(1);
+      // In the claim's task itself: no frame flushed yet.
+      expect(h.classList.contains(T.TOUCH_HELD)).toBe(true);
+      end(node, T);
+      vi.advanceTimersByTime(1);
+      expect(h.classList.contains(T.TOUCH_HELD)).toBe(false);
+    });
+  }
+
+  it("an unclaimed press (a tap, a scroll) never holds it", async () => {
+    const { T } = await fresh();
+    const { h, node } = host(T, () => [{ name: "none", hold: () => null }]);
+    finger.down(node);
+    vi.advanceTimersByTime(600);
+    expect(h.classList.contains(T.TOUCH_HELD)).toBe(false);
+    finger.up(node, 7, 100, 100);
+  });
+});
+
 describe("finger mode's book (Phase 11.1, D11.6)", () => {
   // The node's touchend / touchcancel tells the platform the finger is off the glass — even at a
   // node that has left the document, where the press's pointerup reaches no window listener.

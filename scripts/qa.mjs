@@ -9320,7 +9320,8 @@ const touch = await (async () => {
    * was lost), `compat` (mousedown, mouseup, click at the NODE at the touch's last point — `always`,
    * or `ifNotPrevented`: only if the touchend was not prevented), `key` (a real key press),
    * `freeze` / `thaw` (the frame hold, so a step can land between a claim's timer task and its
-   * frame). Touch events always go to the NODE, even detached; pointer events go to a capture host
+   * frame), `eval` (page code at that moment: a second finger, a store delta, a stray event). Touch
+   * events always go to the NODE, even detached; pointer events go to a capture host
    * that holds the pointer (never in qa: a synthetic id throws), else to the node while it is
    * connected, else (`route: "live"`) to `elementFromPoint` or `<html>`, or (`route: "origin"`) to
    * the node anyway — and after each one the window's counter must have seen it, or this throws
@@ -9414,6 +9415,9 @@ const touch = await (async () => {
           }
           case "freeze":
             window.__PF_QA_RAF(false);
+            break;
+          case "eval":
+            new Function(s.fn)();
             break;
           case "thaw":
             window.__PF_QA_RAF(true);
@@ -10504,6 +10508,360 @@ const touch = await (async () => {
   const t12 = await fingerHold(tp, t9Text.x, t9Text.y, [{ t: 300, do: "cancel" }, { t: 700, do: "probe", probe: { menu: MENU } }, { t: 750, do: "up" }]);
   await closeMenu(tp);
   checks.push(["touch T12: a hold whose pointer iOS cancels at 300 ms opens no menu", t12.probes[700].menu === false]);
+
+  // ---- 11.2: reorder by long-press on the glyph (C5) ------------------------------------------------
+  // A finger held 500 ms on a glyph LIFTS it (the arena's `lift` recognizer → `armGlyphHeld`): the
+  // desktop's own drag visuals in the claim's frame (a running animation ended first), the ghost
+  // above-right of the finger, the drop marker at once; a lift released where it was picked up is
+  // put back (nothing happens); a moved one drops exactly as a mouse drag does. The grabbed row stays
+  // mounted however far the edge auto-scroll carries it.
+  const LONG2 = Array.from({ length: 80 }, (_, i) => node(`r${i}`, null, i * 1024, `Row ${String(i).padStart(2, "0")}`, "bulletPoint"));
+  const lp2 = await touchPage({ rev: 1, nodes: LONG2, canUndo: false, canRedo: false });
+  await traceHook(lp2);
+  const STATE = {
+    ghost: `!!document.querySelector(".drag-ghost")`,
+    marker: `!!document.querySelector(".drop-marker")`,
+    dimmed: `document.querySelectorAll('.node-row[style*="opacity: 0.35"]').length`,
+    animating: `!!document.querySelector(".rows-animating")`,
+  };
+  const glyphAt = (pg, id) => centreOf(pg, `${rowSel(id)} .glyph-slot`);
+  const moves = (cs) => cs.filter((c) => c.cmd === "move_node_to" || c.cmd === "move_block_to");
+  const dragState = (pg) => pg.evaluate(async () => { const d = (await window.__PF_APP_IMPORT("/src/state/drag.ts")).useDrag.getState(); return { nodeId: d.nodeId, subtree: d.subtree.size, projection: d.projection, touch: d.touch }; });
+  /** A held glyph is never the still click's: whatever drilled (a mutation's), back home — so one
+   * check's drill never moves the next one's rows — and answer what it was. */
+  const homeIfDrilled = async (pg) => {
+    const d = await wsDo(pg, "return s.drill");
+    if (d) {
+      await wsDo(pg, "s.goHome()");
+      await pg.waitForTimeout(250);
+    }
+    return d;
+  };
+
+  // No node selection carried over from the menu's checks (T9e's hold never opened the menu that
+  // clears it): a held member of a live selection drags the whole block (T22d's case).
+  await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().clear());
+  // T20 — the lift ends a running animation (slowed to 3 s, `.rows-animating` present at 450 ms,
+  // the precondition) in its frame: gone at 550; the ghost sits above-right of the finger; the
+  // grabbed row is dimmed to 0.35; a drop marker shows at once — the frame's own `reproject()`: the
+  // glyph (n1a) sits OUTSIDE the scroller's 44 px edge bands, where the edge auto-scroll's tick
+  // would project too.
+  await unfocus(tp);
+  await slow(tp, true);
+  const t20G = await glyphAt(tp, "n1a");
+  const t20Band = await tp.evaluate(() => document.querySelector(".outline-scroll").getBoundingClientRect().top + 44);
+  await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/controller.ts")).toggleCollapse("n3"));
+  const t20 = await fingerHold(tp, t20G.x, t20G.y, [
+    { t: 450, do: "probe", probe: STATE },
+    { t: 550, do: "probe", probe: { ...STATE, ghostBox: `(() => { const g = document.querySelector(".drag-ghost"); if (!g) return null; const r = g.getBoundingClientRect(); return { left: r.left, bottom: r.bottom }; })()`, rowOpacity: `getComputedStyle(document.querySelector('.node-row[data-node-id="n1a"]')).opacity` } },
+    { t: 900, do: "up" },
+  ]);
+  await tp.waitForTimeout(200);
+  const t20Drill = await homeIfDrilled(tp);
+  await slow(tp, false);
+  await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/controller.ts")).toggleCollapse("n3"));
+  await tp.waitForTimeout(800);
+  log.t20 = { t20G, t20Band, probes: t20.probes, trace: t20.trace, t20Drill };
+  const p550 = t20.probes[550];
+  checks.push(["touch T20: a glyph lifted while a (slowed) collapse animation runs ends it in the claim's frame — .rows-animating at 450 ms, gone at 550", t20.probes[450].animating === true && t20.probes[450].ghost === false && p550.animating === false]);
+  checks.push(["touch T20: …the ghost above-right of the finger (its bottom ≤ y − 8, its left right of x), the grabbed row at opacity 0.35, a drop marker at once", p550.ghost && !!p550.ghostBox && p550.ghostBox.bottom <= t20G.y - 8 && p550.ghostBox.left > t20G.x && p550.rowOpacity === "0.35" && p550.marker === true && t20G.y > t20Band + 4 && t20Drill === null]);
+
+  // T20b — a lift whose press ends between the claim's timer task and its frame (frames held at 450,
+  // the end at 560, released at 600) — by its up, a pointercancel, or Escape — never lifts: at 700
+  // and 1200 ms no ghost, no dimmed row, no marker, the drag store empty, no edge-scroll interval
+  // left running (the glyph sits in the bottom 44 px band), the scroller still; nothing sent; a late
+  // trace; and afterwards a mouse-path drag on another glyph moves it (nothing stranded).
+  const t20bTarget = await lp2.evaluate(() => {
+    const sc = document.querySelector(".outline-scroll").getBoundingClientRect();
+    for (const g of document.querySelectorAll(".glyph-slot")) {
+      const r = g.getBoundingClientRect();
+      const y = r.top + r.height / 2;
+      if (y > sc.bottom - 40 && y < sc.bottom - 6) return { x: r.left + r.width / 2, y, id: g.closest(".node-row").dataset.nodeId, bottom: sc.bottom };
+    }
+    return null;
+  });
+  const t20bCase = async (name, end) => {
+    await lp2.waitForTimeout(500);
+    const n = await callCount(lp2);
+    const iv0 = await lp2.evaluate(() => window.__PF_QA_INTERVALS());
+    const PROBE = { ...STATE, intervals: `window.__PF_QA_INTERVALS()`, top: `document.querySelector(".outline-scroll").scrollTop`, drag: `null` };
+    const h = await fingerHold(lp2, t20bTarget.x, t20bTarget.y, [{ t: 450, do: "freeze" }, ...end, { t: 600, do: "thaw" }, { t: 700, do: "probe", probe: PROBE }, { t: 1200, do: "probe", probe: PROBE }]);
+    const d = await dragState(lp2);
+    const done = await doneSince21(lp2, n);
+    const p = [h.probes[700], h.probes[1200]];
+    // No drill either (a hold is never the still click's), and back home if one happened.
+    const drill = await wsDo(lp2, "return s.drill");
+    if (drill) await wsDo(lp2, "s.goHome()");
+    return { name, iv0, p, d, done, drill, late: h.trace.some((r) => r.claim === "late"), ok: p.every((x) => !x.ghost && !x.marker && x.dimmed === 0 && x.intervals === iv0) && p[0].top === p[1].top && d.nodeId === null && d.subtree === 0 && done.length === 0 && drill === null };
+  };
+  const t20b = t20bTarget
+    ? [
+        await t20bCase("up", [{ t: 560, do: "up" }]),
+        await t20bCase("cancel", [{ t: 560, do: "cancel" }, { t: 1300, do: "up" }]),
+        await t20bCase("escape", [{ t: 560, do: "key", key: "Escape" }, { t: 1300, do: "up" }]),
+      ]
+    : [];
+  await lp2.waitForTimeout(500);
+  const t20bAfterN = await callCount(lp2);
+  const t20bOther = await glyphAt(lp2, "r2");
+  if (t20bOther) await compatPress(lp2, t20bOther.x, t20bOther.y, [[t20bOther.x, t20bOther.y + 20], [t20bOther.x, t20bOther.y + 60], [t20bOther.x, t20bOther.y + 80]]);
+  await lp2.waitForTimeout(250);
+  const t20bAfter = moves(await doneSince21(lp2, t20bAfterN));
+  log.t20b = { t20bTarget, t20b, t20bAfter };
+  checks.push(["touch T20b: a lift whose press ends (up, pointercancel, or Escape) before its claim's frame never lifts: no ghost, dim or marker, the drag store empty, no edge-scroll interval left, the scroller still, nothing sent, no drill, a late trace", !!t20bTarget && t20b.length === 3 && t20b.every((c) => c.ok && c.late)]);
+  checks.push(["touch T20b: …and nothing is stranded: a mouse-path drag on another glyph afterwards moves it (one move_node_to)", t20bAfter.length === 1 && t20bAfter[0].args.node === "r2"]);
+
+  // T21 — before the claim a finger's touchmove is never prevented (a 3 px move at 200 ms); after it,
+  // it is (650 ms). Released within 4 px of the claim point: put back, nothing sent.
+  await unfocus(tp);
+  const t21G = await glyphAt(tp, "n4");
+  let n0c5 = await callCount(tp);
+  const t21 = await fingerHold(tp, t21G.x, t21G.y, [{ t: 200, do: "move", x: t21G.x, y: t21G.y + 3 }, { t: 650, do: "move", x: t21G.x, y: t21G.y + 5 }, { t: 720, do: "up" }]);
+  await tp.waitForTimeout(200);
+  const t21Done = await doneSince21(tp, n0c5);
+  const t21Drill = await homeIfDrilled(tp);
+  checks.push(["touch T21: a 3 px move at 200 ms (before the claim) is not prevented; one at 650 ms (after it) is; released within 4 px of the claim point, nothing is sent", t21.flags.moves.length === 2 && t21.flags.moves[0].prevented === false && t21.flags.moves[1].prevented === true && t21Done.length === 0 && t21Drill === null]);
+
+  // T22 — (a) a held glyph moved two rows up and released commits ONE move_node_to, to where the
+  // marker said; (b) a 3 px move instead puts it back: nothing sent, no drill, no toggle, ghost gone;
+  // (c) a right drift of SLOP_PX − 1 at 300 ms (inside the slop) does not count toward the depth: the
+  // drop measures from the CLAIM point, so 12 px right of the pointerdown is 7 px right of the claim
+  // and lands at the SAME depth (from the pointerdown it would round one level deeper).
+  const slopPx = await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/lib/touchPress.ts")).SLOP_PX);
+  const t22aG = await glyphAt(tp, "n4");
+  const t22aUp = await centreOf(tp, `${rowSel("n3b")} .glyph-slot`);
+  n0c5 = await callCount(tp);
+  const t22a = await fingerHold(tp, t22aG.x, t22aG.y, [
+    { t: 600, do: "move", x: t22aG.x, y: (t22aG.y + t22aUp.y) / 2 },
+    { t: 650, do: "move", x: t22aG.x, y: t22aUp.y },
+    { t: 700, do: "probe", probe: { proj: `(async () => { const d = (await window.__PF_APP_IMPORT("/src/state/drag.ts")).useDrag.getState(); return d.projection; })()` } },
+    { t: 720, do: "up" },
+  ]);
+  await tp.waitForTimeout(250);
+  const t22aDone = moves(await doneSince21(tp, n0c5));
+  n0c5 = await callCount(tp);
+  const drill22 = await wsDo(tp, "return s.drill");
+  const t22b = await fingerHold(tp, t22aG.x, t22aG.y, [{ t: 600, do: "move", x: t22aG.x, y: t22aG.y + 3 }, { t: 650, do: "up" }, { t: 800, do: "probe", probe: STATE }]);
+  const t22bDone = await doneSince21(tp, n0c5);
+  const t22bDrill = await homeIfDrilled(tp);
+  const t22cGeo = await tp.evaluate(() => {
+    const g = document.querySelector('.node-row[data-node-id="n1a"] .glyph-slot').getBoundingClientRect();
+    const b = document.querySelector('.node-row[data-node-id="n1b"]').getBoundingClientRect();
+    return { x: g.left + g.width / 2, y: g.top + g.height / 2, ty: b.bottom - 2 };
+  });
+  n0c5 = await callCount(tp);
+  const t22c = await fingerHold(tp, t22cGeo.x, t22cGeo.y, [
+    { t: 300, do: "move", x: t22cGeo.x + (slopPx - 1), y: t22cGeo.y },
+    { t: 650, do: "move", x: t22cGeo.x + 8, y: (t22cGeo.y + t22cGeo.ty) / 2 },
+    { t: 700, do: "move", x: t22cGeo.x + 12, y: t22cGeo.ty },
+    { t: 750, do: "probe", probe: { proj: `(async () => (await window.__PF_APP_IMPORT("/src/state/drag.ts")).useDrag.getState().projection)()` } },
+    { t: 780, do: "up" },
+  ]);
+  await tp.waitForTimeout(250);
+  const t22cDone = moves(await doneSince21(tp, n0c5));
+  log.t22 = { t22aG, t22aUp, a: { probes: t22a.probes, done: t22aDone, trace: t22a.trace }, b: { probes: t22b.probes, done: t22bDone, drill: t22bDrill }, c: { geo: t22cGeo, slopPx, probes: t22c.probes, done: t22cDone } };
+  const proj = t22a.probes[700]?.proj;
+  checks.push(["touch T22: a glyph held 600 ms, moved two rows up and released commits ONE move_node_to, where the drop marker said", t22aDone.length === 1 && t22aDone[0].cmd === "move_node_to" && t22aDone[0].args.node === "n4" && !!proj && t22aDone[0].args.newParent === proj.parentId && t22aDone[0].args.after === proj.afterId]);
+  checks.push(["touch T22: …held and moved only 3 px it is put back: nothing sent, no drill, no toggle, the ghost gone", t22bDone.length === 0 && t22bDrill === null && drill22 === null && t22b.probes[800].ghost === false]);
+  checks.push(["touch T22: …a drift inside the slop before the claim never becomes depth: 12 px right of the pointerdown (SLOP_PX − 1 of it before the claim) drops at the grabbed row's own depth", t22cDone.length === 1 && t22cDone[0].args.node === "n1a" && t22cDone[0].args.newParent === "n1" && t22cDone[0].args.after === "n1b"]);
+
+  // T22d — a held member of a two-row block selection drags the BLOCK (one move_block_to); compat
+  // events sent at its glyph anyway (a selected member's glyph, which the outside-press clear
+  // exempts) are the belt's: no drill, no toggle; the selection is still live 300 ms later, as on
+  // the Mac.
+  await unfocus(tp);
+  await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().start("n1a", "n1b"));
+  await tp.waitForTimeout(150);
+  const t22dG = await glyphAt(tp, "n1a");
+  const t22dTo = await tp.evaluate(() => { const r = document.querySelector('.node-row[data-node-id="n1d"]').getBoundingClientRect(); return r.bottom - 2; });
+  n0c5 = await callCount(tp);
+  const drill22d = await wsDo(tp, "return s.drill");
+  const t22d = await fingerHold(tp, t22dG.x, t22dG.y, [
+    { t: 600, do: "move", x: t22dG.x, y: (t22dG.y + t22dTo) / 2 },
+    { t: 650, do: "move", x: t22dG.x, y: t22dTo },
+    { t: 700, do: "up" },
+    { t: 720, do: "compat", mode: "always" },
+  ]);
+  await tp.waitForTimeout(300);
+  const t22dDone = await doneSince21(tp, n0c5);
+  const t22dSel = await selIds(tp);
+  const t22dDrill = await homeIfDrilled(tp);
+  await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().clear());
+  log.t22d = { t22dDone, t22dSel, t22dDrill, trace: t22d.trace };
+  checks.push(["touch T22d: a held member of a two-row block selection drags the block (ONE move_block_to); compat events at its glyph after the up drill nothing and toggle nothing; the selection is still live 300 ms later", t22dDone.length === 1 && t22dDone[0].cmd === "move_block_to" && drill22d === null && t22dDrill === null && t22dSel.length === 2]);
+
+  // T24 — a glyph held 600 ms still on a bullet, with compat events after its up: no drill from the
+  // hold; 450 ms later a plain finger tap on the same glyph drills once.
+  await unfocus(tp);
+  const t24G = await glyphAt(tp, "n4");
+  const t24 = await fingerHold(tp, t24G.x, t24G.y, [{ t: 600, do: "up" }, { t: 620, do: "compat", mode: "always" }]);
+  await tp.waitForTimeout(250);
+  const t24Hold = await wsDo(tp, "return s.drill");
+  await tp.waitForTimeout(450);
+  await compatPress(tp, t24G.x, t24G.y, [], true);
+  await tp.waitForTimeout(250);
+  const t24Tap = await wsDo(tp, "return s.drill");
+  if (t24Tap) await wsDo(tp, "s.goBack()");
+  await tp.waitForTimeout(250);
+  log.t24 = { t24Hold, t24Tap, touchend: t24.flags.touchend };
+  checks.push(["touch T24: a glyph held still 600 ms drills nothing (compat events after it included); a tap on it 450 ms later drills once", t24Hold === null && t24Tap === "n4"]);
+
+  // T25 — a held drag that iOS cancels (a pointercancel) commits nothing; ghost, dim and marker go.
+  const heldMove = (g, dy) => [{ t: 600, do: "move", x: g.x, y: g.y - dy / 2 }, { t: 650, do: "move", x: g.x, y: g.y - dy }];
+  n0c5 = await callCount(tp);
+  const t25 = await fingerHold(tp, t24G.x, t24G.y, [...heldMove(t24G, 40), { t: 700, do: "probe", probe: STATE }, { t: 750, do: "cancel" }, { t: 900, do: "probe", probe: STATE }, { t: 950, do: "up" }]);
+  await tp.waitForTimeout(200);
+  const t25Done = await doneSince21(tp, n0c5);
+  await homeIfDrilled(tp);
+  checks.push(["touch T25: a held drag cancelled by iOS (a pointercancel) commits nothing, and its ghost, dim and marker go", t25.probes[700].ghost === true && t25Done.length === 0 && !t25.probes[900].ghost && !t25.probes[900].marker && t25.probes[900].dimmed === 0]);
+
+  // T26 — a second finger aborts a held drag (its own press then cancelled, so its watch never lifts);
+  // iPadOS's phantom press does not; a compat mouseup (another finger's tap) neither ends nor commits
+  // it — it commits at its own finger's up.
+  const ev = (body) => ({ do: "eval", fn: body });
+  const secondFinger = `for (const t of ["pointerdown", "pointercancel"]) document.body.dispatchEvent(new PointerEvent(t, { pointerId: 8, pointerType: "touch", isPrimary: false, button: 0, buttons: t === "pointerdown" ? 1 : 0, clientX: 900, clientY: 900, bubbles: true, cancelable: true, composed: true }));`;
+  const phantom = `document.documentElement.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1, clientX: -1, clientY: -1, bubbles: true, cancelable: true, composed: true }));`;
+  const compatUp = `document.body.dispatchEvent(new MouseEvent("mouseup", { button: 0, buttons: 0, clientX: 900, clientY: 900, bubbles: true, cancelable: true, composed: true }));`;
+  const t26Run = async (fn) => {
+    n0c5 = await callCount(tp);
+    const h = await fingerHold(tp, t24G.x, t24G.y, [...heldMove(t24G, 40), { t: 700, ...ev(fn) }, { t: 750, do: "probe", probe: STATE }, { t: 800, do: "up" }]);
+    await tp.waitForTimeout(250);
+    const done = moves(await doneSince21(tp, n0c5));
+    return { probes: h.probes, done, trace: h.trace, drill: await homeIfDrilled(tp) };
+  };
+  const t26a = await t26Run(secondFinger);
+  const t26b = await t26Run(phantom);
+  const t26c = await t26Run(compatUp);
+  log.t26 = { t26a, t26b, t26c };
+  checks.push(["touch T26: a second finger's pointerdown aborts a held drag: nothing sent at the first finger's up", t26a.probes[750].ghost === false && t26a.done.length === 0]);
+  checks.push(["touch T26: …iPadOS's phantom press does not: the drag commits ONE move", t26b.probes[750].ghost === true && t26b.done.length === 1]);
+  checks.push(["touch T26: …nor does a compat mouseup (another finger's tap) end it: still live after it, ONE move at its own finger's up", t26c.probes[750].ghost === true && t26c.done.length === 1]);
+
+  // T27 — the grabbed row stays MOUNTED: a held drag parked 1.5 s in the bottom band auto-scrolls the
+  // outline, the grabbed glyph still in the document though its row is far off-screen, its touchmoves
+  // prevented; moved up two rows and released it commits ONE move — with every pointer event routed
+  // to the touch's own node, as WebKit routes them, and every one of them seen by the window.
+  await lp2.evaluate(() => (document.querySelector(".outline-scroll").scrollTop = 0));
+  await lp2.waitForTimeout(300);
+  const t27G = (await glyphAt(lp2, "r3")) ?? { x: -100, y: -100 };
+  const t27Band = await lp2.evaluate(() => { const r = document.querySelector(".outline-scroll").getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; });
+  const top0 = await lp2.evaluate(() => document.querySelector(".outline-scroll").scrollTop);
+  let t27 = null;
+  let t27Err = null;
+  n0c5 = await callCount(lp2);
+  try {
+    t27 = await fingerHold(
+      lp2,
+      t27G.x,
+      t27G.y,
+      [
+        { t: 600, do: "move", x: t27G.x, y: (t27G.y + t27Band.bottom - 20) / 2 },
+        { t: 650, do: "move", x: t27G.x, y: t27Band.bottom - 20 },
+        { t: 2150, do: "probe", probe: { top: `document.querySelector(".outline-scroll").scrollTop`, connected: `window.__PF_QA_FH.node.isConnected`, offscreen: `window.__PF_QA_FH.node.getBoundingClientRect().bottom < document.querySelector(".outline-scroll").getBoundingClientRect().top` } },
+        { t: 2200, do: "move", x: t27G.x, y: t27Band.bottom - 70 },
+        { t: 2250, do: "up" },
+      ],
+      { route: "origin" },
+    );
+  } catch (e) {
+    t27Err = String(e);
+  }
+  await lp2.waitForTimeout(250);
+  const t27Done = moves(await doneSince21(lp2, n0c5));
+  log.t27 = { t27G, t27Band, top0, probes: t27?.probes, moves: t27?.flags.moves, t27Err, t27Done };
+  const p27 = t27?.probes[2150];
+  checks.push(["touch T27: a held drag parked 1.5 s in the bottom band auto-scrolls the outline, and the grabbed glyph stays in the document with its row far off-screen (kept mounted)", !t27Err && !!p27 && p27.top > top0 + 200 && p27.connected === true && p27.offscreen === true]);
+  checks.push(["touch T27: …its touchmoves are prevented, every pointer event routed to the touch's node reached the window, and the up commits ONE move", !t27Err && t27.flags.moves.length === 3 && t27.flags.moves.every((m) => m.prevented) && t27Done.length === 1 && t27Done[0].args.node === "r3"]);
+
+  // T27b — the ORPHAN: a held drag whose grabbed node the store deletes (the row unmounts); a move
+  // (the touchmove at the detached node still prevented — the node binding); then its touchend with
+  // NO pointerup (lost with the node): at the next task the session is aborted (an `orphan` trace),
+  // ghost and dim gone, nothing sent, and a mouse glyph press then arms normally (the slot is free).
+  await lp2.evaluate(() => (document.querySelector(".outline-scroll").scrollTop = 0));
+  await lp2.waitForTimeout(300);
+  const t27bG = (await glyphAt(lp2, "r5")) ?? { x: -100, y: -100 };
+  const t27bRec = await lp2.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/mirror.ts")).mirror.get("r5"));
+  n0c5 = await callCount(lp2);
+  const t27b = await fingerHold(lp2, t27bG.x, t27bG.y, [
+    { t: 600, do: "move", x: t27bG.x, y: t27bG.y + 30 },
+    { t: 650, do: "probe", probe: STATE },
+    { t: 700, ...ev(`window.__PF_QA_DELTA([{ type: "delete", id: "r5" }]);`) },
+    { t: 800, do: "move", x: t27bG.x, y: t27bG.y + 40 },
+    { t: 850, do: "probe", probe: { connected: `window.__PF_QA_FH.node.isConnected` } },
+    { t: 900, do: "touchend" },
+    { t: 1000, do: "probe", probe: STATE },
+  ]);
+  const t27bDone = await doneSince21(lp2, n0c5);
+  const t27bG2 = await glyphAt(lp2, "r8");
+  let t27bMouse = -1;
+  if (t27bG2) {
+    await lp2.mouse.move(t27bG2.x, t27bG2.y);
+    await lp2.mouse.down();
+    await lp2.mouse.move(t27bG2.x, t27bG2.y + 30, { steps: 5 });
+    await lp2.waitForTimeout(80);
+    t27bMouse = await ghosts(lp2);
+  }
+  await lp2.keyboard.press("Escape");
+  await lp2.mouse.up();
+  await lp2.waitForTimeout(150);
+  await lp2.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), t27bRec);
+  await lp2.waitForTimeout(200);
+  log.t27b = { probes: t27b.probes, flags: t27b.flags, trace: t27b.trace, t27bDone, t27bMouse };
+  checks.push(["touch T27b: a held drag whose node the store deletes keeps its touchmoves prevented at the detached node; its touchend with no pointerup aborts it at the next task (an orphan trace): ghost and dim gone, nothing sent", t27b.probes[650].ghost === true && t27b.probes[850].connected === false && t27b.flags.moves[1]?.prevented === true && t27b.trace.some((r) => r.claim === "orphan") && t27b.probes[1000].ghost === false && t27b.probes[1000].dimmed === 0 && t27bDone.length === 0]);
+  checks.push(["touch T27b: …and a mouse glyph drag afterwards arms normally (the live-press slot is free)", t27bMouse === 1]);
+
+  // T28 — Escape (a hardware key) aborts a held drag: nothing sent.
+  await unfocus(tp);
+  n0c5 = await callCount(tp);
+  const t28 = await fingerHold(tp, t24G.x, t24G.y, [...heldMove(t24G, 40), { t: 700, do: "key", key: "Escape" }, { t: 750, do: "probe", probe: STATE }, { t: 800, do: "up" }]);
+  await tp.waitForTimeout(200);
+  const t28Done = await doneSince21(tp, n0c5);
+  await homeIfDrilled(tp);
+  checks.push(["touch T28: Escape aborts a held drag: its ghost goes and nothing is sent", t28.probes[750].ghost === false && t28Done.length === 0]);
+
+  // T30 — a synthetic pointer's capture throws, so the session runs uncaptured: a lostpointercapture
+  // for its id is then NOT a cancel (one is wired only under a capture really taken — the captured
+  // case is pointerSession.test's): one move committed at the up.
+  n0c5 = await callCount(tp);
+  const t30 = await fingerHold(tp, t24G.x, t24G.y, [...heldMove(t24G, 40), { t: 700, ...ev(`document.dispatchEvent(new PointerEvent("lostpointercapture", { pointerId: 7, pointerType: "touch", bubbles: true, composed: true }));`) }, { t: 750, do: "probe", probe: STATE }, { t: 800, do: "up" }]);
+  await tp.waitForTimeout(250);
+  const t30Done = moves(await doneSince21(tp, n0c5));
+  await homeIfDrilled(tp);
+  checks.push(["touch T30: an uncaptured held drag ignores a lostpointercapture for its pointer: still live, ONE move committed at the up", t30.probes[750].ghost === true && t30Done.length === 1]);
+
+  // T31 (the outline's half) — the overflow lock, built by C5 on its rule's evidence (D11.3: in the
+  // iPad simulator 3 of 5 "fast" lifts got a touch pointercancel after their claim without it):
+  // `.outline-scroll` carries `touch-held` from the claim's TASK (read synchronously with the frames
+  // held, before the claim's frame) to the end and not before, its clientWidth unchanged, and loses
+  // it at every end — the up, a pointercancel, Escape, the orphan rule.
+  const HELD = `document.querySelector(".outline-scroll").classList.contains("touch-held")`;
+  const WIDTH = `document.querySelector(".outline-scroll").clientWidth`;
+  const t31Run = async (name, endSteps) => {
+    await tp.evaluate(() => (window.__PF_QA_T31 = null));
+    const h = await fingerHold(tp, t24G.x, t24G.y, [
+      { t: 430, do: "probe", probe: { held: HELD, w: WIDTH } },
+      { t: 470, do: "freeze" },
+      { t: 540, ...ev(`window.__PF_QA_T31 = ${HELD};`) },
+      { t: 560, do: "thaw" },
+      { t: 620, do: "probe", probe: { held: HELD, w: WIDTH } },
+      ...endSteps,
+      { t: 850, do: "probe", probe: { held: HELD } },
+    ]);
+    await tp.waitForTimeout(200);
+    return { name, before: h.probes[430], during: h.probes[620], after: h.probes[850], inTask: await tp.evaluate(() => window.__PF_QA_T31), drill: await homeIfDrilled(tp) };
+  };
+  n0c5 = await callCount(tp);
+  const t31 = [
+    await t31Run("up", [{ t: 700, do: "up" }]),
+    await t31Run("cancel", [{ t: 700, do: "cancel" }, { t: 760, do: "up" }]),
+    await t31Run("escape", [{ t: 700, do: "key", key: "Escape" }, { t: 760, do: "up" }]),
+    await t31Run("orphan", [{ t: 700, do: "touchend" }]),
+  ];
+  const t31Done = await doneSince21(tp, n0c5);
+  log.t31 = { t31, t31Done };
+  checks.push(["touch T31: the overflow lock — .outline-scroll has touch-held from the claim's task (before its frame), not before the claim, with its clientWidth unchanged", t31.every((r) => r.before.held === false && r.inTask === true && r.during.held === true && r.during.w === r.before.w)]);
+  checks.push(["touch T31: …and loses it at every end: the up, a pointercancel, Escape, the orphan rule (nothing sent)", t31.every((r) => r.after.held === false) && t31Done.length === 0]);
+  await lp2.close();
 
   log.guards = { t6: { t6Fp, t6D, t6DFocused }, t23, t76, td1: { flags: td1.hold.flags, menus: td1.menus }, td2: td2.hold.flags, td3: { td3Before, td3After }, t13D, t14D, t43: { t43Fp, t43Xp }, t44: { t44Fp, t44Xp }, t45: { t45Fp, t45Xp } };
 

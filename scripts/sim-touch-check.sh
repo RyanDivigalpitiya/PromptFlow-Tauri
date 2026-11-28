@@ -54,7 +54,7 @@
 set -euo pipefail
 
 # The groups that gate this commit's verdict (design-p11 §9): each feature commit adds its own.
-GATING=(launch harness first-tap folio row-menu)
+GATING=(launch harness first-tap folio row-menu reorder)
 ALL_GROUPS=(launch harness pan-threshold two-finger first-tap row-menu reorder cells scroll zoom swipe pane haptic folio)
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -737,7 +737,11 @@ g_reorder() {
   if [ "$jit_claimed" = 0 ]; then
     record "the lock's rule (D11.3): no jittered or fast run was claimed — the rule cannot be judged on this build"
   else
-    record "the lock's rule (D11.3): $jit_post of the $jit_claimed claimed jittered or fast runs got a touch pointercancel after the claim — $([ "$jit_post" = 0 ] && echo 'the outline lock is not called for' || echo 'BUILD the outline lock (.touch-held) and re-run this group with it')"
+    if [ "$(jq -r '.touch.touchHeld.outline // "none"' "$BASE/lift1.json")" = true ]; then
+      record "the lock's rule (D11.3): the outline lock is BUILT (C5: 3 of 5 fast runs got a pointercancel after the claim without it) and held mid-drag in this run; $jit_post of the $jit_claimed claimed jittered or fast runs got a touch pointercancel after the claim with it"
+    else
+      record "the lock's rule (D11.3): $jit_post of the $jit_claimed claimed jittered or fast runs got a touch pointercancel after the claim — $([ "$jit_post" = 0 ] && echo 'the outline lock is not called for' || echo 'BUILD the outline lock (.touch-held) and re-run this group with it')"
+    fi
   fi
   # park: lifted in the top third, held in the bottom band 3 s (far past 14 rows of overscan).
   home; settle

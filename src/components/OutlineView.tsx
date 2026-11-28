@@ -40,7 +40,7 @@ import { useSettings } from "../state/settings";
 import { useWindowState } from "../state/windowState";
 import { caps } from "../lib/platform";
 import { installTouchHost } from "../lib/touchPress";
-import { outlineTouchDown } from "../state/touchOutline";
+import { outlineTouchDown, withKept } from "../state/touchOutline";
 import { AddChildRow, NodeRow } from "./NodeRow";
 
 /** Drop marker + floating ghost while a drag is live. Only this component re-renders
@@ -51,6 +51,7 @@ function DragOverlay({ fontSize }: { fontSize: number }) {
   const pointerX = useDrag((s) => s.pointerX);
   const pointerY = useDrag((s) => s.pointerY);
   const ghostText = useDrag((s) => s.ghostText);
+  const touch = useDrag((s) => s.touch);
   if (!nodeId) return null;
   const isChildDrop = projection && projection.afterId === null && projection.parentId !== null;
   const ballX = projection
@@ -69,7 +70,12 @@ function DragOverlay({ fontSize }: { fontSize: number }) {
           />
         </div>
       )}
-      <div className="drag-ghost" style={{ left: pointerX + 14, top: pointerY + 12 }}>
+      {/* A finger's lift (Phase 11.2) puts the ghost above-right of the finger (its bottom edge 16 px
+          above it, `.drag-ghost.touch`), not under the fingertip; the desktop's is unchanged. */}
+      <div
+        className={"drag-ghost" + (touch ? " touch" : "")}
+        style={touch ? { left: pointerX + 14, top: pointerY - 16 } : { left: pointerX + 14, top: pointerY + 12 }}
+      >
         {ghostText}
       </div>
     </>
@@ -143,6 +149,17 @@ export function OutlineView() {
   const rowEstimate =
     OutlineLayout.lineHeight(fontSize) + OutlineLayout.rowVerticalPadding * 2;
 
+  // A finger's lifted row stays MOUNTED however far the edge auto-scroll carries it (Phase 11.2,
+  // D11.19): its glyph is the touch's target, so its pointer and touch events keep bubbling to
+  // `window` whatever iOS does with pointer capture. `touch` is a finger's only, so on the desktop
+  // this stays null and nothing re-renders.
+  const kept = useDrag((s) => (s.touch ? s.nodeId : null));
+  const keptIndex = useMemo(() => {
+    if (kept === null) return null;
+    const i = rows.findIndex((r) => r.kind === "node" && r.nodeId === kept);
+    return i >= 0 ? i : null;
+  }, [kept, rows]);
+
   // The natural window plus, during any animated row change, the rows that have to
   // GLIDE with the change (see `mountBand`). A row absent from the DOM when the
   // animation arms has no before-change style and can only snap to its new position, so
@@ -175,9 +192,13 @@ export function OutlineView() {
       } else {
         push(Math.min(a0, lo), Math.max(a1, hi)); // they touch — one run
       }
-      return out;
+      // A finger's grabbed row, wherever it is (D11.19): it was rendered and measured before it
+      // left the window, so keeping it costs one off-screen row and no scroll — unlike extending
+      // the window above, which the comment above forbids for never-sized rows. Unchanged while
+      // nothing is kept.
+      return withKept(out, keptIndex);
     },
-    [animTick, rows, rowEstimate],
+    [animTick, rows, rowEstimate, keptIndex],
   );
 
   const virtualizer = useVirtualizer({

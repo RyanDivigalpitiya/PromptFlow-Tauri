@@ -1,12 +1,15 @@
 import type React from "react";
 import { caps } from "../lib/platform";
 import { watchTouchPress, type TouchClaim, type TouchRecognizer } from "../lib/touchPress";
-import { dbg } from "./controller";
+import { dbg, visibleRows } from "./controller";
+import { armGlyphHeld } from "./dragGesture";
 import { openRowMenu } from "./menus";
+import { mirror } from "./mirror";
 
 /** The outline's finger gestures (Phase 11, design-p11 §4.1.3): what a finger press on
  * `.outline-scroll` may become, and the recognizers the touch arena (`lib/touchPress.ts`) asks
  * for it. A press is a TAP (today's compat path), a SCROLL (iOS's), or a recognizer CLAIMS it:
+ *   - a long-press on a glyph (or a prompt's bar) LIFTS it for reorder (`lift`, 11.2);
  *   - a long-press on a row (anywhere but its glyph or an editable) opens the row's menu — the
  *     SPARC Design System's Row Actions Menu, opened at the press point (`menu`, 11.1);
  * Ownership is fixed here for Phase 12 too (D11.8): inside the LIVE editor (and on Phase 12's
@@ -74,6 +77,32 @@ function decide(p: Press, claim: TouchClaim): { kind: OutlineTouchKind; nodeId: 
   return p.decided;
 }
 
+/** Pure: the virtualizer's indexes with one KEPT index merged in — ascending, no duplicate (D11.19:
+ * a finger's grabbed row stays mounted). `keep` null leaves them as they are. */
+export function withKept(indexes: number[], keep: number | null): number[] {
+  if (keep === null || indexes.includes(keep)) return indexes;
+  const at = indexes.findIndex((i) => i > keep);
+  return at < 0 ? [...indexes, keep] : [...indexes.slice(0, at), keep, ...indexes.slice(at)];
+}
+
+/** The glyph lift (11.2): at the hold, the glyph's own press machine entered already lifted
+ * (`armGlyphHeld`) — its session installed in this task, its lift cue in the claim's frame — on the
+ * claim's touch source. The row's depth is its rendered row's; its kind the store's. */
+function liftRecognizer(p: Press): TouchRecognizer {
+  return {
+    name: "lift",
+    hold(at, claim) {
+      const d = decide(p, claim);
+      if (d.kind.hold !== "lift" || d.nodeId === null) return null;
+      const id = d.nodeId;
+      const rec = mirror.get(id);
+      const row = visibleRows().find((r) => r.kind === "node" && r.nodeId === id);
+      if (!rec || !row) return null;
+      return armGlyphHeld(claim, at, id, row.depth, rec.kind);
+    },
+  };
+}
+
 /** The long-press row menu (11.1): at the hold, the row's menu opens at the press point — Phase 2's
  * point route, its tail on the finger, `trigger: null`, the node selection cleared at the open —
  * in the claim's FRAME (the claim task stays light, D11.21), and only while the press is still live
@@ -101,5 +130,5 @@ function menuRecognizer(p: Press): TouchRecognizer {
 export function outlineTouchDown(e: React.PointerEvent): void {
   if (!caps.touchGestures || e.pointerType !== "touch") return;
   const p: Press = { host: e.currentTarget, target: e.target, decided: null };
-  watchTouchPress(e.nativeEvent, e.currentTarget, [menuRecognizer(p)]);
+  watchTouchPress(e.nativeEvent, e.currentTarget, [liftRecognizer(p), menuRecognizer(p)]);
 }

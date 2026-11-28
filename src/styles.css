@@ -2610,6 +2610,20 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* 11.2: a finger's drag ghost sits above-right of the finger (OutlineView puts its top 16 px above
+   it), never under the fingertip. */
+:root[data-platform="mobile"] .drag-ghost.touch {
+  transform: translateY(-100%);
+}
+
+/* The overflow lock (D11.3, lib/touchPress.ts `TOUCH_HELD`): while a finger's claimed press is live
+   the outline's own pan is off, so iOS cannot take a finger that moves fast right after its lift;
+   the edge auto-scroll's scrollTop writes still scroll it. The scroller's look is unchanged (iOS's
+   scrollbars overlay the content). */
+:root[data-platform="mobile"] .outline-scroll.touch-held {
+  overflow-y: hidden;
+}
+
 .pair-status {
   margin-top: 0.46em;
   color: var(--text-dim);

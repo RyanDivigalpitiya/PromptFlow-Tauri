@@ -272,15 +272,35 @@ describe("trackPress, a TOUCH source (Phase 11)", () => {
     expect(calls).toEqual(["move:pointermove:4", "up:pointerup"]);
   });
 
-  it("captures to its host at the start, and losing that capture while live is a cancel", () => {
+  it("captures to its host at the start, and the HOST losing that capture while live is a cancel", () => {
     const host = capturingHost();
+    document.body.appendChild(host);
     const { calls, h } = recorder();
     ends.push(trackPress({ pointerId: 7, touch: true, captureTo: host }, h));
     expect([...host.held]).toEqual([7]);
-    fire("lostpointercapture", { pointerId: 8 });
+    host.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 8 }));
     expect(calls).toEqual([]);
-    fire("lostpointercapture", { pointerId: 7 });
+    host.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 7 }));
     expect(calls).toEqual(["cancel"]);
+    host.remove();
+  });
+
+  // Measured in the iPad simulator (C5): a finger that moved before its claim had made the pressed
+  // glyph's implicit capture active, and taking capture to the host fired lostpointercapture AT THE
+  // GLYPH for the same pointer at its next move — which cancelled the lift.
+  it("…but the pressed node losing its implicit capture to the host is not a cancel (another element's lostpointercapture for the same pointer)", () => {
+    const host = capturingHost();
+    const glyph = document.createElement("span");
+    host.appendChild(glyph);
+    document.body.appendChild(host);
+    const { calls, h } = recorder();
+    ends.push(trackPress({ pointerId: 7, touch: true, captureTo: host }, h));
+    glyph.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 7 }));
+    fire("lostpointercapture", { pointerId: 7 });
+    fire("pointermove", { pointerId: 7, clientX: 9, button: -1, buttons: 1 });
+    fire("pointerup", { pointerId: 7, buttons: 0 });
+    expect(calls).toEqual(["move:pointermove:9", "up:pointerup"]);
+    host.remove();
   });
 
   it("…but after its pointerup a lostpointercapture is never heard", () => {
@@ -382,6 +402,8 @@ describe("trackPress leaves no listener behind", () => {
     return { left, restore };
   }
 
+  // In the document, so its lostpointercapture bubbles to the session's window listener.
+  const lostHost = document.body.appendChild(capturingHost());
   const endings: [string, PressSource, () => void][] = [
     ["a pointer press ended by its pointerup", { pointerId: 1 }, () => fire("pointerup", { pointerId: 1 })],
     ["a pointer press ended by a chord release", { pointerId: 1 }, () => fire("pointermove", { pointerId: 1, button: 0, buttons: 4 })],
@@ -393,7 +415,7 @@ describe("trackPress leaves no listener behind", () => {
     ["a touch press ended by its pointerup", { pointerId: 7, touch: true }, () => fire("pointerup", { pointerId: 7 })],
     ["a touch press ended by a pointercancel", { pointerId: 7, touch: true }, () => fire("pointercancel", { pointerId: 7 })],
     ["a captured touch press ended by its pointerup", { pointerId: 7, touch: true, captureTo: capturingHost() }, () => fire("pointerup", { pointerId: 7 })],
-    ["a captured touch press ended by losing its capture", { pointerId: 7, touch: true, captureTo: capturingHost() }, () => fire("lostpointercapture", { pointerId: 7 })],
+    ["a captured touch press ended by its host losing its capture", { pointerId: 7, touch: true, captureTo: lostHost }, () => lostHost.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 7 }))],
     ["a captured touch press ended by end()", { pointerId: 7, touch: true, captureTo: capturingHost() }, () => {}],
   ];
   for (const [name, source, finish] of endings) {

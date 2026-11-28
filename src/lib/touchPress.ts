@@ -19,8 +19,9 @@ import { claimLivePress, slotClaims, type PressSource } from "./pointerSession";
  *   - Before a claim nothing is prevented: a press that moves past `SLOP_PX`, or that iOS takes
  *     for a pan (`pointercancel`), is a scroll, and the arena lets go.
  *   - The claim is LIGHT: its timer task only flips the claim, installs the session's listeners
- *     (capture included, through the source) and arms the belt; everything visible runs in
- *     `claim.afterFrame`, and only while the press is still live when the frame comes (D11.22).
+ *     (capture included, through the source), holds the host's scroll (the overflow lock) and arms
+ *     the belt; everything visible runs in `claim.afterFrame`, and only while the press is still
+ *     live when the frame comes (D11.22).
  *   - One press at a time: a second non-phantom pointerdown or a `gesturestart` cancels a live
  *     touch press, and every claim takes the one live-press slot (`claimLivePress`).
  *   - A Pencil is not a finger: only `pointerType === "touch"` is watched.
@@ -219,6 +220,7 @@ class ClaimImpl implements TouchClaim {
     if (!this.alive) return;
     this.alive = false;
     this.deadReason = reason;
+    releaseHost(this.press);
   }
   afterFrame(fn: () => void) {
     requestAnimationFrame(() => {
@@ -408,6 +410,7 @@ function tryClaim(press: Press, r: TouchRecognizer, ask: (c: ClaimImpl) => (() =
   // The recognizer's arm took the one live-press slot itself (a gesture's own arm does); a
   // recognizer that arms no gesture (the menu, a follower) gets the arena's entry.
   if (slotClaims() === before) press.releaseSlot = claimLivePress(() => cancelPress(press, "slot"));
+  holdHost(press);
   armBelt(press);
   trace({ id: press.pointerId, claim: r.name });
   return true;
@@ -609,6 +612,30 @@ function startSafety(press: Press) {
 function clearSafety(press: Press) {
   if (press.safety !== null) clearTimeout(press.safety);
   press.safety = null;
+}
+
+// ---- the overflow lock (D11.3) ----------------------------------------------------------------
+/** The class a claimed press's host carries from the claim's task until the claim stops being
+ * live (every end: the up, a pointercancel — not a follower's —, the node's touchend or
+ * touchcancel, a cancel, the orphan rule, `end()`). CSS gives it `overflow-y: hidden` (mobile only):
+ * WebKit turns the host's UIScrollView off at the next layer-tree commit, so iOS's pan cannot take a
+ * finger that moves fast right after its lift — the claim's touchmove prevention alone can lose
+ * that race once a fingertip's jitter has spent WebKit's first-touchmove deferral. Built by Phase
+ * 11's C5 on its rule's evidence: in the iPad simulator 3 of 5 "fast" lifts (12 pt in one 8 ms step
+ * right after the claim) got a touch pointercancel after their claim without it. A programmatic
+ * scrollTop (the edge auto-scroll) still scrolls a hidden overflow. */
+export const TOUCH_HELD = "touch-held";
+let heldBy: Press | null = null;
+function holdHost(press: Press) {
+  if (heldBy && heldBy !== press) releaseHost(heldBy);
+  heldBy = press;
+  press.host.classList.add(TOUCH_HELD);
+}
+/** Only the press that holds it lets go: a late end of an older claim never frees a newer one's. */
+function releaseHost(press: Press) {
+  if (heldBy !== press) return;
+  heldBy = null;
+  press.host.classList.remove(TOUCH_HELD);
 }
 
 // ---- following a claimed press by its touch events (the swipe) -------------------------------
