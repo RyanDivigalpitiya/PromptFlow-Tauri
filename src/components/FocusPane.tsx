@@ -38,6 +38,7 @@ import {
   subscribeNode,
   subscribeStructure,
 } from "../state/mirror";
+import { useStripForcedShut } from "../state/keyboard";
 import { useSettings } from "../state/settings";
 import {
   clampSidebarWidth,
@@ -305,6 +306,12 @@ export function FocusPane() {
   );
   const expanded = useWindowState((s) => s.focusPaneExpanded);
   const layout = useWindowState((s) => s.focusPaneLayout);
+  // Mobile (Phase 12.2, D12.7): while a soft keyboard is up the TOP strip closes — the shell renders
+  // the EFFECTIVE open state, so `.open` plays the strip's own drawer animation, and the persisted
+  // `focusPaneExpanded` is never touched (it reopens when the keyboard goes down). Always false on the
+  // desktop and in the sidebar dock.
+  const forcedShut = useStripForcedShut(layout);
+  const open = expanded && !forcedShut;
   const fontSize = useWindowState((s) => s.fontSize);
   const sidebarWidth = useWindowState((s) => s.focusSidebarWidth);
   const topHeight = useWindowState((s) => s.focusTopHeight);
@@ -693,9 +700,11 @@ export function FocusPane() {
       ref={shellRef}
       className={
         "focus-pane-shell" +
-        (expanded ? " open" : "") +
+        (open ? " open" : "") +
         (fixedTop ? " fixed-top" : "")
       }
+      // While the keyboard holds an expanded strip shut (mobile; the Phase 12 check reads it).
+      data-forced={expanded && forcedShut ? "true" : undefined}
       style={shellStyle}
     >
       <div className="focus-pane-clip">

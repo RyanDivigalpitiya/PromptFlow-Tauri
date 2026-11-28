@@ -1,4 +1,5 @@
 import { useVirtualizer, type Range } from "@tanstack/react-virtual";
+import { flushSync } from "react-dom";
 import {
   useCallback,
   useEffect,
@@ -12,8 +13,12 @@ import {
   hiddenCompletedCount,
   type RenderRow,
 } from "../lib/flatten";
+import { serializeEditor } from "../lib/caret";
+import { caretLineRect, followAction, revealDelta } from "../lib/caretFollow";
 import { OutlineLayout } from "../lib/layout";
+import { hasMarkdown } from "../lib/mdLines";
 import {
+  animDurationMs,
   animVersion,
   endAnimNow,
   mountBand,
@@ -29,9 +34,11 @@ import {
   publishAnimEnv,
   rowRank,
   subscribeAnim,
+  TEARDOWN_BUFFER_MS,
 } from "../state/collapseAnim";
 import { addAtBottom, appendChildAt, dbg, publishRows } from "../state/controller";
 import { useDrag } from "../state/drag";
+import { useKeyboard } from "../state/keyboard";
 import { publishDragEnv } from "../state/dragGesture";
 import { mirror, subscribeStructure } from "../state/mirror";
 import { useSelection } from "../state/selection";
@@ -237,6 +244,82 @@ export function OutlineView() {
     virtualizer.scrollToIndex(idx, { align: "auto" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusId, focusEpoch, rows]);
+
+  // The caret follow (mobile, Phase 12.2, D12.6): while a row's editor or its note is focused, its
+  // caret LINE stays inside this scroller — on every keyboard change, scroller resize and selection
+  // change in that field — by the minimal scroll, instantly (`lib/caretFollow.ts`). Each trigger
+  // schedules ONE frame's run, which measures and acts; it never runs without a focused field, so a
+  // finger that pans away from the caret is not yanked back until the caret itself moves or the
+  // keyboard changes. A running animation is ended first only when the caret line is wholly hidden;
+  // when it is partly visible the follow runs again after the animation's teardown. The desktop's
+  // presence-gated focus effect above is untouched, and the desktop installs none of this.
+  const followFont = useRef(fontSize);
+  followFont.current = fontSize;
+  useEffect(() => {
+    const scrollEl = scrollRef.current;
+    if (!caps.keyboardAvoidance || !scrollEl) return;
+    let raf = 0;
+    let later: ReturnType<typeof setTimeout> | null = null;
+    /** The focused row's editor or note textarea, when it is the active element. */
+    const field = (): HTMLElement | null => {
+      const id = useWindowState.getState().focusId;
+      const a = document.activeElement;
+      if (!id || !(a instanceof HTMLElement) || !scrollEl.contains(a) || !a.matches(".node-editor, .note-textarea")) return null;
+      return a.closest<HTMLElement>(".node-row[data-node-id]")?.dataset.nodeId === id ? a : null;
+    };
+    const follow = () => {
+      raf = 0;
+      const el = field();
+      if (!el) return;
+      const fontSize = followFont.current;
+      const rec = mirror.get(useWindowState.getState().focusId ?? "");
+      const md = el.classList.contains("node-editor") && rec?.kind === "promptDraft" && hasMarkdown(serializeEditor(el));
+      const measure = () => caretLineRect(el, { md, fontSize });
+      const boxOf = () => {
+        const r = scrollEl.getBoundingClientRect();
+        const top = r.top + scrollEl.clientTop;
+        return { top, bottom: top + scrollEl.clientHeight };
+      };
+      let caret = measure();
+      if (!caret) return;
+      const action = followAction(caret, boxOf(), isAnimating());
+      if (action === "none") return;
+      if (action === "after-teardown") {
+        if (!later) {
+          later = setTimeout(() => {
+            later = null;
+            schedule();
+          }, animDurationMs() + TEARDOWN_BUFFER_MS);
+        }
+        return;
+      }
+      if (action === "end-then-scroll") {
+        // The rows snap to their final positions in this commit, so the caret is measured again.
+        flushSync(endAnimNow);
+        caret = measure();
+        if (!caret) return;
+      }
+      const d = revealDelta(caret, boxOf(), OutlineLayout.lineHeight(fontSize) / 2);
+      if (d !== 0) scrollEl.scrollTop += d;
+    };
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(follow);
+    };
+    const onSelection = () => {
+      if (field()) schedule();
+    };
+    document.addEventListener("selectionchange", onSelection);
+    const resized = new ResizeObserver(schedule);
+    resized.observe(scrollEl);
+    const unKeyboard = useKeyboard.subscribe(schedule);
+    return () => {
+      document.removeEventListener("selectionchange", onSelection);
+      resized.disconnect();
+      unKeyboard();
+      if (raf) cancelAnimationFrame(raf);
+      if (later) clearTimeout(later);
+    };
+  }, []);
 
   const natural = virtualizer.getVirtualItems();
   // While an animation is live, emit the rows in the DOM order they had when it armed —

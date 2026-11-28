@@ -2841,6 +2841,43 @@ body {
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
 }
 
+/* ---------- Touch, part 2 (Phase 12): the soft keyboard ----------
+   Under D12.1 native code ends the web view at a docked SOFT keyboard, so the page's layout IS the
+   visible area and nothing here sizes for the keyboard itself. What is left is CLEARANCE, on mobile
+   only: `--pf-bottom-bar` (on <html>, 0 when no bottom bar is shown — the keyboard toolbar and the
+   selection bar publish their height plus their margins while mounted; they never coexist) and
+   `--pf-kb-cover` (state/keyboard.ts: a hardware keyboard's docked bar, which D12.1 does not resize
+   for, and which — the root scroll view being locked — WebKit can no longer pan the caret out from
+   under). Two STATED exemptions from the equal-padding rule follow: each bottom padding below is
+   clearance for a fixed overlay at the page's foot, not a padded box's inset. */
+
+/* The shell ends above whichever is there: the outline's scroller (the caret follow's box) and the
+   focus pane stop above the bar, and the scroller's range grows by the same amount, so its last rows
+   can rise above it. A padding (box-sizing: border-box, global), not a resize: no `resize` event, so
+   an open menu stays and `--pf-vh` and the strip's cap are unchanged. */
+:root[data-platform="mobile"] .app-shell {
+  padding-bottom: max(var(--pf-bottom-bar, 0px), var(--pf-kb-cover, 0px));
+}
+
+/* The template sheet stops above the bar; its backdrop still dims the WHOLE page (inset 0, the bar's
+   strip too) and centres the sheet in the part above the bar — the second stated clearance. */
+:root[data-platform="mobile"] .tpl-sheet {
+  height: min(calc(var(--pf-vh, 100vh) - var(--pf-bottom-bar, 0px) - 88px), 52em);
+}
+
+:root[data-platform="mobile"] .tpl-backdrop {
+  padding-bottom: calc(16px + var(--pf-bottom-bar, 0px));
+}
+
+:root[data-platform="mobile"] .settings-panel {
+  max-height: calc(100% - 90px - var(--pf-bottom-bar, 0px));
+}
+
+/* A notice (the selection bar's Fold refusal among them) sits above the bar, never over it. */
+:root[data-platform="mobile"] .app-notice {
+  bottom: calc(24px + var(--pf-bottom-bar, 0px));
+}
+
 /* ---------- The in-app confirm (mobile Phase 2: AskHost.tsx) ----------
    Built on the SPARC Design System's Modal (components/modal/Modal.css); these are the
    PromptFlow parts a delete confirm adds around it. */

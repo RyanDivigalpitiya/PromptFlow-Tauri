@@ -104,8 +104,10 @@ function buildMirrorLines(
 
 /** Y offset (px) of the caret at `offset` inside `value` laid out like `el`.
  * NOTE: measures PLAIN text — styled runs (bold is wider) shift wrap points
- * slightly, so boundary detection is approximate on wrapped styled lines. */
-function caretTop(
+ * slightly, so boundary detection is approximate on wrapped styled lines.
+ * Exported for the mobile caret follow (`lib/caretFollow.ts`, Phase 12), which measures a
+ * line WebKit gives no rect (a trailing empty line) and the note textarea's caret line. */
+export function caretTop(
   el: HTMLElement,
   value: string,
   offset: number,
@@ -368,6 +370,20 @@ function offsetOfPoint(
   };
   walk(root);
   return found >= 0 ? found : total;
+}
+
+/** The selection inside `el` as serialized-text offsets of its ANCHOR and its FOCUS, in their
+ * own direction (a backward selection's focus is before its anchor) — `selectionOffsets`' walk
+ * without its sort — or null when the selection isn't inside `el`. (Phase 12: the caret follow
+ * measures the focus end; the mobile selection carry restores a backward selection backward.) */
+export function selectionPoints(el: HTMLElement): { anchor: number; focus: number } | null {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !sel.anchorNode || !sel.focusNode) return null;
+  if (!el.contains(sel.anchorNode) || !el.contains(sel.focusNode)) return null;
+  const zero = zeroWidthBrs(el);
+  const anchor = offsetOfPoint(el, sel.anchorNode, sel.anchorOffset, zero);
+  const focus = sel.isCollapsed ? anchor : offsetOfPoint(el, sel.focusNode, sel.focusOffset, zero);
+  return { anchor, focus };
 }
 
 /** Current selection as [start, end] offsets into the serialized text, or null when

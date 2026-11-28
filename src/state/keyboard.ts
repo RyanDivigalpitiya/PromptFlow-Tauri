@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { onKeyboard } from "../lib/api";
+import { caps } from "../lib/platform";
 import { isKeyboardPayload, isSoft, type KeyboardPayload, type KeyboardPhase } from "../lib/keyboardModel";
 
 /** The keyboard as this window last heard of it (Phase 12.2, design-p12 §4.2): one native event,
@@ -27,6 +28,9 @@ export interface KeyboardState {
   duration: number;
   /** The last payload's `seq` (0 before the first): an older or equal one is dropped. */
   seq: number;
+  /** The focus pane's TOP strip opened by hand while the keyboard holds it shut (D12.7): set by a
+   * TopBar focus-button tap (`openStripForKeyboard`), cleared at every hide. Never persisted. */
+  stripOverride: boolean;
 }
 
 export const KEYBOARD_REST: Readonly<KeyboardState> = Object.freeze({
@@ -38,13 +42,14 @@ export const KEYBOARD_REST: Readonly<KeyboardState> = Object.freeze({
   phase: "none",
   duration: 0,
   seq: 0,
+  stripOverride: false,
 });
 
 export const useKeyboard = create<KeyboardState>(() => ({ ...KEYBOARD_REST }));
 
 /** Pure: the state a payload moves this window to, or null when its `seq` is not newer than the
  * last one's (a stale or repeated event). A hide is never soft. */
-export function nextKeyboard(prev: Pick<KeyboardState, "seq">, p: KeyboardPayload): KeyboardState | null {
+export function nextKeyboard(prev: Pick<KeyboardState, "seq" | "stripOverride">, p: KeyboardPayload): KeyboardState | null {
   if (p.seq <= prev.seq) return null;
   return {
     overlap: p.overlap,
@@ -55,6 +60,7 @@ export function nextKeyboard(prev: Pick<KeyboardState, "seq">, p: KeyboardPayloa
     phase: p.phase,
     duration: p.duration,
     seq: p.seq,
+    stripOverride: p.phase !== "hide" && prev.stripOverride,
   };
 }
 
@@ -63,6 +69,26 @@ export function nextKeyboard(prev: Pick<KeyboardState, "seq">, p: KeyboardPayloa
  * soft keyboard has already shortened the page, a floating one covers nothing, a hide nothing). */
 export function coverPx(s: Pick<KeyboardState, "docked" | "soft" | "phase" | "overlap">): number {
   return s.phase !== "hide" && s.docked && !s.soft ? Math.max(0, s.overlap) : 0;
+}
+
+/** Pure: whether the soft keyboard holds the focus pane's TOP strip shut (D12.7) — on mobile, while
+ * a soft keyboard is up, in the top dock, unless a tap on the TopBar's focus button opened it for
+ * this keyboard session. `focusPaneExpanded` is never touched: the shell renders `expanded && !shut`,
+ * so the strip's own drawer animation plays, and it reopens when the keyboard goes down. The sidebar
+ * dock is unaffected; on the desktop (`avoid` false) never. */
+export function stripForcedShut(k: Pick<KeyboardState, "soft" | "stripOverride">, dock: "top" | "sidebar", avoid: boolean = caps.keyboardAvoidance): boolean {
+  return avoid && k.soft && dock === "top" && !k.stripOverride;
+}
+
+/** `stripForcedShut` for this window, as React state. */
+export function useStripForcedShut(dock: "top" | "sidebar"): boolean {
+  return useKeyboard((k) => stripForcedShut(k, dock));
+}
+
+/** The TopBar's focus button tapped while the keyboard holds the strip shut: open it for the rest of
+ * this keyboard session (cleared at the next hide). */
+export function openStripForKeyboard(): void {
+  useKeyboard.setState({ stripOverride: true });
 }
 
 /** Listen for the keyboard (mobile: `App.tsx`, behind `caps.keyboardAvoidance`). A payload whose

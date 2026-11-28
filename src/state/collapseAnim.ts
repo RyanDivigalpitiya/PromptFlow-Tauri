@@ -53,8 +53,9 @@ import { useWindowState } from "./windowState";
  * `animDurationMs()` below, so retuning the animation means editing ONE value. */
 export const COLLAPSE_ANIM_MS = 190;
 /** Extra grace before tearing down the transition class / overlays, so the CSS
- * transition has fully settled (a premature teardown snaps the last frame). */
-const TEARDOWN_BUFFER_MS = 40;
+ * transition has fully settled (a premature teardown snaps the last frame). Exported for the
+ * mobile caret follow, which waits out a running animation's teardown (Phase 12, D12.6). */
+export const TEARDOWN_BUFFER_MS = 40;
 
 /** How far the drawer's CONTENT travels, in px (the CAP above). Pure aesthetics — it
  * never affects the tiling. 0 = a pure curtain wipe (content dead still, edge sweeps
@@ -86,7 +87,7 @@ export function cssDurationMs(name: string, fallback: number): number {
  * reorder and a tab glide — each of which runs on its own quicker, evener clock. The
  * teardown has to read whichever var is live or it would hold `.rows-animating` on for
  * the difference in dead time. */
-function animDurationMs(): number {
+export function animDurationMs(): number {
   if (reordering) return cssDurationMs("--reorder-anim-dur", COLLAPSE_ANIM_MS);
   if (glideRoots !== null) return cssDurationMs("--glide-anim-dur", COLLAPSE_ANIM_MS);
   if (kindReflow) return cssDurationMs("--kind-anim-dur", COLLAPSE_ANIM_MS);

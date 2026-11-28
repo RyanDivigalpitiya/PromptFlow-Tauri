@@ -14,7 +14,7 @@ vi.mock("../lib/api", () => ({
 }));
 
 const api = await import("../lib/api");
-const { coverPx, installKeyboard, KEYBOARD_REST, nextKeyboard, useKeyboard } = await import("./keyboard");
+const { coverPx, installKeyboard, KEYBOARD_REST, nextKeyboard, openStripForKeyboard, stripForcedShut, useKeyboard } = await import("./keyboard");
 
 const pay = (o: Partial<KeyboardPayload>): KeyboardPayload => ({
   phase: "show",
@@ -56,6 +56,24 @@ describe("the keyboard's state", () => {
     expect(coverPx({ phase: "hide", docked: true, soft: false, overlap: 46 })).toBe(0);
   });
 
+  it("holds the TOP strip shut while a soft keyboard is up (D12.7) — mobile only, never the sidebar, never once opened by hand", () => {
+    const up = { soft: true, stripOverride: false };
+    expect(stripForcedShut(up, "top", true)).toBe(true);
+    expect(stripForcedShut(up, "sidebar", true)).toBe(false);
+    expect(stripForcedShut({ soft: false, stripOverride: false }, "top", true)).toBe(false);
+    expect(stripForcedShut({ soft: true, stripOverride: true }, "top", true)).toBe(false);
+    expect(stripForcedShut(up, "top", false), "the desktop").toBe(false);
+    expect(stripForcedShut(up, "top"), "outside a page the caps are the desktop's").toBe(false);
+  });
+
+  it("keeps the strip's override across keyboard changes and clears it at a hide", () => {
+    const s = nextKeyboard(KEYBOARD_REST, pay({ seq: 1 }))!;
+    expect(s.stripOverride).toBe(false);
+    const opened = { ...s, stripOverride: true };
+    expect(nextKeyboard(opened, pay({ seq: 2, phase: "change", height: 425, overlap: 425 }))!.stripOverride).toBe(true);
+    expect(nextKeyboard(opened, pay({ seq: 2, phase: "hide", height: 0, overlap: 0, docked: false }))!.stripOverride).toBe(false);
+  });
+
   it("installKeyboard: guards the shape and the seq, writes --pf-kb-dur and --pf-kb-cover, then the state", () => {
     const off = installKeyboard();
     expect(listeners).toHaveLength(1);
@@ -73,6 +91,10 @@ describe("the keyboard's state", () => {
     expect(useKeyboard.getState()).toMatchObject({ seq: 6, soft: true, phase: "change" });
     expect(root.getPropertyValue("--pf-kb-cover")).toBe("0px");
     expect(root.getPropertyValue("--pf-kb-dur")).toBe("383ms");
+    openStripForKeyboard();
+    expect(useKeyboard.getState().stripOverride).toBe(true);
+    send(pay({ seq: 7, phase: "hide", overlap: 0, height: 0, docked: false }));
+    expect(useKeyboard.getState()).toMatchObject({ seq: 7, soft: false, stripOverride: false });
     off();
   });
 });

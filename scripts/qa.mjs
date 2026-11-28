@@ -12117,23 +12117,98 @@ const kbd = await (async () => {
     node("s1-d", null, 4096, "S1 a prompt", "promptDraft"),
     node("s1-e", null, 5120, "S1 row E", "bulletPoint"),
     node("p12", null, 6144, "p12", "bulletPoint"),
-    ...Array.from({ length: 40 }, (_, i) => node(`p12-${i}`, "p12", i * 1024, `p12-${i}`, "bulletPoint")),
+    ...Array.from({ length: 40 }, (_, i) =>
+      i === 38
+        ? node("p12-38", "p12", i * 1024, "# p12-38\nplain a\nplain b", "promptDraft")
+        : node(`p12-${i}`, "p12", i * 1024, `p12-${i}`, "bulletPoint", i === 5 ? { isHighlighted: true } : {}),
+    ),
+    // 22b: `p12-35` is a parent (A8's slow collapse), `p12-38` a markdown prompt (A2's Enter), `p12-5`
+    // pinned to the focus pane (A5's strip has a member).
+    node("p12-35a", "p12-35", 0, "p12-35a", "bulletPoint"),
+    node("p12-35b", "p12-35", 1024, "p12-35b", "bulletPoint"),
   ];
   const SNAPSHOT_P12 = { rev: 1, nodes: P12_NODES, canUndo: false, canRedo: false };
   /** Every section-22 page's init: the clipboard recorded, `merge_into_prompt` answered with its
    * head (the first id), and each invoke's window state at the moment it is sent (`__PF_QA_AT`):
    * the collapsed set and the held-visible set, read from the app's own module. */
   const KB_INIT = () => {
+    // The app's OWN module instance of a path (section 19's helper): after a dev-server update the
+    // app imports it with a timestamp query, and a bare `import()` would get a second, idle copy.
+    window.__PF_APP_IMPORT = (path) => {
+      const hit = performance
+        .getEntriesByType("resource")
+        .map((e) => e.name)
+        .filter((n) => new URL(n).pathname === path)
+        .pop();
+      return import(hit ?? path);
+    };
     window.__PF_QA_CLIP = [];
     const clip = { writeText: (text) => (window.__PF_QA_CLIP.push({ text, inClick: window.event?.type === "click" }), Promise.resolve()) };
     Object.defineProperty(navigator, "clipboard", { value: clip, configurable: true });
     window.__PF_QA_ANSWER = (cmd, args) => (cmd === "merge_into_prompt" ? { newNode: args.ids[0], expand: [], moved: false } : undefined);
     window.__PF_QA_AT = [];
   };
-  const kbPage = async ({ mobile = false, width = 1100, height = 760, init = () => {} } = {}) => {
+  /** The qa's own caret oracle on a section-22 page (`window.__pfCaret()`), never the product's
+   * follow: the focused field's caret LINE — a range collapsed to the selection's FOCUS, or, on a
+   * zero rect (a line with no text: a prompt's trailing empty line), the line block the focus sits in
+   * (`fallback: true`); in a textarea, a mirror of its own typography up to its selection end — with
+   * the outline scroller's client box, its scroll, the page's height and the focused row's id. */
+  const CARET_ORACLE = () => {
+    window.__pfCaret = () => {
+      const a = document.activeElement;
+      const sc = document.querySelector(".outline-scroll");
+      const sr = sc?.getBoundingClientRect();
+      const box = sc ? { top: sr.top + sc.clientTop, bottom: sr.top + sc.clientTop + sc.clientHeight } : null;
+      const out = {
+        caret: null,
+        box,
+        scrollTop: sc ? sc.scrollTop : null,
+        max: sc ? sc.scrollHeight - sc.clientHeight : null,
+        ih: window.innerHeight,
+        active: a?.closest?.(".node-row[data-node-id]")?.dataset.nodeId ?? (a ? a.tagName.toLowerCase() : null),
+      };
+      if (a instanceof HTMLTextAreaElement) {
+        const cs = getComputedStyle(a);
+        const m = document.createElement("div");
+        for (const k of ["fontFamily", "fontSize", "fontWeight", "fontStyle", "lineHeight", "letterSpacing", "wordSpacing", "tabSize", "textTransform"]) m.style[k] = cs[k];
+        const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+        Object.assign(m.style, { position: "absolute", visibility: "hidden", left: "-10000px", top: "0", width: `${a.clientWidth - padX}px`, whiteSpace: "pre-wrap", overflowWrap: cs.overflowWrap });
+        m.textContent = a.value.slice(0, a.selectionEnd);
+        const mark = document.createElement("span");
+        mark.textContent = "\u200b";
+        m.appendChild(mark);
+        document.body.appendChild(m);
+        const off = mark.offsetTop;
+        const lh = mark.offsetHeight;
+        m.remove();
+        const ar = a.getBoundingClientRect();
+        const top = ar.top + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingTop) || 0) - a.scrollTop + off;
+        out.caret = { top, bottom: top + lh, fallback: false };
+      } else if (a instanceof HTMLElement && a.isContentEditable) {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount && sel.focusNode && a.contains(sel.focusNode)) {
+          const rg = document.createRange();
+          rg.setStart(sel.focusNode, sel.focusOffset);
+          rg.collapse(true);
+          const rc = rg.getClientRects()[0] ?? rg.getBoundingClientRect();
+          if (rc && rc.height > 0) out.caret = { top: rc.top, bottom: rc.bottom, fallback: false };
+          else {
+            let el = sel.focusNode.nodeType === 1 ? sel.focusNode : sel.focusNode.parentElement;
+            if (el === a) el = a.childNodes[sel.focusOffset] ?? a.lastChild;
+            if (el && el.nodeType !== 1) el = el.parentElement;
+            const blk = el?.closest(".md-line") ?? el;
+            const br = blk.getBoundingClientRect();
+            out.caret = { top: br.top, bottom: br.bottom, fallback: true };
+          }
+        }
+      }
+      return out;
+    };
+  };
+  const kbPage = async ({ mobile = false, width = 1100, height = 760, init = () => {}, preload = () => {} } = {}) => {
     let pg;
     if (mobile) {
-      pg = await shellPage(SNAPSHOT_P12, { width, height, hasTouch: true, init: () => {} });
+      pg = await shellPage(SNAPSHOT_P12, { width, height, hasTouch: true, init: preload });
     } else {
       pg = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark" });
       pg.on("pageerror", (e) => errors.push(String(e)));
@@ -12145,6 +12220,7 @@ const kbd = await (async () => {
       await pg.waitForSelector(".node-row", { timeout: 15000 });
     }
     await pg.evaluate(KB_INIT);
+    await pg.evaluate(CARET_ORACLE);
     await pg.evaluate(init);
     // Each invoke's window state as it is SENT (the app's own module instance, Vite's dev server).
     await pg.evaluate(async () => {
@@ -12359,7 +12435,7 @@ const kbd = await (async () => {
   /** The window's keyboard state (the app's own module) and the two properties it writes. */
   const kbRead = (pg) =>
     pg.evaluate(async () => {
-      const s = (await import("/src/state/keyboard.ts")).useKeyboard.getState();
+      const s = (await window.__PF_APP_IMPORT("/src/state/keyboard.ts")).useKeyboard.getState();
       const css = document.documentElement.style;
       return { ih: window.innerHeight, soft: s.soft, docked: s.docked, overlap: s.overlap, height: s.height, phase: s.phase, seq: s.seq, dur: css.getPropertyValue("--pf-kb-dur"), cover: css.getPropertyValue("--pf-kb-cover") };
     });
@@ -12393,6 +12469,379 @@ const kbd = await (async () => {
   checks.push(["22b E2 (C2): a hardware keyboard's 46 px docked bar — not soft, the page back to full height (nothing resized for it), and --pf-kb-cover 46px", !e1.bar.soft && e1.bar.docked && e1.bar.phase === "change" && e1.bar.ih === 1366 && e1.bar.cover === "46px"]);
   checks.push(["22b E3 (C2): a payload whose seq is not newer, and a malformed one, are dropped; a hide is not soft and covers nothing; the event first, then the resize, lands the same", e1.stale.seq === 2 && e1.stale.cover === "46px" && e1.hidden.phase === "hide" && !e1.hidden.soft && e1.hidden.cover === "0px" && e1.hidden.ih === 1366 && e1.eventFirst.soft && e1.eventFirst.ih === 966 && e1.eventFirst.dur === "250ms"]);
   checks.push(["22b E4 (C2, desktop): the desktop never listens — the same event leaves its keyboard state at rest and writes nothing", e1.desktop.seq === 0 && e1.desktop.phase === "none" && e1.desktop.dur === "" && e1.desktop.cover === ""]);
+
+  // ---- 22b · avoidance (C3): the caret line kept in view, the top strip, the bottom clearance ----
+  // Under D12.1 the page's layout viewport IS the visible area, so `kbShow` (above) is the keyboard.
+  // Every caret reading here is an ORACLE of the qa's own (`__pfCaret`, installed on each section-22
+  // page): the focused field's caret line from a range collapsed to the selection's focus, or — on a
+  // zero rect (a prompt's trailing empty line) — the line block the focus sits in, or a textarea's
+  // line from a mirror of its own typography; never the product's `caretLineRect`. The box is the
+  // outline scroller's client box.
+  const inBox = (r) => !!r && !!r.caret && r.caret.top >= r.box.top - 0.5 && r.caret.bottom <= r.box.bottom + 0.5;
+  const caretNow = (pg) => pg.evaluate(() => window.__pfCaret());
+  const settle = async (pg, ms = 80) => {
+    await frames2(pg);
+    await pg.waitForTimeout(ms);
+    await frames2(pg);
+  };
+  /** A trusted FINGER tap on a row's static text, `dx` px in from its left. */
+  const tapText = async (pg, id, dx = 12) => {
+    const bb = await rowText(pg, id).boundingBox();
+    await pg.touchscreen.tap(bb.x + Math.min(dx, bb.width / 2), bb.y + Math.min(10, bb.height / 2));
+    await settle(pg);
+  };
+  const scrollBy = async (pg, dy) => {
+    await pg.evaluate((d) => (document.querySelector(".outline-scroll").scrollTop += d), dy);
+    await frames2(pg);
+  };
+  /** The outline scrolled to the END of its range, until the virtualizer's measurements settle. */
+  const toEnd = async (pg) => {
+    for (let i = 0; i < 30; i++) {
+      const done = await pg.evaluate(() => {
+        const sc = document.querySelector(".outline-scroll");
+        const max = sc.scrollHeight - sc.clientHeight;
+        const was = sc.scrollTop;
+        sc.scrollTop = max;
+        return Math.abs(was - max) < 1;
+      });
+      await frames2(pg);
+      if (done && i > 1) return;
+    }
+  };
+  /** Scroll so `id`'s text top sits at client y `y`. */
+  const rowAt = async (pg, id, y) => {
+    for (let i = 0; i < 12; i++) {
+      const bb = await rowText(pg, id).boundingBox().catch(() => null);
+      if (!bb) {
+        await scrollBy(pg, -400);
+        continue;
+      }
+      if (Math.abs(bb.y - y) < 1) return;
+      await scrollBy(pg, bb.y - y);
+    }
+  };
+  const p12Page = async (opts = {}) => {
+    const pg = await kbPage({ mobile: true, width: 1024, height: 1366, ...opts });
+    return pg;
+  };
+
+  // A1: the last row focused by a finger, a 400 px keyboard → its caret line inside the box, the
+  // outline scrolled to it; in both orders (the resize first, as native code sends it, and the event
+  // first). The TopBar's top is recorded (desktop WebKit has no inset to pan into, so only the
+  // simulator's avoid-frame group can fail it).
+  const a1 = {};
+  for (const order of ["resize-first", "event-first"]) {
+    const pg = await p12Page();
+    await toEnd(pg);
+    await tapText(pg, "p12-39");
+    const before = await caretNow(pg);
+    await kbShow(pg, { overlap: 400 }, order);
+    await settle(pg);
+    const after = await caretNow(pg);
+    const topbar = await pg.evaluate(() => document.querySelector(".topbar").getBoundingClientRect().top);
+    a1[order] = { before, after, topbar };
+    await pg.close();
+  }
+  log.a1 = a1;
+  for (const order of ["resize-first", "event-first"]) {
+    const { before, after } = a1[order];
+    checks.push([`22b A1 (${order}): the last row focused by a finger, then a 400 px keyboard — its caret line (under the keyboard's top before, ${Math.round(before.caret?.bottom ?? -1)} > 966) is inside the outline's box, and the outline scrolled to it`, before.active === "p12-39" && before.caret.bottom > 966 && inBox(after) && after.active === "p12-39" && after.scrollTop > before.scrollTop + 1 && after.ih === 966]);
+  }
+
+  // A2: a markdown prompt near the bottom, its caret on its last line held at the box's bottom edge;
+  // ONLY Enter, three times — a prompt's Enter is RowEditor's controlled newline (it rebuilds the DOM
+  // and sets the selection, so WebKit reveals nothing itself). After each: the caret line was outside
+  // the box when its `selectionchange` came (a probe registered on the page), and is inside after the
+  // follow's frame. Each new line is the trailing EMPTY line, whose range rect is zero, so the caret
+  // mirror's fallback is what passes it.
+  const pa2 = await p12Page();
+  await toEnd(pa2);
+  await tapText(pa2, "p12-38");
+  await pa2.evaluate(async () => {
+    const { serializeEditor, setSelectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+    const el = document.activeElement;
+    setSelectionOffsets(el, serializeEditor(el).length);
+  });
+  await settle(pa2);
+  await kbShow(pa2, { overlap: 400 });
+  await settle(pa2);
+  const a2 = { staged: await caretNow(pa2), enters: [] };
+  await scrollBy(pa2, a2.staged.caret.bottom - (a2.staged.box.bottom - 1));
+  await settle(pa2);
+  a2.edge = await caretNow(pa2);
+  await pa2.evaluate(() => {
+    window.__A2 = [];
+    document.addEventListener("selectionchange", () => window.__A2.push(window.__pfCaret()));
+  });
+  for (let i = 0; i < 3; i++) {
+    const n = await pa2.evaluate(() => window.__A2.length);
+    await pa2.keyboard.press("Enter");
+    await settle(pa2, 120);
+    const probes = await pa2.evaluate((n) => window.__A2.slice(n), n);
+    const after = await caretNow(pa2);
+    a2.enters.push({ outsideAtChange: probes.some((p) => p.caret && p.caret.bottom > p.box.bottom + 0.5), probes: probes.length, after });
+  }
+  a2.text = await pa2.evaluate(() => document.activeElement?.textContent ?? null);
+  await pa2.close();
+  log.a2 = { edge: a2.edge, enters: a2.enters.map((e) => ({ outside: e.outsideAtChange, probes: e.probes, caret: e.after.caret, box: e.after.box })) };
+  checks.push(["22b A2: a prompt's last line held at the box's bottom edge, then ONLY Enter ×3 — each time the caret line was outside the box at its selectionchange and is inside after the follow's frame, on the trailing empty line (the zero-rect fallback)", a2.edge.active === "p12-38" && inBox(a2.edge) && a2.enters.length === 3 && a2.enters.every((e) => e.outsideAtChange && inBox(e.after) && e.after.caret.fallback === true && e.after.active === "p12-38")]);
+
+  // A3 / A4: a caret already inside the box stays where it is when the keyboard rises (the follow
+  // never yanks a visible caret); and an outline scrolled away from the caret, with nothing typed,
+  // stays scrolled away (no selection change, no keyboard change: no follow).
+  const pa3 = await p12Page();
+  await toEnd(pa3);
+  await tapText(pa3, "p12-6");
+  // The outline put back at the end of its range by a programmatic scroll (no trigger), so a follow
+  // that moved a visible caret would have somewhere to scroll it.
+  await toEnd(pa3);
+  const a3 = { before: await caretNow(pa3) };
+  await kbShow(pa3, { overlap: 400 });
+  await settle(pa3);
+  a3.after = await caretNow(pa3);
+  await scrollBy(pa3, 300);
+  await settle(pa3, 200);
+  a3.away = await caretNow(pa3);
+  await pa3.waitForTimeout(250);
+  await frames2(pa3);
+  a3.later = await caretNow(pa3);
+  await pa3.close();
+  log.a3 = a3;
+  checks.push(["22b A3: a caret line already inside the shortened box — the keyboard rises and the outline does not move (never yanks)", a3.before.active === "p12-6" && a3.before.caret.bottom < 900 && a3.before.scrollTop > 50 && inBox(a3.after) && a3.after.scrollTop === a3.before.scrollTop]);
+  checks.push(["22b A4: the outline scrolled 300 px away from the caret (now above the box), nothing typed — it stays scrolled away", a3.away.caret.bottom < a3.away.box.top && Math.abs(a3.away.scrollTop - (a3.after.scrollTop + 300)) <= 1 && a3.later.scrollTop === a3.away.scrollTop && a3.later.active === "p12-6"]);
+
+  // A5: at 600 × 900 (compact: the focus pane is the TOP strip) with the pane open, a soft keyboard
+  // closes the strip with its own drawer animation, and the TopBar's focus button shows it closed; a
+  // tap on it opens the strip for the rest of this keyboard session without touching
+  // `focusPaneExpanded`; the keyboard going down opens it and clears the override. The persisted
+  // `focusPaneExpanded` stays true throughout. At 1024 (the sidebar dock) nothing changes.
+  const OPEN_TOP = () =>
+    localStorage.setItem("pf.win.main", JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 16, drill: null, focusPaneExpanded: true, focusPaneLayout: "top", focusSidebarWidth: 280, focusTopHeight: "auto" }));
+  const paneLook = (pg) =>
+    pg.evaluate(async () => {
+      const shell = document.querySelector(".focus-pane-shell");
+      const btn = document.querySelector('.topbar-right .bar-btn[aria-label="Focus pane"]');
+      const k = (await window.__PF_APP_IMPORT("/src/state/keyboard.ts")).useKeyboard.getState();
+      const w = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+      return {
+        open: shell.classList.contains("open"),
+        forced: shell.getAttribute("data-forced"),
+        h: Math.round(shell.getBoundingClientRect().height * 10) / 10,
+        w: Math.round(shell.getBoundingClientRect().width * 10) / 10,
+        pressed: btn?.getAttribute("aria-pressed") ?? null,
+        active: btn?.classList.contains("active") ?? null,
+        expanded: w.focusPaneExpanded,
+        layout: w.focusPaneLayout,
+        stored: JSON.parse(localStorage.getItem("pf.win.main") ?? "{}").focusPaneExpanded ?? null,
+        soft: k.soft,
+        override: k.stripOverride,
+      };
+    });
+  const pa5 = await p12Page({ width: 600, height: 900, preload: OPEN_TOP });
+  await pa5.waitForTimeout(400);
+  const a5 = { rest: await paneLook(pa5) };
+  const paneDur = await pa5.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--focus-pane-anim-dur")) || 280);
+  await kbShow(pa5, { overlap: 400 });
+  await pa5.waitForTimeout(paneDur / 3);
+  a5.closing = await paneLook(pa5);
+  await pa5.waitForTimeout(paneDur + 200);
+  a5.closed = await paneLook(pa5);
+  const fb = await pa5.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').boundingBox();
+  await pa5.touchscreen.tap(fb.x + fb.width / 2, fb.y + fb.height / 2);
+  await pa5.waitForTimeout(paneDur + 200);
+  a5.tapped = await paneLook(pa5);
+  await kbHide(pa5);
+  await pa5.waitForTimeout(paneDur + 200);
+  a5.hidden = await paneLook(pa5);
+  await kbShow(pa5, { overlap: 400 });
+  await pa5.waitForTimeout(paneDur + 200);
+  a5.again = await paneLook(pa5);
+  await kbHide(pa5);
+  await pa5.close();
+  const OPEN_SIDE = () =>
+    localStorage.setItem("pf.win.main", JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 16, drill: null, focusPaneExpanded: true, focusPaneLayout: "sidebar", focusSidebarWidth: 280, focusTopHeight: "auto" }));
+  const pa5s = await p12Page({ preload: OPEN_SIDE });
+  await pa5s.waitForTimeout(400);
+  a5.side = await paneLook(pa5s);
+  await kbShow(pa5s, { overlap: 400 });
+  await pa5s.waitForTimeout(paneDur + 200);
+  a5.sideKb = await paneLook(pa5s);
+  await pa5s.close();
+  log.a5 = { ...a5, paneDur };
+  const storedTrue = (l) => l.stored === true && l.expanded === true;
+  checks.push(["22b A5: the top strip open at 600 × 900; a soft keyboard closes it — .open dropped at once, its height down to 0 over --focus-pane-anim-dur — and the focus button reads not-pressed (data-forced on the shell)", a5.rest.layout === "top" && a5.rest.open && a5.rest.h > 20 && a5.rest.pressed === "true" && !a5.closing.open && a5.closing.forced === "true" && a5.closing.h > 0 && a5.closing.h < a5.rest.h && a5.closed.h === 0 && a5.closed.pressed === "false" && a5.closed.active === false && storedTrue(a5.closing) && storedTrue(a5.closed)]);
+  checks.push(["22b A5: a tap on the focus button then opens the strip while the keyboard stays, focusPaneExpanded untouched; the keyboard going down keeps it open and clears the override, and the next keyboard closes it again", a5.tapped.soft && a5.tapped.open && a5.tapped.forced === null && a5.tapped.h > 20 && a5.tapped.pressed === "true" && a5.tapped.override === true && storedTrue(a5.tapped) && a5.hidden.open && !a5.hidden.soft && a5.hidden.override === false && storedTrue(a5.hidden) && !a5.again.open && a5.again.forced === "true" && storedTrue(a5.again)]);
+  checks.push(["22b A5: at 1024 (the sidebar dock) a soft keyboard changes nothing — the pane stays open, the button pressed", a5.side.layout === "sidebar" && a5.side.open && a5.sideKb.soft && a5.sideKb.open && a5.sideKb.forced === null && a5.sideKb.pressed === "true" && a5.sideKb.w === a5.side.w && a5.side.w > 200]);
+
+  // A6 (desktop): the same shrink and the same event — no follow (the caret is left under the
+  // emulated keyboard), no strip change, no bar: the listener does not exist there.
+  const da6 = await kbPage();
+  await toEnd(da6);
+  const t39 = await rowText(da6, "p12-39").boundingBox();
+  await da6.mouse.click(t39.x + 12, t39.y + 8);
+  await settle(da6);
+  const a6 = { before: await caretNow(da6), paneBefore: await da6.evaluate(() => document.querySelector(".focus-pane-shell")?.className ?? null) };
+  await kbShow(da6, { overlap: 400 });
+  await settle(da6, 200);
+  a6.after = await caretNow(da6);
+  a6.paneAfter = await da6.evaluate(() => document.querySelector(".focus-pane-shell")?.className ?? null);
+  a6.bar = await da6.evaluate(() => !!document.querySelector(".kb-bar, [data-selection-bar]"));
+  await da6.close();
+  log.a6 = a6;
+  checks.push(["22b A6 (desktop): a shorter page and the keyboard event — the outline does not follow (the last row's caret left below the box), the pane unchanged, no bar", a6.before.active === "p12-39" && inBox(a6.before) && !inBox(a6.after) && a6.after.scrollTop === a6.before.scrollTop && a6.paneAfter === a6.paneBefore && !a6.bar]);
+
+  // A8 / A8b: an outline animation running (an expand in 3 s slow motion: `--collapse-anim-dur`
+  // inline on <html>, Phase 11's ⇧F9 mechanism) when the keyboard rises. A caret line the keyboard
+  // hides WHOLLY: the follow ends the animation, then scrolls. A caret line left PARTLY visible: the
+  // animation plays out, and the follow runs after its teardown. The animating row (`p12-35`, a
+  // parent launched collapsed) is BELOW the caret and EXPANDS, so the caret does not move while it
+  // runs — a collapse at the end of the outline shrinks its range and clamps the scroll, moving
+  // everything above it down — and it is expanded through the controller (the chevron's own path;
+  // a chevron press defocuses the editor by design). Each keyboard's overlap is chosen from the
+  // staged caret: its top edge 20 px above the caret line (A8), or through its middle (A8b).
+  const COLLAPSED_35 = () =>
+    localStorage.setItem("pf.win.main", JSON.stringify({ collapsed: ["p12-35"], hideCompleted: false, fontSize: 16, drill: null, focusPaneExpanded: false, focusPaneLayout: "sidebar", focusSidebarWidth: 280, focusTopHeight: "auto" }));
+  const slowExpand = async (pg) => {
+    await pg.evaluate(async () => {
+      document.documentElement.style.setProperty("--collapse-anim-dur", "3000ms");
+      const { setCollapsed } = await window.__PF_APP_IMPORT("/src/state/controller.ts");
+      setCollapsed("p12-35", false);
+    });
+    await frames2(pg);
+    return pg.evaluate(() => !!document.querySelector(".rows-animating"));
+  };
+  const a8 = {};
+  {
+    const pg = await p12Page({ preload: COLLAPSED_35 });
+    await rowAt(pg, "p12-30", 800);
+    await tapText(pg, "p12-30");
+    a8.staged = await caretNow(pg);
+    a8.animating = await slowExpand(pg);
+    a8.atAnim = await caretNow(pg);
+    a8.overlap = Math.round(a8.staged.ih - (a8.staged.caret.top - 20));
+    await kbShow(pg, { overlap: a8.overlap });
+    await frames2(pg);
+    a8.after = await caretNow(pg);
+    a8.after.animating = await pg.evaluate(() => !!document.querySelector(".rows-animating"));
+    await pg.close();
+  }
+  {
+    const pg = await p12Page({ preload: COLLAPSED_35 });
+    await rowAt(pg, "p12-30", 800);
+    await tapText(pg, "p12-30");
+    a8.bStaged = await caretNow(pg);
+    a8.bAnimating = await slowExpand(pg);
+    a8.bAtAnim = await caretNow(pg);
+    const c = a8.bAtAnim.caret;
+    a8.bOverlap = Math.round(a8.bAtAnim.ih - (c.top + c.bottom) / 2);
+    await kbShow(pg, { overlap: a8.bOverlap });
+    await pg.waitForTimeout(300);
+    a8.bDuring = await caretNow(pg);
+    a8.bDuring.animating = await pg.evaluate(() => !!document.querySelector(".rows-animating"));
+    const t0 = Date.now();
+    let inside = null;
+    while (Date.now() - t0 < 3500) {
+      await pg.waitForTimeout(100);
+      const r = await caretNow(pg);
+      if (inBox(r)) {
+        inside = { ...r, at: Date.now() - t0 + 300 };
+        break;
+      }
+    }
+    a8.bInside = inside;
+    a8.bEnd = await pg.evaluate(() => !!document.querySelector(".rows-animating"));
+    await pg.close();
+  }
+  log.a8 = a8;
+  const sameCaret = (x, y) => Math.abs(x.caret.top - y.caret.top) <= 0.5;
+  checks.push(["22b A8: a 3 s expand running and a keyboard that hides the caret line WHOLLY — the follow ends the animation (no .rows-animating left) and scrolls, the caret line inside", a8.animating && a8.atAnim.active === "p12-30" && sameCaret(a8.staged, a8.atAnim) && a8.overlap >= 120 && a8.after.box.bottom < a8.atAnim.caret.top && !a8.after.animating && a8.after.scrollTop !== a8.atAnim.scrollTop && inBox(a8.after)]);
+  checks.push(["22b A8b: the same with the caret line left HALF under the box's bottom edge — the animation plays on (.rows-animating 300 ms after the keyboard, nothing scrolled), and the caret line is inside within 3.5 s, after its teardown", a8.bAnimating && a8.bAtAnim.active === "p12-30" && sameCaret(a8.bStaged, a8.bAtAnim) && a8.bOverlap >= 120 && a8.bDuring.caret.top < a8.bDuring.box.bottom && a8.bDuring.caret.bottom > a8.bDuring.box.bottom && a8.bDuring.animating && a8.bDuring.scrollTop === a8.bAtAnim.scrollTop && !!a8.bInside && !a8.bEnd]);
+
+  // A9: a note TALLER than the box (120 lines, n1 … n120), focused by a finger on its static text
+  // (the caret goes to its end), then a 400 px keyboard — the caret LINE is inside the box and the
+  // note's top above it. An element-rect follow would put the note's top at the box's top and leave
+  // the caret line below. Staging guard first: the note is taller than the box.
+  const pa9 = await p12Page();
+  const NOTE = Array.from({ length: 120 }, (_, i) => `n${i + 1}`).join("\n");
+  const n36 = P12_NODES.find((n) => n.id === "p12-36");
+  await pa9.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...n36, note: NOTE });
+  await settle(pa9, 200);
+  await rowAt(pa9, "p12-36", 200);
+  const noteBox = await pa9.locator('.node-row[data-node-id="p12-36"] .node-note-static').first().boundingBox();
+  await pa9.touchscreen.tap(noteBox.x + 12, noteBox.y + 8);
+  await settle(pa9, 200);
+  await kbShow(pa9, { overlap: 400 });
+  await settle(pa9, 120);
+  const a9 = await pa9.evaluate(() => {
+    const r = window.__pfCaret();
+    const ta = document.activeElement;
+    const tr = ta.getBoundingClientRect();
+    return { ...r, taTop: tr.top, taH: tr.height, cls: ta.className, end: ta.selectionEnd === ta.value.length };
+  });
+  await pa9.close();
+  log.a9 = a9;
+  checks.push(["22b A9: a 120-line note taller than the box (the staging guard), focused at its end, then a 400 px keyboard — its caret LINE inside the box and the note's top above it", a9.cls.includes("note-textarea") && a9.end && a9.taH > a9.box.bottom - a9.box.top && inBox(a9) && a9.taTop < a9.box.top]);
+
+  // A10: the root never scrolls on a mobile surface with a 400 px keyboard at 1024 × 1366 — the
+  // outline, a template sheet, Settings, the first-run pairing card.
+  const rootFits = (pg) => pg.evaluate(() => ({ sh: document.scrollingElement.scrollHeight, ih: window.innerHeight }));
+  const a10 = {};
+  {
+    const pg = await p12Page();
+    await kbShow(pg, { overlap: 400 });
+    a10.outline = await rootFits(pg);
+    await kbHide(pg);
+    await pg.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+    await pg.waitForSelector(".tpl-sheet", { timeout: 5000 });
+    await kbShow(pg, { overlap: 400 });
+    a10.sheet = await rootFits(pg);
+    a10.sheetShown = await pg.evaluate(() => !!document.querySelector(".tpl-sheet"));
+    await kbHide(pg);
+    await pg.keyboard.press("Escape");
+    await pg.waitForTimeout(200);
+    await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/settings.ts")).useSettings.getState().openSettings(true));
+    await pg.waitForSelector(".settings-panel", { timeout: 5000 });
+    await kbShow(pg, { overlap: 400 });
+    a10.settings = await rootFits(pg);
+    await kbHide(pg);
+    await pg.close();
+  }
+  {
+    const pg = await mobilePage(EMPTY);
+    await pg.waitForSelector(".pair-screen", { timeout: 15000 });
+    await kbShow(pg, { overlap: 400 });
+    a10.pairing = await rootFits(pg);
+    a10.pairShown = await pg.evaluate(() => !!document.querySelector(".pair-screen"));
+    await pg.close();
+  }
+  log.a10 = a10;
+  checks.push(["22b A10: the root never needs to scroll with a 400 px keyboard — the outline, a template sheet, Settings and the pairing card each fit the shortened page", ["outline", "sheet", "settings", "pairing"].every((k) => a10[k] && a10[k].ih === 966 && a10[k].sh <= a10[k].ih) && a10.sheetShown && a10.pairShown]);
+
+  // A11: a hardware keyboard's docked bar (under 120 px: no resize) over the outline's LAST row,
+  // scrolled to its maximum — `--pf-kb-cover` shortens the shell by the bar, so the scroller's box
+  // ends above it, its range grows, and the follow brings the caret line in. The bar is 100 px, not
+  // the spec's 46: the outline's own `.bottom-add` leaves more than 46 px under the last row's caret,
+  // so a 46 px bar covers nothing there and could not fail. Precondition first: before the event the
+  // caret line's bottom is within 100 px of the page's bottom, at the end of the range.
+  const pa11 = await p12Page();
+  await toEnd(pa11);
+  await tapText(pa11, "p12-39");
+  const shellPad = (pg) =>
+    pg.evaluate(() => ({ pad: getComputedStyle(document.querySelector(".app-shell")).paddingBottom, cover: getComputedStyle(document.documentElement).getPropertyValue("--pf-kb-cover").trim() }));
+  const a11 = { before: await caretNow(pa11) };
+  await kbShow(pa11, { overlap: 100, height: 100 });
+  await settle(pa11, 120);
+  a11.after = await caretNow(pa11);
+  a11.shell = await shellPad(pa11);
+  a11.bar = await pa11.evaluate(() => !!document.querySelector(".kb-bar"));
+  await kbHide(pa11);
+  await settle(pa11);
+  a11.hidden = await shellPad(pa11);
+  await pa11.close();
+  log.a11 = a11;
+  checks.push(["22b A11: precondition — the last row focused at the end of the outline's range, its caret line within 100 px of the page's bottom", a11.before.active === "p12-39" && Math.abs(a11.before.scrollTop - a11.before.max) <= 1 && a11.before.caret.bottom > a11.before.ih - 100]);
+  checks.push(["22b A11: a hardware keyboard's 100 px docked bar — no resize, no bar, --pf-kb-cover and the shell's bottom padding 100px, the scroller's box ending above it, the range grown and the caret line inside", a11.after.ih === 1366 && !a11.bar && a11.shell.cover === "100px" && a11.shell.pad === "100px" && a11.after.box.bottom <= a11.after.ih - 100 + 0.5 && a11.after.scrollTop > a11.before.scrollTop + 1 && inBox(a11.after)]);
+  checks.push(["22b A11: the bar gone — the cover and the shell's padding back to 0px", a11.hidden.cover === "0px" && a11.hidden.pad === "0px"]);
 
   return { checks, log };
 })();

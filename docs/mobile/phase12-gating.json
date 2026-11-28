@@ -1,1 +1,1 @@
-{"schema": 1, "gating": ["avoid-frame"]}
+{"schema": 1, "gating": ["avoid-frame", "avoid-caret"]}

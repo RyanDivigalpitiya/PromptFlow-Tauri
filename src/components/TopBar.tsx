@@ -9,6 +9,7 @@ import { dbg, setHideCompleted } from "../state/controller";
 import { keyboardClick, openTemplatesMenu, useMenuOpenFrom } from "../state/menus";
 import { mirror, nodeVersion, subscribeNode } from "../state/mirror";
 import { useSettings } from "../state/settings";
+import { openStripForKeyboard, useStripForcedShut } from "../state/keyboard";
 import { useSync } from "../state/sync";
 import {
   FOCUS_DOCK_SWITCHER,
@@ -198,6 +199,20 @@ export function TopBar() {
   const hideCompleted = useWindowState((s) => s.hideCompleted);
   const focusPane = useWindowState((s) => s.focusPaneExpanded);
   const focusLayout = useWindowState((s) => s.focusPaneLayout);
+  // Mobile (Phase 12.2, D12.7): while a soft keyboard holds the top strip shut, the focus button
+  // shows the EFFECTIVE state (closed), and a tap on it opens the strip for the rest of that
+  // keyboard session — without toggling `focusPaneExpanded` when the pane was open (with the pane
+  // closed it toggles it, as always, and the strip opens too). Never on the desktop.
+  const stripForced = useStripForcedShut(focusLayout);
+  const paneOpen = focusPane && !stripForced;
+  const onFocusButton = () => {
+    if (stripForced) {
+      openStripForKeyboard();
+      if (!focusPane) s().toggleFocusPane();
+      return;
+    }
+    s().toggleFocusPane();
+  };
   const fontSize = useWindowState((s) => s.fontSize);
   const ts = topbarScale(fontSize);
   const s = useWindowState.getState;
@@ -286,11 +301,11 @@ export function TopBar() {
           </>
         ) : (
           <button
-            className={"bar-btn" + (focusPane ? " active" : "")}
-            onClick={() => s().toggleFocusPane()}
-            title={`${focusPane ? "Hide" : "Show"} focus ${paneWord} (⌥⇧F)`}
+            className={"bar-btn" + (paneOpen ? " active" : "")}
+            onClick={onFocusButton}
+            title={`${paneOpen ? "Hide" : "Show"} focus ${paneWord} (⌥⇧F)`}
             aria-label={`Focus ${paneWord}`}
-            aria-pressed={focusPane}
+            aria-pressed={paneOpen}
           >
             <DockGlyph dock={caps.dockByWidth ? focusLayout : "sidebar"} size={14 * ts} />
           </button>
