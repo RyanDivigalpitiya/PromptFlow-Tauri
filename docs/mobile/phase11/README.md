@@ -1,6 +1,6 @@
 # Phase 11 — fingers on the outline, in the iPad simulator
 
-Screenshots from `scripts/sim-touch-check.sh --save-shots` (the Phase 11 check), taken of a debug build of `fd83679` in the iPad Pro 13-inch (M5) simulator (iOS 26.5) on a throwaway demo-seeded store, at half size as 128-colour palette PNGs. The full-resolution shots, the transcript and the evidence stay in `target/sim-touch-check/<ts>/`.
+Screenshots from `scripts/sim-touch-check.sh --save-shots` (the Phase 11 check), taken of a debug build of `fd83679` in the iPad Pro 13-inch (M5) simulator (iOS 26.5) on a throwaway demo-seeded store, at half size as 128-colour palette PNGs — except `04-lift.png` and `05-drag.png`, re-taken of `dd3c2a4` (the Phase 11 review's fix round) because the drag ghost they show changed: its label is trimmed to the cap band, so its equal padding reads as equal ink. The full-resolution shots, the transcript and the evidence stay in `target/sim-touch-check/<ts>/`.
 
 - `01-focused-row-controls.png` — one finger tap on an unfocused row's text focused it; the focused row shows its +, zoom and ⋯.
 - `02-row-menu-first-tap.png` — ONE tap on that row's ⋯ opened the row menu.
