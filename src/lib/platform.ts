@@ -365,6 +365,15 @@ export function fingerEnded(pointerId: number): void {
   if (stamper === pointerId) stamper = null;
 }
 
+/** A finger's touch MOVED where its pointer events may no longer reach the window — the touch
+ * arena's node `touchmove`, which keeps coming after iOS's pan has taken the pointer (whose
+ * pointercancel ended the finger in the book at the pan's START): the finger is still down, so the
+ * book counts it live again until that touch's own end (`fingerEnded`) or the sweep (review R5: a
+ * stray trackpad move mid-pan, or just after a long pan's lift, must not clear finger mode). */
+export function fingerTouching(pointerId: number): void {
+  fingers = fingerSeen(fingers, pointerId, performance.now());
+}
+
 let installed = false;
 
 /** Install the mobile watches, once, from `main.tsx` before the first render. On mobile:

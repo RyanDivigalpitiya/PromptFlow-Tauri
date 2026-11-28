@@ -10487,6 +10487,58 @@ const touch = await (async () => {
   await fp.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), t2iRec);
   await fp.waitForTimeout(200);
   log.t2i = { t2iUnstamped, t2i };
+  // T2 (j) — a LONG pan (review R5): a finger on a row's static text moves past the slop (the arena
+  // lets go), iOS takes it (a pointercancel — the book ends the finger there, at the pan's START),
+  // and its touchmoves go on for 1.3 s before its touchend. A trackpad move MID-pan (the finger
+  // still on the glass) and one 30 ms after the lift both leave the stamp: the node's touchmoves keep
+  // the finger live in the book, and its touchend — still bound, however long the pan — moves the
+  // book's end to the real lift. A move 450 ms after the lift then clears it. On the folio.
+  const t2jUnstamped = await unstamp(fp);
+  const t2j = await fp.evaluate(async () => {
+    const has = () => "finger" in document.documentElement.dataset;
+    const raf2 = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const wait = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
+    const node = document.querySelector('.node-row[data-node-id="n1d"] .node-text-static');
+    const b = node.getBoundingClientRect();
+    let [x, y] = [b.left + 8, b.top + b.height / 2];
+    const pe = (type) => node.dispatchEvent(new PointerEvent(type, { pointerId: 52, pointerType: "touch", isPrimary: true, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerup" || type === "pointercancel" ? 0 : 1, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true }));
+    const te = (type, cancelable) => {
+      const t = document.createTouch(window, node, 52, x, y, x, y);
+      const ended = type === "touchend";
+      return node.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable, composed: true, touches: ended ? document.createTouchList() : document.createTouchList(t), targetTouches: ended ? document.createTouchList() : document.createTouchList(t), changedTouches: document.createTouchList(t) }));
+    };
+    const mouse = () => window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, pointerType: "mouse", clientX: 60, clientY: 60, bubbles: true, composed: true }));
+    pe("pointerdown");
+    te("touchstart", true);
+    const stamped = has();
+    y += 12;
+    pe("pointermove");
+    te("touchmove", true);
+    pe("pointercancel");
+    const out = { stamped };
+    for (let k = 1; k <= 13; k++) {
+      await wait(100);
+      y += 8;
+      te("touchmove", false);
+      if (k === 8) {
+        mouse();
+        await raf2();
+        out.midPan = has();
+      }
+    }
+    te("touchend", false);
+    await wait(30);
+    mouse();
+    await raf2();
+    out.afterLift = has();
+    await wait(450);
+    mouse();
+    await raf2();
+    out.cleared = !has();
+    return out;
+  });
+  log.t2j = { t2jUnstamped, t2j };
+  checks.push(["touch T2: …a LONG pan (let go, iOS's pointercancel, 1.3 s of touchmoves): a trackpad move mid-pan and one 30 ms after the lift leave the stamp — the finger counted live by its touchmoves and ended at its real lift — and one 450 ms later clears it (review R5)", t2jUnstamped && t2j.stamped && t2j.midPan && t2j.afterLift && t2j.cleared]);
   checks.push(["touch T2: …a finger whose row was deleted under it (its pointerup lost with the node) is let go at its node's touchend: a trackpad move 450 ms later clears the stamp, and its hold never claims", t2iUnstamped && t2i.stamped && t2i.detached && !t2i.prevented && t2i.cleared && !t2i.menu]);
 
   // T9 — the long-press opens the row's menu at the press point; a live node selection elsewhere is

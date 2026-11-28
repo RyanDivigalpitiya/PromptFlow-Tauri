@@ -1,5 +1,5 @@
 import { api } from "./api";
-import { caps, fingerEnded, isPhantomPress, stampedBy } from "./platform";
+import { caps, fingerEnded, fingerTouching, isPhantomPress, stampedBy } from "./platform";
 import { claimLivePress, slotClaims, type PressSource } from "./pointerSession";
 
 /** The touch ARENA (Phase 11.0, design-p11 §4.1.2): one module decides, per finger press, what
@@ -46,6 +46,12 @@ export const BELT_MS = 400;
 export const BELT_PX = 32;
 /** A press's node listeners outlive its pointerup by at most this, if no touchend ever comes. */
 const SAFETY_MS = 1000;
+/** …and a press whose pointer stream the arena left (a cancel, a let-go) — whose finger may stay on
+ * the glass far longer: its node listeners wait for that touch's own touchend / touchcancel (or its
+ * pointerup, then SAFETY_MS), and only a touch neither ever reaches is dropped after this (review R4,
+ * R5: a 1 s bound from the cancel unguarded a cancelled claim's lift, and cut a long pan's touchend
+ * off finger mode's book). */
+const TOUCH_END_MS = 30_000;
 /** A touchstart seen before its pointerdown binds that press's node only if this recent. */
 const PENDING_MS = 100;
 
@@ -185,6 +191,13 @@ interface Press {
   cancelL: Listener[];
   /** The node's touchmove / touchend / touchcancel. */
   nodeL: Listener[];
+  /** The touch this press is (its binding touchstart's `identifier`; null when unknown): the node's
+   * listeners hear only its events, never another finger's on the same node (review R6). */
+  touchId: number | null;
+  /** After a cancel or a let-go, the press's own pointerup on window (it starts SAFETY_MS). */
+  endL: Listener[];
+  /** The safety timer's bound (SAFETY_MS or TOUCH_END_MS), so a shorter one replaces a longer. */
+  safetyMs: number;
   /** A followTouch session's Escape. */
   keyL: Listener[];
 }
@@ -247,7 +260,7 @@ class ClaimImpl implements TouchClaim {
 /** The one live touch press (the arena watches one finger at a time). */
 let live: Press | null = null;
 /** A host's touchstart that came BEFORE its pointerdown (whichever comes second binds the node). */
-let pending: { target: EventTarget | null; t: number } | null = null;
+let pending: { target: EventTarget | null; t: number; touchId: number | null } | null = null;
 
 /** From a pointerdown handler (records and installs listeners only — rule 3). Touch only; a
  * second watcher for the same pointerId appends its recognizers (capture-phase hosts first). */
@@ -285,6 +298,9 @@ export function watchTouchPress(e: PointerEvent, host: Element, recognizers: Tou
     pointerL: [],
     cancelL: [],
     nodeL: [],
+    touchId: null,
+    endL: [],
+    safetyMs: 0,
     keyL: [],
   };
   live = press;
@@ -306,7 +322,7 @@ export function watchTouchPress(e: PointerEvent, host: Element, recognizers: Tou
   );
   listen(press.cancelL, window, "gesturestart", () => cancelPress(press, "pinch"), PASSIVE);
   if (press.recognizers.some((r) => r.hold)) press.timer = setTimeout(() => onHold(press), LONG_PRESS_MS);
-  if (pending && now() - pending.t <= PENDING_MS) bindNode(press, pending.target);
+  if (pending && now() - pending.t <= PENDING_MS) bindNode(press, pending.target, pending.touchId);
   pending = null;
 }
 
@@ -314,28 +330,48 @@ export function watchTouchPress(e: PointerEvent, host: Element, recognizers: Tou
  * touchstart comes second does the binding — Playwright gives pointerdown first, iOS's order is
  * read from the device). */
 export function noteTouchStart(e: TouchEvent): void {
+  const touchId = e.changedTouches?.[0]?.identifier ?? null;
   if (live && live.watching && live.node === null && live.nodeL.length === 0) {
-    bindNode(live, e.target);
+    bindNode(live, e.target, touchId);
     return;
   }
-  pending = { target: e.target, t: now() };
+  pending = { target: e.target, t: now(), touchId };
 }
 
-function bindNode(press: Press, node: EventTarget | null) {
+/** The press's own touch among a touch event's changed touches (any, when its identifier is
+ * unknown), or null when the event is another finger's. */
+function ownTouch(press: Press, te: TouchEvent): Touch | null {
+  const list = te.changedTouches;
+  if (!list || list.length === 0) return null;
+  if (press.touchId === null) return list[0];
+  for (let i = 0; i < list.length; i++) if (list[i].identifier === press.touchId) return list[i];
+  return null;
+}
+
+function bindNode(press: Press, node: EventTarget | null, touchId: number | null = null) {
   if (!node) return;
   press.node = node;
+  press.touchId = touchId;
   if (press.claim) press.claim.node = node;
+  // Each listener hears only THIS press's touch (review R6): another finger whose touchstart hit
+  // the same node sends its touchmove / touchend here too, and its lift must neither be prevented
+  // for this press's claim nor end this press (unbinding it, and telling finger mode's book a
+  // finger still down had lifted).
   listen(
     press.nodeL,
     node,
     "touchmove",
     (ev) => {
       const te = ev as TouchEvent;
+      const t = ownTouch(press, te);
+      if (!t) return;
       if (press.claimed && te.cancelable) te.preventDefault();
-      const t = te.changedTouches?.[0];
+      // Finger mode's book: a touch still moving is a finger still down, through a pan that took
+      // its pointer events (review R5).
+      fingerTouching(press.pointerId);
       // A follower hears each new position once, from whichever of the pointermove and the
       // touchmove brings it (after iOS's pan took the pointer, only the touchmove does).
-      if (press.follow && !press.follow.done && t && (t.clientX !== press.last.x || t.clientY !== press.last.y)) {
+      if (press.follow && !press.follow.done && (t.clientX !== press.last.x || t.clientY !== press.last.y)) {
         const p = { x: t.clientX, y: t.clientY, t: now() };
         press.last = p;
         sample(press, p);
@@ -350,12 +386,21 @@ function bindNode(press: Press, node: EventTarget | null) {
     "touchend",
     (ev) => {
       const te = ev as TouchEvent;
+      if (!ownTouch(press, te)) return;
       if ((press.claimed || press.consumedTap) && te.cancelable) te.preventDefault();
       touchEnded(press, "touchend");
     },
     ACTIVE,
   );
-  listen(press.nodeL, node, "touchcancel", () => touchEnded(press, "touchcancel"), PASSIVE);
+  listen(
+    press.nodeL,
+    node,
+    "touchcancel",
+    (ev) => {
+      if (ownTouch(press, ev as TouchEvent)) touchEnded(press, "touchcancel");
+    },
+    PASSIVE,
+  );
 }
 
 function sample(press: Press, p: TouchPoint) {
@@ -488,16 +533,19 @@ function endClaimSoon(press: Press) {
 }
 
 /** Unclaimed: iOS keeps the press (a pan); nothing was prevented. The node listeners stay to
- * its touchend (or the safety timer), where they only listen. */
+ * its touchend, where they only listen — however long the pan (finger mode's book hears the real
+ * lift there, review R5) — bounded by its pointerup if one comes (`awaitTouchEnd`). */
 function letGo(press: Press, why: "scroll" | "orphan") {
   clearHold(press);
   press.watching = false;
+  // A move past the slop lets go while the pointer is still live; a pointercancel ended it.
+  const pointerLive = !press.pointerDone;
   press.pointerDone = true;
   unlistenAll(press.pointerL);
   unlistenAll(press.cancelL);
   if (live === press) live = null;
   if (why === "scroll") trace({ id: press.pointerId, claim: "scroll" });
-  startSafety(press);
+  awaitTouchEnd(press, pointerLive);
 }
 
 /** A cancel (second finger, pinch, the slot, Escape): a live candidate is dropped, a live claim
@@ -514,6 +562,7 @@ function cancelPress(press: Press, reason: CancelReason) {
   trace({ id: press.pointerId, claim: "cancel", reason });
   clearHold(press);
   press.watching = false;
+  const pointerLive = !press.pointerDone;
   press.pointerDone = true;
   unlistenAll(press.pointerL);
   unlistenAll(press.cancelL);
@@ -530,7 +579,9 @@ function cancelPress(press: Press, reason: CancelReason) {
       if (!press.claim!.isEnded) press.claim!.end();
     }
   }
-  startSafety(press);
+  // The finger is still down: its node listeners — the claim's touchmove and touchend prevention
+  // included — stay to its own touchend, not a second past the cancel (review R4, spec step 8).
+  awaitTouchEnd(press, pointerLive);
 }
 
 /** The node's touchend / touchcancel: the touch is over. After its pointerup on iOS (so the
@@ -560,6 +611,7 @@ function touchEnded(press: Press, type: "touchend" | "touchcancel") {
     press.claim.kill(type);
   }
   unlistenAll(press.nodeL);
+  unlistenAll(press.endL);
   clearSafety(press);
   // The orphan rule (D11.4): a claimed session still live once its node's touch ended has lost
   // its pointer stream — abort it in the next task (a pointerup that comes second still ends it
@@ -582,6 +634,7 @@ function touchEnded(press: Press, type: "touchend" | "touchcancel") {
       trace({ id: press.pointerId, claim: "orphan", reason: "unclaimed" });
       letGo(press, "orphan");
       unlistenAll(press.nodeL);
+      unlistenAll(press.endL);
       clearSafety(press);
     }
   }, 0);
@@ -602,20 +655,51 @@ function clearHold(press: Press) {
   if (press.timer !== null) clearTimeout(press.timer);
   press.timer = null;
 }
-function startSafety(press: Press) {
+/** The node listeners' bound: SAFETY_MS after the press's pointerup (spec step 8), or `ms`. A
+ * shorter bound replaces a longer one; a longer never extends a shorter. */
+function startSafety(press: Press, ms = SAFETY_MS) {
   // No node bound: no touchend will tell the belt the finger lifted, so its window starts now
   // (else a claim cancelled before its lift would leave the belt armed for the next mouse press).
   if (press.nodeL.length === 0) beltCountdown(press);
-  if (press.safety !== null || press.nodeL.length === 0) return;
+  if (press.nodeL.length === 0) return;
+  if (press.safety !== null) {
+    if (press.safetyMs <= ms) return;
+    clearTimeout(press.safety);
+  }
+  press.safetyMs = ms;
   press.safety = setTimeout(() => {
     press.safety = null;
     unlistenAll(press.nodeL);
+    unlistenAll(press.endL);
     beltCountdown(press);
-  }, SAFETY_MS);
+  }, ms);
 }
 function clearSafety(press: Press) {
   if (press.safety !== null) clearTimeout(press.safety);
   press.safety = null;
+}
+/** The arena left the press's pointer stream (a cancel, a let-go) while its finger may still be
+ * down: the node listeners wait for that touch's own touchend / touchcancel (`touchEnded`). If the
+ * pointer is still live its pointerup starts the usual SAFETY_MS; a touch that reaches neither is
+ * dropped after TOUCH_END_MS. No node bound: the belt's window starts now, as startSafety's. */
+function awaitTouchEnd(press: Press, pointerLive: boolean) {
+  if (press.nodeL.length === 0) {
+    beltCountdown(press);
+    return;
+  }
+  if (pointerLive && press.endL.length === 0)
+    listen(
+      press.endL,
+      window,
+      "pointerup",
+      (ev) => {
+        if ((ev as PointerEvent).pointerId !== press.pointerId) return;
+        unlistenAll(press.endL);
+        startSafety(press);
+      },
+      PASSIVE,
+    );
+  startSafety(press, TOUCH_END_MS);
 }
 
 // ---- the overflow lock (D11.3) ----------------------------------------------------------------

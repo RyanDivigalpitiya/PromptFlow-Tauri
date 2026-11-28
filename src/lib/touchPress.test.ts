@@ -9,7 +9,7 @@ vi.mock("./platform", async (importOriginal) => {
   // `fingerEnded` and `stampedBy` spied (finger mode, Phase 11.1): the arena's node listeners call
   // the first, and a press asks the second at its pointerdown. The haptic (Phase 11, C11) is asked
   // for as on iOS, through a spied `api.hapticLift`.
-  return { ...m, caps: Object.freeze({ ...m.caps, touchGestures: true, hapticLift: true }), fingerEnded: vi.fn(m.fingerEnded), stampedBy: vi.fn(m.stampedBy) };
+  return { ...m, caps: Object.freeze({ ...m.caps, touchGestures: true, hapticLift: true }), fingerEnded: vi.fn(m.fingerEnded), fingerTouching: vi.fn(m.fingerTouching), stampedBy: vi.fn(m.stampedBy) };
 });
 const hapticLift = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("./api", () => ({ api: { hapticLift } }));
@@ -303,6 +303,110 @@ describe("the arena: cancels", () => {
     vi.advanceTimersByTime(800);
     expect(log).toEqual([]);
     expect(T.liveTouch()).toBeNull();
+  });
+});
+
+describe("the node listeners outlive a cancel and a let-go to the touch's own end (review R4, R5, R6)", () => {
+  // A cancel or a let-go leaves the finger on the glass: the node's listeners — a claimed press's
+  // touchmove and touchend prevention, finger mode's book — wait for that touch's own end, or its
+  // pointerup and then SAFETY_MS (spec step 8), not a second from the cancel.
+  for (const [name, cancelIt] of [
+    ["a gesturestart", () => window.dispatchEvent(new Event("gesturestart"))],
+    ["a second finger (elsewhere)", () => (finger.pointer("pointerdown", document.body, 8, 300, 300), finger.pointer("pointercancel", document.body, 8, 300, 300))],
+    ["cancelLiveTouch", (T: Arena) => T.cancelLiveTouch("escape")],
+  ] as const) {
+    it(`a claim cancelled by ${name} with its finger still down: its touchmoves and touchend are still prevented 1.1 s (and 20 s) later; its pointerup starts the 1 s bound`, async () => {
+      const { T, P } = await fresh();
+      const log: string[] = [];
+      const { r } = holdRec(P, log);
+      const { node } = host(T, () => [r]);
+      finger.down(node);
+      vi.advanceTimersByTime(500);
+      flushFrames();
+      cancelIt(T);
+      expect(log).toContain("abort");
+      vi.advanceTimersByTime(1100);
+      expect(finger.touch("touchmove", node, 7, 101, 100)).toBe(true);
+      vi.advanceTimersByTime(19_000);
+      expect(finger.touch("touchmove", node, 7, 102, 100)).toBe(true);
+      finger.pointer("pointerup", node, 7, 102, 100);
+      vi.advanceTimersByTime(900);
+      expect(finger.touch("touchmove", node, 7, 103, 100)).toBe(true);
+      vi.advanceTimersByTime(200);
+      // 1 s after the pointerup, with no touchend: the listeners are gone.
+      expect(finger.touch("touchend", node, 7, 103, 100)).toBe(false);
+    });
+  }
+
+  it("…and its touchend, whenever it comes, is still prevented and ends it", async () => {
+    const { T, P } = await fresh();
+    const { r } = holdRec(P, []);
+    const { node } = host(T, () => [r]);
+    finger.down(node);
+    vi.advanceTimersByTime(500);
+    window.dispatchEvent(new Event("gesturestart"));
+    vi.advanceTimersByTime(5000);
+    expect(finger.touch("touchend", node, 7, 100, 100)).toBe(true);
+    // Its listeners went with it: a stray touchend later is nobody's.
+    expect(finger.touch("touchend", node, 7, 100, 100)).toBe(false);
+  });
+
+  it("a touch that never ends at all is dropped TOUCH_END_MS (30 s) after the cancel — every listener removed", async () => {
+    const { T, P } = await fresh();
+    const { r } = holdRec(P, []);
+    const { node } = host(T, () => [r]);
+    finger.down(node);
+    vi.advanceTimersByTime(500);
+    window.dispatchEvent(new Event("gesturestart"));
+    vi.advanceTimersByTime(29_900);
+    expect(finger.touch("touchmove", node, 7, 101, 100)).toBe(true);
+    vi.advanceTimersByTime(200);
+    expect(finger.touch("touchmove", node, 7, 102, 100)).toBe(false);
+  });
+
+  it("a let-go press panned for 1.2 s and more (iOS's pointercancel at its start): its node's touchend still reaches fingerEnded, and its touchmoves keep the finger live in the book", async () => {
+    const { T } = await fresh();
+    const Pl = await import("./platform");
+    const ended = Pl.fingerEnded as unknown as ReturnType<typeof vi.fn>;
+    const touching = Pl.fingerTouching as unknown as ReturnType<typeof vi.fn>;
+    ended.mockClear();
+    const { node } = host(T, () => []);
+    finger.down(node, 7);
+    finger.move(node, 7, 100, 120);
+    finger.pointer("pointercancel", node, 7, 100, 120);
+    touching.mockClear();
+    for (let k = 1; k <= 13; k++) {
+      vi.advanceTimersByTime(100);
+      expect(finger.touch("touchmove", node, 7, 100, 120 + k * 10, false)).toBe(false); // never prevented
+    }
+    expect(touching.mock.calls).toEqual(Array.from({ length: 13 }, () => [7]));
+    expect(ended).not.toHaveBeenCalled();
+    finger.touch("touchend", node, 7, 100, 250, false);
+    expect(ended.mock.calls).toEqual([[7]]);
+  });
+
+  it("another finger's touch on the SAME node is not this press's: its touchend is not prevented and does not unbind the claim, whose own touchend still is", async () => {
+    const { T, P } = await fresh();
+    const Pl = await import("./platform");
+    const ended = Pl.fingerEnded as unknown as ReturnType<typeof vi.fn>;
+    const log: string[] = [];
+    const { r } = holdRec(P, log);
+    const { node } = host(T, () => [r]);
+    finger.down(node, 7, 100, 100);
+    vi.advanceTimersByTime(500);
+    flushFrames();
+    ended.mockClear();
+    // Finger B lands on the same node 6 px right (its pointerdown cancels A's claim) and lifts first.
+    finger.down(node, 8, 106, 100);
+    expect(log).toContain("abort");
+    expect(finger.touch("touchmove", node, 8, 107, 100)).toBe(false);
+    finger.pointer("pointerup", node, 8, 107, 100);
+    expect(finger.touch("touchend", node, 8, 107, 100)).toBe(false);
+    expect(ended.mock.calls).toEqual([[8]]);
+    // A is still bound and still claimed.
+    expect(finger.touch("touchmove", node, 7, 101, 100)).toBe(true);
+    expect(finger.touch("touchend", node, 7, 101, 100)).toBe(true);
+    expect(ended.mock.calls).toEqual([[8], [7]]);
   });
 });
 
