@@ -11207,6 +11207,103 @@ const touch = await (async () => {
   log.t51 = { t51, t51Done, t51Font0, t51Font };
   checks.push(["touch T51: a pinch's gesturestart aborts a held drag (its ghost gone, the arena's press over) and nothing is sent at the finger's up; after the gestureend the text size is unchanged", t51.probes[680]?.ghost === true && t51.probes[760]?.ghost === false && t51.probes[760]?.live === null && t51Done.length === 0 && t51Font === t51Font0]);
 
+  // ---- 11.5: drill-back by edge swipe (C9) --------------------------------------------------------
+  // A finger that starts in the outline's leading 20 px and first moves past the slop rightward, at
+  // least twice as far across as down, is claimed as a back swipe; it follows its TOUCH events (so a
+  // late pointercancel cannot kill it) and, at its end, goes back one level if it went far enough
+  // (72 px, or a fifth of the outline's width) or fast enough (36 px at 0.45 px/ms) — the same
+  // `goBack()` as ‹ and ⌘[, instantly, as they do.
+  const drillTo = async (...ids) => {
+    await wsDo(tp, "s.goHome(); s.restoreDrill(null)");
+    for (const id of ids) await wsDo(tp, "s.drillIn(arg)", id);
+    await tp.waitForTimeout(250);
+  };
+  const nav = () => wsDo(tp, "return { drill: s.drill, back: s.back.length, forward: s.forward.length }");
+  const edge = await tp.evaluate(() => {
+    const r = document.querySelector(".outline-scroll").getBoundingClientRect();
+    return { left: r.left, y: r.top + r.height * 0.6 };
+  });
+  /** A rightward finger from `x0` (the outline's left + x0): `steps` moves of `dx` px, `every` ms
+   * apart, each also `dy` px down, then the up 10 ms after the last. */
+  const swipe = (x0, steps, dx, every, dy = 0, extra = []) =>
+    fingerHold(tp, edge.left + x0, edge.y, [...Array.from({ length: steps }, (_, i) => ({ t: (i + 1) * every, do: "move", x: edge.left + x0 + (i + 1) * dx, y: edge.y + (i + 1) * dy })), { t: steps * every + 10, do: "up" }, ...extra]);
+  // T60 — drilled in twice, a 120 px swipe over 150 ms from the outline's left + 8 goes back ONE
+  // level, with Forward then holding the level it left.
+  await unfocus(tp);
+  await drillTo("n3", "n3b");
+  const t60 = await swipe(8, 6, 20, 25);
+  await tp.waitForTimeout(150);
+  const t60Nav = await nav();
+  // T61 — the same from the left + 40 (outside the zone): nothing.
+  await drillTo("n3", "n3b");
+  const t61 = await swipe(40, 6, 20, 25);
+  await tp.waitForTimeout(150);
+  const t61Nav = await nav();
+  // T62 — from the left + 8, the first past-slop move (+4, +12), then mostly down: nothing, and no
+  // touchmove prevented (its dx > 0, so only the 2:1 rule declines it).
+  await drillTo("n3", "n3b");
+  const t62 = await fingerHold(tp, edge.left + 8, edge.y, [
+    { t: 25, do: "move", x: edge.left + 12, y: edge.y + 12 },
+    ...[2, 3, 4, 5, 6].map((i) => ({ t: i * 25, do: "move", x: edge.left + 8 + 4 + i * 2, y: edge.y + 12 + i * 20 })),
+    { t: 170, do: "up" },
+  ]);
+  await tp.waitForTimeout(150);
+  const t62Nav = await nav();
+  // T63 — 50 px rightward over 400 ms: under the distance and too slow (0.125 px/ms) — nothing.
+  await drillTo("n3", "n3b");
+  const t63 = await swipe(8, 10, 5, 40);
+  await tp.waitForTimeout(150);
+  const t63Nav = await nav();
+  // T64 — with nothing to go back to (a relaunch into a drilled view: `restoreDrill`), a full swipe
+  // does nothing.
+  await wsDo(tp, "s.restoreDrill(arg)", "n3b");
+  await tp.waitForTimeout(250);
+  const t64Errors = errors.length;
+  const t64 = await swipe(8, 6, 50, 25);
+  await tp.waitForTimeout(150);
+  const t64Nav = await nav();
+  // T65 — a TAP on the depth-0 glyph's cell inside the zone still drills, once.
+  await drillTo();
+  const t65G = await tp.evaluate(() => {
+    const row = document.querySelector('.node-row[data-node-id="n1"]');
+    const g = row.querySelector(".glyph-slot").getBoundingClientRect();
+    const sc = document.querySelector(".outline-scroll").getBoundingClientRect();
+    return { x: sc.left + 10, y: g.top + g.height / 2, inCell: document.elementFromPoint(sc.left + 10, g.top + g.height / 2)?.closest(".glyph-slot") === row.querySelector(".glyph-slot") };
+  });
+  await compatPress(tp, t65G.x, t65G.y, [], true);
+  await tp.waitForTimeout(250);
+  const t65Nav = await nav();
+  // T67 — a claimed swipe whose pointer iOS then cancels (its pan) follows its touch events: the
+  // uncancelable touchmoves to +120 and the touchend still go back; one ended by a touchcancel does
+  // nothing.
+  await drillTo("n3", "n3b");
+  const t67a = await fingerHold(tp, edge.left + 8, edge.y, [
+    { t: 25, do: "move", x: edge.left + 28, y: edge.y },
+    { t: 40, do: "cancel" },
+    ...[2, 3, 4, 5, 6].map((i) => ({ t: 25 + i * 20, do: "move", x: edge.left + 8 + i * 20, y: edge.y + i })),
+    { t: 160, do: "up" },
+  ]);
+  await tp.waitForTimeout(150);
+  const t67aNav = await nav();
+  await drillTo("n3", "n3b");
+  const t67b = await fingerHold(tp, edge.left + 8, edge.y, [
+    ...[1, 2, 3, 4, 5, 6].map((i) => ({ t: i * 25, do: "move", x: edge.left + 8 + i * 20, y: edge.y })),
+    { t: 160, do: "touchcancel" },
+  ]);
+  await tp.waitForTimeout(150);
+  const t67bNav = await nav();
+  await drillTo();
+  const claimedSwipe = (h) => h.trace.some((r) => r.claim === "swipe");
+  log.t60_67 = { edge, t60: { trace: t60.trace, nav: t60Nav }, t61: { trace: t61.trace, nav: t61Nav }, t62: { flags: t62.flags, trace: t62.trace, nav: t62Nav }, t63: { trace: t63.trace, nav: t63Nav }, t64: { trace: t64.trace, nav: t64Nav }, t65: { t65G, nav: t65Nav }, t67a: { flags: t67a.flags, trace: t67a.trace, nav: t67aNav }, t67b: { trace: t67b.trace, nav: t67bNav } };
+  checks.push(["touch T60: drilled in twice, a finger swiped 120 px rightward in 150 ms from the outline's left + 8 goes back ONE level (Forward then holds the level it left)", claimedSwipe(t60) && t60Nav.drill === "n3" && t60Nav.forward === 1]);
+  checks.push(["touch T61: …the same swipe from the left + 40 (outside the 20 px zone) does nothing", !claimedSwipe(t61) && t61Nav.drill === "n3b"]);
+  checks.push(["touch T62: a press from the left + 8 whose first past-slop move is (+4, +12), then mostly down, is no swipe: nothing, and no touchmove prevented", !claimedSwipe(t62) && t62Nav.drill === "n3b" && t62.flags.moves.length === 6 && t62.flags.moves.every((m) => !m.prevented)]);
+  checks.push(["touch T63: a claimed swipe of only 50 px over 400 ms (0.125 px/ms) goes nowhere", claimedSwipe(t63) && t63Nav.drill === "n3b" && t63Nav.back === 2]);
+  checks.push(["touch T64: with nothing to go back to (a relaunch into a drilled view), a full swipe changes nothing and raises no error", claimedSwipe(t64) && t64Nav.drill === "n3b" && t64Nav.back === 0 && errors.length === t64Errors]);
+  checks.push(["touch T65: a finger's tap on the depth-0 glyph's cell inside the swipe zone still drills into it, once", t65G.inCell && t65Nav.drill === "n1" && t65Nav.back === 1]);
+  checks.push(["touch T67: a claimed swipe whose pointer iOS then cancels follows its touch events — uncancelable touchmoves to +120 and the touchend still go back one level", claimedSwipe(t67a) && t67aNav.drill === "n3" && t67aNav.forward === 1]);
+  checks.push(["touch T67: …and one ended by a touchcancel does nothing", claimedSwipe(t67b) && t67bNav.drill === "n3b"]);
+
   log.guards = { t6: { t6Fp, t6D, t6DFocused }, t23, t76, td1: { flags: td1.hold.flags, menus: td1.menus }, td2: td2.hold.flags, td3: { td3Before, td3After }, t13D, t14D, t43: { t43Fp, t43Xp }, t44: { t44Fp, t44Xp }, t45: { t45Fp, t45Xp } };
 
   return { checks, log, pages: { tp, fp, D, pq }, helpers: { fingerHold, tap, restamp, unstamp, slow, cellOf, probe, iosTapTarget, doneSince21, haptics, callsSince } };

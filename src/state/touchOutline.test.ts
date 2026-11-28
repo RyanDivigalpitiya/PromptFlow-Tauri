@@ -6,8 +6,10 @@ vi.mock("./menus", () => ({ openRowMenu: vi.fn() }));
 vi.mock("./controller", () => ({ dbg: vi.fn(), visibleRows: () => [] }));
 vi.mock("./dragGesture", () => ({ armGlyphHeld: vi.fn() }));
 vi.mock("./mirror", () => ({ mirror: { get: () => undefined } }));
+vi.mock("./collapseAnim", () => ({ endAnimNow: vi.fn(), isAnimating: () => false }));
+vi.mock("./windowState", () => ({ useWindowState: { getState: () => ({ goBack: vi.fn() }) } }));
 
-const { classifyOutlineTouch, EDGE_ZONE_PX, withKept } = await import("./touchOutline");
+const { classifyOutlineTouch, EDGE_ZONE_PX, swipeClaims, swipeCommits, withKept } = await import("./touchOutline");
 
 /** The outline's ownership table (design-p11 §4.1.3, D11.8): what a finger press may become. */
 describe("classifyOutlineTouch", () => {
@@ -37,6 +39,52 @@ describe("classifyOutlineTouch", () => {
     expect(classifyOutlineTouch({ ...base, rowNodeId: "a", xFromLeading: 8 })).toEqual({ hold: "menu", swipe: true });
     expect(classifyOutlineTouch({ ...base, xFromLeading: 0 })).toEqual({ hold: null, swipe: true });
     expect(classifyOutlineTouch({ ...base, rowNodeId: "a", xFromLeading: 20.5 })).toEqual({ hold: "menu", swipe: false });
+  });
+});
+
+/** 11.5: when a move from the edge claims the back swipe, and when its end goes back. */
+describe("swipeClaims", () => {
+  it("claims a rightward first move at least twice as horizontal as vertical — 2:1 inclusive", () => {
+    expect(swipeClaims(12, 0)).toBe(true);
+    expect(swipeClaims(12, 6)).toBe(true);
+    expect(swipeClaims(12, -6)).toBe(true);
+    expect(swipeClaims(12, 6.5)).toBe(false);
+    expect(swipeClaims(4, 12)).toBe(false);
+  });
+
+  it("never claims a leftward or a vertical move", () => {
+    expect(swipeClaims(0, 0)).toBe(false);
+    expect(swipeClaims(-12, 0)).toBe(false);
+    expect(swipeClaims(0, 12)).toBe(false);
+  });
+});
+
+describe("swipeCommits", () => {
+  it("goes back at 72 px when a fifth of the width is less (width 300: 72 yes, 71 no)", () => {
+    expect(swipeCommits(72, 0, 0, 300)).toBe(true);
+    expect(swipeCommits(71, 0, 0, 300)).toBe(false);
+  });
+
+  it("goes back at a fifth of the width when that is more (width 600: 120 yes, 119 no)", () => {
+    expect(swipeCommits(120, 0, 0, 600)).toBe(true);
+    expect(swipeCommits(119, 0, 0, 600)).toBe(false);
+  });
+
+  it("allows as much vertical as horizontal travel, and no more (dy = dx yes, dy = dx + 1 no)", () => {
+    expect(swipeCommits(100, 100, 0, 300)).toBe(true);
+    expect(swipeCommits(100, -100, 0, 300)).toBe(true);
+    expect(swipeCommits(100, 101, 0, 300)).toBe(false);
+  });
+
+  it("goes back on a flick: 36 px at 0.45 px/ms over the last 80 ms (35 px or 0.44 px/ms: no)", () => {
+    expect(swipeCommits(36, 0, 0.45, 1024)).toBe(true);
+    expect(swipeCommits(35, 0, 0.45, 1024)).toBe(false);
+    expect(swipeCommits(36, 0, 0.44, 1024)).toBe(false);
+    expect(swipeCommits(50, 0, 0.125, 1024)).toBe(false);
+  });
+
+  it("never goes back leftward", () => {
+    expect(swipeCommits(-200, 0, 1, 300)).toBe(false);
   });
 });
 

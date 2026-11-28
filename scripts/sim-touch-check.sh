@@ -54,7 +54,7 @@
 set -euo pipefail
 
 # The groups that gate this commit's verdict (design-p11 §9): each feature commit adds its own.
-GATING=(launch harness first-tap folio row-menu reorder cells scroll zoom)
+GATING=(launch harness first-tap folio row-menu reorder cells scroll zoom swipe)
 ALL_GROUPS=(launch harness pan-threshold two-finger first-tap row-menu reorder cells scroll zoom swipe pane haptic folio)
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -970,8 +970,22 @@ g_swipe() {
   local n; n=$(jl_count)
   sk "fdown:0.01,0.5,1" sleep:300 "fmove:0.3,0.5,250" fup sleep:600 >/dev/null || true
   record "an fdown with edge 1: $(python3 "$H" all-since "$(jl)" "$n" pointerdown | jq length) pointerdowns reached the page"
-  # With an empty back stack (a relaunch into a drilled view), a swipe does nothing.
-  [ "$(dj .touch.drill)" != null ] || drill_task
+  # Read the page again: from 11.5 on that touch starts in the outline's swipe zone and moves right,
+  # so the page's own back swipe can take it (a stale dump here once named a drill already left).
+  dump
+  record "…and after it the drill is $(dj .touch.drill)"
+  # With an empty back stack (a relaunch into a drilled view), a swipe does nothing. The view
+  # relaunched into is the ROOT's: more than ten rows, the relaunch's own readiness test (a task's
+  # view has fewer). The edge-flagged swipe above may have gone back from it.
+  if [ "$(dj .touch.drill)" != "$root" ]; then
+    [ "$(dj .touch.drill)" = null ] || tap_home
+    local rr; rr=$(jq -c --arg id "$root" '[.gest.rows[] | select(.id == $id)][0]' "$BASE/dom.json")
+    [ "$rr" != null ] || inconclusive "the root is not on screen to drill back into"
+    read -r x y < <(C "$(printf '%s' "$rr" | jq -c .glyph)")
+    sk "tap:$(R "$x" "$y")" sleep:900 >/dev/null
+    dump
+    [ "$(dj .touch.drill)" = "$root" ] || inconclusive "could not drill into the root again"
+  fi
   local here; here=$(dj .touch.drill)
   relaunch
   [ "$(dj .touch.drill)" = "$here" ] && [ "$(dj .touch.backLen)" = 0 ] || inconclusive "the relaunch did not restore the drill with an empty back ($(dj .touch.drill), back $(dj .touch.backLen))"
