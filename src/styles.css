@@ -2741,16 +2741,17 @@ body {
   --cell-r: 11px;
 }
 
-/* The focus pane's grip (11.6): its 7 px strip grows 11 px INWARD, over the pane's 18 px padding —
-   the shell's `overflow: hidden` clips anything outward — so a finger's grip is 18 px wide (the
-   sidebar's right edge) or tall (the top strip's bottom edge), the full length of its edge. The
-   pane's 1 px border stays its resting mark. */
+/* The focus pane's grip (11.6): in the SIDEBAR its 7 px strip grows 11 px INWARD, over the pane's
+   18 px right padding — the shell's `overflow: hidden` clips anything outward — so a finger's grip
+   is 18 px wide, the full length of the edge; that padding never scrolls under it (the pane scrolls
+   vertically), so the cell covers nothing a member draws. The TOP strip's grip keeps its 7 px: its
+   18 px is BOTTOM padding, which a scrolling strip carries at the end of its content, so an inward
+   cell would sit over whatever member is drawn at the visible bottom edge (its stage segments,
+   handle and disc), and even at rest the last row's half-gap (`margin-bottom: -12px`) reaches 12 px
+   into it, where the last member's handle and disc cells are — the cells are a partition
+   (design-p11 §4.4.1; Phase 11 review R7). The pane's 1 px border stays its resting mark. */
 :root[data-finger] .app-body.sidebar .focus-resize-handle {
   --cell-l: 11px;
-}
-
-:root[data-finger] .app-body:not(.sidebar) .focus-resize-handle {
-  --cell-t: 11px;
 }
 
 /* While a finger resizes, the grip shows the desktop's hover gradient (a finger has no hover to

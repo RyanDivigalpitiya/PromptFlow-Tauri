@@ -11621,10 +11621,12 @@ const touch = await (async () => {
   await wsDo(pq, "s.setFocusSidebarWidth(280)");
   await pq.waitForTimeout(300);
 
-  // T72 + T40's grip — the grip's finger cell: its 7 px strip grown 11 px inward, the full length of
-  // its edge — the sidebar's right edge, and (a window under 700 px wide) the top strip's bottom edge.
+  // T72 + T40's grip — the grip's finger cell: in the sidebar its 7 px strip grown 11 px inward over
+  // the pane's right padding, the full length of the edge; the top strip's (a window under 700 px
+  // wide) stays its 7 px — its 18 px is bottom padding a scrolling strip carries at the END of its
+  // content, so an inward cell would cover the member drawn at the visible bottom edge (review R7).
   const GRIP_SIDE = `({ l: r.right - 18, t: r.top, r: r.right, b: r.bottom })`;
-  const GRIP_STRIP = `({ l: r.left, t: r.bottom - 18, r: r.right, b: r.bottom })`;
+  const GRIP_STRIP = `({ l: r.left, t: r.bottom - 7, r: r.right, b: r.bottom })`;
   const onGrip = (x, y) => pq.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest(".focus-resize-handle"), { x, y });
   g = await gripAt();
   const t72Side = { dock: await pq.evaluate(() => document.querySelector(".app-body").classList.contains("sidebar")), at17: await onGrip(g.shell.right - 17, g.y), at1: await onGrip(g.shell.right - 1, g.y), at19: await onGrip(g.shell.right - 19, g.y) };
@@ -11633,13 +11635,85 @@ const touch = await (async () => {
   await pq.waitForTimeout(700);
   g = await gripAt();
   const gx = (g.shell.left + g.shell.right) / 2;
-  const t72Strip = { dock: await pq.evaluate(() => !document.querySelector(".app-body").classList.contains("sidebar")), at17: await onGrip(gx, g.shell.bottom - 17), at1: await onGrip(gx, g.shell.bottom - 1), at19: await onGrip(gx, g.shell.bottom - 19) };
+  const t72Strip = { dock: await pq.evaluate(() => !document.querySelector(".app-body").classList.contains("sidebar")), at6: await onGrip(gx, g.shell.bottom - 6), at1: await onGrip(gx, g.shell.bottom - 1), at8: await onGrip(gx, g.shell.bottom - 8), at17: await onGrip(gx, g.shell.bottom - 17) };
   const t40GripStrip = await cellRead(pq, ".focus-resize-handle", 0, GRIP_STRIP);
+  // T79 — the partition holds in an OVERFLOWING strip (twenty members at 600 px wide, its 60 % cap):
+  // a member's stage segment, disc and handle scrolled so each one's centre sits 12 px above the
+  // strip's bottom edge (the band an 11 px inward cell would cover) — a hit there, and 9 px above the
+  // edge, is that control, never the grip. Review R7: a tap on a segment's lower half there armed a
+  // grip resize and turned the content-fit strip into a fixed height.
+  const t79 = await pq.evaluate(() => {
+    const shell = document.querySelector(".focus-pane-shell");
+    const pane = shell.querySelector(".focus-pane");
+    const out = { overflows: pane.scrollHeight > pane.clientHeight + 40, hits: [] };
+    // A member low enough that bringing it to the edge scrolls DOWN (at scrollTop 0 the middle ones
+    // already sit near the edge and could not be raised).
+    const rows = [...pane.querySelectorAll(".focus-row")];
+    const row = rows[rows.length - 5];
+    const controls = [
+      ["segment", row.querySelectorAll(".focus-stage")[1]],
+      ["disc", row.querySelector(".focus-index")],
+      ["handle", row.querySelector(".focus-handle")],
+    ];
+    for (const [name, el] of controls) {
+      if (!el) {
+        out.hits.push({ name, missing: true });
+        continue;
+      }
+      const edge = shell.getBoundingClientRect().bottom;
+      const r0 = el.getBoundingClientRect();
+      pane.scrollTop += r0.top + r0.height / 2 - (edge - 12);
+      const r = el.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      const at = (y) => {
+        const h = document.elementFromPoint(x, y);
+        return { mine: !!h && (h === el || el.contains(h)), grip: !!h?.closest(".focus-resize-handle") };
+      };
+      out.hits.push({ name, centreAt: +(edge - (r.top + r.height / 2)).toFixed(2), at12: at(edge - 12), at9: at(edge - 9) });
+    }
+    pane.scrollTop = 0;
+    return out;
+  });
+  // T80 — iOS's tap approximation from the outline's background just under the strip (its top inset,
+  // 0–8 px below the strip's bottom edge): the walk starts at the outline (a tap region of its own),
+  // so the probes up into the strip — its grip, its last visible member — are never taken; the tap
+  // stays in the outline (review R10). The model is FrameIOS.mm's (`iosTapTarget`).
+  const t80 = [];
+  for (const off of [0, 2, 4, 6, 8]) {
+    const st = await pq.evaluate(() => document.querySelector(".focus-pane-shell").getBoundingClientRect().bottom);
+    const y = st + off;
+    const hit = await pq.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest(".outline-scroll"), { x: gx, y });
+    t80.push({ off, inOutline: hit, target: await iosTapTarget(pq, gx, y) });
+  }
+  // …and Playwright's own WebKit, whose touch adjustment re-aims a trusted tap's compat events too
+  // (not iOS's algorithm, but it moved these taps onto the grip until the outline was a tap region,
+  // and the strip went from content-fit to a fixed height): a trusted tap 2, 4 and 6 px under the
+  // strip sends its mousedown and click to the outline, and the strip stays "auto".
+  const t80Real = [];
+  for (const off of [2, 4, 6]) {
+    const y = (await pq.evaluate(() => document.querySelector(".focus-pane-shell").getBoundingClientRect().bottom)) + off;
+    const h0 = await wsDo(pq, "return s.focusTopHeight");
+    await pq.evaluate(() => {
+      window.__PF_QA_T80 = [];
+      window.__PF_QA_T80_REC = (e) => window.__PF_QA_T80.push({ type: e.type, inOutline: !!e.target.closest?.(".outline-scroll"), cls: String(e.target.className?.baseVal ?? e.target.className ?? e.target.tagName) });
+      for (const t of ["mousedown", "click"]) window.addEventListener(t, window.__PF_QA_T80_REC, true);
+    });
+    await tap(pq, gx, y);
+    await pq.waitForTimeout(400);
+    const ev = await pq.evaluate(() => {
+      for (const t of ["mousedown", "click"]) window.removeEventListener(t, window.__PF_QA_T80_REC, true);
+      return window.__PF_QA_T80;
+    });
+    t80Real.push({ off, ev, h0, h1: await wsDo(pq, "return s.focusTopHeight") });
+  }
   await pq.setViewportSize({ width: 1024, height: 1366 });
   await pq.waitForTimeout(700);
-  log.t72 = { t72Side, t72Strip, t40GripSide, t40GripStrip };
-  checks.push(["touch T72: the grip's finger cell — in the sidebar dock a hit 17 px and 1 px inside the shell's right edge is the grip (19 px is not); in the top strip (a 600 px window) likewise from its bottom edge", t72Side.dock && t72Side.at17 && t72Side.at1 && !t72Side.at19 && t72Strip.dock && t72Strip.at17 && t72Strip.at1 && !t72Strip.at19]);
-  checks.push(["touch T40: …and the grip's cell is its 7 px strip grown 11 px inward over the full edge, in both docks — a hit just inside each corner is the grip, just outside each edge is not", [t40GripSide, t40GripStrip].every((c) => c?.has && cellOk(c))]);
+  log.t72 = { t72Side, t72Strip, t40GripSide, t40GripStrip, t79, t80, t80Real };
+  checks.push(["touch T72: the grip's finger cell — in the sidebar dock a hit 17 px and 1 px inside the shell's right edge is the grip (19 px is not); in the top strip (a 600 px window) the 7 px strip alone: 1 and 6 px inside its bottom edge are the grip, 8 and 17 px are not (review R7)", t72Side.dock && t72Side.at17 && t72Side.at1 && !t72Side.at19 && t72Strip.dock && t72Strip.at6 && t72Strip.at1 && !t72Strip.at8 && !t72Strip.at17]);
+  checks.push(["touch T40: …and the grip's cell is its 7 px strip grown 11 px inward over the full edge in the sidebar, its 7 px strip alone in the top strip — a hit just inside each corner is the grip, just outside each edge is not", [t40GripSide, t40GripStrip].every((c) => c?.has && cellOk(c))]);
+  checks.push(["touch T79: in an OVERFLOWING top strip a member's stage segment, disc and handle scrolled to 12 px above the strip's bottom edge are hit there and 9 px above it — never the grip (review R7: the cells are a partition)", t79.overflows && t79.hits.length === 3 && t79.hits.every((h) => !h.missing && Math.abs(h.centreAt - 12) <= 1 && h.at12.mine && !h.at12.grip && h.at9.mine && !h.at9.grip)]);
+  checks.push(["touch T80: iOS's tap in the outline's background 0–8 px under the top strip stays in the outline — never re-aimed onto the grip or a strip member (review R10: the outline is a tap region)", t80.every((t) => t.inOutline && !!t.target && !/focus-/.test(t.target.cls) && !/focus-/.test(t.target.el ?? ""))]);
+  checks.push(["touch T80: …and a trusted tap 2, 4 and 6 px under the strip (Playwright's own touch adjustment) sends its mousedown and click into the outline, and the strip stays content-fit (it became a fixed 793 px on the grip's compat press)", t80Real.every((t) => t.ev.length === 2 && t.ev.every((e) => e.inOutline) && t.h0 === "auto" && t.h1 === "auto")]);
 
   // T75 — the pane's taps are unchanged: a finger tap on a stage segment sets that stage (one
   // set_stage), and on a disc toggles its row's stage bar.

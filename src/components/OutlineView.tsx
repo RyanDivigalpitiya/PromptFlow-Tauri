@@ -39,7 +39,7 @@ import { selectionMouseDown, selectionPointerDown } from "../state/selectionDrag
 import { useSettings } from "../state/settings";
 import { useWindowState } from "../state/windowState";
 import { caps } from "../lib/platform";
-import { installTouchHost, tapRegionRef } from "../lib/touchPress";
+import { installTouchHost, tapRegionRef, tapRegionWith } from "../lib/touchPress";
 import { outlineTouchDown, withKept } from "../state/touchOutline";
 import { AddChildRow, NodeRow } from "./NodeRow";
 
@@ -308,7 +308,11 @@ export function OutlineView() {
   return (
     <div
       className="outline-scroll"
-      ref={scrollRef}
+      // A tap region (mobile only; on the desktop this is `scrollRef` itself): a tap on the
+      // outline's background — its top inset, the band under the top strip — starts iOS's tap
+      // approximation at the outline, whose probes then take only the outline's own rows, never the
+      // focus pane's grip or a strip member above it (Phase 11 review R10).
+      ref={tapRegionWith(scrollRef)}
       onWheel={() => {
         // A user scroll mid-animation would make the gated transform transition lag
         // every repositioned row — snap to final positions instead. (Uses wheel, not
