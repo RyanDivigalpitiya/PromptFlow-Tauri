@@ -29,9 +29,12 @@
 # gates from C12): P0 launch (the virtual mouse removed, `(any-hover: none)` required, one reboot
 # of the simulated device if not), P0b harness (a finger pan must reach the page and scroll it),
 # P0c pan-threshold (record: UIKit's pan threshold T as this build sees it), two-finger (whether
-# `fpinch` reaches the page, recorded; it does, so a pinch during a lift must abort it), first-tap, row-menu, reorder (still, jitter ×5, drift ×5, fast ×5
-# — record, it decides D11.3's lock —, park, a still hold, a glyph tap), cells (with near misses),
-# scroll, zoom, swipe, pane, haptic, and folio LAST (it adds the mouse on purpose).
+# `fpinch` reaches the page, recorded; it does, so a pinch during a lift must abort it — by the
+# arena's own cancel), first-tap, row-menu, reorder (still, jitter ×5, drift ×5, fast ×5 — a record
+# while D11.3's lock is not built, gating once it is (review R15) —, park, a still hold, a glyph
+# tap), cells (with near misses), scroll, zoom, swipe, pane (its fast ×5 gating: its lock is built),
+# haptic, and folio LAST (it adds the mouse on purpose). A guard that something does NOT happen
+# confirms its own touch reached the page, else INCONCLUSIVE (review R17).
 #
 # Rails, copied from scripts/sim-shell-check.sh (its header and code; that script is not edited):
 # refuses any *ALLOW_REMOTE_SYNC (judged on grep's own status over the variables' NAMES); unsets
@@ -602,7 +605,9 @@ g_two_finger() {
   local pick row id prev0 gx gy cx cy
   pick=$(python3 "$H" pick-run "$BASE/dom.json" 2 checkbox 4) || inconclusive "no run of five notes on screen"
   row=$(printf '%s' "$pick" | jq -c .row); id=$(printf '%s' "$row" | jq -r .id)
-  prev0=$(prev_of "$id")
+  # The store's oracle is the row's PLACE (parent and previous sibling), not its previous sibling
+  # alone: a drop that nests it as a first child also reads prev '' (review R16).
+  prev0="$(parent_of "$id")/$(prev_of "$id")"
   read -r gx gy < <(C "$(printf '%s' "$row" | jq -c .glyph)")
   cx=$((ox + ow / 2)); cy=$((oy + oh / 2))
   n=$(jl_count)
@@ -611,13 +616,17 @@ g_two_finger() {
     || inconclusive "the lift-then-pinch sequence failed ($(head -c 200 "$BASE/pinch2.err"))"
   dom_nth "$n" 1 "$BASE/pinch-lift.json"
   dom_nth "$n" 2 "$BASE/pinch-after.json"
-  local cancels; cancels=$(python3 "$H" all-since "$(jl)" "$n" touch | jq -c '[.[] | select(.claim == "cancel" or .claim == "orphan") | .reason // .claim]')
+  local cancels lid; cancels=$(python3 "$H" all-since "$(jl)" "$n" touch | jq -c '[.[] | select(.claim == "cancel" or .claim == "orphan") | .reason // .claim]')
+  lid=$(jq -r '.touch.live.pointerId // "none"' "$BASE/pinch-lift.json")
   dump
-  record "two-finger lift: mid-lift $(jq -c '{live: .touch.live, ghost: (.touch.ghost != null)}' "$BASE/pinch-lift.json"); after the pinch $(jq -c '{live: .touch.live, ghost: (.touch.ghost != null)}' "$BASE/pinch-after.json"); the arena's cancels $cancels; $id after $(prev_of "$id") (was $prev0); font $f0 → $(dj .touch.fontSize)"
+  record "two-finger lift: mid-lift $(jq -c '{live: .touch.live, ghost: (.touch.ghost != null)}' "$BASE/pinch-lift.json"); after the pinch $(jq -c '{live: .touch.live, ghost: (.touch.ghost != null)}' "$BASE/pinch-after.json"); the arena's cancels $cancels (the lift's pointer $lid); $id at $(parent_of "$id")/$(prev_of "$id") (was $prev0); font $f0 → $(dj .touch.fontSize)"
   font_after_pinch "the lift-then-pinch" "$f0"
   expect "two-finger: the glyph was lifted before the pinch" "jq -e '.touch.live.name == \"lift\" and .touch.ghost != null' '$BASE/pinch-lift.json'"
   expect "two-finger: the pinch aborted the lift — no ghost and no live lift once it was over" "jq -e '.touch.ghost == null and (.touch.live == null or .touch.live.name != \"lift\")' '$BASE/pinch-after.json'"
-  expect "two-finger: …and the first finger's up committed nothing (the store unchanged)" "[ \"\$(prev_of '$id')\" = '$prev0' ]"
+  # The ARENA did it (review R16): a cancel of the lift's own pointer for the pinch or the second
+  # finger — not just any end, which iOS cancelling the touches itself would also give.
+  expect "two-finger: …by the arena's own cancel of the lift's pointer ($lid): pinch or second-pointer" "python3 '$H' all-since '$(jl)' '$n' touch | jq -e --arg id '$lid' 'any(.[]; (.id | tostring) == \$id and .claim == \"cancel\" and (.reason == \"pinch\" or .reason == \"second-pointer\"))'"
+  expect "two-finger: …and the first finger's up committed nothing (the row's parent and previous sibling unchanged)" "[ \"\$(parent_of '$id')/\$(prev_of '$id')\" = '$prev0' ]"
   settle
 }
 
@@ -684,9 +693,12 @@ g_row_menu() {
   dump_until 5 "F12 focuses a row" '.touch.focusId != null'
   local ed; ed=$(jq -c --arg id "$(dj .touch.focusId)" '[.gest.rows[] | select(.id == $id)][0].text' "$BASE/dom.json")
   read -r x y < <(C "$ed")
+  n=$(jl_count)
   sk "hold:$(R "$x" "$y"),700" sleep:600 >/dev/null
   dump
   shot 09-editor-long-press
+  # A guard that nothing happens must know its touch reached the page (review R17).
+  [ "$(press_of "$n" | jq -r '.down != null')" = true ] || inconclusive "the hold inside the live editor never reached the page"
   expect "a hold inside the LIVE editor opens no in-app menu" "[ \"\$(dj .shell.menu.open)\" = false ]"
   sk escape >/dev/null
 }
@@ -735,6 +747,8 @@ g_reorder() {
   expect "still: a drop marker mid-drag" "jq -e '.touch.marker != null' '$BASE/lift1.json'"
   expect "still: the arena's live press is the lift, with a ghost" "jq -e '.touch.live.name == \"lift\" and .touch.ghost != null' '$BASE/lift1.json'"
   expect "still: the projection moved by the second dump (still the lift)" "jq -e --slurpfile a '$BASE/lift1.json' '.touch.live.name == \"lift\" and .touch.marker != \$a[0].touch.marker' '$BASE/lift2.json'"
+  # The outline's overflow lock (D11.3), built in C5: the claimed press's host holds the pan mid-drag.
+  expect "still: the outline's overflow lock held mid-drag (.touch-held)" "jq -e '.touch.touchHeld.outline == true' '$BASE/lift1.json'"
   local slop; slop=$(jq -r '.touch.slop // 10' "$BASE/lift1.json")
   # jitter ×5: the first-touchmove deferral spent inside the slop, as a real fingertip spends it.
   local k ok_runs=0
@@ -758,16 +772,24 @@ g_reorder() {
       && [ "$(jq .cancels "$BASE/last-press.json")" = 0 ]; then ok_runs=$((ok_runs + 1)); fi
   done
   expect "drift ×5 (SLOP_PX − 2 before the claim): no pointercancel and ONE move each ($ok_runs of 5)" "[ $ok_runs = 5 ]"
-  # fast ×5 (record; decides D11.3's lock): the jitter shape, then 12 pt in one 8 ms step.
-  local post=0
+  # fast ×5: the jitter shape, then 12 pt in one 8 ms step — the race D11.3's lock exists for (C5: 3
+  # of 5 got a touch pointercancel after the claim without it). A record while the lock is not built;
+  # GATING once it is (review R15): no post-claim pointercancel and ONE store move each.
+  local post=0 fast_ok=0
   for k in 1 2 3 4 5; do
     home; settle
     pick=$(python3 "$H" pick-run "$BASE/dom.json" 2 checkbox 4) || inconclusive "no run of five notes on screen"
     row=$(printf '%s' "$pick" | jq -c .row); target=$(printf '%s' "$pick" | jq -c '.next[2]')
     read -r gx gy < <(C "$(printf '%s' "$row" | jq -c .glyph)")
-    lift_run "fast $k" "$row" "$target" 0 sleep:100 "fmove:$(R "$gx" "$(echo "$gy + 1" | bc)"),16" sleep:134 "fmove:$(R "$gx" "$gy"),16" sleep:434 "fmove:$(R "$gx" "$(echo "$gy + 12" | bc)"),8" || true
+    if lift_run "fast $k" "$row" "$target" 0 sleep:100 "fmove:$(R "$gx" "$(echo "$gy + 1" | bc)"),16" sleep:134 "fmove:$(R "$gx" "$gy"),16" sleep:434 "fmove:$(R "$gx" "$(echo "$gy + 12" | bc)"),8" \
+      && [ "$(jq .postClaimCancels "$BASE/last-press.json")" = 0 ]; then fast_ok=$((fast_ok + 1)); fi
     post=$((post + $(jq .postClaimCancels "$BASE/last-press.json")))
   done
+  if [ "$(jq -r '.touch.touchHeld.outline // "none"' "$BASE/lift1.json")" = true ]; then
+    expect "fast ×5 with the outline's lock: no pointercancel after the claim and ONE move each ($fast_ok of 5)" "[ $fast_ok = 5 ]"
+  else
+    record "fast ×5 without the outline's lock: $fast_ok of 5 with no post-claim pointercancel and one move"
+  fi
   local jit_post jit_claimed; jit_post=$(grep -E '^(jitter|fast) ' "$EV/variants.txt" | grep -c '"postClaimCancels":[1-9]' || true)
   jit_claimed=$(grep -E '^(jitter|fast) ' "$EV/variants.txt" | grep -c '"claims":\["lift"' || true)
   if [ "$jit_claimed" = 0 ]; then
@@ -806,8 +828,10 @@ g_reorder() {
   row=$(printf '%s' "$pick" | jq -c .row); id=$(printf '%s' "$row" | jq -r .id)
   read -r gx gy < <(C "$(printf '%s' "$row" | jq -c .glyph)")
   before="$(parent_of "$id")/$(prev_of "$id")"
+  n=$(jl_count)
   sk "hold:$(R "$gx" "$gy"),700" sleep:900 >/dev/null
   dump
+  [ "$(press_of "$n" | jq -r '.down != null')" = true ] || inconclusive "the still hold on a glyph never reached the page"
   expect "a still 700 ms hold on a glyph drills nowhere and moves nothing" "[ \"\$(dj .touch.drill)\" = null ] && [ \"\$(parent_of '$id')/\$(prev_of '$id')\" = '$before' ]"
   # …and a TAP on a bullet's glyph still drills (the compat path, unchanged): a guard.
   home; settle
@@ -882,8 +906,10 @@ g_cells() {
   local f0; f0=$(dj .touch.focusId)
   x=$(printf '%s' "$last" | jq -r '.text.x + 20'); y=$(printf '%s' "$last" | jq -r '.row.y + .row.h + 4')
   c0=$(node_count)
+  n=$(jl_count)
   sk "tap:$(R "$x" "$y")" sleep:800 >/dev/null
   dump
+  [ "$(press_of "$n" | jq -r '.down != null')" = true ] || inconclusive "the tap below a list's last row never reached the page"
   expect "4 pt below a list's last row (its add-child row's empty space): focus unchanged, no node added" "[ \"\$(dj .touch.focusId)\" = '$f0' ] && [ \"\$(node_count)\" = '$c0' ]"
 }
 
@@ -934,9 +960,12 @@ g_zoom() {
   home fresh; settle
   local f0; f0=$(dj .touch.fontSize)
   local ox oy ow; read -r ox oy ow < <(jq -r '.shell.outlineRect | "\(.x) \(.y) \(.w)"' "$BASE/dom.json")
-  local r; r=$(R $((ox + ow - 30)) $((oy + 300)))
+  local r n downs; r=$(R $((ox + ow - 30)) $((oy + 300)))
+  n=$(jl_count)
   sk "tap:$r" sleep:120 "tap:$r" sleep:800 >/dev/null
   dump
+  downs=$(python3 "$H" all-since "$(jl)" "$n" pointerdown | jq '[.[] | select(.pointerType == "touch")] | length')
+  [ "$downs" -ge 2 ] || inconclusive "the double tap's two touches did not both reach the page ($downs touch pointerdowns)"
   expect "a double tap leaves the page at scale 1 and the font as it was" "[ \"\$(dj .touch.vvScale)\" = 1 ] && [ \"\$(dj .touch.fontSize)\" = '$f0' ]"
 }
 
@@ -1027,6 +1056,7 @@ g_swipe() {
   [ "$(dj .touch.drill)" = "$here" ] && [ "$(dj .touch.backLen)" = 0 ] || inconclusive "the relaunch did not restore the drill with an empty back ($(dj .touch.drill), back $(dj .touch.backLen))"
   swipe_once 30
   dump
+  jq -e '.down != null' "$BASE/last-press.json" >/dev/null || inconclusive "the swipe with nothing to go back to never reached the page"
   expect "with nothing to go back to, a swipe changes nothing" "[ \"\$(dj .touch.drill)\" = '$here' ]"
   home
 }
@@ -1071,7 +1101,7 @@ g_pane() {
   note "pane handle: $(printf '%s' "$p" | jq -c '{cancels, claims}'), order $order0 → $order1; mid-drag $(jq -c '{lifted: .touch.lifted, paneMarker: .touch.paneMarker, marker: .gest.pane.marker}' "$BASE/pane2.json")"
   expect "a 700 ms hold on member 5's handle, moved up to member 2: the store's focus order has it before member 2" "python3 -c \"import sys; o='$order1'.split(','); sys.exit(0 if o.index('$id5') < o.index('$(printf '%s' "$m2" | jq -r .id)') else 1)\""
   expect "…the row lifted, the marker shown and the pane's scroll held (its overflow lock) mid-drag" "jq -e '.touch.lifted == \"$id5\" and .touch.paneMarker != null and .touch.touchHeld.pane == true' '$BASE/pane2.json'"
-  local ok_runs=0 i
+  local ok_runs=0 fast_ok=0 i
   : >"$BASE/pane-variants"
   for i in 1 2 3 4 5 6 7 8 9 10; do
     dump
@@ -1088,9 +1118,12 @@ g_pane() {
     order1=$(sq "select group_concat(id) from (select id from nodes where is_highlighted = 1 order by focus_position)")
     echo "$([ "$i" -gt 5 ] && echo fast || echo jitter) $i $(printf '%s' "$p" | jq -c '{cancels, postClaimCancels, claims}') moved $([ "$order0" != "$order1" ] && echo yes || echo no)" >>"$BASE/pane-variants"
     if [ "$i" -le 5 ] && [ "$(printf '%s' "$p" | jq .cancels)" = 0 ] && [ "$order0" != "$order1" ]; then ok_runs=$((ok_runs + 1)); fi
+    if [ "$i" -gt 5 ] && [ "$(printf '%s' "$p" | jq .postClaimCancels)" = 0 ] && [ "$order0" != "$order1" ]; then fast_ok=$((fast_ok + 1)); fi
   done
   cat "$BASE/pane-variants" >>"$EV/evidence.txt"
   expect "a handle's jitter ×5: no pointercancel and one move each ($ok_runs of 5)" "[ $ok_runs = 5 ]"
+  # The pane's lock is built (C10), so its fast ×5 gate too (review R15).
+  expect "a handle's fast ×5 with the pane's lock: no pointercancel after the claim and one move each ($fast_ok of 5)" "[ $fast_ok = 5 ]"
   record "the pane's lock rule (D11.3): $(grep -c '"postClaimCancels":[1-9]' "$BASE/pane-variants" || true) of the $(grep -c '"claims":\["handle"' "$BASE/pane-variants" || true) claimed handle runs (of ten) got a pointercancel after the claim — the pane's lock is built (C10) because C5 built the outline's, so these runs are WITH it"
   # Parked in the pane's bottom band 2 s: the pane scrolls and the marker follows.
   dump
