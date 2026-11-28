@@ -1,0 +1,136 @@
+import type { ReactNode } from "react";
+import { IconArrowRightHeadSingle } from "../icons/IconArrowRightHeadSingle";
+import { IconCheckmark } from "../icons/IconCheckmark";
+import type { NodeKind } from "../lib/types";
+
+/** The glyphs of the bottom bars (the keyboard toolbar, Phase 12.1; the selection bar, 12.3) and
+ * the TopBar's Undo / Redo (12.5). Drawn on the TopBar's 14-unit grid with its 1.1 stroke and round
+ * caps, as `DockGlyph`, `TemplatesGlyph` and `GearGlyph` are, so the bars read as the same family;
+ * Move and Complete are the SPARC Design System's own icons (`src/icons/`, adopted). Without a
+ * `size` a glyph fills the bars' 1.25em glyph box (`.strip-glyph`, ActionStrip.css); with one (the
+ * TopBar) it is that many px square, like its neighbours. Every glyph is `aria-hidden`: the button
+ * carries the label. */
+
+type GlyphSize = { size?: number };
+
+/** One glyph's SVG on the 14-unit grid: stroked in the button's colour. */
+function Grid({ size, children }: GlyphSize & { children: ReactNode }) {
+  return (
+    <svg
+      className={size === undefined ? "strip-glyph" : undefined}
+      width={size}
+      height={size}
+      viewBox="0 0 14 14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {children}
+    </svg>
+  );
+}
+
+/** Outdent (⇧Tab), ⇤-style: an arrow back to a rule at the left. */
+export function OutdentGlyph(p: GlyphSize) {
+  return (
+    <Grid {...p}>
+      <path d="M2.4 3 V11" />
+      <path d="M12 7 H5" />
+      <path d="M7.8 4.2 L5 7 L7.8 9.8" />
+    </Grid>
+  );
+}
+
+/** Indent (Tab), ⇥-style: an arrow on to a rule at the right. */
+export function IndentGlyph(p: GlyphSize) {
+  return (
+    <Grid {...p}>
+      <path d="M11.6 3 V11" />
+      <path d="M2 7 H9" />
+      <path d="M6.2 4.2 L9 7 L6.2 9.8" />
+    </Grid>
+  );
+}
+
+/** Move up / down (⌥↑ / ⌥↓): the SPARC Design System's single-headed arrow, which points right,
+ * turned to point up or down inside the glyph box. */
+export function MoveGlyph({ dir }: { dir: "up" | "down" }) {
+  return (
+    <span className={`strip-glyph strip-glyph-move strip-glyph-move-${dir}`} aria-hidden="true">
+      <IconArrowRightHeadSingle />
+    </span>
+  );
+}
+
+/** Complete (⌘Enter): the SPARC Design System's check mark. */
+export function CompleteGlyph() {
+  return (
+    <span className="strip-glyph strip-glyph-check" aria-hidden="true">
+      <IconCheckmark />
+    </span>
+  );
+}
+
+/** The Kind button's glyph: the focused row's own kind, in the outline glyphs' shapes — a bullet's
+ * dot, a checkbox's ring, a prompt's bar, a divider's rule. */
+export function KindGlyph({ kind }: { kind: NodeKind | undefined }) {
+  return (
+    <Grid>
+      {kind === "checkbox" ? (
+        <circle cx="7" cy="7" r="4.4" strokeWidth="1.3" />
+      ) : kind === "promptDraft" ? (
+        <path d="M7 2.4 V11.6" strokeWidth="1.8" />
+      ) : kind === "line" ? (
+        <path d="M2.6 7 H11.4" strokeWidth="1.6" />
+      ) : (
+        <circle cx="7" cy="7" r="2.3" fill="currentColor" stroke="none" />
+      )}
+    </Grid>
+  );
+}
+
+/** Bold / Italic / Underline: the letters B, I, U in the system font, each styled as what it does.
+ * The letter is trimmed to its cap band (the SPARC Design System's `.text-trim`), so its INK
+ * centres in the glyph box. */
+export function LetterGlyph({ letter }: { letter: "B" | "I" | "U" }) {
+  return (
+    <span className={`strip-glyph strip-letter strip-letter-${letter.toLowerCase()}`} aria-hidden="true">
+      <span className="text-trim">{letter}</span>
+    </span>
+  );
+}
+
+/** Undo (⌘Z): a hooked arrow back. */
+export function UndoGlyph(p: GlyphSize) {
+  return (
+    <Grid {...p}>
+      <path d="M5 3.4 L2.4 6 L5 8.6" />
+      <path d="M2.4 6 H8.6 A2.9 2.9 0 0 1 8.6 11.8 H6.2" />
+    </Grid>
+  );
+}
+
+/** Redo (⇧⌘Z): a hooked arrow forward — Undo mirrored. */
+export function RedoGlyph(p: GlyphSize) {
+  return (
+    <Grid {...p}>
+      <path d="M9 3.4 L11.6 6 L9 8.6" />
+      <path d="M11.6 6 H5.4 A2.9 2.9 0 0 0 5.4 11.8 H7.8" />
+    </Grid>
+  );
+}
+
+/** Hide keyboard (Dismiss): a keyboard's outline over a down chevron. */
+export function HideKeyboardGlyph(p: GlyphSize) {
+  return (
+    <Grid {...p}>
+      <rect x="1.4" y="1.6" width="11.2" height="7" rx="1.3" />
+      <path d="M3.7 4 H4.1 M6.8 4 H7.2 M9.9 4 H10.3" strokeWidth="1.2" />
+      <path d="M4.8 6.4 H9.2" />
+      <path d="M5 10.6 L7 12.4 L9 10.6" />
+    </Grid>
+  );
+}

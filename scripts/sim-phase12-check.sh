@@ -800,7 +800,9 @@ KB_ACTIONS='["outdent","indent","moveUp","moveDown","complete","kind","bold","it
 # tap_kb ACTION — a finger tap on the keyboard toolbar's ACTION button (missing → the judge's FAIL),
 # its `strip` record naming ACTION (another → INCONCLUSIVE); then the keyboard across it: $BASE/keep
 # holds kept | hide+show | hide, and $BASE/stranded "yes" when a hide had no show within 600 ms
-# while a row stayed focused.
+# while a row stayed focused. A tap that reached the button (its pointerdown named it) but made no
+# click while the keyboard went down is the PRODUCT's failure, not the finger's: the press blurred
+# the editor, the bar left with the keyboard before the click (M12.11's simulator half, C4).
 tap_kb() {
   local a=$1 b n s
   dump
@@ -809,7 +811,12 @@ tap_kb() {
   n=$(jl_count)
   tap_at "$(echo "$b" | jq '.x + .w / 2')" "$(echo "$b" | jq '.y + .h / 2')" "[data-kb-action]"
   sleep 0.9
-  s=$(python3 "$H" last-since "$(jl)" "$n" strip) || inconclusive "the tap on $a made no strip record"
+  if ! s=$(python3 "$H" last-since "$(jl)" "$n" strip); then
+    if python3 "$H" kb-since "$(jl)" "$n" hide >/dev/null 2>&1; then
+      fail "the tap on $a dropped the soft keyboard before its click (a keyboard hide and no click: the press blurred the editor)"
+    fi
+    inconclusive "the tap on $a made no strip record"
+  fi
   [ "$(echo "$s" | jq -r .action)" = "$a" ] || inconclusive "the tap meant for $a hit $(echo "$s" | jq -r .action)"
   python3 "$H" keep "$(python3 "$H" events "$(jl)" "$n")" >"$BASE/keep"
   dump
@@ -822,9 +829,11 @@ kept_editing() {
 # toolbar (12.1, design-p12 §8.2 step 5): above the soft keyboard, in `outline` mode with its twelve
 # actions; Indent (the store: `p12-39` under `p12-38`), Outdent (back), Complete, Kind → Checkbox,
 # Undo, each keeping the keyboard and the editor; Bold over a staged [0, 5]; Dismiss — the keyboard
-# down within 1 s, nothing focused, the bar gone.
+# down within 1 s, nothing focused, the bar gone. Complete is ⌘Enter, which on the LAST sibling (as
+# `p12-39` is) spawns the next sibling and moves the caret there, exactly as on the Mac: Kind and
+# Undo are judged on the row being edited when Kind is tapped (C4's correction of C1's draft).
 g_toolbar() {
-  local id38 id39 id37 b n m idx
+  local id38 id39 id37 b n m idx fid
   stage stage-bottom
   dump
   id38=$(node_id p12-38); id39=$(node_id p12-39); id37=$(node_id p12-37)
@@ -837,19 +846,24 @@ g_toolbar() {
   until_ok 5 "Outdent: p12-39's parent is p12 again" "[ \"\$(parent_of '$id39')\" = '$(node_id p12)' ]"
   tap_kb complete; kept_editing Complete
   until_ok 5 "Complete: p12-39 completed in the store" "[ \"\$(done_of '$id39')\" = 1 ]"
+  fid=$(sj .focusId)
+  [ -n "$fid" ] && [ "$fid" != null ] || fail "after Complete nothing is focused"
+  record "Complete (⌘Enter on the last sibling): the caret moved to $( [ "$fid" = "$id39" ] && echo "p12-39 itself" || echo "the spawned sibling $fid ($(kind_of "$fid"))" )"
   tap_kb kind
   dump
   [ "$(dj .shell.menu.open)" = true ] || missing "the Kind picker's menu"
   idx=$(dj '[.shell.menu.items[].label] | index("Checkbox") // empty')
   [ -n "$idx" ] || missing "the Kind picker's Checkbox item"
+  record "the Kind picker: $(djc '[.shell.menu.items[].label]')"
+  shot 02-kind-menu
   m=$(djc ".shell.menu.items[$idx]")
   n=$(jl_count)
   tap_at "$(echo "$m" | jq '.x + .w / 2')" "$(echo "$m" | jq '.y + .h / 2')" '[data-row-actions-menu] [role="menuitem"]'
   [ "$(jq -r .item "$BASE/down.json")" = "$idx" ] || inconclusive "the tap meant for the picker's item $idx landed on item $(jq -r .item "$BASE/down.json")"
   sleep 0.8
-  until_ok 5 "Kind → Checkbox: p12-39 is a checkbox in the store" "[ \"\$(kind_of '$id39')\" = checkbox ]"
+  until_ok 5 "Kind → Checkbox: the row being edited is a checkbox in the store" "[ \"\$(kind_of '$fid')\" = checkbox ]"
   tap_kb undo; kept_editing Undo
-  until_ok 5 "Undo: the last change (the kind) reverted in the store" "[ \"\$(kind_of '$id39')\" = bulletPoint ]"
+  until_ok 5 "Undo: the last change (the kind) reverted in the store" "[ \"\$(kind_of '$fid')\" = bulletPoint ]"
   blur_all
   n=$(jl_count)
   stage stage-select 30

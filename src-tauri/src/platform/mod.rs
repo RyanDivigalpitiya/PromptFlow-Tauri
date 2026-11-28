@@ -1047,4 +1047,26 @@ mod tests {
         let sites: usize = crate_sources().iter().map(|(_, t)| code_only(t).matches(any).count()).sum();
         assert_eq!(sites, 1, "one setScrollEnabled call in the crate, the lock");
     }
+
+    /// The iOS window has no WebKit form-assistant bar (design-p12 D12.3, Phase 12.1): the ‹ › Done
+    /// bar an iPhone shows above the keyboard for a focused field is switched off with tauri's own
+    /// config knob (`WindowConfig::disable_input_accessory_view`, which tauri-runtime turns into an
+    /// `inputAccessoryView` builder answering none, wry's `WryWebView` reading it), never a
+    /// `class_addMethod` of `inputAccessoryView`; the page's keyboard toolbar is the bar instead, its
+    /// Dismiss the iPhone's one way down. The desktop's config carries no such key.
+    #[test]
+    fn the_ios_window_disables_the_input_accessory_view() {
+        let ios: serde_json::Value = serde_json::from_str(include_str!("../../tauri.ios.conf.json")).unwrap();
+        assert_eq!(ios["app"]["windows"][0]["disableInputAccessoryView"], serde_json::Value::Bool(true), "tauri.ios.conf.json's window");
+        assert_eq!(ios["app"]["windows"].as_array().map(|w| w.len()), Some(1), "one iOS window");
+        let desk = include_str!("../../tauri.conf.json");
+        let desk_json: serde_json::Value = serde_json::from_str(desk).unwrap();
+        assert!(desk_json.is_object());
+        for spelling in ["disableInputAccessoryView", "disable-input-accessory-view", "disable_input_accessory_view"] {
+            assert!(!desk.contains(spelling), "the desktop's tauri.conf.json has no {spelling}");
+        }
+        let any = concat!("inputAccessory", "View");
+        let hits: Vec<String> = crate_sources().into_iter().filter(|(_, t)| code_only(t).contains(any)).map(|(n, _)| n).collect();
+        assert!(hits.is_empty(), "no Rust source swizzles or sets the accessory view: {hits:?}");
+    }
 }

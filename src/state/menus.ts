@@ -3,7 +3,8 @@ import { MODIFIER_KEYS, type MenuAnchor, type RowAction } from "../components/po
 import { api } from "../lib/api";
 import { menuScale } from "../lib/chromeFit";
 import { OutlineLayout } from "../lib/layout";
-import { pointAnchor, toActions } from "../lib/menuModel";
+import { KIND_PICKER, kindPickerEntries, pointAnchor, toActions } from "../lib/menuModel";
+import { dispatchKey, TOOLBAR_KEYS } from "../lib/nativeInput";
 import { caps, isPhantomPress } from "../lib/platform";
 import type { MenuEntry } from "../lib/types";
 import { dbg, performRowMenuAction } from "./controller";
@@ -240,6 +241,24 @@ export function useMenuOpenFrom(ref: { readonly current: Element | null }): bool
 export function closeMenusFor(ids: Set<string>): void {
   const o = useMenus.getState().open;
   if ((o?.nodeId && ids.has(o.nodeId)) || (pending !== 0 && pendingNode !== null && ids.has(pendingNode))) closeMenus();
+}
+
+/** The keyboard toolbar's Kind picker (Phase 12.1, design-p12 §4.3), from its Kind button: the
+ * Row Actions Menu with Bullet, Checkbox, Prompt and Divider (`KIND_PICKER`, a page-built list —
+ * this menu has no NSMenu twin), pinned to the button's right edge at the row menu's scale, and
+ * flipping up near the foot of the page as every in-app menu does. `nodeId` is passed, so the menu
+ * closes when the row is deleted (M5). A choice dispatches its ⌘1–⌘4 (`TOOLBAR_KEYS`,
+ * `via: "toolbar"`) at the editor that was focused when it opened — the items prevent their
+ * mousedown, so that editor, its caret and the soft keyboard are still there — and RowEditor's own
+ * key handling does the rest. Mobile only: the toolbar is never shown on the Mac. */
+export function openKindMenu(trigger: Element, nodeId: string, via: OpenVia = {}): Promise<void> {
+  const editor = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const run = (action: string) => {
+    const k = KIND_PICKER.find((x) => x.action === action);
+    if (!k) return;
+    dispatchKey(TOOLBAR_KEYS[k.key], "toolbar", editor?.isConnected ? editor : document.activeElement);
+  };
+  return openInApp(trigger, rectOf(trigger), "right", rowMenuScale(), () => Promise.resolve(kindPickerEntries()), run, nodeId, via);
 }
 
 /** The TopBar Templates menu, from its button — pinned to the button's right edge in-app

@@ -14,8 +14,9 @@
  *
  * Native code never bridges a key whose meaning needs a trusted event or a browser default
  * (principle 4: the clipboard, ⌘B/I/U, Enter, Tab, the arrows, the deletes — cargo pins
- * `native_keys::NEVER_BRIDGED`). The page itself synthesizes a key from a KEYLESS input event in
- * exactly the cases `PAGE_SYNTHESIZED` lists, and no others.
+ * `native_keys::NEVER_BRIDGED`). The page itself synthesizes a key in exactly the cases
+ * `PAGE_SYNTHESIZED` (from a KEYLESS input event) and `TOOLBAR_KEYS` (a keyboard-toolbar button,
+ * Phase 12.1) list, and no others.
  *
  * The desktop never calls any of this: App installs it behind `caps.nativeKeyBridge`. */
 
@@ -25,8 +26,9 @@ import { templateEditorOpen } from "../state/templateEditor";
 /** A keydown's route into the page: `native` (the keyboard, trusted), `synthetic` (dispatched by
  * anything else), or the bridge's — `menu` (a View command), `action` (UIKit's edit action),
  * `undo` (UIKit's undo manager) from native code; `history` / `input` from the page's own
- * `beforeinput` claims. */
-export type NativeVia = "native" | "synthetic" | "menu" | "action" | "undo" | "history" | "input";
+ * `beforeinput` claims; `toolbar` from a button of the keyboard toolbar (Phase 12.1,
+ * `KeyboardBar.tsx`). The page-only routes are never accepted from native code. */
+export type NativeVia = "native" | "synthetic" | "menu" | "action" | "undo" | "history" | "input" | "toolbar";
 
 /** A key as native code describes it — `native_keys::NativeKey`'s serde shape. */
 export interface NativeKey {
@@ -56,6 +58,20 @@ export const UNDO_KEY: NativeKey = key("z", "KeyZ", { meta: true });
 export const REDO_KEY: NativeKey = key("z", "KeyZ", { meta: true, shift: true });
 export const ENTER_KEY: NativeKey = key("Enter", "Enter");
 export const SHIFT_ENTER_KEY: NativeKey = key("Enter", "Enter", { shift: true });
+/** The desktop keys the keyboard toolbar's buttons stand for (Phase 12.1, D12.4), as RowEditor and
+ * App's window handler read them (`key`, then the modifiers). */
+export const TAB_KEY: NativeKey = key("Tab", "Tab");
+export const SHIFT_TAB_KEY: NativeKey = key("Tab", "Tab", { shift: true });
+export const ALT_UP_KEY: NativeKey = key("ArrowUp", "ArrowUp", { alt: true });
+export const ALT_DOWN_KEY: NativeKey = key("ArrowDown", "ArrowDown", { alt: true });
+export const CMD_ENTER_KEY: NativeKey = key("Enter", "Enter", { meta: true });
+export const CMD_1_KEY: NativeKey = key("1", "Digit1", { meta: true });
+export const CMD_2_KEY: NativeKey = key("2", "Digit2", { meta: true });
+export const CMD_3_KEY: NativeKey = key("3", "Digit3", { meta: true });
+export const CMD_4_KEY: NativeKey = key("4", "Digit4", { meta: true });
+export const CMD_B_KEY: NativeKey = key("b", "KeyB", { meta: true });
+export const CMD_I_KEY: NativeKey = key("i", "KeyI", { meta: true });
+export const CMD_U_KEY: NativeKey = key("u", "KeyU", { meta: true });
 
 /** Principle 4's page-side exceptions — the ONLY keys the page synthesizes from a keyless input
  * event: a paragraph or a lone dictated newline is Enter, a line break ⇧Enter, WebKit's own
@@ -67,6 +83,31 @@ export const PAGE_SYNTHESIZED = Object.freeze({
   historyUndo: UNDO_KEY,
   historyRedo: REDO_KEY,
 } as const);
+
+/** Principle 4's second page-side table: the ONLY keys a keyboard-toolbar button synthesizes
+ * (Phase 12, D12.4), each dispatched at the focused field with `dispatchKey(k, "toolbar")`, so
+ * every layer the desktop has — RowEditor's `resolveKey` routing (Tab on a prompt's list line
+ * indents the TEXT), its ⌘B/I/U at the live selection, App's window ⌘Z, the template sheet's own
+ * histories, AskHost's swallow — runs exactly as for the key. Native code still sends none of them
+ * (`native_keys::NEVER_BRIDGED` is untouched). 14 entries, vitest-pinned; none is a View command's
+ * signature (`MENU_SIGS`). */
+export const TOOLBAR_KEYS = Object.freeze({
+  outdent: SHIFT_TAB_KEY,
+  indent: TAB_KEY,
+  moveUp: ALT_UP_KEY,
+  moveDown: ALT_DOWN_KEY,
+  complete: CMD_ENTER_KEY,
+  bullet: CMD_1_KEY,
+  checkbox: CMD_2_KEY,
+  prompt: CMD_3_KEY,
+  divider: CMD_4_KEY,
+  bold: CMD_B_KEY,
+  italic: CMD_I_KEY,
+  underline: CMD_U_KEY,
+  undo: UNDO_KEY,
+  redo: REDO_KEY,
+} as const);
+export type ToolbarKey = keyof typeof TOOLBAR_KEYS;
 
 /** The recorder's signature form: ⌘⌃⌥⇧ then the code ("Unidentified" or none falls back to the
  * key — iOS reports forward delete with no code). */
@@ -123,8 +164,8 @@ export function isNativePinchPayload(p: unknown): p is NativePinchPayload {
 }
 
 /** The shape guard for `input://key`: a key description with booleans for every modifier, sent by
- * one of the NATIVE routes. A page-only route (`history`, `input`) is never accepted from native
- * code. */
+ * one of the NATIVE routes. A page-only route (`history`, `input`, `toolbar`) is never accepted
+ * from native code. */
 export function isNativeKeyPayload(p: unknown): p is NativeKeyPayload {
   if (typeof p !== "object" || p === null) return false;
   const o = p as Record<string, unknown>;

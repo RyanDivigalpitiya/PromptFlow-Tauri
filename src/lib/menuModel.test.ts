@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { pointAnchor, TAIL_INSET, toActions } from "./menuModel";
+import { KIND_PICKER, kindPickerEntries, pointAnchor, TAIL_INSET, toActions } from "./menuModel";
 import type { MenuEntry } from "./types";
 
 /** The literal `menus_match_the_qa_fixture` (cargo) pins to `menus::row_menu` and
@@ -92,5 +92,25 @@ describe("a point as a menu's anchor", () => {
     expect(a).toEqual({ left: 300 - TAIL_INSET, right: 300 - TAIL_INSET, top: 120, bottom: 120 });
     // placePopover: left = rect.left; the tail is clamped to TAIL_INSET from it.
     expect(a.left + TAIL_INSET).toBe(300);
+  });
+});
+
+describe("the keyboard toolbar's Kind picker (Phase 12.1, a page-built model)", () => {
+  it("is Bullet, Checkbox, Prompt, Divider — each item's action and the toolbar key it dispatches", () => {
+    expect(KIND_PICKER.map((k) => [k.action, k.label, k.key])).toEqual([
+      ["kind-bulletPoint", "Bullet", "bullet"],
+      ["kind-checkbox", "Checkbox", "checkbox"],
+      ["kind-promptDraft", "Prompt", "prompt"],
+      ["kind-line", "Divider", "divider"],
+    ]);
+    expect(Object.isFrozen(KIND_PICKER)).toBe(true);
+  });
+  it("draws as four rows in the default tone, no divider", () => {
+    const run: string[] = [];
+    const rows = toActions(kindPickerEntries(), (a) => run.push(a));
+    expect(read(kindPickerEntries())).toEqual(["Bullet", "Checkbox", "Prompt", "Divider"]);
+    expect(rows.map((r) => r.tone)).toEqual(["default", "default", "default", "default"]);
+    rows[3].onClick();
+    expect(run).toEqual(["kind-line"]);
   });
 });

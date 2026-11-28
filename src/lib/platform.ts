@@ -114,6 +114,10 @@ export const caps: Readonly<{
    * caret line in view, closes the focus pane's top strip while it is up and clears a hardware
    * keyboard's docked bar (`--pf-kb-cover`). */
   keyboardAvoidance: boolean;
+  /** The toolbar above the soft keyboard (Phase 12.1, `KeyboardBar.tsx`): shown only above a docked
+   * soft keyboard of this app's while a field is focused, its buttons the desktop's keys dispatched
+   * at that field (`TOOLBAR_KEYS`, `via: "toolbar"`), with Undo / Redo and the one Dismiss. */
+  keyboardToolbar: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -140,6 +144,7 @@ export const caps: Readonly<{
   fingerMode: mobile,
   hapticLift: mobile,
   keyboardAvoidance: mobile,
+  keyboardToolbar: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

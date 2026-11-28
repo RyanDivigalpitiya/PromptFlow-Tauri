@@ -8,6 +8,7 @@ import { MenuHost } from "./components/MenuHost";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { TemplateEditor } from "./components/TemplateEditor";
 import { TopBar } from "./components/TopBar";
+import { KeyboardBar } from "./components/KeyboardBar";
 import {
   api,
   onFocusPaneSync,
@@ -585,6 +586,8 @@ export default function App() {
       {/* The in-app confirm, where `confirmAction()` has no native alert (mobile). */}
       {!caps.nativeConfirm && <AskHost />}
       <AppNotice />
+      {/* Mobile: the toolbar above the soft keyboard (Phase 12.1); never on the Mac. */}
+      {caps.keyboardToolbar && <KeyboardBar />}
     </div>
   );
 }

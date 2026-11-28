@@ -58,3 +58,63 @@ export function isKeyboardPayload(x: unknown): x is KeyboardPayload {
 export function isSoft(p: Pick<KeyboardPayload, "docked" | "height">): boolean {
   return p.docked && p.height >= SOFT_KEYBOARD_MIN_PX;
 }
+
+/** The toolbar above the soft keyboard may show (Phase 12.1, D12.2): a SOFT keyboard (docked and
+ * at least `SOFT_KEYBOARD_MIN_PX` tall — a hardware keyboard's bar or a floating keyboard gets no
+ * toolbar) that belongs to THIS app (`local`: another app's keyboard in multitasking never shows
+ * it). Judged on the keyboard's own `height`, never its `overlap`: a window wholly above the
+ * keyboard (overlap 0) still gets the bar, at its own bottom. */
+export function barMayShow(p: Pick<KeyboardPayload, "docked" | "height" | "local">): boolean {
+  return isSoft(p) && p.local !== false;
+}
+
+/** A CSS approximation of the keyboard's animation curve (UIKit's private curve 7), used only for
+ * the toolbar's entrance riding the keyboard's top; the duration is the event's own. */
+export const KB_EASE = "cubic-bezier(0.19, 0.85, 0.24, 1)";
+
+/** The keyboard toolbar's mode — which buttons it offers (design-p12 §4.3):
+ * - `outline`: the focused row's editor — the outline's actions, Undo / Redo, Dismiss;
+ * - `note`: a row's note — Undo / Redo, Dismiss;
+ * - `sheet`: the template sheet's body or name — Undo / Redo (their own histories), Dismiss;
+ * - `field`: any other text field (the pairing field) — Dismiss only, the iPhone's only way to
+ *   put the keyboard down once WebKit's ‹ › Done bar is switched off. */
+export type BarMode = "outline" | "note" | "sheet" | "field";
+
+/** What `barModeFor` reads of the focused element: its tag (lower case), its classes, whether it
+ * is content-editable, and for an input its type and whether it is read-only or disabled. */
+export interface FieldFacts {
+  tag: string;
+  classes: readonly string[];
+  editable: boolean;
+  type?: string | null;
+  readOnly?: boolean;
+}
+
+/** The input types that take typed text (the others — a checkbox, a range, a colour — raise no
+ * keyboard). */
+const TEXT_INPUTS: ReadonlySet<string> = new Set(["", "text", "search", "url", "email", "password", "tel", "number"]);
+
+/** The facts `barModeFor` needs, read off an element (`document.activeElement`); null for none. */
+export function fieldFacts(el: Element | null | undefined): FieldFacts | null {
+  if (!el) return null;
+  const h = el as Partial<HTMLInputElement> & { isContentEditable?: boolean };
+  return {
+    tag: el.tagName.toLowerCase(),
+    classes: [...el.classList],
+    editable: h.isContentEditable === true,
+    type: el.tagName === "INPUT" ? (el.getAttribute("type") ?? "").toLowerCase() : null,
+    readOnly: h.readOnly === true || h.disabled === true,
+  };
+}
+
+/** Pure: the toolbar's mode for the focused element's facts, or null (nothing editable — no bar). */
+export function barModeFor(f: FieldFacts | null): BarMode | null {
+  if (!f) return null;
+  const has = (c: string) => f.classes.includes(c);
+  if (f.editable && has("node-editor")) return "outline";
+  if (f.tag === "textarea" && has("note-textarea")) return "note";
+  if (has("tpl-editor") || has("tpl-name")) return "sheet";
+  if (f.tag === "input") return TEXT_INPUTS.has(f.type ?? "") && !f.readOnly ? "field" : null;
+  if (f.tag === "textarea") return f.readOnly ? null : "field";
+  return f.editable ? "field" : null;
+}

@@ -448,12 +448,14 @@ function tauriStub(snapshot) {
     }
     return ++rev;
   };
-  window.__PF_QA_DELTA = (ops, origin = "w1") => {
+  // `flags` (Phase 12's section 22): the store's history flags the delta carries, `{canUndo,
+  // canRedo}` — by default what every staged delta has always carried (undo yes, redo no).
+  window.__PF_QA_DELTA = (ops, origin = "w1", flags = {}) => {
     for (const op of ops) {
       if (op.type === "upsert") nodes.set(op.node.id, { ...op.node });
       else nodes.delete(op.id);
     }
-    emit("store://delta", { rev: ++rev, origin, ops, canUndo: true, canRedo: false });
+    emit("store://delta", { rev: ++rev, origin, ops, canUndo: flags.canUndo ?? true, canRedo: flags.canRedo ?? false });
   };
 }
 
@@ -12205,10 +12207,10 @@ const kbd = await (async () => {
       return out;
     };
   };
-  const kbPage = async ({ mobile = false, width = 1100, height = 760, init = () => {}, preload = () => {} } = {}) => {
+  const kbPage = async ({ mobile = false, width = 1100, height = 760, init = () => {}, preload = () => {}, touch = true, idiom = "pad" } = {}) => {
     let pg;
     if (mobile) {
-      pg = await shellPage(SNAPSHOT_P12, { width, height, hasTouch: true, init: preload });
+      pg = await shellPage(SNAPSHOT_P12, { width, height, hasTouch: touch, idiom, init: preload });
     } else {
       pg = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark" });
       pg.on("pageerror", (e) => errors.push(String(e)));
@@ -12711,6 +12713,15 @@ const kbd = await (async () => {
     return pg.evaluate(() => !!document.querySelector(".rows-animating"));
   };
   const a8 = {};
+  /** The keyboard toolbar's footprint (C4) at the page's chrome scale: a capsule of 3.25em + its 2 px
+   * border, and 0.5em margins above and below, the em being 16 px × the TopBar's scale (70 px at
+   * scale 1). A8b's staging subtracts it, and asserts the bar published exactly this. */
+  const kbBarPx = (pg) =>
+    pg.evaluate(async () => {
+      const { topbarScale } = await window.__PF_APP_IMPORT("/src/components/TopBar.tsx");
+      const { useWindowState } = await window.__PF_APP_IMPORT("/src/state/windowState.ts");
+      return 4.25 * 16 * topbarScale(useWindowState.getState().fontSize) + 2;
+    });
   {
     const pg = await p12Page({ preload: COLLAPSED_35 });
     await rowAt(pg, "p12-30", 800);
@@ -12733,10 +12744,14 @@ const kbd = await (async () => {
     a8.bAnimating = await slowExpand(pg);
     a8.bAtAnim = await caretNow(pg);
     const c = a8.bAtAnim.caret;
-    a8.bOverlap = Math.round(a8.bAtAnim.ih - (c.top + c.bottom) / 2);
+    // From C4 the keyboard toolbar mounts with the keyboard (a row is focused) and the shell ends
+    // above it too: the box's bottom is the page's less the keyboard AND the bar's footprint.
+    a8.bBarWant = await kbBarPx(pg);
+    a8.bOverlap = Math.round(a8.bAtAnim.ih - (c.top + c.bottom) / 2 - a8.bBarWant);
     await kbShow(pg, { overlap: a8.bOverlap });
     await pg.waitForTimeout(300);
     a8.bDuring = await caretNow(pg);
+    a8.bBar = await pg.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--pf-bottom-bar")) || 0);
     a8.bDuring.animating = await pg.evaluate(() => !!document.querySelector(".rows-animating"));
     const t0 = Date.now();
     let inside = null;
@@ -12755,7 +12770,7 @@ const kbd = await (async () => {
   log.a8 = a8;
   const sameCaret = (x, y) => Math.abs(x.caret.top - y.caret.top) <= 0.5;
   checks.push(["22b A8: a 3 s expand running and a keyboard that hides the caret line WHOLLY — the follow ends the animation (no .rows-animating left) and scrolls, the caret line inside", a8.animating && a8.atAnim.active === "p12-30" && sameCaret(a8.staged, a8.atAnim) && a8.overlap >= 120 && a8.after.box.bottom < a8.atAnim.caret.top && !a8.after.animating && a8.after.scrollTop !== a8.atAnim.scrollTop && inBox(a8.after)]);
-  checks.push(["22b A8b: the same with the caret line left HALF under the box's bottom edge — the animation plays on (.rows-animating 300 ms after the keyboard, nothing scrolled), and the caret line is inside within 3.5 s, after its teardown", a8.bAnimating && a8.bAtAnim.active === "p12-30" && sameCaret(a8.bStaged, a8.bAtAnim) && a8.bOverlap >= 120 && a8.bDuring.caret.top < a8.bDuring.box.bottom && a8.bDuring.caret.bottom > a8.bDuring.box.bottom && a8.bDuring.animating && a8.bDuring.scrollTop === a8.bAtAnim.scrollTop && !!a8.bInside && !a8.bEnd]);
+  checks.push(["22b A8b: the same with the caret line left HALF under the box's bottom edge — the animation plays on (.rows-animating 300 ms after the keyboard, nothing scrolled), and the caret line is inside within 3.5 s, after its teardown", Math.abs(a8.bBar - a8.bBarWant) <= 0.5 && a8.bAnimating && a8.bAtAnim.active === "p12-30" && sameCaret(a8.bStaged, a8.bAtAnim) && a8.bOverlap >= 120 && a8.bDuring.caret.top < a8.bDuring.box.bottom && a8.bDuring.caret.bottom > a8.bDuring.box.bottom && a8.bDuring.animating && a8.bDuring.scrollTop === a8.bAtAnim.scrollTop && !!a8.bInside && !a8.bEnd]);
 
   // A9: a note TALLER than the box (120 lines, n1 … n120), focused by a finger on its static text
   // (the caret goes to its end), then a 400 px keyboard — the caret LINE is inside the box and the
@@ -12842,6 +12857,699 @@ const kbd = await (async () => {
   checks.push(["22b A11: precondition — the last row focused at the end of the outline's range, its caret line within 100 px of the page's bottom", a11.before.active === "p12-39" && Math.abs(a11.before.scrollTop - a11.before.max) <= 1 && a11.before.caret.bottom > a11.before.ih - 100]);
   checks.push(["22b A11: a hardware keyboard's 100 px docked bar — no resize, no bar, --pf-kb-cover and the shell's bottom padding 100px, the scroller's box ending above it, the range grown and the caret line inside", a11.after.ih === 1366 && !a11.bar && a11.shell.cover === "100px" && a11.shell.pad === "100px" && a11.after.box.bottom <= a11.after.ih - 100 + 0.5 && a11.after.scrollTop > a11.before.scrollTop + 1 && inBox(a11.after)]);
   checks.push(["22b A11: the bar gone — the cover and the shell's padding back to 0px", a11.hidden.cover === "0px" && a11.hidden.pad === "0px"]);
+
+  // ---- 22c · the toolbar above the soft keyboard (C4) -------------------------------------------
+  // `.kb-bar` (KeyboardBar.tsx): shown above a docked SOFT keyboard of this app's while a field is
+  // focused, in the focused field's mode; each button dispatches the desktop's key at the field
+  // (`TOOLBAR_KEYS`, `via: "toolbar"`). Pages: `kp` (the mobile shell with a touchscreen), `kpm`
+  // (the same with no touchscreen — the iPad's trackpad, so `data-pointer="mouse"` never leaks into
+  // `kp`'s checks), `kph` (an iPhone, 390 × 844) and `dp`, the desktop. A caret-keeping check taps
+  // with a TRUSTED `touchscreen.tap`, whose compat mousedown's default WOULD blur the editor (a
+  // synthetic event has no default, so it could never fail one).
+  const KB_ACTIONS = ["outdent", "indent", "moveUp", "moveDown", "complete", "kind", "bold", "italic", "underline", "undo", "redo", "dismiss"];
+  // The store commands a press sent (not the event plugin's, the log's, or the window-chrome read a
+  // resize makes).
+  const callsSince = (pg, n) => pg.evaluate((n) => window.__PF_QA_CALLS.slice(n).filter((c) => !c.cmd.startsWith("plugin:") && c.cmd !== "log_msg" && c.cmd !== "window_chrome_insets"), n);
+  const callCount = (pg) => pg.evaluate(() => window.__PF_QA_CALLS.length);
+  /** The bar as it stands: its mode and actions, its box, the four computed paddings of the capsule,
+   * the group row, the Dismiss cell and each button, the ink inset (the first button's box to the
+   * capsule's inner border edge; Dismiss's on the right), the row's scroll, `--pf-bottom-bar`. */
+  const barLook = (pg) =>
+    pg.evaluate(() => {
+      const bar = document.querySelector(".kb-bar");
+      if (!bar) return null;
+      const pads = (el) => (el ? ["Top", "Right", "Bottom", "Left"].map((k) => getComputedStyle(el)[`padding${k}`]) : null);
+      const box = (el) => {
+        const r = el.getBoundingClientRect();
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, w: r.width, h: r.height };
+      };
+      const cs = getComputedStyle(bar);
+      const row = bar.querySelector(".strip-row");
+      const cell = bar.querySelector(".strip-cell");
+      const btns = [...bar.querySelectorAll("[data-kb-action]")];
+      const cap = box(bar);
+      const inner = { left: cap.left + parseFloat(cs.borderLeftWidth), top: cap.top + parseFloat(cs.borderTopWidth), right: cap.right - parseFloat(cs.borderRightWidth), bottom: cap.bottom - parseFloat(cs.borderBottomWidth) };
+      const first = btns[0] ? box(btns[0]) : null;
+      const last = btns.length ? box(btns[btns.length - 1]) : null;
+      return {
+        mode: bar.dataset.mode,
+        role: bar.getAttribute("role"),
+        label: bar.getAttribute("aria-label"),
+        actions: btns.map((b) => b.dataset.kbAction),
+        labels: btns.map((b) => b.getAttribute("aria-label")),
+        rect: cap,
+        z: cs.zIndex,
+        ih: window.innerHeight,
+        iw: window.innerWidth,
+        bottomBar: getComputedStyle(document.documentElement).getPropertyValue("--pf-bottom-bar").trim(),
+        pads: { cap: pads(bar), row: pads(row), cell: pads(cell), btns: btns.map(pads) },
+        ink: first && last ? { left: first.left - inner.left, top: first.top - inner.top, bottom: inner.bottom - first.bottom, right: inner.right - last.right } : null,
+        dismissInRow: !!row?.querySelector('[data-kb-action="dismiss"]'),
+        dismissInCell: !!cell?.querySelector('[data-kb-action="dismiss"]'),
+        row: row ? { sw: row.scrollWidth, cw: row.clientWidth } : null,
+        dismiss: cell ? box(cell.querySelector("button")) : null,
+        disabledAttr: btns.filter((b) => b.hasAttribute("disabled")).length,
+        aria: Object.fromEntries(btns.map((b) => [b.dataset.kbAction, b.getAttribute("aria-disabled")])),
+        transform: cs.transform,
+      };
+    });
+  /** Each button's 44 px target (`touchOf`'s rule: 1 px inside each edge of the target, and its
+   * centre) lands on the button, each probed with the group row scrolled to put THAT button at its
+   * centre (clamped by the browser at the row's ends). */
+  const barHits = (pg) =>
+    pg.evaluate(async () => {
+      const bar = document.querySelector(".kb-bar");
+      const row = bar.querySelector(".strip-row");
+      const out = {};
+      for (const b of bar.querySelectorAll("[data-kb-action]")) {
+        if (row && row.contains(b)) {
+          row.scrollLeft = b.offsetLeft + b.offsetWidth / 2 - row.clientWidth / 2;
+          await new Promise((r) => requestAnimationFrame(() => r()));
+        }
+        const r = b.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        const hy = Math.max(22, r.height / 2) - 1;
+        const hx = Math.max(22, r.width / 2) - 1;
+        const pts = [[cx, cy - hy], [cx + hx, cy], [cx, cy + hy], [cx - hx, cy], [cx, cy]];
+        out[b.dataset.kbAction] = pts.map(([x, y]) => {
+          const at = document.elementFromPoint(x, y);
+          return !!at && (at === b || b.contains(at));
+        });
+      }
+      if (row) row.scrollLeft = 0;
+      return out;
+    });
+  /** A trusted finger tap at the centre of the bar's `action` button — false (and no tap) when the
+   * bar or the button is not there, so a check reads the absence instead of the run aborting. */
+  const tapKb = async (pg, action) => {
+    const bb = await pg.locator(`.kb-bar [data-kb-action="${action}"]`).boundingBox({ timeout: 2000 }).catch(() => null);
+    if (!bb) return false;
+    await pg.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+    await settle(pg, 60);
+    return true;
+  };
+  /** What the page has focused: the row of the focused editor, or the tag; the window's focus id. */
+  const focusOf = (pg) =>
+    pg.evaluate(async () => {
+      const a = document.activeElement;
+      const w = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+      return { row: a?.closest?.(".node-row[data-node-id]")?.dataset.nodeId ?? null, editor: !!a?.classList?.contains("node-editor"), tag: a ? a.tagName.toLowerCase() : null, focusId: w.focusId };
+    });
+  /** Select [start, end] in the focused editor (the app's own `setSelectionOffsets`). */
+  const selectIn = (pg, start, end) =>
+    pg.evaluate(
+      async ({ start, end }) => {
+        const { setSelectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+        setSelectionOffsets(document.activeElement, start, end);
+      },
+      { start, end },
+    );
+  const selNow = (pg) =>
+    pg.evaluate(async () => {
+      const { selectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      return selectionOffsets(document.activeElement);
+    });
+  /** The store's history flags as a (no-op) delta carries them. */
+  const history = (pg, canUndo, canRedo) =>
+    pg.evaluate(({ canUndo, canRedo }) => window.__PF_QA_DELTA([], "w1", { canUndo, canRedo }), { canUndo, canRedo });
+  /** A row focused by a finger and a 400 px soft keyboard up, the bar mounted. */
+  const kbOnRow = async (pg, id, overlap = 400) => {
+    await rowAt(pg, id, 300);
+    await tapText(pg, id);
+    await kbShow(pg, { overlap });
+    await settle(pg, 60);
+  };
+
+  // K1 (desktop): no keyboard toolbar, a row focused and the event sent.
+  const dk1 = await kbPage();
+  {
+    const t = await rowText(dk1, "s1-a").boundingBox();
+    await dk1.mouse.click(t.x + 12, t.y + 8);
+    await settle(dk1);
+  }
+  const k1 = { focus: await focusOf(dk1), before: await dk1.evaluate(() => !!document.querySelector(".kb-bar")) };
+  await kbShow(dk1, { overlap: 400 });
+  await settle(dk1, 120);
+  k1.after = await dk1.evaluate(() => !!document.querySelector(".kb-bar, .action-strip"));
+  await dk1.close();
+  log.k1 = k1;
+  checks.push(["22c K1 (desktop): no keyboard toolbar — a row focused, before and after the keyboard event", k1.focus.editor && !k1.before && !k1.after]);
+
+  // K2: the bar's shape on `kp` (1024) and `kph` (an iPhone, 390): outline mode, its actions in the
+  // table's order, Dismiss outside the scrolling row; equal computed padding on the capsule (4),
+  // the row (4), Dismiss's cell (4) and every button (8); the ink 8 px from the capsule's inner
+  // edge on every side; every button's 44 px target landing on it, each centred in the row first;
+  // z-index 65; 8 px above the page's bottom; `--pf-bottom-bar` its height + 16.
+  const k2 = {};
+  for (const [name, opts] of [["kp", {}], ["kph", { width: 390, height: 844, idiom: "phone" }]]) {
+    const pg = await p12Page(opts);
+    await kbOnRow(pg, "p12-20", name === "kph" ? 336 : 400);
+    k2[name] = { look: await barLook(pg), hits: await barHits(pg), focus: await focusOf(pg) };
+    await pg.screenshot({ path: `${OUT}/kb-k2-${name}.png` });
+    const r = k2[name].look?.rect;
+    if (r) await pg.screenshot({ path: `${OUT}/kb-k2-${name}-bar.png`, clip: { x: Math.max(0, r.left - 8), y: r.top - 8, width: Math.min(r.w + 16, k2[name].look.iw - Math.max(0, r.left - 8)), height: r.h + 16 } });
+    await pg.close();
+  }
+  log.k2 = k2;
+  const eqPad = (p, v) => !!p && p.every((x) => x === v);
+  for (const name of ["kp", "kph"]) {
+    const { look: L, hits: H, focus: F } = k2[name];
+    checks.push([`22c K2 (${name}): a row focused + a soft keyboard — the bar, outline mode, role toolbar, its ${KB_ACTIONS.length} actions in the table's order, Dismiss pinned in its own cell outside the row`, !!L && F.editor && L.mode === "outline" && L.role === "toolbar" && L.label === "Keyboard toolbar" && same(L.actions, KB_ACTIONS) && L.dismissInCell && !L.dismissInRow]);
+    checks.push([`22c K2 (${name}): computed padding equal on all four sides — capsule 4px, row 4px, Dismiss's cell 4px, every button 8px`, !!L && eqPad(L.pads.cap, "4px") && eqPad(L.pads.row, "4px") && eqPad(L.pads.cell, "4px") && L.pads.btns.every((p) => eqPad(p, "8px"))]);
+    checks.push([`22c K2 (${name}): the ink inset — the first button 8 px from the capsule's inner edge left, top and bottom, Dismiss 8 px from its right`, !!L?.ink && ["left", "top", "bottom", "right"].every((k) => Math.abs(L.ink[k] - 8) <= 0.5)]);
+    checks.push([`22c K2 (${name}): every button's 44 px target lands on it — 1 px inside each edge and at its centre — with the row scrolled to centre it`, KB_ACTIONS.every((a) => H[a]?.length === 5 && H[a].every(Boolean))]);
+    checks.push([`22c K2 (${name}): z-index 65, its bottom 8 px above the page's bottom, --pf-bottom-bar its height + 16`, !!L && L.z === "65" && Math.abs(L.ih - L.rect.bottom - 8) <= 0.5 && Math.abs(parseFloat(L.bottomBar) - (L.rect.h + 16)) <= 0.5]);
+  }
+
+  // K3: no bar above a hardware keyboard's 80 px docked bar, an undocked keyboard or another app's
+  // keyboard; a window wholly ABOVE a soft keyboard (overlap 0, height 400 — nothing resized) gets
+  // the bar at its own bottom.
+  const pk3 = await p12Page();
+  await rowAt(pk3, "p12-20", 300);
+  await tapText(pk3, "p12-20");
+  const k3 = {};
+  const barThere = (pg) => pg.evaluate(() => !!document.querySelector(".kb-bar"));
+  await kbShow(pk3, { overlap: 80, height: 80 });
+  k3.hardware = await barThere(pk3);
+  await kbShow(pk3, { overlap: 400, docked: false });
+  k3.undocked = await barThere(pk3);
+  await kbShow(pk3, { overlap: 400, local: false });
+  k3.foreign = await barThere(pk3);
+  await kbShow(pk3, { overlap: 0, height: 400 });
+  k3.above = await barLook(pk3);
+  k3.focus = await focusOf(pk3);
+  await pk3.close();
+  log.k3 = { ...k3, above: k3.above && { mode: k3.above.mode, ih: k3.above.ih, bottom: k3.above.rect.bottom } };
+  checks.push(["22c K3: no bar above a hardware keyboard's 80 px bar, an undocked keyboard, or another app's (local: false) keyboard", k3.focus.editor && k3.hardware === false && k3.undocked === false && k3.foreign === false]);
+  checks.push(["22c K3: a window wholly above a soft keyboard (overlap 0, height 400) — nothing resized, the bar at the page's own bottom", !!k3.above && k3.above.mode === "outline" && k3.above.ih === 1366 && Math.abs(k3.above.ih - k3.above.rect.bottom - 8) <= 0.5]);
+
+  // K4: each action by a trusted finger tap, read back as the invoke it sends (the stub records,
+  // never applies — but `toggle_completed`). Every dispatched key reports `bridgedVia` "toolbar"
+  // (a window capture logger with the app's own module, its `defaultPrevented` read a task later).
+  const pk4 = await p12Page();
+  await pk4.evaluate(async () => {
+    const ni = await window.__PF_APP_IMPORT("/src/lib/nativeInput.ts");
+    window.__K4 = [];
+    window.addEventListener(
+      "keydown",
+      (e) => {
+        const rec = { key: e.key, meta: e.metaKey, shift: e.shiftKey, alt: e.altKey, via: ni.bridgedVia(e), prevented: null };
+        window.__K4.push(rec);
+        setTimeout(() => (rec.prevented = e.defaultPrevented), 0);
+      },
+      true,
+    );
+  });
+  await history(pk4, true, true);
+  await kbOnRow(pk4, "p12-20");
+  const id20 = "p12-20";
+  const k4 = { rows: {} };
+  const act = async (action, ms = 120) => {
+    k4.rows[action] = (await focusOf(pk4)).row;
+    const n = await callCount(pk4);
+    await tapKb(pk4, action);
+    await pk4.waitForTimeout(ms);
+    return callsSince(pk4, n);
+  };
+  k4.indent = await act("indent");
+  k4.outdent = await act("outdent");
+  k4.moveUp = await act("moveUp");
+  k4.moveDown = await act("moveDown");
+  k4.complete = await act("complete");
+  await selectIn(pk4, 0, 5);
+  await settle(pk4, 60);
+  k4.bold = await act("bold");
+  await selectIn(pk4, 0, 5);
+  await settle(pk4, 60);
+  k4.italic = await act("italic");
+  await selectIn(pk4, 0, 5);
+  await settle(pk4, 60);
+  k4.underline = await act("underline");
+  // (Complete's toggle_completed delta carried "nothing to redo": the history flags again.)
+  await history(pk4, true, true);
+  await settle(pk4, 40);
+  k4.undo = await act("undo");
+  k4.redo = await act("redo");
+  // Kind: the picker, its four items, Checkbox → set_kind checkbox — on the row being edited now
+  // (Complete's ⌘Enter spawned the next sibling, as on the Mac, so the caret may have moved on).
+  {
+    k4.rows.kind = (await focusOf(pk4)).row;
+    const n = await callCount(pk4);
+    await tapKb(pk4, "kind");
+    await pk4.waitForTimeout(150);
+    k4.menu = await pk4.evaluate(() => [...document.querySelectorAll('[data-row-actions-menu] [role="menuitem"]')].map((i) => i.textContent.trim()));
+    const cb = await pk4.locator('[data-row-actions-menu] [role="menuitem"]', { hasText: "Checkbox" }).boundingBox({ timeout: 2000 }).catch(() => null);
+    if (cb) await pk4.touchscreen.tap(cb.x + cb.width / 2, cb.y + cb.height / 2);
+    await pk4.waitForTimeout(200);
+    k4.checkbox = await callsSince(pk4, n);
+    k4.afterCheckbox = await focusOf(pk4);
+    k4.menuAfter = await pk4.evaluate(() => !!document.querySelector("[data-row-actions-menu]"));
+  }
+  // Divider → set_kind line, focus cleared (a divider has no editor), the bar gone.
+  {
+    const n = await callCount(pk4);
+    await tapKb(pk4, "kind");
+    await pk4.waitForTimeout(150);
+    const dv = await pk4.locator('[data-row-actions-menu] [role="menuitem"]', { hasText: "Divider" }).boundingBox({ timeout: 2000 }).catch(() => null);
+    if (dv) await pk4.touchscreen.tap(dv.x + dv.width / 2, dv.y + dv.height / 2);
+    await pk4.waitForTimeout(300);
+    k4.divider = await callsSince(pk4, n);
+    k4.afterDivider = { focus: await focusOf(pk4), bar: await barThere(pk4) };
+  }
+  k4.keys = await pk4.evaluate(() => window.__K4.map((r) => ({ ...r })));
+  await pk4.close();
+  // …and on a prompt's LIST line, Indent splices four spaces into the TEXT (no indent_node).
+  const pk4b = await p12Page();
+  {
+    const n37 = P12_NODES.find((n) => n.id === "p12-37");
+    await pk4b.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...n37, kind: "promptDraft", text: "- one\n- two" });
+    await settle(pk4b, 200);
+    await rowAt(pk4b, "p12-37", 300);
+    await tapText(pk4b, "p12-37");
+    await kbShow(pk4b, { overlap: 400 });
+    await settle(pk4b, 60);
+    await selectIn(pk4b, 11, 11);
+    await settle(pk4b, 60);
+    const n = await callCount(pk4b);
+    await tapKb(pk4b, "indent");
+    await pk4b.waitForTimeout(200);
+    k4.listLine = await callsSince(pk4b, n);
+  }
+  await pk4b.close();
+  log.k4 = k4;
+  const one = (calls, cmd, args) => calls.length === 1 && calls[0].cmd === cmd && Object.entries(args).every(([k, v]) => same(calls[0].args[k], v));
+  checks.push(["22c K4: Indent → indent_node for the row; Outdent → outdent_node", one(k4.indent, "indent_node", { node: id20 }) && one(k4.outdent, "outdent_node", { node: id20 })]);
+  checks.push(["22c K4: on a prompt's list line Indent → a set_text with the line indented four spaces, and no indent_node", k4.listLine.length === 1 && k4.listLine[0].cmd === "set_text" && k4.listLine[0].args.text === "- one\n    - two" && !k4.listLine.some((c) => c.cmd === "indent_node")]);
+  checks.push(["22c K4: Move up → move_node_by −1; Move down → move_node_by +1", one(k4.moveUp, "move_node_by", { node: id20, offset: -1 }) && one(k4.moveDown, "move_node_by", { node: id20, offset: 1 })]);
+  checks.push(["22c K4: Complete → toggle_completed for the row (⌘Enter: the next sibling spawned, as on the Mac)", k4.complete.some((c) => c.cmd === "toggle_completed" && c.args.node === id20)]);
+  const kindRow = k4.rows.kind;
+  checks.push(["22c K4: Kind → the in-app picker with Bullet, Checkbox, Prompt, Divider; Checkbox → set_kind checkbox for the row being edited, the picker closed and the row still being edited", !!kindRow && same(k4.menu, ["Bullet", "Checkbox", "Prompt", "Divider"]) && one(k4.checkbox, "set_kind", { node: kindRow, kind: "checkbox" }) && !k4.menuAfter && k4.afterCheckbox.editor && k4.afterCheckbox.row === kindRow]);
+  checks.push(["22c K4: Kind → Divider → set_kind line, then nothing focused and the bar gone", !!kindRow && one(k4.divider, "set_kind", { node: kindRow, kind: "line" }) && k4.afterDivider.focus.focusId === null && !k4.afterDivider.focus.editor && k4.afterDivider.bar === false]);
+  const styled = (calls, field) => calls.length === 1 && calls[0].cmd === "set_text" && same(calls[0].args[field], [0, 5]) && calls[0].args.node === k4.rows.bold;
+  checks.push(["22c K4: Bold / Italic / Underline with [0, 5] selected → a set_text whose bold / italic / underline ranges are [0, 5]", styled(k4.bold, "boldRanges") && styled(k4.italic, "italicRanges") && styled(k4.underline, "underlineRanges")]);
+  checks.push(["22c K4: Undo → undo; Redo → redo", one(k4.undo, "undo", {}) && one(k4.redo, "redo", {})]);
+  const k4Keys = ["Tab", "Tab", "ArrowUp", "ArrowDown", "Enter", "b", "i", "u", "z", "z", "2", "4"];
+  checks.push(["22c K4: every key the bar dispatched reached the window as `toolbar` (bridgedVia), each prevented by the app's handler, in order", same(k4.keys.map((k) => k.key), k4Keys) && k4.keys.every((k) => k.via === "toolbar" && k.prevented === true)]);
+
+  // K5: the caret survives a TRUSTED finger tap on Indent, Bold and Undo — the editor is still the
+  // active element (after a blur WebKit keeps the [0, 5] range, so the offsets alone cannot fail).
+  const pk5 = await p12Page();
+  await history(pk5, true, true);
+  await kbOnRow(pk5, "p12-20");
+  const k5 = {};
+  await tapKb(pk5, "indent");
+  k5.indent = await focusOf(pk5);
+  await selectIn(pk5, 0, 5);
+  await settle(pk5, 60);
+  await tapKb(pk5, "bold");
+  k5.bold = { ...(await focusOf(pk5)), sel: await selNow(pk5) };
+  await tapKb(pk5, "undo");
+  k5.undo = await focusOf(pk5);
+  k5.bar = await barThere(pk5);
+  await pk5.close();
+  log.k5 = k5;
+  const editing = (f, id) => f.editor && f.row === id && f.focusId === id;
+  checks.push(["22c K5: a trusted finger tap on Indent, Bold and Undo leaves the row's editor focused (the caret kept), the bar still up", editing(k5.indent, "p12-20") && editing(k5.bold, "p12-20") && editing(k5.undo, "p12-20") && k5.bar]);
+
+  // K6: Dismiss is a BLUR, never Escape. On a non-empty row: nothing focused, no delete. On an EMPTY
+  // new row with a non-empty row above it: the defocus prune's delete_node — the same invoke the
+  // desktop's click-away sends — and nothing focused (Escape would have focused the row above).
+  const pk6 = await p12Page();
+  await kbOnRow(pk6, "p12-20");
+  const k6 = {};
+  {
+    const n = await callCount(pk6);
+    await tapKb(pk6, "dismiss");
+    await pk6.waitForTimeout(150);
+    k6.plain = { calls: await callsSince(pk6, n), focus: await focusOf(pk6), bar: await barThere(pk6) };
+  }
+  await kbHide(pk6);
+  await pk6.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...P12_NODES.find((x) => x.id === "p12-20"), id: "p12-empty", text: "", position: 20 * 1024 + 512 });
+  await settle(pk6, 200);
+  await pk6.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusNode("p12-empty", "main", { type: "end" }));
+  await settle(pk6, 120);
+  await kbShow(pk6, { overlap: 400 });
+  await settle(pk6, 60);
+  k6.emptyFocused = await focusOf(pk6);
+  {
+    const n = await callCount(pk6);
+    await tapKb(pk6, "dismiss");
+    await pk6.waitForTimeout(250);
+    k6.empty = { calls: await callsSince(pk6, n), focus: await focusOf(pk6) };
+  }
+  await pk6.close();
+  // The desktop's click-away from the same empty row.
+  const dk6 = await kbPage();
+  await rowAt(dk6, "p12-20", 300);
+  await dk6.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...P12_NODES.find((x) => x.id === "p12-20"), id: "p12-empty", text: "", position: 20 * 1024 + 512 });
+  await settle(dk6, 200);
+  await dk6.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusNode("p12-empty", "main", { type: "end" }));
+  await settle(dk6, 150);
+  {
+    const n = await callCount(dk6);
+    const t = await rowText(dk6, "p12-18").boundingBox();
+    await dk6.mouse.click(t.x + 12, t.y + 8);
+    await dk6.waitForTimeout(250);
+    k6.desktop = await callsSince(dk6, n);
+  }
+  await dk6.close();
+  log.k6 = k6;
+  const del = (calls) => calls.filter((c) => c.cmd === "delete_node");
+  checks.push(["22c K6: Dismiss on a non-empty row — nothing focused (activeElement body), the bar gone, no delete_node", k6.plain.focus.tag === "body" && k6.plain.focus.focusId === null && !k6.plain.bar && del(k6.plain.calls).length === 0]);
+  checks.push(["22c K6: Dismiss on an EMPTY new row with a row above — the defocus prune's delete_node for it (the desktop's click-away sends the same), and nothing focused (Escape would focus the row above)", k6.emptyFocused.row === "p12-empty" && same(del(k6.empty.calls).map((c) => c.args), [{ node: "p12-empty" }]) && same(del(k6.desktop).map((c) => c.args), [{ node: "p12-empty" }]) && k6.empty.focus.focusId === null && k6.empty.focus.tag === "body"]);
+
+  // K7: a row's note → `note` mode: Undo, Redo, Dismiss only.
+  const pk7 = await p12Page();
+  {
+    const n36 = P12_NODES.find((n) => n.id === "p12-36");
+    await pk7.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...n36, note: "a note\nline two" });
+    await settle(pk7, 200);
+    await rowAt(pk7, "p12-36", 300);
+    const nb = await pk7.locator('.node-row[data-node-id="p12-36"] .node-note-static').first().boundingBox();
+    await pk7.touchscreen.tap(nb.x + 12, nb.y + 6);
+    await settle(pk7, 150);
+    await kbShow(pk7, { overlap: 400 });
+    await settle(pk7, 60);
+  }
+  const k7 = { look: await barLook(pk7), active: await pk7.evaluate(() => document.activeElement?.className ?? null) };
+  await pk7.close();
+  log.k7 = { mode: k7.look?.mode, actions: k7.look?.actions, active: k7.active };
+  checks.push(["22c K7: a row's note focused → `note` mode, its buttons Undo, Redo, Dismiss only", String(k7.active).includes("note-textarea") && k7.look?.mode === "note" && same(k7.look.actions, ["undo", "redo", "dismiss"])]);
+
+  // K8: the template sheet → `sheet` mode. Its body: type, then the bar's Undo → the text is back
+  // and no `undo` invoke (the body's own history); its name: type, Undo → the name is back, with no
+  // `execCommand("undo")` (the name field keeps a model history on mobile, Phase 3).
+  const pk8 = await p12Page();
+  await pk8.evaluate(() => {
+    window.__K8_EXEC = [];
+    const orig = document.execCommand.bind(document);
+    document.execCommand = (cmd, ...rest) => {
+      window.__K8_EXEC.push(cmd);
+      return orig(cmd, ...rest);
+    };
+  });
+  await pk8.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+  await pk8.waitForSelector(".tpl-sheet", { timeout: 5000 });
+  await settle(pk8, 300);
+  const k8 = {};
+  {
+    const ed = await pk8.locator(".tpl-editor").boundingBox();
+    await pk8.touchscreen.tap(ed.x + 20, ed.y + 12);
+    await settle(pk8, 100);
+    await kbShow(pk8, { overlap: 400 });
+    await settle(pk8, 60);
+    k8.bodyBefore = await pk8.evaluate(() => document.querySelector(".tpl-editor").innerText);
+    await pk8.keyboard.type("abc");
+    await settle(pk8, 600);
+    k8.bodyTyped = await pk8.evaluate(() => document.querySelector(".tpl-editor").innerText);
+    k8.bodyLook = await barLook(pk8);
+    const n = await callCount(pk8);
+    await tapKb(pk8, "undo");
+    await settle(pk8, 120);
+    k8.bodyAfter = await pk8.evaluate(() => ({ text: document.querySelector(".tpl-editor").innerText, active: document.activeElement?.className ?? null }));
+    k8.bodyCalls = await callsSince(pk8, n);
+  }
+  {
+    const nm = await pk8.locator(".tpl-name").boundingBox();
+    await pk8.touchscreen.tap(nm.x + 20, nm.y + nm.height / 2);
+    await settle(pk8, 100);
+    k8.nameBefore = await pk8.evaluate(() => document.querySelector(".tpl-name").value);
+    await pk8.keyboard.type("xyz");
+    await settle(pk8, 600);
+    k8.nameTyped = await pk8.evaluate(() => document.querySelector(".tpl-name").value);
+    k8.nameLook = await barLook(pk8);
+    const n = await callCount(pk8);
+    const ex = await pk8.evaluate(() => window.__K8_EXEC.length);
+    await tapKb(pk8, "undo");
+    await settle(pk8, 120);
+    k8.nameAfter = await pk8.evaluate(() => ({ value: document.querySelector(".tpl-name").value, active: document.activeElement?.className ?? null }));
+    k8.nameCalls = await callsSince(pk8, n);
+    k8.exec = await pk8.evaluate((ex) => window.__K8_EXEC.slice(ex), ex);
+  }
+  await pk8.close();
+  log.k8 = { ...k8, bodyLook: k8.bodyLook && { mode: k8.bodyLook.mode, actions: k8.bodyLook.actions, aria: k8.bodyLook.aria }, nameLook: k8.nameLook && { mode: k8.nameLook.mode, actions: k8.nameLook.actions } };
+  checks.push(["22c K8: the template body → `sheet` mode (Undo, Redo, Dismiss, both enabled); typed, then the bar's Undo → its text back, no undo invoke, still editing it", k8.bodyLook?.mode === "sheet" && same(k8.bodyLook.actions, ["undo", "redo", "dismiss"]) && k8.bodyLook.aria.undo === null && k8.bodyLook.aria.redo === null && k8.bodyTyped !== k8.bodyBefore && k8.bodyAfter.text === k8.bodyBefore && String(k8.bodyAfter.active).includes("tpl-editor") && !k8.bodyCalls.some((c) => c.cmd === "undo")]);
+  checks.push(["22c K8: the template's name → `sheet` mode; typed, then Undo → the name back, no undo invoke and no execCommand(\"undo\")", k8.nameLook?.mode === "sheet" && k8.nameTyped === k8.nameBefore + "xyz" && k8.nameAfter.value === k8.nameBefore && String(k8.nameAfter.active).includes("tpl-name") && !k8.nameCalls.some((c) => c.cmd === "undo") && !k8.exec.includes("undo")]);
+
+  // K9: the pairing field → `field` mode, Dismiss alone (the capsule hugging it at the right).
+  const pk9 = await mobilePage(EMPTY);
+  await pk9.waitForSelector(".pair-screen", { timeout: 15000 });
+  await pk9.locator(".pair-input").click();
+  await pk9.waitForTimeout(100);
+  await kbShow(pk9, { overlap: 400 });
+  await frames2(pk9);
+  const k9 = { look: await barLook(pk9), active: await pk9.evaluate(() => document.activeElement?.hasAttribute("data-pair-field") ?? false) };
+  await pk9.close();
+  log.k9 = { mode: k9.look?.mode, actions: k9.look?.actions, rect: k9.look?.rect, active: k9.active };
+  checks.push(["22c K9: the pairing field → `field` mode, Dismiss alone, inside the window at its right", k9.active && k9.look?.mode === "field" && same(k9.look.actions, ["dismiss"]) && k9.look.rect.right <= k9.look.iw - 7.5 && k9.look.rect.left > k9.look.iw / 2]);
+
+  // K10: behind an ask the bar cannot be reached — the point at its centre is the ask's — and a
+  // toolbar ⌘Z dispatched there sends no undo (AskHost swallows it).
+  const pk10 = await p12Page();
+  await history(pk10, true, true);
+  await kbOnRow(pk10, "p12-20");
+  const k10 = {};
+  k10.bar = await barLook(pk10);
+  await pk10.evaluate(async () => {
+    void (await window.__PF_APP_IMPORT("/src/lib/confirm.ts")).confirmAction("Delete it?", { title: "Delete" });
+  });
+  await pk10.waitForSelector(".sds-modal-scrim", { timeout: 5000 });
+  await settle(pk10, 300);
+  {
+    const n = await callCount(pk10);
+    k10.at = await pk10.evaluate(() => {
+      const bar = document.querySelector(".kb-bar");
+      if (!bar) return { mounted: false, inAsk: false, inBar: false };
+      const r = bar.getBoundingClientRect();
+      const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return { mounted: !!bar, inAsk: !!at?.closest(".sds-modal-scrim"), inBar: !!at?.closest(".kb-bar") };
+    });
+    await pk10.evaluate(async () => {
+      const ni = await window.__PF_APP_IMPORT("/src/lib/nativeInput.ts");
+      ni.dispatchKey(ni.TOOLBAR_KEYS.undo, "toolbar");
+      document.querySelector('.kb-bar [data-kb-action="undo"]')?.click();
+    });
+    await pk10.waitForTimeout(150);
+    k10.calls = await callsSince(pk10, n);
+  }
+  await pk10.close();
+  log.k10 = k10;
+  checks.push(["22c K10: behind an ask — the point at the bar's centre is the ask's scrim, and a toolbar ⌘Z (dispatched, and the Undo button's own click) sends no undo", !!k10.bar && k10.at.inAsk && !k10.at.inBar && !k10.calls.some((c) => c.cmd === "undo")]);
+
+  // K11 (an iPhone): the group row scrolls sideways; Dismiss stays visible inside the window.
+  const k11 = k2.kph.look;
+  checks.push(["22c K11 (iPhone, 390): the group row is wider than its box (it scrolls sideways), Dismiss visible inside the window", !!k11?.row && k11.row.sw > k11.row.cw && k11.dismiss.right <= k11.iw && k11.dismiss.left >= 0 && k11.dismiss.w > 30]);
+
+  // K12: the house rule's highlights. A finger (`kp`): `:active` fills at once (read at the
+  // touchstart), the click reads the 200 ms fade back; 250 ms later the button keeps the sticky
+  // `:hover` a trusted tap leaves, finger mode is still on, and NO hover fill (keyed on
+  // `:root:not([data-finger])`). The trackpad (`kpm`, no touchscreen): hovered → the fill at once
+  // (0s); un-hovered → 0.2s.
+  const pk12 = await p12Page();
+  await kbOnRow(pk12, "p12-20");
+  const k12 = { stamps: await pk12.evaluate(() => ({ finger: document.documentElement.hasAttribute("data-finger"), pointer: document.documentElement.dataset.pointer ?? null })) };
+  await pk12.evaluate(() => {
+    const b = document.querySelector('.kb-bar [data-kb-action="moveDown"]');
+    window.__K12 = {};
+    if (!b) return;
+    const read = () => {
+      const cs = getComputedStyle(b);
+      return { bg: cs.backgroundColor, dur: cs.transitionDuration, active: b.matches(":active") };
+    };
+    b.addEventListener("touchstart", () => (window.__K12.start = read()), { passive: true });
+    b.addEventListener("click", () => (window.__K12.click = read()));
+  });
+  await tapKb(pk12, "moveDown");
+  await pk12.waitForTimeout(250);
+  k12.finger = await pk12.evaluate(() => {
+    const b = document.querySelector('.kb-bar [data-kb-action="moveDown"]');
+    if (!b) return { missing: true };
+    const cs = getComputedStyle(b);
+    return { ...window.__K12, hover: b.matches(":hover"), finger: document.documentElement.hasAttribute("data-finger"), bg: cs.backgroundColor };
+  });
+  await pk12.close();
+  const pk12m = await p12Page({ touch: false });
+  {
+    await rowAt(pk12m, "p12-20", 300);
+    const t = await rowText(pk12m, "p12-20").boundingBox();
+    await pk12m.mouse.click(t.x + 12, t.y + 8);
+    await settle(pk12m);
+    await kbShow(pk12m, { overlap: 400 });
+    await settle(pk12m, 60);
+    const bb = (await pk12m.locator('.kb-bar [data-kb-action="moveDown"]').boundingBox({ timeout: 2000 }).catch(() => null)) ?? { x: 0, y: 400, width: 0, height: 0 };
+    await pk12m.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2, { steps: 3 });
+    await frames2(pk12m);
+    const read = () =>
+      pk12m.evaluate(() => {
+        const b = document.querySelector('.kb-bar [data-kb-action="moveDown"]');
+        if (!b) return { missing: true };
+        const cs = getComputedStyle(b);
+        return { hover: b.matches(":hover"), bg: cs.backgroundColor, dur: cs.transitionDuration, finger: document.documentElement.hasAttribute("data-finger") };
+      });
+    k12.hovered = await read();
+    await pk12m.mouse.move(bb.x + bb.width / 2, bb.y - 200, { steps: 3 });
+    await frames2(pk12m);
+    k12.left = await read();
+  }
+  await pk12m.close();
+  log.k12 = k12;
+  const FILL = "rgba(255, 255, 255, 0.1)";
+  checks.push(["22c K12 (finger): finger mode on (data-finger, data-pointer touch); the pressed fill arrives at once (:active at the touchstart, 0s) and the click reads the 200 ms fade back", k12.stamps.finger && k12.stamps.pointer === "touch" && k12.finger.start?.active === true && k12.finger.start.bg === FILL && k12.finger.start.dur === "0s" && k12.finger.click?.dur === "0.2s"]);
+  checks.push(["22c K12 (finger): 250 ms after the tap the button keeps the sticky :hover, finger mode is still on, and no hover fill shows", k12.finger.hover === true && k12.finger.finger === true && k12.finger.bg === "rgba(0, 0, 0, 0)"]);
+  checks.push(["22c K12 (trackpad): hovered — the fill at once (0s); un-hovered — the 0.2s fade", k12.hovered.finger === false && k12.hovered.hover && k12.hovered.bg === FILL && k12.hovered.dur === "0s" && !k12.left.hover && k12.left.dur === "0.2s"]);
+
+  // K13: an inert Redo (`{canUndo: false, canRedo: false}`) is `aria-disabled`, never `disabled`:
+  // a trusted trackpad click (`kpm`) and a finger tap (`kp`) on it keep the editor and its
+  // selection, and send no redo.
+  const k13 = {};
+  for (const [name, touch] of [["kpm", false], ["kp", true]]) {
+    const pg = await p12Page({ touch });
+    await rowAt(pg, "p12-20", 300);
+    if (touch) await tapText(pg, "p12-20");
+    else {
+      const t = await rowText(pg, "p12-20").boundingBox();
+      await pg.mouse.click(t.x + 12, t.y + 8);
+      await settle(pg);
+    }
+    await kbShow(pg, { overlap: 400 });
+    await history(pg, false, false);
+    await settle(pg, 60);
+    await selectIn(pg, 1, 4);
+    await settle(pg, 60);
+    const n = await callCount(pg);
+    const bb = await pg.locator('.kb-bar [data-kb-action="redo"]').boundingBox({ timeout: 2000 }).catch(() => null);
+    if (bb && touch) await pg.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+    else if (bb) await pg.mouse.click(bb.x + bb.width / 2, bb.y + bb.height / 2);
+    await settle(pg, 80);
+    k13[name] = { look: await barLook(pg), focus: await focusOf(pg), sel: await selNow(pg), calls: await callsSince(pg, n) };
+    await pg.close();
+  }
+  log.k13 = Object.fromEntries(Object.entries(k13).map(([k, v]) => [k, { aria: v.look?.aria, focus: v.focus, sel: v.sel, calls: v.calls.map((c) => c.cmd) }]));
+  for (const name of ["kpm", "kp"]) {
+    const r = k13[name];
+    checks.push([`22c K13 (${name === "kp" ? "finger" : "trackpad"}): with nothing to undo or redo, Undo and Redo are aria-disabled (no button carries \`disabled\`); a press on Redo keeps the editor and its [1, 4] selection and sends no redo`, r.look?.aria.redo === "true" && r.look.aria.undo === "true" && r.look.disabledAttr === 0 && editing(r.focus, "p12-20") && r.sel?.start === 1 && r.sel?.end === 4 && !r.calls.some((c) => c.cmd === "redo")]);
+  }
+
+  // K14: Bold / Italic / Underline are inert on a collapsed caret (a press sends no set_text) and
+  // live over a selection.
+  const pk14 = await p12Page();
+  await kbOnRow(pk14, "p12-20");
+  await selectIn(pk14, 2, 2);
+  await settle(pk14, 60);
+  const k14 = { collapsed: (await barLook(pk14))?.aria ?? {} };
+  {
+    const n = await callCount(pk14);
+    await tapKb(pk14, "bold");
+    await pk14.waitForTimeout(150);
+    k14.calls = await callsSince(pk14, n);
+  }
+  await selectIn(pk14, 0, 5);
+  await settle(pk14, 60);
+  k14.selected = (await barLook(pk14))?.aria ?? {};
+  await pk14.close();
+  log.k14 = k14;
+  checks.push(["22c K14: on a collapsed caret Bold, Italic and Underline are aria-disabled and a tap on Bold sends no set_text; over [0, 5] all three are live", ["bold", "italic", "underline"].every((a) => k14.collapsed[a] === "true" && k14.selected[a] === null) && !k14.calls.some((c) => c.cmd === "set_text")]);
+
+  // K15: the Kind button says it opens a menu and whether its menu is up; deleting the row while
+  // the picker is up closes it.
+  const pk15 = await p12Page();
+  await kbOnRow(pk15, "p12-20");
+  const kindAttrs = (pg) => pg.evaluate(() => {
+    const b = document.querySelector('.kb-bar [data-kb-action="kind"]');
+    return b ? { popup: b.getAttribute("aria-haspopup"), expanded: b.getAttribute("aria-expanded") } : null;
+  });
+  const k15 = { rest: await kindAttrs(pk15) };
+  await tapKb(pk15, "kind");
+  await pk15.waitForTimeout(150);
+  k15.open = { ...(await kindAttrs(pk15)), menu: await pk15.evaluate(() => !!document.querySelector("[data-row-actions-menu]")) };
+  await pk15.evaluate(() => window.__PF_QA_DELTA([{ type: "delete", id: "p12-20" }]));
+  await pk15.waitForTimeout(250);
+  k15.deleted = { menu: await pk15.evaluate(() => !!document.querySelector("[data-row-actions-menu]")) };
+  await pk15.close();
+  log.k15 = k15;
+  checks.push(["22c K15: the Kind button says aria-haspopup=menu and aria-expanded true only while its picker is up; the row deleted under it closes the picker", k15.rest?.popup === "menu" && k15.rest.expanded === "false" && k15.open.popup === "menu" && k15.open.expanded === "true" && k15.open.menu && !k15.deleted.menu]);
+
+  // K16: the entrance rides the keyboard — at a `show` with a 250 ms keyboard the bar starts
+  // translated down (sampled each frame from the event) and rests at `none` after its
+  // transitionend; with reduced motion it is `none` at once.
+  const entrance = async (reduce) => {
+    const pg = await p12Page();
+    if (reduce) await pg.emulateMedia({ reducedMotion: "reduce" });
+    await rowAt(pg, "p12-20", 300);
+    await tapText(pg, "p12-20");
+    await pg.evaluate(() => {
+      window.__K16 = { samples: [], ended: false };
+      const t0 = performance.now();
+      const tick = () => {
+        const bar = document.querySelector(".kb-bar");
+        if (bar) {
+          if (!bar.__k16) {
+            bar.__k16 = true;
+            bar.addEventListener("transitionend", (e) => e.target === bar && (window.__K16.ended = true));
+          }
+          window.__K16.samples.push(getComputedStyle(bar).transform);
+        }
+        if (performance.now() - t0 < 900) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    await kbShow(pg, { overlap: 400, duration: 250 });
+    await pg.waitForTimeout(800);
+    const out = await pg.evaluate(() => ({ ...window.__K16, end: document.querySelector(".kb-bar") ? getComputedStyle(document.querySelector(".kb-bar")).transform : null }));
+    await pg.close();
+    return out;
+  };
+  const ty = (m) => {
+    const x = /^matrix\(([^)]+)\)$/.exec(m ?? "");
+    return x ? parseFloat(x[1].split(",")[5]) : m === "none" ? 0 : NaN;
+  };
+  const k16 = { motion: await entrance(false), still: await entrance(true) };
+  log.k16 = { motion: { first: k16.motion.samples.slice(0, 3), n: k16.motion.samples.length, end: k16.motion.end, ended: k16.motion.ended }, still: { first: k16.still.samples.slice(0, 2), end: k16.still.end } };
+  checks.push(["22c K16: at a 250 ms keyboard show the bar's first frame is translated down (translateY > 0) and it rests at none after its transitionend", ty(k16.motion.samples[0]) > 0 && k16.motion.ended && k16.motion.end === "none"]);
+  checks.push(["22c K16: with prefers-reduced-motion, the bar is at none from its first frame", k16.still.samples.length > 0 && k16.still.samples.every((m) => m === "none") && k16.still.end === "none"]);
+
+  // A7: the template sheet above the bar — on `kph` with a 336 px keyboard and on `kp` with 700,
+  // the two stagings where `--pf-vh − bar − 88` is below the sheet's 52em cap, so the bar's term
+  // decides its height. The bar is up (`--pf-bottom-bar` > 0, the precondition); the sheet is
+  // `--pf-vh − --pf-bottom-bar − 88` tall within 1 px; its backdrop still covers the whole page
+  // (inset 0) with a bottom padding of 16 + the bar, and the sheet ends above the bar.
+  const a7 = {};
+  for (const [name, opts, overlap] of [["kph", { width: 390, height: 844, idiom: "phone" }, 336], ["kp", {}, 700]]) {
+    const pg = await p12Page(opts);
+    await pg.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+    await pg.waitForSelector(".tpl-sheet", { timeout: 5000 });
+    await settle(pg, 300);
+    const ed = await pg.locator(".tpl-editor").boundingBox();
+    await pg.touchscreen.tap(ed.x + 20, ed.y + 12);
+    await settle(pg, 100);
+    await kbShow(pg, { overlap });
+    await settle(pg, 250);
+    a7[name] = await pg.evaluate(() => {
+      const root = getComputedStyle(document.documentElement);
+      const sheet = document.querySelector(".tpl-sheet").getBoundingClientRect();
+      const bd = getComputedStyle(document.querySelector(".tpl-backdrop"));
+      return {
+        ih: window.innerHeight,
+        vh: parseFloat(root.getPropertyValue("--pf-vh")),
+        bar: parseFloat(root.getPropertyValue("--pf-bottom-bar")),
+        mode: document.querySelector(".kb-bar")?.dataset.mode ?? null,
+        sheetH: sheet.height,
+        sheetBottom: sheet.bottom,
+        cap: parseFloat(getComputedStyle(document.querySelector(".tpl-sheet")).fontSize) * 52,
+        inset: [bd.top, bd.right, bd.bottom, bd.left],
+        padB: parseFloat(bd.paddingBottom),
+      };
+    });
+    await pg.close();
+  }
+  log.a7 = a7;
+  for (const name of ["kph", "kp"]) {
+    const r = a7[name];
+    checks.push([`22b A7 (${name}, from C4): the template body focused over a soft keyboard — the bar up in sheet mode (--pf-bottom-bar ${r.bar}px > 0) and the sheet's 52em cap not binding`, r.mode === "sheet" && r.bar > 0 && r.vh - r.bar - 88 < r.cap]);
+    checks.push([`22b A7 (${name}): the sheet is --pf-vh − --pf-bottom-bar − 88 tall within 1 px (${Math.round(r.sheetH)} vs ${Math.round(r.vh - r.bar - 88)})`, Math.abs(r.sheetH - (r.vh - r.bar - 88)) <= 1]);
+    checks.push([`22b A7 (${name}): the backdrop still covers the page (inset 0) with a bottom padding of 16 + the bar, and the sheet ends above the bar`, r.inset.every((v) => v === "0px") && Math.abs(r.padB - (16 + r.bar)) <= 0.5 && r.sheetBottom <= r.ih - r.bar + 0.5]);
+  }
 
   return { checks, log };
 })();
