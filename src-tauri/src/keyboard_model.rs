@@ -160,8 +160,8 @@ pub fn phase(prev_height: f64, next_height: f64, hiding: bool) -> &'static str {
 
 /// The Darwin notify commands the debug harness accepts (design-p12 §4.7), exactly:
 /// `com.ryandiv.promptflow-mobile.spike.<cmd>` (`platform/ios.rs` `install_spike_notify`). Each but
-/// `kb-nudge`, which native code runs itself, becomes `spike://cmd {cmd}` for the page's harness
-/// (`src/spike/index.tsx`). A key would do, but a HID key event may switch the simulator into
+/// the `NATIVE_NOTIFY` ones, which native code runs itself, becomes `spike://cmd {cmd}` for the
+/// page's harness (`src/spike/index.tsx`). A key would do, but a HID key event may switch the simulator into
 /// hardware-keyboard mode, which is the one thing the soft-keyboard check must not do.
 #[cfg_attr(any(not(target_os = "ios"), not(debug_assertions)), allow(dead_code))]
 pub const SPIKE_NOTIFY: &[&str] = &[
@@ -187,7 +187,20 @@ pub const SPIKE_NOTIFY: &[&str] = &[
     "p4-drill",
     "p4-back",
     "p4-buttons",
+    "kb-bar",
+    "kb-bar-off",
+    "kb-hold",
+    "kb-release",
 ];
+
+/// The `SPIKE_NOTIFY` commands native code runs itself (`platform/ios.rs` `run_spike_cmd`): three
+/// synthetic keyboard notifications through UIKit's own center (`ios_keyboard::nudge`) — `kb-nudge`
+/// (a docked frame CHANGE, then put back), `kb-bar` / `kb-bar-off` (a docked bar shorter than the
+/// soft floor, then gone: the Phase 12 check's `hard` group, C9) — and `kb-hold` / `kb-release`
+/// (`ios_keyboard::hold`: the soft keyboard's resize held off and given back, so the check can show
+/// the root lock on its own, as the web view stood before D12.1: its `avoid-frame` group, C9).
+#[cfg_attr(any(not(target_os = "ios"), not(debug_assertions)), allow(dead_code))]
+pub const NATIVE_NOTIFY: &[&str] = &["kb-nudge", "kb-bar", "kb-bar-off", "kb-hold", "kb-release"];
 
 /// The notification name prefix of every `SPIKE_NOTIFY` command.
 #[cfg_attr(any(not(target_os = "ios"), not(debug_assertions)), allow(dead_code))]
@@ -202,6 +215,27 @@ pub const KB_NUDGE_PT: f64 = 60.0;
 #[cfg_attr(any(not(target_os = "ios"), not(debug_assertions)), allow(dead_code))]
 pub fn nudged(kb: Rect) -> Rect {
     Rect { x: kb.x, y: kb.y - KB_NUDGE_PT, w: kb.w, h: kb.h + KB_NUDGE_PT }
+}
+
+/// `kb-bar`'s height, in pt (the Phase 12 check's `hard` group, C9): a docked bar shorter than
+/// `SOFT_KEYBOARD_MIN_PX`, as a hardware keyboard's would be where nothing empties it — so the web
+/// view is NOT resized, the page clears it (`--pf-kb-cover`), and UIKit's own keyboard inset on the
+/// root scroll view (WebKit's `-_keyboardChangedWithInfo:adjustScrollView:`) is the one thing the
+/// root lock stands against. 100, not the emptied bar's 46: the outline's `.bottom-add` leaves about
+/// 70 pt under the last row's caret, so a 46 pt bar covers no caret (qa A11's reason).
+#[cfg_attr(any(not(target_os = "ios"), not(debug_assertions)), allow(dead_code))]
+pub const KB_BAR_PT: f64 = 100.0;
+
+/// `kb-bar`'s frame on `screen`: `KB_BAR_PT` tall, the screen's width, its bottom on the screen's.
+#[cfg_attr(any(not(target_os = "ios"), not(debug_assertions)), allow(dead_code))]
+pub fn bar_frame(screen: Rect) -> Rect {
+    Rect { x: screen.x, y: screen.max_y() - KB_BAR_PT, w: screen.w, h: KB_BAR_PT }
+}
+
+/// `kb-bar-off`'s frame: the bar moved just below the screen (on screen: nothing — a hide).
+#[cfg_attr(any(not(target_os = "ios"), not(debug_assertions)), allow(dead_code))]
+pub fn bar_gone(screen: Rect) -> Rect {
+    Rect { x: screen.x, y: screen.max_y(), w: screen.w, h: KB_BAR_PT }
 }
 
 #[cfg(test)]
@@ -235,6 +269,25 @@ mod tests {
         assert!(!is_docked(lifted, SCREEN));
         assert!(is_docked(nudged(KB), SCREEN));
         assert_eq!(nudged(KB), Rect { x: 0.0, y: 916.0, w: 1032.0, h: 460.0 });
+    }
+
+    /// `kb-bar` (the check's `hard` group): a docked bar that is NOT soft, so the web view keeps its
+    /// height and the page clears the overlap; `kb-bar-off` covers nothing and is a hide.
+    #[test]
+    fn the_harness_bar_is_docked_not_soft_and_never_resizes() {
+        let bar = bar_frame(SCREEN);
+        assert_eq!(bar, Rect { x: 0.0, y: 1276.0, w: 1032.0, h: 100.0 });
+        assert!(KB_BAR_PT < SOFT_KEYBOARD_MIN_PX);
+        assert!(is_docked(bar, SCREEN));
+        assert!(!is_soft(bar, SCREEN));
+        assert_eq!(overlap(bar, FULL, SCREEN), KB_BAR_PT);
+        assert_eq!(web_height(FULL.h, 0.0, overlap(bar, FULL, SCREEN), is_soft(bar, SCREEN)), FULL.h);
+        let gone = bar_gone(SCREEN);
+        assert_eq!(on_screen(gone, SCREEN).h, 0.0);
+        assert!(!is_docked(gone, SCREEN));
+        assert_eq!(overlap(gone, FULL, SCREEN), 0.0);
+        assert_eq!(phase(KB_BAR_PT, on_screen(gone, SCREEN).h, false), "hide");
+        assert_eq!(phase(0.0, on_screen(bar, SCREEN).h, false), "show");
     }
 
     #[test]
@@ -348,8 +401,13 @@ mod tests {
                 "dump", "fold", "unfold", "stage-bottom", "stage-prompt", "stage-select", "stage-note", "stage-sheet",
                 "stage-nudge", "control-input", "blur", "reset", "remote-edit", "kb-nudge", "p4-enter",
                 "p4-backspace-empty", "p4-tab", "p4-alt-down", "p4-cmd2", "p4-drill", "p4-back", "p4-buttons",
+                "kb-bar", "kb-bar-off", "kb-hold", "kb-release",
             ]
         );
+        assert_eq!(NATIVE_NOTIFY, &["kb-nudge", "kb-bar", "kb-bar-off", "kb-hold", "kb-release"]);
+        for c in NATIVE_NOTIFY {
+            assert!(SPIKE_NOTIFY.contains(c), "{c} is a listed command");
+        }
         assert_eq!(SPIKE_NOTIFY_PREFIX, "com.ryandiv.promptflow-mobile.spike.");
         for c in SPIKE_NOTIFY {
             assert!(c.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'), "{c}: a plain name");
@@ -371,15 +429,21 @@ mod tests {
         assert!(include_str!("../../src/lib/keyboardModel.ts").contains(&floor), "keyboardModel.ts says {floor}");
     }
 
-    /// The page's harness answers every command native code hands it (all but `kb-nudge`, which
-    /// native code runs itself), and stages `stage-nudge` against the same nudge.
+    /// The page's harness answers every command native code hands it (all but `NATIVE_NOTIFY`'s,
+    /// which native code runs itself), and stages `stage-nudge` against the same nudge.
     #[test]
     fn the_page_harness_handles_every_notify_command_and_the_same_nudge() {
         let page = include_str!("../../src/spike/index.tsx");
         assert!(page.contains(&format!("const KB_NUDGE_PT = {};", KB_NUDGE_PT as i64)), "index.tsx stages against KB_NUDGE_PT");
-        for c in SPIKE_NOTIFY.iter().filter(|c| **c != "kb-nudge") {
+        for c in SPIKE_NOTIFY.iter().filter(|c| !NATIVE_NOTIFY.contains(c)) {
             assert!(page.contains(&format!("case \"{c}\":")), "the page's harness has no branch for {c}");
         }
-        assert!(!page.contains("case \"kb-nudge\":"), "kb-nudge is native code's own");
+        for c in NATIVE_NOTIFY {
+            assert!(!page.contains(&format!("case \"{c}\":")), "{c} is native code's own");
+        }
+        let ios = include_str!("platform/ios.rs");
+        for c in NATIVE_NOTIFY {
+            assert!(ios.contains(&format!("\"{c}\" =>")), "run_spike_cmd runs {c} itself");
+        }
     }
 }

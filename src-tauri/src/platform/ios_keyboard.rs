@@ -31,7 +31,9 @@
 //!   main menu (Phase 3's), and nothing reads or writes the page.
 //!
 //! In a DEBUG build only: ONE `[pf-kb]` trace line per notification (`trace`), and `nudge`, the
-//! spike harness's `kb-nudge` — a synthetic docked frame CHANGE posted to UIKit's own center.
+//! spike harness's `kb-nudge` — a synthetic docked frame CHANGE posted to UIKit's own center — and
+//! its `kb-bar` / `kb-bar-off`, a synthetic docked bar too short to resize for, then gone; and
+//! `hold`, its `kb-hold` / `kb-release`: the resize held off, so the root lock can be shown alone.
 
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
@@ -64,6 +66,10 @@ thread_local! {
     /// While `nudge` posts its own notification, the handler does not take it for a real one.
     #[cfg(debug_assertions)]
     static NUDGING: Cell<bool> = const { Cell::new(false) };
+    /// The spike harness's `kb-hold` (debug): while set, the handler leaves the web view's frame
+    /// alone — it still judges, emits and traces every notification — as before D12.1 (C1's build).
+    #[cfg(debug_assertions)]
+    static HOLD: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The page's emit, through the app the first page load handed over (generic over the runtime,
@@ -206,7 +212,11 @@ fn on_keyboard(n: &NSNotification, hiding: bool) {
     //    resize while the keyboard is up keeps the bottom margin until the keyboard's next frame
     //    change (UIKit posts one for a rotation). Nothing in tauri resets the frame (config windows
     //    have no bounds, so its `Resized` handler never sets them).
-    if (h - frame.size.height).abs() >= 0.5 {
+    #[cfg(debug_assertions)]
+    let held = HOLD.with(|c| c.get());
+    #[cfg(not(debug_assertions))]
+    let held = false;
+    if !held && (h - frame.size.height).abs() >= 0.5 {
         let view = web.clone();
         let target = CGRect::new(frame.origin, CGSize::new(frame.size.width, h));
         let set_frame = RcBlock::new(move || view.setFrame(target));
@@ -296,23 +306,70 @@ fn hardware_keyboard_mode() -> Option<bool> {
     Some(unsafe { msg_send![cls, isInHardwareKeyboardMode] })
 }
 
+/// The spike harness's `kb-hold` / `kb-release` (debug only; the Phase 12 check's `avoid-frame`
+/// group, C9): hold the soft keyboard's resize off, or give it back. Under D12.1 a soft keyboard
+/// leaves the web view no overlap, so UIKit gives the root scroll view nothing to pan into and the
+/// root lock (`attach`) has nothing to stand against: with the lock dropped, nothing panned (C2's
+/// M12.31 run). Held off, the keyboard overlaps the web view as it did at C1, where a finger pan
+/// from the TopBar moved the root 37 pt — so the check can show the LOCK alone keeping it still.
+/// Released with the keyboard down, the frame is already the container's.
+#[cfg(debug_assertions)]
+pub(super) fn hold(on: bool) {
+    HOLD.with(|c| c.set(on));
+    super::ios_input::trace(&format!("[pf-kb] hold {}", if on { "on" } else { "off" }));
+}
+
+/// What `nudge` posts (debug only).
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Nudge {
+    /// `kb-nudge`: the last real end frame grown by `KB_NUDGE_PT`, its bottom kept.
+    Grow,
+    /// `kb-nudge`'s put-back, 400 ms later: the last real end frame unchanged.
+    Restore,
+    /// `kb-bar`: a docked bar `KB_BAR_PT` tall across the screen's bottom (`keyboard_model::bar_frame`).
+    Bar,
+    /// `kb-bar-off`: that bar moved just below the screen (`keyboard_model::bar_gone`), a hide.
+    BarOff,
+}
+
 /// The spike harness's `kb-nudge` (design-p12 §4.7; debug only): post a synthetic
 /// `UIKeyboardWillChangeFrameNotification` to UIKit's default center whose userInfo is the last
 /// REAL one with its end frame GROWN by `KB_NUDGE_PT` with its bottom kept (`keyboard_model::
 /// nudged`, so it stays docked) and duration 0 — our observer, registered first, and WebKit's own
 /// both see a docked frame CHANGE — and answer whether it could (a real keyboard notification must
-/// have come first). `restore` posts the last real one back unchanged, duration 0.
+/// have come first). `Restore` posts the last real one back unchanged, duration 0.
+///
+/// `Bar` / `BarOff` (the Phase 12 check's `hard` group, C9): the same post with the end frame a
+/// docked bar `KB_BAR_PT` tall across the SCREEN's bottom, and then that bar below the screen (the
+/// end frame alone, as `kb-nudge`: the centre and bounds keys are deprecated). Our handler sees a docked frame too short to
+/// be soft (no resize; the page's `--pf-kb-cover`), and UIKit, under WebKit's handler, insets the
+/// root scroll view by the bar's overlap with it — the one overlap D12.1 leaves, and so the only
+/// place the simulator can show what the root lock stands against (M12.31's simulator half: with
+/// the lock dropped, a finger pan on the TopBar pans the root into that inset).
 #[cfg(debug_assertions)]
-pub(super) fn nudge(restore: bool) -> bool {
+pub(super) fn nudge(what: Nudge) -> bool {
+    use objc2_core_foundation::CGPoint;
     use objc2_foundation::NSMutableDictionary;
     let Some(mtm) = MainThreadMarker::new() else { return false };
     let _ = mtm;
     let Some((object, ui)) = LAST_REAL.with(|l| l.borrow().clone()) else { return false };
     let info = read_info(Some(&ui));
     let Some(kb) = info.end else { return false };
-    let end = if restore { kb } else { keyboard_model::nudged(kb) };
+    let end = match what {
+        Nudge::Grow => keyboard_model::nudged(kb),
+        Nudge::Restore => kb,
+        Nudge::Bar | Nudge::BarOff => {
+            let Some(screen) = WEB.with(|w| w.borrow().as_ref().and_then(|v| v.window())).map(|w| rect_of(w.screen().bounds())) else { return false };
+            if what == Nudge::Bar {
+                keyboard_model::bar_frame(screen)
+            } else {
+                keyboard_model::bar_gone(screen)
+            }
+        }
+    };
     let grown: Retained<NSMutableDictionary> = NSMutableDictionary::dictionaryWithDictionary(&ui);
-    let r = CGRect::new(objc2_core_foundation::CGPoint::new(end.x, end.y), objc2_core_foundation::CGSize::new(end.w, end.h));
+    let r = CGRect::new(CGPoint::new(end.x, end.y), CGSize::new(end.w, end.h));
     // SAFETY: UIKit's keys and values of the types UIKit itself puts there.
     unsafe {
         let v = NSValue::valueWithCGRect(r);
@@ -320,7 +377,13 @@ pub(super) fn nudge(restore: bool) -> bool {
         grown.setObject_forKey(&v, objc2::runtime::ProtocolObject::from_ref(UIKeyboardFrameEndUserInfoKey));
         grown.setObject_forKey(&zero, objc2::runtime::ProtocolObject::from_ref(UIKeyboardAnimationDurationUserInfoKey));
     }
-    super::ios_input::trace(&format!("[pf-kb] nudge {} raw={},{},{},{}", if restore { "restore" } else { "grow" }, end.x, end.y, end.w, end.h));
+    let label = match what {
+        Nudge::Grow => "grow",
+        Nudge::Restore => "restore",
+        Nudge::Bar => "bar",
+        Nudge::BarOff => "bar-off",
+    };
+    super::ios_input::trace(&format!("[pf-kb] nudge {label} raw={},{},{},{}", end.x, end.y, end.w, end.h));
     NUDGING.with(|c| c.set(true));
     let center = NSNotificationCenter::defaultCenter();
     // SAFETY: UIKit's notification name, the original notification's object, a userInfo of UIKit's own shape.

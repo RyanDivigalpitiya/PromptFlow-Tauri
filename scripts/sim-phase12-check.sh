@@ -24,8 +24,9 @@
 #   PF_P12_BASELINE=1  the M12.0 baseline (C1's build): every check of every group runs even after one
 #                    fails, so the judgement (m12.0-judgement.txt) sees all of them; avoid-frame's
 #                    docked frame change (kb-nudge) is recorded, not judged (design-p12 §7 M12.0)
-#   --save-shots     also write half-size 128-colour palette PNGs of shots 01–08 and a README to
-#                    docs/mobile/phase12/ (a 1.5 MB budget; over it the check fails)
+#   --save-shots     also write half-size 128-colour palette PNGs of the shots SAVED_SHOTS names
+#                    (01–08, 05b) and a README to docs/mobile/phase12/ (a 1.5 MB budget; over it
+#                    the check fails)
 #   PF_P12_SELFTEST  the check's own exit logic, with no simulator, app or repo file touched (each goes
 #                    through the same run_group, judge, verdict, EXIT trap and transcript as a real
 #                    run): summary:<dir> — the REAL verdict over synthetic `result.<group>` files in
@@ -53,17 +54,20 @@
 # missed (the pointerdown's `hit` names another target, or its `row` another row) is INCONCLUSIVE;
 # only the soft probe's outcome makes the RUN inconclusive on its own.
 #
-# Groups, in this order (design-p12 §8.2; docs/mobile/phase12-gating.json lists the ones that gate at
-# this commit, and from C9 every group gates): launch (its own device created and booted, `simkeys
+# Groups, in this order (design-p12 §8.2; docs/mobile/phase12-gating.json lists the ones that gate,
+# and from C9 every group but the soft probe gates — vitest pins it): launch (its own device created and booted, `simkeys
 # hwkb:off`, install, launch, a fold and a dump), soft-probe (never gating: a finger on a row and on
 # a plain control <input> — a soft keyboard, else FAIL, or INCONCLUSIVE when the trace says the
 # device is in hardware-keyboard mode), avoid-frame (D12.1: the web view ends at the keyboard, the
 # visual viewport is the page, the root never pans — a finger pan on the TopBar, and a docked frame
-# CHANGE: `stage-nudge` then `kb-nudge`), avoid-caret (the caret line inside the outline's box and
+# CHANGE: `stage-nudge` then `kb-nudge`; and — M12.31's simulator half, C9 — the ROOT LOCK alone:
+# the resize held off (`kb-hold`), so the soft keyboard overlaps the web view as before D12.1, and a
+# finger pan on the TopBar must still not pan the root), avoid-caret (the caret line inside the outline's box and
 # above the keyboard: the last row, a prompt's last line, a note taller than the box), toolbar
 # (12.1), undo (12.5), select (12.3), textsel (12.4), return (informational: the soft keyboard's
 # Return), probes (P1–P6, informational: design-p12 §8.3), and hard LAST (`hwkb:on`; HID keys allowed
-# from here: a hardware keyboard's bar never resizes the page, and the shell clears one that docks).
+# from here: a hardware keyboard's bar never resizes the page, and the shell clears one that docks —
+# since C9 a synthetic one, `kb-bar`, as the simulator's hardware keyboard docks nothing).
 #
 # Rails, as scripts/sim-shell-check.sh's (that script is not edited): refuses any *ALLOW_REMOTE_SYNC
 # (judged on grep's own status over the variables' NAMES); unsets every inherited SIMCTL_CHILD_*;
@@ -639,7 +643,7 @@ g_launch() {
     xcrun simctl launch --terminate-running-process "$U" "$BUNDLE" >/dev/null
   until_ok 90 "the spike harness logs its session" "python3 '$H' first-since '$(jl)' 0 session"
   until_ok 30 "a DEBUG build: the [pf-shell] main menu configured line" "grep -q '\[pf-shell\] main menu configured' '$LOG'"
-  until_ok 30 "the command channel is installed" "grep -q '\[pf-kb\] spike notify: 22 commands' '$LOG'"
+  until_ok 30 "the command channel is installed" "grep -q '\[pf-kb\] spike notify: 26 commands' '$LOG'"
   until_ok 90 "the store holds the demo seed" "[ \"\$(sq 'select count(*) from nodes')\" -gt 10000 ]"
   nf fold
   local i
@@ -717,8 +721,16 @@ g_soft_probe() {
 # 1 px); the same after the restoring post and after the keyboard goes down. Under the M12.0
 # baseline the docked frame change is recorded, not judged (at C1 nothing resizes, so its staging
 # lies outside WebKit's reveal window — M12.31 at C2 is its proof).
+#
+# Then the ROOT LOCK on its own (M12.31's simulator half, C9). Everything above holds with the lock
+# dropped too (C2's M12.31 run): under D12.1 the soft keyboard leaves the web view no overlap, so
+# UIKit gives the root nothing to pan into. So the harness holds the resize off (`kb-hold`, debug
+# only: the handler still judges, emits and traces, and leaves the frame alone), the keyboard
+# overlaps the web view as it did at C1 — where this pan moved the root 37 pt — and the same finger
+# pan on the TopBar must still leave `vvTop` 0, `docScrollY` 0 and the TopBar at 0. Not run under
+# the baseline (C1's build has no `kb-hold`).
 g_avoid_frame() {
-  local n l line s web safe tb x y0 y1 n2 l2 grow restore caret0 c
+  local n l line s web safe tb x y0 y1 n2 l2 grow restore caret0 c held i from
   stage stage-bottom
   dump
   n=$(jl_count); l=$(log_count)
@@ -788,6 +800,30 @@ g_avoid_frame() {
   dump
   expect "after the keyboard went down: docScrollY 0, vvTop 0, the TopBar at 0" "[ \"\$(sj .docScrollY)\" = 0 ] && [ \"\$(sj .vvTop)\" = 0 ] && [ \"\$(dj .p12.topbar.y)\" = 0 ]"
   record "the globe / emoji key's frame change: not driven (the second route, informational)"
+  [ -z "$BASELINE" ] || return 0
+  # The root lock alone: the resize held off, the last row focused, the soft keyboard over the page.
+  l=$(log_count)
+  nf kb-hold
+  i=0; until grep -q '\[pf-kb\] hold on' <(tail -n +"$((l + 1))" "$LOG"); do i=$((i + 1)); [ "$i" -lt 15 ] || inconclusive "kb-hold: no [pf-kb] hold on line (an older build?)"; sleep 0.2; done
+  stage stage-bottom; dump
+  n=$(jl_count); l=$(log_count)
+  focus_row p12-39
+  held=$(kb_line "$l" any) || inconclusive "no [pf-kb] trace for the focus with the resize held off"
+  sleep 0.4; dump
+  record "the root lock (kb-hold): trace $(echo "$held" | jq -c '{phase, h, overlap, soft, web, webMaxY, kbTop}'), settle $(sjc '{ih, vvh, vvTop, docScrollY}'), the TopBar's top $(dj .p12.topbar.y)"
+  echo "$held" | jq -e '.soft == 1 and ((.webMaxY - .kbTop - .overlap) | fabs) <= 1 and .overlap > 120' >/dev/null || inconclusive "the resize was not held off (the web view does not overlap the keyboard: $(echo "$held" | jq -c '{overlap, webMaxY, kbTop}'))"
+  ok "the resize held off: the soft keyboard overlaps the web view by $(echo "$held" | jq .overlap), as before D12.1"
+  tb=$(djc '.p12.topbar')
+  x=$(echo "$tb" | jq '.x + .w * 0.45'); y0=$(echo "$tb" | jq '.y + .h / 2')
+  from=$(R "$x" "$y0")
+  sk "fdrag:$from,${from%%,*},0.003,50,300" >/dev/null
+  sleep 0.8
+  dump
+  record "the root lock (kb-hold), after a finger pan on the TopBar: settle $(sjc '{vvh, vvTop, docScrollY}'), the TopBar's top $(dj .p12.topbar.y)"
+  expect "the root lock: with the keyboard over the web view, a finger pan on the TopBar leaves vvTop 0 ($(sj .vvTop)), docScrollY 0 ($(sj .docScrollY)) and the TopBar's top 0 ($(dj .p12.topbar.y))" "[ \"\$(sj .vvTop)\" = 0 ] && [ \"\$(sj .docScrollY)\" = 0 ] && [ \"\$(dj .p12.topbar.y)\" = 0 ]"
+  blur_all
+  nf kb-release
+  sleep 0.4
 }
 
 # caret_in — the settle's caret line inside the outline scroller's box AND above the keyboard's top
@@ -927,6 +963,20 @@ g_toolbar() {
   kb_wait "$n" hide 1 || fail "Dismiss: no keyboard hide within 1 s"
   dump
   expect "Dismiss: nothing focused ($(sj .focusId)), the bar gone" "[ \"\$(sj .focusId)\" = null ] && [ \"\$(sj .bar)\" = null ]"
+  # The template sheet's body edited above the keyboard (design-p12 §8.2 step 12, shot 07): the sheet
+  # opened as the Templates menu's New opens it (`stage-sheet`, its body's rect in the staged
+  # record), a finger tap near the top of its body → the soft keyboard and the bar in `sheet` mode —
+  # the sheet's own Undo / Redo, and Dismiss (design-p12 §4.3). The run's `reset` closes the sheet.
+  stage stage-sheet
+  b=$(jq -c '.body' "$BASE/staged.json")
+  [ "$b" != null ] || missing "the template sheet's body"
+  n=$(jl_count)
+  tap_at "$(echo "$b" | jq '.x + .w / 2')" "$(echo "$b" | jq '.y + ([.h / 2, 40] | min)')" -
+  kb_wait "$n" any 3 soft || inconclusive "no soft keyboard after a finger tap on the template sheet's body"
+  settle_wait "$n" || true; sleep 0.4; dump
+  record "the template sheet over the keyboard: the bar $(sjc '.bar | {mode, actions, rect}'), the body $(sjc .activeRect)"
+  expect "the template sheet's body: the bar in sheet mode with Undo, Redo and Dismiss ($(sjc '.bar.actions'))" "jq -e '.bar.mode == \"sheet\" and .bar.actions == [\"undo\", \"redo\", \"dismiss\"]' '$BASE/settle.json'"
+  shot 07-sheet-over-keyboard
 }
 
 # undo (12.5, design-p12 §8.2 step 6): the TopBar's Undo reverts a text change in the store, Redo
@@ -1068,6 +1118,10 @@ g_textsel() {
     [ "$(echo "$down" | jq -r '.row // "null"')" = "$id37" ] || inconclusive "the double tap meant for p12-37 landed in row $(echo "$down" | jq -r '.row // "null"')"
     s0=$(python3 "$H" all-since "$(jl)" "$n" sel | jq -c '[.[] | select(.collapsed == false)] | last // empty')
     expect "the system's double tap on the first word selects it — a sel record of [0, 5], not collapsed (${s0:-none})" "[ -n '$s0' ] && echo '$s0' | jq -e '.collapsed == false and .start == 0 and .end == 5'"
+    # The system's own selection, as the double tap left it (its handles, and its edit menu if iOS
+    # shows one), before anything else changes it (C9: at C8 the only shot came after the carry).
+    sleep 0.3
+    shot 05-text-selection
     [ -n "$s0" ] || s0=$(jq -c '.selected' "$BASE/staged.json")
   else
     record "the double tap: not driven — p12-37's text (bottom $(echo "$r" | jq '.y + .h')) is under the keyboard (top $k) on this build; the selection is stage-select's $s0"
@@ -1075,7 +1129,7 @@ g_textsel() {
   record "the selection before the remote edit: $(echo "$s0" | jq -c '{start, end, backward}')"
   stage remote-edit
   dump
-  shot 05-text-selection
+  shot 05b-selection-carried
   expect "remote-edit: the editor's text is 2 longer ($len0 → $(dj .shell.focusedTextLength))" "[ \"\$(dj .shell.focusedTextLength)\" = $((len0 + 2)) ]"
   s1=$(jq -c '.sel' "$BASE/staged.json")
   record "after the remote edit: $s1"
@@ -1198,13 +1252,33 @@ g_probes() {
 # hard (LAST; HID keys allowed from here; design-p12 §8.2 step 11): `hwkb:on`; a row focused by a
 # finger, a HID key typed → no soft keyboard, no bar, and the web view's height and the page's ih
 # unchanged across the focus and a blur; when a docked frame with overlap > 0 shows, the shell clears
-# it (`--pf-kb-cover`); Phase 3's emptied assistant item read back.
+# it (`--pf-kb-cover`); Phase 3's emptied assistant item read back. The simulator's hardware keyboard
+# docks nothing (Phase 3's emptied assistant item, and a plain <input> too: no keyboard notification
+# at all, measured at C9), so the cover half above is `n/a` there — and since C9 a SYNTHETIC docked
+# bar runs it: `kb-bar` posts one through UIKit's own center (as `kb-nudge`; `KB_BAR_PT` 100 across
+# the screen's bottom, too short to resize for) with a row focused by a finger — the web view still
+# ends at the screen's bottom, the page's cover equals the bar's overlap with the caret line above
+# it, nothing scrolled the root, and a finger pan on the TopBar moves nothing; `kb-bar-off` puts the
+# cover back to 0. (WebKit's visual viewport takes the bar in — its height drops by the bar's
+# overlap less the safe area — but UIKit gives the root no inset for a synthetic notification, so
+# this pan is no test of the root lock: it stayed still with the lock dropped too, C9. The lock's
+# test is avoid-frame's `kb-hold` step.)
 g_hard() {
-  local n l ih0 ih1 ih2 lines dock a
+  local n l ih0 ih1 ih2 lines dock a bar tb x y0 from
   # The host's switch alone leaves a finger's focus a SOFT keyboard (P1, measured at C1: `hwkb:on`
   # then a tap showed the 365 pt keyboard with the trace saying hw=1); a HID key event is what puts
-  # iOS into hardware-keyboard mode — so a lone ⇧ goes first.
-  sk hwkb:on keydown:shift keyup:shift >/dev/null
+  # iOS into hardware-keyboard mode, and only one typed INTO a field: a lone ⇧ with nothing focused
+  # left the next focus a soft keyboard (C9, a run of this group alone, where `probes` had not
+  # already switched it). So: `hwkb:on`, a row focused by a finger, a HID key typed (P1's), and
+  # every keyboard down again before anything is measured.
+  sk hwkb:on >/dev/null
+  stage stage-bottom; dump
+  tap_row p12-39
+  sleep 0.8
+  sk text:x >/dev/null
+  sleep 1.2
+  blur_all
+  soft_up && inconclusive "the simulator would not leave soft-keyboard mode (hwkb:on and a HID key typed into a row)"
   stage stage-bottom
   dump; ih0=$(sj .ih)
   n=$(jl_count); l=$(log_count)
@@ -1234,6 +1308,35 @@ g_hard() {
     blur_all; dump
     expect "after a blur the cover is 0 ($(sj .cover))" "[ \"\$(sj .cover)\" = 0 ]"
   fi
+  # The cover under a synthetic docked bar (`kb-bar`), with p12-39 focused by a finger at the outline's end.
+  stage stage-bottom; dump
+  tap_row p12-39
+  sleep 1.2; dump
+  [ "$(sj .active)" = editor ] || inconclusive "the finger tap on p12-39 left no editor focused ($(sj .active))"
+  [ "$(sj .docScrollY)" = 0 ] && [ "$(sj .vvTop)" = 0 ] || inconclusive "the root was already scrolled before the bar (docScrollY $(sj .docScrollY), vvTop $(sj .vvTop))"
+  l=$(log_count); n=$(jl_count)
+  nf kb-bar
+  bar=$(kb_line "$l" any) || inconclusive "kb-bar: no [pf-kb] trace (the bar refused: no keyboard notification before it?)"
+  settle_wait "$n" || true; sleep 0.4; dump
+  record "kb-bar: trace $(echo "$bar" | jq -c '{phase, h, overlap, docked, soft, web, webMaxY, kbTop, root}'); settle $(sjc '{ih, vvTop, docScrollY, cover, scroller, caret}'), the TopBar's top $(dj .p12.topbar.y)"
+  expect "kb-bar: a docked bar of 100 pt, not soft, and the web view not resized (it still ends 100 below the bar's top)" "echo '$bar' | jq -e '.docked == 1 and .soft == 0 and ((.h - 100) | fabs) <= 1 and ((.overlap - 100) | fabs) <= 1 and ((.webMaxY - .kbTop - 100) | fabs) <= 1'"
+  expect "under the bar: the cover equals its overlap ($(sj .cover)), the outline's box ends at least that far above ih, the caret line inside the box" "jq -e '((.cover - 100) | fabs) <= 1 and (.scroller.y + .scroller.h) <= (.ih - 100 + 1) and .caret != null and .caret.top >= .scroller.y - 0.5 and .caret.bottom <= .scroller.y + .scroller.h + 0.5' '$BASE/settle.json'"
+  expect "under the bar: nothing scrolled the root (docScrollY $(sj .docScrollY), vvTop $(sj .vvTop), the TopBar at $(dj .p12.topbar.y))" "[ \"\$(sj .docScrollY)\" = 0 ] && [ \"\$(sj .vvTop)\" = 0 ] && [ \"\$(dj .p12.topbar.y)\" = 0 ]"
+  # avoid-frame's pan: from the TopBar's middle straight up as far as the screen allows.
+  tb=$(djc '.p12.topbar')
+  x=$(echo "$tb" | jq '.x + .w * 0.45'); y0=$(echo "$tb" | jq '.y + .h / 2')
+  from=$(R "$x" "$y0")
+  sk "fdrag:$from,${from%%,*},0.003,50,300" >/dev/null
+  sleep 0.8
+  dump
+  record "kb-bar, after a finger pan on the TopBar: settle $(sjc '{vvh, vvTop, docScrollY}'), the TopBar's top $(dj .p12.topbar.y)"
+  expect "under the bar, a finger pan on the TopBar: vvTop 0 ($(sj .vvTop)), docScrollY 0 ($(sj .docScrollY)) and the TopBar's top 0 ($(dj .p12.topbar.y))" "[ \"\$(sj .vvTop)\" = 0 ] && [ \"\$(sj .docScrollY)\" = 0 ] && [ \"\$(dj .p12.topbar.y)\" = 0 ]"
+  l=$(log_count); n=$(jl_count)
+  nf kb-bar-off
+  kb_line "$l" hide >/dev/null || inconclusive "kb-bar-off: no hide trace"
+  settle_wait "$n" || true; sleep 0.4; dump
+  expect "kb-bar-off: the cover 0 ($(sj .cover)), docScrollY 0, vvTop 0, the TopBar at 0" "[ \"\$(sj .cover)\" = 0 ] && [ \"\$(sj .docScrollY)\" = 0 ] && [ \"\$(sj .vvTop)\" = 0 ] && [ \"\$(dj .p12.topbar.y)\" = 0 ]"
+  blur_all
 }
 
 # ---- the run --------------------------------------------------------------------------------
@@ -1401,14 +1504,17 @@ selftest() {
 }
 
 SHOTS_BUDGET=1500000
+# The shots --save-shots keeps (design-p12 §8.2 step 12, and 05b since C9); every other shot stays
+# in the evidence directory only.
+SAVED_SHOTS=" 01-soft-keyboard-outline 02-kind-menu 03-toolbar-after-bold 04-selection-bar 05-text-selection 05b-selection-carried 06-topbar-undo 07-sheet-over-keyboard 08-pane-strip-closed "
 save_shots() {
   local out="$REPO/docs/mobile/phase12" s total
   mkdir -p "$out"
-  rm -f "$out"/[0-9][0-9]-*.png
+  rm -f "$out"/[0-9][0-9]*-*.png
   while read -r s; do
-    case "$s" in 0[1-8]-*) python3 "$H" shrink "$EV/$s.png" "$out/$s.png" ;; esac
+    case "$SAVED_SHOTS" in *" $s "*) python3 "$H" shrink "$EV/$s.png" "$out/$s.png" ;; esac
   done <"$SHOTS_FILE"
-  total=$(cat "$out"/[0-9][0-9]-*.png 2>/dev/null | wc -c | tr -d ' ')
+  total=$(cat "$out"/[0-9][0-9]*-*.png 2>/dev/null | wc -c | tr -d ' ')
   [ "$total" -le "$SHOTS_BUDGET" ] || fail "the saved shots are $total bytes, over the $SHOTS_BUDGET budget — each re-save is permanent history"
   {
     echo "# Phase 12 — the soft keyboard, in the iPad simulator"
@@ -1421,14 +1527,16 @@ save_shots() {
         02-kind-menu) echo "- \`02-kind-menu.png\` — the keyboard toolbar's Kind picker open." ;;
         03-toolbar-after-bold) echo "- \`03-toolbar-after-bold.png\` — the toolbar's Bold over a selected word." ;;
         04-selection-bar) echo "- \`04-selection-bar.png\` — a touch selection of one row and the selection bar." ;;
-        05-text-selection) echo "- \`05-text-selection.png\` — a word selected by a double tap in the live editor, after a remote edit." ;;
+        05-text-selection) echo "- \`05-text-selection.png\` — a word selected by the system's double tap in the live editor (its handles, and its edit menu if iOS shows one), before anything else changes it." ;;
+        05b-selection-carried) echo "- \`05b-selection-carried.png\` — the same selection after a remote edit inserted two characters before it: carried, not collapsed." ;;
         06-topbar-undo) echo "- \`06-topbar-undo.png\` — after the TopBar's Undo." ;;
-        07-sheet-over-keyboard) echo "- \`07-sheet-over-keyboard.png\` — the template sheet's body being edited above the keyboard." ;;
+        07-sheet-over-keyboard) echo "- \`07-sheet-over-keyboard.png\` — the template sheet's body being edited above the keyboard, the toolbar in its sheet mode." ;;
         08-pane-strip-closed) echo "- \`08-pane-strip-closed.png\` — the focus pane's top strip closed while the keyboard is up." ;;
       esac
     done <"$SHOTS_FILE"
+    case "$(cat "$SHOTS_FILE")" in *08-pane-strip-closed*) ;; *) echo; echo "No \`08-pane-strip-closed.png\`: the check's device launched at the regular size, where the focus pane is the sidebar dock and has no top strip (qa A5 pins the strip's close at the compact size)." ;; esac
   } >"$out/README.md"
-  ok "$(ls "$out"/*.png | wc -l | tr -d ' ') shots ($(du -sh "$out" | cut -f1)) and README.md in docs/mobile/phase12/"
+  ok "$(ls "$out"/*.png | wc -l | tr -d ' ') shots ($total bytes) and README.md in docs/mobile/phase12/"
 }
 
 # The body runs in THIS shell, so the EXIT trap sees what it set up. Its last command is one line,

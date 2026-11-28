@@ -988,6 +988,14 @@ mod tests {
         let kb = code_only(include_str!("ios_keyboard.rs"));
         let def = kb.find(concat!("pub(super) fn ", "nudge(")).expect("ios_keyboard.rs defines nudge");
         assert!(kb[..def].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "kb-nudge's poster is debug-only");
+        // `kb-hold`: the resize held off only in a debug build — its flag, its setter, and the
+        // handler's read of it (a release build's `held` is a constant false).
+        let def = kb.find(concat!("pub(super) fn ", "hold(")).expect("ios_keyboard.rs defines hold");
+        assert!(kb[..def].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "kb-hold's setter is debug-only");
+        let flag = kb.find(concat!("static ", "HOLD:")).expect("the HOLD flag");
+        assert!(kb[..flag].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "the HOLD flag is debug-only");
+        let handler = fn_body(&kb, concat!("fn on_", "keyboard("));
+        assert!(handler.contains(concat!("#[cfg(not(debug_", "assertions))]\n    let held = false;")), "a release build never holds the resize: {handler}");
         assert_eq!(kb.matches(concat!("postNotificationName_", "object_userInfo(")).count(), 1, "one synthetic post, in nudge");
     }
 

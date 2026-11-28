@@ -658,7 +658,9 @@ static NOTIFY_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::
 /// F-keys) may switch the simulator into hardware-keyboard mode, the one thing a soft-keyboard
 /// check must never do. ONLY the names `keyboard_model::SPIKE_NOTIFY` lists are observed (each
 /// registered by name, its observer token its index + 1), and each becomes `spike://cmd {cmd}` to
-/// the page's harness — except `kb-nudge`, which native code runs itself (`ios_keyboard::nudge`).
+/// the page's harness — except `keyboard_model::NATIVE_NOTIFY`'s (`kb-nudge`, `kb-bar`,
+/// `kb-bar-off`, `kb-hold`, `kb-release`), which native code runs itself (`ios_keyboard::nudge`
+/// and `ios_keyboard::hold`).
 ///
 /// A DEBUG build only — not even compiled into a release — and only for a store whose spike
 /// harness is on (the `spike` setting a `PROMPTFLOW_SPIKE=1` launch writes, as `spike_viewport`
@@ -723,19 +725,33 @@ extern "C" fn on_spike_notify(
 
 #[cfg(debug_assertions)]
 fn run_spike_cmd(app: &tauri::AppHandle, cmd: &'static str) {
+    use super::ios_keyboard::Nudge;
     super::ios_input::trace(&format!("[pf-kb] notify {cmd}"));
-    if cmd == "kb-nudge" {
-        kb_nudge(app);
+    // Every command but `NATIVE_NOTIFY`'s is the page harness's.
+    if !crate::keyboard_model::NATIVE_NOTIFY.contains(&cmd) {
+        let _ = app.emit("spike://cmd", serde_json::json!({ "cmd": cmd }));
         return;
     }
-    let _ = app.emit("spike://cmd", serde_json::json!({ "cmd": cmd }));
+    let bar = match cmd {
+        "kb-nudge" => return kb_nudge(app),
+        "kb-hold" => return super::ios_keyboard::hold(true),
+        "kb-release" => return super::ios_keyboard::hold(false),
+        "kb-bar" => Nudge::Bar,
+        "kb-bar-off" => Nudge::BarOff,
+        _ => return,
+    };
+    // `kb-bar` / `kb-bar-off` (the check's `hard` group): a docked bar shorter than the soft floor,
+    // posted through UIKit's own center, held until `kb-bar-off` moves it below the screen.
+    if !super::ios_keyboard::nudge(bar) {
+        super::ios_input::trace("[pf-kb] bar refused: no keyboard notification yet");
+    }
 }
 
 /// `kb-nudge`: the keyboard's frame grown by `KB_NUDGE_PT` (its bottom kept), then 400 ms later
 /// put back — two synthetic docked frame CHANGES through UIKit's own center (design-p12 §4.7).
 #[cfg(debug_assertions)]
 fn kb_nudge(app: &tauri::AppHandle) {
-    if !super::ios_keyboard::nudge(false) {
+    if !super::ios_keyboard::nudge(super::ios_keyboard::Nudge::Grow) {
         super::ios_input::trace("[pf-kb] nudge refused: no keyboard notification yet");
         return;
     }
@@ -743,7 +759,7 @@ fn kb_nudge(app: &tauri::AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(400));
         let _ = a.run_on_main_thread(|| {
-            let _ = super::ios_keyboard::nudge(true);
+            let _ = super::ios_keyboard::nudge(super::ios_keyboard::Nudge::Restore);
         });
     });
 }

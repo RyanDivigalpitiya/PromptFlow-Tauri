@@ -47,6 +47,11 @@ describe("docs/mobile/phase12-gating.json", () => {
     const script = readFileSync(SCRIPT, "utf8");
     expect(script).toContain(`ALL_GROUPS=(${ALL.join(" ")})`);
   });
+
+  it("from C9 every group gates but the soft probe, in run order (design-p12 §8.2: launch, the six feature groups, the two record groups — they gate on running to their end — and hard)", () => {
+    const g = JSON.parse(readFileSync(GATING_FILE, "utf8")) as { schema: number; gating: string[] };
+    expect(g.gating).toEqual(GATING);
+  });
 });
 
 describe("scripts/sim-phase12-check.sh's exit codes", () => {
