@@ -8,13 +8,15 @@ import {
   useSyncExternalStore,
 } from "react";
 import { api } from "../lib/api";
-import { adjustRangesForEdit, toggleBold } from "../lib/bold";
+import { adjustRangesForEdit, mapOffsetThroughEdit, toggleBold } from "../lib/bold";
 import {
   caretLineInfo,
   lastVisualLineStart,
   selectionOffsets,
+  selectionPoints,
   serializeEditor,
   setSelectionOffsets,
+  setSelectionPoints,
 } from "../lib/caret";
 import { resolveKey, type EditorKey } from "../lib/keys";
 import { Theme } from "../lib/layout";
@@ -38,6 +40,7 @@ import {
   type StyleSet,
 } from "../lib/runs";
 import { useEditCommandClaims, type EditClaimOps, type StyleWhich } from "../lib/mobileInput";
+import { caps } from "../lib/platform";
 import { MOBILE_TEXT_TRAITS } from "../lib/textTraits";
 import { tapRegionRef } from "../lib/touchPress";
 import type { NodeRec } from "../lib/types";
@@ -85,6 +88,26 @@ function textOffsetFromPoint(
     total += (walker.currentNode.textContent ?? "").length;
   }
   return total;
+}
+
+/** The selection the run-DOM effect restores after its next rebuild. `backward` (the mobile carry
+ * only) restores it in its own direction; without it the range is set forward, as it always was. */
+type CaretReq = { start: number; end: number; snap?: boolean; backward?: boolean };
+
+/** Mobile (`caps.carrySelection`, Phase 12.4, D12.11): the focused editor's NON-collapsed selection,
+ * read with its direction (`selectionPoints`) and carried through a change the editor did not make
+ * — a peer's edit, the store's undo or redo — by `mapOffsetThroughEdit`, the style runs' one diff
+ * (an edit that only touches a boundary falls outside the selection). Null when the editor is not
+ * the active element or holds no range, and the caller keeps the desktop's handling. */
+function carriedSelection(el: HTMLElement, oldText: string, newText: string): CaretReq | null {
+  if (document.activeElement !== el) return null;
+  const pts = selectionPoints(el);
+  if (!pts || pts.anchor === pts.focus) return null;
+  return {
+    start: mapOffsetThroughEdit(Math.min(pts.anchor, pts.focus), oldText, newText, "start"),
+    end: mapOffsetThroughEdit(Math.max(pts.anchor, pts.focus), oldText, newText, "end"),
+    backward: pts.focus < pts.anchor,
+  };
 }
 
 function recStyles(rec: NodeRec): StyleSet {
@@ -221,7 +244,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
   const localUnderline = useRef<number[]>([]);
   /** Caret to restore after the next run-DOM rebuild; `snap`: a claimed delete's, moved on to the
    * page's next caret position when it is none (lib/editKeys.ts, `placeCaretAfterDelete`). */
-  const caretReq = useRef<{ start: number; end: number; snap?: boolean } | null>(null);
+  const caretReq = useRef<CaretReq | null>(null);
   const composing = useRef(false);
 
   const focusEpoch = useWindowState((s) => (p.isFocused ? s.focusEpoch : 0));
@@ -252,7 +275,9 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
   // Keyed on the REC OBJECT (fresh per delta), not rec.text: style-only deltas —
   // another window's ⌘B, a store ⌘Z of a style toggle — carry identical text and
   // must still drain their echo / be adopted, or the next local send silently
-  // reverts them.
+  // reverts them. Adopted AT ONCE on every platform; on mobile (`caps.carrySelection`)
+  // a live text selection is carried through the change in its own direction instead
+  // of collapsing to a caret at its old start, as the desktop's does.
   useEffect(() => {
     if (!p.isFocused || local === null || !rec) return;
     const idx = pendingSent.current.indexOf(rec.text);
@@ -266,9 +291,13 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       localItalic.current = rec.italicRanges;
       localUnderline.current = rec.underlineRanges;
       const el = edRef.current;
-      const sel = el ? selectionOffsets(el) : null;
-      const at = Math.min(sel?.start ?? rec.text.length, rec.text.length);
-      caretReq.current = { start: at, end: at };
+      const carried = caps.carrySelection && el ? carriedSelection(el, local, rec.text) : null;
+      if (carried) caretReq.current = carried;
+      else {
+        const sel = el ? selectionOffsets(el) : null;
+        const at = Math.min(sel?.start ?? rec.text.length, rec.text.length);
+        caretReq.current = { start: at, end: at };
+      }
       setLocal(rec.text);
       return;
     }
@@ -282,8 +311,13 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       localItalic.current = rec.italicRanges;
       localUnderline.current = rec.underlineRanges;
       const el = edRef.current;
-      const sel = el ? selectionOffsets(el) : null;
-      if (sel) caretReq.current = sel;
+      // A style-only delta maps nothing; on mobile the selection keeps its direction.
+      const kept = caps.carrySelection && el ? carriedSelection(el, local, local) : null;
+      if (kept) caretReq.current = kept;
+      else {
+        const sel = el ? selectionOffsets(el) : null;
+        if (sel) caretReq.current = sel;
+      }
       setStyleEpoch((v) => v + 1);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -328,7 +362,9 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       // text-substitution pass — the thing the no-rebuild path exists to protect.
       const cur = rebuilt ? null : selectionOffsets(el);
       if (!cur || cur.start !== req.start || cur.end !== req.end) {
-        setSelectionOffsets(el, req.start, req.end);
+        if (req.backward === undefined) setSelectionOffsets(el, req.start, req.end);
+        else if (req.backward) setSelectionPoints(el, req.end, req.start);
+        else setSelectionPoints(el, req.start, req.end);
       }
       if (req.snap && req.start === req.end) placeCaretAfterDelete(el, value, req.start);
       caretReq.current = null;

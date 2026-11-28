@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { selectionOffsets, serializeEditor, setSelectionOffsets } from "./caret";
+import { selectionOffsets, selectionPoints, serializeEditor, setSelectionOffsets, setSelectionPoints } from "./caret";
 
 /** An editor element holding a literal DOM shape. Every shape below was MEASURED in
  * WebKit (Playwright, the WKWebView engine) — either as what buildRunDom renders or as
@@ -197,5 +197,33 @@ describe("selection offsets", () => {
     const el = editor("<span>alpha\nbravo</span>");
     setSelectionOffsets(el, 3, 8);
     expect(selectionOffsets(el)).toEqual({ start: 3, end: 8 });
+  });
+});
+
+describe("selection points (Phase 12.4's carry: the selection with its direction)", () => {
+  it("round-trips a backward selection — anchor after focus — and reads the same span sorted", () => {
+    const el = editor("<span>hello </span><span>world</span>");
+    setSelectionPoints(el, 8, 2);
+    expect(selectionPoints(el)).toEqual({ anchor: 8, focus: 2 });
+    expect(selectionOffsets(el)).toEqual({ start: 2, end: 8 });
+    const sel = window.getSelection()!;
+    expect(sel.anchorNode?.textContent).toBe("world");
+    expect(sel.focusNode?.textContent).toBe("hello ");
+  });
+
+  it("round-trips a forward selection and a caret", () => {
+    const el = editor("<span>alpha\nbravo</span>");
+    setSelectionPoints(el, 3, 8);
+    expect(selectionPoints(el)).toEqual({ anchor: 3, focus: 8 });
+    setSelectionPoints(el, 4, 4);
+    expect(selectionPoints(el)).toEqual({ anchor: 4, focus: 4 });
+    expect(selectionOffsets(el)).toEqual({ start: 4, end: 4 });
+  });
+
+  it("is null when the selection is outside the element", () => {
+    const a = editor("<span>one</span>");
+    const b = editor("<span>two</span>");
+    setSelectionPoints(a, 0, 2);
+    expect(selectionPoints(b)).toBeNull();
   });
 });

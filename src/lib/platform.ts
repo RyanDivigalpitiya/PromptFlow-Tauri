@@ -127,6 +127,12 @@ export const caps: Readonly<{
    * `extend`, consumed), the selection bar acts on the block (`SelectionBar.tsx`), iPadOS's phantom
    * press and the bar's own presses never end it, and the TopBar's Undo keeps it. */
   touchSelection: boolean;
+  /** A live text selection survives the editor's adoption of a change it did not make (Phase 12.4,
+   * D12.11): a peer's edit or the store's undo / redo is adopted AT ONCE, as everywhere, and the
+   * focused editor's NON-collapsed selection is mapped through it (`bold.ts:mapOffsetThroughEdit`,
+   * the runs' one diff) and restored in its own direction, where the desktop collapses it to a
+   * caret at its old start. */
+  carrySelection: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -156,6 +162,7 @@ export const caps: Readonly<{
   keyboardToolbar: mobile,
   visibleUndo: mobile,
   touchSelection: mobile,
+  carrySelection: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

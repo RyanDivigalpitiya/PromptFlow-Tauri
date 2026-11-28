@@ -479,3 +479,16 @@ export function setSelectionOffsets(el: HTMLElement, start: number, end = start)
   sel.removeAllRanges();
   sel.addRange(range);
 }
+
+/** Place the selection with its DIRECTION — `anchor` where it was begun, `focus` where it ends
+ * (serialized-text offsets) — through `Selection.setBaseAndExtent`, so a backward selection
+ * (focus before anchor) stays backward. `setSelectionOffsets`' range is always forward. (Phase 12.4:
+ * the mobile selection carry restores what `selectionPoints` read.) */
+export function setSelectionPoints(el: HTMLElement, anchor: number, focus: number) {
+  const sel = window.getSelection();
+  if (!sel) return;
+  const zero = zeroWidthBrs(el);
+  const a = pointAtOffset(el, anchor, zero);
+  const f = focus === anchor ? a : pointAtOffset(el, focus, zero);
+  sel.setBaseAndExtent(a.node, a.offset, f.node, f.offset);
+}

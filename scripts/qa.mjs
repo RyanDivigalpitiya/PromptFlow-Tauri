@@ -14289,6 +14289,245 @@ const kbd = await (async () => {
   log.u8 = u8;
   checks.push(["22d U8: with a touch selection live, a finger tap on the TopBar's Undo sends ONE undo and the selection stays — the bar up, the same range", u8.tapped && same(u8.calls.map((c) => c.cmd), ["undo"]) && same(u8.st.ids, span(10, 12)) && u8.st.live && !!u8.st.bar]);
 
+  // ---- 22f · text selection (C8) ------------------------------------------------------------------
+  // 12.4: the live editor keeps the system's selection (handles, loupe, edit menu — the simulator's
+  // textsel group drives its double tap), and on mobile (`caps.carrySelection`) RowEditor's adoption
+  // of a change it did not make — a peer's delta, the store's undo — happens AT ONCE and carries a
+  // live selection through it in its own direction (`mapOffsetThroughEdit`: an edit that only
+  // touches a boundary falls outside the selection), where the desktop collapses it as it always has.
+  // Every selection here is read twice: by the qa's own oracle (a Range from the editor's start to
+  // the anchor / the focus, its text length — the editor's text is flat, one run, no <br>) and by
+  // the app's `selectionPoints`, which must agree.
+  /** `id`'s record from the mirror, `patch`ed, delivered as a delta from `origin` (a PEER window by
+   * default — no echo of the editor's own, exactly how another device's change arrives). */
+  const remote22 = (pg, id, patch, origin = "w1") =>
+    pg.evaluate(
+      async ({ id, patch, origin }) => {
+        const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+        window.__PF_QA_DELTA([{ type: "upsert", node: { ...mirror.get(id), ...patch } }], origin);
+      },
+      { id, patch, origin },
+    );
+  /** The focused editor: its text, the selection's anchor and focus (the qa's own and the app's), and
+   * the text of every run painted bold. */
+  const sel22 = (pg) =>
+    pg.evaluate(async () => {
+      const { selectionPoints } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const a = document.activeElement;
+      const ed = a?.classList?.contains("node-editor") ? a : null;
+      const s = window.getSelection();
+      if (!ed) return { editor: false };
+      const inside = !!s?.anchorNode && ed.contains(s.anchorNode) && ed.contains(s.focusNode);
+      const off = (n, o) => {
+        const r = document.createRange();
+        r.setStart(ed, 0);
+        r.setEnd(n, o);
+        return r.toString().length;
+      };
+      return {
+        editor: true,
+        row: ed.closest(".node-row[data-node-id]")?.dataset.nodeId ?? null,
+        text: ed.textContent,
+        anchor: inside ? off(s.anchorNode, s.anchorOffset) : null,
+        focus: inside ? off(s.focusNode, s.focusOffset) : null,
+        collapsed: inside ? s.isCollapsed : null,
+        app: selectionPoints(ed),
+        bold: [...ed.querySelectorAll("span")].filter((x) => parseInt(getComputedStyle(x).fontWeight, 10) >= 600).map((x) => x.textContent),
+      };
+    });
+  /** The editor's selection set with its DIRECTION by the qa itself (`setBaseAndExtent` on its text
+   * nodes), never the app's helpers. */
+  const setPts22 = (pg, anchor, focus) =>
+    pg.evaluate(
+      ({ anchor, focus }) => {
+        const ed = document.activeElement;
+        const at = (o) => {
+          const w = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
+          let n;
+          while ((n = w.nextNode())) {
+            if (o <= n.nodeValue.length) return [n, o];
+            o -= n.nodeValue.length;
+          }
+          return [ed, ed.childNodes.length];
+        };
+        const [an, ao] = at(anchor);
+        const [fn, fo] = at(focus);
+        window.getSelection().setBaseAndExtent(an, ao, fn, fo);
+      },
+      { anchor, focus },
+    );
+  const is22 = (r, text, anchor, focus) => !!r?.editor && r.text === text && r.anchor === anchor && r.focus === focus && r.app?.anchor === anchor && r.app?.focus === focus;
+  const HW = "hello world";
+
+  // T1: the live editor is the system's to select — a contenteditable whose computed
+  // `-webkit-user-select` is not `none` — and a static row's text is `none` (§2 A2's rule, Phase 11's).
+  const pt1 = await p12Page();
+  await rowAt(pt1, "p12-20", 300);
+  await tapText(pt1, "p12-20");
+  const t1 = await pt1.evaluate(() => {
+    const us = (el) => (el ? getComputedStyle(el).getPropertyValue("-webkit-user-select") : null);
+    const ed = document.activeElement;
+    const other = document.querySelector('.node-row[data-node-id="p12-21"] .node-text-wrap');
+    return {
+      editor: ed?.classList?.contains("node-editor") ?? false,
+      editable: ed?.isContentEditable ?? false,
+      edUs: us(ed),
+      staticWrap: us(other),
+      staticText: us(other?.querySelector(".node-text-static")),
+    };
+  });
+  await pt1.close();
+  log.t1 = t1;
+  checks.push([`22f T1: the live editor is a contenteditable the system selects (computed -webkit-user-select ${t1.edUs}, not none); a static row's text is -webkit-user-select: none`, t1.editor && t1.editable && !!t1.edUs && t1.edUs !== "none" && t1.staticWrap === "none" && t1.staticText === "none"]);
+
+  // T2 (kp): [0, 5] selected in "hello world", then REMOTE deltas, each read within two frames: "XY"
+  // at 0 (the selection's START — outside it, §4.6's tie) → [2, 7]; back to "hello world" (a
+  // deletion before it) → [0, 5]; "XY" at 5 (its END) → [0, 5]; a BACKWARD [5, 0] through "XY" at 0 →
+  // backward [7, 2]; then a STYLE delta (bold [0, 3]) → the text and the backward selection
+  // unchanged, the bold painted.
+  const pt2 = await p12Page();
+  await rowAt(pt2, "p12-21", 300);
+  await remote22(pt2, "p12-21", { text: HW, boldRanges: [], italicRanges: [], underlineRanges: [] });
+  await settle(pt2, 40);
+  await tapText(pt2, "p12-21");
+  const t2 = {};
+  const step2 = async (name, patch) => {
+    await remote22(pt2, "p12-21", patch);
+    await frames2(pt2);
+    t2[name] = await sel22(pt2);
+  };
+  await selectIn(pt2, 0, 5);
+  await frames2(pt2);
+  t2.staged = await sel22(pt2);
+  await step2("atStart", { text: "XY" + HW });
+  await step2("deletedBefore", { text: HW });
+  await selectIn(pt2, 0, 5);
+  await frames2(pt2);
+  await step2("atEnd", { text: "helloXY world" });
+  await step2("deletedAtEnd", { text: HW });
+  await setPts22(pt2, 5, 0);
+  await frames2(pt2);
+  t2.backStaged = await sel22(pt2);
+  await step2("backward", { text: "XY" + HW });
+  await step2("style", { text: "XY" + HW, boldRanges: [0, 3] });
+  await pt2.close();
+  log.t2 = t2;
+  checks.push(["22f T2: [0, 5] selected in the live editor (read by the qa's own oracle and the app's selectionPoints alike)", is22(t2.staged, HW, 0, 5)]);
+  checks.push(["22f T2: a remote \"XY\" inserted at 0 — the selection's START — is in the editor within two frames and the selection is carried to [2, 7], not collapsed (an edit touching a boundary falls outside it)", is22(t2.atStart, "XY" + HW, 2, 7) && t2.atStart.collapsed === false]);
+  checks.push(["22f T2: …and a remote deletion of that \"XY\" (before the selection) carries it back to [0, 5]", is22(t2.deletedBefore, HW, 0, 5)]);
+  checks.push(["22f T2: \"XY\" inserted at 5 — the selection's END — leaves it [0, 5] (a peer's text typed against a selected word never joins it)", is22(t2.atEnd, "helloXY world", 0, 5) && is22(t2.deletedAtEnd, HW, 0, 5)]);
+  checks.push(["22f T2: a BACKWARD [5, 0] selection is carried backward — anchor 7, focus 2", is22(t2.backStaged, HW, 5, 0) && is22(t2.backward, "XY" + HW, 7, 2)]);
+  checks.push(["22f T2: a remote STYLE delta (bold [0, 3]) — the bold painted, the text, the selection and its direction unchanged", is22(t2.style, "XY" + HW, 7, 2) && same(t2.style.bold, ["XYh"])]);
+
+  // T4 (desktop `dp`) — T2's desktop half, today's adoption byte for byte: the same remote text
+  // delta is in the editor within two frames and the selection COLLAPSES to a caret at its old
+  // start; a style delta restores the range SORTED (a backward selection comes back forward).
+  const dt4 = await kbPage();
+  await remote22(dt4, "s1-a", { text: HW });
+  await settle(dt4, 40);
+  {
+    const t = await rowText(dt4, "s1-a").boundingBox();
+    await dt4.mouse.click(t.x + 12, t.y + 8);
+    await settle(dt4);
+  }
+  const t4 = {};
+  await selectIn(dt4, 0, 5);
+  await frames2(dt4);
+  t4.staged = await sel22(dt4);
+  await remote22(dt4, "s1-a", { text: "XY" + HW });
+  await frames2(dt4);
+  t4.text = await sel22(dt4);
+  await setPts22(dt4, 5, 0);
+  await frames2(dt4);
+  t4.backStaged = await sel22(dt4);
+  await remote22(dt4, "s1-a", { text: "XY" + HW, boldRanges: [0, 3] });
+  await frames2(dt4);
+  t4.style = await sel22(dt4);
+  await dt4.close();
+  log.t4 = t4;
+  checks.push(["22f T4 (desktop): a remote text delta over a [0, 5] selection is adopted within two frames and the selection collapses to a caret at its old start (0), as today", is22(t4.staged, HW, 0, 5) && is22(t4.text, "XY" + HW, 0, 0) && t4.text.collapsed === true]);
+  checks.push(["22f T4 (desktop): a remote style delta restores a backward [5, 0] selection SORTED — forward [0, 5] — with the bold painted, as today", is22(t4.backStaged, "XY" + HW, 5, 0) && is22(t4.style, "XY" + HW, 0, 5) && same(t4.style.bold, ["XYh"])]);
+
+  // T3: the edit menu's Bold (`execCommand("bold")`, Phase 3's claim) over [0, 5] on `kp` — a
+  // set_text with bold [0, 5], and WebKit adds no element of its own (a guard).
+  const pt3 = await p12Page();
+  await rowAt(pt3, "p12-21", 300);
+  await remote22(pt3, "p12-21", { text: HW, boldRanges: [], italicRanges: [], underlineRanges: [] });
+  await settle(pt3, 40);
+  await tapText(pt3, "p12-21");
+  await selectIn(pt3, 0, 5);
+  await frames2(pt3);
+  const t3 = {};
+  {
+    const n = await callCount(pt3);
+    await pt3.evaluate(() => document.execCommand("bold"));
+    await settle(pt3, 60);
+    t3.calls = (await callsSince(pt3, n)).filter((c) => c.cmd === "set_text");
+    t3.after = await sel22(pt3);
+    t3.foreign = await pt3.evaluate(() => document.activeElement.querySelectorAll("b, strong, font").length);
+  }
+  await pt3.close();
+  log.t3 = t3;
+  checks.push(["22f T3: the edit menu's Bold (execCommand) over [0, 5] — ONE set_text with bold [0, 5], no B / STRONG / FONT from WebKit, the run painted bold", t3.calls.length === 1 && same(t3.calls[0].args.boldRanges, [0, 5]) && t3.calls[0].args.text === HW && t3.foreign === 0 && same(t3.after.bold, ["hello"])]);
+
+  // T5: select [0, 5], the toolbar's Bold (a set_text with bold [0, 5]; its echo staged), then the
+  // store's UNDO as a delta (`origin: "undo"`) restoring the un-bolded runs → within two frames the
+  // editor's runs are the store's (no bold) and the selection still [0, 5]; a typed character then
+  // sends a set_text with no bold range.
+  const pt5 = await p12Page();
+  await history(pt5, true, false);
+  await rowAt(pt5, "p12-22", 300);
+  await remote22(pt5, "p12-22", { text: HW, boldRanges: [], italicRanges: [], underlineRanges: [] });
+  await settle(pt5, 40);
+  await kbOnRow(pt5, "p12-22");
+  await selectIn(pt5, 0, 5);
+  await settle(pt5, 60);
+  const t5 = {};
+  {
+    let n = await callCount(pt5);
+    t5.tapped = await tapKb(pt5, "bold");
+    await pt5.waitForTimeout(120);
+    t5.bold = (await callsSince(pt5, n)).filter((c) => c.cmd === "set_text");
+    await remote22(pt5, "p12-22", { text: HW, boldRanges: [0, 5] }, "main");
+    await settle(pt5, 40);
+    t5.echoed = await sel22(pt5);
+    await remote22(pt5, "p12-22", { text: HW, boldRanges: [] }, "undo");
+    await frames2(pt5);
+    t5.undone = await sel22(pt5);
+    n = await callCount(pt5);
+    await pt5.keyboard.type("z");
+    await settle(pt5, 120);
+    t5.typed = (await callsSince(pt5, n)).filter((c) => c.cmd === "set_text");
+  }
+  await pt5.close();
+  log.t5 = t5;
+  checks.push(["22f T5: the toolbar's Bold over [0, 5] sends ONE set_text with bold [0, 5]; its echo leaves the run bold and the selection [0, 5]", t5.tapped && t5.bold.length === 1 && same(t5.bold[0].args.boldRanges, [0, 5]) && same(t5.echoed.bold, ["hello"]) && is22(t5.echoed, HW, 0, 5)]);
+  checks.push(["22f T5: the store's undo (a delta, origin undo) is adopted within two frames — no run bold — with the selection still [0, 5] (adopted at once, never deferred)", same(t5.undone.bold, []) && is22(t5.undone, HW, 0, 5)]);
+  checks.push(["22f T5: …and a typed character then sends a set_text with NO bold range", t5.typed.length >= 1 && t5.typed.at(-1).args.text === "z world" && same(t5.typed.at(-1).args.boldRanges, [])]);
+
+  // T6: a remote text delta ("XY" appended) while [0, 5] is selected, then a typed character → the
+  // set_text it sends holds the remote text, and the character replaced the carried selection.
+  const pt6 = await p12Page();
+  await rowAt(pt6, "p12-23", 300);
+  await remote22(pt6, "p12-23", { text: HW, boldRanges: [], italicRanges: [], underlineRanges: [] });
+  await settle(pt6, 40);
+  await tapText(pt6, "p12-23");
+  await selectIn(pt6, 0, 5);
+  await frames2(pt6);
+  const t6 = {};
+  {
+    await remote22(pt6, "p12-23", { text: HW + "XY" });
+    await frames2(pt6);
+    t6.after = await sel22(pt6);
+    const n = await callCount(pt6);
+    await pt6.keyboard.type("z");
+    await settle(pt6, 120);
+    t6.typed = (await callsSince(pt6, n)).filter((c) => c.cmd === "set_text");
+  }
+  await pt6.close();
+  log.t6 = t6;
+  checks.push(["22f T6: a remote \"XY\" while [0, 5] is selected, then a typed character — the set_text carries the remote text, the character in place of the carried [0, 5] (\"z worldXY\")", is22(t6.after, HW + "XY", 0, 5) && t6.typed.length >= 1 && t6.typed.at(-1).args.text === "z worldXY"]);
+
   return { checks, log };
 })();
 const kbdChecks = kbd.checks;

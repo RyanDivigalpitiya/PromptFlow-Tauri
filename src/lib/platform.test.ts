@@ -106,7 +106,8 @@ describe("outside a page (no stamp)", () => {
         caps.keyboardAvoidance ||
         caps.keyboardToolbar ||
         caps.visibleUndo ||
-        caps.touchSelection,
+        caps.touchSelection ||
+        caps.carrySelection,
     ).toBe(false);
     expect(fingerMode()).toBe(false);
     expect(stampedBy(1)).toBe(false);
