@@ -25,6 +25,7 @@ import { isAnimating } from "../state/collapseAnim";
 import { mirror } from "../state/mirror";
 import { fingerMode, idiom, lastPointerKind, widthClass } from "../lib/platform";
 import { closeMenus, useMenus } from "../state/menus";
+import { TAIL_INSET } from "../lib/menuModel";
 import { answerAsk, askOpen } from "../state/ask";
 import { useSelection } from "../state/selection";
 import { useTemplateEditor } from "../state/templateEditor";
@@ -89,11 +90,13 @@ async function dumpDom() {
 
 /** F10's `touch` (Phase 11, `scripts/sim-touch-check.sh`): what a finger did to the outline and
  * the pane — ids, rects, numbers and flags, never a row's text. EVERY field the code behind it
- * does not have yet is `null` (design-p11 §4.9, R testability m8): `menu` until the long-press
- * menu (C4), `ghost` and `keptRow` until the glyph lift (C5), `touchHeld` unless an overflow lock
+ * does not have yet is `null` (design-p11 §4.9, R testability m8): `ghost` and `keptRow` until the
+ * glyph lift (C5), `touchHeld` unless an overflow lock
  * is built, `lifted` and `paneMarker` until the pane (C10) — so the check's baseline run (M11.0)
  * judged only signals that existed on its build. `live` and `slop` are the touch arena's (C2);
- * `finger` is finger mode's `<html data-finger>` (C3). */
+ * `finger` is finger mode's `<html data-finger>` (C3); `menu` is the in-app row menu (C4) — open,
+ * the node it acts on, and for one opened at a POINT (the long-press) that point, where its tail
+ * sits. */
 function touchState() {
   const mq = (q: string) => (typeof window.matchMedia === "function" ? window.matchMedia(q).matches : null);
   const ws = useWindowState.getState();
@@ -133,7 +136,15 @@ function touchState() {
     vvScale: window.visualViewport?.scale ?? null,
     live: liveTouch(),
     slop: SLOP_PX,
-    menu: null,
+    menu: (() => {
+      const mo = useMenus.getState().open;
+      const panel = document.querySelector("[data-row-actions-menu]");
+      return {
+        open: !!mo && !!panel && panel.getAttribute("aria-hidden") !== "true",
+        nodeId: mo?.nodeId ?? null,
+        anchor: mo && !mo.trigger ? { x: Math.round(mo.anchor.left + TAIL_INSET), y: Math.round(mo.anchor.top) } : null,
+      };
+    })(),
     ghost: null,
     dimmed: [...d.subtree],
     marker: d.projection ? { parentId: d.projection.parentId, afterId: d.projection.afterId, depth: d.projection.depth } : null,

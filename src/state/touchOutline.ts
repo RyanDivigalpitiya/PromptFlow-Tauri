@@ -1,0 +1,105 @@
+import type React from "react";
+import { caps } from "../lib/platform";
+import { watchTouchPress, type TouchClaim, type TouchRecognizer } from "../lib/touchPress";
+import { dbg } from "./controller";
+import { openRowMenu } from "./menus";
+
+/** The outline's finger gestures (Phase 11, design-p11 §4.1.3): what a finger press on
+ * `.outline-scroll` may become, and the recognizers the touch arena (`lib/touchPress.ts`) asks
+ * for it. A press is a TAP (today's compat path), a SCROLL (iOS's), or a recognizer CLAIMS it:
+ *   - a long-press on a row (anywhere but its glyph or an editable) opens the row's menu — the
+ *     SPARC Design System's Row Actions Menu, opened at the press point (`menu`, 11.1);
+ * Ownership is fixed here for Phase 12 too (D11.8): inside the LIVE editor (and on Phase 12's
+ * bars) the system keeps its long-press; Phase 12 inserts its rows into the table above Phase 11's,
+ * the editable row staying first.
+ *
+ * Mobile only (`caps.touchGestures`): `outlineTouchDown` returns at once on the desktop, and for
+ * anything but a finger (a Pencil keeps today's compat path, design-p11 §2.9). Stateless. */
+
+export type OutlineTouchKind = { hold: "lift" | "menu" | null; swipe: boolean };
+
+/** The outline's leading edge a back swipe starts in (11.5). */
+export const EDGE_ZONE_PX = 20;
+
+/** The system's long-press (text selection, the loupe, the edit menu — 12.4) and Phase 12's bars,
+ * whose buttons are taps. */
+const EDITABLE = ".node-editor, textarea, input, [contenteditable], [data-selection-bar], .kb-bar";
+/** The drag handle (with its finger-mode cell, 11.3). */
+const GLYPH = ".glyph-slot, .prompt-line-bullet";
+const ROW = ".node-row[data-node-id]";
+
+/** Pure: what a finger press on the outline may become — the ownership table (first match wins;
+ * Phase 12 inserts its rows above Phase 11's, the editable row staying first). */
+export function classifyOutlineTouch(t: {
+  /** In the live row editor, a note textarea, any input — or on Phase 12's bars. */
+  inEditable: boolean;
+  /** On a glyph or a prompt's bar (with their cells). */
+  inGlyph: boolean;
+  /** The row it is in (`.node-row[data-node-id]`), if any. */
+  rowNodeId: string | null;
+  /** clientX − `.outline-scroll`'s left edge. */
+  xFromLeading: number;
+}): OutlineTouchKind {
+  if (t.inEditable) return { hold: null, swipe: false };
+  const swipe = t.xFromLeading <= EDGE_ZONE_PX;
+  if (t.inGlyph) return { hold: "lift", swipe };
+  if (t.rowNodeId !== null) return { hold: "menu", swipe };
+  return { hold: null, swipe };
+}
+
+/** One press's classification, made at its FIRST decision (a hold or a move): from the
+ * pointerdown's target — or, for the press that stamped finger mode (the first finger after
+ * trackpad use), from `elementFromPoint(start)`, because its pointerdown was hit-tested before the
+ * finger-mode cells existed (D11.10). */
+interface Press {
+  host: Element;
+  target: EventTarget | null;
+  decided: { kind: OutlineTouchKind; nodeId: string | null } | null;
+}
+
+function decide(p: Press, claim: TouchClaim): { kind: OutlineTouchKind; nodeId: string | null } {
+  if (p.decided) return p.decided;
+  const hit = claim.stamped ? document.elementFromPoint(claim.start.x, claim.start.y) : p.target;
+  const el = hit instanceof Element ? hit : hit instanceof Node ? hit.parentElement : null;
+  const nodeId = (el?.closest(ROW) as HTMLElement | null)?.dataset.nodeId ?? null;
+  p.decided = {
+    kind: classifyOutlineTouch({
+      inEditable: !!el?.closest(EDITABLE),
+      inGlyph: !!el?.closest(GLYPH),
+      rowNodeId: nodeId,
+      xFromLeading: claim.start.x - p.host.getBoundingClientRect().left,
+    }),
+    nodeId,
+  };
+  return p.decided;
+}
+
+/** The long-press row menu (11.1): at the hold, the row's menu opens at the press point — Phase 2's
+ * point route, its tail on the finger, `trigger: null`, the node selection cleared at the open —
+ * in the claim's FRAME (the claim task stays light, D11.21), and only while the press is still live
+ * then (D11.22). Nothing reacts to the lift: the press is consumed — no scroll after it (a scroll
+ * would close the panel) and no click at the lift (the touchend prevention, and the compat belt
+ * installed before the panel's own dismissal). */
+function menuRecognizer(p: Press): TouchRecognizer {
+  return {
+    name: "menu",
+    hold(at, claim) {
+      const d = decide(p, claim);
+      if (d.kind.hold !== "menu" || d.nodeId === null) return null;
+      const nodeId = d.nodeId;
+      claim.afterFrame(() => {
+        void openRowMenu(nodeId, { x: at.x, y: at.y }).catch((err) => dbg(`row menu failed: ${String(err)}`));
+      });
+      // Nothing to abort: the menu, once open, has its own dismissal.
+      return () => {};
+    },
+  };
+}
+
+/** `.outline-scroll`'s capture-phase pointerdown, touch only (`caps.touchGestures`): hands the
+ * press to the arena with the outline's recognizers. Records and installs listeners only (rule 3). */
+export function outlineTouchDown(e: React.PointerEvent): void {
+  if (!caps.touchGestures || e.pointerType !== "touch") return;
+  const p: Press = { host: e.currentTarget, target: e.target, decided: null };
+  watchTouchPress(e.nativeEvent, e.currentTarget, [menuRecognizer(p)]);
+}

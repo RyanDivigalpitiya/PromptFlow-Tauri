@@ -40,6 +40,7 @@ import { useSettings } from "../state/settings";
 import { useWindowState } from "../state/windowState";
 import { caps } from "../lib/platform";
 import { installTouchHost } from "../lib/touchPress";
+import { outlineTouchDown } from "../state/touchOutline";
 import { AddChildRow, NodeRow } from "./NodeRow";
 
 /** Drop marker + floating ghost while a drag is live. Only this component re-renders
@@ -295,7 +296,12 @@ export function OutlineView() {
       // a press no pointerdown armed. CAPTURE phase, and passive at both, so it sees every
       // press — including the ones the row handlers below stop from bubbling (the prompt
       // row's trailing tap area stops its mousedown) — without changing what any of them do.
-      onPointerDownCapture={selectionPointerDown}
+      // On mobile a FINGER's pointerdown is also handed to the touch arena with the outline's
+      // recognizers (state/touchOutline.ts, Phase 11); the desktop's path is unchanged.
+      onPointerDownCapture={(e) => {
+        selectionPointerDown(e);
+        if (caps.touchGestures && e.pointerType === "touch") outlineTouchDown(e);
+      }}
       onMouseDownCapture={selectionMouseDown}
       onMouseDown={(e) => {
         // Blank-background click → defocus + clear selection (the clear-tap port).

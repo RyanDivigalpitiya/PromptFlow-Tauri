@@ -54,7 +54,7 @@
 set -euo pipefail
 
 # The groups that gate this commit's verdict (design-p11 §9): each feature commit adds its own.
-GATING=(launch harness first-tap folio)
+GATING=(launch harness first-tap folio row-menu)
 ALL_GROUPS=(launch harness pan-threshold two-finger first-tap row-menu reorder cells scroll zoom swipe pane haptic folio)
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

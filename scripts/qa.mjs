@@ -9372,9 +9372,10 @@ const touch = await (async () => {
       }
       if (s.do === "probe") {
         await frames2(pg);
-        const got = await pg.evaluate((probe) => {
+        // A probe may be async (an app module read through `__PF_APP_IMPORT`): each is awaited.
+        const got = await pg.evaluate(async (probe) => {
           const out = {};
-          for (const [k, expr] of Object.entries(probe)) out[k] = new Function(`return (${expr});`)();
+          for (const [k, expr] of Object.entries(probe)) out[k] = await new Function(`return (${expr});`)();
           return out;
         }, typeof s.probe === "string" ? { value: s.probe } : s.probe);
         await pg.evaluate(({ t, got }) => (window.__PF_QA_FH.probes[t] = got), { t: s.t, got });
@@ -9571,10 +9572,12 @@ const touch = await (async () => {
   };
   n0 = await callCount(xp);
   const afterText = await textOf(xp, "After the nested divider");
-  const td1Hold = await fingerHold(xp, afterText.x, afterText.y, [{ t: 600, do: "probe", probe: { menu: `!!document.querySelector("[data-row-actions-menu]")` } }, { t: 650, do: "up" }]);
+  // …and the touch arena watched nothing (C4: its live press, read mid-hold, is null — every gate on
+  // the outline's path to it is mobile-only).
+  const td1Hold = await fingerHold(xp, afterText.x, afterText.y, [{ t: 600, do: "probe", probe: { menu: `!!document.querySelector("[data-row-actions-menu]")`, live: `(async () => (await (window.__PF_APP_IMPORT ?? ((p) => import(p)))("/src/lib/touchPress.ts")).liveTouch())()` } }, { t: 650, do: "up" }]);
   await xp.waitForTimeout(150);
   const td1 = { hold: td1Hold, menus: (await callsSince(xp, n0, "row_menu_spec")) + (await callsSince(xp, n0, "popup_row_menu")), done: await doneSince21(xp, n0) };
-  checks.push(["touch TD1: on the desktop page a finger held 600 ms on a row's text opens no menu (no row_menu_spec, no popup_row_menu), and its touchend is not prevented", td1.hold.probes[600].menu === false && td1.menus === 0 && td1.hold.flags.touchend === false && td1.done.length === 0]);
+  checks.push(["touch TD1: on the desktop page a finger held 600 ms on a row's text opens no menu (no row_menu_spec, no popup_row_menu), the touch arena watches nothing, and its touchend is not prevented", td1.hold.probes[600].menu === false && td1.hold.probes[600].live === null && td1.menus === 0 && td1.hold.flags.touchend === false && td1.done.length === 0]);
 
   // TD2 — …held 600 ms on a glyph and then moved 60 px: no ghost, no touchmove prevented, nothing sent.
   n0 = await callCount(xp);
@@ -10318,6 +10321,189 @@ const touch = await (async () => {
   await unfocus(fp);
   log.t15 = { t15Unstamped, t15 };
   checks.push(["touch T15: on the folio a finger's pointerdown stamps finger mode with the focused row's controls shown and the trackpad hovering another row — and nothing goes from hidden to visible (at 50 and 250 ms)", t15Unstamped && t15.finger && t15.count > 10 && t15.hiddenBefore > 0 && t15.at50.length === 0 && t15.at250.length === 0]);
+
+  // ---- 11.1: the long-press row menu (C4) -----------------------------------------------------------
+  // A finger held 500 ms on a row (anywhere but its glyph or the live editor) opens the row's menu at
+  // the press point (the arena's `menu` recognizer, state/touchOutline.ts), in the claim's frame and
+  // only while the press is still live then; the lift is swallowed (the touchend prevention, and the
+  // compat belt installed before React mounts). The arena's trace is read through `onTouchTrace`.
+  const traceHook = (pg) =>
+    pg.evaluate(async () => {
+      if (window.__PF_QA_TT) return;
+      window.__PF_QA_TT = [];
+      (await window.__PF_APP_IMPORT("/src/lib/touchPress.ts")).onTouchTrace((r) => window.__PF_QA_TT.push(r));
+    });
+  await traceHook(tp);
+  await traceHook(fp);
+  const MENU = `(() => { const m = document.querySelector("[data-row-actions-menu]"); return !!m && m.getAttribute("aria-hidden") !== "true"; })()`;
+  const menuRead = (pg) =>
+    pg.evaluate(() => {
+      const m = document.querySelector("[data-row-actions-menu]");
+      if (!m || m.getAttribute("aria-hidden") === "true") return { open: false, items: [], tailX: null };
+      const tail = m.querySelector(".popover-tail")?.getBoundingClientRect();
+      return { open: true, items: [...m.querySelectorAll('[role="menuitem"]')].map((e) => e.textContent.trim()), tailX: tail ? tail.left + tail.width / 2 : null };
+    });
+  const closeMenu = async (pg) => {
+    await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/menus.ts")).closeMenus());
+    await pg.waitForTimeout(300);
+  };
+  const bulletItems = MENUS_FIXTURE.rowMenu.find((c) => c.kind === "bulletPoint" && !c.hasChildren && c.templates.length === 1).entries.filter((e) => e.kind === "item").map((e) => e.label);
+  const selIds = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().resolved?.ids ?? []);
+
+  // T2 (i) — a lost release the ARENA still hears: a finger down on a row's static text (the arena
+  // binds its node), the row deleted by the store, its pointerup lost with it (dispatched at the
+  // detached node, where no window listener hears it) and its touchend at the detached node — the
+  // node's touchend tells finger mode the finger is off the glass (`fingerEnded`), so a trackpad
+  // move 450 ms later clears the stamp. Run on the folio, in hover mode first.
+  const t2iUnstamped = await unstamp(fp);
+  const t2iRec = await fp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/mirror.ts")).mirror.get("n1d"));
+  const t2i = await fp.evaluate(async () => {
+    const has = () => "finger" in document.documentElement.dataset;
+    const raf2 = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const wait = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
+    const node = document.querySelector('.node-row[data-node-id="n1d"] .node-text-static');
+    const b = node.getBoundingClientRect();
+    const [x, y] = [b.left + 8, b.top + b.height / 2];
+    const pe = (target, type) => target.dispatchEvent(new PointerEvent(type, { pointerId: 51, pointerType: "touch", isPrimary: true, button: 0, buttons: type === "pointerdown" ? 1 : 0, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true }));
+    const t = document.createTouch(window, node, 51, x, y, x, y);
+    const te = (type, live) => node.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, composed: true, touches: live ? document.createTouchList(t) : document.createTouchList(), targetTouches: live ? document.createTouchList(t) : document.createTouchList(), changedTouches: document.createTouchList(t) }));
+    pe(node, "pointerdown");
+    te("touchstart", true);
+    const stamped = has();
+    window.__PF_QA_DELTA([{ type: "delete", id: "n1d" }]);
+    await raf2();
+    const detached = !node.isConnected;
+    pe(node, "pointerup");
+    const prevented = !te("touchend", false);
+    const tEnd = performance.now();
+    await wait(450 - (performance.now() - tEnd));
+    window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, pointerType: "mouse", clientX: 60, clientY: 60, bubbles: true, composed: true }));
+    await raf2();
+    const cleared = !has();
+    await wait(300);
+    return { stamped, detached, prevented, cleared, menu: !!document.querySelector("[data-row-actions-menu]") };
+  });
+  await fp.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), t2iRec);
+  await fp.waitForTimeout(200);
+  log.t2i = { t2iUnstamped, t2i };
+  checks.push(["touch T2: …a finger whose row was deleted under it (its pointerup lost with the node) is let go at its node's touchend: a trackpad move 450 ms later clears the stamp, and its hold never claims", t2iUnstamped && t2i.stamped && t2i.detached && !t2i.prevented && t2i.cleared && !t2i.menu]);
+
+  // T9 — the long-press opens the row's menu at the press point; a live node selection elsewhere is
+  // cleared at the open; the touchend is prevented, and compat events sent anyway at the row node
+  // are eaten by the belt (three traces), so the menu is still open 300 ms after them.
+  await unfocus(tp);
+  await closeMenu(tp);
+  const t9Text = await textOf(tp, "After the nested divider");
+  const t9Hold = async (steps, prep = null) => {
+    await unfocus(tp);
+    await closeMenu(tp);
+    await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().start("n1a", "n1b"));
+    await tp.waitForTimeout(100);
+    const sel0 = await selIds(tp);
+    if (prep) await tp.evaluate(prep);
+    const n = await callCount(tp);
+    const h = await fingerHold(tp, t9Text.x, t9Text.y, steps);
+    return { h, sel0, n };
+  };
+  const t9 = await t9Hold([
+    { t: 600, do: "up" },
+    { t: 620, do: "compat", mode: "always" },
+    { t: 920, do: "probe", probe: { menu: MENU } },
+  ]);
+  const t9Menu = await menuRead(tp);
+  const t9Sel = await selIds(tp);
+  const t9Belt = t9.h.trace.filter((r) => r.claim === "belt").map((r) => r.type);
+  const t9Done = await doneSince21(tp, t9.n);
+  await closeMenu(tp);
+  log.t9 = { flags: t9.h.flags, probes: t9.h.probes, trace: t9.h.trace, t9Menu, sel0: t9.sel0, t9Sel, t9Belt, t9Done };
+  checks.push(["touch T9: a 600 ms finger hold on a row's text opens that row's menu (a bullet's entries), its tail on the hold point (± 1 px), and clears a live node selection at the open", t9.sel0.length === 2 && t9Menu.open && JSON.stringify(t9Menu.items) === JSON.stringify(bulletItems) && t9Menu.tailX !== null && Math.abs(t9Menu.tailX - t9Text.x) <= 1 && t9Sel.length === 0]);
+  checks.push(["touch T9: …its touchend is prevented, and compat events sent at the row anyway are eaten by the belt (mousedown, mouseup, click traced): the menu is still open 300 ms after them, nothing sent", t9.h.flags.touchend === true && t9.h.flags.compatSent === true && t9.h.probes[920].menu === true && JSON.stringify(t9Belt) === JSON.stringify(["mousedown", "mouseup", "click"]) && t9Done.length === 0]);
+
+  // T9b — …and when compat events follow only an UNprevented touchend, none are sent: the menu open.
+  const t9b = await t9Hold([
+    { t: 600, do: "up" },
+    { t: 620, do: "compat", mode: "ifNotPrevented" },
+    { t: 920, do: "probe", probe: { menu: MENU } },
+  ]);
+  await closeMenu(tp);
+  checks.push(["touch T9b: with the touchend prevented no compat event follows, and the menu is open", t9b.h.flags.touchend === true && !t9b.h.flags.compatSent && t9b.h.probes[920].menu === true]);
+
+  // T9c — a slow store (the menu's rows 300 ms late: the panel shows "Loading…" first): compat
+  // events right after the up never reach `watchPending`, so the open is not cancelled and the menu
+  // fills with its rows.
+  const t9c = await t9Hold(
+    [
+      { t: 600, do: "up" },
+      { t: 610, do: "compat", mode: "always" },
+      { t: 1200, do: "probe", probe: { menu: MENU } },
+    ],
+    () => (window.__PF_QA_MENU_DELAY = 300),
+  );
+  const t9cMenu = await menuRead(tp);
+  await tp.evaluate(() => (window.__PF_QA_MENU_DELAY = 0));
+  await closeMenu(tp);
+  log.t9c = { probes: t9c.h.probes, t9cMenu, trace: t9c.h.trace };
+  checks.push(["touch T9c: with the menu's rows 300 ms late, compat events right after the up do not cancel the open: the menu opens and fills with its rows", t9c.h.probes[1200].menu === true && t9cMenu.open && JSON.stringify(t9cMenu.items) === JSON.stringify(bulletItems)]);
+
+  // T9d — a quick tap on the menu's first item 150 ms after the hold's up reaches the item: a new
+  // finger's pointerdown disarms the belt.
+  const t9d = await t9Hold([{ t: 600, do: "up" }]);
+  await tp.waitForTimeout(80);
+  const t9dItem = await tp.evaluate(() => {
+    const it = document.querySelector('[data-row-actions-menu] [role="menuitem"]');
+    if (!it) return null;
+    const r = it.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, label: it.textContent.trim() };
+  });
+  if (t9dItem) await tap(tp, t9dItem.x, t9dItem.y);
+  await tp.waitForTimeout(300);
+  const t9dDrill = await wsDo(tp, "return s.drill");
+  const t9dBelt = (await tp.evaluate((k) => window.__PF_QA_TT.slice(k), 0)).filter((r) => r.claim === "belt").length;
+  if (t9dDrill) await wsDo(tp, "s.goBack()");
+  await tp.waitForTimeout(150);
+  await closeMenu(tp);
+  log.t9d = { t9dItem, t9dDrill, t9dBelt, touchend: t9d.h.flags.touchend };
+  checks.push(["touch T9d: a finger tap on the long-press menu's first item 150 ms after the hold's up runs it (Zoom In: drilled into the row)", t9dItem?.label === bulletItems[0] && t9dDrill === "n1d"]);
+
+  // T9e — a hold whose finger lifts between the claim's timer task and its frame (frames held at
+  // 450, the up at 560, released at 600) opens nothing: no menu and no row_menu_spec at 900; the
+  // press stayed claimed (its touchend prevented, so no tap either); a `late` trace.
+  const t9e = await t9Hold([
+    { t: 450, do: "freeze" },
+    { t: 560, do: "up" },
+    { t: 600, do: "thaw" },
+    { t: 900, do: "probe", probe: { menu: MENU } },
+  ]);
+  const t9eSpecs = await callsSince(tp, t9e.n, "row_menu_spec");
+  await closeMenu(tp);
+  log.t9e = { flags: t9e.h.flags, probes: t9e.h.probes, trace: t9e.h.trace, t9eSpecs };
+  checks.push(["touch T9e: a hold released before its claim's frame opens no menu (none at 900 ms, no row_menu_spec), its touchend still prevented, and the arena traces it late", t9e.h.probes[900].menu === false && t9eSpecs === 0 && t9e.h.flags.touchend === true && t9e.h.trace.some((r) => r.claim === "late")]);
+
+  // T10 — inside the LIVE editor a hold is the system's: no menu, the touchend not prevented.
+  await wsDo(tp, "s.focusNode(arg)", "n1d");
+  await tp.waitForTimeout(250);
+  const t10Ed = await tp.evaluate(() => {
+    const ed = document.querySelector('.node-row[data-node-id="n1d"] .node-editor');
+    if (!ed) return null;
+    const r = ed.getBoundingClientRect();
+    return { x: r.left + Math.min(30, r.width / 2), y: r.top + r.height / 2 };
+  });
+  const t10 = await fingerHold(tp, t10Ed.x, t10Ed.y, [{ t: 600, do: "probe", probe: { menu: MENU } }, { t: 650, do: "up" }]);
+  await tp.waitForTimeout(200);
+  const t10After = await menuRead(tp);
+  await unfocus(tp);
+  await closeMenu(tp);
+  checks.push(["touch T10: a 600 ms hold inside the live editor opens no in-app menu and leaves its touchend alone (the system's long-press)", !!t10Ed && t10.probes[600].menu === false && !t10After.open && t10.flags.touchend === false]);
+
+  // T11 — a finger that moves 12 px at 200 ms is a scroll: no menu at 600 ms, no touchmove prevented.
+  const t11 = await fingerHold(tp, t9Text.x, t9Text.y, [{ t: 200, do: "move", x: t9Text.x, y: t9Text.y + 12 }, { t: 600, do: "probe", probe: { menu: MENU } }, { t: 650, do: "up" }]);
+  await closeMenu(tp);
+  checks.push(["touch T11: a hold that moves 12 px at 200 ms opens no menu and prevents no touchmove", t11.probes[600].menu === false && t11.flags.moves.length === 1 && t11.flags.moves.every((m) => !m.prevented) && t11.flags.touchend === false]);
+
+  // T12 — a press iOS takes for a pan (a pointercancel at 300 ms) opens no menu.
+  const t12 = await fingerHold(tp, t9Text.x, t9Text.y, [{ t: 300, do: "cancel" }, { t: 700, do: "probe", probe: { menu: MENU } }, { t: 750, do: "up" }]);
+  await closeMenu(tp);
+  checks.push(["touch T12: a hold whose pointer iOS cancels at 300 ms opens no menu", t12.probes[700].menu === false]);
 
   log.guards = { t6: { t6Fp, t6D, t6DFocused }, t23, t76, td1: { flags: td1.hold.flags, menus: td1.menus }, td2: td2.hold.flags, td3: { td3Before, td3After }, t13D, t14D, t43: { t43Fp, t43Xp }, t44: { t44Fp, t44Xp }, t45: { t45Fp, t45Xp } };
 
