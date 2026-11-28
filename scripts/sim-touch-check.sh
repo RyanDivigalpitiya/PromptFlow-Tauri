@@ -17,11 +17,22 @@
 #                    after one fails, so the judgement (m11.0-judgement.txt) sees all of them
 #   --save-shots     also write half-size 128-colour palette PNGs of shots 01–10 and a README to
 #                    docs/mobile/phase11/ (a 1.5 MB budget; over it the check fails)
+#   PF_TOUCH_SELFTEST  the check's own exit logic, with no simulator, app or repo file touched (each
+#                    goes through the same run_group, verdict, EXIT trap and transcript as a real run):
+#                    summary:<dir> — the REAL verdict over synthetic `result.<group>` files in <dir>
+#                      (a group with none is `not run`; an optional `only` file stands for
+#                      PF_TOUCH_GROUPS); group:<pass|fail|inconclusive|abort:<n>> — every gating group
+#                      run through run_group with a body that passes, `fail`s, says `inconclusive` or
+#                      exits <n> under `set -e`; top:<n> — the body exits <n> before its end;
+#                      pass:<secs> — a green run that sleeps first (a save to this file meanwhile
+#                      must change nothing). src/spike/touchCheck.test.ts pins 0 / 1 / 2 with it.
 #
-# Exit 0 every GATING group passed; 1 a gating group FAILED (or the body did not run to its end);
-# 2 INCONCLUSIVE — the harness could not trust its finger, its calibration or a precondition (P0's
-# media flags, P0b's finger, a pane that does not scroll), or a partial run: never green, never
-# retried inside a run. Each step prints `ok:`, `FAILED:` or `INCONCLUSIVE:`; a record-only group
+# Exit 0 every GATING group passed; 1 a gating group FAILED (or the body did not run to its end — any
+# status but 0, 1 or 2 from the body is mapped to 1, and so is a 2 a group's tool exited with rather
+# than its `inconclusive`); 2 INCONCLUSIVE — the harness could not trust its finger, its calibration
+# or a precondition (P0's media flags, P0b's finger, a pane that does not scroll), a gating group not
+# run, or a partial run: never green, never retried inside a run; 2 too for a refusal (a rail); 143
+# when a signal stops it. Each step prints `ok:`, `FAILED:` or `INCONCLUSIVE:`; a record-only group
 # prints `(record)`. A variant "×5" is five presses in one launch. Non-gating groups still run and
 # are judged (summary.txt); they never change the exit code.
 #
@@ -64,7 +75,8 @@ ALL_GROUPS=(launch harness pan-threshold two-finger first-tap row-menu reorder c
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUNDLE=com.ryandiv.promptflow-mobile
 U="${PF_SIM_UDID:-90246A0F-7BF0-4713-A9A5-B542E2FFD926}"
-APP="${PF_SIM_APP:?set PF_SIM_APP to a debug simulator build of the commit under test}"
+SELFTEST="${PF_TOUCH_SELFTEST:-}"
+if [ -n "$SELFTEST" ]; then APP=""; else APP="${PF_SIM_APP:?set PF_SIM_APP to a debug simulator build of the commit under test}"; fi
 SHA="${PF_SIM_SHA:-unknown}"
 BASELINE="${PF_TOUCH_BASELINE:-}"
 ONLY="${PF_TOUCH_GROUPS:-}"
@@ -83,6 +95,11 @@ die() { printf 'sim-touch-check: %s\n' "$*" >&2; exit 2; }
 # skip the die when env took SIGPIPE. Names only, every one read.
 if grep -q 'ALLOW_REMOTE_SYNC$' < <(compgen -e); then die "an ALLOW_REMOTE_SYNC variable is set — this check reaches no hub at all"; fi
 for v in $(env | sed -n 's/^\(SIMCTL_CHILD_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+if [ -n "$SELFTEST" ]; then
+  # The self-test touches no simulator, no app and no repo file, so it needs none of the rails below.
+  [[ "$SELFTEST" =~ ^(summary:/.+|group:(pass|fail|inconclusive|abort:[0-9]+)|top:[0-9]+|pass:[0-9]+)$ ]] || die "PF_TOUCH_SELFTEST is summary:<absolute dir>, group:<pass|fail|inconclusive|abort:<n>>, top:<n> or pass:<seconds>"
+  if [[ "$SELFTEST" == summary:* ]]; then [ -d "${SELFTEST#summary:}" ] || die "PF_TOUCH_SELFTEST=summary: names no directory"; fi
+else
 case "$U" in 4ACFB26F*|4CE17E70*|00008*) die "that is a physical device — the check runs only in a simulator" ;; esac
 xcrun simctl list devices | grep -q "($U)" || die "no simulator $U"
 if pgrep -x Simulator >/dev/null; then die "Simulator.app is running — quit it first (the check drives the simulator headlessly)"; fi
@@ -90,6 +107,7 @@ for t in jq sqlite3 swiftc python3; do command -v "$t" >/dev/null || die "this n
 [ -z "$SAVE_SHOTS" ] || python3 -c 'from PIL import Image; Image.Quantize.MAXCOVERAGE' 2>/dev/null || die "--save-shots needs Pillow 9.1 or later (python3 -m pip install --user pillow)"
 [ -d "$APP" ] || die "no app at $APP"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = "$BUNDLE" ] || die "$APP is not $BUNDLE"
+fi
 
 TS=$(date +%Y%m%d-%H%M%S)
 LEAF="pf11-$TS.sqlite"
@@ -97,8 +115,11 @@ LEAF="pf11-$TS.sqlite"
 BASE=$(mktemp -d "${TMPDIR:-/tmp}/pf-touch-check.XXXXXX")
 BASE=$(cd "$BASE" && pwd -P)
 EV="$REPO/target/sim-touch-check/$TS"
+[ -z "$SELFTEST" ] || EV="$BASE/ev"
 mkdir -p "$EV"
 SIMKEYS="$BASE/pf-simkeys"
+# The self-test drives no finger: its driver is a no-op.
+[ -z "$SELFTEST" ] || SIMKEYS=/usr/bin/true
 H="$BASE/h.py"
 LOGPID=""
 INSTALLED=""
@@ -112,12 +133,19 @@ exec 3>&2
 cleanup() {
   local code=$?
   set +e
-  [ "$code" = 0 ] && [ -z "${PASSED:-}" ] && code=1
+  if [ "$code" = 0 ] && [ -z "${PASSED:-}" ]; then echo "FAILED: the body did not run to its end (exit 0)" >&3; code=1; fi
+  # Only the body's own end gives 0 or 2, and `fail` 1: a body that stopped before its end with any
+  # other status (a tool's own 2 under `set -e`, simctl's 149, a SIGTRAP's 133…) is the harness
+  # aborting — never INCONCLUSIVE (Phase 3's lesson, review R19). A signal's 143 / 130 stays.
+  if [ -z "${PASSED:-}" ] && [ "$code" != 1 ] && [ "$code" != 143 ] && [ "$code" != 130 ]; then
+    echo "FAILED: the harness aborted (exit $code)" >&3
+    code=1
+  fi
   # A background finger sequence (simkeys lifts its finger on SIGTERM), then a lift anyway, and
   # the virtual mouse removed — whatever ran, nothing is left down or attached.
   if [ -f "$BASE/fg.pid" ]; then kill "$(cat "$BASE/fg.pid")" 2>/dev/null; sleep 0.3; fi
   if [ -x "$SIMKEYS" ]; then "$SIMKEYS" "$U" freset nomouse >/dev/null 2>&1; fi
-  xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1
+  [ -n "${SELFTEST:-}" ] || xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1
   [ -n "${DATA:-}" ] && [ -f "$DATA/spike.jsonl" ] && cp "$DATA/spike.jsonl" "$EV/spike.jsonl" 2>/dev/null
   [ -n "$LOGPID" ] && kill "$LOGPID" 2>/dev/null
   [ -n "$INSTALLED" ] && xcrun simctl uninstall "$U" "$BUNDLE" >/dev/null 2>&1
@@ -268,6 +296,9 @@ fail() {
 inconclusive() {
   echo "INCONCLUSIVE: ${GROUP:+$GROUP: }$*" >&3
   echo "INCONCLUSIVE ${GROUP:-?}: $*" >>"$EV/checks.txt"
+  # The marker run_group reads: only THIS says INCONCLUSIVE — a tool's own exit 2 under `set -e`
+  # (jq's usage error, a refusing pass) is a FAIL (review R19).
+  : >"$BASE/group-inconclusive"
   exit 2
 }
 # expect LABEL CONDITION — a gate. It fails the group; under PF_TOUCH_BASELINE (M11.0) it records
@@ -461,7 +492,7 @@ run_group() {
   local name=$1 fn=$2 kind=${3:-} rc=0 v
   selected "$name" || { echo "not run" >"$BASE/result.$name"; return 0; }
   say "--- $name$(gating "$name" && echo ' (gating)')$([ "$kind" = record ] && echo ' (record)')"
-  rm -f "$BASE/group-failed"
+  rm -f "$BASE/group-failed" "$BASE/group-inconclusive"
   # errexit ON inside the group (an unexpected failure ends it), and the subshell not in a
   # checked context — under `|| rc=$?` bash would switch errexit off inside it.
   set +e
@@ -469,6 +500,10 @@ run_group() {
   rc=$?
   set -e
   if [ "$rc" = 0 ] && [ -f "$BASE/group-failed" ]; then rc=1; fi
+  if [ "$rc" = 2 ] && [ ! -f "$BASE/group-inconclusive" ]; then
+    echo "FAILED: $name: a tool exited 2 under set -e (not the group's own INCONCLUSIVE)" >&3
+    rc=1
+  fi
   case "$rc" in
     0) v=$([ "$kind" = record ] && echo record || echo pass) ;;
     2) v=INCONCLUSIVE ;;
@@ -479,7 +514,7 @@ run_group() {
   # Whatever a group left behind: no finger down, no menu, nothing focused.
   if [ -f "$BASE/fg.pid" ]; then kill "$(cat "$BASE/fg.pid")" 2>/dev/null; rm -f "$BASE/fg.pid"; fi
   sk freset escape f11 >/dev/null 2>&1 || true
-  sleep 0.4
+  [ -n "$SELFTEST" ] || sleep 0.4
 }
 
 # P0 — launch. The virtual mouse removed; install, launch, the session record, ≥ 10 rows, a DEBUG
@@ -1324,18 +1359,7 @@ body() {
       run_group folio g_folio
     fi
   fi
-  if [ "$rc" = 0 ]; then
-    local g
-    for g in "${GATING[@]}"; do
-      case "$(result "$g")" in
-        pass|record) ;;
-        INCONCLUSIVE) [ "$rc" = 1 ] || rc=2 ;;
-        "not run") [ "$rc" = 1 ] || rc=2 ;;
-        *) rc=1 ;;
-      esac
-    done
-    [ -z "$ONLY" ] || { [ "$rc" = 1 ] || rc=2; }
-  fi
+  rc=$(judge "$rc")
   [ -f "$EV/variants.txt" ] && cat "$EV/variants.txt" >>"$EV/evidence.txt"
   [ -f "$EV/pan-threshold.txt" ] && echo "pan threshold T: $(cat "$EV/pan-threshold.txt")" >>"$EV/evidence.txt"
   # What the arena decided, press by press, and the claims whose press ended before their frame.
@@ -1363,11 +1387,69 @@ body() {
     save_shots
   fi
   echo
-  case "$rc" in
+  verdict "$rc"
+  PASSED=1
+  return "$rc"
+}
+
+# judge RC — the run's code from the gating groups' results, unless the body already decided (RC not
+# 0): FAIL beats INCONCLUSIVE beats pass; a gating group `not run` is INCONCLUSIVE; a partial run
+# (PF_TOUCH_GROUPS) is never green.
+judge() {
+  local rc=$1 g
+  if [ "$rc" = 0 ]; then
+    for g in "${GATING[@]}"; do
+      case "$(result "$g")" in
+        pass|record) ;;
+        INCONCLUSIVE) [ "$rc" = 1 ] || rc=2 ;;
+        "not run") [ "$rc" = 1 ] || rc=2 ;;
+        *) rc=1 ;;
+      esac
+    done
+    [ -z "$ONLY" ] || { [ "$rc" = 1 ] || rc=2; }
+  fi
+  echo "$rc"
+}
+verdict() {
+  case "$1" in
     0) echo "PHASE 11 CHECK PASSED (gating: ${GATING[*]})" ;;
     2) echo "PHASE 11 CHECK INCONCLUSIVE — re-run it, never count it" ;;
     *) echo "PHASE 11 CHECK FAILED" ;;
   esac
+}
+
+# PF_TOUCH_SELFTEST's body: no simulator, no app — the REAL run_group, judge, verdict and EXIT trap.
+selftest() {
+  local v="${SELFTEST%%:*}" arg="${SELFTEST#*:}" g rc=0
+  case "$v" in
+    summary)
+      for g in "${ALL_GROUPS[@]}"; do
+        if [ -f "$arg/result.$g" ]; then cp "$arg/result.$g" "$BASE/result.$g"; fi
+        printf '%-14s %s%s\n' "$g" "$(result "$g")" "$(gating "$g" && echo '  (gating)')" >>"$EV/summary.txt"
+      done
+      [ -f "$arg/only" ] && ONLY=$(cat "$arg/only") ;;
+    group)
+      st_group() {
+        case "$arg" in
+          pass) ok "self-test: a group that passes" ;;
+          fail) fail "self-test: a group's gate failed" ;;
+          inconclusive) inconclusive "self-test: a group that cannot be judged" ;;
+          abort:*) (exit "${arg#abort:}") ;;
+        esac
+      }
+      for g in "${GATING[@]}"; do run_group "$g" st_group; done ;;
+    # The body ending early: 0 by an `exit` (no end reached), anything else as a tool failing under
+    # `set -e` does.
+    top) if [ "$arg" = 0 ]; then exit 0; fi; (exit "$arg") ;;
+    pass)
+      sleep "$arg"
+      for g in "${GATING[@]}"; do echo pass >"$BASE/result.$g"; done ;;
+  esac
+  say "--- summary"
+  cat "$EV/summary.txt"
+  rc=$(judge "$rc")
+  echo
+  verdict "$rc"
   PASSED=1
   return "$rc"
 }
@@ -1412,4 +1494,4 @@ save_shots() {
 # so a save to this file mid-run never has bash read stray text (Phase 3's lesson).
 exec > >(tee "$BASE/transcript.log") 2>&1
 exec 3>&1
-{ body; exit $?; }
+{ if [ -n "$SELFTEST" ]; then selftest; else body; fi; exit $?; }
