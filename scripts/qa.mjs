@@ -11467,6 +11467,23 @@ const touch = await (async () => {
   const t51Done = await doneSince21(tp, t51N);
   const t51Font = await wsDo(tp, "return s.fontSize");
   log.t51 = { t51, t51Done, t51Font0, t51Font };
+  // T51b — a DEGENERATE pinch (two contacts down at one point: WebKit's scale is 0/0, NaN — what the
+  // simulator's `fpinch` sent until review R14) and a zero or infinite scale leave the text size
+  // alone (App's pinch takes only a finite, positive scale, as the native pinch's shape guard does):
+  // the outline keeps its rows. A real scale still sizes it.
+  const t51bFont0 = await wsDo(tp, "return s.fontSize");
+  const t51b = {};
+  for (const [k, sc] of [["nan", "NaN"], ["zero", "0"], ["inf", "Infinity"], ["real", "1.5"]]) {
+    await tp.evaluate((js) => new Function(js)(), GESTURE("gesturestart", 1));
+    await tp.evaluate((js) => new Function(js)(), GESTURE("gesturechange", sc));
+    await tp.evaluate((js) => new Function(js)(), GESTURE("gestureend", sc));
+    await tp.waitForTimeout(150);
+    t51b[k] = { font: await wsDo(tp, "return s.fontSize"), rows: await tp.locator(".node-row").count() };
+    if (k === "real") await wsDo(tp, "s.setFont(arg)", t51bFont0);
+  }
+  await tp.waitForTimeout(150);
+  log.t51b = { t51bFont0, t51b };
+  checks.push(["touch T51b: a pinch whose scale is NaN (a degenerate two-point pinch), 0 or Infinity leaves the text size and the rows as they were; a real 1.5 still sizes it (review R14)", ["nan", "zero", "inf"].every((k) => t51b[k].font === t51bFont0 && t51b[k].rows > 3) && t51b.real.font === Math.round(t51bFont0 * 1.5)]);
   checks.push(["touch T51: a pinch's gesturestart aborts a held drag (its ghost gone, the arena's press over) and nothing is sent at the finger's up; after the gestureend the text size is unchanged", t51.probes[680]?.ghost === true && t51.probes[760]?.ghost === false && t51.probes[760]?.live === null && t51Done.length === 0 && t51Font === t51Font0]);
 
   // ---- 11.5: drill-back by edge swipe (C9) --------------------------------------------------------

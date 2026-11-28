@@ -26,8 +26,9 @@
 // (= `fdown sleep:holdms fmove sleep:holdEndMs fup`; `holdEndMs` defaults to 150, a still end so
 // the outline does not fling — 0 for a deliberate fling), `freset` (a lift at (0.5, 0.5) with no
 // `fdown`: a clean-up's lift for a finger a killed run left down) and `fpinch:x1,y1,x2,y2,ms`
-// (record only: the builder's two-point form, the message Simulator.app's ⌥-pinch sends, two
-// fingers spread from the midpoint to those points). Failure modes: a NULL message lifts the
+// (the builder's two-point form, the message Simulator.app's ⌥-pinch sends: two fingers down
+// halfway between the midpoint and those points, spread to them — a 2× pinch-out with a finite
+// scale). Failure modes: a NULL message lifts the
 // finger (a lift at its last point) and exits 1 — never a crash with a finger down; SIGTERM and
 // SIGINT lift it too; `fmove` / `fup` without an earlier `fdown` in the same run exit 2; a finger
 // still down when the steps end is lifted. Key steps interleave, so a check reads the page
@@ -214,11 +215,15 @@ func fingerTo(_ x: Double, _ y: Double, ms: Double) {
   }
 }
 
-/// Two fingers (record only, Phase 11's `two-finger` probe): the builder's own two-point message,
-/// which is what Simulator.app's ⌥-pinch sends — both contacts down at the midpoint, spread to
-/// (x1, y1) and (x2, y2) over `ms`, then lifted. Exits 1 if SimulatorKit builds no message.
+/// Two fingers (Phase 11's `two-finger` group): the builder's own two-point message, which is what
+/// Simulator.app's ⌥-pinch sends — the contacts down HALFWAY between the midpoint and (x1, y1) and
+/// (x2, y2), spread to those points over `ms` (a 2× pinch-out), then lifted. They start apart
+/// because WebKit's gesture scale is the contacts' distance over their distance at the start: both
+/// down at the midpoint, as this first did, it was 0/0 — NaN, which emptied the outline until ⌘0
+/// (Phase 11 review R14). Exits 1 if SimulatorKit builds no message.
 func pinch(_ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double, ms: Double) {
   let (mx, my) = ((x1 + x2) / 2, (y1 + y2) / 2)
+  let (s1, s2) = (CGPoint(x: (mx + x1) / 2, y: (my + y1) / 2), CGPoint(x: (mx + x2) / 2, y: (my + y2) / 2))
   func send(_ a: CGPoint, _ b: CGPoint, down: Bool) -> Bool {
     var p1 = a, p2 = b
     guard let m = mouseMessage(&p1, &p2, 0x32, down ? 1 : 2, CGSize(width: 1, height: 1), 0) else { return false }
@@ -226,11 +231,11 @@ func pinch(_ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double, ms: Double) {
     return true
   }
   let n = max(1, Int((ms / 8).rounded(.up)))
-  var last = (CGPoint(x: mx, y: my), CGPoint(x: mx, y: my))
+  var last = (s1, s2)
   guard send(last.0, last.1, down: true) else { fputs("simkeys: no two-finger message\n", stderr); exit(1) }
   for i in 1...n {
     let t = Double(i) / Double(n)
-    last = (CGPoint(x: mx + (x1 - mx) * t, y: my + (y1 - my) * t), CGPoint(x: mx + (x2 - mx) * t, y: my + (y2 - my) * t))
+    last = (CGPoint(x: s1.x + (x1 - s1.x) * t, y: s1.y + (y1 - s1.y) * t), CGPoint(x: s2.x + (x2 - s2.x) * t, y: s2.y + (y2 - s2.y) * t))
     guard send(last.0, last.1, down: true) else {
       _ = send(last.0, last.1, down: false)
       fputs("simkeys: no two-finger message mid-pinch — lifted\n", stderr); exit(1)

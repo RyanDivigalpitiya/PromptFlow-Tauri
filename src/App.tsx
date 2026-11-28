@@ -366,7 +366,10 @@ export default function App() {
       e.preventDefault();
       if (caps.nativePinch && askOpen()) return;
       const scale = (e as { scale?: number }).scale;
-      if (anchor > 0 && typeof scale === "number") {
+      // A degenerate pinch (two contacts down at one point: WebKit's scale is 0/0) reports NaN, and
+      // NaN font size empties the outline until ⌘0 — only a finite, positive scale moves the size,
+      // as the native pinch's shape guard already requires (Phase 11 review R14).
+      if (anchor > 0 && typeof scale === "number" && Number.isFinite(scale) && scale > 0) {
         // A scale change invalidates every px offset an animation is mid-way through
         // (indents, drawer height), and a pinch is not a wheel event, so
         // OutlineView's onWheel guard never sees it. Cheap when nothing is running.

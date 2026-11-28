@@ -571,6 +571,15 @@ g_pan_threshold() {
 # pointerId, and a gesturestart (recorded). Both do, so the group gates on what design-p11 §8.2
 # then asks (C12): a glyph lifted, then the two-finger pinch — the lift aborted (the arena's cancel,
 # no ghost or live lift once the pinch is over) and the store unchanged at the first finger's up.
+# `fpinch` is a real 2× pinch-out (its contacts start apart, review R14: both down at one point its
+# scale was 0/0, NaN, and the page's font NaN until a ⌘0 here repaired it unnoticed), so the text
+# size after either pinch must be a NUMBER — else INCONCLUSIVE, the harness's pinch untrusted —
+# and ⌘0 only puts back a real change.
+font_after_pinch() { # font_after_pinch WHAT F0 — judge the dump's font after a pinch, and put a real change back
+  local f; f=$(dj .touch.fontSize)
+  [[ "$f" =~ ^[0-9]+(\.[0-9]+)?$ ]] || inconclusive "$1: the text size came back non-numeric ($2 → $f) — the pinch's scale was not finite"
+  if [ "$f" != "$2" ]; then sk escape cmd+0 sleep:400 >/dev/null; dump; [ "$(dj .touch.fontSize)" = "$2" ] || inconclusive "$1: ⌘0 did not put the text size back ($f → $(dj .touch.fontSize), want $2)"; fi
+}
 g_two_finger() {
   dump
   local ox oy ow oh; read -r ox oy ow oh < <(jq -r '.shell.outlineRect | "\(.x) \(.y) \(.w) \(.h)"' "$BASE/dom.json")
@@ -579,11 +588,12 @@ g_two_finger() {
   if ! sk "fpinch:$(R $((ox + ow / 2 - 80)) $((oy + oh / 2 - 80))),$(R $((ox + ow / 2 + 80)) $((oy + oh / 2 + 80))),400" sleep:500 >/dev/null 2>"$BASE/pinch.err"; then
     inconclusive "fpinch: simkeys could not send it ($(head -c 200 "$BASE/pinch.err"))"
   fi
-  local ids gs; ids=$(python3 "$H" all-since "$(jl)" "$n" pointerdown | jq '[.[] | select(.pointerType == "touch") | .id] | unique | length')
+  local ids gs scales; ids=$(python3 "$H" all-since "$(jl)" "$n" pointerdown | jq '[.[] | select(.pointerType == "touch") | .id] | unique | length')
   gs=$(python3 "$H" all-since "$(jl)" "$n" gesturestart | jq length)
+  scales=$(python3 "$H" all-since "$(jl)" "$n" gesturechange | jq -c '[.[].scale]')
   dump
-  record "fpinch: $ids distinct touch pointerIds, $gs gesturestart, font $f0 → $(dj .touch.fontSize)"
-  [ "$(dj .touch.fontSize)" = "$f0" ] || sk escape cmd+0 >/dev/null
+  record "fpinch: $ids distinct touch pointerIds, $gs gesturestart, gesturechange scales $scales, font $f0 → $(dj .touch.fontSize)"
+  font_after_pinch "fpinch" "$f0"
   settle
   [ "$ids" -ge 2 ] && [ "$gs" -ge 1 ] || inconclusive "two fingers did not both reach the page — the lift-abort gate cannot be judged here (gate 4 takes it)"
   # A lift, then the pinch: the arena must abort the live lift (a second finger's pointerdown or the
@@ -604,7 +614,7 @@ g_two_finger() {
   local cancels; cancels=$(python3 "$H" all-since "$(jl)" "$n" touch | jq -c '[.[] | select(.claim == "cancel" or .claim == "orphan") | .reason // .claim]')
   dump
   record "two-finger lift: mid-lift $(jq -c '{live: .touch.live, ghost: (.touch.ghost != null)}' "$BASE/pinch-lift.json"); after the pinch $(jq -c '{live: .touch.live, ghost: (.touch.ghost != null)}' "$BASE/pinch-after.json"); the arena's cancels $cancels; $id after $(prev_of "$id") (was $prev0); font $f0 → $(dj .touch.fontSize)"
-  [ "$(dj .touch.fontSize)" = "$f0" ] || sk escape cmd+0 >/dev/null
+  font_after_pinch "the lift-then-pinch" "$f0"
   expect "two-finger: the glyph was lifted before the pinch" "jq -e '.touch.live.name == \"lift\" and .touch.ghost != null' '$BASE/pinch-lift.json'"
   expect "two-finger: the pinch aborted the lift — no ghost and no live lift once it was over" "jq -e '.touch.ghost == null and (.touch.live == null or .touch.live.name != \"lift\")' '$BASE/pinch-after.json'"
   expect "two-finger: …and the first finger's up committed nothing (the store unchanged)" "[ \"\$(prev_of '$id')\" = '$prev0' ]"
