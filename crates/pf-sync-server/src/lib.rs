@@ -25,7 +25,14 @@ pub fn run() {
     // `promptflow-sync --check-config`: FIRST, before the config load below — which exits 0
     // on any error so launchd stops relaunching — would turn a broken config into a
     // "looks fine" for `scripts/sync-deploy.sh`. It touches no database.
-    if std::env::args().skip(1).any(|a| a == "--check-config") {
+    // `black_box`: `scripts/sync-deploy.sh` (before shipping) and `deploy/rollback-hub.sh`
+    // (probing `.prev`) decide whether a binary knows this flag by searching its BYTES for
+    // the text `--check-config`. A plain `a == "--check-config"` compiles to integer
+    // constants in a release build, leaving no such text — the deploy then refused a binary
+    // that knows the flag (found at the Phase 6 gate, 2026-11-28). `black_box` makes the
+    // literal opaque, so it stays in the binary as bytes.
+    let check_config_flag: &str = std::hint::black_box("--check-config");
+    if std::env::args().skip(1).any(|a| a == check_config_flag) {
         std::process::exit(config::check_config(&path));
     }
 
