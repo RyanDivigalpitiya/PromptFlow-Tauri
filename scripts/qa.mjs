@@ -9833,6 +9833,95 @@ const touch = await (async () => {
   checks.push(["touch L2: a mouse glyph drag whose release was lost, then that press on a pane handle — the glyph's session is aborted at the handle's arm (its ghost gone, no move_node_to), and exactly one move_focus names the top gap", l2.dragging === 1 && l2.atArm === 0 && l2.ghostAfter === 0 && l2.done.length === 1 && l2.done[0].cmd === "move_focus" && l2.done[0].args.node === "q3" && l2.done[0].args.after === null]);
   log.l2 = l2;
 
+  // L3 — the same slot for every OTHER arm site a Playwright mouse can reach (review R2: L2 pinned only
+  // the handle's arm; the slot dropped from armSweep, armSidebarResize and armTopResize passed every
+  // suite). Each pair stages the lost release as L2 does (a second `mouse.down()` while down, so no
+  // pointerdown: the new press arrives through the compat mousedown).
+  //   (a) a glyph drag lost, then that press on another row's TEXT — the sweep's arm aborts the drag:
+  //       its ghost gone at the arm, no move_node_to at the release;
+  //   (b) a sweep lost (rows A–B selected), then that press on the sidebar's GRIP at row A's height,
+  //       dragged right and down past row C — the grip's arm aborts the sweep: the selection never
+  //       grows or moves (only drops), and the grip commits its width;
+  //   (c) the same in the TOP strip (the pane toggled to the top dock): the strip's grip dragged down
+  //       past its 60 % cap, so the pointer goes on into the outline's rows — the selection never
+  //       moves, and the strip commits its height.
+  // A stale sweep re-selects only when its head ROW changes, so each drag crosses rows after the arm.
+  const sameSel = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+  // Section 16's own two reads, on fq (its `persisted` and `selectedIn` are not handed to this section).
+  const persisted = () => fq.evaluate(() => JSON.parse(localStorage.getItem("pf.win.main") ?? "{}"));
+  const selectedIn = (pg) =>
+    pg.evaluate(() => [...document.querySelectorAll(".node-row.selected")].map((r) => (r.classList.contains("kind-line") ? "(divider)" : (r.querySelector(".node-text-wrap, .node-text-static")?.textContent.trim() ?? ""))));
+  /** fq's window state (a desktop page with no app-module hook): the module instance the app loaded. */
+  const fqWs = (body) =>
+    fq.evaluate(async (body) => {
+      const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === "/src/state/windowState.ts").pop();
+      const m = await import(hit ?? "/src/state/windowState.ts");
+      return new Function("s", body)(m.useWindowState.getState());
+    }, body);
+  const l3Clear = async () => {
+    await fq.keyboard.press("Escape");
+    await fq.mouse.move(1050, 700);
+    await fq.waitForTimeout(200);
+  };
+  await l3Clear();
+  n0 = await callCount(fq);
+  const l3aGlyph = await centre(glyphIn(fq, "Outline row A"));
+  const l3aText = await fq.locator(".node-row", { hasText: "Outline row C" }).locator(".node-text-wrap, .node-text-static").first().boundingBox();
+  await fq.mouse.move(l3aGlyph.x, l3aGlyph.y);
+  await fq.mouse.down();
+  await fq.mouse.move(l3aGlyph.x + 2, l3aGlyph.y + 40, { steps: 6 });
+  await fq.waitForTimeout(60);
+  const l3aMid = await ghosts(fq);
+  await fq.mouse.move(l3aText.x + 10, l3aText.y + l3aText.height / 2, { steps: 6 });
+  await fq.mouse.down();
+  await fq.waitForTimeout(80);
+  const l3aAtArm = await ghosts(fq);
+  await fq.mouse.up();
+  await fq.waitForTimeout(250);
+  const l3a = { mid: l3aMid, atArm: l3aAtArm, after: await ghosts(fq), done: (await doneSince21(fq, n0)).map((c) => c.cmd) };
+  /** A sweep from row A's text to row B (lost), then a press on the grip (at row A's height in the
+   * sidebar, at its centre in the strip) dragged by (dx, dy). */
+  const l3Sweep = async (dx, dy) => {
+    await l3Clear();
+    const n = await callCount(fq);
+    const a = await fq.locator(".node-row", { hasText: "Outline row A" }).locator(".node-text-wrap, .node-text-static").first().boundingBox();
+    const bRow = await fq.locator(".node-row", { hasText: "Outline row B" }).boundingBox();
+    const g = await centre(fq.locator(".focus-resize-handle"));
+    if (await fq.evaluate(() => document.querySelector(".app-body").classList.contains("sidebar"))) g.y = a.y + a.height / 2;
+    await fq.mouse.move(a.x + 8, a.y + a.height / 2);
+    await fq.mouse.down();
+    await fq.mouse.move(a.x + 30, bRow.y + bRow.height / 2, { steps: 8 });
+    await fq.waitForTimeout(60);
+    const mid = await selectedIn(fq);
+    await fq.mouse.move(g.x, g.y, { steps: 6 });
+    const beforeArm = await selectedIn(fq);
+    await fq.mouse.down();
+    await fq.waitForTimeout(60);
+    const seen = [];
+    for (let i = 1; i <= 8; i++) {
+      await fq.mouse.move(g.x + (dx * i) / 8, g.y + (dy * i) / 8);
+      await fq.waitForTimeout(16);
+      seen.push(await selectedIn(fq));
+    }
+    await fq.mouse.up();
+    await fq.waitForTimeout(350);
+    return { mid, beforeArm, seen, after: await selectedIn(fq), saved: await persisted(), done: (await doneSince21(fq, n)).map((c) => c.cmd) };
+  };
+  const l3bW0 = (await persisted()).focusSidebarWidth;
+  const l3b = { w0: l3bW0, ...(await l3Sweep(40, 160)) };
+  await fqWs("s.toggleFocusPaneLayout()");
+  await fq.waitForTimeout(500);
+  const l3cTop = await fq.evaluate(() => !document.querySelector(".app-body").classList.contains("sidebar"));
+  const l3c = { top: l3cTop, ...(await l3Sweep(0, 400)) };
+  await fqWs(`s.setFocusTopHeight("auto"); s.toggleFocusPaneLayout(); s.setFocusSidebarWidth(${l3bW0})`);
+  await l3Clear();
+  await fq.waitForTimeout(300);
+  log.l3 = { l3a, l3b, l3c };
+  const l3Kept = (r) => sameSel(r.mid, ["Outline row A", "Outline row B"]) && [...r.seen, r.after].every((x) => x.length === 0 || sameSel(x, r.mid));
+  checks.push(["touch L3: a mouse glyph drag whose release was lost, then that press on another row's text — the SWEEP's arm aborts the drag: its ghost gone at the arm, no move_node_to at the release (review R2)", l3a.mid === 1 && l3a.atArm === 0 && l3a.after === 0 && !l3a.done.includes("move_node_to")]);
+  checks.push(["touch L3: …a sweep whose release was lost (rows A–B), then that press on the sidebar's GRIP at row A, dragged right and down past the last row — the GRIP's arm aborts the sweep: the selection never grows or moves, and the grip commits its +40 width", l3Kept(l3b) && l3b.saved.focusSidebarWidth === l3b.w0 + 40]);
+  checks.push(["touch L3: …and the same press on the TOP strip's grip dragged down past its cap into the outline's rows — the selection never moves, and the strip commits a fixed height", l3c.top && l3Kept(l3c) && typeof l3c.saved.focusTopHeight === "number"]);
+
   // ---- 11.1: finger mode (C3) ---------------------------------------------------------------------
   // `<html data-finger>`: stamped synchronously at a finger's (or pen's) pointerdown, cleared only by
   // a real trackpad event in a frame, once no finger has been down for 400 ms (lib/platform.ts). What
