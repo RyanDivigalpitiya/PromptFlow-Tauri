@@ -133,7 +133,27 @@ if [ -n "${PF_SYNC_DEPLOY_BIN:-}" ]; then
 else
   say "building promptflow-sync (release)"
   cargo build --release -p pf-sync-server --manifest-path "$REPO/Cargo.toml"
-  BIN="$REPO/target/release/promptflow-sync"
+  # A STABLE SIGNING IDENTITY. On macOS 26.7 (the mini, found at the Phase 6 gate,
+  # 2026-11-28) Background Task Management keeps a LAUNCH CONSTRAINT on this LaunchAgent's
+  # plist, matching the executable it last registered. The first launch after the binary
+  # changes is refused — AMFI "Launch Constraint Violation (enforcing) … (Constraint not
+  # matched)", OS_REASON_CODESIGNING, 13 ms in — then within ~30 s backgroundtaskmanagementd
+  # re-registers the item (`invalidateLaunchItem`; it posts an advisory "promptflow-sync can
+  # run in the background" notification on the mini's screen) and launchd's next throttled
+  # attempt runs it. So every deploy is ~30 s of hub downtime; the status printed straight
+  # after the restart can show nothing listening yet — check again after 30 s. Run by hand
+  # over ssh the binary always works (`--check-config`). The linker's signature carries a
+  # per-build identifier (`promptflow_sync-<hash>`); a full ad-hoc `codesign` signature with
+  # a STABLE identifier, as Homebrew gives its launchd services' binaries, is the better
+  # identity to register — whether it spares the next deploy the refusal is unmeasured.
+  # Sign a COPY, so cargo's own output is never rewritten behind its back.
+  SIGNED="$REPO/target/release/promptflow-sync.signed"
+  cp "$REPO/target/release/promptflow-sync" "$SIGNED"
+  codesign --force --sign - --identifier com.ryandiv.promptflow-sync "$SIGNED"
+  codesign --verify --strict "$SIGNED"
+  codesign -dv "$SIGNED" 2>&1 | grep -q 'linker-signed' \
+    && { echo "$SIGNED still carries only the linker's signature — refusing to ship it"; exit 1; }
+  BIN="$SIGNED"
 fi
 [ -x "$BIN" ] || { echo "no binary at $BIN"; exit 1; }
 file "$BIN" | sed 's/^/    /'
