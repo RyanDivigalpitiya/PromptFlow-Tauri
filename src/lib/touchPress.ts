@@ -1,0 +1,765 @@
+import { caps, isPhantomPress } from "./platform";
+import { claimLivePress, slotClaims, type PressSource } from "./pointerSession";
+
+/** The touch ARENA (Phase 11.0, design-p11 §4.1.2): one module decides, per finger press, what
+ * that press is. A press is a TAP (left to the compat mousedown path, exactly as before Phase
+ * 11), a SCROLL (left to iOS), or it is CLAIMED by one recognizer — a long-press (`hold`) or an
+ * early move (`move`), asked in a fixed order. Each gesture keeps its own machine (`armGlyph`,
+ * `armHandle`, …); the arena only decides who gets the press, hands it a touch `PressSource`,
+ * and owns what every claim shares: stopping the native scroll, swallowing the click, the
+ * second-finger and pinch cancels, the listener ledger.
+ *
+ * The rules (CLAUDE.md ▸ Pointer gestures; Phase 10's five hold for every pointer event):
+ *   - NO pointer event is ever `preventDefault`ed. A claim stops iOS's pan with a non-passive
+ *     `touchmove` prevention on the TOUCHED node (touch events always go to the touchstart's
+ *     target, even once it has left the document) and swallows the click with a `touchend`
+ *     prevention — touch events, never pointer events — backed by the compat BELT
+ *     (`installCompatBelt`), installed before React mounts so it is first among the window's
+ *     capture listeners.
+ *   - Before a claim nothing is prevented: a press that moves past `SLOP_PX`, or that iOS takes
+ *     for a pan (`pointercancel`), is a scroll, and the arena lets go.
+ *   - The claim is LIGHT: its timer task only flips the claim, installs the session's listeners
+ *     (capture included, through the source) and arms the belt; everything visible runs in
+ *     `claim.afterFrame`, and only while the press is still live when the frame comes (D11.22).
+ *   - One press at a time: a second non-phantom pointerdown or a `gesturestart` cancels a live
+ *     touch press, and every claim takes the one live-press slot (`claimLivePress`).
+ *   - A Pencil is not a finger: only `pointerType === "touch"` is watched.
+ *
+ * Stateful (the live press, the belt, the trace subscribers): it declines HMR, as `state/` does. */
+
+/** UIKit's `minimumPressDuration` (D11.2). */
+export const LONG_PRESS_MS = 500;
+/** How far a finger may drift and still hold (D11.2, D11.21): UIKit's `allowableMovement` is
+ * 10 pt, but UIKit counts its pan threshold from the touch's START, so the slop the hold allows
+ * eats the margin a lift has — it must stay under the threshold this build sees, `clamp(T − 4, 6,
+ * 10)` from the touch check's P0c. The M11.0 run (2026-11-27, the debug build of the Phase 11
+ * harness commit, iPad Pro 13-inch (M5) simulator, iOS 26.5) measured T = 9 pt (a finger moved 1 pt
+ * every 50 ms straight down the outline was taken by the pan at 9.0 pt in all three runs; moved
+ * rightward from the edge zone, never within 30 pt): clamp(5, 6, 10) = 6. */
+export const SLOP_PX = 6;
+/** The belt's window after a claimed press's pointerup, and its radius round the touch's last
+ * point (iOS's tap approximation moves a click at most ~10 px per axis on a 264-ppi iPad, 13 on a
+ * mini, plus the touch's last move). */
+export const BELT_MS = 400;
+export const BELT_PX = 32;
+/** A press's node listeners outlive its pointerup by at most this, if no touchend ever comes. */
+const SAFETY_MS = 1000;
+/** A touchstart seen before its pointerdown binds that press's node only if this recent. */
+const PENDING_MS = 100;
+
+/** Where and when (`t` = `performance.now()` when the arena HANDLED the event — never
+ * `e.timeStamp`: synthetic events built in one loop share one). */
+export interface TouchPoint {
+  x: number;
+  y: number;
+  t: number;
+}
+
+/** What a recognizer gets when it may take the press. */
+export interface TouchClaim {
+  pointerId: number;
+  /** For the gesture's arm: `{pointerId, touch: true, captureTo: host}`. */
+  source: PressSource;
+  /** The touch's own target (touchstart's), where its touchmove / touchend go even once detached. */
+  node: EventTarget | null;
+  start: TouchPoint;
+  /** This press set data-finger (the first finger after trackpad use): its pointerdown was
+   * hit-tested before the finger-mode cells existed, so a recognizer that classifies by target
+   * re-reads `document.elementFromPoint(start)` (D11.10). Finger mode lands in 11.1 (C3); until
+   * then no press stamps. */
+  stamped: boolean;
+  /** Run fn in the next animation frame, and ONLY if the claim is still live then (D11.22): the
+   * claim task itself stays light (D11.21). A dropped frame is traced `{claim: "late", reason}`. */
+  afterFrame(fn: () => void): void;
+  /** False from the first end of the press: the arena's own pointerup / pointercancel for it (a
+   * followTouch claim ignores the pointercancel), its node's touchend / touchcancel, a cancel, the
+   * orphan rule, or `end()`. The press stays CLAIMED after it: its touchmoves and touchend are
+   * still prevented and the belt stays armed. */
+  readonly live: boolean;
+  /** The recognizer's session has ended, whatever ended it (its cleanup calls this): drops a
+   * pending afterFrame. Idempotent. */
+  end(): void;
+  /** The claim lifted something (call it from afterFrame). A no-op once the claim is not live;
+   * the haptic tick at a lift (11.x, `caps.hapticLift`) is fired from here. */
+  lifted(): void;
+}
+
+/** One way a finger press can be taken; asked in the order given. Each returns the session's
+ * ABORT when it takes the press (the arena runs it on a second finger, a pinch or the slot), or
+ * null. */
+export interface TouchRecognizer {
+  /** Phase 11: "lift" | "menu" | "handle" | "swipe"; Phase 12 adds its own. */
+  name: string;
+  /** At LONG_PRESS_MS, the finger still within SLOP_PX of its start (a timer task, finger down). */
+  hold?(at: TouchPoint, claim: TouchClaim): (() => void) | null;
+  /** On the first move past SLOP_PX, before any claim. */
+  move?(from: TouchPoint, at: TouchPoint, claim: TouchClaim): (() => void) | null;
+  /** The press lifted unclaimed within SLOP_PX — a tap. true = consume it: its touchend is
+   * prevented, so NO compat mousedown / click follows (Phase 12.3's tap-to-extend). Phase 11
+   * registers none. */
+  tap?(at: TouchPoint): boolean;
+}
+
+export type CancelReason = "second-pointer" | "pinch" | "slot" | "escape";
+
+/** One record per arena decision (spike / dev builds: the recorder logs them). */
+export interface TouchTrace {
+  id: number;
+  claim: string;
+  reason?: string;
+  type?: string;
+  d?: number;
+}
+
+type Listener = [EventTarget, string, EventListener, AddEventListenerOptions];
+const PASSIVE: AddEventListenerOptions = { passive: true };
+const ACTIVE: AddEventListenerOptions = { passive: false };
+const CAPTURE_PASSIVE: AddEventListenerOptions = { capture: true, passive: true };
+
+const now = () => performance.now();
+const at = (e: { clientX: number; clientY: number }): TouchPoint => ({ x: e.clientX, y: e.clientY, t: now() });
+const dist = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y);
+
+function listen(list: Listener[], target: EventTarget, type: string, fn: EventListener, opts: AddEventListenerOptions) {
+  target.addEventListener(type, fn, opts);
+  list.push([target, type, fn, opts]);
+}
+function unlistenAll(list: Listener[]) {
+  for (const [target, type, fn, opts] of list.splice(0)) target.removeEventListener(type, fn, opts);
+}
+
+// ---- the trace -------------------------------------------------------------------------------
+const TRACE = caps.spikeHarness || import.meta.env.DEV;
+const traceSubs = new Set<(r: TouchTrace) => void>();
+function trace(r: TouchTrace) {
+  if (!TRACE) return;
+  for (const cb of [...traceSubs]) cb(r);
+}
+/** Spike / dev builds only: one record per arena decision. */
+export function onTouchTrace(cb: (r: TouchTrace) => void): () => void {
+  if (!TRACE) return () => {};
+  traceSubs.add(cb);
+  return () => {
+    traceSubs.delete(cb);
+  };
+}
+
+// ---- the press -------------------------------------------------------------------------------
+interface Follow {
+  h: { move(p: TouchPoint): void; end(p: TouchPoint): void; cancel(): void };
+  done: boolean;
+}
+
+interface Press {
+  pointerId: number;
+  host: Element;
+  recognizers: TouchRecognizer[];
+  start: TouchPoint;
+  last: TouchPoint;
+  /** Recent points, for a follower's velocity (the last 80 ms are what anyone reads). */
+  samples: TouchPoint[];
+  node: EventTarget | null;
+  timer: ReturnType<typeof setTimeout> | null;
+  safety: ReturnType<typeof setTimeout> | null;
+  /** Watching for a claim (false once it claimed, let go, was cancelled or lifted). */
+  watching: boolean;
+  /** The pointer stream ended (pointerup / pointercancel seen, or the press was cancelled). */
+  pointerDone: boolean;
+  claimed: boolean;
+  claimName: string | null;
+  claim: ClaimImpl | null;
+  /** The session's abort, from the recognizer that claimed. */
+  abort: (() => void) | null;
+  /** The arena's own slot entry (only when the recognizer's arm took none itself). */
+  releaseSlot: (() => void) | null;
+  follow: Follow | null;
+  /** A tap recognizer consumed the tap: the touchend is prevented. */
+  consumedTap: boolean;
+  /** The press's own pointermove / pointerup / pointercancel on window. */
+  pointerL: Listener[];
+  /** The second-finger and pinch cancels on window (kept past a followTouch's pointercancel). */
+  cancelL: Listener[];
+  /** The node's touchmove / touchend / touchcancel. */
+  nodeL: Listener[];
+  /** A followTouch session's Escape. */
+  keyL: Listener[];
+}
+
+/** Each claim's press (a follower's velocity is read after the press stopped being the live one). */
+const pressOf = new WeakMap<TouchClaim, Press>();
+
+class ClaimImpl implements TouchClaim {
+  pointerId: number;
+  source: PressSource;
+  node: EventTarget | null;
+  start: TouchPoint;
+  stamped: boolean;
+  private alive = true;
+  private ended = false;
+  /** What ended it, for a dropped frame's `late` trace. */
+  deadReason: string | null = null;
+  private press: Press;
+  constructor(press: Press) {
+    this.press = press;
+    this.pointerId = press.pointerId;
+    this.source = { pointerId: press.pointerId, touch: true, captureTo: press.host };
+    this.node = press.node;
+    this.start = press.start;
+    this.stamped = false;
+    pressOf.set(this, press);
+  }
+  get live() {
+    return this.alive;
+  }
+  get isEnded() {
+    return this.ended;
+  }
+  kill(reason: string) {
+    if (!this.alive) return;
+    this.alive = false;
+    this.deadReason = reason;
+  }
+  afterFrame(fn: () => void) {
+    requestAnimationFrame(() => {
+      if (this.alive) fn();
+      else trace({ id: this.pointerId, claim: "late", reason: this.deadReason ?? "ended" });
+    });
+  }
+  end() {
+    if (this.ended) return;
+    this.ended = true;
+    this.kill("end");
+    sessionEnded(this.press);
+  }
+  lifted() {
+    if (!this.alive) return;
+    // 11.x (`caps.hapticLift`): the haptic tick lands here.
+  }
+}
+
+/** The one live touch press (the arena watches one finger at a time). */
+let live: Press | null = null;
+/** A host's touchstart that came BEFORE its pointerdown (whichever comes second binds the node). */
+let pending: { target: EventTarget | null; t: number } | null = null;
+
+/** From a pointerdown handler (records and installs listeners only — rule 3). Touch only; a
+ * second watcher for the same pointerId appends its recognizers (capture-phase hosts first). */
+export function watchTouchPress(e: PointerEvent, host: Element, recognizers: TouchRecognizer[]): void {
+  if (!caps.touchGestures || e.pointerType !== "touch" || isPhantomPress(e)) return;
+  if (live && live.pointerId === e.pointerId && live.watching) {
+    const same = live;
+    same.recognizers.push(...recognizers);
+    if (same.timer === null && recognizers.some((r) => r.hold)) same.timer = setTimeout(() => onHold(same), LONG_PRESS_MS);
+    return;
+  }
+  if (live) cancelPress(live, "second-pointer");
+  const start = at(e);
+  const press: Press = {
+    pointerId: e.pointerId,
+    host,
+    recognizers: [...recognizers],
+    start,
+    last: start,
+    samples: [start],
+    node: null,
+    timer: null,
+    safety: null,
+    watching: true,
+    pointerDone: false,
+    claimed: false,
+    claimName: null,
+    claim: null,
+    abort: null,
+    releaseSlot: null,
+    follow: null,
+    consumedTap: false,
+    pointerL: [],
+    cancelL: [],
+    nodeL: [],
+    keyL: [],
+  };
+  live = press;
+  const mine = (ev: Event) => (ev as PointerEvent).pointerId === press.pointerId;
+  listen(press.pointerL, window, "pointermove", (ev) => mine(ev) && onMove(press, ev as PointerEvent), PASSIVE);
+  listen(press.pointerL, window, "pointerup", (ev) => mine(ev) && onUp(press, ev as PointerEvent), PASSIVE);
+  listen(press.pointerL, window, "pointercancel", (ev) => mine(ev) && onPointerCancel(press), PASSIVE);
+  // A second finger: any non-phantom pointerdown with another id (capture: before any host).
+  listen(
+    press.cancelL,
+    window,
+    "pointerdown",
+    (ev) => {
+      const p = ev as PointerEvent;
+      if (p.pointerId === press.pointerId || isPhantomPress(p)) return;
+      cancelPress(press, "second-pointer");
+    },
+    CAPTURE_PASSIVE,
+  );
+  listen(press.cancelL, window, "gesturestart", () => cancelPress(press, "pinch"), PASSIVE);
+  if (press.recognizers.some((r) => r.hold)) press.timer = setTimeout(() => onHold(press), LONG_PRESS_MS);
+  if (pending && now() - pending.t <= PENDING_MS) bindNode(press, pending.target);
+  pending = null;
+}
+
+/** A host's passive touchstart: binds the touch's node listeners (whichever of pointerdown and
+ * touchstart comes second does the binding — Playwright gives pointerdown first, iOS's order is
+ * read from the device). */
+export function noteTouchStart(e: TouchEvent): void {
+  if (live && live.watching && live.node === null && live.nodeL.length === 0) {
+    bindNode(live, e.target);
+    return;
+  }
+  pending = { target: e.target, t: now() };
+}
+
+function bindNode(press: Press, node: EventTarget | null) {
+  if (!node) return;
+  press.node = node;
+  if (press.claim) press.claim.node = node;
+  listen(
+    press.nodeL,
+    node,
+    "touchmove",
+    (ev) => {
+      const te = ev as TouchEvent;
+      if (press.claimed && te.cancelable) te.preventDefault();
+      const t = te.changedTouches?.[0];
+      // A follower hears each new position once, from whichever of the pointermove and the
+      // touchmove brings it (after iOS's pan took the pointer, only the touchmove does).
+      if (press.follow && !press.follow.done && t && (t.clientX !== press.last.x || t.clientY !== press.last.y)) {
+        const p = { x: t.clientX, y: t.clientY, t: now() };
+        press.last = p;
+        sample(press, p);
+        press.follow.h.move(p);
+      }
+    },
+    ACTIVE,
+  );
+  listen(
+    press.nodeL,
+    node,
+    "touchend",
+    (ev) => {
+      const te = ev as TouchEvent;
+      if ((press.claimed || press.consumedTap) && te.cancelable) te.preventDefault();
+      touchEnded(press, "touchend");
+    },
+    ACTIVE,
+  );
+  listen(press.nodeL, node, "touchcancel", () => touchEnded(press, "touchcancel"), PASSIVE);
+}
+
+function sample(press: Press, p: TouchPoint) {
+  press.samples.push(p);
+  while (press.samples.length > 2 && p.t - press.samples[0].t > 200) press.samples.shift();
+}
+
+function onMove(press: Press, e: PointerEvent) {
+  const p = at(e);
+  const moved = p.x !== press.last.x || p.y !== press.last.y;
+  press.last = p;
+  sample(press, p);
+  if (press.claimed) {
+    beltFollow(press, p);
+    if (press.follow && !press.follow.done && moved) press.follow.h.move(p);
+    return;
+  }
+  if (!press.watching || dist(press.start, p) <= SLOP_PX) return;
+  clearHold(press);
+  for (const r of press.recognizers) {
+    if (!r.move) continue;
+    if (tryClaim(press, r, (c) => r.move!(press.start, p, c))) return;
+  }
+  letGo(press, "scroll");
+}
+
+function onHold(press: Press) {
+  press.timer = null;
+  if (live !== press || !press.watching || press.claimed) return;
+  // Where the finger is now, at the timer's own clock.
+  const here = { x: press.last.x, y: press.last.y, t: now() };
+  for (const r of press.recognizers) {
+    if (!r.hold) continue;
+    if (tryClaim(press, r, (c) => r.hold!(here, c))) return;
+  }
+}
+
+/** Ask one recognizer; a non-null answer is the claim. Kept light (D11.21): the claim flag, the
+ * session (the recognizer's arm, in this same task), the slot, the belt — nothing visible. */
+function tryClaim(press: Press, r: TouchRecognizer, ask: (c: ClaimImpl) => (() => void) | null): boolean {
+  const claim = new ClaimImpl(press);
+  const before = slotClaims();
+  // The claim flag FIRST (§4.1.2 step 5): the recognizer's arm already sees a claimed press.
+  press.claimed = true;
+  press.claimName = r.name;
+  const abort = ask(claim);
+  if (!abort) {
+    press.claimed = false;
+    press.claimName = null;
+    return false;
+  }
+  press.watching = false;
+  press.claim = claim;
+  press.abort = abort;
+  clearHold(press);
+  // The recognizer's arm took the one live-press slot itself (a gesture's own arm does); a
+  // recognizer that arms no gesture (the menu, a follower) gets the arena's entry.
+  if (slotClaims() === before) press.releaseSlot = claimLivePress(() => cancelPress(press, "slot"));
+  armBelt(press);
+  trace({ id: press.pointerId, claim: r.name });
+  return true;
+}
+
+function onUp(press: Press, e: PointerEvent) {
+  const p = at(e);
+  press.last = p;
+  press.pointerDone = true;
+  // The ARENA's pointerup listener was registered at the pointerdown and a claimed session's
+  // at the claim, so this runs first: nothing here may assume the session has ended.
+  if (press.claimed) {
+    press.claim!.kill("pointerup");
+    beltCountdown(press);
+    if (press.follow && !press.follow.done) {
+      endFollow(press, p);
+      return;
+    }
+    // The finger is up: no second finger or pinch can cancel it any more.
+    unlistenAll(press.pointerL);
+    unlistenAll(press.cancelL);
+    if (live === press) live = null;
+    endClaimSoon(press);
+    startSafety(press);
+    return;
+  }
+  clearHold(press);
+  press.watching = false;
+  unlistenAll(press.pointerL);
+  unlistenAll(press.cancelL);
+  if (dist(press.start, p) <= SLOP_PX) {
+    for (const r of press.recognizers) {
+      if (r.tap?.(p)) {
+        press.consumedTap = true;
+        break;
+      }
+    }
+    trace({ id: press.pointerId, claim: "tap", reason: press.consumedTap ? "consumed" : undefined });
+  }
+  if (live === press) live = null;
+  startSafety(press);
+}
+
+function onPointerCancel(press: Press) {
+  press.pointerDone = true;
+  if (press.claimed) {
+    if (press.follow && !press.follow.done) {
+      // A follower follows its TOUCH events past iOS's pan (D11.12): only the press's own
+      // pointer listeners go; the second-finger and pinch cancels stay to its end.
+      unlistenAll(press.pointerL);
+      return;
+    }
+    press.claim!.kill("pointercancel");
+    unlistenAll(press.pointerL);
+    unlistenAll(press.cancelL);
+    if (live === press) live = null;
+    endClaimSoon(press);
+    startSafety(press);
+    return;
+  }
+  letGo(press, "scroll");
+}
+
+/** The pointer stream of a claimed press ended: its session (a trackPress on the same pointer)
+ * ended in this same dispatch. A recognizer with no session of its own (the menu) is over now
+ * too, so its claim is ended in the next task — releasing the arena's slot entry. */
+function endClaimSoon(press: Press) {
+  setTimeout(() => {
+    if (press.claim && !press.claim.isEnded) press.claim.end();
+  }, 0);
+}
+
+/** Unclaimed: iOS keeps the press (a pan); nothing was prevented. The node listeners stay to
+ * its touchend (or the safety timer), where they only listen. */
+function letGo(press: Press, why: "scroll" | "orphan") {
+  clearHold(press);
+  press.watching = false;
+  press.pointerDone = true;
+  unlistenAll(press.pointerL);
+  unlistenAll(press.cancelL);
+  if (live === press) live = null;
+  if (why === "scroll") trace({ id: press.pointerId, claim: "scroll" });
+  startSafety(press);
+}
+
+/** A cancel (second finger, pinch, the slot, Escape): a live candidate is dropped, a live claim
+ * aborted. A claimed press stays claimed — its touchmoves and touchend are still prevented. */
+function cancelPress(press: Press, reason: CancelReason) {
+  if (live !== press && !press.claimed) return;
+  if (press.claimed && press.claim!.isEnded) {
+    // Its session is over already: only the window's listeners are left to go.
+    unlistenAll(press.pointerL);
+    unlistenAll(press.cancelL);
+    if (live === press) live = null;
+    return;
+  }
+  trace({ id: press.pointerId, claim: "cancel", reason });
+  clearHold(press);
+  press.watching = false;
+  press.pointerDone = true;
+  unlistenAll(press.pointerL);
+  unlistenAll(press.cancelL);
+  if (live === press) live = null;
+  if (press.claimed) {
+    press.claim!.kill(reason);
+    if (press.follow && !press.follow.done) {
+      press.follow.done = true;
+      unlistenAll(press.keyL);
+      press.follow.h.cancel();
+      press.claim!.end();
+    } else {
+      press.abort?.();
+      if (!press.claim!.isEnded) press.claim!.end();
+    }
+  }
+  startSafety(press);
+}
+
+/** The node's touchend / touchcancel: the touch is over. After its pointerup on iOS (so the
+ * touchend prevention above still ran); a touch event still reaches a node that has left the
+ * document, where a pointer event reaches no window listener — so this is also where a press
+ * whose pointer stream was lost with its node is found (the ORPHAN rule, below). */
+function touchEnded(press: Press, type: "touchend" | "touchcancel") {
+  beltCountdown(press);
+  if (press.follow && !press.follow.done) {
+    if (type === "touchend") endFollow(press, press.last);
+    else {
+      press.follow.done = true;
+      press.claim!.kill("touchcancel");
+      press.pointerDone = true;
+      unlistenAll(press.keyL);
+      unlistenAll(press.pointerL);
+      unlistenAll(press.cancelL);
+      if (live === press) live = null;
+      trace({ id: press.pointerId, claim: "cancel", reason: "touchcancel" });
+      press.follow.h.cancel();
+      press.claim!.end();
+    }
+  } else if (press.claim) {
+    press.claim.kill(type);
+  }
+  unlistenAll(press.nodeL);
+  clearSafety(press);
+  // The orphan rule (D11.4): a claimed session still live once its node's touch ended has lost
+  // its pointer stream — abort it in the next task (a pointerup that comes second still ends it
+  // normally first). An UNCLAIMED press in the same state is let go the same way, so its hold
+  // timer can never claim a press that has lifted.
+  setTimeout(() => {
+    if (press.claimed) {
+      // Its pointer stream was seen to end (or the session already ended): not an orphan.
+      if (press.claim!.isEnded || press.pointerDone) return;
+      trace({ id: press.pointerId, claim: "orphan" });
+      press.pointerDone = true;
+      unlistenAll(press.pointerL);
+      unlistenAll(press.cancelL);
+      if (live === press) live = null;
+      press.abort?.();
+      if (!press.claim!.isEnded) press.claim!.end();
+      return;
+    }
+    if (!press.pointerDone) {
+      trace({ id: press.pointerId, claim: "orphan", reason: "unclaimed" });
+      letGo(press, "orphan");
+      unlistenAll(press.nodeL);
+      clearSafety(press);
+    }
+  }, 0);
+}
+
+/** The recognizer's session ended (its cleanup called `claim.end()`). */
+function sessionEnded(press: Press) {
+  press.releaseSlot?.();
+  press.releaseSlot = null;
+  if (press.pointerDone) {
+    unlistenAll(press.pointerL);
+    unlistenAll(press.cancelL);
+    if (live === press) live = null;
+  }
+}
+
+function clearHold(press: Press) {
+  if (press.timer !== null) clearTimeout(press.timer);
+  press.timer = null;
+}
+function startSafety(press: Press) {
+  // No node bound: no touchend will tell the belt the finger lifted, so its window starts now
+  // (else a claim cancelled before its lift would leave the belt armed for the next mouse press).
+  if (press.nodeL.length === 0) beltCountdown(press);
+  if (press.safety !== null || press.nodeL.length === 0) return;
+  press.safety = setTimeout(() => {
+    press.safety = null;
+    unlistenAll(press.nodeL);
+    beltCountdown(press);
+  }, SAFETY_MS);
+}
+function clearSafety(press: Press) {
+  if (press.safety !== null) clearTimeout(press.safety);
+  press.safety = null;
+}
+
+// ---- following a claimed press by its touch events (the swipe) -------------------------------
+/** A claimed press followed by its TOUCH events (the swipe): positions from the window
+ * pointermove and the node's touchmove, the end at the node's touchend (or the pointerup,
+ * whichever comes first); a pointercancel is ignored; touchcancel, a second finger, a pinch, the
+ * slot or Escape cancel — after a pointercancel too: the arena then removes only the press's own
+ * pointermove / pointerup / pointercancel and keeps its second-finger and pinch listeners. Returns
+ * the session's abort. */
+export function followTouch(claim: TouchClaim, h: Follow["h"]): () => void {
+  const press = pressOf.get(claim);
+  if (!press || press !== live) return () => {};
+  const follow: Follow = { h, done: false };
+  press.follow = follow;
+  listen(
+    press.keyL,
+    window,
+    "keydown",
+    (ev) => {
+      if ((ev as KeyboardEvent).key === "Escape") cancelPress(press, "escape");
+    },
+    { capture: true },
+  );
+  return () => {
+    if (follow.done) return;
+    follow.done = true;
+    press.claim?.kill("abort");
+    unlistenAll(press.keyL);
+    h.cancel();
+    press.claim?.end();
+  };
+}
+
+function endFollow(press: Press, p: TouchPoint) {
+  const f = press.follow!;
+  f.done = true;
+  press.claim!.kill("touchend");
+  unlistenAll(press.keyL);
+  unlistenAll(press.pointerL);
+  unlistenAll(press.cancelL);
+  if (live === press) live = null;
+  f.h.end(p);
+  press.claim!.end();
+}
+
+/** A claimed follower's velocity over its last 80 ms (px/ms, rightward positive). */
+export function followVelocity(claim: TouchClaim): number {
+  const s = pressOf.get(claim)?.samples ?? [];
+  if (s.length < 2) return 0;
+  const last = s[s.length - 1];
+  const first = s.find((p) => last.t - p.t <= 80) ?? s[0];
+  return last.t > first.t ? (last.x - first.x) / (last.t - first.t) : 0;
+}
+
+// ---- the hosts, the tap regions ------------------------------------------------------------
+/** Installs the up-front guards on a stable host (mobile, once per mount): a passive touchstart →
+ * noteTouchStart, and a NON-passive touchmove that prevents while a claim is live (a node binding
+ * that missed). Returns the remover. */
+export function installTouchHost(host: HTMLElement): () => void {
+  if (!caps.touchGestures) return () => {};
+  const onStart = (e: Event) => noteTouchStart(e as TouchEvent);
+  const onMoveGuard = (e: Event) => {
+    if (live?.claimed && e.cancelable) e.preventDefault();
+  };
+  host.addEventListener("touchstart", onStart, PASSIVE);
+  host.addEventListener("touchmove", onMoveGuard, ACTIVE);
+  return () => {
+    host.removeEventListener("touchstart", onStart, PASSIVE);
+    host.removeEventListener("touchmove", onMoveGuard, ACTIVE);
+  };
+}
+
+const NOOP = () => {};
+/** A ref callback that makes an element a tap responder of its own (D11.20): a no-op `mouseover`
+ * listener (MouseMoveRelated qualifies a node for iOS's `nodeWillRespondToMouseEvents`, and the
+ * content-change observer's actionable test reads only MouseClickRelated, so the region never
+ * becomes "actionable"), so iOS's tap approximation never re-aims a tap in it onto a neighbour's
+ * button. `undefined` on the desktop: React attaches nothing. */
+export const tapRegionRef: ((el: HTMLElement | null) => void | (() => void)) | undefined = caps.touchGestures
+  ? (el) => {
+      if (!el) return;
+      el.addEventListener("mouseover", NOOP);
+      return () => el.removeEventListener("mouseover", NOOP);
+    }
+  : undefined;
+
+/** The live touch press, for the spike's F10 and Phase 12's recognizers: its pointer, the
+ * recognizer that claimed it (null before a claim) and whether it is claimed. */
+export function liveTouch(): { pointerId: number; name: string | null; claimed: boolean } | null {
+  if (!live) return null;
+  return { pointerId: live.pointerId, name: live.claimName, claimed: live.claimed };
+}
+
+export function cancelLiveTouch(reason: CancelReason): void {
+  if (live) cancelPress(live, reason);
+}
+
+// ---- the compat belt ---------------------------------------------------------------------------
+interface Belt {
+  owner: Press;
+  x: number;
+  y: number;
+  until: number | null;
+  eaten: Set<string>;
+}
+let belt: Belt | null = null;
+let beltInstalled = false;
+
+function armBelt(press: Press) {
+  belt = { owner: press, x: press.last.x, y: press.last.y, until: null, eaten: new Set() };
+}
+function beltFollow(press: Press, p: TouchPoint) {
+  if (belt?.owner === press) [belt.x, belt.y] = [p.x, p.y];
+}
+function beltCountdown(press: Press) {
+  if (belt?.owner === press && belt.until === null) belt.until = now() + BELT_MS;
+}
+
+/** The compat belt, installed ONCE from main.tsx right after installPlatformWatches(), before
+ * React mounts (D11.18) — so its window CAPTURE listeners run before every other one: the menu's
+ * dismissal, `watchPending`, MenuHost's and `clearSelectionOnOutsidePress`, all registered at a
+ * mount or later. Armed by a claim at the touch's last point; while armed, the first compat
+ * `mousedown`, `mouseup` and `click` within BELT_PX of it are prevented and stopped (each at most
+ * once) and traced — compat MOUSE events, never pointer events. It disarms BELT_MS after the
+ * claimed press's pointerup (or its touch's end), or at once at any touch or pen pointerdown —
+ * a new press is never eaten (a quick tap on the long-press menu's first item, within 32 px of
+ * the press point, must reach the item). `touchend.preventDefault` is the primary suppression;
+ * the belt covers an iOS that clicks anyway. */
+export function installCompatBelt(): void {
+  if (!caps.touchGestures || beltInstalled || typeof window === "undefined") return;
+  beltInstalled = true;
+  const eat = (e: Event) => {
+    if (!belt) return;
+    if (belt.until !== null && now() > belt.until) {
+      belt = null;
+      return;
+    }
+    const m = e as MouseEvent;
+    if (belt.eaten.has(e.type)) return;
+    const d = Math.hypot(m.clientX - belt.x, m.clientY - belt.y);
+    if (d > BELT_PX) return;
+    belt.eaten.add(e.type);
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    trace({ id: belt.owner.pointerId, claim: "belt", type: e.type, d: Math.round(d * 10) / 10 });
+  };
+  for (const type of ["mousedown", "mouseup", "click"]) window.addEventListener(type, eat, { capture: true, passive: false });
+  window.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (e.pointerType === "touch" || e.pointerType === "pen") belt = null;
+    },
+    CAPTURE_PASSIVE,
+  );
+}
+
+// Module-level state must never be split across HMR generations — decline hot updates.
+if (import.meta.hot) {
+  import.meta.hot.accept(() => import.meta.hot?.invalidate());
+}

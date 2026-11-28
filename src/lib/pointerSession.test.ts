@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { PressMark, trackPress, type PressHandlers, type PressSource } from "./pointerSession";
+import { claimLivePress, PressMark, trackPress, type PressHandlers, type PressSource } from "./pointerSession";
 
 /** What a press's handlers were called with, in order. */
 function recorder() {
@@ -15,7 +17,7 @@ function recorder() {
 
 const fire = (type: string, init: PointerEventInit = {}) =>
   window.dispatchEvent(
-    type.startsWith("pointer")
+    type.startsWith("pointer") || type === "lostpointercapture"
       ? new PointerEvent(type, { bubbles: true, ...init })
       : new MouseEvent(type, { bubbles: true, ...init }),
   );
@@ -248,6 +250,105 @@ describe("trackPress, a pointer source", () => {
   });
 });
 
+/** A capture host whose setPointerCapture SUCCEEDS (happy-dom's synthetic pointers would not,
+ * as qa's do not), recording what it was asked. */
+function capturingHost() {
+  const el = document.createElement("div");
+  const held = new Set<number>();
+  el.setPointerCapture = (id: number) => void held.add(id);
+  el.releasePointerCapture = (id: number) => void held.delete(id);
+  el.hasPointerCapture = (id: number) => held.has(id);
+  return Object.assign(el, { held });
+}
+
+describe("trackPress, a TOUCH source (Phase 11)", () => {
+  it("has no compat-mouseup backstop: another finger's tap (a mouseup with no pointerId) never ends it", () => {
+    const { calls, h } = recorder();
+    ends.push(trackPress({ pointerId: 7, touch: true }, h));
+    fire("mouseup", { button: 0, buttons: 0 });
+    fire("pointermove", { pointerId: 7, clientX: 4, button: -1, buttons: 1 });
+    expect(calls).toEqual(["move:pointermove:4"]);
+    fire("pointerup", { pointerId: 7, buttons: 0 });
+    expect(calls).toEqual(["move:pointermove:4", "up:pointerup"]);
+  });
+
+  it("captures to its host at the start, and losing that capture while live is a cancel", () => {
+    const host = capturingHost();
+    const { calls, h } = recorder();
+    ends.push(trackPress({ pointerId: 7, touch: true, captureTo: host }, h));
+    expect([...host.held]).toEqual([7]);
+    fire("lostpointercapture", { pointerId: 8 });
+    expect(calls).toEqual([]);
+    fire("lostpointercapture", { pointerId: 7 });
+    expect(calls).toEqual(["cancel"]);
+  });
+
+  it("…but after its pointerup a lostpointercapture is never heard", () => {
+    const host = capturingHost();
+    const { calls, h } = recorder();
+    ends.push(trackPress({ pointerId: 7, touch: true, captureTo: host }, h));
+    fire("pointerup", { pointerId: 7, buttons: 0 });
+    fire("lostpointercapture", { pointerId: 7 });
+    expect(calls).toEqual(["up:pointerup"]);
+  });
+
+  it("a capture that throws (a synthetic pointer) leaves the session on window listeners alone — and a lostpointercapture then cancels NOTHING", () => {
+    const host = document.createElement("div");
+    host.setPointerCapture = () => {
+      throw new DOMException("no such pointer", "NotFoundError");
+    };
+    const { calls, h } = recorder();
+    ends.push(trackPress({ pointerId: 7, touch: true, captureTo: host }, h));
+    fire("lostpointercapture", { pointerId: 7 });
+    fire("pointermove", { pointerId: 7, clientX: 9, button: -1, buttons: 1 });
+    fire("pointerup", { pointerId: 7, buttons: 0 });
+    expect(calls).toEqual(["move:pointermove:9", "up:pointerup"]);
+  });
+
+  it("an end() while the finger is still down gives the capture back", () => {
+    const host = capturingHost();
+    const end = trackPress({ pointerId: 7, touch: true, captureTo: host }, recorder().h);
+    end();
+    expect([...host.held]).toEqual([]);
+  });
+
+  it("a MOUSE pointer source is unchanged: no capture, the backstop kept", () => {
+    const { calls, h } = recorder();
+    ends.push(trackPress({ pointerId: 1 }, h));
+    fire("mouseup", { button: 0, buttons: 0 });
+    expect(calls).toEqual(["up:mouseup"]);
+  });
+});
+
+describe("the one live press (claimLivePress)", () => {
+  it("arming B aborts A once; A's late release does not free B's slot", () => {
+    const log: string[] = [];
+    const a = () => log.push("abort A");
+    const b = () => log.push("abort B");
+    const releaseA = claimLivePress(a);
+    claimLivePress(b);
+    expect(log).toEqual(["abort A"]);
+    releaseA(); // A's session ends late
+    claimLivePress(() => log.push("abort C"));
+    expect(log).toEqual(["abort A", "abort B"]); // B still held the slot, so C aborted it
+  });
+
+  it("a released slot aborts nothing at the next arm", () => {
+    const log: string[] = [];
+    const release = claimLivePress(() => log.push("abort A"));
+    release();
+    release();
+    claimLivePress(() => log.push("abort B"));
+    expect(log).toEqual([]);
+  });
+
+  it("pointerSession.ts declines HMR now that it holds the slot", () => {
+    const src = readFileSync(join(__dirname, "pointerSession.ts"), "utf8");
+    expect(src.trimEnd().endsWith("if (import.meta.hot) {\n  import.meta.hot.accept(() => import.meta.hot?.invalidate());\n}")).toBe(true);
+    expect(src).not.toMatch(/needs no HMR footer/);
+  });
+});
+
 describe("trackPress leaves no listener behind", () => {
   /** Every listener `trackPress` puts on `window`, by type AND capture flag, minus every one
    * it takes off — matched by the SAME function, so a removal that names a different handler,
@@ -289,6 +390,11 @@ describe("trackPress leaves no listener behind", () => {
     ["a pointer press ended by end()", { pointerId: 1 }, () => {}],
     ["a compat press ended by its mouseup", "mouse", () => fire("mouseup")],
     ["a compat press ended by end()", "mouse", () => {}],
+    ["a touch press ended by its pointerup", { pointerId: 7, touch: true }, () => fire("pointerup", { pointerId: 7 })],
+    ["a touch press ended by a pointercancel", { pointerId: 7, touch: true }, () => fire("pointercancel", { pointerId: 7 })],
+    ["a captured touch press ended by its pointerup", { pointerId: 7, touch: true, captureTo: capturingHost() }, () => fire("pointerup", { pointerId: 7 })],
+    ["a captured touch press ended by losing its capture", { pointerId: 7, touch: true, captureTo: capturingHost() }, () => fire("lostpointercapture", { pointerId: 7 })],
+    ["a captured touch press ended by end()", { pointerId: 7, touch: true, captureTo: capturingHost() }, () => {}],
   ];
   for (const [name, source, finish] of endings) {
     it(`${name}: every listener it added is gone`, () => {
@@ -322,6 +428,22 @@ describe("trackPress, a compat (mouse) source", () => {
 });
 
 describe("PressMark", () => {
+  it("clear() forgets a mark; clear(token) only its own — a newer set on the same node survives it", () => {
+    const grip = document.createElement("div");
+    const m = new PressMark();
+    m.set({ target: grip });
+    m.clear();
+    expect(m.take({ target: grip })).toBe(false);
+    const old = m.set({ target: grip });
+    const newer = m.set({ target: grip });
+    expect(newer).not.toBe(old);
+    m.clear(old);
+    expect(m.take({ target: grip })).toBe(true);
+    const t = m.set({ target: grip });
+    m.clear(t);
+    expect(m.take({ target: grip })).toBe(false);
+  });
+
   it("says the compat mousedown of the press its pointerdown armed is that same press, once", () => {
     const glyph = document.createElement("span");
     const m = new PressMark();

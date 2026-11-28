@@ -20,6 +20,7 @@ import { MATRIX, type MatrixRow } from "./matrix";
 import { bridgedVia, isNativePinchPayload } from "../lib/nativeInput";
 import { onNativePinch } from "../lib/api";
 import { caps } from "../lib/platform";
+import { onTouchTrace } from "../lib/touchPress";
 
 /** Modifier+code signature: the identity a key has whatever layout or Option rewrite
  * does to `e.key` (⌥⇧F types "Ï" on a Mac). */
@@ -421,6 +422,11 @@ export function installRecorder() {
   on("touchend", (e) => {
     setTimeout(() => spikeLog("touchend-done", { prevented: e.defaultPrevented, touches: e.touches.length }), 0);
   });
+  // Phase 11: one `touch` record per decision of the touch arena (a claim and by whom, a tap, a
+  // scroll, a cancel and why, what the compat belt ate, an orphan, a claim whose press ended
+  // before its frame). The trace's own `type` (the event the belt ate) is logged as `event`: a
+  // record's `type` is its kind.
+  cleanups.push(onTouchTrace((r) => spikeLog("touch", { id: r.id, claim: r.claim, reason: r.reason, event: r.type, d: r.d })));
   // Phase 11: the moves themselves, at most one record per 50 ms per pointer kind — a finger's
   // (did the simulator's finger move reach the page, and where was it when iOS took it) and the
   // mouse's (the folio group counts the stray hover moves iOS may send after a finger tap).

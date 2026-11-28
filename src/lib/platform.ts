@@ -95,6 +95,10 @@ export const caps: Readonly<{
    * instead of `execCommand("undo")`: on iOS WebKit's undo is UIKit's undo manager, which the
    * page's bridge turns back into a ⌘Z — an endless loop (Phase 3.3). */
   nameFieldHistory: boolean;
+  /** A finger press is the touch arena's (`lib/touchPress.ts`, Phase 11): its recognizers (the
+   * long-press menu, the glyph lift, the edge swipe, the pane's handle), the compat belt, the
+   * tap-region responders, the grip's touch arm, a pan cancelling an animation. */
+  touchGestures: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -117,6 +121,7 @@ export const caps: Readonly<{
   editCommandClaims: mobile,
   modifiedDeleteClaims: mobile,
   nameFieldHistory: mobile,
+  touchGestures: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

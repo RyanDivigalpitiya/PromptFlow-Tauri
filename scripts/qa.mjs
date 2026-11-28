@@ -9161,7 +9161,7 @@ const touch = await (async () => {
   const checks = [];
   const log = {};
   const { xp, fq } = gesture.pages;
-  const { newPage: deskPage, WIN, PANE_NODES, touchDrag, rowIn, glyphIn, centre, callCount, drilledIn } = gesture.helpers;
+  const { WIN, touchDrag, rowIn, glyphIn, centre, callCount, drilledIn, ghosts } = gesture.helpers;
 
   /** Every touch page's init: section 16's pointerdown record; a RESPONDER registry (every element
    * given a click / mousedown / mouseup / mouseover / mousemove / mouseout listener — what makes a
@@ -9250,10 +9250,12 @@ const touch = await (async () => {
 
   /** `D`'s init (TD4): every listener the page adds, by target, type and phase, minus every one it
    * takes off (matched on the same function and phase, as the DOM matches a removal). A `once`
-   * listener removes itself unseen, so it is not kept. */
+   * listener removes itself unseen, so it is not kept. Each entry also keeps whether it asked to be
+   * passive and its function, whose source names its owner (TD4's identity read). */
   const LISTENER_INIT = () => {
     const live = [];
     const cap = (o) => (typeof o === "boolean" ? o : !!o?.capture);
+    const passive = (o) => typeof o === "object" && o?.passive === true;
     const add0 = EventTarget.prototype.addEventListener;
     const rem0 = EventTarget.prototype.removeEventListener;
     // `fingerHold`'s pointer counter, registered BEFORE the registry wraps addEventListener: the
@@ -9263,7 +9265,7 @@ const touch = await (async () => {
     for (const t of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) add0.call(window, t, () => (window.__PF_QA_PCOUNT += 1), true);
     EventTarget.prototype.addEventListener = function (type, fn, o) {
       const c = cap(o);
-      if (fn && !(typeof o === "object" && o?.once) && !live.some((l) => l.target === this && l.type === type && l.fn === fn && l.capture === c)) live.push({ target: this, type, fn, capture: c });
+      if (fn && !(typeof o === "object" && o?.once) && !live.some((l) => l.target === this && l.type === type && l.fn === fn && l.capture === c)) live.push({ target: this, type, fn, capture: c, passive: passive(o) });
       return add0.call(this, type, fn, o);
     };
     EventTarget.prototype.removeEventListener = function (type, fn, o) {
@@ -9606,24 +9608,60 @@ const touch = await (async () => {
   checks.push(["touch TD3: on the desktop page a rightward finger swipe from the outline's leading edge, drilled in, changes nothing (drill n1 before and after)", td3Before === "n1" && td3After === "n1" && !(await drilledIn(xp))]);
 
   // TD4 — the desktop page gains no touch listener, no lostpointercapture listener and no
-  // mouseover listener on a row, an add-child row, the bottom add or the pane (or inside them),
-  // and its window keeps exactly the mousedown / mouseup / click / pointerdown listeners it had
-  // before Phase 11 — after load, after a mouse glyph drag, and after a 600 ms finger hold. The
-  // baseline below was recorded on the tree Phase 11 started from (5c3be81), by this same read.
-  // Recorded by this read on the Phase 11 harness commit (no product change since 5c3be81).
+  // mouseover listener — on a row, an add-child row, the bottom add or the pane (or inside them),
+  // and nowhere else on the page either: every listener of those kinds the page holds (by target,
+  // type, phase and passive) is exactly the committed set below, recorded by this same read on the
+  // tree Phase 11 started from (C1, 24b9186: no product change since 5c3be81) and identical after
+  // load, the drag and the hold. That set is React's root container's own and, on the outline's
+  // scroller (the touch arena's host on mobile), @tanstack/virtual-core's passive touchstart and
+  // touchend — its iOS scroll deferral (`Virtualizer._willUpdate`, 3.17.4), there since long
+  // before Phase 11 — which the read also checks BY IDENTITY: each scroller listener of those kinds
+  // is virtual-core's (its source reads `_iosTouching`). Playwright's own injected hit-target
+  // interceptor (window capture touchstart / touchend / touchcancel, its source reads
+  // `_hitTargetInterceptor`) is the harness, not the page, and is left out by the same identity
+  // read. Its window keeps exactly the mousedown / mouseup / click / pointerdown listeners it had
+  // before Phase 11. All three read after load, after a mouse glyph drag, and after a 600 ms
+  // finger hold.
   const TD4_WINDOW_BASELINE = { "click (capture)": 1, "mousedown (capture)": 2, "mouseup (capture)": 1, "pointerdown (capture)": 1 };
+  const TD4_PAGE_BASELINE = {
+    "div#root lostpointercapture": 1,
+    "div#root lostpointercapture (capture)": 1,
+    "div#root mouseover": 1,
+    "div#root mouseover (capture)": 1,
+    "div#root touchcancel": 1,
+    "div#root touchcancel (capture)": 1,
+    "div#root touchend": 1,
+    "div#root touchend (capture)": 1,
+    "div#root touchmove (capture) (passive)": 1,
+    "div#root touchmove (passive)": 1,
+    "div#root touchstart (capture) (passive)": 1,
+    "div#root touchstart (passive)": 1,
+    "div.outline-scroll touchend (passive)": 1,
+    "div.outline-scroll touchstart (passive)": 1,
+  };
   const td4Read = () =>
     D.evaluate(() => {
       const L = window.__PF_QA_LISTENERS();
       const BAD = new Set(["touchstart", "touchmove", "touchend", "touchcancel", "lostpointercapture", "mouseover"]);
       const elementHits = L.filter((l) => l.target instanceof Element && BAD.has(l.type) && l.target.closest(".node-row, .bottom-add, .focus-pane")).map((l) => `${l.type}@${l.target.className}`);
+      const where = (t) =>
+        t === window ? "window" : t === document ? "document" : t instanceof Element ? `${t.localName}${t.id ? `#${t.id}` : ""}${t.classList[0] ? `.${t.classList[0]}` : ""}` : (t?.constructor?.name ?? "?");
+      const page = {};
+      const harness = (l) => String(l.fn).includes("_hitTargetInterceptor");
+      for (const l of L) {
+        if (!BAD.has(l.type) || harness(l)) continue;
+        const k = `${where(l.target)} ${l.type}${l.capture ? " (capture)" : ""}${l.passive ? " (passive)" : ""}`;
+        page[k] = (page[k] ?? 0) + 1;
+      }
+      const scrollerOwners = L.filter((l) => BAD.has(l.type) && l.target instanceof Element && l.target.matches(".outline-scroll")).map((l) => `${l.type}:${String(l.fn).includes("_iosTouching") ? "virtual-core" : "other"}`).sort();
       const win = {};
       for (const l of L) {
         if (l.target !== window || !["mousedown", "mouseup", "click", "pointerdown"].includes(l.type)) continue;
         const k = `${l.type}${l.capture ? " (capture)" : ""}`;
         win[k] = (win[k] ?? 0) + 1;
       }
-      return { elementHits, win: Object.fromEntries(Object.entries(win).sort(([a], [c]) => (a < c ? -1 : 1))) };
+      const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [c]) => (a < c ? -1 : 1)));
+      return { elementHits, page: sorted(page), scrollerOwners, win: sorted(win) };
     });
   const td4Load = await td4Read();
   const dTail = await centre(D.locator(".node-row", { hasText: "Prompt drafts" }).first().locator(".glyph-slot").first());
@@ -9641,9 +9679,10 @@ const touch = await (async () => {
   await D.waitForTimeout(150);
   const td4Hold = await td4Read();
   log.td4 = { td4Load, td4Drag, td4Hold };
-  const td4WinOk = (r) => JSON.stringify(r.win) === JSON.stringify(TD4_WINDOW_BASELINE);
+  const td4Same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   checks.push(["touch TD4: the desktop page adds no touch, lostpointercapture or mouseover listener on a row, an add-child row, the bottom add or the pane (or inside them) — after load, a mouse drag, a finger hold", [td4Load, td4Drag, td4Hold].every((r) => r.elementHits.length === 0)]);
-  checks.push(["touch TD4: …and its window's mousedown / mouseup / click / pointerdown listeners are exactly the pre-Phase-11 set (the baseline committed beside this check), at all three moments", [td4Load, td4Drag, td4Hold].every(td4WinOk)]);
+  checks.push(["touch TD4: …nor anywhere else on the page — its touch, lostpointercapture and mouseover listeners (target, phase, passive) are exactly the pre-Phase-11 set committed beside this check, and the outline's scroller holds only virtual-core's own touchstart and touchend (by identity), at all three moments", [td4Load, td4Drag, td4Hold].every((r) => td4Same(r.page, TD4_PAGE_BASELINE) && td4Same(r.scrollerOwners, ["touchend:virtual-core", "touchstart:virtual-core"]))]);
+  checks.push(["touch TD4: …and its window's mousedown / mouseup / click / pointerdown listeners are exactly the pre-Phase-11 set (the baseline committed beside this check), at all three moments", [td4Load, td4Drag, td4Hold].every((r) => td4Same(r.win, TD4_WINDOW_BASELINE))]);
 
   // T13 (the desktop half) — static row text keeps its selectable text on the desktop page.
   const t13D = await D.evaluate(() => getComputedStyle(document.querySelector(".node-text-static")).webkitUserSelect);
@@ -9748,6 +9787,37 @@ const touch = await (async () => {
   const t45Fp = { unstamped: await unstamp(fp), ...(await t45(fp)) };
   const t45Xp = await t45(xp);
   checks.push(["touch T45: a click 8 px right of the focused row's ⋯ focuses that row at its end and opens no menu, on the folio's trackpad as on the Mac", t45Fp.unstamped && t45Fp.row && t45Fp.atEnd && !t45Fp.menu && t45Fp.menus === 0 && t45Xp.row && t45Xp.atEnd && t45Xp.menus === 0]);
+  // ---- 11.0: the one live-press slot (C2) ------------------------------------------------------
+  // L2 — Phase 10's L1 shape ACROSS gestures, on the desktop page: a mouse glyph drag whose
+  // release is lost (a second `mouse.down()` while down gives no pointerdown), then that press on
+  // a pane handle, dragged to a NAMED gap — the top — and released. Arming the handle aborts the
+  // glyph's stale session (its ghost goes at once, it commits nothing): exactly one move_focus.
+  // Before the slot the glyph's session survived the handle's arm and committed a move_node_to at
+  // the release too.
+  await fq.keyboard.press("Escape");
+  await fq.mouse.move(1050, 700);
+  await fq.waitForTimeout(200);
+  n0 = await callCount(fq);
+  const l2Glyph = await centre(glyphIn(fq, "Outline row A"));
+  const l2Handle = await centre(fq.locator(".focus-row", { hasText: "Pinned three" }).locator(".focus-handle"));
+  const l2Top = (await fq.locator(".focus-row", { hasText: "Pinned one" }).boundingBox()).y + 2;
+  await fq.mouse.move(l2Glyph.x, l2Glyph.y);
+  await fq.mouse.down();
+  await fq.mouse.move(l2Glyph.x + 4, l2Glyph.y + 40, { steps: 6 });
+  await fq.waitForTimeout(60);
+  const l2Dragging = await ghosts(fq);
+  await fq.mouse.move(l2Handle.x, l2Handle.y, { steps: 6 });
+  await fq.mouse.down();
+  await fq.waitForTimeout(80);
+  const l2AtArm = await ghosts(fq);
+  await fq.mouse.move(l2Handle.x, l2Top, { steps: 6 });
+  await fq.waitForTimeout(60);
+  await fq.mouse.up();
+  await fq.waitForTimeout(250);
+  const l2 = { dragging: l2Dragging, atArm: l2AtArm, ghostAfter: await ghosts(fq), done: await doneSince21(fq, n0) };
+  checks.push(["touch L2: a mouse glyph drag whose release was lost, then that press on a pane handle — the glyph's session is aborted at the handle's arm (its ghost gone, no move_node_to), and exactly one move_focus names the top gap", l2.dragging === 1 && l2.atArm === 0 && l2.ghostAfter === 0 && l2.done.length === 1 && l2.done[0].cmd === "move_focus" && l2.done[0].args.node === "q3" && l2.done[0].args.after === null]);
+  log.l2 = l2;
+
   log.guards = { t6: { t6Fp, t6D, t6DFocused }, t23, t76, td1: { flags: td1.hold.flags, menus: td1.menus }, td2: td2.hold.flags, td3: { td3Before, td3After }, t13D, t14D, t43: { t43Fp, t43Xp }, t44: { t44Fp, t44Xp }, t45: { t45Fp, t45Xp } };
 
   return { checks, log, pages: { tp, fp, D }, helpers: { fingerHold, tap, restamp, unstamp, slow, cellOf, probe, iosTapTarget, doneSince21, haptics, callsSince } };

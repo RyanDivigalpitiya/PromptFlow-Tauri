@@ -38,6 +38,8 @@ import { useSelection } from "../state/selection";
 import { selectionMouseDown, selectionPointerDown } from "../state/selectionDrag";
 import { useSettings } from "../state/settings";
 import { useWindowState } from "../state/windowState";
+import { caps } from "../lib/platform";
+import { installTouchHost } from "../lib/touchPress";
 import { AddChildRow, NodeRow } from "./NodeRow";
 
 /** Drop marker + floating ghost while a drag is live. Only this component re-renders
@@ -133,6 +135,10 @@ export function OutlineView() {
     // Drop any live overlay/timer before the container goes away.
     return () => endAnimNow();
   }, []);
+  // The touch arena's up-front guards on the scroller (mobile only, Phase 11): a touchstart that
+  // binds a finger press's node, and a touchmove that prevents only while a claim is live. The
+  // desktop adds no listener.
+  useEffect(() => (caps.touchGestures && scrollRef.current ? installTouchHost(scrollRef.current) : undefined), []);
   const rowEstimate =
     OutlineLayout.lineHeight(fontSize) + OutlineLayout.rowVerticalPadding * 2;
 

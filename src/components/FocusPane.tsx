@@ -17,7 +17,7 @@ import {
 import { revealNode, setStage } from "../state/controller";
 import { focusMembers, useFocusPane } from "../state/focusPane";
 import { api } from "../lib/api";
-import { PressMark, trackPress, type PressSource } from "../lib/pointerSession";
+import { claimLivePress, PressMark, trackPress, type PressSource } from "../lib/pointerSession";
 import {
   mirror,
   nodeVersion,
@@ -352,6 +352,8 @@ export function FocusPane() {
     handlePress.current?.();
     const container = handle.closest(".focus-pane") as HTMLElement | null;
     if (!container) return;
+    // The one live-press slot (Phase 11.0): a live session of any other gesture is aborted.
+    const releaseSlot = claimLivePress(() => finish());
 
     // Nearest gap in [0, rows.length]: the insertion slot BEFORE removing the drag row.
     const gapAt = (clientY: number): number => {
@@ -377,6 +379,7 @@ export function FocusPane() {
       end();
       setMarkerTop(null);
       if (handlePress.current === finish) handlePress.current = null;
+      releaseSlot();
     };
     end = trackPress(src, {
       move: (ev) => setMarkerTop(markerFor(gapAt(ev.clientY))),
@@ -427,6 +430,7 @@ export function FocusPane() {
     gripPress.current?.();
     const shell = shellRef.current;
     if (!shell) return;
+    const releaseSlot = claimLivePress(() => abort());
     const startW = useWindowState.getState().focusSidebarWidth;
     const widthAt = (ev: MouseEvent) =>
       clampSidebarWidth(startW + (ev.clientX - startX));
@@ -436,6 +440,7 @@ export function FocusPane() {
       end();
       shell.classList.remove("resizing");
       if (gripPress.current === abort) gripPress.current = null;
+      releaseSlot();
     };
     const abort = () => {
       finish();
@@ -462,6 +467,7 @@ export function FocusPane() {
     gripPress.current?.();
     const shell = shellRef.current;
     if (!shell) return;
+    const releaseSlot = claimLivePress(() => abort());
     const pane = shell.querySelector<HTMLElement>(".focus-pane");
     const body = shell.closest<HTMLElement>(".app-body");
     const startH = shell.getBoundingClientRect().height;
@@ -511,6 +517,7 @@ export function FocusPane() {
       end();
       shell.classList.remove("resizing", "snapping");
       if (gripPress.current === abort) gripPress.current = null;
+      releaseSlot();
     };
     const abort = () => {
       finish();

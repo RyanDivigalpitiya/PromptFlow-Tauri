@@ -1,0 +1,713 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TouchClaim, TouchPoint, TouchRecognizer, TouchTrace } from "./touchPress";
+
+// The arena is mobile-only (`caps.touchGestures`); vitest is the desktop, so the platform module
+// answers that one capability as a touch device would. Nothing else changes.
+vi.mock("./platform", async (importOriginal) => {
+  const m = await importOriginal<typeof import("./platform")>();
+  return { ...m, caps: Object.freeze({ ...m.caps, touchGestures: true }) };
+});
+
+type Arena = typeof import("./touchPress");
+type Session = typeof import("./pointerSession");
+
+/** A FRESH arena per test (its module state — the live press, the belt — starts empty), with the
+ * pointer-session module of the same generation. */
+async function fresh(): Promise<{ T: Arena; P: Session }> {
+  vi.resetModules();
+  const T = await import("./touchPress");
+  const P = await import("./pointerSession");
+  return { T, P };
+}
+
+// A stubbed rAF: frames run only when the test flushes them.
+let frames: FrameRequestCallback[] = [];
+const flushFrames = () => {
+  for (const cb of frames.splice(0)) cb(0);
+};
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance", "Date"] });
+  frames = [];
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+  document.body.innerHTML = "";
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+/** A host (`.outline-scroll`'s stand-in) with a node inside, wired as the app wires a host: the
+ * up-front guards, and a capture pointerdown handler that hands each touch press to the arena. */
+function host(T: Arena, recognizers: () => TouchRecognizer[]) {
+  const h = document.createElement("div");
+  const node = document.createElement("span");
+  h.appendChild(node);
+  document.body.appendChild(h);
+  const remove = T.installTouchHost(h);
+  const onDown = (e: Event) => T.watchTouchPress(e as PointerEvent, h, recognizers());
+  h.addEventListener("pointerdown", onDown, { capture: true });
+  return { h, node, remove: () => (remove(), h.removeEventListener("pointerdown", onDown, { capture: true })) };
+}
+
+const touchOf = (node: EventTarget, id: number, x: number, y: number) => new Touch({ identifier: id, target: node as Element, clientX: x, clientY: y });
+/** A finger, as iOS sends one: pointer events AND touch events (each returns whether a touch event
+ * was prevented). */
+const finger = {
+  pointer(type: string, at: EventTarget, id: number, x: number, y: number, extra: PointerEventInit = {}) {
+    return at.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: "touch", isPrimary: true, clientX: x, clientY: y, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerup" || type === "pointercancel" ? 0 : 1, bubbles: true, cancelable: true, ...extra }));
+  },
+  touch(type: string, node: EventTarget, id: number, x: number, y: number, cancelable = true) {
+    const t = touchOf(node, id, x, y);
+    const ended = type === "touchend" || type === "touchcancel";
+    return !node.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable, touches: ended ? [] : [t], changedTouches: [t] }));
+  },
+  down(node: EventTarget, id = 7, x = 100, y = 100, order: "pointer-first" | "touch-first" = "pointer-first") {
+    if (order === "touch-first") finger.touch("touchstart", node, id, x, y);
+    finger.pointer("pointerdown", node, id, x, y);
+    if (order === "pointer-first") finger.touch("touchstart", node, id, x, y);
+  },
+  move(node: EventTarget, id: number, x: number, y: number) {
+    finger.pointer("pointermove", node, id, x, y);
+    return finger.touch("touchmove", node, id, x, y);
+  },
+  up(node: EventTarget, id: number, x: number, y: number) {
+    finger.pointer("pointerup", node, id, x, y);
+    return finger.touch("touchend", node, id, x, y);
+  },
+};
+
+/** A hold recognizer whose session is a trackPress on the claim's source (as the glyph's and the
+ * handle's are), its visible half in `afterFrame`; every call is logged. */
+function holdRec(P: Session, log: string[], name = "lift") {
+  let claim: TouchClaim | null = null;
+  const r: TouchRecognizer = {
+    name,
+    hold(at, c) {
+      claim = c;
+      log.push(`hold@${Math.round(at.t)}`);
+      const end = P.trackPress(c.source, {
+        move: () => log.push("move"),
+        up: () => {
+          log.push("up");
+          c.end();
+        },
+        cancel: () => {
+          log.push("cancel");
+          c.end();
+        },
+      });
+      const release = P.claimLivePress(() => {
+        log.push("slot-abort");
+        end();
+        c.end();
+      });
+      c.afterFrame(() => {
+        log.push("frame");
+        c.lifted();
+      });
+      return () => {
+        log.push("abort");
+        end();
+        release();
+        c.end();
+      };
+    },
+  };
+  return { r, claim: () => claim };
+}
+
+function traces(T: Arena) {
+  const out: TouchTrace[] = [];
+  T.onTouchTrace((r) => out.push(r));
+  return out;
+}
+
+describe("the arena: hold, move, order", () => {
+  it("a still hold claims at 500 ms, not at 499", async () => {
+    const { T, P } = await fresh();
+    const log: string[] = [];
+    const { r } = holdRec(P, log);
+    const { node } = host(T, () => [r]);
+    finger.down(node);
+    vi.advanceTimersByTime(499);
+    expect(log).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(log).toEqual(["hold@500"]);
+    expect(T.liveTouch()).toEqual({ pointerId: 7, name: "lift", claimed: true });
+  });
+
+  it("a move past SLOP_PX before it cancels the hold and asks `move` once; with no taker the arena lets go and prevents nothing", async () => {
+    const { T } = await fresh();
+    const calls: string[] = [];
+    const r: TouchRecognizer = { name: "x", hold: () => (calls.push("hold"), () => {}), move: () => (calls.push("move"), null) };
+    const { node } = host(T, () => [r]);
+    finger.down(node);
+    expect(finger.move(node, 7, 100 + T.SLOP_PX, 100)).toBe(false); // inside the slop: nothing
+    expect(calls).toEqual([]);
+    expect(finger.move(node, 7, 100 + T.SLOP_PX + 1, 100)).toBe(false);
+    expect(finger.move(node, 7, 140, 100)).toBe(false);
+    vi.advanceTimersByTime(600);
+    expect(calls).toEqual(["move"]);
+    expect(T.liveTouch()).toBeNull();
+    expect(finger.up(node, 7, 140, 100)).toBe(false);
+  });
+
+  it("asks recognizers in order; the first non-null answer wins", async () => {
+    const { T } = await fresh();
+    const calls: string[] = [];
+    const a: TouchRecognizer = { name: "a", hold: () => (calls.push("a"), null) };
+    const b: TouchRecognizer = { name: "b", hold: () => (calls.push("b"), () => {}) };
+    const c: TouchRecognizer = { name: "c", hold: () => (calls.push("c"), () => {}) };
+    const { node } = host(T, () => [a, b, c]);
+    finger.down(node);
+    vi.advanceTimersByTime(500);
+    expect(calls).toEqual(["a", "b"]);
+    expect(T.liveTouch()?.name).toBe("b");
+  });
+
+  it("the claim flag comes first: each recognizer's arm already sees its press claimed, and one that declines leaves it unclaimed", async () => {
+    const { T } = await fresh();
+    const seen: unknown[] = [];
+    const a: TouchRecognizer = { name: "a", hold: () => (seen.push(T.liveTouch()), null) };
+    const b: TouchRecognizer = { name: "b", hold: () => (seen.push(T.liveTouch()), () => {}) };
+    const { node } = host(T, () => [a, b]);
+    finger.down(node);
+    vi.advanceTimersByTime(500);
+    expect(seen).toEqual([
+      { pointerId: 7, name: "a", claimed: true },
+      { pointerId: 7, name: "b", claimed: true },
+    ]);
+    expect(T.liveTouch()).toEqual({ pointerId: 7, name: "b", claimed: true });
+  });
+
+  it("…and when every recognizer declines, the press stays unclaimed: its touchmove is not prevented", async () => {
+    const { T } = await fresh();
+    const { node } = host(T, () => [{ name: "a", hold: () => null }]);
+    finger.down(node);
+    vi.advanceTimersByTime(500);
+    expect(T.liveTouch()).toEqual({ pointerId: 7, name: null, claimed: false });
+    expect(finger.move(node, 7, 101, 100)).toBe(false);
+  });
+
+  it("a pointercancel before the claim lets go: nothing prevented, the hold never fires", async () => {
+    const { T } = await fresh();
+    const calls: string[] = [];
+    const { node } = host(T, () => [{ name: "x", hold: () => (calls.push("hold"), () => {}) }]);
+    finger.down(node);
+    finger.pointer("pointercancel", node, 7, 100, 100);
+    expect(finger.touch("touchmove", node, 7, 100, 130, false)).toBe(false);
+    vi.advanceTimersByTime(1000);
+    expect(calls).toEqual([]);
+    expect(finger.touch("touchend", node, 7, 100, 130)).toBe(false);
+  });
+
+  it("a claimed press prevents a cancelable touchmove and touchend at its node — even once the node has left the document; an unclaimed one prevents neither", async () => {
+    const { T, P } = await fresh();
+    const { r } = holdRec(P, []);
+    const { node } = host(T, () => [r]);
+    finger.down(node);
+    expect(finger.touch("touchmove", node, 7, 101, 100)).toBe(false); // before the claim
+    vi.advanceTimersByTime(500);
+    expect(finger.touch("touchmove", node, 7, 102, 100)).toBe(true);
+    node.remove();
+    expect(finger.touch("touchmove", node, 7, 103, 100)).toBe(true);
+    expect(finger.touch("touchend", node, 7, 103, 100)).toBe(true);
+  });
+
+  it("touchstart before pointerdown, and the reverse, both bind the node", async () => {
+    for (const order of ["pointer-first", "touch-first"] as const) {
+      const { T, P } = await fresh();
+      const { r } = holdRec(P, []);
+      const { node } = host(T, () => [r]);
+      finger.down(node, 7, 100, 100, order);
+      vi.advanceTimersByTime(500);
+      expect(finger.touch("touchmove", node, 7, 101, 100), order).toBe(true);
+    }
+  });
+
+  it("the clock is performance.now() at handling, not the events' timeStamp", async () => {
+    const { T } = await fresh();
+    let span: number | null = null;
+    const r: TouchRecognizer = { name: "m", move: (from: TouchPoint, at: TouchPoint) => ((span = at.t - from.t), null) };
+    const { node } = host(T, () => [r]);
+    // Both events built now (one timeStamp), dispatched 300 ms apart.
+    const down = new PointerEvent("pointerdown", { pointerId: 7, pointerType: "touch", clientX: 100, clientY: 100, bubbles: true });
+    const move = new PointerEvent("pointermove", { pointerId: 7, pointerType: "touch", clientX: 140, clientY: 100, bubbles: true });
+    expect(down.timeStamp).toBe(move.timeStamp);
+    node.dispatchEvent(down);
+    vi.advanceTimersByTime(300);
+    node.dispatchEvent(move);
+    expect(span).toBe(300);
+  });
+});
+
+describe("the arena: cancels", () => {
+  it("a second pointerdown with another id cancels the live press (the abort runs once); a phantom one does not", async () => {
+    const { T, P } = await fresh();
+    const log: string[] = [];
+    const { r } = holdRec(P, log);
+    const { node } = host(T, () => [r]);
+    finger.down(node);
+    vi.advanceTimersByTime(500);
+    // iPadOS's phantom: a mouse pointerdown on <html> at (−1, −1)
+    document.documentElement.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "mouse", clientX: -1, clientY: -1, bubbles: true }));
+    expect(log).toEqual(["hold@500"]);
+    finger.pointer("pointerdown", document.body, 8, 300, 300);
+    expect(log).toEqual(["hold@500", "abort"]);
+    finger.pointer("pointerdown", document.body, 9, 300, 300);
+    expect(log).toEqual(["hold@500", "abort"]);
+  });
+
+  it("gesturestart (a pinch) cancels", async () => {
+    const { T, P } = await fresh();
+    const log: string[] = [];
+    const { r } = holdRec(P, log);
+    const { node } = host(T, () => [r]);
+    finger.down(node);
+    vi.advanceTimersByTime(500);
+    window.dispatchEvent(new Event("gesturestart"));
+    expect(log).toEqual(["hold@500", "abort"]);
+  });
+
+  it("once a claimed press has lifted, a new finger's pointerdown cancels nothing (the session ended normally)", async () => {
+    const { T, P } = await fresh();
+    const log: string[] = [];
+    const { r } = holdRec(P, log);
+    const { node } = host(T, () => [r]);
+    finger.down(node);
+    vi.advanceTimersByTime(500);
+    flushFrames();
+    finger.up(node, 7, 100, 100);
+    finger.pointer("pointerdown", document.body, 8, 300, 300);
+    vi.advanceTimersByTime(0);
+    expect(log).toEqual(["hold@500", "frame", "up"]);
+    expect(T.liveTouch()).toBeNull();
+  });
+
+  it("a candidate (unclaimed) dropped by a second finger never claims", async () => {
+    const { T, P } = await fresh();
+    const log: string[] = [];
+    const { r } = holdRec(P, log);
+    const { node } = host(T, () => [r]);
+    finger.down(node);
+    vi.advanceTimersByTime(200);
+    window.dispatchEvent(new Event("gesturestart"));
+    vi.advanceTimersByTime(800);
+    expect(log).toEqual([]);
+    expect(T.liveTouch()).toBeNull();
+  });
+});
+
+describe("the orphan rule", () => {
+  it("a claimed session still live after its node's touchend (its pointerup lost) is aborted in the next task", async () => {
+    const { T, P } = await fresh();
+    const log: string[] = [];
+    const tr = traces(T);
+    const { r } = holdRec(P, log);
+    const { node } = host(T, () => [r]);
+    finger.down(node);
+    vi.advanceTimersByTime(500);
+    node.remove();
+    finger.touch("touchend", node, 7, 100, 100);
+    expect(log).toEqual(["hold@500"]);
+    vi.advanceTimersByTime(0);
+    expect(log).toEqual(["hold@500", "abort"]);
+    expect(tr.map((t) => t.claim)).toContain("orphan");
+  });
+
+  it("…but one whose pointerup comes after the touchend (in the same dispatch) ends normally", async () => {
+    const { T, P } = await fresh();
+    const log: string[] = [];
+    const tr = traces(T);
+    const { r } = holdRec(P, log);
+    const { node } = host(T, () => [r]);
+    finger.down(node);
+    vi.advanceTimersByTime(500);
+    finger.touch("touchend", node, 7, 100, 100);
+    finger.pointer("pointerup", node, 7, 100, 100);
+    vi.advanceTimersByTime(0);
+    expect(log).toEqual(["hold@500", "up"]);
+    expect(tr.map((t) => t.claim)).not.toContain("orphan");
+  });
+
+  it("an UNCLAIMED press whose node's touchend came with no pointerup is let go in the next task, and its hold timer never fires", async () => {
+    const { T, P } = await fresh();
+    const log: string[] = [];
+    const tr = traces(T);
+    const { r } = holdRec(P, log);
+    const { node } = host(T, () => [r]);
+    finger.down(node);
+    vi.advanceTimersByTime(100);
+    node.remove();
+    finger.touch("touchend", node, 7, 100, 100);
+    vi.advanceTimersByTime(0);
+    expect(T.liveTouch()).toBeNull();
+    expect(tr.find((t) => t.claim === "orphan")?.reason).toBe("unclaimed");
+    vi.advanceTimersByTime(1000);
+    expect(log).toEqual([]);
+  });
+});
+
+describe("the claim's frame (D11.22)", () => {
+  const ends: [string, (node: Element, T: Arena, claim: TouchClaim) => void][] = [
+    ["the press's pointerup", (n) => finger.pointer("pointerup", n, 7, 100, 100)],
+    ["a pointercancel", (n) => finger.pointer("pointercancel", n, 7, 100, 100)],
+    ["the node's touchend", (n) => finger.touch("touchend", n, 7, 100, 100)],
+    ["a touchcancel", (n) => finger.touch("touchcancel", n, 7, 100, 100, false)],
+    ["a second finger", () => finger.pointer("pointerdown", document.body, 8, 300, 300)],
+    ["a gesturestart", () => window.dispatchEvent(new Event("gesturestart"))],
+    ["the slot (another gesture arms)", (_n, T) => void T],
+    ["the orphan rule", (n) => (n.remove(), finger.touch("touchend", n, 7, 100, 100), vi.advanceTimersByTime(0))],
+    ["claim.end()", (_n, _T, c) => c.end()],
+  ];
+  for (const [name, endIt] of ends) {
+    it(`${name} after the claim and before its frame: the frame's work never runs, a late trace names it, the claim is dead — and the press stays claimed`, async () => {
+      const { T, P } = await fresh();
+      const log: string[] = [];
+      const tr = traces(T);
+      const { r, claim } = holdRec(P, log);
+      const { node } = host(T, () => [r]);
+      finger.down(node);
+      vi.advanceTimersByTime(500);
+      expect(claim()!.live).toBe(true);
+      expect(log).toEqual(["hold@500"]); // claimed, the frame not yet
+      if (name.startsWith("the slot")) P.claimLivePress(() => {});
+      else endIt(node, T, claim()!);
+      flushFrames();
+      expect(log).not.toContain("frame");
+      expect(claim()!.live).toBe(false);
+      expect(tr.find((t) => t.claim === "late")?.reason).toBeTruthy();
+      // still claimed: its node's touch events are still prevented, unless the touch already ended
+      if (!["the node's touchend", "a touchcancel", "the orphan rule"].includes(name)) {
+        expect(finger.touch("touchmove", node, 7, 101, 100)).toBe(true);
+        expect(finger.touch("touchend", node, 7, 101, 100)).toBe(true);
+      }
+    });
+  }
+
+  it("a claim still live at its frame runs the frame's work, once", async () => {
+    const { T, P } = await fresh();
+    const log: string[] = [];
+    const { r } = holdRec(P, log);
+    const { node } = host(T, () => [r]);
+    finger.down(node);
+    vi.advanceTimersByTime(500);
+    flushFrames();
+    expect(log).toEqual(["hold@500", "frame"]);
+    finger.up(node, 7, 100, 100);
+    expect(log).toEqual(["hold@500", "frame", "up"]);
+  });
+});
+
+describe("followTouch (the swipe)", () => {
+  function swipeRec(T: Arena, log: string[]) {
+    let claim: TouchClaim | null = null;
+    const r: TouchRecognizer = {
+      name: "swipe",
+      move(_from, _at, c) {
+        claim = c;
+        c.afterFrame(() => log.push("frame"));
+        return T.followTouch(c, {
+          move: (p) => log.push(`m${Math.round(p.x)}`),
+          end: (p) => log.push(`end${Math.round(p.x)}`),
+          cancel: () => log.push("cancel"),
+        });
+      },
+    };
+    return { r, claim: () => claim };
+  }
+
+  it("a pointercancel after the claim does not end it: later touchmoves move it, its touchend ends it at the last touch point, and its frame still runs", async () => {
+    const { T } = await fresh();
+    const log: string[] = [];
+    const { r, claim } = swipeRec(T, log);
+    const { node } = host(T, () => [r]);
+    finger.down(node, 7, 10, 100);
+    finger.move(node, 7, 30, 100);
+    finger.pointer("pointercancel", node, 7, 30, 100);
+    expect(claim()!.live).toBe(true);
+    flushFrames();
+    finger.touch("touchmove", node, 7, 60, 100, false);
+    finger.touch("touchmove", node, 7, 90, 100, false);
+    finger.touch("touchend", node, 7, 90, 100, false);
+    expect(log).toEqual(["frame", "m60", "m90", "end90"]);
+  });
+
+  it("its end can read the finger's velocity over the last 80 ms (the arena's samples)", async () => {
+    const { T } = await fresh();
+    let v: number | null = null;
+    let claim: TouchClaim | null = null;
+    const r: TouchRecognizer = {
+      name: "swipe",
+      move: (_f, _a, c) => ((claim = c), T.followTouch(c, { move: () => {}, end: () => (v = T.followVelocity(claim!)), cancel: () => {} })),
+    };
+    const { node } = host(T, () => [r]);
+    finger.down(node, 7, 10, 100);
+    for (let i = 1; i <= 5; i++) {
+      vi.advanceTimersByTime(20);
+      finger.move(node, 7, 10 + i * 20, 100);
+    }
+    finger.up(node, 7, 110, 100);
+    expect(v).toBeCloseTo(1, 1); // 20 px per 20 ms
+  });
+
+  it("a touchcancel cancels it", async () => {
+    const { T } = await fresh();
+    const log: string[] = [];
+    const { r } = swipeRec(T, log);
+    const { node } = host(T, () => [r]);
+    finger.down(node, 7, 10, 100);
+    finger.move(node, 7, 30, 100);
+    finger.touch("touchcancel", node, 7, 30, 100, false);
+    expect(log).toEqual(["cancel"]);
+  });
+
+  for (const [name, cancel] of [
+    ["a second finger", () => finger.pointer("pointerdown", document.body, 8, 300, 300)],
+    ["a gesturestart", () => window.dispatchEvent(new Event("gesturestart"))],
+  ] as const) {
+    it(`after a pointercancel its second-finger and pinch cancels stay: ${name} cancels it, once`, async () => {
+      const { T } = await fresh();
+      const log: string[] = [];
+      const { r } = swipeRec(T, log);
+      const { node } = host(T, () => [r]);
+      finger.down(node, 7, 10, 100);
+      finger.move(node, 7, 30, 100);
+      finger.pointer("pointercancel", node, 7, 30, 100);
+      cancel();
+      cancel();
+      expect(log.filter((l) => l === "cancel")).toEqual(["cancel"]);
+    });
+  }
+
+  it("Escape cancels it", async () => {
+    const { T } = await fresh();
+    const log: string[] = [];
+    const { r } = swipeRec(T, log);
+    const { node } = host(T, () => [r]);
+    finger.down(node, 7, 10, 100);
+    finger.move(node, 7, 30, 100);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(log).toEqual(["cancel"]);
+  });
+});
+
+describe("the compat belt", () => {
+  /** Every window listener added, by type and phase, minus every one removed. */
+  function windowLedger() {
+    const live = new Map<string, Set<EventListenerOrEventListenerObject>>();
+    const add = window.addEventListener.bind(window);
+    const remove = window.removeEventListener.bind(window);
+    const key = (type: string, o: unknown) => ((typeof o === "boolean" ? o : !!(o as EventListenerOptions | undefined)?.capture) ? `${type} (capture)` : type);
+    window.addEventListener = ((type: string, fn: EventListenerOrEventListenerObject, o?: unknown) => {
+      const k = key(type, o);
+      if (!live.has(k)) live.set(k, new Set());
+      live.get(k)!.add(fn);
+      add(type, fn, o as AddEventListenerOptions);
+    }) as typeof window.addEventListener;
+    window.removeEventListener = ((type: string, fn: EventListenerOrEventListenerObject, o?: unknown) => {
+      live.get(key(type, o))?.delete(fn);
+      remove(type, fn, o as EventListenerOptions);
+    }) as typeof window.removeEventListener;
+    return {
+      left: () => [...live].filter(([, s]) => s.size > 0).map(([t, s]) => `${t}×${s.size}`).sort(),
+      restore: () => {
+        window.addEventListener = add;
+        window.removeEventListener = remove;
+      },
+    };
+  }
+  const mouse = (type: string, x: number, y: number) => {
+    const ev = new MouseEvent(type, { clientX: x, clientY: y, bubbles: true, cancelable: true });
+    document.body.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  };
+
+  it("installs its four window listeners once; a claim adds no mousedown / mouseup / click listener", async () => {
+    const { T, P } = await fresh();
+    const l = windowLedger();
+    try {
+      T.installCompatBelt();
+      T.installCompatBelt();
+      expect(l.left()).toEqual(["click (capture)×1", "mousedown (capture)×1", "mouseup (capture)×1", "pointerdown (capture)×1"]);
+      const { r } = holdRec(P, []);
+      const { node } = host(T, () => [r]);
+      finger.down(node);
+      vi.advanceTimersByTime(500);
+      expect(l.left().filter((k) => /^(mousedown|mouseup|click)/.test(k))).toEqual(["click (capture)×1", "mousedown (capture)×1", "mouseup (capture)×1"]);
+    } finally {
+      l.restore();
+    }
+  });
+
+  it("armed by a claim, it eats one compat mousedown, mouseup and click within 32 px and 400 ms of the claimed press's pointerup — not 40 px away, not 450 ms later", async () => {
+    const { T, P } = await fresh();
+    T.installCompatBelt();
+    const tr = traces(T);
+    const { r } = holdRec(P, []);
+    const { node } = host(T, () => [r]);
+    finger.down(node);
+    vi.advanceTimersByTime(500);
+    finger.up(node, 7, 100, 100);
+    expect(mouse("mousedown", 140, 100)).toBe(false); // 40 px away
+    expect(mouse("mousedown", 120, 100)).toBe(true);
+    expect(mouse("mousedown", 120, 100)).toBe(false); // each type once
+    expect(mouse("mouseup", 100, 120)).toBe(true);
+    vi.advanceTimersByTime(399);
+    expect(mouse("click", 100, 100)).toBe(true);
+    expect(tr.filter((t) => t.claim === "belt").map((t) => t.type)).toEqual(["mousedown", "mouseup", "click"]);
+  });
+
+  it("…and nothing 450 ms after the pointerup", async () => {
+    const { T, P } = await fresh();
+    T.installCompatBelt();
+    const { r } = holdRec(P, []);
+    const { node } = host(T, () => [r]);
+    finger.down(node);
+    vi.advanceTimersByTime(500);
+    finger.up(node, 7, 100, 100);
+    vi.advanceTimersByTime(450);
+    expect(mouse("mousedown", 100, 100)).toBe(false);
+  });
+
+  it("a touch pointerdown of another press disarms it at once (a quick tap on the menu's first item is never eaten)", async () => {
+    const { T, P } = await fresh();
+    T.installCompatBelt();
+    const { r } = holdRec(P, []);
+    const { node } = host(T, () => [r]);
+    finger.down(node);
+    vi.advanceTimersByTime(500);
+    finger.up(node, 7, 100, 100);
+    vi.advanceTimersByTime(150);
+    finger.pointer("pointerdown", document.body, 8, 110, 110);
+    expect(mouse("mousedown", 110, 110)).toBe(false);
+  });
+
+  it("a claim whose touch never reached its node, cancelled before its lift, keeps the belt armed BELT_MS and no longer", async () => {
+    const { T, P } = await fresh();
+    T.installCompatBelt();
+    const { r } = holdRec(P, []);
+    const { node } = host(T, () => [r]);
+    finger.pointer("pointerdown", node, 7, 100, 100); // no touchstart: the node is never bound
+    vi.advanceTimersByTime(500);
+    expect(T.liveTouch()?.claimed).toBe(true);
+    T.cancelLiveTouch("escape");
+    vi.advanceTimersByTime(100);
+    expect(mouse("mousedown", 100, 100)).toBe(true);
+    vi.advanceTimersByTime(350);
+    expect(mouse("mouseup", 100, 100)).toBe(false); // no touchend will ever come: the window ran from the cancel
+  });
+
+  it("an unclaimed press (a tap) arms nothing", async () => {
+    const { T } = await fresh();
+    T.installCompatBelt();
+    const { node } = host(T, () => [{ name: "x", hold: () => () => {} }]);
+    finger.down(node);
+    vi.advanceTimersByTime(100);
+    finger.up(node, 7, 100, 100);
+    expect(mouse("mousedown", 100, 100)).toBe(false);
+  });
+});
+
+describe("tapRegionRef and installTouchHost", () => {
+  it("tapRegionRef gives an element one no-op mouseover listener and takes it away", async () => {
+    const { T } = await fresh();
+    const el = document.createElement("div");
+    const added: string[] = [];
+    const removed: string[] = [];
+    el.addEventListener = ((t: string) => added.push(t)) as typeof el.addEventListener;
+    el.removeEventListener = ((t: string) => removed.push(t)) as typeof el.removeEventListener;
+    const cleanup = T.tapRegionRef!(el);
+    expect(added).toEqual(["mouseover"]);
+    (cleanup as () => void)();
+    expect(removed).toEqual(["mouseover"]);
+    expect(T.tapRegionRef!(null)).toBeUndefined();
+  });
+
+  it("the host's touchmove guard prevents only while a claim is live", async () => {
+    const { T, P } = await fresh();
+    const { r } = holdRec(P, []);
+    const { h, node } = host(T, () => [r]);
+    const other = document.createElement("i");
+    h.appendChild(other);
+    finger.down(node);
+    expect(finger.touch("touchmove", other, 7, 100, 101)).toBe(false);
+    vi.advanceTimersByTime(500);
+    expect(finger.touch("touchmove", other, 7, 100, 101)).toBe(true);
+  });
+});
+
+describe("the ledger: every way a press ends removes every listener it added (window and node)", () => {
+  /** The listeners on window and on the node, by type and phase. */
+  function ledger(node: Element) {
+    const live = new Map<string, Set<EventListenerOrEventListenerObject>>();
+    const restores: (() => void)[] = [];
+    for (const [name, target] of [["window", window], ["node", node]] as const) {
+      const add = target.addEventListener.bind(target);
+      const remove = target.removeEventListener.bind(target);
+      const key = (type: string, o: unknown) => `${name}:${type}${(typeof o === "boolean" ? o : !!(o as EventListenerOptions | undefined)?.capture) ? " (capture)" : ""}`;
+      target.addEventListener = ((type: string, fn: EventListenerOrEventListenerObject, o?: unknown) => {
+        const k = key(type, o);
+        if (!live.has(k)) live.set(k, new Set());
+        live.get(k)!.add(fn);
+        add(type, fn, o as AddEventListenerOptions);
+      }) as typeof target.addEventListener;
+      target.removeEventListener = ((type: string, fn: EventListenerOrEventListenerObject, o?: unknown) => {
+        live.get(key(type, o))?.delete(fn);
+        remove(type, fn, o as EventListenerOptions);
+      }) as typeof target.removeEventListener;
+      restores.push(() => {
+        target.addEventListener = add;
+        target.removeEventListener = remove;
+      });
+    }
+    return { left: () => [...live].filter(([, s]) => s.size > 0).map(([t, s]) => `${t}×${s.size}`), restore: () => restores.forEach((f) => f()) };
+  }
+
+  type Kind = "hold" | "swipe";
+  const endings: [string, Kind, (node: Element, P: Session) => void][] = [
+    ["a tap", "hold", (n) => (vi.advanceTimersByTime(100), finger.up(n, 7, 100, 100))],
+    ["a scroll (a move past the slop, then iOS's pointercancel, then its touchend)", "hold", (n) => (finger.move(n, 7, 100, 150), finger.pointer("pointercancel", n, 7, 100, 150), finger.touch("touchend", n, 7, 100, 150, false))],
+    ["a claim and its pointerup", "hold", (n) => (vi.advanceTimersByTime(500), flushFrames(), finger.up(n, 7, 100, 100))],
+    ["a claim and a pointercancel", "hold", (n) => (vi.advanceTimersByTime(500), finger.pointer("pointercancel", n, 7, 100, 100), finger.touch("touchend", n, 7, 100, 100, false))],
+    ["a claim ended before its frame", "hold", (n) => (vi.advanceTimersByTime(500), finger.up(n, 7, 100, 100), flushFrames())],
+    ["a second finger", "hold", (n) => (vi.advanceTimersByTime(500), finger.pointer("pointerdown", document.body, 8, 1, 1), finger.pointer("pointercancel", document.body, 8, 1, 1), finger.up(n, 7, 100, 100))],
+    ["a pinch", "hold", (n) => (vi.advanceTimersByTime(500), window.dispatchEvent(new Event("gesturestart")), finger.up(n, 7, 100, 100))],
+    ["the orphan rule", "hold", (n) => (vi.advanceTimersByTime(500), n.remove(), finger.touch("touchend", n, 7, 100, 100))],
+    ["followTouch's end", "swipe", (n) => (finger.move(n, 7, 140, 100), finger.up(n, 7, 200, 100))],
+    ["followTouch's cancel", "swipe", (n) => (finger.move(n, 7, 140, 100), finger.touch("touchcancel", n, 7, 140, 100, false))],
+    ["followTouch after a pointercancel", "swipe", (n) => (finger.move(n, 7, 140, 100), finger.pointer("pointercancel", n, 7, 140, 100), finger.touch("touchmove", n, 7, 180, 100, false), finger.touch("touchend", n, 7, 200, 100, false))],
+    ["the safety timeout (no touchend ever)", "hold", (n) => (vi.advanceTimersByTime(500), finger.pointer("pointerup", n, 7, 100, 100))],
+  ];
+  for (const [name, kind, endIt] of endings) {
+    it(`${name}`, async () => {
+      const { T, P } = await fresh();
+      const node = document.createElement("span");
+      const h = document.createElement("div");
+      h.appendChild(node);
+      document.body.appendChild(h);
+      const l = ledger(node);
+      try {
+        const r: TouchRecognizer =
+          kind === "hold"
+            ? holdRec(P, []).r
+            : { name: "swipe", move: (_f, at, c) => (at.x > 100 ? T.followTouch(c, { move: () => {}, end: () => {}, cancel: () => {} }) : null) };
+        const removeHost = T.installTouchHost(h);
+        const onDown = (e: Event) => T.watchTouchPress(e as PointerEvent, h, [r]);
+        h.addEventListener("pointerdown", onDown, { capture: true });
+        finger.down(node);
+        h.removeEventListener("pointerdown", onDown, { capture: true });
+        expect(l.left().some((k) => k.startsWith("window:"))).toBe(true); // it did listen…
+        expect(l.left().some((k) => k.startsWith("node:"))).toBe(true); // …on both
+        endIt(node, P);
+        vi.advanceTimersByTime(1500);
+        removeHost();
+        expect(l.left()).toEqual([]);
+      } finally {
+        l.restore();
+      }
+    });
+  }
+});

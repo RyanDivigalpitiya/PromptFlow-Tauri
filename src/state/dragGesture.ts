@@ -1,5 +1,5 @@
 import { api } from "../lib/api";
-import { PressMark, trackPress, type PressSource } from "../lib/pointerSession";
+import { claimLivePress, PressMark, trackPress, type PressSource } from "../lib/pointerSession";
 import { OutlineLayout } from "../lib/layout";
 import type { NodeKind } from "../lib/types";
 import { endAnimNow, isAnimating, suppressGlideOnce } from "./collapseAnim";
@@ -105,8 +105,10 @@ function armGlyph(
   depth: number,
   kind: NodeKind,
 ) {
-  // A live press here is stale (its release was lost): drop it, commit nothing.
+  // A live press here is stale (its release was lost): drop it, commit nothing. Then the one
+  // live-press slot: a live session of any OTHER gesture is aborted too (Phase 11.0).
   abortGlyph?.();
+  const releaseSlot = claimLivePress(() => abort());
   let dragging = false;
   let lastClientX = startClientX;
   let lastClientY = startClientY;
@@ -174,6 +176,7 @@ function armGlyph(
     window.removeEventListener("keydown", onKey, true);
     stopAutoScroll?.();
     if (abortGlyph === abort) abortGlyph = null;
+    releaseSlot();
   };
 
   /** Escape, a pointercancel, or a new press while this one is still live: put the outline
