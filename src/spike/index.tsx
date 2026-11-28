@@ -23,7 +23,7 @@ import { useDrag } from "../state/drag";
 import { liveTouch, SLOP_PX } from "../lib/touchPress";
 import { isAnimating } from "../state/collapseAnim";
 import { mirror } from "../state/mirror";
-import { idiom, lastPointerKind, widthClass } from "../lib/platform";
+import { fingerMode, idiom, lastPointerKind, widthClass } from "../lib/platform";
 import { closeMenus, useMenus } from "../state/menus";
 import { answerAsk, askOpen } from "../state/ask";
 import { useSelection } from "../state/selection";
@@ -89,11 +89,11 @@ async function dumpDom() {
 
 /** F10's `touch` (Phase 11, `scripts/sim-touch-check.sh`): what a finger did to the outline and
  * the pane — ids, rects, numbers and flags, never a row's text. EVERY field the code behind it
- * does not have yet is `null` (design-p11 §4.9, R testability m8): `finger` until finger mode
- * (C3), `menu` until the long-press menu (C4), `ghost` and `keptRow` until the glyph lift (C5),
- * `touchHeld` unless an overflow lock is built, `lifted` and `paneMarker` until the pane (C10) — so
- * the check's baseline run (M11.0) judged only signals that existed on its build. `live` and
- * `slop` are the touch arena's (C2). */
+ * does not have yet is `null` (design-p11 §4.9, R testability m8): `menu` until the long-press
+ * menu (C4), `ghost` and `keptRow` until the glyph lift (C5), `touchHeld` unless an overflow lock
+ * is built, `lifted` and `paneMarker` until the pane (C10) — so the check's baseline run (M11.0)
+ * judged only signals that existed on its build. `live` and `slop` are the touch arena's (C2);
+ * `finger` is finger mode's `<html data-finger>` (C3). */
 function touchState() {
   const mq = (q: string) => (typeof window.matchMedia === "function" ? window.matchMedia(q).matches : null);
   const ws = useWindowState.getState();
@@ -123,7 +123,7 @@ function touchState() {
   // Where the pointer is now (the folio group reads the hovered row's actions).
   const at = lastPointer ? document.elementFromPoint(lastPointer.x, lastPointer.y)?.closest(".node-row") : null;
   return {
-    finger: null,
+    finger: fingerMode(),
     media: {
       anyHoverNone: mq("(any-hover: none)"),
       anyHoverHover: mq("(any-hover: hover)"),

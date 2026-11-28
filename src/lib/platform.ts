@@ -13,8 +13,10 @@ import { useSyncExternalStore } from "react";
  *
  * Not the user agent: an iPad's WKWebView reports a desktop Mac UA by default.
  *
- * Pure rules (`widthClassFor`, `dockFor`, `pressKind`, `isPhantomPress`) live here beside the
- * stamps and load in node, so vitest pins them without a DOM. */
+ * Pure rules (`widthClassFor`, `dockFor`, `pressKind`, `isPhantomPress`, and finger mode's
+ * `fingerSeed`, `fingerClearAllowed`, `fingerSeen` / `fingerGone` / `sweepFingers`) live here beside
+ * the stamps and load in node, so vitest pins them without a DOM. `data-finger` (Phase 11.1) is
+ * one of the stamps: no other module reads or writes it — they ask `fingerMode()`. */
 
 export type Platform = "desktop" | "mobile";
 export type Idiom = "desktop" | "pad" | "phone";
@@ -99,6 +101,11 @@ export const caps: Readonly<{
    * long-press menu, the glyph lift, the edge swipe, the pane's handle), the compat belt, the
    * tap-region responders, the grip's touch arm, a pan cancelling an animation. */
   touchGestures: boolean;
+  /** `<html data-finger>` is stamped at a finger's (or a Pencil's) pointerdown and cleared only by
+   * a real trackpad event once no finger has been down for `FINGER_QUIET_MS` (Phase 11.1): hover
+   * reveals nothing for a finger, an unfocused row's hidden actions are inert, and the focused
+   * row shows its +, zoom and ⋯ — that last on the STATIC stamp, so the folio's too. */
+  fingerMode: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -122,6 +129,7 @@ export const caps: Readonly<{
   modifiedDeleteClaims: mobile,
   nameFieldHistory: mobile,
   touchGestures: mobile,
+  fingerMode: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The
@@ -241,21 +249,143 @@ export function usePointerKind(): PointerKind {
   return useSyncExternalStore(onPointerKind, lastPointerKind);
 }
 
+/** A finger has been gone this long before a trackpad event may clear `data-finger` (D11.6): an
+ * iPad with the folio attached reports a stray mouse event around a finger's tap. */
+export const FINGER_QUIET_MS = 400;
+/** A finger entry no pointer event has refreshed for this long is dropped (`sweepFingers`): a
+ * press whose release never reached the window must not pin finger mode. */
+export const FINGER_STALE_MS = 1000;
+
+/** Pure: whether a page starts in finger mode — iff no hovering pointer is connected
+ * (`(any-hover: none)`: no trackpad, no mouse). */
+export function fingerSeed(m: { anyHoverNone: boolean }): boolean {
+  return m.anyHoverNone;
+}
+
+/** Pure: whether a MOUSE event may clear `data-finger` (D11.6). Not iPadOS's phantom press; not
+ * at negative coordinates (`WKMouseInteraction` reports (−1, −1) whenever its pointer touch is
+ * cancelled or has exited — exactly as a finger lands after trackpad use); no finger press live;
+ * and at least `FINGER_QUIET_MS` since the last finger lifted or was cancelled. `liveFingers` is
+ * the count AFTER `sweepFingers`. */
+export function fingerClearAllowed(e: {
+  phantom: boolean;
+  clientX: number;
+  clientY: number;
+  liveFingers: number;
+  msSinceFingerEnd: number;
+}): boolean {
+  return !e.phantom && e.clientX >= 0 && e.clientY >= 0 && e.liveFingers === 0 && e.msSinceFingerEnd >= FINGER_QUIET_MS;
+}
+
+/** The finger book: each finger's (or pen's) pointerId → `performance.now()` at its last pointer
+ * event, and when the last one ended. Pure helpers below; `installPlatformWatches` keeps one. */
+export interface FingerBook {
+  live: ReadonlyMap<number, number>;
+  endAt: number;
+}
+
+/** Pure: a finger's pointer event at `t` (its pointerdown, or a pointermove: refreshes it). */
+export function fingerSeen(b: FingerBook, id: number, t: number): FingerBook {
+  const live = new Map(b.live);
+  live.set(id, t);
+  return { live, endAt: b.endAt };
+}
+
+/** Pure: a finger ended at `t` (its pointerup or pointercancel, or the arena's `fingerEnded`):
+ * removed, and `endAt` moved to `t` — never backwards. */
+export function fingerGone(b: FingerBook, id: number, t: number): FingerBook {
+  if (!b.live.has(id)) return { live: b.live, endAt: Math.max(b.endAt, t) };
+  const live = new Map(b.live);
+  live.delete(id);
+  return { live, endAt: Math.max(b.endAt, t) };
+}
+
+/** Pure: drop every entry silent for `FINGER_STALE_MS` (a press whose release was lost outside
+ * the arena's hosts); each drop moves `endAt` to that entry's last event, never backwards. */
+export function sweepFingers(b: FingerBook, now: number): FingerBook {
+  let live: Map<number, number> | null = null;
+  let endAt = b.endAt;
+  for (const [id, last] of b.live) {
+    if (now - last < FINGER_STALE_MS) continue;
+    live ??= new Map(b.live);
+    live.delete(id);
+    endAt = Math.max(endAt, last);
+  }
+  return live ? { live, endAt } : b;
+}
+
+let fingers: FingerBook = { live: new Map(), endAt: -Infinity };
+/** Bumped at every finger or pen pointerdown: a clear scheduled before it is void (D11.6). */
+let fingerGen = 0;
+/** The pointerId whose pointerdown set `data-finger` from absent (until its up or cancel). */
+let stamper: number | null = null;
+const fingerSubs = new Set<() => void>();
+
+/** Whether `<html data-finger>` is set now (false on the desktop, which never sets it). */
+export function fingerMode(): boolean {
+  return root !== null && "finger" in root.dataset;
+}
+
+function onFingerMode(cb: () => void): () => void {
+  fingerSubs.add(cb);
+  return () => {
+    fingerSubs.delete(cb);
+  };
+}
+
+/** Finger mode as React state — told in a frame AFTER the attribute changes, never inside the
+ * pointerdown that stamps it (a pointer handler only records: CLAUDE.md, rule 3). Nothing in
+ * Phase 11 renders by it; Phase 12's bars may. */
+export function useFingerMode(): boolean {
+  return useSyncExternalStore(onFingerMode, fingerMode);
+}
+
+function tellFingerMode() {
+  requestAnimationFrame(() => {
+    for (const cb of [...fingerSubs]) cb();
+  });
+}
+
+/** Whether THAT press's pointerdown set `data-finger` from absent — the first finger after
+ * trackpad use, whose pointerdown was hit-tested before the finger-mode cells existed (the touch
+ * arena's `claim.stamped`, D11.10). */
+export function stampedBy(pointerId: number): boolean {
+  return stamper === pointerId;
+}
+
+/** A finger's touch ended where its pointer events could not tell the window — the touch arena's
+ * node `touchend` / `touchcancel`, which still reaches a node that has left the document (a
+ * pointer event dispatched there reaches no window listener). */
+export function fingerEnded(pointerId: number): void {
+  fingers = fingerGone(fingers, pointerId, performance.now());
+  if (stamper === pointerId) stamper = null;
+}
+
 let installed = false;
 
 /** Install the mobile watches, once, from `main.tsx` before the first render. On mobile:
- * `<html data-width>` follows the width class, and (with `caps.pointerWatch`)
- * `<html data-pointer>` follows the last press's pointer kind. The desktop gets no
- * attributes and no listeners.
+ * `<html data-width>` follows the width class, `<html data-pointer>` (with `caps.pointerWatch`)
+ * follows the last press's pointer kind, and `<html data-finger>` (with `caps.fingerMode`) marks
+ * finger mode. The desktop gets no attributes and no listeners.
  *
- * The pointer watch keeps Phase 10's rules (CLAUDE.md, *Pointer gestures*): its pointerdown
- * listener is PASSIVE and only RECORDS — it never calls `preventDefault` (rule 2) and never
- * touches the DOM (rule 3). The kind is PUBLISHED — the attribute set and subscribers told —
- * in a `requestAnimationFrame` scheduled from the same pointer's pointerup or pointercancel,
- * so a change can never move layout between a mouse's pointerdown and its compat
- * mousedown. (A finger's compat mousedown comes AFTER its pointerup on iOS, so CSS that
- * keys layout on `data-pointer` must still not move what a tap lands on; Phase 2 keys
- * nothing on it.) */
+ * The watches keep Phase 10's rules (CLAUDE.md, *Pointer gestures*): every listener is PASSIVE —
+ * none calls `preventDefault` (rule 2). Their pointerdown listener records, and writes exactly
+ * ONE attribute, synchronously: `data-finger`, on `<html>` (a stable ancestor, rule 3). The two
+ * pointer attributes differ in timing, and a future feature picks by what it does:
+ *   - `data-pointer` is PUBLISHED — the attribute set and subscribers told — in a
+ *     `requestAnimationFrame` scheduled from the same pointer's pointerup or pointercancel, so it
+ *     can never move layout between a mouse's pointerdown and its compat mousedown. (A finger's
+ *     compat mousedown comes AFTER its pointerup on iOS, so CSS keyed on it must still not move
+ *     what a tap lands on; nothing keys layout on it.)
+ *   - `data-finger` is stamped SYNCHRONOUSLY at a finger's or pen's pointerdown — before its
+ *     touchstart, any claim, its compat events and the synthetic click's hit test — and cleared
+ *     only in a frame after a real trackpad event (`fingerClearAllowed`). What keys on it may
+ *     ONLY hide (opacity 0, a closed clip), make inert (`pointer-events: none`), recolour to rest
+ *     and size invisible hit cells — never make a button, an editable or anything holding one
+ *     visible: iOS's content-change observer watches from a tap's touchstart to its synthetic
+ *     mousemove and takes anything actionable that becomes visible in that window for a hover,
+ *     dropping the tap (design-p11 §2.2, D11.6). What a finger must SEE keys on the static
+ *     `data-platform` stamp. */
 export function installPlatformWatches(): void {
   if (installed || !mobile || !root || typeof window === "undefined") return;
   installed = true;
@@ -266,13 +396,14 @@ export function installPlatformWatches(): void {
     el.dataset.width = w;
   });
 
+  const opts: AddEventListenerOptions = { capture: true, passive: true };
+  if (caps.fingerMode) installFingerWatch(el, opts);
   if (!caps.pointerWatch) return;
   // The seed, before any press: a fine pointer anywhere (the folio's trackpad) reads as a
   // mouse until a finger proves otherwise.
   pointerNow = window.matchMedia?.("(any-pointer: fine)").matches === false ? "touch" : "mouse";
   el.dataset.pointer = pointerNow;
   const pressed = new Map<number, PointerKind>();
-  const opts: AddEventListenerOptions = { capture: true, passive: true };
   window.addEventListener(
     "pointerdown",
     (e) => {
@@ -293,4 +424,79 @@ export function installPlatformWatches(): void {
   };
   window.addEventListener("pointerup", publish, opts);
   window.addEventListener("pointercancel", publish, opts);
+}
+
+/** Finger mode (Phase 11.1, D11.6): the seed, the synchronous stamp at a finger's or pen's
+ * pointerdown, the finger book, and the clear — a frame after a real trackpad event, only while
+ * the book allows it and no finger pointerdown came in between (the generation). */
+function installFingerWatch(el: HTMLElement, opts: AddEventListenerOptions) {
+  const media = window.matchMedia?.("(any-hover: none)");
+  if (media && fingerSeed({ anyHoverNone: media.matches })) el.dataset.finger = "";
+  // A trackpad detached: finger mode. (Attaching one clears nothing — only its own events do.)
+  media?.addEventListener?.("change", (e) => {
+    if (!e.matches || "finger" in el.dataset) return;
+    el.dataset.finger = "";
+    tellFingerMode();
+  });
+  const isFinger = (e: PointerEvent) => {
+    const k = pressKind(e);
+    return k === "touch" || k === "pen";
+  };
+  window.addEventListener(
+    "pointerdown",
+    (e) => {
+      const t = performance.now();
+      if (!isPhantomPress(e)) fingers = sweepFingers(fingers, t);
+      if (isFinger(e)) {
+        fingerGen++;
+        fingers = fingerSeen(fingers, e.pointerId, t);
+        if (!("finger" in el.dataset)) {
+          stamper = e.pointerId;
+          el.dataset.finger = "";
+          tellFingerMode();
+        }
+        return;
+      }
+      mouseClear(e);
+    },
+    opts,
+  );
+  window.addEventListener(
+    "pointermove",
+    (e) => {
+      if (isFinger(e)) fingers = fingerSeen(fingers, e.pointerId, performance.now());
+      else mouseClear(e);
+    },
+    opts,
+  );
+  const ended = (e: PointerEvent) => {
+    if (!isFinger(e)) return;
+    fingers = fingerGone(fingers, e.pointerId, performance.now());
+    if (stamper === e.pointerId) stamper = null;
+  };
+  window.addEventListener("pointerup", ended, opts);
+  window.addEventListener("pointercancel", ended, opts);
+
+  /** A mouse pointermove or pointerdown: clear `data-finger` in the next frame, if allowed — never
+   * synchronously, so a change keyed on it never lands between a mouse's pointerdown and its
+   * compat mousedown — and only if no finger pressed since (the generation). */
+  function mouseClear(e: PointerEvent) {
+    if (!("finger" in el.dataset)) return;
+    const t = performance.now();
+    fingers = sweepFingers(fingers, t);
+    const allowed = fingerClearAllowed({
+      phantom: isPhantomPress(e),
+      clientX: e.clientX,
+      clientY: e.clientY,
+      liveFingers: fingers.live.size,
+      msSinceFingerEnd: t - fingers.endAt,
+    });
+    if (!allowed) return;
+    const gen = fingerGen;
+    requestAnimationFrame(() => {
+      if (gen !== fingerGen || !("finger" in el.dataset)) return;
+      delete el.dataset.finger;
+      tellFingerMode();
+    });
+  }
 }

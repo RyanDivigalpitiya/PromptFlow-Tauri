@@ -2482,6 +2482,134 @@ body {
   max-height: calc((var(--pf-vh, 100vh) - 44px) * 0.6);
 }
 
+/* ---------- Touch, part 1 (Phase 11): fingers on the outline ----------
+   11.1 finger mode — hover reveals nothing for a finger, and NOTHING keyed on data-finger makes a
+   button or an editable visible: iOS's content-change observer takes anything actionable that
+   becomes visible between a tap's touchstart and its synthetic mousemove as a hover, and drops the
+   tap. `data-finger` (lib/platform.ts) is stamped synchronously at a finger's pointerdown and may
+   only hide, make inert, recolour to rest and size invisible hit cells; what a finger must SEE
+   keys on the static `data-platform` stamp. Each rule outranks the desktop rule it neutralises,
+   and the transitions are left as written, so the desktop's instant-in / fade-out pairs are never
+   made symmetric. The folio's trackpad clears the stamp, and with it all of this. */
+:root[data-finger] .firstline:hover .row-actions,
+:root[data-finger] .prompt-wrap:hover .row-actions,
+:root[data-finger] .line-content:hover .row-actions {
+  opacity: 0;
+}
+
+:root[data-finger] .line-content:hover .line-actions {
+  grid-template-columns: 0fr;
+}
+
+:root[data-finger] .firstline:hover .chevron,
+:root[data-finger] .prompt-wrap:hover .chevron,
+:root[data-finger] .chevron:hover,
+:root[data-finger] .row-action:hover {
+  color: var(--text-faint);
+}
+
+/* Rest colours restated; the states that keep their own are excluded or restated. */
+:root[data-finger] .bar-btn:hover:not(:disabled):not(.active):not(.sync-indicator) {
+  color: var(--text-dim);
+}
+
+/* An active button's rest colour is its accent; the desktop's hover (`.bar-btn:hover`, which
+   outranks `.bar-btn.active`) would paint it --text under a finger's sticky :hover. */
+:root[data-finger] .bar-btn.active:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+/* `.sync-indicator`'s own (trouble) red; its kept / ok / off / unpaired variants are dim. */
+:root[data-finger] .bar-btn.sync-indicator:hover:not(:disabled) {
+  color: #ff8f8f;
+}
+
+:root[data-finger] .bar-btn.sync-indicator:is(.sync-indicator-kept, .sync-indicator-ok, .sync-indicator-off, .sync-indicator-unpaired):hover:not(:disabled) {
+  color: var(--text-dim);
+}
+
+:root[data-finger] .add-child-btn:hover {
+  opacity: 0.6;
+  color: var(--text-faint);
+}
+
+:root[data-finger] .focus-stage:hover:not(.current) {
+  color: rgba(255, 255, 255, 0.45);
+}
+
+:root[data-finger] .focus-pane-shell.open:not(.resizing) .focus-resize-handle:hover {
+  background: none;
+}
+
+:root[data-finger] .row-actions {
+  pointer-events: none;
+}
+
+/* Positioned in finger mode (it moves nothing — it holds only its svg) so the chevron keeps its own
+   pixels against a prompt panel's ::after below, which is positioned and comes EARLIER in tree
+   order. */
+:root[data-finger] .chevron {
+  position: relative;
+}
+
+/* The focused row's controls, on the STATIC stamp (D11.7: on the folio too), after the hover-off
+   rules it must outrank on equal specificity (both (0,5,0)). They fade in on the desktop hover
+   reveal's own clock (.row-actions' 0.12s). */
+:root[data-platform="mobile"] .node-row.pf-focused .row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* An unfocused row's inert action slots focus the row at its end — `.tap-trailing`'s and the
+   panel's own onMouseDown — through boxes OUTSIDE the element's own box and with no z-index, so
+   they cover only inert space. Never `.prompt-panel::before`, the kind morph's fill layer. Inline
+   rows only for `.tap-trailing`'s: a prompt's sits inside its panel right after its text, where a
+   leftward box would take the text's last three slots. A slot is `disclosureWidth`,
+   `round(1em, 1px)` of the row font. */
+:root[data-finger] .node-row:not(.pf-focused) .firstline:not(.prompt)>.tap-trailing {
+  position: relative;
+}
+
+:root[data-finger] .node-row:not(.pf-focused) .firstline:not(.prompt)>.tap-trailing::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 100%;
+  width: calc(3 * round(1em, 1px));
+}
+
+/* A prompt's actions column sits OUTSIDE its panel: the cluster's 0.28em margin plus its two
+   slots (zoom and ⋯ over +), or three with a chevron (which, positioned and later in the DOM,
+   keeps its own pixels). */
+:root[data-finger] .node-row:not(.pf-focused) .prompt-panel::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 100%;
+  width: calc(0.28em + 2 * round(1em, 1px));
+}
+
+:root[data-finger] .node-row:not(.pf-focused) .prompt-wrap:has(.chevron) .prompt-panel::after {
+  width: calc(0.28em + 3 * round(1em, 1px));
+}
+
+/* Static row text is unselectable on mobile (D11.9), so a long-press is the app's (the row menu),
+   never iOS's word selection. Prefixed: WebKit ignores the bare property. The live editor stays
+   selectable (a contenteditable always is), and click-to-caret is unaffected. */
+:root[data-platform="mobile"] .node-text-static,
+:root[data-platform="mobile"] .node-note-static,
+:root[data-platform="mobile"] .node-text-wrap:not(.node-editor) {
+  -webkit-user-select: none;
+}
+
+/* No grey flash on a finger's tap (D11.16): the controls answer a press with their own colour, and
+   the Mac has none. Inherited. */
+:root[data-platform="mobile"] {
+  -webkit-tap-highlight-color: transparent;
+}
+
 .pair-status {
   margin-top: 0.46em;
   color: var(--text-dim);

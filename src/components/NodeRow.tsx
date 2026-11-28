@@ -432,7 +432,11 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
         (morph?.from === "promptDraft" ? " prompt-text-out" : "") +
         (p.isEntering ? " entering" : "") +
         (p.glideX !== null ? " gliding" : "") +
-        (p.glideX !== null && p.glideArming ? " glide-arm" : "")
+        (p.glideX !== null && p.glideArming ? " glide-arm" : "") +
+        // The focused row shows its +, zoom and ⋯ on mobile (Phase 11.1, D11.7): the reveal keys
+        // on the STATIC stamp (styles.css), never on finger mode, which may only hide. The
+        // desktop's class string is unchanged.
+        (caps.fingerMode && (p.isFocused || p.isNoteFocused) ? " pf-focused" : "")
       }
       style={{
         position: "relative",

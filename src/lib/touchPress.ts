@@ -1,4 +1,4 @@
-import { caps, isPhantomPress } from "./platform";
+import { caps, fingerEnded, isPhantomPress, stampedBy } from "./platform";
 import { claimLivePress, slotClaims, type PressSource } from "./pointerSession";
 
 /** The touch ARENA (Phase 11.0, design-p11 §4.1.2): one module decides, per finger press, what
@@ -63,10 +63,9 @@ export interface TouchClaim {
   /** The touch's own target (touchstart's), where its touchmove / touchend go even once detached. */
   node: EventTarget | null;
   start: TouchPoint;
-  /** This press set data-finger (the first finger after trackpad use): its pointerdown was
+  /** This press stamped finger mode (the first finger after trackpad use): its pointerdown was
    * hit-tested before the finger-mode cells existed, so a recognizer that classifies by target
-   * re-reads `document.elementFromPoint(start)` (D11.10). Finger mode lands in 11.1 (C3); until
-   * then no press stamps. */
+   * re-reads `document.elementFromPoint(start)` (D11.10). */
   stamped: boolean;
   /** Run fn in the next animation frame, and ONLY if the claim is still live then (D11.22): the
    * claim task itself stays light (D11.21). A dropped frame is traced `{claim: "late", reason}`. */
@@ -155,6 +154,8 @@ interface Press {
   host: Element;
   recognizers: TouchRecognizer[];
   start: TouchPoint;
+  /** Its pointerdown stamped finger mode from absent (`stampedBy`, read at that pointerdown). */
+  stamped: boolean;
   last: TouchPoint;
   /** Recent points, for a follower's velocity (the last 80 ms are what anyone reads). */
   samples: TouchPoint[];
@@ -205,7 +206,7 @@ class ClaimImpl implements TouchClaim {
     this.source = { pointerId: press.pointerId, touch: true, captureTo: press.host };
     this.node = press.node;
     this.start = press.start;
-    this.stamped = false;
+    this.stamped = press.stamped;
     pressOf.set(this, press);
   }
   get live() {
@@ -259,6 +260,8 @@ export function watchTouchPress(e: PointerEvent, host: Element, recognizers: Tou
     host,
     recognizers: [...recognizers],
     start,
+    // The platform's capture listener on window ran before any host's handler: it knows.
+    stamped: stampedBy(e.pointerId),
     last: start,
     samples: [start],
     node: null,
@@ -528,6 +531,9 @@ function cancelPress(press: Press, reason: CancelReason) {
  * document, where a pointer event reaches no window listener — so this is also where a press
  * whose pointer stream was lost with its node is found (the ORPHAN rule, below). */
 function touchEnded(press: Press, type: "touchend" | "touchcancel") {
+  // The finger is off the glass, whether or not its pointer events could still reach the window
+  // (finger mode's book: a lost release must not pin the stamp — D11.6).
+  fingerEnded(press.pointerId);
   beltCountdown(press);
   if (press.follow && !press.follow.done) {
     if (type === "touchend") endFollow(press, press.last);

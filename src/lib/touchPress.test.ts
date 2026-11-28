@@ -6,7 +6,9 @@ import type { TouchClaim, TouchPoint, TouchRecognizer, TouchTrace } from "./touc
 // answers that one capability as a touch device would. Nothing else changes.
 vi.mock("./platform", async (importOriginal) => {
   const m = await importOriginal<typeof import("./platform")>();
-  return { ...m, caps: Object.freeze({ ...m.caps, touchGestures: true }) };
+  // `fingerEnded` and `stampedBy` spied (finger mode, Phase 11.1): the arena's node listeners call
+  // the first, and a press asks the second at its pointerdown.
+  return { ...m, caps: Object.freeze({ ...m.caps, touchGestures: true }), fingerEnded: vi.fn(m.fingerEnded), stampedBy: vi.fn(m.stampedBy) };
 });
 
 type Arena = typeof import("./touchPress");
@@ -347,6 +349,50 @@ describe("the orphan rule", () => {
     expect(tr.find((t) => t.claim === "orphan")?.reason).toBe("unclaimed");
     vi.advanceTimersByTime(1000);
     expect(log).toEqual([]);
+  });
+});
+
+describe("finger mode's book (Phase 11.1, D11.6)", () => {
+  // The node's touchend / touchcancel tells the platform the finger is off the glass — even at a
+  // node that has left the document, where the press's pointerup reaches no window listener.
+  for (const [name, end] of [
+    ["touchend", (node: EventTarget) => finger.touch("touchend", node, 7, 100, 100)],
+    ["touchcancel", (node: EventTarget) => finger.touch("touchcancel", node, 7, 100, 100, false)],
+  ] as const) {
+    it(`the node's ${name} calls fingerEnded once with the press's pointerId — a detached node's included`, async () => {
+      const { T } = await fresh();
+      const Pl = await import("./platform");
+      const spy = Pl.fingerEnded as unknown as ReturnType<typeof vi.fn>;
+      spy.mockClear();
+      const { node } = host(T, () => []);
+      finger.down(node, 7);
+      node.remove();
+      end(node);
+      expect(spy.mock.calls).toEqual([[7]]);
+      // Once only: the node's listeners are gone with it.
+      end(node);
+      vi.advanceTimersByTime(2000);
+      expect(spy.mock.calls).toEqual([[7]]);
+    });
+  }
+
+  it("a claim carries whether its press stamped finger mode (stampedBy, asked at the pointerdown)", async () => {
+    for (const stamped of [true, false]) {
+      const { T, P } = await fresh();
+      const Pl = await import("./platform");
+      const spy = Pl.stampedBy as unknown as ReturnType<typeof vi.fn>;
+      spy.mockImplementation((id: number) => stamped && id === 7);
+      const log: string[] = [];
+      const { r, claim } = holdRec(P, log);
+      const { node } = host(T, () => [r]);
+      finger.down(node);
+      // Asked at the pointerdown, not later: a stamper reset at its up must not change the claim.
+      spy.mockImplementation(() => false);
+      vi.advanceTimersByTime(500);
+      expect(claim()!.stamped).toBe(stamped);
+      finger.up(node, 7, 100, 100);
+      document.body.innerHTML = "";
+    }
   });
 });
 
