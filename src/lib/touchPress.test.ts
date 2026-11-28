@@ -306,6 +306,46 @@ describe("the arena: cancels", () => {
   });
 });
 
+describe("a touch session armed outside the arena (the grip, review R9)", () => {
+  it("abortOnSecondTouch: another non-phantom pointerdown, or a gesturestart, aborts it once, traced; its own pointer, a phantom and a mouse source do nothing; the remover takes both listeners", async () => {
+    const { T } = await fresh();
+    const traces: TouchTrace[] = [];
+    T.onTouchTrace((r) => traces.push(r));
+    const phantom = () => document.documentElement.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "mouse", clientX: -1, clientY: -1, bubbles: true }));
+    let aborts = 0;
+    let off = T.abortOnSecondTouch({ pointerId: 7, touch: true, captureTo: null }, () => aborts++);
+    finger.pointer("pointerdown", document.body, 7, 100, 100);
+    phantom();
+    expect(aborts).toBe(0);
+    finger.pointer("pointerdown", document.body, 8, 300, 300);
+    expect(aborts).toBe(1);
+    finger.pointer("pointerdown", document.body, 9, 300, 300);
+    window.dispatchEvent(new Event("gesturestart"));
+    expect(aborts).toBe(1);
+    off();
+    expect(traces).toEqual([{ id: 7, claim: "cancel", reason: "second-pointer", type: "outside" }]);
+    off = T.abortOnSecondTouch({ pointerId: 7, touch: true, captureTo: null }, () => aborts++);
+    window.dispatchEvent(new Event("gesturestart"));
+    expect(aborts).toBe(2);
+    expect(traces[1]).toEqual({ id: 7, claim: "cancel", reason: "pinch", type: "outside" });
+    off();
+    // A remover run before any cancel leaves nothing behind.
+    off = T.abortOnSecondTouch({ pointerId: 7, touch: true, captureTo: null }, () => aborts++);
+    off();
+    finger.pointer("pointerdown", document.body, 8, 300, 300);
+    window.dispatchEvent(new Event("gesturestart"));
+    expect(aborts).toBe(2);
+    // A mouse's session, and a compat one, take none of it.
+    for (const src of [{ pointerId: 1 }, "mouse" as const]) {
+      off = T.abortOnSecondTouch(src, () => aborts++);
+      finger.pointer("pointerdown", document.body, 8, 300, 300);
+      window.dispatchEvent(new Event("gesturestart"));
+      off();
+    }
+    expect(aborts).toBe(2);
+  });
+});
+
 describe("the orphan rule", () => {
   it("a claimed session still live after its node's touchend (its pointerup lost) is aborted in the next task", async () => {
     const { T, P } = await fresh();

@@ -11621,6 +11621,71 @@ const touch = await (async () => {
   await wsDo(pq, "s.setFocusSidebarWidth(280)");
   await pq.waitForTimeout(300);
 
+  // T81 — a finger's grip resize is aborted by a SECOND finger or a PINCH, as every claimed press is
+  // (principle 5; review R9: the grip arms outside the arena, so neither reached it, and a pinch whose
+  // first finger landed on the pane's edge resized the pane while the text scaled). A finger on the
+  // grip moved +30, then (a) a second touch pointerdown on an outline row or (b) a `gesturestart`;
+  // then the first finger moves on to +80 and lifts. At once `.resizing` is gone and the shell is put
+  // back (the sidebar's width var, or the strip's content-fit rendering); nothing is committed; the
+  // arena traced the cancel. In both docks (the strip at 600 px wide).
+  const t81Run = (dock, how) =>
+    pq.evaluate(
+      async ({ dock, how }) => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const shell = document.querySelector(".focus-pane-shell");
+        const grip = document.querySelector(".focus-resize-handle");
+        const gb = grip.getBoundingClientRect();
+        const [x0, y0] = [gb.left + gb.width / 2, gb.top + gb.height / 2];
+        const [dx, dy] = dock === "sidebar" ? [1, 0] : [0, 1];
+        const pe = (target, type, id, x, y) =>
+          target.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: "touch", isPrimary: id === 7, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true }));
+        const look = () => ({ resizing: shell.classList.contains("resizing"), fixed: shell.classList.contains("fixed-top"), widthVar: shell.style.getPropertyValue("--focus-sidebar-width"), heightVar: shell.style.getPropertyValue("--focus-top-height") });
+        const t0 = window.__PF_QA_TT.length;
+        const rest = look();
+        pe(grip, "pointerdown", 7, x0, y0);
+        await wait(30);
+        pe(window, "pointermove", 7, x0 + 30 * dx, y0 + 30 * dy);
+        await wait(30);
+        const moved = look();
+        const o = document.querySelector('.node-row[data-node-id="o1"] .editor-hug').getBoundingClientRect();
+        if (how === "second") pe(document.elementFromPoint(o.left + 20, o.top + 6), "pointerdown", 8, o.left + 20, o.top + 6);
+        else window.dispatchEvent(new Event("gesturestart"));
+        await wait(30);
+        const cancelled = look();
+        pe(window, "pointermove", 7, x0 + 80 * dx, y0 + 80 * dy);
+        await wait(30);
+        const later = look();
+        pe(window, "pointerup", 7, x0 + 80 * dx, y0 + 80 * dy);
+        if (how === "second") pe(window, "pointerup", 8, o.left + 20, o.top + 6);
+        else window.dispatchEvent(new Event("gestureend"));
+        await wait(100);
+        return { rest, moved, cancelled, later, trace: window.__PF_QA_TT.slice(t0).filter((t) => t.id === 7) };
+      },
+      { dock, how },
+    );
+  const t81 = [];
+  for (const dock of ["sidebar", "top"]) {
+    if (dock === "top") {
+      await pq.setViewportSize({ width: 600, height: 1366 });
+      await pq.waitForTimeout(700);
+    }
+    for (const how of ["second", "pinch"]) {
+      const before = await wsDo(pq, "return { w: s.focusSidebarWidth, h: s.focusTopHeight }");
+      const n = await callCount(pq);
+      const r = await t81Run(dock, how);
+      await pq.waitForTimeout(250);
+      t81.push({ dock, how, ...r, before, after: await wsDo(pq, "return { w: s.focusSidebarWidth, h: s.focusTopHeight }"), done: await doneSince21(pq, n) });
+    }
+  }
+  await pq.setViewportSize({ width: 1024, height: 1366 });
+  await pq.waitForTimeout(700);
+  log.t81 = t81;
+  const t81Ok = (r) =>
+    r.moved.resizing && !r.cancelled.resizing && !r.later.resizing && r.after.w === r.before.w && r.after.h === r.before.h && r.done.length === 0 &&
+    (r.dock === "sidebar" ? r.cancelled.widthVar === r.rest.widthVar && r.later.widthVar === r.rest.widthVar : !r.cancelled.fixed && r.cancelled.heightVar === r.rest.heightVar && r.later.heightVar === r.rest.heightVar) &&
+    r.trace.some((t) => t.claim === "cancel" && t.reason === (r.how === "second" ? "second-pointer" : "pinch") && t.type === "outside");
+  checks.push(["touch T81: a finger's grip resize is aborted by a second finger's pointerdown and by a gesturestart, in the sidebar and the top strip — `.resizing` gone at once, the shell put back, the first finger's further moves and lift commit nothing, the cancel traced (review R9)", t81.length === 4 && t81.every(t81Ok)]);
+
   // T72 + T40's grip — the grip's finger cell: in the sidebar its 7 px strip grown 11 px inward over
   // the pane's right padding, the full length of the edge; the top strip's (a window under 700 px
   // wide) stays its 7 px — its 18 px is bottom padding a scrolling strip carries at the END of its

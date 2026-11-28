@@ -749,6 +749,36 @@ export function tapRegionWith<T extends HTMLElement>(ref: { current: T | null })
   return cb;
 }
 
+/** A touch session armed OUTSIDE the arena — the focus pane's grip, which arms at its own finger
+ * pointerdown (it is `touch-action: none`, so nothing competes for it) — takes the arena's two
+ * cancels too (principle 5; Phase 11 review R9): another non-phantom pointerdown (window CAPTURE,
+ * before any host) or a `gesturestart` runs `abort`, as either aborts every claimed press — so a
+ * pinch whose first finger lands on the pane's edge never resizes the pane while the text scales.
+ * Traced `{claim: "cancel", reason, type: "outside"}`. Nothing for a mouse or compat source.
+ * Returns the remover (idempotent; the session calls it when it ends, whatever ended it). */
+export function abortOnSecondTouch(src: PressSource, abort: () => void): () => void {
+  if (src === "mouse" || src.touch !== true) return () => {};
+  const id = src.pointerId;
+  const list: Listener[] = [];
+  const cancel = (reason: CancelReason) => {
+    unlistenAll(list);
+    trace({ id, claim: "cancel", reason, type: "outside" });
+    abort();
+  };
+  listen(
+    list,
+    window,
+    "pointerdown",
+    (ev) => {
+      const p = ev as PointerEvent;
+      if (p.pointerId !== id && !isPhantomPress(p)) cancel("second-pointer");
+    },
+    CAPTURE_PASSIVE,
+  );
+  listen(list, window, "gesturestart", () => cancel("pinch"), PASSIVE);
+  return () => unlistenAll(list);
+}
+
 /** The live touch press, for the spike's F10 and Phase 12's recognizers: its pointer, the
  * recognizer that claimed it (null before a claim) and whether it is claimed. */
 export function liveTouch(): { pointerId: number; name: string | null; claimed: boolean } | null {

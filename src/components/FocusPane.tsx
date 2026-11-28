@@ -21,6 +21,7 @@ import { api } from "../lib/api";
 import { caps, stampedBy } from "../lib/platform";
 import { claimLivePress, PressMark, trackPress, type PressSource } from "../lib/pointerSession";
 import {
+  abortOnSecondTouch,
   BELT_MS,
   installTouchHost,
   tapRegionRef,
@@ -554,6 +555,8 @@ export function FocusPane() {
     const shell = shellRef.current;
     if (!shell) return;
     const releaseSlot = claimLivePress(() => abort());
+    // A finger's resize: a second finger or a pinch aborts it, as it aborts every claimed press (R9).
+    const releaseCancels = abortOnSecondTouch(src, () => abort());
     const startW = useWindowState.getState().focusSidebarWidth;
     const widthAt = (ev: MouseEvent) =>
       clampSidebarWidth(startW + (ev.clientX - startX));
@@ -564,6 +567,7 @@ export function FocusPane() {
       shell.classList.remove("resizing");
       if (gripPress.current === abort) gripPress.current = null;
       releaseSlot();
+      releaseCancels();
       forgetGripMark(token);
     };
     const abort = () => {
@@ -593,6 +597,7 @@ export function FocusPane() {
     const shell = shellRef.current;
     if (!shell) return;
     const releaseSlot = claimLivePress(() => abort());
+    const releaseCancels = abortOnSecondTouch(src, () => abort());
     const pane = shell.querySelector<HTMLElement>(".focus-pane");
     const body = shell.closest<HTMLElement>(".app-body");
     const startH = shell.getBoundingClientRect().height;
@@ -643,6 +648,7 @@ export function FocusPane() {
       shell.classList.remove("resizing", "snapping");
       if (gripPress.current === abort) gripPress.current = null;
       releaseSlot();
+      releaseCancels();
       forgetGripMark(token);
     };
     const abort = () => {
