@@ -824,6 +824,28 @@ describe("the compat belt", () => {
     expect(mouse("mousedown", 110, 110)).toBe(false);
   });
 
+  it("…and so does a TRACKPAD click (a mouse pointerdown): its mousedown 20 px from the press point is not eaten — but iPadOS's phantom press disarms nothing (review R12)", async () => {
+    for (const phase of ["live", "lifted"] as const) {
+      const { T, P } = await fresh();
+      T.installCompatBelt();
+      const { r } = holdRec(P, []);
+      const { node } = host(T, () => [r]);
+      finger.down(node);
+      vi.advanceTimersByTime(500);
+      flushFrames();
+      if (phase === "lifted") finger.up(node, 7, 100, 100);
+      vi.advanceTimersByTime(150);
+      // The phantom: a mouse pointerdown on <html> at (−1, −1) — the belt stays armed.
+      document.documentElement.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "mouse", clientX: -1, clientY: -1, bubbles: true }));
+      expect(mouse("mousedown", 120, 100), phase).toBe(true);
+      // A real trackpad press: its own pointerdown, then its mouseup and click — none eaten.
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "mouse", clientX: 100, clientY: 120, button: 0, buttons: 1, bubbles: true }));
+      expect(mouse("mouseup", 100, 120), phase).toBe(false);
+      expect(mouse("click", 100, 120), phase).toBe(false);
+      document.body.innerHTML = "";
+    }
+  });
+
   it("a claim whose touch never reached its node, cancelled before its lift, keeps the belt armed BELT_MS and no longer", async () => {
     const { T, P } = await fresh();
     T.installCompatBelt();

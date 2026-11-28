@@ -901,9 +901,10 @@ function beltCountdown(press: Press) {
  * mount or later. Armed by a claim at the touch's last point; while armed, the first compat
  * `mousedown`, `mouseup` and `click` within BELT_PX of it are prevented and stopped (each at most
  * once) and traced — compat MOUSE events, never pointer events. It disarms BELT_MS after the
- * claimed press's pointerup (or its touch's end), or at once at any touch or pen pointerdown —
- * a new press is never eaten (a quick tap on the long-press menu's first item, within 32 px of
- * the press point, must reach the item). `touchend.preventDefault` is the primary suppression;
+ * claimed press's pointerup (or its touch's end), or at once at any new pointerdown that is not
+ * iPadOS's phantom — a finger's, a pen's or the trackpad's: a new press is never eaten (a quick tap
+ * or a trackpad click on the long-press menu's first item, within 32 px of the press point, must
+ * reach the item). `touchend.preventDefault` is the primary suppression;
  * the belt covers an iOS that clicks anyway. */
 export function installCompatBelt(): void {
   if (!caps.touchGestures || beltInstalled || typeof window === "undefined") return;
@@ -924,10 +925,13 @@ export function installCompatBelt(): void {
     trace({ id: belt.owner.pointerId, claim: "belt", type: e.type, d: Math.round(d * 10) / 10 });
   };
   for (const type of ["mousedown", "mouseup", "click"]) window.addEventListener(type, eat, { capture: true, passive: false });
+  // Any NEW press disarms it — a finger's, a pen's and a trackpad click's alike (review R12: on the
+  // folio a click on the long-press menu's first item, within 32 px of the finger, was eaten). Never
+  // iPadOS's phantom press, and a compat event has no pointerdown of its own.
   window.addEventListener(
     "pointerdown",
     (e) => {
-      if (e.pointerType === "touch" || e.pointerType === "pen") belt = null;
+      if (!isPhantomPress(e)) belt = null;
     },
     CAPTURE_PASSIVE,
   );
