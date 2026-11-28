@@ -19,13 +19,15 @@ import {
 } from "./lib/api";
 import { endAnimNow } from "./state/collapseAnim";
 import {
+  blockBold,
+  blockFold,
+  blockIndent,
+  blockOutdent,
+  blockToggleComplete,
   collapseSelectionToCaret,
   copyBlock,
   dbg,
   deleteBlockAndFocus,
-  holdVisible,
-  indentTargetParent,
-  mergeSelectionIntoPrompt,
   performRowMenuAction,
   setCollapsed,
   setCollapsedAll,
@@ -92,7 +94,8 @@ function refuseStrayPairingCode(e: ClipboardEvent | DragEvent) {
 
 /** Keys while a NODE selection is live (nothing is first responder then) — the
  * OutlineSelectionKeyMonitor port. Runs in capture phase; every combo it doesn't
- * claim passes through. */
+ * claim passes through. The block operations themselves live in `controller.ts`
+ * (`blockIndent` … `blockFold`), shared with the touch selection bar (Phase 12, D12.10). */
 function handleSelectionKey(e: KeyboardEvent): boolean {
   const sel = useSelection.getState();
   if (!sel.isActive()) return false;
@@ -136,30 +139,15 @@ function handleSelectionKey(e: KeyboardEvent): boolean {
     }
   }
   if (e.key === "Tab" && !e.metaKey) {
-    if (e.shiftKey) {
-      void api.outdentBlock(ids).then(() => sel.refresh());
-    } else {
-      // Expand the destination BEFORE the invoke — same reason as the single-node Tab
-      // (see indentTargetParent). `ids[0]` is the block's first node in sibling order,
-      // matching Rust's normalized_block, because a selection is a contiguous
-      // one-level sibling range.
-      const target = indentTargetParent(ids[0], s.hideCompleted);
-      if (target) s.expandMany([target]);
-      void api.indentBlock(ids, s.hideCompleted).then((out) => {
-        s.expandMany(out.expand);
-        sel.refresh();
-      });
-    }
+    // Indent expands the destination BEFORE the invoke (see blockIndent).
+    if (e.shiftKey) void blockOutdent(ids);
+    else void blockIndent(ids);
     done();
     return true;
   }
   if (e.metaKey && e.key === "Enter") {
-    // Mirrors controller.toggleCompleted: arm the grace BEFORE the invoke, as ONE hold,
-    // so the whole block waits and then leaves in a single animation.
-    if (s.hideCompleted) {
-      holdVisible(ids.filter((id) => !mirror.get(id)?.isCompleted));
-    }
-    void api.toggleCompletedBlock(ids).then(() => sel.refresh());
+    // Arms the hide-completed grace BEFORE the invoke, as ONE hold (see blockToggleComplete).
+    void blockToggleComplete(ids);
     done();
     return true;
   }
@@ -170,37 +158,23 @@ function handleSelectionKey(e: KeyboardEvent): boolean {
     !e.ctrlKey &&
     (e.key === "b" || e.key === "B")
   ) {
-    // Whole-text bold across the block, as a UNIFORM toggle (Store::toggle_bold_block).
-    // The per-character ⌘B lives in RowEditor and needs a caret; nothing is first
-    // responder while a selection is live, so this is the only place it can land.
-    void api.toggleBoldBlock(ids).then(() => sel.refresh());
+    // Whole-text bold across the block, as a UNIFORM toggle (see blockBold). The
+    // per-character ⌘B lives in RowEditor and needs a caret; nothing is first responder
+    // while a selection is live, so this is the only place it can land.
+    void blockBold(ids);
     done();
     return true;
   }
   if (e.metaKey && (e.key === "1" || e.key === "2" || e.key === "3")) {
     const kind =
       e.key === "1" ? "bulletPoint" : e.key === "2" ? "checkbox" : "promptDraft";
-    // ⌘3 over two-or-more NON-prompt nodes FOLDS them into a single prompt — the whole
-    // tinted block, members and their subtrees alike, becomes its INDENTED "- " list and
-    // every folded node is deleted (Store::merge_into_prompt) — rather than converting
-    // each into a prompt of its own. That is the "collect these lines into a prompt"
-    // gesture; a prompt already inside the range means the user is converting a mixed
-    // selection instead, so that falls through to the per-node form.
-    // Dividers are inert to ⌘1/2/3, so they neither count toward the two nor block it.
-    // The prompt test is MEMBER-level, like the count: a draft nested somewhere inside a
-    // member's subtree is content being collected, not a sign the user meant to convert.
-    const foldable = ids.filter((id) => {
-      const k = mirror.get(id)?.kind;
-      return k !== undefined && k !== "line";
-    });
-    if (
-      kind === "promptDraft" &&
-      foldable.length > 1 &&
-      foldable.every((id) => mirror.get(id)?.kind !== "promptDraft")
-    ) {
+    // ⌘3 over two-or-more NON-prompt nodes FOLDS them into a single prompt — the
+    // "collect these lines into a prompt" gesture (see blockFoldable for the rule); a
+    // prompt already inside the range, or a single member, falls through to the per-node
+    // form.
+    if (kind === "promptDraft" && blockFold(ids)) {
       e.preventDefault();
       e.stopPropagation();
-      void mergeSelectionIntoPrompt(foldable);
       return true;
     }
     void api.setKindBlock(ids, kind).then(() => sel.refresh());
