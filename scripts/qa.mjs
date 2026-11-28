@@ -11623,7 +11623,8 @@ const touch = await (async () => {
   // A finger's 500 ms hold on a pane handle lifts its row (the arena's `handle` recognizer): the row
   // dimmed, the marker at once and edge auto-scroll inside the pane, all in the claim's frame and
   // only while the press still lives. The grip arms at a finger's own pointerdown (it is
-  // touch-action: none, so nothing competes), its finger cell grows 11 px inward, a finger resizing
+  // touch-action: none, so nothing competes), its finger cell grows 11 px inward in the sidebar (the
+  // top strip's keeps its 7 px: review R7, T79), a second finger or a pinch aborts it (R9, T81), a finger resizing
   // shows the desktop's hover gradient, and on mobile a release commits the width the shell is DRAWN
   // at. The pane's overflow lock is built by its own rule (D11.3: C5 built the outline's). Section
   // 16's G17 stays verbatim as the desktop guard: on the Mac a finger on the grip or a handle arms

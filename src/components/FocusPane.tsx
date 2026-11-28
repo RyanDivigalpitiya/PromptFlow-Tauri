@@ -743,8 +743,8 @@ export function FocusPane() {
         </div>
       </div>
       {/* The resize grip — on whichever edge the current dock exposes (the sidebar's right, the
-          top strip's bottom); CSS hides it while collapsed. On mobile a finger's cell widens it
-          inward (Phase 11.6). */}
+          top strip's bottom); CSS hides it while collapsed. On mobile a finger's cell widens the
+          sidebar's inward (Phase 11.6); the top strip's stays its 7 px strip (review R7). */}
       <div
         ref={tapRegionRef}
         className="focus-resize-handle"
