@@ -500,3 +500,11 @@ function installFingerWatch(el: HTMLElement, opts: AddEventListenerOptions) {
     });
   }
 }
+
+// Module-level state — the watches' install flag, the last pointer kind, and finger mode's book,
+// generation and stamper (Phase 11.1) — must never be split across HMR generations: a hot update
+// would leave the window listeners writing one instance's book while `stampedBy` and the clear read
+// another's. Decline hot updates, so an edit here triggers a FULL reload instead.
+if (import.meta.hot) {
+  import.meta.hot.accept(() => import.meta.hot?.invalidate());
+}

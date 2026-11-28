@@ -178,6 +178,13 @@ describe("finger mode's rules", () => {
   });
 });
 
+describe("HMR", () => {
+  it("platform.ts declines hot updates: its watches and finger mode's book are module state", () => {
+    const src = readFileSync(join(__dirname, "platform.ts"), "utf8");
+    expect(src.trimEnd().endsWith("if (import.meta.hot) {\n  import.meta.hot.accept(() => import.meta.hot?.invalidate());\n}")).toBe(true);
+  });
+});
+
 /** `lib/platform.ts` is the ONLY reader of the page's stamps (mobile plan 2.1): every other
  * module asks it, through `caps`, so a platform check can never be scattered again. CSS may
  * key on the attributes; the spike harness (a measuring tool that records the platform it
