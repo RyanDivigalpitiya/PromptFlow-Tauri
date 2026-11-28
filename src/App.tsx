@@ -9,6 +9,7 @@ import { SettingsPanel } from "./components/SettingsPanel";
 import { TemplateEditor } from "./components/TemplateEditor";
 import { TopBar } from "./components/TopBar";
 import { KeyboardBar } from "./components/KeyboardBar";
+import { SelectionBar } from "./components/SelectionBar";
 import {
   api,
   onFocusPaneSync,
@@ -45,9 +46,10 @@ import { useWindowState } from "./state/windowState";
 import { useSync } from "./state/sync";
 import { useNotice } from "./state/notice";
 import { takeJoinFold } from "./state/joinFold";
-import { caps, MOBILE_BACKGROUND } from "./lib/platform";
+import { caps, isPhantomPress, MOBILE_BACKGROUND } from "./lib/platform";
 import { installNativeInput, isNativePinchPayload } from "./lib/nativeInput";
 import { installKeyboard } from "./state/keyboard";
+import { installTouchSelection } from "./state/touchSelect";
 import { looksLikePairingCode, PAIRING_CODE_REFUSED } from "./lib/pairingCode";
 
 /** While a Join waits for the hub's outline, say so — rather than show an empty outline
@@ -221,9 +223,19 @@ const SELECTION_KEEPING_PRESS = ".glyph-slot, .prompt-line-bullet";
  * The modifier guard otherwise matches the sweep's (`sweepGuard`), so "is this a plain
  * press" has ONE definition across the two.
  *
+ * On mobile (`caps.touchSelection`, Phase 12.3) two presses come first and never end it:
+ * iPadOS's phantom (−1, −1) press, which precedes the first finger tap after trackpad use
+ * (it used to clear a trackpad-made selection too), and a press on the selection bar's own
+ * buttons or on a control that keeps the selection (`[data-keeps-selection]`: the TopBar's
+ * Undo / Redo — the Mac's ⌘Z keeps a selection too). The desktop runs neither line.
+ *
  * `Element`, not `HTMLElement`: half the glyph column is SVG (`<circle>`, `<path>`), and
  * an instanceof HTMLElement test would miss exactly the presses the exemption is for. */
 function clearSelectionOnOutsidePress(e: MouseEvent) {
+  if (caps.touchSelection) {
+    if (isPhantomPress(e)) return;
+    if (e.target instanceof Element && e.target.closest("[data-selection-bar], [data-keeps-selection]")) return;
+  }
   if (e.button !== 0 || e.shiftKey || e.metaKey || e.altKey || e.ctrlKey) return;
   const sel = useSelection.getState();
   if (!sel.isActive()) return;
@@ -519,6 +531,10 @@ export default function App() {
   // (`state/keyboard.ts`). The desktop never listens.
   useEffect(() => (caps.keyboardAvoidance ? installKeyboard() : undefined), []);
 
+  // Mobile: touch multi-select (Phase 12.3) — the mode ends with its selection, and a field taking
+  // focus ends the selection (`state/touchSelect.ts`). The desktop installs nothing.
+  useEffect(() => (caps.touchSelection ? installTouchSelection() : undefined), []);
+
   const bgTint = useSettings((s) => s.bgTint);
   // Mobile has no glass behind the window to tint, so its background is solid.
   const shellStyle = {
@@ -562,6 +578,9 @@ export default function App() {
       <AppNotice />
       {/* Mobile: the toolbar above the soft keyboard (Phase 12.1); never on the Mac. */}
       {caps.keyboardToolbar && <KeyboardBar />}
+      {/* Mobile: the selection bar while a touch selection is live (Phase 12.3); never on the Mac.
+          Nothing is focused while one is live, so it and the keyboard toolbar never coexist. */}
+      {caps.touchSelection && <SelectionBar />}
     </div>
   );
 }

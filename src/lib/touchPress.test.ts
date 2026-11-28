@@ -799,6 +799,27 @@ describe("the compat belt", () => {
     expect(tr.filter((t) => t.claim === "belt").map((t) => t.type)).toEqual(["mousedown", "mouseup", "click"]);
   });
 
+  it("a CONSUMED tap (a `tap` recognizer answering true — Phase 12.3's tap-to-extend) prevents its touchend and arms the belt as a claim does; an unconsumed tap does neither", async () => {
+    for (const consume of [true, false]) {
+      const { T } = await fresh();
+      T.installCompatBelt();
+      const tr = traces(T);
+      const taps: number[] = [];
+      const { node } = host(T, () => [{ name: "extend", tap: (at: TouchPoint) => (taps.push(Math.round(at.x)), consume) }]);
+      finger.down(node, 7, 100, 100);
+      vi.advanceTimersByTime(80);
+      const prevented = finger.up(node, 7, 102, 100);
+      expect(taps, String(consume)).toEqual([102]);
+      expect(prevented, String(consume)).toBe(consume);
+      expect(tr.find((t) => t.claim === "tap")?.reason, String(consume)).toBe(consume ? "consumed" : undefined);
+      // An iOS that sent its compat events anyway: the belt eats the first of each type near the tap.
+      expect(mouse("mousedown", 110, 100), String(consume)).toBe(consume);
+      expect(mouse("click", 104, 100), String(consume)).toBe(consume);
+      vi.advanceTimersByTime(450);
+      expect(mouse("mouseup", 100, 100), String(consume)).toBe(false);
+    }
+  });
+
   it("…and nothing 450 ms after the pointerup", async () => {
     const { T, P } = await fresh();
     T.installCompatBelt();

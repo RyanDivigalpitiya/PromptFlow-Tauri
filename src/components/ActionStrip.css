@@ -123,6 +123,38 @@
   }
 }
 
+/* The selection bar's count, "N SELECTED" (12.3): the row's label style — 0.6875em, bold, uppercase,
+   ink at 45 % — bare text, so no fill and no padding (nothing renders a padding there). */
+:root[data-platform="mobile"] .strip-label {
+  flex: none;
+  font-size: 0.6875em;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  white-space: nowrap;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+/* A label button (the selection bar's Done): `.strip-btn`'s 0.5em on all four sides round its label
+   (0.6875em bold uppercase), the label trimmed to its cap band (the SPARC Design System's
+   `.text-trim`), so the padding IS the visible gap on every side; `.touch-hit` makes its target 44 pt
+   whatever its box. */
+:root[data-platform="mobile"] .strip-text {
+  display: block;
+  font-size: 0.6875em;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* Amber: the row menu's tone for a delete ⌘Z undoes (the selection bar's Delete). */
+:root[data-platform="mobile"] .strip-btn.strip-tone-warning {
+  color: rgb(var(--color-warning-text));
+}
+
 /* The glyph box every button draws in: 1.25em square. */
 :root[data-platform="mobile"] .strip-glyph {
   display: flex;
@@ -154,6 +186,19 @@
   display: block;
   width: 1em;
   height: calc(1em * 10 / 13);
+}
+
+/* Copy (22 × 23) and Delete's bin (26 × 31): the SPARC Design System's icons, about 1em tall. */
+:root[data-platform="mobile"] .strip-glyph-copy svg {
+  display: block;
+  width: 0.96em;
+  height: 1em;
+}
+
+:root[data-platform="mobile"] .strip-glyph-trash svg {
+  display: block;
+  width: calc(1.05em * 26 / 31);
+  height: 1.05em;
 }
 
 /* B / I / U: the letter in the system font, trimmed to its cap band so its ink centres in the box. */

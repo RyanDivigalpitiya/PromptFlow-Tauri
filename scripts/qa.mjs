@@ -5866,10 +5866,10 @@ const shellChecks = [
   ["ask: the desktop still asks its native alert, and has no in-app ask", askDesktop.asked === 1 && !askDesktop.inApp && askDesktop.deletes === 0],
   ["ask: it rides ⌘+/⌘− — at scale 1.5 (font 21) its em is 24px: each confirm's dialog 28em (672 wide), the scrim 24px, header and body 30px all round; the amber delete's and the Discard's answers 24px on all four sides round equal label insets; the hold and its Cancel 18px (0.75em) (T0, attack-p2-0 M2)", ["del", "discard", "hold"].every((k) => askScaled[k].look.open && askScaled[k].box?.em === "24px" && askScaled[k].box.maxW === "672px" && askScaled[k].box.w === Math.min(672, askScaled[k].box.iw - 48) && askScaled[k].look.scrimPad.every((v) => v === "24px") && askScaled[k].look.headPad?.every((v) => v === "30px") && askScaled[k].look.bodyPad?.every((v) => v === "30px") && askEqualPads(askScaled[k].look)) && askEqualInsets(askScaled.del.look) && askEqualInsets(askScaled.discard.look) && JSON.stringify(askScaled.del.look.buttons.map((x) => [x.label, x.pad[0]])) === '[["Cancel","24px"],["Delete","24px"]]' && JSON.stringify(askScaled.discard.look.buttons.map((x) => [x.label, x.pad[0]])) === '[["Cancel","24px"],["Discard","24px"]]' && askScaled.hold.look.buttons.length === 2 && askScaled.hold.look.buttons.every((x) => x.pad[0] === "18px")],
   // The in-app menus (C5a).
-  ["menu: ⋯ on a bullet opens the in-app menu — Zoom In, Copy, a divider, Delete in amber — asked of row_menu_spec once, never the native popup (Q2.24)", mBullet.open && mRowsOf(mBullet) === '["Zoom In","Copy","—","Delete"]' && mBullet.tones.at(-1) === "ram-tone-warning" && mBullet.colors.at(-1) === "rgb(255, 195, 107)" && JSON.stringify(mBulletSpec) === '[{"node":"mb1"}]' && mBulletNative === 0],
+  ["menu: ⋯ on a bullet opens the in-app menu — Zoom In, Copy, Select (Phase 12.3), a divider, Delete in amber — asked of row_menu_spec once, never the native popup (Q2.24)", mBullet.open && mRowsOf(mBullet) === '["Zoom In","Copy","Select","—","Delete"]' && mBullet.tones.at(-1) === "ram-tone-warning" && mBullet.colors.at(-1) === "rgb(255, 195, 107)" && JSON.stringify(mBulletSpec) === '[{"node":"mb1"}]' && mBulletNative === 0],
   ["menu: a second click on the same ⋯ closes it (Q2.34)", !mToggled],
-  ["menu: a prompt with children and two templates — its copies, then the templates as a divider-led run with raw names, then Delete (Q2.25)", mRowsOf(mPrompt) === JSON.stringify(["Zoom In", "Copy Markdown", "Copy Raw", "Copy Subtree", "—", "New Feature: Discuss & Plan", "Other", "—", "Delete"])],
-  ["menu: a line — Delete alone, no divider (Q2.26)", mRowsOf(mLine) === '["Delete"]'],
+  ["menu: a prompt with children and two templates — its copies, Select (Phase 12.3), then the templates as a divider-led run with raw names, then Delete (Q2.25)", mRowsOf(mPrompt) === JSON.stringify(["Zoom In", "Copy Markdown", "Copy Raw", "Copy Subtree", "Select", "—", "New Feature: Discuss & Plan", "Other", "—", "Delete"])],
+  ["menu: a line — Select (Phase 12.3), then Delete set off (Q2.26)", mRowsOf(mLine) === '["Select","—","Delete"]'],
   ["menu: Templates — the templates, a divider, New Template…; pinned to the button's right edge; templates_menu_spec, no native popup (Q2.27)", mRowsOf(mTpl) === JSON.stringify(["New Feature: Discuss & Plan", "Other", "—", "New Template…"]) && Math.abs(mTpl.rect.right - (mTplRect.x + mTplRect.width)) <= 1 && mTplCalls.spec === 1 && mTplCalls.native === 0],
   ["menu: …and New Template… opens the editor on a new template", mTplOpened === "New Template"],
   ["menu: the look — rows padded 8px on all four sides round a trimmed 12px label (equal ink), the scroller 4px all round, no border, no outline, the popover fill, the tail on the top edge of a menu below its button; 208 wide at scale 1 (Q2.39)", mBullet.itemPad.every((v) => v === "8px") && mBullet.labelFont === "12px" && mBullet.labelH > 7 && mBullet.labelH < 10 && Math.abs(mBullet.itemH - (16 + mBullet.labelH)) <= 1 && Math.abs(mBullet.labelInsets[0] - 8) <= 0.6 && Math.abs(mBullet.labelInsets[1] + 8) <= 0.6 && mBullet.scrollerPad.every((v) => v === "4px") && mBullet.border === "0px" && mBullet.outline === "none" && mBullet.fill === "rgba(30, 30, 36, 0.97)" && mBullet.side === "below" && mBullet.tail && Math.abs(mBullet.tail.top + (mBullet.tail.bottom - mBullet.tail.top) / 2 - mBullet.rect.top) <= 1 && mBullet.rect.width === 208 && mBullet.font === "16px"],
@@ -5883,7 +5883,7 @@ const shellChecks = [
   ["menu: while it closes it is inert and hidden — pointer-events none, aria-hidden (Q2.33)", mClosing.open && mClosing.pointer === "none" && mClosing.ariaHidden === "true"],
   ["menu: any other key closes it and goes on to the editor (Q2.38)", !mAfterKey.look.open && mAfterKey.text === "A bulletq"],
   ["menu: an outside press, a scroll of the outline and a resize each close it (Q2.32)", !mOutside && !mScrolled && !mResized],
-  ["menu: a two-finger click on a row's text opens THAT row's menu, its tail on the click, the system menu prevented — and the caret in another row stays (Q2.35)", mCtx.look.open && mCtx.spec?.node === "mp1" && mRowsOf(mCtx.look) === JSON.stringify(["Zoom In", "Copy Markdown", "Copy Raw", "Copy Subtree", "—", "New Feature: Discuss & Plan", "Other", "—", "Delete"]) && Math.abs(mCtx.look.tail.cx - mCtxAt.x) <= 1 && mCtx.prevented === true && mCtx.look.active.editor && mCtx.look.active.node === "mb1"],
+  ["menu: a two-finger click on a row's text opens THAT row's menu, its tail on the click, the system menu prevented — and the caret in another row stays (Q2.35)", mCtx.look.open && mCtx.spec?.node === "mp1" && mRowsOf(mCtx.look) === JSON.stringify(["Zoom In", "Copy Markdown", "Copy Raw", "Copy Subtree", "Select", "—", "New Feature: Discuss & Plan", "Other", "—", "Delete"]) && Math.abs(mCtx.look.tail.cx - mCtxAt.x) <= 1 && mCtx.prevented === true && mCtx.look.active.editor && mCtx.look.active.node === "mb1"],
   ["menu: …inside the live editor it is left to the system's edit menu — no in-app menu, nothing prevented (Q2.36)", !mCtxEditor.open && mCtxEditor.prevented === false],
   ["menu: a live node selection ends as the menu opens; Escape then closes the menu and nothing else (Q2.37)", mSelBefore === 2 && mSelAtOpen.open && mSelAtOpen.selected === 0 && !mSelEsc.open && mSelEsc.calls === 0],
   ["menu: an EMPTY prompt with the caret in it — ⋯ ▸ a template fills it, once; no prune; the editor still on it (Q2.28)", mEmptyMenu.open && JSON.stringify(mApplied.apply) === '[{"node":"mp2","template":"New-Feature-Discuss-Plan"}]' && mApplied.deletes === 0 && mApplied.editor],
@@ -5954,7 +5954,7 @@ const shellChecks = [
   ["vh: a resize that reports a height the frame then leaves, with no resize after it, still lands — --pf-vh and the strip's cap follow the later height within the rest; the visible box's vars are kept beside it (V0)", pvLate.atResize.vh === "777px" && pvLate.after.vh === "757px" && Math.abs(parseFloat(pvLate.maxH) - 0.6 * (757 - 44)) <= 0.5 && pvLate.after.vvTop === "0px" && pvLate.after.vvH === `${pvLate.vvH}px`],
   ["gear: mobile's Settings gear is DRAWN on its neighbours' grid — the Templates icon's box exactly and its centre line, its stroke and colour — at the default font and at ⌘+ (V5); the desktop's is the bare U+2699 text it always was", [gearMobile, gearMobileBig].every((g) => g.text.length === 0 && g.svg && g.neighbour && g.svg.w === g.neighbour.w && g.svg.h === g.neighbour.h && Math.abs(g.svg.cy - g.neighbour.cy) <= 0.5 && g.svg.stroke === "1.1px" && g.svg.color === g.neighbour.color) && gearMobileBig.svg.w > gearMobile.svg.w && JSON.stringify(gearDesk.text) === '["2699"]' && gearDesk.svg === null],
   ["menu: a ⋯ still waiting for its rows (the store's lock held) is CANCELLED by a press on another row, a key, a scroll, or a second press on it — no menu ever appears late; the press's caret lands (M4, attack-p2-1 m7)", mPendPress.panels === 0 && !mPendPress.look.open && mPendPress.look.active.node === "mb2" && mPendKey === 0 && mPendScroll === 0 && mPendTwice === 0],
-  ["menu: …untouched, it shows ONE inert \"Loading…\" row after 150ms, and the rows fill that same panel when they come (M4, m7)", JSON.stringify(mLoading?.rows) === '[["Loading…","true","unavailable"]]' && mFilled.look.open && mRowsOf(mFilled.look) === '["Zoom In","Copy","—","Delete"]' && mFilled.same && mFilled.panels === 1],
+  ["menu: …untouched, it shows ONE inert \"Loading…\" row after 150ms, and the rows fill that same panel when they come (M4, m7)", JSON.stringify(mLoading?.rows) === '[["Loading…","true","unavailable"]]' && mFilled.look.open && mRowsOf(mFilled.look) === '["Zoom In","Copy","Select","—","Delete"]' && mFilled.same && mFilled.panels === 1],
   ["menu: …and a press elsewhere while it says \"Loading…\" closes it for good (M4)", mPendShown.panels === 1 && !mPendShown.look.open],
   ["menu: a LEFT press made while the right is held — no pointerdown on mobile, where the row's contextmenu is prevented — closes the open menu through its compat mousedown (M3)", mChord.opened && !mChord.after],
   ["menu: a row menu closes when its node is deleted under it — a sync, an undo, another window (M5)", mDeleted.opened && !mDeleted.after],
@@ -10476,7 +10476,9 @@ const touch = await (async () => {
     await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/menus.ts")).closeMenus());
     await pg.waitForTimeout(300);
   };
-  const bulletItems = MENUS_FIXTURE.rowMenu.find((c) => c.kind === "bulletPoint" && !c.hasChildren && c.templates.length === 1).entries.filter((e) => e.kind === "item").map((e) => e.label);
+  // A bullet's in-app menu items, as a LITERAL (Phase 12's C7: Select after the copies) — a
+  // fixture-derived expectation would only re-read what the stub serves.
+  const bulletItems = ["Zoom In", "Copy", "Select", "Delete"];
   const selIds = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().resolved?.ids ?? []);
 
   // T2 (i) — a lost release the ARENA still hears: a finger down on a row's static text (the arena
@@ -13720,6 +13722,572 @@ const kbd = await (async () => {
   checks.push(["22d U7: 375 × 812 drilled, the window controls measured — Undo and Redo not shown (below 420 px), no control leaves the window", u7.d375.undo.undo?.display === "none" && u7.d375.undo.redo?.display === "none" && fits(u7.d375)]);
   checks.push(["22d U7: 320 wide undrilled, likewise — Undo and Redo not shown, no control leaves the window", u7.u320.undo.undo?.display === "none" && u7.u320.undo.redo?.display === "none" && fits(u7.u320)]);
   checks.push(["22d U7: at 1024 (drilled) Undo and Redo are shown and no control leaves the window", u7.w1024.undo.undo?.display !== "none" && u7.w1024.undo.redo?.display !== "none" && u7.w1024.undo.undo?.w > 0 && fits(u7.w1024)]);
+
+  // ---- 22e · touch multi-select (C7) -------------------------------------------------------------
+  // Mobile only (`caps.touchSelection`): the row menu's "Select" enters a MODE
+  // (`state/touchSelect.ts`); while it is live a finger TAP on a row moves the selection's far end
+  // there (shift-click semantics) through Phase 11's arena — the `extend` tap recognizer, which
+  // CONSUMES the tap (its touchend prevented, so no compat mousedown, click, clear, focus, drill or
+  // toggle follows); a held member's glyph lifts the block; nothing else on a row holds. The
+  // selection bar (`[data-selection-bar]`, SelectionBar.tsx) runs the keys' own block operations
+  // (C6). The checks enter the mode through the real menu where the entry is what they test, and
+  // through `beginTouchSelection` otherwise.
+  const SEL_ACTIONS = ["outdent", "indent", "complete", "bold", "fold", "copy", "delete", "done"];
+  const selState = (pg) =>
+    pg.evaluate(async () => {
+      const sel = (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState();
+      const ts = (await window.__PF_APP_IMPORT("/src/state/touchSelect.ts")).useTouchSelect.getState();
+      const w = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+      const bar = document.querySelector("[data-selection-bar]");
+      return {
+        ids: sel.resolved?.ids ?? [],
+        live: ts.live,
+        focusId: w.focusId,
+        drill: w.drill,
+        active: document.activeElement ? document.activeElement.tagName.toLowerCase() : null,
+        bar: bar ? { count: Number(bar.dataset.count), label: bar.querySelector(".strip-label")?.innerText ?? null, rect: bar.getBoundingClientRect().toJSON() } : null,
+        kbBar: !!document.querySelector(".kb-bar"),
+        toolbars: document.querySelectorAll('[role="toolbar"]').length,
+        bottomBar: getComputedStyle(document.documentElement).getPropertyValue("--pf-bottom-bar").trim(),
+      };
+    });
+  const beginSel = async (pg, id) => {
+    await pg.evaluate(async (id) => (await window.__PF_APP_IMPORT("/src/state/touchSelect.ts")).beginTouchSelection(id), id);
+    await settle(pg, 40);
+  };
+  /** The page's spies, once: every mousedown and click reaching `window` (capture, after the belt),
+   * every touchend's `defaultPrevented` read a task later, and the arena's trace. */
+  const selSpy = (pg) =>
+    pg.evaluate(async () => {
+      if (window.__PF_QA_SS) return;
+      window.__PF_QA_SS = [];
+      for (const t of ["mousedown", "click"]) window.addEventListener(t, () => window.__PF_QA_SS.push({ type: t }), true);
+      window.addEventListener("touchend", (e) => setTimeout(() => window.__PF_QA_SS.push({ type: "touchend", prevented: e.defaultPrevented }), 0));
+      if (!window.__PF_QA_TT) {
+        window.__PF_QA_TT = [];
+        (await window.__PF_APP_IMPORT("/src/lib/touchPress.ts")).onTouchTrace((r) => window.__PF_QA_TT.push(r));
+      }
+    });
+  const spyMark = (pg) => pg.evaluate(() => ({ ss: window.__PF_QA_SS.length, tt: window.__PF_QA_TT.length }));
+  const spySince = (pg, m) => pg.evaluate((m) => ({ ss: window.__PF_QA_SS.slice(m.ss), tt: window.__PF_QA_TT.slice(m.tt) }), m);
+  /** The centre of a row's glyph. */
+  const glyphOf = async (pg, id) => {
+    const bb = await pg.locator(`.node-row[data-node-id="${id}"] .glyph-slot`).first().boundingBox({ timeout: 2000 }).catch(() => null);
+    return bb ? { x: bb.x + bb.width / 2, y: bb.y + bb.height / 2 } : { x: -100, y: -100 };
+  };
+  /** A synthetic finger held still for `ms` at (x, y) (Phase 11's `fingerHold`, reduced): a touch
+   * pointerdown and a cancelable touchstart at the element there, then — after an optional probe
+   * read at `probeAt`, finger down — a pointerup and a cancelable touchend at the same point.
+   * Answers whether the touchend was prevented and the probe's value. */
+  const hold22 = async (pg, x, y, ms, { probeAt = null, probe = null, id = 23 } = {}) => {
+    await pg.evaluate(
+      ({ x, y, id }) => {
+        const node = document.elementFromPoint(x, y) ?? document.documentElement;
+        const st = (window.__PF_QA_H22 = { node });
+        st.te = (type) => {
+          const one = document.createTouchList(document.createTouch(window, node, id, x, y, x, y));
+          const live = type === "touchend" ? document.createTouchList() : one;
+          return node.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, composed: true, touches: live, targetTouches: live, changedTouches: one }));
+        };
+        st.pe = (type) => node.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: "touch", isPrimary: true, button: 0, buttons: type === "pointerdown" ? 1 : 0, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true }));
+        st.pe("pointerdown");
+        st.te("touchstart");
+      },
+      { x, y, id },
+    );
+    const t0 = Date.now();
+    let probed = null;
+    if (probeAt !== null) {
+      await pg.waitForTimeout(Math.max(0, t0 + probeAt - Date.now()));
+      await frames2(pg);
+      probed = await pg.evaluate(probe);
+    }
+    await pg.waitForTimeout(Math.max(0, t0 + ms - Date.now()));
+    const prevented = await pg.evaluate(() => {
+      const st = window.__PF_QA_H22;
+      st.pe("pointerup");
+      return !st.te("touchend");
+    });
+    await settle(pg, 120);
+    return { prevented, probed };
+  };
+  const menuOpen = (pg) =>
+    pg.evaluate(() => {
+      const m = document.querySelector("[data-row-actions-menu]");
+      if (!m || m.getAttribute("aria-hidden") === "true") return null;
+      return [...m.querySelectorAll('[role="menuitem"]')].map((e) => e.textContent.trim());
+    });
+  /** Select from a row's long-press menu: a 600 ms hold on its text, then a finger tap on the menu's
+   * Select item — the real entry (§2 A1). */
+  const selectByHold = async (pg, id) => {
+    await holdRow(pg, id, 600);
+    await settle(pg, 120);
+    const items = await menuOpen(pg);
+    const sel = pg.locator('[data-row-actions-menu] [role="menuitem"]', { hasText: /^Select$/ }).first();
+    const sb = await sel.boundingBox({ timeout: 2000 }).catch(() => null);
+    if (sb) await pg.touchscreen.tap(sb.x + sb.width / 2, sb.y + sb.height / 2);
+    await settle(pg, 120);
+    return items;
+  };
+  /** A finger's TAP as iOS delivers it, synthetic (section 16's `compatPress(…, tap = true)`): the
+   * touch's pointerdown and pointerup, then mousedown, mouseup and click at the element there. */
+  const compatTap = (pg, x, y, pointerType = "touch") =>
+    pg.evaluate(
+      ({ x, y, pointerType }) => {
+        const t = document.elementFromPoint(x, y) ?? document.body;
+        for (const type of ["pointerdown", "pointerup"])
+          t.dispatchEvent(new PointerEvent(type, { pointerId: 31, pointerType, isPrimary: true, button: 0, buttons: type === "pointerdown" ? 1 : 0, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true }));
+        for (const type of ["mousedown", "mouseup", "click"]) t.dispatchEvent(new MouseEvent(type, { button: 0, buttons: type === "mousedown" ? 1 : 0, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true }));
+      },
+      { x, y, pointerType },
+    );
+  const selBtn = async (pg, action) => {
+    const bb = await pg.locator(`[data-selection-bar] [data-sel-action="${action}"]`).boundingBox({ timeout: 2000 }).catch(() => null);
+    return bb ? { x: bb.x + bb.width / 2, y: bb.y + bb.height / 2 } : null;
+  };
+  const span = (a, z) => Array.from({ length: z - a + 1 }, (_, i) => `p12-${a + i}`);
+  /** A row's text box, or null when the row is not there (a broken build drilled away, say): a
+   * check then fails instead of the run aborting. */
+  const textBox = (pg, id) => rowText(pg, id).boundingBox({ timeout: 2000 }).catch(() => null);
+  /** `rowAt` for a row that may be gone (a broken build drilled away): no scrolling, and no wait, when
+   * the outline's rows do not hold it. */
+  const rowAtIf = async (pg, id, y) => {
+    const there = await pg.evaluate(async (id) => (await window.__PF_APP_IMPORT("/src/state/controller.ts")).visibleRows().some((r) => r.kind === "node" && r.nodeId === id), id);
+    if (there) await rowAt(pg, id, y);
+  };
+  /** A trusted finger tap on a row's text (`tapText`), false when the row is not there. */
+  const tapRow = async (pg, id) => {
+    const bb = await textBox(pg, id);
+    if (!bb) return false;
+    await pg.touchscreen.tap(bb.x + Math.min(12, bb.width / 2), bb.y + Math.min(10, bb.height / 2));
+    await settle(pg);
+    return true;
+  };
+  /** A still finger held on a row's text (`hold22`), null when the row is not there. */
+  const holdRow = async (pg, id, ms) => {
+    const bb = await textBox(pg, id);
+    return bb ? hold22(pg, bb.x + Math.min(12, bb.width / 2), bb.y + Math.min(10, bb.height / 2), ms) : null;
+  };
+
+  // S2: the long-press menu on `kp` lists Select after the copy items, Zoom In first; the desktop's
+  // ⋯ still pops the native menu with its old arguments (Phase 2's rewritten menu checks and m8 run
+  // in section 14b).
+  const ps2 = await p12Page();
+  const s2 = { items: null };
+  {
+    await holdRow(ps2, "p12-10", 600);
+    await settle(ps2, 150);
+    s2.items = await menuOpen(ps2);
+  }
+  await ps2.close();
+  const ds2 = await kbPage();
+  {
+    await rowAt(ds2, "s1-a", 200);
+    const t = await rowText(ds2, "s1-a").boundingBox();
+    await ds2.mouse.click(t.x + 12, t.y + 8);
+    await settle(ds2);
+    const n = await callCount(ds2);
+    const dots = ds2.locator('.node-row[data-node-id="s1-a"] .row-action[aria-label="Node menu"]').first();
+    const db = await dots.boundingBox({ timeout: 2000 }).catch(() => null);
+    if (db) await ds2.mouse.click(db.x + db.width / 2, db.y + db.height / 2);
+    await settle(ds2, 120);
+    s2.desktop = (await callsSince(ds2, n)).filter((c) => c.cmd === "popup_row_menu" || c.cmd === "row_menu_spec");
+  }
+  await ds2.close();
+  log.s2 = s2;
+  checks.push(["22e S2: a row's long-press menu on mobile — Zoom In first, Copy, then Select after the copy items, Delete last", same(s2.items, ["Zoom In", "Copy", "Select", "Delete"])]);
+  checks.push(["22e S2: the desktop's ⋯ still pops the native menu — popup_row_menu {node, x, y}, never row_menu_spec", s2.desktop.length === 1 && s2.desktop[0].cmd === "popup_row_menu" && same(Object.keys(s2.desktop[0].args).sort(), ["node", "x", "y"]) && s2.desktop[0].args.node === "s1-a"]);
+
+  // S3: Select (the long-press menu) on p12-10, then trusted finger taps: p12-13's text extends to
+  // [10…13] with no compat event at all; a checkbox's glyph (p12-12) and a bullet's (p12-11) move
+  // the far end with no toggle and no drill; the anchor shrinks it to one row; a child at another
+  // level re-levels exactly as RowEditor's shift-click does on the desktop; still presses of 450 ms
+  // and of 2 s extend like a quick tap (no recognizer holds there), with no menu.
+  const ps3 = await p12Page();
+  await selSpy(ps3);
+  await ps3.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...P12_NODES.find((n) => n.id === "p12-12"), kind: "checkbox" });
+  await settle(ps3, 60);
+  const s3 = {};
+  s3.menu = await selectByHold(ps3, "p12-10");
+  s3.entered = await selState(ps3);
+  {
+    let m = await spyMark(ps3);
+    let n = await callCount(ps3);
+    await tapRow(ps3, "p12-13");
+    await settle(ps3, 60);
+    s3.text = { st: await selState(ps3), spy: await spySince(ps3, m), calls: await callsSince(ps3, n) };
+    m = await spyMark(ps3);
+    n = await callCount(ps3);
+    const g12 = await glyphOf(ps3, "p12-12");
+    await ps3.touchscreen.tap(g12.x, g12.y);
+    await settle(ps3, 120);
+    s3.glyphCheckbox = { st: await selState(ps3), spy: await spySince(ps3, m), calls: await callsSince(ps3, n) };
+    m = await spyMark(ps3);
+    const g11 = await glyphOf(ps3, "p12-11");
+    await ps3.touchscreen.tap(g11.x, g11.y);
+    await settle(ps3, 120);
+    s3.glyphBullet = { st: await selState(ps3), spy: await spySince(ps3, m) };
+    await tapRow(ps3, "p12-10");
+    s3.anchor = await selState(ps3);
+    await rowAtIf(ps3, "p12-35a", 900);
+    await tapRow(ps3, "p12-35a");
+    s3.child = await selState(ps3);
+    await rowAtIf(ps3, "p12-15", 400);
+    m = await spyMark(ps3);
+    s3.hold450 = { h: await holdRow(ps3, "p12-15", 450), st: await selState(ps3), menu: await menuOpen(ps3) };
+    s3.hold2s = { h: await holdRow(ps3, "p12-16", 2000), st: await selState(ps3), menu: await menuOpen(ps3), spy: await spySince(ps3, m) };
+  }
+  await ps3.close();
+  // The desktop's shift-click from the same anchor onto the same child, for the level rule.
+  const ds3 = await kbPage();
+  {
+    await rowAt(ds3, "p12-10", 200);
+    const a = await rowText(ds3, "p12-10").boundingBox();
+    await ds3.mouse.click(a.x + 12, a.y + 8);
+    await settle(ds3);
+    await rowAt(ds3, "p12-35a", 500);
+    const c = await rowText(ds3, "p12-35a").boundingBox();
+    await ds3.keyboard.down("Shift");
+    await ds3.mouse.click(c.x + 12, c.y + 8);
+    await ds3.keyboard.up("Shift");
+    await settle(ds3);
+    s3.desktopChild = await ds3.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().resolved?.ids ?? []);
+  }
+  await ds3.close();
+  log.s3 = s3;
+  const noCompat = (spy) => !spy.ss.some((e) => e.type === "mousedown" || e.type === "click") && !spy.tt.some((r) => r.claim === "belt");
+  const consumed = (spy) => spy.ss.some((e) => e.type === "touchend" && e.prevented === true) && spy.tt.some((r) => r.claim === "tap" && r.reason === "consumed");
+  checks.push(["22e S3: Select in a row's long-press menu enters the mode — one row selected, the bar up with \"1 SELECTED\"", same(s3.entered.ids, ["p12-10"]) && s3.entered.live && s3.entered.bar?.count === 1 && s3.entered.bar?.label === "1 SELECTED"]);
+  checks.push(["22e S3: a trusted finger tap on p12-13's text extends to [p12-10 … p12-13], nothing focused, activeElement body, the bar's count 4", same(s3.text.st.ids, span(10, 13)) && s3.text.st.focusId === null && s3.text.st.active === "body" && s3.text.st.bar?.count === 4 && s3.text.st.live]);
+  checks.push(["22e S3: …the tap was CONSUMED — its touchend prevented (read a task later), and NO mousedown or click reached window, nor did the compat belt have to eat one", consumed(s3.text.spy) && noCompat(s3.text.spy) && s3.text.calls.length === 0]);
+  checks.push(["22e S3: a tap on a checkbox's glyph (p12-12) moves the far end there — no toggle_completed, no compat event", same(s3.glyphCheckbox.st.ids, span(10, 12)) && !s3.glyphCheckbox.calls.some((c) => c.cmd === "toggle_completed") && noCompat(s3.glyphCheckbox.spy)]);
+  checks.push(["22e S3: a tap on a bullet's glyph (p12-11) moves it there — no drill (the window's drill unchanged)", same(s3.glyphBullet.st.ids, span(10, 11)) && s3.glyphBullet.st.drill === null && noCompat(s3.glyphBullet.spy)]);
+  checks.push(["22e S3: a tap on the anchor shrinks the selection to its one row, still live", same(s3.anchor.ids, ["p12-10"]) && s3.anchor.live && s3.anchor.bar?.count === 1]);
+  checks.push(["22e S3: a tap on a child at another level (p12-35a) re-levels exactly as the desktop's shift-click from the same anchor", s3.child.ids.length > 1 && same(s3.child.ids, s3.desktopChild) && s3.child.ids.at(-1) === "p12-35"]);
+  checks.push(["22e S3: a still press of 450 ms on p12-15 extends to it like a tap (consumed, no menu)", !!s3.hold450.h?.prevented && same(s3.hold450.st.ids, span(10, 15)) && s3.hold450.menu === null]);
+  checks.push(["22e S3: …and one of 2 s on p12-16's text extends to it too — no menu opens, no compat event", !!s3.hold2s.h?.prevented && same(s3.hold2s.st.ids, span(10, 16)) && s3.hold2s.menu === null && s3.hold2s.st.live && noCompat(s3.hold2s.spy)]);
+
+  // S4 (kpm, the folio's trackpad): a trackpad click on a row while the mode is live takes the
+  // desktop's path — the selection clears and the row focuses. S4b: an Apple Pencil's tap (a pen
+  // pointer, then its compat events) is not the arena's either: the same.
+  const ps4 = await p12Page({ touch: false });
+  await beginSel(ps4, "p12-10");
+  {
+    const t = await textBox(ps4, "p12-13");
+    if (t) await ps4.mouse.click(t.x + 12, t.y + 8);
+    await settle(ps4, 80);
+  }
+  const s4 = await selState(ps4);
+  await ps4.close();
+  const ps4b = await p12Page();
+  await beginSel(ps4b, "p12-10");
+  {
+    const t = await textBox(ps4b, "p12-13");
+    if (t) await compatTap(ps4b, t.x + 12, t.y + 8, "pen");
+    await settle(ps4b, 80);
+  }
+  const s4b = await selState(ps4b);
+  await ps4b.close();
+  log.s4 = { s4, s4b };
+  checks.push(["22e S4: a trackpad click on a row while live clears the selection and focuses the row (the desktop's path)", s4.ids.length === 0 && !s4.live && s4.focusId === "p12-13" && s4.bar === null]);
+  checks.push(["22e S4b: a Pencil's tap on a row while live takes the compat path too — the selection clears and the row focuses", s4b.ids.length === 0 && !s4b.live && s4b.focusId === "p12-13" && s4b.bar === null]);
+
+  // S5: iPadOS's phantom press (a mousedown at <html>, −1, −1) never ends a touch selection; on the
+  // desktop the same press clears a selection, as today.
+  const phantom = (pg) =>
+    pg.evaluate(() => document.documentElement.dispatchEvent(new MouseEvent("mousedown", { button: 0, buttons: 1, clientX: -1, clientY: -1, bubbles: true, cancelable: true, composed: true })));
+  const ps5 = await p12Page();
+  await beginSel(ps5, "p12-10");
+  await phantom(ps5);
+  await settle(ps5, 40);
+  const s5 = { mobile: await selState(ps5) };
+  await ps5.close();
+  const ds5 = await kbPage();
+  await sweep(ds5, "s1-a", "s1-c");
+  s5.deskBefore = await ds5.evaluate(() => [...document.querySelectorAll(".node-row.selected")].length);
+  await phantom(ds5);
+  await settle(ds5, 40);
+  s5.deskAfter = await ds5.evaluate(() => [...document.querySelectorAll(".node-row.selected")].length);
+  s5.deskBar = await ds5.evaluate(() => !!document.querySelector("[data-selection-bar]"));
+  await ds5.close();
+  log.s5 = s5;
+  checks.push(["22e S5: the phantom press (<html>, −1, −1) leaves a touch selection live, its bar up", same(s5.mobile.ids, ["p12-10"]) && s5.mobile.live && !!s5.mobile.bar]);
+
+  // S6: a finger tap anywhere that is not a row — the TopBar, the outline's blank background, a
+  // row's own chevron — is not consumed: its compat press ends the selection and the bar goes.
+  const ps6 = await p12Page();
+  await ps6.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().setCollapsed("p12", true));
+  await settle(ps6, 400);
+  const s6 = {};
+  {
+    await beginSel(ps6, "s1-b");
+    await ps6.touchscreen.tap(512, 22);
+    await settle(ps6, 80);
+    s6.topbar = await selState(ps6);
+    await beginSel(ps6, "s1-b");
+    await ps6.touchscreen.tap(500, 1100);
+    await settle(ps6, 80);
+    s6.background = await selState(ps6);
+    s6.backgroundCalls = await callsSince(ps6, 0).then((cs) => cs.filter((c) => /^(append|insert|commit)/.test(c.cmd)));
+    await beginSel(ps6, "s1-b");
+    const ch = await ps6.locator('.node-row[data-node-id="s1-prev"] button.chevron').first().boundingBox({ timeout: 2000 }).catch(() => null);
+    if (ch) await ps6.touchscreen.tap(ch.x + ch.width / 2, ch.y + ch.height / 2);
+    await settle(ps6, 80);
+    s6.chevron = await selState(ps6);
+  }
+  await ps6.close();
+  log.s6 = s6;
+  const gone = (st) => st.ids.length === 0 && !st.live && st.bar === null;
+  checks.push(["22e S6: a finger tap on the TopBar, on the outline's blank background (no row added) and on a row's chevron each ends the selection and the bar goes", gone(s6.topbar) && gone(s6.background) && s6.backgroundCalls.length === 0 && gone(s6.chevron)]);
+
+  // S7: each bar action, by a synthetic finger tap (the compat order): Outdent / Indent / Complete /
+  // Bold send the block's invoke with its member ids and keep the selection; Copy writes inside the
+  // click; Delete sends delete_block, clears, focuses nothing; Fold over three bullets sends
+  // merge_into_prompt, clears (its `.then` ran: the stub answers the head), focuses nothing; Fold
+  // with a prompt among them is aria-disabled, sends nothing and says why in a notice above the bar;
+  // Done ends the mode.
+  const ps7 = await p12Page();
+  const s7 = {};
+  const act7 = async (action, ids = span(10, 12)) => {
+    await beginSel(ps7, ids[0]);
+    await ps7.evaluate(async (ids) => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().start(ids[0], ids.at(-1)), ids);
+    await settle(ps7, 40);
+    const n = await callCount(ps7);
+    const b = await selBtn(ps7, action);
+    if (b) await compatTap(ps7, b.x, b.y);
+    await settle(ps7, 150);
+    return { calls: await callsSince(ps7, n), st: await selState(ps7), clip: await ps7.evaluate(() => window.__PF_QA_CLIP.slice(-1)[0] ?? null), missing: !b };
+  };
+  for (const a of ["outdent", "indent", "complete", "bold", "copy", "delete", "fold"]) s7[a] = await act7(a);
+  await ps7.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...P12_NODES.find((n) => n.id === "p12-21"), kind: "promptDraft", text: "p12-21" });
+  await settle(ps7, 80);
+  s7.foldPrompt = await act7("fold", span(20, 22));
+  s7.notice = await ps7.evaluate(() => {
+    const n = document.querySelector(".app-notice");
+    const bar = document.querySelector("[data-selection-bar]");
+    return n ? { text: n.textContent, bottom: n.getBoundingClientRect().bottom, barTop: bar?.getBoundingClientRect().top ?? null } : null;
+  });
+  s7.foldAria = await ps7.evaluate(() => document.querySelector('[data-selection-bar] [data-sel-action="fold"]')?.getAttribute("aria-disabled") ?? null);
+  s7.done = await act7("done");
+  await ps7.close();
+  log.s7 = s7;
+  const one7 = (r, cmd, ids) => r.calls.length === 1 && r.calls[0].cmd === cmd && same(r.calls[0].args.ids, ids);
+  const kept7 = (r) => same(r.st.ids, span(10, 12)) && r.st.live && !!r.st.bar;
+  checks.push(["22e S7: the bar's Outdent / Indent / Complete / Bold each send the block's invoke with the member ids — outdent_block, indent_block {hideCompleted}, toggle_completed_block, toggle_bold_block — and keep the selection", one7(s7.outdent, "outdent_block", span(10, 12)) && kept7(s7.outdent) && one7(s7.indent, "indent_block", span(10, 12)) && s7.indent.calls[0].args.hideCompleted === false && kept7(s7.indent) && one7(s7.complete, "toggle_completed_block", span(10, 12)) && kept7(s7.complete) && one7(s7.bold, "toggle_bold_block", span(10, 12)) && kept7(s7.bold)]);
+  checks.push(["22e S7: Copy writes the block's lines to the clipboard INSIDE the tap's click (window.event), no invoke, the selection kept", s7.copy.calls.length === 0 && s7.copy.clip?.text === "- p12-10\n- p12-11\n- p12-12" && s7.copy.clip?.inClick === true && kept7(s7.copy)]);
+  checks.push(["22e S7: Delete sends ONE delete_block with the member ids, clears the selection and focuses nothing (no caret after the await)", one7(s7.delete, "delete_block", span(10, 12)) && s7.delete.st.ids.length === 0 && !s7.delete.st.live && s7.delete.st.focusId === null && s7.delete.st.bar === null]);
+  checks.push(["22e S7: Fold over three bullets sends ONE merge_into_prompt, and once its answer lands the selection is cleared with nothing focused", one7(s7.fold, "merge_into_prompt", span(10, 12)) && s7.fold.st.ids.length === 0 && !s7.fold.st.live && s7.fold.st.focusId === null]);
+  checks.push(["22e S7: Fold with a prompt among the rows is aria-disabled — no invoke, the selection kept, and a notice says why ABOVE the bar", s7.foldAria === "true" && s7.foldPrompt.calls.length === 0 && same(s7.foldPrompt.st.ids, span(20, 22)) && !!s7.notice && s7.notice.text === "Fold needs two or more rows that aren't prompts." && s7.notice.barTop !== null && s7.notice.bottom <= s7.notice.barTop]);
+  checks.push(["22e S7: Done ends the mode — no invoke, nothing selected, the bar gone", s7.done.calls.length === 0 && s7.done.st.ids.length === 0 && !s7.done.st.live && s7.done.st.bar === null]);
+
+  // S8: the bar's shape — the label then the actions in order, Done pinned in its own cell; equal
+  // computed padding (capsule 4, row 4, Done's cell 4, every button 8, Done 8); the ink 8 px from
+  // the capsule's inner edge on every side (the label on the left, Done on the right); every
+  // button's 44 px target lands on it; Done's label inset equally on all four sides; z 65, 8 px
+  // above the page's bottom, --pf-bottom-bar its height + 16.
+  const selLook = (pg) =>
+    pg.evaluate(() => {
+      const bar = document.querySelector("[data-selection-bar]");
+      if (!bar) return null;
+      const pads = (el) => (el ? ["Top", "Right", "Bottom", "Left"].map((k) => getComputedStyle(el)[`padding${k}`]) : null);
+      const box = (el) => el.getBoundingClientRect();
+      const cs = getComputedStyle(bar);
+      const row = bar.querySelector(".strip-row");
+      const cell = bar.querySelector(".strip-cell");
+      const btns = [...bar.querySelectorAll("[data-sel-action]")];
+      const label = bar.querySelector(".strip-label");
+      const done = bar.querySelector('[data-sel-action="done"]');
+      const doneText = done?.querySelector(".strip-text");
+      const cap = box(bar);
+      const inner = { left: cap.left + parseFloat(cs.borderLeftWidth), top: cap.top + parseFloat(cs.borderTopWidth), right: cap.right - parseFloat(cs.borderRightWidth), bottom: cap.bottom - parseFloat(cs.borderBottomWidth) };
+      const b0 = btns[0] ? box(btns[0]) : null;
+      const lb = label ? box(label) : null;
+      const db = done ? box(done) : null;
+      const tb = doneText ? box(doneText) : null;
+      return {
+        role: bar.getAttribute("role"),
+        label: bar.getAttribute("aria-label"),
+        actions: btns.map((b) => b.dataset.selAction),
+        firstInRow: row?.firstElementChild?.className ?? null,
+        doneInCell: !!cell?.contains(done),
+        pads: { cap: pads(bar), row: pads(row), cell: pads(cell), btns: btns.map(pads) },
+        ink: b0 && lb && db ? { left: lb.left - inner.left, top: b0.top - inner.top, bottom: inner.bottom - b0.bottom, right: inner.right - db.right } : null,
+        doneInset: db && tb ? { top: tb.top - db.top, right: db.right - tb.right, bottom: db.bottom - tb.bottom, left: tb.left - db.left } : null,
+        labelPad: label ? pads(label) : null,
+        rect: cap.toJSON(),
+        z: cs.zIndex,
+        ih: window.innerHeight,
+        bottomBar: getComputedStyle(document.documentElement).getPropertyValue("--pf-bottom-bar").trim(),
+        disabledAttr: btns.filter((b) => b.hasAttribute("disabled")).length,
+      };
+    });
+  const selHits = (pg) =>
+    pg.evaluate(async () => {
+      const bar = document.querySelector("[data-selection-bar]");
+      const row = bar.querySelector(".strip-row");
+      const out = {};
+      for (const b of bar.querySelectorAll("[data-sel-action]")) {
+        if (row.contains(b)) {
+          row.scrollLeft = b.offsetLeft + b.offsetWidth / 2 - row.clientWidth / 2;
+          await new Promise((r) => requestAnimationFrame(() => r()));
+        }
+        const r = b.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        const hy = Math.max(22, r.height / 2) - 1;
+        const hx = Math.max(22, r.width / 2) - 1;
+        out[b.dataset.selAction] = [[cx, cy - hy], [cx + hx, cy], [cx, cy + hy], [cx - hx, cy], [cx, cy]].map(([x, y]) => {
+          const at = document.elementFromPoint(x, y);
+          return !!at && (at === b || b.contains(at));
+        });
+      }
+      row.scrollLeft = 0;
+      return out;
+    });
+  const s8 = {};
+  for (const [name, opts] of [["kp", {}], ["kph", { width: 390, height: 844, idiom: "phone" }]]) {
+    const pg = await p12Page(opts);
+    await beginSel(pg, "p12-10");
+    await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().start("p12-10", "p12-12"));
+    await settle(pg, 60);
+    s8[name] = { look: await selLook(pg), hits: await selHits(pg) };
+    const r = s8[name].look?.rect;
+    if (r) await pg.screenshot({ path: `${OUT}/kb-s8-${name}-bar.png`, clip: { x: Math.max(0, r.left - 8), y: r.top - 8, width: Math.min(r.width + 16, (opts.width ?? 1024) - Math.max(0, r.left - 8)), height: r.height + 16 } });
+    await pg.close();
+  }
+  log.s8 = s8;
+  for (const name of ["kp", "kph"]) {
+    const { look: L, hits: H } = s8[name];
+    checks.push([`22e S8 (${name}): the bar — role toolbar "Selection", the count first in the row, then ${SEL_ACTIONS.length - 1} actions in order and Done pinned in its own cell; none \`disabled\``, !!L && L.role === "toolbar" && L.label === "Selection" && same(L.actions, SEL_ACTIONS) && L.firstInRow === "strip-label" && L.doneInCell && L.disabledAttr === 0]);
+    checks.push([`22e S8 (${name}): computed padding equal on all four sides — capsule 4px, row 4px, Done's cell 4px, every button 8px (Done's too); the count is bare text (0 on every side)`, !!L && eqPad(L.pads.cap, "4px") && eqPad(L.pads.row, "4px") && eqPad(L.pads.cell, "4px") && L.pads.btns.every((p) => eqPad(p, "8px")) && eqPad(L.labelPad, "0px")]);
+    checks.push([`22e S8 (${name}): the ink inset — the count 8 px from the capsule's inner left edge, the buttons 8 px from its top and bottom, Done 8 px from its right; Done's trimmed label 8 px from Done's own edge on every side`, !!L?.ink && ["left", "top", "bottom", "right"].every((k) => Math.abs(L.ink[k] - 8) <= 0.5) && !!L.doneInset && ["top", "right", "bottom", "left"].every((k) => Math.abs(L.doneInset[k] - 8) <= 0.5)]);
+    checks.push([`22e S8 (${name}): every button's 44 px target lands on it (1 px inside each edge and at its centre), each centred in the row first — Done included`, SEL_ACTIONS.every((a) => H[a]?.length === 5 && H[a].every(Boolean))]);
+    checks.push([`22e S8 (${name}): z-index 65, its bottom 8 px above the page's bottom, --pf-bottom-bar its height + 16`, !!L && L.z === "65" && Math.abs(L.ih - L.rect.bottom - 8) <= 0.5 && Math.abs(parseFloat(L.bottomBar) - (L.rect.height + 16)) <= 0.5]);
+  }
+
+  // S8b: the house rule's highlights on the selection bar's own buttons (the `.strip-btn` rules K12
+  // reads on the toolbar), as COMPUTED durations in both states on a trackpad page (`kpm`): an icon
+  // button (Delete) and the label button (Done) hovered → the fill at once (0s); un-hovered → the
+  // 0.2s fade. Delete is inked in the row menu's amber "undoable" tone.
+  const ps8b = await p12Page({ touch: false });
+  await beginSel(ps8b, "p12-10");
+  const s8b = {};
+  {
+    const read = (action) =>
+      ps8b.evaluate((action) => {
+        const b = document.querySelector(`[data-selection-bar] [data-sel-action="${action}"]`);
+        if (!b) return { missing: true };
+        const cs = getComputedStyle(b);
+        return { hover: b.matches(":hover"), bg: cs.backgroundColor, dur: cs.transitionDuration, color: cs.color, finger: document.documentElement.hasAttribute("data-finger") };
+      }, action);
+    for (const action of ["delete", "done"]) {
+      const bb = await selBtn(ps8b, action);
+      s8b[action] = { rest: await read(action) };
+      if (bb) {
+        await ps8b.mouse.move(bb.x, bb.y, { steps: 3 });
+        await frames2(ps8b);
+      }
+      s8b[action].hovered = await read(action);
+      if (bb) {
+        await ps8b.mouse.move(bb.x, bb.y - 300, { steps: 3 });
+        await frames2(ps8b);
+      }
+      s8b[action].left = await read(action);
+    }
+  }
+  await ps8b.close();
+  log.s8b = s8b;
+  for (const action of ["delete", "done"]) {
+    const r = s8b[action];
+    checks.push([`22e S8b (trackpad): the bar's ${action === "done" ? "Done" : "Delete"} — hovered, the fill at once (0s); un-hovered, the 0.2s fade`, !r.rest.missing && r.rest.dur === "0.2s" && r.hovered.hover && !r.hovered.finger && r.hovered.bg === "rgba(255, 255, 255, 0.1)" && r.hovered.dur === "0s" && !r.left.hover && r.left.dur === "0.2s"]);
+  }
+  checks.push(["22e S8b: Delete is inked in the row menu's amber (rgb(255, 195, 107)), Done in the bar's text colour", s8b.delete.rest.color === "rgb(255, 195, 107)" && !!s8b.done.rest.color && s8b.done.rest.color !== s8b.delete.rest.color]);
+
+  // S9: a field taking focus while the mode is live (a programmatic focusNode) clears the selection
+  // and the bar goes.
+  const ps9 = await p12Page();
+  await beginSel(ps9, "p12-10");
+  await ps9.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusNode("p12-20", "main", { type: "end" }));
+  await settle(ps9, 80);
+  const s9 = await selState(ps9);
+  await ps9.close();
+  log.s9 = s9;
+  checks.push(["22e S9: a field focused while live (focusNode) clears the selection, ends the mode and takes the bar away", s9.ids.length === 0 && !s9.live && s9.bar === null && s9.focusId === "p12-20"]);
+
+  // S10 (desktop): a sweep selection shows no bar, and the phantom-shaped press still clears it there
+  // (no phantom check on the desktop).
+  log.s10 = { bar: s5.deskBar, before: s5.deskBefore, after: s5.deskAfter };
+  checks.push(["22e S10 (desktop): a mouse sweep selection shows no selection bar, and a phantom-shaped press (<html>, −1, −1) still clears it, as today", s5.deskBar === false && s5.deskBefore === 3 && s5.deskAfter === 0]);
+
+  // S11: from a FOCUSED row with the soft keyboard up, its ⋯ → Select: the editor blurred and focus
+  // cleared first — nothing focused, no keyboard toolbar, exactly one toolbar at the bottom (the
+  // selection bar) and --pf-bottom-bar its; the keyboard going down then leaves the mode live.
+  const ps11 = await p12Page();
+  await kbOnRow(ps11, "p12-10");
+  const s11 = { before: await focusOf(ps11) };
+  {
+    const dots = await ps11.locator('.node-row[data-node-id="p12-10"] .row-action[aria-label="Node menu"]').first().boundingBox({ timeout: 2000 }).catch(() => null);
+    if (dots) await ps11.touchscreen.tap(dots.x + dots.width / 2, dots.y + dots.height / 2);
+    await settle(ps11, 150);
+    s11.items = await menuOpen(ps11);
+    const sb = await ps11.locator('[data-row-actions-menu] [role="menuitem"]', { hasText: /^Select$/ }).first().boundingBox({ timeout: 2000 }).catch(() => null);
+    if (sb) await ps11.touchscreen.tap(sb.x + sb.width / 2, sb.y + sb.height / 2);
+    await settle(ps11, 150);
+    s11.after = await selState(ps11);
+    await kbHide(ps11);
+    await settle(ps11, 80);
+    s11.hidden = await selState(ps11);
+  }
+  await ps11.close();
+  log.s11 = s11;
+  checks.push(["22e S11: ⋯ → Select on the row being edited (the soft keyboard up) — activeElement body, nothing focused, no keyboard toolbar, exactly one toolbar (the selection bar), --pf-bottom-bar its height + 16", s11.before.editor && same(s11.after.ids, ["p12-10"]) && s11.after.live && s11.after.active === "body" && s11.after.focusId === null && !s11.after.kbBar && s11.after.toolbars === 1 && !!s11.after.bar && Math.abs(parseFloat(s11.after.bottomBar) - (s11.after.bar.rect.height + 16)) <= 0.5]);
+  checks.push(["22e S11: …and the keyboard going down leaves the mode live", same(s11.hidden.ids, ["p12-10"]) && s11.hidden.live && !!s11.hidden.bar]);
+
+  // S12: while live, a 600 ms hold on a MEMBER's glyph lifts the whole block (every member dimmed),
+  // and released in place commits nothing and leaves the selection live; a 600 ms hold on a
+  // NON-member's text opens no menu, and moves the far end there (it is a tap).
+  const ps12 = await p12Page();
+  await beginSel(ps12, "p12-10");
+  await ps12.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().start("p12-10", "p12-12"));
+  await settle(ps12, 60);
+  const s12 = {};
+  {
+    const g = await glyphOf(ps12, "p12-11");
+    const n = await callCount(ps12);
+    s12.lift = await hold22(ps12, g.x, g.y, 800, {
+      probeAt: 680,
+      probe: () => Object.fromEntries(["p12-10", "p12-11", "p12-12", "p12-13"].map((id) => [id, document.querySelector(`.node-row[data-node-id="${id}"]`)?.style.opacity ?? null])),
+    });
+    await settle(ps12, 200);
+    s12.liftCalls = (await callsSince(ps12, n)).filter((c) => /move/.test(c.cmd));
+    s12.afterLift = await selState(ps12);
+    s12.other = await holdRow(ps12, "p12-14", 600);
+    s12.otherMenu = await menuOpen(ps12);
+    s12.afterOther = await selState(ps12);
+  }
+  await ps12.close();
+  log.s12 = s12;
+  checks.push(["22e S12: a 600 ms hold on a MEMBER's glyph lifts the whole block — every member dimmed (0.35), a non-member not", s12.lift.probed?.["p12-10"] === "0.35" && s12.lift.probed?.["p12-11"] === "0.35" && s12.lift.probed?.["p12-12"] === "0.35" && s12.lift.probed?.["p12-13"] !== "0.35"]);
+  checks.push(["22e S12: …released in place it commits nothing, and the selection is still live", s12.liftCalls.length === 0 && same(s12.afterLift.ids, span(10, 12)) && s12.afterLift.live]);
+  checks.push(["22e S12: a 600 ms hold on a NON-member's text opens no menu — a tap: the selection survives with its far end there", s12.otherMenu === null && same(s12.afterOther.ids, span(10, 14)) && s12.afterOther.live && !!s12.other?.prevented]);
+
+  // U8 (moved from C5): with a touch selection live, a finger tap on the TopBar's Undo sends ONE undo
+  // and keeps the selection (the Mac's ⌘Z keeps one too): the bar still up, the same range.
+  const pu8 = await p12Page();
+  await history(pu8, true, true);
+  await beginSel(pu8, "p12-10");
+  await pu8.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().start("p12-10", "p12-12"));
+  await settle(pu8, 60);
+  const u8 = {};
+  {
+    const n = await callCount(pu8);
+    u8.tapped = await tapTop(pu8, "Undo");
+    u8.calls = await callsSince(pu8, n);
+    u8.st = await selState(pu8);
+  }
+  await pu8.close();
+  log.u8 = u8;
+  checks.push(["22d U8: with a touch selection live, a finger tap on the TopBar's Undo sends ONE undo and the selection stays — the bar up, the same range", u8.tapped && same(u8.calls.map((c) => c.cmd), ["undo"]) && same(u8.st.ids, span(10, 12)) && u8.st.live && !!u8.st.bar]);
 
   return { checks, log };
 })();

@@ -103,8 +103,9 @@ export interface TouchRecognizer {
   /** On the first move past SLOP_PX, before any claim. */
   move?(from: TouchPoint, at: TouchPoint, claim: TouchClaim): (() => void) | null;
   /** The press lifted unclaimed within SLOP_PX — a tap. true = consume it: its touchend is
-   * prevented, so NO compat mousedown / click follows (Phase 12.3's tap-to-extend). Phase 11
-   * registers none. */
+   * prevented, so NO compat mousedown / click follows, and the belt is armed at the tap's point as
+   * for a claim (an iOS that clicked anyway is caught there). Phase 12.3's tap-to-extend
+   * (`touchOutline.ts`'s `extend`); Phase 11 registers none. */
   tap?(at: TouchPoint): boolean;
 }
 
@@ -498,6 +499,10 @@ function onUp(press: Press, e: PointerEvent) {
       }
     }
     trace({ id: press.pointerId, claim: "tap", reason: press.consumedTap ? "consumed" : undefined });
+    // A consumed tap's touchend is prevented (its node listener), which removes the compat events;
+    // the belt backs that up exactly as for a claim (design-p12 §11 item 1), its window counted from
+    // the touch's end.
+    if (press.consumedTap) armBelt(press);
   }
   if (live === press) live = null;
   startSafety(press);
@@ -898,7 +903,7 @@ function beltCountdown(press: Press) {
 /** The compat belt, installed ONCE from main.tsx right after installPlatformWatches(), before
  * React mounts (D11.18) — so its window CAPTURE listeners run before every other one: the menu's
  * dismissal, `watchPending`, MenuHost's and `clearSelectionOnOutsidePress`, all registered at a
- * mount or later. Armed by a claim at the touch's last point; while armed, the first compat
+ * mount or later. Armed by a claim (or a consumed tap, Phase 12.3) at the touch's last point; while armed, the first compat
  * `mousedown`, `mouseup` and `click` within BELT_PX of it are prevented and stopped (each at most
  * once) and traced — compat MOUSE events, never pointer events. It disarms BELT_MS after the
  * claimed press's pointerup (or its touch's end), or at once at any new pointerdown that is not

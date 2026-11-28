@@ -42,22 +42,27 @@ export function StripDivider() {
 /** One bar button: `.strip-btn` (36 × 36 at scale 1, the house rule's highlights) with a 44 pt
  * target (`.touch-hit`). Its MOUSEDOWN is prevented, so a press keeps the caret, the selection
  * under it and the soft keyboard (Phase 10 rule 2: never a pointer event); it acts in `onClick`.
- * Inert is `aria-disabled` and a no-op click — never `disabled`, whose press blurs the editor. */
+ * Inert is `aria-disabled` and a click that only runs `onInertPress` (the selection bar's Fold says
+ * why it cannot) — never `disabled`, whose press blurs the editor. A label button (the selection
+ * bar's Done) passes its trimmed label as `children`: the same 0.5em on all four sides round it.
+ * `tone: "warning"` inks it amber, the row menu's tone for a delete ⌘Z undoes. */
 export function StripButton(p: {
   label: string;
   /** `{"data-kb-action": "indent"}` or `{"data-sel-action": …}`: what the checks and the recorder read. */
   data: Record<`data-${string}`, string>;
   inert?: boolean;
   onPress: (e: ReactMouseEvent<HTMLButtonElement>) => void;
+  onInertPress?: () => void;
   children: ReactNode;
   buttonRef?: Ref<HTMLButtonElement>;
   popup?: { expanded: boolean };
+  tone?: "warning";
 }) {
   return (
     <button
       ref={p.buttonRef}
       type="button"
-      className="strip-btn touch-hit"
+      className={"strip-btn touch-hit" + (p.tone ? ` strip-tone-${p.tone}` : "")}
       aria-label={p.label}
       aria-disabled={p.inert ? "true" : undefined}
       aria-haspopup={p.popup ? "menu" : undefined}
@@ -65,7 +70,10 @@ export function StripButton(p: {
       {...p.data}
       onMouseDown={(e) => e.preventDefault()}
       onClick={(e) => {
-        if (p.inert) return;
+        if (p.inert) {
+          p.onInertPress?.();
+          return;
+        }
         p.onPress(e);
       }}
     >

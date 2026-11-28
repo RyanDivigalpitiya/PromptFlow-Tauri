@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { IconArrowRightHeadSingle } from "../icons/IconArrowRightHeadSingle";
 import { IconCheckmark } from "../icons/IconCheckmark";
+import { IconCopy } from "../icons/IconCopy";
+import { IconTrash } from "../icons/IconTrash";
 import type { NodeKind } from "../lib/types";
 
 /** The glyphs of the bottom bars (the keyboard toolbar, Phase 12.1; the selection bar, 12.3) and
@@ -100,6 +102,36 @@ export function LetterGlyph({ letter }: { letter: "B" | "I" | "U" }) {
     <span className={`strip-glyph strip-letter strip-letter-${letter.toLowerCase()}`} aria-hidden="true">
       <span className="text-trim">{letter}</span>
     </span>
+  );
+}
+
+/** Copy (the selection bar, 12.3): the SPARC Design System's two overlapping sheets. */
+export function CopyGlyph() {
+  return (
+    <span className="strip-glyph strip-glyph-copy" aria-hidden="true">
+      <IconCopy />
+    </span>
+  );
+}
+
+/** Delete (the selection bar, 12.3): the SPARC Design System's bin, inked by its button's tone. */
+export function TrashGlyph() {
+  return (
+    <span className="strip-glyph strip-glyph-trash" aria-hidden="true">
+      <IconTrash />
+    </span>
+  );
+}
+
+/** Fold into a prompt (the selection bar, 12.3; ⌘3 over a block): a prompt's bar beside the two
+ * short lines it collects. */
+export function FoldGlyph(p: GlyphSize) {
+  return (
+    <Grid {...p}>
+      <path d="M3 2.4 V11.6" strokeWidth="1.8" />
+      <path d="M6.6 4.8 H11.6" />
+      <path d="M6.6 9.2 H11.6" />
+    </Grid>
   );
 }
 

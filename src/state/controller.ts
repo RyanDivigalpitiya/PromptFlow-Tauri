@@ -14,7 +14,9 @@ import { runCollapseAnim, runRowsAnim } from "./collapseAnim";
 import { mirror } from "./mirror";
 import { markCompleting } from "./rowAnim";
 import { useSelection, type SelectionResolved } from "./selection";
+import { beginTouchSelection } from "./touchSelect";
 import { useWindowState, type CaretIntent } from "./windowState";
+import { caps } from "../lib/platform";
 
 /** The outline's gesture semantics — the port of OutlineView's glue between key
  * decisions and store mutations. Module-level functions with stable identities (rows
@@ -464,6 +466,11 @@ export async function performRowMenuAction(action: string, nodeId: string) {
       break;
     case "delete":
       await confirmDelete(nodeId);
+      break;
+    case "select":
+      // Touch multi-select (Phase 12.3): the in-app menu's Select — mobile's only (the Mac's NSMenu
+      // has none). Synchronous, inside the item's tap: its blur drops the soft keyboard.
+      if (caps.touchSelection) beginTouchSelection(nodeId);
       break;
   }
 }

@@ -122,6 +122,11 @@ export const caps: Readonly<{
    * `aria-disabled` from the store's history, refused behind a question or the template sheet as
    * the iPad menu bar's Undo is, and hidden below 420 CSS px of window width. */
   visibleUndo: boolean;
+  /** Touch multi-select (Phase 12.3, D12.9): the row menu's "Select" enters a mode
+   * (`state/touchSelect.ts`) in which a finger tap on a row extends the selection (the touch arena's
+   * `extend`, consumed), the selection bar acts on the block (`SelectionBar.tsx`), iPadOS's phantom
+   * press and the bar's own presses never end it, and the TopBar's Undo keeps it. */
+  touchSelection: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -150,6 +155,7 @@ export const caps: Readonly<{
   keyboardAvoidance: mobile,
   keyboardToolbar: mobile,
   visibleUndo: mobile,
+  touchSelection: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The
