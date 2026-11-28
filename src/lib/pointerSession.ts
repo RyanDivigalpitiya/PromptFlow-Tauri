@@ -206,6 +206,10 @@ export function trackPress(source: PressSource, h: PressHandlers): () => void {
     } catch {
       // A synthetic pointer (qa) throws NotFoundError: the session runs on window listeners alone.
     }
+    // `if (captured)` is subsumed since Phase 11 C5 by onLostCapture's own `ev.target !== captured`
+    // (no event's target is a null `captured`) — kept, the cheaper of the two. So Phase 11's mutation
+    // M11.18, dropping this guard alone, is EQUIVALENT; its live form drops both (review R13), and
+    // pointerSession.test's "a capture that throws …" and the implicit-capture case, and qa's T30, fail it.
     if (captured) window.addEventListener("lostpointercapture", onLostCapture);
   }
   return end;
