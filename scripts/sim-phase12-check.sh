@@ -662,7 +662,7 @@ g_soft_probe() {
 # trace's `webMaxY === kbTop` (±1 pt), the page's `ih === web − safeTop` (±1 px), `vvh === ih`,
 # `vvTop === 0`, `docScrollY === 0`, `root=locked`; then a finger pan from the TopBar's middle as far
 # up as the screen allows (the root must not pan: `vvTop` 0 and the TopBar's top 0 after); then the
-# docked frame CHANGE: `p12-30` focused, `stage-nudge` (the caret line's bottom at
+# docked frame CHANGE: `p12-20` focused, `stage-nudge` (the caret line's bottom at
 # `band − 1.5 × KB_NUDGE_PT`), `kb-nudge` → a `[pf-kb] change` with `h` 60 more and `web` 60 less,
 # and after it nothing scrolled (`docScrollY` 0, `vvTop` 0, the TopBar at 0, the caret's top within
 # 1 px); the same after the restoring post and after the keyboard goes down. Under the M12.0
@@ -695,9 +695,13 @@ g_avoid_frame() {
   dump
   record "P2 (TopBar pan): settle $(sjc '{vvh, vvTop, docScrollY}'), the TopBar's top $(dj .p12.topbar.y)"
   expect "after a finger pan on the TopBar: vvTop === 0 ($(sj .vvTop)) and the TopBar's top 0 ($(dj .p12.topbar.y)) — the root never pans" "[ \"\$(sj .vvTop)\" = 0 ] && [ \"\$(dj .p12.topbar.y)\" = 0 ]"
-  # The docked frame CHANGE.
+  # The docked frame CHANGE. On `p12-20`, not the spec's `p12-30`: the outline is at the END of its
+  # range here, and with the web view shortened (D12.1) the band's middle (`b − 90`, ≈ 455 px above
+  # the keyboard's top on the iPad Pro 13-inch) is out of reach for a caret nine rows from the end
+  # (M12.0 measured p12-30's caret 225 px above the last row's; the shortened scroller gains only
+  # the keyboard's overlap, 345 px, of scroll room) — twenty rows up it is in reach.
   blur_all
-  focus_row p12-30
+  focus_row p12-20
   stage stage-nudge
   record "stage-nudge: $(jq -c '{band, target, caretBottom, line, boxTop, unstageable, why}' "$BASE/staged.json")"
   if [ "$(stj .unstageable)" = true ] && [ -z "$BASELINE" ]; then

@@ -12307,6 +12307,93 @@ const kbd = await (async () => {
   checks.push(["22a U7a (old code): 375 × 812 DRILLED with the window controls (72) — the TopBar's left inset is 72 and no control leaves the window", u7a.d375.bar.padLeft === "72px" && u7a.d375.controls.length > 0 && u7a.d375.controls.every((c) => swInside(c, u7a.d375.iw)) && u7a.d375.scrollW <= u7a.d375.iw]);
   checks.push(["22a U7a (old code): 320 wide UNDRILLED with the window controls (72) — no control leaves the window", u7a.u320.bar.padLeft === "72px" && u7a.u320.controls.length > 0 && u7a.u320.controls.every((c) => swInside(c, u7a.u320.iw)) && u7a.u320.scrollW <= u7a.u320.iw]);
 
+  // ---- 22b · the soft keyboard, emulated (C2) ---------------------------------------------------
+  // `kbShow` emulates D12.1 exactly: native code shortens the web view only for a SOFT keyboard
+  // (docked and ≥ 120 px tall) — here `setViewportSize`, a shorter layout viewport, as the web
+  // view's frame is — and emits `input://keyboard` once the frame is set; a hardware keyboard's
+  // docked bar, or an undocked keyboard, resizes nothing. Every payload is built from the literal
+  // cargo pins (`keyboard_model::tests`), so the two suites meet at the string. `order` sends the
+  // resize first (native code's order) or the event first; `setViewportSize` resolves after both
+  // the `resize` and the scroller's ResizeObserver. Geometry checks send `duration: 0`.
+  const KB_LITERAL = '{"phase":"show","overlap":400.0,"height":400.0,"duration":250.0,"curve":7,"docked":true,"local":true,"seq":1}';
+  const kbPages = new WeakMap();
+  const kbOf = (pg) => {
+    let st = kbPages.get(pg);
+    if (!st) {
+      st = { base: pg.viewportSize(), seq: 0, up: false };
+      kbPages.set(pg, st);
+    }
+    return st;
+  };
+  const kbViewport = async (pg, height) => {
+    const st = kbOf(pg);
+    const now = pg.viewportSize();
+    if (now.width !== st.base.width || now.height !== height) await pg.setViewportSize({ width: st.base.width, height });
+  };
+  const kbSend = (pg, payload) => pg.evaluate((p) => window.__PF_QA_EVENT("input://keyboard", p), payload);
+  const kbShow = async (pg, { overlap, height = overlap, docked = true, local = true, duration = 0 } = {}, order = "resize-first") => {
+    const st = kbOf(pg);
+    st.seq += 1;
+    const soft = docked && height >= 120;
+    const payload = { ...JSON.parse(KB_LITERAL), phase: st.up ? "change" : "show", overlap, height, docked, local, duration, seq: st.seq };
+    const resize = () => kbViewport(pg, soft ? st.base.height - overlap : st.base.height);
+    if (order === "event-first") {
+      await kbSend(pg, payload);
+      await resize();
+    } else {
+      await resize();
+      await kbSend(pg, payload);
+    }
+    st.up = true;
+    await frames2(pg);
+    return payload;
+  };
+  const kbHide = async (pg) => {
+    const st = kbOf(pg);
+    st.seq += 1;
+    await kbViewport(pg, st.base.height);
+    await kbSend(pg, { ...JSON.parse(KB_LITERAL), phase: "hide", overlap: 0, height: 0, docked: false, duration: 0, seq: st.seq });
+    st.up = false;
+    await frames2(pg);
+  };
+  /** The window's keyboard state (the app's own module) and the two properties it writes. */
+  const kbRead = (pg) =>
+    pg.evaluate(async () => {
+      const s = (await import("/src/state/keyboard.ts")).useKeyboard.getState();
+      const css = document.documentElement.style;
+      return { ih: window.innerHeight, soft: s.soft, docked: s.docked, overlap: s.overlap, height: s.height, phase: s.phase, seq: s.seq, dur: css.getPropertyValue("--pf-kb-dur"), cover: css.getPropertyValue("--pf-kb-cover") };
+    });
+
+  // E1–E4 (C2): the event reaches the window's keyboard state on mobile, and only there.
+  const ke = await kbPage({ mobile: true, width: 1024, height: 1366 });
+  const e1 = {};
+  e1.rest = await kbRead(ke);
+  await kbShow(ke, { overlap: 400 });
+  e1.soft = await kbRead(ke);
+  await kbShow(ke, { overlap: 46, height: 46 });
+  e1.bar = await kbRead(ke);
+  await kbSend(ke, { ...JSON.parse(KB_LITERAL), seq: 1 });
+  await kbSend(ke, { ...JSON.parse(KB_LITERAL), phase: "float", seq: 99 });
+  await frames2(ke);
+  e1.stale = await kbRead(ke);
+  await kbHide(ke);
+  e1.hidden = await kbRead(ke);
+  await kbShow(ke, { overlap: 400, duration: 250 }, "event-first");
+  e1.eventFirst = await kbRead(ke);
+  await kbHide(ke);
+  await ke.close();
+  const de = await kbPage();
+  const deIh = await de.evaluate(() => window.innerHeight);
+  await kbShow(de, { overlap: 400 });
+  e1.desktop = await kbRead(de);
+  await kbHide(de);
+  await de.close();
+  log.e1 = { ...e1, deIh };
+  checks.push(["22b E1 (C2): a soft keyboard (400 px, docked) — the window's state is soft with its overlap, the page 400 px shorter (D12.1 emulated), --pf-kb-dur set and no cover", e1.rest.seq === 0 && e1.rest.phase === "none" && e1.soft.soft && e1.soft.overlap === 400 && e1.soft.seq === 1 && e1.soft.phase === "show" && e1.soft.ih === 966 && e1.soft.dur === "0ms" && e1.soft.cover === "0px"]);
+  checks.push(["22b E2 (C2): a hardware keyboard's 46 px docked bar — not soft, the page back to full height (nothing resized for it), and --pf-kb-cover 46px", !e1.bar.soft && e1.bar.docked && e1.bar.phase === "change" && e1.bar.ih === 1366 && e1.bar.cover === "46px"]);
+  checks.push(["22b E3 (C2): a payload whose seq is not newer, and a malformed one, are dropped; a hide is not soft and covers nothing; the event first, then the resize, lands the same", e1.stale.seq === 2 && e1.stale.cover === "46px" && e1.hidden.phase === "hide" && !e1.hidden.soft && e1.hidden.cover === "0px" && e1.hidden.ih === 1366 && e1.eventFirst.soft && e1.eventFirst.ih === 966 && e1.eventFirst.dur === "250ms"]);
+  checks.push(["22b E4 (C2, desktop): the desktop never listens — the same event leaves its keyboard state at rest and writes nothing", e1.desktop.seq === 0 && e1.desktop.phase === "none" && e1.desktop.dur === "" && e1.desktop.cover === ""]);
+
   return { checks, log };
 })();
 const kbdChecks = kbd.checks;

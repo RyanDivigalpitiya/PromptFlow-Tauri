@@ -109,6 +109,11 @@ export const caps: Readonly<{
   /** A finger's lift (the glyph's, a focus pane handle's) asks native code for a haptic tick
    * (`haptic_lift`, an iOS command; Phase 11, D11.14) — a page cannot vibrate. */
   hapticLift: boolean;
+  /** The soft keyboard (Phase 12.2, D12.1): native code ends the web view at a docked soft
+   * keyboard's top and says so on `input://keyboard` (`state/keyboard.ts`), and the page keeps the
+   * caret line in view, closes the focus pane's top strip while it is up and clears a hardware
+   * keyboard's docked bar (`--pf-kb-cover`). */
+  keyboardAvoidance: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -134,6 +139,7 @@ export const caps: Readonly<{
   touchGestures: mobile,
   fingerMode: mobile,
   hapticLift: mobile,
+  keyboardAvoidance: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

@@ -15,11 +15,11 @@
  * key is read after dispatch, from `defaultPrevented`. */
 
 import { create } from "zustand";
-import { listen } from "@tauri-apps/api/event";
 import { spikeLog } from "./log";
 import { MATRIX, type MatrixRow } from "./matrix";
 import { bridgedVia, isNativePinchPayload } from "../lib/nativeInput";
-import { onNativePinch } from "../lib/api";
+import { onKeyboard, onNativePinch } from "../lib/api";
+import { isKeyboardPayload, isSoft, type KeyboardPayload } from "../lib/keyboardModel";
 import { caps, platform } from "../lib/platform";
 import { onTouchTrace } from "../lib/touchPress";
 import { selectionOffsets } from "../lib/caret";
@@ -616,21 +616,8 @@ export function installRecorder() {
 // Rects, numbers, ids and flags — never a field's text. Read by `scripts/sim-phase12-check.sh` and
 // by gate 4's read-back.
 
-/** The soft keyboard's floor (page px) — `keyboard_model::SOFT_KEYBOARD_MIN_PX`; Phase 12's C2
- * moves it to `lib/keyboardModel.ts`, which cargo pins. */
-const SOFT_MIN = 120;
-
-/** What `input://keyboard` carries (`keyboard_model::KeyboardPayload`). */
-export interface KeyboardPayloadLike {
-  phase: string;
-  overlap: number;
-  height: number;
-  duration: number;
-  curve: number;
-  docked: boolean;
-  local: boolean;
-  seq: number;
-}
+/** What `input://keyboard` carries (`keyboard_model::KeyboardPayload`, `lib/keyboardModel.ts`). */
+export type KeyboardPayloadLike = KeyboardPayload;
 
 /** The last keyboard payload the page received (the harness's `stage-nudge` reads its height). */
 export let lastKeyboard: KeyboardPayloadLike | null = null;
@@ -643,7 +630,7 @@ export function kbRecord(p: KeyboardPayloadLike): Record<string, unknown> {
     height: p.height,
     docked: p.docked,
     local: p.local,
-    soft: p.docked && p.height >= SOFT_MIN,
+    soft: isSoft(p),
     duration: p.duration,
     seq: p.seq,
   };
@@ -794,8 +781,9 @@ function installKeyboardRecords() {
   cleanups.push(() => window.visualViewport?.removeEventListener("resize", resized));
   if (platform === "mobile") {
     let settle: ReturnType<typeof setTimeout> | null = null;
-    const un = listen<KeyboardPayloadLike>("input://keyboard", (ev) => {
-      const p = ev.payload;
+    const un = onKeyboard((raw) => {
+      if (!isKeyboardPayload(raw)) return;
+      const p = raw;
       lastKeyboard = p;
       spikeLog("kb", kbRecord(p));
       // At the event, before anything the page does about it runs a frame.

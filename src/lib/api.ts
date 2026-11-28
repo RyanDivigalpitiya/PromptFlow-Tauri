@@ -227,6 +227,14 @@ export function onNativeKey(cb: (payload: unknown) => void): Promise<UnlistenFn>
   return listen<unknown>("input://key", (e) => cb(e.payload));
 }
 
+/** iOS: the keyboard, from UIKit's keyboard notifications (`keyboard_model::KEYBOARD_EVENT`, Phase
+ * 12.2): `{phase, overlap, height, duration, curve, docked, local, seq}`, emitted once native code
+ * has set the web view's frame. The payload is unchecked here; `state/keyboard.ts` guards its shape
+ * (`lib/keyboardModel.ts` `isKeyboardPayload`) before it acts on it. */
+export function onKeyboard(cb: (payload: unknown) => void): Promise<UnlistenFn> {
+  return listen<unknown>("input://keyboard", (e) => cb(e.payload));
+}
+
 /** iOS: the trackpad pinch, from a native recognizer (`native_keys::PINCH_EVENT`, Phase 3.1):
  * `{phase: "start" | "change" | "end", scale?}`, the scale cumulative from the start. */
 export function onNativePinch(cb: (payload: unknown) => void): Promise<UnlistenFn> {

@@ -990,4 +990,61 @@ mod tests {
         assert!(kb[..def].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "kb-nudge's poster is debug-only");
         assert_eq!(kb.matches(concat!("postNotificationName_", "object_userInfo(")).count(), 1, "one synthetic post, in nudge");
     }
+
+    /// Phase 12.2 (design-p12 §4.1 step 3): while the debug viewport hook (the spike harness's F8,
+    /// Phase 2's check) has made the web view's autoresizing mask non-flexible, IT owns the frame —
+    /// so the keyboard handler reads the mask, and stands down, BEFORE the one place it sets the
+    /// frame.
+    #[test]
+    fn the_keyboard_resize_stands_down_under_the_viewport_hook() {
+        let kb = code_only(include_str!("ios_keyboard.rs"));
+        let set = concat!(".set", "Frame(");
+        assert_eq!(kb.matches(set).count(), 1, "one frame change, in the keyboard handler");
+        let body = fn_body(&kb, concat!("fn on_", "keyboard("));
+        let mask = body.find(concat!("web.autoresizing", "Mask()")).expect("the handler reads the web view's autoresizing mask");
+        let at = body.find(set).expect("the handler sets the web view's frame");
+        assert!(mask < at, "the mask is read before the frame is set");
+        let stand_down = &body[mask..at];
+        assert!(stand_down.contains(concat!("stand down: viewport ", "hook")) && stand_down.contains("return;"), "the stand-down returns before the frame change: {stand_down}");
+    }
+
+    /// Phase 12.2 (design-p12 D12.1, parity attack M4): ONLY a soft keyboard resizes the web view —
+    /// the handler's `web_height` takes `keyboard_model::is_soft`'s answer, and a docked 46 pt bar
+    /// (a hardware keyboard's) gives the full container, so a focus and a blur with the folio
+    /// attached never resize the page.
+    #[test]
+    fn only_a_soft_keyboard_resizes_the_web_view() {
+        use crate::keyboard_model::{is_docked, is_soft, overlap, web_height, Rect};
+        let kb = code_only(include_str!("ios_keyboard.rs"));
+        let body = fn_body(&kb, concat!("fn on_", "keyboard("));
+        assert!(body.contains(concat!("let soft = keyboard_model::is_", "soft(kb, screen_r);")), "soft is is_soft's answer on the screen");
+        let call = concat!("keyboard_model::web_", "height(");
+        assert_eq!(body.matches(call).count(), 1, "one web_height call");
+        let args = &body[body.find(call).unwrap() + call.len()..];
+        let args = &args[..args.find(';').unwrap()];
+        assert!(args.trim_end().trim_end_matches(')').trim_end().ends_with(", soft"), "web_height's last argument is the soft answer: {args}");
+        let screen = Rect { x: 0.0, y: 0.0, w: 1032.0, h: 1376.0 };
+        let bar = Rect { x: 0.0, y: 1330.0, w: 1032.0, h: 46.0 };
+        assert!(is_docked(bar, screen) && !is_soft(bar, screen));
+        assert_eq!(web_height(screen.h, 0.0, overlap(bar, screen, screen), is_soft(bar, screen)), screen.h, "a 46 pt bar: the full container");
+    }
+
+    /// Phase 12.2 (design-p12 D12.1, platform attack B1): the web view's ROOT scroll view is locked
+    /// at every page load — `attach` (iOS only) sets `scrollEnabled = NO` — and nothing in the crate
+    /// ever turns it back on, so WebKit's UI-side reveal and the root pan never move the page.
+    #[test]
+    fn the_root_scroll_view_never_scrolls_on_ios() {
+        let kb = code_only(include_str!("ios_keyboard.rs"));
+        let attach = fn_body(&kb, concat!("pub(super) fn ", "attach<"));
+        assert!(attach.contains(concat!("root.setScroll", "Enabled(false);")), "attach locks the root scroll view: {attach}");
+        assert!(attach.contains(concat!("msg_send![&**web, ", "scrollView]")), "the WKWebView's own root scroll view");
+        let module = include_str!("mod.rs");
+        assert!(module.contains(concat!("#[cfg(target_os = \"ios\")]\nmod ", "ios_keyboard;")), "under #[cfg(target_os = \"ios\")]");
+        let on = concat!("setScroll", "Enabled(true)");
+        let hits: Vec<String> = crate_sources().into_iter().filter(|(_, t)| code_only(t).replace(' ', "").contains(on)).map(|(n, _)| n).collect();
+        assert!(hits.is_empty(), "nothing turns a scroll view's scrolling back on: {hits:?}");
+        let any = concat!("setScroll", "Enabled(");
+        let sites: usize = crate_sources().iter().map(|(_, t)| code_only(t).matches(any).count()).sum();
+        assert_eq!(sites, 1, "one setScrollEnabled call in the crate, the lock");
+    }
 }

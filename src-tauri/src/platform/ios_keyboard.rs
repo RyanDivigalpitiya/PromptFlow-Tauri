@@ -2,10 +2,20 @@
 //! keyboard notifications observed, the keyboard's frame judged on the SCREEN
 //! (`crate::keyboard_model`), and ONE `input://keyboard` event to the page per notification.
 //!
-//! Phase 12's C1 is the MEASUREMENT: the observer parses, converts, computes, traces and emits —
-//! it does not yet change the web view's frame or lock its root scroll view, and nothing in the
-//! page listens but the spike recorder — so the probes and the check's baseline (M12.0) run before
-//! any product code depends on what they measure.
+//! D12.1 — the web view ends at the keyboard: for a docked SOFT keyboard (on the screen: touching
+//! its bottom, ≥ 95 % of its width, at least `SOFT_KEYBOARD_MIN_PX` tall) the handler animates the
+//! WKWebView's frame height to end at the keyboard's top, inside the keyboard's own animation
+//! (its duration and curve), so the page's layout viewport IS the visible area and every surface
+//! follows with no page-side geometry. A hardware keyboard's docked bar and a floating keyboard
+//! never resize it (the page clears a bar itself: `--pf-kb-cover`). And at every page load
+//! (`attach`) the web view's ROOT scroll view is locked (`scrollEnabled = NO`): WebKit's UI-side
+//! reveal still subtracts the keyboard's whole height from the shortened bounds and re-enables the
+//! root pan while a keyboard is docked, so without the lock a docked frame CHANGE (a rotation, a
+//! keyboard switch) would pan the page; locked, `-_scrollToAndRevealSelectionIfNeeded` and
+//! `-_scrollToRect:` return at their first line and nothing scrolls the root.
+//!
+//! (Phase 12's C1 measured first: the observer parsed, converted, traced and emitted with no frame
+//! change and no lock, so the probes and the check's baseline, M12.0, ran before any of this.)
 //!
 //! Rules:
 //! - The observer is registered in `platform::before_builder`, BEFORE `tauri::Builder` creates the
@@ -32,12 +42,12 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{msg_send, MainThreadMarker};
-use objc2_core_foundation::CGRect;
+use objc2_core_foundation::{CGRect, CGSize};
 use objc2_foundation::{NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSString, NSValue};
 use objc2_ui_kit::{
     NSValueUIGeometryExtensions, UIKeyboardAnimationCurveUserInfoKey, UIKeyboardAnimationDurationUserInfoKey,
     UIKeyboardFrameEndUserInfoKey, UIKeyboardIsLocalUserInfoKey, UIKeyboardWillChangeFrameNotification,
-    UIKeyboardWillHideNotification, UIView, UIViewAutoresizing,
+    UIKeyboardWillHideNotification, UIScrollView, UIView, UIViewAnimationOptions, UIViewAutoresizing,
 };
 
 use crate::keyboard_model::{self, KeyboardPayload, Rect, KEYBOARD_EVENT};
@@ -85,9 +95,16 @@ pub(super) fn observe() {
     }
 }
 
-/// Hand the handler the page's WKWebView and the app's emit — called at every page load
-/// (`platform::builder`'s `on_page_load(Finished)`, beside `ios::keyboard_focus`); a dev reload
-/// replaces both.
+/// Hand the handler the page's WKWebView and the app's emit, and lock the web view's ROOT scroll
+/// view — called at every page load (`platform::builder`'s `on_page_load(Finished)`, beside
+/// `ios::keyboard_focus`); a dev reload replaces both and locks again.
+///
+/// The lock (D12.1, platform attack B1): `WKScrollView`'s `-setScrollEnabled:` records the client's
+/// NO and ANDs it with WebKit's own flag, so `-isScrollEnabled` answers NO from here on — the root
+/// pan never begins, and WebKit's UI-side reveal (`-_scrollToAndRevealSelectionIfNeeded`,
+/// `-_scrollToRect:`) returns at its first line. Nothing in the page scrolls the root either (`body
+/// { overflow: hidden }`); the outline, the focus pane, the template sheet and Settings are their
+/// own child scroll views. Wry reaches the same scroll view the same way (its iOS `setBounces(false)`).
 pub(super) fn attach<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     use tauri::{Emitter, Manager};
     let app = webview.app_handle().clone();
@@ -99,6 +116,13 @@ pub(super) fn attach<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     let _ = webview.with_webview(|pw| {
         // SAFETY: tauri hands `with_webview` the live WKWebView, a UIView, on the main thread.
         let view = unsafe { Retained::retain(pw.inner() as *mut UIView) };
+        if let Some(web) = &view {
+            // SAFETY: `-[WKWebView scrollView]` answers its root UIScrollView, on the main thread.
+            let root: Option<Retained<UIScrollView>> = unsafe { msg_send![&**web, scrollView] };
+            if let Some(root) = root {
+                root.setScrollEnabled(false);
+            }
+        }
         WEB.with(|w| *w.borrow_mut() = view);
     });
 }
@@ -134,9 +158,7 @@ fn read_info(ui: Option<&NSDictionary>) -> Info {
 
 /// One keyboard notification, on the main thread.
 fn on_keyboard(n: &NSNotification, hiding: bool) {
-    if MainThreadMarker::new().is_none() {
-        return;
-    }
+    let Some(mtm) = MainThreadMarker::new() else { return };
     // 1. No web view yet: before the first page load a notification does nothing.
     let Some(web) = WEB.with(|w| w.borrow().clone()) else { return };
     let ui = n.userInfo();
@@ -175,8 +197,29 @@ fn on_keyboard(n: &NSNotification, hiding: bool) {
     let overlap = keyboard_model::overlap(kb, container_s, screen_r);
     let frame = web.frame();
     let h = keyboard_model::web_height(container.bounds().size.height, frame.origin.y, overlap, soft);
-    // 6. (C2) the soft keyboard's frame change. C1 measures: `h` is traced, never applied.
-    let _ = h;
+    // 6. The soft keyboard's frame change (D12.1): the web view's bottom on the keyboard's top,
+    //    inside the keyboard's own animation — its duration and its curve (UIKit's raw curve, 7 for
+    //    the keyboard, shifted into the options' curve bits), begun from the current state so a
+    //    change mid-animation continues from where the last one is. `h` is the full container for
+    //    anything but a soft keyboard (a hardware keyboard's bar, a floating keyboard, a hide), so
+    //    those put the frame back, or leave it. The autoresizing mask stays flexible: a window
+    //    resize while the keyboard is up keeps the bottom margin until the keyboard's next frame
+    //    change (UIKit posts one for a rotation). Nothing in tauri resets the frame (config windows
+    //    have no bounds, so its `Resized` handler never sets them).
+    if (h - frame.size.height).abs() >= 0.5 {
+        let view = web.clone();
+        let target = CGRect::new(frame.origin, CGSize::new(frame.size.width, h));
+        let set_frame = RcBlock::new(move || view.setFrame(target));
+        let curve = UIViewAnimationOptions((info.curve.clamp(0, 15) as usize) << 16);
+        UIView::animateWithDuration_delay_options_animations_completion(
+            info.duration_ms / 1000.0,
+            0.0,
+            curve | UIViewAnimationOptions::BeginFromCurrentState,
+            &set_frame,
+            None,
+            mtm,
+        );
+    }
     // 7. The page's event.
     let prev = LAST_HEIGHT.with(|c| c.replace(height));
     let phase = keyboard_model::phase(prev, height, hiding);

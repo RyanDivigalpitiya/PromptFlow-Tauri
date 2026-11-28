@@ -356,6 +356,21 @@ mod tests {
         }
     }
 
+    /// The page and qa meet the payload and the floor (Phase 3's pattern: the two suites meet at a
+    /// string). qa sends the pinned payload literal (`kbShow` builds every emulated keyboard from
+    /// it), the page listens on `KEYBOARD_EVENT` (`api.ts` `onKeyboard`), and the page's soft floor is
+    /// this one (`keyboardModel.ts`).
+    #[test]
+    fn the_page_and_qa_take_the_same_event_payload_and_floor() {
+        let literal = r#"{"phase":"show","overlap":400.0,"height":400.0,"duration":250.0,"curve":7,"docked":true,"local":true,"seq":1}"#;
+        let p = KeyboardPayload { phase: "show", overlap: 400.0, height: 400.0, duration: 250.0, curve: 7, docked: true, local: true, seq: 1 };
+        assert_eq!(serde_json::to_string(&p).unwrap(), literal);
+        assert!(include_str!("../../scripts/qa.mjs").contains(literal), "qa.mjs sends the pinned payload literal");
+        assert!(include_str!("../../src/lib/api.ts").contains(&format!("listen<unknown>(\"{KEYBOARD_EVENT}\"")), "api.ts listens on KEYBOARD_EVENT");
+        let floor = format!("export const SOFT_KEYBOARD_MIN_PX = {};", SOFT_KEYBOARD_MIN_PX as i64);
+        assert!(include_str!("../../src/lib/keyboardModel.ts").contains(&floor), "keyboardModel.ts says {floor}");
+    }
+
     /// The page's harness answers every command native code hands it (all but `kb-nudge`, which
     /// native code runs itself), and stages `stage-nudge` against the same nudge.
     #[test]

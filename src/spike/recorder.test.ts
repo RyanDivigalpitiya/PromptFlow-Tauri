@@ -92,7 +92,7 @@ describe("menuItemIndex (the Phase 2 check's menu taps, T6)", () => {
 // whose Copy awaited an IPC before its write.
 
 describe("Phase 12's records (the soft keyboard check)", () => {
-  const payload = { phase: "show", overlap: 400, height: 400, duration: 250, curve: 7, docked: true, local: true, seq: 1 };
+  const payload = { phase: "show" as const, overlap: 400, height: 400, duration: 250, curve: 7, docked: true, local: true, seq: 1 };
 
   it("a `kb` record is the payload's numbers and flags, soft only when docked and at least 120 tall", () => {
     expect(Object.keys(kbRecord(payload)).sort()).toEqual(["docked", "duration", "height", "local", "overlap", "phase", "seq", "soft"]);

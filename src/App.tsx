@@ -44,6 +44,7 @@ import { useNotice } from "./state/notice";
 import { takeJoinFold } from "./state/joinFold";
 import { caps, MOBILE_BACKGROUND } from "./lib/platform";
 import { installNativeInput, isNativePinchPayload } from "./lib/nativeInput";
+import { installKeyboard } from "./state/keyboard";
 import { looksLikePairingCode, PAIRING_CODE_REFUSED } from "./lib/pairingCode";
 
 /** While a Join waits for the hub's outline, say so — rather than show an empty outline
@@ -537,6 +538,11 @@ export default function App() {
   // is claimed. Declared AFTER the window-level shortcuts, so the claim (window bubble) runs
   // after App's own handler. The desktop never listens.
   useEffect(() => (caps.nativeKeyBridge ? installNativeInput() : undefined), []);
+
+  // Mobile: the soft keyboard (Phase 12.2, D12.1) — native code ends the web view at a docked
+  // soft keyboard and says so on `input://keyboard`; this window keeps what it heard
+  // (`state/keyboard.ts`). The desktop never listens.
+  useEffect(() => (caps.keyboardAvoidance ? installKeyboard() : undefined), []);
 
   const bgTint = useSettings((s) => s.bgTint);
   // Mobile has no glass behind the window to tint, so its background is solid.
