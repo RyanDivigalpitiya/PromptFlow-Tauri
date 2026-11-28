@@ -2634,10 +2634,10 @@ body {
    drag still sweeps, a click in the glyph–text gap does nothing). A cell makes nothing visible, so
    the stamp that brings it is no content change for iOS's observer. The row pitch is 24.9 px at the
    default font, so 44 pt cannot hold vertically: a cell is its row's band (design-p11 §4.4, Q5).
-   The extensions are per control below; the focus pane's grip gets its cell with 11.6. Only the
-   TopBar's buttons: `.bar-btn` also serves the settings panel and the template sheet, whose
-   neighbours these extensions do not know. */
-:root[data-finger] :is(.glyph-slot, .prompt-line-bullet, .chevron, .row-action, .add-child-btn, .topbar .bar-btn, .focus-handle, .focus-index) {
+   The extensions are per control below. Only the TopBar's buttons: `.bar-btn` also serves the
+   settings panel and the template sheet, whose neighbours these extensions do not know. The grip
+   (11.6) is already positioned, so it is in the isolation and cell lists but not the next one. */
+:root[data-finger] :is(.glyph-slot, .prompt-line-bullet, .chevron, .row-action, .add-child-btn, .topbar .bar-btn, .focus-handle, .focus-index, .focus-resize-handle) {
   isolation: isolate;
 }
 
@@ -2645,7 +2645,7 @@ body {
   position: relative;
 }
 
-:root[data-finger] :is(.glyph-slot, .prompt-line-bullet, .chevron, .row-action, .add-child-btn, .topbar .bar-btn, .focus-handle, .focus-index)::before {
+:root[data-finger] :is(.glyph-slot, .prompt-line-bullet, .chevron, .row-action, .add-child-btn, .topbar .bar-btn, .focus-handle, .focus-index, .focus-resize-handle)::before {
   content: "";
   position: absolute;
   z-index: -1;
@@ -2734,6 +2734,50 @@ body {
   --cell-b: calc(12px + (var(--focus-title-lh) * 1em / 0.66 - 100%) / 2);
   --cell-l: 4.5px;
   --cell-r: 11px;
+}
+
+/* The focus pane's grip (11.6): its 7 px strip grows 11 px INWARD, over the pane's 18 px padding —
+   the shell's `overflow: hidden` clips anything outward — so a finger's grip is 18 px wide (the
+   sidebar's right edge) or tall (the top strip's bottom edge), the full length of its edge. The
+   pane's 1 px border stays its resting mark. */
+:root[data-finger] .app-body.sidebar .focus-resize-handle {
+  --cell-l: 11px;
+}
+
+:root[data-finger] .app-body:not(.sidebar) .focus-resize-handle {
+  --cell-t: 11px;
+}
+
+/* While a finger resizes, the grip shows the desktop's hover gradient (a finger has no hover to
+   show it); a still tap leaves none (finger mode neutralises the sticky :hover, above). */
+:root[data-finger] .app-body.sidebar .focus-pane-shell.open.resizing .focus-resize-handle {
+  background: linear-gradient(
+    to right,
+    transparent,
+    color-mix(in srgb, var(--accent) 45%, transparent)
+  );
+}
+
+:root[data-finger] .app-body:not(.sidebar) .focus-pane-shell.open.resizing .focus-resize-handle {
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    color-mix(in srgb, var(--accent) 45%, transparent)
+  );
+}
+
+/* A finger's handle lift (11.6): the lifted row dimmed as the outline's drag dims its subtree. */
+:root[data-platform="mobile"] .focus-row.lifted {
+  opacity: 0.35;
+}
+
+/* The pane's overflow lock (D11.3, lib/touchPress.ts `TOUCH_HELD`), by its own rule: built because
+   C5 built the outline's (the same race in the same engine — ten handle runs are weaker evidence
+   than the outline's). While a finger's claimed handle press is live the pane's own pan is off, so
+   iOS cannot take a finger that moves fast right after the lift; the edge auto-scroll's scrollTop
+   writes still scroll it. */
+:root[data-platform="mobile"] .focus-pane.touch-held {
+  overflow-y: hidden;
 }
 
 .pair-status {

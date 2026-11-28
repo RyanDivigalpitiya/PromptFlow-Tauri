@@ -54,7 +54,7 @@
 set -euo pipefail
 
 # The groups that gate this commit's verdict (design-p11 §9): each feature commit adds its own.
-GATING=(launch harness first-tap folio row-menu reorder cells scroll zoom swipe)
+GATING=(launch harness first-tap folio row-menu reorder cells scroll zoom swipe pane)
 ALL_GROUPS=(launch harness pan-threshold two-finger first-tap row-menu reorder cells scroll zoom swipe pane haptic folio)
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -1034,7 +1034,7 @@ g_pane() {
   local p; p=$(press_of "$n")
   note "pane handle: $(printf '%s' "$p" | jq -c '{cancels, claims}'), order $order0 → $order1; mid-drag $(jq -c '{lifted: .touch.lifted, paneMarker: .touch.paneMarker, marker: .gest.pane.marker}' "$BASE/pane2.json")"
   expect "a 700 ms hold on member 5's handle, moved up to member 2: the store's focus order has it before member 2" "python3 -c \"import sys; o='$order1'.split(','); sys.exit(0 if o.index('$id5') < o.index('$(printf '%s' "$m2" | jq -r .id)') else 1)\""
-  expect "…the row lifted and the marker shown mid-drag" "jq -e '.touch.lifted != null and .touch.paneMarker != null' '$BASE/pane2.json'"
+  expect "…the row lifted, the marker shown and the pane's scroll held (its overflow lock) mid-drag" "jq -e '.touch.lifted == \"$id5\" and .touch.paneMarker != null and .touch.touchHeld.pane == true' '$BASE/pane2.json'"
   local ok_runs=0 i
   : >"$BASE/pane-variants"
   for i in 1 2 3 4 5 6 7 8 9 10; do
@@ -1055,7 +1055,7 @@ g_pane() {
   done
   cat "$BASE/pane-variants" >>"$EV/evidence.txt"
   expect "a handle's jitter ×5: no pointercancel and one move each ($ok_runs of 5)" "[ $ok_runs = 5 ]"
-  record "the pane's lock rule (D11.3): $(grep -c '"postClaimCancels":[1-9]' "$BASE/pane-variants" || true) of the $(grep -c '"claims":\["handle"' "$BASE/pane-variants" || true) claimed handle runs (of ten) got a pointercancel after the claim"
+  record "the pane's lock rule (D11.3): $(grep -c '"postClaimCancels":[1-9]' "$BASE/pane-variants" || true) of the $(grep -c '"claims":\["handle"' "$BASE/pane-variants" || true) claimed handle runs (of ten) got a pointercancel after the claim — the pane's lock is built (C10) because C5 built the outline's, so these runs are WITH it"
   # Parked in the pane's bottom band 2 s: the pane scrolls and the marker follows.
   dump
   local pr; pr=$(jq -c '.gest.pane.shell' "$BASE/dom.json")

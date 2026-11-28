@@ -89,14 +89,16 @@ async function dumpDom() {
 }
 
 /** F10's `touch` (Phase 11, `scripts/sim-touch-check.sh`): what a finger did to the outline and
- * the pane — ids, rects, numbers and flags, never a row's text. EVERY field the code behind it
- * does not have yet is `null` (design-p11 §4.9, R testability m8): `lifted` and `paneMarker` until the pane (C10) — so the check's baseline run (M11.0)
- * judged only signals that existed on its build. `live` and `slop` are the touch arena's (C2);
- * `finger` is finger mode's `<html data-finger>` (C3); `menu` is the in-app row menu (C4) — open,
- * the node it acts on, and for one opened at a POINT (the long-press) that point, where its tail
- * sits; `ghost` is the drag ghost's rect and `keptRow` a finger's grabbed row while it is still
- * mounted (C5); `touchHeld` is whether a claimed press holds the outline's scroll (`.touch-held`, the
- * overflow lock C5 built on its rule's evidence). */
+ * the pane — ids, rects, numbers and flags, never a row's text. Every field was `null` until the
+ * commit that built the code behind it (design-p11 §4.9, R testability m8), so the check's baseline
+ * run (M11.0) judged only signals that existed on its build. `live` and `slop` are the touch
+ * arena's (C2); `finger` is finger mode's `<html data-finger>` (C3); `menu` is the in-app row menu
+ * (C4) — open, the node it acts on, and for one opened at a POINT (the long-press) that point, where
+ * its tail sits; `ghost` is the drag ghost's rect and `keptRow` a finger's grabbed row while it is
+ * still mounted (C5); `touchHeld` is whether a claimed press holds the outline's or the pane's
+ * scroll (`.touch-held`, the overflow locks: the outline's built by C5 on its rule's evidence, the
+ * pane's by C10 on its own rule); `lifted` is the focus pane member a finger's handle lift holds and
+ * `paneMarker` the pane's drop marker's rect (C10). */
 function touchState() {
   const mq = (q: string) => (typeof window.matchMedia === "function" ? window.matchMedia(q).matches : null);
   const ws = useWindowState.getState();
@@ -149,9 +151,9 @@ function touchState() {
     dimmed: [...d.subtree],
     marker: d.projection ? { parentId: d.projection.parentId, afterId: d.projection.afterId, depth: d.projection.depth } : null,
     keptRow: d.touch && d.nodeId && document.querySelector(`.node-row[data-node-id="${CSS.escape(d.nodeId)}"]`) ? d.nodeId : null,
-    touchHeld: { outline: !!scroller?.classList.contains("touch-held") },
-    paneMarker: null,
-    lifted: null,
+    touchHeld: { outline: !!scroller?.classList.contains("touch-held"), pane: !!pane?.classList.contains("touch-held") },
+    paneMarker: rect(document.querySelector(".focus-drop-marker")),
+    lifted: document.querySelector<HTMLElement>(".focus-pane .focus-row.lifted")?.dataset.id ?? null,
     animating: isAnimating(),
     outlineScrollTop: scroller ? Math.round(scroller.scrollTop) : null,
     paneScrollTop: pane ? Math.round(pane.scrollTop) : null,
