@@ -25,11 +25,11 @@
 # prints `(record)`. A variant "×5" is five presses in one launch. Non-gating groups still run and
 # are judged (summary.txt); they never change the exit code.
 #
-# Groups, in this order (design-p11 §8.2; GATING below grows with each feature commit, every group
-# gating from C12): P0 launch (the virtual mouse removed, `(any-hover: none)` required, one reboot
+# Groups, in this order (design-p11 §8.2; GATING below grew with each feature commit, and every group
+# gates from C12): P0 launch (the virtual mouse removed, `(any-hover: none)` required, one reboot
 # of the simulated device if not), P0b harness (a finger pan must reach the page and scroll it),
-# P0c pan-threshold (record: UIKit's pan threshold T as this build sees it), two-finger (record:
-# does `fpinch` reach the page), first-tap, row-menu, reorder (still, jitter ×5, drift ×5, fast ×5
+# P0c pan-threshold (record: UIKit's pan threshold T as this build sees it), two-finger (whether
+# `fpinch` reaches the page, recorded; it does, so a pinch during a lift must abort it), first-tap, row-menu, reorder (still, jitter ×5, drift ×5, fast ×5
 # — record, it decides D11.3's lock —, park, a still hold, a glyph tap), cells (with near misses),
 # scroll, zoom, swipe, pane, haptic, and folio LAST (it adds the mouse on purpose).
 #
@@ -53,8 +53,9 @@
 # record), and the full-size shots.
 set -euo pipefail
 
-# The groups that gate this commit's verdict (design-p11 §9): each feature commit adds its own.
-GATING=(launch harness first-tap folio row-menu reorder cells scroll zoom swipe pane haptic)
+# The groups that gate the verdict (design-p11 §9): each feature commit added its own, and from C12
+# every group gates (pan-threshold is a record: it gates only on running to its end).
+GATING=(launch harness pan-threshold two-finger first-tap row-menu reorder cells scroll zoom swipe pane haptic folio)
 ALL_GROUPS=(launch harness pan-threshold two-finger first-tap row-menu reorder cells scroll zoom swipe pane haptic folio)
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -567,21 +568,46 @@ g_pan_threshold() {
 }
 
 # two-finger — whether `fpinch` reaches the page at all: a second pointerdown with another
-# pointerId, and a gesturestart (record; if both arrive a later commit makes `two-finger` gate).
+# pointerId, and a gesturestart (recorded). Both do, so the group gates on what design-p11 §8.2
+# then asks (C12): a glyph lifted, then the two-finger pinch — the lift aborted (the arena's cancel,
+# no ghost or live lift once the pinch is over) and the store unchanged at the first finger's up.
 g_two_finger() {
   dump
   local ox oy ow oh; read -r ox oy ow oh < <(jq -r '.shell.outlineRect | "\(.x) \(.y) \(.w) \(.h)"' "$BASE/dom.json")
   local f0; f0=$(dj .touch.fontSize)
   local n; n=$(jl_count)
   if ! sk "fpinch:$(R $((ox + ow / 2 - 80)) $((oy + oh / 2 - 80))),$(R $((ox + ow / 2 + 80)) $((oy + oh / 2 + 80))),400" sleep:500 >/dev/null 2>"$BASE/pinch.err"; then
-    record "fpinch: simkeys could not send it ($(head -c 200 "$BASE/pinch.err"))"
-    return 0
+    inconclusive "fpinch: simkeys could not send it ($(head -c 200 "$BASE/pinch.err"))"
   fi
   local ids gs; ids=$(python3 "$H" all-since "$(jl)" "$n" pointerdown | jq '[.[] | select(.pointerType == "touch") | .id] | unique | length')
   gs=$(python3 "$H" all-since "$(jl)" "$n" gesturestart | jq length)
   dump
   record "fpinch: $ids distinct touch pointerIds, $gs gesturestart, font $f0 → $(dj .touch.fontSize)"
   [ "$(dj .touch.fontSize)" = "$f0" ] || sk escape cmd+0 >/dev/null
+  settle
+  [ "$ids" -ge 2 ] && [ "$gs" -ge 1 ] || inconclusive "two fingers did not both reach the page — the lift-abort gate cannot be judged here (gate 4 takes it)"
+  # A lift, then the pinch: the arena must abort the live lift (a second finger's pointerdown or the
+  # gesturestart), and the first finger's later up must commit nothing.
+  home fresh; settle
+  local pick row id prev0 gx gy cx cy
+  pick=$(python3 "$H" pick-run "$BASE/dom.json" 2 checkbox 4) || inconclusive "no run of five notes on screen"
+  row=$(printf '%s' "$pick" | jq -c .row); id=$(printf '%s' "$row" | jq -r .id)
+  prev0=$(prev_of "$id")
+  read -r gx gy < <(C "$(printf '%s' "$row" | jq -c .glyph)")
+  cx=$((ox + ow / 2)); cy=$((oy + oh / 2))
+  n=$(jl_count)
+  sk "fdown:$(R "$gx" "$gy")" sleep:700 f10 sleep:400 "fmove:$(R "$gx" "$(echo "$gy + 75" | bc)"),300" sleep:200 \
+    "fpinch:$(R $((cx - 80)) $((cy - 80))),$(R $((cx + 80)) $((cy + 80))),400" sleep:400 f10 sleep:400 fup sleep:600 >/dev/null 2>"$BASE/pinch2.err" \
+    || inconclusive "the lift-then-pinch sequence failed ($(head -c 200 "$BASE/pinch2.err"))"
+  dom_nth "$n" 1 "$BASE/pinch-lift.json"
+  dom_nth "$n" 2 "$BASE/pinch-after.json"
+  local cancels; cancels=$(python3 "$H" all-since "$(jl)" "$n" touch | jq -c '[.[] | select(.claim == "cancel" or .claim == "orphan") | .reason // .claim]')
+  dump
+  record "two-finger lift: mid-lift $(jq -c '{live: .touch.live, ghost: (.touch.ghost != null)}' "$BASE/pinch-lift.json"); after the pinch $(jq -c '{live: .touch.live, ghost: (.touch.ghost != null)}' "$BASE/pinch-after.json"); the arena's cancels $cancels; $id after $(prev_of "$id") (was $prev0); font $f0 → $(dj .touch.fontSize)"
+  [ "$(dj .touch.fontSize)" = "$f0" ] || sk escape cmd+0 >/dev/null
+  expect "two-finger: the glyph was lifted before the pinch" "jq -e '.touch.live.name == \"lift\" and .touch.ghost != null' '$BASE/pinch-lift.json'"
+  expect "two-finger: the pinch aborted the lift — no ghost and no live lift once it was over" "jq -e '.touch.ghost == null and (.touch.live == null or .touch.live.name != \"lift\")' '$BASE/pinch-after.json'"
+  expect "two-finger: …and the first finger's up committed nothing (the store unchanged)" "[ \"\$(prev_of '$id')\" = '$prev0' ]"
   settle
 }
 
@@ -1242,7 +1268,7 @@ body() {
       rc=2
     else
       run_group pan-threshold g_pan_threshold record
-      run_group two-finger g_two_finger record
+      run_group two-finger g_two_finger
       run_group first-tap g_first_tap
       run_group row-menu g_row_menu
       run_group reorder g_reorder
