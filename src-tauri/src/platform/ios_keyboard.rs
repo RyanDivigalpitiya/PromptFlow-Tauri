@@ -86,8 +86,8 @@ thread_local! {
     /// While `nudge` posts its own notification, the handler does not take it for a real one.
     #[cfg(debug_assertions)]
     static NUDGING: Cell<bool> = const { Cell::new(false) };
-    /// The spike harness's `kb-hold` (debug): while set, the handler leaves the web view's frame
-    /// alone — it still judges, emits and traces every notification — as before D12.1 (C1's build).
+    /// The spike harness's `kb-hold` (debug): while set, the web view keeps the full container — the
+    /// handler still judges, emits and traces every notification — as before D12.1 (C1's build).
     #[cfg(debug_assertions)]
     static HOLD: Cell<bool> = const { Cell::new(false) };
 }
@@ -345,7 +345,8 @@ fn judge_and_apply(web: &UIView, mut last: Last, why: Option<&'static str>, mtm:
     //    state so a change mid-animation continues from where the last one is. For a re-judgment,
     //    set at once, with no animation of its own (inside an animation UIKit is running, it rides
     //    it). `h` is the full container for anything but a soft keyboard (a hardware keyboard's bar,
-    //    a floating keyboard, a hide), so those put the frame back, or leave it. The autoresizing mask stays flexible, so a window resize keeps the
+    //    a floating keyboard, a hide), and while the harness holds the resize off (debug), so those
+    //    put the frame back, or leave it. The autoresizing mask stays flexible, so a window resize keeps the
     //    bottom margin until `rejudge` runs from tao's `Resized` (R3). Nothing in tauri resets the
     //    frame (config windows have no bounds, so its `Resized` handler never sets them).
     #[cfg(debug_assertions)]
@@ -353,8 +354,8 @@ fn judge_and_apply(web: &UIView, mut last: Last, why: Option<&'static str>, mtm:
     #[cfg(not(debug_assertions))]
     let held = false;
     let frame = web.frame();
-    let h = keyboard_model::web_height(container.bounds().size.height, frame.origin.y, j.overlap, j.soft);
-    let framed = !held && (h - frame.size.height).abs() >= 0.5;
+    let h = keyboard_model::web_height(container.bounds().size.height, frame.origin.y, j.overlap, j.soft && !held);
+    let framed = (h - frame.size.height).abs() >= 0.5;
     if framed {
         let view = web.retain();
         let target = CGRect::new(frame.origin, CGSize::new(frame.size.width, h));
@@ -490,11 +491,15 @@ fn hardware_keyboard_mode() -> Option<bool> {
 /// root lock (`attach`) has nothing to stand against: with the lock dropped, nothing panned (C2's
 /// M12.31 run). Held off, the keyboard overlaps the web view as it did at C1, where a finger pan
 /// from the TopBar moved the root 37 pt — so the check can show the LOCK alone keeping it still.
-/// Released with the keyboard down, the frame is already the container's.
+/// Held, the web view keeps the full container. Either way the last notification is judged again
+/// at once (`rejudge`, review R4), so the frame follows the hold whether the keyboard is up or down:
+/// released with the keyboard up, the web view ends at the keyboard again there and then (before,
+/// only the flag was cleared, and the web view stayed full height until the next keyboard event).
 #[cfg(debug_assertions)]
 pub(super) fn hold(on: bool) {
     HOLD.with(|c| c.set(on));
     super::ios_input::trace(&format!("[pf-kb] hold {}", if on { "on" } else { "off" }));
+    rejudge(if on { "hold" } else { "release" });
 }
 
 /// What `nudge` posts (debug only).

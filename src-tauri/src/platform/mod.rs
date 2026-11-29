@@ -1003,6 +1003,10 @@ mod tests {
         assert!(kb[..flag].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "the HOLD flag is debug-only");
         let handler = fn_body(&kb, concat!("fn judge_and_", "apply("));
         assert!(handler.contains(concat!("#[cfg(not(debug_", "assertions))]\n    let held = false;")), "a release build never holds the resize: {handler}");
+        // Review R4: the hold and its release each judge the last notification again at once, so
+        // a release with the keyboard up puts the frame back there and then.
+        let hold = fn_body(&kb, concat!("pub(super) fn ", "hold("));
+        assert!(hold.contains(concat!("rejudge(if on { \"hold\" } else { \"", "release\" });")), "kb-hold and kb-release judge the keyboard again: {hold}");
         assert_eq!(kb.matches(concat!("postNotificationName_", "object_userInfo(")).count(), 1, "one synthetic post, in nudge");
     }
 
@@ -1123,7 +1127,7 @@ mod tests {
         assert_eq!(body.matches(call).count(), 1, "one web_height call");
         let args = &body[body.find(call).unwrap() + call.len()..];
         let args = &args[..args.find(';').unwrap()];
-        assert!(args.trim_end().trim_end_matches(')').trim_end().ends_with(", j.overlap, j.soft"), "web_height takes judge's overlap and soft answer: {args}");
+        assert!(args.trim_end().trim_end_matches(')').trim_end().ends_with(", j.overlap, j.soft && !held"), "web_height takes judge's overlap and soft answer (and the debug harness's hold, false in a release build): {args}");
         let screen = Rect { x: 0.0, y: 0.0, w: 1032.0, h: 1376.0 };
         let bar = Rect { x: 0.0, y: 1330.0, w: 1032.0, h: 46.0 };
         assert!(is_docked(bar, screen) && !is_soft(bar, screen));

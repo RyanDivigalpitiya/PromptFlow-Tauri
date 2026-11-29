@@ -768,7 +768,9 @@ g_soft_probe() {
 # only: the handler still judges, emits and traces, and leaves the frame alone), the keyboard
 # overlaps the web view as it did at C1 — where this pan moved the root 37 pt — and the same finger
 # pan on the TopBar must still leave `vvTop` 0, `docScrollY` 0 and the TopBar at 0. Not run under
-# the baseline (C1's build has no `kb-hold`).
+# the baseline (C1's build has no `kb-hold`). Then, with the keyboard still up, `kb-release` (review
+# R4): its `[pf-kb] hold off` confirmed (INCONCLUSIVE without it), and the frame put back there and
+# then — the page's `ih` the keyboard's top less the safe area again, not the full height it had held.
 g_avoid_frame() {
   local n l line s web safe tb x y0 y1 n2 l2 grow restore caret0 c held i from
   stage stage-bottom
@@ -868,9 +870,22 @@ g_avoid_frame() {
   dump
   record "the root lock (kb-hold), after a finger pan on the TopBar: settle $(sjc '{vvh, vvTop, docScrollY}'), the TopBar's top $(dj .p12.topbar.y)"
   expect "the root lock: with the keyboard over the web view, a finger pan on the TopBar leaves vvTop 0 ($(sj .vvTop)), docScrollY 0 ($(sj .docScrollY)) and the TopBar's top 0 ($(dj .p12.topbar.y))" "[ \"\$(sj .vvTop)\" = 0 ] && [ \"\$(sj .docScrollY)\" = 0 ] && [ \"\$(dj .p12.topbar.y)\" = 0 ]"
-  blur_all
+  # Review R4: the release CONFIRMED, and the frame put back with the keyboard still up — kb-release
+  # judges the last notification again at once, so the web view ends at the keyboard there and then
+  # (before, only the flag was cleared: the web view stayed full height under the keyboard until the
+  # next keyboard event, and a lost release left avoid-caret on an unresized web view).
+  soft_up || { nf kb-release; inconclusive "the keyboard went down before kb-release (the pan blurred the row?)"; }
+  local k rel
+  k=$(echo "$held" | jq '.kbTop - .safeTop')
+  l=$(log_count)
   nf kb-release
-  sleep 0.4
+  i=0; until grep -q '\[pf-kb\] hold off' <(tail -n +"$((l + 1))" "$LOG"); do i=$((i + 1)); [ "$i" -lt 15 ] || inconclusive "kb-release: no [pf-kb] hold off line"; sleep 0.2; done
+  ok "kb-release confirmed ([pf-kb] hold off)"
+  rel=$(rejudge_line "$l" release) || rel=""
+  sleep 0.4; dump
+  record "kb-release with the keyboard up (review R4): ${rel:-no [pf-kb] rejudge release line}; settle $(sjc '{ih, vvh, vvTop, docScrollY}')"
+  expect "kb-release put the frame back with the keyboard still up: the page ends at the keyboard again (ih $(sj .ih) === kbTop − safeTop, $k, within 1 px; it was the full height while held)" "jq -e --argjson k '$k' '((.ih - \$k) | fabs) <= 1' '$BASE/settle.json'"
+  blur_all
 }
 
 # caret_in — the settle's caret line inside the outline scroller's box AND above the keyboard's top
