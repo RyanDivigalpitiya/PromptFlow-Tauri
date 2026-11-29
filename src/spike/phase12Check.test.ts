@@ -166,6 +166,30 @@ describe("scripts/sim-phase12-check.sh's exit codes", () => {
     });
   });
 
+  // Review R17: avoid-frame's `kb-hold` (the resize held off, so the root lock shows alone) is given
+  // back on EVERY way out of the group — a leaked hold leaves every later group's soft keyboard over
+  // an unresized web view, so one INCONCLUSIVE step became a run of misattributed FAILs. The REAL
+  // hold_resize / release_hold / give_back_hold, with the self-test's `nf` listing its posts.
+  describe("avoid-frame's kb-hold is given back on every way out of the group (PF_P12_SELFTEST=hold:<how>)", () => {
+    const posts = (out: string) => [...out.matchAll(/^ {2}self-test posted: (\S+)$/gm)].map((m) => m[1]);
+    const cases: [string, number, string][] = [
+      ["pass", 0, "PHASE 12 CHECK PASSED"],
+      ["fail", 1, "PHASE 12 CHECK FAILED"],
+      ["inconclusive", 2, "PHASE 12 CHECK INCONCLUSIVE"],
+      ["abort:3", 1, "PHASE 12 CHECK FAILED"],
+    ];
+    for (const [how, code, says] of cases) {
+      it(`${how}: the group's own verdict (${code}), and kb-release posted once after kb-hold`, () => {
+        const r = run(`hold:${how}`, "avoid-frame");
+        expect(r.code, r.out).toBe(code);
+        expect(r.out).toContain(says);
+        expect(posts(r.out), r.out).toEqual(["kb-hold", "kb-release"]);
+        if (how !== "pass") expect(r.out).toMatch(/\(record\) the resize given back on the group's way out \(its exit \d+\): kb-release posted, its \[pf-kb\] hold off confirmed/);
+        clean(r, how);
+      }, 20_000);
+    }
+  });
+
   it("keeps its verdict when the script file is saved while it runs", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pf-p12-selftest-"));
     try {

@@ -35,7 +35,10 @@
 #                    inconclusive|missing|missed|abort:<n>> — every group of the gating list run
 #                    through run_group with a body that passes, `fail`s, says `inconclusive`, finds a
 #                    target missing (the judge's FAIL), misses a present target (INCONCLUSIVE) or exits
-#                    <n> under `set -e`; top:<n> — the body exits <n> before its end; pass:<secs> — a
+#                    <n> under `set -e`; hold:<pass|fail|inconclusive|abort:<n>> — avoid-frame's
+#                    REAL hold_resize, then the group passes, fails, is INCONCLUSIVE or aborts, its
+#                    `nf` posts listed (review R17: every way out posts kb-release); top:<n> — the
+#                    body exits <n> before its end; pass:<secs> — a
 #                    green run that sleeps first (a save to this file meanwhile must change nothing).
 #                    PF_P12_GATING (a space-separated list) stands in for the gating file in a
 #                    self-test ONLY. src/spike/phase12Check.test.ts pins 0 / 1 / 2 with it.
@@ -135,7 +138,7 @@ for g in "${GATING[@]+"${GATING[@]}"}"; do
 done
 if [ -n "$SELFTEST" ]; then
   # The self-test touches no simulator, no app and no repo file, so it needs none of the rails below.
-  [[ "$SELFTEST" =~ ^(summary:/.+|group:(pass|fail|inconclusive|missing|missed|abort:[0-9]+)|top:[0-9]+|pass:[0-9]+)$ ]] || die "PF_P12_SELFTEST is summary:<absolute dir>, group:<pass|fail|inconclusive|missing|missed|abort:<n>>, top:<n> or pass:<seconds>"
+  [[ "$SELFTEST" =~ ^(summary:/.+|group:(pass|fail|inconclusive|missing|missed|abort:[0-9]+)|hold:(pass|fail|inconclusive|abort:[0-9]+)|top:[0-9]+|pass:[0-9]+)$ ]] || die "PF_P12_SELFTEST is summary:<absolute dir>, group:<pass|fail|inconclusive|missing|missed|abort:<n>>, hold:<pass|fail|inconclusive|abort:<n>>, top:<n> or pass:<seconds>"
   if [[ "$SELFTEST" == summary:* ]]; then [ -d "${SELFTEST#summary:}" ] || die "PF_P12_SELFTEST=summary: names no directory"; fi
 else
   case "$SHARED" in 4ACFB26F*|4CE17E70*|00008*) die "that is a physical device — the check runs only in a simulator" ;; esac
@@ -412,6 +415,15 @@ expect() {
 sk() { "$SIMKEYS" "$U" "$@"; }
 sq() { sqlite3 -readonly "$STORE" "$1"; }
 nf() { xcrun simctl spawn "$U" notifyutil -p "$NOTIFY_PREFIX$1" >/dev/null; }
+# The self-test posts nothing: its `nf` lists the command in nf.log (the self-test prints it) and
+# answers kb-hold / kb-release with the native trace's `[pf-kb] hold on` / `hold off`, as a debug
+# build's `ios_keyboard::hold` does — so hold_resize, release_hold and give_back_hold run as written.
+if [ -n "$SELFTEST" ]; then
+  nf() {
+    echo "nf $1" >>"$BASE/nf.log"
+    case "$1" in kb-hold) echo "[pf-kb] hold on" >>"$LOG" ;; kb-release) echo "[pf-kb] hold off" >>"$LOG" ;; esac
+  }
+fi
 jl() { echo "$DATA/spike.jsonl"; }
 jl_count() { python3 "$H" count "$(jl)"; }
 log_count() { python3 "$H" count "$LOG"; }
@@ -773,6 +785,47 @@ g_soft_probe() {
 # the baseline (C1's build has no `kb-hold`). Then, with the keyboard still up, `kb-release` (review
 # R4): its `[pf-kb] hold off` confirmed (INCONCLUSIVE without it), and the frame put back there and
 # then — the page's `ih` the keyboard's top less the safe area again, not the full height it had held.
+# The hold never outlives the group (review R17): `hold_resize` sets an EXIT trap in the group's
+# subshell, so a FAILED or INCONCLUSIVE step between the hold and the release — or a tool failing
+# under `set -e` — gives the resize back on its way out, and every later group's soft keyboard still
+# ends the web view (a leaked hold left the keyboard over the outline: one INCONCLUSIVE step became
+# a run of misattributed FAILs).
+#
+# hold_resize — `kb-hold` posted and confirmed (its `[pf-kb] hold on`), with `release_hold` as the
+# group subshell's EXIT trap from just BEFORE the post (a hold whose line the log lags behind is
+# given back too). Only ever called inside run_group's subshell, whose own exit runs the trap.
+hold_resize() {
+  local l i=0
+  trap release_hold EXIT
+  l=$(log_count)
+  nf kb-hold
+  until grep -q '\[pf-kb\] hold on' <(tail -n +"$((l + 1))" "$LOG"); do i=$((i + 1)); [ "$i" -lt 15 ] || inconclusive "kb-hold: no [pf-kb] hold on line (an older build?)"; sleep 0.2; done
+}
+# release_hold — the EXIT trap: `kb-release` posted whatever the group's status, its `[pf-kb] hold
+# off` waited for (3 s) and recorded either way; the group's own status kept. A no-op on a build
+# with nothing held (`hold(false)` judges the last notification again: with the keyboard down, nothing).
+release_hold() {
+  local rc=$? l i=0 got=no
+  set +e
+  l=$(log_count 2>/dev/null) || l=0
+  nf kb-release >/dev/null 2>&1
+  while [ "$i" -lt 15 ]; do
+    if grep -q '\[pf-kb\] hold off' <(tail -n +"$((l + 1))" "$LOG" 2>/dev/null); then got=yes; break; fi
+    i=$((i + 1)); sleep 0.2
+  done
+  record "the resize given back on the group's way out (its exit $rc): kb-release posted, its [pf-kb] hold off $( [ "$got" = yes ] && echo confirmed || echo 'NOT seen within 3 s')"
+  exit "$rc"
+}
+# give_back_hold — the success path's `kb-release`, confirmed (INCONCLUSIVE without its `[pf-kb] hold
+# off` — the trap then posts it once more on the way out); confirmed, the trap stands down.
+give_back_hold() {
+  local l i=0
+  l=$(log_count)
+  nf kb-release
+  until grep -q '\[pf-kb\] hold off' <(tail -n +"$((l + 1))" "$LOG"); do i=$((i + 1)); [ "$i" -lt 15 ] || inconclusive "kb-release: no [pf-kb] hold off line"; sleep 0.2; done
+  trap - EXIT
+  ok "kb-release confirmed ([pf-kb] hold off)"
+}
 g_avoid_frame() {
   local n l line s web safe tb x y0 y1 n2 l2 grow restore caret0 c held i from
   stage stage-bottom
@@ -859,9 +912,8 @@ g_avoid_frame() {
   record "the globe / emoji key's frame change: not driven (the second route, informational)"
   [ -z "$BASELINE" ] || return 0
   # The root lock alone: the resize held off, the last row focused, the soft keyboard over the page.
-  l=$(log_count)
-  nf kb-hold
-  i=0; until grep -q '\[pf-kb\] hold on' <(tail -n +"$((l + 1))" "$LOG"); do i=$((i + 1)); [ "$i" -lt 15 ] || inconclusive "kb-hold: no [pf-kb] hold on line (an older build?)"; sleep 0.2; done
+  # From the hold on, every way out of this group gives it back (hold_resize's EXIT trap, review R17).
+  hold_resize
   stage stage-bottom; dump
   n=$(jl_count); l=$(log_count)
   focus_row p12-39
@@ -882,13 +934,11 @@ g_avoid_frame() {
   # judges the last notification again at once, so the web view ends at the keyboard there and then
   # (before, only the flag was cleared: the web view stayed full height under the keyboard until the
   # next keyboard event, and a lost release left avoid-caret on an unresized web view).
-  soft_up || { nf kb-release; inconclusive "the keyboard went down before kb-release (the pan blurred the row?)"; }
+  soft_up || inconclusive "the keyboard went down before kb-release (the pan blurred the row?)"
   local k rel
   k=$(echo "$held" | jq '.kbTop - .safeTop')
   l=$(log_count)
-  nf kb-release
-  i=0; until grep -q '\[pf-kb\] hold off' <(tail -n +"$((l + 1))" "$LOG"); do i=$((i + 1)); [ "$i" -lt 15 ] || inconclusive "kb-release: no [pf-kb] hold off line"; sleep 0.2; done
-  ok "kb-release confirmed ([pf-kb] hold off)"
+  give_back_hold
   rel=$(rejudge_line "$l" release) || rel=""
   sleep 0.4; dump
   record "kb-release with the keyboard up (review R4): ${rel:-no [pf-kb] rejudge release line}; settle $(sjc '{ih, vvh, vvTop, docScrollY}')"
@@ -1557,6 +1607,21 @@ selftest() {
         esac
       }
       for g in "${GATING[@]+"${GATING[@]}"}"; do run_group "$g" st_group; done ;;
+    # avoid-frame's hold (review R17): the REAL hold_resize, then the group passes (give_back_hold),
+    # `fail`s, says `inconclusive` or exits <n> under `set -e` — the posts it made listed after.
+    hold)
+      st_hold() {
+        hold_resize
+        ok "self-test: the resize held"
+        case "$arg" in
+          pass) give_back_hold ;;
+          fail) fail "self-test: a step between the hold and its release failed" ;;
+          inconclusive) inconclusive "self-test: a step between the hold and its release could not be judged" ;;
+          abort:*) (exit "${arg#abort:}") ;;
+        esac
+      }
+      run_group avoid-frame st_hold
+      if [ -f "$BASE/nf.log" ]; then sed 's/^nf /  self-test posted: /' "$BASE/nf.log"; fi ;;
     # The body ending early: 0 by an `exit` (no end reached), anything else as a tool failing under
     # `set -e` does.
     top) if [ "$arg" = 0 ]; then exit 0; fi; (exit "$arg") ;;
