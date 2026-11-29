@@ -700,7 +700,7 @@ g_launch() {
     xcrun simctl launch --terminate-running-process "$U" "$BUNDLE" >/dev/null
   until_ok 90 "the spike harness logs its session" "python3 '$H' first-since '$(jl)' 0 session"
   until_ok 30 "a DEBUG build: the [pf-shell] main menu configured line" "grep -q '\[pf-shell\] main menu configured' '$LOG'"
-  until_ok 30 "the command channel is installed" "grep -q '\[pf-kb\] spike notify: 26 commands' '$LOG'"
+  until_ok 30 "the command channel is installed" "grep -q '\[pf-kb\] spike notify: 27 commands' '$LOG'"
   # Review R3: a window MOVED with the keyboard up changes no bounds (no Resized), so the keyboard is
   # judged again from a KVO observer on the window scene's effectiveGeometry, registered at the page
   # load. Its read-back (C1's build, M12.0's, has none: recorded there).
@@ -1051,7 +1051,8 @@ kept_editing() {
 # toolbar (12.1, design-p12 §8.2 step 5): above the soft keyboard, in `outline` mode with its twelve
 # actions; Indent (the store: `p12-39` under `p12-38`), Outdent (back), Complete, Kind → Checkbox,
 # Undo, each keeping the keyboard and the editor; Bold over a staged [0, 5]; Dismiss — the keyboard
-# down within 1 s, nothing focused, the bar gone. Complete is ⌘Enter, which on the LAST sibling (as
+# down within 1 s, nothing focused, the bar gone; Move Down past an expanded sibling of 40 keeping
+# the SAME editor, the keyboard and the caret (review R10). Complete is ⌘Enter, which on the LAST sibling (as
 # `p12-39` is) spawns the next sibling and moves the caret there, exactly as on the Mac: Kind and
 # Undo are judged on the row being edited when Kind is tapped (C4's correction of C1's draft).
 g_toolbar() {
@@ -1100,6 +1101,37 @@ g_toolbar() {
   kb_wait "$n" hide 1 || fail "Dismiss: no keyboard hide within 1 s"
   dump
   expect "Dismiss: nothing focused ($(sj .focusId)), the bar gone" "[ \"\$(sj .focusId)\" = null ] && [ \"\$(sj .bar)\" = null ]"
+  # Move Down with a row being edited, past a large EXPANDED sibling (review R10, its fix 3; qa's 22c
+  # K17 is the stub's half): `stage-sibling` gives p12-38 40 children, expanded, with p12-37's row
+  # low in the box but above where the keyboard will reach (60% down), so the keyboard's show moves
+  # nothing; once the finger has focused p12-37 the harness puts the caret at 4 and remembers that
+  # editor (F10's `p12.kept`). Move Down then carries the row 41 rows down, far
+  # outside the rendered window (the rows on screen and 14 of overscan). On mobile OutlineView keeps
+  # the FOCUSED row mounted (`focusKeep`), so the row's editor must survive the move: no hide of the
+  # soft keyboard, the SAME editor element still focused, the caret still at 4. Without it the editor
+  # unmounted in that commit and a new one took the focus a task later, which starts no input session
+  # — the keyboard down and a caret left with none (seen to FAIL so, on a build with focusKeep removed).
+  n=$(jl_count)
+  stage stage-sibling 90
+  [ "$(stj .ok)" = true ] || inconclusive "stage-sibling staged nothing ($(jq -c '{why, row, box}' "$BASE/staged.json"))"
+  record "stage-sibling: p12-38 given $(stj .children) children (expanded: $(stj .expanded)), p12-37's row at page y $(stj .row.y) in a box from $(stj .box.top) to $(stj .box.bottom)"
+  # The ids from the staged record: the last dump is from before stage-sibling made a fresh subtree.
+  id37=$(stj '.nodes["p12-37"] // empty'); id38=$(stj '.nodes["p12-38"] // empty')
+  [ -n "$id37" ] && [ -n "$id38" ] || inconclusive "stage-sibling's record names no p12-37 / p12-38"
+  focus_row p12-37
+  staged_wait "$n" stage-sibling caret 25 || inconclusive "stage-sibling never saw the finger's focus on p12-37"
+  [ "$(stj '.ok == true and .caret.start == 4 and .caret.end == 4')" = true ] || inconclusive "stage-sibling's caret after the finger's focus is $(jq -c .caret "$BASE/staged.json")"
+  dump
+  [ "$(sj '.bar != null')" = true ] || missing "the keyboard toolbar over p12-37 (the settle's bar is null)"
+  [ "$(dj '.p12.kept.active')" = true ] || inconclusive "the editor stage-sibling remembered is not the focused one before Move Down ($(djc .p12.kept))"
+  record "before Move Down: p12-37's text at $(text_rect "$id37"), the editor $(djc .p12.kept)"
+  tap_kb moveDown
+  kept_editing "Move Down past an expanded sibling of 40"
+  until_ok 5 "Move Down: p12-37 after p12-38 under p12 in the store" "[ \"\$(sq \"select (select parent from nodes where id = '$id37') = (select parent from nodes where id = '$id38') and (select position from nodes where id = '$id37') > (select position from nodes where id = '$id38')\")\" = 1 ]"
+  dump
+  expect "Move Down: the SAME editor element still in the document and focused, its caret still at 4 ($(djc .p12.kept))" "jq -e '.p12.kept.connected == true and .p12.kept.active == true and .p12.kept.caret.start == 4 and .p12.kept.caret.end == 4' '$BASE/dom.json'"
+  record "after Move Down: p12-37's text at $(text_rect "$id37" | grep . || echo 'off screen'), the bar $(sjc '.bar != null')"
+  shot 03b-move-down-kept
   # The template sheet's body edited above the keyboard (design-p12 §8.2 step 12, shot 07): the sheet
   # opened as the Templates menu's New opens it (`stage-sheet`, its body's rect in the staged
   # record), a finger tap near the top of its body → the soft keyboard and the bar in `sheet` mode —

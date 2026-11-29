@@ -965,6 +965,7 @@ function stagedFacts() {
 async function freshP12(): Promise<string | null> {
   const old = P12.get("p12");
   P12.clear();
+  siblingEditor = null;
   if (old) await deleteIfThere(old);
   const root = (await api.appendRoot("bulletPoint")).newNode;
   if (!root) return null;
@@ -1124,6 +1125,79 @@ async function stageNudge() {
   out({ ok: !unstageable, unstageable, band, target, caretBottom: after?.bottom ?? null, line: Math.round(line * 10) / 10, boxTop: Math.round(box.top) });
 }
 
+/** How many children `stage-sibling` gives `p12-38` — far more than the virtualizer's overscan
+ * (14 rows each side), so Move Down on `p12-37` carries it out of the rendered window. */
+const SIBLING_CHILDREN = 40;
+/** The editor `stage-sibling` saw a finger focus: F10's `p12.kept` says whether it is still in the
+ * document and still the focused element. */
+let siblingEditor: HTMLElement | null = null;
+
+/** `stage-sibling` (review R10's simulator step): the window put back, nothing focused, a fresh
+ * `p12` subtree whose `p12-38` has `SIBLING_CHILDREN` children `p12-38-0` …, expanded, and the
+ * outline scrolled so `p12-37`'s row top sits 60% of the way down the box — low, but above where
+ * the soft keyboard a finger raises will reach (on the 13-inch iPad the box is 44–1324 and the
+ * keyboard's top 979), so the keyboard's show scrolls nothing and leaves the row mounted: a row the
+ * keyboard covers is lifted by the caret follow, and on a build without `focusKeep` that resize and
+ * scroll alone remounted its editor (measured: a hide and a show, the caret back at the tap's
+ * offset), before any toolbar key. Once a FINGER
+ * has focused `p12-37` (waited for up to 20 s, outside the command chain, as `stage-select` does)
+ * the caret is put at 4 and that editor remembered (`p12.kept`), and a second record says so. Move
+ * Down then carries the row past 41 rows; on mobile OutlineView keeps the focused row mounted
+ * (`focusKeep`), so the SAME editor stays focused. */
+async function stageSibling() {
+  hideProbe();
+  await resetContext();
+  await sleep(60);
+  const root = await freshP12();
+  const id = p12Id("p12-37");
+  const sib = p12Id("p12-38");
+  const fail = (why: string) => spikeLog("staged", { cmd: "stage-sibling", ok: false, why, ...stagedFacts() });
+  if (!root || !id || !sib) return fail("no p12");
+  let last: string | null = null;
+  for (let i = 0; i < SIBLING_CHILDREN; i++) {
+    const c = (await api.appendChild(sib, "bulletPoint")).newNode;
+    if (!c) return fail("no child");
+    FIXTURE_NODES.add(c);
+    P12.set(`p12-38-${i}`, c);
+    await api.setText(c, `p12-38-${i}`, [], [], []);
+    last = c;
+  }
+  if (!last || !(await landed(last, `p12-38-${SIBLING_CHILDREN - 1}`))) return fail("children never landed");
+  useWindowState.getState().setCollapsed(sib, false);
+  await frames(2);
+  await scrollOutlineToEnd();
+  const sc = scroller();
+  if (!sc) return fail("no outline");
+  await scrollRowToTop(id, Math.round(sc.clientHeight * 0.6));
+  const row = document.querySelector(`.node-row[data-node-id="${CSS.escape(id)}"]`)?.getBoundingClientRect();
+  const box = sc.getBoundingClientRect();
+  spikeLog("staged", {
+    cmd: "stage-sibling",
+    ok: !!row,
+    waiting: true,
+    children: SIBLING_CHILDREN,
+    expanded: !useWindowState.getState().collapsed.has(sib),
+    row: row ? { y: Math.round(row.top), h: Math.round(row.height) } : null,
+    box: { top: Math.round(box.top), bottom: Math.round(box.bottom) },
+    ...stagedFacts(),
+  });
+  void flush();
+  void (async () => {
+    const focused = await until(() => {
+      const el = editorOf(id);
+      return !!el && document.activeElement === el;
+    }, 1200);
+    const el = editorOf(id);
+    if (focused && el) {
+      setSelectionOffsets(el, 4, 4);
+      siblingEditor = el;
+    }
+    await frames(2);
+    spikeLog("staged", { cmd: "stage-sibling", ok: focused, caret: selRecord(describe(document.activeElement), editableSelection()), ...stagedFacts() });
+    void flush();
+  })();
+}
+
 /** `remote-edit`: "XY" inserted at offset 0 of `p12-37`'s text by the HARNESS (`api.setText`, so
  * RowEditor's `pendingSent` never holds it — exactly how a peer's delta looks to the editor), its
  * style runs shifted with it. */
@@ -1229,7 +1303,8 @@ async function p4Key(cmd: string) {
  * style runs, and its note's length; the focused editable's selection (offsets); the probe strip's
  * rects (null while it is hidden), which the check aims its taps from; the TopBar's rect (a root pan
  * moves it); each keyboard-toolbar and selection-bar button by its action, with whether a tap at its
- * centre lands on it; and the last keyboard payload. */
+ * centre lands on it; the last keyboard payload; and `kept`, the editor `stage-sibling` saw a finger
+ * focus (review R10) — still in the document, still the focused element, and its caret's offsets. */
 function p12State() {
   const byId = new Map([...P12].map(([k, v]) => [v, k]));
   const nodes: Record<string, unknown> = {};
@@ -1277,6 +1352,9 @@ function p12State() {
     kbButtons: buttons("kbAction", ".kb-bar [data-kb-action]"),
     selButtons: buttons("selAction", "[data-selection-bar] [data-sel-action]"),
     kb: lastKeyboard,
+    kept: siblingEditor
+      ? { connected: siblingEditor.isConnected, active: document.activeElement === siblingEditor, caret: siblingEditor.isConnected ? selectionOffsets(siblingEditor) : null }
+      : null,
   };
 }
 
@@ -1313,6 +1391,9 @@ function spikeCommand(cmd: string) {
         return;
       case "stage-nudge":
         await stageNudge();
+        return;
+      case "stage-sibling":
+        await stageSibling();
         return;
       case "control-input":
         showProbe("input");

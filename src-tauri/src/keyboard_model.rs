@@ -291,6 +291,7 @@ pub const SPIKE_NOTIFY: &[&str] = &[
     "stage-note",
     "stage-sheet",
     "stage-nudge",
+    "stage-sibling",
     "control-input",
     "blur",
     "reset",
@@ -700,7 +701,7 @@ mod tests {
             SPIKE_NOTIFY,
             &[
                 "dump", "fold", "unfold", "stage-bottom", "stage-prompt", "stage-select", "stage-note", "stage-sheet",
-                "stage-nudge", "control-input", "blur", "reset", "remote-edit", "kb-nudge", "p4-enter",
+                "stage-nudge", "stage-sibling", "control-input", "blur", "reset", "remote-edit", "kb-nudge", "p4-enter",
                 "p4-backspace-empty", "p4-tab", "p4-alt-down", "p4-cmd2", "p4-drill", "p4-back", "p4-buttons",
                 "kb-bar", "kb-bar-off", "kb-hold", "kb-release",
             ]
