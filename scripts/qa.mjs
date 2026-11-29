@@ -12098,6 +12098,107 @@ const touch = await (async () => {
   await closeMenu(tp);
   await drillTo();
 
+  // ---- gate 4 · G4-3 (a): the focused row's + and zoom take a finger's tap while it is edited ----
+  // On the iPad (gate 4, item 10) a finger's tap on the focused row's + or zoom never acted: the
+  // compat mousedown was not prevented, so its focus steal blurred the editor, the row lost focus,
+  // its controls (shown only on the focused row for a finger, Phase 11.1) hid, and the mouseup and
+  // click landed on the row behind. Playwright's trusted tap gives the device's sequence exactly
+  // (mousedown on the button, mouseup on .tap-trailing, click on .firstline, nothing done). Now
+  // both prevent their mousedown on mobile, as ⋯ does: the click reaches the button. + inserts —
+  // the store's answer in a LATER task, as the real IPC's — and its new row takes the caret
+  // straight from the old one, which never stops being the active element until then (what keeps
+  // iOS's keyboard up: focus moved inside one task, as Enter's new row moves it); zoom drills.
+  // The desktop's + still defocuses at its mousedown and still adds (its DOM has no handler).
+  const G4A_NEW = node("g4new", null, 4096, "", "bulletPoint");
+  const g4aRecord = (pg) =>
+    pg.evaluate(() => {
+      const name = (t) => {
+        const el = t?.nodeType === 1 ? t : t?.parentElement;
+        const btn = el?.closest?.("button");
+        if (btn) return btn.getAttribute("aria-label") ?? btn.className;
+        const c = el?.closest?.(".tap-trailing, .firstline, .editor-hug, .node-row");
+        return c ? String(c.className).split(" ")[0] : (el?.tagName ?? null);
+      };
+      const editing = () => {
+        const a = document.activeElement;
+        return a?.isContentEditable ? (a.closest(".node-row")?.dataset.nodeId ?? "?") : null;
+      };
+      window.__PF_G4A = [];
+      // Bubble on the window: after React's root listener, so `prevented` is what the app did.
+      window.addEventListener("mousedown", (e) => window.__PF_G4A.push({ t: "mousedown", on: name(e.target), prevented: e.defaultPrevented }), false);
+      window.addEventListener("mouseup", (e) => window.__PF_G4A.push({ t: "mouseup", on: name(e.target), editing: editing() }), true);
+      window.addEventListener("click", (e) => window.__PF_G4A.push({ t: "click", on: name(e.target), editing: editing() }), true);
+      // Every moment focus left an editor for NOTHING (body): the stranded focus iOS drops its
+      // keyboard for. A focus moved editor to editor inside one task never shows here.
+      window.__PF_G4A_BARE = 0;
+      document.addEventListener("focusout", (e) => {
+        if (e.target?.isContentEditable) queueMicrotask(() => setTimeout(() => {
+          const a = document.activeElement;
+          if (!a || a === document.body || !a.isContentEditable) window.__PF_G4A_BARE += 1;
+        }, 0));
+      }, true);
+    });
+  const g4aTap = async (pg, focusId, sel) => {
+    await wsDo(pg, `s.focusNode("${focusId}", "main", { type: "end" })`);
+    await pg.waitForTimeout(300);
+    const before = await caretState(pg);
+    const at = await centreOf(pg, `${rowSel(focusId)} ${sel}`);
+    const n = await callCount(pg);
+    await pg.evaluate(() => {
+      window.__PF_G4A.length = 0;
+      window.__PF_G4A_BARE = 0;
+    });
+    await tap(pg, at.x, at.y);
+    await pg.waitForTimeout(500);
+    return {
+      before,
+      at,
+      ev: await pg.evaluate(() => window.__PF_G4A.slice()),
+      bare: await pg.evaluate(() => window.__PF_G4A_BARE),
+      done: (await doneSince21(pg, n)).map((c) => ({ cmd: c.cmd, node: c.args?.node ?? null })),
+      caret: await caretState(pg),
+      ws: await wsDo(pg, "return { focus: s.focusId, drill: s.drill }"),
+      finger: await pg.evaluate(() => "finger" in document.documentElement.dataset),
+    };
+  };
+  const ga = await touchPage(SNAPSHOT);
+  await ga.evaluate((n) => {
+    window.__PF_QA_ASYNC_IPC = true;
+    window.__PF_QA_ANSWER = (cmd, args) => {
+      if (cmd !== "insert_new_node_relative" || args.node !== "n4") return undefined;
+      window.__PF_QA_DELTA([{ type: "upsert", node: n }]);
+      return { newNode: n.id, expand: [], moved: false };
+    };
+  }, G4A_NEW);
+  await g4aRecord(ga);
+  const g4aAdd = await g4aTap(ga, "n4", ".row-action-add");
+  await wsDo(ga, "s.clearFocus()");
+  await ga.waitForTimeout(200);
+  const g4aZoom = await g4aTap(ga, "n1", '.row-action[aria-label="Zoom in"]');
+  await wsDo(ga, "s.clearFocus(); if (s.drill) s.goBack();");
+  await ga.close();
+  // The desktop's control: hover reveals the cluster, a mouse click on + — its mousedown is NOT
+  // prevented (the Mac's defocus), the editor has blurred by its mouseup, and + still adds.
+  const gd = await listenerPage(NODES, WIN({ fontSize: 14 }));
+  await g4aRecord(gd);
+  await wsDo(gd, `s.focusNode("n4", "main", { type: "end" })`);
+  await gd.waitForTimeout(300);
+  const gdBefore = await caretState(gd);
+  const gdAt = await centreOf(gd, `${rowSel("n4")} .row-action-add`);
+  await gd.mouse.move(gdAt.x - 30, gdAt.y);
+  await gd.mouse.move(gdAt.x, gdAt.y);
+  await gd.waitForTimeout(200);
+  const gdN = await callCount(gd);
+  await gd.mouse.click(gdAt.x, gdAt.y);
+  await gd.waitForTimeout(300);
+  const g4aDesk = { before: gdBefore, ev: await gd.evaluate(() => window.__PF_G4A.slice()), done: (await doneSince21(gd, gdN)).map((c) => ({ cmd: c.cmd, node: c.args?.node ?? null })) };
+  await gd.close();
+  log.g4a = { g4aAdd, g4aZoom, g4aDesk };
+  const g4aEv = (r, t) => r.ev.find((e) => e.t === t) ?? {};
+  checks.push(["touch G4-3a: a finger's tap on the FOCUSED row's + while it is edited acts — its compat mousedown prevented, the mouseup and click on the + with the editor still live, one insert_new_node_relative for that row, and the new row then holds the caret; the editor was never left with nothing focused (the soft keyboard's condition)", g4aAdd.finger && g4aAdd.before.id === "n4" && g4aEv(g4aAdd, "mousedown").on === "Add node" && g4aEv(g4aAdd, "mousedown").prevented === true && g4aEv(g4aAdd, "mouseup").on === "Add node" && g4aEv(g4aAdd, "mouseup").editing === "n4" && g4aEv(g4aAdd, "click").on === "Add node" && g4aAdd.done.filter((c) => c.cmd === "insert_new_node_relative" && c.node === "n4").length === 1 && g4aAdd.ws.focus === "g4new" && g4aAdd.caret.id === "g4new" && g4aAdd.bare === 0]);
+  checks.push(["touch G4-3a: …and its zoom drills into that row (mousedown prevented, the click on Zoom in with the editor still live), as the Mac's click does", g4aZoom.finger && g4aZoom.before.id === "n1" && g4aEv(g4aZoom, "mousedown").on === "Zoom in" && g4aEv(g4aZoom, "mousedown").prevented === true && g4aEv(g4aZoom, "click").on === "Zoom in" && g4aEv(g4aZoom, "click").editing === "n1" && g4aZoom.ws.drill === "n1"]);
+  checks.push(["touch G4-3a (desktop): the Mac's + is as it was — its mousedown not prevented, the editor blurred by the mouseup (the defocus), and the click still adds", g4aDesk.before.id === "n4" && g4aEv(g4aDesk, "mousedown").on === "Add node" && g4aEv(g4aDesk, "mousedown").prevented === false && g4aEv(g4aDesk, "mouseup").editing === null && g4aEv(g4aDesk, "click").on === "Add node" && g4aDesk.done.some((c) => c.cmd === "insert_new_node_relative" && c.node === "n4")]);
+
   log.guards = { t6: { t6Fp, t6D, t6DFocused }, t23, t76, td1: { flags: td1.hold.flags, menus: td1.menus }, td2: td2.hold.flags, td3: { td3Before, td3After }, t13D, t14D, t43: { t43Fp, t43Xp }, t44: { t44Fp, t44Xp }, t45: { t45Fp, t45Xp } };
 
   return { checks, log, pages: { tp, fp, D, pq }, helpers: { fingerHold, tap, restamp, unstamp, slow, cellOf, probe, iosTapTarget, doneSince21, haptics, callsSince, pngLuma } };

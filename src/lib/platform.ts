@@ -136,6 +136,12 @@ export const caps: Readonly<{
    * the runs' one diff) and restored in its own direction, where the desktop collapses it to a
    * caret at its old start. */
   carrySelection: boolean;
+  /** A row's + and zoom prevent their MOUSEDOWN, as its ⋯ does on every platform (gate 4's G4-3):
+   * the caret stays, so a finger's tap on the focused row's + or zoom reaches its click — the
+   * focused row's controls show only while the row is focused, and the mousedown's focus steal
+   * hid them under the finger before its mouseup — and + moves the caret into the new row with
+   * the soft keyboard still up. The Mac's mousedown defocuses, as it always has. */
+  rowActionsKeepCaret: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -167,6 +173,7 @@ export const caps: Readonly<{
   visibleUndo: mobile,
   touchSelection: mobile,
   carrySelection: mobile,
+  rowActionsKeepCaret: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

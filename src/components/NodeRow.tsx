@@ -50,7 +50,8 @@ function TrailingCluster(p: {
   const collapsedDisplay = p.isCollapsed && !p.isDrillRoot;
 
   // No preventDefault on these buttons' mousedown: pressing ANY row control is
-  // meant to defocus a node being edited (the natural focus steal does it).
+  // meant to defocus a node being edited (the natural focus steal does it). On mobile
+  // + and zoom keep the caret as ⋯ does (`keepCaret`, below); the chevron still defocuses.
   const chevron = p.hasChildren ? (
     <button
       className={
@@ -75,11 +76,24 @@ function TrailingCluster(p: {
     </button>
   ) : null;
 
+  // Gate 4's G4-3: on mobile the focused row's +, zoom and ⋯ show only while the row is
+  // focused (Phase 11.1), so a finger's tap on + or zoom whose mousedown stole focus hid them
+  // under the finger — the editor blurred, the row lost focus, and the mouseup and click landed
+  // on the row behind (measured on the iPad: every such tap did nothing). So on mobile these two
+  // keep the caret with a prevented MOUSEDOWN, as ⋯ does everywhere: the click reaches the
+  // button, + moves the caret into its new row inside the tap (the soft keyboard stays up, as
+  // Enter's new row keeps it), and zoom clears the focus itself as it drills. The Mac's DOM is
+  // unchanged (no handler).
+  const keepCaret = caps.rowActionsKeepCaret
+    ? (e: React.MouseEvent) => e.preventDefault()
+    : undefined;
+
   const addBtn = (
     <button
       className="row-action row-action-add"
       style={{ width: slot }}
       tabIndex={-1}
+      onMouseDown={keepCaret}
       onClick={() => void addRelative(p.nodeId)}
       aria-label="Add node"
     >
@@ -92,6 +106,7 @@ function TrailingCluster(p: {
       className="row-action"
       style={{ width: slot }}
       tabIndex={-1}
+      onMouseDown={keepCaret}
       onClick={() => drillInto(p.nodeId)}
       aria-label="Zoom in"
     >
