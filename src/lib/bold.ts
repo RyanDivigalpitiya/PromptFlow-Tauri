@@ -50,10 +50,17 @@ export function toggleBold(
   return toRanges(marks);
 }
 
+const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
+const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff;
+
 /** An edit read as ONE splice — the one diff the style runs (`adjustRangesForEdit`) and a
  * carried selection (`mapOffsetThroughEdit`) both follow: the common prefix `p`, found FIRST and
  * greedily, then the common suffix `s` with p + s ≤ min(oldLen, newLen). Old [p, e) — e = oldLen − s
- * — became new [p, p + insertedLen). UTF-16 code units, like the runs. */
+ * — became new [p, p + insertedLen). UTF-16 code units, like the runs, but read on CODE-POINT
+ * boundaries: a prefix that would end between a surrogate pair's halves gives the high half back
+ * (every common emoji shares its high half with others — 😀, 👍 and 😁 all start 0xD83D — so an
+ * emoji typed before another would otherwise read as an insertion one unit INSIDE it), and a suffix
+ * that would start on a low half gives that back. Phase 12 review R12. */
 export function editSplice(
   oldText: string,
   newText: string,
@@ -63,6 +70,7 @@ export function editSplice(
   const newLen = newText.length;
   const maxP = Math.min(oldLen, newLen);
   while (p < maxP && oldText[p] === newText[p]) p++;
+  if (p > 0 && isHigh(oldText.charCodeAt(p - 1))) p--;
   let s = 0;
   while (
     s < Math.min(oldLen, newLen) - p &&
@@ -70,6 +78,7 @@ export function editSplice(
   ) {
     s++;
   }
+  if (s > 0 && isLow(oldText.charCodeAt(oldLen - s))) s--;
   return { p, s, e: oldLen - s, insertedLen: newLen - p - s };
 }
 
@@ -97,9 +106,6 @@ export function adjustRangesForEdit(
   return toRanges([...before, ...inserted, ...after]);
 }
 
-const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
-const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff;
-
 /** One end of a live selection carried through a text change it did not make (a peer's edit, the
  * store's undo or redo — Phase 12.4, D12.11, mobile only: RowEditor's adoption under
  * `caps.carrySelection`), read through `editSplice`'s one diff, so the selection and the style runs
@@ -117,10 +123,11 @@ const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff;
  * prefix decides, exactly as for the runs: "h" inserted before a selected "hello" reads as an
  * insertion at 1, so the selection grows to "hhello".
  *
- * The greedy prefix can end between the two halves of a surrogate pair whose second half changed
- * (😀 → 😁 share their high half), so a result that would split a pair in the new text moves off it
- * — to the pair's start for a `start`, past its end for an `end` — and a carried selection never
- * cuts an emoji in two. */
+ * `editSplice` reads every edit on code-point boundaries, so an emoji typed just before a selected
+ * emoji stays outside the selection (the stated limit applies only where whole characters repeat),
+ * and a boundary offset maps to a boundary. A result that would still split a surrogate pair in the
+ * new text — only an offset that already split one can — moves off it, to the pair's start for a
+ * `start`, past its end for an `end`, so a carried selection never cuts an emoji in two. */
 export function mapOffsetThroughEdit(
   offset: number,
   oldText: string,

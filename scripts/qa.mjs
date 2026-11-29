@@ -14603,6 +14603,29 @@ const kbd = await (async () => {
   checks.push(["22f T2: a BACKWARD [5, 0] selection is carried backward — anchor 7, focus 2", is22(t2.backStaged, HW, 5, 0) && is22(t2.backward, "XY" + HW, 7, 2)]);
   checks.push(["22f T2: a remote STYLE delta (bold [0, 3]) — the bold painted, the text, the selection and its direction unchanged", is22(t2.style, "XY" + HW, 7, 2) && same(t2.style.bold, ["XYh"])]);
 
+  // T2b (review R12): an emoji a peer types just BEFORE a selected emoji stays outside the selection.
+  // "😀 hi" with the emoji selected ([0, 2]); the peer's text is "👍😀 hi" — both emoji start 0xD83D,
+  // so a diff of code units would read the insertion one unit INSIDE 😀 and the carry would grow the
+  // selection over 👍 ([0, 4]). Read on code-point boundaries it moves to [2, 4], still exactly 😀.
+  const E_SMILE = "\u{1F600}";
+  const E_THUMB = "\u{1F44D}";
+  const pt2b = await p12Page();
+  await rowAt(pt2b, "p12-24", 300);
+  await remote22(pt2b, "p12-24", { text: `${E_SMILE} hi`, boldRanges: [], italicRanges: [], underlineRanges: [] });
+  await settle(pt2b, 40);
+  await tapText(pt2b, "p12-24");
+  const t2b = {};
+  await selectIn(pt2b, 0, 2);
+  await frames2(pt2b);
+  t2b.staged = await sel22(pt2b);
+  await remote22(pt2b, "p12-24", { text: `${E_THUMB}${E_SMILE} hi` });
+  await frames2(pt2b);
+  t2b.carried = await sel22(pt2b);
+  t2b.selected = await pt2b.evaluate(() => String(window.getSelection()));
+  await pt2b.close();
+  log.t2b = t2b;
+  checks.push(["22f T2b (review R12): an emoji a peer types just before a selected emoji (👍 before 😀, both starting 0xD83D) stays outside it — [0, 2] carried to [2, 4], the selection still exactly 😀", is22(t2b.staged, `${E_SMILE} hi`, 0, 2) && is22(t2b.carried, `${E_THUMB}${E_SMILE} hi`, 2, 4) && t2b.selected === E_SMILE]);
+
   // T4 (desktop `dp`) — T2's desktop half, today's adoption byte for byte: the same remote text
   // delta is in the editor within two frames and the selection COLLAPSES to a caret at its old
   // start; a style delta restores the range SORTED (a backward selection comes back forward).
@@ -14631,6 +14654,34 @@ const kbd = await (async () => {
   log.t4 = t4;
   checks.push(["22f T4 (desktop): a remote text delta over a [0, 5] selection is adopted within two frames and the selection collapses to a caret at its old start (0), as today", is22(t4.staged, HW, 0, 5) && is22(t4.text, "XY" + HW, 0, 0) && t4.text.collapsed === true]);
   checks.push(["22f T4 (desktop): a remote style delta restores a backward [5, 0] selection SORTED — forward [0, 5] — with the bold painted, as today", is22(t4.backStaged, "XY" + HW, 5, 0) && is22(t4.style, "XY" + HW, 0, 5) && same(t4.style.bold, ["XYh"])]);
+
+  // T4b (review R12, a DESKTOP fix): an emoji typed just before a bold emoji is not bolded. "😀 hi"
+  // with 😀 bold ([0, 2]), the caret at 0, 👍 typed: the set_text's bold run moves with 😀 to [2, 2]
+  // and 👍 stays plain. The style runs read the same one diff as the carry, which read the shared
+  // high half (0xD83D) as common and the typed emoji as an insertion INSIDE the run, so it inherited
+  // the bold ([0, 4]) — a pre-existing desktop bug, now fixed on both platforms.
+  const dt4b = await kbPage();
+  await remote22(dt4b, "s1-b", { text: `${E_SMILE} hi`, boldRanges: [0, 2], italicRanges: [], underlineRanges: [] });
+  await settle(dt4b, 40);
+  {
+    const t = await rowText(dt4b, "s1-b").boundingBox();
+    await dt4b.mouse.click(t.x + t.width - 4, t.y + 8);
+    await settle(dt4b);
+  }
+  const t4b = {};
+  await selectIn(dt4b, 0, 0);
+  await frames2(dt4b);
+  {
+    const n = await callCount(dt4b);
+    await dt4b.keyboard.insertText(E_THUMB);
+    await settle(dt4b, 300);
+    t4b.calls = (await callsSince(dt4b, n)).filter((c) => c.cmd === "set_text");
+    t4b.after = await sel22(dt4b);
+  }
+  await dt4b.close();
+  log.t4b = t4b;
+  const last4b = t4b.calls.at(-1)?.args;
+  checks.push(["22f T4b (review R12, desktop): 👍 typed just before a bold 😀 — the set_text's bold run moves with 😀 to [2, 2] and 👍 stays plain (it used to inherit the bold: [0, 4])", !!last4b && last4b.text === `${E_THUMB}${E_SMILE} hi` && same(last4b.boldRanges, [2, 2]) && same(t4b.after.bold, [E_SMILE])]);
 
   // T3: the edit menu's Bold (`execCommand("bold")`, Phase 3's claim) over [0, 5] on `kp` — a
   // set_text with bold [0, 5], and WebKit adds no element of its own (a guard).

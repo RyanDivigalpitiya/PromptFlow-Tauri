@@ -35,6 +35,15 @@ describe("bold runs", () => {
     const r = adjustRangesForEdit([2, 2], "abcdef", "abef");
     expect(r).toEqual([]);
   });
+
+  it("never bolds an emoji typed just before a bold emoji — the diff reads code points (review R12, a desktop fix)", () => {
+    // Bold 😀; 😁 typed before it: the run moves with 😀 and the new emoji stays plain.
+    expect(adjustRangesForEdit([0, 2], "\u{1F600}abc", "\u{1F601}\u{1F600}abc")).toEqual([2, 2]);
+    // Bold "😀 hi"; 👍 typed at 0.
+    expect(adjustRangesForEdit([0, 5], "\u{1F600} hi", "\u{1F44D}\u{1F600} hi")).toEqual([2, 5]);
+    // Typing INSIDE a run (between two bold emoji) still inherits it.
+    expect(adjustRangesForEdit([0, 4], "\u{1F600}\u{1F680}", "\u{1F600}x\u{1F680}")).toEqual([0, 5]);
+  });
 });
 
 /** A selection [lo, hi] carried through oldText → newText, as RowEditor's mobile adoption maps it
@@ -51,6 +60,25 @@ describe("editSplice — the one diff the runs and a carried selection share", (
     expect(editSplice("abc def", "XYZdef")).toEqual({ p: 0, s: 3, e: 4, insertedLen: 3 });
     // Ambiguous: "h" before "hello" is read as an insertion at 1 (the greedy prefix).
     expect(editSplice("hello", "hhello")).toEqual({ p: 1, s: 4, e: 1, insertedLen: 1 });
+  });
+  it("reads every edit on CODE-POINT boundaries: never a prefix ending, or a suffix starting, inside a surrogate pair (review R12)", () => {
+    // 😁 typed before 😀: both start 0xD83D, so a prefix of code units would stop between 😀's halves.
+    expect(editSplice("\u{1F600}abc", "\u{1F601}\u{1F600}abc")).toEqual({ p: 0, s: 5, e: 0, insertedLen: 2 });
+    // 👍 typed before 😀 (0xD83D 0xDC4D before 0xD83D 0xDE00): the whole 👍 is the insertion, at 0.
+    expect(editSplice("\u{1F600} hi", "\u{1F44D}\u{1F600} hi")).toEqual({ p: 0, s: 5, e: 0, insertedLen: 2 });
+    // A suffix that would start on a low half: 😀 → 🈀 share only their LOW half (0xDE00).
+    expect(editSplice("ab\u{1F600}", "\u{1F200}")).toEqual({ p: 0, s: 0, e: 4, insertedLen: 2 });
+    // 😀 → 😁 in the middle: exactly the emoji is replaced.
+    expect(editSplice("a\u{1F600}b", "a\u{1F601}b")).toEqual({ p: 1, s: 1, e: 3, insertedLen: 2 });
+    // Every p, e and p + insertedLen lands on a boundary in both texts.
+    const boundary = (t: string, i: number) => i <= 0 || i >= t.length || !(t.charCodeAt(i - 1) >= 0xd800 && t.charCodeAt(i - 1) <= 0xdbff);
+    const E = ["", "a", "\u{1F600}", "\u{1F601}", "\u{1F44D}", "\u{1F200}", "\u{1F680}", "x\u{1F600}y"];
+    for (const a of E) for (const b of E) for (const c of E) for (const d of E) {
+      const o = a + b + c;
+      const n = a + d + c;
+      const { p, e, insertedLen } = editSplice(o, n);
+      expect([boundary(o, p), boundary(o, e), boundary(n, p), boundary(n, p + insertedLen)], `${JSON.stringify(o)} → ${JSON.stringify(n)}`).toEqual([true, true, true, true]);
+    }
   });
 });
 
@@ -105,9 +133,23 @@ describe("mapOffsetThroughEdit (the mobile selection carry, design-p12 §4.6)", 
     expect(carry(3, 8, "\u{1F600} hello", "\u{1F389}\u{1F600} hello")).toEqual([5, 10]);
     // An emoji replaced by another that shares its HIGH half (😀 → 😁): still exactly the emoji.
     expect(carry(1, 3, "a\u{1F600}b", "a\u{1F601}b")).toEqual([1, 3]);
-    // The greedy prefix ends inside a pair: a start absorbed there moves to the pair's start …
+    // An edit whose units share a pair's half: a start absorbed there goes to the splice's start …
     expect(mapOffsetThroughEdit(2, "\u{1F600}x", "\u{1F601}", "start")).toBe(0);
-    // … and an end absorbed into a pair whose LOW half is shared moves past the pair.
+    // … and an end absorbed where only the LOW half is shared goes past the inserted pair.
     expect(mapOffsetThroughEdit(2, "ab\u{1F600}", "\u{1F200}", "end")).toBe(2);
+    // The result snap is the guard for an offset that ALREADY split a pair (the diff itself now
+    // reads on code-point boundaries): it moves off the pair, to its start or past its end.
+    expect(mapOffsetThroughEdit(1, "\u{1F600}x", "\u{1F600}xy", "start")).toBe(0);
+    expect(mapOffsetThroughEdit(1, "\u{1F600}x", "\u{1F600}xy", "end")).toBe(2);
+  });
+  it("keeps a peer's emoji typed just before a selected emoji OUTSIDE the selection — the boundary rule, not the stated limit (review R12)", () => {
+    // 😀 selected ([0, 2]); a peer types 👍 in front of it: the selection is still exactly 😀.
+    expect(carry(0, 2, "\u{1F600} hi", "\u{1F44D}\u{1F600} hi")).toEqual([2, 4]);
+    // 🚀 typed before a selected 😀 mid-row: [2, 4] → [4, 6], not grown to take 🚀 in.
+    expect(carry(2, 4, "x \u{1F600}yo", "x \u{1F680}\u{1F600}yo")).toEqual([4, 6]);
+    expect(carry(2, 6, "x \u{1F600}yo", "x \u{1F680}\u{1F600}yo")).toEqual([4, 8]);
+    // …and the selection and the runs still read the edit the same way.
+    const [lo, hi] = carry(0, 2, "\u{1F600} hi", "\u{1F44D}\u{1F600} hi");
+    expect([lo, hi - lo]).toEqual(adjustRangesForEdit([0, 2], "\u{1F600} hi", "\u{1F44D}\u{1F600} hi"));
   });
 });
