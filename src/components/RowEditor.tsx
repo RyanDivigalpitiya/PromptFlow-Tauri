@@ -373,10 +373,21 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
 
   // Apply focus + caret intent (after the run DOM exists — declared later on
   // purpose; layout effects run in declaration order).
+  //
+  // On mobile one focus's intent is applied ONCE (`appliedEpoch`): the focused row stays mounted
+  // through a move (OutlineView's `focusKeep`, Phase 12 review R10), and React's StrictMode replays
+  // a MOVED row's effects in a dev build, which would put the caret back where the row was first
+  // tapped while its editor kept the focus. A production build never re-runs this effect with the
+  // same deps, so the guard changes nothing there; the desktop keeps the plain effect.
+  const appliedEpoch = useRef(-1);
   useLayoutEffect(() => {
     if (!p.isFocused || !caretIntent) return;
     const el = edRef.current;
     if (!el) return;
+    if (caps.keyboardAvoidance) {
+      if (appliedEpoch.current === focusEpoch && document.activeElement === el) return;
+      appliedEpoch.current = focusEpoch;
+    }
     if (document.activeElement !== el) el.focus({ preventScroll: true });
     const len = value.length;
     let at = len;

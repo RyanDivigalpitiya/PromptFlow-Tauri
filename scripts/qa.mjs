@@ -13520,6 +13520,140 @@ const kbd = await (async () => {
   checks.push(["22c K16: at a 250 ms keyboard show the bar's first frame is translated down (translateY > 0) and it rests at none after its transitionend", ty(k16.motion.samples[0]) > 0 && k16.motion.ended && k16.motion.end === "none"]);
   checks.push(["22c K16: with prefers-reduced-motion, the bar is at none from its first frame", k16.still.samples.length > 0 && k16.still.samples.every((m) => m === "none") && k16.still.end === "none"]);
 
+  // K17 (review R10): a toolbar key that carries the row being edited far outside the rendered
+  // window keeps its editor — the SAME element, focused in the delta's (or the tap's) own task and a
+  // task later, never <body>, its caret where it was, no other editor ever focused — and the row is
+  // then scrolled back into view: on mobile the focused row stays mounted (OutlineView's
+  // rangeExtractor, `focusKeep`), as Phase 11 keeps a finger's lifted row. Without it the editor
+  // unmounted in that commit and a new one was focused a task later, after the focus effect's scroll
+  // — a focus iOS starts no input session for (a caret with no keyboard; design-p12 §0 risk 3). The
+  // stub records an invoke and never applies it, so each case delivers the store's own delta for it:
+  // Move Down past an expanded sibling of 30 children (the row near the box's bottom), Outdent of a
+  // row with 60 more later siblings (store.rs: after its parent), and Indent under a COLLAPSED
+  // sibling of 30, whose destination expand moves the row inside the tap.
+  const recOf = (pg, id) => pg.evaluate(async (id) => (await window.__PF_APP_IMPORT("/src/state/mirror.ts")).mirror.get(id), id);
+  const upsertAll = (pg, nodes) => pg.evaluate((nodes) => window.__PF_QA_DELTA(nodes.map((n) => ({ type: "upsert", node: n }))), nodes);
+  /** Arm the watch on the focused editor: the element, its caret, and every focusin from now on
+   * (whether it was that element); one-shot reads when `cmd`'s invoke is sent — two microtasks
+   * later (after React's sync flush) and a task later. */
+  const keepArm = (pg, cmd = null) =>
+    pg.evaluate(
+      async (cmd) => {
+        const { selectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+        const w = (window.__K17 = { ed: document.activeElement, caret: selectionOffsets(document.activeElement), focusins: [], tap: null });
+        w.look = () => ({ connected: w.ed.isConnected, active: document.activeElement === w.ed, body: document.activeElement === document.body });
+        if (!window.__K17_ON) {
+          window.__K17_ON = true;
+          document.addEventListener("focusin", (e) => window.__K17.focusins.push(e.target === window.__K17.ed), true);
+          const inv = window.__TAURI_INTERNALS__.invoke;
+          window.__TAURI_INTERNALS__.invoke = (c, a, o) => {
+            const k = window.__K17;
+            if (k.cmd === c && !k.tap) {
+              const t = (k.tap = {});
+              queueMicrotask(() => queueMicrotask(() => (t.now = k.look())));
+              setTimeout(() => (t.next = k.look()), 0);
+            }
+            return inv(c, a, o);
+          };
+        }
+        w.cmd = cmd;
+      },
+      cmd,
+    );
+  /** Deliver `nodes` as a peer's delta and read the watch in that task (after its microtasks) and a
+   * task later. */
+  const keepDelta = (pg, nodes) =>
+    pg.evaluate(async (nodes) => {
+      const w = window.__K17;
+      window.__PF_QA_DELTA(nodes.map((n) => ({ type: "upsert", node: n })));
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      const now = w.look();
+      await new Promise((r) => setTimeout(r, 0));
+      return { now, next: w.look() };
+    }, nodes);
+  /** The watch at rest: the editor, its caret, the focusins, and whether its row is inside the box. */
+  const keepEnd = (pg) =>
+    pg.evaluate(async () => {
+      const { selectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const w = window.__K17;
+      const sc = document.querySelector(".outline-scroll").getBoundingClientRect();
+      const r = w.ed.isConnected ? w.ed.getBoundingClientRect() : null;
+      return { ...w.look(), caret0: w.caret, caret: w.ed.isConnected ? selectionOffsets(w.ed) : null, others: w.focusins.filter((x) => !x).length, inView: !!r && r.bottom > sc.top && r.top < sc.bottom, tap: w.tap };
+    });
+  const k17 = {};
+  {
+    // Move Down past an expanded sibling of 30 children, the row near the bottom of the box.
+    const pg = await p12Page();
+    const b21 = await recOf(pg, "p12-21");
+    await upsertAll(pg, Array.from({ length: 30 }, (_, k) => ({ ...b21, id: `k17y-${k}`, parent: "p12-21", text: `k17y-${k}`, position: k * 1024 })));
+    await settle(pg, 120);
+    await rowAt(pg, "p12-20", 820);
+    await tapText(pg, "p12-20");
+    await kbShow(pg, { overlap: 400 });
+    await settle(pg, 60);
+    await selectIn(pg, 4, 4);
+    await settle(pg, 40);
+    const y = await pg.evaluate(() => document.activeElement.getBoundingClientRect().top);
+    await keepArm(pg);
+    const n = await callCount(pg);
+    await tapKb(pg, "moveDown");
+    const sent = await callsSince(pg, n);
+    const rec = await recOf(pg, "p12-20");
+    const d = await keepDelta(pg, [{ ...rec, position: 21 * 1024 + 512 }]);
+    await settle(pg, 300);
+    k17.moveDown = { sent: sent.map((c) => c.cmd), y, ...d, end: await keepEnd(pg), bar: await barThere(pg) };
+    await pg.close();
+  }
+  {
+    // Outdent of p12-1 with 60 more later siblings: the store moves it after its parent, p12.
+    const pg = await p12Page();
+    const b1 = await recOf(pg, "p12-1");
+    await upsertAll(pg, Array.from({ length: 60 }, (_, k) => ({ ...b1, id: `k17x-${k}`, text: `k17x-${k}`, position: 1100 + k })));
+    await settle(pg, 120);
+    await kbOnRow(pg, "p12-1");
+    await selectIn(pg, 4, 4);
+    await settle(pg, 40);
+    await keepArm(pg);
+    const n = await callCount(pg);
+    await tapKb(pg, "outdent");
+    const sent = await callsSince(pg, n);
+    const rec = await recOf(pg, "p12-1");
+    const d = await keepDelta(pg, [{ ...rec, parent: null, position: 7168 }]);
+    await settle(pg, 300);
+    k17.outdent = { sent: sent.map((c) => c.cmd), ...d, end: await keepEnd(pg), bar: await barThere(pg) };
+    await pg.close();
+  }
+  {
+    // Indent under a COLLAPSED previous sibling of 30 children: the destination expand, inside the
+    // tap and before the invoke, pushes the row 30 rows down; then the store's delta.
+    const pg = await p12Page();
+    const b19 = await recOf(pg, "p12-19");
+    await upsertAll(pg, Array.from({ length: 30 }, (_, k) => ({ ...b19, id: `k17z-${k}`, parent: "p12-19", text: `k17z-${k}`, position: k * 1024 })));
+    await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().setCollapsed("p12-19", true));
+    await settle(pg, 400);
+    await kbOnRow(pg, "p12-20");
+    await rowAt(pg, "p12-20", 820);
+    await selectIn(pg, 4, 4);
+    await settle(pg, 40);
+    await keepArm(pg, "indent_node");
+    const n = await callCount(pg);
+    await tapKb(pg, "indent");
+    await settle(pg, 300);
+    const sent = await callsSince(pg, n);
+    const mid = await keepEnd(pg);
+    const rec = await recOf(pg, "p12-20");
+    const d = await keepDelta(pg, [{ ...rec, parent: "p12-19", position: 30 * 1024 }]);
+    await settle(pg, 300);
+    k17.indent = { sent: sent.map((c) => c.cmd), tap: mid.tap, mid: { connected: mid.connected, active: mid.active }, ...d, end: await keepEnd(pg), bar: await barThere(pg) };
+    await pg.close();
+  }
+  log.k17 = k17;
+  const keptIn = (l) => !!l && l.connected && l.active && !l.body;
+  const keptEnd = (e) => keptIn(e) && e.others === 0 && same(e.caret, e.caret0) && e.caret0?.start === 4 && e.inView;
+  checks.push(["22c K17 (review R10): Move Down past an expanded sibling of 30 children, the row near the box's bottom — move_node_by sent, and through the store's delta the SAME editor stays focused (its task and the next, never <body>), its caret at 4, no other editor focused, the row back in view, the bar up", same(k17.moveDown.sent, ["move_node_by"]) && k17.moveDown.y > 700 && keptIn(k17.moveDown.now) && keptIn(k17.moveDown.next) && keptEnd(k17.moveDown.end) && k17.moveDown.bar]);
+  checks.push(["22c K17 (review R10): Outdent of a row with 60 more later siblings (the store moves it after its parent) — outdent_node sent, and the same editor stays focused through the delta, its caret kept, the row back in view", same(k17.outdent.sent, ["outdent_node"]) && keptIn(k17.outdent.now) && keptIn(k17.outdent.next) && keptEnd(k17.outdent.end) && k17.outdent.bar]);
+  checks.push(["22c K17 (review R10): Indent under a COLLAPSED sibling of 30 children — its expand moves the row inside the tap, and the same editor is focused in the tap's own task and the next, then through the store's delta, its caret kept, the row in view", same(k17.indent.sent, ["indent_node"]) && keptIn(k17.indent.tap?.now) && keptIn(k17.indent.tap?.next) && keptIn(k17.indent.mid) && keptIn(k17.indent.now) && keptIn(k17.indent.next) && keptEnd(k17.indent.end) && k17.indent.bar]);
+
   // A7: the template sheet above the bar — on `kph` with a 336 px keyboard and on `kp` with 700,
   // the two stagings where `--pf-vh − bar − 88` is below the sheet's 52em cap, so the bar's term
   // decides its height. The bar is up (`--pf-bottom-bar` > 0, the precondition); the sheet is

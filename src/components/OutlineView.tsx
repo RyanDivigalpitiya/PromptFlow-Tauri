@@ -168,6 +168,19 @@ export function OutlineView() {
     const i = rows.findIndex((r) => r.kind === "node" && r.nodeId === kept);
     return i >= 0 ? i : null;
   }, [kept, rows]);
+  // The FOCUSED row stays mounted too, on mobile (Phase 12 review R10; `caps.keyboardAvoidance`, so
+  // the desktop keeps null here and nothing changes): a toolbar Move Up / Move Down, an Outdent past
+  // many later siblings or an Indent's destination expand can carry the row being edited far outside
+  // the rendered window, and unmounting its editor ends iOS's input session — the refocus after the
+  // focus effect's scroll lands a task later, which starts none (design-p12 §0 risk 3): a caret with
+  // no keyboard. Kept, the editor element survives the move, React keeps its focus and caret in the
+  // same commit, and the focus effect below scrolls it back into view. A finger pan far from the
+  // caret no longer unmounts the editor either.
+  const focusKeep = useMemo(() => {
+    if (!caps.keyboardAvoidance || !focusId) return null;
+    const i = rows.findIndex((r) => r.kind === "node" && r.nodeId === focusId);
+    return i >= 0 ? i : null;
+  }, [focusId, rows]);
 
   // The natural window plus, during any animated row change, the rows that have to
   // GLIDE with the change (see `mountBand`). A row absent from the DOM when the
@@ -204,10 +217,10 @@ export function OutlineView() {
       // A finger's grabbed row, wherever it is (D11.19): it was rendered and measured before it
       // left the window, so keeping it costs one off-screen row and no scroll — unlike extending
       // the window above, which the comment above forbids for never-sized rows. Unchanged while
-      // nothing is kept.
-      return withKept(out, keptIndex);
+      // nothing is kept. The focused row (mobile, `focusKeep`) is kept the same way.
+      return withKept(withKept(out, keptIndex), focusKeep);
     },
-    [animTick, rows, rowEstimate, keptIndex],
+    [animTick, rows, rowEstimate, keptIndex, focusKeep],
   );
 
   const virtualizer = useVirtualizer({
