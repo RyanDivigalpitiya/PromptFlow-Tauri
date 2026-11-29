@@ -15,7 +15,7 @@
  * key is read after dispatch, from `defaultPrevented`. */
 
 import { create } from "zustand";
-import { spikeLog } from "./log";
+import { spikeLog, stamp } from "./log";
 import { MATRIX, type MatrixRow } from "./matrix";
 import { bridgedVia, isNativePinchPayload } from "../lib/nativeInput";
 import { onKeyboard, onNativePinch } from "../lib/api";
@@ -711,6 +711,19 @@ function backwardOf(sel: Selection): boolean {
 export function selRecord(active: string, s: { start: number; end: number; backward: boolean } | null): Record<string, unknown> {
   if (active === PRIVATE || !s) return { active, collapsed: null, start: null, end: null, backward: null };
   return { active, collapsed: s.start === s.end, start: s.start, end: s.end, backward: s.start === s.end ? false : s.backward };
+}
+
+/** A `gate4` record (design-p12 §9, the spike panel's printed checklist, `gate4.ts`): which line
+ * of the list a tap ticked (`done: true`) or took back (`false`), and when — `t` is the record
+ * clock every other record carries (`stamp()`), so the session reading `spike.jsonl` back can set
+ * a tick beside the `kb`, `sel` and `strip` records around it. The line's id, never its text. */
+export function gate4Record(item: string, done: boolean, t: number): { item: string; done: boolean; t: number } {
+  return { item, done, t };
+}
+
+/** Write one `gate4` record now. */
+export function recordGate4(item: string, done: boolean): void {
+  spikeLog("gate4", gate4Record(item, done, stamp()));
 }
 
 /** The selection in the focused editable, read now (offsets and direction, never text). */

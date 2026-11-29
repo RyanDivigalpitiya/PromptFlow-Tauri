@@ -4,16 +4,27 @@
  * read off the device. Mounted in its own React root (see `spike/index.ts`), outside
  * the app's tree, so it cannot disturb the outline it is measuring.
  *
- * It never takes focus: every control cancels its pointerdown, so the outline editor
- * keeps its caret while a button is pressed (the app's own mousedown rule). */
+ * It never takes focus: every control cancels its MOUSEDOWN, so the outline editor keeps its caret
+ * while a button is pressed (the app's own mousedown rule; on iOS that is also what keeps the soft
+ * keyboard up, measured in Phase 12). A MOUSE's pointerdown is cancelled too, as it always was; a
+ * finger's or a pen's never is: WebKit drops a tap's click when its pointerdown is cancelled (Phase
+ * 10's rule 2), which left every control here dead under a finger — and gate 4 is fingers only.
+ *
+ * On mobile it also carries gate 4's printed checklist (design-p12 §9, `gate4.ts`), folded under
+ * its head until Ryan opens it. */
 
 import { useEffect, useMemo, useState } from "react";
 import { MATRIX, LAYER_TITLES, type MatrixRow } from "./matrix";
 import { latencyStats, sigOf, useRecorder } from "./recorder";
 import { runBench, type FrameStats } from "./bench";
+import { GATE4_HINT, GATE4_ITEMS, useGate4, type Gate4Item } from "./gate4";
+import { caps } from "../lib/platform";
 import "./spike.css";
 
-const keep = (e: React.PointerEvent | React.MouseEvent) => e.preventDefault();
+const keep = (e: React.MouseEvent) => e.preventDefault();
+const keepPointer = (e: React.PointerEvent) => {
+  if (e.pointerType === "mouse") e.preventDefault();
+};
 
 function Btn(props: { onClick: () => void; children: React.ReactNode; title?: string }) {
   return (
@@ -22,7 +33,7 @@ function Btn(props: { onClick: () => void; children: React.ReactNode; title?: st
       className="spk-btn"
       title={props.title}
       tabIndex={-1}
-      onPointerDown={keep}
+      onPointerDown={keepPointer}
       onMouseDown={keep}
       onClick={props.onClick}
     >
@@ -42,8 +53,71 @@ function KeyRow({ row }: { row: MatrixRow }) {
   );
 }
 
+/** One line of gate 4's list: a tap ticks it, or takes the tick back, and writes its one `gate4`
+ * record (`useGate4.tap`). A checkbox to assistive tech, out of the tab order, and its mousedown is
+ * cancelled like every control's here, so it never takes focus: a row being edited keeps its caret
+ * and the soft keyboard stays up. */
+function Gate4Line({ item }: { item: Gate4Item }) {
+  const done = useGate4((s) => !!s.ticks[item.id]);
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={done}
+      tabIndex={-1}
+      className={"spk-g4-item" + (done ? " done" : "")}
+      data-g4-item={item.id}
+      onPointerDown={keepPointer}
+      onMouseDown={keep}
+      onClick={() => useGate4.getState().tap(item.id)}
+    >
+      <span className="spk-g4-n text-trim">{item.n ?? "+"}</span>
+      <span className="spk-g4-text text-trim">{item.text}</span>
+      <span className="spk-g4-state text-trim">{done ? "✓" : "·"}</span>
+    </button>
+  );
+}
+
+/** Gate 4's section: a head (its title, the count ticked, the fold) and, once opened, the hint and
+ * the lines. `data-keeps-selection`: a tap here never ends a touch selection (App.tsx), so ticking
+ * item 6 mid-selection leaves the block as it was. */
+function Gate4({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  const ticked = useGate4((s) => GATE4_ITEMS.filter((i) => s.ticks[i.id]).length);
+  return (
+    <section className="spk-g4" data-keeps-selection="">
+      <button
+        type="button"
+        className="spk-g4-head"
+        aria-expanded={open}
+        tabIndex={-1}
+        onPointerDown={keepPointer}
+        onMouseDown={keep}
+        onClick={onToggle}
+      >
+        <span className="spk-g4-title text-trim">Gate 4</span>
+        <span className="spk-g4-count text-trim">
+          {ticked}/{GATE4_ITEMS.length}
+        </span>
+        <span className="spk-g4-fold text-trim">{open ? "▾" : "▸"}</span>
+      </button>
+      {open && (
+        <>
+          <p className="spk-g4-hint">{GATE4_HINT}</p>
+          <div className="spk-g4-list">
+            {GATE4_ITEMS.map((i) => (
+              <Gate4Line key={i.id} item={i} />
+            ))}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 export function SpikePanel({ autoBench }: { autoBench: boolean }) {
   const [open, setOpen] = useState(true);
+  // Gate 4's list starts folded, and stays as Ryan left it across a Hide.
+  const [gate4Open, setGate4Open] = useState(false);
   // F9 (spike/index.tsx): fold away, so the panel covers nothing a check taps; the Phase 12 check's
   // `fold` / `unfold` commands too.
   useEffect(() => {
@@ -94,7 +168,7 @@ export function SpikePanel({ autoBench }: { autoBench: boolean }) {
         type="button"
         className="spk-pill"
         tabIndex={-1}
-        onPointerDown={keep}
+        onPointerDown={keepPointer}
         onMouseDown={keep}
         onClick={() => setOpen(true)}
       >
@@ -105,7 +179,7 @@ export function SpikePanel({ autoBench }: { autoBench: boolean }) {
 
   const layers = [...new Set(MATRIX.map((r) => r.layer))];
   return (
-    <div className="spk-panel" onPointerDown={keep} onMouseDown={keep}>
+    <div className="spk-panel" onPointerDown={keepPointer} onMouseDown={keep}>
       <div className="spk-head">
         <span className="spk-title">
           SPIKE · keys {got}/{sigs.size}
@@ -117,6 +191,7 @@ export function SpikePanel({ autoBench }: { autoBench: boolean }) {
         <Btn onClick={() => setOpen(false)}>Hide</Btn>
       </div>
       <div className="spk-body">
+        {caps.gate4Checklist && <Gate4 open={gate4Open} onToggle={() => setGate4Open((o) => !o)} />}
         <p className="spk-hint">
           Press each shortcut on the keyboard. A row turns green when the page receives
           its key; "handled" means the app acted on it. Grey rows have not arrived.

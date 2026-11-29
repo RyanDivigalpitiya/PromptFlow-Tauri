@@ -89,6 +89,7 @@ describe("outside a page (no stamp)", () => {
         caps.syncPopover ||
         caps.pairingFirstRun ||
         caps.spikeHarness ||
+        caps.gate4Checklist ||
         caps.contextRowMenu ||
         caps.windowChromeInsets ||
         caps.layoutViewportHeight ||

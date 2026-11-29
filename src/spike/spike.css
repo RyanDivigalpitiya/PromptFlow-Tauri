@@ -164,3 +164,87 @@
   font: 600 14px/20px -apple-system, system-ui, sans-serif;
   -webkit-tap-highlight-color: transparent;
 }
+
+/* Gate 4's printed checklist (design-p12 §9, `gate4.ts`): the panel's first section on mobile, folded
+   under its head until Ryan opens it. Scoped to mobile like the probe strip above (`caps.gate4Checklist`
+   draws it nowhere else), so the desktop's dev build gains no rule. The head and every line are list
+   rows: padded 12px on all four sides — a finger's target, and each label trimmed to its cap band (the
+   SPARC Design System's `.text-trim`), so the padding IS the ink's gap on every side — and the house
+   highlight: it arrives at once (`transition-duration: 0s` while pressed or hovered) and leaves over
+   200ms (the base rule's duration, which runs once the state no longer applies). Hover is keyed on
+   Phase 11's `data-finger`, as the keyboard toolbar's is, so a finger's tap leaves no sticky fill. */
+:root[data-platform="mobile"] .spk-g4-head,
+:root[data-platform="mobile"] .spk-g4-item {
+  appearance: none;
+  box-sizing: border-box;
+  display: grid;
+  align-items: start;
+  column-gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 200ms ease;
+}
+
+:root[data-platform="mobile"] .spk-g4-head:active,
+:root[data-platform="mobile"] .spk-g4-item:active,
+:root[data-platform="mobile"]:not([data-finger]) .spk-g4-head:hover,
+:root[data-platform="mobile"]:not([data-finger]) .spk-g4-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+  transition-duration: 0s;
+}
+
+/* The head: the section title's look (the panel's h4), the count ticked, the fold. */
+:root[data-platform="mobile"] .spk-g4-head {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+:root[data-platform="mobile"] .spk-g4-count {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Bare text under the head (no fill, so no padding), its left edge on the lines' text. */
+:root[data-platform="mobile"] .spk-g4-hint {
+  margin: 4px 12px 8px;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+/* A line: §9's number (or "+" for a line added beside it), the words, the tick. Unticked lines are
+   ink at 85 %; a ticked one turns the gate-1 rows' green. */
+:root[data-platform="mobile"] .spk-g4-item {
+  grid-template-columns: 1.5em minmax(0, 1fr) auto;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+:root[data-platform="mobile"] .spk-g4-item.done {
+  color: #7ee2a8;
+}
+
+:root[data-platform="mobile"] .spk-g4-n {
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+:root[data-platform="mobile"] .spk-g4-item.done .spk-g4-n {
+  color: inherit;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-platform="mobile"] .spk-g4-head,
+  :root[data-platform="mobile"] .spk-g4-item {
+    transition: none;
+  }
+}

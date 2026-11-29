@@ -14868,6 +14868,357 @@ const kbd = await (async () => {
 })();
 const kbdChecks = kbd.checks;
 
+// ---- 23. Gate 4's printed checklist (the spike panel, mobile) ----------------------------------
+// design-p12 §9: each of gate 4's items is "one line on a printed checklist the build shows in the
+// spike panel (folded until he opens it)" — `src/spike/gate4.ts`, drawn by `SpikePanel.tsx` behind
+// `caps.gate4Checklist`. Its pages run the spike HARNESS (the stub answers the store's `spike` setting
+// "1", as on a device launched with PROMPTFLOW_SPIKE=1): `gm`, the mobile shell with a mouse (the
+// folio's trackpad, where hover exists), `gt`, the mobile shell with a touchscreen (finger mode), and
+// `gd`, the desktop page, whose panel must not change. A tick's record is read where the harness
+// sends it: the `spike_log` invoke's lines, `{s, t, type: "gate4", item, done}` (gate4.test.ts pins
+// the same line through the real log module).
+const gate4 = await (async () => {
+  const checks = [];
+  const log = {};
+  /** The ids in the order the panel prints them — gate4.test.ts's ORDER: §9's eleven, with
+   * soft-keyboard.md §10's three after items 3, 8 and 11. */
+  const G4_IDS = ["navigate", "reorder", "write", "edit-menu", "undo", "dismiss", "select", "text-selection", "keyboard-up", "window", "writing-tools", "judge", "folio", "folio-switch"];
+  const G4_NS = ["1", "2", "3", "+", "4", "5", "6", "7", "8", "+", "9", "10", "11", "+"];
+  /** The harness ON (only `spike`; `spikeBench` / `spikeFocus` stay off), and the app's OWN module
+   * instance of a path (section 22's helper). */
+  const SPIKE_ON = () => {
+    window.__PF_QA_ANSWER = (cmd, args) => (cmd === "get_setting" ? (args?.key === "spike" ? "1" : null) : undefined);
+    window.__PF_APP_IMPORT = (path) => {
+      const hit = performance
+        .getEntriesByType("resource")
+        .map((e) => e.name)
+        .filter((n) => new URL(n).pathname === path)
+        .pop();
+      return import(hit ?? path);
+    };
+  };
+  const frames = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const settle = async (pg, ms = 80) => {
+    await frames(pg);
+    await pg.waitForTimeout(ms);
+    await frames(pg);
+  };
+  const harnessPage = async (opts) => {
+    const pg = await shellPage(SNAPSHOT, { width: 1024, height: 1366, init: SPIKE_ON, ...opts });
+    await pg.waitForSelector(".spk-panel", { timeout: 10000 });
+    // Every focus change from here on, and where it went (a spike element or not).
+    await pg.evaluate(() => {
+      window.__PF_QA_G4F = [];
+      for (const t of ["focusin", "focusout"]) window.addEventListener(t, (e) => window.__PF_QA_G4F.push({ t, spike: !!e.target?.closest?.("#pf-spike") }), true);
+    });
+    await settle(pg);
+    return pg;
+  };
+  const state = (pg) =>
+    pg.evaluate(() => {
+      const sec = document.querySelector(".spk-g4");
+      const head = sec?.querySelector(".spk-g4-head");
+      return {
+        panel: !!document.querySelector(".spk-panel"),
+        section: !!sec,
+        first: !!sec && document.querySelector(".spk-body")?.firstElementChild === sec,
+        expanded: head?.getAttribute("aria-expanded") ?? null,
+        headTab: head ? head.tabIndex : null,
+        title: sec?.querySelector(".spk-g4-title")?.textContent ?? null,
+        count: sec?.querySelector(".spk-g4-count")?.textContent ?? null,
+        hint: !!sec?.querySelector(".spk-g4-hint"),
+        items: [...document.querySelectorAll(".spk-g4-item")].map((b) => ({
+          id: b.dataset.g4Item,
+          n: b.querySelector(".spk-g4-n")?.textContent ?? null,
+          checked: b.getAttribute("aria-checked"),
+          role: b.getAttribute("role"),
+          done: b.classList.contains("done"),
+          tab: b.tabIndex,
+          text: b.querySelector(".spk-g4-text")?.textContent ?? "",
+        })),
+      };
+    });
+  /** The `gate4` lines the harness has logged since call `n` (its batches flush 500 ms after a write). */
+  const g4Lines = (pg, n = 0) =>
+    pg.evaluate(
+      (n) =>
+        window.__PF_QA_CALLS.slice(n)
+          .filter((c) => c.cmd === "spike_log")
+          .flatMap((c) => c.args?.lines ?? [])
+          .map((l) => JSON.parse(l))
+          .filter((l) => l.type === "gate4"),
+      n,
+    );
+  const callCount = (pg) => pg.evaluate(() => window.__PF_QA_CALLS.length);
+  const item = (pg, id) => pg.locator(`.spk-g4-item[data-g4-item="${id}"]`);
+  /** Where focus is: the active element (a row's editor names its row), the selection's place in it,
+   * and the focus changes since `k`. */
+  const focusAt = (pg, k = 0) =>
+    pg.evaluate((k) => {
+      const a = document.activeElement;
+      const sel = getSelection();
+      return {
+        row: a?.closest?.(".node-row[data-node-id]")?.dataset.nodeId ?? null,
+        editor: !!a?.isContentEditable,
+        tag: a ? a.tagName.toLowerCase() : null,
+        spike: !!a?.closest?.("#pf-spike"),
+        sel: sel && sel.rangeCount && a?.contains(sel.anchorNode) ? [sel.anchorOffset, sel.focusOffset] : null,
+        changes: window.__PF_QA_G4F.slice(k),
+        mark: window.__PF_QA_G4F.length,
+      };
+    }, k);
+  const rowTextBox = (pg, id) => pg.locator(`.node-row[data-node-id="${id}"] .node-text-wrap`).first().boundingBox();
+
+  // ---- G1–G3, on the folio-style page (a mouse) -----------------------------------------------
+  const gm = await harnessPage();
+  // G1: folded at launch — the head alone, first in the panel's body.
+  const g1 = await state(gm);
+  // G2: a tap on the head opens it: the hint and the fourteen lines, in order.
+  const m0 = await focusAt(gm);
+  await gm.click(".spk-g4-head");
+  await settle(gm);
+  const g2 = await state(gm);
+  const g2f = await focusAt(gm, m0.mark);
+  // (A list that was open at launch has just been folded: open it again, so the steps below run.)
+  if (g2.expanded !== "true") {
+    await gm.click(".spk-g4-head");
+    await settle(gm);
+  }
+  // G3: a tap on a line ticks it and writes ONE record; a second tap takes it back, ONE more.
+  let n = await callCount(gm);
+  await item(gm, "write").click();
+  await settle(gm, 40);
+  const g3tick = await state(gm);
+  await gm.waitForTimeout(700);
+  const g3rec = await g4Lines(gm, n);
+  n = await callCount(gm);
+  await item(gm, "write").click();
+  await settle(gm, 40);
+  const g3untick = await state(gm);
+  await gm.waitForTimeout(700);
+  const g3rec2 = await g4Lines(gm, n);
+  // G4: the ticks outlive the list's fold and the panel's Hide, as gate 1's arrivals do; Reset (the
+  // key matrix's) leaves them.
+  await item(gm, "select").click();
+  await item(gm, "folio-switch").click();
+  await gm.click(".spk-g4-head");
+  await gm.locator(".spk-panel .spk-btn", { hasText: "Hide" }).click();
+  await settle(gm);
+  const g4hidden = await gm.evaluate(() => ({ panel: !!document.querySelector(".spk-panel"), pill: !!document.querySelector(".spk-pill") }));
+  await gm.click(".spk-pill");
+  await settle(gm);
+  const g4folded = await state(gm);
+  await gm.click(".spk-g4-head");
+  await gm.locator(".spk-panel .spk-btn", { hasText: "Reset" }).click();
+  await settle(gm);
+  const g4back = await state(gm);
+  log.g = { g1, g2: { ...g2, items: g2.items.map((i) => `${i.n}:${i.id}`) }, g3rec, g3rec2, g4hidden, g4folded: { expanded: g4folded.expanded, count: g4folded.count }, g4back: g4back.items.filter((i) => i.done).map((i) => i.id) };
+  checks.push(["23 G1: on mobile with the spike harness on, the panel opens with a Gate 4 section FIRST in its body, folded — the head (\"Gate 4\", 0/14), no hint, no lines", g1.panel && g1.section && g1.first && g1.expanded === "false" && g1.title === "Gate 4" && g1.count === "0/14" && !g1.hint && g1.items.length === 0]);
+  checks.push(["23 G2: a tap on the head opens it — the hint and design-p12 §9's eleven lines in order, numbered 1–11, with soft-keyboard.md §10's three (\"+\") after items 3, 8 and 11; each line a checkbox, unticked", g2.expanded === "true" && g2.hint && JSON.stringify(g2.items.map((i) => i.id)) === JSON.stringify(G4_IDS) && JSON.stringify(g2.items.map((i) => i.n)) === JSON.stringify(G4_NS) && g2.items.every((i) => i.role === "checkbox" && i.checked === "false" && !i.done && i.text.length > 20)]);
+  checks.push(["23 G2: no line names a review or spec id (Ryan's words)", g2.items.length === 14 && g2.items.every((i) => !/\[R:|\bR\d+\b|§|review|design-p|\b\d+\.\d+\b/.test(i.text))]);
+  checks.push(["23 G3: a tap on a line ticks it (aria-checked, .done, the head's count 1/14) and writes ONE gate4 record {s, t, type, item, done: true}", g3tick.items.find((i) => i.id === "write")?.checked === "true" && g3tick.items.find((i) => i.id === "write")?.done && g3tick.count === "1/14" && g3rec.length === 1 && g3rec[0].item === "write" && g3rec[0].done === true && typeof g3rec[0].t === "number" && JSON.stringify(Object.keys(g3rec[0]).sort()) === JSON.stringify(["done", "item", "s", "t", "type"])]);
+  checks.push(["23 G3: a second tap takes the tick back and writes ONE record, done: false", g3untick.items.find((i) => i.id === "write")?.checked === "false" && g3untick.count === "0/14" && g3rec2.length === 1 && g3rec2[0].item === "write" && g3rec2[0].done === false && g3rec2[0].t >= g3rec[0].t]);
+  checks.push(["23 G4: the ticks outlive folding the list, hiding the panel and its Reset — reopened it is folded as left, 2/14, the same two lines ticked", g4hidden.pill && !g4hidden.panel && g4folded.expanded === "false" && g4folded.count === "2/14" && JSON.stringify(g4back.items.filter((i) => i.done).map((i) => i.id)) === JSON.stringify(["select", "folio-switch"])]);
+
+  // ---- G5: it never takes focus — with nothing focused, and over a row being edited -------------
+  const g5 = {};
+  g5.head = g2f;
+  let k = (await focusAt(gm)).mark;
+  await item(gm, "navigate").click();
+  await settle(gm);
+  g5.blank = await focusAt(gm, k);
+  const tb = await rowTextBox(gm, "n4");
+  await gm.mouse.click(tb.x + 20, tb.y + tb.height / 2);
+  await settle(gm, 120);
+  g5.editing = await focusAt(gm);
+  k = g5.editing.mark;
+  await item(gm, "navigate").click();
+  await settle(gm);
+  await gm.click(".spk-g4-head");
+  await settle(gm);
+  await gm.click(".spk-g4-head");
+  await settle(gm);
+  g5.after = await focusAt(gm, k);
+  g5.tabs = await gm.evaluate(() => [...document.querySelectorAll(".spk-g4 button")].map((b) => b.tabIndex));
+  log.g5 = g5;
+  checks.push(["23 G5: with nothing focused a tap on the head or a line focuses nothing (the body stays active; no focus event in the panel)", g5.head.tag === "body" && g5.head.changes.length === 0 && g5.blank.tag === "body" && g5.blank.changes.length === 0]);
+  checks.push(["23 G5: over a row being edited, a tap on a line and on the head leaves the row's editor focused with its caret where it was (no focusout, no focusin)", g5.editing.row === "n4" && g5.editing.editor && g5.editing.sel !== null && g5.after.row === "n4" && g5.after.editor && !g5.after.spike && JSON.stringify(g5.after.sel) === JSON.stringify(g5.editing.sel) && g5.after.changes.length === 0]);
+  checks.push(["23 G5: no control of the section is in the tab order (tabIndex −1)", g5.tabs.length === 15 && g5.tabs.every((t) => t === -1)]);
+
+  // ---- G6: equal padding on all four sides, computed — and as ink, each label trimmed ----------
+  const g6 = await gm.evaluate(() =>
+    [...document.querySelectorAll(".spk-g4-head, .spk-g4-item")].map((el) => {
+      const cs = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      const kids = [...el.children].map((s) => s.getBoundingClientRect());
+      const bw = ["Top", "Right", "Bottom", "Left"].map((s) => parseFloat(cs[`border${s}Width`]) || 0);
+      const lead = el.firstElementChild;
+      const lcs = getComputedStyle(lead);
+      return {
+        id: el.dataset.g4Item ?? "head",
+        pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].map((v) => parseFloat(v)),
+        ink: [
+          Math.min(...kids.map((b) => b.top)) - r.top - bw[0],
+          r.right - bw[1] - Math.max(...kids.map((b) => b.right)),
+          r.bottom - bw[2] - Math.max(...kids.map((b) => b.bottom)),
+          Math.min(...kids.map((b) => b.left)) - r.left - bw[3],
+        ].map((v) => +v.toFixed(2)),
+        trimmed: [...el.children].every((s) => s.classList.contains("text-trim")),
+        // The lead span is one line ("Gate 4", a number): trimmed to its cap band it is well under
+        // its font size; an untrimmed line box is 1.35 × it.
+        leadH: +lead.getBoundingClientRect().height.toFixed(2),
+        leadFs: parseFloat(lcs.fontSize),
+      };
+    }),
+  );
+  log.g6 = { head: g6[0], first: g6[1], rest: g6.slice(2).map((x) => `${x.id}:${x.ink.join("/")}`) };
+  checks.push(["23 G6: the head and every line are padded EQUALLY on all four sides (computed, 12px)", g6.length === 15 && g6.every((x) => x.pad.every((p) => p === 12))]);
+  checks.push(["23 G6: …and as ink — each label trimmed to its cap band (.text-trim), the labels sit exactly the padding in from every edge", g6.every((x) => x.trimmed && x.leadH < 0.85 * x.leadFs && x.ink.every((v, i) => Math.abs(v - x.pad[i]) <= 0.5))]);
+
+  // ---- G7: the rows' highlight arrives at once and leaves over 200ms (computed, both states) -----
+  const hoverRead = async (pg, sel) => {
+    const el = pg.locator(sel).first();
+    await el.scrollIntoViewIfNeeded();
+    const read = () =>
+      el.evaluate((e) => {
+        const cs = getComputedStyle(e);
+        return { hover: e.matches(":hover"), prop: cs.transitionProperty, dur: cs.transitionDuration, bg: cs.backgroundColor };
+      });
+    // At rest: the pointer well away, and any fade an earlier press left run out.
+    await pg.mouse.move(2, 600);
+    await pg.waitForTimeout(300);
+    const rest = await read();
+    const bb = await el.boundingBox();
+    await pg.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2);
+    await frames(pg);
+    const on = await read();
+    await pg.mouse.move(2, 600);
+    await frames(pg);
+    const off = await read();
+    await pg.waitForTimeout(300);
+    const gone = await read();
+    return { rest, on, off, gone };
+  };
+  const g7 = { head: await hoverRead(gm, ".spk-g4-head"), line: await hoverRead(gm, '.spk-g4-item[data-g4-item="judge"]'), last: await hoverRead(gm, '.spk-g4-item[data-g4-item="folio-switch"]') };
+  log.g7 = g7;
+  const fadeOut = (s) => !s.hover && /background-color/.test(s.prop) && s.dur === "0.2s";
+  const CLEAR = "rgba(0, 0, 0, 0)";
+  const FILL = "rgba(255, 255, 255, 0.08)";
+  checks.push(["23 G7: un-hovered, the head and two lines carry `background-color 200ms` (the fade OUT) and no fill; hovered, `0s` (the instant IN)", Object.values(g7).every((h) => fadeOut(h.rest) && h.rest.bg === CLEAR && h.on.hover && h.on.dur === "0s" && /background-color/.test(h.on.prop) && fadeOut(h.off) && fadeOut(h.gone))]);
+  checks.push(["23 G7: …as it paints — the full fill two frames after the pointer arrives, still part-way out two frames after it leaves, gone by 300ms", Object.values(g7).every((h) => h.on.bg === FILL && h.off.bg !== CLEAR && h.off.bg !== FILL && h.gone.bg === CLEAR)]);
+  await gm.close();
+
+  // ---- G8–G10, on the touch page: fingers, the keyboard toolbar, the selection bar -------------
+  const gt = await harnessPage({ hasTouch: true });
+  /** A trusted FINGER tap at the middle of `sel` (a selector or a locator), scrolled into the panel's
+   * view first. */
+  const tap = async (pg, sel) => {
+    const el = typeof sel === "string" ? pg.locator(sel).first() : sel;
+    await el.scrollIntoViewIfNeeded();
+    const bb = await el.boundingBox();
+    await pg.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+    await settle(pg);
+  };
+  // A finger opens the list (with the pointerdown cancelled, WebKit drops the tap's click: if it did,
+  // the list is opened with the mouse so the steps below still run, and the check fails).
+  await tap(gt, ".spk-g4-head");
+  const g8 = { fingerOpened: (await state(gt)).expanded === "true" };
+  if (!g8.fingerOpened) await gt.click(".spk-g4-head");
+  const tb2 = await rowTextBox(gt, "n4");
+  await gt.touchscreen.tap(tb2.x + 20, tb2.y + Math.min(10, tb2.height / 2));
+  await settle(gt, 120);
+  g8.editing = await focusAt(gt);
+  // The soft keyboard, as section 22 emulates D12.1: the web view shortened by the overlap, then the
+  // event (the payload's literal is cargo's).
+  const base = gt.viewportSize();
+  await gt.setViewportSize({ width: base.width, height: base.height - 400 });
+  await gt.evaluate(() => window.__PF_QA_EVENT("input://keyboard", { phase: "show", overlap: 400, height: 400, duration: 0, curve: 7, docked: true, local: true, seq: 1 }));
+  await settle(gt, 120);
+  const rects = (pg) =>
+    pg.evaluate(() => {
+      const r = (s) => document.querySelector(s)?.getBoundingClientRect().toJSON() ?? null;
+      return { panel: r(".spk-panel"), pill: r(".spk-pill"), kb: r(".kb-bar"), sel: r("[data-selection-bar]"), ih: innerHeight };
+    });
+  g8.kbUp = await rects(gt);
+  const k8 = (await focusAt(gt)).mark;
+  await tap(gt, '.spk-g4-item[data-g4-item="dismiss"]');
+  g8.afterTap = { focus: await focusAt(gt, k8), bar: !!(await gt.$(".kb-bar")), done: (await state(gt)).items.find((i) => i.id === "dismiss")?.done };
+  await tap(gt, gt.locator(".spk-panel .spk-btn", { hasText: "Hide" }));
+  g8.pillUp = await rects(gt);
+  if (g8.pillUp.pill) await tap(gt, ".spk-pill");
+  // Keyboard down, then a touch selection (the row menu's Select, through the app's own module).
+  await gt.evaluate(() => (document.activeElement)?.blur());
+  await gt.setViewportSize(base);
+  await gt.evaluate(() => window.__PF_QA_EVENT("input://keyboard", { phase: "hide", overlap: 0, height: 0, duration: 0, curve: 7, docked: false, local: true, seq: 2 }));
+  await settle(gt, 120);
+  await gt.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/touchSelect.ts")).beginTouchSelection("n4"));
+  await settle(gt, 120);
+  g8.selUp = await rects(gt);
+  log.g8 = g8;
+  const above = (box, bar) => !!box && !!bar && box.bottom <= bar.top + 0.5;
+  checks.push(["23 G8: a finger's tap on the head opens the list (the panel never cancels a finger's pointerdown)", g8.fingerOpened]);
+  checks.push(["23 G8: a finger's tap on a line over a row being edited keeps the editor focused (no focus change) and the keyboard toolbar up, and ticks it", g8.editing.row === "n4" && g8.editing.editor && g8.afterTap.focus.row === "n4" && g8.afterTap.focus.editor && g8.afterTap.focus.changes.length === 0 && g8.afterTap.bar && g8.afterTap.done === true]);
+  checks.push(["23 G8: with the list open the panel covers neither bar — its bottom above the keyboard toolbar's top, and above the selection bar's; a finger on Hide folds it to the pill, also above the toolbar, and a finger on the pill brings it back", above(g8.kbUp.panel, g8.kbUp.kb) && !g8.pillUp.panel && above(g8.pillUp.pill, g8.pillUp.kb) && above(g8.selUp.panel, g8.selUp.sel) && g8.kbUp.panel.height > 300 && g8.selUp.panel.height > 300]);
+
+  // G10: a tap on a line never ends a touch selection (`data-keeps-selection`): a finger's tap, and the
+  // compat mousedown iOS sends after one (dispatched as WebKit would, at the line).
+  const selLive = (pg) => pg.evaluate(async () => ({ live: (await window.__PF_APP_IMPORT("/src/state/touchSelect.ts")).useTouchSelect.getState().live, ids: (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().resolved?.ids ?? [] }));
+  const g10 = { before: await selLive(gt) };
+  await tap(gt, '.spk-g4-item[data-g4-item="select"]');
+  g10.afterTap = await selLive(gt);
+  await gt.evaluate(() => {
+    const el = document.querySelector('.spk-g4-item[data-g4-item="select"]');
+    const r = el.getBoundingClientRect();
+    el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, composed: true, button: 0, buttons: 1, clientX: r.left + 20, clientY: r.top + 10, view: window }));
+  });
+  await settle(gt);
+  g10.afterCompat = await selLive(gt);
+  g10.ticked = (await state(gt)).items.find((i) => i.id === "select")?.done;
+  log.g10 = g10;
+  checks.push(["23 G10: in a touch selection, a tap on a line — and the compat mousedown after it — leaves the selection live (item 6 can be ticked mid-selection)", g10.before.live && JSON.stringify(g10.before.ids) === '["n4"]' && g10.afterTap.live && JSON.stringify(g10.afterTap.ids) === '["n4"]' && g10.afterCompat.live && JSON.stringify(g10.afterCompat.ids) === '["n4"]' && g10.ticked === true]);
+  // …while hovering, under a finger, shows no fill: the hover rule is keyed on `data-finger`.
+  g10.finger = await gt.evaluate(() => {
+    const el = document.querySelector('.spk-g4-item[data-g4-item="judge"]');
+    return { finger: document.documentElement.hasAttribute("data-finger"), hover: el.matches(":hover"), bg: getComputedStyle(el).backgroundColor };
+  });
+  await gt.close();
+
+  // ---- G9: the desktop page — the same harness, its panel as it was, no rule of the list ---------
+  const gd = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+  gd.on("pageerror", (e) => errors.push(String(e)));
+  await gd.addInitScript(tauriStub, SNAPSHOT);
+  await gd.addInitScript(SPIKE_ON);
+  await gd.goto(URL_, { waitUntil: "domcontentloaded" });
+  await gd.waitForSelector(".spk-panel", { timeout: 10000 });
+  await settle(gd);
+  const g9 = await gd.evaluate(() => {
+    const out = [];
+    const walk = (rules) => {
+      for (const r of rules) {
+        if (r.cssRules) walk(r.cssRules);
+        const sel = r.selectorText;
+        if (sel && /\.spk-g4/.test(sel)) out.push(sel);
+      }
+    };
+    for (const sh of document.styleSheets) {
+      try {
+        walk(sh.cssRules);
+      } catch {
+        // a cross-origin sheet
+      }
+    }
+    const body = document.querySelector(".spk-body");
+    return { section: !!document.querySelector(".spk-g4, .spk-g4-item, .spk-g4-head"), firstClass: body?.firstElementChild?.className ?? null, rules: out };
+  });
+  await gd.close();
+  log.g9 = g9;
+  checks.push(["23 G9 (desktop): the spike harness on the desktop dev page draws no Gate 4 section — its panel opens on the hint as before", !g9.section && g9.firstClass === "spk-hint"]);
+  checks.push(["23 G9 (desktop): every rule of the list (.spk-g4…) is scoped to mobile — each selector starts :root[data-platform=\"mobile\"]", g9.rules.length >= 8 && g9.rules.every((sel) => sel.split(",").every((x) => x.trim().startsWith(':root[data-platform="mobile"]')))]);
+
+  return { checks, log };
+})();
+const gate4Checks = gate4.checks;
+
 // ---- Report ------------------------------------------------------------------
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
 const distinct = (xs) => new Set(xs.filter((v) => v != null)).size;
@@ -15104,6 +15455,7 @@ const checks = [
   ...editTruthChecks,
   ...touchChecks,
   ...kbdChecks,
+  ...gate4Checks,
   ["no page errors", errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -15165,6 +15517,7 @@ console.log("fixtures:", JSON.stringify(fixtureRuns.filter((r) => !r.ok)), `${fi
 console.log("truth   :", JSON.stringify({ held: truthHeld, broken: truthBroken.slice(0, 3), uncompared: truthUncompared }));
 console.log("touch   :", JSON.stringify(touch.log));
 console.log("kbd     :", JSON.stringify(kbd.log));
+console.log("gate 4  :", JSON.stringify(gate4.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

@@ -59,6 +59,9 @@ export const caps: Readonly<{
   pairingFirstRun: boolean;
   /** The spike's measuring harness (`src/spike/`) is fetched (a DEV build fetches it too). */
   spikeHarness: boolean;
+  /** The spike panel carries gate 4's printed checklist (design-p12 §9, `spike/gate4.ts`): Ryan's
+   * gate runs on the iPad, so a desktop dev build's panel stays as it was. */
+  gate4Checklist: boolean;
   /** A two-finger click on a row opens the in-app row menu. */
   contextRowMenu: boolean;
   /** The TopBar clears the iPadOS window controls by a measured inset. */
@@ -144,6 +147,7 @@ export const caps: Readonly<{
   syncPopover: mobile,
   pairingFirstRun: mobile,
   spikeHarness: mobile,
+  gate4Checklist: mobile,
   contextRowMenu: mobile,
   windowChromeInsets: mobile,
   layoutViewportHeight: mobile,

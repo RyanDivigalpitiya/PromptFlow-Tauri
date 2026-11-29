@@ -25,12 +25,16 @@ export function disableLog() {
   pending = [];
 }
 
-/** Append one event. `t` is ms since the page's time origin, comparable to every
+/** A record's clock: ms since the page's time origin, to a tenth, comparable to every
  * `event.timeStamp` the recorder sees. */
+export function stamp(): number {
+  return Math.round(performance.now() * 10) / 10;
+}
+
+/** Append one event, stamped `t` (`stamp()`). A payload's own `t` is written in its place — Gate
+ * 4's record carries the stamp it was built with (`gate4Record`). */
 export function spikeLog(type: string, data: Record<string, unknown> = {}) {
-  pending.push(
-    JSON.stringify({ s: SESSION, t: Math.round(performance.now() * 10) / 10, type, ...data }),
-  );
+  pending.push(JSON.stringify({ s: SESSION, t: stamp(), type, ...data }));
   if (pending.length > 4000) pending.splice(0, pending.length - 4000);
   schedule();
 }
