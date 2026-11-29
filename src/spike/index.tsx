@@ -900,8 +900,9 @@ async function editState() {
 // switch the simulator into hardware-keyboard mode, which is the one thing a soft-keyboard check
 // must not do. Native code (`platform/ios.rs` `install_spike_notify`, debug builds with the spike
 // harness on) observes only `keyboard_model::SPIKE_NOTIFY`'s names and hands each but
-// `keyboard_model::NATIVE_NOTIFY`'s (`kb-nudge`, `kb-bar`, `kb-bar-off`, which it runs itself) to
-// the page as `spike://cmd {cmd}`; every one has its `case` below (cargo pins it). Each logs `cmd` when it arrives and `staged` (with what it read) when it is done. The
+// `keyboard_model::NATIVE_NOTIFY`'s (`kb-nudge`, `kb-bar`, `kb-bar-off`, `kb-hold`, `kb-release`,
+// which it runs itself) to the page as `spike://cmd {cmd}`; every one has its `case` below (cargo
+// pins it). Each logs `cmd` when it arrives and `staged` (with what it read) when it is done. The
 // staged nodes are named `p12`, `p12-0` … `p12-39` (and `p12p`, the prompt) by their TEXT, and
 // F10's `p12` maps each name to its node — ids and lengths, never another node's text.
 

@@ -1523,17 +1523,17 @@ save_shots() {
     echo
     while read -r s; do
       case "$s" in
-        01-soft-keyboard-outline) echo "- \`01-soft-keyboard-outline.png\` — the last row being edited at the bottom of the outline, the soft keyboard up." ;;
+        01-soft-keyboard-outline) echo "- \`01-soft-keyboard-outline.png\` — the last row being edited at the bottom of the outline, above the soft keyboard and the toolbar riding it." ;;
         02-kind-menu) echo "- \`02-kind-menu.png\` — the keyboard toolbar's Kind picker open." ;;
         03-toolbar-after-bold) echo "- \`03-toolbar-after-bold.png\` — the toolbar's Bold over a selected word." ;;
         04-selection-bar) echo "- \`04-selection-bar.png\` — a touch selection of one row and the selection bar." ;;
-        05-text-selection) echo "- \`05-text-selection.png\` — a word selected by the system's double tap in the live editor (its handles, and its edit menu if iOS shows one), before anything else changes it." ;;
-        05b-selection-carried) echo "- \`05b-selection-carried.png\` — the same selection after a remote edit inserted two characters before it: carried, not collapsed." ;;
-        06-topbar-undo) echo "- \`06-topbar-undo.png\` — after the TopBar's Undo." ;;
+        05-text-selection) echo "- \`05-text-selection.png\` — a word selected by the system's double tap in the live editor, before anything else changes it: WebKit's handles and the system's edit menu (on the last row iOS draws it below the word, over the keyboard toolbar)." ;;
+        05b-selection-carried) echo "- \`05b-selection-carried.png\` — the same selection after a remote edit inserted two characters before it: carried, not collapsed, the handles redrawn (restoring it programmatically dismissed the edit menu)." ;;
+        06-topbar-undo) echo "- \`06-topbar-undo.png\` — after the TopBar's Undo: the row's text put back, and Redo now live beside Undo." ;;
         07-sheet-over-keyboard) echo "- \`07-sheet-over-keyboard.png\` — the template sheet's body being edited above the keyboard, the toolbar in its sheet mode." ;;
         08-pane-strip-closed) echo "- \`08-pane-strip-closed.png\` — the focus pane's top strip closed while the keyboard is up." ;;
       esac
-    done <"$SHOTS_FILE"
+    done < <(sort "$SHOTS_FILE")
     case "$(cat "$SHOTS_FILE")" in *08-pane-strip-closed*) ;; *) echo; echo "No \`08-pane-strip-closed.png\`: the check's device launched at the regular size, where the focus pane is the sidebar dock and has no top strip (qa A5 pins the strip's close at the compact size)." ;; esac
   } >"$out/README.md"
   ok "$(ls "$out"/*.png | wc -l | tr -d ' ') shots ($total bytes) and README.md in docs/mobile/phase12/"
