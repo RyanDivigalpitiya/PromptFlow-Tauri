@@ -138,3 +138,57 @@ describe("scripts/sim-touch-check.sh's exit codes", () => {
     }
   }, 20_000);
 });
+
+// folio's mouse homing (scripts/sim-touch-check.sh, mouse_home): judged on the glide's ARRIVAL, read
+// by the script's own `glide-end` helper (its embedded h.py, extracted here as the script writes it).
+// After a glide stops iPadOS sometimes moves the pointer on its own, along y only, back the way it
+// came (8 to 144 px, in 21 of the 54 home checks recorded in 19 runs); read at rest, that drift made folio INCONCLUSIVE
+// three runs out of three on 2026-11-28 with the mapping exact. The records below are run
+// 20261128-201032's second home check, as recorded (the glide up and right to (716, 456), then the
+// drift to 464).
+describe("folio's mouse homing reads the glide's arrival, not the pointer iPadOS moved after it", () => {
+  const script = readFileSync(SCRIPT, "utf8");
+  const h = script.slice(script.indexOf("cat >\"$H\" <<'PY'\n") + "cat >\"$H\" <<'PY'\n".length, script.indexOf("\nPY\n"));
+  const moves = (pts: [number, number][]) => pts.map(([x, y]) => JSON.stringify({ type: "pointermove", pointerType: "mouse", id: 1, x, y, buttons: 0 })).join("\n") + "\n";
+  const glide: [number, number][] = [[524, 648], [564, 608], [620, 552], [676, 496], [716, 456], [716, 456], [716, 456], [716, 457], [716, 459], [716, 461], [716, 463], [716, 464], [716, 464]];
+  const judge = (pts: [number, number][], rest: { x: number; y: number }, want = { x: 716.6, y: 456.06 }) => {
+    const dir = mkdtempSync(join(tmpdir(), "pf-glide-"));
+    try {
+      writeFileSync(join(dir, "h.py"), h);
+      writeFileSync(join(dir, "spike.jsonl"), moves(pts));
+      writeFileSync(join(dir, "dom.json"), JSON.stringify({ gest: { pointer: { ...rest, type: "mouse", id: 1 } } }));
+      const r = spawnSync("python3", [join(dir, "h.py"), "glide-end", join(dir, "spike.jsonl"), "0", join(dir, "dom.json"), String(want.x), String(want.y)], { encoding: "utf8" });
+      return { code: r.status, out: r.stdout };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it("a glide that arrived, then drifted along y, homed (the arrival and the rest place printed)", () => {
+    const r = judge(glide, { x: 716.0000000000001, y: 463.9923210144043 });
+    expect(r.code, r.out).toBe(0);
+    expect(JSON.parse(r.out)).toEqual({ arrived: { x: 716, y: 456 }, rest: { x: 716, y: 463.99 } });
+  });
+
+  it("a MIS-MAPPED glide is never homed: the arrival 3 px off in y or in x, or a rest whose x moved", () => {
+    expect(judge(glide.map(([x, y]) => [x, y + 3]), { x: 716, y: 467 }).code).toBe(1);
+    expect(judge(glide.map(([x, y]) => [x + 3, y]), { x: 719, y: 464 }).code).toBe(1);
+    expect(judge(glide, { x: 712, y: 464 }).code).toBe(1);
+  });
+
+  it("an earlier rest's moves at the same x before the glide are not its arrival", () => {
+    // A rest at (716, 300) left two moves after the line count; the glide then arrived 3 px off.
+    const stale: [number, number][] = [[716, 300], [716, 300], ...glide.map(([x, y]): [number, number] => [x, y + 3])];
+    expect(judge(stale, { x: 716, y: 467 }).code).toBe(1);
+    // And when the glide did arrive, the stale moves do not hide it.
+    expect(judge([[716, 300], [716, 300], ...glide], { x: 716, y: 464 }).code).toBe(0);
+  });
+
+  it("mouse_home judges each home check by `arrived`, which falls back to the arrival only after the rest place missed", () => {
+    const home = script.slice(script.indexOf("mouse_home() {"), script.indexOf("\n}\n", script.indexOf("mouse_home() {")));
+    expect(home.match(/if arrived "\$ex" "\$ey" "\$n"; then/g)).toHaveLength(1);
+    expect(home.match(/arrived "\$fx" "\$fy" "\$n" &&/g)).toHaveLength(1);
+    const arrived = script.slice(script.indexOf("arrived() {"), script.indexOf("\n}\n", script.indexOf("arrived() {")));
+    expect(arrived).toMatch(/^arrived\(\) \{\n {2}pointer_is "\$1" "\$2" 1\.5 && return 0\n/);
+  });
+});

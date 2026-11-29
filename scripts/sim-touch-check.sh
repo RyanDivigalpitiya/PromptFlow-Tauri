@@ -204,6 +204,28 @@ elif cmd == "nth-since":               # nth-since PATH N TYPE K → the K-th (1
     print(json.dumps(rs[k - 1]))
 elif cmd == "all-since":               # all-since PATH N TYPE → a JSON array
     print(json.dumps([r for r in records(sys.argv[2], int(sys.argv[3])) if r.get("type") == sys.argv[4]]))
+elif cmd == "glide-end":               # glide-end PATH N DOM TX TY → did the mouse's glide since N ARRIVE at (TX, TY)?
+    # The dump's pointer is the mouse with its x within 1.5 of TX (iPadOS's drift after a glide moves
+    # y only), and the FIRST mouse move recorded at that final x once the glide is under way (a move
+    # off that x seen first: the moves an earlier rest left after N are not the glide's) — the
+    # glide's arrival: before it the x was still on its way, after it only the drift — lies within
+    # 1.5 of (TX, TY). Prints the arrival and the rest place; exit 1 otherwise (no arrival seen: the
+    # caller homes again).
+    tx, ty = float(sys.argv[5]), float(sys.argv[6])
+    p = (json.load(open(sys.argv[4], encoding="utf-8")).get("gest") or {}).get("pointer")
+    if not p or p.get("type") != "mouse" or abs(p["x"] - tx) > 1.5:
+        sys.exit(1)
+    fx = round(p["x"])
+    moving = False
+    for r in records(sys.argv[2], int(sys.argv[3])):
+        if r.get("type") != "pointermove" or r.get("pointerType") != "mouse":
+            continue
+        if r.get("x") != fx:
+            moving = True
+        elif moving:
+            print(json.dumps({"arrived": {"x": r["x"], "y": r["y"]}, "rest": {"x": round(p["x"], 2), "y": round(p["y"], 2)}}))
+            sys.exit(0 if abs(r["x"] - tx) <= 1.5 and abs(r["y"] - ty) <= 1.5 else 1)
+    sys.exit(1)
 elif cmd == "calibrate":               # calibrate R1x R1y P1 R2x R2y P2 R3x R3y P3 → ax bx ay by
     a = sys.argv[2:]
     r1x, r1y, p1 = float(a[0]), float(a[1]), json.loads(a[2])
@@ -1231,18 +1253,41 @@ screen_of_page() { python3 -c "a,b,c,d=map(float,'$CAL'.split()); print(f'{($1-b
 pointer_is() { # pointer_is X Y TOL — the page's last pointer is the mouse, within TOL px of (X, Y)
   python3 -c "import json,sys; p=json.load(open('$BASE/dom.json'))['gest']['pointer']; sys.exit(0 if p and p['type']=='mouse' and abs(p['x']-$1)<=$3 and abs(p['y']-$2)<=$3 else 1)"
 }
-mouse_home() { # the mouse added, homed into a corner, and checked at a known point and across a known step — up to three homes
-  local i ex ey fx fy
+# arrived X Y N — the mouse's glide since spike line N ARRIVED at the page point (X, Y), within 1.5 px:
+# the page's pointer is there now, or — iPadOS having moved it on since (below) — the first mouse
+# move the page recorded at the pointer's final x was there. Then the drift is noted and the
+# pointer's true place handed to simkeys (SIMKEYS_MOUSE), as mouse_onto does after a miss: the drift
+# is real motion, and the next relative glide starts where it left the pointer.
+arrived() {
+  pointer_is "$1" "$2" 1.5 && return 0
+  local a px py
+  a=$(python3 "$H" glide-end "$(jl)" "$3" "$BASE/dom.json" "$1" "$2") || return 1
+  note "folio: the glide arrived at $(echo "$a" | jq -c .arrived) (want ($1, $2)); iPadOS then moved the pointer to $(echo "$a" | jq -c .rest) on its own"
+  read -r px py < <(screen_of_page "$(dj .gest.pointer.x)" "$(dj .gest.pointer.y)")
+  echo "$px,$py,0" >"$SIMKEYS_MOUSE"
+}
+# mouse_home — the mouse added, homed into a corner, and checked against the FINGER's calibration at
+# a known point and across a known step — up to three homes. Judged on the glide's ARRIVAL, not on
+# where the pointer rests 300 ms later: after a glide stops iPadOS sometimes moves the pointer on
+# its own, along y only, back the way the glide came — by 8 to 144 px, in 21 of the 54 home checks
+# recorded in 19 of this check's runs (2026-11-27/28): each time the glide had reached the target to
+# the pixel, and the drift began about 100 ms later. Read at rest, that drift made folio INCONCLUSIVE on
+# three runs out of three on 2026-11-28 ("the mouse would not home") with nothing wrong in the
+# mapping. The tolerance against the finger (1.5 px) is unchanged.
+mouse_home() {
+  local i n ex ey fx fy
   read -r ex ey < <(page_of_screen 516 688)
   read -r fx fy < <(page_of_screen 716 488)
   for i in 1 2 3; do
     rm -f "$SIMKEYS_MOUSE"
+    n=$(jl_count)
     sk mouse sleep:300 mmove:516,688 sleep:300 >/dev/null
     dump
-    if pointer_is "$ex" "$ey" 1.5; then
+    if arrived "$ex" "$ey" "$n"; then
+      n=$(jl_count)
       sk mmove:716,488 sleep:300 >/dev/null
       dump
-      pointer_is "$fx" "$fy" 1.5 && { note "folio: the mouse homed and checked against the finger (home $i)"; return 0; }
+      arrived "$fx" "$fy" "$n" && { note "folio: the mouse homed and checked against the finger (home $i)"; return 0; }
     fi
     note "folio: the mouse disagrees with the finger (home $i: $(djc .gest.pointer), want ($ex, $ey) then ($fx, $fy))"
   done
