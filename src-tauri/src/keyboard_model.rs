@@ -28,8 +28,9 @@ pub const KEYBOARD_EVENT: &str = "input://keyboard";
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub const SOFT_KEYBOARD_MIN_PX: f64 = 120.0;
 
-/// Docked tolerances (iOS 26's glass keyboard; re-read from the soft probe's raw frames, the Phase
-/// 12 check's step 2): the points between the frame's bottom and the screen's…
+/// Docked tolerances (iOS 26's glass keyboard on the iPAD; re-read from the soft probe's raw frames,
+/// the Phase 12 check's step 2 — no iPhone frame has been measured: review R8, Phase 13's item): the
+/// points between the frame's bottom and the screen's…
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub const DOCK_BOTTOM_TOL: f64 = 2.0;
 /// …and the share of the screen's width the frame must cover.
@@ -431,6 +432,35 @@ mod tests {
         let at = |h: f64| Rect { x: 0.0, y: 1376.0 - h, w: 1032.0, h };
         assert!(!is_soft(at(119.0), SCREEN));
         assert!(is_soft(at(120.0), SCREEN));
+    }
+
+    /// Review R8 (for Phase 13): the docked rule on an iPHONE's screen. No iPhone keyboard frame has
+    /// ever been measured — C4's iPhone step was refused, and Apple publishes no keyboard geometry —
+    /// so this case holds only the RULE on the iPhone 17 Pro's screen, 402 × 874 pt (derived from the
+    /// simulator's own device type: 1206 × 2622 px at 3×), for a keyboard of the shape the iPad
+    /// measured (the screen's full width, its bottom on the screen's): docked and soft at any height
+    /// from the floor up, still docked 2 pt above the bottom or 20 pt narrower in all (95 % of 402 is
+    /// 381.9), and no further. Those are the lines Phase 13's measured iPhone frames (portrait and
+    /// landscape, soft and hardware) are to be read against — its fixtures replace this case. With
+    /// WebKit's ‹ › Done bar switched off, a phone keyboard this rule judged undocked would get no
+    /// toolbar, and so no on-screen way down.
+    #[test]
+    fn an_iphone_screen_is_judged_by_the_same_rule_its_keyboard_unmeasured() {
+        let phone = Rect { x: 0.0, y: 0.0, w: 402.0, h: 874.0 };
+        let at = |h: f64| Rect { x: 0.0, y: phone.h - h, w: phone.w, h };
+        for h in [SOFT_KEYBOARD_MIN_PX, 200.0, 300.0, 400.0] {
+            assert_eq!(judge(at(h), phone, phone, false), Judged { docked: true, soft: true, height: h, overlap: h }, "a full-width {h} pt keyboard on the phone");
+            assert_eq!(web_height(phone.h, 0.0, h, true), phone.h - h);
+        }
+        let kb = at(300.0);
+        assert!(is_docked(Rect { y: kb.y - 2.0, ..kb }, phone) && !is_docked(Rect { y: kb.y - 2.5, ..kb }, phone), "2 pt above the bottom, and no more");
+        assert!(is_docked(Rect { x: 10.0, w: 381.9, ..kb }, phone) && !is_docked(Rect { x: 10.5, w: 381.0, ..kb }, phone), "20 pt narrower in all, and no more");
+        // A hardware keyboard's bar on the phone is docked and not soft, as on the iPad.
+        assert_eq!(judge(at(46.0), phone, phone, false), Judged { docked: true, soft: false, height: 46.0, overlap: 46.0 });
+        // Landscape, 874 × 402: the same rule, the width now 874 (830.3 at 95 %).
+        let wide = Rect { x: 0.0, y: 0.0, w: 874.0, h: 402.0 };
+        let kb = Rect { x: 0.0, y: 202.0, w: 874.0, h: 200.0 };
+        assert!(is_soft(kb, wide) && is_docked(Rect { x: 40.0, w: 830.3, ..kb }, wide) && !is_docked(Rect { x: 44.0, w: 830.0, ..kb }, wide));
     }
 
     #[test]
