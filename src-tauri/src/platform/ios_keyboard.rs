@@ -525,11 +525,13 @@ pub(super) enum Nudge {
 ///
 /// `Bar` / `BarOff` (the Phase 12 check's `hard` group, C9): the same post with the end frame a
 /// docked bar `KB_BAR_PT` tall across the SCREEN's bottom, and then that bar below the screen (the
-/// end frame alone, as `kb-nudge`: the centre and bounds keys are deprecated). Our handler sees a docked frame too short to
-/// be soft (no resize; the page's `--pf-kb-cover`), and UIKit, under WebKit's handler, insets the
-/// root scroll view by the bar's overlap with it — the one overlap D12.1 leaves, and so the only
-/// place the simulator can show what the root lock stands against (M12.31's simulator half: with
-/// the lock dropped, a finger pan on the TopBar pans the root into that inset).
+/// end frame alone, as `kb-nudge`: the centre and bounds keys are deprecated). Our handler sees a
+/// docked frame too short to be soft — no resize — and the page clears its overlap
+/// (`--pf-kb-cover`): it is the check's COVER test, nothing more. WebKit's visual viewport takes the
+/// bar in, but UIKit gives the root scroll view no inset for a synthetic notification, so a pan
+/// under it is no test of the root lock: with the lock dropped it moved nothing either (C9, review
+/// R23). The lock's own test is `hold` (`kb-hold`: the soft keyboard over an unresized web view,
+/// where the dropped lock let the root pan 37 pt).
 #[cfg(debug_assertions)]
 pub(super) fn nudge(what: Nudge) -> bool {
     use objc2_core_foundation::CGPoint;

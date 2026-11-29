@@ -335,10 +335,11 @@ pub fn nudged(kb: Rect) -> Rect {
 
 /// `kb-bar`'s height, in pt (the Phase 12 check's `hard` group, C9): a docked bar shorter than
 /// `SOFT_KEYBOARD_MIN_PX`, as a hardware keyboard's would be where nothing empties it — so the web
-/// view is NOT resized, the page clears it (`--pf-kb-cover`), and UIKit's own keyboard inset on the
-/// root scroll view (WebKit's `-_keyboardChangedWithInfo:adjustScrollView:`) is the one thing the
-/// root lock stands against. 100, not the emptied bar's 46: the outline's `.bottom-add` leaves about
-/// 70 pt under the last row's caret, so a 46 pt bar covers no caret (qa A11's reason).
+/// view is NOT resized and the page clears it (`--pf-kb-cover`): the check's cover test. It is no
+/// test of the root lock — UIKit gives the root scroll view no inset for a synthetic notification,
+/// so a pan under it moved nothing with the lock dropped too (C9, review R23); `kb-hold` is the
+/// lock's. 100, not the emptied bar's 46: the outline's `.bottom-add` leaves about 70 pt under the
+/// last row's caret, so a 46 pt bar covers no caret (qa A11's reason).
 #[cfg_attr(any(not(target_os = "ios"), not(debug_assertions)), allow(dead_code))]
 pub const KB_BAR_PT: f64 = 100.0;
 
