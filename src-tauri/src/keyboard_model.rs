@@ -154,15 +154,28 @@ pub struct Judged {
 /// argument order). Every rect in screen coordinates. A window wholly above a soft keyboard is the
 /// case that tells the two rules apart: on the screen the keyboard is docked and soft, so the page
 /// shows the toolbar; judged against that window it would not be on it at all.
+///
+/// `hiding` is a `UIKeyboardWillHideNotification` (review R5): native code and the page agree on
+/// what it leaves, whatever its end frame. Nothing at a WillHide is soft — the resize and the
+/// toolbar go — and only a docked frame still on the screen that is too short to be soft (a
+/// hardware keyboard's bar, should UIKit ever end a soft-to-hardware switch with a WillHide that
+/// carries it) is still reported as what it is, so the page keeps clearing it (`--pf-kb-cover`)
+/// and the next soft keyboard arrives as the change it is. Anything else at a WillHide — the usual
+/// frame below the screen, a floating keyboard's, or a soft-sized docked one — is NOTHING on the
+/// screen, the page's "hide": no height, no overlap, not docked.
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-pub fn judge(kb: Rect, container: Rect, screen: Rect) -> Judged {
-    Judged {
-        docked: is_docked(kb, screen),
-        soft: is_soft(kb, screen),
-        height: on_screen(kb, screen).h,
-        overlap: overlap(kb, container, screen),
+pub fn judge(kb: Rect, container: Rect, screen: Rect, hiding: bool) -> Judged {
+    let docked = is_docked(kb, screen);
+    let soft = is_soft(kb, screen);
+    if hiding && (soft || !docked) {
+        return NOTHING;
     }
+    Judged { docked, soft, height: on_screen(kb, screen).h, overlap: overlap(kb, container, screen) }
 }
+
+/// `judge`'s answer for nothing on the screen.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub const NOTHING: Judged = Judged { docked: false, soft: false, height: 0.0, overlap: 0.0 };
 
 /// The web view's height: the container below the web view's top, less the overlap only for a
 /// SOFT keyboard (a hardware keyboard's bar is cleared by the page, `--pf-kb-cover`), at least 1.
@@ -176,11 +189,12 @@ pub fn web_height(container_h: f64, web_top: f64, overlap: f64, soft: bool) -> f
     }
 }
 
-/// The payload's phase from the keyboard's on-screen height before and after: a hide notification
-/// or nothing on screen is "hide"; something where there was nothing, "show"; else "change".
+/// The payload's phase from the keyboard's on-screen height before and after, as `judge` answers
+/// it: nothing on the screen is "hide" (a WillHide is one unless it leaves a docked bar: `judge`,
+/// review R5); something where there was nothing, "show"; else "change".
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-pub fn phase(prev_height: f64, next_height: f64, hiding: bool) -> &'static str {
-    if hiding || !(next_height > 0.0) {
+pub fn phase(prev_height: f64, next_height: f64) -> &'static str {
+    if !(next_height > 0.0) {
         "hide"
     } else if !(prev_height > 0.0) {
         "show"
@@ -317,8 +331,8 @@ mod tests {
         assert_eq!(on_screen(gone, SCREEN).h, 0.0);
         assert!(!is_docked(gone, SCREEN));
         assert_eq!(overlap(gone, FULL, SCREEN), 0.0);
-        assert_eq!(phase(KB_BAR_PT, on_screen(gone, SCREEN).h, false), "hide");
-        assert_eq!(phase(0.0, on_screen(bar, SCREEN).h, false), "show");
+        assert_eq!(phase(KB_BAR_PT, on_screen(gone, SCREEN).h), "hide");
+        assert_eq!(phase(0.0, on_screen(bar, SCREEN).h), "show");
     }
 
     #[test]
@@ -328,7 +342,8 @@ mod tests {
         assert_eq!((o.w, o.h), (0.0, 0.0));
         assert!(!is_docked(gone, SCREEN));
         assert_eq!(overlap(gone, FULL, SCREEN), 0.0);
-        assert_eq!(phase(400.0, o.h, false), "hide");
+        assert_eq!(phase(400.0, o.h), "hide");
+        assert_eq!(judge(gone, FULL, SCREEN, true), NOTHING, "the usual WillHide: its frame below the screen");
         assert_eq!(web_height(FULL.h, 0.0, 0.0, false), FULL.h);
     }
 
@@ -406,20 +421,20 @@ mod tests {
     #[test]
     fn a_window_wholly_above_the_keyboard_is_judged_docked_on_the_screen_never_the_container() {
         let above = Rect { x: 100.0, y: 100.0, w: 700.0, h: 800.0 };
-        assert_eq!(judge(KB, above, SCREEN), Judged { docked: true, soft: true, height: 400.0, overlap: 0.0 });
+        assert_eq!(judge(KB, above, SCREEN, false), Judged { docked: true, soft: true, height: 400.0, overlap: 0.0 });
         assert!(!is_docked(KB, above) && !is_soft(KB, above), "judged against the container the same keyboard reads undocked: the rule judge must not take");
-        assert_eq!(judge(KB, FULL, SCREEN), Judged { docked: true, soft: true, height: 400.0, overlap: 400.0 });
+        assert_eq!(judge(KB, FULL, SCREEN, false), Judged { docked: true, soft: true, height: 400.0, overlap: 400.0 });
         // The tiled half-width window: both rules answer docked, so it cannot catch the slip.
         let left = Rect { x: 0.0, y: 0.0, w: 512.0, h: 1376.0 };
         assert!(is_docked(KB, left) && is_docked(KB, SCREEN));
-        assert_eq!(judge(KB, left, SCREEN), Judged { docked: true, soft: true, height: 400.0, overlap: 400.0 });
+        assert_eq!(judge(KB, left, SCREEN, false), Judged { docked: true, soft: true, height: 400.0, overlap: 400.0 });
         // A Stage Manager window the keyboard covers in part, and a hardware keyboard's bar.
         let win = Rect { x: 200.0, y: 150.0, w: 600.0, h: 900.0 };
-        assert_eq!(judge(KB, win, SCREEN), Judged { docked: true, soft: true, height: 400.0, overlap: 74.0 });
+        assert_eq!(judge(KB, win, SCREEN, false), Judged { docked: true, soft: true, height: 400.0, overlap: 74.0 });
         let bar = Rect { x: 0.0, y: 1330.0, w: 1032.0, h: 46.0 };
-        assert_eq!(judge(bar, FULL, SCREEN), Judged { docked: true, soft: false, height: 46.0, overlap: 46.0 });
+        assert_eq!(judge(bar, FULL, SCREEN, false), Judged { docked: true, soft: false, height: 46.0, overlap: 46.0 });
         let floating = Rect { x: 300.0, y: 700.0, w: 320.0, h: 260.0 };
-        assert_eq!(judge(floating, FULL, SCREEN), Judged { docked: false, soft: false, height: 260.0, overlap: 0.0 });
+        assert_eq!(judge(floating, FULL, SCREEN, false), Judged { docked: false, soft: false, height: 260.0, overlap: 0.0 });
     }
 
     #[test]
@@ -434,12 +449,45 @@ mod tests {
 
     #[test]
     fn the_phase_runs_show_change_hide() {
-        assert_eq!(phase(0.0, 400.0, false), "show");
-        assert_eq!(phase(400.0, 460.0, false), "change");
-        assert_eq!(phase(460.0, 400.0, false), "change");
-        assert_eq!(phase(400.0, 0.0, false), "hide");
-        assert_eq!(phase(400.0, 400.0, true), "hide", "a WillHide is a hide whatever the frame");
-        assert_eq!(phase(0.0, 46.0, false), "show", "a hardware keyboard's bar shows too");
+        assert_eq!(phase(0.0, 400.0), "show");
+        assert_eq!(phase(400.0, 460.0), "change");
+        assert_eq!(phase(460.0, 400.0), "change");
+        assert_eq!(phase(400.0, 0.0), "hide");
+        assert_eq!(phase(0.0, 46.0), "show", "a hardware keyboard's bar shows too");
+    }
+
+    /// Review R5: a WillHide whose end frame is still on the screen. Native code and the page agree
+    /// on it: the page takes any "hide" as nothing on the screen (`state/keyboard.ts`: no cover, not
+    /// soft), so native code never sends a "hide" that leaves something there, and never keeps a
+    /// height or a resize the page has thrown away. A soft-sized docked frame at a WillHide is
+    /// nothing (the resize and the toolbar go, the next keyboard is a "show" with its entrance); a
+    /// docked bar too short to be soft — what UIKit might end a soft-to-hardware switch with — is
+    /// reported as the bar it is: a "change" from the soft keyboard, whose overlap the page clears.
+    #[test]
+    fn a_will_hide_leaves_nothing_on_the_screen_but_a_docked_bar() {
+        // A soft-sized docked frame at a WillHide: nothing, so the web view goes back to the full
+        // container and the page's state (cover 0, not soft) is native code's too.
+        assert_eq!(judge(KB, FULL, SCREEN, true), NOTHING);
+        assert_eq!(phase(400.0, judge(KB, FULL, SCREEN, true).height), "hide");
+        assert_eq!(web_height(FULL.h, 0.0, NOTHING.overlap, NOTHING.soft), FULL.h);
+        // The next soft keyboard after it is a "show" (the toolbar's entrance plays), not a change.
+        assert_eq!(phase(judge(KB, FULL, SCREEN, true).height, judge(KB, FULL, SCREEN, false).height), "show");
+        // A floating keyboard's frame at a WillHide: nothing either.
+        let floating = Rect { x: 300.0, y: 700.0, w: 320.0, h: 260.0 };
+        assert_eq!(judge(floating, FULL, SCREEN, true), NOTHING);
+        // A docked 46 pt bar at a WillHide: still the bar, not soft, so no resize; a change from the
+        // soft keyboard, whose overlap the page's cover clears.
+        let bar = Rect { x: 0.0, y: 1330.0, w: 1032.0, h: 46.0 };
+        let j = judge(bar, FULL, SCREEN, true);
+        assert_eq!(j, Judged { docked: true, soft: false, height: 46.0, overlap: 46.0 });
+        assert_eq!(phase(400.0, j.height), "change", "never a hide that leaves the bar on the screen uncovered");
+        assert_eq!(web_height(FULL.h, 0.0, j.overlap, j.soft), FULL.h);
+        // Every WillHide answer is either nothing or something the page covers: never soft.
+        for kb in [KB, bar, floating, Rect { x: 0.0, y: 1376.0, w: 1032.0, h: 400.0 }, nudged(KB), bar_frame(SCREEN)] {
+            let j = judge(kb, FULL, SCREEN, true);
+            assert!(!j.soft, "nothing at a WillHide is soft: {kb:?}");
+            assert!(j == NOTHING || (j.docked && j.height > 0.0 && j.height < SOFT_KEYBOARD_MIN_PX), "nothing, or a docked bar: {kb:?} -> {j:?}");
+        }
     }
 
     #[test]

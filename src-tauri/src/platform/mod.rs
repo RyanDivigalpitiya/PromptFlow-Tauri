@@ -1022,8 +1022,8 @@ mod tests {
     /// attached never resize the page.
     ///
     /// Review R14 (M12.42's docked half, at the HANDLER): every answer the resize and the payload
-    /// take comes from ONE `keyboard_model::judge(kb, container_s, screen_r)` call — the screen
-    /// last, so docked and soft are judged on it (`judge`'s window-above test pins the rule itself)
+    /// take comes from ONE `keyboard_model::judge(kb, container_s, screen_r, hiding)` call — the
+    /// screen third, so docked and soft are judged on it (`judge`'s window-above test pins the rule)
     /// — and the payload's `docked`, `overlap` and `height` are that call's, never an answer worked
     /// out beside it (`is_docked(kb, container_s)` passed every suite before this pin).
     #[test]
@@ -1033,7 +1033,11 @@ mod tests {
         let body = fn_body(&kb, concat!("fn on_", "keyboard("));
         let judge = concat!("keyboard_model::", "judge(");
         assert_eq!(kb.matches(judge).count(), 1, "one judge call in the keyboard observer");
-        assert!(body.contains(concat!("let j = keyboard_model::", "judge(kb, container_s, screen_r);")), "the handler's answers are judge's, the container second and the SCREEN last: {body}");
+        assert!(body.contains(concat!("let j = keyboard_model::", "judge(kb, container_s, screen_r, hiding);")), "the handler's answers are judge's, the container second, the SCREEN third, and whether it is a WillHide: {body}");
+        // Review R5: the phase is the judged height's alone, so a WillHide is a hide exactly when
+        // judge says nothing is left on the screen (native code and the page agree on it).
+        assert!(body.contains(concat!("let phase = keyboard_model::", "phase(prev, j.height);")), "the phase from judge's height: {body}");
+        assert!(body.contains(concat!("LAST_HEIGHT.with(|c| c.", "replace(j.height))")), "the last height is judge's too: {body}");
         for direct in [concat!("keyboard_model::is_", "docked("), concat!("keyboard_model::is_", "soft("), concat!("keyboard_model::", "overlap("), concat!("keyboard_model::on_", "screen(")] {
             assert!(!body.contains(direct), "the handler takes no answer beside judge's: {direct}");
         }

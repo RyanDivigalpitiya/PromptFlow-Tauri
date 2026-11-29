@@ -196,8 +196,8 @@ fn on_keyboard(n: &NSNotification, hiding: bool) {
     let container_s: CGRect = unsafe { msg_send![&*container, convertRect: container.bounds(), toCoordinateSpace: &*space] };
     let container_s = rect_of(container_s);
     // 5. The keyboard_model's answers, from ONE pure call (review R14): docked and soft judged on
-    //    the SCREEN, the overlap on the container.
-    let j = keyboard_model::judge(kb, container_s, screen_r);
+    //    the SCREEN, the overlap on the container; a WillHide leaves nothing but a docked bar (R5).
+    let j = keyboard_model::judge(kb, container_s, screen_r, hiding);
     let frame = web.frame();
     let h = keyboard_model::web_height(container.bounds().size.height, frame.origin.y, j.overlap, j.soft);
     // 6. The soft keyboard's frame change (D12.1): the web view's bottom on the keyboard's top,
@@ -229,7 +229,7 @@ fn on_keyboard(n: &NSNotification, hiding: bool) {
     }
     // 7. The page's event.
     let prev = LAST_HEIGHT.with(|c| c.replace(j.height));
-    let phase = keyboard_model::phase(prev, j.height, hiding);
+    let phase = keyboard_model::phase(prev, j.height);
     let seq = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let payload = KeyboardPayload { phase, overlap: j.overlap, height: j.height, duration: info.duration_ms, curve: info.curve, docked: j.docked, local: info.local, seq };
     if let Ok(e) = EMIT.lock() {
@@ -238,14 +238,16 @@ fn on_keyboard(n: &NSNotification, hiding: bool) {
         }
     }
     #[cfg(debug_assertions)]
-    trace(&web, &payload, j.soft, kb, container_s, screen_r);
+    trace(&web, &payload, j.soft, hiding, kb, container_s, screen_r);
 }
 
 /// The debug build's ONE line per notification (design-p12 §4.1 step 7): `webMaxY` and `kbTop` in
 /// the container's coordinates, `safeTop` the web view's safe-area top, `root` whether its root
-/// scroll view scrolls, `hw` UIKit's own hardware-keyboard mode, the raw end frame and the screen.
+/// scroll view scrolls, `hw` UIKit's own hardware-keyboard mode, `notif` which notification it was
+/// (`frame`, a WillChangeFrame, or `hide`, a WillHide — a WillHide that leaves a docked bar is a
+/// `change`, review R5, so the phase alone does not say), the raw end frame and the screen.
 #[cfg(debug_assertions)]
-fn trace(web: &UIView, p: &KeyboardPayload, soft: bool, kb: Rect, container_s: Rect, screen: Rect) {
+fn trace(web: &UIView, p: &KeyboardPayload, soft: bool, hiding: bool, kb: Rect, container_s: Rect, screen: Rect) {
     let b = |v: bool| if v { 1 } else { 0 };
     let on = keyboard_model::on_screen(kb, screen);
     let f = web.frame();
@@ -265,7 +267,7 @@ fn trace(web: &UIView, p: &KeyboardPayload, soft: bool, kb: Rect, container_s: R
         None => "?",
     };
     super::ios_input::trace(&format!(
-        "[pf-kb] {} h={} overlap={} docked={} soft={} local={} dur={} curve={} web={} webMaxY={} kbTop={} safeTop={} root={} hw={} raw={},{},{},{} screen={},{} seq={}",
+        "[pf-kb] {} h={} overlap={} docked={} soft={} local={} dur={} curve={} web={} webMaxY={} kbTop={} safeTop={} root={} hw={} notif={} raw={},{},{},{} screen={},{} seq={}",
         p.phase,
         p.height,
         p.overlap,
@@ -280,6 +282,7 @@ fn trace(web: &UIView, p: &KeyboardPayload, soft: bool, kb: Rect, container_s: R
         safe_top,
         root,
         hw,
+        if hiding { "hide" } else { "frame" },
         kb.x,
         kb.y,
         kb.w,
