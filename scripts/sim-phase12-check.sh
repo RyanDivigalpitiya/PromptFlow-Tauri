@@ -1527,7 +1527,7 @@ save_shots() {
         02-kind-menu) echo "- \`02-kind-menu.png\` — the keyboard toolbar's Kind picker open." ;;
         03-toolbar-after-bold) echo "- \`03-toolbar-after-bold.png\` — the toolbar's Bold over a selected word." ;;
         04-selection-bar) echo "- \`04-selection-bar.png\` — a touch selection of one row and the selection bar." ;;
-        05-text-selection) echo "- \`05-text-selection.png\` — a word selected by the system's double tap in the live editor, before anything else changes it: WebKit's handles and the system's edit menu (on the last row iOS draws it below the word, over the keyboard toolbar)." ;;
+        05-text-selection) echo "- \`05-text-selection.png\` — a word selected by the system's double tap in the live editor, before anything else changes it: WebKit's handles and the system's edit menu (on the last row iOS draws it below the word, over the toolbar's Outdent … Underline: the B / I / U the double tap has just made live are under it; a named gate-4 item, docs/mobile/soft-keyboard.md §10)." ;;
         05b-selection-carried) echo "- \`05b-selection-carried.png\` — the same selection after a remote edit inserted two characters before it: carried, not collapsed, the handles redrawn (restoring it programmatically dismissed the edit menu)." ;;
         06-topbar-undo) echo "- \`06-topbar-undo.png\` — after the TopBar's Undo: the row's text put back, and Redo now live beside Undo." ;;
         07-sheet-over-keyboard) echo "- \`07-sheet-over-keyboard.png\` — the template sheet's body being edited above the keyboard, the toolbar in its sheet mode." ;;
