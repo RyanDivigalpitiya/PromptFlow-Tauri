@@ -12724,7 +12724,7 @@ const kbd = await (async () => {
   // cargo pins (`keyboard_model::tests`), so the two suites meet at the string. `order` sends the
   // resize first (native code's order) or the event first; `setViewportSize` resolves after both
   // the `resize` and the scroller's ResizeObserver. Geometry checks send `duration: 0`.
-  const KB_LITERAL = '{"phase":"show","overlap":400.0,"height":400.0,"duration":250.0,"curve":7,"docked":true,"local":true,"seq":1}';
+  const KB_LITERAL = '{"phase":"show","overlap":400.0,"height":400.0,"duration":250.0,"curve":7,"docked":true,"local":true,"hardware":null,"since":null,"seq":1}';
   const kbPages = new WeakMap();
   const kbOf = (pg) => {
     let st = kbPages.get(pg);
@@ -12757,11 +12757,18 @@ const kbd = await (async () => {
     await frames2(pg);
     return payload;
   };
-  const kbHide = async (pg) => {
+  // `hardware` and `since` (gate 4's G4-1) are the literal's `null` — no reading, which the page
+  // never acts on — unless a check names them; `pair` sends UIKit's second hide after the first, as
+  // the iPad does (a WillChangeFrame below the screen, then the WillHide, 8.6 ms apart), each its own seq.
+  const kbHide = async (pg, { hardware = null, since = null, pair = false } = {}) => {
     const st = kbOf(pg);
     st.seq += 1;
     await kbViewport(pg, st.base.height);
-    await kbSend(pg, { ...JSON.parse(KB_LITERAL), phase: "hide", overlap: 0, height: 0, docked: false, duration: 0, seq: st.seq });
+    await kbSend(pg, { ...JSON.parse(KB_LITERAL), phase: "hide", overlap: 0, height: 0, docked: false, duration: 0, hardware, since, seq: st.seq });
+    if (pair) {
+      st.seq += 1;
+      await kbSend(pg, { ...JSON.parse(KB_LITERAL), phase: "hide", overlap: 0, height: 0, docked: false, duration: 0, hardware, since: since === null ? null : 8.6, seq: st.seq });
+    }
     st.up = false;
     await frames2(pg);
   };
@@ -13564,6 +13571,133 @@ const kbd = await (async () => {
   const del = (calls) => calls.filter((c) => c.cmd === "delete_node");
   checks.push(["22c K6: Dismiss on a non-empty row — nothing focused (activeElement body), the bar gone, no delete_node", k6.plain.focus.tag === "body" && k6.plain.focus.focusId === null && !k6.plain.bar && del(k6.plain.calls).length === 0]);
   checks.push(["22c K6: Dismiss on an EMPTY new row with a row above — the defocus prune's delete_node for it (the desktop's click-away sends the same), and nothing focused (Escape would focus the row above)", k6.emptyFocused.row === "p12-empty" && same(del(k6.empty.calls).map((c) => c.args), [{ node: "p12-empty" }]) && same(del(k6.desktop).map((c) => c.args), [{ node: "p12-empty" }]) && k6.empty.focus.focusId === null && k6.empty.focus.tag === "body"]);
+
+  // ---- 22c · G4-1 (gate 4): the soft keyboard's OWN hide key ends the edit, as Dismiss does ----
+  // On the iPad the keyboard's hide key puts it down with the row's editor still focused (no page
+  // event before it); the folio attached mid-edit gives the page the same pair of hides. Only the
+  // payload's `hardware` (GameController's reading) tells them apart: with none connected the page
+  // ends the edit after `HIDE_END_GRACE_MS` through Dismiss's own blur (so the defocus prune removes
+  // an abandoned EMPTY row — the same delete_node K6 pins), and with one it never does, nor when the
+  // folio's connect arrives after UIKit's hide, inside the grace — nor at iPadOS's own hides, which
+  // come straight after a frame change (the payload's native `since`: a Stage Manager window dragged
+  // with the keyboard up, 14 ms; the hide key's comes alone, 2322 ms after Ryan's last keyboard
+  // event at t 1402727). Each staging: an empty new row under p12-20 (made as K6 makes it), focused,
+  // a 400 px soft keyboard up; the hides as the iPad sends them (a pair). `pf:kb-hide-end` events
+  // are collected (the recorder's `kb-end`).
+  const G41_GRACE = 600;
+  const g41Stage = async ({ mobile = true, empty = true } = {}) => {
+    const pg = mobile ? await p12Page() : await kbPage();
+    await pg.evaluate(() => {
+      window.__G41 = [];
+      window.addEventListener("pf:kb-hide-end", (e) => window.__G41.push(e.detail));
+    });
+    await rowAt(pg, "p12-20", 300);
+    const id = empty ? "p12-empty" : "p12-20";
+    if (empty) {
+      await pg.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...P12_NODES.find((x) => x.id === "p12-20"), id: "p12-empty", text: "", position: 20 * 1024 + 512 });
+      await settle(pg, 200);
+    }
+    await pg.evaluate(async (id) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusNode(id, "main", { type: "end" }), id);
+    await settle(pg, 120);
+    await kbShow(pg, { overlap: 400 });
+    await settle(pg, 60);
+    return { pg, id, focused: await focusOf(pg), n: await callCount(pg) };
+  };
+  const g41Ends = (pg) => pg.evaluate(() => window.__G41.map((d) => ({ ...d })));
+  const g41 = {};
+  {
+    // The hide key on an EMPTY new row: still the row's edit inside the grace; after it, nothing
+    // focused and the defocus prune's delete_node — what Dismiss sends.
+    const { pg, focused, n } = await g41Stage();
+    await kbHide(pg, { hardware: false, since: 2322.4, pair: true });
+    await pg.waitForTimeout(G41_GRACE / 3);
+    const during = await focusOf(pg);
+    await pg.waitForTimeout(G41_GRACE + 300);
+    await settle(pg, 120);
+    g41.hideKey = { focused, during, after: await focusOf(pg), calls: await callsSince(pg, n), ends: await g41Ends(pg) };
+    await pg.close();
+  }
+  {
+    // The hide key on a NON-empty row: the edit ends, nothing deleted (as Dismiss on K6's row).
+    const { pg, focused, n } = await g41Stage({ empty: false });
+    await kbHide(pg, { hardware: false, since: 2322.4, pair: true });
+    await pg.waitForTimeout(G41_GRACE + 300);
+    await settle(pg, 120);
+    g41.plain = { focused, after: await focusOf(pg), calls: await callsSince(pg, n), ends: await g41Ends(pg) };
+    await pg.close();
+  }
+  {
+    // The folio attached mid-edit: the same pair of hides with a hardware keyboard connected —
+    // the empty row keeps its edit, nothing pruned, nothing armed.
+    const { pg, focused, n } = await g41Stage();
+    await kbHide(pg, { hardware: true, since: 1623.1, pair: true });
+    await pg.waitForTimeout(G41_GRACE * 2);
+    await settle(pg, 120);
+    g41.folio = { focused, after: await focusOf(pg), calls: await callsSince(pg, n), ends: await g41Ends(pg) };
+    await pg.close();
+  }
+  {
+    // The folio whose GameController connect arrives AFTER UIKit's hide (native code re-sends the
+    // payload then): the hide reads "none", the re-sent hide 200 ms later "one" — the edit kept.
+    const { pg, focused, n } = await g41Stage();
+    await kbHide(pg, { hardware: false, since: 1623.1, pair: true });
+    await pg.waitForTimeout(200);
+    const st = kbOf(pg);
+    st.seq += 1;
+    await kbSend(pg, { ...JSON.parse(KB_LITERAL), phase: "hide", overlap: 0, height: 0, docked: false, duration: 0, hardware: true, since: 200, seq: st.seq });
+    await pg.waitForTimeout(G41_GRACE * 2);
+    await settle(pg, 120);
+    g41.late = { focused, after: await focusOf(pg), calls: await callsSince(pg, n), ends: await g41Ends(pg) };
+    await pg.close();
+  }
+  {
+    // No reading (GameController could not say, or a build before it: the literal's null) — never
+    // acted on.
+    const { pg, focused, n } = await g41Stage();
+    await kbHide(pg, { since: 2322.4, pair: true });
+    await pg.waitForTimeout(G41_GRACE * 2);
+    await settle(pg, 120);
+    g41.unknown = { focused, after: await focusOf(pg), calls: await callsSince(pg, n), ends: await g41Ends(pg) };
+    await pg.close();
+  }
+  {
+    // A Stage Manager window dragged with the keyboard up (Ryan's log, t 7847014): a frame change
+    // (the window moved: overlap 392), its hide 14 ms later with the editor kept, and the keyboard
+    // shown again 1.3 s later when the drag ends — the edit must outlive the drag.
+    const { pg, focused, n } = await g41Stage();
+    await kbShow(pg, { overlap: 392, height: 400 });
+    const st = kbOf(pg);
+    st.seq += 1;
+    await kbViewport(pg, st.base.height);
+    await kbSend(pg, { ...JSON.parse(KB_LITERAL), phase: "hide", overlap: 0, height: 0, docked: false, duration: 383.3, hardware: false, since: 14, seq: st.seq });
+    st.up = false;
+    await pg.waitForTimeout(1300);
+    const during = await focusOf(pg);
+    await kbShow(pg, { overlap: 400 });
+    await pg.waitForTimeout(G41_GRACE);
+    await settle(pg, 120);
+    g41.stage = { focused, during, after: await focusOf(pg), calls: await callsSince(pg, n), ends: await g41Ends(pg) };
+    await pg.close();
+  }
+  {
+    // The desktop: the same event, no listener — the edit kept.
+    const { pg, focused, n } = await g41Stage({ mobile: false });
+    await kbHide(pg, { hardware: false, since: 2322.4, pair: true });
+    await pg.waitForTimeout(G41_GRACE * 2);
+    await settle(pg, 120);
+    g41.desktop = { focused, after: await focusOf(pg), calls: await callsSince(pg, n), ends: await g41Ends(pg) };
+    await pg.close();
+  }
+  log.g41 = g41;
+  const g41Editing = (f) => f.editor && f.row === "p12-empty" && f.focusId === "p12-empty";
+  const g41Dels = (calls) => calls.filter((c) => c.cmd === "delete_node").map((c) => c.args);
+  checks.push(["22c G4-1: the keyboard's own hide key (a pair of hides, NO hardware keyboard) on an EMPTY new row — still its edit inside the grace; after it nothing focused and the defocus prune's delete_node for it, as Dismiss (K6) sends", g41Editing(g41.hideKey.focused) && g41Editing(g41.hideKey.during) && g41.hideKey.after.focusId === null && g41.hideKey.after.tag === "body" && same(g41Dels(g41.hideKey.calls), [{ node: "p12-empty" }]) && g41.hideKey.ends.length === 1 && g41.hideKey.ends[0].verdict === "ended" && g41.hideKey.ends[0].waited >= G41_GRACE - 5]);
+  checks.push(["22c G4-1: the hide key on a non-empty row — nothing focused, no delete_node (as Dismiss on K6's row)", g41.plain.focused.row === "p12-20" && g41.plain.after.focusId === null && g41.plain.after.tag === "body" && g41Dels(g41.plain.calls).length === 0]);
+  checks.push(["22c G4-1: the folio attached mid-edit (the same pair of hides, a hardware keyboard connected) — the empty row keeps its edit, nothing pruned, nothing armed", g41Editing(g41.folio.focused) && g41Editing(g41.folio.after) && g41Dels(g41.folio.calls).length === 0 && g41.folio.ends.length === 0]);
+  checks.push(["22c G4-1: the folio's GameController connect arriving 200 ms after UIKit's hide (the re-sent hide says a hardware keyboard) — the edit kept, the armed hide ended 'hardware'", g41Editing(g41.late.focused) && g41Editing(g41.late.after) && g41Dels(g41.late.calls).length === 0 && g41.late.ends.length === 1 && g41.late.ends[0].verdict === "hardware"]);
+  checks.push(["22c G4-1: a hide with NO hardware reading (null: GameController could not say) never ends the edit", g41Editing(g41.unknown.focused) && g41Editing(g41.unknown.after) && g41Dels(g41.unknown.calls).length === 0 && g41.unknown.ends.length === 0]);
+  checks.push(["22c G4-1: a Stage Manager window dragged with the keyboard up (a frame change, its hide 14 ms after — not alone — and the keyboard back 1.3 s later) — the empty row keeps its edit through the drag, nothing armed, nothing pruned", g41Editing(g41.stage.focused) && g41Editing(g41.stage.during) && g41Editing(g41.stage.after) && g41Dels(g41.stage.calls).length === 0 && g41.stage.ends.length === 0]);
+  checks.push(["22c G4-1 (desktop): the same event on the desktop page ends nothing — the edit kept", g41Editing(g41.desktop.focused) && g41Editing(g41.desktop.after) && g41Dels(g41.desktop.calls).length === 0 && g41.desktop.ends.length === 0]);
 
   // K7: a row's note → `note` mode: Undo, Redo, Dismiss only.
   const pk7 = await p12Page();

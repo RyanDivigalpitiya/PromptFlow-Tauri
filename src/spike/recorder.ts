@@ -19,7 +19,7 @@ import { spikeLog, stamp } from "./log";
 import { MATRIX, type MatrixRow } from "./matrix";
 import { bridgedVia, isNativePinchPayload } from "../lib/nativeInput";
 import { onKeyboard, onNativePinch } from "../lib/api";
-import { isKeyboardPayload, isSoft, type KeyboardPayload } from "../lib/keyboardModel";
+import { HIDE_END_EVENT, isKeyboardPayload, isSoft, type KeyboardPayload } from "../lib/keyboardModel";
 import { caps, platform } from "../lib/platform";
 import { onTouchTrace } from "../lib/touchPress";
 import { selectionOffsets } from "../lib/caret";
@@ -622,7 +622,11 @@ export type KeyboardPayloadLike = KeyboardPayload;
 /** The last keyboard payload the page received (the harness's `stage-nudge` reads its height). */
 export let lastKeyboard: KeyboardPayloadLike | null = null;
 
-/** A `kb` record: the payload, and whether it is a SOFT keyboard (docked and at least 120 tall). */
+/** A `kb` record: the payload, and whether it is a SOFT keyboard (docked and at least 120 tall);
+ * `hw` the hardware keyboard reading it carried (gate 4's G4-1: GameController's, null when there
+ * was none), `since` its native gap to the previous payload, and in a debug build's payload
+ * `uikitHw`, UIKit's own mode beside it — so a device re-check reads, at the folio's hide and the
+ * hide key's, what the page acted on. */
 export function kbRecord(p: KeyboardPayloadLike): Record<string, unknown> {
   return {
     phase: p.phase,
@@ -633,7 +637,20 @@ export function kbRecord(p: KeyboardPayloadLike): Record<string, unknown> {
     soft: isSoft(p),
     duration: p.duration,
     seq: p.seq,
+    hw: p.hardware ?? null,
+    since: p.since ?? null,
+    ...(p.uikitHw === undefined ? {} : { uikitHw: p.uikitHw }),
   };
+}
+
+/** A `kb-end` record (gate 4's G4-1): how a hide the page armed to end the edit ended — the
+ * `HIDE_END_EVENT`'s detail, its four keys only (`seq` of the arming hide, `verdict`, `waited` ms,
+ * `hasFocus`); null for a detail of any other shape. */
+export function kbEndRecord(d: unknown): { seq: number; verdict: string; waited: number; hasFocus: boolean } | null {
+  if (typeof d !== "object" || d === null) return null;
+  const r = d as Record<string, unknown>;
+  if (typeof r.seq !== "number" || typeof r.verdict !== "string" || typeof r.waited !== "number" || typeof r.hasFocus !== "boolean") return null;
+  return { seq: r.seq, verdict: r.verdict, waited: r.waited, hasFocus: r.hasFocus };
 }
 
 const rnd = (n: number) => Math.round(n * 10) / 10;
@@ -785,7 +802,7 @@ export function kbSettleFacts(): Record<(typeof KB_SETTLE_KEYS)[number], unknown
 }
 
 /** Phase 12's listeners: the keyboard event (mobile only — the desktop has no keyboard to
- * observe), the selection in an editable, and a bar's taps. */
+ * observe) and gate 4's `kb-end` beside it, the selection in an editable, and a bar's taps. */
 function installKeyboardRecords() {
   let lastResize = performance.now();
   const resized = () => (lastResize = performance.now());
@@ -825,6 +842,13 @@ function installKeyboardRecords() {
       settle = setTimeout(poll, 25);
     });
     cleanups.push(() => void un.then((f) => f()));
+    // `kb-end`: how a hide the page armed to end the edit ended (gate 4's G4-1).
+    const onEnd = (e: Event) => {
+      const r = kbEndRecord((e as CustomEvent).detail);
+      if (r) spikeLog("kb-end", r);
+    };
+    window.addEventListener(HIDE_END_EVENT, onEnd);
+    cleanups.push(() => window.removeEventListener(HIDE_END_EVENT, onEnd));
   }
   // `sel`: the selection in a focused editable, at most one record per 100 ms — the last change
   // of a burst always written (a trailing record).

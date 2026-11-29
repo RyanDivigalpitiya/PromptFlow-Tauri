@@ -80,8 +80,59 @@ pub struct KeyboardPayload {
     /// `UIKeyboardIsLocalUserInfoKey`: false when the keyboard belongs to another app in
     /// multitasking (absent → true).
     pub local: bool,
+    /// Whether a HARDWARE keyboard is connected (gate 4's G4-1), as GameController has it —
+    /// `GCKeyboard.coalescedKeyboard`, or its last connect notification (`hardware_keyboard`) —
+    /// read when the payload is built; `null` when GameController could not be asked. It is what
+    /// tells the soft keyboard's own hide key (no hardware keyboard: the page ends the edit, as the
+    /// toolbar's Dismiss does) from the folio attached mid-edit (one is: the edit goes on, typed on
+    /// it), whose hides the page otherwise sees alike. A connect or disconnect while the keyboard
+    /// is known sends the payload again (`must_tell`), so a late connect reaches the page.
+    pub hardware: Option<bool>,
+    /// Milliseconds since the previous payload the page was sent (`since_ms`; `null` for the first),
+    /// measured here, where the notifications arrive, never across the IPC (gate 4's G4-1). The soft
+    /// keyboard's own hide key posts its hide ALONE — on Ryan's iPad 399 ms or more after the last
+    /// keyboard event — while iPadOS's own hides come straight after a frame change of the same
+    /// transaction: a Stage Manager window dragged with the keyboard up (14–15 ms, and the keyboard
+    /// shown again 1–1.5 s later, when the drag ends), the folio attached (24 ms), a leaving of Stage
+    /// Manager (8 ms). The page ends an edit only at a hide that came alone.
+    pub since: Option<f64>,
     /// A process-wide counter: the page drops a payload that is not newer than the last.
     pub seq: u64,
+    /// DEBUG builds only (`None`, and so absent from the JSON, in a release build): UIKit's own
+    /// hardware-keyboard mode at the payload, `+[UIKeyboard isInHardwareKeyboardMode]` (private,
+    /// the trace's `hw=`), so a device re-check reads GameController's answer beside UIKit's.
+    #[serde(rename = "uikitHw", skip_serializing_if = "Option::is_none")]
+    pub uikit_hw: Option<bool>,
+}
+
+/// Whether a hardware keyboard is connected, for the payload's `hardware` (gate 4's G4-1), from
+/// GameController's two readings: `coalesced` — whether `GCKeyboard.coalescedKeyboard` answered a
+/// keyboard (`None`: GameController could not be loaded or asked) — and `noted`, its last
+/// `GCKeyboardDidConnect` (`Some(true)`) or `…DidDisconnect` (`Some(false)`) notification. Either
+/// saying a keyboard is there is enough: the answer the page acts on is "none", and a wrong "none"
+/// ends an edit under the folio, while a wrong "one" only leaves the hide key as it was before. With
+/// no answer from GameController the reading is `None`, which the page never acts on.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn hardware_keyboard(coalesced: Option<bool>, noted: Option<bool>) -> Option<bool> {
+    coalesced.map(|c| c || noted == Some(true))
+}
+
+/// The payload's `since` (gate 4's G4-1): the milliseconds between the previous payload sent and
+/// this one, to a tenth, from the two instants' offsets on one monotonic clock; `None` for the first
+/// payload (no previous) and for an instant before the previous (never negative).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn since_ms(prev: Option<std::time::Duration>, now: std::time::Duration) -> Option<f64> {
+    let d = now.checked_sub(prev?)?;
+    Some((d.as_secs_f64() * 10_000.0).round() / 10.0)
+}
+
+/// Whether a re-judgment must be sent to the page (`ios_keyboard::rejudge`): an answer it was sent
+/// changed (`differs`), or the hardware keyboard reading did (gate 4's G4-1: GameController's
+/// connect or disconnect, which runs a re-judgment, so a keyboard that connects after the hide it
+/// caused still reaches the page while it waits to end the edit).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn must_tell(sent: (Judged, Option<bool>), now: (Judged, Option<bool>)) -> bool {
+    differs(sent.0, now.0) || sent.1 != now.1
 }
 
 /// UIKit's `UIViewAutoresizingFlexibleWidth` (1 << 1) and `UIViewAutoresizingFlexibleHeight`
@@ -309,6 +360,8 @@ pub const SPIKE_NOTIFY: &[&str] = &[
     "kb-bar-off",
     "kb-hold",
     "kb-release",
+    "kb-gc-none",
+    "kb-gc-real",
 ];
 
 /// The `SPIKE_NOTIFY` commands native code runs itself (`platform/ios.rs` `run_spike_cmd`): three
@@ -316,9 +369,12 @@ pub const SPIKE_NOTIFY: &[&str] = &[
 /// (a docked frame CHANGE, then put back), `kb-bar` / `kb-bar-off` (a docked bar shorter than the
 /// soft floor, then gone: the Phase 12 check's `hard` group, C9) — and `kb-hold` / `kb-release`
 /// (`ios_keyboard::hold`: the soft keyboard's resize held off and given back, so the check can show
-/// the root lock on its own, as the web view stood before D12.1: its `avoid-frame` group, C9).
+/// the root lock on its own, as the web view stood before D12.1: its `avoid-frame` group, C9) — and
+/// `kb-gc-none` / `kb-gc-real` (`ios_hw_keyboard::force_none`: the hardware keyboard reading forced
+/// to "none" and given back, as the simulator's GameController reports a keyboard even in soft mode:
+/// its `hidekey` group, gate 4's G4-1).
 #[cfg_attr(any(not(target_os = "ios"), not(debug_assertions)), allow(dead_code))]
-pub const NATIVE_NOTIFY: &[&str] = &["kb-nudge", "kb-bar", "kb-bar-off", "kb-hold", "kb-release"];
+pub const NATIVE_NOTIFY: &[&str] = &["kb-nudge", "kb-bar", "kb-bar-off", "kb-hold", "kb-release", "kb-gc-none", "kb-gc-real"];
 
 /// The notification name prefix of every `SPIKE_NOTIFY` command.
 #[cfg_attr(any(not(target_os = "ios"), not(debug_assertions)), allow(dead_code))]
@@ -687,12 +743,64 @@ mod tests {
 
     #[test]
     fn the_payload_serializes_to_the_pinned_literal() {
-        let p = KeyboardPayload { phase: "show", overlap: 400.0, height: 400.0, duration: 250.0, curve: 7, docked: true, local: true, seq: 1 };
+        let p = KeyboardPayload { phase: "show", overlap: 400.0, height: 400.0, duration: 250.0, curve: 7, docked: true, local: true, hardware: None, since: None, seq: 1, uikit_hw: None };
         assert_eq!(
             serde_json::to_string(&p).unwrap(),
-            r#"{"phase":"show","overlap":400.0,"height":400.0,"duration":250.0,"curve":7,"docked":true,"local":true,"seq":1}"#
+            r#"{"phase":"show","overlap":400.0,"height":400.0,"duration":250.0,"curve":7,"docked":true,"local":true,"hardware":null,"since":null,"seq":1}"#
         );
         assert_eq!(KEYBOARD_EVENT, "input://keyboard");
+        // Gate 4's G4-1: GameController's reading as a boolean, and UIKit's own mode only when a
+        // debug build read it (a release build's `None` leaves the key out).
+        let hide = KeyboardPayload { phase: "hide", overlap: 0.0, height: 0.0, hardware: Some(false), since: Some(2322.4), seq: 2, ..p };
+        assert_eq!(
+            serde_json::to_string(&hide).unwrap(),
+            r#"{"phase":"hide","overlap":0.0,"height":0.0,"duration":250.0,"curve":7,"docked":true,"local":true,"hardware":false,"since":2322.4,"seq":2}"#
+        );
+        let debug = KeyboardPayload { hardware: Some(true), uikit_hw: Some(true), ..hide };
+        assert!(serde_json::to_string(&debug).unwrap().ends_with(r#""hardware":true,"since":2322.4,"seq":2,"uikitHw":true}"#));
+    }
+
+    /// Gate 4's G4-1: the hardware keyboard reading. GameController's coalesced keyboard OR its
+    /// last connect notification saying a keyboard is there is a keyboard (a wrong "none" would end
+    /// an edit under the folio; a wrong "one" only leaves the hide key as it was); GameController
+    /// unanswered is no reading at all, whatever a notification said.
+    #[test]
+    fn a_hardware_keyboard_is_there_when_either_gamecontroller_reading_says_so() {
+        assert_eq!(hardware_keyboard(Some(false), None), Some(false), "no keyboard, no notification yet");
+        assert_eq!(hardware_keyboard(Some(false), Some(false)), Some(false), "none, and the last notification a disconnect");
+        assert_eq!(hardware_keyboard(Some(true), None), Some(true));
+        assert_eq!(hardware_keyboard(Some(true), Some(false)), Some(true), "the coalesced keyboard outranks a stale disconnect");
+        assert_eq!(hardware_keyboard(Some(false), Some(true)), Some(true), "a connect notification outranks a coalesced keyboard not yet there");
+        assert_eq!(hardware_keyboard(None, Some(true)), None, "no GameController: no reading");
+        assert_eq!(hardware_keyboard(None, None), None);
+    }
+
+    /// Gate 4's G4-1: `since`, the gap the page tells the hide key's lone hide from iPadOS's own hides
+    /// by — on one monotonic clock, to a tenth of a millisecond, none for the first payload or an
+    /// instant before the previous.
+    #[test]
+    fn since_is_the_gap_to_the_previous_payload() {
+        use std::time::Duration;
+        let ms = |m: u64| Duration::from_micros(m);
+        assert_eq!(since_ms(None, ms(5_000_000)), None, "the first payload");
+        assert_eq!(since_ms(Some(ms(1_000_000)), ms(1_014_049)), Some(14.0), "a frame change and its hide, 14 ms apart (a Stage Manager drag)");
+        assert_eq!(since_ms(Some(ms(1_000_000)), ms(3_322_440)), Some(2322.4), "the hide key's hide, alone");
+        assert_eq!(since_ms(Some(ms(2_000_000)), ms(1_000_000)), None, "never negative");
+        assert_eq!(since_ms(Some(ms(7)), ms(7)), Some(0.0));
+    }
+
+    /// Gate 4's G4-1: a re-judgment is sent when the hardware keyboard reading changed, though the
+    /// keyboard's frame did not — GameController's connect after the folio's hide must reach the
+    /// page — and only then (the same reading and answers send nothing).
+    #[test]
+    fn a_changed_hardware_reading_is_told_again() {
+        let up = Judged { docked: true, soft: true, height: 365.0, overlap: 365.0 };
+        assert!(!must_tell((NOTHING, Some(false)), (NOTHING, Some(false))), "nothing changed");
+        assert!(must_tell((NOTHING, Some(false)), (NOTHING, Some(true))), "the folio's keyboard connected after its hide");
+        assert!(must_tell((NOTHING, Some(true)), (NOTHING, Some(false))), "and disconnected");
+        assert!(must_tell((NOTHING, None), (NOTHING, Some(false))), "GameController answered at last");
+        assert!(must_tell((up, Some(false)), (NOTHING, Some(false))), "an answer changed");
+        assert!(!must_tell((up, None), (Judged { overlap: 365.4, ..up }, None)), "half a point is still no change");
     }
 
     #[test]
@@ -703,10 +811,10 @@ mod tests {
                 "dump", "fold", "unfold", "stage-bottom", "stage-prompt", "stage-select", "stage-note", "stage-sheet",
                 "stage-nudge", "stage-sibling", "control-input", "blur", "reset", "remote-edit", "kb-nudge", "p4-enter",
                 "p4-backspace-empty", "p4-tab", "p4-alt-down", "p4-cmd2", "p4-drill", "p4-back", "p4-buttons",
-                "kb-bar", "kb-bar-off", "kb-hold", "kb-release",
+                "kb-bar", "kb-bar-off", "kb-hold", "kb-release", "kb-gc-none", "kb-gc-real",
             ]
         );
-        assert_eq!(NATIVE_NOTIFY, &["kb-nudge", "kb-bar", "kb-bar-off", "kb-hold", "kb-release"]);
+        assert_eq!(NATIVE_NOTIFY, &["kb-nudge", "kb-bar", "kb-bar-off", "kb-hold", "kb-release", "kb-gc-none", "kb-gc-real"]);
         for c in NATIVE_NOTIFY {
             assert!(SPIKE_NOTIFY.contains(c), "{c} is a listed command");
         }
@@ -722,8 +830,8 @@ mod tests {
     /// this one (`keyboardModel.ts`).
     #[test]
     fn the_page_and_qa_take_the_same_event_payload_and_floor() {
-        let literal = r#"{"phase":"show","overlap":400.0,"height":400.0,"duration":250.0,"curve":7,"docked":true,"local":true,"seq":1}"#;
-        let p = KeyboardPayload { phase: "show", overlap: 400.0, height: 400.0, duration: 250.0, curve: 7, docked: true, local: true, seq: 1 };
+        let literal = r#"{"phase":"show","overlap":400.0,"height":400.0,"duration":250.0,"curve":7,"docked":true,"local":true,"hardware":null,"since":null,"seq":1}"#;
+        let p = KeyboardPayload { phase: "show", overlap: 400.0, height: 400.0, duration: 250.0, curve: 7, docked: true, local: true, hardware: None, since: None, seq: 1, uikit_hw: None };
         assert_eq!(serde_json::to_string(&p).unwrap(), literal);
         assert!(include_str!("../../scripts/qa.mjs").contains(literal), "qa.mjs sends the pinned payload literal");
         assert!(include_str!("../../src/lib/api.ts").contains(&format!("listen<unknown>(\"{KEYBOARD_EVENT}\"")), "api.ts listens on KEYBOARD_EVENT");

@@ -148,6 +148,13 @@ export const caps: Readonly<{
    * nothing moves under a finger's tap; finger mode's hit cells follow them. The Mac keeps its
    * 14 px slots and the prompt's split column. */
   spacedRowActions: boolean;
+  /** The soft keyboard's OWN hide key ends the edit, as the toolbar's Dismiss does (gate 4's G4-1,
+   * `state/keyboard.ts`): iPadOS leaves the field focused after it, so the page blurs it — the
+   * same blur, so the defocus prune removes an abandoned empty row — when a docked soft keyboard
+   * went down with a field still focused and NO hardware keyboard connected (the payload's
+   * `hardware`, GameController's reading), after a grace a folio's late connect can still cancel.
+   * The folio attached mid-edit gives the same hide and never ends it. */
+  hideKeyEndsEdit: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -181,6 +188,7 @@ export const caps: Readonly<{
   carrySelection: mobile,
   rowActionsKeepCaret: mobile,
   spacedRowActions: mobile,
+  hideKeyEndsEdit: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

@@ -659,8 +659,8 @@ static NOTIFY_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::
 /// check must never do. ONLY the names `keyboard_model::SPIKE_NOTIFY` lists are observed (each
 /// registered by name, its observer token its index + 1), and each becomes `spike://cmd {cmd}` to
 /// the page's harness — except `keyboard_model::NATIVE_NOTIFY`'s (`kb-nudge`, `kb-bar`,
-/// `kb-bar-off`, `kb-hold`, `kb-release`), which native code runs itself (`ios_keyboard::nudge`
-/// and `ios_keyboard::hold`).
+/// `kb-bar-off`, `kb-hold`, `kb-release`, `kb-gc-none`, `kb-gc-real`), which native code runs itself
+/// (`ios_keyboard::nudge`, `ios_keyboard::hold`, `ios_hw_keyboard::force_none`).
 ///
 /// A DEBUG build only — not even compiled into a release — and only for a store whose spike
 /// harness is on (the `spike` setting a `PROMPTFLOW_SPIKE=1` launch writes, as `spike_viewport`
@@ -736,6 +736,8 @@ fn run_spike_cmd(app: &tauri::AppHandle, cmd: &'static str) {
         "kb-nudge" => return kb_nudge(app),
         "kb-hold" => return super::ios_keyboard::hold(true),
         "kb-release" => return super::ios_keyboard::hold(false),
+        "kb-gc-none" => return super::ios_hw_keyboard::force_none(true),
+        "kb-gc-real" => return super::ios_hw_keyboard::force_none(false),
         "kb-bar" => Nudge::Bar,
         "kb-bar-off" => Nudge::BarOff,
         _ => return,

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { editableSelection, KB_SETTLE_KEYS, kbRecord, kbSettleFacts, keydownRecord, keyTrace, MASKED, menuItemIndex, rowOf, selRecord, sigOf, TAP_TARGETS } from "./recorder";
+import { editableSelection, KB_SETTLE_KEYS, kbEndRecord, kbRecord, kbSettleFacts, keydownRecord, keyTrace, MASKED, menuItemIndex, rowOf, selRecord, sigOf, TAP_TARGETS } from "./recorder";
 import { MATRIX } from "./matrix";
 import { dispatchKey, keySig, UNDO_KEY } from "../lib/nativeInput";
 
@@ -95,11 +95,26 @@ describe("Phase 12's records (the soft keyboard check)", () => {
   const payload = { phase: "show" as const, overlap: 400, height: 400, duration: 250, curve: 7, docked: true, local: true, seq: 1 };
 
   it("a `kb` record is the payload's numbers and flags, soft only when docked and at least 120 tall", () => {
-    expect(Object.keys(kbRecord(payload)).sort()).toEqual(["docked", "duration", "height", "local", "overlap", "phase", "seq", "soft"]);
+    expect(Object.keys(kbRecord(payload)).sort()).toEqual(["docked", "duration", "height", "hw", "local", "overlap", "phase", "seq", "since", "soft"]);
+    // Gate 4's G4-1: the hardware keyboard reading (null when the payload had none), and a debug
+    // build's UIKit mode only when the payload carried it.
+    expect(kbRecord(payload).hw).toBeNull();
+    expect(kbRecord({ ...payload, hardware: false }).hw).toBe(false);
+    expect(kbRecord(payload).since).toBeNull();
+    expect(kbRecord({ ...payload, since: 14.2 }).since).toBe(14.2);
+    expect(kbRecord({ ...payload, hardware: true, uikitHw: false })).toMatchObject({ hw: true, uikitHw: false });
+    expect("uikitHw" in kbRecord({ ...payload, hardware: true })).toBe(false);
     expect(kbRecord(payload).soft).toBe(true);
     expect(kbRecord({ ...payload, height: 120 }).soft).toBe(true);
     expect(kbRecord({ ...payload, height: 119 }).soft).toBe(false);
     expect(kbRecord({ ...payload, docked: false }).soft).toBe(false);
+  });
+
+  it("a `kb-end` record (gate 4's G4-1) is the hide-end event's four keys, and nothing of another shape", () => {
+    expect(kbEndRecord({ seq: 4, verdict: "ended", waited: 601, hasFocus: true, extra: "x" })).toEqual({ seq: 4, verdict: "ended", waited: 601, hasFocus: true });
+    expect(kbEndRecord({ seq: 4, verdict: "ended", waited: 601 })).toBeNull();
+    expect(kbEndRecord(null)).toBeNull();
+    expect(kbEndRecord("ended")).toBeNull();
   });
 
   it("a `sel` record has exactly its keys — offsets and a direction, never text — and a private field keeps not even the offsets", () => {

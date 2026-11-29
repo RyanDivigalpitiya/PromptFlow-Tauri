@@ -76,7 +76,8 @@
 # the resize held off (`kb-hold`), so the soft keyboard overlaps the web view as before D12.1, and a
 # finger pan on the TopBar must still not pan the root), avoid-caret (the caret line inside the outline's box and
 # above the keyboard: the last row, a prompt's last line, a note taller than the box), toolbar
-# (12.1), undo (12.5), select (12.3), textsel (12.4), return (informational: the soft keyboard's
+# (12.1), undo (12.5), select (12.3), textsel (12.4), hidekey (gate 4's G4-1: the keyboard's OWN
+# hide key ends the edit as Dismiss does, an empty new row pruned), return (informational: the soft keyboard's
 # Return), probes (P1–P6, informational: design-p12 §8.3), and hard LAST (`hwkb:on`; HID keys allowed
 # from here: a hardware keyboard's bar never resizes the page, and the shell clears one that docks —
 # since C9 a synthetic one, `kb-bar`, as the simulator's hardware keyboard docks nothing).
@@ -102,7 +103,7 @@ set -euo pipefail
 
 # The groups (design-p12 §8.2), in run order. `return` and `probes` are record-only; `soft-probe`
 # never gates (its INCONCLUSIVE makes the run's).
-ALL_GROUPS=(launch soft-probe avoid-frame avoid-caret toolbar undo select textsel return probes hard)
+ALL_GROUPS=(launch soft-probe avoid-frame avoid-caret toolbar undo select textsel hidekey return probes hard)
 RECORD_GROUPS=(return probes)
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -700,7 +701,7 @@ g_launch() {
     xcrun simctl launch --terminate-running-process "$U" "$BUNDLE" >/dev/null
   until_ok 90 "the spike harness logs its session" "python3 '$H' first-since '$(jl)' 0 session"
   until_ok 30 "a DEBUG build: the [pf-shell] main menu configured line" "grep -q '\[pf-shell\] main menu configured' '$LOG'"
-  until_ok 30 "the command channel is installed" "grep -q '\[pf-kb\] spike notify: 27 commands' '$LOG'"
+  until_ok 30 "the command channel is installed" "grep -q '\[pf-kb\] spike notify: 29 commands' '$LOG'"
   # Review R3: a window MOVED with the keyboard up changes no bounds (no Resized), so the keyboard is
   # judged again from a KVO observer on the window scene's effectiveGeometry, registered at the page
   # load. Its read-back (C1's build, M12.0's, has none: recorded there).
@@ -1314,6 +1315,100 @@ g_textsel() {
   until_ok 5 "the toolbar's Bold covers the shifted word in the store" "[ \"\$(bold_of '$id37' | tr -d ' ')\" = \"[\$(echo '$s1' | jq '.start'),\$(echo '$s1' | jq '.end - .start')]\" ]"
 }
 
+# hidekey — gate 4's G4-1: the soft keyboard's OWN hide key (the iPad keyboard's bottom-right key).
+# iPadOS puts the keyboard down and leaves the field focused (Ryan's iPad, t 1402727), so the page
+# ends the edit itself, as the toolbar's Dismiss does — a blur after `HIDE_END_GRACE_MS`, so the
+# defocus prune removes an abandoned EMPTY row — but only when the payload says NO hardware keyboard
+# is connected (GameController's reading: the trace's `gc=`, the `kb` record's `hw`), so the folio
+# attached mid-edit (the same hides) never ends one. The simulator's GameController reports a
+# keyboard ALWAYS, in soft mode too (measured here: `gc=1` with a soft keyboard up and UIKit's own
+# mode 0), so the group runs the hide key twice: (1) with the reading forced to "none" (the debug
+# harness's `kb-gc-none`, given back on every way out) — a `kb-end` record `ended`, nothing focused,
+# the empty row gone from the store (on a build without G4-1 the editor stays and the row stays:
+# FAIL); (2) with the simulator's own reading, a keyboard — nothing armed, the edit left as iPadOS
+# left it (the folio's rule, under a REAL hide). Each time: the last row focused by a finger at the
+# END of its text, the soft keyboard's Return (a new EMPTY row, its caret in it), then a finger on
+# the hide key, aimed inside the keyboard's own frame (the trace's `raw=`).
+HIDE_KEY_X=0.955
+HIDE_KEY_Y=0.88
+# hidekey_once LABEL [SHOT] — one pass (SHOT: a screenshot with the keyboard up, before the hide key); leaves HK_LINE (the focus's trace), HK_HIDDEN (the hide's kb record),
+# HK_END (the kb-end record, or empty), HK_BEFORE / HK_MID / HK_AFTER (nodes) and HK_E0 / HK_E1 / HK_E2
+# (empty rows), and the dump after the grace in $BASE/settle.json.
+hidekey_once() {
+  local label=$1 n l sw sh x y id r i
+  stage stage-bottom
+  dump
+  l=$(log_count)
+  id=$(node_id p12-39); [ -n "$id" ] || inconclusive "$label: p12-39 was not staged"
+  r=$(text_rect "$id"); [ -n "$r" ] || inconclusive "$label: p12-39 is not on screen"
+  n=$(jl_count)
+  tap_at "$(echo "$r" | jq '.x + .w - 2')" "$(echo "$r" | jq '.y + .h / 2')" ".node-row[data-node-id] .node-text-wrap" "$id"
+  if kb_wait "$n" any 3 soft; then settle_wait "$n" || true; fi
+  soft_up || inconclusive "$label: no soft keyboard after a finger tap at the end of p12-39's text"
+  HK_LINE=$(kb_line "$l" any) || inconclusive "$label: no keyboard trace for the focus"
+  record "$label: the focus's trace $(echo "$HK_LINE" | jq -c '{phase, h, soft, hw, gc, raw, screen}'); its kb record $(python3 "$H" last-since "$(jl)" 0 kb | jq -c '{phase, soft, hw, uikitHw, since}')"
+  sw=$(echo "$HK_LINE" | jq -r '.screen | split(",")[0]'); sh=$(echo "$HK_LINE" | jq -r '.screen | split(",")[1]')
+  HK_BEFORE=$(sq 'select count(*) from nodes'); HK_E0=$(sq "select count(*) from nodes where text = ''")
+  x=$(echo "$HK_LINE" | jq '(.raw | split(",") | map(tonumber)) as $r | $r[0] + $r[2] * 0.93')
+  y=$(echo "$HK_LINE" | jq '(.raw | split(",") | map(tonumber)) as $r | $r[1] + $r[3] * 0.5')
+  sk "tap:$(python3 "$H" screen-point "$x" "$y" "$sw" "$sh")" >/dev/null
+  sleep 1.5
+  HK_MID=$(sq 'select count(*) from nodes'); HK_E1=$(sq "select count(*) from nodes where text = ''")
+  dump
+  { [ "$HK_MID" = $((HK_BEFORE + 1)) ] && [ "$HK_E1" = $((HK_E0 + 1)) ] && [ "$(sj .active)" = editor ] && soft_up; } || inconclusive "$label: the soft keyboard's Return made no new EMPTY row with the caret in it (nodes $HK_BEFORE → $HK_MID, empty rows $HK_E0 → $HK_E1, active $(sj .active))"
+  [ -n "${2:-}" ] && shot "$2"
+  # The hide key, a finger inside the keyboard's own frame.
+  x=$(echo "$HK_LINE" | jq --argjson f "$HIDE_KEY_X" '(.raw | split(",") | map(tonumber)) as $r | $r[0] + $r[2] * $f')
+  y=$(echo "$HK_LINE" | jq --argjson f "$HIDE_KEY_Y" '(.raw | split(",") | map(tonumber)) as $r | $r[1] + $r[3] * $f')
+  n=$(jl_count); l=$(log_count)
+  sk "tap:$(python3 "$H" screen-point "$x" "$y" "$sw" "$sh")" >/dev/null
+  kb_wait "$n" hide 3 || inconclusive "$label: a finger on the keyboard's hide key at screen ($x, $y) put no keyboard down (missed?)"
+  HK_HIDDEN=$(python3 "$H" kb-since "$(jl)" "$n" hide)
+  HK_END=""
+  for i in $(seq 1 15); do
+    HK_END=$(python3 "$H" first-since "$(jl)" "$n" kb-end 2>/dev/null) && break
+    HK_END=""
+    sleep 0.2
+  done
+  sleep 0.5
+  dump
+  HK_AFTER=$(sq 'select count(*) from nodes'); HK_E2=$(sq "select count(*) from nodes where text = ''")
+  record "$label: the hide's kb record $(echo "$HK_HIDDEN" | jq -c '{phase, hw, uikitHw, local, since}'), its traces $(python3 "$H" kb-lines "$LOG" "$l" | jq -c 'map({phase, notif, gc, hw})'); kb-end ${HK_END:-none within 3 s}; then active $(sj .active), focus $(sj .focusId); nodes $HK_BEFORE → $HK_MID → $HK_AFTER, empty rows $HK_E0 → $HK_E1 → $HK_E2"
+}
+# gc_override none|real — the harness's kb-gc-none / kb-gc-real, confirmed by its trace line.
+gc_override() {
+  local l i; l=$(log_count)
+  nf "kb-gc-$1"
+  for i in $(seq 1 15); do
+    tail -n +"$((l + 1))" "$LOG" | grep -q "\[pf-kb\] gc override $1" && return 0
+    sleep 0.2
+  done
+  return 1
+}
+g_hidekey() {
+  # (1) The reading forced to "none": the hide key ends the edit. Given back on every way out.
+  trap 'gc_override real >/dev/null 2>&1 || true' EXIT
+  gc_override none || inconclusive "kb-gc-none: no [pf-kb] gc override none line (an older build?)"
+  hidekey_once "hidekey (no hardware keyboard)" 09-hidekey-keyboard
+  expect "a soft keyboard whose payload reads NO hardware keyboard (gc=0, the kb record's hw false)" "echo '$HK_LINE' | jq -e '.soft == 1 and .gc == 0' && echo '$HK_HIDDEN' | jq -e '.hw == false'"
+  expect "the keyboard's own hide key with no hardware keyboard ends the edit: a kb-end record 'ended' after the grace (${HK_END:-none})" "[ -n '$HK_END' ] && echo '$HK_END' | jq -e '.verdict == \"ended\" and .waited >= 590'"
+  expect "…nothing focused after it (active $(sj .active), focus $(sj .focusId)), as the toolbar's Dismiss leaves it" "[ \"\$(sj .active)\" = body ] && [ \"\$(sj .focusId)\" = null ]"
+  expect "…and the abandoned EMPTY row Return made is pruned from the store (nodes $HK_BEFORE → $HK_MID → $HK_AFTER, empty rows $HK_E0 → $HK_E1 → $HK_E2)" "[ '$HK_AFTER' = '$HK_BEFORE' ] && [ '$HK_E2' = '$HK_E0' ]"
+  shot 09-hidekey-ended
+  gc_override real || inconclusive "kb-gc-real: no [pf-kb] gc override real line"
+  trap - EXIT
+  # (2) The simulator's own reading — a keyboard, as GameController reports in soft mode here: the
+  # same hide key arms nothing, and the edit is left as iPadOS left it (the folio's rule).
+  hidekey_once "hidekey (the simulator's reading)"
+  record "hidekey: the simulator's GameController in SOFT mode: gc=$(echo "$HK_LINE" | jq -r .gc), UIKit's own mode $(echo "$HK_HIDDEN" | jq -c .uikitHw)"
+  expect "with a hardware keyboard reported (gc=$(echo "$HK_LINE" | jq -r .gc)), the hide key arms nothing (no kb-end: ${HK_END:-none})" "echo '$HK_HIDDEN' | jq -e '.hw == true' && [ -z '$HK_END' ]"
+  if [ "$(sj .active)" = editor ]; then
+    expect "…and the edit is iPadOS's to keep: the empty row still there, its editor focused (nodes $HK_MID → $HK_AFTER)" "[ '$HK_AFTER' = '$HK_MID' ] && [ \"\$(sj .focusId)\" != null ]"
+  else
+    record "hidekey: the simulator's hide key itself left nothing focused here (active $(sj .active)) — not the device's behaviour (Ryan's iPad kept the editor)"
+  fi
+}
+
 # return (informational, design-p12 §8.2 step 9; P5): the soft keyboard's Return key, aimed from the
 # trace's raw frame (its right edge, the middle row: iPadOS's Return), with the last row focused →
 # whether a keydown Enter arrived or only an `insertParagraph`, and whether a row was created.
@@ -1466,6 +1561,13 @@ g_hard() {
   if soft_up; then kb_wait "$n" hide 2 || true; fi
   record "priming (hwkb:on and a HID key typed into p12-39): the keyboard events after the key $(python3 "$H" events "$(jl)" "$n" | jq -c 'map({phase, soft})')"
   soft_up && inconclusive "the simulator would not leave soft-keyboard mode (hwkb:on and a HID key typed into a focused row: a soft keyboard is still up)"
+  # Gate 4's G4-1, the simulator's stand-in for the folio attached mid-edit: the soft keyboard went
+  # down because a hardware keyboard typed into the row being edited. Recorded: what GameController
+  # read at that hide (the kb records' `hw`, a debug build's `uikitHw`, the traces' `gc=`), and
+  # whether the page armed and how it ended (`kb-end`) — after the grace has run out.
+  sleep 1
+  dump
+  record "G4-1, the switch to a hardware keyboard mid-edit: kb records $(python3 "$H" all-since "$(jl)" "$n" kb | jq -c 'map({phase, soft, hw, uikitHw, since})'), kb-end $(python3 "$H" all-since "$(jl)" "$n" kb-end | jq -c .), gc lines $(grep -c '\[pf-kb\] gc ' "$LOG" || true), the focus after the grace: active $(sj .active), focus $(sj .focusId)"
   blur_all
   stage stage-bottom
   dump; ih0=$(sj .ih)
@@ -1604,6 +1706,7 @@ body() {
         run_group undo g_undo
         run_group select g_select
         run_group textsel g_textsel
+        run_group hidekey g_hidekey
         run_group return g_return
         run_group probes g_probes
         run_group hard g_hard

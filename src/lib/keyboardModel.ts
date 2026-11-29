@@ -6,7 +6,8 @@
  * from key events. `docked` is judged natively against the SCREEN (the end frame touches its bottom
  * and covers ≥ 95 % of its width), `height` is the end frame's height on screen, `overlap` how much
  * of the window's container it covers (which only sizes the resize), `local` false when the keyboard
- * belongs to another app in multitasking. */
+ * belongs to another app in multitasking, `hardware` whether a hardware keyboard is connected (gate
+ * 4's G4-1: GameController's reading, `null` when it could not be asked). */
 
 /** The soft keyboard's floor, in page px: a docked frame shorter than this is a hardware keyboard's
  * bar (`keyboard_model::SOFT_KEYBOARD_MIN_PX`; cargo pins this line). */
@@ -28,14 +29,30 @@ export interface KeyboardPayload {
   docked: boolean;
   /** False when the keyboard belongs to another app (multitasking). */
   local: boolean;
+  /** Whether a HARDWARE keyboard is connected (gate 4's G4-1), as GameController has it when the
+   * payload is built (`keyboard_model::hardware_keyboard`); `null` — or absent, from a build before
+   * it — when it could not be asked. What tells the soft keyboard's own hide key (`false`: the page
+   * ends the edit, `state/keyboard.ts`) from the folio attached mid-edit (`true`: the edit goes on).
+   * Only `false` is ever acted on. */
+  hardware?: boolean | null;
+  /** Milliseconds since the previous payload, measured natively (gate 4's G4-1; `null` for the
+   * first, absent from a build before it): the soft keyboard's own hide key posts its hide ALONE,
+   * iPadOS's own hides (a Stage Manager window dragged with the keyboard up, the folio attached)
+   * straight after a frame change of the same transaction. */
+  since?: number | null;
   /** A process-wide counter: a payload that is not newer than the last is dropped. */
   seq: number;
+  /** A DEBUG build's UIKit hardware-keyboard mode (private, `+[UIKeyboard isInHardwareKeyboardMode]`)
+   * beside `hardware`, for the recorder; never read by the product, absent in a release build. */
+  uikitHw?: boolean;
 }
 
 const PHASES: readonly string[] = ["show", "change", "hide"];
 
 /** The payload's shape, guarded: a phase of the three, finite numbers for overlap, height and
- * duration, integers for curve and seq, booleans for docked and local. */
+ * duration, integers for curve and seq, booleans for docked and local; `hardware` a boolean, null or
+ * absent (a build before G4-1), `since` a finite number ≥ 0, null or absent, `uikitHw` a boolean or
+ * absent. */
 export function isKeyboardPayload(x: unknown): x is KeyboardPayload {
   if (typeof x !== "object" || x === null) return false;
   const p = x as Record<string, unknown>;
@@ -49,9 +66,24 @@ export function isKeyboardPayload(x: unknown): x is KeyboardPayload {
     Number.isInteger(p.curve) &&
     Number.isInteger(p.seq) &&
     typeof p.docked === "boolean" &&
-    typeof p.local === "boolean"
+    typeof p.local === "boolean" &&
+    (p.hardware === undefined || p.hardware === null || typeof p.hardware === "boolean") &&
+    (p.since === undefined || p.since === null || (typeof p.since === "number" && Number.isFinite(p.since) && p.since >= 0)) &&
+    (p.uikitHw === undefined || typeof p.uikitHw === "boolean")
   );
 }
+
+/** The window event with which an armed hide of the soft keyboard ends (gate 4's G4-1,
+ * `state/keyboard.ts` `installKeyboard`; the spike recorder writes it as a `kb-end` record):
+ * `{seq, verdict, waited, hasFocus}` — the arming hide's `seq`, how it ended, the ms since it
+ * armed, and `document.hasFocus()` then (a reading for the device re-check, never a condition). */
+export const HIDE_END_EVENT = "pf:kb-hide-end";
+
+/** How an armed hide ended: `ended` (the field blurred, as the toolbar's Dismiss does), `keyboard`
+ * (a keyboard came back), `hardware` (a hardware keyboard connected, or GameController could not
+ * say), `touched` (a finger touched the page: what it does decides), `moved` (focus left the field,
+ * or the field the document), `hidden` (the page was hidden meanwhile). */
+export type HideEndVerdict = "ended" | "keyboard" | "hardware" | "touched" | "moved" | "hidden";
 
 /** A SOFT keyboard: docked and at least `SOFT_KEYBOARD_MIN_PX` tall (a hardware keyboard's bar is
  * docked and shorter; a floating or split keyboard is not docked). */
