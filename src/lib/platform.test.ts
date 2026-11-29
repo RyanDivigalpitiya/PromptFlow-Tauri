@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   caps,
   dockFor,
@@ -108,7 +108,9 @@ describe("outside a page (no stamp)", () => {
         caps.keyboardToolbar ||
         caps.visibleUndo ||
         caps.touchSelection ||
-        caps.carrySelection,
+        caps.carrySelection ||
+        caps.topbarFitsWindow ||
+        caps.undoAtEveryWidth,
     ).toBe(false);
     expect(fingerMode()).toBe(false);
     expect(stampedBy(1)).toBe(false);
@@ -119,6 +121,33 @@ describe("outside a page (no stamp)", () => {
 });
 
 /** Finger mode (Phase 11.1, D11.6): the seed, the clear rule and the finger book, pure. */
+/** Phase 13's answers per idiom: `caps` is read once from the page's stamps at module load, so each
+ * row loads a FRESH copy of the module under a stand-in `document` carrying that row's stamps. */
+describe("which idiom answers what (Phase 13)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+  const capsUnder = async (dataset: Record<string, string>) => {
+    vi.resetModules();
+    vi.stubGlobal("document", { documentElement: { dataset } });
+    return (await import("./platform")).caps;
+  };
+  const PHASE13 = ["topbarFitsWindow", "undoAtEveryWidth"] as const;
+  const table: [string, Record<string, string>, Record<(typeof PHASE13)[number], boolean>][] = [
+    ["the desktop (no stamp)", {}, { topbarFitsWindow: false, undoAtEveryWidth: false }],
+    ["an iPad", { platform: "mobile", idiom: "pad" }, { topbarFitsWindow: true, undoAtEveryWidth: false }],
+    ["mobile with no idiom (an iPad)", { platform: "mobile" }, { topbarFitsWindow: true, undoAtEveryWidth: false }],
+    ["an iPhone", { platform: "mobile", idiom: "phone" }, { topbarFitsWindow: true, undoAtEveryWidth: true }],
+  ];
+  for (const [name, dataset, want] of table) {
+    it(`${name}: ${PHASE13.map((k) => `${k} ${want[k]}`).join(", ")}`, async () => {
+      const c = await capsUnder(dataset);
+      expect(Object.fromEntries(PHASE13.map((k) => [k, c[k]]))).toEqual(want);
+    });
+  }
+});
+
 describe("finger mode's rules", () => {
   it("seeds from (any-hover: none) alone", () => {
     expect(fingerSeed({ anyHoverNone: true })).toBe(true);

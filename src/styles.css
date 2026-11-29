@@ -2899,15 +2899,7 @@ body {
   color: var(--text-dim);
 }
 
-/* Below 420 CSS px of window width the strip has no room for them: Phase 2's strip does not wrap
-   (`.topbar-left` / `.topbar-right` are `flex: none`), and with the window controls measured a
-   drilled 375 px strip would need 394 px with the two. The keyboard toolbar, the menu bar and ⌘Z
-   still undo there. */
-@media (max-width: 419.98px) {
-  :root[data-platform="mobile"] .topbar-right .bar-btn[data-undo] {
-    display: none;
-  }
-}
+/* Where Undo / Redo show is decided in TopBar's render now (`undoInTopbar`, lib/chromeFit.ts; Phase 13, D13.3). */
 
 /* ---------- The in-app confirm (mobile Phase 2: AskHost.tsx) ----------
    Built on the SPARC Design System's Modal (components/modal/Modal.css); these are the

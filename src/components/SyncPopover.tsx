@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
+import { syncPopoverScale } from "../lib/chromeFit";
 import { count } from "../lib/counts";
 import { isPhantomPress } from "../lib/platform";
 import { popoverModel } from "../lib/syncPopover";
@@ -37,7 +38,12 @@ const REFRESH_MS = 2000;
  *
  * "Send the deletions" takes TWO taps on a touch screen (attack-security m16; `SendDeletions`,
  * shared with Settings ▸ Sync): a delete that size is not undone by the hub, and a
- * confirmation covers the device for ten minutes. */
+ * confirmation covers the device for ten minutes.
+ *
+ * Its own width fit (Phase 13, D13.4): the TopBar's scale is capped again so the panel (300px at
+ * scale 1) is never wider than the window less the placement's 8px a side (`syncPopoverScale`) —
+ * at the font's cap on a phone it was 540px wide, Sync Now and Settings off-screen. The width is
+ * read at render; the popover closes on a resize, so a stale width never stays. */
 export function SyncPopover({
   anchor,
   phase,
@@ -54,7 +60,8 @@ export function SyncPopover({
   const { syncNow } = useSync.getState();
   const [box, setBox] = useState<PopoverBox | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  const panelW = Math.round(300 * scale);
+  const fit = syncPopoverScale(scale, window.innerWidth);
+  const panelW = Math.round(300 * fit);
 
   // Placement — on OPEN only (never on closing: a panel on its way out has finished moving).
   useLayoutEffect(() => {
@@ -150,7 +157,7 @@ export function SyncPopover({
         top: box.top,
         bottom: box.bottom,
         width: panelW,
-        fontSize: 13 * scale,
+        fontSize: 13 * fit,
         pointerEvents: closing ? "none" : undefined,
       }}
     >

@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { api } from "./api";
 import { caps } from "./platform";
 import type { ChromeInsets } from "./types";
@@ -28,6 +29,13 @@ import type { ChromeInsets } from "./types";
  *   (attack-p2-1 m2). `visibleViewport()` answers it for placement in JS (the in-app menus),
  *   and `--pf-vv-top` / `--pf-vv-h` carry it for CSS (the ask's scrim), kept by the same
  *   reads.
+ * - **The window's size, settled** (Phase 13, D13.2). The same re-reads also publish
+ *   `{w: innerWidth, h: innerHeight}` to a store (`subscribeWindowSize` / `windowSizeNow`) whenever
+ *   either changed, and `useWindowWidth` reads it — the TopBar's fit, the ask's and the template
+ *   sheet's. Never a raw `resize` on its own: iOS can fire one mid-change with a width the page then
+ *   leaves with no event after it (V0), and a cap read from it would stick at the passing width.
+ *   `useChromeLeft` is the last `--pf-wc-left` answer in px, published beside the CSS property.
+ *   Both hooks, asked with `false` (the desktop), subscribe to nothing and answer 0.
  * - **A press on the bare strip keeps the caret.** On the desktop tauri's drag.js claims a
  *   press on `data-tauri-drag-region` (it prevents the mousedown's default, which is what
  *   keeps the editor focused, then drags the window). Mobile has no window to drag and no
@@ -58,12 +66,81 @@ export function keepCaretOnBarPress(e: { button: number; target: unknown; preven
   if (barPressKeepsCaret(e)) e.preventDefault();
 }
 
-/** `--pf-wc-left` for a measurement: whole page px, never negative, and 0 for an answer
- * that is not one. Pure. */
-export function wcLeftCss(insets: Partial<ChromeInsets> | null | undefined): string {
+/** The window controls' footprint for a measurement: whole page px, never negative, and 0 for an
+ * answer that is not one. Pure. */
+export function wcLeftPx(insets: Partial<ChromeInsets> | null | undefined): number {
   const left = insets?.left;
-  const px = typeof left === "number" && Number.isFinite(left) && left > 0 ? Math.round(left) : 0;
-  return `${px}px`;
+  return typeof left === "number" && Number.isFinite(left) && left > 0 ? Math.round(left) : 0;
+}
+
+/** `--pf-wc-left` for a measurement (`wcLeftPx` in px). Pure. */
+export function wcLeftCss(insets: Partial<ChromeInsets> | null | undefined): string {
+  return `${wcLeftPx(insets)}px`;
+}
+
+/** The window's size as `installWindowChrome`'s settled re-reads last saw it (mobile only). */
+export interface WindowSize {
+  w: number;
+  h: number;
+}
+
+let size: WindowSize | null = null;
+const sizeSubs = new Set<() => void>();
+
+/** Publish the window's size when either side changed — from `keepHeight`'s reads only: at the
+ * event, a frame after it and once it has rested, never a raw `resize` alone (V0). */
+function publishSize(w: number, h: number): void {
+  if (size !== null && size.w === w && size.h === h) return;
+  size = { w, h };
+  for (const cb of [...sizeSubs]) cb();
+}
+
+/** Call `cb` whenever the published size changes. Returns the unsubscribe. */
+export function subscribeWindowSize(cb: () => void): () => void {
+  sizeSubs.add(cb);
+  return () => {
+    sizeSubs.delete(cb);
+  };
+}
+
+/** The last published size: null until `installWindowChrome`'s first read, and always on the
+ * desktop (which installs no reads). */
+export function windowSizeNow(): WindowSize | null {
+  return size;
+}
+
+let chromeLeft = 0;
+const chromeLeftSubs = new Set<() => void>();
+
+function publishChromeLeft(px: number): void {
+  if (px === chromeLeft) return;
+  chromeLeft = px;
+  for (const cb of [...chromeLeftSubs]) cb();
+}
+
+function subscribeChromeLeft(cb: () => void): () => void {
+  chromeLeftSubs.add(cb);
+  return () => {
+    chromeLeftSubs.delete(cb);
+  };
+}
+
+const subscribeNothing = (): (() => void) => () => {};
+const answerZero = (): number => 0;
+// Before the first publish (a page whose chrome is not installed yet) the window's own width.
+const widthNow = (): number => size?.w ?? (typeof window !== "undefined" ? window.innerWidth : 0);
+const chromeLeftNow = (): number => chromeLeft;
+
+/** The window's settled width, re-rendering when it changes — where `enabled` (a `caps` answer).
+ * With `enabled` false it subscribes to nothing and answers 0, so the desktop registers nothing. */
+export function useWindowWidth(enabled: boolean): number {
+  return useSyncExternalStore(enabled ? subscribeWindowSize : subscribeNothing, enabled ? widthNow : answerZero);
+}
+
+/** The last `--pf-wc-left` answer in px (0 until measured), re-rendering when it changes — where
+ * `enabled`; with `enabled` false it subscribes to nothing and answers 0. */
+export function useChromeLeft(enabled: boolean): number {
+  return useSyncExternalStore(enabled ? subscribeChromeLeft : subscribeNothing, enabled ? chromeLeftNow : answerZero);
 }
 
 let installed = false;
@@ -118,6 +195,7 @@ export function installWindowChrome(): void {
       const v = visibleViewport();
       set("--pf-vv-top", `${Math.round(v.top)}px`);
       set("--pf-vv-h", viewportHeightCss(v.height));
+      publishSize(window.innerWidth, window.innerHeight);
     };
     keepHeight();
     // Read again a frame after the resize and once it has rested (V0): a resize can report
@@ -147,7 +225,9 @@ export function installWindowChrome(): void {
       .windowChromeInsets()
       .then((insets) => {
         // A later question answers for a later window size.
-        if (mine === asked) root.style.setProperty("--pf-wc-left", wcLeftCss(insets));
+        if (mine !== asked) return;
+        root.style.setProperty("--pf-wc-left", wcLeftCss(insets));
+        publishChromeLeft(wcLeftPx(insets));
       })
       .catch((e: unknown) => console.warn(`window controls not measured: ${String(e)}`));
   };
@@ -160,4 +240,10 @@ export function installWindowChrome(): void {
       measure();
     }, RESIZE_SETTLE_MS);
   });
+}
+
+// Module-level state (the size store, the controls' answer, the install flag) must never be split
+// across HMR generations — decline hot updates.
+if (import.meta.hot) {
+  import.meta.hot.accept(() => import.meta.hot?.invalidate());
 }

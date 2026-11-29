@@ -123,7 +123,8 @@ export const caps: Readonly<{
   keyboardToolbar: boolean;
   /** Undo and Redo in the TopBar (Phase 12.5, D12.8): two drawn buttons first in its right group,
    * `aria-disabled` from the store's history, refused behind a question or the template sheet as
-   * the iPad menu bar's Undo is, and hidden below 420 CSS px of window width. */
+   * the iPad menu bar's Undo is, and not rendered below 420 CSS px of window width unless
+   * `undoAtEveryWidth` (the phone) — `undoInTopbar`, decided in TopBar's render (Phase 13, D13.3). */
   visibleUndo: boolean;
   /** Touch multi-select (Phase 12.3, D12.9): the row menu's "Select" enters a mode
    * (`state/touchSelect.ts`) in which a finger tap on a row extends the selection (the touch arena's
@@ -136,6 +137,16 @@ export const caps: Readonly<{
    * the runs' one diff) and restored in its own direction, where the desktop collapses it to a
    * caret at its old start. */
   carrySelection: boolean;
+  /** The TopBar and its sync popover are capped by the window's width (Phase 13, D13.2, D13.4):
+   * `topbarFitScale` over the buttons the strip renders and its left inset, and `syncPopoverScale`,
+   * so at a large font the strip's buttons shrink just enough that the gear stays on screen. Mobile,
+   * not phone: an iPad window in Slide Over or a narrow split is as narrow as a phone. The Mac keeps
+   * the font's own scale (its traffic lights fix the strip's midline). */
+  topbarFitsWindow: boolean;
+  /** The TopBar's Undo / Redo show at every window width (Phase 13, D13.3; `undoInTopbar`): on a
+   * phone they are the only VISIBLE undo while nothing is being edited. The iPad keeps Phase 12's
+   * 420 px rule. */
+  undoAtEveryWidth: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -167,6 +178,8 @@ export const caps: Readonly<{
   visibleUndo: mobile,
   touchSelection: mobile,
   carrySelection: mobile,
+  topbarFitsWindow: mobile,
+  undoAtEveryWidth: idiom === "phone",
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

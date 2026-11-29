@@ -1,9 +1,10 @@
 import { useMemo, useRef, useSyncExternalStore } from "react";
 import { api } from "../lib/api";
+import { topbarFitScale, undoInTopbar } from "../lib/chromeFit";
 import { OutlineLayout } from "../lib/layout";
 import { caps } from "../lib/platform";
-import { indicatorView } from "../lib/syncIndicator";
-import { keepCaretOnBarPress } from "../lib/windowChrome";
+import { indicatorView, type IndicatorView } from "../lib/syncIndicator";
+import { keepCaretOnBarPress, useChromeLeft, useWindowWidth } from "../lib/windowChrome";
 import { usePopoverPhase } from "./popover/PopoverTail";
 import { SyncPopover } from "./SyncPopover";
 import { askOpen } from "../state/ask";
@@ -23,7 +24,9 @@ import {
 
 /** Toolbar icons ride ⌘+/⌘− but CAPPED so the buttons never outgrow the fixed
  * 44px strip — the traffic lights can't move at runtime, so the row's midline
- * (and therefore the strip height) must stay put for them to stay aligned. */
+ * (and therefore the strip height) must stay put for them to stay aligned. On mobile the
+ * TopBar caps it again by the window's width (`topbarFitScale`, Phase 13, D13.2); Phase 12's
+ * keyboard and selection bars keep this one. */
 export function topbarScale(fontSize: number): number {
   return Math.min(Math.max(OutlineLayout.scale(fontSize), 1), 1.8);
 }
@@ -43,11 +46,10 @@ function DrillTitle({ id }: { id: string }) {
  * debounce would train the eye to ignore this corner, the wrong reflex for the one state
  * that matters. On mobile (D8.16) it is always there once the phase is known — the only way
  * to Sync Now and to "last synced" — as a quiet cloud, red only for trouble, and a tap opens
- * the sync popover. */
-function SyncIndicator({ scale }: { scale: number }) {
-  const status = useSync((s) => s.status);
-  const phase = useSync((s) => s.phase);
-  const view = indicatorView(phase, status, caps.syncPopover);
+ * the sync popover. What it shows (`view`) is decided ONCE, by the TopBar, which also counts the
+ * indicator among the strip's buttons only while it renders (Phase 13's fit).
+ */
+function SyncIndicator({ scale, view, conflicts }: { scale: number; view: IndicatorView; conflicts: number }) {
   const anchor = useRef<HTMLButtonElement>(null);
   const pop = usePopoverPhase();
   if (!view.show) return null;
@@ -66,7 +68,7 @@ function SyncIndicator({ scale }: { scale: number }) {
             else pop.show();
             return;
           }
-          useSettings.getState().openSettings(true, status.conflicts > 0 ? "sync-conflicts" : undefined);
+          useSettings.getState().openSettings(true, conflicts > 0 ? "sync-conflicts" : undefined);
         }}
         title={view.title}
         aria-label={view.label}
@@ -194,8 +196,9 @@ function GearGlyph({ size }: { size: number }) {
  * soft keyboard. It goes to the store exactly as the iPad menu bar's Edit ▸ Undo does (App's
  * `onMenuUndoRedo`): refused while a question or the template sheet is up, so it never changes the
  * outline behind a modal. `data-keeps-selection`: a press on it does not end a touch selection, as
- * the Mac's ⌘Z keeps one (Phase 12.3). Hidden below 420 CSS px of window width (styles.css), where
- * the strip has no room; the keyboard toolbar, the menu bar and ⌘Z still undo there. */
+ * the Mac's ⌘Z keeps one (Phase 12.3). Rendered only where `undoInTopbar` says (Phase 13, D13.3):
+ * on the iPad from 420 CSS px of window width (below it the keyboard toolbar, the menu bar and ⌘Z
+ * still undo), and on the phone at every width — its only visible undo while nothing is edited. */
 function UndoRedo({ ts }: { ts: number }) {
   useSyncExternalStore(subscribeUndo, undoVersionNow);
   const { canUndo, canRedo } = mirror.undoState();
@@ -242,7 +245,14 @@ function UndoRedo({ ts }: { ts: number }) {
  * drag region, a press on the bare strip keeps the caret (`keepCaretOnBarPress`, standing in
  * for what drag.js's mousedown does on the desktop), and the left inset clears the iPadOS
  * window controls by measurement (`lib/windowChrome.ts`, styles.css). The focus button
- * there draws the dock the pane is in — the window's width decides it (`caps.dockByWidth`). */
+ * there draws the dock the pane is in — the window's width decides it (`caps.dockByWidth`).
+ *
+ * On mobile its scale is also capped by the window (`caps.topbarFitsWindow`, Phase 13, D13.2):
+ * `topbarFitScale` over the buttons it renders — `n`, each counted from the SAME condition its JSX
+ * renders it under — and its left inset, so at a large font the buttons shrink just enough that the
+ * gear stays on screen, the title giving way first. The strip carries `data-fit-n={n}` there, so qa
+ * can hold the count to the buttons rendered; on the Mac no attribute is set and the scale is the
+ * font's own. */
 export function TopBar() {
   const drill = useWindowState((s) => s.drill);
   const canBack = useWindowState((s) => s.back.length > 0);
@@ -265,8 +275,26 @@ export function TopBar() {
     s().toggleFocusPane();
   };
   const fontSize = useWindowState((s) => s.fontSize);
-  const ts = topbarScale(fontSize);
   const s = useWindowState.getState;
+  // Phase 13 (D13.2, D13.3): the settled window width and the window controls' inset (both 0 on the
+  // Mac, which subscribes to nothing), whether Undo / Redo render, and the sync indicator's view —
+  // decided once here, so the fit counts exactly what renders.
+  const width = useWindowWidth(caps.topbarFitsWindow);
+  const wcLeft = useChromeLeft(caps.topbarFitsWindow);
+  const undo = caps.visibleUndo && undoInTopbar(width, caps.undoAtEveryWidth);
+  const syncStatus = useSync((st) => st.status);
+  const syncPhase = useSync((st) => st.phase);
+  const syncView = indicatorView(syncPhase, syncStatus, caps.syncPopover);
+  const n =
+    2 + // ‹ ›
+    (drill ? 1 : 0) + // ⌂
+    (undo ? 2 : 0) + // Undo, Redo
+    (FOCUS_DOCK_SWITCHER ? 2 : 1) + // the focus button (and the dock switcher)
+    1 + // hide-completed
+    1 + // Templates
+    (syncView.show ? 1 : 0) + // the sync indicator
+    1; // the gear
+  const ts = caps.topbarFitsWindow ? topbarFitScale(topbarScale(fontSize), width, n, Math.max(14, wcLeft)) : topbarScale(fontSize);
   // The desktop's pane is always the sidebar; mobile's docks by the window's width.
   const paneWord = caps.dockByWidth ? "pane" : "sidebar";
   // m8: whether the Templates menu is the one up (its trigger is this button).
@@ -279,6 +307,7 @@ export function TopBar() {
       data-tauri-drag-region={caps.windowDrag ? "deep" : undefined}
       onMouseDown={caps.windowDrag ? undefined : keepCaretOnBarPress}
       style={{ fontSize: 16 * ts }}
+      data-fit-n={caps.topbarFitsWindow ? n : undefined}
     >
       <div className="topbar-left">
         <button
@@ -326,7 +355,7 @@ export function TopBar() {
         {drill && <DrillTitle id={drill} />}
       </div>
       <div className="topbar-right">
-        {caps.visibleUndo && <UndoRedo ts={ts} />}
+        {undo && <UndoRedo ts={ts} />}
         {FOCUS_DOCK_SWITCHER ? (
           <>
             {/* The two-button form — show/hide, plus the dock switcher. Hidden in this app
@@ -404,7 +433,7 @@ export function TopBar() {
         >
           <TemplatesGlyph size={14 * ts} />
         </button>
-        <SyncIndicator scale={ts} />
+        <SyncIndicator scale={ts} view={syncView} conflicts={syncStatus.conflicts} />
         <button
           className="bar-btn"
           onClick={() => useSettings.getState().openSettings(true)}

@@ -13914,7 +13914,9 @@ const kbd = await (async () => {
 
   // U7: Phase 2's "no control leaves the window" (swLook) at 375 × 812 DRILLED and 320 UNDRILLED with
   // the window controls measured (72): Undo and Redo are not shown there (below 420 px) and nothing
-  // leaves the window; at 1024 they are shown, and nothing leaves it either.
+  // leaves the window; at 1024 they are shown, and nothing leaves it either. Since Phase 13's C3
+  // (design-p13 D13.3) the 420 px rule is decided in TopBar's render (`undoInTopbar`), so below 420 on
+  // the pad idiom the two are ABSENT (no element), no longer present with `display: none`.
   const narrowU = async (width, height, drilled) => {
     const pg = await shellPage(SNAPSHOT_P12, { width, height, init: WC });
     await pg.waitForTimeout(250);
@@ -13929,10 +13931,10 @@ const kbd = await (async () => {
     return look;
   };
   const u7 = { d375: await narrowU(375, 812, true), u320: await narrowU(320, 812, false), w1024: await narrowU(1024, 1366, true) };
-  log.u7 = Object.fromEntries(Object.entries(u7).map(([k, v]) => [k, { iw: v.iw, controls: v.controls.length, right: v.right, undo: v.undo.undo?.display, redo: v.undo.redo?.display }]));
+  log.u7 = Object.fromEntries(Object.entries(u7).map(([k, v]) => [k, { iw: v.iw, controls: v.controls.length, right: v.right, undo: v.undo.undo?.display ?? "absent", redo: v.undo.redo?.display ?? "absent" }]));
   const fits = (l) => l.bar.padLeft === "72px" && l.controls.length > 0 && l.controls.every((c) => swInside(c, l.iw)) && l.scrollW <= l.iw;
-  checks.push(["22d U7: 375 × 812 drilled, the window controls measured — Undo and Redo not shown (below 420 px), no control leaves the window", u7.d375.undo.undo?.display === "none" && u7.d375.undo.redo?.display === "none" && fits(u7.d375)]);
-  checks.push(["22d U7: 320 wide undrilled, likewise — Undo and Redo not shown, no control leaves the window", u7.u320.undo.undo?.display === "none" && u7.u320.undo.redo?.display === "none" && fits(u7.u320)]);
+  checks.push(["22d U7: 375 × 812 drilled, the window controls measured — Undo and Redo absent (below 420 px; not rendered since Phase 13 C3), no control leaves the window", u7.d375.undo.undo === null && u7.d375.undo.redo === null && fits(u7.d375)]);
+  checks.push(["22d U7: 320 wide undrilled, likewise — Undo and Redo absent, no control leaves the window", u7.u320.undo.undo === null && u7.u320.undo.redo === null && fits(u7.u320)]);
   checks.push(["22d U7: at 1024 (drilled) Undo and Redo are shown and no control leaves the window", u7.w1024.undo.undo?.display !== "none" && u7.w1024.undo.redo?.display !== "none" && u7.w1024.undo.undo?.w > 0 && fits(u7.w1024)]);
 
   // ---- 22e · touch multi-select (C7) -------------------------------------------------------------
@@ -15285,6 +15287,14 @@ const iphone = await (async () => {
       return id ?? null;
     });
   const topbarScale = (font) => Math.min(Math.max(font / 14, 1), 1.8);
+  /** The TopBar's cap by the window (design-p13 §4.1.1, D13.2), re-derived here from the spec's own
+   * constants — 1.625em buttons, 4 px inside a group, 8 px between the strip's three parts, 14 px on
+   * the right and max(14, the window controls) on the left — never read from the app. */
+  const qaTopbarFit = (font, w, n, wcLeft) => {
+    const s = topbarScale(font);
+    const avail = w - (Math.max(14, wcLeft) + 14 + 2 * 8 + 4 * Math.max(0, n - 2));
+    return avail > 0 ? Math.min(s, avail / (n * 1.625 * 16)) : s;
+  };
   /** A desktop page (section 16's shape) at a size. */
   const deskPage = async ({ w, h }, snapshot = TB_SNAPSHOT, init = () => {}) => {
     const pg = await b.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 2, colorScheme: "dark" });
@@ -15553,12 +15563,12 @@ const iphone = await (async () => {
   // an isMobile page — the phone between two portrait pages (the Air's → the SE's → the Air's) and the
   // pad idiom across a window resize (1024 → 600 → 1024 wide) — `--pf-vh` is the page's height and
   // the TopBar's computed font-size is the strip's own answer for that font and width, at fonts 14 and
-  // 40; on the pad an open ⋯ menu is closed by each resize (Phase 2's rule). At C2 the strip's answer
-  // is the font's own scale, `16 × topbarScale(font)`, with no `data-fit-n` (the fit is not built):
-  // C3 (D13.2) caps it by the window and replaces `i3Strip` with qa's own derivation of
-  // `topbarFitScale(topbarScale(font), innerWidth, data-fit-n, max(14, wcLeft))` — so M13.1 fails I3
-  // then — and C4 adds the phone's clause that an open template sheet still fills the page (D13.5).
-  const i3Strip = (font, _w, fitN) => (fitN === null ? 16 * topbarScale(font) : NaN);
+  // 40; on the pad an open ⋯ menu is closed by each resize (Phase 2's rule). The strip's answer is
+  // the window's cap on it (C3, D13.2): `16 × topbarFitScale(topbarScale(font), innerWidth, data-fit-n,
+  // max(14, wcLeft))`, derived here by `qaTopbarFit` from the spec's constants, never read from the
+  // app — so M13.1 fails I3 — and the strip must carry `data-fit-n` (a mobile page). C4 adds the
+  // phone's clause that an open template sheet still fills the page (D13.5).
+  const i3Strip = (font, w, fitN, wcLeft) => (fitN === null ? NaN : 16 * qaTopbarFit(font, w, fitN, wcLeft));
   const i3Settle = async (pg) => {
     await pg.waitForTimeout(150);
     await frames(pg);
@@ -15571,7 +15581,8 @@ const iphone = await (async () => {
         ih: innerHeight,
         vh: parseFloat(document.documentElement.style.getPropertyValue("--pf-vh")),
         fs: parseFloat(getComputedStyle(t).fontSize),
-        fitN: t.getAttribute("data-fit-n"),
+        fitN: t.getAttribute("data-fit-n") === null ? null : Number(t.getAttribute("data-fit-n")),
+        wcLeft: parseFloat(document.documentElement.style.getPropertyValue("--pf-wc-left")) || 0,
         menu: !!document.querySelector("[data-row-actions-menu]"),
       };
     });
@@ -15604,8 +15615,8 @@ const iphone = await (async () => {
     await pg.close();
   }
   log.i3 = i3;
-  const i3Ok = (x) => Math.abs(x.vh - x.ih) <= 1 && Math.abs(x.fs - i3Strip(x.font, x.iw, x.fitN)) <= 0.1;
-  checks.push([`24 I3: one settle after a resize on an isMobile page — the phone ${AIR.w}×${AIR.h} → ${SE.w}×${SE.h} → ${AIR.w}×${AIR.h}, the pad 1024 → 600 → 1024 wide, fonts 14 and 40 — --pf-vh is the page's height and the TopBar's font-size the strip's answer (C2: 16 × topbarScale(font), no fit yet)`, i3.length === 8 && i3.every((x) => x.iw === Number(x.to.split("x")[0]) && i3Ok(x))]);
+  const i3Ok = (x) => Math.abs(x.vh - x.ih) <= 1 && Math.abs(x.fs - i3Strip(x.font, x.iw, x.fitN, x.wcLeft)) <= 0.1;
+  checks.push([`24 I3: one settle after a resize on an isMobile page — the phone ${AIR.w}×${AIR.h} → ${SE.w}×${SE.h} → ${AIR.w}×${AIR.h}, the pad 1024 → 600 → 1024 wide, fonts 14 and 40 — --pf-vh is the page's height and the TopBar's font-size 16 × topbarFitScale(topbarScale(font), innerWidth, data-fit-n, max(14, wcLeft)) (±0.1 px)`, i3.length === 8 && i3.every((x) => x.iw === Number(x.to.split("x")[0]) && i3Ok(x))]);
   checks.push(["24 I3: on the pad an open ⋯ menu (asserted open before each resize) is closed by the resize (Phase 2's rule)", i3.filter((x) => x.page === "pad").length === 4 && i3.filter((x) => x.page === "pad").every((x) => x.opened && !x.menu)]);
 
   // I29 and I30 stage Phase 12's REAL bar with its own emulation (section 22's `kbShow`: the page
@@ -15702,6 +15713,143 @@ const iphone = await (async () => {
   }
   log.i30 = i30;
   checks.push([`24 I30: at ${AIR.w} px the keyboard bar's group row is wider than its box (${i30?.row?.sw} > ${i30?.row?.cw}) and Dismiss lies wholly inside the window`, !!i30?.row && i30.mode === "outline" && i30.iw === AIR.w && i30.row.sw > i30.row.cw && i30.inCell && !!i30.dismiss && i30.dismiss.left >= 0 && i30.dismiss.right <= i30.iw && i30.dismiss.top >= 0 && i30.dismiss.bottom <= i30.ih && i30.dismiss.w > 0]);
+
+  // ---- 24b · 13.1 (C3): the TopBar fits the window (D13.2), Undo / Redo at every phone width (D13.3),
+  // the sync popover's fit (D13.4), and the settled width they read (platform M3).
+  /** The strip as laid out: the window, the page's scroll width, the strip's font-size, `data-fit-n`,
+   * `--pf-wc-left`, and every `.bar-btn` it renders (its label and box). */
+  const tbRead = (pg) =>
+    pg.evaluate(() => {
+      const t = document.querySelector(".topbar");
+      const fitN = t.getAttribute("data-fit-n");
+      return {
+        iw: innerWidth,
+        sw: document.documentElement.scrollWidth,
+        fs: parseFloat(getComputedStyle(t).fontSize),
+        fitN: fitN === null ? null : Number(fitN),
+        wcLeft: parseFloat(document.documentElement.style.getPropertyValue("--pf-wc-left")) || 0,
+        btns: [...t.querySelectorAll(".bar-btn")].map((b) => {
+          const r = b.getBoundingClientRect();
+          const q = (n) => Math.round(n * 10) / 10;
+          return { label: b.getAttribute("aria-label") ?? b.getAttribute("title") ?? b.textContent, l: q(r.left), r: q(r.right), w: q(r.width), h: q(r.height) };
+        }),
+      };
+    });
+  const goHome = (pg) =>
+    pg.evaluate(async () => {
+      const { useWindowState } = await import("/src/state/windowState.ts");
+      useWindowState.getState().goHome();
+    });
+  /** The strip once the sync indicator has rendered (it renders nothing until `sync_phase` answers). */
+  const tbSettled = async (pg) => {
+    await pg.waitForSelector(".topbar .sync-indicator", { timeout: 5000 }).catch(() => null);
+    await frames(pg);
+    return tbRead(pg);
+  };
+
+  // I5: at every phone page × fonts 14 / 20 / 40 × drilled / undrilled, once the sync indicator has
+  // rendered (waited for, and asserted counted): every `.topbar .bar-btn` lies within [0, innerWidth],
+  // the page has no sideways scroll, and `data-fit-n` equals the `.bar-btn`s rendered.
+  // I6 (read on the same pages): at font 14 the strip's font-size is 16 px and every button 26 × 24 —
+  // the cap leaves the default look alone, drilled too (M13.4's 48 px for the title would shrink it).
+  const i5 = [];
+  for (const size of PHONE_PAGES) {
+    const pg = await phonePage(SNAPSHOT, size);
+    for (const font of [14, 20, 40]) {
+      await setFont(pg, font);
+      for (const drilled of [false, true]) {
+        if (drilled) await drillFirst(pg);
+        else await goHome(pg);
+        await pg.waitForTimeout(150);
+        const t = await tbSettled(pg);
+        i5.push({ size: `${size.w}x${size.h}`, font, drilled, sync: t.btns.some((b) => /sync|Sync/.test(b.label ?? "")) || (await pg.locator(".topbar .sync-indicator").count()) === 1, ...t });
+      }
+    }
+    await pg.close();
+  }
+  log.i5 = i5.map(({ btns, ...x }) => ({ ...x, n: btns.length, right: btns.length ? Math.max(...btns.map((b) => b.r)) : null }));
+  const i5In = (x) => x.btns.length > 0 && x.btns.every((b) => b.l >= -0.5 && b.r <= x.iw + 0.5);
+  checks.push([`24 I5: at every phone page × fonts 14 / 20 / 40 × drilled / undrilled (the sync indicator rendered), every TopBar button lies within the window, no sideways scroll, and data-fit-n equals the buttons rendered`, i5.length === PHONE_PAGES.length * 6 && i5.every((x) => x.sync && i5In(x) && x.sw === x.iw && x.fitN === x.btns.length)]);
+  const i6 = i5.filter((x) => x.font === 14);
+  checks.push([`24 I6: at font 14 on every phone page (375 among them), drilled and not, the strip's font-size is 16 px and every button 26 × 24 — the cap leaves the default look alone`, i6.length === PHONE_PAGES.length * 2 && PHONE_PAGES.some((p) => p.w === 375) && i6.every((x) => Math.abs(x.fs - 16) <= 0.05 && x.btns.every((b) => Math.abs(b.w - 26) <= 0.05 && Math.abs(b.h - 24) <= 0.05))]);
+
+  // I7: on the phone Undo and Redo are present at 375, 390 and 402 px (D13.3); on the pad idiom they
+  // are ABSENT at 375 × 812 and present at 420 wide — Phase 12's 420 px rule kept, decided in JS now.
+  const undoAt = (pg) =>
+    pg.evaluate(() => {
+      const one = (l) => {
+        const b = document.querySelector(`.topbar-right .bar-btn[aria-label="${l}"]`);
+        if (!b) return null;
+        const r = b.getBoundingClientRect();
+        return { display: getComputedStyle(b).display, w: r.width, h: r.height };
+      };
+      return { iw: innerWidth, undo: one("Undo"), redo: one("Redo") };
+    });
+  const shown = (b) => !!b && b.display !== "none" && b.w > 0 && b.h > 0;
+  const i7 = { phone: [], pad: [] };
+  for (const w of [375, 390, 402]) {
+    const size = PHONE_PAGES.find((p) => p.w === w) ?? { w, h: 760 };
+    const pg = await phonePage(SNAPSHOT, size);
+    await pg.waitForTimeout(150);
+    i7.phone.push(await undoAt(pg));
+    await pg.close();
+  }
+  for (const w of [375, 420]) {
+    const pg = await shellPage(SNAPSHOT, { width: w, height: 812, idiom: "pad" });
+    await pg.waitForTimeout(150);
+    i7.pad.push(await undoAt(pg));
+    await pg.close();
+  }
+  log.i7 = i7;
+  checks.push([`24 I7: on the phone Undo and Redo are present at 375, 390 and 402 px; on the pad idiom absent at 375 × 812 and present at 420 wide (Phase 12's rule kept)`, i7.phone.length === 3 && i7.phone.every((x) => shown(x.undo) && shown(x.redo)) && i7.pad.length === 2 && i7.pad[0].iw === 375 && i7.pad[0].undo === null && i7.pad[0].redo === null && i7.pad[1].iw === 420 && shown(i7.pad[1].undo) && shown(i7.pad[1].redo)]);
+
+  // I8: at the font's cap (40) on the SE's page and the Air's, the sync popover — opened from the
+  // indicator, read once its grow-in has finished — lies within [8, innerWidth − 8] (D13.4).
+  const i8 = [];
+  for (const size of [SE, AIR]) {
+    const pg = await phonePage(SNAPSHOT, size);
+    await setFont(pg, 40);
+    await pg.waitForSelector(".topbar .sync-indicator", { timeout: 5000 });
+    await pg.locator(".topbar .sync-indicator").click();
+    await pg.waitForSelector(".sync-pop", { timeout: 3000 }).catch(() => null);
+    i8.push({
+      size: `${size.w}x${size.h}`,
+      ...(await pg.evaluate(async () => {
+        const el = document.querySelector(".sync-pop");
+        if (!el) return { open: false, iw: innerWidth };
+        await Promise.all(document.getAnimations().map((a) => a.finished.catch(() => null)));
+        const r = el.getBoundingClientRect();
+        return { open: true, iw: innerWidth, l: Math.round(r.left * 10) / 10, r: Math.round(r.right * 10) / 10, w: Math.round(r.width * 10) / 10, font: getComputedStyle(el).fontSize };
+      })),
+    });
+    await pg.close();
+  }
+  log.i8 = i8;
+  checks.push([`24 I8: at the font's cap at ${SE.w} and ${AIR.w} px the sync popover lies within [8, innerWidth − 8] (${i8.map((x) => `${x.l}–${x.r} of ${x.iw}`).join(", ")})`, i8.length === 2 && i8.every((x) => x.open && x.l >= 8 - 0.5 && x.r <= x.iw - 8 + 0.5)]);
+
+  // I3b (platform M3): a late width with no event — qa's `--pf-vh` method. At font 40 on the Air's page
+  // a `resize` is dispatched, then `innerWidth` is redefined to the settled value (375) in the same
+  // task with no event after it; one settle later the strip's font-size follows the SETTLED width.
+  let i3b = null;
+  {
+    const pg = await phonePage(SNAPSHOT, AIR);
+    await setFont(pg, 40);
+    await tbSettled(pg);
+    const before = await i3Read(pg);
+    await pg.evaluate(() => {
+      let w = innerWidth;
+      Object.defineProperty(window, "innerWidth", { configurable: true, get: () => w });
+      window.dispatchEvent(new Event("resize"));
+      w = 375;
+    });
+    await i3Settle(pg);
+    const after = await i3Read(pg);
+    await pg.evaluate(() => delete window.innerWidth);
+    await pg.close();
+    i3b = { before, after, want420: before.fitN === null ? null : 16 * qaTopbarFit(40, AIR.w, before.fitN, before.wcLeft), want375: after.fitN === null ? null : 16 * qaTopbarFit(40, 375, after.fitN, after.wcLeft) };
+  }
+  log.i3b = i3b;
+  checks.push([`24 I3b: a late width with no event after it — at font 40 the strip's font-size follows the settled width (${AIR.w} → 375: ${r1(i3b.before.fs)} → ${r1(i3b.after.fs)} px, want ${i3b.want420 === null ? "?" : r1(i3b.want420)} → ${i3b.want375 === null ? "?" : r1(i3b.want375)})`, i3b.want420 !== null && i3b.want375 !== null && Math.abs(i3b.want420 - i3b.want375) > 1 && Math.abs(i3b.before.fs - i3b.want420) <= 0.1 && Math.abs(i3b.after.fs - i3b.want375) <= 0.1]);
 
   return { checks, log };
 })();

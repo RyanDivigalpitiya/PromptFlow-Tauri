@@ -34,3 +34,37 @@ export function askScale(scale: number, width: number): number {
 export function menuScale(scale: number, width: number): number {
   return fitScale(scale, width - 2 * MENU_EDGE_PX, MENU_FIT_EM);
 }
+
+/** The TopBar's fixed px and per-button ems — styles.css `.bar-btn`'s width, the gap inside
+ * `.topbar-left` / `.topbar-right`, `.topbar`'s gap between its three parts, and the strip's right
+ * inset (the desktop's and the mobile strip's alike). Keep in step: chromeFit.test.ts reads each one
+ * back out of styles.css. */
+export const TOPBAR_BTN_EM = 1.625;
+export const TOPBAR_BTN_GAP_PX = 4;
+export const TOPBAR_GROUP_GAP_PX = 8;
+export const TOPBAR_PAD_RIGHT_PX = 14;
+
+/** The TopBar's scale, capped so `buttons` bar buttons (both groups), their gaps and the strip's
+ * insets fit across `width` (Phase 13, D13.2). The title (`flex: 1; min-width: 0`) gives way first,
+ * so nothing is reserved for it: at the default font the cap never binds on any phone, and where it
+ * binds the drilled title is the first thing to go. `padLeft` is the strip's left inset —
+ * `max(14px, --pf-wc-left)` on mobile. */
+export function topbarFitScale(scale: number, width: number, buttons: number, padLeft: number): number {
+  const fixed = padLeft + TOPBAR_PAD_RIGHT_PX + 2 * TOPBAR_GROUP_GAP_PX + TOPBAR_BTN_GAP_PX * Math.max(0, buttons - 2);
+  return fitScale(scale, width - fixed, buttons * TOPBAR_BTN_EM);
+}
+
+/** Phase 12's width rule for the TopBar's Undo / Redo, decided in JS so the fit's count and the
+ * visibility read ONE width (D13.3): shown from 420 CSS px, or at any width where `everyWidth` (the
+ * phone, whose TopBar pair is its only visible undo while nothing is being edited). */
+export const UNDO_MIN_WIDTH = 420;
+export function undoInTopbar(width: number, everyWidth: boolean): boolean {
+  return everyWidth || width >= UNDO_MIN_WIDTH;
+}
+
+/** The sync popover (300px at scale 1 = 18.75em), never wider than the window less the placement's
+ * 8px a side (D13.4). */
+export const SYNC_POPOVER_FIT_EM = 18.75;
+export function syncPopoverScale(scale: number, width: number): number {
+  return fitScale(scale, width - 2 * MENU_EDGE_PX, SYNC_POPOVER_FIT_EM);
+}
