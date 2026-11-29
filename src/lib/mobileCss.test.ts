@@ -308,6 +308,18 @@ describe("the phone's sheets and the heads' ✕ win by file order (Phase 13.1, D
     expect(tplCap[0].line).toBeGreaterThan(heads[0].line);
   });
 
+  it("(d) the phone drawer's rules come after Phase 2's mobile sidebar cap, which its width rule overrides at equal specificity (Phase 13.1, D13.24)", () => {
+    const cap = STYLES.filter((r) => SIDEBAR_CAP.test(r.body));
+    expect(cap.length).toBe(1);
+    const drawer = STYLES.filter((r) => r.selectors.length > 0 && r.selectors.every((x) => keyed(x).phone) && r.selectors.some((x) => /\.app-body\.sidebar\b/.test(x)));
+    // The grid's restack, the shell out of the grid, and the width (the shell and the pane).
+    expect(drawer.length).toBeGreaterThanOrEqual(3);
+    const width = drawer.filter((r) => declsOf(r).some(([p, v]) => p === "width" && /100vw\s*-\s*56px/.test(v)));
+    expect(width.length).toBe(1);
+    expect(width[0].selectors.map((x) => subjectOf(x)).sort()).toEqual([".focus-pane", ".focus-pane-shell.open"]);
+    expect(drawer.filter((r) => r.line < cap[0].line).map(where)).toEqual([]);
+  });
+
   it("(d) …and declares its --cell-* on the same box as Phase 11's rule for the TopBar's .bar-btn (both on the element, or both on ::before)", () => {
     const p11 = STYLES.filter((r) => declaresCell(r) && r.selectors.some((x) => /\.topbar\s+\.bar-btn/.test(x)));
     expect(p11.length).toBe(1);

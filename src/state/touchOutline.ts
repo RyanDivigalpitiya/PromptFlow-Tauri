@@ -129,6 +129,13 @@ export function swipeClaims(dx: number, dy: number): boolean {
   return dx > 0 && dx >= 2 * Math.abs(dy);
 }
 
+/** Pure: whether a move claims the phone drawer's swipe-to-close (Phase 13, D13.25 (c)) — the back
+ * swipe's rule mirrored: LEFTWARD and at least twice as far across as down. The drawer's `dismiss`
+ * recognizer (FocusPane) asks it once the finger is 10 px from its start. */
+export function paneSwipeClaims(dx: number, dy: number): boolean {
+  return swipeClaims(-dx, dy);
+}
+
 /** Pure: whether a claimed swipe's end goes back — 72 px or a fifth of the outline's width
  * (whichever is more) and no more vertical than horizontal, or a flick: 36 px at 0.45 px/ms or
  * faster over its last 80 ms (`vx`, the arena's samples). */

@@ -1034,3 +1034,77 @@ describe("the ledger: every way a press ends removes every listener it added (wi
     });
   }
 });
+
+/** Phase 13 (design-p13 D13.25 (c)): a recognizer's own claim distance, `moveFromPx` — the phone
+ * drawer's `dismiss` asks only from 10 px, so a tap that drifts a few points stays a tap. Additive:
+ * with no recognizer setting it, every case above stands. */
+describe("the arena: a recognizer's own claim distance (moveFromPx, Phase 13)", () => {
+  const far = (calls: string[], claims = false): TouchRecognizer => ({
+    name: "far",
+    moveFromPx: 10,
+    move: (_from, at) => (calls.push(`far@${Math.round(at.x - 100)}`), claims ? () => {} : null),
+  });
+
+  it("a 7 px move leaves the press watched — nothing let go, nothing prevented — and a lift there is no tap and prevents no touchend", async () => {
+    const { T } = await fresh();
+    const tr = traces(T);
+    const calls: string[] = [];
+    const { node } = host(T, () => [far(calls)]);
+    finger.down(node);
+    expect(finger.move(node, 7, 107, 100)).toBe(false);
+    expect(calls).toEqual([]);
+    expect(T.liveTouch()).toEqual({ pointerId: 7, name: null, claimed: false });
+    expect(tr.map((r) => r.claim)).toEqual([]);
+    expect(finger.up(node, 7, 107, 100)).toBe(false);
+    expect(calls).toEqual([]);
+    expect(tr.map((r) => r.claim)).toEqual(["scroll"]);
+    expect(T.liveTouch()).toBeNull();
+  });
+
+  it("the first move that reaches 10 px asks it, once, and it claims; its moves are prevented from then on", async () => {
+    const { T } = await fresh();
+    const calls: string[] = [];
+    const { node } = host(T, () => [far(calls, true)]);
+    finger.down(node);
+    expect(finger.move(node, 7, 107, 100)).toBe(false);
+    expect(finger.move(node, 7, 109, 100)).toBe(false);
+    expect(calls).toEqual([]);
+    finger.move(node, 7, 110, 100);
+    expect(calls).toEqual(["far@10"]);
+    expect(T.liveTouch()).toEqual({ pointerId: 7, name: "far", claimed: true });
+    expect(finger.move(node, 7, 130, 100)).toBe(true);
+    expect(calls).toEqual(["far@10"]);
+  });
+
+  it("a recognizer without the field is asked at the slop, first, and never twice; the press is let go once every move recognizer has been asked and none claimed", async () => {
+    const { T } = await fresh();
+    const tr = traces(T);
+    const calls: string[] = [];
+    const near: TouchRecognizer = { name: "near", move: () => (calls.push("near"), null) };
+    const { node } = host(T, () => [far(calls), near]);
+    finger.down(node);
+    finger.move(node, 7, 107, 100);
+    expect(calls).toEqual(["near"]);
+    expect(T.liveTouch()).toEqual({ pointerId: 7, name: null, claimed: false });
+    finger.move(node, 7, 108, 100);
+    expect(calls).toEqual(["near"]);
+    expect(tr.map((r) => r.claim)).toEqual([]);
+    expect(finger.move(node, 7, 111, 100)).toBe(false);
+    expect(calls).toEqual(["near", "far@11"]);
+    expect(tr.map((r) => r.claim)).toEqual(["scroll"]);
+    expect(T.liveTouch()).toBeNull();
+    expect(finger.up(node, 7, 111, 100)).toBe(false);
+  });
+
+  it("a recognizer without the field that claims at the slop wins: the pending one is never asked", async () => {
+    const { T } = await fresh();
+    const calls: string[] = [];
+    const near: TouchRecognizer = { name: "near", move: () => (calls.push("near"), () => {}) };
+    const { node } = host(T, () => [far(calls), near]);
+    finger.down(node);
+    finger.move(node, 7, 107, 100);
+    finger.move(node, 7, 120, 100);
+    expect(calls).toEqual(["near"]);
+    expect(T.liveTouch()?.name).toBe("near");
+  });
+});

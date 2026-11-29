@@ -2480,11 +2480,74 @@ body {
 /* The focus pane's sidebar on mobile (mobile plan 2.5): the window's width places the pane
    (a sidebar from REGULAR_MIN_WIDTH, 700px, up — lib/platform.ts), and however wide a wider
    window left the sidebar, the outline keeps OUTLINE_MIN (420px; keep in step) beside it,
-   down to the sidebar's own 180px floor. Accepted edge: a grip drag past the cap stops
-   visually but commits the dragged width (Phase 11.6 revisits the grips on touch). */
+   down to the sidebar's own 180px floor — on the iPad: the iPhone's pane is a drawer over the
+   outline, its width the rule after this one (Phase 13). Accepted edge: a grip drag past the cap
+   stops visually but commits the dragged width (Phase 11.6 revisits the grips on touch). */
 :root[data-platform="mobile"] .app-body.sidebar .focus-pane-shell.open,
 :root[data-platform="mobile"] .app-body.sidebar .focus-pane {
   width: min(var(--focus-sidebar-width, 280px), max(180px, 100vw - 420px));
+}
+
+/* On the iPhone the focus pane is a LEFT DRAWER over the outline (Phase 13.1, D13.23–D13.26):
+   docked as the sidebar at every width (lib/platform.ts dockFor), but out of the grid, so the
+   outline keeps the page's whole width and its scroll place. Placement and stacking follow
+   the SPARC Design System's Side Pane (absolute at its box's left, top and bottom, over the
+   content, resizable from its right edge); the pane inside is PromptFlow's own, unchanged.
+   The motion is the desktop sidebar's own: the base `.app-body.sidebar .focus-pane-shell`
+   width transition on --focus-pane-anim-*, untouched here. The #151515 backing (the page's,
+   MOBILE_BACKGROUND) sits under the pane's 2.5% wash, so the drawer is the iPad sidebar's
+   colour and the outline never shows through. */
+:root[data-idiom="phone"] .app-body.sidebar {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "outline";
+}
+
+:root[data-idiom="phone"] .app-body.sidebar .focus-pane-shell {
+  grid-area: auto;
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  height: auto;
+  z-index: 35;
+  background: #151515;
+}
+
+/* The desktop's width (--focus-sidebar-width: 280 by default, the grip, 180–640), clamped so
+   at least 56px of the outline — the scrim — always shows (D13.24). On a portrait-only phone
+   100vw is the page's width (no side insets; the phone check's `safe` asserts it). After
+   Phase 2's mobile cap above, which stays the iPad's: the same specificity, so file order
+   (mobileCss.test.ts (d)). */
+:root[data-idiom="phone"] .app-body.sidebar .focus-pane-shell.open,
+:root[data-idiom="phone"] .app-body.sidebar .focus-pane {
+  width: min(var(--focus-sidebar-width, 280px), calc(100vw - 56px));
+}
+
+/* The scrim over the rest of the outline (D13.25): a tap on it closes the drawer at the
+   scrim's own click — the SPARC Design System Modal's press-and-release rule, which the DOM
+   gives here because the scrim is the drawer's sibling (FocusPane). 40% black, as the SPARC
+   Design System's Command Centre scrim; it fades on the drawer's own clock (D13.26), its
+   visibility held until the fade-out ends so a closing scrim takes no tap. Under the drawer
+   (35), above the outline's drop marker (30), below every menu, sheet and bar. */
+:root[data-idiom="phone"] .focus-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 34;
+  background: rgb(0 0 0 / 0.4);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  touch-action: none;
+  transition: opacity var(--focus-pane-anim-dur) var(--focus-pane-anim-ease),
+    visibility 0s linear var(--focus-pane-anim-dur);
+}
+
+:root[data-idiom="phone"] .focus-scrim.open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity var(--focus-pane-anim-dur) var(--focus-pane-anim-ease), visibility 0s;
 }
 
 /* The focus pane's top strip on mobile (mobile plan 2.7): its cap on the SAME basis as

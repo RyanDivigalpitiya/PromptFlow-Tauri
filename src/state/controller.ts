@@ -708,8 +708,13 @@ export function holdVisible(ids: string | readonly string[], ms = 1400) {
 /** Reveal a node from the focus pane: go Home if it's outside the current drill,
  * expand its collapsed ancestors, un-hide completed ancestors transiently (the
  * revealKeep semantics), then focus it — the presence-gated scroll effect lands it
- * on screen after the structural changes settle. */
-export function revealNode(nodeId: string) {
+ * on screen after the structural changes settle.
+ *
+ * `{focus: false}` (Phase 13, D13.25 (d); only the phone drawer's member tap passes it): the same
+ * reveal WITHOUT the focus — `revealRow` asks OutlineView for the focus effect's own presence-gated
+ * scroll — so the row comes on screen where the Mac's reveal would put it and no soft keyboard
+ * rises. Every other caller passes nothing and reveals and focuses exactly as before. */
+export function revealNode(nodeId: string, opts?: { focus?: boolean }) {
   const s = ws();
   const node = mirror.get(nodeId);
   if (!node) return;
@@ -725,7 +730,8 @@ export function revealNode(nodeId: string) {
     if (node.isCompleted) held.push(nodeId);
     holdVisible(held, 60_000);
   }
-  s.focusNode(nodeId, "main", { type: "end" });
+  if (opts?.focus === false) s.revealRow(nodeId);
+  else s.focusNode(nodeId, "main", { type: "end" });
 }
 
 function subtreeLines(nodeId: string, lines: string[], depth = 0) {

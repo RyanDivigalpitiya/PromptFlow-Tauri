@@ -4045,7 +4045,9 @@ const shellAt700 = (await shellStampsOf(shellMain)).width;
 await shellMain.setViewportSize({ width: 1024, height: 1366 });
 await shellFrames(shellMain);
 const shellBack = (await shellStampsOf(shellMain)).width;
-const shellPhonePage = await shellPage(SNAPSHOT, { width: 1100, height: 800, idiom: "phone" });
+// The iPhone idiom guard (Phase 13, design-p13 §4.5): wider than 700 px, where an iPad would take
+// the sidebar, and portrait-shaped — the iPhone is portrait only.
+const shellPhonePage = await shellPage(SNAPSHOT, { width: 1100, height: 1400, idiom: "phone" });
 const shellPhone = await shellStampsOf(shellPhonePage);
 await shellPhonePage.close();
 const shellDesktop = await shellStampsOf(page);
@@ -5091,10 +5093,10 @@ await tbDesk.close();
 
 // ---- 14b · the focus pane placed by width (Phase 2 C8) -------------------------------------
 // On mobile the window's WIDTH places the focus pane (2.5): a sidebar from 700 CSS px up
-// (the default 280 + the outline's 420 floor), the top strip below it, an iPhone always the
-// strip — live as the window is resized, never persisted, never switched by hand (no ★, no
-// switcher, whatever `pf.focusDockSwitcher` says). The sidebar never squeezes the outline
-// under 420. The pane's padding is ONE value, 18px, on both docks and on the desktop too
+// (the default 280 + the outline's 420 floor), the top strip below it — on an iPad; an iPhone's
+// pane is the left drawer over the outline at any width (Phase 13, D13.23) — live as the window is
+// resized, never persisted, never switched by hand (no ★, no switcher, whatever
+// `pf.focusDockSwitcher` says). The iPad's sidebar never squeezes the outline under 420. The pane's padding is ONE value, 18px, on both docks and on the desktop too
 // (Q11, Ryan's equal-padding rule): its rows' outer half-gaps reach back into it, so the ink
 // sits 18px in from every edge and every row box stays where the pane's gestures measure it.
 const PL_NODES = placePinned([
@@ -5219,14 +5221,24 @@ await plSwitcher.waitForTimeout(450);
 const plSw = await plLook(plSwitcher);
 await plSwitcher.close();
 
-// Q2.17: an iPhone is the strip at any width — here with nothing pinned, the empty line
-// inset 18px on all four sides like a row.
-const plPhone = await shellPage({ rev: 1, nodes: [node("pe1", null, 0, "Nothing pinned", "bulletPoint")], canUndo: false, canRedo: false }, { width: 1100, height: 800, idiom: "phone" });
+// Q2.17: an iPhone's focus pane is the left DRAWER at any width (Phase 13, D13.23; it was the
+// strip until Phase 13's C5a) — the sidebar dock over the outline, which keeps its whole width —
+// here with nothing pinned, the empty line inked 18px from the pane's top and left like a row. A
+// full-height drawer has no content-fit bottom, so the empty line's 18px from the BOTTOM is the
+// iPad strip's (`plStrip`, 600 × 900).
+const PL_EMPTY = { rev: 1, nodes: [node("pe1", null, 0, "Nothing pinned", "bulletPoint")], canUndo: false, canRedo: false };
+const plPhone = await shellPage(PL_EMPTY, { width: 1100, height: 1400, idiom: "phone" });
 await plPhone.waitForTimeout(200);
 await plPhone.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
 await plPhone.waitForTimeout(450);
 const plPh = await plLook(plPhone);
 await plPhone.close();
+const plStripPage = await shellPage(PL_EMPTY, { width: 600, height: 900 });
+await plStripPage.waitForTimeout(200);
+await plStripPage.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+await plStripPage.waitForTimeout(450);
+const plStrip = await plLook(plStripPage);
+await plStripPage.close();
 
 // Q2.19: a sidebar persisted 640 wide in a 760 window keeps the outline at 420 (and at 700,
 // the 280 that is left); the cap is mobile's.
@@ -5426,8 +5438,8 @@ await nPage.close();
 // on Ryan's iPad at gate 1 (1600, 1239, 907 and 890 × 1148), the simulator's full screen in
 // portrait (1032×1376), one under the threshold (699×1148), a narrow window (600×900), one
 // as narrow as Slide Over with the window controls measured over the strip (375×812,
-// attack-p2-1 m9), an iPhone-idiom page (1100×800) and the desktop's control page
-// (1100×760). At each, with the pane open: the dock the width decides and the stamp that
+// attack-p2-1 m9), an iPhone-idiom page (1100×1400, portrait-shaped: Phase 13) and the
+// desktop's control page (1100×760). At each, with the pane open: the dock the width decides and the stamp that
 // says so, the outline's room beside or under the pane, nothing wider than the window, the
 // TopBar's insets and its three groups in order, the pane's equal padding, both in-app menus
 // and the ask kept inside the window, and Settings inside it. A shot of each:
@@ -5453,7 +5465,7 @@ const SW_SIZES = [
   { w: 699, h: 1148 },
   { w: 600, h: 900 },
   { w: 375, h: 812, wc: 72 },
-  { w: 1100, h: 800, idiom: "phone" },
+  { w: 1100, h: 1400, idiom: "phone" },
 ];
 /** The page as laid out: the stamps, the dock and the outline's box, the page's scroll
  * width, the TopBar's insets and its groups' edges, and the pane's padding. */
@@ -5520,6 +5532,12 @@ for (const sz of SW_SIZES) {
   const look = await swLook(pg);
   const name = `shell-${sz.w}x${sz.h}${sz.idiom === "phone" ? "-phone" : ""}`;
   await pg.screenshot({ path: `${OUT}/${name}.png` });
+  // The iPhone's pane is a drawer whose scrim covers the outline (Phase 13): closed again — its own
+  // button, then its 280 ms close — before the menus, the ask and Settings, which press rows.
+  if (sz.idiom === "phone") {
+    await pg.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+    await pg.waitForTimeout(450);
+  }
   // The Templates menu, from its TopBar button: inside the window, and pinned to the
   // button's right edge wherever it fits.
   const tplBtn = await pg.locator('.topbar-right .bar-btn[aria-label="Templates"]').boundingBox();
@@ -5563,9 +5581,9 @@ const swD = await swLook(swDesk);
 await swDesk.screenshot({ path: `${OUT}/shell-desktop-1100x760.png` });
 const swDSettings = await stOpen(swDesk);
 await swDesk.close();
-/** Does the sweep's page `s` take the dock its width decides (700 up the sidebar on an
- * iPad; an iPhone always the strip)? */
-const swWantsSidebar = (s) => (s.idiom ?? "pad") === "pad" && s.w >= 700;
+/** Does the sweep's page `s` take the sidebar dock (700 up on an iPad; an iPhone at any width,
+ * its pane the left drawer — Phase 13)? */
+const swWantsSidebar = (s) => (s.idiom ?? "pad") === "phone" || s.w >= 700;
 // ---- 14b · the page's own height on mobile (found by the Phase 2 check in the simulator) ----
 // On iOS `100vh` is the WKWebView's FRAME, safe-area insets included — taller than the page
 // they leave (the simulator's full screen: 1376 over a 1324px page) — so a cap written in vh
@@ -5917,12 +5935,12 @@ const shellChecks = [
   ["dock: the mobile focus button draws the dock the pane is in — the sidebar at 1024, the strip at 699 (Q2.11)", plWide.glyph === "4.1x10.8" && plNarrow.glyph === "10.8x4.1" && plNarrow.button?.label === "Focus pane" && plNarrow.button.title === "Hide focus pane (⌥⇧F)"],
   ["dock: mobile never persists the dock — no stored window state names a layout", plStored.length > 0 && plStored.every((o) => !("focusPaneLayout" in o))],
   ["dock: mobile ignores pf.focusDockSwitcher and a persisted top dock — the sidebar at 1024, no ★, no switcher (Q2.16)", plSw.sidebar && plSw.open && plSw.stars === 0 && plSw.switchers === 0 && plSw.button?.label === "Focus pane"],
-  ["dock: an iPhone is the top strip even at 1100 (Q2.17)", !plPh.sidebar && plPh.open && plPh.glyph === "10.8x4.1"],
+  ["dock: an iPhone's focus pane is the left drawer even at 1100 — the sidebar dock, open, the button's left-column glyph, the outline still (0, 44, 1100) under it (Q2.17; the strip until Phase 13)", plPh.sidebar && plPh.open && plPh.glyph === "4.1x10.8" && plPh.outline.left === 0 && plPh.outline.top === 44 && plPh.outline.w === 1100],
   ["dock: a sidebar persisted 640 wide never squeezes the outline under 420 — 340 at 760, 280 at 700, all 640 at 1600 (Q2.19)", plCap760.sidebar && plCap760.shell.w <= 340 && plCap760.outline.w >= 420 && plCap700.shell.w === 280 && plCap700.outline.w === 420 && plCap1600.shell.w === 640],
   ["dock: the desktop at 700 wide is the sidebar, as ever, and still persists it (Q2.18)", plD.sidebar && plD.open && plD.shell.w === 280 && plD.button?.label === "Focus sidebar" && plDeskStored === "sidebar"],
-  ["dock: the pane is padded 18px on all four sides on every dock — mobile sidebar, mobile strip, the desktop's sidebar (Q11, the house rule)", [plWide, plNarrow, plPh, plD].every((l) => l.panePad.every((v) => v === "18px"))],
+  ["dock: the pane is padded 18px on all four sides on every dock — mobile sidebar, mobile strip, the iPhone's drawer, the desktop's sidebar (Q11, the house rule)", [plWide, plNarrow, plPh, plStrip, plD].every((l) => l.panePad.every((v) => v === "18px"))],
   ["dock: …its rows' ink 18px in from the top, bottom and left, their boxes where the pane's gestures measure them (6px from the top and the bottom) — on both docks and the desktop", [plWide, plD].every((l) => l.inkTop === 18 && l.inkLeft === 18 && l.firstBoxTop === 6) && plNarrow.inkTop === 18 && plNarrow.inkBottom === 18 && plNarrow.lastBoxBottom === 6 && plNarrow.inkLeft === 18],
-  ["dock: …and the empty line is inset 18px on all four sides like a row (it was 10px top and bottom)", plPh.rows === 1 && plPh.inkTop === 18 && plPh.inkBottom === 18 && plPh.inkLeft === 18],
+  ["dock: …and the empty line is inset 18px on all four sides like a row (it was 10px top and bottom) — in the iPad's strip (600 × 900); in the iPhone's full-height drawer 18px from the top and the left", plStrip.rows === 1 && !plStrip.sidebar && plStrip.open && plStrip.inkTop === 18 && plStrip.inkBottom === 18 && plStrip.inkLeft === 18 && plPh.rows === 1 && plPh.inkTop === 18 && plPh.inkLeft === 18],
   // Settings on mobile (C9).
   ["settings: on mobile the panel is UI Style and Sync only; UI Style is Highlight color and Indent guides — no Background dim, no range, no data action (Q2.21)", stMobile.open && JSON.stringify(stMobile.sections) === '["UI Style","Sync"]' && JSON.stringify(stMobile.uiRows) === '["Highlight color","Indent guides"]' && stMobile.ranges === 0 && stMobile.dataActions.length === 0],
   ["settings: …and it stays inside a narrow window — 600×900 and 375×812 (Q2.22)", stMobile.inside && stAt600.open && stAt600.inside && stAt375.open && stAt375.inside],
@@ -5935,8 +5953,8 @@ const shellChecks = [
   // ⌘N (C11).
   ["⌘N: on mobile it makes no node, types nothing and asks for no window — with the caret in a row and with nothing focused (Q2.43)", nInRow.makers.length === 0 && nNothing.makers.length === 0 && nInRow.rows === nBefore.rows && nNothing.rows === nBefore.rows && nInRow.editorText === "Some text" && nInRow.setTexts === 0],
   // The iPad-size sweep (C12).
-  ["sweep: every size — 1600, 1239, 907, 890 × 1148, 1032×1376, 699×1148, 600×900, 375×812 and an iPhone at 1100×800 — took the dock its width decides (the sidebar from 700 up on an iPad, the strip below and on an iPhone), the pane open, and the width stamp agrees", swSweep.length === 9 && swSweep.every((s) => s.look.platform === "mobile" && s.look.open && s.look.sidebar === swWantsSidebar(s) && s.look.width === (swWantsSidebar(s) ? "regular" : "compact"))],
-  ["sweep: a sidebar is 280 wide with the outline beside it, at least 420; a strip spans the window under the TopBar with the outline under it", swSweep.every((s) => (s.look.sidebar ? s.look.shell.left === 0 && s.look.shell.w === 280 && s.look.outline.left === 280 && s.look.outline.w === s.look.iw - 280 && s.look.outline.w >= 420 : s.look.shell.left === 0 && s.look.shell.top === 44 && s.look.shell.w === s.look.iw && s.look.outline.top === s.look.shell.bottom && s.look.outline.w === s.look.iw))],
+  ["sweep: every size — 1600, 1239, 907, 890 × 1148, 1032×1376, 699×1148, 600×900, 375×812 and an iPhone at 1100×1400 — took the dock it should (the sidebar from 700 up on an iPad, the strip below, an iPhone's left drawer at any width), the pane open, and the width stamp agrees (an iPhone compact at any width)", swSweep.length === 9 && swSweep.every((s) => s.look.platform === "mobile" && s.look.open && s.look.sidebar === swWantsSidebar(s) && s.look.width === ((s.idiom ?? "pad") === "pad" && s.w >= 700 ? "regular" : "compact"))],
+  ["sweep: a sidebar is 280 wide with the outline beside it, at least 420; a strip spans the window under the TopBar with the outline under it; an iPhone's drawer is min(280, the window − 56) wide under the TopBar, over the outline, which keeps the window's whole width", swSweep.every((s) => (s.idiom === "phone" ? s.look.shell.left === 0 && s.look.shell.top === 44 && s.look.shell.w === Math.min(280, s.look.iw - 56) && s.look.outline.left === 0 && s.look.outline.w === s.look.iw : s.look.sidebar ? s.look.shell.left === 0 && s.look.shell.w === 280 && s.look.outline.left === 280 && s.look.outline.w === s.look.iw - 280 && s.look.outline.w >= 420 : s.look.shell.left === 0 && s.look.shell.top === 44 && s.look.shell.w === s.look.iw && s.look.outline.top === s.look.shell.bottom && s.look.outline.w === s.look.iw))],
   ["sweep: nothing is wider than the window — no sideways scroll at any size", swSweep.every((s) => s.look.scrollW <= s.look.iw) && swD.scrollW <= swD.iw],
   ["sweep: the TopBar fits every size — 14px on the right, on the left 14 or the window controls' 72 (375), its three groups in order, every control inside the window", swSweep.every((s) => s.look.bar.padRight === "14px" && s.look.bar.padLeft === `${s.wc ?? 14}px` && s.look.left.left >= (s.wc ?? 14) - 0.5 && s.look.left.right <= s.look.center.left + 0.5 && s.look.center.right <= s.look.right.left + 0.5 && Math.abs(s.look.right.right - (s.look.iw - 14)) <= 0.5 && s.look.controls.every((c) => swInside(c, s.look.iw)))],
   ["sweep: the pane is padded 18px on all four sides at every size, on both docks", swSweep.every((s) => s.look.panePad.every((v) => v === "18px"))],
@@ -16457,6 +16475,641 @@ const iphone = await (async () => {
   };
   checks.push([`24 I36: the keyboard bar's New line puts a line break at the caret — one set_text, the text with "\\n" at the caret, no new node, the editor still focused — on a bullet, a checkbox and a prompt (${i36.map((x) => `${x.label}: ${x.calls.map((c) => c.cmd).join("+") || "no call"}`).join(", ")}); the desktop page has no bar`, i36.length === 3 && i36.every(i36Ok) && i36[0].before.kind === "bulletPoint" && i36[1].before.kind === "checkbox" && i36[2].before.kind === "promptDraft" && !!i36desk && i36desk.editor && !i36desk.bar && !i36desk.newline]);
 
+  // ---- 24a · 13.1 (C5a): the focus pane as a LEFT DRAWER on the iPhone (design-p13 §4.1.6, D13.23–D13.28) ---
+  // Ryan's 13.1 (Q17: the overlay drawer; Q19: the 40 % dim whose tap closes it). The fixture pins
+  // four roots — one with an open child (its current task the child, near the top), two plain, one
+  // far below with nothing under it (its own target, unmounted from the top) — over sixty plain rows,
+  // some long enough to wrap, so the outline scrolls on every phone.
+  const { fingerHold } = touch.helpers;
+  const DR_NODES = placePinned([
+    node("dr0", null, 0, "Pinned with an open child", "checkbox", { isHighlighted: true }),
+    node("dr0a", "dr0", 0, "The open child", "checkbox"),
+    node("dr1", null, 1024, "Pinned two", "checkbox", { isHighlighted: true }),
+    node("dr2", null, 2048, "Pinned three", "checkbox", { isHighlighted: true }),
+    ...Array.from({ length: 60 }, (_, i) => node(`drf${i}`, null, (3 + i) * 1024, i % 2 ? `Filler row ${i + 1}` : `Filler row ${i + 1}, long enough to run on to a second line on any phone`, "bulletPoint")),
+    node("drFar", null, 70 * 1024, "Pinned far below", "checkbox", { isHighlighted: true }),
+  ]);
+  const DR_SNAPSHOT = { rev: 1, nodes: DR_NODES, canUndo: false, canRedo: false };
+  /** The window state's own store, in the page (the app's module instance on a fresh server). */
+  const wsIn = (pg, body, arg = null) =>
+    pg.evaluate(
+      async ({ body, arg }) => {
+        const imp = window.__PF_APP_IMPORT ?? ((p) => import(p));
+        const m = await imp("/src/state/windowState.ts");
+        return new Function("s", "arg", "ws", body)(m.useWindowState.getState(), arg, m.useWindowState);
+      },
+      { body, arg },
+    );
+  const focusBtn = (pg) => pg.locator('.topbar-right .bar-btn[aria-label="Focus pane"]');
+  /** A trusted finger tap on the TopBar's focus button. */
+  const tapFocusBtn = async (pg) => {
+    const bb = await focusBtn(pg).boundingBox();
+    await pg.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+  };
+  /** A trusted finger tap at the centre of `sel` (false when it is not there). */
+  const tapSel = async (pg, sel) => {
+    const bb = await pg.locator(sel).first().boundingBox({ timeout: 2000 }).catch(() => null);
+    if (!bb) return false;
+    await pg.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+    return true;
+  };
+  /** A computed list (`transition-*`) split on its top-level commas. */
+  const cssList = (s) => (s ?? "").split(/,(?![^(]*\))/).map((x) => x.trim());
+  /** The drawer as laid out: the dock, the shell and its scrim (their computed looks), the body, the
+   * outline's FULL rect and scrollTop, the focus button, the pane's computed padding. */
+  const drawerLook = (pg) =>
+    pg.evaluate(() => {
+      const q = (n) => Math.round(n * 10) / 10;
+      const rect = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: q(r.left), y: q(r.top), w: q(r.width), h: q(r.height) };
+      };
+      const shell = document.querySelector(".focus-pane-shell");
+      const pane = document.querySelector(".focus-pane");
+      const scrim = document.querySelector(".focus-scrim");
+      const sc = document.querySelector(".outline-scroll");
+      const body = document.querySelector(".app-body");
+      const btn = document.querySelector('.topbar-right .bar-btn[aria-label="Focus pane"]');
+      const fill = btn?.querySelector('rect[fill="currentColor"]');
+      const scs = shell ? getComputedStyle(shell) : null;
+      const mcs = scrim ? getComputedStyle(scrim) : null;
+      const pcs = pane ? getComputedStyle(pane) : null;
+      return {
+        iw: innerWidth,
+        ih: innerHeight,
+        sidebar: !!body?.classList.contains("sidebar"),
+        open: !!shell?.classList.contains("open"),
+        pressed: btn?.getAttribute("aria-pressed") ?? null,
+        glyph: fill ? `${fill.getAttribute("width")}x${fill.getAttribute("height")}` : null,
+        shell: rect(shell),
+        body: rect(body),
+        outline: rect(sc),
+        scrollTop: sc ? sc.scrollTop : null,
+        shellCss: scs ? { prop: scs.transitionProperty, dur: scs.transitionDuration, fn: scs.transitionTimingFunction, bg: scs.backgroundColor, forced: shell.getAttribute("data-forced") } : null,
+        scrim: scrim ? { open: scrim.classList.contains("open"), prop: mcs.transitionProperty, dur: mcs.transitionDuration, fn: mcs.transitionTimingFunction, bg: mcs.backgroundColor, opacity: Number(mcs.opacity), visibility: mcs.visibility } : null,
+        panePad: pcs ? [pcs.paddingTop, pcs.paddingRight, pcs.paddingBottom, pcs.paddingLeft] : null,
+      };
+    });
+  /** Every frame from now until `__PF_QA_DRF_STOP()`: the outline's full rect and scrollTop, the
+   * shell's width and the scrim's computed opacity and visibility; and the time of the focus
+   * button's next click (when the pane toggles). */
+  const sampleFrames = (pg) =>
+    pg.evaluate(() => {
+      const out = (window.__PF_QA_DRF = []);
+      window.__PF_QA_DRF_T0 = null;
+      const sc = document.querySelector(".outline-scroll");
+      const shell = document.querySelector(".focus-pane-shell");
+      const scrim = document.querySelector(".focus-scrim");
+      document.querySelector('.topbar-right .bar-btn[aria-label="Focus pane"]').addEventListener("click", () => (window.__PF_QA_DRF_T0 = performance.now()), { capture: true, once: true });
+      let on = true;
+      window.__PF_QA_DRF_STOP = () => (on = false);
+      const tick = () => {
+        if (!on) return;
+        const r = sc.getBoundingClientRect();
+        const cs = scrim ? getComputedStyle(scrim) : null;
+        out.push({ t: performance.now(), x: r.left, y: r.top, w: r.width, h: r.height, st: sc.scrollTop, sw: shell.getBoundingClientRect().width, op: cs ? Number(cs.opacity) : null, vis: cs ? cs.visibility : null });
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+  const framesSince = (pg) =>
+    pg.evaluate(() => {
+      window.__PF_QA_DRF_STOP?.();
+      const t0 = window.__PF_QA_DRF_T0;
+      return { t0, frames: t0 === null ? [] : window.__PF_QA_DRF.filter((f) => f.t >= t0).map((f) => ({ ...f, t: f.t - t0 })) };
+    });
+  /** What lies at the drawer's probe points, open: (10, mid) the pane, (W − 3, mid) the grip, (W + 3,
+   * mid) and (innerWidth − 20, mid) the scrim, the focus button's centre the button. */
+  const drawerHits = (pg) =>
+    pg.evaluate(() => {
+      const shell = document.querySelector(".focus-pane-shell").getBoundingClientRect();
+      const body = document.querySelector(".app-body").getBoundingClientRect();
+      const W = shell.width;
+      const mid = body.top + body.height / 2;
+      const at = (x, y) => document.elementFromPoint(x, y);
+      const btn = document.querySelector('.topbar-right .bar-btn[aria-label="Focus pane"]');
+      const b = btn.getBoundingClientRect();
+      const hb = at(b.left + b.width / 2, b.top + b.height / 2);
+      return {
+        pane: !!at(10, mid)?.closest(".focus-pane"),
+        grip: !!at(W - 3, mid)?.closest(".focus-resize-handle"),
+        scrimNear: !!at(W + 3, mid)?.classList.contains("focus-scrim"),
+        scrimFar: !!at(innerWidth - 20, mid)?.classList.contains("focus-scrim"),
+        button: !!hb && (hb === btn || btn.contains(hb)),
+      };
+    });
+  /** An init SCRIPT (a string: an init function cannot close over values) persisting this window's
+   * pane — open or not, its width — as `pf.win.main`, and noting what it wrote. */
+  const PERSIST = (w) => {
+    const blob = JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 14, drill: null, focusPaneExpanded: w.open, focusSidebarWidth: w.width, focusTopHeight: "auto" });
+    return `localStorage.setItem("pf.win.main", ${JSON.stringify(blob)}); window.__PF_QA_SEEDED = localStorage.getItem("pf.win.main");`;
+  };
+
+  // I1d — I1's dock half (C5a): at every phone page and the idiom guard, the pane is the sidebar dock — the
+  // focus button's left-column glyph — and the drawer starts CLOSED although `pf.win.main` persisted
+  // it open: the shell 0 wide, the scrim not open, and (10, the body's middle) on the outline.
+  const i1d = [];
+  for (const size of [...PHONE_PAGES, IDIOM_GUARD]) {
+    const pg = await phonePage(SNAPSHOT, size, PERSIST({ open: true, width: 280 }));
+    await pg.waitForTimeout(450);
+    i1d.push({
+      size: `${size.w}x${size.h}`,
+      ...(await pg.evaluate(() => {
+        const body = document.querySelector(".app-body").getBoundingClientRect();
+        const at = document.elementFromPoint(10, body.top + body.height / 2);
+        const fill = document.querySelector('.topbar-right .bar-btn[aria-label="Focus pane"] rect[fill="currentColor"]');
+        const scrim = document.querySelector(".focus-scrim");
+        return {
+          sidebar: document.querySelector(".app-body").classList.contains("sidebar"),
+          glyph: fill ? `${fill.getAttribute("width")}x${fill.getAttribute("height")}` : null,
+          shellW: document.querySelector(".focus-pane-shell").getBoundingClientRect().width,
+          scrim: scrim ? (scrim.classList.contains("open") ? "open" : "closed") : "none",
+          edgeOnOutline: !!at?.closest(".outline-scroll"),
+        };
+      })),
+      expanded: await wsIn(pg, "return s.focusPaneExpanded"),
+      seeded: await pg.evaluate(() => JSON.parse(window.__PF_QA_SEEDED ?? "null")?.focusPaneExpanded ?? null),
+    });
+    await pg.close();
+  }
+  log.i1d = i1d;
+  checks.push([`24 I1 (C5a): at every phone page and the idiom guard the focus pane is the sidebar dock with the left-column glyph (4.1x10.8), and the drawer starts CLOSED though pf.win.main persisted it open — the shell 0 wide, the scrim not open, (10, the body's middle) on the outline`, i1d.length === PHONE_PAGES.length + 1 && i1d.every((x) => x.seeded === true && x.sidebar && x.glyph === "4.1x10.8" && x.expanded === false && x.shellW === 0 && x.scrim === "closed" && x.edgeOnOutline)]);
+
+  // I2: at every phone page, four rows pinned and the outline scrolled mid-range (asserted), the drawer
+  // opened by a finger tap on the focus button: the shell (0, 44, min(280, innerWidth − 56), the body's
+  // height); the outline's FULL rect and scrollTop those it had closed on every frame of the open and
+  // of the close; half-way through each (140 ms, ±1 frame) the shell strictly between 0 and its open
+  // width and the scrim visible with an opacity strictly between 0 and 1; the pane padded 18 px all
+  // round; the shell's width transition and the scrim's opacity on the iPad sidebar's own duration and
+  // curve (read from a pad page at 1024); the shell #151515 and the scrim 40 % black; the probe
+  // points; and with 640 persisted the drawer the page less 56.
+  const padRef = await (async () => {
+    const pg = await shellPage(DR_SNAPSHOT, { width: 1024, height: 768, idiom: "pad" });
+    await pg.waitForTimeout(200);
+    await focusBtn(pg).click();
+    await pg.waitForTimeout(450);
+    const L = await drawerLook(pg);
+    await pg.close();
+    return L;
+  })();
+  const padDur = padRef.sidebar ? cssList(padRef.shellCss.dur)[cssList(padRef.shellCss.prop).indexOf("width")] : null;
+  const padFn = padRef.sidebar ? cssList(padRef.shellCss.fn)[cssList(padRef.shellCss.prop).indexOf("width")] : null;
+  const HALF = 140;
+  const halfOk = (fs, wOpen) => fs.some((f) => Math.abs(f.t - HALF) <= 17 && f.sw > 0.5 && f.sw < wOpen - 0.5 && f.vis === "visible" && f.op > 0 && f.op < 1);
+  const stillOk = (fs, o) => fs.length > 8 && fs.every((f) => Math.abs(f.x - o.x) <= 0.5 && Math.abs(f.y - o.y) <= 0.5 && Math.abs(f.w - o.w) <= 0.5 && Math.abs(f.h - o.h) <= 0.5 && Math.abs(f.st - o.st) <= 0.5);
+  const i2 = [];
+  for (const size of PHONE_PAGES) {
+    const pg = await phonePage(DR_SNAPSHOT, size);
+    await pg.waitForTimeout(250);
+    await pg.evaluate(() => (document.querySelector(".outline-scroll").scrollTop = 300));
+    await frames(pg);
+    await pg.waitForTimeout(100);
+    const closed = await drawerLook(pg);
+    const o = { ...closed.outline, st: closed.scrollTop };
+    await sampleFrames(pg);
+    await tapFocusBtn(pg);
+    await pg.waitForTimeout(450);
+    const openF = await framesSince(pg);
+    const open = await drawerLook(pg);
+    const hits = await drawerHits(pg);
+    await sampleFrames(pg);
+    await tapFocusBtn(pg);
+    await pg.waitForTimeout(450);
+    const closeF = await framesSince(pg);
+    const after = await drawerLook(pg);
+    await pg.close();
+    // 640 persisted: the drawer is the page less 56.
+    const pw = await phonePage(DR_SNAPSHOT, size, PERSIST({ open: false, width: 640 }));
+    await pw.waitForTimeout(250);
+    await tapFocusBtn(pw);
+    await pw.waitForTimeout(450);
+    const wide = await drawerLook(pw);
+    await pw.close();
+    const wOpen = Math.min(280, size.w - 56);
+    i2.push({ size: `${size.w}x${size.h}`, wOpen, closed: { st: closed.scrollTop, outline: closed.outline }, open, hits, after: { open: after.open, shellW: after.shell?.w, scrim: after.scrim }, openFrames: openF.frames.length, closeFrames: closeF.frames.length, openStill: stillOk(openF.frames, o), closeStill: stillOk(closeF.frames, o), openHalf: halfOk(openF.frames, wOpen), closeHalf: halfOk(closeF.frames, wOpen), halfSamples: { open: openF.frames.filter((f) => Math.abs(f.t - HALF) <= 17), close: closeF.frames.filter((f) => Math.abs(f.t - HALF) <= 17) }, wide: wide.shell?.w ?? null });
+  }
+  log.i2 = { padRef: { dur: padDur, fn: padFn, sidebar: padRef.sidebar }, rows: i2 };
+  const i2Css = (x) => {
+    const sp = cssList(x.open.shellCss?.prop);
+    const mp = cssList(x.open.scrim?.prop);
+    const si = sp.indexOf("width");
+    const mi = mp.indexOf("opacity");
+    return si >= 0 && mi >= 0 && cssList(x.open.shellCss.dur)[si] === padDur && cssList(x.open.shellCss.fn)[si] === padFn && cssList(x.open.scrim.dur)[mi] === padDur && cssList(x.open.scrim.fn)[mi] === padFn;
+  };
+  checks.push([`24 I2: at every phone page the drawer opens from the focus button over the outline scrolled mid-range — the shell (0, 44, min(280, innerWidth − 56), the body's height), the outline's full rect and scrollTop unchanged on every frame of the open and the close (${i2.map((x) => `${x.size}: ${x.openFrames}+${x.closeFrames} frames`).join(", ")})`, i2.length === PHONE_PAGES.length && i2.every((x) => x.closed.st > 0 && x.open.pressed === "true" && x.open.sidebar && x.open.open && Math.abs(x.open.shell.x) <= 0.5 && Math.abs(x.open.shell.y - 44) <= 0.5 && Math.abs(x.open.shell.w - x.wOpen) <= 0.5 && Math.abs(x.open.shell.h - x.open.body.h) <= 1 && x.openStill && x.closeStill)]);
+  checks.push([`24 I2: half-way through the open and through the close (${HALF} ms, ±1 frame) the shell is strictly between 0 and its open width and the scrim visible with an opacity strictly between 0 and 1`, i2.every((x) => x.openHalf && x.closeHalf)]);
+  checks.push([`24 I2: the drawer moves on the iPad sidebar's own clock — the shell's width transition and the scrim's opacity ${padDur} ${padFn} (read on a pad page at 1024) — the pane padded 18 px on all four sides, the shell rgb(21, 21, 21) and the scrim rgba(0, 0, 0, 0.4)`, padRef.sidebar && padDur === "0.28s" && padFn === "cubic-bezier(0.4, 0, 0.2, 1)" && i2.every((x) => i2Css(x) && x.open.panePad?.every((v) => v === "18px") && x.open.shellCss.bg === "rgb(21, 21, 21)" && x.open.scrim.bg === "rgba(0, 0, 0, 0.4)")]);
+  checks.push(["24 I2: open, (10, mid) is the pane, (W − 3, mid) the grip, (W + 3, mid) and (innerWidth − 20, mid) the scrim, the focus button itself; closed again, the scrim hidden; and with 640 persisted the drawer is the page less 56 (±1)", i2.every((x) => Object.values(x.hits).every(Boolean) && !x.after.open && x.after.shellW === 0 && x.after.scrim?.visibility === "hidden" && x.wide !== null && Math.abs(x.wide - (Number(x.size.split("x")[0]) - 56)) <= 1)]);
+
+  // I2b: the scrim's dismissal (the SPARC Design System Modal's press-and-release rule). The tap point
+  // is CHOSEN: a plain row spanning a point in the strip the drawer leaves, whose hit with the drawer
+  // closed is that row, and a finger tap there with the drawer closed focuses it (asserted, cleared).
+  // Open, a tap there closes the drawer and nothing of it reaches the row (no ghost click); a mouse
+  // press from the drawer released on the scrim, and one from the scrim released in the drawer, close
+  // nothing; the focus button closes it; Escape closes it when nothing is over it, and with Settings
+  // over it leaves both open; once the fade has run the scrim is hidden and a tap there is the outline's.
+  const i2b = {};
+  {
+    const pg = await phonePage(DR_SNAPSHOT, AIR);
+    await pg.waitForTimeout(250);
+    const W = Math.min(280, AIR.w - 56);
+    const pick = await pg.evaluate(
+      async ({ W }) => {
+        const { mirror } = await import("/src/state/mirror.ts");
+        const sc = document.querySelector(".outline-scroll").getBoundingClientRect();
+        for (const row of document.querySelectorAll(".node-row[data-node-id]")) {
+          const id = row.dataset.nodeId;
+          const kind = mirror.get(id)?.kind;
+          if (kind !== "bulletPoint" && kind !== "checkbox") continue;
+          const r = row.getBoundingClientRect();
+          if (r.top < sc.top + 40 || r.bottom > sc.bottom - 40) continue;
+          for (let x = W + 20; x <= innerWidth - 8; x += 4) {
+            const y = r.top + Math.min(12, r.height / 2);
+            const hit = document.elementFromPoint(x, y);
+            if (hit && hit.closest(".node-row") === row && !hit.closest("button, .row-action, .glyph-slot")) return { id, x, y };
+          }
+        }
+        return null;
+      },
+      { W },
+    );
+    i2b.pick = pick;
+    if (pick) {
+      const calls0 = await pg.evaluate(() => window.__PF_QA_CALLS.length);
+      await pg.touchscreen.tap(pick.x, pick.y);
+      await pg.waitForTimeout(250);
+      i2b.closedTap = await wsIn(pg, "return s.focusId");
+      await pg.evaluate(() => document.activeElement?.blur?.());
+      await wsIn(pg, "s.clearFocus()");
+      await pg.waitForTimeout(150);
+      // Open, then a tap at the same point: closed at its click, the row never reached.
+      await tapFocusBtn(pg);
+      await pg.waitForTimeout(450);
+      const n = await pg.evaluate(() => window.__PF_QA_CALLS.length);
+      const hitOpen = await pg.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.className ?? null, pick);
+      await pg.touchscreen.tap(pick.x, pick.y);
+      await pg.waitForTimeout(450);
+      i2b.scrimTap = {
+        hitOpen,
+        expanded: await wsIn(pg, "return s.focusPaneExpanded"),
+        focusId: await wsIn(pg, "return s.focusId"),
+        active: await pg.evaluate(() => document.activeElement?.tagName ?? null),
+        calls: (await pg.evaluate((n) => window.__PF_QA_CALLS.slice(n).map((c) => c.cmd), n)).filter((c) => !/^(plugin:|log_msg|window_chrome_insets|row_menu_spec|sync_)/.test(c)),
+      };
+      i2b.calls0 = calls0;
+      // A mouse press inside the drawer released over the scrim; then one on the scrim released inside.
+      await tapFocusBtn(pg);
+      await pg.waitForTimeout(450);
+      const mid = await pg.evaluate(() => {
+        const r = document.querySelector(".app-body").getBoundingClientRect();
+        return r.top + r.height * 0.6;
+      });
+      await pg.mouse.move(W / 2, mid);
+      await pg.mouse.down();
+      await pg.mouse.move(AIR.w - 20, mid, { steps: 4 });
+      await pg.mouse.up();
+      await pg.waitForTimeout(150);
+      i2b.drawerToScrim = await wsIn(pg, "return s.focusPaneExpanded");
+      await pg.mouse.move(AIR.w - 20, mid);
+      await pg.mouse.down();
+      await pg.mouse.move(W / 2, mid, { steps: 4 });
+      await pg.mouse.up();
+      await pg.waitForTimeout(150);
+      i2b.scrimToDrawer = await wsIn(pg, "return s.focusPaneExpanded");
+      // The focus button closes it.
+      await tapFocusBtn(pg);
+      await pg.waitForTimeout(450);
+      i2b.buttonClose = await wsIn(pg, "return s.focusPaneExpanded");
+      // Escape with nothing over it; then with Settings over it.
+      await wsIn(pg, "ws.setState({ focusPaneExpanded: true })");
+      await pg.waitForTimeout(450);
+      await pg.keyboard.press("Escape");
+      await pg.waitForTimeout(150);
+      i2b.escape = await wsIn(pg, "return s.focusPaneExpanded");
+      await wsIn(pg, "ws.setState({ focusPaneExpanded: true })");
+      await pg.waitForTimeout(450);
+      await pg.evaluate(async () => (await import("/src/state/settings.ts")).useSettings.getState().openSettings(true));
+      await pg.waitForTimeout(250);
+      await pg.keyboard.press("Escape");
+      await pg.waitForTimeout(150);
+      i2b.escapeUnderSettings = { drawer: await wsIn(pg, "return s.focusPaneExpanded"), settings: await pg.evaluate(() => !!document.querySelector(".settings-panel")) };
+      await pg.evaluate(async () => (await import("/src/state/settings.ts")).useSettings.getState().openSettings(false));
+      await wsIn(pg, "s.closeFocusPane()");
+      await pg.waitForTimeout(450);
+      // Closed and faded: hidden, and the point is the outline's.
+      i2b.faded = await pg.evaluate(({ x, y }) => ({ vis: getComputedStyle(document.querySelector(".focus-scrim")).visibility, outline: !!document.elementFromPoint(x, y)?.closest(".outline-scroll") }), pick);
+    }
+    await pg.close();
+  }
+  log.i2b = i2b;
+  checks.push([`24 I2b: a finger tap on the scrim (the chosen point ${i2b.pick ? `(${i2b.pick.x}, ${r1(i2b.pick.y)}) on ${i2b.pick.id}, which a tap with the drawer closed focuses` : "— none found"}) closes the drawer at its click and its compat events never reach the row beneath: nothing focused, nothing sent (${JSON.stringify(i2b.scrimTap?.calls ?? null)})`, !!i2b.pick && i2b.closedTap === i2b.pick.id && /focus-scrim/.test(i2b.scrimTap?.hitOpen ?? "") && i2b.scrimTap.expanded === false && i2b.scrimTap.focusId === null && i2b.scrimTap.active === "BODY" && i2b.scrimTap.calls.length === 0]);
+  checks.push(["24 I2b: a mouse press from the drawer released on the scrim, and one from the scrim released in the drawer, leave it open; the focus button closes it", i2b.drawerToScrim === true && i2b.scrimToDrawer === true && i2b.buttonClose === false]);
+  checks.push(["24 I2b: Escape closes the drawer with nothing over it, and with Settings over it leaves both open; once the fade has run the scrim is hidden and a tap where it was lands on the outline", i2b.escape === false && i2b.escapeUnderSettings?.drawer === true && i2b.escapeUnderSettings.settings === true && i2b.faded?.vis === "hidden" && i2b.faded.outline === true]);
+
+  // I2c: a member's tap (D13.25 (d)) — for the near member (its target its open child, on screen) and
+  // the far one (its own target, unmounted from the top): the drawer closes, nothing is focused (the
+  // body active — on iOS no keyboard can rise), and within one settle the target's row is inside the
+  // outline's visible box (the far one by the reveal scroll). A tap on a stage segment sets the stage
+  // and a tap on a disc toggles its stage bar, each leaving the drawer open; `data-forced` never shows.
+  const i2c = { members: [] };
+  {
+    const pg = await phonePage(DR_SNAPSHOT, AIR);
+    await pg.waitForTimeout(250);
+    await pg.evaluate(() => {
+      window.__PF_QA_FORCED = 0;
+      const shell = document.querySelector(".focus-pane-shell");
+      new MutationObserver(() => shell.hasAttribute("data-forced") && (window.__PF_QA_FORCED += 1)).observe(shell, { attributes: true, attributeFilter: ["data-forced"] });
+    });
+    for (const [member, target] of [
+      ["dr0", "dr0a"],
+      ["drFar", "drFar"],
+    ]) {
+      await pg.evaluate(() => (document.querySelector(".outline-scroll").scrollTop = 0));
+      await frames(pg);
+      await tapFocusBtn(pg);
+      await pg.waitForTimeout(450);
+      const st0 = await pg.evaluate(() => document.querySelector(".outline-scroll").scrollTop);
+      const mountedBefore = await pg.evaluate((t) => !!document.querySelector(`.node-row[data-node-id="${t}"]`), target);
+      const tapped = await tapSel(pg, `.focus-row[data-id="${member}"] .focus-content`);
+      await pg.waitForTimeout(400);
+      await frames(pg);
+      i2c.members.push({
+        member,
+        target,
+        tapped,
+        mountedBefore,
+        st0,
+        expanded: await wsIn(pg, "return s.focusPaneExpanded"),
+        focusId: await wsIn(pg, "return s.focusId"),
+        revealId: await wsIn(pg, "return s.revealId"),
+        ...(await pg.evaluate((t) => {
+          const sc = document.querySelector(".outline-scroll");
+          const box = sc.getBoundingClientRect();
+          const row = document.querySelector(`.node-row[data-node-id="${t}"]`)?.getBoundingClientRect();
+          return { active: document.activeElement?.tagName ?? null, st: sc.scrollTop, inside: !!row && row.bottom > box.top && row.top < box.bottom && row.height > 0 };
+        }, target)),
+      });
+    }
+    // A stage segment and a disc, each leaving it open.
+    await tapFocusBtn(pg);
+    await pg.waitForTimeout(450);
+    const n = await pg.evaluate(() => window.__PF_QA_CALLS.length);
+    await tapSel(pg, '.focus-row[data-id="dr1"] .focus-stage:not(.current)');
+    await pg.waitForTimeout(250);
+    i2c.stage = { sent: await pg.evaluate((n) => window.__PF_QA_CALLS.slice(n).filter((c) => c.cmd === "set_stage").length, n), open: await wsIn(pg, "return s.focusPaneExpanded") };
+    const before = await pg.evaluate(() => document.querySelector('.focus-row[data-id="dr2"] .focus-stages-drawer').classList.contains("open"));
+    await tapSel(pg, '.focus-row[data-id="dr2"] .focus-index');
+    await pg.waitForTimeout(250);
+    i2c.disc = { before, after: await pg.evaluate(() => document.querySelector('.focus-row[data-id="dr2"] .focus-stages-drawer').classList.contains("open")), open: await wsIn(pg, "return s.focusPaneExpanded") };
+    i2c.forced = await pg.evaluate(() => window.__PF_QA_FORCED + (document.querySelector(".focus-pane-shell").hasAttribute("data-forced") ? 1 : 0));
+    await pg.close();
+  }
+  log.i2c = i2c;
+  checks.push([`24 I2c: a tap on a member's title closes the drawer, focuses nothing and brings the member's CURRENT TASK on screen — the near one (dr0 → its open child) and the far one (drFar, unmounted, by the reveal scroll: scrollTop ${i2c.members[1]?.st0} → ${i2c.members[1]?.st})`, i2c.members.length === 2 && i2c.members.every((m) => m.tapped && m.expanded === false && m.focusId === null && m.active === "BODY" && m.inside && m.revealId === null) && i2c.members[0].mountedBefore && !i2c.members[1].mountedBefore && i2c.members[1].st > i2c.members[1].st0]);
+  checks.push(["24 I2c: a tap on a stage segment sets the stage (set_stage) and a tap on a disc toggles its stage bar, each leaving the drawer open; data-forced never appears on the shell", i2c.stage?.sent === 1 && i2c.stage.open === true && i2c.disc?.before !== i2c.disc?.after && i2c.disc.open === true && i2c.forced === 0]);
+
+  // I2d (D13.27): a row focused, then ⌥⇧F — the drawer opens AND the row is blurred (the dismiss; today
+  // ⌥⇧F leaves it focused); the same with the soft keyboard up (outline mode, --pf-bottom-bar > 0) and
+  // the bar gone once the stub hides it; the same by a finger tap on the focus button (a guard: its
+  // own mousedown blurs first); with the drawer open, a later focusNode closes it.
+  const { kbHide } = kbd.helpers;
+  const i2d = {};
+  {
+    const pg = await kbPage({ mobile: true, width: AIR.w, height: AIR.h, idiom: "phone", isMobile: true });
+    const stateOf = async () => ({ ...(await focusOf(pg)), expanded: await wsIn(pg, "return s.focusPaneExpanded"), active: await pg.evaluate(() => document.activeElement?.tagName ?? null) });
+    await tapText(pg, "s1-a");
+    i2d.focusedA = await stateOf();
+    await pg.keyboard.press("Alt+Shift+KeyF");
+    await kbSettle(pg, 120);
+    i2d.altA = await stateOf();
+    await wsIn(pg, "s.closeFocusPane()");
+    await pg.waitForTimeout(400);
+    await tapText(pg, "s1-b");
+    await kbShow(pg, { overlap: AIR.h - 526 });
+    await kbSettle(pg, 120);
+    const bar = await barLook(pg);
+    i2d.bar = { mode: bar?.mode ?? null, bottomBar: parseFloat(bar?.bottomBar ?? "0") || 0 };
+    await pg.keyboard.press("Alt+Shift+KeyF");
+    await kbSettle(pg, 120);
+    i2d.altSoft = await stateOf();
+    await kbHide(pg);
+    await kbSettle(pg, 120);
+    i2d.barAfter = await pg.evaluate(() => !!document.querySelector(".kb-bar"));
+    await wsIn(pg, "s.closeFocusPane()");
+    await pg.waitForTimeout(400);
+    await tapText(pg, "s1-c");
+    i2d.focusedC = await stateOf();
+    await tapFocusBtn(pg);
+    await kbSettle(pg, 400);
+    i2d.tapC = await stateOf();
+    await wsIn(pg, "s.focusNode('s1-a')");
+    await kbSettle(pg, 120);
+    i2d.focusClose = await wsIn(pg, "return s.focusPaneExpanded");
+    await pg.close();
+  }
+  log.i2d = i2d;
+  checks.push(["24 I2d: with a row focused, ⌥⇧F opens the drawer AND blurs the row (nothing active, focusId null) — with the soft keyboard up too (outline mode, the bar's height published), its bar gone once the keyboard hides", i2d.focusedA?.editor && i2d.altA.expanded === true && i2d.altA.active === "BODY" && i2d.altA.focusId === null && i2d.bar.mode === "outline" && i2d.bar.bottomBar > 0 && i2d.altSoft.expanded === true && i2d.altSoft.active === "BODY" && i2d.altSoft.focusId === null && i2d.barAfter === false]);
+  checks.push(["24 I2d: a finger tap on the focus button over a focused row opens the drawer with nothing focused (a guard), and with it open a later focusNode closes it", i2d.focusedC?.editor && i2d.tapC.expanded === true && i2d.tapC.focusId === null && i2d.tapC.active === "BODY" && i2d.focusClose === false]);
+
+  // I2e (D13.25 (c), D13.28): the pane's gestures with Phase 11's synthetic finger stream — which
+  // scrolls nothing, so the arena's trace and the stream's flags are the oracle (as T62's): a leftward
+  // finger closes the drawer (`dismiss` claimed); a rightward one claims nothing; a mostly vertical one
+  // (80 px down, 4 px left by the move that reaches 10 px) claims nothing and prevents no touchmove; a
+  // 7 px leftward drift on a stage segment claims nothing and its touchend is not prevented; a 700 ms
+  // hold on a handle lifts it (`handle`); the grip 40 px right commits min(W + 40, innerWidth − 56), W1,
+  // and 40 px left W1 − 40, with no `dismiss`; closed, the outline's left-edge swipe still goes back;
+  // and on the pad idiom at 1024 the same leftward finger in the sidebar claims nothing.
+  const TRACE_ON = async (pg) =>
+    pg.evaluate(async () => {
+      if (window.__PF_QA_TT) return;
+      window.__PF_QA_TT = [];
+      (await window.__PF_APP_IMPORT("/src/lib/touchPress.ts")).onTouchTrace((r) => window.__PF_QA_TT.push(r));
+    });
+  const claimsOf = (r) => r.trace.map((t) => t.claim);
+  const lineMoves = (x, y, dx, dy, ms, n = 8) => [...Array.from({ length: n }, (_, i) => ({ t: Math.round(((i + 1) * ms) / n), do: "move", x: x + ((i + 1) * dx) / n, y: y + ((i + 1) * dy) / n })), { t: ms + 20, do: "up" }];
+  const i2e = {};
+  if (fingerHold) {
+    const pg = await phonePage(DR_SNAPSHOT, AIR, TOUCH_INIT);
+    await pg.waitForTimeout(250);
+    await TRACE_ON(pg);
+    const openNow = async () => {
+      await wsIn(pg, "ws.setState({ focusPaneExpanded: true, focusSidebarWidth: 280 })");
+      await pg.waitForTimeout(450);
+    };
+    const geo = async () =>
+      pg.evaluate(() => {
+        const s = document.querySelector(".focus-pane-shell").getBoundingClientRect();
+        const b = document.querySelector(".app-body").getBoundingClientRect();
+        const seg = document.querySelector('.focus-row[data-id="dr1"] .focus-stage')?.getBoundingClientRect();
+        const h = document.querySelector('.focus-row[data-id="dr0"] .focus-handle')?.getBoundingClientRect();
+        return { W: s.width, mid: b.top + b.height / 2, low: b.top + b.height * 0.7, seg: seg ? { x: seg.left + seg.width / 2, y: seg.top + seg.height / 2 } : null, handle: h ? { x: h.left + h.width / 2, y: h.top + h.height / 2 } : null };
+      });
+    const open = () => wsIn(pg, "return s.focusPaneExpanded");
+    await openNow();
+    let g = await geo();
+    i2e.left = await fingerHold(pg, 0.75 * g.W, g.mid, lineMoves(0.75 * g.W, g.mid, -150, 0, 200));
+    await pg.waitForTimeout(450);
+    i2e.leftOpen = await open();
+    await openNow();
+    g = await geo();
+    i2e.right = await fingerHold(pg, 0.5 * g.W, g.mid, lineMoves(0.5 * g.W, g.mid, 150, 0, 200));
+    await pg.waitForTimeout(300);
+    i2e.rightOpen = await open();
+    // Mostly vertical: (−1, 4), (−3, 7) — past the slop, short of 10 — then (−4, 10), then on down to 80.
+    i2e.vertical = await fingerHold(pg, 0.5 * g.W, g.low - 100, [
+      { t: 25, do: "move", x: 0.5 * g.W - 1, y: g.low - 96 },
+      { t: 50, do: "move", x: 0.5 * g.W - 3, y: g.low - 93 },
+      { t: 75, do: "move", x: 0.5 * g.W - 4, y: g.low - 90 },
+      ...[1, 2, 3, 4, 5, 6, 7].map((i) => ({ t: 75 + i * 25, do: "move", x: 0.5 * g.W - 4, y: g.low - 90 + i * 10 })),
+      { t: 275, do: "up" },
+    ]);
+    await pg.waitForTimeout(300);
+    i2e.verticalOpen = await open();
+    // A 7 px leftward drift on a stage segment, then the lift.
+    i2e.drift = g.seg
+      ? await fingerHold(pg, g.seg.x, g.seg.y, [
+          { t: 30, do: "move", x: g.seg.x - 3, y: g.seg.y },
+          { t: 60, do: "move", x: g.seg.x - 5, y: g.seg.y },
+          { t: 90, do: "move", x: g.seg.x - 7, y: g.seg.y },
+          { t: 110, do: "up" },
+        ])
+      : null;
+    await pg.waitForTimeout(300);
+    i2e.driftOpen = await open();
+    // A 700 ms hold on a handle, then down.
+    g = await geo();
+    i2e.handle = g.handle
+      ? await fingerHold(pg, g.handle.x, g.handle.y, [{ t: 700, do: "move", x: g.handle.x, y: g.handle.y + 20 }, { t: 760, do: "move", x: g.handle.x, y: g.handle.y + 40 }, { t: 820, do: "up" }])
+      : null;
+    await pg.waitForTimeout(400);
+    i2e.handleOpen = await open();
+    // The grip: from W − 4, 40 px right, then 40 px left. After each lift, the press's compat
+    // mousedown, mouseup and click at its START point, as iOS sends them after a moved grip drag
+    // (measured by C5a's phone check: after the narrowing drag that point is over the scrim, and
+    // the click closed the drawer) — they must reach nothing (the stage, the scrim).
+    const ghostAt = (x, y) => ({
+      t: 250,
+      do: "eval",
+      fn: `const t = document.elementFromPoint(${x}, ${y}); (window.__PF_QA_GHOST ??= []).push(String(t?.className?.baseVal ?? t?.className ?? "")); for (const type of ["mousedown", "mouseup", "click"]) t?.dispatchEvent(new MouseEvent(type, { button: 0, buttons: type === "mousedown" ? 1 : 0, clientX: ${x}, clientY: ${y}, bubbles: true, cancelable: true, composed: true }));`,
+    });
+    await openNow();
+    g = await geo();
+    const W0 = g.W;
+    const gn = await pg.evaluate(() => window.__PF_QA_CALLS.length);
+    i2e.grip1 = await fingerHold(pg, W0 - 4, g.mid, [...lineMoves(W0 - 4, g.mid, 40, 0, 200, 6), ghostAt(W0 - 4, g.mid)]);
+    await pg.waitForTimeout(350);
+    const W1 = (await geo()).W;
+    i2e.grip2 = await fingerHold(pg, W1 - 4, g.mid, [...lineMoves(W1 - 4, g.mid, -40, 0, 200, 6), ghostAt(W1 - 4, g.mid)]);
+    await pg.waitForTimeout(350);
+    const W2 = (await geo()).W;
+    i2e.gripW = { W0, W1, W2, stored: await wsIn(pg, "return s.focusSidebarWidth") };
+    i2e.gripOpen = await open();
+    i2e.ghost = { targets: await pg.evaluate(() => window.__PF_QA_GHOST ?? []), sent: (await pg.evaluate((n) => window.__PF_QA_CALLS.slice(n).map((c) => c.cmd), gn)).filter((c) => c === "set_stage" || c === "move_focus") };
+    // Closed: the back swipe from the outline's left + 8 still goes back one level.
+    await wsIn(pg, "s.closeFocusPane(); s.setFocusSidebarWidth(280); s.goHome(); s.restoreDrill(null); s.drillIn('dr0')");
+    await pg.waitForTimeout(450);
+    const oe = await pg.evaluate(() => {
+      const r = document.querySelector(".outline-scroll").getBoundingClientRect();
+      return { left: r.left, y: r.top + r.height * 0.5 };
+    });
+    i2e.back = await fingerHold(pg, oe.left + 8, oe.y, [...Array.from({ length: 6 }, (_, i) => ({ t: (i + 1) * 25, do: "move", x: oe.left + 8 + (i + 1) * 20, y: oe.y })), { t: 160, do: "up" }]);
+    await pg.waitForTimeout(250);
+    i2e.backDrill = await wsIn(pg, "return s.drill");
+    await pg.close();
+    // The pad idiom at 1024: the same leftward finger in its sidebar.
+    const pp = await shellPage(DR_SNAPSHOT, { width: 1024, height: 768, idiom: "pad", hasTouch: true, init: TOUCH_INIT });
+    await pp.waitForTimeout(250);
+    await TRACE_ON(pp);
+    await pp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.setState({ focusPaneExpanded: true }));
+    await pp.waitForTimeout(450);
+    const pg2 = await pp.evaluate(() => {
+      const s = document.querySelector(".focus-pane-shell").getBoundingClientRect();
+      const b = document.querySelector(".app-body").getBoundingClientRect();
+      return { W: s.width, mid: b.top + b.height / 2, sidebar: document.querySelector(".app-body").classList.contains("sidebar") };
+    });
+    i2e.pad = await fingerHold(pp, 0.75 * pg2.W, pg2.mid, lineMoves(0.75 * pg2.W, pg2.mid, -150, 0, 200));
+    await pp.waitForTimeout(400);
+    i2e.padState = { ...pg2, open: await pp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusPaneExpanded) };
+    await pp.close();
+  }
+  log.i2e = Object.fromEntries(Object.entries(i2e).map(([k, v]) => [k, v && typeof v === "object" && "trace" in v ? { claims: claimsOf(v), flags: v.flags } : v]));
+  const noDismiss = (r) => !!r && !claimsOf(r).includes("dismiss");
+  checks.push([`24 I2e: a finger 150 px LEFTWARD on the drawer closes it (dismiss claimed: ${i2e.left ? claimsOf(i2e.left).join(",") : "not run"}); the same rightward claims nothing and leaves it open`, !!i2e.left && claimsOf(i2e.left).includes("dismiss") && i2e.leftOpen === false && noDismiss(i2e.right) && i2e.rightOpen === true]);
+  checks.push([`24 I2e: a mostly vertical finger in the pane (4 px left by the move that reaches 10 px) claims nothing and prevents no touchmove; a 7 px leftward drift on a stage segment claims nothing and its touchend is not prevented — the drawer open after each`, noDismiss(i2e.vertical) && i2e.vertical.flags.moves.length === 10 && i2e.vertical.flags.moves.every((m) => !m.prevented) && i2e.verticalOpen === true && noDismiss(i2e.drift) && i2e.drift.flags.touchend === false && i2e.driftOpen === true]);
+  checks.push([`24 I2e: a 700 ms hold on a member's handle lifts it (handle claimed), the drawer open; the grip 40 px right commits min(W + 40, innerWidth − 56) and 40 px left that less 40 (${JSON.stringify(i2e.gripW ?? null)}), with no dismiss, the drawer open`, !!i2e.handle && claimsOf(i2e.handle).includes("handle") && !claimsOf(i2e.handle).includes("dismiss") && i2e.handleOpen === true && !!i2e.gripW && Math.abs(i2e.gripW.W1 - Math.min(i2e.gripW.W0 + 40, AIR.w - 56)) <= 0.5 && Math.abs(i2e.gripW.W2 - (i2e.gripW.W1 - 40)) <= 0.5 && noDismiss(i2e.grip1) && noDismiss(i2e.grip2) && i2e.gripOpen === true]);
+  checks.push([`24 I2e: after each grip drag the press's compat mousedown, mouseup and click at its start point (iOS's, measured on the phone: ${JSON.stringify(i2e.ghost?.targets ?? null)}) reach nothing — the narrowing one's lands on the scrim and the drawer stays open, nothing sent`, !!i2e.ghost && i2e.ghost.targets.length === 2 && /focus-scrim/.test(i2e.ghost.targets[1]) && i2e.ghost.sent.length === 0 && i2e.gripOpen === true]);
+  checks.push(["24 I2e: with the drawer closed the outline's back swipe from its left + 8 still goes back one level; on the pad idiom at 1024 the same leftward finger in the sidebar claims nothing and leaves it open", !!i2e.back && claimsOf(i2e.back).includes("swipe") && i2e.backDrill === null && i2e.padState?.sidebar === true && noDismiss(i2e.pad) && i2e.padState.open === true]);
+
+  // I2f (D13.27, C7's selection): a touch selection live, then ⌥⇧F — the selection ends and its bar
+  // goes (today both survive the toggle); the same by a finger tap on the focus button (a guard: C7's
+  // outside press ends it first).
+  const i2f = {};
+  {
+    const pg = await phonePage(DR_SNAPSHOT, AIR);
+    await pg.waitForTimeout(250);
+    const selState = () =>
+      pg.evaluate(async () => ({
+        live: (await import("/src/state/touchSelect.ts")).useTouchSelect.getState().live,
+        bar: !!document.querySelector("[data-selection-bar]"),
+      }));
+    for (const route of ["alt", "tap"]) {
+      await pg.evaluate(async () => (await import("/src/state/touchSelect.ts")).beginTouchSelection("drf3"));
+      await pg.waitForTimeout(250);
+      const before = await selState();
+      if (route === "alt") await pg.keyboard.press("Alt+Shift+KeyF");
+      else await tapFocusBtn(pg);
+      await pg.waitForTimeout(450);
+      i2f[route] = { before, after: await selState(), open: await wsIn(pg, "return s.focusPaneExpanded") };
+      await wsIn(pg, "s.closeFocusPane()");
+      await pg.waitForTimeout(450);
+    }
+    await pg.close();
+  }
+  log.i2f = i2f;
+  checks.push(["24 I2f: a touch selection live (its bar up), then ⌥⇧F opens the drawer and ends the selection, its bar gone; the same by a finger tap on the focus button", ["alt", "tap"].every((k) => i2f[k]?.before.live && i2f[k].before.bar && i2f[k].open === true && !i2f[k].after.live && !i2f[k].after.bar)]);
+
+  // I2g: on the phone's pairing card (an EMPTY, unconfigured store: the pane is not mounted) a finger
+  // tap on the focus button leaves the drawer closed and puts no scrim in the page (today the tap
+  // sets it open, with nothing to show it).
+  let i2g = null;
+  {
+    const pg = await mobilePage(EMPTY, () => {}, { width: AIR.w, height: AIR.h, idiom: "phone", hasTouch: true, isMobile: true });
+    await pg.waitForSelector(".pair-screen", { timeout: 15000 });
+    await pg.waitForTimeout(200);
+    const hasBtn = (await focusBtn(pg).count()) > 0;
+    if (hasBtn) await tapFocusBtn(pg);
+    await pg.waitForTimeout(300);
+    i2g = { hasBtn, card: await pg.evaluate(() => !!document.querySelector(".pair-screen")), expanded: await wsIn(pg, "return s.focusPaneExpanded"), scrim: await pg.evaluate(() => document.querySelectorAll(".focus-scrim").length) };
+    await pg.close();
+  }
+  log.i2g = i2g;
+  checks.push([`24 I2g: on the phone's pairing card a finger tap on the focus button leaves the drawer closed and no scrim in the page (${JSON.stringify(i2g)})`, !!i2g && i2g.hasBtn && i2g.card && i2g.expanded === false && i2g.scrim === 0]);
+
+  // I2h (guard from C5a): no scrim on the desktop page, or on pad pages at 1024 × 768 (the sidebar)
+  // and 600 × 900 (the strip), each with the pane open.
+  const i2h = [];
+  {
+    const dk = await deskPage({ w: 1100, h: 760 }, DR_SNAPSHOT);
+    await dk.locator('.topbar-right .bar-btn[aria-label="Focus sidebar"]').click();
+    await dk.waitForTimeout(450);
+    i2h.push({ page: "desktop", open: await dk.evaluate(() => !!document.querySelector(".focus-pane-shell.open")), scrims: await dk.evaluate(() => document.querySelectorAll(".focus-scrim").length) });
+    await dk.close();
+    for (const [w, h] of [
+      [1024, 768],
+      [600, 900],
+    ]) {
+      const pg = await shellPage(DR_SNAPSHOT, { width: w, height: h, idiom: "pad" });
+      await pg.waitForTimeout(200);
+      await focusBtn(pg).click();
+      await pg.waitForTimeout(450);
+      i2h.push({ page: `pad ${w}x${h}`, open: await pg.evaluate(() => !!document.querySelector(".focus-pane-shell.open")), sidebar: await pg.evaluate(() => document.querySelector(".app-body").classList.contains("sidebar")), scrims: await pg.evaluate(() => document.querySelectorAll(".focus-scrim").length) });
+      await pg.close();
+    }
+  }
+  log.i2h = i2h;
+  checks.push([`24 I2h (guard): no .focus-scrim on the desktop page or on pad pages at 1024 × 768 (the sidebar) and 600 × 900 (the strip), each with the pane open (${JSON.stringify(i2h)})`, i2h.length === 3 && i2h.every((x) => x.open && x.scrims === 0) && i2h[1].sidebar === true && i2h[2].sidebar === false]);
+
   return { checks, log };
 })();
 const iphoneChecks = iphone.checks;
@@ -16735,7 +17388,7 @@ console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
 console.log("shell   :", JSON.stringify({ shellStamps, shellAt699, shellAt700, shellBack, shellPhone, shellDesktop, shellPointer }));
 console.log("topbar  :", JSON.stringify({ tbPlain, tbWc, tbWcMidBurst, tbWcAfter, tbAfterBar, tbAfterStrip, tbDeskLook, tbDeskSheet: tbDeskSheet.stripDrag }));
-console.log("dock2   :", JSON.stringify({ plWide, plNarrow, plNoAnimSeen, plNoAnimAfter, plBack, plStored, plSw, plPh, plCap760, plCap700, plCap1600, plD, plDeskStored }));
+console.log("dock2   :", JSON.stringify({ plWide, plNarrow, plNoAnimSeen, plNoAnimAfter, plBack, plStored, plSw, plPh, plStrip, plCap760, plCap700, plCap1600, plD, plDeskStored }));
 console.log("settings:", JSON.stringify({ stMobile, stAt600, stAt375, stD }));
 console.log("strip   :", JSON.stringify({ vhTall, vhShort, vhSideTall, vhSideShort, vhD, vhDS }));
 console.log("cmd-n   :", JSON.stringify({ nBefore, nInRow, nNothing }));

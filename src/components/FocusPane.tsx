@@ -18,11 +18,14 @@ import {
 import { revealNode, setStage } from "../state/controller";
 import { focusMembers, useFocusPane } from "../state/focusPane";
 import { api } from "../lib/api";
-import { caps, stampedBy } from "../lib/platform";
+import { caps, isPhantomPress, stampedBy } from "../lib/platform";
 import { claimLivePress, PressMark, trackPress, type PressSource } from "../lib/pointerSession";
 import {
   abortOnSecondTouch,
   BELT_MS,
+  BELT_PX,
+  followTouch,
+  followVelocity,
   installTouchHost,
   tapRegionRef,
   tapRegionWith,
@@ -39,6 +42,8 @@ import {
   subscribeStructure,
 } from "../state/mirror";
 import { useStripForcedShut } from "../state/keyboard";
+import { setPaneMounted } from "../state/paneDrawer";
+import { paneSwipeClaims, selectingText, swipeCommits } from "../state/touchOutline";
 import { useSettings } from "../state/settings";
 import {
   clampSidebarWidth,
@@ -58,7 +63,52 @@ import {
  * On mobile a FINGER drives it too (Phase 11.6): a 500 ms hold on a handle lifts its row (the
  * touch arena's `handle` recognizer — the row dimmed, the marker at once, the pane auto-scrolling
  * in its edge bands, as a finger cannot scroll mid-drag), and the grip arms at a finger's
- * pointerdown, as nothing competes for it. */
+ * pointerdown, as nothing competes for it.
+ *
+ * On the iPhone (`caps.paneDrawer`, Phase 13, D13.23–D13.27) the pane is a LEFT DRAWER over the
+ * outline — the sidebar dock drawn out of the grid (styles.css), its placement and stacking
+ * following the SPARC Design System's Side Pane, the pane inside unchanged — with a scrim beside it:
+ * a tap on the scrim, a leftward swipe on the pane, Escape, a member's tap or any focus closes it. */
+
+/** The drawer's swipe-to-close asks only once the finger is this far from its start (Phase 13,
+ * D13.25 (c)): UIKit's tap tolerance is about that, so a tap on a title, disc or stage segment that
+ * drifts a few points stays a tap. */
+const DISMISS_FROM_PX = 10;
+
+/** After a finger's MOVED grip drag on the iPhone's drawer, iOS can still send that press's compat
+ * mousedown, mouseup and click — at the press's START point (measured: C5a's phone check, a 36 pt
+ * narrowing drag from x 316 got all three at 316, by then over the scrim, which closed the drawer; a
+ * widening drag's would land inside the pane, on a stage segment or a member's title). The grip is
+ * `touch-action: none`, so no pan cancels them. Eaten here, each type at most once, within BELT_PX of
+ * the press's start or its end, until BELT_MS after the lift (the compat belt's numbers, Phase 11);
+ * any new press ends it at once, so a real tap that follows is never eaten. Window capture: before
+ * React's handlers. Phone only (`caps.paneDrawer`): the iPad's grip is Phase 11's, unchanged. */
+function eatGripCompat(start: { x: number; y: number }, end: { x: number; y: number }): void {
+  const until = performance.now() + BELT_MS;
+  const types = ["mousedown", "mouseup", "click"];
+  const eaten = new Set<string>();
+  const near = (m: MouseEvent, p: { x: number; y: number }) => Math.hypot(m.clientX - p.x, m.clientY - p.y) <= BELT_PX;
+  const eat = (e: Event) => {
+    const m = e as MouseEvent;
+    if (performance.now() > until) return off();
+    if (eaten.has(e.type) || !(near(m, start) || near(m, end))) return;
+    eaten.add(e.type);
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (eaten.size === types.length) off();
+  };
+  const onDown = (e: Event) => {
+    if (!isPhantomPress(e as PointerEvent)) off();
+  };
+  const timer = window.setTimeout(() => off(), BELT_MS);
+  function off() {
+    window.clearTimeout(timer);
+    for (const t of types) window.removeEventListener(t, eat, true);
+    window.removeEventListener("pointerdown", onDown, true);
+  }
+  for (const t of types) window.addEventListener(t, eat, true);
+  window.addEventListener("pointerdown", onDown, true);
+}
 
 /** Re-render whenever `id`'s node record changes (text/style/kind), so a focus row's
  * title tracks live edits from THIS or any other window — the pane's own structure
@@ -232,6 +282,16 @@ function FocusRow({
   // The whole row navigates to the CURRENT TASK — that is the node the row is pointing
   // at. With nothing left to do under it, it falls back to the pinned node itself.
   const target = task?.id ?? id;
+  // On the iPhone's drawer (Phase 13, D13.25 (d)) the tap reveals that row WITHOUT focusing it — the
+  // Mac's reveal scroll, no caret, so no soft keyboard rises — and closes the drawer itself; to edit
+  // the row the user taps it, as choosing in an iPhone sidebar navigates. Elsewhere it reveals and
+  // focuses, as ever.
+  const reveal = caps.paneDrawer
+    ? () => {
+        revealNode(target, { focus: false });
+        useWindowState.getState().closeFocusPane();
+      }
+    : () => revealNode(target);
   // Read off `rec`, so the per-node subscription above already repaints it on a note
   // edit from any window — a note change is never structural.
   const note = firstNoteLine(rec.note);
@@ -268,7 +328,7 @@ function FocusRow({
         </span>
       </span>
       <div className="focus-body">
-        <span ref={tapRegionRef} className="focus-content" onClick={() => revealNode(target)}>
+        <span ref={tapRegionRef} className="focus-content" onClick={reveal}>
           <span className="focus-title" style={{ color: accent }}>
             {rec.text || "Untitled"}
           </span>
@@ -356,6 +416,14 @@ export function FocusPane() {
   // scroller: a touchstart that binds a finger press's node, and a touchmove that prevents only while
   // a claim is live. The desktop adds no listener.
   useEffect(() => (caps.touchGestures && paneRef.current ? installTouchHost(paneRef.current) : undefined), []);
+
+  // The phone's drawer (Phase 13, D13.27): an opening is refused while the pane is not in the page —
+  // the pairing card shows in its place — so the drawer's reactions need to know it is mounted.
+  useEffect(() => {
+    if (!caps.paneDrawer) return;
+    setPaneMounted(true);
+    return () => setPaneMounted(false);
+  }, []);
 
   // The live handle press and the live grip press (a new press of either kind aborts its
   // stale one first), and which press each one's pointerdown armed — see `PressMark`.
@@ -498,13 +566,24 @@ export function FocusPane() {
    * — is watched wherever it landed and classified at its hold from `elementFromPoint(start)`
    * (D11.10). The disc, the stage segments and the text keep their taps (the compat path,
    * unchanged), and a long-press elsewhere in the pane does nothing in Phase 11. Records and
-   * installs listeners only (rule 3). */
+   * installs listeners only (rule 3).
+   *
+   * On the iPhone's drawer (`caps.paneDrawer`, Phase 13, D13.25 (c)) EVERY finger press in the pane
+   * is watched, with `handle` first when the press is on a handle (or stamped finger mode), then
+   * `dismiss`: the swipe-to-close, a mirror of Phase 11's back swipe. It is asked only once the
+   * finger is 10 px from its start (`moveFromPx`), claims a move that is leftward and at least twice
+   * as far across as down (`paneSwipeClaims`) unless a text selection is live, follows its touch
+   * events, and at its end closes the drawer if `swipeCommits` says the swipe went far or fast
+   * enough — no visual until then, then the desktop sidebar's own close. Hosted on `.focus-pane`,
+   * never on the shell, so the grip (the shell's child beside the clip) is never watched by it. The
+   * iPad's pane is unchanged (handle presses only). */
   function paneTouchDown(e: React.PointerEvent) {
     if (!caps.touchGestures || e.pointerType !== "touch") return;
     const handleAt = (t: EventTarget | null) =>
       (t instanceof Element ? t : t instanceof Node ? t.parentElement : null)?.closest<HTMLElement>(".focus-handle") ?? null;
     const target = e.target;
-    if (!stampedBy(e.pointerId) && !handleAt(target)) return;
+    const onHandle = stampedBy(e.pointerId) || !!handleAt(target);
+    if (!onHandle && !caps.paneDrawer) return;
     const handleRecognizer: TouchRecognizer = {
       name: "handle",
       hold(at, claim) {
@@ -514,7 +593,29 @@ export function FocusPane() {
         return armHandle(claim.source, handle, dragId, { claim, at });
       },
     };
-    watchTouchPress(e.nativeEvent, e.currentTarget, [handleRecognizer]);
+    const recognizers: TouchRecognizer[] = onHandle ? [handleRecognizer] : [];
+    if (caps.paneDrawer) recognizers.push(dismissRecognizer());
+    watchTouchPress(e.nativeEvent, e.currentTarget, recognizers);
+  }
+
+  /** The phone drawer's swipe-to-close (see `paneTouchDown`). */
+  function dismissRecognizer(): TouchRecognizer {
+    return {
+      name: "dismiss",
+      moveFromPx: DISMISS_FROM_PX,
+      move(from, at, claim) {
+        if (!paneSwipeClaims(at.x - from.x, at.y - from.y) || selectingText()) return null;
+        const width = shellRef.current?.getBoundingClientRect().width ?? 0;
+        return followTouch(claim, {
+          move() {},
+          end(q) {
+            if (!swipeCommits(-(q.x - claim.start.x), q.y - claim.start.y, -followVelocity(claim), width)) return;
+            useWindowState.getState().closeFocusPane();
+          },
+          cancel() {},
+        });
+      },
+    };
   }
 
   // The grip resizes whichever edge the current dock exposes. Same split as the handle: a
@@ -555,9 +656,10 @@ export function FocusPane() {
    * else would — and commits nothing.
    *
    * On mobile (`caps.dockByWidth`) the release commits the width the shell is DRAWN at: the
-   * mobile CSS caps it at `max(180px, 100vw − 420px)`, so a drag past the cap commits what it
-   * shows, whatever `100vw` and `innerWidth` say (Phase 2's accepted edge, fixed in 11.6). */
-  function armSidebarResize(src: PressSource, startX: number, _startY?: number, token?: number) {
+   * mobile CSS caps it at `max(180px, 100vw − 420px)` on the iPad and at `100vw − 56px` on the
+   * iPhone's drawer (Phase 13, D13.24), so a drag past the cap commits what it shows, whatever
+   * `100vw` and `innerWidth` say (Phase 2's accepted edge, fixed in 11.6). */
+  function armSidebarResize(src: PressSource, startX: number, startY?: number, token?: number) {
     gripPress.current?.();
     const shell = shellRef.current;
     if (!shell) return;
@@ -587,6 +689,9 @@ export function FocusPane() {
         const drawn = caps.dockByWidth ? clampSidebarWidth(Math.round(shell.getBoundingClientRect().width)) : null;
         finish();
         useWindowState.getState().setFocusSidebarWidth(drawn ?? widthAt(ev));
+        // The phone's drawer: a finger that MOVED the grip leaves no ghost click behind (see
+        // eatGripCompat). A still tap's compat mousedown still reaches the grip and takes its mark.
+        if (caps.paneDrawer && src !== "mouse" && src.touch && Math.abs(ev.clientX - startX) > 2) eatGripCompat({ x: startX, y: startY ?? ev.clientY }, { x: ev.clientX, y: ev.clientY });
       },
       cancel: abort,
     });
@@ -695,7 +800,7 @@ export function FocusPane() {
       : {}),
   };
 
-  return (
+  const shell = (
     <div
       ref={shellRef}
       className={
@@ -763,5 +868,25 @@ export function FocusPane() {
         onMouseDown={onResizeMouseDown}
       />
     </div>
+  );
+  // The Mac and the iPad render the one shell element, as ever. The iPhone's drawer adds its scrim
+  // as the shell's SIBLING (Phase 13, D13.25 (b)): it closes at its own `click`, which the DOM
+  // dispatches only for a press that began AND ended on it — a press from the drawer released over
+  // the scrim clicks their common ancestor, a finger moved across it clicks nothing — the SPARC
+  // Design System Modal's press-and-release rule, kept by the DOM's shape. Acting at the click, never
+  // the pointerdown or pointerup, leaves nothing of the tap (its compat mousedown and click, each
+  // hit-tested again) to land on the outline row beneath. A tap region, so iOS's tap approximation
+  // never re-aims a press on it onto the grip or a member.
+  if (!caps.paneDrawer) return shell;
+  return (
+    <>
+      {shell}
+      <div
+        ref={tapRegionRef}
+        className={"focus-scrim" + (open ? " open" : "")}
+        aria-hidden="true"
+        onClick={() => useWindowState.getState().closeFocusPane()}
+      />
+    </>
   );
 }

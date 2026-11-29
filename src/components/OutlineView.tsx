@@ -124,6 +124,9 @@ export function OutlineView() {
   const focusId = useWindowState((s) => s.focusId);
   const focusField = useWindowState((s) => s.focusField);
   const focusEpoch = useWindowState((s) => s.focusEpoch);
+  // The phone drawer's focus-free reveal (Phase 13; always null on the Mac and the iPad).
+  const revealId = useWindowState((s) => s.revealId);
+  const revealEpoch = useWindowState((s) => s.revealEpoch);
 
   const rows: RenderRow[] = useMemo(() => {
     void structureV;
@@ -257,6 +260,28 @@ export function OutlineView() {
     virtualizer.scrollToIndex(idx, { align: "auto" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusId, focusEpoch, rows]);
+
+  // The focus-free reveal (Phase 13, D13.25 (d): the phone drawer's member tap, `revealNode(id,
+  // {focus: false})`) — the focus effect's twin, keyed on `revealId`, which nothing on the Mac or the
+  // iPad sets, so there it returns at once. Once the row is in `rows` it is left exactly where it is
+  // if any part of it is on screen, else brought there by the same `scrollToIndex(…, "auto")` —
+  // the Mac's reveal scroll, without the focus — and then the ask is cleared, so a later change of
+  // `rows` never pulls the view back to it. While the row is not in `rows` yet (its ancestors'
+  // expand not flushed) it waits for the next `rows`.
+  useEffect(() => {
+    if (!revealId) return;
+    const idx = rows.findIndex((r) => r.kind === "node" && r.nodeId === revealId);
+    if (idx < 0) return;
+    const scrollEl = scrollRef.current;
+    const m = virtualizer.measurementsCache[idx];
+    const present = !!scrollEl && !!m && m.end > scrollEl.scrollTop && m.start < scrollEl.scrollTop + scrollEl.clientHeight;
+    if (!present) {
+      if (isAnimating()) endAnimNow();
+      virtualizer.scrollToIndex(idx, { align: "auto" });
+    }
+    useWindowState.getState().revealRow(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revealId, revealEpoch, rows]);
 
   // The caret follow (mobile, Phase 12.2, D12.6): while a row's editor or its note is focused, its
   // caret LINE stays inside this scroller — on every keyboard change, scroller resize and selection

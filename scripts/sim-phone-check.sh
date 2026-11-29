@@ -1593,7 +1593,11 @@ g_drawer() {
     id0=$(echo "$m0" | jq -r .id); id1=$(echo "$m1" | jq -r .id)
     o_before=$(sq "select id from nodes where id in ('$id0', '$id1') order by focus_position" 2>/dev/null | tr '\n' ' ')
     x=$(echo "$m0" | jq '.handle.x + .handle.w / 2'); y=$(echo "$m0" | jq '.handle.y + .handle.h / 2')
-    sk "fdrag:$(R "$x" "$y"),$(R "$x" "$(echo "$m1" | jq '.title.y + .title.h + 12')"),700,400" >/dev/null
+    # BELOW member 1's rect (§8.2): the lowest of its title, disc, handle and stage segments, + 8. Its
+    # title's bottom is not enough: a member's stage bar sits under its title, so a drop there is
+    # above the member's middle — the pane's gap before it, where the dragged row already is (C5a's
+    # first drawer run on a real drawer: no move_focus).
+    sk "fdrag:$(R "$x" "$y"),$(R "$x" "$(echo "$m1" | jq '([.title, .disc, .handle] + (.stages // []) | map(select(. != null) | .y + .h) | max) + 8')"),700,400" >/dev/null
     sleep 1; dump
     o_after=$(sq "select id from nodes where id in ('$id0', '$id1') order by focus_position" 2>/dev/null | tr '\n' ' ')
     check "the handle's reorder swaps the two in the store's focus order ($o_before → $o_after), still open" "[ -n '$o_after' ] && [ '$o_before' != '$o_after' ] && [ \"\$(dj .phone.drawer.open)\" = true ]"

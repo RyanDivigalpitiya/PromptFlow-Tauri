@@ -13,6 +13,10 @@ import { useSyncExternalStore } from "react";
  *
  * Not the user agent: an iPad's WKWebView reports a desktop Mac UA by default.
  *
+ * An iPhone's width class is always compact, and its focus pane a drawer (Phase 13: `dockFor`
+ * answers the sidebar dock for the phone idiom at every width, `caps.paneDrawer` draws it over the
+ * outline).
+ *
  * Pure rules (`widthClassFor`, `dockFor`, `pressKind`, `isPhantomPress`, and finger mode's
  * `fingerSeed`, `fingerClearAllowed`, `fingerSeen` / `fingerGone` / `sweepFingers`) live here beside
  * the stamps and load in node, so vitest pins them without a DOM. `data-finger` (Phase 11.1) is
@@ -156,6 +160,15 @@ export const caps: Readonly<{
    * scroller when the page changes size (Phase 13, D13.19, `useFieldFollow`): WebKit reveals a field
    * once, at a fresh focus, never again after the soft keyboard shortens the page. Mobile. */
   fieldFollow: boolean;
+  /** The focus pane is a LEFT DRAWER over the outline (Phase 13, D13.23–D13.27, Ryan's 13.1): docked
+   * as the sidebar at every width (`dockFor`), drawn out of the grid over the outline with a scrim,
+   * so the outline keeps its whole width and its scroll place. Closed at launch whatever the window
+   * persisted; closed by a tap on the scrim, a leftward swipe on it, Escape when it is topmost, a
+   * member's tap (which reveals that member's current task WITHOUT focusing it) and by any focus of
+   * the outline; its opening dismisses the soft keyboard (a blur, `clearFocus`, the touch selection
+   * ended) and is refused while the pairing card shows in the pane's place (`state/paneDrawer.ts`).
+   * The phone only: the iPad keeps Phase 2's width rule (the sidebar from 700 px, the strip below). */
+  paneDrawer: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -191,23 +204,26 @@ export const caps: Readonly<{
   undoAtEveryWidth: idiom === "phone",
   fullScreenSheets: idiom === "phone",
   fieldFollow: mobile,
+  paneDrawer: mobile && idiom === "phone",
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The
  * desktop's is a translucent wash over the window's vibrancy instead. */
 export const MOBILE_BACKGROUND = "#151515";
 
-/** The narrowest the outline may get beside the focus-pane sidebar on mobile. */
+/** The narrowest the outline may get beside the focus-pane sidebar on the iPad (the iPhone's pane is
+ * a drawer over the outline, Phase 13, so it takes none of the outline's width). */
 export const OUTLINE_MIN = 420;
 
 /** From this width up (CSS px) the window is "regular" and the focus pane docks as a
  * sidebar; below it, "compact", a strip on top. The default sidebar (280) plus
  * `OUTLINE_MIN`, which keeps a half-screen split of the iPad's 1600-px-class window a
- * sidebar. Tuned in the simulator (Phase 2's check, S2). */
+ * sidebar. Tuned in the simulator (Phase 2's check, S2). The iPad's: an iPhone is compact at every
+ * width and its pane a drawer whatever the width (`dockFor`). */
 export const REGULAR_MIN_WIDTH = 700;
 
-/** The width rule, pure: an iPhone is always compact; anything else is regular from
- * `REGULAR_MIN_WIDTH` up. */
+/** The width rule, pure: an iPhone is always compact (and its focus pane a drawer, `dockFor`);
+ * anything else is regular from `REGULAR_MIN_WIDTH` up. */
 export function widthClassFor(width: number, idiom: Idiom): WidthClass {
   return classify(width >= REGULAR_MIN_WIDTH, idiom);
 }
@@ -217,8 +233,12 @@ function classify(wide: boolean, idiom: Idiom): WidthClass {
 }
 
 /** Where the focus pane docks for a width class: a sidebar when regular, the top strip when
- * compact (mobile; the desktop keeps its own rule in `state/windowState.ts`). */
-export function dockFor(w: WidthClass): "sidebar" | "top" {
+ * compact (mobile; the desktop keeps its own rule in `state/windowState.ts`) — and on an iPhone the
+ * sidebar at every width (Phase 13, D13.23): the width class stays compact, but the pane is the
+ * sidebar dock drawn as a drawer over the outline (`caps.paneDrawer`), so `FocusPaneLayout` keeps its
+ * two values. `forIdiom` defaults to this page's idiom; the iPad's answers are Phase 2's exactly. */
+export function dockFor(w: WidthClass, forIdiom: Idiom = idiom): "sidebar" | "top" {
+  if (forIdiom === "phone") return "sidebar";
   return w === "regular" ? "sidebar" : "top";
 }
 

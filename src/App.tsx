@@ -49,6 +49,7 @@ import { takeJoinFold } from "./state/joinFold";
 import { caps, isPhantomPress, MOBILE_BACKGROUND } from "./lib/platform";
 import { installNativeInput, isNativePinchPayload } from "./lib/nativeInput";
 import { installKeyboard } from "./state/keyboard";
+import { installPaneDrawer } from "./state/paneDrawer";
 import { installTouchSelection } from "./state/touchSelect";
 import { looksLikePairingCode, PAIRING_CODE_REFUSED } from "./lib/pairingCode";
 
@@ -530,6 +531,12 @@ export default function App() {
   // soft keyboard and says so on `input://keyboard`; this window keeps what it heard
   // (`state/keyboard.ts`). The desktop never listens.
   useEffect(() => (caps.keyboardAvoidance ? installKeyboard() : undefined), []);
+
+  // The iPhone: the focus pane is a left drawer over the outline (Phase 13, D13.25–D13.27) — its
+  // opening dismisses the soft keyboard (and is refused while the pairing card shows), a focus while
+  // it is open closes it, and Escape closes it when it is topmost (`state/paneDrawer.ts`). The Mac
+  // and the iPad install nothing.
+  useEffect(() => (caps.paneDrawer ? installPaneDrawer() : undefined), []);
 
   // Mobile: touch multi-select (Phase 12.3) — the mode ends with its selection, and a field taking
   // focus ends the selection (`state/touchSelect.ts`). The desktop installs nothing.
