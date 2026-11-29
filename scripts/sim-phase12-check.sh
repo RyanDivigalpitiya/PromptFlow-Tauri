@@ -21,9 +21,11 @@
 #   PF_SIM_SHA       the commit the app was built from (transcript, README)
 #   PF_P12_GROUPS    run only these groups (space-separated; launch and soft-probe always run) — a
 #                    partial run's verdict is never green (exit 2), as a mutation run's shortcut
-#   PF_P12_BASELINE=1  the M12.0 baseline (C1's build): every check of every group runs even after one
-#                    fails, so the judgement (m12.0-judgement.txt) sees all of them; avoid-frame's
-#                    docked frame change (kb-nudge) is recorded, not judged (design-p12 §7 M12.0)
+#   PF_P12_BASELINE=1  the M12.0 baseline, for C1's build only: every expect of every group runs even
+#                    after one fails, so the judgement (m12.0-judgement.txt) sees all of them;
+#                    avoid-frame's docked frame change (kb-nudge) is recorded, not judged, and its
+#                    root-lock step (kb-hold) is NOT run (recorded so); textsel's double tap may go
+#                    undriven (recorded). A record, never a verdict: its exit is never 0 (review R20)
 #   --save-shots     also write half-size 128-colour palette PNGs of the shots SAVED_SHOTS names
 #                    (01–08, 05b) and a README to docs/mobile/phase12/ (a 1.5 MB budget; over it
 #                    the check fails)
@@ -913,7 +915,8 @@ g_avoid_frame() {
   dump
   expect "after the keyboard went down: docScrollY 0, vvTop 0, the TopBar at 0" "[ \"\$(sj .docScrollY)\" = 0 ] && [ \"\$(sj .vvTop)\" = 0 ] && [ \"\$(dj .p12.topbar.y)\" = 0 ]"
   record "the globe / emoji key's frame change: not driven (the second route, informational)"
-  [ -z "$BASELINE" ] || return 0
+  # Review R20: under the baseline the lock step is skipped — said so, and the run is never green.
+  [ -z "$BASELINE" ] || { record "the root lock (kb-hold): NOT RUN under the M12.0 baseline (C1's build has no kb-hold; the run's exit is never 0)"; return 0; }
   # The root lock alone: the resize held off, the last row focused, the soft keyboard over the page.
   # From the hold on, every way out of this group gives it back (hold_resize's EXIT trap, review R17).
   hold_resize
@@ -1542,7 +1545,7 @@ body() {
   cat "$EV/summary.txt"
   if [ -n "$BASELINE" ]; then
     {
-      echo "M12.0 — the Phase 12 check on the build before any product change ($SHA), every check judged, none gating."
+      echo "M12.0 — the Phase 12 check on the build before any product change ($SHA): every expect run even after one fails, avoid-frame's kb-nudge step recorded rather than judged and its kb-hold lock step not run; a record, never a verdict (its exit is never 0)."
       echo "Expected to FAIL (each a discriminating group): avoid-frame (webMaxY ≠ kbTop, vvh < ih, a root pan; its kb-nudge step is recorded, not judged), avoid-caret (the last row's caret under the keyboard), toolbar (no bar: a missing target), undo (no TopBar Undo), select (no Select item), textsel (the remote edit collapses the selection). Expected to PASS: launch, soft-probe. A group that passes here is non-discriminating: it claims no mutation, and its gate-4 item stays."
       echo
       cat "$EV/summary.txt"
@@ -1587,10 +1590,17 @@ judge() {
       rc=1
     fi
     [ -z "$ONLY" ] || { [ "$rc" = 1 ] || rc=2; }
+    # Review R20: the M12.0 baseline skips avoid-frame's lock step and textsel may not drive the
+    # system's double tap, so whatever its groups say it is a record, never green.
+    [ -z "$BASELINE" ] || { [ "$rc" = 1 ] || rc=2; }
   fi
   echo "$rc"
 }
 verdict() {
+  if [ -n "$BASELINE" ]; then
+    echo "PHASE 12 CHECK — the M12.0 BASELINE: a record, never a verdict (m12.0-judgement.txt; exit $1)"
+    return 0
+  fi
   case "$1" in
     0) echo "PHASE 12 CHECK PASSED (gating: ${GATING[*]+${GATING[*]}})" ;;
     2) echo "PHASE 12 CHECK INCONCLUSIVE — re-run it, never count it" ;;

@@ -22,15 +22,16 @@ const ALL = ["launch", "soft-probe", "avoid-frame", "avoid-caret", "toolbar", "u
 /** A self-test's gating list: every group that may gate (all but the soft probe). */
 const GATING = ALL.filter((g) => g !== "soft-probe");
 /** Nothing inherited but what bash needs: no PF_SIM_*, no SIMCTL_CHILD_*, no ALLOW_REMOTE_SYNC. */
-const env = (selftest: string, gating = GATING.join(" ")) => ({
+const env = (selftest: string, gating = GATING.join(" "), extra: Record<string, string> = {}) => ({
   PATH: process.env.PATH ?? "/usr/bin:/bin",
   HOME: process.env.HOME ?? "/tmp",
   TMPDIR: tmpdir(),
   PF_P12_SELFTEST: selftest,
   PF_P12_GATING: gating,
+  ...extra,
 });
-const run = (selftest: string, gating?: string, script = SCRIPT) => {
-  const r = spawnSync("/bin/bash", [script], { env: env(selftest, gating), encoding: "utf8", timeout: 20_000 });
+const run = (selftest: string, gating?: string, script = SCRIPT, extra: Record<string, string> = {}) => {
+  const r = spawnSync("/bin/bash", [script], { env: env(selftest, gating, extra), encoding: "utf8", timeout: 20_000 });
   return { code: r.status, out: `${r.stdout}${r.stderr}` };
 };
 /** Every run past the rails ends through the EXIT trap's clean-up, and bash complained of nothing. */
@@ -118,14 +119,14 @@ describe("scripts/sim-phase12-check.sh's exit codes", () => {
     /** A run's results: every gating group `pass` (the record groups `record`), the soft probe `pass`,
      * with `over` applied — null leaves a group's result file out (`not run`); `only` stands for
      * PF_P12_GROUPS. */
-    const summary = (over: Record<string, string | null> = {}, only?: string) => {
+    const summary = (over: Record<string, string | null> = {}, only?: string, extra: Record<string, string> = {}) => {
       const dir = mkdtempSync(join(tmpdir(), "pf-p12-summary-"));
       try {
         const base = Object.fromEntries(ALL.map((g) => [g, g === "return" || g === "probes" ? "record" : "pass"]));
         const results: Record<string, string | null> = { ...base, ...over };
         for (const [g, v] of Object.entries(results)) if (v !== null) writeFileSync(join(dir, `result.${g}`), `${v}\n`);
         if (only !== undefined) writeFileSync(join(dir, "only"), only);
-        const r = run(`summary:${dir}`);
+        const r = run(`summary:${dir}`, undefined, SCRIPT, extra);
         clean(r, JSON.stringify(over));
         return r;
       } finally {
@@ -174,6 +175,16 @@ describe("scripts/sim-phase12-check.sh's exit codes", () => {
       expect(r.code, r.out).toBe(2);
       expect(r.out).toMatch(/^textsel +not run +\(gating\)$/m);
     });
+
+    it("the M12.0 baseline (PF_P12_BASELINE=1) is a record, never green: at best 2 though every group passed, a FAIL still 1 (review R20)", () => {
+      const r = summary({}, undefined, { PF_P12_BASELINE: "1" });
+      expect(r.code, r.out).toBe(2);
+      expect(r.out).toContain("PHASE 12 CHECK — the M12.0 BASELINE: a record, never a verdict (m12.0-judgement.txt; exit 2)");
+      expect(r.out).not.toContain("PHASE 12 CHECK PASSED");
+      expect(summary({ toolbar: "FAIL" }, undefined, { PF_P12_BASELINE: "1" }).code).toBe(1);
+      // Without it, the same results are green.
+      expect(summary().code).toBe(0);
+    }, 20_000);
 
     it("a partial run (PF_P12_GROUPS) is at best 2, though every group it judged passed; a FAIL in it is still 1", () => {
       const r = summary({}, "toolbar");
