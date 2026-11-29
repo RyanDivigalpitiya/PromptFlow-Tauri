@@ -72,12 +72,14 @@ export function coverPx(s: Pick<KeyboardState, "docked" | "soft" | "phase" | "ov
 }
 
 /** Pure: whether the soft keyboard holds the focus pane's TOP strip shut (D12.7) — on mobile, while
- * a soft keyboard is up, in the top dock, unless a tap on the TopBar's focus button opened it for
- * this keyboard session. `focusPaneExpanded` is never touched: the shell renders `expanded && !shut`,
- * so the strip's own drawer animation plays, and it reopens when the keyboard goes down. The sidebar
- * dock is unaffected; on the desktop (`avoid` false) never. */
-export function stripForcedShut(k: Pick<KeyboardState, "soft" | "stripOverride">, dock: "top" | "sidebar", avoid: boolean = caps.keyboardAvoidance): boolean {
-  return avoid && k.soft && dock === "top" && !k.stripOverride;
+ * a soft keyboard of THIS app's is up (`local`, as the toolbar's `barMayShow` has it: another app's
+ * keyboard in multitasking leaves the strip alone — Phase 12 review R6), in the top dock, unless a
+ * tap on the TopBar's focus button opened it for this keyboard session. `focusPaneExpanded` is never
+ * touched: the shell renders `expanded && !shut`, so the strip's own drawer animation plays, and it
+ * reopens when the keyboard goes down. The sidebar dock is unaffected; on the desktop (`avoid`
+ * false) never. */
+export function stripForcedShut(k: Pick<KeyboardState, "soft" | "local" | "stripOverride">, dock: "top" | "sidebar", avoid: boolean = caps.keyboardAvoidance): boolean {
+  return avoid && k.soft && k.local !== false && dock === "top" && !k.stripOverride;
 }
 
 /** `stripForcedShut` for this window, as React state. */

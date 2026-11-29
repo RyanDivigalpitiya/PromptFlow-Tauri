@@ -12670,6 +12670,12 @@ const kbd = await (async () => {
   await pa5.waitForTimeout(paneDur + 200);
   a5.again = await paneLook(pa5);
   await kbHide(pa5);
+  await pa5.waitForTimeout(paneDur + 200);
+  // Another app's soft keyboard (`local: false`, multitasking) leaves the strip alone (review R6).
+  await kbShow(pa5, { overlap: 400, local: false });
+  await pa5.waitForTimeout(paneDur + 200);
+  a5.foreign = await paneLook(pa5);
+  await kbHide(pa5);
   await pa5.close();
   const OPEN_SIDE = () =>
     localStorage.setItem("pf.win.main", JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 16, drill: null, focusPaneExpanded: true, focusPaneLayout: "sidebar", focusSidebarWidth: 280, focusTopHeight: "auto" }));
@@ -12684,6 +12690,7 @@ const kbd = await (async () => {
   const storedTrue = (l) => l.stored === true && l.expanded === true;
   checks.push(["22b A5: the top strip open at 600 × 900; a soft keyboard closes it — .open dropped at once, its height down to 0 over --focus-pane-anim-dur — and the focus button reads not-pressed (data-forced on the shell)", a5.rest.layout === "top" && a5.rest.open && a5.rest.h > 20 && a5.rest.pressed === "true" && !a5.closing.open && a5.closing.forced === "true" && a5.closing.h > 0 && a5.closing.h < a5.rest.h && a5.closed.h === 0 && a5.closed.pressed === "false" && a5.closed.active === false && storedTrue(a5.closing) && storedTrue(a5.closed)]);
   checks.push(["22b A5: a tap on the focus button then opens the strip while the keyboard stays, focusPaneExpanded untouched; the keyboard going down keeps it open and clears the override, and the next keyboard closes it again", a5.tapped.soft && a5.tapped.open && a5.tapped.forced === null && a5.tapped.h > 20 && a5.tapped.pressed === "true" && a5.tapped.override === true && storedTrue(a5.tapped) && a5.hidden.open && !a5.hidden.soft && a5.hidden.override === false && storedTrue(a5.hidden) && !a5.again.open && a5.again.forced === "true" && storedTrue(a5.again)]);
+  checks.push(["22b A5 (review R6): ANOTHER app's soft keyboard (local: false) leaves the top strip open — no data-forced, the focus button still pressed, focusPaneExpanded untouched", a5.foreign.soft && a5.foreign.open && a5.foreign.forced === null && a5.foreign.h > 20 && a5.foreign.pressed === "true" && storedTrue(a5.foreign)]);
   checks.push(["22b A5: at 1024 (the sidebar dock) a soft keyboard changes nothing — the pane stays open, the button pressed", a5.side.layout === "sidebar" && a5.side.open && a5.sideKb.soft && a5.sideKb.open && a5.sideKb.forced === null && a5.sideKb.pressed === "true" && a5.sideKb.w === a5.side.w && a5.side.w > 200]);
 
   // A6 (desktop): the same shrink and the same event — no follow (the caret is left under the

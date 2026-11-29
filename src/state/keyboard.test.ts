@@ -57,13 +57,22 @@ describe("the keyboard's state", () => {
   });
 
   it("holds the TOP strip shut while a soft keyboard is up (D12.7) — mobile only, never the sidebar, never once opened by hand", () => {
-    const up = { soft: true, stripOverride: false };
+    const up = { soft: true, local: true, stripOverride: false };
     expect(stripForcedShut(up, "top", true)).toBe(true);
     expect(stripForcedShut(up, "sidebar", true)).toBe(false);
-    expect(stripForcedShut({ soft: false, stripOverride: false }, "top", true)).toBe(false);
-    expect(stripForcedShut({ soft: true, stripOverride: true }, "top", true)).toBe(false);
+    expect(stripForcedShut({ soft: false, local: true, stripOverride: false }, "top", true)).toBe(false);
+    expect(stripForcedShut({ soft: true, local: true, stripOverride: true }, "top", true)).toBe(false);
     expect(stripForcedShut(up, "top", false), "the desktop").toBe(false);
     expect(stripForcedShut(up, "top"), "outside a page the caps are the desktop's").toBe(false);
+  });
+
+  it("leaves the strip open for ANOTHER app's soft keyboard (local false) — as the toolbar does (review R6)", () => {
+    expect(stripForcedShut({ soft: true, local: false, stripOverride: false }, "top", true)).toBe(false);
+    // …from the payload on: a foreign soft keyboard is soft, but holds nothing shut.
+    const foreign = nextKeyboard(KEYBOARD_REST, pay({ seq: 1, local: false }))!;
+    expect(foreign.soft).toBe(true);
+    expect(stripForcedShut(foreign, "top", true)).toBe(false);
+    expect(stripForcedShut(nextKeyboard(KEYBOARD_REST, pay({ seq: 1 }))!, "top", true)).toBe(true);
   });
 
   it("keeps the strip's override across keyboard changes and clears it at a hide", () => {
