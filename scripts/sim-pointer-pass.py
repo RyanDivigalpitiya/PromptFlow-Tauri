@@ -34,10 +34,29 @@ Every press is AIMED, not dead-reckoned: the mouse's moves are relative, and on 
 a row the simulator's virtual mouse was seen to drift — calibration exact, then every press off
 by a constant (+48, +102 page px) and the moves scaled to 80–89% (the Phase 2 review, V1) — so a
 press goes down only once the page's own view of the pointer (F10's `gest.pointer`) says it is on
-the target, within a pixel; when it is not, simkeys is told where the pointer really is and moves
-it again (and a drag is settled the same way with the button held). A pointer that will not
+the target, within a pixel; when it is not, simkeys is told where the pointer really rests and
+moves it again (and a drag is settled the same way with the button held). A pointer that will not
 settle aborts the pass as INCONCLUSIVE (exit 2), never as a failed step. report.json's `aim`
 says how many presses needed correcting and by how much.
+
+The glide's ARRIVAL, not only where the pointer rests (the Phase 12 fix round's finding, as
+scripts/sim-touch-check.sh's `mouse_home` judges it since b5a961e): after a glide stops, iPadOS
+sometimes moves the pointer again on its own, along y only and back the way the glide came — at the
+sweep's start, over a note's text, from page y 243 to 239 about 150 ms after every glide got there,
+which corrected into the same move six times and made the pass INCONCLUSIVE twice running on
+2026-11-29. So a reading off the target is read again until the pointer is still, and then the
+glide that put it there is judged on the moves the page recorded: it ARRIVED when the furthest point
+it reached along its own path (the first move recorded there, once it was under way) lies within
+the aim's pixel of the target, and the pointer's x at rest is still the target's. Such an arrival
+is accepted for a PRESS only when the press has an element of its own (`within`: the glyph, the
+text, the handle, the grip, the row) and the place iPadOS moved the pointer to is still inside it:
+the press goes there, where a real trackpad's would, and simkeys is told where the pointer rests.
+A drag's END has no element (where a drop lands depends on where in a row it is), so it is still
+judged where the pointer rests. And every press is checked where it LANDED: the page's own
+pointerdown must lie inside the press's element, or the pass gives no verdict (exit 2). The
+calibration's homes are judged by their arrival the same way (the same move made two of three
+homes disagree with the finger, by 7.8 and 15.8 px, on 2026-11-29). report.json's `aim` lists each accepted
+arrival (`drifts`) and each press's landing (`landed`).
 
 Every drag is read twice from the app's own F10 dump — mid-drag, with the button still down (the
 ghost, the live selection, the marker, the growing width: the moves reached the gesture), and
@@ -51,7 +70,7 @@ Rails: a physical device's id is refused; refuses while Simulator.app runs (this
 it); unsets inherited SIMCTL_CHILD_*; refuses an app that is not the mobile bundle; uninstalls
 the app at the end, on a failure too. Never touches the pasteboard or the network.
 """
-import json, os, plistlib, subprocess, sys, time
+import json, math, os, plistlib, subprocess, sys, time
 
 
 def nl_lines(text):
@@ -62,6 +81,56 @@ def nl_lines(text):
     if ls and ls[-1] == "":
         ls.pop()
     return ls
+
+# ---- the arrival judgement (pure; src/spike/pointerPass.test.ts lifts this block out and runs it) ----
+def glide_arrival(moves, start, target, rest, tol):
+    """Did the glide from `start` to `target` ARRIVE there, even if the pointer has since moved on?
+
+    `moves` are the mouse's recorded pointermoves since the glide began, as (x, y) page px (rounded
+    to the pixel, at most one per 50 ms: the recorder's); `rest` is where the page sees the pointer
+    now (exact); `tol` is the aim's tolerance. After a glide stops, iPadOS sometimes moves the
+    pointer on its own, along y only and back the way it came, so `rest` must keep the target's x.
+    The glide's arrival is the FIRST move recorded at the furthest point the moves reach along the
+    glide's own direction, counted once the glide is under way (a move more than a pixel past
+    `start`: moves an earlier rest left behind are not the glide's). A glide stops at its end, and a
+    move back the way it came is never further along; a move on PAST the end makes that place the
+    "arrival", judged as the rest place would be. The arrival must be at the rest's x (to the
+    recorder's rounding, since iPadOS's move changes y alone), so a move the recorder kept from the
+    middle of a glide never stands in for its end, and within `tol` of the target on each axis, as a
+    pointer at rest must be. For a glide that moves x this is the touch check's `glide-end` (the
+    first move at the final x after a move off it, held to that check's own tolerance); unlike that
+    one it also judges a glide along y alone, which is what a correction after iPadOS's move is. A
+    recorded move is rounded, so it never places a press: the pass presses where the pointer RESTS,
+    inside the press's element, and checks where the press landed. Returns None when no glide can
+    be judged (no rest, the rest's x moved, no path to speak of, nothing under way), else
+    {"arrived": [x, y], "ok": bool}."""
+    if rest is None or abs(rest[0] - target[0]) > tol:
+        return None
+    dx, dy = target[0] - start[0], target[1] - start[1]
+    span = math.hypot(dx, dy)
+    if span < 2:
+        return None
+    ux, uy = dx / span, dy / span
+    best = None
+    under_way = False
+    for x, y in moves:
+        along = (x - start[0]) * ux + (y - start[1]) * uy
+        if not under_way:
+            if along <= 1:
+                continue
+            under_way = True
+        if best is None or along > best[0]:
+            best = (along, x, y)
+    if best is None:
+        return None
+    _, ax, ay = best
+    return {"arrived": [ax, ay], "ok": abs(ax - rest[0]) <= 0.5 and abs(ax - target[0]) <= tol and abs(ay - target[1]) <= tol}
+
+
+def inside(p, r, inset=0.5):
+    """Point `p` inside rect `r` ({x, y, w, h}), at least `inset` in from its edges."""
+    return r["x"] + inset <= p[0] <= r["x"] + r["w"] - inset and r["y"] + inset <= p[1] <= r["y"] + r["h"] - inset
+# ---- end of the arrival judgement ----
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUNDLE = "com.ryandiv.promptflow-mobile"
@@ -149,7 +218,8 @@ def centre(r):
 OFF = [0.0, 0.0]
 AIM_TOL = 1.0
 AIM_TRIES = 6
-aims = {"presses": 0, "corrected": 0, "moves": 0, "worst": 0.0}
+aims = {"presses": 0, "corrected": 0, "moves": 0, "worst": 0.0, "drifted": 0, "drifts": [], "landed": []}
+presses = []  # each press: the spike line count before it, its element (page px) and its name
 
 def set_mouse_at(x, y):
     """Tell simkeys where the pointer REALLY is (its next move starts from there), keeping the
@@ -164,6 +234,14 @@ def set_mouse_at(x, y):
     with open(MOUSE_AT, "w") as f:
         f.write(f"{x},{y},{mask}")
 
+def believed():
+    """Where simkeys believes the pointer is (screen points; its next glide starts there), or None."""
+    try:
+        v = [float(t) for t in open(MOUSE_AT).read().strip().split(",")[:2]]
+        return (v[0], v[1]) if len(v) == 2 else None
+    except (OSError, ValueError):
+        return None
+
 def pointer_now():
     """The page's last pointer, in SCREEN points, if it was the mouse's; else None."""
     d = dump()
@@ -172,53 +250,122 @@ def pointer_now():
         return d, None
     return d, (p["x"] + OFF[0], p["y"] + OFF[1])
 
-def settle(x, y, what, held=False):
+def rested(d, at):
+    """The pointer read again until two readings in a row agree within half a point: iPadOS's own
+    move after a glide (the module's docstring) takes 100–300 ms, and a correction from a reading
+    taken during it starts from a place the pointer has already left — and misses (2026-11-29: a
+    correction from y 240.1, the pointer by then at 239.4, landed at 242 for 243.5)."""
+    for _ in range(3):
+        d2, at2 = pointer_now()
+        if at2 is None:
+            return d, at
+        if max(abs(at2[0] - at[0]), abs(at2[1] - at[1])) <= 0.5:
+            return d2, at2
+        d, at = d2, at2
+    return d, at
+
+def arrival(since, start, target, at):
+    """`glide_arrival` over the mouse's moves the page recorded after spike line `since`, for the
+    glide from `start` to `target` with the pointer now at `at` (all SCREEN points)."""
+    moves = [(e["x"], e["y"]) for e in lines()[since:] if e.get("type") == "pointermove" and e.get("pointerType") == "mouse"]
+    page = lambda p: (p[0] - OFF[0], p[1] - OFF[1])
+    return glide_arrival(moves, page(start), page(target), page(at), AIM_TOL)
+
+def settle(x, y, what, held=False, since=None, start=None, within=None):
     """The pointer onto (x, y), checked on the page and corrected until it is there. Returns the
-    dump that showed it there (the mid-drag dump, when `held`)."""
+    dump that showed it there (the mid-drag dump, when `held`). A reading off the target is read
+    again until the pointer is still; then, for a press with an element of its own (`within`, a
+    SCREEN rect) whose last glide (from `start`, its moves recorded after spike line `since`)
+    ARRIVED on the target, a pointer iPadOS has since moved along y but kept inside that element is
+    where the press goes (as a real trackpad's would): simkeys is told so and the move recorded in
+    `aim.drifts`. Anything else is corrected from where the pointer rests."""
     for attempt in range(AIM_TRIES):
         d, at = pointer_now()
         if at is None:
             # The last pointer the page saw was a finger's (or nothing moved): nudge the mouse so
             # it reports itself, and look again.
             sim(f"mmove:{x + 3},{y + 3}", "sleep:80", f"mmove:{x},{y}", "sleep:150")
+            since = start = None
             continue
         off = max(abs(at[0] - x), abs(at[1] - y))
         if attempt == 0:
             aims["worst"] = max(aims["worst"], round(off, 1))
+        if off > AIM_TOL:
+            d, at = rested(d, at)
+            off = max(abs(at[0] - x), abs(at[1] - y))
         if off <= AIM_TOL:
             if attempt > 0:
                 aims["corrected"] += 1
             return d
+        if within is not None and since is not None and start is not None:
+            j = arrival(since, start, (x, y), at)
+            if j and j["ok"] and inside(at, within):
+                set_mouse_at(*at)
+                aims["drifted"] += 1
+                aims["drifts"].append({"what": what, "target": [round(x - OFF[0], 2), round(y - OFF[1], 2)], "arrived": j["arrived"], "rest": [round(at[0] - OFF[0], 2), round(at[1] - OFF[1], 2)]})
+                print(f"aim: {what}: the glide arrived at {j['arrived']} (want ({x - OFF[0]:.1f}, {y - OFF[1]:.1f})); iPadOS then moved the pointer to ({at[0] - OFF[0]:.1f}, {at[1] - OFF[1]:.1f}), still on it")
+                if attempt > 0:
+                    aims["corrected"] += 1
+                return d
         aims["moves"] += 1
         set_mouse_at(*at)
+        since, start = len(lines()), at
         sim(f"mmove:{x},{y}", "sleep:150" if not held else "sleep:250")
     raise Inconclusive(f"the pointer would not settle on {what} at ({x:.1f}, {y:.1f}) in {AIM_TRIES} tries")
 
-def aim(x, y, what):
-    """Glide to (x, y) and make sure the pointer is there before anything is pressed."""
+def aim(x, y, what, within=None):
+    """Glide to (x, y) and make sure the pointer is there before anything is pressed. `within`
+    (SCREEN) is the element the press is for."""
     aims["presses"] += 1
+    start, since = believed(), len(lines())
     sim(f"mmove:{x},{y}", "sleep:150")
-    return settle(x, y, what)
+    return settle(x, y, what, since=since, start=start, within=within)
 
-def click(x, y, what, button="m"):
-    aim(x, y, what)
+def pressed(what, within):
+    """Remember a press about to go down — the spike line count and its element in PAGE px — so the
+    end of the pass can check where it landed."""
+    presses.append({"what": what, "since": len(lines()), "within": {"x": within["x"] - OFF[0], "y": within["y"] - OFF[1], "w": within["w"], "h": within["h"]}})
+
+def click(x, y, what, within, button="m"):
+    aim(x, y, what, within)
+    pressed(what, within)
     sim(f"{button}down", "sleep:80", f"{button}up")
 
-def drag(x1, y1, x2, y2, what="a drag"):
-    """Press at (x1, y1), glide to (x2, y2) and read F10 there with the button still DOWN — the
-    live half of a gesture (a ghost, a marker, a growing width) — then release. Both ends are
-    aimed: the press only once the pointer is on (x1, y1), the release only once it is on
-    (x2, y2), corrected with the button held. Returns that mid-drag dump."""
-    aim(x1, y1, f"{what}'s start")
+def drag(x1, y1, x2, y2, what, within):
+    """Press at (x1, y1) — on `within`, the element the press is for — glide to (x2, y2) and read
+    F10 there with the button still DOWN — the live half of a gesture (a ghost, a marker, a growing
+    width) — then release. Both ends are aimed: the press only once the pointer is on (x1, y1), the
+    release only once it is on (x2, y2), corrected with the button held (a drag's end has no element:
+    it is judged where the pointer rests). Returns that mid-drag dump."""
+    aim(x1, y1, f"{what}'s start", within)
+    pressed(f"{what}'s start", within)
     sim("mdown", "sleep:150", f"mmove:{x2},{y2}", "sleep:300")
     mid = settle(x2, y2, f"{what}'s end", held=True)
     sim("sleep:100", "mup", "sleep:1000")
     return mid
 
+def landings():
+    """Where every press LANDED: the first mouse pointerdown the page recorded after it — inside the
+    press's element (a pixel's slack for the recorder's rounding), or the pass has no verdict."""
+    seen = lines()
+    out = []
+    for p in presses:
+        down = next((e for e in seen[p["since"]:] if e.get("type") == "pointerdown" and e.get("pointerType") == "mouse"), None)
+        r = p["within"]
+        at = [down["x"], down["y"]] if down else None
+        ok = at is not None and r["x"] - 1 <= at[0] <= r["x"] + r["w"] + 1 and r["y"] - 1 <= at[1] <= r["y"] + r["h"] + 1
+        out.append({"what": p["what"], "at": at, "hit": down and down.get("hit"), "inside": ok if at else None})
+    return out
+
+HOME = (400.0, 0.0)  # simkeys' `mouse` leaves the pointer here (screen points), after its corner clamp
+
 def calibrate():
     """Where the page sits on the screen, from a finger; then the mouse homed and checked — at a
     known point and moved by a known step — re-homed up to three times; refused if it still
-    disagrees. A run must never report a step failed because its own pointer was elsewhere."""
+    disagrees. A run must never report a step failed because its own pointer was elsewhere. Each
+    check is judged by the glide's ARRIVAL as a press's is (the touch check's mouse_home, b5a961e):
+    the drift iPadOS adds after a glide is real motion, so after it simkeys is told where the
+    pointer rests and the step is judged from there."""
     # 1. A finger's tap on the TopBar's bare middle (a tap there does nothing): its position is
     #    absolute — a screen ratio — so the page's view of it gives the page's offset exactly.
     rx, ry = 0.30, 0.04
@@ -232,24 +379,53 @@ def calibrate():
     # 2. The mouse: home it (re-add the service, clamp it into the top-left corner), glide to A
     #    and then by a known step to B, and read both on the page. Both must agree with the
     #    finger to a pixel: A says the homing is where simkeys thinks, B that a move is 1:1.
+    #    `got` is where a glide arrived (the pointer's place, or its recorded arrival after
+    #    iPadOS moved it on) and `rest` where the pointer then rests.
+    def check(target, since, start):
+        d, at = pointer_now()
+        if at is None:
+            return None, None
+        if max(abs(at[0] - target[0]), abs(at[1] - target[1])) > AIM_TOL:
+            d, at = rested(d, at)
+        if max(abs(at[0] - target[0]), abs(at[1] - target[1])) <= AIM_TOL:
+            return at, at
+        j = arrival(since, start, target, at)
+        if j and j["ok"]:
+            return (j["arrived"][0] + OFF[0], j["arrived"][1] + OFF[1]), at
+        return at, at
     A, B = (516.0, 688.0), (716.0, 488.0)
+    r2 = lambda p: p and [round(p[0], 2), round(p[1], 2)]
     for home in range(1, 4):
         if os.path.exists(MOUSE_AT):
             os.remove(MOUSE_AT)
+        n = len(lines())
         sim("mouse", "sleep:300", f"mmove:{A[0]},{A[1]}", "sleep:300")
-        _, at_a = pointer_now()
+        at_a, rest_a = check(A, n, HOME)
+        # The step's glide starts where the pointer rests; simkeys starts it from where it believes
+        # that is — A, or the rest place it is told of after a drift.
+        if at_a and rest_a != at_a:
+            set_mouse_at(*rest_a)
+        from_b = rest_a if at_a and rest_a != at_a else A
+        n = len(lines())
         sim(f"mmove:{B[0]},{B[1]}", "sleep:300")
-        _, at_b = pointer_now()
-        rec = {"a": at_a and [round(v, 2) for v in at_a], "b": at_b and [round(v, 2) for v in at_b]}
+        # Where the step should land: the place it started from (rest_a) plus the step simkeys sent.
+        want_b = rest_a and (rest_a[0] + B[0] - from_b[0], rest_a[1] + B[1] - from_b[1])
+        at_b, rest_b = check(want_b, n, rest_a) if want_b else (None, None)
+        if at_b and rest_b != at_b:
+            set_mouse_at(*rest_b)
+        rec = {"a": r2(at_a), "b": r2(at_b)}
+        if rest_a != at_a or rest_b != at_b:
+            rec.update(rest_a=r2(rest_a), rest_b=r2(rest_b))
         cal["homes"].append(rec)
         if at_a and at_b:
             err_a = max(abs(at_a[0] - A[0]), abs(at_a[1] - A[1]))
-            step = (at_b[0] - at_a[0], at_b[1] - at_a[1])
-            err_step = max(abs(step[0] - (B[0] - A[0])), abs(step[1] - (B[1] - A[1])))
+            step = (at_b[0] - rest_a[0], at_b[1] - rest_a[1])
+            err_step = max(abs(step[0] - (B[0] - from_b[0])), abs(step[1] - (B[1] - from_b[1])))
             rec.update(err_home=round(err_a, 2), err_step=round(err_step, 2))
             if err_a <= AIM_TOL and err_step <= AIM_TOL:
                 report["calibration"] = cal
-                print(f"calibrated: page = screen − ({OFF[0]:.1f}, {OFF[1]:.1f}) by a finger; the mouse homed and moved 1:1 (home {home})")
+                drift = " (each judged by the glide's arrival; iPadOS then moved the pointer on its own)" if "rest_a" in rec else ""
+                print(f"calibrated: page = screen − ({OFF[0]:.1f}, {OFF[1]:.1f}) by a finger; the mouse homed and moved 1:1 (home {home}){drift}")
                 return
         print(f"calibration: the mouse disagrees with the finger ({json.dumps(rec)}) — homing again")
     report["calibration"] = cal
@@ -279,6 +455,10 @@ try:
     def scr(x, y):
         return round(x + ox, 1), round(y + oy, 1)
 
+    def scr_rect(r):
+        """A page rect on the screen: the element a press is for (`within`)."""
+        return {"x": r["x"] + ox, "y": r["y"] + oy, "w": r["w"], "h": r["h"]}
+
     def rows(dd):
         return {r["id"]: r for r in dd["gest"]["rows"]}
 
@@ -289,10 +469,10 @@ try:
     d = dump()
     leaf = next(r for r in d["gest"]["rows"] if r["kind"] == "checkbox" and r["depth"] == 2 and r["done"] is False)
     gx, gy = scr(*centre(leaf["glyph"]))
-    click(gx, gy, "an open checkbox's glyph")
+    click(gx, gy, "an open checkbox's glyph", scr_rect(leaf["glyph"]))
     sim("sleep:700")
     ticked = rows(dump()).get(leaf["id"], {}).get("done")
-    click(gx, gy, "the ticked checkbox's glyph")
+    click(gx, gy, "the ticked checkbox's glyph", scr_rect(leaf["glyph"]))
     sim("sleep:700")
     unticked = rows(dump()).get(leaf["id"], {}).get("done")
     step("click", ticked is True and unticked is False, node=leaf["id"], ticked=ticked, unticked=unticked)
@@ -301,7 +481,7 @@ try:
     d = dump()
     bullet = next(r for r in d["gest"]["rows"] if r["kind"] == "bulletPoint" and r["depth"] == 1)
     gx, gy = scr(*centre(bullet["glyph"]))
-    click(gx, gy, "a bullet's glyph")
+    click(gx, gy, "a bullet's glyph", scr_rect(bullet["glyph"]))
     sim("sleep:900")
     drilled = dump()["gest"]["drill"]
     sim("cmd+[", "sleep:900")
@@ -334,7 +514,7 @@ try:
     before = order(d)
     gx, gy = scr(*centre(src["glyph"]))
     tx, ty = scr(src["glyph"]["x"] + src["glyph"]["w"] / 2, below["row"]["y"] + below["row"]["h"] * 0.8)
-    mid = drag(gx, gy, tx, ty, "the glyph drag")
+    mid = drag(gx, gy, tx, ty, "the glyph drag", scr_rect(src["glyph"]))
     after = order(dump())
     moved_down = src["id"] in after and after.index(src["id"]) > before.index(src["id"])
     step("glyph drag", mid["gest"]["ghost"] and moved_down, node=src["id"], ghost=mid["gest"]["ghost"], was=before.index(src["id"]), now=after.index(src["id"]) if src["id"] in after else None)
@@ -345,7 +525,7 @@ try:
     a, c = notes[5], notes[7]
     ax, ay = scr(a["text"]["x"] + 12, a["text"]["y"] + a["text"]["h"] / 2)
     cx, cy = scr(a["text"]["x"] + 60, c["row"]["y"] + c["row"]["h"] / 2)
-    mid = drag(ax, ay, cx, cy, "the sweep")
+    mid = drag(ax, ay, cx, cy, "the sweep", scr_rect(a["text"]))
     live = [r["id"] for r in mid["gest"]["rows"] if r["selected"]]
     sel = [r["id"] for r in dump()["gest"]["rows"] if r["selected"]]
     sim("escape", "sleep:500")
@@ -368,7 +548,7 @@ try:
         first, second = members[0], members[1]
         hx, hy = scr(*centre(second["handle"]))
         tx, ty = scr(hx - ox, first["row"]["y"] + 3)
-        mid = drag(hx, hy, tx, ty, "the handle drag")
+        mid = drag(hx, hy, tx, ty, "the handle drag", scr_rect(second["handle"]))
         now = [m["id"] for m in dump()["gest"]["pane"]["members"]]
         step("handle", mid["gest"]["pane"]["marker"] and now[:2] == [second["id"], first["id"]], marker=mid["gest"]["pane"]["marker"], was=[first["id"], second["id"]], now=now)
     else:
@@ -379,7 +559,7 @@ try:
     pane = d["gest"]["pane"]
     w0 = pane["shell"]["w"]
     gx, gy = scr(*centre(pane["grip"]))
-    mid = drag(gx, gy, gx + 120, gy, "the grip drag")
+    mid = drag(gx, gy, gx + 120, gy, "the grip drag", scr_rect(pane["grip"]))
     w1 = dump()["gest"]["pane"]["shell"]["w"]
     live_w = mid["gest"]["pane"]["shell"]["w"]
     step("grip", "resizing" in mid["gest"]["pane"]["cls"].split() and abs((live_w - w0) - 120) <= 3 and abs((w1 - w0) - 120) <= 3, before=w0, live=live_w, after=w1)
@@ -390,11 +570,11 @@ try:
     src, below = notes[1], notes[3]
     before = order(d)
     rx, ry = scr(src["row"]["x"] + src["row"]["w"] - 40, src["row"]["y"] + src["row"]["h"] / 2)
-    click(rx, ry, "a row's end (the secondary click)", button="mr")
+    click(rx, ry, "a row's end (the secondary click)", scr_rect(src["row"]), button="mr")
     sim("sleep:600", "escape", "sleep:400")
     gx, gy = scr(*centre(src["glyph"]))
     tx, ty = scr(src["glyph"]["x"] + src["glyph"]["w"] / 2, below["row"]["y"] + below["row"]["h"] * 0.8)
-    mid = drag(gx, gy, tx, ty, "the drag after a right-click")
+    mid = drag(gx, gy, tx, ty, "the drag after a right-click", scr_rect(src["glyph"]))
     after = order(dump())
     step("right-click then drag", mid["gest"]["ghost"] and src["id"] in after and after.index(src["id"]) > before.index(src["id"]), node=src["id"], was=before.index(src["id"]), now=after.index(src["id"]) if src["id"] in after else None)
 
@@ -408,6 +588,12 @@ try:
         "mousedown": sum(1 for e in seen if e.get("type") == "mousedown"),
     }
     print("events:", json.dumps(report["events"]))
+
+    # ---- where every press landed: inside its own element, or no verdict ----------------------------
+    aims["landed"] = landings()
+    astray = [l for l in aims["landed"] if l["inside"] is False]
+    if astray:
+        raise Inconclusive("a press landed outside its target: " + "; ".join(f"{l['what']} at {l['at']} ({l['hit']})" for l in astray))
 except Inconclusive as e:
     report["inconclusive"] = str(e)
     print(f"INCONCLUSIVE: {e} — the harness, not the app")
@@ -420,7 +606,7 @@ finally:
     json.dump(report, open(os.path.join(out, "report.json"), "w"), indent=1)
     print(f"evidence: {out}")
 
-print(f"aim: {aims['presses']} presses, {aims['corrected']} corrected ({aims['moves']} correcting moves), the worst first landing {aims['worst']} points off")
+print(f"aim: {aims['presses']} presses, {aims['corrected']} corrected ({aims['moves']} correcting moves), the worst first landing {aims['worst']} points off; {aims['drifted']} pressed where iPadOS moved the pointer after the glide arrived; {sum(1 for l in aims['landed'] if l['inside'])}/{len(aims['landed'])} presses seen landing on their targets")
 if report.get("inconclusive"):
     print(f"no verdict: {report['inconclusive']}")
     sys.exit(2)
