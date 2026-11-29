@@ -12478,9 +12478,15 @@ const kbd = await (async () => {
   await kbHide(de);
   await de.close();
   log.e1 = { ...e1, deIh };
-  checks.push(["22b E1 (C2): a soft keyboard (400 px, docked) — the window's state is soft with its overlap, the page 400 px shorter (D12.1 emulated), --pf-kb-dur set and no cover", e1.rest.seq === 0 && e1.rest.phase === "none" && e1.soft.soft && e1.soft.overlap === 400 && e1.soft.seq === 1 && e1.soft.phase === "show" && e1.soft.ih === 966 && e1.soft.dur === "0ms" && e1.soft.cover === "0px"]);
-  checks.push(["22b E2 (C2): a hardware keyboard's 46 px docked bar — not soft, the page back to full height (nothing resized for it), and --pf-kb-cover 46px", !e1.bar.soft && e1.bar.docked && e1.bar.phase === "change" && e1.bar.ih === 1366 && e1.bar.cover === "46px"]);
-  checks.push(["22b E3 (C2): a payload whose seq is not newer, and a malformed one, are dropped; a hide is not soft and covers nothing; the event first, then the resize, lands the same", e1.stale.seq === 2 && e1.stale.cover === "46px" && e1.hidden.phase === "hide" && !e1.hidden.soft && e1.hidden.cover === "0px" && e1.hidden.ih === 1366 && e1.eventFirst.soft && e1.eventFirst.ih === 966 && e1.eventFirst.dur === "250ms"]);
+  // Review R26: the page's height here is `kbShow`'s own `setViewportSize` (qa's emulation of D12.1:
+  // shorter only for a soft keyboard), so reading it back proves nothing of the product — only that
+  // the emulation the checks below stand on ran. It is E0, named a precondition; E1–E3 judge only
+  // what the page itself did with the event (its state, --pf-kb-dur, --pf-kb-cover). That D12.1
+  // resizes for a soft keyboard alone is the simulator's (avoid-frame, hard's kb-bar) and cargo's.
+  checks.push(["22b E0 (qa's own emulation of D12.1 — a precondition, not a product check): kbShow left the page 400 px shorter for the 400 px soft keyboard (966), full height for the 46 px bar and after the hide (1366), and 966 again with the event sent first", e1.soft.ih === 966 && e1.bar.ih === 1366 && e1.hidden.ih === 1366 && e1.eventFirst.ih === 966]);
+  checks.push(["22b E1 (C2): a soft keyboard (400 px, docked) — the window's state is soft with its overlap, a show with seq 1, --pf-kb-dur set and no cover", e1.rest.seq === 0 && e1.rest.phase === "none" && e1.soft.soft && e1.soft.overlap === 400 && e1.soft.seq === 1 && e1.soft.phase === "show" && e1.soft.dur === "0ms" && e1.soft.cover === "0px"]);
+  checks.push(["22b E2 (C2): a hardware keyboard's 46 px docked bar — docked, not soft, a change, and --pf-kb-cover 46px (the page's own clearance for a bar nothing resizes for)", !e1.bar.soft && e1.bar.docked && e1.bar.phase === "change" && e1.bar.cover === "46px"]);
+  checks.push(["22b E3 (C2): a payload whose seq is not newer, and a malformed one, are dropped; a hide is not soft and covers nothing; an event sent BEFORE the resize lands soft with its own duration", e1.stale.seq === 2 && e1.stale.cover === "46px" && e1.hidden.phase === "hide" && !e1.hidden.soft && e1.hidden.cover === "0px" && e1.eventFirst.soft && e1.eventFirst.dur === "250ms"]);
   checks.push(["22b E4 (C2, desktop): the desktop never listens — the same event leaves its keyboard state at rest and writes nothing", e1.desktop.seq === 0 && e1.desktop.phase === "none" && e1.desktop.dur === "" && e1.desktop.cover === ""]);
 
   // ---- 22b · avoidance (C3): the caret line kept in view, the top strip, the bottom clearance ----
@@ -12873,7 +12879,8 @@ const kbd = await (async () => {
   await pa11.close();
   log.a11 = a11;
   checks.push(["22b A11: precondition — the last row focused at the end of the outline's range, its caret line within 100 px of the page's bottom", a11.before.active === "p12-39" && Math.abs(a11.before.scrollTop - a11.before.max) <= 1 && a11.before.caret.bottom > a11.before.ih - 100]);
-  checks.push(["22b A11: a hardware keyboard's 100 px docked bar — no resize, no bar, --pf-kb-cover and the shell's bottom padding 100px, the scroller's box ending above it, the range grown and the caret line inside", a11.after.ih === 1366 && !a11.bar && a11.shell.cover === "100px" && a11.shell.pad === "100px" && a11.after.box.bottom <= a11.after.ih - 100 + 0.5 && a11.after.scrollTop > a11.before.scrollTop + 1 && inBox(a11.after)]);
+  // Review R26: a bar is never resized for in qa's emulation either, so the page's height is not judged.
+  checks.push(["22b A11: a hardware keyboard's 100 px docked bar — no keyboard toolbar, --pf-kb-cover and the shell's bottom padding 100px, the scroller's box ending above it, the range grown and the caret line inside", !a11.bar && a11.shell.cover === "100px" && a11.shell.pad === "100px" && a11.after.box.bottom <= a11.after.ih - 100 + 0.5 && a11.after.scrollTop > a11.before.scrollTop + 1 && inBox(a11.after)]);
   checks.push(["22b A11: the bar gone — the cover and the shell's padding back to 0px", a11.hidden.cover === "0px" && a11.hidden.pad === "0px"]);
 
   // ---- 22c · the toolbar above the soft keyboard (C4) -------------------------------------------
@@ -13060,7 +13067,8 @@ const kbd = await (async () => {
   await pk3.close();
   log.k3 = { ...k3, above: k3.above && { mode: k3.above.mode, ih: k3.above.ih, bottom: k3.above.rect.bottom } };
   checks.push(["22c K3: no bar above a hardware keyboard's 80 px bar, an undocked keyboard, or another app's (local: false) keyboard", k3.focus.editor && k3.hardware === false && k3.undocked === false && k3.foreign === false]);
-  checks.push(["22c K3: a window wholly above a soft keyboard (overlap 0, height 400) — nothing resized, the bar at the page's own bottom", !!k3.above && k3.above.mode === "outline" && k3.above.ih === 1366 && Math.abs(k3.above.ih - k3.above.rect.bottom - 8) <= 0.5]);
+  // Review R26: with overlap 0 qa's emulation resizes nothing, so the page's height is not judged here.
+  checks.push(["22c K3: a window wholly above a soft keyboard (overlap 0, height 400) — the bar shows (judged on the keyboard's height, never its overlap), in outline mode, at the page's own bottom", !!k3.above && k3.above.mode === "outline" && Math.abs(k3.above.ih - k3.above.rect.bottom - 8) <= 0.5]);
 
   // K4: each action by a trusted finger tap, read back as the invoke it sends (the stub records,
   // never applies — but `toggle_completed`). Every dispatched key reports `bridgedVia` "toolbar"
