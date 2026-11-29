@@ -84,6 +84,7 @@ objc2-foundation = { version = "0.3", features = [
   "NSArray",
   "NSDictionary",
   "NSUndoManager",
+  "NSKeyValueObserving",
   "block2",
 ] }
 # The sync triggers (`ios_sync.rs`, Phase 8.4): UIApplication's lifecycle notifications and
@@ -104,7 +105,10 @@ objc2-foundation = { version = "0.3", features = [
 # and `UIView`, already here). Phase 12: the soft keyboard (`platform/ios_keyboard.rs`) — UIKit's
 # keyboard notifications and their userInfo keys (`UIWindow`, which declares them, and the view's
 # `window`), the screen and its coordinate space (`UIScreen`), the web view's root scroll view
-# (`UIScrollView`, which wry already enables). In the tree through tao.
+# (`UIScrollView`, which wry already enables). Its review fix R3: the window's scene, whose
+# `effectiveGeometry` it observes for a window moved with the keyboard up (`UIScene`, `UIWindowScene`,
+# which tao already enables; KVO's registration is objc2-foundation's `NSKeyValueObserving`). In the
+# tree through tao.
 objc2-ui-kit = { version = "0.3", features = [
   "UIApplication",
   "UIResponder",
@@ -131,6 +135,8 @@ objc2-ui-kit = { version = "0.3", features = [
   "UIWindow",
   "UIScreen",
   "UIScrollView",
+  "UIScene",
+  "UIWindowScene",
   "objc2-core-foundation",
   "block2",
 ] }

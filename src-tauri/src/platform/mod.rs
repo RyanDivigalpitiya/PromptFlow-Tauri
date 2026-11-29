@@ -133,12 +133,19 @@ pub(crate) fn chrome_left(adapted_h_left: f64, safe_left: f64, adapted_v_top: f6
 }
 
 /// The app's run events. macOS: a pairing code still on the pasteboard comes off it at
-/// quit, if untouched (attack-security m6) — the 120 s timer dies with the process.
+/// quit, if untouched (attack-security m6) — the 120 s timer dies with the process. iOS: the
+/// window's container has new bounds (tao's `Resized`, sent from its `layoutSubviews`), so the
+/// soft keyboard's resize is judged again from its last notification (review R3,
+/// `ios_keyboard::rejudge`; a MOVE, which changes no bounds, is the scene observer's).
 pub fn on_run_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, ev: &tauri::RunEvent) {
     let _ = app;
     #[cfg(target_os = "macos")]
     if let tauri::RunEvent::Exit = ev {
         crate::pasteboard::clear_on_exit();
+    }
+    #[cfg(target_os = "ios")]
+    if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Resized(_), .. } = ev {
+        ios_keyboard::window_resized(app);
     }
     #[cfg(not(target_os = "macos"))]
     let _ = ev;
@@ -994,7 +1001,7 @@ mod tests {
         assert!(kb[..def].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "kb-hold's setter is debug-only");
         let flag = kb.find(concat!("static ", "HOLD:")).expect("the HOLD flag");
         assert!(kb[..flag].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "the HOLD flag is debug-only");
-        let handler = fn_body(&kb, concat!("fn on_", "keyboard("));
+        let handler = fn_body(&kb, concat!("fn judge_and_", "apply("));
         assert!(handler.contains(concat!("#[cfg(not(debug_", "assertions))]\n    let held = false;")), "a release build never holds the resize: {handler}");
         assert_eq!(kb.matches(concat!("postNotificationName_", "object_userInfo(")).count(), 1, "one synthetic post, in nudge");
     }
@@ -1012,6 +1019,51 @@ mod tests {
         assert_eq!(kb.matches(concat!("EMIT.", "emit(")).count(), 1, "one emit site");
     }
 
+    /// Review R3: the soft keyboard's resize is judged again when the WINDOW changes under a
+    /// keyboard that is already up — from tao's `Resized` on iOS (`on_run_event`, under
+    /// `#[cfg(target_os = "ios")]`) and from a KVO observer on the window scene's `effectiveGeometry`
+    /// for a move, which changes no bounds — from the last notification, which a RELEASE build keeps
+    /// too. Both reach the one place the frame is set (`judge_and_apply`), which animates only for a
+    /// notification, emits a re-judgment only when an answer the page was sent changed, and leaves a
+    /// changed screen (a rotation) to UIKit's own notification. The model half — the cases, the
+    /// idempotence, the screen test — is `keyboard_model`'s `a_window_resized_or_moved_…` test.
+    #[test]
+    fn the_keyboard_is_judged_again_when_the_window_changes() {
+        let module = include_str!("mod.rs");
+        let code = code_only(&module[..module.find(concat!("#[cfg(test)]\nmod ", "tests")).expect("mod.rs has its tests")]);
+        let run = fn_body(&code, concat!("pub fn on_run_", "event<"));
+        let arm = concat!("if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::", "Resized(_), .. } = ev {");
+        let at = run.find(arm).expect("on_run_event takes the window's Resized");
+        assert!(run[..at].trim_end().ends_with(concat!("#[cfg(target_os = \"", "ios\")]")), "under #[cfg(target_os = \"ios\")]: {run}");
+        assert!(run[at..].trim_start_matches(arm).trim_start().starts_with(concat!("ios_keyboard::window_", "resized(app);")), "the Resized arm judges the keyboard again: {run}");
+        let kb = code_only(include_str!("ios_keyboard.rs"));
+        let resized = fn_body(&kb, concat!("pub(super) fn window_", "resized<"));
+        assert!(resized.contains(concat!("rejudge(\"", "resize\")")), "window_resized rejudges: {resized}");
+        // The move: a KVO observer on the scene's effectiveGeometry, registered from attach, whose
+        // callback rejudges.
+        let observe = kb.find(concat!("#[unsafe(method(observeValueForKeyPath:ofObject:", "change:context:))]")).expect("the scene observer's KVO callback");
+        let callback = fn_body(&kb[observe..], concat!("fn observe_", "value("));
+        assert!(callback.contains(concat!("rejudge(\"", "geometry\")")), "the KVO callback rejudges: {callback}");
+        let scene = fn_body(&kb, concat!("fn observe_", "scene("));
+        assert!(scene.contains(concat!(".windowScene", "()")) && scene.contains(concat!("\"effective", "Geometry\"")), "observed on the window's scene, its effectiveGeometry: {scene}");
+        assert!(scene.contains(concat!("addObserver_forKeyPath_options_", "context(")), "by KVO: {scene}");
+        assert!(fn_body(&kb, concat!("pub(super) fn ", "attach<")).contains(concat!("observe_", "scene(web, mtm);")), "attach registers it");
+        // The last notification, kept in a release build too (no cfg on it), set for a notification.
+        let last = kb.find(concat!("static LAST: Cell<", "Option<Last>>")).expect("the last judged notification");
+        let lines: Vec<&str> = kb[..last].lines().rev().map(str::trim).skip_while(|l| l.is_empty()).take_while(|l| l.starts_with("#[")).collect();
+        assert!(lines.is_empty(), "LAST is kept in a release build too: {lines:?}");
+        let rejudge = fn_body(&kb, concat!("pub(super) fn ", "rejudge("));
+        assert!(rejudge.contains(concat!("judge_and_apply(&web, last, ", "Some(why), mtm);")), "rejudge goes through the one place: {rejudge}");
+        let apply = fn_body(&kb, concat!("fn judge_and_", "apply("));
+        assert!(apply.contains(concat!("LAST.with(|l| l.", "set(Some(last)));")), "a notification is kept to be judged again");
+        assert!(apply.contains(concat!("if !keyboard_model::same_", "screen(last.screen, screen_r) {")), "a re-judgment only on the same screen");
+        assert!(apply.contains(concat!("if why.is_", "none() {\n            let curve")), "only a notification animates the frame");
+        assert!(apply.contains(concat!("set_frame.", "call(());")), "a re-judgment sets it at once");
+        assert!(apply.contains(concat!("let emitted = why.is_none() || keyboard_model::", "differs(SENT.with(|c| c.get()), j);")), "a re-judgment emits only on a change");
+        let on = fn_body(&kb, concat!("fn on_", "keyboard("));
+        assert!(on.contains(concat!("judge_and_apply(&web, last, ", "None, mtm);")), "a notification goes through the one place");
+    }
+
     /// Phase 12.2 (design-p12 §4.1 step 3): while the debug viewport hook (the spike harness's F8,
     /// Phase 2's check) has taken the web view's flexible height away, IT owns the frame — so the
     /// keyboard handler reads the mask, and stands down, BEFORE the one place it sets the frame.
@@ -1024,7 +1076,7 @@ mod tests {
         let kb = code_only(include_str!("ios_keyboard.rs"));
         let set = concat!(".set", "Frame(");
         assert_eq!(kb.matches(set).count(), 1, "one frame change, in the keyboard handler");
-        let body = fn_body(&kb, concat!("fn on_", "keyboard("));
+        let body = fn_body(&kb, concat!("fn judge_and_", "apply("));
         let ask = concat!("if keyboard_model::viewport_hook_owns_", "frame(web.autoresizingMask().0) {");
         let mask = body.find(ask).expect("the handler asks viewport_hook_owns_frame of the web view's mask");
         assert!(body[..mask].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "the stand-down is debug-only: {body}");
@@ -1050,7 +1102,7 @@ mod tests {
     fn only_a_soft_keyboard_resizes_the_web_view() {
         use crate::keyboard_model::{is_docked, is_soft, overlap, web_height, Rect};
         let kb = code_only(include_str!("ios_keyboard.rs"));
-        let body = fn_body(&kb, concat!("fn on_", "keyboard("));
+        let body = fn_body(&kb, concat!("fn judge_and_", "apply("));
         let judge = concat!("keyboard_model::", "judge(");
         assert_eq!(kb.matches(judge).count(), 1, "one judge call in the keyboard observer");
         assert!(body.contains(concat!("let j = keyboard_model::", "judge(kb, container_s, screen_r, hiding);")), "the handler's answers are judge's, the container second, the SCREEN third, and whether it is a WillHide: {body}");

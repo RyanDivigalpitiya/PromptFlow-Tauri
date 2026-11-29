@@ -30,6 +30,11 @@
 //! - In a DEBUG build, when the web view's autoresizing mask has no flexible height, the viewport
 //!   hook (the spike harness's F8, Phase 2's check) owns its frame: the handler stands down. Only
 //!   that flag counts (review R7), and a release build, which has no hook, never stands down.
+//! - The keyboard is judged again (`rejudge`, review R3) when the WINDOW changes under it — tao's
+//!   `Resized` (`platform::on_run_event`) for new bounds, the scene's `effectiveGeometry`
+//!   (`SceneObserver`, KVO) for a move — from the last notification, kept in a release build too:
+//!   idempotent, with no animation of its own, emitting only on a change, and never on a screen
+//!   that changed since (a rotation is UIKit's own notification's).
 //! - Nothing here touches the input assistant item, `inputAccessoryView`, the undo manager or the
 //!   main menu (Phase 3's), and nothing reads or writes the page.
 //!
@@ -39,29 +44,42 @@
 //! `hold`, its `kb-hold` / `kb-release`: the resize held off, so the root lock can be shown alone.
 
 use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{msg_send, MainThreadMarker};
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
+use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly, Message};
 use objc2_core_foundation::{CGRect, CGSize};
-use objc2_foundation::{NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSString, NSValue};
+use objc2_foundation::{
+    NSDictionary, NSKeyValueObservingOptions, NSNotification, NSNotificationCenter, NSNumber, NSObjectNSKeyValueObserverRegistration,
+    NSString, NSValue,
+};
 use objc2_ui_kit::{
     NSValueUIGeometryExtensions, UIKeyboardAnimationCurveUserInfoKey, UIKeyboardAnimationDurationUserInfoKey,
     UIKeyboardFrameEndUserInfoKey, UIKeyboardIsLocalUserInfoKey, UIKeyboardWillChangeFrameNotification,
     UIKeyboardWillHideNotification, UIScrollView, UIView, UIViewAnimationOptions, UIViewAutoresizing,
 };
 
-use crate::keyboard_model::{self, EmitSlot, KeyboardPayload, Rect, KEYBOARD_EVENT};
+use crate::keyboard_model::{self, EmitSlot, Judged, KeyboardPayload, Rect, KEYBOARD_EVENT};
 
 thread_local! {
     /// The page's WKWebView (main thread only), handed over at each page load: a dev reload
     /// replaces it.
     static WEB: RefCell<Option<Retained<UIView>>> = const { RefCell::new(None) };
-    /// The keyboard's on-screen height at the last notification, for the payload's phase.
+    /// The keyboard's on-screen height in the last payload, for the next one's phase.
     static LAST_HEIGHT: Cell<f64> = const { Cell::new(0.0) };
+    /// The last notification the handler judged — its end frame, its animation, whether it is this
+    /// app's, whether it was a WillHide, and the screen it was judged on — kept in a RELEASE build
+    /// too (review R3): what `rejudge` judges again when the window changes under a keyboard that
+    /// is already up. (In a debug build a harness's synthetic notification is one too: it is what
+    /// the frame and the page then stand on.)
+    static LAST: Cell<Option<Last>> = const { Cell::new(None) };
+    /// What the page was last sent (`judge`'s answers in the last payload): a re-judgment emits
+    /// only when they change (`keyboard_model::differs`).
+    static SENT: Cell<Judged> = const { Cell::new(keyboard_model::NOTHING) };
     /// The last REAL notification's object and userInfo (debug): what `kb-nudge` grows and puts back.
     #[cfg(debug_assertions)]
     static LAST_REAL: RefCell<Option<(Option<Retained<AnyObject>>, Retained<NSDictionary>)>> = const { RefCell::new(None) };
@@ -129,8 +147,58 @@ pub(super) fn attach<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
                 root.setScrollEnabled(false);
             }
         }
+        if let (Some(web), Some(mtm)) = (&view, MainThreadMarker::new()) {
+            observe_scene(web, mtm);
+        }
         WEB.with(|w| *w.borrow_mut() = view);
     });
+}
+
+define_class!(
+    /// The window scene's `effectiveGeometry` observer (KVO; iOS 16, KVO-observable): a window
+    /// MOVED with the keyboard up (Stage Manager, iPadOS's windowed apps) changes no bounds, so tao
+    /// sends no `Resized`, while the keyboard's overlap with the moved window has changed — this
+    /// judges it again (`rejudge`, review R3). A resize and a rotation report here too, which
+    /// `rejudge` takes as it takes tao's `Resized`. Deliberately leaked: observed for the life of the
+    /// process (one scene: the app is one window, D2.8).
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "PFKeyboardSceneObserver"]
+    struct SceneObserver;
+
+    unsafe impl NSObjectProtocol for SceneObserver {}
+
+    impl SceneObserver {
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn observe_value(&self, _key_path: Option<&NSString>, _object: Option<&AnyObject>, _change: Option<&AnyObject>, _context: *mut c_void) {
+            let _ = std::panic::catch_unwind(|| rejudge("geometry"));
+        }
+    }
+);
+
+/// Whether the scene's `effectiveGeometry` is observed (once per process).
+static SCENE_OBSERVED: AtomicBool = AtomicBool::new(false);
+
+/// Observe the web view's window scene's `effectiveGeometry` (`SceneObserver`) — once, at the first
+/// page load whose web view is in a window.
+fn observe_scene(web: &UIView, mtm: MainThreadMarker) {
+    if SCENE_OBSERVED.load(Ordering::SeqCst) {
+        return;
+    }
+    let Some(scene) = web.window().and_then(|w| w.windowScene()) else { return };
+    // SAFETY: a plain NSObject subclass's `init`, on the main thread.
+    let observer: Retained<SceneObserver> = unsafe { msg_send![SceneObserver::alloc(mtm), init] };
+    let key = NSString::from_str("effectiveGeometry");
+    // SAFETY: the observer implements `observeValueForKeyPath:ofObject:change:context:` and is never
+    // released (so never deallocated while registered); `effectiveGeometry` is a KVO-observable
+    // property of UIWindowScene (iOS 16, within the deployment target); no context.
+    unsafe {
+        scene.addObserver_forKeyPath_options_context(&observer, &key, NSKeyValueObservingOptions::New, std::ptr::null_mut());
+    }
+    std::mem::forget(observer);
+    SCENE_OBSERVED.store(true, Ordering::SeqCst);
+    #[cfg(debug_assertions)]
+    super::ios_input::trace("[pf-kb] scene observed: effectiveGeometry");
 }
 
 // The stand-down's rule (`keyboard_model::viewport_hook_owns_frame`) uses UIKit's values; this
@@ -169,6 +237,18 @@ fn read_info(ui: Option<&NSDictionary>) -> Info {
     }
 }
 
+/// A judged notification's inputs, as `LAST` keeps them.
+#[derive(Clone, Copy, Debug)]
+struct Last {
+    kb: Rect,
+    duration_ms: f64,
+    curve: i64,
+    local: bool,
+    hiding: bool,
+    /// The screen's bounds when the notification was judged.
+    screen: Rect,
+}
+
 /// One keyboard notification, on the main thread.
 fn on_keyboard(n: &NSNotification, hiding: bool) {
     let Some(mtm) = MainThreadMarker::new() else { return };
@@ -184,18 +264,45 @@ fn on_keyboard(n: &NSNotification, hiding: bool) {
     // 2. The keyboard's end frame (screen coordinates), its animation, whether it is this app's.
     let info = read_info(ui.as_deref());
     let Some(kb) = info.end else { return };
-    // 3. The container; in a DEBUG build, while the viewport hook (F8) owns the frame — its mask
-    //    has no flexible height (review R7: an extra flag is not the hook) — the handler stands
-    //    down. A release build has no hook and never stands down.
-    let Some(container) = web.superview() else { return };
-    #[cfg(debug_assertions)]
-    if keyboard_model::viewport_hook_owns_frame(web.autoresizingMask().0) {
-        super::ios_input::trace("[pf-kb] stand down: viewport hook");
-        return;
+    let last = Last { kb, duration_ms: info.duration_ms, curve: info.curve, local: info.local, hiding, screen: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } };
+    judge_and_apply(&web, last, None, mtm);
+}
+
+/// Judge the window against the keyboard once more, from the last notification (review R3): the
+/// window was resized (tao's `Resized`, sent from the container's `layoutSubviews` once it has its
+/// new bounds: `window_resized`) or moved (the scene's `effectiveGeometry`: `SceneObserver`) — or,
+/// in a debug build, the harness held or released the resize (`hold`). The keyboard has not moved,
+/// so its end frame still stands; the container may have. IDEMPOTENT: it sets the frame only when
+/// the height it judges differs from the web view's by half a point (so after the container's
+/// layout that follows our own frame change it does nothing), adds no animation of its own, and
+/// emits only when an answer the page was sent changed (`keyboard_model::differs`). A screen that
+/// is no longer the one the notification was judged on (a rotation) is left to UIKit's own keyboard
+/// notification for it. Main thread only; nothing before the first notification and page load.
+pub(super) fn rejudge(why: &'static str) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(web) = WEB.with(|w| w.borrow().clone()) else { return };
+    let Some(last) = LAST.with(|l| l.get()) else { return };
+    judge_and_apply(&web, last, Some(why), mtm);
+}
+
+/// The app's window has new bounds (tao's `Resized`, `platform::on_run_event`): `rejudge` on the
+/// main thread — where tao's event loop already runs it; handed there otherwise.
+pub(super) fn window_resized<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if MainThreadMarker::new().is_some() {
+        rejudge("resize");
+    } else {
+        let _ = app.run_on_main_thread(|| rejudge("resize"));
     }
-    // 4. Every rect in SCREEN coordinates: the screen's bounds, and the container's bounds
-    //    converted into the screen's coordinate space (no objc2-ui-kit binding exists for the
-    //    UICoordinateSpace conversions, hence the msg_send).
+}
+
+/// The one place the web view's frame is set and the page told: a notification's (`why` None —
+/// the frame animated inside the keyboard's own animation, the payload always sent) or a
+/// re-judgment's (`rejudge`: the frame set at once, the payload sent only on a change).
+fn judge_and_apply(web: &UIView, mut last: Last, why: Option<&'static str>, mtm: MainThreadMarker) {
+    // 3. The container, and every rect in SCREEN coordinates: the screen's bounds, and the
+    //    container's bounds converted into the screen's coordinate space (no objc2-ui-kit binding
+    //    exists for the UICoordinateSpace conversions, hence the msg_send).
+    let Some(container) = web.superview() else { return };
     let Some(window) = container.window() else { return };
     let screen = window.screen();
     let screen_r = rect_of(screen.bounds());
@@ -204,46 +311,111 @@ fn on_keyboard(n: &NSNotification, hiding: bool) {
     // space, answering a CGRect, on the main thread.
     let container_s: CGRect = unsafe { msg_send![&*container, convertRect: container.bounds(), toCoordinateSpace: &*space] };
     let container_s = rect_of(container_s);
-    // 5. The keyboard_model's answers, from ONE pure call (review R14): docked and soft judged on
+    // 4. A notification is kept to be judged again (release too, R3); a re-judgment is made only on
+    //    the screen its notification was judged on.
+    match why {
+        None => {
+            last.screen = screen_r;
+            LAST.with(|l| l.set(Some(last)));
+        }
+        Some(_why) => {
+            if !keyboard_model::same_screen(last.screen, screen_r) {
+                #[cfg(debug_assertions)]
+                super::ios_input::trace(&format!("[pf-kb] rejudge {_why} skipped: the screen changed"));
+                return;
+            }
+        }
+    }
+    // 5. In a DEBUG build, while the viewport hook (F8) owns the frame — its mask has no flexible
+    //    height (review R7: an extra flag is not the hook) — the handler stands down. A release
+    //    build has no hook and never stands down.
+    #[cfg(debug_assertions)]
+    if keyboard_model::viewport_hook_owns_frame(web.autoresizingMask().0) {
+        super::ios_input::trace("[pf-kb] stand down: viewport hook");
+        return;
+    }
+    // 6. The keyboard_model's answers, from ONE pure call (review R14): docked and soft judged on
     //    the SCREEN, the overlap on the container; a WillHide leaves nothing but a docked bar (R5).
+    let kb = last.kb;
+    let hiding = last.hiding;
     let j = keyboard_model::judge(kb, container_s, screen_r, hiding);
-    let frame = web.frame();
-    let h = keyboard_model::web_height(container.bounds().size.height, frame.origin.y, j.overlap, j.soft);
-    // 6. The soft keyboard's frame change (D12.1): the web view's bottom on the keyboard's top,
-    //    inside the keyboard's own animation — its duration and its curve (UIKit's raw curve, 7 for
-    //    the keyboard, shifted into the options' curve bits), begun from the current state so a
-    //    change mid-animation continues from where the last one is. `h` is the full container for
-    //    anything but a soft keyboard (a hardware keyboard's bar, a floating keyboard, a hide), so
-    //    those put the frame back, or leave it. The autoresizing mask stays flexible: a window
-    //    resize while the keyboard is up keeps the bottom margin until the keyboard's next frame
-    //    change (UIKit posts one for a rotation). Nothing in tauri resets the frame (config windows
-    //    have no bounds, so its `Resized` handler never sets them).
+    // 7. The soft keyboard's frame change (D12.1): the web view's bottom on the keyboard's top. For a
+    //    notification, inside the keyboard's own animation — its duration and its curve (UIKit's raw
+    //    curve, 7 for the keyboard, shifted into the options' curve bits), begun from the current
+    //    state so a change mid-animation continues from where the last one is. For a re-judgment,
+    //    set at once, with no animation of its own (inside an animation UIKit is running, it rides
+    //    it). `h` is the full container for anything but a soft keyboard (a hardware keyboard's bar,
+    //    a floating keyboard, a hide), so those put the frame back, or leave it. The autoresizing mask stays flexible, so a window resize keeps the
+    //    bottom margin until `rejudge` runs from tao's `Resized` (R3). Nothing in tauri resets the
+    //    frame (config windows have no bounds, so its `Resized` handler never sets them).
     #[cfg(debug_assertions)]
     let held = HOLD.with(|c| c.get());
     #[cfg(not(debug_assertions))]
     let held = false;
-    if !held && (h - frame.size.height).abs() >= 0.5 {
-        let view = web.clone();
+    let frame = web.frame();
+    let h = keyboard_model::web_height(container.bounds().size.height, frame.origin.y, j.overlap, j.soft);
+    let framed = !held && (h - frame.size.height).abs() >= 0.5;
+    if framed {
+        let view = web.retain();
         let target = CGRect::new(frame.origin, CGSize::new(frame.size.width, h));
         let set_frame = RcBlock::new(move || view.setFrame(target));
-        let curve = UIViewAnimationOptions((info.curve.clamp(0, 15) as usize) << 16);
-        UIView::animateWithDuration_delay_options_animations_completion(
-            info.duration_ms / 1000.0,
-            0.0,
-            curve | UIViewAnimationOptions::BeginFromCurrentState,
-            &set_frame,
-            None,
-            mtm,
-        );
+        if why.is_none() {
+            let curve = UIViewAnimationOptions((last.curve.clamp(0, 15) as usize) << 16);
+            UIView::animateWithDuration_delay_options_animations_completion(
+                last.duration_ms / 1000.0,
+                0.0,
+                curve | UIViewAnimationOptions::BeginFromCurrentState,
+                &set_frame,
+                None,
+                mtm,
+            );
+        } else {
+            set_frame.call(());
+        }
     }
-    // 7. The page's event.
-    let prev = LAST_HEIGHT.with(|c| c.replace(j.height));
-    let phase = keyboard_model::phase(prev, j.height);
-    let seq = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-    let payload = KeyboardPayload { phase, overlap: j.overlap, height: j.height, duration: info.duration_ms, curve: info.curve, docked: j.docked, local: info.local, seq };
-    EMIT.emit(payload);
+    // 8. The page's event: every notification's; a re-judgment's only when an answer changed.
+    let emitted = why.is_none() || keyboard_model::differs(SENT.with(|c| c.get()), j);
+    if emitted {
+        SENT.with(|c| c.set(j));
+        let prev = LAST_HEIGHT.with(|c| c.replace(j.height));
+        let phase = keyboard_model::phase(prev, j.height);
+        let seq = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        let duration = if why.is_none() { last.duration_ms } else { 0.0 };
+        let payload = KeyboardPayload { phase, overlap: j.overlap, height: j.height, duration, curve: last.curve, docked: j.docked, local: last.local, seq };
+        EMIT.emit(payload);
+        #[cfg(debug_assertions)]
+        trace(web, &payload, j.soft, hiding, kb, container_s, screen_r);
+    }
     #[cfg(debug_assertions)]
-    trace(&web, &payload, j.soft, hiding, kb, container_s, screen_r);
+    if let Some(why) = why {
+        trace_rejudge(web, why, [framed, emitted, held], j.overlap, kb, container_s, screen_r);
+    }
+}
+
+/// The debug build's line per re-judgment (review R3): what ran it, whether it set the frame,
+/// emitted, or found the resize held, and the web view against the keyboard after it — `webMaxY`
+/// and `kbTop` in the container's coordinates, as `trace` has them — with the container in screen
+/// coordinates. Not a `show` / `change` / `hide` line: a re-judgment that emits writes one of those
+/// too (`trace`).
+#[cfg(debug_assertions)]
+fn trace_rejudge(web: &UIView, why: &str, [framed, emitted, held]: [bool; 3], overlap: f64, kb: Rect, container_s: Rect, screen: Rect) {
+    let f = web.frame();
+    let on = keyboard_model::on_screen(kb, screen);
+    let kb_top = if on.h > 0.0 { on.y - container_s.y } else { container_s.h };
+    super::ios_input::trace(&format!(
+        "[pf-kb] rejudge {why} framed={} emitted={} held={} web={} webMaxY={} kbTop={} overlap={} container={},{},{},{}",
+        u8::from(framed),
+        u8::from(emitted),
+        u8::from(held),
+        f.size.height,
+        f.origin.y + f.size.height,
+        kb_top,
+        overlap,
+        container_s.x,
+        container_s.y,
+        container_s.w,
+        container_s.h,
+    ));
 }
 
 /// The debug build's ONE line per notification (design-p12 §4.1 step 7): `webMaxY` and `kbTop` in

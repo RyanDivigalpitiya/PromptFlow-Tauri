@@ -230,6 +230,24 @@ pub fn judge(kb: Rect, container: Rect, screen: Rect, hiding: bool) -> Judged {
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub const NOTHING: Judged = Judged { docked: false, soft: false, height: 0.0, overlap: 0.0 };
 
+/// Whether the page must hear a re-judgment (review R3: `ios_keyboard::rejudge`, after the window
+/// was resized or moved with the keyboard up): only when an answer it was sent changed — docked,
+/// soft, or the height or the overlap by half a point or more. A re-judgment of what did not change
+/// emits nothing, so it is idempotent (and the frame's own 0.5 pt test leaves the frame alone).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn differs(sent: Judged, now: Judged) -> bool {
+    sent.docked != now.docked || sent.soft != now.soft || !((sent.height - now.height).abs() < 0.5) || !((sent.overlap - now.overlap).abs() < 0.5)
+}
+
+/// Whether the screen is still the one the last notification was judged on (review R3): a
+/// re-judgment from that notification's end frame is made only then. After a rotation the frame
+/// belongs to the old screen's geometry — judged against the new one it would read as a sliver,
+/// undocked — and UIKit posts a keyboard notification of its own for the rotation.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn same_screen(then: Rect, now: Rect) -> bool {
+    (then.x - now.x).abs() < 0.5 && (then.y - now.y).abs() < 0.5 && (then.w - now.w).abs() < 0.5 && (then.h - now.h).abs() < 0.5
+}
+
 /// The web view's height: the container below the web view's top, less the overlap only for a
 /// SOFT keyboard (a hardware keyboard's bar is cleared by the page, `--pf-kb-cover`), at least 1.
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
@@ -541,6 +559,55 @@ mod tests {
             assert!(!j.soft, "nothing at a WillHide is soft: {kb:?}");
             assert!(j == NOTHING || (j.docked && j.height > 0.0 && j.height < SOFT_KEYBOARD_MIN_PX), "nothing, or a docked bar: {kb:?} -> {j:?}");
         }
+    }
+
+    /// Review R3: the keyboard stays where it is while the WINDOW changes under it — a Stage Manager
+    /// window dragged taller from its bottom corner, shorter, or moved — so the last notification's
+    /// end frame is judged again against the container as it is now. Each case's new overlap and web
+    /// view height; the same inputs again answer the same (nothing to emit, nothing to set: the
+    /// re-judgment is idempotent); and a rotation (the screen itself changed) is left to UIKit's own
+    /// keyboard notification.
+    #[test]
+    fn a_window_resized_or_moved_under_the_keyboard_is_judged_again() {
+        // The 365 pt keyboard the simulator measured, on its 1032 × 1376 screen.
+        let kb = Rect { x: 0.0, y: 1011.0, w: 1032.0, h: 365.0 };
+        let win = Rect { x: 200.0, y: 150.0, w: 600.0, h: 900.0 };
+        let sent = judge(kb, win, SCREEN, false);
+        assert_eq!(sent, Judged { docked: true, soft: true, height: 365.0, overlap: 39.0 });
+        assert_eq!(web_height(win.h, 0.0, sent.overlap, sent.soft), 861.0);
+        // Nothing changed: nothing to send, the same height to set.
+        assert!(!differs(sent, judge(kb, win, SCREEN, false)), "a re-judgment of what did not change emits nothing");
+        // Dragged 200 pt taller from its bottom corner: its foot now 239 pt under the keyboard.
+        let taller = Rect { h: 1100.0, ..win };
+        let j = judge(kb, taller, SCREEN, false);
+        assert!(differs(sent, j));
+        assert_eq!((j.overlap, web_height(taller.h, 0.0, j.overlap, j.soft)), (239.0, 861.0), "the web view still ends at the keyboard's top");
+        // Shorter, wholly above the keyboard: no overlap, the whole window, and still the toolbar.
+        let shorter = Rect { h: 700.0, ..win };
+        let j = judge(kb, shorter, SCREEN, false);
+        assert_eq!((j.overlap, j.soft, web_height(shorter.h, 0.0, j.overlap, j.soft)), (0.0, true, 700.0));
+        // Moved 250 pt down at the same size (no bounds change, so tao sends no Resized: the scene's
+        // effectiveGeometry is what reports it).
+        let moved = Rect { y: 400.0, ..win };
+        let j = judge(kb, moved, SCREEN, false);
+        assert!(differs(sent, j));
+        assert_eq!((j.overlap, web_height(moved.h, 0.0, j.overlap, j.soft)), (289.0, 611.0));
+        // A hardware keyboard's bar under a moved window: the page's cover follows the overlap.
+        let bar = Rect { x: 0.0, y: 1330.0, w: 1032.0, h: 46.0 };
+        let low = Rect { y: 476.0, ..win };
+        assert_eq!(judge(bar, low, SCREEN, false).overlap, 46.0);
+        assert_eq!(judge(bar, win, SCREEN, false).overlap, 0.0);
+        // Half a point is not a change; a docked or soft flip always is.
+        assert!(!differs(sent, Judged { overlap: 39.4, ..sent }));
+        assert!(differs(sent, Judged { overlap: 39.5, ..sent }));
+        assert!(differs(sent, Judged { docked: false, ..sent }) && differs(sent, Judged { soft: false, ..sent }));
+        assert!(differs(sent, Judged { overlap: f64::NAN, ..sent }), "a measurement that is not a number is never taken for no change");
+        // Rotated: the screen is landscape now, and the portrait frame judged against it reads as a
+        // 21 pt sliver, undocked — which is why a re-judgment waits for UIKit's own notification.
+        let landscape = Rect { x: 0.0, y: 0.0, w: 1376.0, h: 1032.0 };
+        assert!(same_screen(SCREEN, SCREEN) && same_screen(SCREEN, Rect { w: 1032.3, ..SCREEN }));
+        assert!(!same_screen(SCREEN, landscape));
+        assert_eq!(judge(kb, landscape, landscape, false), Judged { docked: false, soft: false, height: 21.0, overlap: 0.0 });
     }
 
     /// Review R7: the flags that matter to the viewport hook's stand-down. F8's `None` and anything

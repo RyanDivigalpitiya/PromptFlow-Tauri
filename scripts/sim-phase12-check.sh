@@ -56,10 +56,12 @@
 #
 # Groups, in this order (design-p12 §8.2; docs/mobile/phase12-gating.json lists the ones that gate,
 # and from C9 every group but the soft probe gates — vitest pins it): launch (its own device created and booted, `simkeys
-# hwkb:off`, install, launch, a fold and a dump), soft-probe (never gating: a finger on a row and on
+# hwkb:off`, install, launch, a fold and a dump, and the window scene's effectiveGeometry observed —
+# review R3), soft-probe (never gating: a finger on a row and on
 # a plain control <input> — a soft keyboard, else FAIL, or INCONCLUSIVE when the trace says the
 # device is in hardware-keyboard mode), avoid-frame (D12.1: the web view ends at the keyboard, the
-# visual viewport is the page, the root never pans — a finger pan on the TopBar, and a docked frame
+# visual viewport is the page, tao's Resized after the keyboard's own frame change judges it again
+# and changes nothing (review R3), the root never pans — a finger pan on the TopBar, and a docked frame
 # CHANGE: `stage-nudge` then `kb-nudge`; and — M12.31's simulator half, C9 — the ROOT LOCK alone:
 # the resize held off (`kb-hold`), so the soft keyboard overlaps the web view as before D12.1, and a
 # finger pan on the TopBar must still not pan the root), avoid-caret (the caret line inside the outline's box and
@@ -250,6 +252,20 @@ def kb_lines(path, since):
             out.append(d)
     return out
 
+# One `[pf-kb] rejudge <why> k=v …` trace (review R3: the keyboard judged again after the window
+# changed — tao's Resized, the scene's effectiveGeometry — or the harness held / released the resize).
+RJ = re.compile(r"\[pf-kb\] rejudge ([a-z]+) ((?:[A-Za-z]+=\S+ ?)+)")
+def rejudge_lines(path, since):
+    out = []
+    for l in lines(path, since):
+        for m in RJ.finditer(l):
+            d = {"why": m.group(1)}
+            for kv in m.group(2).split():
+                k, _, v = kv.partition("=")
+                d[k] = float(v) if re.fullmatch(r"-?[0-9.]+", v) else v
+            out.append(d)
+    return out
+
 def ratio_of(x, y, ax, bx, ay, by):
     return f"{(x - bx) / ax:.4f},{(y - by) / ay:.4f}"
 
@@ -291,6 +307,8 @@ elif cmd == "settle-since":            # settle-since PATH N → the first keybo
     sys.exit(1)
 elif cmd == "kb-lines":                # kb-lines LOG N → the [pf-kb] traces after line N, a JSON array
     print(json.dumps(kb_lines(sys.argv[2], int(sys.argv[3]))))
+elif cmd == "rejudge-lines":           # rejudge-lines LOG N → the [pf-kb] rejudge traces after line N, a JSON array
+    print(json.dumps(rejudge_lines(sys.argv[2], int(sys.argv[3]))))
 elif cmd == "touch-down":              # touch-down PATH N → the first touch pointerdown after N
     for r in records(sys.argv[2], int(sys.argv[3])):
         if r.get("type") == "pointerdown" and r.get("pointerType") == "touch":
@@ -503,6 +521,17 @@ kb_line() {
   done
   return 1
 }
+# rejudge_line N WHY [first] — the LAST (or FIRST) `[pf-kb] rejudge WHY` trace after app-log line N
+# (up to 3 s) → stdout.
+rejudge_line() {
+  local n=$1 why=$2 pick=${3:-last} i out
+  for i in $(seq 1 15); do
+    out=$(python3 "$H" rejudge-lines "$LOG" "$n" | jq -c --arg w "$why" --arg k "$pick" '[.[] | select(.why == $w)] | (if $k == "first" then first else last end) // empty')
+    if [ -n "$out" ]; then echo "$out"; return 0; fi
+    sleep 0.2
+  done
+  return 1
+}
 # soft_up — a soft keyboard is up now (the last `kb` record says so).
 soft_up() { python3 "$H" last-since "$(jl)" 0 kb 2>/dev/null | jq -e '.soft == true and .phase != "hide"' >/dev/null 2>&1; }
 # focus_row NAME — a finger tap on NAME's text, then the soft keyboard up (an event, or one already
@@ -644,6 +673,14 @@ g_launch() {
   until_ok 90 "the spike harness logs its session" "python3 '$H' first-since '$(jl)' 0 session"
   until_ok 30 "a DEBUG build: the [pf-shell] main menu configured line" "grep -q '\[pf-shell\] main menu configured' '$LOG'"
   until_ok 30 "the command channel is installed" "grep -q '\[pf-kb\] spike notify: 26 commands' '$LOG'"
+  # Review R3: a window MOVED with the keyboard up changes no bounds (no Resized), so the keyboard is
+  # judged again from a KVO observer on the window scene's effectiveGeometry, registered at the page
+  # load. Its read-back (C1's build, M12.0's, has none: recorded there).
+  if [ -z "$BASELINE" ]; then
+    until_ok 30 "the window scene's effectiveGeometry is observed (review R3)" "grep -q '\[pf-kb\] scene observed: effectiveGeometry' '$LOG'"
+  else
+    record "the scene observer (review R3): $(grep -c '\[pf-kb\] scene observed: effectiveGeometry' "$LOG" || true) read-back line(s)"
+  fi
   until_ok 90 "the store holds the demo seed" "[ \"\$(sq 'select count(*) from nodes')\" -gt 10000 ]"
   nf fold
   local i
@@ -713,7 +750,10 @@ g_soft_probe() {
 
 # avoid-frame (D12.1, design-p12 §8.2 step 3): with the keyboard up on the last row — the native
 # trace's `webMaxY === kbTop` (±1 pt), the page's `ih === web − safeTop` (±1 px), `vvh === ih`,
-# `vvTop === 0`, `docScrollY === 0`, `root=locked`; then a finger pan from the TopBar's middle as far
+# `vvTop === 0`, `docScrollY === 0`, `root=locked`; the `[pf-kb] rejudge resize` line that tao's
+# Resized writes after the keyboard's own frame change (the container lays out again): it set no
+# frame and emitted nothing, the web view still ending at the keyboard (review R3: idempotent; a
+# real window resize, move or rotation is gate 4's); then a finger pan from the TopBar's middle as far
 # up as the screen allows (the root must not pan: `vvTop` 0 and the TopBar's top 0 after); then the
 # docked frame CHANGE: `p12-20` focused, `stage-nudge` (the caret line's bottom at
 # `band − 1.5 × KB_NUDGE_PT`), `kb-nudge` → a `[pf-kb] change` with `h` 60 more and `web` 60 less,
@@ -746,6 +786,13 @@ g_avoid_frame() {
   expect "vvTop === 0 ($(sj .vvTop))" "jq -e '.vvTop == 0' '$BASE/settle.json'"
   expect "docScrollY === 0 ($(sj .docScrollY))" "jq -e '.docScrollY == 0' '$BASE/settle.json'"
   expect "root=locked ($(echo "$line" | jq -r .root))" "echo '$line' | jq -e '.root == \"locked\"'"
+  # Review R3: tao's Resized after the keyboard's own frame change (the container lays out again)
+  # judges the keyboard again from its last notification — and, the window not having changed, sets
+  # no frame and tells the page nothing (idempotent). A real resize, move or rotation of the window
+  # cannot be driven here: gate 4.
+  local rj; rj=$(rejudge_line "$l" resize) || rj=""
+  record "R3: the re-judgment after the show: ${rj:-none}"
+  expect "tao's Resized judged the keyboard again after its frame change, and changed nothing (framed=0 emitted=0, webMaxY === kbTop): ${rj:-no [pf-kb] rejudge resize line}" "[ -n '$rj' ] && echo '$rj' | jq -e '.framed == 0 and .emitted == 0 and .held == 0 and ((.webMaxY - .kbTop) | fabs) <= 1'"
   # The pan: from the TopBar's middle straight up to 4 pt below the screen's top — the most a finger
   # starting on the TopBar can travel up (a 240 pt pan from there would leave the screen).
   tb=$(djc '.p12.topbar')
