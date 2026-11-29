@@ -203,6 +203,173 @@ mod tests {
         assert!(plist[at..].lines().nth(1).is_some_and(|l| l.trim() == "<string>Dark</string>"), "…as Dark");
     }
 
+    /// The iPhone's orientations: `UISupportedInterfaceOrientations` (the iPhone's key) and the iPad's
+    /// `~ipad` key, as `project.yml` states them (block style, one `- ` item a line) and as the
+    /// committed Info.plist does — each occurrence of the key with the items that follow it.
+    fn yml_orientations(yml: &str, key: &str) -> Vec<Vec<String>> {
+        let head = format!("{key}:");
+        let lines: Vec<&str> = yml.lines().collect();
+        let mut out = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            if line.trim() != head {
+                continue;
+            }
+            let indent = line.len() - line.trim_start().len();
+            let mut items = Vec::new();
+            for next in &lines[i + 1..] {
+                let t = next.trim();
+                if t.is_empty() || t.starts_with('#') {
+                    continue;
+                }
+                let deeper = next.len() - next.trim_start().len() > indent;
+                match t.strip_prefix("- ") {
+                    Some(item) if deeper => items.push(item.trim().trim_matches('"').to_string()),
+                    _ => break,
+                }
+            }
+            out.push(items);
+        }
+        out
+    }
+    fn plist_orientations(plist: &str, key: &str) -> Vec<Vec<String>> {
+        let entry = format!("<key>{key}</key>");
+        let mut out = Vec::new();
+        let mut rest = plist;
+        while let Some(at) = rest.find(&entry) {
+            rest = &rest[at + entry.len()..];
+            let body = rest.trim_start();
+            let items = match body.strip_prefix("<array>").and_then(|b| b.find("</array>").map(|end| &b[..end])) {
+                Some(array) => array
+                    .split("<string>")
+                    .skip(1)
+                    .map(|s| s.split("</string>").next().unwrap_or_default().trim().to_string())
+                    .collect(),
+                None => vec![format!("(not an array: {})", body.lines().next().unwrap_or_default())],
+            };
+            out.push(items);
+        }
+        out
+    }
+
+    /// The iPhone is PORTRAIT ONLY and the iPad keeps every orientation (Ryan, 2026-11-28; Phase 13.2,
+    /// design-p13 D13.29). The iPhone's orientations come from `UISupportedInterfaceOrientations` —
+    /// tauri-cli's template default was Portrait and both landscapes, never a decision — and the
+    /// iPad's from its `~ipad` key, all four (iPad multitasking requires them). Upside-down stays out
+    /// of the iPhone key (a Home-button SE would honour it). Stated in `project.yml` AND in the
+    /// committed Info.plist, which is what the build reads and writes back (`tauri ios build` merges
+    /// its overlays into it and never regenerates it from `project.yml`), so the key is pinned in
+    /// both: each key named exactly once, the iPhone's exactly [Portrait], the iPad's exactly the four
+    /// in their order, and neither file naming a `~iphone` key (UIKit prefers it on a phone) or
+    /// `UIRequiresFullScreen`. The built app's plist is read by the phone check's `plist` group and
+    /// the mask UIKit loaded by its `safe` group (`app:2`).
+    #[test]
+    fn the_iphone_is_portrait_only() {
+        let yml = include_str!("../gen/apple/project.yml");
+        let plist = include_str!("../gen/apple/promptflow-tauri_iOS/Info.plist");
+        let key = concat!("UISupportedInterface", "Orientations");
+        let ipad_key = format!("{key}~ipad");
+        let portrait = vec!["UIInterfaceOrientationPortrait".to_string()];
+        let ipad: Vec<String> = ["Portrait", "PortraitUpsideDown", "LandscapeLeft", "LandscapeRight"].iter().map(|o| format!("UIInterfaceOrientation{o}")).collect();
+        assert_eq!(yml.matches(&format!("{key}:")).count(), 1, "project.yml names the iPhone key once");
+        assert_eq!(yml.matches(&format!("{ipad_key}:")).count(), 1, "project.yml names the iPad key once");
+        assert_eq!(yml_orientations(yml, key), vec![portrait.clone()], "project.yml: the iPhone is portrait only");
+        assert_eq!(yml_orientations(yml, &ipad_key), vec![ipad.clone()], "project.yml: the iPad keeps all four, in order");
+        assert_eq!(plist.matches(&format!("<key>{key}</key>")).count(), 1, "Info.plist names the iPhone key once");
+        assert_eq!(plist.matches(&format!("<key>{ipad_key}</key>")).count(), 1, "Info.plist names the iPad key once");
+        assert_eq!(plist_orientations(plist, key), vec![portrait], "Info.plist: the iPhone is portrait only");
+        assert_eq!(plist_orientations(plist, &ipad_key), vec![ipad], "Info.plist: the iPad keeps all four, in order");
+        for (name, text) in [("project.yml", yml), ("Info.plist", plist)] {
+            assert!(!text.contains(&format!("{key}~iphone")), "{name} names a ~iphone orientation key, which UIKit prefers on a phone");
+            assert!(!text.contains(concat!("UIRequires", "FullScreen")), "{name} names UIRequiresFullScreen");
+        }
+    }
+
+    /// Nothing merged over the committed Info.plist at build time can give the iPhone its landscapes
+    /// back (D13.29): tauri-cli merges `src-tauri/Info.plist`, `src-tauri/Info.ios.plist` and a
+    /// `bundle.iOS.infoPlist` file over the committed plist, key by key, and writes the result back,
+    /// and a generated plist (`GENERATE_INFOPLIST_FILE`) or an `INFOPLIST_KEY_` build setting would
+    /// state the orientations from the pbxproj instead. So the two overlay files are absent or name
+    /// neither orientation key nor `UIRequiresFullScreen`, neither config names an iOS `infoPlist`, and
+    /// the pbxproj generates no plist and sets no orientation key.
+    #[test]
+    fn no_overlay_changes_the_orientations() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let key = concat!("UISupportedInterface", "Orientations");
+        for leaf in ["Info.plist", "Info.ios.plist"] {
+            let text = std::fs::read_to_string(root.join(leaf)).unwrap_or_default();
+            assert!(!text.contains(key), "src-tauri/{leaf} merges an orientation key over the committed plist");
+            assert!(!text.contains(concat!("UIRequires", "FullScreen")), "src-tauri/{leaf} merges UIRequiresFullScreen");
+        }
+        for conf in ["tauri.conf.json", "tauri.ios.conf.json"] {
+            let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join(conf)).unwrap()).unwrap();
+            for name in ["infoPlist", "info-plist"] {
+                assert!(v["bundle"]["iOS"].get(name).is_none(), "{conf} names bundle.iOS.{name}, a plist merged over the committed one");
+            }
+        }
+        let pbx = include_str!("../gen/apple/promptflow-tauri.xcodeproj/project.pbxproj");
+        assert!(!pbx.contains(&format!("INFOPLIST_KEY_{key}")), "the pbxproj sets an orientation key");
+        assert!(!pbx.contains(concat!("GENERATE_INFOPLIST_FILE", " = YES")), "the pbxproj generates its plist");
+    }
+
+    /// No code widens the iPhone's orientations at runtime (D13.29). An app delegate implementing the
+    /// per-window orientation method would REPLACE the plist's answer (UIKit asks the application only
+    /// when its delegate has none), and so would iOS 27's scene-delegate twin; implementing either
+    /// needs the selector in its colon form, which every way of writing it in Rust spells out — a
+    /// `sel!`, a `#[unsafe(method(…))]`, a C string — so a CODE line naming the selector with its
+    /// colon is the hit, while `spike_safe`'s typed read of the application's own mask (no colon) and
+    /// its probes (assembled with `concat!`) are not. A line whose trimmed start is `//` — a comment or
+    /// a doc comment — is skipped. Nor may code set tao's valid orientations, the controller's
+    /// supported ones, or ask for a geometry update. And tao stays at the version whose app delegate
+    /// and scene delegate were read for an orientation method (0.37.2: neither has one, and its
+    /// controller answers all but upside-down on a phone, which the plist narrows). Every needle is
+    /// assembled with `concat!`, so this test is not its own hit.
+    #[test]
+    fn nothing_widens_the_iphone_orientations() {
+        let needles = [
+            concat!("supportedInterface", "OrientationsForWindow:"),
+            concat!("setSupportedInterface", "Orientations"),
+            concat!("set_valid_", "orientations"),
+            concat!("with_valid_", "orientations"),
+            concat!("requestGeometry", "Update"),
+        ];
+        let mut hits = Vec::new();
+        let mut scanned = 0;
+        let mut stack = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let p = entry.unwrap().path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|e| e == "rs") {
+                    scanned += 1;
+                    for (n, line) in std::fs::read_to_string(&p).unwrap().lines().enumerate() {
+                        if line.trim_start().starts_with("//") {
+                            continue;
+                        }
+                        for needle in needles {
+                            if line.contains(needle) {
+                                hits.push(format!("{}:{} ({needle})", p.display(), n + 1));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(scanned > 20, "the walk read the crate's sources ({scanned} files)");
+        assert!(hits.is_empty(), "code that can widen the iPhone's orientations: {hits:?}");
+        let lock = include_str!("../Cargo.lock");
+        let tao: Vec<&str> = lock
+            .split("[[package]]")
+            .filter(|p| p.lines().any(|l| l.trim() == "name = \"tao\""))
+            .filter_map(|p| p.lines().find_map(|l| l.trim().strip_prefix("version = ")))
+            .collect();
+        assert_eq!(
+            tao,
+            ["\"0.37.2\""],
+            "tao moved: re-read its app delegate (platform_impl/ios/view.rs) and scene delegate (platform_impl/ios/scene.rs) for an orientation method before the bump, then move this pin"
+        );
+    }
+
     /// The iOS deployment target is 16.4 (mobile plan 2.7) — what the page's CSS already
     /// needs (`@property`, `color-mix`, container queries) — in all three places that say it.
     /// The committed `project.pbxproj` is the one the build reads (`IPHONEOS_DEPLOYMENT_TARGET`

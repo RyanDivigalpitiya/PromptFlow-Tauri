@@ -162,6 +162,15 @@ body,
   background: #151515;
 }
 
+/* iPhone WebKit runs text autosizing in its legacy mode on the small-screen idiom, which would grow
+   a long paragraph's font out of step with the caret and the layout's math (OutlineLayout,
+   caretTop, the row estimates). 100% turns it off (Phase 13.2, design-p13 D13.8); inert on the
+   Mac (its WebKit has no such property) and on the iPad (its idempotent mode leaves an
+   initial-scale=1 page alone). Pinned by mobileCss.test.ts (c). */
+:root[data-platform="mobile"] {
+  -webkit-text-size-adjust: 100%;
+}
+
 body {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui,
     sans-serif;

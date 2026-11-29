@@ -939,6 +939,21 @@ async function scrollOutlineToEnd() {
   }
 }
 
+/** Scroll the outline back to the top of its range, until it stays there — group isolation's
+ * `unstage` (the phone check, Phase 13 C2). An earlier group's `stage-bottom` leaves the outline at
+ * the end of the demo seed's ~300,000 px range, which finger drags cannot climb: each drag's lift
+ * flings it, and iOS spends the next touch on stopping that scroll instead of handing it to the page
+ * (C2's first run lost the `swipe` group's glyph tap and the `touch` group's rows that way). */
+async function scrollOutlineToTop() {
+  const sc = scroller();
+  if (!sc) return;
+  for (let i = 0; i < 40; i++) {
+    sc.scrollTop = 0;
+    await frames(2);
+    if (sc.scrollTop < 1) return;
+  }
+}
+
 /** Scroll the outline so `id`'s row top sits `margin` px below the scroller's top. */
 async function scrollRowToTop(id: string, margin = 60) {
   const sc = scroller();
@@ -1734,6 +1749,7 @@ function spikeCommand(cmd: string) {
       case "unstage":
         hideCal();
         hideProbe();
+        await scrollOutlineToTop();
         await frames(2);
         spikeLog("staged", { cmd, ok: true });
         return;

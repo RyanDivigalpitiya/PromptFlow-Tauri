@@ -79,6 +79,11 @@ describe("docs/mobile/phase13-gating.json", () => {
     expect(script).toContain(`ALL_GROUPS=(${ALL.join(" ")})`);
     expect(script).toContain(`GROUP_KEYS="${ALL.map((n) => KEY[n]).join(" ")}"`);
   });
+
+  it("gates step 13.2's groups from C2 on — plist (the portrait lock in the built app), launch, safe, keyboard, swipe and touch (design-p13 §8.4)", () => {
+    const g = JSON.parse(readFileSync(GATING_FILE, "utf8")) as { gating: string[] };
+    for (const name of ["plist", "launch", "safe", "keyboard", "swipe", "touch"]) expect(g.gating, name).toContain(name);
+  });
 });
 
 describe("scripts/sim-phone-check.sh's runner (PF_P13_SELFTEST=summary:<dir>, design-p13 §8.2's ten cases)", () => {

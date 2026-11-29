@@ -55,11 +55,12 @@
 # host); then the SE repeat under PF_P13_SE=1; then the summary. docs/mobile/phase13-gating.json
 # lists the ones that gate (each step's commit adds its groups; from C9 every group — vitest pins it).
 # ISOLATION: every group that drives the running app (safe … pair) starts with `viewport-restore`
-# FIRST, then `reset`, `blur`, `pane-close`, `unpin-members`, `font-reset`, `unstage`, `fold` and
-# `safe`, and a dump that must show portrait, no sheet, no menu, no soft keyboard, the drawer closed
-# (its state), the default font, the web view's frame the screen's and the page the committed portrait
-# page within 1 px — else that group is INCONCLUSIVE, the dump named. plist and shots judge files on
-# the host and send nothing; launch's isolation is its own fresh start.
+# FIRST, then `reset`, `blur`, `pane-close`, `unpin-members`, `font-reset`, `unstage` (which also
+# returns the outline to the top of its range, C2), `fold` and `safe`, and a dump that must show
+# portrait, no sheet, no menu, no soft keyboard, the drawer closed (its state), the default font, the
+# web view's frame the screen's and the page the committed portrait page within 1 px (for `safe`,
+# which judges the page itself, recorded) — else that group is INCONCLUSIVE, the dump named. plist and
+# shots judge files on the host and send nothing; launch's isolation is its own fresh start.
 #
 # Rails, as scripts/sim-shell-check.sh's and Phase 12's: refuses any *ALLOW_REMOTE_SYNC (judged on
 # grep's own status over the variables' NAMES) and PF_SIM_UDID; unsets every inherited SIMCTL_CHILD_*;
@@ -835,10 +836,11 @@ page_ref() {
 
 # isolate NAME — design-p13 §8.2's group isolation: `viewport-restore` FIRST (so Phase 12's keyboard
 # handler owns the frame again before anything hides the keyboard), then `reset`, `blur`,
-# `pane-close`, `unpin-members`, `font-reset`, `unstage`, `fold` and `safe`, then a dump that must
-# show portrait, no sheet, no menu, no soft keyboard, the drawer closed (its STATE), the default font,
-# the web view's frame the screen's and the page the committed portrait page within 1 px — else
-# INCONCLUSIVE, the dump named.
+# `pane-close`, `unpin-members`, `font-reset`, `unstage` (the outline back to its top too), `fold` and
+# `safe`, then a dump that must show portrait, no sheet, no menu, no soft keyboard, the drawer closed
+# (its STATE), the default font, the web view's frame the screen's and the page the committed portrait
+# page within 1 px (for `safe`, which judges the page itself, recorded) — else INCONCLUSIVE, the dump
+# named.
 isolate() {
   local why="" ref
   [ -n "$U" ] && [ -f "$BASE/installed.$dev_key" ] || inconclusive "no app"
@@ -864,7 +866,12 @@ isolate() {
     jq -e --slurpfile s "$BASE/screen.$dev_key.json" '((.frame[0] - $s[0].frame[0]) | fabs) <= 0.5 and ((.frame[1] - $s[0].frame[1]) | fabs) <= 0.5' "$BASE/safe.json" >/dev/null || why="$why the web view's frame $(jq -c .frame "$BASE/safe.json") is not the screen's;"
   fi
   ref=$(page_ref "$dev_name")
-  if [ -n "$ref" ]; then
+  if [ -n "$ref" ] && [ "${GROUP:-}" = safe ]; then
+    # `safe` judges the page itself, clause by clause (its frame less its insets, every env() 0), so
+    # for it the committed page is recorded here, never a precondition: a page that left the safe
+    # area — M13.20's viewport-fit=cover — is safe's FAIL, not an isolation INCONCLUSIVE (C2).
+    step record "the page $(djc .phone.inner) against the committed portrait page $ref (safe's own clauses judge it)"
+  elif [ -n "$ref" ]; then
     jq -e --argjson r "$ref" '((.phone.inner.w - $r.w) | fabs) <= 1 and ((.phone.inner.h - $r.h) | fabs) <= 1' "$BASE/dom.json" >/dev/null || why="$why the page $(djc .phone.inner) is not the portrait page $ref;"
   fi
   [ -z "$why" ] || inconclusive "isolation:$why (dump isolation-$GKEY.dom.json)"
@@ -1312,8 +1319,11 @@ g_keyboard() {
 sjc() { jq -c "$1" "$BASE/settle.json"; }
 
 # outline_to_top — finger drags down the outline (a still end, no fling) until its scrollTop is 0:
-# an earlier group's `stage-bottom` leaves the outline at the end of its range, and no isolation step
-# scrolls it back (up to eight drags; then the group goes on with what it has).
+# an earlier group's `stage-bottom` leaves the outline at the end of its range. Since C2 isolation's
+# `unstage` scrolls it back to the top itself (the demo seed's ~300,000 px range is past any number of
+# drags, and a drag's lift flings it, so iOS spent the next touch on stopping the scroll — C2's first
+# run, 20261129-145248), so this normally returns at its first dump (up to eight drags; then the group
+# goes on with what it has).
 outline_to_top() {
   local i o
   for i in 1 2 3 4 5 6 7 8; do

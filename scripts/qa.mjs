@@ -12221,10 +12221,10 @@ const kbd = await (async () => {
       return out;
     };
   };
-  const kbPage = async ({ mobile = false, width = 1100, height = 760, init = () => {}, preload = () => {}, touch = true, idiom = "pad" } = {}) => {
+  const kbPage = async ({ mobile = false, width = 1100, height = 760, init = () => {}, preload = () => {}, touch = true, idiom = "pad", isMobile = false } = {}) => {
     let pg;
     if (mobile) {
-      pg = await shellPage(SNAPSHOT_P12, { width, height, hasTouch: touch, idiom, init: preload });
+      pg = await shellPage(SNAPSHOT_P12, { width, height, hasTouch: touch, idiom, init: preload, isMobile });
     } else {
       pg = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark" });
       pg.on("pageerror", (e) => errors.push(String(e)));
@@ -14869,7 +14869,8 @@ const kbd = await (async () => {
   log.h1 = h1;
   checks.push(["22 H1 (review R2): the probe strip's rules (.spk-probe, its [hidden], .spk-control-input, .spk-p4-btn) are in the desktop page's CSSOM only scoped to mobile — every selector of theirs starts :root[data-platform=\"mobile\"]", h1.length >= 4 && h1.every((sel) => sel.split(",").every((x) => x.trim().startsWith(':root[data-platform="mobile"]')))]);
 
-  return { checks, log };
+  // Section 24 (Phase 13) stages Phase 12's keyboard on its phone pages with these, as they are.
+  return { checks, log, helpers: { kbPage, kbShow, kbHide, barLook, settle, tapText, caretNow, inBox, focusOf, frames2 } };
 })();
 const kbdChecks = kbd.checks;
 
@@ -15544,6 +15545,163 @@ const iphone = await (async () => {
   }
   log.i34 = i34;
   checks.push([`24 I34 (guard, desktop): the desktop page registers no window resize listener beyond C1's count (${LIT_I34}; now ${i34})`, LIT_I34 !== null && i34 <= LIT_I34]);
+
+  // ---- 24 · 13.2 (C2): the settle at portrait sizes, and Phase 12's keyboard at the phone's heights.
+  const SE = SE_PAGE ?? { w: 375, h: 647 };
+
+  // I3: within one settle (RESIZE_SETTLE_MS, 150 ms, and a frame) after a `setViewportSize` change on
+  // an isMobile page — the phone between two portrait pages (the Air's → the SE's → the Air's) and the
+  // pad idiom across a window resize (1024 → 600 → 1024 wide) — `--pf-vh` is the page's height and
+  // the TopBar's computed font-size is the strip's own answer for that font and width, at fonts 14 and
+  // 40; on the pad an open ⋯ menu is closed by each resize (Phase 2's rule). At C2 the strip's answer
+  // is the font's own scale, `16 × topbarScale(font)`, with no `data-fit-n` (the fit is not built):
+  // C3 (D13.2) caps it by the window and replaces `i3Strip` with qa's own derivation of
+  // `topbarFitScale(topbarScale(font), innerWidth, data-fit-n, max(14, wcLeft))` — so M13.1 fails I3
+  // then — and C4 adds the phone's clause that an open template sheet still fills the page (D13.5).
+  const i3Strip = (font, _w, fitN) => (fitN === null ? 16 * topbarScale(font) : NaN);
+  const i3Settle = async (pg) => {
+    await pg.waitForTimeout(150);
+    await frames(pg);
+  };
+  const i3Read = (pg) =>
+    pg.evaluate(() => {
+      const t = document.querySelector(".topbar");
+      return {
+        iw: innerWidth,
+        ih: innerHeight,
+        vh: parseFloat(document.documentElement.style.getPropertyValue("--pf-vh")),
+        fs: parseFloat(getComputedStyle(t).fontSize),
+        fitN: t.getAttribute("data-fit-n"),
+        menu: !!document.querySelector("[data-row-actions-menu]"),
+      };
+    });
+  const i3 = [];
+  for (const font of [14, 40]) {
+    const pg = await phonePage(SNAPSHOT, AIR);
+    await setFont(pg, font);
+    for (const size of [SE, AIR]) {
+      await pg.setViewportSize({ width: size.w, height: size.h });
+      await i3Settle(pg);
+      i3.push({ page: "phone", font, to: `${size.w}x${size.h}`, ...(await i3Read(pg)) });
+    }
+    await pg.close();
+  }
+  for (const font of [14, 40]) {
+    // The iPad's trackpad is a mouse (Phase 2's pages): no touchscreen, so the ⋯ takes a click (with
+    // one, Phase 11's `.tap-trailing` regions take the press).
+    const pg = await shellPage(SW_SNAPSHOT, { width: 1024, height: 1366, idiom: "pad", hasTouch: false, isMobile: true });
+    await setFont(pg, font);
+    for (const w of [600, 1024]) {
+      // A row's ⋯ (the sweep's bullet with children), asserted open before the resize.
+      await pg.locator('.node-row[data-node-id="sw3"] .row-action[aria-label="Node menu"]').first().click();
+      await pg.waitForTimeout(250);
+      const opened = await pg.evaluate(() => !!document.querySelector("[data-row-actions-menu]"));
+      await pg.setViewportSize({ width: w, height: 1366 });
+      await i3Settle(pg);
+      i3.push({ page: "pad", font, to: `${w}x1366`, opened, ...(await i3Read(pg)) });
+      await pg.waitForTimeout(250);
+    }
+    await pg.close();
+  }
+  log.i3 = i3;
+  const i3Ok = (x) => Math.abs(x.vh - x.ih) <= 1 && Math.abs(x.fs - i3Strip(x.font, x.iw, x.fitN)) <= 0.1;
+  checks.push([`24 I3: one settle after a resize on an isMobile page — the phone ${AIR.w}×${AIR.h} → ${SE.w}×${SE.h} → ${AIR.w}×${AIR.h}, the pad 1024 → 600 → 1024 wide, fonts 14 and 40 — --pf-vh is the page's height and the TopBar's font-size the strip's answer (C2: 16 × topbarScale(font), no fit yet)`, i3.length === 8 && i3.every((x) => x.iw === Number(x.to.split("x")[0]) && i3Ok(x))]);
+  checks.push(["24 I3: on the pad an open ⋯ menu (asserted open before each resize) is closed by the resize (Phase 2's rule)", i3.filter((x) => x.page === "pad").length === 4 && i3.filter((x) => x.page === "pad").every((x) => x.opened && !x.menu)]);
+
+  // I29 and I30 stage Phase 12's REAL bar with its own emulation (section 22's `kbShow`: the page
+  // shortened by the keyboard's overlap, then `input://keyboard`), on phone pages of section 22's
+  // fixture (`p12` and its forty children). The keyboard pages: the spec's estimates, 420 × 508 on
+  // the Air and 375 × 387 on the SE (design-p13 §4.5), and the Air's as the phone check MEASURED it at
+  // C1 (P13-9: a 318 pt keyboard whose top is at screen y 594, so 594 − 68 = 526 px of page).
+  const { kbPage, kbShow, barLook, settle: kbSettle, tapText, caretNow, inBox, focusOf } = kbd.helpers;
+  const KB_PAGES = [
+    { name: "Air (measured, P13-9)", base: AIR, h: 526 },
+    { name: "Air (the spec's estimate)", base: AIR, h: 508 },
+    { name: "SE", base: SE, h: 387 },
+  ];
+  const kbFont = async (pg, size) => {
+    await pg.evaluate(async (n) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().setFont(n), size);
+    await pg.waitForTimeout(200);
+    await kbSettle(pg);
+  };
+  /** The outline scrolled until `id`'s text starts at page y `y` — from wherever it is, down or up (the
+   * virtualizer renders only the rows near the view, and section 22's `rowAt` searches upwards only). */
+  const rowAtY = async (pg, id, y) => {
+    for (let i = 0; i < 40; i++) {
+      const top = await pg.evaluate((id) => {
+        const t = document.querySelector(`.node-row[data-node-id="${id}"] .node-text-wrap`);
+        return t ? t.getBoundingClientRect().top : null;
+      }, id);
+      if (top !== null && Math.abs(top - y) < 1) return true;
+      await pg.evaluate((d) => (document.querySelector(".outline-scroll").scrollTop += d), top === null ? 300 : top - y);
+      await kbSettle(pg, 30);
+    }
+    return false;
+  };
+  /** A phone page at `base`, the font set, `id` focused by a finger tap from BELOW the keyboard's top
+   * to come (so the caret follow has work to do), then the soft keyboard down to `h` px of page. */
+  const kbOnPhone = async (base, h, font, id = "p12-20") => {
+    const pg = await kbPage({ mobile: true, width: base.w, height: base.h, idiom: "phone", isMobile: true });
+    await kbFont(pg, font);
+    // A ROW at this font, measured: the `p12` root's — depth 0, its text "p12", one line on every
+    // phone at every font (asserted: its text block is one line-height tall). The fixture's "p12-N"
+    // children are not a row's measure: at the font's cap on a 375 px page their text column is so
+    // narrow that each wraps to two lines (measured at C2: 114 px rows against 60).
+    await rowAtY(pg, "p12", 120);
+    const oneRow = await pg.evaluate(() => {
+      const row = document.querySelector('.node-row[data-node-id="p12"]');
+      const t = row?.querySelector(".node-text-wrap");
+      if (!row || !t) return null;
+      return { h: row.getBoundingClientRect().height, textH: t.getBoundingClientRect().height, lh: parseFloat(getComputedStyle(t).lineHeight) };
+    });
+    await rowAtY(pg, id, h + 8);
+    await tapText(pg, id);
+    const before = await caretNow(pg);
+    await kbShow(pg, { overlap: base.h - h });
+    await kbSettle(pg, 120);
+    return { pg, before, oneRow };
+  };
+
+  // I29 (the evidence that withdrawing D13.22 is safe): with the soft keyboard up (`outline` mode and
+  // `--pf-bottom-bar > 0`, asserted) at the phone's keyboard pages and fonts 14, 24 and 40, the
+  // outline keeps at least two rows' measured height beside Phase 12's uncapped bar — a row being a
+  // ONE-LINE row at that font (D13.22's unit was the row pitch), measured on `p12` — and the focused
+  // row's caret line lies inside its box. The fixture's wrapped child rows are logged beside it
+  // (`childRowH`): at 375 × 387 and font 40 the 219 px outline holds 3.6 one-line rows but 1.9 of
+  // those two-line rows (C2's measurement).
+  const i29 = [];
+  for (const kp of KB_PAGES) {
+    for (const font of [14, 24, 40]) {
+      const { pg, before, oneRow } = await kbOnPhone(kp.base, kp.h, font);
+      const bar = await barLook(pg);
+      const after = await caretNow(pg);
+      const focus = await focusOf(pg);
+      const geo = await pg.evaluate(() => {
+        const sc = document.querySelector(".outline-scroll");
+        const hs = [...document.querySelectorAll(".node-row[data-node-id]")]
+          .filter((r) => /^p12-\d+$/.test(r.dataset.nodeId) && r.dataset.nodeId !== "p12-38" && !r.querySelector(".node-editor"))
+          .map((r) => r.getBoundingClientRect().height)
+          .sort((a, b) => a - b);
+        return { clientH: sc.clientHeight, childRowH: hs.length ? hs[Math.floor(hs.length / 2)] : null };
+      });
+      i29.push({ page: kp.name, size: `${kp.base.w}x${kp.h}`, font, mode: bar?.mode ?? null, bottomBar: parseFloat(bar?.bottomBar ?? "0") || 0, ih: bar?.ih ?? null, staged: before.caret?.bottom > kp.h, focus: focus.row, oneRow, ...geo, caret: after.caret, box: after.box, inside: inBox(after) });
+      await pg.close();
+    }
+  }
+  log.i29 = i29;
+  checks.push([`24 I29: the soft keyboard up at ${KB_PAGES.map((k) => `${k.base.w}×${k.h}`).join(", ")} and fonts 14, 24 and 40 (outline mode and --pf-bottom-bar > 0, asserted; the row tapped from below the keyboard's top): the outline keeps at least two rows (a one-line row's measured height) beside Phase 12's uncapped bar, and the caret line is inside its box`, i29.length === KB_PAGES.length * 3 && i29.every((x) => x.mode === "outline" && x.bottomBar > 0 && x.ih === Number(x.size.split("x")[1]) && x.focus === "p12-20" && x.staged && !!x.oneRow && x.oneRow.lh > 0 && x.oneRow.textH <= x.oneRow.lh + 1 && x.clientH >= 2 * x.oneRow.h && x.inside)]);
+
+  // I30: at 420 px the keyboard bar's group row is wider than its box (it scrolls sideways under a
+  // finger) and Dismiss lies wholly inside the window.
+  let i30 = null;
+  {
+    const { pg } = await kbOnPhone(AIR, 526, 14);
+    const L = await barLook(pg);
+    i30 = L ? { mode: L.mode, iw: L.iw, ih: L.ih, row: L.row, dismiss: L.dismiss, inCell: L.dismissInCell } : null;
+    await pg.close();
+  }
+  log.i30 = i30;
+  checks.push([`24 I30: at ${AIR.w} px the keyboard bar's group row is wider than its box (${i30?.row?.sw} > ${i30?.row?.cw}) and Dismiss lies wholly inside the window`, !!i30?.row && i30.mode === "outline" && i30.iw === AIR.w && i30.row.sw > i30.row.cw && i30.inCell && !!i30.dismiss && i30.dismiss.left >= 0 && i30.dismiss.right <= i30.iw && i30.dismiss.top >= 0 && i30.dismiss.bottom <= i30.ih && i30.dismiss.w > 0]);
 
   return { checks, log };
 })();

@@ -62,10 +62,12 @@ targets:
         # route (lib.rs `the_trackpad_pinch_is_a_transform_event`).
         UIApplicationSupportsIndirectInputEvents: true
         UIRequiredDeviceCapabilities: [arm64, metal]
+        # The iPhone is portrait only (Ryan, 2026-11-28, Phase 13.2); the iPad keeps all four below
+        # (iPad multitasking requires them). Keep the committed Info.plist in step: `tauri ios build`
+        # reads and rewrites that file and never regenerates it from here (lib.rs
+        # `the_iphone_is_portrait_only`).
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown
