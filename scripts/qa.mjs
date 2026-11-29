@@ -12100,7 +12100,7 @@ const touch = await (async () => {
 
   log.guards = { t6: { t6Fp, t6D, t6DFocused }, t23, t76, td1: { flags: td1.hold.flags, menus: td1.menus }, td2: td2.hold.flags, td3: { td3Before, td3After }, t13D, t14D, t43: { t43Fp, t43Xp }, t44: { t44Fp, t44Xp }, t45: { t45Fp, t45Xp } };
 
-  return { checks, log, pages: { tp, fp, D, pq }, helpers: { fingerHold, tap, restamp, unstamp, slow, cellOf, probe, iosTapTarget, doneSince21, haptics, callsSince } };
+  return { checks, log, pages: { tp, fp, D, pq }, helpers: { fingerHold, tap, restamp, unstamp, slow, cellOf, probe, iosTapTarget, doneSince21, haptics, callsSince, pngLuma } };
 })();
 const touchChecks = touch.checks;
 
@@ -13833,6 +13833,64 @@ const kbd = await (async () => {
   log.u5 = u5;
   const onLine = (g) => ["undo", "redo"].every((k) => !!g[k] && !!g[`${k}Btn`] && g[k].w === g.tpl.w && g[k].h === g.tpl.h && Math.abs(g[k].cy - g.tpl.cy) <= 0.5 && Math.abs(g[k].cx - g[`${k}Btn`].cx) <= 0.5 && Math.abs(g[k].cy - g[`${k}Btn`].cy) <= 0.5);
   checks.push(["22d U5: Undo's and Redo's glyphs are the Templates icon's box and centre line within 0.5 px, centred in their buttons, on the 1.1 stroke — at the default font and a larger one", onLine(u5.rest) && onLine(u5.big) && u5.big.undo?.w > u5.rest.undo?.w && u5.rest.stroke === "1.1px"]);
+
+  // U5b (review R1): the INK, not the box — Ryan reads the ink. In the TopBar, Undo's and Redo's
+  // ink centres sit on the Templates and Focus icons' within 0.4 px, at the default font and a
+  // larger one (drawn on the box's centre they sat 0.75 and 1 px low); in the keyboard toolbar their
+  // ink centres sit within 0.4 px of the middle of Indent's and Complete's (they sat 1.25 px low).
+  // Read from a screenshot at DPR 2 (a centre moves in 0.25 px steps): ink is luminance 40 over the
+  // button's own median (its fill).
+  const pngLuma = touch.helpers.pngLuma;
+  /** The ink's centre in page px, and its offset from the element's own centre. */
+  const inkMid = async (pg, sel) => {
+    const r = await pg.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      const b = el.getBoundingClientRect();
+      return { x: b.left, y: b.top, w: b.width, h: b.height };
+    }, sel);
+    if (!r || r.w === 0) return null;
+    const dpr = 2;
+    const cx = Math.floor(r.x), cy = Math.floor(r.y);
+    const img = pngLuma(await pg.screenshot({ clip: { x: cx, y: cy, width: Math.ceil(r.x + r.w) - cx, height: Math.ceil(r.y + r.h) - cy } }));
+    const fill = [...img.lum].sort((a, c) => a - c)[Math.floor(img.lum.length / 2)];
+    let top = null, bottom = null, left = null, right = null;
+    for (let y = 0; y < img.h; y++)
+      for (let x = 0; x < img.w; x++)
+        if (img.lum[y * img.w + x] > fill + 40) {
+          top ??= y;
+          bottom = y;
+          left = left === null ? x : Math.min(left, x);
+          right = right === null ? x : Math.max(right, x);
+        }
+    if (top === null) return null;
+    const y = cy + (top + bottom + 1) / 2 / dpr;
+    const x = cx + (left + right + 1) / 2 / dpr;
+    return { y, x, dy: y - (r.y + r.h / 2), dx: x - (r.x + r.w / 2), inkH: (bottom + 1 - top) / dpr };
+  };
+  const topInk = async (pg) => {
+    const out = {};
+    for (const l of ["Undo", "Redo", "Templates", "Focus pane"]) out[l] = await inkMid(pg, `.topbar .bar-btn[aria-label="${l}"]`);
+    return out;
+  };
+  const pu5b = await p12Page();
+  await history(pu5b, true, true);
+  await settle(pu5b, 60);
+  const u5b = { rest: await topInk(pu5b) };
+  await pu5b.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().setFont(22));
+  await settle(pu5b, 150);
+  u5b.big = await topInk(pu5b);
+  await pu5b.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().setFont(16));
+  await settle(pu5b, 150);
+  await kbOnRow(pu5b, "p12-20");
+  u5b.bar = {};
+  for (const a of ["indent", "complete", "undo", "redo"]) u5b.bar[a] = await inkMid(pu5b, `.kb-bar [data-kb-action="${a}"]`);
+  await pu5b.close();
+  log.u5b = u5b;
+  const inkLine = (g) => ["Undo", "Redo"].every((k) => !!g[k] && !!g.Templates && !!g["Focus pane"] && Math.abs(g[k].y - g.Templates.y) <= 0.4 && Math.abs(g[k].y - g["Focus pane"].y) <= 0.4);
+  checks.push(["22d U5b (review R1): Undo's and Redo's INK centres sit on the Templates and Focus icons' within 0.4 px in the TopBar — at the default font and a larger one", inkLine(u5b.rest) && inkLine(u5b.big)]);
+  const barMid = u5b.bar.indent && u5b.bar.complete ? (u5b.bar.indent.y + u5b.bar.complete.y) / 2 : null;
+  checks.push(["22d U5b (review R1): in the keyboard toolbar Undo's and Redo's INK centres sit within 0.4 px of Indent's and Complete's", barMid !== null && ["undo", "redo"].every((a) => !!u5b.bar[a] && Math.abs(u5b.bar[a].y - barMid) <= 0.4)]);
 
   // U7: Phase 2's "no control leaves the window" (swLook) at 375 × 812 DRILLED and 320 UNDRILLED with
   // the window controls measured (72): Undo and Redo are not shown there (below 420 px) and nothing

@@ -135,22 +135,25 @@ export function FoldGlyph(p: GlyphSize) {
   );
 }
 
-/** Undo (⌘Z): a hooked arrow back. */
+/** Undo (⌘Z): a hooked arrow back. Its INK is centred on the grid's middle (7): the strokes run
+ * from y 2.8 to 11.2, so with the 1.1 round stroke the ink covers 2.25 to 11.75 — centred by ink,
+ * not by the 14-unit box, as its neighbours are (Phase 12 review R1: drawn 0.6 lower, it sat about
+ * a pixel below them). */
 export function UndoGlyph(p: GlyphSize) {
   return (
     <Grid {...p}>
-      <path d="M5 3.4 L2.4 6 L5 8.6" />
-      <path d="M2.4 6 H8.6 A2.9 2.9 0 0 1 8.6 11.8 H6.2" />
+      <path d="M5 2.8 L2.4 5.4 L5 8" />
+      <path d="M2.4 5.4 H8.6 A2.9 2.9 0 0 1 8.6 11.2 H6.2" />
     </Grid>
   );
 }
 
-/** Redo (⇧⌘Z): a hooked arrow forward — Undo mirrored. */
+/** Redo (⇧⌘Z): a hooked arrow forward — Undo mirrored, its ink centred the same way. */
 export function RedoGlyph(p: GlyphSize) {
   return (
     <Grid {...p}>
-      <path d="M9 3.4 L11.6 6 L9 8.6" />
-      <path d="M11.6 6 H5.4 A2.9 2.9 0 0 0 5.4 11.8 H7.8" />
+      <path d="M9 2.8 L11.6 5.4 L9 8" />
+      <path d="M11.6 5.4 H5.4 A2.9 2.9 0 0 0 5.4 11.2 H7.8" />
     </Grid>
   );
 }
