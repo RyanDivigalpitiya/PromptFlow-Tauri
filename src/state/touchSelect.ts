@@ -11,7 +11,8 @@ import { useWindowState } from "./windowState";
  * one-level range): this store only says whether the MODE is live.
  *
  * The mode ends with the selection, whatever ends it (Escape, ⌫, Delete, a fold, an outside press,
- * `refresh()` resolving to nothing, an in-app menu opening, Done), and a field taking focus while
+ * a committed back swipe — as the TopBar's ‹ ends it — `refresh()` resolving to nothing, an in-app
+ * menu opening, Done), and a field taking focus while
  * it is live ends the selection — so nothing is focused while a touch selection is live, and the
  * keyboard toolbar and the selection bar never coexist (`installTouchSelection`).
  *

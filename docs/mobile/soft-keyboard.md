@@ -58,7 +58,7 @@ While the mode is live, a finger tap on a row moves the selection's far end ther
 
 The selection bar (`src/components/SelectionBar.tsx`, on the same shell as the toolbar): "N SELECTED" ‖ Outdent · Indent ‖ Complete · Bold · Fold ‖ Copy · Delete, and Done at the right. Each button runs the SAME function the key does on the Mac — `blockIndent`, `blockOutdent`, `blockToggleComplete`, `blockBold`, `blockFold`, `copyBlock`, `deleteBlockAndFocus` in `controller.ts`, extracted from `App.tsx`'s `handleSelectionKey` with no change on the desktop — so its effect and the selection after are the Mac's: Outdent, Indent, Complete and Bold keep the selection; Copy keeps it and writes inside the tap; Delete (amber, no confirmation, one undo step) and Fold clear it and land no caret; Done ends the mode. Fold is `aria-disabled` unless the block folds, and a tap on it then says why in a notice above the bar.
 
-The mode ends with the selection, whatever ends it (Escape, ⌫, Delete, a fold, an outside press, an in-app menu opening, Done), and a field taking focus ends the selection. iPadOS's phantom press and the bar's own presses never end it.
+The mode ends with the selection, whatever ends it (Escape, ⌫, Delete, a fold, an outside press, an in-app menu opening, Done, and a back swipe that goes back a level — as the TopBar's ‹ ends it, so the bar never offers a Delete over rows the level change hid; a swipe with nothing to go back to ends nothing), and a field taking focus ends the selection. iPadOS's phantom press and the bar's own presses never end it.
 
 ## 7. Text selection and the carry (12.4)
 

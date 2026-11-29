@@ -14174,6 +14174,56 @@ const kbd = await (async () => {
   const gone = (st) => st.ids.length === 0 && !st.live && st.bar === null;
   checks.push(["22e S6: a finger tap on the TopBar, on the outline's blank background (no row added) and on a row's chevron each ends the selection and the bar goes", gone(s6.topbar) && gone(s6.background) && s6.backgroundCalls.length === 0 && gone(s6.chevron)]);
 
+  // S6b (review R11): a committed back SWIPE from the outline's leading edge ends a live touch
+  // selection, as the TopBar's ‹ does — so the bar never offers a Delete over rows the level change
+  // hid. `p12` collapsed and drilled into, [p12-3 … p12-5] live: a 120 px swipe over 150 ms from the
+  // outline's left + 8 goes back one level and the selection, its mode and the bar are gone; a 50 px
+  // swipe over 400 ms (under the distance, too slow) goes nowhere and keeps them; with nothing to go
+  // back to (a restored drill) a committed swipe keeps them too.
+  const ps6b = await p12Page();
+  const s6b = {};
+  {
+    const stage6b = async (restored) => {
+      await ps6b.evaluate(async (restored) => {
+        const w = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+        w.setCollapsed("p12", true);
+        w.restoreDrill(restored ? "p12" : null);
+        if (!restored) w.drillIn("p12");
+      }, restored);
+      await settle(ps6b, 300);
+      await beginSel(ps6b, "p12-3");
+      await tapRow(ps6b, "p12-5");
+    };
+    const swipe6b = async (steps, dx, every) => {
+      const e = await ps6b.evaluate(() => {
+        const r = document.querySelector(".outline-scroll").getBoundingClientRect();
+        const row = document.querySelector('.node-row[data-node-id="p12-8"]')?.getBoundingClientRect();
+        return { x: r.left + 8, y: row ? row.top + row.height / 2 : r.top + r.height / 2 };
+      });
+      const h = await touch.helpers.fingerHold(ps6b, e.x, e.y, [...Array.from({ length: steps }, (_, i) => ({ t: (i + 1) * every, do: "move", x: e.x + (i + 1) * dx, y: e.y })), { t: steps * every + 10, do: "up" }]);
+      await settle(ps6b, 200);
+      return h.trace.some((r) => r.claim === "swipe");
+    };
+    await selSpy(ps6b);
+    await stage6b(false);
+    s6b.staged = await selState(ps6b);
+    s6b.claimed = await swipe6b(6, 20, 25);
+    s6b.committed = await selState(ps6b);
+    await stage6b(false);
+    s6b.shortStaged = await selState(ps6b);
+    await swipe6b(10, 5, 40);
+    s6b.short = await selState(ps6b);
+    await stage6b(true);
+    s6b.noBackStaged = await selState(ps6b);
+    await swipe6b(6, 20, 25);
+    s6b.noBack = await selState(ps6b);
+  }
+  await ps6b.close();
+  log.s6b = s6b;
+  const live3 = (st, drill) => same(st.ids, span(3, 5)) && st.live && st.bar?.count === 3 && st.drill === drill;
+  checks.push(["22e S6b (review R11): drilled into a collapsed p12 with [p12-3 … p12-5] live, a committed back swipe (claimed, 120 px) goes back one level and ENDS the selection — no ids, the mode off, the bar gone — as the TopBar's ‹ does", live3(s6b.staged, "p12") && s6b.claimed && s6b.committed.drill === null && gone(s6b.committed)]);
+  checks.push(["22e S6b (review R11): a swipe that does not commit (50 px over 400 ms) keeps the drill and the selection; with nothing to go back to, a committed swipe keeps them too", live3(s6b.shortStaged, "p12") && live3(s6b.short, "p12") && live3(s6b.noBackStaged, "p12") && live3(s6b.noBack, "p12")]);
+
   // S7: each bar action, by a synthetic finger tap (the compat order): Outdent / Indent / Complete /
   // Bold send the block's invoke with its member ids and keep the selection; Copy writes inside the
   // click; Delete sends delete_block, clears, focuses nothing; Fold over three bullets sends

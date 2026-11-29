@@ -7,7 +7,7 @@ import { armGlyphHeld } from "./dragGesture";
 import { openRowMenu } from "./menus";
 import { mirror } from "./mirror";
 import { selectionIds, useSelection } from "./selection";
-import { useTouchSelect } from "./touchSelect";
+import { endTouchSelection, useTouchSelect } from "./touchSelect";
 import { useWindowState } from "./windowState";
 
 /** The outline's finger gestures (Phase 11, design-p11 §4.1.3): what a finger press on
@@ -208,8 +208,9 @@ function menuRecognizer(p: Press): TouchRecognizer {
  * it to its end (`followTouch`, D11.12). At the end it goes back one level if `swipeCommits` says
  * so — `endAnimNow()` first when an animation runs (a drill swap under a running glide is not
  * something either route should do), then the same `goBack()` as ‹ and ⌘[, which keeps the focus
- * and does nothing with an empty back. No visual until the end (the drill swap is instant, as on
- * the Mac); a touchcancel, a second finger, a pinch, the slot or Escape cancel it, doing nothing. */
+ * and does nothing with an empty back; a live touch selection (12.3) ends first, as ‹ ends it,
+ * unless the back is empty. No visual until the end (the drill swap is instant, as on the Mac); a
+ * touchcancel, a second finger, a pinch, the slot or Escape cancel it, doing nothing. */
 function swipeRecognizer(p: Press): TouchRecognizer {
   return {
     name: "swipe",
@@ -220,8 +221,14 @@ function swipeRecognizer(p: Press): TouchRecognizer {
         move() {},
         end(q) {
           if (!swipeCommits(q.x - claim.start.x, q.y - claim.start.y, followVelocity(claim), width)) return;
+          const ws = useWindowState.getState();
+          // A live touch selection ends with a committed swipe that goes back, as the TopBar's ‹
+          // ends it (its compat press is outside the selection), so the bar never offers a block
+          // Delete over rows the level change hid (Phase 12 review R11). With nothing to go back
+          // to the swipe does nothing, so it ends nothing either.
+          if (ws.back.length > 0 && useTouchSelect.getState().live) endTouchSelection();
           if (isAnimating()) endAnimNow();
-          useWindowState.getState().goBack();
+          ws.goBack();
         },
         cancel() {},
       });
