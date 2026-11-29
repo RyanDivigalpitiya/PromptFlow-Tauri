@@ -33,7 +33,8 @@ import { NoteEditor, RowEditor } from "./RowEditor";
  *   • "inline" — one horizontal run after the text (bullets, checkboxes, dividers).
  *   • "prompt" — split down the panel's trailing edge, chevron + zoom + ⋯ flush with
  *     its TOP edge and the "+" flush with its BOTTOM (the panel is many lines tall,
- *     so one centred run had nothing to hug). */
+ *     so one centred run had nothing to hug). On mobile (`caps.spacedRowActions`, gate
+ *     4's G4-3) one run along the TOP edge instead, every slot a finger pitch apart. */
 function TrailingCluster(p: {
   nodeId: string;
   hasChildren: boolean;
@@ -45,6 +46,16 @@ function TrailingCluster(p: {
 }) {
   const slot = OutlineLayout.disclosureWidth(p.fontSize);
   const icon = Math.round(10 * OutlineLayout.scale(p.fontSize));
+  // Gate 4's G4-3 (b): on mobile each action's slot is a finger pitch (44 pt) and a parent's
+  // chevron leaves the room that puts its centre a pitch from the +'s, so a finger lands on the
+  // control it aims at (`spacedRowActions`; NodeRow publishes the same numbers to CSS for the
+  // finger cells). The Mac keeps its 14 px slots.
+  const spread = caps.spacedRowActions;
+  const actionW = spread ? OutlineLayout.spacedActionWidth(p.fontSize) : slot;
+  const actionsStyle =
+    spread && p.hasChildren
+      ? { marginLeft: OutlineLayout.spacedChevronGap(p.fontSize) }
+      : undefined;
   // A drilled-into node is always shown expanded and can't be collapsed (collapsing
   // your zoom root would empty the view) — its chevron is locked open.
   const collapsedDisplay = p.isCollapsed && !p.isDrillRoot;
@@ -91,7 +102,7 @@ function TrailingCluster(p: {
   const addBtn = (
     <button
       className="row-action row-action-add"
-      style={{ width: slot }}
+      style={{ width: actionW }}
       tabIndex={-1}
       onMouseDown={keepCaret}
       onClick={() => void addRelative(p.nodeId)}
@@ -104,7 +115,7 @@ function TrailingCluster(p: {
   const zoomBtn = p.isLine ? null : (
     <button
       className="row-action"
-      style={{ width: slot }}
+      style={{ width: actionW }}
       tabIndex={-1}
       onMouseDown={keepCaret}
       onClick={() => drillInto(p.nodeId)}
@@ -139,7 +150,7 @@ function TrailingCluster(p: {
     <button
       ref={menuEl}
       className="row-action"
-      style={{ width: slot }}
+      style={{ width: actionW }}
       tabIndex={-1}
       onMouseDown={(e) => {
         // Keep the caret where it is while the native menu is up. WITHOUT this, the
@@ -172,6 +183,25 @@ function TrailingCluster(p: {
   // No inline height on the prompt form: the column STRETCHES to the panel (CSS
   // align-self), which is the whole point — each group's own height is the fixed
   // one CSS gives `.cluster-line`.
+  if (p.layout === "prompt" && spread) {
+    // On mobile a prompt's three run along the panel's top edge as an inline row's do (a + at
+    // the bottom of a one-line panel sat 18 px under zoom), and the column below them is a tap
+    // region of its own, so iOS never re-aims a tap there onto a button (`.cluster-rest`).
+    return (
+      <span className="trailing-cluster prompt-cluster spread">
+        <span className="cluster-line">
+          {chevron}
+          <span className="row-actions" style={actionsStyle}>
+            {addBtn}
+            {zoomBtn}
+            {menuBtn}
+          </span>
+        </span>
+        <span ref={tapRegionRef} className="cluster-rest" />
+      </span>
+    );
+  }
+
   if (p.layout === "prompt") {
     return (
       <span className="trailing-cluster prompt-cluster">
@@ -192,7 +222,7 @@ function TrailingCluster(p: {
   return (
     <span className="trailing-cluster" style={{ height: OutlineLayout.lineHeight(p.fontSize) }}>
       {chevron}
-      <span className="row-actions">
+      <span className="row-actions" style={actionsStyle}>
         {addBtn}
         {zoomBtn}
         {menuBtn}
@@ -475,6 +505,16 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
         // plumbing, while the guides — which never reference the var — stay put.
         ...(p.glideX !== null
           ? ({ "--pf-glide-x": `${p.glideX}px` } as CSSProperties)
+          : null),
+        // Gate 4's G4-3 (b), mobile only: the spread cluster's numbers for the finger cells
+        // (styles.css) — each action's slot, the chevron's slot and the room after it (both 0
+        // on a leaf) — the same `OutlineLayout` answers TrailingCluster lays the buttons out by.
+        ...(caps.spacedRowActions
+          ? ({
+              "--pf-act-w": `${OutlineLayout.spacedActionWidth(p.fontSize)}px`,
+              "--pf-chev-w": `${p.hasChildren ? OutlineLayout.disclosureWidth(p.fontSize) : 0}px`,
+              "--pf-act-gap": `${p.hasChildren ? OutlineLayout.spacedChevronGap(p.fontSize) : 0}px`,
+            } as CSSProperties)
           : null),
       }}
     >

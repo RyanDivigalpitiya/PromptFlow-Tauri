@@ -8331,6 +8331,32 @@ const noteNow = (pg, id) =>
     return { text: el ? el.value : sets.length ? sets[sets.length - 1].args.note : null, sel: el ? [el.selectionStart, el.selectionEnd] : null };
   }, id);
 const delRun = async (pg, fx) => {
+  // del-softwrap's ⌘⌫ stops at the VISUAL line start, so the two pages must lay its row out at the
+  // same editor width. Since gate 4's G4-3 the mobile page reserves a finger pitch for each of a
+  // row's three trailing actions (`--pf-act-w`, against the desktop's slot), so for this fixture
+  // alone the mobile page is widened by the difference, and put back after.
+  const widen =
+    fx.id === "del-softwrap"
+      ? await pg.evaluate(() => {
+          const r = document.querySelector(".node-row[data-node-id]");
+          const w = r ? parseFloat(r.style.getPropertyValue("--pf-act-w")) : NaN;
+          return Number.isFinite(w) ? 3 * (w - Math.round(parseFloat(r.style.fontSize))) : 0;
+        })
+      : 0;
+  if (widen > 0) {
+    const vp = pg.viewportSize();
+    await pg.setViewportSize({ width: vp.width + widen, height: vp.height });
+    await kbFrames(pg);
+    try {
+      return await delRunAt(pg, fx);
+    } finally {
+      await pg.setViewportSize(vp);
+      await kbFrames(pg);
+    }
+  }
+  return delRunAt(pg, fx);
+};
+const delRunAt = async (pg, fx) => {
   const id = `p3del${++delN}`;
   if (fx.field === "note") {
     const f = await stageNote(pg, id, fx, -14336 - delN);
@@ -9736,7 +9762,8 @@ const touch = await (async () => {
 
   // T42 (the desktop half) — every outline control is the same size on the touch page as on the
   // desktop page at the same font (the look unchanged), and none has a ::before on the desktop
-  // page or on the folio before a finger.
+  // page or on the folio before a finger. Since gate 4's G4-3 the trailing +, zoom and ⋯ are the
+  // stated exception: on mobile each is a finger pitch (44 px) wide, on the desktop its 14 px slot.
   const boxesOf = (pg) =>
     pg.evaluate(() => {
       const one = (sel) => {
@@ -9748,9 +9775,10 @@ const touch = await (async () => {
       return { glyph: one(".glyph-slot"), bar: one(".prompt-line-bullet"), chevron: one(".chevron"), add: one(".row-action-add"), zoom: one('.row-action[aria-label="Zoom in"]'), menu: one('.row-action[aria-label="Node menu"]'), addChild: one(".add-child-btn") };
     });
   const t42 = { tp: await boxesOf(tp), D: await boxesOf(D), fp: (await unstamp(fp)) ? await boxesOf(fp) : null };
-  const t42Same = Object.keys(t42.tp).every((k) => t42.tp[k] && t42.D[k] && Math.abs(t42.tp[k].w - t42.D[k].w) <= 0.5 && Math.abs(t42.tp[k].h - t42.D[k].h) <= 0.5);
+  const T42_SPREAD = ["add", "zoom", "menu"];
+  const t42Same = Object.keys(t42.tp).every((k) => t42.tp[k] && t42.D[k] && Math.abs(t42.tp[k].h - t42.D[k].h) <= 0.5 && (T42_SPREAD.includes(k) ? Math.abs(t42.tp[k].w - 44) <= 0.5 && Math.abs(t42.D[k].w - 14) <= 0.5 : Math.abs(t42.tp[k].w - t42.D[k].w) <= 0.5));
   const noBefore = (set) => !!set && Object.values(set).every((c) => c && (c.before === "none" || c.before === "normal"));
-  checks.push(["touch T42: every outline control (glyph, prompt bar, chevron, + / zoom / ⋯, add-child) is the same size on the touch page as on the desktop page at the same font", t42Same]);
+  checks.push(["touch T42: every outline control (glyph, prompt bar, chevron, add-child) is the same size on the touch page as on the desktop page at the same font — and + / zoom / ⋯ the same height, a finger pitch (44 px) wide on the touch page and their 14 px slot on the desktop (gate 4's G4-3)", t42Same]);
   checks.push(["touch T42: …and none has a ::before on the desktop page, or on the folio before a finger", noBefore(t42.D) && noBefore(t42.fp)]);
   log.t42 = t42;
 
@@ -10265,8 +10293,9 @@ const touch = await (async () => {
   await tq.close();
 
   // T8 — an unfocused inline row's invisible + and ⋯ are inert in finger mode, and their slots
-  // focus the row at its end (`.tap-trailing`'s forwarder, three slots wide, ending at the
-  // chevron's right edge); the chevron keeps its own pixels. (T8 cannot show M11.4 — the forwarder
+  // focus the row at its end (`.tap-trailing`'s forwarder, three slots wide, ending at the +'s
+  // slot — since gate 4's G4-3 the room after the chevron is the chevron's cell, so the forwarder
+  // ends where that cell does); the chevron keeps its own pixels. (T8 cannot show M11.4 — the forwarder
   // is later in tree order and wins these points with or without the inert rule, probe R2; T8b can.)
   await unfocus(tp);
   const t8Geo = await tp.evaluate(() => {
@@ -10275,7 +10304,8 @@ const touch = await (async () => {
     const tt = r.querySelector(".firstline > .tap-trailing");
     const cs = getComputedStyle(tt, "::before");
     const ttR = tt.getBoundingClientRect();
-    return { add: box(r.querySelector(".row-action-add")), menu: box(r.querySelector('.row-action[aria-label="Node menu"]')), chevron: box(r.querySelector(".chevron")), fwdLeft: ttR.left - parseFloat(cs.width), fwdContent: cs.content };
+    const chev = r.querySelector(".chevron");
+    return { add: box(r.querySelector(".row-action-add")), menu: box(r.querySelector('.row-action[aria-label="Node menu"]')), chevron: box(chev), chevCellRight: chev.getBoundingClientRect().right - (parseFloat(getComputedStyle(chev, "::before").right) || 0), fwdLeft: ttR.left - parseFloat(cs.width), fwdContent: cs.content };
   });
   const t8At = async (pt) => {
     await unfocus(tp);
@@ -10303,7 +10333,7 @@ const touch = await (async () => {
   log.t8 = { t8Geo, t8Add, t8Menu, t8Chev };
   const t8Fwd = (r) => r.hit?.cls === "tap-trailing" && r.caret.id === "n1" && r.caret.atEnd && !r.menu && r.menus === 0 && r.adds === 0;
   checks.push(["touch T8: a finger's tap on an unfocused row's invisible ⋯ or + (a row with a chevron) lands on .tap-trailing and focuses that row at its end — no menu, no add", t8Fwd(t8Add) && t8Fwd(t8Menu)]);
-  checks.push(["touch T8: …the forwarder's left edge is the chevron's right edge (± 0.5), and a tap on the chevron collapses the row (its own pixels)", t8Geo.fwdContent !== "none" && Math.abs(t8Geo.fwdLeft - t8Geo.chevron.right) <= 0.5 && t8Chev.hit?.cls?.includes("chevron") && t8Chev.collapsed.includes("n1")]);
+  checks.push(["touch T8: …the forwarder's left edge is the +'s slot's (± 0.5), exactly where the chevron's cell ends (its slot and the room after it, gate 4's G4-3), and a tap on the chevron collapses the row (its own pixels)", t8Geo.fwdContent !== "none" && Math.abs(t8Geo.fwdLeft - t8Geo.add.left) <= 0.5 && Math.abs(t8Geo.chevCellRight - t8Geo.add.left) <= 0.5 && t8Chev.hit?.cls?.includes("chevron") && t8Chev.collapsed.includes("n1")]);
 
   // T8b — a prompt's invisible zoom, ⋯ and + (its actions column sits outside the panel) are inert,
   // and the panel's ::after takes them: a tap focuses the prompt at its end — M11.4's detector (the
@@ -11226,6 +11256,8 @@ const touch = await (async () => {
   const BAR_CELL = `(() => { const row = el.closest(".node-row"); const slot = row.querySelector(".glyph-slot").getBoundingClientRect(); const p = el.closest(".prompt-panel").getBoundingClientRect(); const bw = px(getComputedStyle(el.closest(".prompt-panel")).borderTopWidth); return { l: slot.left - 18, t: p.top + bw, r: p.left, b: p.bottom - bw }; })()`;
   const ADD_CELL = `({ l: r.left - 18, t: r.top - 3, r: r.right + 0.43 * px(getComputedStyle(el).fontSize), b: r.bottom + 3 })`;
   const CLUSTER_CELL = (extraR) => `({ l: r.left, t: ${ROW}.top, r: r.right + ${extraR}, b: ${ROW}.bottom })`;
+  // A chevron's cell (gate 4's G4-3): its slot and the room after it, to the +'s slot.
+  const CHEV_CELL = `({ l: r.left, t: ${ROW}.top, r: el.closest(".trailing-cluster").querySelector(".row-action-add").getBoundingClientRect().left, b: ${ROW}.bottom })`;
   const BAR_BTN_CELL = `(() => { const s = el.closest(".topbar").getBoundingClientRect(); return { l: r.left - 2, t: s.top, r: r.right + 2, b: s.bottom }; })()`;
   const LEAD = `el.closest(".focus-lead").getBoundingClientRect()`;
   const HANDLE_CELL = `({ l: el.closest(".focus-pane").getBoundingClientRect().left, t: ${LEAD}.top - 12, r: r.right + 4.5, b: ${LEAD}.bottom + 12 })`;
@@ -11243,7 +11275,7 @@ const touch = await (async () => {
       bar: await cellRead(pg, `${rowSel("n3a")} .prompt-line-bullet`, 0, BAR_CELL),
       addChild: await cellRead(pg, `.vrow .add-child-row .add-child-btn`, 0, ADD_CELL),
       bottomAdd: await cellRead(pg, `.bottom-add .add-child-btn`, 0, ADD_CELL),
-      chevron: await cellRead(pg, `${rowSel("n1")} .chevron`, 0, CLUSTER_CELL(0)),
+      chevron: await cellRead(pg, `${rowSel("n1")} .chevron`, 0, CHEV_CELL),
       add: await cellRead(pg, `${rowSel("n1")} .row-action-add`, 0, CLUSTER_CELL(0)),
       zoom: await cellRead(pg, `${rowSel("n1")} .row-action[aria-label="Zoom in"]`, 0, CLUSTER_CELL(0)),
       menu: await cellRead(pg, `${rowSel("n1")} .row-action[aria-label="Node menu"]`, 0, CLUSTER_CELL(15)),
@@ -11273,7 +11305,7 @@ const touch = await (async () => {
   const t40Pq = await t40Pane(pq);
   log.t40 = { t40Tp, t40Fp, t40Pq };
   const outlineOk = (o) => ["glyph0", "glyph2", "bar", "addChild", "bottomAdd", "chevron", "add", "zoom", "menu"].every((k) => o[k]?.has && cellOk(o[k]));
-  checks.push(["touch T40: in finger mode every outline control's cell is where design-p11's table puts it (± 0.5) — the glyph at depth 0 and 2, a prompt's bar, both add-child +s, a chevron, the focused row's + / zoom / ⋯ — a hit just inside each corner and at the ink centre is the control, just outside each edge is not", outlineOk(t40Tp)]);
+  checks.push(["touch T40: in finger mode every outline control's cell is where design-p11's table puts it (± 0.5) — the glyph at depth 0 and 2, a prompt's bar, both add-child +s, a chevron (to the +'s slot since gate 4's G4-3), the focused row's + / zoom / ⋯ — a hit just inside each corner and at the ink centre is the control, just outside each edge is not", outlineOk(t40Tp)]);
   checks.push(["touch T40: …the same on the folio once a finger has stamped it", t40Fp.stamped && outlineOk(t40Fp)]);
   checks.push(["touch T40: …and each TopBar button (‹ › ⌂ and the right group) takes the strip's 44 px and half of each 4 px gap", t40Tp.bar_btns.length >= 7 && t40Tp.bar_btns.every((c) => c?.has && cellOk(c))]);
   checks.push(["touch T40: …on the focus pane a handle and a disc take their row's padding (the handle the pane's padding on its left, the two meeting at their midpoint), and a stage segment's cell is its own box", ["handle0", "handle3", "disc0", "disc3"].every((k) => t40Pq[k]?.has && cellOk(t40Pq[k])) && ["stageTop", "stageBottom"].every((k) => t40Pq[k] && !t40Pq[k].has && cellOk(t40Pq[k]))]);
@@ -11344,6 +11376,7 @@ const touch = await (async () => {
     return {
       n1: box(row("n1")),
       n1Chev: box(row("n1").querySelector(".chevron")),
+      n1Add: box(row("n1").querySelector(".row-action-add")),
       n1Menu: box(row("n1").querySelector('.row-action[aria-label="Node menu"]')),
       n1aText: box(row("n1a").querySelector(".node-text-static, .node-text-wrap")),
       n1d: box(row("n1d")),
@@ -11352,9 +11385,10 @@ const touch = await (async () => {
       n4: box(row("n4")),
     };
   });
-  // T46 — 4 px right of an unfocused parent's chevron (over its inert slots), at the band's centre.
-  const t46 = await iosTapTarget(tp, geo.n1Chev.right + 4, geo.n1.top + geo.n1.height / 2);
-  checks.push(["touch T46: iOS's tap 4 px right of an unfocused parent's chevron (over its inert slots) goes to its .tap-trailing, never the chevron", t46?.cls === "tap-trailing" && t46.node === "n1"]);
+  // T46 — 4 px right of an unfocused parent's chevron's CELL (its slot and, since gate 4's G4-3,
+  // the room after it, which ends at the +'s slot), over its inert slots, at the band's centre.
+  const t46 = await iosTapTarget(tp, geo.n1Add.left + 4, geo.n1.top + geo.n1.height / 2);
+  checks.push(["touch T46: iOS's tap 4 px right of an unfocused parent's chevron's cell (over its inert slots) goes to its .tap-trailing, never the chevron", t46?.cls === "tap-trailing" && t46.node === "n1"]);
   // T47 — row N+1's text 4 px below the boundary and 5 px right of row N's chevron (N unfocused);
   // then below the FOCUSED row N's ⋯ cell.
   const t47a = await iosTapTarget(tp, geo.n1Chev.right + 5, geo.n1.bottom + 4);
@@ -11364,7 +11398,10 @@ const touch = await (async () => {
   await unfocus(tp);
   log.t46_47 = { geo, t46, t47a, t47b };
   const inN1aText = (t) => t?.node === "n1a" && /editor-hug/.test(t.cls);
-  checks.push(["touch T47: iOS's tap on row N+1's text 4 px below the boundary, 5 px right of row N's chevron, stays in row N+1's text — and below a FOCUSED row N's ⋯ cell too — never row N's chevron or ⋯", geo.n1aText.right > geo.n1Menu.right && inN1aText(t47a) && inN1aText(t47b)]);
+  // Since gate 4's G4-3 the focused row's ⋯ sits a finger pitch further right, past row N+1's text
+  // end, so the point below its cell is row N+1's trailing area — its own tap region too.
+  const inN1a = (t) => t?.node === "n1a" && /editor-hug|tap-trailing/.test(t.cls);
+  checks.push(["touch T47: iOS's tap on row N+1's text 4 px below the boundary, 5 px right of row N's chevron, stays in row N+1's text — and below a FOCUSED row N's ⋯ cell it stays in row N+1 too (its text, or its trailing area once the ⋯ is past the text's end) — never row N's chevron or ⋯", geo.n1aText.right > geo.n1Chev.right + 5 && inN1aText(t47a) && inN1a(t47b)]);
   // T48 — 2 px above the bottom of a child list's last bullet's glyph cell (the add-child + below).
   const t48 = await iosTapTarget(tp, geo.n1dGlyph.left + geo.n1dGlyph.width / 2, geo.n1d.bottom - 2);
   log.t48 = t48;
@@ -12198,6 +12235,188 @@ const touch = await (async () => {
   checks.push(["touch G4-3a: a finger's tap on the FOCUSED row's + while it is edited acts — its compat mousedown prevented, the mouseup and click on the + with the editor still live, one insert_new_node_relative for that row, and the new row then holds the caret; the editor was never left with nothing focused (the soft keyboard's condition)", g4aAdd.finger && g4aAdd.before.id === "n4" && g4aEv(g4aAdd, "mousedown").on === "Add node" && g4aEv(g4aAdd, "mousedown").prevented === true && g4aEv(g4aAdd, "mouseup").on === "Add node" && g4aEv(g4aAdd, "mouseup").editing === "n4" && g4aEv(g4aAdd, "click").on === "Add node" && g4aAdd.done.filter((c) => c.cmd === "insert_new_node_relative" && c.node === "n4").length === 1 && g4aAdd.ws.focus === "g4new" && g4aAdd.caret.id === "g4new" && g4aAdd.bare === 0]);
   checks.push(["touch G4-3a: …and its zoom drills into that row (mousedown prevented, the click on Zoom in with the editor still live), as the Mac's click does", g4aZoom.finger && g4aZoom.before.id === "n1" && g4aEv(g4aZoom, "mousedown").on === "Zoom in" && g4aEv(g4aZoom, "mousedown").prevented === true && g4aEv(g4aZoom, "click").on === "Zoom in" && g4aEv(g4aZoom, "click").editing === "n1" && g4aZoom.ws.drill === "n1"]);
   checks.push(["touch G4-3a (desktop): the Mac's + is as it was — its mousedown not prevented, the editor blurred by the mouseup (the defocus), and the click still adds", g4aDesk.before.id === "n4" && g4aEv(g4aDesk, "mousedown").on === "Add node" && g4aEv(g4aDesk, "mousedown").prevented === false && g4aEv(g4aDesk, "mouseup").editing === null && g4aEv(g4aDesk, "click").on === "Add node" && g4aDesk.done.some((c) => c.cmd === "insert_new_node_relative" && c.node === "n4")]);
+
+  // ---- gate 4 · G4-3 (b): the trailing actions a finger pitch apart ------------------------------
+  // On the iPad the three sat one 14 px slot apart (about 28 px at Ryan's size) and a finger landed
+  // on the neighbour (gate 4, item 10). On mobile each action's slot is now a finger pitch (44 pt)
+  // and a parent's chevron leaves room for its centre to be a pitch from the +'s — on the STATIC
+  // stamp, so the folio's trackpad sees the same layout and nothing moves under a finger; a prompt's
+  // three run along its panel's top edge. Finger mode's cells are re-derived to the new places: the
+  // row band, split at the midpoints between centres, and iOS's tap approximation never re-aims a
+  // tap there onto a neighbour. The Mac keeps its 14 px slots and the prompt's split column.
+  const g4bGeo = (pg, id) =>
+    pg.evaluate((id) => {
+      const row = document.querySelector(`.node-row[data-node-id="${id}"]`);
+      const box = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { l: r.left, r: r.right, t: r.top, b: r.bottom, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+      };
+      const q = (s) => row.querySelector(s);
+      const ctl = { chevron: box(q(".chevron")), add: box(q(".row-action-add")), zoom: box(q('.row-action[aria-label="Zoom in"]')), menu: box(q('.row-action[aria-label="Node menu"]')) };
+      return { band: box(row), ...ctl, panel: box(q(".prompt-panel")), rest: box(q(".cluster-rest")), finger: "finger" in document.documentElement.dataset, focused: row.classList.contains("pf-focused") };
+    }, id);
+  /** The controls in order along the run, each with its centre — and the partition's edges: the
+   * midpoint between neighbouring centres (the run's left end is the first control's own left
+   * edge, its right end ⋯'s right edge plus its 15 px cell). */
+  const g4bRun = (g) => ["chevron", "add", "zoom", "menu"].filter((k) => g[k]).map((k) => ({ k, ...g[k] }));
+  const g4bSpreadOk = (g) => {
+    const run = g4bRun(g);
+    const oneLine = run.every((c) => Math.abs(c.cy - run[0].cy) <= 0.5);
+    const apart = run.slice(1).every((c, i) => c.cx - run[i].cx >= 44 - 0.01);
+    // The three actions' slots tile (a pitch wide each, no gap), and a chevron's far edge plus
+    // its room is the +'s near edge.
+    const acts = run.filter((c) => c.k !== "chevron");
+    const tiled = acts.every((c) => Math.abs(c.r - c.l - 44) <= 0.01) && acts.slice(1).every((c, i) => Math.abs(c.l - acts[i].r) <= 0.01);
+    return oneLine && apart && tiled;
+  };
+  /** Across the run at the given heights, every 2 px from the first control's left to ⋯'s cell's
+   * right less 1 px: what a hit IS (`probe`) and where iOS's synthetic click goes
+   * (`iosTapTarget`), each against the control whose partition interval holds x (points within
+   * 1.5 px of an edge skipped: at a fractional edge WebKit answers the next box 1 px short of it,
+   * cellRead's note). On an UNFOCUSED row the three actions' intervals are the forwarder's (an
+   * inline row's .tap-trailing, a prompt's panel), up to ⋯'s own right edge; the chevron's is its
+   * own, its slot and the room after it. */
+  const g4bScan = async (pg, id, ys, unfocused = false, actionsOnly = false) => {
+    const g = await g4bGeo(pg, id);
+    const run = g4bRun(g);
+    const edges = run.slice(1).map((c, i) => (run[i].cx + c.cx) / 2);
+    const x0 = (actionsOnly ? g.add.l : run[0].l) + 1;
+    const x1 = unfocused ? g.menu.r - 2 : g.menu.r + 15 - 1;
+    const want = (x) => {
+      const k = run[edges.filter((e) => x >= e).length].k;
+      return unfocused && k !== "chevron" ? "forward" : k;
+    };
+    const label = { chevron: null, add: "Add node", zoom: "Zoom in", menu: "Node menu" };
+    const of = (hit) => (!hit ? null : /chevron/.test(hit.cls) ? "chevron" : /tap-trailing|prompt-panel/.test(hit.cls) ? "forward" : (Object.keys(label).find((k) => label[k] && hit.label === label[k]) ?? hit.cls));
+    const miss = [];
+    let n = 0;
+    for (const y of ys(g)) {
+      for (let x = x0; x <= x1; x += 2) {
+        if (edges.some((e) => Math.abs(x - e) < 1.5)) continue;
+        n += 1;
+        const w = want(x);
+        const hit = of(await probe(pg, x, y));
+        const ios = of(await iosTapTarget(pg, x, y));
+        // On an unfocused row the forwarders span the content's height only, so in the row's 3 px
+        // padding over the inert slots the hit is the row itself, and iOS's click mostly goes on to
+        // the forwarder (Phase 11's design, T8d) — at the far corner it stays on the row: no button
+        // either way, which is what counts there.
+        const rowOk = (v) => unfocused && w === "forward" && /^node-row/.test(v ?? "");
+        if (!(hit === w || rowOk(hit)) || !(ios === w || rowOk(ios))) miss.push({ x: +x.toFixed(1), y: +y.toFixed(1), want: w, hit, ios });
+      }
+    }
+    return { n, miss: miss.slice(0, 8), misses: miss.length, edges: edges.map((e) => +e.toFixed(2)) };
+  };
+  const bandYs = (g) => [g.band.t + 1, (g.band.t + g.band.b) / 2, g.band.b - 1];
+  const g4b = { tp: {}, fp: {}, scan: {}, big: {}, small: {} };
+  // A prompt's run band (1 px inside the row's top, the run's centre) — and, for its +, zoom and ⋯,
+  // the column under the run to the band's foot (`below`); the column under its chevron is no
+  // button (`chevCol`).
+  const runYs = (g) => (g.panel ? [g.band.t + 1, g.menu.cy] : bandYs(g));
+  const belowYs = (g) => [g.menu.b + 2, (g.menu.b + g.band.b) / 2, g.band.b - 1];
+  const g4bChevCol = async (pg, id) => {
+    const g = await g4bGeo(pg, id);
+    const out = [];
+    for (const y of belowYs(g)) out.push({ y, hit: await probe(pg, g.chevron.cx, y), ios: await iosTapTarget(pg, g.chevron.cx, y) });
+    return out;
+  };
+  for (const id of ["n4", "n1", "n3a", "n3b"]) {
+    await wsDo(tp, "s.focusNode(arg)", id);
+    await tp.waitForTimeout(250);
+    g4b.tp[id] = await g4bGeo(tp, id);
+    g4b.scan[id] = await g4bScan(tp, id, runYs);
+    if (g4b.tp[id].panel) g4b.scan[`${id}-below`] = await g4bScan(tp, id, belowYs, false, true);
+    if (g4b.tp[id].panel && g4b.tp[id].chevron) g4b.chevCol = await g4bChevCol(tp, id);
+    // The folio in hover mode (a trackpad; earlier checks stamped it with a finger): the same
+    // layout on the static stamp.
+    await unstamp(fp);
+    await wsDo(fp, "s.focusNode(arg)", id);
+    await fp.waitForTimeout(250);
+    g4b.fp[id] = await g4bGeo(fp, id);
+  }
+  await unfocus(tp);
+  await unfocus(fp);
+  for (const id of ["n1", "n3b"]) g4b.scan[`${id}-unfocused`] = await g4bScan(tp, id, runYs, true);
+  // Ryan's size on the device (about 30 px of font) and the smallest: still a pitch apart.
+  for (const [k, f] of [["big", 30], ["small", 9]]) {
+    await wsDo(tp, "s.setFont(arg)", f);
+    const fs = await wsDo(tp, "return s.fontSize");
+    for (const id of ["n1", "n3b"]) {
+      await wsDo(tp, "s.focusNode(arg)", id);
+      await tp.waitForTimeout(250);
+      g4b[k][id] = { fs, ...(await g4bGeo(tp, id)) };
+    }
+    await unfocus(tp);
+  }
+  await wsDo(tp, "s.resetFont()");
+  await tp.waitForTimeout(250);
+  // A TALL prompt (three lines): under its run's cells, the column is `.cluster-rest`, its own
+  // responder — a tap there is never re-aimed onto a button above.
+  const g4bTallRec = await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/mirror.ts")).mirror.get("n3a"));
+  await tp.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...g4bTallRec, text: "Line one of a tall prompt\nLine two\nLine three\nLine four" });
+  await wsDo(tp, "s.focusNode(arg)", "n3a");
+  await tp.waitForTimeout(300);
+  const g4bTall = await g4bGeo(tp, "n3a");
+  const g4bTallPts = [];
+  for (const k of ["add", "zoom", "menu"]) {
+    for (const dy of [4, 12]) {
+      const x = g4bTall[k].cx + (k === "zoom" ? -12 : 0);
+      const y = g4bTall.add.b + (1.3 * 14 + 3) + dy;
+      if (y >= g4bTall.band.b - 1) continue;
+      g4bTallPts.push({ k, x, y, hit: await probe(tp, x, y), ios: await iosTapTarget(tp, x, y) });
+    }
+  }
+  await unfocus(tp);
+  await tp.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), g4bTallRec);
+  await tp.waitForTimeout(250);
+  // A finger's tap 14 px off a control's centre, toward its neighbour, acts as that control (n1, a
+  // parent: its chevron too). With the Mac's 14 px slots each of these lands on the neighbour.
+  const g4bTaps = {};
+  for (const [k, dx] of [["chevron", 14], ["add", 14], ["zoom", -14], ["zoom", 14], ["menu", -14]]) {
+    await closeMenu(tp);
+    await wsDo(tp, "s.focusNode(arg)", "n1");
+    await tp.waitForTimeout(250);
+    const g = await g4bGeo(tp, "n1");
+    const n = await callCount(tp);
+    await tap(tp, g[k].cx + dx, g[k].cy);
+    await tp.waitForTimeout(450);
+    const st = await wsDo(tp, "return { drill: s.drill, collapsed: s.collapsed.has('n1') }");
+    const done = await doneSince21(tp, n);
+    const r = { added: done.filter((c) => c.cmd === "insert_new_node_relative").length, menus: await callsSince(tp, n, "row_menu_spec"), menu: await menuOpen(tp), drill: st.drill, collapsed: st.collapsed };
+    r.did = r.collapsed ? "chevron" : r.added ? "add" : r.drill === "n1" ? "zoom" : r.menu ? "menu" : null;
+    g4bTaps[`${k}${dx > 0 ? "+" : ""}${dx}`] = r;
+    await closeMenu(tp);
+    if (st.drill) await wsDo(tp, "s.goBack()");
+    if (st.collapsed) await wsDo(tp, "s.toggleCollapse('n1')");
+    await unfocus(tp);
+  }
+  // The desktop's control: its slots are the Mac's 14 px, a prompt keeps its split column (zoom
+  // and ⋯ over the +, no .spread, no .cluster-rest), and no row carries the spread's numbers.
+  const g4bD = await listenerPage(NODES, WIN({ fontSize: 14 }));
+  const g4bDesk = await g4bD.evaluate(() => {
+    const w = (sel) => [...document.querySelectorAll(sel)].map((el) => +el.getBoundingClientRect().width.toFixed(2));
+    const p = document.querySelector('.node-row[data-node-id="n3b"] .prompt-cluster');
+    return {
+      widths: [...new Set([...w(".row-action-add"), ...w('.row-action[aria-label="Zoom in"]'), ...w('.row-action[aria-label="Node menu"]')])],
+      promptLines: p ? [...p.querySelectorAll(":scope > .cluster-line")].map((l) => [...l.querySelectorAll(".row-action")].map((b) => b.getAttribute("aria-label"))) : null,
+      spread: document.querySelectorAll(".spread, .cluster-rest").length,
+      vars: [...document.querySelectorAll(".node-row")].filter((r) => r.style.getPropertyValue("--pf-act-w")).length,
+      margins: [...document.querySelectorAll(".row-actions")].filter((r) => r.style.marginLeft).length,
+    };
+  });
+  await g4bD.close();
+  log.g4b = { ...g4b, g4bTall, g4bTallPts, g4bTaps, g4bDesk };
+  const g4bAll = (o) => Object.values(o).every((g) => g.finger !== undefined && g4bSpreadOk(g));
+  checks.push(["touch G4-3b: on the touch page the focused row's chevron, +, zoom and ⋯ are one run whose centres sit at least 44 px (a finger pitch, 44 pt) apart, in order, the three actions in tiling 44 px slots — a leaf, a parent, a one-line prompt and a prompt with a chevron (its three along the panel's top edge)", g4b.tp.n4.finger && ["n4", "n1", "n3a", "n3b"].every((id) => g4b.tp[id].focused && g4bSpreadOk(g4b.tp[id])) && !g4b.tp.n4.chevron && !!g4b.tp.n1.chevron && !!g4b.tp.n3a.rest && Math.abs(g4b.tp.n3a.add.t - g4b.tp.n3a.panel.t) <= 0.5]);
+  checks.push(["touch G4-3b: …the same layout on the folio (a trackpad, the static stamp), to the pixel", ["n4", "n1", "n3a", "n3b"].every((id) => !g4b.fp[id].finger && ["chevron", "add", "zoom", "menu"].every((k) => JSON.stringify(g4b.fp[id][k]) === JSON.stringify(g4b.tp[id][k])))]);
+  checks.push(["touch G4-3b: …and at 30 px of font (Ryan's size) and at 9", g4b.big.n1.fs === 30 && g4b.small.n1.fs === 9 && g4bAll(g4b.big) && g4bAll(g4b.small)]);
+  checks.push(["touch G4-3b: in finger mode the row band across the run is a partition at the midpoints between centres — every point (1 px inside the band's top, its centre, 1 px inside its bottom; on a prompt the run's band, and under its +, zoom and ⋯ the column to the band's foot) IS the control whose interval holds it, and iOS's tap approximation sends it there, never to a neighbour", ["n4", "n1", "n3a", "n3b", "n3a-below", "n3b-below"].every((id) => g4b.scan[id].n > 40 && g4b.scan[id].misses === 0)]);
+  checks.push(["touch G4-3b: …and the column under a focused prompt's chevron is no button — its own tap region (.cluster-rest), where iOS's approximation re-aims nothing", g4b.chevCol?.length === 3 && g4b.chevCol.every((p) => !/row-action|chevron/.test(p.hit?.cls ?? "") && !!p.ios && /cluster-rest/.test(p.ios.el) && !/row-action|chevron/.test(p.ios.cls))]);
+  checks.push(["touch G4-3b: …and on an UNFOCUSED parent (inline, and a prompt) the chevron's slot and the room after it are the chevron's, and the inert actions' slots the forwarder's (focus at the end), hit and approximation alike — in the row's padding over them the row itself, never a button", ["n1-unfocused", "n3b-unfocused"].every((k) => g4b.scan[k].n > 40 && g4b.scan[k].misses === 0)]);
+  checks.push(["touch G4-3b: …under a TALL prompt's run the column is its own tap region (.cluster-rest): a hit there is no button, and iOS's approximation does not re-aim it onto one", g4bTallPts.length >= 3 && g4bTall.rest.b - g4bTall.rest.t > 40 && g4bTallPts.every((p) => p.hit && !/row-action|chevron/.test(p.hit.cls) && p.ios && /cluster-rest/.test(p.ios.el) && !/row-action|chevron/.test(p.ios.cls))]);
+  checks.push(["touch G4-3b (desktop): the Mac's cluster is as it was — 14 px slots, a prompt's zoom and ⋯ over its +, no spread class, rest region, room or row numbers", JSON.stringify(g4bDesk.widths) === "[14]" && JSON.stringify(g4bDesk.promptLines) === '[["Zoom in","Node menu"],["Add node"]]' && g4bDesk.spread === 0 && g4bDesk.vars === 0 && g4bDesk.margins === 0]);
+  checks.push(["touch G4-3b: a finger's tap 14 px off a control's centre toward its neighbour acts as THAT control — the chevron collapses, + adds, zoom drills (from either side), ⋯ opens the menu", g4bTaps["chevron+14"].did === "chevron" && g4bTaps["add+14"].did === "add" && g4bTaps["zoom-14"].did === "zoom" && g4bTaps["zoom+14"].did === "zoom" && g4bTaps["menu-14"].did === "menu"]);
 
   log.guards = { t6: { t6Fp, t6D, t6DFocused }, t23, t76, td1: { flags: td1.hold.flags, menus: td1.menus }, td2: td2.hold.flags, td3: { td3Before, td3After }, t13D, t14D, t43: { t43Fp, t43Xp }, t44: { t44Fp, t44Xp }, t45: { t45Fp, t45Xp } };
 

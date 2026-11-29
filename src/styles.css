@@ -2572,7 +2572,9 @@ body {
    they cover only inert space. Never `.prompt-panel::before`, the kind morph's fill layer. Inline
    rows only for `.tap-trailing`'s: a prompt's sits inside its panel right after its text, where a
    leftward box would take the text's last three slots. A slot is `disclosureWidth`,
-   `round(1em, 1px)` of the row font. */
+   `round(1em, 1px)` of the row font — or, since gate 4's G4-3, the spread cluster's slot, which
+   NodeRow publishes on the row on mobile (`--pf-act-w`, a finger pitch). It ends at the +'s left
+   edge: the chevron's slot and the room after it are the chevron's cell (below). */
 :root[data-finger] .node-row:not(.pf-focused) .firstline:not(.prompt)>.tap-trailing {
   position: relative;
 }
@@ -2583,7 +2585,7 @@ body {
   top: 0;
   bottom: 0;
   right: 100%;
-  width: calc(3 * round(1em, 1px));
+  width: calc(3 * var(--pf-act-w, round(1em, 1px)));
 }
 
 /* A prompt's actions column sits OUTSIDE its panel: the cluster's 0.28em margin plus its two
@@ -2600,6 +2602,12 @@ body {
 
 :root[data-finger] .node-row:not(.pf-focused) .prompt-wrap:has(.chevron) .prompt-panel::after {
   width: calc(0.28em + 3 * round(1em, 1px));
+}
+
+/* The spread cluster (gate 4's G4-3: one run of three finger-pitch slots, after a chevron's slot and
+   its room when there is one), so the ::after still ends at the cluster's right edge. */
+:root[data-finger] .node-row:not(.pf-focused) .prompt-wrap:has(.prompt-cluster.spread) .prompt-panel::after {
+  width: calc(0.28em + var(--pf-chev-w) + var(--pf-act-gap) + 3 * var(--pf-act-w));
 }
 
 /* Static row text is unselectable on mobile (D11.9), so a long-press is the app's (the row menu),
@@ -2711,6 +2719,45 @@ body {
 
 :root[data-finger] .prompt-cluster>.cluster-line:last-child .row-action {
   --cell-t: 0px;
+}
+
+/* ---------- Gate 4's G4-3 (b): the trailing actions a finger pitch apart ----------
+   On the iPad the focused row's +, zoom and ⋯ sat one 14 px slot apart (about 28 px at Ryan's
+   size), so a finger landed on the neighbour. On mobile (`caps.spacedRowActions`, the STATIC
+   stamp — never finger mode, which may not move what a tap lands on) each action's slot is a
+   finger pitch, 44 pt (`OutlineLayout.spacedActionWidth`), and a parent's chevron keeps its slot
+   with room after it (`spacedChevronGap`) that puts its centre a pitch from the +'s; the slots
+   tile, so each action's box is its own responder edge to edge and the box edges are the
+   midpoints between centres. A prompt's three run along its panel's top edge (NodeRow), with the
+   column under them its own tap region, `.cluster-rest`. The finger cells follow: the actions'
+   are their boxes and the row band (the 11.3 rules above, unchanged), the forwarders end where
+   they did (their widths, above), and these rules give the rest. The Mac keeps its slots. */
+
+/* The room after a chevron is the chevron's, on every row: its far edge is the midpoint between
+   the chevron's centre and the +'s, so the partition is the same focused or not — and it must be:
+   a finger's tap on a focused row's chevron blurs the editor at its mousedown (the chevron still
+   defocuses, as on the Mac), and a cell that went with the focus would hand the mouseup and click
+   to the forwarder behind it. An unfocused row's forwarder starts at the +'s slot (above). */
+:root[data-finger] .chevron {
+  --cell-r: var(--pf-act-gap, 0px);
+}
+
+/* A prompt's +, zoom and ⋯ extend up the row's 3 px padding (the 11.3 rule) and DOWN over the free
+   column a one-line panel leaves under them — the panel's 2.5em minimum less the run's 1.2em, in
+   the row's em (a control's own is 0.86 of it), plus the row's 3 px bottom padding — so on the
+   common short prompt each one's column is its cell to the band's foot; under a taller panel
+   `.cluster-rest` takes the rest. They keep the caret (`rowActionsKeepCaret`), so the cells stay
+   through the tap. The chevron keeps the 11.3 top line's (up only): it still defocuses at its
+   mousedown, and on an unfocused row its column is the panel's forwarder (focus at the end). */
+:root[data-finger] .prompt-cluster.spread>.cluster-line .row-action {
+  --cell-b: calc(1.3em / 0.86 + 3px);
+}
+
+/* The column under a prompt's run: its own tap region (NodeRow's `tapRegionRef`), so a tap there
+   starts iOS's walk at it and is never re-aimed onto a button above. */
+:root[data-platform="mobile"] .prompt-cluster.spread>.cluster-rest {
+  flex: 1 1 auto;
+  align-self: stretch;
 }
 
 /* The TopBar's buttons: up and down to the strip's 44 px, half the 4 px gap on each side. */

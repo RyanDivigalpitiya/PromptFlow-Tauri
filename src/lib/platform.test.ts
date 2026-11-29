@@ -109,7 +109,8 @@ describe("outside a page (no stamp)", () => {
         caps.visibleUndo ||
         caps.touchSelection ||
         caps.carrySelection ||
-        caps.rowActionsKeepCaret,
+        caps.rowActionsKeepCaret ||
+        caps.spacedRowActions,
     ).toBe(false);
     expect(fingerMode()).toBe(false);
     expect(stampedBy(1)).toBe(false);

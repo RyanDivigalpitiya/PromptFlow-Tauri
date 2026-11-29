@@ -142,6 +142,12 @@ export const caps: Readonly<{
    * hid them under the finger before its mouseup — and + moves the caret into the new row with
    * the soft keyboard still up. The Mac's mousedown defocuses, as it always has. */
   rowActionsKeepCaret: boolean;
+  /** The trailing actions — +, zoom and ⋯, and a parent's chevron before them — sit a finger
+   * pitch apart centre to centre (44 pt, `OutlineLayout.fingerPitch`), each in a slot of its own,
+   * and a prompt's three run along its panel's top edge (gate 4's G4-3). On the STATIC stamp, so
+   * nothing moves under a finger's tap; finger mode's hit cells follow them. The Mac keeps its
+   * 14 px slots and the prompt's split column. */
+  spacedRowActions: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -174,6 +180,7 @@ export const caps: Readonly<{
   touchSelection: mobile,
   carrySelection: mobile,
   rowActionsKeepCaret: mobile,
+  spacedRowActions: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The
