@@ -1208,9 +1208,11 @@ g_select() {
 # record (a `selectionchange`) can show: over the staged [0, 5] the same double tap selects the same
 # word, fires no `selectionchange` and leaves no record (measured at C7's build: the staged [0, 5]
 # stayed, no record; from a caret, the double tap gave exactly [0, 5], and on "world" [6, 11]) —
-# then `dtap:` on the first word → a `sel` record of exactly [0, 5], not collapsed. Else (a build
-# that does not yet keep the caret above the keyboard, M12.0: a tap there is the keyboard's) the
-# staged [0, 5] is recorded. Then a REMOTE edit inserting "XY" at offset 0 (the harness's
+# then `dtap:` on the first word → a `sel` record of exactly [0, 5], not collapsed. Else — the row
+# under the keyboard, where a tap is the keyboard's — the group FAILS (review R22: the caret follow
+# left a finger-focused row there, and 12.4's system selection was never driven); only the M12.0
+# baseline (C1's build, before the caret follow) records it and goes on with the staged [0, 5].
+# Then a REMOTE edit inserting "XY" at offset 0 (the harness's
 # `remote-edit`, which RowEditor did not send) → the editor's text 2 longer and the selection carried
 # to start + 2, end + 2, still not collapsed (the insertion is exactly at the selection's start, so
 # §4.6's boundary rule keeps it outside); the toolbar's Bold then bolds the shifted word.
@@ -1251,6 +1253,11 @@ g_textsel() {
     [ -n "$s0" ] || s0=$(jq -c '.selected' "$BASE/staged.json")
   else
     record "the double tap: not driven — p12-37's text (bottom $(echo "$r" | jq '.y + .h')) is under the keyboard (top $k) on this build; the selection is stage-select's $s0"
+    # Review R22: only the M12.0 baseline (C1's build, before D12.6) may go on from here. With the
+    # caret follow built, a row focused by a finger and left under the keyboard is the product's
+    # failure (what avoid-caret's caret_in judges on other rows), and a textsel judged only on the
+    # staged [0, 5] would pass 12.4 without the system's selection ever being driven.
+    [ -n "$BASELINE" ] || fail "p12-37's text (bottom $(echo "$r" | jq '.y + .h')) is under the keyboard (top $k) after a finger focus: the caret follow left the focused row there, so the system's double tap (12.4) could not be driven"
   fi
   record "the selection before the remote edit: $(echo "$s0" | jq -c '{start, end, backward}')"
   stage remote-edit

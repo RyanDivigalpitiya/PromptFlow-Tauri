@@ -194,6 +194,17 @@ describe("scripts/sim-phase12-check.sh's exit codes", () => {
     });
   });
 
+  // Review R22: textsel gates 12.4's SYSTEM selection, so its fallback for a row left under the
+  // keyboard (no double tap driven, only the staged [0, 5] judged) is the M12.0 baseline's alone —
+  // anywhere else it FAILS the group. (The branch needs the simulator; its mutation run is in the
+  // commit that added this.)
+  it("textsel's undriven double tap FAILS outside the M12.0 baseline", () => {
+    const script = readFileSync(SCRIPT, "utf8");
+    const g = script.slice(script.indexOf("g_textsel() {"), script.indexOf("\n}\n", script.indexOf("g_textsel() {")));
+    const branch = g.slice(g.indexOf('record "the double tap: not driven'));
+    expect(branch.slice(0, branch.indexOf("\n  fi\n"))).toMatch(/\n\s*\[ -n "\$BASELINE" \] \|\| fail "p12-37's text/);
+  });
+
   // Review R17: avoid-frame's `kb-hold` (the resize held off, so the root lock shows alone) is given
   // back on EVERY way out of the group — a leaked hold leaves every later group's soft keyboard over
   // an unresized web view, so one INCONCLUSIVE step became a run of misattributed FAILs. The REAL
