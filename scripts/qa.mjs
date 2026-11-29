@@ -12896,7 +12896,8 @@ const kbd = await (async () => {
   // `kp`'s checks), `kph` (an iPhone, 390 × 844) and `dp`, the desktop. A caret-keeping check taps
   // with a TRUSTED `touchscreen.tap`, whose compat mousedown's default WOULD blur the editor (a
   // synthetic event has no default, so it could never fail one).
-  const KB_ACTIONS = ["outdent", "indent", "moveUp", "moveDown", "complete", "kind", "bold", "italic", "underline", "undo", "redo", "dismiss"];
+  // Phase 13 (C5, design-p13 §4.1.8): New line after Underline — ⇧Enter, a line break in the text.
+  const KB_ACTIONS = ["outdent", "indent", "moveUp", "moveDown", "complete", "kind", "bold", "italic", "underline", "newline", "undo", "redo", "dismiss"];
   // The store commands a press sent (not the event plugin's, the log's, or the window-chrome read a
   // resize makes).
   const callsSince = (pg, n) => pg.evaluate((n) => window.__PF_QA_CALLS.slice(n).filter((c) => !c.cmd.startsWith("plugin:") && c.cmd !== "log_msg" && c.cmd !== "window_chrome_insets"), n);
@@ -16354,6 +16355,107 @@ const iphone = await (async () => {
   }
   log.i3s = i3s.map((x) => ({ to: x.to, el: x.el, iw: x.iw, ih: x.ih }));
   checks.push([`24 I3: on the phone an open template sheet still fills the page after each resize (${AIR.w}×${AIR.h} → ${SE.w}×${SE.h} → ${AIR.w}×${AIR.h})`, i3s.length === 2 && i3s.every((x) => x.bottomBar === 0 && x.iw === Number(x.to.split("x")[0]) && rectIs(x, 0, 0, x.iw, x.ih))]);
+
+  // ---- 24e · 13.1 (C5): the touch routes that need no menu (design-p13 §4.1.6, §4.1.8, D13.20) ---
+  // I24: the empty focus pane's text — on a touch device (the phone and the iPad, `caps.touchGestures`)
+  // "Pinned nodes appear here.", since a touch-only phone has no ⌘⇧F; the Mac's own words on the
+  // desktop page. The main fixture pins nothing, so each page's pane is empty.
+  const emptyText = (pg) => pg.evaluate(() => document.querySelector(".focus-empty")?.textContent ?? null);
+  const i24 = {};
+  {
+    const ph = await phonePage(SNAPSHOT, AIR);
+    i24.phone = await emptyText(ph);
+    await ph.close();
+    const pad = await shellPage(SNAPSHOT, { width: 1024, height: 768, idiom: "pad", hasTouch: true });
+    i24.pad = await emptyText(pad);
+    await pad.close();
+    const dk = await deskPage({ w: 1100, h: 760 }, SNAPSHOT);
+    i24.desktop = await emptyText(dk);
+    await dk.close();
+  }
+  log.i24 = i24;
+  checks.push([`24 I24: the empty focus pane says "Pinned nodes appear here." on the phone and the iPad, and "Highlight nodes with ⌘⇧F to pin them here." on the desktop (${JSON.stringify(i24)})`, i24.phone === "Pinned nodes appear here." && i24.pad === "Pinned nodes appear here." && i24.desktop === "Highlight nodes with ⌘⇧F to pin them here."]);
+
+  // I36 (D13.20): the keyboard bar's New line (`[data-kb-action="newline"]`, ⇧Enter through
+  // TOOLBAR_KEYS) on a bullet, a checkbox and a prompt — each focused by a finger, the soft keyboard up
+  // at the Air's measured keyboard page (outline mode and --pf-bottom-bar > 0, asserted) — puts a line
+  // break at the caret: the one store command it sends is the row's set_text, its text the row's with
+  // "\n" spliced in at the caret (no new node: a split would send its own command), and the editor
+  // stays focused. On the desktop page no bar mounts, so there is no New line key.
+  const callsAfter = (pg, n) => pg.evaluate((n) => window.__PF_QA_CALLS.slice(n).filter((c) => !c.cmd.startsWith("plugin:") && c.cmd !== "log_msg" && c.cmd !== "window_chrome_insets"), n);
+  const i36 = [];
+  for (const [label, id, staged] of [
+    ["bullet", "p12-20", null],
+    ["checkbox", "p12-21", { kind: "checkbox" }],
+    ["prompt", "s1-d", null],
+  ]) {
+    const pg = await kbPage({ mobile: true, width: AIR.w, height: AIR.h, idiom: "phone", isMobile: true });
+    // A checkbox staged on the fixture's bullet, through a delta carrying the row's own record.
+    if (staged)
+      await pg.evaluate(
+        async ({ id, staged }) => {
+          const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+          window.__PF_QA_DELTA([{ type: "upsert", node: { ...mirror.get(id), ...staged } }]);
+        },
+        { id, staged },
+      );
+    await kbSettle(pg, 60);
+    await pg.evaluate((id) => document.querySelector(`.node-row[data-node-id="${id}"]`)?.scrollIntoView({ block: "center" }), id);
+    await kbSettle(pg, 60);
+    await tapText(pg, id);
+    await kbShow(pg, { overlap: AIR.h - 526 });
+    await kbSettle(pg, 120);
+    const bar = await barLook(pg);
+    const before = await pg.evaluate(async () => {
+      const a = document.activeElement;
+      const { selectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+      const id = a?.closest?.(".node-row[data-node-id]")?.dataset.nodeId ?? null;
+      return { id, kind: id ? (mirror.get(id)?.kind ?? null) : null, text: id ? (mirror.get(id)?.text ?? null) : null, sel: a ? selectionOffsets(a) : null, n: window.__PF_QA_CALLS.length };
+    });
+    // The bar's group row scrolls sideways on a phone (I30), so New line is brought to the row's
+    // middle first (as K2's hits do) and its centre asserted to hit it before the finger taps.
+    const tapped = await (async () => {
+      const bb = await pg.evaluate(async () => {
+        const b = document.querySelector('.kb-bar [data-kb-action="newline"]');
+        if (!b) return null;
+        const row = b.closest(".strip-row");
+        if (row) row.scrollLeft = b.offsetLeft + b.offsetWidth / 2 - row.clientWidth / 2;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const r = b.getBoundingClientRect();
+        const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2, hit: !!at && (at === b || b.contains(at)) };
+      });
+      if (!bb || !bb.hit) return false;
+      await pg.touchscreen.tap(bb.x, bb.y);
+      return true;
+    })();
+    await kbSettle(pg, 300);
+    const calls = await callsAfter(pg, before.n);
+    const focus = await focusOf(pg);
+    i36.push({ label, id, mode: bar?.mode ?? null, bottomBar: parseFloat(bar?.bottomBar ?? "0") || 0, labels: bar?.labels ?? null, before: { id: before.id, kind: before.kind, text: before.text, sel: before.sel }, tapped, calls: calls.map((c) => ({ cmd: c.cmd, node: c.args?.node ?? null, text: c.args?.text ?? null })), focus });
+    await pg.close();
+  }
+  let i36desk = null;
+  {
+    const dk = await kbPage();
+    const t = await dk.locator('.node-row[data-node-id="s1-a"] .node-text-wrap').first().boundingBox();
+    await dk.mouse.click(t.x + 12, t.y + 8);
+    await kbSettle(dk);
+    await kbShow(dk, { overlap: 400 });
+    await kbSettle(dk, 120);
+    i36desk = await dk.evaluate(() => ({ editor: !!document.activeElement?.classList?.contains("node-editor"), bar: !!document.querySelector(".kb-bar"), newline: !!document.querySelector('[data-kb-action="newline"]') }));
+    await dk.close();
+  }
+  log.i36 = { rows: i36, desktop: i36desk };
+  const i36Ok = (x) => {
+    if (!(x.mode === "outline" && x.bottomBar > 0 && x.tapped && x.before.id === x.id && x.before.sel && x.before.sel.start === x.before.sel.end && typeof x.before.text === "string")) return false;
+    const at = x.before.sel.start;
+    const want = x.before.text.slice(0, at) + "\n" + x.before.text.slice(at);
+    const store = x.calls.filter((c) => c.cmd !== "set_text" || c.node !== x.id);
+    return x.calls.some((c) => c.cmd === "set_text" && c.node === x.id && c.text === want) && store.length === 0 && x.focus.row === x.id && x.focus.editor;
+  };
+  checks.push([`24 I36: the keyboard bar's New line puts a line break at the caret — one set_text, the text with "\\n" at the caret, no new node, the editor still focused — on a bullet, a checkbox and a prompt (${i36.map((x) => `${x.label}: ${x.calls.map((c) => c.cmd).join("+") || "no call"}`).join(", ")}); the desktop page has no bar`, i36.length === 3 && i36.every(i36Ok) && i36[0].before.kind === "bulletPoint" && i36[1].before.kind === "checkbox" && i36[2].before.kind === "promptDraft" && !!i36desk && i36desk.editor && !i36desk.bar && !i36desk.newline]);
 
   return { checks, log };
 })();

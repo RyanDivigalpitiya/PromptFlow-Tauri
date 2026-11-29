@@ -89,8 +89,11 @@ export const PAGE_SYNTHESIZED = Object.freeze({
  * every layer the desktop has — RowEditor's `resolveKey` routing (Tab on a prompt's list line
  * indents the TEXT), its ⌘B/I/U at the live selection, App's window ⌘Z, the template sheet's own
  * histories, AskHost's swallow — runs exactly as for the key. Native code still sends none of them
- * (`native_keys::NEVER_BRIDGED` is untouched). 14 entries, vitest-pinned; none is a View command's
- * signature (`MENU_SIGS`). */
+ * (`native_keys::NEVER_BRIDGED` is untouched). 15 entries, vitest-pinned; none is a View command's
+ * signature (`MENU_SIGS`). `newline` is ⇧Enter (Phase 13, design-p13 §4.1.8, D13.20): the bar's New
+ * line key, a line break inside a bullet or a checkbox — RowEditor prevents the key and splices
+ * "\n" itself, as on the Mac — for a touch-only phone, whose soft keyboard's Return makes a new
+ * node. */
 export const TOOLBAR_KEYS = Object.freeze({
   outdent: SHIFT_TAB_KEY,
   indent: TAB_KEY,
@@ -104,6 +107,7 @@ export const TOOLBAR_KEYS = Object.freeze({
   bold: CMD_B_KEY,
   italic: CMD_I_KEY,
   underline: CMD_U_KEY,
+  newline: SHIFT_ENTER_KEY,
   undo: UNDO_KEY,
   redo: REDO_KEY,
 } as const);

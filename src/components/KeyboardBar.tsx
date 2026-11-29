@@ -16,6 +16,7 @@ import {
   KindGlyph,
   LetterGlyph,
   MoveGlyph,
+  NewLineGlyph,
   OutdentGlyph,
   RedoGlyph,
   UndoGlyph,
@@ -29,7 +30,9 @@ import { topbarScale } from "./TopBar";
  * docked SOFT keyboard of this app's (`barMayShow` — never above a hardware keyboard's bar, a
  * floating keyboard or another app's), recomputed at every focus change and keyboard event. A
  * window wholly above the keyboard (overlap 0) still gets it, at its own bottom. Its MODE is the
- * focused field's: `outline` (a row's editor) offers the outline's actions, `note` and `sheet`
+ * focused field's: `outline` (a row's editor) offers the outline's actions (New line among them, Phase
+ * 13: ⇧Enter, a line break inside a bullet or a checkbox, which a touch-only phone had no route to),
+ * `note` and `sheet`
  * Undo / Redo, `field` (the pairing field) Dismiss alone — WebKit's own ‹ › Done bar is switched off
  * (`disableInputAccessoryView`), so on an iPhone this is the one way to put the keyboard down.
  *
@@ -105,6 +108,7 @@ const ACT = {
   bold: { action: "bold", label: "Bold", key: "bold", glyph: <LetterGlyph letter="B" /> },
   italic: { action: "italic", label: "Italic", key: "italic", glyph: <LetterGlyph letter="I" /> },
   underline: { action: "underline", label: "Underline", key: "underline", glyph: <LetterGlyph letter="U" /> },
+  newline: { action: "newline", label: "New line", key: "newline", glyph: <NewLineGlyph /> },
   undo: { action: "undo", label: "Undo", key: "undo", glyph: <UndoGlyph /> },
   redo: { action: "redo", label: "Redo", key: "redo", glyph: <RedoGlyph /> },
 } as const satisfies Record<string, Act>;
@@ -115,7 +119,7 @@ const HISTORY_ACTIONS: ReadonlySet<string> = new Set(["undo", "redo"]);
 /** The mode's groups, left to right, split by dividers (the Kind button is placed by `Strip`). */
 function groupsFor(mode: BarMode): (Act | "kind")[][] {
   if (mode === "outline") {
-    return [[ACT.outdent, ACT.indent], [ACT.moveUp, ACT.moveDown], [ACT.complete, "kind"], [ACT.bold, ACT.italic, ACT.underline], [ACT.undo, ACT.redo]];
+    return [[ACT.outdent, ACT.indent], [ACT.moveUp, ACT.moveDown], [ACT.complete, "kind"], [ACT.bold, ACT.italic, ACT.underline, ACT.newline], [ACT.undo, ACT.redo]];
   }
   if (mode === "note" || mode === "sheet") return [[ACT.undo, ACT.redo]];
   return [];
