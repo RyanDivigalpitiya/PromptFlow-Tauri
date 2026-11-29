@@ -14821,6 +14821,34 @@ const kbd = await (async () => {
   log.t6 = t6;
   checks.push(["22f T6: a remote \"XY\" while [0, 5] is selected, then a typed character — the set_text carries the remote text, the character in place of the carried [0, 5] (\"z worldXY\")", is22(t6.after, HW + "XY", 0, 5) && t6.typed.length >= 1 && t6.typed.at(-1).args.text === "z worldXY"]);
 
+  // H1 (review R2): the debug harness's probe strip (src/spike/spike.css — the Phase 12 check's
+  // control input and P4's buttons) adds no rule to the DESKTOP page: each of its rules is scoped to
+  // `:root[data-platform="mobile"]`, as the panel offset beside them is. The dev server loads the
+  // spike chunk on the desktop page too, so the rules are in its CSSOM to be read.
+  const dh1 = await kbPage();
+  await dh1.waitForFunction(() => [...document.styleSheets].some((sh) => { try { return [...sh.cssRules].some((r) => String(r.selectorText ?? "").includes(".spk-panel")); } catch { return false; } }), null, { timeout: 5000 }).catch(() => {});
+  const h1 = await dh1.evaluate(() => {
+    const out = [];
+    const walk = (rules) => {
+      for (const r of rules) {
+        if (r.cssRules) walk(r.cssRules);
+        const sel = r.selectorText;
+        if (sel && /\.spk-(probe|control-input|p4-btn)\b/.test(sel)) out.push(sel);
+      }
+    };
+    for (const sh of document.styleSheets) {
+      try {
+        walk(sh.cssRules);
+      } catch {
+        // a cross-origin sheet
+      }
+    }
+    return out;
+  });
+  await dh1.close();
+  log.h1 = h1;
+  checks.push(["22 H1 (review R2): the probe strip's rules (.spk-probe, its [hidden], .spk-control-input, .spk-p4-btn) are in the desktop page's CSSOM only scoped to mobile — every selector of theirs starts :root[data-platform=\"mobile\"]", h1.length >= 4 && h1.every((sel) => sel.split(",").every((x) => x.trim().startsWith(':root[data-platform="mobile"]')))]);
+
   return { checks, log };
 })();
 const kbdChecks = kbd.checks;

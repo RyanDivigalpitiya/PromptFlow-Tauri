@@ -118,8 +118,9 @@
 
 /* Phase 12's probe strip: OUTSIDE the panel (so a fold never hides it), just under the TopBar at
    the right, clear of the rows' text — the soft probe's control input, or P4's two buttons. Every
-   padded box is equal on all four sides. */
-.spk-probe {
+   padded box is equal on all four sides. Scoped to mobile like the offset above (the Phase 12 check
+   is the strip's only user), so the desktop's dev build gains no rule (Phase 12 review R2). */
+:root[data-platform="mobile"] .spk-probe {
   position: fixed;
   top: 56px;
   right: 12px;
@@ -134,12 +135,12 @@
   color: #e6e6e6;
 }
 
-.spk-probe[hidden],
-.spk-probe [hidden] {
+:root[data-platform="mobile"] .spk-probe[hidden],
+:root[data-platform="mobile"] .spk-probe [hidden] {
   display: none;
 }
 
-.spk-control-input {
+:root[data-platform="mobile"] .spk-control-input {
   box-sizing: border-box;
   width: 180px;
   padding: 12px;
@@ -151,7 +152,7 @@
   font: 16px/20px -apple-system, system-ui, sans-serif;
 }
 
-.spk-p4-btn {
+:root[data-platform="mobile"] .spk-p4-btn {
   box-sizing: border-box;
   width: 44px;
   height: 44px;
