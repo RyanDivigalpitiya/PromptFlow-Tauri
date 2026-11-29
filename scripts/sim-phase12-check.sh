@@ -750,13 +750,15 @@ g_soft_probe() {
 
 # avoid-frame (D12.1, design-p12 §8.2 step 3): with the keyboard up on the last row — the native
 # trace's `webMaxY === kbTop` (±1 pt), the page's `ih === web − safeTop` (±1 px), `vvh === ih`,
-# `vvTop === 0`, `docScrollY === 0`, `root=locked`; the `[pf-kb] rejudge resize` line that tao's
+# `vvTop === 0`, `docScrollY === 0` (the show's `root=` only recorded: it reads WebKit's flag before
+# WebKit's handler runs, so it says locked with no lock — review R24); the `[pf-kb] rejudge resize` line that tao's
 # Resized writes after the keyboard's own frame change (the container lays out again): it set no
 # frame and emitted nothing, the web view still ending at the keyboard (review R3: idempotent; a
 # real window resize, move or rotation is gate 4's); then a finger pan from the TopBar's middle as far
 # up as the screen allows (the root must not pan: `vvTop` 0 and the TopBar's top 0 after); then the
 # docked frame CHANGE: `p12-20` focused, `stage-nudge` (the caret line's bottom at
-# `band − 1.5 × KB_NUDGE_PT`), `kb-nudge` → a `[pf-kb] change` with `h` 60 more and `web` 60 less,
+# `band − 1.5 × KB_NUDGE_PT`), `kb-nudge` → a `[pf-kb] change` with `h` 60 more and `web` 60 less and
+# `root=locked` (on a change the flag is the one WebKit's handler of the show left: review R24),
 # and after it nothing scrolled (`docScrollY` 0, `vvTop` 0, the TopBar at 0, the caret's top within
 # 1 px); the same after the restoring post and after the keyboard goes down. Under the M12.0
 # baseline the docked frame change is recorded, not judged (at C1 nothing resizes, so its staging
@@ -787,7 +789,10 @@ g_avoid_frame() {
   expect "vvh ($(sj .vvh)) === ih ($(sj .ih))" "jq -e '((.vvh - .ih) | fabs) <= 1' '$BASE/settle.json'"
   expect "vvTop === 0 ($(sj .vvTop))" "jq -e '.vvTop == 0' '$BASE/settle.json'"
   expect "docScrollY === 0 ($(sj .docScrollY))" "jq -e '.docScrollY == 0' '$BASE/settle.json'"
-  expect "root=locked ($(echo "$line" | jq -r .root))" "echo '$line' | jq -e '.root == \"locked\"'"
+  # Review R24: the show's `root=` reads WebKit's flag BEFORE WebKit's own handler of that show runs,
+  # so it says locked with no lock at all (C1's baseline, every M12.31 mutant): recorded, never
+  # judged here. The lock's flag is judged on the docked frame CHANGE's line below.
+  record "root at the show: $(echo "$line" | jq -r .root) (read before WebKit's handler: not a test of the lock)"
   # Review R3: tao's Resized after the keyboard's own frame change (the container lays out again)
   # judges the keyboard again from its last notification — and, the window not having changed, sets
   # no frame and tells the page nothing (idempotent). A real resize, move or rotation of the window
@@ -834,6 +839,9 @@ g_avoid_frame() {
       record "kb-nudge (not judged at M12.0): change h +60 and web −60: $(eval "$c" >/dev/null 2>&1 && echo yes || echo no); docScrollY $(sj .docScrollY), vvTop $(sj .vvTop), TopBar $(dj .p12.topbar.y), caret top $caret0 → $(sj .caret.top)"
     else
       expect "kb-nudge: a [pf-kb] change with h 60 more and web 60 less" "$c"
+      # Review R24: on a docked frame CHANGE the trace's `root=` reads WebKit's flag as WebKit's handler
+      # of the show left it — unlocked when nothing locks the root (C1's build, C2's M12.31 mutant).
+      expect "root=locked on the docked frame change's line ($(echo "${grow:-null}" | jq -r '.root // "none"' 2>/dev/null)): WebKit's flag after its own handler, which a dropped lock leaves unlocked" "[ -n '$grow' ] && echo '$grow' | jq -e '.root == \"locked\"'"
       expect "after the grown frame: docScrollY 0, vvTop 0, the TopBar at 0, the caret's top within 1 px ($caret0 → $(sj .caret.top))" "[ \"\$(sj .docScrollY)\" = 0 ] && [ \"\$(sj .vvTop)\" = 0 ] && [ \"\$(dj .p12.topbar.y)\" = 0 ] && jq -e --argjson c '$caret0' '((.caret.top - \$c) | fabs) <= 1' '$BASE/settle.json'"
     fi
     sleep 0.6
