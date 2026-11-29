@@ -1207,7 +1207,8 @@ pub async fn row_menu_spec(app: AppHandle, node: Uuid) -> Result<Vec<crate::menu
         let store = state.lock().unwrap();
         let kind = store.get(node).ok_or("node not found")?.kind;
         let has_children = !store.ordered_children(node).is_empty();
-        Ok(crate::menus::row_menu(kind, has_children, &store.templates()))
+        // The in-app menu offers Select (touch multi-select, Phase 12.3); the Mac's NSMenu never does.
+        Ok(crate::menus::row_menu(kind, has_children, &store.templates(), true))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1251,7 +1252,7 @@ pub fn popup_row_menu(
         let store = state.lock().unwrap();
         let kind = store.get(node).ok_or("node not found")?.kind;
         let has_children = !store.ordered_children(node).is_empty();
-        crate::menus::row_menu(kind, has_children, &store.templates())
+        crate::menus::row_menu(kind, has_children, &store.templates(), false)
     };
     let label = window.label().to_string();
     let plan = crate::platform::nsmenu_plan(&entries, &|action| format!("pf-row:{action}:{label}:{node}"));

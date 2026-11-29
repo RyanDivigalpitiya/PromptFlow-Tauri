@@ -8,6 +8,8 @@ import { MenuHost } from "./components/MenuHost";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { TemplateEditor } from "./components/TemplateEditor";
 import { TopBar } from "./components/TopBar";
+import { KeyboardBar } from "./components/KeyboardBar";
+import { SelectionBar } from "./components/SelectionBar";
 import {
   api,
   onFocusPaneSync,
@@ -18,13 +20,15 @@ import {
 } from "./lib/api";
 import { endAnimNow } from "./state/collapseAnim";
 import {
+  blockBold,
+  blockFold,
+  blockIndent,
+  blockOutdent,
+  blockToggleComplete,
   collapseSelectionToCaret,
   copyBlock,
   dbg,
   deleteBlockAndFocus,
-  holdVisible,
-  indentTargetParent,
-  mergeSelectionIntoPrompt,
   performRowMenuAction,
   setCollapsed,
   setCollapsedAll,
@@ -42,8 +46,10 @@ import { useWindowState } from "./state/windowState";
 import { useSync } from "./state/sync";
 import { useNotice } from "./state/notice";
 import { takeJoinFold } from "./state/joinFold";
-import { caps, MOBILE_BACKGROUND } from "./lib/platform";
+import { caps, isPhantomPress, MOBILE_BACKGROUND } from "./lib/platform";
 import { installNativeInput, isNativePinchPayload } from "./lib/nativeInput";
+import { installKeyboard } from "./state/keyboard";
+import { installTouchSelection } from "./state/touchSelect";
 import { looksLikePairingCode, PAIRING_CODE_REFUSED } from "./lib/pairingCode";
 
 /** While a Join waits for the hub's outline, say so — rather than show an empty outline
@@ -90,7 +96,8 @@ function refuseStrayPairingCode(e: ClipboardEvent | DragEvent) {
 
 /** Keys while a NODE selection is live (nothing is first responder then) — the
  * OutlineSelectionKeyMonitor port. Runs in capture phase; every combo it doesn't
- * claim passes through. */
+ * claim passes through. The block operations themselves live in `controller.ts`
+ * (`blockIndent` … `blockFold`), shared with the touch selection bar (Phase 12, D12.10). */
 function handleSelectionKey(e: KeyboardEvent): boolean {
   const sel = useSelection.getState();
   if (!sel.isActive()) return false;
@@ -134,30 +141,15 @@ function handleSelectionKey(e: KeyboardEvent): boolean {
     }
   }
   if (e.key === "Tab" && !e.metaKey) {
-    if (e.shiftKey) {
-      void api.outdentBlock(ids).then(() => sel.refresh());
-    } else {
-      // Expand the destination BEFORE the invoke — same reason as the single-node Tab
-      // (see indentTargetParent). `ids[0]` is the block's first node in sibling order,
-      // matching Rust's normalized_block, because a selection is a contiguous
-      // one-level sibling range.
-      const target = indentTargetParent(ids[0], s.hideCompleted);
-      if (target) s.expandMany([target]);
-      void api.indentBlock(ids, s.hideCompleted).then((out) => {
-        s.expandMany(out.expand);
-        sel.refresh();
-      });
-    }
+    // Indent expands the destination BEFORE the invoke (see blockIndent).
+    if (e.shiftKey) void blockOutdent(ids);
+    else void blockIndent(ids);
     done();
     return true;
   }
   if (e.metaKey && e.key === "Enter") {
-    // Mirrors controller.toggleCompleted: arm the grace BEFORE the invoke, as ONE hold,
-    // so the whole block waits and then leaves in a single animation.
-    if (s.hideCompleted) {
-      holdVisible(ids.filter((id) => !mirror.get(id)?.isCompleted));
-    }
-    void api.toggleCompletedBlock(ids).then(() => sel.refresh());
+    // Arms the hide-completed grace BEFORE the invoke, as ONE hold (see blockToggleComplete).
+    void blockToggleComplete(ids);
     done();
     return true;
   }
@@ -168,37 +160,23 @@ function handleSelectionKey(e: KeyboardEvent): boolean {
     !e.ctrlKey &&
     (e.key === "b" || e.key === "B")
   ) {
-    // Whole-text bold across the block, as a UNIFORM toggle (Store::toggle_bold_block).
-    // The per-character ⌘B lives in RowEditor and needs a caret; nothing is first
-    // responder while a selection is live, so this is the only place it can land.
-    void api.toggleBoldBlock(ids).then(() => sel.refresh());
+    // Whole-text bold across the block, as a UNIFORM toggle (see blockBold). The
+    // per-character ⌘B lives in RowEditor and needs a caret; nothing is first responder
+    // while a selection is live, so this is the only place it can land.
+    void blockBold(ids);
     done();
     return true;
   }
   if (e.metaKey && (e.key === "1" || e.key === "2" || e.key === "3")) {
     const kind =
       e.key === "1" ? "bulletPoint" : e.key === "2" ? "checkbox" : "promptDraft";
-    // ⌘3 over two-or-more NON-prompt nodes FOLDS them into a single prompt — the whole
-    // tinted block, members and their subtrees alike, becomes its INDENTED "- " list and
-    // every folded node is deleted (Store::merge_into_prompt) — rather than converting
-    // each into a prompt of its own. That is the "collect these lines into a prompt"
-    // gesture; a prompt already inside the range means the user is converting a mixed
-    // selection instead, so that falls through to the per-node form.
-    // Dividers are inert to ⌘1/2/3, so they neither count toward the two nor block it.
-    // The prompt test is MEMBER-level, like the count: a draft nested somewhere inside a
-    // member's subtree is content being collected, not a sign the user meant to convert.
-    const foldable = ids.filter((id) => {
-      const k = mirror.get(id)?.kind;
-      return k !== undefined && k !== "line";
-    });
-    if (
-      kind === "promptDraft" &&
-      foldable.length > 1 &&
-      foldable.every((id) => mirror.get(id)?.kind !== "promptDraft")
-    ) {
+    // ⌘3 over two-or-more NON-prompt nodes FOLDS them into a single prompt — the
+    // "collect these lines into a prompt" gesture (see blockFoldable for the rule); a
+    // prompt already inside the range, or a single member, falls through to the per-node
+    // form.
+    if (kind === "promptDraft" && blockFold(ids)) {
       e.preventDefault();
       e.stopPropagation();
-      void mergeSelectionIntoPrompt(foldable);
       return true;
     }
     void api.setKindBlock(ids, kind).then(() => sel.refresh());
@@ -245,9 +223,19 @@ const SELECTION_KEEPING_PRESS = ".glyph-slot, .prompt-line-bullet";
  * The modifier guard otherwise matches the sweep's (`sweepGuard`), so "is this a plain
  * press" has ONE definition across the two.
  *
+ * On mobile (`caps.touchSelection`, Phase 12.3) two presses come first and never end it:
+ * iPadOS's phantom (−1, −1) press, which precedes the first finger tap after trackpad use
+ * (it used to clear a trackpad-made selection too), and a press on the selection bar's own
+ * buttons or on a control that keeps the selection (`[data-keeps-selection]`: the TopBar's
+ * Undo / Redo — the Mac's ⌘Z keeps a selection too). The desktop runs neither line.
+ *
  * `Element`, not `HTMLElement`: half the glyph column is SVG (`<circle>`, `<path>`), and
  * an instanceof HTMLElement test would miss exactly the presses the exemption is for. */
 function clearSelectionOnOutsidePress(e: MouseEvent) {
+  if (caps.touchSelection) {
+    if (isPhantomPress(e)) return;
+    if (e.target instanceof Element && e.target.closest("[data-selection-bar], [data-keeps-selection]")) return;
+  }
   if (e.button !== 0 || e.shiftKey || e.metaKey || e.altKey || e.ctrlKey) return;
   const sel = useSelection.getState();
   if (!sel.isActive()) return;
@@ -538,6 +526,15 @@ export default function App() {
   // after App's own handler. The desktop never listens.
   useEffect(() => (caps.nativeKeyBridge ? installNativeInput() : undefined), []);
 
+  // Mobile: the soft keyboard (Phase 12.2, D12.1) — native code ends the web view at a docked
+  // soft keyboard and says so on `input://keyboard`; this window keeps what it heard
+  // (`state/keyboard.ts`). The desktop never listens.
+  useEffect(() => (caps.keyboardAvoidance ? installKeyboard() : undefined), []);
+
+  // Mobile: touch multi-select (Phase 12.3) — the mode ends with its selection, and a field taking
+  // focus ends the selection (`state/touchSelect.ts`). The desktop installs nothing.
+  useEffect(() => (caps.touchSelection ? installTouchSelection() : undefined), []);
+
   const bgTint = useSettings((s) => s.bgTint);
   // Mobile has no glass behind the window to tint, so its background is solid.
   const shellStyle = {
@@ -579,6 +576,11 @@ export default function App() {
       {/* The in-app confirm, where `confirmAction()` has no native alert (mobile). */}
       {!caps.nativeConfirm && <AskHost />}
       <AppNotice />
+      {/* Mobile: the toolbar above the soft keyboard (Phase 12.1); never on the Mac. */}
+      {caps.keyboardToolbar && <KeyboardBar />}
+      {/* Mobile: the selection bar while a touch selection is live (Phase 12.3); never on the Mac.
+          Nothing is focused while one is live, so it and the keyboard toolbar never coexist. */}
+      {caps.touchSelection && <SelectionBar />}
     </div>
   );
 }

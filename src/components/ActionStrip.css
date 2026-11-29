@@ -1,0 +1,223 @@
+/* Follows the SPARC Design System's Graph Controls Row shell (graphs/graph-controls-row at 6688b4f);
+   PromptFlow's own file.
+
+   The bottom bars of the mobile app — the keyboard toolbar (Phase 12.1, KeyboardBar.tsx) and the
+   selection bar (12.3) — as that row's shell: ONE filled capsule, equal padding on every side, its
+   groups split by a thin divider (1px × 15px, ink at 10 %, aria-hidden), its labels 0.6875em bold
+   uppercase. Translated into PromptFlow's terms: the capsule is the app's panel colours (the
+   template sheet's fill and its 1px border at 12 %), not the Design System's `bg-panel` token; sizes
+   are em off the TopBar's scale (the strip's root sets `font-size: 16px × topbarScale`, at least 1,
+   so every px below is a floor and the 44 pt targets hold); and the row does NOT wrap — it scrolls
+   sideways under the finger in a narrow window (an iPhone, a narrow split), with Dismiss / Done
+   pinned at the right outside it.
+
+   THE PADDING IS SPLIT between the capsule and its scrolling row, 0.25em (4px) each, on all four
+   sides, so a button's ink sits 8px from the capsule's edge on every side (the Graph Controls Row's
+   `p-2`) — and every button's 44 pt `.touch-hit` cell (4px beyond a 36px button) lies inside the
+   row's padding box. An `overflow-x: auto` box clips in BOTH axes (its overflow-y computes to auto),
+   so with the row unpadded every grouped button's cell edges were cut off by it.
+
+   Mobile only: neither bar is ever rendered on the Mac, and every rule is scoped to the mobile stamp. */
+
+:root[data-platform="mobile"] .action-strip {
+  position: fixed;
+  left: 0.5em;
+  right: 0.5em;
+  bottom: 0.5em;
+  /* Above the template sheet's backdrop (60), below the in-app menu (70) and the ask (75). */
+  z-index: 65;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  padding: 0.25em;
+  background: rgb(30, 30, 36);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 0.375em;
+  color: var(--text);
+  line-height: 1;
+}
+
+/* Field mode (Dismiss only): the capsule hugs its one button at the right, where the full-width
+   strip would be an empty bar. */
+:root[data-platform="mobile"] .action-strip.strip-lone {
+  left: auto;
+}
+
+/* The scrolling group row: its own 0.25em on all four sides (see the header). */
+:root[data-platform="mobile"] .strip-row {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.75em;
+  padding: 0.25em;
+  overflow-x: auto;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+
+:root[data-platform="mobile"] .strip-row::-webkit-scrollbar {
+  display: none;
+}
+
+/* Dismiss / Done's cell, outside the row: the same 0.25em on all four sides. */
+:root[data-platform="mobile"] .strip-cell {
+  flex: none;
+  display: flex;
+  padding: 0.25em;
+}
+
+/* The thin rule between two groups (the Graph Controls Row's RowDivider): 15px tall, ink at 10 %. */
+:root[data-platform="mobile"] .strip-divider {
+  flex: none;
+  width: 1px;
+  height: 0.9375em;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+/* One button class for both bars: 0.5em on all four sides round a 1.25em glyph (36 × 36 at scale 1),
+   48px apart (a 44px target never overlaps its neighbour's: 4 + 4 < 12). The house rule's
+   highlights, defined ONCE here: pressed and hovered fills arrive at once (`transition-duration:
+   0s` in those states) and leave over 200ms (the base rule's duration, which runs once the state
+   no longer applies). Hover is keyed on Phase 11's `data-finger` — stamped synchronously at a touch
+   pointerdown, long before iOS's synthetic hover — so a finger never sees a hover fill, and nothing
+   on a bar changes VISIBILITY on hover, so iOS can never take a first tap as a hover. */
+:root[data-platform="mobile"] .strip-btn {
+  appearance: none;
+  border: none;
+  margin: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1;
+  padding: 0.5em;
+  border-radius: 0.375em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 200ms ease;
+}
+
+:root[data-platform="mobile"] .strip-btn:active:not([aria-disabled="true"]) {
+  background: rgba(255, 255, 255, 0.1);
+  transition-duration: 0s;
+}
+
+:root[data-platform="mobile"]:not([data-finger]) .strip-btn:hover:not([aria-disabled="true"]) {
+  background: rgba(255, 255, 255, 0.1);
+  transition-duration: 0s;
+}
+
+/* Inert: `aria-disabled`, never `disabled` — a press on a `disabled` button moves focus to BODY even
+   with its mousedown prevented (it would blur the row being edited and drop the soft keyboard). The
+   TopBar's disabled ink (0.3), and no pressed or hover fill. */
+:root[data-platform="mobile"] .strip-btn[aria-disabled="true"] {
+  opacity: 0.3;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-platform="mobile"] .strip-btn {
+    transition: none;
+  }
+}
+
+/* The selection bar's count, "N SELECTED" (12.3): the row's label style — 0.6875em, bold, uppercase,
+   ink at 45 % — bare text, so no fill and no padding (nothing renders a padding there). */
+:root[data-platform="mobile"] .strip-label {
+  flex: none;
+  font-size: 0.6875em;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  white-space: nowrap;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+/* A label button (the selection bar's Done): `.strip-btn`'s 0.5em on all four sides round its label
+   (0.6875em bold uppercase), the label trimmed to its cap band (the SPARC Design System's
+   `.text-trim`), so the padding IS the visible gap on every side; `.touch-hit` makes its target 44 pt
+   whatever its box. */
+:root[data-platform="mobile"] .strip-text {
+  display: block;
+  font-size: 0.6875em;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* Amber: the row menu's tone for a delete ⌘Z undoes (the selection bar's Delete). */
+:root[data-platform="mobile"] .strip-btn.strip-tone-warning {
+  color: rgb(var(--color-warning-text));
+}
+
+/* The glyph box every button draws in: 1.25em square. */
+:root[data-platform="mobile"] .strip-glyph {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 1.25em;
+  height: 1.25em;
+}
+
+/* Move up / down: the SPARC Design System's right-pointing arrow (27 × 47, not square), its long
+   side 0.95em, turned to point up or down. */
+:root[data-platform="mobile"] .strip-glyph-move svg {
+  display: block;
+  height: 0.95em;
+  width: calc(0.95em * 27 / 47);
+}
+
+:root[data-platform="mobile"] .strip-glyph-move-up svg {
+  transform: rotate(-90deg);
+}
+
+:root[data-platform="mobile"] .strip-glyph-move-down svg {
+  transform: rotate(90deg);
+}
+
+/* Complete: the SPARC Design System's check mark (13 × 10, not square), 1em wide. */
+:root[data-platform="mobile"] .strip-glyph-check svg {
+  display: block;
+  width: 1em;
+  height: calc(1em * 10 / 13);
+}
+
+/* Copy (22 × 23) and Delete's bin (26 × 31): the SPARC Design System's icons, about 1em tall. */
+:root[data-platform="mobile"] .strip-glyph-copy svg {
+  display: block;
+  width: 0.96em;
+  height: 1em;
+}
+
+:root[data-platform="mobile"] .strip-glyph-trash svg {
+  display: block;
+  width: calc(1.05em * 26 / 31);
+  height: 1.05em;
+}
+
+/* B / I / U: the letter in the system font, trimmed to its cap band so its ink centres in the box. */
+:root[data-platform="mobile"] .strip-letter {
+  font-size: 1.0625em;
+  width: calc(1.25em / 1.0625);
+  height: calc(1.25em / 1.0625);
+}
+
+:root[data-platform="mobile"] .strip-letter-b {
+  font-weight: 700;
+}
+
+:root[data-platform="mobile"] .strip-letter-i {
+  font-style: italic;
+}
+
+:root[data-platform="mobile"] .strip-letter-u {
+  text-decoration: underline;
+  text-decoration-thickness: 0.08em;
+  text-underline-offset: 0.12em;
+}

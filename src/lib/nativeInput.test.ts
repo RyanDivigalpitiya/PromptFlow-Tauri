@@ -11,10 +11,12 @@ import {
   ENTER_KEY,
   isNativeKeyPayload,
   isNativePinchPayload,
+  keySig,
   MENU_SIGS,
   PAGE_SYNTHESIZED,
   REDO_KEY,
   SHIFT_ENTER_KEY,
+  TOOLBAR_KEYS,
   UNDO_KEY,
   type NativeKey,
 } from "./nativeInput";
@@ -34,7 +36,7 @@ describe("isNativeKeyPayload", () => {
     for (const via of ["menu", "action", "undo"]) expect(isNativeKeyPayload({ ...EQUAL, via }), via).toBe(true);
   });
   it("rejects an unknown route, a page-only route, missing fields and wrong types", () => {
-    for (const via of ["native", "synthetic", "history", "input", "MENU", "", undefined, 1]) {
+    for (const via of ["native", "synthetic", "history", "input", "toolbar", "MENU", "", undefined, 1]) {
       expect(isNativeKeyPayload({ ...EQUAL, via }), String(via)).toBe(false);
     }
     for (const k of ["key", "code", "meta", "shift", "alt", "ctrl"]) {
@@ -111,6 +113,49 @@ describe("PAGE_SYNTHESIZED (principle 4's page-side exceptions)", () => {
     expect(ENTER_KEY).toEqual({ key: "Enter", code: "Enter", meta: false, shift: false, alt: false, ctrl: false });
     expect(SHIFT_ENTER_KEY).toEqual({ key: "Enter", code: "Enter", meta: false, shift: true, alt: false, ctrl: false });
     expect(Object.isFrozen(PAGE_SYNTHESIZED) && Object.isFrozen(UNDO_KEY)).toBe(true);
+  });
+});
+
+describe("TOOLBAR_KEYS (principle 4's second page-side table, Phase 12 D12.4)", () => {
+  const k = (key: string, code: string, m: Partial<Omit<NativeKey, "key" | "code">> = {}): NativeKey => ({ key, code, meta: !!m.meta, shift: !!m.shift, alt: !!m.alt, ctrl: !!m.ctrl });
+  it("has exactly its 14 entries, each the desktop key a toolbar button stands for", () => {
+    expect(Object.keys(TOOLBAR_KEYS)).toEqual(["outdent", "indent", "moveUp", "moveDown", "complete", "bullet", "checkbox", "prompt", "divider", "bold", "italic", "underline", "undo", "redo"]);
+    expect(TOOLBAR_KEYS).toEqual({
+      outdent: k("Tab", "Tab", { shift: true }),
+      indent: k("Tab", "Tab"),
+      moveUp: k("ArrowUp", "ArrowUp", { alt: true }),
+      moveDown: k("ArrowDown", "ArrowDown", { alt: true }),
+      complete: k("Enter", "Enter", { meta: true }),
+      bullet: k("1", "Digit1", { meta: true }),
+      checkbox: k("2", "Digit2", { meta: true }),
+      prompt: k("3", "Digit3", { meta: true }),
+      divider: k("4", "Digit4", { meta: true }),
+      bold: k("b", "KeyB", { meta: true }),
+      italic: k("i", "KeyI", { meta: true }),
+      underline: k("u", "KeyU", { meta: true }),
+      undo: UNDO_KEY,
+      redo: REDO_KEY,
+    });
+    expect(Object.isFrozen(TOOLBAR_KEYS) && Object.values(TOOLBAR_KEYS).every((v) => Object.isFrozen(v))).toBe(true);
+  });
+
+  it("holds no View command's signature (a toolbar key is never a bridged menu key)", () => {
+    const sigs = Object.values(TOOLBAR_KEYS).map((t) => keySig({ code: t.code, key: t.key, metaKey: t.meta, ctrlKey: t.ctrl, altKey: t.alt, shiftKey: t.shift }));
+    for (const s of sigs) expect((MENU_SIGS as readonly string[]).includes(s), s).toBe(false);
+  });
+
+  it("a toolbar dispatch is read back as `toolbar` by every listener, the first included", () => {
+    document.body.innerHTML = '<div id="ed" contenteditable="true" tabindex="0">abc</div>';
+    const ed = document.getElementById("ed")!;
+    ed.focus();
+    const seen: string[] = [];
+    const on = (e: Event) => seen.push(`${bridgedVia(e)}:${(e as KeyboardEvent).key}:${e.target === ed}`);
+    window.addEventListener("keydown", on, true);
+    ed.addEventListener("keydown", on);
+    dispatchKey(TOOLBAR_KEYS.indent, "toolbar");
+    window.removeEventListener("keydown", on, true);
+    ed.removeEventListener("keydown", on);
+    expect(seen).toEqual(["toolbar:Tab:true", "toolbar:Tab:true"]);
   });
 });
 

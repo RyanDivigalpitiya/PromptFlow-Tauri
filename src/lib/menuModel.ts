@@ -54,3 +54,20 @@ export const TAIL_INSET = POPOVER_RADIUS + TAIL_REACH;
 export function pointAnchor(x: number, y: number): MenuAnchor {
   return { left: x - TAIL_INSET, right: x - TAIL_INSET, top: y, bottom: y };
 }
+
+/** The keyboard toolbar's Kind picker (Phase 12.1, design-p12 §4.3): Bullet, Checkbox, Prompt,
+ * Divider, each the ⌘1–⌘4 key it stands for (`TOOLBAR_KEYS`), dispatched at the row's editor so
+ * RowEditor's own `setKindGuarded` runs (⌘4 then clears focus: a divider has no editor). A
+ * PAGE-built model — which Phase 2 decided against for a menu with a Mac twin (attack-p2-1 m7);
+ * this one has no NSMenu twin, so there is no second copy of `menus.rs` to drift. vitest pins it. */
+export const KIND_PICKER = Object.freeze([
+  { action: "kind-bulletPoint", label: "Bullet", key: "bullet" },
+  { action: "kind-checkbox", label: "Checkbox", key: "checkbox" },
+  { action: "kind-promptDraft", label: "Prompt", key: "prompt" },
+  { action: "kind-line", label: "Divider", key: "divider" },
+] as const);
+
+/** `KIND_PICKER` as the in-app menu's entries (every item in the default tone). */
+export function kindPickerEntries(): MenuEntry[] {
+  return KIND_PICKER.map((k) => ({ kind: "item", action: k.action, label: k.label, tone: "default" }));
+}

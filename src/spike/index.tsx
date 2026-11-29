@@ -9,9 +9,15 @@ import { listen } from "@tauri-apps/api/event";
 import { createRoot } from "react-dom/client";
 import { disableLog, enableLog, flush, spikeLog } from "./log";
 import {
+  caretBox,
   describe,
+  editableSelection,
   installRecorder,
+  kbSettleFacts,
+  lastKeyboard,
   lastPointer,
+  selRecord,
+  setWindowFacts,
   TAP_TARGETS,
   uninstallRecorder,
   useRecorder,
@@ -31,6 +37,8 @@ import { useSelection } from "../state/selection";
 import { useTemplateEditor } from "../state/templateEditor";
 import { api } from "../lib/api";
 import { selectionOffsets, serializeEditor, setSelectionOffsets } from "../lib/caret";
+import { dispatchKey, ENTER_KEY, type NativeKey } from "../lib/nativeInput";
+import { drillInto } from "../state/controller";
 import type { NodeKind } from "../lib/types";
 import PARITY from "./parityFixtures.json";
 
@@ -84,7 +92,10 @@ async function dumpDom() {
     shell: shellGeometry(),
     edit,
     touch: touchState(),
+    p12: p12State(),
   });
+  // …and a record shaped like `kb-settle`, so a read after a pan needs no keyboard event.
+  spikeLog("kb-settle", { seq: null, from: "dump", ...kbSettleFacts() });
   void flush();
 }
 
@@ -882,9 +893,475 @@ async function editState() {
   };
 }
 
+// ---- Phase 12 (the soft keyboard): the command channel, the stagings, the probe strip --------
+//
+// The Phase 12 check (`scripts/sim-phase12-check.sh`) drives the harness by DARWIN notification
+// (`notifyutil -p com.ryandiv.promptflow-mobile.spike.<cmd>`), never a key: a HID key event may
+// switch the simulator into hardware-keyboard mode, which is the one thing a soft-keyboard check
+// must not do. Native code (`platform/ios.rs` `install_spike_notify`, debug builds with the spike
+// harness on) observes only `keyboard_model::SPIKE_NOTIFY`'s names and hands each but
+// `keyboard_model::NATIVE_NOTIFY`'s (`kb-nudge`, `kb-bar`, `kb-bar-off`, `kb-hold`, `kb-release`,
+// which it runs itself) to the page as `spike://cmd {cmd}`; every one has its `case` below (cargo
+// pins it). Each logs `cmd` when it arrives and `staged` (with what it read) when it is done. The
+// staged nodes are named `p12`, `p12-0` … `p12-39` (and `p12p`, the prompt) by their TEXT, and
+// F10's `p12` maps each name to its node — ids and lengths, never another node's text.
+
+/** `keyboard_model::KB_NUDGE_PT` — `kb-nudge`'s growth of the keyboard's frame, in pt (cargo
+ * pins the two together). */
+const KB_NUDGE_PT = 60;
+
+/** The staged nodes by name. */
+const P12 = new Map<string, string>();
+const p12Id = (name: string) => {
+  const id = P12.get(name);
+  return id && mirror.get(id) ? id : null;
+};
+
+const scroller = () => document.querySelector<HTMLElement>(".outline-scroll");
+
+/** Scroll the outline to the end of its range, until it stays there (the virtualizer measures
+ * rows as they mount, so the range settles over a few frames). */
+async function scrollOutlineToEnd() {
+  const sc = scroller();
+  if (!sc) return;
+  let last = -1;
+  for (let i = 0; i < 40; i++) {
+    const max = sc.scrollHeight - sc.clientHeight;
+    sc.scrollTop = max;
+    await frames(2);
+    if (Math.abs(sc.scrollTop - last) < 1 && Math.abs(sc.scrollTop - (sc.scrollHeight - sc.clientHeight)) < 1) return;
+    last = sc.scrollTop;
+  }
+}
+
+/** Scroll the outline so `id`'s row top sits `margin` px below the scroller's top. */
+async function scrollRowToTop(id: string, margin = 60) {
+  const sc = scroller();
+  if (!sc) return;
+  for (let i = 0; i < 20; i++) {
+    const row = document.querySelector(`.node-row[data-node-id="${CSS.escape(id)}"]`);
+    if (!row) {
+      // Not mounted: walk toward it from the end of the range.
+      sc.scrollTop -= sc.clientHeight / 2;
+      await frames(2);
+      continue;
+    }
+    const d = row.getBoundingClientRect().top - (sc.getBoundingClientRect().top + margin);
+    if (Math.abs(d) < 1) return;
+    sc.scrollTop += d;
+    await frames(2);
+  }
+}
+
+/** The staged facts every `staged` record carries. */
+function stagedFacts() {
+  const ws = useWindowState.getState();
+  const sc = scroller();
+  return { focusId: ws.focusId, active: describe(document.activeElement), scrollTop: sc ? Math.round(sc.scrollTop) : null, nodes: Object.fromEntries([...P12].map(([k, v]) => [k, v])) };
+}
+
+/** A fresh `p12` subtree (the last root): the old one deleted, then `p12` and its 40 plain
+ * children `p12-0` … `p12-39`, expanded. */
+async function freshP12(): Promise<string | null> {
+  const old = P12.get("p12");
+  P12.clear();
+  if (old) await deleteIfThere(old);
+  const root = (await api.appendRoot("bulletPoint")).newNode;
+  if (!root) return null;
+  FIXTURE_NODES.add(root);
+  P12.set("p12", root);
+  await api.setText(root, "p12", [], [], []);
+  for (let i = 0; i < 40; i++) {
+    const id = (await api.appendChild(root, "bulletPoint")).newNode;
+    if (!id) return null;
+    FIXTURE_NODES.add(id);
+    P12.set(`p12-${i}`, id);
+    await api.setText(id, `p12-${i}`, [], [], []);
+  }
+  await landed(P12.get("p12-39")!, "p12-39");
+  useWindowState.getState().setCollapsed(root, false);
+  await frames(2);
+  return root;
+}
+
+/** `stage-bottom`: the window put back, nothing focused, a fresh `p12` subtree at the END of the
+ * outline, scrolled to the end of its range so `p12-39` is the last row on screen. */
+async function stageBottom() {
+  hideProbe();
+  await resetContext();
+  await sleep(60);
+  const root = await freshP12();
+  await scrollOutlineToEnd();
+  spikeLog("staged", { cmd: "stage-bottom", ok: !!root, ...stagedFacts() });
+}
+
+/** `stage-prompt`: a prompt `p12p` of six lines, the last child of `p12` (staged first if it is
+ * not there), at the end of the outline's range. */
+async function stagePrompt() {
+  await resetContext();
+  if (!p12Id("p12")) await freshP12();
+  const root = p12Id("p12");
+  const old = P12.get("p12p");
+  if (old) await deleteIfThere(old);
+  P12.delete("p12p");
+  const id = root ? (await api.appendChild(root, "promptDraft")).newNode : null;
+  if (id) {
+    FIXTURE_NODES.add(id);
+    P12.set("p12p", id);
+    const text = ["line 1", "line 2", "line 3", "line 4", "line 5", "line 6"].join("\n");
+    await api.setText(id, text, [], [], []);
+    await landed(id, text);
+  }
+  await scrollOutlineToEnd();
+  spikeLog("staged", { cmd: "stage-prompt", ok: !!id, ...stagedFacts() });
+}
+
+/** `stage-select`: `p12-37`'s text `hello world`; once a FINGER has focused it (a programmatic
+ * focus raises no keyboard) — waited for up to 20 s, outside the command chain — [0, 5] selected. */
+async function stageSelect() {
+  if (!p12Id("p12-37")) await freshP12();
+  const id = p12Id("p12-37");
+  if (!id) {
+    spikeLog("staged", { cmd: "stage-select", ok: false, ...stagedFacts() });
+    return;
+  }
+  await api.setText(id, "hello world", [], [], []);
+  await landed(id, "hello world");
+  spikeLog("staged", { cmd: "stage-select", ok: true, waiting: true, ...stagedFacts() });
+  void flush();
+  void (async () => {
+    const focused = await until(() => {
+      const el = editorOf(id);
+      return !!el && document.activeElement === el;
+    }, 1200);
+    const el = editorOf(id);
+    if (focused && el) setSelectionOffsets(el, 0, 5);
+    await frames(2);
+    spikeLog("staged", { cmd: "stage-select", ok: focused, selected: selRecord(describe(document.activeElement), editableSelection()), ...stagedFacts() });
+    void flush();
+  })();
+}
+
+/** `stage-note`: `p12-36` given a note TALLER than the outline's box — max(60, ⌈1.5 × the
+ * scroller's height ÷ the static note's line height⌉) lines `n1` … — and the outline scrolled so
+ * its first lines are on screen. */
+async function stageNote() {
+  await resetContext();
+  if (!p12Id("p12-36")) await freshP12();
+  const id = p12Id("p12-36");
+  const sc = scroller();
+  if (!id || !sc) {
+    spikeLog("staged", { cmd: "stage-note", ok: false, ...stagedFacts() });
+    return;
+  }
+  const lines = (n: number) => Array.from({ length: n }, (_, i) => `n${i + 1}`).join("\n");
+  let n = 60;
+  await api.setNote(id, lines(n));
+  await until(() => mirror.get(id)?.note === lines(n), 120);
+  await scrollRowToTop(id);
+  const stat = document.querySelector<HTMLElement>(`.node-row[data-node-id="${CSS.escape(id)}"] .node-note-static`);
+  const L = stat ? parseFloat(getComputedStyle(stat).lineHeight) : NaN;
+  const want = Number.isFinite(L) && L > 0 ? Math.max(60, Math.ceil((1.5 * sc.clientHeight) / L)) : 60;
+  if (want > n) {
+    n = want;
+    await api.setNote(id, lines(n));
+    await until(() => mirror.get(id)?.note === lines(n), 120);
+  }
+  await scrollRowToTop(id);
+  const noteBox = document.querySelector(`.node-row[data-node-id="${CSS.escape(id)}"] .node-note-static`)?.getBoundingClientRect();
+  spikeLog("staged", {
+    cmd: "stage-note",
+    ok: true,
+    lines: n,
+    lineHeight: Number.isFinite(L) ? Math.round(L * 10) / 10 : null,
+    note: noteBox ? { x: Math.round(noteBox.left), y: Math.round(noteBox.top), w: Math.round(noteBox.width), h: Math.round(noteBox.height) } : null,
+    box: Math.round(sc.clientHeight),
+    ...stagedFacts(),
+  });
+}
+
+/** `stage-sheet`: the template sheet opened as the Templates menu's New opens it (the step then
+ * taps its body). */
+async function stageSheet() {
+  await resetContext();
+  useTemplateEditor.getState().openNew();
+  await until(() => !!document.querySelector(".tpl-sheet"), 120);
+  await frames(2);
+  const body = document.querySelector(".tpl-editor")?.getBoundingClientRect();
+  spikeLog("staged", {
+    cmd: "stage-sheet",
+    ok: !!body,
+    body: body ? { x: Math.round(body.left), y: Math.round(body.top), w: Math.round(body.width), h: Math.round(body.height) } : null,
+    ...stagedFacts(),
+  });
+}
+
+/** `stage-nudge` (portrait): with the focused row's caret placed, the outline scrolled so the
+ * caret line's BOTTOM sits at `band − 1.5 × KB_NUDGE_PT`, where `band = innerHeight − height` (the
+ * last `kb` record's) is the top of the strip WebKit treats as covered — the middle of the only
+ * window in which WebKit reveals once our handler has shortened the frame (design-p12 §4.7). A
+ * programmatic `scrollTop` raises no keyboard change, resize or `selectionchange`. `unstageable`
+ * when the target is above the box's top plus a line, or the scroll could not reach it. */
+async function stageNudge() {
+  const kb = lastKeyboard;
+  const sc = scroller();
+  const before = caretBox();
+  const out = (extra: Record<string, unknown>) => spikeLog("staged", { cmd: "stage-nudge", ...extra, ...stagedFacts() });
+  if (!kb || !(kb.height > 0) || !sc || !before) {
+    out({ ok: false, unstageable: true, why: !kb || !(kb.height > 0) ? "no keyboard" : !sc ? "no outline" : "no caret" });
+    return;
+  }
+  const band = window.innerHeight - kb.height;
+  const target = band - 1.5 * KB_NUDGE_PT;
+  sc.scrollTop += before.bottom - target;
+  await frames(2);
+  const after = caretBox();
+  const box = sc.getBoundingClientRect();
+  const editor = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const line = editor ? parseFloat(getComputedStyle(editor).lineHeight) || 25 : 25;
+  const reached = !!after && Math.abs(after.bottom - target) <= 2;
+  const unstageable = target < box.top + line || !reached;
+  out({ ok: !unstageable, unstageable, band, target, caretBottom: after?.bottom ?? null, line: Math.round(line * 10) / 10, boxTop: Math.round(box.top) });
+}
+
+/** `remote-edit`: "XY" inserted at offset 0 of `p12-37`'s text by the HARNESS (`api.setText`, so
+ * RowEditor's `pendingSent` never holds it — exactly how a peer's delta looks to the editor), its
+ * style runs shifted with it. */
+async function remoteEdit() {
+  const id = p12Id("p12-37");
+  const rec = id ? mirror.get(id) : undefined;
+  if (!id || !rec) {
+    spikeLog("staged", { cmd: "remote-edit", ok: false, ...stagedFacts() });
+    return;
+  }
+  const shift = (rs: number[]) => rs.map((v, i) => (i % 2 === 0 ? v + 2 : v));
+  const text = `XY${rec.text}`;
+  await api.setText(id, text, shift(rec.boldRanges), shift(rec.italicRanges), shift(rec.underlineRanges));
+  await landed(id, text);
+  await frames(2);
+  spikeLog("staged", { cmd: "remote-edit", ok: true, textLen: text.length, sel: selRecord(describe(document.activeElement), editableSelection()), ...stagedFacts() });
+}
+
+// The probe strip: a fixed harness element OUTSIDE the spike panel (so `fold` never hides it), just
+// under the TopBar at the right, clear of the rows' text: the soft probe's control <input>, or P4's
+// two visible buttons — one whose mousedown is prevented, one with nothing prevented — each tapped
+// by a REAL finger (a programmatic click() dispatches no mousedown, so the two could not differ).
+let probe: { strip: HTMLDivElement; input: HTMLInputElement; prevented: HTMLButtonElement; plain: HTMLButtonElement } | null = null;
+function probeStrip() {
+  if (probe) return probe;
+  const strip = document.createElement("div");
+  strip.className = "spk-probe";
+  strip.hidden = true;
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "spk-control-input";
+  input.setAttribute("aria-label", "Control input");
+  const button = (cls: string, label: string, kind: "prevented" | "plain") => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `spk-p4-btn ${cls}`;
+    b.textContent = label;
+    b.setAttribute("aria-label", kind === "prevented" ? "Probe: mousedown prevented" : "Probe: nothing prevented");
+    // The caret-keeping rule under test is the MOUSEDOWN's (Phase 10: no pointer event prevented).
+    if (kind === "prevented") b.addEventListener("mousedown", (e) => e.preventDefault());
+    b.addEventListener("click", () => {
+      spikeLog("p4", { p4: kind, active: describe(document.activeElement), focusId: useWindowState.getState().focusId });
+      void flush();
+    });
+    return b;
+  };
+  const prevented = button("spk-p4-prevented", "P", "prevented");
+  const plain = button("spk-p4-plain", "N", "plain");
+  strip.append(input, prevented, plain);
+  document.body.appendChild(strip);
+  probe = { strip, input, prevented, plain };
+  return probe;
+}
+function showProbe(which: "input" | "buttons") {
+  const p = probeStrip();
+  p.input.hidden = which !== "input";
+  p.prevented.hidden = which !== "buttons";
+  p.plain.hidden = which !== "buttons";
+  p.strip.hidden = false;
+}
+function hideProbe() {
+  if (probe) probe.strip.hidden = true;
+}
+
+/** P4's keys, each dispatched at the focused element as one untrusted keydown — what a toolbar
+ * button will do (design-p12 §8.3 P4: is the soft keyboard kept across the focus change?). */
+const P4_KEYS: Record<string, NativeKey> = {
+  "p4-enter": ENTER_KEY,
+  "p4-backspace-empty": { key: "Backspace", code: "Backspace", meta: false, shift: false, alt: false, ctrl: false },
+  "p4-tab": { key: "Tab", code: "Tab", meta: false, shift: false, alt: false, ctrl: false },
+  "p4-alt-down": { key: "ArrowDown", code: "ArrowDown", meta: false, shift: false, alt: true, ctrl: false },
+  "p4-cmd2": { key: "2", code: "Digit2", meta: true, shift: false, alt: false, ctrl: false },
+  "p4-back": { key: "[", code: "BracketLeft", meta: true, shift: false, alt: false, ctrl: false },
+};
+
+async function p4Key(cmd: string) {
+  const ws = useWindowState.getState();
+  const before = { focusId: ws.focusId, active: describe(document.activeElement) };
+  // Backspace on an EMPTY row: the focused row is emptied first (through the store, no focus change).
+  if (cmd === "p4-backspace-empty" && ws.focusId && (mirror.get(ws.focusId)?.text ?? "") !== "") {
+    const id = ws.focusId;
+    await api.setText(id, "", [], [], []);
+    await landed(id, "");
+    await until(() => {
+      const el = editorOf(id);
+      return !!el && serializeEditor(el) === "";
+    });
+  }
+  let prevented: boolean | null = null;
+  if (cmd === "p4-drill") {
+    // The glyph's drill, as a tap on a bullet's glyph runs it (it clears focus first).
+    if (ws.focusId) drillInto(ws.focusId);
+  } else {
+    prevented = dispatchKey(P4_KEYS[cmd], "synthetic");
+  }
+  spikeLog("p4", { cmd, prevented, before });
+  void flush();
+  await sleep(700);
+  spikeLog("p4-after", { cmd, focusId: useWindowState.getState().focusId, active: describe(document.activeElement), drill: useWindowState.getState().drill });
+}
+
+/** F10's `p12`: each staged node by name — its id, parent's name, kind, completion, text length and
+ * style runs, and its note's length; the focused editable's selection (offsets); the probe strip's
+ * rects (null while it is hidden), which the check aims its taps from; the TopBar's rect (a root pan
+ * moves it); each keyboard-toolbar and selection-bar button by its action, with whether a tap at its
+ * centre lands on it; and the last keyboard payload. */
+function p12State() {
+  const byId = new Map([...P12].map(([k, v]) => [v, k]));
+  const nodes: Record<string, unknown> = {};
+  for (const [name, id] of P12) {
+    const r = mirror.get(id);
+    if (!r) continue;
+    nodes[name] = {
+      id,
+      parent: r.parent ? (byId.get(r.parent) ?? r.parent) : null,
+      kind: r.kind,
+      completed: r.isCompleted,
+      textLen: r.text.length,
+      noteLen: r.note.length,
+      bold: r.boldRanges,
+      italic: r.italicRanges,
+      underline: r.underlineRanges,
+    };
+  }
+  const rect = (el: HTMLElement | null | undefined) => {
+    if (!el || el.hidden) return null;
+    const r = el.getBoundingClientRect();
+    return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+  };
+  const buttons = (attr: "kbAction" | "selAction", sel: string) => {
+    const out: Record<string, unknown> = {};
+    for (const b of document.querySelectorAll<HTMLElement>(sel)) {
+      const r = b.getBoundingClientRect();
+      const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      out[b.dataset[attr] ?? "?"] = {
+        x: Math.round(r.left),
+        y: Math.round(r.top),
+        w: Math.round(r.width),
+        h: Math.round(r.height),
+        hit: !!at && (at === b || b.contains(at)),
+        disabled: b.getAttribute("aria-disabled") === "true" || b.hasAttribute("disabled"),
+      };
+    }
+    return out;
+  };
+  return {
+    nodes,
+    sel: selRecord(describe(document.activeElement), editableSelection()),
+    probe: probe && !probe.strip.hidden ? { input: rect(probe.input), prevented: rect(probe.prevented), plain: rect(probe.plain) } : null,
+    topbar: rect(document.querySelector<HTMLElement>(".topbar")),
+    kbButtons: buttons("kbAction", ".kb-bar [data-kb-action]"),
+    selButtons: buttons("selAction", "[data-selection-bar] [data-sel-action]"),
+    kb: lastKeyboard,
+  };
+}
+
+/** One command from the channel. The stagings run one at a time (`chain`); a dump never waits for
+ * one (it reads the page as it is), and `stage-select`'s wait for a finger runs outside the chain. */
+let chain: Promise<void> = Promise.resolve();
+function spikeCommand(cmd: string) {
+  spikeLog("cmd", { cmd });
+  const run = async () => {
+    switch (cmd) {
+      case "dump":
+        await dumpDom();
+        return;
+      case "fold":
+        window.dispatchEvent(new Event("pf-spike-fold"));
+        return;
+      case "unfold":
+        window.dispatchEvent(new Event("pf-spike-unfold"));
+        return;
+      case "stage-bottom":
+        await stageBottom();
+        return;
+      case "stage-prompt":
+        await stagePrompt();
+        return;
+      case "stage-select":
+        await stageSelect();
+        return;
+      case "stage-note":
+        await stageNote();
+        return;
+      case "stage-sheet":
+        await stageSheet();
+        return;
+      case "stage-nudge":
+        await stageNudge();
+        return;
+      case "control-input":
+        showProbe("input");
+        await frames(2);
+        spikeLog("staged", { cmd, ok: true, probe: p12State().probe });
+        return;
+      case "p4-buttons":
+        showProbe("buttons");
+        await frames(2);
+        spikeLog("staged", { cmd, ok: true, probe: p12State().probe });
+        return;
+      case "blur":
+        await blurredContext();
+        return;
+      case "reset":
+        hideProbe();
+        await resetContext();
+        spikeLog("staged", { cmd, ok: true, ...stagedFacts() });
+        return;
+      case "remote-edit":
+        await remoteEdit();
+        return;
+      case "p4-enter":
+      case "p4-backspace-empty":
+      case "p4-tab":
+      case "p4-alt-down":
+      case "p4-cmd2":
+      case "p4-drill":
+      case "p4-back":
+        await p4Key(cmd);
+        return;
+      default:
+        spikeLog("cmd-unknown", { cmd });
+    }
+  };
+  if (cmd === "dump") {
+    void run().catch((e) => spikeLog("cmd-error", { cmd, error: String(e) }));
+    return;
+  }
+  chain = chain.then(run).catch((e) => spikeLog("cmd-error", { cmd, error: String(e) })).then(() => void flush());
+}
+
 export async function bootSpike() {
   // Recording starts now, so nothing pressed during the snapshot load is missed; it is
   // kept only if the setting says so.
+  setWindowFacts(() => {
+    const ws = useWindowState.getState();
+    return { focusId: ws.focusId, dock: ws.focusPaneLayout };
+  });
   installRecorder();
   let on = false;
   try {
@@ -1031,6 +1508,8 @@ export async function bootSpike() {
   document.body.appendChild(host);
   const root = createRoot(host);
   root.render(<SpikePanel autoBench={autoBench} />);
+  // Phase 12: the check's commands (Darwin notifications, through native code — never a key).
+  void listen<{ cmd: string }>("spike://cmd", (ev) => spikeCommand(String(ev.payload?.cmd ?? "")));
   // A release build that has just paired turns the harness off for good (attack-security
   // M3: on a paired device it would be recording the user's real typing). Stand down now,
   // not at the next launch: no more recording, no more log, no panel.

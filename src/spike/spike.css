@@ -107,3 +107,60 @@
 .spk-mono.warn {
   color: #f0b46a;
 }
+
+/* Phase 12: on mobile the panel and its pill ride above the bottom bars (the keyboard toolbar,
+   the selection bar — `--pf-bottom-bar`, 0 when neither is shown), so neither covers their
+   Dismiss or Done. */
+:root[data-platform="mobile"] .spk-panel,
+:root[data-platform="mobile"] .spk-pill {
+  bottom: calc(12px + var(--pf-bottom-bar, 0px));
+}
+
+/* Phase 12's probe strip: OUTSIDE the panel (so a fold never hides it), just under the TopBar at
+   the right, clear of the rows' text — the soft probe's control input, or P4's two buttons. Every
+   padded box is equal on all four sides. Scoped to mobile like the offset above (the Phase 12 check
+   is the strip's only user), so the desktop's dev build gains no rule (Phase 12 review R2). */
+:root[data-platform="mobile"] .spk-probe {
+  position: fixed;
+  top: 56px;
+  right: 12px;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  background: rgba(30, 30, 34, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  color: #e6e6e6;
+}
+
+:root[data-platform="mobile"] .spk-probe[hidden],
+:root[data-platform="mobile"] .spk-probe [hidden] {
+  display: none;
+}
+
+:root[data-platform="mobile"] .spk-control-input {
+  box-sizing: border-box;
+  width: 180px;
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  /* 16px: iOS zooms the page into a focused field set any smaller. */
+  font: 16px/20px -apple-system, system-ui, sans-serif;
+}
+
+:root[data-platform="mobile"] .spk-p4-btn {
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  font: 600 14px/20px -apple-system, system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}

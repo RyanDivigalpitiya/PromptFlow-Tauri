@@ -17,29 +17,66 @@ describe("classifyOutlineTouch", () => {
   const base = { inEditable: false, inGlyph: false, rowNodeId: null as string | null, xFromLeading: 200 };
 
   it("gives an editable the system's long-press: no hold, no swipe — first, whatever else is true", () => {
-    expect(classifyOutlineTouch({ ...base, inEditable: true })).toEqual({ hold: null, swipe: false });
-    expect(classifyOutlineTouch({ ...base, inEditable: true, inGlyph: true, rowNodeId: "a", xFromLeading: 4 })).toEqual({ hold: null, swipe: false });
-    expect(classifyOutlineTouch({ ...base, inEditable: true, rowNodeId: "a" })).toEqual({ hold: null, swipe: false });
+    expect(classifyOutlineTouch({ ...base, inEditable: true })).toEqual({ hold: null, swipe: false, tap: null });
+    expect(classifyOutlineTouch({ ...base, inEditable: true, inGlyph: true, rowNodeId: "a", xFromLeading: 4 })).toEqual({ hold: null, swipe: false, tap: null });
+    expect(classifyOutlineTouch({ ...base, inEditable: true, rowNodeId: "a" })).toEqual({ hold: null, swipe: false, tap: null });
   });
 
   it("lifts from a glyph (or a prompt's bar)", () => {
-    expect(classifyOutlineTouch({ ...base, inGlyph: true, rowNodeId: "a" })).toEqual({ hold: "lift", swipe: false });
+    expect(classifyOutlineTouch({ ...base, inGlyph: true, rowNodeId: "a" })).toEqual({ hold: "lift", swipe: false, tap: null });
   });
 
   it("opens the row's menu from anywhere else on a row", () => {
-    expect(classifyOutlineTouch({ ...base, rowNodeId: "a" })).toEqual({ hold: "menu", swipe: false });
+    expect(classifyOutlineTouch({ ...base, rowNodeId: "a" })).toEqual({ hold: "menu", swipe: false, tap: null });
   });
 
   it("holds nothing on the outline's background, an add-child row or the bottom add", () => {
-    expect(classifyOutlineTouch({ ...base })).toEqual({ hold: null, swipe: false });
+    expect(classifyOutlineTouch({ ...base })).toEqual({ hold: null, swipe: false, tap: null });
   });
 
   it("allows the back swipe from the leading EDGE_ZONE_PX (20) on a glyph, a row or the background — inclusive", () => {
     expect(EDGE_ZONE_PX).toBe(20);
-    expect(classifyOutlineTouch({ ...base, inGlyph: true, rowNodeId: "a", xFromLeading: 20 })).toEqual({ hold: "lift", swipe: true });
-    expect(classifyOutlineTouch({ ...base, rowNodeId: "a", xFromLeading: 8 })).toEqual({ hold: "menu", swipe: true });
-    expect(classifyOutlineTouch({ ...base, xFromLeading: 0 })).toEqual({ hold: null, swipe: true });
-    expect(classifyOutlineTouch({ ...base, rowNodeId: "a", xFromLeading: 20.5 })).toEqual({ hold: "menu", swipe: false });
+    expect(classifyOutlineTouch({ ...base, inGlyph: true, rowNodeId: "a", xFromLeading: 20 })).toEqual({ hold: "lift", swipe: true, tap: null });
+    expect(classifyOutlineTouch({ ...base, rowNodeId: "a", xFromLeading: 8 })).toEqual({ hold: "menu", swipe: true, tap: null });
+    expect(classifyOutlineTouch({ ...base, xFromLeading: 0 })).toEqual({ hold: null, swipe: true, tap: null });
+    expect(classifyOutlineTouch({ ...base, rowNodeId: "a", xFromLeading: 20.5 })).toEqual({ hold: "menu", swipe: false, tap: null });
+  });
+
+  // Phase 12.3's row (design-p12 §4.5), directly after the editable row: while a touch selection is
+  // live a tap on a row EXTENDS it, a held MEMBER's glyph lifts the block, and nothing else holds.
+  const live = (member: boolean) => ({ live: true, member });
+  it("while a touch selection is live: a tap on a row's text extends, and holds nothing (no menu, which would end the selection)", () => {
+    expect(classifyOutlineTouch({ ...base, rowNodeId: "a", selection: live(false) })).toEqual({ hold: null, swipe: false, tap: "extend" });
+    expect(classifyOutlineTouch({ ...base, rowNodeId: "a", selection: live(true) })).toEqual({ hold: null, swipe: false, tap: "extend" });
+  });
+
+  it("…a MEMBER's glyph lifts the whole block when held, and extends when tapped", () => {
+    expect(classifyOutlineTouch({ ...base, inGlyph: true, rowNodeId: "a", selection: live(true) })).toEqual({ hold: "lift", swipe: false, tap: "extend" });
+  });
+
+  it("…a NON-member's glyph holds nothing and extends when tapped", () => {
+    expect(classifyOutlineTouch({ ...base, inGlyph: true, rowNodeId: "a", selection: live(false) })).toEqual({ hold: null, swipe: false, tap: "extend" });
+  });
+
+  it("…a row's own button (chevron, +, zoom, ⋯) is not consumed: tap null", () => {
+    expect(classifyOutlineTouch({ ...base, rowNodeId: "a", inRowButton: true, selection: live(false) })).toEqual({ hold: null, swipe: false, tap: null });
+    expect(classifyOutlineTouch({ ...base, rowNodeId: "a", inRowButton: true, selection: live(true) })).toEqual({ hold: null, swipe: false, tap: null });
+  });
+
+  it("…the edge swipe is Phase 11's, and the background (no row) is Phase 11's", () => {
+    expect(classifyOutlineTouch({ ...base, rowNodeId: "a", xFromLeading: 8, selection: live(false) })).toEqual({ hold: null, swipe: true, tap: "extend" });
+    expect(classifyOutlineTouch({ ...base, selection: live(false) })).toEqual({ hold: null, swipe: false, tap: null });
+  });
+
+  it("…the editable row stays FIRST", () => {
+    expect(classifyOutlineTouch({ ...base, inEditable: true, inGlyph: true, rowNodeId: "a", selection: live(true) })).toEqual({ hold: null, swipe: false, tap: null });
+  });
+
+  it("not live: Phase 11's rows, unchanged, whatever the member and button facts say", () => {
+    const off = { live: false, member: true };
+    expect(classifyOutlineTouch({ ...base, inGlyph: true, rowNodeId: "a", selection: off })).toEqual({ hold: "lift", swipe: false, tap: null });
+    expect(classifyOutlineTouch({ ...base, rowNodeId: "a", selection: off, inRowButton: true })).toEqual({ hold: "menu", swipe: false, tap: null });
+    expect(classifyOutlineTouch({ ...base, selection: off })).toEqual({ hold: null, swipe: false, tap: null });
   });
 });
 

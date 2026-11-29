@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { pointAnchor, TAIL_INSET, toActions } from "./menuModel";
+import { KIND_PICKER, kindPickerEntries, pointAnchor, TAIL_INSET, toActions } from "./menuModel";
 import type { MenuEntry } from "./types";
 
 /** The literal `menus_match_the_qa_fixture` (cargo) pins to `menus::row_menu` and
@@ -21,10 +21,10 @@ const read = (entries: MenuEntry[]) =>
   toActions(entries, () => {}).flatMap((a) => (a.separatorBefore ? ["—", a.label] : [a.label]));
 
 describe("the in-app menu's rows (toActions)", () => {
-  it("a bullet: Zoom In, Copy, then Delete set off and amber", () => {
+  it("a bullet: Zoom In, Copy, Select (touch multi-select, Phase 12.3), then Delete set off and amber", () => {
     const rows = toActions(rowCase("bulletPoint", false, 0), () => {});
-    expect(read(rowCase("bulletPoint", false, 0))).toEqual(["Zoom In", "Copy", "—", "Delete"]);
-    expect(rows.map((r) => r.tone)).toEqual(["default", "default", "warning"]);
+    expect(read(rowCase("bulletPoint", false, 0))).toEqual(["Zoom In", "Copy", "Select", "—", "Delete"]);
+    expect(rows.map((r) => r.tone)).toEqual(["default", "default", "default", "warning"]);
   });
 
   it("a prompt with children and two templates: the templates are a divider-led run, no caption, raw names", () => {
@@ -33,6 +33,7 @@ describe("the in-app menu's rows (toActions)", () => {
       "Copy Markdown",
       "Copy Raw",
       "Copy Subtree",
+      "Select",
       "—",
       "New Feature: Discuss & Plan",
       "Other",
@@ -41,8 +42,21 @@ describe("the in-app menu's rows (toActions)", () => {
     ]);
   });
 
-  it("a line: Delete alone, with no divider before it", () => {
-    expect(read(rowCase("line", true, 2))).toEqual(["Delete"]);
+  it("a line: Select, then Delete set off", () => {
+    expect(read(rowCase("line", true, 2))).toEqual(["Select", "—", "Delete"]);
+  });
+
+  it("every in-app row case offers Select ONCE, directly after its last copy item (first for a divider), Zoom In still first where it exists (design-p12 §6.1)", () => {
+    expect(FIXTURE.rowMenu.length).toBeGreaterThan(20);
+    for (const c of FIXTURE.rowMenu) {
+      const actions = c.entries.map((e) => (e.kind === "item" ? e.action : e.kind));
+      const at = actions.indexOf("select");
+      const lastCopy = actions.reduce((n, a, i) => (a.startsWith("copy") ? i : n), -1);
+      const label = `${c.kind} children=${c.hasChildren} templates=${c.templates.length}`;
+      expect(actions.filter((a) => a === "select"), label).toHaveLength(1);
+      expect(at, label).toBe(c.kind === "line" ? 0 : lastCopy + 1);
+      if (c.kind !== "line") expect(actions[0], label).toBe("zoom");
+    }
   });
 
   it("the Templates menu: the templates, then New Template… set off; New Template… alone when there are none", () => {
@@ -92,5 +106,25 @@ describe("a point as a menu's anchor", () => {
     expect(a).toEqual({ left: 300 - TAIL_INSET, right: 300 - TAIL_INSET, top: 120, bottom: 120 });
     // placePopover: left = rect.left; the tail is clamped to TAIL_INSET from it.
     expect(a.left + TAIL_INSET).toBe(300);
+  });
+});
+
+describe("the keyboard toolbar's Kind picker (Phase 12.1, a page-built model)", () => {
+  it("is Bullet, Checkbox, Prompt, Divider — each item's action and the toolbar key it dispatches", () => {
+    expect(KIND_PICKER.map((k) => [k.action, k.label, k.key])).toEqual([
+      ["kind-bulletPoint", "Bullet", "bullet"],
+      ["kind-checkbox", "Checkbox", "checkbox"],
+      ["kind-promptDraft", "Prompt", "prompt"],
+      ["kind-line", "Divider", "divider"],
+    ]);
+    expect(Object.isFrozen(KIND_PICKER)).toBe(true);
+  });
+  it("draws as four rows in the default tone, no divider", () => {
+    const run: string[] = [];
+    const rows = toActions(kindPickerEntries(), (a) => run.push(a));
+    expect(read(kindPickerEntries())).toEqual(["Bullet", "Checkbox", "Prompt", "Divider"]);
+    expect(rows.map((r) => r.tone)).toEqual(["default", "default", "default", "default"]);
+    rows[3].onClick();
+    expect(run).toEqual(["kind-line"]);
   });
 });

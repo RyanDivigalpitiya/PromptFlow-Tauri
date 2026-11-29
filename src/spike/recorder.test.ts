@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { keydownRecord, keyTrace, MASKED, menuItemIndex, sigOf } from "./recorder";
+import { editableSelection, KB_SETTLE_KEYS, kbRecord, kbSettleFacts, keydownRecord, keyTrace, MASKED, menuItemIndex, rowOf, selRecord, sigOf, TAP_TARGETS } from "./recorder";
 import { MATRIX } from "./matrix";
 import { dispatchKey, keySig, UNDO_KEY } from "../lib/nativeInput";
 
@@ -90,3 +90,58 @@ describe("menuItemIndex (the Phase 2 check's menu taps, T6)", () => {
 // writeContext (T2) reads `window.event`, which happy-dom does not set: its oracle is checked in
 // WebKit — qa's Q2.29 uses the same expression, and the Phase 2 check's S6 failed on a build
 // whose Copy awaited an IPC before its write.
+
+describe("Phase 12's records (the soft keyboard check)", () => {
+  const payload = { phase: "show" as const, overlap: 400, height: 400, duration: 250, curve: 7, docked: true, local: true, seq: 1 };
+
+  it("a `kb` record is the payload's numbers and flags, soft only when docked and at least 120 tall", () => {
+    expect(Object.keys(kbRecord(payload)).sort()).toEqual(["docked", "duration", "height", "local", "overlap", "phase", "seq", "soft"]);
+    expect(kbRecord(payload).soft).toBe(true);
+    expect(kbRecord({ ...payload, height: 120 }).soft).toBe(true);
+    expect(kbRecord({ ...payload, height: 119 }).soft).toBe(false);
+    expect(kbRecord({ ...payload, docked: false }).soft).toBe(false);
+  });
+
+  it("a `sel` record has exactly its keys — offsets and a direction, never text — and a private field keeps not even the offsets", () => {
+    const r = selRecord("editor", { start: 0, end: 5, backward: true });
+    expect(r).toEqual({ active: "editor", collapsed: false, start: 0, end: 5, backward: true });
+    expect(selRecord("editor", { start: 3, end: 3, backward: true })).toEqual({ active: "editor", collapsed: true, start: 3, end: 3, backward: false });
+    expect(selRecord("private", { start: 0, end: 5, backward: false })).toEqual({ active: "private", collapsed: null, start: null, end: null, backward: null });
+    expect(selRecord("body", null)).toEqual({ active: "body", collapsed: null, start: null, end: null, backward: null });
+  });
+
+  it("reads the selection's direction in a textarea and a contenteditable, and a private field's records carry no text", () => {
+    document.body.innerHTML = '<textarea id="t">hello world</textarea><div data-private><input id="p" value="secret-code"></div>';
+    const t = document.getElementById("t") as HTMLTextAreaElement;
+    t.focus();
+    t.setSelectionRange(2, 7, "backward");
+    expect(editableSelection()).toEqual({ start: 2, end: 7, backward: true });
+    const p = document.getElementById("p") as HTMLInputElement;
+    p.focus();
+    p.setSelectionRange(0, 6);
+    const rec = selRecord("private", editableSelection());
+    expect(JSON.stringify(rec)).not.toContain("secret");
+    expect(rec.start).toBeNull();
+  });
+
+  it("a `kb-settle` record has exactly its keys, in order — rects and ids, never text", () => {
+    document.body.innerHTML = '<div class="outline-scroll"><div class="node-row" data-node-id="n1"><div class="node-editor" contenteditable="true">private words</div></div></div>';
+    const f = kbSettleFacts();
+    expect(Object.keys(f)).toEqual([...KB_SETTLE_KEYS]);
+    expect(JSON.stringify(f)).not.toContain("private words");
+    expect(f.bar).toBeNull();
+    expect(f.selBar).toBeNull();
+    expect(f.cover).toBe(0);
+  });
+
+  it("a pointerdown names the row it landed in, and the tap targets gained Phase 12's, appended after Phase 11's", () => {
+    document.body.innerHTML = '<div class="node-row" data-node-id="row-7"><span class="node-text-wrap"><span id="x">t</span></span></div><div id="y"></div>';
+    expect(rowOf(document.getElementById("x"))).toBe("row-7");
+    expect(rowOf(document.getElementById("y"))).toBeNull();
+    const added = ["[data-kb-action]", "[data-sel-action]", '.topbar-right .bar-btn[aria-label="Undo"]', '.topbar-right .bar-btn[aria-label="Redo"]', ".spk-control-input", ".spk-p4-prevented", ".spk-p4-plain", ".node-row[data-node-id] .node-text-wrap"];
+    const at = TAP_TARGETS.indexOf('.topbar-left .bar-btn[title="Back"]');
+    expect(at).toBeGreaterThan(0);
+    expect(TAP_TARGETS.slice(at + 1)).toEqual(added);
+    expect(TAP_TARGETS.filter((t) => t === ".glyph-slot")).toHaveLength(1);
+  });
+});

@@ -1,0 +1,1 @@
+{"schema": 1, "gating": ["launch", "avoid-frame", "avoid-caret", "toolbar", "undo", "select", "textsel", "return", "probes", "hard"]}

@@ -102,7 +102,12 @@ describe("outside a page (no stamp)", () => {
         caps.nameFieldHistory ||
         caps.touchGestures ||
         caps.fingerMode ||
-        caps.hapticLift,
+        caps.hapticLift ||
+        caps.keyboardAvoidance ||
+        caps.keyboardToolbar ||
+        caps.visibleUndo ||
+        caps.touchSelection ||
+        caps.carrySelection,
     ).toBe(false);
     expect(fingerMode()).toBe(false);
     expect(stampedBy(1)).toBe(false);

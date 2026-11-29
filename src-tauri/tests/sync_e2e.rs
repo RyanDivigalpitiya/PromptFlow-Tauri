@@ -81,6 +81,32 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// The hub's executable from `cargo build --message-format=json`'s output: the LAST
+/// `compiler-artifact` message for the `promptflow-sync` bin target that names an executable
+/// (cargo reports fresh units too, so a build that had nothing to do still says where it is).
+fn hub_executable(cargo_json: &str) -> Option<PathBuf> {
+    cargo_json
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == "promptflow-sync")
+        .filter_map(|m| m["executable"].as_str().map(PathBuf::from))
+        .last()
+}
+
+#[test]
+fn the_hub_binary_is_where_cargo_says_it_built_it() {
+    // A fresh unit and the shape cargo prints; another target's artifact, a non-artifact message
+    // and a line that is not JSON are passed over.
+    let out = concat!(
+        "{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"pf_sync_server\",\"kind\":[\"lib\"]},\"executable\":null,\"fresh\":true}\n",
+        "not json\n",
+        "{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"promptflow-sync\",\"kind\":[\"bin\"]},\"executable\":\"/elsewhere/own-target/debug/promptflow-sync\",\"fresh\":true}\n",
+        "{\"reason\":\"build-finished\",\"success\":true}\n",
+    );
+    assert_eq!(hub_executable(out), Some(PathBuf::from("/elsewhere/own-target/debug/promptflow-sync")));
+    assert_eq!(hub_executable("{\"reason\":\"build-finished\",\"success\":true}\n"), None);
+}
+
 impl HubProcess {
     fn start() -> HubProcess {
         let root = workspace_root();
@@ -90,18 +116,26 @@ impl HubProcess {
         // ONCE per test process: the tests run in parallel, and a `cargo build` that
         // re-links the binary (after a workspace run built it with other features) while
         // another test is spawning it made that spawn fail — a flake, not a hub bug.
-        static BUILT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let built = *BUILT.get_or_init(|| {
-            Command::new(env!("CARGO"))
-                .args(["build", "-p", "pf-sync-server", "--quiet"])
+        // The binary is wherever THAT build put it, as cargo itself reports it (its JSON
+        // `compiler-artifact` message's `executable`): the workspace's `target/` by default, or
+        // the directory a `CARGO_TARGET_DIR` (or `build.target-dir`) names — the review rails run
+        // the suite under their own, and a fixed `target/debug/promptflow-sync` then failed 61 of
+        // the 64 tests (review R27).
+        static BUILT: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
+        let built = BUILT.get_or_init(|| {
+            let out = Command::new(env!("CARGO"))
+                .args(["build", "-p", "pf-sync-server", "--quiet", "--message-format=json"])
                 .current_dir(&root)
-                .status()
-                .expect("could not run cargo to build the hub")
-                .success()
+                .stderr(Stdio::inherit())
+                .output()
+                .map_err(|e| format!("could not run cargo to build the hub: {e}"))?;
+            if !out.status.success() {
+                return Err(format!("the hub failed to build ({})", out.status));
+            }
+            hub_executable(&String::from_utf8_lossy(&out.stdout))
+                .ok_or_else(|| "cargo reported no promptflow-sync executable".to_string())
         });
-        assert!(built, "the hub failed to build");
-
-        let bin = root.join("target/debug/promptflow-sync");
+        let bin = built.clone().unwrap_or_else(|e| panic!("{e}"));
         assert!(bin.exists(), "no hub binary at {}", bin.display());
 
         let dir = tempdir::TempDir::new("pf-sync-e2e").unwrap();

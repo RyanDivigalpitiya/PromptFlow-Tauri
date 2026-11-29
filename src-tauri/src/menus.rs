@@ -46,9 +46,13 @@ fn item(action: impl Into<String>, label: impl Into<String>) -> MenuEntry {
 
 /// The ⋯ menu for a node of `kind`: "Zoom In" unless it is a line; its copy actions (a
 /// prompt's Markdown / Raw, and Subtree when it has children; nothing for a line; "Copy"
-/// otherwise); on a prompt, "Prompt Templates" when there are any; then a separator, if
-/// anything is above, and Delete, last and warning-toned.
-pub fn row_menu(kind: NodeKind, has_children: bool, templates: &[Template]) -> Vec<MenuEntry> {
+/// otherwise); with `select`, "Select" (mobile's touch multi-select, Phase 12.3 — after the
+/// copies, so the first item stays Zoom In); on a prompt, "Prompt Templates" when there are any;
+/// then a separator, if anything is above, and Delete, last and warning-toned.
+///
+/// `select` is the in-app menu's (`commands::row_menu_spec`, mobile: true) and never the Mac's
+/// NSMenu (`popup_row_menu`: false), whose menu is unchanged.
+pub fn row_menu(kind: NodeKind, has_children: bool, templates: &[Template], select: bool) -> Vec<MenuEntry> {
     let mut out = Vec::new();
     if kind != NodeKind::Line {
         out.push(item("zoom", "Zoom In"));
@@ -63,6 +67,9 @@ pub fn row_menu(kind: NodeKind, has_children: bool, templates: &[Template]) -> V
         }
         NodeKind::Line => {}
         _ => out.push(item("copy", "Copy")),
+    }
+    if select {
+        out.push(item("select", "Select"));
     }
     // Prompts only: a template fills the prompt's panel, and the other kinds have no panel.
     // A template on a bullet would silently convert the node, which is not what an item
@@ -131,24 +138,24 @@ mod tests {
     fn only_a_prompt_gets_the_templates_group() {
         let list = vec![tpl("New-Feature-Plan", "New Feature: Plan")];
         assert_eq!(
-            group(&row_menu(NodeKind::PromptDraft, false, &list)),
+            group(&row_menu(NodeKind::PromptDraft, false, &list, false)),
             Some(&vec![item("tpl-New-Feature-Plan", "New Feature: Plan")])
         );
         for kind in [NodeKind::BulletPoint, NodeKind::Checkbox, NodeKind::Line] {
-            assert_eq!(group(&row_menu(kind, false, &list)), None, "{kind:?} must not offer templates");
+            assert_eq!(group(&row_menu(kind, false, &list, false)), None, "{kind:?} must not offer templates");
         }
     }
 
     /// No templates ⇒ no group at all, rather than an empty one to click into.
     #[test]
     fn an_empty_table_produces_no_group() {
-        assert_eq!(group(&row_menu(NodeKind::PromptDraft, false, &[])), None);
+        assert_eq!(group(&row_menu(NodeKind::PromptDraft, false, &[], false)), None);
     }
 
     /// The per-kind map the row-interaction spec records, unchanged by the model.
     #[test]
     fn the_existing_per_kind_items_are_untouched() {
-        let acts = |k, c| actions(&row_menu(k, c, &[]));
+        let acts = |k, c| actions(&row_menu(k, c, &[], false));
         assert_eq!(acts(NodeKind::Line, false), ["delete"]);
         assert_eq!(acts(NodeKind::BulletPoint, false), ["zoom", "copy", "delete"]);
         assert_eq!(acts(NodeKind::Checkbox, true), ["zoom", "copy", "delete"]);
@@ -161,7 +168,7 @@ mod tests {
     #[test]
     fn row_menu_keeps_raw_names() {
         let list = vec![tpl("x", "Discuss & Plan")];
-        assert_eq!(group(&row_menu(NodeKind::PromptDraft, false, &list)), Some(&vec![item("tpl-x", "Discuss & Plan")]));
+        assert_eq!(group(&row_menu(NodeKind::PromptDraft, false, &list, false)), Some(&vec![item("tpl-x", "Discuss & Plan")]));
         assert_eq!(templates_menu(&list)[0], item("edit-x", "Discuss & Plan"));
     }
 
@@ -173,7 +180,7 @@ mod tests {
         for kind in KINDS {
             for has_children in [false, true] {
                 for t in [&list[..], &none[..]] {
-                    let m = row_menu(kind, has_children, t);
+                    let m = row_menu(kind, has_children, t, false);
                     assert_eq!(
                         m.last(),
                         Some(&MenuEntry::Item { action: "delete".into(), label: "Delete".into(), tone: Tone::Warning }),
@@ -190,12 +197,12 @@ mod tests {
     /// New Template… alone. Never two in a row, never one first.
     #[test]
     fn separator_only_when_something_is_above() {
-        assert_eq!(row_menu(NodeKind::Line, false, &[]), [MenuEntry::Item { action: "delete".into(), label: "Delete".into(), tone: Tone::Warning }]);
+        assert_eq!(row_menu(NodeKind::Line, false, &[], false), [MenuEntry::Item { action: "delete".into(), label: "Delete".into(), tone: Tone::Warning }]);
         assert_eq!(templates_menu(&[]), [item("new", "New Template…")]);
         let list = vec![tpl("a", "A")];
         for kind in KINDS {
             for has_children in [false, true] {
-                for m in [row_menu(kind, has_children, &list), row_menu(kind, has_children, &[])] {
+                for m in [row_menu(kind, has_children, &list, false), row_menu(kind, has_children, &[], false)] {
                     let seps: Vec<usize> = m.iter().enumerate().filter(|(_, e)| **e == MenuEntry::Separator).map(|(i, _)| i).collect();
                     let want = if m.len() > 1 { vec![m.len() - 2] } else { vec![] };
                     assert_eq!(seps, want, "{kind:?}: one separator, right before Delete");
@@ -219,7 +226,9 @@ mod tests {
         let mut all = actions(&templates_menu(&list));
         for kind in KINDS {
             for has_children in [false, true] {
-                all.extend(actions(&row_menu(kind, has_children, &list)));
+                for select in [false, true] {
+                    all.extend(actions(&row_menu(kind, has_children, &list, select)));
+                }
             }
         }
         assert!(all.len() > 20);
@@ -230,6 +239,68 @@ mod tests {
             assert_eq!(parts[1], action, "the action survives the desktop's parse");
             assert_eq!(parts[2], "w12");
         }
+    }
+
+    /// The Mac's NSMenu (`popup_row_menu`) never offers Select: touch multi-select is mobile's
+    /// (Phase 12.3), and the Mac's menu stays exactly what it was.
+    #[test]
+    fn the_mac_row_menu_has_no_select() {
+        let list = vec![tpl("a", "A")];
+        for kind in KINDS {
+            for has_children in [false, true] {
+                for t in [&list[..], &[][..]] {
+                    let acts = actions(&row_menu(kind, has_children, t, false));
+                    assert!(!acts.iter().any(|a| a == "select"), "{kind:?}: {acts:?}");
+                }
+            }
+        }
+    }
+
+    /// The in-app menu (mobile's `row_menu_spec`) offers Select DIRECTLY after the last copy item
+    /// — first, before the separator, for a divider, which has none — and Zoom In stays first
+    /// wherever it exists (so a ⋯ opened from the folio's keyboard still focuses Zoom In). Nothing
+    /// else moves: the menu is the Mac's with Select inserted, plus, for a divider, the separator
+    /// that now has something above Delete.
+    #[test]
+    fn the_mobile_row_menu_has_select_after_the_copies() {
+        let list = vec![tpl("a", "A")];
+        let sel = item("select", "Select");
+        for kind in KINDS {
+            for has_children in [false, true] {
+                for t in [&list[..], &[][..]] {
+                    let mac = row_menu(kind, has_children, t, false);
+                    let m = row_menu(kind, has_children, t, true);
+                    assert_eq!(m.iter().filter(|e| **e == sel).count(), 1, "{kind:?}: one Select");
+                    let at = m.iter().position(|e| *e == sel).unwrap();
+                    let copies = mac.iter().filter(|e| matches!(e, MenuEntry::Item { action, .. } if action.starts_with("copy"))).count();
+                    if kind == NodeKind::Line {
+                        assert_eq!(m, [sel.clone(), MenuEntry::Separator, mac[0].clone()], "a divider: Select, then Delete set off");
+                    } else {
+                        assert_eq!(m[0], item("zoom", "Zoom In"), "{kind:?}: Zoom In stays first");
+                        assert_eq!(at, 1 + copies, "{kind:?}: Select right after the copies");
+                        let mut without = m.clone();
+                        without.remove(at);
+                        assert_eq!(without, mac, "{kind:?}: nothing else changes");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Which caller asks for Select, read from the source: the two pins above test the model, and
+    /// the qa stub serves the fixture, so only this sees `commands.rs` pass the wrong flag — the
+    /// in-app menu's `row_menu_spec` (mobile) must pass `true`, the Mac's `popup_row_menu` `false`.
+    #[test]
+    fn only_the_in_app_menu_asks_for_select() {
+        let src = include_str!("commands.rs");
+        // The first `row_menu(` call line after each command's signature.
+        let call = |name: &str| -> &str {
+            let at = src.find(&format!("pub fn {name}(")).or_else(|| src.find(&format!("pub async fn {name}("))).unwrap_or_else(|| panic!("{name} not found"));
+            src[at..].lines().find(|l| l.contains("crate::menus::row_menu(")).unwrap_or_else(|| panic!("{name} calls no row_menu")).trim()
+        };
+        assert!(call("row_menu_spec").contains("crate::menus::row_menu(kind, has_children, &store.templates(), true)"), "{}", call("row_menu_spec"));
+        assert!(call("popup_row_menu").contains("crate::menus::row_menu(kind, has_children, &store.templates(), false)"), "{}", call("popup_row_menu"));
+        assert_eq!(src.matches("crate::menus::row_menu(").count(), 2, "exactly the two callers");
     }
 
     /// The JSON the in-app menus read (`src/lib/types.ts`'s `MenuEntry`), variant by variant.
@@ -254,7 +325,8 @@ mod tests {
     /// `menus_fixture.json` is what `scripts/qa.mjs`'s stub answers `row_menu_spec` and
     /// `templates_menu_spec` with — so every case in it must be exactly what these functions
     /// produce, and it must cover every kind, with and without children, and the template
-    /// sets qa's pages use.
+    /// sets qa's pages use. The fixture is the IN-APP menu's (mobile's `row_menu_spec`), so its
+    /// row cases are `row_menu(…, select: true)` (Phase 12.3).
     #[test]
     fn menus_match_the_qa_fixture() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!("menus_fixture.json")).unwrap();
@@ -273,7 +345,7 @@ mod tests {
             let has_children = case["hasChildren"].as_bool().expect("hasChildren");
             let list = templates(case);
             assert_eq!(
-                serde_json::to_value(row_menu(kind, has_children, &list)).unwrap(),
+                serde_json::to_value(row_menu(kind, has_children, &list, true)).unwrap(),
                 case["entries"],
                 "row menu case {kind:?} children={has_children} templates={}",
                 list.len()

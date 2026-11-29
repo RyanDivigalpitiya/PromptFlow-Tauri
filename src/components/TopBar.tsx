@@ -1,15 +1,20 @@
 import { useMemo, useRef, useSyncExternalStore } from "react";
+import { api } from "../lib/api";
 import { OutlineLayout } from "../lib/layout";
 import { caps } from "../lib/platform";
 import { indicatorView } from "../lib/syncIndicator";
 import { keepCaretOnBarPress } from "../lib/windowChrome";
 import { usePopoverPhase } from "./popover/PopoverTail";
 import { SyncPopover } from "./SyncPopover";
+import { askOpen } from "../state/ask";
 import { dbg, setHideCompleted } from "../state/controller";
 import { keyboardClick, openTemplatesMenu, useMenuOpenFrom } from "../state/menus";
-import { mirror, nodeVersion, subscribeNode } from "../state/mirror";
+import { mirror, nodeVersion, subscribeNode, subscribeUndo, undoVersionNow } from "../state/mirror";
 import { useSettings } from "../state/settings";
+import { openStripForKeyboard, useStripForcedShut } from "../state/keyboard";
 import { useSync } from "../state/sync";
+import { templateEditorOpen } from "../state/templateEditor";
+import { RedoGlyph, UndoGlyph } from "./stripGlyphs";
 import {
   FOCUS_DOCK_SWITCHER,
   type FocusPaneLayout,
@@ -181,6 +186,53 @@ function GearGlyph({ size }: { size: number }) {
   );
 }
 
+/** Visible Undo and Redo (Phase 12.5, D12.8; mobile only, `caps.visibleUndo`): first in the right
+ * group, drawn on the neighbours' 14-unit grid (`UndoGlyph` / `RedoGlyph`, the keyboard toolbar's).
+ * Each is `aria-disabled` — never `disabled`, whose press would blur the row being edited — from the
+ * store's own history (`mirror.undoState()`, re-read at every delta), with a no-op click while
+ * inert. Its MOUSEDOWN is prevented, as the Templates button's is, so a tap keeps the caret and the
+ * soft keyboard. It goes to the store exactly as the iPad menu bar's Edit ▸ Undo does (App's
+ * `onMenuUndoRedo`): refused while a question or the template sheet is up, so it never changes the
+ * outline behind a modal. `data-keeps-selection`: a press on it does not end a touch selection, as
+ * the Mac's ⌘Z keeps one (Phase 12.3). Hidden below 420 CSS px of window width (styles.css), where
+ * the strip has no room; the keyboard toolbar, the menu bar and ⌘Z still undo there. */
+function UndoRedo({ ts }: { ts: number }) {
+  useSyncExternalStore(subscribeUndo, undoVersionNow);
+  const { canUndo, canRedo } = mirror.undoState();
+  const run = (which: "undo" | "redo", inert: boolean) => () => {
+    if (inert || askOpen() || templateEditorOpen()) return;
+    void (which === "undo" ? api.undo() : api.redo()).catch((e) => dbg(`topbar ${which} failed: ${String(e)}`));
+  };
+  return (
+    <>
+      <button
+        className="bar-btn"
+        data-undo=""
+        data-keeps-selection=""
+        aria-disabled={canUndo ? undefined : "true"}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={run("undo", !canUndo)}
+        title="Undo"
+        aria-label="Undo"
+      >
+        <UndoGlyph size={14 * ts} />
+      </button>
+      <button
+        className="bar-btn"
+        data-undo=""
+        data-keeps-selection=""
+        aria-disabled={canRedo ? undefined : "true"}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={run("redo", !canRedo)}
+        title="Redo"
+        aria-label="Redo"
+      >
+        <RedoGlyph size={14 * ts} />
+      </button>
+    </>
+  );
+}
+
 /** The window chrome strip: nav back/forward/home, the drill title, hide-completed.
  * Chrome-less: no background or divider — it reads as part of the content area,
  * with the traffic lights vertically centered on the same line (trafficLightPosition).
@@ -198,6 +250,20 @@ export function TopBar() {
   const hideCompleted = useWindowState((s) => s.hideCompleted);
   const focusPane = useWindowState((s) => s.focusPaneExpanded);
   const focusLayout = useWindowState((s) => s.focusPaneLayout);
+  // Mobile (Phase 12.2, D12.7): while a soft keyboard holds the top strip shut, the focus button
+  // shows the EFFECTIVE state (closed), and a tap on it opens the strip for the rest of that
+  // keyboard session — without toggling `focusPaneExpanded` when the pane was open (with the pane
+  // closed it toggles it, as always, and the strip opens too). Never on the desktop.
+  const stripForced = useStripForcedShut(focusLayout);
+  const paneOpen = focusPane && !stripForced;
+  const onFocusButton = () => {
+    if (stripForced) {
+      openStripForKeyboard();
+      if (!focusPane) s().toggleFocusPane();
+      return;
+    }
+    s().toggleFocusPane();
+  };
   const fontSize = useWindowState((s) => s.fontSize);
   const ts = topbarScale(fontSize);
   const s = useWindowState.getState;
@@ -260,6 +326,7 @@ export function TopBar() {
         {drill && <DrillTitle id={drill} />}
       </div>
       <div className="topbar-right">
+        {caps.visibleUndo && <UndoRedo ts={ts} />}
         {FOCUS_DOCK_SWITCHER ? (
           <>
             {/* The two-button form — show/hide, plus the dock switcher. Hidden in this app
@@ -286,11 +353,11 @@ export function TopBar() {
           </>
         ) : (
           <button
-            className={"bar-btn" + (focusPane ? " active" : "")}
-            onClick={() => s().toggleFocusPane()}
-            title={`${focusPane ? "Hide" : "Show"} focus ${paneWord} (⌥⇧F)`}
+            className={"bar-btn" + (paneOpen ? " active" : "")}
+            onClick={onFocusButton}
+            title={`${paneOpen ? "Hide" : "Show"} focus ${paneWord} (⌥⇧F)`}
             aria-label={`Focus ${paneWord}`}
-            aria-pressed={focusPane}
+            aria-pressed={paneOpen}
           >
             <DockGlyph dock={caps.dockByWidth ? focusLayout : "sidebar"} size={14 * ts} />
           </button>

@@ -5,7 +5,8 @@
 //! iPadOS window controls' measurement (mobile plan 2.4), the main menu's View commands (Phase
 //! 3.1: `view_commands`, whose action target and belt live in `ios_input.rs`) and, in a debug
 //! build only, the Phase 2 check's viewport hook (`spike_viewport`) and Phase 3's action hook
-//! and input-state read (`spike_send_action`, `spike_input_state`), and the haptic tick at a
+//! and input-state read (`spike_send_action`, `spike_input_state`), the Phase 12 check's command
+//! channel (`install_spike_notify`: Darwin notifications, never a key), and the haptic tick at a
 //! finger's lift (Phase 11, `haptic_lift`). The
 //! keychain itself (`ios_keychain.rs`, behind `sync::keychain`) and the pairing pasteboard
 //! stay where Phase 8 reviewed them.
@@ -39,6 +40,9 @@ pub(super) fn setup(app: &mut tauri::App) -> tauri::Result<()> {
     if let Err(e) = handle.run_on_main_thread(move || install_main_menu(for_menu)) {
         eprintln!("could not configure the main menu: {e}");
     }
+    // The Phase 12 check's command channel — a debug build, a store whose spike harness is on.
+    #[cfg(debug_assertions)]
+    install_spike_notify(app);
     Ok(())
 }
 
@@ -641,6 +645,123 @@ fn set_viewport(wk: *mut std::ffi::c_void, width: Option<f64>, height: Option<f6
     }
     view.setFrame(frame);
     Ok([frame.size.width, frame.size.height])
+}
+
+// MARK: - The debug command channel (the Phase 12 check, design-p12 §4.7)
+
+/// The app, for the command channel's emits and `kb-nudge`'s later restore.
+#[cfg(debug_assertions)]
+static NOTIFY_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
+/// The Phase 12 check's commands, as DARWIN notifications — `xcrun simctl spawn <udid> notifyutil
+/// -p com.ryandiv.promptflow-mobile.spike.<cmd>` — because a HID key event (the other harnesses'
+/// F-keys) may switch the simulator into hardware-keyboard mode, the one thing a soft-keyboard
+/// check must never do. ONLY the names `keyboard_model::SPIKE_NOTIFY` lists are observed (each
+/// registered by name, its observer token its index + 1), and each becomes `spike://cmd {cmd}` to
+/// the page's harness — except `keyboard_model::NATIVE_NOTIFY`'s (`kb-nudge`, `kb-bar`,
+/// `kb-bar-off`, `kb-hold`, `kb-release`), which native code runs itself (`ios_keyboard::nudge`
+/// and `ios_keyboard::hold`).
+///
+/// A DEBUG build only — not even compiled into a release — and only for a store whose spike
+/// harness is on (the `spike` setting a `PROMPTFLOW_SPIKE=1` launch writes, as `spike_viewport`
+/// is gated): `platform::tests::the_notify_bridge_is_debug_and_ios_only`.
+#[cfg(debug_assertions)]
+fn install_spike_notify(app: &tauri::App) {
+    use core_foundation_sys::notification_center::{
+        CFNotificationCenterAddObserver, CFNotificationCenterGetDarwinNotifyCenter,
+        CFNotificationSuspensionBehaviorDeliverImmediately,
+    };
+    use core_foundation_sys::string::{kCFStringEncodingUTF8, CFStringCreateWithCString};
+    use tauri::Manager;
+    let harness_on = match app.state::<crate::commands::StoreState>().lock() {
+        Ok(store) => store.get_setting("spike").as_deref() == Some("1"),
+        Err(_) => false,
+    };
+    if !harness_on {
+        return;
+    }
+    let _ = NOTIFY_APP.set(app.handle().clone());
+    // SAFETY: the process's Darwin notify center, valid for its life.
+    let center = unsafe { CFNotificationCenterGetDarwinNotifyCenter() };
+    let mut n = 0;
+    for (i, cmd) in crate::keyboard_model::SPIKE_NOTIFY.iter().enumerate() {
+        let Ok(name) = std::ffi::CString::new(format!("{}{cmd}", crate::keyboard_model::SPIKE_NOTIFY_PREFIX)) else { continue };
+        // SAFETY: a NUL-terminated UTF-8 C string; the CFString is kept for the life of the process.
+        let cf = unsafe { CFStringCreateWithCString(std::ptr::null(), name.as_ptr(), kCFStringEncodingUTF8) };
+        if cf.is_null() {
+            continue;
+        }
+        // SAFETY: the Darwin center ignores the object and the suspension behaviour; the observer
+        // is a token (never dereferenced) naming the command's index, and the callback is a plain
+        // `extern "C" fn` that never unwinds.
+        unsafe {
+            CFNotificationCenterAddObserver(center, (i + 1) as *const std::ffi::c_void, on_spike_notify, cf, std::ptr::null(), CFNotificationSuspensionBehaviorDeliverImmediately);
+        }
+        n += 1;
+    }
+    super::ios_input::trace(&format!("[pf-kb] spike notify: {n} commands"));
+}
+
+/// One Darwin notification: the command its observer token names, on the main thread.
+#[cfg(debug_assertions)]
+extern "C" fn on_spike_notify(
+    _center: core_foundation_sys::notification_center::CFNotificationCenterRef,
+    observer: *mut std::ffi::c_void,
+    _name: core_foundation_sys::string::CFStringRef,
+    _object: *const std::ffi::c_void,
+    _info: core_foundation_sys::dictionary::CFDictionaryRef,
+) {
+    let _ = std::panic::catch_unwind(|| {
+        let Some(cmd) = (observer as usize).checked_sub(1).and_then(|i| crate::keyboard_model::SPIKE_NOTIFY.get(i)) else { return };
+        let Some(app) = NOTIFY_APP.get() else { return };
+        if MainThreadMarker::new().is_some() {
+            run_spike_cmd(app, cmd);
+        } else {
+            let a = app.clone();
+            let _ = app.run_on_main_thread(move || run_spike_cmd(&a, cmd));
+        }
+    });
+}
+
+#[cfg(debug_assertions)]
+fn run_spike_cmd(app: &tauri::AppHandle, cmd: &'static str) {
+    use super::ios_keyboard::Nudge;
+    super::ios_input::trace(&format!("[pf-kb] notify {cmd}"));
+    // Every command but `NATIVE_NOTIFY`'s is the page harness's.
+    if !crate::keyboard_model::NATIVE_NOTIFY.contains(&cmd) {
+        let _ = app.emit("spike://cmd", serde_json::json!({ "cmd": cmd }));
+        return;
+    }
+    let bar = match cmd {
+        "kb-nudge" => return kb_nudge(app),
+        "kb-hold" => return super::ios_keyboard::hold(true),
+        "kb-release" => return super::ios_keyboard::hold(false),
+        "kb-bar" => Nudge::Bar,
+        "kb-bar-off" => Nudge::BarOff,
+        _ => return,
+    };
+    // `kb-bar` / `kb-bar-off` (the check's `hard` group): a docked bar shorter than the soft floor,
+    // posted through UIKit's own center, held until `kb-bar-off` moves it below the screen.
+    if !super::ios_keyboard::nudge(bar) {
+        super::ios_input::trace("[pf-kb] bar refused: no keyboard notification yet");
+    }
+}
+
+/// `kb-nudge`: the keyboard's frame grown by `KB_NUDGE_PT` (its bottom kept), then 400 ms later
+/// put back — two synthetic docked frame CHANGES through UIKit's own center (design-p12 §4.7).
+#[cfg(debug_assertions)]
+fn kb_nudge(app: &tauri::AppHandle) {
+    if !super::ios_keyboard::nudge(super::ios_keyboard::Nudge::Grow) {
+        super::ios_input::trace("[pf-kb] nudge refused: no keyboard notification yet");
+        return;
+    }
+    let a = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let _ = a.run_on_main_thread(|| {
+            let _ = super::ios_keyboard::nudge(super::ios_keyboard::Nudge::Restore);
+        });
+    });
 }
 
 // MARK: - The debug action hook and input-state read (the Phase 3 check, design-p3 §9.2)

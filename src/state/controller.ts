@@ -14,7 +14,9 @@ import { runCollapseAnim, runRowsAnim } from "./collapseAnim";
 import { mirror } from "./mirror";
 import { markCompleting } from "./rowAnim";
 import { useSelection, type SelectionResolved } from "./selection";
+import { beginTouchSelection } from "./touchSelect";
 import { useWindowState, type CaretIntent } from "./windowState";
+import { caps } from "../lib/platform";
 
 /** The outline's gesture semantics — the port of OutlineView's glue between key
  * decisions and store mutations. Module-level functions with stable identities (rows
@@ -297,13 +299,17 @@ export function collapseSelectionToCaret(dir: -1 | 1) {
  * to stop existing, and re-checked against the mirror after it: `nodeOutsideBlock` falls
  * back to a MEMBER when the block runs to the end of the outline, and that member is
  * exactly what just went away. The old path focused nothing at all, which left the caret
- * gone with no key able to bring it back. */
-export async function deleteBlockAndFocus(ids: string[]) {
+ * gone with no key able to bring it back.
+ *
+ * `focus: false` (the touch selection bar's Delete, Phase 12) lands no caret: a focus made after
+ * the await is outside the tap's user interaction, so iOS would show a caret with no keyboard. */
+export async function deleteBlockAndFocus(ids: string[], opts: { focus?: boolean } = {}) {
   const resolved = useSelection.getState().resolved;
   const prev = resolved ? nodeOutsideBlock(resolved, -1) : null;
   const next = resolved ? nodeOutsideBlock(resolved, 1) : null;
   useSelection.getState().clear();
   await api.deleteBlock(ids);
+  if (opts.focus === false) return;
   const s = ws();
   if (prev && mirror.get(prev)) s.focusNode(prev, "main", { type: "end" });
   else if (next && mirror.get(next)) s.focusNode(next, "main", { type: "start" });
@@ -325,8 +331,9 @@ export async function deleteBlockAndFocus(ids: string[]) {
  * what the user is about to type in, and a "selection" of the one surviving node would be
  * a state with nothing left to act on. `newNode` is null when the store found fewer than
  * two mergeable members, in which case nothing happened and the selection must survive
- * intact. */
-export async function mergeSelectionIntoPrompt(ids: string[]) {
+ * intact. `focus: false` (the touch selection bar's Fold) leaves the caret out, as
+ * `deleteBlockAndFocus`'s does. */
+export async function mergeSelectionIntoPrompt(ids: string[], opts: { focus?: boolean } = {}) {
   const out = await api.mergeIntoPrompt(ids);
   const sel = useSelection.getState();
   if (!out.newNode) {
@@ -334,7 +341,75 @@ export async function mergeSelectionIntoPrompt(ids: string[]) {
     return;
   }
   sel.clear();
+  if (opts.focus === false) return;
   ws().focusNode(out.newNode, "main", { type: "end" });
+}
+
+// MARK: Block operations — ONE implementation for the selection keys and the touch selection bar
+
+/* Each is a branch of App.tsx's `handleSelectionKey` moved here verbatim (Phase 12, D12.10), so
+ * the keys and the bar (12.3) run the same code with the same side effects; the key handler keeps
+ * its own preventDefault / stopPropagation / refresh order around each call. Pinned on the desktop
+ * by qa's 22a S1, written and seen green on the code before the move. `ids` is the selection's
+ * member list (`selectionIds()`), a contiguous one-level sibling range. */
+
+/** Tab over a block. The destination is expanded BEFORE the invoke — the same reason as the
+ * single-node Tab (see `indentTargetParent`); `ids[0]` is the block's first node in sibling order,
+ * matching Rust's normalized_block. */
+export function blockIndent(ids: string[]): Promise<void> {
+  const s = ws();
+  const target = indentTargetParent(ids[0], s.hideCompleted);
+  if (target) s.expandMany([target]);
+  return api.indentBlock(ids, s.hideCompleted).then((out) => {
+    s.expandMany(out.expand);
+    useSelection.getState().refresh();
+  });
+}
+
+/** ⇧Tab over a block. */
+export function blockOutdent(ids: string[]): Promise<void> {
+  return api.outdentBlock(ids).then(() => useSelection.getState().refresh());
+}
+
+/** ⌘Enter over a block. Mirrors `toggleCompleted`: under hide-completed the grace is armed BEFORE
+ * the invoke, as ONE hold, so the whole block waits and then leaves in a single animation. */
+export function blockToggleComplete(ids: string[]): Promise<void> {
+  if (ws().hideCompleted) {
+    holdVisible(ids.filter((id) => !mirror.get(id)?.isCompleted));
+  }
+  return api.toggleCompletedBlock(ids).then(() => useSelection.getState().refresh());
+}
+
+/** ⌘B over a block: whole-text bold as a UNIFORM toggle (Store::toggle_bold_block). The
+ * per-character ⌘B lives in RowEditor and needs a caret; nothing is first responder while a
+ * selection is live. */
+export function blockBold(ids: string[]): Promise<void> {
+  return api.toggleBoldBlock(ids).then(() => useSelection.getState().refresh());
+}
+
+/** The members a ⌘3 FOLDS, or null when the block converts instead. ⌘3 over two-or-more
+ * NON-prompt nodes folds them into a single prompt — the whole tinted block, members and their
+ * subtrees alike, becomes its INDENTED "- " list and every folded node is deleted
+ * (Store::merge_into_prompt) — rather than converting each into a prompt of its own. A prompt
+ * already inside the range means the user is converting a mixed selection instead, so that falls
+ * through to the per-node form. Dividers are inert to ⌘1/2/3, so they neither count toward the two
+ * nor block it. The prompt test is MEMBER-level, like the count: a draft nested somewhere inside a
+ * member's subtree is content being collected, not a sign the user meant to convert. */
+export function blockFoldable(ids: string[]): string[] | null {
+  const foldable = ids.filter((id) => {
+    const k = mirror.get(id)?.kind;
+    return k !== undefined && k !== "line";
+  });
+  return foldable.length > 1 && foldable.every((id) => mirror.get(id)?.kind !== "promptDraft") ? foldable : null;
+}
+
+/** ⌘3's fold over a block (`blockFoldable`), with `mergeSelectionIntoPrompt`'s focus option. false
+ * = not foldable, and nothing ran: the key falls through to `setKindBlock`. */
+export function blockFold(ids: string[], opts: { focus?: boolean } = {}): boolean {
+  const foldable = blockFoldable(ids);
+  if (!foldable) return false;
+  void mergeSelectionIntoPrompt(foldable, opts);
+  return true;
 }
 
 /** The row-menu action prefix for a Prompt Templates entry; the rest is the template id.
@@ -391,6 +466,11 @@ export async function performRowMenuAction(action: string, nodeId: string) {
       break;
     case "delete":
       await confirmDelete(nodeId);
+      break;
+    case "select":
+      // Touch multi-select (Phase 12.3): the in-app menu's Select — mobile's only (the Mac's NSMenu
+      // has none). Synchronous, inside the item's tap: its blur drops the soft keyboard.
+      if (caps.touchSelection) beginTouchSelection(nodeId);
       break;
   }
 }

@@ -109,6 +109,30 @@ export const caps: Readonly<{
   /** A finger's lift (the glyph's, a focus pane handle's) asks native code for a haptic tick
    * (`haptic_lift`, an iOS command; Phase 11, D11.14) — a page cannot vibrate. */
   hapticLift: boolean;
+  /** The soft keyboard (Phase 12.2, D12.1): native code ends the web view at a docked soft
+   * keyboard's top and says so on `input://keyboard` (`state/keyboard.ts`), and the page keeps the
+   * caret line in view, closes the focus pane's top strip while it is up and clears a hardware
+   * keyboard's docked bar (`--pf-kb-cover`). */
+  keyboardAvoidance: boolean;
+  /** The toolbar above the soft keyboard (Phase 12.1, `KeyboardBar.tsx`): shown only above a docked
+   * soft keyboard of this app's while a field is focused, its buttons the desktop's keys dispatched
+   * at that field (`TOOLBAR_KEYS`, `via: "toolbar"`), with Undo / Redo and the one Dismiss. */
+  keyboardToolbar: boolean;
+  /** Undo and Redo in the TopBar (Phase 12.5, D12.8): two drawn buttons first in its right group,
+   * `aria-disabled` from the store's history, refused behind a question or the template sheet as
+   * the iPad menu bar's Undo is, and hidden below 420 CSS px of window width. */
+  visibleUndo: boolean;
+  /** Touch multi-select (Phase 12.3, D12.9): the row menu's "Select" enters a mode
+   * (`state/touchSelect.ts`) in which a finger tap on a row extends the selection (the touch arena's
+   * `extend`, consumed), the selection bar acts on the block (`SelectionBar.tsx`), iPadOS's phantom
+   * press and the bar's own presses never end it, and the TopBar's Undo keeps it. */
+  touchSelection: boolean;
+  /** A live text selection survives the editor's adoption of a change it did not make (Phase 12.4,
+   * D12.11): a peer's edit or the store's undo / redo is adopted AT ONCE, as everywhere, and the
+   * focused editor's NON-collapsed selection is mapped through it (`bold.ts:mapOffsetThroughEdit`,
+   * the runs' one diff) and restored in its own direction, where the desktop collapses it to a
+   * caret at its old start. */
+  carrySelection: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -134,6 +158,11 @@ export const caps: Readonly<{
   touchGestures: mobile,
   fingerMode: mobile,
   hapticLift: mobile,
+  keyboardAvoidance: mobile,
+  keyboardToolbar: mobile,
+  visibleUndo: mobile,
+  touchSelection: mobile,
+  carrySelection: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

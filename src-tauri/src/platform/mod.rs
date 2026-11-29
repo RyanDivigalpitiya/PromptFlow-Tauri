@@ -22,6 +22,9 @@
 //!   what iPadOS will not hand the page as a key into ONE `input://key` (`native_keys`); the
 //!   shortcuts bar hidden (Phase 3.4: the input assistant item moved onto a runtime subclass whose
 //!   group setters store nothing); and the debug build's read-back of every install.
+//! - `ios_keyboard.rs` (Phase 12.2): the soft keyboard — UIKit's keyboard notifications observed
+//!   before the builder exists, the keyboard's frame judged on the screen (`keyboard_model`, pure and
+//!   Mac-tested), and ONE `input://keyboard` event to the page per notification.
 //!
 //! Policy rules written as `cfg!` (commands::sync_get_config's can_seed / can_pair /
 //! can_copy_pairing, store.rs's seed refusals, sync.rs's timeouts and model label,
@@ -40,21 +43,27 @@ pub use desktop::{nsmenu_plan, render_nsmenu, spawn_window};
 pub(crate) mod ios;
 #[cfg(target_os = "ios")]
 mod ios_input;
+#[cfg(target_os = "ios")]
+mod ios_keyboard;
 #[cfg(mobile)]
 mod mobile;
 
 /// Before `tauri::Builder` exists. macOS: the text-substitution defaults — the builder
 /// creates the config windows (and their WKWebViews) before `.setup()` runs, and WebKit
 /// latches its TextChecker state once, in the WebProcessPool constructor, so registering
-/// any later is a no-op.
+/// any later is a no-op. iOS: the keyboard observers (Phase 12.2, `ios_keyboard::observe`) — before
+/// the builder creates the WKWebView, and so before WebKit registers its own, on the posting thread.
 pub fn before_builder() {
     #[cfg(target_os = "macos")]
     crate::macos_defaults::register_text_substitution_defaults();
+    #[cfg(target_os = "ios")]
+    ios_keyboard::observe();
 }
 
 /// The platform's plugins and page hooks. Mobile: the `pf-platform` stamp. iOS: the
-/// WKWebView made first responder once the page has loaded, and the native input installed on
-/// it (Phase 3.1, `ios_input::install_on_webview`).
+/// WKWebView made first responder once the page has loaded, the native input installed on
+/// it (Phase 3.1, `ios_input::install_on_webview`), and the keyboard observer handed it (Phase
+/// 12.2, `ios_keyboard::attach`).
 pub fn builder<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
     #[cfg(mobile)]
     let b = b.plugin(mobile::plugin());
@@ -63,6 +72,7 @@ pub fn builder<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
         if payload.event() == tauri::webview::PageLoadEvent::Finished {
             ios::keyboard_focus(webview);
             ios_input::install_on_webview(webview);
+            ios_keyboard::attach(webview);
         }
     });
     b
@@ -123,12 +133,19 @@ pub(crate) fn chrome_left(adapted_h_left: f64, safe_left: f64, adapted_v_top: f6
 }
 
 /// The app's run events. macOS: a pairing code still on the pasteboard comes off it at
-/// quit, if untouched (attack-security m6) — the 120 s timer dies with the process.
+/// quit, if untouched (attack-security m6) — the 120 s timer dies with the process. iOS: the
+/// window's container has new bounds (tao's `Resized`, sent from its `layoutSubviews`), so the
+/// soft keyboard's resize is judged again from its last notification (review R3,
+/// `ios_keyboard::rejudge`; a MOVE, which changes no bounds, is the scene observer's).
 pub fn on_run_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, ev: &tauri::RunEvent) {
     let _ = app;
     #[cfg(target_os = "macos")]
     if let tauri::RunEvent::Exit = ev {
         crate::pasteboard::clear_on_exit();
+    }
+    #[cfg(target_os = "ios")]
+    if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Resized(_), .. } = ev {
+        ios_keyboard::window_resized(app);
     }
     #[cfg(not(target_os = "macos"))]
     let _ = ev;
@@ -886,5 +903,278 @@ mod tests {
         assert_eq!(m, ["core:default"]);
         assert!(!m.iter().any(|p| p.contains("start-dragging") || p.starts_with("opener") || p.starts_with("dialog")));
         assert_ne!(desktop["identifier"], mobile["identifier"], "two capabilities, two names");
+    }
+
+    /// Phase 12.2 (design-p12 §4.1): the keyboard observers are registered BEFORE the builder
+    /// creates the config window's WKWebView — `before_builder`'s code calls
+    /// `ios_keyboard::observe()` under `#[cfg(target_os = "ios")]`, and `lib.rs` calls
+    /// `platform::before_builder()` before `tauri::Builder::default()` — so ours run before
+    /// WebKit's own handlers of the same notification.
+    #[test]
+    fn the_keyboard_observer_is_registered_before_the_builder() {
+        let module = include_str!("mod.rs");
+        let code = code_only(&module[..module.find(concat!("#[cfg(test)]\nmod ", "tests")).expect("mod.rs has its tests")]);
+        let body = fn_body(&code, concat!("pub fn before_", "builder("));
+        let call = concat!("ios_keyboard::", "observe();");
+        let at = body.find(call).expect("before_builder calls ios_keyboard::observe()");
+        assert!(body[..at].trim_end().ends_with(concat!("#[cfg(target_os = \"", "ios\")]")), "under #[cfg(target_os = \"ios\")]: {body}");
+        assert_eq!(code.matches(call).count(), 1, "observed once, from before_builder");
+        let lib = code_only(include_str!("../lib.rs"));
+        let run = fn_body(&lib, concat!("pub fn ", "run("));
+        let before = run.find(concat!("platform::before_", "builder();")).expect("run calls platform::before_builder()");
+        let builder = run.find(concat!("tauri::Builder::", "default()")).expect("run builds tauri::Builder::default()");
+        assert!(before < builder, "before_builder runs before tauri::Builder::default()");
+        // And the web view is handed over at each page load, beside the first-responder hook.
+        let hooks = fn_body(&code, concat!("pub fn ", "builder<"));
+        assert!(hooks.contains(concat!("ios_keyboard::", "attach(webview);")), "on_page_load(Finished) attaches the web view");
+    }
+
+    /// A STYLE pin (review R15): the observer's queue is `None`, the documented form for "run
+    /// synchronously on the posting thread". It is not what puts our handler ahead of WebKit's: a
+    /// block on the main queue posted on the main thread runs inline too, and a mutant registered
+    /// on the main queue passed every step of the Phase 12 check's avoid-frame (M12.1 is an
+    /// equivalent mutant). The order comes from registering before WebKit does —
+    /// `the_keyboard_observer_is_registered_before_the_builder` is the behavioural pin.
+    #[test]
+    fn the_keyboard_observer_runs_on_the_posting_thread() {
+        let kb = code_only(include_str!("ios_keyboard.rs"));
+        let body = fn_body(&kb, concat!("pub(super) fn ", "observe("));
+        let call = concat!("addObserverForName_object_", "queue_usingBlock(");
+        assert_eq!(kb.matches(call).count(), 1, "one registration site");
+        let args = &body[body.find(call).expect("observe registers the observers") + call.len()..];
+        // The call's own arguments: up to the statement's end, less its closing parenthesis.
+        let args = args[..args.find(';').unwrap()].trim_end().trim_end_matches(')').trim_end();
+        let parts: Vec<&str> = args.split(',').map(str::trim).collect();
+        assert_eq!(parts.len(), 4, "name, object, queue, block: {args}");
+        assert_eq!(parts[2], "None", "the queue is None (the posting thread): {args}");
+        assert!(!kb.contains(concat!("NSOperationQueue::", "mainQueue")), "no main queue anywhere in the keyboard observer");
+        for name in [concat!("UIKeyboardWillChangeFrame", "Notification"), concat!("UIKeyboardWillHide", "Notification")] {
+            assert!(body.contains(name), "observe observes {name}");
+        }
+    }
+
+    /// `ios_keyboard.rs` is a seam file, so Phase 3's availability pin (every iOS 26 needle, over
+    /// every seam file) and the no-delta / one-undo-path pins read it.
+    #[test]
+    fn ios_keyboard_holds_no_ios_26_call() {
+        assert!(seam_files().iter().any(|(n, _)| n == "platform/ios_keyboard.rs"), "the scan sees the keyboard observer");
+        let module = include_str!("mod.rs");
+        assert!(module.contains(concat!("#[cfg(target_os = \"ios\")]\nmod ", "ios_keyboard;")), "ios_keyboard is compiled for iOS only");
+    }
+
+    /// The Phase 12 check's command channel (design-p12 §4.7) never ships: compiled into a DEBUG
+    /// build only, installed only for a store whose spike harness is on, observing ONLY the names
+    /// `keyboard_model::SPIKE_NOTIFY` lists (its callback dispatches by index into that list, so a
+    /// name it does not list reaches nothing — M12.29), and `kb-nudge`'s poster is debug-only too.
+    #[test]
+    fn the_notify_bridge_is_debug_and_ios_only() {
+        let ios = code_only(include_str!("ios.rs"));
+        let debug_only = |sig: &str| {
+            let def = ios.find(sig).unwrap_or_else(|| panic!("ios.rs defines {sig}"));
+            let attrs: Vec<&str> = ios[..def].lines().rev().map(str::trim).skip_while(|l| l.is_empty()).take_while(|l| l.starts_with("#[")).collect();
+            assert!(attrs.contains(&concat!("#[cfg(debug_", "assertions)]")), "{sig} is compiled into a debug build only: {attrs:?}");
+        };
+        for sig in [
+            concat!("fn install_spike_", "notify("),
+            concat!("extern \"C\" fn on_spike_", "notify("),
+            concat!("fn run_spike_", "cmd("),
+            concat!("fn kb_", "nudge("),
+            concat!("static NOTIFY_", "APP:"),
+        ] {
+            debug_only(sig);
+        }
+        let setup = fn_body(&ios, concat!("pub(super) fn ", "setup("));
+        let call = concat!("install_spike_", "notify(app);");
+        let at = setup.find(call).expect("ios::setup installs the command channel");
+        assert!(setup[..at].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "and only in a debug build");
+        let install = fn_body(&ios, concat!("fn install_spike_", "notify("));
+        assert!(install.contains(concat!("get_setting(\"", "spike\")")), "it refuses a store whose spike harness is off");
+        assert!(install.contains(concat!("keyboard_model::SPIKE_", "NOTIFY.iter().enumerate()")), "it registers exactly SPIKE_NOTIFY's names");
+        assert!(install.contains(concat!("keyboard_model::SPIKE_NOTIFY_", "PREFIX")), "each under the fixed prefix");
+        assert_eq!(ios.matches(concat!("CFNotificationCenter", "AddObserver(")).count(), 1, "one registration site");
+        assert!(!install.contains(concat!("std::ptr::null(), on_spike_", "notify")), "never a NULL name (every notification)");
+        let cb = fn_body(&ios, concat!("extern \"C\" fn on_spike_", "notify("));
+        assert!(cb.contains(concat!("keyboard_model::SPIKE_", "NOTIFY.get(i)")), "the callback runs only a listed command");
+        let kb = code_only(include_str!("ios_keyboard.rs"));
+        let def = kb.find(concat!("pub(super) fn ", "nudge(")).expect("ios_keyboard.rs defines nudge");
+        assert!(kb[..def].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "kb-nudge's poster is debug-only");
+        // `kb-hold`: the resize held off only in a debug build — its flag, its setter, and the
+        // handler's read of it (a release build's `held` is a constant false).
+        let def = kb.find(concat!("pub(super) fn ", "hold(")).expect("ios_keyboard.rs defines hold");
+        assert!(kb[..def].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "kb-hold's setter is debug-only");
+        let flag = kb.find(concat!("static ", "HOLD:")).expect("the HOLD flag");
+        assert!(kb[..flag].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "the HOLD flag is debug-only");
+        let handler = fn_body(&kb, concat!("fn judge_and_", "apply("));
+        assert!(handler.contains(concat!("#[cfg(not(debug_", "assertions))]\n    let held = false;")), "a release build never holds the resize: {handler}");
+        // Review R4: the hold and its release each judge the last notification again at once, so
+        // a release with the keyboard up puts the frame back there and then.
+        let hold = fn_body(&kb, concat!("pub(super) fn ", "hold("));
+        assert!(hold.contains(concat!("rejudge(if on { \"hold\" } else { \"", "release\" });")), "kb-hold and kb-release judge the keyboard again: {hold}");
+        assert_eq!(kb.matches(concat!("postNotificationName_", "object_userInfo(")).count(), 1, "one synthetic post, in nudge");
+    }
+
+    /// Review R9: the page's emit is held in `keyboard_model::EmitSlot` (which takes a poisoned lock
+    /// back; its own test panics inside an emit), never a bare `Mutex` whose poisoning would
+    /// silence the page for the rest of the process: the keyboard observer locks nothing itself.
+    #[test]
+    fn the_keyboard_emit_survives_a_panic_inside_it() {
+        let kb = code_only(include_str!("ios_keyboard.rs"));
+        assert!(kb.contains(concat!("static EMIT: EmitSlot<KeyboardPayload> = ", "EmitSlot::new();")), "the emit is an EmitSlot");
+        assert!(!kb.contains(concat!(".lo", "ck()")) && !kb.contains(concat!("Mut", "ex")), "no lock of its own in the keyboard observer");
+        let attach = fn_body(&kb, concat!("pub(super) fn ", "attach<"));
+        assert!(attach.contains(concat!("EMIT.", "set(")), "a page load hands over its emit");
+        assert_eq!(kb.matches(concat!("EMIT.", "emit(")).count(), 1, "one emit site");
+    }
+
+    /// Review R3: the soft keyboard's resize is judged again when the WINDOW changes under a
+    /// keyboard that is already up — from tao's `Resized` on iOS (`on_run_event`, under
+    /// `#[cfg(target_os = "ios")]`) and from a KVO observer on the window scene's `effectiveGeometry`
+    /// for a move, which changes no bounds — from the last notification, which a RELEASE build keeps
+    /// too. Both reach the one place the frame is set (`judge_and_apply`), which animates only for a
+    /// notification, emits a re-judgment only when an answer the page was sent changed, and leaves a
+    /// changed screen (a rotation) to UIKit's own notification. The model half — the cases, the
+    /// idempotence, the screen test — is `keyboard_model`'s `a_window_resized_or_moved_…` test.
+    #[test]
+    fn the_keyboard_is_judged_again_when_the_window_changes() {
+        let module = include_str!("mod.rs");
+        let code = code_only(&module[..module.find(concat!("#[cfg(test)]\nmod ", "tests")).expect("mod.rs has its tests")]);
+        let run = fn_body(&code, concat!("pub fn on_run_", "event<"));
+        let arm = concat!("if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::", "Resized(_), .. } = ev {");
+        let at = run.find(arm).expect("on_run_event takes the window's Resized");
+        assert!(run[..at].trim_end().ends_with(concat!("#[cfg(target_os = \"", "ios\")]")), "under #[cfg(target_os = \"ios\")]: {run}");
+        assert!(run[at..].trim_start_matches(arm).trim_start().starts_with(concat!("ios_keyboard::window_", "resized(app);")), "the Resized arm judges the keyboard again: {run}");
+        let kb = code_only(include_str!("ios_keyboard.rs"));
+        let resized = fn_body(&kb, concat!("pub(super) fn window_", "resized<"));
+        assert!(resized.contains(concat!("rejudge(\"", "resize\")")), "window_resized rejudges: {resized}");
+        // The move: a KVO observer on the scene's effectiveGeometry, registered from attach, whose
+        // callback rejudges.
+        let observe = kb.find(concat!("#[unsafe(method(observeValueForKeyPath:ofObject:", "change:context:))]")).expect("the scene observer's KVO callback");
+        let callback = fn_body(&kb[observe..], concat!("fn observe_", "value("));
+        assert!(callback.contains(concat!("rejudge(\"", "geometry\")")), "the KVO callback rejudges: {callback}");
+        let scene = fn_body(&kb, concat!("fn observe_", "scene("));
+        assert!(scene.contains(concat!(".windowScene", "()")) && scene.contains(concat!("\"effective", "Geometry\"")), "observed on the window's scene, its effectiveGeometry: {scene}");
+        assert!(scene.contains(concat!("addObserver_forKeyPath_options_", "context(")), "by KVO: {scene}");
+        assert!(fn_body(&kb, concat!("pub(super) fn ", "attach<")).contains(concat!("observe_", "scene(web, mtm);")), "attach registers it");
+        // The last notification, kept in a release build too (no cfg on it), set for a notification.
+        let last = kb.find(concat!("static LAST: Cell<", "Option<Last>>")).expect("the last judged notification");
+        let lines: Vec<&str> = kb[..last].lines().rev().map(str::trim).skip_while(|l| l.is_empty()).take_while(|l| l.starts_with("#[")).collect();
+        assert!(lines.is_empty(), "LAST is kept in a release build too: {lines:?}");
+        let rejudge = fn_body(&kb, concat!("pub(super) fn ", "rejudge("));
+        assert!(rejudge.contains(concat!("judge_and_apply(&web, last, ", "Some(why), mtm);")), "rejudge goes through the one place: {rejudge}");
+        let apply = fn_body(&kb, concat!("fn judge_and_", "apply("));
+        assert!(apply.contains(concat!("LAST.with(|l| l.", "set(Some(last)));")), "a notification is kept to be judged again");
+        assert!(apply.contains(concat!("if !keyboard_model::same_", "screen(last.screen, screen_r) {")), "a re-judgment only on the same screen");
+        assert!(apply.contains(concat!("if why.is_", "none() {\n            let curve")), "only a notification animates the frame");
+        assert!(apply.contains(concat!("set_frame.", "call(());")), "a re-judgment sets it at once");
+        assert!(apply.contains(concat!("let emitted = why.is_none() || keyboard_model::", "differs(SENT.with(|c| c.get()), j);")), "a re-judgment emits only on a change");
+        let on = fn_body(&kb, concat!("fn on_", "keyboard("));
+        assert!(on.contains(concat!("judge_and_apply(&web, last, ", "None, mtm);")), "a notification goes through the one place");
+    }
+
+    /// Phase 12.2 (design-p12 §4.1 step 3): while the debug viewport hook (the spike harness's F8,
+    /// Phase 2's check) has taken the web view's flexible height away, IT owns the frame — so the
+    /// keyboard handler reads the mask, and stands down, BEFORE the one place it sets the frame.
+    /// Review R7: the stand-down is compiled into a DEBUG build only (a release build has no hook,
+    /// and must never lose the resize and the page's event to a mask), and asks
+    /// `keyboard_model::viewport_hook_owns_frame`, whose test holds the flags that matter — never an
+    /// exact comparison with wry's mask, which an extra flag would have failed.
+    #[test]
+    fn the_keyboard_resize_stands_down_under_the_viewport_hook() {
+        let kb = code_only(include_str!("ios_keyboard.rs"));
+        let set = concat!(".set", "Frame(");
+        assert_eq!(kb.matches(set).count(), 1, "one frame change, in the keyboard handler");
+        let body = fn_body(&kb, concat!("fn judge_and_", "apply("));
+        let ask = concat!("if keyboard_model::viewport_hook_owns_", "frame(web.autoresizingMask().0) {");
+        let mask = body.find(ask).expect("the handler asks viewport_hook_owns_frame of the web view's mask");
+        assert!(body[..mask].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "the stand-down is debug-only: {body}");
+        assert_eq!(kb.matches(concat!("autoresizing", "Mask()")).count(), 1, "the mask is read once, there");
+        assert!(!kb.contains(concat!("!= (UIViewAutoresizing::", "FlexibleWidth")), "no exact comparison with wry's mask");
+        let at = body.find(set).expect("the handler sets the web view's frame");
+        assert!(mask < at, "the mask is read before the frame is set");
+        let stand_down = &body[mask..at];
+        assert!(stand_down.contains(concat!("stand down: viewport ", "hook")) && stand_down.contains("return;"), "the stand-down returns before the frame change: {stand_down}");
+    }
+
+    /// Phase 12.2 (design-p12 D12.1, parity attack M4): ONLY a soft keyboard resizes the web view —
+    /// the handler's `web_height` takes `keyboard_model::judge`'s soft answer, and a docked 46 pt bar
+    /// (a hardware keyboard's) gives the full container, so a focus and a blur with the folio
+    /// attached never resize the page.
+    ///
+    /// Review R14 (M12.42's docked half, at the HANDLER): every answer the resize and the payload
+    /// take comes from ONE `keyboard_model::judge(kb, container_s, screen_r, hiding)` call — the
+    /// screen third, so docked and soft are judged on it (`judge`'s window-above test pins the rule)
+    /// — and the payload's `docked`, `overlap` and `height` are that call's, never an answer worked
+    /// out beside it (`is_docked(kb, container_s)` passed every suite before this pin).
+    #[test]
+    fn only_a_soft_keyboard_resizes_the_web_view() {
+        use crate::keyboard_model::{is_docked, is_soft, overlap, web_height, Rect};
+        let kb = code_only(include_str!("ios_keyboard.rs"));
+        let body = fn_body(&kb, concat!("fn judge_and_", "apply("));
+        let judge = concat!("keyboard_model::", "judge(");
+        assert_eq!(kb.matches(judge).count(), 1, "one judge call in the keyboard observer");
+        assert!(body.contains(concat!("let j = keyboard_model::", "judge(kb, container_s, screen_r, hiding);")), "the handler's answers are judge's, the container second, the SCREEN third, and whether it is a WillHide: {body}");
+        // Review R5: the phase is the judged height's alone, so a WillHide is a hide exactly when
+        // judge says nothing is left on the screen (native code and the page agree on it).
+        assert!(body.contains(concat!("let phase = keyboard_model::", "phase(prev, j.height);")), "the phase from judge's height: {body}");
+        assert!(body.contains(concat!("LAST_HEIGHT.with(|c| c.", "replace(j.height))")), "the last height is judge's too: {body}");
+        for direct in [concat!("keyboard_model::is_", "docked("), concat!("keyboard_model::is_", "soft("), concat!("keyboard_model::", "overlap("), concat!("keyboard_model::on_", "screen(")] {
+            assert!(!body.contains(direct), "the handler takes no answer beside judge's: {direct}");
+        }
+        let lit = concat!("KeyboardPayload ", "{");
+        let at = body.find(lit).expect("the handler builds the payload");
+        let payload = &body[at..at + body[at..].find('}').unwrap()];
+        for field in [concat!("overlap: ", "j.overlap"), concat!("height: ", "j.height"), concat!("docked: ", "j.docked")] {
+            assert!(payload.contains(field), "the payload's {field}: {payload}");
+        }
+        let call = concat!("keyboard_model::web_", "height(");
+        assert_eq!(body.matches(call).count(), 1, "one web_height call");
+        let args = &body[body.find(call).unwrap() + call.len()..];
+        let args = &args[..args.find(';').unwrap()];
+        assert!(args.trim_end().trim_end_matches(')').trim_end().ends_with(", j.overlap, j.soft && !held"), "web_height takes judge's overlap and soft answer (and the debug harness's hold, false in a release build): {args}");
+        let screen = Rect { x: 0.0, y: 0.0, w: 1032.0, h: 1376.0 };
+        let bar = Rect { x: 0.0, y: 1330.0, w: 1032.0, h: 46.0 };
+        assert!(is_docked(bar, screen) && !is_soft(bar, screen));
+        assert_eq!(web_height(screen.h, 0.0, overlap(bar, screen, screen), is_soft(bar, screen)), screen.h, "a 46 pt bar: the full container");
+    }
+
+    /// Phase 12.2 (design-p12 D12.1, platform attack B1): the web view's ROOT scroll view is locked
+    /// at every page load — `attach` (iOS only) sets `scrollEnabled = NO` — and nothing in the crate
+    /// ever turns it back on, so WebKit's UI-side reveal and the root pan never move the page.
+    #[test]
+    fn the_root_scroll_view_never_scrolls_on_ios() {
+        let kb = code_only(include_str!("ios_keyboard.rs"));
+        let attach = fn_body(&kb, concat!("pub(super) fn ", "attach<"));
+        assert!(attach.contains(concat!("root.setScroll", "Enabled(false);")), "attach locks the root scroll view: {attach}");
+        assert!(attach.contains(concat!("msg_send![&**web, ", "scrollView]")), "the WKWebView's own root scroll view");
+        let module = include_str!("mod.rs");
+        assert!(module.contains(concat!("#[cfg(target_os = \"ios\")]\nmod ", "ios_keyboard;")), "under #[cfg(target_os = \"ios\")]");
+        let on = concat!("setScroll", "Enabled(true)");
+        let hits: Vec<String> = crate_sources().into_iter().filter(|(_, t)| code_only(t).replace(' ', "").contains(on)).map(|(n, _)| n).collect();
+        assert!(hits.is_empty(), "nothing turns a scroll view's scrolling back on: {hits:?}");
+        let any = concat!("setScroll", "Enabled(");
+        let sites: usize = crate_sources().iter().map(|(_, t)| code_only(t).matches(any).count()).sum();
+        assert_eq!(sites, 1, "one setScrollEnabled call in the crate, the lock");
+    }
+
+    /// The iOS window has no WebKit form-assistant bar (design-p12 D12.3, Phase 12.1): the ‹ › Done
+    /// bar an iPhone shows above the keyboard for a focused field is switched off with tauri's own
+    /// config knob (`WindowConfig::disable_input_accessory_view`, which tauri-runtime turns into an
+    /// `inputAccessoryView` builder answering none, wry's `WryWebView` reading it), never a
+    /// `class_addMethod` of `inputAccessoryView`; the page's keyboard toolbar is the bar instead, its
+    /// Dismiss the iPhone's one way down. The desktop's config carries no such key.
+    #[test]
+    fn the_ios_window_disables_the_input_accessory_view() {
+        let ios: serde_json::Value = serde_json::from_str(include_str!("../../tauri.ios.conf.json")).unwrap();
+        assert_eq!(ios["app"]["windows"][0]["disableInputAccessoryView"], serde_json::Value::Bool(true), "tauri.ios.conf.json's window");
+        assert_eq!(ios["app"]["windows"].as_array().map(|w| w.len()), Some(1), "one iOS window");
+        let desk = include_str!("../../tauri.conf.json");
+        let desk_json: serde_json::Value = serde_json::from_str(desk).unwrap();
+        assert!(desk_json.is_object());
+        for spelling in ["disableInputAccessoryView", "disable-input-accessory-view", "disable_input_accessory_view"] {
+            assert!(!desk.contains(spelling), "the desktop's tauri.conf.json has no {spelling}");
+        }
+        let any = concat!("inputAccessory", "View");
+        let hits: Vec<String> = crate_sources().into_iter().filter(|(_, t)| code_only(t).contains(any)).map(|(n, _)| n).collect();
+        assert!(hits.is_empty(), "no Rust source swizzles or sets the accessory view: {hits:?}");
     }
 }

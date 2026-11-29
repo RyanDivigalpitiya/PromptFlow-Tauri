@@ -33,6 +33,14 @@
 // SIGINT lift it too; `fmove` / `fup` without an earlier `fdown` in the same run exit 2; a finger
 // still down when the steps end is lifted. Key steps interleave, so a check reads the page
 // mid-gesture: `fdown:… sleep:700 f10 sleep:400 fmove:… f10 sleep:400 fup`.
+// Phase 12 (the soft keyboard): `hwkb:off` / `hwkb:on` sets the simulated device's HARDWARE-keyboard
+// mode from the host — CoreSimulator's `-[SimDevice setHardwareKeyboardEnabled:keyboardType:error:]`,
+// with the keyboard type Simulator.app's own `toggleHardwareKeyboard:` passes
+// (`IndigoHIDGetKeyboardType()`, read from that method's disassembly in Xcode 26.6) — so a finger's
+// focus raises the SOFT keyboard (off) or none (on); it prints what it set and exits 1 if
+// CoreSimulator refused. A key step (any combination, `text:`, `keydown:`) is a HID key event, which
+// may put the device back into hardware-keyboard mode: a soft-keyboard check sends none.
+// `dtap:x,y` is a double tap (screen ratios): two taps whose downs are 120 ms apart.
 //
 // How: the simulator's own HID path, the one Simulator.app uses for a connected Mac
 // keyboard — CoreSimulator finds the device, SimulatorKit's SimDeviceLegacyHIDClient
@@ -404,9 +412,45 @@ func press(_ mods: [UInt32], _ key: UInt32) {
   usleep(tap)
 }
 
+// MARK: the hardware-keyboard mode (Phase 12)
+
+/// `-[SimDevice setHardwareKeyboardEnabled:keyboardType:error:]` (type `B32@0:8B16C20^@24`) with
+/// the keyboard type `IndigoHIDGetKeyboardType()` answers — what Simulator.app's I/O ▸ Keyboard ▸
+/// Connect Hardware Keyboard sends. Exits 1 when CoreSimulator refuses.
+func setHardwareKeyboard(_ on: Bool) {
+  typealias TypeFn = @convention(c) () -> UInt32
+  let type: UInt8 = dlsym(sk, "IndigoHIDGetKeyboardType").map { UInt8(truncatingIfNeeded: unsafeBitCast($0, to: TypeFn.self)()) } ?? 0
+  typealias HwFn = @convention(c) (AnyObject, Selector, Bool, UInt8, UnsafeMutablePointer<NSError?>?) -> Bool
+  let sel = NSSelectorFromString("setHardwareKeyboardEnabled:keyboardType:error:")
+  guard (device as? NSObject)?.responds(to: sel) == true,
+        let imp = class_getMethodImplementation(object_getClass(device), sel)
+  else { fputs("simkeys: this CoreSimulator has no setHardwareKeyboardEnabled:keyboardType:error:\n", stderr); exit(1) }
+  var err: NSError?
+  let ok = unsafeBitCast(imp, to: HwFn.self)(device, sel, on, type, &err)
+  guard ok else {
+    fputs("simkeys: hwkb:\(on ? "on" : "off") refused: \(err?.localizedDescription ?? "?")\n", stderr)
+    exit(1)
+  }
+  print("hwkb:\(on ? "on" : "off") ok (keyboardType \(type))")
+}
+
 for step in args.dropFirst(2) {
   if step.hasPrefix("sleep:") {
     usleep(useconds_t((Int(step.dropFirst(6)) ?? 0) * 1000))
+  } else if step == "hwkb:off" || step == "hwkb:on" {
+    setHardwareKeyboard(step == "hwkb:on")
+  } else if step.hasPrefix("dtap:") {
+    // dtap:0.5,0.3 — a double tap (screen ratios): the downs 120 ms apart.
+    let xy = step.dropFirst(5).split(separator: ",").compactMap { Double($0) }
+    guard xy.count == 2 else { fputs("simkeys: bad \(step)\n", stderr); exit(2) }
+    touch(xy[0], xy[1], down: true)
+    usleep(50_000)
+    touch(xy[0], xy[1], down: false)
+    usleep(70_000)
+    touch(xy[0], xy[1], down: true)
+    usleep(50_000)
+    touch(xy[0], xy[1], down: false)
+    usleep(tap)
   } else if step == "mouse" {
     mouseHome()
   } else if step == "nomouse" {

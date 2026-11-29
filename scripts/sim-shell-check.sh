@@ -607,7 +607,7 @@ body() {
   local names left; names=$(sq "select json_group_array(name) from (select name from prompt_templates order by lower(name), id)")
   [ "$(printf '%s' "$names" | jq length)" -ge 1 ] || fail "S7: no template left to apply (S4 deleted one of $t0)"
   left=$(printf '%s' "$names" | jq -r '.[0]')
-  [ "$(djc .shell.menu.rows)" = "$(jq -cn --argjson t "$names" '["Zoom In","Copy Markdown","Copy Raw","—"] + $t + ["—","Delete"]')" ] || fail "S7: the empty prompt's menu is $(djc .shell.menu.rows), its templates not the store's $names"
+  [ "$(djc .shell.menu.rows)" = "$(jq -cn --argjson t "$names" '["Zoom In","Copy Markdown","Copy Raw","Select","—"] + $t + ["—","Delete"]')" ] || fail "S7: the empty prompt's menu is $(djc .shell.menu.rows), its templates not the store's $names"
   tap_item "$left"
   until_ok 5 "S7: the template fills the prompt" "[ \"\$(sq \"select text = (select body from prompt_templates where name = '${left//\'/\'\'}') from nodes where id = '$empty'\")\" = 1 ]"
   dump_until 5 "S7: the editor stays on the prompt" ".shell.editorNode == \"$empty\" and .shell.menu.open == false"
