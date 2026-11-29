@@ -13,6 +13,8 @@ import {
   TOPBAR_GROUP_GAP_PX,
   TOPBAR_PAD_RIGHT_PX,
   topbarFitScale,
+  TPL_ACTIONS_FIT_EM,
+  tplSheetScale,
   UNDO_MIN_WIDTH,
   undoInTopbar,
 } from "./chromeFit";
@@ -126,5 +128,19 @@ describe("the sync popover fits (Phase 13, D13.4)", () => {
 
   it("is unchanged at scale 1 from 316 px up", () => {
     for (let w = 316; w <= 1400; w += 4) expect(syncPopoverScale(1, w)).toBe(1);
+  });
+});
+
+describe("the template sheet's actions row fits the phone (Phase 13, D13.21)", () => {
+  it("is min(ss, width / 204): 1.838 at 375, 1.912 at 390, 2.059 at 420, and ss itself at 1032 (an iPad width)", () => {
+    expect(TPL_ACTIONS_FIT_EM * 16).toBe(204);
+    const want: [number, number][] = [
+      [375, 1.838],
+      [390, 1.912],
+      [420, 2.059],
+    ];
+    for (const [w, v] of want) expect(Math.abs(tplSheetScale(2.2, w) - v)).toBeLessThanOrEqual(0.005);
+    expect(tplSheetScale(2.2, 1032)).toBe(2.2);
+    expect(tplSheetScale(1, 375)).toBe(1);
   });
 });

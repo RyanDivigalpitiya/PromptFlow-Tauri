@@ -68,3 +68,11 @@ export const SYNC_POPOVER_FIT_EM = 18.75;
 export function syncPopoverScale(scale: number, width: number): number {
   return fitScale(scale, width - 2 * MENU_EDGE_PX, SYNC_POPOVER_FIT_EM);
 }
+
+/** The template sheet's actions row on a phone — Edit's Delete…, Cancel, Save, two gaps and the
+ * sheet's padding on both sides, with the hint out of the flow: 15.69em of the sheet's 13px font,
+ * measured in WebKit 26.5 — in 16px ems at scale 1 (D13.21). */
+export const TPL_ACTIONS_FIT_EM = 12.75;
+export function tplSheetScale(ss: number, width: number): number {
+  return fitScale(ss, width, TPL_ACTIONS_FIT_EM);
+}

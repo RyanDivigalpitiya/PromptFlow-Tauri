@@ -1211,10 +1211,24 @@ g_sheets() {
   dump
   check "at the cap the sheet scrolls (overflow-y $(dj .phone.sheets.tplBox.overflowY), $(dj .phone.sheets.tplBox.scrollHeight) > $(dj .phone.sheets.tplBox.clientHeight))" "jq -e '.phone.sheets.tplBox | ((.overflowY == \"auto\" or .overflowY == \"scroll\") and .scrollHeight > .clientHeight)' '$BASE/dom.json'"
   st0=$(dj '.phone.sheets.tplBox.scrollTop')
+  local nr from to st1 down=
+  # From C4 the field follow keeps the body's caret in view as the cap grows the sheet, which can
+  # leave the sheet already at the END of its scroll (C4's guard run: 136 of 538 − 402). Then the
+  # first drag goes DOWN — the sheet back towards its top — so a finger is still seen to move it, and
+  # the drags up below bring it back to the end for the primary's clause.
+  if [ "$(dj '.phone.sheets.nameRow != null')" = true ] && [ "$(dj '.phone.sheets.tplBox | .scrollTop >= .scrollHeight - .clientHeight - 1')" = true ]; then
+    nr=$(djc .phone.sheets.nameRow)
+    from=$(R "$(echo "$nr" | jq '.x + .w / 2')" "$(echo "$nr" | jq '[.y + .h / 2, 8] | max')")
+    to=$(R "$(echo "$nr" | jq '.x + .w / 2')" "$(jq -r --argjson nr "$nr" '[([$nr.y + $nr.h / 2, 8] | max) + 250, .phone.inner.h - .phone.bottomBar - 8] | min' "$BASE/dom.json")")
+    sk "fdrag:$from,$to,40,300" >/dev/null
+    sleep 0.8
+    dump
+    down=$(dj '.phone.sheets.tplBox.scrollTop')
+    record "the sheet was at the end of its scroll at the cap (the follow); a drag DOWN on the Name row: scrollTop $st0 → $down"
+  fi
   for i in 1 2 3; do
     [ "$(dj '.phone.sheets.nameRow != null')" = true ] || break
     [ "$(dj '.phone.sheets.tplBox | .scrollTop >= .scrollHeight - .clientHeight - 1')" = true ] && break
-    local nr from to
     nr=$(djc .phone.sheets.nameRow)
     from=$(R "$(echo "$nr" | jq '.x + .w / 2')" "$(echo "$nr" | jq '[.y + .h / 2, 8] | max')")
     to=$(R "$(echo "$nr" | jq '.x + .w / 2')" "$(echo "$nr" | jq '[.y + .h / 2 - 250, 4] | max')")
@@ -1223,10 +1237,18 @@ g_sheets() {
     dump
   done
   st1=$(dj '.phone.sheets.tplBox.scrollTop')
-  check "a finger drag on the Name row moves the sheet's scrollTop ($st0 → $st1)" "awk -v a='$st0' -v b='$st1' 'BEGIN { exit !(b > a) }'"
+  if [ -n "$down" ]; then
+    check "a finger drag on the Name row moves the sheet's scrollTop ($st0 → $down down, then → $st1 up)" "awk -v a='$st0' -v d='$down' -v b='$st1' 'BEGIN { exit !(d < a && b > d) }'"
+  else
+    check "a finger drag on the Name row moves the sheet's scrollTop ($st0 → $st1)" "awk -v a='$st0' -v b='$st1' 'BEGIN { exit !(b > a) }'"
+  fi
   check "at the end of the sheet's scroll the primary is inside its visible box" "jq -e '.phone as \$p | \$p.sheets as \$s | ([(\$s.tpl.y + \$s.tpl.h), (\$p.inner.h - \$p.bottomBar)] | min) as \$v | \$s.primary != null and \$s.primary.y >= \$s.tpl.y - 0.5 and \$s.primary.y + \$s.primary.h <= \$v + 0.5' '$BASE/dom.json'"
+  # Cancel is tapped with the keyboard still up (at the base font the sheet fits above the bar) —
+  # never after the harness's `blur`, which is its `reset` and closes the sheet itself (C4's guard
+  # run: "not reached"). The harness's own pill steps aside while a sheet is open on the phone
+  # (spike.css, C4): it sat over Cancel and Save in the full-screen sheet's bottom-right corner.
   staged font-reset
-  blur_all
+  sleep 0.4
   dump
   if [ "$(dj '.phone.sheets.cancel != null')" = true ]; then
     tap_rect "$(djc .phone.sheets.cancel)" "-" "Cancel"

@@ -110,7 +110,9 @@ describe("outside a page (no stamp)", () => {
         caps.touchSelection ||
         caps.carrySelection ||
         caps.topbarFitsWindow ||
-        caps.undoAtEveryWidth,
+        caps.undoAtEveryWidth ||
+        caps.fullScreenSheets ||
+        caps.fieldFollow,
     ).toBe(false);
     expect(fingerMode()).toBe(false);
     expect(stampedBy(1)).toBe(false);
@@ -133,12 +135,12 @@ describe("which idiom answers what (Phase 13)", () => {
     vi.stubGlobal("document", { documentElement: { dataset } });
     return (await import("./platform")).caps;
   };
-  const PHASE13 = ["topbarFitsWindow", "undoAtEveryWidth"] as const;
+  const PHASE13 = ["topbarFitsWindow", "undoAtEveryWidth", "fullScreenSheets", "fieldFollow"] as const;
   const table: [string, Record<string, string>, Record<(typeof PHASE13)[number], boolean>][] = [
-    ["the desktop (no stamp)", {}, { topbarFitsWindow: false, undoAtEveryWidth: false }],
-    ["an iPad", { platform: "mobile", idiom: "pad" }, { topbarFitsWindow: true, undoAtEveryWidth: false }],
-    ["mobile with no idiom (an iPad)", { platform: "mobile" }, { topbarFitsWindow: true, undoAtEveryWidth: false }],
-    ["an iPhone", { platform: "mobile", idiom: "phone" }, { topbarFitsWindow: true, undoAtEveryWidth: true }],
+    ["the desktop (no stamp)", {}, { topbarFitsWindow: false, undoAtEveryWidth: false, fullScreenSheets: false, fieldFollow: false }],
+    ["an iPad", { platform: "mobile", idiom: "pad" }, { topbarFitsWindow: true, undoAtEveryWidth: false, fullScreenSheets: false, fieldFollow: true }],
+    ["mobile with no idiom (an iPad)", { platform: "mobile" }, { topbarFitsWindow: true, undoAtEveryWidth: false, fullScreenSheets: false, fieldFollow: true }],
+    ["an iPhone", { platform: "mobile", idiom: "phone" }, { topbarFitsWindow: true, undoAtEveryWidth: true, fullScreenSheets: true, fieldFollow: true }],
   ];
   for (const [name, dataset, want] of table) {
     it(`${name}: ${PHASE13.map((k) => `${k} ${want[k]}`).join(", ")}`, async () => {

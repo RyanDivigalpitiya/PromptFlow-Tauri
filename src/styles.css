@@ -2448,12 +2448,17 @@ body {
    pseudo-element at -1): positioned above it, the pairing field's label covered the field,
    so a tap on the field reached the label and a long-press never offered Paste — the Phase 8
    check's "covered at its centre" caught it. */
-:root[data-platform="mobile"] .touch-hit {
+/* The template sheet's Delete…, Cancel and Save take the same rules by selector — a LIST, not
+   `:is()`, so `.touch-hit`'s own specificity is unchanged — with no class in JSX, so the Mac's DOM is
+   byte-identical (Phase 13, design-p13 §4.1.5). */
+:root[data-platform="mobile"] .touch-hit,
+:root[data-platform="mobile"] .tpl-actions .tpl-btn {
   position: relative;
   isolation: isolate;
 }
 
-:root[data-platform="mobile"] .touch-hit::before {
+:root[data-platform="mobile"] .touch-hit::before,
+:root[data-platform="mobile"] .tpl-actions .tpl-btn::before {
   content: "";
   position: absolute;
   z-index: -1;
@@ -2900,6 +2905,107 @@ body {
 }
 
 /* Where Undo / Redo show is decided in TopBar's render now (`undoInTopbar`, lib/chromeFit.ts; Phase 13, D13.3). */
+
+/* ---------- The phone (Phase 13.1): Settings and the template editor fill the page ----------
+   (design-p13 D13.5, D13.6, D13.21.) They follow the SPARC Design System's Modal wherever it has a
+   rule: the head's and the body's insets stay ONE equal value (1.08em, 1.1em — untouched here), the ✕
+   always closes, nothing animates (they mount and unmount at once, as on the Mac and the iPad). The
+   Modal has no full-screen form and no phone or safe-area guidance, so the rest is PromptFlow's own
+   translation: the size (the page), no radius, border or shadow, and the fill — the app's background,
+   #151515 (MOBILE_BACKGROUND), which is also the colour of the safe-area bands WebKit leaves above and
+   below the page, so a sheet meets the status bar and the home indicator without a seam. The bottom
+   offset is CLEARANCE for Phase 12's floating bar, or a docked hardware keyboard's bar, whichever is
+   larger (Phase 12's own shell clearance) — an inset, not a padding: the padding stays equal on all
+   four sides. These rules come after Phase 12's mobile ones for the same boxes, which they override
+   at equal specificity (file order; mobileCss.test.ts (d)). */
+:root[data-idiom="phone"] .settings-panel {
+  inset: 0 0 max(var(--pf-bottom-bar, 0px), var(--pf-kb-cover, 0px)) 0;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: #151515;
+}
+
+/* Behind it the page in the same colour, and inert (SettingsPanel): the only part of it a finger can
+   reach is the strip round Phase 12's floating bar, which must not close Settings. */
+:root[data-idiom="phone"] .menu-backdrop {
+  background: #151515;
+}
+
+:root[data-idiom="phone"] .tpl-backdrop {
+  background: #151515;
+}
+
+/* The fixed inset decides the sheet's size (Phase 12's height rule and the backdrop's bottom padding
+   no longer place anything). A short page — a small phone with the soft keyboard up at a large text
+   size — scrolls the sheet rather than crushing its body to a line and pushing Save off the bottom. */
+:root[data-idiom="phone"] .tpl-sheet {
+  position: fixed;
+  inset: 0 0 max(var(--pf-bottom-bar, 0px), var(--pf-kb-cover, 0px)) 0;
+  width: auto;
+  height: auto;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: #151515;
+  overflow-y: auto;
+}
+
+/* About three lines of the body at the default font (measured: 3.1), so a short page scrolls the
+   sheet rather than collapsing the body. */
+:root[data-idiom="phone"] .tpl-field-body {
+  min-height: 7.5em;
+}
+
+/* "⌘S to save · Esc to close": a phone has no keys for them (a hardware keyboard still does; the hint
+   is text only). Out of the flow, so its min-content width no longer pushes Save off a narrow page at
+   a large font; Cancel's auto margin is the spacer that keeps Cancel and Save at the trailing edge. */
+:root[data-idiom="phone"] .tpl-hint {
+  display: none;
+}
+
+:root[data-idiom="phone"] .tpl-hint + .tpl-btn {
+  margin-inline-start: auto;
+}
+
+/* The ✕ in either sheet's head: a 44 pt cell in finger mode, by Phase 11's cell mechanism — an
+   invisible `::before` behind the control (in its own stacking context), its extents in `--cell-*`
+   declared on the ELEMENT, the box Phase 11 declares the TopBar's on (mobileCss.test.ts (d)). Phase
+   11's block gives that cell to the TopBar's buttons only — the sheets' neighbours were not its to
+   know — so the heads' ✕ join the mechanism here, with this head's own extents: the ✕ has room above
+   it (the panel's padding) and beside it, unlike the TopBar's packed strip. No class in JSX, so the
+   Mac's DOM is unchanged; finger mode only, so a trackpad keeps the Mac's hit area; where the ✕ is
+   already 44 px the extents compute to 0. Below Settings' ✕ is the "UI Style" heading, a `div` no tap
+   acts on, so its cell stays symmetric. */
+:root[data-finger] :is(.settings-head, .tpl-head) .bar-btn {
+  position: relative;
+  isolation: isolate;
+  --cell-t: max(0px, calc((44px - 1.5em) / 2));
+  --cell-b: max(0px, calc((44px - 1.5em) / 2));
+  --cell-l: max(0px, calc((44px - 1.625em) / 2));
+  --cell-r: max(0px, calc((44px - 1.625em) / 2));
+}
+
+:root[data-finger] :is(.settings-head, .tpl-head) .bar-btn::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: calc(-1 * var(--cell-t, 0px));
+  right: calc(-1 * var(--cell-r, 0px));
+  bottom: calc(-1 * var(--cell-b, 0px));
+  left: calc(-1 * var(--cell-l, 0px));
+}
+
+/* Below the template ✕ the Name label starts one sheet gap (0.85em of the sheet's font, which is
+   0.85 / 1.23 of the ✕'s own) under it, and a tap on that label focuses the name — so the cell stops
+   at the gap and takes the rest of its 44 px above, inside the sheet's padding. At fonts 9–13 (the
+   sheet's scale floored at 0.9) a symmetric cell took up to 1.3 px of the label. */
+:root[data-finger] .tpl-head .bar-btn {
+  --cell-b: max(0px, min(calc((44px - 1.5em) / 2), calc(0.85em / 1.23)));
+  --cell-t: max(0px, calc(44px - 1.5em - var(--cell-b)));
+}
 
 /* ---------- The in-app confirm (mobile Phase 2: AskHost.tsx) ----------
    Built on the SPARC Design System's Modal (components/modal/Modal.css); these are the

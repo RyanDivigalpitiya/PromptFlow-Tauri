@@ -13678,7 +13678,10 @@ const kbd = await (async () => {
   // the two stagings where `--pf-vh − bar − 88` is below the sheet's 52em cap, so the bar's term
   // decides its height. The bar is up (`--pf-bottom-bar` > 0, the precondition); the sheet is
   // `--pf-vh − --pf-bottom-bar − 88` tall within 1 px; its backdrop still covers the whole page
-  // (inset 0) with a bottom padding of 16 + the bar, and the sheet ends above the bar.
+  // (inset 0) with a bottom padding of 16 + the bar, and the sheet ends above the bar. Since Phase
+  // 13's C4 (design-p13 D13.5) the PHONE's sheet (`kph`) is full-screen: it is the page less the bar,
+  // `--pf-vh − --pf-bottom-bar` tall, its own fixed inset deciding the height (Phase 12's rule above
+  // is overridden there, by file order).
   const a7 = {};
   for (const [name, opts, overlap] of [["kph", { width: 390, height: 844, idiom: "phone" }, 336], ["kp", {}, 700]]) {
     const pg = await p12Page(opts);
@@ -13712,7 +13715,8 @@ const kbd = await (async () => {
   for (const name of ["kph", "kp"]) {
     const r = a7[name];
     checks.push([`22b A7 (${name}, from C4): the template body focused over a soft keyboard — the bar up in sheet mode (--pf-bottom-bar ${r.bar}px > 0) and the sheet's 52em cap not binding`, r.mode === "sheet" && r.bar > 0 && r.vh - r.bar - 88 < r.cap]);
-    checks.push([`22b A7 (${name}): the sheet is --pf-vh − --pf-bottom-bar − 88 tall within 1 px (${Math.round(r.sheetH)} vs ${Math.round(r.vh - r.bar - 88)})`, Math.abs(r.sheetH - (r.vh - r.bar - 88)) <= 1]);
+    if (name === "kph") checks.push([`22b A7 (${name}): the phone's full-screen sheet is --pf-vh − --pf-bottom-bar tall within 1 px (${Math.round(r.sheetH)} vs ${Math.round(r.vh - r.bar)}; Phase 13 C4)`, Math.abs(r.sheetH - (r.vh - r.bar)) <= 1]);
+    else checks.push([`22b A7 (${name}): the sheet is --pf-vh − --pf-bottom-bar − 88 tall within 1 px (${Math.round(r.sheetH)} vs ${Math.round(r.vh - r.bar - 88)})`, Math.abs(r.sheetH - (r.vh - r.bar - 88)) <= 1]);
     checks.push([`22b A7 (${name}): the backdrop still covers the page (inset 0) with a bottom padding of 16 + the bar, and the sheet ends above the bar`, r.inset.every((v) => v === "0px") && Math.abs(r.padB - (16 + r.bar)) <= 0.5 && r.sheetBottom <= r.ih - r.bar + 0.5]);
   }
 
@@ -15850,6 +15854,506 @@ const iphone = await (async () => {
   }
   log.i3b = i3b;
   checks.push([`24 I3b: a late width with no event after it — at font 40 the strip's font-size follows the settled width (${AIR.w} → 375: ${r1(i3b.before.fs)} → ${r1(i3b.after.fs)} px, want ${i3b.want420 === null ? "?" : r1(i3b.want420)} → ${i3b.want375 === null ? "?" : r1(i3b.want375)})`, i3b.want420 !== null && i3b.want375 !== null && Math.abs(i3b.want420 - i3b.want375) > 1 && Math.abs(i3b.before.fs - i3b.want420) <= 0.1 && Math.abs(i3b.after.fs - i3b.want375) <= 0.1]);
+
+
+  // ---- 24c · 13.1 (C4): Settings and the template editor are full-screen sheets on the phone (D13.5,
+  // D13.6), their backdrops inert, the template sheet's actions row fitted to the width (D13.21), and a
+  // focused field brought back into its scroller after the page shrinks (D13.19). Phase 12's REAL bar
+  // is staged with section 22's emulation (`kbShow`: the page shortened, then `input://keyboard`).
+  /** Settings' pairing field shows on an UNCONFIGURED mobile store (Sync's "This device is not
+   * syncing…"): the backend's config as a never-paired iPhone answers it — `canPair`, no server. */
+  const UNCONF = () => {
+    window.__PF_QA_SYNC_CONFIG = { url: "", accessClientId: "", enabled: false, hasBearer: false, hasAccessSecret: false, deviceId: "d", mode: null, phase: "unconfigured", attention: null, canSeed: false, canPair: true, canCopyPairing: false };
+  };
+  const LONG_TPL = { id: "Long", name: "Long", body: Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of the long template`).join("\n") };
+  const TPL_SNAPSHOT = { ...SW_SNAPSHOT, templates: [...SW_SNAPSHOT.templates, LONG_TPL] };
+  /** Settings opened by a FINGER on the gear (a mouse click would end finger mode, whose cells I11
+   * reads). */
+  const openSettings = async (pg) => {
+    const g = await pg.locator('.topbar-right .bar-btn[title="Settings"]').boundingBox();
+    await pg.touchscreen.tap(g.x + g.width / 2, g.y + g.height / 2);
+    await pg.waitForSelector(".settings-panel", { timeout: 5000 });
+    await frames(pg);
+  };
+  const openTpl = async (pg, action = "edit-New-Feature-Discuss-Plan") => {
+    await pg.evaluate((a) => window.__PF_QA_EVENT("templates-menu-action", { action: a }), action);
+    await pg.waitForSelector(".tpl-sheet", { timeout: 5000 });
+    await pg.waitForTimeout(150);
+    await frames(pg);
+  };
+  const closeTpl = async (pg) => {
+    await pg.keyboard.press("Escape");
+    await pg.waitForTimeout(200);
+    if (await pg.locator("[data-ask-confirm]").count()) await pg.click("[data-ask-confirm]");
+    await pg.waitForTimeout(150);
+  };
+  /** A box's rect, its computed padding, background and overflow, and its scroll state — and the page's
+   * own size, the bar's height (`--pf-bottom-bar`) and mode, and the root's scroll. */
+  const boxOf = (pg, sel) =>
+    pg.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      const bar = document.querySelector(".kb-bar");
+      const page = { iw: innerWidth, ih: innerHeight, scrollY, bottomBar: parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--pf-bottom-bar")) || 0, mode: bar?.dataset.mode ?? null, finger: document.documentElement.hasAttribute("data-finger") };
+      if (!el) return { ...page, el: null };
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      return {
+        ...page,
+        el: { x: r.left, y: r.top, w: r.width, h: r.height, bottom: r.bottom, right: r.right },
+        pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft],
+        bg: cs.backgroundColor,
+        overflowY: cs.overflowY,
+        scrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      };
+    }, sel);
+  const rectIs = (b, x, y, w, h) => !!b?.el && Math.abs(b.el.x - x) <= 1 && Math.abs(b.el.y - y) <= 1 && Math.abs(b.el.w - w) <= 1 && Math.abs(b.el.h - h) <= 1;
+  const equalPads = (b) => !!b?.pad && new Set(b.pad).size === 1 && b.pad[0] !== "0px";
+  /** §6.3's "scrolls": computed overflow-y auto or scroll, more content than box, AND a scrollTop write
+   * that moves scrollTop (put back after). */
+  const scrollsNow = (pg, sel) =>
+    pg.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      const oy = getComputedStyle(el).overflowY;
+      const before = el.scrollTop;
+      el.scrollTop = before > 0 ? 0 : before + 40;
+      const moved = el.scrollTop !== before;
+      el.scrollTop = before;
+      return { overflowY: oy, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, moved, ok: (oy === "auto" || oy === "scroll") && el.scrollHeight > el.clientHeight && moved };
+    }, sel);
+  /** A finger on the element at `sel`'s centre (a trusted tap: the compat mousedown and click). */
+  const tapEl = async (pg, sel) => {
+    const bb = await pg.locator(sel).first().boundingBox();
+    if (!bb) return false;
+    await pg.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+    await kbSettle(pg);
+    return true;
+  };
+  /** The soft keyboard up to `h` px of page (Phase 12's bar with it), on a page whose base is `base`. */
+  const kbTo = async (pg, base, h) => {
+    await kbShow(pg, { overlap: base.h - h });
+    await kbSettle(pg, 150);
+  };
+  /** A point on the bottom band beside Phase 12's floating bar whose `elementFromPoint` is `sel` (the
+   * backdrop), or null. */
+  const backdropPoint = (pg, sel) =>
+    pg.evaluate((sel) => {
+      const bb = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--pf-bottom-bar")) || 0;
+      for (let y = innerHeight - 2; y > innerHeight - Math.max(bb, 2) - 1; y -= 3)
+        for (let x = 2; x < innerWidth; x += 3) {
+          const at = document.elementFromPoint(x, y);
+          if (at && at.matches(sel)) return { x, y };
+        }
+      return null;
+    }, sel);
+
+  // I10: Settings on the phone at every phone page: the page itself with no bar (asserted 0), and the
+  // page less Phase 12's bar with it up (the Sync section's pairing field tapped, the keyboard up:
+  // `field` mode and --pf-bottom-bar > 0, asserted).
+  const i10 = [];
+  for (const size of PHONE_PAGES) {
+    const pg = await phonePage(SW_SNAPSHOT, size, UNCONF);
+    await openSettings(pg);
+    const flat = await boxOf(pg, ".settings-panel");
+    const tapped = await tapEl(pg, ".settings-panel .pair-input");
+    await kbTo(pg, size, size.h - 300);
+    const up = await boxOf(pg, ".settings-panel");
+    const focused = await pg.evaluate(() => !!document.activeElement?.matches?.(".pair-input"));
+    i10.push({ size: `${size.w}x${size.h}`, flat, up, tapped, focused });
+    await pg.close();
+  }
+  log.i10 = i10.map((x) => ({ size: x.size, flat: [x.flat.el, x.flat.bottomBar], up: [x.up.el, x.up.bottomBar, x.up.mode, x.up.ih], focused: x.focused }));
+  checks.push([`24 I10: Settings on the phone is the page at every phone page — (0, 0, innerWidth, innerHeight) with no bar, and the page less --pf-bottom-bar with Phase 12's bar up in field mode (the pairing field focused)`, i10.length === PHONE_PAGES.length && i10.every((x) => x.flat.bottomBar === 0 && rectIs(x.flat, 0, 0, x.flat.iw, x.flat.ih) && x.tapped && x.focused && x.up.mode === "field" && x.up.bottomBar > 0 && rectIs(x.up, 0, 0, x.up.iw, x.up.ih - x.up.bottomBar))]);
+
+  // I10b (platform B1): the follow. Settings on an unconfigured page at a large font, its pairing field
+  // TAPPED where it is (no pre-scroll: Settings does not scroll there), then the bar and the shorter page.
+  // The staging asserted — the field's UNSCROLLED bottom below the panel's visible bottom, else FAIL
+  // "not staged" — then within one settle the field is inside the panel's visible box, the panel's
+  // scrollTop moved and the root did not scroll. 420 × 810 → 420 × 508 at font 40; 375 × 647 → 375 × 387
+  // at font 24. The old code (or M13.32) leaves the field below the panel's visible bottom.
+  const fieldIn = (pg) =>
+    pg.evaluate(() => {
+      const p = document.querySelector(".settings-panel");
+      const f = document.querySelector(".settings-panel .pair-input");
+      if (!p || !f) return null;
+      const pr = p.getBoundingClientRect();
+      const fr = f.getBoundingClientRect();
+      const bb = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--pf-bottom-bar")) || 0;
+      return { panel: [pr.top, pr.bottom], visBottom: Math.min(pr.bottom, innerHeight - bb), field: [fr.top, fr.bottom], scrollTop: p.scrollTop, scrollY, focused: document.activeElement === f, mode: document.querySelector(".kb-bar")?.dataset.mode ?? null, bottomBar: bb };
+    });
+  const i10b = [];
+  for (const [base, h, font] of [
+    [AIR, 508, 40],
+    [SE, 387, 24],
+  ]) {
+    const pg = await phonePage(SW_SNAPSHOT, base, UNCONF);
+    await setFont(pg, font);
+    await openSettings(pg);
+    const atOpen = await fieldIn(pg);
+    await tapEl(pg, ".settings-panel .pair-input");
+    const tapped = await fieldIn(pg);
+    await kbShow(pg, { overlap: base.h - h });
+    // The staging, read at once (before the follow's frame): the field's unscrolled bottom against the
+    // panel's visible bottom.
+    const staged = await fieldIn(pg);
+    await kbSettle(pg, 150);
+    const after = await fieldIn(pg);
+    i10b.push({ size: `${base.w}x${base.h}→${h}`, font, atOpen, tapped, staged, after });
+    await pg.close();
+  }
+  log.i10b = i10b;
+  const i10bOk = (x) =>
+    !!x.staged && !!x.after && x.tapped?.focused && x.after.focused && x.after.mode === "field" && x.after.bottomBar > 0 &&
+    x.staged.field[1] + x.staged.scrollTop > x.staged.visBottom &&
+    x.after.field[0] >= x.after.panel[0] - 0.5 && x.after.field[1] <= x.after.visBottom + 0.5 && x.after.scrollTop > x.tapped.scrollTop && x.after.scrollY === 0;
+  checks.push([`24 I10b: the field follow — Settings' pairing field, tapped at a large font, is brought back inside the panel's visible box once the keyboard shortens the page (${i10b.map((x) => `${x.size} font ${x.font}: field ${x.after ? x.after.field.map(r1).join("–") : "?"} in 0–${x.after ? r1(x.after.visBottom) : "?"}${x.staged && x.staged.field[1] + x.staged.scrollTop > x.staged.visBottom ? "" : ", NOT STAGED"}`).join("; ")})`, i10b.length === 2 && i10b.every(i10bOk)]);
+
+  // I11: Settings' computed padding equal on all four sides and non-zero; in finger mode its ✕'s target
+  // is `touchOf`'s HIT half — the four points 1 px inside a 44 px box centred on the ✕, and its centre,
+  // land on the ✕ (a `.bar-btn` is a fixed 1.625em × 1.5em box with no padding, so the box and ink
+  // criteria do not apply); the panel's and `.menu-backdrop`'s backgrounds compute to rgb(21, 21, 21).
+  /** `touchOf`'s hit half for the ✕ in `head`, on a cell box: `box(r)` → [top, bottom] (default the
+   * 44 px box centred on the ✕), its four points 1 px inside and the ✕'s centre; and, when `under` is
+   * given, a point 1 px inside that element's top edge, under the ✕'s right edge, and what it hits. */
+  const xHits = (pg, head, capped) =>
+    pg.evaluate(
+      ({ head, capped }) => {
+        const x = document.querySelector(`${head} .bar-btn`);
+        if (!x) return null;
+        const r = x.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        const label = capped ? document.querySelector(".tpl-sheet .tpl-field") : null;
+        const lt = label ? label.getBoundingClientRect().top : null;
+        const bottom = capped && lt !== null ? Math.min(cy + 22, lt) : cy + 22;
+        const top = bottom - 44;
+        const mid = (top + bottom) / 2;
+        const on = (px, py) => {
+          const at = document.elementFromPoint(px, py);
+          return !!at && (at === x || x.contains(at));
+        };
+        const pts = [[cx, top + 1], [cx + 21, mid], [cx, bottom - 1], [cx - 21, mid], [cx, cy]];
+        const hits = pts.map(([px, py]) => on(px, py));
+        let partition = null;
+        if (label) {
+          const at = document.elementFromPoint(r.right - 0.5, lt + 1);
+          partition = !!at && (at === label || label.contains(at)) && !(at === x || x.contains(at));
+        }
+        return { x: [r.left, r.top, r.width, r.height], font: getComputedStyle(x).fontSize, box: [top, bottom], labelTop: lt, hits, partition, finger: document.documentElement.hasAttribute("data-finger") };
+      },
+      { head, capped },
+    );
+  let i11 = null;
+  {
+    const pg = await phonePage(SW_SNAPSHOT, AIR);
+    await openSettings(pg);
+    const panel = await boxOf(pg, ".settings-panel");
+    const backdrop = await boxOf(pg, ".menu-backdrop");
+    const x = await xHits(pg, ".settings-head", false);
+    i11 = { pad: panel.pad, bg: panel.bg, backdropBg: backdrop.bg, x };
+    await pg.close();
+  }
+  log.i11 = i11;
+  checks.push([`24 I11: Settings' computed padding is equal on all four sides (${i11.pad?.join(" ")}), its ✕'s 44 px finger target lands on the ✕ at all four edges and the centre (${JSON.stringify(i11.x?.hits)}), and the panel and its backdrop are rgb(21, 21, 21)`, new Set(i11.pad).size === 1 && i11.pad[0] !== "0px" && !!i11.x && i11.x.finger && i11.x.hits.every(Boolean) && i11.bg === "rgb(21, 21, 21)" && i11.backdropBg === "rgb(21, 21, 21)"]);
+
+  // I12: Settings scrolls (§6.3's definition) with Phase 12's bar up at 420 × 508 at font 24 and at the
+  // font's cap, and at 375 × 647 at the cap with no bar; and has no sideways scroll at the cap at 375.
+  const i12 = [];
+  for (const [base, h, font] of [
+    [AIR, 508, 24],
+    [AIR, 508, 40],
+    [SE, null, 40],
+  ]) {
+    const pg = await phonePage(SW_SNAPSHOT, base, UNCONF);
+    await setFont(pg, font);
+    await openSettings(pg);
+    if (h !== null) {
+      await tapEl(pg, ".settings-panel .pair-input");
+      await kbTo(pg, base, h);
+    }
+    const b0 = await boxOf(pg, ".settings-panel");
+    i12.push({ size: `${base.w}x${h ?? base.h}`, font, bar: h !== null, mode: b0.mode, bottomBar: b0.bottomBar, sc: await scrollsNow(pg, ".settings-panel"), sideways: b0.scrollWidth > b0.clientWidth });
+    await pg.close();
+  }
+  log.i12 = i12;
+  checks.push([`24 I12: Settings scrolls with the bar up at ${AIR.w} × 508 at fonts 24 and 40 and at ${SE.w} × ${SE.h} at the cap with no bar (${i12.map((x) => `${x.sc?.scrollHeight}/${x.sc?.clientHeight}`).join(", ")}), and has no sideways scroll at the cap at ${SE.w}`, i12.length === 3 && i12.every((x) => x.sc?.ok && (x.bar ? x.mode === "field" && x.bottomBar > 0 : x.bottomBar === 0)) && !i12[2].sideways]);
+
+  // I13: a finger tap beside Phase 12's floating bar (the bar up, asserted), at a point whose
+  // elementFromPoint is `.menu-backdrop` (asserted), does not close Settings on the phone; on the pad
+  // idiom a tap where elementFromPoint is `.menu-backdrop` still does.
+  const i13 = {};
+  {
+    const pg = await phonePage(SW_SNAPSHOT, AIR, UNCONF);
+    await openSettings(pg);
+    await tapEl(pg, ".settings-panel .pair-input");
+    await kbTo(pg, AIR, 508);
+    const b0 = await boxOf(pg, ".settings-panel");
+    const pt = await backdropPoint(pg, ".menu-backdrop");
+    if (pt) {
+      await pg.touchscreen.tap(pt.x, pt.y);
+      await kbSettle(pg, 120);
+    }
+    i13.phone = { mode: b0.mode, bottomBar: b0.bottomBar, pt, open: (await pg.locator(".settings-panel").count()) === 1 };
+    await pg.close();
+    const pp = await shellPage(SW_SNAPSHOT, { width: 1024, height: 1366, idiom: "pad", hasTouch: true });
+    await openSettings(pp);
+    const at = await pp.evaluate(() => document.elementFromPoint(40, 900)?.className ?? null);
+    await pp.touchscreen.tap(40, 900);
+    await pp.waitForTimeout(200);
+    i13.pad = { at, open: (await pp.locator(".settings-panel").count()) === 1 };
+    await pp.close();
+  }
+  log.i13 = i13;
+  checks.push([`24 I13: a finger tap on Settings' backdrop beside Phase 12's bar (at ${JSON.stringify(i13.phone.pt)}) leaves Settings open on the phone; on the pad idiom a tap on its backdrop still closes it`, i13.phone.mode === "field" && i13.phone.bottomBar > 0 && !!i13.phone.pt && i13.phone.open && i13.pad.at === "menu-backdrop" && !i13.pad.open]);
+
+  // I14: the template sheet on the phone, opened on an EXISTING template (so Delete… renders): the page
+  // with no bar and the page less the bar in Phase 12's `sheet` mode; its computed padding equal on all
+  // four sides; its ✕'s finger target on the CELL's own box — 44 px wide centred on the ✕, its bottom at
+  // min(the ✕'s centre + 22, the Name label's top), 44 px tall — its four points 1 px inside and the ✕'s
+  // centre landing on the ✕, and a point 1 px inside the Name label's top edge under the ✕'s right edge
+  // landing on the label (the partition), at fonts 9, 13, 14 and 28; Delete…, Cancel and Save each by
+  // `touchOf`'s full criteria; the hint `display: none` and the primary flush with the trailing padding;
+  // the sheet and its backdrop rgb(21, 21, 21).
+  let i14 = null;
+  {
+    const pg = await phonePage(SW_SNAPSHOT, AIR);
+    await openTpl(pg);
+    const flat = await boxOf(pg, ".tpl-sheet");
+    const backdrop = await boxOf(pg, ".tpl-backdrop");
+    const touch = await touchOf(pg, [[".tpl-actions .tpl-btn-danger"], [".tpl-actions .tpl-btn:not(.tpl-btn-primary):not(.tpl-btn-danger)"], [".tpl-actions .tpl-btn-primary"]]);
+    const hint = await pg.evaluate(() => {
+      const h = document.querySelector(".tpl-hint");
+      const s = document.querySelector(".tpl-sheet");
+      const p = document.querySelector(".tpl-actions .tpl-btn-primary");
+      if (!h || !s || !p) return null;
+      const sr = s.getBoundingClientRect();
+      return { display: getComputedStyle(h).display, primaryRight: p.getBoundingClientRect().right, inner: sr.right - parseFloat(getComputedStyle(s).paddingRight) };
+    });
+    const xs = {};
+    for (const font of [9, 13, 14, 28]) {
+      await setFont(pg, font);
+      xs[font] = await xHits(pg, ".tpl-head", true);
+    }
+    await setFont(pg, 14);
+    // The body is autofocused on an existing template: the keyboard up, Phase 12's bar in sheet mode.
+    await kbTo(pg, AIR, 508);
+    const up = await boxOf(pg, ".tpl-sheet");
+    i14 = { flat, up, backdropBg: backdrop.bg, touch, hint, xs };
+    await pg.close();
+  }
+  log.i14 = { flat: [i14.flat.el, i14.flat.bottomBar, i14.flat.pad, i14.flat.bg], up: [i14.up.el, i14.up.bottomBar, i14.up.mode, i14.up.ih], backdropBg: i14.backdropBg, touch: i14.touch, hint: i14.hint, xs: i14.xs };
+  checks.push([`24 I14: the template sheet on the phone is the page (no bar) and the page less the bar in sheet mode, padded equally on all four sides (${i14.flat.pad?.join(" ")}), and it and its backdrop are rgb(21, 21, 21)`, i14.flat.bottomBar === 0 && rectIs(i14.flat, 0, 0, i14.flat.iw, i14.flat.ih) && i14.up.mode === "sheet" && i14.up.bottomBar > 0 && rectIs(i14.up, 0, 0, i14.up.iw, i14.up.ih - i14.up.bottomBar) && equalPads(i14.flat) && i14.flat.bg === "rgb(21, 21, 21)" && i14.backdropBg === "rgb(21, 21, 21)"]);
+  checks.push([`24 I14: the template ✕'s finger cell at fonts 9, 13, 14 and 28 — its four points and centre on the ✕, and the Name label's top edge under it on the label (${Object.entries(i14.xs).map(([f, x]) => `${f}: ${x ? x.hits.map((h) => (h ? 1 : 0)).join("") + (x.partition ? "+label" : "-label") : "none"}`).join(", ")})`, [9, 13, 14, 28].every((f) => !!i14.xs[f] && i14.xs[f].finger && i14.xs[f].hits.every(Boolean) && i14.xs[f].partition === true)]);
+  checks.push([`24 I14: the template sheet's Delete…, Cancel and Save are 44 pt targets that look compact (touchOf), the hint is display: none, and the primary is flush with the trailing padding (${i14.hint ? `${r1(i14.hint.primaryRight)} vs ${r1(i14.hint.inner)}` : "?"})`, Object.values(i14.touch).length === 3 && Object.values(i14.touch).every((t) => t !== null && touchOk(t)) && !!i14.hint && i14.hint.display === "none" && Math.abs(i14.hint.primaryRight - i14.hint.inner) <= 0.5]);
+
+  // I14b (parity M3): at fonts 24, 28 and 40 × 320 × 568, 375 × 647 and 420 × 810 × New and Edit, every
+  // `.tpl-actions .tpl-btn` lies within [padding, innerWidth − padding] and the sheet has no sideways
+  // scroll (the old code put Save at 335–417 in a 375 page at font 28, Edit).
+  const i14b = [];
+  for (const size of [{ w: 320, h: 568 }, SE, AIR]) {
+    const pg = await phonePage(SW_SNAPSHOT, size);
+    for (const font of [24, 28, 40]) {
+      await setFont(pg, font);
+      for (const action of ["new", "edit-New-Feature-Discuss-Plan"]) {
+        await openTpl(pg, action);
+        const look = await pg.evaluate(() => {
+          const s = document.querySelector(".tpl-sheet");
+          const pad = parseFloat(getComputedStyle(s).paddingLeft);
+          const btns = [...document.querySelectorAll(".tpl-actions .tpl-btn")].map((b) => {
+            const r = b.getBoundingClientRect();
+            return [Math.round(r.left * 10) / 10, Math.round(r.right * 10) / 10];
+          });
+          return { iw: innerWidth, pad, btns, sw: s.scrollWidth, cw: s.clientWidth };
+        });
+        i14b.push({ size: `${size.w}x${size.h}`, font, sheet: action === "new" ? "New" : "Edit", ...look });
+        await closeTpl(pg);
+      }
+    }
+    await pg.close();
+  }
+  log.i14b = i14b;
+  const i14bOk = (x) => x.btns.length >= 2 && x.btns.every(([l, r]) => l >= x.pad - 0.5 && r <= x.iw - x.pad + 0.5) && x.sw === x.cw;
+  checks.push([`24 I14b: at fonts 24, 28 and 40 × 320 × 568, ${SE.w} × ${SE.h} and ${AIR.w} × ${AIR.h} × New and Edit, the template sheet's actions lie within its padding and it has no sideways scroll${i14b.filter((x) => !i14bOk(x)).length ? ` (not at ${i14b.filter((x) => !i14bOk(x)).map((x) => `${x.size} ${x.font} ${x.sheet}`).join(", ")})` : ""}`, i14b.length === 18 && i14b.every(i14bOk)]);
+
+  // I15: at 420 × 508 and 375 × 387 with the bar up (sheet mode, --pf-bottom-bar > 0, asserted), on an
+  // existing template: at the default font the sheet FITS, `.tpl-body` holds at least three of the
+  // editor's lines, the body ends above the actions row and the primary is inside the sheet; at fonts 24
+  // and 40 the sheet scrolls, `.tpl-field-body` keeps its min-height (7.5 of its em, −1 px), the body
+  // ends above the actions row, and at the end of the sheet's scroll the primary is in its visible box.
+  const tplGeo = (pg) =>
+    pg.evaluate(() => {
+      const s = document.querySelector(".tpl-sheet");
+      const body = document.querySelector(".tpl-body");
+      const fb = document.querySelector(".tpl-field-body");
+      const act = document.querySelector(".tpl-actions");
+      const prim = document.querySelector(".tpl-actions .tpl-btn-primary");
+      const ed = document.querySelector(".tpl-editor");
+      if (!s || !body || !fb || !act || !prim || !ed) return null;
+      const bb = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--pf-bottom-bar")) || 0;
+      const sr = s.getBoundingClientRect();
+      return {
+        mode: document.querySelector(".kb-bar")?.dataset.mode ?? null,
+        bottomBar: bb,
+        sheet: { top: sr.top, bottom: sr.bottom, visBottom: Math.min(sr.bottom, innerHeight - bb), sh: s.scrollHeight, ch: s.clientHeight, st: s.scrollTop },
+        bodyCH: body.clientHeight,
+        bodyBottom: body.getBoundingClientRect().bottom,
+        actionsTop: act.getBoundingClientRect().top,
+        lh: parseFloat(getComputedStyle(ed).lineHeight),
+        fieldBodyH: fb.getBoundingClientRect().height,
+        fieldBodyEm: parseFloat(getComputedStyle(fb).fontSize),
+        prim: [prim.getBoundingClientRect().top, prim.getBoundingClientRect().bottom],
+      };
+    });
+  const i15 = [];
+  for (const [base, h] of [
+    [AIR, 508],
+    [SE, 387],
+  ]) {
+    for (const font of [14, 24, 40]) {
+      const pg = await phonePage(SW_SNAPSHOT, base);
+      await setFont(pg, font);
+      await openTpl(pg);
+      await kbTo(pg, base, h);
+      const g = await tplGeo(pg);
+      const sc = await scrollsNow(pg, ".tpl-sheet");
+      await pg.evaluate(() => {
+        const s = document.querySelector(".tpl-sheet");
+        s.scrollTop = s.scrollHeight;
+      });
+      await frames(pg);
+      const end = await tplGeo(pg);
+      i15.push({ size: `${base.w}x${h}`, font, g, sc, end });
+      await pg.close();
+    }
+  }
+  log.i15 = i15;
+  const i15Ok = (x) => {
+    const { g, end } = x;
+    if (!g || !end || g.mode !== "sheet" || !(g.bottomBar > 0)) return false;
+    if (x.font === 14) return g.sheet.sh <= g.sheet.ch && g.bodyCH >= 3 * g.lh && g.bodyBottom <= g.actionsTop && g.prim[0] >= g.sheet.top - 0.5 && g.prim[1] <= g.sheet.visBottom + 0.5;
+    return !!x.sc?.ok && g.fieldBodyH >= 7.5 * g.fieldBodyEm - 1 && g.bodyBottom <= g.actionsTop && end.prim[0] >= end.sheet.top - 0.5 && end.prim[1] <= end.sheet.visBottom + 0.5;
+  };
+  checks.push([`24 I15: the template sheet with the bar up at ${AIR.w} × 508 and ${SE.w} × 387 — it fits at the default font with three body lines, and at fonts 24 and 40 it scrolls, the body keeps its min-height, and Save is reachable at the end of its scroll (${i15.map((x) => `${x.size}@${x.font}: ${x.g ? `${r1(x.g.sheet.sh)}/${r1(x.g.sheet.ch)}` : "?"}`).join(", ")})`, i15.length === 6 && i15.every(i15Ok)]);
+
+  // I15b (platform B1): a template with a 40-line body open at 420 × 810 at the default font, its body
+  // tapped near the page's bottom (the caret's rect below 700, asserted), then the bar and the 508 px
+  // page: within one settle the caret (a collapsed range's rect) lies inside `.tpl-body`'s visible box
+  // AND the sheet's. The old code leaves it where it was.
+  const caretIn = (pg) =>
+    pg.evaluate(() => {
+      const sel = getSelection();
+      const ed = document.querySelector(".tpl-editor");
+      if (!sel || !sel.rangeCount || !ed || !ed.contains(sel.focusNode)) return null;
+      const r = document.createRange();
+      r.setStart(sel.focusNode, sel.focusOffset);
+      r.collapse(true);
+      let q = [...r.getClientRects()].find((x) => x.height > 0);
+      if (!q) {
+        const n = sel.focusNode instanceof Element ? sel.focusNode : sel.focusNode.parentElement;
+        q = n.getBoundingClientRect();
+      }
+      const body = document.querySelector(".tpl-body");
+      const s = document.querySelector(".tpl-sheet");
+      const bb = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--pf-bottom-bar")) || 0;
+      const br = body.getBoundingClientRect();
+      const sr = s.getBoundingClientRect();
+      const bodyTop = br.top + body.clientTop;
+      return {
+        caret: [q.top, q.bottom],
+        body: [bodyTop, Math.min(bodyTop + body.clientHeight, innerHeight - bb)],
+        sheet: [sr.top, Math.min(sr.bottom, innerHeight - bb)],
+        mode: document.querySelector(".kb-bar")?.dataset.mode ?? null,
+        bottomBar: bb,
+        scrollY,
+      };
+    });
+  let i15b = null;
+  {
+    const pg = await phonePage(TPL_SNAPSHOT, AIR);
+    await openTpl(pg, "edit-Long");
+    const bodyBox = await pg.locator(".tpl-body").boundingBox();
+    await pg.touchscreen.tap(bodyBox.x + 40, Math.min(bodyBox.y + bodyBox.height, AIR.h) - 12);
+    await kbSettle(pg, 120);
+    const before = await caretIn(pg);
+    await kbTo(pg, AIR, 508);
+    const after = await caretIn(pg);
+    i15b = { before, after };
+    await pg.close();
+  }
+  log.i15b = i15b;
+  const inSpan = (c, s) => c[0] >= s[0] - 0.5 && c[1] <= s[1] + 0.5;
+  checks.push([`24 I15b: the caret follow in the template body — tapped at ${i15b.before ? i15b.before.caret.map(r1).join("–") : "?"} (below 700, asserted), then the bar and the 508 px page: the caret at ${i15b.after ? i15b.after.caret.map(r1).join("–") : "?"}, inside the body's visible box ${i15b.after ? i15b.after.body.map(r1).join("–") : "?"} and the sheet's`, !!i15b.before && i15b.before.caret[0] > 700 && !!i15b.after && i15b.after.mode === "sheet" && i15b.after.bottomBar > 0 && inSpan(i15b.after.caret, i15b.after.body) && inSpan(i15b.after.caret, i15b.after.sheet) && i15b.after.scrollY === 0]);
+
+  // I16: a finger tap where elementFromPoint is `.tpl-backdrop` (asserted: beside the floating bar, below
+  // the sheet) does not close the template sheet on the phone; on the pad idiom it still does.
+  const i16 = {};
+  {
+    const pg = await phonePage(SW_SNAPSHOT, AIR);
+    await openTpl(pg);
+    await kbTo(pg, AIR, 508);
+    const b0 = await boxOf(pg, ".tpl-sheet");
+    const pt = await backdropPoint(pg, ".tpl-backdrop");
+    if (pt) {
+      await pg.touchscreen.tap(pt.x, pt.y);
+      await kbSettle(pg, 120);
+    }
+    i16.phone = { mode: b0.mode, bottomBar: b0.bottomBar, pt, open: (await pg.locator(".tpl-sheet").count()) === 1 };
+    await pg.close();
+    const pp = await shellPage(SW_SNAPSHOT, { width: 1024, height: 1366, idiom: "pad", hasTouch: true });
+    await openTpl(pp);
+    await pp.evaluate(() => document.activeElement?.blur?.());
+    const at = await pp.evaluate(() => document.elementFromPoint(40, 900)?.className ?? null);
+    await pp.touchscreen.tap(40, 900);
+    await pp.waitForTimeout(250);
+    i16.pad = { at, open: (await pp.locator(".tpl-sheet").count()) === 1 };
+    await pp.close();
+  }
+  log.i16 = i16;
+  checks.push([`24 I16: a finger tap on the template sheet's backdrop beside Phase 12's bar (at ${JSON.stringify(i16.phone.pt)}) leaves the sheet open on the phone; on the pad idiom a tap on its backdrop still closes it`, i16.phone.mode === "sheet" && i16.phone.bottomBar > 0 && !!i16.phone.pt && i16.phone.open && i16.pad.at === "tpl-backdrop" && !i16.pad.open]);
+
+  // I17: a frame after either sheet opens it runs no animation and its computed transition-duration is
+  // 0s — it appears at once, as on the Mac (the SPARC Design System's Modal: no motion by default).
+  const i17 = {};
+  {
+    const pg = await phonePage(SW_SNAPSHOT, AIR);
+    const still = (sel) =>
+      pg.evaluate((sel) => {
+        const el = document.querySelector(sel);
+        return el ? { anims: el.getAnimations({ subtree: true }).length, dur: getComputedStyle(el).transitionDuration } : null;
+      }, sel);
+    await pg.locator('.topbar-right .bar-btn[title="Settings"]').click();
+    await pg.waitForSelector(".settings-panel");
+    await frames(pg);
+    i17.settings = await still(".settings-panel");
+    await pg.locator(".settings-head .bar-btn").click();
+    await pg.waitForTimeout(150);
+    await pg.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "edit-New-Feature-Discuss-Plan" }));
+    await pg.waitForSelector(".tpl-sheet");
+    await frames(pg);
+    i17.tpl = await still(".tpl-sheet");
+    await pg.close();
+  }
+  log.i17 = i17;
+  checks.push([`24 I17: a frame after either sheet opens it runs no animation and its transition-duration is 0s (${JSON.stringify(i17)})`, !!i17.settings && !!i17.tpl && [i17.settings, i17.tpl].every((x) => x.anims === 0 && x.dur.split(",").every((d) => parseFloat(d) === 0))]);
+
+  // I3's C4 clause: on the phone an open template sheet still fills the page after each resize.
+  const i3s = [];
+  {
+    const pg = await phonePage(SW_SNAPSHOT, AIR);
+    await openTpl(pg);
+    for (const size of [SE, AIR]) {
+      await pg.setViewportSize({ width: size.w, height: size.h });
+      await i3Settle(pg);
+      i3s.push({ to: `${size.w}x${size.h}`, ...(await boxOf(pg, ".tpl-sheet")) });
+    }
+    await pg.close();
+  }
+  log.i3s = i3s.map((x) => ({ to: x.to, el: x.el, iw: x.iw, ih: x.ih }));
+  checks.push([`24 I3: on the phone an open template sheet still fills the page after each resize (${AIR.w}×${AIR.h} → ${SE.w}×${SE.h} → ${AIR.w}×${AIR.h})`, i3s.length === 2 && i3s.every((x) => x.bottomBar === 0 && x.iw === Number(x.to.split("x")[0]) && rectIs(x, 0, 0, x.iw, x.ih))]);
 
   return { checks, log };
 })();

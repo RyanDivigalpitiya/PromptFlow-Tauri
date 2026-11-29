@@ -116,6 +116,15 @@
   bottom: calc(12px + var(--pf-bottom-bar, 0px));
 }
 
+/* Phase 13 (C4): on the phone Settings and the template editor fill the page, and the template
+   sheet's Cancel and Save sit in its bottom-right corner — under the pill (or the open panel), which
+   took their taps (the phone check's `sheets` group, C4's guard run: a finger on Cancel reached the
+   pill). While either sheet is open on a phone the harness steps aside; it is back the moment the
+   sheet closes. Debug harness only; the phone idiom only. */
+:root[data-idiom="phone"]:has(.settings-panel, .tpl-sheet) :is(.spk-panel, .spk-pill) {
+  display: none;
+}
+
 /* Phase 12's probe strip: OUTSIDE the panel (so a fold never hides it), just under the TopBar at
    the right, clear of the rows' text — the soft probe's control input, or P4's two buttons. Every
    padded box is equal on all four sides. Scoped to mobile like the offset above (the Phase 12 check

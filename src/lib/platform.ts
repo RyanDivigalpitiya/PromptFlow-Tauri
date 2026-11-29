@@ -147,6 +147,15 @@ export const caps: Readonly<{
    * phone they are the only VISIBLE undo while nothing is being edited. The iPad keeps Phase 12's
    * 420 px rule. */
   undoAtEveryWidth: boolean;
+  /** Settings and the template editor fill the page (Phase 13, D13.5, D13.6, D13.21): each a
+   * full-screen sheet in the app's own #151515, its backdrop inert (a press beside Phase 12's floating
+   * bar must not close it), the template sheet's actions row fitted to the width (`tplSheetScale`).
+   * The phone only: the iPad keeps its popover and centred sheet. */
+  fullScreenSheets: boolean;
+  /** A focused field in Settings, the template sheet or the pairing card is brought back into its
+   * scroller when the page changes size (Phase 13, D13.19, `useFieldFollow`): WebKit reveals a field
+   * once, at a fresh focus, never again after the soft keyboard shortens the page. Mobile. */
+  fieldFollow: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -180,6 +189,8 @@ export const caps: Readonly<{
   carrySelection: mobile,
   topbarFitsWindow: mobile,
   undoAtEveryWidth: idiom === "phone",
+  fullScreenSheets: idiom === "phone",
+  fieldFollow: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

@@ -6,8 +6,11 @@
 // lib/windowChrome.ts keeps at `innerHeight`), and `100vw` the frame's width, which is the page's
 // only where no side inset can exist — a portrait-only iPhone (the phone check's `safe` group asserts
 // `vw100 === inner.w`), never shown on the iPad (Slide Over, a split, Stage Manager). And iPhone
-// WebKit's legacy text autosizing is turned off on mobile. qa cannot see any of this (desktop WebKit
-// has no safe area and no autosizing), so the rules are pinned here, on the stylesheets themselves:
+// WebKit's legacy text autosizing is turned off on mobile. And (d, Phase 13.1, C4) the phone's
+// full-screen sheets and the heads' ✕ cells win by FILE ORDER over the rules they override at equal
+// specificity, declared on the box Phase 11 declares its cells on. qa cannot see the order or the box
+// on its own (desktop WebKit has no safe area and no autosizing), so the rules are pinned here, on the
+// stylesheets themselves:
 // every `.css` under src/ (styles.css, spike/spike.css, every components/**.css), walked rule by
 // rule — into every `@media` / `@supports` / `@layer` / `@container` block, every selector of a list.
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -271,5 +274,46 @@ describe("text autosizing is off on mobile (D13.8)", () => {
         .map(([p, v]) => `${where(r)} { ${p}: ${v} }`),
     );
     expect(back).toEqual([]);
+  });
+});
+
+/** styles.css's own rules in file order (the cascade's tie-break between equal specificities). */
+const STYLES = RULES.filter((r) => r.file === "styles.css");
+/** A selector's subject compound, `::before` included: its last compound after the last combinator. */
+const subjectOf = (sel: string) => sel.trim().split(/\s*[\s>+~]\s*(?![^(]*\))/).pop() ?? "";
+const declaresCell = (r: Rule) => declsOf(r).some(([p]) => p.startsWith("--cell-"));
+const onBefore = (sel: string) => /::before\s*$/.test(sel.trim());
+
+describe("the phone's sheets and the heads' ✕ win by file order (Phase 13.1, D13.5)", () => {
+  it("(d) the phone block's .settings-panel, .tpl-sheet, .tpl-backdrop and .menu-backdrop rules come after every other mobile rule for the same element", () => {
+    for (const cls of [".settings-panel", ".tpl-sheet", ".tpl-backdrop", ".menu-backdrop"]) {
+      const forIt = STYLES.filter((r) => mobileRule(r) && r.selectors.some((x) => subjectOf(x) === cls));
+      const phone = forIt.filter((r) => r.selectors.every((x) => keyed(x).phone));
+      expect(phone.length, `${cls}: no phone rule`).toBeGreaterThanOrEqual(1);
+      const last = Math.max(...phone.map((r) => r.line));
+      const after = forIt.filter((r) => !phone.includes(r) && r.line > Math.min(...phone.map((p) => p.line)));
+      expect(after.map(where), `${cls}: a mobile rule after the phone block's`).toEqual([]);
+      expect(last).toBeGreaterThan(0);
+    }
+  });
+
+  it("(d) the heads' ✕ cell override comes after Phase 11's finger-mode cell rules, and the template head's capped rule after it", () => {
+    const heads = STYLES.filter((r) => declaresCell(r) && r.selectors.some((x) => /\.settings-head\b/.test(x) && /\.tpl-head\b/.test(x)));
+    const tplCap = STYLES.filter((r) => declaresCell(r) && r.selectors.every((x) => /\.tpl-head\b/.test(x) && !/\.settings-head\b/.test(x)));
+    expect(heads.length).toBe(1);
+    expect(tplCap.length).toBe(1);
+    const phase11 = STYLES.filter((r) => declaresCell(r) && !heads.includes(r) && !tplCap.includes(r));
+    expect(phase11.length).toBeGreaterThan(5);
+    expect(phase11.filter((r) => r.line > heads[0].line).map(where)).toEqual([]);
+    expect(tplCap[0].line).toBeGreaterThan(heads[0].line);
+  });
+
+  it("(d) …and declares its --cell-* on the same box as Phase 11's rule for the TopBar's .bar-btn (both on the element, or both on ::before)", () => {
+    const p11 = STYLES.filter((r) => declaresCell(r) && r.selectors.some((x) => /\.topbar\s+\.bar-btn/.test(x)));
+    expect(p11.length).toBe(1);
+    const p11Before = p11[0].selectors.every(onBefore);
+    const ours = STYLES.filter((r) => declaresCell(r) && r.selectors.some((x) => /\.(settings-head|tpl-head)\b/.test(x)));
+    expect(ours.length).toBe(2);
+    for (const r of ours) for (const x of r.selectors) expect(onBefore(x), `${where(r)}: on the other box from Phase 11's`).toBe(p11Before);
   });
 });
