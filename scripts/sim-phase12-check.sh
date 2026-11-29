@@ -700,7 +700,8 @@ g_launch() {
     xcrun simctl launch --terminate-running-process "$U" "$BUNDLE" >/dev/null
   until_ok 90 "the spike harness logs its session" "python3 '$H' first-since '$(jl)' 0 session"
   until_ok 30 "a DEBUG build: the [pf-shell] main menu configured line" "grep -q '\[pf-shell\] main menu configured' '$LOG'"
-  until_ok 30 "the command channel is installed" "grep -q '\[pf-kb\] spike notify: 27 commands' '$LOG'"
+  # 39 since Phase 13's C1 (design-p13 §4.6): Phase 12's 27 and the phone check's twelve.
+  until_ok 30 "the command channel is installed" "grep -q '\[pf-kb\] spike notify: 39 commands' '$LOG'"
   # Review R3: a window MOVED with the keyboard up changes no bounds (no Resized), so the keyboard is
   # judged again from a KVO observer on the window scene's effectiveGeometry, registered at the page
   # load. Its read-back (C1's build, M12.0's, has none: recorded there).

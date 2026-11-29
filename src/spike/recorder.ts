@@ -236,6 +236,17 @@ export const TAP_TARGETS = [
   ".spk-p4-prevented",
   ".spk-p4-plain",
   ".node-row[data-node-id] .node-text-wrap",
+  // The Phase 13 check (`scripts/sim-phone-check.sh`, design-p13 §4.6): the calibration overlay,
+  // the two sheets' ✕ and the template sheet's primary, the keyboard bar's New line (C5), the
+  // drawer's scrim and a member's title (C5a) — appended, order kept (the pairing field, the TopBar's
+  // gear and the bars' buttons are earlier phases').
+  ".spk-cal",
+  ".settings-head .bar-btn",
+  ".tpl-head .bar-btn",
+  ".tpl-btn-primary",
+  '[data-kb-action="newline"]',
+  ".focus-scrim",
+  ".focus-content",
 ] as const;
 
 function tapHit(t: EventTarget | null): string | null {
@@ -747,6 +758,25 @@ export function editableSelection(): { start: number; end: number; backward: boo
 let windowFacts: () => { focusId: string | null; dock: string | null } = () => ({ focusId: null, dock: null });
 export function setWindowFacts(f: typeof windowFacts) {
   windowFacts = f;
+}
+
+/** The keys of a `safe` record (Phase 13, design-p13 §4.6), in order (vitest pins them): who asked
+ * (`from`: the check's `safe` command, or the page after a settled resize), the page's own size,
+ * and `spike_safe`'s answer — UIKit's insets, frame, orientation, the masks, the delegates, the
+ * status bar, the scene's configuration and the first responder's accessory view. Numbers, flags
+ * and UIKit's own identifiers; never text. */
+export const SAFE_KEYS = [
+  "from", "iw", "ih", "top", "left", "bottom", "right", "orient", "mask", "delegate", "sceneOrient", "frame", "statusbar", "style", "scene", "accessory",
+] as const;
+
+/** A `safe` record: exactly `SAFE_KEYS`, from one `spike_safe` answer. */
+export function safeRecord(native: Record<string, unknown>, from: "cmd" | "settle", iw: number, ih: number): Record<(typeof SAFE_KEYS)[number], unknown> {
+  const out = {} as Record<(typeof SAFE_KEYS)[number], unknown>;
+  for (const k of SAFE_KEYS) out[k] = native[k] ?? null;
+  out.from = from;
+  out.iw = iw;
+  out.ih = ih;
+  return out;
 }
 
 /** The keys of a `kb-settle` record, in order (vitest pins them). */

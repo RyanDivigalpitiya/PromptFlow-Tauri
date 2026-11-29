@@ -542,6 +542,8 @@ pub fn run() {
             platform::ios::spike_send_action,
             #[cfg(all(target_os = "ios", debug_assertions))]
             platform::ios::spike_input_state,
+            #[cfg(all(target_os = "ios", debug_assertions))]
+            platform::ios::spike_safe,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

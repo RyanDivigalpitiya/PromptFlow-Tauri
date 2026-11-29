@@ -248,3 +248,14 @@
     transition: none;
   }
 }
+
+/* The Phase 13 check's calibration overlay (`stage-calibrate`, design-p13 §8.2 *Taps*): the whole
+   page, transparent, under the panel (9999), taking the calibration's four taps. Mobile only, like
+   every harness surface the phone check uses; the desktop dev page gains no rule. */
+:root[data-platform="mobile"] .spk-cal {
+  position: fixed;
+  inset: 0;
+  z-index: 9998;
+  background: transparent;
+  touch-action: none;
+}

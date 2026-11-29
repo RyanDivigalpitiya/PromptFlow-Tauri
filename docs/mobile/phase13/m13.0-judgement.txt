@@ -1,0 +1,266 @@
+M13.0 — the Phase 13 phone check on the build before any product change: the debug simulator build of 5919b13 (Phase 12 merged) with Phase 13's C1 harness — no product change; evidence target/sim-phone-check/20261129-132500 on the check's own iPhone Air (iOS 26.5) and iPhone SE (2nd generation) (iOS 26.4), with "gating": [] (design-p13 §8.2, §10 C1), PF_P13_SE=1. A record, never a verdict. The script that ran is this commit's but for the seam's band samples (4 and 16 pt above the page then; 4 and 8 now — on the Air the Dynamic Island's black reaches 57 pt down at the centre, measured in this run's 01-portrait-outline.png), a step that FAILS here either way (the sheet's head is rgb(30, 30, 36)).
+
+Expected (design-p13 §8.2 M13.0): plist FAILS (the built plist lists three iPhone orientations); safe FAILS on its mask clauses ALONE (app:26, eff:26), every other clause ok and P13-2's page recorded first; topbar FAILS (no fit at the cap on the Air with Undo / Redo, and at the 375 clamp); sheets FAILS (the sheet rules and the follow); drawer FAILS (the phone's pane is still the strip); launch PASSES — the proof the run went on past the unlocked plist. Passing by design, recorded non-discriminating (each claims only the mutations §7 names for it): launch, swipe, touch, keyboard and pair.
+
+Result: as expected, group for group. plist FAILED on its iPhone key alone (the ~ipad key and the absent ~iphone key ok); safe FAILED on mask app:26 and eff:26 alone — every other clause ok, P13-2's page (420 × 810 on the Air, 375 × 647 on the SE) recorded first; topbar FAILED (no data-fit-n, the strip 481–532 px wide at the cap, the gear off the page at the cap and at the 375 clamp); sheets FAILED (Settings and the template sheet are not the page, the seam, no follow); drawer FAILED (the phone's pane opened as the top strip, no scrim); launch passed past the unlocked plist; keyboard, swipe, touch, pair and shots passed — non-discriminating here, as §8.2 says. The SE repeat (record-only) agrees on every group it runs.
+
+summary.txt:
+  plist        FAIL         (record)  — the iPhone key is ["UIInterfaceOrientationPortrait","UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"], not exactly ["UIInterfaceOrientationPortrait"]
+  launch       pass         (record)
+  safe         FAIL         (record)  — mask app:2 — the plist's mask as UIKit loaded it, Portrait alone (app:26)
+  topbar       FAIL         (record)  — undrilled, font 14: data-fit-n (absent) equals the buttons rendered (9)
+  sheets       FAIL         (record)  — Settings is the page: {"x":16,"y":60,"w":388,"h":691.3} = (0, 0, 420, 810) ±1
+  keyboard     pass         (record)
+  swipe        pass         (record)
+  touch        pass         (record)
+  drawer       FAIL         (record)  — the shell is (0, 44, 280, the body's height) ±1 ({"x":0,"y":44,"w":420,"h":165.3})
+  pair         pass         (record)
+  shots        pass         (record)
+  se:launch    pass         (record)
+  se:safe      FAIL         (record)  — mask app:2 — the plist's mask as UIKit loaded it, Portrait alone (app:26)
+  se:topbar    FAIL         (record)  — undrilled, font 14: data-fit-n (absent) equals the buttons rendered (9)
+  se:sheets    FAIL         (record)  — Settings is the page: {"x":16,"y":60,"w":343,"h":557} = (0, 0, 375, 647) ±1
+  se:drawer    FAIL         (record)  — the shell is (0, 44, 280, the body's height) ±1 ({"x":0,"y":44,"w":375,"h":165.3})
+  exit 0
+
+00-plist — FAIL: the iPhone key is ["UIInterfaceOrientationPortrait","UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"], not exactly ["UIInterfaceOrientationPortrait"]
+  record        P13-10: the built app's UISupportedInterfaceOrientations (plutil 0): ["UIInterfaceOrientationPortrait","UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"]
+  FAILED        the iPhone key is ["UIInterfaceOrientationPortrait","UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"], not exactly ["UIInterfaceOrientationPortrait"]
+  record        the built app's UISupportedInterfaceOrientations~ipad (plutil 0): ["UIInterfaceOrientationPortrait","UIInterfaceOrientationPortraitUpsideDown","UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"]
+  ok            the iPad key is the committed file's four in order
+  ok            no UISupportedInterfaceOrientations~iphone key (plutil 1)
+
+01-launch — pass
+  record        the virtual mouse removed: ok
+  record        soft-keyboard mode: hwkb:off ok (keyboardType 204)
+  ok            the spike harness logs its session
+  ok            a DEBUG build: the [pf-shell] main menu configured line
+  ok            the command channel is installed with Phase 12's and Phase 13's 39 commands
+  ok            the store holds the demo seed
+  ok            the phone idiom (phone)
+  ok            the compact width class (compact)
+  ok            the outline on screen (18 rows, at least 10)
+  record        the first safe record: {"top":68,"bottom":34,"frame":[420,912],"orient":"portrait","mask":{"app":26,"eff":26,"vc":26},"statusbar":54,"scene":{"class":"TaoSceneDelegate","name":null}}
+  record        the scene's configuration (recorded, design-p13 §4.3): name none, delegate class TaoSceneDelegate
+  record        a system banner before calibrating (rows 0.07456140350877193–0.12280701754385964 of the screen): none seen (watched to 30 s after boot, 27 screenshot(s))
+  record        P13-8: the tap map {"sx":420.0000000000001,"bx":-2.842170943040401E-14,"sy":912.4489795918366,"by":-68.30612244897952}, RMS residual 0.117 pt, held-out error 0.051 pt; taps {"fit":[{"rx":0.30,"ry":0.10,"x":126,"y":23},{"rx":0.70,"ry":0.90,"x":294,"y":753},{"rx":0.20,"ry":0.60,"x":84,"y":479}],"held":{"rx":0.80,"ry":0.35,"x":336,"y":251}}
+  ok            taps calibrated (RMS 0.117 pt, held-out 0.051 pt)
+  record        scene lines (judged from C8): sceneOfRecord ×0, TN3187 / could-not-load lines ×0
+  record        an orientation 'will soon be required' line: 0 (recorded apart, never judged)
+
+02-safe — FAIL: mask app:2 — the plist's mask as UIKit loaded it, Portrait alone (app:26)
+  record        isolation: portrait {"w":420,"h":810}, nothing open, the default font, the frame the screen's
+  record        P13-2 (iPhone Air): {"device":"iPhone Air","runtime":"com.apple.CoreSimulator.SimRuntime.iOS-26-5","orientation":"portrait","frame":{"w":420,"h":912},"safe":{"top":68,"left":0,"bottom":34,"right":0},"inner":{"w":420,"h":810},"vw100":420,"vh100":912}
+  record        P13-10 (runtime): mask {"app":26,"eff":26,"vc":26}, delegate=none, scene-orient=false, vc 26
+  record        P13-7: the status bar shown, 54 pt, style 0
+  record        P13-3: the window-controls inset {"left":"0","top_overlap":"0","raw":"[0.0, 68.0, 18.0, 68.0]"}
+  ok            inner.w (420) === frame.w − left − right (420) ±1
+  ok            inner.h (810) === frame.h − top − bottom (810) ±1
+  ok            every env(safe-area-inset-*) is 0 ({"t":0,"r":0,"b":0,"l":0})
+  ok            100vh (912) === the frame's height (912) ±1
+  ok            100vw (420) === the frame's width (420) === inner.w (420) ±1
+  ok            the TopBar at the page's top ({"x":0,"y":0,"w":420,"h":44})
+  ok            [pf-shell] chrome left=0 (D13.9: {"left":"0","top_overlap":"0","raw":"[0.0, 68.0, 18.0, 68.0]"})
+  ok            the status bar is shown
+  ok            orient=portrait (portrait) and inner.h > inner.w
+  FAILED        mask app:2 — the plist's mask as UIKit loaded it, Portrait alone (app:26)
+  ok            delegate=none — the app delegate does not replace that answer (none)
+  ok            scene-orient=no — no scene-delegate per-window twin (false)
+  FAILED        eff:2 — the effective mask Portrait alone (eff:26)
+  record        vc:26 (tao's controller; 26 expected) and the insets top 68, left 0, bottom 34, right 0
+
+05-topbar — FAIL: undrilled, font 14: data-fit-n (absent) equals the buttons rendered (9)
+  record        isolation: portrait {"w":420,"h":810}, nothing open, the default font, the frame the screen's
+  ok            undrilled, font 14: the strip fits (scrollWidth 420 ≤ clientWidth 420)
+  ok            undrilled, font 14: every TopBar button inside [0, 420] (Back 14+26, Forward 44+26, Undo 200+26, Redo 230+26, Focus pane 260+26, Hide completed 290+26, Templates 320+26, Not paired 350+26, Settings 380+26)
+  FAILED        undrilled, font 14: data-fit-n (absent) equals the buttons rendered (9)
+  ok            undrilled, font 14: Undo and Redo in the TopBar
+  INCONCLUSIVE  not reached: undrilled, font 14: the strip's font-size against the fit (no data-fit-n to count from; font-size 16 px)
+  FAILED        undrilled, the font's cap: the strip fits (scrollWidth 481 ≤ clientWidth 420)
+  FAILED        undrilled, the font's cap: every TopBar button inside [0, 420] (Back 14+46.8, Forward 64.8+46.8, Undo 127.6+46.8, Redo 178.4+46.8, Focus pane 229.2+46.8, Hide completed 280+46.8, Templates 330.8+46.8, Not paired 381.6+46.8, Settings 432.4+46.8)
+  FAILED        undrilled, the font's cap: data-fit-n (absent) equals the buttons rendered (9)
+  ok            undrilled, the font's cap: Undo and Redo in the TopBar
+  INCONCLUSIVE  not reached: undrilled, the font's cap: the strip's font-size against the fit (no data-fit-n to count from; font-size 28.799999 px)
+  FAILED        drilled, the font's cap: the strip fits (scrollWidth 532 ≤ clientWidth 420)
+  FAILED        drilled, the font's cap: every TopBar button inside [0, 420] (Back 14+46.8, Forward 64.8+46.8, Home 115.6+46.8, Undo 178.4+46.8, Redo 229.2+46.8, Focus pane 280+46.8, Hide completed 330.8+46.8, Templates 381.6+46.8, Not paired 432.4+46.8, Settings 483.2+46.8)
+  FAILED        drilled, the font's cap: data-fit-n (absent) equals the buttons rendered (10)
+  ok            drilled, the font's cap: Undo and Redo in the TopBar
+  INCONCLUSIVE  not reached: drilled, the font's cap: the strip's font-size against the fit (no data-fit-n to count from; font-size 28.799999 px)
+  ok            drilled, font 14: the strip fits (scrollWidth 420 ≤ clientWidth 420)
+  ok            drilled, font 14: every TopBar button inside [0, 420] (Back 14+26, Forward 44+26, Home 74+26, Undo 200+26, Redo 230+26, Focus pane 260+26, Hide completed 290+26, Templates 320+26, Not paired 350+26, Settings 380+26)
+  FAILED        drilled, font 14: data-fit-n (absent) equals the buttons rendered (10)
+  ok            drilled, font 14: Undo and Redo in the TopBar
+  INCONCLUSIVE  not reached: drilled, font 14: the strip's font-size against the fit (no data-fit-n to count from; font-size 16 px)
+  FAILED        at the cap the gear is off the page ({"x":483.2,"y":0.4,"w":46.8,"h":43.2} in a 420 pt page): no finger can reach it
+  record        viewport-375: {"frame":[375,912],"resized":true,"w":375,"h":810,"error":null}
+  ok            at 375 wide, the cap, drilled: Undo and Redo in the TopBar (D13.3's phone rule)
+  FAILED        at 375 wide, the cap, drilled: the gear inside the page ({"x":381.6,"y":0.4,"w":46.8,"h":43.2})
+  record        the frame restored: [420,912], the page {"w":420,"h":810}
+
+06-sheets — FAIL: Settings is the page: {"x":16,"y":60,"w":388,"h":691.3} = (0, 0, 420, 810) ±1
+  record        isolation: portrait {"w":420,"h":810}, nothing open, the default font, the frame the screen's
+  record        at the cap the gear is off the page ({"x":432.4,"y":0.4,"w":46.8,"h":43.2}): Settings opened at the base font, then the cap
+  FAILED        Settings is the page: {"x":16,"y":60,"w":388,"h":691.3} = (0, 0, 420, 810) ±1
+  ok            Settings' ✕ inside the page ({"x":315,"y":91.9,"w":57.2,"h":52.8})
+  record        settings seam samples: ["band 20% −4 21,21,21","band 20% −16 21,21,21","band 50% −4 21,21,21","band 50% −16 0,0,0","band 80% −4 21,21,21","band 80% −16 21,21,21","head between title and ✕ 30,30,36","top padding y2 20% 21,21,21","top padding y10 20% 21,21,21","top padding y2 50% 21,21,21","top padding y10 50% 21,21,21","top padding y2 80% 21,21,21","top padding y10 80% 21,21,21"]
+  FAILED        settings: no seam — every sample within 2 per channel of 21 (#151515)
+  ok            a soft keyboard and Phase 12's bar in field mode (field)
+  record        the field's unscrolled bottom 629.3 against the panel's visible bottom 371.7 (Settings {"scrollTop":0,"scrollHeight":689,"clientHeight":310,"overflowY":"auto"})
+  FAILED        the follow: the field inside the panel's visible box and above the bar ({"x":47.9,"y":568.4,"w":234.3,"h":60.9} in 0–371.7)
+  FAILED        Settings scrolls (overflow-y auto, 689 > 310, scrollTop moved to 0)
+  ok            Settings' ✕ closes it
+  FAILED        the template sheet is the page: {"x":16,"y":67,"w":388,"h":676} = (0, 0, 420, 810) ±1
+  ok            a soft keyboard and Phase 12's bar in sheet mode (sheet)
+  FAILED        the sheet's bottom at inner.h − the bar (412 = 456 ±1)
+  record        the caret {"top":637.1,"bottom":655.1}, its unscrolled bottom 655.1 against the body's visible bottom 357.9 (body {"scrollTop":0,"scrollHeight":677,"clientHeight":179}, sheet {"scrollTop":0,"scrollHeight":366,"clientHeight":366})
+  FAILED        the follow: the caret inside the BODY's visible box and the sheet's
+  ok            the sheet FITS at the base font (366 ≤ 366 + 1)
+  ok            the primary (.tpl-btn-primary) inside the sheet ({"x":344.8,"y":368.9,"w":43.9,"h":27.8})
+  FAILED        at the cap the sheet scrolls (overflow-y visible, 449 > 312)
+  FAILED        a finger drag on the Name row moves the sheet's scrollTop (0 → 0)
+  FAILED        at the end of the sheet's scroll the primary is inside its visible box
+  INCONCLUSIVE  not reached: Cancel closes the sheet (no Cancel in the dump)
+
+07-keyboard — pass
+  record        isolation: portrait {"w":420,"h":810}, nothing open, the default font, the frame the screen's
+  ok            a finger on p12-39 raises the soft keyboard ([pf-kb] show soft=1)
+  record        P13-9: the phone's soft keyboard — height 318.0 pt, raw 0,594,420,318, screen 420,912, docked 1.0, overlap 318.0
+  ok            webMaxY (594.0) === kbTop (594.0) within 1 pt
+  ok            ih (526) === web − safeTop (594.0 − 68.0) within 1 px
+  ok            vvh (526) === ih (526)
+  ok            docScrollY === 0 (0)
+  record        P13-9: the first responder's accessory view "none"
+  ok            no WebKit ‹ › Done bar (the first responder's inputAccessoryView is none: "none")
+  ok            the bar in outline mode (outline)
+  ok            its inner row wider than its box (576 > 350)
+  ok            a horizontal finger drag across the row scrolls it (scrollLeft 0 → 226)
+  ok            …and taps nothing (no strip record) and keeps the keyboard (no [pf-kb] hide)
+  record        Indent's centre is not hit-testable after the drag ({"x":-161,"y":473,"w":36,"h":36,"hit":false,"disabled":false}): the row scrolled back
+  ok            Indent: p12-39's parent is p12-38 in the store
+  ok            the caret line inside the outline's box ({"top":428.6,"bottom":446.6} in {"x":0,"y":44,"w":420,"h":412})
+
+09-swipe — pass
+  record        isolation: portrait {"w":420,"h":810}, nothing open, the default font, the frame the screen's
+  ok            a glyph tap drills into a root (ed6e421b-d6e1-41ad-98ed-beee4b411ad5)
+  record        the swipe's fdown edge flag: 0 (simkeys' default; a record-only probe of the system edge is not this group's)
+  ok            the back swipe from the page's left + 8 goes back (drill null)
+
+10-touch — pass
+  record        isolation: portrait {"w":420,"h":810}, nothing open, the default font, the frame the screen's
+  ok            a first finger tap on a row's text focuses it (focusId 0ead64ee-9ff1-4584-aeb3-d8e3dbd3c137)
+  ok            the row menu at the press point ({"x":66,"y":110,"w":208,"h":113} around (80, 102))
+  ok            its items include Select (["Zoom In","Copy","Select","Delete"])
+  record        Pin to Focus / Unpin from Focus / Add Note: built in C6 (D13.13) — the menu here: ["Zoom In","Copy","Select","Delete"]
+
+11-pair — pass
+  record        isolation: portrait {"w":420,"h":810}, nothing open, the default font, the frame the screen's
+  ok            the empty store opens on the pairing card
+  ok            visualViewport.scale is 1 (1)
+  ok            Phase 12's bar in field mode (field)
+  ok            the focused field inside .pair-screen's visible box ({"x":34.8,"y":273.6,"w":300.3,"h":32.9} in {"x":0,"y":44,"w":420,"h":412})
+  ok            the card's title at or below the screen's top (193.5 ≥ 44)
+
+12-shots — pass
+  ok            01-portrait-outline present (1260 2736 px; 82898 bytes at half size)
+  ok            02-keyboard present (1260 2736 px; 36509 bytes at half size)
+  ok            03-settings-sheet present (1260 2736 px; 54288 bytes at half size)
+  ok            04-template-sheet-keyboard present (1260 2736 px; 49133 bytes at half size)
+  ok            05-topbar-font-cap-drilled present (1260 2736 px; 30163 bytes at half size)
+  ok            06-pair-keyboard present (1260 2736 px; 29745 bytes at half size)
+  ok            07-drawer-open present (1260 2736 px; 72530 bytes at half size)
+  ok            the set within the 1500000-byte budget (355266 bytes)
+
+14-drawer — FAIL: the shell is (0, 44, 280, the body's height) ±1 ({"x":0,"y":44,"w":420,"h":165.3})
+  record        isolation: portrait {"w":420,"h":810}, nothing open, the default font, the frame the screen's
+  record        pin-members: ["e474ae6b-4f9a-4a4a-903c-3b71db94e17c","f249d19f-faf7-400f-979e-85d547fd309b"]
+  ok            pin-members: two members, a root whose target is not itself and a leaf whose target is itself ([{"id":"e474ae6b-4f9a-4a4a-903c-3b71db94e17c","target":"336be901-0679-4d44-afd6-095cca9681a4"},{"id":"f249d19f-faf7-400f-979e-85d547fd309b","target":"f249d19f-faf7-400f-979e-85d547fd309b"}])
+  ok            the ghost-click point (356, 129) focuses row a2287b1c-5acc-4532-9b93-8a9be49b3ada with the drawer closed
+  ok            a finger tap on the focus button opens the drawer (drawer.open true)
+  FAILED        the shell is (0, 44, 280, the body's height) ±1 ({"x":0,"y":44,"w":420,"h":165.3})
+  FAILED        the outline's full rect and scrollTop unchanged ({"x":0,"y":44,"w":420,"h":766}, 714 → {"x":0,"y":209.3,"w":420,"h":600.7}, 714)
+  FAILED        missing target: the drawer's scrim (.focus-scrim)
+
+se-01-launch — pass
+  record        the virtual mouse removed: ok
+  record        soft-keyboard mode: hwkb:off ok (keyboardType 204)
+  ok            the spike harness logs its session
+  ok            a DEBUG build: the [pf-shell] main menu configured line
+  ok            the command channel is installed with Phase 12's and Phase 13's 39 commands
+  ok            the store holds the demo seed
+  ok            the phone idiom (phone)
+  ok            the compact width class (compact)
+  ok            the outline on screen (11 rows, at least 10)
+  record        the first safe record: {"top":20,"bottom":0,"frame":[375,667],"orient":"portrait","mask":{"app":26,"eff":26,"vc":26},"statusbar":20,"scene":{"class":"TaoSceneDelegate","name":null}}
+  record        the scene's configuration (recorded, design-p13 §4.3): name none, delegate class TaoSceneDelegate
+  record        a system banner before calibrating (rows 0.029985007496251874–0.095952023988006 of the screen): none seen (watched to 30 s after boot, 26 screenshot(s))
+  record        P13-8: the tap map {"sx":375.7142857142858,"bx":0.04761904761903679,"sy":667.3469387755101,"by":-19.918367346938737}, RMS residual 0.393 pt, held-out error 0.71 pt; taps {"fit":[{"rx":0.30,"ry":0.10,"x":113,"y":47},{"rx":0.70,"ry":0.90,"x":263,"y":581},{"rx":0.20,"ry":0.60,"x":75,"y":380}],"held":{"rx":0.80,"ry":0.35,"x":300,"y":214}}
+  ok            taps calibrated (RMS 0.393 pt, held-out 0.71 pt)
+  record        scene lines (judged from C8): sceneOfRecord ×0, TN3187 / could-not-load lines ×0
+  record        an orientation 'will soon be required' line: 0 (recorded apart, never judged)
+
+se-02-safe — FAIL: mask app:2 — the plist's mask as UIKit loaded it, Portrait alone (app:26)
+  record        isolation: portrait {"w":375,"h":647}, nothing open, the default font, the frame the screen's
+  record        P13-2 (iPhone SE (2nd generation)): {"device":"iPhone SE (2nd generation)","runtime":"com.apple.CoreSimulator.SimRuntime.iOS-26-4","orientation":"portrait","frame":{"w":375,"h":667},"safe":{"top":20,"left":0,"bottom":0,"right":0},"inner":{"w":375,"h":647},"vw100":375,"vh100":667}
+  record        P13-10 (runtime): mask {"app":26,"eff":26,"vc":26}, delegate=none, scene-orient=false, vc 26
+  record        P13-7: the status bar shown, 20 pt, style 0
+  record        P13-3: the window-controls inset {"left":"0","top_overlap":"0","raw":"[0.0, 20.0, 0.0, 20.0]"}
+  ok            inner.w (375) === frame.w − left − right (375) ±1
+  ok            inner.h (647) === frame.h − top − bottom (647) ±1
+  ok            every env(safe-area-inset-*) is 0 ({"t":0,"r":0,"b":0,"l":0})
+  ok            100vh (667) === the frame's height (667) ±1
+  ok            100vw (375) === the frame's width (375) === inner.w (375) ±1
+  ok            the TopBar at the page's top ({"x":0,"y":0,"w":375,"h":44})
+  ok            [pf-shell] chrome left=0 (D13.9: {"left":"0","top_overlap":"0","raw":"[0.0, 20.0, 0.0, 20.0]"})
+  ok            the status bar is shown
+  ok            orient=portrait (portrait) and inner.h > inner.w
+  FAILED        mask app:2 — the plist's mask as UIKit loaded it, Portrait alone (app:26)
+  ok            delegate=none — the app delegate does not replace that answer (none)
+  ok            scene-orient=no — no scene-delegate per-window twin (false)
+  FAILED        eff:2 — the effective mask Portrait alone (eff:26)
+  record        vc:26 (tao's controller; 26 expected) and the insets top 20, left 0, bottom 0, right 0
+
+se-05-topbar — FAIL: undrilled, font 14: data-fit-n (absent) equals the buttons rendered (9)
+  record        isolation: portrait {"w":375,"h":647}, nothing open, the default font, the frame the screen's
+  ok            undrilled, font 14: the strip fits (scrollWidth 375 ≤ clientWidth 375)
+  ok            undrilled, font 14: every TopBar button inside [0, 375] (Back 14+26, Forward 44+26, Undo 0+0, Redo 0+0, Focus pane 215+26, Hide completed 245+26, Templates 275+26, Not paired 305+26, Settings 335+26)
+  FAILED        undrilled, font 14: data-fit-n (absent) equals the buttons rendered (9)
+  ok            undrilled, font 14: Undo and Redo in the TopBar
+  INCONCLUSIVE  not reached: undrilled, font 14: the strip's font-size against the fit (no data-fit-n to count from; font-size 16 px)
+  FAILED        undrilled, the font's cap: the strip fits (scrollWidth 380 ≤ clientWidth 375)
+  FAILED        undrilled, the font's cap: every TopBar button inside [0, 375] (Back 14+46.8, Forward 64.8+46.8, Undo 0+0, Redo 0+0, Focus pane 127.6+46.8, Hide completed 178.4+46.8, Templates 229.2+46.8, Not paired 280+46.8, Settings 330.8+46.8)
+  FAILED        undrilled, the font's cap: data-fit-n (absent) equals the buttons rendered (9)
+  ok            undrilled, the font's cap: Undo and Redo in the TopBar
+  INCONCLUSIVE  not reached: undrilled, the font's cap: the strip's font-size against the fit (no data-fit-n to count from; font-size 28.799999 px)
+  FAILED        drilled, the font's cap: the strip fits (scrollWidth 430 ≤ clientWidth 375)
+  FAILED        drilled, the font's cap: every TopBar button inside [0, 375] (Back 14+46.8, Forward 64.8+46.8, Home 115.6+46.8, Undo 0+0, Redo 0+0, Focus pane 178.4+46.8, Hide completed 229.2+46.8, Templates 280+46.8, Not paired 330.8+46.8, Settings 381.6+46.8)
+  FAILED        drilled, the font's cap: data-fit-n (absent) equals the buttons rendered (10)
+  ok            drilled, the font's cap: Undo and Redo in the TopBar
+  INCONCLUSIVE  not reached: drilled, the font's cap: the strip's font-size against the fit (no data-fit-n to count from; font-size 28.799999 px)
+  ok            drilled, font 14: the strip fits (scrollWidth 375 ≤ clientWidth 375)
+  ok            drilled, font 14: every TopBar button inside [0, 375] (Back 14+26, Forward 44+26, Home 74+26, Undo 0+0, Redo 0+0, Focus pane 215+26, Hide completed 245+26, Templates 275+26, Not paired 305+26, Settings 335+26)
+  FAILED        drilled, font 14: data-fit-n (absent) equals the buttons rendered (10)
+  ok            drilled, font 14: Undo and Redo in the TopBar
+  INCONCLUSIVE  not reached: drilled, font 14: the strip's font-size against the fit (no data-fit-n to count from; font-size 16 px)
+  FAILED        at the cap the gear is off the page ({"x":381.6,"y":0.4,"w":46.8,"h":43.2} in a 375 pt page): no finger can reach it
+  record        viewport-375: {"frame":[375,667],"resized":false,"w":375,"h":647,"error":null}
+  ok            at 375 wide, the cap, drilled: Undo and Redo in the TopBar (D13.3's phone rule)
+  FAILED        at 375 wide, the cap, drilled: the gear inside the page ({"x":381.6,"y":0.4,"w":46.8,"h":43.2})
+  record        the frame restored: [375,667], the page {"w":375,"h":647}
+
+se-06-sheets — FAIL: Settings is the page: {"x":16,"y":60,"w":343,"h":557} = (0, 0, 375, 647) ±1
+  record        isolation: portrait {"w":375,"h":647}, nothing open, the default font, the frame the screen's
+  FAILED        Settings is the page: {"x":16,"y":60,"w":343,"h":557} = (0, 0, 375, 647) ±1
+  ok            Settings' ✕ inside the page ({"x":270,"y":91.9,"w":57.2,"h":52.8})
+  record        settings seam samples: ["band 20% −4 21,21,21","band 20% −16 21,21,21","band 50% −4 21,21,21","band 50% −16 21,21,21","band 80% −4 21,21,21","band 80% −16 21,21,21","head between title and ✕ 30,30,36","top padding y2 20% 21,21,21","top padding y10 20% 21,21,21","top padding y2 50% 21,21,21","top padding y10 50% 21,21,21","top padding y2 80% 21,21,21","top padding y10 80% 21,21,21"]
+  FAILED        settings: no seam — every sample within 2 per channel of 21 (#151515)
+  INCONCLUSIVE  the tap meant for .pair-input at (142.55, 641.25) landed on null
+
+se-14-drawer — FAIL: the shell is (0, 44, 280, the body's height) ±1 ({"x":0,"y":44,"w":375,"h":165.3})
+  record        isolation: portrait {"w":375,"h":647}, nothing open, the default font, the frame the screen's
+  record        pin-members: ["22ce6345-b5ab-431b-9514-2d98b8101aaf","4c65d24e-6973-4d51-a2df-4edc4bc13c15"]
+  ok            pin-members: two members, a root whose target is not itself and a leaf whose target is itself ([{"id":"22ce6345-b5ab-431b-9514-2d98b8101aaf","target":"42f1ada7-2be5-4b6a-bb42-c31ebcb9bbb0"},{"id":"4c65d24e-6973-4d51-a2df-4edc4bc13c15","target":"4c65d24e-6973-4d51-a2df-4edc4bc13c15"}])
+  ok            the ghost-click point (333.5, 155) focuses row a861ba1e-a42d-4c5b-b7fd-4656ef60589d with the drawer closed
+  ok            a finger tap on the focus button opens the drawer (drawer.open true)
+  FAILED        the shell is (0, 44, 280, the body's height) ±1 ({"x":0,"y":44,"w":375,"h":165.3})
+  FAILED        the outline's full rect and scrollTop unchanged ({"x":0,"y":44,"w":375,"h":603}, 538 → {"x":0,"y":209.3,"w":375,"h":437.7}, 538)
+  FAILED        missing target: the drawer's scrim (.focus-scrim)

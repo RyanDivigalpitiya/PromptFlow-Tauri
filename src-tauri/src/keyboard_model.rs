@@ -275,7 +275,8 @@ pub fn phase(prev_height: f64, next_height: f64) -> &'static str {
     }
 }
 
-/// The Darwin notify commands the debug harness accepts (design-p12 §4.7), exactly:
+/// The Darwin notify commands the debug harness accepts (design-p12 §4.7; Phase 13's twelve, design-p13
+/// §4.6, after them), exactly:
 /// `com.ryandiv.promptflow-mobile.spike.<cmd>` (`platform/ios.rs` `install_spike_notify`). Each but
 /// the `NATIVE_NOTIFY` ones, which native code runs itself, becomes `spike://cmd {cmd}` for the
 /// page's harness (`src/spike/index.tsx`). A key would do, but a HID key event may switch the simulator into
@@ -309,6 +310,19 @@ pub const SPIKE_NOTIFY: &[&str] = &[
     "kb-bar-off",
     "kb-hold",
     "kb-release",
+    // The Phase 13 check (`scripts/sim-phone-check.sh`, design-p13 §4.6): every one the page's.
+    "safe",
+    "font-cap",
+    "font-reset",
+    "drill-deep",
+    "stage-calibrate",
+    "unstage",
+    "viewport-375",
+    "viewport-restore",
+    "pane-close",
+    "pin-members",
+    "pin-more",
+    "unpin-members",
 ];
 
 /// The `SPIKE_NOTIFY` commands native code runs itself (`platform/ios.rs` `run_spike_cmd`): three
@@ -703,9 +717,12 @@ mod tests {
                 "dump", "fold", "unfold", "stage-bottom", "stage-prompt", "stage-select", "stage-note", "stage-sheet",
                 "stage-nudge", "stage-sibling", "control-input", "blur", "reset", "remote-edit", "kb-nudge", "p4-enter",
                 "p4-backspace-empty", "p4-tab", "p4-alt-down", "p4-cmd2", "p4-drill", "p4-back", "p4-buttons",
-                "kb-bar", "kb-bar-off", "kb-hold", "kb-release",
+                "kb-bar", "kb-bar-off", "kb-hold", "kb-release", "safe", "font-cap", "font-reset", "drill-deep",
+                "stage-calibrate", "unstage", "viewport-375", "viewport-restore", "pane-close", "pin-members", "pin-more",
+                "unpin-members",
             ]
         );
+        assert_eq!(SPIKE_NOTIFY.len(), 39, "Phase 12's 27 and Phase 13's twelve");
         assert_eq!(NATIVE_NOTIFY, &["kb-nudge", "kb-bar", "kb-bar-off", "kb-hold", "kb-release"]);
         for c in NATIVE_NOTIFY {
             assert!(SPIKE_NOTIFY.contains(c), "{c} is a listed command");

@@ -3585,15 +3585,18 @@ const conflictChecks = [
 // pf-platform plugin stamps it before any script — `isMobile` is read once at module load,
 // and the first assertion is that it took (attack-verify 16). Its store starts EMPTY and
 // unconfigured, so it opens on the pairing screen.
-const mobilePage = async (snapshot, init = () => {}) => {
-  const p = await b.newPage({ viewport: { width: 1024, height: 1366 }, deviceScaleFactor: 2, colorScheme: "dark" });
+// Phase 13 (section 24) opens it at phone sizes: `width`, `height`, `idiom` (stamped beside the
+// platform when given), `hasTouch` and `isMobile`, each defaulting to what every earlier caller had.
+const mobilePage = async (snapshot, init = () => {}, { width = 1024, height = 1366, idiom = null, hasTouch = false, isMobile = false } = {}) => {
+  const p = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark", hasTouch, isMobile });
   p.on("pageerror", (e) => errors.push(String(e)));
   p.on("console", (m) => {
     if (m.type() === "error") errors.push(m.text());
   });
   await p.route(URL_ + "/", async (route) => {
     const res = await route.fetch();
-    const html = (await res.text()).replace("<html lang=\"en\">", '<html lang="en" data-platform="mobile">');
+    const stamp = idiom ? ` data-platform="mobile" data-idiom="${idiom}"` : ' data-platform="mobile"';
+    const html = (await res.text()).replace("<html lang=\"en\">", `<html lang="en"${stamp}>`);
     await route.fulfill({ response: res, body: html, headers: { ...res.headers(), "content-type": "text/html" } });
   });
   await p.addInitScript(tauriStub, snapshot);
@@ -3994,11 +3997,12 @@ const SHELL_JOINED = { url: "http://127.0.0.1:47011", accessClientId: "", enable
 // The in-app menus' fixture (`menus_match_the_qa_fixture` pins it to the store's model),
 // handed to every shell page's stub as `__PF_QA_MENUS`.
 const MENUS_FIXTURE = JSON.parse(readFileSync(new URL("../src-tauri/src/menus_fixture.json", import.meta.url), "utf8"));
-const shellPage = async (snapshot, { width = 1024, height = 1366, idiom = "pad", init = () => {}, hasTouch = false } = {}) => {
+const shellPage = async (snapshot, { width = 1024, height = 1366, idiom = "pad", init = () => {}, hasTouch = false, isMobile = false } = {}) => {
   // `hasTouch` (Phase 11's touch pages, section 21): a touchscreen, so `(any-hover: none)` holds
   // and trusted `touchscreen.tap`s reach the page. Every Phase 2 page opens without one — the
-  // iPad's trackpad is a mouse.
-  const p = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark", hasTouch });
+  // iPad's trackpad is a mouse. `isMobile` (Phase 13's phone pages, section 24): parity with a
+  // phone; it changes nothing else in WebKit (design-p13 §4.5).
+  const p = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark", hasTouch, isMobile });
   p.on("pageerror", (e) => errors.push(String(e)));
   p.on("console", (m) => {
     if (m.type() === "error") errors.push(m.text());
@@ -12100,7 +12104,8 @@ const touch = await (async () => {
 
   log.guards = { t6: { t6Fp, t6D, t6DFocused }, t23, t76, td1: { flags: td1.hold.flags, menus: td1.menus }, td2: td2.hold.flags, td3: { td3Before, td3After }, t13D, t14D, t43: { t43Fp, t43Xp }, t44: { t44Fp, t44Xp }, t45: { t45Fp, t45Xp } };
 
-  return { checks, log, pages: { tp, fp, D, pq }, helpers: { fingerHold, tap, restamp, unstamp, slow, cellOf, probe, iosTapTarget, doneSince21, haptics, callsSince, pngLuma } };
+  // TOUCH_INIT, wsDo and unfocus too: section 24 (Phase 13) re-runs T46–T48 on a phone page.
+  return { checks, log, pages: { tp, fp, D, pq }, helpers: { fingerHold, tap, restamp, unstamp, slow, cellOf, probe, iosTapTarget, doneSince21, haptics, callsSince, pngLuma, TOUCH_INIT, wsDo, unfocus } };
 })();
 const touchChecks = touch.checks;
 
@@ -15219,6 +15224,331 @@ const gate4 = await (async () => {
 })();
 const gate4Checks = gate4.checks;
 
+// ---- 24. The iPhone (Phase 13) ------------------------------------------------------------------
+// design-p13 §6.3 — the spec's "section 23", numbered 24 here because section 23 is gate 4's printed
+// checklist, which landed (2d97852) after the spec named its own. Built along Phase 13's C1–C9. C1
+// lands the pages (`PHONE_PAGES`: the rows `scripts/sim-phone-check.sh --commit-pages` measured in
+// the simulator, and literals for the phones it did not simulate), the helpers, the C1 literals the
+// desktop's and the iPad's guards compare with (I18, I19, I33, I34 — read once on C1's tree, its sha
+// in the comment beside each; Phase 11 TD4's method: a missing value is a FAIL, no run writes one,
+// a re-record is a commit of its own), and the guards that hold on the code before Phase 13 (I1's
+// width-class half, I4, I9, I20, I22, I28), each seen green on the old code. Later commits add the
+// checks that pin Phase 13 itself.
+const iphone = await (async () => {
+  const checks = [];
+  const log = {};
+  const r1 = (n) => Math.round(n * 10) / 10;
+  const { TOUCH_INIT, iosTapTarget, wsDo: wsDo21, unfocus: unfocus21 } = touch.helpers;
+
+  /** The phones' portrait pages, in CSS px: the rows the phone check measured (P13-2, committed in
+   * docs/mobile/phase13/phone-pages.sim.json — evidence, never typed in), then the phones it did
+   * not simulate — derived from published safe areas, NOT measured (design-p13 §1.1, §4.5). A 375 px
+   * page is always in the set (the SE's, measured or derived). */
+  const MEASURED = JSON.parse(readFileSync(new URL("../docs/mobile/phase13/phone-pages.sim.json", import.meta.url), "utf8")).pages;
+  const PHONE_PAGES = [
+    ...MEASURED.map((p) => ({ name: p.device, w: p.inner.w, h: p.inner.h, measured: true })),
+    // derived from published safe areas, not measured
+    ...(MEASURED.some((p) => p.inner.w === 375) ? [] : [{ name: "iPhone SE (2nd generation)", w: 375, h: 647, measured: false }]),
+    // derived from published safe areas, not measured
+    { name: "iPhone 17 / 17 Pro", w: 402, h: 778, measured: false },
+    // derived from published safe areas, not measured
+    { name: "iPhone 17 Pro Max", w: 440, h: 860, measured: false },
+    // derived from published safe areas, not measured
+    { name: "iPhone 16e", w: 390, h: 763, measured: false },
+  ];
+  /** The iPhone idiom guard: wider than 700 px, where an iPad would take the sidebar (§4.5). */
+  const IDIOM_GUARD = { name: "idiom guard", w: 1100, h: 1400 };
+  const AIR = PHONE_PAGES.find((p) => p.name === "iPhone Air") ?? { w: 420, h: 810 };
+  const SE_PAGE = PHONE_PAGES.find((p) => p.w === 375);
+  log.pages = PHONE_PAGES;
+
+  /** A phone page: Phase 2's mobile shell over a joined store, the phone idiom, a touchscreen and
+   * `isMobile` (harmless parity with a phone in WebKit, design-p13 §4.5). */
+  const phonePage = (snapshot, { w, h }, init = () => {}) => shellPage(snapshot, { width: w, height: h, idiom: "phone", hasTouch: true, isMobile: true, init });
+  const frames = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  /** The window's text size, through the app's own store (a fresh server: the app's module instance). */
+  const setFont = async (pg, size) => {
+    await pg.evaluate(async (n) => {
+      const { useWindowState } = await import("/src/state/windowState.ts");
+      useWindowState.getState().setFont(n);
+    }, size);
+    await pg.waitForTimeout(200);
+    await frames(pg);
+  };
+  const drillFirst = (pg) =>
+    pg.evaluate(async () => {
+      const { drillInto } = await import("/src/state/controller.ts");
+      const { mirror } = await import("/src/state/mirror.ts");
+      const id = mirror.childrenOf(null).find((x) => mirror.childrenOf(x).length > 0 && mirror.get(x)?.kind !== "line");
+      if (id) drillInto(id);
+      return id ?? null;
+    });
+  const topbarScale = (font) => Math.min(Math.max(font / 14, 1), 1.8);
+  /** A desktop page (section 16's shape) at a size. */
+  const deskPage = async ({ w, h }, snapshot = TB_SNAPSHOT, init = () => {}) => {
+    const pg = await b.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 2, colorScheme: "dark" });
+    pg.on("pageerror", (e) => errors.push(String(e)));
+    pg.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
+    await pg.addInitScript(init);
+    await pg.addInitScript(tauriStub, snapshot);
+    await pg.goto(URL_, { waitUntil: "domcontentloaded" });
+    await pg.waitForSelector(".node-row", { timeout: 15000 });
+    await pg.waitForTimeout(250);
+    return pg;
+  };
+  /** A box's geometry and computed look, rounded: what the C1 literals hold. */
+  const lookOf = (pg, sel) =>
+    pg.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      const q = (n) => Math.round(n * 10) / 10;
+      return { rect: [q(r.left), q(r.top), q(r.width), q(r.height)], pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft], bg: cs.backgroundColor, color: cs.color, font: cs.fontSize };
+    }, sel);
+  /** A button's class list, computed padding, size, position, colour, and whether a tap at its
+   * centre lands on it (I19). */
+  const buttonOf = (pg, sel) =>
+    pg.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      const q = (n) => Math.round(n * 10) / 10;
+      const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return { cls: el.className, pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft], rect: [q(r.left), q(r.top), q(r.width), q(r.height)], color: cs.color, bg: cs.backgroundColor, hit: !!at && (at === el || el.contains(at)) };
+    }, sel);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  // I1 (a guard of the width class; its dock half is C5a's) — at every phone page and at the idiom
+  // guard: the phone idiom, the compact width class, no ★ and no dock switcher.
+  const i1 = [];
+  for (const size of [...PHONE_PAGES, IDIOM_GUARD]) {
+    const pg = await phonePage(SNAPSHOT, size);
+    await pg.waitForTimeout(200);
+    i1.push({
+      size: `${size.w}x${size.h}`,
+      ...(await pg.evaluate(() => ({
+        idiom: document.documentElement.dataset.idiom ?? null,
+        width: document.documentElement.dataset.width ?? null,
+        stars: [...document.querySelectorAll(".topbar button")].filter((x) => x.textContent.includes("★")).length,
+        switchers: document.querySelectorAll('button[aria-label="Switch focus pane layout"]').length,
+      }))),
+    });
+    await pg.close();
+  }
+  log.i1 = i1;
+  checks.push([`24 I1: at every phone page (${PHONE_PAGES.map((p) => `${p.w}×${p.h}`).join(", ")}) and the idiom guard (1100×1400), data-idiom="phone", data-width="compact", no ★ and no dock switcher`, i1.length === PHONE_PAGES.length + 1 && i1.every((x) => x.idiom === "phone" && x.width === "compact" && x.stars === 0 && x.switchers === 0)]);
+
+  // I4 (guard): no sideways scroll in the outline at any phone page at fonts 14 and 17.
+  const i4 = [];
+  for (const size of PHONE_PAGES) {
+    const pg = await phonePage(SNAPSHOT, size);
+    for (const font of [14, 17]) {
+      await setFont(pg, font);
+      i4.push({ size: `${size.w}x${size.h}`, font, ...(await pg.evaluate(() => { const s = document.querySelector(".outline-scroll"); return { sw: s.scrollWidth, cw: s.clientWidth }; })) });
+    }
+    await pg.close();
+  }
+  log.i4 = i4;
+  checks.push(["24 I4 (guard): no sideways scroll in .outline-scroll at any phone page at fonts 14 and 17", i4.length === PHONE_PAGES.length * 2 && i4.every((x) => x.sw <= x.cw)]);
+
+  // I9 (guard, desktop): the strip rides the font alone — 16 × topbarScale(font) at 14, 20 and 40 in
+  // a 600 px desktop page, with no data-fit-n; and 28.8 px in a 480 × 760 one drilled at 40, where a
+  // leaked fit would bind (the strip needs 512 px there).
+  const i9 = [];
+  {
+    const pg = await deskPage({ w: 600, h: 760 });
+    for (const font of [14, 20, 40]) {
+      await setFont(pg, font);
+      i9.push({ font, ...(await pg.evaluate(() => { const t = document.querySelector(".topbar"); return { fs: parseFloat(getComputedStyle(t).fontSize), fitN: t.getAttribute("data-fit-n") }; })) });
+    }
+    await pg.close();
+    // The main fixture: its first roots have children to drill into (TB_SNAPSHOT's have none).
+    const p2 = await deskPage({ w: 480, h: 760 }, SNAPSHOT);
+    const drilled = await drillFirst(p2);
+    await setFont(p2, 40);
+    i9.push({ font: 40, w: 480, drilled, ...(await p2.evaluate(() => { const t = document.querySelector(".topbar"); return { fs: parseFloat(getComputedStyle(t).fontSize), fitN: t.getAttribute("data-fit-n") }; })) });
+    await p2.close();
+  }
+  log.i9 = i9;
+  checks.push(["24 I9 (guard, desktop): the TopBar's font-size is 16 × topbarScale(font) at 14, 20 and 40 in a 600 px desktop page, with no data-fit-n; 28.8 px drilled at 40 in a 480 × 760 one", i9.length === 4 && i9.slice(0, 3).every((x) => Math.abs(x.fs - 16 * topbarScale(x.font)) <= 0.05 && x.fitN === null) && !!i9[3].drilled && Math.abs(i9[3].fs - 28.8) <= 0.05 && i9[3].fitN === null]);
+
+  // I18 (guard, iPad): on the pad idiom at 375 × 812 and 1024 × 1366, Settings and the template sheet
+  // have C1's rects, padding and colours, and the template sheet's hint is visible.
+  // C1's literals, read on Phase 13's C1 tree (feat/mobile-p13 off 5919b13, qa run 2026-11-29), font 14.
+  const LIT_I18 = {"375x812": {"settings": {"rect": [19, 60, 340, 429.1], "pad": ["14.04px", "14.04px", "14.04px", "14.04px"], "bg": "rgba(30, 30, 36, 0.97)", "color": "rgba(255, 255, 255, 0.92)", "font": "13px"}, "sheet": {"rect": [16, 68, 343, 676], "pad": ["14.3px", "14.3px", "14.3px", "14.3px"], "bg": "rgb(30, 30, 36)", "color": "rgba(255, 255, 255, 0.92)", "font": "13px"}, "backdropBg": "rgba(0, 0, 0, 0.32)", "hint": {"display": "block", "visibility": "visible", "w": 131}}, "1024x1366": {"settings": {"rect": [668, 60, 340, 429.1], "pad": ["14.04px", "14.04px", "14.04px", "14.04px"], "bg": "rgba(30, 30, 36, 0.97)", "color": "rgba(255, 255, 255, 0.92)", "font": "13px"}, "sheet": {"rect": [135, 345, 754, 676], "pad": ["14.3px", "14.3px", "14.3px", "14.3px"], "bg": "rgb(30, 30, 36)", "color": "rgba(255, 255, 255, 0.92)", "font": "13px"}, "backdropBg": "rgba(0, 0, 0, 0.32)", "hint": {"display": "block", "visibility": "visible", "w": 542}}};
+  const i18 = {};
+  for (const size of [{ w: 375, h: 812 }, { w: 1024, h: 1366 }]) {
+    const pg = await shellPage(SW_SNAPSHOT, { width: size.w, height: size.h, idiom: "pad" });
+    await pg.waitForTimeout(200);
+    await pg.locator('.topbar-right .bar-btn[title="Settings"]').click();
+    await pg.waitForSelector(".settings-panel");
+    await pg.waitForTimeout(150);
+    const settings = await lookOf(pg, ".settings-panel");
+    await pg.locator(".settings-head .bar-btn").click();
+    await pg.waitForTimeout(150);
+    await fitOpenSheet(pg);
+    const sheet = await lookOf(pg, ".tpl-sheet");
+    const backdrop = await lookOf(pg, ".tpl-backdrop");
+    const hint = await pg.evaluate(() => { const h = document.querySelector(".tpl-hint"); return h ? { display: getComputedStyle(h).display, visibility: getComputedStyle(h).visibility, w: Math.round(h.getBoundingClientRect().width) } : null; });
+    i18[`${size.w}x${size.h}`] = { settings, sheet, backdropBg: backdrop?.bg ?? null, hint };
+    await pg.close();
+  }
+  log.i18 = i18;
+  checks.push(["24 I18 (guard, iPad): at 375 × 812 and 1024 × 1366 Settings and the template sheet keep C1's rects, padding and colours, the hint visible", LIT_I18 !== null && same(i18, LIT_I18) && Object.values(i18).every((x) => x.hint && x.hint.display !== "none" && x.hint.visibility === "visible" && x.hint.w > 0)]);
+
+  // I19 (guard, desktop): the Settings ✕ and the template sheet's ✕, Delete…, Cancel and Save (an
+  // existing template) keep C1's class lists, computed padding, size, position, colour and hits.
+  // C1's literals, read on Phase 13's C1 tree (feat/mobile-p13 off 5919b13, qa run 2026-11-29).
+  const LIT_I19 = {"settingsX": {"cls": "bar-btn", "pad": ["0px", "0px", "0px", "0px"], "rect": [1043, 75, 26, 24], "color": "rgba(255, 255, 255, 0.55)", "bg": "rgba(0, 0, 0, 0)", "hit": true}, "tplX": {"cls": "bar-btn", "pad": ["0px", "0px", "0px", "0px"], "rect": [885.7, 59.3, 26, 24], "color": "rgba(255, 255, 255, 0.55)", "bg": "rgba(0, 0, 0, 0)", "hit": true}, "del": {"cls": "tpl-btn tpl-btn-danger", "pad": ["7.4152px", "7.4152px", "7.4152px", "7.4152px"], "rect": [188.3, 672, 62.9, 28.8], "color": "rgb(255, 143, 143)", "bg": "rgba(255, 255, 255, 0.06)", "hit": true}, "cancel": {"cls": "tpl-btn", "pad": ["7.4152px", "7.4152px", "7.4152px", "7.4152px"], "rect": [805.8, 672, 55.5, 28.8], "color": "rgba(255, 255, 255, 0.92)", "bg": "rgba(255, 255, 255, 0.06)", "hit": true}, "save": {"cls": "tpl-btn tpl-btn-primary", "pad": ["7.4152px", "7.4152px", "7.4152px", "7.4152px"], "rect": [867.8, 672, 43.9, 28.8], "color": "rgb(255, 255, 255)", "bg": "rgb(59, 130, 246)", "hit": true}};
+  let i19 = null;
+  {
+    const pg = await deskPage({ w: 1100, h: 760 }, SW_SNAPSHOT);
+    await pg.locator('.topbar-right .bar-btn[title="Settings"]').click();
+    await pg.waitForSelector(".settings-panel");
+    await pg.waitForTimeout(150);
+    const settingsX = await buttonOf(pg, ".settings-head .bar-btn");
+    await pg.locator(".settings-head .bar-btn").click();
+    await pg.waitForTimeout(150);
+    await fitOpenSheet(pg);
+    i19 = {
+      settingsX,
+      tplX: await buttonOf(pg, ".tpl-head .bar-btn"),
+      del: await buttonOf(pg, ".tpl-actions .tpl-btn-danger"),
+      cancel: await buttonOf(pg, ".tpl-actions .tpl-btn:not(.tpl-btn-primary):not(.tpl-btn-danger)"),
+      save: await buttonOf(pg, ".tpl-actions .tpl-btn-primary"),
+    };
+    await pg.close();
+  }
+  log.i19 = i19;
+  checks.push(["24 I19 (guard, desktop): the Settings ✕ and the template sheet's ✕, Delete…, Cancel and Save keep C1's classes, padding, size, position, colour and hits", LIT_I19 !== null && same(i19, LIT_I19) && Object.values(i19).every((x) => x && x.hit)]);
+
+  // I20 (guard): the first-run card on an EMPTY phone store at the Air's page and the SE's is centred
+  // — top = the screen's top + (its height − the card's) / 2, and the same across, within 1 px (an
+  // analytic oracle, no baseline).
+  const i20 = [];
+  for (const size of [AIR, SE_PAGE ?? { w: 375, h: 647 }]) {
+    const pg = await mobilePage(EMPTY, () => {}, { width: size.w, height: size.h, idiom: "phone", hasTouch: true, isMobile: true });
+    await pg.waitForSelector(".pair-screen", { timeout: 15000 });
+    await pg.waitForTimeout(200);
+    i20.push({ size: `${size.w}x${size.h}`, ...(await pg.evaluate(() => { const s = document.querySelector(".pair-screen").getBoundingClientRect(); const c = document.querySelector(".pair-card").getBoundingClientRect(); return { s: [s.left, s.top, s.width, s.height], c: [c.left, c.top, c.width, c.height] }; })) });
+    await pg.close();
+  }
+  log.i20 = i20;
+  checks.push(["24 I20 (guard): the first-run card at the Air's and the SE's page is centred in its screen (analytic, within 1 px)", i20.length === 2 && i20.every(({ s, c }) => Math.abs(c[1] - (s[1] + (s[3] - c[3]) / 2)) <= 1 && Math.abs(c[0] - (s[0] + (s[2] - c[2]) / 2)) <= 1)]);
+
+  // I22 (guard): Phase 8's checks at phone sizes — the card's and its controls' padding equal on all
+  // four sides, and Pair and the field 44 pt targets that look compact (`touchOf`).
+  const i22 = [];
+  for (const size of [AIR, SE_PAGE ?? { w: 375, h: 647 }]) {
+    const pg = await mobilePage(EMPTY, () => {}, { width: size.w, height: size.h, idiom: "phone", hasTouch: true, isMobile: true });
+    await pg.waitForSelector(".pair-screen", { timeout: 15000 });
+    await pg.waitForTimeout(200);
+    i22.push({ size: `${size.w}x${size.h}`, pads: await padsOf(pg, [".pair-card", ".pair-input", ".pair-submit"]), touch: await touchOf(pg, [[".pair-submit"], [".pair-input-hit", ".pair-input"]]) });
+    await pg.close();
+  }
+  log.i22 = i22;
+  checks.push(["24 I22 (guard): at the Air's and the SE's page the pairing card and its controls are padded equally on all four sides, and Pair and the field are 44 pt targets that look compact", i22.length === 2 && i22.every((x) => [".pair-card", ".pair-input", ".pair-submit"].every((k) => x.pads[k] && new Set(x.pads[k]).size === 1 && x.pads[k][0] !== "0px") && touchOk(x.touch[".pair-submit"]) && touchOk(x.touch[".pair-input-hit"]))]);
+
+  // I28 (guard): Phase 11's T46–T48 — iOS's tap approximation (`iosTapTarget`) — on the phone page
+  // with the phone's search radius, 14 px (15 × (460 dpi ÷ 3) ÷ 163): every near miss still lands in
+  // its own tap region.
+  {
+    const pg = await phonePage(SNAPSHOT, AIR, TOUCH_INIT);
+    await pg.waitForTimeout(300);
+    await unfocus21(pg);
+    const geo = await pg.evaluate(() => {
+      const row = (id) => document.querySelector(`.node-row[data-node-id="${id}"]`);
+      const box = (el) => el.getBoundingClientRect().toJSON();
+      return {
+        n1: box(row("n1")),
+        n1Chev: box(row("n1").querySelector(".chevron")),
+        n1Menu: box(row("n1").querySelector('.row-action[aria-label="Node menu"]')),
+        n1aText: box(row("n1a").querySelector(".node-text-static, .node-text-wrap")),
+        n1d: box(row("n1d")),
+        n1dGlyph: box(row("n1d").querySelector(".glyph-slot")),
+      };
+    });
+    const R = 14;
+    const t46 = await iosTapTarget(pg, geo.n1Chev.right + 4, geo.n1.top + geo.n1.height / 2, R);
+    const t47a = await iosTapTarget(pg, geo.n1Chev.right + 5, geo.n1.bottom + 4, R);
+    await wsDo21(pg, `s.focusNode("n1", "main", { type: "end" })`);
+    await pg.waitForTimeout(250);
+    const t47b = await iosTapTarget(pg, geo.n1Menu.left + geo.n1Menu.width / 2, geo.n1.bottom + 4, R);
+    await unfocus21(pg);
+    const t48 = await iosTapTarget(pg, geo.n1dGlyph.left + geo.n1dGlyph.width / 2, geo.n1d.bottom - 2, R);
+    await pg.close();
+    log.i28 = { geo, t46, t47a, t47b, t48 };
+    const inN1aText = (t) => t?.node === "n1a" && /editor-hug/.test(t.cls);
+    checks.push(["24 I28 (guard): on the phone page at the phone's 14 px radius, Phase 11's T46–T48 near misses each stay in their own tap region (.tap-trailing, row N+1's text — below a focused ⋯ too — and the last bullet's glyph)", t46?.cls === "tap-trailing" && t46.node === "n1" && inN1aText(t47a) && inN1aText(t47b) && t48?.cls === "glyph-slot" && t48.node === "n1d"]);
+  }
+
+  // I33 (guard, desktop): Settings, the template sheet and the TopBar keep C1's geometry and
+  // computed styles at fonts 14 and 40. C1's literals, read on Phase 13's C1 tree (feat/mobile-p13 off 5919b13, qa run 2026-11-29).
+  const LIT_I33 = {"14": {"topbar": {"rect": [0, 0, 1100, 44], "pad": ["0px", "14px", "0px", "84px"], "bg": "rgba(0, 0, 0, 0)", "color": "rgba(255, 255, 255, 0.92)", "font": "16px"}, "settings": {"rect": [744, 60, 340, 670], "pad": ["14.04px", "14.04px", "14.04px", "14.04px"], "bg": "rgba(30, 30, 36, 0.97)", "color": "rgba(255, 255, 255, 0.92)", "font": "13px"}, "sheet": {"rect": [173, 44, 754, 672], "pad": ["14.3px", "14.3px", "14.3px", "14.3px"], "bg": "rgb(30, 30, 36)", "color": "rgba(255, 255, 255, 0.92)", "font": "13px"}}, "40": {"topbar": {"rect": [0, 0, 1100, 44], "pad": ["0px", "14px", "0px", "84px"], "bg": "rgba(0, 0, 0, 0)", "color": "rgba(255, 255, 255, 0.92)", "font": "28.799999px"}, "settings": {"rect": [336, 60, 748, 670], "pad": ["30.888px", "30.888px", "30.888px", "30.888px"], "bg": "rgba(30, 30, 36, 0.97)", "color": "rgba(255, 255, 255, 0.92)", "font": "28.6px"}, "sheet": {"rect": [16, 44, 1068, 672], "pad": ["31.460001px", "31.460001px", "31.460001px", "31.460001px"], "bg": "rgb(30, 30, 36)", "color": "rgba(255, 255, 255, 0.92)", "font": "28.6px"}}};
+  const i33 = {};
+  {
+    const pg = await deskPage({ w: 1100, h: 760 }, SW_SNAPSHOT);
+    for (const font of [14, 40]) {
+      await setFont(pg, font);
+      const topbar = await lookOf(pg, ".topbar");
+      await pg.locator('.topbar-right .bar-btn[title="Settings"]').click();
+      await pg.waitForSelector(".settings-panel");
+      await pg.waitForTimeout(150);
+      const settings = await lookOf(pg, ".settings-panel");
+      await pg.locator(".settings-head .bar-btn").click();
+      await pg.waitForTimeout(150);
+      await fitOpenSheet(pg);
+      const sheet = await lookOf(pg, ".tpl-sheet");
+      await pg.keyboard.press("Escape");
+      await pg.waitForTimeout(200);
+      i33[font] = { topbar, settings, sheet };
+    }
+    await pg.close();
+  }
+  log.i33 = i33;
+  checks.push(["24 I33 (guard, desktop): Settings, the template sheet and the TopBar keep C1's geometry and computed styles at fonts 14 and 40", LIT_I33 !== null && same(i33, LIT_I33)]);
+
+  // I34 (guard, desktop): the desktop page registers no window `resize` listener beyond C1's count
+  // (the size store Phase 13 adds must subscribe to nothing there).
+  const LIT_I34 = 0;
+  let i34 = null;
+  {
+    const pg = await deskPage({ w: 1100, h: 760 }, TB_SNAPSHOT, () => {
+      let n = 0;
+      const add = window.addEventListener.bind(window);
+      const rm = window.removeEventListener.bind(window);
+      const seen = new Set();
+      window.addEventListener = (type, fn, opt) => {
+        if (type === "resize" && fn && !seen.has(fn)) {
+          seen.add(fn);
+          n += 1;
+        }
+        return add(type, fn, opt);
+      };
+      window.removeEventListener = (type, fn, opt) => {
+        if (type === "resize" && seen.has(fn)) {
+          seen.delete(fn);
+          n -= 1;
+        }
+        return rm(type, fn, opt);
+      };
+      window.__PF_QA_RESIZE_LISTENERS = () => n;
+    });
+    await pg.waitForTimeout(400);
+    i34 = await pg.evaluate(() => window.__PF_QA_RESIZE_LISTENERS());
+    await pg.close();
+  }
+  log.i34 = i34;
+  checks.push([`24 I34 (guard, desktop): the desktop page registers no window resize listener beyond C1's count (${LIT_I34}; now ${i34})`, LIT_I34 !== null && i34 <= LIT_I34]);
+
+  return { checks, log };
+})();
+const iphoneChecks = iphone.checks;
+
 // ---- Report ------------------------------------------------------------------
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
 const distinct = (xs) => new Set(xs.filter((v) => v != null)).size;
@@ -15456,9 +15786,11 @@ const checks = [
   ...touchChecks,
   ...kbdChecks,
   ...gate4Checks,
+  ...iphoneChecks,
   ["no page errors", errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
+console.log("iphone  :", JSON.stringify(iphone.log));
 console.log("hover   :", JSON.stringify(hovered));
 console.log("sweep   :", sweep.join(" "));
 console.log("prompt  :", JSON.stringify(prompt));
