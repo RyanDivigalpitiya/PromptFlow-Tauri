@@ -1404,14 +1404,24 @@ g_hard() {
   # left the next focus a soft keyboard (C9, a run of this group alone, where `probes` had not
   # already switched it). So: `hwkb:on`, a row focused by a finger, a HID key typed (P1's), and
   # every keyboard down again before anything is measured.
+  # The priming is judged on its OWN evidence, before the blur (review R18): blur_all waits for the
+  # keyboard's hide, so after it the last `kb` record is a hide in either mode and `soft_up` can never
+  # be true there — a priming that missed then read as the product's FAIL below ("a [pf-kb] line with
+  # soft=1"). Here: the row's editor focused, then the key; a soft keyboard still up after the key
+  # (its hide waited for) is the harness's failure to switch the mode, INCONCLUSIVE. On a full run
+  # `probes` has already switched it (the tap raises nothing, the key changes nothing); on a run of
+  # this group alone the key's own hide clears `soft_up`.
   sk hwkb:on >/dev/null
   stage stage-bottom; dump
   tap_row p12-39
-  sleep 0.8
+  sleep 0.8; dump
+  [ "$(sj .active)" = editor ] || inconclusive "priming: the finger tap on p12-39 left no editor focused ($(sj .active))"
+  n=$(jl_count)
   sk text:x >/dev/null
-  sleep 1.2
+  if soft_up; then kb_wait "$n" hide 2 || true; fi
+  record "priming (hwkb:on and a HID key typed into p12-39): the keyboard events after the key $(python3 "$H" events "$(jl)" "$n" | jq -c 'map({phase, soft})')"
+  soft_up && inconclusive "the simulator would not leave soft-keyboard mode (hwkb:on and a HID key typed into a focused row: a soft keyboard is still up)"
   blur_all
-  soft_up && inconclusive "the simulator would not leave soft-keyboard mode (hwkb:on and a HID key typed into a row)"
   stage stage-bottom
   dump; ih0=$(sj .ih)
   n=$(jl_count); l=$(log_count)
