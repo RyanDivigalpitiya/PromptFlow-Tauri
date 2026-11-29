@@ -27,8 +27,9 @@
 //!   the first page load has handed it the web view (`attach`). A panic inside the page's emit all
 //!   the same never silences the page: the emit is a `keyboard_model::EmitSlot`, which takes a lock
 //!   that panic poisoned back (review R9).
-//! - When the web view's autoresizing mask is not flexible width and height, the debug viewport
-//!   hook (the spike harness's F8, Phase 2's check) owns its frame: the handler stands down.
+//! - In a DEBUG build, when the web view's autoresizing mask has no flexible height, the viewport
+//!   hook (the spike harness's F8, Phase 2's check) owns its frame: the handler stands down. Only
+//!   that flag counts (review R7), and a release build, which has no hook, never stands down.
 //! - Nothing here touches the input assistant item, `inputAccessoryView`, the undo manager or the
 //!   main menu (Phase 3's), and nothing reads or writes the page.
 //!
@@ -132,6 +133,13 @@ pub(super) fn attach<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     });
 }
 
+// The stand-down's rule (`keyboard_model::viewport_hook_owns_frame`) uses UIKit's values; this
+// holds them to objc2-ui-kit's, at compile time.
+const _: () = assert!(
+    UIViewAutoresizing::FlexibleWidth.0 == keyboard_model::AUTORESIZE_FLEXIBLE_WIDTH
+        && UIViewAutoresizing::FlexibleHeight.0 == keyboard_model::AUTORESIZE_FLEXIBLE_HEIGHT
+);
+
 /// What a notification's userInfo says (each missing value given UIKit's keyboard default).
 struct Info {
     end: Option<Rect>,
@@ -176,10 +184,12 @@ fn on_keyboard(n: &NSNotification, hiding: bool) {
     // 2. The keyboard's end frame (screen coordinates), its animation, whether it is this app's.
     let info = read_info(ui.as_deref());
     let Some(kb) = info.end else { return };
-    // 3. The container; the debug viewport hook (F8) owns the frame while the mask is not flexible.
+    // 3. The container; in a DEBUG build, while the viewport hook (F8) owns the frame — its mask
+    //    has no flexible height (review R7: an extra flag is not the hook) — the handler stands
+    //    down. A release build has no hook and never stands down.
     let Some(container) = web.superview() else { return };
-    if web.autoresizingMask() != (UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight) {
-        #[cfg(debug_assertions)]
+    #[cfg(debug_assertions)]
+    if keyboard_model::viewport_hook_owns_frame(web.autoresizingMask().0) {
         super::ios_input::trace("[pf-kb] stand down: viewport hook");
         return;
     }

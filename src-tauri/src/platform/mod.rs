@@ -1013,16 +1013,23 @@ mod tests {
     }
 
     /// Phase 12.2 (design-p12 §4.1 step 3): while the debug viewport hook (the spike harness's F8,
-    /// Phase 2's check) has made the web view's autoresizing mask non-flexible, IT owns the frame —
-    /// so the keyboard handler reads the mask, and stands down, BEFORE the one place it sets the
-    /// frame.
+    /// Phase 2's check) has taken the web view's flexible height away, IT owns the frame — so the
+    /// keyboard handler reads the mask, and stands down, BEFORE the one place it sets the frame.
+    /// Review R7: the stand-down is compiled into a DEBUG build only (a release build has no hook,
+    /// and must never lose the resize and the page's event to a mask), and asks
+    /// `keyboard_model::viewport_hook_owns_frame`, whose test holds the flags that matter — never an
+    /// exact comparison with wry's mask, which an extra flag would have failed.
     #[test]
     fn the_keyboard_resize_stands_down_under_the_viewport_hook() {
         let kb = code_only(include_str!("ios_keyboard.rs"));
         let set = concat!(".set", "Frame(");
         assert_eq!(kb.matches(set).count(), 1, "one frame change, in the keyboard handler");
         let body = fn_body(&kb, concat!("fn on_", "keyboard("));
-        let mask = body.find(concat!("web.autoresizing", "Mask()")).expect("the handler reads the web view's autoresizing mask");
+        let ask = concat!("if keyboard_model::viewport_hook_owns_", "frame(web.autoresizingMask().0) {");
+        let mask = body.find(ask).expect("the handler asks viewport_hook_owns_frame of the web view's mask");
+        assert!(body[..mask].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "the stand-down is debug-only: {body}");
+        assert_eq!(kb.matches(concat!("autoresizing", "Mask()")).count(), 1, "the mask is read once, there");
+        assert!(!kb.contains(concat!("!= (UIViewAutoresizing::", "FlexibleWidth")), "no exact comparison with wry's mask");
         let at = body.find(set).expect("the handler sets the web view's frame");
         assert!(mask < at, "the mask is read before the frame is set");
         let stand_down = &body[mask..at];

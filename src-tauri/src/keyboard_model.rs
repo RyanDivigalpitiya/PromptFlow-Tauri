@@ -83,6 +83,25 @@ pub struct KeyboardPayload {
     pub seq: u64,
 }
 
+/// UIKit's `UIViewAutoresizingFlexibleWidth` (1 << 1) and `UIViewAutoresizingFlexibleHeight`
+/// (1 << 4); `ios_keyboard` holds them to objc2-ui-kit's values at compile time.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub const AUTORESIZE_FLEXIBLE_WIDTH: usize = 1 << 1;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub const AUTORESIZE_FLEXIBLE_HEIGHT: usize = 1 << 4;
+
+/// Whether the debug viewport hook (the spike harness's F8, Phase 2's check) owns the web view's
+/// frame, from the web view's autoresizing mask (review R7): F8 sets `UIViewAutoresizingNone` and
+/// gives flexible width and height back when it clears; wry sets exactly those two. ONLY a mask
+/// without flexible HEIGHT says the hook holds the frame — the keyboard's resize is a height — so a
+/// harmless extra flag a later wry or tao adds (a margin, say) leaves the handler at work. Asked in
+/// a DEBUG build only: a release build has no viewport hook, so it never stands down, and never
+/// loses the resize or the page's event to a mask.
+#[cfg_attr(not(all(target_os = "ios", debug_assertions)), allow(dead_code))]
+pub fn viewport_hook_owns_frame(mask: usize) -> bool {
+    mask & AUTORESIZE_FLEXIBLE_HEIGHT == 0
+}
+
 /// The page's emit as the keyboard handler holds it (`ios_keyboard`'s `EMIT`): set at every page
 /// load, called once per payload, under the handler's `catch_unwind`. A plain `Mutex` would be
 /// POISONED by a panic inside one emit, and from then on every emit — and every later page load's
@@ -522,6 +541,24 @@ mod tests {
             assert!(!j.soft, "nothing at a WillHide is soft: {kb:?}");
             assert!(j == NOTHING || (j.docked && j.height > 0.0 && j.height < SOFT_KEYBOARD_MIN_PX), "nothing, or a docked bar: {kb:?} -> {j:?}");
         }
+    }
+
+    /// Review R7: the flags that matter to the viewport hook's stand-down. F8's `None` and anything
+    /// without flexible height stand down; wry's flexible width and height, with any margin flag
+    /// added, never do (an exact comparison with wry's mask stood down for those too, and in a
+    /// release build — dropping the resize and the page's event).
+    #[test]
+    fn only_a_mask_without_flexible_height_is_the_viewport_hook() {
+        assert_eq!((AUTORESIZE_FLEXIBLE_WIDTH, AUTORESIZE_FLEXIBLE_HEIGHT), (2, 16), "UIView.h's values");
+        let (left, w, right, top, h, bottom) = (1 << 0, AUTORESIZE_FLEXIBLE_WIDTH, 1 << 2, 1 << 3, AUTORESIZE_FLEXIBLE_HEIGHT, 1 << 5);
+        assert!(viewport_hook_owns_frame(0), "F8's UIViewAutoresizingNone");
+        assert!(!viewport_hook_owns_frame(w | h), "wry's mask, and F8's when it clears");
+        for extra in [left, right, top, bottom, left | right | top | bottom] {
+            assert!(!viewport_hook_owns_frame(w | h | extra), "an extra flag ({extra:#b}) is not the hook");
+        }
+        assert!(!viewport_hook_owns_frame(h), "flexible height alone is not the hook");
+        assert!(viewport_hook_owns_frame(w), "flexible width without height is");
+        assert!(viewport_hook_owns_frame(w | top | bottom), "margins without flexible height are");
     }
 
     /// Review R9: a panic inside one emit (the handler's `catch_unwind` catches it) never silences
