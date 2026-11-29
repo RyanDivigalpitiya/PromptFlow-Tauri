@@ -43,14 +43,17 @@
 #                    PF_P12_GATING (a space-separated list) stands in for the gating file in a
 #                    self-test ONLY. src/spike/phase12Check.test.ts pins 0 / 1 / 2 with it.
 #
-# Exit 0 every GATING group passed and the soft probe found a soft keyboard; 1 a gating group FAILED
-# (or the body did not run to its end — any status but 0, 1 or 2 from the body is mapped to 1, and so
-# is a 2 a group's tool exited with rather than its `inconclusive`); 2 INCONCLUSIVE — the soft probe
+# Exit 0 every GATING group passed (the soft probe never gates: its FAIL alone stays a record in
+# summary.txt — every later group raises the row's keyboard by a finger tap itself); 1 a gating group
+# FAILED, or the soft probe FAILED and a gating group was INCONCLUSIVE after it (review R21: the
+# product's failure, which `focus_row`'s "no soft keyboard" would otherwise report as a re-run), or
+# the body did not run to its end — any status but 0, 1 or 2 from the body is mapped to 1, and so is
+# a 2 a group's tool exited with rather than its `inconclusive`; 2 INCONCLUSIVE — the soft probe
 # could not get the simulator out of hardware-keyboard mode, the harness could not trust its finger,
 # its calibration or its staging, a gating group not run, or a partial run: never green, never
 # retried inside a run; 2 too for a refusal (a rail); 143 when a signal stops it. Each step prints
-# `ok:`, `FAILED:` or `INCONCLUSIVE:`; a record-only step prints `(record)`. Non-gating groups still
-# run and are judged (summary.txt); they never change the exit code.
+# `ok:`, `FAILED:` or `INCONCLUSIVE:`; a record-only step prints `(record)`. The soft probe is the
+# one non-gating group; it changes the exit code only as said here.
 #
 # THE JUDGE (design-p12 §8.1): a step whose TARGET is missing from the dump — a button, a bar or a
 # menu item that does not exist yet — is that group's FAIL, recorded; a present target the finger
@@ -1560,18 +1563,29 @@ body() {
 # judge RC — the run's code from the gating groups' results, unless the body already decided (RC not
 # 0): FAIL beats INCONCLUSIVE beats pass; a gating group `not run` is INCONCLUSIVE; the soft probe's
 # INCONCLUSIVE is the run's whatever gates; a partial run (PF_P12_GROUPS) is never green.
+# The soft probe's FAIL is the PRODUCT's verdict (review R21: the control input got a soft keyboard,
+# so the device is in soft mode, and a finger on the row got none — a tap on a row starts no input
+# session). It never gates on its own: every later group raises the row's keyboard by a finger tap
+# again, so when they all pass the row's keyboard was proved after all (a slow first keyboard on a
+# fresh device) and the FAIL stays a record in summary.txt. But a gating group INCONCLUSIVE after it
+# is most likely that same failure (`focus_row`'s "no soft keyboard after a finger tap"), so the run
+# is FAILED, not re-run: the product's verdict reaches the exit code.
 judge() {
-  local rc=$1 g
+  local rc=$1 g inc=""
   if [ "$rc" = 0 ]; then
     for g in "${GATING[@]+"${GATING[@]}"}"; do
       case "$(result "$g")" in
         pass|record) ;;
-        INCONCLUSIVE) [ "$rc" = 1 ] || rc=2 ;;
+        INCONCLUSIVE) inc=1; [ "$rc" = 1 ] || rc=2 ;;
         "not run") [ "$rc" = 1 ] || rc=2 ;;
         *) rc=1 ;;
       esac
     done
     if [ "$(result soft-probe)" = INCONCLUSIVE ]; then [ "$rc" = 1 ] || rc=2; fi
+    if [ "$(result soft-probe)" = FAIL ] && [ -n "$inc" ]; then
+      echo "FAILED: the soft probe FAILED (a finger on a row raised no soft keyboard) and a gating group went INCONCLUSIVE after it: the product's failure, not a run to repeat" >&3
+      rc=1
+    fi
     [ -z "$ONLY" ] || { [ "$rc" = 1 ] || rc=2; }
   fi
   echo "$rc"

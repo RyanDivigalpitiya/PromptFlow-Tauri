@@ -1,6 +1,8 @@
 // The Phase 12 check's own exit codes and gating file (scripts/sim-phase12-check.sh's header): 0 every
-// gating group passed and the soft probe found a soft keyboard; 1 a gating group FAILED — a step whose
-// TARGET is missing included (the judge) — or the body did not run to its end (any status but 0, 1 or
+// gating group passed (the soft probe's FAIL alone is a record: the later groups raise the row's
+// keyboard themselves); 1 a gating group FAILED — a step whose TARGET is missing included (the judge)
+// —, or the soft probe FAILED and a gating group was INCONCLUSIVE after it (review R21: the product's
+// failure), or the body did not run to its end (any status but 0, 1 or
 // 2 is mapped to 1, and so is a 2 that a group's TOOL exited with rather than its own `inconclusive`);
 // 2 INCONCLUSIVE — a present target the finger missed, the soft probe's hardware-keyboard mode, a
 // gating group not run, a partial run (PF_P12_GROUPS), or a refusal. Run through the script's
@@ -149,8 +151,23 @@ describe("scripts/sim-phase12-check.sh's exit codes", () => {
       const r = summary({ "soft-probe": "INCONCLUSIVE" });
       expect(r.code, r.out).toBe(2);
       expect(r.out).toMatch(/^soft-probe +INCONCLUSIVE$/m);
+      // Every later group raised the row's keyboard by a finger tap itself, so the probe's FAIL (a slow
+      // first keyboard on a fresh device) was disproved: a record, the run green.
       expect(summary({ "soft-probe": "FAIL" }).code).toBe(0);
     });
+
+    it("the soft probe's FAIL with a gating group INCONCLUSIVE after it is the product's FAIL (1), not a re-run — in a partial run too (review R21)", () => {
+      const r = summary({ "soft-probe": "FAIL", toolbar: "INCONCLUSIVE" });
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toContain("FAILED: the soft probe FAILED (a finger on a row raised no soft keyboard) and a gating group went INCONCLUSIVE after it");
+      expect(r.out).toContain("PHASE 12 CHECK FAILED");
+      expect(summary({ "soft-probe": "FAIL", toolbar: "FAIL" }).code).toBe(1);
+      expect(summary({ "soft-probe": "FAIL", toolbar: "INCONCLUSIVE" }, "toolbar").code).toBe(1);
+      // A group merely not run (a partial run's others) is no evidence either way: still 2.
+      expect(summary({ "soft-probe": "FAIL", textsel: null }).code).toBe(2);
+      // Without the probe's FAIL an INCONCLUSIVE group stays a re-run.
+      expect(summary({ toolbar: "INCONCLUSIVE" }).code).toBe(2);
+    }, 20_000);
 
     it("a gating group that did not run is INCONCLUSIVE, 2 — never green", () => {
       const r = summary({ textsel: null });
