@@ -929,9 +929,12 @@ mod tests {
         assert!(hooks.contains(concat!("ios_keyboard::", "attach(webview);")), "on_page_load(Finished) attaches the web view");
     }
 
-    /// The observer's queue is `None` — the block runs synchronously on the posting (main)
-    /// thread. A main-QUEUE block runs after WebKit's synchronous WillChangeFrame and WillShow
-    /// handlers, which then measure the tall frame (M12.1).
+    /// A STYLE pin (review R15): the observer's queue is `None`, the documented form for "run
+    /// synchronously on the posting thread". It is not what puts our handler ahead of WebKit's: a
+    /// block on the main queue posted on the main thread runs inline too, and a mutant registered
+    /// on the main queue passed every step of the Phase 12 check's avoid-frame (M12.1 is an
+    /// equivalent mutant). The order comes from registering before WebKit does —
+    /// `the_keyboard_observer_is_registered_before_the_builder` is the behavioural pin.
     #[test]
     fn the_keyboard_observer_runs_on_the_posting_thread() {
         let kb = code_only(include_str!("ios_keyboard.rs"));

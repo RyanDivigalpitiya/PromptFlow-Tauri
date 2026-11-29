@@ -19,10 +19,15 @@
 //!
 //! Rules:
 //! - The observer is registered in `platform::before_builder`, BEFORE `tauri::Builder` creates the
-//!   config window's WKWebView (and so before WebKit registers its own keyboard observers), with
-//!   queue `None`: the block runs synchronously on the posting (main) thread. A main-QUEUE block
-//!   would run after WebKit's synchronous WillChangeFrame and WillShow handlers and leave WebKit
-//!   measuring the tall frame (`platform::tests::the_keyboard_observer_runs_on_the_posting_thread`).
+//!   config window's WKWebView, so before WebKit registers its own keyboard observers
+//!   (`platform::tests::the_keyboard_observer_is_registered_before_the_builder`): the center calls
+//!   its observers synchronously on the posting (main) thread, and ours has set the frame before
+//!   WebKit's WillChangeFrame and WillShow handlers measure it (`vvh === innerHeight` at every show
+//!   in the Phase 12 check). The queue is `None`, the documented synchronous form, but the queue is
+//!   NOT what orders us first (review R15): a block on the MAIN queue, posted on the main thread,
+//!   runs inline as well — a mutant registered on the main queue passed every avoid-frame step, so
+//!   M12.1 is an equivalent mutant and `the_keyboard_observer_runs_on_the_posting_thread` is a
+//!   style pin; the registration order is the one that matters.
 //! - The handler never panics (no `unwrap`, the body under `catch_unwind`), and does nothing until
 //!   the first page load has handed it the web view (`attach`). A panic inside the page's emit all
 //!   the same never silences the page: the emit is a `keyboard_model::EmitSlot`, which takes a lock
