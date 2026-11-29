@@ -83,6 +83,40 @@ pub struct KeyboardPayload {
     pub seq: u64,
 }
 
+/// The page's emit as the keyboard handler holds it (`ios_keyboard`'s `EMIT`): set at every page
+/// load, called once per payload, under the handler's `catch_unwind`. A plain `Mutex` would be
+/// POISONED by a panic inside one emit, and from then on every emit — and every later page load's
+/// `set` — would be skipped for the life of the process, with no trace in a release build: the
+/// resize still working, the page never hearing of the keyboard again (review R9). The slot takes a
+/// poisoned lock back (`PoisonError::into_inner`: the closure it holds has no invariant a panic can
+/// break), so the next payload still reaches the page. Platform-neutral, so the Mac's tests pin it.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub struct EmitSlot<T>(std::sync::Mutex<Option<Box<dyn Fn(T) + Send + Sync>>>);
+
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+impl<T> EmitSlot<T> {
+    pub const fn new() -> Self {
+        Self(std::sync::Mutex::new(None))
+    }
+
+    /// The emit from here on (a page load's).
+    pub fn set(&self, emit: Box<dyn Fn(T) + Send + Sync>) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(emit);
+    }
+
+    /// `p` to the emit, when one is set: whether it was.
+    pub fn emit(&self, p: T) -> bool {
+        let slot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match slot.as_ref() {
+            Some(emit) => {
+                emit(p);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 /// The end frame clipped to the screen. A hiding frame below the screen comes out EMPTY (0 × 0, at
 /// the screen's bottom), as WebKit clips it.
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
@@ -488,6 +522,31 @@ mod tests {
             assert!(!j.soft, "nothing at a WillHide is soft: {kb:?}");
             assert!(j == NOTHING || (j.docked && j.height > 0.0 && j.height < SOFT_KEYBOARD_MIN_PX), "nothing, or a docked bar: {kb:?} -> {j:?}");
         }
+    }
+
+    /// Review R9: a panic inside one emit (the handler's `catch_unwind` catches it) never silences
+    /// the next, and a page load can still hand over a new emit.
+    #[test]
+    fn a_panic_inside_the_emit_never_silences_the_page() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
+        let slot: EmitSlot<u64> = EmitSlot::new();
+        assert!(!slot.emit(0), "nothing set yet: nothing emitted");
+        let seen = Arc::new(AtomicU64::new(0));
+        let s = seen.clone();
+        slot.set(Box::new(move |n| {
+            assert!(n != 1, "the emit's own panic, as the handler's catch_unwind would see it");
+            s.store(n, Ordering::SeqCst);
+        }));
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| slot.emit(1))).is_err());
+        assert!(slot.0.is_poisoned(), "the panic poisoned the lock, as it does in the handler");
+        assert!(slot.emit(2), "the next payload still reaches the page");
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+        // A later page load's emit replaces it, poisoned lock or not.
+        let s = seen.clone();
+        slot.set(Box::new(move |n| s.store(n * 10, Ordering::SeqCst)));
+        assert!(slot.emit(3));
+        assert_eq!(seen.load(Ordering::SeqCst), 30);
     }
 
     #[test]

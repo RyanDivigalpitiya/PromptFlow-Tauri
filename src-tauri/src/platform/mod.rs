@@ -999,6 +999,19 @@ mod tests {
         assert_eq!(kb.matches(concat!("postNotificationName_", "object_userInfo(")).count(), 1, "one synthetic post, in nudge");
     }
 
+    /// Review R9: the page's emit is held in `keyboard_model::EmitSlot` (which takes a poisoned lock
+    /// back; its own test panics inside an emit), never a bare `Mutex` whose poisoning would
+    /// silence the page for the rest of the process: the keyboard observer locks nothing itself.
+    #[test]
+    fn the_keyboard_emit_survives_a_panic_inside_it() {
+        let kb = code_only(include_str!("ios_keyboard.rs"));
+        assert!(kb.contains(concat!("static EMIT: EmitSlot<KeyboardPayload> = ", "EmitSlot::new();")), "the emit is an EmitSlot");
+        assert!(!kb.contains(concat!(".lo", "ck()")) && !kb.contains(concat!("Mut", "ex")), "no lock of its own in the keyboard observer");
+        let attach = fn_body(&kb, concat!("pub(super) fn ", "attach<"));
+        assert!(attach.contains(concat!("EMIT.", "set(")), "a page load hands over its emit");
+        assert_eq!(kb.matches(concat!("EMIT.", "emit(")).count(), 1, "one emit site");
+    }
+
     /// Phase 12.2 (design-p12 §4.1 step 3): while the debug viewport hook (the spike harness's F8,
     /// Phase 2's check) has made the web view's autoresizing mask non-flexible, IT owns the frame —
     /// so the keyboard handler reads the mask, and stands down, BEFORE the one place it sets the

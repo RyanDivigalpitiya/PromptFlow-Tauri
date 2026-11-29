@@ -24,7 +24,9 @@
 //!   would run after WebKit's synchronous WillChangeFrame and WillShow handlers and leave WebKit
 //!   measuring the tall frame (`platform::tests::the_keyboard_observer_runs_on_the_posting_thread`).
 //! - The handler never panics (no `unwrap`, the body under `catch_unwind`), and does nothing until
-//!   the first page load has handed it the web view (`attach`).
+//!   the first page load has handed it the web view (`attach`). A panic inside the page's emit all
+//!   the same never silences the page: the emit is a `keyboard_model::EmitSlot`, which takes a lock
+//!   that panic poisoned back (review R9).
 //! - When the web view's autoresizing mask is not flexible width and height, the debug viewport
 //!   hook (the spike harness's F8, Phase 2's check) owns its frame: the handler stands down.
 //! - Nothing here touches the input assistant item, `inputAccessoryView`, the undo manager or the
@@ -38,7 +40,6 @@
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -52,7 +53,7 @@ use objc2_ui_kit::{
     UIKeyboardWillHideNotification, UIScrollView, UIView, UIViewAnimationOptions, UIViewAutoresizing,
 };
 
-use crate::keyboard_model::{self, KeyboardPayload, Rect, KEYBOARD_EVENT};
+use crate::keyboard_model::{self, EmitSlot, KeyboardPayload, Rect, KEYBOARD_EVENT};
 
 thread_local! {
     /// The page's WKWebView (main thread only), handed over at each page load: a dev reload
@@ -73,9 +74,9 @@ thread_local! {
 }
 
 /// The page's emit, through the app the first page load handed over (generic over the runtime,
-/// so it is kept as a closure).
-type Emit = Box<dyn Fn(KeyboardPayload) + Send + Sync>;
-static EMIT: Mutex<Option<Emit>> = Mutex::new(None);
+/// so it is kept as a closure). An `EmitSlot`: a panic inside one emit, caught by the handler's
+/// `catch_unwind`, never poisons it for the rest of the process (review R9).
+static EMIT: EmitSlot<KeyboardPayload> = EmitSlot::new();
 /// The payload's `seq`: process-wide, so the page can drop one that is not newer.
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -114,11 +115,9 @@ pub(super) fn observe() {
 pub(super) fn attach<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     use tauri::{Emitter, Manager};
     let app = webview.app_handle().clone();
-    if let Ok(mut e) = EMIT.lock() {
-        *e = Some(Box::new(move |p| {
-            let _ = app.emit(KEYBOARD_EVENT, p);
-        }));
-    }
+    EMIT.set(Box::new(move |p| {
+        let _ = app.emit(KEYBOARD_EVENT, p);
+    }));
     let _ = webview.with_webview(|pw| {
         // SAFETY: tauri hands `with_webview` the live WKWebView, a UIView, on the main thread.
         let view = unsafe { Retained::retain(pw.inner() as *mut UIView) };
@@ -232,11 +231,7 @@ fn on_keyboard(n: &NSNotification, hiding: bool) {
     let phase = keyboard_model::phase(prev, j.height);
     let seq = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let payload = KeyboardPayload { phase, overlap: j.overlap, height: j.height, duration: info.duration_ms, curve: info.curve, docked: j.docked, local: info.local, seq };
-    if let Ok(e) = EMIT.lock() {
-        if let Some(emit) = e.as_ref() {
-            emit(payload);
-        }
-    }
+    EMIT.emit(payload);
     #[cfg(debug_assertions)]
     trace(&web, &payload, j.soft, hiding, kb, container_s, screen_r);
 }
