@@ -1387,7 +1387,9 @@ g_probes() {
 # unchanged across the focus and a blur; when a docked frame with overlap > 0 shows, the shell clears
 # it (`--pf-kb-cover`); Phase 3's emptied assistant item read back. The simulator's hardware keyboard
 # docks nothing (Phase 3's emptied assistant item, and a plain <input> too: no keyboard notification
-# at all, measured at C9), so the cover half above is `n/a` there — and since C9 a SYNTHETIC docked
+# at all, measured at C9), so the cover half above is `n/a` there, and so are the "no soft= line" and
+# "web= unchanged" halves (recorded n/a when no line came, review R19; `ih` unchanged stays, as a
+# guard) — and since C9 a SYNTHETIC docked
 # bar runs it: `kb-bar` posts one through UIKit's own center (as `kb-nudge`; `KB_BAR_PT` 100 across
 # the screen's bottom, too short to resize for) with a row focused by a finger — the web view still
 # ends at the screen's bottom, the page's cover equals the bar's overlap with the caret line above
@@ -1431,14 +1433,25 @@ g_hard() {
   settle_wait "$n" || true; dump; ih1=$(sj .ih)
   lines=$(python3 "$H" kb-lines "$LOG" "$l")
   record "hard: traces $(echo "$lines" | jq -c 'map({phase, h, overlap, docked, soft, web, hw})')"
-  expect "a hardware keyboard: no [pf-kb] line with soft=1" "[ \"\$(echo '$lines' | jq '[.[] | select(.soft == 1)] | length')\" = 0 ]"
+  # Review R19: the simulator's hardware keyboard posts NO keyboard notification at all, so on the
+  # simulator `lines` is empty and "no soft= line" / "web= never changed" would count nothing and
+  # still print ok. With no line they are recorded n/a — kb-bar below is the simulator's no-resize
+  # oracle (M12.32) — and judged only where a hardware keyboard reports (a device).
+  local nlines; nlines=$(echo "$lines" | jq length)
+  if [ "$nlines" = 0 ]; then
+    record "a hardware keyboard: no keyboard notification at all (the simulator's hardware keyboard docks nothing) — the soft= and web= checks are n/a here; kb-bar below is the no-resize oracle"
+  else
+    expect "a hardware keyboard: no [pf-kb] line with soft=1" "[ \"\$(echo '$lines' | jq '[.[] | select(.soft == 1)] | length')\" = 0 ]"
+  fi
   expect "a hardware keyboard: no keyboard toolbar ($(sj .bar))" "[ \"\$(sj .bar)\" = null ]"
   dock=$(echo "$lines" | jq -c '[.[] | select(.docked == 1 and .overlap > 0)] | last // empty')
   a=$(djc '.edit.native.assistant // null')
   record "Phase 3's assistant item: $a"
   expect "Phase 3's assistant item is PromptFlow's emptied one, 0 / 0 groups" "echo '$a' | jq -e '(.class | test(\"^(NSKVONotifying_)?PFEmptyAssistantItem_\")) and .leading == 0 and .trailing == 0'"
   blur_all; dump; ih2=$(sj .ih)
-  expect "the web view's height never changed (web= $(echo "$lines" | jq -c '[.[].web] | unique')) and ih stayed $ih0 ($ih1, $ih2) across the focus and a blur" "[ \"\$(echo '$lines' | jq '[.[].web] | unique | length')\" -le 1 ] && [ '$ih0' = '$ih1' ] && [ '$ih1' = '$ih2' ]"
+  [ "$nlines" = 0 ] || expect "the web view's height never changed across the hardware keyboard's notifications (web= $(echo "$lines" | jq -c '[.[].web] | unique'))" "[ \"\$(echo '$lines' | jq '[.[].web] | unique | length')\" -le 1 ]"
+  # A guard, not M12.32's oracle: nothing else (WebKit, the page) changed the page's height.
+  expect "a guard: ih stayed $ih0 ($ih1, $ih2) across a hardware-keyboard focus, a typed key and a blur" "[ '$ih0' = '$ih1' ] && [ '$ih1' = '$ih2' ]"
   if [ -z "$dock" ]; then
     record "the cover: n/a — no docked frame with an overlap (Phase 3's emptied assistant item left nothing docked)"
   else
@@ -1463,6 +1476,9 @@ g_hard() {
   settle_wait "$n" || true; sleep 0.4; dump
   record "kb-bar: trace $(echo "$bar" | jq -c '{phase, h, overlap, docked, soft, web, webMaxY, kbTop, root}'); settle $(sjc '{ih, vvTop, docScrollY, cover, scroller, caret}'), the TopBar's top $(dj .p12.topbar.y)"
   expect "kb-bar: a docked bar of 100 pt, not soft, and the web view not resized (it still ends 100 below the bar's top)" "echo '$bar' | jq -e '.docked == 1 and .soft == 0 and ((.h - 100) | fabs) <= 1 and ((.overlap - 100) | fabs) <= 1 and ((.webMaxY - .kbTop - 100) | fabs) <= 1'"
+  # Review R19: the page's half of the same rule on the simulator — no keyboard toolbar over a
+  # docked bar that is not soft (M12.16, M12.5, M12.42's height half).
+  expect "kb-bar: no keyboard toolbar over a docked bar that is not soft ($(sj .bar))" "[ \"\$(sj .bar)\" = null ]"
   expect "under the bar: the cover equals its overlap ($(sj .cover)), the outline's box ends at least that far above ih, the caret line inside the box" "jq -e '((.cover - 100) | fabs) <= 1 and (.scroller.y + .scroller.h) <= (.ih - 100 + 1) and .caret != null and .caret.top >= .scroller.y - 0.5 and .caret.bottom <= .scroller.y + .scroller.h + 0.5' '$BASE/settle.json'"
   expect "under the bar: nothing scrolled the root (docScrollY $(sj .docScrollY), vvTop $(sj .vvTop), the TopBar at $(dj .p12.topbar.y))" "[ \"\$(sj .docScrollY)\" = 0 ] && [ \"\$(sj .vvTop)\" = 0 ] && [ \"\$(dj .p12.topbar.y)\" = 0 ]"
   # avoid-frame's pan: from the TopBar's middle straight up as far as the screen allows.
