@@ -1017,20 +1017,37 @@ mod tests {
     }
 
     /// Phase 12.2 (design-p12 D12.1, parity attack M4): ONLY a soft keyboard resizes the web view —
-    /// the handler's `web_height` takes `keyboard_model::is_soft`'s answer, and a docked 46 pt bar
+    /// the handler's `web_height` takes `keyboard_model::judge`'s soft answer, and a docked 46 pt bar
     /// (a hardware keyboard's) gives the full container, so a focus and a blur with the folio
     /// attached never resize the page.
+    ///
+    /// Review R14 (M12.42's docked half, at the HANDLER): every answer the resize and the payload
+    /// take comes from ONE `keyboard_model::judge(kb, container_s, screen_r)` call — the screen
+    /// last, so docked and soft are judged on it (`judge`'s window-above test pins the rule itself)
+    /// — and the payload's `docked`, `overlap` and `height` are that call's, never an answer worked
+    /// out beside it (`is_docked(kb, container_s)` passed every suite before this pin).
     #[test]
     fn only_a_soft_keyboard_resizes_the_web_view() {
         use crate::keyboard_model::{is_docked, is_soft, overlap, web_height, Rect};
         let kb = code_only(include_str!("ios_keyboard.rs"));
         let body = fn_body(&kb, concat!("fn on_", "keyboard("));
-        assert!(body.contains(concat!("let soft = keyboard_model::is_", "soft(kb, screen_r);")), "soft is is_soft's answer on the screen");
+        let judge = concat!("keyboard_model::", "judge(");
+        assert_eq!(kb.matches(judge).count(), 1, "one judge call in the keyboard observer");
+        assert!(body.contains(concat!("let j = keyboard_model::", "judge(kb, container_s, screen_r);")), "the handler's answers are judge's, the container second and the SCREEN last: {body}");
+        for direct in [concat!("keyboard_model::is_", "docked("), concat!("keyboard_model::is_", "soft("), concat!("keyboard_model::", "overlap("), concat!("keyboard_model::on_", "screen(")] {
+            assert!(!body.contains(direct), "the handler takes no answer beside judge's: {direct}");
+        }
+        let lit = concat!("KeyboardPayload ", "{");
+        let at = body.find(lit).expect("the handler builds the payload");
+        let payload = &body[at..at + body[at..].find('}').unwrap()];
+        for field in [concat!("overlap: ", "j.overlap"), concat!("height: ", "j.height"), concat!("docked: ", "j.docked")] {
+            assert!(payload.contains(field), "the payload's {field}: {payload}");
+        }
         let call = concat!("keyboard_model::web_", "height(");
         assert_eq!(body.matches(call).count(), 1, "one web_height call");
         let args = &body[body.find(call).unwrap() + call.len()..];
         let args = &args[..args.find(';').unwrap()];
-        assert!(args.trim_end().trim_end_matches(')').trim_end().ends_with(", soft"), "web_height's last argument is the soft answer: {args}");
+        assert!(args.trim_end().trim_end_matches(')').trim_end().ends_with(", j.overlap, j.soft"), "web_height takes judge's overlap and soft answer: {args}");
         let screen = Rect { x: 0.0, y: 0.0, w: 1032.0, h: 1376.0 };
         let bar = Rect { x: 0.0, y: 1330.0, w: 1032.0, h: 46.0 };
         assert!(is_docked(bar, screen) && !is_soft(bar, screen));

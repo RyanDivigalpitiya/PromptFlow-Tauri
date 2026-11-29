@@ -6,7 +6,7 @@
 //! coordinates, so the one translation (the container's `convertRect:toCoordinateSpace:` the
 //! screen's space) is the caller's, and a Stage Manager window whose origin is not the screen's is
 //! judged here (the conversion's effect is what `a_stage_manager_window_is_judged_in_screen_space`
-//! pins). Three answers come out of it:
+//! pins). Three answers come out of it, all from ONE call the handler makes (`judge`, review R14):
 //!
 //! - **docked**: the end frame, clipped to the screen, touches the screen's bottom within
 //!   `DOCK_BOTTOM_TOL` and covers `DOCK_MIN_WIDTH_FRAC` of its width — judged against the SCREEN,
@@ -130,6 +130,37 @@ pub fn overlap(kb: Rect, container: Rect, screen: Rect) -> f64 {
         covered.min(container.h.max(0.0))
     } else {
         0.0
+    }
+}
+
+/// What the handler decides from one keyboard notification: `judge`'s four answers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Judged {
+    /// Docked on the SCREEN (`is_docked`), never on the container.
+    pub docked: bool,
+    /// Docked and at least `SOFT_KEYBOARD_MIN_PX` tall on the screen (`is_soft`): the only keyboard
+    /// the web view is resized for.
+    pub soft: bool,
+    /// The end frame's height on the screen (0: nothing on it).
+    pub height: f64,
+    /// How much of the CONTAINER the docked keyboard covers (`overlap`).
+    pub overlap: f64,
+}
+
+/// The handler's answers for one end frame, from ONE call (review R14), so the rule that docked and
+/// soft are judged against the SCREEN and only the overlap against the window's CONTAINER lives in
+/// this Mac-tested code rather than in the iOS-only handler: `ios_keyboard` calls it once and builds
+/// both the resize and the payload from what it answers (a cargo pin holds the call and its
+/// argument order). Every rect in screen coordinates. A window wholly above a soft keyboard is the
+/// case that tells the two rules apart: on the screen the keyboard is docked and soft, so the page
+/// shows the toolbar; judged against that window it would not be on it at all.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn judge(kb: Rect, container: Rect, screen: Rect) -> Judged {
+    Judged {
+        docked: is_docked(kb, screen),
+        soft: is_soft(kb, screen),
+        height: on_screen(kb, screen).h,
+        overlap: overlap(kb, container, screen),
     }
 }
 
@@ -342,6 +373,8 @@ mod tests {
         assert_eq!(overlap(KB, unconverted, SCREEN), 0.0);
     }
 
+    /// A tiled window's overlap. (Docked against the screen, never the container, is told apart by
+    /// the window-above case: here both rules answer docked.)
     #[test]
     fn a_tiled_half_width_window_under_a_screen_wide_keyboard_is_docked_soft_and_covered_in_part() {
         let left = Rect { x: 0.0, y: 0.0, w: 512.0, h: 1376.0 };
@@ -361,6 +394,32 @@ mod tests {
         assert!(is_soft(KB, SCREEN), "it still gets the toolbar");
         assert_eq!(overlap(KB, above, SCREEN), 0.0);
         assert_eq!(web_height(above.h, 0.0, 0.0, true), above.h);
+    }
+
+    /// Review R14 (M12.42's docked half): the handler's answers are `judge`'s, docked and soft
+    /// judged on the SCREEN. A window wholly above the keyboard is the case that tells that rule
+    /// from judging against the CONTAINER: on the screen the keyboard is docked and soft, so the
+    /// page shows the toolbar at the window's bottom; against the window it is not even on it, so
+    /// the payload would say undocked and the page's `isSoft` would hide the toolbar. The tiled
+    /// half-width case cannot tell the two apart (`is_docked` clips to its second argument, and a
+    /// half-width window has the keyboard across its whole bottom), which is why it is checked here.
+    #[test]
+    fn a_window_wholly_above_the_keyboard_is_judged_docked_on_the_screen_never_the_container() {
+        let above = Rect { x: 100.0, y: 100.0, w: 700.0, h: 800.0 };
+        assert_eq!(judge(KB, above, SCREEN), Judged { docked: true, soft: true, height: 400.0, overlap: 0.0 });
+        assert!(!is_docked(KB, above) && !is_soft(KB, above), "judged against the container the same keyboard reads undocked: the rule judge must not take");
+        assert_eq!(judge(KB, FULL, SCREEN), Judged { docked: true, soft: true, height: 400.0, overlap: 400.0 });
+        // The tiled half-width window: both rules answer docked, so it cannot catch the slip.
+        let left = Rect { x: 0.0, y: 0.0, w: 512.0, h: 1376.0 };
+        assert!(is_docked(KB, left) && is_docked(KB, SCREEN));
+        assert_eq!(judge(KB, left, SCREEN), Judged { docked: true, soft: true, height: 400.0, overlap: 400.0 });
+        // A Stage Manager window the keyboard covers in part, and a hardware keyboard's bar.
+        let win = Rect { x: 200.0, y: 150.0, w: 600.0, h: 900.0 };
+        assert_eq!(judge(KB, win, SCREEN), Judged { docked: true, soft: true, height: 400.0, overlap: 74.0 });
+        let bar = Rect { x: 0.0, y: 1330.0, w: 1032.0, h: 46.0 };
+        assert_eq!(judge(bar, FULL, SCREEN), Judged { docked: true, soft: false, height: 46.0, overlap: 46.0 });
+        let floating = Rect { x: 300.0, y: 700.0, w: 320.0, h: 260.0 };
+        assert_eq!(judge(floating, FULL, SCREEN), Judged { docked: false, soft: false, height: 260.0, overlap: 0.0 });
     }
 
     #[test]

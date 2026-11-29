@@ -195,14 +195,11 @@ fn on_keyboard(n: &NSNotification, hiding: bool) {
     // space, answering a CGRect, on the main thread.
     let container_s: CGRect = unsafe { msg_send![&*container, convertRect: container.bounds(), toCoordinateSpace: &*space] };
     let container_s = rect_of(container_s);
-    // 5. The keyboard_model answers.
-    let docked = keyboard_model::is_docked(kb, screen_r);
-    let soft = keyboard_model::is_soft(kb, screen_r);
-    let on = keyboard_model::on_screen(kb, screen_r);
-    let height = on.h;
-    let overlap = keyboard_model::overlap(kb, container_s, screen_r);
+    // 5. The keyboard_model's answers, from ONE pure call (review R14): docked and soft judged on
+    //    the SCREEN, the overlap on the container.
+    let j = keyboard_model::judge(kb, container_s, screen_r);
     let frame = web.frame();
-    let h = keyboard_model::web_height(container.bounds().size.height, frame.origin.y, overlap, soft);
+    let h = keyboard_model::web_height(container.bounds().size.height, frame.origin.y, j.overlap, j.soft);
     // 6. The soft keyboard's frame change (D12.1): the web view's bottom on the keyboard's top,
     //    inside the keyboard's own animation — its duration and its curve (UIKit's raw curve, 7 for
     //    the keyboard, shifted into the options' curve bits), begun from the current state so a
@@ -231,25 +228,26 @@ fn on_keyboard(n: &NSNotification, hiding: bool) {
         );
     }
     // 7. The page's event.
-    let prev = LAST_HEIGHT.with(|c| c.replace(height));
-    let phase = keyboard_model::phase(prev, height, hiding);
+    let prev = LAST_HEIGHT.with(|c| c.replace(j.height));
+    let phase = keyboard_model::phase(prev, j.height, hiding);
     let seq = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-    let payload = KeyboardPayload { phase, overlap, height, duration: info.duration_ms, curve: info.curve, docked, local: info.local, seq };
+    let payload = KeyboardPayload { phase, overlap: j.overlap, height: j.height, duration: info.duration_ms, curve: info.curve, docked: j.docked, local: info.local, seq };
     if let Ok(e) = EMIT.lock() {
         if let Some(emit) = e.as_ref() {
             emit(payload);
         }
     }
     #[cfg(debug_assertions)]
-    trace(&web, &payload, soft, kb, container_s, screen_r, on);
+    trace(&web, &payload, j.soft, kb, container_s, screen_r);
 }
 
 /// The debug build's ONE line per notification (design-p12 §4.1 step 7): `webMaxY` and `kbTop` in
 /// the container's coordinates, `safeTop` the web view's safe-area top, `root` whether its root
 /// scroll view scrolls, `hw` UIKit's own hardware-keyboard mode, the raw end frame and the screen.
 #[cfg(debug_assertions)]
-fn trace(web: &UIView, p: &KeyboardPayload, soft: bool, kb: Rect, container_s: Rect, screen: Rect, on: Rect) {
+fn trace(web: &UIView, p: &KeyboardPayload, soft: bool, kb: Rect, container_s: Rect, screen: Rect) {
     let b = |v: bool| if v { 1 } else { 0 };
+    let on = keyboard_model::on_screen(kb, screen);
     let f = web.frame();
     let web_max_y = f.origin.y + f.size.height;
     let kb_top = if on.h > 0.0 { on.y - container_s.y } else { container_s.h };
