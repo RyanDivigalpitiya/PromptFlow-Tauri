@@ -39,7 +39,9 @@
 #                    target missing (the judge's FAIL), misses a present target (INCONCLUSIVE) or exits
 #                    <n> under `set -e`; hold:<pass|fail|inconclusive|abort:<n>> — avoid-frame's
 #                    REAL hold_resize, then the group passes, fails, is INCONCLUSIVE or aborts, its
-#                    `nf` posts listed (review R17: every way out posts kb-release); top:<n> — the
+#                    `nf` posts listed (review R17: every way out posts kb-release);
+#                    banner:<boot age s>:<window s>:<band,…> — launch's REAL banner_clear, each look
+#                    reading the next band value (the last repeats; review R25); top:<n> — the
 #                    body exits <n> before its end; pass:<secs> — a
 #                    green run that sleeps first (a save to this file meanwhile must change nothing).
 #                    PF_P12_GATING (a space-separated list) stands in for the gating file in a
@@ -143,7 +145,7 @@ for g in "${GATING[@]+"${GATING[@]}"}"; do
 done
 if [ -n "$SELFTEST" ]; then
   # The self-test touches no simulator, no app and no repo file, so it needs none of the rails below.
-  [[ "$SELFTEST" =~ ^(summary:/.+|group:(pass|fail|inconclusive|missing|missed|abort:[0-9]+)|hold:(pass|fail|inconclusive|abort:[0-9]+)|top:[0-9]+|pass:[0-9]+)$ ]] || die "PF_P12_SELFTEST is summary:<absolute dir>, group:<pass|fail|inconclusive|missing|missed|abort:<n>>, hold:<pass|fail|inconclusive|abort:<n>>, top:<n> or pass:<seconds>"
+  [[ "$SELFTEST" =~ ^(summary:/.+|group:(pass|fail|inconclusive|missing|missed|abort:[0-9]+)|hold:(pass|fail|inconclusive|abort:[0-9]+)|banner:[0-9]+:[0-9]+:[0-9.]+(,[0-9.]+)*|top:[0-9]+|pass:[0-9]+)$ ]] || die "PF_P12_SELFTEST is summary:<absolute dir>, group:<pass|fail|inconclusive|missing|missed|abort:<n>>, hold:<pass|fail|inconclusive|abort:<n>>, banner:<boot age>:<window>:<band,…>, top:<n> or pass:<seconds>"
   if [[ "$SELFTEST" == summary:* ]]; then [ -d "${SELFTEST#summary:}" ] || die "PF_P12_SELFTEST=summary: names no directory"; fi
 else
   case "$SHARED" in 4ACFB26F*|4CE17E70*|00008*) die "that is a physical device — the check runs only in a simulator" ;; esac
@@ -585,24 +587,33 @@ staged_wait() {
 # Settings' "Ready for Apple Intelligence", measured at 13–17 s after boot), and its banner covers the
 # TopBar's middle, where calibration taps: a tap there opens Settings and the run goes INCONCLUSIVE.
 # So calibration waits until 20 s after boot AND the screen's top-centre band has read dark in four
-# screenshots running (a banner reads light: 165 against the TopBar's 21) — up to 120 s, then
+# screenshots running (a banner reads light: 165 against the TopBar's 21 — light because the check's
+# own device is pinned to the LIGHT appearance, make_device; a dark-appearance banner would read as
+# clear). It watches for BANNER_WINDOW (60 s) from its OWN start and always looks before giving up
+# (review R25: the old limit, 120 s after BOOT, was checked before the first screenshot, so a slow
+# launch and seed — 90 s each are allowed — gave up "first seen at ?" without one look); then
 # INCONCLUSIVE. Recorded either way.
+BANNER_WINDOW=60
+# band_now — one screenshot's top-centre band into BAND (false when the screenshot or its read failed).
+band_now() { BAND=""; xcrun simctl io "$U" screenshot --type=bmp "$BASE/band.bmp" >/dev/null 2>&1 && BAND=$(python3 "$H" band "$BASE/band.bmp"); }
 banner_clear() {
-  local bt t lum dark=0 seen=""
-  bt=$(cat "$BASE/boot_t")
+  local bt t0 now t dark=0 seen="" looks=0
+  bt=$(cat "$BASE/boot_t"); t0=$(date +%s)
   while :; do
-    t=$(( $(date +%s) - bt ))
-    [ "$t" -ge 120 ] && inconclusive "a system banner was still over the TopBar's middle 120 s after boot (first seen at ${seen:-?})"
-    if xcrun simctl io "$U" screenshot --type=bmp "$BASE/band.bmp" >/dev/null 2>&1 && lum=$(python3 "$H" band "$BASE/band.bmp"); then
-      if awk -v l="$lum" 'BEGIN { exit !(l > 80) }'; then dark=0; [ -n "$seen" ] || seen="$t s after boot (band $lum)"; else dark=$((dark + 1)); fi
+    if band_now && [ -n "$BAND" ]; then
+      looks=$((looks + 1))
+      now=$(date +%s); t=$((now - bt))
+      if awk -v l="$BAND" 'BEGIN { exit !(l > 80) }'; then dark=0; [ -n "$seen" ] || seen="$t s after boot (band $BAND)"; else dark=$((dark + 1)); fi
     else
       dark=0
+      now=$(date +%s); t=$((now - bt))
     fi
     [ "$t" -ge 20 ] && [ "$dark" -ge 4 ] && break
+    [ $((now - t0)) -lt "$BANNER_WINDOW" ] || inconclusive "a system banner was still over the TopBar's middle after $((now - t0)) s of watching ($looks screenshot(s) read, $t s after boot; first seen at ${seen:-?})"
     sleep 0.5
   done
   rm -f "$BASE/band.bmp"
-  record "a system banner before calibrating: ${seen:-none seen} (watched to $t s after boot)"
+  record "a system banner before calibrating: ${seen:-none seen} (watched $((now - t0)) s, $looks screenshot(s), to $t s after boot)"
 }
 
 # calibrate — three finger taps where a tap does nothing harmful (the TopBar's bare middle twice,
@@ -1512,6 +1523,13 @@ make_device() {
   echo "device: $DEVNAME ($U) created — $type, $rt" >>"$EV/evidence.txt"
   xcrun simctl bootstatus "$U" -b >/dev/null 2>&1 || return 1
   date +%s >"$BASE/boot_t"
+  # Review R25: the LIGHT appearance pinned (a fresh device's default), so a system banner reads light
+  # to banner_clear's band (a dark one would read as clear). Recorded either way.
+  if xcrun simctl ui "$U" appearance light >/dev/null 2>&1; then
+    echo "device: appearance pinned light ($(xcrun simctl ui "$U" appearance 2>/dev/null))" >>"$EV/evidence.txt"
+  else
+    echo "device: the appearance could NOT be pinned light — banner_clear's band assumes a light banner" >>"$EV/evidence.txt"
+  fi
 }
 
 body() {
@@ -1679,6 +1697,16 @@ selftest() {
       }
       run_group avoid-frame st_hold
       if [ -f "$BASE/nf.log" ]; then sed 's/^nf /  self-test posted: /' "$BASE/nf.log"; fi ;;
+    # launch's banner_clear (review R25): the REAL loop, booted <age> s ago, watching <window> s, each
+    # look reading the next band of the list (the last one repeats) instead of a screenshot.
+    banner)
+      local age seq
+      IFS=: read -r age BANNER_WINDOW seq <<<"$arg"
+      echo $(( $(date +%s) - age )) >"$BASE/boot_t"
+      IFS=, read -r -a BANNER_SEQ <<<"$seq"
+      band_now() { BAND=${BANNER_SEQ[0]}; [ "${#BANNER_SEQ[@]}" -le 1 ] || BANNER_SEQ=("${BANNER_SEQ[@]:1}"); }
+      st_banner() { banner_clear; ok "self-test: calibration may start"; }
+      run_group launch st_banner ;;
     # The body ending early: 0 by an `exit` (no end reached), anything else as a tool failing under
     # `set -e` does.
     top) if [ "$arg" = 0 ]; then exit 0; fi; (exit "$arg") ;;

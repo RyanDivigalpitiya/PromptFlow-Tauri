@@ -229,6 +229,34 @@ describe("scripts/sim-phase12-check.sh's exit codes", () => {
     }
   });
 
+  // Review R25: launch's banner_clear watches for its own window from its OWN start and always looks
+  // before it gives up — the old limit (120 s after BOOT) was checked before the first screenshot,
+  // so a slow launch gave up "first seen at ?" without looking. The REAL loop, each look reading the
+  // next band value of a list (the last repeats) in place of a screenshot.
+  describe("launch's banner_clear looks before it gives up (PF_P12_SELFTEST=banner:<boot age>:<window>:<bands>)", () => {
+    it("booted 200 s ago (past the old limit), the band dark: four looks and calibration may start, nothing seen", () => {
+      const r = run("banner:200:60:21", "launch");
+      expect(r.code, r.out).toBe(0);
+      expect(r.out).toMatch(/\(record\) a system banner before calibrating: none seen \(watched \d+ s, 4 screenshot\(s\), to \d+ s after boot\)/);
+      expect(r.out).toContain("ok: self-test: calibration may start");
+      clean(r, "dark");
+    }, 20_000);
+
+    it("a banner seen, then gone: it waits the band out and records when it was first seen", () => {
+      const r = run("banner:30:60:165,165,21", "launch");
+      expect(r.code, r.out).toBe(0);
+      expect(r.out).toMatch(/\(record\) a system banner before calibrating: 3\d s after boot \(band 165\) \(watched \d+ s, 6 screenshot\(s\)/);
+      clean(r, "seen");
+    }, 20_000);
+
+    it("a banner that stays: INCONCLUSIVE once its own window has passed, having looked", () => {
+      const r = run("banner:200:2:165", "launch");
+      expect(r.code, r.out).toBe(2);
+      expect(r.out).toMatch(/INCONCLUSIVE: launch: a system banner was still over the TopBar's middle after \d+ s of watching \(([1-9]\d*) screenshot\(s\) read, \d+ s after boot; first seen at 2\d\d s after boot \(band 165\)\)/);
+      clean(r, "stays");
+    }, 20_000);
+  });
+
   it("keeps its verdict when the script file is saved while it runs", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pf-p12-selftest-"));
     try {
