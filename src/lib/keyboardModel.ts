@@ -139,6 +139,35 @@ export function fieldFacts(el: Element | null | undefined): FieldFacts | null {
   };
 }
 
+/** A keyboard toolbar button inside its scrolling group row (`data-kb-action`); Dismiss is drawn
+ * after the row, in a cell of its own, and is not one of these. */
+export type BarAction = "outdent" | "indent" | "moveUp" | "moveDown" | "complete" | "kind" | "bold" | "italic" | "underline" | "newline" | "undo" | "redo";
+
+/** The iPad's `outline` groups (Phase 12's order, New line after Underline since Phase 13's C5). */
+const OUTLINE_GROUPS: readonly (readonly BarAction[])[] = [["outdent", "indent"], ["moveUp", "moveDown"], ["complete", "kind"], ["bold", "italic", "underline", "newline"], ["undo", "redo"]];
+
+/** The iPhone's `outline` groups (`caps.newlineBesideIndent`; Ryan, 2026-11-30: "yes move it up"):
+ * New line is the first group's third button, after Indent, and every other button keeps the
+ * iPad's order. Why there and nowhere else: the group row shows `W − 2 − 4.25em` px at rest (the
+ * capsule's 0.5em margins, its 1 px borders and 0.25em padding, Dismiss's 2.75em cell), and its
+ * k-th button (from 0) in the first group ends at `0.25em + (k + 1) × 2.25em + k × 0.75em`; a divider
+ * adds 0.75em + 1 px before the next group. At the bar's largest text (16 × topbarScale's cap 1.8 =
+ * 28.8 px a em) on the narrowest phone (375 pt) the row shows 250.6 px: the first group's third
+ * button ends at 244.8, a third button after a divider at 267.4 — so the first group's third slot
+ * is the only one in view at rest on every phone at every text size that leaves Outdent and Indent
+ * where they were. It belongs there: New line is ⇧Enter, a key of the line being typed, as Indent
+ * (Tab) and Outdent (⇧Tab) are, and live at the caret, where B / I / U are inert until text is
+ * selected. qa's 24 I39 measures it at every phone page at the default and the largest text size. */
+const OUTLINE_GROUPS_PHONE: readonly (readonly BarAction[])[] = [["outdent", "indent", "newline"], ["moveUp", "moveDown"], ["complete", "kind"], ["bold", "italic", "underline"], ["undo", "redo"]];
+
+/** Pure: the toolbar's buttons for a mode, as groups left to right (a divider between two), with
+ * Dismiss after them; `newlineBesideIndent` is `caps.newlineBesideIndent` (the iPhone). */
+export function barGroupsFor(mode: BarMode, newlineBesideIndent: boolean): readonly (readonly BarAction[])[] {
+  if (mode === "outline") return newlineBesideIndent ? OUTLINE_GROUPS_PHONE : OUTLINE_GROUPS;
+  if (mode === "note" || mode === "sheet") return [["undo", "redo"]];
+  return [];
+}
+
 /** Pure: the toolbar's mode for the focused element's facts, or null (nothing editable — no bar). */
 export function barModeFor(f: FieldFacts | null): BarMode | null {
   if (!f) return null;

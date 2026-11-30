@@ -33,7 +33,7 @@ export const GATE5_ITEMS: readonly Gate5Item[] = Object.freeze([
   {
     id: "write",
     n: 3,
-    text: "Write: tap a row near the bottom — the keyboard rises with the toolbar riding it, and the row stays above both; type a few lines; scroll the toolbar sideways, then put a line break inside a bullet with its New line (it sits past the toolbar's right edge until you scroll); Tab and ⇧Tab from it; complete a row; change a row's kind; Dismiss",
+    text: "Write: tap a row near the bottom — the keyboard rises with the toolbar riding it, and the row stays above both; type a few lines; put a line break inside a bullet with the toolbar's New line (third from the left, just after Indent, in view without scrolling); Tab and ⇧Tab from it; scroll the toolbar sideways; complete a row; change a row's kind; Dismiss",
   },
   { id: "undo", n: 4, text: "Undo, then Redo, from the TopBar" },
   {

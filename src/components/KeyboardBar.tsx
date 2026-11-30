@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { barMayShow, barModeFor, fieldFacts, KB_EASE, type BarMode } from "../lib/keyboardModel";
+import { barGroupsFor, barMayShow, barModeFor, fieldFacts, KB_EASE, type BarAction, type BarMode } from "../lib/keyboardModel";
 import { dispatchKey, TOOLBAR_KEYS, type ToolbarKey } from "../lib/nativeInput";
 import { caps } from "../lib/platform";
 import { tapRegionWith } from "../lib/touchPress";
@@ -31,7 +31,8 @@ import { topbarScale } from "./TopBar";
  * floating keyboard or another app's), recomputed at every focus change and keyboard event. A
  * window wholly above the keyboard (overlap 0) still gets it, at its own bottom. Its MODE is the
  * focused field's: `outline` (a row's editor) offers the outline's actions (New line among them, Phase
- * 13: ⇧Enter, a line break inside a bullet or a checkbox, which a touch-only phone had no route to),
+ * 13: ⇧Enter, a line break inside a bullet or a checkbox, which a touch-only phone had no route to —
+ * after Indent on the iPhone, so it is in view without a scroll; after Underline on the iPad),
  * `note` and `sheet`
  * Undo / Redo, `field` (the pairing field) Dismiss alone — WebKit's own ‹ › Done bar is switched off
  * (`disableInputAccessoryView`), so on an iPhone this is the one way to put the keyboard down.
@@ -99,7 +100,7 @@ const activeElementNow = (): Element | null => document.activeElement;
 
 type Act = { action: string; label: string; key?: ToolbarKey; glyph: ReactNode };
 
-const ACT = {
+const ACT: Record<Exclude<BarAction, "kind">, Act> = {
   outdent: { action: "outdent", label: "Outdent", key: "outdent", glyph: <OutdentGlyph /> },
   indent: { action: "indent", label: "Indent", key: "indent", glyph: <IndentGlyph /> },
   moveUp: { action: "moveUp", label: "Move up", key: "moveUp", glyph: <MoveGlyph dir="up" /> },
@@ -111,18 +112,16 @@ const ACT = {
   newline: { action: "newline", label: "New line", key: "newline", glyph: <NewLineGlyph /> },
   undo: { action: "undo", label: "Undo", key: "undo", glyph: <UndoGlyph /> },
   redo: { action: "redo", label: "Redo", key: "redo", glyph: <RedoGlyph /> },
-} as const satisfies Record<string, Act>;
+};
 
 const STYLE_ACTIONS: ReadonlySet<string> = new Set(["bold", "italic", "underline"]);
 const HISTORY_ACTIONS: ReadonlySet<string> = new Set(["undo", "redo"]);
 
-/** The mode's groups, left to right, split by dividers (the Kind button is placed by `Strip`). */
+/** The mode's groups, left to right, split by dividers (the Kind button is placed by `Strip`): the
+ * order is `barGroupsFor`'s — on the iPhone New line sits after Indent, in view at rest
+ * (`caps.newlineBesideIndent`, Ryan's), on the iPad after Underline. */
 function groupsFor(mode: BarMode): (Act | "kind")[][] {
-  if (mode === "outline") {
-    return [[ACT.outdent, ACT.indent], [ACT.moveUp, ACT.moveDown], [ACT.complete, "kind"], [ACT.bold, ACT.italic, ACT.underline, ACT.newline], [ACT.undo, ACT.redo]];
-  }
-  if (mode === "note" || mode === "sheet") return [[ACT.undo, ACT.redo]];
-  return [];
+  return barGroupsFor(mode, caps.newlineBesideIndent).map((g) => g.map((a) => (a === "kind" ? "kind" : ACT[a])));
 }
 
 const noSubscribe = () => () => {};

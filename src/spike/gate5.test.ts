@@ -37,12 +37,16 @@ const CARRIES: Record<string, RegExp[]> = {
 };
 
 describe("the list", () => {
-  // The final review: New line sits past the toolbar's visible width at rest on every phone (the 10th
-  // of 12 in a row that scrolls), so item 3 asks for the sideways scroll first.
-  it("item 3 scrolls the toolbar sideways before it asks for New line", () => {
+  // Ryan, 2026-11-30 ("yes move it up"): on the iPhone New line is the toolbar's third button, after
+  // Indent, in view at rest on every phone at every text size (qa's 24 I39), where it had been the 10th
+  // of 12, past the bar's right edge until a scroll. So item 3 asks for it before the sideways scroll
+  // and never tells him to scroll first (qa's 25 L2 reads the same off the drawn line).
+  it("item 3 asks for New line where it sits at rest — before the sideways scroll, and no scroll first", () => {
     const write = GATE5_ITEMS.find((i) => i.id === "write")!.text;
-    expect(write.indexOf("sideways")).toBeGreaterThan(-1);
-    expect(write.indexOf("sideways")).toBeLessThan(write.indexOf("New line"));
+    expect(write.indexOf("New line")).toBeGreaterThan(-1);
+    expect(write.indexOf("New line")).toBeLessThan(write.indexOf("sideways"));
+    expect(write).toMatch(/after Indent/);
+    expect(write).not.toMatch(/until you scroll|right edge|scroll[^;]*, then[^;]*New line/);
   });
 
   it("prints §9's nine 5a items in order, numbered 1–9, and one line (+) after the ninth", () => {

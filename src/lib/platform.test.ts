@@ -139,6 +139,7 @@ describe("outside a page (no stamp)", () => {
         caps.topbarFitsWindow ||
         caps.undoAtEveryWidth ||
         caps.fullScreenSheets ||
+        caps.newlineBesideIndent ||
         caps.fieldFollow ||
         caps.paneDrawer ||
         caps.menuPin ||
@@ -168,12 +169,12 @@ describe("which idiom answers what (Phase 13)", () => {
     vi.stubGlobal("document", { documentElement: { dataset } });
     return (await import("./platform")).caps;
   };
-  const PHASE13 = ["topbarFitsWindow", "undoAtEveryWidth", "fullScreenSheets", "fieldFollow", "paneDrawer", "menuPin"] as const;
+  const PHASE13 = ["topbarFitsWindow", "undoAtEveryWidth", "fullScreenSheets", "newlineBesideIndent", "fieldFollow", "paneDrawer", "menuPin"] as const;
   const table: [string, Record<string, string>, Record<(typeof PHASE13)[number], boolean>][] = [
-    ["the desktop (no stamp)", {}, { topbarFitsWindow: false, undoAtEveryWidth: false, fullScreenSheets: false, fieldFollow: false, paneDrawer: false, menuPin: false }],
-    ["an iPad", { platform: "mobile", idiom: "pad" }, { topbarFitsWindow: true, undoAtEveryWidth: false, fullScreenSheets: false, fieldFollow: true, paneDrawer: false, menuPin: true }],
-    ["mobile with no idiom (an iPad)", { platform: "mobile" }, { topbarFitsWindow: true, undoAtEveryWidth: false, fullScreenSheets: false, fieldFollow: true, paneDrawer: false, menuPin: true }],
-    ["an iPhone", { platform: "mobile", idiom: "phone" }, { topbarFitsWindow: true, undoAtEveryWidth: true, fullScreenSheets: true, fieldFollow: true, paneDrawer: true, menuPin: true }],
+    ["the desktop (no stamp)", {}, { topbarFitsWindow: false, undoAtEveryWidth: false, fullScreenSheets: false, newlineBesideIndent: false, fieldFollow: false, paneDrawer: false, menuPin: false }],
+    ["an iPad", { platform: "mobile", idiom: "pad" }, { topbarFitsWindow: true, undoAtEveryWidth: false, fullScreenSheets: false, newlineBesideIndent: false, fieldFollow: true, paneDrawer: false, menuPin: true }],
+    ["mobile with no idiom (an iPad)", { platform: "mobile" }, { topbarFitsWindow: true, undoAtEveryWidth: false, fullScreenSheets: false, newlineBesideIndent: false, fieldFollow: true, paneDrawer: false, menuPin: true }],
+    ["an iPhone", { platform: "mobile", idiom: "phone" }, { topbarFitsWindow: true, undoAtEveryWidth: true, fullScreenSheets: true, newlineBesideIndent: true, fieldFollow: true, paneDrawer: true, menuPin: true }],
   ];
   for (const [name, dataset, want] of table) {
     it(`${name}: ${PHASE13.map((k) => `${k} ${want[k]}`).join(", ")}`, async () => {

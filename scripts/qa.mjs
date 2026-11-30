@@ -13808,7 +13808,11 @@ const kbd = await (async () => {
   // with a TRUSTED `touchscreen.tap`, whose compat mousedown's default WOULD blur the editor (a
   // synthetic event has no default, so it could never fail one).
   // Phase 13 (C5, design-p13 §4.1.8): New line after Underline — ⇧Enter, a line break in the text.
+  // On the iPhone (`caps.newlineBesideIndent`; Ryan, 2026-11-30) New line is the first group's third,
+  // after Indent, so it is in view at rest on every phone (section 24's I39 measures that); every
+  // other button keeps the iPad's order. keyboardModel.test.ts reads both literals.
   const KB_ACTIONS = ["outdent", "indent", "moveUp", "moveDown", "complete", "kind", "bold", "italic", "underline", "newline", "undo", "redo", "dismiss"];
+  const KB_ACTIONS_PHONE = ["outdent", "indent", "newline", "moveUp", "moveDown", "complete", "kind", "bold", "italic", "underline", "undo", "redo", "dismiss"];
   // The store commands a press sent (not the event plugin's, the log's, or the window-chrome read a
   // resize makes).
   const callsSince = (pg, n) => pg.evaluate((n) => window.__PF_QA_CALLS.slice(n).filter((c) => !c.cmd.startsWith("plugin:") && c.cmd !== "log_msg" && c.cmd !== "window_chrome_insets"), n);
@@ -13939,7 +13943,8 @@ const kbd = await (async () => {
   checks.push(["22c K1 (desktop): no keyboard toolbar — a row focused, before and after the keyboard event", k1.focus.editor && !k1.before && !k1.after]);
 
   // K2: the bar's shape on `kp` (1024) and `kph` (an iPhone, 390): outline mode, its actions in the
-  // table's order, Dismiss outside the scrolling row; equal computed padding on the capsule (4),
+  // table's order (the iPad's `KB_ACTIONS`, the iPhone's `KB_ACTIONS_PHONE`), Dismiss outside the
+  // scrolling row; equal computed padding on the capsule (4),
   // the row (4), Dismiss's cell (4) and every button (8); the ink 8 px from the capsule's inner
   // edge on every side; every button's 44 px target landing on it, each centred in the row first;
   // z-index 65; 8 px above the page's bottom; `--pf-bottom-bar` its height + 16.
@@ -13957,10 +13962,11 @@ const kbd = await (async () => {
   const eqPad = (p, v) => !!p && p.every((x) => x === v);
   for (const name of ["kp", "kph"]) {
     const { look: L, hits: H, focus: F } = k2[name];
-    checks.push([`22c K2 (${name}): a row focused + a soft keyboard — the bar, outline mode, role toolbar, its ${KB_ACTIONS.length} actions in the table's order, Dismiss pinned in its own cell outside the row`, !!L && F.editor && L.mode === "outline" && L.role === "toolbar" && L.label === "Keyboard toolbar" && same(L.actions, KB_ACTIONS) && L.dismissInCell && !L.dismissInRow]);
+    const order = name === "kph" ? KB_ACTIONS_PHONE : KB_ACTIONS;
+    checks.push([`22c K2 (${name}): a row focused + a soft keyboard — the bar, outline mode, role toolbar, its ${order.length} actions in the ${name === "kph" ? "iPhone's" : "iPad's"} order (${name === "kph" ? "New line after Indent" : "New line after Underline"}), Dismiss pinned in its own cell outside the row`, !!L && F.editor && L.mode === "outline" && L.role === "toolbar" && L.label === "Keyboard toolbar" && same(L.actions, order) && L.dismissInCell && !L.dismissInRow]);
     checks.push([`22c K2 (${name}): computed padding equal on all four sides — capsule 4px, row 4px, Dismiss's cell 4px, every button 8px`, !!L && eqPad(L.pads.cap, "4px") && eqPad(L.pads.row, "4px") && eqPad(L.pads.cell, "4px") && L.pads.btns.every((p) => eqPad(p, "8px"))]);
     checks.push([`22c K2 (${name}): the ink inset — the first button 8 px from the capsule's inner edge left, top and bottom, Dismiss 8 px from its right`, !!L?.ink && ["left", "top", "bottom", "right"].every((k) => Math.abs(L.ink[k] - 8) <= 0.5)]);
-    checks.push([`22c K2 (${name}): every button's 44 px target lands on it — 1 px inside each edge and at its centre — with the row scrolled to centre it`, KB_ACTIONS.every((a) => H[a]?.length === 5 && H[a].every(Boolean))]);
+    checks.push([`22c K2 (${name}): every button's 44 px target lands on it — 1 px inside each edge and at its centre — with the row scrolled to centre it`, order.every((a) => H[a]?.length === 5 && H[a].every(Boolean))]);
     checks.push([`22c K2 (${name}): z-index 65, its bottom 8 px above the page's bottom, --pf-bottom-bar its height + 16`, !!L && L.z === "65" && Math.abs(L.ih - L.rect.bottom - 8) <= 0.5 && Math.abs(parseFloat(L.bottomBar) - (L.rect.h + 16)) <= 0.5]);
   }
 
@@ -15919,7 +15925,7 @@ const kbd = await (async () => {
   checks.push(["22 H1 (review R2): the probe strip's rules (.spk-probe, its [hidden], .spk-control-input, .spk-p4-btn) are in the desktop page's CSSOM only scoped to mobile — every selector of theirs starts :root[data-platform=\"mobile\"]", h1.length >= 4 && h1.every((sel) => sel.split(",").every((x) => x.trim().startsWith(':root[data-platform="mobile"]')))]);
 
   // Section 24 (Phase 13) stages Phase 12's keyboard on its phone pages with these, as they are.
-  return { checks, log, helpers: { kbPage, kbShow, kbHide, barLook, settle, tapText, caretNow, inBox, focusOf, frames2 } };
+  return { checks, log, helpers: { kbPage, kbShow, kbHide, barLook, settle, tapText, caretNow, inBox, focusOf, frames2, KB_ACTIONS, KB_ACTIONS_PHONE } };
 })();
 const kbdChecks = kbd.checks;
 
@@ -16758,7 +16764,7 @@ const iphone = await (async () => {
   // fixture (`p12` and its forty children). The keyboard pages: the spec's estimates, 420 × 508 on
   // the Air and 375 × 387 on the SE (design-p13 §4.5), and the Air's as the phone check MEASURED it at
   // C1 (P13-9: a 318 pt keyboard whose top is at screen y 594, so 594 − 68 = 526 px of page).
-  const { kbPage, kbShow, barLook, settle: kbSettle, tapText, caretNow, inBox, focusOf } = kbd.helpers;
+  const { kbPage, kbShow, barLook, settle: kbSettle, tapText, caretNow, inBox, focusOf, KB_ACTIONS, KB_ACTIONS_PHONE } = kbd.helpers;
   const KB_PAGES = [
     { name: "Air (measured, P13-9)", base: AIR, h: 526 },
     { name: "Air (the spec's estimate)", base: AIR, h: 508 },
@@ -16784,9 +16790,10 @@ const iphone = await (async () => {
     return false;
   };
   /** A phone page at `base`, the font set, `id` focused by a finger tap from BELOW the keyboard's top
-   * to come (so the caret follow has work to do), then the soft keyboard down to `h` px of page. */
-  const kbOnPhone = async (base, h, font, id = "p12-20") => {
-    const pg = await kbPage({ mobile: true, width: base.w, height: base.h, idiom: "phone", isMobile: true });
+   * to come (so the caret follow has work to do), then the soft keyboard down to `h` px of page
+   * (`idiom` "pad" for I39's guard: an iPad window as narrow as a phone). */
+  const kbOnPhone = async (base, h, font, id = "p12-20", idiom = "phone") => {
+    const pg = await kbPage({ mobile: true, width: base.w, height: base.h, idiom, isMobile: true });
     await kbFont(pg, font);
     // A ROW at this font, measured: the `p12` root's — depth 0, its text "p12", one line on every
     // phone at every font (asserted: its text block is one line-height tall). The fixture's "p12-N"
@@ -16847,6 +16854,65 @@ const iphone = await (async () => {
   }
   log.i30 = i30;
   checks.push([`24 I30: at ${AIR.w} px the keyboard bar's group row is wider than its box (${i30?.row?.sw} > ${i30?.row?.cw}) and Dismiss lies wholly inside the window`, !!i30?.row && i30.mode === "outline" && i30.iw === AIR.w && i30.row.sw > i30.row.cw && i30.inCell && !!i30.dismiss && i30.dismiss.left >= 0 && i30.dismiss.right <= i30.iw && i30.dismiss.top >= 0 && i30.dismiss.bottom <= i30.ih && i30.dismiss.w > 0]);
+
+  // I39 (Ryan, 2026-11-30, "yes move it up"): New line in view at rest on every phone. It was the 10th
+  // of the row's 12 buttons, past its right edge at rest at every phone width; on the iPhone it is now
+  // the first group's third, after Indent (`caps.newlineBesideIndent`, `barGroupsFor`). At every
+  // phone page, at the default text size (14) and the largest (40: the bar's em is 16 × topbarScale's
+  // 1.8 cap = 28.8 px, asserted), the soft keyboard up and the bar just mounted — its group row at
+  // scrollLeft 0, asserted, nothing scrolled — the bar's actions are the iPhone's order, the row still
+  // scrolls (wider than its box), New line's 44 px target (its box, grown to 44 px about its centre
+  // where smaller) lies wholly inside the group row's box and the window, and the point at its centre
+  // is New line. The keyboard page is each phone's height less the Air's measured overlap (526 of
+  // 810): the row's width never depends on it. A pad-idiom page as narrow as the SE (an iPad in Slide
+  // Over) keeps the iPad's order: the order is the idiom's, never the width's.
+  const restLook = (pg) =>
+    pg.evaluate(() => {
+      const bar = document.querySelector(".kb-bar");
+      const actions = bar ? [...bar.querySelectorAll("[data-kb-action]")].map((x) => x.dataset.kbAction) : null;
+      const row = bar?.querySelector(".strip-row");
+      const b = bar?.querySelector('[data-kb-action="newline"]');
+      if (!bar || !row || !b) return { mode: bar?.dataset.mode ?? null, actions, nl: null };
+      const rr = row.getBoundingClientRect();
+      const br = b.getBoundingClientRect();
+      const cx = br.left + br.width / 2;
+      const cy = br.top + br.height / 2;
+      const hx = Math.max(22, br.width / 2);
+      const hy = Math.max(22, br.height / 2);
+      const at = document.elementFromPoint(cx, cy);
+      return {
+        mode: bar.dataset.mode,
+        em: parseFloat(getComputedStyle(bar).fontSize),
+        actions,
+        scrollLeft: row.scrollLeft,
+        row: { left: rr.left, right: rr.right, top: rr.top, bottom: rr.bottom, sw: row.scrollWidth, cw: row.clientWidth },
+        nl: { left: br.left, right: br.right, w: br.width, h: br.height },
+        target: { left: cx - hx, right: cx + hx, top: cy - hy, bottom: cy + hy },
+        hit: !!at && (at === b || b.contains(at)),
+        iw: innerWidth,
+        ih: innerHeight,
+      };
+    });
+  const i39 = [];
+  for (const base of PHONE_PAGES) {
+    const h = base.h - (AIR.h - 526);
+    for (const font of [14, 40]) {
+      const { pg } = await kbOnPhone(base, h, font);
+      i39.push({ page: base.name, size: `${base.w}x${h}`, font, ...(await restLook(pg)) });
+      await pg.close();
+    }
+  }
+  let i39pad = null;
+  {
+    const { pg } = await kbOnPhone({ w: 375, h: 647 }, 387, 40, "p12-20", "pad");
+    i39pad = await restLook(pg);
+    await pg.close();
+  }
+  log.i39 = { phone: i39, pad: i39pad };
+  const i39Em = (x) => Math.abs(x.em - (x.font === 14 ? 16 : 28.8)) <= 0.01;
+  const i39In = (x) => !!x.nl && x.scrollLeft === 0 && x.row.sw > x.row.cw && x.target.left >= x.row.left - 0.5 && x.target.right <= x.row.right + 0.5 && x.target.top >= x.row.top - 0.5 && x.target.bottom <= x.row.bottom + 0.5 && x.target.left >= 0 && x.target.right <= x.iw && x.target.bottom <= x.ih && x.hit;
+  checks.push([`24 I39: at every phone page (${PHONE_PAGES.map((p) => p.w).join(", ")} px) at text sizes 14 and 40 (the bar's em 16 and 28.8 px) the keyboard bar's actions are the iPhone's order — New line after Indent, every other button as on the iPad — and a 375 px pad-idiom page keeps the iPad's (New line after Underline)`, i39.length === PHONE_PAGES.length * 2 && i39.every((x) => x.mode === "outline" && i39Em(x) && same(x.actions, KB_ACTIONS_PHONE)) && !!i39pad && i39pad.mode === "outline" && same(i39pad.actions, KB_ACTIONS)]);
+  checks.push([`24 I39: …and New line is in view AT REST there — the row unscrolled (scrollLeft 0) though wider than its box, New line's whole 44 px target inside the row's box and the window, its centre hitting it (${i39.map((x) => `${x.size}@${x.font}: ${x.nl ? `${Math.round(x.target.right)}/${Math.round(x.row.right)}` : "none"}`).join(", ")})`, i39.length === PHONE_PAGES.length * 2 && i39.every((x) => x.mode === "outline" && i39Em(x) && i39In(x))]);
 
   // ---- 24b · 13.1 (C3): the TopBar fits the window (D13.2), Undo / Redo at every phone width (D13.3),
   qaSection('24b · 13.1 (C3): the TopBar fits the window (D13.2), Undo / Redo at ever');
@@ -17852,20 +17918,19 @@ const iphone = await (async () => {
       const id = a?.closest?.(".node-row[data-node-id]")?.dataset.nodeId ?? null;
       return { id, kind: id ? (mirror.get(id)?.kind ?? null) : null, text: id ? (mirror.get(id)?.text ?? null) : null, sel: a ? selectionOffsets(a) : null, n: window.__PF_QA_CALLS.length };
     });
-    // The bar's group row scrolls sideways on a phone (I30), so New line is brought to the row's
-    // middle first (as K2's hits do) and its centre asserted to hit it before the finger taps.
+    // New line is tapped where it sits at rest (I39: after Indent on the iPhone, in view with the
+    // row unscrolled): the row's scrollLeft asserted 0 and the point at its centre asserted to hit it
+    // before the finger taps — nothing is scrolled first.
     const tapped = await (async () => {
-      const bb = await pg.evaluate(async () => {
+      const bb = await pg.evaluate(() => {
         const b = document.querySelector('.kb-bar [data-kb-action="newline"]');
         if (!b) return null;
         const row = b.closest(".strip-row");
-        if (row) row.scrollLeft = b.offsetLeft + b.offsetWidth / 2 - row.clientWidth / 2;
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
         const r = b.getBoundingClientRect();
         const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-        return { x: r.left + r.width / 2, y: r.top + r.height / 2, hit: !!at && (at === b || b.contains(at)) };
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2, rest: !!row && row.scrollLeft === 0, hit: !!at && (at === b || b.contains(at)) };
       });
-      if (!bb || !bb.hit) return false;
+      if (!bb || !bb.rest || !bb.hit) return false;
       await pg.touchscreen.tap(bb.x, bb.y);
       return true;
     })();
@@ -17894,7 +17959,7 @@ const iphone = await (async () => {
     const store = x.calls.filter((c) => c.cmd !== "set_text" || c.node !== x.id);
     return x.calls.some((c) => c.cmd === "set_text" && c.node === x.id && c.text === want) && store.length === 0 && x.focus.row === x.id && x.focus.editor;
   };
-  checks.push([`24 I36: the keyboard bar's New line puts a line break at the caret — one set_text, the text with "\\n" at the caret, no new node, the editor still focused — on a bullet, a checkbox and a prompt (${i36.map((x) => `${x.label}: ${x.calls.map((c) => c.cmd).join("+") || "no call"}`).join(", ")}); the desktop page has no bar`, i36.length === 3 && i36.every(i36Ok) && i36[0].before.kind === "bulletPoint" && i36[1].before.kind === "checkbox" && i36[2].before.kind === "promptDraft" && !!i36desk && i36desk.editor && !i36desk.bar && !i36desk.newline]);
+  checks.push([`24 I36: the keyboard bar's New line, tapped where it sits at rest (the row unscrolled), puts a line break at the caret — one set_text, the text with "\\n" at the caret, no new node, the editor still focused — on a bullet, a checkbox and a prompt (${i36.map((x) => `${x.label}: ${x.calls.map((c) => c.cmd).join("+") || "no call"}`).join(", ")}); the desktop page has no bar`, i36.length === 3 && i36.every(i36Ok) && i36[0].before.kind === "bulletPoint" && i36[1].before.kind === "checkbox" && i36[2].before.kind === "promptDraft" && !!i36desk && i36desk.editor && !i36desk.bar && !i36desk.newline]);
 
   // ---- 24a · 13.1 (C5a): the focus pane as a LEFT DRAWER on the iPhone (design-p13 §4.1.6, D13.23–D13.28) ---
   qaSection('24a · 13.1 (C5a): the focus pane as a LEFT DRAWER on the iPhone (design-');
@@ -18936,6 +19001,11 @@ const gate5 = await (async () => {
     const l2f = await focusAt(pt, m0.mark);
     checks.push([`25 L2: a finger's tap on the head opens it — the hint (Portrait Orientation Lock off, fingers only, no relaunch) and design-p13 §9's nine 5a lines in order, numbered 1–9, with the row-buttons question ("+") after the ninth; each a checkbox, unticked`, l2.expanded === "true" && /Portrait Orientation Lock off/.test(l2.hint ?? "") && /fingers only/.test(l2.hint ?? "") && /relaunch/.test(l2.hint ?? "") && JSON.stringify(l2.items.map((i) => i.id)) === JSON.stringify(G5_IDS) && JSON.stringify(l2.items.map((i) => i.n)) === JSON.stringify(G5_NS) && l2.items.every((i) => i.role === "checkbox" && i.checked === "false" && !i.done && i.text.length > 20)]);
     checks.push(["25 L2: no line names a review, spec or question id (Ryan's words)", l2.items.length === N && l2.items.every((i) => !/\[R|\bR\d+\b|\bQ\d+|§|review|design-p|\b\d+\.\d+\b/.test(i.text))]);
+    // Item 3 as drawn (Ryan, 2026-11-30, "yes move it up"): New line is in view at rest on the phone
+    // (section 24's I39), so the line asks for it before any sideways scroll and never says to scroll
+    // first (gate5.test.ts pins the same on the source).
+    const l2write = l2.items.find((i) => i.id === "write")?.text ?? "";
+    checks.push(["25 L2: item 3 (Write) asks for New line before the toolbar's sideways scroll, and never tells him to scroll to reach it", l2write.includes("New line") && l2write.includes("sideways") && l2write.indexOf("New line") < l2write.indexOf("sideways") && !/until you scroll|right edge|scroll[^;]*, then[^;]*New line/.test(l2write)]);
     // (Had the finger's tap been dropped, open the list by script so the steps below still run; L2 fails.)
     if (l2.expanded !== "true") {
       await pt.evaluate(() => document.querySelector(".spk-g5-head")?.click());

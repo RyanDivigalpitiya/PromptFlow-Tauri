@@ -160,6 +160,11 @@ export const caps: Readonly<{
    * bar must not close it), the template sheet's actions row fitted to the width (`tplSheetScale`).
    * The phone only: the iPad keeps its popover and centred sheet. */
   fullScreenSheets: boolean;
+  /** The keyboard bar's New line sits in its FIRST group, after Indent (Ryan, 2026-11-30, "yes move
+   * it up": it was the 10th of 12 buttons, past the bar's right edge at rest on every phone), so it is
+   * in view without a scroll at every phone width at every text size (`barGroupsFor` in
+   * `lib/keyboardModel.ts` says why that slot). The phone only: the iPad keeps it after Underline. */
+  newlineBesideIndent: boolean;
   /** A focused field in Settings, the template sheet or the pairing card is brought back into its
    * scroller when the page changes size (Phase 13, D13.19, `useFieldFollow`): WebKit reveals a field
    * once, at a fresh focus, never again after the soft keyboard shortens the page. Mobile. */
@@ -252,6 +257,7 @@ export const caps: Readonly<{
   topbarFitsWindow: mobile,
   undoAtEveryWidth: idiom === "phone",
   fullScreenSheets: idiom === "phone",
+  newlineBesideIndent: idiom === "phone",
   fieldFollow: mobile,
   paneDrawer: mobile && idiom === "phone",
   menuPin: mobile,
