@@ -19272,10 +19272,11 @@ const gate5Checks = gate5.checks;
 qaSection('26. Live updates (Phase 14): Settings ▸ Sync ▸ Live updates');
 // The switch — the SPARC Design System's Toggle, On colour Blue — and its one dim line, on pages
 // of their own so the earlier sections' pages and literals stay as they were: the desktop at
-// 1100 × 1000 with Settings open on a Seeded store, and the iPad shell, joined, with touch. The
-// backend is the stub's: `sync_set_live` is recorded and, while a page holds it, answered only
-// when the test releases it, so "in flight" can be seen. design-p14 §6.3's L14.1–L14.13; the
-// Rust half (the command, the store key, the epoch) is `cargo test`'s.
+// 1100 × 1000 with Settings open on a Seeded store, the iPad shell, joined, with touch, and (since
+// the merge of Phase 13) the iPhone's full-screen Settings. The backend is the stub's:
+// `sync_set_live` is recorded and, while a page holds it, answered only when the test releases it,
+// so "in flight" can be seen. design-p14 §6.3's L14.1–L14.13, and L14.14 for the iPhone; the Rust
+// half (the command, the store key, the epoch) is `cargo test`'s.
 const live14 = await (async () => {
   const checks = [];
   const log = {};
@@ -19292,33 +19293,40 @@ const live14 = await (async () => {
   };
   const SW = '.sync-live [role="switch"]';
 
-  /** A page of this section's own: the desktop (1100 × 1000) or the iPad shell (1024 × 1366,
-   * `data-platform="mobile" data-idiom="pad"`, as `shellPage` stamps it), at `fontSize` (the
-   * panel's scale is fontSize / 14, clamped to 0.9–2.2), with Settings open. */
-  const open = async ({ mobile = false, fontSize = 14, hasTouch = false, config, status = STATUS }) => {
-    const p = await b.newPage({ viewport: mobile ? { width: 1024, height: 1366 } : { width: 1100, height: 1000 }, deviceScaleFactor: 2, colorScheme: "dark", hasTouch });
+  /** A page of this section's own: the desktop (1100 × 1000), the iPad shell (1024 × 1366,
+   * `data-platform="mobile" data-idiom="pad"`, as `shellPage` stamps it) or, given `phone` ({w, h}),
+   * an iPhone's page (`data-idiom="phone"`, `isMobile`, as section 24's `phonePage`), at `fontSize`
+   * (the panel's scale is fontSize / 14, clamped to 0.9–2.2), with Settings open. `conflicts` is a
+   * list of kept conflicts for the backend to hold (status and list alike). */
+  const open = async ({ mobile = false, phone = null, fontSize = 14, hasTouch = false, config, status = STATUS, conflicts = null }) => {
+    const viewport = phone ? { width: phone.w, height: phone.h } : mobile ? { width: 1024, height: 1366 } : { width: 1100, height: 1000 };
+    const p = await b.newPage({ viewport, deviceScaleFactor: 2, colorScheme: "dark", hasTouch, isMobile: !!phone });
     p.on("pageerror", (e) => errors.push(String(e)));
     p.on("console", (m) => {
       if (m.type() === "error") errors.push(m.text());
     });
-    if (mobile)
+    if (mobile || phone)
       await p.route(URL_ + "/", async (route) => {
         const res = await route.fetch();
-        const html = (await res.text()).replace('<html lang="en">', '<html lang="en" data-platform="mobile" data-idiom="pad">');
+        const html = (await res.text()).replace('<html lang="en">', `<html lang="en" data-platform="mobile" data-idiom="${phone ? "phone" : "pad"}">`);
         await route.fulfill({ response: res, body: html, headers: { ...res.headers(), "content-type": "text/html" } });
       });
     await p.addInitScript(tauriStub, SNAPSHOT);
     await p.addInitScript(
-      ([cfg, st, fs]) => {
+      ([cfg, st, fs, kept]) => {
         window.__PF_QA_SYNC_CONFIG = cfg;
-        window.__PF_QA_SYNC_STATUS = st;
+        window.__PF_QA_SYNC_STATUS = kept ? { ...st, conflicts: kept.length, conflictsRev: 1 } : st;
+        if (kept) {
+          window.__PF_QA_CONFLICTS = kept;
+          window.__PF_QA_CONFLICTS_REV = 1;
+        }
         localStorage.setItem("pf.win.main", JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: fs, drill: null, focusPaneExpanded: false, focusPaneLayout: "top", focusSidebarWidth: 260, focusTopHeight: "auto" }));
       },
-      [config, status, fontSize],
+      [config, status, fontSize, conflicts],
     );
     await p.goto(URL_, { waitUntil: "domcontentloaded" });
     await p.waitForSelector(".node-row", { timeout: 15000 });
-    if (!mobile) await p.addStyleTag({ content: "html,body{background:#101014 !important}" });
+    if (!mobile && !phone) await p.addStyleTag({ content: "html,body{background:#101014 !important}" });
     await p.click('button[title="Settings"]');
     await p.waitForSelector(".settings-panel .sync-mode, .settings-panel .sync-start", { timeout: 5000 });
     await p.waitForTimeout(250);
@@ -19814,6 +19822,93 @@ const live14 = await (async () => {
   checks.push(["L14.10 mobile, tightest scale: the top 10 px of the next target below (Leave sync) land on it, never the switch", tight.below.n > 20 && tight.below.bad === 0 && tight.below.swHit === 0]);
   checks.push(["L14.10 mobile, tightest scale: the switch's box sits 18 px or more from each (the row's 13 px margin)", tight.gapAbove >= 17.5 && tight.gapBelow >= 17.5]);
   await lmT.close();
+
+  // ---- The iPhone (L14.14, the merge of Phase 13): the row on its full-screen Settings -------
+  // Phase 13 made Settings a full-screen sheet on the phone, its head PINNED (the ✕ is the sheet's
+  // only close there) above rows that scroll beneath it; the Live updates row lives inside it. On
+  // the Air's measured page (420 × 810, docs/mobile/phase13/phone-pages.sim.json), joined, with
+  // fingers: the sheet fills the page, the row sits directly under "Sync with the hub", the
+  // switch's 44 px target (`.touch-hit`'s rules by selector, on every mobile idiom) lands on it at
+  // each edge and its centre, and a finger's tap sends one sync_set_live. Then on the SE's page
+  // (375 × 647) with kept conflicts below the row, so the sheet scrolls far enough, scrolled until
+  // the switch's top meets the head's bottom — its invisible target then reaches up into the head
+  // (asserted, else NOT STAGED): every point of the head's box over the target's width is the
+  // head's, never the switch (the head's z-index 1 over the switch's `position: relative`), the ✕
+  // is still hit, and below the head the switch still takes a tap at its centre and its bottom
+  // edge. The head's 4 px gap below it is a box-shadow — it paints and takes no tap, for every row
+  // of the sheet alike (Phase 13's design) — so it is not sampled; nor is the panel's right 16 px,
+  // where WebKit's overlay scrollbar takes points for a moment after a scroll.
+  const PHONE_AIR = { w: 420, h: 810 };
+  const PHONE_SE = { w: 375, h: 647 };
+  const lph = await open({ phone: PHONE_AIR, hasTouch: true, config: JOINED_MOBILE });
+  const pSheet = await lph.evaluate(() => {
+    const p = document.querySelector(".settings-panel");
+    const r = p.getBoundingClientRect();
+    const r2 = (v) => Math.round(v * 100) / 100;
+    return { idiom: document.documentElement.dataset.idiom ?? null, panel: [r.left, r.top, r.width, r.height].map(r2), head: getComputedStyle(p.querySelector(".settings-head")).position };
+  });
+  const pLook = await look(lph);
+  const pHit = await hitOf(lph);
+  await shot("live-phone-joined", lph.locator(".settings-panel"));
+  await lph.evaluate(() => (window.__PF_QA_LIVE_HOLD = true));
+  const pm = await mark(lph);
+  const pAt = await lph.evaluate((sel) => {
+    const r = document.querySelector(sel).getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  }, SW);
+  await lph.touchscreen.tap(pAt.x, pAt.y);
+  await lph.waitForTimeout(150);
+  const pTap = { calls: await callsSince(lph, pm), held: (await look(lph)).disabled };
+  pTap.released = await release(lph);
+  pTap.after = (await look(lph)).checked;
+  await lph.evaluate(() => (window.__PF_QA_LIVE_HOLD = false));
+  await lph.close();
+  log.phone = { pSheet, pLook, pHit, pTap };
+  checks.push(["L14.14 phone (Phase 13's full-screen Settings): the sheet fills the Air's page, its head pinned, and holds one Live updates row directly under 'Sync with the hub' — one switch, ON, the line in mobile's words", pSheet.idiom === "phone" && JSON.stringify(pSheet.panel) === JSON.stringify([0, 0, PHONE_AIR.w, PHONE_AIR.h]) && pSheet.head === "sticky" && pLook.rows === 1 && pLook.underSync && pLook.exact === 1 && pLook.switches === 1 && pLook.checked === "true" && pLook.line === LINE.onMobile]);
+  checks.push(["L14.14 phone: elementFromPoint at each edge of the switch's 44 px target lands on the switch, its centre on the switch itself, its visible box 36 × 20 — the phone's targets include the switch", pHit.edges.every(Boolean) && pHit.centre && near(pHit.box[0], 36) && near(pHit.box[1], 20)]);
+  checks.push(["L14.14 phone: a finger's tap on the switch sends exactly one sync_set_live {on: false}, the switch held still while it is in flight", one(pTap.calls, false) && pTap.held === true && pTap.released && pTap.after === "false"]);
+
+  const KEPT = Array.from({ length: 8 }, (_, i) => ({ id: 140 + i, record: "node", recordId: "n" + ((i % 5) + 1), cause: "replaced", lostText: `a line someone else replaced, kept here ${i}`, lostNote: "", lostAt: 1, wonText: `theirs ${i}`, wonAt: 2, capturedAt: 1700000000000 - i * 60000 }));
+  const lu = await open({ phone: PHONE_SE, hasTouch: true, config: JOINED_MOBILE, conflicts: KEPT });
+  const under = await lu.evaluate((sel) => {
+    const p = document.querySelector(".settings-panel");
+    const h = p.querySelector(".settings-head");
+    const x = h.querySelector(".bar-btn");
+    const sw = p.querySelector(sel);
+    p.scrollTop += sw.getBoundingClientRect().top - h.getBoundingClientRect().bottom;
+    const pr = p.getBoundingClientRect();
+    const hr = h.getBoundingClientRect();
+    const sr = sw.getBoundingClientRect();
+    const xr = x.getBoundingClientRect();
+    const reach = Math.max(0, (44 - sr.height) / 2);
+    const isSw = (e) => !!e && (e === sw || sw.contains(e));
+    let n = 0;
+    let swHit = 0;
+    for (let y = Math.ceil(hr.top + 0.5); y <= Math.floor(hr.bottom - 0.5); y += 1)
+      for (let px = sr.left - reach + 0.5; px <= Math.min(sr.right + reach - 0.5, pr.right - 16); px += 2) {
+        n++;
+        if (isSw(document.elementFromPoint(px, y))) swHit++;
+      }
+    const xAt = document.elementFromPoint(xr.left + xr.width / 2, xr.top + xr.height / 2);
+    const cx = sr.left + sr.width / 2;
+    const cy = sr.top + sr.height / 2;
+    const r2 = (v) => Math.round(v * 100) / 100;
+    return {
+      scrollTop: p.scrollTop,
+      head: [hr.top, hr.bottom].map(r2),
+      sw: [sr.top, sr.bottom].map(r2),
+      reach: r2(reach),
+      staged: p.scrollTop > 0 && sr.top >= hr.bottom - 1 && sr.top <= hr.bottom + 2 && sr.top - reach < hr.bottom - 4,
+      n,
+      swHit,
+      xHit: !!xAt && (xAt === x || x.contains(xAt)),
+      centre: isSw(document.elementFromPoint(cx, cy)),
+      bottom: isSw(document.elementFromPoint(cx, cy + 21)),
+    };
+  }, SW);
+  await lu.close();
+  log.phoneUnder = under;
+  checks.push([`L14.14 phone, scrolled under the pinned head (the SE's page, kept conflicts below${under.staged ? "" : ", NOT STAGED"}): no point of the head's box over the switch's 44 px target lands on the switch (${under.swHit} of ${under.n}), the ✕ is still hit, and below the head the switch still takes a tap at its centre and its bottom edge`, under.staged && under.n > 100 && under.swHit === 0 && under.xHit && under.centre && under.bottom]);
 
   return { checks, log };
 })();
