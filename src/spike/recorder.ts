@@ -797,7 +797,7 @@ export function setWindowFacts(f: typeof windowFacts) {
  * status bar, the scene's configuration and the first responder's accessory view. Numbers, flags
  * and UIKit's own identifiers; never text. */
 export const SAFE_KEYS = [
-  "from", "iw", "ih", "top", "left", "bottom", "right", "orient", "mask", "delegate", "sceneOrient", "frame", "statusbar", "style", "scene", "accessory",
+  "from", "iw", "ih", "top", "left", "bottom", "right", "orient", "mask", "delegate", "sceneOrient", "delegateClass", "sceneDelegateClass", "frame", "statusbar", "style", "scene", "accessory",
 ] as const;
 
 /** A `safe` record: exactly `SAFE_KEYS`, from one `spike_safe` answer. */

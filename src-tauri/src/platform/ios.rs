@@ -779,6 +779,16 @@ fn safe_report(wk: *mut std::ffi::c_void) -> Result<serde_json::Value, String> {
     // iOS 27's scene-delegate twin (absent from the 26.5 SDK): only asked, never called.
     let scene_twin = std::ffi::CString::new(concat!("windowScene:", "supportedInterfaceOrientations", "ForWindow:")).map_err(|e| e.to_string())?;
     let scene_orient = scene.as_ref().and_then(|s| s.delegate()).is_some_and(|d| d.respondsToSelector(Sel::register(&scene_twin)));
+    // Whose delegates those two probes asked (the final review): a probe that asked no delegate, or
+    // not tao's, would read `delegate=none` and `scene-orient=no` vacuously, so the phone check's
+    // `safe` group requires these to name tao's classes (`AppDelegate`, `TaoSceneDelegate`) before it
+    // judges either clause.
+    fn class_of(o: &objc2::runtime::AnyObject) -> String {
+        o.class().name().to_string_lossy().into_owned()
+    }
+    // SAFETY: as above, the app's own delegate.
+    let delegate_class = unsafe { app.delegate() }.map(|d| class_of(AsRef::<objc2::runtime::AnyObject>::as_ref(&*d)));
+    let scene_delegate_class = scene.as_ref().and_then(|s| s.delegate()).map(|d| class_of(AsRef::<objc2::runtime::AnyObject>::as_ref(&*d)));
     let eff = delegate_mask.unwrap_or(app_mask) & vc_mask.unwrap_or(u64::MAX);
     let bar = scene.as_ref().and_then(|s| s.statusBarManager());
     let statusbar = bar.as_ref().and_then(|b| if b.isStatusBarHidden() { None } else { Some(b.statusBarFrame().size.height) });
@@ -811,6 +821,8 @@ fn safe_report(wk: *mut std::ffi::c_void) -> Result<serde_json::Value, String> {
         "mask": { "app": app_mask, "vc": vc_mask, "eff": eff },
         "delegate": delegate_mask,
         "sceneOrient": scene_orient,
+        "delegateClass": delegate_class,
+        "sceneDelegateClass": scene_delegate_class,
         "frame": [frame.size.width, frame.size.height],
         "statusbar": statusbar,
         "style": style,

@@ -987,7 +987,7 @@ g_safe() {
     '{device: $dev, runtime: $rt, orientation: "portrait", frame: {w: $s[0].frame[0], h: $s[0].frame[1]}, safe: {top: $s[0].top, left: $s[0].left, bottom: $s[0].bottom, right: $s[0].right}, inner: $d[0].phone.inner, vw100: $d[0].phone.vw100, vh100: $d[0].phone.vh100}' >"$BASE/page.$dev_key.json"
   cp "$BASE/page.$dev_key.json" "$EV/page.$dev_key.json"
   record "P13-2 ($dev_name): $(jq -c . "$BASE/page.$dev_key.json")"
-  record "P13-10 (runtime): mask $(jq -c .mask "$BASE/safe.json"), delegate=$(saj '.delegate // "none"'), scene-orient=$(saj .sceneOrient), vc $(saj .mask.vc)"
+  record "P13-10 (runtime): mask $(jq -c .mask "$BASE/safe.json"), delegate=$(saj '.delegate // "none"') (asked of $(saj '.delegateClass // "none"')), scene-orient=$(saj .sceneOrient) (asked of $(saj '.sceneDelegateClass // "none"')), vc $(saj .mask.vc)"
   record "P13-7: the status bar $(saj 'if .statusbar == null then "hidden" else "shown, \(.statusbar) pt" end'), style $(saj .style)"
   chrome=$(python3 "$H" chrome-lines "$LOG" | jq -c 'last // empty')
   record "P13-3: the window-controls inset ${chrome:-no [pf-shell] chrome line}"
@@ -1010,8 +1010,22 @@ g_safe() {
   check "the status bar is shown" "[ \"\$(saj '.statusbar != null')\" = true ]"
   check "orient=portrait ($(saj .orient)) and inner.h > inner.w" "[ \"\$(saj .orient)\" = portrait ] && [ \"\$(dj '.phone.inner.h > .phone.inner.w')\" = true ]"
   check "mask app:2 — the plist's mask as UIKit loaded it, Portrait alone (app:$(saj .mask.app))" "[ \"\$(saj .mask.app)\" = 2 ]"
-  check "delegate=none — the app delegate does not replace that answer ($(saj '.delegate // "none"'))" "[ \"\$(saj '.delegate // \"none\"')\" = none ]"
-  check "scene-orient=no — no scene-delegate per-window twin ($(saj .sceneOrient))" "[ \"\$(saj .sceneOrient)\" = false ]"
+  # Whose delegates the two probes asked (the final review): a probe that reached no delegate, or not
+  # tao's, would read delegate=none and scene-orient=no vacuously — so each clause is judged only once
+  # its probe is seen to have asked tao's own class (else that clause is not reached; the class
+  # clause's FAIL already fails the group).
+  check "the app delegate the orientation probe asked is tao's AppDelegate ($(saj '.delegateClass // "none"'))" "[ \"\$(saj '.delegateClass // \"none\"')\" = AppDelegate ]"
+  if [ "$CK" = 1 ]; then
+    check "delegate=none — the app delegate does not replace that answer ($(saj '.delegate // "none"'))" "[ \"\$(saj '.delegate // \"none\"')\" = none ]"
+  else
+    not_reached "delegate= (the probe did not ask tao's app delegate)"
+  fi
+  check "the scene delegate the twin probe asked is tao's TaoSceneDelegate ($(saj '.sceneDelegateClass // "none"'))" "[ \"\$(saj '.sceneDelegateClass // \"none\"')\" = TaoSceneDelegate ]"
+  if [ "$CK" = 1 ]; then
+    check "scene-orient=no — no scene-delegate per-window twin ($(saj .sceneOrient))" "[ \"\$(saj .sceneOrient)\" = false ]"
+  else
+    not_reached "scene-orient= (the probe did not ask tao's scene delegate)"
+  fi
   check "eff:2 — the effective mask Portrait alone (eff:$(saj .mask.eff))" "[ \"\$(saj .mask.eff)\" = 2 ]"
   record "vc:$(saj '.mask.vc // "none"') (tao's controller; 26 expected) and the insets top $(saj .top), left $(saj .left), bottom $(saj .bottom), right $(saj .right)"
 }

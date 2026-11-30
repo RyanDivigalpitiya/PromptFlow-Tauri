@@ -184,6 +184,8 @@ describe("Phase 12's records (the soft keyboard check)", () => {
       mask: { app: 26, vc: 26, eff: 26 },
       delegate: null,
       sceneOrient: false,
+      delegateClass: "AppDelegate",
+      sceneDelegateClass: "TaoSceneDelegate",
       frame: [420, 912],
       statusbar: 54,
       style: 0,
@@ -194,7 +196,7 @@ describe("Phase 12's records (the soft keyboard check)", () => {
     };
     const r = safeRecord(native, "cmd", 420, 810);
     expect(Object.keys(r)).toEqual([...SAFE_KEYS]);
-    expect(r).toMatchObject({ from: "cmd", iw: 420, ih: 810, top: 68, orient: "portrait", mask: { app: 26 }, delegate: null });
+    expect(r).toMatchObject({ from: "cmd", iw: 420, ih: 810, top: 68, orient: "portrait", mask: { app: 26 }, delegate: null, delegateClass: "AppDelegate", sceneDelegateClass: "TaoSceneDelegate" });
     expect(JSON.stringify(r)).not.toContain("private words");
     const settle = safeRecord({}, "settle", 375, 647);
     expect(Object.keys(settle)).toEqual([...SAFE_KEYS]);
