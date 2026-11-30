@@ -3641,6 +3641,42 @@ async fn w21d_a_clock_step_is_clamped_and_counted() {
     assert_eq!(d.all.buckets, vec![[1, 1]], "observed as 0");
 }
 
+/// §4.3.2: a delivery counts only rows filed under NEITHER the puller NOR `"server"` — so the
+/// `"server"` rows a device's OWN push caused (w4's cascade tombstone for a child it never saw)
+/// are not its delivery, though the cascade woke it a moment before (D14.5) and it pulls them at
+/// once. Counted, they would be a ~0 ms batch in `delivery` AND in `delivery.woken` (the wake
+/// was just noted), flattering gate 6's "after a wake" reading.
+#[tokio::test(start_paused = true)]
+async fn w21e_server_rows_its_own_push_caused_are_not_its_delivery() {
+    let hub = Hub::new().await;
+    let mut a = Device::new("mac");
+    let mut b = Device::new("ipad");
+    let p = a.create("parent");
+    a.sync(&hub).await;
+    b.sync(&hub).await;
+    a.create_child("a child the iPad never saw", p, 3_000);
+    a.sync(&hub).await;
+    b.cursor = hub.latest_seq().await;
+    let cursor = b.cursor;
+    let held = hub.spawn_wait(cursor, "ipad", Some(50));
+    hub.until_held("ipad").await;
+    b.delete_subtree(p, 4_000);
+    b.push(&hub).await;
+    assert_eq!(answered(held, 60).await.json["changed"], true, "the cascade woke it (w4)");
+    assert_eq!(hub.live().woken, 1);
+    let filers: Vec<String> = hub
+        .with_conn(|c| {
+            let mut st = c.prepare("SELECT device_id FROM oplog WHERE seq > ?1 ORDER BY seq").unwrap();
+            st.query_map([cursor], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+        })
+        .await;
+    assert_eq!(filers, ["ipad", "server"], "the iPad's delete, then the hub's cascade");
+    b.pull(&hub).await;
+    assert_eq!(b.cursor, hub.latest_seq().await, "the pull handed both rows over");
+    let d = hub.metrics.delivery.read();
+    assert_eq!((d.all.count, d.woken.count), (0, 0), "its own push's cascade counted as a delivery: {d:?}");
+}
+
 /// `delivery.woken_*` is the deliveries a wake caused: a pull made within 10 s of a wait
 /// answered `changed` to that device. The same device's pull 11 s after the wake counts in
 /// `batches` only.
@@ -3665,6 +3701,26 @@ async fn w22_a_pull_after_a_wake_counts_as_woken() {
     assert_eq!(b.text(x), "found by a poll");
     let d = hub.metrics.delivery.read();
     assert_eq!((d.all.count, d.woken.count), (2, 1), "11 s after the wake: no wake's delivery: {d:?}");
+}
+
+/// §4.1.4: a wait answered AT ARRIVAL (`immediate`: a foreign row already past the cursor —
+/// a commit that landed between a cycle's end and the re-arm, common while editing) is a wake
+/// too: it notes the device as woken, so the pull it causes counts in `delivery.woken`.
+#[tokio::test(start_paused = true)]
+async fn w22b_a_pull_after_an_immediate_answer_counts_as_woken() {
+    let hub = Hub::new().await;
+    let (mut a, mut b, x) = caught_up(&hub).await;
+    a.edit_text(x, "already past the iPad's cursor", 10_000);
+    a.sync(&hub).await;
+    let r = hub.raw_wait(b.cursor, "ipad", Some(50)).await;
+    assert_eq!(r.json["changed"], true, "{}", r.json);
+    let c = hub.live();
+    assert_eq!((c.immediate, c.woken), (1, 0), "answered at arrival, not woken by a commit");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    b.pull(&hub).await;
+    assert_eq!(b.text(x), "already past the iPad's cursor");
+    let d = hub.metrics.delivery.read();
+    assert_eq!((d.all.count, d.woken.count), (1, 1), "the pull an immediate answer caused is a wake's delivery: {d:?}");
 }
 
 /// `live.wake_*` is the hub's own share of a wake: from the push's COMMIT to the woken hold's
