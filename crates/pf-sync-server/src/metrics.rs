@@ -216,7 +216,11 @@ pub struct LiveStats {
     /// Answered `changed` at arrival: something was already past the cursor, or the cursor
     /// cannot be served.
     immediate: AtomicU64,
-    /// Answered quiet at the hold's deadline.
+    /// Answered quiet at the hold's deadline — and, beyond the five outcomes, a hold whose
+    /// oplog read FAILED (answered 500, so also in `requests.errors_5xx`), counted here so it is
+    /// never `abandoned` (its client did not go away). So `/stats`' `timed_out`, and the
+    /// `quiet` that `sync-status.sh` and `sync-measure.sh summary` print for it, include failed
+    /// reads: read `errors_5xx` beside it.
     timed_out: AtomicU64,
     /// Answered quiet because a newer wait from the same device entered.
     superseded: AtomicU64,

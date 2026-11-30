@@ -26,7 +26,7 @@ Live updates bring an edit made on one device to the others within a second or t
 - **The switch (D14.13).** Settings ▸ Sync ▸ Live updates, per device, on by default (Q14-1). It is stored as the store's `liveUpdates` setting, outside `sync.*`, so a Join and a Leave keep it. It follows the SPARC Design System's Toggle. One dim line under it says what this device does: "On — …", "This hub doesn't offer live updates yet — …", "Live updates paused — retrying. …" or "Off — …".
 - **The status surface.** It follows contract v1 as amended on 2026-11-30, and `stats_version` stays 1. The additions:
   - `requests.live_connections`: the holds open now.
-  - `live`: waits by outcome, held now and at peak, and the wake's own latency.
+  - `live`: waits by outcome, held now and at peak, and the wake's own latency. A wait whose oplog read fails answers 500 and is counted under `timed_out` (so `sync-status.sh` prints it as `quiet`), never as `abandoned`: read `requests.errors_5xx` beside it.
   - `delivery`: from a push's commit to the pull that hands it to an online device, for all batches and for those after a wake.
   - `process`: the hub's own CPU and memory.
   - On each device: `waiting`, `req_pulls`, `req_pushes` and `req_waits`.

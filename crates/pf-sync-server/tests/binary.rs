@@ -466,10 +466,14 @@ fn sigkill_mid_hold_leaves_nothing_listening() {
     }
 }
 
-/// D14.8 / platform m1: a wait that ARRIVES after SIGINT — its request still being read on a
-/// keep-alive connection, which hyper's graceful shutdown still serves — sees the closing flag
-/// `close()` STORED (a `send` with no hold subscribed stores nothing) and answers 503 at once,
-/// so the process still exits within 2 s.
+/// D14.8: a graceful shutdown with a wait's request HALF-READ on a keep-alive connection when
+/// SIGINT lands still exits within 2 s — the real process's exit, and only that. On this hyper
+/// the late request is never served (graceful shutdown closes a connection whose next request
+/// head is still being read), so this test cannot see platform m1: `close()` written as
+/// `send(true)` passes it, and nothing is asserted about the answer (it is printed). m1 — a
+/// wait arriving after `close()` sees the closing flag STORED (a `send` with no hold subscribed
+/// stores nothing) and answers 503 at once — is held by scenario w26 and
+/// `live::a_close_before_the_hold_subscribes_answers_at_once`, which fail under that mutation.
 #[test]
 fn a_new_wait_on_a_keep_alive_connection_after_sigint_exits_within_two_seconds() {
     let (mut hub, _status) = live_hub("waitlate");

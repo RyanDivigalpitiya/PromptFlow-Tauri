@@ -426,7 +426,8 @@ pub async fn hold(live: &Live, hub: &Mutex<Hub>, since: i64, device: &str, wait:
             Held::Closing
         }
         // Not an outcome of the five: the read failed. Recorded as timed out, so the hold is
-        // never counted abandoned (its client did not go away).
+        // never counted abandoned (its client did not go away); the 500 is also in
+        // `requests.errors_5xx`, which is how a reader tells a failed read from a quiet hold.
         Ended::Failed(e) => {
             guard.done(HoldOutcome::TimedOut);
             Held::Failed(e)
