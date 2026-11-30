@@ -23,11 +23,14 @@
 #
 # `agent install` writes ~/Library/LaunchAgents/com.ryandiv.promptflow-measure.plist — a USER
 # agent running this script's `sample --once --stats URL --out FILE` every 300 s (StartInterval;
-# RunAtLoad; launchd runs a missed interval once at wake), so a reboot, a logout or a closed
-# terminal does not end the week's record — and loads it with `launchctl bootstrap gui/<uid>`
-# (booting out an older copy first). It refuses, with exit 2 and before writing anything, an
-# --out outside $HOME and a copy of this script outside $HOME: the week's file, and the script
-# the agent runs, must outlive a reboot, which empties /tmp, $TMPDIR and every scratchpad.
+# RunAtLoad), so a reboot, a logout or a closed terminal does not end the week's record — and
+# loads it with `launchctl bootstrap gui/<uid>` (booting out an older copy first). launchd MISSES
+# every interval that falls while the Mac sleeps (launchd.plist(5), StartInterval), so a sleeping
+# night is a gap in the file: keep the sampling Mac awake across midnight (on AC with the lid
+# open), or that night's requests are given to no day (`summary`'s Days rule). It refuses, with
+# exit 2 and before writing anything, an --out outside $HOME and a copy of this script outside
+# $HOME: the week's file, and the script the agent runs, must outlive a reboot, which empties
+# /tmp, $TMPDIR and every scratchpad.
 # `agent remove` boots the agent out and deletes the plist; the samples file is kept. Both run
 # PF_MEASURE_LAUNCHCTL instead of `launchctl` when it is set (the tests' fake — never the real
 # one). Ryan says yes to the agent on deploy day and removes it at the week's end (§4.5).
@@ -42,12 +45,21 @@
 #     new segment. Deltas are taken only between CONSECUTIVE ANSWERED samples of ONE segment
 #     (an unanswered line between them is skipped: the counters are cumulative, so the totals
 #     stay exact). A counter that went DOWN inside a segment is printed as an `error` line and
-#     that interval gives no figure — never a negative one.
+#     that interval gives no figure — never a negative one. The first answered sample after a
+#     restart SEEN in the file (its `since` between that sample and the one before it) is a
+#     delta from zero at `since` — every counter, each device's req_* and the process's CPU
+#     started there — so the minutes between a restart and the next sample are not lost; CPU
+#     there includes the hub's startup. The file's first segment is never taken from zero (the
+#     hub may have run for days before sampling began), nor is a `since` outside that interval.
 #   - Days. The interval between two consecutive answered samples belongs WHOLLY to the local
 #     day of its MIDPOINT (so an interval across midnight goes to the side holding more of it;
 #     a midpoint at exactly midnight to the new day). The sampling interval is the median
 #     spacing of ALL the file's lines; an interval longer than twice it is a GAP — its deltas
-#     count like any other, but its hours print as `gap`, not as coverage.
+#     count like any other, but its hours print as `gap`, not as coverage. EXCEPT a device's
+#     requests in a gap whose two ends fall on DIFFERENT local days (the sampling Mac asleep
+#     overnight): no day can be given them — an evening's live use would land on the next,
+#     switched-off day — so they print on their own `gap FROM → TO` line under the segments,
+#     and every day the gap touches reads `mixed` for each device whose counters moved in it.
 #   - Figures per day: samples (by their own time); coverage and gap hours; the hub's CPU % =
 #     Σ Δ(cpu_user_ms + cpu_system_ms) ÷ Σ Δwall over the day's intervals; resident and
 #     footprint median and max, open files max and `held_peak` max (since the hub's start) over
@@ -57,15 +69,17 @@
 #     and every bucket ceiling above 120 000 ms read as the ONE overflow bucket (the hub reports
 #     it at the slowest observation so far, which moves between samples), printed `>120000 ms`;
 #     and per device (by `id`, its label with control characters escaped) its pulls, pushes and
-#     waits, the device-day labelled `live` when its waits grew, `idle` when it made no request
-#     at all, and `off` otherwise — so switch-off and switch-on days are told apart from the
-#     hub's own counts, with nothing for Ryan to log.
+#     waits, the device-day labelled `mixed` when a cross-midnight gap holds some of its
+#     requests, else `live` when its waits grew, `idle` when it made no request at all, and
+#     `off` otherwise — so switch-off and switch-on days are told apart from the hub's own
+#     counts, with nothing for Ryan to log.
 #   - Shapes. A hub before 0.3.0 serves no `live`, `delivery`, `process` or `req_*`: those
 #     figures print `-`, never a crash.
 #   - --baseline-until DATE: a closing table of the days up to and including DATE against the
 #     days after it — the hub's CPU %, memory, delivery p50 / p99 (all and after a wake), and per
 #     device its pulls / pushes / waits a day — and, per device over every day, its `off` days
-#     against its `live` days. Per-device means are over the days the device was not idle.
+#     against its `live` days, and how many were `mixed`. Per-device means are over the device's
+#     `off` and `live` days only, never an idle or a mixed one.
 # Exit 0 with a summary, 1 when FILE holds no sample at all, 2 refused or usage.
 set -euo pipefail
 
@@ -381,8 +395,11 @@ class Day:
         self.deliv_woken = {}
         self.rss, self.foot, self.fds, self.held_peak = [], [], [], []
         self.dev = {}
+        self.mixed = set()  # devices whose requests a cross-midnight gap holds: no label is known
 
     def mode(self, did):
+        if did in self.mixed:
+            return "mixed"
         d = self.dev.get(did)
         if d is None:
             return "-"
@@ -391,6 +408,29 @@ class Day:
         if d["req_pulls"] + d["req_pushes"] == 0:
             return "idle"
         return "off"
+
+
+def zero_like(sb):
+    """A sample of zeros shaped like `sb`: the counters of a hub that has just started at
+    `requests.since` (every counter, each device's req_* and the process's CPU start at 0)."""
+    z = {"requests": dict(dict.fromkeys(REQ, 0), since=sb["requests"]["since"]), "devices": []}
+    if isinstance(sb.get("process"), dict):
+        z["process"] = {"cpu_user_ms": 0, "cpu_system_ms": 0}
+    if isinstance(sb.get("live"), dict):
+        z["live"] = dict(dict.fromkeys(LIVE, 0), wake_buckets=[])
+    if isinstance(sb.get("delivery"), dict):
+        z["delivery"] = dict(dict.fromkeys(DELIV, 0), buckets=[], woken_buckets=[])
+    return z
+
+
+def days_touched(t0, t1):
+    """Every local day from t0's to t1's, both included."""
+    out, t = set(), t0
+    while t < t1:
+        out.add(day_of(t))
+        t += 3600
+    out.add(day_of(t1))
+    return out
 
 
 def main(path, baseline):
@@ -470,6 +510,7 @@ def main(path, baseline):
         segments[-1]["last"] = s["t"]
 
     errors = []
+    held = []  # the cross-midnight gaps whose per-device requests no day is given
     for a, b in zip(oks, oks[1:]):
         dt = b["t"] - a["t"]
         if dt <= 0:
@@ -481,8 +522,27 @@ def main(path, baseline):
         else:
             d.cover += dt
         sa, sb = a["o"]["stats"], b["o"]["stats"]
+        start = a["t"]
         if sa["requests"]["since"] != sb["requests"]["since"]:
-            continue  # a restart: every counter reset, so no delta across it
+            # A restart seen inside the file: every counter of the new hub started at 0 at its
+            # `since`, so b's own counters ARE the delta from then — the "head" interval
+            # [since, b]. Not when `since` cannot be read, or falls outside [a, b] (a restart the
+            # file did not see, or clocks that disagree): then nothing, as before. Its wall is
+            # not added to coverage or gap again ([a, b] already was).
+            try:
+                ts = calendar.timegm(time.strptime(sb["requests"]["since"], "%Y-%m-%dT%H:%M:%SZ"))
+            except (ValueError, TypeError, OverflowError):
+                continue
+            if not (a["t"] <= ts <= b["t"]):
+                continue
+            sa, start = zero_like(sb), ts
+            dt = b["t"] - ts
+            d = day(day_of(ts + dt / 2.0))
+        # A GAP whose ends fall on different local days: the hub's own figures still go to its
+        # midpoint's day, but a device's requests in it cannot be given to either day — the
+        # evening's live use and the morning's switched-off use would land on one — so they are
+        # held apart and the days it touches read `mixed` for each device that moved in it.
+        cross = spacing is not None and dt > 2 * spacing and day_of(start) != day_of(b["t"])
         downs, delta = [], {}
 
         def diff(name, va, vb):
@@ -543,7 +603,7 @@ def main(path, baseline):
             d.has_req = True
             for k in REQ:
                 d.req[k] += req[k]
-        if cpu_d is not None:
+        if cpu_d is not None and dt > 0:
             d.cpu_ms += cpu_d
             d.cpu_wall += dt
         if live is not None and None not in live.values():
@@ -557,10 +617,19 @@ def main(path, baseline):
                 d.dl[k] += deliv[k]
             add_buckets(d.deliv, dbk or {})
             add_buckets(d.deliv_woken, dwk or {})
+        moved = {did: r for did, r in devs.items() if cross and any(r[k] for k in DEVREQ)}
+        if moved:
+            held.append((start, b["t"], moved))
         for did, r in devs.items():
+            if did in moved:
+                continue
             acc = d.dev.setdefault(did, dict.fromkeys(DEVREQ, 0))
             for k in DEVREQ:
                 acc[k] += r[k]
+    for t0, t1, moved in held:
+        for date in days_touched(t0, t1):
+            if date in days:
+                days[date].mixed.update(moved)
 
     def who(did):
         return "%s [%s]" % (esc(labels.get(did)), esc(did[:8]))
@@ -576,6 +645,12 @@ def main(path, baseline):
     for i, g in enumerate(segments, 1):
         print("segment        %d: hub %s up since %s · %d answered samples, %s → %s" % (
             i, esc(str(g["version"])) if g["version"] is not None else "?", since_local(g["since"]), g["n"], hm(g["first"]), hm(g["last"])))
+    for t0, t1, moved in held:
+        print("gap            %s → %s (%s): these requests are given to no day, and the days it touches read `mixed`" % (hm(t0), hm(t1), hours(t1 - t0)))
+        for did in order:
+            if did in moved:
+                r = moved[did]
+                print("  device       %s: %d pulls, %d pushes, %d waits" % (who(did), r["req_pulls"], r["req_pushes"], r["req_waits"]))
     for e in errors:
         print("error          %s" % e)
 
@@ -611,6 +686,8 @@ def main(path, baseline):
             print("  delivery     -")
         for did in order:
             r = d.dev.get(did)
+            if r is None and did in d.mixed:
+                r = dict.fromkeys(DEVREQ, 0)
             if r is None:
                 print("  device       %s -" % who(did))
             else:
@@ -657,12 +734,15 @@ def main(path, baseline):
                 parts.append("%s %s (%s)" % (name, txt, plural(n)))
             print("  device       %s %s" % (who(did), " · ".join(parts)))
         print()
-        print("off and live   per device, every day (idle days left out)")
+        print("off and live   per device, every day (idle and mixed days left out)")
         for did in order:
             parts = []
             for mode in ("off", "live"):
                 txt, n = per_day(did, sorted(days), (mode,))
                 parts.append("%s %s: %s" % (mode, plural(n), txt))
+            n_mixed = sum(1 for x in days if days[x].mode(did) == "mixed")
+            if n_mixed:
+                parts.append("mixed %s" % plural(n_mixed))
             print("  device       %s %s" % (who(did), " · ".join(parts)))
     return 0
 

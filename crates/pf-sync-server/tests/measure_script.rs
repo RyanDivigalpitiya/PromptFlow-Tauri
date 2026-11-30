@@ -283,17 +283,22 @@ fn b_percentiles_come_from_the_days_bucket_deltas() {
 }
 
 /// (c) A restart mid-day: `requests.since` changes and every counter resets — two segments, no
-/// delta across the restart, no negative figure, the day's totals the two segments' sum.
+/// delta ACROSS the restart, no negative figure; the new hub's first sample counts from zero at
+/// its `since` (the restart's head, review fix tests-measure 4); the day's totals the sum.
 #[test]
 fn c_a_restart_starts_a_segment_and_the_day_sums_its_segments() {
     // By hand, 2026-12-03, a sample every 6 min (360 s):
-    //   10:00 since 08:00  count 100 pulls 60 pushes 20 cpu 1 000
+    //   10:00 since 08:00  count 100 pulls 60 pushes 20 cpu 1 000   (the file's first: never
+    //                                                                 counted from zero)
     //   10:06 since 08:00  count 160 pulls 96 pushes 32 cpu 1 360   → Δ 60 / 36 / 12, cpu 360
-    //   10:12 since 10:10  count  10 pulls  6 pushes  2 cpu    50   (restarted: no delta)
+    //   10:12 since 10:10  count  10 pulls  6 pushes  2 cpu    50   → the head, from zero at
+    //                                                    10:10: Δ 10 / 6 / 2, cpu 50 over 120 s
     //   10:18 since 10:10  count  50 pulls 30 pushes 10 cpu   410   → Δ 40 / 24 / 8, cpu 360
-    // Day: 100 requests, 60 pulls, 20 pushes. CPU 720 ms over the two delta intervals' 720 s
-    // = 720 000 ms → 0.10 %. Coverage: all three intervals (the restart's too — the sampler was
-    // there) 3 × 360 = 1 080 s = 0.3 h. Two segments, one restart.
+    // Day: 60 + 10 + 40 = 110 requests, 36 + 6 + 24 = 66 pulls, 12 + 2 + 8 = 22 pushes. CPU
+    // 360 + 50 + 360 = 770 ms over 360 + 120 + 360 = 840 s = 840 000 ms → 0.0917 % → 0.09 %.
+    // Coverage: the three sample intervals (the restart's too — the sampler was there; the
+    // head's 120 s lie inside 10:06 → 10:12 and are not counted twice) 3 × 360 = 1 080 s = 0.3 h.
+    // Two segments, one restart. (Before the head, the day read 100 / 60 / 20 and 0.10 %.)
     let f = |since, count, pulls, pushes, cpu| Fig { since, count, pulls, pushes, cpu_user: cpu, ..Fig::default() };
     let out = summary(
         &[
@@ -306,8 +311,8 @@ fn c_a_restart_starts_a_segment_and_the_day_sums_its_segments() {
     );
     assert!(out.lines().nth(1).unwrap().contains(" · 2 segments (1 hub restart) · "), "{out}");
     let day = day_block(&out, "2026-12-03");
-    assert_eq!(line(&day, "  requests"), "  requests     100: 60 pulls, 20 pushes, 0 5xx, 0 refused");
-    assert!(line(&day, "  hub").starts_with("  hub          cpu 0.10 % · "), "{out}");
+    assert_eq!(line(&day, "  requests"), "  requests     110: 66 pulls, 22 pushes, 0 5xx, 0 refused");
+    assert!(line(&day, "  hub").starts_with("  hub          cpu 0.09 % · "), "{out}");
     assert_eq!(line(&day, "  samples"), "  samples      4 · coverage 0.3 h");
     no_error_line(&out);
 }
@@ -333,6 +338,67 @@ fn c_a_counter_that_went_down_inside_a_segment_is_an_error_line_never_a_negative
     assert!(errors[0].contains("requests.count went down (100 → 90)"), "{out}");
     let day = day_block(&out, "2026-12-03");
     assert_eq!(line(&day, "  requests"), "  requests     40: 40 pulls, 0 pushes, 0 5xx, 0 refused");
+}
+
+/// (c, the head) A restart between two samples: the new hub's first sample is an exact delta
+/// from zero at its `since` — every counter, each device's req_* — so the minutes between the
+/// restart and the next sample are counted, never dropped (review fix, tests-measure 4).
+#[test]
+fn c_a_restart_counts_the_new_hubs_first_sample_from_zero() {
+    // By hand, 2026-12-05, every 5 min; the hub restarts at 10:02 (a deploy):
+    //   09:55 since 12-01  the iPad 1 000 pulls, 0 waits
+    //   10:00 since 12-01  1 020 pulls                       → Δ 20 pulls
+    //   10:05 since 10:02  40 pulls, 12 waits (all quiet)    → the head from 10:02: 40 / 12
+    //   10:10 since 10:02  80 pulls, 24 waits                → Δ 40 / 12
+    //   10:15 since 10:02  120 pulls, 36 waits               → Δ 40 / 12
+    // count = pulls + waits throughout. Day: requests 20 + 52 + 52 + 52 = 176, pulls 20 + 40 +
+    // 40 + 40 = 140; waits 12 + 12 + 12 = 36, all quiet; the iPad `live` with 140 / 0 / 36.
+    // (Without the head: 100 pulls and 24 waits — the 10:02–10:05 counts lost.)
+    let ipad = |pulls, waits| Dev { id: "33333333-aaaa-bbbb-cccc-000000000003", label: "iPad".into(), pulls, pushes: 0, waits };
+    let f = |since, pulls, waits| Fig { since, count: pulls + waits, pulls, waits, timed_out: waits, devices: vec![ipad(pulls, waits)], ..Fig::default() };
+    let out = summary(
+        &[
+            sample(utc(2026, 12, 5, 9, 55), &f("2026-12-01T00:00:00Z", 1_000, 0)),
+            sample(utc(2026, 12, 5, 10, 0), &f("2026-12-01T00:00:00Z", 1_020, 0)),
+            sample(utc(2026, 12, 5, 10, 5), &f("2026-12-05T10:02:00Z", 40, 12)),
+            sample(utc(2026, 12, 5, 10, 10), &f("2026-12-05T10:02:00Z", 80, 24)),
+            sample(utc(2026, 12, 5, 10, 15), &f("2026-12-05T10:02:00Z", 120, 36)),
+        ],
+        None,
+    );
+    let day = day_block(&out, "2026-12-05");
+    assert_eq!(line(&day, "  requests"), "  requests     176: 140 pulls, 0 pushes, 0 5xx, 0 refused");
+    assert!(line(&day, "  waits").starts_with("  waits        36: 0 woken, 0 at once, 36 quiet, "), "{out}");
+    assert_eq!(line(&day, "  device"), "  device       iPad [33333333] live: 140 pulls, 0 pushes, 36 waits");
+    no_error_line(&out);
+}
+
+/// (c, never from zero) The FILE's first segment is never counted from zero — the hub may have
+/// run for days before sampling began — nor is a restart whose `since` falls outside the
+/// interval before its first sample (a restart the file did not see, or clocks that disagree).
+#[test]
+fn c_the_files_first_segment_and_a_since_outside_the_interval_are_never_counted_from_zero() {
+    // By hand, (1): 10:00 and 10:05 on 2026-12-05, both since 12-01, count 500 → 530: the day
+    // reads 30 requests, never 530.
+    let f = |since, count| Fig { since, count, pulls: count, ..Fig::default() };
+    let out = summary(&[sample(utc(2026, 12, 5, 10, 0), &f("2026-12-01T00:00:00Z", 500)), sample(utc(2026, 12, 5, 10, 5), &f("2026-12-01T00:00:00Z", 530))], None);
+    assert_eq!(line(&day_block(&out, "2026-12-05"), "  requests"), "  requests     30: 30 pulls, 0 pushes, 0 5xx, 0 refused");
+    // (2): 10:00 since 08:00 count 100; 10:05 since 09:00 — BEFORE the 10:00 sample, so not a
+    // restart this file saw — count 40; 10:10 since 09:00 count 70. No head: the day reads only
+    // 10:05 → 10:10's 30, never 40 + 30.
+    // (3): the same with 10:05's since at 10:07 — AFTER its own sample (clocks that disagree):
+    // no head either, 30.
+    for since in ["2026-12-05T09:00:00Z", "2026-12-05T10:07:00Z"] {
+        let out = summary(
+            &[
+                sample(utc(2026, 12, 5, 10, 0), &f("2026-12-05T08:00:00Z", 100)),
+                sample(utc(2026, 12, 5, 10, 5), &f(since, 40)),
+                sample(utc(2026, 12, 5, 10, 10), &f(since, 70)),
+            ],
+            None,
+        );
+        assert_eq!(line(&day_block(&out, "2026-12-05"), "  requests"), "  requests     30: 30 pulls, 0 pushes, 0 5xx, 0 refused", "since {since}: {out}");
+    }
 }
 
 /// (d) An 8 h gap across midnight belongs to its midpoint's day, prints as `gap 8.0 h` and is
@@ -372,10 +438,13 @@ fn d_an_eight_hour_gap_across_midnight_goes_to_its_midpoints_day() {
 fn e_a_hub_before_0_3_0_prints_dashes() {
     // By hand. 12-03, v0.2.0, since 12-01: 10:00 count 100 pulls 60 pushes 20 → 10:05 count 130
     // pulls 80 pushes 25: requests 30, 20 pulls, 5 pushes; nothing else known. 12-04, 0.3.0,
-    // restarted at 09:00: 10:00 count 10 pulls 6 pushes 2, waits 0, cpu 100, the iPad 6/2/0 →
-    // 10:05 count 40 pulls 26 pushes 4 (+ 3 waits + 7 health), waits 3 (all quiet), cpu 400, the
-    // iPad 26/4/3: requests 30, 20 pulls, 2 pushes; waits 3: 3 quiet; cpu 300 ms / 300 s =
-    // 0.10 %; the iPad `live` (its waits grew) with 20 / 2 / 3. Two segments: hub 0.2.0, 0.3.0.
+    // restarted at 09:00 — after 12-03 10:05, so the restart is seen and 10:00's sample counts
+    // from zero at 09:00 (the head, midpoint 09:30 on 12-04): count 10 pulls 6 pushes 2, waits 0,
+    // cpu 100 over 3 600 s, the iPad 6/2/0. Then → 10:05 count 40 pulls 26 pushes 4 (+ 3 waits +
+    // 7 health), waits 3 (all quiet), cpu 400, the iPad 26/4/3: Δ 30, 20 pulls, 2 pushes, cpu
+    // 300 over 300 s. 12-04: requests 40, 26 pulls, 4 pushes; waits 3: 3 quiet; cpu 400 ms over
+    // 3 900 s = 3 900 000 ms → 0.0103 % → 0.01 %; the iPad `live` (its waits grew) with 26 / 4 /
+    // 3. Two segments: hub 0.2.0, 0.3.0. (Before the head: 30 / 20 / 2, 0.10 % and 20 / 2 / 3.)
     let ipad = |pulls, pushes, waits| Dev { id: "11111111-aaaa-bbbb-cccc-000000000001", label: "Ryan's iPad".into(), pulls, pushes, waits };
     let old = |count, pulls, pushes| Fig { old: true, count, pulls, pushes, devices: vec![ipad(0, 0, 0)], ..Fig::default() };
     let new = |count, pulls, pushes, waits, cpu, dev| Fig {
@@ -410,12 +479,13 @@ fn e_a_hub_before_0_3_0_prints_dashes() {
     assert_eq!(line(&d3, "  delivery"), "  delivery     -");
     assert_eq!(line(&d3, "  device"), "  device       Ryan's iPad [11111111] -");
     let d4 = day_block(&out, "2026-12-04");
-    assert!(line(&d4, "  hub").starts_with("  hub          cpu 0.10 % · resident median 9.0 MB, max 9.0 MB"), "{out}");
+    assert!(line(&d4, "  hub").starts_with("  hub          cpu 0.01 % · resident median 9.0 MB, max 9.0 MB"), "{out}");
+    assert_eq!(line(&d4, "  requests"), "  requests     40: 26 pulls, 4 pushes, 0 5xx, 0 refused");
     assert_eq!(
         line(&d4, "  waits"),
         "  waits        3: 0 woken, 0 at once, 3 quiet, 0 superseded, 0 gone, 0 refused, 0 closed · held peak 1"
     );
-    assert_eq!(line(&d4, "  device"), "  device       Ryan's iPad [11111111] live: 20 pulls, 2 pushes, 3 waits");
+    assert_eq!(line(&d4, "  device"), "  device       Ryan's iPad [11111111] live: 26 pulls, 4 pushes, 3 waits");
     no_error_line(&out);
 }
 
@@ -604,6 +674,83 @@ fn h_the_baseline_table_compares_the_baseline_with_the_rest_and_off_days_with_li
             "  device       Ryan's iPad [aaaaaaaa] off 3 days: 200.0 pulls, 6.3 pushes, 0.0 waits a day · live 1 day: 240.0 pulls, 8.0 pushes, 72.0 waits a day",
             "  device       Ryan's Mac [bbbbbbbb] off 0 days: - · live 2 days: 100.0 pulls, 2.0 pushes, 30.0 waits a day",
         ]
+    );
+    no_error_line(&out);
+}
+
+/// (i) A gap across midnight — the sampling Mac asleep overnight — holds a device's requests no
+/// day can own: an evening's live use would land on the next, switched-off day (review fix,
+/// tests-measure 1). They print on their own `gap` line, every day the gap touches reads `mixed`
+/// for that device, and mixed days stay out of the off / live means. The hub's own figures
+/// keep the midpoint rule (case (d)).
+#[test]
+fn i_a_device_s_requests_in_a_gap_across_midnight_are_given_to_no_day() {
+    // By hand. A sample every 5 min on 2026-12-05 from 18:00 to 22:00 (49 samples, 48
+    // intervals), the iPad unused. The Mac sleeps 22:00 → 07:00 (one 9 h interval); in it the
+    // iPad is used live: +300 pulls, +90 waits. Then every 5 min from 12-06 07:00 to 12-07 12:00
+    // (349 samples): on 12-06 the iPad, switched off, adds 20 pulls in each of the 12 intervals
+    // ending in (09:00, 10:00] = 240 pulls; on 12-07 the same, 240 pulls. count = pulls + waits.
+    // Spacings: all 300 s but one 32 400 s — median 300 s, so only the night is a gap.
+    //   the night 22:00 → 07:00: its ends on 12-05 and 12-06 → the iPad's 300 / 0 / 90 go to no
+    //     day: `gap 2026-12-05 22:00 → 2026-12-06 07:00 (9.0 h)` with that device line; 12-05 and
+    //     12-06 read `mixed` for the iPad. Its hub-wide figures go to its midpoint (02:30 on
+    //     12-06): 12-06's requests 390 (300 pulls) + 240 = 630, 540 pulls; gap 9.0 h on 12-06.
+    //   12-05: 49 samples, coverage 48 × 300 s = 4.0 h; the iPad `mixed: 0 pulls, 0 pushes, 0 waits`.
+    //   12-06: 07:00 … 23:55 = 204 samples; 204 intervals (the last, 23:55 → 00:00, midpoint
+    //     23:57:30) = 17.0 h; the iPad `mixed: 240 pulls, 0 pushes, 0 waits`.
+    //   12-07: 00:00 … 12:00 = 145 samples, 144 intervals = 12.0 h; the iPad `off: 240 / 0 / 0`.
+    //   --baseline-until 2026-12-05: off 1 day (12-07) 240.0 / 0.0 / 0.0 a day · live 0 days ·
+    //   mixed 2 days. (Before the fix: 12-05 `idle`, 12-06 `live: 540 pulls, 0 pushes, 90
+    //   waits` — the evening's use on the switched-off day — and `live 1 day`.)
+    let id = "cccccccc-0000-0000-0000-00000000000c";
+    let f = |pulls: u64, waits: u64| Fig {
+        since: "2026-12-05T07:00:00Z",
+        count: pulls + waits,
+        pulls,
+        waits,
+        timed_out: waits,
+        devices: vec![Dev { id, label: "Ryan's iPad".into(), pulls, pushes: 0, waits }],
+        ..Fig::default()
+    };
+    let mut lines = vec![];
+    let mut t = utc(2026, 12, 5, 18, 0);
+    while t <= utc(2026, 12, 5, 22, 0) {
+        lines.push(sample(t, &f(0, 0)));
+        t += 300;
+    }
+    let (mut pulls, waits) = (300u64, 90u64);
+    let mut t = utc(2026, 12, 6, 7, 0);
+    while t <= utc(2026, 12, 7, 12, 0) {
+        let into = t.rem_euclid(86_400);
+        if into > 9 * 3600 && into <= 10 * 3600 {
+            pulls += 20;
+        }
+        lines.push(sample(t, &f(pulls, waits)));
+        t += 300;
+    }
+    let out = summary(&lines, Some("2026-12-05"));
+    let gap = section(&out, "gap");
+    assert_eq!(
+        gap,
+        [
+            "gap            2026-12-05 22:00 → 2026-12-06 07:00 (9.0 h): these requests are given to no day, and the days it touches read `mixed`",
+            "  device       Ryan's iPad [cccccccc]: 300 pulls, 0 pushes, 90 waits",
+        ]
+    );
+    let d5 = day_block(&out, "2026-12-05");
+    assert_eq!(line(&d5, "  samples"), "  samples      49 · coverage 4.0 h");
+    assert_eq!(line(&d5, "  device"), "  device       Ryan's iPad [cccccccc] mixed: 0 pulls, 0 pushes, 0 waits");
+    let d6 = day_block(&out, "2026-12-06");
+    assert_eq!(line(&d6, "  samples"), "  samples      204 · coverage 17.0 h · gap 9.0 h");
+    assert_eq!(line(&d6, "  requests"), "  requests     630: 540 pulls, 0 pushes, 0 5xx, 0 refused");
+    assert_eq!(line(&d6, "  device"), "  device       Ryan's iPad [cccccccc] mixed: 240 pulls, 0 pushes, 0 waits");
+    let d7 = day_block(&out, "2026-12-07");
+    assert_eq!(line(&d7, "  samples"), "  samples      145 · coverage 12.0 h");
+    assert_eq!(line(&d7, "  device"), "  device       Ryan's iPad [cccccccc] off: 240 pulls, 0 pushes, 0 waits");
+    let modes = section(&out, "off and live");
+    assert_eq!(
+        modes[1..],
+        ["  device       Ryan's iPad [cccccccc] off 1 day: 240.0 pulls, 0.0 pushes, 0.0 waits a day · live 0 days: - · mixed 2 days"]
     );
     no_error_line(&out);
 }
