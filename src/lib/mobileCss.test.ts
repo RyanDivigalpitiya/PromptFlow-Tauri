@@ -297,15 +297,34 @@ describe("the phone's sheets and the heads' ✕ win by file order (Phase 13.1, D
     }
   });
 
-  it("(d) the heads' ✕ cell override comes after Phase 11's finger-mode cell rules, and the template head's capped rule after it", () => {
+  it("(d) the heads' ✕ cell override comes after Phase 11's finger-mode cell rules, and the template head's and the phone's Settings head's capped rules after it", () => {
     const heads = STYLES.filter((r) => declaresCell(r) && r.selectors.some((x) => /\.settings-head\b/.test(x) && /\.tpl-head\b/.test(x)));
     const tplCap = STYLES.filter((r) => declaresCell(r) && r.selectors.every((x) => /\.tpl-head\b/.test(x) && !/\.settings-head\b/.test(x)));
+    const settingsCap = STYLES.filter((r) => declaresCell(r) && r.selectors.every((x) => /\.settings-head\b/.test(x) && !/\.tpl-head\b/.test(x)));
     expect(heads.length).toBe(1);
     expect(tplCap.length).toBe(1);
-    const phase11 = STYLES.filter((r) => declaresCell(r) && !heads.includes(r) && !tplCap.includes(r));
+    expect(settingsCap.length).toBe(1);
+    // The Settings head's cap is the phone's alone (its head is pinned there; the iPad's is not).
+    expect(settingsCap[0].selectors.every((x) => keyed(x).phone), where(settingsCap[0])).toBe(true);
+    const phase11 = STYLES.filter((r) => declaresCell(r) && !heads.includes(r) && !tplCap.includes(r) && !settingsCap.includes(r));
     expect(phase11.length).toBeGreaterThan(5);
     expect(phase11.filter((r) => r.line > heads[0].line).map(where)).toEqual([]);
     expect(tplCap[0].line).toBeGreaterThan(heads[0].line);
+    expect(settingsCap[0].line).toBeGreaterThan(heads[0].line);
+  });
+
+  it("(d) the phone's pinned Settings head: a phone rule makes `.settings-head` sticky, after every other rule for it, and the phone's `.settings-panel` scroll padding comes after the phone block's sheet rule (final review)", () => {
+    const head = STYLES.filter((r) => r.selectors.some((x) => subjectOf(x) === ".settings-head"));
+    const sticky = head.filter((r) => declsOf(r).some(([p, v]) => p === "position" && v === "sticky"));
+    expect(sticky.length).toBe(1);
+    expect(sticky[0].selectors.every((x) => keyed(x).phone), where(sticky[0])).toBe(true);
+    expect(head.filter((r) => r.line > sticky[0].line).map(where)).toEqual([]);
+    const panel = STYLES.filter((r) => r.selectors.length > 0 && r.selectors.every((x) => keyed(x).phone) && r.selectors.some((x) => subjectOf(x) === ".settings-panel"));
+    const sheet = panel.filter((r) => declsOf(r).some(([p]) => p === "inset"));
+    const padded = panel.filter((r) => declsOf(r).some(([p]) => p === "scroll-padding-top"));
+    expect(sheet.length).toBe(1);
+    expect(padded.length).toBe(1);
+    expect(padded[0].line).toBeGreaterThan(sheet[0].line);
   });
 
   it("(d) the phone drawer's rules come after Phase 2's mobile sidebar cap, which its width rule overrides at equal specificity (Phase 13.1, D13.24)", () => {
@@ -325,7 +344,7 @@ describe("the phone's sheets and the heads' ✕ win by file order (Phase 13.1, D
     expect(p11.length).toBe(1);
     const p11Before = p11[0].selectors.every(onBefore);
     const ours = STYLES.filter((r) => declaresCell(r) && r.selectors.some((x) => /\.(settings-head|tpl-head)\b/.test(x)));
-    expect(ours.length).toBe(2);
+    expect(ours.length).toBe(3);
     for (const r of ours) for (const x of r.selectors) expect(onBefore(x), `${where(r)}: on the other box from Phase 11's`).toBe(p11Before);
   });
 });

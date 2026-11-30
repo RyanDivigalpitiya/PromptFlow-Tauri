@@ -89,8 +89,11 @@ export function followField(container: HTMLElement): void {
     if (n === document.body || n === document.documentElement || n === root) break;
     if (!n.classList.contains("outline-scroll") && scrolls(n)) {
       const b = n.getBoundingClientRect();
+      // The box starts below the scroller's own scroll padding: on the phone Settings' head is pinned
+      // over its top (styles.css), and a field revealed upward must land below it, not under it.
       const top = b.top + n.clientTop;
-      const d = revealDelta(span, { top, bottom: top + n.clientHeight });
+      const pad = parseFloat(getComputedStyle(n).scrollPaddingTop) || 0;
+      const d = revealDelta(span, { top: top + pad, bottom: top + n.clientHeight });
       if (d !== 0) {
         const before = n.scrollTop;
         n.scrollTop = before + d;

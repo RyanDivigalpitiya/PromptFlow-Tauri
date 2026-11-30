@@ -16863,24 +16863,30 @@ const iphone = await (async () => {
   checks.push([`24 I10b: the field follow — Settings' pairing field, tapped at a large font, is brought back inside the panel's visible box once the keyboard shortens the page (${i10b.map((x) => `${x.size} font ${x.font}: field ${x.after ? x.after.field.map(r1).join("–") : "?"} in 0–${x.after ? r1(x.after.visBottom) : "?"}${x.staged && x.staged.field[1] + x.staged.scrollTop > x.staged.visBottom ? "" : ", NOT STAGED"}`).join("; ")})`, i10b.length === 2 && i10b.every(i10bOk)]);
 
   // I11: Settings' computed padding equal on all four sides and non-zero; in finger mode its ✕'s target
-  // is `touchOf`'s HIT half — the four points 1 px inside a 44 px box centred on the ✕, and its centre,
-  // land on the ✕ (a `.bar-btn` is a fixed 1.625em × 1.5em box with no padding, so the box and ink
-  // criteria do not apply); the panel's and `.menu-backdrop`'s backgrounds compute to rgb(21, 21, 21).
-  /** `touchOf`'s hit half for the ✕ in `head`, on a cell box: `box(r)` → [top, bottom] (default the
-   * 44 px box centred on the ✕), its four points 1 px inside and the ✕'s centre; and, when `under` is
-   * given, a point 1 px inside that element's top edge, under the ✕'s right edge, and what it hits. */
-  const xHits = (pg, head, capped) =>
+  // is `touchOf`'s HIT half — the four points 1 px inside a 44 px box on the ✕, and its centre, land on
+  // the ✕ (a `.bar-btn` is a fixed 1.625em × 1.5em box with no padding, so the box and ink criteria do
+  // not apply); the panel's and `.menu-backdrop`'s backgrounds compute to rgb(21, 21, 21). On the phone
+  // the head is pinned (the final review), so the cell stops at the end of the head's 4 px gap — the
+  // band the stuck head paints, below which the rows scroll — and takes the rest above, ended by the
+  // page's top edge (a finger cannot land above the page): the box's bottom is min(the ✕'s centre + 22,
+  // the head's bottom + 4), and a point 1 px below that, under the ✕'s right edge, is not the ✕.
+  /** `touchOf`'s hit half for the ✕ in `head`, on its cell box: 44 px wide centred on the ✕, its bottom
+   * at the ✕'s centre + 22 or, capped, at min(that, `under`): a selector (that element's top) or
+   * `{ gap: n }` (the head's own bottom + n); its top 44 px above that bottom, but never above the page
+   * (y 0). Its four points 1 px inside and the ✕'s centre; and, capped, a point 1 px past the cap under
+   * the ✕'s right edge — `partition` true when it is not the ✕ (and, for a selector, is that element). */
+  const xHits = (pg, head, under) =>
     pg.evaluate(
-      ({ head, capped }) => {
+      ({ head, under }) => {
         const x = document.querySelector(`${head} .bar-btn`);
         if (!x) return null;
         const r = x.getBoundingClientRect();
         const cx = r.left + r.width / 2;
         const cy = r.top + r.height / 2;
-        const label = capped ? document.querySelector(".tpl-sheet .tpl-field") : null;
-        const lt = label ? label.getBoundingClientRect().top : null;
-        const bottom = capped && lt !== null ? Math.min(cy + 22, lt) : cy + 22;
-        const top = bottom - 44;
+        const label = typeof under === "string" ? document.querySelector(under) : null;
+        const lt = label ? label.getBoundingClientRect().top : under?.gap !== undefined ? document.querySelector(head).getBoundingClientRect().bottom + under.gap : null;
+        const bottom = lt !== null ? Math.min(cy + 22, lt) : cy + 22;
+        const top = Math.max(0, bottom - 44);
         const mid = (top + bottom) / 2;
         const on = (px, py) => {
           const at = document.elementFromPoint(px, py);
@@ -16889,13 +16895,13 @@ const iphone = await (async () => {
         const pts = [[cx, top + 1], [cx + 21, mid], [cx, bottom - 1], [cx - 21, mid], [cx, cy]];
         const hits = pts.map(([px, py]) => on(px, py));
         let partition = null;
-        if (label) {
+        if (lt !== null) {
           const at = document.elementFromPoint(r.right - 0.5, lt + 1);
-          partition = !!at && (at === label || label.contains(at)) && !(at === x || x.contains(at));
+          partition = !!at && (!label || at === label || label.contains(at)) && !(at === x || x.contains(at));
         }
         return { x: [r.left, r.top, r.width, r.height], font: getComputedStyle(x).fontSize, box: [top, bottom], labelTop: lt, hits, partition, finger: document.documentElement.hasAttribute("data-finger") };
       },
-      { head, capped },
+      { head, under },
     );
   let i11 = null;
   {
@@ -16903,12 +16909,127 @@ const iphone = await (async () => {
     await openSettings(pg);
     const panel = await boxOf(pg, ".settings-panel");
     const backdrop = await boxOf(pg, ".menu-backdrop");
-    const x = await xHits(pg, ".settings-head", false);
+    const x = await xHits(pg, ".settings-head", { gap: 4 });
     i11 = { pad: panel.pad, bg: panel.bg, backdropBg: backdrop.bg, x };
     await pg.close();
   }
   log.i11 = i11;
-  checks.push([`24 I11: Settings' computed padding is equal on all four sides (${i11.pad?.join(" ")}), its ✕'s 44 px finger target lands on the ✕ at all four edges and the centre (${JSON.stringify(i11.x?.hits)}), and the panel and its backdrop are rgb(21, 21, 21)`, new Set(i11.pad).size === 1 && i11.pad[0] !== "0px" && !!i11.x && i11.x.finger && i11.x.hits.every(Boolean) && i11.bg === "rgb(21, 21, 21)" && i11.backdropBg === "rgb(21, 21, 21)"]);
+  checks.push([`24 I11: Settings' computed padding is equal on all four sides (${i11.pad?.join(" ")}), its ✕'s finger target (${i11.x ? `${r1(i11.x.box[0])}–${r1(i11.x.box[1])}` : "?"}: 44 px, ended at the page's top) lands on the ✕ at all four edges and the centre (${JSON.stringify(i11.x?.hits)}) and stops at the end of the head's 4 px gap (${i11.x?.partition}), and the panel and its backdrop are rgb(21, 21, 21)`, new Set(i11.pad).size === 1 && i11.pad[0] !== "0px" && !!i11.x && i11.x.finger && i11.x.hits.every(Boolean) && i11.x.partition === true && i11.bg === "rgb(21, 21, 21)" && i11.backdropBg === "rgb(21, 21, 21)"]);
+
+  // I11b (the final review): Settings' head stays pinned on the phone, because its ✕ is the sheet's only
+  // close there (the backdrop is inert, there is no Escape, no swipe). (a) Joined, at the font's cap, at
+  // 375 × 647 and 420 × 810, opened by a finger and scrolled to its end (Settings scrolling there, its
+  // scrollTop past 0, asserted — else "not staged"): `elementFromPoint` at the ✕'s centre is the ✕; the
+  // head's top sits the panel's computed padding below the panel's top; and the band the stuck head
+  // paints — the padding strip above it and its 4 px gap below — is the sheet's #151515 on every device
+  // row (luminance ≤ 23 at DPR 2), so no row shows above the head. (b) Three kept conflicts, Settings
+  // opened as the sync indicator opens it (`openSettings(true, "sync-conflicts")`), at 375 × 647 at text
+  // 14 and 24: the ✕ is hit at open, and the conflicts block's top is at or below the head's band (its
+  // bottom + 4 px), the panel's scroll padding. (c) The field follow upward: 375 × 647 at the font's
+  // cap, never paired, the pairing field tapped and the page shortened to 330 by Phase 12's bar, then the
+  // panel scrolled to its end, which puts the field's top under the head's band (asserted), and the page
+  // shortened again (320): the follow brings the field below the band, not under it. The b9205b9 head scrolled away
+  // ((a), (b)); without the scroll padding (b)'s block and (c)'s field land under the head.
+  const pinnedHead = (pg) =>
+    pg.evaluate(() => {
+      const p = document.querySelector(".settings-panel");
+      const h = p?.querySelector(".settings-head");
+      const x = h?.querySelector(".bar-btn");
+      if (!p || !h || !x) return null;
+      const pr = p.getBoundingClientRect();
+      const hr = h.getBoundingClientRect();
+      const xr = x.getBoundingClientRect();
+      const at = document.elementFromPoint(xr.left + xr.width / 2, xr.top + xr.height / 2);
+      const blk = p.querySelector(".sync-conflicts-block");
+      const f = p.querySelector(".pair-input");
+      return {
+        panelTop: pr.top,
+        pad: parseFloat(getComputedStyle(p).paddingTop),
+        headTop: hr.top,
+        headBottom: hr.bottom,
+        width: pr.width,
+        xHit: !!at && (at === x || x.contains(at)),
+        scrollTop: p.scrollTop,
+        scrolls: p.scrollHeight > p.clientHeight + 1,
+        blockTop: blk ? blk.getBoundingClientRect().top : null,
+        field: f ? [f.getBoundingClientRect().top, f.getBoundingClientRect().bottom] : null,
+        focused: !!f && document.activeElement === f,
+      };
+    });
+  /** The brightest device row of the band above the head (the panel's top to the head's top) and of the
+   * head's 4 px gap below it — only rows wholly inside each, at DPR 2. Null when the head is not on
+   * the page (it scrolled away). */
+  const bandInk = async (pg, h) => {
+    const top = Math.max(0, Math.floor(h.panelTop));
+    const bottom = Math.ceil(h.headBottom + 4);
+    if (h.headTop < h.panelTop - 0.5 || bottom - top < 1) return null;
+    const img = touch.helpers.pngLuma(await pg.screenshot({ clip: { x: 0, y: top, width: Math.floor(h.width), height: bottom - top } }));
+    let above = 0;
+    let gap = 0;
+    for (let row = 0; row < img.h; row++) {
+      const y0 = top + row / 2;
+      const y1 = top + (row + 1) / 2;
+      let m = 0;
+      for (let x = 0; x < img.w; x++) m = Math.max(m, img.lum[row * img.w + x]);
+      if (y0 >= h.panelTop && y1 <= h.headTop) above = Math.max(above, m);
+      if (y0 >= h.headBottom && y1 <= h.headBottom + 4) gap = Math.max(gap, m);
+    }
+    return { above: Math.round(above), gap: Math.round(gap) };
+  };
+  const i11b = { a: [], b: [], c: null };
+  for (const size of [SE, AIR]) {
+    const pg = await phonePage(SW_SNAPSHOT, size);
+    await setFont(pg, 40);
+    await openSettings(pg);
+    await pg.evaluate(() => {
+      const p = document.querySelector(".settings-panel");
+      p.scrollTop = p.scrollHeight;
+    });
+    await frames(pg);
+    const h = await pinnedHead(pg);
+    i11b.a.push({ size: `${size.w}x${size.h}`, ...h, ink: h ? await bandInk(pg, h) : null });
+    await pg.close();
+  }
+  const CONFLICTS3 = Array.from({ length: 3 }, (_, i) => ({ id: 100 + i, record: "node", recordId: "n" + ((i % 5) + 1), cause: "replaced", lostText: `a line someone else replaced, kept here ${i}`, lostNote: "", lostAt: 1, wonText: `theirs ${i}`, wonAt: 2, capturedAt: 1700000000000 - i * 60000 }));
+  for (const font of [14, 24]) {
+    const pg = await phonePage(SW_SNAPSHOT, SE, new Function(`window.__PF_QA_CONFLICTS = ${JSON.stringify(CONFLICTS3)}; window.__PF_QA_CONFLICTS_REV = 1;`));
+    await setFont(pg, font);
+    await pg.evaluate(async () => {
+      const { useSettings } = await import("/src/state/settings.ts");
+      useSettings.getState().openSettings(true, "sync-conflicts");
+    });
+    await pg.waitForSelector(".settings-panel .sync-conflicts-block", { timeout: 5000 }).catch(() => {});
+    await pg.waitForTimeout(300);
+    await frames(pg);
+    i11b.b.push({ font, ...(await pinnedHead(pg)) });
+    await pg.close();
+  }
+  {
+    const pg = await phonePage(SW_SNAPSHOT, SE, UNCONF);
+    await setFont(pg, 40);
+    await openSettings(pg);
+    const tapped = await tapEl(pg, ".settings-panel .pair-input");
+    await kbTo(pg, SE, 330);
+    const placed = await pg.evaluate(() => {
+      const p = document.querySelector(".settings-panel");
+      p.scrollTop = p.scrollHeight;
+      return p.scrollTop;
+    });
+    await frames(pg);
+    const staged = await pinnedHead(pg);
+    await kbShow(pg, { overlap: SE.h - 320 });
+    await kbSettle(pg, 150);
+    const after = await pinnedHead(pg);
+    i11b.c = { tapped, placed, staged, after };
+    await pg.close();
+  }
+  log.i11b = i11b;
+  const inkOk = (k) => !!k && k.above <= 23 && k.gap <= 23;
+  checks.push([`24 I11b (a): Settings' head stays pinned on the phone — scrolled to its end at the font's cap, the ✕ is hit at its centre, the head sits the panel's padding below its top, and the band it paints is #151515 (${i11b.a.map((x) => `${x.size}: scrollTop ${x.scrollTop === undefined ? "?" : r1(x.scrollTop)}${x.scrolls && x.scrollTop > 0 ? "" : " NOT STAGED"}, ✕ ${x.xHit ? "hit" : "missed"}, inset ${x.headTop === undefined ? "?" : r1(x.headTop - x.panelTop)} / ${x.pad === undefined ? "?" : r1(x.pad)}, ink ${JSON.stringify(x.ink)}`).join("; ")})`, i11b.a.length === 2 && i11b.a.every((x) => x.scrolls && x.scrollTop > 0 && x.xHit && Math.abs(x.headTop - x.panelTop - x.pad) <= 0.5 && inkOk(x.ink))]);
+  checks.push([`24 I11b (b): opened at its conflicts list, Settings' ✕ is hit at open and the list starts below the head's band, at text 14 and 24 (${i11b.b.map((x) => `${x.font}: ✕ ${x.xHit ? "hit" : "missed"}, block ${x.blockTop === null || x.blockTop === undefined ? "absent" : r1(x.blockTop)} vs band ${x.headBottom === undefined ? "?" : r1(x.headBottom + 4)}`).join("; ")})`, i11b.b.length === 2 && i11b.b.every((x) => x.xHit && x.blockTop !== null && x.blockTop !== undefined && x.blockTop >= x.headBottom + 4 - 0.5)]);
+  const c11 = i11b.c;
+  const c11Staged = !!c11.staged?.field && c11.staged.focused && c11.staged.field[0] >= c11.staged.panelTop - 1 && c11.staged.field[0] < c11.staged.headBottom + 4 - 1;
+  checks.push([`24 I11b (c): the field follow lands below Settings' pinned head — the pairing field under the head's band (${c11.staged?.field ? r1(c11.staged.field[0]) : "?"}${c11Staged ? "" : ", NOT STAGED"}), then the page shortened: field top ${c11.after?.field ? r1(c11.after.field[0]) : "?"} vs the band's end ${c11.after ? r1(c11.after.headBottom + 4) : "?"}`, c11.tapped && c11Staged && !!c11.after?.field && c11.after.focused && c11.after.field[0] >= c11.after.headBottom + 4 - 0.5]);
 
   // I12: Settings scrolls (§6.3's definition) with Phase 12's bar up at 420 × 508 at font 24 and at the
   // font's cap, and at 375 × 647 at the cap with no bar; and has no sideways scroll at the cap at 375.
@@ -16986,7 +17107,7 @@ const iphone = await (async () => {
     const xs = {};
     for (const font of [9, 13, 14, 28]) {
       await setFont(pg, font);
-      xs[font] = await xHits(pg, ".tpl-head", true);
+      xs[font] = await xHits(pg, ".tpl-head", ".tpl-sheet .tpl-field");
     }
     await setFont(pg, 14);
     // The body is autofocused on an existing template: the keyboard up, Phase 12's bar in sheet mode.
