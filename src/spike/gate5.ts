@@ -27,13 +27,13 @@ export const GATE5_ITEMS: readonly Gate5Item[] = Object.freeze([
   {
     id: "navigate",
     n: 1,
-    text: "Navigate, in portrait: scroll the outline, tap a chevron, tap a glyph to drill in, then come back with ‹ and with a swipe from the left edge",
+    text: "Navigate, in portrait: scroll the outline, tap a chevron, tap a glyph to drill in, then come back with ‹ and with a swipe from the left edge. Scroll down and tap the status bar: on an iPhone that usually jumps a list to its top, and here it does nothing — do you want it to?",
   },
   { id: "turn", n: 2, text: "Turn the phone to landscape and back: the app stays upright in portrait, and so does the status bar" },
   {
     id: "write",
     n: 3,
-    text: "Write: tap a row near the bottom — the keyboard rises with the toolbar riding it, and the row stays above both; type a few lines; put a line break inside a bullet with the toolbar's New line; scroll the toolbar sideways; Tab and ⇧Tab from it; complete a row; change a row's kind; Dismiss",
+    text: "Write: tap a row near the bottom — the keyboard rises with the toolbar riding it, and the row stays above both; type a few lines; scroll the toolbar sideways, then put a line break inside a bullet with its New line (it sits past the toolbar's right edge until you scroll); Tab and ⇧Tab from it; complete a row; change a row's kind; Dismiss",
   },
   { id: "undo", n: 4, text: "Undo, then Redo, from the TopBar" },
   {

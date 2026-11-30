@@ -24,7 +24,7 @@ const ORDER = ["navigate", "turn", "write", "undo", "select", "drawer", "setting
 
 /** Each line's own actions, from its §9 item: a line that lost one of them is no longer the item. */
 const CARRIES: Record<string, RegExp[]> = {
-  navigate: [/portrait/, /chevron/, /glyph/, /‹/, /left edge/],
+  navigate: [/portrait/, /chevron/, /glyph/, /‹/, /left edge/, /tap the status bar/],
   turn: [/landscape/, /upright/, /status bar/],
   write: [/near the bottom/, /New line/, /sideways/, /⇧Tab/, /complete a row/, /kind/, /Dismiss/],
   undo: [/Undo/, /Redo/, /TopBar/],
@@ -37,6 +37,14 @@ const CARRIES: Record<string, RegExp[]> = {
 };
 
 describe("the list", () => {
+  // The final review: New line sits past the toolbar's visible width at rest on every phone (the 10th
+  // of 12 in a row that scrolls), so item 3 asks for the sideways scroll first.
+  it("item 3 scrolls the toolbar sideways before it asks for New line", () => {
+    const write = GATE5_ITEMS.find((i) => i.id === "write")!.text;
+    expect(write.indexOf("sideways")).toBeGreaterThan(-1);
+    expect(write.indexOf("sideways")).toBeLessThan(write.indexOf("New line"));
+  });
+
   it("prints §9's nine 5a items in order, numbered 1–9, and one line (+) after the ninth", () => {
     expect(GATE5_ITEMS.map((i) => i.n)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, null]);
   });
