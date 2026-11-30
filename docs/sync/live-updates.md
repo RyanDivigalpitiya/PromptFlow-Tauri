@@ -141,7 +141,7 @@ It is read-only and tokenless. It reads `URL/health` and `URL/stats` and nothing
     - samples, coverage and gap;
     - the hub's CPU %, as Σ Δ(`cpu_user_ms` + `cpu_system_ms`) ÷ Σ Δwall, to two decimals;
     - resident and footprint median and max, and open files max;
-    - requests by kind, waits by outcome, and `held_peak` max (since the hub's start);
+    - requests by kind, waits by outcome, and `held_peak` max: the hub's gauge since its start, not the day's own peak (a day after a busy one shows the old peak), so the line says `(since the hub's start)`;
     - wake, delivery and after-a-wake p50 / p99 from the day's SUMMED BUCKET DELTAS, never from the cumulative buckets. Each percentile is the ceiling of the bucket holding the ⌈p·n⌉-th observation, as the hub reads its own, in ms. Every bucket ceiling above 120 000 ms is read as the ONE overflow bucket, because the hub reports that bucket at the slowest observation so far, which moves between samples. It prints as `>120000 ms`;
     - per device, its pulls, pushes and waits. The device-day reads `mixed` when a cross-midnight gap holds some of its requests, else `live` when its waits grew, `idle` when it made no request at all, and `off` otherwise. So switch-off and switch-on days are told apart from the hub's own counts, with nothing for Ryan to log.
   - **Shapes.** A hub before 0.3.0 has no `live`, `delivery`, `process` or `req_*`, and those figures print `-`.
@@ -154,7 +154,7 @@ day 2026-11-30
   samples      2 · coverage 0.0 h
   hub          cpu 0.03 % · resident median 11.9 MB, max 11.9 MB · footprint median 4.1 MB, max 4.2 MB · open files max 16
   requests     5: 3 pulls, 1 pushes, 0 5xx, 0 refused
-  waits        2: 1 woken, 0 at once, 0 quiet, 0 superseded, 1 gone, 0 refused, 0 closed · held peak 1
+  waits        2: 1 woken, 0 at once, 0 quiet, 0 superseded, 1 gone, 0 refused, 0 closed · held peak 1 (since the hub's start)
   wake         p50 1 ms, p99 1 ms
   delivery     3 batches: p50 342 ms, p99 419 ms · after a wake 1: p50 1 ms, p99 1 ms
   device       Playground A [3ad427d2] off: 1 pulls, 1 pushes, 0 waits
@@ -188,7 +188,7 @@ From `scripts/sync-measure.sh summary ~/PromptFlow-Measure/week.jsonl --baseline
 
 - the hub's CPU % and memory per day against the baseline;
 - delivery p50 / p99 against the baseline, all batches and after a wake;
-- waits per day by outcome, and the held peak;
+- waits per day by outcome, and the held peak (the hub's since its start, read on the day it rose);
 - requests per device per day, live against baseline;
 - PromptFlow's battery share per screen-on hour on the iPad and the iPhone, from Ryan's screenshots, each device's switch-off days against its switch-on days of the same build;
 - anything odd: immediate answers, abandoned or refused waits, 5xx.

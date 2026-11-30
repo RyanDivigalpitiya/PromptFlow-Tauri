@@ -62,8 +62,9 @@
 #     and every day the gap touches reads `mixed` for each device whose counters moved in it.
 #   - Figures per day: samples (by their own time); coverage and gap hours; the hub's CPU % =
 #     Σ Δ(cpu_user_ms + cpu_system_ms) ÷ Σ Δwall over the day's intervals; resident and
-#     footprint median and max, open files max and `held_peak` max (since the hub's start) over
-#     the day's answered samples; requests by kind; waits by outcome; wake, delivery and
+#     footprint median and max, open files max and `held_peak` max over the day's answered
+#     samples — the hub's gauge since its START, so a day after a busy one shows the old peak, and
+#     the line says `(since the hub's start)`; requests by kind; waits by outcome; wake, delivery and
 #     after-a-wake p50 / p99 from the day's SUMMED BUCKET DELTAS (never the cumulative buckets),
 #     each the ceiling of the bucket holding the ⌈p·n⌉-th observation, as the hub reads its own,
 #     and every bucket ceiling above 120 000 ms read as the ONE overflow bucket (the hub reports
@@ -671,7 +672,7 @@ def main(path, baseline):
             print("  requests     -")
         if d.has_live:
             v = d.live
-            print("  waits        %d: %d woken, %d at once, %d quiet, %d superseded, %d gone, %d refused, %d closed · held peak %s" % (
+            print("  waits        %d: %d woken, %d at once, %d quiet, %d superseded, %d gone, %d refused, %d closed · held peak %s (since the hub's start)" % (
                 v["waits"], v["woken"], v["immediate"], v["timed_out"], v["superseded"], v["abandoned"], v["refused"], v["closed"],
                 "-" if not d.held_peak else max(d.held_peak)))
             print("  wake         %s" % spread(d.wake))

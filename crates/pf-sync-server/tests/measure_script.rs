@@ -483,7 +483,7 @@ fn e_a_hub_before_0_3_0_prints_dashes() {
     assert_eq!(line(&d4, "  requests"), "  requests     40: 26 pulls, 4 pushes, 0 5xx, 0 refused");
     assert_eq!(
         line(&d4, "  waits"),
-        "  waits        3: 0 woken, 0 at once, 3 quiet, 0 superseded, 0 gone, 0 refused, 0 closed · held peak 1"
+        "  waits        3: 0 woken, 0 at once, 3 quiet, 0 superseded, 0 gone, 0 refused, 0 closed · held peak 1 (since the hub's start)"
     );
     assert_eq!(line(&d4, "  device"), "  device       Ryan's iPad [11111111] live: 26 pulls, 4 pushes, 3 waits");
     no_error_line(&out);
