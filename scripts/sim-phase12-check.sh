@@ -1328,7 +1328,15 @@ g_textsel() {
 # FAIL); (2) with the simulator's own reading, a keyboard — nothing armed, the edit left as iPadOS
 # left it (the folio's rule, under a REAL hide). Each time: the last row focused by a finger at the
 # END of its text, the soft keyboard's Return (a new EMPTY row, its caret in it), then a finger on
-# the hide key, aimed inside the keyboard's own frame (the trace's `raw=`).
+# the hide key, aimed inside the keyboard's own frame (the trace's `raw=`). Between the two, still
+# under the forced "none", (3) gate 4's G4-3 (a) against G4-1 (the review): a finger's tap on the
+# EDITED row's + with the soft keyboard up — the + keeps the caret (`caps.rowActionsKeepCaret`), so
+# its new row takes the editor straight from the old one and the keyboard never goes down: a row
+# added, the new row in edit, the soft keyboard still up, no hide and no `kb-end` — and again past
+# the grace, the new row still in the store. Under the simulator's own reading (a keyboard, gc=1) a
+# stranded focus could never arm G4-1's end, so this step would pass where the iPad fails; under
+# "none" it cannot. On a build whose + defocuses at its mousedown the tap lands on the row behind and
+# adds nothing: FAIL.
 HIDE_KEY_X=0.955
 HIDE_KEY_Y=0.88
 # hidekey_once LABEL [SHOT] — one pass (SHOT: a screenshot with the keyboard up, before the hide key); leaves HK_LINE (the focus's trace), HK_HIDDEN (the hide's kb record),
@@ -1375,6 +1383,36 @@ hidekey_once() {
   HK_AFTER=$(sq 'select count(*) from nodes'); HK_E2=$(sq "select count(*) from nodes where text = ''")
   record "$label: the hide's kb record $(echo "$HK_HIDDEN" | jq -c '{phase, hw, uikitHw, local, since}'), its traces $(python3 "$H" kb-lines "$LOG" "$l" | jq -c 'map({phase, notif, gc, hw})'); kb-end ${HK_END:-none within 3 s}; then active $(sj .active), focus $(sj .focusId); nodes $HK_BEFORE → $HK_MID → $HK_AFTER, empty rows $HK_E0 → $HK_E1 → $HK_E2"
 }
+# rowadd_once — (3) above: p12-39 focused by a finger, its + tapped while it is edited. Leaves RA_ID
+# (p12-39), RA_NEW (the focus after), RA_C0 / RA_C1 / RA_C2 (nodes before, after the tap, past the
+# grace), RA_HIDE / RA_END (a hide `kb` record and a `kb-end` since the tap, or empty) and RA_SOFT1 /
+# RA_SOFT2 (the soft keyboard up after the tap / past the grace: yes or no).
+rowadd_once() {
+  local n rc x y
+  stage stage-bottom
+  focus_row p12-39
+  RA_ID=$(node_id p12-39); [ -n "$RA_ID" ] || inconclusive "rowadd: p12-39 was not staged"
+  [ "$(dj .shell.editorNode)" = "$RA_ID" ] || inconclusive "rowadd: p12-39's editor is not the active one after a finger focus (editor $(dj .shell.editorNode))"
+  rc=$(jq -c --arg id "$RA_ID" '[.touch.rowControls[] | select(.id == $id)][0]' "$BASE/dom.json")
+  [ "$rc" != null ] && [ "$(echo "$rc" | jq -r '.add != null')" = true ] || inconclusive "rowadd: the focused p12-39's + is not on screen ($rc)"
+  x=$(echo "$rc" | jq '.add.x + .add.w / 2'); y=$(echo "$rc" | jq '.add.y + .add.h / 2')
+  RA_C0=$(sq 'select count(*) from nodes')
+  n=$(jl_count)
+  tap_at "$x" "$y" ".row-action-add" "$RA_ID"
+  sleep 1.5
+  dump
+  RA_C1=$(sq 'select count(*) from nodes'); RA_NEW=$(sj .focusId)
+  RA_SOFT1=no; soft_up && RA_SOFT1=yes
+  record "rowadd: the + at ($x, $y); nodes $RA_C0 → $RA_C1, then active $(sj .active), focus $RA_NEW (p12-39 is $RA_ID), editor $(dj .shell.editorNode), the soft keyboard up: $RA_SOFT1; the kb records since $(python3 "$H" events "$(jl)" "$n")"
+  # Past G4-1's grace (600 ms after any hide it would have armed): still in edit, still a row more.
+  sleep 1
+  dump
+  RA_C2=$(sq 'select count(*) from nodes')
+  RA_SOFT2=no; soft_up && RA_SOFT2=yes
+  RA_HIDE=$(python3 "$H" kb-since "$(jl)" "$n" hide 2>/dev/null) || RA_HIDE=""
+  RA_END=$(python3 "$H" first-since "$(jl)" "$n" kb-end 2>/dev/null) || RA_END=""
+  record "rowadd: past the grace nodes $RA_C2, active $(sj .active), focus $(sj .focusId), the soft keyboard up: $RA_SOFT2; a hide since the tap: ${RA_HIDE:-none}; kb-end: ${RA_END:-none}"
+}
 # gc_override none|real — the harness's kb-gc-none / kb-gc-real, confirmed by its trace line.
 gc_override() {
   local l i; l=$(log_count)
@@ -1395,6 +1433,13 @@ g_hidekey() {
   expect "…nothing focused after it (active $(sj .active), focus $(sj .focusId)), as the toolbar's Dismiss leaves it" "[ \"\$(sj .active)\" = body ] && [ \"\$(sj .focusId)\" = null ]"
   expect "…and the abandoned EMPTY row Return made is pruned from the store (nodes $HK_BEFORE → $HK_MID → $HK_AFTER, empty rows $HK_E0 → $HK_E1 → $HK_E2)" "[ '$HK_AFTER' = '$HK_BEFORE' ] && [ '$HK_E2' = '$HK_E0' ]"
   shot 09-hidekey-ended
+  # (3) Gate 4's G4-3 (a) against G4-1, still under "none": the edited row's + keeps the keyboard up.
+  rowadd_once
+  expect "rowadd: ONE finger tap on the EDITED row's + adds a row (nodes $RA_C0 → $RA_C1) (gate 4's G4-3 (a))" "[ '$RA_C1' = $((RA_C0 + 1)) ]"
+  expect "…its new row holds the caret: the editor active, the focus a new row ($RA_NEW, not p12-39's $RA_ID)" "[ '$RA_NEW' != null ] && [ '$RA_NEW' != '$RA_ID' ] && [ \"\$(sq \"select count(*) from nodes where id = '$RA_NEW'\")\" = 1 ]"
+  expect "…the soft keyboard still up after the tap ($RA_SOFT1) and past G4-1's grace ($RA_SOFT2), with no hide since the tap (${RA_HIDE:-none})" "[ '$RA_SOFT1' = yes ] && [ '$RA_SOFT2' = yes ] && [ -z '$RA_HIDE' ]"
+  expect "…so G4-1 armed nothing (kb-end: ${RA_END:-none}) and the new row is still in edit and in the store past the grace (nodes $RA_C2, active $(sj .active), focus $(sj .focusId))" "[ -z '$RA_END' ] && [ '$RA_C2' = '$RA_C1' ] && [ \"\$(sj .active)\" = editor ] && [ \"\$(sj .focusId)\" = '$RA_NEW' ]"
+  shot 09b-rowadd-kept
   gc_override real || inconclusive "kb-gc-real: no [pf-kb] gc override real line"
   trap - EXIT
   # (2) The simulator's own reading — a keyboard, as GameController reports in soft mode here: the

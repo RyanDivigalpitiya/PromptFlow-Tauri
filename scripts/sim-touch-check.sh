@@ -692,7 +692,9 @@ g_two_finger() {
 # the focused row's reveal) opens the menu. Gate 4's G4-3 (on the iPad every such tap on + or zoom
 # did nothing): the focused row's chevron, +, zoom and ⋯ sit a finger pitch (44 pt) apart, centre
 # to centre; ONE tap on its + while it is edited adds a row whose editor then holds the caret, and
-# ONE tap on that row's zoom drills into it.
+# ONE tap on that row's zoom drills into it. This group's keys (the menu's Escape) put the simulator
+# in hardware-keyboard mode, so its + steps say nothing about the SOFT keyboard: the Phase 12
+# check's `hidekey` group taps the edited row's + with the soft keyboard up (the review of G4-3 (a)).
 g_first_tap() {
   home fresh; settle
   local row id n; row=$(python3 "$H" pick-run "$BASE/dom.json" 2 checkbox 1 | jq -c .row) || inconclusive "no note row on screen"
