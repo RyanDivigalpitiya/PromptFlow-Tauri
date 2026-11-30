@@ -1,4 +1,6 @@
+import { useRef } from "react";
 import { plural } from "../lib/counts";
+import { useFieldFollow } from "../lib/fieldFollow";
 import { useSync } from "../state/sync";
 import { PairField } from "./PairField";
 
@@ -12,8 +14,12 @@ export function PairScreen({ joining }: { joining: boolean }) {
   const error = useSync((s) => s.status.error);
   const hubNodes = useSync((s) => s.joining?.hubNodes ?? null);
   const syncNow = useSync((s) => s.syncNow);
+  // The pairing field, focused by `autoFocus` and then only REfocused by a tap (so WebKit reveals
+  // nothing), brought back inside the screen if the soft keyboard leaves it outside (Phase 13, D13.19).
+  const screenRef = useRef<HTMLDivElement>(null);
+  useFieldFollow(screenRef);
   return (
-    <div className="pair-screen">
+    <div ref={screenRef} className="pair-screen">
       <div className="pair-card">
         <div className="pair-title">Pair with your Mac</div>
         {joining ? (

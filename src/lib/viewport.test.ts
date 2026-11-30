@@ -25,4 +25,17 @@ describe("the viewport meta (no page zoom)", () => {
   it("caps the scale at 1: maximum-scale=1.0", () => {
     expect(tokens).toContain("maximum-scale=1.0");
   });
+
+  /** The page stays inside the safe area (Phase 13.2, design-p13 D13.7): with `viewport-fit` at its
+   * default, `auto`, WebKit insets the page by the safe area on all four edges and hands it ZERO
+   * `env(safe-area-inset-*)` — the TopBar, the outline, the sheets, every fixed surface and Phase 2's
+   * and Phase 12's oracles (`innerHeight === web − safeTop`) rest on that. `cover` would put the page
+   * under the status bar, the Dynamic Island and the home indicator, and every fixed surface would
+   * need `env()` padding. The phone check's `safe` group reads the result (every `env()` 0, the page
+   * its frame less its insets). */
+  it("keeps the page inside the safe area: no viewport-fit token, or exactly viewport-fit=auto", () => {
+    // Read from the raw content (WebKit takes `;` as a separator as well as `,`), case-blind.
+    const fit = [...(meta?.[1] ?? "").matchAll(/viewport-fit\s*=\s*([^,;\s]*)/gi)].map((m) => m[1].toLowerCase());
+    expect(fit.length === 0 || (fit.length === 1 && fit[0] === "auto"), `viewport-fit values: ${JSON.stringify(fit)}`).toBe(true);
+  });
 });

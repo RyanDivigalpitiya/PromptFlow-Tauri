@@ -231,7 +231,7 @@ cmd = sys.argv[1]
 def lines(path, since):
     # "\n" only: str.splitlines() also breaks at U+2028 / U+2029, which JSON.stringify leaves raw.
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with open(path, encoding="utf-8", errors="replace", newline="") as f:
             out = f.read().split("\n")
     except FileNotFoundError:
         return []
@@ -701,7 +701,9 @@ g_launch() {
     xcrun simctl launch --terminate-running-process "$U" "$BUNDLE" >/dev/null
   until_ok 90 "the spike harness logs its session" "python3 '$H' first-since '$(jl)' 0 session"
   until_ok 30 "a DEBUG build: the [pf-shell] main menu configured line" "grep -q '\[pf-shell\] main menu configured' '$LOG'"
-  until_ok 30 "the command channel is installed" "grep -q '\[pf-kb\] spike notify: 29 commands' '$LOG'"
+  # 41: Phase 12's 27, gate 4's two (G4-1's kb-gc-none / kb-gc-real, the hidekey group's) and the
+  # phone check's twelve (Phase 13's C1, design-p13 §4.6).
+  until_ok 30 "the command channel is installed" "grep -q '\[pf-kb\] spike notify: 41 commands' '$LOG'"
   # Review R3: a window MOVED with the keyboard up changes no bounds (no Resized), so the keyboard is
   # judged again from a KVO observer on the window scene's effectiveGeometry, registered at the page
   # load. Its read-back (C1's build, M12.0's, has none: recorded there).
@@ -1018,8 +1020,9 @@ g_avoid_caret() {
   record "the top strip at the compact size: out of reach without F8 (a key) — qa A5's alone ($(dj .shell.layout) here)"
 }
 
-# The keyboard toolbar's actions in the table's order (design-p12 §4.3) — the bar's `data-kb-action`s.
-KB_ACTIONS='["outdent","indent","moveUp","moveDown","complete","kind","bold","italic","underline","undo","redo","dismiss"]'
+# The keyboard toolbar's actions in the table's order (design-p12 §4.3) — the bar's `data-kb-action`s;
+# New line after Underline since Phase 13 (C5, design-p13 §4.1.8: ⇧Enter, a line break in the text).
+KB_ACTIONS='["outdent","indent","moveUp","moveDown","complete","kind","bold","italic","underline","newline","undo","redo","dismiss"]'
 # tap_kb ACTION — a finger tap on the keyboard toolbar's ACTION button (missing → the judge's FAIL),
 # its `strip` record naming ACTION (another → INCONCLUSIVE); then the keyboard across it: $BASE/keep
 # holds kept | hide+show | hide, and $BASE/stranded "yes" when a hide had no show within 600 ms
@@ -1049,7 +1052,7 @@ kept_editing() {
   expect "after $1: the keyboard kept ($(cat "$BASE/keep")), the editor still focused ($(sj .active)), not stranded" "[ \"\$(cat '$BASE/keep')\" = kept ] && [ \"\$(sj .active)\" = editor ] && [ \"\$(cat '$BASE/stranded')\" = no ]"
 }
 
-# toolbar (12.1, design-p12 §8.2 step 5): above the soft keyboard, in `outline` mode with its twelve
+# toolbar (12.1, design-p12 §8.2 step 5): above the soft keyboard, in `outline` mode with its thirteen
 # actions; Indent (the store: `p12-39` under `p12-38`), Outdent (back), Complete, Kind → Checkbox,
 # Undo, each keeping the keyboard and the editor; Bold over a staged [0, 5]; Dismiss — the keyboard
 # down within 1 s, nothing focused, the bar gone; Move Down past an expanded sibling of 40 keeping
@@ -1063,7 +1066,7 @@ g_toolbar() {
   id38=$(node_id p12-38); id39=$(node_id p12-39); id37=$(node_id p12-37)
   focus_row p12-39
   [ "$(sj '.bar != null')" = true ] || missing "the keyboard toolbar (the settle's bar is null)"
-  expect "the bar is in outline mode with its twelve actions in order ($(sjc '.bar.actions'))" "jq -e --argjson a '$KB_ACTIONS' '.bar.mode == \"outline\" and .bar.actions == \$a' '$BASE/settle.json'"
+  expect "the bar is in outline mode with its thirteen actions in order ($(sjc '.bar.actions'))" "jq -e --argjson a '$KB_ACTIONS' '.bar.mode == \"outline\" and .bar.actions == \$a' '$BASE/settle.json'"
   tap_kb indent; kept_editing Indent
   until_ok 5 "Indent: p12-39's parent is p12-38 in the store" "[ \"\$(parent_of '$id39')\" = '$id38' ]"
   tap_kb outdent; kept_editing Outdent

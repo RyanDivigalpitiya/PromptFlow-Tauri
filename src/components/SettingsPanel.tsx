@@ -7,6 +7,7 @@ import { causeLabel, copyText, preview } from "../lib/conflicts";
 import { count, plural } from "../lib/counts";
 import { exportNotice, importNotice, type ExportOut, type ImportOut } from "../lib/dataNotices";
 import { OutlineLayout, Theme } from "../lib/layout";
+import { useFieldFollow } from "../lib/fieldFollow";
 import { liveLine } from "../lib/liveLine";
 import { caps, platform } from "../lib/platform";
 import { holdText } from "../lib/syncPopover";
@@ -303,7 +304,7 @@ function SyncSection() {
       const out = await copyPairingCode();
       const mins = Math.round(out.clearsInSecs / 60);
       setCopied(
-        `Pairing code copied — paste it on the iPad. It holds this hub's credentials, so this Mac's clipboard is cleared of it in ${mins} minute${mins === 1 ? "" : "s"}.`,
+        `Pairing code copied — paste it on your iPad or iPhone. It holds this hub's credentials, so this Mac's clipboard is cleared of it in ${mins} minute${mins === 1 ? "" : "s"}.`,
       );
     } catch (e) {
       setActionError(String(e));
@@ -612,6 +613,10 @@ export function SettingsPanel() {
   // The panel rides ⌘+/⌘− (all internals are em); clamped so it neither
   // shrinks unreadably nor outgrows the window.
   const ss = Math.min(Math.max(OutlineLayout.scale(fontSize), 0.9), 2.2);
+  // Mobile (Phase 13, D13.19): a focused field — the Sync section's pairing field — brought back into
+  // the panel's scroll once the soft keyboard shortens the page.
+  const panelRef = useRef<HTMLDivElement>(null);
+  useFieldFollow(panelRef);
 
   useEffect(() => {
     if (s.settingsOpen) {
@@ -694,10 +699,15 @@ export function SettingsPanel() {
 
   return (
     <>
-      <div className="menu-backdrop" onClick={() => s.openSettings(false)} />
+      {/* On the phone (Phase 13, D13.5) Settings is a full-screen sheet: no inline width (it would
+          beat the sheet's rule and pin it 340 px wide at the left), and its backdrop is inert — the
+          only part of it a finger can reach is the strip round Phase 12's floating bar, which must
+          not close Settings; the ✕ is the close. */}
+      <div className="menu-backdrop" onClick={caps.fullScreenSheets ? undefined : () => s.openSettings(false)} />
       <div
+        ref={panelRef}
         className="settings-panel"
-        style={{ fontSize: 13 * ss, width: 340 * ss }}
+        style={{ fontSize: 13 * ss, width: caps.fullScreenSheets ? undefined : 340 * ss }}
       >
         <div className="settings-head">
           <span>Settings</span>

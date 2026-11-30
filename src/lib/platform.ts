@@ -13,6 +13,10 @@ import { useSyncExternalStore } from "react";
  *
  * Not the user agent: an iPad's WKWebView reports a desktop Mac UA by default.
  *
+ * An iPhone's width class is always compact, and its focus pane a drawer (Phase 13: `dockFor`
+ * answers the sidebar dock for the phone idiom at every width, `caps.paneDrawer` draws it over the
+ * outline).
+ *
  * Pure rules (`widthClassFor`, `dockFor`, `pressKind`, `isPhantomPress`, and finger mode's
  * `fingerSeed`, `fingerClearAllowed`, `fingerSeen` / `fingerGone` / `sweepFingers`) live here beside
  * the stamps and load in node, so vitest pins them without a DOM. `data-finger` (Phase 11.1) is
@@ -60,8 +64,12 @@ export const caps: Readonly<{
   /** The spike's measuring harness (`src/spike/`) is fetched (a DEV build fetches it too). */
   spikeHarness: boolean;
   /** The spike panel carries gate 4's printed checklist (design-p12 §9, `spike/gate4.ts`): Ryan's
-   * gate runs on the iPad, so a desktop dev build's panel stays as it was. */
+   * gate runs on the iPad, so a desktop dev build's panel stays as it was, and the iPhone carries
+   * gate 5's in its place (`gate5Checklist`). */
   gate4Checklist: boolean;
+  /** The spike panel carries gate 5a's printed checklist (design-p13 §9, `spike/gate5.ts`): gate 5
+   * runs on the iPhone, in the hand. The phone only; the iPad keeps gate 4's. */
+  gate5Checklist: boolean;
   /** A two-finger click on a row opens the in-app row menu. */
   contextRowMenu: boolean;
   /** The TopBar clears the iPadOS window controls by a measured inset. */
@@ -123,7 +131,8 @@ export const caps: Readonly<{
   keyboardToolbar: boolean;
   /** Undo and Redo in the TopBar (Phase 12.5, D12.8): two drawn buttons first in its right group,
    * `aria-disabled` from the store's history, refused behind a question or the template sheet as
-   * the iPad menu bar's Undo is, and hidden below 420 CSS px of window width. */
+   * the iPad menu bar's Undo is, and not rendered below 420 CSS px of window width unless
+   * `undoAtEveryWidth` (the phone) — `undoInTopbar`, decided in TopBar's render (Phase 13, D13.3). */
   visibleUndo: boolean;
   /** Touch multi-select (Phase 12.3, D12.9): the row menu's "Select" enters a mode
    * (`state/touchSelect.ts`) in which a finger tap on a row extends the selection (the touch arena's
@@ -136,6 +145,45 @@ export const caps: Readonly<{
    * the runs' one diff) and restored in its own direction, where the desktop collapses it to a
    * caret at its old start. */
   carrySelection: boolean;
+  /** The TopBar and its sync popover are capped by the window's width (Phase 13, D13.2, D13.4):
+   * `topbarFitScale` over the buttons the strip renders and its left inset, and `syncPopoverScale`,
+   * so at a large font the strip's buttons shrink just enough that the gear stays on screen. Mobile,
+   * not phone: an iPad window in Slide Over or a narrow split is as narrow as a phone. The Mac keeps
+   * the font's own scale (its traffic lights fix the strip's midline). */
+  topbarFitsWindow: boolean;
+  /** The TopBar's Undo / Redo show at every window width (Phase 13, D13.3; `undoInTopbar`): on a
+   * phone they are the only VISIBLE undo while nothing is being edited. The iPad keeps Phase 12's
+   * 420 px rule. */
+  undoAtEveryWidth: boolean;
+  /** Settings and the template editor fill the page (Phase 13, D13.5, D13.6, D13.21): each a
+   * full-screen sheet in the app's own #151515, its backdrop inert (a press beside Phase 12's floating
+   * bar must not close it), the template sheet's actions row fitted to the width (`tplSheetScale`).
+   * The phone only: the iPad keeps its popover and centred sheet. */
+  fullScreenSheets: boolean;
+  /** The keyboard bar's New line sits in its FIRST group, after Indent (Ryan, 2026-11-30, "yes move
+   * it up": it was the 10th of 12 buttons, past the bar's right edge at rest on every phone), so it is
+   * in view without a scroll at every phone width at every text size (`barGroupsFor` in
+   * `lib/keyboardModel.ts` says why that slot). The phone only: the iPad keeps it after Underline. */
+  newlineBesideIndent: boolean;
+  /** A focused field in Settings, the template sheet or the pairing card is brought back into its
+   * scroller when the page changes size (Phase 13, D13.19, `useFieldFollow`): WebKit reveals a field
+   * once, at a fresh focus, never again after the soft keyboard shortens the page. Mobile. */
+  fieldFollow: boolean;
+  /** The focus pane is a LEFT DRAWER over the outline (Phase 13, D13.23–D13.27, Ryan's 13.1): docked
+   * as the sidebar at every width (`dockFor`), drawn out of the grid over the outline with a scrim,
+   * so the outline keeps its whole width and its scroll place. Closed at launch whatever the window
+   * persisted; closed by a tap on the scrim, a leftward swipe on it, Escape when it is topmost, a
+   * member's tap (which reveals that member's current task WITHOUT focusing it) and by any focus of
+   * the outline; its opening dismisses the soft keyboard (a blur, `clearFocus`, the touch selection
+   * ended) and is refused while the pairing card shows in the pane's place (`state/paneDrawer.ts`).
+   * The phone only: the iPad keeps Phase 2's width rule (the sidebar from 700 px, the strip below). */
+  paneDrawer: boolean;
+  /** The in-app row menu offers the touch routes to the Mac's ⌘⇧F and ⌘⇧N (Phase 13, D13.13): Pin
+   * to Focus / Unpin from Focus and Add Note, after Select. The menu itself is decided natively
+   * (`menus::row_menu_for` reads the node's pin and note); this answers only what the page says
+   * about it — the empty focus pane's text names the menu instead of ⌘⇧F. Mobile: an iPad off its
+   * folio has no key for either. */
+  menuPin: boolean;
   /** A row's + and zoom prevent their MOUSEDOWN, as its ⋯ does on every platform (gate 4's G4-3):
    * the caret stays, so a finger's tap on the focused row's + or zoom reaches its click — the
    * focused row's controls show only while the row is focused, and the mousedown's focus steal
@@ -158,7 +206,12 @@ export const caps: Readonly<{
    * same blur, so the defocus prune removes an abandoned empty row — when a docked soft keyboard
    * went down with a field still focused and NO hardware keyboard connected (the payload's
    * `hardware`, GameController's reading), after a grace a folio's late connect can still cancel.
-   * The folio attached mid-edit gives the same hide and never ends it. */
+   * The folio attached mid-edit gives the same hide and never ends it. On for the iPhone too
+   * (deliberately, Phase 13's review): a phone keyboard has no hide key, so there it can arm only on
+   * iOS's own lone hide that leaves the field focused and does not bring the keyboard back within
+   * `HIDE_END_GRACE_MS` — and that edit then ends as Dismiss would, the outcome
+   * docs/mobile/soft-keyboard.md §11 accepts for such hides on the iPad. Gate 5a reads any such end
+   * back from the phone's `kb-end` records (docs/mobile/iphone.md). */
   hideKeyEndsEdit: boolean;
   /** The caret follow keeps WATCHING once it has followed (gate 4's G4-2, `lib/caretFollow.ts`):
    * for `FOLLOW_SETTLE_MS` after a keyboard event, a resize of the outline's box or a field taking
@@ -180,7 +233,8 @@ export const caps: Readonly<{
   syncPopover: mobile,
   pairingFirstRun: mobile,
   spikeHarness: mobile,
-  gate4Checklist: mobile,
+  gate4Checklist: mobile && idiom === "pad",
+  gate5Checklist: mobile && idiom === "phone",
   contextRowMenu: mobile,
   windowChromeInsets: mobile,
   layoutViewportHeight: mobile,
@@ -200,6 +254,13 @@ export const caps: Readonly<{
   visibleUndo: mobile,
   touchSelection: mobile,
   carrySelection: mobile,
+  topbarFitsWindow: mobile,
+  undoAtEveryWidth: idiom === "phone",
+  fullScreenSheets: idiom === "phone",
+  newlineBesideIndent: idiom === "phone",
+  fieldFollow: mobile,
+  paneDrawer: mobile && idiom === "phone",
+  menuPin: mobile,
   rowActionsKeepCaret: mobile,
   spacedRowActions: mobile && idiom === "pad",
   hideKeyEndsEdit: mobile,
@@ -210,17 +271,19 @@ export const caps: Readonly<{
  * desktop's is a translucent wash over the window's vibrancy instead. */
 export const MOBILE_BACKGROUND = "#151515";
 
-/** The narrowest the outline may get beside the focus-pane sidebar on mobile. */
+/** The narrowest the outline may get beside the focus-pane sidebar on the iPad (the iPhone's pane is
+ * a drawer over the outline, Phase 13, so it takes none of the outline's width). */
 export const OUTLINE_MIN = 420;
 
 /** From this width up (CSS px) the window is "regular" and the focus pane docks as a
  * sidebar; below it, "compact", a strip on top. The default sidebar (280) plus
  * `OUTLINE_MIN`, which keeps a half-screen split of the iPad's 1600-px-class window a
- * sidebar. Tuned in the simulator (Phase 2's check, S2). */
+ * sidebar. Tuned in the simulator (Phase 2's check, S2). The iPad's: an iPhone is compact at every
+ * width and its pane a drawer whatever the width (`dockFor`). */
 export const REGULAR_MIN_WIDTH = 700;
 
-/** The width rule, pure: an iPhone is always compact; anything else is regular from
- * `REGULAR_MIN_WIDTH` up. */
+/** The width rule, pure: an iPhone is always compact (and its focus pane a drawer, `dockFor`);
+ * anything else is regular from `REGULAR_MIN_WIDTH` up. */
 export function widthClassFor(width: number, idiom: Idiom): WidthClass {
   return classify(width >= REGULAR_MIN_WIDTH, idiom);
 }
@@ -230,8 +293,12 @@ function classify(wide: boolean, idiom: Idiom): WidthClass {
 }
 
 /** Where the focus pane docks for a width class: a sidebar when regular, the top strip when
- * compact (mobile; the desktop keeps its own rule in `state/windowState.ts`). */
-export function dockFor(w: WidthClass): "sidebar" | "top" {
+ * compact (mobile; the desktop keeps its own rule in `state/windowState.ts`) — and on an iPhone the
+ * sidebar at every width (Phase 13, D13.23): the width class stays compact, but the pane is the
+ * sidebar dock drawn as a drawer over the outline (`caps.paneDrawer`), so `FocusPaneLayout` keeps its
+ * two values. `forIdiom` defaults to this page's idiom; the iPad's answers are Phase 2's exactly. */
+export function dockFor(w: WidthClass, forIdiom: Idiom = idiom): "sidebar" | "top" {
+  if (forIdiom === "phone") return "sidebar";
   return w === "regular" ? "sidebar" : "top";
 }
 

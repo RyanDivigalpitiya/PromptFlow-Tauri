@@ -118,8 +118,8 @@ describe("PAGE_SYNTHESIZED (principle 4's page-side exceptions)", () => {
 
 describe("TOOLBAR_KEYS (principle 4's second page-side table, Phase 12 D12.4)", () => {
   const k = (key: string, code: string, m: Partial<Omit<NativeKey, "key" | "code">> = {}): NativeKey => ({ key, code, meta: !!m.meta, shift: !!m.shift, alt: !!m.alt, ctrl: !!m.ctrl });
-  it("has exactly its 14 entries, each the desktop key a toolbar button stands for", () => {
-    expect(Object.keys(TOOLBAR_KEYS)).toEqual(["outdent", "indent", "moveUp", "moveDown", "complete", "bullet", "checkbox", "prompt", "divider", "bold", "italic", "underline", "undo", "redo"]);
+  it("has exactly its 15 entries, each the desktop key a toolbar button stands for", () => {
+    expect(Object.keys(TOOLBAR_KEYS)).toEqual(["outdent", "indent", "moveUp", "moveDown", "complete", "bullet", "checkbox", "prompt", "divider", "bold", "italic", "underline", "newline", "undo", "redo"]);
     expect(TOOLBAR_KEYS).toEqual({
       outdent: k("Tab", "Tab", { shift: true }),
       indent: k("Tab", "Tab"),
@@ -133,6 +133,8 @@ describe("TOOLBAR_KEYS (principle 4's second page-side table, Phase 12 D12.4)", 
       bold: k("b", "KeyB", { meta: true }),
       italic: k("i", "KeyI", { meta: true }),
       underline: k("u", "KeyU", { meta: true }),
+      // Phase 13 (design-p13 §4.1.8, D13.20): the bar's New line — ⇧Enter, a line break in the text.
+      newline: k("Enter", "Enter", { shift: true }),
       undo: UNDO_KEY,
       redo: REDO_KEY,
     });

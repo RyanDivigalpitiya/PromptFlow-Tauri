@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { OutlineLayout } from "../lib/layout";
-import { caps, dockFor, onWidthClassChange, widthClass } from "../lib/platform";
+import { caps, dockFor, idiom, onWidthClassChange, widthClass } from "../lib/platform";
 
 /** Per-WINDOW view state — collapse, drill navigation, focus, font size, hide-completed.
  * The outline DATA is shared through the Rust store; everything here deliberately
@@ -28,8 +28,9 @@ export type FocusPaneLayout = "top" | "sidebar";
  * it on the two pages that exercise both docks.
  *
  * Never on mobile (`caps.dockByWidth`, mobile plan 2.5): there the window's WIDTH places the
- * pane — a sidebar when regular, the top strip when compact, an iPhone always the strip —
- * live as the window is resized, never persisted and never switched by hand. */
+ * pane — a sidebar when regular, the top strip when compact; an iPhone's always the sidebar dock,
+ * drawn as a drawer over the outline (Phase 13, `dockFor`) — live as the window is resized, never
+ * persisted and never switched by hand. */
 export const FOCUS_DOCK_SWITCHER =
   !caps.dockByWidth &&
   (() => {
@@ -83,6 +84,12 @@ interface WindowState {
   focusSidebarWidth: number;
   /** The top-strip height: "auto" (content-fit) or a dragged px — per window. */
   focusTopHeight: FocusTopHeight;
+  /** A focus-free reveal asked for (Phase 13, D13.25 (d): the phone drawer's member tap): the row
+   * OutlineView brings on screen by the focus effect's own presence-gated scroll, WITHOUT focusing
+   * it, then clears. `revealEpoch` is bumped with every ask, so asking for the same row again acts
+   * again. Never persisted; null on the Mac and the iPad (nothing else sets it). */
+  revealId: string | null;
+  revealEpoch: number;
 
   toggleCollapse(id: string): void;
   setCollapsed(id: string, value: boolean): void;
@@ -109,6 +116,10 @@ interface WindowState {
   holdVisible(id: string): void;
   releaseVisible(ids: readonly string[]): void;
   toggleFocusPane(): void;
+  /** Close the focus pane (a no-op when it is closed): the phone drawer's closes (Phase 13). */
+  closeFocusPane(): void;
+  /** Ask OutlineView for a focus-free reveal of `id` (the epoch bumped), or clear the ask (null). */
+  revealRow(id: string | null): void;
   toggleFocusPaneLayout(): void;
   setFocusSidebarWidth(w: number): void;
   setFocusTopHeight(h: FocusTopHeight): void;
@@ -196,17 +207,21 @@ export const useWindowState = create<WindowState>((set, get) => ({
   focusEpoch: 0,
   exemptPruneOnce: null,
   keepVisible: new Set(),
-  focusPaneExpanded: initial.focusPaneExpanded ?? false,
+  // The phone's pane is a drawer over the outline (Phase 13, D13.25): it starts closed whatever the
+  // window persisted — an open drawer at launch would cover the outline.
+  focusPaneExpanded: caps.paneDrawer ? false : (initial.focusPaneExpanded ?? false),
   // A window persisted in the top dock must not be stranded there with no switcher to
   // leave it, so the persisted value is honoured only while the switcher is offered. On
   // mobile the width decides, and nothing persisted is read.
   focusPaneLayout: caps.dockByWidth
-    ? dockFor(widthClass())
+    ? dockFor(widthClass(), idiom)
     : FOCUS_DOCK_SWITCHER
       ? (initial.focusPaneLayout ?? "top")
       : "sidebar",
   focusSidebarWidth: clampSidebarWidth(initial.focusSidebarWidth ?? 280),
   focusTopHeight: clampTopHeight(initial.focusTopHeight ?? "auto"),
+  revealId: null,
+  revealEpoch: 0,
 
   toggleCollapse(id) {
     const next = new Set(get().collapsed);
@@ -317,6 +332,16 @@ export const useWindowState = create<WindowState>((set, get) => ({
   toggleFocusPane() {
     set({ focusPaneExpanded: !get().focusPaneExpanded });
   },
+  closeFocusPane() {
+    if (get().focusPaneExpanded) set({ focusPaneExpanded: false });
+  },
+  revealRow(id) {
+    if (id === null) {
+      if (get().revealId !== null) set({ revealId: null });
+      return;
+    }
+    set({ revealId: id, revealEpoch: get().revealEpoch + 1 });
+  },
   toggleFocusPaneLayout() {
     if (!FOCUS_DOCK_SWITCHER) return;
     set({
@@ -399,9 +424,10 @@ useWindowState.subscribe((s) => {
 export const windowLabel = label;
 
 // Mobile: the pane follows the window's width class live — a window resize, a split view —
-// and FocusPane pins `.no-anim` for the frame of the switch, so it never morphs.
+// and FocusPane pins `.no-anim` for the frame of the switch, so it never morphs. (An iPhone's
+// answer never changes: its pane is the sidebar dock at every width, Phase 13.)
 if (caps.dockByWidth) {
-  onWidthClassChange((w) => useWindowState.setState({ focusPaneLayout: dockFor(w) }));
+  onWidthClassChange((w) => useWindowState.setState({ focusPaneLayout: dockFor(w, idiom) }));
 }
 
 // Module-level state must never be split across HMR generations — a hot update that

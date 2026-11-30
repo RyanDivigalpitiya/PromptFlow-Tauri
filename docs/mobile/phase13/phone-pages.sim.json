@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "pages": [
+    {
+      "device": "iPhone Air",
+      "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+      "orientation": "portrait",
+      "frame": {
+        "w": 420,
+        "h": 912
+      },
+      "safe": {
+        "top": 68,
+        "left": 0,
+        "bottom": 34,
+        "right": 0
+      },
+      "inner": {
+        "w": 420,
+        "h": 810
+      },
+      "vw100": 420,
+      "vh100": 912
+    },
+    {
+      "device": "iPhone SE (2nd generation)",
+      "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-26-4",
+      "orientation": "portrait",
+      "frame": {
+        "w": 375,
+        "h": 667
+      },
+      "safe": {
+        "top": 20,
+        "left": 0,
+        "bottom": 0,
+        "right": 0
+      },
+      "inner": {
+        "w": 375,
+        "h": 647
+      },
+      "vw100": 375,
+      "vh100": 667
+    }
+  ]
+}

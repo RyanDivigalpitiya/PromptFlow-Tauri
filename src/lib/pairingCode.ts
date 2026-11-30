@@ -1,8 +1,8 @@
 /** A pairing code (Phase 8.2) is the hub's URL, its bearer and the Cloudflare Access pair
  * in one pasteable string — `pfpair1-` + base32 (`src-tauri/src/pairing.rs`). It belongs in
- * exactly one place: the iPad's pairing field. Pasted into a row, a note or a template it
- * would become outline data — synced to every device, kept in the hub's append-only log and
- * its nightly backups — and getting it back out would take database surgery and a bearer
+ * exactly one place: an iPad's or an iPhone's pairing field. Pasted into a row, a note or a
+ * template it would become outline data — synced to every device, kept in the hub's append-only
+ * log and its nightly backups — and getting it back out would take database surgery and a bearer
  * rotation (attack-security M2). So the app refuses such a paste everywhere else. */
 
 /** The longest text a paste may hand to the backend — a real code is about 485 characters,
@@ -55,6 +55,13 @@ export function looksLikePairingCode(text: string): boolean {
   return false;
 }
 
-/** What the app says instead of pasting one. */
+/** What the app says instead of pasting one — on the Mac, which issues codes and never takes one:
+ * the code belongs on the device being paired (Phase 13, D13.12: the iPhone joins as the iPad does). */
 export const PAIRING_CODE_REFUSED =
-  "That's a pairing code — it holds the hub's credentials. Paste it on the iPad's pairing screen.";
+  "That's a pairing code — it holds the hub's credentials. Paste it on your iPad's or iPhone's pairing screen.";
+
+/** …and on the device itself (`caps.pairingFirstRun`: an iPad or an iPhone, whose own rows are where
+ * this guard fired), where "your iPad's or iPhone's pairing screen" would point back at the device in
+ * the user's hand: the place it does belong there (Phase 13, D13.12, parity m5). */
+export const PAIRING_CODE_REFUSED_MOBILE =
+  "That's a pairing code — it holds the hub's credentials. Paste it into Settings ▸ Sync's pairing field, not a row.";

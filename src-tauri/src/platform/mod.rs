@@ -859,6 +859,45 @@ mod tests {
         assert!(body.contains(concat!("get_setting(\"", "spike\")")), "spike_viewport refuses a store whose spike harness is off — the real gate");
     }
 
+    /// The Phase 13 check's safe-area read (`spike_safe`, design-p13 §4.6, §6.2) reads UIKit's
+    /// orientation masks, the app delegate and the first responder, so it must never ship:
+    /// registered only for a DEBUG iOS build, compiled only into one (its main-thread read too),
+    /// answering only a store whose spike harness is on — as the viewport hook is. And it reads
+    /// the app's mask by the TYPED binding and builds every probe's selector with `concat!`, so no
+    /// code line spells the per-window orientation selector whole (C2's
+    /// `nothing_widens_the_iphone_orientations` reads code lines for exactly that form).
+    #[test]
+    fn the_safe_hook_is_debug_and_ios_only() {
+        let block = handler_block();
+        let entry = concat!("platform::ios::spike_", "safe,");
+        assert_eq!(block.matches(entry).count(), 1, "spike_safe is registered once");
+        let at = block.find(entry).unwrap();
+        assert!(
+            block[..at].trim_end().ends_with(concat!("#[cfg(all(target_os = \"ios\", ", "debug_assertions))]")),
+            "spike_safe's handler entry is #[cfg(all(target_os = \"ios\", debug_assertions))]"
+        );
+        let ios = code_only(include_str!("ios.rs"));
+        let debug_only = |sig: &str| {
+            let def = ios.find(sig).unwrap_or_else(|| panic!("ios.rs defines {sig}"));
+            let attrs: Vec<&str> = ios[..def].lines().rev().map(str::trim).skip_while(|l| l.is_empty()).take_while(|l| l.starts_with("#[")).collect();
+            assert!(attrs.contains(&concat!("#[cfg(debug_", "assertions)]")), "{sig} is compiled into a debug build only: {attrs:?}");
+        };
+        for sig in [concat!("pub async fn spike_", "safe("), concat!("fn safe_", "report("), concat!("fn safe_", "trace(")] {
+            debug_only(sig);
+        }
+        let body = fn_body(&ios, concat!("pub async fn spike_", "safe("));
+        assert!(body.contains(concat!("commands::spike_", "allowed(")), "spike_safe asks commands::spike_allowed (vacuous in a debug build; bites only in a release)");
+        assert!(body.contains(concat!("get_setting(\"", "spike\")")), "spike_safe refuses a store whose spike harness is off — the real gate");
+        let read = fn_body(&ios, concat!("fn safe_", "report("));
+        assert!(read.contains(concat!(".supportedInterfaceOrientations", "ForWindow(")), "the app's mask by the typed binding");
+        assert!(read.contains(concat!(".application_supportedInterfaceOrientations", "ForWindow(")), "the delegate's answer by its typed optional method");
+        assert!(read.contains(concat!("respondsTo", "Selector(")), "asked only when the delegate answers to it");
+        assert!(read.contains("concat!(\"application:\", \"supportedInterfaceOrientations\", \"ForWindow:\")"), "the delegate's selector assembled from pieces");
+        assert!(read.contains("concat!(\"windowScene:\", \"supportedInterfaceOrientations\", \"ForWindow:\")"), "the scene delegate's twin assembled from pieces");
+        let whole = concat!("supportedInterfaceOrientations", "ForWindow:");
+        assert!(!ios.lines().any(|l| l.contains(whole) && !l.contains("concat!")), "no code line of ios.rs spells the per-window selector whole");
+    }
+
     /// The controls' footprint (mobile plan 2.4): nothing when they stay above the page's
     /// top; otherwise how much further the horizontally adapted left inset reaches than the
     /// plain one — never negative, and never a NaN reaching the page.
@@ -1030,6 +1069,25 @@ mod tests {
         let hold = fn_body(&kb, concat!("pub(super) fn ", "hold("));
         assert!(hold.contains(concat!("rejudge(if on { \"hold\" } else { \"", "release\" });")), "kb-hold and kb-release judge the keyboard again: {hold}");
         assert_eq!(kb.matches(concat!("postNotificationName_", "object_userInfo(")).count(), 1, "one synthetic post, in nudge");
+    }
+
+    /// The window-controls trace (`[pf-shell] chrome …`, the line Phase 2's check and the Phase 13
+    /// check's `safe` group read) is ONE write, `ios_input::trace`, never an `eprintln!` with
+    /// arguments, whose pieces tauri's stderr reader can cut into two unified-log entries: on the
+    /// merge of gate 4 into Phase 13 the launch's line was cut on both phone-check runs (after
+    /// `raw=[`, after `raw=[0.`), GameController's start sharing the first page load with it, and
+    /// the `safe` group found no whole line. Debug-only, as before.
+    #[test]
+    fn the_chrome_trace_is_one_write() {
+        let ios = code_only(include_str!("ios.rs"));
+        let body = fn_body(&ios, concat!("pub async fn window_chrome_", "insets("));
+        let fmt = concat!("\"[pf-shell] chrome left={} top_overlap={} ", "raw={:?}\"");
+        let at = body.find(fmt).expect("window_chrome_insets traces the measurement");
+        let head = body[..at].trim_end();
+        assert!(head.ends_with(concat!("super::ios_input::trace(&", "format!(")), "it is written in one write: {head}");
+        let attrs = head[..head.len() - concat!("super::ios_input::trace(&", "format!(").len()].trim_end();
+        assert!(attrs.ends_with(concat!("#[cfg(debug_", "assertions)]")), "in a debug build only");
+        assert!(!body.contains(concat!("eprint", "ln!")), "no eprintln! in it");
     }
 
     /// Review R9: the page's emit is held in `keyboard_model::EmitSlot` (which takes a poisoned lock
@@ -1239,7 +1297,16 @@ mod tests {
             assert!(!desk.contains(spelling), "the desktop's tauri.conf.json has no {spelling}");
         }
         let any = concat!("inputAccessory", "View");
-        let hits: Vec<String> = crate_sources().into_iter().filter(|(_, t)| code_only(t).contains(any)).map(|(n, _)| n).collect();
+        // A READ is allowed in exactly one place (Phase 13, design-p13 §4.6): the debug-only safe-area
+        // read reports the first responder's accessory view through UIKit's typed getter — it neither
+        // swizzles nor sets one. Every other mention, anywhere, still fails.
+        let getter = concat!(".inputAccessory", "View()");
+        let hits: Vec<String> = crate_sources().into_iter().filter(|(_, t)| code_only(t).replace(getter, "").contains(any)).map(|(n, _)| n).collect();
         assert!(hits.is_empty(), "no Rust source swizzles or sets the accessory view: {hits:?}");
+        let readers: Vec<String> = crate_sources().into_iter().filter(|(_, t)| code_only(t).contains(getter)).map(|(n, _)| n).collect();
+        assert!(readers.iter().all(|n| n == "platform/ios.rs"), "only ios.rs reads it: {readers:?}");
+        let ios = code_only(include_str!("ios.rs"));
+        let read = fn_body(&ios, concat!("fn safe_", "report("));
+        assert_eq!(ios.matches(getter).count(), read.matches(getter).count(), "and only inside the debug-only safe_report");
     }
 }

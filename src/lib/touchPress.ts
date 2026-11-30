@@ -100,8 +100,16 @@ export interface TouchRecognizer {
   name: string;
   /** At LONG_PRESS_MS, the finger still within SLOP_PX of its start (a timer task, finger down). */
   hold?(at: TouchPoint, claim: TouchClaim): (() => void) | null;
-  /** On the first move past SLOP_PX, before any claim. */
+  /** On the first move past SLOP_PX, before any claim — or, with `moveFromPx`, the first move at
+   * least that far from the start. */
   move?(from: TouchPoint, at: TouchPoint, claim: TouchClaim): (() => void) | null;
+  /** Ask my `move` only once the finger is this far from its start (Phase 13, D13.25 (c): the phone
+   * drawer's `dismiss`, 10 px, so a tap that drifts a few points stays a tap). Until then the press
+   * stays watched — nothing let go, nothing prevented — and every recognizer without the field is
+   * asked at the slop as before; each recognizer is asked at most once, and the press is let go once
+   * every `move` recognizer has been asked and none claimed. No Phase 11 or 12 recognizer sets it,
+   * so their presses are decided exactly as before. */
+  moveFromPx?: number;
   /** The press lifted unclaimed within SLOP_PX — a tap. true = consume it: its touchend is
    * prevented, so NO compat mousedown / click follows, and the belt is armed at the tap's point as
    * for a claim (an iOS that clicked anyway is caught there). Phase 12.3's tap-to-extend
@@ -186,6 +194,10 @@ interface Press {
   follow: Follow | null;
   /** A tap recognizer consumed the tap: the touchend is prevented. */
   consumedTap: boolean;
+  /** The `move` recognizers already asked (each at most once, `moveFromPx`). */
+  asked: Set<TouchRecognizer>;
+  /** Moved past SLOP_PX while a `moveFromPx` recognizer was still short of its distance: no tap. */
+  pastSlop: boolean;
   /** The press's own pointermove / pointerup / pointercancel on window. */
   pointerL: Listener[];
   /** The second-finger and pinch cancels on window (kept past a followTouch's pointercancel). */
@@ -296,6 +308,8 @@ export function watchTouchPress(e: PointerEvent, host: Element, recognizers: Tou
     releaseSlot: null,
     follow: null,
     consumedTap: false,
+    asked: new Set(),
+    pastSlop: false,
     pointerL: [],
     cancelL: [],
     nodeL: [],
@@ -419,13 +433,23 @@ function onMove(press: Press, e: PointerEvent) {
     if (press.follow && !press.follow.done && moved) press.follow.h.move(p);
     return;
   }
-  if (!press.watching || dist(press.start, p) <= SLOP_PX) return;
+  const d = dist(press.start, p);
+  if (!press.watching || d <= SLOP_PX) return;
   clearHold(press);
+  press.pastSlop = true;
+  // Each `move` recognizer is asked once: at the first move past the slop, or — with `moveFromPx` —
+  // at the first move that reaches its distance; one still short of it keeps the press watched.
+  let pending = false;
   for (const r of press.recognizers) {
-    if (!r.move) continue;
+    if (!r.move || press.asked.has(r)) continue;
+    if (r.moveFromPx !== undefined && d < r.moveFromPx) {
+      pending = true;
+      continue;
+    }
+    press.asked.add(r);
     if (tryClaim(press, r, (c) => r.move!(press.start, p, c))) return;
   }
-  letGo(press, "scroll");
+  if (!pending) letGo(press, "scroll");
 }
 
 function onHold(press: Press) {
@@ -491,6 +515,14 @@ function onUp(press: Press, e: PointerEvent) {
   press.watching = false;
   unlistenAll(press.pointerL);
   unlistenAll(press.cancelL);
+  // Lifted while a `moveFromPx` recognizer was still pending: it moved past the slop, so it is no
+  // arena tap — a let-go, nothing prevented (iOS's own tap still clicks it if its tolerance allows).
+  if (press.pastSlop) {
+    trace({ id: press.pointerId, claim: "scroll", reason: "lifted pending" });
+    if (live === press) live = null;
+    startSafety(press);
+    return;
+  }
   if (dist(press.start, p) <= SLOP_PX) {
     for (const r of press.recognizers) {
       if (r.tap?.(p)) {

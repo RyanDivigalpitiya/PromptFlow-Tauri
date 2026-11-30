@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { editableSelection, followRecord, KB_SETTLE_KEYS, kbEndRecord, kbRecord, kbSettleFacts, keydownRecord, keyTrace, MASKED, menuItemIndex, rowOf, selRecord, sigOf, TAP_TARGETS } from "./recorder";
+import { editableSelection, followRecord, KB_SETTLE_KEYS, kbEndRecord, kbRecord, kbSettleFacts, keydownRecord, keyTrace, MASKED, menuItemIndex, rowOf, SAFE_KEYS, safeRecord, selRecord, sigOf, TAP_TARGETS } from "./recorder";
 import { MATRIX } from "./matrix";
 import { dispatchKey, keySig, UNDO_KEY } from "../lib/nativeInput";
 
@@ -159,15 +159,49 @@ describe("Phase 12's records (the soft keyboard check)", () => {
     expect(followRecord({ why: 3, d: 1, caret: { top: 0, bottom: 1 }, box: { top: 0, bottom: 1 }, scrollTop: 0 })).toBeNull();
   });
 
-  it("a pointerdown names the row it landed in, and the tap targets gained Phase 12's, appended after Phase 11's, and Phase 14's after them", () => {
+  it("a pointerdown names the row it landed in, and the tap targets gained Phase 12's, appended after Phase 11's, then Phase 13's, then Phase 14's last", () => {
     document.body.innerHTML = '<div class="node-row" data-node-id="row-7"><span class="node-text-wrap"><span id="x">t</span></span></div><div id="y"></div>';
     expect(rowOf(document.getElementById("x"))).toBe("row-7");
     expect(rowOf(document.getElementById("y"))).toBeNull();
-    // …and Phase 14's one, the Live updates switch, after them.
-    const added = ["[data-kb-action]", "[data-sel-action]", '.topbar-right .bar-btn[aria-label="Undo"]', '.topbar-right .bar-btn[aria-label="Redo"]', ".spk-control-input", ".spk-p4-prevented", ".spk-p4-plain", ".node-row[data-node-id] .node-text-wrap", '.sync-live [role="switch"]'];
+    const added = ["[data-kb-action]", "[data-sel-action]", '.topbar-right .bar-btn[aria-label="Undo"]', '.topbar-right .bar-btn[aria-label="Redo"]', ".spk-control-input", ".spk-p4-prevented", ".spk-p4-plain", ".node-row[data-node-id] .node-text-wrap"];
     const at = TAP_TARGETS.indexOf('.topbar-left .bar-btn[title="Back"]');
     expect(at).toBeGreaterThan(0);
-    expect(TAP_TARGETS.slice(at + 1)).toEqual(added);
+    expect(TAP_TARGETS.slice(at + 1, at + 1 + added.length)).toEqual(added);
     expect(TAP_TARGETS.filter((t) => t === ".glyph-slot")).toHaveLength(1);
+    // Phase 13's (design-p13 §4.6), appended after Phase 12's, order kept, none a duplicate.
+    const p13 = [".spk-cal", ".settings-head .bar-btn", ".tpl-head .bar-btn", ".tpl-btn-primary", '[data-kb-action="newline"]', ".focus-scrim", ".focus-content"];
+    expect(TAP_TARGETS.slice(at + 1 + added.length, at + 1 + added.length + p13.length)).toEqual(p13);
+    // …and Phase 14's one, the Live updates switch, last of all.
+    expect(TAP_TARGETS.slice(at + 1 + added.length + p13.length)).toEqual(['.sync-live [role="switch"]']);
+    expect(new Set(TAP_TARGETS).size).toBe(TAP_TARGETS.length);
+  });
+
+  it("a `safe` record (Phase 13) has exactly its keys, in order — numbers, flags and UIKit's identifiers, never text", () => {
+    const native = {
+      top: 68,
+      left: 0,
+      bottom: 34,
+      right: 0,
+      orient: "portrait",
+      mask: { app: 26, vc: 26, eff: 26 },
+      delegate: null,
+      sceneOrient: false,
+      delegateClass: "AppDelegate",
+      sceneDelegateClass: "TaoSceneDelegate",
+      frame: [420, 912],
+      statusbar: 54,
+      style: 0,
+      scene: { name: "Default Configuration", class: "TaoSceneDelegate" },
+      accessory: null,
+      // Anything else the native answer carries is not the record's.
+      extra: "private words",
+    };
+    const r = safeRecord(native, "cmd", 420, 810);
+    expect(Object.keys(r)).toEqual([...SAFE_KEYS]);
+    expect(r).toMatchObject({ from: "cmd", iw: 420, ih: 810, top: 68, orient: "portrait", mask: { app: 26 }, delegate: null, delegateClass: "AppDelegate", sceneDelegateClass: "TaoSceneDelegate" });
+    expect(JSON.stringify(r)).not.toContain("private words");
+    const settle = safeRecord({}, "settle", 375, 647);
+    expect(Object.keys(settle)).toEqual([...SAFE_KEYS]);
+    expect(settle.accessory).toBeNull();
   });
 });

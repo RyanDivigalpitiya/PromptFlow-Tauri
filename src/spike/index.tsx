@@ -17,6 +17,7 @@ import {
   lastKeyboard,
   lastPointer,
   selRecord,
+  safeRecord,
   setWindowFacts,
   TAP_TARGETS,
   uninstallRecorder,
@@ -39,6 +40,9 @@ import { api } from "../lib/api";
 import { selectionOffsets, serializeEditor, setSelectionOffsets } from "../lib/caret";
 import { dispatchKey, ENTER_KEY, type NativeKey } from "../lib/nativeInput";
 import { drillInto } from "../state/controller";
+import { walkCurrentTask } from "../lib/currentTask";
+import { RESIZE_SETTLE_MS } from "../lib/windowChrome";
+import { OutlineLayout } from "../lib/layout";
 import type { NodeKind } from "../lib/types";
 import PARITY from "./parityFixtures.json";
 
@@ -98,6 +102,7 @@ async function dumpDom() {
     edit,
     touch: touchState(),
     p12: p12State(),
+    phone: phoneState(),
   });
   // …and a record shaped like `kb-settle`, so a read after a pan needs no keyboard event.
   spikeLog("kb-settle", { seq: null, from: "dump", ...kbSettleFacts() });
@@ -939,6 +944,21 @@ async function scrollOutlineToEnd() {
   }
 }
 
+/** Scroll the outline back to the top of its range, until it stays there — group isolation's
+ * `unstage` (the phone check, Phase 13 C2). An earlier group's `stage-bottom` leaves the outline at
+ * the end of the demo seed's ~300,000 px range, which finger drags cannot climb: each drag's lift
+ * flings it, and iOS spends the next touch on stopping that scroll instead of handing it to the page
+ * (C2's first run lost the `swipe` group's glyph tap and the `touch` group's rows that way). */
+async function scrollOutlineToTop() {
+  const sc = scroller();
+  if (!sc) return;
+  for (let i = 0; i < 40; i++) {
+    sc.scrollTop = 0;
+    await frames(2);
+    if (sc.scrollTop < 1) return;
+  }
+}
+
 /** Scroll the outline so `id`'s row top sits `margin` px below the scroller's top. */
 async function scrollRowToTop(id: string, margin = 60) {
   const sc = scroller();
@@ -1363,6 +1383,302 @@ function p12State() {
   };
 }
 
+// ---- Phase 13 (the iPhone): the phone check's commands and F10's `phone` -----------------------
+//
+// `scripts/sim-phone-check.sh` (design-p13 §4.6, §8.2) drives the page through the same notify
+// channel — twelve names more in `keyboard_model::SPIKE_NOTIFY`, every one the page's — and reads
+// F10's `phone`: rects, numbers, ids and the app's own labels, never a row's text or a field's value.
+
+/** `safe`: the debug-only `spike_safe` (UIKit's insets, frame, orientation, masks, status bar, scene
+ * and first responder), logged as a `safe` record with the page's own size beside it. `from` says
+ * who asked: the check's command, or the page itself after a settled resize. */
+let lastSafe: Record<string, unknown> | null = null;
+async function logSafe(from: "cmd" | "settle") {
+  try {
+    const native = await invoke<Record<string, unknown>>("spike_safe");
+    lastSafe = native;
+    spikeLog("safe", safeRecord(native, from, window.innerWidth, window.innerHeight));
+  } catch (e) {
+    spikeLog("safe", { from, error: String(e) });
+  }
+  void flush();
+}
+
+/** While the harness is on, a `safe` record 300 ms after every settled resize (`RESIZE_SETTLE_MS`
+ * after the last `resize`), so a device run with no host trigger (gate 5a) still has one. Mobile
+ * only: `spike_safe` exists only in a debug iOS build. */
+function installSelfSafe() {
+  if (document.documentElement.dataset.platform !== "mobile") return;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  window.addEventListener("resize", () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      void logSafe("settle");
+    }, RESIZE_SETTLE_MS + 300);
+  });
+}
+
+/** `stage-calibrate`: `.spk-cal`, a full-page transparent overlay at z 9998 that records nothing
+ * itself (the recorder's pointerdown names it, `TAP_TARGETS`), prevents its own mousedown so a
+ * calibration never blurs a focused field, and does nothing else. `unstage` removes it. */
+let calOverlay: HTMLDivElement | null = null;
+function showCal() {
+  if (calOverlay) return;
+  const el = document.createElement("div");
+  el.className = "spk-cal";
+  el.addEventListener("mousedown", (e) => e.preventDefault());
+  document.body.appendChild(el);
+  calOverlay = el;
+}
+function hideCal() {
+  calOverlay?.remove();
+  calOverlay = null;
+}
+
+/** `drill-deep`: drill into the demo seed's deepest node that has text — the TopBar's drilled state
+ * (‹ › ⌂ and the title) at its longest. By structure; its text is never logged. */
+function drillDeep(): { id: string | null; depth: number } {
+  let best: { id: string | null; depth: number } = { id: null, depth: -1 };
+  const walk = (parent: string | null, depth: number) => {
+    for (const id of mirror.childrenOf(parent)) {
+      const r = mirror.get(id);
+      if (!r || r.kind === "line") continue;
+      if (r.text.trim() !== "" && depth > best.depth) best = { id, depth };
+      walk(id, depth + 1);
+    }
+  };
+  walk(null, 0);
+  if (best.id) drillInto(best.id);
+  return best;
+}
+
+/** A pinned member's target, as `FocusRow` has it: its current task (`walkCurrentTask(…).chain`'s
+ * last id), the member itself when nothing is open under it. */
+const targetOf = (id: string) => {
+  const chain = walkCurrentTask(mirror, id).chain;
+  return chain.length ? chain[chain.length - 1] : id;
+};
+
+/** `pin-members`: two demo rows pinned by STRUCTURE, never by text — the first root (its current
+ * task an open grandchild, near the top once revealed) and the first open leaf under the LAST root
+ * (its own target, far below). `pin-more`: six more roots, the second to the seventh, so eight
+ * members overflow the pane on every phone. `unpin-members`: every pinned node unpinned. Each waits
+ * for the store's delta and logs the ids it changed. */
+async function pinMembers(which: "members" | "more"): Promise<string[]> {
+  const roots = mirror.childrenOf(null).filter((id) => mirror.get(id)?.kind !== "line");
+  let ids: string[] = [];
+  if (which === "members") {
+    const first = roots.find((id) => targetOf(id) !== id) ?? null;
+    let leaf: string | null = null;
+    const last = roots[roots.length - 1];
+    const walk = (parent: string): boolean => {
+      for (const id of mirror.childrenOf(parent)) {
+        const r = mirror.get(id);
+        if (!r || r.kind === "line" || r.isCompleted) continue;
+        if (mirror.childrenOf(id).length === 0 && r.kind !== "promptDraft") {
+          leaf = id;
+          return true;
+        }
+        if (walk(id)) return true;
+      }
+      return false;
+    };
+    if (last) walk(last);
+    ids = [first, leaf].filter((x): x is string => !!x);
+  } else {
+    ids = roots.slice(1, 7);
+  }
+  for (const id of ids) {
+    if (!mirror.get(id)?.isHighlighted) await api.setHighlighted(id, true);
+  }
+  await until(() => ids.every((id) => mirror.get(id)?.isHighlighted === true), 120);
+  await frames(2);
+  return ids;
+}
+async function unpinMembers(): Promise<string[]> {
+  const ids = mirror.highlightedIds();
+  for (const id of ids) await api.setHighlighted(id, false);
+  await until(() => mirror.highlightedIds().length === 0, 120);
+  await frames(2);
+  return ids;
+}
+
+/** `viewport-375` / `viewport-restore`: Phase 2's `spike_viewport` without F8's key (no HID key is
+ * sent once `hwkb:off` has run) — the frame clamped to 375 pt wide at the full height, or put back on
+ * the superview's bounds and its flexible mask. Logged as F8's `viewport` record, named by `cmd`. */
+async function viewportCmd(cmd: "viewport-375" | "viewport-restore") {
+  const resized = new Promise<boolean>((resolve) => {
+    const done = (v: boolean) => {
+      clearTimeout(timer);
+      window.removeEventListener("resize", onResize);
+      resolve(v);
+    };
+    const onResize = () => done(true);
+    const timer = setTimeout(() => done(false), 1500);
+    window.addEventListener("resize", onResize);
+  });
+  let frame: [number, number] | null = null;
+  let error: string | null = null;
+  try {
+    frame = await invoke<[number, number]>("spike_viewport", cmd === "viewport-375" ? { width: 375 } : {});
+  } catch (e) {
+    error = String(e);
+  }
+  const didResize = await resized;
+  await sleep(RESIZE_SETTLE_MS + 50);
+  await frames(2);
+  spikeLog("viewport", { cmd, asked: cmd === "viewport-375" ? [375, 0] : null, frame, error, resized: didResize, w: window.innerWidth, h: window.innerHeight });
+}
+
+/** F10's `phone` (design-p13 §4.6): what the phone check judges — the stamps and the page, the
+ * TopBar, the keyboard bar's mode, the outline, the focus pane as the drawer it becomes (its state,
+ * the shell, the pane, the scrim and each member with its target and rects), the rows on screen, the
+ * two sheets and the pairing card, the focus, Phase 12's bottom bar and the last `spike_safe`
+ * answer. Rects and numbers; the TopBar's buttons by their `aria-label`s; never a row's text. */
+function phoneState() {
+  const r1 = (n: number) => Math.round(n * 10) / 10;
+  const rect = (el: Element | null | undefined) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: r1(r.left), y: r1(r.top), w: r1(r.width), h: r1(r.height) };
+  };
+  const box = (el: HTMLElement | null | undefined) =>
+    el
+      ? { scrollTop: r1(el.scrollTop), scrollLeft: r1(el.scrollLeft), scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, overflowY: getComputedStyle(el).overflowY }
+      : null;
+  const ws = useWindowState.getState();
+  const root = document.documentElement;
+  // 100vw / 100vh and the env() insets, as laid out now.
+  const probe = document.createElement("div");
+  probe.style.cssText =
+    "position:fixed;left:0;top:0;width:100vw;height:100vh;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);box-sizing:content-box";
+  document.body.appendChild(probe);
+  const pcs = getComputedStyle(probe);
+  const vw100 = r1(parseFloat(pcs.width));
+  const vh100 = r1(parseFloat(pcs.height));
+  const env = { t: parseFloat(pcs.paddingTop), r: parseFloat(pcs.paddingRight), b: parseFloat(pcs.paddingBottom), l: parseFloat(pcs.paddingLeft) };
+  probe.remove();
+  const bar = document.querySelector<HTMLElement>(".topbar");
+  const fitN = bar?.getAttribute("data-fit-n");
+  const kbBar = document.querySelector<HTMLElement>(".kb-bar");
+  const kbRow = kbBar?.querySelector<HTMLElement>(".strip-row");
+  const sc = document.querySelector<HTMLElement>(".outline-scroll");
+  const shell = document.querySelector<HTMLElement>(".focus-pane-shell");
+  const pane = document.querySelector<HTMLElement>(".focus-pane");
+  const scrim = document.querySelector<HTMLElement>(".focus-scrim");
+  const settings = document.querySelector<HTMLElement>(".settings-panel");
+  const sheet = document.querySelector<HTMLElement>(".tpl-sheet");
+  const body = document.querySelector<HTMLElement>(".tpl-body");
+  const pair = document.querySelector<HTMLElement>(".pair-screen");
+  const name = document.querySelector<HTMLInputElement>(".tpl-name");
+  const rows: Record<string, unknown>[] = [];
+  const view = sc?.getBoundingClientRect();
+  for (const row of document.querySelectorAll<HTMLElement>(".node-row[data-node-id]")) {
+    const b = row.getBoundingClientRect();
+    if (!view || b.bottom <= view.top || b.top >= view.bottom || b.height === 0) continue;
+    const id = row.dataset.nodeId ?? "";
+    const rec = mirror.get(id);
+    rows.push({ id, top: r1(b.top), bottom: r1(b.bottom), x: r1(b.left), w: r1(b.width), text: rect(row.querySelector(".node-text-wrap")), glyph: rect(row.querySelector(".glyph-slot")), pinned: !!rec?.isHighlighted, noted: !!rec && rec.note !== "", children: mirror.childrenOf(id).length, kind: rec?.kind ?? null });
+  }
+  const bottomBar = parseFloat(getComputedStyle(root).getPropertyValue("--pf-bottom-bar")) || 0;
+  return {
+    idiom,
+    widthClass: widthClass(),
+    dock: ws.focusPaneLayout,
+    inner: { w: window.innerWidth, h: window.innerHeight },
+    vvScale: window.visualViewport ? window.visualViewport.scale : null,
+    vw100,
+    vh100,
+    env,
+    wcLeft: parseFloat(root.style.getPropertyValue("--pf-wc-left")) || 0,
+    font: ws.fontSize,
+    drill: ws.drill,
+    topbar: bar
+      ? {
+          rect: rect(bar),
+          scrollWidth: bar.scrollWidth,
+          clientWidth: bar.clientWidth,
+          fitN: fitN == null ? null : Number(fitN),
+          fontSize: parseFloat(getComputedStyle(bar).fontSize),
+          buttons: [...bar.querySelectorAll<HTMLElement>(".bar-btn")].map((b) => ({ label: b.getAttribute("aria-label") ?? b.getAttribute("title") ?? "", rect: rect(b) })),
+        }
+      : null,
+    strip: kbBar ? { mode: kbBar.dataset.mode ?? null, rect: rect(kbBar), row: box(kbRow) } : null,
+    outline: sc ? { rect: rect(sc), clientH: sc.clientHeight, rowH: rows.length ? r1((rows[0].bottom as number) - (rows[0].top as number)) : null, scrollTop: r1(sc.scrollTop) } : null,
+    drawer: {
+      open: ws.focusPaneExpanded,
+      width: ws.focusSidebarWidth,
+      shell: rect(shell),
+      pane: pane ? { rect: rect(pane), scrollTop: r1(pane.scrollTop), scrollHeight: pane.scrollHeight, clientHeight: pane.clientHeight } : null,
+      scrim: scrim ? { rect: rect(scrim), opacity: Number(getComputedStyle(scrim).opacity), visibility: getComputedStyle(scrim).visibility } : null,
+      grip: rect(shell?.querySelector(".focus-resize-handle")),
+      members: [...document.querySelectorAll<HTMLElement>(".focus-row")].map((m) => {
+        const id = m.dataset.id ?? "";
+        return {
+          id,
+          target: targetOf(id),
+          title: rect(m.querySelector(".focus-content")),
+          disc: rect(m.querySelector(".focus-index")),
+          handle: rect(m.querySelector(".focus-handle")),
+          stages: [...m.querySelectorAll(".focus-stage")].map((s) => rect(s)),
+        };
+      }),
+    },
+    rowsOnScreen: rows,
+    sheets: {
+      settings: rect(settings),
+      settingsBox: box(settings),
+      settingsClose: rect(settings?.querySelector(".settings-head .bar-btn")),
+      settingsTitle: rect(settings?.querySelector(".settings-head > span")),
+      field: rect(settings?.querySelector(".pair-input")),
+      tpl: rect(sheet),
+      tplBox: box(sheet),
+      tplClose: rect(sheet?.querySelector(".tpl-head .bar-btn")),
+      tplTitle: rect(sheet?.querySelector("#tpl-sheet-title")),
+      tplName: name ? name.value : null,
+      nameRow: rect(sheet?.querySelector(".tpl-field")),
+      body: rect(body),
+      bodyBox: box(body),
+      primary: rect(sheet?.querySelector(".tpl-btn-primary")),
+      cancel: rect(sheet?.querySelector(".tpl-actions .tpl-btn:not(.tpl-btn-primary):not(.tpl-btn-danger)")),
+      caret: caretBox(),
+      backdropBg: (() => {
+        const b = document.querySelector(".menu-backdrop") ?? document.querySelector(".tpl-backdrop");
+        return b ? getComputedStyle(b).backgroundColor : null;
+      })(),
+      settingsBg: settings ? getComputedStyle(settings).backgroundColor : null,
+      tplBg: sheet ? getComputedStyle(sheet).backgroundColor : null,
+    },
+    pair: pair
+      ? {
+          screen: rect(pair),
+          card: rect(pair.querySelector(".pair-card")),
+          title: rect(pair.querySelector(".pair-title")),
+          field: rect(pair.querySelector(".pair-input")),
+          ...box(pair),
+        }
+      : null,
+    // Gate 5's printed checklist (the final review: the phone check reads its folded head at launch,
+    // before `fold`, so iOS's own WKWebView is seen to draw it).
+    gate5: (() => {
+      const h = document.querySelector<HTMLElement>(".spk-g5-head");
+      if (!h) return null;
+      return {
+        head: rect(h),
+        expanded: h.getAttribute("aria-expanded"),
+        title: h.querySelector(".spk-g5-title")?.textContent ?? null,
+        count: h.querySelector(".spk-g5-count")?.textContent ?? null,
+        lines: document.querySelectorAll(".spk-g5-item").length,
+      };
+    })(),
+    focusId: ws.focusId,
+    active: describe(document.activeElement),
+    bottomBar,
+    native: lastSafe,
+  };
+}
+
 /** One command from the channel. The stagings run one at a time (`chain`); a dump never waits for
  * one (it reads the page as it is), and `stage-select`'s wait for a finger runs outside the chain. */
 let chain: Promise<void> = Promise.resolve();
@@ -1421,6 +1737,63 @@ function spikeCommand(cmd: string) {
       case "remote-edit":
         await remoteEdit();
         return;
+      // Phase 13 (the phone check, design-p13 §4.6).
+      case "safe":
+        await logSafe("cmd");
+        return;
+      case "font-cap":
+        useWindowState.getState().setFont(OutlineLayout.maxFontSize);
+        await sleep(RESIZE_SETTLE_MS);
+        await frames(2);
+        spikeLog("staged", { cmd, ok: true, font: useWindowState.getState().fontSize });
+        return;
+      case "font-reset":
+        useWindowState.getState().resetFont();
+        await sleep(RESIZE_SETTLE_MS);
+        await frames(2);
+        spikeLog("staged", { cmd, ok: true, font: useWindowState.getState().fontSize });
+        return;
+      case "drill-deep": {
+        const d = drillDeep();
+        await frames(3);
+        spikeLog("staged", { cmd, ok: !!d.id, drill: d.id, depth: d.depth });
+        return;
+      }
+      case "stage-calibrate":
+        showCal();
+        await frames(2);
+        spikeLog("staged", { cmd, ok: true });
+        return;
+      case "unstage":
+        hideCal();
+        hideProbe();
+        await scrollOutlineToTop();
+        await frames(2);
+        spikeLog("staged", { cmd, ok: true });
+        return;
+      case "viewport-375":
+      case "viewport-restore":
+        await viewportCmd(cmd);
+        return;
+      case "pane-close":
+        // The window state's own store, so the command exists before the drawer's
+        // `closeFocusPane()` (C5a) does; the width back to the default, so no group inherits a
+        // width a grip step left (design-p13 §4.6, checker c4, parity m10).
+        useWindowState.setState({ focusPaneExpanded: false, focusSidebarWidth: 280 });
+        await frames(2);
+        spikeLog("staged", { cmd, ok: true });
+        return;
+      case "pin-members":
+      case "pin-more": {
+        const ids = await pinMembers(cmd === "pin-members" ? "members" : "more");
+        spikeLog("staged", { cmd, ok: ids.length === (cmd === "pin-members" ? 2 : 6), ids });
+        return;
+      }
+      case "unpin-members": {
+        const ids = await unpinMembers();
+        spikeLog("staged", { cmd, ok: mirror.highlightedIds().length === 0, ids });
+        return;
+      }
       case "p4-enter":
       case "p4-backspace-empty":
       case "p4-tab":
@@ -1596,6 +1969,8 @@ export async function bootSpike() {
   root.render(<SpikePanel autoBench={autoBench} />);
   // Phase 12: the check's commands (Darwin notifications, through native code — never a key).
   void listen<{ cmd: string }>("spike://cmd", (ev) => spikeCommand(String(ev.payload?.cmd ?? "")));
+  // Phase 13: a `safe` record of its own after every settled resize (design-p13 §4.6).
+  installSelfSafe();
   // A release build that has just paired turns the harness off for good (attack-security
   // M3: on a paired device it would be recording the user's real typing). Stand down now,
   // not at the next launch: no more recording, no more log, no panel.

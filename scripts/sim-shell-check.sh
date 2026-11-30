@@ -203,12 +203,23 @@ elif cmd == "shrink":                  # shrink SRC DST [BOTTOM] → a half-size
     # MAXCOVERAGE keeps the small runs of colour (the hold's red label, the amber Delete) that
     # median cut folds into grey; no dithering, so text stays crisp.
     im.quantize(colors=128, method=Image.Quantize.MAXCOVERAGE, dither=Image.Dither.NONE).save(sys.argv[3], optimize=True)
-elif cmd == "expect-rows":             # expect-rows FIXTURE KIND HASCHILDREN → the in-app rows ("—" a divider) for a non-prompt
+elif cmd == "expect-rows":             # expect-rows FIXTURE KIND HASCHILDREN PINNED NOTE_EMPTY → the in-app rows ("—" a divider) for a non-prompt
     f = json.load(open(sys.argv[2]))
     kind, kids = sys.argv[3], sys.argv[4] == "1"
+    pinned, note_empty = sys.argv[5] == "1", sys.argv[6] == "1"
     case = next(c for c in f["rowMenu"] if c["kind"] == kind and c["hasChildren"] == kids and c["templates"] == [])
-    rows = []
+    # The fixture is an UNPINNED node's with NO NOTE (Phase 13, C6); the row's own state, read from
+    # the store, maps it as qa's stub does and as menus::row_menu_for builds it: Unpin from Focus in
+    # place of Pin to Focus for a pinned row, no Add Note for a row with a note.
+    entries = []
     for e in case["entries"]:
+        if e.get("action") == "pin" and pinned:
+            e = dict(e, action="unpin", label="Unpin from Focus")
+        elif e.get("action") == "note" and not note_empty:
+            continue
+        entries.append(e)
+    rows = []
+    for e in entries:
         if e["kind"] == "separator":
             rows.append("—")
         elif e["kind"] == "group":
@@ -549,9 +560,14 @@ body() {
   say "--- S5. a row's ⋯"
   sk f12 >/dev/null
   dump_until 5 "S5: F12 focuses a row" '.shell.editorNode != null'
-  local row kind kids; row=$(dj .shell.editorNode)
+  local row kind kids pinned noteless; row=$(dj .shell.editorNode)
   kind=$(sq "select kind from nodes where id = '$row'")
   kids=$([ "$(sq "select count(*) from nodes where parent = '$row'")" = 0 ] && echo 0 || echo 1)
+  # The row's pin and note, read from the store (Phase 13, C6: its menu offers Pin to Focus or Unpin
+  # from Focus, and Add Note only while the note is empty). S2 pinned this very row (F12's first plain
+  # leaf), so on a C6 build its menu says Unpin from Focus where the fixture says Pin to Focus.
+  pinned=$(sq "select is_highlighted from nodes where id = '$row'")
+  noteless=$(sq "select note = '' from nodes where id = '$row'")
   n=$(jl_count)
   tap_rowmenu "$row"
   sleep 1.2
@@ -566,12 +582,12 @@ body() {
     note "S5: a finger's first tap on a row's ⋯ opened its menu"
   fi
   dump_until 5 "S5: the row's menu opens" '.shell.menu.open == true'
-  local want; want=$(python3 "$H" expect-rows "$FIXTURE" "$kind" "$kids")
-  [ "$(djc .shell.menu.rows)" = "$want" ] || fail "S5: a $kind's menu is $(djc .shell.menu.rows), not $want"
+  local want; want=$(python3 "$H" expect-rows "$FIXTURE" "$kind" "$kids" "$pinned" "$noteless")
+  [ "$(djc .shell.menu.rows)" = "$want" ] || fail "S5: a $kind's (pinned $pinned, note empty $noteless) menu is $(djc .shell.menu.rows), not $want"
   [ "$(dj '.shell.menu.panel.x >= 0 and .shell.menu.panel.x + .shell.menu.panel.w <= .w')" = true ] || fail "S5: the menu leaves the window"
   [ "$(dj .shell.editorNode)" = "$row" ] || fail "S5: opening the menu took the caret"
   shot 08-row-menu
-  ok "a $kind ($([ "$kids" = 1 ] && echo with || echo without) children): $(djc .shell.menu.rows); the caret stayed"
+  ok "a $kind ($([ "$kids" = 1 ] && echo with || echo without) children, $([ "$pinned" = 1 ] && echo pinned || echo unpinned), $([ "$noteless" = 1 ] && echo no note || echo a note)): $(djc .shell.menu.rows); the caret stayed"
 
   say "--- S6. Copy, inside the tap"
   printf 'pf-shell-check %s' "$TS" | sim_pbcopy
@@ -607,7 +623,8 @@ body() {
   local names left; names=$(sq "select json_group_array(name) from (select name from prompt_templates order by lower(name), id)")
   [ "$(printf '%s' "$names" | jq length)" -ge 1 ] || fail "S7: no template left to apply (S4 deleted one of $t0)"
   left=$(printf '%s' "$names" | jq -r '.[0]')
-  [ "$(djc .shell.menu.rows)" = "$(jq -cn --argjson t "$names" '["Zoom In","Copy Markdown","Copy Raw","Select","—"] + $t + ["—","Delete"]')" ] || fail "S7: the empty prompt's menu is $(djc .shell.menu.rows), its templates not the store's $names"
+  # A new row: unpinned and with no note, so Pin to Focus and Add Note after Select (Phase 13, C6).
+  [ "$(djc .shell.menu.rows)" = "$(jq -cn --argjson t "$names" '["Zoom In","Copy Markdown","Copy Raw","Select","Pin to Focus","Add Note","—"] + $t + ["—","Delete"]')" ] || fail "S7: the empty prompt's menu is $(djc .shell.menu.rows), its templates not the store's $names"
   tap_item "$left"
   until_ok 5 "S7: the template fills the prompt" "[ \"\$(sq \"select text = (select body from prompt_templates where name = '${left//\'/\'\'}') from nodes where id = '$empty'\")\" = 1 ]"
   dump_until 5 "S7: the editor stays on the prompt" ".shell.editorNode == \"$empty\" and .shell.menu.open == false"

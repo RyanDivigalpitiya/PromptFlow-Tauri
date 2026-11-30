@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { barPressKeepsCaret, keepCaretOnBarPress, RESIZE_SETTLE_MS, viewportHeightCss, visibleBoxOf, wcLeftCss } from "./windowChrome";
+// @vitest-environment happy-dom
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { barPressKeepsCaret, keepCaretOnBarPress, RESIZE_SETTLE_MS, viewportHeightCss, visibleBoxOf, wcLeftCss, wcLeftPx } from "./windowChrome";
+
+// The window controls' measurement reaches Tauri: stubbed, answering whatever `insets` holds now.
+const insets = vi.hoisted(() => ({ left: 72 as number }));
+vi.mock("./api", () => ({ api: { windowChromeInsets: () => Promise.resolve({ left: insets.left, top_overlap: 0, raw: [0, 0, 0, 0] }) } }));
 
 /** A press target that answers `closest` the way a DOM element would: `control` is the
  * selector-matching ancestor it sits in, if any. */
@@ -46,6 +51,9 @@ describe("the window controls' inset", () => {
   });
 
   it("is 0 for no controls, a negative or a non-number, and no answer", () => {
+    expect(wcLeftPx({ left: 71.6 })).toBe(72);
+    expect(wcLeftPx({ left: -5 })).toBe(0);
+    expect(wcLeftPx(null)).toBe(0);
     expect(wcLeftCss({ left: 0 })).toBe("0px");
     expect(wcLeftCss({ left: -5 })).toBe("0px");
     expect(wcLeftCss({ left: Number.NaN })).toBe("0px");
@@ -86,3 +94,98 @@ describe("the visible part of the page (attack-p2-1 m2)", () => {
     expect(visibleBoxOf({ offsetLeft: 0, offsetTop: Number.NaN, width: 800, height: 600 }, 800, 600)).toEqual(whole);
   });
 });
+
+/** Phase 13 (D13.2): the window's size as `installWindowChrome`'s settled re-reads publish it, and the
+ * two hooks over it. `caps` is read once from the page's stamps, so this block loads a FRESH module
+ * graph (React with it) under `<html data-platform="mobile">`; the pure tests above keep the desktop's. */
+describe("the window's settled size and the controls' inset (Phase 13, D13.2)", () => {
+  type WC = typeof import("./windowChrome");
+  let wc: WC;
+  let React: typeof import("react");
+  let client: typeof import("react-dom/client");
+  let width = 1000;
+  const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+  const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  /** A component reading both hooks with `enabled`, counting its renders. */
+  const probe = (enabled: boolean) => {
+    const seen = { renders: 0, w: -1, left: -1 };
+    function Probe() {
+      seen.w = wc.useWindowWidth(enabled);
+      seen.left = wc.useChromeLeft(enabled);
+      seen.renders += 1;
+      return null;
+    }
+    const root = client.createRoot(document.createElement("div"));
+    return { seen, mount: () => React.act(() => root.render(React.createElement(Probe))), unmount: () => React.act(() => root.unmount()) };
+  };
+
+  beforeAll(async () => {
+    vi.resetModules();
+    document.documentElement.setAttribute("data-platform", "mobile");
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    Object.defineProperty(window, "innerWidth", { configurable: true, get: () => width });
+    React = await import("react");
+    client = await import("react-dom/client");
+    wc = await import("./windowChrome");
+  });
+  afterAll(() => {
+    document.documentElement.removeAttribute("data-platform");
+    delete (window as { innerWidth?: number }).innerWidth;
+    vi.resetModules();
+  });
+
+  it("useWindowWidth(false) and useChromeLeft(false) add no listener and answer 0 — and nothing they hear re-renders them", async () => {
+    const spy = vi.spyOn(window, "addEventListener");
+    const p = probe(false);
+    await p.mount();
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+    expect(p.seen).toMatchObject({ w: 0, left: 0 });
+    const renders = p.seen.renders;
+    // The store then publishes (the chrome installed, a resize, the controls measured): no re-render.
+    wc.installWindowChrome();
+    width = 640;
+    window.dispatchEvent(new Event("resize"));
+    await wait(RESIZE_SETTLE_MS + 60);
+    expect(wc.windowSizeNow()?.w).toBe(640);
+    expect(p.seen.renders).toBe(renders);
+    expect(p.seen).toMatchObject({ w: 0, left: 0 });
+    await p.unmount();
+  });
+
+  it("publishes from keepHeight's three reads — the event, a frame later, and once the resize has rested — so a width that arrives with no event after it is still seen", async () => {
+    const got: number[] = [];
+    const off = wc.subscribeWindowSize(() => got.push(wc.windowSizeNow()?.w ?? -1));
+    width = 400;
+    window.dispatchEvent(new Event("resize"));
+    expect(got).toEqual([400]); // at the event
+    width = 375; // no event: iOS's late width (V0)
+    await frame();
+    await frame();
+    expect(got).toEqual([400, 375]); // a frame later
+    width = 360; // and again, still no event
+    await wait(RESIZE_SETTLE_MS + 60);
+    expect(got).toEqual([400, 375, 360]); // once it has rested
+    window.dispatchEvent(new Event("resize")); // the same size again: nothing published
+    await wait(RESIZE_SETTLE_MS + 60);
+    expect(got).toEqual([400, 375, 360]);
+    off();
+  });
+
+  it("useWindowWidth(true) follows the settled width, and useChromeLeft(true) the measured inset", async () => {
+    const p = probe(true);
+    await p.mount();
+    expect(p.seen.w).toBe(360);
+    expect(p.seen.left).toBe(72); // the install's measurement (the stub answers 72)
+    insets.left = 0;
+    width = 420;
+    await React.act(async () => {
+      window.dispatchEvent(new Event("resize"));
+      await wait(RESIZE_SETTLE_MS + 60);
+    });
+    expect(p.seen.w).toBe(420);
+    expect(p.seen.left).toBe(0); // re-measured once the resize settled
+    await p.unmount();
+  });
+});
+

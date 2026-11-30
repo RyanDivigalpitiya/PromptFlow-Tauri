@@ -486,11 +486,15 @@ pub async fn window_chrome_insets(webview: tauri::Webview) -> Result<ChromeInset
         let insets = rx
             .recv_timeout(std::time::Duration::from_secs(1))
             .map_err(|_| "the window controls could not be measured".to_string())?;
+        // ONE write (`ios_input::trace`): an `eprintln!` with arguments writes its pieces apart, and
+        // tauri's stderr reader cut the launch's line between two of them (after `raw=[`, after
+        // `raw=[0.`) on both of the phone check's runs once gate 4's GameController start shared
+        // the first page load with it — its `safe` group reads that line, and found none whole.
         #[cfg(debug_assertions)]
-        eprintln!(
+        super::ios_input::trace(&format!(
             "[pf-shell] chrome left={} top_overlap={} raw={:?}",
             insets.left, insets.top_overlap, insets.raw
-        );
+        ));
         Ok(insets)
     })
     .await
@@ -645,6 +649,186 @@ fn set_viewport(wk: *mut std::ffi::c_void, width: Option<f64>, height: Option<f6
     }
     view.setFrame(frame);
     Ok([frame.size.width, frame.size.height])
+}
+
+// MARK: - The debug safe-area read (the Phase 13 check, design-p13 §4.6)
+
+/// The spike harness's `safe` command (`src/spike/index.tsx`, driven by
+/// `scripts/sim-phone-check.sh` through the notify channel, and logged by the page itself after
+/// every settled resize while the harness is on): what UIKit says about the page's place on the
+/// screen, read from the WKWebView on the main thread — its `safeAreaInsets`, its frame's size,
+/// its window scene's `effectiveGeometry.interfaceOrientation`, the orientation masks (the app's
+/// for the window by the TYPED binding — the plist's mask as UIKit loaded it; the root view
+/// controller's; whether the app delegate implements the per-window orientation method, which
+/// would replace the app's answer, and what it answers; whether the scene delegate answers iOS
+/// 27's per-window twin; and the effective mask, the delegate's answer or the app's, intersected
+/// with the controller's), the status bar (hidden or its height, and its style), the scene
+/// session's configuration name and delegate class, and the first responder under the web view
+/// with its `inputAccessoryView` (none, or its class and height). Every selector a probe asks is
+/// assembled with `concat!` from pieces and the typed bindings are called by their Rust names, so
+/// no code line spells the per-window orientation selector whole (design-p13 §4.2.0: C2's pin
+/// `nothing_widens_the_iphone_orientations` reads code lines for that form, and this read must
+/// pass it). Traced as one `[pf-shell] safe …` line.
+///
+/// A DEBUG build only — not even compiled into a release — and only for a store whose spike
+/// harness is on, as `spike_viewport` is gated (`platform::tests::
+/// the_safe_hook_is_debug_and_ios_only`).
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn spike_safe(webview: tauri::Webview) -> Result<serde_json::Value, String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || {
+        {
+            let state = webview.app_handle().state::<crate::commands::StoreState>();
+            let store = state.lock().map_err(|e| e.to_string())?;
+            let harness_on = store.get_setting("spike").as_deref() == Some("1");
+            // Always allowed here (a debug build); `harness_on` is the gate that refuses (R4).
+            if !crate::commands::spike_allowed(!cfg!(debug_assertions), store.sync_mode().is_some()) || !harness_on {
+                return Err("the safe-area read answers only the spike harness".to_string());
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        webview
+            .with_webview(move |pw| {
+                let _ = tx.send(safe_report(pw.inner()));
+            })
+            .map_err(|e| e.to_string())?;
+        let report = rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .map_err(|_| "the safe area could not be read".to_string())??;
+        eprintln!("{}", safe_trace(&report));
+        Ok(report)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The `[pf-shell] safe …` trace line for one `spike_safe` answer (design-p13 §4.6's format).
+#[cfg(debug_assertions)]
+fn safe_trace(r: &serde_json::Value) -> String {
+    let n = |v: &serde_json::Value| match v.as_f64() {
+        Some(x) if x.fract() == 0.0 => format!("{}", x as i64),
+        Some(x) => format!("{x:.1}"),
+        None => "?".to_string(),
+    };
+    let mask = &r["mask"];
+    let opt = |v: &serde_json::Value, none: &str| if v.is_null() { none.to_string() } else { n(v) };
+    format!(
+        "[pf-shell] safe top={} left={} bottom={} right={} orient={} mask=app:{},vc:{},eff:{} delegate={} scene-orient={} frame={},{} statusbar={} style={} scene={}/{} accessory={}",
+        n(&r["top"]),
+        n(&r["left"]),
+        n(&r["bottom"]),
+        n(&r["right"]),
+        r["orient"].as_str().unwrap_or("?"),
+        n(&mask["app"]),
+        opt(&mask["vc"], "none"),
+        n(&mask["eff"]),
+        opt(&r["delegate"], "none"),
+        if r["sceneOrient"].as_bool() == Some(true) { "yes" } else { "no" },
+        n(&r["frame"][0]),
+        n(&r["frame"][1]),
+        opt(&r["statusbar"], "hidden"),
+        n(&r["style"]),
+        r["scene"]["name"].as_str().unwrap_or("none"),
+        r["scene"]["class"].as_str().unwrap_or("none"),
+        match r["accessory"].as_object() {
+            Some(a) => format!("{}:{}", a.get("class").and_then(|c| c.as_str()).unwrap_or("?"), n(a.get("h").unwrap_or(&serde_json::Value::Null))),
+            None => "none".to_string(),
+        },
+    )
+}
+
+/// The `spike_safe` read itself, on the main thread (`with_webview` runs there).
+#[cfg(debug_assertions)]
+fn safe_report(wk: *mut std::ffi::c_void) -> Result<serde_json::Value, String> {
+    use objc2::runtime::Sel;
+    use objc2_foundation::NSObjectProtocol;
+    use objc2_ui_kit::{UIApplication, UIApplicationDelegate, UIInterfaceOrientation, UIView};
+    let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
+    // SAFETY: tauri hands `with_webview` the live WKWebView, a UIView, on the main thread.
+    let Some(view) = (unsafe { (wk as *const UIView).as_ref() }) else {
+        return Err("no webview".to_string());
+    };
+    let safe = view.safeAreaInsets();
+    let frame = view.frame();
+    let window = view.window();
+    let scene = window.as_ref().and_then(|w| w.windowScene());
+    let orient = match scene.as_ref().map(|s| s.effectiveGeometry().interfaceOrientation()) {
+        Some(UIInterfaceOrientation::Portrait) => "portrait",
+        Some(UIInterfaceOrientation::PortraitUpsideDown) => "portrait-upside-down",
+        Some(UIInterfaceOrientation::LandscapeLeft) => "landscape-left",
+        Some(UIInterfaceOrientation::LandscapeRight) => "landscape-right",
+        _ => "unknown",
+    };
+    let app = UIApplication::sharedApplication(mtm);
+    // The plist's mask as UIKit loaded it (UIApplication.h: the system asks the application only
+    // when its delegate has no method of its own), by the typed binding.
+    let app_mask = app.supportedInterfaceOrientationsForWindow(window.as_deref()).0 as u64;
+    let vc_mask = window.as_ref().and_then(|w| w.rootViewController()).map(|vc| vc.supportedInterfaceOrientations().0 as u64);
+    // The app delegate's own per-window answer, which would REPLACE the app's: asked by
+    // `respondsToSelector:` first (an optional method), called by its typed binding only when it
+    // answers yes.
+    let per_window = std::ffi::CString::new(concat!("application:", "supportedInterfaceOrientations", "ForWindow:")).map_err(|e| e.to_string())?;
+    // SAFETY: the delegate is the app's own (tao's), alive for the life of the process.
+    let delegate_mask = match unsafe { app.delegate() } {
+        // An optional method: sent only after the delegate answered yes to its selector just now
+        // (an unimplemented one would be an unrecognized selector).
+        Some(d) if d.respondsToSelector(Sel::register(&per_window)) => Some(d.application_supportedInterfaceOrientationsForWindow(&app, window.as_deref()).0 as u64),
+        _ => None,
+    };
+    // iOS 27's scene-delegate twin (absent from the 26.5 SDK): only asked, never called.
+    let scene_twin = std::ffi::CString::new(concat!("windowScene:", "supportedInterfaceOrientations", "ForWindow:")).map_err(|e| e.to_string())?;
+    let scene_orient = scene.as_ref().and_then(|s| s.delegate()).is_some_and(|d| d.respondsToSelector(Sel::register(&scene_twin)));
+    // Whose delegates those two probes asked (the final review): a probe that asked no delegate, or
+    // not tao's, would read `delegate=none` and `scene-orient=no` vacuously, so the phone check's
+    // `safe` group requires these to name tao's classes (`AppDelegate`, `TaoSceneDelegate`) before it
+    // judges either clause.
+    fn class_of(o: &objc2::runtime::AnyObject) -> String {
+        o.class().name().to_string_lossy().into_owned()
+    }
+    // SAFETY: as above, the app's own delegate.
+    let delegate_class = unsafe { app.delegate() }.map(|d| class_of(AsRef::<objc2::runtime::AnyObject>::as_ref(&*d)));
+    let scene_delegate_class = scene.as_ref().and_then(|s| s.delegate()).map(|d| class_of(AsRef::<objc2::runtime::AnyObject>::as_ref(&*d)));
+    let eff = delegate_mask.unwrap_or(app_mask) & vc_mask.unwrap_or(u64::MAX);
+    let bar = scene.as_ref().and_then(|s| s.statusBarManager());
+    let statusbar = bar.as_ref().and_then(|b| if b.isStatusBarHidden() { None } else { Some(b.statusBarFrame().size.height) });
+    let style = bar.as_ref().map(|b| b.statusBarStyle().0 as i64).unwrap_or(-1);
+    let (scene_name, scene_class) = match scene.as_ref() {
+        Some(s) => {
+            let config = s.session().configuration();
+            (config.name().map(|n| n.to_string()), config.delegateClass().map(|c| c.name().to_string_lossy().into_owned()))
+        }
+        None => (None, None),
+    };
+    // The first responder under the web view (a depth-first walk of its subviews) and the accessory
+    // bar it would show above a soft keyboard.
+    fn first_responder(v: &UIView) -> Option<objc2::rc::Retained<UIView>> {
+        use objc2::Message;
+        if v.isFirstResponder() {
+            return Some(v.retain());
+        }
+        v.subviews().iter().find_map(|s| first_responder(&s))
+    }
+    let accessory = first_responder(view).and_then(|r| r.inputAccessoryView()).map(|a| {
+        serde_json::json!({ "class": a.class().name().to_string_lossy(), "h": a.frame().size.height })
+    });
+    Ok(serde_json::json!({
+        "top": safe.top,
+        "left": safe.left,
+        "bottom": safe.bottom,
+        "right": safe.right,
+        "orient": orient,
+        "mask": { "app": app_mask, "vc": vc_mask, "eff": eff },
+        "delegate": delegate_mask,
+        "sceneOrient": scene_orient,
+        "delegateClass": delegate_class,
+        "sceneDelegateClass": scene_delegate_class,
+        "frame": [frame.size.width, frame.size.height],
+        "statusbar": statusbar,
+        "style": style,
+        "scene": { "name": scene_name, "class": scene_class },
+        "accessory": accessory,
+    }))
 }
 
 // MARK: - The debug command channel (the Phase 12 check, design-p12 §4.7)

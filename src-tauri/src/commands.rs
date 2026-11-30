@@ -1225,8 +1225,8 @@ pub fn set_setting(state: State<StoreState>, key: String, value: String) -> Resu
     state.lock().unwrap().set_setting(&key, &value)
 }
 
-/// The ⋯ menu's contents for `node`, for the in-app menus (mobile; `menus::row_menu`). Read
-/// under the store lock exactly as `popup_row_menu` reads them. ASYNC and off the main
+/// The ⋯ menu's contents for `node`, for the in-app menus (mobile; `menus::row_menu_for`). Read
+/// under the store lock, as `popup_row_menu` reads its own. ASYNC and off the main
 /// thread, like `sync_status`: a sync command runs on the main thread on iOS, and the lock
 /// can be held by a large pull — a main-thread wait there would freeze touch handling.
 #[tauri::command]
@@ -1234,10 +1234,10 @@ pub async fn row_menu_spec(app: AppHandle, node: Uuid) -> Result<Vec<crate::menu
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<StoreState>();
         let store = state.lock().unwrap();
-        let kind = store.get(node).ok_or("node not found")?.kind;
-        let has_children = !store.ordered_children(node).is_empty();
-        // The in-app menu offers Select (touch multi-select, Phase 12.3); the Mac's NSMenu never does.
-        Ok(crate::menus::row_menu(kind, has_children, &store.templates(), true))
+        // The in-app menu offers Select (touch multi-select, Phase 12.3) and the touch routes to
+        // ⌘⇧F / ⌘⇧N — Pin to Focus or Unpin from Focus, and Add Note (Phase 13, D13.13) — read from
+        // the node by `row_menu_for`, the one reader of that state; the Mac's NSMenu has none of them.
+        crate::menus::row_menu_for(&store, node).ok_or_else(|| String::from("node not found"))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1281,7 +1281,7 @@ pub fn popup_row_menu(
         let store = state.lock().unwrap();
         let kind = store.get(node).ok_or("node not found")?.kind;
         let has_children = !store.ordered_children(node).is_empty();
-        crate::menus::row_menu(kind, has_children, &store.templates(), false)
+        crate::menus::row_menu(kind, has_children, &store.templates(), false, None, None)
     };
     let label = window.label().to_string();
     let plan = crate::platform::nsmenu_plan(&entries, &|action| format!("pf-row:{action}:{label}:{node}"));

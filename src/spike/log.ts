@@ -32,7 +32,7 @@ export function stamp(): number {
 }
 
 /** Append one event, stamped `t` (`stamp()`). A payload's own `t` is written in its place — Gate
- * 4's record carries the stamp it was built with (`gate4Record`). */
+ * 4's and gate 5's records carry the stamp they were built with (`gate4Record`, `gate5Record`). */
 export function spikeLog(type: string, data: Record<string, unknown> = {}) {
   pending.push(JSON.stringify({ s: SESSION, t: stamp(), type, ...data }));
   if (pending.length > 4000) pending.splice(0, pending.length - 4000);

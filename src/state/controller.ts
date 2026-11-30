@@ -472,6 +472,22 @@ export async function performRowMenuAction(action: string, nodeId: string) {
       // has none). Synchronous, inside the item's tap: its blur drops the soft keyboard.
       if (caps.touchSelection) beginTouchSelection(nodeId);
       break;
+    // The touch routes to ⌘⇧F and ⌘⇧N (Phase 13, D13.13) — the in-app menu's only (`menus.rs` gives
+    // the Mac's NSMenu none). A divider has neither, as on the Mac.
+    case "pin":
+    case "unpin":
+      // What the LABEL said, never `toggleHighlight`'s flip of the mirror's state at the tap: a sync
+      // or another window can change the pin while the menu is up (a row menu closes only on its
+      // node's deletion), and Pin must never unpin.
+      if (rec.kind === "line") return;
+      await api.setHighlighted(nodeId, action === "pin");
+      break;
+    case "note":
+      // The ⌘⇧N path, run synchronously inside the item's tap (before any await), so iOS may raise
+      // the soft keyboard for the note's editor.
+      if (rec.kind === "line") return;
+      useWindowState.getState().focusNode(nodeId, "note", { type: "end" });
+      break;
   }
 }
 
@@ -735,8 +751,13 @@ export function holdVisible(ids: string | readonly string[], ms = 1400) {
 /** Reveal a node from the focus pane: go Home if it's outside the current drill,
  * expand its collapsed ancestors, un-hide completed ancestors transiently (the
  * revealKeep semantics), then focus it — the presence-gated scroll effect lands it
- * on screen after the structural changes settle. */
-export function revealNode(nodeId: string) {
+ * on screen after the structural changes settle.
+ *
+ * `{focus: false}` (Phase 13, D13.25 (d); only the phone drawer's member tap passes it): the same
+ * reveal WITHOUT the focus — `revealRow` asks OutlineView for the focus effect's own presence-gated
+ * scroll — so the row comes on screen where the Mac's reveal would put it and no soft keyboard
+ * rises. Every other caller passes nothing and reveals and focuses exactly as before. */
+export function revealNode(nodeId: string, opts?: { focus?: boolean }) {
   const s = ws();
   const node = mirror.get(nodeId);
   if (!node) return;
@@ -752,7 +773,8 @@ export function revealNode(nodeId: string) {
     if (node.isCompleted) held.push(nodeId);
     holdVisible(held, 60_000);
   }
-  s.focusNode(nodeId, "main", { type: "end" });
+  if (opts?.focus === false) s.revealRow(nodeId);
+  else s.focusNode(nodeId, "main", { type: "end" });
 }
 
 function subtreeLines(nodeId: string, lines: string[], depth = 0) {

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { barMayShow, barModeFor, fieldFacts, isKeyboardPayload, isSoft, KB_EASE, SOFT_KEYBOARD_MIN_PX, type FieldFacts } from "./keyboardModel";
+import { barGroupsFor, barMayShow, barModeFor, fieldFacts, isKeyboardPayload, isSoft, KB_EASE, SOFT_KEYBOARD_MIN_PX, type FieldFacts } from "./keyboardModel";
 
 /** The payload literal cargo pins (`keyboard_model::tests`) and qa sends (`kbShow`). */
 const LITERAL = '{"phase":"show","overlap":400.0,"height":400.0,"duration":250.0,"curve":7,"docked":true,"local":true,"hardware":null,"since":null,"seq":1}';
@@ -99,5 +99,44 @@ describe("barModeFor (the toolbar's mode)", () => {
     expect(barModeFor(fieldFacts(el("INPUT", ["pair-input"], {}, { type: "text" })))).toBe("field");
     expect(barModeFor(fieldFacts(el("INPUT", [], { disabled: true }, { type: "text" })))).toBe(null);
     expect(barModeFor(fieldFacts(el("BUTTON", ["strip-btn"])))).toBe(null);
+  });
+});
+
+/** The toolbar's order (`barGroupsFor`): the iPad's is Phase 12's with New line after Underline;
+ * the iPhone's moves New line alone to the first group, after Indent (Ryan, 2026-11-30: "yes move it
+ * up" — it was past the bar's right edge at rest on every phone). The checks' own literals are read
+ * here, so vitest, qa and the iPad's simulator check meet at one order per idiom. */
+describe("barGroupsFor (the toolbar's buttons, in order)", () => {
+  const IPAD = [["outdent", "indent"], ["moveUp", "moveDown"], ["complete", "kind"], ["bold", "italic", "underline", "newline"], ["undo", "redo"]];
+  const PHONE = [["outdent", "indent", "newline"], ["moveUp", "moveDown"], ["complete", "kind"], ["bold", "italic", "underline"], ["undo", "redo"]];
+  const root = join(__dirname, "..", "..");
+  /** A JSON array literal assigned to `name` in a script (`const NAME = [...]` or `NAME='[...]'`). */
+  const literal = (file: string, re: RegExp): string[] => {
+    const m = readFileSync(join(root, file), "utf8").match(re);
+    expect(m, `${file}: ${re}`).not.toBeNull();
+    return JSON.parse(m![1]);
+  };
+  it("the iPad's outline mode: New line after Underline (Phase 13's C5 order, unchanged)", () => {
+    expect(barGroupsFor("outline", false)).toEqual(IPAD);
+  });
+  it("the iPhone's outline mode: New line the first group's third, after Indent; every other button where the iPad has it", () => {
+    expect(barGroupsFor("outline", true)).toEqual(PHONE);
+    const without = (g: readonly (readonly string[])[]) => g.flat().filter((a) => a !== "newline");
+    expect(without(barGroupsFor("outline", true))).toEqual(without(barGroupsFor("outline", false)));
+    expect(barGroupsFor("outline", true)[0].indexOf("newline")).toBe(2);
+  });
+  it("note and sheet: Undo, Redo on both; field: no group (Dismiss alone) on both", () => {
+    for (const phone of [false, true]) {
+      expect(barGroupsFor("note", phone)).toEqual([["undo", "redo"]]);
+      expect(barGroupsFor("sheet", phone)).toEqual([["undo", "redo"]]);
+      expect(barGroupsFor("field", phone)).toEqual([]);
+    }
+  });
+  it("is the order the checks read: qa 22c's KB_ACTIONS (the iPad) and KB_ACTIONS_PHONE, the iPad check's KB_ACTIONS and the phone check's KB_ACTIONS_PHONE, each with Dismiss last", () => {
+    const flat = (phone: boolean) => [...barGroupsFor("outline", phone).flat(), "dismiss"];
+    expect(literal("scripts/qa.mjs", /const KB_ACTIONS = (\[[^\]]*\]);/)).toEqual(flat(false));
+    expect(literal("scripts/qa.mjs", /const KB_ACTIONS_PHONE = (\[[^\]]*\]);/)).toEqual(flat(true));
+    expect(literal("scripts/sim-phase12-check.sh", /^KB_ACTIONS='(\[[^\]]*\])'$/m)).toEqual(flat(false));
+    expect(literal("scripts/sim-phone-check.sh", /^KB_ACTIONS_PHONE='(\[[^\]]*\])'$/m)).toEqual(flat(true));
   });
 });
