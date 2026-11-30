@@ -3029,9 +3029,25 @@ body {
    the row's own 5px into "Sync with the hub" above — a <label> whose whole box is a target, and
    whose bottom 10 px then hit the SWITCH (measured, design-p14 P-D). 13 px of MARGIN — never
    padding, so the equal-padding rule is untouched — puts the switch's box 18 px from it, the
-   room this file keeps between stacked targets (`.touch-hit`). */
+   room this file keeps between stacked targets (`.touch-hit`).
+   Below, the same 13 px sits AFTER the row's dim line whenever one shows, and on the row itself
+   only when none does: the line belongs to its switch, so it sits close under it (8 px) and the
+   clearance from the next target ("Leave sync") follows it. With the 13 px on the row the line
+   read ~18 px from its switch and ~6 px from "Leave sync" — a caption of the button below
+   (review fix, page-house 1). At the tightest scale the switch's 44 px target then ends within a
+   pixel of the line's box (0.34 px into the font's ascent, above its glyphs), and short of it at
+   every larger scale: the line is no target of its own, and it describes this switch. */
 :root[data-platform="mobile"] .sync-live {
-  margin-block: 13px;
+  margin-block: 13px 0;
+}
+
+:root[data-platform="mobile"] .sync-live + .sync-live-state {
+  margin-top: 8px;
+  margin-bottom: 13px;
+}
+
+:root[data-platform="mobile"] .sync-live:not(:has(+ .sync-live-state)) {
+  margin-bottom: 13px;
 }
 
 /* A notice (the selection bar's Fold refusal among them) sits above the bar, never over it. */

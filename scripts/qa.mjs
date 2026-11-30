@@ -19910,6 +19910,38 @@ const live14 = await (async () => {
   log.phoneUnder = under;
   checks.push([`L14.14 phone, scrolled under the pinned head (the SE's page, kept conflicts below${under.staged ? "" : ", NOT STAGED"}): no point of the head's box over the switch's 44 px target lands on the switch (${under.swHit} of ${under.n}), the ✕ is still hit, and below the head the switch still takes a tap at its centre and its bottom edge`, under.staged && under.n > 100 && under.swHit === 0 && under.xHit && under.centre && under.bottom]);
 
+  // L14.10, the line's grouping (review fix, page-house 1): on every mobile page the dim line reads
+  // as its OWN switch's — the gap from the switch's box down to the top of the line's ink is
+  // smaller than the gap from the line's ink down to "Leave sync" — on the iPad, the Air and the SE
+  // at text sizes 12 and 14, live On so a line shows. The row's 13 px of clearance once sat between
+  // the switch and its line (~18 px above the ink, ~6 px below it): the line read as a caption of
+  // "Leave sync". `reach` (logged) is how far the switch's 44 px target reaches past the top of the
+  // line's ink (≤ 0: it stops short of it).
+  const grouping = {};
+  for (const [name, opts] of [["ipad", { mobile: true }], ["air", { phone: PHONE_AIR }], ["se", { phone: PHONE_SE }]]) {
+    for (const fontSize of [12, 14]) {
+      const pg = await open({ ...opts, hasTouch: true, fontSize, config: JOINED_MOBILE });
+      grouping[`${name}-${fontSize}`] = await pg.evaluate((sel) => {
+        const sw = document.querySelector(sel);
+        const line = document.querySelector(".settings-panel .sync-live-state");
+        const leave = document.querySelector(".settings-panel .sync-leave");
+        if (!sw || !line || !leave) return { missing: [!sw && "switch", !line && "line", !leave && "Leave sync"].filter(Boolean) };
+        const range = document.createRange();
+        range.selectNodeContents(line);
+        const rects = [...range.getClientRects()].filter((q) => q.width > 0 && q.height > 0);
+        const inkTop = Math.min(...rects.map((q) => q.top));
+        const inkBottom = Math.max(...rects.map((q) => q.bottom));
+        const s = sw.getBoundingClientRect();
+        const l = leave.getBoundingClientRect();
+        const r2 = (v) => Math.round(v * 100) / 100;
+        return { above: r2(inkTop - s.bottom), below: r2(l.top - inkBottom), reach: r2(s.top + s.height / 2 + 22 - inkTop) };
+      }, SW);
+      await pg.close();
+    }
+  }
+  log.grouping = grouping;
+  checks.push([`L14.10 mobile (the iPad, the Air and the SE at text sizes 12 and 14): the dim line sits closer to its own switch than to 'Leave sync' below it (above/below, px: ${Object.entries(grouping).map(([k, v]) => (v.missing ? `${k} missing ${v.missing.join("+")}` : `${k} ${v.above}/${v.below}`)).join(", ")})`, Object.keys(grouping).length === 6 && Object.values(grouping).every((v) => !v.missing && v.above < v.below)]);
+
   return { checks, log };
 })();
 const liveChecks = live14.checks;
