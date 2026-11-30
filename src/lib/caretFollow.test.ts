@@ -80,10 +80,8 @@ describe("the follow's watch (G4-2)", () => {
     expect(followHand({ type: "pointerdown", target: html, clientX: 10, clientY: 10 }, html)).toBe("end");
   });
 
-  it("a finger or a pen lifting arms it (a touch's end releases the virtualizer's held-back corrections); the trackpad's does not", () => {
-    expect(followHand({ type: "pointerup", pointerType: "touch" })).toBe("arm");
-    expect(followHand({ type: "pointerup", pointerType: "pen" })).toBe("arm");
-    expect(followHand({ type: "pointerup", pointerType: "mouse" })).toBeNull();
+  it("a lift — a finger's, a pen's or the trackpad's — never arms it: the tap's click is still to come, hit-tested where the finger is (the review of G4-2)", () => {
+    for (const pointerType of ["touch", "pen", "mouse"]) expect(followHand({ type: "pointerup", pointerType })).toBeNull();
   });
 
   it("anything else leaves it alone — a cancelled pointer (a pan's), a move, a key", () => {

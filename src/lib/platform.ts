@@ -156,8 +156,9 @@ export const caps: Readonly<{
    * The folio attached mid-edit gives the same hide and never ends it. */
   hideKeyEndsEdit: boolean;
   /** The caret follow keeps WATCHING once it has followed (gate 4's G4-2, `lib/caretFollow.ts`):
-   * for `FOLLOW_SETTLE_MS` after a keyboard event, a resize of the outline's box, a field taking
-   * focus or a finger lifting, it measures the caret line every frame and brings it back when
+   * for `FOLLOW_SETTLE_MS` after a keyboard event, a resize of the outline's box or a field taking
+   * focus (never a finger lifting: the tap's click is still to come), it measures the caret line
+   * every frame and brings it back when
    * something other than the user moved it out of the box — on iOS the virtualizer applies the
    * scroll corrections it held back during a touch as one late scroll from its own last-known
    * offset, which can land just after the follow's and undo it — and the user's own hand (a press, a

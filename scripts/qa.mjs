@@ -13310,6 +13310,110 @@ const kbd = await (async () => {
   checks.push(["22b G4-2: Ryan's Stage Manager sequence (a 723 × 850 page, a pinch with no touchend, a finger tap at 528, the keyboard's event a frame before the resize to 468) — once it has settled the caret line is inside the outline's box and above the toolbar, though the virtualizer moved the outline after the follow; the follow's watch brought it back", g42.pinch.before.active === g42.pinch.id && g42.pinch.after.active === g42.pinch.id && g42.pinch.after.ih === 468 && g42Above(g42.pinch) && g42.pinch.writes.some((x) => x.k === "follow" && x.why === "watch")]);
   checks.push(["22b G4-2: the same tap and keyboard with no pinch before it — the caret line inside the box and above the toolbar (the ordinary follow)", g42.plain.after.active === g42.plain.id && g42.plain.after.ih === 468 && g42Above(g42.plain)]);
 
+  // ---- 22b · G4-2 (review): a finger's tap elsewhere is never moved under it by the follow ------
+  // On iOS a finger's compat mousedown and click come AFTER its pointerup, in a later task (Ryan's
+  // log: a median 19 ms, p90 57 ms over 367 taps), and are hit-tested when they are dispatched. So
+  // nothing between the lift and the click may scroll the outline: a follow run there acts on the
+  // OLD field, and when its caret is out of the box the outline moves under the finger and the
+  // click lands on another row (the review's probe: r27 focused where r142 was tapped). Played in
+  // the device's order: the finger's pointerdown, touchstart and pointerup, 19 ms and a frame, the
+  // reading, then the click. Playwright's own `touchscreen.tap` puts no frame between them.
+  const G4Y_ROWS = [];
+  for (let i = 0; i < 300; i++) G4Y_ROWS.push(node(`y${i}`, null, (i + 1) * 1024, `row number ${i} with some words`, "bulletPoint"));
+  G4Y_ROWS.push(node("ytall", null, 400 * 1024, Array.from({ length: 80 }, (_, i) => `tall prompt line ${i}`).join("\n"), "promptDraft"));
+  for (let i = 0; i < 30; i++) G4Y_ROWS.push(node(`yz${i}`, null, (401 + i) * 1024, `after the prompt ${i}`, "bulletPoint"));
+  const G4Y_SNAPSHOT = { rev: 1, nodes: G4Y_ROWS, canUndo: false, canRedo: false };
+  const g4yPage = async () => {
+    const pg = await shellPage(G4Y_SNAPSHOT, { width: 1024, height: 1366, hasTouch: true });
+    await pg.evaluate(KB_INIT);
+    await pg.waitForTimeout(300);
+    await pg.evaluate(() => {
+      window.__G4Y = 0;
+      window.addEventListener("pf:caret-follow", () => (window.__G4Y += 1));
+    });
+    return pg;
+  };
+  const g4yFocus = (pg, id) =>
+    pg.evaluate(async (id) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusNode(id, "main", { type: "end" }), id);
+  const g4yState = (pg) =>
+    pg.evaluate(async () => {
+      const a = document.activeElement;
+      const s = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+      return { active: a?.closest?.(".node-row")?.dataset.nodeId ?? a?.tagName ?? null, editor: !!a?.matches?.(".node-editor"), focusId: s.focusId, scrollTop: Math.round(document.querySelector(".outline-scroll").scrollTop), follows: window.__G4Y, adds: window.__PF_QA_CALLS.filter((c) => c.cmd === "insert_new_node_relative").map((c) => c.args?.node ?? null) };
+    });
+  const g4yUnder = (pg, x, y) =>
+    pg.evaluate(([x, y]) => {
+      const el = document.elementFromPoint(x, y);
+      return { row: el?.closest?.(".node-row")?.dataset.nodeId ?? null, label: el?.closest?.("button")?.getAttribute("aria-label") ?? null, cls: el?.className ?? null };
+    }, [x, y]);
+  /** The finger's pointerdown, touchstart and pointerup at (x, y), then 19 ms and a frame. */
+  const g4yLift = (pg, x, y) =>
+    pg.evaluate(async ([x, y]) => {
+      const el = document.elementFromPoint(x, y);
+      const o = { bubbles: true, cancelable: true, composed: true, pointerType: "touch", pointerId: 77, isPrimary: true, clientX: x, clientY: y };
+      el.dispatchEvent(new PointerEvent("pointerdown", { ...o, buttons: 1 }));
+      el.dispatchEvent(new Event("touchstart", { bubbles: true }));
+      el.dispatchEvent(new PointerEvent("pointerup", { ...o, buttons: 0 }));
+      await new Promise((r) => setTimeout(r, 19));
+      await new Promise((r) => requestAnimationFrame(() => r()));
+    }, [x, y]);
+  /** Edit `edit` (caret at its end), pan the outline `pan` px with a finger (its touchstart first, as
+   * a real pan begins), then tap the point `aim(pg)` returns in the device's order. */
+  const g4yRun = async ({ edit, pan, aim }) => {
+    const pg = await g4yPage();
+    await g4yFocus(pg, edit);
+    await settle(pg, 400);
+    const s0 = await g4yState(pg);
+    const by = typeof pan === "function" ? await pan(pg) : pan;
+    await pg.evaluate((d) => {
+      const sc = document.querySelector(".outline-scroll");
+      sc.dispatchEvent(new Event("touchstart", { bubbles: true }));
+      sc.scrollTop += d;
+    }, by);
+    await pg.waitForTimeout(900);
+    await frames2(pg);
+    const s1 = await g4yState(pg);
+    const tgt = await aim(pg);
+    const under0 = await g4yUnder(pg, tgt.x, tgt.y);
+    await g4yLift(pg, tgt.x, tgt.y);
+    const mid = await g4yState(pg);
+    const under1 = await g4yUnder(pg, tgt.x, tgt.y);
+    await pg.mouse.click(tgt.x, tgt.y);
+    await pg.waitForTimeout(500);
+    const after = await g4yState(pg);
+    await pg.close();
+    return { s0, s1, by, tgt, under0, under1, mid, after };
+  };
+  /** A row whose text sits near client y `y`. */
+  const g4yRowNear = (y) => (pg) =>
+    pg.evaluate((y) => {
+      const all = [...document.querySelectorAll(".node-row[data-node-id] .node-text-wrap")];
+      const r = all.find((e) => { const b = e.getBoundingClientRect(); return b.top <= y && b.bottom >= y; }) ?? all.find((e) => e.getBoundingClientRect().top > y - 60);
+      const b = r.getBoundingClientRect();
+      return { id: r.closest(".node-row").dataset.nodeId, x: b.left + Math.min(20, b.width / 2), y: b.top + b.height / 2 };
+    }, y);
+  const g4y = {
+    far: await g4yRun({ edit: "y5", pan: 3000, aim: g4yRowNear(600) }),
+    near: await g4yRun({ edit: "y5", pan: 900, aim: g4yRowNear(600) }),
+    // The tall prompt edited with its caret at its end (80 lines down), the outline put back so its
+    // panel's top edge is in view and the caret line below the box; then a tap on its own +.
+    add: await g4yRun({
+      edit: "ytall",
+      // The panel's top edge to y 300: the caret line, 80 lines down, is then below the box.
+      pan: (pg) => pg.evaluate(() => document.querySelector('.node-row[data-node-id="ytall"]').getBoundingClientRect().top - 300),
+      aim: (pg) =>
+        pg.evaluate(() => {
+          const b = document.querySelector('.node-row[data-node-id="ytall"] .row-action-add').getBoundingClientRect();
+          return { id: "ytall", x: b.left + b.width / 2, y: b.top + b.height / 2 };
+        }),
+    }),
+  };
+  log.g4y = g4y;
+  const g4yKept = (r) => r.s1.active === r.s0.active && r.mid.scrollTop === r.s1.scrollTop && r.mid.follows === r.s1.follows;
+  checks.push(["22b G4-2 (review): a finger's tap on a row after panning 3000 px away from the edited one — between its lift and its click (19 ms and a frame, the device's order) the outline does not move and no follow runs, the point is still over the row aimed at, and the click focuses THAT row", g4y.far.s0.active === "y5" && g4yKept(g4y.far) && g4y.far.under1.row === g4y.far.tgt.id && g4y.far.after.focusId === g4y.far.tgt.id]);
+  checks.push(["22b G4-2 (review): …the same after a 900 px pan", g4y.near.s0.active === "y5" && g4yKept(g4y.near) && g4y.near.under1.row === g4y.near.tgt.id && g4y.near.after.focusId === g4y.near.tgt.id]);
+  checks.push(["22b G4-2 (review): …and a tap on a tall prompt's own + (its caret line below the box, its panel's top in view): nothing moves before the click, the point is still over Add node, and the click adds the row", g4y.add.s0.active === "ytall" && g4yKept(g4y.add) && g4y.add.under0.label === "Add node" && g4y.add.under1.label === "Add node" && g4y.add.mid.adds.length === 0 && JSON.stringify(g4y.add.after.adds) === '["ytall"]']);
+
   // ---- 22c · the toolbar above the soft keyboard (C4) -------------------------------------------
   // `.kb-bar` (KeyboardBar.tsx): shown above a docked SOFT keyboard of this app's while a field is
   // focused, in the focused field's mode; each button dispatches the desktop's key at the field

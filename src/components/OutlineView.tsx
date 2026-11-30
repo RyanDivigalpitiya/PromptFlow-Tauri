@@ -267,15 +267,16 @@ export function OutlineView() {
   // when it is partly visible the follow runs again after the animation's teardown. The desktop's
   // presence-gated focus effect above is untouched, and the desktop installs none of this.
   //
-  // Gate 4's G4-2 (`caps.caretFollowSettles`): after a keyboard event, a resize of the box, a field
-  // taking focus or a finger lifting, the follow keeps WATCHING — every frame for `FOLLOW_SETTLE_MS`
-  // after the last of them — because the outline can still move after its scroll without the user:
-  // on iOS the virtualizer applies the corrections it held back during a touch as one scroll from
-  // its own last-known offset, 150 ms after the touch's end or once scrolling stops, and a quick
-  // pinch leaves them held back until the next tap — so that scroll lands just after the follow's and
-  // undoes it (Ryan's iPad: the caret line 155 px and 2634 px below the box). A visible caret is
-  // still never moved; the user's own hand ends the watch, and a finger lifting — the touch's end
-  // that releases those corrections — arms it (`followHand`).
+  // Gate 4's G4-2 (`caps.caretFollowSettles`): after a keyboard event, a resize of the box or a field
+  // taking focus, the follow keeps WATCHING — every frame for `FOLLOW_SETTLE_MS` after the last of
+  // them — because the outline can still move after its scroll without the user: on iOS the
+  // virtualizer applies the corrections it held back during a touch as one scroll from its own
+  // last-known offset, 150 ms after the touch's end or once scrolling stops, and a quick pinch leaves
+  // them held back until the next tap — so that scroll lands just after the follow's and undoes it
+  // (Ryan's iPad: the caret line 155 px and 2634 px below the box). A visible caret is still never
+  // moved, and the user's own hand ends the watch (`followHand`). A finger lifting never starts one:
+  // the tap's compat mousedown and click come after its pointerup and are hit-tested then, so a
+  // follow run in between would move the outline under the finger (`lib/caretFollow.ts`).
   const followFont = useRef(fontSize);
   followFont.current = fontSize;
   useEffect(() => {
@@ -362,14 +363,11 @@ export function OutlineView() {
     const onFocus = () => {
       if (field()) watch("focus");
     };
-    // The user's own hand ends the watch, and a finger lifting arms it (`followHand`; capture,
-    // passive: it only listens).
+    // The user's own hand ends the watch (`followHand`; capture, passive: it only listens).
     const onHand = (e: Event) => {
-      const h = followHand(e as Event & { pointerType?: string; clientX?: number; clientY?: number });
-      if (h === "end") watchUntil = 0;
-      else if (h === "arm" && field()) watch("tap");
+      if (followHand(e as Event & { pointerType?: string; clientX?: number; clientY?: number }) === "end") watchUntil = 0;
     };
-    const HAND = ["pointerdown", "touchstart", "wheel", "pointerup"] as const;
+    const HAND = ["pointerdown", "touchstart", "wheel"] as const;
     document.addEventListener("selectionchange", onSelection);
     if (caps.caretFollowSettles) {
       scrollEl.addEventListener("focusin", onFocus);

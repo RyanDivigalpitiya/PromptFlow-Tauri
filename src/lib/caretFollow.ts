@@ -19,8 +19,14 @@
  * end: the tap that raises the keyboard. Its scroll then lands just after the follow's and undoes it
  * (Ryan's iPad: the outline 155 px and 2634 px the wrong way; the simulator, instrumented: the
  * follow's +356 px reverted 9 ms later). So for `FOLLOW_SETTLE_MS` after the last keyboard event,
- * resize of the box, field focus or finger lift, the follow measures the caret line every frame and
- * brings it back when it has left the box, until the user's own hand ends the watch (`followHand`).
+ * resize of the box or field focus, the follow measures the caret line every frame and brings it
+ * back when it has left the box, until the user's own hand ends the watch (`followHand`).
+ *
+ * A finger LIFTING never starts a watch (the review of G4-2): on iOS a tap's compat mousedown and
+ * click come after its pointerup, in a later task (Ryan's log: a median 19 ms, p90 57 ms), and are
+ * hit-tested when they are dispatched — so a follow run between the two acted on the OLD field and,
+ * when its caret was out of the box, moved the outline under the finger: the click landed on
+ * another row, or off a prompt's + onto the column beside it.
  *
  * Pure rules (`revealDelta`, `followAction`, `followHand`) and one DOM reading
  * (`caretLineRect`). */
@@ -29,7 +35,7 @@ import { caretTop, selectionPoints, serializeEditor } from "./caret";
 import { isPhantomPress } from "./platform";
 
 /** How long (ms) the follow keeps watching after the last keyboard event, resize of the outline's
- * box, field focus or finger lift (G4-2): past the keyboard's own animation (383 ms on the iPad) and
+ * box or field focus (G4-2): past the keyboard's own animation (383 ms on the iPad) and
  * the virtualizer's held-back correction, which lands 150 ms after the touch's end or 150 ms after
  * the follow's own scroll stops (its `isScrollingResetDelay`) — under 200 ms after the keyboard
  * event in Ryan's log and the simulator's. */
@@ -38,14 +44,11 @@ export const FOLLOW_SETTLE_MS = 600;
 /** Pure: what the user's own hand on the page does to the follow's watch. A press (a finger's, a
  * pen's or the trackpad's `pointerdown`, never iPadOS's phantom press at (−1, −1)), a finger landing
  * (`touchstart`, which a finger's pan begins with) or a wheel (the trackpad's scroll) ENDS it, so
- * the follow never fights a pan, a fling or a tap elsewhere: whatever the hand does decides. A
- * finger or a pen LIFTING after a press (`pointerup`; a pan's pointer is cancelled instead, and
- * gets none) ARMS it: a touch's end is what releases the virtualizer's held-back corrections, so
- * the outline can move 150 ms later with nothing else to trigger the follow — a tap on the row
- * already being edited, say. Anything else: null. */
-export function followHand(e: { type: string; pointerType?: string; target?: unknown; clientX?: number; clientY?: number }, docRoot?: unknown): "end" | "arm" | null {
+ * the follow never fights a pan, a fling or a tap elsewhere: whatever the hand does decides. Anything
+ * else — a lift (`pointerup`), a cancelled pointer, a move, a key — null: a lift never arms it (the
+ * header: the tap's click is still to come, hit-tested where the finger is). */
+export function followHand(e: { type: string; pointerType?: string; target?: unknown; clientX?: number; clientY?: number }, docRoot?: unknown): "end" | null {
   if (e.type === "touchstart" || e.type === "wheel") return "end";
-  if (e.type === "pointerup") return e.pointerType === "touch" || e.pointerType === "pen" ? "arm" : null;
   if (e.type !== "pointerdown") return null;
   const p = { target: e.target, clientX: e.clientX ?? 0, clientY: e.clientY ?? 0 };
   return (docRoot === undefined ? isPhantomPress(p) : isPhantomPress(p, docRoot)) ? null : "end";
@@ -56,8 +59,8 @@ export function followHand(e: { type: string; pointerType?: string; target?: unk
 export const FOLLOW_EVENT = "pf:caret-follow";
 
 /** What scheduled a follow run: a keyboard event, a resize of the box, a selection change in the
- * field, a field taking focus, a finger lifting, the watch's next frame, or an animation's teardown. */
-export type FollowWhy = "keyboard" | "resize" | "selection" | "focus" | "tap" | "watch" | "teardown";
+ * field, a field taking focus, the watch's next frame, or an animation's teardown. */
+export type FollowWhy = "keyboard" | "resize" | "selection" | "focus" | "watch" | "teardown";
 
 /** `FOLLOW_EVENT`'s detail: the trigger, the scroll (px, positive down), the caret line and the box
  * it was judged against (client px), and the scroller's offset before the scroll. */
