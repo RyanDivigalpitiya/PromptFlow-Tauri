@@ -16221,8 +16221,11 @@ const iphone = await (async () => {
   checks.push(["24 I4 (guard): no sideways scroll in .outline-scroll at any phone page at fonts 14 and 17", i4.length === PHONE_PAGES.length * 2 && i4.every((x) => x.sw <= x.cw)]);
 
   // I9 (guard, desktop): the strip rides the font alone — 16 × topbarScale(font) at 14, 20 and 40 in
-  // a 600 px desktop page, with no data-fit-n; and 28.8 px in a 480 × 760 one drilled at 40, where a
-  // leaked fit would bind (the strip needs 512 px there).
+  // a 600 px desktop page, with no data-fit-n; and 28.8 px drilled at 40 in a 480 × 760 one (the Mac's
+  // minWidth) with the dock switcher and the sync indicator on (9 buttons, asserted — else FAIL "not
+  // staged"): a leaked fit needs 493.2 px there and would give 27.9 px. With the default 7 buttons it
+  // binds only below 391.6 px, under the Mac's 480 px minimum, so it would be invisible there (the
+  // final review: this clause, as first staged, could not fail under M13.3).
   const i9 = [];
   {
     const pg = await deskPage({ w: 600, h: 760 });
@@ -16231,15 +16234,24 @@ const iphone = await (async () => {
       i9.push({ font, ...(await pg.evaluate(() => { const t = document.querySelector(".topbar"); return { fs: parseFloat(getComputedStyle(t).fontSize), fitN: t.getAttribute("data-fit-n") }; })) });
     }
     await pg.close();
-    // The main fixture: its first roots have children to drill into (TB_SNAPSHOT's have none).
-    const p2 = await deskPage({ w: 480, h: 760 }, SNAPSHOT);
+    // The main fixture: its first roots have children to drill into (TB_SNAPSHOT's have none). The
+    // dock switcher and one kept conflict (the Mac's amber-dot indicator, from a `sync://status`) bring
+    // the strip to 9 buttons.
+    const p2 = await deskPage({ w: 480, h: 760 }, SNAPSHOT, () => {
+      localStorage.setItem("pf.focusDockSwitcher", "1");
+      window.__PF_QA_CONFLICTS = [{ id: 20, record: "node", recordId: "n1", cause: "replaced", lostText: "x", lostNote: "", lostAt: 1, wonText: "y", wonAt: 2, capturedAt: 1700000000000 }];
+    });
+    // The Mac reads the sync status from events only (section 13's kept-conflicts page does the same).
+    await p2.evaluate((st) => window.__PF_QA_EVENT("sync://status", { ...st, conflicts: 1, conflictsRev: 1 }), STATUS_KEPT);
     const drilled = await drillFirst(p2);
     await setFont(p2, 40);
-    i9.push({ font: 40, w: 480, drilled, ...(await p2.evaluate(() => { const t = document.querySelector(".topbar"); return { fs: parseFloat(getComputedStyle(t).fontSize), fitN: t.getAttribute("data-fit-n") }; })) });
+    await p2.waitForSelector(".topbar .sync-indicator", { timeout: 5000 }).catch(() => {});
+    await frames(p2);
+    i9.push({ font: 40, w: 480, drilled, ...(await p2.evaluate(() => { const t = document.querySelector(".topbar"); return { fs: parseFloat(getComputedStyle(t).fontSize), fitN: t.getAttribute("data-fit-n"), buttons: t.querySelectorAll("button").length }; })) });
     await p2.close();
   }
   log.i9 = i9;
-  checks.push(["24 I9 (guard, desktop): the TopBar's font-size is 16 × topbarScale(font) at 14, 20 and 40 in a 600 px desktop page, with no data-fit-n; 28.8 px drilled at 40 in a 480 × 760 one", i9.length === 4 && i9.slice(0, 3).every((x) => Math.abs(x.fs - 16 * topbarScale(x.font)) <= 0.05 && x.fitN === null) && !!i9[3].drilled && Math.abs(i9[3].fs - 28.8) <= 0.05 && i9[3].fitN === null]);
+  checks.push([`24 I9 (guard, desktop): the TopBar's font-size is 16 × topbarScale(font) at 14, 20 and 40 in a 600 px desktop page, with no data-fit-n; 28.8 px drilled at 40 in a 480 × 760 one with 9 buttons, where a leaked fit would give 27.9 (${i9[3] ? `${i9[3].buttons} buttons${i9[3].buttons === 9 ? "" : ", NOT STAGED"}, ${r1(i9[3].fs)} px` : "?"})`, i9.length === 4 && i9.slice(0, 3).every((x) => Math.abs(x.fs - 16 * topbarScale(x.font)) <= 0.05 && x.fitN === null) && !!i9[3].drilled && i9[3].buttons === 9 && Math.abs(i9[3].fs - 28.8) <= 0.05 && i9[3].fitN === null]);
 
   // I18 (guard, iPad): on the pad idiom at 375 × 812 and 1024 × 1366, Settings and the template sheet
   // have C1's rects, padding and colours, and the template sheet's hint is visible.
