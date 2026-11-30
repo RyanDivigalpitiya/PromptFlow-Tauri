@@ -112,7 +112,9 @@ export function dismissField(): void {
 // Stage Manager window is dragged with the keyboard up (and shows it again when the drag ends, 1–1.5
 // s later), at a rotation (shown again within 40 ms), on leaving Stage Manager — each of those hides
 // straight after a frame change of the same transaction, where the hide key's comes ALONE (the
-// payload's `since`, measured natively: 8–24 ms against 399 ms and more in Ryan's gate 4 log). So a
+// payload's `since`, measured natively: 8–24 ms against 237 ms and more in Ryan's gate 4 log — the
+// hide key's own 399 ms and more; the one at 237, after an unprompted show as the app resumed, most
+// likely iPadOS's, and ending that edit is harmless: Dismiss's blur, no text lost). So a
 // hide ARMS the end only when a docked soft keyboard of this app's went down, alone, while a field
 // kept its focus with NO hardware keyboard connected (`hideArmsEnd`), and the edit ends —
 // `dismissField`, the toolbar's own blur — after `HIDE_END_GRACE_MS`, unless inside it a payload
@@ -130,7 +132,8 @@ export function dismissField(): void {
 export const HIDE_END_GRACE_MS = 600;
 
 /** How long a hide must come after the previous keyboard payload to be the hide key's (`since`, ms):
- * iPadOS's own hides follow a frame change by 8–24 ms, the hide key's by 399 ms and more. */
+ * iPadOS's own hides that follow a frame change do so by 8–24 ms, and every lone hide in Ryan's gate 4
+ * log came 237 ms or more after the last keyboard event (the hide key's 399 ms and more). */
 export const HIDE_ALONE_MS = 100;
 
 /** Pure: whether a payload arms the end of the edit — a hide of THIS app's (`local`), with NO

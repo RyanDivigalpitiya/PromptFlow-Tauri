@@ -90,8 +90,9 @@ pub struct KeyboardPayload {
     pub hardware: Option<bool>,
     /// Milliseconds since the previous payload the page was sent (`since_ms`; `null` for the first),
     /// measured here, where the notifications arrive, never across the IPC (gate 4's G4-1). The soft
-    /// keyboard's own hide key posts its hide ALONE — on Ryan's iPad 399 ms or more after the last
-    /// keyboard event — while iPadOS's own hides come straight after a frame change of the same
+    /// keyboard's own hide key posts its hide ALONE — on Ryan's iPad every lone hide came 237 ms or
+    /// more after the last keyboard event, the hide key's 399 ms or more — while iPadOS's own hides
+    /// that follow a frame change come straight after it, in the same
     /// transaction: a Stage Manager window dragged with the keyboard up (14–15 ms, and the keyboard
     /// shown again 1–1.5 s later, when the drag ends), the folio attached (24 ms), a leaving of Stage
     /// Manager (8 ms). The page ends an edit only at a hide that came alone.
