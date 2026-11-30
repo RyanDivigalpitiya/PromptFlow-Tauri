@@ -718,6 +718,85 @@ fn sync_status_prints_the_live_delivery_and_process_lines() {
     }
 }
 
+/// A SOCKS5 proxy on loopback (`ALL_PROXY=socks5://…` to curl) that waits `delay` before it
+/// connects onward, then relays both ways: time spent BEFORE the request goes out, as a slow
+/// name lookup or the TCP and TLS handshakes to Cloudflare's edge are — counted in curl's
+/// `time_pretransfer` and `time_total`, and never in the hub's hold.
+fn slow_socks(delay: Duration) -> u16 {
+    let [port] = free_ports(1)[..] else { unreachable!() };
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(c) = conn else { continue };
+            std::thread::spawn(move || {
+                let _ = socks_relay(c, delay);
+            });
+        }
+    });
+    port
+}
+
+/// One SOCKS5 CONNECT (no authentication, an IPv4 address — curl's `socks5://` resolves
+/// locally), held `delay`, then relayed until either side closes.
+fn socks_relay(mut c: TcpStream, delay: Duration) -> std::io::Result<()> {
+    let mut greeting = [0u8; 2];
+    c.read_exact(&mut greeting)?;
+    let mut methods = vec![0u8; usize::from(greeting[1])];
+    c.read_exact(&mut methods)?;
+    c.write_all(&[5, 0])?;
+    let mut head = [0u8; 4];
+    c.read_exact(&mut head)?;
+    if head != [5, 1, 0, 1] {
+        return Ok(()); // not an IPv4 CONNECT: curl then fails, and the test with it
+    }
+    let mut at = [0u8; 6];
+    c.read_exact(&mut at)?;
+    let to = std::net::SocketAddr::from(([at[0], at[1], at[2], at[3]], u16::from_be_bytes([at[4], at[5]])));
+    std::thread::sleep(delay);
+    let mut up = TcpStream::connect(to)?;
+    c.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])?;
+    let (mut c_in, mut up_out) = (c.try_clone()?, up.try_clone()?);
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut c_in, &mut up_out);
+        let _ = up_out.shutdown(std::net::Shutdown::Write);
+    });
+    let _ = std::io::copy(&mut up, &mut c);
+    let _ = c.shutdown(std::net::Shutdown::Write);
+    Ok(())
+}
+
+/// Review fix (hub-protocol 4): `--probe-wait` judges the HOLD, not the way to the hub. Through
+/// a proxy that takes 1.2 s before the request goes out — a slow DNS answer or TLS handshake to
+/// the edge, as curl counts them — a healthy 2 s hold still reads `after 2.0 s` and passes,
+/// with the 1.2 s printed beside it. Judged on `time_total`, the same healthy route read 3.2 s:
+/// "answered after its hold", exit 1, a false alarm mid-deploy.
+#[test]
+fn probe_wait_times_the_hold_from_the_requests_send_not_from_curls_start() {
+    let (hub, _status) = live_hub("probeslow");
+    let socks = slow_socks(Duration::from_millis(1200));
+    let env = vec![
+        ("PF_SYNC_URL", format!("http://127.0.0.1:{}", hub.sync_port)),
+        ("PF_SYNC_BEARER", BEARER.to_string()),
+        ("PF_PROBE_WAIT_SECS", "2".to_string()),
+        ("ALL_PROXY", format!("socks5://127.0.0.1:{socks}")),
+        ("NO_PROXY", String::new()),
+    ];
+    let started = Instant::now();
+    let (code, out) = sync_status(&["--probe-wait"], &env);
+    assert!(started.elapsed() >= Duration::from_millis(2 * 1200 + 2000), "both requests went through the slow proxy: {out}");
+    let got = line_of(&out, "probe-wait     200");
+    assert!(got.starts_with("probe-wait     200 changed:false after 2.0 s (the request went out "), "{out}");
+    let sent: f64 = got
+        .split("went out ")
+        .nth(1)
+        .and_then(|r| r.split(' ').next())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| panic!("no send time in: {got}"));
+    assert!((1.1..2.0).contains(&sent), "the 1.2 s before the send is printed beside the hold: {got}");
+    assert!(out.contains("probe-wait     ok — "), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
 /// `--probe-wait` (deploy day's step 4b, here at a LOCAL hub with a 2 s hold): a quiet hold
 /// answered at its deadline is `ok` (exit 0); every way it can go wrong is exit 1 with its own
 /// words — a wrong credential (what Access not covering `/v1/wait` looks like), a hub without

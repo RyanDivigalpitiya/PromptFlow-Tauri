@@ -57,7 +57,7 @@ Each of these is a precondition of the procedure below:
   - (a) Run an unbundled debug build (`npx tauri build --debug --no-bundle`) on a throwaway `PROMPTFLOW_STORE` with sync NOT configured, under `PROMPTFLOW_SYNC_TRACE=1`. Within 2 s of launch the trace shows `live visible=1`. ⌘H, un-hide, minimise and another Space each flip it (`from=notify`). The app launches and quits normally.
   - (b) With Ryan's yes to the playground's own namespaced Keychain item, run `scripts/sync-playground.sh gui a`. ⌘H turns `a` `waiting: false` on the playground's `/stats` within 55 s, and un-hide turns it back to `true` within 5 s.
   - A failure in either is fixed before deploy day.
-- **`scripts/sync-status.sh --probe-wait` through the real tunnel**, on deploy day, at step 4b below and before any app moves. It is the one-minute proof that the route works, that Access covers `/v1/wait`, and that Cloudflare's edge passes a held answer whole. Tonight it ran only against local hubs and canned loopback answers.
+- **`scripts/sync-status.sh --probe-wait` through the real tunnel**, on deploy day, at step 4b below and before any app moves. It is the one-minute proof that the route works, that Access covers `/v1/wait`, and that Cloudflare's edge passes a held answer whole. It judges the hold from the moment the request went out to the answer's first byte (the hub's hold plus about one round trip), and prints the name lookup and the TCP and TLS handshakes before it apart, so a slow DNS answer or handshake to the edge is not read as a late answer. Tonight it ran only against local hubs, canned loopback answers and a slow loopback proxy.
 
 The procedure's other preconditions are also still to come:
 

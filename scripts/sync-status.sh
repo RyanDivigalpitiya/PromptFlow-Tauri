@@ -37,8 +37,13 @@
 #
 # `--probe-wait` (the tunnel half, attended, design-p14 §4.5 step 4b — deploy day, after the
 # hub and before any app): GET /v1/health for its latestSeq N, then ONE
-# GET /v1/wait?since=N&device=pf-probe&wait=50, printing the status and the elapsed time.
-# Expect `200 changed:false` at 50.0 ± 0.5 s (exit 0). A `changed:true` sooner means a device
+# GET /v1/wait?since=N&device=pf-probe&wait=50, printing the status and the hold as curl saw
+# it: from the moment the request went out (`time_pretransfer`, after the name lookup and the
+# TCP and TLS handshakes to the edge) to the answer's first byte (`time_starttransfer`) — the
+# hub's hold, which it times from the request's arrival, plus about one round trip. The time
+# before the request went out is printed beside it and judged by nothing: a slow DNS answer or
+# TLS handshake is not the route holding the answer back. Expect `200 changed:false` at
+# 50.0 ± 0.5 s (exit 0). A `changed:true` sooner means a device
 # pushed meanwhile: run it again. A 401 / 403 means the Access application does not cover
 # /v1/wait; a 524, or a cut before 50 s, means the edge does not pass a held response — both
 # are a roll back (or a fix) BEFORE any app moves (exit 1). It writes nothing on the hub (a
@@ -178,7 +183,7 @@ fi
 # ---- --probe-wait: one held /v1/wait through the tunnel (deploy day, attended) ------------
 probe_wait() {
   need_jq
-  local hresp hcode hbody seq out last code t body changed
+  local hresp hcode hbody seq out last code total pre first t sent body changed
   hresp=$(curl -s -w '\n%{http_code}' -m 20 "${access[@]+"${access[@]}"}" \
     -H "Authorization: Bearer $BEARER" "$URL/v1/health" || true)
   hcode=$(printf '%s' "$hresp" | tail -n1)
@@ -192,15 +197,21 @@ probe_wait() {
     echo "probe-wait     /v1/health names no liveWait: this hub predates live updates (0.3.0)"
   fi
   echo "probe-wait     GET $URL/v1/wait?since=$seq&device=pf-probe&wait=$PROBE_SECS — expect 200 changed:false after $PROBE_SECS.0 ± 0.5 s"
-  out=$(curl -s -w '\n%{http_code} %{time_total}' -m $((PROBE_SECS + 15)) "${access[@]+"${access[@]}"}" \
+  out=$(curl -s -w '\n%{http_code} %{time_total} %{time_pretransfer} %{time_starttransfer}' -m $((PROBE_SECS + 15)) \
+    "${access[@]+"${access[@]}"}" \
     -H "Authorization: Bearer $BEARER" "$URL/v1/wait?since=$seq&device=pf-probe&wait=$PROBE_SECS" || true)
   last=$(printf '%s' "$out" | tail -n1)
-  code=${last%% *}
-  t=${last#* }
+  read -r code total pre first <<<"$last"
+  # The hold: from the request's send to the answer's first byte; with no answer at all (a cut,
+  # or nothing reachable), from the send to the end. Never the handshake before the send.
+  t=$(awk -v tot="${total:-0}" -v pre="${pre:-0}" -v first="${first:-0}" \
+    'BEGIN { end = (first > 0) ? first : tot; h = end - pre; if (h < 0) h = 0; printf "%.3f", h }')
+  sent=$(awk -v pre="${pre:-0}" 'BEGIN { printf "%.1f", pre }')
   body=$(printf '%s' "$out" | sed '$d')
   changed=$(printf '%s' "$body" | jq -r 'if type == "object" and has("changed") then (.changed | tostring) else "-" end' 2>/dev/null || echo -)
   [ -n "$changed" ] || changed=-
-  printf 'probe-wait     %s changed:%s after %.1f s\n' "$code" "$changed" "$t"
+  printf 'probe-wait     %s changed:%s after %.1f s (the request went out %s s after curl started: name lookup, TCP, TLS)\n' \
+    "$code" "$changed" "$t" "$sent"
   within() { awk -v t="$t" -v s="$PROBE_SECS" 'BEGIN { d = t - s; if (d < 0) d = -d; exit !(d <= 0.5) }'; }
   early() { awk -v t="$t" -v s="$PROBE_SECS" 'BEGIN { exit !(t < s - 0.5) }'; }
   case "$code" in
