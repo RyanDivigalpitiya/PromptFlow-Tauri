@@ -3711,3 +3711,624 @@ fn the_cut_proxy_cuts_a_slow_answer_as_the_edge_does() {
     let health: HealthResponse = res.body_mut().read_json().unwrap();
     assert_eq!(health.hub_id, hub.health().hub_id, "the hub's own answer, whole");
 }
+
+// MARK: - Phase 14, C6: live updates against the real hub (design-p14 §6.2, §4.6.3)
+
+use promptflow_tauri_lib::live::{LiveShown, Outcome as Wait};
+use promptflow_tauri_lib::pacer::Schedule;
+use std::time::Instant;
+
+/// No grace cycle and no poll: inside a delivery test's window ONLY the wait can deliver.
+const DELIVERY: Schedule = Schedule { grace: Duration::ZERO, debounce: Duration::from_secs(2), poll: None };
+
+impl HubProcess {
+    /// A RESTORE as the runbook does it — ONE stop, the saved files copied in, `promptflow-sync
+    /// --mark-restored` on the stopped database, ONE spawn — so the hub never serves the
+    /// restored log unmarked, and the down window is one window.
+    fn restore_marked(&mut self, saved: &tempdir::TempDir) {
+        self.stop();
+        for f in self.db_files() {
+            let _ = std::fs::remove_file(&f);
+        }
+        for e in std::fs::read_dir(saved.path()).unwrap() {
+            let e = e.unwrap();
+            std::fs::copy(e.path(), self.db_dir().join(e.file_name())).unwrap();
+        }
+        let out = Command::new(&self.bin)
+            .arg("--mark-restored")
+            .env("HOME", &self.home)
+            .env_remove("PF_SYNC_CONFIG")
+            .output()
+            .expect("could not run --mark-restored");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        self.spawn();
+    }
+
+    /// One `/stats` figure, as an integer.
+    fn stat(&self, path: &[&str]) -> i64 {
+        let mut v = self.stats();
+        for k in path {
+            v = v[*k].clone();
+        }
+        v.as_i64().unwrap_or_else(|| panic!("/stats {path:?} is not a number"))
+    }
+
+    /// Until the hub holds `dev`'s wait (`requests.live_connections >= 1` and its device row
+    /// `waiting`), within `within`; false if it never does.
+    fn holds(&self, dev: &Device, within: Duration) -> bool {
+        let id = id_of(dev);
+        let deadline = Instant::now() + within;
+        while Instant::now() < deadline {
+            let st = self.stats();
+            let waiting = device_row(&st, &id).is_some_and(|r| r["waiting"] == true);
+            if st["requests"]["live_connections"].as_i64().unwrap_or(0) >= 1 && waiting {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+}
+
+impl Device {
+    /// A store that has already seeded `hub`, whose requests go to `url` (a proxy in front of
+    /// the hub) — what `Device::new` writes, at another address.
+    fn new_at(name: &'static str, hub: &HubProcess, url: &str) -> Device {
+        let dev = Device::fresh(name, url);
+        let hub_id = hub.health().hub_id.expect("the hub names itself");
+        dev.with(|s| {
+            s.set_setting(MODE_KEY, "seed").unwrap();
+            s.set_setting(SEEDED_KEY, "1").unwrap();
+            s.set_setting(HUB_ID_KEY, &hub_id).unwrap();
+            s.set_sync_enabled(true).unwrap();
+        });
+        dev
+    }
+
+    /// This store's own configuration, and its cursor — what the waiter is handed.
+    fn wait_from(&self) -> (client::SyncConfig, i64) {
+        self.with(|s| (client::config_of(s, &self.secrets).unwrap(), s.sync_cursor().unwrap_or(0)))
+    }
+
+    /// One wait from this store's cursor, on a thread of its own: its answer arrives on the
+    /// returned channel with the instant it came.
+    fn wait_in_thread(&self, secs: u32, margin: Duration) -> std::sync::mpsc::Receiver<(Wait, Instant)> {
+        let (cfg, since) = self.wait_from();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let o = client::live_wait_once(&agent(), &cfg, since, secs, margin);
+            let _ = tx.send((o, Instant::now()));
+        });
+        rx
+    }
+
+    /// The headless loop on this store (switched as given, visible), for `secs`.
+    fn live_run(&self, schedule: Schedule, switch: bool, secs: u64) -> client::HeadlessReport {
+        client::run_headless(&self.store, &self.secrets, schedule, switch, true, Duration::from_secs(secs))
+    }
+}
+
+/// D14.1, D14.4: B's wait, held by the hub, is answered `Changed` within a second of A's push
+/// — WOKEN by the commit, not answered at arrival — and B's next ordinary cycle holds the text.
+#[test]
+fn a_live_wait_wakes_for_another_devices_edit_within_a_second() {
+    let hub = HubProcess::start();
+    let a = Device::new("A", &hub);
+    let b = Device::new("B", &hub);
+    let x = typed(&a, "PF14 live: before");
+    a.sync();
+    b.sync();
+    let answer = b.wait_in_thread(10, Duration::from_secs(5));
+    assert!(hub.holds(&b, Duration::from_secs(5)), "the hub never held B's wait");
+    let (woken, immediate) = (hub.stat(&["live", "woken"]), hub.stat(&["live", "immediate"]));
+    tick();
+    a.with(|s| s.set_text(x, "PF14 live: edited on A".into(), None, None, None).unwrap());
+    a.sync();
+    let pushed = Instant::now();
+    let (o, at) = answer.recv_timeout(Duration::from_secs(1)).expect("B's wait answered within a second of A's push");
+    assert!(matches!(o, Wait::Changed { .. }), "{o:?}");
+    assert!(at.saturating_duration_since(pushed) < Duration::from_secs(1));
+    assert_eq!(hub.stat(&["live", "woken"]), woken + 1, "the hub WOKE the held wait");
+    assert_eq!(hub.stat(&["live", "immediate"]), immediate, "…rather than answering it at arrival");
+    b.sync();
+    assert_eq!(b.text(x).as_deref(), Some("PF14 live: edited on A"));
+}
+
+/// D14.5 (M14.2): a device is never woken by its own push — its wait runs to its hold, quiet.
+#[test]
+fn a_live_wait_is_quiet_after_its_own_push() {
+    let hub = HubProcess::start();
+    let b = Device::new("B", &hub);
+    typed(&b, "PF14 own: first");
+    b.sync();
+    let answer = b.wait_in_thread(3, Duration::from_secs(5));
+    assert!(hub.holds(&b, Duration::from_secs(5)));
+    let woken = hub.stat(&["live", "woken"]);
+    let t = Instant::now();
+    typed(&b, "PF14 own: pushed while waiting");
+    b.sync();
+    let (o, _) = answer.recv_timeout(Duration::from_secs(8)).expect("an answer");
+    assert_eq!(o, Wait::Quiet, "woken by its own rows");
+    assert!(t.elapsed() >= Duration::from_millis(2000), "it held to its deadline: {:?}", t.elapsed());
+    assert_eq!(hub.stat(&["live", "woken"]), woken);
+}
+
+/// 14.3 through the real binary: a held wait shows on the status surface while it is held —
+/// `live_connections`, the device `waiting`, its `req_waits` — and is gone once answered.
+#[test]
+fn the_status_surface_counts_held_waits() {
+    let hub = HubProcess::start();
+    let b = Device::new("B", &hub);
+    b.sync();
+    let id = id_of(&b);
+    let answer = b.wait_in_thread(2, Duration::from_secs(5));
+    assert!(hub.holds(&b, Duration::from_secs(5)));
+    let st = hub.stats();
+    assert_eq!(st["requests"]["live_connections"], 1);
+    assert_eq!(device_row(&st, &id).unwrap()["req_waits"], 1);
+    let (o, _) = answer.recv_timeout(Duration::from_secs(8)).unwrap();
+    assert_eq!(o, Wait::Quiet);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let st = hub.stats();
+        if st["requests"]["live_connections"] == 0 && device_row(&st, &id).unwrap()["waiting"] == false {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the held wait never left the status surface: {st}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// D14.2 (check2 1, M14.38): a page names `liveWait`, and EVERY ordinary cycle offers it on
+/// the cursor the store holds — the IDLE cycle ("nothing queued") as well as one that pushes.
+#[test]
+fn a_page_names_live_wait_and_a_cycle_offers_it() {
+    let hub = HubProcess::start();
+    assert_eq!(hub.health().live_wait, Some(50), "health names it");
+    let a = Device::new("A", &hub);
+    typed(&a, "PF14 offer: pushed");
+    let pushing = a.sync_report();
+    let cursor = || a.with(|s| s.sync_cursor().unwrap_or(0));
+    let o = pushing.live.expect("a cycle that pushes offers");
+    assert_eq!((o.wait_secs, o.cursor), (50, cursor()));
+    let idle = a.sync_report();
+    assert_eq!(a.with(|s| s.pending_count()), 0, "nothing queued: the idle return");
+    let o = idle.live.expect("the IDLE cycle offers too");
+    assert_eq!((o.wait_secs, o.cursor, o.epoch), (50, cursor(), a.with(|s| s.sync_epoch())));
+}
+
+/// A proxy in front of a hub that hands every answer's BODY to `rewrite` (with the request's
+/// method and target) and fixes its `Content-Length` — and records each request, as the
+/// recording proxy does.
+struct RewritingProxy {
+    url: String,
+    seen: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl RewritingProxy {
+    fn in_front_of(upstream_url: &str, rewrite: impl Fn(&str, &str, Vec<u8>) -> Vec<u8> + Send + Sync + 'static) -> RewritingProxy {
+        let upstream = addr_of(upstream_url);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let rewrite = Arc::new(rewrite);
+        let url = listen(move |mut client| {
+            let Some(req) = read_request(&mut BufReader::new(&client)) else { return };
+            log.lock().unwrap().push((req.method.clone(), req.target.clone()));
+            let Ok(mut up) = std::net::TcpStream::connect(&upstream) else { return };
+            if up.write_all(&forwarded(&req)).is_err() {
+                return;
+            }
+            let mut answer = Vec::new();
+            let _ = up.read_to_end(&mut answer);
+            let Some(end) = answer.windows(4).position(|w| w == b"\r\n\r\n") else {
+                let _ = client.write_all(&answer);
+                return;
+            };
+            let head = String::from_utf8_lossy(&answer[..end]).to_string();
+            let mut body = answer[end + 4..].to_vec();
+            if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+                let mut r = BufReader::new(&body[..]);
+                let mut plain = Vec::new();
+                loop {
+                    let mut size = String::new();
+                    if r.read_line(&mut size).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+                    let mut chunk = vec![0; n + 2];
+                    if n == 0 || r.read_exact(&mut chunk).is_err() {
+                        break;
+                    }
+                    plain.extend_from_slice(&chunk[..n]);
+                }
+                body = plain;
+            }
+            let body = rewrite(&req.method, &req.target, body);
+            let mut out = String::new();
+            for line in head.split("\r\n") {
+                let l = line.to_ascii_lowercase();
+                if !l.starts_with("connection:") && !l.starts_with("content-length:") && !l.starts_with("transfer-encoding:") {
+                    out.push_str(line);
+                    out.push_str("\r\n");
+                }
+            }
+            out.push_str(&format!("Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()));
+            let mut bytes = out.into_bytes();
+            bytes.extend_from_slice(&body);
+            let _ = client.write_all(&bytes);
+        });
+        RewritingProxy { url, seen }
+    }
+
+    fn requests(&self) -> Vec<(String, String)> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+/// `body` with `from` replaced by `to` (each occurrence), and how many there were.
+fn replaced(body: &[u8], from: &str, to: &str) -> (Vec<u8>, usize) {
+    let text = String::from_utf8_lossy(body);
+    let n = text.matches(from).count();
+    (text.replace(from, to).into_bytes(), n)
+}
+
+/// sync-safety B1 (c), check2 1 (M14.34): the push-answer restore path hands
+/// `recover_from_snapshot` an `out` that already carries the pre-snapshot offer; it must offer
+/// NOTHING, and come back at once. Driven through a proxy that rewrites the PUSH answer's
+/// `"restoreGen":0` to `"restoreGen":1` (same length), so `weigh_answer` reads it Restored
+/// while the snapshot that follows names generation 0 again.
+#[test]
+fn recover_from_snapshot_offers_nothing() {
+    let hub = HubProcess::start();
+    let rewrote = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let r2 = rewrote.clone();
+    let proxy = RewritingProxy::in_front_of(&hub.url, move |method, target, body| {
+        if method == "POST" && target.starts_with("/v1/push") {
+            let (b, n) = replaced(&body, "\"restoreGen\":0", "\"restoreGen\":1");
+            r2.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+            b
+        } else {
+            body
+        }
+    });
+    let a = Device::new_at("A", &hub, &proxy.url);
+    typed(&a, "PF14 restore path: pushed");
+    let c = a.sync_report();
+    assert_eq!(rewrote.load(std::sync::atomic::Ordering::SeqCst), 1, "the push answer named generation 0, once");
+    assert!(proxy.requests().iter().any(|(_, t)| t.starts_with("/v1/snapshot")), "the restore path ran");
+    assert!(c.live.is_none(), "the snapshot moved the cursor: no offer");
+    assert!(c.come_back_now, "…and the loop comes straight back");
+}
+
+/// The capability rides the page (D14.2): a v0.2.0-shaped page names no `liveWait`, and a
+/// cycle against it offers nothing.
+#[test]
+fn an_old_hubs_page_offers_nothing() {
+    let fake = FakeHub::serving(old_page("hub-old", false));
+    let a = Device::fresh("A", &fake.url);
+    seeded_on(&a, "hub-old");
+    let c = a.sync_report();
+    assert!(c.live.is_none());
+    let fake = FakeHub::serving(old_page("hub-new", true));
+    let a = Device::fresh("A", &fake.url);
+    seeded_on(&a, "hub-new");
+    assert_eq!(a.sync_report().live.map(|o| o.wait_secs), Some(50), "the same page naming it offers");
+}
+
+/// A `/v1/changes` page as v0.2.0 serves it (no `liveWait`) — or, `live`, as this hub does.
+fn old_page(hub_id: &str, live: bool) -> serde_json::Value {
+    let mut p = serde_json::json!({
+        "protocolVersion": 1, "ops": [], "latestSeq": 0, "hasMore": false,
+        "hubId": hub_id, "restoreGen": 0
+    });
+    if live {
+        p["liveWait"] = 50.into();
+    }
+    p
+}
+
+/// `dev` as a store that seeded the hub named `hub_id` (no request made).
+fn seeded_on(dev: &Device, hub_id: &str) {
+    dev.with(|s| {
+        s.set_setting(MODE_KEY, "seed").unwrap();
+        s.set_setting(SEEDED_KEY, "1").unwrap();
+        s.set_setting(HUB_ID_KEY, hub_id).unwrap();
+        s.set_sync_enabled(true).unwrap();
+    });
+}
+
+/// D14.9: a wait whose server accepts and never answers ends at its OWN timeout (the hold plus
+/// the margin) — `Failed`, never hung.
+#[test]
+fn a_black_holed_wait_ends_at_its_own_timeout() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let keep = held.clone();
+    std::thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            keep.lock().unwrap().push(s); // accepted, read nothing, answered nothing
+        }
+    });
+    let dev = Device::fresh("A", &url);
+    let cfg = dev.with(|s| client::config_of(s, &dev.secrets).unwrap());
+    let t = Instant::now();
+    assert_eq!(client::live_wait_once(&agent(), &cfg, 0, 1, Duration::from_secs(1)), Wait::Failed);
+    let took = t.elapsed();
+    assert!(took >= Duration::from_millis(1900) && took < Duration::from_millis(3500), "{took:?}");
+}
+
+/// The edge's cut (Cloudflare's 524 on a slow origin) is a plain `Failed` to the waiter.
+#[test]
+fn a_cut_wait_is_failed() {
+    let hub = HubProcess::start();
+    let b = Device::new("B", &hub);
+    b.sync();
+    let cut = CutProxy::in_front_of(&hub.url, Duration::from_secs(1));
+    let (mut cfg, since) = b.wait_from();
+    cfg.url = cut.url.clone();
+    let t = Instant::now();
+    assert_eq!(client::live_wait_once(&agent(), &cfg, since, 3, Duration::from_secs(5)), Wait::Failed);
+    assert!(t.elapsed() < Duration::from_millis(2500), "cut at the edge's 1 s: {:?}", t.elapsed());
+}
+
+/// The LOOP delivers (M14.8b, M14.38): B's headless loop — no grace, no poll — arms on its
+/// first (idle) cycle, A pushes only once the hub holds B's wait, and B has the edit within a
+/// second of the push; it never spins.
+#[test]
+fn the_live_loop_delivers_and_never_spins_against_the_real_hub() {
+    let hub = HubProcess::start();
+    let a = Device::new("A", &hub);
+    let b = Device::new("B", &hub);
+    let x = typed(&a, "PF14 loop: before");
+    a.sync();
+    b.sync();
+    let report = std::thread::scope(|s| {
+        let run = s.spawn(|| b.live_run(DELIVERY, true, 8));
+        assert!(hub.holds(&b, Duration::from_secs(5)), "the loop never armed");
+        let woken = hub.stat(&["live", "woken"]);
+        tick();
+        a.with(|s| s.set_text(x, "PF14 loop: edited on A".into(), None, None, None).unwrap());
+        a.sync();
+        let pushed = Instant::now();
+        while b.text(x).as_deref() != Some("PF14 loop: edited on A") {
+            assert!(pushed.elapsed() < Duration::from_secs(1), "B did not have A's edit within a second of the push");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(hub.stat(&["live", "woken"]) > woken, "delivered by a woken wait");
+        run.join().unwrap()
+    });
+    assert!(report.outcomes.iter().any(|o| matches!(o, Wait::Changed { .. })), "{report:?}");
+    assert!(report.waits <= 4 && report.cycles <= 4, "{report:?}");
+    assert_eq!(report.shown, Some(LiveShown::On));
+}
+
+/// §4.2.9 (M14.8): against a hub whose pages name no `liveWait`, the loop NEVER waits — not
+/// one `/v1/wait` reaches it — and says the hub offers none.
+#[test]
+fn the_live_loop_against_an_old_hub_never_waits() {
+    let fake = FakeHub::serving(old_page("hub-old", false));
+    let b = Device::fresh("B", &fake.url);
+    seeded_on(&b, "hub-old");
+    let poll = Schedule { grace: Duration::ZERO, debounce: Duration::from_secs(2), poll: Some(Duration::from_secs(1)) };
+    let r = b.live_run(poll, true, 4);
+    let seen = fake.requests.lock().unwrap().clone();
+    assert!(r.cycles >= 3, "{r:?}");
+    assert!(seen.iter().all(|l| !l.contains("/v1/wait")), "{seen:?}");
+    assert_eq!((r.waits, r.shown), (0, Some(LiveShown::Unavailable)), "{r:?}");
+}
+
+/// …its POSITIVE CONTROL (sync-safety m12): the same harness, pages WITH `liveWait` — at
+/// least one wait reaches it, so the negative above cannot pass for a reason of its own.
+#[test]
+fn the_same_loop_against_a_fake_hub_that_offers_does_wait() {
+    let fake = FakeHub::serving(old_page("hub-new", true));
+    let b = Device::fresh("B", &fake.url);
+    seeded_on(&b, "hub-new");
+    let poll = Schedule { grace: Duration::ZERO, debounce: Duration::from_secs(2), poll: Some(Duration::from_secs(1)) };
+    let r = b.live_run(poll, true, 4);
+    let seen = fake.requests.lock().unwrap().clone();
+    assert!(r.waits >= 1, "{r:?}");
+    assert!(seen.iter().any(|l| l.contains("/v1/wait")), "{seen:?}");
+}
+
+/// D14.8 (M14.10): a hub restart mid-hold is a QUIET backoff — a handful of failed waits
+/// during a 6 s outage, nothing shown as sync trouble (`run_headless` touches no status), and
+/// the wait back within 10 s of the restart.
+#[test]
+fn a_hub_restart_mid_hold_is_a_quiet_backoff() {
+    let mut hub = HubProcess::start();
+    let b = Device::new("B", &hub);
+    b.sync();
+    let r = std::thread::scope(|s| {
+        let run = s.spawn(|| b.live_run(DELIVERY, true, 22));
+        assert!(hub.holds(&b, Duration::from_secs(5)));
+        hub.stop();
+        std::thread::sleep(Duration::from_secs(6));
+        hub.spawn();
+        assert!(hub.holds(&b, Duration::from_secs(10)), "not waiting again within 10 s of the restart");
+        run.join().unwrap()
+    });
+    let failed = r.outcomes.iter().filter(|o| **o == Wait::Failed).count();
+    // The held wait cut, and at most four attempts while the hub was down.
+    assert!(failed <= 5, "{failed} failed waits: {r:?}");
+    assert!(r.waits <= 7, "{r:?}");
+    assert!(r.max_alive <= 3, "{r:?}");
+}
+
+/// sync-safety B1 (d), testability B1 (3), check2 8, check3 1 (M14.27): a RESTORED hub — its
+/// log ends before B's cursor — never spins B's waiter. The restore marked under ONE stop;
+/// every count read on the RESTARTED hub's `/stats`, whose counters the restart resets. Once
+/// B's cursor has reached the hub's log end after a poll (its own re-offer pulled), the hub
+/// has seen at most three waits — the behind doorbell (answered at arrival), the hold on the
+/// snapshot's cursor, and the one re-arm when the poll moved the cursor past B's own re-offer
+/// — and then none for 5 s.
+#[test]
+fn a_restored_hub_never_spins_the_waiter() {
+    let mut hub = HubProcess::start();
+    let a = Device::new("A", &hub);
+    let b = Device::new("B", &hub);
+    typed(&a, "PF14 restore: in the backup");
+    a.sync();
+    b.sync();
+    let saved = hub.save_db();
+    typed(&a, "PF14 restore: after the backup 1");
+    typed(&a, "PF14 restore: after the backup 2");
+    a.sync();
+    b.sync();
+    let poll = Schedule { grace: Duration::ZERO, debounce: Duration::from_secs(2), poll: Some(Duration::from_secs(3)) };
+    let report = std::thread::scope(|s| {
+        let run = s.spawn(|| b.live_run(poll, true, 25));
+        assert!(hub.holds(&b, Duration::from_secs(5)));
+        hub.restore_marked(&saved);
+        assert!(hub.holds(&b, Duration::from_secs(10)), "B waiting again within 10 s of the restore");
+        let id = id_of(&b);
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            let latest = hub.health().latest_seq;
+            let st = hub.stats();
+            let behind = device_row(&st, &id).map(|r| r["behind"].clone());
+            let (cursor, pending) = b.with(|s| (s.sync_cursor().unwrap_or(-1), s.pending_count()));
+            if cursor == latest && pending == 0 && behind == Some(0.into()) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "B never caught up with the restored hub (cursor {cursor}, latest {latest}, pending {pending}, behind {behind:?})");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // The poll that moved the cursor re-arms at its end: let it land.
+        std::thread::sleep(Duration::from_millis(1000));
+        let waits = hub.stat(&["live", "waits"]);
+        assert!(waits <= 3, "{waits} waits since the restart");
+        assert!(hub.stat(&["live", "immediate"]) <= 1);
+        std::thread::sleep(Duration::from_secs(5));
+        assert_eq!(hub.stat(&["live", "waits"]), waits, "a wait in the flat window: the waiter spins");
+        run.join().unwrap()
+    });
+    assert_eq!(b.with(|s| s.sync_restore_gen()), hub.health().restore_gen.unwrap_or(0), "the snapshot path ran");
+    assert!(report.max_alive <= 3 && report.waits <= 8, "{report:?}");
+}
+
+/// Principle 2 (M14.13): a wait in flight never holds the store lock — the test thread takes
+/// it while the hub holds B's wait.
+#[test]
+fn a_wait_in_flight_never_holds_the_store_lock() {
+    let hub = HubProcess::start();
+    let b = Device::new("B", &hub);
+    b.sync();
+    std::thread::scope(|s| {
+        let run = s.spawn(|| b.live_run(DELIVERY, true, 4));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while hub.stats()["requests"]["live_connections"] != 1 {
+            assert!(Instant::now() < deadline, "never held");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let t = Instant::now();
+        loop {
+            if b.store.try_lock().is_ok() {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_millis(100), "the store lock is held while the wait is");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        run.join().unwrap();
+    });
+}
+
+/// Principle 1 (§5): a `Quiet` and a `Changed` answer write nothing — the store's file, byte
+/// for byte.
+#[test]
+fn a_quiet_or_changed_answer_writes_nothing() {
+    let hub = HubProcess::start();
+    let a = Device::new("A", &hub);
+    let b = Device::new("B", &hub);
+    b.sync();
+    let before = b.file_bytes();
+    let (o, _) = b.wait_in_thread(1, Duration::from_secs(5)).recv_timeout(Duration::from_secs(8)).unwrap();
+    assert_eq!(o, Wait::Quiet);
+    assert_eq!(b.file_bytes(), before, "a quiet answer wrote something");
+    typed(&a, "PF14 nothing written");
+    a.sync();
+    let (o, _) = b.wait_in_thread(5, Duration::from_secs(5)).recv_timeout(Duration::from_secs(8)).unwrap();
+    assert!(matches!(o, Wait::Changed { .. }), "{o:?}");
+    assert_eq!(b.file_bytes(), before, "a changed answer wrote something");
+}
+
+/// The shapes C0's `BASELINE` literal allows — each line's method, path and SORTED keys (cut
+/// at its `]`) — read from this file's own text, so the loop-level tests can never drift from
+/// the literal they are held to.
+fn baseline_shapes() -> std::collections::BTreeSet<String> {
+    let src = include_str!("sync_e2e.rs");
+    let at = src.find(concat!("const BASE", "LINE: &[&str] = &[\n")).expect("C0's literal");
+    let body = &src[at..at + src[at..].find("\n    ];").unwrap()];
+    body.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let l = l.trim().strip_prefix('"')?;
+            Some(l[..=l.find(']')?].to_string())
+        })
+        .collect()
+}
+
+/// The shape of one recorded request, as `baseline_shapes` states them.
+fn shape_of(method: &str, target: &str) -> String {
+    let line = baseline_line(method, target, &[]);
+    line[..=line.find(']').unwrap()].to_string()
+}
+
+/// The two loop-level request tests (§4.6.3): B's headless loop through a recording proxy,
+/// `poll` 2 s for 9 s, A's edit at 4 s. Returns the recorded requests and whether B has it.
+fn loop_requests(switch: bool, strip_live: bool) -> (Vec<(String, String)>, bool, client::HeadlessReport) {
+    let hub = HubProcess::start();
+    let proxy = RewritingProxy::in_front_of(&hub.url, move |_, _, body| {
+        if strip_live {
+            replaced(&body, ",\"liveWait\":50", "").0
+        } else {
+            body
+        }
+    });
+    let a = Device::new("A", &hub);
+    let b = Device::new_at("B", &hub, &proxy.url);
+    let x = typed(&a, "PF14 loop requests: before");
+    a.sync();
+    b.sync();
+    let schedule = Schedule { grace: Duration::ZERO, debounce: Duration::from_secs(2), poll: Some(Duration::from_secs(2)) };
+    let r = std::thread::scope(|s| {
+        let run = s.spawn(|| b.live_run(schedule, switch, 9));
+        std::thread::sleep(Duration::from_secs(4));
+        a.with(|s| s.set_text(x, "PF14 loop requests: edited".into(), None, None, None).unwrap());
+        a.sync();
+        run.join().unwrap()
+    });
+    let arrived = b.text(x).as_deref() == Some("PF14 loop requests: edited");
+    (proxy.requests(), arrived, r)
+}
+
+/// §5 (sync-safety M5, M14.28): switched OFF, the LOOP sends not one `/v1/wait` to a hub that
+/// offers live updates, and every request it sends has a shape C0's baseline allows; the
+/// remote edit arrives by the poll.
+#[test]
+fn a_switched_off_loop_never_waits_against_a_live_hub() {
+    let (seen, arrived, r) = loop_requests(false, false);
+    let allowed = baseline_shapes();
+    assert!(allowed.len() >= 5, "{allowed:?}");
+    assert!(seen.iter().all(|(_, t)| !t.starts_with("/v1/wait")), "a switched-off loop waited: {seen:?}");
+    for (m, t) in &seen {
+        assert!(allowed.contains(&shape_of(m, t)), "{m} {t} is no baseline shape ({allowed:?})");
+    }
+    assert!(arrived, "the poll delivered A's edit");
+    assert_eq!((r.waits, r.shown), (0, None));
+}
+
+/// §5 (M14.8): switched ON against a hub whose answers name no `liveWait` (the proxy strips
+/// it), the loop sends only baseline requests — no wait — and says live updates are unavailable.
+#[test]
+fn the_loop_with_live_unoffered_sends_only_baseline_requests() {
+    let (seen, arrived, r) = loop_requests(true, true);
+    let allowed = baseline_shapes();
+    assert!(seen.iter().all(|(_, t)| !t.starts_with("/v1/wait")), "it waited on an unoffered hub: {seen:?}");
+    for (m, t) in &seen {
+        assert!(allowed.contains(&shape_of(m, t)), "{m} {t} is no baseline shape ({allowed:?})");
+    }
+    assert!(arrived, "the poll delivered A's edit");
+    assert_eq!((r.waits, r.shown), (0, Some(LiveShown::Unavailable)));
+}

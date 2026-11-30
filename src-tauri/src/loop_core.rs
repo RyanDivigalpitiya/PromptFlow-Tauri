@@ -9,10 +9,7 @@
 //! a live fact, so the Mac's visibility can never reach the poll (M14.16), and a live
 //! outcome leaves only as `Action::Shown` — never a status of its own.
 
-// C5: the pure half only; `sync::drive_with` (C6) is its one caller.
-#![allow(dead_code)]
-
-use crate::live::{Answered, Arm, Controller, End, Gate, LiveEvent, LiveShown, Start};
+use crate::live::{Arm, Controller, End, Gate, LiveEvent, LiveShown, Start};
 use crate::pacer::{Flush, Flushed, Nudge, Pacer, Schedule, Step};
 use crate::sync::{wants_now, LiveOffer, Ran};
 use std::time::Instant;
@@ -226,15 +223,10 @@ impl LoopCore {
     }
 }
 
-/// An answer, as the waiter's thread sends it.
-pub fn answer_nudge(a: Answered) -> Nudge {
-    Nudge::Live(LiveEvent::Answer(a))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live::{Outcome, MAX_ALIVE};
+    use crate::live::{Answered, Outcome, MAX_ALIVE};
     use crate::sync::SyncConfig;
     use std::time::Duration;
 
@@ -291,7 +283,7 @@ mod tests {
     }
 
     fn answer(gen: u64, outcome: Outcome, elapsed: Duration) -> Nudge {
-        answer_nudge(Answered { gen, outcome, elapsed })
+        Nudge::Live(LiveEvent::Answer(Answered { gen, outcome, elapsed }))
     }
 
     /// One scripted event for the parity test: a nudge, or the loop waking with no message.
@@ -544,6 +536,44 @@ mod tests {
             let c = &c[..c.find("#[cfg(test)]").unwrap_or(c.len())];
             for banned in [concat!("Sync", "Status"), concat!("pub", "lish"), concat!("sync::", "status")] {
                 assert!(!c.contains(banned), "{f} names {banned}");
+            }
+        }
+        let sync = code("sync.rs");
+        let body = |sig: &str| -> String {
+            let at = sync.find(sig).unwrap_or_else(|| panic!("sync.rs has no {sig}"));
+            let open = at + sync[at..].find('{').unwrap();
+            let mut depth = 0usize;
+            for (i, ch) in sync[open..].char_indices() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return sync[open..=open + i].to_string();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            panic!("{sig} is not closed")
+        };
+        for sig in [concat!("fn drive_", "with("), concat!("impl LoopHooks for App", "Hooks")] {
+            let b = body(sig);
+            for field in [".failures", ".error", ".notice"] {
+                let hits = b.match_indices(field).filter(|(i, _)| {
+                    let next = b[i + field.len()..].chars().next().unwrap_or(' ');
+                    !(next.is_alphanumeric() || next == '_')
+                });
+                assert_eq!(hits.count(), 0, "{sig} touches {field}");
+            }
+            let publishes: Vec<&str> = b.match_indices(concat!("pub", "lish(")).map(|(i, _)| &b[i..]).collect();
+            if sig.starts_with("impl") {
+                assert_eq!(publishes.len(), 1, "the hooks publish exactly once");
+                let closure = &publishes[0][..publishes[0].find(';').unwrap()];
+                assert!(closure.contains(".live = "), "the hooks' publish assigns .live: {closure}");
+                assert_eq!(closure.matches(" = ").count(), 1, "and nothing else: {closure}");
+            } else {
+                assert!(publishes.is_empty(), "drive_with publishes nothing");
             }
         }
     }

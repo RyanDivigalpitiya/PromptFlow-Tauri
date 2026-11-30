@@ -330,6 +330,12 @@ pub fn setup(app: &mut tauri::App, path: std::path::PathBuf) -> tauri::Result<()
         place_launch_window(&main);
         let _ = main.show();
     }
+    // Live updates' "foreground" on the Mac (Phase 14, D14.11): the occlusion observer, LAST —
+    // the window is created hidden, so a read any earlier sees no window at all.
+    #[cfg(target_os = "macos")]
+    if let Some(mtm) = objc2::MainThreadMarker::new() {
+        super::desktop_visibility::install(mtm);
+    }
     Ok(())
 }
 

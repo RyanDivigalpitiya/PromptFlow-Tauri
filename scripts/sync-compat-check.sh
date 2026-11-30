@@ -7,8 +7,12 @@
 # 31500–31599, each checked free with lsof first (never an ephemeral pick), throwaway
 # directories, never Ryan's store, keychain, hub or the mini.
 #
-#   scripts/sync-compat-check.sh [CELL…]   the cells (default: every cell built so far);
+#   scripts/sync-compat-check.sh [CELL…]   the cells (default: all five);
 #                                          exit 0 all green, 1 a cell failed, 2 refused or usage
+#   scripts/sync-compat-check.sh --self-test  the playground check's live expectations are seen
+#                                          to DISCRIMINATE: cell 2 run expecting live updates and
+#                                          cell 4 expecting none must both fail, each AT a
+#                                          `live-expect:` line and nowhere else; exit 0 when both do
 #   scripts/sync-compat-check.sh build-old    build the deployed hub; print its path
 #   scripts/sync-compat-check.sh build-base   build the baseline driver; print its path
 #   scripts/sync-compat-check.sh build-new    build this tree's hub and driver; print both paths
@@ -17,16 +21,23 @@
 # The cells (each a fresh playground, its expectations stated, never detected):
 #   1   old hub × baseline driver — the control: `check` with PF_PLAYGROUND_LIVE=absent and
 #       PF_PLAYGROUND_DRIVER_LIVE=0, and the check's status line reading the hub as v0.2.0
-#   2   old hub × this driver — `check` with absent and PF_PLAYGROUND_DRIVER_LIVE=0 until the
-#       driver has `wait` / `live-run` (C6): the new app against the DEPLOYED hub
+#   2   old hub × this driver — `check` with absent and 1: the new app against the DEPLOYED hub
+#       passes the whole check, and its loop (`b live-run 8 --poll 5`) sends no wait and says
+#       `shown=unavailable`
+#   2b  a rollback mid-hold, headless, against the real old binary — this hub × this driver, b's
+#       loop holding a wait (`b live-run 25 --poll 5 --grace 0`), then the hub swapped for the
+#       DEPLOYED one on the same database and ports (each `down` under the path of the binary
+#       that is running): b sends at most 5 waits in all, ends `shown=unavailable`, and at most
+#       ONE request that is neither a pull nor a push (its one /v1/wait, a 404) reaches the old hub
 #   3   this hub × baseline driver — `check` with expect and 0 (the installed apps against the
 #       new hub); then, on a playground of its own driven by the baseline driver, this hub's
 #       /stats holds every key the old hub's does with stats_version 1, its database is copied
 #       with `VACUUM INTO` while it runs, the OLD hub is started on the copy (a rollback's
 #       database is readable), and `GET /v1/changes?since=0` from both must differ by exactly
 #       one `,"liveWait":50` — raw bytes against raw bytes, `cmp`, never through jq
-#   2b (a rollback mid-hold) and 4 (this hub × this driver, live), and --self-test, land with
-#   the client (C6).
+#   4   this hub × this driver — `check` with expect and 1 (its live step: only the wait can
+#       deliver); then, on a playground of its own, `b wait --secs 2` right after b's own push
+#       answers `quiet` (a device is never woken by its own rows)
 #
 # The builds read git objects only — nothing is checked out — and each is cached by its sha
 # under target/compat/: the OLD hub from `git archive 5dd87ee Cargo.toml Cargo.lock crates`,
@@ -50,8 +61,8 @@ OLD_REV=5dd87ee
 OLD_CRATES_TREE=3842b0b73f3ba0468422e911bcd5b173ec4b191e
 OLD_VERSION=0.2.0
 BASE_REV="${PF_COMPAT_BASE:-b11fb4a}"
-# Every cell built so far, in order.
-CELLS=(1 2 3)
+# Every cell, in order.
+CELLS=(1 2 2b 3 4)
 # This tree's hub's version (crates/pf-sync-server/Cargo.toml), which cell 3's status line must read.
 NEW_VERSION=0.3.0
 
@@ -219,28 +230,107 @@ cell_1() {
   run_check "1 old hub × baseline driver" "$OLD_HUB" "$BASE_DRIVER" absent 0 31500 "$OLD_VERSION"
 }
 
-# The new app against the DEPLOYED hub (an app-first deploy, or a hub rolled back). The
-# driver's live commands land at C6; until then PF_PLAYGROUND_DRIVER_LIVE=0.
+# The new app against the DEPLOYED hub (an app-first deploy, or a hub rolled back): the whole
+# check, and its live step — `b live-run 8 --poll 5` sends no wait and says unavailable.
 cell_2() {
-  run_check "2 old hub × this driver" "$OLD_HUB" "$NEW_DRIVER" absent 0 31510 "$OLD_VERSION"
+  run_check "2 old hub × this driver" "$OLD_HUB" "$NEW_DRIVER" absent 1 31510 "$OLD_VERSION"
+}
+
+# stats_of STATUS_URL JQ: one figure of a hub's /stats (empty when it does not answer).
+stats_of() { curl -s -m 3 "$1/stats" | jq -r "$2" 2>/dev/null || true; }
+
+# A rollback mid-hold (design-p14 §4.6.2 2b), headless, against the real v0.2.0 binary.
+cell_2b() {
+  local dir="$RUN/cell2b" ports p q st out bpid i held base now grew waits
+  echo "--- cell 2b rollback mid-hold (this hub → the deployed hub, this driver)"
+  ports=$(pick_pair 31550)
+  read -r p q <<<"$ports"
+  USED_PORTS+=("$p" "$q")
+  pgn() { env PF_PLAYGROUND_DIR="$dir" PF_PLAYGROUND_HUB_BIN="$NEW_HUB" PF_PLAYGROUND_DRIVER="$NEW_DRIVER" PF_PLAYGROUND_PORT="$p" PF_PLAYGROUND_STATUS_PORT="$q" "$PG" "$@"; }
+  pgo() { env PF_PLAYGROUND_DIR="$dir" PF_PLAYGROUND_HUB_BIN="$OLD_HUB" PF_PLAYGROUND_DRIVER="$NEW_DRIVER" PF_PLAYGROUND_PORT="$p" PF_PLAYGROUND_STATUS_PORT="$q" "$PG" "$@"; }
+  # Whatever happens below, neither binary is left on the cell's ports.
+  cell2b_down() { pgn down >/dev/null 2>&1 || true; pgo down >/dev/null 2>&1 || true; }
+  if ! { pgn up && pgn a add "PFCANARY rollback one" && pgn a seed && pgn b join; } >/dev/null 2>&1; then
+    fail "cell 2b: this hub's playground did not come up, seed and join"
+    cell2b_down
+    return
+  fi
+  st="http://127.0.0.1:$q"
+  echo "+ b live-run 25 --poll 5 --grace 0 &"
+  pgn b live-run 25 --poll 5 --grace 0 >"$RUN/cell2b-b.out" 2>&1 &
+  bpid=$!
+  held=0
+  for i in $(seq 1 100); do
+    if [ "$(stats_of "$st" '[.devices[] | select(.label == "Playground B")] | .[0].waiting')" = true ]; then
+      held=1
+      break
+    fi
+    sleep 0.1
+  done
+  if [ "$held" != 1 ]; then
+    fail "cell 2b: this hub never held b's wait"
+    wait "$bpid" 2>/dev/null || true
+    cell2b_down
+    return
+  fi
+  ok "cell 2b: this hub holds b's wait; swapping in the deployed hub on the same database and ports"
+  pgn down >/dev/null 2>&1 || true
+  # The killed hub's listeners go with its process; wait until both ports are free again.
+  for i in $(seq 1 50); do
+    port_free "$p" && port_free "$q" && break
+    sleep 0.1
+  done
+  if ! pgo up >/dev/null 2>&1; then
+    fail "cell 2b: the deployed hub would not start on this hub's database"
+    wait "$bpid" 2>/dev/null || true
+    cell2b_down
+    return
+  fi
+  # The cell's own health read comes BEFORE the baseline, so the allowance below is b's alone.
+  echo "  the deployed hub is up ($(curl -s -m 3 "http://127.0.0.1:$p/v1/health" -H "Authorization: Bearer $(cat "$dir/hub/bearer")" | jq -r '"its health names liveWait " + ((.liveWait // "none") | tostring)' 2>/dev/null))"
+  base=$(stats_of "$st" '.requests | .count - .pushes - .pulls')
+  echo "  its requests that are neither pull nor push, before b's: $base"
+  wait "$bpid" || true
+  out=$(cat "$RUN/cell2b-b.out")
+  echo "  b: $out"
+  now=$(stats_of "$st" '.requests | .count - .pushes - .pulls')
+  # This cell made no request of the old hub's sync port after its baseline (the status port
+  # is another listener), so the one allowance is b's own wait.
+  grew=$((now - base))
+  waits=$(printf '%s\n' "$out" | sed -n 's/.*waits=\([0-9][0-9]*\).*/\1/p')
+  if [ -z "$base" ] || [ -z "$now" ]; then
+    fail "cell 2b: the deployed hub's /stats did not answer"
+  elif [ -z "$waits" ] || [ "$waits" -gt 5 ]; then
+    fail "cell 2b: b sent ${waits:-?} waits in all (at most 5): $out"
+  elif ! printf '%s\n' "$out" | grep -qE '(^| )shown=unavailable( |$)'; then
+    fail "cell 2b: b did not end 'shown=unavailable': $out"
+  elif [ "$grew" -gt 1 ]; then
+    fail "cell 2b: $grew requests that are neither pulls nor pushes reached the deployed hub (at most one /v1/wait)"
+  else
+    ok "cell 2b: a rollback mid-hold cost b $waits waits in all and the deployed hub $grew wait(s); b ends unavailable"
+  fi
+  cell2b_down
+  sleep 0.5
+  port_free "$p" && port_free "$q" || fail "cell 2b: something still has port $p or $q open"
 }
 
 # A playground of the cell's own (never `check`'s, which stops its hub on exit): HUB on a pair
-# from BLOCK, the BASELINE driver for its devices. Prints the directory.
+# from BLOCK, the BASELINE driver for its devices (or DRIVER). Prints the directory.
 own_playground() {
-  local dir="$1" hub="$2" block="$3" ports p q
+  local dir="$1" hub="$2" block="$3" driver="${4:-$BASE_DRIVER}" ports p q
   ports=$(pick_pair "$block")
   read -r p q <<<"$ports"
   USED_PORTS+=("$p" "$q")
-  env PF_PLAYGROUND_DIR="$dir" PF_PLAYGROUND_HUB_BIN="$hub" PF_PLAYGROUND_DRIVER="$BASE_DRIVER" \
+  env PF_PLAYGROUND_DIR="$dir" PF_PLAYGROUND_HUB_BIN="$hub" PF_PLAYGROUND_DRIVER="$driver" \
     PF_PLAYGROUND_PORT="$p" PF_PLAYGROUND_STATUS_PORT="$q" "$PG" up >/dev/null 2>&1
 }
 
-# pg DIR HUB ARGS…: the playground script on DIR, under HUB's path (so `down` finds it).
+# pg DIR HUB ARGS…: the playground script on DIR, under HUB's path (so `down` finds it), with the
+# baseline driver (PG_DRIVER overrides it).
 pg() {
   local dir="$1" hub="$2"
   shift 2
-  env PF_PLAYGROUND_DIR="$dir" PF_PLAYGROUND_HUB_BIN="$hub" PF_PLAYGROUND_DRIVER="$BASE_DRIVER" "$PG" "$@"
+  env PF_PLAYGROUND_DIR="$dir" PF_PLAYGROUND_HUB_BIN="$hub" PF_PLAYGROUND_DRIVER="${PG_DRIVER:-$BASE_DRIVER}" "$PG" "$@"
 }
 
 # info DIR KEY: one line of the playground's hub-info.
@@ -321,6 +411,71 @@ cell_3() {
   done
 }
 
+# The new app against the NEW hub: the whole check with its live step (only the wait can
+# deliver); then a device is never woken by its own push.
+cell_4() {
+  run_check "4 this hub × this driver" "$NEW_HUB" "$NEW_DRIVER" expect 1 31560 "$NEW_VERSION"
+  local dir="$RUN/cell4" out
+  echo "--- cell 4, own rows: b's wait right after b's own push"
+  own_playground "$dir" "$NEW_HUB" 31570 "$NEW_DRIVER" || { fail "cell 4: this hub's own playground did not come up"; PG_DRIVER="$NEW_DRIVER" pg "$dir" "$NEW_HUB" down >/dev/null 2>&1 || true; return; }
+  if ! {
+    PG_DRIVER="$NEW_DRIVER" pg "$dir" "$NEW_HUB" a add "PFCANARY own one" &&
+      PG_DRIVER="$NEW_DRIVER" pg "$dir" "$NEW_HUB" a seed &&
+      PG_DRIVER="$NEW_DRIVER" pg "$dir" "$NEW_HUB" b join &&
+      PG_DRIVER="$NEW_DRIVER" pg "$dir" "$NEW_HUB" b add "PFCANARY from b, own" &&
+      PG_DRIVER="$NEW_DRIVER" pg "$dir" "$NEW_HUB" b sync
+  } >/dev/null 2>&1; then
+    fail "cell 4: this driver could not seed, join and push against this hub"
+  else
+    out=$(PG_DRIVER="$NEW_DRIVER" pg "$dir" "$NEW_HUB" b wait --secs 2 2>&1) || true
+    if printf '%s\n' "$out" | grep -qE '^quiet [0-9]+$'; then
+      ok "cell 4: b's wait right after its own push is $out (never woken by its own rows)"
+    else
+      fail "cell 4: b's wait right after its own push answered '$out', not quiet"
+    fi
+  fi
+  PG_DRIVER="$NEW_DRIVER" pg "$dir" "$NEW_HUB" down >/dev/null 2>&1 || true
+  sleep 0.5
+  local p
+  for p in "${USED_PORTS[@]: -2}"; do
+    port_free "$p" || fail "cell 4: something still has port $p open"
+  done
+}
+
+# The self-test (design-p14 §4.6.2): a check told to expect the WRONG thing must fail AT that
+# expectation — its `live-expect:` line — and nowhere else, or the expectations prove nothing.
+self_check() {
+  local label="$1" hub="$2" driver="$3" live="$4" block="$5" ports p q out rc last
+  ports=$(pick_pair "$block")
+  read -r p q <<<"$ports"
+  USED_PORTS+=("$p" "$q")
+  out="$RUN/self-${label%% *}.log"
+  echo "--- self-test: cell $label told PF_PLAYGROUND_LIVE=$live (it must fail AT a live expectation)"
+  set +e
+  env -u PF_PLAYGROUND_DIR \
+    PF_PLAYGROUND_HUB_BIN="$hub" PF_PLAYGROUND_DRIVER="$driver" \
+    PF_PLAYGROUND_PORT="$p" PF_PLAYGROUND_STATUS_PORT="$q" \
+    PF_PLAYGROUND_LIVE="$live" PF_PLAYGROUND_DRIVER_LIVE=1 \
+    "$PG" check >"$out" 2>&1
+  rc=$?
+  set -e
+  last=$(grep -E '^live-expect: ' "$out" | tail -n 1 || true)
+  if [ "$rc" != 1 ]; then
+    fail "self-test: cell $label told '$live' exited $rc, not 1 — the expectation did not discriminate"
+    sed 's/^/    /' "$out" | tail -n 20
+  elif [ -z "$last" ]; then
+    fail "self-test: cell $label failed, but not at a live expectation"
+    sed 's/^/    /' "$out" | tail -n 20
+  elif grep -qE '^(FAILED:|EXPECTATION FAILED)' "$out"; then
+    fail "self-test: cell $label failed elsewhere too"
+  else
+    ok "self-test: cell $label told '$live' failed at: $last"
+  fi
+  if ! port_free "$p" || ! port_free "$q"; then
+    fail "self-test: something still has port $p or $q open"
+  fi
+}
+
 # Before any cell: this tree's driver refuses every port the rails forbid tonight — the
 # production hub's and SPARC's, Vite's, Postgres, and Ryan's other local services (design-p14
 # §4.6.1) — as an explicit `hub-init` port, while a port from this script's own range is
@@ -347,17 +502,20 @@ rails() {
 
 # ---- dispatch ----------------------------------------------------------------------------
 
+SELF_TEST=0
 case "${1:-}" in
   build-old) build_old; exit 0 ;;
   build-base) build_base; exit 0 ;;
   build-new) build_new; exit 0 ;;
+  --self-test) SELF_TEST=1; shift; [ $# = 0 ] || die "--self-test takes no cells" ;;
   -h | --help) awk 'NR > 1 && /^set -euo/ { exit } NR > 1' "$0"; exit 0 ;;
 esac
 want=("$@")
 [ "${#want[@]}" -gt 0 ] || want=("${CELLS[@]}")
 for c in "${want[@]}"; do
-  [[ " ${CELLS[*]} " == *" $c "* ]] || die "no cell '$c' (the cells built so far: ${CELLS[*]})"
+  [[ " ${CELLS[*]} " == *" $c "* ]] || die "no cell '$c' (the cells: ${CELLS[*]})"
 done
+[ "$SELF_TEST" = 0 ] || want=()
 
 TS=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$REPO/target/sync-playground"
@@ -366,14 +524,16 @@ RUN=$(mktemp -d "${TMPDIR:-/tmp}/pf-compat.XXXXXX")
 trap 'rm -rf "${RUN:?}"; echo "transcript: $TRANSCRIPT" >&2' EXIT
 
 # The body runs as the transcript pipeline's first element — a subshell — so the belt is ITS
-# exit trap, where the ports and binaries it recorded are still known.
+# exit trap, where the ports and binaries it recorded are still known. It ends with an explicit
+# `exit`: bash runs no EXIT trap for a pipeline's subshell whose function merely returns, and
+# the belt then never ran (it left a rolled-back cell's old hub listening, Phase 14 C6).
 body() {
   # `set -e` again: the caller turned it off around the pipeline to read its status, and a
   # build that refused must stop the run here, never leave a cell an empty binary.
   set -e
   trap belt EXIT
   trap 'exit 130' INT TERM
-  echo "sync-compat-check at $(git -C "$REPO" rev-parse --short HEAD)$(git -C "$REPO" diff --quiet HEAD -- || echo ' (uncommitted changes)'); cells: ${want[*]}"
+  echo "sync-compat-check at $(git -C "$REPO" rev-parse --short HEAD)$(git -C "$REPO" diff --quiet HEAD -- || echo ' (uncommitted changes)'); $([ "$SELF_TEST" = 1 ] && echo 'the self-test' || echo "cells: ${want[*]}")"
   local new c
   OLD_HUB=$(build_old)
   BASE_DRIVER=$(build_base)
@@ -387,16 +547,23 @@ body() {
   done
   echo "--- rails"
   rails
-  for c in "${want[@]}"; do
+  for c in "${want[@]+"${want[@]}"}"; do
     "cell_$c"
   done
-  echo
-  if [ "$FAILED" = 0 ]; then
-    echo "COMPAT CHECK PASSED (cells: ${want[*]})"
-  else
-    echo "COMPAT CHECK FAILED"
-    return 1
+  if [ "$SELF_TEST" = 1 ]; then
+    self_check "2 old hub × this driver" "$OLD_HUB" "$NEW_DRIVER" expect 31580
+    self_check "4 this hub × this driver" "$NEW_HUB" "$NEW_DRIVER" absent 31590
   fi
+  echo
+  if [ "$FAILED" != 0 ]; then
+    echo "COMPAT CHECK FAILED"
+    exit 1
+  elif [ "$SELF_TEST" = 1 ]; then
+    echo "COMPAT SELF-TEST PASSED (cell 2 told expect and cell 4 told absent each failed at a live-expect line)"
+  else
+    echo "COMPAT CHECK PASSED (cells: ${want[*]})"
+  fi
+  exit 0
 }
 
 set +e

@@ -624,6 +624,9 @@ pub struct SyncConfigOut {
     pub can_pair: bool,
     /// Only the Mac hands codes out.
     pub can_copy_pairing: bool,
+    /// Settings ▸ Sync ▸ Live updates (Phase 14): this device's switch (`sync::LIVE_KEY`,
+    /// absent = on).
+    pub live: bool,
 }
 
 /// Only the phase — what a window's launch needs (the joining banner). Reads no keychain
@@ -644,7 +647,7 @@ pub async fn sync_get_config(app: AppHandle) -> Result<SyncConfigOut, String> {
 }
 
 fn config_out(state: &StoreState) -> Result<SyncConfigOut, String> {
-    let (url, access_client_id, enabled, device_id, mode, phase, attention) = {
+    let (url, access_client_id, enabled, device_id, mode, phase, attention, live) = {
         let store = state.lock().unwrap();
         (
             store.get_setting(crate::sync::URL_KEY).unwrap_or_default(),
@@ -657,6 +660,7 @@ fn config_out(state: &StoreState) -> Result<SyncConfigOut, String> {
             store.sync_mode(),
             store.sync_phase(),
             store.sync_attention().map(str::to_string),
+            crate::sync::live_switch(&store),
         )
     };
     // Outside the lock: each read spawns a process.
@@ -674,7 +678,32 @@ fn config_out(state: &StoreState) -> Result<SyncConfigOut, String> {
         can_seed: cfg!(desktop),
         can_pair: cfg!(mobile),
         can_copy_pairing: cfg!(desktop),
+        live,
     })
+}
+
+/// Settings ▸ Sync ▸ Live updates (Phase 14, D14.13): this device's switch. ASYNC, off the main
+/// thread (iOS's rule): the setting written under the store lock, then — the lock released —
+/// the loop's atomic set and its gate nudged (`sync::set_live_switch`), and every window told
+/// (`sync://live`, never `sync://config`, whose epoch bump would drop an open panel's unsaved
+/// server fields). It never bumps the configuration epoch and never resets the status: a live
+/// change abandons no cycle. Answers the switch as stored.
+#[tauri::command]
+pub async fn sync_set_live(app: AppHandle, on: bool) -> Result<bool, String> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        set_live_setting(&mut handle.state::<StoreState>().lock().unwrap(), on)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    crate::sync::set_live_switch(on);
+    let _ = app.emit("sync://live", on);
+    Ok(on)
+}
+
+/// The switch's one store write: `"1"` / `"0"` under `sync::LIVE_KEY`.
+pub fn set_live_setting(store: &mut Store, on: bool) -> Result<(), String> {
+    store.set_setting(crate::sync::LIVE_KEY, if on { "1" } else { "0" })
 }
 
 /// Save the server and credentials, and switch a CONFIGURED store on or off. Secrets go
@@ -1398,6 +1427,7 @@ mod tests {
             can_seed: true,
             can_pair: false,
             can_copy_pairing: true,
+            live: true,
         };
         assert_eq!(
             serde_json::to_value(&out).unwrap(),
@@ -1405,7 +1435,7 @@ mod tests {
                 "url": "http://127.0.0.1:1", "accessClientId": "id", "enabled": true,
                 "hasBearer": true, "hasAccessSecret": false, "deviceId": "dev", "mode": "join",
                 "phase": "joinPending", "attention": null, "canSeed": true,
-                "canPair": false, "canCopyPairing": true
+                "canPair": false, "canCopyPairing": true, "live": true
             })
         );
         // Pairing (8.2): the three answers a paste can get, and Copy's — which has no code.
@@ -1534,6 +1564,27 @@ mod tests {
         ] {
             assert!(!settable_from_webview(no), "{no}");
         }
+    }
+
+    /// D14.13 (M14.14): the switch is never a configuration change — its write moves no epoch,
+    /// and its command calls nothing that resets the status or tells windows to re-read their
+    /// configuration.
+    #[test]
+    fn the_live_switch_never_bumps_the_epoch() {
+        let mut store = crate::store::Store::open_in_memory_for_tests();
+        let epoch = store.sync_epoch();
+        set_live_setting(&mut store, false).unwrap();
+        assert_eq!(store.get_setting(crate::sync::LIVE_KEY).as_deref(), Some("0"));
+        set_live_setting(&mut store, true).unwrap();
+        assert_eq!(store.get_setting(crate::sync::LIVE_KEY).as_deref(), Some("1"));
+        assert_eq!(store.sync_epoch(), epoch, "no epoch bump");
+        let src = include_str!("commands.rs");
+        let at = src.find(concat!("pub async fn sync_set_", "live(")).unwrap();
+        let body = &src[at..at + src[at..].find("\n}\n").unwrap()];
+        for banned in [concat!("reset_", "status"), concat!("emit_", "config"), concat!("sync://", "config"), concat!("Nudge::", "Now"), concat!("set_sync_", "enabled")] {
+            assert!(!body.contains(banned), "sync_set_live calls {banned}");
+        }
+        assert!(body.contains(concat!("\"sync://", "live\"")), "every window learns it from sync://live");
     }
 
     #[test]

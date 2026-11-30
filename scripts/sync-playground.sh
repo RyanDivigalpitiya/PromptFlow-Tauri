@@ -12,7 +12,15 @@
 #   scripts/sync-playground.sh gui a         ATTENDED: device a's store in the real app (below)
 #   scripts/sync-playground.sh check         the Phase 5 check, unattended: a scripted conflict
 #                                            between two playground stores lands the losing text
-#                                            in the conflicts list; exit 0 or 1
+#                                            in the conflicts list; exit 0 or 1 — and, after it,
+#                                            live updates (Phase 14) as the caller expects them:
+#                                            PF_PLAYGROUND_LIVE=expect|absent (what the hub offers)
+#                                            and PF_PLAYGROUND_DRIVER_LIVE=1|0 (whether the driver
+#                                            has `wait` / `live-run`); unset they are expect and 1
+#                                            (this tree's own hub and driver), anything else exits
+#                                            2, nothing is auto-detected; a step that finds the hub
+#                                            or the driver other than stated prints ONE line
+#                                            beginning `live-expect:` and exits 1
 #   scripts/sync-playground.sh free-ports [N]  N free loopback ports none of the rails refuse
 #                                            (the driver's own pick; Phase 8's unreachable hub)
 #
@@ -165,8 +173,15 @@ down() {
   if pid=$(hub_pid); then
     kill "$pid"
     say "stopped the playground hub (pid $pid)"
+    rm -f "$DIR/hub/hub.pid"
+  elif pid=$(cat "$DIR/hub/hub.pid" 2>/dev/null) && [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+    # A live hub this playground started under ANOTHER binary's path (the compat check's
+    # rollback swaps one in on the same database): its pid file is kept, so a `down` under
+    # that binary's path still finds it — never a stray kill, never a hub left unfindable.
+    say "the running hub (pid $pid) is not $HUB_BIN — left for a down under its own binary's path"
+  else
+    rm -f "$DIR/hub/hub.pid"
   fi
-  rm -f "$DIR/hub/hub.pid"
 }
 
 # ATTENDED ONLY: a device's store in the real app (a debug build — never the release
@@ -210,6 +225,10 @@ gui() {
 # ---- check: the Phase 5 check, unattended -----------------------------------------------
 
 check() {
+  LIVE="${PF_PLAYGROUND_LIVE:-expect}"
+  DRIVER_LIVE="${PF_PLAYGROUND_DRIVER_LIVE:-1}"
+  case "$LIVE" in expect | absent) ;; *) die "PF_PLAYGROUND_LIVE is expect or absent, not '$LIVE'" ;; esac
+  case "$DRIVER_LIVE" in 1 | 0) ;; *) die "PF_PLAYGROUND_DRIVER_LIVE is 1 or 0, not '$DRIVER_LIVE'" ;; esac
   # Global: the EXIT trap reads it after this function has returned.
   BASE=$(resolve_dir "$(mktemp -d "${TMPDIR:-/tmp}/pf-playground-check.XXXXXX")")
   DIR=$(resolve_dir "$BASE/playground")
@@ -360,7 +379,93 @@ check_body() {
   echo "--- the status surface, as scripts/sync-status.sh prints it"
   "$REPO/scripts/sync-status.sh" --stats "$STATUS_URL"
   echo
+
+  live_steps
+  echo
   echo "PHASE 5 CHECK PASSED"
+}
+
+# Live updates (Phase 14, design-p14 §4.6.1), as the caller stated them: (1) what the hub
+# offers, on its status line and its health; (3) with a driver that has them, the loop itself —
+# against a hub that offers nothing it never waits, and against one that does, ONLY the wait can
+# deliver (no poll, no grace, the edit made once the hub holds b's wait). Step (2), the sampler,
+# is C8's. Every way the hub or the driver can differ from what was stated ends in ONE
+# `live-expect:` line and exit 1, so the compat self-test can tell such a failure from any other.
+live_steps() {
+  local status_out health stats line out bpid i held woken immediate woken2 immediate2 t0
+  expect_fail() { echo "live-expect: $*"; exit 1; }
+  echo "--- live updates (Phase 14): PF_PLAYGROUND_LIVE=$LIVE PF_PLAYGROUND_DRIVER_LIVE=$DRIVER_LIVE"
+  status_out=$("$REPO/scripts/sync-status.sh" --stats "$STATUS_URL" 2>&1) || true
+  line=$(printf '%s\n' "$status_out" | grep -E '^live ' | head -1 || true)
+  health=$(curl -s -m 5 -H "Authorization: Bearer $(cat "$(info_get bearer_file)")" "$URL/v1/health" || true)
+  if [ "$LIVE" = expect ]; then
+    printf '%s\n' "$line" | grep -qE '· held 0 now,' \
+      || expect_fail "expected the hub to offer live updates (a live line reading 'held 0 now'); its live line reads: ${line:-<none>}"
+    printf '%s' "$health" | jq -e 'has("liveWait")' >/dev/null 2>&1 \
+      || expect_fail "expected /v1/health to name liveWait; it reads: $(printf '%s' "$health" | head -c 200)"
+    ok "(1) the hub offers live updates: $line"
+  else
+    [ "$line" = "live           not on this hub (live updates need hub 0.3.0)" ] \
+      || expect_fail "expected a hub without live updates ('live           not on this hub (live updates need hub 0.3.0)'); its live line reads: ${line:-<none>}"
+    printf '%s' "$health" | jq -e 'has("liveWait") | not' >/dev/null 2>&1 \
+      || expect_fail "expected /v1/health to name no liveWait; it reads: $(printf '%s' "$health" | head -c 200)"
+    ok "(1) the hub offers no live updates: $line"
+  fi
+  if [ "$DRIVER_LIVE" = 0 ]; then
+    ok "(3) skipped: the driver is stated to have no live-run"
+    return 0
+  fi
+  if [ "$LIVE" = absent ]; then
+    echo "+ b live-run 8 --poll 5"
+    out=$(drive b live-run 8 --poll 5 2>&1) || expect_fail "expected the driver to have live-run; it said: $out"
+    echo "  $out"
+    printf '%s\n' "$out" | grep -qE '(^| )waits=0( |$)' || expect_fail "expected waits=0 against a hub that offers nothing; b printed: $out"
+    printf '%s\n' "$out" | grep -qE '(^| )shown=unavailable( |$)' || expect_fail "expected shown=unavailable; b printed: $out"
+    ok "(3) the new loop against a hub without live updates sent no wait and says so"
+    return 0
+  fi
+  # expect: b holds a wait, a's push wakes it, and nothing else can deliver inside the window.
+  echo "+ b live-run 12 --poll none --grace 0 &"
+  drive b live-run 12 --poll none --grace 0 >"$BASE/live-run-b.out" 2>&1 &
+  bpid=$!
+  held=0
+  for i in $(seq 1 50); do
+    stats=$(curl -s -m 2 "$STATUS_URL/stats" || true)
+    if printf '%s' "$stats" | jq -e '.requests.live_connections >= 1 and ([.devices[] | select(.label == "Playground B")] | .[0].waiting == true)' >/dev/null 2>&1; then
+      held=1
+      break
+    fi
+    sleep 0.1
+  done
+  if [ "$held" != 1 ]; then
+    wait "$bpid" 2>/dev/null || true
+    expect_fail "expected the hub to hold Playground B's wait within 5 s; b printed: $(cat "$BASE/live-run-b.out")"
+  fi
+  woken=$(printf '%s' "$stats" | jq '.live.woken')
+  immediate=$(printf '%s' "$stats" | jq '.live.immediate')
+  ok "(3) the hub holds b's wait (live.woken $woken, live.immediate $immediate)"
+  echo "+ a edit X PFCANARY-live; a sync"
+  drive a edit "$X" "PFCANARY-live"
+  drive a sync
+  t0=$(date +%s)
+  for i in $(seq 1 20); do
+    stats=$(curl -s -m 2 "$STATUS_URL/stats" || true)
+    woken2=$(printf '%s' "$stats" | jq '.live.woken')
+    immediate2=$(printf '%s' "$stats" | jq '.live.immediate')
+    [ "$woken2" -gt "$woken" ] 2>/dev/null && break
+    sleep 0.1
+  done
+  if ! [ "$woken2" -gt "$woken" ] 2>/dev/null || [ "$immediate2" != "$immediate" ]; then
+    wait "$bpid" 2>/dev/null || true
+    expect_fail "expected a's push to WAKE b's held wait within 2 s (live.woken $woken → $woken2, live.immediate $immediate → $immediate2)"
+  fi
+  ok "(3) a's push woke b's held wait (live.woken $woken → $woken2; live.immediate unchanged)"
+  wait "$bpid" || expect_fail "expected b's live-run to end well; it printed: $(cat "$BASE/live-run-b.out")"
+  out=$(cat "$BASE/live-run-b.out")
+  echo "  b: $out"
+  printf '%s\n' "$out" | grep -qE '(^| )woken=[1-9][0-9]*( |$)' || expect_fail "expected b's loop to have been woken at least once; it printed: $out"
+  b expect-text "$X" "PFCANARY-live" || expect_fail "expected b to hold a's edit, delivered by the wait (no poll, no grace)"
+  ok "(3) only the wait could deliver it, and it did"
 }
 
 # ---- dispatch ----------------------------------------------------------------------------

@@ -522,6 +522,7 @@ pub fn run() {
             commands::sync_get_config,
             commands::sync_phase,
             commands::sync_set_config,
+            commands::sync_set_live,
             commands::sync_configure,
             commands::sync_join_preview,
             commands::sync_pair,

@@ -57,13 +57,23 @@ objc2-foundation = { version = "0.3", features = [
   "NSValue",
   "NSData",
   "NSArray",
+  # Live updates' occlusion and sleep / wake observers (Phase 14, platform/desktop_visibility.rs):
+  # already compiled in through the macOS dependencies' own features — named for honesty.
+  "NSNotification",
+  "NSOperation",
+  "block2",
 ] }
+# The observers' blocks (Phase 14). In the lockfile already, through the iOS target.
+block2 = "0.6"
 # Pairing's transport (`pasteboard.rs`, Phase 8.2): the code goes onto the general
 # pasteboard from Rust, concealed and transient, and comes off it again. In the tree via tao.
 # Without its default features, which are every AppKit class and framework binding (seven
 # more dependencies and objc2-core-video, ~10 s of a clean build): NSPasteboard is all this
 # needs, and tao asks for what it uses itself.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
+# Phase 14: `NSApplication` (its occlusion state and notification — tao enables it already) and
+# `NSWorkspace` (the sleep and wake notifications), for live updates' gate on the Mac. Features
+# of a crate already here, so no new package.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSApplication", "NSWorkspace"] }
 
 # iOS only: make the WKWebView the hardware keyboard's first responder once the page has
 # loaded (see `platform::ios::keyboard_focus` in src/platform/ios.rs); the iOS Keychain (`ios_keychain.rs`, raw

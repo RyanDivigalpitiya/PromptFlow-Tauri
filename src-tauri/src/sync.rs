@@ -14,12 +14,16 @@ use crate::commands::StoreState;
 use crate::store::{Configured, PushPermit, Store, SyncMode, SyncPhase, SyncTarget};
 use promptflow_core::wire::{
     order_parents_first, ChangesResponse, Current, DeviceReport, ErrorResponse, HealthResponse,
-    Outcome, PushRequest, PushResponse, Reason, SnapshotResponse, TemplateOp, WireOp,
-    CONFIRM_MASS_DELETE_HEADER, FIELD_SET, PROTOCOL_VERSION,
+    Outcome, PushRequest, PushResponse, Reason, SnapshotResponse, TemplateOp, WaitResponse,
+    WireOp, CONFIRM_MASS_DELETE_HEADER, FIELD_SET, PROTOCOL_VERSION,
 };
 use serde::Serialize;
 pub use crate::pacer::{Flushed, Nudge, Schedule};
-use crate::pacer::{Flush, Pacer, Step};
+pub use crate::live::LiveShown;
+use crate::live::{Answered, Arm, LiveEvent, Start, LIVE_MARGIN};
+use crate::loop_core::{Action, CycleOut, GateFacts, LoopCore};
+use crate::pacer::Flush;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -59,6 +63,11 @@ pub const LABEL_KEY: &str = "deviceLabel";
 /// forgotten. Named outside `sync.*` because it is about this device, not its
 /// configuration — Leave keeps it, and the next request still tells the hub.
 pub const RETIRED_KEY: &str = "deviceRetired";
+/// Settings ▸ Sync ▸ Live updates (Phase 14, D14.13): `"1"` / `"0"`, absent = on. Device-local
+/// and NOT `sync.*`, for the reason `LABEL_KEY` is not: a Join's wipe deletes every `sync.*`
+/// key but the server's, and a Leave clears the mode keys — the switch must survive both. Never
+/// synced, never exported, never on the webview's allow-list: `commands::sync_set_live` writes it.
+pub const LIVE_KEY: &str = "liveUpdates";
 /// The app version the report states — the crate's, pinned to `tauri.conf.json`'s.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -174,6 +183,11 @@ pub struct SyncStatus {
     /// Moves whenever the list may have changed (a capture, a dismiss in any window), so a
     /// window re-reads it even when the count came out the same.
     pub conflicts_rev: u64,
+    /// Live updates' one line (Phase 14, D14.14): `on`, `unavailable` or `paused` — derived by
+    /// the loop's live controller from the last judged cycle; `None` while unknown or switched
+    /// off. Settings ▸ Sync shows it dimly under the switch; nothing else reads it (the
+    /// indicator and the popover ignore it), so live trouble is never shown as sync trouble.
+    pub live: Option<LiveShown>,
 }
 
 impl Default for SyncStatus {
@@ -192,6 +206,7 @@ impl Default for SyncStatus {
             attention: None,
             conflicts: 0,
             conflicts_rev: 0,
+            live: None,
         }
     }
 }
@@ -296,6 +311,34 @@ pub fn flush(deadline: Instant, done: impl FnOnce(Flushed) + Send + 'static) {
 /// the switcher — the window is still on screen and the poll carries on).
 pub fn flush_in_foreground(deadline: Instant, done: impl FnOnce(Flushed) + Send + 'static) {
     nudge(Nudge::Flush(Flush::new(deadline, Box::new(done))));
+}
+
+// MARK: - Live updates' gate (Phase 14): the switch and the Mac's visibility
+
+/// Whether the store's switch says on: absent, or anything but `"0"` (D14.13: default ON).
+pub fn live_switch(store: &Store) -> bool {
+    store.get_setting(LIVE_KEY).as_deref() != Some("0")
+}
+
+/// The switch as the loop reads it — loaded from the store before the loop starts
+/// (`spawn_with`), and set by `commands::sync_set_live`.
+static LIVE_SWITCH: AtomicBool = AtomicBool::new(true);
+/// Whether some PromptFlow window is visible (the Mac's occlusion observer,
+/// `platform/desktop_visibility.rs`). TRUE from the start on every platform: unknown is
+/// permissive — the poll runs either way, and a wrong "visible" costs requests, never data.
+static VISIBLE: AtomicBool = AtomicBool::new(true);
+
+/// The switch flipped: the loop re-reads its gate. Never an epoch bump, never a cycle.
+pub fn set_live_switch(on: bool) {
+    LIVE_SWITCH.store(on, Ordering::SeqCst);
+    nudge(Nudge::Live(LiveEvent::Gate));
+}
+
+/// The Mac's visibility as the observer read it; the loop is told only when it CHANGED.
+pub fn set_visible(v: bool) {
+    if VISIBLE.swap(v, Ordering::SeqCst) != v {
+        nudge(Nudge::Live(LiveEvent::Gate));
+    }
 }
 
 // MARK: - Configuration
@@ -714,6 +757,12 @@ fn hub_config(store: &mut Store, secrets: &Secrets) -> Result<SyncConfig, String
     })
 }
 
+/// Where and how this store's requests go — the cycle's own configuration (the playground's
+/// `wait`, Phase 14). Its secrets are `secrets`'; nothing is read from the keychain.
+pub fn config_of(store: &mut Store, secrets: &Secrets) -> Result<SyncConfig, String> {
+    hub_config(store, secrets)
+}
+
 // MARK: - The device report (Phase 5.3)
 
 /// The hardware model — `hw.model` on a Mac ("Mac17,6"), `hw.machine` on an iPhone or iPad
@@ -863,9 +912,12 @@ pub fn spawn_with(app: AppHandle, schedule: Schedule) {
         schedule.poll.map_or(0, |p| p.as_secs()),
         u8::from(keychain::remote_env())
     );
+    if let Some(state) = app.try_state::<StoreState>() {
+        LIVE_SWITCH.store(live_switch(&state.lock().unwrap()), Ordering::SeqCst);
+    }
     let (tx, rx) = std::sync::mpsc::channel();
-    *sender().lock().unwrap() = Some(tx);
-    std::thread::spawn(move || run(app, rx, schedule));
+    *sender().lock().unwrap() = Some(tx.clone());
+    std::thread::spawn(move || run(app, rx, tx, schedule));
 }
 
 /// One agent with the loop's timeouts — the thread's, and each Seed / Join preflight's.
@@ -942,54 +994,203 @@ impl<'a> From<&'a ureq::Agent> for Net<'a> {
     }
 }
 
-/// The thread: `drive` with the app's cycle, its flush and its `nudge`.
-fn run(app: AppHandle, rx: Receiver<Nudge>, schedule: Schedule) {
-    let mut agent = agent();
-    drive(
+/// The thread: `drive_with` with the app's cycle, its flush, its `nudge` and its live hooks.
+/// The agent the cycle renews and the one a waiter clones are ONE cell, so a wait always rides
+/// the pool the last cycle drew from.
+fn run(app: AppHandle, rx: Receiver<Nudge>, tx: Sender<Nudge>, schedule: Schedule) {
+    let agent = std::rc::Rc::new(std::cell::RefCell::new(agent()));
+    let cell = agent.clone();
+    let handle = app.clone();
+    let mut hooks = AppHooks { app: app.clone(), agent, tx };
+    drive_with(
         rx,
         schedule,
-        |confirm, fresh_agent| {
+        move |confirm, fresh_agent| {
             if fresh_agent {
-                agent = self::agent();
+                *cell.borrow_mut() = self::agent();
             }
-            let ran = cycle(&app, Net::new(&agent), confirm);
-            sync_trace!("cycle {ran:?}");
-            ran
+            let agent = cell.borrow().clone();
+            let out = cycle(&handle, Net::new(&agent), confirm);
+            sync_trace!("cycle {:?}", out.ran);
+            out
         },
         |deadline| flush_now(&app, deadline),
         nudge,
+        &mut hooks,
+        jitter_source(),
     );
 }
 
-/// The loop: a grace, one cycle, then whatever the pacer says — every trigger and every
-/// timing decision is `pacer.rs`'s, and nothing here decides one. Free of the `AppHandle`
-/// so a test can run it: `cycle(confirm, fresh_agent)` runs one cycle, `flush(deadline)` a
-/// background flush, and `again` is how the loop asks for another cycle at once — the
-/// app's `nudge(Now)`, queued behind whatever is already waiting, exactly as when `cycle`
-/// sent it itself. Returns when every sender is gone.
+/// The app's live hooks (design-p14 §4.2.4): the gate's facts from the two atomics, a wait
+/// started on the loop's own channel and agent, the line published when it differs, and (the
+/// Mac) visibility re-read after every cycle.
+struct AppHooks {
+    app: AppHandle,
+    agent: std::rc::Rc<std::cell::RefCell<ureq::Agent>>,
+    tx: Sender<Nudge>,
+}
+
+impl LoopHooks for AppHooks {
+    fn facts(&mut self) -> GateFacts {
+        GateFacts {
+            switch: LIVE_SWITCH.load(Ordering::SeqCst),
+            visible: VISIBLE.load(Ordering::SeqCst),
+        }
+    }
+
+    fn start(&mut self, arm: &Arm, offer: &LiveOffer) -> Start {
+        let Some(state) = self.app.try_state::<StoreState>() else {
+            return Start::Stale;
+        };
+        let agent = self.agent.borrow().clone();
+        start_wait(state.inner(), &agent, &self.tx, arm, offer, LIVE_MARGIN, None)
+    }
+
+    fn shown(&mut self, s: Option<LiveShown>) {
+        if status().live != s {
+            sync_trace!("live shown {}", LiveShown::name(s));
+            publish(&self.app, |st| st.live = s);
+        }
+    }
+
+    fn cycle_ended(&mut self) {
+        #[cfg(target_os = "macos")]
+        crate::platform::reread_visibility_after_cycle(&self.app);
+    }
+}
+
+/// What the loop's shell asks of its caller beyond the cycle and the flush (Phase 14). The
+/// defaults are a loop with live updates switched off.
+pub(crate) trait LoopHooks {
+    /// The switch and the window visibility, read at each message.
+    fn facts(&mut self) -> GateFacts {
+        GateFacts { switch: false, visible: true }
+    }
+    /// Start a wait: `Stale` unless the store's epoch is still the offer's and sync is on
+    /// (read under a brief lock on THIS thread, released before anything else), then a thread.
+    fn start(&mut self, _arm: &Arm, _offer: &LiveOffer) -> Start {
+        Start::Stale
+    }
+    /// The live line as it now stands.
+    fn shown(&mut self, _s: Option<LiveShown>) {}
+    /// A waiter's answer reached the loop (headless runs count them).
+    fn answered(&mut self, _a: &Answered) {}
+    /// A cycle has ended (before the core is told).
+    fn cycle_ended(&mut self) {}
+    /// When the loop should return of its own accord (headless runs); `None` = never.
+    fn stop_at(&self) -> Option<Instant> {
+        None
+    }
+}
+
+/// Live updates switched off: what `drive` runs with.
+#[cfg(test)]
+struct NoLive;
+#[cfg(test)]
+impl LoopHooks for NoLive {}
+
+/// A backoff jitter in [0.5, 1.0] per call, from std's per-process random keys (no crate).
+fn jitter_source() -> Box<dyn FnMut() -> f64> {
+    use std::hash::{BuildHasher, Hasher};
+    let mut n = 0u64;
+    Box::new(move || {
+        n += 1;
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(n);
+        0.5 + 0.5 * (h.finish() as f64 / u64::MAX as f64)
+    })
+}
+
+/// The loop before Phase 14, kept as a thin wrapper over `drive_with` with live updates off —
+/// the scripted loop tests run through it unchanged.
+#[cfg(test)]
 fn drive(
     rx: Receiver<Nudge>,
     schedule: Schedule,
     mut cycle: impl FnMut(bool, bool) -> Ran,
-    mut flush: impl FnMut(Instant) -> Flushed,
+    flush: impl FnMut(Instant) -> Flushed,
     again: impl Fn(Nudge),
 ) {
-    let mut pacer = Pacer::new(schedule, Instant::now());
+    drive_with(
+        rx,
+        schedule,
+        move |confirm, fresh_agent| CycleOut { ran: cycle(confirm, fresh_agent), pages: 1, live: None },
+        flush,
+        again,
+        &mut NoLive,
+        Box::new(|| 1.0),
+    )
+}
 
+/// The loop: a grace, one cycle, then whatever `LoopCore` says — every trigger, timing and
+/// live decision is the core's (`loop_core.rs`), and nothing here decides one: this is the
+/// shell that owns the thread, the clock and the channel. Free of the `AppHandle` so a test
+/// can run it: `cycle(confirm, fresh_agent)` runs one cycle, `flush(deadline)` a background
+/// flush, `again` is how the loop asks for another cycle at once (the app's `nudge(Now)`,
+/// queued behind whatever is already waiting), and `hooks` are live updates' (`NoLive` for
+/// none). Returns when every sender is gone, or at `hooks.stop_at()`.
+fn drive_with(
+    rx: Receiver<Nudge>,
+    schedule: Schedule,
+    mut cycle: impl FnMut(bool, bool) -> CycleOut,
+    mut flush: impl FnMut(Instant) -> Flushed,
+    again: impl Fn(Nudge),
+    hooks: &mut dyn LoopHooks,
+    jitter: Box<dyn FnMut() -> f64>,
+) {
+    let mut core = LoopCore::new(schedule, Instant::now(), jitter);
     // Let the windows load before the first cycle, exactly as the auto-archive sweep
     // does — a cold launch has enough to do.
     std::thread::sleep(schedule.grace);
-    let ran = cycle(false, false);
-    if matches!(ran, Ran::Failed(_)) {
-        pacer.failed();
-    }
-    if wants_now(&ran) {
-        again(Nudge::Now);
-    }
-    pacer.ended(Instant::now());
-
+    let mut queue: std::collections::VecDeque<Action> = core.start(hooks.facts(), Instant::now()).into();
     loop {
-        let msg = match pacer.wake_at() {
+        // Perform the actions in order; what an action's result asks for comes right after it.
+        while let Some(action) = queue.pop_front() {
+            let more = match action {
+                Action::Cycle { confirm, fresh_agent } => {
+                    sync_trace!("step Cycle confirm={confirm} fresh={fresh_agent}");
+                    let out = cycle(confirm, fresh_agent);
+                    hooks.cycle_ended();
+                    core.on_cycle_end(out, fresh_agent, Instant::now())
+                }
+                Action::Flush(f) => {
+                    sync_trace!("step Flush");
+                    let result = flush(f.deadline());
+                    let more = core.on_flush_end(&result, Instant::now());
+                    f.finish(result);
+                    more
+                }
+                Action::Again => {
+                    again(Nudge::Now);
+                    Vec::new()
+                }
+                Action::Arm(arm, offer) => {
+                    sync_trace!("live arm gen={} since={} secs={}", arm.gen, arm.since, arm.secs);
+                    let how = hooks.start(&arm, &offer);
+                    sync_trace!("live started gen={} {}", arm.gen, how.name());
+                    core.on_started(arm.gen, how, Instant::now())
+                }
+                Action::Shown(s) => {
+                    hooks.shown(s);
+                    Vec::new()
+                }
+            };
+            if let Some(why) = core.take_disarmed() {
+                sync_trace!("live disarm why={why}");
+            }
+            for m in more.into_iter().rev() {
+                queue.push_front(m);
+            }
+        }
+        let stop = hooks.stop_at();
+        if stop.is_some_and(|s| Instant::now() >= s) {
+            return;
+        }
+        let wake = match (core.wake_at(), stop) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let msg = match wake {
             Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
                 Ok(n) => Some(n),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -1001,39 +1202,271 @@ fn drive(
             },
         };
         let now = Instant::now();
-        let step = match msg {
-            Some(n) => pacer.on(n, now),
-            None => pacer.on_timer(now),
+        let acts = match msg {
+            Some(n) => {
+                if let Nudge::Live(LiveEvent::Answer(a)) = &n {
+                    sync_trace!("live answer gen={} {} ms={}", a.gen, a.outcome.name(), a.elapsed.as_millis());
+                    hooks.answered(a);
+                }
+                core.on_message(n, hooks.facts(), now)
+            }
+            None if stop.is_some_and(|s| now >= s) => return,
+            None => core.on_timeout(now),
         };
-        match &step {
-            Step::Wait => {}
-            Step::Cycle { confirm, fresh_agent } => sync_trace!("step Cycle confirm={confirm} fresh={fresh_agent}"),
-            Step::Flush(_) => sync_trace!("step Flush"),
+        if let Some(why) = core.take_disarmed() {
+            sync_trace!("live disarm why={why}");
         }
-        match step {
-            Step::Wait => {}
-            Step::Cycle { confirm, fresh_agent } => {
-                let ran = cycle(confirm, fresh_agent);
-                if matches!(ran, Ran::Failed(_)) {
-                    // Whatever path its connections took may be gone (D8.14).
-                    pacer.failed();
-                }
-                if wants_now(&ran) {
-                    again(Nudge::Now);
-                }
-                pacer.ended(Instant::now());
-            }
-            Step::Flush(f) => {
-                let result = flush(f.deadline());
-                if matches!(result, Flushed::Failed(_)) {
-                    pacer.failed();
-                }
-                // Only a flush that ran a cycle counts as the last cycle's end (the poll).
-                pacer.flushed(&result, Instant::now());
-                f.finish(result);
-            }
+        queue = acts.into();
+    }
+}
+
+// MARK: - The waiter (Phase 14, design-p14 §4.2.3)
+
+/// The most a wait's reply may be: it is one boolean and one number.
+const WAIT_REPLY_BYTES: u64 = 64 << 10;
+
+/// ONE `GET /v1/wait` from `since`, held up to `secs` by the hub — on `agent` (a clone of the
+/// loop's: its connection returns to the pool the triggered pull draws from), with a timeout of
+/// its OWN, the hold plus `margin` (`Net::bound` caps at `REQUEST_TIMEOUT`, and the agent's own
+/// global timeout would cut a held request). Touches no store and no status: its answer only
+/// ever rings the loop's doorbell.
+pub fn live_wait_once(agent: &ureq::Agent, cfg: &SyncConfig, since: i64, secs: u32, margin: Duration) -> crate::live::Outcome {
+    use crate::live::Outcome as O;
+    let url = format!(
+        "{}/v1/wait?since={since}&device={}&wait={secs}",
+        cfg.url,
+        urlencode(&cfg.device_id)
+    );
+    let mut req = agent
+        .get(&url)
+        .config()
+        .timeout_global(Some(Duration::from_secs(u64::from(secs)) + margin))
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .http_status_as_error(false)
+        .build();
+    for (k, v) in auth_headers(cfg) {
+        req = req.header(k, &v);
+    }
+    let Ok(mut res) = req.call() else {
+        return O::Failed;
+    };
+    match res.status().as_u16() {
+        200 => match res.body_mut().with_config().limit(WAIT_REPLY_BYTES).read_json::<WaitResponse>() {
+            Ok(w) if w.protocol_version == PROTOCOL_VERSION && w.changed => O::Changed { latest_seq: w.latest_seq },
+            Ok(w) if w.protocol_version == PROTOCOL_VERSION => O::Quiet,
+            _ => O::Failed,
+        },
+        300..=399 | 401 | 403 => O::Refused,
+        404 => O::NotOffered,
+        503 => O::Busy,
+        _ => O::Failed,
+    }
+}
+
+/// Sends its thread's ONE answer: `send`, or — if the body ends any other way, a panic
+/// included — `Failed` from `Drop`. So every waiter thread answers exactly once, and the
+/// controller's count of threads alive stays exact with no shared counter to race.
+struct AnswerGuard {
+    gen: u64,
+    tx: Sender<Nudge>,
+    started: Instant,
+    sent: bool,
+}
+
+impl AnswerGuard {
+    fn send(&mut self, outcome: crate::live::Outcome) {
+        self.sent = true;
+        let a = Answered { gen: self.gen, outcome, elapsed: self.started.elapsed() };
+        let _ = self.tx.send(Nudge::Live(LiveEvent::Answer(a)));
+    }
+}
+
+impl Drop for AnswerGuard {
+    fn drop(&mut self) {
+        if !self.sent {
+            self.send(crate::live::Outcome::Failed);
         }
     }
+}
+
+/// The waiter threads alive, as a headless run counts them for its report (the controller
+/// keeps its own exact count from the answers): +1 before the spawn, −1 as the thread ends.
+type Tally = std::sync::Arc<std::sync::atomic::AtomicUsize>;
+
+/// A waiter thread for arm `gen`, answering on `tx` with whatever `wait` returns.
+fn spawn_waiter(gen: u64, tx: Sender<Nudge>, wait: impl FnOnce() -> crate::live::Outcome + Send + 'static) -> Start {
+    let spawned = std::thread::Builder::new().name("pf-live-wait".into()).spawn(move || {
+        let mut guard = AnswerGuard { gen, tx, started: Instant::now(), sent: false };
+        let outcome = wait();
+        guard.send(outcome);
+    });
+    match spawned {
+        Ok(_) => Start::Started,
+        Err(_) => Start::SpawnFailed,
+    }
+}
+
+/// The `start` hook (the app's and `run_headless`'s): `Stale` unless the store's epoch is still
+/// the offer's and sync is on — read under a brief lock on THIS (the loop's) thread, released
+/// before anything else — so an arm queued behind a Save, a Leave or a pairing never sends the
+/// old bearer to the old URL; then a waiter thread with the offer's own configuration.
+fn start_wait(
+    state: &StoreState,
+    agent: &ureq::Agent,
+    tx: &Sender<Nudge>,
+    arm: &Arm,
+    offer: &LiveOffer,
+    margin: Duration,
+    tally: Option<&Tally>,
+) -> Start {
+    let current = {
+        let store = state.lock().unwrap();
+        store.sync_epoch() == arm.epoch && store.sync_enabled()
+    };
+    if !current {
+        return Start::Stale;
+    }
+    let (agent, cfg) = (agent.clone(), offer.cfg.clone());
+    let (since, secs) = (arm.since, arm.secs);
+    let tally = tally.cloned();
+    if let Some(t) = &tally {
+        t.fetch_add(1, Ordering::SeqCst);
+    }
+    let leave = tally.clone();
+    let how = spawn_waiter(arm.gen, tx.clone(), move || {
+        struct Leave(Option<Tally>);
+        impl Drop for Leave {
+            fn drop(&mut self) {
+                if let Some(t) = &self.0 {
+                    t.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+        }
+        let _leave = Leave(leave);
+        live_wait_once(&agent, &cfg, since, secs, margin)
+    });
+    if how != Start::Started {
+        if let Some(t) = &tally {
+            t.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    how
+}
+
+/// What `run_headless` saw.
+#[derive(Debug, Clone, Default)]
+pub struct HeadlessReport {
+    /// Cycles run.
+    pub cycles: usize,
+    /// Waits started (`Started`).
+    pub waits: usize,
+    /// Every answer that reached the loop, current or stale, in order.
+    pub outcomes: Vec<crate::live::Outcome>,
+    /// The most waiter threads alive at once.
+    pub max_alive: usize,
+    /// The live line at the end.
+    pub shown: Option<LiveShown>,
+}
+
+/// The app's loop with no `AppHandle` (Phase 14): `drive_with` over `run_cycle_with` on
+/// `state`, a channel of its own, the same `start` (its epoch check included), the switch and
+/// the visibility as given, for `for_how_long`. Tests and the playground pass a `Schedule` of
+/// their own — `grace: 0` and `poll: None` for a delivery test, so neither a grace cycle nor a
+/// poll can deliver inside its window.
+pub fn run_headless(
+    state: &StoreState,
+    secrets: &Secrets,
+    schedule: Schedule,
+    switch: bool,
+    visible: bool,
+    for_how_long: Duration,
+) -> HeadlessReport {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let (tx, rx) = std::sync::mpsc::channel::<Nudge>();
+    let agent = Rc::new(RefCell::new(self::agent()));
+    let report = Rc::new(RefCell::new(HeadlessReport::default()));
+    struct Hooks<'a> {
+        state: &'a StoreState,
+        agent: Rc<RefCell<ureq::Agent>>,
+        tx: Sender<Nudge>,
+        facts: GateFacts,
+        stop: Instant,
+        alive: Tally,
+        report: Rc<RefCell<HeadlessReport>>,
+    }
+    impl LoopHooks for Hooks<'_> {
+        fn facts(&mut self) -> GateFacts {
+            self.facts
+        }
+        fn start(&mut self, arm: &Arm, offer: &LiveOffer) -> Start {
+            // The app's own start — its epoch check included — counting the threads alive.
+            let agent = self.agent.borrow().clone();
+            let how = start_wait(self.state, &agent, &self.tx, arm, offer, LIVE_MARGIN, Some(&self.alive));
+            if how == Start::Started {
+                let mut r = self.report.borrow_mut();
+                r.waits += 1;
+                r.max_alive = r.max_alive.max(self.alive.load(Ordering::SeqCst));
+            }
+            how
+        }
+        fn shown(&mut self, s: Option<LiveShown>) {
+            self.report.borrow_mut().shown = s;
+        }
+        fn answered(&mut self, a: &Answered) {
+            self.report.borrow_mut().outcomes.push(a.outcome);
+        }
+        fn stop_at(&self) -> Option<Instant> {
+            Some(self.stop)
+        }
+    }
+    let mut hooks = Hooks {
+        state,
+        agent: agent.clone(),
+        tx: tx.clone(),
+        facts: GateFacts { switch, visible },
+        stop: Instant::now() + for_how_long,
+        alive: Default::default(),
+        report: report.clone(),
+    };
+    let counted = report.clone();
+    let again_tx = tx.clone();
+    drive_with(
+        rx,
+        schedule,
+        move |confirm, fresh_agent| {
+            if fresh_agent {
+                *agent.borrow_mut() = self::agent();
+            }
+            let a = agent.borrow().clone();
+            counted.borrow_mut().cycles += 1;
+            let out = match run_cycle_with(Net::new(&a), state, secrets, confirm, &mut |_| {}) {
+                Ok(c) => CycleOut { ran: Ran::Done { again: c.come_back_now }, pages: c.pages, live: c.live },
+                Err(e) => CycleOut {
+                    ran: match e {
+                        CycleError::NotConfigured => Ran::Off,
+                        CycleError::Abandoned => Ran::Abandoned,
+                        CycleError::NeedsAttention(_) => Ran::Stopped,
+                        CycleError::MassDelete(_) => Ran::Held,
+                        CycleError::Failed(e) => Ran::Failed(e),
+                    },
+                    pages: 0,
+                    live: None,
+                },
+            };
+            sync_trace!("cycle {:?}", out.ran);
+            out
+        },
+        |_| Flushed::Idle,
+        move |n| {
+            let _ = again_tx.send(n);
+        },
+        &mut hooks,
+        jitter_source(),
+    );
+    drop(hooks);
+    let r = report.borrow().clone();
+    r
 }
 
 /// Local commits announced so far (`nudge(Commit)` counts them): a flush round compares
@@ -1072,7 +1505,7 @@ fn flush_now(app: &AppHandle, deadline: Instant) -> Flushed {
             let store = state.lock().unwrap();
             store.may_push().is_some() && store.pending_count() > 0
         },
-        |_left| flush_round_counted(local_commits, || cycle(app, Net::until(&agent, deadline), false)),
+        |_left| flush_round_counted(local_commits, || cycle(app, Net::until(&agent, deadline), false).ran),
     )
 }
 
@@ -1129,21 +1562,30 @@ pub fn emit_config(app: &AppHandle) {
 
 /// Start the status afresh after a configuration change: a 428 banner or an error from
 /// the old configuration says nothing about the new one. The conflicts list is not the
-/// configuration's — it outlives a Leave and a Join — so its count stays.
+/// configuration's — it outlives a Leave and a Join — so its count stays; and so does the
+/// live line (Phase 14): the live controller's state survives a configuration change, and the
+/// loop corrects the line at its next event whenever it differs.
 pub fn reset_status(app: &AppHandle, configured: bool) {
-    publish(app, |s| {
-        *s = SyncStatus {
-            configured,
-            conflicts: s.conflicts,
-            conflicts_rev: s.conflicts_rev,
-            ..SyncStatus::default()
-        }
-    });
+    publish(app, |s| *s = reset_of(s, configured));
 }
 
-fn cycle(app: &AppHandle, net: Net, confirm_mass_delete: bool) -> Ran {
+/// What `reset_status` leaves.
+fn reset_of(s: &SyncStatus, configured: bool) -> SyncStatus {
+    SyncStatus {
+        configured,
+        conflicts: s.conflicts,
+        conflicts_rev: s.conflicts_rev,
+        live: s.live,
+        ..SyncStatus::default()
+    }
+}
+
+/// One cycle for the loop: its outcome published, and — a cycle that pulled — the pages it
+/// took and its live offer (every other outcome offers nothing).
+fn cycle(app: &AppHandle, net: Net, confirm_mass_delete: bool) -> CycleOut {
+    let ran = |ran: Ran| CycleOut { ran, pages: 0, live: None };
     let Some(state) = app.try_state::<StoreState>() else {
-        return Ran::Off;
+        return ran(Ran::Off);
     };
     let (configured, before) = {
         let store = state.lock().unwrap();
@@ -1165,7 +1607,7 @@ fn cycle(app: &AppHandle, net: Net, confirm_mass_delete: bool) -> Ran {
             s.notice = None;
             s.attention = None;
         });
-        return Ran::Off;
+        return ran(Ran::Off);
     }
     // The keychain is read OUTSIDE the store lock: it spawns a process on the Mac. A
     // keychain that cannot be read (an iPad locked since a restart) is said as such — never
@@ -1180,7 +1622,7 @@ fn cycle(app: &AppHandle, net: Net, confirm_mass_delete: bool) -> Ran {
                 s.failures = s.failures.saturating_add(1);
                 s.error = Some(e.clone());
             });
-            return Ran::Failed(e);
+            return ran(Ran::Failed(e));
         }
     };
     publish(app, |s| {
@@ -1219,13 +1661,13 @@ fn cycle(app: &AppHandle, net: Net, confirm_mass_delete: bool) -> Ran {
                 s.configured = false;
                 s.syncing = false;
             });
-            return Ran::Off;
+            return ran(Ran::Off);
         }
         Err(CycleError::Abandoned) => {
             // The configuration moved under the cycle; whoever moved it has already
             // reset the status. Go again under the new one (the loop's `wants_now`).
             publish(app, |s| s.syncing = false);
-            return Ran::Abandoned;
+            return ran(Ran::Abandoned);
         }
         Err(CycleError::NeedsAttention(reason)) => {
             publish(app, |s| {
@@ -1233,14 +1675,14 @@ fn cycle(app: &AppHandle, net: Net, confirm_mass_delete: bool) -> Ran {
                 s.error = Some(reason.clone());
                 s.attention = Some(reason);
             });
-            return Ran::Stopped;
+            return ran(Ran::Stopped);
         }
         Err(CycleError::MassDelete(_)) if !effects.show_mass_delete => {
             // Held under a configuration that has since changed (a Leave, a Join, a
             // switch): the reset that change made stands, and the next cycle weighs the
             // queue as it now is (`wants_now` goes again).
             publish(app, |s| s.syncing = false);
-            return Ran::StaleHold;
+            return ran(Ran::StaleHold);
         }
         Err(CycleError::MassDelete(hold)) => {
             let pending_deletes = state.lock().unwrap().outbox_delete_count();
@@ -1261,7 +1703,7 @@ fn cycle(app: &AppHandle, net: Net, confirm_mass_delete: bool) -> Ran {
                     if pending_deletes == 1 { "" } else { "s" }
                 ));
             });
-            return Ran::Held;
+            return ran(Ran::Held);
         }
         Err(CycleError::Failed(e)) => {
             publish(app, |s| {
@@ -1269,7 +1711,7 @@ fn cycle(app: &AppHandle, net: Net, confirm_mass_delete: bool) -> Ran {
                 s.failures = s.failures.saturating_add(1);
                 s.error = Some(e.clone());
             });
-            return Ran::Failed(e);
+            return ran(Ran::Failed(e));
         }
     };
 
@@ -1286,8 +1728,10 @@ fn cycle(app: &AppHandle, net: Net, confirm_mass_delete: bool) -> Ran {
         s.pending = pending;
         s.notice = c.notice;
     });
-    Ran::Done {
-        again: c.come_back_now,
+    CycleOut {
+        ran: Ran::Done { again: c.come_back_now },
+        pages: c.pages,
+        live: c.live,
     }
 }
 
@@ -1378,6 +1822,11 @@ pub struct Cycle {
     pub seeded: Option<usize>,
     /// This cycle was a joiner's bootstrap and nothing else (JoinPending).
     pub bootstrapped: bool,
+    /// Live updates (Phase 14): the hub named `liveWait` on this cycle's last page. Set right
+    /// after the pull loop, so EVERY ordinary return offers — the idle cycle's "nothing
+    /// queued" included; the bootstrap and the snapshot paths offer nothing (their cursor
+    /// moved), and a cycle that fails returns no `Cycle` at all.
+    pub live: Option<LiveOffer>,
 }
 
 /// ONE sync cycle: pull → apply → push → apply the repairs that came back.
@@ -1453,6 +1902,7 @@ pub fn run_cycle_with<'a>(
     // stopped. While the hub says there is more, pull again at once: a device that fell
     // behind catches up in one cycle, in pages small enough to read.
     let mut cursor = b.cursor;
+    let mut live_wait: Option<u32>;
     loop {
         let pulled = match get_changes(net, cfg, cursor, &b.report) {
             Ok(r) => r,
@@ -1469,6 +1919,8 @@ pub fn run_cycle_with<'a>(
             Answer::Restored => return recover_from_snapshot(net, state, &b, out, on_delta),
         }
         out.pages += 1;
+        // The LAST page's word on live updates is the hub's (a deploy or a rollback mid-pull).
+        live_wait = pulled.live_wait;
         if !pulled.ops.is_empty() || !pulled.template_ops.is_empty() || pulled.latest_seq != cursor
         {
             let ops: Vec<WireOp> = pulled.ops.into_iter().map(|e| e.op).collect();
@@ -1500,6 +1952,17 @@ pub fn run_cycle_with<'a>(
             break;
         }
     }
+    // Live updates' offer (Phase 14), set HERE — before the push gate — so all three ordinary
+    // returns below carry it: `may_push()` answering none, "nothing queued" (the idle cycle) and
+    // the end after a push. The push moves no cursor (`apply_push_answer`), so the offer still
+    // describes the store's cursor when the cycle returns; a push that fails returns `Err`, and
+    // the push-answer restore path hands `recover_from_snapshot` an `out` it clears.
+    out.live = live_wait.map(|wait_secs| LiveOffer {
+        wait_secs,
+        cursor,
+        epoch: b.epoch,
+        cfg: cfg.clone(),
+    });
 
     // (4) Under the lock: the PUSH GATE — a permit only `Store::may_push` can mint, and
     // only for a Seeded or Joined store that is switched on — then both outboxes. Release,
@@ -1844,6 +2307,8 @@ fn bootstrap(
     }
     out.bootstrapped = true;
     out.come_back_now = true;
+    // The cursor moved: an offer must describe the one the store now holds (Phase 14).
+    out.live = None;
     Ok(out)
 }
 
@@ -2244,6 +2709,9 @@ fn recover_from_snapshot(
         Err(e) => return Err(CycleError::Failed(e)),
     }
     out.come_back_now = true;
+    // The RULE the push-answer restore path depends on (Phase 14): its `out` carries the
+    // pre-snapshot offer, and the snapshot moved the cursor — offer nothing.
+    out.live = None;
     Ok(out)
 }
 
@@ -3015,6 +3483,300 @@ mod tests {
             *s = None;
         }
     }
+    // MARK: - Phase 14: the loop's live half, the waiter, the switch
+
+    fn live_cfg(url: &str) -> SyncConfig {
+        SyncConfig {
+            url: url.into(),
+            device_id: "dev-a".into(),
+            bearer: "b".into(),
+            access_client_id: String::new(),
+            access_client_secret: String::new(),
+        }
+    }
+
+    fn live_offer(cursor: i64, epoch: i64) -> LiveOffer {
+        LiveOffer { wait_secs: 50, cursor, epoch, cfg: live_cfg("http://127.0.0.1:9") }
+    }
+
+    /// Hooks for the scripted loop tests: switched on and visible; every start is reported on
+    /// `ev` and answered as the test says (no thread — the test sends the answers).
+    struct Scripted {
+        ev: Sender<String>,
+        start: Start,
+    }
+
+    impl LoopHooks for Scripted {
+        fn facts(&mut self) -> GateFacts {
+            GateFacts { switch: true, visible: true }
+        }
+        fn start(&mut self, arm: &Arm, _offer: &LiveOffer) -> Start {
+            let _ = self.ev.send(format!("arm gen={} since={}", arm.gen, arm.since));
+            self.start
+        }
+        fn shown(&mut self, s: Option<LiveShown>) {
+            let _ = self.ev.send(format!("shown {}", LiveShown::name(s)));
+        }
+    }
+
+    /// A scripted loop: every cycle reports `cycle`, and offers live at the cursor `cursors`
+    /// hands out next (the last one repeated). Returns the loop's channel, its events, and the
+    /// thread.
+    fn scripted_loop(cursors: Vec<i64>, start: Start) -> (Sender<Nudge>, Receiver<String>, std::thread::JoinHandle<()>) {
+        let (tx, rx) = std::sync::mpsc::channel::<Nudge>();
+        let (ev_tx, ev_rx) = std::sync::mpsc::channel::<String>();
+        let schedule = Schedule { grace: Duration::ZERO, debounce: Duration::from_secs(2), poll: None };
+        let thread = std::thread::spawn(move || {
+            let mut cursors = std::collections::VecDeque::from(cursors);
+            let cycles = ev_tx.clone();
+            let mut hooks = Scripted { ev: ev_tx, start };
+            drive_with(
+                rx,
+                schedule,
+                move |_, _| {
+                    let c = if cursors.len() > 1 { cursors.pop_front().unwrap() } else { cursors[0] };
+                    let _ = cycles.send(format!("cycle offers {c}"));
+                    CycleOut { ran: Ran::Done { again: false }, pages: 1, live: Some(live_offer(c, 0)) }
+                },
+                |_| Flushed::Idle,
+                |_| {},
+                &mut hooks,
+                Box::new(|| 1.0),
+            )
+        });
+        (tx, ev_rx, thread)
+    }
+
+    /// The next event that is not a line (`shown …`), within 5 s.
+    fn next_ev(rx: &Receiver<String>) -> String {
+        loop {
+            let e = rx.recv_timeout(Duration::from_secs(5)).expect("an event");
+            if !e.starts_with("shown") {
+                return e;
+            }
+        }
+    }
+
+    fn live_answer(gen: u64, outcome: crate::live::Outcome) -> Nudge {
+        Nudge::Live(LiveEvent::Answer(Answered { gen, outcome, elapsed: Duration::from_millis(5) }))
+    }
+
+    /// The grace cycle offers: a wait is armed on its cursor, with no poll at all.
+    #[test]
+    fn the_loop_arms_after_a_cycle_that_offers_live() {
+        let (tx, ev, thread) = scripted_loop(vec![5], Start::Started);
+        assert_eq!(next_ev(&ev), "cycle offers 5");
+        assert_eq!(next_ev(&ev), "arm gen=1 since=5");
+        assert!(ev.recv_timeout(Duration::from_millis(300)).map_or(true, |e| e.starts_with("shown")), "nothing more");
+        drop(tx);
+        thread.join().unwrap();
+    }
+
+    /// A `Changed` runs ONE ordinary cycle, and the next wait is armed only after it — on the
+    /// cursor that cycle reached.
+    #[test]
+    fn a_changed_answer_runs_one_cycle_and_rearms_after_it() {
+        let (tx, ev, thread) = scripted_loop(vec![5, 9], Start::Started);
+        assert_eq!(next_ev(&ev), "cycle offers 5");
+        assert_eq!(next_ev(&ev), "arm gen=1 since=5");
+        tx.send(live_answer(1, crate::live::Outcome::Changed { latest_seq: 9 })).unwrap();
+        assert_eq!(next_ev(&ev), "cycle offers 9", "one cycle");
+        assert_eq!(next_ev(&ev), "arm gen=2 since=9", "then the next wait, past it");
+        drop(tx);
+        thread.join().unwrap();
+    }
+
+    /// A stale answer (a wait a cycle disarmed) is dropped — no cycle — and frees its thread.
+    #[test]
+    fn a_stale_answer_is_dropped_and_frees_a_thread() {
+        let (tx, ev, thread) = scripted_loop(vec![5, 6, 7, 8], Start::Started);
+        assert_eq!(next_ev(&ev), "cycle offers 5");
+        assert_eq!(next_ev(&ev), "arm gen=1 since=5");
+        // Three Now cycles, each on a new cursor: each disarms the wait and arms another.
+        for (c, g) in [(6, 2), (7, 3)] {
+            tx.send(Nudge::Now).unwrap();
+            assert_eq!(next_ev(&ev), format!("cycle offers {c}"));
+            assert_eq!(next_ev(&ev), format!("arm gen={g} since={c}"));
+        }
+        tx.send(Nudge::Now).unwrap();
+        assert_eq!(next_ev(&ev), "cycle offers 8");
+        assert!(ev.recv_timeout(Duration::from_millis(300)).map_or(true, |e| e.starts_with("shown")), "three alive: no fourth");
+        // gen 1 answers, stale: no cycle, and its thread is free — the fourth goes.
+        tx.send(live_answer(1, crate::live::Outcome::Changed { latest_seq: 99 })).unwrap();
+        assert_eq!(next_ev(&ev), "arm gen=4 since=8", "a freed thread, not a cycle");
+        drop(tx);
+        thread.join().unwrap();
+    }
+
+    /// sync-safety m1: an arm whose offer's epoch is no longer the store's — a Save, a Leave
+    /// or a pairing queued ahead of it — is `Stale`, and no thread (no request) is started;
+    /// one on a switched-off store too.
+    #[test]
+    fn an_arm_after_a_configuration_change_is_refused_as_stale() {
+        let state: StoreState = Mutex::new(Store::open_in_memory_for_tests());
+        let epoch = {
+            let mut s = state.lock().unwrap();
+            s.set_server("http://127.0.0.1:9", "").unwrap();
+            s.set_setting(MODE_KEY, "seed").unwrap();
+            s.set_setting(SEEDED_KEY, "1").unwrap();
+            s.set_sync_enabled(true).unwrap();
+            s.sync_epoch()
+        };
+        let (tx, rx) = std::sync::mpsc::channel::<Nudge>();
+        let arm = Arm { gen: 1, since: 0, epoch: epoch + 1, secs: 50 };
+        assert_eq!(start_wait(&state, &agent(), &tx, &arm, &live_offer(0, epoch + 1), LIVE_MARGIN, None), Start::Stale);
+        state.lock().unwrap().set_sync_enabled(false).unwrap();
+        let now = state.lock().unwrap().sync_epoch();
+        let arm = Arm { epoch: now, ..arm };
+        assert_eq!(start_wait(&state, &agent(), &tx, &arm, &live_offer(0, now), LIVE_MARGIN, None), Start::Stale, "switched off");
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err(), "no thread, so no answer");
+    }
+
+    /// sync-safety m4: a waiter thread that panics still answers — exactly once, `Failed`.
+    #[test]
+    fn a_thread_that_panics_still_answers() {
+        let (tx, rx) = std::sync::mpsc::channel::<Nudge>();
+        assert_eq!(spawn_waiter(7, tx, || panic!("a waiter that dies")), Start::Started);
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Nudge::Live(LiveEvent::Answer(a))) => {
+                assert_eq!((a.gen, a.outcome), (7, crate::live::Outcome::Failed));
+            }
+            _ => panic!("no answer from a thread that panicked"),
+        }
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err(), "exactly once");
+    }
+
+    /// A one-shot loopback server: each connection's request is read, then after `delay` the
+    /// `status` with `body` is answered.
+    fn one_shot(delay: Duration, status: u16, body: Vec<u8>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let body = body.clone();
+                std::thread::spawn(move || {
+                    use std::io::{Read, Write};
+                    let mut buf = [0u8; 4096];
+                    let mut got = Vec::new();
+                    while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => got.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    std::thread::sleep(delay);
+                    let head = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&body);
+                });
+            }
+        });
+        url
+    }
+
+    /// The wait's own per-request timeout is its hold plus the margin — outliving an agent
+    /// whose own global timeout is shorter (the loop's mobile agent is 30 s, a hold 50 s) —
+    /// and it still ends: a hold past it is cut.
+    #[test]
+    fn the_wait_request_outlives_its_hold() {
+        let quiet = br#"{"protocolVersion":1,"changed":false,"latestSeq":3}"#.to_vec();
+        let short_agent = agent_with(CONNECT_TIMEOUT, Duration::from_millis(500));
+        let url = one_shot(Duration::from_millis(1500), 200, quiet.clone());
+        let t = Instant::now();
+        assert_eq!(live_wait_once(&short_agent, &live_cfg(&url), 3, 1, Duration::from_secs(1)), crate::live::Outcome::Quiet);
+        assert!(t.elapsed() >= Duration::from_millis(1500), "it waited out the hold: {:?}", t.elapsed());
+        let url = one_shot(Duration::from_millis(3500), 200, quiet);
+        let t = Instant::now();
+        assert_eq!(live_wait_once(&short_agent, &live_cfg(&url), 3, 1, Duration::from_secs(1)), crate::live::Outcome::Failed);
+        let took = t.elapsed();
+        assert!(took >= Duration::from_millis(1900) && took < Duration::from_millis(3200), "cut at hold + margin: {took:?}");
+    }
+
+    /// The reply is read under 64 KB: a 200 that is any bigger is `Failed`, never decoded; and
+    /// each status reads as its outcome.
+    #[test]
+    fn the_wait_reply_is_read_under_64_kb() {
+        let a = agent();
+        let mut big = br#"{"protocolVersion":1,"changed":true,"latestSeq":3,"pad":""#.to_vec();
+        big.extend(std::iter::repeat_n(b'x', 70 << 10));
+        big.extend_from_slice(br#""}"#);
+        let url = one_shot(Duration::ZERO, 200, big);
+        assert_eq!(live_wait_once(&a, &live_cfg(&url), 0, 1, Duration::from_secs(2)), crate::live::Outcome::Failed);
+        let url = one_shot(Duration::ZERO, 200, br#"{"protocolVersion":1,"changed":true,"latestSeq":3,"extra":1}"#.to_vec());
+        assert_eq!(live_wait_once(&a, &live_cfg(&url), 0, 1, Duration::from_secs(2)), crate::live::Outcome::Changed { latest_seq: 3 });
+        let url = one_shot(Duration::ZERO, 200, br#"{"protocolVersion":2,"changed":true,"latestSeq":3}"#.to_vec());
+        assert_eq!(live_wait_once(&a, &live_cfg(&url), 0, 1, Duration::from_secs(2)), crate::live::Outcome::Failed, "another protocol");
+        for (status, want) in [
+            (404, crate::live::Outcome::NotOffered),
+            (401, crate::live::Outcome::Refused),
+            (403, crate::live::Outcome::Refused),
+            (302, crate::live::Outcome::Refused),
+            (503, crate::live::Outcome::Busy),
+            (524, crate::live::Outcome::Failed),
+            (500, crate::live::Outcome::Failed),
+        ] {
+            let url = one_shot(Duration::ZERO, status, b"{}".to_vec());
+            assert_eq!(live_wait_once(&a, &live_cfg(&url), 0, 1, Duration::from_secs(2)), want, "{status}");
+        }
+        assert_eq!(live_wait_once(&a, &live_cfg("http://127.0.0.1:9"), 0, 1, Duration::from_secs(1)), crate::live::Outcome::Failed, "nothing there");
+    }
+
+    /// D14.14 (testability m7): a configuration change's reset keeps the live line, as it
+    /// keeps the conflicts count; everything else starts afresh.
+    #[test]
+    fn reset_status_keeps_the_live_line() {
+        let s = SyncStatus {
+            error: Some("x".into()),
+            failures: 3,
+            conflicts: 2,
+            conflicts_rev: 9,
+            live: Some(LiveShown::Paused),
+            ..SyncStatus::default()
+        };
+        let r = reset_of(&s, true);
+        assert_eq!((r.live, r.conflicts, r.conflicts_rev, r.configured), (Some(LiveShown::Paused), 2, 9, true));
+        assert_eq!((r.error.as_deref(), r.failures), (None, 0));
+        assert_eq!(serde_json::to_value(&r).unwrap()["live"], "paused");
+        assert_eq!(serde_json::to_value(SyncStatus::default()).unwrap()["live"], serde_json::Value::Null);
+    }
+
+    /// D14.13 (Q14-1): the switch defaults ON; only `"0"` is off.
+    #[test]
+    fn the_live_switch_defaults_on() {
+        let mut s = Store::open_in_memory_for_tests();
+        assert!(live_switch(&s), "absent: on");
+        for (v, on) in [("0", false), ("1", true), ("", true), ("off", true)] {
+            s.set_setting(LIVE_KEY, v).unwrap();
+            assert_eq!(live_switch(&s), on, "{v:?}");
+        }
+    }
+
+    /// D14.13 (M14.15): the switch is device-local and outside `sync.*`, so a Join's wipe and
+    /// a Leave both keep it.
+    #[test]
+    fn the_live_switch_survives_join_and_leave() {
+        let dir = tempdir::TempDir::new("pf-live-switch").unwrap();
+        let mut s = Store::open(&dir.path().join("promptflow.sqlite")).unwrap();
+        s.set_server("http://127.0.0.1:9", "").unwrap();
+        s.set_setting(LIVE_KEY, "0").unwrap();
+        s.configure_sync(
+            SyncPhase::Unconfigured,
+            SyncTarget::Join {
+                backup_dir: &dir.path().join("Archive"),
+                hub_id: "hub-1".into(),
+                restore_gen: 0,
+                url: "http://127.0.0.1:9".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(s.get_setting(LIVE_KEY).as_deref(), Some("0"), "the Join's wipe kept it");
+        let p = s.sync_phase();
+        s.configure_sync(p, SyncTarget::Leave).unwrap();
+        assert_eq!(s.get_setting(LIVE_KEY).as_deref(), Some("0"), "Leave kept it");
+        assert!(!live_switch(&s));
+    }
+
     use crate::persist::OutboxRow;
     use promptflow_core::wire::WireNode;
 

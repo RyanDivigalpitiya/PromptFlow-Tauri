@@ -26,6 +26,17 @@
 //!                                                  Copy pairing code makes it — or a stale or
 //!                                                  damaged one — on stdout, nothing else
 //!                                                  (Phase 8's simulator check pastes it)
+//!   sync_playground DIR DEV wait [--secs N]        ONE live wait (Phase 14) from the store's
+//!                                                  cursor: `changed <ms> latestSeq=<n>` or
+//!                                                  `quiet <ms>` (exit 0), else `not-offered`,
+//!                                                  `refused`, `busy` or `failed <ms>` (exit 3)
+//!   sync_playground DIR DEV live-run SECS [--switch on|off] [--poll N|none] [--grace N]
+//!                                                  the app's loop, headless, for SECS seconds
+//!                                                  on that schedule (default the desktop's);
+//!                                                  one line: `cycles= waits= woken= quiet=
+//!                                                  failed= max_alive= shown=` — the schedule is
+//!                                                  an argument, never an environment variable
+//!                                                  (the playground runs this under `env -i`)
 //!
 //! Exit codes: 0 ok · 1 an expectation failed · 2 usage or a refusal · 3 a sync error.
 //!
@@ -670,6 +681,70 @@ fn main() {
             }
             println!("{code}");
         }
+        "wait" => {
+            use promptflow_tauri_lib::live::{Outcome, LIVE_MARGIN, LIVE_WAIT_SECS};
+            let secs = flag_value(rest, "--secs")
+                .map(|v| v.parse::<u32>().unwrap_or_else(|_| usage("--secs wants whole seconds")))
+                .unwrap_or(LIVE_WAIT_SECS);
+            let (cfg, since) = {
+                let mut s = state.lock().unwrap();
+                let cfg = client::config_of(&mut s, &sec).unwrap_or_else(|e| usage(&e));
+                (cfg, s.sync_cursor().unwrap_or(0))
+            };
+            let t = std::time::Instant::now();
+            let outcome = client::live_wait_once(&client::agent(), &cfg, since, secs, LIVE_MARGIN);
+            let ms = t.elapsed().as_millis();
+            match outcome {
+                Outcome::Changed { latest_seq } => println!("changed {ms} latestSeq={latest_seq}"),
+                Outcome::Quiet => println!("quiet {ms}"),
+                other => {
+                    match other {
+                        Outcome::NotOffered => println!("not-offered"),
+                        Outcome::Refused => println!("refused"),
+                        Outcome::Busy => println!("busy"),
+                        _ => println!("failed {ms}"),
+                    }
+                    exit(3)
+                }
+            }
+        }
+        "live-run" => {
+            use promptflow_tauri_lib::live::Outcome;
+            use std::time::Duration;
+            let secs: u64 = arg(0).parse().unwrap_or_else(|_| usage("live-run SECS"));
+            let switch = match flag_value(rest, "--switch").as_deref() {
+                None | Some("on") => true,
+                Some("off") => false,
+                Some(v) => usage(&format!("--switch on|off, not {v:?}")),
+            };
+            let mut schedule = client::Schedule::DESKTOP;
+            match flag_value(rest, "--poll").as_deref() {
+                None => {}
+                Some("none") => schedule.poll = None,
+                Some(n) => schedule.poll = Some(Duration::from_secs(n.parse().unwrap_or_else(|_| usage("--poll N|none")))),
+            }
+            if let Some(g) = flag_value(rest, "--grace") {
+                schedule.grace = Duration::from_secs(g.parse().unwrap_or_else(|_| usage("--grace N")));
+            }
+            let r = client::run_headless(&state, &sec, schedule, switch, true, Duration::from_secs(secs));
+            let count = |f: &dyn Fn(&Outcome) -> bool| r.outcomes.iter().filter(|o| f(o)).count();
+            println!(
+                "cycles={} waits={} woken={} quiet={} failed={} max_alive={} shown={}",
+                r.cycles,
+                r.waits,
+                count(&|o| matches!(o, Outcome::Changed { .. })),
+                count(&|o| matches!(o, Outcome::Quiet)),
+                count(&|o| !matches!(o, Outcome::Changed { .. } | Outcome::Quiet)),
+                r.max_alive,
+                client::LiveShown::name(r.shown)
+            );
+        }
         other => usage(&format!("unknown command {other:?}")),
     }
+}
+
+/// `--name VALUE`'s value, when `--name` is given.
+fn flag_value(rest: &[String], name: &str) -> Option<String> {
+    let k = rest.iter().position(|x| x == name)?;
+    Some(rest.get(k + 1).cloned().unwrap_or_else(|| usage(&format!("{name} wants a value"))))
 }

@@ -37,6 +37,9 @@
 
 #[cfg(desktop)]
 mod desktop;
+/// The Mac's window visibility, for live updates' gate only (Phase 14, D14.11).
+#[cfg(target_os = "macos")]
+mod desktop_visibility;
 #[cfg(desktop)]
 pub use desktop::{nsmenu_plan, render_nsmenu, spawn_window};
 #[cfg(target_os = "ios")]
@@ -134,8 +137,16 @@ pub(crate) fn chrome_left(adapted_h_left: f64, safe_left: f64, adapted_v_top: f6
     }
 }
 
+/// The Mac's visibility, read again on the main thread after every sync cycle (Phase 14: a
+/// lagging or missed occlusion notification costs at most one poll).
+#[cfg(target_os = "macos")]
+pub(crate) fn reread_visibility_after_cycle(app: &tauri::AppHandle) {
+    let _ = app.run_on_main_thread(|| desktop_visibility::reread("cycle"));
+}
+
 /// The app's run events. macOS: a pairing code still on the pasteboard comes off it at
-/// quit, if untouched (attack-security m6) — the 120 s timer dies with the process. iOS: the
+/// quit, if untouched (attack-security m6) — the 120 s timer dies with the process; and
+/// (Phase 14) a focused window's visibility, read for live updates. iOS: the
 /// window's container has new bounds (tao's `Resized`, sent from its `layoutSubviews`), so the
 /// soft keyboard's resize is judged again from its last notification (review R3,
 /// `ios_keyboard::rejudge`; a MOVE, which changes no bounds, is the scene observer's).
@@ -144,6 +155,12 @@ pub fn on_run_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, ev: &tauri::Ru
     #[cfg(target_os = "macos")]
     if let tauri::RunEvent::Exit = ev {
         crate::pasteboard::clear_on_exit();
+    }
+    // Live updates (Phase 14): a focused window is a visible one — a belt beside the occlusion
+    // notification, read on the main thread where run events arrive.
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Focused(true), .. } = ev {
+        desktop_visibility::reread("focus");
     }
     #[cfg(target_os = "ios")]
     if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Resized(_), .. } = ev {
