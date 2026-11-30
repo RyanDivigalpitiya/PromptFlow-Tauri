@@ -21,10 +21,10 @@ const read = (entries: MenuEntry[]) =>
   toActions(entries, () => {}).flatMap((a) => (a.separatorBefore ? ["—", a.label] : [a.label]));
 
 describe("the in-app menu's rows (toActions)", () => {
-  it("a bullet: Zoom In, Copy, Select (touch multi-select, Phase 12.3), then Delete set off and amber", () => {
+  it("a bullet: Zoom In, Copy, Select (touch multi-select, Phase 12.3), Pin to Focus and Add Note (Phase 13, the fixture's unpinned, note-less node), then Delete set off and amber", () => {
     const rows = toActions(rowCase("bulletPoint", false, 0), () => {});
-    expect(read(rowCase("bulletPoint", false, 0))).toEqual(["Zoom In", "Copy", "Select", "—", "Delete"]);
-    expect(rows.map((r) => r.tone)).toEqual(["default", "default", "default", "warning"]);
+    expect(read(rowCase("bulletPoint", false, 0))).toEqual(["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "—", "Delete"]);
+    expect(rows.map((r) => r.tone)).toEqual(["default", "default", "default", "default", "default", "warning"]);
   });
 
   it("a prompt with children and two templates: the templates are a divider-led run, no caption, raw names", () => {
@@ -34,6 +34,8 @@ describe("the in-app menu's rows (toActions)", () => {
       "Copy Raw",
       "Copy Subtree",
       "Select",
+      "Pin to Focus",
+      "Add Note",
       "—",
       "New Feature: Discuss & Plan",
       "Other",
@@ -42,8 +44,24 @@ describe("the in-app menu's rows (toActions)", () => {
     ]);
   });
 
-  it("a line: Select, then Delete set off", () => {
+  it("a line: Select, then Delete set off — no Pin to Focus and no Add Note (a divider has neither, as on the Mac)", () => {
     expect(read(rowCase("line", true, 2))).toEqual(["Select", "—", "Delete"]);
+  });
+
+  it("every in-app row case but a line offers Pin to Focus then Add Note directly after Select, once each; a line neither (Phase 13, D13.13)", () => {
+    for (const c of FIXTURE.rowMenu) {
+      const actions = c.entries.map((e) => (e.kind === "item" ? e.action : e.kind));
+      const at = actions.indexOf("select");
+      const label = `${c.kind} children=${c.hasChildren} templates=${c.templates.length}`;
+      if (c.kind === "line") {
+        expect(actions.filter((a) => a === "pin" || a === "unpin" || a === "note"), label).toEqual([]);
+        continue;
+      }
+      expect(actions.slice(at + 1, at + 3), label).toEqual(["pin", "note"]);
+      expect(actions.filter((a) => a === "pin" || a === "unpin" || a === "note"), label).toEqual(["pin", "note"]);
+      const labels = c.entries.flatMap((e) => (e.kind === "item" ? [e.label] : []));
+      expect(labels.slice(at + 1, at + 3), label).toEqual(["Pin to Focus", "Add Note"]);
+    }
   });
 
   it("every in-app row case offers Select ONCE, directly after its last copy item (first for a divider), Zoom In still first where it exists (design-p12 §6.1)", () => {

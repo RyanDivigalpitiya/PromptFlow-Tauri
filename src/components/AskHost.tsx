@@ -1,7 +1,8 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { askScale } from "../lib/chromeFit";
 import { OutlineLayout } from "../lib/layout";
+import { useWindowWidth } from "../lib/windowChrome";
 import { answerAsk, useAsk, type AskRequest } from "../state/ask";
 import { useWindowState } from "../state/windowState";
 import { HoldToConfirmButton } from "./buttons/HoldToConfirmButton";
@@ -46,14 +47,16 @@ export const ASK_PRESS_GUARD_MS = 400;
  * its MOUSEDOWN (the caret stays) and swallows its click — never a pointer event.
  *
  * It rides ⌘+/⌘− as the template sheet and Settings do (attack-p2-0 M2), capped by the
- * window's width (`askScale`, M0) so its answers stay side by side and the ✕ beside the
+ * window's settled width (`askScale`, M0; `useWindowWidth`, the size `installWindowChrome`'s
+ * re-reads publish — Phase 13, D13.2) so its answers stay side by side and the ✕ beside the
  * title; it lives in the VISIBLE part of the page (the scrim follows `--pf-vv-*`, above the
  * shortcuts bar or the keyboard), and a question taller than that scrolls its text, never
  * its header or its answers (Modal.css). */
 export function AskHost() {
   const req = useAsk((s) => s.req);
   const fontSize = useWindowState((s) => s.fontSize);
-  const width = useSyncExternalStore(subscribeWidth, windowWidth);
+  // Mounted on mobile only (`!caps.nativeConfirm`), where the window-size store is kept.
+  const width = useWindowWidth(true);
   const scale = askScale(Math.min(Math.max(OutlineLayout.scale(fontSize), 0.9), 2.2), width);
   // M1: the catcher is up from the render that takes an answered question down (the store
   // says which, in the same update) until ASK_PRESS_GUARD_MS later.
@@ -98,15 +101,6 @@ export function AskHost() {
   }
   // Keyed by the question, so each one starts fresh (the hold's hint hidden, no hold live).
   return <AskDialog key={req.id} req={req} scale={scale} />;
-}
-
-function subscribeWidth(cb: () => void): () => void {
-  window.addEventListener("resize", cb);
-  return () => window.removeEventListener("resize", cb);
-}
-
-function windowWidth(): number {
-  return window.innerWidth;
 }
 
 function AskDialog({ req, scale }: { req: AskRequest; scale: number }) {

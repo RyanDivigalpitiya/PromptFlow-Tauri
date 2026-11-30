@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { looksLikePairingCode, MIN_V1_BODY, NEWER_MIN_BODY } from "./pairingCode";
+import { looksLikePairingCode, MIN_V1_BODY, NEWER_MIN_BODY, PAIRING_CODE_REFUSED, PAIRING_CODE_REFUSED_MOBILE } from "./pairingCode";
 
 /** The golden v1 code (`pairing.rs`'s first test). */
 const GOLDEN =
@@ -62,5 +62,16 @@ describe("looksLikePairingCode", () => {
     ]) {
       expect(looksLikePairingCode(t)).toBe(false);
     }
+  });
+});
+
+describe("the refusal's words (Phase 13, D13.12)", () => {
+  it("on the Mac, names the device being paired — an iPad or an iPhone", () => {
+    expect(PAIRING_CODE_REFUSED).toBe("That's a pairing code — it holds the hub's credentials. Paste it on your iPad's or iPhone's pairing screen.");
+  });
+
+  it("on the device itself, names the field it belongs in, never the device in the user's hand", () => {
+    expect(PAIRING_CODE_REFUSED_MOBILE).toBe("That's a pairing code — it holds the hub's credentials. Paste it into Settings ▸ Sync's pairing field, not a row.");
+    expect(PAIRING_CODE_REFUSED_MOBILE).not.toMatch(/iPad|iPhone/);
   });
 });

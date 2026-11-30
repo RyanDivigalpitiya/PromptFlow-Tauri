@@ -8,6 +8,17 @@
 #   PF_SIM_UDID   the simulator (default 90246A0F-7BF0-4713-A9A5-B542E2FFD926, the iPad Pro
 #                 13-inch (M5), iOS 26.5); a physical device's id is refused
 #   PF_SIM_SHA    the commit the app was built from (recorded in the transcript)
+#   PF_SIM_PHONE=1  Phase 13's phone mode (design-p13 §8.3, 13.4's rehearsal): the check CREATES its
+#                 own iPhone Air device (iOS 26.5, `pf-p13s-<ts>`) instead of using PF_SIM_UDID —
+#                 which, set beside it, is a refusal (exit 2) — and deletes it in its clean-up; the
+#                 built app's orientation keys read with plutil before it installs (the phone check's
+#                 `plist` reads); iOS's slide-to-type card suppressed before the first keyboard; a
+#                 fresh device's system banner waited out over the Air's TopBar rows (from
+#                 docs/mobile/phase13/phone-pages.sim.json's Air row; none there is a refusal) before
+#                 calibrating, a timeout exit 2; calibration taps at phone ratios, and a tap that never
+#                 reached the page exit 2 when the TopBar band reads light (a banner, or Settings in
+#                 front), FAILED when dark; step 12 asserts two devices labelled "iPhone" (model
+#                 iPhone…). Without it every step, rail and clean-up is as before.
 #
 # What it drives, each line `ok:` or `FAILED:` (then exit 1):
 #   1  a playground hub and a Mac device (L, B with 60 children, X), seeded;
@@ -65,9 +76,16 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUNDLE=com.ryandiv.promptflow-mobile
+PHONE="${PF_SIM_PHONE:-}"
+case "$PHONE" in ""|1) ;; *) printf 'sim-sync-check: PF_SIM_PHONE is 1 or unset\n' >&2; exit 2 ;; esac
+# Phase 13's phone mode never takes a device: it creates its own (design-p13 §8.3).
+if [ -n "$PHONE" ] && [ -n "${PF_SIM_UDID+x}" ]; then printf 'sim-sync-check: PF_SIM_PHONE=1 with PF_SIM_UDID set — the phone mode creates its own device\n' >&2; exit 2; fi
 U="${PF_SIM_UDID:-90246A0F-7BF0-4713-A9A5-B542E2FFD926}"
 APP="${PF_SIM_APP:?set PF_SIM_APP to a debug simulator build of the commit under test}"
 SHA="${PF_SIM_SHA:-unknown}"
+# Step 12's device label: the hub's view of the two simulator stores (`sync::label_for`).
+DEV_LABEL=iPad
+[ -z "$PHONE" ] || DEV_LABEL=iPhone
 
 die() { printf 'sim-sync-check: %s\n' "$*" >&2; exit 2; }
 
@@ -79,8 +97,17 @@ die() { printf 'sim-sync-check: %s\n' "$*" >&2; exit 2; }
 if grep -q 'ALLOW_REMOTE_SYNC$' < <(compgen -e); then die "an ALLOW_REMOTE_SYNC variable is set — this check reaches nothing but a loopback hub"; fi
 for v in $(env | sed -n 's/^\(SIMCTL_CHILD_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 case "$U" in 4ACFB26F*|4CE17E70*|00008*) die "that is a physical device — the check runs only in a simulator" ;; esac
-xcrun simctl list devices | grep -q "($U)" || die "no simulator $U"
+[ -n "$PHONE" ] || xcrun simctl list devices | grep -q "($U)" || die "no simulator $U"
 if pgrep -x Simulator >/dev/null; then die "Simulator.app is running — quit it first (its pasteboard sync would put pairing codes on this Mac's pasteboard)"; fi
+PAGES_FILE="$REPO/docs/mobile/phase13/phone-pages.sim.json"
+if [ -n "$PHONE" ]; then
+  if pgrep -x "Device Hub" >/dev/null; then die "Device Hub is running — quit it first"; fi
+  # The banner band: the Air's TopBar rows, from the committed page (design-p13 §8.3).
+  jq -e '[.pages[] | select(.device == "iPhone Air")] | length == 1' "$PAGES_FILE" >/dev/null 2>&1 || die "no iPhone Air row in $PAGES_FILE (the phone check's --commit-pages writes it)"
+  BAND_Y0=$(jq -r '[.pages[] | select(.device == "iPhone Air")][0] | .safe.top / .frame.h' "$PAGES_FILE")
+  BAND_Y1=$(jq -r '[.pages[] | select(.device == "iPhone Air")][0] | (.safe.top + 44) / .frame.h' "$PAGES_FILE")
+  U=""
+fi
 for t in jq sqlite3 swiftc python3 sips; do command -v "$t" >/dev/null || die "this needs $t"; done
 [ -d "$APP" ] || die "no app at $APP"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = "$BUNDLE" ] || die "$APP is not $BUNDLE"
@@ -112,7 +139,7 @@ cleanup() {
   local code=$?
   set +e
   "$PG" down >/dev/null 2>&1
-  xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1
+  [ -z "$U" ] || xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1
   [ -n "${DATA:-}" ] && [ -f "$DATA/spike.jsonl" ] && cp "$DATA/spike.jsonl" "$EV/spike.jsonl" 2>/dev/null
   # Leave nothing of this run behind (on a failure too, best effort): its keychain items
   # (the app's own launch clean-up, one leaf at a time — an uninstall keeps them; it reads
@@ -123,6 +150,11 @@ cleanup() {
   [ -n "$LOGPID" ] && kill "$LOGPID" 2>/dev/null
   [ -n "$LOGPID2" ] && kill "$LOGPID2" 2>/dev/null
   [ -n "$INSTALLED" ] && xcrun simctl uninstall "$U" "$BUNDLE" >/dev/null 2>&1
+  # The phone mode's own device (its name says so; a shared one is never touched).
+  if [ -n "$PHONE" ] && [ -n "$U" ] && xcrun simctl list devices | grep -q "pf-p13s-$TS ($U)"; then
+    xcrun simctl shutdown "$U" >/dev/null 2>&1
+    xcrun simctl delete "$U" >/dev/null 2>&1 && echo "device: pf-p13s-$TS ($U) deleted"
+  fi
   echo "evidence: $EV" >&3
   sleep 0.5
   [ -f "$BASE/transcript.log" ] && cp "$BASE/transcript.log" "$EV/transcript.log"
@@ -138,8 +170,12 @@ cmd = sys.argv[1]
 
 def lines(path, since):
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            out = f.read().splitlines()
+        with open(path, encoding="utf-8", errors="replace", newline="") as f:
+            # "\n" only: str.splitlines() also breaks at U+2028 / U+2029, which JSON.stringify
+            # leaves raw (the house rule since Phase 3; design-p13 §8.3, testability m10).
+            out = f.read().split("\n")
+            if out and out[-1] == "":
+                out.pop()
     except FileNotFoundError:
         return []
     return out[since:]
@@ -197,6 +233,30 @@ elif cmd == "privacy":                 # privacy PATH → every private key mask
                 bad.append(r)
     print(f"{keys} private keys, {inputs} private inputs, {len(bad)} unmasked")
     sys.exit(1 if bad or keys == 0 else 0)
+elif cmd == "band":                    # band BMP Y0 Y1 → the mean luminance of rows Y0–Y1 (fractions), x 30–70 %
+    # The phone check's band (design-p13 §8.2 *A system banner*): every 4th pixel, each the mean of
+    # the middle two of its sorted bytes (an alpha byte never reads as light).
+    import struct
+    with open(sys.argv[2], "rb") as f:
+        b = f.read()
+    off = struct.unpack_from("<I", b, 10)[0]
+    w, h = struct.unpack_from("<ii", b, 18)
+    bpp = struct.unpack_from("<H", b, 28)[0]
+    if bpp not in (24, 32):
+        sys.exit(1)
+    n = bpp // 8
+    stride = ((w * bpp + 31) // 32) * 4
+    H = abs(h)
+    y0, y1 = float(sys.argv[3]), float(sys.argv[4])
+    tot = cnt = 0
+    for y in range(int(H * y0), max(int(H * y1), int(H * y0) + 1), 4):
+        row = (H - 1 - y) if h > 0 else y
+        base = off + row * stride
+        for x in range(int(w * 0.30), int(w * 0.70), 4):
+            px = sorted(b[base + x * n: base + x * n + n])
+            tot += (px[0] + px[1] + px[2]) / 3 if n == 3 else (px[1] + px[2]) / 2
+            cnt += 1
+    print(round(tot / max(cnt, 1), 1))
 elif cmd == "backup-nodes":            # backup-nodes FILE → the node count of a promptflow.outline document
     doc = json.load(open(sys.argv[2]))
     assert doc.get("format") == "promptflow.outline", doc.get("format")
@@ -285,14 +345,89 @@ dj() { jq -r "$1" "$BASE/dom.json"; }
 
 # calibrate — two taps on empty screen, read back as pointerdowns: the screen-ratio → CSS-px
 # map, per axis (the webview starts below the status bar).
+# In the phone mode (design-p13 §8.3) the taps are the TopBar's empty middle and the first-run
+# screen's empty bottom, (0.30, 0.10) and (0.70, 0.90); a tap that never reached the page reads the
+# TopBar band in a fresh screenshot — light (over 80: a banner, or Settings in front after a tap on
+# one) is INCONCLUSIVE, exit 2, the screenshot kept as cal-miss.png; dark is FAILED, as on the iPad.
 calibrate() {
-  local n p1 p2
-  n=$(jl_count); sk "tap:0.30,0.62" >/dev/null; sleep 1
-  p1=$(python3 "$H" pointer-since "$(jl)" "$n") || fail "calibration tap 1 never reached the page"
-  n=$(jl_count); sk "tap:0.70,0.82" >/dev/null; sleep 1
-  p2=$(python3 "$H" pointer-since "$(jl)" "$n") || fail "calibration tap 2 never reached the page"
-  CAL=$(python3 "$H" calibrate 0.30 0.62 "$p1" 0.70 0.82 "$p2")
+  local n p1 p2 r1=0.30 q1=0.62 r2=0.70 q2=0.82
+  if [ -n "$PHONE" ]; then q1=0.10; q2=0.90; fi
+  n=$(jl_count); sk "tap:$r1,$q1" >/dev/null; sleep 1
+  p1=$(python3 "$H" pointer-since "$(jl)" "$n") || cal_miss 1
+  n=$(jl_count); sk "tap:$r2,$q2" >/dev/null; sleep 1
+  p2=$(python3 "$H" pointer-since "$(jl)" "$n") || cal_miss 2
+  CAL=$(python3 "$H" calibrate "$r1" "$q1" "$p1" "$r2" "$q2" "$p2")
   ok "taps calibrated (css = a·ratio + b: $CAL)"
+}
+cal_miss() {
+  local band=""
+  if [ -n "$PHONE" ] && xcrun simctl io "$U" screenshot --type=bmp "$BASE/cal-miss.bmp" >/dev/null 2>&1; then
+    band=$(python3 "$H" band "$BASE/cal-miss.bmp" "$BAND_Y0" "$BAND_Y1" 2>/dev/null || true)
+    xcrun simctl io "$U" screenshot "$EV/cal-miss.png" >/dev/null 2>&1 || true
+    if [ -n "$band" ] && awk -v l="$band" 'BEGIN { exit !(l > 80) }'; then
+      echo "INCONCLUSIVE: calibration tap $1 never reached the page and the TopBar band reads light ($band: a system banner, or Settings in front) — re-run it, never count it (cal-miss.png)" >&3
+      exit 2
+    fi
+  fi
+  fail "calibration tap $1 never reached the page${band:+ (the TopBar band reads $band: dark)}"
+}
+
+# banner_wait — the phone mode's device is FRESH, the kind iOS 26.5 posts its "Ready for Apple
+# Intelligence" banner on soon after boot (Phase 12's harness fix ceab1c2), over the TopBar where the
+# first calibration tap lands. Wait until 30 s after the stamped boot AND four screenshots in a row
+# read the Air's TopBar rows at 80 or below, up to 120 s after boot (then exit 2); the wait recorded.
+banner_wait() {
+  local bt now t dark=0 seen="" looks=0 band
+  bt=$(cat "$BASE/boot_t")
+  while :; do
+    now=$(date +%s); t=$((now - bt))
+    band=""
+    if xcrun simctl io "$U" screenshot --type=bmp "$BASE/band.bmp" >/dev/null 2>&1; then band=$(python3 "$H" band "$BASE/band.bmp" "$BAND_Y0" "$BAND_Y1" 2>/dev/null || true); fi
+    if [ -n "$band" ]; then
+      looks=$((looks + 1))
+      if awk -v l="$band" 'BEGIN { exit !(l > 80) }'; then dark=0; [ -n "$seen" ] || seen="$t s after boot (band $band)"; else dark=$((dark + 1)); fi
+    else
+      dark=0
+    fi
+    [ "$t" -ge 30 ] && [ "$dark" -ge 4 ] && break
+    if [ "$t" -ge 120 ]; then
+      echo "INCONCLUSIVE: a system banner was still over the TopBar $t s after boot (first seen ${seen:-?}) — re-run it, never count it" >&3
+      exit 2
+    fi
+    sleep 0.5
+  done
+  rm -f "$BASE/band.bmp"
+  ok "the banner wait: ${seen:-none seen} (watched to $t s after boot, $looks screenshot(s))"
+}
+
+# phone_plist — the built app's orientation keys, before it installs (the phone check's `plist`
+# reads and status classification, design-p13 §4.2.0, §8.3): the iPhone key exactly Portrait, the
+# iPad key the committed file's four, no ~iphone key; plutil's 0 with the exact JSON passes, its 1 on
+# a required key is the product's FAIL, anything else exit 2.
+phone_plist() {
+  local out st want
+  pl() { out=""; if out=$(plutil -extract "$1" json -o - "$2" 2>/dev/null); then st=0; else st=$?; fi; }
+  pl UISupportedInterfaceOrientations "$APP/Info.plist"
+  case "$st" in 0) [ "$out" = '["UIInterfaceOrientationPortrait"]' ] || fail "the built app's iPhone orientations are $out, not Portrait alone" ;; 1) fail "the built app has no UISupportedInterfaceOrientations" ;; *) echo "INCONCLUSIVE: plutil exited $st" >&3; exit 2 ;; esac
+  pl 'UISupportedInterfaceOrientations~ipad' "$REPO/src-tauri/gen/apple/promptflow-tauri_iOS/Info.plist"; want=$out
+  pl 'UISupportedInterfaceOrientations~ipad' "$APP/Info.plist"
+  case "$st" in 0) [ -n "$want" ] && [ "$out" = "$want" ] || fail "the built app's iPad orientations are $out, the committed file's $want" ;; 1) fail "the built app has no UISupportedInterfaceOrientations~ipad" ;; *) echo "INCONCLUSIVE: plutil exited $st" >&3; exit 2 ;; esac
+  pl 'UISupportedInterfaceOrientations~iphone' "$APP/Info.plist"
+  case "$st" in 1) ;; 0) fail "the built app has a UISupportedInterfaceOrientations~iphone key ($out)" ;; *) echo "INCONCLUSIVE: plutil exited $st" >&3; exit 2 ;; esac
+  ok "the built app's orientation keys: the iPhone Portrait alone, the iPad's four as committed, no ~iphone key"
+}
+
+# phone_device — the phone mode's OWN device: an iPhone Air on iOS 26.5, created as pf-p13s-<ts>,
+# booted, its boot time stamped as `bootstatus -b` returns (the banner wait's clock), iOS's
+# slide-to-type card suppressed before its first keyboard; deleted in the clean-up.
+phone_device() {
+  U=$(xcrun simctl create "pf-p13s-$TS" com.apple.CoreSimulator.SimDeviceType.iPhone-Air com.apple.CoreSimulator.SimRuntime.iOS-26-5) || { U=""; fail "could not create the phone mode's iPhone Air device"; }
+  case "$U" in 4ACFB26F*|4CE17E70*|00008*|F9F6FD1C-5EB1-4BBD-B5E6-80DF4BCE31ED|EA4A6D89-20F0-4108-8ACE-2D23582A3C19) die "the created device's id is a refused one ($U)" ;; esac
+  xcrun simctl bootstatus "$U" -b >/dev/null
+  date +%s >"$BASE/boot_t"
+  xcrun simctl ui "$U" appearance light >/dev/null 2>&1 || true
+  xcrun simctl spawn "$U" defaults write com.apple.Preferences DidShowContinuousPathIntroduction -bool true >/dev/null 2>&1 || true
+  ok "the phone mode's own device pf-p13s-$TS ($U) created and booted, the slide-to-type card suppressed"
 }
 
 # tapon SEL — a finger on SEL's centre; the page must say the pointerdown landed on SEL.
@@ -344,7 +479,7 @@ body() {
   ok "a's pairing code issued (${#CODE} characters)"
 
   say "--- 2. a first run"
-  xcrun simctl bootstatus "$U" -b >/dev/null
+  if [ -n "$PHONE" ]; then phone_plist; phone_device; else xcrun simctl bootstatus "$U" -b >/dev/null; fi
   xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1 || true
   xcrun simctl uninstall "$U" "$BUNDLE" >/dev/null 2>&1 || true
   xcrun simctl install "$U" "$APP"
@@ -377,6 +512,7 @@ body() {
     || fail "the app's data directory is not excluded from backups (no com_apple_backup_excludeItem on $DATA)"
   grep -q "could not keep the app's data out of backups" "$EV/app-log-all.txt" && fail "the app said it could not exclude its data from backups"
   ok "the app's data directory carries the exclude-from-backup attribute"
+  [ -z "$PHONE" ] || banner_wait
   calibrate
 
   say "--- 3. wrong codes"
@@ -601,11 +737,11 @@ EOF
   curl -s -m 5 "$status_url/health" >"$EV/health.json"
   stats >"$EV/stats.json"
   jq -e '.service == "ok" and .database == "ok" and .apps == "ok"' "$EV/health.json" >/dev/null || fail "health: $(cat "$EV/health.json")"
-  jq -e '[.devices[] | select(.label == "iPad" and (.model | startswith("iPad")))] | length == 2' "$EV/stats.json" >/dev/null || fail "two simulator devices as iPad / iPad*"
+  jq -e --arg l "$DEV_LABEL" '[.devices[] | select(.label == $l and (.model | startswith($l)))] | length == 2' "$EV/stats.json" >/dev/null || fail "two simulator devices as $DEV_LABEL / $DEV_LABEL*"
   jq -e 'all(.devices[]; .queued == 0)' "$EV/stats.json" >/dev/null || fail "a device still has something queued"
   jq -e '[.devices[].field_set] | unique | length == 1' "$EV/stats.json" >/dev/null || fail "field sets differ"
   jq -e '.integrity.orphan_repairs == 0' "$EV/stats.json" >/dev/null || fail "orphan repairs"
-  ok "health ok; the two simulator stores report as iPad (model $(jq -r '[.devices[] | select(.label=="iPad")][0].model' "$EV/stats.json")); nothing queued; one field set; no orphan repairs"
+  ok "health ok; the two simulator stores report as $DEV_LABEL (model $(jq -r --arg l "$DEV_LABEL" '[.devices[] | select(.label == $l)][0].model' "$EV/stats.json")); nothing queued; one field set; no orphan repairs"
 
   say "--- 13. privacy"
   cp "$DATA/spike.jsonl" "$EV/spike.jsonl"

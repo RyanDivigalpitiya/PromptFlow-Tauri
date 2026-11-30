@@ -10,14 +10,16 @@
  * finger's or a pen's never is: WebKit drops a tap's click when its pointerdown is cancelled (Phase
  * 10's rule 2), which left every control here dead under a finger — and gate 4 is fingers only.
  *
- * On mobile it also carries gate 4's printed checklist (design-p12 §9, `gate4.ts`), folded under
- * its head until Ryan opens it. */
+ * On mobile it also carries the printed checklist of the gate Ryan runs on the device, folded under
+ * its head until he opens it: gate 4's on the iPad (design-p12 §9, `gate4.ts`), gate 5a's on the
+ * iPhone (design-p13 §9, `gate5.ts`). */
 
 import { useEffect, useMemo, useState } from "react";
 import { MATRIX, LAYER_TITLES, type MatrixRow } from "./matrix";
 import { latencyStats, sigOf, useRecorder } from "./recorder";
 import { runBench, type FrameStats } from "./bench";
 import { GATE4_HINT, GATE4_ITEMS, useGate4, type Gate4Item } from "./gate4";
+import { GATE5_HINT, GATE5_ITEMS, useGate5 } from "./gate5";
 import { caps } from "../lib/platform";
 import "./spike.css";
 
@@ -53,59 +55,75 @@ function KeyRow({ row }: { row: MatrixRow }) {
   );
 }
 
-/** One line of gate 4's list: a tap ticks it, or takes the tick back, and writes its one `gate4`
- * record (`useGate4.tap`). A checkbox to assistive tech, out of the tab order, and its mousedown is
+/** A gate's printed list, as the panel draws it: its class stem (`spk-g4` / `spk-g5` — every class
+ * and each line's `data-g4-item` / `data-g5-item` hang off it), its head's title, the hint, the
+ * lines, and the store holding its ticks (a tap writes that gate's one record). */
+interface GateList {
+  key: "g4" | "g5";
+  title: string;
+  hint: string;
+  items: readonly Gate4Item[];
+  useTicks: typeof useGate4 | typeof useGate5;
+}
+
+const GATE4: GateList = { key: "g4", title: "Gate 4", hint: GATE4_HINT, items: GATE4_ITEMS, useTicks: useGate4 };
+const GATE5: GateList = { key: "g5", title: "Gate 5", hint: GATE5_HINT, items: GATE5_ITEMS, useTicks: useGate5 };
+
+/** One line of a gate's list: a tap ticks it, or takes the tick back, and writes its one record
+ * (the store's `tap`). A checkbox to assistive tech, out of the tab order, and its mousedown is
  * cancelled like every control's here, so it never takes focus: a row being edited keeps its caret
  * and the soft keyboard stays up. */
-function Gate4Line({ item }: { item: Gate4Item }) {
-  const done = useGate4((s) => !!s.ticks[item.id]);
+function GateLine({ list, item }: { list: GateList; item: Gate4Item }) {
+  const done = list.useTicks((s) => !!s.ticks[item.id]);
+  const c = `spk-${list.key}`;
   return (
     <button
       type="button"
       role="checkbox"
       aria-checked={done}
       tabIndex={-1}
-      className={"spk-g4-item" + (done ? " done" : "")}
-      data-g4-item={item.id}
+      className={`${c}-item` + (done ? " done" : "")}
+      {...{ [`data-${list.key}-item`]: item.id }}
       onPointerDown={keepPointer}
       onMouseDown={keep}
-      onClick={() => useGate4.getState().tap(item.id)}
+      onClick={() => list.useTicks.getState().tap(item.id)}
     >
-      <span className="spk-g4-n text-trim">{item.n ?? "+"}</span>
-      <span className="spk-g4-text text-trim">{item.text}</span>
-      <span className="spk-g4-state text-trim">{done ? "✓" : "·"}</span>
+      <span className={`${c}-n text-trim`}>{item.n ?? "+"}</span>
+      <span className={`${c}-text text-trim`}>{item.text}</span>
+      <span className={`${c}-state text-trim`}>{done ? "✓" : "·"}</span>
     </button>
   );
 }
 
-/** Gate 4's section: a head (its title, the count ticked, the fold) and, once opened, the hint and
+/** A gate's section: a head (its title, the count ticked, the fold) and, once opened, the hint and
  * the lines. `data-keeps-selection`: a tap here never ends a touch selection (App.tsx), so ticking
- * item 6 mid-selection leaves the block as it was. */
-function Gate4({ open, onToggle }: { open: boolean; onToggle: () => void }) {
-  const ticked = useGate4((s) => GATE4_ITEMS.filter((i) => s.ticks[i.id]).length);
+ * gate 4's item 6 or gate 5's item 5 mid-selection leaves the block as it was. */
+function GateSection({ list, open, onToggle }: { list: GateList; open: boolean; onToggle: () => void }) {
+  const ticked = list.useTicks((s) => list.items.filter((i) => s.ticks[i.id]).length);
+  const c = `spk-${list.key}`;
   return (
-    <section className="spk-g4" data-keeps-selection="">
+    <section className={c} data-keeps-selection="">
       <button
         type="button"
-        className="spk-g4-head"
+        className={`${c}-head`}
         aria-expanded={open}
         tabIndex={-1}
         onPointerDown={keepPointer}
         onMouseDown={keep}
         onClick={onToggle}
       >
-        <span className="spk-g4-title text-trim">Gate 4</span>
-        <span className="spk-g4-count text-trim">
-          {ticked}/{GATE4_ITEMS.length}
+        <span className={`${c}-title text-trim`}>{list.title}</span>
+        <span className={`${c}-count text-trim`}>
+          {ticked}/{list.items.length}
         </span>
-        <span className="spk-g4-fold text-trim">{open ? "▾" : "▸"}</span>
+        <span className={`${c}-fold text-trim`}>{open ? "▾" : "▸"}</span>
       </button>
       {open && (
         <>
-          <p className="spk-g4-hint">{GATE4_HINT}</p>
-          <div className="spk-g4-list">
-            {GATE4_ITEMS.map((i) => (
-              <Gate4Line key={i.id} item={i} />
+          <p className={`${c}-hint`}>{list.hint}</p>
+          <div className={`${c}-list`}>
+            {list.items.map((i) => (
+              <GateLine key={i.id} list={list} item={i} />
             ))}
           </div>
         </>
@@ -114,10 +132,14 @@ function Gate4({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   );
 }
 
+/** The gate this device's panel prints: gate 4's on the iPad, gate 5a's on the iPhone, none on the
+ * desktop (`caps`). */
+const GATE: GateList | null = caps.gate4Checklist ? GATE4 : caps.gate5Checklist ? GATE5 : null;
+
 export function SpikePanel({ autoBench }: { autoBench: boolean }) {
   const [open, setOpen] = useState(true);
-  // Gate 4's list starts folded, and stays as Ryan left it across a Hide.
-  const [gate4Open, setGate4Open] = useState(false);
+  // The gate's list starts folded, and stays as Ryan left it across a Hide.
+  const [gateOpen, setGateOpen] = useState(false);
   // F9 (spike/index.tsx): fold away, so the panel covers nothing a check taps; the Phase 12 check's
   // `fold` / `unfold` commands too.
   useEffect(() => {
@@ -191,7 +213,7 @@ export function SpikePanel({ autoBench }: { autoBench: boolean }) {
         <Btn onClick={() => setOpen(false)}>Hide</Btn>
       </div>
       <div className="spk-body">
-        {caps.gate4Checklist && <Gate4 open={gate4Open} onToggle={() => setGate4Open((o) => !o)} />}
+        {GATE && <GateSection list={GATE} open={gateOpen} onToggle={() => setGateOpen((o) => !o)} />}
         <p className="spk-hint">
           Press each shortcut on the keyboard. A row turns green when the page receives
           its key; "handled" means the app acted on it. Grey rows have not arrived.

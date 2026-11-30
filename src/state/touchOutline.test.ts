@@ -10,7 +10,7 @@ vi.mock("./mirror", () => ({ mirror: { get: () => undefined } }));
 vi.mock("./collapseAnim", () => ({ endAnimNow: vi.fn(), isAnimating: () => false }));
 vi.mock("./windowState", () => ({ useWindowState: { getState: () => ({ goBack: vi.fn() }) } }));
 
-const { classifyOutlineTouch, EDGE_ZONE_PX, selectingText, swipeClaims, swipeCommits, withKept } = await import("./touchOutline");
+const { classifyOutlineTouch, EDGE_ZONE_PX, paneSwipeClaims, selectingText, swipeClaims, swipeCommits, withKept } = await import("./touchOutline");
 
 /** The outline's ownership table (design-p11 §4.1.3, D11.8): what a finger press may become. */
 describe("classifyOutlineTouch", () => {
@@ -94,6 +94,22 @@ describe("swipeClaims", () => {
     expect(swipeClaims(0, 0)).toBe(false);
     expect(swipeClaims(-12, 0)).toBe(false);
     expect(swipeClaims(0, 12)).toBe(false);
+  });
+});
+
+/** The phone drawer's swipe-to-close (Phase 13, D13.25 (c)): the back swipe's rule mirrored. */
+describe("paneSwipeClaims", () => {
+  it("claims a LEFTWARD move at least twice as far across as down", () => {
+    expect(paneSwipeClaims(-20, 5)).toBe(true);
+    expect(paneSwipeClaims(-20, -10)).toBe(true);
+    expect(paneSwipeClaims(-9, -6)).toBe(false);
+  });
+
+  it("never a rightward one, one less than twice as far across as down, or a vertical one", () => {
+    expect(paneSwipeClaims(20, 5)).toBe(false);
+    expect(paneSwipeClaims(-20, 15)).toBe(false);
+    expect(paneSwipeClaims(0, -20)).toBe(false);
+    expect(paneSwipeClaims(0, 0)).toBe(false);
   });
 });
 

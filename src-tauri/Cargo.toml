@@ -107,8 +107,13 @@ objc2-foundation = { version = "0.3", features = [
 # `window`), the screen and its coordinate space (`UIScreen`), the web view's root scroll view
 # (`UIScrollView`, which wry already enables). Its review fix R3: the window's scene, whose
 # `effectiveGeometry` it observes for a window moved with the keyboard up (`UIScene`, `UIWindowScene`,
-# which tao already enables; KVO's registration is objc2-foundation's `NSKeyValueObserving`). In the
-# tree through tao.
+# which tao already enables; KVO's registration is objc2-foundation's `NSKeyValueObserving`). Phase 13:
+# the debug safe-area read (`platform/ios.rs` `spike_safe`, design-p13 §4.6) — the scene's orientation
+# (`UIWindowSceneGeometry`, `UIOrientation`), the app's and the root view controller's orientation
+# masks and the app delegate's optional per-window method (`UIOrientation`, `UIViewController`, with
+# `UIResponder`, `UIView` and `UIWindow` already here), the status bar (`UIStatusBarManager`) and the
+# scene session's configuration name and delegate class (`UISceneSession`, `UISceneConfiguration`). In
+# the tree through tao.
 objc2-ui-kit = { version = "0.3", features = [
   "UIApplication",
   "UIResponder",
@@ -137,6 +142,12 @@ objc2-ui-kit = { version = "0.3", features = [
   "UIScrollView",
   "UIScene",
   "UIWindowScene",
+  "UIWindowSceneGeometry",
+  "UIOrientation",
+  "UIViewController",
+  "UIStatusBarManager",
+  "UISceneSession",
+  "UISceneConfiguration",
   "objc2-core-foundation",
   "block2",
 ] }

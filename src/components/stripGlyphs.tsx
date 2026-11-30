@@ -158,6 +158,18 @@ export function RedoGlyph(p: GlyphSize) {
   );
 }
 
+/** New line (⇧Enter; Phase 13, design-p13 §4.1.8): the return arrow — a stroke down from the top
+ * right, then back to the left with its head. Its INK is centred on the grid's middle (7) both ways,
+ * as Undo's is: the strokes run from x 3 to 11.2 and y 3.4 to 10.6. */
+export function NewLineGlyph(p: GlyphSize) {
+  return (
+    <Grid {...p}>
+      <path d="M11.2 3.4 V8 H3" />
+      <path d="M5.6 5.4 L3 8 L5.6 10.6" />
+    </Grid>
+  );
+}
+
 /** Hide keyboard (Dismiss): a keyboard's outline over a down chevron. */
 export function HideKeyboardGlyph(p: GlyphSize) {
   return (

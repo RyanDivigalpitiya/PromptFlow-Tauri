@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   caps,
   dockFor,
@@ -63,12 +63,19 @@ describe("the width rule", () => {
     expect(REGULAR_MIN_WIDTH).toBe(280 + OUTLINE_MIN);
   });
 
-  it("docks the focus pane as a sidebar when regular, on top when compact", () => {
+  it("docks the focus pane as a sidebar when regular, on top when compact — on an iPad", () => {
     expect(dockFor("regular")).toBe("sidebar");
     expect(dockFor("compact")).toBe("top");
-    expect(dockFor(widthClassFor(700, "pad"))).toBe("sidebar");
-    expect(dockFor(widthClassFor(699, "pad"))).toBe("top");
-    expect(dockFor(widthClassFor(1400, "phone"))).toBe("top");
+    expect(dockFor(widthClassFor(700, "pad"), "pad")).toBe("sidebar");
+    expect(dockFor(widthClassFor(699, "pad"), "pad")).toBe("top");
+    expect(dockFor("regular", "pad")).toBe("sidebar");
+    expect(dockFor("compact", "pad")).toBe("top");
+  });
+
+  it("docks an iPhone's focus pane as the sidebar at every width — drawn as a drawer over the outline (Phase 13, D13.23)", () => {
+    for (const w of [375, 700, 1400]) expect(dockFor(widthClassFor(w, "phone"), "phone")).toBe("sidebar");
+    expect(dockFor("compact", "phone")).toBe("sidebar");
+    expect(dockFor("regular", "phone")).toBe("sidebar");
   });
 });
 
@@ -109,6 +116,7 @@ describe("outside a page (no stamp)", () => {
         caps.pairingFirstRun ||
         caps.spikeHarness ||
         caps.gate4Checklist ||
+        caps.gate5Checklist ||
         caps.contextRowMenu ||
         caps.windowChromeInsets ||
         caps.layoutViewportHeight ||
@@ -128,6 +136,13 @@ describe("outside a page (no stamp)", () => {
         caps.visibleUndo ||
         caps.touchSelection ||
         caps.carrySelection ||
+        caps.topbarFitsWindow ||
+        caps.undoAtEveryWidth ||
+        caps.fullScreenSheets ||
+        caps.newlineBesideIndent ||
+        caps.fieldFollow ||
+        caps.paneDrawer ||
+        caps.menuPin ||
         caps.rowActionsKeepCaret ||
         caps.spacedRowActions ||
         caps.hideKeyEndsEdit ||
@@ -142,6 +157,66 @@ describe("outside a page (no stamp)", () => {
 });
 
 /** Finger mode (Phase 11.1, D11.6): the seed, the clear rule and the finger book, pure. */
+/** Phase 13's answers per idiom: `caps` is read once from the page's stamps at module load, so each
+ * row loads a FRESH copy of the module under a stand-in `document` carrying that row's stamps. */
+describe("which idiom answers what (Phase 13)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+  const capsUnder = async (dataset: Record<string, string>) => {
+    vi.resetModules();
+    vi.stubGlobal("document", { documentElement: { dataset } });
+    return (await import("./platform")).caps;
+  };
+  const PHASE13 = ["topbarFitsWindow", "undoAtEveryWidth", "fullScreenSheets", "newlineBesideIndent", "fieldFollow", "paneDrawer", "menuPin"] as const;
+  const table: [string, Record<string, string>, Record<(typeof PHASE13)[number], boolean>][] = [
+    ["the desktop (no stamp)", {}, { topbarFitsWindow: false, undoAtEveryWidth: false, fullScreenSheets: false, newlineBesideIndent: false, fieldFollow: false, paneDrawer: false, menuPin: false }],
+    ["an iPad", { platform: "mobile", idiom: "pad" }, { topbarFitsWindow: true, undoAtEveryWidth: false, fullScreenSheets: false, newlineBesideIndent: false, fieldFollow: true, paneDrawer: false, menuPin: true }],
+    ["mobile with no idiom (an iPad)", { platform: "mobile" }, { topbarFitsWindow: true, undoAtEveryWidth: false, fullScreenSheets: false, newlineBesideIndent: false, fieldFollow: true, paneDrawer: false, menuPin: true }],
+    ["an iPhone", { platform: "mobile", idiom: "phone" }, { topbarFitsWindow: true, undoAtEveryWidth: true, fullScreenSheets: true, newlineBesideIndent: true, fieldFollow: true, paneDrawer: true, menuPin: true }],
+  ];
+  for (const [name, dataset, want] of table) {
+    it(`${name}: ${PHASE13.map((k) => `${k} ${want[k]}`).join(", ")}`, async () => {
+      const c = await capsUnder(dataset);
+      expect(Object.fromEntries(PHASE13.map((k) => [k, c[k]]))).toEqual(want);
+    });
+  }
+  // Gate 4's four, per idiom. The iPhone keeps G4-1 (the hide key ends the edit) and G4-2 (the caret
+  // follow settles): both are platform-wide — the phone has the same TanStack Virtual outline and the
+  // same native pinch behind G4-2's late scroll, and G4-1 arms there only on iOS's own lone hide that
+  // leaves the field focused (an iPhone keyboard has no hide key). It keeps G4-3a (+ and zoom keep the
+  // caret) and the Mac's 14 px slots (spacedRowActions false: the phone's pitch is an open question for
+  // Ryan, and classify() keeps every phone compact anyway).
+  const GATE4 = ["rowActionsKeepCaret", "spacedRowActions", "hideKeyEndsEdit", "caretFollowSettles"] as const;
+  const gate4Table: [string, Record<string, string>, Record<(typeof GATE4)[number], boolean>][] = [
+    ["the desktop (no stamp)", {}, { rowActionsKeepCaret: false, spacedRowActions: false, hideKeyEndsEdit: false, caretFollowSettles: false }],
+    ["an iPad", { platform: "mobile", idiom: "pad" }, { rowActionsKeepCaret: true, spacedRowActions: true, hideKeyEndsEdit: true, caretFollowSettles: true }],
+    ["mobile with no idiom (an iPad)", { platform: "mobile" }, { rowActionsKeepCaret: true, spacedRowActions: true, hideKeyEndsEdit: true, caretFollowSettles: true }],
+    ["an iPhone", { platform: "mobile", idiom: "phone" }, { rowActionsKeepCaret: true, spacedRowActions: false, hideKeyEndsEdit: true, caretFollowSettles: true }],
+  ];
+  for (const [name, dataset, want] of gate4Table) {
+    it(`gate 4 (G4-1, G4-2, G4-3) on ${name}: ${GATE4.map((k) => `${k} ${want[k]}`).join(", ")}`, async () => {
+      const c = await capsUnder(dataset);
+      expect(Object.fromEntries(GATE4.map((k) => [k, c[k]]))).toEqual(want);
+    });
+  }
+  // The spike panel's printed checklist is the gate Ryan runs on that device: gate 4's on the iPad,
+  // gate 5a's on the iPhone (design-p13 §9), never both, and none on the desktop.
+  const GATES: [string, Record<string, string>, { gate4Checklist: boolean; gate5Checklist: boolean }][] = [
+    ["the desktop (no stamp)", {}, { gate4Checklist: false, gate5Checklist: false }],
+    ["an iPad", { platform: "mobile", idiom: "pad" }, { gate4Checklist: true, gate5Checklist: false }],
+    ["mobile with no idiom (an iPad)", { platform: "mobile" }, { gate4Checklist: true, gate5Checklist: false }],
+    ["an iPhone", { platform: "mobile", idiom: "phone" }, { gate4Checklist: false, gate5Checklist: true }],
+  ];
+  for (const [name, dataset, want] of GATES) {
+    it(`${name}: gate 4's checklist ${want.gate4Checklist}, gate 5's ${want.gate5Checklist}`, async () => {
+      const c = await capsUnder(dataset);
+      expect({ gate4Checklist: c.gate4Checklist, gate5Checklist: c.gate5Checklist }).toEqual(want);
+    });
+  }
+});
+
 describe("finger mode's rules", () => {
   it("seeds from (any-hover: none) alone", () => {
     expect(fingerSeed({ anyHoverNone: true })).toBe(true);

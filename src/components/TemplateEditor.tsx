@@ -4,6 +4,8 @@ import { confirmAction } from "../lib/confirm";
 import { selectionOffsets, serializeEditor, setSelectionOffsets } from "../lib/caret";
 import { deleteKind, deleteRange } from "../lib/deleteRange";
 import { claimControlDelete, deleteClaimFor, editableDeleteRange, placeCaretAfterDelete } from "../lib/editKeys";
+import { tplSheetScale } from "../lib/chromeFit";
+import { useFieldFollow } from "../lib/fieldFollow";
 import { resolveKey } from "../lib/keys";
 import { OutlineLayout } from "../lib/layout";
 import { caps } from "../lib/platform";
@@ -12,7 +14,7 @@ import { useEditCommandClaims, type EditClaimOps } from "../lib/mobileInput";
 import { buildRunDom, type StyleSet } from "../lib/runs";
 import { MOBILE_TEXT_TRAITS } from "../lib/textTraits";
 import { TextHistory, type EditKind, type TextSnap } from "../lib/textHistory";
-import { keepCaretOnBarPress } from "../lib/windowChrome";
+import { keepCaretOnBarPress, useWindowWidth } from "../lib/windowChrome";
 import { applyWrap, wrapAction } from "../lib/wrap";
 import { useSelection } from "../state/selection";
 import { useTemplateEditor, type TemplateDraft } from "../state/templateEditor";
@@ -373,6 +375,13 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
   // The chrome rides ⌘+/⌘− the way the Settings sheet does; the BODY renders at the
   // outline's own font size, because it has to look exactly like the prompt it becomes.
   const ss = Math.min(Math.max(OutlineLayout.scale(fontSize), 0.9), 2.2);
+  // On the phone (Phase 13, D13.21) the sheet's scale is also fitted to the window, so its actions
+  // row — Delete…, Cancel, Save — never runs past a narrow page at a large font; and a focused field
+  // is brought back into the sheet's scroll once the soft keyboard shortens the page (D13.19).
+  const width = useWindowWidth(caps.fullScreenSheets);
+  const sheetScale = caps.fullScreenSheets ? tplSheetScale(ss, width) : ss;
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  useFieldFollow(sheetRef);
   const dirty = name !== draft.name || body !== draft.body;
   const canSave = name.trim() !== "" && body.trim() !== "" && !busy;
 
@@ -456,7 +465,9 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
     <div
       className="tpl-backdrop"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) requestClose();
+        // Inert on the phone (Phase 13, D13.5): the sheet fills the page, and the backdrop shows only
+        // round Phase 12's floating bar, where a mistyped finger must not close it.
+        if (!caps.fullScreenSheets && e.target === e.currentTarget) requestClose();
       }}
     >
       {/* The backdrop covers the TopBar strip, which is the window's drag handle — so
@@ -469,11 +480,12 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
         onMouseDown={caps.windowDrag ? undefined : keepCaretOnBarPress}
       />
       <div
+        ref={sheetRef}
         className="tpl-sheet"
         role="dialog"
         aria-modal="true"
         aria-labelledby="tpl-sheet-title"
-        style={{ fontSize: 13 * ss }}
+        style={{ fontSize: 13 * sheetScale }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return;
           if (e.key === "Escape") {

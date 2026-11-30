@@ -49,8 +49,9 @@ import { takeJoinFold } from "./state/joinFold";
 import { caps, isPhantomPress, MOBILE_BACKGROUND } from "./lib/platform";
 import { installNativeInput, isNativePinchPayload } from "./lib/nativeInput";
 import { installKeyboard } from "./state/keyboard";
+import { installPaneDrawer } from "./state/paneDrawer";
 import { installTouchSelection } from "./state/touchSelect";
-import { looksLikePairingCode, PAIRING_CODE_REFUSED } from "./lib/pairingCode";
+import { looksLikePairingCode, PAIRING_CODE_REFUSED, PAIRING_CODE_REFUSED_MOBILE } from "./lib/pairingCode";
 
 /** While a Join waits for the hub's outline, say so — rather than show an empty outline
  * that invites "let me import my backup" (an import is refused until it has landed). */
@@ -81,7 +82,9 @@ function AppNotice() {
  * would become outline data, synced everywhere and kept in the hub's append-only log, with
  * the hub's bearer and Access secret inside it (attack-security M2). Window-level and
  * CAPTURE phase, so it is decided before any editor's own handler (React listens below the
- * window), on the Mac and the iPad alike. */
+ * window), on the Mac, the iPad and the iPhone alike. Its notice names where the code does belong:
+ * the device being paired, on the Mac; Settings ▸ Sync's pairing field, on the device itself
+ * (`caps.pairingFirstRun`; Phase 13, D13.12). */
 function refuseStrayPairingCode(e: ClipboardEvent | DragEvent) {
   const t = e.target instanceof Element ? e.target : null;
   if (t?.closest("[data-pair-field]")) return;
@@ -91,7 +94,7 @@ function refuseStrayPairingCode(e: ClipboardEvent | DragEvent) {
   e.preventDefault();
   e.stopPropagation();
   e.stopImmediatePropagation();
-  useNotice.getState().show(PAIRING_CODE_REFUSED);
+  useNotice.getState().show(caps.pairingFirstRun ? PAIRING_CODE_REFUSED_MOBILE : PAIRING_CODE_REFUSED);
 }
 
 /** Keys while a NODE selection is live (nothing is first responder then) — the
@@ -530,6 +533,12 @@ export default function App() {
   // soft keyboard and says so on `input://keyboard`; this window keeps what it heard
   // (`state/keyboard.ts`). The desktop never listens.
   useEffect(() => (caps.keyboardAvoidance ? installKeyboard() : undefined), []);
+
+  // The iPhone: the focus pane is a left drawer over the outline (Phase 13, D13.25–D13.27) — its
+  // opening dismisses the soft keyboard (and is refused while the pairing card shows), a focus while
+  // it is open closes it, and Escape closes it when it is topmost (`state/paneDrawer.ts`). The Mac
+  // and the iPad install nothing.
+  useEffect(() => (caps.paneDrawer ? installPaneDrawer() : undefined), []);
 
   // Mobile: touch multi-select (Phase 12.3) — the mode ends with its selection, and a field taking
   // focus ends the selection (`state/touchSelect.ts`). The desktop installs nothing.
