@@ -923,8 +923,10 @@ g_plist() {
 # launch (01) — its isolation is its own fresh start: the device created by this run, `nomouse`,
 # `hwkb:off`, the app installed and launched for the first time on a new throwaway leaf; the
 # session record, a DEBUG build, the 41-command channel (Phase 12's 27, gate 4's two, Phase 13's
-# twelve), the demo seed, `fold` and a dump (the phone idiom, the compact width class, at least 10
-# rows); the run's first `safe` record (its top inset and
+# twelve), the demo seed; gate 5's printed checklist as iOS's own WKWebView draws it, before `fold`
+# hides the panel (its head present, folded, 0/10, no line drawn — the final review: qa section 25
+# was its only look until then); `fold` and a dump (the phone idiom, the compact width class, at
+# least 10 rows); the run's first `safe` record (its top inset and
 # frame place the banner band; its frame is "the screen" every isolation compares with), the banner
 # wait and the ONE calibration; the scene's configuration name and class RECORDED; from C8 the scene
 # log guard (until then recorded).
@@ -945,6 +947,9 @@ g_launch() {
   check "a DEBUG build: the [pf-shell] main menu configured line" "wait_for 30 \"grep -q '\\[pf-shell\\] main menu configured' '$LOG'\""
   check "the command channel is installed with Phase 12's, gate 4's and Phase 13's 41 commands" "wait_for 30 \"grep -q '\\[pf-kb\\] spike notify: 41 commands' '$LOG'\""
   check "the store holds the demo seed" "wait_for 90 \"[ \\\"\\\$(sq 'select count(*) from nodes')\\\" -gt 10000 ]\""
+  for i in $(seq 1 30); do dump; [ "$(dj '.phone.gate5 != null')" = true ] && break; sleep 1; done
+  record "gate 5's printed checklist before fold: $(djc .phone.gate5)"
+  check "gate 5's printed checklist drawn in the spike panel: its head ($(dj '.phone.gate5.title // "absent"')) folded (aria-expanded $(dj '.phone.gate5.expanded // "absent"')), $(dj '.phone.gate5.count // "?"'), no line drawn ($(dj '.phone.gate5.lines // "?"'))" "jq -e '.phone.gate5 != null and .phone.gate5.title == \"Gate 5\" and .phone.gate5.expanded == \"false\" and .phone.gate5.count == \"0/10\" and .phone.gate5.lines == 0 and .phone.gate5.head.w > 0 and .phone.gate5.head.h > 0' '$BASE/dom.json'"
   nf fold
   for i in $(seq 1 30); do dump; [ "$(dj '.gest.rows | length')" -gt 10 ] && break; sleep 1; done
   rows=$(dj '.gest.rows | length')

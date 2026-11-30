@@ -1654,6 +1654,19 @@ function phoneState() {
           ...box(pair),
         }
       : null,
+    // Gate 5's printed checklist (the final review: the phone check reads its folded head at launch,
+    // before `fold`, so iOS's own WKWebView is seen to draw it).
+    gate5: (() => {
+      const h = document.querySelector<HTMLElement>(".spk-g5-head");
+      if (!h) return null;
+      return {
+        head: rect(h),
+        expanded: h.getAttribute("aria-expanded"),
+        title: h.querySelector(".spk-g5-title")?.textContent ?? null,
+        count: h.querySelector(".spk-g5-count")?.textContent ?? null,
+        lines: document.querySelectorAll(".spk-g5-item").length,
+      };
+    })(),
     focusId: ws.focusId,
     active: describe(document.activeElement),
     bottomBar,
