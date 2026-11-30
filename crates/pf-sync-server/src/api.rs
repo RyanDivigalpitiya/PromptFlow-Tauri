@@ -11,13 +11,14 @@ use crate::auth::{self, AuthError, ACCESS_JWT_HEADER};
 use crate::config::Config;
 use crate::hub::{Hub, HubError};
 use crate::live::{self, Live, WAIT_MAX_SECS};
-use crate::metrics::Metrics;
+use crate::metrics::{Metrics, Req};
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use promptflow_core::model::now_ms;
 use promptflow_core::wire::{
     ChangesResponse, DeviceReport, ErrorResponse, HealthResponse, PushRequest, WaitResponse,
     CONFIRM_MASS_DELETE_HEADER, PROTOCOL_VERSION, SERVER_DEVICE_ID,
@@ -141,6 +142,11 @@ fn check(state: &AppState, headers: &HeaderMap) -> Result<(), AuthError> {
 // never through a typed `Query`, whose rejection would answer a pull or a push 400 for a
 // malformed `fieldSet`. A sync request is never refused for what a device said about
 // itself.
+//
+// Each handler counts its request under the device id the route already names
+// (`Metrics::note_request`, `/stats` `devices[].req_*`, Phase 14): a changes page's and a
+// snapshot's `device`, a push body's `deviceId`, a wait's `device`. In memory only — no
+// route writes anything new to the database for it.
 
 /// The device report in a raw query string (absent = an empty report).
 fn report_of(raw: &Option<String>) -> DeviceReport {
@@ -160,6 +166,9 @@ fn param(raw: &Option<String>, key: &str) -> Option<String> {
 /// snapshot — shows on the status surface before it ever pushes.
 async fn snapshot(State(state): State<AppState>, RawQuery(raw): RawQuery) -> Response {
     let device = param(&raw, "device");
+    if let Some(d) = &device {
+        state.metrics.note_request(d, Req::Pull);
+    }
     let report = report_of(&raw);
     let mut hub = state.hub.lock().await;
     let r = hub.snapshot_for(device.as_deref(), &report);
@@ -183,8 +192,26 @@ async fn changes(
     RawQuery(raw): RawQuery,
 ) -> Response {
     let report = report_of(&raw);
+    state.metrics.note_request(&q.device, Req::Pull);
     let mut hub = state.hub.lock().await;
+    // The delivery figure (§4.3.2) is read BESIDE the pull, in the same mutex hold, never
+    // inside it: `changes_for` — the one transaction every client takes, old apps included —
+    // is called exactly as before. Its previous pull first (no row, a NULL and an error read
+    // `None`); then, for a page that answered and a device that was online, the batches the
+    // page handed it. Any failure only skips the figure.
+    let prev = hub.with_conn(|c| live::prev_pull_at(c, &q.device));
     let r = hub.changes_for(q.since, &q.device, &report);
+    let batches = match (&r, prev) {
+        (Ok(page), Some(prev)) if live::online(prev, now_ms()) => hub
+            .with_conn(|c| live::delivered(c, q.since, page.latest_seq, &q.device, prev))
+            .unwrap_or_else(|e| {
+                tracing::debug!("the delivery figure skips a page: {e}");
+                Vec::new()
+            }),
+        _ => Vec::new(),
+    };
+    drop(hub);
+    live::observe_delivery(&state.metrics, &q.device, &batches, now_ms());
     // The capability (D14.2), on EVERY successful page, asked or not: no existing request
     // changes by one byte, and a deploy or a rollback reaches every client within one poll.
     data_answer(&state, r.map(|page| ChangesResponse { live_wait: Some(WAIT_MAX_SECS), ..page }))
@@ -212,6 +239,7 @@ async fn push(
             return error(status, &message);
         }
     };
+    state.metrics.note_request(&req.device_id, Req::Push);
     if req.protocol_version != PROTOCOL_VERSION {
         return error(
             StatusCode::BAD_REQUEST,
@@ -278,17 +306,20 @@ async fn wait(State(state): State<AppState>, q: Result<Query<WaitQuery>, QueryRe
             StatusCode::BAD_REQUEST,
             &format!("`{SERVER_DEVICE_ID}` is a reserved device id"),
         ),
-        Ok(Query(q)) => match live::hold(&state.live, &state.hub, q.since, &q.device, q.wait).await {
-            live::Held::Answer { changed, latest_seq } => Json(WaitResponse {
-                protocol_version: PROTOCOL_VERSION,
-                changed,
-                latest_seq,
-            })
-            .into_response(),
-            live::Held::Refused => error(StatusCode::SERVICE_UNAVAILABLE, "too many live waits"),
-            live::Held::Closing => error(StatusCode::SERVICE_UNAVAILABLE, "the hub is restarting"),
-            live::Held::Failed(e) => hub_error(HubError::Sqlite(e)),
-        },
+        Ok(Query(q)) => {
+            state.metrics.note_request(&q.device, Req::Wait);
+            match live::hold(&state.live, &state.hub, q.since, &q.device, q.wait).await {
+                live::Held::Answer { changed, latest_seq } => Json(WaitResponse {
+                    protocol_version: PROTOCOL_VERSION,
+                    changed,
+                    latest_seq,
+                })
+                .into_response(),
+                live::Held::Refused => error(StatusCode::SERVICE_UNAVAILABLE, "too many live waits"),
+                live::Held::Closing => error(StatusCode::SERVICE_UNAVAILABLE, "the hub is restarting"),
+                live::Held::Failed(e) => hub_error(HubError::Sqlite(e)),
+            }
+        }
     };
     answer
         .headers_mut()

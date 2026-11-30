@@ -1,5 +1,6 @@
 //! Request metrics for the status surface's `requests` block, the last database error
-//! `/health` reports, and the live-update holds' own accounting (`live`, Phase 14).
+//! `/health` reports, and Phase 14's figures: the live-update holds' accounting (`live`), the
+//! delivery figure (`delivery`) and each device's requests by kind (`devices[].req_*`).
 //!
 //! Counted by a middleware OUTERMOST on the sync router, so a request the auth layer
 //! refuses (401/403) or the body limit rejects (413) is counted too. The status
@@ -9,7 +10,8 @@
 use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
-use std::collections::HashMap;
+use promptflow_core::wire::SERVER_DEVICE_ID;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -48,6 +50,13 @@ pub struct Metrics {
     /// The live-update holds (`/v1/wait`, Phase 14): their outcomes, the gauge, and the
     /// map of who holds one — the map the cap is tested and entered under (`live.rs`).
     pub live: LiveStats,
+    /// The hub→device leg of an edit's journey (Phase 14, `/stats` `delivery`): how long
+    /// after a push committed the pull that handed it to an online device answered.
+    pub delivery: DeliveryStats,
+    /// Each device's requests by kind since the process started (`/stats`
+    /// `devices[].req_*`), from the device id each route names. At most `PER_DEVICE_MAX`
+    /// devices; a device beyond that is not counted.
+    per_device: Mutex<HashMap<String, DeviceReq>>,
 }
 
 /// A latency histogram: 1 ms buckets up to 1 s, 10 ms up to 10 s, 100 ms up to 120 s, then
@@ -84,7 +93,112 @@ impl Hist {
         let hist: Vec<u64> = self.buckets.iter().map(|b| b.load(Relaxed)).collect();
         percentile(&hist, p, self.max_ms.load(Relaxed))
     }
+
+    /// The NON-ZERO buckets as `[ceiling_ms, count]`, fastest first, each count cumulative
+    /// since the process started — so a reader computes any window's percentiles from the
+    /// difference of two samples (the measuring week's per-day figures). The overflow bucket,
+    /// when it holds anything, is last and reported at the slowest observation seen (above
+    /// 120 000), as the percentiles report it.
+    pub fn buckets(&self) -> Vec<[u64; 2]> {
+        self.read().buckets
+    }
+
+    /// The count, the median, the p99 and the bucket list, all from ONE reading of the
+    /// buckets — so on one `/stats` they agree with each other (the count is the buckets'
+    /// sum) however many observations land meanwhile.
+    pub fn read(&self) -> HistRead {
+        let hist: Vec<u64> = self.buckets.iter().map(|b| b.load(Relaxed)).collect();
+        let max_ms = self.max_ms.load(Relaxed);
+        HistRead {
+            count: hist.iter().sum(),
+            median_ms: percentile(&hist, 0.5, max_ms),
+            p99_ms: percentile(&hist, 0.99, max_ms),
+            buckets: hist
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| **n > 0)
+                .map(|(i, n)| [ceiling_of(i, max_ms), *n])
+                .collect(),
+        }
+    }
 }
+
+/// One reading of a `Hist`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistRead {
+    pub count: u64,
+    pub median_ms: u64,
+    pub p99_ms: u64,
+    pub buckets: Vec<[u64; 2]>,
+}
+
+/// The delivery figure (design-p14 §4.3.2): for every batch — one push, one `server_ts` — a
+/// `/v1/changes` page hands a device that was online (its previous pull within the last
+/// 60 s) and that was committed after that previous pull, the pull's instant less the
+/// commit's, both the hub's own clock. `woken` holds the same for pulls made within 10 s of a
+/// wait answered `changed` to that device: the deliveries a wake caused.
+#[derive(Default)]
+pub struct DeliveryStats {
+    all: Hist,
+    woken: Hist,
+    /// Observations a clock step made negative (a push stamped after the pull that read it),
+    /// recorded as 0.
+    clamped: AtomicU64,
+}
+
+/// One reading of `DeliveryStats`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryRead {
+    pub all: HistRead,
+    pub woken: HistRead,
+    pub clamped: u64,
+}
+
+impl DeliveryStats {
+    /// One batch, `age_ms` after its commit; `after_wake` when the pull followed a wake.
+    pub fn observe(&self, age_ms: i64, after_wake: bool) {
+        let age = if age_ms < 0 {
+            self.clamped.fetch_add(1, Relaxed);
+            0
+        } else {
+            age_ms as u64
+        };
+        let d = Duration::from_millis(age);
+        self.all.observe(d);
+        if after_wake {
+            self.woken.observe(d);
+        }
+    }
+
+    pub fn read(&self) -> DeliveryRead {
+        DeliveryRead {
+            all: self.all.read(),
+            woken: self.woken.read(),
+            clamped: self.clamped.load(Relaxed),
+        }
+    }
+}
+
+/// One device's requests by kind (`/stats` `devices[].req_pulls` / `req_pushes` /
+/// `req_waits`): pulls are changes pages and snapshots, as `requests.pulls` counts them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeviceReq {
+    pub pulls: u64,
+    pub pushes: u64,
+    pub waits: u64,
+}
+
+/// Which of a device's counters a request moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Req {
+    Pull,
+    Push,
+    Wait,
+}
+
+/// `per_device`'s bound: beyond it a NEW device id is not counted (its requests still are,
+/// in `requests`), so a client minting ids cannot grow the map without end.
+pub const PER_DEVICE_MAX: usize = 64;
 
 /// The outcomes of `/v1/wait`'s holds since the process started, and who holds one now.
 /// Written only by `live.rs` (its `HoldGuard` records exactly one outcome per hold that
@@ -211,6 +325,16 @@ impl LiveStats {
     pub fn last_woken(&self, device: &str) -> Option<tokio::time::Instant> {
         self.last_woken.lock().unwrap().get(device).copied()
     }
+
+    /// Whether a wait was answered `changed` to `device` within the last `window`.
+    pub fn woken_within(&self, device: &str, window: Duration) -> bool {
+        self.last_woken(device).is_some_and(|at| at.elapsed() <= window)
+    }
+
+    /// The devices holding a wait now (`/stats` `devices[].waiting`).
+    pub fn holding_devices(&self) -> HashSet<String> {
+        self.holding.lock().unwrap().keys().cloned().collect()
+    }
 }
 
 /// What `/stats` serves as `requests`, less `since`.
@@ -237,7 +361,32 @@ impl Metrics {
             latency: Hist::default(),
             last_db_error: Mutex::new(None),
             live: LiveStats::default(),
+            delivery: DeliveryStats::default(),
+            per_device: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// One request from `device`, by kind. The hub's own `server` id and an empty one are
+    /// never counted (no device row shows them), nor a new id once `PER_DEVICE_MAX` are.
+    pub fn note_request(&self, device: &str, req: Req) {
+        if device.is_empty() || device == SERVER_DEVICE_ID {
+            return;
+        }
+        let mut m = self.per_device.lock().unwrap();
+        if !m.contains_key(device) && m.len() >= PER_DEVICE_MAX {
+            return;
+        }
+        let d = m.entry(device.to_string()).or_default();
+        match req {
+            Req::Pull => d.pulls += 1,
+            Req::Push => d.pushes += 1,
+            Req::Wait => d.waits += 1,
+        }
+    }
+
+    /// Every counted device's requests.
+    pub fn device_requests(&self) -> HashMap<String, DeviceReq> {
+        self.per_device.lock().unwrap().clone()
     }
 
     /// Record one answered request. A wait (`WAIT_ROUTE`) counts in `count` and, by its
@@ -421,6 +570,81 @@ mod tests {
         assert_eq!((c.median_ms, c.p99_ms), (3, 4), "no 50 s hold in the latency figures");
         assert_eq!(m.latency_observations(), 99);
         assert_eq!((c.auth_refused, c.errors_5xx), (1, 1), "by its status, as every route");
+    }
+
+    /// The bucket list (`/stats` `wake_buckets`, `buckets`, `woken_buckets`) names only the
+    /// buckets holding something, fastest first, at their ceilings; its counts grow from one
+    /// reading to the next (cumulative since the start, never reset by a read); the overflow
+    /// bucket reports the slowest observation, as the percentiles do; and the count, median
+    /// and p99 of one reading are the list's own.
+    #[test]
+    fn the_bucket_list_is_sparse_and_cumulative() {
+        let h = Hist::default();
+        assert_eq!(h.buckets(), Vec::<[u64; 2]>::new(), "nothing observed: an empty list, not 3001 zeros");
+        assert_eq!(h.read(), HistRead { count: 0, median_ms: 0, p99_ms: 0, buckets: vec![] });
+        for _ in 0..3 {
+            h.observe(Duration::from_micros(2_400)); // 3 ms
+        }
+        h.observe(Duration::from_millis(1_234)); // the 1240 ms bucket
+        assert_eq!(h.buckets(), vec![[3, 3], [1240, 1]]);
+        let first = h.read();
+        assert_eq!((first.count, first.median_ms, first.p99_ms), (4, 3, 1240));
+        h.observe(Duration::from_micros(2_900)); // 3 ms again
+        h.observe(Duration::from_secs(300)); // past 120 s: the overflow bucket
+        let second = h.read();
+        assert_eq!(second.buckets, vec![[3, 4], [1240, 1], [300_000, 1]], "cumulative: the first reading's counts are still in it");
+        assert_eq!(second.count, second.buckets.iter().map(|b| b[1]).sum::<u64>());
+        assert_eq!(second.p99_ms, 300_000);
+        // A window's figures are the difference of two readings, bucket by bucket.
+        let window: Vec<[u64; 2]> = second
+            .buckets
+            .iter()
+            .map(|[c, n]| [*c, n - first.buckets.iter().find(|b| b[0] == *c).map_or(0, |b| b[1])])
+            .filter(|b| b[1] > 0)
+            .collect();
+        assert_eq!(window, vec![[3, 1], [300_000, 1]]);
+    }
+
+    /// A delivery whose commit lies after the pull (a clock stepped back between them) is
+    /// recorded as 0, never as a negative or a wrapped age, and counted `clamped`; `woken`
+    /// gets only what followed a wake.
+    #[test]
+    fn a_negative_delivery_age_is_clamped_to_zero_and_counted() {
+        let d = DeliveryStats::default();
+        d.observe(7_300, false);
+        d.observe(240, true);
+        d.observe(-5_000, true);
+        let r = d.read();
+        assert_eq!(r.clamped, 1);
+        assert_eq!(r.all.buckets, vec![[1, 1], [240, 1], [7_300, 1]]);
+        assert_eq!(r.woken.buckets, vec![[1, 1], [240, 1]]);
+        assert_eq!((r.all.count, r.woken.count), (3, 2));
+    }
+
+    /// Each device's requests by kind; the `server` id and an empty one never; at most
+    /// `PER_DEVICE_MAX` devices, beyond which a NEW id is ignored while a known one still
+    /// counts.
+    #[test]
+    fn per_device_requests_are_counted_and_bounded() {
+        let m = Metrics::new(0);
+        m.note_request("mac", Req::Pull);
+        m.note_request("mac", Req::Pull);
+        m.note_request("mac", Req::Push);
+        m.note_request("ipad", Req::Wait);
+        m.note_request("server", Req::Pull);
+        m.note_request("", Req::Push);
+        let r = m.device_requests();
+        assert_eq!(r.len(), 2, "{r:?}");
+        assert_eq!(r["mac"], DeviceReq { pulls: 2, pushes: 1, waits: 0 });
+        assert_eq!(r["ipad"], DeviceReq { pulls: 0, pushes: 0, waits: 1 });
+        for i in 0..100 {
+            m.note_request(&format!("minted-{i}"), Req::Pull);
+        }
+        let r = m.device_requests();
+        assert_eq!(r.len(), PER_DEVICE_MAX);
+        assert!(!r.contains_key("minted-99"));
+        m.note_request("mac", Req::Wait);
+        assert_eq!(m.device_requests()["mac"].waits, 1, "a known device still counts at the bound");
     }
 
     #[test]

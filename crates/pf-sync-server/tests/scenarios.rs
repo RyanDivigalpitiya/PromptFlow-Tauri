@@ -2362,11 +2362,12 @@ async fn fleet_intake(hub: &Hub, s: &serde_json::Value) -> Result<(), String> {
 }
 
 /// Every key on both routes, nested, exactly as contract v1 writes them (the mobile plan's
-/// *The status surface — contract v1*): a rename anywhere — `conflicts_14d`, a day's
-/// `date` — fails here before FLEET's strict intake ever sees it. And the whole `/stats`
-/// passes that intake.
+/// *The status surface — contract v1*, with its 2026-11-30 amendment for Phase 14's `live`,
+/// `delivery`, `process` and the devices' `waiting` / `req_*`): a rename anywhere —
+/// `conflicts_14d`, a day's `date` — fails here before FLEET's strict intake ever sees it.
+/// And the whole `/stats` passes that intake, with a wait held (`live_connections` 1).
 #[tokio::test]
-async fn the_status_routes_serve_exactly_contract_v1() {
+async fn w20_the_status_routes_serve_exactly_contract_v1() {
     let (hub, dir) = hub_on_disk("golden").await;
     // Something to count: two devices, one conflict, and an app newer than this hub.
     let mut a = Device::new("mac");
@@ -2380,6 +2381,9 @@ async fn the_status_routes_serve_exactly_contract_v1() {
     b.edit_text(x, "newer", 3_000);
     b.sync(&hub).await;
     a.sync(&hub).await;
+    // …and a wait held by the iPad while the body is read.
+    let held = hub.spawn_wait(b.cursor, "ipad", Some(50));
+    hub.until_held("ipad").await;
 
     let h = hub.raw_status("/health", &[]).await;
     assert_eq!(h.status, 200);
@@ -2407,7 +2411,10 @@ async fn the_status_routes_serve_exactly_contract_v1() {
     let j = &s.json;
     assert_eq!(
         keys(j),
-        sorted(&["service", "stats_version", "computed_at", "database", "last_sync_at", "totals", "days", "devices", "requests", "integrity"])
+        sorted(&[
+            "service", "stats_version", "computed_at", "database", "last_sync_at", "totals", "days", "devices", "requests", "integrity",
+            "live", "delivery", "process",
+        ])
     );
     assert_eq!((j["service"].as_str(), j["stats_version"].as_i64()), (Some("promptflow-sync"), Some(1)));
     assert_eq!(keys(&j["database"]), sorted(&["bytes", "live_nodes", "tombstones", "templates"]));
@@ -2418,7 +2425,10 @@ async fn the_status_routes_serve_exactly_contract_v1() {
     for d in j["devices"].as_array().unwrap() {
         assert_eq!(
             keys(d),
-            sorted(&["id", "label", "model", "app_version", "field_set", "last_push_at", "last_pull_at", "behind", "queued", "held_deletes"])
+            sorted(&[
+                "id", "label", "model", "app_version", "field_set", "last_push_at", "last_pull_at", "behind", "queued", "held_deletes",
+                "waiting", "req_pulls", "req_pushes", "req_waits",
+            ])
         );
     }
     assert_eq!(
@@ -2426,14 +2436,74 @@ async fn the_status_routes_serve_exactly_contract_v1() {
         sorted(&["since", "count", "pushes", "pulls", "median_ms", "p99_ms", "errors_5xx", "auth_refused", "live_connections"])
     );
     assert_eq!(keys(&j["integrity"]), sorted(&["orphan_repairs", "refused_clock_skew", "refused_invalid"]));
+    assert_eq!(
+        keys(&j["live"]),
+        sorted(&[
+            "wait_max_s", "held_now", "held_peak", "waits", "woken", "immediate", "timed_out", "superseded", "abandoned", "refused",
+            "closed", "wake_median_ms", "wake_p99_ms", "wake_buckets",
+        ])
+    );
+    assert_eq!(
+        keys(&j["delivery"]),
+        sorted(&[
+            "batches", "median_ms", "p99_ms", "buckets", "woken_batches", "woken_median_ms", "woken_p99_ms", "woken_buckets", "clamped",
+        ])
+    );
+    assert_eq!(
+        keys(&j["process"]),
+        sorted(&["cpu_user_ms", "cpu_system_ms", "rss_bytes", "rss_peak_bytes", "footprint_bytes", "open_fds"])
+    );
+    // Every Phase 14 figure is a non-negative integer (or, under `process`, null where the
+    // platform gives none), every bucket list an array of `[ceiling_ms, count]` pairs.
+    for block in ["live", "delivery", "process"] {
+        for (k, v) in j[block].as_object().unwrap() {
+            if k.ends_with("buckets") {
+                for pair in v.as_array().unwrap_or_else(|| panic!("{block}.{k}: {v}")) {
+                    let pair = pair.as_array().unwrap();
+                    assert!(pair.len() == 2 && pair.iter().all(|n| n.as_u64().is_some_and(|n| n > 0)), "{block}.{k}: {v}");
+                }
+            } else {
+                assert!(v.as_u64().is_some() || (block == "process" && v.is_null()), "{block}.{k}: {v}");
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    for k in ["cpu_user_ms", "cpu_system_ms", "rss_bytes", "rss_peak_bytes", "footprint_bytes", "open_fds"] {
+        assert!(j["process"][k].as_u64().is_some(), "process.{k} is served on macOS: {}", j["process"]);
+    }
 
     assert_eq!(j["totals"]["conflicts_14d"], 1);
     assert_eq!(j["database"]["live_nodes"], 1);
-    assert_eq!(j["requests"]["live_connections"], 0);
-    let mac = j["devices"].as_array().unwrap().iter().find(|d| d["id"] == "mac").unwrap();
+    assert_eq!(j["requests"]["live_connections"], 1, "the held wait");
+    assert_eq!((j["live"]["held_now"].as_u64(), j["live"]["waits"].as_u64(), j["live"]["wait_max_s"].as_u64()), (Some(1), Some(1), Some(50)));
+    let device = |id: &str| j["devices"].as_array().unwrap().iter().find(|d| d["id"] == id).unwrap().clone();
+    let mac = device("mac");
     assert_eq!((mac["label"].as_str(), mac["model"].as_str(), mac["field_set"].as_i64()), (Some("Mac"), Some("Mac17,6"), Some(5)));
+    assert_eq!(mac["waiting"], false);
+    // Two syncs each pulled and pushed; the iPad's first sync had nothing to push.
+    assert_eq!((mac["req_pulls"].as_u64(), mac["req_pushes"].as_u64(), mac["req_waits"].as_u64()), (Some(2), Some(2), Some(0)));
+    let ipad = device("ipad");
+    assert_eq!(ipad["waiting"], true);
+    assert_eq!((ipad["req_pulls"].as_u64(), ipad["req_pushes"].as_u64(), ipad["req_waits"].as_u64()), (Some(2), Some(1), Some(1)));
     fleet_intake(&hub, j).await.unwrap();
+
+    hub.live.close();
+    assert_eq!(held.await.unwrap().status, 503);
+    let s = hub.raw_status("/stats", &[]).await;
+    assert_eq!((s.json["requests"]["live_connections"].as_u64(), s.json["live"]["closed"].as_u64()), (Some(0), Some(1)));
+    assert_eq!(device_of(&s.json, "ipad")["waiting"], false);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// One device's entry on a `/stats` body.
+fn device_of(stats: &serde_json::Value, id: &str) -> serde_json::Value {
+    stats["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == id)
+        .unwrap_or_else(|| panic!("no device {id}: {stats}"))
+        .clone()
 }
 
 /// A hub that has never synced serves `last_sync_at: null` — present and null, never
@@ -3375,6 +3445,268 @@ async fn w16_waits_are_counted_apart() {
     assert_eq!(hub.metrics.latency_observations(), observed, "a wait is not in the latency histogram");
     assert_eq!((after.median_ms, after.p99_ms), (before.median_ms, before.p99_ms));
     assert_eq!(hub.live().waits, 2);
+}
+
+// MARK: - Phase 14: the status surface's live figures (step 14.3, design-p14 §4.3)
+
+/// `requests.live_connections` is the number of waits held now — 1 while the iPad's is held, 0
+/// once a push has woken it — and the device that holds it reads `waiting`.
+#[tokio::test]
+async fn w17_live_connections_counts_held_waits() {
+    let (hub, dir) = hub_on_disk("w17").await;
+    let (mut a, b, x) = caught_up(&hub).await;
+    let s = hub.raw_status("/stats", &[]).await;
+    assert_eq!(s.json["requests"]["live_connections"], 0);
+    assert_eq!(device_of(&s.json, "ipad")["waiting"], false);
+
+    let held = hub.spawn_wait(b.cursor, "ipad", Some(50));
+    hub.until_held("ipad").await;
+    let s = hub.raw_status("/stats", &[]).await;
+    assert_eq!((s.json["requests"]["live_connections"].as_u64(), s.json["live"]["held_now"].as_u64()), (Some(1), Some(1)));
+    assert_eq!(device_of(&s.json, "ipad")["waiting"], true);
+    assert_eq!(device_of(&s.json, "mac")["waiting"], false, "only the device that holds one");
+
+    a.edit_text(x, "wakes the iPad", 5_000);
+    a.sync(&hub).await;
+    let r = tokio::time::timeout(Duration::from_secs(5), held).await.expect("the push never woke the wait").unwrap();
+    assert_eq!(r.json["changed"], true);
+    let s = hub.raw_status("/stats", &[]).await;
+    let live = &s.json["live"];
+    assert_eq!(s.json["requests"]["live_connections"], 0, "{}", s.json);
+    assert_eq!((live["held_now"].as_u64(), live["held_peak"].as_u64(), live["waits"].as_u64(), live["woken"].as_u64()), (Some(0), Some(1), Some(1), Some(1)));
+    assert_eq!(device_of(&s.json, "ipad")["waiting"], false);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `devices[].req_*`: each route counts under the device id it names — a changes page's and a
+/// snapshot's `device` as pulls, a push body's `deviceId`, a wait's `device` — and nothing
+/// under `server`, an empty id or a request that names none.
+#[tokio::test]
+async fn devices_count_their_requests_by_kind() {
+    let hub = Hub::new().await;
+    let (mut a, _b, x) = caught_up(&hub).await;
+    let req = |p: u64, s: u64, w: u64| pf_sync_server::metrics::DeviceReq { pulls: p, pushes: s, waits: w };
+    let r = hub.metrics.device_requests();
+    assert_eq!((r["mac"], r["ipad"]), (req(1, 1, 0), req(1, 0, 0)));
+
+    assert_eq!(hub.raw_snapshot_q("device=ipad").await.status, 200);
+    assert_eq!(hub.raw_snapshot_q("").await.status, 200);
+    assert_eq!(hub.raw_wait(-1, "ipad", Some(1)).await.status, 200);
+    assert_eq!(hub.raw_wait_q("since=0&device=server").await.status, 400);
+    assert_eq!(hub.raw_wait_q("since=0").await.status, 400);
+    assert_eq!(hub.raw_changes(0, "server").await.status, 400);
+    a.edit_text(x, "a second push", 5_000);
+    a.sync(&hub).await;
+    let r = hub.metrics.device_requests();
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert_eq!((r["mac"], r["ipad"]), (req(2, 2, 0), req(2, 0, 1)));
+}
+
+/// The delivery figure (§4.3.2): a batch — one push — handed to a device that was ONLINE (its
+/// previous pull within the last 60 s) is timed from the push's commit to the pull, on the
+/// hub's own clock: real sleeps of ~120 ms show as a median of at least 100 ms. Two pushes
+/// are two batches; a device's own rows are never its delivery; and a device whose previous
+/// pull is older than a minute (back from the background: `with_conn` backdates it) is timing
+/// its absence, and is not counted. M14.26.
+#[tokio::test]
+async fn w21_delivery_counts_new_batches_to_online_devices() {
+    let hub = Hub::new().await;
+    let (mut a, mut b, x) = caught_up(&hub).await;
+    assert_eq!(hub.metrics.delivery.read().all.count, 0, "a device's FIRST pull is no delivery (it had no previous one)");
+
+    a.edit_text(x, "one", 10_000);
+    a.sync(&hub).await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    b.pull(&hub).await;
+    assert_eq!(b.text(x), "one");
+    let d = hub.metrics.delivery.read();
+    assert_eq!(d.all.count, 1, "one push, one batch: {d:?}");
+    assert!((100..5_000).contains(&d.all.median_ms), "timed from the commit: {d:?}");
+
+    a.pull(&hub).await;
+    assert_eq!(hub.metrics.delivery.read().all.count, 1, "the mac pulling its own row is not a delivery");
+
+    a.edit_text(x, "two", 11_000);
+    a.sync(&hub).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    a.edit_text(x, "three", 12_000);
+    a.sync(&hub).await;
+    b.pull(&hub).await;
+    assert_eq!(b.text(x), "three");
+    assert_eq!(hub.metrics.delivery.read().all.count, 3, "two pushes before the pull: two batches");
+
+    a.edit_text(x, "four", 13_000);
+    a.sync(&hub).await;
+    hub.with_conn(|c| c.execute("UPDATE devices SET last_pull_at = last_pull_at - 61000 WHERE device_id = 'ipad'", []).unwrap())
+        .await;
+    b.pull(&hub).await;
+    assert_eq!(b.text(x), "four", "the page itself is served as ever");
+    let d = hub.metrics.delivery.read();
+    assert_eq!(d.all.count, 3, "a device back after more than a minute is not counted: {d:?}");
+    assert_eq!((d.woken.count, d.clamped), (0, 0));
+}
+
+/// A backlog after a long gap counts on NO page: page 1 is out by the gap (the device's
+/// previous pull is two hours old), and pages 2+ — whose previous pull is page 1, milliseconds
+/// ago — by `server_ts >= prev`, since every row of the backlog was committed before it.
+/// Revision 1's filter let a backlog's hours-old rows straight into p99. M14.26.
+#[tokio::test]
+async fn w21b_a_backlog_after_a_long_gap_is_not_counted_on_any_page() {
+    let hub = Hub::new().await;
+    let (mut a, mut b, _x) = caught_up(&hub).await;
+    for i in 0..2_100 {
+        a.create(&format!("backlog {i}"));
+    }
+    a.sync(&hub).await;
+    // The backlog is an hour old, and the iPad last looked two hours ago.
+    hub.with_conn(|c| {
+        c.execute("UPDATE oplog SET server_ts = server_ts - 3600000 WHERE device_id = 'mac'", []).unwrap();
+        c.execute("UPDATE devices SET last_pull_at = last_pull_at - 7200000 WHERE device_id = 'ipad'", []).unwrap();
+    })
+    .await;
+    b.pull(&hub).await;
+    assert_eq!(b.pull_page_bytes.len(), 2, "a backlog of two pages");
+    assert_eq!(b.cursor, hub.latest_seq().await);
+    let d = hub.metrics.delivery.read();
+    assert_eq!(d.all.count, 0, "a backlog counted on some page: {d:?}");
+}
+
+/// The first pull of a device with no previous one — never seen (no `devices` row), only ever
+/// pushed (a row with a NULL `last_pull_at`), or whose first push was HELD (the 428's upsert
+/// made its row) — answers 200 and counts nothing. A plain `query_row(…)?` of the previous
+/// pull would have failed each of them with a 500: the join path where August failed. M14.31.
+#[tokio::test]
+async fn w21c_the_first_pull_of_an_unknown_or_push_only_device_answers_and_counts_nothing() {
+    let hub = Hub::new().await;
+    let mut a = Device::new("mac");
+    for i in 0..60 {
+        a.create(&format!("node {i}"));
+    }
+    a.sync(&hub).await;
+    let pull_at = |id: &'static str| {
+        hub.with_conn(move |c| {
+            c.query_row("SELECT last_pull_at FROM devices WHERE device_id = ?1", [id], |r| r.get::<_, Option<i64>>(0))
+                .unwrap()
+        })
+    };
+
+    assert!(hub.device_row("stranger").await.is_none());
+    let r = hub.raw_changes(0, "stranger").await;
+    assert_eq!(r.status, 200, "a device never seen: {}", r.json);
+
+    let mut p = Device::new("pusher");
+    p.create("pushed, never pulled");
+    assert!(!p.push(&hub).await.is_empty());
+    assert_eq!(pull_at("pusher").await, None, "a push-only device's row");
+    let r = hub.raw_changes(0, "pusher").await;
+    assert_eq!(r.status, 200, "a push-only device: {}", r.json);
+
+    let ids: Vec<Uuid> = hub
+        .with_conn(|c| {
+            let mut st = c.prepare("SELECT id FROM nodes WHERE deleted = 0").unwrap();
+            st.query_map([], |r| r.get::<_, String>(0)).unwrap().map(|s| s.unwrap().parse().unwrap()).collect()
+        })
+        .await;
+    let body = serde_json::to_value(PushRequest {
+        protocol_version: PROTOCOL_VERSION,
+        device_id: "held".into(),
+        ops: ids.iter().map(|id| WireOp::Delete { id: *id, deleted_at: now_ms() }).collect(),
+        template_ops: vec![],
+    })
+    .unwrap();
+    assert_eq!(hub.raw_push(&body, false).await.status, 428, "the mass delete is held");
+    assert!(hub.device_row("held").await.unwrap().held_deletes > 0);
+    assert_eq!(pull_at("held").await, None, "the held push's upsert made a row with no pull");
+    let r = hub.raw_changes(0, "held").await;
+    assert_eq!(r.status, 200, "a device whose first push was held: {}", r.json);
+
+    let d = hub.metrics.delivery.read();
+    assert_eq!((d.all.count, d.clamped), (0, 0), "{d:?}");
+}
+
+/// A batch whose commit lies AFTER the pull that hands it over — the hub's clock stepped back
+/// between them — is observed as 0 (the first bucket), never as a negative or wrapped age, and
+/// counted in `delivery.clamped`.
+#[tokio::test]
+async fn w21d_a_clock_step_is_clamped_and_counted() {
+    let hub = Hub::new().await;
+    let (mut a, mut b, x) = caught_up(&hub).await;
+    a.edit_text(x, "stamped ten minutes ahead", 10_000);
+    a.sync(&hub).await;
+    hub.with_conn(|c| c.execute("UPDATE oplog SET server_ts = server_ts + 600000 WHERE seq = (SELECT MAX(seq) FROM oplog)", []).unwrap())
+        .await;
+    b.pull(&hub).await;
+    let d = hub.metrics.delivery.read();
+    assert_eq!((d.all.count, d.clamped), (1, 1), "{d:?}");
+    assert_eq!(d.all.buckets, vec![[1, 1]], "observed as 0");
+}
+
+/// `delivery.woken_*` is the deliveries a wake caused: a pull made within 10 s of a wait
+/// answered `changed` to that device. The same device's pull 11 s after the wake counts in
+/// `batches` only.
+#[tokio::test(start_paused = true)]
+async fn w22_a_pull_after_a_wake_counts_as_woken() {
+    let hub = Hub::new().await;
+    let (mut a, mut b, x) = caught_up(&hub).await;
+    let held = hub.spawn_wait(b.cursor, "ipad", Some(50));
+    hub.until_held("ipad").await;
+    a.edit_text(x, "rings the iPad", 10_000);
+    a.sync(&hub).await;
+    assert_eq!(answered(held, 60).await.json["changed"], true);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    b.pull(&hub).await;
+    let d = hub.metrics.delivery.read();
+    assert_eq!((d.all.count, d.woken.count), (1, 1), "{d:?}");
+
+    a.edit_text(x, "found by a poll", 11_000);
+    a.sync(&hub).await;
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    b.pull(&hub).await;
+    assert_eq!(b.text(x), "found by a poll");
+    let d = hub.metrics.delivery.read();
+    assert_eq!((d.all.count, d.woken.count), (2, 1), "11 s after the wake: no wake's delivery: {d:?}");
+}
+
+/// `live.wake_*` is the hub's own share of a wake: from the push's COMMIT to the woken hold's
+/// answer — not from the hold's arrival (a hold entered at 0 and woken by a push at 3 s is a
+/// 1 ms wake, never 3 s), and including whatever the answer waited for after the commit (a
+/// check held 2 s by the hub mutex is a 2 s wake).
+#[tokio::test(start_paused = true)]
+async fn w23_the_wake_is_timed_from_the_commit() {
+    let hub = Hub::new().await;
+    let (mut a, b, x) = caught_up(&hub).await;
+    let held = hub.spawn_wait(b.cursor, "ipad", Some(50));
+    hub.until_held("ipad").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    a.edit_text(x, "pushed at three seconds", 10_000);
+    a.sync(&hub).await;
+    assert_eq!(answered(held, 60).await.json["changed"], true);
+    assert_eq!(hub.metrics.live.wake.read().buckets, vec![[1, 1]], "timed from the hold's arrival, not the commit");
+
+    let cursor = hub.latest_seq().await;
+    let held = hub.spawn_wait(cursor, "ipad", Some(50));
+    hub.until_held("ipad").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    {
+        // A foreign row commits and is published while the hub stays busy for 2 s after it.
+        let busy = hub.inner.lock().await;
+        let seq = busy.with_conn(|c| {
+            c.execute(
+                "INSERT INTO oplog (device_id, node_id, op, payload, server_ts)
+                 SELECT device_id, node_id, op, payload, server_ts FROM oplog WHERE seq = ?1",
+                [cursor],
+            )
+            .unwrap();
+            c.last_insert_rowid()
+        });
+        hub.live.publish(seq);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        drop(busy);
+    }
+    assert_eq!(answered(held, 60).await.json["changed"], true);
+    let w = hub.metrics.live.wake.read();
+    assert_eq!(w.buckets, vec![[1, 1], [2_000, 1]], "{w:?}");
+    assert_eq!((w.median_ms, w.p99_ms, hub.live().woken), (1, 2_000, 2));
 }
 
 /// D14.2: every changes page and every health answer names `liveWait: 50`, asked or not —

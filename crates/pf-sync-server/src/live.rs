@@ -31,10 +31,16 @@
 //!
 //! Nothing here is configurable (D14.0): every knob is a compile-time constant, because the
 //! `.prev` v0.2.0 binary's `deny_unknown_fields` would refuse a rollback over a new config key.
+//!
+//! The delivery figure's reads live here too (step 14.3, design-p14 §4.3.2): `api.rs::changes`
+//! computes it BESIDE `changes_for`, in the same mutex hold, through `Hub::with_conn` — the
+//! pull transaction every client takes stays byte for byte what it was, and a measurement
+//! never fails, changes or delays a page.
 
 use crate::hub::Hub;
 use crate::metrics::{HoldOutcome, Metrics};
-use rusqlite::Connection;
+use promptflow_core::wire::SERVER_DEVICE_ID;
+use rusqlite::{Connection, OptionalExtension};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
@@ -50,6 +56,15 @@ pub const STRICTEST_EDGE_READ_SECS: u32 = 100;
 /// Devices holding a wait at once; beyond, a wait from a NEW device is answered 503 (a device
 /// that already holds one is never refused: its new hold replaces the old).
 pub const MAX_HELD: usize = 32;
+/// The delivery figure's "online": a device whose previous pull lies within this of the pull
+/// that hands it a batch is timing the sync; one back after longer is timing its absence, and
+/// is not counted (§4.3.2).
+pub const DELIVERY_ONLINE_MS: i64 = 60_000;
+/// A pull within this of a wait answered `changed` to its device is a delivery that wake
+/// caused (`delivery.woken_*`).
+pub const DELIVERY_AFTER_WAKE: Duration = Duration::from_secs(10);
+/// The most batches (distinct pushes) one page records.
+pub const DELIVERY_MAX_BATCHES: i64 = 64;
 
 /// The oplog's newest commit as the push handler published it. `at` is tokio's clock, so the
 /// paused-clock scenarios time the wake exactly.
@@ -128,6 +143,72 @@ pub fn wait_check(c: &Connection, since: i64, device: &str) -> rusqlite::Result<
             |r| r.get::<_, bool>(0),
         )?;
     Ok((latest, foreign))
+}
+
+// MARK: - The delivery figure's reads (§4.3.2)
+
+/// When `device` last pulled (`devices.last_pull_at`), read BEFORE its pull records the new
+/// one. No row (a device never seen, or one that only ever pushed), a NULL column (a row a
+/// push or a held push's upsert created) and an error all read `None` — never a failed page:
+/// the first pull of a joining device is where August's failures were.
+pub fn prev_pull_at(c: &Connection, device: &str) -> Option<i64> {
+    match c
+        .query_row(
+            "SELECT last_pull_at FROM devices WHERE device_id = ?1",
+            [device],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .optional()
+    {
+        Ok(at) => at.flatten(),
+        Err(e) => {
+            tracing::debug!("the delivery figure skips a pull: its previous pull reads as {e}");
+            None
+        }
+    }
+}
+
+/// Whether a device whose previous pull was at `prev` is online at `now` (both the hub's
+/// clock, ms): within `DELIVERY_ONLINE_MS` either way.
+pub fn online(prev: i64, now: i64) -> bool {
+    now.abs_diff(prev) <= DELIVERY_ONLINE_MS as u64
+}
+
+/// The batches a page handed `device`: the distinct `server_ts` — one push stamps all its
+/// rows with one instant — of the rows in the page's range (`since`, `through`], filed under
+/// neither the caller nor `"server"`, and COMMITTED AFTER the device's previous pull (`after`),
+/// so the rows a backlog's later page hands over (page 1 was its previous pull, milliseconds
+/// ago) are never counted. At most `DELIVERY_MAX_BATCHES`.
+pub fn delivered(
+    c: &Connection,
+    since: i64,
+    through: i64,
+    device: &str,
+    after: i64,
+) -> rusqlite::Result<Vec<i64>> {
+    let mut st = c.prepare_cached(
+        "SELECT DISTINCT server_ts FROM oplog
+          WHERE seq > ?1 AND seq <= ?2 AND device_id NOT IN (?3, ?4) AND server_ts >= ?5
+          LIMIT ?6",
+    )?;
+    let rows = st.query_map(
+        rusqlite::params![since, through, device, SERVER_DEVICE_ID, after, DELIVERY_MAX_BATCHES],
+        |r| r.get::<_, i64>(0),
+    )?;
+    rows.collect()
+}
+
+/// Record the batches one pull delivered, `now` being the pull's instant: each one's age into
+/// `delivery`, and into `delivery.woken` too when a wait was answered `changed` to `device`
+/// within `DELIVERY_AFTER_WAKE`.
+pub fn observe_delivery(metrics: &Metrics, device: &str, batches: &[i64], now: i64) {
+    if batches.is_empty() {
+        return;
+    }
+    let after_wake = metrics.live.woken_within(device, DELIVERY_AFTER_WAKE);
+    for ts in batches {
+        metrics.delivery.observe(now.saturating_sub(*ts), after_wake);
+    }
 }
 
 // MARK: - The guard
@@ -468,6 +549,43 @@ mod tests {
             let c = live.metrics.live.counts();
             assert_eq!((c.held_now, c.abandoned), (0, MAX_HELD as u64), "dropped unanswered = abandoned");
             assert!(live.metrics.live.holding.lock().unwrap().is_empty());
+        }
+    }
+
+    /// The previous pull reads `None` — never an error that fails the page — for no row, a
+    /// NULL column, a value that is not an integer, and a database without the table.
+    #[test]
+    fn a_previous_pull_that_is_not_there_reads_none() {
+        let hub = Hub::open_memory().unwrap();
+        hub.with_conn(|c| {
+            c.execute_batch(
+                "INSERT INTO devices (device_id, last_pull_at) VALUES ('pulled', 1763251200000);
+                 INSERT INTO devices (device_id, last_push_at) VALUES ('pushed-only', 1763251200000);
+                 INSERT INTO devices (device_id, last_pull_at) VALUES ('garbage', 'abc');",
+            )
+            .unwrap();
+            assert_eq!(prev_pull_at(c, "pulled"), Some(1_763_251_200_000));
+            assert_eq!(prev_pull_at(c, "pushed-only"), None);
+            assert_eq!(prev_pull_at(c, "garbage"), None);
+            assert_eq!(prev_pull_at(c, "never-seen"), None);
+            c.execute_batch("ALTER TABLE devices RENAME TO devices_away;").unwrap();
+            assert_eq!(prev_pull_at(c, "pulled"), None);
+        });
+    }
+
+    #[test]
+    fn online_is_within_a_minute_either_way() {
+        let now = 1_763_251_200_000;
+        for (prev, on) in [
+            (now, true),
+            (now - 60_000, true),
+            (now - 60_001, false),
+            (now + 60_000, true),
+            (now + 60_001, false),
+            (i64::MIN, false),
+            (i64::MAX, false),
+        ] {
+            assert_eq!(online(prev, now), on, "{prev}");
         }
     }
 

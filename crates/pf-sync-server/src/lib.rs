@@ -15,6 +15,7 @@ pub mod config;
 pub mod hub;
 pub mod live;
 pub mod metrics;
+pub mod process;
 pub mod status;
 
 use std::sync::atomic::AtomicBool;

@@ -1,6 +1,14 @@
 //! The status surface: a second, tokenless, read-only listener (`GET /health`, `GET
 //! /stats`) for FLEET's Server → Status row — contract v1 in the mobile plan, served
-//! EXACTLY (`the_status_routes_serve_exactly_contract_v1` pins every key).
+//! EXACTLY (`w20_the_status_routes_serve_exactly_contract_v1` pins every key).
+//!
+//! Phase 14 (live updates) adds keys under contract v1's own rule — keys are only ever added,
+//! `stats_version` stays 1 — as the plan's amendment of 2026-11-30 lists them: `live` (the
+//! held waits and their outcomes), `delivery` (how long after a push committed an online
+//! device's pull handed it over), `process` (the hub's own CPU and memory) and, on each
+//! device, `waiting` and `req_pulls` / `req_pushes` / `req_waits`. FLEET draws none of them
+//! (D12). No new key ends in `_at` or is named `since`: FLEET's intake reads those as times.
+//! The 503 body gains nothing.
 //!
 //! Counts and timings only, never outline text. Two things make that structural rather
 //! than a promise:
@@ -21,7 +29,8 @@
 //! Every query takes a plain `&rusqlite::Connection`, so the scenario tests run them on
 //! the in-process hub too (`Hub::with_conn`).
 
-use crate::metrics::Metrics;
+use crate::metrics::{HistRead, Metrics};
+use crate::process::Usage;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::Next;
@@ -422,6 +431,59 @@ async fn health(State(s): State<StatusState>) -> Response {
     Json(health_of(read, &s.metrics)).into_response()
 }
 
+/// One device on `/stats`: what the database holds (`DeviceStats`, contract v1's keys), and
+/// what this process counted since it started (Phase 14) — whether it holds a live wait now,
+/// and its requests by kind. A device the process has not heard from reads `false` and 0s.
+#[derive(Debug, Serialize)]
+pub struct DeviceEntry {
+    #[serde(flatten)]
+    pub stored: DeviceStats,
+    pub waiting: bool,
+    pub req_pulls: u64,
+    pub req_pushes: u64,
+    pub req_waits: u64,
+}
+
+/// `/stats`'s `live` (Phase 14): the `/v1/wait` holds since the process started — how many
+/// are held now and at most, how each one ended, and the hub's own share of a wake (a push's
+/// commit → the woken hold's answer). Buckets are `[ceiling_ms, count]`, non-zero only,
+/// cumulative since `requests.since`.
+#[derive(Debug, Serialize)]
+pub struct LiveBlock {
+    /// The longest hold this hub grants (`liveWait`).
+    pub wait_max_s: u32,
+    pub held_now: u64,
+    pub held_peak: u64,
+    pub waits: u64,
+    pub woken: u64,
+    pub immediate: u64,
+    pub timed_out: u64,
+    pub superseded: u64,
+    pub abandoned: u64,
+    pub refused: u64,
+    pub closed: u64,
+    pub wake_median_ms: u64,
+    pub wake_p99_ms: u64,
+    pub wake_buckets: Vec<[u64; 2]>,
+}
+
+/// `/stats`'s `delivery` (Phase 14, design-p14 §4.3.2): ms from the hub's commit of a push to
+/// the pull that handed it to a device whose previous pull was within the last 60 s and before
+/// that commit — every batch, and those a pull made within 10 s of a wake delivered
+/// (`woken_*`). `clamped` counts the observations a clock step made negative, recorded as 0.
+#[derive(Debug, Serialize)]
+pub struct DeliveryBlock {
+    pub batches: u64,
+    pub median_ms: u64,
+    pub p99_ms: u64,
+    pub buckets: Vec<[u64; 2]>,
+    pub woken_batches: u64,
+    pub woken_median_ms: u64,
+    pub woken_p99_ms: u64,
+    pub woken_buckets: Vec<[u64; 2]>,
+    pub clamped: u64,
+}
+
 /// `/stats`'s `requests`.
 #[derive(Debug, Serialize)]
 pub struct Requests {
@@ -449,9 +511,12 @@ pub struct Stats {
     pub last_sync_at: Option<String>,
     pub totals: Totals,
     pub days: Vec<Day>,
-    pub devices: Vec<DeviceStats>,
+    pub devices: Vec<DeviceEntry>,
     pub requests: Requests,
     pub integrity: Integrity,
+    pub live: LiveBlock,
+    pub delivery: DeliveryBlock,
+    pub process: Usage,
 }
 
 /// Everything `/stats` reads from the database, from ONE read transaction.
@@ -462,13 +527,37 @@ pub fn read_stats(
     Ok((database(c)?, last_sync_at(c)?, days(c, now)?, devices(c)?, integrity(c)?))
 }
 
+/// `/stats` from what was read, this process's metrics, and its usage (`process::usage`).
 pub fn stats_of(
     read: (DatabaseStats, Option<String>, Vec<Day>, Vec<DeviceStats>, Integrity),
     now: i64,
     metrics: &Metrics,
+    process: Usage,
 ) -> Stats {
     let (database, last_sync_at, days, devices, integrity) = read;
     let c = metrics.counts();
+    // ONE reading of the live figures, so `requests.live_connections` and `live.held_now`
+    // agree on one body.
+    let l = metrics.live.counts();
+    let wake = metrics.live.wake.read();
+    let delivery = metrics.delivery.read();
+    let holding = metrics.live.holding_devices();
+    let per_device = metrics.device_requests();
+    let devices = devices
+        .into_iter()
+        .map(|stored| {
+            let r = per_device.get(&stored.id).copied().unwrap_or_default();
+            DeviceEntry {
+                waiting: holding.contains(&stored.id),
+                req_pulls: r.pulls,
+                req_pushes: r.pushes,
+                req_waits: r.waits,
+                stored,
+            }
+        })
+        .collect();
+    let HistRead { count: batches, median_ms, p99_ms, buckets } = delivery.all;
+    let woken = delivery.woken;
     Stats {
         service: "promptflow-sync",
         stats_version: 1,
@@ -487,9 +576,37 @@ pub fn stats_of(
             p99_ms: c.p99_ms,
             errors_5xx: c.errors_5xx,
             auth_refused: c.auth_refused,
-            live_connections: metrics.live.counts().held_now,
+            live_connections: l.held_now,
         },
         integrity,
+        live: LiveBlock {
+            wait_max_s: crate::live::WAIT_MAX_SECS,
+            held_now: l.held_now,
+            held_peak: l.held_peak,
+            waits: l.waits,
+            woken: l.woken,
+            immediate: l.immediate,
+            timed_out: l.timed_out,
+            superseded: l.superseded,
+            abandoned: l.abandoned,
+            refused: l.refused,
+            closed: l.closed,
+            wake_median_ms: wake.median_ms,
+            wake_p99_ms: wake.p99_ms,
+            wake_buckets: wake.buckets,
+        },
+        delivery: DeliveryBlock {
+            batches,
+            median_ms,
+            p99_ms,
+            buckets,
+            woken_batches: woken.count,
+            woken_median_ms: woken.median_ms,
+            woken_p99_ms: woken.p99_ms,
+            woken_buckets: woken.buckets,
+            clamped: delivery.clamped,
+        },
+        process,
     }
 }
 
@@ -510,7 +627,9 @@ pub struct DatabaseUnread {
 /// `/stats` when the database could not be read, answered with 503: the envelope, a
 /// `database` that is ALWAYS an object (FLEET's intake: never null, never absent) holding
 /// only what is still known, and the fixed `error` phrase. No other figure: a `days` or
-/// `last_sync_at` would read as "nothing happened", which is not what is known.
+/// `last_sync_at` would read as "nothing happened", which is not what is known — and none
+/// of Phase 14's blocks either (`live`, `delivery`, `process`): this body is exactly
+/// contract v1's five keys.
 #[derive(Debug, Serialize)]
 pub struct StatsUnavailable {
     pub service: &'static str,
@@ -556,7 +675,7 @@ async fn file_bytes(path: PathBuf) -> Option<i64> {
 async fn stats(State(s): State<StatusState>) -> Response {
     let now = now_ms();
     match read_db(s.db_path.clone(), move |c| read_stats(c, now)).await {
-        Some(read) => Json(stats_of(read, now, &s.metrics)).into_response(),
+        Some(read) => Json(stats_of(read, now, &s.metrics, crate::process::usage())).into_response(),
         // Unknown, not zero: FLEET draws `—` rather than a chart of nothing.
         None => (
             StatusCode::SERVICE_UNAVAILABLE,

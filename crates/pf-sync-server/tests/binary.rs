@@ -509,3 +509,275 @@ fn a_new_wait_on_a_keep_alive_connection_after_sigint_exits_within_two_seconds()
     let answer = read_all(&mut s, Duration::from_secs(1));
     eprintln!("the late wait's connection read: {:?}", answer.lines().next());
 }
+
+// MARK: - Phase 14: `scripts/sync-status.sh` against a real hub (step 14.3, design-p14 §4.3.4)
+//
+// The script runs as Ryan runs it, but only ever at LOCAL hubs: `--stats` at this hub's
+// status port, and the tunnel half (`--probe-wait`, the identity line) with PF_SYNC_URL at
+// this hub's sync port and PF_SYNC_BEARER — so the production branch, and with it the
+// Keychain, is never reached; a `security` stub first on PATH fails the run if it were.
+
+/// The script, run with `args` and `env` and a PATH whose `security` refuses to run.
+fn sync_status(args: &[&str], env: &[(&str, String)]) -> (i32, String) {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let stubs = temp_dir("status-stubs");
+    let stub = stubs.0.join("security");
+    std::fs::write(&stub, "#!/bin/bash\necho 'sync-status test: security must never run' >&2\nexit 99\n").unwrap();
+    std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut cmd = Command::new("/bin/bash");
+    cmd.arg(repo.join("scripts/sync-status.sh"))
+        .args(args)
+        .env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", stubs.0.display()))
+        .env("TZ", "UTC");
+    for k in ["PF_SYNC_URL", "PF_SYNC_STATUS_URL", "PF_SYNC_BEARER", "PF_SYNC_CLIENT_ID", "PF_SYNC_CLIENT_SECRET", "PF_PROBE_WAIT_SECS"] {
+        cmd.env_remove(k);
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    eprintln!("--- sync-status.sh {args:?} (exit {:?})\n{text}", out.status.code());
+    assert!(!text.contains("security must never run"), "the Keychain was reached for: {text}");
+    (out.status.code().unwrap_or(-1), text)
+}
+
+/// The line of `text` that starts with `label`.
+fn line_of<'a>(text: &'a str, label: &str) -> &'a str {
+    text.lines().find(|l| l.trim_start().starts_with(label)).unwrap_or_else(|| panic!("no `{label}` line in:\n{text}"))
+}
+
+/// A push of one new node from `device`, through the sync port.
+fn push_one(port: u16, device: &str, text: &str) {
+    let now = promptflow_core::model::now_ms();
+    let node = promptflow_core::wire::WireNode {
+        id: uuid::Uuid::new_v4(),
+        parent: None,
+        position: 0,
+        text: text.into(),
+        note: String::new(),
+        kind: promptflow_core::model::NodeKind::BulletPoint,
+        is_completed: false,
+        is_highlighted: false,
+        stage: Default::default(),
+        prefers_executing: false,
+        focus_position: None,
+        bold_ranges: vec![],
+        italic_ranges: vec![],
+        underline_ranges: vec![],
+        created_at: now,
+        updated_at: now,
+        structure_updated_at: now,
+        completed_at: None,
+    };
+    let body = serde_json::to_string(&promptflow_core::wire::PushRequest {
+        protocol_version: promptflow_core::wire::PROTOCOL_VERSION,
+        device_id: device.into(),
+        ops: vec![promptflow_core::wire::WireOp::upsert(node)],
+        template_ops: vec![],
+    })
+    .unwrap();
+    let r = agent()
+        .post(&format!("http://127.0.0.1:{port}/v1/push?label=Mac"))
+        .header("authorization", &format!("Bearer {BEARER}"))
+        .header("content-type", "application/json")
+        .send(body.as_str())
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+}
+
+/// One authenticated GET to the sync port, its status.
+fn sync_get(port: u16, path_and_query: &str) -> u16 {
+    match agent()
+        .get(&format!("http://127.0.0.1:{port}{path_and_query}"))
+        .header("authorization", &format!("Bearer {BEARER}"))
+        .call()
+    {
+        Ok(r) => r.status().as_u16(),
+        Err(ureq::Error::StatusCode(c)) => c,
+        Err(e) => panic!("{path_and_query}: {e}"),
+    }
+}
+
+/// What a canned endpoint does with a request.
+#[derive(Clone)]
+enum Canned {
+    /// Answer at once with this status and JSON body.
+    Answer(u16, String),
+    /// Read the request, then close the connection after this long without a byte.
+    Cut(Duration),
+}
+
+/// A loopback server answering each path (the request target up to `?`) as `routes` says —
+/// 404 for any other — standing in for a hub the tests cannot run: v0.2.0's shapes, an edge
+/// that cuts a held request or answers 524. Its port comes from `free_ports`.
+fn canned(routes: Vec<(&'static str, Canned)>) -> u16 {
+    let [port] = free_ports(1)[..] else { unreachable!() };
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut s) = conn else { continue };
+            let routes = routes.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(s.try_clone().unwrap());
+                let mut first = String::new();
+                if reader.read_line(&mut first).is_err() {
+                    return;
+                }
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).map_or(true, |n| n == 0) || h == "\r\n" {
+                        break;
+                    }
+                }
+                let target = first.split_whitespace().nth(1).unwrap_or("");
+                let path = target.split('?').next().unwrap_or("");
+                let action = routes.iter().find(|(p, _)| *p == path).map(|(_, a)| a.clone());
+                let (status, body) = match action {
+                    Some(Canned::Cut(after)) => {
+                        std::thread::sleep(after);
+                        return;
+                    }
+                    Some(Canned::Answer(status, body)) => (status, body),
+                    None => (404, String::new()),
+                };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    port
+}
+
+/// The status surface's three Phase 14 lines and the devices' two columns, from a real hub:
+/// the live line with a wait held (and the device that holds it `yes` with its requests), the
+/// delivery line, the process line. Then the same script against a v0.2.0 body — this hub's
+/// own, less every Phase 14 key — says each block is not on that hub and fills the columns
+/// with `-`, and still exits 0.
+#[test]
+fn sync_status_prints_the_live_delivery_and_process_lines() {
+    let (hub, status) = live_hub("statusscript");
+    let port = hub.sync_port;
+    assert_eq!(sync_get(port, "/v1/changes?since=0&device=ipad&label=iPad"), 200);
+    push_one(port, "mac", "one");
+    assert_eq!(sync_get(port, "/v1/changes?since=0&device=ipad&label=iPad"), 200, "the iPad's delivery");
+    // Held from the log's end (the Mac's row would answer a wait from 0 at once).
+    let mut held = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(held, "GET /v1/wait?since=1&device=ipad&wait=50 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {BEARER}\r\n\r\n").unwrap();
+    assert!(until(Duration::from_secs(5), || live_connections(status) == 1), "the wait was never held");
+    let url = format!("http://127.0.0.1:{status}");
+
+    let (code, out) = sync_status(&["--stats", &url], &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(line_of(&out, "requests").ends_with(", 1 live"), "{out}");
+    let live = line_of(&out, "live ");
+    assert!(live.starts_with("live           1 waits: 0 woken, 0 at once, 0 quiet, 0 superseded, 0 gone, 0 refused · held 1 now, 1 peak"), "{live}");
+    assert!(live.ends_with("· wake median -, p99 - · holds up to 50 s"), "{live}");
+    let delivery = line_of(&out, "delivery");
+    assert!(delivery.starts_with("delivery       1 batches to online devices: median "), "{delivery}");
+    assert!(delivery.ends_with("· after a wake: 0, median -, p99 -"), "{delivery}");
+    let process = line_of(&out, "process");
+    assert!(process.starts_with("process        cpu ") && process.contains(" s user + ") && process.contains(" system since start · resident "), "{process}");
+    assert!(process.ends_with(" open files") && process.contains(" MB (peak ") && process.contains("footprint "), "{process}");
+    assert!(!process.contains(" - "), "every process figure is served on this Mac: {process}");
+    let header = line_of(&out, "LABEL");
+    assert!(header.split_whitespace().collect::<Vec<_>>().ends_with(&["HELD", "WAIT", "REQ"]), "{header}");
+    let ipad = line_of(&out, "iPad");
+    assert!(ipad.split_whitespace().collect::<Vec<_>>().ends_with(&["yes", "2/0/1"]), "{ipad}");
+    let mac = line_of(&out, "Mac");
+    assert!(mac.split_whitespace().collect::<Vec<_>>().ends_with(&["-", "0/1/0"]), "{mac}");
+
+    // The same hub as v0.2.0 serves it: no live, delivery or process, no device extras.
+    let health = agent().get(&format!("{url}/health")).call().unwrap().body_mut().read_to_string().unwrap();
+    let mut stats = json_of(&format!("{url}/stats"));
+    for k in ["live", "delivery", "process"] {
+        stats.as_object_mut().unwrap().remove(k).unwrap();
+    }
+    for d in stats["devices"].as_array_mut().unwrap() {
+        for k in ["waiting", "req_pulls", "req_pushes", "req_waits"] {
+            d.as_object_mut().unwrap().remove(k).unwrap();
+        }
+    }
+    let old = canned(vec![("/health", Canned::Answer(200, health)), ("/stats", Canned::Answer(200, stats.to_string()))]);
+    let (code, out) = sync_status(&["--stats", &format!("http://127.0.0.1:{old}")], &[]);
+    assert_eq!(code, 0, "{out}");
+    for label in ["live           ", "delivery       ", "process        "] {
+        let want = format!("{label}not on this hub (live updates need hub 0.3.0)");
+        assert!(out.lines().any(|l| l == want), "no `{want}` in:\n{out}");
+    }
+    for who in ["iPad", "Mac"] {
+        let row = line_of(&out, who);
+        assert!(row.split_whitespace().collect::<Vec<_>>().ends_with(&["-", "-"]), "{row}");
+    }
+}
+
+/// `--probe-wait` (deploy day's step 4b, here at a LOCAL hub with a 2 s hold): a quiet hold
+/// answered at its deadline is `ok` (exit 0); every way it can go wrong is exit 1 with its own
+/// words — a wrong credential (what Access not covering `/v1/wait` looks like), a hub without
+/// the route (v0.2.0's 404), an edge that answers 524, one that cuts the held request, and an
+/// answer `changed:true` (a device pushed meanwhile). A bad PF_PROBE_WAIT_SECS is refused (2)
+/// before anything is contacted; and the tunnel half's identity line names `liveWait`.
+#[test]
+fn probe_wait_passes_a_quiet_hold_and_names_each_failure() {
+    let (hub, _status) = live_hub("probewait");
+    let url = format!("http://127.0.0.1:{}", hub.sync_port);
+    let env = |url: &str, bearer: &str, secs: &str| {
+        vec![
+            ("PF_SYNC_URL", url.to_string()),
+            ("PF_SYNC_BEARER", bearer.to_string()),
+            ("PF_PROBE_WAIT_SECS", secs.to_string()),
+        ]
+    };
+    let started = Instant::now();
+    let (code, out) = sync_status(&["--probe-wait"], &env(&url, BEARER, "2"));
+    assert_eq!(code, 0, "{out}");
+    assert!(started.elapsed() >= Duration::from_secs(2), "the hold was not waited out");
+    assert!(out.contains("wait=2 — expect 200 changed:false after 2.0 ± 0.5 s"), "{out}");
+    assert!(out.contains("probe-wait     200 changed:false after 2.0 s"), "{out}");
+    assert!(out.contains("probe-wait     ok — "), "{out}");
+    assert_eq!(hub.lines_with("pf-probe").len(), 0, "a wait is never logged by its device at info");
+
+    let (code, out) = sync_status(&["--probe-wait"], &env(&url, "not-the-bearer-0123456789abcdef0123456789abcdef", "2"));
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("/v1/health answered 401"), "a wrong credential stops at the health read: {out}");
+
+    let health = r#"{"protocolVersion":1,"latestSeq":7,"liveNodes":1,"tombstones":0,"uptime":5,"perDevice":[]}"#.to_string();
+    let quiet = r#"{"protocolVersion":1,"changed":false,"latestSeq":7}"#.to_string();
+    for (name, wait, words) in [
+        ("an edge refusing the path", Canned::Answer(403, r#"{"error":"forbidden"}"#.into()), "403 — the Access application does not cover /v1/wait"),
+        ("a hub before 0.3.0", Canned::Answer(404, String::new()), "404 — this hub has no /v1/wait"),
+        ("an edge's timeout", Canned::Answer(524, String::new()), "524 — the edge cut the held request"),
+        ("an edge that cuts the hold", Canned::Cut(Duration::from_millis(500)), "cut before its hold ended"),
+        ("a device pushing meanwhile", Canned::Answer(200, r#"{"protocolVersion":1,"changed":true,"latestSeq":8}"#.into()), "a device pushed meanwhile"),
+        ("a quiet answer long before its hold", Canned::Answer(200, quiet.clone()), "answered quiet before its hold ended"),
+    ] {
+        let port = canned(vec![("/v1/health", Canned::Answer(200, health.clone())), ("/v1/wait", wait)]);
+        let (code, out) = sync_status(&["--probe-wait"], &env(&format!("http://127.0.0.1:{port}"), BEARER, "2"));
+        assert_eq!(code, 1, "{name}: {out}");
+        assert!(out.contains(words), "{name}: no `{words}` in:\n{out}");
+        assert!(!out.contains("changed: "), "{name}: an answer with no body reads `changed:-`: {out}");
+        assert!(out.contains("/v1/health names no liveWait"), "{name}: {out}");
+    }
+
+    for bad in ["0", "51", "abc", "2.5", "-3", "050"] {
+        let (code, out) = sync_status(&["--probe-wait"], &env(&url, BEARER, bad));
+        assert_eq!(code, 2, "PF_PROBE_WAIT_SECS={bad:?}: {out}");
+        assert!(out.contains("nothing was read or contacted"), "{out}");
+    }
+    let (code, out) = sync_status(&["--probe-wait", "extra"], &env(&url, BEARER, "2"));
+    assert_eq!(code, 2, "{out}");
+
+    let (code, out) = sync_status(&[], &env(&url, BEARER, "2"));
+    assert_eq!(code, 0, "{out}");
+    assert!(line_of(&out, "identity").ends_with(", liveWait 50"), "{out}");
+    let old = canned(vec![(
+        "/v1/health",
+        Canned::Answer(200, r#"{"protocolVersion":1,"latestSeq":7,"liveNodes":1,"tombstones":0,"uptime":5,"perDevice":[],"fieldSet":5}"#.into()),
+    )]);
+    let (code, out) = sync_status(&[], &env(&format!("http://127.0.0.1:{old}"), BEARER, "2"));
+    assert_eq!(code, 0, "{out}");
+    assert!(line_of(&out, "identity").ends_with(", liveWait none"), "{out}");
+}
