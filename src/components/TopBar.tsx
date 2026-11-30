@@ -3,7 +3,7 @@ import { api } from "../lib/api";
 import { topbarFitScale, undoInTopbar } from "../lib/chromeFit";
 import { OutlineLayout } from "../lib/layout";
 import { caps } from "../lib/platform";
-import { indicatorView, type IndicatorView } from "../lib/syncIndicator";
+import { indicatorView } from "../lib/syncIndicator";
 import { keepCaretOnBarPress, useChromeLeft, useWindowWidth } from "../lib/windowChrome";
 import { usePopoverPhase } from "./popover/PopoverTail";
 import { SyncPopover } from "./SyncPopover";
@@ -46,10 +46,12 @@ function DrillTitle({ id }: { id: string }) {
  * debounce would train the eye to ignore this corner, the wrong reflex for the one state
  * that matters. On mobile (D8.16) it is always there once the phase is known — the only way
  * to Sync Now and to "last synced" — as a quiet cloud, red only for trouble, and a tap opens
- * the sync popover. What it shows (`view`) is decided ONCE, by the TopBar, which also counts the
- * indicator among the strip's buttons only while it renders (Phase 13's fit).
- */
-function SyncIndicator({ scale, view, conflicts }: { scale: number; view: IndicatorView; conflicts: number }) {
+ * the sync popover. It reads the sync status itself, so a status that changes nothing else
+ * re-renders it alone; the TopBar's fit (Phase 13, mobile) reads only whether it shows. */
+function SyncIndicator({ scale }: { scale: number }) {
+  const status = useSync((s) => s.status);
+  const phase = useSync((s) => s.phase);
+  const view = indicatorView(phase, status, caps.syncPopover);
   const anchor = useRef<HTMLButtonElement>(null);
   const pop = usePopoverPhase();
   if (!view.show) return null;
@@ -68,7 +70,7 @@ function SyncIndicator({ scale, view, conflicts }: { scale: number; view: Indica
             else pop.show();
             return;
           }
-          useSettings.getState().openSettings(true, conflicts > 0 ? "sync-conflicts" : undefined);
+          useSettings.getState().openSettings(true, status.conflicts > 0 ? "sync-conflicts" : undefined);
         }}
         title={view.title}
         aria-label={view.label}
@@ -277,14 +279,15 @@ export function TopBar() {
   const fontSize = useWindowState((s) => s.fontSize);
   const s = useWindowState.getState;
   // Phase 13 (D13.2, D13.3): the settled window width and the window controls' inset (both 0 on the
-  // Mac, which subscribes to nothing), whether Undo / Redo render, and the sync indicator's view —
-  // decided once here, so the fit counts exactly what renders.
+  // Mac, which subscribes to nothing), whether Undo / Redo render, and whether the sync indicator
+  // shows — the ONE boolean the fit needs from the sync status, from the same rule SyncIndicator
+  // renders by, so the fit counts exactly what renders; a status that does not flip it re-renders
+  // no TopBar. On the Mac (no fit) it answers false always, so a status re-renders SyncIndicator
+  // alone, as before Phase 13.
   const width = useWindowWidth(caps.topbarFitsWindow);
   const wcLeft = useChromeLeft(caps.topbarFitsWindow);
   const undo = caps.visibleUndo && undoInTopbar(width, caps.undoAtEveryWidth);
-  const syncStatus = useSync((st) => st.status);
-  const syncPhase = useSync((st) => st.phase);
-  const syncView = indicatorView(syncPhase, syncStatus, caps.syncPopover);
+  const syncShows = useSync((st) => caps.topbarFitsWindow && indicatorView(st.phase, st.status, caps.syncPopover).show);
   const n =
     2 + // ‹ ›
     (drill ? 1 : 0) + // ⌂
@@ -292,7 +295,7 @@ export function TopBar() {
     (FOCUS_DOCK_SWITCHER ? 2 : 1) + // the focus button (and the dock switcher)
     1 + // hide-completed
     1 + // Templates
-    (syncView.show ? 1 : 0) + // the sync indicator
+    (syncShows ? 1 : 0) + // the sync indicator
     1; // the gear
   const ts = caps.topbarFitsWindow ? topbarFitScale(topbarScale(fontSize), width, n, Math.max(14, wcLeft)) : topbarScale(fontSize);
   // The desktop's pane is always the sidebar; mobile's docks by the window's width.
@@ -433,7 +436,7 @@ export function TopBar() {
         >
           <TemplatesGlyph size={14 * ts} />
         </button>
-        <SyncIndicator scale={ts} view={syncView} conflicts={syncStatus.conflicts} />
+        <SyncIndicator scale={ts} />
         <button
           className="bar-btn"
           onClick={() => useSettings.getState().openSettings(true)}

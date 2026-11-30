@@ -16623,6 +16623,69 @@ const iphone = await (async () => {
   log.i34 = i34;
   checks.push([`24 I34 (guard, desktop): the desktop page registers no window resize listener beyond C1's count (${LIT_I34}; now ${i34})`, LIT_I34 !== null && i34 <= LIT_I34]);
 
+  // I38 (guard, desktop; the final review): the Mac's render scope on a sync status is what it was
+  // before Phase 13. Five `sync://status` events that change nothing the strip shows (configured, no
+  // failures, no conflicts: the Mac's indicator stays hidden) re-render SyncIndicator — which reads the
+  // status itself — and no TopBar or any glyph inside it: the fit's one boolean (whether the indicator
+  // shows) answers false on the Mac always. Counted from React's own commit hook (the DevTools global
+  // hook, installed before React loads): each component that performed work in an update. SyncIndicator
+  // doing work is the hook's own sanity (a dead hook counts nothing and would pass the rest). The
+  // b9205b9 TopBar subscribed to the whole status and re-rendered with every event.
+  let i38 = null;
+  {
+    const pg = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+    pg.on("pageerror", (e) => errors.push(String(e)));
+    pg.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
+    await pg.addInitScript(() => {
+      const counts = {};
+      let armed = false;
+      window.__QA_RENDER_ARM = () => {
+        armed = true;
+        for (const k of Object.keys(counts)) delete counts[k];
+      };
+      window.__QA_RENDER_COUNTS = () => ({ ...counts });
+      const walk = (f) => {
+        while (f) {
+          const t = f.type;
+          const name = typeof t === "function" ? t.displayName || t.name : null;
+          if (name && (f.flags & 1) === 1 && f.alternate) counts[name] = (counts[name] ?? 0) + 1;
+          if (f.child) walk(f.child);
+          f = f.sibling;
+        }
+      };
+      window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+        supportsFiber: true,
+        renderers: new Map(),
+        inject(r) {
+          this.renderers.set(1, r);
+          return 1;
+        },
+        onCommitFiberRoot(id, root) {
+          if (armed) walk(root.current.child);
+        },
+        onCommitFiberUnmount() {},
+        onPostCommitFiberRoot() {},
+        checkDCE() {},
+      };
+    });
+    await pg.addInitScript(tauriStub, TB_SNAPSHOT);
+    await pg.goto(URL_, { waitUntil: "domcontentloaded" });
+    await pg.waitForSelector(".node-row", { timeout: 15000 });
+    await pg.waitForTimeout(800);
+    await pg.evaluate(() => window.__QA_RENDER_ARM());
+    for (let i = 0; i < 5; i++) {
+      await pg.evaluate((i) => window.__PF_QA_EVENT("sync://status", { configured: true, syncing: i % 2 === 0, lastSyncedAt: null, error: null, failures: 0, pending: i, blockedDeletes: null, holdKills: null, holdThreshold: null, notice: null, attention: null, conflicts: 0, conflictsRev: 0 }), i);
+      await pg.waitForTimeout(150);
+    }
+    i38 = await pg.evaluate(() => ({ counts: window.__QA_RENDER_COUNTS(), indicator: document.querySelectorAll(".sync-indicator").length }));
+    await pg.close();
+  }
+  log.i38 = i38;
+  const i38Top = ["TopBar", "DockGlyph", "TemplatesGlyph", "GearGlyph", "UndoRedo", "DrillTitle"].filter((k) => (i38.counts[k] ?? 0) > 0);
+  checks.push([`24 I38 (guard, desktop): five sync statuses that change nothing the strip shows re-render SyncIndicator (${i38.counts.SyncIndicator ?? 0}×) and no TopBar or glyph in it (${i38Top.length ? i38Top.map((k) => `${k} ${i38.counts[k]}×`).join(", ") : "none"})`, (i38.counts.SyncIndicator ?? 0) >= 5 && i38Top.length === 0 && i38.indicator === 0]);
+
   // ---- 24 · 13.2 (C2): the settle at portrait sizes, and Phase 12's keyboard at the phone's heights.
   qaSection("24 · 13.2 (C2): the settle at portrait sizes, and Phase 12's keyboard at");
   const SE = SE_PAGE ?? { w: 375, h: 647 };
