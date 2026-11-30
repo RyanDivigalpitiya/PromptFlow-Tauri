@@ -8332,9 +8332,10 @@ const noteNow = (pg, id) =>
   }, id);
 const delRun = async (pg, fx) => {
   // del-softwrap's ⌘⌫ stops at the VISUAL line start, so the two pages must lay its row out at the
-  // same editor width. Since gate 4's G4-3 the mobile page reserves a finger pitch for each of a
-  // row's three trailing actions (`--pf-act-w`, against the desktop's slot), so for this fixture
-  // alone the mobile page is widened by the difference, and put back after.
+  // same editor width. Since gate 4's G4-3 a regular-width iPad page (this one: 1024 px) reserves a
+  // finger pitch for each of a row's three trailing actions (`--pf-act-w`, against the desktop's
+  // slot), so for this fixture alone the mobile page is widened by the difference, and put back
+  // after. A compact page publishes no `--pf-act-w` and is never widened.
   const widen =
     fx.id === "del-softwrap"
       ? await pg.evaluate(() => {
@@ -9763,7 +9764,8 @@ const touch = await (async () => {
   // T42 (the desktop half) — every outline control is the same size on the touch page as on the
   // desktop page at the same font (the look unchanged), and none has a ::before on the desktop
   // page or on the folio before a finger. Since gate 4's G4-3 the trailing +, zoom and ⋯ are the
-  // stated exception: on mobile each is a finger pitch (44 px) wide, on the desktop its 14 px slot.
+  // stated exception: in a regular-width iPad window (the touch page's 1024 px) each is a finger
+  // pitch (44 px) wide, on the desktop its 14 px slot (a compact page keeps the slot: G4-3b's review).
   const boxesOf = (pg) =>
     pg.evaluate(() => {
       const one = (sel) => {
@@ -12238,9 +12240,11 @@ const touch = await (async () => {
 
   // ---- gate 4 · G4-3 (b): the trailing actions a finger pitch apart ------------------------------
   // On the iPad the three sat one 14 px slot apart (about 28 px at Ryan's size) and a finger landed
-  // on the neighbour (gate 4, item 10). On mobile each action's slot is now a finger pitch (44 pt)
-  // and a parent's chevron leaves room for its centre to be a pitch from the +'s — on the STATIC
-  // stamp, so the folio's trackpad sees the same layout and nothing moves under a finger; a prompt's
+  // on the neighbour (gate 4, item 10). In a regular-width iPad window (every page here: 1024 px)
+  // each action's slot is now a finger pitch (44 pt) and a parent's chevron leaves room for its
+  // centre to be a pitch from the +'s — on the static stamps (the idiom, and the width class, which
+  // only a resize changes), so the folio's trackpad sees the same layout and nothing moves under a
+  // finger; a prompt's
   // three run along its panel's top edge. Finger mode's cells are re-derived to the new places: the
   // row band, split at the midpoints between centres, and iOS's tap approximation never re-aims a
   // tap there onto a neighbour. The Mac keeps its 14 px slots and the prompt's split column.
@@ -12417,6 +12421,155 @@ const touch = await (async () => {
   checks.push(["touch G4-3b: …under a TALL prompt's run the column is its own tap region (.cluster-rest): a hit there is no button, and iOS's approximation does not re-aim it onto one", g4bTallPts.length >= 3 && g4bTall.rest.b - g4bTall.rest.t > 40 && g4bTallPts.every((p) => p.hit && !/row-action|chevron/.test(p.hit.cls) && p.ios && /cluster-rest/.test(p.ios.el) && !/row-action|chevron/.test(p.ios.cls))]);
   checks.push(["touch G4-3b (desktop): the Mac's cluster is as it was — 14 px slots, a prompt's zoom and ⋯ over its +, no spread class, rest region, room or row numbers", JSON.stringify(g4bDesk.widths) === "[14]" && JSON.stringify(g4bDesk.promptLines) === '[["Zoom in","Node menu"],["Add node"]]' && g4bDesk.spread === 0 && g4bDesk.vars === 0 && g4bDesk.margins === 0]);
   checks.push(["touch G4-3b: a finger's tap 14 px off a control's centre toward its neighbour acts as THAT control — the chevron collapses, + adds, zoom drills (from either side), ⋯ opens the menu", g4bTaps["chevron+14"].did === "chevron" && g4bTaps["add+14"].did === "add" && g4bTaps["zoom-14"].did === "zoom" && g4bTaps["zoom+14"].did === "zoom" && g4bTaps["menu-14"].did === "menu"]);
+
+  // ---- gate 4 · G4-3 (b), the review: the spread only where the window can afford it -------------
+  // The spread's slots are reserved on EVERY row (nothing reflows at a tap), so they cost every row's
+  // text column about 105 px at the default font. On a narrow page that squeezed deep rows to one
+  // letter a line and pushed a focused deep row's zoom and ⋯ past the window's edge (the review: at
+  // 375 px and 14 px of font a depth-6 parent's text was 10 px wide; at 375 and 20 a depth-7 row's ⋯
+  // sat at 408–452). So the spread is on only on the iPad and only in a regular-width window (700 px
+  // and up): a compact iPad window and the iPhone keep the Mac's 14 px slots. A chain of parents to
+  // depth 9 (and a leaf), each with enough text to wrap, at the phone's 375 and 393 and an iPad's
+  // compact 320 and 375, at 14 and 20 px of font: no `.spread`, no row numbers, no chevron room,
+  // every action its Mac slot — so each row's text column is the base build's — and a focused deep
+  // row's ⋯ inside the outline, hit-testing to itself. Then the regular-width iPad pages keep it —
+  // Ryan's 723 px Stage Manager window — and a resize across 700 px switches it both ways.
+  const CHAIN = [];
+  for (let d = 0; d <= 9; d++) CHAIN.push(node(`ch${d}`, d ? `ch${d - 1}` : null, d ? 0 : 1024, `chain row at depth ${d}, with words enough to wrap`, "bulletPoint"));
+  CHAIN.push(node("chleaf", "ch9", 0, "the leaf at depth ten", "bulletPoint"));
+  const CHAIN_SNAPSHOT = { rev: 1, nodes: CHAIN, canUndo: false, canRedo: false };
+  const g4cRead = (pg) =>
+    pg.evaluate(() => {
+      const sc = document.querySelector(".outline-scroll");
+      const scR = sc.getBoundingClientRect();
+      const rows = {};
+      for (const row of document.querySelectorAll(".node-row[data-node-id]")) {
+        const w = (sel) => {
+          const el = row.querySelector(sel);
+          return el ? +el.getBoundingClientRect().width.toFixed(2) : null;
+        };
+        const acts = row.querySelector(".row-actions");
+        const text = row.querySelector(".editor-hug") ?? row.querySelector(".node-text-wrap, .node-text-static");
+        rows[row.dataset.nodeId] = {
+          text: text ? +text.getBoundingClientRect().width.toFixed(2) : null,
+          chevron: w(".chevron"),
+          add: w(".row-action-add"),
+          zoom: w('.row-action[aria-label="Zoom in"]'),
+          menu: w('.row-action[aria-label="Node menu"]'),
+          cluster: w(".trailing-cluster"),
+          margin: acts?.style.marginLeft ?? "",
+          vars: ["--pf-act-w", "--pf-chev-w", "--pf-act-gap"].filter((v) => row.style.getPropertyValue(v)).length,
+        };
+      }
+      return { width: document.documentElement.dataset.width ?? null, idiom: document.documentElement.dataset.idiom ?? null, spread: document.querySelectorAll(".spread, .cluster-rest").length, scroller: { l: scR.left, r: scR.left + sc.clientLeft + sc.clientWidth }, rows };
+    });
+  /** The focused row's ⋯: its centre, whether it lies inside the outline's client box, and what a
+   * hit there is. */
+  const g4cMenu = (pg, id) =>
+    pg.evaluate((id) => {
+      const sc = document.querySelector(".outline-scroll");
+      const scR = sc.getBoundingClientRect();
+      const m = document.querySelector(`.node-row[data-node-id="${id}"] .row-action[aria-label="Node menu"]`);
+      if (!m) return null;
+      const r = m.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      const y = r.top + r.height / 2;
+      const right = scR.left + sc.clientLeft + sc.clientWidth;
+      return { x, right, inside: x > scR.left && x < right, hit: document.elementFromPoint(x, y)?.closest?.("button")?.getAttribute("aria-label") ?? null };
+    }, id);
+  const G4C_PAGES = [
+    { k: "phone-375", idiom: "phone", width: 375 },
+    { k: "phone-393", idiom: "phone", width: 393 },
+    { k: "pad-320", idiom: "pad", width: 320 },
+    { k: "pad-375", idiom: "pad", width: 375 },
+  ];
+  // The focused row whose ⋯ is judged at each page: the deepest the base build keeps inside the
+  // outline at that font (depth 6 at 14 px; at 20 px the base build's own text column reaches its
+  // floor a level or two sooner, so depth 5, and 4 on the 320 px page).
+  const g4cDeep = (k, f) => (f === 14 ? "ch6" : k === "pad-320" ? "ch4" : "ch5");
+  const g4c = {};
+  for (const pc of G4C_PAGES) {
+    const pg = await shellPage(CHAIN_SNAPSHOT, { idiom: pc.idiom, width: pc.width, height: 1366, hasTouch: true, init: TOUCH_INIT });
+    for (const f of [14, 20]) {
+      await wsDo(pg, "s.setFont(arg)", f);
+      await pg.waitForTimeout(250);
+      const rest = await g4cRead(pg);
+      const deep = g4cDeep(pc.k, f);
+      await wsDo(pg, "s.focusNode(arg)", deep);
+      await pg.waitForTimeout(250);
+      const focused = await g4cRead(pg);
+      const menu = await g4cMenu(pg, deep);
+      await unfocus(pg);
+      g4c[`${pc.k}@${f}`] = { f, deep, rest, focused, menu };
+    }
+    await pg.close();
+  }
+  // A regular-width iPad window — Ryan's 723 × 850 Stage Manager window — keeps the spread, and a
+  // resize across 700 px switches it: 1024 (spread), 699 (the Mac's slots), 700 (spread again).
+  const g4cSpreadAt = async (pg) => {
+    await wsDo(pg, "s.focusNode(arg)", "ch1");
+    await pg.waitForTimeout(250);
+    const r = await g4cRead(pg);
+    await unfocus(pg);
+    return r;
+  };
+  const sm = await shellPage(CHAIN_SNAPSHOT, { width: 723, height: 850, hasTouch: true, init: TOUCH_INIT });
+  g4c.stage = await g4cSpreadAt(sm);
+  await sm.close();
+  const rz = await shellPage(CHAIN_SNAPSHOT, { width: 1024, height: 1366, hasTouch: true, init: TOUCH_INIT });
+  g4c.resize = { at1024: await g4cSpreadAt(rz) };
+  await rz.setViewportSize({ width: 699, height: 1366 });
+  await frames2(rz);
+  g4c.resize.at699 = await g4cSpreadAt(rz);
+  await rz.setViewportSize({ width: 700, height: 1366 });
+  await frames2(rz);
+  g4c.resize.at700 = await g4cSpreadAt(rz);
+  await rz.close();
+  log.g4c = g4c;
+  /** Every row at the Mac's geometry: each action and the chevron its 14 px slot at 14 px of font
+   * (20 at 20: `round(1em)`), no room after the chevron, no row numbers, no spread form. */
+  const g4cMac = (r, f) =>
+    r.spread === 0 &&
+    Object.values(r.rows).every((x) => x.vars === 0 && x.margin === "" && ["chevron", "add", "zoom", "menu"].every((k) => x[k] === null || Math.abs(x[k] - f) <= 0.01));
+  /** The spread: the three actions 44 px, a parent's chevron room published, the numbers on the row. */
+  const g4cSpread = (r) => {
+    const x = r.rows.ch1;
+    return !!x && [x.add, x.zoom, x.menu].every((w) => Math.abs(w - 44) <= 0.01) && x.margin !== "" && x.vars === 3;
+  };
+  // A floor, as well: the depths the base build keeps off the 10 px floor stay off it (0, 6 and 8 at
+  // 14 px of font; 0 and 4 at 20, where the base build's own deep rows reach it).
+  const g4cTextOk = (o) => (o.f === 14 ? ["ch0", "ch6", "ch8"] : ["ch0", "ch4"]).every((id) => o.rest.rows[id] && o.rest.rows[id].text > 10.5);
+  const g4cCompact = Object.values(g4c).filter((o) => o.rest);
+  checks.push(["touch G4-3b (review): on the phone (375 and 393 px) and in a compact iPad window (320 and 375 px), at 14 and 20 px of font, every row keeps the Mac's 14 px slots — no .spread, no room after the chevron, no spread numbers on the row — focused or not, so each row's text column is what it was before the spread (and never at the 10 px floor where the base build keeps it off: depth 0, 6 and 8 at 14 px of font, 0 and 4 at 20)", g4cCompact.length === 8 && g4cCompact.every((o) => (o.rest.idiom === "phone" || o.rest.width === "compact") && g4cMac(o.rest, o.f) && g4cMac(o.focused, o.f) && g4cTextOk(o))]);
+  checks.push(["touch G4-3b (review): …and there a focused deep row's ⋯ lies inside the outline and a hit at its centre is Node menu (depth 6 at 14 px of font; 5, or 4 at 320 px, at 20)", g4cCompact.every((o) => o.menu && o.menu.inside && o.menu.hit === "Node menu")]);
+  checks.push(["touch G4-3b (review): a regular-width iPad window keeps the spread — Ryan's 723 × 850 Stage Manager window, its actions 44 px with the chevron's room", g4c.stage.width === "regular" && g4cSpread(g4c.stage)]);
+  checks.push(["touch G4-3b (review): …and a resize across 700 px switches it both ways — 1024 spread, 699 the Mac's slots, 700 spread again", g4c.resize.at1024.width === "regular" && g4cSpread(g4c.resize.at1024) && g4c.resize.at699.width === "compact" && g4cMac(g4c.resize.at699, 14) && g4c.resize.at700.width === "regular" && g4cSpread(g4c.resize.at700)]);
+
+  // ---- gate 4 · G4-3 (a) on the phone: the keep-caret half is mobile-wide ------------------------
+  // The phone keeps the Mac's slots (above) but not the Mac's mousedown: + and zoom keep the caret
+  // there too, so a finger's tap on the focused row's + still adds a row with the caret in it and
+  // its zoom still drills (`caps.rowActionsKeepCaret`).
+  const gph = await shellPage(SNAPSHOT, { idiom: "phone", width: 393, height: 852, hasTouch: true, init: TOUCH_INIT });
+  await gph.evaluate((n) => {
+    window.__PF_QA_ASYNC_IPC = true;
+    window.__PF_QA_ANSWER = (cmd, args) => {
+      if (cmd !== "insert_new_node_relative" || args.node !== "n1") return undefined;
+      window.__PF_QA_DELTA([{ type: "upsert", node: n }]);
+      return { newNode: n.id, expand: [], moved: false };
+    };
+  }, { ...G4A_NEW, id: "g4newph" });
+  await g4aRecord(gph);
+  const g4phWidths = await gph.evaluate(() => {
+    const w = (sel) => [...document.querySelectorAll(sel)].map((el) => +el.getBoundingClientRect().width.toFixed(2));
+    return [...new Set([...w(".row-action-add"), ...w('.row-action[aria-label="Zoom in"]'), ...w('.row-action[aria-label="Node menu"]')])];
+  });
+  const g4phAdd = await g4aTap(gph, "n1", ".row-action-add");
+  await wsDo(gph, "s.clearFocus()");
+  await gph.waitForTimeout(200);
+  const g4phZoom = await g4aTap(gph, "n1", '.row-action[aria-label="Zoom in"]');
+  await gph.close();
+  log.g4ph = { g4phWidths, g4phAdd, g4phZoom };
+  checks.push(["touch G4-3a (phone): on the iPhone the actions keep their 14 px slots, and a finger's tap on the FOCUSED row's + while it is edited still adds — its mousedown prevented, the click on Add node with the editor live, one insert for that row, the new row holding the caret — and its zoom still drills", JSON.stringify(g4phWidths) === "[14]" && g4phAdd.before.id === "n1" && g4aEv(g4phAdd, "mousedown").on === "Add node" && g4aEv(g4phAdd, "mousedown").prevented === true && g4aEv(g4phAdd, "click").on === "Add node" && g4aEv(g4phAdd, "click").editing === "n1" && g4phAdd.done.filter((c) => c.cmd === "insert_new_node_relative" && c.node === "n1").length === 1 && g4phAdd.caret.id === "g4newph" && g4phAdd.bare === 0 && g4aEv(g4phZoom, "mousedown").prevented === true && g4aEv(g4phZoom, "click").on === "Zoom in" && g4phZoom.ws.drill === "n1"]);
 
   log.guards = { t6: { t6Fp, t6D, t6DFocused }, t23, t76, td1: { flags: td1.hold.flags, menus: td1.menus }, td2: td2.hold.flags, td3: { td3Before, td3After }, t13D, t14D, t43: { t43Fp, t43Xp }, t44: { t44Fp, t44Xp }, t45: { t45Fp, t45Xp } };
 

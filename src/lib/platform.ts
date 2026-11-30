@@ -142,11 +142,16 @@ export const caps: Readonly<{
    * hid them under the finger before its mouseup — and + moves the caret into the new row with
    * the soft keyboard still up. The Mac's mousedown defocuses, as it always has. */
   rowActionsKeepCaret: boolean;
-  /** The trailing actions — +, zoom and ⋯, and a parent's chevron before them — sit a finger
-   * pitch apart centre to centre (44 pt, `OutlineLayout.fingerPitch`), each in a slot of its own,
-   * and a prompt's three run along its panel's top edge (gate 4's G4-3). On the STATIC stamp, so
-   * nothing moves under a finger's tap; finger mode's hit cells follow them. The Mac keeps its
-   * 14 px slots and the prompt's split column. */
+  /** The trailing actions MAY sit a finger pitch apart (gate 4's G4-3): on the iPad
+   * (`data-idiom="pad"`) — and then only in a regular-width window, which `useSpacedRowActions`
+   * answers. When they do, +, zoom and ⋯, and a parent's chevron before them, sit 44 pt apart
+   * centre to centre (`OutlineLayout.fingerPitch`), each in a slot of its own, and a prompt's three
+   * run along its panel's top edge. The slots are reserved on EVERY row, focused or not, so nothing
+   * reflows at a tap; that costs every row's text column about 105 px at the default font, which a
+   * compact window cannot afford (the review of G4-3: deep rows squeezed to a letter a line, ⋯ past
+   * the window's edge). So a compact iPad window (a narrow Stage Manager window, a third of a Split
+   * View, Slide Over) and the iPhone keep Phase 11's 14 px slots, as the Mac does — the iPhone's
+   * pitch is an open question for Ryan. Finger mode's hit cells follow whichever layout is drawn. */
   spacedRowActions: boolean;
   /** The soft keyboard's OWN hide key ends the edit, as the toolbar's Dismiss does (gate 4's G4-1,
    * `state/keyboard.ts`): iPadOS leaves the field focused after it, so the page blurs it — the
@@ -196,7 +201,7 @@ export const caps: Readonly<{
   touchSelection: mobile,
   carrySelection: mobile,
   rowActionsKeepCaret: mobile,
-  spacedRowActions: mobile,
+  spacedRowActions: mobile && idiom === "pad",
   hideKeyEndsEdit: mobile,
   caretFollowSettles: mobile,
 });
@@ -277,6 +282,26 @@ export function onWidthClassChange(cb: (w: WidthClass) => void): () => void {
 /** The width class as React state. */
 export function useWidthClass(): WidthClass {
   return useSyncExternalStore(onWidthClassChange, widthClass);
+}
+
+/** Pure: whether the trailing actions sit a finger pitch apart (gate 4's G4-3 and its review) —
+ * only where the platform may spread them (`caps.spacedRowActions`: the iPad) AND the window is
+ * regular-width (`REGULAR_MIN_WIDTH` and up, the width the focus pane docks as a sidebar from). */
+export function spreadFor(capable: boolean, w: WidthClass): boolean {
+  return capable && w === "regular";
+}
+
+const noWidthSub = () => () => {};
+const spreadNow = () => spreadFor(true, widthClass());
+const spreadNever = () => false;
+
+/** `spreadFor` as React state, for the outline's rows. It follows the width class, which changes
+ * only when the window is resized, never at a tap, so Phase 11's rule that nothing moves under a
+ * finger's tap holds. Where the platform never spreads (the desktop, the iPhone) it subscribes to
+ * nothing: the desktop's media query stays unwatched. */
+export function useSpacedRowActions(): boolean {
+  const capable = caps.spacedRowActions;
+  return useSyncExternalStore(capable ? onWidthClassChange : noWidthSub, capable ? spreadNow : spreadNever);
 }
 
 /** A press's pointer kind: "touch" and "pen" as named, anything else (a mouse, the iPad's

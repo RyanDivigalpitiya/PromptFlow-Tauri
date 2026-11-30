@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { OutlineLayout } from "./layout";
 
-/** Gate 4's G4-3 (b): on mobile the trailing actions sit a finger pitch apart (`caps.spacedRowActions`). */
+/** Gate 4's G4-3 (b): in a regular-width iPad window the trailing actions sit a finger pitch apart (`useSpacedRowActions`). */
 describe("the spread trailing cluster's slots", () => {
   const fonts: number[] = [];
   for (let f = OutlineLayout.minFontSize; f <= OutlineLayout.maxFontSize; f += 0.5) fonts.push(f);

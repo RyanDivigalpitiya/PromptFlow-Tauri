@@ -81,10 +81,10 @@ export const OutlineLayout = {
   /** Apple's minimum touch target (the HIG's 44 pt; in the web view a CSS px is a point). */
   fingerPitch: 44,
 
-  /** On mobile (`caps.spacedRowActions`, gate 4's G4-3) the slot of each trailing action — +,
-   * zoom and ⋯ — so neighbouring centres are a finger pitch apart: the pitch, or the Mac's slot
-   * where that is wider (it never is: the slot reaches 40 px only at the largest font). The Mac
-   * keeps `disclosureWidth`. */
+  /** Spread (a regular-width iPad window, `useSpacedRowActions`, gate 4's G4-3) the slot of each
+   * trailing action — +, zoom and ⋯ — so neighbouring centres are a finger pitch apart: the pitch,
+   * or the Mac's slot where that is wider (it never is: the slot reaches 40 px only at the largest
+   * font). The Mac, the iPhone and a compact iPad window keep `disclosureWidth`. */
   spacedActionWidth(fontSize: number): number {
     return Math.max(
       OutlineLayout.fingerPitch,

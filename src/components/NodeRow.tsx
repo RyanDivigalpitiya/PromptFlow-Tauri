@@ -6,7 +6,7 @@ import {
   type CSSProperties,
 } from "react";
 import { OutlineLayout } from "../lib/layout";
-import { caps } from "../lib/platform";
+import { caps, useSpacedRowActions } from "../lib/platform";
 import { tapRegionRef, tapRegionWith } from "../lib/touchPress";
 import { addRelative, dbg, drillInto, toggleCollapse } from "../state/controller";
 import { glyphMouseDown, glyphPointerDown } from "../state/dragGesture";
@@ -33,8 +33,8 @@ import { NoteEditor, RowEditor } from "./RowEditor";
  *   • "inline" — one horizontal run after the text (bullets, checkboxes, dividers).
  *   • "prompt" — split down the panel's trailing edge, chevron + zoom + ⋯ flush with
  *     its TOP edge and the "+" flush with its BOTTOM (the panel is many lines tall,
- *     so one centred run had nothing to hug). On mobile (`caps.spacedRowActions`, gate
- *     4's G4-3) one run along the TOP edge instead, every slot a finger pitch apart. */
+ *     so one centred run had nothing to hug). Spread (`spread`: a regular-width iPad window,
+ *     gate 4's G4-3) one run along the TOP edge instead, every slot a finger pitch apart. */
 function TrailingCluster(p: {
   nodeId: string;
   hasChildren: boolean;
@@ -43,14 +43,16 @@ function TrailingCluster(p: {
   isDrillRoot: boolean;
   fontSize: number;
   layout?: "inline" | "prompt";
+  /** The trailing actions a finger pitch apart (`useSpacedRowActions`, NodeRow's answer). */
+  spread: boolean;
 }) {
   const slot = OutlineLayout.disclosureWidth(p.fontSize);
   const icon = Math.round(10 * OutlineLayout.scale(p.fontSize));
-  // Gate 4's G4-3 (b): on mobile each action's slot is a finger pitch (44 pt) and a parent's
-  // chevron leaves the room that puts its centre a pitch from the +'s, so a finger lands on the
-  // control it aims at (`spacedRowActions`; NodeRow publishes the same numbers to CSS for the
-  // finger cells). The Mac keeps its 14 px slots.
-  const spread = caps.spacedRowActions;
+  // Gate 4's G4-3 (b): in a regular-width iPad window each action's slot is a finger pitch (44 pt)
+  // and a parent's chevron leaves the room that puts its centre a pitch from the +'s, so a finger
+  // lands on the control it aims at (`useSpacedRowActions`; NodeRow publishes the same numbers to
+  // CSS for the finger cells). The Mac, the iPhone and a compact iPad window keep the 14 px slots.
+  const spread = p.spread;
   const actionW = spread ? OutlineLayout.spacedActionWidth(p.fontSize) : slot;
   const actionsStyle =
     spread && p.hasChildren
@@ -325,6 +327,9 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
   // Above the early return — these hold hooks. A live ⌘1/⌘2/⌘3 kind change: the glyph
   // renders as two cross-animating layers, and (into a prompt) the panel's bar fades up.
   const morph = useKindMorph(rec?.kind);
+  // Gate 4's G4-3 (b): the trailing actions a finger pitch apart — a regular-width iPad window only
+  // (it changes at a resize, never at a tap).
+  const spread = useSpacedRowActions();
   const promptBarRef = useRef<HTMLSpanElement>(null);
   const lastPromptBarH = useRef(0);
   const rowRef = useRef<HTMLDivElement>(null);
@@ -418,6 +423,7 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
       isDrillRoot={p.isDrillRoot}
       fontSize={p.fontSize}
       layout={isPrompt ? "prompt" : "inline"}
+      spread={spread}
     />
   );
 
@@ -506,10 +512,11 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
         ...(p.glideX !== null
           ? ({ "--pf-glide-x": `${p.glideX}px` } as CSSProperties)
           : null),
-        // Gate 4's G4-3 (b), mobile only: the spread cluster's numbers for the finger cells
-        // (styles.css) — each action's slot, the chevron's slot and the room after it (both 0
-        // on a leaf) — the same `OutlineLayout` answers TrailingCluster lays the buttons out by.
-        ...(caps.spacedRowActions
+        // Gate 4's G4-3 (b), a regular-width iPad window only: the spread cluster's numbers for
+        // the finger cells (styles.css) — each action's slot, the chevron's slot and the room
+        // after it (both 0 on a leaf) — the same `OutlineLayout` answers TrailingCluster lays the
+        // buttons out by.
+        ...(spread
           ? ({
               "--pf-act-w": `${OutlineLayout.spacedActionWidth(p.fontSize)}px`,
               "--pf-chev-w": `${p.hasChildren ? OutlineLayout.disclosureWidth(p.fontSize) : 0}px`,
