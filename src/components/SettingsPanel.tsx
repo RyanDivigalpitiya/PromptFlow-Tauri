@@ -7,10 +7,12 @@ import { causeLabel, copyText, preview } from "../lib/conflicts";
 import { count, plural } from "../lib/counts";
 import { exportNotice, importNotice, type ExportOut, type ImportOut } from "../lib/dataNotices";
 import { OutlineLayout, Theme } from "../lib/layout";
-import { caps } from "../lib/platform";
+import { liveLine } from "../lib/liveLine";
+import { caps, platform } from "../lib/platform";
 import { holdText } from "../lib/syncPopover";
 import { PairField } from "./PairField";
 import { SendDeletions } from "./SendDeletions";
+import { Toggle } from "./toggles/Toggle";
 import { setHideCompleted } from "../state/controller";
 import { mirror } from "../state/mirror";
 import { useSettings } from "../state/settings";
@@ -170,6 +172,7 @@ function SyncSection() {
     joinPreview,
     syncNow,
     copyPairingCode,
+    setLive,
   } = useSync();
   const [url, setUrl] = useState<string | null>(null);
   const [clientId, setClientId] = useState<string | null>(null);
@@ -189,6 +192,9 @@ function SyncSection() {
   /** Mobile: the "Paste a fresh pairing code" disclosure, and what the last paste did. */
   const [repair, setRepair] = useState(false);
   const [refreshed, setRefreshed] = useState(false);
+  /** Live updates' own `sync_set_live` is in flight: the switch holds still until it answers,
+   * so a second click cannot race the first. */
+  const [liveBusy, setLiveBusy] = useState(false);
 
   // On opening, and after any configuration change anywhere: re-read, and drop the
   // unsaved server fields held for the old configuration (or every later save would send
@@ -275,6 +281,19 @@ function SyncSection() {
     }
   };
 
+  /** Live updates on or off (Phase 14): the switch shows what the store answers, never a guess. */
+  const flipLive = async (on: boolean) => {
+    setLiveBusy(true);
+    setActionError(null);
+    try {
+      await setLive(on);
+    } catch (e) {
+      setActionError(String(e));
+    } finally {
+      setLiveBusy(false);
+    }
+  };
+
   /** The Mac hands a pairing code to the pasteboard, from Rust; the window learns only that
    * it went, and when it will be cleared. */
   const copyCode = async () => {
@@ -294,6 +313,7 @@ function SyncSection() {
   // Mobile (Phase 8.2): no credential fields at all. The server and its secrets arrive in a
   // pairing code; the panel shows the saved server read-only.
   const mobile = config.canPair;
+  const liveText = liveLine(config, status, platform);
 
   return (
     <>
@@ -453,6 +473,25 @@ function SyncSection() {
                 onChange={(e) => void commit(e.target.checked)}
               />
             </label>
+          )}
+          {/* Live updates (Phase 14, D14.13): this device's switch, following the SPARC Design
+              System's Toggle (On colour Blue), and one dim line of what it is doing — never
+              trouble (D14.14). Seeded or joined only. The row is a <label>, as every row of the
+              panel is, so a click or a tap anywhere on it flips the switch exactly once. */}
+          {(config.phase === "seeded" || config.phase === "joined") && (
+            <>
+              <label className="settings-row sync-live">
+                <span id="sync-live-label">Live updates</span>
+                <Toggle
+                  checked={config.live}
+                  onChange={(on) => void flipLive(on)}
+                  ariaLabel="Live updates"
+                  onColour="blue"
+                  disabled={!config.enabled || liveBusy}
+                />
+              </label>
+              {liveText && <div className="sync-live-state">{liveText}</div>}
+            </>
           )}
           {config.canCopyPairing && (config.phase === "seeded" || config.phase === "joined") && (
             <div className="settings-actions">

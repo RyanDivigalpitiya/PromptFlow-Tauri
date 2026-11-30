@@ -64,6 +64,7 @@ async function dumpDom() {
   }
   const text = (sel: string) => document.querySelector(sel)?.textContent?.replace(/\s+/g, " ").trim() ?? null;
   const ind = document.querySelector(".sync-indicator");
+  const liveSwitch = document.querySelector<HTMLButtonElement>('.sync-live [role="switch"]');
   const input = document.querySelector<HTMLInputElement>(".pair-input");
   spikeLog("dom", {
     w: window.innerWidth,
@@ -82,7 +83,11 @@ async function dumpDom() {
       popHold: text(".sync-pop-hold"),
       popError: text(".sync-pop-error"),
       notice: text(".app-notice"),
+      liveState: text(".sync-live-state"),
     },
+    // Settings ▸ Sync ▸ Live updates (Phase 14): the switch's state and whether it holds still —
+    // what the live groups read (4c, L0, L3, L5) — or null while Settings shows no switch.
+    live: liveSwitch ? { checked: liveSwitch.getAttribute("aria-checked"), disabled: liveSwitch.disabled } : null,
     indicator: ind ? { cls: ind.className, label: ind.getAttribute("aria-label"), dot: !!ind.querySelector(".sync-indicator-dot") } : null,
     pairScreen: !!document.querySelector(".pair-screen"),
     pairValueLength: input ? input.value.length : null,

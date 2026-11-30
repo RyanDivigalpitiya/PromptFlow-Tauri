@@ -2098,6 +2098,18 @@ body {
   font-weight: 600;
 }
 
+/* Live updates (Phase 14): the row is a plain `.settings-row` (bare, `5px 0` — no fill and no
+   border, the house rule's exemption, as every row of the panel), its switch the SPARC Design
+   System's Toggle (`components/toggles/Toggle.css`; no padding, so 0 on all four sides). Under
+   it one dim line of what live updates are doing (`lib/liveLine.ts`): bare text, no fill, so
+   no padding — the voice of the state block's secondary lines, a step quieter. No hover rule
+   on either: the switch is not a list row, and the Design System gives it none. */
+.sync-live-state {
+  margin-top: 0.23em;
+  color: var(--text-dim);
+  font-size: 0.92em;
+}
+
 /* NeedsAttention: the reason and the way out. */
 .sync-attention {
   margin-top: 0.46em;
@@ -2439,12 +2451,16 @@ body {
    pseudo-element at -1): positioned above it, the pairing field's label covered the field,
    so a tap on the field reached the label and a long-press never offered Paste — the Phase 8
    check's "covered at its centre" caught it. */
-:root[data-platform="mobile"] .touch-hit {
+:root[data-platform="mobile"] .touch-hit,
+:root[data-platform="mobile"] .sync-live [role="switch"] {
   position: relative;
   isolation: isolate;
 }
 
-:root[data-platform="mobile"] .touch-hit::before {
+/* (The Live updates switch takes `.touch-hit`'s two rules by SELECTOR, appended to both lists —
+   the SPARC Design System's Toggle has no `className` prop, and none is added to the copy.) */
+:root[data-platform="mobile"] .touch-hit::before,
+:root[data-platform="mobile"] .sync-live [role="switch"]::before {
   content: "";
   position: absolute;
   z-index: -1;
@@ -2922,6 +2938,16 @@ body {
 
 :root[data-platform="mobile"] .settings-panel {
   max-height: calc(100% - 90px - var(--pf-bottom-bar, 0px));
+}
+
+/* The Live updates row on mobile (Phase 14): its switch's 44 px target reaches 22 px from the
+   switch's centre, so at the tightest scale (an 18 px switch, `ss` 0.9) it would reach 8 px past
+   the row's own 5px into "Sync with the hub" above — a <label> whose whole box is a target, and
+   whose bottom 10 px then hit the SWITCH (measured, design-p14 P-D). 13 px of MARGIN — never
+   padding, so the equal-padding rule is untouched — puts the switch's box 18 px from it, the
+   room this file keeps between stacked targets (`.touch-hit`). */
+:root[data-platform="mobile"] .sync-live {
+  margin-block: 13px;
 }
 
 /* A notice (the selection bar's Fold refusal among them) sits above the bar, never over it. */

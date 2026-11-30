@@ -86,3 +86,22 @@ describe("indicatorView — mobile", () => {
     expect(indicatorView("joined", base, true).dot).toBe(false);
   });
 });
+
+// Phase 14 (D14.14, M14.12): live updates' state is Settings ▸ Sync's dim line and nothing else —
+// whatever the waiter is doing, the indicator is exactly what it would be without `live`, on the
+// Mac and on mobile, in every phase and through trouble, kept text and a hold alike.
+describe("indicatorView — live updates are never shown as trouble", () => {
+  it("is deep-equal to the live-less view for every `live` value", () => {
+    let n = 0;
+    for (const mobile of [false, true])
+      for (const phase of PHASES)
+        for (const s of [{}, { configured: false }, { failures: 1 }, { failures: 2, error: "offline" }, { conflicts: 3 }, { blockedDeletes: 4 }, { attention: "another hub" }] as Partial<SyncStatus>[]) {
+          const plain = indicatorView(phase, { ...base, ...s }, mobile);
+          for (const live of [undefined, null, "on", "unavailable", "paused"] as const) {
+            expect(indicatorView(phase, { ...base, ...s, live }, mobile)).toEqual(plain);
+            n++;
+          }
+        }
+    expect(n).toBe(2 * 7 * 7 * 5);
+  });
+});

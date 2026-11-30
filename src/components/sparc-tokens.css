@@ -9,7 +9,8 @@
    Used by: popover/PopoverTail (grey-medium, ink), popover/RowActionsMenu (off-white,
    warning-text, status-red), modal/Modal (dashboard, off-white, ink), modal/ConfirmModal
    (status-green), buttons/HoldToConfirmButton (status-red, off-white, delete-hold),
-   buttons/buttonStyles (status-red, warning-text, off-white). */
+   buttons/buttonStyles (status-red, warning-text, off-white), toggles/Toggle (exp-running,
+   toggle-track-off, toggle-thumb-on, toggle-thumb-off — the Toggle @ 6b76576, Phase 14). */
 :root {
   /* A popover's fill: the Settings sheet's rgba(30, 30, 36, 0.97), a step lighter than the
      outline it opens over. (Moved here from PopoverTail.css, value unchanged.) */
@@ -29,6 +30,21 @@
   /* The maroon a hold-to-delete sweeps — the Design System's dark-theme value (#5A1A27):
      off-white reads on it, and it sits under PromptFlow's lighter red without blending in. */
   --color-delete-hold: 90 26 39;
+  /* The Toggle (Phase 14's Live updates switch, On colour Blue). Each pair stands at 3:1 or
+     better (WCAG 1.4.11, the bar the Design System's own Light work used) on the Settings
+     panel's rgba(30, 30, 36, 0.97) — qa measures the computed colours (L14.8).
+     The ON track: PromptFlow's `--accent` (#3b82f6), the fill its checked settings checkboxes
+     wear, so the switch reads as the panel's colour (≈ 4.5:1 on the panel). */
+  --color-exp-running: 59 130 246;
+  /* The ON thumb: white, as the checkbox's tick (≈ 3.7:1 on the ON track). */
+  --color-toggle-thumb-on: 255 255 255;
+  /* The OFF track: a mid grey (≈ 3.4:1 on the panel). ⚠ DELIBERATELY not the Design System's
+     Dark OFF look — a dark well (#2A2A2A) under a dimmed knob — which would vanish on this
+     panel's near-black fill. */
+  --color-toggle-track-off: 112 112 118;
+  /* The OFF thumb: PromptFlow's off-white text (≈ 4.1:1 on the OFF track), a step under the
+     white ON thumb. */
+  --color-toggle-thumb-off: 235 235 235;
 }
 
 /* `.text-trim` — the SPARC Design System's two blocks, copied verbatim from its

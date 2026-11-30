@@ -95,3 +95,20 @@ describe("holdText", () => {
     expect(t).toMatch(/^You deleted 1 node here\. The hub holds back a delete this large until you confirm it/);
   });
 });
+
+// Phase 14 (D14.14, M14.12): the popover reads nothing of live updates — for every `live` value
+// its model is deep-equal to the live-less one, in every phase and through trouble and a hold.
+describe("popoverModel — live updates are never shown as trouble", () => {
+  it("is deep-equal to the live-less model for every `live` value", () => {
+    let n = 0;
+    for (const phase of [null, "unconfigured", "seedPending", "seeded", "joinPending", "joined", "needsAttention"] as const)
+      for (const s of [{}, { configured: false }, { syncing: true }, { failures: 2, error: "offline" }, { conflicts: 3 }, { blockedDeletes: 4, holdKills: 9, holdThreshold: 5 }, { pending: 7, lastSyncedAt: NOW - 90_000 }] as Partial<SyncStatus>[]) {
+        const plain = popoverModel(phase, { ...base, ...s }, NOW);
+        for (const live of [undefined, null, "on", "unavailable", "paused"] as const) {
+          expect(popoverModel(phase, { ...base, ...s, live }, NOW)).toEqual(plain);
+          n++;
+        }
+      }
+    expect(n).toBe(7 * 7 * 5);
+  });
+});

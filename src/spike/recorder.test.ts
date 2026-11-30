@@ -159,11 +159,12 @@ describe("Phase 12's records (the soft keyboard check)", () => {
     expect(followRecord({ why: 3, d: 1, caret: { top: 0, bottom: 1 }, box: { top: 0, bottom: 1 }, scrollTop: 0 })).toBeNull();
   });
 
-  it("a pointerdown names the row it landed in, and the tap targets gained Phase 12's, appended after Phase 11's", () => {
+  it("a pointerdown names the row it landed in, and the tap targets gained Phase 12's, appended after Phase 11's, and Phase 14's after them", () => {
     document.body.innerHTML = '<div class="node-row" data-node-id="row-7"><span class="node-text-wrap"><span id="x">t</span></span></div><div id="y"></div>';
     expect(rowOf(document.getElementById("x"))).toBe("row-7");
     expect(rowOf(document.getElementById("y"))).toBeNull();
-    const added = ["[data-kb-action]", "[data-sel-action]", '.topbar-right .bar-btn[aria-label="Undo"]', '.topbar-right .bar-btn[aria-label="Redo"]', ".spk-control-input", ".spk-p4-prevented", ".spk-p4-plain", ".node-row[data-node-id] .node-text-wrap"];
+    // …and Phase 14's one, the Live updates switch, after them.
+    const added = ["[data-kb-action]", "[data-sel-action]", '.topbar-right .bar-btn[aria-label="Undo"]', '.topbar-right .bar-btn[aria-label="Redo"]', ".spk-control-input", ".spk-p4-prevented", ".spk-p4-plain", ".node-row[data-node-id] .node-text-wrap", '.sync-live [role="switch"]'];
     const at = TAP_TARGETS.indexOf('.topbar-left .bar-btn[title="Back"]');
     expect(at).toBeGreaterThan(0);
     expect(TAP_TARGETS.slice(at + 1)).toEqual(added);

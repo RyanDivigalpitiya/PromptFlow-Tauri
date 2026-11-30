@@ -232,9 +232,12 @@ function tauriStub(snapshot) {
       // render and nothing in it is testable.
       // A section that drives the Sync panel sets `__PF_QA_SYNC_CONFIG` (and announces it
       // with a `sync://config` event, as the backend does after any configuration change).
+      // `live` (Phase 14's switch, `SyncConfigOut.live`) is on unless a config says otherwise,
+      // as the store's `liveUpdates` is when absent.
       if (cmd === "sync_get_config")
-        return (
-          window.__PF_QA_SYNC_CONFIG ?? {
+        return {
+          live: true,
+          ...(window.__PF_QA_SYNC_CONFIG ?? {
             url: "",
             accessClientId: "",
             enabled: false,
@@ -245,8 +248,20 @@ function tauriStub(snapshot) {
             phase: "unconfigured",
             attention: null,
             canSeed: true,
-          }
-        );
+          }),
+        };
+      // The live switch (Phase 14, `commands::sync_set_live`): recorded, stored in the stub's
+      // config, announced as `sync://live` (the command emits it to every window before it
+      // answers) and answered with the switch as stored. A page that sets `__PF_QA_LIVE_HOLD`
+      // gets its answer only when it calls `__PF_QA_LIVE_RELEASE()`, so "in flight" can be
+      // seen; `__PF_QA_LIVE_ERROR` is a refusal.
+      if (cmd === "sync_set_live") {
+        if (window.__PF_QA_LIVE_HOLD) await new Promise((r) => (window.__PF_QA_LIVE_RELEASE = r));
+        if (window.__PF_QA_LIVE_ERROR) throw window.__PF_QA_LIVE_ERROR;
+        if (window.__PF_QA_SYNC_CONFIG) window.__PF_QA_SYNC_CONFIG = { ...window.__PF_QA_SYNC_CONFIG, live: args.on };
+        emit("sync://live", args.on);
+        return args.on;
+      }
       if (cmd === "sync_status")
         return (
           window.__PF_QA_SYNC_STATUS ?? {
@@ -16040,6 +16055,556 @@ const gate4 = await (async () => {
 })();
 const gate4Checks = gate4.checks;
 
+// ---- 24. Live updates (Phase 14): Settings ▸ Sync ▸ Live updates ---------------------------
+// The switch — the SPARC Design System's Toggle, On colour Blue — and its one dim line, on pages
+// of their own so the earlier sections' pages and literals stay as they were: the desktop at
+// 1100 × 1000 with Settings open on a Seeded store, and the iPad shell, joined, with touch. The
+// backend is the stub's: `sync_set_live` is recorded and, while a page holds it, answered only
+// when the test releases it, so "in flight" can be seen. design-p14 §6.3's L14.1–L14.13; the
+// Rust half (the command, the store key, the epoch) is `cargo test`'s.
+const live14 = await (async () => {
+  const checks = [];
+  const log = {};
+  const SEEDED = { url: "http://127.0.0.1:47011", accessClientId: "", enabled: true, hasBearer: true, hasAccessSecret: false, deviceId: "qa-live-00000000", mode: "seed", phase: "seeded", attention: null, canSeed: true, canPair: false, canCopyPairing: true, live: true };
+  const JOINED_MOBILE = { ...SEEDED, mode: "join", phase: "joined", canSeed: false, canPair: true, canCopyPairing: false };
+  const STATUS = { configured: true, syncing: false, lastSyncedAt: Date.now() - 5000, error: null, failures: 0, pending: 0, blockedDeletes: null, holdKills: null, holdThreshold: null, notice: null, attention: null, conflicts: 0, conflictsRev: 0, live: "on" };
+  // §4.2.6's copy, as literals (liveLine.test.ts pins the same strings).
+  const LINE = {
+    off: "Off — edits from your other devices arrive within about 20 seconds.",
+    onMac: "On — edits from your other devices appear within a second or two while a PromptFlow window is visible.",
+    onMobile: "On — edits from your other devices appear within a second or two while PromptFlow is open.",
+    unavailable: "This hub doesn't offer live updates yet — edits from your other devices arrive within about 20 seconds.",
+    paused: "Live updates paused — retrying. Edits still arrive within about 20 seconds.",
+  };
+  const SW = '.sync-live [role="switch"]';
+
+  /** A page of this section's own: the desktop (1100 × 1000) or the iPad shell (1024 × 1366,
+   * `data-platform="mobile" data-idiom="pad"`, as `shellPage` stamps it), at `fontSize` (the
+   * panel's scale is fontSize / 14, clamped to 0.9–2.2), with Settings open. */
+  const open = async ({ mobile = false, fontSize = 14, hasTouch = false, config, status = STATUS }) => {
+    const p = await b.newPage({ viewport: mobile ? { width: 1024, height: 1366 } : { width: 1100, height: 1000 }, deviceScaleFactor: 2, colorScheme: "dark", hasTouch });
+    p.on("pageerror", (e) => errors.push(String(e)));
+    p.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
+    if (mobile)
+      await p.route(URL_ + "/", async (route) => {
+        const res = await route.fetch();
+        const html = (await res.text()).replace('<html lang="en">', '<html lang="en" data-platform="mobile" data-idiom="pad">');
+        await route.fulfill({ response: res, body: html, headers: { ...res.headers(), "content-type": "text/html" } });
+      });
+    await p.addInitScript(tauriStub, SNAPSHOT);
+    await p.addInitScript(
+      ([cfg, st, fs]) => {
+        window.__PF_QA_SYNC_CONFIG = cfg;
+        window.__PF_QA_SYNC_STATUS = st;
+        localStorage.setItem("pf.win.main", JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: fs, drill: null, focusPaneExpanded: false, focusPaneLayout: "top", focusSidebarWidth: 260, focusTopHeight: "auto" }));
+      },
+      [config, status, fontSize],
+    );
+    await p.goto(URL_, { waitUntil: "domcontentloaded" });
+    await p.waitForSelector(".node-row", { timeout: 15000 });
+    if (!mobile) await p.addStyleTag({ content: "html,body{background:#101014 !important}" });
+    await p.click('button[title="Settings"]');
+    await p.waitForSelector(".settings-panel .sync-mode, .settings-panel .sync-start", { timeout: 5000 });
+    await p.waitForTimeout(250);
+    return p;
+  };
+  /** Move the backend: a config patch is announced as `sync://config` (the panel re-reads), a
+   * status patch as `sync://status`; `liveEvent` is a `sync://live` from another window. */
+  const set = async (pg, { config, status, liveEvent } = {}) => {
+    await pg.evaluate(
+      ([c, s, l]) => {
+        if (c) window.__PF_QA_SYNC_CONFIG = { ...window.__PF_QA_SYNC_CONFIG, ...c };
+        if (s) {
+          window.__PF_QA_SYNC_STATUS = { ...window.__PF_QA_SYNC_STATUS, ...s };
+          window.__PF_QA_EVENT("sync://status", window.__PF_QA_SYNC_STATUS);
+        }
+        if (c) window.__PF_QA_EVENT("sync://config", null);
+        if (l !== null) {
+          if (window.__PF_QA_SYNC_CONFIG) window.__PF_QA_SYNC_CONFIG = { ...window.__PF_QA_SYNC_CONFIG, live: l };
+          window.__PF_QA_EVENT("sync://live", l);
+        }
+      },
+      [config ?? null, status ?? null, liveEvent ?? null],
+    );
+    // Past the Toggle's 200 ms, so every computed colour and offset is the resting one.
+    await pg.waitForTimeout(320);
+  };
+  const look = (pg) =>
+    pg.evaluate((sel) => {
+      const panel = document.querySelector(".settings-panel");
+      const row = panel?.querySelector(".sync-live") ?? null;
+      const sw = panel?.querySelector(sel) ?? null;
+      const prev = row?.previousElementSibling ?? null;
+      return {
+        rows: panel ? panel.querySelectorAll(".sync-live").length : null,
+        tag: row?.tagName ?? null,
+        words: row?.querySelector("span")?.textContent.trim() ?? null,
+        underSync: !!prev && prev.matches("label.settings-row") && prev.textContent.trim() === "Sync with the hub" && !!prev.querySelector('input[type="checkbox"]'),
+        switches: panel ? panel.querySelectorAll('[role="switch"]').length : null,
+        exact: row ? row.querySelectorAll('button[role="switch"][aria-checked][aria-label="Live updates"]').length : 0,
+        inRow: !!sw && !!row && row.contains(sw),
+        checked: sw?.getAttribute("aria-checked") ?? null,
+        disabled: sw ? sw.disabled : null,
+        opacity: sw ? getComputedStyle(sw).opacity : null,
+        line: panel?.querySelector(".sync-live-state")?.textContent ?? null,
+        lines: panel ? panel.querySelectorAll(".sync-live-state").length : null,
+      };
+    }, SW);
+  const mark = (pg) => pg.evaluate(() => window.__PF_QA_CALLS.length);
+  /** The switch's commands since `from`: `sync_set_live` and the one it must never send. */
+  const callsSince = (pg, from) =>
+    pg.evaluate((n) => window.__PF_QA_CALLS.slice(n).filter((c) => c.cmd === "sync_set_live" || c.cmd === "sync_set_config").map((c) => ({ cmd: c.cmd, args: c.args })), from);
+  const release = async (pg) => {
+    const had = await pg.evaluate(() => {
+      const r = window.__PF_QA_LIVE_RELEASE;
+      window.__PF_QA_LIVE_RELEASE = null;
+      r?.();
+      return !!r;
+    });
+    await pg.waitForTimeout(320);
+    return had;
+  };
+  const one = (calls, on) => calls.length === 1 && calls[0].cmd === "sync_set_live" && JSON.stringify(calls[0].args) === JSON.stringify({ on });
+  /** The switch's track and thumb, in CSS px: sizes, the thumb's x and y inset in the track. */
+  const geom = (pg) =>
+    pg.evaluate((sel) => {
+      const sw = document.querySelector(sel);
+      const tr = sw.querySelector("[data-switch-track]");
+      const th = sw.querySelector("[data-switch-thumb]");
+      const a = tr.getBoundingClientRect();
+      const t = th.getBoundingClientRect();
+      const s = sw.getBoundingClientRect();
+      const r2 = (v) => Math.round(v * 100) / 100;
+      return { track: [r2(a.width), r2(a.height)], thumb: [r2(t.width), r2(t.height)], x: r2(t.left - a.left), y: r2(t.top - a.top), sw: [r2(s.width), r2(s.height)], font: getComputedStyle(sw).fontSize };
+    }, SW);
+  const colours = (pg) =>
+    pg.evaluate((sel) => {
+      const sw = document.querySelector(sel);
+      return {
+        page: getComputedStyle(document.body).backgroundColor,
+        panel: getComputedStyle(document.querySelector(".settings-panel")).backgroundColor,
+        track: getComputedStyle(sw.querySelector("[data-switch-track]")).backgroundColor,
+        thumb: getComputedStyle(sw.querySelector("[data-switch-thumb]")).backgroundColor,
+      };
+    }, SW);
+  const rgba = (c) => {
+    const m = /^rgba?\(([^)]+)\)$/.exec(c ?? "");
+    const v = m ? m[1].split(",").map((x) => parseFloat(x)) : [0, 0, 0, 0];
+    return { r: v[0], g: v[1], b: v[2], a: v.length > 3 ? v[3] : 1 };
+  };
+  const over = (top, under) => ({ r: top.r * top.a + under.r * (1 - top.a), g: top.g * top.a + under.g * (1 - top.a), b: top.b * top.a + under.b * (1 - top.a), a: 1 });
+  const lum = ({ r, g, b: bl }) => {
+    const ch = (v) => {
+      const s = v / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(bl);
+  };
+  const contrast = (x, y) => {
+    const [l1, l2] = [lum(x), lum(y)].sort((p, q) => q - p);
+    return Math.round(((l1 + 0.05) / (l2 + 0.05)) * 100) / 100;
+  };
+  /** The panel's fill as it paints: its rgba over the page's background. */
+  const pairs = (c) => {
+    const panel = over(rgba(c.panel), rgba(c.page));
+    const track = over(rgba(c.track), panel);
+    return { trackOnPanel: contrast(track, panel), thumbOnTrack: contrast(over(rgba(c.thumb), track), track) };
+  };
+  const pads = (pg) =>
+    pg.evaluate((sel) => {
+      const p = (el) => {
+        if (!el) return null;
+        const cs = getComputedStyle(el);
+        return [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft];
+      };
+      const sw = document.querySelector(sel);
+      return { sw: p(sw), track: p(sw?.querySelector("[data-switch-track]")), thumb: p(sw?.querySelector("[data-switch-thumb]")), row: p(document.querySelector(".sync-live")), line: p(document.querySelector(".sync-live-state")) };
+    }, SW);
+  const zero = (p) => !!p && p.every((v) => v === "0px");
+
+  // ---- The desktop -----------------------------------------------------------------------
+  const lp = await open({ config: SEEDED });
+  const dSeeded = await look(lp);
+  await shot("live-desktop-seeded", lp.locator(".settings-panel"));
+  checks.push(["L14.2 desktop, Seeded: one row reading 'Live updates', directly under 'Sync with the hub', holding ONE button[role=switch][aria-checked][aria-label='Live updates']", dSeeded.rows === 1 && dSeeded.words === "Live updates" && dSeeded.underSync && dSeeded.exact === 1 && dSeeded.switches === 1 && dSeeded.inRow && dSeeded.checked === "true"]);
+  checks.push(["L14.13 desktop: the row is a <label> holding the switch, as every row of the panel is", dSeeded.tag === "LABEL" && dSeeded.inRow]);
+
+  // L14.11: the panel's other rows unchanged — "Sync with the hub", Indent guides and
+  // Auto-archive are still the em checkboxes; the switch is the panel's only switch.
+  const dOthers = await lp.evaluate(() => {
+    const panel = document.querySelector(".settings-panel");
+    const rowOf = (t) => [...panel.querySelectorAll("label.settings-row")].find((r) => r.querySelector("span")?.textContent.trim() === t) ?? null;
+    const box = (t) => {
+      const cb = rowOf(t)?.querySelector('input[type="checkbox"]');
+      if (!cb) return null;
+      const r = cb.getBoundingClientRect();
+      return { w: Math.round(r.width * 100) / 100, h: Math.round(r.height * 100) / 100, em: parseFloat(getComputedStyle(cb).fontSize), switches: rowOf(t).querySelectorAll('[role="switch"]').length };
+    };
+    return { sync: box("Sync with the hub"), guides: box("Indent guides"), archive: box("Auto-archive completed after 3 days"), fontSize: getComputedStyle(panel).fontSize };
+  });
+  log.dOthers = dOthers;
+  // The panel's checkbox is drawn 1.1em square (styles.css, `.settings-panel input[type="checkbox"]`).
+  const emBox = (x) => !!x && Math.abs(x.w - 1.1 * x.em) <= 0.5 && Math.abs(x.h - 1.1 * x.em) <= 0.5 && x.switches === 0;
+  checks.push(["L14.11 desktop: 'Sync with the hub', Indent guides and Auto-archive are still the panel's 1.1em checkboxes, none of them a switch", dOthers.fontSize === "13px" && emBox(dOthers.sync) && emBox(dOthers.guides) && emBox(dOthers.archive)]);
+
+  // L14.9: equal padding — the switch, its track and thumb compute 0 on all four sides; the row
+  // keeps the panel's bare `5px 0` (no fill, no border: the stated exemption); the line is 0.
+  const dPads = await pads(lp);
+  log.dPads = dPads;
+  checks.push(["L14.9 desktop: the switch, its track and its thumb are padded 0 on all four sides; the row keeps the panel's bare 5px 0; the state line 0", zero(dPads.sw) && zero(dPads.track) && zero(dPads.thumb) && JSON.stringify(dPads.row) === '["5px","0px","5px","0px"]' && zero(dPads.line)]);
+
+  // L14.7: the geometry at the panel's scale 1 (fontSize 14 → 13 px): the Design System's
+  // 36 × 20 track, 16 thumb, 2 inset — ON at 18, OFF at 2.
+  const gOn = await geom(lp);
+  const cOn = await colours(lp);
+  await set(lp, { liveEvent: false });
+  const gOff = await geom(lp);
+  const cOff = await colours(lp);
+  log.geom1 = { gOn, gOff };
+  const near = (a, b, t = 0.5) => Math.abs(a - b) <= t;
+  const sized = (g, w, h, t) => near(g.track[0], w) && near(g.track[1], h) && near(g.thumb[0], t) && near(g.thumb[1], t);
+  checks.push(["L14.7 desktop, scale 1: track 36 × 20, thumb 16, ON offset 18, OFF offset (the inset) 2, the thumb inset 2 from the top", gOn.font === "13px" && sized(gOn, 36, 20, 16) && sized(gOff, 36, 20, 16) && near(gOn.x, 18) && near(gOff.x, 2) && near(gOn.y, 2) && near(gOff.y, 2)]);
+
+  // L14.8: contrast ≥ 3:1 from the COMPUTED colours, the panel's fill painted over the page.
+  const pOn = pairs(cOn);
+  const pOff = pairs(cOff);
+  log.contrast = { cOn, cOff, pOn, pOff };
+  checks.push(["L14.8 desktop: ≥ 3:1 for the OFF track on the panel, the OFF thumb on the OFF track, the ON track on the panel and the ON thumb on the ON track", pOff.trackOnPanel >= 3 && pOff.thumbOnTrack >= 3 && pOn.trackOnPanel >= 3 && pOn.thumbOnTrack >= 3]);
+  // The ON track is PromptFlow's --accent, the fill its checked checkboxes wear (Q14-12's Blue).
+  const accent = await lp.evaluate(() => {
+    const cb = [...document.querySelectorAll(".settings-panel label.settings-row")].find((r) => r.textContent.trim() === "Sync with the hub")?.querySelector("input");
+    return cb ? getComputedStyle(cb).backgroundColor : null;
+  });
+  checks.push(["L14.8 desktop: the ON track is PromptFlow's accent — the very fill of the checked 'Sync with the hub' checkbox", cOn.track === "rgb(59, 130, 246)" && accent === cOn.track]);
+
+  // L14.5 (desktop): the line for each `live` the loop shows, and for the switch off.
+  await set(lp, { liveEvent: true });
+  const dLines = {};
+  for (const live of ["on", "unavailable", "paused", null]) {
+    await set(lp, { status: { live } });
+    dLines[String(live)] = (await look(lp)).line;
+  }
+  await set(lp, { status: { live: "on" }, liveEvent: false });
+  dLines.switchOff = (await look(lp)).line;
+  await set(lp, { liveEvent: true });
+  log.dLines = dLines;
+  checks.push(["L14.5 desktop: the state line says §4.2.6's words — on (a PromptFlow window visible), unavailable, paused, none while unknown, and Off for the switch off", dLines.on === LINE.onMac && dLines.unavailable === LINE.unavailable && dLines.paused === LINE.paused && dLines.null === null && dLines.switchOff === LINE.off]);
+
+  // L14.7 mid-transition: a click, its thumb transition paused at 100 ms of 200 — the thumb
+  // strictly between its offsets (geometry and easing only: qa's WebKit glides a var() transform
+  // too, so M14.19 is Toggle.test.ts's); the computed motion on the track and the thumb.
+  const mid = await lp.evaluate(async (sel) => {
+    const sw = document.querySelector(sel);
+    const tr = sw.querySelector("[data-switch-track]");
+    const th = sw.querySelector("[data-switch-thumb]");
+    const x = () => th.getBoundingClientRect().left - tr.getBoundingClientRect().left;
+    const ct = getComputedStyle(tr);
+    const cth = getComputedStyle(th);
+    const out = {
+      from: x(),
+      track: { prop: ct.transitionProperty, dur: ct.transitionDuration, ease: ct.transitionTimingFunction },
+      thumb: { prop: cth.transitionProperty, dur: cth.transitionDuration, ease: cth.transitionTimingFunction },
+    };
+    sw.click();
+    let anims = [];
+    for (let i = 0; i < 60 && !anims.some((a) => a.transitionProperty === "transform"); i++) {
+      await new Promise((r) => requestAnimationFrame(r));
+      anims = [...th.getAnimations(), ...tr.getAnimations()];
+    }
+    out.props = anims.map((a) => a.transitionProperty).sort();
+    for (const a of anims) a.pause();
+    for (const a of anims) a.currentTime = 100;
+    out.mid = x();
+    for (const a of anims) a.finish();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    out.to = x();
+    return out;
+  }, SW);
+  await lp.waitForTimeout(320);
+  log.mid = mid;
+  const ease = "cubic-bezier(0.4, 0, 0.2, 1)";
+  checks.push(["L14.7 desktop: mid-transition (paused at 100 of 200 ms after a click) the thumb is strictly between its two offsets, and its transform and colour and the track's colour all transitioned", near(mid.from, 18) && near(mid.to, 2) && mid.mid > 2.5 && mid.mid < 17.5 && JSON.stringify(mid.props) === '["background-color","background-color","transform"]']);
+  checks.push(["L14.7 desktop: one motion — 200 ms of Tailwind's ease-in-out on the track's colour and the thumb's transform and colour", mid.track.prop.split(", ").includes("background-color") && mid.track.dur === "0.2s" && mid.track.ease === ease && mid.thumb.prop === "transform, background-color" && mid.thumb.dur === "0.2s" && mid.thumb.ease === ease]);
+  // (The click flipped it off through the stub's immediate answer; back on for what follows.)
+  await set(lp, { liveEvent: true });
+
+  // L14.3: a click on the switch sends exactly ONE sync_set_live {on: false} and no
+  // sync_set_config; the switch holds still (disabled) until the answer, and aria-checked flips
+  // when it comes. Then the row's WORDS, its empty middle, Space and Enter — each exactly one.
+  await lp.evaluate(() => (window.__PF_QA_LIVE_HOLD = true));
+  const l3 = {};
+  let m0 = await mark(lp);
+  await lp.click(SW);
+  await lp.waitForTimeout(150);
+  l3.click = { calls: await callsSince(lp, m0), held: await look(lp) };
+  l3.click.released = await release(lp);
+  l3.click.after = await look(lp);
+  m0 = await mark(lp);
+  await lp.click("#sync-live-label");
+  await lp.waitForTimeout(150);
+  l3.words = { calls: await callsSince(lp, m0), held: await look(lp) };
+  l3.words.released = await release(lp);
+  l3.words.after = await look(lp);
+  const middle = await lp.evaluate((sel) => {
+    const row = document.querySelector(".sync-live");
+    const span = row.querySelector("span").getBoundingClientRect();
+    const sw = document.querySelector(sel).getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    return { x: (span.right + sw.left) / 2, y: r.top + r.height / 2, gap: sw.left - span.right };
+  }, SW);
+  m0 = await mark(lp);
+  await lp.mouse.click(middle.x, middle.y);
+  await lp.waitForTimeout(150);
+  l3.middle = { calls: await callsSince(lp, m0), gap: middle.gap };
+  l3.middle.released = await release(lp);
+  l3.middle.after = await look(lp);
+  m0 = await mark(lp);
+  await lp.focus(SW);
+  await lp.keyboard.press("Space");
+  await lp.waitForTimeout(150);
+  l3.space = { calls: await callsSince(lp, m0) };
+  l3.space.released = await release(lp);
+  l3.space.after = await look(lp);
+  m0 = await mark(lp);
+  await lp.focus(SW);
+  await lp.keyboard.press("Enter");
+  await lp.waitForTimeout(150);
+  l3.enter = { calls: await callsSince(lp, m0) };
+  l3.enter.released = await release(lp);
+  l3.enter.after = await look(lp);
+  await lp.evaluate(() => (window.__PF_QA_LIVE_HOLD = false));
+  log.l3 = l3;
+  checks.push(["L14.3 desktop: a click on the switch sends exactly one sync_set_live {on: false} and no sync_set_config; the switch is disabled while it is in flight, still reading on", one(l3.click.calls, false) && l3.click.held.disabled === true && l3.click.held.checked === "true"]);
+  checks.push(["L14.3 desktop: …and when the answer comes aria-checked flips to false and the switch is enabled again", l3.click.released && l3.click.after.checked === "false" && l3.click.after.disabled === false]);
+  checks.push(["L14.3 desktop: a click on the row's WORDS sends exactly one sync_set_live {on: true} (the <label>), and the switch follows the answer", one(l3.words.calls, true) && l3.words.held.disabled === true && l3.words.released && l3.words.after.checked === "true"]);
+  checks.push(["L14.3 desktop: a click on the row's empty middle flips it exactly once too", l3.middle.gap > 20 && one(l3.middle.calls, false) && l3.middle.released && l3.middle.after.checked === "false"]);
+  checks.push(["L14.3 desktop: Space and Enter on the focused switch each send exactly one", one(l3.space.calls, true) && l3.space.after.checked === "true" && one(l3.enter.calls, false) && l3.enter.after.checked === "false"]);
+  await set(lp, { liveEvent: true });
+
+  // L14.12: no hover highlight on the switch; the panel's other hover rules unchanged — the
+  // computed fill and transition of `.settings-row`, `.mini-btn` and the checked checkbox,
+  // hovered and not, equal literals recorded at C7 (the rules are b11fb4a's, untouched).
+  const hoverOf = async (sel) => {
+    await lp.mouse.move(5, 995);
+    await lp.waitForTimeout(80);
+    const read = () =>
+      lp.evaluate((s) => {
+        const el = typeof s === "string" ? document.querySelector(s) : null;
+        const cs = getComputedStyle(el);
+        const tr = el.querySelector("[data-switch-track]");
+        return { bg: cs.backgroundColor, dur: cs.transitionDuration, track: tr ? getComputedStyle(tr).backgroundColor : null, hover: el.matches(":hover") };
+      }, sel);
+    const rest = await read();
+    await lp.hover(sel);
+    await lp.waitForTimeout(80);
+    const hov = await read();
+    return { rest, hov };
+  };
+  const hSwitch = await hoverOf(SW);
+  await lp.evaluate(() => {
+    const row = [...document.querySelectorAll(".settings-panel label.settings-row")].find((r) => r.textContent.trim() === "Sync with the hub");
+    row.dataset.qaSyncRow = "";
+    row.querySelector("input").dataset.qaSyncBox = "";
+  });
+  const hRow = await hoverOf("[data-qa-sync-row]");
+  const hBtn = await hoverOf(".settings-panel .sync-leave");
+  const hBox = await hoverOf("[data-qa-sync-box]");
+  log.hover = { hSwitch, hRow, hBtn, hBox };
+  checks.push(["L14.12 desktop: no hover highlight on the switch — its fill and its track's are the same hovered and not", hSwitch.hov.hover && !hSwitch.rest.hover && hSwitch.rest.bg === hSwitch.hov.bg && hSwitch.rest.track === hSwitch.hov.track && hSwitch.rest.bg === "rgba(0, 0, 0, 0)"]);
+  const same = (h, rest, hov, dur) => h.hov.hover && h.rest.bg === rest && h.hov.bg === hov && h.rest.dur === dur && h.hov.dur === dur;
+  checks.push(["L14.12 desktop: the panel's other hover rules unchanged — .settings-row clear and untransitioned, .mini-btn 0.06 → 0.12 white with no transition, the checked checkbox the accent both ways", same(hRow, "rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)", "0s") && same(hBtn, "rgba(255, 255, 255, 0.06)", "rgba(255, 255, 255, 0.12)", "0s") && same(hBox, "rgb(59, 130, 246)", "rgb(59, 130, 246)", "0s")]);
+
+  // L14.4: sync off (enabled: false) — the switch disabled at half opacity, no line, and a click
+  // on it or on its words sends nothing.
+  await set(lp, { config: { enabled: false } });
+  const dOff = await look(lp);
+  m0 = await mark(lp);
+  // (By coordinates: Playwright will not click a label whose control is disabled.)
+  const centreOf = (sel) =>
+    lp.evaluate((s) => {
+      const r = document.querySelector(s).getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }, sel);
+  const swAt = await centreOf(SW);
+  await lp.mouse.click(swAt.x, swAt.y);
+  const wordsAt = await centreOf("#sync-live-label");
+  await lp.mouse.click(wordsAt.x, wordsAt.y);
+  await lp.waitForTimeout(150);
+  const dOffCalls = await callsSince(lp, m0);
+  log.dOff = { dOff, dOffCalls };
+  checks.push(["L14.4 desktop: sync off — the switch is disabled at half opacity, there is no state line, and a click on it or its words sends nothing", dOff.rows === 1 && dOff.disabled === true && dOff.opacity === "0.5" && dOff.lines === 0 && dOffCalls.length === 0]);
+  await set(lp, { config: { enabled: true } });
+
+  // L14.2 desktop, Joined; L14.1: never while Unconfigured, SeedPending, JoinPending or
+  // NeedsAttention.
+  await set(lp, { config: { phase: "joined", mode: "join" } });
+  const dJoined = await look(lp);
+  checks.push(["L14.2 desktop, Joined: the same one row under 'Sync with the hub', one switch", dJoined.rows === 1 && dJoined.words === "Live updates" && dJoined.underSync && dJoined.exact === 1 && dJoined.switches === 1]);
+  const dNever = {};
+  for (const [phase, mode] of [["unconfigured", null], ["seedPending", "seed"], ["joinPending", "join"], ["needsAttention", "join"]]) {
+    await set(lp, { config: { phase, mode, attention: phase === "needsAttention" ? "Another hub" : null } });
+    const l = await look(lp);
+    dNever[phase] = { rows: l.rows, switches: l.switches, lines: l.lines };
+  }
+  log.dNever = dNever;
+  checks.push(["L14.1 desktop: no Live updates row (and no switch, no line) while Unconfigured, SeedPending, JoinPending or NeedsAttention", Object.values(dNever).every((v) => v.rows === 0 && v.switches === 0 && v.lines === 0) && Object.keys(dNever).length === 4]);
+  await lp.close();
+
+  // L14.6: a `sync://live` from another window flips this page's switch and keeps its UNSAVED
+  // server field — no configEpoch reset — where a `sync://config` (the control) drops it.
+  const lp2 = await open({ config: SEEDED });
+  const idField = lp2.locator("label.settings-row-stack", { hasText: "Access client ID" }).locator("input");
+  await idField.fill("typed-but-unsaved");
+  const m2 = await mark(lp2);
+  await set(lp2, { liveEvent: false });
+  const l6 = { look: await look(lp2), field: await idField.inputValue(), calls: await callsSince(lp2, m2) };
+  await set(lp2, { liveEvent: true });
+  l6.back = (await look(lp2)).checked;
+  await lp2.evaluate(() => window.__PF_QA_EVENT("sync://config", null));
+  await lp2.waitForTimeout(250);
+  l6.control = await idField.inputValue();
+  log.l6 = l6;
+  checks.push(["L14.6: a sync://live sent to a page with Settings open flips its switch, and its unsaved Access client ID keeps the typed text (no configEpoch reset)", l6.look.checked === "false" && l6.field === "typed-but-unsaved" && l6.back === "true" && l6.calls.length === 0]);
+  checks.push(["L14.6 (control): a sync://config on the same page DOES drop the unsaved text — so the check above can fail", l6.control === ""]);
+  await lp2.close();
+
+  // L14.7 at scale 1.5 (fontSize 21): 54 × 30, thumb 24, ON 27, OFF 3.
+  const lpBig = await open({ config: SEEDED, fontSize: 21 });
+  const bigOn = await geom(lpBig);
+  await set(lpBig, { liveEvent: false });
+  const bigOff = await geom(lpBig);
+  log.geom15 = { bigOn, bigOff };
+  checks.push(["L14.7 desktop, scale 1.5: track 54 × 30, thumb 24, ON offset 27, OFF offset 3 — the switch rides ⌘+/⌘− with the panel", bigOn.font === "19.5px" && sized(bigOn, 54, 30, 24) && sized(bigOff, 54, 30, 24) && near(bigOn.x, 27) && near(bigOff.x, 3)]);
+  await lpBig.close();
+
+  // ---- Mobile (the iPad shell, joined, with touch) ----------------------------------------
+  const lm = await open({ mobile: true, hasTouch: true, config: JOINED_MOBILE });
+  const mJoined = await look(lm);
+  await shot("live-mobile-joined", lm.locator(".settings-panel"));
+  checks.push(["L14.2 mobile, Joined: one row reading 'Live updates', directly under 'Sync with the hub', holding ONE button[role=switch][aria-checked][aria-label='Live updates']", mJoined.rows === 1 && mJoined.words === "Live updates" && mJoined.underSync && mJoined.exact === 1 && mJoined.switches === 1 && mJoined.checked === "true"]);
+  checks.push(["L14.13 mobile: the row is a <label> holding the switch", mJoined.tag === "LABEL" && mJoined.inRow]);
+  const mPads = await pads(lm);
+  checks.push(["L14.9 mobile: the switch, its track and its thumb are padded 0 on all four sides; the row keeps the bare 5px 0; the state line 0", zero(mPads.sw) && zero(mPads.track) && zero(mPads.thumb) && JSON.stringify(mPads.row) === '["5px","0px","5px","0px"]' && zero(mPads.line)]);
+  log.mPads = mPads;
+
+  // L14.5 (mobile): the same lines, "on" in mobile's words.
+  const mLines = {};
+  for (const live of ["on", "unavailable", "paused", null]) {
+    await set(lm, { status: { live } });
+    mLines[String(live)] = (await look(lm)).line;
+  }
+  await set(lm, { status: { live: "on" }, liveEvent: false });
+  mLines.switchOff = (await look(lm)).line;
+  await set(lm, { liveEvent: true });
+  log.mLines = mLines;
+  checks.push(["L14.5 mobile: the state line says §4.2.6's words — on (while PromptFlow is open), unavailable, paused, none while unknown, and Off for the switch off", mLines.on === LINE.onMobile && mLines.unavailable === LINE.unavailable && mLines.paused === LINE.paused && mLines.null === null && mLines.switchOff === LINE.off]);
+
+  // L14.3 (mobile): a finger's tap on the switch, and on the row's words — each exactly one.
+  await lm.evaluate(() => (window.__PF_QA_LIVE_HOLD = true));
+  const tapAt = (sel) =>
+    lm.evaluate((s) => {
+      const r = document.querySelector(s).getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }, sel);
+  const mT = {};
+  let mm = await mark(lm);
+  let at = await tapAt(SW);
+  await lm.touchscreen.tap(at.x, at.y);
+  await lm.waitForTimeout(150);
+  mT.sw = { calls: await callsSince(lm, mm), held: (await look(lm)).disabled };
+  mT.sw.released = await release(lm);
+  mT.sw.after = (await look(lm)).checked;
+  await lm.waitForTimeout(400);
+  mm = await mark(lm);
+  at = await tapAt("#sync-live-label");
+  await lm.touchscreen.tap(at.x, at.y);
+  await lm.waitForTimeout(150);
+  mT.words = { calls: await callsSince(lm, mm) };
+  mT.words.released = await release(lm);
+  mT.words.after = (await look(lm)).checked;
+  await lm.evaluate(() => (window.__PF_QA_LIVE_HOLD = false));
+  log.mT = mT;
+  checks.push(["L14.3 mobile: a finger's tap on the switch sends exactly one sync_set_live {on: false} (held while in flight), and a tap on the row's words exactly one {on: true}", one(mT.sw.calls, false) && mT.sw.held === true && mT.sw.released && mT.sw.after === "false" && one(mT.words.calls, true) && mT.words.released && mT.words.after === "true"]);
+
+  // L14.10: the 44 px hit extension — `elementFromPoint` 21 px out on each side of the switch's
+  // centre (1 px inside the target's edge) lands on the switch; its visible box stays 36 × 20; its
+  // centre lands on the switch itself.
+  const hitOf = (pg) =>
+    pg.evaluate((sel) => {
+      const sw = document.querySelector(sel);
+      const r = sw.getBoundingClientRect();
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      const on = (x, y) => {
+        const at = document.elementFromPoint(x, y);
+        return !!at && (at === sw || sw.contains(at));
+      };
+      return { box: [Math.round(r.width * 100) / 100, Math.round(r.height * 100) / 100], edges: [on(cx, cy - 21), on(cx + 21, cy), on(cx, cy + 21), on(cx - 21, cy)], centre: on(cx, cy) };
+    }, SW);
+  const mHit = await hitOf(lm);
+  log.mHit = mHit;
+  checks.push(["L14.10 mobile: elementFromPoint at each edge of the switch's 44 px target lands on the switch, its centre on the switch itself, its visible box still 36 × 20", mHit.edges.every(Boolean) && mHit.centre && near(mHit.box[0], 36) && near(mHit.box[1], 20)]);
+  // L14.1 (mobile): never while Unconfigured, JoinPending or NeedsAttention.
+  const mNever = {};
+  for (const [phase, mode] of [["unconfigured", null], ["joinPending", "join"], ["needsAttention", "join"]]) {
+    await set(lm, { config: { phase, mode, attention: phase === "needsAttention" ? "Another hub" : null } });
+    const l = await look(lm);
+    mNever[phase] = { rows: l.rows, switches: l.switches, lines: l.lines };
+  }
+  log.mNever = mNever;
+  checks.push(["L14.1 mobile: no Live updates row (and no switch, no line) while Unconfigured, JoinPending or NeedsAttention", Object.values(mNever).every((v) => v.rows === 0 && v.switches === 0 && v.lines === 0) && Object.keys(mNever).length === 3]);
+  await lm.close();
+
+  // L14.10 at the tightest scale (fontSize 12 → the panel's 0.9, an 18 px switch): a sweep along
+  // the bottom 10 px of "Sync with the hub" lands on ITS row, never the switch, and along the top
+  // 10 px of the next target below ("Leave sync") on that button — the switch's box 18 px or more
+  // from each (the row's 13 px margin, design-p14 P-D).
+  const lmT = await open({ mobile: true, hasTouch: true, fontSize: 12, config: JOINED_MOBILE });
+  const tight = await lmT.evaluate((sel) => {
+    const sw = document.querySelector(sel);
+    const row = document.querySelector(".sync-live");
+    const above = row.previousElementSibling;
+    const below = document.querySelector(".settings-panel .sync-leave");
+    const s = sw.getBoundingClientRect();
+    const a = above.getBoundingClientRect();
+    const bl = below.getBoundingClientRect();
+    const sweep = (rect, y0, y1, owner) => {
+      let n = 0;
+      let bad = 0;
+      let swHit = 0;
+      for (let y = y0; y <= y1; y += 1)
+        for (let x = rect.left + 1; x <= rect.right - 1; x += 4) {
+          const at = document.elementFromPoint(x, y);
+          n++;
+          if (at && (at === sw || sw.contains(at))) swHit++;
+          if (!at || !(at === owner || owner.contains(at))) bad++;
+        }
+      return { n, bad, swHit };
+    };
+    return {
+      box: [Math.round(s.width * 100) / 100, Math.round(s.height * 100) / 100],
+      font: getComputedStyle(sw).fontSize,
+      aboveText: above.textContent.trim(),
+      gapAbove: Math.round((s.top - a.bottom) * 100) / 100,
+      gapBelow: Math.round((bl.top - s.bottom) * 100) / 100,
+      above: sweep(a, Math.ceil(a.bottom - 10), Math.floor(a.bottom - 0.5), above),
+      below: sweep(bl, Math.ceil(bl.top + 0.5), Math.floor(bl.top + 10), below),
+    };
+  }, SW);
+  const tightHit = await hitOf(lmT);
+  log.tight = { tight, tightHit };
+  checks.push(["L14.10 mobile, tightest scale: the 18 px switch keeps its full 44 px target (each edge, and its centre on the switch)", Math.abs(parseFloat(tight.font) - 11.7) < 0.05 && near(tight.box[1], 18) && tightHit.edges.every(Boolean) && tightHit.centre]);
+  checks.push(["L14.10 mobile, tightest scale: the bottom 10 px of 'Sync with the hub' land on its own row, never the switch", tight.aboveText === "Sync with the hub" && tight.above.n > 20 && tight.above.bad === 0 && tight.above.swHit === 0]);
+  checks.push(["L14.10 mobile, tightest scale: the top 10 px of the next target below (Leave sync) land on it, never the switch", tight.below.n > 20 && tight.below.bad === 0 && tight.below.swHit === 0]);
+  checks.push(["L14.10 mobile, tightest scale: the switch's box sits 18 px or more from each (the row's 13 px margin)", tight.gapAbove >= 17.5 && tight.gapBelow >= 17.5]);
+  await lmT.close();
+
+  return { checks, log };
+})();
+const liveChecks = live14.checks;
+
 // ---- Report ------------------------------------------------------------------
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
 const distinct = (xs) => new Set(xs.filter((v) => v != null)).size;
@@ -16277,6 +16842,7 @@ const checks = [
   ...touchChecks,
   ...kbdChecks,
   ...gate4Checks,
+  ...liveChecks,
   ["no page errors", errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -16339,6 +16905,7 @@ console.log("truth   :", JSON.stringify({ held: truthHeld, broken: truthBroken.s
 console.log("touch   :", JSON.stringify(touch.log));
 console.log("kbd     :", JSON.stringify(kbd.log));
 console.log("gate 4  :", JSON.stringify(gate4.log));
+console.log("live    :", JSON.stringify(live14.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

@@ -237,6 +237,9 @@ export const TAP_TARGETS = [
   ".spk-p4-prevented",
   ".spk-p4-plain",
   ".node-row[data-node-id] .node-text-wrap",
+  // The Phase 14 check (`scripts/sim-sync-check.sh`'s live groups): Settings ▸ Sync ▸ Live
+  // updates — the SWITCH, not its row, whose centre is the empty middle of a space-between row.
+  '.sync-live [role="switch"]',
 ] as const;
 
 function tapHit(t: EventTarget | null): string | null {

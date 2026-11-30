@@ -38,7 +38,15 @@ export interface SyncStatus {
   /** Moves whenever the list may have changed (a capture, a dismiss in ANY window): what a
    * window re-reads the list on, since a dismiss plus a capture leaves the count as it was. */
   conflictsRev: number;
+  /** Live updates (Phase 14, `sync::LiveShown`): what the waiter is doing — `on` (waiting
+   * beside the poll), `unavailable` (the hub offers no live updates), `paused` (backing off
+   * after trouble) — or null while unknown or switched off. Settings ▸ Sync's dim line
+   * (`lib/liveLine.ts`) is its ONLY reader: the indicator and the popover ignore it, so live
+   * trouble is never shown as sync trouble (D14.14). Absent from an older backend. */
+  live?: LiveShown | null;
 }
+
+export type LiveShown = "on" | "unavailable" | "paused";
 
 /** One entry of the conflicts list (`persist::Conflict`). A template's entry carries its
  * name as `lostText` and its body as `lostNote`. */
@@ -84,6 +92,9 @@ export interface SyncConfig {
   canPair: boolean;
   /** Only the Mac hands codes out ("Copy pairing code"). */
   canCopyPairing: boolean;
+  /** Settings ▸ Sync ▸ Live updates (Phase 14): this device's switch (the store's
+   * `liveUpdates` setting, absent = on). Device-local, never synced. */
+  live: boolean;
 }
 
 /** What a pasted pairing code did (`commands::PairOut`). */
@@ -151,6 +162,11 @@ interface SyncState {
   ): Promise<PairOut>;
   /** The Mac: put a pairing code on the pasteboard (from Rust). */
   copyPairingCode(): Promise<CopyOut>;
+  /** Live updates on or off for THIS device (Phase 14, D14.13): `sync_set_live`, its own
+   * command — never `sync_set_config`, and never a `configEpoch` bump, so an open panel keeps
+   * its unsaved server fields. Patches `config.live` with the switch as stored; every window
+   * learns it from `sync://live`. */
+  setLive(on: boolean): Promise<boolean>;
   /** Set by a pairing that joined: the hub's outline size, for the joining screen. */
   joining: { hubNodes: number } | null;
   /** The conflicts list, newest first. */
@@ -244,6 +260,12 @@ export const useSync = create<SyncState>((set, get) => ({
     return invoke<CopyOut>("sync_copy_pairing_code");
   },
 
+  async setLive(on) {
+    const stored = await invoke<boolean>("sync_set_live", { on });
+    patchLive(stored);
+    return stored;
+  },
+
   loadConflicts() {
     return invoke<Conflict[]>("sync_conflicts");
   },
@@ -270,6 +292,16 @@ void listen("sync://config", () => {
   // A Join's outline may have landed while this window was not looking (D8.15).
   void takeJoinFold();
 });
+
+/** The switch as stored, into this window's loaded config (if it has one — a window that never
+ * opened Settings reads it with the rest when it does). */
+function patchLive(live: boolean) {
+  useSync.setState((s) => (s.config && s.config.live !== live ? { config: { ...s.config, live } } : {}));
+}
+
+// The live switch, flipped in ANY window (Phase 14): patch `config.live` here and nothing else.
+// Not `sync://config` — its epoch bump would drop an open panel's unsaved server fields.
+void listen<boolean>("sync://live", (e) => patchLive(e.payload));
 
 // Read once at launch: the outline shows a joining state while the phase is joinPending.
 // The phase only — no keychain at window launch.

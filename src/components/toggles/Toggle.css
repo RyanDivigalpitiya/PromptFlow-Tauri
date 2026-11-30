@@ -1,0 +1,103 @@
+/* The SPARC Design System's Toggle (components/toggles/toggle) @ 6b76576 — PromptFlow's
+   translation of the Tailwind its bare switch wears (see Toggle.tsx), for what this app uses:
+   size "toggle", the plain track and On colour Blue.
+
+   Every length is em off the Settings panel's 13 px (`fontSize: 13 × ss`, which the button
+   inherits through `font: inherit`), where the Design System's are rem off 16: at the panel's
+   scale 1 the track is exactly its 36 × 20 px, the thumb 16 and the inset 2, and all of it
+   rides ⌘+/⌘− with the panel.
+
+   ⚠ The thumb's two offsets are LITERAL translate()s — a calc() of constants, never a var():
+   WebKit, the macOS Tauri WebView, does not reliably transition a transform composed from a
+   custom property (the Design System's NOTES), so a var() glides in a browser and SNAPS in the
+   packaged Mac app. ON = track − thumb − inset = 36 − 16 − 2 = 18. `Toggle.test.ts` pins both.
+   ⚠ `left: 0` on the thumb is load-bearing (the NOTES: without it the thumb takes its static
+   position inside the button, wherever the centred text alignment puts it).
+   One motion — the track's colour, the thumb's travel and its colour — 200 ms of Tailwind's
+   `ease-in-out` (cubic-bezier(0.4, 0, 0.2, 1)), and no reduced-motion guard, deliberately (the
+   NOTES). No padding anywhere: the button, the track and the thumb compute 0 on all four sides.
+   No hover rule: the Design System gives the switch none, and it is not a list row. */
+
+/* The button: `inline-flex flex-none rounded-full disabled:opacity-50`, over the button reset
+   Tailwind's preflight gives a SPARC app — PromptFlow resets only margin and padding
+   (`* { margin: 0; padding: 0 }`), so the rest of that reset is here. */
+.sds-toggle {
+  appearance: none;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  display: inline-flex;
+  flex: none;
+  border-radius: 9999px;
+}
+
+.sds-toggle:disabled {
+  opacity: 0.5;
+}
+
+/* The track: `relative block flex-none rounded-full transition-colors duration-200 ease-in-out`,
+   then per size `h-5` and per kind `w-9` (the plain track: 2.25rem = 36 px). */
+.sds-switch-track {
+  position: relative;
+  display: block;
+  flex: none;
+  border-radius: 9999px;
+  transition-property: color, background-color, border-color, text-decoration-color, fill, stroke;
+  transition-duration: 200ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.sds-switch-toggle {
+  height: calc(20em / 13);
+}
+
+.sds-switch-toggle.sds-switch-plain {
+  width: calc(36em / 13);
+}
+
+/* OFF, at size "toggle": `bg-toggle-track-off`. */
+.sds-switch-toggle.sds-switch-off {
+  background-color: rgb(var(--color-toggle-track-off));
+}
+
+/* ON, Blue: `bg-exp-running`. */
+.sds-switch-on-blue {
+  background-color: rgb(var(--color-exp-running));
+}
+
+/* The thumb: `absolute left-0 top-1/2 z-10 rounded-full transition-[transform,background-color]
+   duration-200 ease-in-out`, then per size `h-4 w-4` (16 px). */
+.sds-switch-thumb {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  z-index: 10;
+  border-radius: 9999px;
+  transition-property: transform, background-color;
+  transition-duration: 200ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.sds-switch-toggle > .sds-switch-thumb {
+  width: calc(16em / 13);
+  height: calc(16em / 13);
+}
+
+/* OFF, at size "toggle": `[transform:translate(0.125rem,-50%)] bg-toggle-thumb-off` — the
+   inset, 2 px. */
+.sds-switch-toggle.sds-switch-off > .sds-switch-thumb {
+  transform: translate(calc(2em / 13), -50%);
+  background-color: rgb(var(--color-toggle-thumb-off));
+}
+
+/* ON, the plain toggle: `[transform:translate(1.125rem,-50%)]` — 2.25rem − 1rem − 0.125rem, so
+   36 − 16 − 2 = 18 px: the thumb lands exactly the inset from the right-hand end. */
+.sds-switch-toggle.sds-switch-plain.sds-switch-on > .sds-switch-thumb {
+  transform: translate(calc(18em / 13), -50%);
+}
+
+/* ON, Blue: `bg-toggle-thumb-on`. */
+.sds-switch-on-blue > .sds-switch-thumb {
+  background-color: rgb(var(--color-toggle-thumb-on));
+}
