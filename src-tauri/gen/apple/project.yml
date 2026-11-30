@@ -52,9 +52,18 @@ targets:
         UILaunchStoryboardName: LaunchScreen
         # The scene lifecycle (tao >= 0.37 installs its own scene delegate when this is
         # present): what iPadOS 26 windowing is built on and what newer SDKs require.
-        # One scene only — the mobile app has one resizable window (plan D5).
+        # One scene only — the mobile app has one resizable window (plan D5). The ONE
+        # configuration names tao's scene delegate by its runtime class name: TN3187 counts an
+        # app whose manifest names no configuration as not adopted, which an app built with the
+        # iOS 27 SDK is stopped at launch for (Phase 13.3, design-p13 D13.16). tao answers every
+        # connection with its own delegate class whatever this says. Keep the committed
+        # Info.plist in step (lib.rs `the_ios_app_runs_on_the_scene_lifecycle`).
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default Configuration
+                UISceneDelegateClassName: TaoSceneDelegate
         # A trackpad pinch reaches the app as ONE transform event, never two touches (Phase 3.1:
         # the native pinch recognizer takes only those, platform/ios_input.rs; Phase 10's pointer
         # path assumes indirect input too). UIKit 26.5 already answers YES for an app linked on

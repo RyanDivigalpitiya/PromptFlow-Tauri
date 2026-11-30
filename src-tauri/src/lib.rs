@@ -390,6 +390,73 @@ mod tests {
         assert_eq!(conf["bundle"]["iOS"]["minimumSystemVersion"], "16.4");
     }
 
+    /// The iOS app is on the scene lifecycle as TN3187 counts it (Phase 13.3, design-p13 D13.16):
+    /// the manifest names ONE scene configuration for the application role — "Default
+    /// Configuration", delegate class `TaoSceneDelegate`, the runtime name tao 0.37.2 registers
+    /// (`platform_impl/ios/scene.rs`; `nothing_widens_the_iphone_orientations` holds tao's version
+    /// and says to re-read its delegates before a bump) — beside `UIApplicationSupportsMultipleScenes`
+    /// false (one window, plan D5). An app built with the iOS 27 SDK whose manifest names no
+    /// configuration is stopped at launch; tao answers every connection with its own delegate class
+    /// whatever the plist says, so on the 26.5 SDK nothing a simulator can see depends on the entry —
+    /// this text pin is its check (a misspelled class still launches; the phone check's `launch` reads
+    /// the scene lines as a guard). Stated in `project.yml` AND in the committed Info.plist, which is
+    /// what the build reads: each file names the manifest once and states exactly this, nothing more.
+    #[test]
+    fn the_ios_app_runs_on_the_scene_lifecycle() {
+        let yml = include_str!("../gen/apple/project.yml");
+        let plist = include_str!("../gen/apple/promptflow-tauri_iOS/Info.plist");
+        let manifest = concat!("UIApplication", "SceneManifest");
+        // project.yml: the manifest's block — every non-comment line deeper than its key, with its
+        // depth below the key, so a second configuration, a second role or a moved key fails too.
+        let lines: Vec<&str> = yml.lines().collect();
+        let depth = |l: &str| l.len() - l.trim_start().len();
+        let at: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| l.trim() == format!("{manifest}:")).map(|(i, _)| i).collect();
+        assert_eq!(at.len(), 1, "project.yml names the scene manifest once");
+        let base = depth(lines[at[0]]);
+        let block: Vec<(usize, &str)> = lines[at[0] + 1..]
+            .iter()
+            .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+            .take_while(|l| depth(l) > base)
+            .map(|l| (depth(l) - base, l.trim()))
+            .collect();
+        assert_eq!(
+            block,
+            [
+                (2, "UIApplicationSupportsMultipleScenes: false"),
+                (2, "UISceneConfigurations:"),
+                (4, "UIWindowSceneSessionRoleApplication:"),
+                (6, "- UISceneConfigurationName: Default Configuration"),
+                (8, "UISceneDelegateClassName: TaoSceneDelegate"),
+            ],
+            "project.yml's scene manifest: one application-role configuration, TaoSceneDelegate"
+        );
+        // The committed Info.plist: the manifest's dict, its whitespace between tags dropped, is
+        // exactly this, followed by the next top-level key.
+        let entry = format!("<key>{manifest}</key>");
+        assert_eq!(plist.matches(&entry).count(), 1, "the committed Info.plist names the scene manifest once");
+        let after = &plist[plist.find(&entry).unwrap() + entry.len()..];
+        let tokens: String = after
+            .split('<')
+            .skip(1)
+            .map(|p| match p.split_once('>') {
+                Some((tag, text)) => format!("<{tag}>{}", text.trim()),
+                None => format!("<{p}"),
+            })
+            .collect();
+        let want = concat!(
+            "<dict>",
+            "<key>UIApplicationSupportsMultipleScenes</key><false/>",
+            "<key>UISceneConfigurations</key><dict>",
+            "<key>UIWindowSceneSessionRoleApplication</key><array><dict>",
+            "<key>UISceneConfigurationName</key><string>Default Configuration</string>",
+            "<key>UISceneDelegateClassName</key><string>TaoSceneDelegate</string>",
+            "</dict></array>",
+            "</dict>",
+            "</dict><key>",
+        );
+        assert!(tokens.starts_with(want), "the committed Info.plist's scene manifest: one application-role configuration, TaoSceneDelegate — it reads {}", &tokens[..tokens.len().min(want.len() + 40)]);
+    }
+
     /// A trackpad pinch reaches the app as ONE transform event, never two touches, only while
     /// indirect input is on: UIKit 26.5 answers YES with no key for an app linked on iOS 17 or
     /// later, but a later SDK's default — or a `false` here — would turn the pinch back into

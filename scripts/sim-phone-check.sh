@@ -99,11 +99,12 @@ GROUP_KEYS="00-plist 01-launch 02-safe 05-topbar 06-sheets 07-keyboard 09-swipe 
 # the thing it judges, so this commit's run neither fails for it nor pretends to judge it:
 #   ROUTES_FROM_C6  the row menu's Pin to Focus / Unpin from Focus / Add Note (C6, D13.13): the `touch`
 #                   group's pin and note steps — ON since C6, which built them
-#   SCENE_FROM_C8   the scene configuration (C8, D13.16): `launch`'s scene-log guard
+#   SCENE_FROM_C8   the scene configuration (C8, D13.16): `launch`'s scene-log guard — ON since C8,
+#                   which added the configuration
 #   WC_GUARD        D13.9's guard, only if P13-3 read a non-zero `chrome left` (C2): `safe` then requires
 #                   NO `[pf-shell] chrome left=` line and `phone.wcLeft` 0
 ROUTES_FROM_C6="1"
-SCENE_FROM_C8=""
+SCENE_FROM_C8="1"
 WC_GUARD=""
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -956,7 +957,9 @@ g_launch() {
   calibrate
   shot 01-portrait-outline
   local scene_ok adopt
-  scene_ok=$(grep -c 'sceneOfRecord: sceneID:com.ryandiv.promptflow-mobile-default' "$EV/app-log-all.txt" 2>/dev/null || true)
+  # UIKit's own line names the scene id twice over: `sceneOfRecord: sceneID: sceneID:<bundle>-default`
+  # (iOS 26.5; read in C1's and Phase 8's whole-app logs, at the default level).
+  scene_ok=$(grep -c 'sceneOfRecord: sceneID: sceneID:com.ryandiv.promptflow-mobile-default' "$EV/app-log-all.txt" 2>/dev/null || true)
   adopt=$(grep -c 'does not adopt UIScene lifecycle\|UIScene lifecycle will soon be required\|could not load class' "$EV/app-log-all.txt" 2>/dev/null || true)
   if [ -n "$SCENE_FROM_C8" ]; then
     check "the scene of record is the app's default scene ($scene_ok line(s))" "[ '$scene_ok' -gt 0 ]"
