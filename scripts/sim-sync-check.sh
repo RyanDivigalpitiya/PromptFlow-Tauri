@@ -57,7 +57,9 @@
 #      return brings it and the wait; L3 the switch off: the hold ends, no wait is sent, an edit
 #      waits for Sync Now, then on again; L4 the hub restarted mid-hold: read DURING the
 #      outage, two failed waits are no sync trouble (indicator, popover) and the line says
-#      paused, at most four arms; then the wait is back; L5 the DEPLOYED hub (v0.2.0, from
+#      paused; over the whole outage, counted just before the hub returns, at most
+#      floor(log2(T + 1)) arms in its T s (the backoff doubles); then the wait is back; L5 the
+#      DEPLOYED hub (v0.2.0, from
 #      `sync-compat-check.sh build-old`) swapped in on the same database and ports, each `down`
 #      under the running binary's own path: one Sync Now and the line says the hub offers no
 #      live updates, and over 60 s at most ONE request that is neither pull nor push reaches
@@ -674,6 +676,17 @@ body() {
   status_url=$("$PG" info | sed -n 's/^status_url=//p')
   bearer=$(cat "$("$PG" info | sed -n 's/^bearer_file=//p')")
   stats() { curl -s -m 5 "$status_url/stats"; }
+  # One number from /stats (a jq expression), or FAILED: an unreadable /stats — curl failing, an
+  # empty or a non-JSON body — must never read as 0 (or as two equal empties) in a bound, nor end
+  # the run with curl's own exit code. In `x=$(statnum …)` the FAILED line goes to the transcript
+  # (fd 3) and the assignment's status ends the run, exit 1. (Polls keep `stats`: a moment with
+  # no answer there is just "not yet".)
+  statnum() {
+    local v
+    v=$(stats | jq -r "$1" 2>/dev/null) || v=""
+    [[ "$v" =~ ^-?[0-9]+$ ]] || fail "/stats unreadable at $status_url: $1 read '$v'"
+    printf '%s' "$v"
+  }
 
   say "--- 1. the hub and the Mac: L, B (60 children), X, seeded"
   L=$(a add "PF8-L"); B=$(a add "PF8-B"); a add-tree "$B" 60; X=$(a add "PF8-X")
@@ -1020,7 +1033,7 @@ EOF
 # live_groups — L0–L5 on the iPad; L6 (L0, L1 with one edit, L2) in the phone mode. Called from
 # `body`, so its `stats`, `hub_url` and `bearer` are in scope.
 live_groups() {
-  local i n m w0 w1 im0 im1 gap arrivals="" t0 t m2 m4 m5 arms base5 now5 grew5 pst w3
+  local i n m w0 w1 im0 im1 gap arrivals="" t0 t m2 m4 m5 arms arms0 t4 T4 nf4 bound4 base5 now5 grew5 pst w3
   if [ -n "$PHONE" ]; then
     say "--- L6. live updates on the phone (Phase 14): L0, L1 (one edit), L2 — poll 600, so no poll delivers inside a step's window"
   else
@@ -1042,14 +1055,14 @@ live_groups() {
   [ -z "$PHONE" ] || n=1
   for i in $(seq 1 "$n"); do
     [ "$i" = 1 ] || until_ok 10 "the hub holds the simulator's wait again (edit $i)" held_here
-    w0=$(stats | jq '.live.woken'); im0=$(stats | jq '.live.immediate')
+    w0=$(statnum '.live.woken'); im0=$(statnum '.live.immediate')
     m=$(trace_count)
     a edit "$X" "PF14-X live-$i"
     t0=$(now_s)
     a sync
     arrive_within 3 "$X" "PF14-X live-$i" "$t0" || fail "Mac edit $i reaches the simulator through the wait (not within 3 s of the Mac's sync, at poll 600 with no Sync Now)"
     until_ok 5 "the trace shows the wait's changed answer (edit $i)" "[ \"\$(python3 \"\$H\" trace-count \"\$EV/app-log.txt\" $m 'live answer gen=[0-9]+ changed')\" -ge 1 ]"
-    w1=$(stats | jq '.live.woken'); im1=$(stats | jq '.live.immediate')
+    w1=$(statnum '.live.woken'); im1=$(statnum '.live.immediate')
     [ "$w1" -gt "$w0" ] && [ "$im1" = "$im0" ] \
       || fail "edit $i should WAKE the held wait: live.woken $w0 → $w1, live.immediate $im0 → $im1"
     # The app's own figure, once the stream has the triggered cycle's line (informational: the
@@ -1070,11 +1083,11 @@ live_groups() {
   if [ -z "$PHONE" ]; then
     say "--- L1b. the simulator's OWN push wakes no wait"
     until_ok 10 "the hub holds the simulator's wait" held_here
-    w0=$(stats | jq '.live.woken')
+    w0=$(statnum '.live.woken')
     sk f12 "text: own" >/dev/null
     until_ok 25 "the Mac has the simulator's own push" "a sync && a expect-text $L 'PF8-L from-sim bg own'"
     sleep 3
-    w1=$(stats | jq '.live.woken')
+    w1=$(statnum '.live.woken')
     [ "$w1" = "$w0" ] || fail "the simulator's own push woke a wait: live.woken $w0 (read before the push) → $w1"
     held_here || fail "the simulator's wait is no longer held after its own push"
     ok "live.woken $w0 before the push and 3 s after the Mac read it; the wait still held — a device is never woken by its own push"
@@ -1108,6 +1121,7 @@ live_groups() {
   live_switch off "$LINE_OFF" 13-live-off-L3
   until_ok 55 "the switched-off app's last wait released" released_here
   w3=$(devstat '.req_waits')
+  [[ "$w3" =~ ^[0-9]+$ ]] || fail "this store's req_waits on /stats reads '$w3' (unreadable, or no device $DEVID)"
   a edit "$X" "PF14-X off-live"; a sync
   sleep 6
   [ "$(simtext "$X")" != "PF14-X off-live" ] || fail "off-live arrived with the switch off (poll 600: only a wait could have brought it)"
@@ -1125,6 +1139,7 @@ live_groups() {
   say "--- L4. the hub restarted mid-hold: a quiet backoff, never sync trouble"
   until_ok 10 "the hub holds the simulator's wait" held_here
   m4=$(trace_count)
+  t4=$(now_s)
   "$PG" down >/dev/null
   until_ok 15 "two failed waits while the hub is down" "[ \"\$(python3 \"\$H\" trace-count \"\$EV/app-log.txt\" $m4 'live answer gen=[0-9]+ failed')\" -ge 2 ]"
   # Read DURING the outage, before any cycle has run (poll 600): after a cycle that succeeded the
@@ -1137,17 +1152,29 @@ live_groups() {
   [ "$pst" != "Sync needs attention" ] && [ -n "$pst" ] || fail "the popover's state line during the outage: '$pst'"
   shot 15-live-outage-popover
   sk escape >/dev/null
-  arms=$(python3 "$H" trace-count "$EV/app-log.txt" "$m4" 'live arm gen=')
-  [ "$arms" -le 4 ] || fail "$arms waits armed during the outage (at most four: 2 s doubling, jittered)"
+  arms0=$(python3 "$H" trace-count "$EV/app-log.txt" "$m4" 'live arm gen=')
+  [ "$arms0" -le 4 ] || fail "$arms0 waits armed in the outage's first seconds (at most four: 2 s doubling, jittered)"
   sleep 0.5
   settings_open
   [ "$(dj '.texts.liveState // ""')" = "$LINE_PAUSED" ] || fail "the line during the outage: '$(dj '.texts.liveState')'"
   shot 16-live-paused
   settings_close
+  # The WHOLE outage's arms, counted just before the hub comes back (review fix, tests-measure 2:
+  # read at the popover, the bound covered only its first ~3 s, and a backoff that never doubled
+  # passed). The cut lands after t4; a correct build's k-th arm then comes no sooner than
+  # 2^k − 1 s after it (2 s doubling, jitter ≥ 0.5: arms in [1,2], [3,6], [7,14], [15,30] s), so
+  # over T s it arms at most floor(log2(T + 1)) times — 3 in the ~11 s this outage lasts.
+  sleep 0.3
+  T4=$(awk -v a="$t4" -v b="$(now_s)" 'BEGIN { printf "%.3f", b - a }')
+  arms=$(python3 "$H" trace-count "$EV/app-log.txt" "$m4" 'live arm gen=')
+  nf4=$(python3 "$H" trace-count "$EV/app-log.txt" "$m4" 'live answer gen=[0-9]+ failed')
+  bound4=$(awk -v t="$T4" 'BEGIN { print int(log(t + 1) / log(2) + 1e-9) }')
+  [ "$arms" -le "$bound4" ] \
+    || fail "$arms waits armed in the outage's $(printf '%.1f' "$T4") s (at most $bound4: 2 s doubling, jittered — arms in [1,2], [3,6], [7,14], [15,30] s)"
   "$PG" up >>"$BASE/pg.log" 2>&1 || fail "the playground hub would not come back up"
   until_ok 60 "the wait is back after a restart" held_here
   latency "hub back to the wait held again (the backoff's timer)" "$ELAPSED"
-  ok "during the outage: $(python3 "$H" trace-count "$EV/app-log.txt" "$m4" 'live answer gen=[0-9]+ failed') failed waits, $arms armed; the indicator '$(dj '.indicator.cls // ""')' (no trouble), the popover '$pst', the line '$LINE_PAUSED'; after the restart the wait is back"
+  ok "during the outage's $(printf '%.1f' "$T4") s: $nf4 failed waits and $arms armed (at most $bound4), both read just before the hub came back; the indicator '$(dj '.indicator.cls // ""')' (no trouble), the popover '$pst', the line '$LINE_PAUSED'; after the restart the wait is back"
 
   say "--- L5. the DEPLOYED hub (v0.2.0) on the same database and ports, then back"
   until_ok 10 "the hub holds the simulator's wait" held_here
@@ -1158,8 +1185,7 @@ live_groups() {
   # Which hub answers — read BEFORE the baseline, so the allowance below is the app's alone.
   curl -s -m 5 -H "Authorization: Bearer $bearer" "$hub_url/v1/health" | jq -e 'has("liveWait") | not' >/dev/null \
     || fail "the swapped-in hub's /v1/health names liveWait: not the deployed hub"
-  base5=$(stats | jq '.requests | .count - .pushes - .pulls')
-  [[ "$base5" =~ ^[0-9]+$ ]] || fail "the deployed hub's /stats gives no requests ('$base5')"
+  base5=$(statnum '.requests | .count - .pushes - .pulls')
   t0=$(now_s)
   # One ordinary cycle reads a page without liveWait: at poll 600 nothing else would run one,
   # and the controller drops an offer only after a cycle.
@@ -1174,7 +1200,7 @@ live_groups() {
   settings_close
   t=$(awk -v a="$t0" -v b="$(now_s)" 'BEGIN { s = 60 - (b - a); printf "%.1f", (s > 0 ? s : 0) }')
   sleep "$t"
-  now5=$(stats | jq '.requests | .count - .pushes - .pulls')
+  now5=$(statnum '.requests | .count - .pushes - .pulls')
   grew5=$((now5 - base5))
   [ "$grew5" -le 1 ] || fail "$grew5 requests that are neither pulls nor pushes reached the deployed hub in 60 s in the foreground (at most one: a re-arm's 404)"
   ok "on the deployed hub: Sync Now, then the line '$LINE_UNAVAILABLE'; over 60 s in the foreground $grew5 request(s) neither pull nor push reached it (at most one /v1/wait)"
