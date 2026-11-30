@@ -89,6 +89,21 @@ impl LoopCore {
         }
     }
 
+    /// A gate the shell's facts have already CLOSED — the switch off, or (the Mac) no window
+    /// visible — is applied BEFORE an event is handled, so nothing the event does arms on the
+    /// controller's old, open gate: a held wait's answer queued ahead of the switch's `Gate`
+    /// nudge, a cycle that ends while the switch is flipped, a backoff that expires while the
+    /// window is hidden (review fix, clients 1 — each once handed the shell one more `Arm`, and
+    /// `start_wait` sent it, with the switch off). Only a CLOSING is applied early: the
+    /// foreground is the pacer's own and moves inside the message, and an open gate applied
+    /// before `after_cycle` would arm on the old offer's cursor — opening stays the
+    /// after-message `on_gate`'s and the `Gate` nudge's.
+    fn close_from(&mut self, facts: GateFacts, now: Instant) {
+        if !(facts.switch && facts.visible) {
+            let _ = self.live.on_gate(self.gate(facts), false, now);
+        }
+    }
+
     /// When the shell should wake with no message: the pacer's instant or the controller's
     /// backoff, whichever is first.
     pub fn wake_at(&self) -> Option<Instant> {
@@ -129,6 +144,7 @@ impl LoopCore {
 
     /// A message from the channel.
     pub fn on_message(&mut self, msg: Nudge, facts: GateFacts, now: Instant) -> Vec<Action> {
+        self.close_from(facts, now);
         let mut acts = Vec::new();
         let mut cycle_follows = false;
         match msg {
@@ -171,8 +187,9 @@ impl LoopCore {
         acts
     }
 
-    /// The shell woke with no message.
-    pub fn on_timeout(&mut self, now: Instant) -> Vec<Action> {
+    /// The shell woke with no message; `facts` as the shell reads them now.
+    pub fn on_timeout(&mut self, facts: GateFacts, now: Instant) -> Vec<Action> {
+        self.close_from(facts, now);
         let mut acts = Vec::new();
         if self.live.wake_at().is_some_and(|t| now >= t) {
             let arm = self.live.on_timer(now);
@@ -186,8 +203,9 @@ impl LoopCore {
     }
 
     /// A cycle the shell ran has ended: today's order — `failed`, "again", `ended` — then the
-    /// controller.
-    pub fn on_cycle_end(&mut self, out: CycleOut, fresh_agent: bool, now: Instant) -> Vec<Action> {
+    /// controller. `facts` as the shell reads them once the cycle has returned.
+    pub fn on_cycle_end(&mut self, out: CycleOut, fresh_agent: bool, facts: GateFacts, now: Instant) -> Vec<Action> {
+        self.close_from(facts, now);
         let mut acts = Vec::new();
         if matches!(out.ran, Ran::Failed(_)) {
             // Whatever path its connections took may be gone (D8.14).
@@ -318,7 +336,7 @@ mod tests {
                 match a {
                     Action::Cycle { confirm, fresh_agent } => {
                         got.push((t.duration_since(t0).as_millis(), confirm, fresh_agent));
-                        next.extend(core.on_cycle_end(done(live()), fresh_agent, t));
+                        next.extend(core.on_cycle_end(done(live()), fresh_agent, facts, t));
                     }
                     Action::Arm(arm, _) => {
                         *n_arms += 1;
@@ -360,7 +378,7 @@ mod tests {
                 Ev::Commit => (core.on_message(Nudge::Commit, facts, t), bare.on(Nudge::Commit, t)),
                 Ev::Now => (core.on_message(Nudge::Now, facts, t), bare.on(Nudge::Now, t)),
                 Ev::Net => (core.on_message(Nudge::NetworkChanged, facts, t), bare.on(Nudge::NetworkChanged, t)),
-                Ev::Timer => (core.on_timeout(t), bare.on_timer(t)),
+                Ev::Timer => (core.on_timeout(facts, t), bare.on_timer(t)),
             };
             if let Step::Cycle { confirm, fresh_agent } = step {
                 want.push((t.duration_since(t0).as_millis(), confirm, fresh_agent));
@@ -404,16 +422,16 @@ mod tests {
         let t0 = Instant::now();
         let mut c = core(Schedule::DESKTOP, t0);
         c.start(ON, t0);
-        let acts = c.on_cycle_end(done(Some(offer(1))), false, t0);
+        let acts = c.on_cycle_end(done(Some(offer(1))), false, ON, t0);
         let a = arms(&acts)[0];
         c.on_started(a.gen, Start::Started, t0);
         c.on_message(answer(a.gen, Outcome::Failed, S), ON, t0 + S);
         assert_eq!(c.wake_at(), Some(t0 + 3 * S), "the backoff is first");
-        let acts = c.on_timeout(t0 + 3 * S);
+        let acts = c.on_timeout(ON, t0 + 3 * S);
         assert!(cycles(&acts).is_empty(), "the live timer runs no cycle");
         assert_eq!(arms(&acts).len(), 1, "it re-arms");
         assert_eq!(c.wake_at(), Some(t0 + 15 * S), "the poll, from the grace cycle's end, unmoved");
-        assert_eq!(cycles(&c.on_timeout(t0 + 15 * S)), vec![(false, false)]);
+        assert_eq!(cycles(&c.on_timeout(ON, t0 + 15 * S)), vec![(false, false)]);
     }
 
     /// sync-safety m3: the grace cycle is judged like any other — its offer arms a wait with
@@ -423,7 +441,7 @@ mod tests {
         let t0 = Instant::now();
         let mut c = core(Schedule { grace: Duration::ZERO, debounce: 2 * S, poll: None }, t0);
         assert_eq!(cycles(&c.start(ON, t0)), vec![(false, false)]);
-        let acts = c.on_cycle_end(done(Some(offer(4))), false, t0);
+        let acts = c.on_cycle_end(done(Some(offer(4))), false, ON, t0);
         assert_eq!(arms(&acts).iter().map(|a| a.since).collect::<Vec<_>>(), vec![4]);
         assert_eq!(shown(&acts), Some(Some(LiveShown::On)));
         assert_eq!(c.wake_at(), None, "no poll, no backoff");
@@ -436,7 +454,7 @@ mod tests {
         let t0 = Instant::now();
         let mut c = core(Schedule::MOBILE, t0);
         c.start(ON, t0);
-        let a = arms(&c.on_cycle_end(done(Some(offer(1))), false, t0))[0];
+        let a = arms(&c.on_cycle_end(done(Some(offer(1))), false, ON, t0))[0];
         c.on_started(a.gen, Start::Started, t0);
         let acts = c.on_message(Nudge::Flush(Flush::new(t0 + 25 * S, Box::new(|_| {}))), ON, t0 + S);
         assert!(acts.iter().any(|x| matches!(x, Action::Flush(_))));
@@ -454,15 +472,15 @@ mod tests {
         let t0 = Instant::now();
         let mut c = core(Schedule::DESKTOP, t0);
         c.start(ON, t0);
-        let a = arms(&c.on_cycle_end(done(Some(offer(1))), false, t0))[0];
+        let a = arms(&c.on_cycle_end(done(Some(offer(1))), false, ON, t0))[0];
         c.on_started(a.gen, Start::Started, t0);
         let acts = c.on_message(Nudge::NetworkChanged, ON, t0 + S);
         assert!(cycles(&acts).is_empty() && arms(&acts).is_empty());
         let acts = c.on_message(answer(a.gen, Outcome::Failed, S), ON, t0 + S);
         assert_eq!(shown(&acts), Some(Some(LiveShown::On)), "the dying answer counted nothing");
-        let acts = c.on_timeout(t0 + 3 * S);
+        let acts = c.on_timeout(ON, t0 + 3 * S);
         assert_eq!(cycles(&acts), vec![(false, true)], "the debounced cycle, on a fresh agent");
-        let acts = c.on_cycle_end(done(Some(offer(1))), true, t0 + 3 * S);
+        let acts = c.on_cycle_end(done(Some(offer(1))), true, ON, t0 + 3 * S);
         assert_eq!(arms(&acts).len(), 1, "re-armed on the fresh agent");
     }
 
@@ -472,7 +490,7 @@ mod tests {
         let t0 = Instant::now();
         let mut c = core(Schedule::MOBILE, t0);
         c.start(ON, t0);
-        let a = arms(&c.on_cycle_end(done(Some(offer(1))), false, t0))[0];
+        let a = arms(&c.on_cycle_end(done(Some(offer(1))), false, ON, t0))[0];
         c.on_started(a.gen, Start::Started, t0);
         let acts = c.on_message(Nudge::Foreground, ON, t0 + S);
         assert!(cycles(&acts).is_empty(), "within the de-dup: nothing");
@@ -495,7 +513,7 @@ mod tests {
             let t0 = Instant::now();
             let mut c = core(Schedule::DESKTOP, t0);
             c.start(ON, t0);
-            let a = arms(&c.on_cycle_end(done(Some(offer(1))), false, t0))[0];
+            let a = arms(&c.on_cycle_end(done(Some(offer(1))), false, ON, t0))[0];
             c.on_started(a.gen, Start::Started, t0);
             for (i, acts) in [
                 c.on_message(answer(a.gen, outcome, Duration::from_millis(10)), ON, t0 + S),
@@ -593,12 +611,12 @@ mod tests {
             (Ran::Held, false),
             (Ran::Off, false),
         ] {
-            let acts = c.on_cycle_end(CycleOut { ran, pages: 1, live: None }, false, t0);
+            let acts = c.on_cycle_end(CycleOut { ran, pages: 1, live: None }, false, OFF, t0);
             assert_eq!(acts.iter().any(|a| matches!(a, Action::Again)), again);
         }
-        c.on_cycle_end(CycleOut { ran: Ran::Failed("x".into()), pages: 0, live: None }, false, t0);
+        c.on_cycle_end(CycleOut { ran: Ran::Failed("x".into()), pages: 0, live: None }, false, OFF, t0);
         assert_eq!(cycles(&c.on_message(Nudge::Now, OFF, t0)), vec![(false, true)]);
-        c.on_cycle_end(done(None), true, t0);
+        c.on_cycle_end(done(None), true, OFF, t0);
         c.on_flush_end(&Flushed::Failed("x".into()), t0);
         assert_eq!(cycles(&c.on_message(Nudge::Now, OFF, t0)), vec![(false, true)]);
     }
@@ -609,15 +627,91 @@ mod tests {
         let t0 = Instant::now();
         let mut c = core(Schedule::DESKTOP, t0);
         c.start(ON, t0);
-        let a = arms(&c.on_cycle_end(done(Some(offer(1))), false, t0))[0];
+        let a = arms(&c.on_cycle_end(done(Some(offer(1))), false, ON, t0))[0];
         c.on_started(a.gen, Start::Started, t0);
         c.on_message(Nudge::Commit, ON, t0 + S);
         let acts = c.on_message(answer(a.gen, Outcome::Changed { latest_seq: 2 }, S), ON, t0 + S);
         assert!(cycles(&acts).is_empty() && arms(&acts).is_empty(), "the debounce's cycle pulls first");
-        let acts = c.on_timeout(t0 + 3 * S);
+        let acts = c.on_timeout(ON, t0 + 3 * S);
         assert_eq!(cycles(&acts).len(), 1);
-        let acts = c.on_cycle_end(done(Some(offer(2))), false, t0 + 3 * S);
+        let acts = c.on_cycle_end(done(Some(offer(2))), false, ON, t0 + 3 * S);
         assert_eq!(arms(&acts).iter().map(|a| a.since).collect::<Vec<_>>(), vec![2], "healthy: re-armed past it");
+    }
+
+    const HIDDEN: GateFacts = GateFacts { switch: true, visible: false };
+
+    /// A core with one wait armed on cursor 1 and started — the switch on, the window visible.
+    fn armed_core(t0: Instant) -> (LoopCore, Arm) {
+        let mut c = core(Schedule::DESKTOP, t0);
+        c.start(ON, t0);
+        let a = arms(&c.on_cycle_end(done(Some(offer(1))), false, ON, t0))[0];
+        c.on_started(a.gen, Start::Started, t0);
+        (c, a)
+    }
+
+    /// Review fix (clients 1): the switch flipped off — or, on the Mac, the window hidden — while
+    /// the held wait's answer is already queued ahead of the switch's `Gate` nudge. The answer is
+    /// read with the gate the facts have closed, so it hands the shell NO Arm: a full hold's
+    /// Quiet re-arms nothing, and a Changed rings no doorbell (the switched-off behaviour: the
+    /// poll finds it). The offer is kept, so the gate opened again arms at once. The control:
+    /// the same answers read with the gate open arm (a Quiet) or cycle (a Changed).
+    #[test]
+    fn an_answer_read_with_the_gate_closed_arms_nothing() {
+        for closed in [OFF, HIDDEN] {
+            for outcome in [Outcome::Quiet, Outcome::Changed { latest_seq: 9 }] {
+                let t0 = Instant::now();
+                let (mut c, a) = armed_core(t0);
+                let acts = c.on_message(answer(a.gen, outcome, 50 * S), closed, t0 + 50 * S);
+                let got: Vec<u64> = arms(&acts).iter().map(|x| x.gen).collect();
+                assert!(got.is_empty(), "{closed:?} {outcome:?}: an Arm handed to the shell with the gate closed: {got:?}");
+                assert!(cycles(&acts).is_empty(), "{closed:?} {outcome:?}: a doorbell rang with the gate closed");
+                let acts = c.on_message(Nudge::Live(LiveEvent::Gate), ON, t0 + 51 * S);
+                assert_eq!(arms(&acts).iter().map(|x| x.since).collect::<Vec<_>>(), vec![1], "{closed:?} {outcome:?}: opened again, it arms on the kept offer");
+
+                let (mut c, a) = armed_core(t0);
+                let acts = c.on_message(answer(a.gen, outcome, 50 * S), ON, t0 + 50 * S);
+                match outcome {
+                    Outcome::Quiet => assert_eq!(arms(&acts).len(), 1, "the control: a Quiet read with the gate open re-arms"),
+                    _ => assert_eq!(cycles(&acts).len(), 1, "the control: a Changed read with the gate open runs its cycle"),
+                }
+            }
+        }
+    }
+
+    /// Review fix (clients 1): a cycle that moved the cursor ends with the switch already off
+    /// (flipped while it ran) or the window hidden: its end disarms and arms NOTHING, though the
+    /// controller's stored gate was still open. Opened again, it arms on that cycle's cursor. The
+    /// control: the same end with the gate open re-arms past it.
+    #[test]
+    fn a_cycle_that_ends_with_the_gate_closed_arms_nothing() {
+        for closed in [OFF, HIDDEN] {
+            let t0 = Instant::now();
+            let (mut c, _) = armed_core(t0);
+            let acts = c.on_cycle_end(done(Some(offer(2))), false, closed, t0 + S);
+            assert!(arms(&acts).is_empty(), "{closed:?}: a cycle's end armed with the gate closed");
+            let acts = c.on_message(Nudge::Live(LiveEvent::Gate), ON, t0 + 2 * S);
+            assert_eq!(arms(&acts).iter().map(|x| x.since).collect::<Vec<_>>(), vec![2], "{closed:?}: opened again, past the cycle");
+
+            let (mut c, _) = armed_core(t0);
+            let acts = c.on_cycle_end(done(Some(offer(2))), false, ON, t0 + S);
+            assert_eq!(arms(&acts).iter().map(|x| x.since).collect::<Vec<_>>(), vec![2], "the control: re-armed past the cycle");
+        }
+    }
+
+    /// Review fix (clients 1): a backoff that expires with the switch off or the window hidden
+    /// arms nothing. The control: the same expiry with the gate open re-arms.
+    #[test]
+    fn a_backoff_that_expires_with_the_gate_closed_arms_nothing() {
+        for closed in [OFF, HIDDEN] {
+            for (facts, want) in [(closed, 0), (ON, 1)] {
+                let t0 = Instant::now();
+                let (mut c, a) = armed_core(t0);
+                c.on_message(answer(a.gen, Outcome::Failed, S), ON, t0 + S);
+                assert_eq!(c.wake_at(), Some(t0 + 3 * S), "the backoff is first");
+                let acts = c.on_timeout(facts, t0 + 3 * S);
+                assert_eq!(arms(&acts).len(), want, "{facts:?} at the backoff's expiry");
+            }
+        }
     }
 
     /// Never more than three waiters through the core either.
@@ -627,14 +721,14 @@ mod tests {
         let mut c = core(Schedule::DESKTOP, t0);
         c.start(ON, t0);
         let mut started = 0;
-        let mut acts = c.on_cycle_end(done(Some(offer(1))), false, t0);
+        let mut acts = c.on_cycle_end(done(Some(offer(1))), false, ON, t0);
         for i in 0..6u32 {
             for a in arms(&acts) {
                 c.on_started(a.gen, Start::Started, t0);
                 started += 1;
             }
             c.on_message(Nudge::NetworkChanged, ON, t0 + i * S);
-            acts = c.on_cycle_end(done(Some(offer(1))), true, t0 + i * S);
+            acts = c.on_cycle_end(done(Some(offer(1))), true, ON, t0 + i * S);
         }
         assert_eq!(started, MAX_ALIVE);
     }

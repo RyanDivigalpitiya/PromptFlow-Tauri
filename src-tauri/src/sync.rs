@@ -1151,7 +1151,7 @@ fn drive_with(
                     sync_trace!("step Cycle confirm={confirm} fresh={fresh_agent}");
                     let out = cycle(confirm, fresh_agent);
                     hooks.cycle_ended();
-                    core.on_cycle_end(out, fresh_agent, Instant::now())
+                    core.on_cycle_end(out, fresh_agent, hooks.facts(), Instant::now())
                 }
                 Action::Flush(f) => {
                     sync_trace!("step Flush");
@@ -1220,7 +1220,7 @@ fn drive_with(
                 core.on_message(n, hooks.facts(), now)
             }
             None if stop.is_some_and(|s| now >= s) => return,
-            None => core.on_timeout(now),
+            None => core.on_timeout(hooks.facts(), now),
         };
         if let Some(why) = core.take_disarmed() {
             sync_trace!("live disarm why={why}");
@@ -3634,6 +3634,105 @@ mod tests {
             after.extend(e.strip_prefix("shown ").map(str::to_string));
         }
         assert!(!after.is_empty() && after.iter().all(|s| s == "unavailable"), "lines published after the unoffered cycle: {after:?}");
+        drop(tx);
+        thread.join().unwrap();
+    }
+
+    /// Hooks whose switch is an atomic the test flips, as `set_live_switch` flips `LIVE_SWITCH`:
+    /// every start is reported on `ev` with the switch as it read at that start.
+    struct Flip {
+        ev: Sender<String>,
+        on: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl LoopHooks for Flip {
+        fn facts(&mut self) -> GateFacts {
+            GateFacts { switch: self.on.load(Ordering::SeqCst), visible: true }
+        }
+        fn start(&mut self, arm: &Arm, _offer: &LiveOffer) -> Start {
+            let _ = self.ev.send(format!("arm gen={} since={} switch={}", arm.gen, arm.since, self.on.load(Ordering::SeqCst)));
+            Start::Started
+        }
+    }
+
+    /// A loop driven with `Flip` hooks (the switch on) whose cycles offer the cursors `cursors`
+    /// hands out (the last repeated), each cycle first running `during` (the test's flip).
+    fn flip_loop(
+        cursors: Vec<i64>,
+        during: impl Fn(usize) + Send + 'static,
+    ) -> (Sender<Nudge>, Receiver<String>, std::sync::Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>) {
+        let (tx, rx) = std::sync::mpsc::channel::<Nudge>();
+        let (ev_tx, ev) = std::sync::mpsc::channel::<String>();
+        let on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let on2 = on.clone();
+        let schedule = Schedule { grace: Duration::ZERO, debounce: Duration::from_secs(2), poll: None };
+        let thread = std::thread::spawn(move || {
+            let mut cursors = std::collections::VecDeque::from(cursors);
+            let mut n = 0usize;
+            let mut hooks = Flip { ev: ev_tx, on: on2 };
+            drive_with(
+                rx,
+                schedule,
+                move |_, _| {
+                    during(n);
+                    n += 1;
+                    let c = if cursors.len() > 1 { cursors.pop_front().unwrap() } else { cursors[0] };
+                    CycleOut { ran: Ran::Done { again: false }, pages: 1, live: Some(live_offer(c, 0)) }
+                },
+                |_| Flushed::Idle,
+                |_| {},
+                &mut hooks,
+                Box::new(|| 1.0),
+            )
+        });
+        (tx, ev, on, thread)
+    }
+
+    /// Review fix (clients 1), at the SHELL: the switch flipped off — the atomic first, then the
+    /// `Gate` nudge, as `set_live_switch` does — while a full hold's Quiet sits in the channel
+    /// AHEAD of that nudge, so the loop reads the answer with the atomic already off and the
+    /// controller's stored gate still open. (Set up in that order — the atomic, the answer, the
+    /// nudge — so the loop's view is exactly that one, never a race with the test.) The shell
+    /// never calls `start` again: before the fix the Quiet re-armed on the old, open gate and
+    /// `start` sent one more wait with the switch off.
+    #[test]
+    fn the_shell_starts_no_wait_once_the_switch_is_off_though_an_answer_was_queued_first() {
+        let (tx, ev, on, thread) = flip_loop(vec![5], |_| {});
+        assert_eq!(ev.recv_timeout(Duration::from_secs(5)).unwrap(), "arm gen=1 since=5 switch=true");
+        on.store(false, Ordering::SeqCst);
+        tx.send(Nudge::Live(LiveEvent::Answer(Answered { gen: 1, outcome: crate::live::Outcome::Quiet, elapsed: Duration::from_secs(50) })))
+            .unwrap();
+        tx.send(Nudge::Live(LiveEvent::Gate)).unwrap();
+        let next = ev.recv_timeout(Duration::from_millis(500));
+        assert!(next.is_err(), "the shell started a wait with the switch off: {next:?}");
+        // Switched on again: the kept offer arms at once (the control).
+        on.store(true, Ordering::SeqCst);
+        tx.send(Nudge::Live(LiveEvent::Gate)).unwrap();
+        assert_eq!(ev.recv_timeout(Duration::from_secs(5)).unwrap(), "arm gen=2 since=5 switch=true");
+        drop(tx);
+        thread.join().unwrap();
+    }
+
+    /// Review fix (clients 1), at the SHELL: the switch flipped off WHILE a cycle runs (its
+    /// closure flips the atomic), the cycle moving the cursor 5 → 6. Its end arms nothing:
+    /// before the fix it re-armed on the controller's old gate and `start` sent a wait.
+    #[test]
+    fn the_shell_starts_no_wait_after_a_cycle_the_switch_went_off_during() {
+        let flip = std::sync::Arc::new(std::sync::Mutex::new(None::<std::sync::Arc<std::sync::atomic::AtomicBool>>));
+        let flip2 = flip.clone();
+        let (tx, ev, on, thread) = flip_loop(vec![5, 6], move |n| {
+            if n == 1 {
+                if let Some(on) = flip2.lock().unwrap().as_ref() {
+                    on.store(false, Ordering::SeqCst);
+                }
+            }
+        });
+        *flip.lock().unwrap() = Some(on.clone());
+        assert_eq!(ev.recv_timeout(Duration::from_secs(5)).unwrap(), "arm gen=1 since=5 switch=true");
+        tx.send(Nudge::Now).unwrap();
+        let next = ev.recv_timeout(Duration::from_millis(500));
+        assert!(next.is_err(), "the shell started a wait after a cycle that ended with the switch off: {next:?}");
+        assert!(!on.load(Ordering::SeqCst), "the second cycle ran and flipped the switch");
         drop(tx);
         thread.join().unwrap();
     }
