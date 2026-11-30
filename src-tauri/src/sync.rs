@@ -3737,6 +3737,55 @@ mod tests {
         thread.join().unwrap();
     }
 
+    /// Review fix (clients 2) — M14.16's seam: the Mac's visibility and the switch reach the loop
+    /// ONLY as a gate nudge. `set_visible` and `set_live_switch` each send exactly
+    /// `Nudge::Live(LiveEvent::Gate)` and name no other `Nudge::` — no Foreground, Backgrounded,
+    /// Now, Remote or SetPoll, any of which would let a hidden window (or the switch) move the
+    /// pacer and so the poll — and each writes its own atomic; and the app's hooks read the two
+    /// facts from those atomics, never swapped or hard-coded. A source pin, because the setters
+    /// drive the process-wide loop sender (another test installs it) and nothing in the suites
+    /// runs the Mac observer that calls them; `loop_core`'s parity test covers the core only.
+    #[test]
+    fn the_switch_and_the_macs_visibility_reach_the_loop_only_as_a_gate_nudge() {
+        let code: String = include_str!("sync.rs")
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let braces = |src: &str, sig: &str| -> String {
+            let at = src.find(sig).unwrap_or_else(|| panic!("sync.rs has no {sig}"));
+            let open = at + src[at..].find('{').unwrap();
+            let mut depth = 0usize;
+            for (i, ch) in src[open..].char_indices() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return src[open..=open + i].to_string();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            panic!("{sig} is not closed")
+        };
+        for (sig, atomic) in [
+            (concat!("pub fn set_", "visible("), concat!("VISIBLE", ".swap(")),
+            (concat!("pub fn set_live_", "switch("), concat!("LIVE_SWITCH", ".store(")),
+        ] {
+            let b = braces(&code, sig);
+            assert_eq!(b.matches(concat!("nudge", "(")).count(), 1, "{sig} nudges the loop exactly once: {b}");
+            assert_eq!(b.matches(concat!("Nudge", "::")).count(), 1, "{sig} names one Nudge and no other: {b}");
+            assert!(b.contains(concat!("nudge(Nudge::Live(LiveEvent::", "Gate))")), "{sig} sends the gate nudge: {b}");
+            assert!(b.contains(atomic), "{sig} writes {atomic}: {b}");
+        }
+        let hooks = braces(&code, concat!("impl LoopHooks for App", "Hooks"));
+        let facts = braces(&hooks, concat!("fn ", "facts("));
+        assert!(facts.contains(concat!("switch: LIVE_SWITCH", ".load(")), "the hooks read the switch from LIVE_SWITCH: {facts}");
+        assert!(facts.contains(concat!("visible: VISIBLE", ".load(")), "the hooks read the visibility from VISIBLE: {facts}");
+    }
+
     /// A stale answer (a wait a cycle disarmed) is dropped — no cycle — and frees its thread.
     #[test]
     fn a_stale_answer_is_dropped_and_frees_a_thread() {
