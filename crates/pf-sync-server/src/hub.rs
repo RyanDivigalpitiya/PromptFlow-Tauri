@@ -434,6 +434,7 @@ impl Hub {
             has_more,
             hub_id: self.hub_id.clone(),
             restore_gen: Some(restore_gen),
+            live_wait: None,
         })
     }
 
@@ -530,6 +531,7 @@ impl Hub {
             restore_gen: Some(restore_gen(&self.conn)?),
             uptime: self.started_at.elapsed().as_secs() as i64,
             per_device,
+            live_wait: None,
         })
     }
 

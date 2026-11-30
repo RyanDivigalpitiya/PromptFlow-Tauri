@@ -19,7 +19,7 @@
 use crate::merge::{NodeState, Side, Stored, StoredTemplate, TreeLookup};
 use crate::wire::{
     ChangesResponse, Current, ErrorResponse, HealthResponse, Outcome, PushRequest, PushResponse, Reason,
-    SnapshotResponse, TemplateCurrent, TemplateOp, WireNode, WireTemplate,
+    SnapshotResponse, TemplateCurrent, TemplateOp, WaitResponse, WireNode, WireTemplate,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::HashMap;
@@ -236,7 +236,8 @@ pub struct WireTemplateFile {
 pub struct WireTemplateCase {
     pub name: String,
     /// `template` | `templateOp` | `templateCurrent` | `pushRequest` | `pushResponse` |
-    /// `changesResponse` | `snapshotResponse` | `healthResponse` | `errorResponse`.
+    /// `changesResponse` | `snapshotResponse` | `healthResponse` | `errorResponse` |
+    /// `waitResponse`.
     #[serde(rename = "type")]
     pub kind: String,
     pub json: serde_json::Value,
@@ -296,6 +297,7 @@ pub fn run_wire_template_case(case: &WireTemplateCase) -> Result<serde_json::Val
         "snapshotResponse" => (round_trip::<SnapshotResponse>(case)?.0, None),
         "healthResponse" => (round_trip::<HealthResponse>(case)?.0, None),
         "errorResponse" => (round_trip::<ErrorResponse>(case)?.0, None),
+        "waitResponse" => (round_trip::<WaitResponse>(case)?.0, None),
         other => return Err(format!("{}: unknown case type `{other}`", case.name)),
     };
     if let Some(want) = &case.variant {
@@ -686,6 +688,15 @@ mod tests {
         run_suite::<WireTemplateFile>("wire_errors.json", wire_template_failures);
     }
 
+    /// Live updates (Phase 14): the `liveWait` capability, a sibling key on a changes page
+    /// and on health — absent from an older hub, which then decodes as no offer and writes
+    /// none back — and `GET /v1/wait`'s doorbell answer, whose unknown siblings are ignored.
+    /// Response-only, so FIELD_SET does not move (`live_wait_moves_no_field_set`).
+    #[test]
+    fn wire_live_round_trips() {
+        run_suite::<WireTemplateFile>("wire_live.json", wire_template_failures);
+    }
+
     #[test]
     fn template_vectors_match() {
         run_suite::<TemplateMergeFile>("template_vectors.json", template_merge_failures);
@@ -773,6 +784,28 @@ mod tests {
             .expect("the push restore-generation case");
         let name = c.name.clone();
         c.canonical.as_mut().unwrap().as_object_mut().unwrap().remove("restoreGen");
+        caught(&wire_template_failures(&mut f, false), &name);
+
+        // A live hub's page whose capability was dropped on the way through — the one key a
+        // client reads to decide whether to wait at all.
+        let mut f: WireTemplateFile = load("wire_live.json");
+        let c = f
+            .cases
+            .iter_mut()
+            .find(|c| c.name.starts_with("a changes page from a live hub"))
+            .expect("the live page case");
+        let name = c.name.clone();
+        c.canonical.as_mut().unwrap().as_object_mut().unwrap().remove("liveWait");
+        caught(&wire_template_failures(&mut f, false), &name);
+        // …and a doorbell that rang for nothing: a quiet answer read as changed.
+        let mut f: WireTemplateFile = load("wire_live.json");
+        let c = f
+            .cases
+            .iter_mut()
+            .find(|c| c.name.starts_with("a wait answered quiet"))
+            .expect("the quiet wait case");
+        let name = c.name.clone();
+        c.canonical.as_mut().unwrap()["changed"] = serde_json::json!(true);
         caught(&wire_template_failures(&mut f, false), &name);
 
         // The answer the brief first proposed for an identical re-push: a tie that echoes

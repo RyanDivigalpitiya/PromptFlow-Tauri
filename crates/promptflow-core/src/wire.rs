@@ -585,6 +585,17 @@ pub struct ChangesResponse {
     /// 410 would. Absent (from a hub that predates it) reads as 0, and is never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_gen: Option<i64>,
+    /// The longest hold, in seconds, this hub grants a `GET /v1/wait` (Phase 14, live
+    /// updates). Its PRESENCE is the capability: a client waits only after a cycle whose last
+    /// page named it, so against a hub that predates it a client sends no wait at all.
+    /// Response-only and gating nothing a Seed, a Join or a pairing weighs, so FIELD_SET does
+    /// not move — as `ErrorResponse.kills` and the device report did not (a bump would make
+    /// every new app refuse to seed, join or pair against the deployed hub). The LAST field,
+    /// so a page from a hub that names it is a v0.2.0 page with `,"liveWait":50` before its
+    /// closing brace (the compatibility matrix compares exactly that). Absent from an older
+    /// hub, and never written when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_wait: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -654,6 +665,32 @@ pub struct HealthResponse {
     /// Seconds since the process started.
     pub uptime: i64,
     pub per_device: Vec<DeviceHealth>,
+    /// The longest hold, in seconds, this hub grants a `GET /v1/wait` (Phase 14, live
+    /// updates). Its PRESENCE is the capability: a client waits only after a cycle whose last
+    /// page named it (health names it too, for the status tools), so against a hub that predates it a client sends no wait at all.
+    /// Response-only and gating nothing a Seed, a Join or a pairing weighs, so FIELD_SET does
+    /// not move — as `ErrorResponse.kills` and the device report did not (a bump would make
+    /// every new app refuse to seed, join or pair against the deployed hub). The LAST field,
+    /// so a page from a hub that names it is a v0.2.0 page with `,"liveWait":50` before its
+    /// closing brace (the compatibility matrix compares exactly that). Absent from an older
+    /// hub, and never written when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_wait: Option<u32>,
+}
+
+/// `GET /v1/wait`'s answer (Phase 14, live updates): a DOORBELL, never a data path.
+/// `changed` = rows not filed under the waiting device lie past its cursor — or the cursor
+/// cannot be served (a restored or reset hub, whose pull then meets the 410 or the new
+/// identity) — so run the ORDINARY cycle now; `false` = the hold ended at its deadline, or a
+/// newer wait from the same device ended it. `latestSeq` is the hub's newest sequence at the
+/// answer. It never carries rows, and nothing in it is ever written to a store: the pull the
+/// client runs next, through every guard a pull has, is the only apply path.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitResponse {
+    pub protocol_version: u32,
+    pub changed: bool,
+    pub latest_seq: i64,
 }
 
 /// Every error the hub returns has this shape, so a client can show one message
@@ -905,6 +942,7 @@ mod tests {
                 restore_gen: gen,
                 uptime: 0,
                 per_device: vec![],
+                live_wait: None,
             })
             .unwrap(),
             serde_json::to_value(ChangesResponse {
@@ -915,6 +953,7 @@ mod tests {
                 has_more: false,
                 hub_id: id.clone(),
                 restore_gen: gen,
+                live_wait: None,
             })
             .unwrap(),
             serde_json::to_value(SnapshotResponse {
@@ -940,6 +979,76 @@ mod tests {
             assert_eq!(b["hubId"], "hub", "an answer stopped naming its hub: {b}");
             assert_eq!(b["restoreGen"], 7, "an answer stopped naming its restore generation: {b}");
         }
+    }
+
+    /// Phase 14's capability, `liveWait`, is a RESPONSE-ONLY sibling key that gates nothing a
+    /// seed, a join or a pairing weighs, so it moves no FIELD_SET (a bump would make every new
+    /// app refuse to seed, join or pair against the deployed v0.2.0 hub, and turn FLEET's card
+    /// to "redeploy the hub"). And a page or a health answer that does not name it is EXACTLY
+    /// the v0.2.0 body — the same keys, in the same order — while one that does carries
+    /// `liveWait` as its LAST key, which the compatibility matrix's byte comparison relies on.
+    #[test]
+    fn live_wait_moves_no_field_set() {
+        assert_eq!(FIELD_SET, 5, "liveWait moves no FIELD_SET");
+        assert_eq!(FIELD_SET_HISTORY.len(), 5, "no FIELD_SET_HISTORY row for liveWait");
+        let (set, row_keys, row_stages, row_records) = *FIELD_SET_HISTORY.last().unwrap();
+        assert_eq!(set, 5);
+        assert_eq!(row_keys.len(), 18, "the last row's WireNode keys are FIELD_SET 5's");
+        assert!(!row_keys.contains(&"liveWait"));
+        assert_eq!(row_stages, ["planning", "building", "executing", "testing", "deploying"]);
+        assert_eq!(row_records, ["node", "template"]);
+
+        let ordered = |v: &serde_json::Value| -> Vec<String> {
+            v.as_object().unwrap().keys().cloned().collect()
+        };
+        // A maximal v0.2.0 page: every key it can write. serde_json keeps the struct's own
+        // order (`preserve_order` or not, the keys below are checked as a sorted SET and the
+        // text's tail separately).
+        let page: ChangesResponse = serde_json::from_value(serde_json::json!({
+            "protocolVersion": 1,
+            "ops": [],
+            "templateOps": [{"seq": 4, "deviceId": "mac", "op": {"type": "delete", "id": "t", "deletedAt": 7}}],
+            "latestSeq": 6,
+            "hasMore": true,
+            "hubId": "hub",
+            "restoreGen": 0
+        }))
+        .unwrap();
+        assert_eq!(page.live_wait, None, "a v0.2.0 page names no live wait");
+        let v02_keys = ["hasMore", "hubId", "latestSeq", "ops", "protocolVersion", "restoreGen", "templateOps"];
+        let mut keys = ordered(&serde_json::to_value(&page).unwrap());
+        keys.sort();
+        assert_eq!(keys, v02_keys, "a page without liveWait is v0.2.0's key set");
+        let minimal: ChangesResponse =
+            serde_json::from_str(r#"{"protocolVersion":1,"ops":[],"latestSeq":0}"#).unwrap();
+        assert_eq!(
+            serde_json::to_string(&minimal).unwrap(),
+            r#"{"protocolVersion":1,"ops":[],"latestSeq":0}"#,
+            "a minimal v0.2.0 page re-encodes byte for byte"
+        );
+
+        let old_text = serde_json::to_string(&page).unwrap();
+        let live = ChangesResponse { live_wait: Some(50), ..page };
+        let text = serde_json::to_string(&live).unwrap();
+        assert!(text.ends_with(r#","liveWait":50}"#), "liveWait is a page's LAST key: {text}");
+        assert_eq!(text.replace(r#","liveWait":50"#, ""), old_text, "and nothing else moved");
+
+        let health: HealthResponse = serde_json::from_value(serde_json::json!({
+            "protocolVersion": 1, "latestSeq": 1, "liveNodes": 1, "tombstones": 0,
+            "liveTemplates": 0, "templateTombstones": 0, "fieldSet": 5, "hubId": "hub",
+            "restoreGen": 0, "uptime": 1, "perDevice": []
+        }))
+        .unwrap();
+        let mut keys = ordered(&serde_json::to_value(&health).unwrap());
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["fieldSet", "hubId", "latestSeq", "liveNodes", "liveTemplates", "perDevice", "protocolVersion",
+             "restoreGen", "templateTombstones", "tombstones", "uptime"],
+            "a health answer without liveWait is v0.2.0's key set"
+        );
+        let text = serde_json::to_string(&HealthResponse { live_wait: Some(50), ..health }).unwrap();
+        assert!(text.ends_with(r#","liveWait":50}"#), "{text}");
     }
 
     /// The record types this build syncs. A new one is a new row above.

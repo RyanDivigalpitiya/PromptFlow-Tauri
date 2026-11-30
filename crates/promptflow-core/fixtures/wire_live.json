@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "a changes page from a live hub names its longest hold (Phase 14)",
+      "type": "changesResponse",
+      "json": {
+        "protocolVersion": 1,
+        "ops": [],
+        "latestSeq": 41,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f",
+        "restoreGen": 0,
+        "liveWait": 50
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "ops": [],
+        "latestSeq": 41,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f",
+        "restoreGen": 0,
+        "liveWait": 50
+      }
+    },
+    {
+      "name": "a changes page from a hub without live updates offers nothing, and writes no liveWait back",
+      "type": "changesResponse",
+      "json": {
+        "protocolVersion": 1,
+        "ops": [],
+        "latestSeq": 41,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f",
+        "restoreGen": 0
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "ops": [],
+        "latestSeq": 41,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f",
+        "restoreGen": 0
+      }
+    },
+    {
+      "name": "health from a live hub names its longest hold",
+      "type": "healthResponse",
+      "json": {
+        "protocolVersion": 1,
+        "latestSeq": 41,
+        "liveNodes": 12,
+        "tombstones": 3,
+        "liveTemplates": 2,
+        "templateTombstones": 1,
+        "fieldSet": 5,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f",
+        "restoreGen": 0,
+        "uptime": 60,
+        "perDevice": [],
+        "liveWait": 50
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "latestSeq": 41,
+        "liveNodes": 12,
+        "tombstones": 3,
+        "liveTemplates": 2,
+        "templateTombstones": 1,
+        "fieldSet": 5,
+        "hubId": "6f1c2a8e-3d4b-4c5a-9e7f-0a1b2c3d4e5f",
+        "restoreGen": 0,
+        "uptime": 60,
+        "perDevice": [],
+        "liveWait": 50
+      }
+    },
+    {
+      "name": "a wait answered changed: run the ordinary cycle now",
+      "type": "waitResponse",
+      "json": {
+        "protocolVersion": 1,
+        "changed": true,
+        "latestSeq": 42
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "changed": true,
+        "latestSeq": 42
+      }
+    },
+    {
+      "name": "a wait answered quiet: the hold ended with nothing new",
+      "type": "waitResponse",
+      "json": {
+        "protocolVersion": 1,
+        "changed": false,
+        "latestSeq": 41
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "changed": false,
+        "latestSeq": 41
+      }
+    },
+    {
+      "name": "a wait answer carrying a key this build does not know decodes, and writes it nowhere",
+      "type": "waitResponse",
+      "json": {
+        "protocolVersion": 1,
+        "changed": true,
+        "latestSeq": 43,
+        "heldMs": 812
+      },
+      "canonical": {
+        "protocolVersion": 1,
+        "changed": true,
+        "latestSeq": 43
+      }
+    }
+  ]
+}
