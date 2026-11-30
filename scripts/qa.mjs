@@ -67,6 +67,12 @@ if (!usable) {
 const { webkit } = usable;
 
 const OUT = process.argv[2] ?? "/tmp/pf-qa";
+/** The section qa is running, set at each section's header (`qaSection`): page errors and the
+ * ResizeObserver trace name it. */
+let QA_SECTION = "start";
+const qaSection = (name) => {
+  QA_SECTION = name;
+};
 const URL_ = process.env.PF_QA_URL ?? "http://localhost:1420";
 mkdirSync(OUT, { recursive: true });
 
@@ -469,12 +475,112 @@ function tauriStub(snapshot) {
 }
 
 const b = await webkit.launch();
+/** PF_QA_RO_TRACE=1 (opt-in, off by default): every page qa opens gets a ResizeObserver that records
+ * its deliveries, and on a "ResizeObserver loop completed with undelivered notifications." error
+ * prints one `ROTRACE {…}` line — the deliveries of that frame (each observer's creation stack, the
+ * target, its DOM depth and content size) and every observed, connected target whose content box
+ * differs from its last delivered size (the skipped one). For the intermittent loop "no page errors"
+ * has caught on about one full run in three since gate 4's 22b (the final review of Phase 13); it
+ * fires only inside a full run, never in an isolated section. */
+const RO_TRACE = () => {
+  const NativeRO = window.ResizeObserver;
+  if (!NativeRO || window.__roTraced) return;
+  window.__roTraced = true;
+  let frame = 0;
+  const tick = () => { frame++; requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+  const log = [];
+  const all = [];
+  const desc = (el) => {
+    if (!el || !el.tagName) return String(el);
+    let s = el.tagName.toLowerCase();
+    if (el.id) s += "#" + el.id;
+    const c = typeof el.className === "string" ? el.className.trim() : "";
+    if (c) s += "." + c.split(/\s+/).slice(0, 3).join(".");
+    if (el.dataset && el.dataset.index !== undefined) s += "[i" + el.dataset.index + "]";
+    return s;
+  };
+  const depth = (el) => { let d = 0; while (el) { d++; el = el.parentElement; } return d; };
+  const content = (el) => {
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    const n = (k) => parseFloat(cs[k]) || 0;
+    return {
+      w: Math.round((r.width - n("paddingLeft") - n("paddingRight") - n("borderLeftWidth") - n("borderRightWidth")) * 10) / 10,
+      h: Math.round((r.height - n("paddingTop") - n("paddingBottom") - n("borderTopWidth") - n("borderBottomWidth")) * 10) / 10,
+    };
+  };
+  let inCb = null;
+  class TracedRO extends NativeRO {
+    constructor(cb) {
+      const stack = (new Error().stack || "").split("\n").slice(1, 5).map((s) => s.replace(/https?:\/\/[^/]+/g, "").replace(/\?[^:]*/g, "")).join(" < ");
+      const me = { label: stack.slice(0, 220), targets: new Map() };
+      super((entries, obs) => {
+        const t = Math.round(performance.now());
+        for (const e of entries) {
+          const sz = { w: Math.round(e.contentRect.width * 10) / 10, h: Math.round(e.contentRect.height * 10) / 10 };
+          me.targets.set(e.target, sz);
+          log.push({ t, f: frame, who: me.label.slice(0, 120), el: desc(e.target), d: depth(e.target), ...sz });
+        }
+        if (log.length > 300) log.splice(0, log.length - 300);
+        inCb = me.label;
+        try { return cb(entries, obs); } finally { inCb = null; }
+      });
+      this.__me = me;
+      all.push(me);
+    }
+    observe(el, o) { if (!this.__me.targets.has(el)) this.__me.targets.set(el, null); return super.observe(el, o); }
+    unobserve(el) { this.__me.targets.delete(el); return super.unobserve(el); }
+    disconnect() { this.__me.targets.clear(); return super.disconnect(); }
+  }
+  window.ResizeObserver = TracedRO;
+  window.addEventListener("error", (ev) => {
+    if (!String(ev.message).includes("ResizeObserver loop")) return;
+    const recent = log.filter((x) => x.f >= frame - 1);
+    const stale = [];
+    for (const me of all) for (const [el, last] of me.targets) {
+      if (!el.isConnected || !last) continue;
+      const now = content(el);
+      if (Math.abs(now.w - last.w) > 0.05 || Math.abs(now.h - last.h) > 0.05) stale.push({ who: me.label.slice(0, 160), el: desc(el), d: depth(el), last, now });
+    }
+    const st = (k) => getComputedStyle(document.documentElement).getPropertyValue(k);
+    console.log("ROTRACE " + JSON.stringify({ at: Math.round(performance.now()), frame, ih: innerHeight, bar: st("--pf-bottom-bar"), cover: st("--pf-kb-cover"), animating: !!document.querySelector(".rows-animating"), active: document.activeElement && desc(document.activeElement), recent, stale }));
+  }, true);
+};
+if (process.env.PF_QA_RO_TRACE === "1") {
+  const hook = (p) => {
+    p.on("console", (m) => {
+      if (m.text().startsWith("ROTRACE ")) console.log(`[${QA_SECTION}] ${m.text()}`);
+    });
+    return p;
+  };
+  const newPage = b.newPage.bind(b);
+  b.newPage = async (...a) => {
+    const p = await newPage(...a);
+    await p.addInitScript(RO_TRACE);
+    return hook(p);
+  };
+  const newContext = b.newContext.bind(b);
+  b.newContext = async (...a) => {
+    const c = await newContext(...a);
+    await c.addInitScript(RO_TRACE);
+    const cNewPage = c.newPage.bind(c);
+    c.newPage = async (...x) => hook(await cNewPage(...x));
+    return c;
+  };
+}
 const page = await b.newPage({
   viewport: { width: 1100, height: 760 },
   deviceScaleFactor: 2,
   colorScheme: "dark",
 });
 const errors = [];
+{
+  // Every page error is tagged with the section qa was in (`qaSection` at each section's header), so a
+  // FAIL of "no page errors" names where it came from (the final review of Phase 13).
+  const push = errors.push.bind(errors);
+  errors.push = (...xs) => push(...xs.map((x) => `[${QA_SECTION}] ${x}`));
+}
 page.on("pageerror", (e) => errors.push(String(e)));
 page.on("console", (m) => {
   if (m.type() === "error") errors.push(m.text());
@@ -508,6 +614,7 @@ const rowOf = (text) =>
 const dividerRows = page.locator(".node-row.kind-line");
 
 // ---- 1. Divider: rest vs hover ---------------------------------------------
+qaSection('1. Divider: rest vs hover');
 const topDivider = dividerRows.nth(1); // the root-level one
 const rest = await topDivider.evaluate((el) => {
   const rule = el.querySelector(".node-divider").getBoundingClientRect();
@@ -562,6 +669,7 @@ await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
 const sweep = await sampling;
 
 // ---- 1b. Divider: the cluster glyphs are INK-centred on the row --------------
+qaSection('1b. Divider: the cluster glyphs are INK-centred on the row');
 // `align-items: center` centres a text glyph's LINE BOX, not its ink, and SF centres
 // "+" on the math axis — below the font's ascent/descent midpoint — so the bar rendered
 // low (1.33px at fontSize 16, measured off a 4x screenshot). The divider row is where it
@@ -622,6 +730,7 @@ const inkOffsets = await topDivider.evaluate((el) => {
 });
 
 // ---- 2. Prompt: cluster split down the panel edge ---------------------------
+qaSection('2. Prompt: cluster split down the panel edge');
 const promptRow = rowOf("helpful coding agent");
 await promptRow.hover();
 await page.waitForTimeout(300);
@@ -671,6 +780,7 @@ await page.waitForTimeout(300);
 await shot("outline", page.locator(".app-body"));
 
 // ---- 3. Arrows step OVER a divider ------------------------------------------
+qaSection('3. Arrows step OVER a divider');
 // A divider renders no editor, so landing focus on one drops the caret out of the
 // outline entirely. These press real keys through the real RowEditor handler.
 const focusedRowText = () =>
@@ -704,6 +814,7 @@ const upOverRoot = await focusedRowText();
 const arrows = { startedIn, downOverNested, upOverNested, downOverRoot, upOverRoot };
 
 // ---- 4. Mouse multi-select sweep --------------------------------------------
+qaSection('4. Mouse multi-select sweep');
 // The pointer half of node multi-select: a press starts as TEXT selection inside the
 // pressed row and only becomes a NODE selection once it crosses that row's edge.
 const marked = (cls) =>
@@ -795,6 +906,7 @@ await page.mouse.up();
 await page.waitForTimeout(80);
 
 // ---- 4b. Ending a live selection --------------------------------------------
+qaSection('4b. Ending a live selection');
 // A selection used to be somewhere the app could get stuck: nothing is first responder
 // while one is live, so only ⇧/⌥/Tab/⌘-combos and Escape did anything at all. A press on
 // any BUTTON left the tint behind with nothing acting on it, a bare arrow fell through to
@@ -893,6 +1005,7 @@ const afterDelete = {
 };
 
 // ---- 5. Completion glyph: a parent's tick REPLACES its progress pie ----------
+qaSection("5. Completion glyph: a parent's tick REPLACES its progress pie");
 // A checkbox parent used to draw only the pie, so completing the node itself changed
 // nothing inside the circle. Now it draws the same tick a leaf does, at its own circle's
 // proportions, and the pie fades out from under it on drawCheck's clock.
@@ -1047,6 +1160,7 @@ for (const t of [0, 60, 120, 180, 240, 350]) {
 }
 
 // ---- 6. Parent glyphs: a full bullet pie must not read as a checkbox ---------
+qaSection('6. Parent glyphs: a full bullet pie must not read as a checkbox');
 // At full progress the two parent glyphs used to paint the SAME thing — a solid green
 // disc. A bullet parent's centre dot goes green at all-done too, so it vanished into its
 // own fill and the glyph looked like a checkbox you could tick off. The bullet's pie is
@@ -1113,6 +1227,7 @@ const alpha = (c) => {
 };
 
 // ---- 7. Focus pane: a pinned node's CURRENT TASK -----------------------------
+qaSection("7. Focus pane: a pinned node's CURRENT TASK");
 // The pane used to print each pinned node's ANCESTOR breadcrumb under its title — which
 // says where the node lives, something the outline already shows. It now prints the
 // node's Current Task: the first open leaf under it, found by descending the child lists
@@ -1422,6 +1537,7 @@ const sidebarNote = await fp.evaluate(() => {
 await shot("focus-pane-sidebar", fp.locator(".app-body"));
 
 // ---- 8. Folding a HIERARCHICAL selection into one prompt ---------------------
+qaSection('8. Folding a HIERARCHICAL selection into one prompt');
 // A selection is a sibling range with every member's SUBTREE tinted, so what the user
 // sweeps spans levels — and ⌘3 now folds all of it, each descendant its own bullet two
 // spaces deeper per level. Two halves, meeting where the harness can see them:
@@ -1672,6 +1788,7 @@ const foldX = folded.lines.map((l) => l.x);
 const foldStep = [foldX[1] - foldX[0], foldX[2] - foldX[1]];
 
 // ---- 9. Prompt templates + markdown in the prompt panel ----------------------
+qaSection('9. Prompt templates + markdown in the prompt panel');
 // Two features that meet in one gesture: the ⋯ menu's Prompt Templates submenu fills a
 // prompt, and the panel renders what lands there as markdown.
 //
@@ -2379,6 +2496,7 @@ await mp.keyboard.press("Escape");
 await mp.waitForTimeout(80);
 
 // ---- 10. Focus pane: the STAGE selector -------------------------------------
+qaSection('10. Focus pane: the STAGE selector');
 // Each pinned row ends in Planning ▸ Building ▸ Testing ▸ Deploying, and the lit fill
 // SLIDES to the clicked stage. The second segment is a SLOT holding two stages: clicking it
 // while it is lit flips Building ⇄ Executing, and the fill neither moves nor resizes. The store half (one undo step, the structure clock, no
@@ -2882,6 +3000,7 @@ const stageChecks = [
 ];
 
 // ---- 11. Focus pane: the SHIPPING dock — a left sidebar, shown/hidden from the TopBar -
+qaSection('11. Focus pane: the SHIPPING dock — a left sidebar, shown/hidden from th');
 // The app hides the top ⇄ sidebar switcher (`FOCUS_DOCK_SWITCHER`, off unless
 // `pf.focusDockSwitcher` is "1"), so the pane always docks left and the TopBar's one focus
 // button — the left-sidebar glyph, where ★ was — only shows and hides it. Sections 7 and
@@ -2954,6 +3073,7 @@ const dockChecks = [
 ];
 
 // ---- 12. Settings ▸ Sync: Seed, Join, Leave, NeedsAttention -----------------------
+qaSection('12. Settings ▸ Sync: Seed, Join, Leave, NeedsAttention');
 // What the panel OFFERS follows the store's phase (`config.phase`): Unconfigured offers
 // Seed (the Mac only) and Join; a configured device shows its mode, the switch and Leave
 // sync; a stopped one (NeedsAttention) its reason and Leave sync. Join's confirmation is
@@ -3237,6 +3357,7 @@ const syncMobile = await yp.evaluate(() => {
 });
 
 // ---- 12b. The Mac's "Copy pairing code" (Phase 8.2): offered once seeded or joined; the
+qaSection('12b. The Mac\'s "Copy pairing code" (Phase 8.2): offered once seeded or j');
 // click asks the backend, which puts the code on the pasteboard from Rust — the window
 // gets only a notice, and no code ever reaches the DOM. A refusal shows verbatim.
 await setSync({ canSeed: true, canPair: false, canCopyPairing: true, mode: "seed", phase: "seedPending", enabled: true });
@@ -3269,6 +3390,7 @@ await yp.evaluate(() => (window.__PF_QA_COPY_ERROR = undefined));
 await measurePads();
 
 // ---- 12d. The Mac's hold says its real consequence (Q8-11: the same words as the iPad's
+qaSection("12d. The Mac's hold says its real consequence (Q8-11: the same words as");
 // popover, without "the Mac included"), from the hub's own count; one click still sends.
 await yp.evaluate(() =>
   window.__PF_QA_EVENT("sync://status", {
@@ -3288,6 +3410,7 @@ await yp.evaluate(() =>
 );
 
 // ---- 12c. A pairing code pasted ANYWHERE but the pairing field is refused (attack-security
+qaSection('12c. A pairing code pasted ANYWHERE but the pairing field is refused (at');
 // M2): into a row editor it never becomes a set_text — the outline, the hub's log and its
 // backups never see it — and a notice says why; an ordinary paste into the same row still
 // lands (so the check can fail). Dispatched as the browser would, on the focused editor.
@@ -3363,6 +3486,7 @@ const syncChecks = [
 ];
 
 // ---- 13. Settings ▸ Sync: the conflicts list (D8) ---------------------------------
+qaSection('13. Settings ▸ Sync: the conflicts list (D8)');
 // Text a sync merge replaced is kept on the device (`cargo test` and the e2e suite pin
 // WHAT is kept; this pins how it is shown). The TopBar flags it in any phase — a plain
 // cloud with an amber dot, not the failure's slashed one — and a click opens Settings with
@@ -3590,6 +3714,7 @@ const conflictChecks = [
 ];
 
 // ---- 14. Mobile: first run, pairing (Phase 8.2 / 8.3) ---------------------------------
+qaSection('14. Mobile: first run, pairing (Phase 8.2 / 8.3)');
 // A page that IS mobile: index.html is served with `<html data-platform="mobile">`, as the
 // pf-platform plugin stamps it before any script — `isMobile` is read once at module load,
 // and the first assertion is that it took (attack-verify 16). Its store starts EMPTY and
@@ -3996,6 +4121,7 @@ const gapAfter = await fgp.evaluate(() => {
 await fgp.close();
 
 // ---- 14b. Mobile shell (Phase 2): the platform module at iPad sizes -------------------
+qaSection('14b. Mobile shell (Phase 2): the platform module at iPad sizes');
 // Phase 2's mobile pages. `shellPage` is `mobilePage`'s proven route rewrite (attack-p2-0
 // N4) stamping what the pf-platform plugin stamps on a real device — `<html
 // data-platform="mobile" data-idiom="pad|phone">` — over a JOINED store, so the outline
@@ -4095,6 +4221,7 @@ shellPointer.afterMouse = (await shellStampsOf(shellMain)).pointer;
 await shellMain.close();
 
 // ---- 14b · the in-app confirm (Phase 2 C5b): `confirmAction()` on mobile ----------------
+qaSection('14b · the in-app confirm (Phase 2 C5b): `confirmAction()` on mobile');
 // Mobile has no native alert: `confirmAction()` asks through AskHost, following the SPARC
 // Design System — its Confirm Modal for a non-destructive step (Discard), a delete confirm
 // on its Modal for a delete (amber, ⌘Z undoes), and its Hold To Confirm Button for a
@@ -4412,6 +4539,7 @@ const askEqualPads = (look) => look.buttons.length > 0 && look.buttons.every((x)
 const askEqualInsets = (look) => look.buttons.every((x) => Math.max(...x.insets) - Math.min(...x.insets) <= 1);
 
 // ---- 14b · the in-app menus (Phase 2 C5a): the SPARC Design System's Row Actions Menu ----
+qaSection("14b · the in-app menus (Phase 2 C5a): the SPARC Design System's Row Acti");
 // On mobile the ⋯ and Templates menus are in-app, following the SPARC Design System's Row
 // Actions Menu, their rows from the same model the Mac's NSMenus use (served from
 // `menus_fixture.json`). One menu per window (MenuHost), opened from a button or from the
@@ -4940,6 +5068,7 @@ const mRowsOf = (look) => JSON.stringify(look.rows);
 const mEq = (a, b) => Math.abs(a - b) <= 0.6;
 
 // ---- 14b · ⌘Z on mobile (Phase 2 C6) ------------------------------------------------------
+qaSection('14b · ⌘Z on mobile (Phase 2 C6)');
 // The iPad's menu-bar Undo / Redo carry NO key equivalent (platform/ios.rs), so ⌘Z and ⇧⌘Z
 // stay the page's: with nothing focused they reach App.tsx and undo / redo the store, as
 // on the Mac (Q2.45). The menu itself is native — the cargo pins and the simulator hold it.
@@ -4988,6 +5117,7 @@ const zmAfter = { ...(await zmCounts()), sheet: (await zmPage.locator(".tpl-shee
 await zmPage.close();
 
 // ---- 14b · the TopBar on mobile (Phase 2 C7) ----------------------------------------------
+qaSection('14b · the TopBar on mobile (Phase 2 C7)');
 // No traffic lights and no window to drag on mobile (2.4): the strip's left inset is its
 // right one, 14px, or the iPadOS window controls' measured footprint (`window_chrome_insets`
 // → `--pf-wc-left`, asked at load and again once a resize settles — attack-p2-1 m6); no drag
@@ -5101,6 +5231,7 @@ const tbDeskAsked = await tbCount(tbDesk, "window_chrome_insets");
 await tbDesk.close();
 
 // ---- 14b · the focus pane placed by width (Phase 2 C8) -------------------------------------
+qaSection('14b · the focus pane placed by width (Phase 2 C8)');
 // On mobile the window's WIDTH places the focus pane (2.5): a sidebar from 700 CSS px up
 // (the default 280 + the outline's 420 floor), the top strip below it — on an iPad; an iPhone's
 // pane is the left drawer over the outline at any width (Phase 13, D13.23) — live as the window is
@@ -5284,6 +5415,7 @@ const plDeskStored = await plDesk.evaluate(() => JSON.parse(localStorage.getItem
 await plDesk.close();
 
 // ---- 14b · Settings on mobile (Phase 2 C9) -----------------------------------------------
+qaSection('14b · Settings on mobile (Phase 2 C9)');
 // Mobile's Settings are UI Style and Sync only (2.6): no Data section (export and import go
 // through the Mac, the Mac is the only archiver) and no Background dim (there is no glass
 // for its wash to dim). The panel stays inside a narrow window. The desktop keeps all three
@@ -5344,6 +5476,7 @@ const stD = await stOpen(stDesk);
 await stDesk.close();
 
 // ---- 14b · the top strip's cap on mobile (Phase 2 C10) --------------------------------------
+qaSection("14b · the top strip's cap on mobile (Phase 2 C10)");
 // The strip's height cap on the SAME basis as FocusPane's drag clamp (2.7): 0.6 × the body
 // under the 44px TopBar, not 60vh of the window — so a content-fit strip with many pins
 // stops exactly where a drag would. Only the strip: the mobile SIDEBAR stays the body's full
@@ -5415,6 +5548,7 @@ const vhDS = await vhLook(vhDeskSide);
 await vhDeskSide.close();
 
 // ---- 14b · ⌘N on mobile (Phase 2 C11) ------------------------------------------------------
+qaSection('14b · ⌘N on mobile (Phase 2 C11)');
 // The app is one window on mobile (2.8): ⌘N is absent — no new_window (it is not even
 // registered there), no menu item carrying it (the iPad menu bar's new-scene group is
 // removed), and the page gives it no meaning of its own. With the caret in a row and with
@@ -5443,6 +5577,7 @@ const nNothing = await nLook();
 await nPage.close();
 
 // ---- 14b · the iPad-size sweep (Phase 2 C12) -----------------------------------------------
+qaSection('14b · the iPad-size sweep (Phase 2 C12)');
 // The rules above at the sizes an iPad's windows come in (2.9): the window widths measured
 // on Ryan's iPad at gate 1 (1600, 1239, 907 and 890 × 1148), the simulator's full screen in
 // portrait (1032×1376), one under the threshold (699×1148), a narrow window (600×900), one
@@ -5594,6 +5729,7 @@ await swDesk.close();
  * its pane the left drawer — Phase 13)? */
 const swWantsSidebar = (s) => (s.idiom ?? "pad") === "phone" || s.w >= 700;
 // ---- 14b · the page's own height on mobile (found by the Phase 2 check in the simulator) ----
+qaSection("14b · the page's own height on mobile (found by the Phase 2 check in the");
 // On iOS `100vh` is the WKWebView's FRAME, safe-area insets included — taller than the page
 // they leave (the simulator's full screen: 1376 over a 1324px page) — so a cap written in vh
 // measured the wrong height there. In Playwright the two agree, which is why Q2.20 could
@@ -5650,6 +5786,7 @@ const pvD = await pvLook(pvDesk);
 await pvDesk.close();
 
 // ---- 14b · the Settings gear on mobile (found in the Phase 2 check's shots) ---------------
+qaSection("14b · the Settings gear on mobile (found in the Phase 2 check's shots)");
 // iOS draws a bare ⚙ as the colour emoji — a metal cog among the TopBar's line icons — and its
 // text form (U+FE0E) came out smaller and lower than its neighbours (V5), so mobile DRAWS its
 // gear (caps.drawnGear): an SVG on the neighbours' 14-unit grid. Measured against the
@@ -5687,6 +5824,7 @@ const gearDesk = await gearOf(gearDeskPage);
 await gearDeskPage.close();
 
 // ---- 14b · the ask fits the window at any font (M0) ----------------------------------------
+qaSection('14b · the ask fits the window at any font (M0)');
 // The ask is sized in em off the chrome's scale, which ⌘+ takes up to 2.2. In a narrow window
 // (Slide Over, an iPhone) that pushed Cancel off the dialog's start edge and the ✕ off its
 // end, leaving only the destructive answer on screen. Now its scale is capped by the window
@@ -5996,6 +6134,7 @@ const shellChecks = [
 ];
 
 // ---- 15. Mobile: the sync indicator and its popover (Phase 8.5) -------------------------
+qaSection('15. Mobile: the sync indicator and its popover (Phase 8.5)');
 // On mobile the indicator is always there once the phase is known (D8.16), and a tap opens
 // the popover, which follows the SPARC Design System's popover construction: placed on
 // open, the tail first, no border and no outline, the grow-out-of-the-trigger motion,
@@ -6232,6 +6371,7 @@ const pairChecksMobile = [
 ];
 
 // ---- 16. Pointer gestures (Phase 10) -----------------------------------------------------
+qaSection('16. Pointer gestures (Phase 10)');
 // The four gestures — the glyph's drill/toggle/reorder machine, the multi-select sweep, the
 // focus pane's handle and the resize grip — arm on POINTER events for a mouse, and every
 // other press still reaches them through the compat mousedown. What the sections above
@@ -6327,6 +6467,7 @@ const gesture = await (async () => {
   };
 
   // ---- A. the main fixture -------------------------------------------------------------
+  qaSection('16 · A. the main fixture');
   const xp = await newPage(NODES, WIN());
 
   // G1 — a drag that is RELEASED commits the projected drop (every glyph drag above presses
@@ -6495,6 +6636,7 @@ const gesture = await (async () => {
   log.a = { g1, g3, g4, g5, g7: { g7During, g7Esc, g7Later }, g8, g9: { g9Click, g9Sweep }, g10, g11Glyph, g2: { move: g2Move?.args, glided: g2Glided } };
 
   // ---- A. the focus pane: handle, grips, both docks --------------------------------------
+  qaSection('16 · A. the focus pane: handle, grips, both docks');
   const PANE_NODES = placePinned([
     node("q1", null, 0, "Pinned one", "checkbox", { isHighlighted: true }),
     node("q2", null, 1024, "Pinned two", "checkbox", { isHighlighted: true }),
@@ -6593,6 +6735,7 @@ const gesture = await (async () => {
   log.pane = { g6, g6b: { g6bSel, g6bHandle, g6bGrip }, g10Grip, g11Grip, g12: { g12Start, g12Fixed, g12Snapping, g12Auto } };
 
   // ---- A. edge auto-scroll -----------------------------------------------------------------
+  qaSection('16 · A. edge auto-scroll');
   const LONG = Array.from({ length: 80 }, (_, i) => node(`r${i}`, null, i * 1024, `Row ${String(i).padStart(2, "0")}`, "bulletPoint"));
   const lp = await newPage(LONG, WIN());
   const scroll = () =>
@@ -6643,6 +6786,7 @@ const gesture = await (async () => {
   log.scroll = { g13Reached, g13Mid, g13Stop1, g13Stop2, g13SweepReached, g13SweepSel, g13SweepStop1, g13SweepStop2 };
 
   // ---- B. the pointer path: helpers ----------------------------------------------------------
+  qaSection('16 · B. the pointer path: helpers');
   // Synthetic events reach `window` with their pointerId and pointerType intact; each bubbles
   // and is composed, like the real ones (a non-bubbling one would reach only capture handlers
   // and pass the bubble-phase halves vacuously). A synthetic cancel does not stop Playwright's
@@ -6733,6 +6877,7 @@ const gesture = await (async () => {
   };
 
   // ---- B. the handle and the grip (C2) --------------------------------------------------------
+  qaSection('16 · B. the handle and the grip (C2)');
   // G14 — a pointercancel mid handle-drag takes the marker down and commits NOTHING at the real
   // release. A non-first row, so a commit would be a real move (the first row dropped at the
   // top is a no-op either way).
@@ -6903,6 +7048,7 @@ const gesture = await (async () => {
   log.b2 = { g14, g22h, g16, g16b, g15, g17, g18, g19, l1Handle, l1Grip };
 
   // ---- B. the glyph (C3) ----------------------------------------------------------------------
+  qaSection('16 · B. the glyph (C3)');
   // On xp, where G2's staged delta has made n4 a child of "A prompt with children".
   const drilledIn = (pg) => rowIn(pg, "Welcome to PromptFlow").count().then((n) => n === 0);
   const ghostAt = (pg) => pg.evaluate(() => {
@@ -7031,6 +7177,7 @@ const gesture = await (async () => {
   log.b3 = { g20, g20Lp, g21, g21b, g22, g23, g24, g24b, l1Glyph };
 
   // ---- B. the sweep (C4) ------------------------------------------------------------------------
+  qaSection('16 · B. the sweep (C4)');
   const textAt = async (pg, text) => {
     const bb = await rowIn(pg, text).locator(".node-text-wrap").first().boundingBox();
     return { x: bb.x + 8, y: bb.y + bb.height / 2 };
@@ -7112,6 +7259,7 @@ const gesture = await (async () => {
   log.b4 = { g25: { g25During, g25Cancelled, g25Later }, g26, g27, l1Sweep, l1Shift };
 
   // ---- B. chords: a press ends at its LEFT release, whatever else is held -----------------------
+  qaSection('16 · B. chords: a press ends at its LEFT release, whatever else is held');
   // A second button pressed during a left press is a chord, and WebKit reports the left's release
   // differently then (measured): with a MIDDLE button still down (or a RIGHT pressed before the
   // left) it is a pointermove (button 0, buttons 4) and the pointerup waits for the LAST button;
@@ -7321,6 +7469,7 @@ const gesture = await (async () => {
 const gestureChecks = gesture.checks;
 
 // ---- 17. Two windows share ONE focus pane (the 2026-11-20 desktop hotfix) -----------
+qaSection('17. Two windows share ONE focus pane (the 2026-11-20 desktop hotfix)');
 // Every window shows one pane. Its ORDER is node data here, so a reorder reaches the other
 // windows by the store's own delta, which this stub never applies (the Rust and e2e suites
 // pin that half). What this section pins is the hotfix's other half: which rows hide their
@@ -7428,6 +7577,7 @@ const twoChecks = [
 ];
 
 // ---- 18. Confirmations WAIT for the answer (the 2026-11-20 desktop hotfix) -----------
+qaSection('18. Confirmations WAIT for the answer (the 2026-11-20 desktop hotfix)');
 // In the real app `window.confirm` is the dialog plugin's ASYNC replacement, so reading it
 // synchronously went ahead before the user answered: Cancel did nothing. Every question
 // now goes through the plugin's `confirm()` and is awaited (lib/confirm.ts). Here: Cancel
@@ -7487,6 +7637,7 @@ const confirmChecks = [
 ];
 
 // ---- 19. Mobile keyboard parity (Phase 3): the logger, and its self-check --------------------
+qaSection('19. Mobile keyboard parity (Phase 3): the logger, and its self-check');
 // Phase 3's sections share one init script (`kbInit`) on every page they open: it records each
 // `keydown` and `beforeinput` with whether the page PREVENTED it — read after the WHOLE dispatch.
 // The logger is a window CAPTURE listener that does nothing in the listener but schedule its
@@ -7730,6 +7881,7 @@ if (!kbSelfOk) console.log("qa: the logger cannot see App's preventDefault — s
 const kbm = await p3Mobile();
 
 // ---- 19 · the keyboard traits (Phase 3.2) ---------------------------------------------------
+qaSection('19 · the keyboard traits (Phase 3.2)');
 // On mobile every text surface carries the four attributes that turn the iOS keyboard's smart
 // punctuation, autocorrect, auto-capitalisation and inline predictions off (`lib/textTraits.ts`):
 // the row editor, the note, the template sheet's name and body — and every other text input,
@@ -7775,6 +7927,7 @@ const kbChecks = [
 ];
 
 // ---- 19 · the native key bridge (Phase 3.1, the page half) -----------------------------------
+qaSection('19 · the native key bridge (Phase 3.1, the page half)');
 // Native code turns a View command (⌘= ⌘− ⌘0 ⌘[ ⌘] ⌘E ⌘D ⌘⇧E ⌘⇧D ⌥⇧F), an edit action or UIKit's
 // undo into ONE `input://key` event, and the page dispatches ONE untrusted keydown where a real one
 // would have gone (`lib/nativeInput.ts`), so every handler runs as for the key. Sent here as the
@@ -7960,6 +8113,7 @@ if (process.env.PF_QA_P3_TRACE) {
 }
 
 // ---- 19 · the pinch (Phase 3.1): the trackpad's native route and WebKit's finger route ----------
+qaSection("19 · the pinch (Phase 3.1): the trackpad's native route and WebKit's fin");
 // iPadOS hands the page no `gesture*` event for a TRACKPAD pinch (a transform event, never two
 // touches), so a native recognizer sends `input://pinch` ({phase, scale}) and App scales from the
 // SAME anchor the `gesture*` route uses: anchored, never compounding; a second start mid-gesture
@@ -8083,6 +8237,7 @@ if (process.env.PF_QA_P3_TRACE) console.log("pinch", JSON.stringify(pinchRun));
 }
 
 // ---- 19 · the controlled editors under iPadOS input (Phase 3.3): format, history, Enter, newlines --
+qaSection('19 · the controlled editors under iPadOS input (Phase 3.3): format, hist');
 // iPadOS also reaches a controlled editor's DOM by KEYLESS routes, each only a cancelable
 // `beforeinput`: the edit menu's Bold / Italic / Underline (`formatBold` …), its other formats and
 // its lists (`insertUnorderedList` would build <ul><li>), WebKit's own undo stack (`historyUndo`), a
@@ -8245,6 +8400,7 @@ if (process.env.PF_QA_P3_TRACE) console.log("claims", JSON.stringify(edRuns));
 }
 
 // ---- 19 · the modified deletes (Phase 3.3): ⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦, route and result --------------------
+qaSection('19 · the modified deletes (Phase 3.3): ⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦, route and resu');
 // iPadOS does not delete as the Mac does (gate 1: ⌥⌫ took ONE character and ⌘⌫ nothing; the 26.5
 // simulator empties `x 😀😀` on ⌥⌫ and its smart delete takes a selection's following space on ⌘⌫),
 // so on mobile the editors claim the four keys on a non-empty field and remove the Mac's range
@@ -8780,6 +8936,7 @@ kbChecks.push(
 }
 
 // ---- 19 · the template name's history (Phase 3.3) ---------------------------------------------------
+qaSection("19 · the template name's history (Phase 3.3)");
 // The sheet's ⌘Z for the NAME field asks WebKit for the field's native undo (`execCommand("undo")`) on
 // the desktop. On iOS that would go WebKit → UIKit's undo manager → PromptFlow's, which sends a ⌘Z back
 // to the page — to the same branch, for ever (design-p3 §5.4) — so on mobile the name keeps a model
@@ -8827,6 +8984,7 @@ if (process.env.PF_QA_P3_TRACE) console.log("name history", JSON.stringify(nameR
 }
 
 // ---- 19 · the template body's history after a claimed edit (R8) ---------------------------------
+qaSection("19 · the template body's history after a claimed edit (R8)");
 // The body's undo records what a NATIVE edit leaves from the state at its keydown (`before`). A
 // key the editor handles itself (Enter, Tab, a wrap, a markdown splice, ⌘Z / ⇧⌘Z and, on mobile,
 // the claimed ⌥⌫ / ⌘⌫) commits as its own step — and once left that keydown's snapshot behind, so
@@ -8894,6 +9052,7 @@ for (const [label, r] of Object.entries(tplHist))
 kbChecks.push(["19 · body history (mobile): the CLAIMED ⌥⌫ (`abc def` → `abc `), a keyless `xyz`, then ⌘Z gives `abc ` and a second ⌘Z `abc def`", p3ContextHeld(tplHist.mobile.delCtx, "sheet") && tplHist.mobile.afterDel === "abc " && tplHist.mobile.afterXyz === "abc xyz" && tplHist.mobile.delUndo1 === "abc " && tplHist.mobile.delUndo2 === "abc def"]);
 
 // ---- 19 · a keyless replacement of a whole row leaves no phantom newline (R9) --------------------
+qaSection('19 · a keyless replacement of a whole row leaves no phantom newline (R9)');
 // When a keyless insertion with a space in it replaces a row's WHOLE text — iPadOS's Text
 // Replacement (`omw ` → "On my way!" fires over the whole `omw`, before the space), and on either
 // platform an IME commit or any `insertText` over a whole-row selection — WebKit removes the run
@@ -8954,6 +9113,7 @@ for (const [label, r] of Object.entries(r9Runs))
   );
 
 // ---- 19 · click-to-caret (Phase 3.4) ----------------------------------------------------------------
+qaSection('19 · click-to-caret (Phase 3.4)');
 // A trackpad click is a mouse event, and a static row's mousedown places the caret from the point
 // (RowEditor's `textOffsetFromPoint`; Phase 10 keeps it on mousedown). A mouse click at the LEFT
 // EDGE + 1 px of character k of a static row — a Range rect over [k, k+1] — puts the caret at k, for
@@ -9019,6 +9179,7 @@ for (const [label, page] of [["the desktop page", "desktop"], ["the mobile page"
 }
 
 // ---- 19a. The per-character style keys, pinned before the refactor (Phase 3) ---------------------
+qaSection('19a. The per-character style keys, pinned before the refactor (Phase 3)');
 // ⌘B / ⌘I / ⌘U over a selection in a ROW (RowEditor's own keydown, not the block ⌘B over a node
 // selection): written and seen green on the old RowEditor (C1), so Phase 3.3's `toggleStyle`
 // factor-out must keep it green (R2: parity-phase2 4; M3.26). Each case from a fresh row
@@ -9080,6 +9241,7 @@ for (const name of ["desktop", "mobile"]) {
 }
 
 // ---- 20. Editing keys and shortcuts, the desktop page's truth (Phase 3) -------------------------
+qaSection("20. Editing keys and shortcuts, the desktop page's truth (Phase 3)");
 // The DESKTOP page — the shipping React code, DOM and handlers in Playwright's macOS WebKit on the
 // Vite DEV server, with Playwright's synthesized keys, read after every handler has run — is the
 // oracle the simulator's judge compares against (design-p3 §7). What it stands for: whether the
@@ -9217,6 +9379,7 @@ await kbm.close();
 await dp.close();
 
 // ---- 21. Touch, part 1 (Phase 11): fingers on the outline -----------------------------------
+qaSection('21. Touch, part 1 (Phase 11): fingers on the outline');
 // design-p11 §6.3. Its own pages: `tp`, Phase 2's mobile shell page opened WITH a touchscreen (so
 // `(any-hover: none)` holds and trusted `touchscreen.tap`s bring the compat events and a sticky
 // :hover), `fp` the same without one (the folio: a trackpad, hover mode until a finger presses),
@@ -9378,6 +9541,7 @@ const touch = await (async () => {
   };
 
   // ---- helpers (section 21's own; section 16's are untouched) ------------------------------
+  qaSection("21 · helpers (section 21's own; section 16's are untouched)");
   /** The invokes that only READ (section 16's READS, plus the in-app menus' specs, which the long
    * press's menu asks for), and the haptic, counted on its own (`haptics`). */
   const READS21 = /^(snapshot|get_settings|get_setting|log_msg|plugin:event\|.*|sync_status|sync_get_config|sync_phase|prompt_templates|take_join_fold|migrate_focus_order|row_menu_spec|templates_menu_spec)$/;
@@ -9610,6 +9774,7 @@ const touch = await (async () => {
     );
 
   // ---- the pages ---------------------------------------------------------------------------
+  qaSection('21 · the pages');
   const tp = await touchPage(SNAPSHOT);
   const fp = await touchPage(SNAPSHOT, { hasTouch: false });
   // D: the same tree at tp's font (the base, 14) with the focus pane open in the sidebar, so TD4
@@ -9618,6 +9783,7 @@ const touch = await (async () => {
   const D = await listenerPage(D_NODES, WIN({ fontSize: 14, focusPaneExpanded: true, focusPaneLayout: "sidebar" }));
 
   // ---- guards: what holds before Phase 11 and must keep holding ------------------------------
+  qaSection('21 · guards: what holds before Phase 11 and must keep holding');
   // T6 — the desktop's and the folio's hover reveal is untouched: a hovered row's actions at
   // opacity 1; and no `pf-focused` anywhere on the desktop page, a row focused or not.
   const hoverActs = async (pg, text) => {
@@ -9892,6 +10058,7 @@ const touch = await (async () => {
   const t45Xp = await t45(xp);
   checks.push(["touch T45: a click 8 px right of the focused row's ⋯ focuses that row at its end and opens no menu, on the folio's trackpad as on the Mac", t45Fp.unstamped && t45Fp.row && t45Fp.atEnd && !t45Fp.menu && t45Fp.menus === 0 && t45Xp.row && t45Xp.atEnd && t45Xp.menus === 0]);
   // ---- 11.0: the one live-press slot (C2) ------------------------------------------------------
+  qaSection('21 · 11.0: the one live-press slot (C2)');
   // L2 — Phase 10's L1 shape ACROSS gestures, on the desktop page: a mouse glyph drag whose
   // release is lost (a second `mouse.down()` while down gives no pointerdown), then that press on
   // a pane handle, dragged to a NAMED gap — the top — and released. Arming the handle aborts the
@@ -10012,6 +10179,7 @@ const touch = await (async () => {
   checks.push(["touch L3: …and the same press on the TOP strip's grip dragged down past its cap into the outline's rows — the selection never moves, and the strip commits a fixed height", l3c.top && l3Kept(l3c) && typeof l3c.saved.focusTopHeight === "number"]);
 
   // ---- 11.1: finger mode (C3) ---------------------------------------------------------------------
+  qaSection('21 · 11.1: finger mode (C3)');
   // `<html data-finger>`: stamped synchronously at a finger's (or pen's) pointerdown, cleared only by
   // a real trackpad event in a frame, once no finger has been down for 400 ms (lib/platform.ts). What
   // keys on it may only hide, make inert, recolour to rest and size invisible cells; the focused
@@ -10515,6 +10683,7 @@ const touch = await (async () => {
   checks.push(["touch T15: on the folio a finger's pointerdown stamps finger mode with the focused row's controls shown and the trackpad hovering another row — and nothing goes from hidden to visible (at 50 and 250 ms)", t15Unstamped && t15.finger && t15.count > 10 && t15.hiddenBefore > 0 && t15.at50.length === 0 && t15.at250.length === 0]);
 
   // ---- 11.1: the long-press row menu (C4) -----------------------------------------------------------
+  qaSection('21 · 11.1: the long-press row menu (C4)');
   // A finger held 500 ms on a row (anywhere but its glyph or the live editor) opens the row's menu at
   // the press point (the arena's `menu` recognizer, state/touchOutline.ts), in the claim's frame and
   // only while the press is still live then; the lift is swallowed (the touchend prevention, and the
@@ -10753,6 +10922,7 @@ const touch = await (async () => {
   checks.push(["touch T12: a hold whose pointer iOS cancels at 300 ms opens no menu", t12.probes[700].menu === false]);
 
   // ---- 11.2: reorder by long-press on the glyph (C5) ------------------------------------------------
+  qaSection('21 · 11.2: reorder by long-press on the glyph (C5)');
   // A finger held 500 ms on a glyph LIFTS it (the arena's `lift` recognizer → `armGlyphHeld`): the
   // desktop's own drag visuals in the claim's frame (a running animation ended first), the ghost
   // above-right of the finger, the drop marker at once; a lift released where it was picked up is
@@ -11112,6 +11282,7 @@ const touch = await (async () => {
   await lp2.close();
 
   // ---- the drag ghost's equal padding (C6), read as INK (review R1) ---------------------------------
+  qaSection("21 · the drag ghost's equal padding (C6), read as INK (review R1)");
   // T29 — mid-drag, the ghost's COMPUTED padding is 10 px on all four sides, on the desktop page (a
   // mouse drag) and on the touch page (a finger's lift) alike (design-p11 Q9; the house rule) — and,
   // because Ryan reads the ink and not the box, its INK sits that padding (and the 1 px border) from
@@ -11226,6 +11397,7 @@ const touch = await (async () => {
   checks.push(["touch T29: …and it reads as equal INK — the label trimmed to its cap band, so the cap / baseline / left / right ink sits 11 ± 1.25 px (padding + border) from the ghost's edge, on the desktop page and on the touch page (review R1: untrimmed it was 14 above and below, 11.5 at the sides)", evenInk(t29DInk) && evenInk(t29TpInk)]);
 
   // ---- 11.3: hit cells, looks unchanged (C7) ------------------------------------------------------
+  qaSection('21 · 11.3: hit cells, looks unchanged (C7)');
   // In finger mode each control's invisible ::before CELL takes its row's band and the free room
   // beside it, never a neighbour's (a partition, design-p11 §4.4.1), and every tap region is a
   // responder of its own — a no-op native mouseover listener (lib/touchPress.ts `tapRegionRef`) — so
@@ -11477,6 +11649,7 @@ const touch = await (async () => {
   checks.push(["touch T49: …and on the pane page (sidebar dock, the pane's top at the TopBar's bottom) a tap 3 px into the pane's top padding at the live ‹'s centre stays in the pane (on the pane or its first member), never a TopBar button", Math.abs(t49cGeo.paneTop - t49cGeo.barBottom) <= 4 && t49cGeo.backLive && t49cIn && !!t49c && !/bar-btn/.test(t49c.cls) && /^focus-/.test(t49c.cls)]);
 
   // ---- 11.4: scrolling and zoom (C8) --------------------------------------------------------------
+  qaSection('21 · 11.4: scrolling and zoom (C8)');
   // A finger's pan ends a running expand / collapse animation, as the wheel does: its signal is iOS's
   // touch pointercancel inside `.outline-scroll` — exactly when a pan (or pinch) takes the finger,
   // never for a programmatic scroll or a layout clamp. Zoom stays off (the viewport: vitest's and
@@ -11575,6 +11748,7 @@ const touch = await (async () => {
   checks.push(["touch T51: a pinch's gesturestart aborts a held drag (its ghost gone, the arena's press over) and nothing is sent at the finger's up; after the gestureend the text size is unchanged", t51.probes[680]?.ghost === true && t51.probes[760]?.ghost === false && t51.probes[760]?.live === null && t51Done.length === 0 && t51Font === t51Font0]);
 
   // ---- 11.5: drill-back by edge swipe (C9) --------------------------------------------------------
+  qaSection('21 · 11.5: drill-back by edge swipe (C9)');
   // A finger that starts in the outline's leading 20 px and first moves past the slop rightward, at
   // least twice as far across as down, is claimed as a back swipe; it follows its TOUCH events (so a
   // late pointercancel cannot kill it) and, at its end, goes back one level if it went far enough
@@ -11708,6 +11882,7 @@ const touch = await (async () => {
   checks.push(["touch T68: with two characters SELECTED in the focused editor, a full swipe from the outline's left + 8 claims nothing, prevents no touchmove, leaves the drill (back 2) and keeps the selection; with the caret collapsed there the same swipe goes back one level (review R8)", t68aSel?.text.length === 2 && !claimedSwipe(t68a) && t68a.flags.moves.every((m) => !m.prevented) && t68aNav.drill === "n3b" && t68aNav.back === 2 && !t68aAfter.collapsed && t68aAfter.text === t68aSel.text && t68bSel?.collapsed === true && claimedSwipe(t68b) && t68bNav.drill === "n3"]);
 
   // ---- 11.6: the focus pane on touch (C10) --------------------------------------------------------
+  qaSection('21 · 11.6: the focus pane on touch (C10)');
   // A finger's 500 ms hold on a pane handle lifts its row (the arena's `handle` recognizer): the row
   // dimmed, the marker at once and edge auto-scroll inside the pane, all in the claim's frame and
   // only while the press still lives. The grip arms at a finger's own pointerdown (it is
@@ -12128,6 +12303,7 @@ const touch = await (async () => {
   checks.push(["touch T66: in the sidebar dock a finger dragged from the shell's last 10 px resizes the pane and leaves the drill alone; a swipe from the outline's left + 8 then goes back one level", d66.drill === "o1" && /focus-resize-handle/.test(t66Grip.target) && /resizing/.test(t66Grip.seen) && w66b === w66 + 40 && d66b.drill === "o1" && t66Swipe.trace.some((r) => r.claim === "swipe") && d66c.drill === null]);
 
   // ---- the haptic (C11) -----------------------------------------------------------------------------
+  qaSection('21 · the haptic (C11)');
   // H1 — a finger's LIFT asks native code for exactly one haptic tick (`haptic_lift`, from the claim's
   // frame through `claim.lifted()`): a glyph's, a pane handle's. A tap, the long-press menu, a swipe,
   // and a lift whose press ended before its frame (T20b's and T70b's up shapes) ask for none. The
@@ -12170,6 +12346,7 @@ const touch = await (async () => {
   await drillTo();
 
   // ---- gate 4 · G4-3 (a): the focused row's + and zoom take a finger's tap while it is edited ----
+  qaSection("21 · gate 4 · G4-3 (a): the focused row's + and zoom take a finger's tap");
   // On the iPad (gate 4, item 10) a finger's tap on the focused row's + or zoom never acted: the
   // compat mousedown was not prevented, so its focus steal blurred the editor, the row lost focus,
   // its controls (shown only on the focused row for a finger, Phase 11.1) hid, and the mouseup and
@@ -12281,6 +12458,7 @@ const touch = await (async () => {
   checks.push(["touch G4-3a (desktop): the Mac's + is as it was — its mousedown not prevented, the editor blurred by the mouseup (the defocus), and the click still adds", g4aDesk.before.id === "n4" && g4aEv(g4aDesk, "mousedown").on === "Add node" && g4aEv(g4aDesk, "mousedown").prevented === false && g4aEv(g4aDesk, "mouseup").editing === null && g4aEv(g4aDesk, "click").on === "Add node" && g4aDesk.done.some((c) => c.cmd === "insert_new_node_relative" && c.node === "n4")]);
 
   // ---- gate 4 · G4-3 (b): the trailing actions a finger pitch apart ------------------------------
+  qaSection('21 · gate 4 · G4-3 (b): the trailing actions a finger pitch apart');
   // On the iPad the three sat one 14 px slot apart (about 28 px at Ryan's size) and a finger landed
   // on the neighbour (gate 4, item 10). In a regular-width iPad window (every page here: 1024 px)
   // each action's slot is now a finger pitch (44 pt) and a parent's chevron leaves room for its
@@ -12465,6 +12643,7 @@ const touch = await (async () => {
   checks.push(["touch G4-3b: a finger's tap 14 px off a control's centre toward its neighbour acts as THAT control — the chevron collapses, + adds, zoom drills (from either side), ⋯ opens the menu", g4bTaps["chevron+14"].did === "chevron" && g4bTaps["add+14"].did === "add" && g4bTaps["zoom-14"].did === "zoom" && g4bTaps["zoom+14"].did === "zoom" && g4bTaps["menu-14"].did === "menu"]);
 
   // ---- gate 4 · G4-3 (b), the review: the spread only where the window can afford it -------------
+  qaSection('21 · gate 4 · G4-3 (b), the review: the spread only where the window can');
   // The spread's slots are reserved on EVERY row (nothing reflows at a tap), so they cost every row's
   // text column about 105 px at the default font. On a narrow page that squeezed deep rows to one
   // letter a line and pushed a focused deep row's zoom and ⋯ past the window's edge (the review: at
@@ -12588,6 +12767,7 @@ const touch = await (async () => {
   checks.push(["touch G4-3b (review): …and a resize across 700 px switches it both ways — 1024 spread, 699 the Mac's slots, 700 spread again", g4c.resize.at1024.width === "regular" && g4cSpread(g4c.resize.at1024) && g4c.resize.at699.width === "compact" && g4cMac(g4c.resize.at699, 14) && g4c.resize.at700.width === "regular" && g4cSpread(g4c.resize.at700)]);
 
   // ---- gate 4 · G4-3 (a) on the phone: the keep-caret half is mobile-wide ------------------------
+  qaSection('21 · gate 4 · G4-3 (a) on the phone: the keep-caret half is mobile-wide');
   // The phone keeps the Mac's slots (above) but not the Mac's mousedown: + and zoom keep the caret
   // there too, so a finger's tap on the focused row's + still adds a row with the caret in it and
   // its zoom still drills (`caps.rowActionsKeepCaret`).
@@ -12621,6 +12801,7 @@ const touch = await (async () => {
 const touchChecks = touch.checks;
 
 // ---- 22. Touch, part 2 (Phase 12): the soft keyboard ----------------------------------------
+qaSection('22. Touch, part 2 (Phase 12): the soft keyboard');
 // design-p12 §6.3. Its own tree, SNAPSHOT_P12: the S1 rows at the top (a COLLAPSED parent, then
 // three sibling bullets, a prompt and one more bullet) and, LAST in the outline, the `p12` root
 // with its forty children `p12-0` … `p12-39` (the soft-keyboard checks' bottom rows). Its pages:
@@ -12799,6 +12980,7 @@ const kbd = await (async () => {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
   // ---- 22a · S1 (desktop): the selection keys, pinned on the OLD code before C6 extracts them ----
+  qaSection('22a · S1 (desktop): the selection keys, pinned on the OLD code before C6');
   const dp = await kbPage();
   const s1 = {};
   s1.swept = await sweep(dp, "s1-a", "s1-c");
@@ -12868,6 +13050,7 @@ const kbd = await (async () => {
   await dh.close();
 
   // ---- 22a · U1: the TopBar's buttons, desktop and mobile (C5 adds exactly Undo and Redo on mobile)
+  qaSection("22a · U1: the TopBar's buttons, desktop and mobile (C5 adds exactly Undo");
   // Each shown button by its label (else its title); the sync indicator, whose label follows the
   // sync state, as "sync".
   const U1_DESKTOP = ["Back", "Forward", "Focus sidebar", "Hide completed", "Templates", "Settings"];
@@ -12890,6 +13073,7 @@ const kbd = await (async () => {
   await kp.close();
 
   // ---- 22a · U7a: U7's two narrow stagings on the OLD code — 375 × 812 with the window controls
+  qaSection("22a · U7a: U7's two narrow stagings on the OLD code — 375 × 812 with the");
   // measured (72) and DRILLED, and 320 wide UNDRILLED: no TopBar control leaves the window. (320
   // DRILLED needs 334 px today, Phase 2's pre-existing limit — Phase 13's — and is not staged.)
   const WC = () => {
@@ -12913,6 +13097,7 @@ const kbd = await (async () => {
   checks.push(["22a U7a (old code): 320 wide UNDRILLED with the window controls (72) — no control leaves the window", u7a.u320.bar.padLeft === "72px" && u7a.u320.controls.length > 0 && u7a.u320.controls.every((c) => swInside(c, u7a.u320.iw)) && u7a.u320.scrollW <= u7a.u320.iw]);
 
   // ---- 22b · the soft keyboard, emulated (C2) ---------------------------------------------------
+  qaSection('22b · the soft keyboard, emulated (C2)');
   // `kbShow` emulates D12.1 exactly: native code shortens the web view only for a SOFT keyboard
   // (docked and ≥ 120 px tall) — here `setViewportSize`, a shorter layout viewport, as the web
   // view's frame is — and emits `input://keyboard` once the frame is set; a hardware keyboard's
@@ -13013,6 +13198,7 @@ const kbd = await (async () => {
   checks.push(["22b E4 (C2, desktop): the desktop never listens — the same event leaves its keyboard state at rest and writes nothing", e1.desktop.seq === 0 && e1.desktop.phase === "none" && e1.desktop.dur === "" && e1.desktop.cover === ""]);
 
   // ---- 22b · avoidance (C3): the caret line kept in view, the top strip, the bottom clearance ----
+  qaSection('22b · avoidance (C3): the caret line kept in view, the top strip, the bo');
   // Under D12.1 the page's layout viewport IS the visible area, so `kbShow` (above) is the keyboard.
   // Every caret reading here is an ORACLE of the qa's own (`__pfCaret`, installed on each section-22
   // page): the focused field's caret line from a range collapsed to the selection's focus, or — on a
@@ -13410,6 +13596,7 @@ const kbd = await (async () => {
   checks.push(["22b A11: the bar gone — the cover and the shell's padding back to 0px", a11.hidden.cover === "0px" && a11.hidden.pad === "0px"]);
 
   // ---- 22b · G4-2 (gate 4): the caret line when the outline moves AFTER the follow ---------------
+  qaSection('22b · G4-2 (gate 4): the caret line when the outline moves AFTER the fol');
   // Ryan's iPad (s 1795975326046, t 2754974): a Stage Manager window, its page 723 × 850; a row
   // tapped low in it (its caret line at 521–539); the keyboard's event (show, overlap 392, height
   // 528, 383 ms) a frame BEFORE the page's resize to 468 — and once it settled the outline had moved
@@ -13507,6 +13694,7 @@ const kbd = await (async () => {
   checks.push(["22b G4-2: the same tap and keyboard with no pinch before it — the caret line inside the box and above the toolbar (the ordinary follow)", g42.plain.after.active === g42.plain.id && g42.plain.after.ih === 468 && g42Above(g42.plain)]);
 
   // ---- 22b · G4-2 (review): a finger's tap elsewhere is never moved under it by the follow ------
+  qaSection("22b · G4-2 (review): a finger's tap elsewhere is never moved under it by");
   // On iOS a finger's compat mousedown and click come AFTER its pointerup, in a later task (Ryan's
   // log: a median 19 ms, p90 57 ms over 367 taps), and are hit-tested when they are dispatched. So
   // nothing between the lift and the click may scroll the outline: a follow run there acts on the
@@ -13611,6 +13799,7 @@ const kbd = await (async () => {
   checks.push(["22b G4-2 (review): …and a tap on a tall prompt's own + (its caret line below the box, its panel's top in view): nothing moves before the click, the point is still over Add node, and the click adds the row", g4y.add.s0.active === "ytall" && g4yKept(g4y.add) && g4y.add.under0.label === "Add node" && g4y.add.under1.label === "Add node" && g4y.add.mid.adds.length === 0 && JSON.stringify(g4y.add.after.adds) === '["ytall"]']);
 
   // ---- 22c · the toolbar above the soft keyboard (C4) -------------------------------------------
+  qaSection('22c · the toolbar above the soft keyboard (C4)');
   // `.kb-bar` (KeyboardBar.tsx): shown above a docked SOFT keyboard of this app's while a field is
   // focused, in the focused field's mode; each button dispatches the desktop's key at the field
   // (`TOOLBAR_KEYS`, `via: "toolbar"`). Pages: `kp` (the mobile shell with a touchscreen), `kpm`
@@ -13974,6 +14163,7 @@ const kbd = await (async () => {
   checks.push(["22c K6: Dismiss on an EMPTY new row with a row above — the defocus prune's delete_node for it (the desktop's click-away sends the same), and nothing focused (Escape would focus the row above)", k6.emptyFocused.row === "p12-empty" && same(del(k6.empty.calls).map((c) => c.args), [{ node: "p12-empty" }]) && same(del(k6.desktop).map((c) => c.args), [{ node: "p12-empty" }]) && k6.empty.focus.focusId === null && k6.empty.focus.tag === "body"]);
 
   // ---- 22c · G4-1 (gate 4): the soft keyboard's OWN hide key ends the edit, as Dismiss does ----
+  qaSection("22c · G4-1 (gate 4): the soft keyboard's OWN hide key ends the edit, as");
   // On the iPad the keyboard's hide key puts it down with the row's editor still focused (no page
   // event before it); the folio attached mid-edit gives the page the same pair of hides. Only the
   // payload's `hardware` (GameController's reading) tells them apart: with none connected the page
@@ -14571,6 +14761,7 @@ const kbd = await (async () => {
   }
 
   // ---- 22d · visible undo and redo in the TopBar (C5) --------------------------------------------
+  qaSection('22d · visible undo and redo in the TopBar (C5)');
   // Mobile only (`caps.visibleUndo`): Undo and Redo first in the TopBar's right group, `aria-disabled`
   // (never `disabled`) from the store's own history, their mousedown prevented (the caret and the
   // soft keyboard stay), refused behind a question or the template sheet as the iPad menu bar's are,
@@ -14792,6 +14983,7 @@ const kbd = await (async () => {
   checks.push(["22d U7: at 1024 (drilled) Undo and Redo are shown and no control leaves the window", u7.w1024.undo.undo?.display !== "none" && u7.w1024.undo.redo?.display !== "none" && u7.w1024.undo.undo?.w > 0 && fits(u7.w1024)]);
 
   // ---- 22e · touch multi-select (C7) -------------------------------------------------------------
+  qaSection('22e · touch multi-select (C7)');
   // Mobile only (`caps.touchSelection`): the row menu's "Select" enters a MODE
   // (`state/touchSelect.ts`); while it is live a finger TAP on a row moves the selection's far end
   // there (shift-click semantics) through Phase 11's arena — the `extend` tap recognizer, which
@@ -15408,6 +15600,7 @@ const kbd = await (async () => {
   checks.push(["22d U8: with a touch selection live, a finger tap on the TopBar's Undo sends ONE undo and the selection stays — the bar up, the same range", u8.tapped && same(u8.calls.map((c) => c.cmd), ["undo"]) && same(u8.st.ids, span(10, 12)) && u8.st.live && !!u8.st.bar]);
 
   // ---- 22f · text selection (C8) ------------------------------------------------------------------
+  qaSection('22f · text selection (C8)');
   // 12.4: the live editor keeps the system's selection (handles, loupe, edit menu — the simulator's
   // textsel group drives its double tap), and on mobile (`caps.carrySelection`) RowEditor's adoption
   // of a change it did not make — a peer's delta, the store's undo — happens AT ONCE and carries a
@@ -15731,6 +15924,7 @@ const kbd = await (async () => {
 const kbdChecks = kbd.checks;
 
 // ---- 23. Gate 4's printed checklist (the spike panel, mobile) ----------------------------------
+qaSection("23. Gate 4's printed checklist (the spike panel, mobile)");
 // design-p12 §9: each of gate 4's items is "one line on a printed checklist the build shows in the
 // spike panel (folded until he opens it)" — `src/spike/gate4.ts`, drawn by `SpikePanel.tsx` behind
 // `caps.gate4Checklist`. Its pages run the spike HARNESS (the stub answers the store's `spike` setting
@@ -15832,6 +16026,7 @@ const gate4 = await (async () => {
   const rowTextBox = (pg, id) => pg.locator(`.node-row[data-node-id="${id}"] .node-text-wrap`).first().boundingBox();
 
   // ---- G1–G3, on the folio-style page (a mouse) -----------------------------------------------
+  qaSection('23 · G1–G3, on the folio-style page (a mouse)');
   const gm = await harnessPage();
   // G1: folded at launch — the head alone, first in the panel's body.
   const g1 = await state(gm);
@@ -15883,6 +16078,7 @@ const gate4 = await (async () => {
   checks.push(["23 G4: the ticks outlive folding the list, hiding the panel and its Reset — reopened it is folded as left, 2/14, the same two lines ticked", g4hidden.pill && !g4hidden.panel && g4folded.expanded === "false" && g4folded.count === "2/14" && JSON.stringify(g4back.items.filter((i) => i.done).map((i) => i.id)) === JSON.stringify(["select", "folio-switch"])]);
 
   // ---- G5: it never takes focus — with nothing focused, and over a row being edited -------------
+  qaSection('23 · G5: it never takes focus — with nothing focused, and over a row bei');
   const g5 = {};
   g5.head = g2f;
   let k = (await focusAt(gm)).mark;
@@ -15908,6 +16104,7 @@ const gate4 = await (async () => {
   checks.push(["23 G5: no control of the section is in the tab order (tabIndex −1)", g5.tabs.length === 15 && g5.tabs.every((t) => t === -1)]);
 
   // ---- G6: equal padding on all four sides, computed — and as ink, each label trimmed ----------
+  qaSection('23 · G6: equal padding on all four sides, computed — and as ink, each la');
   const g6 = await gm.evaluate(() =>
     [...document.querySelectorAll(".spk-g4-head, .spk-g4-item")].map((el) => {
       const cs = getComputedStyle(el);
@@ -15938,6 +16135,7 @@ const gate4 = await (async () => {
   checks.push(["23 G6: …and as ink — each label trimmed to its cap band (.text-trim), the labels sit exactly the padding in from every edge", g6.every((x) => x.trimmed && x.leadH < 0.85 * x.leadFs && x.ink.every((v, i) => Math.abs(v - x.pad[i]) <= 0.5))]);
 
   // ---- G7: the rows' highlight arrives at once and leaves over 200ms (computed, both states) -----
+  qaSection("23 · G7: the rows' highlight arrives at once and leaves over 200ms (comp");
   const hoverRead = async (pg, sel) => {
     const el = pg.locator(sel).first();
     await el.scrollIntoViewIfNeeded();
@@ -15971,6 +16169,7 @@ const gate4 = await (async () => {
   await gm.close();
 
   // ---- G8–G10, on the touch page: fingers, the keyboard toolbar, the selection bar -------------
+  qaSection('23 · G8–G10, on the touch page: fingers, the keyboard toolbar, the selec');
   const gt = await harnessPage({ hasTouch: true });
   /** A trusted FINGER tap at the middle of `sel` (a selector or a locator), scrolled into the panel's
    * view first. */
@@ -16046,6 +16245,7 @@ const gate4 = await (async () => {
   await gt.close();
 
   // ---- G9: the desktop page — the same harness, its panel as it was, no rule of the list ---------
+  qaSection('23 · G9: the desktop page — the same harness, its panel as it was, no ru');
   const gd = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
   gd.on("pageerror", (e) => errors.push(String(e)));
   await gd.addInitScript(tauriStub, SNAPSHOT);
@@ -16082,6 +16282,7 @@ const gate4 = await (async () => {
 const gate4Checks = gate4.checks;
 
 // ---- 24. The iPhone (Phase 13) ------------------------------------------------------------------
+qaSection('24. The iPhone (Phase 13)');
 // design-p13 §6.3 — the spec's "section 23", numbered 24 here because section 23 is gate 4's printed
 // checklist, which landed (2d97852) after the spec named its own. Built along Phase 13's C1–C9. C1
 // lands the pages (`PHONE_PAGES`: the rows `scripts/sim-phone-check.sh --commit-pages` measured in
@@ -16423,6 +16624,7 @@ const iphone = await (async () => {
   checks.push([`24 I34 (guard, desktop): the desktop page registers no window resize listener beyond C1's count (${LIT_I34}; now ${i34})`, LIT_I34 !== null && i34 <= LIT_I34]);
 
   // ---- 24 · 13.2 (C2): the settle at portrait sizes, and Phase 12's keyboard at the phone's heights.
+  qaSection("24 · 13.2 (C2): the settle at portrait sizes, and Phase 12's keyboard at");
   const SE = SE_PAGE ?? { w: 375, h: 647 };
 
   // I3: within one settle (RESIZE_SETTLE_MS, 150 ms, and a frame) after a `setViewportSize` change on
@@ -16581,6 +16783,7 @@ const iphone = await (async () => {
   checks.push([`24 I30: at ${AIR.w} px the keyboard bar's group row is wider than its box (${i30?.row?.sw} > ${i30?.row?.cw}) and Dismiss lies wholly inside the window`, !!i30?.row && i30.mode === "outline" && i30.iw === AIR.w && i30.row.sw > i30.row.cw && i30.inCell && !!i30.dismiss && i30.dismiss.left >= 0 && i30.dismiss.right <= i30.iw && i30.dismiss.top >= 0 && i30.dismiss.bottom <= i30.ih && i30.dismiss.w > 0]);
 
   // ---- 24b · 13.1 (C3): the TopBar fits the window (D13.2), Undo / Redo at every phone width (D13.3),
+  qaSection('24b · 13.1 (C3): the TopBar fits the window (D13.2), Undo / Redo at ever');
   // the sync popover's fit (D13.4), and the settled width they read (platform M3).
   /** The strip as laid out: the window, the page's scroll width, the strip's font-size, `data-fit-n`,
    * `--pf-wc-left`, and every `.bar-btn` it renders (its label and box). */
@@ -16719,6 +16922,7 @@ const iphone = await (async () => {
 
 
   // ---- 24c · 13.1 (C4): Settings and the template editor are full-screen sheets on the phone (D13.5,
+  qaSection('24c · 13.1 (C4): Settings and the template editor are full-screen sheets');
   // D13.6), their backdrops inert, the template sheet's actions row fitted to the width (D13.21), and a
   // focused field brought back into its scroller after the page shrinks (D13.19). Phase 12's REAL bar
   // is staged with section 22's emulation (`kbShow`: the page shortened, then `input://keyboard`).
@@ -17339,6 +17543,7 @@ const iphone = await (async () => {
   checks.push([`24 I3: on the phone an open template sheet still fills the page after each resize (${AIR.w}×${AIR.h} → ${SE.w}×${SE.h} → ${AIR.w}×${AIR.h})`, i3s.length === 2 && i3s.every((x) => x.bottomBar === 0 && x.iw === Number(x.to.split("x")[0]) && rectIs(x, 0, 0, x.iw, x.ih))]);
 
   // ---- 24d · 13.4 (C7): pairing on the phone (design-p13 §4.4, D13.11, D13.12, D13.19) ------------
+  qaSection('24d · 13.4 (C7): pairing on the phone (design-p13 §4.4, D13.11, D13.12,');
   // The first-run card SCROLLS when its screen cannot hold it, centred by its auto margins and never by
   // `align-items: center` (the SPARC Design System Modal's rule, D13.11); the field the keyboard came
   // up for is brought back inside the screen (D13.19); the two notices name the iPhone, and a code
@@ -17522,6 +17727,7 @@ const iphone = await (async () => {
   checks.push(["24 I35 (guard, desktop): an empty, never-configured store opens the outline on the desktop page — no .pair-screen or .pair-card", !!i35 && i35.platform === null && i35.screen === 0 && i35.outline]);
 
   // ---- 24e · 13.1 (C5): the touch routes that need no menu (design-p13 §4.1.6, §4.1.8, D13.20) ---
+  qaSection('24e · 13.1 (C5): the touch routes that need no menu (design-p13 §4.1.6,');
   // I24: the empty focus pane's text — on a touch device (the phone and the iPad) never the Mac's ⌘⇧F,
   // which a touch-only phone does not have: since C6 (`caps.menuPin`, mobile) it names the row menu's
   // Pin to Focus, "Pin a node from its ⋯ menu to keep it here." (C5's "Pinned nodes appear here." is
@@ -17625,6 +17831,7 @@ const iphone = await (async () => {
   checks.push([`24 I36: the keyboard bar's New line puts a line break at the caret — one set_text, the text with "\\n" at the caret, no new node, the editor still focused — on a bullet, a checkbox and a prompt (${i36.map((x) => `${x.label}: ${x.calls.map((c) => c.cmd).join("+") || "no call"}`).join(", ")}); the desktop page has no bar`, i36.length === 3 && i36.every(i36Ok) && i36[0].before.kind === "bulletPoint" && i36[1].before.kind === "checkbox" && i36[2].before.kind === "promptDraft" && !!i36desk && i36desk.editor && !i36desk.bar && !i36desk.newline]);
 
   // ---- 24a · 13.1 (C5a): the focus pane as a LEFT DRAWER on the iPhone (design-p13 §4.1.6, D13.23–D13.28) ---
+  qaSection('24a · 13.1 (C5a): the focus pane as a LEFT DRAWER on the iPhone (design-');
   // Ryan's 13.1 (Q17: the overlay drawer; Q19: the 40 % dim whose tap closes it). The fixture pins
   // four roots — one with an open child (its current task the child, near the top), two plain, one
   // far below with nothing under it (its own target, unmounted from the top) — over sixty plain rows,
@@ -18260,6 +18467,7 @@ const iphone = await (async () => {
   checks.push([`24 I2h (guard): no .focus-scrim on the desktop page or on pad pages at 1024 × 768 (the sidebar) and 600 × 900 (the strip), each with the pane open (${JSON.stringify(i2h)})`, i2h.length === 3 && i2h.every((x) => x.open && x.scrims === 0) && i2h[1].sidebar === true && i2h[2].sidebar === false]);
 
   // ---- 24f · 13.1 (C6): the row menu's touch routes — Pin to Focus / Unpin from Focus, Add Note (design-p13 §4.1.6, D13.13) ---
+  qaSection("24f · 13.1 (C6): the row menu's touch routes — Pin to Focus / Unpin from");
   // The in-app row menu gains, after Select and on every kind but a line, the touch routes to the
   // Mac's ⌘⇧F and ⌘⇧N. Its rows are decided natively (`menus::row_menu_for` reads the node's pin and
   // note; cargo pins it); here the PAGE's half, against the stub's mapping of the fixture by the
@@ -18449,6 +18657,7 @@ const iphone = await (async () => {
 const iphoneChecks = iphone.checks;
 
 // ---- 25. Gate 5's printed checklist (the spike panel, the iPhone) -----------------------------
+qaSection("25. Gate 5's printed checklist (the spike panel, the iPhone)");
 // design-p13 §9 (gate 5a, Ryan's, the phone in the hand): "the checklist is printed in the spike
 // panel, folded until he opens it", as gate 4's is (section 23) — `src/spike/gate5.ts`, drawn by
 // `SpikePanel.tsx` behind `caps.gate5Checklist` (the phone idiom; the iPad keeps gate 4's). Its pages
@@ -18602,6 +18811,7 @@ const gate5 = await (async () => {
   const selLive = (pg) => pg.evaluate(async () => ({ live: (await window.__PF_APP_IMPORT("/src/state/touchSelect.ts")).useTouchSelect.getState().live, ids: (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().resolved?.ids ?? [] }));
 
   // ---- L1b: the iPad keeps gate 4's list, and shows no gate 5 ------------------------------------
+  qaSection("25 · L1b: the iPad keeps gate 4's list, and shows no gate 5");
   const pad = await shellPage(SNAPSHOT, { init: SPIKE_ON });
   await pad.waitForSelector(".spk-panel", { timeout: 10000 });
   await settle(pad);
@@ -18611,6 +18821,7 @@ const gate5 = await (async () => {
   checks.push(["25 L1b: on the iPad the panel still opens on gate 4's section, and draws no Gate 5", l1b.idiom === "pad" && l1b.g4 && l1b.g4First === "spk-g4" && !l1b.g5]);
 
   // ---- L11: the desktop page — the same harness, its panel as it was, no rule of the list --------
+  qaSection('25 · L11: the desktop page — the same harness, its panel as it was, no r');
   const gd = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
   gd.on("pageerror", (e) => errors.push(String(e)));
   await gd.addInitScript(tauriStub, SNAPSHOT);
@@ -18903,6 +19114,7 @@ const gate5 = await (async () => {
 const gate5Checks = gate5.checks;
 
 // ---- Report ------------------------------------------------------------------
+qaSection('Report');
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
 const distinct = (xs) => new Set(xs.filter((v) => v != null)).size;
 // The tick's ink as a fraction of its own circle's diameter — the one number that says
@@ -19141,7 +19353,7 @@ const checks = [
   ...gate4Checks,
   ...iphoneChecks,
   ...gate5Checks,
-  ["no page errors", errors.length === 0],
+  ["no page errors" + (errors.length ? `: ${JSON.stringify(errors.slice(0, 3))}` : ""), errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
 console.log("iphone  :", JSON.stringify(iphone.log));
