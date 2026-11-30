@@ -34,12 +34,36 @@
 #      Join (the clear is keyed to the PASTE), confirmed, backed up (a whole-store document
 #      holding every node), wiped, joined — and relaunched with the demo seed again, which
 #      is now ignored (attack-security M4);
+#   4c live updates (Phase 14, design-p14 §4.6.4) switched OFF for groups 5–8: Settings (the
+#      TopBar's gear; on the phone's full-screen sheet the switch scrolled into view if it is
+#      not), the switch tapped off — the store's `liveUpdates` 0, the dump's aria-checked false,
+#      the line "Off — …" — and THIS store's device read on /stats by its own sync.device_id
+#      (never the hub-wide live.waits, which 4b's LEAF2, switch absent so on, moves): its
+#      req_waits unchanged before group 8 and after it, and its waiting false — so groups 5–8
+#      run as the soaked build;
 #   5  an edit typed in the simulator reaches the Mac;
 #   6  a Mac edit reaches the simulator at the 15 s poll;
 #   7  (poll 600) a background flush pushes an edit typed just before Home; a Mac edit made
 #      while in the background arrives on the RETURN, not at a poll;
 #   8  (poll 600) Sync Now, discriminating: still old 6 s after the Mac's edit, new within
 #      6 s of the tap;
+#   L  live updates (poll 600, so no poll delivers inside a step's window; the device found by
+#      the store's id): L0 the switch tapped on (liveUpdates 1, the line "On — …"); L1 the hub
+#      holds the wait, then five Mac edits each reach the simulator within 3 s, each one waking
+#      the held wait (live.woken, not immediate; the trace's changed answer → cycle beside a
+#      0.1 s loop's upper bound in latencies.txt); L1b the simulator's OWN push wakes nothing
+#      (live.woken read before it); L2 Home: the flush disarms, the hold ends at the hub's
+#      deadline with nothing re-armed, a Mac edit made then has not arrived 6 s later, the
+#      return brings it and the wait; L3 the switch off: the hold ends, no wait is sent, an edit
+#      waits for Sync Now, then on again; L4 the hub restarted mid-hold: read DURING the
+#      outage, two failed waits are no sync trouble (indicator, popover) and the line says
+#      paused, at most four arms; then the wait is back; L5 the DEPLOYED hub (v0.2.0, from
+#      `sync-compat-check.sh build-old`) swapped in on the same database and ports, each `down`
+#      under the running binary's own path: one Sync Now and the line says the hub offers no
+#      live updates, and over 60 s at most ONE request that is neither pull nor push reaches
+#      it; back on this hub, Sync Now, the wait again. L6 — the phone mode — runs L0, L1 (one
+#      edit) and L2 only. A tap the page never saw in the phone mode while the TopBar band
+#      reads light (a system banner) is INCONCLUSIVE, exit 2, as calibration's;
 #   2  …and the app's data directory carries the exclude-from-backup attribute;
 #   9  the keychain round trip: a reinstall over the app, and a store carried into a NEW
 #      container (uninstall, install, copy back), both still sync;
@@ -51,7 +75,8 @@
 #      leaked — in every file swept, each of which must exist and hold something, the
 #      app's WHOLE unified log among them, not only its trace; the recorder's private targets masked — key, signature, no code, no matrix
 #      row — and, after steps 3 and 4b, no signature of a key pressed into the pairing
-#      field in its `seen` map).
+#      field in its `seen` map; no `live …` trace line names either store's device id — the
+#      trace names a wait by its gen).
 #
 #   14 clean-up: each store leaf launched once more on an empty store, so the app's own
 #      launch clean-up removes this run's keychain items (it says how many), then the app
@@ -71,7 +96,9 @@
 # through Universal Clipboard — attack-security m7) — at the start and again before every
 # write or read of the simulator's pasteboard; refuses an app that is not the mobile
 # bundle, or not a debug build (the trace must say `launch identity=ns:`); never opens
-# Simulator.app; the playground refuses SPARC's and the production hub's ports.
+# Simulator.app; the playground refuses SPARC's and the production hub's ports. L5's old hub
+# runs only on the playground's own database and ports, and the EXIT trap downs the playground
+# under BOTH binaries' paths, so a failure while it serves leaves nothing listening.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -128,6 +155,13 @@ LOGPID=""
 LOGPID2=""
 INSTALLED=""
 CLEARED=""
+# Phase 14's live groups: the deployed hub's binary (L5, the iPad mode only), this store's device
+# id on the hub (and 4b's second store's, for the privacy sweep), and its req_waits when 4c switched
+# it off.
+OLD_HUB=""
+DEVID=""
+DEVID2=""
+WAITS_4C=""
 
 # Where a FAILED line and the evidence path go: the transcript, whatever stdout was
 # redirected to when they happened (a `fail` inside `until_ok`'s condition runs with stdout
@@ -138,7 +172,10 @@ exec 3>&2
 cleanup() {
   local code=$?
   set +e
+  # Under BOTH binaries' paths: `down` stops only a hub whose command IS the binary it resolves,
+  # so the deployed hub L5 swapped in is stopped only under its own (design-p14 §4.6.4).
   "$PG" down >/dev/null 2>&1
+  [ -z "$OLD_HUB" ] || PF_PLAYGROUND_HUB_BIN="$OLD_HUB" "$PG" down >/dev/null 2>&1
   [ -z "$U" ] || xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1
   [ -n "${DATA:-}" ] && [ -f "$DATA/spike.jsonl" ] && cp "$DATA/spike.jsonl" "$EV/spike.jsonl" 2>/dev/null
   # Leave nothing of this run behind (on a failure too, best effort): its keychain items
@@ -263,6 +300,33 @@ elif cmd == "backup-nodes":            # backup-nodes FILE → the node count of
     def n(xs):
         return sum(1 + n(x.get("children", [])) for x in xs)
     print(n(doc.get("roots", [])))
+elif cmd == "trace-count":             # trace-count PATH N REGEX [LITERAL] -> the lines after line N matching REGEX (and holding LITERAL)
+    import re
+    rx = re.compile(sys.argv[4])
+    lit = sys.argv[5] if len(sys.argv) > 5 else None
+    print(sum(1 for l in lines(sys.argv[2], int(sys.argv[3])) if rx.search(l) and (lit is None or lit in l)))
+elif cmd == "trace-gap":               # trace-gap PATH N -> the first changed answer after line N and the cycle after it
+    # Prints "<gen> <answer +ms> <cycle +ms> <gap ms> <hold ms>": the app's own clock from the wait's
+    # changed answer reaching the loop to the triggered cycle's end (its pull applied). Exit 1 if absent.
+    import re
+    ans = re.compile(r"\[pf-sync \+(\d+)ms\] live answer gen=(\d+) changed ms=(\d+)")
+    cyc = re.compile(r"\[pf-sync \+(\d+)ms\] cycle (Done|Failed)")
+    a = None
+    for l in lines(sys.argv[2], int(sys.argv[3])):
+        if a is None:
+            a = ans.search(l)
+            continue
+        m = cyc.search(l)
+        if m:
+            if m.group(2) != "Done":
+                sys.exit(1)
+            print(a.group(2), a.group(1), m.group(1), int(m.group(1)) - int(a.group(1)), a.group(3))
+            sys.exit(0)
+    sys.exit(1)
+elif cmd == "median":                  # median X… -> their median
+    xs = sorted(float(x) for x in sys.argv[2:])
+    k = len(xs) // 2
+    print(f"{(xs[k] if len(xs) % 2 else (xs[k - 1] + xs[k]) / 2):.2f}")
 PY
 
 say() { echo "$*"; }
@@ -458,9 +522,150 @@ seen_clean() {
 }
 latency() { echo "$1: $2 s" >>"$EV/latencies.txt"; echo "  latency $1: $2 s"; }
 
+# ---- Phase 14's live groups (design-p14 §4.6.4) ------------------------------------------
+SW='.sync-live [role="switch"]'
+GEAR='.topbar-right .bar-btn[title="Settings"]'
+SETTINGS_X='.settings-head .bar-btn'
+# The line under the switch (src/lib/liveLine.ts, mobile wording), as the dump's text() reads it.
+LINE_OFF="Off — edits from your other devices arrive within about 20 seconds."
+LINE_ON="On — edits from your other devices appear within a second or two while PromptFlow is open."
+LINE_UNAVAILABLE="This hub doesn't offer live updates yet — edits from your other devices arrive within about 20 seconds."
+LINE_PAUSED="Live updates paused — retrying. Edits still arrive within about 20 seconds."
+# The switch's own entry in the last dump (jq, with the selector as $s).
+djs() { jq -r --arg s "$SW" "$1" "$BASE/dom.json"; }
+now_s() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
+setting() { sq "select value from settings where key='$1'"; }
+# THIS store's device on the hub's /stats — by the store's own sync.device_id, never by its label
+# (step 12 asserts two devices labelled $DEV_LABEL: LEAF and 4b's LEAF2) — one figure, or "none".
+devstat() { stats | jq -r --arg id "$DEVID" "[.devices[] | select(.id == \$id)] | if length == 1 then .[0]$1 else \"none\" end"; }
+# The hub holds THIS store's wait (and some wait at all) / holds none of it and no wait at all.
+held_here() { stats | jq -e --arg id "$DEVID" '.requests.live_connections >= 1 and ([.devices[] | select(.id == $id)] | length == 1 and .[0].waiting == true)' >/dev/null; }
+released_here() { stats | jq -e --arg id "$DEVID" '.requests.live_connections == 0 and ([.devices[] | select(.id == $id)] | length == 1 and .[0].waiting == false)' >/dev/null; }
+# The playground hub's sync port refuses connections (its process is gone).
+hub_gone() { ! curl -s -o /dev/null -m 1 "$hub_url/v1/health"; }
+
+# banner_or_fail WHY — a tap of the live groups the page never saw (or a target covered at its
+# centre): in the phone mode, with the TopBar band reading light (over 80 — a system banner, as
+# calibration's `cal_miss` reads it), INCONCLUSIVE, exit 2, the screenshot kept as live-miss.png;
+# otherwise (a dark band, or the iPad) FAILED.
+banner_or_fail() {
+  local band=""
+  if [ -n "$PHONE" ] && xcrun simctl io "$U" screenshot --type=bmp "$BASE/live-miss.bmp" >/dev/null 2>&1; then
+    band=$(python3 "$H" band "$BASE/live-miss.bmp" "$BAND_Y0" "$BAND_Y1" 2>/dev/null || true)
+    xcrun simctl io "$U" screenshot "$EV/live-miss.png" >/dev/null 2>&1 || true
+    if [ -n "$band" ] && awk -v l="$band" 'BEGIN { exit !(l > 80) }'; then
+      echo "INCONCLUSIVE: $1, and the TopBar band reads light ($band: a system banner over the page) — re-run it, never count it (live-miss.png)" >&3
+      exit 2
+    fi
+  fi
+  fail "$1${band:+ (the TopBar band reads $band: dark)}"
+}
+
+# live_tap SEL — `tapon`, with the phone mode's banner classified (above).
+live_tap() {
+  local sel=$1 r n p="" hit
+  dump
+  if ! r=$(python3 "$H" tap-ratio "$BASE/dom.json" "$sel" $CAL 2>"$BASE/tap-why"); then
+    banner_or_fail "cannot tap $sel ($(cat "$BASE/tap-why"))"
+  fi
+  n=$(jl_count)
+  sk "tap:$r" >/dev/null
+  for _ in $(seq 1 12); do
+    sleep 0.25
+    p=$(python3 "$H" pointer-since "$(jl)" "$n") && break
+  done
+  [ -n "$p" ] || banner_or_fail "the tap on $sel never reached the page"
+  hit=$(printf '%s' "$p" | jq -r '.hit')
+  [ "$hit" = "$sel" ] || fail "the tap aimed at $sel landed on ${hit}"
+  sleep 0.4
+}
+
+# settings_open — Settings from the TopBar's gear (a joined store's popover has no Settings row:
+# `.sync-pop-row` is the unpaired and the conflicts row only), until the dump shows the Live
+# updates switch; on the phone's full-screen sheet, where Sync is the LAST section, a finger up
+# the sheet's left edge (the rows' words, never a control) until the switch is hit at its centre.
+settings_open() {
+  local i tries=0
+  live_tap "$GEAR"
+  for i in $(seq 1 12); do
+    sleep 0.25
+    dump
+    [ "$(dj '.live != null')" = true ] && break
+  done
+  [ "$(dj '.live != null')" = true ] || fail "Settings shows no Live updates switch (sync.mode '$(setting sync.mode)'; the row is Seeded / Joined only)"
+  while [ "$(djs '.targets[$s].hit // false')" != true ]; do
+    tries=$((tries + 1))
+    [ -n "$PHONE" ] && [ "$tries" -le 3 ] || fail "the Live updates switch is not in view in Settings ($(djs '.targets[$s] | tostring'))"
+    sk "fdrag:0.2,0.7,0.2,0.35,40,300" >/dev/null
+    sleep 0.8
+    dump
+  done
+  [ "$tries" = 0 ] || say "  (the switch scrolled into view: $tries finger drag(s) up the sheet)"
+}
+
+# settings_close — Settings' ✕, until the dump has no switch.
+settings_close() {
+  local i
+  live_tap "$SETTINGS_X"
+  for i in $(seq 1 12); do
+    sleep 0.25
+    dump
+    [ "$(dj '.live == null')" = true ] && return 0
+  done
+  fail "Settings' ✕ did not close it"
+}
+
+# live_switch on|off LINE SHOT — Settings open, the SWITCH tapped (never its row), the store and
+# the dump agreeing, the line under it reading LINE, a screenshot, Settings closed. The switch must
+# start in the other state and enabled. What it saw goes to $SWITCHED.
+live_switch() {
+  local want=$1 from=true to=false key=0 line
+  WANT_LINE=$2
+  SHOT=$3
+  if [ "$want" = on ]; then from=false; to=true; key=1; fi
+  settings_open
+  [ "$(dj '.live.checked')" = "$from" ] && [ "$(dj '.live.disabled')" = false ] \
+    || fail "the switch should read aria-checked $from and enabled before the tap: $(dj '.live | tostring')"
+  live_tap "$SW"
+  until_ok 5 "the store says liveUpdates = $key" "[ \"\$(setting liveUpdates)\" = $key ]"
+  until_ok 5 "the dump says the switch is $want and the line '$WANT_LINE'" \
+    "dump && [ \"\$(dj '.live.checked')\" = $to ] && [ \"\$(dj '.texts.liveState // \"\"')\" = \"\$WANT_LINE\" ]"
+  line=$(dj '.texts.liveState')
+  shot "$SHOT"
+  settings_close
+  SWITCHED="liveUpdates = $key, aria-checked $to, the line '$line'"
+}
+
+# arrive_within SECS NODE TEXT T0 — a 0.1 s loop (until_ok's 0.5 s and its three python3 spawns per
+# try would read every figure as ≈ 0 or ≈ 0.6 s) until the store holds TEXT, at most SECS after T0
+# (`now_s`, taken BEFORE the Mac's `a sync`: its push commits inside that call, and the wait's
+# delivery usually lands before the call returns); the seconds from T0 to the read that saw it go
+# to $ARRIVED — an UPPER bound on push-to-arrival (the driver's start, a read, a spawn, a sleep).
+arrive_within() {
+  local secs=$1 node=$2 want=$3 t0=$4 t1
+  while :; do
+    if [ "$(simtext "$node")" = "$want" ]; then
+      t1=$(now_s)
+      ARRIVED=$(awk -v a="$t0" -v b="$t1" 'BEGIN { printf "%.2f", b - a }')
+      return 0
+    fi
+    t1=$(now_s)
+    awk -v a="$t0" -v b="$t1" -v s="$secs" 'BEGIN { exit !(b - a > s) }' && return 1
+    sleep 0.1
+  done
+}
+
 body() {
   say "Phase 8 check — app $(basename "$APP") built from $SHA, simulator $U, store leaf $LEAF"
   say "--- build the hub, the driver and simkeys"
+  # L5's deployed hub (v0.2.0), from the cross-version matrix's own build (refused unless its
+  # crates are the deployed tree; cached under target/compat) — before anything starts, so a
+  # build that cannot be made is a refusal, never a failure halfway through.
+  if [ -z "$PHONE" ]; then
+    OLD_HUB=$("$REPO/scripts/sync-compat-check.sh" build-old 2>"$BASE/build-old.log" | tail -1) || true
+    [ -n "$OLD_HUB" ] && [ -x "$OLD_HUB" ] || die "the deployed hub (scripts/sync-compat-check.sh build-old) did not build: $(tail -3 "$BASE/build-old.log")"
+    say "  the deployed hub for L5: $OLD_HUB"
+  fi
   "$PG" up 2>&1 | tail -1
   swiftc -O "$REPO/scripts/simkeys.swift" -o "$SIMKEYS" 2>&1 | grep -v warning || true
   [ -x "$SIMKEYS" ] || fail "simkeys did not build"
@@ -568,6 +773,20 @@ EOF
   "$PG" sim verify >"$EV/verify.txt" 2>&1 || { cat "$EV/verify.txt"; fail "the simulator's store differs from the hub"; }
   ok "joined: only L B X shown (B's 60 children folded), the code cleared off the pasteboard; $(cat "$EV/verify.txt")"
 
+  say "--- 4c. live updates switched OFF for groups 5–8 (Phase 14), so they run as the soaked build"
+  # This store's device on the hub, by the store's OWN id: its Join minted it, and nothing
+  # re-mints it before group 9.
+  DEVID=$(setting sync.device_id)
+  [ -n "$DEVID" ] || fail "the joined store names no sync.device_id"
+  [ -z "$(setting liveUpdates)" ] || fail "a fresh store already holds a liveUpdates key ($(setting liveUpdates))"
+  [ "$(devstat '.id')" = "$DEVID" ] || fail "/stats names no device $DEVID"
+  live_switch off "$LINE_OFF" 11-live-off-4c
+  # A wait the gate's close caught already on its way is counted on arrival: let it land first.
+  sleep 1
+  WAITS_4C=$(devstat '.req_waits')
+  [[ "$WAITS_4C" =~ ^[0-9]+$ ]] || fail "/stats gives this store's device no req_waits ('$WAITS_4C')"
+  ok "the switch tapped off: $SWITCHED; this store's device ($DEVID, by its sync.device_id) has sent $WAITS_4C wait(s), waiting $(devstat '.waiting') — its last hold ends at the hub's deadline"
+
   say "--- 5. simulator → Mac"
   sk f12 "text: from-sim" >/dev/null
   until_ok 25 "the Mac has the simulator's edit" "a sync && a expect-text $L 'PF8-L from-sim'"
@@ -619,6 +838,10 @@ EOF
   [ "$(sq2 'select count(*) from nodes')" = 63 ] || fail "a demo seed on a joined store must be ignored"
   trace_since "$m2" 'PROMPTFLOW_DEMO_SEED ignored' >/dev/null || fail "the app did not say it ignored the demo seed"
   ok "relaunched with PROMPTFLOW_DEMO_SEED: ignored on a joined store (63 nodes)"
+  # Its device id, for step 13's sweep of the live trace lines — read now: group 9 carries only
+  # LEAF into the new container.
+  DEVID2=$(sq2 "select value from settings where key='sync.device_id'")
+  [ -n "$DEVID2" ] || fail "the joined demo store names no sync.device_id"
 
   say "--- 7. the background flush, and the pull on return (poll 600)"
   launch 600
@@ -643,6 +866,12 @@ EOF
   until_ok 5 "a foreground on return" "trace_since $m7b 'lifecycle (WillEnterForeground|DidBecomeActive) -> Some\\(Foreground\\)'"
   ok "flushed at Home (resign-active), backgrounded, the task ended; pulled on return"
 
+  say "--- 4c, so far: the switched-off store has sent no wait through groups 5, 6, 4b and 7"
+  # Read here as well as after group 8, so a build that waits while switched off fails on THIS
+  # store's own counter, not only through group 8's discrimination (a wait would deliver mac-2).
+  [ "$(devstat '.req_waits')" = "$WAITS_4C" ] || fail "the switched-off store sent waits in groups 5–7: req_waits $WAITS_4C → $(devstat '.req_waits')"
+  ok "this store's req_waits still $WAITS_4C (the hub-wide live.waits reads $(stats | jq '.live.waits'): 4b's LEAF2, switch absent so on, waited)"
+
   say "--- 8. Sync Now, discriminating (poll 600)"
   sleep 1
   a edit "$X" "PF8-X mac-2"; a sync
@@ -661,6 +890,15 @@ EOF
   shot 06-after-sync-now
   sk escape >/dev/null
   ok "still old after 6 s; new within ${ELAPSED} s of the tap"
+
+  say "--- 4c, after group 8: the switched-off store sent no wait"
+  local w8 wt8
+  w8=$(devstat '.req_waits'); wt8=$(devstat '.waiting')
+  [ "$w8" = "$WAITS_4C" ] || fail "the switched-off store's req_waits moved across groups 5–8: $WAITS_4C → $w8"
+  [ "$wt8" = false ] || fail "the hub still holds a wait for the switched-off store (waiting $wt8)"
+  ok "this store's req_waits $w8, unchanged since 4c, and waiting false — read by its own id, never the hub-wide live.waits ($(stats | jq '.live.waits'))"
+
+  live_groups
 
   say "--- 9. the keychain round trip: reinstall, and a store in a NEW container"
   xcrun simctl terminate "$U" "$BUNDLE"
@@ -757,7 +995,16 @@ EOF
   grep -q 'PF8-' "$EV/health.json" "$EV/stats.json" && fail "outline text on the status surface"
   cat "$EV/spike-before-move.jsonl" "$EV/spike.jsonl" >"$BASE/spike-all.jsonl" 2>/dev/null || true
   python3 "$H" privacy "$BASE/spike-all.jsonl" || fail "the recorder kept something typed into a private field"
-  ok "no code, no piece of it, no bearer anywhere — $(wc -l <"$EV/app-log-all.txt" | tr -d ' ') lines of the app's whole log among the eight files; no outline text on the status surface; every key and input on the pairing field masked ($(python3 "$H" privacy "$BASE/spike-all.jsonl"))"
+  # Phase 14: the trace names a wait by its gen, never a device id — swept over every `live …`
+  # line, of which there must be some (a sweep of nothing proves nothing).
+  local live_re='\[pf-sync \+[0-9]+ms\] live ' nlive
+  nlive=$(python3 "$H" trace-count "$EV/app-log.txt" 0 "$live_re")
+  [ "$nlive" -gt 0 ] || fail "the trace holds no live line to sweep"
+  for id in "$DEVID" "$DEVID2"; do
+    [ -n "$id" ] || fail "a store names no device id to sweep the live lines for"
+    [ "$(python3 "$H" trace-count "$EV/app-log.txt" 0 "$live_re" "$id")" = 0 ] || fail "a live trace line names a device id"
+  done
+  ok "no code, no piece of it, no bearer anywhere — $(wc -l <"$EV/app-log-all.txt" | tr -d ' ') lines of the app's whole log among the eight files; no outline text on the status surface; every key and input on the pairing field masked ($(python3 "$H" privacy "$BASE/spike-all.jsonl")); none of $nlive live trace lines names either store's device id"
 
   say "--- 14. clean-up: this run's keychain items, the app, the scratch directory"
   forget_keychain
@@ -766,7 +1013,180 @@ EOF
 
   echo
   cat "$EV/latencies.txt"
+  echo "live updates (Phase 14): groups 4c and $([ -n "$PHONE" ] && echo 'L6 (L0, L1 with one edit, L2)' || echo 'L0, L1, L1b, L2, L3, L4, L5') passed"
   echo "PHASE 8 CHECK PASSED"
+}
+
+# live_groups — L0–L5 on the iPad; L6 (L0, L1 with one edit, L2) in the phone mode. Called from
+# `body`, so its `stats`, `hub_url` and `bearer` are in scope.
+live_groups() {
+  local i n m w0 w1 im0 im1 gap arrivals="" t0 t m2 m4 m5 arms base5 now5 grew5 pst w3
+  if [ -n "$PHONE" ]; then
+    say "--- L6. live updates on the phone (Phase 14): L0, L1 (one edit), L2 — poll 600, so no poll delivers inside a step's window"
+  else
+    say "--- L. live updates (Phase 14): L0–L5 — poll 600, so no poll delivers inside a step's window"
+  fi
+  launch 600
+  until_ok 20 "the launch cycle" "trace_since $LAUNCH_MARK 'cycle Done'"
+  sleep 1
+  released_here || fail "the hub holds a wait for the switched-off store after its relaunch"
+
+  say "--- L0. the switch back on"
+  live_switch on "$LINE_ON" 12-live-on-L0
+  ok "L0: $SWITCHED"
+
+  say "--- L1. a Mac edit reaches the simulator through the held wait"
+  until_ok 10 "the hub holds the simulator's wait" held_here
+  ok "the hub holds this store's wait (live_connections $(stats | jq '.requests.live_connections'), its waiting true)"
+  n=5
+  [ -z "$PHONE" ] || n=1
+  for i in $(seq 1 "$n"); do
+    [ "$i" = 1 ] || until_ok 10 "the hub holds the simulator's wait again (edit $i)" held_here
+    w0=$(stats | jq '.live.woken'); im0=$(stats | jq '.live.immediate')
+    m=$(trace_count)
+    a edit "$X" "PF14-X live-$i"
+    t0=$(now_s)
+    a sync
+    arrive_within 3 "$X" "PF14-X live-$i" "$t0" || fail "Mac edit $i reaches the simulator through the wait (not within 3 s of the Mac's sync, at poll 600 with no Sync Now)"
+    until_ok 5 "the trace shows the wait's changed answer (edit $i)" "[ \"\$(python3 \"\$H\" trace-count \"\$EV/app-log.txt\" $m 'live answer gen=[0-9]+ changed')\" -ge 1 ]"
+    w1=$(stats | jq '.live.woken'); im1=$(stats | jq '.live.immediate')
+    [ "$w1" -gt "$w0" ] && [ "$im1" = "$im0" ] \
+      || fail "edit $i should WAKE the held wait: live.woken $w0 → $w1, live.immediate $im0 → $im1"
+    # The app's own figure, once the stream has the triggered cycle's line (informational: the
+    # unified log can merge two threads' lines, so a missing figure is "n/a", never a failure).
+    gap=""
+    for t in 1 2 3 4 5 6; do
+      gap=$(python3 "$H" trace-gap "$EV/app-log.txt" "$m" 2>/dev/null | awk '{ print $4 }' || true)
+      [ -z "$gap" ] || break
+      sleep 0.5
+    done
+    echo "Mac edit to simulator (live) $i: $ARRIVED s (upper bound: from just before the Mac's 'a sync' — its push — to a 0.1 s loop's read); the app's trace, changed answer to cycle Done: ${gap:-n/a} ms" >>"$EV/latencies.txt"
+    echo "  latency Mac edit to simulator (live) $i: $ARRIVED s (upper bound); trace: changed answer → cycle Done ${gap:-n/a} ms"
+    arrivals="$arrivals $ARRIVED"
+  done
+  # shellcheck disable=SC2086
+  ok "$n Mac edit(s) arrived through the held wait, each waking it (live.woken, never immediate); median arrival $(python3 "$H" median $arrivals) s (upper bound); the hub's wake p50 $(stats | jq '.live.wake_median_ms') ms"
+
+  if [ -z "$PHONE" ]; then
+    say "--- L1b. the simulator's OWN push wakes no wait"
+    until_ok 10 "the hub holds the simulator's wait" held_here
+    w0=$(stats | jq '.live.woken')
+    sk f12 "text: own" >/dev/null
+    until_ok 25 "the Mac has the simulator's own push" "a sync && a expect-text $L 'PF8-L from-sim bg own'"
+    sleep 3
+    w1=$(stats | jq '.live.woken')
+    [ "$w1" = "$w0" ] || fail "the simulator's own push woke a wait: live.woken $w0 (read before the push) → $w1"
+    held_here || fail "the simulator's wait is no longer held after its own push"
+    ok "live.woken $w0 before the push and 3 s after the Mac read it; the wait still held — a device is never woken by its own push"
+  fi
+
+  say "--- L2. Home: the hold ends at the hub's deadline and nothing arrives; the return brings the edit and the wait"
+  until_ok 10 "the hub holds the simulator's wait" held_here
+  m2=$(trace_count)
+  xcrun simctl launch "$U" com.apple.Preferences >/dev/null
+  until_ok 10 "a resign-active flush" "trace_since $m2 'lifecycle WillResignActive -> Some\\(Flush\\)'"
+  until_ok 10 "the flush disarmed the wait" "trace_since $m2 'live disarm why=flush'"
+  until_ok 10 "the app in the background" "trace_since $m2 'lifecycle DidEnterBackground -> Some\\(Background\\)'"
+  until_ok 55 "the wait released in the background (the hub's deadline: the client cuts nothing and arms nothing)" released_here
+  latency "Home to the wait released (the hub's 50 s deadline at most)" "$ELAPSED"
+  a edit "$X" "PF14-X bg-live"; a sync
+  sleep 6
+  [ "$(simtext "$X")" != "PF14-X bg-live" ] || fail "bg-live arrived while the app was in the background"
+  released_here || fail "a wait was held again while the app was in the background"
+  m=$(trace_count)
+  resume
+  until_ok 8 "the Mac's background-time edit on the RETURN" "[ \"\$(simtext $X)\" = 'PF14-X bg-live' ]"
+  until_ok 10 "the wait is back after the return" held_here
+  ok "flushed and disarmed at Home; the hub's hold ended with nothing re-armed; bg-live still old 6 s later; on the return it arrived and the hub holds the wait again"
+
+  if [ -n "$PHONE" ]; then
+    echo "  (L3–L5 run in the iPad mode; L6 is L0, L1 and L2)"
+    return 0
+  fi
+
+  say "--- L3. the switch off: the hold ends, no wait is sent, an edit waits for Sync Now"
+  live_switch off "$LINE_OFF" 13-live-off-L3
+  until_ok 55 "the switched-off app's last wait released" released_here
+  w3=$(devstat '.req_waits')
+  a edit "$X" "PF14-X off-live"; a sync
+  sleep 6
+  [ "$(simtext "$X")" != "PF14-X off-live" ] || fail "off-live arrived with the switch off (poll 600: only a wait could have brought it)"
+  [ "$(devstat '.req_waits')" = "$w3" ] || fail "the switched-off app sent a wait: req_waits $w3 → $(devstat '.req_waits')"
+  released_here || fail "a wait held for the switched-off app"
+  tapon .sync-indicator
+  tapon .sync-pop-now
+  until_ok 6 "Sync Now brings off-live" "[ \"\$(simtext $X)\" = 'PF14-X off-live' ]"
+  sk escape >/dev/null
+  sleep 0.5
+  live_switch on "$LINE_ON" 14-live-on-L3
+  until_ok 10 "the wait is back with the switch on" held_here
+  ok "switched off: the hold ended, req_waits stayed $w3, off-live still old 6 s later and brought by Sync Now; switched on: $SWITCHED, the wait back"
+
+  say "--- L4. the hub restarted mid-hold: a quiet backoff, never sync trouble"
+  until_ok 10 "the hub holds the simulator's wait" held_here
+  m4=$(trace_count)
+  "$PG" down >/dev/null
+  until_ok 15 "two failed waits while the hub is down" "[ \"\$(python3 \"\$H\" trace-count \"\$EV/app-log.txt\" $m4 'live answer gen=[0-9]+ failed')\" -ge 2 ]"
+  # Read DURING the outage, before any cycle has run (poll 600): after a cycle that succeeded the
+  # ordinary failures would be reset, and a build that counted waits as sync trouble would pass.
+  tapon .sync-indicator
+  sleep 0.6
+  dump
+  pst=$(dj '.texts.popState // ""')
+  [[ "$(dj '.indicator.cls')" != *sync-indicator-trouble* ]] || fail "two failed waits turned the indicator to trouble ($(dj '.indicator.cls'))"
+  [ "$pst" != "Sync needs attention" ] && [ -n "$pst" ] || fail "the popover's state line during the outage: '$pst'"
+  shot 15-live-outage-popover
+  sk escape >/dev/null
+  arms=$(python3 "$H" trace-count "$EV/app-log.txt" "$m4" 'live arm gen=')
+  [ "$arms" -le 4 ] || fail "$arms waits armed during the outage (at most four: 2 s doubling, jittered)"
+  sleep 0.5
+  settings_open
+  [ "$(dj '.texts.liveState // ""')" = "$LINE_PAUSED" ] || fail "the line during the outage: '$(dj '.texts.liveState')'"
+  shot 16-live-paused
+  settings_close
+  "$PG" up >>"$BASE/pg.log" 2>&1 || fail "the playground hub would not come back up"
+  until_ok 60 "the wait is back after a restart" held_here
+  latency "hub back to the wait held again (the backoff's timer)" "$ELAPSED"
+  ok "during the outage: $(python3 "$H" trace-count "$EV/app-log.txt" "$m4" 'live answer gen=[0-9]+ failed') failed waits, $arms armed; the indicator '$(dj '.indicator.cls // ""')' (no trouble), the popover '$pst', the line '$LINE_PAUSED'; after the restart the wait is back"
+
+  say "--- L5. the DEPLOYED hub (v0.2.0) on the same database and ports, then back"
+  until_ok 10 "the hub holds the simulator's wait" held_here
+  m5=$(trace_count)
+  "$PG" down >/dev/null
+  until_ok 10 "this hub's sync port closed" hub_gone
+  PF_PLAYGROUND_HUB_BIN="$OLD_HUB" "$PG" up >>"$BASE/pg.log" 2>&1 || fail "the deployed hub would not start on this hub's database"
+  # Which hub answers — read BEFORE the baseline, so the allowance below is the app's alone.
+  curl -s -m 5 -H "Authorization: Bearer $bearer" "$hub_url/v1/health" | jq -e 'has("liveWait") | not' >/dev/null \
+    || fail "the swapped-in hub's /v1/health names liveWait: not the deployed hub"
+  base5=$(stats | jq '.requests | .count - .pushes - .pulls')
+  [[ "$base5" =~ ^[0-9]+$ ]] || fail "the deployed hub's /stats gives no requests ('$base5')"
+  t0=$(now_s)
+  # One ordinary cycle reads a page without liveWait: at poll 600 nothing else would run one,
+  # and the controller drops an offer only after a cycle.
+  tapon .sync-indicator
+  tapon .sync-pop-now
+  sk escape >/dev/null
+  until_ok 10 "live shown unavailable (the trace)" "trace_since $m5 'live shown unavailable'"
+  sleep 0.5
+  settings_open
+  [ "$(dj '.texts.liveState // ""')" = "$LINE_UNAVAILABLE" ] || fail "the line on the deployed hub: '$(dj '.texts.liveState')'"
+  shot 17-live-old-hub
+  settings_close
+  t=$(awk -v a="$t0" -v b="$(now_s)" 'BEGIN { s = 60 - (b - a); printf "%.1f", (s > 0 ? s : 0) }')
+  sleep "$t"
+  now5=$(stats | jq '.requests | .count - .pushes - .pulls')
+  grew5=$((now5 - base5))
+  [ "$grew5" -le 1 ] || fail "$grew5 requests that are neither pulls nor pushes reached the deployed hub in 60 s in the foreground (at most one: a re-arm's 404)"
+  ok "on the deployed hub: Sync Now, then the line '$LINE_UNAVAILABLE'; over 60 s in the foreground $grew5 request(s) neither pull nor push reached it (at most one /v1/wait)"
+  PF_PLAYGROUND_HUB_BIN="$OLD_HUB" "$PG" down >/dev/null
+  until_ok 10 "the deployed hub's sync port closed" hub_gone
+  "$PG" up >>"$BASE/pg.log" 2>&1 || fail "this hub would not start again"
+  tapon .sync-indicator
+  tapon .sync-pop-now
+  sk escape >/dev/null
+  until_ok 30 "the wait again on this hub" held_here
+  latency "this hub back, Sync Now to the wait held" "$ELAPSED"
+  ok "back on this hub: Sync Now and the wait is held again"
 }
 
 # forget_keychain [lenient] — the app's own launch clean-up, once per store leaf: a store that

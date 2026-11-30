@@ -62,7 +62,7 @@ Each of these is a precondition of the procedure below:
 The procedure's other preconditions are also still to come:
 
 - `feat/mobile-p14` merged with `feat/mobile` (which will by then carry Phase 13).
-- Part B: the simulator groups 4c and L0–L6, on both idioms.
+- Part B: the simulator groups 4c and L0–L6, on both idioms — done at C9 on 2026-11-30 (step 14.2's simulator check: `scripts/sim-sync-check.sh` green on the iPad and, with `PF_SIM_PHONE=1`, on an iPhone Air device of its own).
 - The review, its fix round and the final check.
 
 The rest of §8.6 can only be confirmed on deploy day and during the week: Cloudflare's edge over a week (`abandoned` beside `timed_out`), occlusion at a locked screen and a sleeping display, iOS socket reclaim and cellular paths, the Toggle's thumb GLIDING in the packaged Mac app, whether the 90 s window was needed, and the week's figures.

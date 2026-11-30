@@ -1178,6 +1178,15 @@ fn drive_with(
             if let Some(why) = core.take_disarmed() {
                 sync_trace!("live disarm why={why}");
             }
+            // An event's actions end `[Cycle | Flush | Arm, …, Shown]`, and what performing one
+            // returns runs BEFORE the rest of the queue. When that carries a line of its own, it
+            // is fresher than any line still queued — those were computed before this action ran
+            // — so they are dropped: performed after it, a stale one undid it (C9, sim L5: Sync
+            // Now's cycle against v0.2.0 showed "doesn't offer live updates yet", and the line
+            // queued behind that cycle put "paused" back at once).
+            if more.iter().any(|m| matches!(m, Action::Shown(_))) {
+                queue.retain(|m| !matches!(m, Action::Shown(_)));
+            }
             for m in more.into_iter().rev() {
                 queue.push_front(m);
             }
@@ -3582,6 +3591,49 @@ mod tests {
         tx.send(live_answer(1, crate::live::Outcome::Changed { latest_seq: 9 })).unwrap();
         assert_eq!(next_ev(&ev), "cycle offers 9", "one cycle");
         assert_eq!(next_ev(&ev), "arm gen=2 since=9", "then the next wait, past it");
+        drop(tx);
+        thread.join().unwrap();
+    }
+
+    /// The line a cycle leaves is the line published LAST (C9: the simulator's group L5 found
+    /// it). A message's actions are `[Cycle, …, Shown]`, and what performing the cycle returns
+    /// (its own `Shown`) runs before the rest of the queue — so the message's `Shown`, computed
+    /// BEFORE that cycle ran, once landed after it and undid it: against v0.2.0, Sync Now's
+    /// cycle showed "doesn't offer live updates yet" and the stale "paused" replaced it at once.
+    /// Here a grace cycle that offers (On), then a Sync Now whose cycle meets a hub that offers
+    /// nothing: every line published after that cycle reads Unavailable.
+    #[test]
+    fn the_line_a_cycle_leaves_is_never_undone_by_the_message_that_ran_it() {
+        let (tx, rx) = std::sync::mpsc::channel::<Nudge>();
+        let (ev_tx, ev) = std::sync::mpsc::channel::<String>();
+        let schedule = Schedule { grace: Duration::ZERO, debounce: Duration::from_secs(2), poll: None };
+        let thread = std::thread::spawn(move || {
+            let mut offers = std::collections::VecDeque::from(vec![Some(5), None]);
+            let cycles = ev_tx.clone();
+            let mut hooks = Scripted { ev: ev_tx, start: Start::Started };
+            drive_with(
+                rx,
+                schedule,
+                move |_, _| {
+                    let o = offers.pop_front().unwrap_or(None);
+                    let _ = cycles.send(format!("cycle offers {o:?}"));
+                    CycleOut { ran: Ran::Done { again: false }, pages: 1, live: o.map(|c| live_offer(c, 0)) }
+                },
+                |_| Flushed::Idle,
+                |_| {},
+                &mut hooks,
+                Box::new(|| 1.0),
+            )
+        });
+        assert_eq!(next_ev(&ev), "cycle offers Some(5)");
+        assert_eq!(next_ev(&ev), "arm gen=1 since=5");
+        tx.send(Nudge::Now).unwrap();
+        assert_eq!(next_ev(&ev), "cycle offers None");
+        let mut after = Vec::new();
+        while let Ok(e) = ev.recv_timeout(Duration::from_millis(500)) {
+            after.extend(e.strip_prefix("shown ").map(str::to_string));
+        }
+        assert!(!after.is_empty() && after.iter().all(|s| s == "unavailable"), "lines published after the unoffered cycle: {after:?}");
         drop(tx);
         thread.join().unwrap();
     }
