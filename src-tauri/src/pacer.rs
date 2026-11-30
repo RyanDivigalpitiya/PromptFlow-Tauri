@@ -51,6 +51,13 @@ pub enum Nudge {
     NetworkChanged,
     /// Replace the poll interval (`None` = no poll).
     SetPoll(Option<Duration>),
+    /// The hub says another device's changes lie past this device's cursor (Phase 14): one
+    /// cycle now — unless a debounce is running, whose own cycle pulls first (D14.12). In the
+    /// background: owed, like any other trigger.
+    Remote,
+    /// A live-updates event for the loop's live controller (`live.rs`): a wait's answer, or a
+    /// change of the switch or (the Mac) of window visibility. Never a cycle by itself.
+    Live(crate::live::LiveEvent),
 }
 
 /// The loop's timings.
@@ -162,6 +169,9 @@ impl Pacer {
 
     pub fn on(&mut self, n: Nudge, now: Instant) -> Step {
         match n {
+            // FIRST, before the background arm: a live event is the controller's, never a
+            // cycle and never owed (Phase 14).
+            Nudge::Live(_) => Step::Wait,
             Nudge::SetPoll(p) => {
                 self.schedule.poll = p;
                 Step::Wait
@@ -211,7 +221,24 @@ impl Pacer {
             }
             Nudge::Now => self.cycle(false),
             Nudge::ConfirmMassDelete => self.cycle(true),
+            // A live doorbell (Phase 14, D14.12): a cycle now, unless a debounce runs — that
+            // debounce's own cycle pulls first, as the poll waits for it ("the poll is OFF
+            // during a debounce"). Never cut short like `Now`: that would push half-typed
+            // bursts on every remote change.
+            Nudge::Remote => {
+                if self.quiet_at.is_some() {
+                    Step::Wait
+                } else {
+                    self.cycle(false)
+                }
+            }
         }
+    }
+
+    /// Whether the app is in the foreground as the pacer knows it (Phase 14: iOS's live gate).
+    /// Always true on the desktop, which sends no lifecycle nudges.
+    pub fn foreground(&self) -> bool {
+        self.foreground
     }
 
     /// The loop woke with no message (`wake_at` passed).
@@ -1157,5 +1184,104 @@ mod tests {
                 );
             }
         }
+    }
+
+    // MARK: - Phase 14: the live doorbell (`Remote`) and live events (`Live`)
+
+    /// A live event, as the tests send one: a stale answer (the controller drops it).
+    fn live_event() -> Nudge {
+        Nudge::Live(crate::live::LiveEvent::Gate)
+    }
+
+    /// D14.12: in the foreground with no debounce running, a remote wake is ONE cycle now, on
+    /// the current agent — and it counts as a cycle like any other (the poll from its end).
+    #[test]
+    fn a_remote_wake_runs_one_cycle_in_the_foreground() {
+        let t0 = Instant::now();
+        let mut p = desktop(t0);
+        assert_eq!(cycles(&p.on(Nudge::Remote, t0 + 4 * S)), Some((false, false)));
+        p.ended(t0 + 5 * S);
+        assert_eq!(p.wake_at(), Some(t0 + 20 * S), "the poll counts from the remote cycle's end");
+        assert_eq!(cycles(&p.on(Nudge::Remote, t0 + 6 * S)), Some((false, false)), "each wake is one cycle");
+    }
+
+    /// D14.12 (M14.11): a remote wake during a typing debounce does NOT cut it short — the
+    /// debounce's own cycle pulls first, at the pause; `Now` would have cut it.
+    #[test]
+    fn a_remote_wake_during_a_debounce_waits_for_quiet() {
+        let t0 = Instant::now();
+        let mut p = desktop(t0);
+        assert!(cycles(&p.on(Nudge::Commit, t0 + S)).is_none());
+        assert!(cycles(&p.on(Nudge::Remote, t0 + S + S / 2)).is_none(), "no cycle mid-debounce");
+        assert_eq!(p.wake_at(), Some(t0 + 3 * S), "the debounce is untouched");
+        assert!(cycles(&p.on_timer(t0 + 2 * S)).is_none());
+        assert_eq!(cycles(&p.on_timer(t0 + 3 * S)), Some((false, false)), "the pause's cycle pulls");
+    }
+
+    /// In the background a remote wake is owed, like any other trigger: no cycle until the
+    /// next `Foreground`, which runs one anyway.
+    #[test]
+    fn a_remote_wake_in_the_background_is_owed() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(Schedule::MOBILE, t0);
+        p.ended(t0);
+        p.on(Nudge::Backgrounded, t0 + S);
+        assert!(cycles(&p.on(Nudge::Remote, t0 + 2 * S)).is_none());
+        assert_eq!(p.wake_at(), None);
+        assert_eq!(cycles(&p.on(Nudge::Foreground, t0 + 3 * S)), Some((false, true)), "owed: paid at once");
+    }
+
+    /// A live event is the controller's business: never a cycle, never owed, never a change
+    /// to the debounce or the poll — in the foreground or the background, before or after a
+    /// commit.
+    #[test]
+    fn a_live_event_is_never_a_cycle_and_never_owed() {
+        let t0 = Instant::now();
+        let mut p = desktop(t0);
+        let before = p.wake_at();
+        for i in 0..5 {
+            assert!(matches!(p.on(live_event(), t0 + i * S), Step::Wait));
+        }
+        assert_eq!(p.wake_at(), before, "the poll did not move");
+        p.on(Nudge::Commit, t0 + 6 * S);
+        assert!(matches!(p.on(live_event(), t0 + 7 * S), Step::Wait));
+        assert_eq!(p.wake_at(), Some(t0 + 8 * S), "nor the debounce");
+        // In the background: not owed — the foreground right after a cycle is still deduped.
+        let mut m = Pacer::new(Schedule::MOBILE, t0);
+        m.ended(t0);
+        m.on(Nudge::Background(noop_flush(t0 + 30 * S)), t0 + S);
+        m.flushed(&Flushed::Idle, t0 + S);
+        m.on(Nudge::Foreground, t0 + 2 * S);
+        m.ended(t0 + 2 * S);
+        m.on(Nudge::Backgrounded, t0 + 3 * S);
+        assert!(matches!(m.on(live_event(), t0 + 3 * S), Step::Wait));
+        let a = crate::live::Answered { gen: 7, outcome: crate::live::Outcome::Changed { latest_seq: 9 }, elapsed: S };
+        assert!(matches!(m.on(Nudge::Live(crate::live::LiveEvent::Answer(a)), t0 + 3 * S), Step::Wait));
+        assert_eq!(m.wake_at(), None, "nothing scheduled in the background");
+        // Foreground ALWAYS pulls from the background (D8.13) — so prove "not owed" on the
+        // desktop rule instead: a foreground inside the de-dup window of a cycle runs none.
+        let mut d = desktop(t0);
+        d.on(live_event(), t0 + S);
+        assert!(cycles(&d.on(Nudge::Foreground, t0 + S)).is_none(), "a live event owed nothing");
+    }
+
+    /// `foreground()` reports the lifecycle: true from launch, false from did-enter-background
+    /// (with or without a flush), true again at `Foreground`; a resign-active flush leaves it.
+    #[test]
+    fn foreground_reports_the_lifecycle() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(Schedule::MOBILE, t0);
+        assert!(p.foreground(), "from launch");
+        p.on(Nudge::Flush(noop_flush(t0 + 30 * S)), t0 + S);
+        assert!(p.foreground(), "resign-active stays in the foreground");
+        p.on(Nudge::Backgrounded, t0 + 2 * S);
+        assert!(!p.foreground());
+        p.on(Nudge::Foreground, t0 + 3 * S);
+        assert!(p.foreground());
+        p.on(Nudge::Background(noop_flush(t0 + 30 * S)), t0 + 4 * S);
+        assert!(!p.foreground());
+        p.on(Nudge::Remote, t0 + 5 * S);
+        assert!(!p.foreground(), "a remote wake does not bring it back");
+        assert!(desktop(t0).foreground(), "the desktop is always in the foreground");
     }
 }

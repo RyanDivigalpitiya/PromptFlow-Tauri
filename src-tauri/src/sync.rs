@@ -281,6 +281,8 @@ fn nudge_name(n: &Nudge) -> &'static str {
         Nudge::Flush(_) => "Flush",
         Nudge::NetworkChanged => "NetworkChanged",
         Nudge::SetPoll(_) => "SetPoll",
+        Nudge::Remote => "Remote",
+        Nudge::Live(_) => "Live",
     }
 }
 
@@ -1047,7 +1049,7 @@ static LOCAL_COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 
 /// The three cases where the loop goes again at once: more to do right away, the
 /// configuration moved under the cycle, a hold weighed under a configuration since changed.
-fn wants_now(r: &Ran) -> bool {
+pub(crate) fn wants_now(r: &Ran) -> bool {
     matches!(r, Ran::Done { again: true } | Ran::Abandoned | Ran::StaleHold)
 }
 
@@ -1101,9 +1103,10 @@ fn flush_round(r: Ran, committed_meanwhile: bool) -> Result<bool, String> {
     }
 }
 
-/// How one `cycle` went — what the thread and a flush decide on.
+/// How one `cycle` went — what the thread and a flush decide on (and, Phase 14, what the
+/// loop's core judges a cycle's live offer by: `loop_core.rs`).
 #[derive(Debug, PartialEq)]
-enum Ran {
+pub(crate) enum Ran {
     Done { again: bool },
     Failed(String),
     /// A mass-delete hold, shown.
@@ -1326,6 +1329,32 @@ pub enum CycleError {
     /// The configuration changed (Seed, Join, Leave, a switch) while this cycle was in
     /// flight. Nothing it fetched after that point was applied; nothing was pushed.
     Abandoned,
+}
+
+/// What a cycle that PULLED tells the loop about live updates (Phase 14, D14.2): the hub
+/// named `liveWait` on the cycle's last page. `cfg` is the cycle's own `SyncConfig` — it
+/// passed `check_url` and carries the secrets the cycle loaded — so the waiter needs no store,
+/// no keychain and no lock (design-p14 principle 2). Its `Debug` redacts both secrets.
+#[derive(Clone, Debug)]
+pub struct LiveOffer {
+    /// The hub's `liveWait`: the longest hold it grants, in seconds.
+    pub wait_secs: u32,
+    /// The cursor the store holds as the cycle returns.
+    pub cursor: i64,
+    /// The configuration epoch the cycle ran under.
+    pub epoch: i64,
+    pub cfg: SyncConfig,
+}
+
+impl LiveOffer {
+    /// What the live controller keeps of it.
+    pub fn facts(&self) -> crate::live::OfferFacts {
+        crate::live::OfferFacts {
+            wait_secs: self.wait_secs,
+            cursor: self.cursor,
+            epoch: self.epoch,
+        }
+    }
 }
 
 /// What a cycle that did not fail hands back.
