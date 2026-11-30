@@ -2349,18 +2349,25 @@ body {
 
 /* ---------- Pairing (Phase 8.2 / 8.3) ---------- */
 
-/* The iPad's first run: the pairing card in place of the outline, centred in what is left
-   below the TopBar. Every padded box is padded equally on all four sides (house rule). */
+/* The iPad's and the iPhone's first run: the pairing card in place of the outline, centred in
+   what is left below the TopBar. Every padded box is padded equally on all four sides (house
+   rule).
+   The card can be taller than its screen (a small logical screen with the soft keyboard and its
+   bar, at a large text size — Phase 13, D13.11). Following the SPARC Design System's Modal: the
+   card is centred by its auto margins, never by `align-items: center` — a centred flex child that
+   overflows is cut at both ends where nothing can scroll to it; auto margins collapse to 0
+   instead, so its title stays reachable and the screen scrolls to the rest. Identical to before
+   whenever the card fits. Only mobile renders it (`caps.pairingFirstRun`): the Mac never does. */
 .pair-screen {
   flex: 1;
   min-height: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  overflow-y: auto;
   padding: 16px;
 }
 
 .pair-card {
+  margin: auto;
   width: min(28em, 100%);
   box-sizing: border-box;
   padding: 1.25em;

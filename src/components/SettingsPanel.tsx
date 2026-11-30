@@ -285,7 +285,7 @@ function SyncSection() {
       const out = await copyPairingCode();
       const mins = Math.round(out.clearsInSecs / 60);
       setCopied(
-        `Pairing code copied — paste it on the iPad. It holds this hub's credentials, so this Mac's clipboard is cleared of it in ${mins} minute${mins === 1 ? "" : "s"}.`,
+        `Pairing code copied — paste it on your iPad or iPhone. It holds this hub's credentials, so this Mac's clipboard is cleared of it in ${mins} minute${mins === 1 ? "" : "s"}.`,
       );
     } catch (e) {
       setActionError(String(e));

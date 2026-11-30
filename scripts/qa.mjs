@@ -3352,10 +3352,10 @@ const syncChecks = [
   ["sync: Seed sends seed with the phase it showed, and a refusal is shown verbatim", syncSeedRefused.call?.action === "seed" && syncSeedRefused.call.expected === "unconfigured" && syncSeedRefused.error === SEED_REFUSAL],
   ["sync: mobile offers no Seed, no Join, no Save and no credential field — only the pairing field (data-private, data-pair-field)", !syncMobile.seed && !syncMobile.join && !syncMobile.save && syncMobile.fields === 0 && syncMobile.pairInput],
   ["pair: Copy pairing code is not offered while the Mac is still seeding", copyWhileSeeding === false],
-  ["pair: Copy pairing code asks the backend once and shows the notice — and no code reaches the DOM, even from an answer that (wrongly) carried one", copyDone.calls === 1 && /^Pairing code copied — paste it on the iPad\. It holds this hub's credentials, so this Mac's clipboard is cleared of it in 2 minutes\.$/.test(copyDone.notice ?? "") && !copyDone.leaked],
+  ["pair: Copy pairing code asks the backend once and shows the notice — and no code reaches the DOM, even from an answer that (wrongly) carried one", copyDone.calls === 1 && /^Pairing code copied — paste it on your iPad or iPhone\. It holds this hub's credentials, so this Mac's clipboard is cleared of it in 2 minutes\.$/.test(copyDone.notice ?? "") && !copyDone.leaked],
   ["pair: a Copy refusal is shown verbatim, and the old notice goes", copyRefused.error === COPY_REFUSAL && !copyRefused.notice],
   ["hold (the Mac): the hub's own count and limit, every other device (not 'the Mac included'), the ten minutes — and one click still sends", /^You deleted 62 nodes here, counting everything under them\. The hub holds back a delete this large — its limit is 50 — until you confirm it/.test(macHold ?? "") && /from every other device;/.test(macHold) && !/the Mac included/.test(macHold) && /next 10 minutes/.test(macHold) && macHoldCalls === 1],
-  ["pair: a code pasted into a ROW is refused — no set_text, the paste cancelled, a notice saying why (role=status, equal padding)", strayCode.editable && strayCode.setTexts.length === 0 && strayCode.prevented && strayNotice.text === "That's a pairing code — it holds the hub's credentials. Paste it on the iPad's pairing screen." && strayNotice.role === "status" && strayNotice.pads && new Set(strayNotice.pads).size === 1 && strayNotice.pads[0] !== "0px"],
+  ["pair: a code pasted into a ROW is refused — no set_text, the paste cancelled, a notice saying why (role=status, equal padding)", strayCode.editable && strayCode.setTexts.length === 0 && strayCode.prevented && strayNotice.text === "That's a pairing code — it holds the hub's credentials. Paste it on your iPad's or iPhone's pairing screen." && strayNotice.role === "status" && strayNotice.pads && new Set(strayNotice.pads).size === 1 && strayNotice.pads[0] !== "0px"],
   ["pair: …so is a code inside other text, wrapped across lines", strayWrapped.setTexts.length === 0 && strayWrapped.prevented],
   ["pair: …while an ordinary paste into the same row still lands (a set_text)", strayOrdinary.setTexts.some((t) => t.includes("ordinary pasted words"))],
   ["sync: every padded box in the Sync panel is padded equally on all four sides", PAD_SELECTORS.every((s) => syncPads[s] === true)],
@@ -16383,6 +16383,189 @@ const iphone = await (async () => {
   }
   log.i3s = i3s.map((x) => ({ to: x.to, el: x.el, iw: x.iw, ih: x.ih }));
   checks.push([`24 I3: on the phone an open template sheet still fills the page after each resize (${AIR.w}×${AIR.h} → ${SE.w}×${SE.h} → ${AIR.w}×${AIR.h})`, i3s.length === 2 && i3s.every((x) => x.bottomBar === 0 && x.iw === Number(x.to.split("x")[0]) && rectIs(x, 0, 0, x.iw, x.ih))]);
+
+  // ---- 24d · 13.4 (C7): pairing on the phone (design-p13 §4.4, D13.11, D13.12, D13.19) ------------
+  // The first-run card SCROLLS when its screen cannot hold it, centred by its auto margins and never by
+  // `align-items: center` (the SPARC Design System Modal's rule, D13.11); the field the keyboard came
+  // up for is brought back inside the screen (D13.19); the two notices name the iPhone, and a code
+  // pasted into one of the DEVICE's rows names the field it belongs in (D13.12). In portrait the card
+  // fits every phone with the keyboard up, so the scroll's checks run on SYNTHETIC short pages
+  // (420 × 171 and 420 × 120, labelled so) — the rule kept as insurance for a large text size or a
+  // smaller logical screen.
+  const pairPage = (size) => mobilePage(EMPTY, () => {}, { width: size.w, height: size.h, idiom: "phone", hasTouch: true, isMobile: true });
+  const openPair = async (size) => {
+    const pg = await pairPage(size);
+    await pg.waitForSelector(".pair-screen", { timeout: 15000 });
+    await pg.waitForTimeout(200);
+    await frames(pg);
+    return pg;
+  };
+  /** The card against its screen: the screen's visible box (its rect, its bottom no lower than the
+   * page less Phase 12's bar), the title's, the field's and Pair's spans, the screen's scroll, and
+   * the bar's staging. */
+  const pairGeo = (pg) =>
+    pg.evaluate(() => {
+      const s = document.querySelector(".pair-screen");
+      if (!s) return null;
+      const span = (sel) => {
+        const el = document.querySelector(sel);
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return [r.top, r.bottom];
+      };
+      const sr = s.getBoundingClientRect();
+      const bb = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--pf-bottom-bar")) || 0;
+      const f = document.querySelector(".pair-screen .pair-input");
+      return {
+        ih: innerHeight,
+        screen: [sr.top, Math.min(sr.bottom, innerHeight - bb)],
+        title: span(".pair-screen .pair-title"),
+        field: span(".pair-screen .pair-input"),
+        pair: span(".pair-screen .pair-submit"),
+        scrollTop: s.scrollTop,
+        focused: !!f && document.activeElement === f,
+        bottomBar: bb,
+        mode: document.querySelector(".kb-bar")?.dataset.mode ?? null,
+        scrollY,
+      };
+    });
+  /** The screen scrolled to `to` ("top" or "end"), then read. */
+  const pairAt = async (pg, to) => {
+    await pg.evaluate((to) => {
+      const s = document.querySelector(".pair-screen");
+      if (s) s.scrollTop = to === "top" ? 0 : s.scrollHeight;
+    }, to);
+    await frames(pg);
+    return pairGeo(pg);
+  };
+
+  // I21 (synthetic pages): at 420 × 171 and 420 × 120, and at each with Phase 12's bar up in `field`
+  // mode over the autofocused field (the page 420 × 810 shortened to it, `--pf-bottom-bar > 0` and the
+  // mode asserted): `.pair-screen` scrolls (§6.3's definition); at scrollTop 0 the title's top is at or
+  // below the screen's top; at the end of the scroll Pair's bottom is at or above the screen's visible
+  // bottom. The old centring (or M13.18, `align-items: center` with the scroll kept) puts the title
+  // above the screen's top where no scroll reaches it; M13.17 (no `overflow-y: auto`) scrolls nothing.
+  const i21 = [];
+  for (const h of [171, 120]) {
+    for (const bar of [false, true]) {
+      const pg = await openPair(bar ? AIR : { w: AIR.w, h });
+      if (bar) {
+        await kbShow(pg, { overlap: AIR.h - h });
+        await kbSettle(pg, 150);
+      }
+      const staged = await pairGeo(pg);
+      const scroll = await scrollsNow(pg, ".pair-screen");
+      const top = await pairAt(pg, "top");
+      const end = await pairAt(pg, "end");
+      i21.push({ size: `420x${h} (synthetic)${bar ? " with the bar" : ""}`, h, bar, staged, scroll, top, end });
+      await pg.close();
+    }
+  }
+  log.i21 = i21;
+  const i21Staged = (x) => !!x.staged && x.staged.ih === x.h && (x.bar ? x.staged.mode === "field" && x.staged.bottomBar > 0 && x.staged.focused : x.staged.bottomBar === 0);
+  const i21Ok = (x) => i21Staged(x) && !!x.scroll?.ok && !!x.top?.title && x.top.title[0] >= x.top.screen[0] - 0.5 && !!x.end?.pair && x.end.pair[1] <= x.end.screen[1] + 0.5 && x.end.scrollY === 0;
+  checks.push([`24 I21 (synthetic short pages): the pairing card's screen scrolls, its title at or below the screen's top at scroll 0 and Pair at or above its visible bottom at the end (${i21.map((x) => `${x.size}: ${x.scroll?.ok ? `scrolls ${x.scroll.clientHeight}/${x.scroll.scrollHeight}` : "does NOT scroll"}, title ${x.top?.title ? r1(x.top.title[0]) : "?"} ≥ ${x.top ? r1(x.top.screen[0]) : "?"}, Pair ${x.end?.pair ? r1(x.end.pair[1]) : "?"} ≤ ${x.end ? r1(x.end.screen[1]) : "?"}${i21Staged(x) ? "" : ", NOT STAGED"}`).join("; ")})`, i21.length === 4 && i21.every(i21Ok)]);
+
+  // I21b (D13.19, a guard in portrait): the card at 420 × 810 with its field focused by `autoFocus`
+  // (activeElement asserted), then Phase 12's bar staged in `field` mode and the page shortened to
+  // 420 × 508: within one settle the field lies inside `.pair-screen`'s visible box — and the same down
+  // to the synthetic 420 × 171 page, where the field STARTS outside it (its unscrolled bottom, read as
+  // the keyboard lands, below the visible bottom — asserted, else FAIL "not staged"): the follow
+  // scrolls the screen to it. The old code (no scroll), M13.17 or M13.32 (the follow a no-op) leave it
+  // below the keyboard's top.
+  const i21b = [];
+  for (const h of [508, 171]) {
+    const pg = await openPair(AIR);
+    const atOpen = await pairGeo(pg);
+    await kbShow(pg, { overlap: AIR.h - h });
+    const staged = await pairGeo(pg);
+    await kbSettle(pg, 150);
+    const after = await pairGeo(pg);
+    i21b.push({ size: `420x810→${h}${h < 400 ? " (synthetic)" : ""}`, h, atOpen, staged, after });
+    await pg.close();
+  }
+  log.i21b = i21b;
+  const fieldInside = (g) => !!g?.field && g.field[0] >= g.screen[0] - 0.5 && g.field[1] <= g.screen[1] + 0.5;
+  const i21bOk = (x) =>
+    !!x.atOpen?.focused && !!x.after && x.after.focused && x.after.mode === "field" && x.after.bottomBar > 0 && x.after.ih === x.h && fieldInside(x.after) && x.after.scrollY === 0 &&
+    (x.h >= 400 || (!!x.staged?.field && x.staged.field[1] + x.staged.scrollTop > x.staged.screen[1] && x.after.scrollTop > 0));
+  checks.push([`24 I21b: the pairing field, focused by autoFocus, is inside the card's screen once the keyboard and its bar land (${i21b.map((x) => `${x.size}: field ${x.after?.field ? x.after.field.map(r1).join("–") : "?"} in ${x.after ? x.after.screen.map(r1).join("–") : "?"}, scrollTop ${x.after ? r1(x.after.scrollTop) : "?"}${x.h < 400 && !(x.staged?.field && x.staged.field[1] + x.staged.scrollTop > x.staged.screen[1]) ? ", NOT STAGED" : ""}`).join("; ")})`, i21b.length === 2 && i21b.every(i21bOk)]);
+
+  // I23 (D13.12, parity m5): on the desktop page Copy pairing code's notice says "paste it on your
+  // iPad or iPhone" and a code pasted into a row is refused naming "your iPad's or iPhone's pairing
+  // screen" (section 12's two checks hold the same words); on the phone page and the iPad page a code
+  // pasted into a focused ROW is refused (no set_text, the paste cancelled) with the device's own
+  // words, which name Settings ▸ Sync's pairing field and never the device in the user's hand.
+  const MAC_COPY = /^Pairing code copied — paste it on your iPad or iPhone\. It holds this hub's credentials, so this Mac's clipboard is cleared of it in 2 minutes\.$/;
+  const MAC_REFUSAL = "That's a pairing code — it holds the hub's credentials. Paste it on your iPad's or iPhone's pairing screen.";
+  const MOBILE_REFUSAL = "That's a pairing code — it holds the hub's credentials. Paste it into Settings ▸ Sync's pairing field, not a row.";
+  /** A code pasted into `id`'s row editor (focused through the window state), as the browser would
+   * dispatch it; then the notice. */
+  const pasteCodeInto = async (pg, id) => {
+    await pg.evaluate(async (id) => {
+      const imp = window.__PF_APP_IMPORT ?? ((p) => import(p));
+      (await imp("/src/state/windowState.ts")).useWindowState.getState().focusNode(id);
+    }, id);
+    await pg.waitForTimeout(200);
+    const r = await pg.evaluate((code) => {
+      const ed = document.activeElement;
+      const before = window.__PF_QA_CALLS.length;
+      const dt = new DataTransfer();
+      dt.setData("text/plain", code);
+      const ev = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+      ed?.dispatchEvent(ev);
+      return { editable: !!ed?.isContentEditable, row: ed?.closest?.(".node-row")?.dataset.nodeId ?? null, setTexts: window.__PF_QA_CALLS.slice(before).filter((c) => c.cmd === "set_text").length, prevented: ev.defaultPrevented };
+    }, QA_GOLDEN_CODE);
+    await pg.waitForTimeout(80);
+    return { ...r, notice: await pg.evaluate(() => document.querySelector(".app-notice")?.textContent ?? null) };
+  };
+  const i23 = { mac: null, devices: [] };
+  {
+    // The Mac, seeded: Settings ▸ Sync offers Copy pairing code (section 12b's staging).
+    const SEEDED = () => {
+      window.__PF_QA_SYNC_CONFIG = { url: "http://127.0.0.1:8787", accessClientId: "", enabled: true, hasBearer: true, hasAccessSecret: false, deviceId: "qa-device-00000000", mode: "seed", phase: "seeded", attention: null, canSeed: true, canPair: false, canCopyPairing: true };
+    };
+    const pg = await deskPage({ w: 1100, h: 1000 }, SNAPSHOT, SEEDED);
+    await pg.locator('.topbar-right .bar-btn[title="Settings"]').click();
+    await pg.waitForSelector(".settings-panel");
+    await pg.getByRole("button", { name: "Copy pairing code" }).click();
+    await pg.waitForSelector(".sync-copied", { timeout: 5000 });
+    const copy = await pg.evaluate(() => document.querySelector(".sync-copied")?.textContent ?? null);
+    await pg.locator(".settings-head .bar-btn").click();
+    await pg.waitForTimeout(150);
+    i23.mac = { copy, ...(await pasteCodeInto(pg, "n1a")) };
+    await pg.close();
+  }
+  for (const [name, mk] of [
+    ["phone", () => phonePage(SNAPSHOT, AIR)],
+    ["pad", () => shellPage(SNAPSHOT, { width: 1024, height: 1366, idiom: "pad" })],
+  ]) {
+    const pg = await mk();
+    await pg.waitForTimeout(200);
+    i23.devices.push({ name, ...(await pasteCodeInto(pg, "n1a")) });
+    await pg.close();
+  }
+  log.i23 = i23;
+  const i23Refused = (x) => !!x && x.editable && x.row === "n1a" && x.setTexts === 0 && x.prevented;
+  checks.push(["24 I23: the Mac's Copy notice says \"paste it on your iPad or iPhone\" and its row refusal names \"your iPad's or iPhone's pairing screen\"; on the phone and the iPad a code pasted into a row is refused with the device's own words (Settings ▸ Sync's pairing field)",
+    MAC_COPY.test(i23.mac?.copy ?? "") && i23Refused(i23.mac) && i23.mac.notice === MAC_REFUSAL &&
+    i23.devices.length === 2 && i23.devices.every((x) => i23Refused(x) && x.notice === MOBILE_REFUSAL)]);
+
+  // I35 (guard, desktop): `.pair-screen` never renders on the desktop page — a store that was never
+  // configured, with no nodes, still opens the outline there (`caps.pairingFirstRun` is mobile).
+  let i35 = null;
+  {
+    const pg = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+    pg.on("pageerror", (e) => errors.push(String(e)));
+    await pg.addInitScript(tauriStub, EMPTY);
+    await pg.goto(URL_, { waitUntil: "domcontentloaded" });
+    await pg.waitForSelector(".outline-scroll", { timeout: 15000 });
+    await pg.waitForTimeout(400);
+    i35 = await pg.evaluate(() => ({ platform: document.documentElement.dataset.platform ?? null, screen: document.querySelectorAll(".pair-screen, .pair-card").length, outline: !!document.querySelector(".outline-scroll") }));
+    await pg.close();
+  }
+  log.i35 = i35;
+  checks.push(["24 I35 (guard, desktop): an empty, never-configured store opens the outline on the desktop page — no .pair-screen or .pair-card", !!i35 && i35.platform === null && i35.screen === 0 && i35.outline]);
 
   // ---- 24e · 13.1 (C5): the touch routes that need no menu (design-p13 §4.1.6, §4.1.8, D13.20) ---
   // I24: the empty focus pane's text — on a touch device (the phone and the iPad) never the Mac's ⌘⇧F,
