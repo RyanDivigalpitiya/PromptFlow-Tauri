@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { barMayShow, barModeFor, fieldFacts, isKeyboardPayload, isSoft, KB_EASE, SOFT_KEYBOARD_MIN_PX, type FieldFacts } from "./keyboardModel";
 
 /** The payload literal cargo pins (`keyboard_model::tests`) and qa sends (`kbShow`). */
-const LITERAL = '{"phase":"show","overlap":400.0,"height":400.0,"duration":250.0,"curve":7,"docked":true,"local":true,"seq":1}';
+const LITERAL = '{"phase":"show","overlap":400.0,"height":400.0,"duration":250.0,"curve":7,"docked":true,"local":true,"hardware":null,"since":null,"seq":1}';
 
 describe("the soft keyboard's floor", () => {
   it("is 120 px: a docked frame of 119 is a hardware keyboard's bar, 120 is soft", () => {
@@ -38,6 +38,16 @@ describe("isKeyboardPayload", () => {
     expect(isKeyboardPayload({ ...ok, seq: 1.5 })).toBe(false);
     expect(isKeyboardPayload({ ...ok, docked: 1 })).toBe(false);
     expect(isKeyboardPayload({ ...ok, local: "true" })).toBe(false);
+    // Gate 4's G4-1: the hardware keyboard reading is a boolean, null (GameController could not
+    // say) or absent (a build before it); a debug build's UIKit mode a boolean or absent.
+    for (const hardware of [true, false, null, undefined]) expect(isKeyboardPayload({ ...ok, hardware })).toBe(true);
+    expect(isKeyboardPayload(without("hardware"))).toBe(true);
+    expect(isKeyboardPayload({ ...ok, hardware: "false" })).toBe(false);
+    expect(isKeyboardPayload({ ...ok, hardware: 0 })).toBe(false);
+    expect(isKeyboardPayload({ ...ok, hardware: false, uikitHw: true })).toBe(true);
+    expect(isKeyboardPayload({ ...ok, uikitHw: null })).toBe(false);
+    for (const since of [0, 14.2, 2322.4, null, undefined]) expect(isKeyboardPayload({ ...ok, since })).toBe(true);
+    for (const since of [-1, Number.NaN, "14"]) expect(isKeyboardPayload({ ...ok, since })).toBe(false);
     expect(isKeyboardPayload(null)).toBe(false);
     expect(isKeyboardPayload("show")).toBe(false);
   });

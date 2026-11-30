@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { followAction, revealDelta } from "./caretFollow";
+import { FOLLOW_SETTLE_MS, followAction, followHand, revealDelta } from "./caretFollow";
 
 const box = { top: 44, bottom: 944 };
 const line = (top: number, h = 22) => ({ top, bottom: top + h });
@@ -56,5 +56,35 @@ describe("followAction", () => {
   it("animating and PARTLY visible → wait for the teardown", () => {
     expect(followAction(line(935), box, true)).toBe("after-teardown");
     expect(followAction(line(30), box, true)).toBe("after-teardown");
+  });
+});
+
+/** Gate 4's G4-2: the follow's watch after the outline can still move without the user. */
+describe("the follow's watch (G4-2)", () => {
+  it("lasts past the keyboard's 383 ms and the virtualizer's 150 ms after the follow's scroll", () => {
+    expect(FOLLOW_SETTLE_MS).toBe(600);
+    expect(FOLLOW_SETTLE_MS).toBeGreaterThan(383 + 150);
+  });
+
+  it("the user's own hand ends it: a press, a finger landing, a wheel", () => {
+    const html = {};
+    const div = {};
+    expect(followHand({ type: "pointerdown", target: div, clientX: 40, clientY: 60 }, html)).toBe("end");
+    expect(followHand({ type: "touchstart" }, html)).toBe("end");
+    expect(followHand({ type: "wheel" }, html)).toBe("end");
+  });
+
+  it("iPadOS's phantom press at (−1, −1) on <html> is no hand", () => {
+    const html = {};
+    expect(followHand({ type: "pointerdown", target: html, clientX: -1, clientY: -1 }, html)).toBeNull();
+    expect(followHand({ type: "pointerdown", target: html, clientX: 10, clientY: 10 }, html)).toBe("end");
+  });
+
+  it("a lift — a finger's, a pen's or the trackpad's — never arms it: the tap's click is still to come, hit-tested where the finger is (the review of G4-2)", () => {
+    for (const pointerType of ["touch", "pen", "mouse"]) expect(followHand({ type: "pointerup", pointerType })).toBeNull();
+  });
+
+  it("anything else leaves it alone — a cancelled pointer (a pan's), a move, a key", () => {
+    for (const type of ["pointercancel", "pointermove", "touchmove", "touchend", "keydown", "scroll"]) expect(followHand({ type, pointerType: "touch" })).toBeNull();
   });
 });

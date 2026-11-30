@@ -585,6 +585,33 @@ export function drillInto(nodeId: string) {
   ws().drillIn(nodeId);
 }
 
+/** A row's zoom button. On the Mac its mousedown blurs a row being edited, so the defocus prune
+ * removes an abandoned EMPTY row before the click — which then lands on nothing: no drill. On
+ * mobile zoom keeps the caret (`caps.rowActionsKeepCaret`, gate 4's G4-3 (a)), so the click
+ * arrived with the row still focused, drilled, and the prune that then ran found it the drill root
+ * — exempt — and left the empty row behind for good (the review). So there a tap on the edited
+ * row's zoom, when leaving the edit would prune the row, leaves the edit (the prune removes it) and
+ * drills nothing, as on the Mac; any other row drills as before. */
+export function zoomFromRow(nodeId: string) {
+  const s = ws();
+  const node = mirror.get(nodeId);
+  if (
+    caps.rowActionsKeepCaret &&
+    node &&
+    s.focusId === nodeId &&
+    s.drill !== nodeId &&
+    s.exemptPruneOnce !== nodeId &&
+    node.kind !== "line" &&
+    node.text === "" &&
+    node.note === "" &&
+    !mirror.hasChildren(nodeId)
+  ) {
+    s.clearFocus();
+    return;
+  }
+  drillInto(nodeId);
+}
+
 /** Animated collapse toggle — the chevron click and any programmatic single-node
  * toggle route here so the reveal/hide slides instead of snapping. */
 export function toggleCollapse(id: string) {

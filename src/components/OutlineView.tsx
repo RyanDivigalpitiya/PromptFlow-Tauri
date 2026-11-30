@@ -14,7 +14,7 @@ import {
   type RenderRow,
 } from "../lib/flatten";
 import { serializeEditor } from "../lib/caret";
-import { caretLineRect, followAction, revealDelta } from "../lib/caretFollow";
+import { caretLineRect, FOLLOW_EVENT, FOLLOW_SETTLE_MS, followAction, followHand, revealDelta, type FollowDetail, type FollowWhy } from "../lib/caretFollow";
 import { OutlineLayout } from "../lib/layout";
 import { hasMarkdown } from "../lib/mdLines";
 import {
@@ -291,13 +291,27 @@ export function OutlineView() {
   // keyboard changes. A running animation is ended first only when the caret line is wholly hidden;
   // when it is partly visible the follow runs again after the animation's teardown. The desktop's
   // presence-gated focus effect above is untouched, and the desktop installs none of this.
+  //
+  // Gate 4's G4-2 (`caps.caretFollowSettles`): after a keyboard event, a resize of the box or a field
+  // taking focus, the follow keeps WATCHING — every frame for `FOLLOW_SETTLE_MS` after the last of
+  // them — because the outline can still move after its scroll without the user: on iOS the
+  // virtualizer applies the corrections it held back during a touch as one scroll from its own
+  // last-known offset, 150 ms after the touch's end or once scrolling stops, and a quick pinch leaves
+  // them held back until the next tap — so that scroll lands just after the follow's and undoes it
+  // (Ryan's iPad: the caret line 155 px and 2634 px below the box). A visible caret is still never
+  // moved, and the user's own hand ends the watch (`followHand`). A finger lifting never starts one:
+  // the tap's compat mousedown and click come after its pointerup and are hit-tested then, so a
+  // follow run in between would move the outline under the finger (`lib/caretFollow.ts`).
   const followFont = useRef(fontSize);
   followFont.current = fontSize;
   useEffect(() => {
     const scrollEl = scrollRef.current;
     if (!caps.keyboardAvoidance || !scrollEl) return;
     let raf = 0;
+    let why: FollowWhy | null = null;
     let later: ReturnType<typeof setTimeout> | null = null;
+    /** Until when the follow watches (`performance.now()` ms; 0 = not watching). */
+    let watchUntil = 0;
     /** The focused row's editor or note textarea, when it is the active element. */
     const field = (): HTMLElement | null => {
       const id = useWindowState.getState().focusId;
@@ -305,10 +319,7 @@ export function OutlineView() {
       if (!id || !(a instanceof HTMLElement) || !scrollEl.contains(a) || !a.matches(".node-editor, .note-textarea")) return null;
       return a.closest<HTMLElement>(".node-row[data-node-id]")?.dataset.nodeId === id ? a : null;
     };
-    const follow = () => {
-      raf = 0;
-      const el = field();
-      if (!el) return;
+    const act = (el: HTMLElement, reason: FollowWhy) => {
       const fontSize = followFont.current;
       const rec = mirror.get(useWindowState.getState().focusId ?? "");
       const md = el.classList.contains("node-editor") && rec?.kind === "promptDraft" && hasMarkdown(serializeEditor(el));
@@ -326,7 +337,7 @@ export function OutlineView() {
         if (!later) {
           later = setTimeout(() => {
             later = null;
-            schedule();
+            schedule("teardown");
           }, animDurationMs() + TEARDOWN_BUFFER_MS);
         }
         return;
@@ -337,21 +348,65 @@ export function OutlineView() {
         caret = measure();
         if (!caret) return;
       }
-      const d = revealDelta(caret, boxOf(), OutlineLayout.lineHeight(fontSize) / 2);
-      if (d !== 0) scrollEl.scrollTop += d;
+      const box = boxOf();
+      const d = revealDelta(caret, box, OutlineLayout.lineHeight(fontSize) / 2);
+      if (d === 0) return;
+      const scrollTop = scrollEl.scrollTop;
+      scrollEl.scrollTop = scrollTop + d;
+      window.dispatchEvent(new CustomEvent<FollowDetail>(FOLLOW_EVENT, { detail: { why: reason, d, caret, box, scrollTop } }));
     };
-    const schedule = () => {
+    const follow = () => {
+      raf = 0;
+      const reason = why ?? "watch";
+      why = null;
+      // A watch frame asked for before the user's hand ended the watch acts on nothing: the hand's
+      // pan or tap decides now.
+      if (reason === "watch" && watchUntil === 0) return;
+      const el = field();
+      if (!el) {
+        watchUntil = 0;
+        return;
+      }
+      act(el, reason);
+      if (watchUntil > 0) {
+        if (performance.now() < watchUntil) schedule("watch");
+        else watchUntil = 0;
+      }
+    };
+    const schedule = (reason: FollowWhy) => {
+      if (why === null || why === "watch") why = reason;
       if (!raf) raf = requestAnimationFrame(follow);
     };
-    const onSelection = () => {
-      if (field()) schedule();
+    /** A trigger that can move the outline after the follow's own scroll: watch from here. */
+    const watch = (reason: FollowWhy) => {
+      if (caps.caretFollowSettles) watchUntil = performance.now() + FOLLOW_SETTLE_MS;
+      schedule(reason);
     };
+    const onSelection = () => {
+      if (field()) schedule("selection");
+    };
+    const onFocus = () => {
+      if (field()) watch("focus");
+    };
+    // The user's own hand ends the watch (`followHand`; capture, passive: it only listens).
+    const onHand = (e: Event) => {
+      if (followHand(e as Event & { pointerType?: string; clientX?: number; clientY?: number }) === "end") watchUntil = 0;
+    };
+    const HAND = ["pointerdown", "touchstart", "wheel"] as const;
     document.addEventListener("selectionchange", onSelection);
-    const resized = new ResizeObserver(schedule);
+    if (caps.caretFollowSettles) {
+      scrollEl.addEventListener("focusin", onFocus);
+      for (const t of HAND) window.addEventListener(t, onHand, { capture: true, passive: true });
+    }
+    const resized = new ResizeObserver(() => watch("resize"));
     resized.observe(scrollEl);
-    const unKeyboard = useKeyboard.subscribe(schedule);
+    const unKeyboard = useKeyboard.subscribe(() => watch("keyboard"));
     return () => {
       document.removeEventListener("selectionchange", onSelection);
+      if (caps.caretFollowSettles) {
+        scrollEl.removeEventListener("focusin", onFocus);
+        for (const t of HAND) window.removeEventListener(t, onHand, { capture: true });
+      }
       resized.disconnect();
       unKeyboard();
       if (raf) cancelAnimationFrame(raf);

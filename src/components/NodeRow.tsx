@@ -6,9 +6,9 @@ import {
   type CSSProperties,
 } from "react";
 import { OutlineLayout } from "../lib/layout";
-import { caps } from "../lib/platform";
+import { caps, useSpacedRowActions } from "../lib/platform";
 import { tapRegionRef, tapRegionWith } from "../lib/touchPress";
-import { addRelative, dbg, drillInto, toggleCollapse } from "../state/controller";
+import { addRelative, dbg, toggleCollapse, zoomFromRow } from "../state/controller";
 import { glyphMouseDown, glyphPointerDown } from "../state/dragGesture";
 import { keyboardClick, openRowMenu, useMenuOpenFrom } from "../state/menus";
 import { mirror, nodeVersion, subscribeNode } from "../state/mirror";
@@ -33,7 +33,8 @@ import { NoteEditor, RowEditor } from "./RowEditor";
  *   • "inline" — one horizontal run after the text (bullets, checkboxes, dividers).
  *   • "prompt" — split down the panel's trailing edge, chevron + zoom + ⋯ flush with
  *     its TOP edge and the "+" flush with its BOTTOM (the panel is many lines tall,
- *     so one centred run had nothing to hug). */
+ *     so one centred run had nothing to hug). Spread (`spread`: a regular-width iPad window,
+ *     gate 4's G4-3) one run along the TOP edge instead, every slot a finger pitch apart. */
 function TrailingCluster(p: {
   nodeId: string;
   hasChildren: boolean;
@@ -42,15 +43,28 @@ function TrailingCluster(p: {
   isDrillRoot: boolean;
   fontSize: number;
   layout?: "inline" | "prompt";
+  /** The trailing actions a finger pitch apart (`useSpacedRowActions`, NodeRow's answer). */
+  spread: boolean;
 }) {
   const slot = OutlineLayout.disclosureWidth(p.fontSize);
   const icon = Math.round(10 * OutlineLayout.scale(p.fontSize));
+  // Gate 4's G4-3 (b): in a regular-width iPad window each action's slot is a finger pitch (44 pt)
+  // and a parent's chevron leaves the room that puts its centre a pitch from the +'s, so a finger
+  // lands on the control it aims at (`useSpacedRowActions`; NodeRow publishes the same numbers to
+  // CSS for the finger cells). The Mac, the iPhone and a compact iPad window keep the 14 px slots.
+  const spread = p.spread;
+  const actionW = spread ? OutlineLayout.spacedActionWidth(p.fontSize) : slot;
+  const actionsStyle =
+    spread && p.hasChildren
+      ? { marginLeft: OutlineLayout.spacedChevronGap(p.fontSize) }
+      : undefined;
   // A drilled-into node is always shown expanded and can't be collapsed (collapsing
   // your zoom root would empty the view) — its chevron is locked open.
   const collapsedDisplay = p.isCollapsed && !p.isDrillRoot;
 
   // No preventDefault on these buttons' mousedown: pressing ANY row control is
-  // meant to defocus a node being edited (the natural focus steal does it).
+  // meant to defocus a node being edited (the natural focus steal does it). On mobile
+  // + and zoom keep the caret as ⋯ does (`keepCaret`, below); the chevron still defocuses.
   const chevron = p.hasChildren ? (
     <button
       className={
@@ -75,11 +89,24 @@ function TrailingCluster(p: {
     </button>
   ) : null;
 
+  // Gate 4's G4-3: on mobile the focused row's +, zoom and ⋯ show only while the row is
+  // focused (Phase 11.1), so a finger's tap on + or zoom whose mousedown stole focus hid them
+  // under the finger — the editor blurred, the row lost focus, and the mouseup and click landed
+  // on the row behind (measured on the iPad: every such tap did nothing). So on mobile these two
+  // keep the caret with a prevented MOUSEDOWN, as ⋯ does everywhere: the click reaches the
+  // button, + moves the caret into its new row inside the tap (the soft keyboard stays up, as
+  // Enter's new row keeps it), and zoom clears the focus itself as it drills. The Mac's DOM is
+  // unchanged (no handler).
+  const keepCaret = caps.rowActionsKeepCaret
+    ? (e: React.MouseEvent) => e.preventDefault()
+    : undefined;
+
   const addBtn = (
     <button
       className="row-action row-action-add"
-      style={{ width: slot }}
+      style={{ width: actionW }}
       tabIndex={-1}
+      onMouseDown={keepCaret}
       onClick={() => void addRelative(p.nodeId)}
       aria-label="Add node"
     >
@@ -90,9 +117,10 @@ function TrailingCluster(p: {
   const zoomBtn = p.isLine ? null : (
     <button
       className="row-action"
-      style={{ width: slot }}
+      style={{ width: actionW }}
       tabIndex={-1}
-      onClick={() => drillInto(p.nodeId)}
+      onMouseDown={keepCaret}
+      onClick={() => zoomFromRow(p.nodeId)}
       aria-label="Zoom in"
     >
       {/* Reproduction of the SF Symbol `text.line.2.summary` (SF Symbols can't
@@ -124,7 +152,7 @@ function TrailingCluster(p: {
     <button
       ref={menuEl}
       className="row-action"
-      style={{ width: slot }}
+      style={{ width: actionW }}
       tabIndex={-1}
       onMouseDown={(e) => {
         // Keep the caret where it is while the native menu is up. WITHOUT this, the
@@ -157,6 +185,25 @@ function TrailingCluster(p: {
   // No inline height on the prompt form: the column STRETCHES to the panel (CSS
   // align-self), which is the whole point — each group's own height is the fixed
   // one CSS gives `.cluster-line`.
+  if (p.layout === "prompt" && spread) {
+    // On mobile a prompt's three run along the panel's top edge as an inline row's do (a + at
+    // the bottom of a one-line panel sat 18 px under zoom), and the column below them is a tap
+    // region of its own, so iOS never re-aims a tap there onto a button (`.cluster-rest`).
+    return (
+      <span className="trailing-cluster prompt-cluster spread">
+        <span className="cluster-line">
+          {chevron}
+          <span className="row-actions" style={actionsStyle}>
+            {addBtn}
+            {zoomBtn}
+            {menuBtn}
+          </span>
+        </span>
+        <span ref={tapRegionRef} className="cluster-rest" />
+      </span>
+    );
+  }
+
   if (p.layout === "prompt") {
     return (
       <span className="trailing-cluster prompt-cluster">
@@ -177,7 +224,7 @@ function TrailingCluster(p: {
   return (
     <span className="trailing-cluster" style={{ height: OutlineLayout.lineHeight(p.fontSize) }}>
       {chevron}
-      <span className="row-actions">
+      <span className="row-actions" style={actionsStyle}>
         {addBtn}
         {zoomBtn}
         {menuBtn}
@@ -280,6 +327,9 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
   // Above the early return — these hold hooks. A live ⌘1/⌘2/⌘3 kind change: the glyph
   // renders as two cross-animating layers, and (into a prompt) the panel's bar fades up.
   const morph = useKindMorph(rec?.kind);
+  // Gate 4's G4-3 (b): the trailing actions a finger pitch apart — a regular-width iPad window only
+  // (it changes at a resize, never at a tap).
+  const spread = useSpacedRowActions();
   const promptBarRef = useRef<HTMLSpanElement>(null);
   const lastPromptBarH = useRef(0);
   const rowRef = useRef<HTMLDivElement>(null);
@@ -373,6 +423,7 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
       isDrillRoot={p.isDrillRoot}
       fontSize={p.fontSize}
       layout={isPrompt ? "prompt" : "inline"}
+      spread={spread}
     />
   );
 
@@ -460,6 +511,17 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
         // plumbing, while the guides — which never reference the var — stay put.
         ...(p.glideX !== null
           ? ({ "--pf-glide-x": `${p.glideX}px` } as CSSProperties)
+          : null),
+        // Gate 4's G4-3 (b), a regular-width iPad window only: the spread cluster's numbers for
+        // the finger cells (styles.css) — each action's slot, the chevron's slot and the room
+        // after it (both 0 on a leaf) — the same `OutlineLayout` answers TrailingCluster lays the
+        // buttons out by.
+        ...(spread
+          ? ({
+              "--pf-act-w": `${OutlineLayout.spacedActionWidth(p.fontSize)}px`,
+              "--pf-chev-w": `${p.hasChildren ? OutlineLayout.disclosureWidth(p.fontSize) : 0}px`,
+              "--pf-act-gap": `${p.hasChildren ? OutlineLayout.spacedChevronGap(p.fontSize) : 0}px`,
+            } as CSSProperties)
           : null),
       }}
     >

@@ -940,7 +940,7 @@ g_launch() {
     xcrun simctl launch --terminate-running-process "$U" "$BUNDLE" >/dev/null 2>&1 || helper_failed "simctl launch" 1
   if wait_for 90 "python3 '$H' first-since '$(jl)' 0 session"; then step ok "the spike harness logs its session"; else end_failed "no session record within 90 s of the launch"; fi
   check "a DEBUG build: the [pf-shell] main menu configured line" "wait_for 30 \"grep -q '\\[pf-shell\\] main menu configured' '$LOG'\""
-  check "the command channel is installed with Phase 12's and Phase 13's 39 commands" "wait_for 30 \"grep -q '\\[pf-kb\\] spike notify: 39 commands' '$LOG'\""
+  check "the command channel is installed with Phase 12's, gate 4's and Phase 13's 41 commands" "wait_for 30 \"grep -q '\\[pf-kb\\] spike notify: 41 commands' '$LOG'\""
   check "the store holds the demo seed" "wait_for 90 \"[ \\\"\\\$(sq 'select count(*) from nodes')\\\" -gt 10000 ]\""
   nf fold
   for i in $(seq 1 30); do dump; [ "$(dj '.gest.rows | length')" -gt 10 ] && break; sleep 1; done

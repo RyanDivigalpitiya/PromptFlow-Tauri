@@ -78,6 +78,34 @@ export const OutlineLayout = {
     return Math.round(14 * OutlineLayout.scale(fontSize));
   },
 
+  /** Apple's minimum touch target (the HIG's 44 pt; in the web view a CSS px is a point). */
+  fingerPitch: 44,
+
+  /** Spread (a regular-width iPad window, `useSpacedRowActions`, gate 4's G4-3) the slot of each
+   * trailing action — +, zoom and ⋯ — so neighbouring centres are a finger pitch apart: the pitch,
+   * or the Mac's slot where that is wider (it never is: the slot reaches 40 px only at the largest
+   * font). The Mac, the iPhone and a compact iPad window keep `disclosureWidth`. */
+  spacedActionWidth(fontSize: number): number {
+    return Math.max(
+      OutlineLayout.fingerPitch,
+      OutlineLayout.disclosureWidth(fontSize),
+    );
+  },
+
+  /** …and the room a parent's chevron (its Mac slot) leaves before the first action, so the
+   * chevron's centre is a pitch from the +'s too: whole px, rounded up, so never under it. */
+  spacedChevronGap(fontSize: number): number {
+    const slot = OutlineLayout.disclosureWidth(fontSize);
+    return Math.max(
+      0,
+      Math.ceil(
+        OutlineLayout.fingerPitch -
+          slot / 2 -
+          OutlineLayout.spacedActionWidth(fontSize) / 2,
+      ),
+    );
+  },
+
   /** X (from a row's leading edge) of the glyph column's center at `depth`. */
   glyphCenterX(depth: number, fontSize: number): number {
     return (

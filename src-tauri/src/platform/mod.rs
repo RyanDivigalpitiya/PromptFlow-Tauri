@@ -42,6 +42,8 @@ pub use desktop::{nsmenu_plan, render_nsmenu, spawn_window};
 #[cfg(target_os = "ios")]
 pub(crate) mod ios;
 #[cfg(target_os = "ios")]
+mod ios_hw_keyboard;
+#[cfg(target_os = "ios")]
 mod ios_input;
 #[cfg(target_os = "ios")]
 mod ios_keyboard;
@@ -1105,9 +1107,55 @@ mod tests {
         assert!(apply.contains(concat!("if !keyboard_model::same_", "screen(last.screen, screen_r) {")), "a re-judgment only on the same screen");
         assert!(apply.contains(concat!("if why.is_", "none() {\n            let curve")), "only a notification animates the frame");
         assert!(apply.contains(concat!("set_frame.", "call(());")), "a re-judgment sets it at once");
-        assert!(apply.contains(concat!("let emitted = why.is_none() || keyboard_model::", "differs(SENT.with(|c| c.get()), j);")), "a re-judgment emits only on a change");
+        assert!(apply.contains(concat!("let emitted = why.is_none() || keyboard_model::", "must_tell(SENT.with(|c| c.get()), (j, hardware));")), "a re-judgment emits only on a change (an answer, or the hardware keyboard reading)");
         let on = fn_body(&kb, concat!("fn on_", "keyboard("));
         assert!(on.contains(concat!("judge_and_apply(&web, last, ", "None, mtm);")), "a notification goes through the one place");
+    }
+
+    /// Gate 4's G4-1: every keyboard payload carries whether a HARDWARE keyboard is connected, as
+    /// GameController has it — read in the one place the payload is built, from `ios_hw_keyboard`'s
+    /// `connected` (`keyboard_model::hardware_keyboard` over `GCKeyboard.coalescedKeyboard` and its
+    /// last connect / disconnect notification), started at the first page load, its notifications
+    /// observed on the MAIN queue and each judging the keyboard again (`rejudge`, which re-sends the
+    /// payload when the reading changed: `keyboard_model::must_tell`). UIKit's private hardware mode
+    /// goes into the payload in a DEBUG build only; the GameController module never asks it.
+    #[test]
+    fn every_keyboard_payload_carries_the_hardware_keyboard_reading() {
+        let kb = code_only(include_str!("ios_keyboard.rs"));
+        let apply = fn_body(&kb, concat!("fn judge_and_", "apply("));
+        assert!(apply.contains(concat!("let hardware = super::ios_hw_keyboard::", "connected();")), "the reading, where the payload is built: {apply}");
+        let lit = concat!("KeyboardPayload ", "{");
+        let at = apply.find(lit).expect("the handler builds the payload");
+        let payload = &apply[at..at + apply[at..].find('}').unwrap()];
+        assert!(payload.contains(" hardware,") && payload.contains(" uikit_hw "), "the payload carries both readings: {payload}");
+        assert!(payload.contains(" since,") && apply.contains(concat!("keyboard_model::since_", "ms(SENT_AT.with(|c| c.replace(Some(now))), now)")), "and the gap since the previous payload, measured natively: {apply}");
+        assert!(apply.contains(concat!("#[cfg(not(debug_", "assertions))]\n        let uikit_hw = None;")), "a release build sends no private reading: {apply}");
+        let attach = fn_body(&kb, concat!("pub(super) fn ", "attach<"));
+        assert!(attach.contains(concat!("super::ios_hw_keyboard::", "start();")), "the first page load starts the watch: {attach}");
+        let hw = code_only(include_str!("ios_hw_keyboard.rs"));
+        assert!(hw.contains(concat!("msg_send![cls, coalesced", "Keyboard]")), "GameController's coalesced keyboard is asked");
+        for name in [concat!("c\"GCKeyboardDidConnect", "Notification\""), concat!("c\"GCKeyboardDidDisconnect", "Notification\"")] {
+            assert!(hw.contains(name), "{name} is observed");
+        }
+        let start = fn_body(&hw, concat!("pub(super) fn ", "start("));
+        assert!(start.contains(concat!("NSOperationQueue::", "mainQueue()")) && start.contains(concat!("Some(name), None, ", "Some(&main), &block")), "on the main queue: {start}");
+        assert!(start.contains(concat!("let _now = ", "coalesced();")), "asked once at the start, so GameController's watch runs before any keyboard: {start}");
+        let on = fn_body(&hw, concat!("fn on_keyboard_", "connection("));
+        assert!(on.contains(concat!("super::ios_keyboard::", "rejudge(\"hwkb\");")), "a connect or disconnect judges the keyboard again: {on}");
+        let connected = fn_body(&hw, concat!("pub(super) fn ", "connected("));
+        assert!(connected.contains(concat!("keyboard_model::hardware_", "keyboard(coalesced(), noted)")), "the reading is the model's rule: {connected}");
+        assert!(!hw.contains(concat!("isInHardware", "KeyboardMode")) && !hw.contains(concat!("UITextInput", "Context")), "no private mode and no input-context hint in the reading");
+        // The harness's override (the simulator's GameController reports a keyboard in soft mode
+        // too) is a DEBUG build's only: its flag, its setter and its read in `connected`.
+        for sig in [concat!("static FORCE_", "NONE:"), concat!("pub(super) fn force_", "none(")] {
+            let at = hw.find(sig).unwrap_or_else(|| panic!("ios_hw_keyboard.rs defines {sig}"));
+            assert!(hw[..at].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "{sig} is debug-only");
+        }
+        assert!(connected.contains(concat!("#[cfg(debug_", "assertions)]\n    if FORCE_NONE.", "load(")), "the override is read in a debug build only: {connected}");
+        let ios = code_only(include_str!("ios.rs"));
+        for (cmd, on) in [("kb-gc-none", "true"), ("kb-gc-real", "false")] {
+            assert!(ios.contains(&format!("\"{cmd}\" => return super::ios_hw_keyboard::force_none({on}),")), "run_spike_cmd runs {cmd}");
+        }
     }
 
     /// Phase 12.2 (design-p12 §4.1 step 3): while the debug viewport hook (the spike harness's F8,

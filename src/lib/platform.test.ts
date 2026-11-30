@@ -18,12 +18,31 @@ import {
   platform,
   pressKind,
   REGULAR_MIN_WIDTH,
+  spreadFor,
   stampedBy,
   sweepFingers,
   widthClass,
   widthClassFor,
   type FingerBook,
 } from "./platform";
+
+/** Gate 4's G4-3 and its review: the trailing actions a finger pitch apart only on the iPad, and
+ * only in a regular-width window — a compact one keeps the Mac's slots, and so does the phone. */
+describe("the spread rule", () => {
+  it("spreads on a regular-width iPad only", () => {
+    expect(spreadFor(true, widthClassFor(700, "pad"))).toBe(true);
+    expect(spreadFor(true, widthClassFor(723, "pad"))).toBe(true);
+    expect(spreadFor(true, widthClassFor(699, "pad"))).toBe(false);
+    expect(spreadFor(true, widthClassFor(375, "pad"))).toBe(false);
+    expect(spreadFor(true, widthClassFor(320, "pad"))).toBe(false);
+  });
+
+  it("never where the platform may not spread (the desktop; the iPhone, compact at any width anyway)", () => {
+    expect(spreadFor(false, "regular")).toBe(false);
+    expect(spreadFor(false, "compact")).toBe(false);
+    expect(spreadFor(true, widthClassFor(1400, "phone"))).toBe(false);
+  });
+});
 
 describe("the width rule", () => {
   it("is regular from REGULAR_MIN_WIDTH up, compact below — the ±1 boundary", () => {
@@ -121,7 +140,11 @@ describe("outside a page (no stamp)", () => {
         caps.fullScreenSheets ||
         caps.fieldFollow ||
         caps.paneDrawer ||
-        caps.menuPin,
+        caps.menuPin ||
+        caps.rowActionsKeepCaret ||
+        caps.spacedRowActions ||
+        caps.hideKeyEndsEdit ||
+        caps.caretFollowSettles,
     ).toBe(false);
     expect(fingerMode()).toBe(false);
     expect(stampedBy(1)).toBe(false);

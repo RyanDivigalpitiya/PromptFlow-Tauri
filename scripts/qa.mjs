@@ -8362,6 +8362,33 @@ const noteNow = (pg, id) =>
     return { text: el ? el.value : sets.length ? sets[sets.length - 1].args.note : null, sel: el ? [el.selectionStart, el.selectionEnd] : null };
   }, id);
 const delRun = async (pg, fx) => {
+  // del-softwrap's ⌘⌫ stops at the VISUAL line start, so the two pages must lay its row out at the
+  // same editor width. Since gate 4's G4-3 a regular-width iPad page (this one: 1024 px) reserves a
+  // finger pitch for each of a row's three trailing actions (`--pf-act-w`, against the desktop's
+  // slot), so for this fixture alone the mobile page is widened by the difference, and put back
+  // after. A compact page publishes no `--pf-act-w` and is never widened.
+  const widen =
+    fx.id === "del-softwrap"
+      ? await pg.evaluate(() => {
+          const r = document.querySelector(".node-row[data-node-id]");
+          const w = r ? parseFloat(r.style.getPropertyValue("--pf-act-w")) : NaN;
+          return Number.isFinite(w) ? 3 * (w - Math.round(parseFloat(r.style.fontSize))) : 0;
+        })
+      : 0;
+  if (widen > 0) {
+    const vp = pg.viewportSize();
+    await pg.setViewportSize({ width: vp.width + widen, height: vp.height });
+    await kbFrames(pg);
+    try {
+      return await delRunAt(pg, fx);
+    } finally {
+      await pg.setViewportSize(vp);
+      await kbFrames(pg);
+    }
+  }
+  return delRunAt(pg, fx);
+};
+const delRunAt = async (pg, fx) => {
   const id = `p3del${++delN}`;
   if (fx.field === "note") {
     const f = await stageNote(pg, id, fx, -14336 - delN);
@@ -9767,7 +9794,9 @@ const touch = await (async () => {
 
   // T42 (the desktop half) — every outline control is the same size on the touch page as on the
   // desktop page at the same font (the look unchanged), and none has a ::before on the desktop
-  // page or on the folio before a finger.
+  // page or on the folio before a finger. Since gate 4's G4-3 the trailing +, zoom and ⋯ are the
+  // stated exception: in a regular-width iPad window (the touch page's 1024 px) each is a finger
+  // pitch (44 px) wide, on the desktop its 14 px slot (a compact page keeps the slot: G4-3b's review).
   const boxesOf = (pg) =>
     pg.evaluate(() => {
       const one = (sel) => {
@@ -9779,9 +9808,10 @@ const touch = await (async () => {
       return { glyph: one(".glyph-slot"), bar: one(".prompt-line-bullet"), chevron: one(".chevron"), add: one(".row-action-add"), zoom: one('.row-action[aria-label="Zoom in"]'), menu: one('.row-action[aria-label="Node menu"]'), addChild: one(".add-child-btn") };
     });
   const t42 = { tp: await boxesOf(tp), D: await boxesOf(D), fp: (await unstamp(fp)) ? await boxesOf(fp) : null };
-  const t42Same = Object.keys(t42.tp).every((k) => t42.tp[k] && t42.D[k] && Math.abs(t42.tp[k].w - t42.D[k].w) <= 0.5 && Math.abs(t42.tp[k].h - t42.D[k].h) <= 0.5);
+  const T42_SPREAD = ["add", "zoom", "menu"];
+  const t42Same = Object.keys(t42.tp).every((k) => t42.tp[k] && t42.D[k] && Math.abs(t42.tp[k].h - t42.D[k].h) <= 0.5 && (T42_SPREAD.includes(k) ? Math.abs(t42.tp[k].w - 44) <= 0.5 && Math.abs(t42.D[k].w - 14) <= 0.5 : Math.abs(t42.tp[k].w - t42.D[k].w) <= 0.5));
   const noBefore = (set) => !!set && Object.values(set).every((c) => c && (c.before === "none" || c.before === "normal"));
-  checks.push(["touch T42: every outline control (glyph, prompt bar, chevron, + / zoom / ⋯, add-child) is the same size on the touch page as on the desktop page at the same font", t42Same]);
+  checks.push(["touch T42: every outline control (glyph, prompt bar, chevron, add-child) is the same size on the touch page as on the desktop page at the same font — and + / zoom / ⋯ the same height, a finger pitch (44 px) wide on the touch page and their 14 px slot on the desktop (gate 4's G4-3)", t42Same]);
   checks.push(["touch T42: …and none has a ::before on the desktop page, or on the folio before a finger", noBefore(t42.D) && noBefore(t42.fp)]);
   log.t42 = t42;
 
@@ -10296,8 +10326,9 @@ const touch = await (async () => {
   await tq.close();
 
   // T8 — an unfocused inline row's invisible + and ⋯ are inert in finger mode, and their slots
-  // focus the row at its end (`.tap-trailing`'s forwarder, three slots wide, ending at the
-  // chevron's right edge); the chevron keeps its own pixels. (T8 cannot show M11.4 — the forwarder
+  // focus the row at its end (`.tap-trailing`'s forwarder, three slots wide, ending at the +'s
+  // slot — since gate 4's G4-3 the room after the chevron is the chevron's cell, so the forwarder
+  // ends where that cell does); the chevron keeps its own pixels. (T8 cannot show M11.4 — the forwarder
   // is later in tree order and wins these points with or without the inert rule, probe R2; T8b can.)
   await unfocus(tp);
   const t8Geo = await tp.evaluate(() => {
@@ -10306,7 +10337,8 @@ const touch = await (async () => {
     const tt = r.querySelector(".firstline > .tap-trailing");
     const cs = getComputedStyle(tt, "::before");
     const ttR = tt.getBoundingClientRect();
-    return { add: box(r.querySelector(".row-action-add")), menu: box(r.querySelector('.row-action[aria-label="Node menu"]')), chevron: box(r.querySelector(".chevron")), fwdLeft: ttR.left - parseFloat(cs.width), fwdContent: cs.content };
+    const chev = r.querySelector(".chevron");
+    return { add: box(r.querySelector(".row-action-add")), menu: box(r.querySelector('.row-action[aria-label="Node menu"]')), chevron: box(chev), chevCellRight: chev.getBoundingClientRect().right - (parseFloat(getComputedStyle(chev, "::before").right) || 0), fwdLeft: ttR.left - parseFloat(cs.width), fwdContent: cs.content };
   });
   const t8At = async (pt) => {
     await unfocus(tp);
@@ -10334,7 +10366,7 @@ const touch = await (async () => {
   log.t8 = { t8Geo, t8Add, t8Menu, t8Chev };
   const t8Fwd = (r) => r.hit?.cls === "tap-trailing" && r.caret.id === "n1" && r.caret.atEnd && !r.menu && r.menus === 0 && r.adds === 0;
   checks.push(["touch T8: a finger's tap on an unfocused row's invisible ⋯ or + (a row with a chevron) lands on .tap-trailing and focuses that row at its end — no menu, no add", t8Fwd(t8Add) && t8Fwd(t8Menu)]);
-  checks.push(["touch T8: …the forwarder's left edge is the chevron's right edge (± 0.5), and a tap on the chevron collapses the row (its own pixels)", t8Geo.fwdContent !== "none" && Math.abs(t8Geo.fwdLeft - t8Geo.chevron.right) <= 0.5 && t8Chev.hit?.cls?.includes("chevron") && t8Chev.collapsed.includes("n1")]);
+  checks.push(["touch T8: …the forwarder's left edge is the +'s slot's (± 0.5), exactly where the chevron's cell ends (its slot and the room after it, gate 4's G4-3), and a tap on the chevron collapses the row (its own pixels)", t8Geo.fwdContent !== "none" && Math.abs(t8Geo.fwdLeft - t8Geo.add.left) <= 0.5 && Math.abs(t8Geo.chevCellRight - t8Geo.add.left) <= 0.5 && t8Chev.hit?.cls?.includes("chevron") && t8Chev.collapsed.includes("n1")]);
 
   // T8b — a prompt's invisible zoom, ⋯ and + (its actions column sits outside the panel) are inert,
   // and the panel's ::after takes them: a tap focuses the prompt at its end — M11.4's detector (the
@@ -11258,6 +11290,8 @@ const touch = await (async () => {
   const BAR_CELL = `(() => { const row = el.closest(".node-row"); const slot = row.querySelector(".glyph-slot").getBoundingClientRect(); const p = el.closest(".prompt-panel").getBoundingClientRect(); const bw = px(getComputedStyle(el.closest(".prompt-panel")).borderTopWidth); return { l: slot.left - 18, t: p.top + bw, r: p.left, b: p.bottom - bw }; })()`;
   const ADD_CELL = `({ l: r.left - 18, t: r.top - 3, r: r.right + 0.43 * px(getComputedStyle(el).fontSize), b: r.bottom + 3 })`;
   const CLUSTER_CELL = (extraR) => `({ l: r.left, t: ${ROW}.top, r: r.right + ${extraR}, b: ${ROW}.bottom })`;
+  // A chevron's cell (gate 4's G4-3): its slot and the room after it, to the +'s slot.
+  const CHEV_CELL = `({ l: r.left, t: ${ROW}.top, r: el.closest(".trailing-cluster").querySelector(".row-action-add").getBoundingClientRect().left, b: ${ROW}.bottom })`;
   const BAR_BTN_CELL = `(() => { const s = el.closest(".topbar").getBoundingClientRect(); return { l: r.left - 2, t: s.top, r: r.right + 2, b: s.bottom }; })()`;
   const LEAD = `el.closest(".focus-lead").getBoundingClientRect()`;
   const HANDLE_CELL = `({ l: el.closest(".focus-pane").getBoundingClientRect().left, t: ${LEAD}.top - 12, r: r.right + 4.5, b: ${LEAD}.bottom + 12 })`;
@@ -11275,7 +11309,7 @@ const touch = await (async () => {
       bar: await cellRead(pg, `${rowSel("n3a")} .prompt-line-bullet`, 0, BAR_CELL),
       addChild: await cellRead(pg, `.vrow .add-child-row .add-child-btn`, 0, ADD_CELL),
       bottomAdd: await cellRead(pg, `.bottom-add .add-child-btn`, 0, ADD_CELL),
-      chevron: await cellRead(pg, `${rowSel("n1")} .chevron`, 0, CLUSTER_CELL(0)),
+      chevron: await cellRead(pg, `${rowSel("n1")} .chevron`, 0, CHEV_CELL),
       add: await cellRead(pg, `${rowSel("n1")} .row-action-add`, 0, CLUSTER_CELL(0)),
       zoom: await cellRead(pg, `${rowSel("n1")} .row-action[aria-label="Zoom in"]`, 0, CLUSTER_CELL(0)),
       menu: await cellRead(pg, `${rowSel("n1")} .row-action[aria-label="Node menu"]`, 0, CLUSTER_CELL(15)),
@@ -11305,7 +11339,7 @@ const touch = await (async () => {
   const t40Pq = await t40Pane(pq);
   log.t40 = { t40Tp, t40Fp, t40Pq };
   const outlineOk = (o) => ["glyph0", "glyph2", "bar", "addChild", "bottomAdd", "chevron", "add", "zoom", "menu"].every((k) => o[k]?.has && cellOk(o[k]));
-  checks.push(["touch T40: in finger mode every outline control's cell is where design-p11's table puts it (± 0.5) — the glyph at depth 0 and 2, a prompt's bar, both add-child +s, a chevron, the focused row's + / zoom / ⋯ — a hit just inside each corner and at the ink centre is the control, just outside each edge is not", outlineOk(t40Tp)]);
+  checks.push(["touch T40: in finger mode every outline control's cell is where design-p11's table puts it (± 0.5) — the glyph at depth 0 and 2, a prompt's bar, both add-child +s, a chevron (to the +'s slot since gate 4's G4-3), the focused row's + / zoom / ⋯ — a hit just inside each corner and at the ink centre is the control, just outside each edge is not", outlineOk(t40Tp)]);
   checks.push(["touch T40: …the same on the folio once a finger has stamped it", t40Fp.stamped && outlineOk(t40Fp)]);
   checks.push(["touch T40: …and each TopBar button (‹ › ⌂ and the right group) takes the strip's 44 px and half of each 4 px gap", t40Tp.bar_btns.length >= 7 && t40Tp.bar_btns.every((c) => c?.has && cellOk(c))]);
   checks.push(["touch T40: …on the focus pane a handle and a disc take their row's padding (the handle the pane's padding on its left, the two meeting at their midpoint), and a stage segment's cell is its own box", ["handle0", "handle3", "disc0", "disc3"].every((k) => t40Pq[k]?.has && cellOk(t40Pq[k])) && ["stageTop", "stageBottom"].every((k) => t40Pq[k] && !t40Pq[k].has && cellOk(t40Pq[k]))]);
@@ -11376,6 +11410,7 @@ const touch = await (async () => {
     return {
       n1: box(row("n1")),
       n1Chev: box(row("n1").querySelector(".chevron")),
+      n1Add: box(row("n1").querySelector(".row-action-add")),
       n1Menu: box(row("n1").querySelector('.row-action[aria-label="Node menu"]')),
       n1aText: box(row("n1a").querySelector(".node-text-static, .node-text-wrap")),
       n1d: box(row("n1d")),
@@ -11384,9 +11419,10 @@ const touch = await (async () => {
       n4: box(row("n4")),
     };
   });
-  // T46 — 4 px right of an unfocused parent's chevron (over its inert slots), at the band's centre.
-  const t46 = await iosTapTarget(tp, geo.n1Chev.right + 4, geo.n1.top + geo.n1.height / 2);
-  checks.push(["touch T46: iOS's tap 4 px right of an unfocused parent's chevron (over its inert slots) goes to its .tap-trailing, never the chevron", t46?.cls === "tap-trailing" && t46.node === "n1"]);
+  // T46 — 4 px right of an unfocused parent's chevron's CELL (its slot and, since gate 4's G4-3,
+  // the room after it, which ends at the +'s slot), over its inert slots, at the band's centre.
+  const t46 = await iosTapTarget(tp, geo.n1Add.left + 4, geo.n1.top + geo.n1.height / 2);
+  checks.push(["touch T46: iOS's tap 4 px right of an unfocused parent's chevron's cell (over its inert slots) goes to its .tap-trailing, never the chevron", t46?.cls === "tap-trailing" && t46.node === "n1"]);
   // T47 — row N+1's text 4 px below the boundary and 5 px right of row N's chevron (N unfocused);
   // then below the FOCUSED row N's ⋯ cell.
   const t47a = await iosTapTarget(tp, geo.n1Chev.right + 5, geo.n1.bottom + 4);
@@ -11396,7 +11432,10 @@ const touch = await (async () => {
   await unfocus(tp);
   log.t46_47 = { geo, t46, t47a, t47b };
   const inN1aText = (t) => t?.node === "n1a" && /editor-hug/.test(t.cls);
-  checks.push(["touch T47: iOS's tap on row N+1's text 4 px below the boundary, 5 px right of row N's chevron, stays in row N+1's text — and below a FOCUSED row N's ⋯ cell too — never row N's chevron or ⋯", geo.n1aText.right > geo.n1Menu.right && inN1aText(t47a) && inN1aText(t47b)]);
+  // Since gate 4's G4-3 the focused row's ⋯ sits a finger pitch further right, past row N+1's text
+  // end, so the point below its cell is row N+1's trailing area — its own tap region too.
+  const inN1a = (t) => t?.node === "n1a" && /editor-hug|tap-trailing/.test(t.cls);
+  checks.push(["touch T47: iOS's tap on row N+1's text 4 px below the boundary, 5 px right of row N's chevron, stays in row N+1's text — and below a FOCUSED row N's ⋯ cell it stays in row N+1 too (its text, or its trailing area once the ⋯ is past the text's end) — never row N's chevron or ⋯", geo.n1aText.right > geo.n1Chev.right + 5 && inN1aText(t47a) && inN1a(t47b)]);
   // T48 — 2 px above the bottom of a child list's last bullet's glyph cell (the add-child + below).
   const t48 = await iosTapTarget(tp, geo.n1dGlyph.left + geo.n1dGlyph.width / 2, geo.n1d.bottom - 2);
   log.t48 = t48;
@@ -12130,6 +12169,450 @@ const touch = await (async () => {
   await closeMenu(tp);
   await drillTo();
 
+  // ---- gate 4 · G4-3 (a): the focused row's + and zoom take a finger's tap while it is edited ----
+  // On the iPad (gate 4, item 10) a finger's tap on the focused row's + or zoom never acted: the
+  // compat mousedown was not prevented, so its focus steal blurred the editor, the row lost focus,
+  // its controls (shown only on the focused row for a finger, Phase 11.1) hid, and the mouseup and
+  // click landed on the row behind. Playwright's trusted tap gives the device's sequence exactly
+  // (mousedown on the button, mouseup on .tap-trailing, click on .firstline, nothing done). Now
+  // both prevent their mousedown on mobile, as ⋯ does: the click reaches the button. + inserts —
+  // the store's answer in a LATER task, as the real IPC's — and its new row takes the caret
+  // straight from the old one, which never stops being the active element until then (what keeps
+  // iOS's keyboard up: focus moved inside one task, as Enter's new row moves it); zoom drills.
+  // The desktop's + still defocuses at its mousedown and still adds (its DOM has no handler).
+  const G4A_NEW = node("g4new", null, 4096, "", "bulletPoint");
+  const g4aRecord = (pg) =>
+    pg.evaluate(() => {
+      const name = (t) => {
+        const el = t?.nodeType === 1 ? t : t?.parentElement;
+        const btn = el?.closest?.("button");
+        if (btn) return btn.getAttribute("aria-label") ?? btn.className;
+        const c = el?.closest?.(".tap-trailing, .firstline, .editor-hug, .node-row");
+        return c ? String(c.className).split(" ")[0] : (el?.tagName ?? null);
+      };
+      const editing = () => {
+        const a = document.activeElement;
+        return a?.isContentEditable ? (a.closest(".node-row")?.dataset.nodeId ?? "?") : null;
+      };
+      window.__PF_G4A = [];
+      // Bubble on the window: after React's root listener, so `prevented` is what the app did.
+      window.addEventListener("mousedown", (e) => window.__PF_G4A.push({ t: "mousedown", on: name(e.target), prevented: e.defaultPrevented }), false);
+      window.addEventListener("mouseup", (e) => window.__PF_G4A.push({ t: "mouseup", on: name(e.target), editing: editing() }), true);
+      window.addEventListener("click", (e) => window.__PF_G4A.push({ t: "click", on: name(e.target), editing: editing() }), true);
+      // Every moment focus left an editor for NOTHING (body): the stranded focus iOS drops its
+      // keyboard for. A focus moved editor to editor inside one task never shows here.
+      window.__PF_G4A_BARE = 0;
+      document.addEventListener("focusout", (e) => {
+        if (e.target?.isContentEditable) queueMicrotask(() => setTimeout(() => {
+          const a = document.activeElement;
+          if (!a || a === document.body || !a.isContentEditable) window.__PF_G4A_BARE += 1;
+        }, 0));
+      }, true);
+    });
+  const g4aTap = async (pg, focusId, sel) => {
+    await wsDo(pg, `s.focusNode("${focusId}", "main", { type: "end" })`);
+    await pg.waitForTimeout(300);
+    const before = await caretState(pg);
+    const at = await centreOf(pg, `${rowSel(focusId)} ${sel}`);
+    const n = await callCount(pg);
+    await pg.evaluate(() => {
+      window.__PF_G4A.length = 0;
+      window.__PF_G4A_BARE = 0;
+    });
+    await tap(pg, at.x, at.y);
+    await pg.waitForTimeout(500);
+    return {
+      before,
+      at,
+      ev: await pg.evaluate(() => window.__PF_G4A.slice()),
+      bare: await pg.evaluate(() => window.__PF_G4A_BARE),
+      done: (await doneSince21(pg, n)).map((c) => ({ cmd: c.cmd, node: c.args?.node ?? null })),
+      caret: await caretState(pg),
+      ws: await wsDo(pg, "return { focus: s.focusId, drill: s.drill }"),
+      finger: await pg.evaluate(() => "finger" in document.documentElement.dataset),
+    };
+  };
+  const ga = await touchPage(SNAPSHOT);
+  await ga.evaluate((n) => {
+    window.__PF_QA_ASYNC_IPC = true;
+    window.__PF_QA_ANSWER = (cmd, args) => {
+      if (cmd !== "insert_new_node_relative" || args.node !== "n4") return undefined;
+      window.__PF_QA_DELTA([{ type: "upsert", node: n }]);
+      return { newNode: n.id, expand: [], moved: false };
+    };
+  }, G4A_NEW);
+  await g4aRecord(ga);
+  const g4aAdd = await g4aTap(ga, "n4", ".row-action-add");
+  await wsDo(ga, "s.clearFocus()");
+  await ga.waitForTimeout(200);
+  const g4aZoom = await g4aTap(ga, "n1", '.row-action[aria-label="Zoom in"]');
+  await wsDo(ga, "s.clearFocus(); if (s.drill) s.goBack();");
+  await ga.waitForTimeout(200);
+  // The review's nit: zoom on an EMPTY row being edited. The Mac's mousedown blur prunes the row
+  // before the click, which then drills nothing; on mobile zoom keeps the caret, so the click came
+  // with the row focused, drilled, and the prune found it the drill root (exempt) and kept it for
+  // good. Now that tap leaves the edit — the prune's delete_node for the row — and drills nothing.
+  await ga.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), node("g4empty", null, 8192, "", "bulletPoint"));
+  await ga.waitForTimeout(200);
+  const g4aEmpty = await g4aTap(ga, "g4empty", '.row-action[aria-label="Zoom in"]');
+  await wsDo(ga, "s.clearFocus(); if (s.drill) s.goBack();");
+  await ga.close();
+  // The desktop's control: hover reveals the cluster, a mouse click on + — its mousedown is NOT
+  // prevented (the Mac's defocus), the editor has blurred by its mouseup, and + still adds.
+  const gd = await listenerPage(NODES, WIN({ fontSize: 14 }));
+  await g4aRecord(gd);
+  await wsDo(gd, `s.focusNode("n4", "main", { type: "end" })`);
+  await gd.waitForTimeout(300);
+  const gdBefore = await caretState(gd);
+  const gdAt = await centreOf(gd, `${rowSel("n4")} .row-action-add`);
+  await gd.mouse.move(gdAt.x - 30, gdAt.y);
+  await gd.mouse.move(gdAt.x, gdAt.y);
+  await gd.waitForTimeout(200);
+  const gdN = await callCount(gd);
+  await gd.mouse.click(gdAt.x, gdAt.y);
+  await gd.waitForTimeout(300);
+  const g4aDesk = { before: gdBefore, ev: await gd.evaluate(() => window.__PF_G4A.slice()), done: (await doneSince21(gd, gdN)).map((c) => ({ cmd: c.cmd, node: c.args?.node ?? null })) };
+  await gd.close();
+  log.g4a = { g4aAdd, g4aZoom, g4aEmpty, g4aDesk };
+  const g4aEv = (r, t) => r.ev.find((e) => e.t === t) ?? {};
+  checks.push(["touch G4-3a: a finger's tap on the FOCUSED row's + while it is edited acts — its compat mousedown prevented, the mouseup and click on the + with the editor still live, one insert_new_node_relative for that row, and the new row then holds the caret; the editor was never left with nothing focused (the soft keyboard's condition)", g4aAdd.finger && g4aAdd.before.id === "n4" && g4aEv(g4aAdd, "mousedown").on === "Add node" && g4aEv(g4aAdd, "mousedown").prevented === true && g4aEv(g4aAdd, "mouseup").on === "Add node" && g4aEv(g4aAdd, "mouseup").editing === "n4" && g4aEv(g4aAdd, "click").on === "Add node" && g4aAdd.done.filter((c) => c.cmd === "insert_new_node_relative" && c.node === "n4").length === 1 && g4aAdd.ws.focus === "g4new" && g4aAdd.caret.id === "g4new" && g4aAdd.bare === 0]);
+  checks.push(["touch G4-3a: …and its zoom drills into that row (mousedown prevented, the click on Zoom in with the editor still live), as the Mac's click does", g4aZoom.finger && g4aZoom.before.id === "n1" && g4aEv(g4aZoom, "mousedown").on === "Zoom in" && g4aEv(g4aZoom, "mousedown").prevented === true && g4aEv(g4aZoom, "click").on === "Zoom in" && g4aEv(g4aZoom, "click").editing === "n1" && g4aZoom.ws.drill === "n1"]);
+  checks.push(["touch G4-3a (review): …but a tap on an EMPTY edited row's zoom does as the Mac's does — the edit left (nothing focused), the prune's delete_node for that row, no drill (it was the drill root, kept for good)", g4aEmpty.finger && g4aEmpty.before.id === "g4empty" && g4aEv(g4aEmpty, "click").on === "Zoom in" && g4aEmpty.ws.focus === null && g4aEmpty.ws.drill !== "g4empty" && g4aEmpty.done.filter((c) => c.cmd === "delete_node" && c.node === "g4empty").length === 1]);
+  checks.push(["touch G4-3a (desktop): the Mac's + is as it was — its mousedown not prevented, the editor blurred by the mouseup (the defocus), and the click still adds", g4aDesk.before.id === "n4" && g4aEv(g4aDesk, "mousedown").on === "Add node" && g4aEv(g4aDesk, "mousedown").prevented === false && g4aEv(g4aDesk, "mouseup").editing === null && g4aEv(g4aDesk, "click").on === "Add node" && g4aDesk.done.some((c) => c.cmd === "insert_new_node_relative" && c.node === "n4")]);
+
+  // ---- gate 4 · G4-3 (b): the trailing actions a finger pitch apart ------------------------------
+  // On the iPad the three sat one 14 px slot apart (about 28 px at Ryan's size) and a finger landed
+  // on the neighbour (gate 4, item 10). In a regular-width iPad window (every page here: 1024 px)
+  // each action's slot is now a finger pitch (44 pt) and a parent's chevron leaves room for its
+  // centre to be a pitch from the +'s — on the static stamps (the idiom, and the width class, which
+  // only a resize changes), so the folio's trackpad sees the same layout and nothing moves under a
+  // finger; a prompt's
+  // three run along its panel's top edge. Finger mode's cells are re-derived to the new places: the
+  // row band, split at the midpoints between centres, and iOS's tap approximation never re-aims a
+  // tap there onto a neighbour. The Mac keeps its 14 px slots and the prompt's split column.
+  const g4bGeo = (pg, id) =>
+    pg.evaluate((id) => {
+      const row = document.querySelector(`.node-row[data-node-id="${id}"]`);
+      const box = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { l: r.left, r: r.right, t: r.top, b: r.bottom, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+      };
+      const q = (s) => row.querySelector(s);
+      const ctl = { chevron: box(q(".chevron")), add: box(q(".row-action-add")), zoom: box(q('.row-action[aria-label="Zoom in"]')), menu: box(q('.row-action[aria-label="Node menu"]')) };
+      return { band: box(row), ...ctl, panel: box(q(".prompt-panel")), rest: box(q(".cluster-rest")), finger: "finger" in document.documentElement.dataset, focused: row.classList.contains("pf-focused") };
+    }, id);
+  /** The controls in order along the run, each with its centre — and the partition's edges: the
+   * midpoint between neighbouring centres (the run's left end is the first control's own left
+   * edge, its right end ⋯'s right edge plus its 15 px cell). */
+  const g4bRun = (g) => ["chevron", "add", "zoom", "menu"].filter((k) => g[k]).map((k) => ({ k, ...g[k] }));
+  const g4bSpreadOk = (g) => {
+    const run = g4bRun(g);
+    const oneLine = run.every((c) => Math.abs(c.cy - run[0].cy) <= 0.5);
+    const apart = run.slice(1).every((c, i) => c.cx - run[i].cx >= 44 - 0.01);
+    // The three actions' slots tile (a pitch wide each, no gap), and a chevron's far edge plus
+    // its room is the +'s near edge.
+    const acts = run.filter((c) => c.k !== "chevron");
+    const tiled = acts.every((c) => Math.abs(c.r - c.l - 44) <= 0.01) && acts.slice(1).every((c, i) => Math.abs(c.l - acts[i].r) <= 0.01);
+    return oneLine && apart && tiled;
+  };
+  /** Across the run at the given heights, every 2 px from the first control's left to ⋯'s cell's
+   * right less 1 px: what a hit IS (`probe`) and where iOS's synthetic click goes
+   * (`iosTapTarget`), each against the control whose partition interval holds x (points within
+   * 1.5 px of an edge skipped: at a fractional edge WebKit answers the next box 1 px short of it,
+   * cellRead's note). On an UNFOCUSED row the three actions' intervals are the forwarder's (an
+   * inline row's .tap-trailing, a prompt's panel), up to ⋯'s own right edge; the chevron's is its
+   * own, its slot and the room after it. */
+  const g4bScan = async (pg, id, ys, unfocused = false, actionsOnly = false) => {
+    const g = await g4bGeo(pg, id);
+    const run = g4bRun(g);
+    const edges = run.slice(1).map((c, i) => (run[i].cx + c.cx) / 2);
+    const x0 = (actionsOnly ? g.add.l : run[0].l) + 1;
+    const x1 = unfocused ? g.menu.r - 2 : g.menu.r + 15 - 1;
+    const want = (x) => {
+      const k = run[edges.filter((e) => x >= e).length].k;
+      return unfocused && k !== "chevron" ? "forward" : k;
+    };
+    const label = { chevron: null, add: "Add node", zoom: "Zoom in", menu: "Node menu" };
+    const of = (hit) => (!hit ? null : /chevron/.test(hit.cls) ? "chevron" : /tap-trailing|prompt-panel/.test(hit.cls) ? "forward" : (Object.keys(label).find((k) => label[k] && hit.label === label[k]) ?? hit.cls));
+    const miss = [];
+    let n = 0;
+    for (const y of ys(g)) {
+      for (let x = x0; x <= x1; x += 2) {
+        if (edges.some((e) => Math.abs(x - e) < 1.5)) continue;
+        n += 1;
+        const w = want(x);
+        const hit = of(await probe(pg, x, y));
+        const ios = of(await iosTapTarget(pg, x, y));
+        // On an unfocused row the forwarders span the content's height only, so in the row's 3 px
+        // padding over the inert slots the hit is the row itself, and iOS's click mostly goes on to
+        // the forwarder (Phase 11's design, T8d) — at the far corner it stays on the row: no button
+        // either way, which is what counts there.
+        const rowOk = (v) => unfocused && w === "forward" && /^node-row/.test(v ?? "");
+        if (!(hit === w || rowOk(hit)) || !(ios === w || rowOk(ios))) miss.push({ x: +x.toFixed(1), y: +y.toFixed(1), want: w, hit, ios });
+      }
+    }
+    return { n, miss: miss.slice(0, 8), misses: miss.length, edges: edges.map((e) => +e.toFixed(2)) };
+  };
+  const bandYs = (g) => [g.band.t + 1, (g.band.t + g.band.b) / 2, g.band.b - 1];
+  const g4b = { tp: {}, fp: {}, scan: {}, big: {}, small: {} };
+  // A prompt's run band (1 px inside the row's top, the run's centre) — and, for its +, zoom and ⋯,
+  // the column under the run to the band's foot (`below`); the column under its chevron is no
+  // button (`chevCol`).
+  const runYs = (g) => (g.panel ? [g.band.t + 1, g.menu.cy] : bandYs(g));
+  const belowYs = (g) => [g.menu.b + 2, (g.menu.b + g.band.b) / 2, g.band.b - 1];
+  const g4bChevCol = async (pg, id) => {
+    const g = await g4bGeo(pg, id);
+    const out = [];
+    for (const y of belowYs(g)) out.push({ y, hit: await probe(pg, g.chevron.cx, y), ios: await iosTapTarget(pg, g.chevron.cx, y) });
+    return out;
+  };
+  for (const id of ["n4", "n1", "n3a", "n3b"]) {
+    await wsDo(tp, "s.focusNode(arg)", id);
+    await tp.waitForTimeout(250);
+    g4b.tp[id] = await g4bGeo(tp, id);
+    g4b.scan[id] = await g4bScan(tp, id, runYs);
+    if (g4b.tp[id].panel) g4b.scan[`${id}-below`] = await g4bScan(tp, id, belowYs, false, true);
+    if (g4b.tp[id].panel && g4b.tp[id].chevron) g4b.chevCol = await g4bChevCol(tp, id);
+    // The folio in hover mode (a trackpad; earlier checks stamped it with a finger): the same
+    // layout on the static stamp.
+    await unstamp(fp);
+    await wsDo(fp, "s.focusNode(arg)", id);
+    await fp.waitForTimeout(250);
+    g4b.fp[id] = await g4bGeo(fp, id);
+  }
+  await unfocus(tp);
+  await unfocus(fp);
+  for (const id of ["n1", "n3b"]) g4b.scan[`${id}-unfocused`] = await g4bScan(tp, id, runYs, true);
+  // Ryan's size on the device (about 30 px of font) and the smallest: still a pitch apart.
+  for (const [k, f] of [["big", 30], ["small", 9]]) {
+    await wsDo(tp, "s.setFont(arg)", f);
+    const fs = await wsDo(tp, "return s.fontSize");
+    for (const id of ["n1", "n3b"]) {
+      await wsDo(tp, "s.focusNode(arg)", id);
+      await tp.waitForTimeout(250);
+      g4b[k][id] = { fs, ...(await g4bGeo(tp, id)) };
+    }
+    await unfocus(tp);
+  }
+  await wsDo(tp, "s.resetFont()");
+  await tp.waitForTimeout(250);
+  // A TALL prompt (three lines): under its run's cells, the column is `.cluster-rest`, its own
+  // responder — a tap there is never re-aimed onto a button above.
+  const g4bTallRec = await tp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/mirror.ts")).mirror.get("n3a"));
+  await tp.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...g4bTallRec, text: "Line one of a tall prompt\nLine two\nLine three\nLine four" });
+  await wsDo(tp, "s.focusNode(arg)", "n3a");
+  await tp.waitForTimeout(300);
+  const g4bTall = await g4bGeo(tp, "n3a");
+  const g4bTallPts = [];
+  for (const k of ["add", "zoom", "menu"]) {
+    for (const dy of [4, 12]) {
+      const x = g4bTall[k].cx + (k === "zoom" ? -12 : 0);
+      const y = g4bTall.add.b + (1.3 * 14 + 3) + dy;
+      if (y >= g4bTall.band.b - 1) continue;
+      g4bTallPts.push({ k, x, y, hit: await probe(tp, x, y), ios: await iosTapTarget(tp, x, y) });
+    }
+  }
+  await unfocus(tp);
+  await tp.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), g4bTallRec);
+  await tp.waitForTimeout(250);
+  // A finger's tap 14 px off a control's centre, toward its neighbour, acts as that control (n1, a
+  // parent: its chevron too). With the Mac's 14 px slots each of these lands on the neighbour.
+  const g4bTaps = {};
+  for (const [k, dx] of [["chevron", 14], ["add", 14], ["zoom", -14], ["zoom", 14], ["menu", -14]]) {
+    await closeMenu(tp);
+    await wsDo(tp, "s.focusNode(arg)", "n1");
+    await tp.waitForTimeout(250);
+    const g = await g4bGeo(tp, "n1");
+    const n = await callCount(tp);
+    await tap(tp, g[k].cx + dx, g[k].cy);
+    await tp.waitForTimeout(450);
+    const st = await wsDo(tp, "return { drill: s.drill, collapsed: s.collapsed.has('n1') }");
+    const done = await doneSince21(tp, n);
+    const r = { added: done.filter((c) => c.cmd === "insert_new_node_relative").length, menus: await callsSince(tp, n, "row_menu_spec"), menu: await menuOpen(tp), drill: st.drill, collapsed: st.collapsed };
+    r.did = r.collapsed ? "chevron" : r.added ? "add" : r.drill === "n1" ? "zoom" : r.menu ? "menu" : null;
+    g4bTaps[`${k}${dx > 0 ? "+" : ""}${dx}`] = r;
+    await closeMenu(tp);
+    if (st.drill) await wsDo(tp, "s.goBack()");
+    if (st.collapsed) await wsDo(tp, "s.toggleCollapse('n1')");
+    await unfocus(tp);
+  }
+  // The desktop's control: its slots are the Mac's 14 px, a prompt keeps its split column (zoom
+  // and ⋯ over the +, no .spread, no .cluster-rest), and no row carries the spread's numbers.
+  const g4bD = await listenerPage(NODES, WIN({ fontSize: 14 }));
+  const g4bDesk = await g4bD.evaluate(() => {
+    const w = (sel) => [...document.querySelectorAll(sel)].map((el) => +el.getBoundingClientRect().width.toFixed(2));
+    const p = document.querySelector('.node-row[data-node-id="n3b"] .prompt-cluster');
+    return {
+      widths: [...new Set([...w(".row-action-add"), ...w('.row-action[aria-label="Zoom in"]'), ...w('.row-action[aria-label="Node menu"]')])],
+      promptLines: p ? [...p.querySelectorAll(":scope > .cluster-line")].map((l) => [...l.querySelectorAll(".row-action")].map((b) => b.getAttribute("aria-label"))) : null,
+      spread: document.querySelectorAll(".spread, .cluster-rest").length,
+      vars: [...document.querySelectorAll(".node-row")].filter((r) => r.style.getPropertyValue("--pf-act-w")).length,
+      margins: [...document.querySelectorAll(".row-actions")].filter((r) => r.style.marginLeft).length,
+    };
+  });
+  await g4bD.close();
+  log.g4b = { ...g4b, g4bTall, g4bTallPts, g4bTaps, g4bDesk };
+  const g4bAll = (o) => Object.values(o).every((g) => g.finger !== undefined && g4bSpreadOk(g));
+  checks.push(["touch G4-3b: on the touch page the focused row's chevron, +, zoom and ⋯ are one run whose centres sit at least 44 px (a finger pitch, 44 pt) apart, in order, the three actions in tiling 44 px slots — a leaf, a parent, a one-line prompt and a prompt with a chevron (its three along the panel's top edge)", g4b.tp.n4.finger && ["n4", "n1", "n3a", "n3b"].every((id) => g4b.tp[id].focused && g4bSpreadOk(g4b.tp[id])) && !g4b.tp.n4.chevron && !!g4b.tp.n1.chevron && !!g4b.tp.n3a.rest && Math.abs(g4b.tp.n3a.add.t - g4b.tp.n3a.panel.t) <= 0.5]);
+  checks.push(["touch G4-3b: …the same layout on the folio (a trackpad, the static stamp), to the pixel", ["n4", "n1", "n3a", "n3b"].every((id) => !g4b.fp[id].finger && ["chevron", "add", "zoom", "menu"].every((k) => JSON.stringify(g4b.fp[id][k]) === JSON.stringify(g4b.tp[id][k])))]);
+  checks.push(["touch G4-3b: …and at 30 px of font (Ryan's size) and at 9", g4b.big.n1.fs === 30 && g4b.small.n1.fs === 9 && g4bAll(g4b.big) && g4bAll(g4b.small)]);
+  checks.push(["touch G4-3b: in finger mode the row band across the run is a partition at the midpoints between centres — every point (1 px inside the band's top, its centre, 1 px inside its bottom; on a prompt the run's band, and under its +, zoom and ⋯ the column to the band's foot) IS the control whose interval holds it, and iOS's tap approximation sends it there, never to a neighbour", ["n4", "n1", "n3a", "n3b", "n3a-below", "n3b-below"].every((id) => g4b.scan[id].n > 40 && g4b.scan[id].misses === 0)]);
+  checks.push(["touch G4-3b: …and the column under a focused prompt's chevron is no button — its own tap region (.cluster-rest), where iOS's approximation re-aims nothing", g4b.chevCol?.length === 3 && g4b.chevCol.every((p) => !/row-action|chevron/.test(p.hit?.cls ?? "") && !!p.ios && /cluster-rest/.test(p.ios.el) && !/row-action|chevron/.test(p.ios.cls))]);
+  checks.push(["touch G4-3b: …and on an UNFOCUSED parent (inline, and a prompt) the chevron's slot and the room after it are the chevron's, and the inert actions' slots the forwarder's (focus at the end), hit and approximation alike — in the row's padding over them the row itself, never a button", ["n1-unfocused", "n3b-unfocused"].every((k) => g4b.scan[k].n > 40 && g4b.scan[k].misses === 0)]);
+  checks.push(["touch G4-3b: …under a TALL prompt's run the column is its own tap region (.cluster-rest): a hit there is no button, and iOS's approximation does not re-aim it onto one", g4bTallPts.length >= 3 && g4bTall.rest.b - g4bTall.rest.t > 40 && g4bTallPts.every((p) => p.hit && !/row-action|chevron/.test(p.hit.cls) && p.ios && /cluster-rest/.test(p.ios.el) && !/row-action|chevron/.test(p.ios.cls))]);
+  checks.push(["touch G4-3b (desktop): the Mac's cluster is as it was — 14 px slots, a prompt's zoom and ⋯ over its +, no spread class, rest region, room or row numbers", JSON.stringify(g4bDesk.widths) === "[14]" && JSON.stringify(g4bDesk.promptLines) === '[["Zoom in","Node menu"],["Add node"]]' && g4bDesk.spread === 0 && g4bDesk.vars === 0 && g4bDesk.margins === 0]);
+  checks.push(["touch G4-3b: a finger's tap 14 px off a control's centre toward its neighbour acts as THAT control — the chevron collapses, + adds, zoom drills (from either side), ⋯ opens the menu", g4bTaps["chevron+14"].did === "chevron" && g4bTaps["add+14"].did === "add" && g4bTaps["zoom-14"].did === "zoom" && g4bTaps["zoom+14"].did === "zoom" && g4bTaps["menu-14"].did === "menu"]);
+
+  // ---- gate 4 · G4-3 (b), the review: the spread only where the window can afford it -------------
+  // The spread's slots are reserved on EVERY row (nothing reflows at a tap), so they cost every row's
+  // text column about 105 px at the default font. On a narrow page that squeezed deep rows to one
+  // letter a line and pushed a focused deep row's zoom and ⋯ past the window's edge (the review: at
+  // 375 px and 14 px of font a depth-6 parent's text was 10 px wide; at 375 and 20 a depth-7 row's ⋯
+  // sat at 408–452). So the spread is on only on the iPad and only in a regular-width window (700 px
+  // and up): a compact iPad window and the iPhone keep the Mac's 14 px slots. A chain of parents to
+  // depth 9 (and a leaf), each with enough text to wrap, at the phone's 375 and 393 and an iPad's
+  // compact 320 and 375, at 14 and 20 px of font: no `.spread`, no row numbers, no chevron room,
+  // every action its Mac slot — so each row's text column is the base build's — and a focused deep
+  // row's ⋯ inside the outline, hit-testing to itself. Then the regular-width iPad pages keep it —
+  // Ryan's 723 px Stage Manager window — and a resize across 700 px switches it both ways.
+  const CHAIN = [];
+  for (let d = 0; d <= 9; d++) CHAIN.push(node(`ch${d}`, d ? `ch${d - 1}` : null, d ? 0 : 1024, `chain row at depth ${d}, with words enough to wrap`, "bulletPoint"));
+  CHAIN.push(node("chleaf", "ch9", 0, "the leaf at depth ten", "bulletPoint"));
+  const CHAIN_SNAPSHOT = { rev: 1, nodes: CHAIN, canUndo: false, canRedo: false };
+  const g4cRead = (pg) =>
+    pg.evaluate(() => {
+      const sc = document.querySelector(".outline-scroll");
+      const scR = sc.getBoundingClientRect();
+      const rows = {};
+      for (const row of document.querySelectorAll(".node-row[data-node-id]")) {
+        const w = (sel) => {
+          const el = row.querySelector(sel);
+          return el ? +el.getBoundingClientRect().width.toFixed(2) : null;
+        };
+        const acts = row.querySelector(".row-actions");
+        const text = row.querySelector(".editor-hug") ?? row.querySelector(".node-text-wrap, .node-text-static");
+        rows[row.dataset.nodeId] = {
+          text: text ? +text.getBoundingClientRect().width.toFixed(2) : null,
+          chevron: w(".chevron"),
+          add: w(".row-action-add"),
+          zoom: w('.row-action[aria-label="Zoom in"]'),
+          menu: w('.row-action[aria-label="Node menu"]'),
+          cluster: w(".trailing-cluster"),
+          margin: acts?.style.marginLeft ?? "",
+          vars: ["--pf-act-w", "--pf-chev-w", "--pf-act-gap"].filter((v) => row.style.getPropertyValue(v)).length,
+        };
+      }
+      return { width: document.documentElement.dataset.width ?? null, idiom: document.documentElement.dataset.idiom ?? null, spread: document.querySelectorAll(".spread, .cluster-rest").length, scroller: { l: scR.left, r: scR.left + sc.clientLeft + sc.clientWidth }, rows };
+    });
+  /** The focused row's ⋯: its centre, whether it lies inside the outline's client box, and what a
+   * hit there is. */
+  const g4cMenu = (pg, id) =>
+    pg.evaluate((id) => {
+      const sc = document.querySelector(".outline-scroll");
+      const scR = sc.getBoundingClientRect();
+      const m = document.querySelector(`.node-row[data-node-id="${id}"] .row-action[aria-label="Node menu"]`);
+      if (!m) return null;
+      const r = m.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      const y = r.top + r.height / 2;
+      const right = scR.left + sc.clientLeft + sc.clientWidth;
+      return { x, right, inside: x > scR.left && x < right, hit: document.elementFromPoint(x, y)?.closest?.("button")?.getAttribute("aria-label") ?? null };
+    }, id);
+  const G4C_PAGES = [
+    { k: "phone-375", idiom: "phone", width: 375 },
+    { k: "phone-393", idiom: "phone", width: 393 },
+    { k: "pad-320", idiom: "pad", width: 320 },
+    { k: "pad-375", idiom: "pad", width: 375 },
+  ];
+  // The focused row whose ⋯ is judged at each page: the deepest the base build keeps inside the
+  // outline at that font (depth 6 at 14 px; at 20 px the base build's own text column reaches its
+  // floor a level or two sooner, so depth 5, and 4 on the 320 px page).
+  const g4cDeep = (k, f) => (f === 14 ? "ch6" : k === "pad-320" ? "ch4" : "ch5");
+  const g4c = {};
+  for (const pc of G4C_PAGES) {
+    const pg = await shellPage(CHAIN_SNAPSHOT, { idiom: pc.idiom, width: pc.width, height: 1366, hasTouch: true, init: TOUCH_INIT });
+    for (const f of [14, 20]) {
+      await wsDo(pg, "s.setFont(arg)", f);
+      await pg.waitForTimeout(250);
+      const rest = await g4cRead(pg);
+      const deep = g4cDeep(pc.k, f);
+      await wsDo(pg, "s.focusNode(arg)", deep);
+      await pg.waitForTimeout(250);
+      const focused = await g4cRead(pg);
+      const menu = await g4cMenu(pg, deep);
+      await unfocus(pg);
+      g4c[`${pc.k}@${f}`] = { f, deep, rest, focused, menu };
+    }
+    await pg.close();
+  }
+  // A regular-width iPad window — Ryan's 723 × 850 Stage Manager window — keeps the spread, and a
+  // resize across 700 px switches it: 1024 (spread), 699 (the Mac's slots), 700 (spread again).
+  const g4cSpreadAt = async (pg) => {
+    await wsDo(pg, "s.focusNode(arg)", "ch1");
+    await pg.waitForTimeout(250);
+    const r = await g4cRead(pg);
+    await unfocus(pg);
+    return r;
+  };
+  const sm = await shellPage(CHAIN_SNAPSHOT, { width: 723, height: 850, hasTouch: true, init: TOUCH_INIT });
+  g4c.stage = await g4cSpreadAt(sm);
+  await sm.close();
+  const rz = await shellPage(CHAIN_SNAPSHOT, { width: 1024, height: 1366, hasTouch: true, init: TOUCH_INIT });
+  g4c.resize = { at1024: await g4cSpreadAt(rz) };
+  await rz.setViewportSize({ width: 699, height: 1366 });
+  await frames2(rz);
+  g4c.resize.at699 = await g4cSpreadAt(rz);
+  await rz.setViewportSize({ width: 700, height: 1366 });
+  await frames2(rz);
+  g4c.resize.at700 = await g4cSpreadAt(rz);
+  await rz.close();
+  log.g4c = g4c;
+  /** Every row at the Mac's geometry: each action and the chevron its 14 px slot at 14 px of font
+   * (20 at 20: `round(1em)`), no room after the chevron, no row numbers, no spread form. */
+  const g4cMac = (r, f) =>
+    r.spread === 0 &&
+    Object.values(r.rows).every((x) => x.vars === 0 && x.margin === "" && ["chevron", "add", "zoom", "menu"].every((k) => x[k] === null || Math.abs(x[k] - f) <= 0.01));
+  /** The spread: the three actions 44 px, a parent's chevron room published, the numbers on the row. */
+  const g4cSpread = (r) => {
+    const x = r.rows.ch1;
+    return !!x && [x.add, x.zoom, x.menu].every((w) => Math.abs(w - 44) <= 0.01) && x.margin !== "" && x.vars === 3;
+  };
+  // A floor, as well: the depths the base build keeps off the 10 px floor stay off it (0, 6 and 8 at
+  // 14 px of font; 0 and 4 at 20, where the base build's own deep rows reach it).
+  const g4cTextOk = (o) => (o.f === 14 ? ["ch0", "ch6", "ch8"] : ["ch0", "ch4"]).every((id) => o.rest.rows[id] && o.rest.rows[id].text > 10.5);
+  const g4cCompact = Object.values(g4c).filter((o) => o.rest);
+  checks.push(["touch G4-3b (review): on the phone (375 and 393 px) and in a compact iPad window (320 and 375 px), at 14 and 20 px of font, every row keeps the Mac's 14 px slots — no .spread, no room after the chevron, no spread numbers on the row — focused or not, so each row's text column is what it was before the spread (and never at the 10 px floor where the base build keeps it off: depth 0, 6 and 8 at 14 px of font, 0 and 4 at 20)", g4cCompact.length === 8 && g4cCompact.every((o) => (o.rest.idiom === "phone" || o.rest.width === "compact") && g4cMac(o.rest, o.f) && g4cMac(o.focused, o.f) && g4cTextOk(o))]);
+  checks.push(["touch G4-3b (review): …and there a focused deep row's ⋯ lies inside the outline and a hit at its centre is Node menu (depth 6 at 14 px of font; 5, or 4 at 320 px, at 20)", g4cCompact.every((o) => o.menu && o.menu.inside && o.menu.hit === "Node menu")]);
+  checks.push(["touch G4-3b (review): a regular-width iPad window keeps the spread — Ryan's 723 × 850 Stage Manager window, its actions 44 px with the chevron's room", g4c.stage.width === "regular" && g4cSpread(g4c.stage)]);
+  checks.push(["touch G4-3b (review): …and a resize across 700 px switches it both ways — 1024 spread, 699 the Mac's slots, 700 spread again", g4c.resize.at1024.width === "regular" && g4cSpread(g4c.resize.at1024) && g4c.resize.at699.width === "compact" && g4cMac(g4c.resize.at699, 14) && g4c.resize.at700.width === "regular" && g4cSpread(g4c.resize.at700)]);
+
+  // ---- gate 4 · G4-3 (a) on the phone: the keep-caret half is mobile-wide ------------------------
+  // The phone keeps the Mac's slots (above) but not the Mac's mousedown: + and zoom keep the caret
+  // there too, so a finger's tap on the focused row's + still adds a row with the caret in it and
+  // its zoom still drills (`caps.rowActionsKeepCaret`).
+  const gph = await shellPage(SNAPSHOT, { idiom: "phone", width: 393, height: 852, hasTouch: true, init: TOUCH_INIT });
+  await gph.evaluate((n) => {
+    window.__PF_QA_ASYNC_IPC = true;
+    window.__PF_QA_ANSWER = (cmd, args) => {
+      if (cmd !== "insert_new_node_relative" || args.node !== "n1") return undefined;
+      window.__PF_QA_DELTA([{ type: "upsert", node: n }]);
+      return { newNode: n.id, expand: [], moved: false };
+    };
+  }, { ...G4A_NEW, id: "g4newph" });
+  await g4aRecord(gph);
+  const g4phWidths = await gph.evaluate(() => {
+    const w = (sel) => [...document.querySelectorAll(sel)].map((el) => +el.getBoundingClientRect().width.toFixed(2));
+    return [...new Set([...w(".row-action-add"), ...w('.row-action[aria-label="Zoom in"]'), ...w('.row-action[aria-label="Node menu"]')])];
+  });
+  const g4phAdd = await g4aTap(gph, "n1", ".row-action-add");
+  await wsDo(gph, "s.clearFocus()");
+  await gph.waitForTimeout(200);
+  const g4phZoom = await g4aTap(gph, "n1", '.row-action[aria-label="Zoom in"]');
+  await gph.close();
+  log.g4ph = { g4phWidths, g4phAdd, g4phZoom };
+  checks.push(["touch G4-3a (phone): on the iPhone the actions keep their 14 px slots, and a finger's tap on the FOCUSED row's + while it is edited still adds — its mousedown prevented, the click on Add node with the editor live, one insert for that row, the new row holding the caret — and its zoom still drills", JSON.stringify(g4phWidths) === "[14]" && g4phAdd.before.id === "n1" && g4aEv(g4phAdd, "mousedown").on === "Add node" && g4aEv(g4phAdd, "mousedown").prevented === true && g4aEv(g4phAdd, "click").on === "Add node" && g4aEv(g4phAdd, "click").editing === "n1" && g4phAdd.done.filter((c) => c.cmd === "insert_new_node_relative" && c.node === "n1").length === 1 && g4phAdd.caret.id === "g4newph" && g4phAdd.bare === 0 && g4aEv(g4phZoom, "mousedown").prevented === true && g4aEv(g4phZoom, "click").on === "Zoom in" && g4phZoom.ws.drill === "n1"]);
+
   log.guards = { t6: { t6Fp, t6D, t6DFocused }, t23, t76, td1: { flags: td1.hold.flags, menus: td1.menus }, td2: td2.hold.flags, td3: { td3Before, td3After }, t13D, t14D, t43: { t43Fp, t43Xp }, t44: { t44Fp, t44Xp }, t45: { t45Fp, t45Xp } };
 
   // TOUCH_INIT, wsDo and unfocus too: section 24 (Phase 13) re-runs T46–T48 on a phone page.
@@ -12437,7 +12920,7 @@ const kbd = await (async () => {
   // cargo pins (`keyboard_model::tests`), so the two suites meet at the string. `order` sends the
   // resize first (native code's order) or the event first; `setViewportSize` resolves after both
   // the `resize` and the scroller's ResizeObserver. Geometry checks send `duration: 0`.
-  const KB_LITERAL = '{"phase":"show","overlap":400.0,"height":400.0,"duration":250.0,"curve":7,"docked":true,"local":true,"seq":1}';
+  const KB_LITERAL = '{"phase":"show","overlap":400.0,"height":400.0,"duration":250.0,"curve":7,"docked":true,"local":true,"hardware":null,"since":null,"seq":1}';
   const kbPages = new WeakMap();
   const kbOf = (pg) => {
     let st = kbPages.get(pg);
@@ -12470,11 +12953,18 @@ const kbd = await (async () => {
     await frames2(pg);
     return payload;
   };
-  const kbHide = async (pg) => {
+  // `hardware` and `since` (gate 4's G4-1) are the literal's `null` — no reading, which the page
+  // never acts on — unless a check names them; `pair` sends UIKit's second hide after the first, as
+  // the iPad does (a WillChangeFrame below the screen, then the WillHide, 8.6 ms apart), each its own seq.
+  const kbHide = async (pg, { hardware = null, since = null, pair = false } = {}) => {
     const st = kbOf(pg);
     st.seq += 1;
     await kbViewport(pg, st.base.height);
-    await kbSend(pg, { ...JSON.parse(KB_LITERAL), phase: "hide", overlap: 0, height: 0, docked: false, duration: 0, seq: st.seq });
+    await kbSend(pg, { ...JSON.parse(KB_LITERAL), phase: "hide", overlap: 0, height: 0, docked: false, duration: 0, hardware, since, seq: st.seq });
+    if (pair) {
+      st.seq += 1;
+      await kbSend(pg, { ...JSON.parse(KB_LITERAL), phase: "hide", overlap: 0, height: 0, docked: false, duration: 0, hardware, since: since === null ? null : 8.6, seq: st.seq });
+    }
     st.up = false;
     await frames2(pg);
   };
@@ -12651,6 +13141,9 @@ const kbd = await (async () => {
   await kbShow(pa3, { overlap: 400 });
   await settle(pa3);
   a3.after = await caretNow(pa3);
+  // A finger's pan: its touch lands first (the `touchstart` it begins with — the user's own hand,
+  // which ends the follow's watch, gate 4's G4-2), then the outline moves.
+  await pa3.evaluate(() => document.querySelector(".outline-scroll").dispatchEvent(new Event("touchstart", { bubbles: true })));
   await scrollBy(pa3, 300);
   await settle(pa3, 200);
   a3.away = await caretNow(pa3);
@@ -12660,7 +13153,7 @@ const kbd = await (async () => {
   await pa3.close();
   log.a3 = a3;
   checks.push(["22b A3: a caret line already inside the shortened box — the keyboard rises and the outline does not move (never yanks)", a3.before.active === "p12-6" && a3.before.caret.bottom < 900 && a3.before.scrollTop > 50 && inBox(a3.after) && a3.after.scrollTop === a3.before.scrollTop]);
-  checks.push(["22b A4: the outline scrolled 300 px away from the caret (now above the box), nothing typed — it stays scrolled away", a3.away.caret.bottom < a3.away.box.top && Math.abs(a3.away.scrollTop - (a3.after.scrollTop + 300)) <= 1 && a3.later.scrollTop === a3.away.scrollTop && a3.later.active === "p12-6"]);
+  checks.push(["22b A4: a finger's pan carries the outline 300 px away from the caret (now above the box) right after the keyboard, nothing typed — it stays scrolled away (the hand ends the follow's watch)", a3.away.caret.bottom < a3.away.box.top && Math.abs(a3.away.scrollTop - (a3.after.scrollTop + 300)) <= 1 && a3.later.scrollTop === a3.away.scrollTop && a3.later.active === "p12-6"]);
 
   // A5: at 600 × 900 (compact: the focus pane is the TOP strip) with the pane open, a soft keyboard
   // closes the strip with its own drawer animation, and the TopBar's focus button shows it closed; a
@@ -12915,6 +13408,207 @@ const kbd = await (async () => {
   // Review R26: a bar is never resized for in qa's emulation either, so the page's height is not judged.
   checks.push(["22b A11: a hardware keyboard's 100 px docked bar — no keyboard toolbar, --pf-kb-cover and the shell's bottom padding 100px, the scroller's box ending above it, the range grown and the caret line inside", !a11.bar && a11.shell.cover === "100px" && a11.shell.pad === "100px" && a11.after.box.bottom <= a11.after.ih - 100 + 0.5 && a11.after.scrollTop > a11.before.scrollTop + 1 && inBox(a11.after)]);
   checks.push(["22b A11: the bar gone — the cover and the shell's padding back to 0px", a11.hidden.cover === "0px" && a11.hidden.pad === "0px"]);
+
+  // ---- 22b · G4-2 (gate 4): the caret line when the outline moves AFTER the follow ---------------
+  // Ryan's iPad (s 1795975326046, t 2754974): a Stage Manager window, its page 723 × 850; a row
+  // tapped low in it (its caret line at 521–539); the keyboard's event (show, overlap 392, height
+  // 528, 383 ms) a frame BEFORE the page's resize to 468 — and once it settled the outline had moved
+  // 155 px the WRONG way (scrollTop 334962 → 334807), the line at 676–694 under the toolbar, with no
+  // event after it. Measured in the simulator with an instrumented build (iOS 26.5): the virtualizer
+  // (TanStack Virtual 3.17.4) takes an iOS path when the page reports touch points — it holds back
+  // the scroll correction of every row it re-measures while a touch is down on the outline (its own
+  // `touchstart` / `touchend` listeners on the scroller) and applies the sum as ONE scroll to its
+  // last-known offset plus the sum, 150 ms after the touch's end or once scrolling stops; and a quick
+  // two-finger pinch (the font's) ends with no `touchend` reaching the page (33 of the 35 pinches in
+  // Ryan's session, and the simulator's), so its re-measures stay held back until the NEXT touch's
+  // end — the tap that raises the keyboard — and land just after the follow's scroll. In the
+  // simulator the flush came 9 ms after the follow's write, before the virtualizer had seen it, and
+  // undid it (+356 px reverted, the line under the keyboard); Ryan's −155 fits either order. Both of
+  // Ryan's failures came seconds after a pinch (t 2753511 before 2754974; t 2785028 before 2790051,
+  // the full-screen case); the other 43 soft-keyboard events of that session on which the follow
+  // had to act followed. The replay: the
+  // iPad's touch points (`maxTouchPoints` 5, before the app loads — what puts the virtualizer on its
+  // iOS path), a long outline, the pinch's fingers landing (`touchstart`) and its font change with
+  // no `touchend`, a trusted finger tap low in the window, then the keyboard's event first and the
+  // resize after. Here the held-back sum lands once the follow's scroll stops: the order a replay
+  // can rely on (the simulator's landed in the 9 ms before the virtualizer saw the follow's scroll).
+  const G42_ROWS = [];
+  for (let i = 0; i < 3000; i++) G42_ROWS.push(node(`g42-${i}`, null, i * 1024, `g42 row ${i} ` + "lorem ipsum dolor ".repeat((i * 37) % 11), "bulletPoint"));
+  const G42_SNAPSHOT = { rev: 1, nodes: G42_ROWS, canUndo: false, canRedo: false };
+  const G42_IPAD = () => Object.defineProperty(Navigator.prototype, "maxTouchPoints", { configurable: true, get: () => 5 });
+  const g42Page = async () => {
+    const pg = await shellPage(G42_SNAPSHOT, { width: 723, height: 850, hasTouch: true, init: G42_IPAD });
+    await pg.evaluate(KB_INIT);
+    await pg.evaluate(CARET_ORACLE);
+    await pg.waitForTimeout(200);
+    return pg;
+  };
+  const g42Font = (pg, f) => pg.evaluate(async (f) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().setFont(f), f);
+  /** Every write to the outline's scroll from here on, in order: the follow's (`scrollTop`) and the
+   * virtualizer's (`scrollTo`), with the follow's own `follow` events beside them. */
+  const g42Instrument = (pg) =>
+    pg.evaluate(() => {
+      const sc = document.querySelector(".outline-scroll");
+      window.__G42 = [];
+      const st = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+      Object.defineProperty(sc, "scrollTop", { configurable: true, get() { return st.get.call(this); }, set(v) { window.__G42.push({ t: performance.now(), k: "set", from: st.get.call(this), to: v }); st.set.call(this, v); } });
+      const to = sc.scrollTo.bind(sc);
+      sc.scrollTo = (o) => { window.__G42.push({ t: performance.now(), k: "to", from: st.get.call(sc), to: o?.top }); return to(o); };
+      window.addEventListener("pf:caret-follow", (e) => window.__G42.push({ t: performance.now(), k: "follow", why: e.detail.why, d: e.detail.d }));
+    });
+  const g42Run = async ({ pinch = true, f0 = 19, f1 = 14, up = 4000 } = {}) => {
+    const pg = await g42Page();
+    await g42Font(pg, f0);
+    await settle(pg, 300);
+    await toEnd(pg);
+    await scrollBy(pg, -up);
+    await settle(pg, 300);
+    if (pinch) {
+      // The pinch's two fingers land on the outline (a plain `touchstart`: WebKit's TouchEvent cannot
+      // be constructed, and the virtualizer's listener reads no touches), the font follows the
+      // pinch's scale in steps, and NO touchend comes, as on the iPad.
+      await pg.evaluate(() => document.querySelector(".outline-scroll").dispatchEvent(new Event("touchstart", { bubbles: true })));
+      for (let k = 1; k <= 8; k++) {
+        await g42Font(pg, f0 + ((f1 - f0) * k) / 8);
+        await frames2(pg);
+      }
+      await pg.waitForTimeout(840);
+    }
+    // A trusted finger tap on the row whose text sits at ~528 (the caret line at 521–539 on the iPad).
+    const id = await pg.evaluate(() => {
+      const rows = [...document.querySelectorAll(".node-row[data-node-id] .node-text-wrap")];
+      const hit = rows.find((r) => { const b = r.getBoundingClientRect(); return b.top <= 528 && b.bottom >= 528; }) ?? rows.find((r) => r.getBoundingClientRect().top > 500);
+      return hit.closest(".node-row").dataset.nodeId;
+    });
+    const bb = await rowText(pg, id).boundingBox();
+    await g42Instrument(pg);
+    await pg.touchscreen.tap(bb.x + Math.min(12, bb.width / 2), Math.min(bb.y + Math.min(10, bb.height / 2), 528));
+    await pg.waitForTimeout(40);
+    const before = await caretNow(pg);
+    await kbShow(pg, { overlap: 382, height: 528, duration: 383 }, "event-first");
+    await pg.waitForTimeout(700);
+    await frames2(pg);
+    const after = await caretNow(pg);
+    const bar = await pg.evaluate(() => document.querySelector(".kb-bar")?.getBoundingClientRect().top ?? null);
+    const writes = await pg.evaluate(() => window.__G42);
+    await pg.close();
+    return { id, before, after, bar, writes };
+  };
+  const g42 = { pinch: await g42Run(), plain: await g42Run({ pinch: false }) };
+  /** The virtualizer's own scroll write AFTER the follow's first — the held-back correction landing. */
+  const g42Late = (w) => {
+    const first = w.findIndex((x) => x.k === "set");
+    return first >= 0 && w.slice(first + 1).some((x) => x.k === "to" && Math.abs(x.to - x.from) > 20);
+  };
+  const g42Above = (r) => inBox(r.after) && r.bar !== null && r.after.caret.bottom <= r.bar + 0.5;
+  log.g42 = Object.fromEntries(Object.entries(g42).map(([k, r]) => [k, { id: r.id, before: r.before.caret, after: r.after.caret, box: r.after.box, ih: r.after.ih, bar: r.bar, late: g42Late(r.writes), writes: r.writes.map((x) => ({ ...x, t: Math.round(x.t) })) }]));
+  checks.push(["22b G4-2 E (qa's emulation, a precondition — not a product check): the replay took the virtualizer's iOS path — after the pinch with no touchend, the tap and the keyboard, the virtualizer itself scrolled the outline more than 20 px AFTER the follow's first scroll (the held-back correction landing late, as on the iPad)", g42Late(g42.pinch.writes)]);
+  checks.push(["22b G4-2: Ryan's Stage Manager sequence (a 723 × 850 page, a pinch with no touchend, a finger tap at 528, the keyboard's event a frame before the resize to 468) — once it has settled the caret line is inside the outline's box and above the toolbar, though the virtualizer moved the outline after the follow; the follow's watch brought it back", g42.pinch.before.active === g42.pinch.id && g42.pinch.after.active === g42.pinch.id && g42.pinch.after.ih === 468 && g42Above(g42.pinch) && g42.pinch.writes.some((x) => x.k === "follow" && x.why === "watch")]);
+  checks.push(["22b G4-2: the same tap and keyboard with no pinch before it — the caret line inside the box and above the toolbar (the ordinary follow)", g42.plain.after.active === g42.plain.id && g42.plain.after.ih === 468 && g42Above(g42.plain)]);
+
+  // ---- 22b · G4-2 (review): a finger's tap elsewhere is never moved under it by the follow ------
+  // On iOS a finger's compat mousedown and click come AFTER its pointerup, in a later task (Ryan's
+  // log: a median 19 ms, p90 57 ms over 367 taps), and are hit-tested when they are dispatched. So
+  // nothing between the lift and the click may scroll the outline: a follow run there acts on the
+  // OLD field, and when its caret is out of the box the outline moves under the finger and the
+  // click lands on another row (the review's probe: r27 focused where r142 was tapped). Played in
+  // the device's order: the finger's pointerdown, touchstart and pointerup, 19 ms and a frame, the
+  // reading, then the click. Playwright's own `touchscreen.tap` puts no frame between them.
+  const G4Y_ROWS = [];
+  for (let i = 0; i < 300; i++) G4Y_ROWS.push(node(`y${i}`, null, (i + 1) * 1024, `row number ${i} with some words`, "bulletPoint"));
+  G4Y_ROWS.push(node("ytall", null, 400 * 1024, Array.from({ length: 80 }, (_, i) => `tall prompt line ${i}`).join("\n"), "promptDraft"));
+  for (let i = 0; i < 30; i++) G4Y_ROWS.push(node(`yz${i}`, null, (401 + i) * 1024, `after the prompt ${i}`, "bulletPoint"));
+  const G4Y_SNAPSHOT = { rev: 1, nodes: G4Y_ROWS, canUndo: false, canRedo: false };
+  const g4yPage = async () => {
+    const pg = await shellPage(G4Y_SNAPSHOT, { width: 1024, height: 1366, hasTouch: true });
+    await pg.evaluate(KB_INIT);
+    await pg.waitForTimeout(300);
+    await pg.evaluate(() => {
+      window.__G4Y = 0;
+      window.addEventListener("pf:caret-follow", () => (window.__G4Y += 1));
+    });
+    return pg;
+  };
+  const g4yFocus = (pg, id) =>
+    pg.evaluate(async (id) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusNode(id, "main", { type: "end" }), id);
+  const g4yState = (pg) =>
+    pg.evaluate(async () => {
+      const a = document.activeElement;
+      const s = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+      return { active: a?.closest?.(".node-row")?.dataset.nodeId ?? a?.tagName ?? null, editor: !!a?.matches?.(".node-editor"), focusId: s.focusId, scrollTop: Math.round(document.querySelector(".outline-scroll").scrollTop), follows: window.__G4Y, adds: window.__PF_QA_CALLS.filter((c) => c.cmd === "insert_new_node_relative").map((c) => c.args?.node ?? null) };
+    });
+  const g4yUnder = (pg, x, y) =>
+    pg.evaluate(([x, y]) => {
+      const el = document.elementFromPoint(x, y);
+      return { row: el?.closest?.(".node-row")?.dataset.nodeId ?? null, label: el?.closest?.("button")?.getAttribute("aria-label") ?? null, cls: el?.className ?? null };
+    }, [x, y]);
+  /** The finger's pointerdown, touchstart and pointerup at (x, y), then 19 ms and a frame. */
+  const g4yLift = (pg, x, y) =>
+    pg.evaluate(async ([x, y]) => {
+      const el = document.elementFromPoint(x, y);
+      const o = { bubbles: true, cancelable: true, composed: true, pointerType: "touch", pointerId: 77, isPrimary: true, clientX: x, clientY: y };
+      el.dispatchEvent(new PointerEvent("pointerdown", { ...o, buttons: 1 }));
+      el.dispatchEvent(new Event("touchstart", { bubbles: true }));
+      el.dispatchEvent(new PointerEvent("pointerup", { ...o, buttons: 0 }));
+      await new Promise((r) => setTimeout(r, 19));
+      await new Promise((r) => requestAnimationFrame(() => r()));
+    }, [x, y]);
+  /** Edit `edit` (caret at its end), pan the outline `pan` px with a finger (its touchstart first, as
+   * a real pan begins), then tap the point `aim(pg)` returns in the device's order. */
+  const g4yRun = async ({ edit, pan, aim }) => {
+    const pg = await g4yPage();
+    await g4yFocus(pg, edit);
+    await settle(pg, 400);
+    const s0 = await g4yState(pg);
+    const by = typeof pan === "function" ? await pan(pg) : pan;
+    await pg.evaluate((d) => {
+      const sc = document.querySelector(".outline-scroll");
+      sc.dispatchEvent(new Event("touchstart", { bubbles: true }));
+      sc.scrollTop += d;
+    }, by);
+    await pg.waitForTimeout(900);
+    await frames2(pg);
+    const s1 = await g4yState(pg);
+    const tgt = await aim(pg);
+    const under0 = await g4yUnder(pg, tgt.x, tgt.y);
+    await g4yLift(pg, tgt.x, tgt.y);
+    const mid = await g4yState(pg);
+    const under1 = await g4yUnder(pg, tgt.x, tgt.y);
+    await pg.mouse.click(tgt.x, tgt.y);
+    await pg.waitForTimeout(500);
+    const after = await g4yState(pg);
+    await pg.close();
+    return { s0, s1, by, tgt, under0, under1, mid, after };
+  };
+  /** A row whose text sits near client y `y`. */
+  const g4yRowNear = (y) => (pg) =>
+    pg.evaluate((y) => {
+      const all = [...document.querySelectorAll(".node-row[data-node-id] .node-text-wrap")];
+      const r = all.find((e) => { const b = e.getBoundingClientRect(); return b.top <= y && b.bottom >= y; }) ?? all.find((e) => e.getBoundingClientRect().top > y - 60);
+      const b = r.getBoundingClientRect();
+      return { id: r.closest(".node-row").dataset.nodeId, x: b.left + Math.min(20, b.width / 2), y: b.top + b.height / 2 };
+    }, y);
+  const g4y = {
+    far: await g4yRun({ edit: "y5", pan: 3000, aim: g4yRowNear(600) }),
+    near: await g4yRun({ edit: "y5", pan: 900, aim: g4yRowNear(600) }),
+    // The tall prompt edited with its caret at its end (80 lines down), the outline put back so its
+    // panel's top edge is in view and the caret line below the box; then a tap on its own +.
+    add: await g4yRun({
+      edit: "ytall",
+      // The panel's top edge to y 300: the caret line, 80 lines down, is then below the box.
+      pan: (pg) => pg.evaluate(() => document.querySelector('.node-row[data-node-id="ytall"]').getBoundingClientRect().top - 300),
+      aim: (pg) =>
+        pg.evaluate(() => {
+          const b = document.querySelector('.node-row[data-node-id="ytall"] .row-action-add').getBoundingClientRect();
+          return { id: "ytall", x: b.left + b.width / 2, y: b.top + b.height / 2 };
+        }),
+    }),
+  };
+  log.g4y = g4y;
+  const g4yKept = (r) => r.s1.active === r.s0.active && r.mid.scrollTop === r.s1.scrollTop && r.mid.follows === r.s1.follows;
+  checks.push(["22b G4-2 (review): a finger's tap on a row after panning 3000 px away from the edited one — between its lift and its click (19 ms and a frame, the device's order) the outline does not move and no follow runs, the point is still over the row aimed at, and the click focuses THAT row", g4y.far.s0.active === "y5" && g4yKept(g4y.far) && g4y.far.under1.row === g4y.far.tgt.id && g4y.far.after.focusId === g4y.far.tgt.id]);
+  checks.push(["22b G4-2 (review): …the same after a 900 px pan", g4y.near.s0.active === "y5" && g4yKept(g4y.near) && g4y.near.under1.row === g4y.near.tgt.id && g4y.near.after.focusId === g4y.near.tgt.id]);
+  checks.push(["22b G4-2 (review): …and a tap on a tall prompt's own + (its caret line below the box, its panel's top in view): nothing moves before the click, the point is still over Add node, and the click adds the row", g4y.add.s0.active === "ytall" && g4yKept(g4y.add) && g4y.add.under0.label === "Add node" && g4y.add.under1.label === "Add node" && g4y.add.mid.adds.length === 0 && JSON.stringify(g4y.add.after.adds) === '["ytall"]']);
 
   // ---- 22c · the toolbar above the soft keyboard (C4) -------------------------------------------
   // `.kb-bar` (KeyboardBar.tsx): shown above a docked SOFT keyboard of this app's while a field is
@@ -13278,6 +13972,133 @@ const kbd = await (async () => {
   const del = (calls) => calls.filter((c) => c.cmd === "delete_node");
   checks.push(["22c K6: Dismiss on a non-empty row — nothing focused (activeElement body), the bar gone, no delete_node", k6.plain.focus.tag === "body" && k6.plain.focus.focusId === null && !k6.plain.bar && del(k6.plain.calls).length === 0]);
   checks.push(["22c K6: Dismiss on an EMPTY new row with a row above — the defocus prune's delete_node for it (the desktop's click-away sends the same), and nothing focused (Escape would focus the row above)", k6.emptyFocused.row === "p12-empty" && same(del(k6.empty.calls).map((c) => c.args), [{ node: "p12-empty" }]) && same(del(k6.desktop).map((c) => c.args), [{ node: "p12-empty" }]) && k6.empty.focus.focusId === null && k6.empty.focus.tag === "body"]);
+
+  // ---- 22c · G4-1 (gate 4): the soft keyboard's OWN hide key ends the edit, as Dismiss does ----
+  // On the iPad the keyboard's hide key puts it down with the row's editor still focused (no page
+  // event before it); the folio attached mid-edit gives the page the same pair of hides. Only the
+  // payload's `hardware` (GameController's reading) tells them apart: with none connected the page
+  // ends the edit after `HIDE_END_GRACE_MS` through Dismiss's own blur (so the defocus prune removes
+  // an abandoned EMPTY row — the same delete_node K6 pins), and with one it never does, nor when the
+  // folio's connect arrives after UIKit's hide, inside the grace — nor at iPadOS's own hides, which
+  // come straight after a frame change (the payload's native `since`: a Stage Manager window dragged
+  // with the keyboard up, 14 ms; the hide key's comes alone, 2322 ms after Ryan's last keyboard
+  // event at t 1402727). Each staging: an empty new row under p12-20 (made as K6 makes it), focused,
+  // a 400 px soft keyboard up; the hides as the iPad sends them (a pair). `pf:kb-hide-end` events
+  // are collected (the recorder's `kb-end`).
+  const G41_GRACE = 600;
+  const g41Stage = async ({ mobile = true, empty = true } = {}) => {
+    const pg = mobile ? await p12Page() : await kbPage();
+    await pg.evaluate(() => {
+      window.__G41 = [];
+      window.addEventListener("pf:kb-hide-end", (e) => window.__G41.push(e.detail));
+    });
+    await rowAt(pg, "p12-20", 300);
+    const id = empty ? "p12-empty" : "p12-20";
+    if (empty) {
+      await pg.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...P12_NODES.find((x) => x.id === "p12-20"), id: "p12-empty", text: "", position: 20 * 1024 + 512 });
+      await settle(pg, 200);
+    }
+    await pg.evaluate(async (id) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusNode(id, "main", { type: "end" }), id);
+    await settle(pg, 120);
+    await kbShow(pg, { overlap: 400 });
+    await settle(pg, 60);
+    return { pg, id, focused: await focusOf(pg), n: await callCount(pg) };
+  };
+  const g41Ends = (pg) => pg.evaluate(() => window.__G41.map((d) => ({ ...d })));
+  const g41 = {};
+  {
+    // The hide key on an EMPTY new row: still the row's edit inside the grace; after it, nothing
+    // focused and the defocus prune's delete_node — what Dismiss sends.
+    const { pg, focused, n } = await g41Stage();
+    await kbHide(pg, { hardware: false, since: 2322.4, pair: true });
+    await pg.waitForTimeout(G41_GRACE / 3);
+    const during = await focusOf(pg);
+    await pg.waitForTimeout(G41_GRACE + 300);
+    await settle(pg, 120);
+    g41.hideKey = { focused, during, after: await focusOf(pg), calls: await callsSince(pg, n), ends: await g41Ends(pg) };
+    await pg.close();
+  }
+  {
+    // The hide key on a NON-empty row: the edit ends, nothing deleted (as Dismiss on K6's row).
+    const { pg, focused, n } = await g41Stage({ empty: false });
+    await kbHide(pg, { hardware: false, since: 2322.4, pair: true });
+    await pg.waitForTimeout(G41_GRACE + 300);
+    await settle(pg, 120);
+    g41.plain = { focused, after: await focusOf(pg), calls: await callsSince(pg, n), ends: await g41Ends(pg) };
+    await pg.close();
+  }
+  {
+    // The folio attached mid-edit: the same pair of hides with a hardware keyboard connected —
+    // the empty row keeps its edit, nothing pruned, nothing armed.
+    const { pg, focused, n } = await g41Stage();
+    await kbHide(pg, { hardware: true, since: 1623.1, pair: true });
+    await pg.waitForTimeout(G41_GRACE * 2);
+    await settle(pg, 120);
+    g41.folio = { focused, after: await focusOf(pg), calls: await callsSince(pg, n), ends: await g41Ends(pg) };
+    await pg.close();
+  }
+  {
+    // The folio whose GameController connect arrives AFTER UIKit's hide (native code re-sends the
+    // payload then): the hide reads "none", the re-sent hide 200 ms later "one" — the edit kept.
+    const { pg, focused, n } = await g41Stage();
+    await kbHide(pg, { hardware: false, since: 1623.1, pair: true });
+    await pg.waitForTimeout(200);
+    const st = kbOf(pg);
+    st.seq += 1;
+    await kbSend(pg, { ...JSON.parse(KB_LITERAL), phase: "hide", overlap: 0, height: 0, docked: false, duration: 0, hardware: true, since: 200, seq: st.seq });
+    await pg.waitForTimeout(G41_GRACE * 2);
+    await settle(pg, 120);
+    g41.late = { focused, after: await focusOf(pg), calls: await callsSince(pg, n), ends: await g41Ends(pg) };
+    await pg.close();
+  }
+  {
+    // No reading (GameController could not say, or a build before it: the literal's null) — never
+    // acted on.
+    const { pg, focused, n } = await g41Stage();
+    await kbHide(pg, { since: 2322.4, pair: true });
+    await pg.waitForTimeout(G41_GRACE * 2);
+    await settle(pg, 120);
+    g41.unknown = { focused, after: await focusOf(pg), calls: await callsSince(pg, n), ends: await g41Ends(pg) };
+    await pg.close();
+  }
+  {
+    // A Stage Manager window dragged with the keyboard up (Ryan's log, t 7847014): a frame change
+    // (the window moved: overlap 392), its hide 14 ms later with the editor kept, and the keyboard
+    // shown again 1.3 s later when the drag ends — the edit must outlive the drag.
+    const { pg, focused, n } = await g41Stage();
+    await kbShow(pg, { overlap: 392, height: 400 });
+    const st = kbOf(pg);
+    st.seq += 1;
+    await kbViewport(pg, st.base.height);
+    await kbSend(pg, { ...JSON.parse(KB_LITERAL), phase: "hide", overlap: 0, height: 0, docked: false, duration: 383.3, hardware: false, since: 14, seq: st.seq });
+    st.up = false;
+    await pg.waitForTimeout(1300);
+    const during = await focusOf(pg);
+    await kbShow(pg, { overlap: 400 });
+    await pg.waitForTimeout(G41_GRACE);
+    await settle(pg, 120);
+    g41.stage = { focused, during, after: await focusOf(pg), calls: await callsSince(pg, n), ends: await g41Ends(pg) };
+    await pg.close();
+  }
+  {
+    // The desktop: the same event, no listener — the edit kept.
+    const { pg, focused, n } = await g41Stage({ mobile: false });
+    await kbHide(pg, { hardware: false, since: 2322.4, pair: true });
+    await pg.waitForTimeout(G41_GRACE * 2);
+    await settle(pg, 120);
+    g41.desktop = { focused, after: await focusOf(pg), calls: await callsSince(pg, n), ends: await g41Ends(pg) };
+    await pg.close();
+  }
+  log.g41 = g41;
+  const g41Editing = (f) => f.editor && f.row === "p12-empty" && f.focusId === "p12-empty";
+  const g41Dels = (calls) => calls.filter((c) => c.cmd === "delete_node").map((c) => c.args);
+  checks.push(["22c G4-1: the keyboard's own hide key (a pair of hides, NO hardware keyboard) on an EMPTY new row — still its edit inside the grace; after it nothing focused and the defocus prune's delete_node for it, as Dismiss (K6) sends", g41Editing(g41.hideKey.focused) && g41Editing(g41.hideKey.during) && g41.hideKey.after.focusId === null && g41.hideKey.after.tag === "body" && same(g41Dels(g41.hideKey.calls), [{ node: "p12-empty" }]) && g41.hideKey.ends.length === 1 && g41.hideKey.ends[0].verdict === "ended" && g41.hideKey.ends[0].waited >= G41_GRACE - 5]);
+  checks.push(["22c G4-1: the hide key on a non-empty row — nothing focused, no delete_node (as Dismiss on K6's row)", g41.plain.focused.row === "p12-20" && g41.plain.after.focusId === null && g41.plain.after.tag === "body" && g41Dels(g41.plain.calls).length === 0]);
+  checks.push(["22c G4-1: the folio attached mid-edit (the same pair of hides, a hardware keyboard connected) — the empty row keeps its edit, nothing pruned, nothing armed", g41Editing(g41.folio.focused) && g41Editing(g41.folio.after) && g41Dels(g41.folio.calls).length === 0 && g41.folio.ends.length === 0]);
+  checks.push(["22c G4-1: the folio's GameController connect arriving 200 ms after UIKit's hide (the re-sent hide says a hardware keyboard) — the edit kept, the armed hide ended 'hardware'", g41Editing(g41.late.focused) && g41Editing(g41.late.after) && g41Dels(g41.late.calls).length === 0 && g41.late.ends.length === 1 && g41.late.ends[0].verdict === "hardware"]);
+  checks.push(["22c G4-1: a hide with NO hardware reading (null: GameController could not say) never ends the edit", g41Editing(g41.unknown.focused) && g41Editing(g41.unknown.after) && g41Dels(g41.unknown.calls).length === 0 && g41.unknown.ends.length === 0]);
+  checks.push(["22c G4-1: a Stage Manager window dragged with the keyboard up (a frame change, its hide 14 ms after — not alone — and the keyboard back 1.3 s later) — the empty row keeps its edit through the drag, nothing armed, nothing pruned", g41Editing(g41.stage.focused) && g41Editing(g41.stage.during) && g41Editing(g41.stage.after) && g41Dels(g41.stage.calls).length === 0 && g41.stage.ends.length === 0]);
+  checks.push(["22c G4-1 (desktop): the same event on the desktop page ends nothing — the edit kept", g41Editing(g41.desktop.focused) && g41Editing(g41.desktop.after) && g41Dels(g41.desktop.calls).length === 0 && g41.desktop.ends.length === 0]);
 
   // K7: a row's note → `note` mode: Undo, Redo, Dismiss only.
   const pk7 = await p12Page();

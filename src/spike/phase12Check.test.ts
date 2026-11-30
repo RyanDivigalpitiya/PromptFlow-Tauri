@@ -18,7 +18,7 @@ import { describe, expect, it } from "vitest";
 const SCRIPT = join(__dirname, "..", "..", "scripts", "sim-phase12-check.sh");
 const GATING_FILE = join(__dirname, "..", "..", "docs", "mobile", "phase12-gating.json");
 /** The groups, in run order — the script's ALL_GROUPS. */
-const ALL = ["launch", "soft-probe", "avoid-frame", "avoid-caret", "toolbar", "undo", "select", "textsel", "return", "probes", "hard"];
+const ALL = ["launch", "soft-probe", "avoid-frame", "avoid-caret", "toolbar", "undo", "select", "textsel", "hidekey", "return", "probes", "hard"];
 /** A self-test's gating list: every group that may gate (all but the soft probe). */
 const GATING = ALL.filter((g) => g !== "soft-probe");
 /** Nothing inherited but what bash needs: no PF_SIM_*, no SIMCTL_CHILD_*, no ALLOW_REMOTE_SYNC. */

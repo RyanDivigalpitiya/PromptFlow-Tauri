@@ -4,7 +4,7 @@ import { dispatchKey, TOOLBAR_KEYS, type ToolbarKey } from "../lib/nativeInput";
 import { caps } from "../lib/platform";
 import { tapRegionWith } from "../lib/touchPress";
 import { dbg } from "../state/controller";
-import { useKeyboard, type KeyboardState } from "../state/keyboard";
+import { dismissField, useKeyboard, type KeyboardState } from "../state/keyboard";
 import { keyboardClick, openKindMenu, useMenuOpenFrom } from "../state/menus";
 import { mirror, nodeVersion, subscribeNode, subscribeUndo, undoVersionNow } from "../state/mirror";
 import { useWindowState } from "../state/windowState";
@@ -256,8 +256,9 @@ function Strip({
           data={{ "data-kb-action": "dismiss" }}
           onPress={() => {
             // D12.5: a blur, never Escape — the row's onBlur clears focus and the controller's
-            // defocus prune removes an abandoned empty row, exactly as a click-away does on the Mac.
-            (document.activeElement as HTMLElement | null)?.blur();
+            // defocus prune removes an abandoned empty row, exactly as a click-away does on the Mac
+            // (the keyboard's own hide key ends an edit through the same call: gate 4's G4-1).
+            dismissField();
           }}
         >
           <HideKeyboardGlyph />

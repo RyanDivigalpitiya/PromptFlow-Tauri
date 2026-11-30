@@ -40,6 +40,13 @@
 //!   (`SceneObserver`, KVO) for a move — from the last notification, kept in a release build too:
 //!   idempotent, with no animation of its own, emitting only on a change, and never on a screen
 //!   that changed since (a rotation is UIKit's own notification's).
+//! - Every payload carries whether a HARDWARE keyboard is connected, as GameController has it
+//!   (`ios_hw_keyboard`, gate 4's G4-1): the page ends an edit at the soft keyboard's own hide key
+//!   only when none is, so the folio attached mid-edit — the same hide, as the page sees it — never
+//!   ends one. GameController's connect and disconnect judge the keyboard again (`rejudge("hwkb")`),
+//!   which re-sends the payload when that reading changed. And every payload carries `since`, the
+//!   milliseconds since the previous one, measured here: the hide key's hide comes alone, iPadOS's
+//!   own hides (a Stage Manager window dragged, the folio attached) right after a frame change.
 //! - Nothing here touches the input assistant item, `inputAccessoryView`, the undo manager or the
 //!   main menu (Phase 3's), and nothing reads or writes the page.
 //!
@@ -82,9 +89,12 @@ thread_local! {
     /// is already up. (In a debug build a harness's synthetic notification is one too: it is what
     /// the frame and the page then stand on.)
     static LAST: Cell<Option<Last>> = const { Cell::new(None) };
-    /// What the page was last sent (`judge`'s answers in the last payload): a re-judgment emits
-    /// only when they change (`keyboard_model::differs`).
-    static SENT: Cell<Judged> = const { Cell::new(keyboard_model::NOTHING) };
+    /// What the page was last sent (`judge`'s answers in the last payload, and its hardware keyboard
+    /// reading): a re-judgment emits only when one of them changed (`keyboard_model::must_tell`).
+    static SENT: Cell<(Judged, Option<bool>)> = const { Cell::new((keyboard_model::NOTHING, None)) };
+    /// When the last payload was sent, on the process's monotonic clock (`EPOCH`): the next
+    /// payload's `since` (gate 4's G4-1).
+    static SENT_AT: Cell<Option<std::time::Duration>> = const { Cell::new(None) };
     /// The last REAL notification's object and userInfo (debug): what `kb-nudge` grows and puts back.
     #[cfg(debug_assertions)]
     static LAST_REAL: RefCell<Option<(Option<Retained<AnyObject>>, Retained<NSDictionary>)>> = const { RefCell::new(None) };
@@ -103,6 +113,8 @@ thread_local! {
 static EMIT: EmitSlot<KeyboardPayload> = EmitSlot::new();
 /// The payload's `seq`: process-wide, so the page can drop one that is not newer.
 static SEQ: AtomicU64 = AtomicU64::new(0);
+/// The monotonic clock's origin for `SENT_AT` (the first payload's instant).
+static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// Register the two keyboard observers on UIKit's default center — queue `None`, so each block
 /// runs synchronously on the posting (main) thread — for the life of the process. Called from
@@ -155,6 +167,8 @@ pub(super) fn attach<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
         if let (Some(web), Some(mtm)) = (&view, MainThreadMarker::new()) {
             observe_scene(web, mtm);
         }
+        // Gate 4's G4-1: GameController's keyboard watch, started once, before any keyboard.
+        super::ios_hw_keyboard::start();
         WEB.with(|w| *w.borrow_mut() = view);
     });
 }
@@ -379,15 +393,26 @@ fn judge_and_apply(web: &UIView, mut last: Last, why: Option<&'static str>, mtm:
             set_frame.call(());
         }
     }
-    // 8. The page's event: every notification's; a re-judgment's only when an answer changed.
-    let emitted = why.is_none() || keyboard_model::differs(SENT.with(|c| c.get()), j);
+    // 8. The page's event: every notification's; a re-judgment's only when an answer changed, or
+    //    the hardware keyboard reading did (G4-1: GameController's connect or disconnect).
+    let hardware = super::ios_hw_keyboard::connected();
+    let emitted = why.is_none() || keyboard_model::must_tell(SENT.with(|c| c.get()), (j, hardware));
     if emitted {
-        SENT.with(|c| c.set(j));
+        SENT.with(|c| c.set((j, hardware)));
         let prev = LAST_HEIGHT.with(|c| c.replace(j.height));
         let phase = keyboard_model::phase(prev, j.height);
         let seq = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
         let duration = if why.is_none() { last.duration_ms } else { 0.0 };
-        let payload = KeyboardPayload { phase, overlap: j.overlap, height: j.height, duration, curve: last.curve, docked: j.docked, local: last.local, seq };
+        // G4-1: the gap since the previous payload, measured here (the hide key's hide comes alone).
+        let now = EPOCH.get_or_init(std::time::Instant::now).elapsed();
+        let since = keyboard_model::since_ms(SENT_AT.with(|c| c.replace(Some(now))), now);
+        // UIKit's own hardware-keyboard mode beside GameController's reading, in a DEBUG build only
+        // (private; a release build never asks it and never sends it).
+        #[cfg(debug_assertions)]
+        let uikit_hw = hardware_keyboard_mode();
+        #[cfg(not(debug_assertions))]
+        let uikit_hw = None;
+        let payload = KeyboardPayload { phase, overlap: j.overlap, height: j.height, duration, curve: last.curve, docked: j.docked, local: last.local, hardware, since, seq, uikit_hw };
         EMIT.emit(payload);
         #[cfg(debug_assertions)]
         trace(web, &payload, j.soft, hiding, kb, container_s, screen_r);
@@ -426,7 +451,8 @@ fn trace_rejudge(web: &UIView, why: &str, [framed, emitted, held]: [bool; 3], ov
 
 /// The debug build's ONE line per notification (design-p12 §4.1 step 7): `webMaxY` and `kbTop` in
 /// the container's coordinates, `safeTop` the web view's safe-area top, `root` whether its root
-/// scroll view scrolls, `hw` UIKit's own hardware-keyboard mode, `notif` which notification it was
+/// scroll view scrolls, `hw` UIKit's own hardware-keyboard mode, `gc` the payload's hardware keyboard
+/// reading (GameController's, gate 4's G4-1: `1`, `0`, `?` for none), `notif` which notification it was
 /// (`frame`, a WillChangeFrame, or `hide`, a WillHide — a WillHide that leaves a docked bar is a
 /// `change`, review R5, so the phase alone does not say), the raw end frame and the screen.
 #[cfg(debug_assertions)]
@@ -450,7 +476,7 @@ fn trace(web: &UIView, p: &KeyboardPayload, soft: bool, hiding: bool, kb: Rect, 
         None => "?",
     };
     super::ios_input::trace(&format!(
-        "[pf-kb] {} h={} overlap={} docked={} soft={} local={} dur={} curve={} web={} webMaxY={} kbTop={} safeTop={} root={} hw={} notif={} raw={},{},{},{} screen={},{} seq={}",
+        "[pf-kb] {} h={} overlap={} docked={} soft={} local={} dur={} curve={} web={} webMaxY={} kbTop={} safeTop={} root={} hw={} gc={} notif={} raw={},{},{},{} screen={},{} seq={}",
         p.phase,
         p.height,
         p.overlap,
@@ -465,6 +491,7 @@ fn trace(web: &UIView, p: &KeyboardPayload, soft: bool, hiding: bool, kb: Rect, 
         safe_top,
         root,
         hw,
+        super::ios_hw_keyboard::flag(p.hardware),
         if hiding { "hide" } else { "frame" },
         kb.x,
         kb.y,

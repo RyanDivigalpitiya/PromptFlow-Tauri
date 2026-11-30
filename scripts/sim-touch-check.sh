@@ -689,7 +689,13 @@ g_two_finger() {
 
 # first-tap — the content-change observer must not take a finger's FIRST tap for a hover: one tap
 # on an unfocused row's text focuses it (one compat mousedown), and one tap on its ⋯ (now shown,
-# the focused row's reveal) opens the menu.
+# the focused row's reveal) opens the menu. Gate 4's G4-3 (on the iPad every such tap on + or zoom
+# did nothing): the focused row's chevron, +, zoom and ⋯ sit a finger pitch (44 pt) apart, centre
+# to centre; ONE tap on its + while it is edited adds a row whose editor then holds the caret; ONE
+# tap on that new (empty) row's zoom leaves the edit and prunes it, as the Mac's does, and ONE tap
+# on the first row's zoom, edited again, drills into it. This group's keys (the menu's Escape) put the simulator
+# in hardware-keyboard mode, so its + steps say nothing about the SOFT keyboard: the Phase 12
+# check's `hidekey` group taps the edited row's + with the soft keyboard up (the review of G4-3 (a)).
 g_first_tap() {
   home fresh; settle
   local row id n; row=$(python3 "$H" pick-run "$BASE/dom.json" 2 checkbox 1 | jq -c .row) || inconclusive "no note row on screen"
@@ -711,6 +717,51 @@ g_first_tap() {
   shot 02-row-menu-first-tap
   expect "ONE tap on the focused row's ⋯ opens its menu" "[ \"\$(dj .shell.menu.open)\" = true ]"
   sk escape >/dev/null
+  dump
+  # The menu's Escape may hand focus back to its trigger: one more tap on the row's text puts the
+  # caret back in it (the first-tap gate above has already passed).
+  if [ "$(dj .shell.editorNode)" != "$id" ]; then
+    local tx ty; read -r tx ty < <(C "$(printf '%s' "$row" | jq -c .text)")
+    sk "tap:$(R "$tx" "$ty")" sleep:700 >/dev/null
+    dump
+  fi
+  [ "$(dj .shell.editorNode)" = "$id" ] || inconclusive "the row's editor is not back after its menu (focus $(dj .touch.focusId), editor $(dj .shell.editorNode))"
+  local rc; rc=$(jq -c --arg id "$id" '[.touch.rowControls[] | select(.id == $id)][0]' "$BASE/dom.json")
+  [ "$rc" != null ] && [ "$(printf '%s' "$rc" | jq -r '.add != null and .zoom != null and .menu != null')" = true ] || inconclusive "the focused row's actions are not on screen ($rc)"
+  note "first-tap: the focused row's controls $(printf '%s' "$rc" | jq -c '{chevron, add, zoom, menu}')"
+  # Rects are whole px (the dump rounds), so a centre is good to 1 pt.
+  expect "the focused row's chevron, +, zoom and ⋯ sit at least 44 pt apart, centre to centre (gate 4's G4-3)" "printf '%s' '$rc' | jq -e '[(.chevron, .add, .zoom, .menu) | select(. != null) | .x + .w / 2] as \$c | (\$c | length) >= 3 and all(range(1; \$c | length); \$c[.] - \$c[. - 1] >= 43)'"
+  local c0; c0=$(node_count)
+  read -r x y < <(C "$(printf '%s' "$rc" | jq -c .add)")
+  sk "tap:$(R "$x" "$y")" sleep:900 >/dev/null
+  dump
+  local nid; nid=$(dj .touch.focusId)
+  note "first-tap: the + tap: $c0 → $(node_count) nodes, focus $nid, editor $(dj .shell.editorNode)"
+  expect "ONE tap on the focused row's + while it is edited adds a row (gate 4's G4-3)" "[ \"\$(node_count)\" = '$((c0 + 1))' ]"
+  expect "…and the new row's editor holds the caret (focused, its editor the active element)" "[ '$nid' != '$id' ] && [ '$nid' != null ] && [ \"\$(dj .shell.editorNode)\" = '$nid' ] && [ \"\$(sq \"select count(*) from nodes where id = '$nid'\")\" = 1 ]"
+  shot 02b-add-first-tap
+  rc=$(jq -c --arg id "$nid" '[.touch.rowControls[] | select(.id == $id)][0]' "$BASE/dom.json")
+  [ "$rc" != null ] && [ "$(printf '%s' "$rc" | jq -r '.zoom != null')" = true ] || inconclusive "the new row's zoom is not on screen"
+  # The new row is EMPTY: its zoom does as the Mac's does (whose mousedown blur prunes the row
+  # before the click) — the edit left, the row pruned, nothing drilled (`zoomFromRow`, the review
+  # of G4-3 (a): drilled, the empty row was the drill root and was never pruned).
+  read -r x y < <(C "$(printf '%s' "$rc" | jq -c .zoom)")
+  sk "tap:$(R "$x" "$y")" sleep:900 >/dev/null
+  dump
+  note "first-tap: the empty new row's zoom: drill $(dj .touch.drill), focus $(dj .touch.focusId), the row in the store $(sq "select count(*) from nodes where id = '$nid'")"
+  expect "ONE tap on the EMPTY new row's zoom while it is edited leaves the edit and prunes the row, drilling nothing — as the Mac's zoom does" "[ \"\$(dj .touch.drill)\" = null ] && [ \"\$(dj .touch.focusId)\" = null ] && [ \"\$(sq \"select count(*) from nodes where id = '$nid'\")\" = 0 ]"
+  # …and the row with text, edited again: ONE tap on its zoom drills into it.
+  local tx ty; read -r tx ty < <(C "$(printf '%s' "$row" | jq -c .text)")
+  sk "tap:$(R "$tx" "$ty")" sleep:700 >/dev/null
+  dump
+  [ "$(dj .shell.editorNode)" = "$id" ] || inconclusive "the row's editor is not back after a tap on its text (focus $(dj .touch.focusId), editor $(dj .shell.editorNode))"
+  rc=$(jq -c --arg id "$id" '[.touch.rowControls[] | select(.id == $id)][0]' "$BASE/dom.json")
+  [ "$rc" != null ] && [ "$(printf '%s' "$rc" | jq -r '.zoom != null')" = true ] || inconclusive "the edited row's zoom is not on screen"
+  read -r x y < <(C "$(printf '%s' "$rc" | jq -c .zoom)")
+  sk "tap:$(R "$x" "$y")" sleep:900 >/dev/null
+  dump
+  expect "ONE tap on the edited row's zoom drills into it (gate 4's G4-3)" "[ \"\$(dj .touch.drill)\" = '$id' ]"
+  home
 }
 
 # row-menu — a 700 ms hold on an unfocused row's text opens the row's menu at the press point,
@@ -924,17 +975,54 @@ g_cells() {
   dump
   expect "a tap 9 pt right of the focused row's ⋯ (inside its cell) opens the menu" "[ \"\$(dj .shell.menu.open)\" = true ]"
   sk escape f11 >/dev/null
+  # Gate 4's G4-3: a finger 14 pt off a control's centre, toward its neighbour, is still that
+  # control — the slots are a pitch (44 pt) wide. + (toward zoom) adds a row; then, on the F12 row
+  # again (the new row is empty, and an empty row's zoom leaves the edit as the Mac's does), zoom
+  # (toward ⋯) drills; then ⋯ (toward zoom) opens the menu.
+  home; settle
+  sk f12 >/dev/null
+  dump_until 5 "F12 focuses a row" '.touch.focusId != null'
+  fid=$(dj .touch.focusId)
+  local rc c0; rc=$(jq -c --arg id "$fid" '[.touch.rowControls[] | select(.id == $id)][0]' "$BASE/dom.json")
+  [ "$rc" != null ] || inconclusive "the focused row's controls are not on screen"
+  c0=$(node_count)
+  read -r x y < <(C "$(printf '%s' "$rc" | jq -c .add)" 14 0)
+  sk "tap:$(R "$x" "$y")" sleep:900 >/dev/null
+  dump
+  expect "a tap 14 pt right of the focused row's + centre (toward zoom) adds a row, no zoom" "[ \"\$(node_count)\" = '$((c0 + 1))' ] && [ \"\$(dj .touch.drill)\" = null ]"
+  home; settle
+  sk f12 >/dev/null
+  dump_until 5 "F12 focuses a row" '.touch.focusId != null'
+  fid=$(dj .touch.focusId)
+  rc=$(jq -c --arg id "$fid" '[.touch.rowControls[] | select(.id == $id)][0]' "$BASE/dom.json")
+  [ "$rc" != null ] && [ "$fid" != null ] || inconclusive "the F12 row is not focused on screen"
+  read -r x y < <(C "$(printf '%s' "$rc" | jq -c .zoom)" 14 0)
+  sk "tap:$(R "$x" "$y")" sleep:900 >/dev/null
+  dump
+  expect "a tap 14 pt right of the focused row's zoom centre (toward ⋯) drills into it, no menu" "[ \"\$(dj .touch.drill)\" = '$fid' ] && [ \"\$(dj .shell.menu.open)\" != true ]"
+  home; settle
+  sk f12 >/dev/null
+  dump_until 5 "F12 focuses a row" '.touch.focusId != null'
+  fid=$(dj .touch.focusId)
+  rc=$(jq -c --arg id "$fid" '[.touch.rowControls[] | select(.id == $id)][0]' "$BASE/dom.json")
+  read -r x y < <(C "$(printf '%s' "$rc" | jq -c .menu)" -14 0)
+  sk "tap:$(R "$x" "$y")" sleep:800 >/dev/null
+  dump
+  expect "a tap 14 pt left of the focused row's ⋯ centre (toward zoom) opens the menu, no zoom" "[ \"\$(dj .shell.menu.open)\" = true ] && [ \"\$(dj .touch.drill)\" = null ]"
+  sk escape f11 >/dev/null
   # Near misses that must NOT move.
   home; settle
   local par; par=$(jq -c '[.touch.rowControls[] | select(.chevron != null and .focused == false)][0]' "$BASE/dom.json")
   [ "$par" != null ] || inconclusive "no unfocused parent with a chevron on screen"
   local pid; pid=$(printf '%s' "$par" | jq -r .id)
   read -r x y < <(C "$(printf '%s' "$par" | jq -c .chevron)")
-  local cw; cw=$(printf '%s' "$par" | jq -r '.chevron.w / 2')
+  # Since gate 4's G4-3 the room after a chevron (up to its + slot) is the chevron's cell: 4 pt
+  # into the inert + slot past it focuses the row.
+  local ax; ax=$(printf '%s' "$par" | jq -r '.add.x')
   c0=$(node_count)
-  sk "tap:$(R "$(echo "$x + $cw + 4" | bc)" "$y")" sleep:800 >/dev/null
+  sk "tap:$(R "$(echo "$ax + 4" | bc)" "$y")" sleep:800 >/dev/null
   dump
-  expect "4 pt right of an unfocused parent's chevron: that row focused, not collapsed, no node added" "[ \"\$(dj .touch.focusId)\" = '$pid' ] && [ \"\$(jq --arg id '$pid' '.touch.collapsed | index(\$id)' '$BASE/dom.json')\" = null ] && [ \"\$(node_count)\" = '$c0' ]"
+  expect "4 pt into an unfocused parent's inert + slot (past its chevron and the room after it): that row focused, not collapsed, no node added" "[ \"\$(dj .touch.focusId)\" = '$pid' ] && [ \"\$(jq --arg id '$pid' '.touch.collapsed | index(\$id)' '$BASE/dom.json')\" = null ] && [ \"\$(node_count)\" = '$c0' ]"
   home; settle
   # Row N+1's text, 4 pt below the band boundary and 5 pt right of row N's chevron.
   local pair; pair=$(jq -c '[.touch.rowControls as $rc | range(0; ($rc | length) - 1) as $i | select($rc[$i].chevron != null and $rc[$i].focused == false) | {n: $rc[$i], m: $rc[$i + 1]}][0]' "$BASE/dom.json")

@@ -19,10 +19,11 @@ import { spikeLog, stamp } from "./log";
 import { MATRIX, type MatrixRow } from "./matrix";
 import { bridgedVia, isNativePinchPayload } from "../lib/nativeInput";
 import { onKeyboard, onNativePinch } from "../lib/api";
-import { isKeyboardPayload, isSoft, type KeyboardPayload } from "../lib/keyboardModel";
+import { HIDE_END_EVENT, isKeyboardPayload, isSoft, type KeyboardPayload } from "../lib/keyboardModel";
 import { caps, platform } from "../lib/platform";
 import { onTouchTrace } from "../lib/touchPress";
 import { selectionOffsets } from "../lib/caret";
+import { FOLLOW_EVENT } from "../lib/caretFollow";
 
 /** Modifier+code signature: the identity a key has whatever layout or Option rewrite
  * does to `e.key` (⌥⇧F types "Ï" on a Mac). */
@@ -622,7 +623,7 @@ export function installRecorder() {
   );
 }
 
-// ---- Phase 12 (the soft keyboard): `kb`, `kb-pre`, `kb-settle`, `sel` and `strip` ----------
+// ---- Phase 12 (the soft keyboard): `kb`, `kb-pre`, `kb-settle`, `sel`, `strip` and `follow` ----
 //
 // Rects, numbers, ids and flags — never a field's text. Read by `scripts/sim-phase12-check.sh` and
 // by gate 4's read-back.
@@ -633,7 +634,11 @@ export type KeyboardPayloadLike = KeyboardPayload;
 /** The last keyboard payload the page received (the harness's `stage-nudge` reads its height). */
 export let lastKeyboard: KeyboardPayloadLike | null = null;
 
-/** A `kb` record: the payload, and whether it is a SOFT keyboard (docked and at least 120 tall). */
+/** A `kb` record: the payload, and whether it is a SOFT keyboard (docked and at least 120 tall);
+ * `hw` the hardware keyboard reading it carried (gate 4's G4-1: GameController's, null when there
+ * was none), `since` its native gap to the previous payload, and in a debug build's payload
+ * `uikitHw`, UIKit's own mode beside it — so a device re-check reads, at the folio's hide and the
+ * hide key's, what the page acted on. */
 export function kbRecord(p: KeyboardPayloadLike): Record<string, unknown> {
   return {
     phase: p.phase,
@@ -644,7 +649,20 @@ export function kbRecord(p: KeyboardPayloadLike): Record<string, unknown> {
     soft: isSoft(p),
     duration: p.duration,
     seq: p.seq,
+    hw: p.hardware ?? null,
+    since: p.since ?? null,
+    ...(p.uikitHw === undefined ? {} : { uikitHw: p.uikitHw }),
   };
+}
+
+/** A `kb-end` record (gate 4's G4-1): how a hide the page armed to end the edit ended — the
+ * `HIDE_END_EVENT`'s detail, its four keys only (`seq` of the arming hide, `verdict`, `waited` ms,
+ * `hasFocus`); null for a detail of any other shape. */
+export function kbEndRecord(d: unknown): { seq: number; verdict: string; waited: number; hasFocus: boolean } | null {
+  if (typeof d !== "object" || d === null) return null;
+  const r = d as Record<string, unknown>;
+  if (typeof r.seq !== "number" || typeof r.verdict !== "string" || typeof r.waited !== "number" || typeof r.hasFocus !== "boolean") return null;
+  return { seq: r.seq, verdict: r.verdict, waited: r.waited, hasFocus: r.hasFocus };
 }
 
 const rnd = (n: number) => Math.round(n * 10) / 10;
@@ -779,9 +797,10 @@ export function safeRecord(native: Record<string, unknown>, from: "cmd" | "settl
   return out;
 }
 
-/** The keys of a `kb-settle` record, in order (vitest pins them). */
+/** The keys of a `kb-settle` record, in order (vitest pins them). `scrollTop` is the outline
+ * scroller's (gate 4's G4-2: the device re-check reads what moved it between `kb-pre` and here). */
 export const KB_SETTLE_KEYS = [
-  "ih", "iw", "vvh", "vvTop", "docScrollY", "scroller", "caret", "bar", "selBar", "active", "focusId", "pane", "activeRect", "cover",
+  "ih", "iw", "vvh", "vvTop", "docScrollY", "scroller", "caret", "bar", "selBar", "active", "focusId", "pane", "activeRect", "cover", "scrollTop",
 ] as const;
 
 /** A `kb-settle` record (also what the harness's `dump` writes): the page's geometry once the
@@ -794,6 +813,7 @@ export function kbSettleFacts(): Record<(typeof KB_SETTLE_KEYS)[number], unknown
   const active = document.activeElement;
   const ws = windowFacts();
   const cover = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--pf-kb-cover"));
+  const outline = document.querySelector<HTMLElement>(".outline-scroll");
   return {
     ih: window.innerHeight,
     iw: window.innerWidth,
@@ -811,11 +831,30 @@ export function kbSettleFacts(): Record<(typeof KB_SETTLE_KEYS)[number], unknown
     pane: { dock: ws.dock, open: !!shell?.classList.contains("open"), forced: shell ? shell.getAttribute("data-forced") === "true" : null },
     activeRect: active instanceof HTMLElement && active !== document.body ? (() => { const r = active.getBoundingClientRect(); return { top: rnd(r.top), bottom: rnd(r.bottom) }; })() : null,
     cover: Number.isFinite(cover) ? cover : 0,
+    scrollTop: outline ? rnd(outline.scrollTop) : null,
   };
 }
 
+/** A `follow` record (gate 4's G4-2): one scroll of the caret follow — what scheduled it (`why`:
+ * keyboard, resize, selection, focus, tap, watch or teardown), the scroll `d` (px, positive down),
+ * the caret line and the box it judged (client px) and the scroller's offset before it; null for a
+ * detail of any other shape. Numbers only — never the field's text. */
+export function followRecord(d: unknown): { why: string; d: number; caret: { top: number; bottom: number }; box: { top: number; bottom: number }; scrollTop: number } | null {
+  if (typeof d !== "object" || d === null) return null;
+  const r = d as Record<string, unknown>;
+  const span = (v: unknown) => {
+    const o = v as { top?: unknown; bottom?: unknown } | null;
+    return o && typeof o.top === "number" && typeof o.bottom === "number" ? { top: rnd(o.top), bottom: rnd(o.bottom) } : null;
+  };
+  const caret = span(r.caret);
+  const box = span(r.box);
+  if (typeof r.why !== "string" || typeof r.d !== "number" || typeof r.scrollTop !== "number" || !caret || !box) return null;
+  return { why: r.why, d: rnd(r.d), caret, box, scrollTop: rnd(r.scrollTop) };
+}
+
 /** Phase 12's listeners: the keyboard event (mobile only — the desktop has no keyboard to
- * observe), the selection in an editable, and a bar's taps. */
+ * observe) and gate 4's `kb-end` and `follow` beside it, the selection in an editable, and a bar's
+ * taps. */
 function installKeyboardRecords() {
   let lastResize = performance.now();
   const resized = () => (lastResize = performance.now());
@@ -823,6 +862,15 @@ function installKeyboardRecords() {
   window.visualViewport?.addEventListener("resize", resized);
   cleanups.push(() => window.visualViewport?.removeEventListener("resize", resized));
   if (platform === "mobile") {
+    // The outline's own scroll too (gate 4's G4-2): a `kb-settle` is the page once nothing has moved
+    // for 150 ms — on iOS the virtualizer's held-back correction lands after the follow's scroll, and
+    // the follow's watch answers it, so a settle read before both would record a passing moment.
+    let lastScroll = 0;
+    const scrolled = (e: Event) => {
+      if (e.target instanceof Element && e.target.classList.contains("outline-scroll")) lastScroll = performance.now();
+    };
+    document.addEventListener("scroll", scrolled, { capture: true, passive: true });
+    cleanups.push(() => document.removeEventListener("scroll", scrolled, { capture: true }));
     let settle: ReturnType<typeof setTimeout> | null = null;
     const un = onKeyboard((raw) => {
       if (!isKeyboardPayload(raw)) return;
@@ -845,7 +893,7 @@ function installKeyboardRecords() {
       if (settle) clearTimeout(settle);
       const poll = () => {
         const now = performance.now();
-        if (now - Math.max(lastResize, t0) >= 150 || now - t0 >= 600) {
+        if (now - Math.max(lastResize, lastScroll, t0) >= 150 || now - t0 >= 600) {
           settle = null;
           spikeLog("kb-settle", { seq: p.seq, waited: Math.round(now - t0), ...kbSettleFacts() });
           return;
@@ -855,6 +903,20 @@ function installKeyboardRecords() {
       settle = setTimeout(poll, 25);
     });
     cleanups.push(() => void un.then((f) => f()));
+    // `kb-end`: how a hide the page armed to end the edit ended (gate 4's G4-1).
+    const onEnd = (e: Event) => {
+      const r = kbEndRecord((e as CustomEvent).detail);
+      if (r) spikeLog("kb-end", r);
+    };
+    window.addEventListener(HIDE_END_EVENT, onEnd);
+    cleanups.push(() => window.removeEventListener(HIDE_END_EVENT, onEnd));
+    // `follow`: each scroll of the caret follow (gate 4's G4-2).
+    const onFollow = (e: Event) => {
+      const r = followRecord((e as CustomEvent).detail);
+      if (r) spikeLog("follow", r);
+    };
+    window.addEventListener(FOLLOW_EVENT, onFollow);
+    cleanups.push(() => window.removeEventListener(FOLLOW_EVENT, onFollow));
   }
   // `sel`: the selection in a focused editable, at most one record per 100 ms — the last change
   // of a burst always written (a trailing record).
