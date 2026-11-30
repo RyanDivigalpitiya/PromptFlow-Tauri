@@ -94,6 +94,11 @@ describe("docs/mobile/phase13-gating.json", () => {
     const g = JSON.parse(readFileSync(GATING_FILE, "utf8")) as { gating: string[] };
     expect(g.gating).toContain("pair");
   });
+
+  it("gates EVERY group from C9 on — step 13.5, shots among them: no group of the check is record-only (design-p13 §8.4)", () => {
+    const g = JSON.parse(readFileSync(GATING_FILE, "utf8")) as { gating: string[] };
+    expect([...g.gating].sort()).toEqual([...ALL].sort());
+  });
 });
 
 describe("scripts/sim-phone-check.sh's runner (PF_P13_SELFTEST=summary:<dir>, design-p13 §8.2's ten cases)", () => {

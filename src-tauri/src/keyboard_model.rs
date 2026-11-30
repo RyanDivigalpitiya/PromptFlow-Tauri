@@ -455,8 +455,10 @@ mod tests {
     /// simulator's own device type: 1206 × 2622 px at 3×), for a keyboard of the shape the iPad
     /// measured (the screen's full width, its bottom on the screen's): docked and soft at any height
     /// from the floor up, still docked 2 pt above the bottom or 20 pt narrower in all (95 % of 402 is
-    /// 381.9), and no further. Those are the lines Phase 13's measured iPhone frames (portrait and
-    /// landscape, soft and hardware) are to be read against — its fixtures replace this case. With
+    /// 381.9), and no further. Those are the lines Phase 13's measured iPhone frame is read against:
+    /// the Air's portrait keyboard is the next case (the iPhone is portrait only, so no landscape
+    /// frame exists, and a phone with a hardware keyboard is not a target); this case stays the rule
+    /// for the phones no check simulates. With
     /// WebKit's ‹ › Done bar switched off, a phone keyboard this rule judged undocked would get no
     /// toolbar, and so no on-screen way down.
     #[test]
@@ -476,6 +478,22 @@ mod tests {
         let wide = Rect { x: 0.0, y: 0.0, w: 874.0, h: 402.0 };
         let kb = Rect { x: 0.0, y: 202.0, w: 874.0, h: 200.0 };
         assert!(is_soft(kb, wide) && is_docked(Rect { x: 40.0, w: 830.3, ..kb }, wide) && !is_docked(Rect { x: 44.0, w: 830.0, ..kb }, wide));
+    }
+
+    /// Review R8's fixture, MEASURED (Phase 13, design-p13 P13-9): the iPhone Air simulator's portrait
+    /// soft keyboard on iOS 26.5, as the phone check's `keyboard` group read it at C1, C2, C5a and C9
+    /// — `[pf-kb] show h=318 … raw=0,594,420,318 screen=420,912`, with `webMaxY = kbTop = 594`. Full
+    /// width and on the screen's bottom, so it docks well inside the 2 pt and 95 % tolerances the iPad
+    /// measured, and the web view ends at its top. The iPhone is portrait only (Phase 13, D13.29), and
+    /// a phone with a hardware keyboard is not a target, so this one frame is the phone's whole case;
+    /// the 402 pt case above stays the RULE for the phones no check simulates.
+    #[test]
+    fn the_iphone_airs_measured_portrait_keyboard_docks() {
+        let air = Rect { x: 0.0, y: 0.0, w: 420.0, h: 912.0 };
+        let kb = Rect { x: 0.0, y: 594.0, w: 420.0, h: 318.0 };
+        assert_eq!(judge(kb, air, air, false), Judged { docked: true, soft: true, height: 318.0, overlap: 318.0 });
+        assert_eq!(web_height(air.h, 0.0, 318.0, true), 594.0, "the web view ends at the keyboard's top (webMaxY = kbTop)");
+        assert_eq!(phase(0.0, 318.0), "show");
     }
 
     #[test]
