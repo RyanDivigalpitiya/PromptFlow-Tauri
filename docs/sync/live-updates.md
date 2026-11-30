@@ -62,7 +62,7 @@ Each of these is a precondition of the procedure below:
 
 The procedure's other preconditions are also still to come:
 
-- `feat/mobile-p14` merged with `feat/mobile` (which will by then carry Phase 13).
+- `feat/mobile` merged into `feat/mobile-p14` (Phase 13, the iPhone) — done at `52c4aaf` on 2026-11-30. `feat/mobile-p14` merged into `feat/mobile` and `dev` — still to come, after the review and on Ryan's go (the procedure's first precondition below).
 - Part B: the simulator groups 4c and L0–L6, on both idioms — done at C9 on 2026-11-30 (step 14.2's simulator check: `scripts/sim-sync-check.sh` green on the iPad and, with `PF_SIM_PHONE=1`, on an iPhone Air device of its own).
 - The review, its fix round and the final check.
 
@@ -70,13 +70,13 @@ The rest of §8.6 can only be confirmed on deploy day and during the week: Cloud
 
 ## The deploy procedure (§4.5)
 
-This is §4.5 word for word, for the day after step 9.3. NOTHING of it was run on 2026-11-30. Only the spec's revision tags (`[R: …]`) are left out, and step 4b is set under step 4 so that it renders as its own line. `[V …]` marks what the spec verified in the code.
+This is §4.5 word for word, for the day after step 9.3. NOTHING of it was run on 2026-11-30. Only the spec's revision tags (`[R: …]`) are left out, step 4b is set under step 4 so that it renders as its own line, and step 1 reads "every device" where the spec reads "both devices": by deploy day gate 5b may have paired the iPhone, so the hub can hold three (the spec's §4.5 is owed the same word). `[V …]` marks what the spec verified in the code.
 
 **Preconditions (Opus, before asking Ryan):** step 9.3's few days of ordinary use are done; Ryan has said go; `feat/mobile-p14` is merged into `feat/mobile` and `dev`; on the merged commit every suite is green INCLUDING the two tests that bind 127.0.0.1:9274 (`the_deploy_tooling_dry_run_passes`, `the_default_status_port_on_the_sync_port_is_refused_not_retried`) on a day Ryan allows that port; `scripts/sync-compat-check.sh` green (five cells) and its `--self-test` green; `scripts/sync-playground.sh check` green; the owed attended Mac checks of §8.6 done.
 
 **Hub first (recommended):**
 
-1. *(Ryan's Mac, attended, ~2 min)* `scripts/sync-status.sh` — expect `hub v0.2.0, protocol 1, fieldSet 5`, both devices `behind 0`, `queued 0`, `live not on this hub`. `mkdir -p ~/PromptFlow-Measure`, then save `scripts/sync-status.sh --stats-raw http://100.71.221.96:9274 > ~/PromptFlow-Measure/pre-deploy.json`.
+1. *(Ryan's Mac, attended, ~2 min)* `scripts/sync-status.sh` — expect `hub v0.2.0, protocol 1, fieldSet 5`, every device `behind 0`, `queued 0`, `live not on this hub`. `mkdir -p ~/PromptFlow-Measure`, then save `scripts/sync-status.sh --stats-raw http://100.71.221.96:9274 > ~/PromptFlow-Measure/pre-deploy.json`.
 2. Start the sampler so the deploy itself is on the record: `scripts/sync-measure.sh agent install --stats http://100.71.221.96:9274 --out ~/PromptFlow-Measure/week.jsonl` (Ryan says yes to the LaunchAgent, §12 Q14-13); `launchctl print gui/$UID/com.ryandiv.promptflow-measure` shows it loaded, and a first line lands in the file within a minute. If he declines it: `nohup scripts/sync-measure.sh sample --stats … --out … &`, knowing a reboot or a logout ends it.
 3. From the MAIN tree at the merged commit, with a clean `git status`: `env -u CARGO_TARGET_DIR scripts/sync-deploy.sh` (no argument) — the script builds with `cargo build --release`, which honours `CARGO_TARGET_DIR`, but ships `$REPO/target/release/promptflow-sync` [V `scripts/sync-deploy.sh` L135, L150–151], so under a builder's own target dir it would ship whatever stale binary sits there (today the Nov 28 v0.2.0 build). Expect: the release build; the shipped binary's `--check-config` against the live config answering 0 (no key was added, D14.0); "kept the replaced binary as promptflow-sync.prev"; the restart; ~30 s with no hub (the launch constraint [V the script's note]). The apps fail a cycle or two and keep their queues — the Mac's indicator may turn red for those cycles, as at every deploy. Nothing else.
 4. *(after ≥ 30 s)* `scripts/sync-deploy.sh --status` (listeners on 9273 and 9274), then `scripts/sync-status.sh`: `hub v0.3.0, protocol 1, fieldSet 5` — **if it says fieldSet 6, STOP and roll back**; `liveWait 50` on the identity line; `apps ok`; the `live` line with `held 0 now` (old apps never wait); `delivery` showing the poll's figure (median ~7 s); `process` showing a few MB. FLEET's card ONLINE (its `/health` keys are unchanged; VERSION reads 0.3.0).
