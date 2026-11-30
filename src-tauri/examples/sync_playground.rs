@@ -47,9 +47,14 @@ use std::sync::Mutex;
 
 const MARKER: &str = ".pf-playground";
 /// Ports a playground may never use: privileged, SPARC's, the production hub's sync and
-/// status ports, Vite's, Postgres.
+/// status ports, Vite's, Postgres — and Ryan's other local services (3003, 9013, 54329,
+/// 55415, 55491; Phase 14, design-p14 §4.6.1), so a pick can never land on one that happens
+/// to be down: the last three are in the ephemeral range, where `free_ports`' bind to port 0
+/// lands.
+const REFUSED: [u16; 9] = [9273, 9274, 1420, 5432, 3003, 9013, 54329, 55415, 55491];
+
 fn port_refused(p: u16) -> bool {
-    p < 1024 || (9000..=9010).contains(&p) || [9273, 9274, 1420, 5432].contains(&p)
+    p < 1024 || (9000..=9010).contains(&p) || REFUSED.contains(&p)
 }
 
 fn usage(msg: &str) -> ! {
@@ -219,7 +224,7 @@ fn hub_init(dir_raw: &str, args: &[String]) {
         }
     };
     if port_refused(port) || port_refused(status_port) || port == status_port {
-        usage("refused port (below 1024, 9000–9010, 9273, 9274, 1420, 5432, or the two equal)");
+        usage("refused port (below 1024, 9000–9010, 9273, 9274, 1420, 5432, 3003, 9013, 54329, 55415, 55491, or the two equal)");
     }
     std::fs::create_dir_all(&config_dir).unwrap();
     let bearer = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());

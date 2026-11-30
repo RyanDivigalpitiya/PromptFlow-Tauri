@@ -3318,3 +3318,396 @@ fn a_held_push_says_what_it_would_kill() {
     mac.sync_confirming_deletes();
     assert_eq!(hub.health().live_nodes, 2);
 }
+
+// MARK: - Phase 14's baseline (C0, design-p14 §4.6.3): what a cycle sends, and the edge's cut
+
+/// One HTTP/1.1 request as a client sent it: the request line's method and target, its header
+/// lines, and its body (a `Content-Length` one, or a chunked one decoded).
+struct RawRequest {
+    method: String,
+    target: String,
+    headers: Vec<String>,
+    body: Vec<u8>,
+}
+
+/// Reads one request off `r`; `None` on a closed or broken connection.
+fn read_request(r: &mut impl BufRead) -> Option<RawRequest> {
+    let mut first = String::new();
+    if r.read_line(&mut first).ok()? == 0 {
+        return None;
+    }
+    let mut parts = first.trim_end().splitn(3, ' ');
+    let method = parts.next()?.to_string();
+    let target = parts.next()?.to_string();
+    let mut headers = Vec::new();
+    loop {
+        let mut line = String::new();
+        if r.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        let line = line.trim_end_matches(['\r', '\n']).to_string();
+        if line.is_empty() {
+            break;
+        }
+        headers.push(line);
+    }
+    let header = |name: &str| {
+        headers.iter().find_map(|h| {
+            let (k, v) = h.split_once(':')?;
+            k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+        })
+    };
+    let mut body = Vec::new();
+    if let Some(n) = header("content-length").and_then(|v| v.parse::<usize>().ok()) {
+        body.resize(n, 0);
+        r.read_exact(&mut body).ok()?;
+    } else if header("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
+        loop {
+            let mut size = String::new();
+            r.read_line(&mut size).ok()?;
+            let n = usize::from_str_radix(size.trim().split(';').next()?, 16).ok()?;
+            let mut chunk = vec![0; n + 2]; // the chunk and its CRLF (the last: the empty trailer)
+            r.read_exact(&mut chunk).ok()?;
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+    }
+    Some(RawRequest { method, target, headers, body })
+}
+
+/// `req` as it goes on to the upstream: on a connection of its own (`Connection: close`, so
+/// the answer ends at EOF), its body with an exact `Content-Length`.
+fn forwarded(req: &RawRequest) -> Vec<u8> {
+    let mut out = format!("{} {} HTTP/1.1\r\n", req.method, req.target);
+    for h in &req.headers {
+        let name = h.split(':').next().unwrap_or("").trim().to_ascii_lowercase();
+        if !["connection", "content-length", "transfer-encoding", "keep-alive"].contains(&name.as_str()) {
+            out.push_str(h);
+            out.push_str("\r\n");
+        }
+    }
+    if !req.body.is_empty() || req.method == "POST" {
+        out.push_str(&format!("Content-Length: {}\r\n", req.body.len()));
+    }
+    out.push_str("Connection: close\r\n\r\n");
+    let mut out = out.into_bytes();
+    out.extend_from_slice(&req.body);
+    out
+}
+
+/// The upstream's answer as the client gets it: byte for byte, but for its `Connection`
+/// header, which says `close` (this proxy serves one request per connection).
+fn closing(answer: &[u8]) -> Vec<u8> {
+    let Some(end) = answer.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return answer.to_vec();
+    };
+    let head = String::from_utf8_lossy(&answer[..end]).to_string();
+    let mut out = String::new();
+    for line in head.split("\r\n") {
+        if !line.to_ascii_lowercase().starts_with("connection:") {
+            out.push_str(line);
+            out.push_str("\r\n");
+        }
+    }
+    out.push_str("Connection: close\r\n\r\n");
+    let mut out = out.into_bytes();
+    out.extend_from_slice(&answer[end + 4..]);
+    out
+}
+
+/// `host:port` of an `http://host:port` URL.
+fn addr_of(url: &str) -> String {
+    url.trim_start_matches("http://").trim_end_matches('/').to_string()
+}
+
+/// A loopback listener whose every connection is handed to `serve` on a thread of its own.
+fn listen(serve: impl Fn(std::net::TcpStream) + Send + Sync + 'static) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let serve = Arc::new(serve);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let serve = serve.clone();
+            std::thread::spawn(move || serve(stream));
+        }
+    });
+    url
+}
+
+/// A proxy in front of a hub that RECORDS what each request asked for (its method and
+/// target, in the order they arrived — never a header, so never a credential) and forwards
+/// it untouched, one request per connection. What a client sends is read off the wire, not
+/// off the client's own code, so a request nobody meant to add shows up here.
+struct RecordingProxy {
+    url: String,
+    seen: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl RecordingProxy {
+    fn in_front_of(upstream_url: &str) -> RecordingProxy {
+        let upstream = addr_of(upstream_url);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let url = listen(move |mut client| {
+            let Some(req) = read_request(&mut BufReader::new(&client)) else { return };
+            // Recorded BEFORE it is forwarded: the client waits for this answer before it
+            // sends the next request, so the order is the client's own.
+            log.lock().unwrap().push((req.method.clone(), req.target.clone()));
+            let Ok(mut up) = std::net::TcpStream::connect(&upstream) else { return };
+            if up.write_all(&forwarded(&req)).is_err() {
+                return;
+            }
+            let mut answer = Vec::new();
+            let _ = up.read_to_end(&mut answer);
+            let _ = client.write_all(&closing(&answer));
+        });
+        RecordingProxy { url, seen }
+    }
+
+    fn requests(&self) -> Vec<(String, String)> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+/// Cloudflare's edge, as far as a held request cares (read-test-measure §2.1's proven
+/// pattern): one request per connection, forwarded to the upstream; when no byte of the
+/// answer arrives within `cut`, the client gets `524 A Timeout Occurred` and the upstream
+/// connection is DROPPED, as the edge gives up on an origin. An answer that starts in time
+/// passes whole.
+struct CutProxy {
+    url: String,
+}
+
+impl CutProxy {
+    fn in_front_of(upstream_url: &str, cut: Duration) -> CutProxy {
+        let upstream = addr_of(upstream_url);
+        let url = listen(move |mut client| {
+            let Some(req) = read_request(&mut BufReader::new(&client)) else { return };
+            let Ok(mut up) = std::net::TcpStream::connect(&upstream) else { return };
+            if up.write_all(&forwarded(&req)).is_err() {
+                return;
+            }
+            up.set_read_timeout(Some(cut)).unwrap();
+            let mut first = [0u8; 1];
+            match up.read(&mut first) {
+                Ok(1) => {
+                    up.set_read_timeout(None).unwrap();
+                    let mut answer = vec![first[0]];
+                    let _ = up.read_to_end(&mut answer);
+                    let _ = client.write_all(&closing(&answer));
+                }
+                _ => {
+                    let _ = up.shutdown(std::net::Shutdown::Both);
+                    drop(up);
+                    let body = "<!DOCTYPE html><html><head><title>A timeout occurred | 524</title></head><body>Error code 524</body></html>";
+                    let _ = write!(
+                        client,
+                        "HTTP/1.1 524 A Timeout Occurred\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            }
+        });
+        CutProxy { url }
+    }
+}
+
+/// `%XX` and `+` undone (the device report's values are form-encoded).
+fn percent_decoded(v: &str) -> String {
+    let b = v.as_bytes();
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' if i + 2 < b.len() => match (hex(b[i + 1]), hex(b[i + 2])) {
+                (Some(h), Some(l)) => {
+                    out.push(h * 16 + l);
+                    i += 3;
+                    continue;
+                }
+                _ => out.push(b'%'),
+            },
+            b'+' => out.push(b' '),
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// One recorded request as the baseline literal states it: the method, the path, the query's
+/// keys SORTED, and the values that pin behaviour — `since`, `device`, `fieldSet`, `queued`
+/// and `replaces` — with every device id named by `names` (ids are minted at random; the
+/// literal speaks of devices). Never `appVersion`, `label` or `model`, whose values are the
+/// build's and the machine's, not the protocol's.
+fn baseline_line(method: &str, target: &str, names: &[(String, &str)]) -> String {
+    let name = |id: &str| {
+        names
+            .iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, n)| n.to_string())
+            .unwrap_or_else(|| "<an unknown device id>".to_string())
+    };
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let pairs: Vec<(String, String)> = query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            (percent_decoded(k), percent_decoded(v))
+        })
+        .collect();
+    let mut keys: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
+    keys.sort_unstable();
+    let mut line = format!("{method} {path} [{}]", keys.join(","));
+    for want in ["since", "device", "fieldSet", "queued", "replaces"] {
+        for (k, v) in pairs.iter().filter(|(k, _)| k == want) {
+            let v = match want {
+                "device" => name(v),
+                "replaces" => v.split(',').map(name).collect::<Vec<_>>().join(","),
+                _ => v.clone(),
+            };
+            line.push_str(&format!(" {k}={v}"));
+        }
+    }
+    line
+}
+
+/// The baseline's own rules, before anything is recorded with them.
+#[test]
+fn the_baseline_line_sorts_keys_names_devices_and_drops_the_builds_values() {
+    let names = [("id-a".to_string(), "A"), ("id-old".to_string(), "A (before Seed)")];
+    assert_eq!(
+        baseline_line("GET", "/v1/changes?since=7&device=id-a&label=A&model=Mac17%2C6&appVersion=0.1.0&fieldSet=5&queued=2&replaces=id-old%2Cid-x", &names),
+        "GET /v1/changes [appVersion,device,fieldSet,label,model,queued,replaces,since] since=7 device=A fieldSet=5 queued=2 replaces=A (before Seed),<an unknown device id>"
+    );
+    assert_eq!(baseline_line("GET", "/v1/health", &names), "GET /v1/health []");
+    assert_eq!(percent_decoded("a%2Cb+c%zz%4"), "a,b c%zz%4");
+}
+
+/// Phase 14's baseline (design-p14 §4.6.3, C0; M14.22): every request one scripted session
+/// sends — a Seed, typing, a cycle, a JOIN on a second device (its snapshot), a remote edit
+/// from it, the pull that brings it, and three idle cycles — read off the wire through a
+/// recording proxy, as a LITERAL recorded at `b11fb4a` on the unchanged client. Live updates
+/// send the capability unasked (D14.2), so NO existing request may gain, lose or reorder a
+/// key, and a cycle may send no request it did not send before; NEVER edit the literal.
+/// (This is one explicit `run_cycle` per `sync()` on a fresh agent: it never touches the
+/// switch or the loop — the loop's requests are C6's two loop-level tests, through this same
+/// proxy.) Seen to fail, then reverted, at C0: a throwaway `&x=1` on `/v1/changes`.
+#[test]
+fn the_cycle_sends_exactly_the_baseline_requests() {
+    let hub = HubProcess::start();
+    let proxy = RecordingProxy::in_front_of(&hub.url);
+    let mut names: Vec<(String, &str)> = Vec::new();
+
+    // A Seed re-mints the device id in its first cycle (`seed_for_hub`), a Join in its
+    // configuration: each id is read once it is the one the device sends.
+    let a = Device::fresh("A", &proxy.url);
+    names.push((id_of(&a), "A (before Seed)"));
+    a.seed().expect("A seeds the empty hub");
+    let x = typed(&a, "PF14 baseline: typed on A");
+    a.sync();
+    names.push((id_of(&a), "A"));
+
+    let b = Device::fresh("B", &proxy.url);
+    names.push((id_of(&b), "B (before Join)"));
+    b.join().expect("B joins A's hub");
+    names.push((id_of(&b), "B"));
+    b.sync();
+    assert_eq!(b.text(x).as_deref(), Some("PF14 baseline: typed on A"), "the Join brought A's line");
+    tick();
+    b.with(|s| s.set_text(x, "PF14 baseline: edited on B".into(), None, None, None).unwrap());
+    b.sync();
+
+    a.sync();
+    assert_eq!(a.text(x).as_deref(), Some("PF14 baseline: edited on B"), "B's edit reached A");
+    for _ in 0..3 {
+        a.sync();
+    }
+
+    let ids: std::collections::HashSet<&String> = names.iter().map(|(id, _)| id).collect();
+    assert_eq!(ids.len(), 4, "each Seed and Join re-minted its device id");
+    let got: Vec<String> = proxy.requests().iter().map(|(m, t)| baseline_line(m, t, &names)).collect();
+    const BASELINE: &[&str] = &[
+        "GET /v1/health []",
+        "GET /v1/health []",
+        "GET /v1/changes [appVersion,device,fieldSet,label,model,queued,replaces,since] since=0 device=A fieldSet=5 queued=1 replaces=A (before Seed)",
+        "POST /v1/push [appVersion,fieldSet,label,model,queued,replaces] fieldSet=5 queued=0 replaces=A (before Seed)",
+        "GET /v1/health []",
+        "GET /v1/snapshot [appVersion,device,fieldSet,label,model,queued,replaces] device=B fieldSet=5 queued=0 replaces=B (before Join)",
+        "GET /v1/changes [appVersion,device,fieldSet,label,model,queued,since] since=1 device=B fieldSet=5 queued=1",
+        "POST /v1/push [appVersion,fieldSet,label,model,queued] fieldSet=5 queued=0",
+        "GET /v1/changes [appVersion,device,fieldSet,label,model,queued,since] since=0 device=A fieldSet=5 queued=0",
+        "GET /v1/changes [appVersion,device,fieldSet,label,model,queued,since] since=2 device=A fieldSet=5 queued=0",
+        "GET /v1/changes [appVersion,device,fieldSet,label,model,queued,since] since=2 device=A fieldSet=5 queued=0",
+        "GET /v1/changes [appVersion,device,fieldSet,label,model,queued,since] since=2 device=A fieldSet=5 queued=0",
+    ];
+    if let Some(i) = (0..got.len().max(BASELINE.len())).find(|&i| got.get(i).map(String::as_str) != BASELINE.get(i).copied()) {
+        panic!(
+            "request {i} left the baseline:\n  want {:?}\n  got  {:?}\nevery request:\n{}",
+            BASELINE.get(i),
+            got.get(i),
+            got.join("\n")
+        );
+    }
+}
+
+/// The cut proxy cuts as the edge does — and only then: an answer that starts inside the
+/// cut passes whole, a slower one is a 524 AT the cut with the origin's connection dropped
+/// under it, and the real hub's answer passes through it untouched.
+#[test]
+fn the_cut_proxy_cuts_a_slow_answer_as_the_edge_does() {
+    use std::time::Instant;
+    // An origin that answers `/after/<ms>` that long after the request arrived — noting when
+    // its connection was dropped under it, if it was.
+    let dropped: Arc<Mutex<Vec<Duration>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen = dropped.clone();
+    let origin = listen(move |mut stream| {
+        let Some(req) = read_request(&mut BufReader::new(&stream)) else { return };
+        let wait = Duration::from_millis(req.target.trim_start_matches("/after/").parse().unwrap_or(0));
+        let start = Instant::now();
+        stream.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        while start.elapsed() < wait {
+            let mut b = [0u8; 1];
+            if let Ok(0) = stream.read(&mut b) {
+                seen.lock().unwrap().push(start.elapsed());
+                return;
+            }
+        }
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 7\r\n\r\non time");
+    });
+    let cut = CutProxy::in_front_of(&origin, Duration::from_millis(1000));
+
+    let mut res = agent().get(&format!("{}/after/100", cut.url)).call().expect("inside the cut");
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.body_mut().read_to_string().unwrap(), "on time");
+
+    let t = Instant::now();
+    let r = agent().get(&format!("{}/after/3000", cut.url)).call();
+    let took = t.elapsed();
+    assert!(matches!(r, Err(ureq::Error::StatusCode(524))), "the edge's 524: {r:?}");
+    assert!(took >= Duration::from_millis(1000) && took < Duration::from_millis(2000), "at the cut: {took:?}");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while dropped.lock().unwrap().is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let d = dropped.lock().unwrap().clone();
+    assert!(
+        d.len() == 1 && d[0] < Duration::from_millis(2500),
+        "the origin's connection was dropped at the cut, before its own 3 s answer: {d:?}"
+    );
+
+    let hub = HubProcess::start();
+    let cut = CutProxy::in_front_of(&hub.url, Duration::from_secs(5));
+    let mut res = agent()
+        .get(&format!("{}/v1/health", cut.url))
+        .header("Authorization", &format!("Bearer {BEARER}"))
+        .call()
+        .expect("the hub's health through the cut proxy");
+    let health: HealthResponse = res.body_mut().read_json().unwrap();
+    assert_eq!(health.hub_id, hub.health().hub_id, "the hub's own answer, whole");
+}

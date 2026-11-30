@@ -380,7 +380,7 @@ body() {
   calibrate
 
   say "--- 3. wrong codes"
-  local unreach; unreach=$("$REPO/src-tauri/target/debug/examples/sync_playground" free-ports 1)
+  local unreach; unreach=$("$PG" free-ports 1)
   paste_code() { # paste_code VARIANT… → pastes, dumps
     if [ "$1" = "--text" ]; then printf '%s' "$2" | sim_pbcopy; else a pair-code "$@" | tr -d '\n' | sim_pbcopy; fi
     tapon .pair-input

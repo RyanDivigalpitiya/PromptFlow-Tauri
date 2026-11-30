@@ -13,18 +13,45 @@
 #   scripts/sync-playground.sh check         the Phase 5 check, unattended: a scripted conflict
 #                                            between two playground stores lands the losing text
 #                                            in the conflicts list; exit 0 or 1
+#   scripts/sync-playground.sh free-ports [N]  N free loopback ports none of the rails refuse
+#                                            (the driver's own pick; Phase 8's unreachable hub)
 #
 # The directory is ${PF_PLAYGROUND_DIR:-$TMPDIR/pf-sync-playground} (`check` uses a fresh
 # `mktemp -d`). `up` is idempotent: the same hub — ports, bearer, database — every time.
 # PF_PLAYGROUND_PORT / PF_PLAYGROUND_STATUS_PORT pin the ports on a first `up`.
+#
+# The binaries (Phase 14, design-p14 §4.6.1): the hub and the driver are run from where cargo
+# builds them — under CARGO_TARGET_DIR (or CARGO_BUILD_TARGET_DIR) when it is set, one
+# directory for both, else the workspace's target/ and src-tauri's own — and `build` stops if
+# cargo reports building them anywhere else, so a stale binary is never run.
+# PF_PLAYGROUND_HUB_BIN / PF_PLAYGROUND_DRIVER (absolute paths) run exactly those binaries
+# instead, and nothing is built for them: the cross-version matrix (scripts/sync-compat-check.sh)
+# runs the DEPLOYED hub and the baseline driver this way. `down` stops only a hub whose command
+# IS the hub binary it resolves, so a hub started under an override is stopped under the same one.
+# `gui` looks for the debug app in the same target directory as the driver.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-HUB_BIN="$REPO/target/debug/promptflow-sync"
-DRIVER="$REPO/src-tauri/target/debug/examples/sync_playground"
+die() { printf 'sync-playground: %s\n' "$*" >&2; exit 2; }
+TARGET_DIR="${CARGO_TARGET_DIR:-${CARGO_BUILD_TARGET_DIR:-}}"
+if [ -n "$TARGET_DIR" ]; then
+  # Relative to where cargo is run from — this shell's directory, as cargo sees it.
+  case "$TARGET_DIR" in /*) ;; *) TARGET_DIR="$(pwd -P)/$TARGET_DIR" ;; esac
+  HUB_BIN="$TARGET_DIR/debug/promptflow-sync"
+  DRIVER="$TARGET_DIR/debug/examples/sync_playground"
+  APP_BIN="$TARGET_DIR/debug/promptflow-tauri"
+else
+  HUB_BIN="$REPO/target/debug/promptflow-sync"
+  DRIVER="$REPO/src-tauri/target/debug/examples/sync_playground"
+  APP_BIN="$REPO/src-tauri/target/debug/promptflow-tauri"
+fi
+for v in PF_PLAYGROUND_HUB_BIN PF_PLAYGROUND_DRIVER; do
+  case "${!v:-/}" in /*) ;; *) die "$v must be an absolute path: ${!v}" ;; esac
+done
+HUB_BIN="${PF_PLAYGROUND_HUB_BIN:-$HUB_BIN}"
+DRIVER="${PF_PLAYGROUND_DRIVER:-$DRIVER}"
 
 say() { printf '\033[36m==>\033[0m %s\n' "$*" >&2; }
-die() { printf 'sync-playground: %s\n' "$*" >&2; exit 2; }
 
 # The playground directory, ABSOLUTE and canonical: a relative store path handed to the
 # app would resolve INSIDE its real data directory.
@@ -39,10 +66,40 @@ resolve_dir() {
   (cd "$d" && pwd -P)
 }
 
+# The executable cargo says it built for TARGET (its JSON `compiler-artifact` message, as the
+# e2e's `hub_executable` reads it), read from stdin.
+built_exe() {
+  jq -r --arg n "$1" 'select(.reason == "compiler-artifact" and .target.name == $n and .executable != null) | .executable' | tail -n 1
+}
+
+# PATH with its directory resolved (symlinks too), for comparing two spellings of one file; a
+# directory that does not exist yet stays as written (it then matches nothing cargo built).
+canon() { printf '%s/%s' "$(cd "$(dirname "$1")" 2>/dev/null && pwd -P || dirname "$1")" "$(basename "$1")"; }
+
+# Builds what is not overridden, and stops unless cargo built it exactly where this script
+# will run it from.
 build() {
-  say "building the hub and the playground driver"
-  cargo build -q -p pf-sync-server --manifest-path "$REPO/Cargo.toml"
-  cargo build -q --manifest-path "$REPO/src-tauri/Cargo.toml" --example sync_playground
+  local built
+  [ -z "${PF_PLAYGROUND_HUB_BIN:-}" ] || [ -x "$HUB_BIN" ] || die "PF_PLAYGROUND_HUB_BIN: no executable at $HUB_BIN"
+  [ -z "${PF_PLAYGROUND_DRIVER:-}" ] || [ -x "$DRIVER" ] || die "PF_PLAYGROUND_DRIVER: no executable at $DRIVER"
+  if [ -n "${PF_PLAYGROUND_HUB_BIN:-}" ]; then
+    say "the hub: $HUB_BIN (given, not built)"
+  else
+    say "building the hub"
+    built=$(cargo build -q -p pf-sync-server --manifest-path "$REPO/Cargo.toml" --message-format=json-render-diagnostics | built_exe promptflow-sync) \
+      || die "the hub did not build"
+    [ -n "$built" ] && [ "$(canon "$built")" = "$(canon "$HUB_BIN")" ] \
+      || die "cargo built the hub at '$built', but this script runs $HUB_BIN — set CARGO_TARGET_DIR as cargo sees it, or PF_PLAYGROUND_HUB_BIN"
+  fi
+  if [ -n "${PF_PLAYGROUND_DRIVER:-}" ]; then
+    say "the driver: $DRIVER (given, not built)"
+  else
+    say "building the playground driver"
+    built=$(cargo build -q --manifest-path "$REPO/src-tauri/Cargo.toml" --example sync_playground --message-format=json-render-diagnostics | built_exe sync_playground) \
+      || die "the playground driver did not build"
+    [ -n "$built" ] && [ "$(canon "$built")" = "$(canon "$DRIVER")" ] \
+      || die "cargo built the driver at '$built', but this script runs $DRIVER — set CARGO_TARGET_DIR as cargo sees it, or PF_PLAYGROUND_DRIVER"
+  fi
 }
 
 # The driver, with no PATH (it spawns nothing — so a regression that tried to run
@@ -138,9 +195,9 @@ gui() {
   ns="pf-playground-$dev-$(printf '%s' "$DIR" | shasum -a 256 | cut -c1-8)"
   say "bearer for Settings ▸ Sync (server $(info_get url)): $(cat "$(info_get bearer_file)")"
   if curl -s -o /dev/null -m 1 http://localhost:1420/; then
-    [ -x "$REPO/src-tauri/target/debug/promptflow-tauri" ] || die "build the app once: scripts/dev.sh"
+    [ -x "$APP_BIN" ] || die "build the app once: scripts/dev.sh (no $APP_BIN)"
     env -u PROMPTFLOW_ALLOW_REMOTE_SYNC PROMPTFLOW_STORE="$store" PROMPTFLOW_KEYCHAIN_NS="$ns" \
-      "$REPO/src-tauri/target/debug/promptflow-tauri" &
+      "$APP_BIN" &
   else
     env -u PROMPTFLOW_ALLOW_REMOTE_SYNC PROMPTFLOW_KEYCHAIN_NS="$ns" \
       "$REPO/scripts/dev.sh" "$store" &
@@ -308,7 +365,7 @@ check_body() {
 
 # ---- dispatch ----------------------------------------------------------------------------
 
-[ $# -ge 1 ] || { sed -n '2,20p' "$0"; exit 2; }
+[ $# -ge 1 ] || { awk 'NR > 1 && /^set -euo/ { exit } NR > 1' "$0"; exit 2; }
 [ -z "${PROMPTFLOW_ALLOW_REMOTE_SYNC:-}" ] || die "PROMPTFLOW_ALLOW_REMOTE_SYNC is set — a playground never reaches another machine"
 command -v jq >/dev/null || die "this needs jq"
 cmd="$1"; shift
@@ -321,6 +378,7 @@ case "$cmd" in
   up) up ;;
   down) down ;;
   info) [ -x "$DRIVER" ] || build; drive hub-info ;;
+  free-ports) [ -x "$DRIVER" ] || build; env -i PATH=/nonexistent HOME="$DIR/home" "$DRIVER" free-ports "${1:-1}" ;;
   status) STATUS_URL=$(info_get status_url); "$REPO/scripts/sync-status.sh" --stats "$STATUS_URL" ;;
   gui) gui "${1:?which device}" ;;
   *) [[ "$cmd" =~ ^[a-z0-9]{1,8}$ ]] || die "unknown command $cmd"; drive "$cmd" "$@" ;;

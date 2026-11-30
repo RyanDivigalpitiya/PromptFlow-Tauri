@@ -855,4 +855,307 @@ mod tests {
         let r = flush_loop(t0 + 25 * S, Instant::now, || true, |_| Err("offline".into()));
         assert_eq!(r, Flushed::Failed("offline".into()));
     }
+
+    /// One scripted event of the golden trace below: what the loop hands the pacer at an
+    /// instant (a nudge, a timer wake, or a cycle's or flush's end).
+    enum Ev {
+        Commit,
+        Now,
+        Confirm,
+        Foreground,
+        Background,
+        Backgrounded,
+        Flush,
+        Net,
+        Poll(Option<u64>),
+        Timer,
+        Ended,
+        Failed,
+        Flushed(Flushed),
+    }
+
+    /// Feeds `script` (milliseconds after `t0`, an event) to a fresh pacer and writes one line
+    /// per event: the instant, the event, the step it returned (`-` for the loop's reports
+    /// back) and `wake_at` after it — every instant as milliseconds after `t0`.
+    fn trace(schedule: Schedule, script: &[(u64, Ev)]) -> Vec<String> {
+        let t0 = Instant::now();
+        let ms = |t: Instant| t.duration_since(t0).as_millis();
+        let mut p = Pacer::new(schedule, t0);
+        let s = p.schedule();
+        let mut out = vec![format!(
+            "schedule grace={} debounce={} poll={}",
+            s.grace.as_millis(),
+            s.debounce.as_millis(),
+            s.poll.map_or("none".to_string(), |d| d.as_millis().to_string())
+        )];
+        for (at, ev) in script {
+            let t = t0 + Duration::from_millis(*at);
+            let (name, step) = match ev {
+                Ev::Commit => ("Commit", Some(p.on(Nudge::Commit, t))),
+                Ev::Now => ("Now", Some(p.on(Nudge::Now, t))),
+                Ev::Confirm => ("Confirm", Some(p.on(Nudge::ConfirmMassDelete, t))),
+                Ev::Foreground => ("Foreground", Some(p.on(Nudge::Foreground, t))),
+                Ev::Background => ("Background", Some(p.on(Nudge::Background(noop_flush(t + 25 * S)), t))),
+                Ev::Backgrounded => ("Backgrounded", Some(p.on(Nudge::Backgrounded, t))),
+                Ev::Flush => ("Flush", Some(p.on(Nudge::Flush(noop_flush(t + 25 * S)), t))),
+                Ev::Net => ("NetworkChanged", Some(p.on(Nudge::NetworkChanged, t))),
+                Ev::Poll(secs) => ("SetPoll", Some(p.on(Nudge::SetPoll(secs.map(Duration::from_secs)), t))),
+                Ev::Timer => ("timer", Some(p.on_timer(t))),
+                Ev::Ended => {
+                    p.ended(t);
+                    ("ended", None)
+                }
+                Ev::Failed => {
+                    p.failed();
+                    ("failed", None)
+                }
+                Ev::Flushed(r) => {
+                    p.flushed(r, t);
+                    ("flushed", None)
+                }
+            };
+            let step = match step {
+                None => "-".to_string(),
+                Some(Step::Wait) => "Wait".to_string(),
+                Some(Step::Cycle { confirm, fresh_agent }) => format!("Cycle(confirm={confirm},fresh={fresh_agent})"),
+                Some(Step::Flush(f)) => format!("Flush(deadline={})", ms(f.deadline())),
+            };
+            let detail = match ev {
+                Ev::Poll(secs) => format!(" {secs:?}"),
+                Ev::Flushed(r) => format!(" {r:?}"),
+                _ => String::new(),
+            };
+            let wake = p.wake_at().map_or("none".to_string(), |w| ms(w).to_string());
+            out.push(format!("{at} {name}{detail} -> {step} wake={wake}"));
+        }
+        out
+    }
+
+    /// Phase 14's baseline (design-p14 §4.6.3, C0): the GOLDEN TRACE. A fixed script — commits
+    /// in bursts, `Now` inside a debounce, the confirmation, the mobile lifecycle (`Flush`,
+    /// `Background`, `Backgrounded`, `Foreground` from the background and inside the de-dup
+    /// window, before, AT and after its 2 s edge), `NetworkChanged`, `SetPoll`, a failed cycle,
+    /// every `Flushed` outcome, and timer wakes 1 ms before and AT each due instant — fed to
+    /// `Pacer` on both schedules, and every step and every `wake_at` compared with the literal
+    /// recorded on the UNCHANGED `pacer.rs` at `b11fb4a`. Live updates may ADD to the pacer;
+    /// nothing they add may move one line of this. NEVER edit the literal: a line that differs
+    /// is a change to when the loop cycles, which Phase 14 promised not to make (§2.5, §5).
+    /// Seen to fail, then reverted, at C0: the desktop poll 15 → 16 s; `Now` no longer cutting
+    /// a debounce; `FOREGROUND_DEDUP` 2 → 3 s.
+    #[test]
+    fn the_pacer_replays_its_baseline_steps() {
+        use Ev::*;
+        let desktop = trace(
+            Schedule::DESKTOP,
+            &[
+                (3000, Ended), // the launch cycle, after its grace
+                (17999, Timer),
+                (18000, Timer),
+                (18200, Ended),
+                (20000, Commit),
+                (20500, Commit),
+                (21000, Commit),
+                (22999, Timer),
+                (23000, Timer),
+                (23100, Ended),
+                (25000, Commit),
+                (25500, Now),
+                (25600, Ended),
+                (26000, Commit),
+                (26100, Confirm),
+                (26200, Ended),
+                (26300, Now),
+                (26400, Ended),
+                (26500, Now),
+                (26500, Now),
+                (26600, Ended),
+                (27000, Failed),
+                (27000, Timer),
+                (41599, Timer),
+                (41600, Timer),
+                (41700, Ended),
+                (42000, Net),
+                (43999, Timer),
+                (44000, Timer),
+                (44100, Ended),
+                (44200, Now),
+                (44300, Ended),
+                (45000, Poll(Some(5))),
+                (49299, Timer),
+                (49300, Timer),
+                (49400, Ended),
+                (50000, Poll(None)),
+                (99000, Timer),
+                (99100, Commit),
+                (101100, Timer),
+                (101200, Ended),
+                (101300, Poll(Some(15))),
+                (102000, Foreground),
+                (103200, Foreground),
+                (103300, Ended),
+                (105800, Foreground),
+                (105900, Ended),
+                (106000, Foreground),
+                (106100, Now),
+                (106200, Ended),
+                (121199, Timer),
+                (121200, Timer),
+            ],
+        );
+        let mobile = trace(
+            Schedule::MOBILE,
+            &[
+                (3000, Ended),
+                (5000, Commit),
+                (6000, Flush),
+                (6000, Flushed(super::Flushed::Sent)),
+                (6500, Backgrounded),
+                (7000, Timer),
+                (8000, Now),
+                (8000, Commit),
+                (8000, Confirm),
+                (8000, Net),
+                (9000, Poll(Some(15))),
+                (60000, Timer),
+                (60000, Foreground),
+                (60100, Ended),
+                (61000, Foreground),
+                (70000, Background),
+                (70000, Flushed(super::Flushed::Idle)),
+                (70500, Foreground),
+                (70600, Ended),
+                (71000, Commit),
+                (72000, Background),
+                (72000, Flushed(super::Flushed::Failed("offline".into()))),
+                (72500, Foreground),
+                (72600, Ended),
+                (80000, Flush),
+                (80000, Flushed(super::Flushed::OutOfTime)),
+                (81000, Background),
+                (81000, Flushed(super::Flushed::NotRunning)),
+                (82000, Foreground),
+                (82100, Ended),
+                (97099, Timer),
+                (97100, Timer),
+                (97200, Ended),
+                (97300, Failed),
+                (98000, Net),
+                (99000, Commit),
+                (100999, Timer),
+                (101000, Timer),
+                (101100, Ended),
+                (102000, Foreground),
+                (103100, Foreground),
+            ],
+        );
+        const GOLDEN_DESKTOP: &[&str] = &[
+            "schedule grace=3000 debounce=2000 poll=15000",
+            "3000 ended -> - wake=18000",
+            "17999 timer -> Wait wake=18000",
+            "18000 timer -> Cycle(confirm=false,fresh=false) wake=18000",
+            "18200 ended -> - wake=33200",
+            "20000 Commit -> Wait wake=22000",
+            "20500 Commit -> Wait wake=22500",
+            "21000 Commit -> Wait wake=23000",
+            "22999 timer -> Wait wake=23000",
+            "23000 timer -> Cycle(confirm=false,fresh=false) wake=33200",
+            "23100 ended -> - wake=38100",
+            "25000 Commit -> Wait wake=27000",
+            "25500 Now -> Cycle(confirm=false,fresh=false) wake=38100",
+            "25600 ended -> - wake=40600",
+            "26000 Commit -> Wait wake=28000",
+            "26100 Confirm -> Cycle(confirm=true,fresh=false) wake=40600",
+            "26200 ended -> - wake=41200",
+            "26300 Now -> Cycle(confirm=false,fresh=false) wake=41200",
+            "26400 ended -> - wake=41400",
+            "26500 Now -> Cycle(confirm=false,fresh=false) wake=41400",
+            "26500 Now -> Cycle(confirm=false,fresh=false) wake=41400",
+            "26600 ended -> - wake=41600",
+            "27000 failed -> - wake=41600",
+            "27000 timer -> Wait wake=41600",
+            "41599 timer -> Wait wake=41600",
+            "41600 timer -> Cycle(confirm=false,fresh=true) wake=41600",
+            "41700 ended -> - wake=56700",
+            "42000 NetworkChanged -> Wait wake=44000",
+            "43999 timer -> Wait wake=44000",
+            "44000 timer -> Cycle(confirm=false,fresh=true) wake=56700",
+            "44100 ended -> - wake=59100",
+            "44200 Now -> Cycle(confirm=false,fresh=false) wake=59100",
+            "44300 ended -> - wake=59300",
+            "45000 SetPoll Some(5) -> Wait wake=49300",
+            "49299 timer -> Wait wake=49300",
+            "49300 timer -> Cycle(confirm=false,fresh=false) wake=49300",
+            "49400 ended -> - wake=54400",
+            "50000 SetPoll None -> Wait wake=none",
+            "99000 timer -> Wait wake=none",
+            "99100 Commit -> Wait wake=101100",
+            "101100 timer -> Cycle(confirm=false,fresh=false) wake=none",
+            "101200 ended -> - wake=none",
+            "101300 SetPoll Some(15) -> Wait wake=116200",
+            "102000 Foreground -> Wait wake=116200",
+            "103200 Foreground -> Cycle(confirm=false,fresh=true) wake=116200",
+            "103300 ended -> - wake=118300",
+            "105800 Foreground -> Cycle(confirm=false,fresh=true) wake=118300",
+            "105900 ended -> - wake=120900",
+            "106000 Foreground -> Wait wake=120900",
+            "106100 Now -> Cycle(confirm=false,fresh=true) wake=120900",
+            "106200 ended -> - wake=121200",
+            "121199 timer -> Wait wake=121200",
+            "121200 timer -> Cycle(confirm=false,fresh=false) wake=121200",
+        ];
+        const GOLDEN_MOBILE: &[&str] = &[
+            "schedule grace=3000 debounce=2000 poll=15000",
+            "3000 ended -> - wake=18000",
+            "5000 Commit -> Wait wake=7000",
+            "6000 Flush -> Flush(deadline=31000) wake=7000",
+            "6000 flushed Sent -> - wake=7000",
+            "6500 Backgrounded -> Wait wake=none",
+            "7000 timer -> Wait wake=none",
+            "8000 Now -> Wait wake=none",
+            "8000 Commit -> Wait wake=none",
+            "8000 Confirm -> Wait wake=none",
+            "8000 NetworkChanged -> Wait wake=none",
+            "9000 SetPoll Some(15) -> Wait wake=none",
+            "60000 timer -> Wait wake=none",
+            "60000 Foreground -> Cycle(confirm=true,fresh=true) wake=21000",
+            "60100 ended -> - wake=75100",
+            "61000 Foreground -> Wait wake=75100",
+            "70000 Background -> Flush(deadline=95000) wake=none",
+            "70000 flushed Idle -> - wake=none",
+            "70500 Foreground -> Cycle(confirm=false,fresh=true) wake=75100",
+            "70600 ended -> - wake=85600",
+            "71000 Commit -> Wait wake=73000",
+            "72000 Background -> Flush(deadline=97000) wake=none",
+            "72000 flushed Failed(\"offline\") -> - wake=none",
+            "72500 Foreground -> Cycle(confirm=false,fresh=true) wake=87000",
+            "72600 ended -> - wake=87600",
+            "80000 Flush -> Flush(deadline=105000) wake=87600",
+            "80000 flushed OutOfTime -> - wake=87600",
+            "81000 Background -> Flush(deadline=106000) wake=none",
+            "81000 flushed NotRunning -> - wake=none",
+            "82000 Foreground -> Cycle(confirm=false,fresh=true) wake=87600",
+            "82100 ended -> - wake=97100",
+            "97099 timer -> Wait wake=97100",
+            "97100 timer -> Cycle(confirm=false,fresh=false) wake=97100",
+            "97200 ended -> - wake=112200",
+            "97300 failed -> - wake=112200",
+            "98000 NetworkChanged -> Wait wake=100000",
+            "99000 Commit -> Wait wake=101000",
+            "100999 timer -> Wait wake=101000",
+            "101000 timer -> Cycle(confirm=false,fresh=true) wake=112200",
+            "101100 ended -> - wake=116100",
+            "102000 Foreground -> Wait wake=116100",
+            "103100 Foreground -> Cycle(confirm=false,fresh=true) wake=116100",
+        ];
+        for (name, got, want) in [("desktop", &desktop, GOLDEN_DESKTOP), ("mobile", &mobile, GOLDEN_MOBILE)] {
+            if let Some(i) = (0..got.len().max(want.len())).find(|&i| got.get(i).map(String::as_str) != want.get(i).copied()) {
+                panic!(
+                    "the {name} trace left its baseline at line {i}:\n  want {:?}\n  got  {:?}\nthe whole trace:\n{}",
+                    want.get(i),
+                    got.get(i),
+                    got.join("\n")
+                );
+            }
+        }
+    }
 }
