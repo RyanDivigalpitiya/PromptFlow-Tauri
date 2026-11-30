@@ -18310,9 +18310,464 @@ const iphone = await (async () => {
   const durs = (d, v) => typeof d === "string" && d.split(", ").every((x) => x === v);
   checks.push([`24 I26: Pin to Focus and Add Note — hover arrives instantly (0s while hovered) and fades out over 200 ms (0.2s at rest and after the hover left) (${JSON.stringify(i26)})`, same(i26.items, ["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "Delete"]) && ["pin", "note"].every((k) => durs(i26[k]?.rest, "0.2s") && durs(i26[k]?.hover, "0s") && durs(i26[k]?.left, "0.2s"))]);
 
-  return { checks, log };
+  // Section 25 (gate 5's printed checklist) fits the spike panel to these same pages.
+  return { checks, log, pages: PHONE_PAGES };
 })();
 const iphoneChecks = iphone.checks;
+
+// ---- 25. Gate 5's printed checklist (the spike panel, the iPhone) -----------------------------
+// design-p13 §9 (gate 5a, Ryan's, the phone in the hand): "the checklist is printed in the spike
+// panel, folded until he opens it", as gate 4's is (section 23) — `src/spike/gate5.ts`, drawn by
+// `SpikePanel.tsx` behind `caps.gate5Checklist` (the phone idiom; the iPad keeps gate 4's). Its pages
+// run the spike HARNESS as section 23's do (the stub answers the store's `spike` setting "1", as on a
+// device launched with PROMPTFLOW_SPIKE=1): `pt`, a phone page at the Air's measured page (the phone
+// idiom, a touchscreen, `isMobile`), where every press is a finger's, as gate 5 is; `pm`, the phone
+// idiom with a mouse, the one page where `:hover` and a held `:active` can be read; section 24's
+// phone pages (`PHONE_PAGES`) and its two keyboard pages for the fit; a pad page, which keeps gate
+// 4's; and the desktop page, whose panel must not change. A tick's record is read where the harness
+// sends it: the `spike_log` invoke's lines, `{s, t, type: "gate5", item, done}` (gate5.test.ts pins
+// the same line through the real log module).
+const gate5 = await (async () => {
+  const checks = [];
+  const log = {};
+  /** The ids in the order the panel prints them — gate5.test.ts's ORDER: §9's nine 5a items, then
+   * the line after the ninth. */
+  const G5_IDS = ["navigate", "turn", "write", "undo", "select", "drawer", "settings", "largest-text", "judge", "row-buttons"];
+  const G5_NS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "+"];
+  const N = G5_IDS.length;
+  /** The harness ON (only `spike`), and the app's OWN module instance of a path (section 22's helper). */
+  const SPIKE_ON = () => {
+    window.__PF_QA_ANSWER = (cmd, args) => (cmd === "get_setting" ? (args?.key === "spike" ? "1" : null) : undefined);
+    window.__PF_APP_IMPORT = (path) => {
+      const hit = performance
+        .getEntriesByType("resource")
+        .map((e) => e.name)
+        .filter((n) => new URL(n).pathname === path)
+        .pop();
+      return import(hit ?? path);
+    };
+  };
+  const PAGES = iphone.pages;
+  const AIR = PAGES.find((p) => p.name === "iPhone Air") ?? { w: 420, h: 810 };
+  const SE = PAGES.find((p) => p.w === 375);
+  /** Section 24's keyboard pages: the Air's page with its 318 pt keyboard up as the phone check
+   * MEASURED it (526 px of page), and the SE's (387 px). */
+  const KB_PAGES = [
+    { name: "Air (measured)", base: AIR, h: 526 },
+    { name: "SE", base: SE, h: 387 },
+  ];
+  const frames = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const settle = async (pg, ms = 80) => {
+    await frames(pg);
+    await pg.waitForTimeout(ms);
+    await frames(pg);
+  };
+  /** A phone page with the harness on: fingers (`pt`, the default) or a mouse (`pm`). */
+  const harnessPage = async (size = AIR, { mouse = false } = {}) => {
+    const pg = await shellPage(SNAPSHOT, { width: size.w, height: size.h, idiom: "phone", hasTouch: !mouse, isMobile: !mouse, init: SPIKE_ON });
+    await pg.waitForSelector(".spk-panel", { timeout: 10000 });
+    // Every focus change from here on, and where it went (a spike element or not).
+    await pg.evaluate(() => {
+      window.__PF_QA_G5F = [];
+      for (const t of ["focusin", "focusout"]) window.addEventListener(t, (e) => window.__PF_QA_G5F.push({ t, spike: !!e.target?.closest?.("#pf-spike") }), true);
+    });
+    await settle(pg);
+    return pg;
+  };
+  const state = (pg) =>
+    pg.evaluate(() => {
+      const sec = document.querySelector(".spk-g5");
+      const head = sec?.querySelector(".spk-g5-head");
+      return {
+        panel: !!document.querySelector(".spk-panel"),
+        section: !!sec,
+        g4: !!document.querySelector(".spk-g4, .spk-g4-head, .spk-g4-item"),
+        first: !!sec && document.querySelector(".spk-body")?.firstElementChild === sec,
+        expanded: head?.getAttribute("aria-expanded") ?? null,
+        title: sec?.querySelector(".spk-g5-title")?.textContent ?? null,
+        count: sec?.querySelector(".spk-g5-count")?.textContent ?? null,
+        hint: sec?.querySelector(".spk-g5-hint")?.textContent ?? null,
+        items: [...document.querySelectorAll(".spk-g5-item")].map((b) => ({
+          id: b.dataset.g5Item,
+          n: b.querySelector(".spk-g5-n")?.textContent ?? null,
+          checked: b.getAttribute("aria-checked"),
+          role: b.getAttribute("role"),
+          done: b.classList.contains("done"),
+          text: b.querySelector(".spk-g5-text")?.textContent ?? "",
+        })),
+      };
+    });
+  /** The records of `type` the harness has logged since call `n` (its batches flush 500 ms after a write). */
+  const linesOf = (pg, n = 0, type = "gate5") =>
+    pg.evaluate(
+      ([n, type]) =>
+        window.__PF_QA_CALLS.slice(n)
+          .filter((c) => c.cmd === "spike_log")
+          .flatMap((c) => c.args?.lines ?? [])
+          .map((l) => JSON.parse(l))
+          .filter((l) => l.type === type),
+      [n, type],
+    );
+  const callCount = (pg) => pg.evaluate(() => window.__PF_QA_CALLS.length);
+  const line = (id) => `.spk-g5-item[data-g5-item="${id}"]`;
+  /** A trusted FINGER tap at the middle of `sel` (a selector or a locator), scrolled into the panel's
+   * view first. */
+  const tap = async (pg, sel) => {
+    const el = typeof sel === "string" ? pg.locator(sel).first() : sel;
+    // Nothing to tap is the section's failure, at once (a missing control would otherwise wait out
+    // Playwright's 30 s and abort the run).
+    if ((await el.count()) === 0) throw new Error(`nothing to tap at ${typeof sel === "string" ? sel : "a locator"}`);
+    await el.scrollIntoViewIfNeeded();
+    const bb = await el.boundingBox();
+    await pg.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+    await settle(pg);
+  };
+  /** A finger on a row's text: the phone's first tap focuses it (Phase 13). The fixture's `n1a` sits
+   * above the open panel on every phone page. */
+  const tapRow = async (pg, id) => {
+    const tb = await pg.locator(`.node-row[data-node-id="${id}"] .node-text-wrap`).first().boundingBox();
+    await pg.touchscreen.tap(tb.x + 20, tb.y + Math.min(10, tb.height / 2));
+    await settle(pg, 120);
+  };
+  /** Where focus is: the active element (a row's editor names its row), the selection's place in it,
+   * and the focus changes since `k`. */
+  const focusAt = (pg, k = 0) =>
+    pg.evaluate((k) => {
+      const a = document.activeElement;
+      const sel = getSelection();
+      return {
+        row: a?.closest?.(".node-row[data-node-id]")?.dataset.nodeId ?? null,
+        editor: !!a?.isContentEditable,
+        tag: a ? a.tagName.toLowerCase() : null,
+        spike: !!a?.closest?.("#pf-spike"),
+        sel: sel && sel.rangeCount && a?.contains(sel.anchorNode) ? [sel.anchorOffset, sel.focusOffset] : null,
+        changes: window.__PF_QA_G5F.slice(k),
+        mark: window.__PF_QA_G5F.length,
+      };
+    }, k);
+  /** The soft keyboard, as section 22 emulates D12.1: the page shortened by the overlap, then the
+   * event (its fields the cargo-pinned literal's, `hardware` / `since` null as no reading). */
+  const KB = { phase: "show", overlap: 0, height: 0, duration: 0, curve: 7, docked: true, local: true, hardware: null, since: null, seq: 0 };
+  const kbUp = async (pg, base, h) => {
+    await pg.setViewportSize({ width: base.w, height: h });
+    await pg.evaluate((p) => window.__PF_QA_EVENT("input://keyboard", p), { ...KB, overlap: base.h - h, height: base.h - h, seq: 1 });
+    await settle(pg, 120);
+  };
+  const kbDown = async (pg, base) => {
+    await pg.evaluate(() => document.activeElement?.blur());
+    await pg.setViewportSize({ width: base.w, height: base.h });
+    await pg.evaluate((p) => window.__PF_QA_EVENT("input://keyboard", p), { ...KB, phase: "hide", docked: false, seq: 2 });
+    await settle(pg, 120);
+  };
+  const rects = (pg) =>
+    pg.evaluate(() => {
+      const r = (s) => document.querySelector(s)?.getBoundingClientRect().toJSON() ?? null;
+      return { panel: r(".spk-panel"), pill: r(".spk-pill"), kb: r(".kb-bar"), sel: r("[data-selection-bar]"), top: r(".topbar"), iw: innerWidth, ih: innerHeight };
+    });
+  const above = (box, bar) => !!box && !!bar && box.bottom <= bar.top + 0.5;
+  const belowTop = (box, top) => !!box && !!top && box.top >= top.bottom - 0.5;
+  const selLive = (pg) => pg.evaluate(async () => ({ live: (await window.__PF_APP_IMPORT("/src/state/touchSelect.ts")).useTouchSelect.getState().live, ids: (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().resolved?.ids ?? [] }));
+
+  // ---- L1b: the iPad keeps gate 4's list, and shows no gate 5 ------------------------------------
+  const pad = await shellPage(SNAPSHOT, { init: SPIKE_ON });
+  await pad.waitForSelector(".spk-panel", { timeout: 10000 });
+  await settle(pad);
+  const l1b = await pad.evaluate(() => ({ g4: !!document.querySelector(".spk-g4"), g4First: document.querySelector(".spk-body")?.firstElementChild?.className ?? null, g5: !!document.querySelector(".spk-g5, .spk-g5-head, .spk-g5-item"), idiom: document.documentElement.dataset.idiom ?? null }));
+  await pad.close();
+  log.l1b = l1b;
+  checks.push(["25 L1b: on the iPad the panel still opens on gate 4's section, and draws no Gate 5", l1b.idiom === "pad" && l1b.g4 && l1b.g4First === "spk-g4" && !l1b.g5]);
+
+  // ---- L11: the desktop page — the same harness, its panel as it was, no rule of the list --------
+  const gd = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+  gd.on("pageerror", (e) => errors.push(String(e)));
+  await gd.addInitScript(tauriStub, SNAPSHOT);
+  await gd.addInitScript(SPIKE_ON);
+  await gd.goto(URL_, { waitUntil: "domcontentloaded" });
+  await gd.waitForSelector(".spk-panel", { timeout: 10000 });
+  await settle(gd);
+  const l11 = await gd.evaluate(() => {
+    const out = [];
+    const walk = (rules) => {
+      for (const r of rules) {
+        if (r.cssRules) walk(r.cssRules);
+        const sel = r.selectorText;
+        if (sel && /\.spk-g5/.test(sel)) out.push(sel);
+      }
+    };
+    for (const sh of document.styleSheets) {
+      try {
+        walk(sh.cssRules);
+      } catch {
+        // a cross-origin sheet
+      }
+    }
+    const body = document.querySelector(".spk-body");
+    return { section: !!document.querySelector(".spk-g5, .spk-g5-item, .spk-g5-head, .spk-g4"), firstClass: body?.firstElementChild?.className ?? null, rules: out };
+  });
+  await gd.close();
+  log.l11 = l11;
+  checks.push(["25 L11 (desktop): the spike harness on the desktop dev page draws no Gate 5 (nor Gate 4) section — its panel opens on the hint as before", !l11.section && l11.firstClass === "spk-hint"]);
+  checks.push(["25 L11 (desktop): every rule of gate 5's list (.spk-g5…) is scoped to mobile — each selector starts :root[data-platform=\"mobile\"]", l11.rules.length >= 8 && l11.rules.every((sel) => sel.split(",").filter((x) => /\.spk-g5/.test(x)).every((x) => x.trim().startsWith(':root[data-platform="mobile"]')))]);
+
+  // Every step below is a page driven by finger or mouse; a step that aborts (a control missing, a
+  // page that never settles) fails the section's last check with its error, after the checks
+  // already pushed, rather than ending the qa run.
+  let ranToEnd = false;
+  try {
+    // ---- L1–L4, on the Air's phone page, by finger -------------------------------------------------
+    const pt = await harnessPage();
+    // L1: folded at launch — the head alone, first in the panel's body; no gate 4 on the phone.
+    const l1 = await state(pt);
+    checks.push([`25 L1: on the iPhone with the spike harness on, the panel opens with a Gate 5 section FIRST in its body, folded — the head ("Gate 5", 0/${N}), no hint, no lines — and no Gate 4 section`, l1.panel && l1.section && l1.first && l1.expanded === "false" && l1.title === "Gate 5" && l1.count === `0/${N}` && l1.hint === null && l1.items.length === 0 && !l1.g4]);
+    // L2: a finger on the head opens it: the hint and the ten lines, in order.
+    const m0 = await focusAt(pt);
+    await tap(pt, ".spk-g5-head");
+    const l2 = await state(pt);
+    const l2f = await focusAt(pt, m0.mark);
+    checks.push([`25 L2: a finger's tap on the head opens it — the hint (Portrait Orientation Lock off, fingers only, no relaunch) and design-p13 §9's nine 5a lines in order, numbered 1–9, with the row-buttons question ("+") after the ninth; each a checkbox, unticked`, l2.expanded === "true" && /Portrait Orientation Lock off/.test(l2.hint ?? "") && /fingers only/.test(l2.hint ?? "") && /relaunch/.test(l2.hint ?? "") && JSON.stringify(l2.items.map((i) => i.id)) === JSON.stringify(G5_IDS) && JSON.stringify(l2.items.map((i) => i.n)) === JSON.stringify(G5_NS) && l2.items.every((i) => i.role === "checkbox" && i.checked === "false" && !i.done && i.text.length > 20)]);
+    checks.push(["25 L2: no line names a review, spec or question id (Ryan's words)", l2.items.length === N && l2.items.every((i) => !/\[R|\bR\d+\b|\bQ\d+|§|review|design-p|\b\d+\.\d+\b/.test(i.text))]);
+    // (Had the finger's tap been dropped, open the list by script so the steps below still run; L2 fails.)
+    if (l2.expanded !== "true") {
+      await pt.evaluate(() => document.querySelector(".spk-g5-head")?.click());
+      await settle(pt);
+    }
+    // L3: a tap on a line ticks it and writes ONE record; a second tap takes it back, ONE more.
+    let n = await callCount(pt);
+    await tap(pt, line("drawer"));
+    const l3tick = await state(pt);
+    await pt.waitForTimeout(700);
+    const l3rec = await linesOf(pt, n);
+    const l3g4 = await linesOf(pt, n, "gate4");
+    n = await callCount(pt);
+    await tap(pt, line("drawer"));
+    const l3untick = await state(pt);
+    await pt.waitForTimeout(700);
+    const l3rec2 = await linesOf(pt, n);
+    checks.push([`25 L3: a finger's tap on a line ticks it (aria-checked, .done, the head's count 1/${N}) and writes ONE gate5 record {s, t, type, item, done: true} — and no gate4 record`, l3tick.items.find((i) => i.id === "drawer")?.checked === "true" && l3tick.items.find((i) => i.id === "drawer")?.done && l3tick.count === `1/${N}` && l3rec.length === 1 && l3rec[0].item === "drawer" && l3rec[0].done === true && typeof l3rec[0].t === "number" && JSON.stringify(Object.keys(l3rec[0]).sort()) === JSON.stringify(["done", "item", "s", "t", "type"]) && l3g4.length === 0]);
+    checks.push(["25 L3: a second tap takes the tick back and writes ONE record, done: false", l3untick.items.find((i) => i.id === "drawer")?.checked === "false" && l3untick.count === `0/${N}` && l3rec2.length === 1 && l3rec2[0].item === "drawer" && l3rec2[0].done === false && l3rec2[0].t >= l3rec[0].t]);
+    // L4: the ticks outlive the list's fold and the panel's Hide; the harness's Reset leaves them.
+    await tap(pt, line("undo"));
+    await tap(pt, line("row-buttons"));
+    await tap(pt, ".spk-g5-head");
+    await tap(pt, pt.locator(".spk-panel .spk-btn", { hasText: "Hide" }));
+    const l4hidden = await pt.evaluate(() => ({ panel: !!document.querySelector(".spk-panel"), pill: !!document.querySelector(".spk-pill") }));
+    if (l4hidden.pill) await tap(pt, ".spk-pill");
+    const l4folded = await state(pt);
+    await tap(pt, ".spk-g5-head");
+    await tap(pt, pt.locator(".spk-panel .spk-btn", { hasText: "Reset" }));
+    const l4back = await state(pt);
+    log.l = { l1, l2: { ...l2, items: l2.items.map((i) => `${i.n}:${i.id}`) }, l3rec, l3rec2, l3g4, l4hidden, l4folded: { expanded: l4folded.expanded, count: l4folded.count }, l4back: l4back.items.filter((i) => i.done).map((i) => i.id) };
+    checks.push([`25 L4: the ticks outlive folding the list, a finger on Hide and on the pill, and the harness's Reset — reopened it is folded as left, 2/${N}, the same two lines ticked`, l4hidden.pill && !l4hidden.panel && l4folded.expanded === "false" && l4folded.count === `2/${N}` && JSON.stringify(l4back.items.filter((i) => i.done).map((i) => i.id)) === JSON.stringify(["undo", "row-buttons"])]);
+
+    // ---- L5: it never takes focus — with nothing focused, and over a row being edited with the
+    // keyboard toolbar up, by finger -----------------------------------------------------------------
+    const l5 = { head: l2f };
+    let k = (await focusAt(pt)).mark;
+    await tap(pt, line("navigate"));
+    l5.blank = await focusAt(pt, k);
+    await tapRow(pt, "n1a");
+    await kbUp(pt, AIR, 526);
+    l5.editing = await focusAt(pt);
+    l5.bar = !!(await pt.$(".kb-bar"));
+    k = l5.editing.mark;
+    await tap(pt, line("write"));
+    await tap(pt, ".spk-g5-head");
+    await tap(pt, ".spk-g5-head");
+    l5.after = await focusAt(pt, k);
+    l5.barAfter = !!(await pt.$(".kb-bar"));
+    l5.ticked = (await state(pt)).items.find((i) => i.id === "write")?.done;
+    l5.tabs = await pt.evaluate(() => [...document.querySelectorAll(".spk-g5 button")].map((b) => b.tabIndex));
+    log.l5 = l5;
+    checks.push(["25 L5: with nothing focused a finger's tap on the head or a line focuses nothing (the body stays active; no focus event)", l5.head.tag === "body" && l5.head.changes.length === 0 && l5.blank.tag === "body" && l5.blank.changes.length === 0]);
+    checks.push(["25 L5: over a row being edited with the keyboard toolbar up, a finger's tap on a line and twice on the head leaves the row's editor focused with its caret where it was (no focusout, no focusin), the toolbar up, the line ticked", l5.editing.row === "n1a" && l5.editing.editor && l5.editing.sel !== null && l5.bar && l5.after.row === "n1a" && l5.after.editor && !l5.after.spike && JSON.stringify(l5.after.sel) === JSON.stringify(l5.editing.sel) && l5.after.changes.length === 0 && l5.barAfter && l5.ticked === true]);
+    checks.push([`25 L5: no control of the section is in the tab order (tabIndex −1, the head and ${N} lines)`, l5.tabs.length === N + 1 && l5.tabs.every((t) => t === -1)]);
+    await kbDown(pt, AIR);
+
+    // ---- L6: equal padding on all four sides, computed — and as ink, each label trimmed ----------
+    const l6 = await pt.evaluate(() =>
+      [...document.querySelectorAll(".spk-g5-head, .spk-g5-item")].map((el) => {
+        const cs = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        const kids = [...el.children].map((s) => s.getBoundingClientRect());
+        const bw = ["Top", "Right", "Bottom", "Left"].map((s) => parseFloat(cs[`border${s}Width`]) || 0);
+        const lead = el.firstElementChild;
+        return {
+          id: el.dataset.g5Item ?? "head",
+          pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].map((v) => parseFloat(v)),
+          ink: [
+            Math.min(...kids.map((b) => b.top)) - r.top - bw[0],
+            r.right - bw[1] - Math.max(...kids.map((b) => b.right)),
+            r.bottom - bw[2] - Math.max(...kids.map((b) => b.bottom)),
+            Math.min(...kids.map((b) => b.left)) - r.left - bw[3],
+          ].map((v) => +v.toFixed(2)),
+          trimmed: [...el.children].every((s) => s.classList.contains("text-trim")),
+          // The lead span is one line ("Gate 5", a number): trimmed to its cap band it is well under its
+          // font size; an untrimmed line box is 1.35 × it.
+          leadH: +lead.getBoundingClientRect().height.toFixed(2),
+          leadFs: parseFloat(getComputedStyle(lead).fontSize),
+        };
+      }),
+    );
+    log.l6 = { head: l6[0], first: l6[1], rest: l6.slice(2).map((x) => `${x.id}:${x.ink.join("/")}`) };
+    checks.push(["25 L6: the head and every line are padded EQUALLY on all four sides (computed, 12px)", l6.length === N + 1 && l6.every((x) => x.pad.every((p) => p === 12))]);
+    checks.push(["25 L6: …and as ink — each label trimmed to its cap band (.text-trim), the labels sit exactly the padding in from every edge", l6.length === N + 1 && l6.every((x) => x.trimmed && x.leadH < 0.85 * x.leadFs && x.ink.every((v, i) => Math.abs(v - x.pad[i]) <= 0.5))]);
+
+    // ---- L10: a tap on a line never ends a touch selection (`data-keeps-selection`) ----------------
+    await pt.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/touchSelect.ts")).beginTouchSelection("n1a"));
+    await settle(pt, 120);
+    const l10 = { before: await selLive(pt) };
+    await tap(pt, line("select"));
+    l10.afterTap = await selLive(pt);
+    // …and the compat mousedown iOS sends after a tap, dispatched as WebKit would, at the line.
+    await pt.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      const r = el.getBoundingClientRect();
+      el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, composed: true, button: 0, buttons: 1, clientX: r.left + 20, clientY: r.top + 10, view: window }));
+    }, line("select"));
+    await settle(pt);
+    l10.afterCompat = await selLive(pt);
+    l10.ticked = (await state(pt)).items.find((i) => i.id === "select")?.done;
+    // A finger leaves no fill behind it (hover is keyed on `data-finger`), once the fade has run.
+    await pt.waitForTimeout(300);
+    l10.finger = await pt.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      return { finger: document.documentElement.hasAttribute("data-finger"), bg: getComputedStyle(el).backgroundColor };
+    }, line("select"));
+    log.l10 = l10;
+    checks.push(["25 L10: in a touch selection, a finger's tap on a line — and the compat mousedown after it — leaves the selection live (item 5 can be ticked mid-selection)", l10.before.live && JSON.stringify(l10.before.ids) === '["n1a"]' && l10.afterTap.live && JSON.stringify(l10.afterTap.ids) === '["n1a"]' && l10.afterCompat.live && JSON.stringify(l10.afterCompat.ids) === '["n1a"]' && l10.ticked === true]);
+    checks.push(["25 L10: a finger's tap leaves no sticky highlight — finger mode on, the tapped line clear 300ms later", l10.finger.finger && l10.finger.bg === "rgba(0, 0, 0, 0)"]);
+    await pt.close();
+
+    // ---- L7: the rows' highlight arrives at once and leaves over 200ms — hover and a held press,
+    // computed in both states and as painted, on the phone idiom with a mouse ------------------------
+    const pm = await harnessPage(AIR, { mouse: true });
+    await pm.click(".spk-g5-head");
+    await settle(pm);
+    const read = (el) =>
+      el.evaluate((e) => {
+        const cs = getComputedStyle(e);
+        return { hover: e.matches(":hover"), active: e.matches(":active"), prop: cs.transitionProperty, dur: cs.transitionDuration, bg: cs.backgroundColor };
+      });
+    const away = { x: 2, y: 200 };
+    const hoverRead = async (sel) => {
+      const el = pm.locator(sel).first();
+      await el.scrollIntoViewIfNeeded();
+      // At rest: the pointer well away, and any fade an earlier press left run out.
+      await pm.mouse.move(away.x, away.y);
+      await pm.waitForTimeout(300);
+      const rest = await read(el);
+      const bb = await el.boundingBox();
+      await pm.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2);
+      await frames(pm);
+      const on = await read(el);
+      await pm.mouse.move(away.x, away.y);
+      await frames(pm);
+      const off = await read(el);
+      await pm.waitForTimeout(300);
+      const gone = await read(el);
+      return { rest, on, off, gone };
+    };
+    const l7 = { head: await hoverRead(".spk-g5-head"), line: await hoverRead(line("judge")), last: await hoverRead(line("row-buttons")) };
+    // A held press (a finger's highlight is `:active`; the phone has no hover): pressed on the line,
+    // then the pointer moved off it still held, so `:hover` no longer applies and only `:active` can
+    // paint — it arrives at once, and fades once released.
+    {
+      const el = pm.locator(line("turn"));
+      await el.scrollIntoViewIfNeeded();
+      const bb = await el.boundingBox();
+      await pm.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2);
+      await pm.mouse.down();
+      await pm.mouse.move(away.x, away.y);
+      await frames(pm);
+      const on = await read(el);
+      await pm.mouse.up();
+      await frames(pm);
+      const off = await read(el);
+      await pm.waitForTimeout(300);
+      const gone = await read(el);
+      l7.press = { on, off, gone };
+    }
+    await pm.close();
+    log.l7 = l7;
+    const fadeOut = (s) => !s.hover && !s.active && /background-color/.test(s.prop) && s.dur === "0.2s";
+    const CLEAR = "rgba(0, 0, 0, 0)";
+    const FILL = "rgba(255, 255, 255, 0.08)";
+    const hovers = [l7.head, l7.line, l7.last];
+    checks.push(["25 L7: un-hovered, the head and two lines carry `background-color 200ms` (the fade OUT) and no fill; hovered, `0s` (the instant IN)", hovers.every((h) => fadeOut(h.rest) && h.rest.bg === CLEAR && h.on.hover && h.on.dur === "0s" && /background-color/.test(h.on.prop) && fadeOut(h.off) && fadeOut(h.gone))]);
+    checks.push(["25 L7: …as it paints — the full fill two frames after the pointer arrives, still part-way out two frames after it leaves, gone by 300ms", hovers.every((h) => h.on.bg === FILL && h.off.bg !== CLEAR && h.off.bg !== FILL && h.gone.bg === CLEAR)]);
+    checks.push(["25 L7: a held press, the pointer moved off it (`:active` alone, no hover) — `0s` and the full fill while held, `200ms` part-way out once released, clear by 300ms", l7.press.on.active && !l7.press.on.hover && l7.press.on.dur === "0s" && l7.press.on.bg === FILL && fadeOut(l7.press.off) && l7.press.off.bg !== CLEAR && l7.press.off.bg !== FILL && l7.press.gone.bg === CLEAR]);
+
+    // ---- L8: the open list fits every phone page (375–440 pt, portrait) ----------------------------
+    const l8 = [];
+    for (const size of PAGES) {
+      const pg = await harnessPage(size);
+      await tap(pg, ".spk-g5-head");
+      const fit = await pg.evaluate(() => {
+        const r = (el) => el.getBoundingClientRect();
+        const panel = document.querySelector(".spk-panel");
+        const body = document.querySelector(".spk-body");
+        const bb = r(body);
+        const items = [...document.querySelectorAll(".spk-g5-item")];
+        const lines = items.map((el) => {
+          const t = el.querySelector(".spk-g5-text");
+          const b = r(el);
+          return { textW: Math.round(r(t).width), over: t.scrollWidth - t.clientWidth, inside: b.left >= bb.left - 0.5 && b.right <= bb.right + 0.5 };
+        });
+        const last = items[items.length - 1];
+        last.scrollIntoView({ block: "nearest" });
+        const lb = r(last);
+        const reach = lb.top >= bb.top - 0.5 && lb.bottom <= bb.bottom + 0.5;
+        body.scrollTop = 0;
+        return { iw: innerWidth, ih: innerHeight, panel: r(panel).toJSON(), top: r(document.querySelector(".topbar")).toJSON(), bodyOver: body.scrollWidth - body.clientWidth, pageOver: document.documentElement.scrollWidth - innerWidth, lines, reach };
+      });
+      l8.push({ page: size.name, size: `${size.w}x${size.h}`, ...fit, lines: undefined, minTextW: Math.min(...fit.lines.map((x) => x.textW)), over: Math.max(...fit.lines.map((x) => x.over)), allInside: fit.lines.length === N && fit.lines.every((x) => x.inside) });
+      await pg.close();
+    }
+    log.l8 = l8;
+    checks.push([`25 L8: at every phone page (${l8.map((x) => x.size).join(", ")}) the open list's panel lies inside the page — 12px in from the right edge, left of it inside the page, below the TopBar, its bottom 12px above the page's — with no sideways overflow (the page, the panel's body, any line's text), every line inside the body and at least 240px of text, and the last line reachable by scrolling the body`, l8.length === PAGES.length && l8.every((x) => x.panel.left >= 0 && Math.abs(x.iw - 12 - x.panel.right) <= 0.5 && belowTop(x.panel, x.top) && Math.abs(x.ih - 12 - x.panel.bottom) <= 0.5 && x.bodyOver <= 0 && x.pageOver <= 0 && x.over <= 0 && x.allInside && x.minTextW >= 240 && x.reach)]);
+
+    // ---- L9: with the keyboard toolbar up, and with the selection bar, the open panel covers neither
+    // (nor the TopBar), at the text sizes 14, 24 and 40 (the bars grow with the text); Hide's pill
+    // rides above the toolbar too. The row is focused first, the list opened after (a tap on the head
+    // never takes the caret: L5); the row is the outline's first, `n1`, which no open panel covers at
+    // any of these sizes (at 40 on the SE, `n1a` is under it). -----------------------------------------
+    const l9 = [];
+    for (const kp of KB_PAGES) {
+      for (const font of [14, 24, 40]) {
+        const pg = await harnessPage(kp.base);
+        await pg.evaluate(async (n) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().setFont(n), font);
+        await pg.waitForTimeout(200);
+        await settle(pg);
+        await tapRow(pg, "n1");
+        await kbUp(pg, kp.base, kp.h);
+        await tap(pg, ".spk-g5-head");
+        const kb = await rects(pg);
+        const focus = (await focusAt(pg)).row;
+        await tap(pg, pg.locator(".spk-panel .spk-btn", { hasText: "Hide" }));
+        const pill = await rects(pg);
+        if (pill.pill) await tap(pg, ".spk-pill");
+        await kbDown(pg, kp.base);
+        await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/touchSelect.ts")).beginTouchSelection("n1"));
+        await settle(pg, 120);
+        const sel = await rects(pg);
+        l9.push({ page: kp.name, size: `${kp.base.w}x${kp.h}`, font, focus, kb, pill, sel, open: (await state(pg)).expanded });
+        await pg.close();
+      }
+    }
+    log.l9 = l9.map((x) => ({ ...x, kb: { panel: [x.kb.panel?.top, x.kb.panel?.bottom], bar: [x.kb.kb?.top, x.kb.kb?.bottom], ih: x.kb.ih }, pill: [x.pill.pill?.top, x.pill.pill?.bottom], sel: { panel: [x.sel.panel?.top, x.sel.panel?.bottom], bar: [x.sel.sel?.top, x.sel.sel?.bottom] } }));
+    const roomy = (box) => !!box && box.height >= 120;
+    checks.push([`25 L9: with the list open on the keyboard pages (${KB_PAGES.map((x) => `${x.base.w}×${x.h}`).join(", ")}) at text sizes 14, 24 and 40 (a row being edited, asserted), the panel's bottom is above the keyboard toolbar's top and its top below the TopBar, at least 120px tall; a finger on Hide folds it to the pill, also above the toolbar`, l9.length === KB_PAGES.length * 3 && l9.every((x) => x.open === "true" && x.focus === "n1" && x.kb.ih === Number(x.size.split("x")[1]) && above(x.kb.panel, x.kb.kb) && belowTop(x.kb.panel, x.kb.top) && roomy(x.kb.panel) && !x.pill.panel && above(x.pill.pill, x.pill.kb))]);
+    checks.push(["25 L9: …and in a touch selection the panel's bottom is above the selection bar's top, its top below the TopBar", l9.every((x) => above(x.sel.panel, x.sel.sel) && belowTop(x.sel.panel, x.sel.top) && roomy(x.sel.panel))]);
+
+    ranToEnd = true;
+  } catch (err) {
+    log.aborted = String(err?.message ?? err).slice(0, 300);
+  }
+  checks.push([`25: every step of the section ran to its end${log.aborted ? ` (aborted: ${log.aborted})` : ""}`, ranToEnd]);
+
+  return { checks, log };
+})();
+const gate5Checks = gate5.checks;
 
 // ---- Report ------------------------------------------------------------------
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
@@ -18552,6 +19007,7 @@ const checks = [
   ...kbdChecks,
   ...gate4Checks,
   ...iphoneChecks,
+  ...gate5Checks,
   ["no page errors", errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -18615,6 +19071,7 @@ console.log("truth   :", JSON.stringify({ held: truthHeld, broken: truthBroken.s
 console.log("touch   :", JSON.stringify(touch.log));
 console.log("kbd     :", JSON.stringify(kbd.log));
 console.log("gate 4  :", JSON.stringify(gate4.log));
+console.log("gate 5  :", JSON.stringify(gate5.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

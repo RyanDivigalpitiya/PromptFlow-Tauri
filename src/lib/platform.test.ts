@@ -116,6 +116,7 @@ describe("outside a page (no stamp)", () => {
         caps.pairingFirstRun ||
         caps.spikeHarness ||
         caps.gate4Checklist ||
+        caps.gate5Checklist ||
         caps.contextRowMenu ||
         caps.windowChromeInsets ||
         caps.layoutViewportHeight ||
@@ -178,6 +179,20 @@ describe("which idiom answers what (Phase 13)", () => {
     it(`${name}: ${PHASE13.map((k) => `${k} ${want[k]}`).join(", ")}`, async () => {
       const c = await capsUnder(dataset);
       expect(Object.fromEntries(PHASE13.map((k) => [k, c[k]]))).toEqual(want);
+    });
+  }
+  // The spike panel's printed checklist is the gate Ryan runs on that device: gate 4's on the iPad,
+  // gate 5a's on the iPhone (design-p13 §9), never both, and none on the desktop.
+  const GATES: [string, Record<string, string>, { gate4Checklist: boolean; gate5Checklist: boolean }][] = [
+    ["the desktop (no stamp)", {}, { gate4Checklist: false, gate5Checklist: false }],
+    ["an iPad", { platform: "mobile", idiom: "pad" }, { gate4Checklist: true, gate5Checklist: false }],
+    ["mobile with no idiom (an iPad)", { platform: "mobile" }, { gate4Checklist: true, gate5Checklist: false }],
+    ["an iPhone", { platform: "mobile", idiom: "phone" }, { gate4Checklist: false, gate5Checklist: true }],
+  ];
+  for (const [name, dataset, want] of GATES) {
+    it(`${name}: gate 4's checklist ${want.gate4Checklist}, gate 5's ${want.gate5Checklist}`, async () => {
+      const c = await capsUnder(dataset);
+      expect({ gate4Checklist: c.gate4Checklist, gate5Checklist: c.gate5Checklist }).toEqual(want);
     });
   }
 });

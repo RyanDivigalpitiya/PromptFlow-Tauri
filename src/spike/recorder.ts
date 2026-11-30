@@ -755,6 +755,19 @@ export function recordGate4(item: string, done: boolean): void {
   spikeLog("gate4", gate4Record(item, done, stamp()));
 }
 
+/** A `gate5` record (design-p13 §9, gate 5a's printed checklist on the iPhone, `gate5.ts`): gate 4's
+ * shape exactly — which line a tap ticked (`done: true`) or took back (`false`), and when, on the
+ * record clock (`stamp()`), so a tick sits in `spike.jsonl` beside the `safe`, `kb`, `kb-settle`,
+ * `strip`, `touch` and `sel` records 5a reads back. The line's id, never its text. */
+export function gate5Record(item: string, done: boolean, t: number): { item: string; done: boolean; t: number } {
+  return { item, done, t };
+}
+
+/** Write one `gate5` record now. */
+export function recordGate5(item: string, done: boolean): void {
+  spikeLog("gate5", gate5Record(item, done, stamp()));
+}
+
 /** The selection in the focused editable, read now (offsets and direction, never text). */
 export function editableSelection(): { start: number; end: number; backward: boolean } | null {
   const a = document.activeElement;

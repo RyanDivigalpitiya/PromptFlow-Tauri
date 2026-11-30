@@ -116,6 +116,17 @@
   bottom: calc(12px + var(--pf-bottom-bar, 0px));
 }
 
+/* Gate 5 (design-p13 §9): on the iPhone the panel, gate 5a's list open in it, stays between the
+   TopBar and the bottom bars at every phone size and text size — at most 62 % of the PAGE
+   (`--pf-vh`, the page's own height; a bare `vh` is the web view's frame, safe-area bands included),
+   and never taller than the page less the TopBar's 44px, 12px under it, the 12px above the bars and
+   the bars themselves. Before it, the SE's page with the keyboard up at text size 24 put the open
+   panel's top 17px down the page, over the TopBar (qa 25 L9). The phone only: the iPad's is as it
+   was. */
+:root[data-platform="mobile"][data-idiom="phone"] .spk-panel {
+  max-height: min(calc(var(--pf-vh, 100vh) * 0.62), calc(var(--pf-vh, 100vh) - 68px - var(--pf-bottom-bar, 0px)));
+}
+
 /* Phase 13 (C4): on the phone Settings and the template editor fill the page, and the template
    sheet's Cancel and Save sit in its bottom-right corner — under the pill (or the open panel), which
    took their taps (the phone check's `sheets` group, C4's guard run: a finger on Cancel reached the
@@ -174,16 +185,20 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Gate 4's printed checklist (design-p12 §9, `gate4.ts`): the panel's first section on mobile, folded
-   under its head until Ryan opens it. Scoped to mobile like the probe strip above (`caps.gate4Checklist`
-   draws it nowhere else), so the desktop's dev build gains no rule. The head and every line are list
-   rows: padded 12px on all four sides — a finger's target, and each label trimmed to its cap band (the
-   SPARC Design System's `.text-trim`), so the padding IS the ink's gap on every side — and the house
-   highlight: it arrives at once (`transition-duration: 0s` while pressed or hovered) and leaves over
-   200ms (the base rule's duration, which runs once the state no longer applies). Hover is keyed on
-   Phase 11's `data-finger`, as the keyboard toolbar's is, so a finger's tap leaves no sticky fill. */
+/* The gates' printed checklists — gate 4's on the iPad (design-p12 §9, `gate4.ts`, `.spk-g4…`) and gate
+   5a's on the iPhone (design-p13 §9, `gate5.ts`, `.spk-g5…`), the one rule set for both: the panel's
+   first section on mobile, folded under its head until Ryan opens it. Scoped to mobile like the probe
+   strip above (`caps.gate4Checklist` and `caps.gate5Checklist` draw them nowhere else), so the desktop's
+   dev build gains no rule. The head and every line are list rows: padded 12px on all four sides — a
+   finger's target, and each label trimmed to its cap band (the SPARC Design System's `.text-trim`), so
+   the padding IS the ink's gap on every side — and the house highlight: it arrives at once
+   (`transition-duration: 0s` while pressed or hovered) and leaves over 200ms (the base rule's duration,
+   which runs once the state no longer applies). Hover is keyed on Phase 11's `data-finger`, as the
+   keyboard toolbar's is, so a finger's tap leaves no sticky fill. */
 :root[data-platform="mobile"] .spk-g4-head,
-:root[data-platform="mobile"] .spk-g4-item {
+:root[data-platform="mobile"] .spk-g4-item,
+:root[data-platform="mobile"] .spk-g5-head,
+:root[data-platform="mobile"] .spk-g5-item {
   appearance: none;
   box-sizing: border-box;
   display: grid;
@@ -205,14 +220,19 @@
 
 :root[data-platform="mobile"] .spk-g4-head:active,
 :root[data-platform="mobile"] .spk-g4-item:active,
+:root[data-platform="mobile"] .spk-g5-head:active,
+:root[data-platform="mobile"] .spk-g5-item:active,
 :root[data-platform="mobile"]:not([data-finger]) .spk-g4-head:hover,
-:root[data-platform="mobile"]:not([data-finger]) .spk-g4-item:hover {
+:root[data-platform="mobile"]:not([data-finger]) .spk-g4-item:hover,
+:root[data-platform="mobile"]:not([data-finger]) .spk-g5-head:hover,
+:root[data-platform="mobile"]:not([data-finger]) .spk-g5-item:hover {
   background: rgba(255, 255, 255, 0.08);
   transition-duration: 0s;
 }
 
 /* The head: the section title's look (the panel's h4), the count ticked, the fold. */
-:root[data-platform="mobile"] .spk-g4-head {
+:root[data-platform="mobile"] .spk-g4-head,
+:root[data-platform="mobile"] .spk-g5-head {
   grid-template-columns: minmax(0, 1fr) auto auto;
   font-size: 11px;
   font-weight: 600;
@@ -221,39 +241,47 @@
   color: rgba(255, 255, 255, 0.5);
 }
 
-:root[data-platform="mobile"] .spk-g4-count {
+:root[data-platform="mobile"] .spk-g4-count,
+:root[data-platform="mobile"] .spk-g5-count {
   font-variant-numeric: tabular-nums;
 }
 
 /* Bare text under the head (no fill, so no padding), its left edge on the lines' text. */
-:root[data-platform="mobile"] .spk-g4-hint {
+:root[data-platform="mobile"] .spk-g4-hint,
+:root[data-platform="mobile"] .spk-g5-hint {
   margin: 4px 12px 8px;
   color: rgba(255, 255, 255, 0.6);
 }
 
 /* A line: §9's number (or "+" for a line added beside it), the words, the tick. Unticked lines are
    ink at 85 %; a ticked one turns the gate-1 rows' green. */
-:root[data-platform="mobile"] .spk-g4-item {
+:root[data-platform="mobile"] .spk-g4-item,
+:root[data-platform="mobile"] .spk-g5-item {
   grid-template-columns: 1.5em minmax(0, 1fr) auto;
   color: rgba(255, 255, 255, 0.85);
 }
 
-:root[data-platform="mobile"] .spk-g4-item.done {
+:root[data-platform="mobile"] .spk-g4-item.done,
+:root[data-platform="mobile"] .spk-g5-item.done {
   color: #7ee2a8;
 }
 
-:root[data-platform="mobile"] .spk-g4-n {
+:root[data-platform="mobile"] .spk-g4-n,
+:root[data-platform="mobile"] .spk-g5-n {
   font-variant-numeric: tabular-nums;
   color: rgba(255, 255, 255, 0.45);
 }
 
-:root[data-platform="mobile"] .spk-g4-item.done .spk-g4-n {
+:root[data-platform="mobile"] .spk-g4-item.done .spk-g4-n,
+:root[data-platform="mobile"] .spk-g5-item.done .spk-g5-n {
   color: inherit;
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root[data-platform="mobile"] .spk-g4-head,
-  :root[data-platform="mobile"] .spk-g4-item {
+  :root[data-platform="mobile"] .spk-g4-item,
+  :root[data-platform="mobile"] .spk-g5-head,
+  :root[data-platform="mobile"] .spk-g5-item {
     transition: none;
   }
 }
