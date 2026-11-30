@@ -1,4 +1,5 @@
 import { askOpen } from "./ask";
+import { dismissField } from "./keyboard";
 import { useMenus } from "./menus";
 import { useSettings } from "./settings";
 import { templateEditorOpen } from "./templateEditor";
@@ -65,8 +66,8 @@ export function installPaneDrawer(): () => void {
   const off = useWindowState.subscribe((next, prev) => {
     const r = drawerReaction(prev, next, mounted);
     if (r === "dismiss") {
-      const a = document.activeElement;
-      if (a && a !== document.body && typeof (a as HTMLElement).blur === "function") (a as HTMLElement).blur();
+      // Phase 12's Dismiss itself (the toolbar's, and G4-1's hide-key end): one definition of the action.
+      dismissField();
       useWindowState.getState().clearFocus();
       endTouchSelection();
     } else if (r === "refuse" || r === "close") {
