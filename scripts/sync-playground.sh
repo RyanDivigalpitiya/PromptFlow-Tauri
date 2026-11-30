@@ -20,7 +20,9 @@
 #                                            (this tree's own hub and driver), anything else exits
 #                                            2, nothing is auto-detected; a step that finds the hub
 #                                            or the driver other than stated prints ONE line
-#                                            beginning `live-expect:` and exits 1
+#                                            beginning `live-expect:` and exits 1; and the
+#                                            week's sampler and its summary (scripts/sync-
+#                                            measure.sh) against this hub, whatever its version
 #   scripts/sync-playground.sh free-ports [N]  N free loopback ports none of the rails refuse
 #                                            (the driver's own pick; Phase 8's unreachable hub)
 #
@@ -386,13 +388,16 @@ check_body() {
 }
 
 # Live updates (Phase 14, design-p14 §4.6.1), as the caller stated them: (1) what the hub
-# offers, on its status line and its health; (3) with a driver that has them, the loop itself —
+# offers, on its status line and its health; (2) the measuring week's sampler and summary
+# (scripts/sync-measure.sh, §4.4.2) against this hub — two samples 30 s apart, into the check's
+# own temp directory, taken AROUND step (3), so the summary reads the hub's own counters of a
+# window in which b waited (or could not); (3) with a driver that has them, the loop itself —
 # against a hub that offers nothing it never waits, and against one that does, ONLY the wait can
-# deliver (no poll, no grace, the edit made once the hub holds b's wait). Step (2), the sampler,
-# is C8's. Every way the hub or the driver can differ from what was stated ends in ONE
-# `live-expect:` line and exit 1, so the compat self-test can tell such a failure from any other.
+# deliver (no poll, no grace, the edit made once the hub holds b's wait). Every way the hub or
+# the driver can differ from what was stated ends in ONE `live-expect:` line and exit 1, so the
+# compat self-test can tell such a failure from any other.
 live_steps() {
-  local status_out health stats line out bpid i held woken immediate woken2 immediate2 t0
+  local status_out health line
   expect_fail() { echo "live-expect: $*"; exit 1; }
   echo "--- live updates (Phase 14): PF_PLAYGROUND_LIVE=$LIVE PF_PLAYGROUND_DRIVER_LIVE=$DRIVER_LIVE"
   status_out=$("$REPO/scripts/sync-status.sh" --stats "$STATUS_URL" 2>&1) || true
@@ -411,6 +416,81 @@ live_steps() {
       || expect_fail "expected /v1/health to name no liveWait; it reads: $(printf '%s' "$health" | head -c 200)"
     ok "(1) the hub offers no live updates: $line"
   fi
+  sampler_start
+  live_loop_step
+  sampler_finish
+}
+
+# (2), first half: the sampler in the background — its first sample taken before step (3) starts.
+# A check that stops early stops it too (this subshell's EXIT trap), and its children with it.
+sampler_start() {
+  local i
+  echo "+ scripts/sync-measure.sh sample --stats $STATUS_URL --every 30 --count 2 --out \$BASE/measure.jsonl &"
+  "$REPO/scripts/sync-measure.sh" sample --stats "$STATUS_URL" --every 30 --count 2 --out "$BASE/measure.jsonl" \
+    >"$BASE/measure.out" 2>&1 &
+  SAMPLER_PID=$!
+  trap stop_sampler EXIT
+  for i in $(seq 1 250); do
+    [ -s "$BASE/measure.jsonl" ] && break
+    sleep 0.1
+  done
+  [ -s "$BASE/measure.jsonl" ] || { echo "FAILED: the sampler wrote no first sample within 25 s: $(cat "$BASE/measure.out")"; exit 1; }
+  ok "(2) the sampler took its first sample"
+}
+
+stop_sampler() {
+  local kids
+  [ -n "${SAMPLER_PID:-}" ] || return 0
+  kids=$(pgrep -P "$SAMPLER_PID" 2>/dev/null || true)
+  kill "$SAMPLER_PID" 2>/dev/null || true
+  # shellcheck disable=SC2086
+  [ -z "$kids" ] || kill $kids 2>/dev/null || true
+  SAMPLER_PID=
+}
+
+# (2), second half: two answered samples, and a summary that exits 0 and reads the hub as stated —
+# without live updates every Phase 14 figure is `-` (no `waits`, no CPU, no device mode); with
+# them the figures are there, and with a driver that has live-run b's device-day is `live` (its
+# waits grew between the samples) and a's `off` (it pulled and pushed, never waited) — the hub's
+# own counts telling a switched-on device from a switched-off one, as the week's will.
+sampler_finish() {
+  local out
+  if ! wait "$SAMPLER_PID"; then
+    SAMPLER_PID=
+    echo "FAILED: the sampler exited badly: $(cat "$BASE/measure.out")"
+    exit 1
+  fi
+  SAMPLER_PID=
+  [ "$(wc -l <"$BASE/measure.jsonl" | tr -d ' ')" = 2 ] \
+    || { echo "FAILED: the sampler wrote $(wc -l <"$BASE/measure.jsonl" | tr -d ' ') lines, not 2"; exit 1; }
+  jq -e -s 'length == 2 and all(.[]; .stats_status == 200 and (.health | type) == "object")' "$BASE/measure.jsonl" >/dev/null \
+    || { echo "FAILED: a sample was not answered:"; cat "$BASE/measure.jsonl"; exit 1; }
+  echo "+ scripts/sync-measure.sh summary \$BASE/measure.jsonl"
+  out=$("$REPO/scripts/sync-measure.sh" summary "$BASE/measure.jsonl") \
+    || { echo "FAILED: the summary exited non-zero:"; printf '%s\n' "$out"; exit 1; }
+  printf '%s\n' "$out" | sed 's/^/    /'
+  has() { printf '%s\n' "$out" | grep -qE "$1"; }
+  if [ "$LIVE" = absent ]; then
+    ! has '^  waits +[0-9]' && ! has '^  hub +cpu [0-9]' && ! has '^  device .* (live|off|idle): ' \
+      || expect_fail "expected the summary to read a hub without live updates (waits, cpu and every device's mode '-'); it read Phase 14 figures"
+    ok "(2) two samples, and the summary reads a hub without live updates: every Phase 14 figure '-'"
+  else
+    has '^  waits +[0-9]+: ' && has '^  hub +cpu [0-9]+\.[0-9]{2} % ' \
+      || expect_fail "expected the summary to read the hub's live and process figures; it read none"
+    if [ "$DRIVER_LIVE" = 1 ]; then
+      has '^  device +Playground B \[[^]]*\] live: ' && has '^  device +Playground A \[[^]]*\] off: ' \
+        || expect_fail "expected the summary to read Playground B's window as live and Playground A's as off"
+      ok "(2) two samples, and the summary reads Playground B's window live and Playground A's off, from the hub's own counts"
+    else
+      ! has '^  device .* live: ' || expect_fail "expected no device-day read as live (no driver here waits)"
+      ok "(2) two samples, and the summary reads the hub's figures with no device live"
+    fi
+  fi
+}
+
+# (3) the loop itself, with a driver that has live-run.
+live_loop_step() {
+  local out bpid i held stats woken immediate woken2 immediate2 t0
   if [ "$DRIVER_LIVE" = 0 ]; then
     ok "(3) skipped: the driver is stated to have no live-run"
     return 0
