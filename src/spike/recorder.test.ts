@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { editableSelection, KB_SETTLE_KEYS, kbEndRecord, kbRecord, kbSettleFacts, keydownRecord, keyTrace, MASKED, menuItemIndex, rowOf, selRecord, sigOf, TAP_TARGETS } from "./recorder";
+import { editableSelection, followRecord, KB_SETTLE_KEYS, kbEndRecord, kbRecord, kbSettleFacts, keydownRecord, keyTrace, MASKED, menuItemIndex, rowOf, selRecord, sigOf, TAP_TARGETS } from "./recorder";
 import { MATRIX } from "./matrix";
 import { dispatchKey, keySig, UNDO_KEY } from "../lib/nativeInput";
 
@@ -147,6 +147,16 @@ describe("Phase 12's records (the soft keyboard check)", () => {
     expect(f.bar).toBeNull();
     expect(f.selBar).toBeNull();
     expect(f.cover).toBe(0);
+    expect(f.scrollTop).toBe(0);
+  });
+
+  it("a `follow` record (gate 4's G4-2): the trigger, the scroll, the caret line and the box, rounded — and null for any other shape", () => {
+    const r = followRecord({ why: "watch", d: 97.66, caret: { top: 470.29, bottom: 486.77 }, box: { top: 44, bottom: 398.04 }, scrollTop: 79519.4, text: "private words" });
+    expect(r).toEqual({ why: "watch", d: 97.7, caret: { top: 470.3, bottom: 486.8 }, box: { top: 44, bottom: 398 }, scrollTop: 79519.4 });
+    expect(JSON.stringify(r)).not.toContain("private");
+    expect(followRecord(null)).toBeNull();
+    expect(followRecord({ why: "watch", d: 1, caret: null, box: { top: 0, bottom: 1 }, scrollTop: 0 })).toBeNull();
+    expect(followRecord({ why: 3, d: 1, caret: { top: 0, bottom: 1 }, box: { top: 0, bottom: 1 }, scrollTop: 0 })).toBeNull();
   });
 
   it("a pointerdown names the row it landed in, and the tap targets gained Phase 12's, appended after Phase 11's", () => {

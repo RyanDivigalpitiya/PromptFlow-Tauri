@@ -155,6 +155,14 @@ export const caps: Readonly<{
    * `hardware`, GameController's reading), after a grace a folio's late connect can still cancel.
    * The folio attached mid-edit gives the same hide and never ends it. */
   hideKeyEndsEdit: boolean;
+  /** The caret follow keeps WATCHING once it has followed (gate 4's G4-2, `lib/caretFollow.ts`):
+   * for `FOLLOW_SETTLE_MS` after a keyboard event, a resize of the outline's box, a field taking
+   * focus or a finger lifting, it measures the caret line every frame and brings it back when
+   * something other than the user moved it out of the box — on iOS the virtualizer applies the
+   * scroll corrections it held back during a touch as one late scroll from its own last-known
+   * offset, which can land just after the follow's and undo it — and the user's own hand (a press, a
+   * finger landing, a wheel) ends the watch. */
+  caretFollowSettles: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -189,6 +197,7 @@ export const caps: Readonly<{
   rowActionsKeepCaret: mobile,
   spacedRowActions: mobile,
   hideKeyEndsEdit: mobile,
+  caretFollowSettles: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

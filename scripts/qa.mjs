@@ -12945,6 +12945,9 @@ const kbd = await (async () => {
   await kbShow(pa3, { overlap: 400 });
   await settle(pa3);
   a3.after = await caretNow(pa3);
+  // A finger's pan: its touch lands first (the `touchstart` it begins with — the user's own hand,
+  // which ends the follow's watch, gate 4's G4-2), then the outline moves.
+  await pa3.evaluate(() => document.querySelector(".outline-scroll").dispatchEvent(new Event("touchstart", { bubbles: true })));
   await scrollBy(pa3, 300);
   await settle(pa3, 200);
   a3.away = await caretNow(pa3);
@@ -12954,7 +12957,7 @@ const kbd = await (async () => {
   await pa3.close();
   log.a3 = a3;
   checks.push(["22b A3: a caret line already inside the shortened box — the keyboard rises and the outline does not move (never yanks)", a3.before.active === "p12-6" && a3.before.caret.bottom < 900 && a3.before.scrollTop > 50 && inBox(a3.after) && a3.after.scrollTop === a3.before.scrollTop]);
-  checks.push(["22b A4: the outline scrolled 300 px away from the caret (now above the box), nothing typed — it stays scrolled away", a3.away.caret.bottom < a3.away.box.top && Math.abs(a3.away.scrollTop - (a3.after.scrollTop + 300)) <= 1 && a3.later.scrollTop === a3.away.scrollTop && a3.later.active === "p12-6"]);
+  checks.push(["22b A4: a finger's pan carries the outline 300 px away from the caret (now above the box) right after the keyboard, nothing typed — it stays scrolled away (the hand ends the follow's watch)", a3.away.caret.bottom < a3.away.box.top && Math.abs(a3.away.scrollTop - (a3.after.scrollTop + 300)) <= 1 && a3.later.scrollTop === a3.away.scrollTop && a3.later.active === "p12-6"]);
 
   // A5: at 600 × 900 (compact: the focus pane is the TOP strip) with the pane open, a soft keyboard
   // closes the strip with its own drawer animation, and the TopBar's focus button shows it closed; a
@@ -13209,6 +13212,103 @@ const kbd = await (async () => {
   // Review R26: a bar is never resized for in qa's emulation either, so the page's height is not judged.
   checks.push(["22b A11: a hardware keyboard's 100 px docked bar — no keyboard toolbar, --pf-kb-cover and the shell's bottom padding 100px, the scroller's box ending above it, the range grown and the caret line inside", !a11.bar && a11.shell.cover === "100px" && a11.shell.pad === "100px" && a11.after.box.bottom <= a11.after.ih - 100 + 0.5 && a11.after.scrollTop > a11.before.scrollTop + 1 && inBox(a11.after)]);
   checks.push(["22b A11: the bar gone — the cover and the shell's padding back to 0px", a11.hidden.cover === "0px" && a11.hidden.pad === "0px"]);
+
+  // ---- 22b · G4-2 (gate 4): the caret line when the outline moves AFTER the follow ---------------
+  // Ryan's iPad (s 1795975326046, t 2754974): a Stage Manager window, its page 723 × 850; a row
+  // tapped low in it (its caret line at 521–539); the keyboard's event (show, overlap 392, height
+  // 528, 383 ms) a frame BEFORE the page's resize to 468 — and once it settled the outline had moved
+  // 155 px the WRONG way (scrollTop 334962 → 334807), the line at 676–694 under the toolbar, with no
+  // event after it. Measured in the simulator with an instrumented build (iOS 26.5): the virtualizer
+  // (TanStack Virtual 3.17.4) takes an iOS path when the page reports touch points — it holds back
+  // the scroll correction of every row it re-measures while a touch is down on the outline (its own
+  // `touchstart` / `touchend` listeners on the scroller) and applies the sum as ONE scroll to its
+  // last-known offset plus the sum, 150 ms after the touch's end or once scrolling stops; and a quick
+  // two-finger pinch (the font's) ends with no `touchend` reaching the page (33 of the 35 pinches in
+  // Ryan's session, and the simulator's), so its re-measures stay held back until the NEXT touch's
+  // end — the tap that raises the keyboard — and land just after the follow's scroll. In the
+  // simulator the flush came 9 ms after the follow's write, before the virtualizer had seen it, and
+  // undid it (+356 px reverted, the line under the keyboard); Ryan's −155 fits either order. Both of
+  // Ryan's failures came seconds after a pinch (t 2753511 before 2754974; t 2785028 before 2790051,
+  // the full-screen case); the other 43 soft-keyboard events of that session on which the follow
+  // had to act followed. The replay: the
+  // iPad's touch points (`maxTouchPoints` 5, before the app loads — what puts the virtualizer on its
+  // iOS path), a long outline, the pinch's fingers landing (`touchstart`) and its font change with
+  // no `touchend`, a trusted finger tap low in the window, then the keyboard's event first and the
+  // resize after. Here the held-back sum lands once the follow's scroll stops: the order a replay
+  // can rely on (the simulator's landed in the 9 ms before the virtualizer saw the follow's scroll).
+  const G42_ROWS = [];
+  for (let i = 0; i < 3000; i++) G42_ROWS.push(node(`g42-${i}`, null, i * 1024, `g42 row ${i} ` + "lorem ipsum dolor ".repeat((i * 37) % 11), "bulletPoint"));
+  const G42_SNAPSHOT = { rev: 1, nodes: G42_ROWS, canUndo: false, canRedo: false };
+  const G42_IPAD = () => Object.defineProperty(Navigator.prototype, "maxTouchPoints", { configurable: true, get: () => 5 });
+  const g42Page = async () => {
+    const pg = await shellPage(G42_SNAPSHOT, { width: 723, height: 850, hasTouch: true, init: G42_IPAD });
+    await pg.evaluate(KB_INIT);
+    await pg.evaluate(CARET_ORACLE);
+    await pg.waitForTimeout(200);
+    return pg;
+  };
+  const g42Font = (pg, f) => pg.evaluate(async (f) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().setFont(f), f);
+  /** Every write to the outline's scroll from here on, in order: the follow's (`scrollTop`) and the
+   * virtualizer's (`scrollTo`), with the follow's own `follow` events beside them. */
+  const g42Instrument = (pg) =>
+    pg.evaluate(() => {
+      const sc = document.querySelector(".outline-scroll");
+      window.__G42 = [];
+      const st = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+      Object.defineProperty(sc, "scrollTop", { configurable: true, get() { return st.get.call(this); }, set(v) { window.__G42.push({ t: performance.now(), k: "set", from: st.get.call(this), to: v }); st.set.call(this, v); } });
+      const to = sc.scrollTo.bind(sc);
+      sc.scrollTo = (o) => { window.__G42.push({ t: performance.now(), k: "to", from: st.get.call(sc), to: o?.top }); return to(o); };
+      window.addEventListener("pf:caret-follow", (e) => window.__G42.push({ t: performance.now(), k: "follow", why: e.detail.why, d: e.detail.d }));
+    });
+  const g42Run = async ({ pinch = true, f0 = 19, f1 = 14, up = 4000 } = {}) => {
+    const pg = await g42Page();
+    await g42Font(pg, f0);
+    await settle(pg, 300);
+    await toEnd(pg);
+    await scrollBy(pg, -up);
+    await settle(pg, 300);
+    if (pinch) {
+      // The pinch's two fingers land on the outline (a plain `touchstart`: WebKit's TouchEvent cannot
+      // be constructed, and the virtualizer's listener reads no touches), the font follows the
+      // pinch's scale in steps, and NO touchend comes, as on the iPad.
+      await pg.evaluate(() => document.querySelector(".outline-scroll").dispatchEvent(new Event("touchstart", { bubbles: true })));
+      for (let k = 1; k <= 8; k++) {
+        await g42Font(pg, f0 + ((f1 - f0) * k) / 8);
+        await frames2(pg);
+      }
+      await pg.waitForTimeout(840);
+    }
+    // A trusted finger tap on the row whose text sits at ~528 (the caret line at 521–539 on the iPad).
+    const id = await pg.evaluate(() => {
+      const rows = [...document.querySelectorAll(".node-row[data-node-id] .node-text-wrap")];
+      const hit = rows.find((r) => { const b = r.getBoundingClientRect(); return b.top <= 528 && b.bottom >= 528; }) ?? rows.find((r) => r.getBoundingClientRect().top > 500);
+      return hit.closest(".node-row").dataset.nodeId;
+    });
+    const bb = await rowText(pg, id).boundingBox();
+    await g42Instrument(pg);
+    await pg.touchscreen.tap(bb.x + Math.min(12, bb.width / 2), Math.min(bb.y + Math.min(10, bb.height / 2), 528));
+    await pg.waitForTimeout(40);
+    const before = await caretNow(pg);
+    await kbShow(pg, { overlap: 382, height: 528, duration: 383 }, "event-first");
+    await pg.waitForTimeout(700);
+    await frames2(pg);
+    const after = await caretNow(pg);
+    const bar = await pg.evaluate(() => document.querySelector(".kb-bar")?.getBoundingClientRect().top ?? null);
+    const writes = await pg.evaluate(() => window.__G42);
+    await pg.close();
+    return { id, before, after, bar, writes };
+  };
+  const g42 = { pinch: await g42Run(), plain: await g42Run({ pinch: false }) };
+  /** The virtualizer's own scroll write AFTER the follow's first — the held-back correction landing. */
+  const g42Late = (w) => {
+    const first = w.findIndex((x) => x.k === "set");
+    return first >= 0 && w.slice(first + 1).some((x) => x.k === "to" && Math.abs(x.to - x.from) > 20);
+  };
+  const g42Above = (r) => inBox(r.after) && r.bar !== null && r.after.caret.bottom <= r.bar + 0.5;
+  log.g42 = Object.fromEntries(Object.entries(g42).map(([k, r]) => [k, { id: r.id, before: r.before.caret, after: r.after.caret, box: r.after.box, ih: r.after.ih, bar: r.bar, late: g42Late(r.writes), writes: r.writes.map((x) => ({ ...x, t: Math.round(x.t) })) }]));
+  checks.push(["22b G4-2 E (qa's emulation, a precondition — not a product check): the replay took the virtualizer's iOS path — after the pinch with no touchend, the tap and the keyboard, the virtualizer itself scrolled the outline more than 20 px AFTER the follow's first scroll (the held-back correction landing late, as on the iPad)", g42Late(g42.pinch.writes)]);
+  checks.push(["22b G4-2: Ryan's Stage Manager sequence (a 723 × 850 page, a pinch with no touchend, a finger tap at 528, the keyboard's event a frame before the resize to 468) — once it has settled the caret line is inside the outline's box and above the toolbar, though the virtualizer moved the outline after the follow; the follow's watch brought it back", g42.pinch.before.active === g42.pinch.id && g42.pinch.after.active === g42.pinch.id && g42.pinch.after.ih === 468 && g42Above(g42.pinch) && g42.pinch.writes.some((x) => x.k === "follow" && x.why === "watch")]);
+  checks.push(["22b G4-2: the same tap and keyboard with no pinch before it — the caret line inside the box and above the toolbar (the ordinary follow)", g42.plain.after.active === g42.plain.id && g42.plain.after.ih === 468 && g42Above(g42.plain)]);
 
   // ---- 22c · the toolbar above the soft keyboard (C4) -------------------------------------------
   // `.kb-bar` (KeyboardBar.tsx): shown above a docked SOFT keyboard of this app's while a field is
