@@ -201,7 +201,12 @@ export const caps: Readonly<{
    * same blur, so the defocus prune removes an abandoned empty row — when a docked soft keyboard
    * went down with a field still focused and NO hardware keyboard connected (the payload's
    * `hardware`, GameController's reading), after a grace a folio's late connect can still cancel.
-   * The folio attached mid-edit gives the same hide and never ends it. */
+   * The folio attached mid-edit gives the same hide and never ends it. On for the iPhone too
+   * (deliberately, Phase 13's review): a phone keyboard has no hide key, so there it can arm only on
+   * iOS's own lone hide that leaves the field focused and does not bring the keyboard back within
+   * `HIDE_END_GRACE_MS` — and that edit then ends as Dismiss would, the outcome
+   * docs/mobile/soft-keyboard.md §11 accepts for such hides on the iPad. Gate 5a reads any such end
+   * back from the phone's `kb-end` records (docs/mobile/iphone.md). */
   hideKeyEndsEdit: boolean;
   /** The caret follow keeps WATCHING once it has followed (gate 4's G4-2, `lib/caretFollow.ts`):
    * for `FOLLOW_SETTLE_MS` after a keyboard event, a resize of the outline's box or a field taking

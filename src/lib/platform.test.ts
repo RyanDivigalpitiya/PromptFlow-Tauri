@@ -181,6 +181,25 @@ describe("which idiom answers what (Phase 13)", () => {
       expect(Object.fromEntries(PHASE13.map((k) => [k, c[k]]))).toEqual(want);
     });
   }
+  // Gate 4's four, per idiom. The iPhone keeps G4-1 (the hide key ends the edit) and G4-2 (the caret
+  // follow settles): both are platform-wide — the phone has the same TanStack Virtual outline and the
+  // same native pinch behind G4-2's late scroll, and G4-1 arms there only on iOS's own lone hide that
+  // leaves the field focused (an iPhone keyboard has no hide key). It keeps G4-3a (+ and zoom keep the
+  // caret) and the Mac's 14 px slots (spacedRowActions false: the phone's pitch is an open question for
+  // Ryan, and classify() keeps every phone compact anyway).
+  const GATE4 = ["rowActionsKeepCaret", "spacedRowActions", "hideKeyEndsEdit", "caretFollowSettles"] as const;
+  const gate4Table: [string, Record<string, string>, Record<(typeof GATE4)[number], boolean>][] = [
+    ["the desktop (no stamp)", {}, { rowActionsKeepCaret: false, spacedRowActions: false, hideKeyEndsEdit: false, caretFollowSettles: false }],
+    ["an iPad", { platform: "mobile", idiom: "pad" }, { rowActionsKeepCaret: true, spacedRowActions: true, hideKeyEndsEdit: true, caretFollowSettles: true }],
+    ["mobile with no idiom (an iPad)", { platform: "mobile" }, { rowActionsKeepCaret: true, spacedRowActions: true, hideKeyEndsEdit: true, caretFollowSettles: true }],
+    ["an iPhone", { platform: "mobile", idiom: "phone" }, { rowActionsKeepCaret: true, spacedRowActions: false, hideKeyEndsEdit: true, caretFollowSettles: true }],
+  ];
+  for (const [name, dataset, want] of gate4Table) {
+    it(`gate 4 (G4-1, G4-2, G4-3) on ${name}: ${GATE4.map((k) => `${k} ${want[k]}`).join(", ")}`, async () => {
+      const c = await capsUnder(dataset);
+      expect(Object.fromEntries(GATE4.map((k) => [k, c[k]]))).toEqual(want);
+    });
+  }
   // The spike panel's printed checklist is the gate Ryan runs on that device: gate 4's on the iPad,
   // gate 5a's on the iPhone (design-p13 §9), never both, and none on the desktop.
   const GATES: [string, Record<string, string>, { gate4Checklist: boolean; gate5Checklist: boolean }][] = [
