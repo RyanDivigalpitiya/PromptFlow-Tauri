@@ -486,11 +486,15 @@ pub async fn window_chrome_insets(webview: tauri::Webview) -> Result<ChromeInset
         let insets = rx
             .recv_timeout(std::time::Duration::from_secs(1))
             .map_err(|_| "the window controls could not be measured".to_string())?;
+        // ONE write (`ios_input::trace`): an `eprintln!` with arguments writes its pieces apart, and
+        // tauri's stderr reader cut the launch's line between two of them (after `raw=[`, after
+        // `raw=[0.`) on both of the phone check's runs once gate 4's GameController start shared
+        // the first page load with it — its `safe` group reads that line, and found none whole.
         #[cfg(debug_assertions)]
-        eprintln!(
+        super::ios_input::trace(&format!(
             "[pf-shell] chrome left={} top_overlap={} raw={:?}",
             insets.left, insets.top_overlap, insets.raw
-        );
+        ));
         Ok(insets)
     })
     .await

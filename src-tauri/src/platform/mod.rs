@@ -1054,6 +1054,25 @@ mod tests {
         assert_eq!(kb.matches(concat!("postNotificationName_", "object_userInfo(")).count(), 1, "one synthetic post, in nudge");
     }
 
+    /// The window-controls trace (`[pf-shell] chrome …`, the line Phase 2's check and the Phase 13
+    /// check's `safe` group read) is ONE write, `ios_input::trace`, never an `eprintln!` with
+    /// arguments, whose pieces tauri's stderr reader can cut into two unified-log entries: on the
+    /// merge of gate 4 into Phase 13 the launch's line was cut on both phone-check runs (after
+    /// `raw=[`, after `raw=[0.`), GameController's start sharing the first page load with it, and
+    /// the `safe` group found no whole line. Debug-only, as before.
+    #[test]
+    fn the_chrome_trace_is_one_write() {
+        let ios = code_only(include_str!("ios.rs"));
+        let body = fn_body(&ios, concat!("pub async fn window_chrome_", "insets("));
+        let fmt = concat!("\"[pf-shell] chrome left={} top_overlap={} ", "raw={:?}\"");
+        let at = body.find(fmt).expect("window_chrome_insets traces the measurement");
+        let head = body[..at].trim_end();
+        assert!(head.ends_with(concat!("super::ios_input::trace(&", "format!(")), "it is written in one write: {head}");
+        let attrs = head[..head.len() - concat!("super::ios_input::trace(&", "format!(").len()].trim_end();
+        assert!(attrs.ends_with(concat!("#[cfg(debug_", "assertions)]")), "in a debug build only");
+        assert!(!body.contains(concat!("eprint", "ln!")), "no eprintln! in it");
+    }
+
     /// Review R9: the page's emit is held in `keyboard_model::EmitSlot` (which takes a poisoned lock
     /// back; its own test panics inside an emit), never a bare `Mutex` whose poisoning would
     /// silence the page for the rest of the process: the keyboard observer locks nothing itself.
