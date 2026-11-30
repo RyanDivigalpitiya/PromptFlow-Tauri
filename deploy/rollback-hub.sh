@@ -19,8 +19,14 @@
 #      status keys first: the candidate (umask 077) is checked by the running binary and
 #      must hold no status key, then put in place.
 #   5. Swap atomically: .prev copied to a temp name beside the binary, then renamed over it.
-#   6. Restart (launchctl kickstart -k), then verify: within 15 s a process other than the
-#      one before answers 401 on loopback /v1/health at the config's `port`.
+#   6. Restart (launchctl kickstart -k), then verify: within 90 s (180 tries, 0.5 s apart) a
+#      process other than the one before answers 401 on loopback /v1/health at the config's
+#      `port`. 90 s, not the 15 s this once gave: the mini's launch constraint refuses a binary
+#      for ~30 s after a change of the file (scripts/sync-deploy.sh's note), and a rollback
+#      changes it too — whether the stable ad-hoc identifier spares a rollback that refusal is
+#      unmeasured. A 15 s window would then restore the new binary over a rollback about to
+#      come up, and that restore is another change, another ~30 s with no hub; 90 s outlasts the
+#      refusal either way (Phase 14, D14.18).
 #   7. On failure, put back the binary and the config it replaced (each by temp name and
 #      rename), restart that, and exit 1.
 #
@@ -117,14 +123,14 @@ say "swapped in $PREV; restarting"
 restart || true
 
 up=0
-for _ in $(seq 1 30); do
+for _ in $(seq 1 180); do
   sleep 0.5
   pid=$(listener "$PORT" || true)
   code=$(curl -s -m 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/v1/health" 2>/dev/null) || code=000
   if [ "$code" = 401 ] && [ -n "$pid" ] && [ "$pid" != "$BEFORE" ]; then up=1; break; fi
 done
 if [ "$up" != 1 ]; then
-  say "the rolled-back hub did not answer on 127.0.0.1:$PORT within 15 s — restoring the binary and the config"
+  say "the rolled-back hub did not answer on 127.0.0.1:$PORT within 90 s — restoring the binary and the config"
   place "$KEEP" "$BIN" 755
   place "$CFG_BAK" "$CFG" 600
   restart || true

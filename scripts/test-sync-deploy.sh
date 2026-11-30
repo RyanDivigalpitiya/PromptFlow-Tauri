@@ -12,7 +12,9 @@
 # standing in for the mini's; a fake `ssh` / `scp` that never connect anywhere — they run
 # the command locally under zsh (the mini's login shell) with HOME pointed at the fake one;
 # a stub `launchctl` whose `kickstart -k` restarts the fake install's binary in the
-# background (there is no LaunchAgent) and which refuses anything it does not model; a
+# background (there is no LaunchAgent) — at once, or, while WORKDIR/slow-start holds a number
+# of seconds, that much later, as the mini's launch constraint holds a changed binary back
+# (~30 s) — and which refuses anything it does not model; a
 # `curl` that refuses every non-loopback URL (and logs it); and `security` / `cargo` / bare
 # `ssh` stubs that fail the run if anything reaches for them. The fake hub is HUB_BINARY on a
 # loopback sync port chosen here; its status listener, at its default, takes loopback 9274
@@ -87,7 +89,10 @@ EOF
 cat > "$STUBS/launchctl" <<'EOF'
 #!/bin/bash
 # STUB launchctl: no LaunchAgent. `kickstart -k` restarts the fake install's binary in the
-# background; `print` reports it; bootstrap/bootout are recorded; anything else refused.
+# background — at once, or, while $FAKE_W/slow-start holds a number of seconds, that much later
+# (the mini's launch constraint refusing a changed binary for ~30 s; the process sleeps, then
+# execs the binary, so the pid recorded is the hub's); `print` reports it; bootstrap/bootout
+# are recorded; anything else refused.
 echo "launchctl $*" >> "$FAKE_W/launchctl.log"
 pidfile="$FAKE_W/hub.pid"
 alive() { [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; }
@@ -101,7 +106,13 @@ case "${1:-}" in
       for _ in $(seq 1 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
     fi
     rm -f "$pidfile"
-    nohup "$HOME/PromptFlow-Sync/promptflow-sync" < /dev/null >> "$FAKE_W/hub.log" 2>&1 &
+    delay=$(cat "$FAKE_W/slow-start" 2>/dev/null || echo 0)
+    if [ "$delay" -gt 0 ]; then
+      nohup /bin/bash -c 'sleep "$1"; exec "$2"' slow-start "$delay" "$HOME/PromptFlow-Sync/promptflow-sync" \
+        < /dev/null >> "$FAKE_W/hub.log" 2>&1 &
+    else
+      nohup "$HOME/PromptFlow-Sync/promptflow-sync" < /dev/null >> "$FAKE_W/hub.log" 2>&1 &
+    fi
     echo $! > "$pidfile"
     exit 0 ;;
   bootstrap|bootout) exit 0 ;;
@@ -348,6 +359,27 @@ deploy --rollback; rc=$?
 check "the rollback exits 0" [ "$rc" = 0 ]
 check "the config is unchanged (a 5.3+ binary takes the keys)" same "$DIR/config.toml" "$W/config.before"
 check "the running binary is the 5.3+ one" same "$DIR/promptflow-sync" "$W/modern"
+check "it answers" wait_health
+
+echo "--- a rollback whose previous binary starts 20 s late (the mini's launch constraint): the 90 s window waits"
+# The old 15 s window gave up at 15 s, put the new binary back (another change, another refusal)
+# and exited 1 (design-p14 D14.18, M14.25).
+cp -p "$HUB" "$DIR/promptflow-sync.x" && mv "$DIR/promptflow-sync.x" "$DIR/promptflow-sync"
+cp -p "$W/modern" "$DIR/promptflow-sync.prev"
+rm -f "$DIR"/promptflow-sync.rolled-back-* "$DIR"/config.toml.bak-*
+remote_sh "launchctl kickstart -k gui/\$(id -u)/com.ryandiv.promptflow-sync"
+wait_health >/dev/null
+cp -p "$DIR/config.toml" "$W/config.before"
+echo 20 > "$W/slow-start"
+T0=$(date +%s)
+deploy --rollback; rc=$?
+T1=$(date +%s)
+rm -f "$W/slow-start"
+check "the slow rollback exits 0 (the 15 s window failed it)" [ "$rc" = 0 ]
+check "…having waited out the 20 s start" [ $((T1 - T0)) -ge 20 ]
+check "…and said it was done" has "$W/last.out" "done: the hub runs the previous binary"
+check "the running binary is the previous one" same "$DIR/promptflow-sync" "$W/modern"
+check "the config is unchanged (a 5.3+ binary takes the keys)" same "$DIR/config.toml" "$W/config.before"
 check "it answers" wait_health
 
 echo "--- no .prev at all: refused"
