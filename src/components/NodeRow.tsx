@@ -8,7 +8,7 @@ import {
 import { OutlineLayout } from "../lib/layout";
 import { caps, useSpacedRowActions } from "../lib/platform";
 import { tapRegionRef, tapRegionWith } from "../lib/touchPress";
-import { addRelative, dbg, drillInto, toggleCollapse } from "../state/controller";
+import { addRelative, dbg, toggleCollapse, zoomFromRow } from "../state/controller";
 import { glyphMouseDown, glyphPointerDown } from "../state/dragGesture";
 import { keyboardClick, openRowMenu, useMenuOpenFrom } from "../state/menus";
 import { mirror, nodeVersion, subscribeNode } from "../state/mirror";
@@ -120,7 +120,7 @@ function TrailingCluster(p: {
       style={{ width: actionW }}
       tabIndex={-1}
       onMouseDown={keepCaret}
-      onClick={() => drillInto(p.nodeId)}
+      onClick={() => zoomFromRow(p.nodeId)}
       aria-label="Zoom in"
     >
       {/* Reproduction of the SF Symbol `text.line.2.summary` (SF Symbols can't

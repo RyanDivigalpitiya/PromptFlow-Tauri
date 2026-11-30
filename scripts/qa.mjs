@@ -12215,6 +12215,15 @@ const touch = await (async () => {
   await ga.waitForTimeout(200);
   const g4aZoom = await g4aTap(ga, "n1", '.row-action[aria-label="Zoom in"]');
   await wsDo(ga, "s.clearFocus(); if (s.drill) s.goBack();");
+  await ga.waitForTimeout(200);
+  // The review's nit: zoom on an EMPTY row being edited. The Mac's mousedown blur prunes the row
+  // before the click, which then drills nothing; on mobile zoom keeps the caret, so the click came
+  // with the row focused, drilled, and the prune found it the drill root (exempt) and kept it for
+  // good. Now that tap leaves the edit — the prune's delete_node for the row — and drills nothing.
+  await ga.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), node("g4empty", null, 8192, "", "bulletPoint"));
+  await ga.waitForTimeout(200);
+  const g4aEmpty = await g4aTap(ga, "g4empty", '.row-action[aria-label="Zoom in"]');
+  await wsDo(ga, "s.clearFocus(); if (s.drill) s.goBack();");
   await ga.close();
   // The desktop's control: hover reveals the cluster, a mouse click on + — its mousedown is NOT
   // prevented (the Mac's defocus), the editor has blurred by its mouseup, and + still adds.
@@ -12232,10 +12241,11 @@ const touch = await (async () => {
   await gd.waitForTimeout(300);
   const g4aDesk = { before: gdBefore, ev: await gd.evaluate(() => window.__PF_G4A.slice()), done: (await doneSince21(gd, gdN)).map((c) => ({ cmd: c.cmd, node: c.args?.node ?? null })) };
   await gd.close();
-  log.g4a = { g4aAdd, g4aZoom, g4aDesk };
+  log.g4a = { g4aAdd, g4aZoom, g4aEmpty, g4aDesk };
   const g4aEv = (r, t) => r.ev.find((e) => e.t === t) ?? {};
   checks.push(["touch G4-3a: a finger's tap on the FOCUSED row's + while it is edited acts — its compat mousedown prevented, the mouseup and click on the + with the editor still live, one insert_new_node_relative for that row, and the new row then holds the caret; the editor was never left with nothing focused (the soft keyboard's condition)", g4aAdd.finger && g4aAdd.before.id === "n4" && g4aEv(g4aAdd, "mousedown").on === "Add node" && g4aEv(g4aAdd, "mousedown").prevented === true && g4aEv(g4aAdd, "mouseup").on === "Add node" && g4aEv(g4aAdd, "mouseup").editing === "n4" && g4aEv(g4aAdd, "click").on === "Add node" && g4aAdd.done.filter((c) => c.cmd === "insert_new_node_relative" && c.node === "n4").length === 1 && g4aAdd.ws.focus === "g4new" && g4aAdd.caret.id === "g4new" && g4aAdd.bare === 0]);
   checks.push(["touch G4-3a: …and its zoom drills into that row (mousedown prevented, the click on Zoom in with the editor still live), as the Mac's click does", g4aZoom.finger && g4aZoom.before.id === "n1" && g4aEv(g4aZoom, "mousedown").on === "Zoom in" && g4aEv(g4aZoom, "mousedown").prevented === true && g4aEv(g4aZoom, "click").on === "Zoom in" && g4aEv(g4aZoom, "click").editing === "n1" && g4aZoom.ws.drill === "n1"]);
+  checks.push(["touch G4-3a (review): …but a tap on an EMPTY edited row's zoom does as the Mac's does — the edit left (nothing focused), the prune's delete_node for that row, no drill (it was the drill root, kept for good)", g4aEmpty.finger && g4aEmpty.before.id === "g4empty" && g4aEv(g4aEmpty, "click").on === "Zoom in" && g4aEmpty.ws.focus === null && g4aEmpty.ws.drill !== "g4empty" && g4aEmpty.done.filter((c) => c.cmd === "delete_node" && c.node === "g4empty").length === 1]);
   checks.push(["touch G4-3a (desktop): the Mac's + is as it was — its mousedown not prevented, the editor blurred by the mouseup (the defocus), and the click still adds", g4aDesk.before.id === "n4" && g4aEv(g4aDesk, "mousedown").on === "Add node" && g4aEv(g4aDesk, "mousedown").prevented === false && g4aEv(g4aDesk, "mouseup").editing === null && g4aEv(g4aDesk, "click").on === "Add node" && g4aDesk.done.some((c) => c.cmd === "insert_new_node_relative" && c.node === "n4")]);
 
   // ---- gate 4 · G4-3 (b): the trailing actions a finger pitch apart ------------------------------
