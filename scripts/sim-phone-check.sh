@@ -238,13 +238,15 @@ cat >"$H" <<'PY'
 # -*- coding: utf-8 -*-
 # The phone check's helper (scripts/sim-phone-check.sh writes it out as h.py): the JSON reads,
 # the calibration's fit, the screenshot reads, the topbar judge and the runner's summary. Every
-# log reader splits on "\n" only (JSON.stringify leaves U+2028 raw; Phase 3's lesson).
+# log reader splits on "\n" only (JSON.stringify leaves U+2028 raw; Phase 3's lesson), and opens
+# its file with newline="", so a bare "\r" never splits a line either (a since-index taken here
+# stays in step with a bash `grep` reader of the same file).
 import json, math, os, re, struct, sys
 cmd = sys.argv[1]
 
 def lines(path, since):
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with open(path, encoding="utf-8", errors="replace", newline="") as f:
             out = f.read().split("\n")
     except FileNotFoundError:
         return []
@@ -920,8 +922,9 @@ g_plist() {
 
 # launch (01) — its isolation is its own fresh start: the device created by this run, `nomouse`,
 # `hwkb:off`, the app installed and launched for the first time on a new throwaway leaf; the
-# session record, a DEBUG build, the 39-command channel, the demo seed, `fold` and a dump (the phone
-# idiom, the compact width class, at least 10 rows); the run's first `safe` record (its top inset and
+# session record, a DEBUG build, the 41-command channel (Phase 12's 27, gate 4's two, Phase 13's
+# twelve), the demo seed, `fold` and a dump (the phone idiom, the compact width class, at least 10
+# rows); the run's first `safe` record (its top inset and
 # frame place the banner band; its frame is "the screen" every isolation compares with), the banner
 # wait and the ONE calibration; the scene's configuration name and class RECORDED; from C8 the scene
 # log guard (until then recorded).

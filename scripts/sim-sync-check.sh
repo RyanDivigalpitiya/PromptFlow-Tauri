@@ -170,7 +170,7 @@ cmd = sys.argv[1]
 
 def lines(path, since):
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with open(path, encoding="utf-8", errors="replace", newline="") as f:
             # "\n" only: str.splitlines() also breaks at U+2028 / U+2029, which JSON.stringify
             # leaves raw (the house rule since Phase 3; design-p13 §8.3, testability m10).
             out = f.read().split("\n")

@@ -231,7 +231,7 @@ cmd = sys.argv[1]
 def lines(path, since):
     # "\n" only: str.splitlines() also breaks at U+2028 / U+2029, which JSON.stringify leaves raw.
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with open(path, encoding="utf-8", errors="replace", newline="") as f:
             out = f.read().split("\n")
     except FileNotFoundError:
         return []
