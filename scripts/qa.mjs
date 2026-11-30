@@ -16389,15 +16389,18 @@ const iphone = await (async () => {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
   // I1 (a guard of the width class; its dock half is C5a's) — at every phone page and at the idiom
-  // guard: the phone idiom, the compact width class, no ★ and no dock switcher.
+  // guard: the app's own module reads the phone idiom (its `idiom` and `caps.paneDrawer`, the phone's
+  // alone — never the `data-idiom` stamp qa itself writes into the page, which could not fail), the
+  // compact width class, no ★ and no dock switcher.
   const i1 = [];
   for (const size of [...PHONE_PAGES, IDIOM_GUARD]) {
     const pg = await phonePage(SNAPSHOT, size);
     await pg.waitForTimeout(200);
     i1.push({
       size: `${size.w}x${size.h}`,
-      ...(await pg.evaluate(() => ({
-        idiom: document.documentElement.dataset.idiom ?? null,
+      ...(await pg.evaluate(async () => ({
+        idiom: (await import("/src/lib/platform.ts")).idiom,
+        paneDrawer: (await import("/src/lib/platform.ts")).caps.paneDrawer,
         width: document.documentElement.dataset.width ?? null,
         stars: [...document.querySelectorAll(".topbar button")].filter((x) => x.textContent.includes("★")).length,
         switchers: document.querySelectorAll('button[aria-label="Switch focus pane layout"]').length,
@@ -16406,7 +16409,7 @@ const iphone = await (async () => {
     await pg.close();
   }
   log.i1 = i1;
-  checks.push([`24 I1: at every phone page (${PHONE_PAGES.map((p) => `${p.w}×${p.h}`).join(", ")}) and the idiom guard (1100×1400), data-idiom="phone", data-width="compact", no ★ and no dock switcher`, i1.length === PHONE_PAGES.length + 1 && i1.every((x) => x.idiom === "phone" && x.width === "compact" && x.stars === 0 && x.switchers === 0)]);
+  checks.push([`24 I1: at every phone page (${PHONE_PAGES.map((p) => `${p.w}×${p.h}`).join(", ")}) and the idiom guard (1100×1400), the app reads the phone idiom (idiom "phone", caps.paneDrawer), data-width="compact", no ★ and no dock switcher`, i1.length === PHONE_PAGES.length + 1 && i1.every((x) => x.idiom === "phone" && x.paneDrawer === true && x.width === "compact" && x.stars === 0 && x.switchers === 0)]);
 
   // I4 (guard): no sideways scroll in the outline at any phone page at fonts 14 and 17.
   const i4 = [];
