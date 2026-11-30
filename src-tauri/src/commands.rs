@@ -683,21 +683,26 @@ fn config_out(state: &StoreState) -> Result<SyncConfigOut, String> {
 }
 
 /// Settings ▸ Sync ▸ Live updates (Phase 14, D14.13): this device's switch. ASYNC, off the main
-/// thread (iOS's rule): the setting written under the store lock, then — the lock released —
-/// the loop's atomic set and its gate nudged (`sync::set_live_switch`), and every window told
-/// (`sync://live`, never `sync://config`, whose epoch bump would drop an open panel's unsaved
-/// server fields). It never bumps the configuration epoch and never resets the status: a live
-/// change abandons no cycle. Answers the switch as stored.
+/// thread (iOS's rule): UNDER the store lock, the setting written, then the loop's atomic set and
+/// its gate nudged (`sync::set_live_switch`) and every window told (`sync://live`, never
+/// `sync://config`, whose epoch bump would drop an open panel's unsaved server fields) — so two
+/// windows flipping it at once leave the loop and every window in the order the store recorded,
+/// never disagreeing with it (review nit, clients 4; nothing listens to `sync://live` in Rust, and
+/// the nudge takes only the loop's sender lock). It never bumps the configuration epoch and never
+/// resets the status: a live change abandons no cycle. Answers the switch as stored.
 #[tauri::command]
 pub async fn sync_set_live(app: AppHandle, on: bool) -> Result<bool, String> {
-    let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        set_live_setting(&mut handle.state::<StoreState>().lock().unwrap(), on)
+        let state = app.state::<StoreState>();
+        let mut store = state.lock().unwrap();
+        set_live_setting(&mut store, on)?;
+        crate::sync::set_live_switch(on);
+        let _ = app.emit("sync://live", on);
+        drop(store);
+        Ok::<(), String>(())
     })
     .await
     .map_err(|e| e.to_string())??;
-    crate::sync::set_live_switch(on);
-    let _ = app.emit("sync://live", on);
     Ok(on)
 }
 
@@ -1585,6 +1590,13 @@ mod tests {
             assert!(!body.contains(banned), "sync_set_live calls {banned}");
         }
         assert!(body.contains(concat!("\"sync://", "live\"")), "every window learns it from sync://live");
+        // Review nit (clients 4): the loop's atomic and the event follow the store's order — both
+        // happen while the store's lock is held, between the write and the guard's drop.
+        let at = |needle: &str| body.find(needle).unwrap_or_else(|| panic!("sync_set_live has no {needle}"));
+        let (lock, write, drop_) = (at(concat!(".lock()", ".unwrap()")), at(concat!("set_live_", "setting(")), at(concat!("drop(", "store)")));
+        for (what, i) in [("the loop's switch", at(concat!("set_live_", "switch("))), ("the event", at(concat!(".emit(", "\"sync://live\"")))] {
+            assert!(lock < write && write < i && i < drop_, "{what} is set while the store's lock is held, after the write");
+        }
     }
 
     #[test]
