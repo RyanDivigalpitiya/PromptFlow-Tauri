@@ -1,11 +1,13 @@
 //! The BUILT `promptflow-sync` binary — what only a real process shows: the exit codes
-//! `--check-config` hands `scripts/sync-deploy.sh`, and the status listener's life beside
-//! the sync listener (started after it, never waited on, retried, never fatal).
+//! `--check-config` hands `scripts/sync-deploy.sh`, the status listener's life beside
+//! the sync listener (started after it, never waited on, retried, never fatal), and a live
+//! update's held wait (Phase 14) across a client that goes away, SIGINT and SIGKILL.
 //!
 //! Every hub here runs on loopback ports the OS chose, over a temp HOME, with
 //! `require_access = false`. Nothing reaches the network.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -344,4 +346,166 @@ fn the_default_status_port_on_the_sync_port_is_refused_not_retried() {
     );
     assert_eq!(status_of("http://127.0.0.1:9274/v1/health"), 401, "sync answers");
     assert!(hub.running());
+}
+
+// MARK: - Phase 14: a held wait in a real process
+//
+// Every hub here gets an explicit status port from `free_ports` — never the default 9274.
+
+/// A hub with its status listener on a port of its own, both up.
+fn live_hub(tag: &str) -> (HubProc, u16) {
+    let [sync, status] = free_ports(2)[..] else { unreachable!() };
+    let hub = HubProc::start(tag, sync, &format!("status_bind = \"127.0.0.1\"\nstatus_port = {status}"));
+    assert!(hub.wait_for("promptflow-sync listening on", Duration::from_secs(20)));
+    assert!(hub.wait_for(&format!("status surface bound to 127.0.0.1:{status}"), Duration::from_secs(10)));
+    (hub, status)
+}
+
+/// A raw request on its own connection, sent and left unread. `tail` ends the head
+/// (`"\r\n"`), or is empty to leave the request unfinished.
+fn send_wait(port: u16, device: &str, close: bool, tail: &str) -> TcpStream {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let connection = if close { "Connection: close\r\n" } else { "" };
+    write!(
+        s,
+        "GET /v1/wait?since=0&device={device}&wait=50 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {BEARER}\r\n{connection}{tail}"
+    )
+    .unwrap();
+    s
+}
+
+fn live_connections(status: u16) -> i64 {
+    json_of(&format!("http://127.0.0.1:{status}/stats"))["requests"]["live_connections"]
+        .as_i64()
+        .unwrap()
+}
+
+fn until(within: Duration, mut f: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    loop {
+        if f() {
+            return true;
+        }
+        if start.elapsed() >= within {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn sigint(hub: &HubProc) {
+    // SAFETY: a plain kill(2) of our own child.
+    assert_eq!(unsafe { libc::kill(hub.child.id() as libc::pid_t, libc::SIGINT) }, 0);
+}
+
+/// The process's exit, waited for up to `within`.
+fn exited_within(hub: &mut HubProc, within: Duration) -> Option<std::process::ExitStatus> {
+    let start = Instant::now();
+    loop {
+        if let Some(status) = hub.child.try_wait().unwrap() {
+            return Some(status);
+        }
+        if start.elapsed() >= within {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Everything the server sends on `s` until it closes or `within` passes.
+fn read_all(s: &mut TcpStream, within: Duration) -> String {
+    s.set_read_timeout(Some(within)).unwrap();
+    let mut buf = Vec::new();
+    let _ = s.read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// D14.6: a client that goes away mid-hold — a socket dropped, as an app suspended or killed
+/// — has its handler dropped by hyper, and the guard puts the gauge back at once.
+#[test]
+fn a_held_wait_whose_client_goes_away_is_released() {
+    let (hub, status) = live_hub("waitgone");
+    assert_eq!(live_connections(status), 0);
+    let s = send_wait(hub.sync_port, "gone", false, "\r\n");
+    assert!(until(Duration::from_secs(5), || live_connections(status) == 1), "the wait was never held");
+    drop(s);
+    assert!(
+        until(Duration::from_secs(1), || live_connections(status) == 0),
+        "a wait whose client went away was still held a second later"
+    );
+}
+
+/// D14.8: SIGINT ends every hold at once with a 503, so axum's graceful drain — which has no
+/// timeout — never waits up to 50 s for one; the process exits 0 within 2 s.
+#[test]
+fn sigint_with_a_wait_held_exits_within_two_seconds() {
+    let (mut hub, status) = live_hub("waitint");
+    let mut s = send_wait(hub.sync_port, "held", true, "\r\n");
+    assert!(until(Duration::from_secs(5), || live_connections(status) == 1), "the wait was never held");
+    sigint(&hub);
+    let answer = read_all(&mut s, Duration::from_secs(3));
+    assert!(answer.starts_with("HTTP/1.1 503"), "{answer}");
+    assert!(answer.contains("the hub is restarting"), "{answer}");
+    let code = exited_within(&mut hub, Duration::from_secs(2)).expect("the hub was still running 2 s after SIGINT");
+    assert!(code.success(), "{code:?}");
+}
+
+/// SIGKILL mid-hold (what launchd's stop amounts to) leaves nothing listening: the held
+/// client sees its connection end, and neither port answers.
+#[test]
+fn sigkill_mid_hold_leaves_nothing_listening() {
+    let (mut hub, status) = live_hub("waitkill");
+    let mut s = send_wait(hub.sync_port, "held", true, "\r\n");
+    assert!(until(Duration::from_secs(5), || live_connections(status) == 1), "the wait was never held");
+    hub.child.kill().unwrap();
+    hub.child.wait().unwrap();
+    let answer = read_all(&mut s, Duration::from_secs(3));
+    assert!(!answer.starts_with("HTTP/1.1 200"), "a killed hub answered: {answer}");
+    for port in [hub.sync_port, status] {
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err(), "something still listens on {port}");
+    }
+}
+
+/// D14.8 / platform m1: a wait that ARRIVES after SIGINT — its request still being read on a
+/// keep-alive connection, which hyper's graceful shutdown still serves — sees the closing flag
+/// `close()` STORED (a `send` with no hold subscribed stores nothing) and answers 503 at once,
+/// so the process still exits within 2 s.
+#[test]
+fn a_new_wait_on_a_keep_alive_connection_after_sigint_exits_within_two_seconds() {
+    let (mut hub, _status) = live_hub("waitlate");
+    // A keep-alive connection, with a request already answered on it.
+    let mut s = TcpStream::connect(("127.0.0.1", hub.sync_port)).unwrap();
+    write!(s, "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {BEARER}\r\n\r\n").unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        s.read_exact(&mut byte).unwrap();
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head).to_lowercase();
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    let len: usize = head
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length:"))
+        .expect("a content length")
+        .trim()
+        .parse()
+        .unwrap();
+    let mut body = vec![0u8; len];
+    s.read_exact(&mut body).unwrap();
+    // The next request's head, all but its last line ending: being read when the signal lands.
+    write!(
+        s,
+        "GET /v1/wait?since=0&device=late&wait=50 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {BEARER}\r\n"
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    sigint(&hub);
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = s.write_all(b"\r\n");
+    let code = exited_within(&mut hub, Duration::from_secs(2)).expect("the hub was still running 2 s after SIGINT");
+    assert!(code.success(), "{code:?}");
+    let answer = read_all(&mut s, Duration::from_secs(1));
+    eprintln!("the late wait's connection read: {:?}", answer.lines().next());
 }

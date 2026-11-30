@@ -1,19 +1,26 @@
-//! The four endpoints, plus the auth layer in front of all of them.
+//! The five endpoints, plus the auth layer in front of all of them.
 //!
 //! Every response — success or failure — carries `protocolVersion`, so a client can
 //! tell "the hub said no" from "something else answered on this hostname".
+//!
+//! `/v1/wait` (Phase 14, `live.rs`) is the live-update doorbell: held until something lands
+//! past the caller's cursor, never carrying rows. Its capability, `liveWait`, rides every
+//! changes page and every health answer, so a client of a hub that predates it never asks.
 
 use crate::auth::{self, AuthError, ACCESS_JWT_HEADER};
 use crate::config::Config;
 use crate::hub::{Hub, HubError};
+use crate::live::{self, Live, WAIT_MAX_SECS};
 use crate::metrics::Metrics;
+use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, RawQuery, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use promptflow_core::wire::{
-    DeviceReport, ErrorResponse, PushRequest, CONFIRM_MASS_DELETE_HEADER, PROTOCOL_VERSION,
+    ChangesResponse, DeviceReport, ErrorResponse, HealthResponse, PushRequest, WaitResponse,
+    CONFIRM_MASS_DELETE_HEADER, PROTOCOL_VERSION, SERVER_DEVICE_ID,
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -29,6 +36,9 @@ pub struct AppState {
     /// What the status surface reports as `requests`, and the last database error its
     /// `/health` names — shared with the status listener, which holds nothing else of this.
     pub metrics: Arc<Metrics>,
+    /// Live updates (Phase 14): the commit and closing watches the holds of `/v1/wait` listen
+    /// to. Its counters live in `metrics`.
+    pub live: Arc<Live>,
 }
 
 /// The largest push body the hub will read. axum's default is 2 MB, which a batch of
@@ -46,6 +56,7 @@ pub fn router(state: AppState) -> Router {
             post(push).layer(axum::extract::DefaultBodyLimit::max(MAX_PUSH_BYTES)),
         )
         .route("/v1/health", get(health))
+        .route("/v1/wait", get(wait))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             authenticate,
@@ -174,7 +185,9 @@ async fn changes(
     let report = report_of(&raw);
     let mut hub = state.hub.lock().await;
     let r = hub.changes_for(q.since, &q.device, &report);
-    data_answer(&state, r)
+    // The capability (D14.2), on EVERY successful page, asked or not: no existing request
+    // changes by one byte, and a deploy or a rollback reaches every client within one poll.
+    data_answer(&state, r.map(|page| ChangesResponse { live_wait: Some(WAIT_MAX_SECS), ..page }))
 }
 
 async fn push(
@@ -219,15 +232,68 @@ async fn push(
     let report = report_of(&raw);
     let mut hub = state.hub.lock().await;
     let r = hub.push_for(&req, confirm, &report);
+    drop(hub);
+    // THE publish point (D14.4): `push_for` has committed and the mutex is released, so a
+    // woken hold's check under the mutex sees the rows — the wake never precedes visibility.
+    // Only a seq that GREW wakes anyone (`Live::publish`).
+    if let Ok(resp) = &r {
+        state.live.publish(resp.latest_seq);
+    }
     data_answer(&state, r)
 }
 
 async fn health(State(state): State<AppState>) -> Response {
     let hub = state.hub.lock().await;
     match hub.health() {
-        Ok(r) => Json(r).into_response(),
+        Ok(r) => Json(HealthResponse { live_wait: Some(WAIT_MAX_SECS), ..r }).into_response(),
         Err(e) => hub_error(e),
     }
+}
+
+/// `GET /v1/wait`'s query. A NEW route has no old clients, so a malformed query is a plain
+/// 400 — but it WILL have newer ones, so there is no `deny_unknown_fields`: an unknown
+/// parameter is ignored (pinned by `a_wait_query_ignores_unknown_params`).
+#[derive(Debug, Deserialize)]
+pub struct WaitQuery {
+    /// The client's cursor (its last pull's `latestSeq`).
+    #[serde(default)]
+    pub since: i64,
+    /// Required; `""` and `"server"` are refused 400.
+    pub device: String,
+    /// Seconds; clamped to 1..=`WAIT_MAX_SECS`; absent = `WAIT_MAX_SECS`.
+    pub wait: Option<u32>,
+}
+
+/// The live-update doorbell (Phase 14, `live.rs`). Its errors are answered as `/v1/health`
+/// answers its own — through `hub_error` alone, NEVER `data_answer` — so a wait neither
+/// records nor clears `/health`'s database phrase: a READ succeeds on a full disk while every
+/// pull and push fails, and a wait answered every ≤ 50 s per device would otherwise flip
+/// FLEET's card between `database: error` and ONLINE while no device can sync. Every answer
+/// is `Cache-Control: no-store` (a belt: nothing on the way should keep a doorbell).
+async fn wait(State(state): State<AppState>, q: Result<Query<WaitQuery>, QueryRejection>) -> Response {
+    let mut answer = match q {
+        Err(e) => error(StatusCode::BAD_REQUEST, &format!("malformed wait: {}", e.body_text())),
+        Ok(Query(q)) if q.device.is_empty() => error(StatusCode::BAD_REQUEST, "device is required"),
+        Ok(Query(q)) if q.device == SERVER_DEVICE_ID => error(
+            StatusCode::BAD_REQUEST,
+            &format!("`{SERVER_DEVICE_ID}` is a reserved device id"),
+        ),
+        Ok(Query(q)) => match live::hold(&state.live, &state.hub, q.since, &q.device, q.wait).await {
+            live::Held::Answer { changed, latest_seq } => Json(WaitResponse {
+                protocol_version: PROTOCOL_VERSION,
+                changed,
+                latest_seq,
+            })
+            .into_response(),
+            live::Held::Refused => error(StatusCode::SERVICE_UNAVAILABLE, "too many live waits"),
+            live::Held::Closing => error(StatusCode::SERVICE_UNAVAILABLE, "the hub is restarting"),
+            live::Held::Failed(e) => hub_error(HubError::Sqlite(e)),
+        },
+    };
+    answer
+        .headers_mut()
+        .insert(axum::http::header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    answer
 }
 
 // MARK: - Errors
@@ -332,5 +398,23 @@ mod tests {
             .unwrap();
         let Query(q) = Query::<ChangesQuery>::try_from_uri(&uri).expect("ignored, never refused");
         assert_eq!((q.since, q.device.as_str()), (4, "mac"));
+    }
+
+    /// The same rule for the wait, which will have NEWER clients: a parameter it does not
+    /// know is ignored, never a 400.
+    #[test]
+    fn a_wait_query_ignores_unknown_params() {
+        let uri: axum::http::Uri = "/v1/wait?since=12&device=ipad&wait=50&label=iPad&jitter=3&colour=blue"
+            .parse()
+            .unwrap();
+        let Query(q) = Query::<WaitQuery>::try_from_uri(&uri).expect("ignored, never refused");
+        assert_eq!((q.since, q.device.as_str(), q.wait), (12, "ipad", Some(50)));
+        let uri: axum::http::Uri = "/v1/wait?device=mac".parse().unwrap();
+        let Query(q) = Query::<WaitQuery>::try_from_uri(&uri).unwrap();
+        assert_eq!((q.since, q.wait), (0, None), "since defaults to 0, wait to the hub's own");
+        for bad in ["/v1/wait?since=1", "/v1/wait?device=mac&since=x", "/v1/wait?device=mac&wait=-1"] {
+            let uri: axum::http::Uri = bad.parse().unwrap();
+            assert!(Query::<WaitQuery>::try_from_uri(&uri).is_err(), "{bad} is malformed");
+        }
     }
 }

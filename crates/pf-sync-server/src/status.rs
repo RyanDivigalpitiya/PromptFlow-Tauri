@@ -433,7 +433,7 @@ pub struct Requests {
     pub p99_ms: u64,
     pub errors_5xx: u64,
     pub auth_refused: u64,
-    /// Long-polls held open: always 0 until live updates exist (Phase 14).
+    /// `/v1/wait` holds open now (Phase 14, live updates).
     pub live_connections: u64,
 }
 
@@ -487,7 +487,7 @@ pub fn stats_of(
             p99_ms: c.p99_ms,
             errors_5xx: c.errors_5xx,
             auth_refused: c.auth_refused,
-            live_connections: 0,
+            live_connections: metrics.live.counts().held_now,
         },
         integrity,
     }

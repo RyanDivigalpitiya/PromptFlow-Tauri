@@ -12,6 +12,8 @@ use harness::{Device, Hub};
 use promptflow_core::merge::MAX_FUTURE_SKEW_MS;
 use promptflow_core::model::now_ms;
 use promptflow_core::wire::{Current, Outcome, PushRequest, Reason, WireOp, PROTOCOL_VERSION};
+use std::time::Duration;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 /// T1 — pull-then-push echo divergence. A edits X and pushes; B has an OLDER unpushed
@@ -619,9 +621,10 @@ async fn a_cursor_the_log_cannot_serve_sends_the_client_to_the_snapshot() {
     assert_eq!(b.live_count(), 1);
 }
 
-/// Auth is not optional, and a probe cannot tell which gate it failed.
+/// Auth is not optional, and a probe cannot tell which gate it failed — on every route,
+/// the live-update wait (Phase 14) included: checked once, at arrival, as for every route.
 #[tokio::test]
-async fn every_endpoint_needs_both_credentials() {
+async fn w14_every_endpoint_needs_both_credentials() {
     let hub = Hub::new().await;
     assert_eq!(hub.raw_health(None).await.status, 401, "no bearer at all");
     assert_eq!(
@@ -630,6 +633,11 @@ async fn every_endpoint_needs_both_credentials() {
         "a wrong bearer is indistinguishable from a missing one"
     );
     assert_eq!(hub.raw_health(Some(harness::BEARER)).await.status, 200);
+    assert_eq!(hub.raw_wait_bearer(None).await.status, 401, "a wait with no bearer");
+    assert_eq!(hub.raw_wait_bearer(Some("wrong-token")).await.status, 401, "a wait with a wrong bearer");
+    let ok = hub.raw_wait_bearer(Some(harness::BEARER)).await;
+    assert_eq!((ok.status, ok.json["changed"].as_bool()), (200, Some(true)), "a cursor below zero rings at once");
+    assert_eq!(hub.live().waits, 1, "a refused wait never entered a hold");
 }
 
 /// A protocol-version mismatch is a hard 400, not a best-effort merge.
@@ -1024,7 +1032,8 @@ async fn t22_the_snapshot_carries_templates_from_the_same_instant() {
 /// `templateOps`, no `templateResults`, no `hasMore`. That is what keeps an older peer
 /// (which ignores unknown keys anyway) and an older reader of the hub's bytes unchanged.
 /// The sibling keys every answer gained since are the hub's identity and its restore
-/// generation (FIELD_SETs 4 and 5).
+/// generation (FIELD_SETs 4 and 5), and on a page the live-update capability `liveWait`
+/// (Phase 14, no FIELD_SET: `w18`, `w19`).
 #[tokio::test]
 async fn t23_a_node_only_push_is_byte_identical_and_has_no_template_results() {
     let hub = Hub::new().await;
@@ -1049,7 +1058,7 @@ async fn t23_a_node_only_push_is_byte_identical_and_has_no_template_results() {
     assert_eq!(keys(&r.json), ["hubId", "latestSeq", "protocolVersion", "restoreGen", "results"]);
 
     let page = hub.raw_changes(0, "ipad").await;
-    assert_eq!(keys(&page.json), ["hubId", "latestSeq", "ops", "protocolVersion", "restoreGen"]);
+    assert_eq!(keys(&page.json), ["hubId", "latestSeq", "liveWait", "ops", "protocolVersion", "restoreGen"]);
 }
 
 /// T24 — node and template rows interleave in ONE oplog, and the byte cap truncates pages
@@ -2386,7 +2395,9 @@ async fn the_status_routes_serve_exactly_contract_v1() {
     assert_eq!(newer.len(), 1);
     assert_eq!(keys(&newer[0]), sorted(&["label", "app_version", "field_set"]));
     assert_eq!((newer[0]["label"].as_str(), newer[0]["app_version"].as_str()), (Some("iPad"), Some("")));
-    assert_eq!(h.json["version"], "0.2.0");
+    // The hub crate's own version: 0.3.0 from Phase 14 (live updates), whose additions to
+    // this body are contract v1's amendment of 2026-11-30 (Phase 14 C3).
+    assert_eq!(h.json["version"], "0.3.0");
     assert_eq!(h.json["protocol"], 1);
     assert_eq!(h.json["field_set"], promptflow_core::wire::FIELD_SET);
     assert!(is_iso_z(h.json["started_at"].as_str().unwrap()));
@@ -2977,4 +2988,520 @@ async fn golden_health_started_at_meets_fleets_rule() {
         assert_eq!(s["requests"]["since"], want, "a clock at {clock}");
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// MARK: - Phase 14: live updates — `GET /v1/wait`, the doorbell (design-p14 §4.1, §6.2)
+//
+// A wait is held until a row not filed under the waiting device lands past its cursor, and
+// answers `changed` — or `changed: false` at its deadline or when a newer wait from the same
+// device ends it. Every test that waits a hold out runs on tokio's PAUSED clock, so a 50 s
+// hold costs milliseconds and its timing is exact; each hold is also wrapped in a generous
+// virtual timeout, so a hold that never ends FAILS rather than hanging the suite.
+
+/// A held wait's answer, or a failure if the hub has not answered within `within` (virtual).
+async fn answered(h: tokio::task::JoinHandle<harness::Raw>, within: u64) -> harness::Raw {
+    tokio::time::timeout(Duration::from_secs(within), h)
+        .await
+        .unwrap_or_else(|_| panic!("the wait was not answered within {within} s"))
+        .unwrap()
+}
+
+/// Two devices that share one node, both caught up: `b`'s cursor is the log's end.
+async fn caught_up(hub: &Hub) -> (Device, Device, Uuid) {
+    let mut a = Device::new("mac");
+    let mut b = Device::new("ipad");
+    let x = a.create("shared");
+    a.sync(hub).await;
+    b.sync(hub).await;
+    assert_eq!(b.cursor, hub.latest_seq().await);
+    (a, b, x)
+}
+
+#[tokio::test(start_paused = true)]
+async fn w1_a_wait_answers_at_once_when_another_devices_row_is_already_past_the_cursor() {
+    let hub = Hub::new().await;
+    let mut a = Device::new("mac");
+    a.create("one");
+    a.create("two");
+    a.sync(&hub).await;
+    let latest = hub.latest_seq().await;
+    assert!(latest >= 2);
+
+    let start = Instant::now();
+    let r = hub.raw_wait(0, "ipad", Some(50)).await;
+    assert_eq!(Instant::now() - start, Duration::ZERO, "answered at arrival");
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json, serde_json::json!({"protocolVersion": 1, "changed": true, "latestSeq": latest}));
+    assert_eq!(r.cache, "no-store");
+    let c = hub.live();
+    assert_eq!((c.waits, c.immediate, c.woken, c.held_now), (1, 1, 0, 0));
+
+    // The same rows are the WRITER's own: past its cursor, they never ring it.
+    let start = Instant::now();
+    let r = answered(hub.spawn_wait(0, "mac", Some(3)), 60).await;
+    assert_eq!((r.status, r.json["changed"].as_bool()), (200, Some(false)), "{}", r.json);
+    assert_eq!(Instant::now() - start, Duration::from_secs(3));
+    assert_eq!(r.json["latestSeq"], latest);
+}
+
+/// On a MULTI-THREAD, real-time runtime, 50 times: a held wait is woken by another device's
+/// push, and the page its device pulls next already holds the row — the wake never precedes
+/// visibility (the push publishes after its commit, and the hold checks under the mutex).
+/// The push runs in a task of its own, on a worker, as the hub's handler does — so a publish
+/// placed before the commit really races the woken hold for the mutex (M14.1).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn w2_a_wait_is_woken_by_another_devices_push_and_its_next_page_holds_the_row() {
+    for i in 0..50 {
+        let hub = std::sync::Arc::new(Hub::new().await);
+        let (mut a, b, x) = caught_up(&hub).await;
+        let held = hub.spawn_wait(b.cursor, "ipad", Some(10));
+        hub.until_held_within("ipad", Duration::from_secs(5)).await;
+        let text = format!("PFCANARY edit {i}");
+        a.edit_text(x, &text, 10_000 + i);
+        let pusher = {
+            let hub = hub.clone();
+            tokio::spawn(async move {
+                a.sync(&hub).await;
+                a
+            })
+        };
+        let r = tokio::time::timeout(Duration::from_secs(5), held)
+            .await
+            .unwrap_or_else(|_| panic!("iteration {i}: the push never woke the wait"))
+            .unwrap();
+        let a = pusher.await.unwrap();
+        assert!(a.outbox_is_empty(), "iteration {i}: the push landed");
+        assert_eq!(r.json["changed"], true, "iteration {i}: {}", r.json);
+        let latest = r.json["latestSeq"].as_i64().unwrap();
+        assert!(latest > b.cursor, "iteration {i}");
+        let page = hub.raw_changes(b.cursor, "ipad").await;
+        assert_eq!(page.status, 200);
+        assert!(
+            page.text.contains(&text),
+            "iteration {i}: woken, but the next page does not hold the row: {}",
+            page.text
+        );
+        let c = hub.live();
+        assert_eq!((c.woken, c.immediate), (1, 0), "iteration {i}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn w3_a_wait_is_not_woken_by_its_own_push() {
+    let hub = Hub::new().await;
+    let (_a, mut b, x) = caught_up(&hub).await;
+    let cursor = b.cursor;
+    let start = Instant::now();
+    let held = hub.spawn_wait(cursor, "ipad", Some(10));
+    hub.until_held("ipad").await;
+    b.edit_text(x, "typed on the iPad", 20_000);
+    b.create("and a new row");
+    b.sync(&hub).await;
+    assert!(hub.latest_seq().await > cursor, "the iPad's own push landed");
+    let r = answered(held, 60).await;
+    assert_eq!(r.json["changed"], false, "woken by its own push: {}", r.json);
+    assert_eq!(Instant::now() - start, Duration::from_secs(10), "held to its deadline");
+    let c = hub.live();
+    assert_eq!((c.woken, c.immediate, c.timed_out), (0, 0, 1));
+}
+
+/// D14.5: the `"server"` rows a device's OWN push caused — here a cascade tombstone for a
+/// child it never knew about — do wake it, as its next pull would have delivered them.
+#[tokio::test(start_paused = true)]
+async fn w4_server_rows_its_own_push_caused_do_wake_it() {
+    let hub = Hub::new().await;
+    let mut a = Device::new("mac");
+    let mut b = Device::new("ipad");
+    let p = a.create("parent");
+    a.sync(&hub).await;
+    b.sync(&hub).await;
+    a.create_child("a child the iPad never saw", p, 3_000);
+    a.sync(&hub).await;
+    // The iPad's cursor is past the child's row (so that row cannot ring it), but its replica
+    // never saw the child: its delete can name only the parent.
+    b.cursor = hub.latest_seq().await;
+    let cursor = b.cursor;
+    let start = Instant::now();
+    let held = hub.spawn_wait(cursor, "ipad", Some(50));
+    hub.until_held("ipad").await;
+    b.delete_subtree(p, 4_000);
+    b.push(&hub).await;
+    let r = answered(held, 60).await;
+    assert_eq!(r.json["changed"], true, "{}", r.json);
+    assert_eq!(Instant::now() - start, Duration::ZERO, "woken by the push, not the deadline");
+    let filers: Vec<String> = hub
+        .with_conn(|c| {
+            let mut st = c.prepare("SELECT device_id FROM oplog WHERE seq > ?1 ORDER BY seq").unwrap();
+            st.query_map([cursor], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+        })
+        .await;
+    assert_eq!(filers, ["ipad", "server"], "the iPad's delete, then the hub's cascade");
+    assert_eq!(hub.live().woken, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn w5_a_quiet_wait_ends_at_its_hold() {
+    let hub = Hub::new().await;
+    let start = Instant::now();
+    let r = answered(hub.spawn_wait(0, "ipad", Some(7)), 600).await;
+    assert_eq!(Instant::now() - start, Duration::from_secs(7));
+    assert_eq!(r.json, serde_json::json!({"protocolVersion": 1, "changed": false, "latestSeq": 0}));
+    assert_eq!(r.cache, "no-store");
+    let start = Instant::now();
+    let r = answered(hub.spawn_wait(0, "ipad", None), 600).await;
+    assert_eq!(Instant::now() - start, Duration::from_secs(50), "absent = the hub's own 50 s");
+    assert_eq!(r.json["changed"], false);
+    assert_eq!(hub.live().timed_out, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn w6_the_hold_is_clamped_to_one_to_fifty_seconds() {
+    let hub = Hub::new().await;
+    for (asked, held) in [(0, 1), (1, 1), (49, 49), (50, 50), (51, 50), (500, 50), (u32::MAX, 50)] {
+        let start = Instant::now();
+        let r = answered(hub.spawn_wait(0, "ipad", Some(asked)), 600).await;
+        assert_eq!(r.json["changed"], false);
+        assert_eq!(Instant::now() - start, Duration::from_secs(held), "wait={asked}");
+    }
+}
+
+/// A cursor the log cannot serve — past its end (a restored or reset hub) or below zero —
+/// rings at once; its `latestSeq` is the log's end, BELOW the cursor: the "behind" answer the
+/// client turns into one ordinary cycle, which meets the 410 or the new identity.
+#[tokio::test(start_paused = true)]
+async fn w7_a_cursor_past_the_log_answers_changed_at_once() {
+    let hub = Hub::new().await;
+    let mut a = Device::new("mac");
+    a.create("one");
+    a.sync(&hub).await;
+    let latest = hub.latest_seq().await;
+    for since in [latest + 1, latest + 500, -1] {
+        let start = Instant::now();
+        let r = hub.raw_wait(since, "ipad", Some(50)).await;
+        assert_eq!(Instant::now() - start, Duration::ZERO, "since={since}");
+        assert_eq!(r.json, serde_json::json!({"protocolVersion": 1, "changed": true, "latestSeq": latest}));
+    }
+    assert_eq!(hub.live().immediate, 3);
+}
+
+/// D14.6: a second wait from one device ends the first AT ONCE — within 1 s of virtual time
+/// of the second's entry, not merely eventually — answered quiet and counted `superseded`,
+/// leaving one hold. (The supersede written as a `select!` branch behind an `if`
+/// precondition never fires: the first then runs to its 50 s deadline. M14.5b.)
+#[tokio::test(start_paused = true)]
+async fn w8_a_second_wait_from_one_device_ends_the_first() {
+    let hub = Hub::new().await;
+    let first = hub.spawn_wait(0, "ipad", Some(50));
+    hub.until_held("ipad").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let entered = Instant::now();
+    let second = hub.spawn_wait(0, "ipad", Some(50));
+    let r = answered(first, 120).await;
+    assert!(Instant::now() - entered < Duration::from_secs(1), "the first hold outlived its supersede by {:?}", Instant::now() - entered);
+    assert_eq!(r.json, serde_json::json!({"protocolVersion": 1, "changed": false, "latestSeq": 0}));
+    hub.until_held("ipad").await;
+    let c = hub.live();
+    assert_eq!((c.superseded, c.held_now, c.waits, c.timed_out), (1, 1, 2, 0));
+    let r = answered(second, 120).await;
+    assert_eq!(Instant::now() - entered, Duration::from_secs(50), "the second keeps its own deadline");
+    assert_eq!(r.json["changed"], false);
+    let c = hub.live();
+    assert_eq!((c.superseded, c.timed_out, c.held_now), (1, 1, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn w9_the_cap_answers_503_and_counts_it() {
+    let hub = Hub::new().await;
+    let max = pf_sync_server::live::MAX_HELD;
+    let holds: Vec<_> = (0..max).map(|i| hub.spawn_wait(0, &format!("device{i}"), Some(50))).collect();
+    for i in 0..max {
+        hub.until_held(&format!("device{i}")).await;
+    }
+    let start = Instant::now();
+    let r = hub.raw_wait(0, "one-too-many", Some(50)).await;
+    assert_eq!(Instant::now() - start, Duration::ZERO, "a refusal is at once — never a hold, never a quiet answer");
+    assert_eq!(r.status, 503);
+    assert_eq!(r.json, serde_json::json!({"protocolVersion": 1, "error": "too many live waits"}));
+    assert_eq!(r.cache, "no-store");
+    let c = hub.live();
+    assert_eq!((c.refused, c.held_now, c.waits), (1, max as u64, max as u64));
+    // A device that already holds one is never refused: its new hold replaces the old.
+    let again = hub.spawn_wait(0, "device5", Some(50));
+    let r = answered(holds.into_iter().nth(5).unwrap(), 120).await;
+    assert_eq!((r.status, r.json["changed"].as_bool()), (200, Some(false)));
+    assert_eq!(hub.live().refused, 1);
+    hub.live.close();
+    assert_eq!(answered(again, 120).await.status, 503);
+}
+
+/// A push that appends no row — an identical re-offer, or a mass delete held 428 — wakes
+/// nobody: the hold runs to its deadline.
+#[tokio::test(start_paused = true)]
+async fn w10_a_held_or_noop_push_wakes_nobody() {
+    let hub = Hub::new().await;
+    let mut a = a_device_about_to_be_held(&hub).await;
+    let mut b = Device::new("ipad");
+    b.sync(&hub).await;
+    let cursor = b.cursor;
+    let start = Instant::now();
+    let held = hub.spawn_wait(cursor, "ipad", Some(20));
+    hub.until_held("ipad").await;
+    let r = a.try_push(&hub, false).await;
+    assert_eq!(r.status, 428, "the mass delete is held");
+    let mut c = Device::new("ipad2");
+    c.sync(&hub).await;
+    let results = c.push_full_state(&hub).await;
+    assert!(!results.is_empty() && results.iter().all(|r| r.outcome == Outcome::Applied && r.current.is_none()));
+    assert_eq!(hub.latest_seq().await, cursor, "neither push appended a row");
+    let r = answered(held, 60).await;
+    assert_eq!(r.json, serde_json::json!({"protocolVersion": 1, "changed": false, "latestSeq": cursor}));
+    assert_eq!(Instant::now() - start, Duration::from_secs(20));
+    assert_eq!((hub.live().woken, hub.live().timed_out), (0, 1));
+}
+
+/// hyper DROPS a handler whose client went away: the guard counts it `abandoned`, puts the
+/// gauge back and frees the device's slot under the cap.
+#[tokio::test(start_paused = true)]
+async fn w11_a_dropped_wait_is_counted_abandoned_and_frees_its_slot() {
+    let hub = Hub::new().await;
+    let max = pf_sync_server::live::MAX_HELD;
+    let mut holds: Vec<_> = (0..max).map(|i| hub.spawn_wait(0, &format!("device{i}"), Some(50))).collect();
+    for i in 0..max {
+        hub.until_held(&format!("device{i}")).await;
+    }
+    assert_eq!(hub.raw_wait(0, "newcomer", Some(50)).await.status, 503, "at the cap");
+    let gone = holds.remove(0);
+    gone.abort();
+    assert!(gone.await.is_err_and(|e| e.is_cancelled()));
+    let c = hub.live();
+    assert_eq!((c.abandoned, c.held_now), (1, max as u64 - 1));
+    assert!(!hub.holds("device0"), "the slot is free");
+    let newcomer = hub.spawn_wait(0, "newcomer", Some(50));
+    hub.until_held("newcomer").await;
+    assert_eq!(hub.live().refused, 1, "the freed slot was taken, not refused");
+    hub.live.close();
+    for h in holds.into_iter().chain([newcomer]) {
+        assert_eq!(answered(h, 120).await.status, 503);
+    }
+    let c = hub.live();
+    assert_eq!((c.abandoned, c.closed, c.held_now), (1, max as u64, 0));
+}
+
+/// The hold is timed from ARRIVAL, as the edge times it: while a push holds the hub mutex past
+/// the hold's deadline, the wait answers quiet AT its deadline — never after the lock.
+#[tokio::test(start_paused = true)]
+async fn w12_the_hold_is_timed_from_arrival_while_a_push_holds_the_hub() {
+    let hub = Hub::new().await;
+    let pushing = hub.inner.lock().await;
+    let start = Instant::now();
+    let held = hub.spawn_wait(0, "ipad", Some(5));
+    let r = answered(held, 120).await;
+    assert_eq!(Instant::now() - start, Duration::from_secs(5));
+    assert_eq!(r.json, serde_json::json!({"protocolVersion": 1, "changed": false, "latestSeq": 0}));
+    drop(pushing);
+    assert_eq!(hub.live().timed_out, 1);
+}
+
+/// A hold never keeps the hub mutex across its wait: with 32 waits held, a push answers at
+/// once (a hold that kept the mutex would pass only once the holds timed out, at 50 s).
+#[tokio::test(start_paused = true)]
+async fn w13_a_push_completes_while_32_waits_are_held() {
+    let hub = Hub::new().await;
+    let max = pf_sync_server::live::MAX_HELD;
+    let holds: Vec<_> = (0..max).map(|i| hub.spawn_wait(0, &format!("device{i}"), Some(50))).collect();
+    for i in 0..max {
+        hub.until_held(&format!("device{i}")).await;
+    }
+    let mut a = Device::new("mac");
+    a.create("written while 32 devices wait");
+    let start = Instant::now();
+    a.sync(&hub).await;
+    assert_eq!(Instant::now() - start, Duration::ZERO, "the push waited for the holds");
+    assert!(a.outbox_is_empty());
+    for h in holds {
+        let r = answered(h, 120).await;
+        assert_eq!(r.json["changed"], true, "every waiting device is woken by the mac's row");
+    }
+    assert_eq!(Instant::now() - start, Duration::ZERO);
+    assert_eq!(hub.live().woken, max as u64);
+}
+
+/// A wait is not a pull: no `last_pull_seq`, no `last_pull_at`, no device report, so
+/// `behind` and LAST PULL on the status surface never move for one.
+#[tokio::test(start_paused = true)]
+async fn w15_a_wait_never_records_a_pull() {
+    let hub = Hub::new().await;
+    let (mut a, b, _x) = caught_up(&hub).await;
+    a.create("the iPad is behind by this");
+    a.sync(&hub).await;
+    async fn raw(hub: &Hub) -> (Option<i64>, Option<i64>, Option<String>) {
+        hub.with_conn(|c| {
+            c.query_row(
+                "SELECT last_pull_seq, last_pull_at, label FROM devices WHERE device_id = 'ipad'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        })
+        .await
+    }
+    let before = raw(&hub).await;
+    let behind = hub.device_row("ipad").await.unwrap().behind;
+    assert!(behind > 0);
+    // An immediate answer, a quiet one, and one with a report-shaped query.
+    assert_eq!(hub.raw_wait(b.cursor, "ipad", Some(5)).await.json["changed"], true);
+    assert_eq!(answered(hub.spawn_wait(hub.latest_seq().await, "ipad", Some(5)), 60).await.json["changed"], false);
+    assert_eq!(hub.raw_wait_q("since=0&device=ipad&wait=1&label=Renamed&queued=9").await.status, 200);
+    assert_eq!(raw(&hub).await, before, "a wait wrote the device's row");
+    assert_eq!(hub.device_row("ipad").await.unwrap().behind, behind);
+    assert!(hub.device_row("nobody").await.is_none());
+    assert_eq!(hub.raw_wait(-1, "nobody", Some(1)).await.status, 200);
+    assert!(hub.device_row("nobody").await.is_none(), "a wait from an unknown device makes no row");
+}
+
+/// D14.16: a wait is an answered request (`count`) but neither a pull, a push nor a latency
+/// observation; its own figures are under `live`.
+#[tokio::test(start_paused = true)]
+async fn w16_waits_are_counted_apart() {
+    let hub = Hub::new().await;
+    let (_a, b, _x) = caught_up(&hub).await;
+    let before = hub.metrics.counts();
+    let observed = hub.metrics.latency_observations();
+    assert_eq!(answered(hub.spawn_wait(b.cursor, "ipad", Some(30)), 60).await.json["changed"], false);
+    assert_eq!(hub.raw_wait(-1, "ipad", None).await.json["changed"], true);
+    let after = hub.metrics.counts();
+    assert_eq!(after.count, before.count + 2, "every wait is an answered request");
+    assert_eq!((after.pulls, after.pushes), (before.pulls, before.pushes), "a wait is not a pull");
+    assert_eq!(hub.metrics.latency_observations(), observed, "a wait is not in the latency histogram");
+    assert_eq!((after.median_ms, after.p99_ms), (before.median_ms, before.p99_ms));
+    assert_eq!(hub.live().waits, 2);
+}
+
+/// D14.2: every changes page and every health answer names `liveWait: 50`, asked or not —
+/// and on a page it is the LAST key, so the page is v0.2.0's bytes with `,"liveWait":50`
+/// before the closing brace (compat cell 3 compares exactly that).
+#[tokio::test]
+async fn w18_pages_and_health_name_live_wait() {
+    let hub = Hub::new().await;
+    let (_a, _b, _x) = caught_up(&hub).await;
+    for since in [0, 1] {
+        let page = hub.raw_changes(since, "watcher").await;
+        assert_eq!(page.json["liveWait"], 50);
+        assert!(page.text.ends_with(r#","liveWait":50}"#), "liveWait is not the page's last key: {}", page.text);
+        assert_eq!(page.text.matches("liveWait").count(), 1);
+    }
+    let h = hub.raw_health(Some(harness::BEARER)).await;
+    assert_eq!(h.json["liveWait"], 50);
+    let gone = hub.raw_changes(9_999, "watcher").await;
+    assert_eq!(gone.status, 410);
+    assert!(gone.json.get("liveWait").is_none(), "an error body names no capability");
+}
+
+/// Less `liveWait`, a page is exactly v1's key set — the keys v0.2.0 writes for that page.
+#[tokio::test]
+async fn w19_without_live_wait_a_page_is_v1s_key_set() {
+    let hub = Hub::new().await;
+    let (_a, _b, _x) = caught_up(&hub).await;
+    let page = hub.raw_changes(0, "watcher").await;
+    let old: serde_json::Value = serde_json::from_str(&page.text.replace(r#","liveWait":50"#, "")).unwrap();
+    assert_eq!(keys(&old), sorted(&["protocolVersion", "ops", "latestSeq", "hubId", "restoreGen"]));
+    let mut with = sorted(&["protocolVersion", "ops", "latestSeq", "hubId", "restoreGen"]);
+    with.push("liveWait".into());
+    with.sort();
+    assert_eq!(keys(&page.json), with);
+    let h = hub.raw_health(Some(harness::BEARER)).await;
+    let mut old_health = keys(&h.json);
+    old_health.retain(|k| k != "liveWait");
+    assert_eq!(
+        old_health,
+        sorted(&["protocolVersion", "latestSeq", "liveNodes", "tombstones", "liveTemplates", "templateTombstones",
+                 "fieldSet", "hubId", "restoreGen", "uptime", "perDevice"])
+    );
+}
+
+/// D14.8: `close()` (SIGINT) ends every hold at once with a 503 — the graceful drain never
+/// waits up to 50 s for one.
+#[tokio::test(start_paused = true)]
+async fn w24_shutdown_ends_every_hold_at_once() {
+    let hub = Hub::new().await;
+    let holds: Vec<_> = ["mac", "ipad", "iphone"].iter().map(|d| hub.spawn_wait(0, d, Some(50))).collect();
+    for d in ["mac", "ipad", "iphone"] {
+        hub.until_held(d).await;
+    }
+    let start = Instant::now();
+    hub.live.close();
+    for h in holds {
+        let r = answered(h, 120).await;
+        assert_eq!(r.status, 503);
+        assert_eq!(r.json, serde_json::json!({"protocolVersion": 1, "error": "the hub is restarting"}));
+        assert_eq!(r.cache, "no-store");
+    }
+    assert_eq!(Instant::now() - start, Duration::ZERO);
+    let c = hub.live();
+    assert_eq!((c.closed, c.held_now, c.timed_out), (3, 0, 0));
+}
+
+/// A wait is read-only: it neither clears a WRITE failure `/health` names (a read succeeds on
+/// a full disk while every pull and push fails) nor records one of its own — its errors are
+/// answered as `/v1/health`'s are, never through the data routes' answer. M14.29.
+#[tokio::test]
+async fn w25_a_wait_never_clears_a_write_failure() {
+    let (hub, dir) = hub_on_disk("waiterr").await;
+    // A read failure of the wait's own: answered 500, and NOT recorded.
+    hub.with_conn(|c| c.execute_batch("ALTER TABLE oplog RENAME TO oplog_away;").unwrap()).await;
+    let r = hub.raw_wait(0, "mac", Some(1)).await;
+    assert_eq!((r.status, r.json["error"].as_str()), (500, Some("internal error")));
+    assert_eq!(r.cache, "no-store");
+    hub.with_conn(|c| c.execute_batch("ALTER TABLE oplog_away RENAME TO oplog;").unwrap()).await;
+    let h = hub.raw_status("/health", &[]).await;
+    assert_eq!(h.json["database"], "ok", "a wait's read failure is not a 'last write failed'");
+    // A write failure, recorded by a pull; then a wait answered 200 leaves it standing.
+    hub.with_conn(|c| {
+        c.execute_batch(
+            "CREATE TRIGGER broken BEFORE INSERT ON devices WHEN NEW.device_id = 'broken'
+               BEGIN SELECT RAISE(ABORT, 'disk on fire'); END;",
+        )
+        .unwrap()
+    })
+    .await;
+    assert_eq!(hub.raw_changes(0, "broken").await.status, 500);
+    assert_eq!(hub.raw_status("/health", &[]).await.json["database"], "error");
+    let r = hub.raw_wait(-1, "broken", Some(1)).await;
+    assert_eq!((r.status, r.json["changed"].as_bool()), (200, Some(true)));
+    let h = hub.raw_status("/health", &[]).await;
+    assert_eq!(h.json["database"], "error", "a wait cleared the write failure");
+    // Any DATA route that succeeds still clears it, as before.
+    assert_eq!(hub.raw_changes(0, "mac").await.status, 200);
+    assert_eq!(hub.raw_status("/health", &[]).await.json["database"], "ok");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A wait arriving AFTER `close()` — on a keep-alive connection hyper still serves — answers
+/// 503 at once: `close()` stores its value even with no hold subscribed, and each hold reads
+/// it right after subscribing.
+#[tokio::test(start_paused = true)]
+async fn w26_a_wait_arriving_after_close_answers_503_at_once() {
+    let hub = Hub::new().await;
+    hub.live.close();
+    let start = Instant::now();
+    let r = answered(hub.spawn_wait(0, "ipad", Some(50)), 120).await;
+    assert_eq!(Instant::now() - start, Duration::ZERO, "held after close");
+    assert_eq!((r.status, r.json["error"].as_str()), (503, Some("the hub is restarting")));
+    let c = hub.live();
+    assert_eq!((c.closed, c.held_now), (1, 0));
+}
+
+/// The wait names its device: absent, empty and the reserved `"server"` are refused 400, as is
+/// a query that does not parse — each an ErrorResponse with `protocolVersion`, never a hold.
+#[tokio::test]
+async fn a_wait_names_its_device_or_is_refused() {
+    let hub = Hub::new().await;
+    for q in ["since=0", "since=0&device=", "since=0&device=server", "since=x&device=mac", "device=mac&wait=-5"] {
+        let r = hub.raw_wait_q(q).await;
+        assert_eq!(r.status, 400, "{q}");
+        assert_eq!(r.json["protocolVersion"], 1, "{q}: {}", r.json);
+        assert!(r.json["error"].is_string(), "{q}");
+        assert_eq!(r.cache, "no-store");
+    }
+    assert_eq!(hub.live().waits, 0);
 }

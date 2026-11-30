@@ -43,6 +43,9 @@ pub struct Hub {
     router: axum::Router,
     pub inner: Arc<tokio::sync::Mutex<pf_sync_server::hub::Hub>>,
     pub metrics: Arc<pf_sync_server::metrics::Metrics>,
+    /// Live updates (Phase 14): what the router's `/v1/wait` holds listen to — `close()` is
+    /// the SIGINT path.
+    pub live: Arc<pf_sync_server::live::Live>,
     /// The database file, for a hub opened `on_disk` — what the status listener reads.
     pub db_path: Option<std::path::PathBuf>,
 }
@@ -53,6 +56,10 @@ pub struct Raw {
     /// The response body's size on the wire — what a client's read limit is weighed
     /// against.
     pub bytes: usize,
+    /// The answer's `Cache-Control` ("" when it has none).
+    pub cache: String,
+    /// The raw body, for byte-level assertions (a key's position).
+    pub text: String,
 }
 
 impl Hub {
@@ -67,8 +74,13 @@ impl Hub {
     }
 
     fn with(hub: pf_sync_server::hub::Hub, db_path: Option<std::path::PathBuf>) -> Hub {
-        let inner = Arc::new(tokio::sync::Mutex::new(hub));
         let metrics = Arc::new(pf_sync_server::metrics::Metrics::new(now_ms()));
+        // As `lib.rs::run` builds it: from the log's end, before the hub moves into its mutex.
+        let live = Arc::new(pf_sync_server::live::Live::new(
+            hub.with_conn(pf_sync_server::live::latest_seq).unwrap(),
+            metrics.clone(),
+        ));
+        let inner = Arc::new(tokio::sync::Mutex::new(hub));
         let config: Config = toml::from_str(&format!(
             r#"
             bearer_token = "{BEARER}"
@@ -81,11 +93,13 @@ impl Hub {
             config: Arc::new(config),
             logged_iss: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             metrics: metrics.clone(),
+            live: live.clone(),
         };
         Hub {
             router: router(state),
             inner,
             metrics,
+            live,
             db_path,
         }
     }
@@ -119,6 +133,8 @@ impl Hub {
             status,
             json,
             bytes: bytes.len(),
+            cache,
+            text: String::from_utf8_lossy(&bytes).into_owned(),
         }
     }
 
@@ -137,15 +153,67 @@ impl Hub {
     }
 
     async fn send(&self, req: Request<Body>) -> Raw {
-        let res = self.router.clone().oneshot(req).await.unwrap();
-        let status = res.status().as_u16();
-        let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
-        Raw {
-            status,
-            json,
-            bytes: bytes.len(),
+        send_on(self.router.clone(), req).await
+    }
+
+    // MARK: Live updates (Phase 14)
+
+    /// `GET /v1/wait?since=…&device=…[&wait=…]`, awaited.
+    pub async fn raw_wait(&self, since: i64, device: &str, wait: Option<u32>) -> Raw {
+        self.send(wait_request(&wait_query(since, device, wait))).await
+    }
+
+    /// `GET /v1/wait?<query>` with the query as given (malformed ones included).
+    pub async fn raw_wait_q(&self, query: &str) -> Raw {
+        self.send(wait_request(query)).await
+    }
+
+    /// A wait as its own task, so a test can act while the hub holds it (abort the handle
+    /// and the hub sees its client go away).
+    pub fn spawn_wait(&self, since: i64, device: &str, wait: Option<u32>) -> tokio::task::JoinHandle<Raw> {
+        let router = self.router.clone();
+        let req = wait_request(&wait_query(since, device, wait));
+        tokio::spawn(send_on(router, req))
+    }
+
+    /// A wait sent with the given bearer (`None` = no Authorization header at all).
+    pub async fn raw_wait_bearer(&self, bearer: Option<&str>) -> Raw {
+        let mut req = Request::get("/v1/wait?since=-1&device=probe");
+        if let Some(b) = bearer {
+            req = req.header("authorization", format!("Bearer {b}"));
         }
+        self.send(req.body(Body::empty()).unwrap()).await
+    }
+
+    /// Whether `device` holds a wait on the hub now.
+    pub fn holds(&self, device: &str) -> bool {
+        self.metrics.live.holds(device)
+    }
+
+    /// Yield until `device` holds a wait (the handler has entered its hold), at most ~1000
+    /// scheduler turns — no clock involved, so it works on a paused runtime too.
+    pub async fn until_held(&self, device: &str) {
+        for _ in 0..1000 {
+            if self.holds(device) {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("{device} never held a wait");
+    }
+
+    /// `until_held` on a REAL clock (a multi-thread runtime): polls every millisecond, for
+    /// at most `within`.
+    pub async fn until_held_within(&self, device: &str, within: std::time::Duration) {
+        let start = std::time::Instant::now();
+        while !self.holds(device) {
+            assert!(start.elapsed() < within, "{device} never held a wait within {within:?}");
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }
+
+    pub fn live(&self) -> pf_sync_server::metrics::LiveCounts {
+        self.metrics.live.counts()
     }
 
     pub async fn raw_snapshot(&self) -> Raw {
@@ -307,6 +375,41 @@ impl Hub {
             .flatten()
         })
         .await
+    }
+}
+
+fn wait_query(since: i64, device: &str, wait: Option<u32>) -> String {
+    match wait {
+        Some(w) => format!("since={since}&device={device}&wait={w}"),
+        None => format!("since={since}&device={device}"),
+    }
+}
+
+fn wait_request(query: &str) -> Request<Body> {
+    Request::get(format!("/v1/wait?{query}"))
+        .header("authorization", format!("Bearer {BEARER}"))
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// One request through the real router.
+async fn send_on(router: axum::Router, req: Request<Body>) -> Raw {
+    let res = router.oneshot(req).await.unwrap();
+    let status = res.status().as_u16();
+    let cache = res
+        .headers()
+        .get("cache-control")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    Raw {
+        status,
+        json,
+        bytes: bytes.len(),
+        cache,
+        text: String::from_utf8_lossy(&bytes).into_owned(),
     }
 }
 

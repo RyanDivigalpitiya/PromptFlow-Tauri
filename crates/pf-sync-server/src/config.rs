@@ -309,6 +309,61 @@ pub fn expand_home(p: &str) -> PathBuf {
 mod tests {
     use super::*;
 
+    /// The field names serde's derive gave `Config` — read through a Deserializer that
+    /// records the list `deserialize_struct` is handed and goes no further, so this is the
+    /// list `deny_unknown_fields` enforces, renames included.
+    fn config_fields() -> Vec<&'static str> {
+        use serde::de::{Error as _, Visitor};
+        struct Fields(std::cell::Cell<Option<&'static [&'static str]>>);
+        impl<'de> serde::Deserializer<'de> for &Fields {
+            type Error = serde::de::value::Error;
+            fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
+                Err(Self::Error::custom("only a struct"))
+            }
+            fn deserialize_struct<V: Visitor<'de>>(
+                self,
+                _: &'static str,
+                fields: &'static [&'static str],
+                _: V,
+            ) -> Result<V::Value, Self::Error> {
+                self.0.set(Some(fields));
+                Err(Self::Error::custom("recorded"))
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes
+                byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map enum
+                identifier ignored_any
+            }
+        }
+        let f = Fields(std::cell::Cell::new(None));
+        let _ = Config::deserialize(&f);
+        f.0.get().expect("Config deserializes as a struct").to_vec()
+    }
+
+    /// Phase 14 adds NO config key (D14.0): `Config` is `deny_unknown_fields` and a config
+    /// error exits 0, which launchd never restarts — so after a deploy, the `.prev` v0.2.0
+    /// binary would refuse a new key and `deploy/rollback-hub.sh` would refuse the rollback.
+    /// Every live-update knob is a compile-time constant (`live.rs`). M14.18 fails here.
+    #[test]
+    fn the_hub_config_gains_no_key() {
+        assert_eq!(
+            config_fields(),
+            [
+                "port",
+                "db_path",
+                "bearer_token",
+                "access_team_domain",
+                "access_aud",
+                "access_client_id",
+                "access_certs_url",
+                "require_access",
+                "status_bind",
+                "status_port",
+            ],
+            "a hub config key was added or renamed — the v0.2.0 rollback binary would refuse it"
+        );
+    }
+
     #[test]
     fn home_expansion_covers_every_shape_launchd_can_hand_us() {
         std::env::set_var("HOME", "/Users/test");

@@ -3,7 +3,7 @@ name = "pf-sync-server"
 # Its own version, not the workspace's (core stays at the workspace's 0.1.0, so the app's
 # lockfile does not move): the status surface serves it as `version`, and a deployed hub
 # has to be tellable from August's 0.1.0.
-version = "0.2.0"
+version = "0.3.0"
 edition.workspace = true
 description = "PromptFlow sync hub — canonical replica + oplog behind a Cloudflare tunnel"
 
@@ -19,7 +19,8 @@ uuid = { workspace = true }
 # The device report's raw query (`api.rs`) — already in the lockfile through core.
 form_urlencoded = "1"
 axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
+# `sync` (the live holds' watch and Notify, Phase 14) was only ever transitive, through hyper.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
 rusqlite = { version = "0.40.1", features = ["bundled"] }
 # `rust_crypto` is NOT a default feature (default = ["use_pem"] only): without a
 # backend pinned, v11 compiles clean and PANICS at the first decode() — which took the
@@ -30,6 +31,9 @@ ureq = { version = "3", features = ["rustls"] }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# The process's own CPU and memory for the status surface (Phase 14), and the binary tests'
+# SIGINT. Already in the lockfile, so no new crate.
+libc = "0.2"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
@@ -37,3 +41,6 @@ http-body-util = "0.1"
 # The golden status tests match every served time against FLEET's intake rule as a
 # REGEX. Already in the lockfile (through tracing-subscriber), so no new crate.
 regex-automata = "0.4"
+# The paused clock of the live-hold tests (`#[tokio::test(start_paused = true)]`): a FEATURE,
+# not a crate — a 50 s hold runs in milliseconds.
+tokio = { version = "1", features = ["test-util"] }

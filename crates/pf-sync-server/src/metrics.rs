@@ -1,5 +1,5 @@
-//! Request metrics for the status surface's `requests` block, and the last database error
-//! `/health` reports.
+//! Request metrics for the status surface's `requests` block, the last database error
+//! `/health` reports, and the live-update holds' own accounting (`live`, Phase 14).
 //!
 //! Counted by a middleware OUTERMOST on the sync router, so a request the auth layer
 //! refuses (401/403) or the body limit rejects (413) is counted too. The status
@@ -9,6 +9,7 @@
 use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,6 +20,12 @@ const MEDIUM: usize = 900; // 1010..=10000 ms
 const COARSE: usize = 1100; // 10100..=120000 ms
 const BUCKETS: usize = FINE + MEDIUM + COARSE + 1;
 const OVERFLOW: usize = BUCKETS - 1;
+
+/// The one route kept OUT of `pulls`, `pushes` and the latency histogram (D14.16): a wait is
+/// held up to 50 s by design, so one per device per minute against four ~5 ms polls would
+/// put `p99_ms` at the hold. It still counts in `count`, `errors_5xx` and `auth_refused`;
+/// its own figures are under `live`.
+pub const WAIT_ROUTE: &str = "/v1/wait";
 
 pub struct Metrics {
     /// When this process started (ms since the epoch): `/health`'s `started_at` and
@@ -33,12 +40,177 @@ pub struct Metrics {
     errors_5xx: AtomicU64,
     /// 401 and 403.
     auth_refused: AtomicU64,
-    buckets: Vec<AtomicU64>,
-    /// The slowest request seen, for the overflow bucket's report.
-    max_ms: AtomicU64,
+    /// Every answered request's latency but a wait's.
+    latency: Hist,
     /// The last database failure on a data route, as a fixed phrase (never a message or a
     /// path); cleared by the next data route that succeeds.
     last_db_error: Mutex<Option<String>>,
+    /// The live-update holds (`/v1/wait`, Phase 14): their outcomes, the gauge, and the
+    /// map of who holds one — the map the cap is tested and entered under (`live.rs`).
+    pub live: LiveStats,
+}
+
+/// A latency histogram: 1 ms buckets up to 1 s, 10 ms up to 10 s, 100 ms up to 120 s, then
+/// one overflow bucket that reports the slowest observation seen.
+pub struct Hist {
+    buckets: Vec<AtomicU64>,
+    /// The slowest observation seen, for the overflow bucket's report.
+    max_ms: AtomicU64,
+}
+
+impl Default for Hist {
+    fn default() -> Hist {
+        Hist {
+            buckets: (0..BUCKETS).map(|_| AtomicU64::new(0)).collect(),
+            max_ms: AtomicU64::new(0),
+        }
+    }
+}
+
+impl Hist {
+    pub fn observe(&self, elapsed: Duration) {
+        let us = elapsed.as_micros().min(u64::MAX as u128) as u64;
+        self.buckets[bucket_of(us)].fetch_add(1, Relaxed);
+        self.max_ms.fetch_max(us.div_ceil(1000), Relaxed);
+    }
+
+    /// How many observations it holds.
+    pub fn total(&self) -> u64 {
+        self.buckets.iter().map(|b| b.load(Relaxed)).sum()
+    }
+
+    /// The `p`-th percentile in ms (a bucket's ceiling); 0 before any observation.
+    pub fn percentile(&self, p: f64) -> u64 {
+        let hist: Vec<u64> = self.buckets.iter().map(|b| b.load(Relaxed)).collect();
+        percentile(&hist, p, self.max_ms.load(Relaxed))
+    }
+}
+
+/// The outcomes of `/v1/wait`'s holds since the process started, and who holds one now.
+/// Written only by `live.rs` (its `HoldGuard` records exactly one outcome per hold that
+/// was entered); read by the status listener.
+#[derive(Default)]
+pub struct LiveStats {
+    /// Holds open now (the status surface's `requests.live_connections`), and the most at
+    /// once.
+    held_now: AtomicU64,
+    held_peak: AtomicU64,
+    /// Holds entered (a refused or malformed wait is not one).
+    waits: AtomicU64,
+    /// Answered `changed` by a commit that landed during the hold.
+    woken: AtomicU64,
+    /// Answered `changed` at arrival: something was already past the cursor, or the cursor
+    /// cannot be served.
+    immediate: AtomicU64,
+    /// Answered quiet at the hold's deadline.
+    timed_out: AtomicU64,
+    /// Answered quiet because a newer wait from the same device entered.
+    superseded: AtomicU64,
+    /// Dropped with no answer recorded: the client went away and hyper dropped the handler.
+    abandoned: AtomicU64,
+    /// Refused 503 at the cap (`MAX_HELD` devices holding at once).
+    refused: AtomicU64,
+    /// Answered 503 because the hub is shutting down.
+    closed: AtomicU64,
+    /// Commit → woken answer.
+    pub wake: Hist,
+    /// device → (its current hold's ticket, the wake that supersedes it). The cap is tested
+    /// and a hold entered under ONE lock of this map.
+    pub holding: Mutex<HashMap<String, (u64, Arc<tokio::sync::Notify>)>>,
+    /// device → when a wait was last answered `changed` to it (the delivery figure's "after a
+    /// wake" split). At most `LAST_WOKEN_MAX` entries; beyond, the oldest is evicted.
+    last_woken: Mutex<HashMap<String, tokio::time::Instant>>,
+}
+
+/// The live figures at one instant.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LiveCounts {
+    pub held_now: u64,
+    pub held_peak: u64,
+    pub waits: u64,
+    pub woken: u64,
+    pub immediate: u64,
+    pub timed_out: u64,
+    pub superseded: u64,
+    pub abandoned: u64,
+    pub refused: u64,
+    pub closed: u64,
+}
+
+/// How a hold that was entered ended — exactly one per hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldOutcome {
+    Woken,
+    Immediate,
+    TimedOut,
+    Superseded,
+    Closed,
+}
+
+/// `last_woken`'s bound.
+pub const LAST_WOKEN_MAX: usize = 64;
+
+impl LiveStats {
+    pub fn counts(&self) -> LiveCounts {
+        LiveCounts {
+            held_now: self.held_now.load(Relaxed),
+            held_peak: self.held_peak.load(Relaxed),
+            waits: self.waits.load(Relaxed),
+            woken: self.woken.load(Relaxed),
+            immediate: self.immediate.load(Relaxed),
+            timed_out: self.timed_out.load(Relaxed),
+            superseded: self.superseded.load(Relaxed),
+            abandoned: self.abandoned.load(Relaxed),
+            refused: self.refused.load(Relaxed),
+            closed: self.closed.load(Relaxed),
+        }
+    }
+
+    /// Whether `device` holds a wait now.
+    pub fn holds(&self, device: &str) -> bool {
+        self.holding.lock().unwrap().contains_key(device)
+    }
+
+    /// A hold entered: the gauge, its peak and the wait count. Called with `holding` locked.
+    pub(crate) fn entered(&self) {
+        let now = self.held_now.fetch_add(1, Relaxed) + 1;
+        self.held_peak.fetch_max(now, Relaxed);
+        self.waits.fetch_add(1, Relaxed);
+    }
+
+    /// A hold left (its guard dropped), with the outcome it recorded, if any.
+    pub(crate) fn left(&self, outcome: Option<HoldOutcome>) {
+        self.held_now.fetch_sub(1, Relaxed);
+        let counter = match outcome {
+            Some(HoldOutcome::Woken) => &self.woken,
+            Some(HoldOutcome::Immediate) => &self.immediate,
+            Some(HoldOutcome::TimedOut) => &self.timed_out,
+            Some(HoldOutcome::Superseded) => &self.superseded,
+            Some(HoldOutcome::Closed) => &self.closed,
+            None => &self.abandoned,
+        };
+        counter.fetch_add(1, Relaxed);
+    }
+
+    pub(crate) fn refused(&self) {
+        self.refused.fetch_add(1, Relaxed);
+    }
+
+    /// A wait was answered `changed` to `device` now.
+    pub fn note_woken(&self, device: &str) {
+        let mut m = self.last_woken.lock().unwrap();
+        if !m.contains_key(device) && m.len() >= LAST_WOKEN_MAX {
+            if let Some(oldest) = m.iter().min_by_key(|(_, at)| **at).map(|(d, _)| d.clone()) {
+                m.remove(&oldest);
+            }
+        }
+        m.insert(device.to_string(), tokio::time::Instant::now());
+    }
+
+    /// When a wait was last answered `changed` to `device`.
+    pub fn last_woken(&self, device: &str) -> Option<tokio::time::Instant> {
+        self.last_woken.lock().unwrap().get(device).copied()
+    }
 }
 
 /// What `/stats` serves as `requests`, less `since`.
@@ -62,13 +234,15 @@ impl Metrics {
             pulls: AtomicU64::new(0),
             errors_5xx: AtomicU64::new(0),
             auth_refused: AtomicU64::new(0),
-            buckets: (0..BUCKETS).map(|_| AtomicU64::new(0)).collect(),
-            max_ms: AtomicU64::new(0),
+            latency: Hist::default(),
             last_db_error: Mutex::new(None),
+            live: LiveStats::default(),
         }
     }
 
-    /// Record one answered request.
+    /// Record one answered request. A wait (`WAIT_ROUTE`) counts in `count` and, by its
+    /// status, in `errors_5xx` / `auth_refused` — never in `pulls`, `pushes` or the latency
+    /// histogram (D14.16).
     pub fn observe(&self, path: &str, status: u16, elapsed: Duration) {
         self.count.fetch_add(1, Relaxed);
         match path {
@@ -86,20 +260,23 @@ impl Metrics {
         if status == 401 || status == 403 {
             self.auth_refused.fetch_add(1, Relaxed);
         }
-        let us = elapsed.as_micros().min(u64::MAX as u128) as u64;
-        self.buckets[bucket_of(us)].fetch_add(1, Relaxed);
-        self.max_ms.fetch_max(us.div_ceil(1000), Relaxed);
+        if path != WAIT_ROUTE {
+            self.latency.observe(elapsed);
+        }
+    }
+
+    /// How many answered requests the latency histogram holds (every one but the waits).
+    pub fn latency_observations(&self) -> u64 {
+        self.latency.total()
     }
 
     pub fn counts(&self) -> Counts {
-        let hist: Vec<u64> = self.buckets.iter().map(|b| b.load(Relaxed)).collect();
-        let max = self.max_ms.load(Relaxed);
         Counts {
             count: self.count.load(Relaxed),
             pushes: self.pushes.load(Relaxed),
             pulls: self.pulls.load(Relaxed),
-            median_ms: percentile(&hist, 0.5, max),
-            p99_ms: percentile(&hist, 0.99, max),
+            median_ms: self.latency.percentile(0.5),
+            p99_ms: self.latency.percentile(0.99),
             errors_5xx: self.errors_5xx.load(Relaxed),
             auth_refused: self.auth_refused.load(Relaxed),
         }
@@ -220,6 +397,30 @@ mod tests {
         m.observe("/v1/push", 200, Duration::from_millis(4_200));
         m.observe("/v1/push", 200, Duration::from_millis(4_200));
         assert_eq!(m.counts().p99_ms, 4_200);
+    }
+
+    /// D14.16: a wait is held up to 50 s by design, so it never enters `pulls`, `pushes` or
+    /// the histogram behind `median_ms` / `p99_ms` — it would put p99 at the hold — while it
+    /// still counts as an answered request, and by its status as a refusal or a 5xx.
+    #[test]
+    fn waits_never_enter_pulls_or_the_histogram() {
+        let m = Metrics::new(0);
+        for _ in 0..98 {
+            m.observe("/v1/changes", 200, Duration::from_micros(2_400));
+        }
+        m.observe("/v1/push", 200, Duration::from_millis(4));
+        let before = m.counts();
+        for _ in 0..5 {
+            m.observe(WAIT_ROUTE, 200, Duration::from_secs(50));
+        }
+        m.observe(WAIT_ROUTE, 401, Duration::ZERO);
+        m.observe(WAIT_ROUTE, 503, Duration::ZERO);
+        let c = m.counts();
+        assert_eq!(c.count, before.count + 7, "every wait is an answered request");
+        assert_eq!((c.pulls, c.pushes), (before.pulls, before.pushes), "a wait is neither a pull nor a push");
+        assert_eq!((c.median_ms, c.p99_ms), (3, 4), "no 50 s hold in the latency figures");
+        assert_eq!(m.latency_observations(), 99);
+        assert_eq!((c.auth_refused, c.errors_5xx), (1, 1), "by its status, as every route");
     }
 
     #[test]

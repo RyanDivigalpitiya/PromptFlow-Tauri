@@ -13,6 +13,7 @@ pub mod api;
 pub mod auth;
 pub mod config;
 pub mod hub;
+pub mod live;
 pub mod metrics;
 pub mod status;
 
@@ -106,6 +107,14 @@ pub fn run() {
         tracing::warn!("{w}");
     }
     let metrics = Arc::new(metrics::Metrics::new(promptflow_core::model::now_ms()));
+    // Live updates (Phase 14): the holds' commit watch starts at the log's end, read through
+    // the hub's own connection before the hub moves into its mutex. A failed read only means
+    // the first push wakes a hold that then checks the database itself — never a reason to stop.
+    let latest = hub.with_conn(live::latest_seq).unwrap_or_else(|e| {
+        tracing::warn!("cannot read the oplog's end for live updates ({e}); starting from 0");
+        0
+    });
+    let live = Arc::new(live::Live::new(latest, metrics.clone()));
 
     let port = cfg.port;
     let state = api::AppState {
@@ -113,6 +122,7 @@ pub fn run() {
         config: Arc::new(cfg),
         logged_iss: Arc::new(AtomicBool::new(false)),
         metrics: metrics.clone(),
+        live: live.clone(),
     };
     let status_state = status::StatusState {
         db_path: db_path.clone(),
@@ -145,7 +155,7 @@ pub fn run() {
             tokio::spawn(status::serve_forever(status_addr, status_state.clone()));
         }
         if let Err(e) = axum::serve(listener, api::router(state))
-            .with_graceful_shutdown(shutdown_signal())
+            .with_graceful_shutdown(shutdown_signal(live))
             .await
         {
             tracing::error!("server stopped: {e}");
@@ -154,7 +164,13 @@ pub fn run() {
     });
 }
 
-async fn shutdown_signal() {
+/// SIGINT (a local run's Ctrl-C) ends every live hold at once with a 503, so axum's graceful
+/// drain — which has no timeout — never waits up to 50 s for one, and refuses every later wait
+/// (one already being read on a keep-alive connection included). SIGTERM stays unhandled, so
+/// launchd's stop and `kickstart -k` end the process at once, as before: a graceful SIGTERM
+/// would hold every restart for a hold, and `deploy/rollback-hub.sh` would time out on it.
+async fn shutdown_signal(live: Arc<live::Live>) {
     let _ = tokio::signal::ctrl_c().await;
+    live.close();
     tracing::info!("shutting down");
 }

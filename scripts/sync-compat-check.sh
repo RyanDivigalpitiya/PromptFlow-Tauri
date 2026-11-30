@@ -17,9 +17,16 @@
 # The cells (each a fresh playground, its expectations stated, never detected):
 #   1   old hub × baseline driver — the control: `check` with PF_PLAYGROUND_LIVE=absent and
 #       PF_PLAYGROUND_DRIVER_LIVE=0, and the check's status line reading the hub as v0.2.0
-#   Cells 2 and 3 (old hub × this driver; this hub × baseline driver, its pages compared byte
-#   for byte with the old hub's) land with the hub's hold (Phase 14 C2); 2b (a rollback
-#   mid-hold) and 4 (this hub × this driver, live), and --self-test, with the client (C6).
+#   2   old hub × this driver — `check` with absent and PF_PLAYGROUND_DRIVER_LIVE=0 until the
+#       driver has `wait` / `live-run` (C6): the new app against the DEPLOYED hub
+#   3   this hub × baseline driver — `check` with expect and 0 (the installed apps against the
+#       new hub); then, on a playground of its own driven by the baseline driver, this hub's
+#       /stats holds every key the old hub's does with stats_version 1, its database is copied
+#       with `VACUUM INTO` while it runs, the OLD hub is started on the copy (a rollback's
+#       database is readable), and `GET /v1/changes?since=0` from both must differ by exactly
+#       one `,"liveWait":50` — raw bytes against raw bytes, `cmp`, never through jq
+#   2b (a rollback mid-hold) and 4 (this hub × this driver, live), and --self-test, land with
+#   the client (C6).
 #
 # The builds read git objects only — nothing is checked out — and each is cached by its sha
 # under target/compat/: the OLD hub from `git archive 5dd87ee Cargo.toml Cargo.lock crates`,
@@ -44,12 +51,14 @@ OLD_CRATES_TREE=3842b0b73f3ba0468422e911bcd5b173ec4b191e
 OLD_VERSION=0.2.0
 BASE_REV="${PF_COMPAT_BASE:-b11fb4a}"
 # Every cell built so far, in order.
-CELLS=(1)
+CELLS=(1 2 3)
+# This tree's hub's version (crates/pf-sync-server/Cargo.toml), which cell 3's status line must read.
+NEW_VERSION=0.3.0
 
 say() { printf '\033[36m==>\033[0m %s\n' "$*" >&2; }
 die() { printf 'sync-compat-check: %s\n' "$*" >&2; exit 2; }
 
-for t in git cargo jq lsof shasum tar; do command -v "$t" >/dev/null || die "this needs $t"; done
+for t in git cargo jq lsof shasum tar curl sqlite3 cmp; do command -v "$t" >/dev/null || die "this needs $t"; done
 [ -z "${PROMPTFLOW_ALLOW_REMOTE_SYNC:-}" ] || die "PROMPTFLOW_ALLOW_REMOTE_SYNC is set — this check reaches nothing but loopback hubs"
 
 # ---- builds ------------------------------------------------------------------------------
@@ -208,6 +217,108 @@ run_check() {
 
 cell_1() {
   run_check "1 old hub × baseline driver" "$OLD_HUB" "$BASE_DRIVER" absent 0 31500 "$OLD_VERSION"
+}
+
+# The new app against the DEPLOYED hub (an app-first deploy, or a hub rolled back). The
+# driver's live commands land at C6; until then PF_PLAYGROUND_DRIVER_LIVE=0.
+cell_2() {
+  run_check "2 old hub × this driver" "$OLD_HUB" "$NEW_DRIVER" absent 0 31510 "$OLD_VERSION"
+}
+
+# A playground of the cell's own (never `check`'s, which stops its hub on exit): HUB on a pair
+# from BLOCK, the BASELINE driver for its devices. Prints the directory.
+own_playground() {
+  local dir="$1" hub="$2" block="$3" ports p q
+  ports=$(pick_pair "$block")
+  read -r p q <<<"$ports"
+  USED_PORTS+=("$p" "$q")
+  env PF_PLAYGROUND_DIR="$dir" PF_PLAYGROUND_HUB_BIN="$hub" PF_PLAYGROUND_DRIVER="$BASE_DRIVER" \
+    PF_PLAYGROUND_PORT="$p" PF_PLAYGROUND_STATUS_PORT="$q" "$PG" up >/dev/null 2>&1
+}
+
+# pg DIR HUB ARGS…: the playground script on DIR, under HUB's path (so `down` finds it).
+pg() {
+  local dir="$1" hub="$2"
+  shift 2
+  env PF_PLAYGROUND_DIR="$dir" PF_PLAYGROUND_HUB_BIN="$hub" PF_PLAYGROUND_DRIVER="$BASE_DRIVER" "$PG" "$@"
+}
+
+# info DIR KEY: one line of the playground's hub-info.
+info() { env -i PATH=/nonexistent HOME="$1/home" "$BASE_DRIVER" "$1" hub-info | sed -n "s/^$2=//p"; }
+
+# Every key path of a JSON body, array indices folded to 0 (so every element's keys count).
+key_paths() { jq -c '[paths | map(if type == "number" then 0 else . end)] | unique'; }
+
+# The installed apps against the NEW hub (a hub-first deploy — the recommended order): the
+# whole check, then the page bytes and the /stats keys against the deployed hub on a copy.
+cell_3() {
+  run_check "3 this hub × baseline driver" "$NEW_HUB" "$BASE_DRIVER" expect 0 31520 "$NEW_VERSION"
+  local new="$RUN/cell3-new" old="$RUN/cell3-old" copy="$RUN/cell3-copy.sqlite" ports p q
+  local new_url old_url new_status old_status n
+  echo "--- cell 3, bytes: this hub's page against the deployed hub's, over one database"
+  # Every step below is checked where it runs: under the body's `set -e` a bare failure would
+  # end the whole run instead of failing the cell.
+  own_playground "$new" "$NEW_HUB" 31530 || { fail "cell 3: this hub's own playground did not come up"; pg "$new" "$NEW_HUB" down >/dev/null 2>&1 || true; return; }
+  {
+    pg "$new" "$NEW_HUB" a add "PFCANARY compat one" &&
+      pg "$new" "$NEW_HUB" a add "PFCANARY compat two" &&
+      pg "$new" "$NEW_HUB" a seed &&
+      pg "$new" "$NEW_HUB" b join &&
+      pg "$new" "$NEW_HUB" b add "PFCANARY from b" &&
+      pg "$new" "$NEW_HUB" b sync
+  } >/dev/null 2>&1 || { fail "cell 3: the baseline driver could not seed, join and sync against this hub"; pg "$new" "$NEW_HUB" down >/dev/null 2>&1 || true; return; }
+  new_url=$(info "$new" url)
+  new_status=$(info "$new" status_url)
+  # A consistent copy while the hub runs, its WAL included (the sim check's own way).
+  sqlite3 "$new/hub/home/PromptFlow-Sync/sync.sqlite" "VACUUM INTO '$copy'" || { fail "cell 3: VACUUM INTO failed"; pg "$new" "$NEW_HUB" down >/dev/null 2>&1 || true; return; }
+  # The deployed hub on the copy: its own config, bearer and ports, the copy as its database.
+  ports=$(pick_pair 31540)
+  read -r p q <<<"$ports"
+  USED_PORTS+=("$p" "$q")
+  env -i PATH=/nonexistent HOME="$old/home" "$BASE_DRIVER" "$old" hub-init --port "$p" --status-port "$q" >/dev/null \
+    && cp "$copy" "$old/hub/home/PromptFlow-Sync/sync.sqlite" \
+    && pg "$old" "$OLD_HUB" up >/dev/null 2>&1 \
+    || fail "cell 3: the deployed hub would not start on this hub's database"
+  old_url=$(info "$old" url || true)
+  old_status=$(info "$old" status_url || true)
+  : >"$RUN/cell3-new.body"
+  : >"$RUN/cell3-old.body"
+  curl -s -m 5 -H "Authorization: Bearer $(cat "$new/hub/bearer")" "$new_url/v1/changes?since=0&device=compat" -o "$RUN/cell3-new.body" || true
+  curl -s -m 5 -H "Authorization: Bearer $(cat "$old/hub/bearer" 2>/dev/null)" "$old_url/v1/changes?since=0&device=compat" -o "$RUN/cell3-old.body" || true
+  n=$(grep -o ',"liveWait":50' "$RUN/cell3-new.body" | wc -l | tr -d ' ')
+  if [ "$n" != 1 ]; then
+    fail "cell 3: this hub's page holds ',\"liveWait\":50' $n times, not once"
+  elif ! jq -e '.ops | length >= 3' "$RUN/cell3-old.body" >/dev/null 2>&1; then
+    fail "cell 3: the deployed hub's page on the copy holds too little to compare: $(head -c 300 "$RUN/cell3-old.body")"
+  elif ! sed 's/,"liveWait":50//' "$RUN/cell3-new.body" | cmp -s - "$RUN/cell3-old.body"; then
+    fail "cell 3: less ',\"liveWait\":50', this hub's page is not the deployed hub's byte for byte"
+    printf '    new: %s\n    old: %s\n' "$(head -c 400 "$RUN/cell3-new.body")" "$(head -c 400 "$RUN/cell3-old.body")"
+  else
+    ok "cell 3: this hub's page ($(wc -c <"$RUN/cell3-new.body" | tr -d ' ') bytes) is the deployed hub's plus exactly ',\"liveWait\":50'"
+  fi
+  local new_stats old_stats missing
+  new_stats=$(curl -s -m 5 "$new_status/stats" || true)
+  old_stats=$(curl -s -m 5 "$old_status/stats" || true)
+  missing=$(jq -nc --argjson n "$(printf '%s' "$new_stats" | key_paths)" --argjson o "$(printf '%s' "$old_stats" | key_paths)" '$o - $n' 2>/dev/null) \
+    || missing="(unreadable: $(printf '%s' "$old_stats" | head -c 200))"
+  if [ "$(printf '%s' "$new_stats" | jq '.stats_version' 2>/dev/null)" != 1 ]; then
+    fail "cell 3: this hub's /stats is not stats_version 1"
+  elif [ "$missing" != "[]" ]; then
+    fail "cell 3: this hub's /stats lacks key paths the deployed hub serves: $missing"
+  else
+    ok "cell 3: this hub's /stats holds every key path the deployed hub's does ($(printf '%s' "$old_stats" | key_paths | jq length)), stats_version 1"
+  fi
+  if [ "$(curl -s -m 5 "$old_status/health" | jq -r '.database' 2>/dev/null)" = ok ]; then
+    ok "cell 3: the deployed hub reads this hub's database (a rollback's database is readable)"
+  else
+    fail "cell 3: the deployed hub's /health does not read database ok on this hub's database"
+  fi
+  pg "$old" "$OLD_HUB" down >/dev/null 2>&1 || true
+  pg "$new" "$NEW_HUB" down >/dev/null 2>&1 || true
+  sleep 0.5
+  for p in "${USED_PORTS[@]: -4}"; do
+    port_free "$p" || fail "cell 3: something still has port $p open"
+  done
 }
 
 # Before any cell: this tree's driver refuses every port the rails forbid tonight — the
