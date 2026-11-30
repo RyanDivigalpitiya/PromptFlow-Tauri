@@ -825,10 +825,14 @@ export function FocusPane() {
           }}
         >
           {members.length === 0 ? (
-            // On a touch device the Mac's key is no route (Phase 13, design-p13 §4.1.6, C5): a
-            // touch-only phone has no ⌘⇧F.
+            // On a touch device the Mac's key is no route (Phase 13, design-p13 §4.1.6, C5 / C6): a
+            // touch-only phone has no ⌘⇧F, so mobile names the row menu's Pin to Focus instead.
             <div className="focus-empty">
-              {caps.touchGestures ? "Pinned nodes appear here." : "Highlight nodes with ⌘⇧F to pin them here."}
+              {caps.menuPin
+                ? "Pin a node from its ⋯ menu to keep it here."
+                : caps.touchGestures
+                  ? "Pinned nodes appear here."
+                  : "Highlight nodes with ⌘⇧F to pin them here."}
             </div>
           ) : (
             <>

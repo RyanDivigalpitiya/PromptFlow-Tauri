@@ -169,6 +169,12 @@ export const caps: Readonly<{
    * ended) and is refused while the pairing card shows in the pane's place (`state/paneDrawer.ts`).
    * The phone only: the iPad keeps Phase 2's width rule (the sidebar from 700 px, the strip below). */
   paneDrawer: boolean;
+  /** The in-app row menu offers the touch routes to the Mac's ⌘⇧F and ⌘⇧N (Phase 13, D13.13): Pin
+   * to Focus / Unpin from Focus and Add Note, after Select. The menu itself is decided natively
+   * (`menus::row_menu_for` reads the node's pin and note); this answers only what the page says
+   * about it — the empty focus pane's text names the menu instead of ⌘⇧F. Mobile: an iPad off its
+   * folio has no key for either. */
+  menuPin: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,
   nativeConfirm: !mobile,
@@ -205,6 +211,7 @@ export const caps: Readonly<{
   fullScreenSheets: idiom === "phone",
   fieldFollow: mobile,
   paneDrawer: mobile && idiom === "phone",
+  menuPin: mobile,
 });
 
 /** The app background on mobile: solid, no glass (Ryan's brief, 2026-11-11). The

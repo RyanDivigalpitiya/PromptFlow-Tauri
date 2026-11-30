@@ -393,7 +393,12 @@ function tauriStub(snapshot) {
       // `templates_menu` — as `window.__PF_QA_MENUS` (shellPage hands it in). The case is the
       // node's kind, whether it has children in THIS tree, and the page's templates
       // (`snapshot.templates`, else the default list above). No case is an error, never an
-      // empty menu: a fixture gap must not read as a menu that shows nothing.
+      // empty menu: a fixture gap must not read as a menu that shows nothing. The fixture's row
+      // cases are an UNPINNED node's with NO NOTE (Phase 13, C6); the case is then mapped by the
+      // node's own state as the stub's tree holds it at the answer, as `menus::row_menu_for` reads
+      // the store's — Unpin from Focus in place of Pin to Focus for a pinned node, no Add Note for a
+      // node with a note. This is the PAGE's half only (qa 24 I25); the native half is cargo's
+      // `row_menu_for_reads_the_node` and the phone check's `touch` group.
       if (cmd === "row_menu_spec" || cmd === "templates_menu_spec") {
         const fx = window.__PF_QA_MENUS;
         if (!fx) throw "qa: this page has no menus fixture";
@@ -410,7 +415,11 @@ function tauriStub(snapshot) {
         const hasChildren = [...nodes.values()].some((x) => x.parent === n.id);
         const c = fx.rowMenu.find((x) => x.kind === n.kind && x.hasChildren === hasChildren && same(x));
         if (!c) throw `qa: no row-menu fixture case for ${n.kind} / children ${hasChildren} / ${ids}`;
-        return c.entries;
+        return c.entries.flatMap((e) => {
+          if (e.kind === "item" && e.action === "pin" && n.isHighlighted) return [{ ...e, action: "unpin", label: "Unpin from Focus" }];
+          if (e.kind === "item" && e.action === "note" && (n.note ?? "") !== "") return [];
+          return [e];
+        });
       }
       // The iPadOS window controls' footprint over the page (mobile Phase 2.4,
       // `platform::ios::window_chrome_insets`): none, unless a page arms `__PF_QA_WC`.
@@ -5888,9 +5897,9 @@ const shellChecks = [
   ["ask: the desktop still asks its native alert, and has no in-app ask", askDesktop.asked === 1 && !askDesktop.inApp && askDesktop.deletes === 0],
   ["ask: it rides ⌘+/⌘− — at scale 1.5 (font 21) its em is 24px: each confirm's dialog 28em (672 wide), the scrim 24px, header and body 30px all round; the amber delete's and the Discard's answers 24px on all four sides round equal label insets; the hold and its Cancel 18px (0.75em) (T0, attack-p2-0 M2)", ["del", "discard", "hold"].every((k) => askScaled[k].look.open && askScaled[k].box?.em === "24px" && askScaled[k].box.maxW === "672px" && askScaled[k].box.w === Math.min(672, askScaled[k].box.iw - 48) && askScaled[k].look.scrimPad.every((v) => v === "24px") && askScaled[k].look.headPad?.every((v) => v === "30px") && askScaled[k].look.bodyPad?.every((v) => v === "30px") && askEqualPads(askScaled[k].look)) && askEqualInsets(askScaled.del.look) && askEqualInsets(askScaled.discard.look) && JSON.stringify(askScaled.del.look.buttons.map((x) => [x.label, x.pad[0]])) === '[["Cancel","24px"],["Delete","24px"]]' && JSON.stringify(askScaled.discard.look.buttons.map((x) => [x.label, x.pad[0]])) === '[["Cancel","24px"],["Discard","24px"]]' && askScaled.hold.look.buttons.length === 2 && askScaled.hold.look.buttons.every((x) => x.pad[0] === "18px")],
   // The in-app menus (C5a).
-  ["menu: ⋯ on a bullet opens the in-app menu — Zoom In, Copy, Select (Phase 12.3), a divider, Delete in amber — asked of row_menu_spec once, never the native popup (Q2.24)", mBullet.open && mRowsOf(mBullet) === '["Zoom In","Copy","Select","—","Delete"]' && mBullet.tones.at(-1) === "ram-tone-warning" && mBullet.colors.at(-1) === "rgb(255, 195, 107)" && JSON.stringify(mBulletSpec) === '[{"node":"mb1"}]' && mBulletNative === 0],
+  ["menu: ⋯ on a bullet opens the in-app menu — Zoom In, Copy, Select (Phase 12.3), Pin to Focus and Add Note (Phase 13), a divider, Delete in amber — asked of row_menu_spec once, never the native popup (Q2.24)", mBullet.open && mRowsOf(mBullet) === '["Zoom In","Copy","Select","Pin to Focus","Add Note","—","Delete"]' && mBullet.tones.at(-1) === "ram-tone-warning" && mBullet.colors.at(-1) === "rgb(255, 195, 107)" && JSON.stringify(mBulletSpec) === '[{"node":"mb1"}]' && mBulletNative === 0],
   ["menu: a second click on the same ⋯ closes it (Q2.34)", !mToggled],
-  ["menu: a prompt with children and two templates — its copies, Select (Phase 12.3), then the templates as a divider-led run with raw names, then Delete (Q2.25)", mRowsOf(mPrompt) === JSON.stringify(["Zoom In", "Copy Markdown", "Copy Raw", "Copy Subtree", "Select", "—", "New Feature: Discuss & Plan", "Other", "—", "Delete"])],
+  ["menu: a prompt with children and two templates — its copies, Select (Phase 12.3), Pin to Focus and Add Note (Phase 13), then the templates as a divider-led run with raw names, then Delete (Q2.25)", mRowsOf(mPrompt) === JSON.stringify(["Zoom In", "Copy Markdown", "Copy Raw", "Copy Subtree", "Select", "Pin to Focus", "Add Note", "—", "New Feature: Discuss & Plan", "Other", "—", "Delete"])],
   ["menu: a line — Select (Phase 12.3), then Delete set off (Q2.26)", mRowsOf(mLine) === '["Select","—","Delete"]'],
   ["menu: Templates — the templates, a divider, New Template…; pinned to the button's right edge; templates_menu_spec, no native popup (Q2.27)", mRowsOf(mTpl) === JSON.stringify(["New Feature: Discuss & Plan", "Other", "—", "New Template…"]) && Math.abs(mTpl.rect.right - (mTplRect.x + mTplRect.width)) <= 1 && mTplCalls.spec === 1 && mTplCalls.native === 0],
   ["menu: …and New Template… opens the editor on a new template", mTplOpened === "New Template"],
@@ -5905,7 +5914,7 @@ const shellChecks = [
   ["menu: while it closes it is inert and hidden — pointer-events none, aria-hidden (Q2.33)", mClosing.open && mClosing.pointer === "none" && mClosing.ariaHidden === "true"],
   ["menu: any other key closes it and goes on to the editor (Q2.38)", !mAfterKey.look.open && mAfterKey.text === "A bulletq"],
   ["menu: an outside press, a scroll of the outline and a resize each close it (Q2.32)", !mOutside && !mScrolled && !mResized],
-  ["menu: a two-finger click on a row's text opens THAT row's menu, its tail on the click, the system menu prevented — and the caret in another row stays (Q2.35)", mCtx.look.open && mCtx.spec?.node === "mp1" && mRowsOf(mCtx.look) === JSON.stringify(["Zoom In", "Copy Markdown", "Copy Raw", "Copy Subtree", "Select", "—", "New Feature: Discuss & Plan", "Other", "—", "Delete"]) && Math.abs(mCtx.look.tail.cx - mCtxAt.x) <= 1 && mCtx.prevented === true && mCtx.look.active.editor && mCtx.look.active.node === "mb1"],
+  ["menu: a two-finger click on a row's text opens THAT row's menu, its tail on the click, the system menu prevented — and the caret in another row stays (Q2.35)", mCtx.look.open && mCtx.spec?.node === "mp1" && mRowsOf(mCtx.look) === JSON.stringify(["Zoom In", "Copy Markdown", "Copy Raw", "Copy Subtree", "Select", "Pin to Focus", "Add Note", "—", "New Feature: Discuss & Plan", "Other", "—", "Delete"]) && Math.abs(mCtx.look.tail.cx - mCtxAt.x) <= 1 && mCtx.prevented === true && mCtx.look.active.editor && mCtx.look.active.node === "mb1"],
   ["menu: …inside the live editor it is left to the system's edit menu — no in-app menu, nothing prevented (Q2.36)", !mCtxEditor.open && mCtxEditor.prevented === false],
   ["menu: a live node selection ends as the menu opens; Escape then closes the menu and nothing else (Q2.37)", mSelBefore === 2 && mSelAtOpen.open && mSelAtOpen.selected === 0 && !mSelEsc.open && mSelEsc.calls === 0],
   ["menu: an EMPTY prompt with the caret in it — ⋯ ▸ a template fills it, once; no prune; the editor still on it (Q2.28)", mEmptyMenu.open && JSON.stringify(mApplied.apply) === '[{"node":"mp2","template":"New-Feature-Discuss-Plan"}]' && mApplied.deletes === 0 && mApplied.editor],
@@ -5976,7 +5985,7 @@ const shellChecks = [
   ["vh: a resize that reports a height the frame then leaves, with no resize after it, still lands — --pf-vh and the strip's cap follow the later height within the rest; the visible box's vars are kept beside it (V0)", pvLate.atResize.vh === "777px" && pvLate.after.vh === "757px" && Math.abs(parseFloat(pvLate.maxH) - 0.6 * (757 - 44)) <= 0.5 && pvLate.after.vvTop === "0px" && pvLate.after.vvH === `${pvLate.vvH}px`],
   ["gear: mobile's Settings gear is DRAWN on its neighbours' grid — the Templates icon's box exactly and its centre line, its stroke and colour — at the default font and at ⌘+ (V5); the desktop's is the bare U+2699 text it always was", [gearMobile, gearMobileBig].every((g) => g.text.length === 0 && g.svg && g.neighbour && g.svg.w === g.neighbour.w && g.svg.h === g.neighbour.h && Math.abs(g.svg.cy - g.neighbour.cy) <= 0.5 && g.svg.stroke === "1.1px" && g.svg.color === g.neighbour.color) && gearMobileBig.svg.w > gearMobile.svg.w && JSON.stringify(gearDesk.text) === '["2699"]' && gearDesk.svg === null],
   ["menu: a ⋯ still waiting for its rows (the store's lock held) is CANCELLED by a press on another row, a key, a scroll, or a second press on it — no menu ever appears late; the press's caret lands (M4, attack-p2-1 m7)", mPendPress.panels === 0 && !mPendPress.look.open && mPendPress.look.active.node === "mb2" && mPendKey === 0 && mPendScroll === 0 && mPendTwice === 0],
-  ["menu: …untouched, it shows ONE inert \"Loading…\" row after 150ms, and the rows fill that same panel when they come (M4, m7)", JSON.stringify(mLoading?.rows) === '[["Loading…","true","unavailable"]]' && mFilled.look.open && mRowsOf(mFilled.look) === '["Zoom In","Copy","Select","—","Delete"]' && mFilled.same && mFilled.panels === 1],
+  ["menu: …untouched, it shows ONE inert \"Loading…\" row after 150ms, and the rows fill that same panel when they come (M4, m7)", JSON.stringify(mLoading?.rows) === '[["Loading…","true","unavailable"]]' && mFilled.look.open && mRowsOf(mFilled.look) === '["Zoom In","Copy","Select","Pin to Focus","Add Note","—","Delete"]' && mFilled.same && mFilled.panels === 1],
   ["menu: …and a press elsewhere while it says \"Loading…\" closes it for good (M4)", mPendShown.panels === 1 && !mPendShown.look.open],
   ["menu: a LEFT press made while the right is held — no pointerdown on mobile, where the row's contextmenu is prevented — closes the open menu through its compat mousedown (M3)", mChord.opened && !mChord.after],
   ["menu: a row menu closes when its node is deleted under it — a sync, an undo, another window (M5)", mDeleted.opened && !mDeleted.after],
@@ -10498,9 +10507,10 @@ const touch = await (async () => {
     await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/menus.ts")).closeMenus());
     await pg.waitForTimeout(300);
   };
-  // A bullet's in-app menu items, as a LITERAL (Phase 12's C7: Select after the copies) — a
-  // fixture-derived expectation would only re-read what the stub serves.
-  const bulletItems = ["Zoom In", "Copy", "Select", "Delete"];
+  // A bullet's in-app menu items, as a LITERAL (Phase 12's C7: Select after the copies; Phase 13's
+  // C6: Pin to Focus and Add Note after Select, the row unpinned with no note) — a fixture-derived
+  // expectation would only re-read what the stub serves.
+  const bulletItems = ["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "Delete"];
   const selIds = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().resolved?.ids ?? []);
 
   // T2 (i) — a lost release the ARENA still hears: a finger down on a row's static text (the arena
@@ -14132,7 +14142,7 @@ const kbd = await (async () => {
   }
   await ds2.close();
   log.s2 = s2;
-  checks.push(["22e S2: a row's long-press menu on mobile — Zoom In first, Copy, then Select after the copy items, Delete last", same(s2.items, ["Zoom In", "Copy", "Select", "Delete"])]);
+  checks.push(["22e S2: a row's long-press menu on mobile — Zoom In first, Copy, then Select after the copy items, then Pin to Focus and Add Note (Phase 13), Delete last", same(s2.items, ["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "Delete"])]);
   checks.push(["22e S2: the desktop's ⋯ still pops the native menu — popup_row_menu {node, x, y}, never row_menu_spec", s2.desktop.length === 1 && s2.desktop[0].cmd === "popup_row_menu" && same(Object.keys(s2.desktop[0].args).sort(), ["node", "x", "y"]) && s2.desktop[0].args.node === "s1-a"]);
 
   // S3: Select (the long-press menu) on p12-10, then trusted finger taps: p12-13's text extends to
@@ -16375,9 +16385,11 @@ const iphone = await (async () => {
   checks.push([`24 I3: on the phone an open template sheet still fills the page after each resize (${AIR.w}×${AIR.h} → ${SE.w}×${SE.h} → ${AIR.w}×${AIR.h})`, i3s.length === 2 && i3s.every((x) => x.bottomBar === 0 && x.iw === Number(x.to.split("x")[0]) && rectIs(x, 0, 0, x.iw, x.ih))]);
 
   // ---- 24e · 13.1 (C5): the touch routes that need no menu (design-p13 §4.1.6, §4.1.8, D13.20) ---
-  // I24: the empty focus pane's text — on a touch device (the phone and the iPad, `caps.touchGestures`)
-  // "Pinned nodes appear here.", since a touch-only phone has no ⌘⇧F; the Mac's own words on the
-  // desktop page. The main fixture pins nothing, so each page's pane is empty.
+  // I24: the empty focus pane's text — on a touch device (the phone and the iPad) never the Mac's ⌘⇧F,
+  // which a touch-only phone does not have: since C6 (`caps.menuPin`, mobile) it names the row menu's
+  // Pin to Focus, "Pin a node from its ⋯ menu to keep it here." (C5's "Pinned nodes appear here." is
+  // the words for a build without the pin item, Q9 "no"); the Mac's own words on the desktop page.
+  // The main fixture pins nothing, so each page's pane is empty.
   const emptyText = (pg) => pg.evaluate(() => document.querySelector(".focus-empty")?.textContent ?? null);
   const i24 = {};
   {
@@ -16392,7 +16404,7 @@ const iphone = await (async () => {
     await dk.close();
   }
   log.i24 = i24;
-  checks.push([`24 I24: the empty focus pane says "Pinned nodes appear here." on the phone and the iPad, and "Highlight nodes with ⌘⇧F to pin them here." on the desktop (${JSON.stringify(i24)})`, i24.phone === "Pinned nodes appear here." && i24.pad === "Pinned nodes appear here." && i24.desktop === "Highlight nodes with ⌘⇧F to pin them here."]);
+  checks.push([`24 I24: the empty focus pane says "Pin a node from its ⋯ menu to keep it here." on the phone and the iPad (C6), and "Highlight nodes with ⌘⇧F to pin them here." on the desktop (${JSON.stringify(i24)})`, i24.phone === "Pin a node from its ⋯ menu to keep it here." && i24.pad === "Pin a node from its ⋯ menu to keep it here." && i24.desktop === "Highlight nodes with ⌘⇧F to pin them here."]);
 
   // I36 (D13.20): the keyboard bar's New line (`[data-kb-action="newline"]`, ⇧Enter through
   // TOOLBAR_KEYS) on a bullet, a checkbox and a prompt — each focused by a finger, the soft keyboard up
@@ -17109,6 +17121,190 @@ const iphone = await (async () => {
   }
   log.i2h = i2h;
   checks.push([`24 I2h (guard): no .focus-scrim on the desktop page or on pad pages at 1024 × 768 (the sidebar) and 600 × 900 (the strip), each with the pane open (${JSON.stringify(i2h)})`, i2h.length === 3 && i2h.every((x) => x.open && x.scrims === 0) && i2h[1].sidebar === true && i2h[2].sidebar === false]);
+
+  // ---- 24f · 13.1 (C6): the row menu's touch routes — Pin to Focus / Unpin from Focus, Add Note (design-p13 §4.1.6, D13.13) ---
+  // The in-app row menu gains, after Select and on every kind but a line, the touch routes to the
+  // Mac's ⌘⇧F and ⌘⇧N. Its rows are decided natively (`menus::row_menu_for` reads the node's pin and
+  // note; cargo pins it); here the PAGE's half, against the stub's mapping of the fixture by the
+  // node's state, and what each item does. The fixture: an unpinned bullet with no note, a pinned
+  // one, a noted one, a divider and a second unpinned bullet (for the flip while the menu is up).
+  const RM_NODES = placePinned([
+    node("rm1", null, 0, "An unpinned bullet with no note", "bulletPoint"),
+    node("rm2", null, 1024, "A pinned bullet", "bulletPoint", { isHighlighted: true }),
+    node("rm3", null, 2048, "A bullet with a note", "bulletPoint", { note: "Its note" }),
+    node("rm4", null, 3072, "", "line"),
+    node("rm5", null, 4096, "Another unpinned bullet", "bulletPoint"),
+  ]);
+  const RM_SNAPSHOT = { rev: 1, nodes: RM_NODES, canUndo: false, canRedo: false };
+  const rmItems = (pg) =>
+    pg.evaluate(() => {
+      const m = document.querySelector("[data-row-actions-menu]");
+      if (!m || m.getAttribute("aria-hidden") === "true") return null;
+      return [...m.querySelectorAll('[role="menuitem"]')].map((e) => e.textContent.trim());
+    });
+  const rmClose = async (pg) => {
+    await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/menus.ts")).closeMenus());
+    await pg.waitForTimeout(250);
+  };
+  /** The phone's route to a row's menu: a 700 ms finger hold on its text (Phase 11). Its items, or
+   * null when the row or the menu is not there. */
+  const rmHold = async (pg, id) => {
+    await rmClose(pg);
+    const bb = await pg.locator(`.node-row[data-node-id="${id}"] .node-text-wrap`).first().boundingBox({ timeout: 2000 }).catch(() => null);
+    if (!bb || !fingerHold) return null;
+    await fingerHold(pg, bb.x + Math.min(12, bb.width / 2), bb.y + Math.min(10, bb.height / 2), [{ t: 700, do: "up" }]);
+    await pg.waitForTimeout(250);
+    return rmItems(pg);
+  };
+  /** A divider has no text to hold: its menu opened at a point, the two-finger route (Phase 2). */
+  const rmAtPoint = async (pg, id) => {
+    await rmClose(pg);
+    const ok = await pg.evaluate(async (id) => {
+      const row = document.querySelector(`.node-row[data-node-id="${id}"]`);
+      if (!row) return false;
+      const r = row.getBoundingClientRect();
+      await (await window.__PF_APP_IMPORT("/src/state/menus.ts")).openRowMenu(id, { x: r.left + r.width / 2, y: r.top + r.height / 2 });
+      return true;
+    }, id);
+    await pg.waitForTimeout(250);
+    return ok ? rmItems(pg) : null;
+  };
+  /** A trusted finger tap on the open menu's item named `label` (false when there is none). */
+  const rmTap = async (pg, label) => {
+    const bb = await pg
+      .locator('[data-row-actions-menu] [role="menuitem"]', { hasText: new RegExp(`^${label}$`) })
+      .first()
+      .boundingBox({ timeout: 2000 })
+      .catch(() => null);
+    if (!bb) return false;
+    await pg.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+    await pg.waitForTimeout(300);
+    return true;
+  };
+  const rmCount = (pg) => pg.evaluate(() => window.__PF_QA_CALLS.length);
+  const rmCalls = (pg, n, cmd) => pg.evaluate(({ n, cmd }) => window.__PF_QA_CALLS.slice(n).filter((c) => c.cmd === cmd).map((c) => c.args ?? null), { n, cmd });
+  /** Change a node's pin in the stub's tree and the mirror at once — another window's, or a sync's,
+   * edit reaching the page while the menu is up. */
+  const rmFlip = (pg, id, on) =>
+    pg.evaluate(
+      async ({ id, on }) => {
+        const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+        window.__PF_QA_DELTA([{ type: "upsert", node: { ...mirror.get(id), isHighlighted: on, focusPosition: on ? 900 * 1024 : null } }]);
+      },
+      { id, on },
+    );
+
+  // I25 (C6) — the PAGE's half, against the stub's mapping (the native half is cargo's
+  // `row_menu_for_reads_the_node` and the phone check's `touch` group): a bullet's row menu offers
+  // Pin to Focus and Add Note right after Select; a pinned node's Unpin from Focus; a noted node's no
+  // Add Note; a divider's none of the three. Pin invokes set_highlighted with on: true and Unpin with
+  // on: false — ALSO when the node's pin flips while the menu is up, so the label is what happens
+  // (never a toggle of the state at the tap); Add Note focuses the row's note editor, inside the tap;
+  // the desktop's ⋯ still pops the native menu with its old arguments.
+  const i25 = {};
+  {
+    const pg = await phonePage(RM_SNAPSHOT, AIR, TOUCH_INIT);
+    await pg.waitForTimeout(300);
+    i25.bullet = await rmHold(pg, "rm1");
+    i25.pinned = await rmHold(pg, "rm2");
+    i25.noted = await rmHold(pg, "rm3");
+    i25.line = await rmAtPoint(pg, "rm4");
+    // Pin, then Unpin, each as staged.
+    let n = await rmCount(pg);
+    await rmHold(pg, "rm1");
+    i25.pinTap = await rmTap(pg, "Pin to Focus");
+    i25.pin = await rmCalls(pg, n, "set_highlighted");
+    n = await rmCount(pg);
+    await rmHold(pg, "rm2");
+    i25.unpinTap = await rmTap(pg, "Unpin from Focus");
+    i25.unpin = await rmCalls(pg, n, "set_highlighted");
+    // The flip while open: rm5 is pinned elsewhere after its menu said Pin to Focus — Pin still pins;
+    // rm2 is unpinned elsewhere after its menu said Unpin from Focus — Unpin still unpins.
+    i25.flipPinMenu = await rmHold(pg, "rm5");
+    await rmFlip(pg, "rm5", true);
+    await pg.waitForTimeout(200);
+    i25.flipPinOpen = await rmItems(pg);
+    n = await rmCount(pg);
+    i25.flipPinTap = await rmTap(pg, "Pin to Focus");
+    i25.flipPin = await rmCalls(pg, n, "set_highlighted");
+    i25.flipUnpinMenu = await rmHold(pg, "rm2");
+    await rmFlip(pg, "rm2", false);
+    await pg.waitForTimeout(200);
+    i25.flipUnpinOpen = await rmItems(pg);
+    n = await rmCount(pg);
+    i25.flipUnpinTap = await rmTap(pg, "Unpin from Focus");
+    i25.flipUnpin = await rmCalls(pg, n, "set_highlighted");
+    // Add Note: the ⌘⇧N path — the note's editor focused, its focusNode run inside the tap's click.
+    await pg.evaluate(async () => {
+      const { useWindowState } = await window.__PF_APP_IMPORT("/src/state/windowState.ts");
+      window.__PF_QA_NOTE_AT = [];
+      const fn = useWindowState.getState().focusNode;
+      useWindowState.setState({ focusNode: (...a) => (window.__PF_QA_NOTE_AT.push({ field: a[1], event: window.event?.type ?? null }), fn(...a)) });
+    });
+    await rmHold(pg, "rm1");
+    i25.noteTap = await rmTap(pg, "Add Note");
+    await pg.waitForTimeout(200);
+    i25.note = await pg.evaluate(async () => {
+      const a = document.activeElement;
+      const { useWindowState } = await window.__PF_APP_IMPORT("/src/state/windowState.ts");
+      const s = useWindowState.getState();
+      return { row: a?.closest?.(".node-row[data-node-id]")?.dataset.nodeId ?? null, textarea: !!a?.classList?.contains("note-textarea"), focusId: s.focusId, field: s.focusField, at: window.__PF_QA_NOTE_AT, menu: !!document.querySelector("[data-row-actions-menu]") };
+    });
+    await pg.close();
+    // The desktop: its ⋯ pops the native menu, {node, x, y}, and never reads row_menu_spec.
+    const dk = await deskPage({ w: 1100, h: 760 }, RM_SNAPSHOT);
+    const t = await dk.locator('.node-row[data-node-id="rm1"] .node-text-wrap').first().boundingBox();
+    await dk.mouse.click(t.x + 12, t.y + 8);
+    await dk.waitForTimeout(200);
+    const n0 = await rmCount(dk);
+    const dots = dk.locator('.node-row[data-node-id="rm1"] .row-action[aria-label="Node menu"]').first();
+    const db = await dots.boundingBox({ timeout: 2000 }).catch(() => null);
+    if (db) await dk.mouse.click(db.x + db.width / 2, db.y + db.height / 2);
+    await dk.waitForTimeout(200);
+    i25.desktop = await dk.evaluate((n) => window.__PF_QA_CALLS.slice(n).filter((c) => c.cmd === "popup_row_menu" || c.cmd === "row_menu_spec").map((c) => ({ cmd: c.cmd, keys: Object.keys(c.args ?? {}).sort(), node: c.args?.node ?? null })), n0);
+    await dk.close();
+  }
+  log.i25 = i25;
+  const one = (calls, node, on) => Array.isArray(calls) && calls.length === 1 && calls[0].node === node && calls[0].on === on;
+  checks.push([`24 I25: the phone's row menu — a bullet: Zoom In, Copy, Select, Pin to Focus, Add Note, Delete; a pinned node: Unpin from Focus; a noted node: no Add Note; a divider: Select and Delete only (${JSON.stringify({ bullet: i25.bullet, pinned: i25.pinned, noted: i25.noted, line: i25.line })})`, same(i25.bullet, ["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "Delete"]) && same(i25.pinned, ["Zoom In", "Copy", "Select", "Unpin from Focus", "Add Note", "Delete"]) && same(i25.noted, ["Zoom In", "Copy", "Select", "Pin to Focus", "Delete"]) && same(i25.line, ["Select", "Delete"])]);
+  checks.push([`24 I25: Pin to Focus invokes set_highlighted {on: true} and Unpin from Focus {on: false} — what the label said, also when the pin flipped while the menu was up (${JSON.stringify({ pin: i25.pin, unpin: i25.unpin, flipPin: i25.flipPin, flipUnpin: i25.flipUnpin })})`, i25.pinTap && one(i25.pin, "rm1", true) && i25.unpinTap && one(i25.unpin, "rm2", false) && same(i25.flipPinMenu, ["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "Delete"]) && same(i25.flipPinOpen, i25.flipPinMenu) && i25.flipPinTap && one(i25.flipPin, "rm5", true) && same(i25.flipUnpinMenu, ["Zoom In", "Copy", "Select", "Unpin from Focus", "Add Note", "Delete"]) && same(i25.flipUnpinOpen, i25.flipUnpinMenu) && i25.flipUnpinTap && one(i25.flipUnpin, "rm2", false)]);
+  checks.push([`24 I25: Add Note focuses the row's note editor (the ⌘⇧N path, run inside the tap's click) and closes the menu (${JSON.stringify(i25.note)})`, i25.noteTap && i25.note.row === "rm1" && i25.note.textarea && i25.note.focusId === "rm1" && i25.note.field === "note" && i25.note.at.some((x) => x.field === "note" && x.event === "click") && !i25.note.menu]);
+  checks.push([`24 I25: the desktop's ⋯ still pops the native menu — popup_row_menu {node, x, y}, never row_menu_spec (${JSON.stringify(i25.desktop)})`, Array.isArray(i25.desktop) && i25.desktop.length === 1 && i25.desktop[0].cmd === "popup_row_menu" && same(i25.desktop[0].keys, ["node", "x", "y"]) && i25.desktop[0].node === "rm1"]);
+
+  // I26 (C6) — the new rows are the SPARC Design System's Row Actions Menu rows as Phase 2 adopted
+  // them, so their hover arrives instantly and fades out over 200 ms (Ryan's house rule): Pin to
+  // Focus's and Add Note's computed transition-duration 0s while hovered, 0.2s at rest — read on
+  // the phone's open menu, before a hover and after it left.
+  const i26 = {};
+  {
+    const pg = await phonePage(RM_SNAPSHOT, AIR, TOUCH_INIT);
+    await pg.waitForTimeout(300);
+    i26.items = await rmHold(pg, "rm1");
+    const durOf = (label) => pg.locator('[data-row-actions-menu] [role="menuitem"]', { hasText: new RegExp(`^${label}$`) }).first().evaluate((el) => getComputedStyle(el).transitionDuration).catch(() => null);
+    for (const [k, label] of [
+      ["pin", "Pin to Focus"],
+      ["note", "Add Note"],
+    ]) {
+      const rest = await durOf(label);
+      const bb = await pg.locator('[data-row-actions-menu] [role="menuitem"]', { hasText: new RegExp(`^${label}$`) }).first().boundingBox({ timeout: 2000 }).catch(() => null);
+      let hover = null;
+      let left = null;
+      if (bb) {
+        await pg.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2);
+        await pg.waitForTimeout(60);
+        hover = await durOf(label);
+        await pg.mouse.move(bb.x + bb.width / 2, bb.y - bb.height * 3);
+        await pg.waitForTimeout(60);
+        left = await durOf(label);
+      }
+      i26[k] = { rest, hover, left };
+    }
+    i26.open = !!(await rmItems(pg));
+    await pg.close();
+  }
+  log.i26 = i26;
+  const durs = (d, v) => typeof d === "string" && d.split(", ").every((x) => x === v);
+  checks.push([`24 I26: Pin to Focus and Add Note — hover arrives instantly (0s while hovered) and fades out over 200 ms (0.2s at rest and after the hover left) (${JSON.stringify(i26)})`, same(i26.items, ["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "Delete"]) && ["pin", "note"].every((k) => durs(i26[k]?.rest, "0.2s") && durs(i26[k]?.hover, "0s") && durs(i26[k]?.left, "0.2s"))]);
 
   return { checks, log };
 })();

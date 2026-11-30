@@ -360,7 +360,7 @@ mod tests {
     /// iff anything is above, and Delete — written out here, item for item, for every kind.
     #[test]
     fn the_row_nsmenu_is_unchanged() {
-        let plan = |k, c, t: &[Template]| nsmenu_plan(&row_menu(k, c, t, false), &row_ids);
+        let plan = |k, c, t: &[Template]| nsmenu_plan(&row_menu(k, c, t, false, None, None), &row_ids);
         let tpls = vec![tpl("x", "Discuss & Plan"), tpl("y", "Other")];
         let del = it("delete", "Delete");
         assert_eq!(plan(NodeKind::BulletPoint, false, &tpls), [it("zoom", "Zoom In"), it("copy", "Copy"), NsItem::Separator, del.clone()]);
@@ -412,7 +412,7 @@ mod tests {
     /// raw (`menus::tests::row_menu_keeps_raw_names`); the renderer doubles it.
     #[test]
     fn a_template_name_keeps_its_ampersand() {
-        let plan = nsmenu_plan(&row_menu(NodeKind::PromptDraft, false, &[tpl("x", "Discuss & Plan")], false), &row_ids);
+        let plan = nsmenu_plan(&row_menu(NodeKind::PromptDraft, false, &[tpl("x", "Discuss & Plan")], false, None, None), &row_ids);
         let sub = plan.iter().find_map(|i| match i {
             NsItem::Submenu { items, .. } => Some(items.clone()),
             _ => None,
@@ -445,7 +445,7 @@ mod tests {
         let tpls = vec![tpl("0b9c6f1e-2222-4222-8222-222222222222", "a:b"), tpl("A-B_c.1", "x")];
         let mut ids = Vec::new();
         for kind in [NodeKind::BulletPoint, NodeKind::Checkbox, NodeKind::PromptDraft, NodeKind::Line] {
-            flat(&nsmenu_plan(&row_menu(kind, true, &tpls, false), &row_ids), &mut ids);
+            flat(&nsmenu_plan(&row_menu(kind, true, &tpls, false, None, None), &row_ids), &mut ids);
         }
         for id in &ids {
             let parts: Vec<&str> = id.splitn(4, ':').collect();

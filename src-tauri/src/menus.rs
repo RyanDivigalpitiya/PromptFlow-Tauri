@@ -47,12 +47,26 @@ fn item(action: impl Into<String>, label: impl Into<String>) -> MenuEntry {
 /// The ⋯ menu for a node of `kind`: "Zoom In" unless it is a line; its copy actions (a
 /// prompt's Markdown / Raw, and Subtree when it has children; nothing for a line; "Copy"
 /// otherwise); with `select`, "Select" (mobile's touch multi-select, Phase 12.3 — after the
-/// copies, so the first item stays Zoom In); on a prompt, "Prompt Templates" when there are any;
-/// then a separator, if anything is above, and Delete, last and warning-toned.
+/// copies, so the first item stays Zoom In); then, on every kind but a line, the touch routes to
+/// the Mac's ⌘⇧F and ⌘⇧N (Phase 13, D13.13): `pinned` `Some(false)` → "Pin to Focus", `Some(true)`
+/// → "Unpin from Focus", and `note_empty` `Some(true)` → "Add Note"; on a prompt, "Prompt
+/// Templates" when there are any; then a separator, if anything is above, and Delete, last and
+/// warning-toned.
 ///
-/// `select` is the in-app menu's (`commands::row_menu_spec`, mobile: true) and never the Mac's
-/// NSMenu (`popup_row_menu`: false), whose menu is unchanged.
-pub fn row_menu(kind: NodeKind, has_children: bool, templates: &[Template], select: bool) -> Vec<MenuEntry> {
+/// `select`, `pinned` and `note_empty` are the in-app menu's (`commands::row_menu_spec`, mobile,
+/// through `row_menu_for`) and never the Mac's NSMenu (`popup_row_menu`: false, None, None), whose
+/// menu is unchanged. The pin and note items are MOBILE-ONLY because the Mac has its keys for them
+/// on the row (`RowEditor`'s ⌘⇧F and ⌘⇧N) and a touch-only iPhone or an iPad off its folio has
+/// none: no key, no toolbar button, and a node with no note renders no note to tap. A line has
+/// neither, as on the Mac (a divider has no editor, and `toggleHighlight` returns on one).
+pub fn row_menu(
+    kind: NodeKind,
+    has_children: bool,
+    templates: &[Template],
+    select: bool,
+    pinned: Option<bool>,
+    note_empty: Option<bool>,
+) -> Vec<MenuEntry> {
     let mut out = Vec::new();
     if kind != NodeKind::Line {
         out.push(item("zoom", "Zoom In"));
@@ -70,6 +84,20 @@ pub fn row_menu(kind: NodeKind, has_children: bool, templates: &[Template], sele
     }
     if select {
         out.push(item("select", "Select"));
+    }
+    // The touch routes (Phase 13, D13.13), right after Select: each says what it will DO, read from
+    // the node's state at the menu's open (`row_menu_for`), and the page performs exactly that —
+    // `set_highlighted(node, true)` for Pin, `false` for Unpin — never a toggle of whatever the
+    // state has become by the tap.
+    if kind != NodeKind::Line {
+        match pinned {
+            Some(false) => out.push(item("pin", "Pin to Focus")),
+            Some(true) => out.push(item("unpin", "Unpin from Focus")),
+            None => {}
+        }
+        if note_empty == Some(true) {
+            out.push(item("note", "Add Note"));
+        }
     }
     // Prompts only: a template fills the prompt's panel, and the other kinds have no panel.
     // A template on a bullet would silently convert the node, which is not what an item
@@ -89,6 +117,17 @@ pub fn row_menu(kind: NodeKind, has_children: bool, templates: &[Template], sele
     }
     out.push(MenuEntry::Item { action: "delete".into(), label: "Delete".into(), tone: Tone::Warning });
     out
+}
+
+/// The in-app ⋯ menu for `node` as the store holds it now — the ONE place its state is read
+/// (Phase 13, D13.13): the kind, whether it has children, whether it is pinned and whether its note
+/// is empty, and the templates. `None` when the node does not exist. `commands::row_menu_spec`
+/// (mobile) is its only caller; the Mac's `popup_row_menu` calls `row_menu` with `false, None,
+/// None`.
+pub fn row_menu_for(store: &crate::store::Store, node: uuid::Uuid) -> Option<Vec<MenuEntry>> {
+    let rec = store.get(node)?;
+    let has_children = !store.ordered_children(node).is_empty();
+    Some(row_menu(rec.kind, has_children, &store.templates(), true, Some(rec.is_highlighted), Some(rec.note.is_empty())))
 }
 
 /// The TopBar Templates menu: every template (choosing one opens it in the editor), then —
@@ -138,24 +177,24 @@ mod tests {
     fn only_a_prompt_gets_the_templates_group() {
         let list = vec![tpl("New-Feature-Plan", "New Feature: Plan")];
         assert_eq!(
-            group(&row_menu(NodeKind::PromptDraft, false, &list, false)),
+            group(&row_menu(NodeKind::PromptDraft, false, &list, false, None, None)),
             Some(&vec![item("tpl-New-Feature-Plan", "New Feature: Plan")])
         );
         for kind in [NodeKind::BulletPoint, NodeKind::Checkbox, NodeKind::Line] {
-            assert_eq!(group(&row_menu(kind, false, &list, false)), None, "{kind:?} must not offer templates");
+            assert_eq!(group(&row_menu(kind, false, &list, false, None, None)), None, "{kind:?} must not offer templates");
         }
     }
 
     /// No templates ⇒ no group at all, rather than an empty one to click into.
     #[test]
     fn an_empty_table_produces_no_group() {
-        assert_eq!(group(&row_menu(NodeKind::PromptDraft, false, &[], false)), None);
+        assert_eq!(group(&row_menu(NodeKind::PromptDraft, false, &[], false, None, None)), None);
     }
 
     /// The per-kind map the row-interaction spec records, unchanged by the model.
     #[test]
     fn the_existing_per_kind_items_are_untouched() {
-        let acts = |k, c| actions(&row_menu(k, c, &[], false));
+        let acts = |k, c| actions(&row_menu(k, c, &[], false, None, None));
         assert_eq!(acts(NodeKind::Line, false), ["delete"]);
         assert_eq!(acts(NodeKind::BulletPoint, false), ["zoom", "copy", "delete"]);
         assert_eq!(acts(NodeKind::Checkbox, true), ["zoom", "copy", "delete"]);
@@ -168,7 +207,7 @@ mod tests {
     #[test]
     fn row_menu_keeps_raw_names() {
         let list = vec![tpl("x", "Discuss & Plan")];
-        assert_eq!(group(&row_menu(NodeKind::PromptDraft, false, &list, false)), Some(&vec![item("tpl-x", "Discuss & Plan")]));
+        assert_eq!(group(&row_menu(NodeKind::PromptDraft, false, &list, false, None, None)), Some(&vec![item("tpl-x", "Discuss & Plan")]));
         assert_eq!(templates_menu(&list)[0], item("edit-x", "Discuss & Plan"));
     }
 
@@ -180,7 +219,7 @@ mod tests {
         for kind in KINDS {
             for has_children in [false, true] {
                 for t in [&list[..], &none[..]] {
-                    let m = row_menu(kind, has_children, t, false);
+                    let m = row_menu(kind, has_children, t, false, None, None);
                     assert_eq!(
                         m.last(),
                         Some(&MenuEntry::Item { action: "delete".into(), label: "Delete".into(), tone: Tone::Warning }),
@@ -197,12 +236,12 @@ mod tests {
     /// New Template… alone. Never two in a row, never one first.
     #[test]
     fn separator_only_when_something_is_above() {
-        assert_eq!(row_menu(NodeKind::Line, false, &[], false), [MenuEntry::Item { action: "delete".into(), label: "Delete".into(), tone: Tone::Warning }]);
+        assert_eq!(row_menu(NodeKind::Line, false, &[], false, None, None), [MenuEntry::Item { action: "delete".into(), label: "Delete".into(), tone: Tone::Warning }]);
         assert_eq!(templates_menu(&[]), [item("new", "New Template…")]);
         let list = vec![tpl("a", "A")];
         for kind in KINDS {
             for has_children in [false, true] {
-                for m in [row_menu(kind, has_children, &list, false), row_menu(kind, has_children, &[], false)] {
+                for m in [row_menu(kind, has_children, &list, false, None, None), row_menu(kind, has_children, &[], false, None, None)] {
                     let seps: Vec<usize> = m.iter().enumerate().filter(|(_, e)| **e == MenuEntry::Separator).map(|(i, _)| i).collect();
                     let want = if m.len() > 1 { vec![m.len() - 2] } else { vec![] };
                     assert_eq!(seps, want, "{kind:?}: one separator, right before Delete");
@@ -227,7 +266,9 @@ mod tests {
         for kind in KINDS {
             for has_children in [false, true] {
                 for select in [false, true] {
-                    all.extend(actions(&row_menu(kind, has_children, &list, select)));
+                    for (pinned, note_empty) in [(None, None), (Some(false), Some(true)), (Some(true), Some(false))] {
+                        all.extend(actions(&row_menu(kind, has_children, &list, select, pinned, note_empty)));
+                    }
                 }
             }
         }
@@ -249,7 +290,7 @@ mod tests {
         for kind in KINDS {
             for has_children in [false, true] {
                 for t in [&list[..], &[][..]] {
-                    let acts = actions(&row_menu(kind, has_children, t, false));
+                    let acts = actions(&row_menu(kind, has_children, t, false, None, None));
                     assert!(!acts.iter().any(|a| a == "select"), "{kind:?}: {acts:?}");
                 }
             }
@@ -268,8 +309,8 @@ mod tests {
         for kind in KINDS {
             for has_children in [false, true] {
                 for t in [&list[..], &[][..]] {
-                    let mac = row_menu(kind, has_children, t, false);
-                    let m = row_menu(kind, has_children, t, true);
+                    let mac = row_menu(kind, has_children, t, false, None, None);
+                    let m = row_menu(kind, has_children, t, true, None, None);
                     assert_eq!(m.iter().filter(|e| **e == sel).count(), 1, "{kind:?}: one Select");
                     let at = m.iter().position(|e| *e == sel).unwrap();
                     let copies = mac.iter().filter(|e| matches!(e, MenuEntry::Item { action, .. } if action.starts_with("copy"))).count();
@@ -287,20 +328,120 @@ mod tests {
         }
     }
 
-    /// Which caller asks for Select, read from the source: the two pins above test the model, and
-    /// the qa stub serves the fixture, so only this sees `commands.rs` pass the wrong flag — the
-    /// in-app menu's `row_menu_spec` (mobile) must pass `true`, the Mac's `popup_row_menu` `false`.
+    /// Which caller asks for what, read from the source: the pins above test the model, and the qa
+    /// stub serves the fixture, so only this sees `commands.rs` pass the wrong arguments — the in-app
+    /// menu's `row_menu_spec` (mobile) reads the node through `row_menu_for` (Select, and the pin and
+    /// the note from the node's state, Phase 13), the Mac's `popup_row_menu` asks for none of them.
     #[test]
     fn only_the_in_app_menu_asks_for_select() {
         let src = include_str!("commands.rs");
-        // The first `row_menu(` call line after each command's signature.
+        // The first line naming `crate::menus::row_menu` after each command's signature.
         let call = |name: &str| -> &str {
             let at = src.find(&format!("pub fn {name}(")).or_else(|| src.find(&format!("pub async fn {name}("))).unwrap_or_else(|| panic!("{name} not found"));
-            src[at..].lines().find(|l| l.contains("crate::menus::row_menu(")).unwrap_or_else(|| panic!("{name} calls no row_menu")).trim()
+            src[at..].lines().find(|l| l.contains("crate::menus::row_menu")).unwrap_or_else(|| panic!("{name} calls no row_menu")).trim()
         };
-        assert!(call("row_menu_spec").contains("crate::menus::row_menu(kind, has_children, &store.templates(), true)"), "{}", call("row_menu_spec"));
-        assert!(call("popup_row_menu").contains("crate::menus::row_menu(kind, has_children, &store.templates(), false)"), "{}", call("popup_row_menu"));
-        assert_eq!(src.matches("crate::menus::row_menu(").count(), 2, "exactly the two callers");
+        assert!(call("row_menu_spec").contains("crate::menus::row_menu_for(&store, node)"), "{}", call("row_menu_spec"));
+        assert!(call("popup_row_menu").contains("crate::menus::row_menu(kind, has_children, &store.templates(), false, None, None)"), "{}", call("popup_row_menu"));
+        assert_eq!(src.matches("crate::menus::row_menu(").count(), 1, "the Mac's one caller");
+        assert_eq!(src.matches("crate::menus::row_menu_for(").count(), 1, "the in-app menu's one reader");
+    }
+
+    /// The Mac's NSMenu never offers Pin, Unpin or Add Note (Phase 13, D13.13): ⌘⇧F and ⌘⇧N are its
+    /// routes, and its menu stays exactly what it was. The model asked with `None, None` has none of
+    /// the three, for every kind; and every desktop call passes `None, None` — read from the source,
+    /// since no test runs the NSMenu path: `commands.rs`'s `popup_row_menu` (the menu the Mac pops)
+    /// and every call in `platform/desktop.rs` (its renderer's pins).
+    #[test]
+    fn the_mac_row_menu_has_no_pin() {
+        let list = vec![tpl("a", "A")];
+        for kind in KINDS {
+            for has_children in [false, true] {
+                for t in [&list[..], &[][..]] {
+                    let acts = actions(&row_menu(kind, has_children, t, false, None, None));
+                    assert!(!acts.iter().any(|a| a == "pin" || a == "unpin" || a == "note"), "{kind:?}: {acts:?}");
+                }
+            }
+        }
+        let commands = include_str!("commands.rs");
+        let at = commands.find("pub fn popup_row_menu(").expect("popup_row_menu");
+        let mac = commands[at..].lines().find(|l| l.contains("crate::menus::row_menu(")).expect("popup_row_menu calls row_menu");
+        assert!(mac.contains("false, None, None)"), "the Mac's menu asks for Select, a pin or a note: {}", mac.trim());
+        let desktop = include_str!("platform/desktop.rs");
+        let calls: Vec<&str> = desktop.lines().filter(|l| l.contains("row_menu(")).collect();
+        assert!(!calls.is_empty(), "platform/desktop.rs calls row_menu");
+        for l in calls {
+            assert!(l.contains(", false, None, None)"), "a desktop call asks for Select, a pin or a note: {}", l.trim());
+        }
+    }
+
+    /// The in-app menu's touch routes (Phase 13, D13.13): on every kind but a line, right after
+    /// Select, "Pin to Focus" (`pin`) for an unpinned node or "Unpin from Focus" (`unpin`) for a
+    /// pinned one — the label following `pinned` — then "Add Note" (`note`) only while the note is
+    /// empty. Nothing else moves: without the two items the menu is Phase 12's. A line has none of
+    /// the three, whatever it is asked.
+    #[test]
+    fn the_mobile_row_menu_offers_pin_and_note_after_select() {
+        let list = vec![tpl("a", "A")];
+        let sel = item("select", "Select");
+        let pin = item("pin", "Pin to Focus");
+        let unpin = item("unpin", "Unpin from Focus");
+        let note = item("note", "Add Note");
+        for kind in KINDS {
+            for has_children in [false, true] {
+                for t in [&list[..], &[][..]] {
+                    let p12 = row_menu(kind, has_children, t, true, None, None);
+                    for pinned in [false, true] {
+                        for note_empty in [false, true] {
+                            let m = row_menu(kind, has_children, t, true, Some(pinned), Some(note_empty));
+                            if kind == NodeKind::Line {
+                                assert_eq!(m, p12, "a divider: no pin and no note ({pinned}, {note_empty})");
+                                continue;
+                            }
+                            let at = m.iter().position(|e| *e == sel).expect("Select");
+                            let mut want = vec![if pinned { unpin.clone() } else { pin.clone() }];
+                            if note_empty {
+                                want.push(note.clone());
+                            }
+                            assert_eq!(m[at + 1..at + 1 + want.len()], want[..], "{kind:?} pinned={pinned} note_empty={note_empty}: right after Select");
+                            let acts = actions(&m);
+                            assert_eq!(acts.iter().filter(|a| *a == "pin" || *a == "unpin").count(), 1, "{kind:?}: one pin item");
+                            assert!(!acts.iter().any(|a| a == if pinned { "pin" } else { "unpin" }), "{kind:?}: the label follows `pinned`");
+                            assert_eq!(acts.iter().any(|a| a == "note"), note_empty, "{kind:?}: Add Note only for an empty note");
+                            let mut without = m.clone();
+                            without.drain(at + 1..at + 1 + want.len());
+                            assert_eq!(without, p12, "{kind:?}: nothing else changes");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `row_menu_for` reads the node as the store holds it NOW — the in-app menu's one state reader
+    /// (Phase 13, D13.13): an unpinned bullet with no note offers Pin to Focus and Add Note; pinned,
+    /// Unpin from Focus; given a note, no Add Note; a line neither; a prompt with a child its Copy
+    /// Subtree; a node that does not exist, nothing.
+    #[test]
+    fn row_menu_for_reads_the_node() {
+        let mut s = crate::store::Store::open_in_memory_for_tests();
+        let new = |s: &mut crate::store::Store, kind| s.append_root(kind).unwrap().1.new_node.unwrap();
+        let a = new(&mut s, NodeKind::BulletPoint);
+        let tpls = s.templates();
+        let acts = |s: &crate::store::Store, id| actions(&row_menu_for(s, id).expect("the node's menu"));
+        assert_eq!(row_menu_for(&s, a), Some(row_menu(NodeKind::BulletPoint, false, &tpls, true, Some(false), Some(true))));
+        assert_eq!(acts(&s, a), ["zoom", "copy", "select", "pin", "note", "delete"]);
+        s.set_highlighted(a, true).unwrap();
+        assert_eq!(acts(&s, a), ["zoom", "copy", "select", "unpin", "note", "delete"], "pinned: Unpin from Focus");
+        s.set_note(a, "a note".into()).unwrap();
+        assert_eq!(acts(&s, a), ["zoom", "copy", "select", "unpin", "delete"], "noted: no Add Note");
+        s.set_highlighted(a, false).unwrap();
+        assert_eq!(acts(&s, a), ["zoom", "copy", "select", "pin", "delete"], "unpinned again: Pin to Focus");
+        let line = new(&mut s, NodeKind::Line);
+        assert_eq!(acts(&s, line), ["select", "delete"], "a divider: neither");
+        let prompt = new(&mut s, NodeKind::PromptDraft);
+        s.append_child(prompt, NodeKind::BulletPoint).unwrap();
+        assert_eq!(row_menu_for(&s, prompt), Some(row_menu(NodeKind::PromptDraft, true, &tpls, true, Some(false), Some(true))), "a prompt with a child");
+        assert_eq!(row_menu_for(&s, uuid::Uuid::new_v4()), None, "no such node");
     }
 
     /// The JSON the in-app menus read (`src/lib/types.ts`'s `MenuEntry`), variant by variant.
@@ -326,7 +467,8 @@ mod tests {
     /// `templates_menu_spec` with — so every case in it must be exactly what these functions
     /// produce, and it must cover every kind, with and without children, and the template
     /// sets qa's pages use. The fixture is the IN-APP menu's (mobile's `row_menu_spec`), so its
-    /// row cases are `row_menu(…, select: true)` (Phase 12.3).
+    /// row cases are `row_menu(…, select: true)` (Phase 12.3) for an UNPINNED node with NO NOTE
+    /// (`Some(false), Some(true)`, Phase 13): qa's stub maps a pinned or noted node's case itself.
     #[test]
     fn menus_match_the_qa_fixture() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!("menus_fixture.json")).unwrap();
@@ -345,7 +487,7 @@ mod tests {
             let has_children = case["hasChildren"].as_bool().expect("hasChildren");
             let list = templates(case);
             assert_eq!(
-                serde_json::to_value(row_menu(kind, has_children, &list, true)).unwrap(),
+                serde_json::to_value(row_menu(kind, has_children, &list, true, Some(false), Some(true))).unwrap(),
                 case["entries"],
                 "row menu case {kind:?} children={has_children} templates={}",
                 list.len()

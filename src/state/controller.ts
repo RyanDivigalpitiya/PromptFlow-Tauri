@@ -472,6 +472,22 @@ export async function performRowMenuAction(action: string, nodeId: string) {
       // has none). Synchronous, inside the item's tap: its blur drops the soft keyboard.
       if (caps.touchSelection) beginTouchSelection(nodeId);
       break;
+    // The touch routes to ⌘⇧F and ⌘⇧N (Phase 13, D13.13) — the in-app menu's only (`menus.rs` gives
+    // the Mac's NSMenu none). A divider has neither, as on the Mac.
+    case "pin":
+    case "unpin":
+      // What the LABEL said, never `toggleHighlight`'s flip of the mirror's state at the tap: a sync
+      // or another window can change the pin while the menu is up (a row menu closes only on its
+      // node's deletion), and Pin must never unpin.
+      if (rec.kind === "line") return;
+      await api.setHighlighted(nodeId, action === "pin");
+      break;
+    case "note":
+      // The ⌘⇧N path, run synchronously inside the item's tap (before any await), so iOS may raise
+      // the soft keyboard for the note's editor.
+      if (rec.kind === "line") return;
+      useWindowState.getState().focusNode(nodeId, "note", { type: "end" });
+      break;
   }
 }
 

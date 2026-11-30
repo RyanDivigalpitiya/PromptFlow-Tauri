@@ -22,8 +22,8 @@ Each key of Phase 3's parity matrix (`src/spike/matrix.ts`, 126 rows across the 
 | Tab / ⇧Tab, ⌥↑ / ⌥↓, ⌘Enter, ⌘1–⌘4 (⌘⇧1–⌘⇧4), ⌘B / ⌘I / ⌘U | indent, move, complete, kind, styles | the keyboard bar (Phase 12, D12.4); B / I / U also from the edit menu on a selection (12.4) |
 | ⇧' ' \` ⇧9 [ ⇧[ over a selection (a row or the template body) | wrap the selection in a pair, or unwrap one | none known: the soft keyboard types the character, and whether it wraps a selection as the Mac's key does is unmeasured on a phone (in the list below) |
 | Escape in a row | leave it (an empty one is pruned) | the keyboard bar's Dismiss |
-| ⌘⇧F | pin to the focus pane | the row menu's Pin to Focus / Unpin from Focus (C6) |
-| ⌘⇧N | a note | an existing note: a tap on it; a new one: the row menu's Add Note (C6) |
+| ⌘⇧F | pin to the focus pane | the row menu's Pin to Focus / Unpin from Focus, right after Select on every kind but a divider (C6; the iPad's in-app menu too); the empty pane says "Pin a node from its ⋯ menu to keep it here." |
+| ⌘⇧N | a note | an existing note: a tap on it; a new one: the row menu's Add Note, offered while the note is empty (C6; the iPad's too) |
 | ⌘⇧C | copy the row as markdown | the row menu's Copy Markdown (and Copy Raw) |
 | ⌥⌫, ⌘⌫, ⌥⌦, ⌘⌦, ⌃D, ⌃H (a row and the template body) | word and line deletes | the soft keyboard's ⌫ (it repeats when held) |
 | ⇧↑ / ⇧↓ | a node selection | long-press ▸ Select, then taps (Phase 12, 12.3) |

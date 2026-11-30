@@ -98,11 +98,11 @@ GROUP_KEYS="00-plist 01-launch 02-safe 05-topbar 06-sheets 07-keyboard 09-swipe 
 # What later commits switch on (design-p13 §10) — each a step that is RECORDED until its commit builds
 # the thing it judges, so this commit's run neither fails for it nor pretends to judge it:
 #   ROUTES_FROM_C6  the row menu's Pin to Focus / Unpin from Focus / Add Note (C6, D13.13): the `touch`
-#                   group's pin and note steps
+#                   group's pin and note steps — ON since C6, which built them
 #   SCENE_FROM_C8   the scene configuration (C8, D13.16): `launch`'s scene-log guard
 #   WC_GUARD        D13.9's guard, only if P13-3 read a non-zero `chrome left` (C2): `safe` then requires
 #                   NO `[pf-shell] chrome left=` line and `phone.wcLeft` 0
-ROUTES_FROM_C6=""
+ROUTES_FROM_C6="1"
 SCENE_FROM_C8=""
 WC_GUARD=""
 
@@ -1181,6 +1181,9 @@ g_sheets() {
   [ "$(dj '.phone.sheets.tpl != null')" = true ] || missing "the template sheet"
   [ "$(dj '.phone.sheets.tplName')" = "New Feature: Discuss & Plan" ] || inconclusive "not the expected template (its Name field reads $(djc .phone.sheets.tplName))"
   check "the template sheet is the page: $(djc .phone.sheets.tpl) = (0, 0, $(dj .phone.inner.w), $(dj .phone.inner.h)) ±1" "jq -e '.phone as \$p | \$p.sheets.tpl | ((.x | fabs) <= 1 and (.y | fabs) <= 1 and ((.w - \$p.inner.w) | fabs) <= 1 and ((.h - \$p.inner.h) | fabs) <= 1)' '$BASE/dom.json'"
+  # The template sheet's own seam (C6): M13.16 is run on each sheet (design-p13 §7), and only
+  # Settings' was sampled, so the template sheet's half (M13.16b) could not fail here.
+  seam template .phone.sheets.tplTitle .phone.sheets.tplClose
   [ "$(dj '.phone.sheets.body != null')" = true ] || missing "the template sheet's body"
   n=$(jl_count)
   # The body's last visible line: its bottom − 12 pt (never inner.h − 40, the actions row on the Air).
