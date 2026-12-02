@@ -492,3 +492,112 @@ export function setSelectionPoints(el: HTMLElement, anchor: number, focus: numbe
   const f = focus === anchor ? a : pointAtOffset(el, focus, zero);
   sel.setBaseAndExtent(a.node, a.offset, f.node, f.offset);
 }
+
+// MARK: Vertical caret movement in a markdown prompt (hotfix 2026-12-02)
+
+/** The caret's box at serialized offset `offset` inside the live editor `el`: a collapsed range at
+ * the point `pointAtOffset` gives, the point a selection placed there would sit at. A position with
+ * no text of its own (the trailing empty line, whose block holds only the sentinel <br>) gives
+ * WebKit's ZERO rect — the gap CLAUDE.md's caret-mirror entry names — so that one reads its block. */
+function caretBox(el: HTMLElement, offset: number, zero: Set<Node>): { top: number; bottom: number; left: number } {
+  const p = pointAtOffset(el, offset, zero);
+  const r = document.createRange();
+  r.setStart(p.node, p.offset);
+  r.collapse(true);
+  const rects = r.getClientRects();
+  const rect = rects.length > 0 ? rects[rects.length - 1] : r.getBoundingClientRect();
+  if (rect.height > 0) return { top: rect.top, bottom: rect.bottom, left: rect.left };
+  const host = p.node.nodeType === Node.ELEMENT_NODE ? (p.node as Element) : p.node.parentElement;
+  const block = (host?.closest(".md-line") as HTMLElement | null) ?? (host as HTMLElement | null) ?? el;
+  const b = block.getBoundingClientRect();
+  return { top: b.top, bottom: b.bottom, left: b.left + (parseFloat(getComputedStyle(block).paddingLeft) || 0) };
+}
+
+/** Smallest offset in [lo, hi] for which `ok` holds, `ok` monotone false→true; hi + 1 if none. */
+function firstTrue(lo: number, hi: number, ok: (o: number) => boolean): number {
+  let a = lo;
+  let b = hi + 1;
+  while (a < b) {
+    const m = (a + b) >> 1;
+    if (ok(m)) b = m;
+    else a = m + 1;
+  }
+  return a;
+}
+
+/** Where ↑ / ↓ put the caret in a MARKDOWN prompt's live editor, computed from the editor's own
+ * layout instead of left to WebKit.
+ *
+ * Why it exists: a markdown prompt renders every line as its own BLOCK (`.md-line`, its "\n" the
+ * last character inside it), and WebKit's line navigation misreads that box tree — measured in
+ * Playwright's WebKit, and in a bare contenteditable holding the same HTML, so it is the engine's,
+ * not this app's: from the end of "last" in "intro\n\n- a\n- b\n\noutro\nlast" one ↑ landed on
+ * "- b", skipping "outro" and the blank line, and the next skipped the blank line above "- a".
+ * Ryan hit it on the Mac and on the iPad (2026-12-02). A prompt with no marker renders flat and is
+ * unaffected; this path never runs for it.
+ *
+ * How: the caret box at an offset (`caretBox`) moves monotonically down the text, so the line
+ * above the caret ends at the LAST offset whose box sits wholly above the caret's, and starts at
+ * the first offset whose box is on that line — two binary searches; ↓ mirrors it. On that line the
+ * offset whose left edge is nearest `goalX` wins (a third search: x grows along a line). Geometry
+ * comes from range rects, never from hit-testing, so a line scrolled out of view works too.
+ *
+ * Returns the target offset and the goal x to keep for the next press (the native sticky column),
+ * or null when there is no line beyond the caret's in that direction (the caller puts the caret at
+ * the text's edge, as WebKit does on a first or last line). Offsets inside a surrogate pair are
+ * never chosen. */
+export function verticalCaretTarget(
+  el: HTMLElement,
+  value: string,
+  focus: number,
+  dir: -1 | 1,
+  goalX: number | null,
+): { offset: number; x: number } | null {
+  const zero = zeroWidthBrs(el);
+  const memo = new Map<number, { top: number; bottom: number; left: number }>();
+  const box = (o: number) => {
+    let b = memo.get(o);
+    if (!b) {
+      b = caretBox(el, o, zero);
+      memo.set(o, b);
+    }
+    return b;
+  };
+  const cur = box(focus);
+  const x = goalX ?? cur.left;
+  const n = value.length;
+  // A box "on another line above" sits wholly above the caret's line box (a 1px tolerance for
+  // sub-pixel rounding); "below" mirrors it.
+  const above = (o: number) => box(o).bottom <= cur.top + 1;
+  const below = (o: number) => box(o).top >= cur.bottom - 1;
+  let start: number;
+  let end: number;
+  if (dir < 0) {
+    if (focus === 0) return null;
+    // `above` is true on a prefix of [0, focus - 1]: the line's END is that prefix's last offset.
+    end = firstTrue(0, focus - 1, (o) => !above(o)) - 1;
+    if (end < 0) return null;
+    const lt = box(end);
+    start = firstTrue(0, end, (o) => box(o).bottom > lt.top + 1);
+  } else {
+    if (focus >= n) return null;
+    start = firstTrue(focus + 1, n, below);
+    if (start > n) return null;
+    const lt = box(start);
+    end = firstTrue(start, n, (o) => box(o).top >= lt.bottom - 1) - 1;
+  }
+  // The offset on [start, end] whose left edge is nearest x: the first at or past x, or the one
+  // before it.
+  const isMid = (o: number) => o > 0 && o < n && /[\uDC00-\uDFFF]/.test(value[o]) && /[\uD800-\uDBFF]/.test(value[o - 1]);
+  let k = firstTrue(start, end, (o) => box(o).left >= x);
+  if (k > end) k = end;
+  if (k > start && Math.abs(box(k - 1).left - x) <= Math.abs(box(k).left - x)) k -= 1;
+  while (k > start && isMid(k)) k -= 1;
+  return { offset: k, x };
+}
+
+/** The caret's box at `offset` in the live editor (viewport coordinates) — for scrolling a caret
+ * the page placed itself back into view. */
+export function caretBoxAt(el: HTMLElement, offset: number): { top: number; bottom: number; left: number } {
+  return caretBox(el, offset, zeroWidthBrs(el));
+}
