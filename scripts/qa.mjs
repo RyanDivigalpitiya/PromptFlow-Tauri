@@ -2151,6 +2151,60 @@ for (const [name, k, keys] of PARITY_CASES) {
   parity.push({ name, md: a, flat: b, same: a === b });
 }
 
+/** ↑ / ↓ walk ONE line per press in a markdown prompt, exactly as in the flat row holding the
+ * same text (hotfix 2026-12-02). WebKit's own line navigation misreads the one-block-per-line
+ * DOM: from "c" one ↑ skipped the blank line, and with dashed lines further down a single press
+ * jumped several lines (Ryan, on the Mac and the iPad). RowEditor now computes the move from the
+ * editor's layout (`verticalCaretTarget`). Read back as the LINE each press lands on: from the
+ * end, ↑ three times; from the start, ↓ three times. */
+async function arrowLines(md, fromEnd, key) {
+  await mp.keyboard.press("Escape");
+  await mp.waitForTimeout(50);
+  const box = await parityRow(md).evaluate((row) => {
+    const el = row.querySelector(".node-text-static, .node-editor");
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const n = w.nextNode();
+    const rg = document.createRange();
+    rg.setStart(n, 0);
+    rg.setEnd(n, 1);
+    const r = rg.getBoundingClientRect();
+    return { x: r.left + 1, y: r.top + r.height / 2 };
+  });
+  await mp.mouse.click(box.x, box.y);
+  await mp.waitForTimeout(70);
+  if (fromEnd) for (let j = 0; j < PARITY_TEXT.length; j++) await mp.keyboard.press("ArrowRight");
+  const line = () =>
+    mp.evaluate((text) => {
+      const ed = document.querySelector(".node-editor");
+      const s = window.getSelection();
+      if (!ed || !s || !s.focusNode || !ed.contains(s.focusNode)) return null;
+      let off = 0;
+      const w = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        if (n === s.focusNode) return text.slice(0, off + s.focusOffset).split("\n").length - 1;
+        off += n.textContent.length;
+      }
+      return null;
+    }, PARITY_TEXT);
+  const out = [await line()];
+  for (let j = 0; j < 3; j++) {
+    await mp.keyboard.press(key);
+    await mp.waitForTimeout(60);
+    out.push(await line());
+  }
+  return out;
+}
+const arrowParity = [];
+for (const [name, fromEnd, key, want] of [
+  ["↑ from the end", true, "ArrowUp", [3, 2, 1, 0]],
+  ["↓ from the start", false, "ArrowDown", [0, 1, 2, 3]],
+  ["⇧↑ from the end", true, "Shift+ArrowUp", [3, 2, 1, 0]],
+]) {
+  const a = await arrowLines(true, fromEnd, key);
+  const b = await arrowLines(false, fromEnd, key);
+  arrowParity.push({ name, md: a, flat: b, ok: JSON.stringify(a) === JSON.stringify(want) && JSON.stringify(b) === JSON.stringify(want) });
+}
+
 /** Tab / ⇧Tab on a prompt's LIST line nests the bullet in the TEXT; anywhere else in a
  * prompt it still indents the NODE, which is what the outline gesture means. Driven
  * through the real editor: the invoke that comes back says which of the two happened. */
@@ -19423,6 +19477,10 @@ const checks = [
   // md-prompt.png, where a completed prompt is struck through across both of its lines.
   ["md: …through every line box, all of which are in-flow blocks", doneRow.inFlowBlocks && doneRow.lines === 2],
   // --- markdown editing parity, against the same text in a flat row ---
+  ...arrowParity.map((p) => [
+    `md/flat: ${p.name}, one line per press (the hotfix of 2026-12-02) — md ${JSON.stringify(p.md)}, flat ${JSON.stringify(p.flat)}`,
+    p.ok,
+  ]),
   ...parity.map((p) => [
     `md/flat: ${p.name} — ${JSON.stringify(p.md)}`,
     p.same,

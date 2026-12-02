@@ -10,6 +10,7 @@ import {
 import { api } from "../lib/api";
 import { adjustRangesForEdit, mapOffsetThroughEdit, toggleBold } from "../lib/bold";
 import {
+  caretBoxAt,
   caretLineInfo,
   lastVisualLineStart,
   selectionOffsets,
@@ -17,6 +18,7 @@ import {
   serializeEditor,
   setSelectionOffsets,
   setSelectionPoints,
+  verticalCaretTarget,
 } from "../lib/caret";
 import { resolveKey, type EditorKey } from "../lib/keys";
 import { Theme } from "../lib/layout";
@@ -233,6 +235,10 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
   useSyncExternalStore(subscribe, () => nodeVersion(p.nodeId));
   const rec = mirror.get(p.nodeId);
   const edRef = useRef<HTMLDivElement | null>(null);
+  /** The column ↑ / ↓ keep in a markdown prompt (`verticalCaretTarget`): the x the last vertical
+   * move aimed at, valid while the caret is still where that move put it — WebKit's own sticky
+   * column, which a click or any other caret move ends. */
+  const vGoal = useRef<{ x: number; offset: number } | null>(null);
   const [local, setLocal] = useState<string | null>(null);
   /** Bumped when only styles change so the run DOM rebuilds. */
   const [styleEpoch, setStyleEpoch] = useState(0);
@@ -744,6 +750,45 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       atFirstLine,
       atLastLine,
     });
+
+    // ↑ / ↓ (and ⇧↑ / ⇧↓) inside a MARKDOWN prompt are computed from the editor's own layout
+    // (`verticalCaretTarget`), never left to WebKit: its line navigation misreads the one-block-
+    // per-line DOM and skips lines — a blank line, and with it the line beyond — on the Mac and
+    // the iPad alike (Ryan, 2026-12-02; qa's `md/flat` ArrowUp block pins it against a flat row).
+    // Only where resolveKey left the key native: on a first or last line it still leaves the node
+    // or grows the node selection, as in every row. A prompt with no marker renders flat, which
+    // WebKit navigates correctly, and stays native.
+    if (
+      md &&
+      decision === "passthrough" &&
+      !meta &&
+      !e.altKey &&
+      !e.ctrlKey &&
+      (key === "moveUp" || key === "moveDown" || key === "shiftMoveUp" || key === "shiftMoveDown")
+    ) {
+      const up = key === "moveUp" || key === "shiftMoveUp";
+      const extend = key === "shiftMoveUp" || key === "shiftMoveDown";
+      const pts = selectionPoints(el) ?? { anchor: selStart, focus: selEnd };
+      // A plain ↑ / ↓ over a selection leaves from its top or bottom edge, as on the Mac.
+      const from = extend || selStart === selEnd ? pts.focus : up ? selStart : selEnd;
+      const goal = vGoal.current && vGoal.current.offset === from ? vGoal.current.x : null;
+      const t = verticalCaretTarget(el, value, from, up ? -1 : 1, goal);
+      const to = t ? t.offset : up ? 0 : value.length;
+      e.preventDefault();
+      if (extend) setSelectionPoints(el, pts.anchor, to);
+      else setSelectionOffsets(el, to);
+      vGoal.current = t ? { x: t.x, offset: to } : null;
+      // WebKit scrolls a caret it moved into view; one the page placed is scrolled here, by the
+      // least that shows its line.
+      const sc = el.closest(".outline-scroll") as HTMLElement | null;
+      if (sc) {
+        const c = caretBoxAt(el, to);
+        const r = sc.getBoundingClientRect();
+        if (c.top < r.top) sc.scrollTop -= r.top - c.top;
+        else if (c.bottom > r.bottom) sc.scrollTop += c.bottom - r.bottom;
+      }
+      return;
+    }
 
     if (decision === "newline") {
       // The contenteditable default would insert <div>/<br> structure — take over
