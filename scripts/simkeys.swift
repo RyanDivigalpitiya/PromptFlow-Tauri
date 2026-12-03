@@ -45,17 +45,22 @@
 // `hold:`, `dtap:`, `fdown` / `fmove` / `fup` / `fdrag`, `freset`, `fpinch` — to screen n
 // (`simctl io <udid> enumerate`'s Screen ID; on a Duo the outer display is 1, the inner 3), its
 // ratios then of THAT panel's native portrait frame; unset, every finger goes to 0x32 as before,
-// which on a Duo reaches the inner display only. And with `DEVELOPER_DIR` naming an Xcode whose
-// SimulatorKit is under Contents/SharedFrameworks (Xcode 27 moved it there), that Xcode's
-// SimulatorKit and service context are used; otherwise — unset, or naming Xcode 26.6 — the Xcode 26.6
-// paths every earlier check was written against. `SIMKEYS_VERBOSE=1` prints both choices to stderr.
+// which on a Duo reaches the inner display only.
+// The Xcode it drives (since the App Store replaced Xcode 26.6 with 27.2 on 2026-12-03): the ACTIVE
+// one — `DEVELOPER_DIR` when set (the .app or its Contents/Developer, as xcrun allows), else
+// `xcode-select -p` — its SimulatorKit tried at <Xcode>/Contents/SharedFrameworks (Xcode 27 moved it
+// there) first and at <Xcode>/Contents/Developer/Library/PrivateFrameworks (Xcode 26) last, and its
+// developer dir the service context's. When CoreSimulator or none of those loads it exits 3, naming
+// the developer dir, where it came from and every path tried with why each failed — never a crash.
+// `SIMKEYS_VERBOSE=1` prints the choices (SimulatorKit, developer dir, touch target) to stderr.
 //
 // How: the simulator's own HID path, the one Simulator.app uses for a connected Mac
 // keyboard — CoreSimulator finds the device, SimulatorKit's SimDeviceLegacyHIDClient
 // takes Indigo HID messages, and IndigoHIDMessageForKeyboardArbitrary(usage, direction)
 // builds a key down (1) or up (2) for a USB HID keyboard usage code. Private API, so it
 // can break with an Xcode update: it was written against Xcode 26.6, and runs unchanged on
-// Xcode 27.3 beta 2's SimulatorKit (every symbol and selector it uses is in both). Built for the
+// Xcode 27.2's and Xcode 27.3 beta 2's SimulatorKit (every symbol and selector it uses is in all
+// three; only SimulatorKit's place moved). Built for the
 // mobile plan's simulator checks (the shortcut matrix in the iPad simulator), where a
 // CGEvent or AppleScript route would steal the user's focus.
 
@@ -63,22 +68,70 @@ import Foundation
 import ObjectiveC
 
 let env = ProcessInfo.processInfo.environment
-/// The developer dir and the SimulatorKit binary (Phase 15): Xcode 27's when DEVELOPER_DIR names an
-/// Xcode whose SimulatorKit is in Contents/SharedFrameworks (DEVELOPER_DIR may name the .app or its
-/// Contents/Developer, as xcrun allows); else exactly the Xcode 26.6 paths this was written against.
-let (xcodeDev, simulatorKitPath): (String, String) = {
-  let xcode26 = "/Applications/Xcode.app/Contents/Developer"
+
+/// The ACTIVE Xcode's developer dir and where that came from: DEVELOPER_DIR when set (it may name the
+/// .app or its Contents/Developer, as xcrun allows), else `xcode-select -p` (read, never changed).
+/// Nil when neither names one.
+let (xcodeDev, xcodeDevSource): (String?, String) = {
   if var dev = env["DEVELOPER_DIR"], !dev.isEmpty {
     while dev.count > 1 && dev.hasSuffix("/") { dev.removeLast() }
     if dev.hasSuffix(".app") { dev += "/Contents/Developer" }
-    let shared = (dev as NSString).deletingLastPathComponent + "/SharedFrameworks/SimulatorKit.framework/Versions/A/SimulatorKit"
-    if FileManager.default.fileExists(atPath: shared) { return (dev, shared) }
+    return (dev, "DEVELOPER_DIR")
   }
-  return (xcode26, xcode26 + "/Library/PrivateFrameworks/SimulatorKit.framework/Versions/A/SimulatorKit")
+  let p = Process()
+  p.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+  p.arguments = ["-p"]
+  let pipe = Pipe()
+  p.standardOutput = pipe
+  p.standardError = FileHandle.nullDevice
+  guard (try? p.run()) != nil else { return (nil, "xcode-select -p (could not run)") }
+  let data = pipe.fileHandleForReading.readDataToEndOfFile()
+  p.waitUntilExit()
+  var dev = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+  guard p.terminationStatus == 0, !dev.isEmpty else {
+    return (nil, "xcode-select -p (exit \(p.terminationStatus), no developer dir)")
+  }
+  while dev.count > 1 && dev.hasSuffix("/") { dev.removeLast() }
+  return (dev, "xcode-select -p")
 }()
-guard dlopen("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/CoreSimulator", RTLD_NOW) != nil,
-      let sk = dlopen(simulatorKitPath, RTLD_NOW)
-else { fatalError("simkeys: cannot load CoreSimulator / SimulatorKit") }
+
+/// Exit 3 with every reason: a load failure is this Mac's toolchain, not a crash (no SIGTRAP, no
+/// crash report) — a check reads it as its helper failing, as any other non-zero exit.
+func loadFailed(_ what: String, _ tried: [(String, String)]) -> Never {
+  var msg = "simkeys: cannot load \(what) — developer dir \(xcodeDev ?? "(none)") (from \(xcodeDevSource))"
+  msg += tried.isEmpty ? "\n" : "; tried:\n"
+  for (path, why) in tried { msg += "  \(path): \(why)\n" }
+  fputs(msg, stderr)
+  exit(3)
+}
+/// dlopen PATH, or why not: absent, or dyld's own error.
+func tryLoad(_ path: String) -> (UnsafeMutableRawPointer?, String) {
+  guard FileManager.default.fileExists(atPath: path) else { return (nil, "no such file") }
+  if let h = dlopen(path, RTLD_NOW) { return (h, "loaded") }
+  return (nil, dlerror().map { String(cString: $0) } ?? "dlopen failed")
+}
+
+let coreSimulatorPath = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/CoreSimulator"
+let (coreSimulator, coreSimulatorWhy) = tryLoad(coreSimulatorPath)
+if coreSimulator == nil { loadFailed("CoreSimulator", [(coreSimulatorPath, coreSimulatorWhy)]) }
+
+/// The active Xcode's SimulatorKit: Contents/SharedFrameworks (Xcode 27) first, Contents/Developer/
+/// Library/PrivateFrameworks (Xcode 26) last — the first that loads.
+let (developerDir, simulatorKitPath, sk): (String, String, UnsafeMutableRawPointer) = {
+  guard let dev = xcodeDev else { loadFailed("SimulatorKit: no active Xcode", []) }
+  let bin = "SimulatorKit.framework/Versions/A/SimulatorKit"
+  let candidates = [
+    (dev as NSString).deletingLastPathComponent + "/SharedFrameworks/" + bin,
+    dev + "/Library/PrivateFrameworks/" + bin,
+  ]
+  var tried: [(String, String)] = []
+  for path in candidates {
+    let (h, why) = tryLoad(path)
+    if let h { return (dev, path, h) }
+    tried.append((path, why))
+  }
+  loadFailed("SimulatorKit from the active Xcode", tried)
+}()
 
 let args = CommandLine.arguments
 guard args.count >= 3, let udid = UUID(uuidString: args[1]) else {
@@ -104,7 +157,7 @@ func instCall<T>(_ obj: AnyObject, _ name: String, as _: T.Type) -> (Selector, T
 guard let ctxCls = NSClassFromString("SimServiceContext") else { fatalError("simkeys: no SimServiceContext") }
 typealias CtxFn = @convention(c) (AnyClass, Selector, NSString, UnsafeMutablePointer<NSError?>?) -> Unmanaged<AnyObject>?
 let (ctxSel, ctxFn) = classCall(ctxCls, "sharedServiceContextForDeveloperDir:error:", as: CtxFn.self)
-guard let ctx = ctxFn(ctxCls, ctxSel, xcodeDev as NSString, nil)?.takeUnretainedValue() else {
+guard let ctx = ctxFn(ctxCls, ctxSel, developerDir as NSString, nil)?.takeUnretainedValue() else {
   fatalError("simkeys: no service context")
 }
 typealias SetFn = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<NSError?>?) -> Unmanaged<AnyObject>?
@@ -187,7 +240,7 @@ let touchTarget: UInt32 = {
   return n | 0x4000_0000
 }()
 if env["SIMKEYS_VERBOSE"] != nil {
-  fputs("simkeys: SimulatorKit \(simulatorKitPath), developer dir \(xcodeDev), touch target 0x\(String(touchTarget, radix: 16))\n", stderr)
+  fputs("simkeys: SimulatorKit \(simulatorKitPath), developer dir \(developerDir) (from \(xcodeDevSource)), touch target 0x\(String(touchTarget, radix: 16))\n", stderr)
 }
 
 /// The finger this run has down (Phase 11), as screen ratios: where a lift goes, whatever ends the

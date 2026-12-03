@@ -935,8 +935,13 @@ g_plist() {
 g_launch() {
   local out i rows
   [ -n "$U" ] || inconclusive "no device: the check could not create and boot its own"
-  out=$(sk nomouse) || true
-  record "the virtual mouse removed: ${out:-ok}"
+  # Judged by the helper's exit status, not by its output: a crashed simkeys prints nothing either,
+  # and `sk` has already recorded its INCONCLUSIVE (the group goes on, as before).
+  if out=$(sk nomouse); then
+    record "the virtual mouse removed: ${out:-ok}"
+  else
+    record "the virtual mouse NOT removed: simkeys nomouse failed (the INCONCLUSIVE above names its exit status)"
+  fi
   out=$(sk hwkb:off)
   record "soft-keyboard mode: ${out:-set}"
   if ! xcrun simctl install "$U" "$APP" >/dev/null 2>&1; then helper_failed "simctl install" 1; fi

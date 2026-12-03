@@ -140,6 +140,14 @@ exec 3>&2
 cleanup() {
   local code=$?
   set +e
+  # The header promises 0 or 1 (and 2 for a refusal or the phone mode's INCONCLUSIVE, each said
+  # where it exits): any other status the body stops with (a helper's crash — simkeys' SIGTRAP is
+  # 133 —, simctl's 149) is the harness aborting, a FAILED run — said so, never passed through. A
+  # signal's 143 / 130 stays.
+  if [ "$code" != 0 ] && [ "$code" != 1 ] && [ "$code" != 2 ] && [ "$code" != 143 ] && [ "$code" != 130 ]; then
+    echo "FAILED: the harness aborted (exit $code)" >&3
+    code=1
+  fi
   "$PG" down >/dev/null 2>&1
   [ -z "$U" ] || xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1
   [ -n "${DATA:-}" ] && [ -f "$DATA/spike.jsonl" ] && cp "$DATA/spike.jsonl" "$EV/spike.jsonl" 2>/dev/null

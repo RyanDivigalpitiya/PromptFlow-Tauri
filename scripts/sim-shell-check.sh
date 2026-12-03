@@ -122,6 +122,13 @@ cleanup() {
   # Only a body that ran to its end passes: a shell error (an unset variable, say) must
   # never leave the check reading as passed.
   [ "$code" = 0 ] && [ -z "${PASSED:-}" ] && code=1
+  # The header promises 0 or 1: only `fail` gives 1, and any other status the body stops with (a
+  # helper's crash — simkeys' SIGTRAP is 133 —, simctl's 149, a tool's own 2 under `set -e`) is the
+  # harness aborting, a FAILED run — said so, never passed through. A signal's 143 / 130 stays.
+  if [ "$code" != 0 ] && [ "$code" != 1 ] && [ "$code" != 143 ] && [ "$code" != 130 ]; then
+    echo "FAILED: the harness aborted (exit $code)" >&3
+    code=1
+  fi
   xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1
   [ -n "${DATA:-}" ] && [ -f "$DATA/spike.jsonl" ] && cp "$DATA/spike.jsonl" "$EV/spike.jsonl" 2>/dev/null
   [ -n "$LOGPID" ] && kill "$LOGPID" 2>/dev/null
