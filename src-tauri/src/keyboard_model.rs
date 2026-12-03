@@ -106,6 +106,68 @@ pub struct KeyboardPayload {
     pub uikit_hw: Option<bool>,
 }
 
+/// What is emitted on `input://keyboard` (Phase 15, D15.6): the pinned `KeyboardPayload`, and beside
+/// it `sinceResize` — the milliseconds since the WINDOW's bounds last changed, as the keyboard handler
+/// saw them (`since_resize_ms`), absent until a change has been seen. Kept apart from the payload so
+/// its pinned literal (and qa's, which is the same string) stands as it is: with no change seen the
+/// emit serializes to that literal byte for byte.
+///
+/// Why (G4-1 across a display move, measured on the iPhone Duo simulator, design-p15 §2b): a lone hide
+/// the page would take for the hide key comes with every turn of the open Duo between wide and tall,
+/// about 1 ms after the window's bounds change that native code sees (tao's `Resized`, 4–5 ms before
+/// it) and 49–133 ms before the page's first resize — so the page can only look BACK, and native code
+/// is where the bounds change is seen first. (On a close the lone hide comes BEFORE the bounds change —
+/// the window is still 951 × 669 at it — and the page's own resize, 148–157 ms later, is what disarms
+/// it: `state/keyboard.ts`.)
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct KeyboardEmit {
+    #[serde(flatten)]
+    pub payload: KeyboardPayload,
+    /// Milliseconds since the window's bounds last changed (`since_resize_ms`), to a tenth; `None` —
+    /// and so absent — before any change was seen.
+    #[serde(rename = "sinceResize", skip_serializing_if = "Option::is_none")]
+    pub since_resize: Option<f64>,
+}
+
+/// The window's bounds as the keyboard handler last saw them, and when they last CHANGED, on the
+/// handler's monotonic clock (Phase 15, D15.6): the emit's `sinceResize`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoundsClock {
+    pub bounds: Rect,
+    /// When the bounds last changed; `None` while they never have (the first sight is no change).
+    pub changed_at: Option<std::time::Duration>,
+}
+
+/// Whether the window's bounds changed: an origin or a side moved by half a point or more (a turn of
+/// the open Duo swaps the sides; a close or an open puts the app on the other display; a Stage Manager
+/// window is resized). A re-layout at the same bounds — the container after the keyboard's own frame
+/// change — is none.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn bounds_changed(then: Rect, now: Rect) -> bool {
+    !((then.x - now.x).abs() < 0.5 && (then.y - now.y).abs() < 0.5 && (then.w - now.w).abs() < 0.5 && (then.h - now.h).abs() < 0.5)
+}
+
+/// The clock after the handler saw the window's bounds `now` at instant `at` (every keyboard
+/// notification, every re-judgment): the first sight records the bounds with no change (a launch is no
+/// display move); a change records them and moves `changed_at` to `at`; the same bounds again leave
+/// the clock as it was.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn note_bounds(clock: Option<BoundsClock>, now: Rect, at: std::time::Duration) -> BoundsClock {
+    match clock {
+        None => BoundsClock { bounds: now, changed_at: None },
+        Some(c) if bounds_changed(c.bounds, now) => BoundsClock { bounds: now, changed_at: Some(at) },
+        Some(c) => c,
+    }
+}
+
+/// The emit's `sinceResize`: the milliseconds since the window's bounds last changed, to a tenth
+/// (`since_ms`'s rounding); `None` before any change was seen.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn since_resize_ms(clock: Option<BoundsClock>, now: std::time::Duration) -> Option<f64> {
+    since_ms(clock?.changed_at, now)
+}
+
 /// Whether a hardware keyboard is connected, for the payload's `hardware` (gate 4's G4-1), from
 /// GameController's two readings: `coalesced` — whether `GCKeyboard.coalescedKeyboard` answered a
 /// keyboard (`None`: GameController could not be loaded or asked) — and `noted`, its last
@@ -834,6 +896,128 @@ mod tests {
         assert!(must_tell((NOTHING, None), (NOTHING, Some(false))), "GameController answered at last");
         assert!(must_tell((up, Some(false)), (NOTHING, Some(false))), "an answer changed");
         assert!(!must_tell((up, None), (Judged { overlap: 365.4, ..up }, None)), "half a point is still no change");
+    }
+
+    // ---- Phase 15 (design-p15 D15.6, §2b): the iPhone Duo, measured on its simulator (measure-15.1.md)
+
+    /// µs on the handler's monotonic clock, as the measurement's `mono` ms × 1000.
+    fn at(us: u64) -> std::time::Duration {
+        std::time::Duration::from_micros(us)
+    }
+    const DUO_WIDE: Rect = Rect { x: 0.0, y: 0.0, w: 951.0, h: 669.0 };
+    const DUO_TALL: Rect = Rect { x: 0.0, y: 0.0, w: 669.0, h: 951.0 };
+    const DUO_OUTER: Rect = Rect { x: 0.0, y: 0.0, w: 466.0, h: 678.0 };
+
+    /// A turn of the open Duo with an edit and the soft keyboard up (step b05): the window's bounds go
+    /// 951 × 669 → 669 × 951, seen at tao's `Resized` (mono 1029787.8 ms), and the lone hide the page
+    /// would take for the hide key comes 4.2 ms later (1029792.0) — its `sinceResize` says so, which
+    /// is what keeps it from arming (the page's 1500 ms window). The keyboard's own re-layouts after
+    /// it, at the same bounds, never restart the clock.
+    #[test]
+    fn a_turn_of_the_open_duo_changes_the_bounds_and_its_lone_hide_carries_since_resize() {
+        let launch = note_bounds(None, DUO_WIDE, at(600_000_000));
+        let before = note_bounds(Some(launch), DUO_WIDE, at(1_014_000_000));
+        assert_eq!(since_resize_ms(Some(before), at(1_029_700_000)), None, "no change seen yet: nothing to say");
+        let turned = note_bounds(Some(before), DUO_TALL, at(1_029_787_800));
+        assert_eq!(turned, BoundsClock { bounds: DUO_TALL, changed_at: Some(at(1_029_787_800)) });
+        assert_eq!(since_resize_ms(Some(turned), at(1_029_792_000)), Some(4.2), "the lone hide, 4.2 ms after the bounds changed");
+        let relaid = note_bounds(Some(turned), DUO_TALL, at(1_029_909_400));
+        assert_eq!(relaid, turned, "a re-layout at the same bounds is no change");
+        assert_eq!(since_resize_ms(Some(relaid), at(1_030_290_500)), Some(502.7), "the keyboard back, 502.7 ms after the turn");
+        // And back: tall → wide is a change too.
+        let back = note_bounds(Some(relaid), DUO_WIDE, at(1_050_000_000));
+        assert_eq!(back.changed_at, Some(at(1_050_000_000)));
+    }
+
+    /// A close of the Duo with an edit on a new empty row (step k10): the lone hide comes while the
+    /// window is STILL 951 × 669 (mono 706999.2 ms), so its `sinceResize` reaches back to the previous
+    /// change (the open, ~22 s before) and says nothing of the close — the page's own resize, 148–157
+    /// ms later, is what disarms it. The outer display's bounds, 466 × 678, are first seen at tao's
+    /// `Resized` (707041.3), and the hides after them carry the close (5.0 ms).
+    #[test]
+    fn a_close_of_the_duo_changes_the_bounds_only_after_its_lone_hide() {
+        let opened = note_bounds(Some(note_bounds(None, DUO_OUTER, at(600_000_000))), DUO_WIDE, at(685_000_000));
+        let at_hide = note_bounds(Some(opened), DUO_WIDE, at(706_999_200));
+        assert_eq!(since_resize_ms(Some(at_hide), at(706_999_200)), Some(21_999.2), "the close's lone hide: the window has not moved yet");
+        let closed = note_bounds(Some(at_hide), DUO_OUTER, at(707_041_300));
+        assert_eq!(closed.changed_at, Some(at(707_041_300)));
+        assert_eq!(since_resize_ms(Some(closed), at(707_046_300)), Some(5.0), "the hides on the outer display, after it");
+    }
+
+    /// The first sight of the bounds is no change (a launch is no display move), and an origin or a
+    /// side moved by less than half a point is none either; by half a point it is.
+    #[test]
+    fn the_first_sight_is_no_change_and_half_a_point_is_the_line() {
+        let first = note_bounds(None, DUO_OUTER, at(5_000_000));
+        assert_eq!(first, BoundsClock { bounds: DUO_OUTER, changed_at: None });
+        assert_eq!(since_resize_ms(Some(first), at(9_000_000)), None);
+        assert_eq!(since_resize_ms(None, at(9_000_000)), None, "nothing seen at all");
+        assert!(!bounds_changed(DUO_OUTER, Rect { w: 466.4, ..DUO_OUTER }));
+        assert!(bounds_changed(DUO_OUTER, Rect { w: 466.5, ..DUO_OUTER }));
+        assert!(bounds_changed(DUO_OUTER, Rect { x: 0.5, ..DUO_OUTER }), "a moved window is a change");
+        assert!(bounds_changed(DUO_WIDE, DUO_TALL), "a turn swaps the sides");
+        assert!(bounds_changed(DUO_OUTER, Rect { w: f64::NAN, ..DUO_OUTER }), "a reading that is not a number is never taken for the same bounds");
+        assert_eq!(since_resize_ms(Some(note_bounds(Some(first), DUO_WIDE, at(9_000_000))), at(8_000_000)), None, "never negative");
+    }
+
+    /// What `input://keyboard` carries: with no bounds change seen, EXACTLY the pinned literal (the
+    /// iPad, the Air, the Duo before its first move — the page and qa unchanged); with one, the same
+    /// literal and `sinceResize` beside it.
+    #[test]
+    fn the_emit_is_the_pinned_payload_with_since_resize_beside_it() {
+        let literal = r#"{"phase":"show","overlap":400.0,"height":400.0,"duration":250.0,"curve":7,"docked":true,"local":true,"hardware":null,"since":null,"seq":1}"#;
+        let p = KeyboardPayload { phase: "show", overlap: 400.0, height: 400.0, duration: 250.0, curve: 7, docked: true, local: true, hardware: None, since: None, seq: 1, uikit_hw: None };
+        assert_eq!(serde_json::to_string(&KeyboardEmit { payload: p, since_resize: None }).unwrap(), literal);
+        let hide = KeyboardPayload { phase: "hide", overlap: 0.0, height: 0.0, duration: 0.0, hardware: Some(false), since: Some(14729.0), seq: 75, ..p };
+        assert_eq!(
+            serde_json::to_string(&KeyboardEmit { payload: hide, since_resize: Some(4.2) }).unwrap(),
+            r#"{"phase":"hide","overlap":0.0,"height":0.0,"duration":0.0,"curve":7,"docked":true,"local":true,"hardware":false,"since":14729.0,"seq":75,"sinceResize":4.2}"#
+        );
+        let debug = KeyboardPayload { uikit_hw: Some(false), ..hide };
+        assert!(serde_json::to_string(&KeyboardEmit { payload: debug, since_resize: Some(0.0) }).unwrap().ends_with(r#""seq":75,"uikitHw":false,"sinceResize":0.0}"#));
+    }
+
+    /// D15.6's docked rule, settled by the measurement (no change): each display's soft keyboard spans
+    /// its whole screen — the outer one the 84 pt status column too — and sits on its bottom, so it is
+    /// docked and soft judged against the SCREEN, and the web view ends at its top (the measured web
+    /// view heights: 413, 442, 640). With iOS 27.3's slide-to-type card over it the inner one read
+    /// 230 tall, docked as well.
+    #[test]
+    fn the_duos_measured_keyboards_dock_on_each_display() {
+        for (name, screen, kb, web) in [
+            ("outer (closed)", DUO_OUTER, Rect { x: 0.0, y: 413.0, w: 466.0, h: 265.0 }, 413.0),
+            ("outer, a fresh show", DUO_OUTER, Rect { x: 0.0, y: 416.0, w: 466.0, h: 262.0 }, 416.0),
+            ("inner, wide", DUO_WIDE, Rect { x: 0.0, y: 442.0, w: 951.0, h: 227.0 }, 442.0),
+            ("inner, wide, under the slide-to-type card", DUO_WIDE, Rect { x: 0.0, y: 439.0, w: 951.0, h: 230.0 }, 439.0),
+            ("inner, tall", DUO_TALL, Rect { x: 0.0, y: 640.0, w: 669.0, h: 311.0 }, 640.0),
+        ] {
+            let j = judge(kb, screen, screen, false);
+            assert_eq!(j, Judged { docked: true, soft: true, height: kb.h, overlap: kb.h }, "{name}");
+            assert_eq!(web_height(screen.h, 0.0, j.overlap, j.soft), web, "{name}: the web view ends at the keyboard");
+        }
+    }
+
+    /// The frames UIKit posts on the way across a close and an open (k10, k11): judged as they come,
+    /// none of the passing ones is docked — the close's 476.95-wide frame sits 9 pt above the outer
+    /// screen's bottom, its 221.67-wide one is narrow, the open's wide frame judged on a transient tall
+    /// screen ends 282 pt above its bottom, and the open's hides are off the screen — so the web view
+    /// keeps the full container until the keyboard docks on the new display.
+    #[test]
+    fn the_duos_display_move_transients_are_not_docked() {
+        let full = |screen: Rect| web_height(screen.h, 0.0, 0.0, false);
+        let close_wide = Rect { x: 0.0, y: 456.2776, w: 476.9527, h: 212.7224 };
+        assert!(!is_docked(close_wide, DUO_OUTER));
+        let j = judge(close_wide, DUO_OUTER, DUO_OUTER, false);
+        assert!(!j.soft && j.overlap == 0.0 && (j.height - 212.7224).abs() < 1e-9 && phase(0.0, j.height) == "show", "a show, not docked: {j:?}");
+        assert_eq!(web_height(DUO_OUTER.h, 0.0, j.overlap, j.soft), full(DUO_OUTER));
+        let close_narrow = Rect { x: 0.0, y: 201.0, w: 221.6667, h: 477.0 };
+        assert!(!is_docked(close_narrow, DUO_OUTER) && judge(close_narrow, DUO_OUTER, DUO_OUTER, false).overlap == 0.0);
+        assert!(is_soft(Rect { x: 0.0, y: 363.0, w: 466.0, h: 315.0 }, DUO_OUTER), "then the outer keyboard docks, 315 and 265 tall");
+        let open_on_tall = Rect { x: 0.0, y: 442.0, w: 951.0, h: 227.0 };
+        assert!(!is_docked(open_on_tall, DUO_TALL), "the wide frame judged on the transient tall screen");
+        for hide in [Rect { x: 273.0, y: -17.7309, w: 324.5979, h: 0.0 }, Rect { x: 273.0, y: -496.2691, w: 16.7175, h: 472.2691 }] {
+            assert_eq!(judge(hide, DUO_WIDE, DUO_WIDE, false), NOTHING, "the open's hide frames, off the screen: {hide:?}");
+        }
     }
 
     #[test]

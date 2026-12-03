@@ -324,6 +324,7 @@ describe("outside a page (no stamp)", () => {
         caps.rowActionsKeepCaret ||
         caps.spacedRowActions ||
         caps.hideKeyEndsEdit ||
+        caps.displayMoveKeepsEdit ||
         caps.caretFollowSettles,
     ).toBe(false);
     expect(fingerMode()).toBe(false);
@@ -379,6 +380,22 @@ describe("which idiom answers what (Phase 13)", () => {
     it(`gate 4 (G4-1, G4-2, G4-3) on ${name}: ${GATE4.map((k) => `${k} ${want[k]}`).join(", ")}`, async () => {
       const c = await capsUnder(dataset);
       expect(Object.fromEntries(GATE4.map((k) => [k, c[k]]))).toEqual(want);
+    });
+  }
+  // Phase 15 (design-p15 D15.6, D15.10): what keeps an edit and the outline's place across a fold —
+  // the phone only; the iPad and the desktop answer false, so their G4-1 and their scrolling are as
+  // they were.
+  const PHASE15 = ["displayMoveKeepsEdit"] as const;
+  const phase15Table: [string, Record<string, string>, Record<(typeof PHASE15)[number], boolean>][] = [
+    ["the desktop (no stamp)", {}, { displayMoveKeepsEdit: false }],
+    ["an iPad", { platform: "mobile", idiom: "pad" }, { displayMoveKeepsEdit: false }],
+    ["mobile with no idiom (an iPad)", { platform: "mobile" }, { displayMoveKeepsEdit: false }],
+    ["an iPhone", { platform: "mobile", idiom: "phone" }, { displayMoveKeepsEdit: true }],
+  ];
+  for (const [name, dataset, want] of phase15Table) {
+    it(`Phase 15 (D15.6) on ${name}: ${PHASE15.map((k) => `${k} ${want[k]}`).join(", ")}`, async () => {
+      const c = await capsUnder(dataset);
+      expect(Object.fromEntries(PHASE15.map((k) => [k, c[k]]))).toEqual(want);
     });
   }
   // The spike panel's printed checklist is the gate Ryan runs on that device: gate 4's on the iPad,

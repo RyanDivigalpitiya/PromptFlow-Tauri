@@ -14,7 +14,7 @@ vi.mock("../lib/api", () => ({
 }));
 
 const api = await import("../lib/api");
-const { coverPx, dismissField, HIDE_ALONE_MS, HIDE_END_GRACE_MS, hideArmsEnd, hideEndDisarmedBy, hideEndVerdict, installKeyboard, KEYBOARD_REST, nextKeyboard, openStripForKeyboard, stripForcedShut, useKeyboard } = await import("./keyboard");
+const { coverPx, dismissField, DISPLAY_MOVE_WINDOW_MS, HIDE_ALONE_MS, HIDE_END_GRACE_MS, hideAfterMove, hideArmsEnd, hideEndDisarmedBy, hideEndVerdict, installKeyboard, KEYBOARD_REST, nextKeyboard, openStripForKeyboard, stripForcedShut, useKeyboard } = await import("./keyboard");
 const { HIDE_END_EVENT } = await import("../lib/keyboardModel");
 
 const pay = (o: Partial<KeyboardPayload>): KeyboardPayload => ({
@@ -112,6 +112,33 @@ describe("the keyboard's state", () => {
 /** Gate 4's G4-1: the soft keyboard's own hide key ends the edit, as the toolbar's Dismiss does —
  * only with NO hardware keyboard connected, so the folio attached mid-edit (the same hide, as the
  * page sees it) never ends one. */
+/** A row's editor, focused; the keyboard up (a docked soft one); the listener's send. `moves` is
+ * the phone's display-move rule (Phase 15, D15.6; the iPad's and the desktop's answer false). */
+const stage = (hideEnds = true, moves = false) => {
+  vi.useFakeTimers();
+  useKeyboard.setState({ ...KEYBOARD_REST });
+  listeners.length = 0;
+  document.body.innerHTML = "";
+  const ed = document.createElement("div");
+  ed.className = "node-editor";
+  ed.contentEditable = "true";
+  ed.tabIndex = 0;
+  document.body.appendChild(ed);
+  ed.focus();
+  const ends: unknown[] = [];
+  const onEnd = (e: Event) => ends.push((e as CustomEvent).detail);
+  window.addEventListener(HIDE_END_EVENT, onEnd);
+  const off = installKeyboard(hideEnds, moves);
+  const send = listeners[0];
+  send(pay({ seq: 1, hardware: false, since: null }));
+  const done = () => {
+    off();
+    window.removeEventListener(HIDE_END_EVENT, onEnd);
+    vi.useRealTimers();
+  };
+  return { ed, send, ends, done };
+};
+
 describe("the soft keyboard's own hide key (gate 4's G4-1)", () => {
   const up = { soft: true, local: true };
   const hide = (o: Partial<KeyboardPayload> = {}): KeyboardPayload => pay({ phase: "hide", overlap: 0, height: 0, docked: false, hardware: false, since: 2322.4, ...o });
@@ -153,31 +180,6 @@ describe("the soft keyboard's own hide key (gate 4's G4-1)", () => {
     expect(hideEndVerdict({ sameField: true, visible: true, wasHidden: true })).toBe("hidden");
   });
 
-  /** A row's editor, focused; the keyboard up (a docked soft one); the listener's send. */
-  const stage = (hideEnds = true) => {
-    vi.useFakeTimers();
-    useKeyboard.setState({ ...KEYBOARD_REST });
-    listeners.length = 0;
-    document.body.innerHTML = "";
-    const ed = document.createElement("div");
-    ed.className = "node-editor";
-    ed.contentEditable = "true";
-    ed.tabIndex = 0;
-    document.body.appendChild(ed);
-    ed.focus();
-    const ends: unknown[] = [];
-    const onEnd = (e: Event) => ends.push((e as CustomEvent).detail);
-    window.addEventListener(HIDE_END_EVENT, onEnd);
-    const off = installKeyboard(hideEnds);
-    const send = listeners[0];
-    send(pay({ seq: 1, hardware: false, since: null }));
-    const done = () => {
-      off();
-      window.removeEventListener(HIDE_END_EVENT, onEnd);
-      vi.useRealTimers();
-    };
-    return { ed, send, ends, done };
-  };
 
   it("the hide key: the editor still focused, no hardware keyboard — blurred after the grace, as Dismiss blurs it", () => {
     const { ed, send, ends, done } = stage();
@@ -301,5 +303,107 @@ describe("the soft keyboard's own hide key (gate 4's G4-1)", () => {
     expect(document.activeElement).toBe(ed);
     dismissField();
     expect(document.activeElement).toBe(document.body);
+  });
+});
+
+// Phase 15 (design-p15 D15.6, §2b; measure-15.1.md §2): G4-1 across a DISPLAY MOVE, the phone only.
+// On the iPhone Duo simulator every turn of the open phone (wide ↔ tall) and every close armed G4-1 on
+// a lone hide, and only a keyboard frame coming back inside the 600 ms grace kept the edit — the turns
+// 501–553 ms in (a 47 ms margin), the closes 22–28 ms in. The turn's lone hide comes ~1 ms after the
+// window's bounds change native code sees (`sinceResize`); the close's comes BEFORE it, 148–157 ms
+// before the page's first resize to the new width.
+describe("G4-1 across a display move (Phase 15, D15.6) — the phone only", () => {
+  const up = { soft: true, local: true };
+  const hide = (o: Partial<KeyboardPayload> = {}): KeyboardPayload => pay({ phase: "hide", overlap: 0, height: 0, docked: false, hardware: false, since: 2322.4, ...o });
+  /** The page's width (happy-dom keeps `innerWidth` as a plain property). */
+  const setWidth = (w: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: w });
+  const setHeight = (h: number) => Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: h });
+
+  it("a hide inside the window of a bounds change never arms on the phone; the iPad's and the desktop's rule is gate 4's exactly", () => {
+    expect(DISPLAY_MOVE_WINDOW_MS).toBe(1500);
+    // The turn of the open Duo (step b05): the lone hide 14729 ms after the last payload, 4.2 ms after
+    // the window's bounds changed.
+    const turn = hide({ since: 14729, sinceResize: 4.2 });
+    expect(hideAfterMove(turn)).toBe(true);
+    expect(hideArmsEnd(up, turn, true), "the phone: a display move's hide").toBe(false);
+    expect(hideArmsEnd(up, turn, false), "the iPad: as gate 4 left it").toBe(true);
+    expect(hideArmsEnd(up, turn), "the default is the iPad's").toBe(true);
+    expect(hideArmsEnd(up, hide({ sinceResize: DISPLAY_MOVE_WINDOW_MS - 0.1 }), true), "just inside the window").toBe(false);
+    expect(hideArmsEnd(up, hide({ sinceResize: DISPLAY_MOVE_WINDOW_MS }), true), "at its end: the hide key's again").toBe(true);
+    expect(hideArmsEnd(up, hide({ sinceResize: null }), true), "no bounds change seen yet").toBe(true);
+    expect(hideArmsEnd(up, hide({ sinceResize: undefined }), true), "a build before it").toBe(true);
+    // The close (step k10): the lone hide comes with the window still 951 × 669 — its sinceResize
+    // reaches back to the open ~22 s before, so it arms; the page's resize disarms it (below).
+    expect(hideArmsEnd(up, hide({ since: 21263.4, sinceResize: 21999.2 }), true)).toBe(true);
+    // Everything gate 4 required still holds inside the window's complement.
+    expect(hideArmsEnd(up, hide({ sinceResize: 60_000, hardware: true }), true)).toBe(false);
+    expect(hideArmsEnd(up, hide({ sinceResize: 60_000, since: 14 }), true)).toBe(false);
+  });
+
+  it("the turn's own hides on the phone (UIKit's four, then the keyboard back 502 ms later): nothing armed, the edit kept", () => {
+    const { ed, send, ends, done } = stage(true, true);
+    send(hide({ seq: 2, since: 14729, sinceResize: 4.2 }));
+    send(hide({ seq: 3, since: 0.5, sinceResize: 4.7 }));
+    vi.advanceTimersByTime(113);
+    send(hide({ seq: 4, since: 113, sinceResize: 117.7 }));
+    vi.advanceTimersByTime(335);
+    send(hide({ seq: 5, since: 335, sinceResize: 452.7 }));
+    vi.advanceTimersByTime(HIDE_END_GRACE_MS * 2);
+    expect(document.activeElement).toBe(ed);
+    expect(ends, "nothing armed: no kb-end at all").toEqual([]);
+    send(pay({ seq: 6, phase: "show", overlap: 311, height: 311, hardware: false, since: 1300, sinceResize: 1752.7 }));
+    expect(document.activeElement).toBe(ed);
+    done();
+  });
+
+  it("the close on the phone: the lone hide arms, and the page's WIDTH changing inside the grace disarms it ('resized'), the edit kept", () => {
+    setWidth(867);
+    setHeight(442);
+    const { ed, send, ends, done } = stage(true, true);
+    send(hide({ seq: 2, since: 21263.4, sinceResize: 21999.2 }));
+    send(hide({ seq: 3, since: 3.2, sinceResize: 22002.4 }));
+    // An old-size resize re-reported 5–9 ms after the hide: the same width, nothing.
+    vi.advanceTimersByTime(7);
+    window.dispatchEvent(new Event("resize"));
+    vi.advanceTimersByTime(143);
+    setWidth(382);
+    setHeight(678);
+    window.dispatchEvent(new Event("resize"));
+    vi.advanceTimersByTime(HIDE_END_GRACE_MS * 2);
+    expect(document.activeElement).toBe(ed);
+    expect(ends).toEqual([expect.objectContaining({ seq: 2, verdict: "resized" })]);
+    done();
+    setWidth(1024);
+    setHeight(768);
+  });
+
+  it("the hide key on the phone with no display move still ends the edit — and the page growing TALLER as the keyboard goes (its height alone) never disarms it", () => {
+    setWidth(382);
+    setHeight(413);
+    const { send, ends, done } = stage(true, true);
+    send(hide({ seq: 2, sinceResize: 60_000 }));
+    vi.advanceTimersByTime(100);
+    setHeight(644);
+    window.dispatchEvent(new Event("resize"));
+    vi.advanceTimersByTime(HIDE_END_GRACE_MS);
+    expect(document.activeElement).toBe(document.body);
+    expect(ends).toEqual([expect.objectContaining({ seq: 2, verdict: "ended" })]);
+    done();
+    setWidth(1024);
+    setHeight(768);
+  });
+
+  it("the iPad keeps gate 4's rule exactly: the same hide inside the window arms and ends, and a width change inside the grace changes nothing", () => {
+    setWidth(1032);
+    const { send, ends, done } = stage(true, false);
+    send(hide({ seq: 2, sinceResize: 4.2 }));
+    vi.advanceTimersByTime(150);
+    setWidth(1376);
+    window.dispatchEvent(new Event("resize"));
+    vi.advanceTimersByTime(HIDE_END_GRACE_MS);
+    expect(document.activeElement).toBe(document.body);
+    expect(ends).toEqual([expect.objectContaining({ seq: 2, verdict: "ended" })]);
+    done();
+    setWidth(1024);
   });
 });

@@ -40,6 +40,12 @@ export interface KeyboardPayload {
    * iPadOS's own hides (a Stage Manager window dragged with the keyboard up, the folio attached)
    * straight after a frame change of the same transaction. */
   since?: number | null;
+  /** Milliseconds since the WINDOW's bounds last changed, measured natively where the change is seen
+   * first (Phase 15, D15.6: `keyboard_model::KeyboardEmit`); absent before any change was seen, and
+   * from a build before it. A turn of the open iPhone Duo posts the lone hide G4-1 would take for the
+   * hide key about 1 ms after the bounds change native code sees and 49–133 ms BEFORE the page's own
+   * resize, so the page can only look back — this is how far (`state/keyboard.ts`, the phone only). */
+  sinceResize?: number | null;
   /** A process-wide counter: a payload that is not newer than the last is dropped. */
   seq: number;
   /** A DEBUG build's UIKit hardware-keyboard mode (private, `+[UIKeyboard isInHardwareKeyboardMode]`)
@@ -51,8 +57,8 @@ const PHASES: readonly string[] = ["show", "change", "hide"];
 
 /** The payload's shape, guarded: a phase of the three, finite numbers for overlap, height and
  * duration, integers for curve and seq, booleans for docked and local; `hardware` a boolean, null or
- * absent (a build before G4-1), `since` a finite number ≥ 0, null or absent, `uikitHw` a boolean or
- * absent. */
+ * absent (a build before G4-1), `since` and `sinceResize` each a finite number ≥ 0, null or absent,
+ * `uikitHw` a boolean or absent. */
 export function isKeyboardPayload(x: unknown): x is KeyboardPayload {
   if (typeof x !== "object" || x === null) return false;
   const p = x as Record<string, unknown>;
@@ -69,6 +75,7 @@ export function isKeyboardPayload(x: unknown): x is KeyboardPayload {
     typeof p.local === "boolean" &&
     (p.hardware === undefined || p.hardware === null || typeof p.hardware === "boolean") &&
     (p.since === undefined || p.since === null || (typeof p.since === "number" && Number.isFinite(p.since) && p.since >= 0)) &&
+    (p.sinceResize === undefined || p.sinceResize === null || (typeof p.sinceResize === "number" && Number.isFinite(p.sinceResize) && p.sinceResize >= 0)) &&
     (p.uikitHw === undefined || typeof p.uikitHw === "boolean")
   );
 }
@@ -82,8 +89,10 @@ export const HIDE_END_EVENT = "pf:kb-hide-end";
 /** How an armed hide ended: `ended` (the field blurred, as the toolbar's Dismiss does), `keyboard`
  * (a keyboard came back), `hardware` (a hardware keyboard connected, or GameController could not
  * say), `touched` (a finger touched the page: what it does decides), `moved` (focus left the field,
- * or the field the document), `hidden` (the page was hidden meanwhile). */
-export type HideEndVerdict = "ended" | "keyboard" | "hardware" | "touched" | "moved" | "hidden";
+ * or the field the document), `hidden` (the page was hidden meanwhile), `resized` (the page's WIDTH
+ * changed inside the grace — the iPhone Duo opening, closing or turning: Phase 15, D15.6, the phone
+ * only). */
+export type HideEndVerdict = "ended" | "keyboard" | "hardware" | "touched" | "moved" | "hidden" | "resized";
 
 /** A SOFT keyboard: docked and at least `SOFT_KEYBOARD_MIN_PX` tall (a hardware keyboard's bar is
  * docked and shorter; a floating or split keyboard is not docked). */

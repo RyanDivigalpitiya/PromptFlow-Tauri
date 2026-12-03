@@ -652,6 +652,9 @@ export function kbRecord(p: KeyboardPayloadLike): Record<string, unknown> {
     hw: p.hardware ?? null,
     since: p.since ?? null,
     ...(p.uikitHw === undefined ? {} : { uikitHw: p.uikitHw }),
+    // Phase 15 (D15.6): the time since the window's bounds last changed, when the payload carried it
+    // (a build before it, and a window that never moved, carry none).
+    ...(p.sinceResize === undefined ? {} : { sinceResize: p.sinceResize }),
   };
 }
 

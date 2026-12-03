@@ -224,6 +224,12 @@ export const caps: Readonly<{
    * docs/mobile/soft-keyboard.md §11 accepts for such hides on the iPad. Gate 5a reads any such end
    * back from the phone's `kb-end` records (docs/mobile/iphone.md). */
   hideKeyEndsEdit: boolean;
+  /** G4-1's hide-key end stands aside for a DISPLAY MOVE (Phase 15, D15.6, `state/keyboard.ts`): on a
+   * phone, a hide that comes within `DISPLAY_MOVE_WINDOW_MS` of the window's bounds changing (the
+   * payload's `sinceResize`, measured natively) never arms the end, and an armed end is disarmed by the
+   * page's WIDTH changing inside the grace — so an edit, even on a new empty row, survives the iPhone
+   * Duo opening, closing or turning. The phone only: the iPad's G4-1 is gate 4's exactly. */
+  displayMoveKeepsEdit: boolean;
   /** The caret follow keeps WATCHING once it has followed (gate 4's G4-2, `lib/caretFollow.ts`):
    * for `FOLLOW_SETTLE_MS` after a keyboard event, a resize of the outline's box or a field taking
    * focus (never a finger lifting: the tap's click is still to come), it measures the caret line
@@ -275,6 +281,7 @@ export const caps: Readonly<{
   rowActionsKeepCaret: mobile,
   spacedRowActions: mobile && idiom === "pad",
   hideKeyEndsEdit: mobile,
+  displayMoveKeepsEdit: mobile && idiom === "phone",
   caretFollowSettles: mobile,
 });
 

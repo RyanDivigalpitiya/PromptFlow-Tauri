@@ -108,6 +108,10 @@ describe("Phase 12's records (the soft keyboard check)", () => {
     expect(kbRecord({ ...payload, height: 120 }).soft).toBe(true);
     expect(kbRecord({ ...payload, height: 119 }).soft).toBe(false);
     expect(kbRecord({ ...payload, docked: false }).soft).toBe(false);
+    // Phase 15 (D15.6): the time since the window's bounds last changed, only when the payload carried it.
+    expect("sinceResize" in kbRecord(payload)).toBe(false);
+    expect(kbRecord({ ...payload, phase: "hide", sinceResize: 4.2 }).sinceResize).toBe(4.2);
+    expect(kbRecord({ ...payload, sinceResize: null }).sinceResize).toBeNull();
   });
 
   it("a `kb-end` record (gate 4's G4-1) is the hide-end event's four keys, and nothing of another shape", () => {

@@ -19861,6 +19861,97 @@ const duo = await (async () => {
       checks.push(["27 S6 (D15.4): a still tap on the grip writes nothing — a sidebar persisted 640 keeps 640 though the drawer at 382 draws 326 and the sidebar at 867 draws 447", s6.tap382?.drawn === 326 && s6.tap382.stored === 640 && s6.tap867?.drawn === 447 && s6.tap867.stored === 640]);
     }
 
+    // K1 — G4-1 across a display move (step 15.3, D15.6, the phone only). On the Duo simulator every
+    // turn of the open phone and every close armed G4-1 on a lone hide (measure-15.1.md §2). The
+    // emulated payloads are the measured ones: a turn's lone hide 4.2 ms after the window's bounds
+    // changed (`sinceResize`, native) — it must arm nothing; a close's with the window not moved yet
+    // (sinceResize 21999) — armed, and disarmed ("resized") by the page's width changing 150 ms later in
+    // the measured burst; the hide key's own hide with no move (sinceResize 60000) — still ends the edit
+    // at the grace (the row is not empty, so nothing is deleted). The control: an iPad page given the
+    // turn's hide ends the edit, as gate 4 left it.
+    {
+      // The app's own modules, for a page `duoPage` does not make (the iPad's): its non-touch init.
+      const APP_IMPORT = `window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`;
+      const KB = { phase: "show", overlap: 227, height: 227, duration: 0, curve: 7, docked: true, local: true, hardware: false, since: null, seq: 0 };
+      let seq = 0;
+      const send = (pg, o) => pg.evaluate((p) => window.__PF_QA_EVENT("input://keyboard", p), { ...KB, ...o, seq: ++seq });
+      const hideP = (o) => ({ phase: "hide", overlap: 0, height: 0, docked: false, ...o });
+      const watchEnds = (pg) =>
+        pg.evaluate(() => {
+          window.__PF_QA_ENDS = [];
+          window.addEventListener("pf:kb-hide-end", (e) => window.__PF_QA_ENDS.push(e.detail));
+        });
+      const state = (pg) =>
+        pg.evaluate(async () => {
+          const s = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+          const a = document.activeElement;
+          return { iw: innerWidth, focusId: s.focusId, editor: !!a?.classList?.contains("node-editor"), node: a?.closest?.(".node-row")?.dataset.nodeId ?? null, ends: window.__PF_QA_ENDS.map((e) => e.verdict) };
+        });
+      const k1 = {};
+      {
+        const pg = await duoPage(WIDE, { touch: false });
+        await pg.waitForTimeout(200);
+        await watchEnds(pg);
+        await ws(pg, 's.focusNode("d3", "main", { type: "end" })');
+        await pg.waitForTimeout(200);
+        const n0 = await callCount(pg);
+        await send(pg, { since: null });
+        await frames(pg);
+        // The turn wide → tall: UIKit's hides (the lone one 4.2 ms after the bounds change), the burst,
+        // the keyboard back 502 ms later.
+        await send(pg, hideP({ since: 14729, sinceResize: 4.2 }));
+        await send(pg, hideP({ since: 0.5, sinceResize: 4.7 }));
+        await replay(pg, "867>669");
+        await pg.waitForTimeout(300);
+        k1.turnBeforeShow = await state(pg);
+        await send(pg, { overlap: 311, height: 311, since: 502, sinceResize: 507 });
+        await pg.waitForTimeout(700);
+        k1.turn = await state(pg);
+        // …and back, tall → wide, the same way.
+        await send(pg, hideP({ since: 16534, sinceResize: 1.1 }));
+        await replay(pg, "669>867");
+        await send(pg, { since: 545, sinceResize: 546 });
+        await pg.waitForTimeout(700);
+        k1.turnBack = await state(pg);
+        // The close: the lone hide while the window is still 951 × 669, then the page's width 150 ms later.
+        await send(pg, hideP({ since: 21263.4, sinceResize: 21999.2 }));
+        await send(pg, hideP({ since: 3.2, sinceResize: 22002.4 }));
+        await pg.waitForTimeout(150);
+        await replay(pg, "867>382");
+        await pg.waitForTimeout(700);
+        k1.close = await state(pg);
+        // The hide key on the outer display, no move: the edit ends at the grace.
+        await send(pg, { overlap: 265, height: 265, since: 380, sinceResize: 900 });
+        await pg.waitForTimeout(200);
+        await send(pg, hideP({ since: 60_000, sinceResize: 61_000 }));
+        await send(pg, hideP({ since: 8.6, sinceResize: 61_008.6 }));
+        await pg.waitForTimeout(250);
+        k1.hideKeyDuring = await state(pg);
+        await pg.waitForTimeout(600);
+        k1.hideKey = await state(pg);
+        k1.deletes = (await callsSince(pg, n0)).filter((c) => c === "delete_node").length;
+        await pg.close();
+      }
+      {
+        const pg = await shellPage(DUO_SNAPSHOT, { width: 1032, height: 1376, idiom: "pad", init: APP_IMPORT });
+        await pg.waitForTimeout(200);
+        await watchEnds(pg);
+        await ws(pg, 's.focusNode("d3", "main", { type: "end" })');
+        await pg.waitForTimeout(200);
+        await send(pg, { overlap: 365, height: 365, since: null });
+        await frames(pg);
+        await send(pg, hideP({ since: 14729, sinceResize: 4.2 }));
+        await pg.waitForTimeout(900);
+        k1.pad = await state(pg);
+        await pg.close();
+      }
+      log.k1 = k1;
+      const editing = (x) => x?.focusId === "d3" && x.editor && x.node === "d3";
+      checks.push(["27 K1 (D15.6): a turn of the open Duo with an edit up — its lone hide 4.2 ms after the window's bounds changed (sinceResize) — arms nothing, there and back (no kb-end at all), the edit kept", editing(k1.turnBeforeShow) && editing(k1.turn) && editing(k1.turnBack) && k1.turn.iw === 669 && k1.turnBack.iw === 867 && k1.turnBack.ends.length === 0]);
+      checks.push(["27 K1 (D15.6): a close's lone hide (the window not moved yet) arms, and the page's width changing 150 ms later disarms it — kb-end 'resized', the edit kept at 382", editing(k1.close) && k1.close.iw === 382 && JSON.stringify(k1.close.ends) === '["resized"]']);
+      checks.push(["27 K1: …while the hide key with no display move still ends the edit at the grace on the phone (kb-end 'ended', nothing focused, no row deleted), and an iPad given the turn's hide ends it as gate 4 left it", editing(k1.hideKeyDuring) && k1.hideKey.focusId === null && !k1.hideKey.editor && JSON.stringify(k1.hideKey.ends) === '["resized","ended"]' && k1.deletes === 0 && k1.pad.focusId === null && !k1.pad.editor && JSON.stringify(k1.pad.ends) === '["ended"]']);
+    }
+
     ranToEnd = true;
   } catch (err) {
     log.aborted = String(err?.stack ?? err).slice(0, 600);
