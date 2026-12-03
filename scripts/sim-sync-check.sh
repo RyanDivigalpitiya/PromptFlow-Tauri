@@ -101,7 +101,9 @@ case "$U" in 4ACFB26F*|4CE17E70*|00008*) die "that is a physical device — the 
 if pgrep -x Simulator >/dev/null; then die "Simulator.app is running — quit it first (its pasteboard sync would put pairing codes on this Mac's pasteboard)"; fi
 PAGES_FILE="$REPO/docs/mobile/phase13/phone-pages.sim.json"
 if [ -n "$PHONE" ]; then
-  if pgrep -x "Device Hub" >/dev/null; then die "Device Hub is running — quit it first"; fi
+  # Xcode 27's Device Hub runs as DeviceHub.app/Contents/MacOS/DevicesTrampoline (and DeviceHub): no
+  # process is named "Device Hub", so its executables' path is what is matched (step 15.1).
+  if pgrep -f '/DeviceHub\.app/Contents/MacOS/' >/dev/null; then die "Device Hub is running — quit it first"; fi
   # The banner band: the Air's TopBar rows, from the committed page (design-p13 §8.3).
   jq -e '[.pages[] | select(.device == "iPhone Air")] | length == 1' "$PAGES_FILE" >/dev/null 2>&1 || die "no iPhone Air row in $PAGES_FILE (the phone check's --commit-pages writes it)"
   BAND_Y0=$(jq -r '[.pages[] | select(.device == "iPhone Air")][0] | .safe.top / .frame.h' "$PAGES_FILE")

@@ -166,7 +166,9 @@ else
   APP="${PF_SIM_APP:?set PF_SIM_APP to a debug simulator build of the commit under test}"
   read_gating "$GATING_FILE"
   if pgrep -x Simulator >/dev/null; then die "Simulator.app is running — quit it first (the check drives the simulator headlessly)"; fi
-  if pgrep -x "Device Hub" >/dev/null; then die "Device Hub is running — quit it first"; fi
+  # Xcode 27's Device Hub runs as DeviceHub.app/Contents/MacOS/DevicesTrampoline (and DeviceHub): no
+  # process is named "Device Hub", so its executables' path is what is matched (step 15.1).
+  if pgrep -f '/DeviceHub\.app/Contents/MacOS/' >/dev/null; then die "Device Hub is running — quit it first"; fi
   for t in sqlite3 swiftc plutil; do command -v "$t" >/dev/null || die "this needs $t"; done
   python3 -c 'from PIL import Image; Image.Quantize.MAXCOVERAGE' 2>/dev/null || die "the shots group needs Pillow 9.1 or later (python3 -m pip install --user pillow)"
   [ -d "$APP" ] || die "no app at $APP"
