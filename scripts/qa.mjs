@@ -19435,6 +19435,441 @@ const gate5 = await (async () => {
 })();
 const gate5Checks = gate5.checks;
 
+// ---- 27. The iPhone Duo (Phase 15) --------------------------------------------------------------
+qaSection("27. The iPhone Duo (Phase 15)");
+// design-p15 §3, step 15.2 — numbered 27 because Phase 14's branch, not merged yet, adds section 26.
+// D15.2: a phone page is laid out by its WIDTH on two lines, each live from its own media query —
+// the pane is the overlay drawer below 700 px and the iPad's in-grid sidebar from it; Settings and the
+// template editor fill the page below 600 px and are the iPad's popover and centred sheet from it.
+// D15.3: what follows the hardware stays on the idiom (the template sheet's hidden shortcut hint, the
+// member's focus-free reveal, Undo at every width, New line's slot, the hide key, the rows' tight
+// slots). D15.4: the pane's state across the pane line, and the cancels at a switch. D15.5: the page's
+// width is `--pf-vw`.
+//   The pages (DUO_PAGES): the three the Duo check MEASURED on an iPhone Duo simulator (design-p15 §1,
+// step 15.1: closed 382 × 644, open turned tall 669 × 835, open held like a book 867 × 635), and the
+// inner display's Split View half, DERIVED (understand-layout §5), not measured — `measured: false`.
+// At each: the stamps and the live answers, the pane, Settings, the template sheet, the hardware rules,
+// and everything a finger may open inside [0, innerWidth].
+//   The live sweep 382 → 867 → 669 → 867 → 382 replays the resize BURSTS the Duo gives on the way
+// (spike-a2, measured: closed → open wide 382×596 ×2, 867×669 ×2, 867×635; open → closed 382×678 ×2,
+// 382×644; closed → open tall 585×869 ×2, 669×835 — the open display's turns gave three resizes whose
+// sizes were not recorded, so the tall arrival's and the wide arrival's measured sizes stand in for
+// them), with an edit in progress, a sheet with a draft, the drawer, a menu, a long-press and a grip
+// drag — one leg each.
+const duo = await (async () => {
+  const checks = [];
+  const log = {};
+  let ranToEnd = false;
+  try {
+    const { TOUCH_INIT, fingerHold } = touch.helpers;
+    const r1 = (n) => Math.round(n * 10) / 10;
+    const DUO_PAGES = [
+      { name: "closed — the outer display", w: 382, h: 644, measured: true, drawer: true, full: true },
+      { name: "open, turned tall", w: 669, h: 835, measured: true, drawer: true, full: false },
+      { name: "open, held like a book", w: 867, h: 635, measured: true, drawer: false, full: false },
+      // derived, not measured: half of the open inner display in Split View
+      { name: "open, Split View half", w: 385, h: 635, measured: false, drawer: true, full: true },
+    ];
+    const [OUTER, TALL, WIDE] = DUO_PAGES;
+    log.pages = DUO_PAGES;
+    const DUO_NODES = placePinned([
+      node("d1", null, 0, "Ship the Duo layout", "checkbox", { isHighlighted: true }),
+      node("d1a", "d1", 0, "Measure the outer page", "bulletPoint"),
+      node("d2", null, 1024, "Fold the sheets", "checkbox", { isHighlighted: true }),
+      node("d3", null, 2048, "A row to edit", "bulletPoint"),
+      node("d4", null, 3072, "A prompt to hold", "promptDraft"),
+      ...Array.from({ length: 30 }, (_, i) => node(`d${i + 5}`, null, 4096 + i * 1024, `Row ${i + 5}`, "bulletPoint")),
+    ]);
+    const DUO_SNAPSHOT = { rev: 1, nodes: DUO_NODES, canUndo: false, canRedo: false };
+    /** A Duo page: the phone idiom, by default a touchscreen with section 21's touch init; `persist`
+     * writes `pf.win.main` before the app loads; `spike` turns the harness on (the stub answers the
+     * store's `spike` setting "1"). */
+    const duoPage = (size, { touch: hasTouch = true, persist = null, spike = false } = {}) => {
+      const parts = [];
+      if (hasTouch) parts.push(`(${TOUCH_INIT.toString()})();`);
+      else parts.push(`window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`);
+      if (persist) parts.push(`localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 14, drill: null, focusPaneExpanded: persist.open, focusSidebarWidth: persist.width, focusTopHeight: "auto" }))});`);
+      if (spike) parts.push(`window.__PF_QA_ANSWER = (cmd, args) => (cmd === "get_setting" ? (args?.key === "spike" ? "1" : null) : undefined);`);
+      return shellPage(DUO_SNAPSHOT, { width: size.w, height: size.h, idiom: "phone", hasTouch, isMobile: hasTouch, init: parts.join("\n") });
+    };
+    const frames = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    /** The window state through the app's own store. */
+    const ws = (pg, body) => pg.evaluate(async (b) => new Function("ws", "s", b)((await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState, (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState()), body);
+    /** The page as laid out: the stamps, the live answers, the pane, the sheets, the hardware rules. */
+    const look = (pg) =>
+      pg.evaluate(async () => {
+        const q = (n) => Math.round(n * 10) / 10;
+        const rect = (el) => {
+          if (!el) return null;
+          const b = el.getBoundingClientRect();
+          return { x: q(b.left), y: q(b.top), w: q(b.width), h: q(b.height), r: q(b.right), b: q(b.bottom) };
+        };
+        const P = await window.__PF_APP_IMPORT("/src/lib/platform.ts");
+        const K = await window.__PF_APP_IMPORT("/src/lib/keyboardModel.ts");
+        const s = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+        const d = document.documentElement.dataset;
+        const shell = document.querySelector(".focus-pane-shell");
+        const scrim = document.querySelector(".focus-scrim");
+        const settings = document.querySelector(".settings-panel");
+        const sheet = document.querySelector(".tpl-sheet");
+        const hint = document.querySelector(".tpl-hint");
+        const a = document.activeElement;
+        let stored = null;
+        try {
+          stored = JSON.parse(localStorage.getItem("pf.win.main") ?? "null")?.focusPaneExpanded ?? null;
+        } catch {}
+        return {
+          iw: innerWidth,
+          ih: innerHeight,
+          width: d.width ?? null,
+          sheetWidth: d.sheetWidth ?? null,
+          overlay: P.phonePaneOverlay(),
+          full: P.phoneFullSheets(),
+          paneDrawer: P.caps.paneDrawer,
+          fullScreenSheets: P.caps.fullScreenSheets,
+          pfVw: document.documentElement.style.getPropertyValue("--pf-vw"),
+          sidebar: document.querySelector(".app-body").classList.contains("sidebar"),
+          open: !!shell?.classList.contains("open"),
+          shell: rect(shell),
+          shellPos: shell ? getComputedStyle(shell).position : null,
+          outline: rect(document.querySelector(".outline-scroll")),
+          scrim: scrim ? { open: scrim.classList.contains("open"), opacity: Number(getComputedStyle(scrim).opacity) } : null,
+          expanded: s.focusPaneExpanded,
+          pref: s.paneRegularOpen,
+          stored,
+          sidebarWidth: s.focusSidebarWidth,
+          focusId: s.focusId,
+          active: { node: a?.closest?.(".node-row")?.dataset.nodeId ?? null, editor: !!a?.classList?.contains("node-editor"), cls: a?.className ?? null, text: a?.classList?.contains("node-editor") ? a.textContent : null },
+          settings: rect(settings),
+          settingsBg: settings ? getComputedStyle(settings).backgroundColor : null,
+          tpl: rect(sheet),
+          hint: hint ? getComputedStyle(hint).display : null,
+          undo: !!document.querySelector('.topbar .bar-btn[aria-label="Undo"]') && !!document.querySelector('.topbar .bar-btn[aria-label="Redo"]'),
+          spread: document.querySelectorAll(".spread, .cluster-rest").length,
+          newline: K.barGroupsFor("outline", P.caps.newlineBesideIndent)[0],
+          hideKey: P.caps.hideKeyEndsEdit,
+          menu: !!document.querySelector("[data-row-actions-menu]") && document.querySelector("[data-row-actions-menu]").getAttribute("aria-hidden") !== "true",
+          noAnim: !!shell?.classList.contains("no-anim"),
+        };
+      });
+    const within = (rc, iw) => !!rc && rc.x >= -0.5 && rc.r <= iw + 0.5;
+
+    // ---- D1: each page's stamps, its answers and its layout ------------------------------------------
+    const d1 = [];
+    for (const size of DUO_PAGES) {
+      const pg = await duoPage(size, { touch: false });
+      await pg.waitForTimeout(200);
+      const rest = await look(pg);
+      await ws(pg, "s.toggleFocusPane()");
+      await pg.waitForTimeout(450);
+      const pane = await look(pg);
+      await pg.screenshot({ path: `${OUT}/duo-${size.w}x${size.h}-pane.png` });
+      await ws(pg, "s.toggleFocusPane()");
+      await pg.waitForTimeout(450);
+      await pg.locator('.topbar-right .bar-btn[title="Settings"]').click();
+      await pg.waitForSelector(".settings-panel");
+      await pg.waitForTimeout(150);
+      const settings = await look(pg);
+      await pg.screenshot({ path: `${OUT}/duo-${size.w}x${size.h}-settings.png` });
+      await pg.locator(".settings-head .bar-btn").click();
+      await pg.waitForTimeout(150);
+      await pg.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+      await pg.waitForSelector(".tpl-sheet");
+      await pg.waitForTimeout(150);
+      const sheet = await look(pg);
+      await pg.screenshot({ path: `${OUT}/duo-${size.w}x${size.h}-sheet.png` });
+      d1.push({ ...size, rest, pane, settings, sheet });
+      await pg.close();
+    }
+    log.d1 = d1.map((x) => ({ size: `${x.w}x${x.h}`, rest: { width: x.rest.width, sheetWidth: x.rest.sheetWidth, overlay: x.rest.overlay, full: x.rest.full, pfVw: x.rest.pfVw }, pane: { shell: x.pane.shell, pos: x.pane.shellPos, outline: x.pane.outline, scrim: x.pane.scrim }, settings: x.settings.settings, sheet: x.sheet.tpl }));
+    const pageName = (x) => `${x.w}×${x.h}${x.measured ? "" : " (derived)"}`;
+    checks.push([`27 D1: at the Duo's pages (${DUO_PAGES.map(pageName).join(", ")}) the stamps and the live answers follow the two lines — data-width / phonePaneOverlay by 700, data-sheet-width / phoneFullSheets by 600 — the caps unchanged ("this device MAY"), --pf-vw the page's width`, d1.length === 4 && d1.every((x) => x.rest.width === (x.drawer ? "compact" : "regular") && x.rest.overlay === x.drawer && x.rest.sheetWidth === (x.full ? "compact" : "regular") && x.rest.full === x.full && x.rest.paneDrawer === true && x.rest.fullScreenSheets === true && x.rest.pfVw === `${x.w}px`)]);
+    checks.push(["27 D2: below 700 the pane opens as the DRAWER — out of the grid at (0, 44), min(280, page − 56) wide, the outline keeping the page's whole width, the scrim open; at 867 the iPad's in-grid SIDEBAR — 280 wide, the outline beside it at 280, no scrim", d1.every((x) => (x.drawer ? x.pane.open && x.pane.shellPos === "absolute" && x.pane.shell.x === 0 && x.pane.shell.y === 44 && x.pane.shell.w === Math.min(280, x.w - 56) && x.pane.outline.x === 0 && x.pane.outline.w === x.w && x.pane.scrim?.open === true : x.pane.open && x.pane.shellPos !== "absolute" && x.pane.shell.x === 0 && x.pane.shell.w === 280 && x.pane.outline.x === 280 && x.pane.outline.w === x.w - 280 && x.pane.scrim === null))]);
+    checks.push(["27 D3: below 600 Settings and the template sheet FILL the page (#151515, (0, 0, page)); from 600 — 669 and 867 — Settings is the iPad's popover (340 wide, 16 from the right, 60 from the top) and the template sheet the centred one (inside the page, clear of both edges)", d1.every((x) => (x.full ? x.settings.settings.x === 0 && x.settings.settings.y === 0 && x.settings.settings.w === x.w && x.settings.settingsBg === "rgb(21, 21, 21)" && x.sheet.tpl.x === 0 && x.sheet.tpl.w === x.w : x.settings.settings.w === 340 && x.settings.settings.r === x.w - 16 && x.settings.settings.y === 60 && x.settings.settingsBg !== "rgb(21, 21, 21)" && x.sheet.tpl.x >= 16 && x.sheet.tpl.r <= x.w - 16))]);
+    checks.push(["27 D4 (D15.3): what follows the hardware stays on the idiom at every Duo page — the template sheet's shortcut hint hidden, Undo and Redo in the TopBar, New line third in the keyboard bar's first group, the hide key's end armed, the rows' tight 14 px slots (no .spread)", d1.every((x) => x.sheet.hint === "none" && x.rest.undo && JSON.stringify(x.rest.newline) === '["outdent","indent","newline"]' && x.rest.hideKey === true && x.rest.spread === 0)]);
+
+    // ---- D5: the member's focus-free reveal stays on the idiom (D15.3, D13.25 (d)) -----------------
+    const d5 = {};
+    for (const size of [OUTER, WIDE]) {
+      const pg = await duoPage(size, { touch: false });
+      await pg.waitForTimeout(200);
+      await ws(pg, "s.toggleFocusPane()");
+      await pg.waitForTimeout(450);
+      await pg.locator('.focus-row[data-id="d1"] .focus-content').click();
+      await pg.waitForTimeout(450);
+      d5[size.w] = await look(pg);
+      await pg.close();
+    }
+    log.d5 = Object.fromEntries(Object.entries(d5).map(([k, v]) => [k, { expanded: v.expanded, focusId: v.focusId, active: v.active }]));
+    checks.push(["27 D5 (D15.3): a member's tap reveals WITHOUT focusing at both widths (no caret, so no soft keyboard) — and closes the drawer at 382, while the in-grid sidebar at 867 stays open", d5[382].focusId === null && !d5[382].active.editor && d5[382].expanded === false && d5[867].focusId === null && !d5[867].active.editor && d5[867].expanded === true]);
+
+    // ---- D6: inside [0, innerWidth] on the outer page (D15.5) ---------------------------------------
+    {
+      const pg = await duoPage(OUTER, { touch: false, persist: { open: false, width: 640 }, spike: true });
+      await pg.waitForSelector(".spk-panel", { timeout: 10000 }).catch(() => {});
+      await pg.waitForTimeout(200);
+      const NOTICE = "A pairing code goes in Settings ▸ Sync's pairing field — it was not pasted here, so nothing was written to this row.";
+      await pg.evaluate(async (t) => (await window.__PF_APP_IMPORT("/src/state/notice.ts")).useNotice.getState().show(t), NOTICE);
+      await ws(pg, "s.toggleFocusPane()");
+      await pg.waitForTimeout(450);
+      const r = await pg.evaluate(() => {
+        const rc = (sel) => {
+          const el = document.querySelector(sel);
+          if (!el) return null;
+          const b = el.getBoundingClientRect();
+          return { x: Math.round(b.left * 10) / 10, r: Math.round(b.right * 10) / 10, w: Math.round(b.width * 10) / 10 };
+        };
+        return { iw: innerWidth, drawer: rc(".focus-pane-shell"), notice: rc(".app-notice"), spike: rc(".spk-panel") };
+      });
+      log.d6 = r;
+      checks.push(["27 D6 (D15.5): on the outer page (382) a drawer persisted 640 wide is capped at --pf-vw − 56 (326), and the drawer, a long notice and the open spike panel all lie within [0, 382]", r.drawer?.w === 326 && within(r.drawer, r.iw) && !!r.notice && within(r.notice, r.iw) && !!r.spike && within(r.spike, r.iw)]);
+      await pg.close();
+    }
+
+    // ---- the live sweep -------------------------------------------------------------------------------
+    const BURSTS = {
+      "382>867": [[382, 596], [382, 596], [867, 669], [867, 669], [867, 635]],
+      "867>669": [[585, 869], [585, 869], [669, 835]],
+      "669>867": [[867, 669], [867, 669], [867, 635]],
+      "867>382": [[382, 678], [382, 678], [382, 644]],
+    };
+    const LEGS = ["382>867", "867>669", "669>867", "867>382"];
+    const stopOf = (leg) => Number(leg.split(">")[1]);
+    /** One leg: each size of the burst a frame apart, then the settle (the settled store's 150 ms and two frames). */
+    const replay = async (pg, leg) => {
+      for (const [w, h] of BURSTS[leg]) {
+        await pg.setViewportSize({ width: w, height: h });
+        await pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => r())));
+      }
+      await pg.waitForTimeout(250);
+      await frames(pg);
+    };
+    const callsSince = (pg, n) => pg.evaluate((k) => window.__PF_QA_CALLS.slice(k).map((c) => c.cmd), n);
+    const callCount = (pg) => pg.evaluate(() => window.__PF_QA_CALLS.length);
+    const watchNoAnim = (pg) =>
+      pg.evaluate(() => {
+        window.__PF_QA_DUO_NOANIM = [];
+        const shell = document.querySelector(".focus-pane-shell");
+        new MutationObserver(() => window.__PF_QA_DUO_NOANIM.push(shell.classList.contains("no-anim"))).observe(shell, { attributes: true, attributeFilter: ["class"] });
+      });
+
+    // S1 — an edit in progress: the caret in a row, typed into, across the whole sweep. The pane opened
+    // by the user at 867 (the regular-width preference) closes at 669 (D13.27: a field focused), comes
+    // back at 867 (the preference) and closes at 382 — and the edit is never ended.
+    {
+      const pg = await duoPage(OUTER, { touch: false });
+      await pg.waitForTimeout(200);
+      await ws(pg, 's.focusNode("d3", "main", { type: "end" })');
+      await pg.waitForTimeout(200);
+      await pg.keyboard.type("!");
+      await pg.waitForTimeout(150);
+      const n0 = await callCount(pg);
+      const at = [{ stop: 382, ...(await look(pg)) }];
+      for (const leg of LEGS) {
+        await replay(pg, leg);
+        if (leg === "382>867") {
+          await ws(pg, "s.toggleFocusPane()");
+          await pg.waitForTimeout(450);
+        }
+        at.push({ stop: stopOf(leg), ...(await look(pg)) });
+      }
+      await pg.waitForTimeout(400);
+      const end = await look(pg);
+      const sent = await callsSince(pg, n0);
+      log.s1 = { at: at.map((x) => ({ stop: x.stop, iw: x.iw, focusId: x.focusId, active: x.active, expanded: x.expanded, pref: x.pref, overlay: x.overlay })), stored: end.stored, sent: sent.filter((c) => !/^(get_|log_msg|plugin:|sync_|snapshot|window_chrome)/.test(c)) };
+      const kept = at.every((x) => x.focusId === "d3" && x.active.node === "d3" && x.active.editor && x.active.text === "A row to edit!");
+      checks.push(["27 S1: an edit in progress survives the sweep 382 → 867 → 669 → 867 → 382 (the measured bursts): the caret's row still the live editor at every stop, its typed text kept, nothing deleted", kept && !sent.includes("delete_node")]);
+      const pane = at.map((x) => x.expanded);
+      checks.push(["27 S1 (D15.4): the pane the user opened at 867 — the regular-width preference — closes at 669 (a field focused: the drawer never shares the screen with the keyboard), shows again at 867 and closes at 382; the preference stays open and is what is persisted", JSON.stringify(pane) === "[false,true,false,true,false]" && at[0].pref === false && at.slice(1).every((x) => x.pref === true) && end.stored === true]);
+      await pg.close();
+    }
+
+    // S2 — the drawer, open with nothing edited: the open sidebar at 867, the open drawer at 669, the
+    // sidebar again, the drawer at 382 — each switch pinned `.no-anim` for its frame — and the drawer
+    // never writes the regular-width preference.
+    {
+      const pg = await duoPage(OUTER, { touch: false });
+      await pg.waitForTimeout(200);
+      await ws(pg, "s.toggleFocusPane()");
+      await pg.waitForTimeout(450);
+      await watchNoAnim(pg);
+      const at = [{ stop: 382, ...(await look(pg)) }];
+      for (const leg of LEGS) {
+        await replay(pg, leg);
+        at.push({ stop: stopOf(leg), ...(await look(pg)) });
+      }
+      await pg.waitForTimeout(400);
+      const end = await look(pg);
+      const noAnim = await pg.evaluate(() => window.__PF_QA_DUO_NOANIM.slice());
+      log.s2 = { at: at.map((x) => ({ stop: x.stop, expanded: x.expanded, pos: x.shellPos, shell: x.shell, outline: x.outline, scrim: x.scrim, pref: x.pref })), noAnim, stored: end.stored };
+      const drawerAt = (x) => x.expanded && x.open && x.shellPos === "absolute" && x.shell.w === Math.min(280, x.iw - 56) && x.outline.x === 0 && x.scrim?.open === true;
+      const sidebarAt = (x) => x.expanded && x.open && x.shellPos !== "absolute" && x.shell.w === 280 && x.outline.x === 280 && x.scrim === null;
+      checks.push(["27 S2 (D15.4): the open drawer becomes the open in-grid sidebar at 867, the open drawer at 669, the sidebar at 867, the drawer at 382 — the regular-width preference never written (false, and persisted false)", drawerAt(at[0]) && sidebarAt(at[1]) && drawerAt(at[2]) && sidebarAt(at[3]) && drawerAt(at[4]) && at.every((x) => x.pref === false) && end.stored === false]);
+      checks.push(["27 S2 (D15.4): …and every switch pins .no-anim on the shell for its frame (at least four pins, all taken off again)", noAnim.filter((x) => x === true).length >= 4 && end.noAnim === false]);
+      await pg.close();
+    }
+
+    // S3 — a sheet with a draft: the template sheet opened at 382 with a name and a body typed, across
+    // the sweep: the same sheet element and body editor at every stop, the draft kept, full-screen at
+    // 382 and the centred sheet at 669 and 867; Settings the same way.
+    {
+      const pg = await duoPage(OUTER, { touch: false });
+      await pg.waitForTimeout(200);
+      await pg.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+      await pg.waitForSelector(".tpl-sheet");
+      await pg.waitForTimeout(150);
+      await pg.locator(".tpl-name").fill("Duo draft");
+      await pg.evaluate(() => {
+        window.__PF_QA_DUO_SHEET = document.querySelector(".tpl-sheet");
+        window.__PF_QA_DUO_NAME = document.querySelector(".tpl-name");
+      });
+      const sheetAt = (stop) =>
+        pg.evaluate((stop) => {
+          const s = document.querySelector(".tpl-sheet");
+          const b = s?.getBoundingClientRect();
+          return { stop, same: !!s && s === window.__PF_QA_DUO_SHEET && document.querySelector(".tpl-name") === window.__PF_QA_DUO_NAME, name: document.querySelector(".tpl-name")?.value ?? null, x: b ? Math.round(b.left) : null, w: b ? Math.round(b.width) : null, iw: innerWidth };
+        }, stop);
+      const at = [await sheetAt(382)];
+      for (const leg of LEGS) {
+        await replay(pg, leg);
+        at.push(await sheetAt(stopOf(leg)));
+      }
+      // Closed through its store (the ✕ would ask to discard the draft).
+      await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/templateEditor.ts")).useTemplateEditor.getState().close());
+      await pg.waitForTimeout(200);
+      await pg.locator('.topbar-right .bar-btn[title="Settings"]').click();
+      await pg.waitForSelector(".settings-panel");
+      await pg.evaluate(() => (window.__PF_QA_DUO_SETTINGS = document.querySelector(".settings-panel")));
+      const setAt = (stop) =>
+        pg.evaluate((stop) => {
+          const s = document.querySelector(".settings-panel");
+          const b = s?.getBoundingClientRect();
+          return { stop, same: !!s && s === window.__PF_QA_DUO_SETTINGS, x: b ? Math.round(b.left) : null, w: b ? Math.round(b.width) : null, iw: innerWidth };
+        }, stop);
+      const sat = [await setAt(382)];
+      for (const leg of LEGS) {
+        await replay(pg, leg);
+        sat.push(await setAt(stopOf(leg)));
+      }
+      log.s3 = { sheet: at, settings: sat };
+      const fullAt = (x) => x.x === 0 && x.w === x.iw;
+      checks.push(["27 S3: the template sheet open with a draft keeps its element, its name field and the draft at every stop of the sweep — full-screen at 382, the centred sheet at 867 and 669 (restyled in place)", at.length === 5 && at.every((x) => x.same && x.name === "Duo draft") && fullAt(at[0]) && fullAt(at[4]) && [at[1], at[2], at[3]].every((x) => !fullAt(x) && x.x >= 16 && x.x + x.w <= x.iw - 16)]);
+      checks.push(["27 S3: …and Settings keeps its panel across the sweep — full-screen at 382, the 340-wide popover at 867 and 669", sat.length === 5 && sat.every((x) => x.same) && fullAt(sat[0]) && fullAt(sat[4]) && [sat[1], sat[2], sat[3]].every((x) => x.w === 340 && x.x === x.iw - 16 - 340)]);
+      await pg.close();
+    }
+
+    // S4 — a menu open (a row's ⋯, by a mouse: a finger's ⋯ on an unfocused row is inert): the first
+    // resize of the opening burst closes it, and nothing it offers runs.
+    {
+      const pg = await duoPage(OUTER, { touch: false });
+      await pg.waitForTimeout(200);
+      await pg.locator('.node-row[data-node-id="d3"] .row-action[aria-label="Node menu"]').first().click();
+      await pg.waitForTimeout(250);
+      const before = await look(pg);
+      const n0 = await callCount(pg);
+      await pg.setViewportSize({ width: 382, height: 596 });
+      await frames(pg);
+      const afterFirst = await look(pg);
+      await replay(pg, "382>867");
+      const after = await look(pg);
+      const sent = (await callsSince(pg, n0)).filter((c) => !/^(get_|log_msg|plugin:|sync_|snapshot|row_menu|window_chrome)/.test(c));
+      log.s4 = { before: before.menu, afterFirst: afterFirst.menu, after: after.menu, sent };
+      checks.push(["27 S4: a row menu open at 382 closes at the burst's first resize (382 × 596) and stays closed at 867; nothing it offers ran", before.menu && !afterFirst.menu && !after.menu && sent.length === 0]);
+      await pg.close();
+    }
+
+    // S5 — a long-press in progress (the row menu's 500 ms hold, a finger): the phone opens 200 ms into
+    // it — its timer is cancelled at the resize, so no row menu opens after the layout switched. The
+    // control, the same hold with no resize, opens the menu.
+    {
+      const hold = async (withResize) => {
+        const pg = await duoPage(OUTER);
+        await pg.waitForTimeout(200);
+        await pg.evaluate(async () => {
+          window.__PF_QA_TT = [];
+          (await window.__PF_APP_IMPORT("/src/lib/touchPress.ts")).onTouchTrace((r) => window.__PF_QA_TT.push(r));
+        });
+        const box = await pg.locator('.node-row[data-node-id="d5"] .node-text-wrap').first().boundingBox();
+        const steps = [
+          ...(withResize ? [{ t: 200, do: "node", fn: () => replay(pg, "382>867") }] : []),
+          { t: 900, do: "probe", probe: { menu: '!!document.querySelector("[data-row-actions-menu]") && document.querySelector("[data-row-actions-menu]").getAttribute("aria-hidden") !== "true"' } },
+          { t: 950, do: "up" },
+        ];
+        const r = await fingerHold(pg, box.x + 30, box.y + box.height / 2, steps);
+        await pg.waitForTimeout(300);
+        const after = await look(pg);
+        await pg.close();
+        return { probe: r.probes[900], trace: r.trace.map((t) => `${t.claim}${t.reason ? ":" + t.reason : ""}`), after: after.menu };
+      };
+      const control = await hold(false);
+      const switched = await hold(true);
+      log.s5 = { control, switched };
+      checks.push(["27 S5 (D15.4): a long-press on a row at 382 opens its menu (the control) — and with the phone opened 200 ms into the hold, the arena's press is cancelled at the resize (reason \"resize\") and no menu opens, at 900 ms or after the lift", control.probe?.menu === true && switched.probe?.menu === false && !switched.after && switched.trace.includes("cancel:resize") && !switched.trace.some((t) => t.startsWith("menu"))]);
+    }
+
+    // S6 — a grip drag in progress and the grip's slop (D15.4): a finger widening the drawer at 382 when
+    // the phone opens writes no width; a still tap on the grip writes none either (a sidebar persisted
+    // 640 keeps 640 though the 382 page draws 326 and the 867 page 447); a moved drag still commits.
+    {
+      const gripAt = (pg) =>
+        pg.evaluate(() => {
+          const g = document.querySelector(".focus-resize-handle").getBoundingClientRect();
+          return { x: g.left + g.width / 2, y: g.top + g.height / 2 };
+        });
+      const lineMoves = (x, y, dx, from, to, n = 8) => Array.from({ length: n }, (_, i) => ({ t: from + ((i + 1) * (to - from)) / n, do: "move", x: x + ((i + 1) * dx) / n, y }));
+      const s6 = {};
+      // Mid-drag switch: width 280, +40 over 200 ms, then the opening burst, then the lift.
+      {
+        const pg = await duoPage(OUTER, { persist: { open: false, width: 280 } });
+        await pg.waitForTimeout(200);
+        await ws(pg, "s.toggleFocusPane()");
+        await pg.waitForTimeout(450);
+        const g = await gripAt(pg);
+        await fingerHold(pg, g.x, g.y, [...lineMoves(g.x, g.y, 40, 0, 200), { t: 250, do: "node", fn: () => replay(pg, "382>867") }, { t: 800, do: "up" }]);
+        await pg.waitForTimeout(300);
+        s6.midDrag = await ws(pg, "return s.focusSidebarWidth");
+        s6.midDragResizing = await pg.evaluate(() => document.querySelector(".focus-pane-shell").classList.contains("resizing"));
+        await pg.close();
+      }
+      // The control: the same drag with no switch commits +40.
+      {
+        const pg = await duoPage(OUTER, { persist: { open: false, width: 280 } });
+        await pg.waitForTimeout(200);
+        await ws(pg, "s.toggleFocusPane()");
+        await pg.waitForTimeout(450);
+        const g = await gripAt(pg);
+        await fingerHold(pg, g.x, g.y, [...lineMoves(g.x, g.y, 40, 0, 200), { t: 300, do: "up" }]);
+        await pg.waitForTimeout(300);
+        s6.control = await ws(pg, "return s.focusSidebarWidth");
+        await pg.close();
+      }
+      // Still taps at 382 (the drawer) and 867 (the sidebar), 640 persisted.
+      for (const size of [OUTER, WIDE]) {
+        const pg = await duoPage(size, { persist: { open: false, width: 640 } });
+        await pg.waitForTimeout(200);
+        await ws(pg, "s.toggleFocusPane()");
+        await pg.waitForTimeout(450);
+        const drawn = await pg.evaluate(() => Math.round(document.querySelector(".focus-pane-shell").getBoundingClientRect().width));
+        const g = await gripAt(pg);
+        await fingerHold(pg, g.x, g.y, [{ t: 80, do: "move", x: g.x + 2, y: g.y }, { t: 120, do: "up" }]);
+        await pg.waitForTimeout(300);
+        s6[`tap${size.w}`] = { drawn, stored: await ws(pg, "return s.focusSidebarWidth") };
+        await pg.close();
+      }
+      log.s6 = s6;
+      checks.push(["27 S6 (D15.4): a finger widening the drawer at 382 when the phone opens mid-drag writes no width (280 kept, .resizing gone); the same drag with no switch commits 320", s6.midDrag === 280 && s6.midDragResizing === false && s6.control === 320]);
+      checks.push(["27 S6 (D15.4): a still tap on the grip writes nothing — a sidebar persisted 640 keeps 640 though the drawer at 382 draws 326 and the sidebar at 867 draws 447", s6.tap382?.drawn === 326 && s6.tap382.stored === 640 && s6.tap867?.drawn === 447 && s6.tap867.stored === 640]);
+    }
+
+    ranToEnd = true;
+  } catch (err) {
+    log.aborted = String(err?.stack ?? err).slice(0, 600);
+  }
+  checks.push([`27: every step of the section ran to its end${log.aborted ? ` (aborted: ${log.aborted})` : ""}`, ranToEnd]);
+  return { checks, log };
+})();
+const duoChecks = duo.checks;
+
 // ---- Report ------------------------------------------------------------------
 qaSection('Report');
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
@@ -19679,6 +20114,7 @@ const checks = [
   ...gate4Checks,
   ...iphoneChecks,
   ...gate5Checks,
+  ...duoChecks,
   ["no page errors" + (errors.length ? `: ${JSON.stringify(errors.slice(0, 3))}` : ""), errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -19744,6 +20180,7 @@ console.log("touch   :", JSON.stringify(touch.log));
 console.log("kbd     :", JSON.stringify(kbd.log));
 console.log("gate 4  :", JSON.stringify(gate4.log));
 console.log("gate 5  :", JSON.stringify(gate5.log));
+console.log("duo     :", JSON.stringify(duo.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;
