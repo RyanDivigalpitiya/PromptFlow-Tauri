@@ -18,7 +18,7 @@ const ROOT = join(__dirname, "..", "..");
 const SCRIPT = join(ROOT, "scripts", "sim-duo-check.sh");
 const GATING_FILE = join(ROOT, "docs", "mobile", "phase15-gating.json");
 /** The groups, in run order — the script's ALL_GROUPS (design-p15 §3; 15.2–15.5 add theirs). */
-const ALL = ["sdk", "launch", "safe-outer", "open-wide", "turned-tall", "close-layout"];
+const ALL = ["sdk", "launch", "safe-outer", "open-wide", "turned-tall", "close-layout", "keep-state", "keyboard-inner"];
 /** Each group's file name (the numbers are names, not the order). */
 const KEY: Record<string, string> = {
   sdk: "00-sdk",
@@ -27,6 +27,8 @@ const KEY: Record<string, string> = {
   "open-wide": "03-open-wide",
   "turned-tall": "04-turned-tall",
   "close-layout": "05-close-layout",
+  "keep-state": "06-keep-state",
+  "keyboard-inner": "07-keyboard-inner",
 };
 
 const dirs: string[] = [];
@@ -84,6 +86,11 @@ describe("docs/mobile/phase15-gating.json", () => {
   it("gates step 15.2's groups from 15.2 on — open-wide (the in-grid sidebar, the iPad's sheets), turned-tall (the drawer, centred sheets) and close-layout (back to the drawer, full-screen sheets, everything inside [0, innerWidth] on the outer display)", () => {
     const g = JSON.parse(readFileSync(GATING_FILE, "utf8")) as { gating: string[] };
     for (const name of ["open-wide", "turned-tall", "close-layout"]) expect(g.gating, name).toContain(name);
+  });
+
+  it("gates step 15.3's groups from 15.3 on — keep-state (an edit on a new empty row, the outline's place, the drawer and a sheet across a close and an open) and keyboard-inner (the inner display's keyboard wide and tall, and the turn between them)", () => {
+    const g = JSON.parse(readFileSync(GATING_FILE, "utf8")) as { gating: string[] };
+    for (const name of ["keep-state", "keyboard-inner"]) expect(g.gating, name).toContain(name);
   });
 });
 
@@ -159,7 +166,7 @@ describe("step 15.2's groups in the script (design-p15 §3)", () => {
   };
 
   it("each runs on the device, in order, after safe-outer", () => {
-    expect(script).toMatch(/^  run_device launch safe-outer open-wide turned-tall close-layout$/m);
+    expect(script).toMatch(/^  run_device launch safe-outer open-wide turned-tall close-layout keep-state keyboard-inner$/m);
     for (const g of ["open-wide", "turned-tall", "close-layout"]) expect(fn(g).length, g).toBeGreaterThan(200);
   });
 
@@ -246,5 +253,94 @@ describe("the Device Hub rail (step 15.1)", () => {
     const withRail = scripts.filter((f) => /Device Hub is running/.test(readFileSync(join(ROOT, "scripts", f), "utf8")));
     expect(withRail.sort()).toEqual(["sim-duo-check.sh", "sim-phone-check.sh", "sim-sync-check.sh"]);
     for (const f of withRail) expect(readFileSync(join(ROOT, "scripts", f), "utf8"), f).toContain(`pgrep -f '/DeviceHub\\.app/Contents/MacOS/'`);
+  });
+});
+
+describe("step 15.3's groups in the script (design-p15 D15.6, §2b)", () => {
+  const script = readFileSync(SCRIPT, "utf8");
+  const fn = (name: string) => {
+    const m = new RegExp(`^g_${name.replace(/-/g, "_")}\\(\\) \\{\\n([\\s\\S]*?)^\\}$`, "m").exec(script);
+    return m?.[1] ?? "";
+  };
+  const keep = fn("keep-state");
+  const inner = fn("keyboard-inner");
+
+  it("each sets its pose, isolates, calibrates on the inner display and forces the hardware reading to \"none\" (G4-1 able to arm, as on the real Duo) — given back by an EXIT trap set FIRST", () => {
+    for (const [g, body] of [["keep-state", keep], ["keyboard-inner", inner]] as const) {
+      expect(body.length, g).toBeGreaterThan(400);
+      expect(body.trimStart().startsWith("local "), g).toBe(true);
+      const trap = body.indexOf("trap 'gc_override real >/dev/null 2>&1 || true' EXIT");
+      const pose = body.indexOf("pose open,portrait\n");
+      const iso = body.indexOf("isolate");
+      const cal = body.indexOf("calibrate_on inner");
+      const none = body.indexOf("gc_override none ||");
+      expect(trap, g).toBeGreaterThan(0);
+      expect(trap < pose && pose < iso && iso < cal && cal < none, g).toBe(true);
+      expect(body.lastIndexOf("gc_override real"), g).toBeGreaterThan(none);
+    }
+  });
+
+  it("keep-state edits a NEW EMPTY row made by the edited row's + and closes the phone with NO unstage, isolation or calibration between — then judges no kb-end 'ended', the row kept and still focused, the pane closed", () => {
+    const plus = keep.indexOf('tap_rect "$rc"');
+    const closed = keep.indexOf("pose closed");
+    expect(plus).toBeGreaterThan(keep.indexOf("edit_row"));
+    expect(closed).toBeGreaterThan(plus);
+    expect(keep.slice(plus, closed)).not.toMatch(/unstage|calibrate_on|isolate|blur_all/);
+    expect(keep).toContain("text = ''");
+    const close = keep.slice(closed, keep.indexOf("pose open,portrait", closed));
+    expect(close).toMatch(/"! jq -e 'any\(\.\[\]; \.verdict == \\"ended\\"\)'/);
+    expect(close).toMatch(/still the focused editor/);
+    expect(close).toMatch(/the pane CLOSED/);
+  });
+
+  it("keep-state then opens the phone mid-edit (the same judges, the sidebar back), and only THEN ends the edit", () => {
+    const closed = keep.indexOf("pose closed");
+    const opened = keep.indexOf("pose open,portrait", closed);
+    const blur = keep.indexOf("blur_all");
+    expect(opened).toBeGreaterThan(closed);
+    expect(blur).toBeGreaterThan(opened);
+    expect(keep.slice(opened, blur)).toMatch(/opening mid-edit ends nothing/);
+    expect(keep.slice(opened, blur)).toMatch(/the in-grid sidebar back/);
+  });
+
+  it("keep-state judges the outline's place with NOTHING focused across a close: the top row read after a finger drag, back at its offset within 2 px, overflow-anchor none, the anchor's own restore", () => {
+    const blur = keep.indexOf("blur_all");
+    const drag = keep.indexOf('sk_on inner "fdrag:');
+    const top0 = keep.indexOf("top0=$(djc .phone.outlineTop)");
+    const closed = keep.indexOf("pose closed", drag);
+    expect(blur > 0 && blur < drag && drag < top0 && top0 < closed).toBe(true);
+    expect(keep.slice(drag, closed)).not.toMatch(/unstage|calibrate_on|isolate/);
+    expect(keep).toContain("<= 2)' '$BASE/dom.json'");
+    expect(keep).toMatch(/overflow-anchor: none/);
+    expect(keep).toMatch(/\.phone\.anchor\.restores/);
+  });
+
+  it("keep-state takes the drawer (open at 382) and a sheet (the SAME element) across the switch (D15.4)", () => {
+    expect(keep).toMatch(/calibrate_on outer[\s\S]*Focus pane[\s\S]*pose open,portrait[\s\S]*becomes the in-grid sidebar/);
+    expect(keep).toMatch(/staged stage-sheet[\s\S]*pose closed[\s\S]*sheetIds\.tpl[\s\S]*the SAME sheet[\s\S]*pose open,portrait[\s\S]*the same sheet again/);
+  });
+
+  it("keyboard-inner judges the keyboard docked, the web view at it and the caret's line above the bar, wide and then tall — the turn between them arming NOTHING (no kb-end at all) with the edit kept", () => {
+    const wide = inner.indexOf('judge_kb_inner "wide"');
+    const turn = inner.indexOf("pose open,landscapeLeft");
+    const tall = inner.indexOf('judge_kb_inner "tall"');
+    expect(wide > 0 && wide < turn && turn < tall).toBe(true);
+    expect(inner.slice(turn, tall)).toContain("jq -e 'length == 0'");
+    expect(inner.slice(turn, tall)).toMatch(/the edit kept across the turn/);
+    const judge = /^judge_kb_inner\(\) \{\n([\s\S]*?)^\}$/m.exec(script)?.[1] ?? "";
+    expect(judge).toContain(".docked == 1 and .soft == 1");
+    expect(judge).toContain("((.webMaxY - .kbTop) | fabs) <= 1");
+    expect(judge).toMatch(/\.caret\.bottom <= \(\[\\\$d\[0\]\.phone\.strip\.rect\.y/);
+  });
+
+  it("dismisses iOS 27.3's slide-to-type card after every keyboard a group raises — its blue Continue looked for inside the keyboard's frame, tapped at its SCREEN point through the panel's fixed map, and a card that will not go is INCONCLUSIVE", () => {
+    const card = /^slide_card\(\) \{\n([\s\S]*?)^\}$/m.exec(script)?.[1] ?? "";
+    expect(card).toContain("--type=bmp");
+    expect(card).toContain('python3 "$H" card');
+    expect(card).toContain('python3 "$H" screen-ratio');
+    expect(card).toMatch(/inconclusive "\$label: iOS's slide-to-type card would not go/);
+    for (const body of [keep, inner]) expect((body.match(/slide_card /g) ?? []).length).toBeGreaterThanOrEqual(2);
+    // The panels' fixed maps (step 15.1's spike): the outer and the tall inner direct, the wide inner rotated.
+    expect(script).toContain("rx, ry = (y / Hh, 1 - x / W) if W > Hh else (x / W, y / Hh)");
   });
 });

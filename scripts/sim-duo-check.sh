@@ -44,8 +44,16 @@
 #
 # Groups, in this order (the numbers are names): sdk (00, on the host, before anything is installed),
 # launch (01), safe-outer (02) — step 15.1's — then step 15.2's layout by width (design-p15 D15.2–D15.5):
-# open-wide (03), turned-tall (04), close-layout (05); then the summary. docs/mobile/phase15-gating.json
+# open-wide (03), turned-tall (04), close-layout (05); then step 15.3's nothing lost across a fold
+# (D15.6): keep-state (06), keyboard-inner (07); then the summary. docs/mobile/phase15-gating.json
 # lists the ones that gate (vitest pins it against the lists below).
+# THE SOFT KEYBOARD (15.3): the device is in soft-keyboard mode (`hwkb:off`, launch), and a group that
+# needs G4-1 able to arm forces the hardware keyboard reading to "none" (`kb-gc-none`, given back by
+# its EXIT trap): the simulator's GameController reports a keyboard even in soft mode, where the real
+# Duo reports none (docs/mobile/soft-keyboard.md §9). iOS 27.3's slide-to-type card comes up over the
+# first soft keyboard of a display despite DidShowContinuousPathIntroduction: after each keyboard a
+# group raises, `slide_card` looks for its blue Continue inside the keyboard's frame in a BMP shot of
+# that display and taps it (recorded either way; a card that will not go is INCONCLUSIVE).
 # TAPS (15.2): each group that taps calibrates on the display its pose lit (`calibrate_on outer|inner`):
 # with the spike panel folded (the isolation's `fold`) and `stage-calibrate`'s `.spk-cal` over the page,
 # five finger taps at fixed ratios of that panel's native portrait frame — four solve an AFFINE map from
@@ -68,8 +76,8 @@
 # (run order), its number in num_of and GROUP_KEYS (src/spike/duoCheck.test.ts pins both lists), a
 # `g_<name>` function among the groups, its place in `body`'s run_device line, and its name in
 # docs/mobile/phase15-gating.json once it gates. Planned (names provisional): 15.2 open-wide,
-# turned-tall, close-layout (built; the layout by width; taps on screens 1 and 3); 15.3 close-state,
-# keyboard-inner (nothing lost across a fold); 15.4 book, laptop, camera (the fold from the host);
+# turned-tall, close-layout (built; the layout by width; taps on screens 1 and 3); 15.3 keep-state,
+# keyboard-inner (built; nothing lost across a fold); 15.4 book, laptop, camera (the fold from the host);
 # 15.5 shots on the host, --save-shots, and --commit-pages (docs/mobile/phase15/duo-pages.sim.json, keyed
 # by device AND pose — never Phase 13's phone-pages.sim.json). Every pose goes through `pose`, every
 # finger through `sk_on <outer|inner>` (simkeys' SIMKEYS_SCREEN_ID; the ratios are of THAT panel's
@@ -99,14 +107,15 @@
 set -euo pipefail
 
 # The groups (design-p15 §3), in run order.
-ALL_GROUPS=(sdk launch safe-outer open-wide turned-tall close-layout)
+ALL_GROUPS=(sdk launch safe-outer open-wide turned-tall close-layout keep-state keyboard-inner)
 num_of() {
   case "$1" in
-    sdk) echo 00 ;; launch) echo 01 ;; safe-outer) echo 02 ;; open-wide) echo 03 ;; turned-tall) echo 04 ;; close-layout) echo 05 ;; *) echo 99 ;;
+    sdk) echo 00 ;; launch) echo 01 ;; safe-outer) echo 02 ;; open-wide) echo 03 ;; turned-tall) echo 04 ;; close-layout) echo 05 ;;
+    keep-state) echo 06 ;; keyboard-inner) echo 07 ;; *) echo 99 ;;
   esac
 }
 # The groups' files in run order (the summary reads them in this order).
-GROUP_KEYS="00-sdk 01-launch 02-safe-outer 03-open-wide 04-turned-tall 05-close-layout"
+GROUP_KEYS="00-sdk 01-launch 02-safe-outer 03-open-wide 04-turned-tall 05-close-layout 06-keep-state 07-keyboard-inner"
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUNDLE=com.ryandiv.promptflow-mobile
@@ -261,7 +270,7 @@ cat >"$H" <<'PY'
 # runner's summary — the Phase 13 check's own (its derive / group-file / summary unchanged). Every log
 # reader splits on "\n" only (JSON.stringify leaves U+2028 raw; Phase 3's lesson), and opens its file
 # with newline="", so a bare "\r" never splits a line either.
-import json, math, os, re, sys
+import json, math, os, re, struct, sys
 cmd = sys.argv[1]
 
 def lines(path, since):
@@ -282,6 +291,34 @@ def records(path, since):
             pass
 
 CHROME = re.compile(r"\[pf-shell\] chrome left=(\S+) top_overlap=(\S+) raw=(\[[^\]]*\])")
+# The native keyboard trace (15.3): `[pf-kb] <phase> k=v …` (ios_keyboard.rs `trace`; since 15.3 its
+# last pair `sr=` is the emit's sinceResize, `none` before the window's bounds changed).
+KB = re.compile(r"\[pf-kb\] (show|change|hide) ((?:[A-Za-z]+=\S+ ?)+)")
+
+def kv(s):
+    d = {}
+    for part in s.split():
+        k, _, v = part.partition("=")
+        d[k] = float(v) if re.fullmatch(r"-?[0-9.]+", v) else v
+    return d
+
+def bmp(path):
+    # A BMP screenshot (`simctl io screenshot --type=bmp`): its width, height and an (r, g, b) reader.
+    with open(path, "rb") as f:
+        b = f.read()
+    off = struct.unpack_from("<I", b, 10)[0]
+    w, h = struct.unpack_from("<ii", b, 18)
+    bpp = struct.unpack_from("<H", b, 28)[0]
+    if bpp not in (24, 32):
+        sys.exit(1)
+    n = bpp // 8
+    stride = ((w * bpp + 31) // 32) * 4
+    H = abs(h)
+    def px(x, y):
+        row = (H - 1 - y) if h > 0 else y
+        base = off + row * stride + x * n
+        return b[base + 2], b[base + 1], b[base]
+    return w, H, px
 
 # The verdict a group's counted steps give: a `record` step never counts; any FAILED → FAIL; else any
 # INCONCLUSIVE → INCONCLUSIVE; else at least one ok → pass; else INCONCLUSIVE ("judged nothing").
@@ -311,6 +348,50 @@ elif cmd == "first-since":             # first-since PATH N TYPE [KEY VALUE]
         if r.get("type") == sys.argv[4] and (len(sys.argv) < 7 or str(r.get(sys.argv[5])) == sys.argv[6]):
             print(json.dumps(r)); sys.exit(0)
     sys.exit(1)
+elif cmd == "all-since":               # all-since PATH N TYPE → every record of TYPE after N, a JSON array
+    print(json.dumps([r for r in records(sys.argv[2], int(sys.argv[3])) if r.get("type") == sys.argv[4]]))
+elif cmd == "settle-since":            # settle-since PATH N → the first keyboard-event `kb-settle` after N
+    for r in records(sys.argv[2], int(sys.argv[3])):
+        if r.get("type") == "kb-settle" and r.get("seq") is not None:
+            print(json.dumps(r)); sys.exit(0)
+    sys.exit(1)
+elif cmd == "kb-lines":                # kb-lines LOG N → the [pf-kb] show/change/hide traces after line N, a JSON array
+    out = []
+    for l in lines(sys.argv[2], int(sys.argv[3])):
+        for m in KB.finditer(l):
+            d = {"phase": m.group(1)}
+            d.update(kv(m.group(2)))
+            out.append(d)
+    print(json.dumps(out))
+elif cmd == "card":                    # card BMP X Y W H SCALE → iOS's slide-to-type card's blue Continue inside that rect (screen pt)
+    # 15.3: the card (iOS 27.3) covers the soft keyboard's frame with a grey panel, its text white and
+    # its Continue button the system blue; nothing else blue is ever drawn there (the keys are grey and
+    # white, and no row editor asks for a coloured Return). Every second pixel of the rect is read;
+    # 40 blue ones or more is the card, their centroid its button.
+    w, H, px = bmp(sys.argv[2])
+    X, Y, W, Hh, sc = (float(v) for v in sys.argv[3:8])
+    x0, y0 = max(0, int(X * sc)), max(0, int(Y * sc))
+    x1, y1 = min(w, int((X + W) * sc)), min(H, int((Y + Hh) * sc))
+    pts = []
+    for yy in range(y0, y1, 2):
+        for xx in range(x0, x1, 2):
+            r, g, bb = px(xx, yy)
+            if bb >= 200 and r <= 110 and 70 <= g <= 200 and bb - r >= 110:
+                pts.append((xx, yy))
+    out = {"found": len(pts) >= 40, "n": len(pts), "shot": [w, H]}
+    if pts:
+        out["x"] = round(sum(p[0] for p in pts) / len(pts) / sc, 1)
+        out["y"] = round(sum(p[1] for p in pts) / len(pts) / sc, 1)
+    print(json.dumps(out))
+elif cmd == "screen-ratio":            # screen-ratio X Y W H → "rx,ry" for a SCREEN point (pt) on a Duo display of W × H pt
+    # The panels' fixed maps (step 15.1's spike, each checked at four points within 0.5 px; 15.2's
+    # fitted maps within 0.5 pt of them): the outer display and the inner one held tall map directly,
+    # the inner one held wide ROTATED — ratios of the target panel's native portrait frame.
+    x, y, W, Hh = (float(v) for v in sys.argv[2:6])
+    rx, ry = (y / Hh, 1 - x / W) if W > Hh else (x / W, y / Hh)
+    if not (0 <= rx <= 1 and 0 <= ry <= 1):
+        sys.exit(1)
+    print(f"{rx:.4f},{ry:.4f}")
 elif cmd == "last-since":              # last-since PATH N TYPE
     rs = [r for r in records(sys.argv[2], int(sys.argv[3])) if r.get("type") == sys.argv[4]]
     if not rs:
@@ -801,7 +882,9 @@ page_of() {
     '{device: "iPhone Duo", pose: $pose, runtime: $rt, sdk: $sdk, orientation: $s[0].orient,
       frame: {w: $s[0].frame[0], h: $s[0].frame[1]}, safe: {top: $s[0].top, left: $s[0].left, bottom: $s[0].bottom, right: $s[0].right},
       inner: $d[0].phone.inner, vw100: $d[0].phone.vw100, vh100: $d[0].phone.vh100, statusbar: $s[0].statusbar,
-      idiom: $d[0].phone.idiom, widthClass: $d[0].phone.widthClass}' >"$BASE/page.$1.json"
+      idiom: $d[0].phone.idiom, widthClass: $d[0].phone.widthClass,
+      statusbarFrame: $s[0].statusbarFrame, iface: $s[0].iface, sizeClass: $s[0].sizeClass,
+      verticalBarEdge: $s[0].verticalBarEdge, scroll: $s[0].scroll, mqWider: $s[0].mqWider}' >"$BASE/page.$1.json"
   cp "$BASE/page.$1.json" "$EV/page.$1.json"
 }
 
@@ -932,6 +1015,10 @@ g_safe_outer() {
   check "every TopBar button inside the page [0, $(dj .phone.inner.w)], so none under the column ($(dj '[.phone.topbar.buttons[]? | "\(.label) \(.rect.x)+\(.rect.w)"] | join(", ")'))" "jq -e '.phone.inner.w as \$w | (.phone.topbar.buttons | length) > 0 and ([.phone.topbar.buttons[].rect | (.x >= -0.5 and .x + .w <= \$w + 0.5)] | all)' '$BASE/dom.json'"
   check "the outer display is portrait (orient $(saj .orient), page $(djc .phone.inner))" "[ \"\$(saj .orient)\" = portrait ] && [ \"\$(dj '.phone.inner.h > .phone.inner.w')\" = true ]"
   record "100vw ($(dj .phone.vw100)) against the page ($(dj .phone.inner.w)) and the window ($(saj '.frame[0]')): the window's, not the page's, when they differ — mobile CSS reads --pf-vw $(dj .phone.pfVw) since 15.2 (D15.5); 100vh $(dj .phone.vh100)"
+  # Step 15.3 (D15.9): the safe record's new fields — recorded; the media queries judged, since the
+  # layout's two lines are media queries on the page's width.
+  record "D15.9: the status bar's whole frame $(jq -c .statusbarFrame "$BASE/safe.json") (a 2 pt strip: its height says nothing of the column), the window's interface orientation $(saj .iface), size classes $(jq -c .sizeClass "$BASE/safe.json") (1 compact, 2 regular), verticalBarEdge $(saj .verticalBarEdge) (2 trailing), the root scroll view $(jq -c .scroll "$BASE/safe.json")"
+  check "the page's media queries follow the PAGE, not the window: (min-width: $(( $(saj .iw) + 1 ))px) does not match (mqWider $(saj .mqWider)) in a $(saj .iw)-px page drawn in a $(saj '.frame[0]')-pt window" "[ \"\$(saj .mqWider)\" = false ]"
   chrome=$(python3 "$H" chrome-lines "$LOG" | jq -c 'last // empty')
   record "the window-controls inset ${chrome:-no [pf-shell] chrome line}; phone.wcLeft $(dj .phone.wcLeft)"
   record "masks $(jq -c .mask "$BASE/safe.json"), the scene $(jq -c .scene "$BASE/safe.json")"
@@ -1164,6 +1251,307 @@ g_close_layout() {
   no_crash "after the close"
 }
 
+# ---- step 15.3: nothing lost across a fold (design-p15 D15.6, §2b) -------------------------------
+log_count() { python3 "$H" count "$LOG"; }
+# kb_line N PHASE [first] — the LAST (or FIRST) [pf-kb] trace of PHASE (or `any`) after app-log line N
+# (3 s), its key=value pairs as JSON.
+kb_line() {
+  local n=$1 phase=$2 pick=${3:-last} i out
+  for i in $(seq 1 15); do
+    out=$(python3 "$H" kb-lines "$LOG" "$n" | jq -c --arg p "$phase" --arg k "$pick" '[.[] | select($p == "any" or .phase == $p)] | (if $k == "first" then first else last end) // empty')
+    if [ -n "$out" ]; then echo "$out"; return 0; fi
+    sleep 0.2
+  done
+  return 1
+}
+# settle_wait N — the first keyboard-event `kb-settle` after spike line N → $BASE/settle.json (3 s).
+settle_wait() {
+  local i
+  for i in $(seq 1 15); do
+    if python3 "$H" settle-since "$(jl)" "$1" >"$BASE/settle.json" 2>/dev/null; then return 0; fi
+    sleep 0.2
+  done
+  return 1
+}
+sj() { jq -r "$1" "$BASE/settle.json"; }
+# kb_wait_soft N SECS — a SOFT `kb` record after spike line N.
+kb_wait_soft() {
+  local i
+  for i in $(seq 1 $(($2 * 5))); do
+    python3 "$H" kb-since "$(jl)" "$1" any soft >"$BASE/kb.json" 2>/dev/null && return 0
+    sleep 0.2
+  done
+  return 1
+}
+# gc_override none|real — the harness's hardware-keyboard reading forced to "none" (so G4-1 can arm,
+# as on the real Duo) or given back; its `[pf-kb] gc override` line must appear.
+gc_override() {
+  local l i; l=$(log_count)
+  nf "kb-gc-$1"
+  for i in $(seq 1 15); do
+    tail -n +"$((l + 1))" "$LOG" | grep -q "\[pf-kb\] gc override $1" && return 0
+    sleep 0.2
+  done
+  return 1
+}
+# slide_card outer|inner LABEL — iOS 27.3's slide-to-type card over the soft keyboard: a BMP shot of
+# that display, its keyboard frame (the last [pf-kb] trace's raw frame, screen pt) searched for the
+# card's blue Continue (`card`), and a finger on it when it is there — at its SCREEN point through the
+# panel's fixed map (`screen-ratio`: a system overlay, not the page, and no calibration can be taken
+# with a keyboard up) — then a second shot to see it gone. Recorded either way; a card that will not go
+# is INCONCLUSIVE.
+slide_card() {
+  local d=$1 label=$2 id line raw sc c i scr r
+  id=$(jq -r --arg d "$d" '.[$d].uuid // empty' "$BASE/displays.json" 2>/dev/null) || id=""
+  sc=$(jq -r --arg d "$d" '.[$d].scale // 3' "$BASE/displays.json" 2>/dev/null) || sc=3
+  [ -n "$id" ] || { record "$label: no display id to look for the slide-to-type card"; return 0; }
+  line=$(kb_line 0 any) || { record "$label: no keyboard trace to look for the slide-to-type card in"; return 0; }
+  raw=$(echo "$line" | jq -r '.raw' | tr ',' ' ')
+  for i in 1 2 3; do
+    rm -f "$BASE/card.bmp"
+    perl -e 'alarm shift; exec @ARGV' 25 xcrun simctl io "$U" screenshot --display="$id" --type=bmp "$BASE/card.bmp" >/dev/null 2>&1 || { record "$label: no shot of the $d display to look for the card in"; return 0; }
+    # shellcheck disable=SC2086
+    c=$(python3 "$H" card "$BASE/card.bmp" $raw "$sc") || { record "$label: the card reader failed"; return 0; }
+    if [ "$(jq -r .found <<<"$c")" != true ]; then
+      if [ "$i" = 1 ]; then record "$label: no slide-to-type card over the $d display's keyboard (blue pixels $(jq -r .n <<<"$c"))"; else record "$label: the slide-to-type card dismissed (its Continue tapped; blue pixels now $(jq -r .n <<<"$c"))"; fi
+      return 0
+    fi
+    scr=$(echo "$line" | jq -r '.screen' | tr ',' ' ')
+    # shellcheck disable=SC2086
+    r=$(python3 "$H" screen-ratio "$(jq -r .x <<<"$c")" "$(jq -r .y <<<"$c")" $scr) || inconclusive "$label: the card's Continue maps off the $d display"
+    record "$label: the slide-to-type card is up over the $d display's keyboard — its Continue at screen ($(jq -r .x <<<"$c"), $(jq -r .y <<<"$c")) on $(echo "$scr" | tr ' ' '×'), $(jq -r .n <<<"$c") blue pixels: a finger at ratios ($r)"
+    sk_on "$d" "tap:$r" >/dev/null
+    sleep 1.5
+  done
+  inconclusive "$label: iOS's slide-to-type card would not go (its Continue tapped twice)"
+}
+# rows_ctl — the visible node rows' controls from the dump (`touch.rowControls`, sorted by top).
+row_ctl() { jq -c --arg id "$1" '[.touch.rowControls[] | select(.id == $id)][0] // empty' "$BASE/dom.json"; }
+# edit_row ID LABEL — a finger at the end of a row's text (its text box's right edge, its middle):
+# the soft keyboard up (a SOFT kb record), else INCONCLUSIVE.
+edit_row() {
+  local id=$1 label=$2 r n
+  r=$(jq -c --arg id "$id" '[.gest.rows[] | select(.id == $id)][0].text // empty' "$BASE/dom.json")
+  [ -n "$r" ] || inconclusive "$label: row $id is not on screen"
+  n=$(jl_count)
+  tap_at "$(jq '.x + .w - 3' <<<"$r")" "$(jq '.y + .h / 2' <<<"$r")"
+  kb_wait_soft "$n" 4 || inconclusive "$label: a finger on row $id's text raised no soft keyboard (the tap landed on $(jq -r '.hit // .target' "$BASE/down.json"))"
+  settle_wait "$n" || true
+}
+# kb_story N — the `kb` and `kb-end` records after spike line N, for the evidence: each payload's
+# phase, its soft flag, `since` and `sinceResize`; each armed end's verdict and wait.
+kb_story() {
+  local n=$1
+  echo "kb $(python3 "$H" all-since "$(jl)" "$n" kb | jq -c 'map("\(.phase)\(if .soft then "*" else "" end) since \(.since) sr \(.sinceResize // "-")")'); kb-end $(python3 "$H" all-since "$(jl)" "$n" kb-end | jq -c 'map({verdict, waited, seq})')"
+}
+empties() { sq "select count(*) from nodes where text = ''"; }
+
+# keep-state (06) — nothing lost across a fold (design-p15 D15.6; measure-15.1.md §2: every close and
+# every turn of the open Duo armed G4-1 on a lone hide, and only a keyboard frame coming back inside the
+# grace kept the edit). `pose open,portrait`, the isolation, the inner calibration, the hardware reading
+# forced to "none" (`kb-gc-none`: G4-1 can arm, as on the real Duo); the in-grid sidebar opened by a
+# finger (the regular-width preference); a finger on a row's text (the soft keyboard up; the
+# slide-to-type card dismissed), then on that row's + (rowActionsKeepCaret): a NEW EMPTY row, the caret
+# in it, the keyboard still up. Then:
+#   (1) `pose closed` (180 → 0) mid-edit: no kb-end "ended"; the new empty row still in the store and
+#       still the focused editor; the pane CLOSED, never the drawer over the keyboard (D15.4, D13.27);
+#   (2) `pose open,portrait` (0 → 180): the same, and the sidebar back (the preference, D15.4);
+#   the edit ended by Dismiss's blur, the reading given back;
+#   (3) the outline's place with NO field focused (D15.6): the pane closed, a finger drags the outline to
+#       its middle (a still end, no fling), its top row and offset read; `pose closed`: that row back at
+#       that offset (±2 px), the anchor's own record its, and `overflow-anchor: none` computed;
+#   (4) the drawer across the switch (D15.4, compact → regular): at 382 the outer calibration, a finger
+#       opens the drawer; `pose open,portrait`: the in-grid sidebar shows;
+#   (5) a sheet across the switch (D15.4: restyled in place): `stage-sheet` at 867 (centred); `pose
+#       closed`: the SAME sheet element, filling the page; `pose open,portrait`: the same, centred.
+# Every kb / kb-end record across each move is in the evidence (`sinceResize` beside `since`); no crash.
+g_keep_state() {
+  local id rows e0 e1 c0 c1 rc newid n l end ofs0 a top0 s0 s1
+  trap 'gc_override real >/dev/null 2>&1 || true' EXIT
+  pose open,portrait
+  isolate
+  [ "$(dj '.phone.inner.w >= 700 and .phone.inner.w > .phone.inner.h')" = true ] || inconclusive "staging: not the wide inner display after pose open,portrait (page $(djc .phone.inner))"
+  calibrate_on inner
+  gc_override none || inconclusive "kb-gc-none: no [pf-kb] gc override none line"
+  dump
+  tap_rect "$(button "Focus pane")" "the TopBar's focus button"
+  dump_until 4 '.phone.drawer.open == true' || true
+  sleep 0.5
+  dump
+  [ "$(dj '.phone.drawer.open and .phone.drawer.position != "absolute"')" = true ] || inconclusive "staging: the in-grid sidebar did not open (open $(dj .phone.drawer.open), $(dj .phone.drawer.position))"
+  # The third visible row (a text row in the outline's upper half, clear of the keyboard to come).
+  id=$(jq -r '.touch.rowControls[2].id // empty' "$BASE/dom.json")
+  [ -n "$id" ] || inconclusive "staging: fewer than three rows on screen"
+  edit_row "$id" "staging"
+  slide_card inner "keep-state, the inner display's first keyboard"
+  dump
+  e0=$(empties); c0=$(sq 'select count(*) from nodes')
+  rc=$(row_ctl "$id" | jq -c '.add // empty')
+  tap_rect "$rc" "row $id's + (it is being edited)"
+  sleep 1.2
+  dump
+  newid=$(dj .phone.focusId); e1=$(empties); c1=$(sq 'select count(*) from nodes')
+  { [ "$newid" != "$id" ] && [ "$newid" != null ] && [ "$c1" = $((c0 + 1)) ] && [ "$e1" = $((e0 + 1)) ] && [ "$(sq "select count(*) from nodes where id = '$newid' and text = ''")" = 1 ] && [ "$(dj .phone.active)" = editor ] && soft_up; } \
+    || inconclusive "staging: row $id's + made no new EMPTY row with the caret in it and the keyboard up (focus $newid, nodes $c0 → $c1, empty rows $e0 → $e1, active $(dj .phone.active))"
+  step record "staged: a NEW EMPTY row $newid (after $id) in edit, the soft keyboard up, the in-grid sidebar open at $(djc .phone.inner); empty rows $e0 → $e1"
+  shot 06-edit-open inner
+  # (1) close mid-edit
+  n=$(jl_count); l=$(log_count)
+  pose closed
+  sleep 2
+  dump
+  keep_dump 06-closed-edit
+  record "the close: $(kb_story "$n"); [pf-kb] sr= $(python3 "$H" kb-lines "$LOG" "$l" | jq -c 'map("\(.phase) \(.sr)")')"
+  end=$(python3 "$H" all-since "$(jl)" "$n" kb-end)
+  check "closing mid-edit on the new empty row ends nothing: no kb-end 'ended' (kb-end $(jq -c 'map(.verdict)' <<<"$end"))" "! jq -e 'any(.[]; .verdict == \"ended\")' <<<'$end'"
+  check "…the new empty row $newid is kept (in the store, still empty: $(sq "select count(*) from nodes where id = '$newid'")) and still the focused editor (focus $(dj .phone.focusId), active $(dj .phone.active))" "[ \"\$(sq \"select count(*) from nodes where id = '$newid' and text = ''\")\" = 1 ] && [ \"\$(dj .phone.focusId)\" = '$newid' ] && [ \"\$(dj .phone.active)\" = editor ]"
+  check "…on the outer display (page $(djc .phone.inner), narrower than 600)" "[ \"\$(dj '.phone.inner.w < 600')\" = true ]"
+  check "…the pane CLOSED at the switch, never the drawer over the keyboard (D15.4, D13.27: open $(dj .phone.drawer.open))" "[ \"\$(dj .phone.drawer.open)\" = false ]"
+  record "the soft keyboard on the outer display after the close: $(soft_up && echo up || echo down)"
+  if soft_up; then slide_card outer "keep-state, the outer display's first keyboard"; fi
+  shot 06-closed-edit outer
+  # (2) open mid-edit
+  n=$(jl_count); l=$(log_count)
+  pose open,portrait
+  sleep 2
+  dump
+  keep_dump 06-open-edit
+  record "the open: $(kb_story "$n"); [pf-kb] sr= $(python3 "$H" kb-lines "$LOG" "$l" | jq -c 'map("\(.phase) \(.sr)")')"
+  end=$(python3 "$H" all-since "$(jl)" "$n" kb-end)
+  check "opening mid-edit ends nothing: no kb-end 'ended' (kb-end $(jq -c 'map(.verdict)' <<<"$end"))" "! jq -e 'any(.[]; .verdict == \"ended\")' <<<'$end'"
+  check "…the new empty row $newid kept and still the focused editor (focus $(dj .phone.focusId), active $(dj .phone.active))" "[ \"\$(sq \"select count(*) from nodes where id = '$newid' and text = ''\")\" = 1 ] && [ \"\$(dj .phone.focusId)\" = '$newid' ] && [ \"\$(dj .phone.active)\" = editor ]"
+  check "…and the in-grid sidebar back at $(dj .phone.inner.w) (the regular-width preference, D15.4: open $(dj .phone.drawer.open), $(dj .phone.drawer.position))" "[ \"\$(dj '.phone.drawer.open and .phone.drawer.position != \"absolute\"')\" = true ]"
+  shot 06-open-edit inner
+  blur_all
+  gc_override real || record "kb-gc-real: no [pf-kb] gc override real line"
+  trap - EXIT
+  record "the edit ended by Dismiss's blur: empty rows now $(empties) (the abandoned empty row pruned, as on the Mac)"
+  # (3) the outline's place, no field focused
+  staged pane-close
+  sleep 0.5
+  dump
+  a=$(djc .phone.outline.rect)
+  sk_on inner "fdrag:$(R "$(jq '.x + .w * 0.5' <<<"$a")" "$(jq '.y + .h * 0.85' <<<"$a")"),$(R "$(jq '.x + .w * 0.5' <<<"$a")" "$(jq '.y + .h * 0.2' <<<"$a")"),40,500,300" >/dev/null
+  sleep 1.5
+  dump
+  keep_dump 06-anchor-open
+  top0=$(djc .phone.outlineTop)
+  { [ "$(dj '.phone.outline.scrollTop > 0')" = true ] && [ "$top0" != null ] && [ "$(dj '.phone.focusId == null and .phone.active != "editor"')" = true ]; } || inconclusive "staging: the outline did not scroll off its top with nothing focused (scrollTop $(dj .phone.outline.scrollTop), top row $top0, focus $(dj .phone.focusId))"
+  record "staged: the outline at scrollTop $(dj .phone.outline.scrollTop), its top row $top0 (the anchor's record $(djc .phone.anchor.anchor)), nothing focused, at $(djc .phone.inner)"
+  check "the outline's scroller has overflow-anchor: none on the phone ($(dj '.phone.overflowAnchor // "unset"')): WebKit's own anchoring stands aside" "[ \"\$(dj .phone.overflowAnchor)\" = none ]"
+  ofs0=$(jq -r .offset <<<"$top0"); a=$(jq -r .id <<<"$top0")
+  s0=$(dj .phone.anchor.restores)
+  pose closed
+  sleep 1.5
+  dump
+  keep_dump 06-anchor-closed
+  record "after the close: the anchor $(djc '.phone.anchor | {anchor, restores, stoodDown, last}'); rows on screen $(jq -c '[.phone.rowsOnScreen[] | {id, top}] | sort_by(.top) | .[0:3]' "$BASE/dom.json")"
+  check "with nothing focused, closing the phone keeps the outline's place: row $a back at its offset ($ofs0 → $(jq -r --arg id "$a" '([.phone.rowsOnScreen[] | select(.id == $id)][0].top // null) as $t | if $t == null then "off screen" else ($t - .phone.outline.rect.y) * 10 | round / 10 end' "$BASE/dom.json") px, within 2) at $(djc .phone.inner), the top row now $(djc .phone.outlineTop)" "jq -e --arg id '$a' --argjson o '$ofs0' '.phone.inner.w < 600 and ([.phone.rowsOnScreen[] | select(.id == \$id)][0] as \$r | \$r != null and (((\$r.top - .phone.outline.rect.y) - \$o) | fabs) <= 2)' '$BASE/dom.json'"
+  check "…the anchor put it back itself (restores $s0 → $(dj .phone.anchor.restores))" "[ \"\$(dj .phone.anchor.restores)\" -gt '$s0' ]"
+  shot 06-anchor-closed outer
+  # (4) the drawer at 382 → the sidebar at 867
+  calibrate_on outer
+  dump
+  tap_rect "$(button "Focus pane")" "the TopBar's focus button"
+  dump_until 4 '.phone.drawer.open == true' || true
+  sleep 0.5
+  dump
+  [ "$(dj '.phone.drawer.open and .phone.drawer.position == "absolute"')" = true ] || inconclusive "staging: the drawer did not open at 382 (open $(dj .phone.drawer.open), $(dj .phone.drawer.position))"
+  pose open,portrait
+  sleep 1
+  dump
+  keep_dump 06-drawer-open
+  check "the drawer open at 382 becomes the in-grid sidebar at $(dj .phone.inner.w) (D15.4, compact → regular: the drawer was open; open $(dj .phone.drawer.open), $(dj .phone.drawer.position))" "[ \"\$(dj '.phone.inner.w >= 700 and .phone.drawer.open and .phone.drawer.position != \"absolute\"')\" = true ]"
+  staged pane-close
+  # (5) a sheet across the switch
+  staged stage-sheet
+  dump
+  s0=$(dj .phone.sheetIds.tpl)
+  [ "$s0" != null ] && [ "$(dj '.phone.sheets.tpl.x >= 15.5')" = true ] || inconclusive "staging: stage-sheet opened no centred template sheet at 867 ($(djc .phone.sheets.tpl))"
+  pose closed
+  sleep 1
+  dump
+  keep_dump 06-sheet-closed
+  s1=$(dj .phone.sheetIds.tpl)
+  check "the template sheet open at 867 is the SAME sheet at $(dj .phone.inner.w) (element $s0 → $s1: restyled in place, its draft and scroller kept), now filling the page ($(djc '.phone.sheets.tpl | {x, w}'))" "[ '$s1' = '$s0' ] && jq -e '(.phone.sheets.tpl.x | fabs) <= 0.5 and ((.phone.sheets.tpl.w - .phone.inner.w) | fabs) <= 0.5' '$BASE/dom.json'"
+  pose open,portrait
+  sleep 1
+  dump
+  s1=$(dj .phone.sheetIds.tpl)
+  check "…and the same sheet again at $(dj .phone.inner.w), centred (element $s0 → $s1; $(djc '.phone.sheets.tpl | {x, w}'))" "[ '$s1' = '$s0' ] && jq -e '.phone.sheets.tpl.x >= 15.5 and (.phone.sheets.tpl.x + .phone.sheets.tpl.w) <= (.phone.inner.w - 15.5)' '$BASE/dom.json'"
+  staged reset
+  no_crash "after keep-state"
+}
+
+# keyboard-inner (07) — the soft keyboard on the inner display, wide and tall (design-p15 D15.6's docked
+# rule, settled: the inner keyboard spans the whole 951 / 669; measure-15.1.md §3): `pose
+# open,portrait`, the isolation, the inner calibration, the reading forced to "none"; a finger on the
+# second visible row's text (the slide-to-type card dismissed): the keyboard DOCKED and soft (the trace's
+# docked=1 soft=1), the web view ending at it (webMaxY = kbTop ±1, the settle's innerHeight = web −
+# safeTop ±1), and the caret's line inside the outline's box and above the keyboard bar. Then `pose
+# open,landscapeLeft` with the edit up — a turn on the same screen: its lone hide comes ~1 ms after the
+# window's bounds change native code sees, so G4-1 arms NOTHING (no kb-end at all; every hide's
+# sinceResize in the evidence) and the edit is kept; the keyboard back (else the row tapped again, after
+# a tall calibration), docked, the web view at it, the caret's line visible above the bar. No crash.
+judge_kb_inner() {
+  local label=$1 l=$2 line
+  line=$(kb_line "$l" any) || end_failed "$label: no keyboard trace"
+  # The dump writes a `kb-settle` of the page as it is now (into settle.json): its innerHeight and caret.
+  dump
+  record "$label: the keyboard $(jq -c '{phase, h, docked, soft, raw, screen, web, webMaxY, kbTop, safeTop, sr}' <<<"$line"); the bar $(djc .phone.strip.rect); the outline $(djc .phone.outline.rect); the caret $(jq -c '.caret // null' "$BASE/settle.json")"
+  check "$label: the inner display's soft keyboard is DOCKED and soft (docked=$(jq -r .docked <<<"$line") soft=$(jq -r .soft <<<"$line"), $(jq -r .h <<<"$line") pt over the screen $(jq -r .screen <<<"$line"), raw $(jq -r .raw <<<"$line"))" "jq -e '.docked == 1 and .soft == 1' <<<'$line'"
+  check "$label: the web view ends at the keyboard: webMaxY $(jq -r .webMaxY <<<"$line") = kbTop $(jq -r .kbTop <<<"$line") (±1)" "jq -e '((.webMaxY - .kbTop) | fabs) <= 1' <<<'$line'"
+  check "$label: the page's height is the web view's: innerHeight $(sj .ih) = web $(jq -r .web <<<"$line") − safeTop $(jq -r .safeTop <<<"$line") (±1)" "jq -e --argjson w '$(jq -r .web <<<"$line")' --argjson s '$(jq -r .safeTop <<<"$line")' '((.ih - (\$w - \$s)) | fabs) <= 1' '$BASE/settle.json'"
+  check "$label: the caret's line is visible above the keyboard bar: $(sj '.caret | "\(.top)–\(.bottom)"' 2>/dev/null) inside the outline's box from $(dj .phone.outline.rect.y) and above the bar's top $(dj .phone.strip.rect.y)" "jq -e --slurpfile d '$BASE/dom.json' '.caret != null and .caret.top >= \$d[0].phone.outline.rect.y - 0.5 and .caret.bottom <= ([\$d[0].phone.strip.rect.y, \$d[0].phone.outline.rect.y + \$d[0].phone.outline.rect.h] | min) + 0.5' '$BASE/settle.json'"
+}
+g_keyboard_inner() {
+  local id n l end
+  trap 'gc_override real >/dev/null 2>&1 || true' EXIT
+  pose open,portrait
+  isolate
+  [ "$(dj '.phone.inner.w >= 700 and .phone.inner.w > .phone.inner.h')" = true ] || inconclusive "staging: not the wide inner display after pose open,portrait (page $(djc .phone.inner))"
+  calibrate_on inner
+  gc_override none || inconclusive "kb-gc-none: no [pf-kb] gc override none line"
+  dump
+  id=$(jq -r '.touch.rowControls[1].id // empty' "$BASE/dom.json")
+  [ -n "$id" ] || inconclusive "staging: fewer than two rows on screen"
+  l=$(log_count)
+  edit_row "$id" "wide"
+  slide_card inner "keyboard-inner, wide"
+  # The last trace after the focus (the card's dismissal, when there was one, changes the frame).
+  sleep 0.6
+  judge_kb_inner "wide" "$l"
+  shot 07-wide-keyboard inner
+  # The turn, wide → tall, with the edit up.
+  n=$(jl_count); l=$(log_count)
+  pose open,landscapeLeft
+  sleep 2
+  dump
+  keep_dump 07-turned
+  record "the turn: $(kb_story "$n"); [pf-kb] sr= $(python3 "$H" kb-lines "$LOG" "$l" | jq -c 'map("\(.phase) \(.sr)")')"
+  end=$(python3 "$H" all-since "$(jl)" "$n" kb-end)
+  check "the turn armed NOTHING: no kb-end at all (G4-1's display-move window: its hides came $(python3 "$H" all-since "$(jl)" "$n" kb | jq -c '[.[] | select(.phase == "hide") | .sinceResize]') ms after the window's bounds changed; kb-end $(jq -c 'map(.verdict)' <<<"$end"))" "jq -e 'length == 0' <<<'$end'"
+  # By the page's WIDTH (D15.9): with the keyboard up the tall page is 669 × 558, wider than tall.
+  check "…the edit kept across the turn: row $id still the focused editor (focus $(dj .phone.focusId), active $(dj .phone.active)) on the tall inner page $(djc .phone.inner) (600 ≤ width < 700)" "[ \"\$(dj .phone.focusId)\" = '$id' ] && [ \"\$(dj .phone.active)\" = editor ] && [ \"\$(dj '.phone.inner.w >= 600 and .phone.inner.w < 700')\" = true ]"
+  if ! soft_up; then
+    record "tall: the keyboard did not come back after the turn — the row is focused again by a finger"
+    blur_all
+    calibrate_on inner
+    dump
+    id=$(jq -r '.touch.rowControls[1].id // empty' "$BASE/dom.json")
+    l=$(log_count)
+    edit_row "$id" "tall"
+  fi
+  slide_card inner "keyboard-inner, tall"
+  sleep 0.6
+  judge_kb_inner "tall" "$l"
+  shot 07-tall-keyboard inner
+  blur_all
+  gc_override real || record "kb-gc-real: no [pf-kb] gc override real line"
+  trap - EXIT
+  no_crash "after keyboard-inner"
+}
+
 # freset_all UDID — a lift on 0x32 and on each display the pose driver has looked up (a lift with no
 # finger down is harmless; a finger left down holds every later tap hostage).
 freset_all() {
@@ -1242,7 +1630,7 @@ body() {
   [ -x "$SIMKEYS" ] || { echo "FAILED: simkeys did not build" >&3; return 1; }
   PID0=""
   run_group sdk g_sdk
-  run_device launch safe-outer open-wide turned-tall close-layout
+  run_device launch safe-outer open-wide turned-tall close-layout keep-state keyboard-inner
   probes
   : >"$EV/BODY_DONE"
 }

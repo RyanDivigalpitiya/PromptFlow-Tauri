@@ -42,6 +42,7 @@ import { dispatchKey, ENTER_KEY, type NativeKey } from "../lib/nativeInput";
 import { drillInto } from "../state/controller";
 import { walkCurrentTask } from "../lib/currentTask";
 import { RESIZE_SETTLE_MS } from "../lib/windowChrome";
+import { anchorStats } from "../lib/outlineAnchor";
 import { OutlineLayout } from "../lib/layout";
 import type { NodeKind } from "../lib/types";
 import PARITY from "./parityFixtures.json";
@@ -1540,7 +1541,23 @@ async function viewportCmd(cmd: "viewport-375" | "viewport-restore") {
  * page's width variable (`pfVw`), the shell's position (the drawer is absolute, the in-grid sidebar
  * not) and the regular-width preference, the spike panel's and pill's rects, and a long NOTICE laid
  * out by the shipping `.app-notice` rule (a probe element, added and removed inside the dump — no
- * notice is shown), so the check can hold each inside [0, innerWidth]. */
+ * notice is shown), so the check can hold each inside [0, innerWidth]. Step 15.3 (the Duo check's
+ * keep-state and keyboard-inner): the outline's top visible row and its offset from the outline's top
+ * (`outlineTop`, the first row whose bottom is below it), the outline anchor's own state
+ * (`anchor`, `lib/outlineAnchor.ts`), the outline's computed `overflow-anchor`, and each sheet's
+ * identity (`sheetIds`: the same number while it is the same element — restyled in place across a
+ * switch, never remounted). */
+const elementIds = new WeakMap<Element, number>();
+let elementSeq = 0;
+const idOf = (el: Element | null | undefined): number | null => {
+  if (!el) return null;
+  let id = elementIds.get(el);
+  if (id === undefined) {
+    id = ++elementSeq;
+    elementIds.set(el, id);
+  }
+  return id;
+};
 function phoneState() {
   const r1 = (n: number) => Math.round(n * 10) / 10;
   const rect = (el: Element | null | undefined) => {
@@ -1587,6 +1604,8 @@ function phoneState() {
     rows.push({ id, top: r1(b.top), bottom: r1(b.bottom), x: r1(b.left), w: r1(b.width), text: rect(row.querySelector(".node-text-wrap")), glyph: rect(row.querySelector(".glyph-slot")), pinned: !!rec?.isHighlighted, noted: !!rec && rec.note !== "", children: mirror.childrenOf(id).length, kind: rec?.kind ?? null });
   }
   const bottomBar = parseFloat(getComputedStyle(root).getPropertyValue("--pf-bottom-bar")) || 0;
+  const top = view ? [...rows].sort((a, b) => (a.top as number) - (b.top as number)).find((r) => (r.bottom as number) > view.top + 0.5) : undefined;
+  const outlineTop = top && view ? { id: top.id as string, offset: r1((top.top as number) - view.top), h: r1((top.bottom as number) - (top.top as number)) } : null;
   // A long notice (the pairing refusal's length) laid out by the shipping rule, then removed.
   const noticeProbe = document.createElement("div");
   noticeProbe.className = "app-notice";
@@ -1645,6 +1664,10 @@ function phoneState() {
       }),
     },
     rowsOnScreen: rows,
+    outlineTop,
+    anchor: anchorStats(),
+    overflowAnchor: sc ? (getComputedStyle(sc).getPropertyValue("overflow-anchor") || null) : null,
+    sheetIds: { tpl: idOf(sheet), settings: idOf(settings) },
     sheets: {
       settings: rect(settings),
       settingsBox: box(settings),

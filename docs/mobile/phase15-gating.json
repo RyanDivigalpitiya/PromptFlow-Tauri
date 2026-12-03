@@ -1,1 +1,1 @@
-{"schema": 1, "gating": ["sdk", "launch", "safe-outer", "open-wide", "turned-tall", "close-layout"]}
+{"schema": 1, "gating": ["sdk", "launch", "safe-outer", "open-wide", "turned-tall", "close-layout", "keep-state", "keyboard-inner"]}
