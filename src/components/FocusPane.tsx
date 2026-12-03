@@ -18,7 +18,7 @@ import {
 import { revealNode, setStage } from "../state/controller";
 import { focusMembers, useFocusPane } from "../state/focusPane";
 import { api } from "../lib/api";
-import { caps, isPhantomPress, stampedBy } from "../lib/platform";
+import { caps, isPhantomPress, phonePaneOverlay, stampedBy, usePhonePaneOverlay } from "../lib/platform";
 import { claimLivePress, PressMark, trackPress, type PressSource } from "../lib/pointerSession";
 import {
   abortOnSecondTouch,
@@ -69,7 +69,10 @@ import {
  * On the iPhone (`caps.paneDrawer`, Phase 13, D13.23–D13.27) the pane is a LEFT DRAWER over the
  * outline — the sidebar dock drawn out of the grid (styles.css), its placement and stacking
  * following the SPARC Design System's Side Pane, the pane inside unchanged — with a scrim beside it:
- * a tap on the scrim, a leftward swipe on the pane, Escape, a member's tap or any focus closes it. */
+ * a tap on the scrim, a leftward swipe on the pane, Escape, a member's tap or any focus closes it.
+ * Below the pane line only (Phase 15, D15.2: `phonePaneOverlay`, 700 px): a wider phone page — the
+ * open iPhone Duo — gets the iPad's in-grid sidebar, with no scrim, no swipe-to-close and no close at
+ * a member's tap; the member's tap still reveals WITHOUT focusing (the idiom's, D15.3). */
 
 /** The drawer's swipe-to-close asks only once the finger is this far from its start (Phase 13,
  * D13.25 (c)): UIKit's tap tolerance is about that, so a tap on a title, disc or stage segment that
@@ -83,7 +86,8 @@ const DISMISS_FROM_PX = 10;
  * `touch-action: none`, so no pan cancels them. Eaten here, each type at most once, within BELT_PX of
  * the press's start or its end, until BELT_MS after the lift (the compat belt's numbers, Phase 11);
  * any new press ends it at once, so a real tap that follows is never eaten. Window capture: before
- * React's handlers. Phone only (`caps.paneDrawer`): the iPad's grip is Phase 11's, unchanged. */
+ * React's handlers. The phone's drawer only (`phonePaneOverlay()` at the release): the iPad's grip is
+ * Phase 11's, unchanged, and so is a regular-width phone page's in-grid sidebar's. */
 function eatGripCompat(start: { x: number; y: number }, end: { x: number; y: number }): void {
   const until = performance.now() + BELT_MS;
   const types = ["mousedown", "mouseup", "click"];
@@ -283,14 +287,15 @@ function FocusRow({
   // The whole row navigates to the CURRENT TASK — that is the node the row is pointing
   // at. With nothing left to do under it, it falls back to the pinned node itself.
   const target = task?.id ?? id;
-  // On the iPhone's drawer (Phase 13, D13.25 (d)) the tap reveals that row WITHOUT focusing it — the
-  // Mac's reveal scroll, no caret, so no soft keyboard rises — and closes the drawer itself; to edit
-  // the row the user taps it, as choosing in an iPhone sidebar navigates. Elsewhere it reveals and
-  // focuses, as ever.
+  // On the iPhone (Phase 13, D13.25 (d)) the tap reveals that row WITHOUT focusing it — the Mac's
+  // reveal scroll, no caret, so no soft keyboard rises — at every width (the idiom's: a phone has no
+  // hardware keyboard to want the caret for, D15.3); to edit the row the user taps it, as choosing in
+  // an iPhone sidebar navigates. The drawer (below the pane line, asked at the tap) also closes itself;
+  // the in-grid sidebar stays. Elsewhere it reveals and focuses, as ever.
   const reveal = caps.paneDrawer
     ? () => {
         revealNode(target, { focus: false });
-        useWindowState.getState().closeFocusPane();
+        if (phonePaneOverlay()) useWindowState.getState().closeFocusPane();
       }
     : () => revealNode(target);
   // Read off `rec`, so the per-node subscription above already repaints it on a note
@@ -373,6 +378,9 @@ export function FocusPane() {
   // desktop and in the sidebar dock.
   const forcedShut = useStripForcedShut(layout);
   const open = expanded && !forcedShut;
+  // Whether the pane is the phone's overlay drawer now (Phase 15, D15.2): false on the Mac and the iPad,
+  // and on a phone page 700 px and wider (the in-grid sidebar).
+  const overlay = usePhonePaneOverlay();
   const fontSize = useWindowState((s) => s.fontSize);
   const sidebarWidth = useWindowState((s) => s.focusSidebarWidth);
   const topHeight = useWindowState((s) => s.focusTopHeight);
@@ -389,6 +397,7 @@ export function FocusPane() {
   // the drawer's caps read it through `--pf-vw` (D15.5).
   const pageWidth = useWindowWidth(caps.dockByWidth);
   const prevLayoutRef = useRef(layout);
+  const prevOverlayRef = useRef(overlay);
   const prevWidthRef = useRef(pageWidth);
 
   // A dock switch changes the shell's width/height DISCONTINUOUSLY (top strip auto-height
@@ -396,14 +405,17 @@ export function FocusPane() {
   // transition and read as a morph. Pin `.no-anim` for one frame — applied in a LAYOUT
   // effect (before paint), so the new dock's geometry commits with transitions off and
   // no intermediate frame paints — then re-enable next frame for the real open/close.
-  // So is the page's width changing (Phase 15, D15.5): the caps read it through `--pf-vw`, a property
-  // set from script, and a change of it STARTS the width transition where the `100vw` it replaces (a
-  // viewport change) never did — so a resize would have animated the cap's new width; pinned, it lands
-  // at once, as it did on `100vw`. Its store publishes in the resize's own task, so this runs before
-  // that frame's style is resolved.
+  // A phone page crossing the pane line (Phase 15, D15.4) is the same kind of switch — the drawer
+  // over the outline ⇄ the in-grid sidebar — though `layout` stays "sidebar" on both sides, so the
+  // pin keys on the overlay answer too. And so is the page's width changing (D15.5): the caps read it
+  // through `--pf-vw`, a property set from script, and a change of it STARTS the width transition where
+  // the `100vw` it replaces (a viewport change) never did — so a resize would have animated the cap's
+  // new width; pinned, it lands at once, as it did on `100vw`. Its store publishes in the resize's own
+  // task, so this runs before that frame's style is resolved.
   useLayoutEffect(() => {
-    if (prevLayoutRef.current === layout && prevWidthRef.current === pageWidth) return;
+    if (prevLayoutRef.current === layout && prevOverlayRef.current === overlay && prevWidthRef.current === pageWidth) return;
     prevLayoutRef.current = layout;
+    prevOverlayRef.current = overlay;
     prevWidthRef.current = pageWidth;
     const shell = shellRef.current;
     if (!shell) return;
@@ -411,7 +423,7 @@ export function FocusPane() {
     void shell.offsetWidth; // force the reshape to settle with transitions suppressed
     const id = requestAnimationFrame(() => shell.classList.remove("no-anim"));
     return () => cancelAnimationFrame(id);
-  }, [layout, pageWidth]);
+  }, [layout, overlay, pageWidth]);
 
   // Stays MOUNTED across the collapse: `.open` drives the grid-track drawer, so the
   // close animation can play out instead of the strip vanishing the instant `expanded`
@@ -429,7 +441,8 @@ export function FocusPane() {
   useEffect(() => (caps.touchGestures && paneRef.current ? installTouchHost(paneRef.current) : undefined), []);
 
   // The phone's drawer (Phase 13, D13.27): an opening is refused while the pane is not in the page —
-  // the pairing card shows in its place — so the drawer's reactions need to know it is mounted.
+  // the pairing card shows in its place — so the drawer's reactions need to know it is mounted. On
+  // every phone page, whatever its width (it only records; the reactions ask the live line).
   useEffect(() => {
     if (!caps.paneDrawer) return;
     setPaneMounted(true);
@@ -579,7 +592,7 @@ export function FocusPane() {
    * unchanged), and a long-press elsewhere in the pane does nothing in Phase 11. Records and
    * installs listeners only (rule 3).
    *
-   * On the iPhone's drawer (`caps.paneDrawer`, Phase 13, D13.25 (c)) EVERY finger press in the pane
+   * On the iPhone's drawer (`phonePaneOverlay()` at the press, Phase 13, D13.25 (c)) EVERY finger press in the pane
    * is watched, with `handle` first when the press is on a handle (or stamped finger mode), then
    * `dismiss`: the swipe-to-close, a mirror of Phase 11's back swipe. It is asked only once the
    * finger is 10 px from its start (`moveFromPx`), claims a move that is leftward and at least twice
@@ -594,7 +607,9 @@ export function FocusPane() {
       (t instanceof Element ? t : t instanceof Node ? t.parentElement : null)?.closest<HTMLElement>(".focus-handle") ?? null;
     const target = e.target;
     const onHandle = stampedBy(e.pointerId) || !!handleAt(target);
-    if (!onHandle && !caps.paneDrawer) return;
+    // The drawer is the phone page's pane below the pane line only (Phase 15), asked at the press.
+    const drawer = phonePaneOverlay();
+    if (!onHandle && !drawer) return;
     const handleRecognizer: TouchRecognizer = {
       name: "handle",
       hold(at, claim) {
@@ -605,7 +620,7 @@ export function FocusPane() {
       },
     };
     const recognizers: TouchRecognizer[] = onHandle ? [handleRecognizer] : [];
-    if (caps.paneDrawer) recognizers.push(dismissRecognizer());
+    if (drawer) recognizers.push(dismissRecognizer());
     watchTouchPress(e.nativeEvent, e.currentTarget, recognizers);
   }
 
@@ -702,7 +717,7 @@ export function FocusPane() {
         useWindowState.getState().setFocusSidebarWidth(drawn ?? widthAt(ev));
         // The phone's drawer: a finger that MOVED the grip leaves no ghost click behind (see
         // eatGripCompat). A still tap's compat mousedown still reaches the grip and takes its mark.
-        if (caps.paneDrawer && src !== "mouse" && src.touch && Math.abs(ev.clientX - startX) > 2) eatGripCompat({ x: startX, y: startY ?? ev.clientY }, { x: ev.clientX, y: ev.clientY });
+        if (phonePaneOverlay() && src !== "mouse" && src.touch && Math.abs(ev.clientX - startX) > 2) eatGripCompat({ x: startX, y: startY ?? ev.clientY }, { x: ev.clientX, y: ev.clientY });
       },
       cancel: abort,
     });
@@ -891,8 +906,9 @@ export function FocusPane() {
   // Design System Modal's press-and-release rule, kept by the DOM's shape. Acting at the click, never
   // the pointerdown or pointerup, leaves nothing of the tap (its compat mousedown and click, each
   // hit-tested again) to land on the outline row beneath. A tap region, so iOS's tap approximation
-  // never re-aims a press on it onto the grip or a member.
-  if (!caps.paneDrawer) return shell;
+  // never re-aims a press on it onto the grip or a member. Only while the pane IS the drawer (Phase 15:
+  // below the pane line): beside the in-grid sidebar a scrim would take a grid cell.
+  if (!overlay) return shell;
   return (
     <>
       {shell}

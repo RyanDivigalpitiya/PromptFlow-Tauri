@@ -138,6 +138,13 @@ const keyed = (sel: string) => {
   const k = rootKeys(sel);
   return { mobile: k.has("data-platform=mobile"), phone: k.has("data-idiom=phone"), finger: k.has("data-finger") };
 };
+/** Which of a phone page's two lines a selector's root compound keys on (Phase 15, D15.2): the pane
+ * line (`data-width="compact"`, the drawer) and the sheet line (`data-sheet-width="compact"`, the
+ * full-screen sheets). */
+const lines = (sel: string) => {
+  const k = rootKeys(sel);
+  return { paneCompact: k.has("data-width=compact"), sheetCompact: k.has("data-sheet-width=compact") };
+};
 /** A rule any selector of whose list only matches on mobile: the platform, the phone idiom or a finger. */
 const mobileRule = (r: Rule) => r.selectors.some((x) => {
   const k = keyed(x);
@@ -277,6 +284,45 @@ describe("the page sits inside the safe area (D13.7)", () => {
     const cap = RULES.filter((r) => SIDEBAR_CAP.test(r.body));
     expect(cap.length).toBe(1);
     expect(cap[0].selectors.every((x) => keyed(x).mobile && x.includes(".sidebar"))).toBe(true);
+  });
+});
+
+/** Phase 15 (D15.2, D15.3): the phone's LAYOUT rules switch with the page's width, each on its own
+ * line; what follows the hardware stays on the idiom. */
+describe("the phone's layout keys on the page's width, its hardware rules on the idiom (Phase 15)", () => {
+  const phoneRules = RULES.filter((r) => r.selectors.length > 0 && r.selectors.every((x) => keyed(x).phone));
+  const subjects = (r: Rule) => r.selectors.map((x) => subjectOf(x));
+
+  it("every drawer rule — the grid's restack, the shell out of the grid, its width, the scrim — keys on the pane line (data-width=\"compact\")", () => {
+    const drawer = phoneRules.filter((r) => r.selectors.some((x) => /\.app-body\.sidebar\b|\.focus-scrim\b/.test(x)));
+    expect(drawer.length).toBeGreaterThanOrEqual(5);
+    for (const r of drawer) for (const x of r.selectors) expect(lines(x).paneCompact, where(r)).toBe(true);
+  });
+
+  it("every full-screen sheet rule — Settings, its pinned head and ✕ cell, its scroll padding, both backdrops, the template sheet and its body — keys on the sheet line (data-sheet-width=\"compact\")", () => {
+    const sheets = phoneRules.filter((r) => r.selectors.some((x) => /\.(settings-panel|settings-head|menu-backdrop|tpl-backdrop|tpl-sheet|tpl-field-body)\b/.test(x)));
+    expect(sheets.length).toBeGreaterThanOrEqual(8);
+    for (const r of sheets) for (const x of r.selectors) expect(lines(x).sheetCompact, where(r)).toBe(true);
+    const harness = RULES.filter((r) => r.file === "spike/spike.css" && r.selectors.some((x) => /:has\(/.test(x) && keyed(x).phone));
+    expect(harness.length).toBe(1);
+    expect(harness[0].selectors.every((x) => lines(x).sheetCompact), where(harness[0])).toBe(true);
+  });
+
+  it("the template sheet's hidden shortcut hint and its spacer stay on the idiom — no line (D15.3: a phone has no keys for them at any width)", () => {
+    const hint = phoneRules.filter((r) => r.selectors.some((x) => /\.tpl-hint\b/.test(x)));
+    expect(hint.map((r) => subjects(r).join(", ")).sort()).toEqual([".tpl-btn", ".tpl-hint"]);
+    for (const r of hint) for (const x of r.selectors) expect(lines(x), where(r)).toEqual({ paneCompact: false, sheetCompact: false });
+  });
+
+  it("no phone rule keys on a line's OTHER value, and none on both lines", () => {
+    for (const r of RULES) {
+      for (const x of r.selectors) {
+        const k = rootKeys(x);
+        expect(k.has("data-width=regular") || k.has("data-sheet-width=regular"), where(r)).toBe(false);
+        const l = lines(x);
+        expect(l.paneCompact && l.sheetCompact, where(r)).toBe(false);
+      }
+    }
   });
 });
 

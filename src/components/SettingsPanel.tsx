@@ -8,7 +8,7 @@ import { count, plural } from "../lib/counts";
 import { exportNotice, importNotice, type ExportOut, type ImportOut } from "../lib/dataNotices";
 import { OutlineLayout, Theme } from "../lib/layout";
 import { useFieldFollow } from "../lib/fieldFollow";
-import { caps } from "../lib/platform";
+import { caps, usePhoneFullSheets } from "../lib/platform";
 import { holdText } from "../lib/syncPopover";
 import { PairField } from "./PairField";
 import { SendDeletions } from "./SendDeletions";
@@ -574,6 +574,9 @@ export function SettingsPanel() {
   // The panel rides ⌘+/⌘− (all internals are em); clamped so it neither
   // shrinks unreadably nor outgrows the window.
   const ss = Math.min(Math.max(OutlineLayout.scale(fontSize), 0.9), 2.2);
+  // Whether Settings fills the page now: a phone page narrower than the sheet line (Phase 13, D13.5;
+  // Phase 15, D15.2 — 600 px, live: from it the iPad's popover). Never on the Mac or the iPad.
+  const full = usePhoneFullSheets();
   // Mobile (Phase 13, D13.19): a focused field — the Sync section's pairing field — brought back into
   // the panel's scroll once the soft keyboard shortens the page.
   const panelRef = useRef<HTMLDivElement>(null);
@@ -660,15 +663,16 @@ export function SettingsPanel() {
 
   return (
     <>
-      {/* On the phone (Phase 13, D13.5) Settings is a full-screen sheet: no inline width (it would
-          beat the sheet's rule and pin it 340 px wide at the left), and its backdrop is inert — the
-          only part of it a finger can reach is the strip round Phase 12's floating bar, which must
-          not close Settings; the ✕ is the close. */}
-      <div className="menu-backdrop" onClick={caps.fullScreenSheets ? undefined : () => s.openSettings(false)} />
+      {/* On a phone page below the sheet line (Phase 13, D13.5; Phase 15, D15.2) Settings is a
+          full-screen sheet: no inline width (it would beat the sheet's rule and pin it 340 px wide at
+          the left), and its backdrop is inert — the only part of it a finger can reach is the strip
+          round Phase 12's floating bar, which must not close Settings; the ✕ is the close. From the
+          line it is the iPad's popover, restyled in place (the panel and its scroll kept). */}
+      <div className="menu-backdrop" onClick={full ? undefined : () => s.openSettings(false)} />
       <div
         ref={panelRef}
         className="settings-panel"
-        style={{ fontSize: 13 * ss, width: caps.fullScreenSheets ? undefined : 340 * ss }}
+        style={{ fontSize: 13 * ss, width: full ? undefined : 340 * ss }}
       >
         <div className="settings-head">
           <span>Settings</span>

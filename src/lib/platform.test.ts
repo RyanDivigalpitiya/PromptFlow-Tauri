@@ -11,10 +11,16 @@ import {
   fingerMode,
   fingerSeed,
   fingerSeen,
+  fullSheetsFor,
   idiom,
   isPhantomPress,
   lastPointerKind,
   OUTLINE_MIN,
+  paneOverlayFor,
+  PHONE_REGULAR_LAYOUT,
+  PHONE_SHEET_MIN_WIDTH,
+  phoneFullSheets,
+  phonePaneOverlay,
   platform,
   pressKind,
   REGULAR_MIN_WIDTH,
@@ -37,10 +43,11 @@ describe("the spread rule", () => {
     expect(spreadFor(true, widthClassFor(320, "pad"))).toBe(false);
   });
 
-  it("never where the platform may not spread (the desktop; the iPhone, compact at any width anyway)", () => {
+  it("never where the platform may not spread (the desktop; the iPhone, whose cap is off — Phase 15 leaves its tight slots alone, D15.3, at any width)", () => {
     expect(spreadFor(false, "regular")).toBe(false);
     expect(spreadFor(false, "compact")).toBe(false);
-    expect(spreadFor(true, widthClassFor(1400, "phone"))).toBe(false);
+    for (const w of [382, 669, 867, 951, 1400]) expect(spreadFor(false, widthClassFor(w, "phone"))).toBe(false);
+    expect(spreadFor(true, widthClassFor(1400, "phone", false))).toBe(false);
   });
 });
 
@@ -54,9 +61,18 @@ describe("the width rule", () => {
     expect(widthClassFor(1100, "desktop")).toBe("regular");
   });
 
-  it("keeps an iPhone compact at any width", () => {
-    expect(widthClassFor(1400, "phone")).toBe("compact");
-    expect(widthClassFor(700, "phone")).toBe("compact");
+  it("lays a phone page out by its width (Phase 15, D15.2): compact below 700, regular from it — and with PHONE_REGULAR_LAYOUT off, compact at any width (Phase 13's rule, D15.11)", () => {
+    expect(PHONE_REGULAR_LAYOUT).toBe(true);
+    expect(widthClassFor(699, "phone")).toBe("compact");
+    expect(widthClassFor(700, "phone")).toBe("regular");
+    expect(widthClassFor(1400, "phone")).toBe("regular");
+    expect(widthClassFor(1400, "phone", false)).toBe("compact");
+    expect(widthClassFor(700, "phone", false)).toBe("compact");
+    // The flag is the phone's alone: the iPad and the Mac answer the same either way.
+    for (const w of [382, 699, 700, 1100]) {
+      expect(widthClassFor(w, "pad", false)).toBe(widthClassFor(w, "pad"));
+      expect(widthClassFor(w, "desktop", false)).toBe(widthClassFor(w, "desktop"));
+    }
   });
 
   it("leaves room for the default sidebar beside the outline's floor", () => {
@@ -72,10 +88,172 @@ describe("the width rule", () => {
     expect(dockFor("compact", "pad")).toBe("top");
   });
 
-  it("docks an iPhone's focus pane as the sidebar at every width — drawn as a drawer over the outline (Phase 13, D13.23)", () => {
+  it("docks an iPhone's focus pane as the sidebar at every width — a drawer over the outline when compact, in the grid when regular (Phase 13, D13.23; Phase 15)", () => {
     for (const w of [375, 700, 1400]) expect(dockFor(widthClassFor(w, "phone"), "phone")).toBe("sidebar");
     expect(dockFor("compact", "phone")).toBe("sidebar");
     expect(dockFor("regular", "phone")).toBe("sidebar");
+  });
+});
+
+/** Phase 15 (D15.2, D15.11): the phone page's two lines, per idiom, at the widths the iPhone Duo and
+ * its neighbours give — the outer display (382), the inner Split View (385), the outer window (466,
+ * what 100vw says there), each line ±1 (599/600, 699/700), the inner display tall (669) and wide (867),
+ * and its window (951) — for the pane (the drawer, `paneOverlayFor`), the sheets (full-screen,
+ * `fullSheetsFor`) and the dock. The iPad's and the Mac's answers are the same with the flag on or off. */
+describe("the phone page's two lines (Phase 15, D15.2)", () => {
+  const WIDTHS = [382, 385, 466, 599, 600, 669, 699, 700, 867, 951] as const;
+  // [width, pane overlay, full-screen sheets, width class] for a phone page.
+  const PHONE: Record<(typeof WIDTHS)[number], [boolean, boolean, "compact" | "regular"]> = {
+    382: [true, true, "compact"],
+    385: [true, true, "compact"],
+    466: [true, true, "compact"],
+    599: [true, true, "compact"],
+    600: [true, false, "compact"],
+    669: [true, false, "compact"],
+    699: [true, false, "compact"],
+    700: [false, false, "regular"],
+    867: [false, false, "regular"],
+    951: [false, false, "regular"],
+  };
+
+  it("the lines: the sheets at 600 (PHONE_SHEET_MIN_WIDTH), the pane at 700 (REGULAR_MIN_WIDTH, the iPad's own) — the sheet line is the narrower", () => {
+    expect(PHONE_SHEET_MIN_WIDTH).toBe(600);
+    expect(REGULAR_MIN_WIDTH).toBe(700);
+    expect(PHONE_SHEET_MIN_WIDTH).toBeLessThan(REGULAR_MIN_WIDTH);
+  });
+
+  for (const w of WIDTHS) {
+    const [overlay, full, cls] = PHONE[w];
+    it(`a phone page at ${w}: the pane ${overlay ? "the overlay drawer" : "the in-grid sidebar"}, the sheets ${full ? "full-screen" : "the iPad's"}, ${cls}, docked as the sidebar`, () => {
+      expect(paneOverlayFor(w, "phone")).toBe(overlay);
+      expect(fullSheetsFor(w, "phone")).toBe(full);
+      expect(widthClassFor(w, "phone")).toBe(cls);
+      expect(dockFor(widthClassFor(w, "phone"), "phone")).toBe("sidebar");
+    });
+    it(`an iPad page at ${w}: never the drawer, never full-screen sheets, its dock Phase 2's (${w >= 700 ? "sidebar" : "top"}) — the flag changes nothing`, () => {
+      for (const flag of [true, false]) {
+        expect(paneOverlayFor(w, "pad", flag)).toBe(false);
+        expect(fullSheetsFor(w, "pad", flag)).toBe(false);
+        expect(dockFor(widthClassFor(w, "pad", flag), "pad")).toBe(w >= 700 ? "sidebar" : "top");
+      }
+    });
+    it(`the desktop at ${w}: neither, either way`, () => {
+      for (const flag of [true, false]) {
+        expect(paneOverlayFor(w, "desktop", flag)).toBe(false);
+        expect(fullSheetsFor(w, "desktop", flag)).toBe(false);
+      }
+    });
+    it(`with PHONE_REGULAR_LAYOUT off, a phone page at ${w} is Phase 13's: the drawer, full-screen sheets, compact`, () => {
+      expect(paneOverlayFor(w, "phone", false)).toBe(true);
+      expect(fullSheetsFor(w, "phone", false)).toBe(true);
+      expect(widthClassFor(w, "phone", false)).toBe("compact");
+      expect(dockFor(widthClassFor(w, "phone", false), "phone")).toBe("sidebar");
+    });
+  }
+
+  it("the measured Duo pages (design-p15 §1): outer 382 × 644 the drawer and full sheets; inner tall 669 × 835 the drawer and the iPad's sheets; inner wide 867 × 635 the sidebar and the iPad's sheets", () => {
+    expect([paneOverlayFor(382, "phone"), fullSheetsFor(382, "phone")]).toEqual([true, true]);
+    expect([paneOverlayFor(669, "phone"), fullSheetsFor(669, "phone")]).toEqual([true, false]);
+    expect([paneOverlayFor(867, "phone"), fullSheetsFor(867, "phone")]).toEqual([false, false]);
+  });
+});
+
+/** The live answers (Phase 15): each from its own media query, read at the moment it is asked, with
+ * `<html data-width>` and `<html data-sheet-width>` following them — a fresh module under a stand-in
+ * page whose width the test moves, firing each query's `change` as WebKit does. */
+describe("the live lines and their stamps (Phase 15, D15.2)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+  /** A stand-in page `width` wide: `matchMedia("(min-width: Npx)")` answers by it, and `resize(w)`
+   * moves it and fires every crossed query's change listeners. */
+  const page = (width: number, dataset: Record<string, string>) => {
+    let w = width;
+    const queries: { n: number; last: boolean; ls: ((e: { matches: boolean }) => void)[]; mql: { matches: boolean; addEventListener: (t: string, l: (e: { matches: boolean }) => void) => void } }[] = [];
+    const matchMedia = (q: string) => {
+      const m = /\(min-width:\s*(\d+)px\)/.exec(q);
+      const n = m ? Number(m[1]) : Infinity;
+      const entry = {
+        n,
+        last: w >= n,
+        ls: [] as ((e: { matches: boolean }) => void)[],
+        mql: {
+          get matches() {
+            return w >= n;
+          },
+          addEventListener: (_t: string, l: (e: { matches: boolean }) => void) => entry.ls.push(l),
+        },
+      };
+      if (m) queries.push(entry);
+      return entry.mql;
+    };
+    vi.resetModules();
+    vi.stubGlobal("document", { documentElement: { dataset } });
+    vi.stubGlobal("window", { matchMedia, addEventListener: () => {} });
+    vi.stubGlobal("requestAnimationFrame", (cb: () => void) => setTimeout(cb, 0));
+    return {
+      resize(to: number) {
+        w = to;
+        for (const q of queries) {
+          if (q.last === w >= q.n) continue;
+          q.last = w >= q.n;
+          for (const l of [...q.ls]) l({ matches: q.last });
+        }
+      },
+      queries: () => queries.map((q) => q.n),
+    };
+  };
+
+  it("a phone page: the pane and the sheets switch live, each on its own line, the stamps with them — 382 → 867 → 669 → 867 → 382 (the Duo's sweep)", async () => {
+    const dataset: Record<string, string> = { platform: "mobile", idiom: "phone" };
+    const pg = page(382, dataset);
+    const P = await import("./platform");
+    P.installPlatformWatches();
+    const seen: [number, boolean, boolean, string, string][] = [];
+    const at = (w: number) => seen.push([w, P.phonePaneOverlay(), P.phoneFullSheets(), dataset.width, dataset.sheetWidth]);
+    at(382);
+    for (const w of [867, 669, 867, 382]) {
+      pg.resize(w);
+      at(w);
+    }
+    expect(seen).toEqual([
+      [382, true, true, "compact", "compact"],
+      [867, false, false, "regular", "regular"],
+      [669, true, false, "compact", "regular"],
+      [867, false, false, "regular", "regular"],
+      [382, true, true, "compact", "compact"],
+    ]);
+    // One query per line, no more (the width class's and the sheets').
+    expect(pg.queries().filter((n) => n === 700).length).toBe(1);
+    expect(pg.queries().filter((n) => n === 600).length).toBe(1);
+  });
+
+  it("subscribers hear each line's crossings only: 669 → 699 → 700 → 600 → 599", async () => {
+    const pg = page(669, { platform: "mobile", idiom: "phone" });
+    const P = await import("./platform");
+    const pane: string[] = [];
+    const sheets: boolean[] = [];
+    P.onWidthClassChange((w) => pane.push(w));
+    P.onPhoneSheetsChange((full) => sheets.push(full));
+    for (const w of [699, 700, 600, 599]) pg.resize(w);
+    expect(pane).toEqual(["regular", "compact"]);
+    expect(sheets).toEqual([true]);
+  });
+
+  it("an iPad page: never the drawer or full-screen sheets at any width, no data-sheet-width, and no sheet query made", async () => {
+    const dataset: Record<string, string> = { platform: "mobile", idiom: "pad" };
+    const pg = page(382, dataset);
+    const P = await import("./platform");
+    P.installPlatformWatches();
+    P.onPhoneSheetsChange(() => {});
+    for (const w of [382, 669, 867]) {
+      pg.resize(w);
+      expect([P.phonePaneOverlay(), P.phoneFullSheets()]).toEqual([false, false]);
+    }
+    expect(dataset.width).toBe("regular");
+    expect("sheetWidth" in dataset).toBe(false);
+    expect(pg.queries()).not.toContain(600);
   });
 });
 
@@ -153,6 +331,8 @@ describe("outside a page (no stamp)", () => {
     expect(Object.isFrozen(caps)).toBe(true);
     expect(lastPointerKind()).toBe("mouse");
     expect(widthClass()).toBe("regular");
+    expect(phonePaneOverlay()).toBe(false);
+    expect(phoneFullSheets()).toBe(false);
   });
 });
 
@@ -298,8 +478,8 @@ describe("one platform module", () => {
   it("no other source file reads or writes the stamps", () => {
     const src = join(__dirname, "..");
     const banned = [
-      /dataset\.(platform|idiom|pointer|width|finger)\b/,
-      /data-(platform|idiom|pointer|width|finger)\b/,
+      /dataset\.(platform|idiom|pointer|width|sheetWidth|finger)\b/,
+      /data-(platform|idiom|pointer|width|sheet-width|finger)\b/,
       /\bisMobile\b/,
     ];
     const hits: string[] = [];

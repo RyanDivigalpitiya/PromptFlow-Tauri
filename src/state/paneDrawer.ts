@@ -1,5 +1,6 @@
+import { onWidthClassChange, phonePaneOverlay, type WidthClass } from "../lib/platform";
 import { askOpen } from "./ask";
-import { dismissField } from "./keyboard";
+import { dismissField, useKeyboard } from "./keyboard";
 import { useMenus } from "./menus";
 import { useSettings } from "./settings";
 import { templateEditorOpen } from "./templateEditor";
@@ -28,8 +29,22 @@ import { useWindowState } from "./windowState";
  *     template sheet, in-app menu or ask over it (the SPARC Design System Modal's "Escape closes the
  *     topmost" rule).
  *
- * Installed from App behind `caps.paneDrawer` (never at module scope, so the desktop and the iPad
- * install nothing). Stateful (the mount flag): it declines HMR, as every `state/` module does. */
+ * Since Phase 15 (design-p15 D15.2, D15.4) the drawer is the phone page's pane only BELOW the pane
+ * line (700 px, `phonePaneOverlay`); from it the pane is the iPad's in-grid sidebar, which none of the
+ * above applies to (a focus leaves it open, opening it blurs nothing, Escape is not its). So every
+ * reaction and the Escape read the live answer at the moment they run — never a value cached at
+ * install — and the module also owns the pane's state across the switch (`paneAtSwitch`):
+ *
+ *   - REGULAR → COMPACT: the open sidebar becomes the open drawer, EXCEPT while a field is focused or
+ *     the soft keyboard is up, when it closes (D13.27: the drawer never shares the screen with the
+ *     soft keyboard). No dismiss runs: the state did not open.
+ *   - COMPACT → REGULAR: the sidebar shows if the drawer was open or the regular-width preference
+ *     (`paneRegularOpen`, windowState) is open. The drawer's reactions are not asked (the page is
+ *     regular by then), so a restored sidebar never ends the edit the phone opened on.
+ *
+ * Installed from App behind `caps.paneDrawer` — the phone idiom, at every width — never at module
+ * scope, so the desktop and the iPad install nothing. Stateful (the mount flag): it declines HMR, as
+ * every `state/` module does. */
 
 /** What the drawer's transitions read from the window state. */
 export interface DrawerFacts {
@@ -53,6 +68,34 @@ export function drawerTakesEscape(s: { open: boolean; settings: boolean; sheet: 
   return s.open && !s.settings && !s.sheet && !s.menu && !s.ask;
 }
 
+/** Pure (Phase 15, D15.4): whether the pane is open just after the phone page crosses the pane line
+ * `to` the given width class — `open` its state before, `regularOpen` the regular-width preference,
+ * `editing` a field focused or the soft keyboard up. */
+export function paneAtSwitch(to: WidthClass, s: { open: boolean; regularOpen: boolean; editing: boolean }): boolean {
+  return to === "compact" ? s.open && !s.editing : s.open || s.regularOpen;
+}
+
+const TYPED_INPUTS = new Set(["text", "search", "url", "email", "password", "tel", "number"]);
+
+/** Whether this element takes typing (so a soft keyboard is up, or rises, for it): a text field, a
+ * textarea or an editable — not a checkbox, a colour well or a button. */
+export function takesTyping(el: { tagName?: string; type?: string; isContentEditable?: boolean } | null | undefined): boolean {
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  if (el.tagName === "TEXTAREA") return true;
+  return el.tagName === "INPUT" && TYPED_INPUTS.has((el.type ?? "text").toLowerCase());
+}
+
+/** A field is focused or the soft keyboard is up, now (D13.27's test at the switch): an outline row
+ * in edit, any typed field (Settings' pairing field, the template sheet's), or a soft keyboard of this
+ * app's on screen. */
+function editingNow(): boolean {
+  if (useWindowState.getState().focusId !== null) return true;
+  const k = useKeyboard.getState();
+  if (k.soft && k.local !== false) return true;
+  return typeof document !== "undefined" && takesTyping(document.activeElement as HTMLElement | null);
+}
+
 let mounted = false;
 
 /** FocusPane's mount effect (under `caps.paneDrawer`): whether the pane is in the page — it is not
@@ -61,9 +104,12 @@ export function setPaneMounted(on: boolean): void {
   mounted = on;
 }
 
-/** The drawer's reactions and its Escape (App, behind `caps.paneDrawer`). Returns the remover. */
+/** The drawer's reactions and its Escape (App, behind `caps.paneDrawer`), each asking the live pane
+ * line, and the pane's state across that line's switch. Returns the remover. */
 export function installPaneDrawer(): () => void {
   const off = useWindowState.subscribe((next, prev) => {
+    // The in-grid sidebar (a regular-width phone page) is not a drawer: nothing reacts.
+    if (!phonePaneOverlay()) return;
     const r = drawerReaction(prev, next, mounted);
     if (r === "dismiss") {
       // Phase 12's Dismiss itself (the toolbar's, and G4-1's hide-key end): one definition of the action.
@@ -77,7 +123,7 @@ export function installPaneDrawer(): () => void {
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== "Escape" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     const take = drawerTakesEscape({
-      open: useWindowState.getState().focusPaneExpanded,
+      open: phonePaneOverlay() && useWindowState.getState().focusPaneExpanded,
       settings: useSettings.getState().settingsOpen,
       sheet: templateEditorOpen(),
       menu: useMenus.getState().open !== null,
@@ -88,8 +134,16 @@ export function installPaneDrawer(): () => void {
     useWindowState.getState().closeFocusPane();
   };
   window.addEventListener("keydown", onKey, true);
+  // The pane line crossed (D15.4): the state the other side of it starts in. The media query has
+  // already changed when this runs, so the reactions above, asked by this set, read the NEW side.
+  const offSwitch = onWidthClassChange((w) => {
+    const s = useWindowState.getState();
+    const open = paneAtSwitch(w, { open: s.focusPaneExpanded, regularOpen: s.paneRegularOpen, editing: editingNow() });
+    if (open !== s.focusPaneExpanded) useWindowState.setState({ focusPaneExpanded: open });
+  });
   return () => {
     off();
+    offSwitch();
     window.removeEventListener("keydown", onKey, true);
   };
 }

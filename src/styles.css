@@ -2489,10 +2489,11 @@ body {
 /* The focus pane's sidebar on mobile (mobile plan 2.5): the window's width places the pane
    (a sidebar from REGULAR_MIN_WIDTH, 700px, up — lib/platform.ts), and however wide a wider
    window left the sidebar, the outline keeps OUTLINE_MIN (420px; keep in step) beside it,
-   down to the sidebar's own 180px floor — on the iPad: the iPhone's pane is a drawer over the
-   outline, its width the rule after this one (Phase 13). The page's width is `--pf-vw` (Phase 15,
-   D15.5: `100vw` counts the window, safe-area side insets included). Accepted edge: a grip drag past
-   the cap stops visually but commits the dragged width (Phase 11.6 revisits the grips on touch). */
+   down to the sidebar's own 180px floor — on the iPad, and on a phone page 700 px and wider (Phase
+   15, D15.2: the open iPhone Duo); a narrower phone's pane is a drawer over the outline, its width
+   the rule after this one (Phase 13). The page's width is `--pf-vw` (D15.5: `100vw` counts the
+   window, safe-area side insets included). Accepted edge: a grip drag past the cap stops visually
+   but commits the dragged width (Phase 11.6 revisits the grips on touch). */
 :root[data-platform="mobile"] .app-body.sidebar .focus-pane-shell.open,
 :root[data-platform="mobile"] .app-body.sidebar .focus-pane {
   width: min(var(--focus-sidebar-width, 280px), max(180px, var(--pf-vw, 100vw) - 420px));
@@ -2500,20 +2501,23 @@ body {
 
 /* On the iPhone the focus pane is a LEFT DRAWER over the outline (Phase 13.1, D13.23–D13.26):
    docked as the sidebar at every width (lib/platform.ts dockFor), but out of the grid, so the
-   outline keeps the page's whole width and its scroll place. Placement and stacking follow
+   outline keeps the page's whole width and its scroll place. Below the pane line only (Phase 15,
+   D15.2: `data-width="compact"`, a phone page narrower than 700 px, the stamp lib/platform.ts keeps
+   live from the same media query as `phonePaneOverlay`): a wider phone page — the open iPhone Duo —
+   inherits the iPad's in-grid sidebar above, its cap included. Placement and stacking follow
    the SPARC Design System's Side Pane (absolute at its box's left, top and bottom, over the
    content, resizable from its right edge); the pane inside is PromptFlow's own, unchanged.
    The motion is the desktop sidebar's own: the base `.app-body.sidebar .focus-pane-shell`
    width transition on --focus-pane-anim-*, untouched here. The #151515 backing (the page's,
    MOBILE_BACKGROUND) sits under the pane's 2.5% wash, so the drawer is the iPad sidebar's
    colour and the outline never shows through. */
-:root[data-idiom="phone"] .app-body.sidebar {
+:root[data-idiom="phone"][data-width="compact"] .app-body.sidebar {
   position: relative;
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas: "outline";
 }
 
-:root[data-idiom="phone"] .app-body.sidebar .focus-pane-shell {
+:root[data-idiom="phone"][data-width="compact"] .app-body.sidebar .focus-pane-shell {
   grid-area: auto;
   position: absolute;
   left: 0;
@@ -2528,10 +2532,10 @@ body {
    at least 56px of the outline — the scrim — always shows (D13.24). The page's width is `--pf-vw`
    (Phase 15, D15.5): `100vw` is the WINDOW's, which on the iPhone Duo's outer display is 466 against
    a 382 page (the status column), so a 100vw cap let a widened drawer reach 410px, past the page's
-   right edge, with no scrim left at all. After Phase 2's mobile cap above, which stays the iPad's:
-   the same specificity, so file order (mobileCss.test.ts (d)). */
-:root[data-idiom="phone"] .app-body.sidebar .focus-pane-shell.open,
-:root[data-idiom="phone"] .app-body.sidebar .focus-pane {
+   right edge, with no scrim left at all. After Phase 2's mobile
+   cap above, which stays the iPad's: the same specificity, so file order (mobileCss.test.ts (d)). */
+:root[data-idiom="phone"][data-width="compact"] .app-body.sidebar .focus-pane-shell.open,
+:root[data-idiom="phone"][data-width="compact"] .app-body.sidebar .focus-pane {
   width: min(var(--focus-sidebar-width, 280px), calc(var(--pf-vw, 100vw) - 56px));
 }
 
@@ -2541,7 +2545,7 @@ body {
    Design System's Command Centre scrim; it fades on the drawer's own clock (D13.26), its
    visibility held until the fade-out ends so a closing scrim takes no tap. Under the drawer
    (35), above the outline's drop marker (30), below every menu, sheet and bar. */
-:root[data-idiom="phone"] .focus-scrim {
+:root[data-idiom="phone"][data-width="compact"] .focus-scrim {
   position: absolute;
   inset: 0;
   z-index: 34;
@@ -2554,7 +2558,7 @@ body {
     visibility 0s linear var(--focus-pane-anim-dur);
 }
 
-:root[data-idiom="phone"] .focus-scrim.open {
+:root[data-idiom="phone"][data-width="compact"] .focus-scrim.open {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
@@ -3044,8 +3048,12 @@ body {
    offset is CLEARANCE for Phase 12's floating bar, or a docked hardware keyboard's bar, whichever is
    larger (Phase 12's own shell clearance) — an inset, not a padding: the padding stays equal on all
    four sides. These rules come after Phase 12's mobile ones for the same boxes, which they override
-   at equal specificity (file order; mobileCss.test.ts (d)). */
-:root[data-idiom="phone"] .settings-panel {
+   (file order; mobileCss.test.ts (d)). Below the sheet line only (Phase 15, D15.2:
+   `data-sheet-width="compact"`, a phone page narrower than 600 px, kept live by lib/platform.ts beside
+   `phoneFullSheets`): a wider phone page — the open iPhone Duo, either way up — gets the iPad's popover
+   and centred sheet, restyled in place. What follows the HARDWARE stays on the idiom (D15.3): the
+   template sheet's hidden shortcut hint below. */
+:root[data-idiom="phone"][data-sheet-width="compact"] .settings-panel {
   inset: 0 0 max(var(--pf-bottom-bar, 0px), var(--pf-kb-cover, 0px)) 0;
   max-width: none;
   max-height: none;
@@ -3068,7 +3076,7 @@ body {
    (lib/fieldFollow.ts) put what they reveal below the head, not under it. The SPARC Design System's
    Modal lets its title row scroll away because its scrim and Escape still close it; this sheet has
    neither, so its head stays. */
-:root[data-idiom="phone"] .settings-head {
+:root[data-idiom="phone"][data-sheet-width="compact"] .settings-head {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -3078,24 +3086,24 @@ body {
     0 4px 0 #151515;
 }
 
-:root[data-idiom="phone"] .settings-panel {
+:root[data-idiom="phone"][data-sheet-width="compact"] .settings-panel {
   scroll-padding-top: calc(2.925em + 4px);
 }
 
 /* Behind it the page in the same colour, and inert (SettingsPanel): the only part of it a finger can
    reach is the strip round Phase 12's floating bar, which must not close Settings. */
-:root[data-idiom="phone"] .menu-backdrop {
+:root[data-idiom="phone"][data-sheet-width="compact"] .menu-backdrop {
   background: #151515;
 }
 
-:root[data-idiom="phone"] .tpl-backdrop {
+:root[data-idiom="phone"][data-sheet-width="compact"] .tpl-backdrop {
   background: #151515;
 }
 
 /* The fixed inset decides the sheet's size (Phase 12's height rule and the backdrop's bottom padding
    no longer place anything). A short page — a small phone with the soft keyboard up at a large text
    size — scrolls the sheet rather than crushing its body to a line and pushing Save off the bottom. */
-:root[data-idiom="phone"] .tpl-sheet {
+:root[data-idiom="phone"][data-sheet-width="compact"] .tpl-sheet {
   position: fixed;
   inset: 0 0 max(var(--pf-bottom-bar, 0px), var(--pf-kb-cover, 0px)) 0;
   width: auto;
@@ -3109,13 +3117,15 @@ body {
 
 /* About three lines of the body at the default font (measured: 3.1), so a short page scrolls the
    sheet rather than collapsing the body. */
-:root[data-idiom="phone"] .tpl-field-body {
+:root[data-idiom="phone"][data-sheet-width="compact"] .tpl-field-body {
   min-height: 7.5em;
 }
 
 /* "⌘S to save · Esc to close": a phone has no keys for them (a hardware keyboard still does; the hint
    is text only). Out of the flow, so its min-content width no longer pushes Save off a narrow page at
-   a large font; Cancel's auto margin is the spacer that keeps Cancel and Save at the trailing edge. */
+   a large font; Cancel's auto margin is the spacer that keeps Cancel and Save at the trailing edge.
+   On the IDIOM, at every width (Phase 15, D15.3): the open iPhone Duo's centred sheet has no keys for
+   them either — a hardware rule, not a layout one. */
 :root[data-idiom="phone"] .tpl-hint {
   display: none;
 }
@@ -3166,8 +3176,10 @@ body {
    44 px above, inside the panel's padding, as the template head's does. A symmetric cell reached about
    6 px into the rows below the band at text 14, so a tap on a checkbox scrolled just under the head
    closed Settings. Where the padding is shorter than that rest (a ✕ under about 25 px tall: the default
-   text size's is 24) the page's top edge ends the cell, 42 px tall there rather than 44. */
-:root[data-idiom="phone"][data-finger] .settings-head .bar-btn {
+   text size's is 24) the page's top edge ends the cell, 42 px tall there rather than 44. Only where
+   the head IS pinned: below the sheet line (Phase 15); the popover's head scrolls with it, as the
+   iPad's does. */
+:root[data-idiom="phone"][data-sheet-width="compact"][data-finger] .settings-head .bar-btn {
   --cell-b: max(0px, min(calc((44px - 1.5em) / 2), 4px));
   --cell-t: max(0px, calc(44px - 1.5em - var(--cell-b)));
 }

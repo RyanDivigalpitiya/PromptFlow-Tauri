@@ -13,9 +13,15 @@ import { useSyncExternalStore } from "react";
  *
  * Not the user agent: an iPad's WKWebView reports a desktop Mac UA by default.
  *
- * An iPhone's width class is always compact, and its focus pane a drawer (Phase 13: `dockFor`
- * answers the sidebar dock for the phone idiom at every width, `caps.paneDrawer` draws it over the
- * outline).
+ * A phone page is laid out by its WIDTH (Phase 15, D15.2 — the iPhone Duo opens to 867 × 635 and
+ * turns to 669 × 835), on two lines, each live from its own media query: the focus pane is the
+ * overlay drawer below `REGULAR_MIN_WIDTH` (700, the iPad's own line) and the iPad's in-grid sidebar
+ * from it (`phonePaneOverlay`); Settings and the template editor fill the page below
+ * `PHONE_SHEET_MIN_WIDTH` (600) and are the iPad's popover and centred sheet from it
+ * (`phoneFullSheets`). `caps.paneDrawer` and `caps.fullScreenSheets` keep meaning "this device MAY"
+ * (the phone idiom); every use site asks the live answer. `PHONE_REGULAR_LAYOUT = false` restores
+ * Phase 13's every-width phone layout (an iPhone compact at any width, its pane a drawer, its sheets
+ * full-screen) in one line (D15.11).
  *
  * Pure rules (`widthClassFor`, `dockFor`, `pressKind`, `isPhantomPress`, and finger mode's
  * `fingerSeed`, `fingerClearAllowed`, `fingerSeen` / `fingerGone` / `sweepFingers`) live here beside
@@ -155,10 +161,11 @@ export const caps: Readonly<{
    * phone they are the only VISIBLE undo while nothing is being edited. The iPad keeps Phase 12's
    * 420 px rule. */
   undoAtEveryWidth: boolean;
-  /** Settings and the template editor fill the page (Phase 13, D13.5, D13.6, D13.21): each a
+  /** Settings and the template editor MAY fill the page (Phase 13, D13.5, D13.6, D13.21): each a
    * full-screen sheet in the app's own #151515, its backdrop inert (a press beside Phase 12's floating
    * bar must not close it), the template sheet's actions row fitted to the width (`tplSheetScale`).
-   * The phone only: the iPad keeps its popover and centred sheet. */
+   * The phone only: the iPad keeps its popover and centred sheet. Whether they DO is the live sheet
+   * line (Phase 15, D15.2): `phoneFullSheets` / `usePhoneFullSheets`, below 600 px. */
   fullScreenSheets: boolean;
   /** The keyboard bar's New line sits in its FIRST group, after Indent (Ryan, 2026-11-30, "yes move
    * it up": it was the 10th of 12 buttons, past the bar's right edge at rest on every phone), so it is
@@ -176,7 +183,11 @@ export const caps: Readonly<{
    * member's tap (which reveals that member's current task WITHOUT focusing it) and by any focus of
    * the outline; its opening dismisses the soft keyboard (a blur, `clearFocus`, the touch selection
    * ended) and is refused while the pairing card shows in the pane's place (`state/paneDrawer.ts`).
-   * The phone only: the iPad keeps Phase 2's width rule (the sidebar from 700 px, the strip below). */
+   * The phone only: the iPad keeps Phase 2's width rule (the sidebar from 700 px, the strip below).
+   * This says the device MAY draw the drawer; whether it DOES is the live pane line (Phase 15, D15.2):
+   * `phonePaneOverlay` / `usePhonePaneOverlay`, below 700 px — from 700 a phone page gets the iPad's
+   * in-grid sidebar. A member's focus-free reveal stays on this cap (the idiom: a phone has no
+   * hardware keyboard for the caret it would raise, D15.3). */
   paneDrawer: boolean;
   /** The in-app row menu offers the touch routes to the Mac's ⌘⇧F and ⌘⇧N (Phase 13, D13.13): Pin
    * to Focus / Unpin from Focus and Add Note, after Select. The menu itself is decided natively
@@ -271,32 +282,62 @@ export const caps: Readonly<{
  * desktop's is a translucent wash over the window's vibrancy instead. */
 export const MOBILE_BACKGROUND = "#151515";
 
-/** The narrowest the outline may get beside the focus-pane sidebar on the iPad (the iPhone's pane is
- * a drawer over the outline, Phase 13, so it takes none of the outline's width). */
+/** The narrowest the outline may get beside the focus-pane sidebar on the iPad and on a regular-width
+ * phone page (a compact phone page's pane is a drawer over the outline, Phase 13, so it takes none of
+ * the outline's width). */
 export const OUTLINE_MIN = 420;
 
 /** From this width up (CSS px) the window is "regular" and the focus pane docks as a
  * sidebar; below it, "compact", a strip on top. The default sidebar (280) plus
  * `OUTLINE_MIN`, which keeps a half-screen split of the iPad's 1600-px-class window a
- * sidebar. Tuned in the simulator (Phase 2's check, S2). The iPad's: an iPhone is compact at every
- * width and its pane a drawer whatever the width (`dockFor`). */
+ * sidebar. Tuned in the simulator (Phase 2's check, S2). A phone page's pane line too (Phase 15,
+ * D15.2): below it the iPhone's overlay drawer, from it the iPad's in-grid sidebar — so the open
+ * iPhone Duo held like a book (867) tiles, and turned tall (669) keeps the drawer, as Apple's own
+ * `NavigationSplitView` declines to tile at 669 pt. */
 export const REGULAR_MIN_WIDTH = 700;
 
-/** The width rule, pure: an iPhone is always compact (and its focus pane a drawer, `dockFor`);
- * anything else is regular from `REGULAR_MIN_WIDTH` up. */
-export function widthClassFor(width: number, idiom: Idiom): WidthClass {
-  return classify(width >= REGULAR_MIN_WIDTH, idiom);
+/** Phase 15 (D15.2, D15.11): a phone page is laid out by its width — the pane by `REGULAR_MIN_WIDTH`,
+ * the sheets by `PHONE_SHEET_MIN_WIDTH`. `false` restores Phase 13's every-width phone layout (13.1 /
+ * Q17: the drawer "docked as the sidebar at every phone width", full-screen sheets, D13.1's "an iPhone
+ * is always compact") in this one line; qa's Duo pins (section 27) flip with it. */
+export const PHONE_REGULAR_LAYOUT = true;
+
+/** From this width up (CSS px) a phone page's Settings and template editor are the iPad's popover and
+ * centred sheet; below it they fill the page (Phase 15, D15.2): the iPhone Duo's outer display (382)
+ * and its inner Split View keep the full-screen sheets, its inner display (669 tall, 867 wide — regular
+ * × regular for UIKit in both orientations) gets the centred ones, as Apple's own sheets are there. */
+export const PHONE_SHEET_MIN_WIDTH = 600;
+
+/** The width rule, pure: regular from `REGULAR_MIN_WIDTH` up, compact below — a phone too while
+ * `phoneByWidth` (`PHONE_REGULAR_LAYOUT`, Phase 15); with it off an iPhone is compact at any width. */
+export function widthClassFor(width: number, idiom: Idiom, phoneByWidth: boolean = PHONE_REGULAR_LAYOUT): WidthClass {
+  return classify(width >= REGULAR_MIN_WIDTH, idiom, phoneByWidth);
 }
 
-function classify(wide: boolean, idiom: Idiom): WidthClass {
-  return idiom !== "phone" && wide ? "regular" : "compact";
+function classify(wide: boolean, idiom: Idiom, phoneByWidth: boolean = PHONE_REGULAR_LAYOUT): WidthClass {
+  return wide && (idiom !== "phone" || phoneByWidth) ? "regular" : "compact";
+}
+
+/** Pure (Phase 15, D15.2): whether the focus pane is the iPhone's OVERLAY drawer — a phone page in the
+ * compact width class (below `REGULAR_MIN_WIDTH`; every phone page with `phoneByWidth` off). Never
+ * the iPad or the Mac. */
+export function paneOverlayFor(width: number, forIdiom: Idiom, phoneByWidth: boolean = PHONE_REGULAR_LAYOUT): boolean {
+  return forIdiom === "phone" && widthClassFor(width, forIdiom, phoneByWidth) === "compact";
+}
+
+/** Pure (Phase 15, D15.2): whether Settings and the template editor FILL the page — a phone page
+ * narrower than `PHONE_SHEET_MIN_WIDTH` (every phone page with `phoneByWidth` off). Never the iPad or
+ * the Mac. */
+export function fullSheetsFor(width: number, forIdiom: Idiom, phoneByWidth: boolean = PHONE_REGULAR_LAYOUT): boolean {
+  return forIdiom === "phone" && !(phoneByWidth && width >= PHONE_SHEET_MIN_WIDTH);
 }
 
 /** Where the focus pane docks for a width class: a sidebar when regular, the top strip when
  * compact (mobile; the desktop keeps its own rule in `state/windowState.ts`) — and on an iPhone the
- * sidebar at every width (Phase 13, D13.23): the width class stays compact, but the pane is the
- * sidebar dock drawn as a drawer over the outline (`caps.paneDrawer`), so `FocusPaneLayout` keeps its
- * two values. `forIdiom` defaults to this page's idiom; the iPad's answers are Phase 2's exactly. */
+ * sidebar in both classes (Phase 13, D13.23; Phase 15): the in-grid sidebar when regular, and when
+ * compact the sidebar dock drawn as a drawer over the outline (`phonePaneOverlay`), so
+ * `FocusPaneLayout` keeps its two values and a phone never shows the top strip. `forIdiom` defaults to
+ * this page's idiom; the iPad's answers are Phase 2's exactly. */
 export function dockFor(w: WidthClass, forIdiom: Idiom = idiom): "sidebar" | "top" {
   if (forIdiom === "phone") return "sidebar";
   return w === "regular" ? "sidebar" : "top";
@@ -349,6 +390,76 @@ export function onWidthClassChange(cb: (w: WidthClass) => void): () => void {
 /** The width class as React state. */
 export function useWidthClass(): WidthClass {
   return useSyncExternalStore(onWidthClassChange, widthClass);
+}
+
+// ---- Phase 15 (D15.2): the phone page's two lines, live ------------------------------------------
+
+/** Whether the focus pane is the overlay drawer NOW (the pane line): a phone page in the compact width
+ * class — the same media query `data-width` and the CSS read, so the drawer CSS and this answer agree
+ * in every frame. False on the iPad and the Mac. Event-time: ask it inside a handler, never cache it. */
+export function phonePaneOverlay(): boolean {
+  return idiom === "phone" && widthClass() === "compact";
+}
+
+let sheetQuery: MediaQueryList | null | undefined;
+function sheetMedia(): MediaQueryList | null {
+  if (sheetQuery === undefined) {
+    sheetQuery =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia(`(min-width: ${PHONE_SHEET_MIN_WIDTH}px)`)
+        : null;
+  }
+  return sheetQuery;
+}
+
+/** Whether Settings and the template editor fill the page NOW (the sheet line): a phone page narrower
+ * than `PHONE_SHEET_MIN_WIDTH`, from its own media query (the one `data-sheet-width` and the CSS
+ * read). False on the iPad and the Mac; true at every phone width with `PHONE_REGULAR_LAYOUT` off.
+ * Outside a browser (vitest) a phone page reads as wide. Event-time: ask it inside a handler. */
+export function phoneFullSheets(): boolean {
+  if (idiom !== "phone") return false;
+  if (!PHONE_REGULAR_LAYOUT) return true;
+  const m = sheetMedia();
+  return !(m ? m.matches : true);
+}
+
+const sheetSubs = new Set<(full: boolean) => void>();
+let sheetWatched = false;
+let sheetLast: boolean | null = null;
+
+/** Call `cb` whenever the sheet line is crossed (a phone page only: elsewhere the answer never
+ * changes, and nothing is listened to). Returns the unsubscribe. */
+export function onPhoneSheetsChange(cb: (full: boolean) => void): () => void {
+  sheetSubs.add(cb);
+  const m = idiom === "phone" && PHONE_REGULAR_LAYOUT ? sheetMedia() : null;
+  if (m && !sheetWatched) {
+    sheetWatched = true;
+    sheetLast = phoneFullSheets();
+    m.addEventListener("change", () => {
+      const full = phoneFullSheets();
+      if (full === sheetLast) return;
+      sheetLast = full;
+      for (const sub of [...sheetSubs]) sub(full);
+    });
+  }
+  return () => {
+    sheetSubs.delete(cb);
+  };
+}
+
+const phonePaneSub = idiom === "phone" ? onWidthClassChange : () => () => {};
+const phoneSheetSub = idiom === "phone" && PHONE_REGULAR_LAYOUT ? onPhoneSheetsChange : () => () => {};
+
+/** `phonePaneOverlay` as React state: it changes only when the page crosses the pane line. The iPad
+ * and the Mac subscribe to nothing (the desktop's media query stays unwatched). */
+export function usePhonePaneOverlay(): boolean {
+  return useSyncExternalStore(phonePaneSub, phonePaneOverlay);
+}
+
+/** `phoneFullSheets` as React state: it changes only when the page crosses the sheet line. The iPad
+ * and the Mac subscribe to nothing. */
+export function usePhoneFullSheets(): boolean {
+  return useSyncExternalStore(phoneSheetSub, phoneFullSheets);
 }
 
 /** Pure: whether the trailing actions sit a finger pitch apart (gate 4's G4-3 and its review) —
@@ -534,7 +645,9 @@ export function fingerTouching(pointerId: number): void {
 let installed = false;
 
 /** Install the mobile watches, once, from `main.tsx` before the first render. On mobile:
- * `<html data-width>` follows the width class, `<html data-pointer>` (with `caps.pointerWatch`)
+ * `<html data-width>` follows the width class (on a phone page, the pane line: `compact` is the
+ * drawer), on a phone page `<html data-sheet-width>` follows the sheet line (`compact`: the sheets fill
+ * the page; Phase 15, D15.2), `<html data-pointer>` (with `caps.pointerWatch`)
  * follows the last press's pointer kind, and `<html data-finger>` (with `caps.fingerMode`) marks
  * finger mode. The desktop gets no attributes and no listeners.
  *
@@ -565,6 +678,12 @@ export function installPlatformWatches(): void {
   onWidthClassChange((w) => {
     el.dataset.width = w;
   });
+  if (idiom === "phone") {
+    el.dataset.sheetWidth = phoneFullSheets() ? "compact" : "regular";
+    onPhoneSheetsChange((full) => {
+      el.dataset.sheetWidth = full ? "compact" : "regular";
+    });
+  }
 
   const opts: AddEventListenerOptions = { capture: true, passive: true };
   if (caps.fingerMode) installFingerWatch(el, opts);

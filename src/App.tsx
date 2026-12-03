@@ -536,8 +536,10 @@ export default function App() {
 
   // The iPhone: the focus pane is a left drawer over the outline (Phase 13, D13.25–D13.27) — its
   // opening dismisses the soft keyboard (and is refused while the pairing card shows), a focus while
-  // it is open closes it, and Escape closes it when it is topmost (`state/paneDrawer.ts`). The Mac
-  // and the iPad install nothing.
+  // it is open closes it, and Escape closes it when it is topmost (`state/paneDrawer.ts`). Installed
+  // for the phone idiom at every width: each reaction asks the live pane line (Phase 15, D15.2 — from
+  // 700 px the pane is the iPad's in-grid sidebar), and the module carries the pane's state across that
+  // line (D15.4). The Mac and the iPad install nothing.
   useEffect(() => (caps.paneDrawer ? installPaneDrawer() : undefined), []);
 
   // Mobile: touch multi-select (Phase 12.3) — the mode ends with its selection, and a field taking

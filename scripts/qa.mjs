@@ -4217,7 +4217,7 @@ const shellPage = async (snapshot, { width = 1024, height = 1366, idiom = "pad",
 const shellStampsOf = (pg) =>
   pg.evaluate(() => {
     const d = document.documentElement.dataset;
-    return { platform: d.platform ?? null, idiom: d.idiom ?? null, width: d.width ?? null, pointer: d.pointer ?? null };
+    return { platform: d.platform ?? null, idiom: d.idiom ?? null, width: d.width ?? null, pointer: d.pointer ?? null, sheetWidth: d.sheetWidth ?? null };
   });
 const shellFrames = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
@@ -4234,11 +4234,16 @@ const shellAt700 = (await shellStampsOf(shellMain)).width;
 await shellMain.setViewportSize({ width: 1024, height: 1366 });
 await shellFrames(shellMain);
 const shellBack = (await shellStampsOf(shellMain)).width;
-// The iPhone idiom guard (Phase 13, design-p13 §4.5): wider than 700 px, where an iPad would take
-// the sidebar, and portrait-shaped — the iPhone is portrait only.
-const shellPhonePage = await shellPage(SNAPSHOT, { width: 1100, height: 1400, idiom: "phone" });
+// The phone idiom's stamps (Phase 13, design-p13 §4.5; Phase 15, D15.2 — a phone page is laid out by
+// its width since Phase 15, so this was an 1100 × 1400 "compact at any width" guard until then): the
+// iPhone Duo's measured outer page, 382 × 644 — compact on both lines — and its regular twin, the open
+// Duo held like a book, 867 × 635 — regular on both. Section 24's I1 keeps the one 1100-wide guard.
+const shellPhonePage = await shellPage(SNAPSHOT, { width: 382, height: 644, idiom: "phone" });
 const shellPhone = await shellStampsOf(shellPhonePage);
 await shellPhonePage.close();
+const shellPhoneWidePage = await shellPage(SNAPSHOT, { width: 867, height: 635, idiom: "phone" });
+const shellPhoneWide = await shellStampsOf(shellPhoneWidePage);
+await shellPhoneWidePage.close();
 const shellDesktop = await shellStampsOf(page);
 
 // Q2.44: the pointer watch only RECORDS in pointerdown (Phase 10 rules 2 and 3) and
@@ -5415,18 +5420,26 @@ await plSwitcher.waitForTimeout(450);
 const plSw = await plLook(plSwitcher);
 await plSwitcher.close();
 
-// Q2.17: an iPhone's focus pane is the left DRAWER at any width (Phase 13, D13.23; it was the
-// strip until Phase 13's C5a) — the sidebar dock over the outline, which keeps its whole width —
-// here with nothing pinned, the empty line inked 18px from the pane's top and left like a row. A
+// Q2.17: an iPhone's focus pane is the left DRAWER below the pane line (Phase 13, D13.23; it was the
+// strip until Phase 13's C5a; at any width until Phase 15) — the sidebar dock over the outline, which
+// keeps its whole width — here at the iPhone Duo's outer page (382 × 644; an 1100 × 1400 page until
+// Phase 15) with nothing pinned, the empty line inked 18px from the pane's top and left like a row. A
 // full-height drawer has no content-fit bottom, so the empty line's 18px from the BOTTOM is the
-// iPad strip's (`plStrip`, 600 × 900).
+// iPad strip's (`plStrip`, 600 × 900). Its regular twin (Phase 15, D15.2): the open Duo, 867 × 635 —
+// the iPad's in-grid sidebar, 280 wide, the outline beside it, the same 18px.
 const PL_EMPTY = { rev: 1, nodes: [node("pe1", null, 0, "Nothing pinned", "bulletPoint")], canUndo: false, canRedo: false };
-const plPhone = await shellPage(PL_EMPTY, { width: 1100, height: 1400, idiom: "phone" });
+const plPhone = await shellPage(PL_EMPTY, { width: 382, height: 644, idiom: "phone" });
 await plPhone.waitForTimeout(200);
 await plPhone.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
 await plPhone.waitForTimeout(450);
 const plPh = await plLook(plPhone);
 await plPhone.close();
+const plPhoneWide = await shellPage(PL_EMPTY, { width: 867, height: 635, idiom: "phone" });
+await plPhoneWide.waitForTimeout(200);
+await plPhoneWide.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+await plPhoneWide.waitForTimeout(450);
+const plPhW = await plLook(plPhoneWide);
+await plPhoneWide.close();
 const plStripPage = await shellPage(PL_EMPTY, { width: 600, height: 900 });
 await plStripPage.waitForTimeout(200);
 await plStripPage.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
@@ -5636,7 +5649,8 @@ qaSection('14b · the iPad-size sweep (Phase 2 C12)');
 // on Ryan's iPad at gate 1 (1600, 1239, 907 and 890 × 1148), the simulator's full screen in
 // portrait (1032×1376), one under the threshold (699×1148), a narrow window (600×900), one
 // as narrow as Slide Over with the window controls measured over the strip (375×812,
-// attack-p2-1 m9), an iPhone-idiom page (1100×1400, portrait-shaped: Phase 13) and the
+// attack-p2-1 m9), the iPhone idiom at the Duo's two measured pages (Phase 15: its outer 382×644, the
+// drawer; open, 867×635, the iPad's sidebar — an 1100×1400 iPhone page until then) and the
 // desktop's control page (1100×760). At each, with the pane open: the dock the width decides and the stamp that
 // says so, the outline's room beside or under the pane, nothing wider than the window, the
 // TopBar's insets and its three groups in order, the pane's equal padding, both in-app menus
@@ -5663,7 +5677,8 @@ const SW_SIZES = [
   { w: 699, h: 1148 },
   { w: 600, h: 900 },
   { w: 375, h: 812, wc: 72 },
-  { w: 1100, h: 1400, idiom: "phone" },
+  { w: 382, h: 644, idiom: "phone" },
+  { w: 867, h: 635, idiom: "phone" },
 ];
 /** The page as laid out: the stamps, the dock and the outline's box, the page's scroll
  * width, the TopBar's insets and its groups' edges, and the pane's padding. */
@@ -5731,8 +5746,9 @@ for (const sz of SW_SIZES) {
   const name = `shell-${sz.w}x${sz.h}${sz.idiom === "phone" ? "-phone" : ""}`;
   await pg.screenshot({ path: `${OUT}/${name}.png` });
   // The iPhone's pane is a drawer whose scrim covers the outline (Phase 13): closed again — its own
-  // button, then its 280 ms close — before the menus, the ask and Settings, which press rows.
-  if (sz.idiom === "phone") {
+  // button, then its 280 ms close — before the menus, the ask and Settings, which press rows. Below
+  // the pane line only (Phase 15): a regular phone page's sidebar sits beside the outline, as the iPad's.
+  if (sz.idiom === "phone" && sz.w < 700) {
     await pg.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
     await pg.waitForTimeout(450);
   }
@@ -5779,9 +5795,11 @@ const swD = await swLook(swDesk);
 await swDesk.screenshot({ path: `${OUT}/shell-desktop-1100x760.png` });
 const swDSettings = await stOpen(swDesk);
 await swDesk.close();
-/** Does the sweep's page `s` take the sidebar dock (700 up on an iPad; an iPhone at any width,
- * its pane the left drawer — Phase 13)? */
+/** Does the sweep's page `s` take the sidebar dock (700 up on an iPad; an iPhone at any width —
+ * Phase 13 — its pane the left drawer below 700, the iPad's in-grid sidebar from it, Phase 15)? */
 const swWantsSidebar = (s) => (s.idiom ?? "pad") === "phone" || s.w >= 700;
+/** Is the sweep's page `s` the iPhone's drawer (a phone page below 700, Phase 15)? */
+const swDrawer = (s) => s.idiom === "phone" && s.w < 700;
 // ---- 14b · the page's own height on mobile (found by the Phase 2 check in the simulator) ----
 qaSection("14b · the page's own height on mobile (found by the Phase 2 check in the");
 // On iOS `100vh` is the WKWebView's FRAME, safe-area insets included — taller than the page
@@ -6117,8 +6135,9 @@ const swSummary = swSweep.map((s) => ({
 const shellChecks = [
   ["shell: a mobile page reads its stamps — platform mobile, idiom pad — and is regular at 1024", shellStamps.platform === "mobile" && shellStamps.idiom === "pad" && shellStamps.width === "regular"],
   ["shell: data-width follows a live resize at the ±1 boundary — 699 compact, 700 regular, back to regular", shellAt699 === "compact" && shellAt700 === "regular" && shellBack === "regular"],
-  ["shell: an iPhone (data-idiom phone) is compact even at 1100", shellPhone.idiom === "phone" && shellPhone.width === "compact"],
-  ["shell: the desktop page carries none of the new stamps (no data-width, data-pointer, data-idiom)", shellDesktop.platform === null && shellDesktop.width === null && shellDesktop.pointer === null && shellDesktop.idiom === null],
+  ["shell: an iPhone (data-idiom phone) at the Duo's outer page, 382 × 644, is compact on both lines — data-width and data-sheet-width compact (Phase 15; until then the 1100 guard, compact at any width)", shellPhone.idiom === "phone" && shellPhone.width === "compact" && shellPhone.sheetWidth === "compact"],
+  ["shell: …and its regular twin, the open Duo at 867 × 635, is regular on both (Phase 15, D15.2)", shellPhoneWide.idiom === "phone" && shellPhoneWide.width === "regular" && shellPhoneWide.sheetWidth === "regular"],
+  ["shell: the desktop page carries none of the new stamps (no data-width, data-pointer, data-idiom, data-sheet-width) — and the iPad no data-sheet-width either", shellDesktop.platform === null && shellDesktop.width === null && shellDesktop.pointer === null && shellDesktop.idiom === null && shellDesktop.sheetWidth === null && shellStamps.sheetWidth === null],
   ["shell: the pointer watch seeds data-pointer as mouse (a fine pointer)", shellPointer.initial === "mouse" && shellStamps.pointer === "mouse"],
   ["shell: a touch pointerdown is only RECORDED — a later capture listener and the stamp still read mouse; nothing cancels it", shellPointer.inDown === "mouse" && shellPointer.afterDown === "mouse" && shellPointer.afterUp === "mouse" && !shellPointer.downPrevented],
   ["shell: …and the kind is published two frames after its pointerup (touch), or its pointercancel (pen)", shellPointer.afterFrames === "touch" && shellPointer.afterPenCancel === "pen"],
@@ -6195,12 +6214,13 @@ const shellChecks = [
   ["dock: the mobile focus button draws the dock the pane is in — the sidebar at 1024, the strip at 699 (Q2.11)", plWide.glyph === "4.1x10.8" && plNarrow.glyph === "10.8x4.1" && plNarrow.button?.label === "Focus pane" && plNarrow.button.title === "Hide focus pane (⌥⇧F)"],
   ["dock: mobile never persists the dock — no stored window state names a layout", plStored.length > 0 && plStored.every((o) => !("focusPaneLayout" in o))],
   ["dock: mobile ignores pf.focusDockSwitcher and a persisted top dock — the sidebar at 1024, no ★, no switcher (Q2.16)", plSw.sidebar && plSw.open && plSw.stars === 0 && plSw.switchers === 0 && plSw.button?.label === "Focus pane"],
-  ["dock: an iPhone's focus pane is the left drawer even at 1100 — the sidebar dock, open, the button's left-column glyph, the outline still (0, 44, 1100) under it (Q2.17; the strip until Phase 13)", plPh.sidebar && plPh.open && plPh.glyph === "4.1x10.8" && plPh.outline.left === 0 && plPh.outline.top === 44 && plPh.outline.w === 1100],
+  ["dock: an iPhone's focus pane at the Duo's outer page (382 × 644) is the left drawer — the sidebar dock, open, the button's left-column glyph, the outline still (0, 44, 382) under it (Q2.17; the strip until Phase 13; at 1100 until Phase 15)", plPh.sidebar && plPh.open && plPh.glyph === "4.1x10.8" && plPh.outline.left === 0 && plPh.outline.top === 44 && plPh.outline.w === 382 && plPh.shell.w === 280],
+  ["dock: …and its regular twin, the open Duo at 867 × 635, is the iPad's in-grid sidebar — open, 280 wide, the same glyph, the outline beside it at 280 and 587 wide (Phase 15, D15.2)", plPhW.sidebar && plPhW.open && plPhW.glyph === "4.1x10.8" && plPhW.shell.left === 0 && plPhW.shell.w === 280 && plPhW.outline.left === 280 && plPhW.outline.w === 587 && plPhW.outline.top === 44],
   ["dock: a sidebar persisted 640 wide never squeezes the outline under 420 — 340 at 760, 280 at 700, all 640 at 1600 (Q2.19)", plCap760.sidebar && plCap760.shell.w <= 340 && plCap760.outline.w >= 420 && plCap700.shell.w === 280 && plCap700.outline.w === 420 && plCap1600.shell.w === 640],
   ["dock: the desktop at 700 wide is the sidebar, as ever, and still persists it (Q2.18)", plD.sidebar && plD.open && plD.shell.w === 280 && plD.button?.label === "Focus sidebar" && plDeskStored === "sidebar"],
-  ["dock: the pane is padded 18px on all four sides on every dock — mobile sidebar, mobile strip, the iPhone's drawer, the desktop's sidebar (Q11, the house rule)", [plWide, plNarrow, plPh, plStrip, plD].every((l) => l.panePad.every((v) => v === "18px"))],
+  ["dock: the pane is padded 18px on all four sides on every dock — mobile sidebar, mobile strip, the iPhone's drawer and its in-grid sidebar, the desktop's sidebar (Q11, the house rule)", [plWide, plNarrow, plPh, plPhW, plStrip, plD].every((l) => l.panePad.every((v) => v === "18px"))],
   ["dock: …its rows' ink 18px in from the top, bottom and left, their boxes where the pane's gestures measure them (6px from the top and the bottom) — on both docks and the desktop", [plWide, plD].every((l) => l.inkTop === 18 && l.inkLeft === 18 && l.firstBoxTop === 6) && plNarrow.inkTop === 18 && plNarrow.inkBottom === 18 && plNarrow.lastBoxBottom === 6 && plNarrow.inkLeft === 18],
-  ["dock: …and the empty line is inset 18px on all four sides like a row (it was 10px top and bottom) — in the iPad's strip (600 × 900); in the iPhone's full-height drawer 18px from the top and the left", plStrip.rows === 1 && !plStrip.sidebar && plStrip.open && plStrip.inkTop === 18 && plStrip.inkBottom === 18 && plStrip.inkLeft === 18 && plPh.rows === 1 && plPh.inkTop === 18 && plPh.inkLeft === 18],
+  ["dock: …and the empty line is inset 18px on all four sides like a row (it was 10px top and bottom) — in the iPad's strip (600 × 900); in the iPhone's full-height drawer (382 × 644) and its in-grid sidebar (867 × 635) 18px from the top and the left", plStrip.rows === 1 && !plStrip.sidebar && plStrip.open && plStrip.inkTop === 18 && plStrip.inkBottom === 18 && plStrip.inkLeft === 18 && plPh.rows === 1 && plPh.inkTop === 18 && plPh.inkLeft === 18 && plPhW.rows === 1 && plPhW.inkTop === 18 && plPhW.inkLeft === 18],
   // Settings on mobile (C9).
   ["settings: on mobile the panel is UI Style and Sync only; UI Style is Highlight color and Indent guides — no Background dim, no range, no data action (Q2.21)", stMobile.open && JSON.stringify(stMobile.sections) === '["UI Style","Sync"]' && JSON.stringify(stMobile.uiRows) === '["Highlight color","Indent guides"]' && stMobile.ranges === 0 && stMobile.dataActions.length === 0],
   ["settings: …and it stays inside a narrow window — 600×900 and 375×812 (Q2.22)", stMobile.inside && stAt600.open && stAt600.inside && stAt375.open && stAt375.inside],
@@ -6213,8 +6233,8 @@ const shellChecks = [
   // ⌘N (C11).
   ["⌘N: on mobile it makes no node, types nothing and asks for no window — with the caret in a row and with nothing focused (Q2.43)", nInRow.makers.length === 0 && nNothing.makers.length === 0 && nInRow.rows === nBefore.rows && nNothing.rows === nBefore.rows && nInRow.editorText === "Some text" && nInRow.setTexts === 0],
   // The iPad-size sweep (C12).
-  ["sweep: every size — 1600, 1239, 907, 890 × 1148, 1032×1376, 699×1148, 600×900, 375×812 and an iPhone at 1100×1400 — took the dock it should (the sidebar from 700 up on an iPad, the strip below, an iPhone's left drawer at any width), the pane open, and the width stamp agrees (an iPhone compact at any width)", swSweep.length === 9 && swSweep.every((s) => s.look.platform === "mobile" && s.look.open && s.look.sidebar === swWantsSidebar(s) && s.look.width === ((s.idiom ?? "pad") === "pad" && s.w >= 700 ? "regular" : "compact"))],
-  ["sweep: a sidebar is 280 wide with the outline beside it, at least 420; a strip spans the window under the TopBar with the outline under it; an iPhone's drawer is min(280, the window − 56) wide under the TopBar, over the outline, which keeps the window's whole width", swSweep.every((s) => (s.idiom === "phone" ? s.look.shell.left === 0 && s.look.shell.top === 44 && s.look.shell.w === Math.min(280, s.look.iw - 56) && s.look.outline.left === 0 && s.look.outline.w === s.look.iw : s.look.sidebar ? s.look.shell.left === 0 && s.look.shell.w === 280 && s.look.outline.left === 280 && s.look.outline.w === s.look.iw - 280 && s.look.outline.w >= 420 : s.look.shell.left === 0 && s.look.shell.top === 44 && s.look.shell.w === s.look.iw && s.look.outline.top === s.look.shell.bottom && s.look.outline.w === s.look.iw))],
+  ["sweep: every size — 1600, 1239, 907, 890 × 1148, 1032×1376, 699×1148, 600×900, 375×812 and an iPhone at the Duo's 382×644 and 867×635 — took the dock it should (the sidebar from 700 up on an iPad, the strip below; an iPhone's left drawer below 700 and the in-grid sidebar from it, Phase 15), the pane open, and the width stamp agrees (regular from 700 on both idioms)", swSweep.length === 10 && swSweep.every((s) => s.look.platform === "mobile" && s.look.open && s.look.sidebar === swWantsSidebar(s) && s.look.width === (s.w >= 700 ? "regular" : "compact"))],
+  ["sweep: a sidebar is 280 wide with the outline beside it, at least 420 (the regular iPhone's too); a strip spans the window under the TopBar with the outline under it; an iPhone's drawer is min(280, the window − 56) wide under the TopBar, over the outline, which keeps the window's whole width", swSweep.every((s) => (swDrawer(s) ? s.look.shell.left === 0 && s.look.shell.top === 44 && s.look.shell.w === Math.min(280, s.look.iw - 56) && s.look.outline.left === 0 && s.look.outline.w === s.look.iw : s.look.sidebar ? s.look.shell.left === 0 && s.look.shell.w === 280 && s.look.outline.left === 280 && s.look.outline.w === s.look.iw - 280 && s.look.outline.w >= 420 : s.look.shell.left === 0 && s.look.shell.top === 44 && s.look.shell.w === s.look.iw && s.look.outline.top === s.look.shell.bottom && s.look.outline.w === s.look.iw))],
   ["sweep: nothing is wider than the window — no sideways scroll at any size", swSweep.every((s) => s.look.scrollW <= s.look.iw) && swD.scrollW <= swD.iw],
   ["sweep: the TopBar fits every size — 14px on the right, on the left 14 or the window controls' 72 (375), its three groups in order, every control inside the window", swSweep.every((s) => s.look.bar.padRight === "14px" && s.look.bar.padLeft === `${s.wc ?? 14}px` && s.look.left.left >= (s.wc ?? 14) - 0.5 && s.look.left.right <= s.look.center.left + 0.5 && s.look.center.right <= s.look.right.left + 0.5 && Math.abs(s.look.right.right - (s.look.iw - 14)) <= 0.5 && s.look.controls.every((c) => swInside(c, s.look.iw)))],
   ["sweep: the pane is padded 18px on all four sides at every size, on both docks", swSweep.every((s) => s.look.panePad.every((v) => v === "18px"))],
@@ -16437,8 +16457,16 @@ const iphone = await (async () => {
     // derived from published safe areas, not measured
     { name: "iPhone 16e", w: 390, h: 763, measured: false },
   ];
-  /** The iPhone idiom guard: wider than 700 px, where an iPad would take the sidebar (§4.5). */
+  /** The iPhone idiom guard: wider than 700 px, where an iPad would take the sidebar (§4.5). Since
+   * Phase 15 (D15.2) a phone page is laid out by its width, so this is the ONE deliberate "a phone at
+   * 1100 is regular" guard (I1); every compact pin it held moved to the iPhone Duo's outer page. */
   const IDIOM_GUARD = { name: "idiom guard", w: 1100, h: 1400 };
+  /** The iPhone Duo's pages, MEASURED on an iPhone Duo simulator (design-p15 §1; step 15.1's spike and
+   * the Duo check's safe-outer — 15.5 commits them as docs/mobile/phase15/duo-pages.sim.json): closed,
+   * the outer display, compact on both lines; open and held like a book, regular on both — the twin of
+   * each compact pin that used to sit at 1100 × 1400. */
+  const DUO_OUTER = { name: "iPhone Duo, closed (measured)", w: 382, h: 644, measured: true };
+  const DUO_WIDE = { name: "iPhone Duo, open wide (measured)", w: 867, h: 635, measured: true };
   const AIR = PHONE_PAGES.find((p) => p.name === "iPhone Air") ?? { w: 420, h: 810 };
   const SE_PAGE = PHONE_PAGES.find((p) => p.w === 375);
   log.pages = PHONE_PAGES;
@@ -16511,28 +16539,40 @@ const iphone = await (async () => {
     }, sel);
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-  // I1 (a guard of the width class; its dock half is C5a's) — at every phone page and at the idiom
-  // guard: the app's own module reads the phone idiom (its `idiom` and `caps.paneDrawer`, the phone's
-  // alone — never the `data-idiom` stamp qa itself writes into the page, which could not fail), the
-  // compact width class, no ★ and no dock switcher.
-  const i1 = [];
-  for (const size of [...PHONE_PAGES, IDIOM_GUARD]) {
+  // I1 (a guard of the width class; its dock half is C5a's) — at every phone page and at the iPhone
+  // Duo's outer page (the compact pins the 1100 × 1400 guard held until Phase 15): the app's own module
+  // reads the phone idiom (its `idiom` and `caps.paneDrawer`, the phone's alone — never the `data-idiom`
+  // stamp qa itself writes into the page, which could not fail), the compact width class, its live
+  // pane answer the drawer, no ★ and no dock switcher. The regular twin (Phase 15, D15.2): the open
+  // Duo (867 × 635) and the one deliberate 1100 guard — the same idiom and cap ("this device MAY"),
+  // regular, the pane NOT the drawer.
+  const i1Read = async (size) => {
     const pg = await phonePage(SNAPSHOT, size);
     await pg.waitForTimeout(200);
-    i1.push({
+    const out = {
       size: `${size.w}x${size.h}`,
-      ...(await pg.evaluate(async () => ({
-        idiom: (await import("/src/lib/platform.ts")).idiom,
-        paneDrawer: (await import("/src/lib/platform.ts")).caps.paneDrawer,
-        width: document.documentElement.dataset.width ?? null,
-        stars: [...document.querySelectorAll(".topbar button")].filter((x) => x.textContent.includes("★")).length,
-        switchers: document.querySelectorAll('button[aria-label="Switch focus pane layout"]').length,
-      }))),
-    });
+      ...(await pg.evaluate(async () => {
+        const P = await import("/src/lib/platform.ts");
+        return {
+          idiom: P.idiom,
+          paneDrawer: P.caps.paneDrawer,
+          overlay: P.phonePaneOverlay(),
+          width: document.documentElement.dataset.width ?? null,
+          stars: [...document.querySelectorAll(".topbar button")].filter((x) => x.textContent.includes("★")).length,
+          switchers: document.querySelectorAll('button[aria-label="Switch focus pane layout"]').length,
+        };
+      })),
+    };
     await pg.close();
-  }
-  log.i1 = i1;
-  checks.push([`24 I1: at every phone page (${PHONE_PAGES.map((p) => `${p.w}×${p.h}`).join(", ")}) and the idiom guard (1100×1400), the app reads the phone idiom (idiom "phone", caps.paneDrawer), data-width="compact", no ★ and no dock switcher`, i1.length === PHONE_PAGES.length + 1 && i1.every((x) => x.idiom === "phone" && x.paneDrawer === true && x.width === "compact" && x.stars === 0 && x.switchers === 0)]);
+    return out;
+  };
+  const i1 = [];
+  for (const size of [...PHONE_PAGES, DUO_OUTER]) i1.push(await i1Read(size));
+  const i1Wide = [];
+  for (const size of [DUO_WIDE, IDIOM_GUARD]) i1Wide.push(await i1Read(size));
+  log.i1 = { i1, i1Wide };
+  checks.push([`24 I1: at every phone page (${PHONE_PAGES.map((p) => `${p.w}×${p.h}`).join(", ")}) and the iPhone Duo's outer page (382×644, measured), the app reads the phone idiom (idiom "phone", caps.paneDrawer), data-width="compact", the pane the drawer, no ★ and no dock switcher`, i1.length === PHONE_PAGES.length + 1 && i1.every((x) => x.idiom === "phone" && x.paneDrawer === true && x.width === "compact" && x.overlay === true && x.stars === 0 && x.switchers === 0)]);
+  checks.push(["24 I1 (Phase 15): the regular twin — the open Duo (867×635, measured) — and the one deliberate guard, a phone at 1100×1400, are REGULAR: the phone idiom and its cap still, data-width=\"regular\", the pane not the drawer, no ★, no switcher", i1Wide.length === 2 && i1Wide.every((x) => x.idiom === "phone" && x.paneDrawer === true && x.width === "regular" && x.overlay === false && x.stars === 0 && x.switchers === 0)]);
 
   // I4 (guard): no sideways scroll in the outline at any phone page at fonts 14 and 17.
   const i4 = [];
@@ -18210,11 +18250,14 @@ const iphone = await (async () => {
     return `localStorage.setItem("pf.win.main", ${JSON.stringify(blob)}); window.__PF_QA_SEEDED = localStorage.getItem("pf.win.main");`;
   };
 
-  // I1d — I1's dock half (C5a): at every phone page and the idiom guard, the pane is the sidebar dock — the
-  // focus button's left-column glyph — and the drawer starts CLOSED although `pf.win.main` persisted
-  // it open: the shell 0 wide, the scrim not open, and (10, the body's middle) on the outline.
+  // I1d — I1's dock half (C5a): at every phone page and the Duo's outer page (382 × 644; the 1100 guard
+  // until Phase 15), the pane is the sidebar dock — the focus button's left-column glyph — and the drawer
+  // starts CLOSED although `pf.win.main` persisted it open: the shell 0 wide, the scrim not open, and
+  // (10, the body's middle) on the outline. Its regular twin (Phase 15, D15.4: "a regular launch shows
+  // the preference"): the open Duo (867 × 635) starts with the in-grid sidebar OPEN, 280 wide, no scrim,
+  // (10, the body's middle) on the pane — and with the preference persisted closed, closed.
   const i1d = [];
-  for (const size of [...PHONE_PAGES, IDIOM_GUARD]) {
+  for (const size of [...PHONE_PAGES, DUO_OUTER]) {
     const pg = await phonePage(SNAPSHOT, size, PERSIST({ open: true, width: 280 }));
     await pg.waitForTimeout(450);
     i1d.push({
@@ -18238,7 +18281,33 @@ const iphone = await (async () => {
     await pg.close();
   }
   log.i1d = i1d;
-  checks.push([`24 I1 (C5a): at every phone page and the idiom guard the focus pane is the sidebar dock with the left-column glyph (4.1x10.8), and the drawer starts CLOSED though pf.win.main persisted it open — the shell 0 wide, the scrim not open, (10, the body's middle) on the outline`, i1d.length === PHONE_PAGES.length + 1 && i1d.every((x) => x.seeded === true && x.sidebar && x.glyph === "4.1x10.8" && x.expanded === false && x.shellW === 0 && x.scrim === "closed" && x.edgeOnOutline)]);
+  checks.push([`24 I1 (C5a): at every phone page and the Duo's outer page (382×644) the focus pane is the sidebar dock with the left-column glyph (4.1x10.8), and the drawer starts CLOSED though pf.win.main persisted it open — the shell 0 wide, the scrim not open, (10, the body's middle) on the outline`, i1d.length === PHONE_PAGES.length + 1 && i1d.every((x) => x.seeded === true && x.sidebar && x.glyph === "4.1x10.8" && x.expanded === false && x.shellW === 0 && x.scrim === "closed" && x.edgeOnOutline)]);
+  const i1dWide = [];
+  for (const open of [true, false]) {
+    const pg = await phonePage(SNAPSHOT, DUO_WIDE, PERSIST({ open, width: 280 }));
+    await pg.waitForTimeout(450);
+    i1dWide.push({
+      persisted: open,
+      ...(await pg.evaluate(() => {
+        const body = document.querySelector(".app-body").getBoundingClientRect();
+        const at = document.elementFromPoint(10, body.top + body.height / 2);
+        const fill = document.querySelector('.topbar-right .bar-btn[aria-label="Focus pane"] rect[fill="currentColor"]');
+        return {
+          sidebar: document.querySelector(".app-body").classList.contains("sidebar"),
+          glyph: fill ? `${fill.getAttribute("width")}x${fill.getAttribute("height")}` : null,
+          shellW: document.querySelector(".focus-pane-shell").getBoundingClientRect().width,
+          outlineLeft: document.querySelector(".outline-scroll").getBoundingClientRect().left,
+          scrim: document.querySelectorAll(".focus-scrim").length,
+          edgeOnPane: !!at?.closest(".focus-pane"),
+          edgeOnOutline: !!at?.closest(".outline-scroll"),
+        };
+      })),
+      expanded: await wsIn(pg, "return s.focusPaneExpanded"),
+    });
+    await pg.close();
+  }
+  log.i1dWide = i1dWide;
+  checks.push(["24 I1 (Phase 15, D15.4): the regular twin — the open Duo (867×635) LAUNCHES showing the persisted regular-width preference: open, the in-grid sidebar 280 wide with the outline beside it at 280, no scrim, (10, the body's middle) on the pane; persisted closed, closed — the outline from 0", i1dWide.length === 2 && i1dWide[0].sidebar && i1dWide[0].glyph === "4.1x10.8" && i1dWide[0].expanded === true && i1dWide[0].shellW === 280 && i1dWide[0].outlineLeft === 280 && i1dWide[0].scrim === 0 && i1dWide[0].edgeOnPane && i1dWide[1].expanded === false && i1dWide[1].shellW === 0 && i1dWide[1].outlineLeft === 0 && i1dWide[1].scrim === 0 && i1dWide[1].edgeOnOutline]);
 
   // I2: at every phone page, four rows pinned and the outline scrolled mid-range (asserted), the drawer
   // opened by a finger tap on the focus button: the shell (0, 44, min(280, innerWidth − 56), the body's
@@ -19644,9 +19713,9 @@ console.log("  hover :", JSON.stringify({ hoverIn, hoverOut }), "| calls", JSON.
 console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stWide[0].track, narrow: stNarrow[0].track }));
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
-console.log("shell   :", JSON.stringify({ shellStamps, shellAt699, shellAt700, shellBack, shellPhone, shellDesktop, shellPointer }));
+console.log("shell   :", JSON.stringify({ shellStamps, shellAt699, shellAt700, shellBack, shellPhone, shellPhoneWide, shellDesktop, shellPointer }));
 console.log("topbar  :", JSON.stringify({ tbPlain, tbWc, tbWcMidBurst, tbWcAfter, tbAfterBar, tbAfterStrip, tbDeskLook, tbDeskSheet: tbDeskSheet.stripDrag }));
-console.log("dock2   :", JSON.stringify({ plWide, plNarrow, plNoAnimSeen, plNoAnimAfter, plBack, plStored, plSw, plPh, plStrip, plCap760, plCap700, plCap1600, plD, plDeskStored }));
+console.log("dock2   :", JSON.stringify({ plWide, plNarrow, plNoAnimSeen, plNoAnimAfter, plBack, plStored, plSw, plPh, plPhW, plStrip, plCap760, plCap700, plCap1600, plD, plDeskStored }));
 console.log("settings:", JSON.stringify({ stMobile, stAt600, stAt375, stD }));
 console.log("strip   :", JSON.stringify({ vhTall, vhShort, vhSideTall, vhSideShort, vhD, vhDS }));
 console.log("cmd-n   :", JSON.stringify({ nBefore, nInRow, nNothing }));
