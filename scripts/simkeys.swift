@@ -41,21 +41,43 @@
 // CoreSimulator refused. A key step (any combination, `text:`, `keydown:`) is a HID key event, which
 // may put the device back into hardware-keyboard mode: a soft-keyboard check sends none.
 // `dtap:x,y` is a double tap (screen ratios): two taps whose downs are 120 ms apart.
+// Phase 15 (the iPhone Duo, two displays): `SIMKEYS_SCREEN_ID=<n>` sends every finger — `tap:`,
+// `hold:`, `dtap:`, `fdown` / `fmove` / `fup` / `fdrag`, `freset`, `fpinch` — to screen n
+// (`simctl io <udid> enumerate`'s Screen ID; on a Duo the outer display is 1, the inner 3), its
+// ratios then of THAT panel's native portrait frame; unset, every finger goes to 0x32 as before,
+// which on a Duo reaches the inner display only. And with `DEVELOPER_DIR` naming an Xcode whose
+// SimulatorKit is under Contents/SharedFrameworks (Xcode 27 moved it there), that Xcode's
+// SimulatorKit and service context are used; otherwise — unset, or naming Xcode 26.6 — the Xcode 26.6
+// paths every earlier check was written against. `SIMKEYS_VERBOSE=1` prints both choices to stderr.
 //
 // How: the simulator's own HID path, the one Simulator.app uses for a connected Mac
 // keyboard — CoreSimulator finds the device, SimulatorKit's SimDeviceLegacyHIDClient
 // takes Indigo HID messages, and IndigoHIDMessageForKeyboardArbitrary(usage, direction)
 // builds a key down (1) or up (2) for a USB HID keyboard usage code. Private API, so it
-// can break with an Xcode update: it was written against Xcode 26.6. Built for the
+// can break with an Xcode update: it was written against Xcode 26.6, and runs unchanged on
+// Xcode 27.3 beta 2's SimulatorKit (every symbol and selector it uses is in both). Built for the
 // mobile plan's simulator checks (the shortcut matrix in the iPad simulator), where a
 // CGEvent or AppleScript route would steal the user's focus.
 
 import Foundation
 import ObjectiveC
 
-let xcodeDev = "/Applications/Xcode.app/Contents/Developer"
+let env = ProcessInfo.processInfo.environment
+/// The developer dir and the SimulatorKit binary (Phase 15): Xcode 27's when DEVELOPER_DIR names an
+/// Xcode whose SimulatorKit is in Contents/SharedFrameworks (DEVELOPER_DIR may name the .app or its
+/// Contents/Developer, as xcrun allows); else exactly the Xcode 26.6 paths this was written against.
+let (xcodeDev, simulatorKitPath): (String, String) = {
+  let xcode26 = "/Applications/Xcode.app/Contents/Developer"
+  if var dev = env["DEVELOPER_DIR"], !dev.isEmpty {
+    while dev.count > 1 && dev.hasSuffix("/") { dev.removeLast() }
+    if dev.hasSuffix(".app") { dev += "/Contents/Developer" }
+    let shared = (dev as NSString).deletingLastPathComponent + "/SharedFrameworks/SimulatorKit.framework/Versions/A/SimulatorKit"
+    if FileManager.default.fileExists(atPath: shared) { return (dev, shared) }
+  }
+  return (xcode26, xcode26 + "/Library/PrivateFrameworks/SimulatorKit.framework/Versions/A/SimulatorKit")
+}()
 guard dlopen("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/CoreSimulator", RTLD_NOW) != nil,
-      let sk = dlopen(xcodeDev + "/Library/PrivateFrameworks/SimulatorKit.framework/Versions/A/SimulatorKit", RTLD_NOW)
+      let sk = dlopen(simulatorKitPath, RTLD_NOW)
 else { fatalError("simkeys: cannot load CoreSimulator / SimulatorKit") }
 
 let args = CommandLine.arguments
@@ -150,6 +172,24 @@ func sendRaw(_ msg: UnsafeMutableRawPointer) {
   sem.wait()
 }
 
+/// The Indigo HID target every finger goes to (Phase 15). Unset: 0x32, what every earlier check sends
+/// (a single-display device's screen; on an iPhone Duo the INNER display, even while it is closed and
+/// dark — a tap then reaches nothing). `SIMKEYS_SCREEN_ID=<n>`: SimulatorKit's
+/// IndigoHIDTargetForScreen(n) = n | 0x40000000 — its whole body in Xcode 26.6 (`orr w0, w0,
+/// #0x40000000`); Xcode 27.3 no longer exports it, so it is computed here. Measured on a Duo: screen 1
+/// reaches the outer display, screen 3 the inner (the same as 0x32).
+let touchTarget: UInt32 = {
+  guard let s = env["SIMKEYS_SCREEN_ID"], !s.isEmpty else { return 0x32 }
+  guard let n = UInt32(s), n < 0x4000_0000 else {
+    fputs("simkeys: SIMKEYS_SCREEN_ID is a screen number (simctl io <udid> enumerate), not \(s)\n", stderr)
+    exit(2)
+  }
+  return n | 0x4000_0000
+}()
+if env["SIMKEYS_VERBOSE"] != nil {
+  fputs("simkeys: SimulatorKit \(simulatorKitPath), developer dir \(xcodeDev), touch target 0x\(String(touchTarget, radix: 16))\n", stderr)
+}
+
 /// The finger this run has down (Phase 11), as screen ratios: where a lift goes, whatever ends the
 /// run — a NULL message, a signal, or the steps running out.
 var fingerAt: (Double, Double)? = nil
@@ -159,7 +199,7 @@ var fingerAt: (Double, Double)? = nil
 @discardableResult
 func touchSend(_ x: Double, _ y: Double, down: Bool, edge: UInt32 = 0) -> Bool {
   var p = CGPoint(x: x, y: y)
-  guard let src = mouseMessage(&p, nil, 0x32, down ? 1 : 2, CGSize(width: 1, height: 1), edge) else {
+  guard let src = mouseMessage(&p, nil, touchTarget, down ? 1 : 2, CGSize(width: 1, height: 1), edge) else {
     return false
   }
   src.storeBytes(of: x, toByteOffset: 0x3C, as: Double.self) // xRatio (unaligned writes: pack 4)
@@ -234,7 +274,7 @@ func pinch(_ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double, ms: Double) {
   let (s1, s2) = (CGPoint(x: (mx + x1) / 2, y: (my + y1) / 2), CGPoint(x: (mx + x2) / 2, y: (my + y2) / 2))
   func send(_ a: CGPoint, _ b: CGPoint, down: Bool) -> Bool {
     var p1 = a, p2 = b
-    guard let m = mouseMessage(&p1, &p2, 0x32, down ? 1 : 2, CGSize(width: 1, height: 1), 0) else { return false }
+    guard let m = mouseMessage(&p1, &p2, touchTarget, down ? 1 : 2, CGSize(width: 1, height: 1), 0) else { return false }
     sendRaw(m)
     return true
   }
