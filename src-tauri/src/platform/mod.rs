@@ -376,6 +376,44 @@ mod tests {
         }
     }
 
+    /// Phase 15 (design-p15 D15.9): the one iOS 27.1 call so far, `-[UITraitCollection
+    /// verticalBarEdge]` (the `safe` record's), lives in ONE function whose FIRST statement is the
+    /// `objc2::available!(ios = 27.1)` guard and which asks `respondsToSelector:` for it before it sends
+    /// it — objc2 panics in a debug build on a message it cannot find, and the Air's and the iPad's
+    /// builds run on systems that have none. No other seam file names it. (Step 15.4's region probe
+    /// joins this list with its own calls.)
+    #[test]
+    fn every_ios_27_1_call_is_behind_its_guard() {
+        let ios = code_only(include_str!("ios.rs"));
+        let sig = concat!("fn vertical_bar_", "edge(");
+        let body = fn_body(&ios, sig);
+        let guard = concat!("if !objc2::available!(ios = ", "27.1) {");
+        assert!(body[1..].trim_start().starts_with(guard), "the 27.1 guard is its first statement: {body}");
+        let selector = concat!("vertical", "BarEdge");
+        let ask = body.find(&format!("respondsToSelector: objc2::sel!({selector})")).expect("it asks respondsToSelector: first");
+        let send = body.find(&format!("objc2::msg_send![tc, {selector}]")).expect("then sends it");
+        assert!(body.find(guard).unwrap() < ask && ask < send, "guard, then the question, then the message: {body}");
+        // The API's uses — its selector and its message — not the `safe` record's key that names it.
+        let uses = [format!("sel!({selector})"), format!(", {selector}]")];
+        for u in &uses {
+            assert_eq!(ios.matches(u.as_str()).count(), body.matches(u.as_str()).count(), "{u} appears in ios.rs only inside {sig}");
+        }
+        let at = ios.find(sig).unwrap();
+        assert!(ios[..at].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "and only in a debug build (the safe record is debug-only)");
+        let module = include_str!("mod.rs");
+        let module_code = code_only(&module[..module.find(concat!("#[cfg(test)]\nmod ", "tests")).expect("mod.rs has its tests")]);
+        for (name, text) in seam_files() {
+            let code = match name.as_str() {
+                "platform/ios.rs" => continue,
+                "platform/mod.rs" => module_code.clone(),
+                _ => code_only(&text),
+            };
+            for u in &uses {
+                assert!(!code.contains(u.as_str()), "{name} uses the iOS 27.1 API {selector}: it belongs behind the guard in ios.rs");
+            }
+        }
+    }
+
     /// R1: the deployment target is iOS 16.4, and every iOS 26-only call — `UIMainMenuSystem`
     /// and its configuration, the element-group preferences, the corner-adapted layout
     /// regions, a menu leaf's repeat behaviour — resolves its class at run time and panics where

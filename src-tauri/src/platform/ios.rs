@@ -812,6 +812,34 @@ fn safe_report(wk: *mut std::ffi::c_void) -> Result<serde_json::Value, String> {
     let accessory = first_responder(view).and_then(|r| r.inputAccessoryView()).map(|a| {
         serde_json::json!({ "class": a.class().name().to_string_lossy(), "h": a.frame().size.height })
     });
+    // Phase 15 (design-p15 D15.9): what the iPhone Duo check reads beside the insets — the status
+    // bar's WHOLE frame (it reads a 2 pt strip on every Duo display, so its height means nothing there),
+    // the window's interface orientation (UIKit's raw value; `orient` names it), the web view's size
+    // classes, the iOS 27.1 `verticalBarEdge` (which edge a vertical status column runs down: the
+    // outer display's right-hand one), and the root scroll view's adjusted inset and offset (where
+    // WebKit put the document). Measured facts, recorded; the checks judge by WIDTH, never by an
+    // orientation.
+    let statusbar_frame = bar.as_ref().map(|b| {
+        let r = b.statusBarFrame();
+        [r.origin.x, r.origin.y, r.size.width, r.size.height]
+    });
+    let iface = scene.as_ref().map(|s| s.effectiveGeometry().interfaceOrientation().0 as i64);
+    // SAFETY: `-[UIView traitCollection]` (UITraitEnvironment, iOS 8) answers a UITraitCollection;
+    // its size classes are NSInteger enums (iOS 8).
+    let traits: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> = unsafe { objc2::msg_send![view, traitCollection] };
+    let size_class = traits.as_ref().map(|tc| {
+        let h: isize = unsafe { objc2::msg_send![&**tc, horizontalSizeClass] };
+        let v: isize = unsafe { objc2::msg_send![&**tc, verticalSizeClass] };
+        serde_json::json!({ "h": h, "v": v })
+    });
+    let bar_edge = traits.as_ref().and_then(|tc| vertical_bar_edge(tc));
+    // SAFETY: `-[WKWebView scrollView]` answers its root UIScrollView.
+    let root: Option<objc2::rc::Retained<objc2_ui_kit::UIScrollView>> = unsafe { objc2::msg_send![view, scrollView] };
+    let scroll = root.as_ref().map(|s| {
+        let a = s.adjustedContentInset();
+        let o = s.contentOffset();
+        serde_json::json!({ "adjusted": [a.top, a.left, a.bottom, a.right], "offset": [o.x, o.y] })
+    });
     Ok(serde_json::json!({
         "top": safe.top,
         "left": safe.left,
@@ -828,7 +856,32 @@ fn safe_report(wk: *mut std::ffi::c_void) -> Result<serde_json::Value, String> {
         "style": style,
         "scene": { "name": scene_name, "class": scene_class },
         "accessory": accessory,
+        "statusbarFrame": statusbar_frame,
+        "iface": iface,
+        "sizeClass": size_class,
+        "verticalBarEdge": bar_edge,
+        "scroll": scroll,
     }))
+}
+
+/// `-[UITraitCollection verticalBarEdge]` (iOS 27.1, Phase 15 D15.9: the edge a VERTICAL status bar
+/// runs down — the iPhone Duo's outer display's right-hand column), when this OS has it and the object
+/// answers it; `None` otherwise. The deployment target is iOS 16.4 and an older SDK has no such
+/// selector, so it is looked up at RUN time and guarded twice — `objc2::available!(ios = 27.1)` its
+/// first statement, then `respondsToSelector:` on the trait collection — because a message objc2
+/// cannot find PANICS in a debug build (`platform::tests::every_ios_27_1_call_is_behind_its_guard`).
+#[cfg(debug_assertions)]
+fn vertical_bar_edge(tc: &objc2::runtime::AnyObject) -> Option<isize> {
+    if !objc2::available!(ios = 27.1) {
+        return None;
+    }
+    // SAFETY: `respondsToSelector:` on an NSObject (the trait collection).
+    let answers: bool = unsafe { objc2::msg_send![tc, respondsToSelector: objc2::sel!(verticalBarEdge)] };
+    if !answers {
+        return None;
+    }
+    // SAFETY: the object answers the selector (asked just now): an NSInteger enum getter.
+    Some(unsafe { objc2::msg_send![tc, verticalBarEdge] })
 }
 
 // MARK: - The debug command channel (the Phase 12 check, design-p12 §4.7)

@@ -797,10 +797,14 @@ export function setWindowFacts(f: typeof windowFacts) {
 /** The keys of a `safe` record (Phase 13, design-p13 §4.6), in order (vitest pins them): who asked
  * (`from`: the check's `safe` command, or the page after a settled resize), the page's own size,
  * and `spike_safe`'s answer — UIKit's insets, frame, orientation, the masks, the delegates, the
- * status bar, the scene's configuration and the first responder's accessory view. Numbers, flags
- * and UIKit's own identifiers; never text. */
+ * status bar, the scene's configuration and the first responder's accessory view. Since Phase 15
+ * (design-p15 D15.9): the status bar's whole frame, the window's interface orientation (UIKit's raw
+ * value), the size classes, the iOS 27.1 `verticalBarEdge` (null before 27.1), the root scroll
+ * view's adjusted inset and offset, and the page's own `mqWider` (whether `(min-width: <innerWidth +
+ * 1>px)` matches). Numbers, flags and UIKit's own identifiers; never text. */
 export const SAFE_KEYS = [
   "from", "iw", "ih", "top", "left", "bottom", "right", "orient", "mask", "delegate", "sceneOrient", "delegateClass", "sceneDelegateClass", "frame", "statusbar", "style", "scene", "accessory",
+  "statusbarFrame", "iface", "sizeClass", "verticalBarEdge", "scroll", "mqWider",
 ] as const;
 
 /** A `safe` record: exactly `SAFE_KEYS`, from one `spike_safe` answer. */

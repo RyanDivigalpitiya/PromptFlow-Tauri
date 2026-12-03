@@ -1385,14 +1385,19 @@ function p12State() {
 // F10's `phone`: rects, numbers, ids and the app's own labels, never a row's text or a field's value.
 
 /** `safe`: the debug-only `spike_safe` (UIKit's insets, frame, orientation, masks, status bar, scene
- * and first responder), logged as a `safe` record with the page's own size beside it. `from` says
- * who asked: the check's command, or the page itself after a settled resize. */
+ * and first responder; since Phase 15 the status bar's whole frame, the window's interface
+ * orientation, the size classes, `verticalBarEdge` and the root scroll view — D15.9), logged as a
+ * `safe` record with the page's own size beside it and `mqWider`: whether `(min-width: <innerWidth +
+ * 1>px)` matches — false when the page's media queries follow the PAGE, true if they followed the
+ * wider window (the Duo's 466 over a 382 page). `from` says who asked: the check's command, or the
+ * page itself after a settled resize. */
 let lastSafe: Record<string, unknown> | null = null;
 async function logSafe(from: "cmd" | "settle") {
   try {
     const native = await invoke<Record<string, unknown>>("spike_safe");
     lastSafe = native;
-    spikeLog("safe", safeRecord(native, from, window.innerWidth, window.innerHeight));
+    const mqWider = window.matchMedia(`(min-width: ${window.innerWidth + 1}px)`).matches;
+    spikeLog("safe", safeRecord({ ...native, mqWider }, from, window.innerWidth, window.innerHeight));
   } catch (e) {
     spikeLog("safe", { from, error: String(e) });
   }
