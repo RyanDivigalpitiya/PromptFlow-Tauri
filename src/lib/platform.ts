@@ -230,6 +230,14 @@ export const caps: Readonly<{
    * page's WIDTH changing inside the grace — so an edit, even on a new empty row, survives the iPhone
    * Duo opening, closing or turning. The phone only: the iPad's G4-1 is gate 4's exactly. */
   displayMoveKeepsEdit: boolean;
+  /** The outline keeps its place across a change of the page's width (Phase 15, D15.6,
+   * `lib/outlineAnchor.ts`): with no field focused, the top visible row and its offset are recorded on
+   * every scroll and put back once a width change settles — the iPhone Duo opening, closing or turning
+   * rewraps the rows, and closing it lost the top row (measured, 3 of 3) — and `.outline-scroll` has
+   * `overflow-anchor: none` so WebKit's own anchoring never fights it. While a field is focused it
+   * stands down: G4-2's caret follow alone owns `scrollTop`. The phone only: the Mac and the iPad
+   * scroll as they always have. */
+  outlineAnchor: boolean;
   /** The caret follow keeps WATCHING once it has followed (gate 4's G4-2, `lib/caretFollow.ts`):
    * for `FOLLOW_SETTLE_MS` after a keyboard event, a resize of the outline's box or a field taking
    * focus (never a finger lifting: the tap's click is still to come), it measures the caret line
@@ -282,6 +290,7 @@ export const caps: Readonly<{
   spacedRowActions: mobile && idiom === "pad",
   hideKeyEndsEdit: mobile,
   displayMoveKeepsEdit: mobile && idiom === "phone",
+  outlineAnchor: mobile && idiom === "phone",
   caretFollowSettles: mobile,
 });
 

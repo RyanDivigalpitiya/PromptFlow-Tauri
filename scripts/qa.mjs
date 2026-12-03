@@ -19952,6 +19952,78 @@ const duo = await (async () => {
       checks.push(["27 K1: …while the hide key with no display move still ends the edit at the grace on the phone (kb-end 'ended', nothing focused, no row deleted), and an iPad given the turn's hide ends it as gate 4 left it", editing(k1.hideKeyDuring) && k1.hideKey.focusId === null && !k1.hideKey.editor && JSON.stringify(k1.hideKey.ends) === '["resized","ended"]' && k1.deletes === 0 && k1.pad.focusId === null && !k1.pad.editor && JSON.stringify(k1.pad.ends) === '["ended"]']);
     }
 
+    // A1 — the outline's place across a change of the page's width (step 15.3, D15.6, the phone only;
+    // lib/outlineAnchor.ts). Rows long enough to wrap at 382 and never at 867, the outline scrolled to
+    // the middle with nothing focused; the phone closed (867 → 382), opened again and turned (867 → 669):
+    // the row at the outline's top stays at its offset (±1 px) each time — without the anchor (commit
+    // 3f34176's tree) the close moves scrollTop 1003 → 1708 and reopening leaves 1366. With a row in edit
+    // the anchor stands down (G4-2's caret follow owns scrollTop). The iPad installs none, and keeps
+    // WebKit's own scroll anchoring. The pages are reached in ONE jump each, not the replayed bursts:
+    // the close's burst (382 × 678, then 382 × 644) shrinks a scrolled outline of rewrapping rows by its
+    // height while the virtualizer is still measuring them, and that raises one "ResizeObserver loop
+    // completed with undelivered notifications" here every time — with or without the anchor, on the
+    // tree before it too (step 15.3's report). The Duo check's keep-state judges the anchor across the
+    // real close.
+    const jump = async (pg, w, h) => {
+      await pg.setViewportSize({ width: w, height: h });
+      await pg.waitForTimeout(250);
+      await frames(pg);
+    };
+    {
+      const APP_IMPORT = `window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`;
+      const LONG = placePinned(Array.from({ length: 90 }, (_, i) => node(`a${i}`, null, i * 1024, `Row ${i}: a line long enough to wrap on the closed Duo's outer page but never on the open one`, "bulletPoint")));
+      const LONG_SNAPSHOT = { rev: 1, nodes: LONG, canUndo: false, canRedo: false };
+      const top = (pg, key = null) =>
+        pg.evaluate(async (key) => {
+          const sc = document.querySelector(".outline-scroll");
+          const st = sc.getBoundingClientRect().top;
+          const rows = [...document.querySelectorAll(".node-row[data-node-id]")].map((r) => ({ id: r.dataset.nodeId, top: r.getBoundingClientRect().top, bottom: r.getBoundingClientRect().bottom, h: r.getBoundingClientRect().height })).sort((a, b) => a.top - b.top);
+          const first = rows.find((r) => r.bottom > st + 0.5);
+          const mine = key ? rows.find((r) => r.id === key) : first;
+          const A = await window.__PF_APP_IMPORT("/src/lib/outlineAnchor.ts");
+          return { iw: innerWidth, scrollTop: Math.round(sc.scrollTop), key: mine?.id ?? null, offset: mine ? Math.round((mine.top - st) * 10) / 10 : null, h: mine ? Math.round(mine.h) : null, firstKey: first?.id ?? null, stats: A.anchorStats(), overflowAnchor: getComputedStyle(sc).overflowAnchor ?? null, supported: CSS.supports("overflow-anchor", "none") };
+        }, key);
+      const a1 = {};
+      {
+        const pg = await shellPage(LONG_SNAPSHOT, { width: 867, height: 635, idiom: "phone", init: APP_IMPORT });
+        await pg.waitForTimeout(300);
+        await pg.evaluate(() => (document.querySelector(".outline-scroll").scrollTop = 1003));
+        await pg.waitForTimeout(200);
+        await frames(pg);
+        a1.open = await top(pg);
+        const key = a1.open.key;
+        await jump(pg, OUTER.w, OUTER.h);
+        await pg.waitForTimeout(600);
+        a1.closed = await top(pg, key);
+        await jump(pg, WIDE.w, WIDE.h);
+        await pg.waitForTimeout(600);
+        a1.reopened = await top(pg, key);
+        await jump(pg, TALL.w, TALL.h);
+        await pg.waitForTimeout(600);
+        a1.turned = await top(pg, key);
+        // A row in edit (the anchor row itself, on screen): the anchor stands down at the next switch.
+        const r0 = a1.turned.stats.restores;
+        await ws(pg, `s.focusNode(${JSON.stringify(key)}, "main", { type: "end" })`);
+        await pg.waitForTimeout(200);
+        await jump(pg, WIDE.w, WIDE.h);
+        await pg.waitForTimeout(600);
+        a1.editing = await top(pg, key);
+        a1.editing.restoresBefore = r0;
+        await pg.close();
+      }
+      {
+        const pg = await shellPage(LONG_SNAPSHOT, { width: 1032, height: 1376, idiom: "pad", init: APP_IMPORT });
+        await pg.waitForTimeout(300);
+        a1.pad = await top(pg);
+        await pg.close();
+      }
+      log.a1 = a1;
+      const kept = (x) => x.key === a1.open.key && x.offset !== null && Math.abs(x.offset - a1.open.offset) <= 1;
+      checks.push([`27 A1 (D15.6): the outline's top row (${a1.open.key} at ${a1.open.offset} px, the outline scrolled to ${a1.open.scrollTop}) stays at its offset across the Duo's pages — closed to 382 (rewrapped to ${a1.closed?.h} px rows: ${a1.closed?.offset}), opened to 867 (${a1.reopened?.offset}), turned to 669 (${a1.turned?.offset}) — within 1 px each time`, a1.open.scrollTop > 0 && a1.open.firstKey === a1.open.key && a1.closed.iw === 382 && a1.closed.h > a1.open.h && kept(a1.closed) && a1.reopened.iw === 867 && kept(a1.reopened) && a1.turned.iw === 669 && kept(a1.turned) && a1.turned.stats.restores >= 3]);
+      checks.push(["27 A1 (D15.6): with a row in edit the anchor stands down at the switch — no restore, one stand-down (G4-2's caret follow owns scrollTop)", a1.editing.iw === 867 && a1.editing.stats.restores === a1.editing.restoresBefore && a1.editing.stats.stoodDown >= 1]);
+      checks.push([`27 A1: the phone's outline sets overflow-anchor: none (WebKit's own anchoring stands aside; supported here: ${a1.open.supported}) and installs the anchor; the iPad installs none and keeps the engine's default (${a1.pad.overflowAnchor})`, a1.open.stats.installed === true && (a1.open.supported ? a1.open.overflowAnchor === "none" : true) && a1.pad.stats.installed === false && a1.pad.overflowAnchor !== "none"]);
+    }
+
     ranToEnd = true;
   } catch (err) {
     log.aborted = String(err?.stack ?? err).slice(0, 600);

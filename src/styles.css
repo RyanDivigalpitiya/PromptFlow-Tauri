@@ -2732,6 +2732,14 @@ body {
   overflow-y: hidden;
 }
 
+/* Phase 15 (D15.6, lib/outlineAnchor.ts): on the phone the outline keeps its place across a change of
+   the page's width with its own anchor (the iPhone Duo opening, closing or turning), so WebKit's
+   scroll anchoring stands aside there — two anchors moving one scrollTop is how closing the Duo lost
+   its top row. The Mac and the iPad keep the engine's default. */
+:root[data-idiom="phone"] .outline-scroll {
+  overflow-anchor: none;
+}
+
 /* 11.3 touch cells — a PARTITION: each control's invisible ::before takes its row's band and the
    free room beside it, never a neighbour's (a hit there IS the control, its handlers unchanged).
    Behind the control's own content (z-index -1 in its own stacking context — Phase 8's lesson:
