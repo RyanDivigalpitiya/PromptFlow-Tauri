@@ -43,8 +43,18 @@
 # group files, the gating file and BODY_DONE.
 #
 # Groups, in this order (the numbers are names): sdk (00, on the host, before anything is installed),
-# launch (01), safe-outer (02); then the summary. docs/mobile/phase15-gating.json lists the ones that
-# gate (vitest pins it against the lists below).
+# launch (01), safe-outer (02) — step 15.1's — then step 15.2's layout by width (design-p15 D15.2–D15.5):
+# open-wide (03), turned-tall (04), close-layout (05); then the summary. docs/mobile/phase15-gating.json
+# lists the ones that gate (vitest pins it against the lists below).
+# TAPS (15.2): each group that taps calibrates on the display its pose lit (`calibrate_on outer|inner`):
+# with the spike panel folded (the isolation's `fold`) and `stage-calibrate`'s `.spk-cal` over the page,
+# five finger taps at fixed ratios of that panel's native portrait frame — four solve an AFFINE map from
+# ratios to page px by least squares (x and y each from both ratios: the inner display's wide layout
+# maps them rotated, page = (951·(1−ry), 669·rx)), the fifth is held out — and the map is used only
+# when its RMS residual is at most 1 pt and the held-out tap lands within 2 pt of its prediction (else
+# INCONCLUSIVE). `unstage` ends the calibration and scrolls the outline to its top, so it never runs
+# between a staging and the pose move the staging is for (close-layout stages the open sidebar, then
+# closes the phone).
 # THE POSE: a fresh Duo boots CLOSED (the outer display lit, the inner dark); every group that judges
 # a pose first puts the device in it with `pose` (sim-duo-pose.sh: the path rules, then the lit display
 # confirmed from the screen) — a pose the driver cannot confirm is that group's INCONCLUSIVE.
@@ -57,8 +67,8 @@
 # SEAMS for steps 15.2–15.5 (design-p15 §3). Each adds its groups in five places: a name in ALL_GROUPS
 # (run order), its number in num_of and GROUP_KEYS (src/spike/duoCheck.test.ts pins both lists), a
 # `g_<name>` function among the groups, its place in `body`'s run_device line, and its name in
-# docs/mobile/phase15-gating.json once it gates. Planned (names provisional): 15.2 layout-outer,
-# open-wide, turned-tall (the layout by width; taps on screens 1 and 3); 15.3 close-state,
+# docs/mobile/phase15-gating.json once it gates. Planned (names provisional): 15.2 open-wide,
+# turned-tall, close-layout (built; the layout by width; taps on screens 1 and 3); 15.3 close-state,
 # keyboard-inner (nothing lost across a fold); 15.4 book, laptop, camera (the fold from the host);
 # 15.5 shots on the host, --save-shots, and --commit-pages (docs/mobile/phase15/duo-pages.sim.json, keyed
 # by device AND pose — never Phase 13's phone-pages.sim.json). Every pose goes through `pose`, every
@@ -89,14 +99,14 @@
 set -euo pipefail
 
 # The groups (design-p15 §3), in run order.
-ALL_GROUPS=(sdk launch safe-outer)
+ALL_GROUPS=(sdk launch safe-outer open-wide turned-tall close-layout)
 num_of() {
   case "$1" in
-    sdk) echo 00 ;; launch) echo 01 ;; safe-outer) echo 02 ;; *) echo 99 ;;
+    sdk) echo 00 ;; launch) echo 01 ;; safe-outer) echo 02 ;; open-wide) echo 03 ;; turned-tall) echo 04 ;; close-layout) echo 05 ;; *) echo 99 ;;
   esac
 }
 # The groups' files in run order (the summary reads them in this order).
-GROUP_KEYS="00-sdk 01-launch 02-safe-outer"
+GROUP_KEYS="00-sdk 01-launch 02-safe-outer 03-open-wide 04-turned-tall 05-close-layout"
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUNDLE=com.ryandiv.promptflow-mobile
@@ -251,7 +261,7 @@ cat >"$H" <<'PY'
 # runner's summary — the Phase 13 check's own (its derive / group-file / summary unchanged). Every log
 # reader splits on "\n" only (JSON.stringify leaves U+2028 raw; Phase 3's lesson), and opens its file
 # with newline="", so a bare "\r" never splits a line either.
-import json, os, re, sys
+import json, math, os, re, sys
 cmd = sys.argv[1]
 
 def lines(path, since):
@@ -333,6 +343,45 @@ elif cmd == "chrome-lines":            # chrome-lines LOG → every [pf-shell] c
         for m in CHROME.finditer(l):
             out.append({"left": m.group(1), "top_overlap": m.group(2), "raw": m.group(3)})
     print(json.dumps(out))
+elif cmd == "affine":                  # affine JSON → the tap map from screen ratios to page px, its RMS residual and the held-out error
+    # 15.2's per-pose calibration: four taps solve x = a·rx + b·ry + c and y = d·rx + e·ry + f by least
+    # squares (three unknowns per axis, four equations each, so the residual is not zero by
+    # construction) — an affine map, because the inner display's wide layout maps the panel's ratios
+    # ROTATED (page = (951·(1−ry), 669·rx)) — and a fifth, held out, is compared with its prediction.
+    d = json.loads(sys.argv[2])
+    fit, held = d["fit"], d["held"]
+    def solve(axis):
+        # The normal equations (MᵀM)p = Mᵀv for rows [rx, ry, 1], solved by Gaussian elimination.
+        rows = [[t["rx"], t["ry"], 1.0] for t in fit]
+        v = [t[axis] for t in fit]
+        A = [[sum(r[i] * r[j] for r in rows) for j in range(3)] + [sum(r[i] * vv for r, vv in zip(rows, v))] for i in range(3)]
+        for c in range(3):
+            piv = max(range(c, 3), key=lambda k: abs(A[k][c]))
+            if abs(A[piv][c]) < 1e-9:
+                raise SystemExit(1)
+            A[c], A[piv] = A[piv], A[c]
+            for k in range(3):
+                if k != c:
+                    f = A[k][c] / A[c][c]
+                    A[k] = [a - f * b for a, b in zip(A[k], A[c])]
+        return [A[i][3] / A[i][i] for i in range(3)]
+    mx, my = solve("x"), solve("y")
+    at = lambda t: (mx[0] * t["rx"] + mx[1] * t["ry"] + mx[2], my[0] * t["rx"] + my[1] * t["ry"] + my[2])
+    res = [math.hypot(at(t)[0] - t["x"], at(t)[1] - t["y"]) ** 2 for t in fit]
+    rms = math.sqrt(sum(res) / len(res))
+    hx, hy = at(held)
+    print(json.dumps({"x": [round(c, 3) for c in mx], "y": [round(c, 3) for c in my], "rms": round(rms, 3), "held": round(math.hypot(hx - held["x"], hy - held["y"]), 3)}))
+elif cmd == "ratio":                   # ratio X Y CALJSON → "rx,ry" for a page point (the affine map inverted); exit 1 outside the panel
+    c = json.loads(sys.argv[4])
+    x, y = float(sys.argv[2]) - c["x"][2], float(sys.argv[3]) - c["y"][2]
+    a, b, d_, e = c["x"][0], c["x"][1], c["y"][0], c["y"][1]
+    det = a * e - b * d_
+    if abs(det) < 1e-9:
+        sys.exit(1)
+    rx, ry = (e * x - b * y) / det, (a * y - d_ * x) / det
+    if not (0 <= rx <= 1 and 0 <= ry <= 1):
+        sys.exit(1)
+    print(f"{rx:.4f},{ry:.4f}")
 elif cmd == "group-file":              # group-file OUT NAME STEPS HELPERS RC REASON → writes the group's JSON, prints its verdict
     out, name, steps_p, helpers_p, rc, reason = sys.argv[2:8]
     steps = read_jsonl(steps_p) if os.path.exists(steps_p) else []
@@ -601,6 +650,81 @@ pose() {
 # display_pt NAME — that display's size in points ("w h"), from the pose driver's lookup.
 display_pt() { jq -r --arg d "$1" '.[$d] | "\(.w / .scale) \(.h / .scale)"' "$BASE/displays.json"; }
 
+# ---- taps (15.2): a per-pose affine calibration, and taps at page points through it ------------
+# The five ratios of the target panel's native portrait frame: four to fit, the last held out. Each
+# lands inside the page in every pose (outer: page = (466·rx, 678·ry) of a 382 × 644 page; inner wide:
+# (951·(1−ry), 669·rx) of 867 × 635; inner tall: (669·rx, 951·ry − 82) of 669 × 835) and clear of the
+# folded spike panel's pill at the page's bottom right.
+CAL_PTS="0.30,0.20 0.75,0.85 0.20,0.60 0.70,0.40 0.50,0.50"
+CAL=""
+CAL_D=""
+# calibrate_on outer|inner — this pose's tap map on that display (see TAPS in the header): the spike
+# panel folded first (the isolation's `fold`, again here), `stage-calibrate`, five finger taps that must
+# each reach `.spk-cal`, `unstage`; the map and its errors recorded; RMS ≤ 1 pt and the held-out tap
+# within 2 pt, else INCONCLUSIVE. Never between a staging and the pose move it is for.
+calibrate_on() {
+  local d=$1 n p pts="" fit rx ry i=0 pt
+  if soft_up; then inconclusive "a calibration attempted with a soft keyboard up"; fi
+  nf fold
+  staged stage-calibrate
+  for pt in $CAL_PTS; do
+    rx=${pt%,*}; ry=${pt#*,}
+    i=$((i + 1))
+    n=$(jl_count)
+    sk_on "$d" "tap:$rx,$ry" >/dev/null
+    sleep 1
+    p=$(python3 "$H" touch-down "$(jl)" "$n") || { sleep 0.8; p=$(python3 "$H" touch-down "$(jl)" "$n") || inconclusive "no calibration on the $d display: tap $i at ($rx, $ry) never reached the page"; }
+    [ "$(jq -r '.hit // "null"' <<<"$p")" = ".spk-cal" ] || inconclusive "no calibration on the $d display: tap $i at ($rx, $ry) landed on $(jq -r '.hit // .target' <<<"$p")"
+    pts="$pts$(jq -c --argjson rx "$rx" --argjson ry "$ry" '{rx: $rx, ry: $ry, x: .x, y: .y}' <<<"$p"),"
+  done
+  staged unstage
+  fit=$(echo "[${pts%,}]" | jq -c '{fit: .[0:4], held: .[4]}')
+  echo "$fit" >"$EV/cal-$GKEY-$d.json"
+  CAL=$(python3 "$H" affine "$fit") || inconclusive "the $d display's calibration did not solve"
+  CAL_D=$d
+  record "the $d display's tap map x = $(jq -c .x <<<"$CAL") · (rx, ry, 1), y = $(jq -c .y <<<"$CAL") · (rx, ry, 1); RMS $(jq .rms <<<"$CAL") pt, held-out $(jq .held <<<"$CAL") pt; taps $fit"
+  jq -e '.rms <= 1 and .held <= 2' <<<"$CAL" >/dev/null || inconclusive "no calibration on the $d display: RMS $(jq .rms <<<"$CAL") pt (limit 1), held-out $(jq .held <<<"$CAL") pt (limit 2)"
+  step ok "taps calibrated on the $d display: four taps fit an affine map (RMS $(jq .rms <<<"$CAL") pt ≤ 1), the fifth held out lands $(jq .held <<<"$CAL") pt from its prediction (≤ 2)"
+}
+# cal_against NAME EXPR_X EXPR_Y — RECORD how far the fitted map lies from a pose's expected one (jq
+# expressions over .rx / .ry) at the five calibration ratios.
+cal_against() {
+  local worst
+  worst=$(jq -n --argjson c "$CAL" --arg pts "$CAL_PTS" "[\$pts | split(\" \")[] | split(\",\") | {rx: (.[0] | tonumber), ry: (.[1] | tonumber)} | ((\$c.x[0] * .rx + \$c.x[1] * .ry + \$c.x[2]) - ($2)) as \$dx | ((\$c.y[0] * .rx + \$c.y[1] * .ry + \$c.y[2]) - ($3)) as \$dy | ((\$dx * \$dx + \$dy * \$dy) | sqrt)] | max * 10 | round / 10")
+  record "the fitted map against $1: at most ${worst:-?} pt apart at the calibration ratios"
+}
+# R X Y — a page point as the calibrated display's ratios (exit 1 when it lies off the panel).
+R() { python3 "$H" ratio "$1" "$2" "$CAL"; }
+# tap_at X Y — a finger tap at a page point through this pose's map; its touch pointerdown must reach
+# the page (into $BASE/down.json), else INCONCLUSIVE.
+tap_at() {
+  local x=$1 y=$2 n down r
+  [ -n "$CAL" ] || inconclusive "a tap with no calibration"
+  r=$(R "$x" "$y") || inconclusive "the page point ($x, $y) maps off the $CAL_D display"
+  n=$(jl_count)
+  sk_on "$CAL_D" "tap:$r" >/dev/null
+  sleep 0.8
+  down=$(python3 "$H" touch-down "$(jl)" "$n") || { sleep 0.8; down=$(python3 "$H" touch-down "$(jl)" "$n") || inconclusive "the tap at ($x, $y) never reached the page"; }
+  echo "$down" >"$BASE/down.json"
+}
+# tap_rect RECTJSON WHAT — a tap at a rect's centre (a rect the dump does not have ends the group FAILED).
+tap_rect() {
+  [ -n "$1" ] && [ "$1" != null ] || end_failed "missing: $2 (no rect in the dump)"
+  tap_at "$(jq '.x + .w / 2' <<<"$1")" "$(jq '.y + .h / 2' <<<"$1")"
+}
+# button LABEL — the TopBar button's rect by its aria-label (or title), from the dump.
+button() { jq -c --arg l "$1" '[.phone.topbar.buttons[]? | select(.label == $l)][0].rect // empty' "$BASE/dom.json"; }
+# dump_until SECS JQ — dump until the condition holds (true) or SECS pass (false).
+dump_until() {
+  local end=$(( $(date +%s) + $1 ))
+  while :; do
+    dump
+    jq -e "$2" "$BASE/dom.json" >/dev/null 2>&1 && return 0
+    [ "$(date +%s)" -le "$end" ] || return 1
+    sleep 0.3
+  done
+}
+
 # no_crash LABEL — the app is still the process the launch started (launchd's pid for it unchanged),
 # and no crash report naming it has appeared on the host since the launch.
 no_crash() {
@@ -757,7 +881,7 @@ g_launch() {
   for i in $(seq 1 30); do dump; [ "$(dj '.gest.rows | length')" -gt 10 ] && break; sleep 1; done
   rows=$(dj '.gest.rows | length')
   check "the phone idiom ($(dj .phone.idiom))" "[ \"\$(dj .phone.idiom)\" = phone ]"
-  record "the width class $(dj .phone.widthClass) at $(djc .phone.inner) (15.2 decides it by the page's width)"
+  record "the width class $(dj .phone.widthClass) at $(djc .phone.inner) (by the page's width since 15.2: compact below 700)"
   check "the outline on screen ($rows rows, at least 10)" "[ '$rows' -ge 10 ]"
   safe_now
   cp "$BASE/safe.json" "$BASE/screen.json"
@@ -807,7 +931,7 @@ g_safe_outer() {
   check "the page's right edge $(saj '.left + .iw') (the safe record's left inset + innerWidth) is left of the status column at $(saj '.frame[0] - .right') (±0.5)" "[ \"\$(saj '(.left + .iw) <= (.frame[0] - .right) + 0.5')\" = true ]"
   check "every TopBar button inside the page [0, $(dj .phone.inner.w)], so none under the column ($(dj '[.phone.topbar.buttons[]? | "\(.label) \(.rect.x)+\(.rect.w)"] | join(", ")'))" "jq -e '.phone.inner.w as \$w | (.phone.topbar.buttons | length) > 0 and ([.phone.topbar.buttons[].rect | (.x >= -0.5 and .x + .w <= \$w + 0.5)] | all)' '$BASE/dom.json'"
   check "the outer display is portrait (orient $(saj .orient), page $(djc .phone.inner))" "[ \"\$(saj .orient)\" = portrait ] && [ \"\$(dj '.phone.inner.h > .phone.inner.w')\" = true ]"
-  record "100vw ($(dj .phone.vw100)) against the page ($(dj .phone.inner.w)) and the window ($(saj '.frame[0]')): D15.5's miscount when they differ (15.2 replaces 100vw with --pf-vw); 100vh $(dj .phone.vh100)"
+  record "100vw ($(dj .phone.vw100)) against the page ($(dj .phone.inner.w)) and the window ($(saj '.frame[0]')): the window's, not the page's, when they differ — mobile CSS reads --pf-vw $(dj .phone.pfVw) since 15.2 (D15.5); 100vh $(dj .phone.vh100)"
   chrome=$(python3 "$H" chrome-lines "$LOG" | jq -c 'last // empty')
   record "the window-controls inset ${chrome:-no [pf-shell] chrome line}; phone.wcLeft $(dj .phone.wcLeft)"
   record "masks $(jq -c .mask "$BASE/safe.json"), the scene $(jq -c .scene "$BASE/safe.json")"
@@ -827,6 +951,217 @@ g_safe_outer() {
   fi
   staged unstage
   no_crash "after the closed pose"
+}
+
+# ---- step 15.2: the layout by width (design-p15 D15.2–D15.5) ----------------------------------
+# Shared judges over the dump just taken. Each writes its clause as a step of its own.
+# judge_lines WIDTH SHEETWIDTH — the two lines' stamps and live answers, and --pf-vw the page's width.
+judge_lines() {
+  local overlay=false full=false
+  [ "$1" = compact ] && overlay=true
+  [ "$2" = compact ] && full=true
+  check "the stamps: data-width $(dj .phone.lines.width) (want $1, the pane line at 700) and data-sheet-width $(dj .phone.lines.sheetWidth) (want $2, the sheet line at 600) at a $(dj .phone.inner.w)-px page; the live answers phonePaneOverlay $(dj .phone.lines.overlay), phoneFullSheets $(dj .phone.lines.full)" "jq -e '.phone.lines.width == \"$1\" and .phone.lines.sheetWidth == \"$2\" and .phone.lines.overlay == $overlay and .phone.lines.full == $full' '$BASE/dom.json'"
+  check "--pf-vw $(dj .phone.pfVw) is the page's own width $(dj .phone.inner.w) (100vw reads $(dj .phone.vw100), the window's: D15.5)" "jq -e '.phone.pfVw == \"\(.phone.inner.w)px\"' '$BASE/dom.json'"
+}
+# judge_drawer — the pane is the OVERLAY drawer, open: out of the grid (absolute) at (0, 44),
+# min(280, page − 56) wide (the default width; the isolation's pane-close put it back), over the
+# outline, which keeps the page's whole width from 0, and the scrim open.
+judge_drawer() {
+  check "the pane is the DRAWER, open: absolute ($(dj .phone.drawer.position)) at ($(dj .phone.drawer.shell.x), $(dj .phone.drawer.shell.y)), $(dj .phone.drawer.shell.w) wide = min(280, $(dj .phone.inner.w) − 56); the outline from $(dj .phone.outline.rect.x), $(dj .phone.outline.rect.w) wide (the page's); the scrim open" "jq -e '.phone.drawer as \$d | .phone.inner.w as \$w | \$d.open == true and \$d.position == \"absolute\" and (\$d.shell.x | fabs) <= 0.5 and ((\$d.shell.y - 44) | fabs) <= 0.5 and ((\$d.shell.w - ([280, \$w - 56] | min)) | fabs) <= 1 and (.phone.outline.rect.x | fabs) <= 0.5 and ((.phone.outline.rect.w - \$w) | fabs) <= 1 and \$d.scrim != null and \$d.scrim.visibility == \"visible\"' '$BASE/dom.json'"
+}
+# judge_sidebar — the pane is the iPad's IN-GRID sidebar, open: not absolute, at x 0, 280 wide, the
+# outline beside it at 280, no scrim at all.
+judge_sidebar() {
+  check "the pane is the iPad's IN-GRID sidebar, open: $(dj .phone.drawer.position) (not absolute), at x $(dj .phone.drawer.shell.x), $(dj .phone.drawer.shell.w) wide (280), the outline beside it at $(dj .phone.outline.rect.x) (280), no scrim ($(djc .phone.drawer.scrim))" "jq -e '.phone.drawer as \$d | \$d.open == true and \$d.position != \"absolute\" and (\$d.shell.x | fabs) <= 0.5 and ((\$d.shell.w - 280) | fabs) <= 1 and ((.phone.outline.rect.x - 280) | fabs) <= 1 and \$d.scrim == null' '$BASE/dom.json'"
+}
+# open_settings / close_settings — a finger on the TopBar's gear, and on Settings' ✕.
+open_settings() {
+  tap_rect "$(button Settings)" "the TopBar's Settings gear"
+  dump_until 4 '.phone.sheets.settings != null' || end_failed "a finger on the gear opened no Settings ($(jq -c '{hit, x, y}' "$BASE/down.json"))"
+  sleep 0.3
+  dump
+}
+close_settings() {
+  tap_rect "$(djc .phone.sheets.settingsClose)" "Settings' ✕"
+  dump_until 4 '.phone.sheets.settings == null' || inconclusive "Settings' ✕ did not close it ($(jq -c '{hit, x, y}' "$BASE/down.json"))"
+}
+# judge_popover / judge_centred — Settings as the iPad's popover (340 wide at the default font, 16 from
+# the page's right, 60 from the top, not the phone sheet's #151515); the template sheet as the iPad's
+# centred sheet (inside the page, at least 16 px clear of each side, not #151515).
+judge_popover() {
+  check "Settings is the iPad's POPOVER: $(djc '.phone.sheets.settings | {x, y, w}') — 340 wide, its right edge 16 from the page's ($(dj .phone.inner.w)), 60 from the top, its fill $(dj .phone.sheets.settingsBg) (not the full-screen sheet's #151515)" "jq -e '.phone.sheets.settings as \$s | .phone.inner.w as \$w | \$s != null and ((\$s.w - 340) | fabs) <= 1 and (((\$s.x + \$s.w) - (\$w - 16)) | fabs) <= 1 and ((\$s.y - 60) | fabs) <= 1 and .phone.sheets.settingsBg != \"rgb(21, 21, 21)\"' '$BASE/dom.json'"
+}
+judge_centred() {
+  check "the template sheet is the iPad's CENTRED sheet: $(djc '.phone.sheets.tpl | {x, y, w, h}') inside the $(dj .phone.inner.w)-px page, 16 px or more clear of each side, its fill $(dj .phone.sheets.tplBg) (not #151515)" "jq -e '.phone.sheets.tpl as \$t | .phone.inner.w as \$w | \$t != null and \$t.x >= 15.5 and (\$t.x + \$t.w) <= (\$w - 15.5) and .phone.sheets.tplBg != \"rgb(21, 21, 21)\"' '$BASE/dom.json'"
+}
+# inside NAME JQ — a rect from the dump lies within [0, innerWidth] (±0.5). (Its x and w are read into
+# a variable first: bash 3.2 brace-expands a `{x, w}` inside "$(…)" inside a double-quoted string.)
+inside() {
+  local at
+  at=$(jq -c "($2) | if . == null then null else [.x, .x + .w] end" "$BASE/dom.json" 2>/dev/null) || at=error
+  check "$1 lies within [0, $(dj .phone.inner.w)]: from x to x + w $at" "jq -e '($2) as \$r | \$r != null and \$r.x >= -0.5 and (\$r.x + \$r.w) <= (.phone.inner.w + 0.5)' '$BASE/dom.json'"
+}
+
+# open-wide (03) — the open Duo held like a book, the inner display (design-p15 §1: 951 × 669 pt, page
+# 867 × 635): `pose open,portrait` (the device's orientation named: a bare `open` keeps the last one,
+# and turned-tall leaves it landscapeLeft), the isolation, the inner display's calibration (the fitted map recorded
+# against the expected page = (951·(1−ry), 669·rx)); the page wide (≥ 700); both lines REGULAR, --pf-vw
+# the page's width; a finger on the TopBar's focus button opens the iPad's IN-GRID sidebar (D15.2: 867
+# tiles); a finger on the gear opens Settings as the iPad's POPOVER (its ✕ closes it); `stage-sheet`
+# opens the template editor as the iPad's CENTRED sheet; no crash.
+g_open_wide() {
+  pose open,portrait
+  isolate
+  page_of open
+  record "the open pose's page: $(jq -c . "$BASE/page.open.json")"
+  check "the app is on the inner display held wide: page $(djc .phone.inner) — 700 or wider, wider than tall (the measured 867 × 635)" "[ \"\$(dj '.phone.inner.w >= 700 and .phone.inner.w > .phone.inner.h')\" = true ]"
+  [ "$CK" = 1 ] || end_failed "not the wide inner display: nothing below means anything here"
+  calibrate_on inner
+  cal_against "the inner wide display's expected map, page = (951·(1−ry), 669·rx)" "951 * (1 - .ry)" "669 * .rx"
+  dump
+  judge_lines regular regular
+  tap_rect "$(button "Focus pane")" "the TopBar's focus button"
+  dump_until 4 '.phone.drawer.open == true' || true
+  sleep 0.5
+  dump
+  keep_dump 03-sidebar
+  judge_sidebar
+  shot 03-open-wide-sidebar inner
+  staged pane-close
+  open_settings
+  keep_dump 03-settings
+  judge_popover
+  shot 03-open-wide-settings inner
+  close_settings
+  staged stage-sheet
+  dump
+  keep_dump 03-sheet
+  judge_centred
+  shot 03-open-wide-sheet inner
+  staged reset
+  no_crash "after the open pose"
+}
+
+# turned-tall (04) — the open Duo turned (device landscapeLeft), the inner display tall (§1: 669 × 951
+# pt, page 669 × 835): `pose open,landscapeLeft`, the isolation, the calibration (recorded against page =
+# (669·rx, 951·ry − 82)); the page tall, 600 ≤ width < 700; the pane line COMPACT and the sheet line
+# REGULAR; a finger on the focus button opens the DRAWER (as Apple's own split view declines to tile at
+# 669 pt) and a finger on its scrim closes it; Settings the popover; the template sheet centred; no crash.
+g_turned_tall() {
+  local mid
+  pose open,landscapeLeft
+  isolate
+  page_of open-tall
+  record "the turned pose's page: $(jq -c . "$BASE/page.open-tall.json")"
+  check "the app is on the inner display turned tall: page $(djc .phone.inner) — taller than wide, 600 ≤ width < 700 (the measured 669 × 835)" "[ \"\$(dj '.phone.inner.h > .phone.inner.w and .phone.inner.w >= 600 and .phone.inner.w < 700')\" = true ]"
+  [ "$CK" = 1 ] || end_failed "not the tall inner display: nothing below means anything here"
+  calibrate_on inner
+  cal_against "the inner tall display's expected map, page = (669·rx, 951·ry − 82)" "669 * .rx" "951 * .ry - 82"
+  dump
+  judge_lines compact regular
+  tap_rect "$(button "Focus pane")" "the TopBar's focus button"
+  dump_until 4 '.phone.drawer.open == true' || true
+  sleep 0.6
+  dump
+  keep_dump 04-drawer
+  judge_drawer
+  shot 04-turned-tall-drawer inner
+  mid=$(dj '.phone.drawer.shell.y + .phone.drawer.shell.h / 2')
+  tap_at "$(dj '.phone.inner.w - 40')" "$mid"
+  dump_until 4 '.phone.drawer.open == false' || true
+  check "a finger on the scrim closed the drawer (open $(dj .phone.drawer.open); the tap landed on $(jq -r '.hit // .target' "$BASE/down.json"))" "[ \"\$(dj .phone.drawer.open)\" = false ]"
+  open_settings
+  keep_dump 04-settings
+  judge_popover
+  shot 04-turned-tall-settings inner
+  close_settings
+  staged stage-sheet
+  dump
+  keep_dump 04-sheet
+  judge_centred
+  shot 04-turned-tall-sheet inner
+  staged reset
+  no_crash "after the turned pose"
+}
+
+# close-layout (05) — back to the outer display, and everything a finger opens there inside the page
+# (D15.4, D15.5): `pose open,portrait`, the isolation (the page asserted wide), the inner calibration, a finger on the focus button opens
+# the in-grid sidebar (staged, asserted), then — no `unstage` in between — `pose closed`: the open
+# sidebar is the open DRAWER now (nothing was being edited), both lines COMPACT, --pf-vw the 382 page
+# (100vw the 466 window, recorded); the outer display's calibration (recorded against page = (466·rx,
+# 678·ry)); a finger drags the drawer's grip to the page's right edge — it stops at --pf-vw − 56 (326 at
+# 382; a 100vw cap reaches 410, past the page) — inside [0, innerWidth]; a finger on the scrim closes it;
+# Settings FILLS the page (its ✕ closes it), the template sheet FILLS the page, a long notice (the dump's
+# probe, laid out by the shipping rule) and the unfolded spike panel — each inside [0, innerWidth]; no
+# crash.
+g_close_layout() {
+  local gx gy r0 r1 mid
+  pose open,portrait
+  isolate
+  [ "$(dj '.phone.inner.w >= 700 and .phone.inner.w > .phone.inner.h')" = true ] || inconclusive "staging: not the wide inner display after pose open,portrait (page $(djc .phone.inner))"
+  calibrate_on inner
+  dump
+  tap_rect "$(button "Focus pane")" "the TopBar's focus button"
+  dump_until 4 '.phone.drawer.open == true' || true
+  sleep 0.5
+  dump
+  [ "$(dj '.phone.drawer.open and .phone.drawer.position != "absolute"')" = true ] || inconclusive "staging: the open pose's sidebar did not open (open $(dj .phone.drawer.open), $(dj .phone.drawer.position))"
+  step record "staged: the in-grid sidebar open at $(djc .phone.inner)"
+  pose closed
+  safe_now
+  sleep 0.5
+  dump
+  keep_dump 05-closed-drawer
+  page_of closed-after-open
+  record "the closed pose's page after the open one: $(jq -c . "$BASE/page.closed-after-open.json")"
+  check "the app is back on the outer display: page $(djc .phone.inner) — narrower than 600, taller than wide (the measured 382 × 644)" "[ \"\$(dj '.phone.inner.w < 600 and .phone.inner.h > .phone.inner.w')\" = true ]"
+  [ "$CK" = 1 ] || end_failed "not the outer display: nothing below means anything here"
+  judge_lines compact compact
+  judge_drawer
+  record "the regular-width preference: $(dj .phone.drawer.regularOpen) (the user's tap at 867 opened it), the stored width $(dj .phone.drawer.width)"
+  shot 05-closed-drawer outer
+  calibrate_on outer
+  cal_against "the outer display's expected map, page = (466·rx, 678·ry)" "466 * .rx" "678 * .ry"
+  dump
+  [ "$(dj .phone.drawer.open)" = true ] || inconclusive "the drawer closed during the calibration"
+  gx=$(dj '.phone.drawer.grip.x + .phone.drawer.grip.w / 2')
+  gy=$(dj '.phone.drawer.grip.y + .phone.drawer.grip.h / 2')
+  r0=$(R "$gx" "$gy") || inconclusive "the grip ($gx, $gy) maps off the outer display"
+  r1=$(R "$(dj '.phone.inner.w - 3')" "$gy") || inconclusive "the page's right edge maps off the outer display"
+  sk_on outer "fdrag:$r0,$r1,80,600" >/dev/null
+  sleep 1
+  dump
+  keep_dump 05-drawer-wide
+  check "a finger dragging the drawer's grip to the page's right edge stops it at --pf-vw − 56 = $(dj '.phone.inner.w - 56') ($(dj .phone.drawer.shell.w) drawn, $(dj .phone.drawer.width) stored; a 100vw cap would reach $(dj '.phone.vw100 - 56'))" "jq -e '((.phone.drawer.shell.w - (.phone.inner.w - 56)) | fabs) <= 1' '$BASE/dom.json'"
+  inside "the widened drawer" ".phone.drawer.shell"
+  shot 05-closed-drawer-wide outer
+  mid=$(dj '.phone.drawer.shell.y + .phone.drawer.shell.h / 2')
+  tap_at "$(dj '.phone.inner.w - 20')" "$mid"
+  dump_until 4 '.phone.drawer.open == false' || true
+  check "a finger on the scrim closed the drawer (open $(dj .phone.drawer.open))" "[ \"\$(dj .phone.drawer.open)\" = false ]"
+  open_settings
+  keep_dump 05-settings
+  check "Settings FILLS the page: $(djc '.phone.sheets.settings | {x, y, w}') at x 0, $(dj .phone.inner.w) wide, the phone sheet's #151515 ($(dj .phone.sheets.settingsBg))" "jq -e '.phone.sheets.settings as \$s | (\$s.x | fabs) <= 0.5 and ((\$s.w - .phone.inner.w) | fabs) <= 0.5 and .phone.sheets.settingsBg == \"rgb(21, 21, 21)\"' '$BASE/dom.json'"
+  inside "Settings" ".phone.sheets.settings"
+  shot 05-closed-settings outer
+  close_settings
+  staged stage-sheet
+  dump
+  keep_dump 05-sheet
+  check "the template sheet FILLS the page: $(djc '.phone.sheets.tpl | {x, y, w}') at x 0, $(dj .phone.inner.w) wide, #151515 ($(dj .phone.sheets.tplBg))" "jq -e '.phone.sheets.tpl as \$t | (\$t.x | fabs) <= 0.5 and ((\$t.w - .phone.inner.w) | fabs) <= 0.5 and .phone.sheets.tplBg == \"rgb(21, 21, 21)\"' '$BASE/dom.json'"
+  inside "the template sheet" ".phone.sheets.tpl"
+  shot 05-closed-sheet outer
+  staged reset
+  dump
+  inside "a long notice (the shipping .app-notice rule, the dump's probe)" ".phone.notice"
+  nf unfold
+  sleep 0.6
+  dump
+  keep_dump 05-spike
+  inside "the unfolded spike panel" ".phone.spike.panel"
+  shot 05-closed-spike outer
+  nf fold
+  no_crash "after the close"
 }
 
 # freset_all UDID — a lift on 0x32 and on each display the pose driver has looked up (a lift with no
@@ -907,7 +1242,7 @@ body() {
   [ -x "$SIMKEYS" ] || { echo "FAILED: simkeys did not build" >&3; return 1; }
   PID0=""
   run_group sdk g_sdk
-  run_device launch safe-outer
+  run_device launch safe-outer open-wide turned-tall close-layout
   probes
   : >"$EV/BODY_DONE"
 }

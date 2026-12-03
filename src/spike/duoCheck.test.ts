@@ -18,12 +18,15 @@ const ROOT = join(__dirname, "..", "..");
 const SCRIPT = join(ROOT, "scripts", "sim-duo-check.sh");
 const GATING_FILE = join(ROOT, "docs", "mobile", "phase15-gating.json");
 /** The groups, in run order — the script's ALL_GROUPS (design-p15 §3; 15.2–15.5 add theirs). */
-const ALL = ["sdk", "launch", "safe-outer"];
+const ALL = ["sdk", "launch", "safe-outer", "open-wide", "turned-tall", "close-layout"];
 /** Each group's file name (the numbers are names, not the order). */
 const KEY: Record<string, string> = {
   sdk: "00-sdk",
   launch: "01-launch",
   "safe-outer": "02-safe-outer",
+  "open-wide": "03-open-wide",
+  "turned-tall": "04-turned-tall",
+  "close-layout": "05-close-layout",
 };
 
 const dirs: string[] = [];
@@ -76,6 +79,11 @@ describe("docs/mobile/phase15-gating.json", () => {
   it("gates step 15.1's groups from 15.1 on — sdk (the iOS 27.1+ SDK), launch (the scene lifecycle, no crash) and safe-outer (the page clear of the outer display's status column)", () => {
     const g = JSON.parse(readFileSync(GATING_FILE, "utf8")) as { gating: string[] };
     for (const name of ["sdk", "launch", "safe-outer"]) expect(g.gating, name).toContain(name);
+  });
+
+  it("gates step 15.2's groups from 15.2 on — open-wide (the in-grid sidebar, the iPad's sheets), turned-tall (the drawer, centred sheets) and close-layout (back to the drawer, full-screen sheets, everything inside [0, innerWidth] on the outer display)", () => {
+    const g = JSON.parse(readFileSync(GATING_FILE, "utf8")) as { gating: string[] };
+    for (const name of ["open-wide", "turned-tall", "close-layout"]) expect(g.gating, name).toContain(name);
   });
 });
 
@@ -140,6 +148,71 @@ describe("scripts/sim-duo-check.sh's runner (PF_P15_SELFTEST=summary:<dir>, the 
   it("ends with one line, a brace group ending in exit (a save to the file mid-run changes nothing)", () => {
     const lines = readFileSync(SCRIPT, "utf8").trimEnd().split("\n");
     expect(lines[lines.length - 1]).toMatch(/^\{ .*; exit \$\?; \}$/);
+  });
+});
+
+describe("step 15.2's groups in the script (design-p15 §3)", () => {
+  const script = readFileSync(SCRIPT, "utf8");
+  const fn = (name: string) => {
+    const m = new RegExp(`^g_${name.replace(/-/g, "_")}\\(\\) \\{\\n([\\s\\S]*?)^\\}$`, "m").exec(script);
+    return m?.[1] ?? "";
+  };
+
+  it("each runs on the device, in order, after safe-outer", () => {
+    expect(script).toMatch(/^  run_device launch safe-outer open-wide turned-tall close-layout$/m);
+    for (const g of ["open-wide", "turned-tall", "close-layout"]) expect(fn(g).length, g).toBeGreaterThan(200);
+  });
+
+  it("each sets its pose first, then isolates, then calibrates its taps on the display that pose lit", () => {
+    const want: [string, string, string][] = [
+      ["open-wide", "pose open,portrait\n", "calibrate_on inner"],
+      ["turned-tall", "pose open,landscapeLeft\n", "calibrate_on inner"],
+      ["close-layout", "pose open,portrait\n", "calibrate_on inner"],
+    ];
+    for (const [g, pose, cal] of want) {
+      const body = fn(g);
+      expect(body.indexOf(pose), g).toBeGreaterThanOrEqual(0);
+      expect(body.indexOf("isolate"), g).toBeGreaterThan(body.indexOf(pose));
+      expect(body.indexOf(cal), g).toBeGreaterThan(body.indexOf("isolate"));
+    }
+  });
+
+  it("close-layout stages the open sidebar and closes the phone with NO unstage and no calibration between (unstage scrolls the outline to its top), then calibrates on the outer display", () => {
+    const body = fn("close-layout");
+    const staged = body.indexOf('tap_rect "$(button "Focus pane")"');
+    const closed = body.indexOf("pose closed");
+    expect(staged).toBeGreaterThan(0);
+    expect(closed).toBeGreaterThan(staged);
+    const between = body.slice(staged, closed);
+    expect(between).not.toMatch(/unstage|calibrate_on|isolate/);
+    expect(body.indexOf("calibrate_on outer")).toBeGreaterThan(closed);
+  });
+
+  it("the calibration: five taps, four fitted and one held out, folded spike panel first, RMS ≤ 1 pt and the held-out tap within 2 pt", () => {
+    const pts = /^CAL_PTS="([^"]*)"$/m.exec(script)?.[1].split(" ") ?? [];
+    expect(pts).toHaveLength(5);
+    const cal = /^calibrate_on\(\) \{\n([\s\S]*?)^\}$/m.exec(script)?.[1] ?? "";
+    expect(cal.indexOf("nf fold")).toBeGreaterThanOrEqual(0);
+    expect(cal.indexOf("nf fold")).toBeLessThan(cal.indexOf("staged stage-calibrate"));
+    expect(cal).toContain("{fit: .[0:4], held: .[4]}");
+    expect(cal).toContain(".rms <= 1 and .held <= 2");
+  });
+
+  it("every calibration ratio lands inside the page in each pose's measured map (design-p15 §1, spike-a2)", () => {
+    const pts = (/^CAL_PTS="([^"]*)"$/m.exec(script)?.[1].split(" ") ?? []).map((p) => p.split(",").map(Number));
+    const maps: [string, (rx: number, ry: number) => [number, number], number, number][] = [
+      ["outer", (rx, ry) => [466 * rx, 678 * ry], 382, 644],
+      ["inner wide", (rx, ry) => [951 * (1 - ry), 669 * rx], 867, 635],
+      ["inner tall", (rx, ry) => [669 * rx, 951 * ry - 82], 669, 835],
+    ];
+    for (const [name, map, w, h] of maps) {
+      for (const [rx, ry] of pts) {
+        const [x, y] = map(rx, ry);
+        expect(x > 0 && x < w && y > 0 && y < h, `${name}: (${rx}, ${ry}) → (${x}, ${y})`).toBe(true);
+        // Clear of the folded spike panel's pill (its 12 px inset and ~90 × 26 box at the bottom right).
+        expect(x < w - 110 || y < h - 50, `${name}: (${rx}, ${ry}) on the pill`).toBe(true);
+      }
+    }
   });
 });
 
