@@ -27,6 +27,7 @@ import {
   followTouch,
   followVelocity,
   installTouchHost,
+  SLOP_PX,
   tapRegionRef,
   tapRegionWith,
   watchTouchPress,
@@ -712,6 +713,14 @@ export function FocusPane() {
     end = trackPress(src, {
       move: (ev) => shell.style.setProperty("--focus-sidebar-width", `${widthAt(ev)}px`),
       up: (ev) => {
+        // The phone (Phase 15, D15.4): a grip press that never moved past the slop commits NOTHING — the
+        // drawer and the in-grid sidebar share one `focusSidebarWidth`, and the width DRAWN under a
+        // tap is the cap of the page it landed on (382 − 56 on the closed iPhone Duo), which would
+        // silently overwrite a wider sidebar chosen open. Put back what React drew, as a cancel does.
+        if (caps.paneDrawer && Math.abs(ev.clientX - startX) <= SLOP_PX) {
+          abort();
+          return;
+        }
         const drawn = caps.dockByWidth ? clampSidebarWidth(Math.round(shell.getBoundingClientRect().width)) : null;
         finish();
         useWindowState.getState().setFocusSidebarWidth(drawn ?? widthAt(ev));

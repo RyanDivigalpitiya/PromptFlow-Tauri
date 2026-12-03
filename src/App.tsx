@@ -50,6 +50,7 @@ import { caps, isPhantomPress, MOBILE_BACKGROUND } from "./lib/platform";
 import { installNativeInput, isNativePinchPayload } from "./lib/nativeInput";
 import { installKeyboard } from "./state/keyboard";
 import { installPaneDrawer } from "./state/paneDrawer";
+import { installSwitchCancels } from "./lib/switchCancels";
 import { installTouchSelection } from "./state/touchSelect";
 import { looksLikePairingCode, PAIRING_CODE_REFUSED, PAIRING_CODE_REFUSED_MOBILE } from "./lib/pairingCode";
 
@@ -541,6 +542,12 @@ export default function App() {
   // 700 px the pane is the iPad's in-grid sidebar), and the module carries the pane's state across that
   // line (D15.4). The Mac and the iPad install nothing.
   useEffect(() => (caps.paneDrawer ? installPaneDrawer() : undefined), []);
+
+  // The phone: at a layout switch — either line crossed, or the page's width moved by more than a few
+  // px (the iPhone Duo opening, closing or turning) — a press in progress is cancelled, so no row menu,
+  // lift, reorder or grip write from before it lands after it (Phase 15, D15.4; `lib/switchCancels.ts`).
+  // The Mac and the iPad install nothing.
+  useEffect(() => (caps.paneDrawer ? installSwitchCancels() : undefined), []);
 
   // Mobile: touch multi-select (Phase 12.3) — the mode ends with its selection, and a field taking
   // focus ends the selection (`state/touchSelect.ts`). The desktop installs nothing.
