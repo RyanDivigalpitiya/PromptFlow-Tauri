@@ -1,0 +1,3 @@
+# xcodegen output and the build-for-testing products (scripts/sim-duo-pose.sh makes both)
+DuoPose.xcodeproj/
+build/
