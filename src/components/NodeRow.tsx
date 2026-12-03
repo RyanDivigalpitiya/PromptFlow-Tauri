@@ -6,7 +6,7 @@ import {
   type CSSProperties,
 } from "react";
 import { OutlineLayout } from "../lib/layout";
-import { caps, useSpacedRowActions } from "../lib/platform";
+import { caps, idiom, useSpacedRowActions } from "../lib/platform";
 import { tapRegionRef, tapRegionWith } from "../lib/touchPress";
 import { addRelative, dbg, toggleCollapse, zoomFromRow } from "../state/controller";
 import { glyphMouseDown, glyphPointerDown } from "../state/dragGesture";
@@ -48,6 +48,8 @@ function TrailingCluster(p: {
 }) {
   const slot = OutlineLayout.disclosureWidth(p.fontSize);
   const icon = Math.round(10 * OutlineLayout.scale(p.fontSize));
+  // The phone's chevron a little bigger (Ryan, 2026-12-03), in the same slot.
+  const chevronIcon = idiom === "phone" ? Math.round(12.5 * OutlineLayout.scale(p.fontSize)) : icon;
   // Gate 4's G4-3 (b): in a regular-width iPad window each action's slot is a finger pitch (44 pt)
   // and a parent's chevron leaves the room that puts its centre a pitch from the +'s, so a finger
   // lands on the control it aims at (`useSpacedRowActions`; NodeRow publishes the same numbers to
@@ -83,7 +85,7 @@ function TrailingCluster(p: {
             : "Collapse"
       }
     >
-      <svg width={icon} height={icon} viewBox="0 0 10 10">
+      <svg width={chevronIcon} height={chevronIcon} viewBox="0 0 10 10">
         <path d="M2 3.5 L5 6.5 L8 3.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </button>

@@ -488,6 +488,7 @@ export function spreadFor(capable: boolean, w: WidthClass): boolean {
 const noWidthSub = () => () => {};
 const spreadNow = () => spreadFor(true, widthClass());
 const spreadNever = () => false;
+const spreadAlways = () => true;
 
 /** `spreadFor` as React state, for the outline's rows. It follows the width class, which changes
  * only when the window is resized, never at a tap, so Phase 11's rule that nothing moves under a
@@ -495,6 +496,8 @@ const spreadNever = () => false;
  * nothing: the desktop's media query stays unwatched. */
 export function useSpacedRowActions(): boolean {
   const capable = caps.spacedRowActions;
+  // The phone spreads at every width, at its own pitch (`OutlineLayout.pitch`; Ryan, 2026-12-03).
+  if (idiom === "phone") return useSyncExternalStore(noWidthSub, spreadAlways);
   return useSyncExternalStore(capable ? onWidthClassChange : noWidthSub, capable ? spreadNow : spreadNever);
 }
 
