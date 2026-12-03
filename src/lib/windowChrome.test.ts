@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { barPressKeepsCaret, keepCaretOnBarPress, RESIZE_SETTLE_MS, viewportHeightCss, visibleBoxOf, wcLeftCss, wcLeftPx } from "./windowChrome";
+import { barPressKeepsCaret, keepCaretOnBarPress, RESIZE_SETTLE_MS, viewportHeightCss, viewportWidthCss, visibleBoxOf, wcLeftCss, wcLeftPx } from "./windowChrome";
 
 // The window controls' measurement reaches Tauri: stubbed, answering whatever `insets` holds now.
 const insets = vi.hoisted(() => ({ left: 72 as number }));
@@ -77,6 +77,20 @@ describe("the page's height (--pf-vh)", () => {
   it("is 0 for a height that is not one, never NaN", () => {
     expect(viewportHeightCss(Number.NaN)).toBe("0px");
     expect(viewportHeightCss(-5)).toBe("0px");
+  });
+});
+
+describe("the page's width (--pf-vw, Phase 15, D15.5)", () => {
+  it("is innerWidth in whole px — the Duo's outer page 382 in its 466 pt window, its open page 867 in 951", () => {
+    expect(viewportWidthCss(382)).toBe("382px");
+    expect(viewportWidthCss(867)).toBe("867px");
+    expect(viewportWidthCss(668.5)).toBe("669px");
+  });
+
+  it("is 0 for a width that is not one, never NaN", () => {
+    expect(viewportWidthCss(Number.NaN)).toBe("0px");
+    expect(viewportWidthCss(0)).toBe("0px");
+    expect(viewportWidthCss(-1)).toBe("0px");
   });
 });
 
@@ -169,6 +183,8 @@ describe("the window's settled size and the controls' inset (Phase 13, D13.2)", 
     window.dispatchEvent(new Event("resize")); // the same size again: nothing published
     await wait(RESIZE_SETTLE_MS + 60);
     expect(got).toEqual([400, 375, 360]);
+    // --pf-vw (D15.5) is written by the same reads: the late width, with no event of its own.
+    expect(document.documentElement.style.getPropertyValue("--pf-vw")).toBe("360px");
     off();
   });
 

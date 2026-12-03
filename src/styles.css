@@ -1576,13 +1576,15 @@ body {
 /* ---------- Settings panel ---------- */
 
 /* Width + font-size come inline from the component (they scale with ⌘+/⌘−);
-   the internals are em so everything rides along. */
+   the internals are em so everything rides along. The cap is the PAGE's width less 16px a side:
+   `--pf-vw` on mobile (Phase 15, D15.5 — `100vw` is the window's width where a side inset exists,
+   the iPhone Duo's outer display), `100vw` on the desktop, where it is unset. */
 .settings-panel {
   position: fixed;
   top: 60px;
   right: 16px;
   z-index: 50;
-  max-width: calc(100vw - 32px);
+  max-width: calc(var(--pf-vw, 100vw) - 32px);
   max-height: calc(100% - 90px);
   overflow-y: auto;
   background: rgba(30, 30, 36, 0.97);
@@ -2488,11 +2490,12 @@ body {
    (a sidebar from REGULAR_MIN_WIDTH, 700px, up — lib/platform.ts), and however wide a wider
    window left the sidebar, the outline keeps OUTLINE_MIN (420px; keep in step) beside it,
    down to the sidebar's own 180px floor — on the iPad: the iPhone's pane is a drawer over the
-   outline, its width the rule after this one (Phase 13). Accepted edge: a grip drag past the cap
-   stops visually but commits the dragged width (Phase 11.6 revisits the grips on touch). */
+   outline, its width the rule after this one (Phase 13). The page's width is `--pf-vw` (Phase 15,
+   D15.5: `100vw` counts the window, safe-area side insets included). Accepted edge: a grip drag past
+   the cap stops visually but commits the dragged width (Phase 11.6 revisits the grips on touch). */
 :root[data-platform="mobile"] .app-body.sidebar .focus-pane-shell.open,
 :root[data-platform="mobile"] .app-body.sidebar .focus-pane {
-  width: min(var(--focus-sidebar-width, 280px), max(180px, 100vw - 420px));
+  width: min(var(--focus-sidebar-width, 280px), max(180px, var(--pf-vw, 100vw) - 420px));
 }
 
 /* On the iPhone the focus pane is a LEFT DRAWER over the outline (Phase 13.1, D13.23–D13.26):
@@ -2522,13 +2525,14 @@ body {
 }
 
 /* The desktop's width (--focus-sidebar-width: 280 by default, the grip, 180–640), clamped so
-   at least 56px of the outline — the scrim — always shows (D13.24). On a portrait-only phone
-   100vw is the page's width (no side insets; the phone check's `safe` asserts it). After
-   Phase 2's mobile cap above, which stays the iPad's: the same specificity, so file order
-   (mobileCss.test.ts (d)). */
+   at least 56px of the outline — the scrim — always shows (D13.24). The page's width is `--pf-vw`
+   (Phase 15, D15.5): `100vw` is the WINDOW's, which on the iPhone Duo's outer display is 466 against
+   a 382 page (the status column), so a 100vw cap let a widened drawer reach 410px, past the page's
+   right edge, with no scrim left at all. After Phase 2's mobile cap above, which stays the iPad's:
+   the same specificity, so file order (mobileCss.test.ts (d)). */
 :root[data-idiom="phone"] .app-body.sidebar .focus-pane-shell.open,
 :root[data-idiom="phone"] .app-body.sidebar .focus-pane {
-  width: min(var(--focus-sidebar-width, 280px), calc(100vw - 56px));
+  width: min(var(--focus-sidebar-width, 280px), calc(var(--pf-vw, 100vw) - 56px));
 }
 
 /* The scrim over the rest of the outline (D13.25): a tap on it closes the drawer at the
@@ -2958,14 +2962,16 @@ body {
 }
 
 /* Something the app declined to do for you (a pairing code pasted where it does not go):
-   a small card over the bottom of the window. Equal padding on all four sides. */
+   a small card over the bottom of the window. Equal padding on all four sides. Capped by the PAGE's
+   width (`--pf-vw` on mobile, Phase 15, D15.5: on the iPhone Duo's outer display 100vw is 466 over
+   a 382 page, and a 416px notice overhung both edges). */
 .app-notice {
   position: fixed;
   left: 50%;
   bottom: 24px;
   transform: translateX(-50%);
   z-index: 80;
-  max-width: min(32em, calc(100vw - 32px));
+  max-width: min(32em, calc(var(--pf-vw, 100vw) - 32px));
   box-sizing: border-box;
   padding: 0.75em;
   border-radius: 0.62em;

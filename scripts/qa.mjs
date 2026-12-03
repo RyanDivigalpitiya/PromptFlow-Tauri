@@ -5839,6 +5839,65 @@ await pvDesk.waitForTimeout(150);
 const pvD = await pvLook(pvDesk);
 await pvDesk.close();
 
+// D15.5 (Phase 15): the page's WIDTH. On iOS `100vw` is the WINDOW's width wherever the safe area has
+// a side inset — the iPhone Duo's outer display, a 466 pt window over a 382 px page (the status
+// column), measured by the Duo check — so mobile keeps `--pf-vw` at innerWidth beside `--pf-vh`, and
+// every rule that can apply on mobile reads `var(--pf-vw, 100vw)` (mobileCss.test.ts bans a bare
+// `vw`). In Playwright 100vw IS innerWidth, so the miscount is staged the way the height's is: the
+// variable at load, then set narrower than the window (the Duo's 382 inside a 466-wide page; 676
+// inside an iPad's 760) and each rule measured against it — the drawer and the iPad sidebar persisted
+// 640 wide (a 100vw cap and the page's cap differ only past the default 280), a long notice, and
+// Settings at the font's cap. The desktop sets no variable and keeps 100vw.
+const PW_WIDE = () => localStorage.setItem("pf.win.main", JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 40, drill: null, focusPaneExpanded: false, focusSidebarWidth: 640, focusTopHeight: "auto" }));
+const PW_NOTICE = "A pairing code goes in Settings ▸ Sync's pairing field — it was not pasted here, so nothing was written to this row.";
+const pwLook = (pg) =>
+  pg.evaluate(() => {
+    const r = (sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      const b = el.getBoundingClientRect();
+      return { left: Math.round(b.left * 10) / 10, right: Math.round(b.right * 10) / 10, w: Math.round(b.width * 10) / 10, maxW: getComputedStyle(el).maxWidth };
+    };
+    return { pfVw: document.documentElement.style.getPropertyValue("--pf-vw"), iw: innerWidth, shell: r(".focus-pane-shell"), notice: r(".app-notice"), settings: r(".settings-panel") };
+  });
+const pwShow = (pg, text) =>
+  pg.evaluate(async (t) => {
+    const { useNotice } = await import("/src/state/notice.ts");
+    useNotice.getState().show(t);
+  }, text);
+const pwPhone = await shellPage(SW_SNAPSHOT, { width: 466, height: 644, idiom: "phone", init: PW_WIDE });
+await pwPhone.waitForTimeout(200);
+const pwPhoneLoad = await pwLook(pwPhone);
+await pwPhone.evaluate(() => document.documentElement.style.setProperty("--pf-vw", "382px"));
+await pwPhone.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+await pwPhone.waitForTimeout(450);
+await pwShow(pwPhone, PW_NOTICE);
+await shellFrames(pwPhone);
+const pwPhoneAt382 = await pwLook(pwPhone);
+await pwPhone.close();
+const pwPad = await shellPage(SW_SNAPSHOT, { width: 760, height: 1000, init: PW_WIDE });
+await pwPad.waitForTimeout(200);
+await pwPad.evaluate(() => document.documentElement.style.setProperty("--pf-vw", "676px"));
+await pwPad.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+await pwPad.waitForTimeout(450);
+await pwPad.locator('.topbar-right .bar-btn[title="Settings"]').click();
+await pwPad.waitForSelector(".settings-panel");
+await pwShow(pwPad, PW_NOTICE);
+await shellFrames(pwPad);
+const pwPadAt676 = await pwLook(pwPad);
+await pwPad.close();
+const pwDesk = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+pwDesk.on("pageerror", (e) => errors.push(String(e)));
+await pwDesk.addInitScript(tauriStub, VH_SNAPSHOT);
+await pwDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await pwDesk.waitForSelector(".node-row", { timeout: 15000 });
+await pwDesk.locator('.topbar-right .bar-btn[title="Settings"]').click();
+await pwDesk.waitForSelector(".settings-panel");
+await pwShow(pwDesk, PW_NOTICE);
+await pwDesk.waitForTimeout(150);
+const pwD = await pwLook(pwDesk);
+await pwDesk.close();
+
 // ---- 14b · the Settings gear on mobile (found in the Phase 2 check's shots) ---------------
 qaSection("14b · the Settings gear on mobile (found in the Phase 2 check's shots)");
 // iOS draws a bare ⚙ as the colour emoji — a metal cog among the TopBar's line icons — and its
@@ -6174,6 +6233,10 @@ const shellChecks = [
   ["vh: mobile keeps --pf-vh at the page's own height — 1366 at load, 800 after the resize", pvLoad.pfVh === "1366px" && pvLoad.innerH === 1366 && pvResized.pfVh === "800px" && pvResized.innerH === 800],
   ["vh: the strip's cap and the template sheet read it, not 100vh — a page 500 tall where 100vh says 800: the cap 0.6 × (500 − 44), the sheet 500 − 88", Math.abs(parseFloat(pvIos.maxH) - 0.6 * (500 - 44)) <= 0.5 && Math.abs(pvIos.sheetH - (500 - 88)) <= 0.5],
   ["vh: the desktop sets no --pf-vh, and its template sheet keeps 100vh (min(760 − 88, 52em))", pvD.pfVh === "" && Math.abs(pvD.sheetH - Math.min(760 - 88, 52 * pvD.sheetEm)) <= 0.5],
+  ["vw (D15.5): mobile keeps --pf-vw at the page's own width — 466px at load on a 466-wide phone page", pwPhoneLoad.pfVw === "466px" && pwPhoneLoad.iw === 466],
+  ["vw (D15.5): the phone's drawer caps a 640 sidebar at --pf-vw − 56, not 100vw − 56 — 326 inside a 382 page the window draws 466 wide (the Duo's outer display), and and a long notice at --pf-vw − 32 (350), not 434", pwPhoneAt382.pfVw === "382px" && pwPhoneAt382.shell?.w === 326 && pwPhoneAt382.notice?.maxW === "350px" && pwPhoneAt382.notice.w <= 350],
+  ["vw (D15.5): on an iPad page (760 wide, --pf-vw 676) the sidebar persisted 640 is capped at max(180, --pf-vw − 420) = 256, and Settings at the font's cap at --pf-vw − 32 = 644", pwPadAt676.shell?.w === 256 && pwPadAt676.settings?.maxW === "644px" && pwPadAt676.settings.w <= 644 && pwPadAt676.notice?.maxW === "416px"],
+  ["vw (D15.5): the desktop sets no --pf-vw — its Settings cap and its notice's are 100vw's, as ever (1068, 416 at 1100)", pwD.pfVw === "" && pwD.settings?.maxW === "1068px" && pwD.notice?.maxW === "416px"],
   ["vh: a resize that reports a height the frame then leaves, with no resize after it, still lands — --pf-vh and the strip's cap follow the later height within the rest; the visible box's vars are kept beside it (V0)", pvLate.atResize.vh === "777px" && pvLate.after.vh === "757px" && Math.abs(parseFloat(pvLate.maxH) - 0.6 * (757 - 44)) <= 0.5 && pvLate.after.vvTop === "0px" && pvLate.after.vvH === `${pvLate.vvH}px`],
   ["gear: mobile's Settings gear is DRAWN on its neighbours' grid — the Templates icon's box exactly and its centre line, its stroke and colour — at the default font and at ⌘+ (V5); the desktop's is the bare U+2699 text it always was", [gearMobile, gearMobileBig].every((g) => g.text.length === 0 && g.svg && g.neighbour && g.svg.w === g.neighbour.w && g.svg.h === g.neighbour.h && Math.abs(g.svg.cy - g.neighbour.cy) <= 0.5 && g.svg.stroke === "1.1px" && g.svg.color === g.neighbour.color) && gearMobileBig.svg.w > gearMobile.svg.w && JSON.stringify(gearDesk.text) === '["2699"]' && gearDesk.svg === null],
   ["menu: a ⋯ still waiting for its rows (the store's lock held) is CANCELLED by a press on another row, a key, a scroll, or a second press on it — no menu ever appears late; the press's caret lands (M4, attack-p2-1 m7)", mPendPress.panels === 0 && !mPendPress.look.open && mPendPress.look.active.node === "mb2" && mPendKey === 0 && mPendScroll === 0 && mPendTwice === 0],
@@ -19590,6 +19653,7 @@ console.log("cmd-n   :", JSON.stringify({ nBefore, nInRow, nNothing }));
 console.log("menu z  :", JSON.stringify({ zmFree, zmAsk, zmSheet, zmAfter }));
 console.log("ask fit :", JSON.stringify({ fitCases, fitKeyboard, fitShort, fitVvMenu }));
 console.log("pf-vh   :", JSON.stringify({ pvLoad, pvResized, pvIos, pvLate, pvD }));
+console.log("pf-vw   :", JSON.stringify({ pwPhoneLoad, pwPhoneAt382, pwPadAt676, pwD }));
 console.log("gear    :", JSON.stringify({ gearMobile, gearMobileBig, gearDesk }));
 console.log("sizes   :", JSON.stringify({ swSummary, desktop: { sidebar: swD.sidebar, shell: swD.shell.w, outline: swD.outline.left, bar: [swD.bar.padLeft, swD.bar.padRight] } }));
 console.log("menu    :", JSON.stringify({ mBullet, mBulletSpec, mToggled, mPrompt: mPrompt.rows, mLine: mLine.rows, mTpl, mTplRect, mTplCalls, mTplOpened, mRest, mHover, mLeft, mReduced, mReducedHover, mPhantom, mAfterPhantom, mCopied, mClosing, mAfterEsc, mAfterKey, mOutside, mScrolled, mResized, mCtx, mCtxAt, mCtxEditor, mSelBefore, mSelAtOpen, mSelEsc, mApplied, mAsk, mAskCancel, mAskDone, mScaled, mScaledTpl, mPopOpen, mPopAfterPhantom, mNative, mPendPress, mPendKey, mPendScroll, mPendTwice, mLoading, mFilled, mPendShown, mChord, mDeleted, mDesktop }));

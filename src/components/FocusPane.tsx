@@ -42,6 +42,7 @@ import {
   subscribeStructure,
 } from "../state/mirror";
 import { useStripForcedShut } from "../state/keyboard";
+import { useWindowWidth } from "../lib/windowChrome";
 import { setPaneMounted } from "../state/paneDrawer";
 import { paneSwipeClaims, selectingText, swipeCommits } from "../state/touchOutline";
 import { useSettings } from "../state/settings";
@@ -384,23 +385,33 @@ export function FocusPane() {
   const [liftedId, setLifted] = useState<string | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
+  // The page's settled width (mobile; 0 on the Mac, which subscribes to nothing): the sidebar's and
+  // the drawer's caps read it through `--pf-vw` (D15.5).
+  const pageWidth = useWindowWidth(caps.dockByWidth);
   const prevLayoutRef = useRef(layout);
+  const prevWidthRef = useRef(pageWidth);
 
   // A dock switch changes the shell's width/height DISCONTINUOUSLY (top strip auto-height
   // ⇄ sidebar fixed-width), and either edge would otherwise animate through the drawer
   // transition and read as a morph. Pin `.no-anim` for one frame — applied in a LAYOUT
   // effect (before paint), so the new dock's geometry commits with transitions off and
   // no intermediate frame paints — then re-enable next frame for the real open/close.
+  // So is the page's width changing (Phase 15, D15.5): the caps read it through `--pf-vw`, a property
+  // set from script, and a change of it STARTS the width transition where the `100vw` it replaces (a
+  // viewport change) never did — so a resize would have animated the cap's new width; pinned, it lands
+  // at once, as it did on `100vw`. Its store publishes in the resize's own task, so this runs before
+  // that frame's style is resolved.
   useLayoutEffect(() => {
-    if (prevLayoutRef.current === layout) return;
+    if (prevLayoutRef.current === layout && prevWidthRef.current === pageWidth) return;
     prevLayoutRef.current = layout;
+    prevWidthRef.current = pageWidth;
     const shell = shellRef.current;
     if (!shell) return;
     shell.classList.add("no-anim");
     void shell.offsetWidth; // force the reshape to settle with transitions suppressed
     const id = requestAnimationFrame(() => shell.classList.remove("no-anim"));
     return () => cancelAnimationFrame(id);
-  }, [layout]);
+  }, [layout, pageWidth]);
 
   // Stays MOUNTED across the collapse: `.open` drives the grid-track drawer, so the
   // close animation can play out instead of the strip vanishing the instant `expanded`
@@ -656,9 +667,9 @@ export function FocusPane() {
    * else would — and commits nothing.
    *
    * On mobile (`caps.dockByWidth`) the release commits the width the shell is DRAWN at: the
-   * mobile CSS caps it at `max(180px, 100vw − 420px)` on the iPad and at `100vw − 56px` on the
-   * iPhone's drawer (Phase 13, D13.24), so a drag past the cap commits what it shows, whatever
-   * `100vw` and `innerWidth` say (Phase 2's accepted edge, fixed in 11.6). */
+   * mobile CSS caps it at `max(180px, --pf-vw − 420px)` on the iPad and at `--pf-vw − 56px` on the
+   * iPhone's drawer (Phase 13, D13.24; the page's width, Phase 15's D15.5), so a drag past the cap
+   * commits what it shows (Phase 2's accepted edge, fixed in 11.6). */
   function armSidebarResize(src: PressSource, startX: number, startY?: number, token?: number) {
     gripPress.current?.();
     const shell = shellRef.current;
