@@ -414,6 +414,15 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
   const editOps = useRef<EditClaimOps | null>(null);
   useEditCommandClaims(edRef, p.isFocused, editOps);
 
+  // Ryan, 2026-12-04: on iOS an EMPTY node starts its text with the shift key on — the keyboard's
+  // own `sentences` capitalisation, decided once as the edit begins (so the editor's traits never
+  // change under the keyboard mid-edit; above the `!rec` return, as hooks must be). A node that already has text keeps `MOBILE_TEXT_TRAITS`'
+  // "none", as do notes and templates. The desktop's DOM is unchanged (no attribute).
+  const capWasFocused = useRef(false);
+  const capStart = useRef(false);
+  if (p.isFocused && !capWasFocused.current) capStart.current = rec?.text === "";
+  capWasFocused.current = p.isFocused;
+
   if (!rec) return null;
 
   const send = (text: string) => {
@@ -852,6 +861,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
         style={wrapperStyle(rec, p.highlightColor)}
         contentEditable
         {...MOBILE_TEXT_TRAITS}
+        autoCapitalize={caps.keyboardTraits ? (capStart.current ? "sentences" : "none") : undefined}
         onInput={onInput}
         onKeyDown={onKeyDown}
         onBlur={onBlur}
