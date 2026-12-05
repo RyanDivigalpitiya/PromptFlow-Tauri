@@ -171,7 +171,9 @@ const OUTLINE_GROUPS: readonly (readonly BarAction[])[] = [["outdent", "indent"]
 // Ryan, 2026-12-04: the iPhone's rows lost their +, zoom and ⋯, so the row actions he uses live here
 // (Zoom in, Pin to Focus, Add note, Delete), and B / I / U (iOS's own edit menu has them) and
 // Undo / Redo (the top bar has them) are gone.
-const OUTLINE_GROUPS_PHONE: readonly (readonly BarAction[])[] = [["outdent", "indent", "newline"], ["moveUp", "moveDown"], ["complete", "kind"], ["zoom", "pin", "note", "delete"]];
+// Ryan, 2026-12-04 (later): Outdent, Indent, Zoom in and Kind lead, then the rest in their order —
+// so New line is no longer the first group's third slot the paragraph above argues for.
+const OUTLINE_GROUPS_PHONE: readonly (readonly BarAction[])[] = [["outdent", "indent", "zoom", "kind"], ["newline", "moveUp", "moveDown"], ["complete", "pin", "note", "delete"]];
 
 /** Pure: the toolbar's buttons for a mode, as groups left to right (a divider between two), with
  * Dismiss after them; `newlineBesideIndent` is `caps.newlineBesideIndent` (the iPhone). */
