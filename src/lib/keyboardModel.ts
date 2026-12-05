@@ -150,7 +150,7 @@ export function fieldFacts(el: Element | null | undefined): FieldFacts | null {
 
 /** A keyboard toolbar button inside its scrolling group row (`data-kb-action`); Dismiss is drawn
  * after the row, in a cell of its own, and is not one of these. */
-export type BarAction = "outdent" | "indent" | "moveUp" | "moveDown" | "complete" | "kind" | "bold" | "italic" | "underline" | "newline" | "undo" | "redo";
+export type BarAction = "outdent" | "indent" | "moveUp" | "moveDown" | "complete" | "kind" | "bold" | "italic" | "underline" | "newline" | "undo" | "redo" | "zoom" | "pin" | "note" | "delete";
 
 /** The iPad's `outline` groups (Phase 12's order, New line after Underline since Phase 13's C5). */
 const OUTLINE_GROUPS: readonly (readonly BarAction[])[] = [["outdent", "indent"], ["moveUp", "moveDown"], ["complete", "kind"], ["bold", "italic", "underline", "newline"], ["undo", "redo"]];
@@ -167,13 +167,19 @@ const OUTLINE_GROUPS: readonly (readonly BarAction[])[] = [["outdent", "indent"]
  * where they were. It belongs there: New line is ⇧Enter, a key of the line being typed, as Indent
  * (Tab) and Outdent (⇧Tab) are, and live at the caret, where B / I / U are inert until text is
  * selected. qa's 24 I39 measures it at every phone page at the default and the largest text size. */
-const OUTLINE_GROUPS_PHONE: readonly (readonly BarAction[])[] = [["outdent", "indent", "newline"], ["moveUp", "moveDown"], ["complete", "kind"], ["bold", "italic", "underline"], ["undo", "redo"]];
+//
+// Ryan, 2026-12-04: the iPhone's rows lost their +, zoom and ⋯, so the row actions he uses live here
+// (Zoom in, Pin to Focus, Add note, Delete), and B / I / U (iOS's own edit menu has them) and
+// Undo / Redo (the top bar has them) are gone.
+const OUTLINE_GROUPS_PHONE: readonly (readonly BarAction[])[] = [["outdent", "indent", "newline"], ["moveUp", "moveDown"], ["complete", "kind"], ["zoom", "pin", "note", "delete"]];
 
 /** Pure: the toolbar's buttons for a mode, as groups left to right (a divider between two), with
  * Dismiss after them; `newlineBesideIndent` is `caps.newlineBesideIndent` (the iPhone). */
 export function barGroupsFor(mode: BarMode, newlineBesideIndent: boolean): readonly (readonly BarAction[])[] {
   if (mode === "outline") return newlineBesideIndent ? OUTLINE_GROUPS_PHONE : OUTLINE_GROUPS;
-  if (mode === "note" || mode === "sheet") return [["undo", "redo"]];
+  // The iPhone's note bar has no Undo / Redo either (the top bar has them); the sheet keeps its own.
+  if (mode === "note") return newlineBesideIndent ? [] : [["undo", "redo"]];
+  if (mode === "sheet") return [["undo", "redo"]];
   return [];
 }
 

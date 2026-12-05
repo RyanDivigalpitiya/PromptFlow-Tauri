@@ -1,5 +1,5 @@
 import type React from "react";
-import { caps, stampedBy } from "../lib/platform";
+import { caps, idiom, stampedBy } from "../lib/platform";
 import { followTouch, followVelocity, watchTouchPress, type TouchRecognizer } from "../lib/touchPress";
 import { endAnimNow, isAnimating } from "./collapseAnim";
 import { dbg, visibleRows } from "./controller";
@@ -7,7 +7,7 @@ import { armGlyphHeld } from "./dragGesture";
 import { openRowMenu } from "./menus";
 import { mirror } from "./mirror";
 import { selectionIds, useSelection } from "./selection";
-import { endTouchSelection, useTouchSelect } from "./touchSelect";
+import { beginTouchSelection, endTouchSelection, useTouchSelect } from "./touchSelect";
 import { useWindowState } from "./windowState";
 
 /** The outline's finger gestures (Phase 11, design-p11 §4.1.3): what a finger press on
@@ -200,6 +200,12 @@ function menuRecognizer(p: Press): TouchRecognizer {
       if (d.kind.hold !== "menu" || d.nodeId === null) return null;
       const nodeId = d.nodeId;
       claim.afterFrame(() => {
+        // The iPhone has no row menu (Ryan, 2026-12-04): a long-press on a row is the menu's old
+        // Select — the touch selection starts on that row.
+        if (idiom === "phone") {
+          beginTouchSelection(nodeId);
+          return;
+        }
         void openRowMenu(nodeId, { x: at.x, y: at.y }).catch((err) => dbg(`row menu failed: ${String(err)}`));
       });
       // Nothing to abort: the menu, once open, has its own dismissal.

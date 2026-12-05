@@ -3,7 +3,7 @@ import { barGroupsFor, barMayShow, barModeFor, fieldFacts, KB_EASE, type BarActi
 import { dispatchKey, TOOLBAR_KEYS, type ToolbarKey } from "../lib/nativeInput";
 import { caps } from "../lib/platform";
 import { tapRegionWith } from "../lib/touchPress";
-import { dbg } from "../state/controller";
+import { dbg, performRowMenuAction, zoomFromRow } from "../state/controller";
 import { dismissField, useKeyboard, type KeyboardState } from "../state/keyboard";
 import { keyboardClick, openKindMenu, useMenuOpenFrom } from "../state/menus";
 import { mirror, nodeVersion, subscribeNode, subscribeUndo, undoVersionNow } from "../state/mirror";
@@ -17,9 +17,13 @@ import {
   LetterGlyph,
   MoveGlyph,
   NewLineGlyph,
+  NoteGlyph,
   OutdentGlyph,
+  PinGlyph,
   RedoGlyph,
+  TrashGlyph,
   UndoGlyph,
+  ZoomGlyph,
 } from "./stripGlyphs";
 import { topbarScale } from "./TopBar";
 
@@ -98,7 +102,8 @@ function subscribeFocus(cb: () => void): () => void {
 }
 const activeElementNow = (): Element | null => document.activeElement;
 
-type Act = { action: string; label: string; key?: ToolbarKey; glyph: ReactNode };
+/** `run`: a row action on the editor's row (the iPhone's, 2026-12-04), instead of a key. */
+type Act = { action: string; label: string; key?: ToolbarKey; glyph: ReactNode; run?: (nodeId: string) => void; tone?: "warning" };
 
 const ACT: Record<Exclude<BarAction, "kind">, Act> = {
   outdent: { action: "outdent", label: "Outdent", key: "outdent", glyph: <OutdentGlyph /> },
@@ -112,6 +117,17 @@ const ACT: Record<Exclude<BarAction, "kind">, Act> = {
   newline: { action: "newline", label: "New line", key: "newline", glyph: <NewLineGlyph /> },
   undo: { action: "undo", label: "Undo", key: "undo", glyph: <UndoGlyph /> },
   redo: { action: "redo", label: "Redo", key: "redo", glyph: <RedoGlyph /> },
+  // The row's own actions, which left the iPhone's rows (Ryan, 2026-12-04). Each runs inside the
+  // tap, as the row menu's items do: Add note focuses the note synchronously, so the keyboard stays.
+  zoom: { action: "zoom", label: "Zoom in", glyph: <ZoomGlyph />, run: (id) => zoomFromRow(id) },
+  pin: {
+    action: "pin",
+    label: "Pin to Focus",
+    glyph: <PinGlyph pinned={false} />,
+    run: (id) => void performRowMenuAction(mirror.get(id)?.isHighlighted ? "unpin" : "pin", id),
+  },
+  note: { action: "note", label: "Add note", glyph: <NoteGlyph />, run: (id) => void performRowMenuAction("note", id) },
+  delete: { action: "delete", label: "Delete", glyph: <TrashGlyph />, run: (id) => void performRowMenuAction("delete", id), tone: "warning" },
 };
 
 const STYLE_ACTIONS: ReadonlySet<string> = new Set(["bold", "italic", "underline"]);
@@ -151,6 +167,7 @@ function Strip({
   const subNode = useMemo(() => (nodeId ? subscribeNode(nodeId) : noSubscribe), [nodeId]);
   useSyncExternalStore(subNode, () => (nodeId ? nodeVersion(nodeId) : 0));
   const kind = nodeId ? mirror.get(nodeId)?.kind : undefined;
+  const pinned = nodeId ? mirror.get(nodeId)?.isHighlighted === true : false;
   const kindRef = useRef<HTMLButtonElement>(null);
   const kindOpen = useMenuOpenFrom(kindRef);
 
@@ -197,9 +214,14 @@ function Strip({
     : {};
 
   const press = (a: Act) => () => {
+    if (a.run) {
+      if (nodeId) a.run(nodeId);
+      return;
+    }
     if (a.key) dispatchKey(TOOLBAR_KEYS[a.key], "toolbar");
   };
   const inert = (a: Act): boolean => {
+    if (a.run) return !nodeId || (a.action !== "delete" && kind === "line");
     if (STYLE_ACTIONS.has(a.action)) return collapsed;
     if (HISTORY_ACTIONS.has(a.action) && mode !== "sheet") return a.action === "undo" ? !history.canUndo : !history.canRedo;
     return false;
@@ -240,8 +262,15 @@ function Strip({
                     <KindGlyph kind={kind} />
                   </StripButton>
                 ) : (
-                  <StripButton key={a.action} label={a.label} data={{ "data-kb-action": a.action }} inert={inert(a)} onPress={press(a)}>
-                    {a.glyph}
+                  <StripButton
+                    key={a.action}
+                    label={a.action === "pin" && pinned ? "Unpin from Focus" : a.label}
+                    data={{ "data-kb-action": a.action }}
+                    inert={inert(a)}
+                    tone={a.tone}
+                    onPress={press(a)}
+                  >
+                    {a.action === "pin" ? <PinGlyph pinned={pinned} /> : a.glyph}
                   </StripButton>
                 ),
               )}

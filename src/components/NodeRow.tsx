@@ -184,6 +184,11 @@ function TrailingCluster(p: {
     </button>
   );
 
+  // The iPhone draws no +, zoom or ⋯ (Ryan, 2026-12-04: "too little space for the row's text" on the
+  // folded Duo): Zoom in, Pin, Add note and Delete live on the keyboard toolbar instead, and a
+  // long-press on a row selects it. Only the chevron stays. The iPad and the Mac keep all three.
+  const bare = idiom === "phone";
+
   // No inline height on the prompt form: the column STRETCHES to the panel (CSS
   // align-self), which is the whole point — each group's own height is the fixed
   // one CSS gives `.cluster-line`.
@@ -195,11 +200,13 @@ function TrailingCluster(p: {
       <span className="trailing-cluster prompt-cluster spread">
         <span className="cluster-line">
           {chevron}
-          <span className="row-actions" style={actionsStyle}>
-            {addBtn}
-            {zoomBtn}
-            {menuBtn}
-          </span>
+          {!bare && (
+            <span className="row-actions" style={actionsStyle}>
+              {addBtn}
+              {zoomBtn}
+              {menuBtn}
+            </span>
+          )}
         </span>
         <span ref={tapRegionRef} className="cluster-rest" />
       </span>
@@ -211,14 +218,18 @@ function TrailingCluster(p: {
       <span className="trailing-cluster prompt-cluster">
         <span className="cluster-line">
           {chevron}
-          <span className="row-actions">
-            {zoomBtn}
-            {menuBtn}
+          {!bare && (
+            <span className="row-actions">
+              {zoomBtn}
+              {menuBtn}
+            </span>
+          )}
+        </span>
+        {!bare && (
+          <span className="cluster-line">
+            <span className="row-actions">{addBtn}</span>
           </span>
-        </span>
-        <span className="cluster-line">
-          <span className="row-actions">{addBtn}</span>
-        </span>
+        )}
       </span>
     );
   }
@@ -226,11 +237,13 @@ function TrailingCluster(p: {
   return (
     <span className="trailing-cluster" style={{ height: OutlineLayout.lineHeight(p.fontSize) }}>
       {chevron}
-      <span className="row-actions" style={actionsStyle}>
-        {addBtn}
-        {zoomBtn}
-        {menuBtn}
-      </span>
+      {!bare && (
+        <span className="row-actions" style={actionsStyle}>
+          {addBtn}
+          {zoomBtn}
+          {menuBtn}
+        </span>
+      )}
     </span>
   );
 }

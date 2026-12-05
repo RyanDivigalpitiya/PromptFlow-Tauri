@@ -2703,6 +2703,13 @@ body {
   width: calc(0.28em + var(--pf-chev-w) + var(--pf-act-gap) + 3 * var(--pf-act-w));
 }
 
+/* The iPhone draws no +, zoom or ⋯ (NodeRow's `bare`), so the inert tap boxes that stood in for
+   them would now cover the row's own text (inline rows) or empty air (prompts): none on the phone. */
+:root[data-idiom="phone"] .node-row .firstline>.tap-trailing::before,
+:root[data-idiom="phone"] .node-row .prompt-panel::after {
+  display: none;
+}
+
 /* Static row text is unselectable on mobile (D11.9), so a long-press is the app's (the row menu),
    never iOS's word selection. Prefixed: WebKit ignores the bare property. The live editor stays
    selectable (a contenteditable always is), and click-to-caret is unaffected. */

@@ -135,6 +135,41 @@ export function FoldGlyph(p: GlyphSize) {
   );
 }
 
+/** Zoom in (the iPhone's keyboard toolbar, 2026-12-04): the row's own zoom glyph — two text lines
+ * feeding an L-shaped arrow — redrawn on the 14-unit grid. */
+export function ZoomGlyph(p: GlyphSize) {
+  return (
+    <Grid {...p}>
+      <path d="M6.4 3.4 H12" />
+      <path d="M6.4 6.2 H10" />
+      <path d="M3 2.6 V7.4 A2.6 2.6 0 0 0 5.6 10 H10" />
+      <path d="M9.6 7.8 L12.2 10 L9.6 12.2" />
+    </Grid>
+  );
+}
+
+/** Pin to Focus (the iPhone's keyboard toolbar): a push pin; filled while the row is pinned. */
+export function PinGlyph({ pinned, ...p }: GlyphSize & { pinned: boolean }) {
+  return (
+    <Grid {...p}>
+      <path d="M5 1.8 H9 M5.8 1.8 V5.6 L3.6 8.2 H10.4 L8.2 5.6 V1.8" fill={pinned ? "currentColor" : "none"} />
+      <path d="M7 8.2 V12.4" />
+    </Grid>
+  );
+}
+
+/** Add note (the iPhone's keyboard toolbar): a sheet with a folded corner and two lines. */
+export function NoteGlyph(p: GlyphSize) {
+  return (
+    <Grid {...p}>
+      <path d="M3 1.8 H8.4 L11 4.4 V12.2 H3 Z" />
+      <path d="M8.4 1.8 V4.4 H11" />
+      <path d="M5 7 H9" />
+      <path d="M5 9.6 H8" />
+    </Grid>
+  );
+}
+
 /** Undo (⌘Z): a hooked arrow back. Its INK is centred on the grid's middle (7): the strokes run
  * from y 2.8 to 11.2, so with the 1.1 round stroke the ink covers 2.25 to 11.75 — centred by ink,
  * not by the 14-unit box, as its neighbours are (Phase 12 review R1: drawn 0.6 lower, it sat about

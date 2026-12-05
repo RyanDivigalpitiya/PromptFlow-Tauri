@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState } from "react";
-import { caps, isPhantomPress } from "../lib/platform";
+import { caps, idiom, isPhantomPress } from "../lib/platform";
 import { dbg } from "../state/controller";
 import { closeMenus, closeMenusFor, openRowMenu, useMenus, type OpenMenu } from "../state/menus";
 import { mirror } from "../state/mirror";
@@ -70,6 +70,7 @@ export function MenuHost() {
       const id = row?.dataset.nodeId;
       if (!id) return;
       e.preventDefault();
+      if (idiom === "phone") return; // the iPhone has no row menu (Ryan, 2026-12-04)
       void openRowMenu(id, { x: e.clientX, y: e.clientY }).catch((err) => dbg(`row menu failed: ${String(err)}`));
     };
     const onDown = (e: MouseEvent) => {
