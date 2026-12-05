@@ -531,6 +531,27 @@ fn measure_chrome(wk: *mut std::ffi::c_void) -> ChromeInsets {
 /// page cannot vibrate). The page asks once per lift, from the touch arena's claim frame
 /// (`claim.lifted()`), behind `caps.hapticLift`; registered for iOS alone. UIKit is reached only on
 /// the main thread, inside `with_webview`.
+/// The iPhone keyboard toolbar's Paste (Ryan, 2026-12-04): the general pasteboard's plain text,
+/// read on the main thread (UIKit's), or `None` when it holds none — or when iOS's "Allow Paste"
+/// prompt was refused (Settings › PromptFlow › Paste from Other Apps › Allow turns that prompt off).
+/// Off the async runtime's threads (`spawn_blocking`), as the main-thread hop waits.
+#[tauri::command]
+pub async fn read_pasteboard_text(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.run_on_main_thread(move || {
+            let pb = objc2_ui_kit::UIPasteboard::generalPasteboard();
+            // SAFETY: on the main thread.
+            let text = unsafe { pb.string() }.map(|s| s.to_string());
+            let _ = tx.send(text);
+        })
+        .map_err(|e| e.to_string())?;
+        Ok(rx.recv_timeout(std::time::Duration::from_secs(60)).ok().flatten())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn haptic_lift(webview: tauri::Webview) -> Result<(), String> {
     webview.with_webview(|pw| haptic_tick(pw.inner())).map_err(|e| e.to_string())

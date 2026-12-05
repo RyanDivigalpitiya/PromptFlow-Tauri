@@ -150,7 +150,7 @@ export function fieldFacts(el: Element | null | undefined): FieldFacts | null {
 
 /** A keyboard toolbar button inside its scrolling group row (`data-kb-action`); Dismiss is drawn
  * after the row, in a cell of its own, and is not one of these. */
-export type BarAction = "outdent" | "indent" | "moveUp" | "moveDown" | "complete" | "kind" | "bold" | "italic" | "underline" | "newline" | "undo" | "redo" | "zoom" | "pin" | "note" | "delete";
+export type BarAction = "outdent" | "indent" | "moveUp" | "moveDown" | "complete" | "kind" | "bold" | "italic" | "underline" | "newline" | "undo" | "redo" | "zoom" | "paste" | "pin" | "note" | "delete";
 
 /** The iPad's `outline` groups (Phase 12's order, New line after Underline since Phase 13's C5). */
 const OUTLINE_GROUPS: readonly (readonly BarAction[])[] = [["outdent", "indent"], ["moveUp", "moveDown"], ["complete", "kind"], ["bold", "italic", "underline", "newline"], ["undo", "redo"]];
@@ -173,7 +173,7 @@ const OUTLINE_GROUPS: readonly (readonly BarAction[])[] = [["outdent", "indent"]
 // Undo / Redo (the top bar has them) are gone.
 // Ryan, 2026-12-04 (later): Outdent, Indent, Zoom in and Kind lead, then the rest in their order —
 // so New line is no longer the first group's third slot the paragraph above argues for.
-const OUTLINE_GROUPS_PHONE: readonly (readonly BarAction[])[] = [["outdent", "indent", "zoom", "kind"], ["newline", "moveUp", "moveDown"], ["complete", "pin", "note", "delete"]];
+const OUTLINE_GROUPS_PHONE: readonly (readonly BarAction[])[] = [["outdent", "indent", "zoom", "paste", "kind"], ["newline", "moveUp", "moveDown"], ["complete", "pin", "note", "delete"]];
 
 /** Pure: the toolbar's buttons for a mode, as groups left to right (a divider between two), with
  * Dismiss after them; `newlineBesideIndent` is `caps.newlineBesideIndent` (the iPhone). */

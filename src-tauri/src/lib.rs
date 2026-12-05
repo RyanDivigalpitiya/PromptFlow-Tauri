@@ -770,6 +770,8 @@ pub fn run() {
             platform::ios::window_chrome_insets,
             #[cfg(target_os = "ios")]
             platform::ios::haptic_lift,
+            #[cfg(target_os = "ios")]
+            platform::ios::read_pasteboard_text,
             #[cfg(all(target_os = "ios", debug_assertions))]
             platform::ios::spike_viewport,
             #[cfg(all(target_os = "ios", debug_assertions))]

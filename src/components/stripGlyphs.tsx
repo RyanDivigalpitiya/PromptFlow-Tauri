@@ -148,6 +148,18 @@ export function ZoomGlyph(p: GlyphSize) {
   );
 }
 
+/** Paste (the iPhone's keyboard toolbar, 2026-12-04): a clipboard — a board with its clip. */
+export function PasteGlyph(p: GlyphSize) {
+  return (
+    <Grid {...p}>
+      <path d="M4.8 2.6 H3.4 V12.4 H10.6 V2.6 H9.2" />
+      <path d="M5.2 1.6 H8.8 V3.6 H5.2 Z" />
+      <path d="M5.4 7 H8.6" />
+      <path d="M5.4 9.4 H7.8" />
+    </Grid>
+  );
+}
+
 /** Pin to Focus (the iPhone's keyboard toolbar): a push pin; filled while the row is pinned. */
 export function PinGlyph({ pinned, ...p }: GlyphSize & { pinned: boolean }) {
   return (

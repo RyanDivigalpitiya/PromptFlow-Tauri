@@ -5,6 +5,7 @@ import { caps } from "../lib/platform";
 import { tapRegionWith } from "../lib/touchPress";
 import { dbg, performRowMenuAction, zoomFromRow } from "../state/controller";
 import { dismissField, useKeyboard, type KeyboardState } from "../state/keyboard";
+import { pasteInto } from "../state/pasteTarget";
 import { keyboardClick, openKindMenu, useMenuOpenFrom } from "../state/menus";
 import { mirror, nodeVersion, subscribeNode, subscribeUndo, undoVersionNow } from "../state/mirror";
 import { useWindowState } from "../state/windowState";
@@ -19,6 +20,7 @@ import {
   NewLineGlyph,
   NoteGlyph,
   OutdentGlyph,
+  PasteGlyph,
   PinGlyph,
   RedoGlyph,
   TrashGlyph,
@@ -120,6 +122,7 @@ const ACT: Record<Exclude<BarAction, "kind">, Act> = {
   // The row's own actions, which left the iPhone's rows (Ryan, 2026-12-04). Each runs inside the
   // tap, as the row menu's items do: Add note focuses the note synchronously, so the keyboard stays.
   zoom: { action: "zoom", label: "Zoom in", glyph: <ZoomGlyph />, run: (id) => zoomFromRow(id) },
+  paste: { action: "paste", label: "Paste", glyph: <PasteGlyph />, run: (id) => void pasteInto(id) },
   pin: {
     action: "pin",
     label: "Pin to Focus",
@@ -221,7 +224,7 @@ function Strip({
     if (a.key) dispatchKey(TOOLBAR_KEYS[a.key], "toolbar");
   };
   const inert = (a: Act): boolean => {
-    if (a.run) return !nodeId || (a.action !== "delete" && kind === "line");
+    if (a.run) return !nodeId || (a.action !== "delete" && a.action !== "paste" && kind === "line");
     if (STYLE_ACTIONS.has(a.action)) return collapsed;
     if (HISTORY_ACTIONS.has(a.action) && mode !== "sheet") return a.action === "undo" ? !history.canUndo : !history.canRedo;
     return false;
