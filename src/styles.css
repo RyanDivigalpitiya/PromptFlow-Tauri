@@ -3448,6 +3448,29 @@ body {
   --focus-title-lh: 1.2;
 }
 
+/* A hairline between rows (Ryan, 2026-12-09), on the top edge of every row but the first —
+   the edge that sits mid-gap between two rows' ink. The row box has no horizontal padding,
+   so the line runs exactly from the left-most element (the handle) to the right edge of the
+   content, inside the pane's 18px padding, never edge to edge. `~`, not `+`, so the drop
+   marker placed between two rows never hides a line. Same ink as the pane's bottom border.
+   Either side of a line the rows open from 12px to 24px (Ryan: more room round it, twice):
+   only the halves that MEET at a line grow, so the first row's top and the
+   last row's bottom stay 12px and the pane's outer edges, and FocusPane.tsx's
+   PANE_PAD_BOTTOM, are unchanged; the line is still a row's top edge, so the drop marker
+   lands on it, centred in the gap. */
+.focus-row ~ .focus-row {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  /* 24px to the title's CAP top, not to its line box: the title's line box carries ~0.2em
+     of its own leading and ascender room above the caps (measured: 4.5px at the base font),
+     so a plain 24px read larger below the line than the 24px above it, which ends on the
+     stage bar's flat edge. In em so it holds at every text size. */
+  padding-top: calc(24px - 0.2em);
+}
+
+.focus-row:not(:nth-last-child(1 of .focus-row)) {
+  padding-bottom: 24px;
+}
+
 /* The handle + disc, in a box exactly one TITLE line tall, so they centre on the name
    rather than on the whole row (the stage bar made the row tall enough that centring on
    it put the disc beside the note). `em` here is the row's font, which is the title's. */
