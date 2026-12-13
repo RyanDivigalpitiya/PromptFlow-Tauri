@@ -225,7 +225,10 @@ impl TrackerRole {
 ///   * `structure_updated_at` — parent, position, kind, is_completed, completed_at,
 ///     is_highlighted, stage, prefers_executing, focus_position, tracker_role.
 /// Creation sets both to `created_at`. Splitting them is what keeps a move or a
-/// completion from carrying stale text over concurrent typing on another device.
+/// completion from carrying stale text over concurrent typing on another device. (The
+/// Project Tracker's automatic bold, a content write that a move or a promotion causes,
+/// keeps that promise by moving `updated_at` only one step past the clock it saw: the
+/// app's `Store::bold_newly_tracked`.)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeRec {

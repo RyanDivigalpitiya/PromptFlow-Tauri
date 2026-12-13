@@ -991,13 +991,16 @@ fn a_tracker_role_crosses_and_survives_a_move_on_the_other_device() {
 }
 
 /// D6 meets the content clock. A promotion bolds the node's text in the same commit as the
-/// flag, and the bold is a CONTENT write — so against unseen typing on another device the
-/// FLAG always stands (structure clock), while the text is whichever content write is
-/// newer, exactly as against a ⌘B: typing made after the promotion keeps its words, and
-/// the bold — never typed there — goes with the older image; typing made before it loses to
-/// the bolded text and is kept in the conflicts list of the device that typed it (D8).
+/// flag, and the bold is a CONTENT write — but one no one typed, so it moves the content
+/// clock only one step past the clock the Mac held, never to "now". Against unseen typing
+/// on another device the FLAG always stands (structure clock) and the TYPING keeps its
+/// words, whichever was made first in wall time: typing made after the promotion is newer
+/// anyway, and typing made before it (but not yet pulled by the Mac) is newer than
+/// everything the promotion saw. The bold, never typed there, goes with the older image,
+/// which the studio keeps in its conflicts list as "overwritten" (D8) — under the node's
+/// old words, since D8 keeps text and not runs.
 #[test]
-fn a_promotion_against_unseen_typing_keeps_the_flag_and_the_newer_text() {
+fn a_promotion_against_unseen_typing_keeps_the_flag_and_the_typing() {
     use promptflow_core::TrackerRole;
     for typing_is_newer in [true, false] {
         let case = if typing_is_newer { "typing after the promotion" } else { "typing before it" };
@@ -1018,6 +1021,7 @@ fn a_promotion_against_unseen_typing_keeps_the_flag_and_the_newer_text() {
             tick();
         }
         mac.with(|s| s.set_tracker_role(p, Some(TrackerRole::Project)).unwrap());
+        assert_eq!(mac.node(p).unwrap().bold_ranges, vec![0, 15], "{case}: D6 bolded it on the Mac");
         if typing_is_newer {
             tick();
             retype(&studio);
@@ -1026,35 +1030,83 @@ fn a_promotion_against_unseen_typing_keeps_the_flag_and_the_newer_text() {
         studio.sync();
         mac.sync();
 
-        let (text, bold) = if typing_is_newer {
-            ("Project Tracker, renamed on the studio", vec![])
-        } else {
-            ("Project Tracker", vec![0, 15])
-        };
         for dev in [&mac, &studio] {
             let n = dev.node(p).unwrap();
             assert_eq!(n.tracker_role, Some(TrackerRole::Project), "{case}: {} has the flag", dev.name);
-            assert_eq!(n.text, text, "{case}: {} has the newer text", dev.name);
-            assert_eq!(n.bold_ranges, bold, "{case}: {} has the newer text's runs", dev.name);
+            assert_eq!(n.text, "Project Tracker, renamed on the studio", "{case}: {} has the typing", dev.name);
+            assert_eq!(n.bold_ranges, Vec::<i64>::new(), "{case}: {} has the typing's runs", dev.name);
         }
         assert_eq!(hub_role(&hub, p).as_deref(), Some("project"), "{case}");
-        if typing_is_newer {
-            // The promotion's image reached the studio after its own typing, unseen and
-            // older, so D8 keeps it there as "overwritten" — by its TEXT, which is the words
-            // the node had before the studio retyped them: what that image really lost was
-            // its bold, and D8 keeps no runs. A ⌘B against newer typing does the same.
-            assert_eq!(
-                kept(&studio),
-                vec![("overwritten".into(), "Project Tracker".into())],
-                "{case}"
-            );
-        } else {
-            assert_eq!(
-                kept(&studio),
-                vec![("replaced".into(), "Project Tracker, renamed on the studio".into())],
-                "{case}: the lost typing is kept where it was typed"
+        assert_eq!(
+            kept(&studio),
+            vec![("overwritten".into(), "Project Tracker".into())],
+            "{case}: the promotion's image is what lost, kept where it lost"
+        );
+        for dev in [&mac, &studio] {
+            assert!(
+                !kept(dev).iter().any(|(_, text)| text.contains("renamed on the studio")),
+                "{case}: {} never lost the typing",
+                dev.name
             );
         }
+    }
+}
+
+/// The same race for a purely STRUCTURAL gesture, where nothing at all was typed on the
+/// Mac: a node dragged into a stage there while the studio retyped it, unseen. D6 bolds the
+/// dragged node, but its bold moves the content clock only one step past what the Mac had
+/// seen, so the studio's words win on both devices — the node a phase of the stage, with
+/// the studio's text and no bold — exactly as a drag that bolds nothing would leave them
+/// (the two-clock rule, which a "now" stamp on the bold broke). A ⌘Z of the drag made on
+/// the Mac after the typing in wall time takes the bold back the same way, one step past
+/// the live clock, so it puts the node back where it was without carrying the Mac's stale
+/// text over the typing either.
+#[test]
+fn a_drag_into_a_stage_against_unseen_typing_keeps_the_typing() {
+    use promptflow_core::TrackerRole;
+    for undo in [false, true] {
+        let case = if undo { "the drag undone" } else { "the drag" };
+        let hub = HubProcess::start();
+        let mac = Device::new("mac", &hub);
+        let studio = Device::new("studio", &hub);
+        let p = typed(&mac, "Project");
+        let st = typed_under(&mac, p, "Stage");
+        let x = typed(&mac, "draft");
+        mac.with(|s| s.set_tracker_role(p, Some(TrackerRole::Project)).unwrap());
+        mac.with(|s| s.set_tracker_role(st, Some(TrackerRole::Stage)).unwrap());
+        mac.sync();
+        studio.sync();
+        mac.sync();
+
+        tick();
+        studio.with(|s| s.set_text(x, "draft v2, typed on the studio".into(), None, None, None).unwrap());
+        tick();
+        mac.with(|s| s.move_to(x, Some(st), None).unwrap());
+        assert_eq!(mac.node(x).unwrap().bold_ranges, vec![0, 5], "{case}: D6 bolded the drop on the Mac");
+        if undo {
+            tick();
+            mac.with(|s| s.undo().unwrap());
+            assert_eq!(mac.node(x).unwrap().parent, None, "{case}");
+        }
+        mac.sync();
+        studio.sync();
+        mac.sync();
+
+        let parent = if undo { None } else { Some(st) };
+        for dev in [&mac, &studio] {
+            let n = dev.node(x).unwrap();
+            assert_eq!(n.text, "draft v2, typed on the studio", "{case}: {} kept the typing", dev.name);
+            assert_eq!(n.bold_ranges, Vec::<i64>::new(), "{case}: {} has the typing's runs", dev.name);
+            assert_eq!(n.parent, parent, "{case}: {} has the Mac's structure", dev.name);
+            assert!(
+                !kept(dev).iter().any(|(_, text)| text.contains("typed on the studio")),
+                "{case}: {} never lost the typing",
+                dev.name
+            );
+        }
+        assert_eq!(tracked(&studio, x).is_some(), !undo, "{case}: a phase only where it was dropped");
+        mac.sync();
+        assert_eq!(mac.with(|s| s.outbox_count()), 0, "{case}: converged");
     }
 }
 
