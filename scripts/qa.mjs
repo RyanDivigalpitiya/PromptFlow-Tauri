@@ -21665,7 +21665,10 @@ qaSection("29. tracker: pane (Project Tracker Phase 3) · 3.1: the layout");
 // the tracker does not read re-rendering nothing, a completion's green chevron and back, Hide Completed
 // ignored (D5), every structure change re-deriving once and re-rendering only its lane, a project left with no
 // lane, the view state of deleted nodes pruned, the last project unmounting the pane (D9), and the iPad page.
-// Later steps of Phase 3 add their own checks here.
+// Step 3.6's (M1–M8): the pane against the mockup where the earlier checks left gaps — the rest of pt.css's values
+// and the iPad block at a larger text size, the colours there, the chevron's clip traced and the disc read from
+// pixels, the motion sampled against its curves, the hovers in motion, a finger on the lanes, no pane where D9
+// says none, and the wheel over the pane and the outline.
 const trackerPane = await (async () => {
   const checks = [];
   const log = {};
@@ -23737,6 +23740,867 @@ const trackerPane = await (async () => {
     log.u10 = u10;
     await ipu.close();
     checks.push([`29 U10 (3.5): the iPad page follows the same live data — a peer's edit shows "${u10.title?.text}", a completion turns the chevron green (${u10.done.discBg}, "${u10.done.tag?.text}") and moves the expanded one on, a promotion adds its stage (${u10.lanes[0]})`, same(u10.start, u0) && u10.title?.text === "Second phase, from the Mac" && u10.done.done && sameRgba(u10.done.discBg, GREEN) && u10.done.tag?.text === "PHASE 1" && u10.lanes[0] === "ua: uas1[uap1:1✓ uap2:2* uap3:3] | uaplain[uaplain1:1] | uas2[uaq1:1 uaq2:2]"]);
+
+    // ---- step 3.6: the pane against the mockup -----------------------------------------------------------
+    qaSection("29. tracker: pane (Project Tracker Phase 3) · 3.6: the pane against the mockup");
+    // M1–M8 fill what L1–L8, V1–V4, T1–T9, D1–D9 and U1–U10 left of the plan's step 3.6 (qa, sizes and colours
+    // against pt.css at 1440 px and at a larger text size, the expanded chevron's width, the transitions in both
+    // states, the divider's opacity, a lane that scrolls, no pane where D9 says none, the outline under the pane).
+    // M1: every value pt.css states for the pane that no earlier check reads (radii, letter-spacing, line
+    // heights, the chevron's own padding and minimum, the rule's minimum, the under row's padding, the tag's
+    // trim to its cap band, the cursors, the hidden scrollbars), at text 14 and 20 on the desktop page at
+    // 1440 × 900, and the iPad block (the 44 px caret, the 120 × 44 handle) at both sizes. M2: the colours at
+    // text 20 — at rest, hovered and folded — as at 14 and as pt.css has them. M3: the chevron's clip traced
+    // along both edges (the notch's and the point's 12 / 14 em at every height, not just two probes) and its
+    // computed polygon, the disc a circle of 20 / 14 em by hit-testing its rim, centred on the chevron's body,
+    // its number or its check centred in it, at text 14 and 28. M4: the motion itself, sampled from paused
+    // transitions against the curves solved here — the grow and the fold on cubic-bezier(0.4, 0, 0.2, 1) both
+    // ways, the words' fade and the caret's turn and the name's dimming on `ease` (each value a fraction of the
+    // way exactly the curve's). M5: the hovers in motion — nothing running on the way in, one 200 ms `ease`
+    // fade on the way out, sampled — and the divider's 180 ms fades both ways. M6: a finger on the lanes
+    // (D19): nothing from a chevron up to the root blocks a pan, a finger's synthetic press and sideways drag
+    // is neither prevented nor captured nor taken by anything, a trusted tap expands a chevron and folds a
+    // project (D13), and the lane scrolls under the iPad's trackpad. M7: no pane with no project on the iPad's
+    // regular page, none on its compact page even once a project arrives (until it is widened), and none on the
+    // iPhone's page, which derives nothing. M8: the mouse wheel over the pane scrolls only the pane, and over the
+    // outline only the outline, which keeps virtualizing — at text 14 and 20, and on the iPad page. Screenshots:
+    // tracker-window-desktop.png (the three panes at 1440 × 900, three projects pinned to the Focus Pane) and
+    // tracker-pane-desktop-20px.png (the pane at text 20), saved to docs/project-tracker/ as
+    // window-desktop.png and pane-desktop-20px.png.
+    {
+      /** CSS's cubic-bezier(x1, y1, x2, y2): the output progress at input progress x (Newton, then bisection). */
+      const bezier = (x1, y1, x2, y2) => {
+        const ax = 3 * x1 - 3 * x2 + 1;
+        const bx = 3 * x2 - 6 * x1;
+        const cx = 3 * x1;
+        const ay = 3 * y1 - 3 * y2 + 1;
+        const by = 3 * y2 - 6 * y1;
+        const cy = 3 * y1;
+        const X = (t) => ((ax * t + bx) * t + cx) * t;
+        const Y = (t) => ((ay * t + by) * t + cy) * t;
+        const dX = (t) => (3 * ax * t + 2 * bx) * t + cx;
+        return (x) => {
+          if (x <= 0) return 0;
+          if (x >= 1) return 1;
+          let t = x;
+          for (let i = 0; i < 8; i++) {
+            const e = X(t) - x;
+            if (Math.abs(e) < 1e-9) return Y(t);
+            const d = dX(t);
+            if (Math.abs(d) < 1e-6) break;
+            t -= e / d;
+          }
+          let lo = 0;
+          let hi = 1;
+          t = x;
+          for (let i = 0; i < 80 && Math.abs(X(t) - x) > 1e-9; i++) {
+            if (X(t) < x) lo = t;
+            else hi = t;
+            t = (lo + hi) / 2;
+          }
+          return Y(t);
+        };
+      };
+      /** An sRGB colour (channels 0–255) in Oklab [L, a, b] (Björn Ottosson's matrices, as CSS Color 4 gives them). */
+      const oklabOf = ([r, g, bl]) => {
+        const lin = (c) => {
+          const v = c / 255;
+          return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+        };
+        const [R, G, B] = [r, g, bl].map(lin);
+        const l = Math.cbrt(0.4122214708 * R + 0.5363325363 * G + 0.0514459929 * B);
+        const m = Math.cbrt(0.2119034982 * R + 0.6806995451 * G + 0.1073969566 * B);
+        const s = Math.cbrt(0.0883024619 * R + 0.2817188376 * G + 0.6299787005 * B);
+        return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+      };
+      const STD = bezier(0.4, 0, 0.2, 1); // pt.css: the fold's and the grow's curve
+      const EASE_CURVE = bezier(0.25, 0.1, 0.25, 1); // CSS `ease`: the hovers' fade, the words', the caret's turn, the divider's
+      const r2 = (n) => (typeof n === "number" ? Math.round(n * 100) / 100 : n);
+      const fontTo = async (pg, size) => {
+        await pg.evaluate(async ({ size, WS }) => (await window.__PF_APP_IMPORT(WS)).useWindowState.getState().setFont(size), { size, WS });
+        await pg.waitForTimeout(450);
+        await settle(pg);
+      };
+      /** Park the mouse in the pane's top-right corner, on nothing that hovers. */
+      const parkTop = async (pg) => {
+        const box = await pg.locator(".tracker-pane").boundingBox();
+        await pg.mouse.move(box.x + box.width - 6, box.y + 4, { steps: 1 });
+        await pg.waitForTimeout(300);
+      };
+
+      // M1: the rest of pt.css — on the desktop page at 1440 × 900, at text 14 and 20 (base 14 and 20 px).
+      /** pt.css's values the earlier checks do not read: np's head and first stage, its 5th (collapsed) and 1st
+       * (completed) phases, lx's two-digit disc and its all-complete stage (whose rule sits at its minimum: the
+       * head is wider than its two collapsed chevrons), the pane's and the lane's scrolling. */
+      const restOf = (pg) =>
+        pg.evaluate(() => {
+          const cs = (el) => getComputedStyle(el);
+          const q = (s) => document.querySelector(s);
+          const px = (v) => parseFloat(v);
+          const sides = (el) => [cs(el).paddingTop, cs(el).paddingRight, cs(el).paddingBottom, cs(el).paddingLeft].map(px);
+          const pane = q(".tracker-pane");
+          const np = q('.tracker-project[data-project-id="np"]');
+          const caret = np.querySelector(".tracker-pcaret");
+          const shead = np.querySelector(".tracker-shead");
+          const chev = q('.tracker-cell[data-phase-id="nps0p4"] .tracker-chev');
+          const disc = chev.querySelector(".tracker-disc");
+          const d2 = q('.tracker-cell[data-phase-id="lxs0p9"] .tracker-disc');
+          const done = q('.tracker-cell[data-phase-id="nps0p0"]');
+          const under = done.querySelector(".tracker-under");
+          const tag = done.querySelector(".tracker-donetag");
+          const lane = q('.tracker-project[data-project-id="lx"] .tracker-lane');
+          const rule = q('.tracker-stage[data-stage-id="lxs1"] .tracker-srule');
+          // The tag's cap band: an H's ink above the baseline in the tag's own font, which the trim leaves as the
+          // whole content box.
+          const ctx = document.createElement("canvas").getContext("2d");
+          ctx.font = `${cs(tag).fontWeight} ${cs(tag).fontSize} ${cs(tag).fontFamily}`;
+          const capH = ctx.measureText("H").actualBoundingBoxAscent;
+          const rg = document.createRange();
+          rg.selectNodeContents(tag);
+          const tb = tag.getBoundingClientRect();
+          return {
+            base: px(cs(pane).fontSize),
+            paneLh: px(cs(pane).lineHeight),
+            caretRadius: px(cs(caret).borderRadius),
+            caretStroke: cs(caret.querySelector("svg")).strokeWidth,
+            nameLh: px(cs(np.querySelector(".tracker-pname")).lineHeight),
+            sheadLh: px(cs(shead).lineHeight),
+            sheadLs: px(cs(shead).letterSpacing),
+            ruleMin: px(cs(rule).minWidth),
+            ruleW: rule.getBoundingClientRect().width,
+            ruleMl: px(cs(rule).marginLeft),
+            chevPad: sides(chev),
+            chevMin: px(cs(chev).minWidth),
+            radii: [cs(disc).borderRadius, cs(d2).borderRadius],
+            discLh: px(cs(disc).lineHeight),
+            nums: [cs(disc).fontVariantNumeric, cs(d2).fontVariantNumeric],
+            d2Ls: px(cs(d2).letterSpacing),
+            underPad: sides(under),
+            tagLs: px(cs(tag).letterSpacing),
+            tagLh: px(cs(tag).lineHeight),
+            trim: [cs(tag).textBoxTrim, cs(tag).textBoxEdge],
+            tagH: tb.height,
+            tagW: tb.width,
+            tagTextW: rg.getBoundingClientRect().width,
+            capH,
+            cursors: [".tracker-pname", ".tracker-sname", ".tracker-chev", ".tracker-pcaret", ".tracker-skey"].map((s) => cs(q(s)).cursor),
+            scroll: { pane: [cs(pane).overflowX, cs(pane).overflowY, cs(pane).scrollbarWidth], lane: [cs(lane).overflowX, cs(lane).scrollbarWidth], laneBand: lane.offsetHeight - lane.clientHeight, paneBand: pane.offsetWidth - pane.clientWidth },
+          };
+        });
+      // pt.css, in px at 14: `.pf`'s line-height 1.35; the caret's 6 radius; the name's 30 line; the stage head's 20
+      // line and 0.01em of its 15 px; the rule's 12 minimum (and its 8 margin); the chevron's 64 minimum; the disc's
+      // line-height 1 (of 11 px); two digits' −0.03em of 10 px; the tag's 0.04em and line-height 1 of 8.5 px.
+      const REST = { paneLh: 18.9, caretRadius: 6, nameLh: 30, sheadLh: 20, sheadLs: 0.15, ruleMin: 12, ruleW: 12, ruleMl: 8, chevMin: 64, discLh: 11, d2Ls: -0.3, tagLs: 0.34, tagLh: 8.5 };
+      const restMiss = (g) => {
+        const k = g.base / 14;
+        const miss = Object.entries(REST)
+          .filter(([n, v]) => !near(g[n], v * k, 0.03))
+          .map(([n, v]) => `${n} ${r2(g[n])} want ${r2(v * k)}`);
+        const sides = (name, got, want) => {
+          if (!got.every((v, i) => near(v, want[i] * k, 0.03))) miss.push(`${name} ${got.map(r2).join(" ")} want ${want.map((v) => r2(v * k)).join(" ")}`);
+        };
+        sides("the chevron's padding", g.chevPad, [0, 18, 0, 26]);
+        sides("the under row's padding", g.underPad, [0, 12, 0, 0]);
+        if (!near(g.tagH, 8 * k + g.capH, 0.35)) miss.push(`the tag ${r2(g.tagH)} tall, want its cap band ${r2(g.capH)} + 4 / 14 em above and below = ${r2(8 * k + g.capH)}`);
+        if (!near(g.tagW, g.tagTextW + 8 * k, 0.3)) miss.push(`the tag ${r2(g.tagW)} wide, want its text ${r2(g.tagTextW)} + 4 / 14 em each side`);
+        if (g.caretStroke !== "1.8px") miss.push(`the caret's stroke ${g.caretStroke}`);
+        if (!same(g.radii, ["50%", "50%"])) miss.push(`the discs' radius ${g.radii}`);
+        if (!same(g.nums, ["tabular-nums", "tabular-nums"])) miss.push(`the discs' figures ${g.nums}`);
+        if (!same(g.trim, ["trim-both", "cap alphabetic"])) miss.push(`the tag's trim ${g.trim}`);
+        if (!same(g.cursors, ["text", "text", "pointer", "pointer", "default"])) miss.push(`cursors ${g.cursors}`);
+        if (!same(g.scroll.pane, ["hidden", "auto", "none"]) || !same(g.scroll.lane, ["auto", "none"]) || g.scroll.laneBand !== 0 || g.scroll.paneBand !== 0) miss.push(`scrolling ${JSON.stringify(g.scroll)}`);
+        return miss;
+      };
+      /** The iPad block of pt.css on an iPad page: np's caret and head, the divider, its handle and grip. */
+      const ipadOf = (pg) =>
+        pg.evaluate(() => {
+          const q = (s) => document.querySelector(s);
+          const box = (el) => {
+            const r = el.getBoundingClientRect();
+            return { x: r.left, y: r.top, w: r.width, h: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+          };
+          const caret = q('.tracker-project[data-project-id="np"] .tracker-pcaret');
+          const cs = getComputedStyle(caret);
+          const grip = q(".tracker-splitgrip");
+          return {
+            base: parseFloat(getComputedStyle(q(".tracker-pane")).fontSize),
+            caret: box(caret),
+            head: box(q('.tracker-project[data-project-id="np"] .tracker-phead')),
+            margins: [cs.marginTop, cs.marginRight, cs.marginBottom, cs.marginLeft].map(parseFloat),
+            split: box(q(".tracker-split")),
+            hit: box(q(".tracker-splithit")),
+            grip: box(grip),
+            gripOp: getComputedStyle(grip).opacity,
+            line: getComputedStyle(q(".tracker-split")).backgroundColor,
+          };
+        });
+      const ipadMiss = (g) => {
+        const k = g.base / 14;
+        const m = [];
+        if (!near(g.caret.w, 44 * k, 0.05) || !near(g.caret.h, 44 * k, 0.05)) m.push(`caret ${r2(g.caret.w)} × ${r2(g.caret.h)} want ${r2(44 * k)}`);
+        if (!g.margins.every((v, i) => near(v, [-7, 0, -7, 0][i] * k, 0.03))) m.push(`caret margins ${g.margins.map(r2)} want ${r2(-7 * k)} 0 ${r2(-7 * k)} 0`);
+        if (!near(g.head.h, 30 * k, 0.05) || !near(g.caret.cy, g.head.cy, 0.05)) m.push(`head ${r2(g.head.h)}, caret centre ${r2(g.caret.cy - g.head.cy)} off`);
+        if (!near(g.hit.w, 120 * k, 0.05) || !near(g.hit.h, 44 * k, 0.05) || !near(g.hit.cx, g.split.cx, 0.05) || !near(g.split.y - g.hit.y, 22 * k, 0.05)) m.push(`handle ${r2(g.hit.w)} × ${r2(g.hit.h)} from ${r2(g.split.y - g.hit.y)} above, centre ${r2(g.hit.cx - g.split.cx)} off`);
+        if (!near(g.grip.w, 36 * k, 0.05) || !near(g.grip.h, 5 * k, 0.05) || !near(g.grip.cx, g.hit.cx, 0.05) || !near(g.grip.cy, g.hit.cy, 0.05) || g.gripOp !== "1" || !sameRgba(g.line, HAIR)) m.push(`grip ${r2(g.grip.w)} × ${r2(g.grip.h)} at ${g.gripOp}, line ${g.line}`);
+        return m;
+      };
+      const mp = await deskPage(LANE_NODES);
+      await parkTop(mp);
+      const m1 = { desk: {}, ipad: {} };
+      for (const size of [14, 20]) {
+        await fontTo(mp, size);
+        const g = await restOf(mp);
+        m1.desk[size] = { base: g.base, miss: restMiss(g), tag: [r2(g.tagH), r2(g.capH), r2(g.tagW), r2(g.tagTextW)], ruleW: r2(g.ruleW) };
+      }
+      await fontTo(mp, 14);
+      const mi = await shellPage(snap(LANE_NODES), { width: 1032, height: 1376, hasTouch: true, init: APP_IMPORT + PERSIST() });
+      pages.push(mi);
+      await settle(mi);
+      for (const size of [14, 20]) {
+        await fontTo(mi, size);
+        const g = await ipadOf(mi);
+        m1.ipad[size] = { base: g.base, miss: ipadMiss(g), caret: r2(g.caret.w), handle: [r2(g.hit.w), r2(g.hit.h)] };
+      }
+      await fontTo(mi, 14);
+      log.m1 = m1;
+      const m1all = [...Object.values(m1.desk), ...Object.values(m1.ipad)];
+      checks.push([`29 M1 (3.6, D17): the rest of pt.css's values at 1440 × 900, at text 14 and 20 (base ${m1.desk[14].base} / ${m1.desk[20].base} px) — the caret's radius 6 and stroke 1.8, the name's 30 px line, the stage head's 20 px line and 0.01em, the rule at its 12 px minimum (${m1.desk[14].ruleW} / ${m1.desk[20].ruleW}) 8 px after the name, the chevron's own padding 0 18 0 26 and its 64 minimum, round discs in tabular figures on a line of 1, two digits at −0.03em, the under row's 12 px right padding, the tag's 0.04em on a line of 1 trimmed to its cap band (${m1.desk[14].tag[0]} px tall = the cap band ${m1.desk[14].tag[1]} + 4 + 4; ${m1.desk[14].tag[2]} wide = its text ${m1.desk[14].tag[3]} + 4 + 4), the labels' text cursor and the buttons' pointer, no scrollbar drawn on the pane or a lane — each pt.css's px × the em base / 14; and on the iPad page at both sizes the caret a ${m1.ipad[14].caret} / ${m1.ipad[20].caret} px target with its −7 / 14 em margins centred on the head, the handle ${m1.ipad[14].handle.join(" × ")} / ${m1.ipad[20].handle.join(" × ")} centred 22 / 14 em above the line, the grip shown${m1all.some((s) => s.miss.length) ? ` — MISS ${[14, 20].map((s) => `desktop ${s}: ${m1.desk[s].miss.join("; ")} | iPad ${s}: ${m1.ipad[s].miss.join("; ")}`).join(" || ")}` : ""}`, m1all.every((s) => s.miss.length === 0) && m1.desk[14].base === 14 && m1.desk[20].base === 20 && m1.ipad[14].base === 14 && m1.ipad[20].base === 20]);
+
+      // M2: the colours at the larger text size — at rest (every colour T3 reads), hovered and folded — are pt.css's,
+      // and the same as at 14.
+      const paletteMiss = (t) =>
+        [
+          ["STAGE:", t.key, BLUE],
+          ["Phase", t.word, BLUE],
+          ["the disc", t.disc[0], BLUE],
+          ["its number", t.disc[1], [255, 255, 255, 1]],
+          ["a completed disc", t.doneDisc[0], GREEN],
+          ["its check", t.doneDisc[1], [26, 26, 27, 1]],
+          ["the chevron", t.chev, [43, 43, 44, 1]],
+          ["a completed chevron", t.doneChev, mix(0.1)],
+          ["the name", t.name, [255, 255, 255, 0.86]],
+          ["the caret", t.caret, [255, 255, 255, 0.35]],
+          ["the stage's name", t.sname, [255, 255, 255, 0.86]],
+          ["the rule", t.rule, [255, 255, 255, 0.16]],
+          ["the bar", t.bar, [255, 255, 255, 0.3]],
+          ["the title", t.title, [255, 255, 255, 0.88]],
+          ["the tag", t.tag[0], mix(0.16)],
+          ["its ink", t.tag[1], GREEN],
+        ]
+          .filter(([, got, want]) => !sameRgba(got, want))
+          .map(([n, got]) => `${n} ${got}`)
+          .concat(t.tag[2] === "line-through" && t.tag[3] === "uppercase" ? [] : [`the tag ${t.tag[2]} ${t.tag[3]}`]);
+      const CHEV_SEL = '.tracker-cell[data-phase-id="nps0p4"] .tracker-chev';
+      const DONE_SEL = '.tracker-cell[data-phase-id="nps0p1"] .tracker-chev';
+      const CARET_SEL = '.tracker-project[data-project-id="np"] .tracker-pcaret';
+      const NAME_SEL = '.tracker-project[data-project-id="np"] .tracker-pname';
+      const read = (pg, sel, prop) => pg.evaluate(({ sel, prop }) => getComputedStyle(document.querySelector(sel))[prop], { sel, prop });
+      /** The hovered colours of a chevron, a completed one and the caret, and the name of a folded project. */
+      const hoveredOf = async (pg) => {
+        const out = {};
+        for (const [name, sel, prop] of [["chev", CHEV_SEL, "backgroundColor"], ["done", DONE_SEL, "backgroundColor"], ["caret", CARET_SEL, "color"]]) {
+          const bb = await pg.locator(sel).boundingBox();
+          await pg.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2, { steps: 3 });
+          await pg.waitForTimeout(60);
+          out[name] = await read(pg, sel, prop);
+          await parkTop(pg);
+        }
+        await pg.locator(CARET_SEL).click();
+        await pg.waitForTimeout(450);
+        out.shutName = await read(pg, NAME_SEL, "color");
+        await pg.locator(CARET_SEL).click();
+        await pg.waitForTimeout(450);
+        await parkTop(pg);
+        return out;
+      };
+      const m2 = {};
+      for (const size of [14, 20]) {
+        await fontTo(mp, size);
+        m2[size] = { rest: await colourOf(mp), hovered: await hoveredOf(mp) };
+      }
+      log.m2 = m2;
+      const hoverMiss = (h) =>
+        [
+          ["a hovered chevron", h.chev, [52, 52, 54, 1]],
+          ["a hovered completed chevron", h.done, mix(0.15)],
+          ["the hovered caret", h.caret, [255, 255, 255, 0.92]],
+          ["a folded project's name", h.shutName, [255, 255, 255, 0.45]],
+        ]
+          .filter(([, got, want]) => !sameRgba(got, want))
+          .map(([n, got]) => `${n} ${got}`);
+      const m2miss = [...paletteMiss(m2[20].rest), ...hoverMiss(m2[20].hovered), ...(same(m2[20].rest, m2[14].rest) ? [] : ["at rest the colours differ from text 14's"]), ...(same(m2[20].hovered, m2[14].hovered) ? [] : ["hovered they differ from text 14's"])];
+      checks.push([`29 M2 (3.6, D18): at text 20 every colour is pt.css's and exactly what it is at 14 — at rest the blue ${m2[20].rest.key} ("STAGE:", "Phase", the disc), the completion green ${m2[20].rest.doneDisc[0]} holding the check in ${m2[20].rest.doneDisc[1]}, the chevron ${m2[20].rest.chev} and a completed one ${m2[20].rest.doneChev}, the tag ${m2[20].rest.tag[0]} in ${m2[20].rest.tag[1]}, the labels, the caret, the rule and the bar; hovered, a chevron ${m2[20].hovered.chev}, a completed one ${m2[20].hovered.done} and the caret ${m2[20].hovered.caret}; a folded project's name ${m2[20].hovered.shutName}${m2miss.length ? ` — MISS ${m2miss.join("; ")}` : ""}`, m2miss.length === 0]);
+      // The docs' screenshot of the pane at text 20 (base 20 px), at rest.
+      {
+        await mp.evaluate(() => document.querySelector(".tracker-pane").scrollTo(0, 0));
+        await parkTop(mp);
+        const box = await mp.locator(".tracker-pane").boundingBox();
+        const path = `${OUT}/tracker-pane-desktop-20px.png`;
+        await mp.screenshot({ path, clip: { x: box.x, y: box.y, width: box.width, height: box.height + 1 } });
+        log.shotPane20 = path;
+      }
+      await fontTo(mp, 14);
+
+      // M3: the chevron's shape, traced — its left edge (the notch) and right edge (the point) found by hit-testing
+      // at seven heights, against pt.css's polygon(0 0, 100% − 12, 100% 50%, 100% − 12 100%, 0 100%, 12 50%) × the
+      // em base / 14; the computed polygon; the disc drawn a circle (read from pixels: its colour inside its rim, the
+      // chevron's fill outside it on the diagonals, where its square box still is — WebKit's hit-testing ignores
+      // border-radius), centred on the chevron's body, holding its number, two digits or the check centred.
+      const shapeOf = (pg, id) =>
+        pg.evaluate((id) => {
+          const cell = document.querySelector(`.tracker-cell[data-phase-id="${id}"]`);
+          cell.scrollIntoView({ block: "center", inline: "center" });
+          const chev = cell.querySelector(".tracker-chev");
+          const disc = chev.querySelector(".tracker-disc");
+          const k = parseFloat(getComputedStyle(document.querySelector(".tracker-pane")).fontSize) / 14;
+          const b = chev.getBoundingClientRect();
+          const inside = (x, y) => chev.contains(document.elementFromPoint(x, y));
+          // The boundary between `out` (a point outside the chevron) and `in` (one inside it), on the row y.
+          const edge = (out, inn, y) => {
+            let lo = out;
+            let hi = inn;
+            for (let i = 0; i < 30; i++) {
+              const m = (lo + hi) / 2;
+              if (inside(m, y)) hi = m;
+              else lo = m;
+            }
+            return (lo + hi) / 2;
+          };
+          const rows = [0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9].map((f) => {
+            const y = b.top + f * b.height;
+            return { f, left: edge(b.left - 1, b.left + 14 * k, y) - b.left, right: b.right - edge(b.right + 1, b.right - 14 * k, y) };
+          });
+          const d = disc.getBoundingClientRect();
+          const cx = d.left + d.width / 2;
+          const cy = d.top + d.height / 2;
+          let inner;
+          const svg = disc.querySelector("svg");
+          if (svg) {
+            const s = svg.getBoundingClientRect();
+            inner = { kind: "check", dx: s.left + s.width / 2 - cx, dy: s.top + s.height / 2 - cy, w: s.width, h: s.height };
+          } else {
+            const rg = document.createRange();
+            rg.selectNodeContents(disc);
+            const t = rg.getBoundingClientRect();
+            inner = { kind: disc.textContent, dx: t.left + t.width / 2 - cx, dy: t.top + t.height / 2 - cy, w: t.width, h: t.height };
+          }
+          return { id, k, open: cell.classList.contains("tracker-open"), done: cell.classList.contains("tracker-done"), w: b.width, h: b.height, rows, disc: { x: d.left, y: d.top, w: d.width, h: d.height, fromLeft: d.left - b.left, fromMid: cy - (b.top + b.height / 2) }, inner, clip: getComputedStyle(chev).clipPath };
+        }, id);
+      /** A screenshot PNG (8-bit RGB or RGBA, non-interlaced — Playwright's) to a reader of its pixels' RGB. */
+      const pngRgb = (buf) => {
+        let o = 8;
+        let w = 0;
+        let h = 0;
+        let ct = 0;
+        const idat = [];
+        while (o < buf.length) {
+          const len = buf.readUInt32BE(o);
+          const type = buf.toString("ascii", o + 4, o + 8);
+          const data = buf.subarray(o + 8, o + 8 + len);
+          if (type === "IHDR") {
+            [w, h, ct] = [data.readUInt32BE(0), data.readUInt32BE(4), data[9]];
+            if (data[8] !== 8 || data[12] !== 0) throw new Error("pngRgb: not an 8-bit non-interlaced PNG");
+          } else if (type === "IDAT") idat.push(data);
+          else if (type === "IEND") break;
+          o += 12 + len;
+        }
+        const bpp = ct === 6 ? 4 : ct === 2 ? 3 : 0;
+        if (!bpp) throw new Error(`pngRgb: colour type ${ct}`);
+        const raw = inflateSync(Buffer.concat(idat));
+        const stride = w * bpp;
+        const px = Buffer.alloc(h * stride);
+        let prev = Buffer.alloc(stride);
+        for (let y = 0; y < h; y++) {
+          const f = raw[y * (stride + 1)];
+          const line = Buffer.from(raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)));
+          for (let i = 0; i < stride; i++) {
+            const a = i >= bpp ? line[i - bpp] : 0;
+            const up = prev[i];
+            const c = i >= bpp ? prev[i - bpp] : 0;
+            let q = 0;
+            if (f === 1) q = a;
+            else if (f === 2) q = up;
+            else if (f === 3) q = (a + up) >> 1;
+            else if (f === 4) {
+              const pp = a + up - c;
+              const pa = Math.abs(pp - a);
+              const pb = Math.abs(pp - up);
+              const pc = Math.abs(pp - c);
+              q = pa <= pb && pa <= pc ? a : pb <= pc ? up : c;
+            }
+            line[i] = (line[i] + q) & 255;
+          }
+          line.copy(px, y * stride);
+          prev = line;
+        }
+        return { w, h, at: (x, y) => [px[y * stride + x * bpp], px[y * stride + x * bpp + 1], px[y * stride + x * bpp + 2]] };
+      };
+      /** The disc as DRAWN (WebKit's hit-testing ignores border-radius, so the circle is read from pixels): a
+       * screenshot of its box, its own colour 1.2 px inside its rim on the axes and the diagonals, and the
+       * chevron's fill 1.2 px outside its rim on the diagonals, where its square box still is. */
+      const discRing = async (pg, s) => {
+        const x0 = Math.floor(s.disc.x) - 2;
+        const y0 = Math.floor(s.disc.y) - 2;
+        const w = Math.ceil(s.disc.w) + 5;
+        const h = Math.ceil(s.disc.h) + 5;
+        const img = pngRgb(await pg.screenshot({ clip: { x: x0, y: y0, width: w, height: h } }));
+        const sc = img.w / w;
+        const cx = s.disc.x + s.disc.w / 2;
+        const cy = s.disc.y + s.disc.h / 2;
+        const R = s.disc.w / 2;
+        const at = (x, y) => img.at(Math.floor((x - x0) * sc), Math.floor((y - y0) * sc));
+        const close = (c, want, tol) => c.every((v, i) => Math.abs(v - want[i]) <= tol);
+        const diag = [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([a, b2]) => [a * Math.SQRT1_2, b2 * Math.SQRT1_2]);
+        const axes = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        const discColour = s.done ? GREEN : BLUE;
+        const fill = s.done ? mix(0.1) : [43, 43, 44];
+        const inner = [...diag, ...axes].map(([ux, uy]) => at(cx + ux * (R - 1.2), cy + uy * (R - 1.2)));
+        const outer = diag.map(([ux, uy]) => at(cx + ux * (R + 1.2), cy + uy * (R + 1.2)));
+        return { inner, outer, ok: inner.every((c) => close(c, discColour, 24)) && outer.every((c) => close(c, fill, 10)) };
+      };
+      const shapeMiss = (s) => {
+        const k = s.k;
+        const m = [];
+        for (const r of s.rows) {
+          const off = Math.abs(r.f - 0.5) * 2;
+          const wantL = 12 * k * (1 - off);
+          const wantR = 12 * k * off;
+          if (!near(r.left, wantL, 0.3) || !near(r.right, wantR, 0.3)) m.push(`at ${r.f} of its height the notch ${r2(r.left)} (want ${r2(wantL)}), the point ${r2(r.right)} (want ${r2(wantR)})`);
+        }
+        const p = /^polygon\(0px 0px, calc\(100% - ([\d.]+)px\) 0px, 100% 50%, calc\(100% - ([\d.]+)px\) 100%, 0px 100%, ([\d.]+)px 50%\)$/.exec(s.clip);
+        if (!p || !p.slice(1).every((v) => near(parseFloat(v), 12 * k, 0.01))) m.push(`clip-path ${s.clip}`);
+        if (!near(s.h, 62 * k, 0.05)) m.push(`height ${r2(s.h)}`);
+        if (!near(s.disc.w, 20 * k, 0.05) || !near(s.disc.h, 20 * k, 0.05)) m.push(`disc ${r2(s.disc.w)} × ${r2(s.disc.h)}`);
+        if (!s.ring.ok) m.push(`disc not drawn a circle: inside its rim ${JSON.stringify(s.ring.inner)}, outside it ${JSON.stringify(s.ring.outer)}`);
+        if (!near(s.disc.fromMid, 0, 0.05)) m.push(`disc ${r2(s.disc.fromMid)} off the chevron's middle`);
+        if (!s.open && !near(s.disc.fromLeft, 26 * k, 0.05)) m.push(`collapsed, the disc ${r2(s.disc.fromLeft)} from the left, want ${r2(26 * k)}`);
+        if (!near(s.inner.dx, 0, 0.35) || !near(s.inner.dy, 0, 0.5)) m.push(`"${s.inner.kind}" ${r2(s.inner.dx)}, ${r2(s.inner.dy)} off the disc's centre`);
+        if (s.inner.kind === "check" && (!near(s.inner.w, 11 * k, 0.05) || !near(s.inner.h, 8.46 * k, 0.05))) m.push(`the check ${r2(s.inner.w)} × ${r2(s.inner.h)}`);
+        if (s.inner.kind !== "check" && s.inner.w > s.disc.w - 4 * k) m.push(`"${s.inner.kind}" ${r2(s.inner.w)} wide in a ${r2(s.disc.w)} disc`);
+        return m;
+      };
+      const M3_IDS = ["nps0p4", "nps0p3", "nps0p0", "lxs0p9"];
+      const m3 = {};
+      // The pointer on the TopBar, off every chevron the scrolling below brings under it.
+      await mp.mouse.move(720, 20, { steps: 1 });
+      await mp.waitForTimeout(300);
+      for (const size of [14, 28]) {
+        await fontTo(mp, size);
+        m3[size] = [];
+        for (const id of M3_IDS) {
+          const s = await shapeOf(mp, id);
+          s.ring = await discRing(mp, s);
+          m3[size].push({ id, k: r2(s.k), open: s.open, w: r2(s.w), notch: r2(s.rows[3].left), point: r2(s.rows[0].right), inner: [s.inner.kind, r2(s.inner.dx), r2(s.inner.dy)], miss: shapeMiss(s) });
+        }
+        await mp.evaluate(() => {
+          document.querySelector(".tracker-pane").scrollTo(0, 0);
+          for (const l of document.querySelectorAll(".tracker-lane")) l.scrollLeft = 0;
+        });
+      }
+      await fontTo(mp, 14);
+      log.m3 = m3;
+      const m3all = [...m3[14], ...m3[28]];
+      checks.push([`29 M3 (3.6, D17): the chevron's clip traced along both edges at seven heights — the notch 12 / 14 em deep at the middle and none at the corners, the point 12 / 14 em long — on a collapsed, an expanded, a completed and a two-digit chevron at text 14 and 28 (${[14, 28].map((s) => `base ${r2(m3[s][0].k * 14)}: notch ${m3[s].map((x) => x.notch).join("/")}, point at 0.1 ${m3[s].map((x) => x.point).join("/")}`).join("; ")}), its computed polygon in the same em; the disc drawn a 20 / 14 em circle (its colour just inside its rim, the chevron's fill just outside it on the diagonals, read from a screenshot) on the chevron's middle, 26 / 14 em from a collapsed one's left; its number, two digits or the 11 × 8.46 check centred in it (${m3[14].map((x) => `${x.inner[0]} ${x.inner[1]}, ${x.inner[2]}`).join("; ")})${m3all.some((x) => x.miss.length) ? ` — MISS ${m3all.filter((x) => x.miss.length).map((x) => `${x.id}@${r2(x.k * 14)}: ${x.miss.join("; ")}`).join(" | ")}` : ""}`, m3all.every((x) => x.miss.length === 0)]);
+
+      // M4: the motion, sampled. A click's transitions on its own element are paused and set to 20, 40, 50, 60 and 80 %
+      // of their active time (after any delay), and each value read is compared with the fraction of the way the
+      // curve puts it: the grow's two columns (0fr → 1fr is p fr, so a column is p × its content) and the fold's row
+      // on cubic-bezier(0.4, 0, 0.2, 1), the words' fade, the caret's turn and the name's dimming on `ease` —
+      // opening and closing, folding and unfolding.
+      const FS = [0.2, 0.4, 0.5, 0.6, 0.8];
+      const scrub = (pg, hostSel, clickSel) =>
+        pg.evaluate(
+          async ({ hostSel, clickSel, FS }) => {
+            const host = document.querySelector(hostSel);
+            const alpha = (c) => {
+              const m = /,\s*([\d.]+)\)$/.exec(c);
+              return m ? parseFloat(m[1]) : /^rgb\(/.test(c) ? 1 : null;
+            };
+            const angle = (tr) => {
+              if (tr === "none") return 0;
+              const m = /^matrix\(([^)]+)\)$/.exec(tr);
+              if (!m) return null;
+              const [a, bb] = m[1].split(",").map(parseFloat);
+              return (Math.atan2(bb, a) * 180) / Math.PI;
+            };
+            const read = () => ({
+              grows: [...host.querySelectorAll(".tracker-grow")].map((g) => g.getBoundingClientRect().width),
+              fades: [...host.querySelectorAll(".tracker-growin")].map((g) => parseFloat(getComputedStyle(g).opacity)),
+              fold: host.querySelector(".tracker-fold")?.getBoundingClientRect().height ?? null,
+              turn: host.querySelector(".tracker-pcaret svg") ? angle(getComputedStyle(host.querySelector(".tracker-pcaret svg")).transform) : null,
+              name: host.querySelector(".tracker-pname") ? alpha(getComputedStyle(host.querySelector(".tracker-pname")).color) : null,
+            });
+            const frames2 = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const before = read();
+            host.querySelector(clickSel).click();
+            await frames2();
+            const anims = document.getAnimations().filter((a) => host.contains(a.effect?.target ?? null));
+            for (const a of anims) a.pause();
+            const runs = anims.map((a) => {
+              const t = a.effect.getTiming();
+              return [a.transitionProperty, t.duration, t.delay, t.easing];
+            });
+            const samples = [];
+            for (const f of FS) {
+              for (const a of anims) {
+                const t = a.effect.getTiming();
+                a.currentTime = t.delay + f * t.duration;
+              }
+              samples.push({ f, ...read() });
+            }
+            for (const a of anims) a.finish();
+            await frames2();
+            return { before, runs, samples, after: read() };
+          },
+          { hostSel, clickSel, FS },
+        );
+      const STD_S = "cubic-bezier(0.4, 0, 0.2, 1)";
+      /** What a sampled run must show: `runs` the transitions (property, duration, delay, easing) it must hold, and
+       * per sample the values the curves put there, from the values before and after. */
+      const runMiss = (name, s, want, expect) => {
+        const m = [];
+        const runs = s.runs.map((r) => r.join(" ")).sort();
+        const wantRuns = want.map((r) => r.join(" ")).sort();
+        if (!same(runs, wantRuns)) m.push(`${name}: transitions ${JSON.stringify(runs)} want ${JSON.stringify(wantRuns)}`);
+        for (const smp of s.samples) {
+          for (const [what, got, exp, tol] of expect(smp, s.before, s.after)) {
+            if (!(typeof got === "number" && Math.abs(got - exp) <= tol)) m.push(`${name} at ${smp.f}: ${what} ${r2(got)} want ${r2(exp)}`);
+          }
+        }
+        return m;
+      };
+      const growWant = (smp, before, after, opening) =>
+        smp.grows.flatMap((w, i) => {
+          const full = opening ? after.grows[i] : before.grows[i];
+          const p = opening ? STD(smp.f) : 1 - STD(smp.f);
+          return [[`grow ${i} (of ${r2(full)})`, w, p * full, 0.35]];
+        }).concat(smp.fades.map((o, i) => [`fade ${i}`, o, opening ? EASE_CURVE(smp.f) : 1 - EASE_CURVE(smp.f), 0.01]));
+      const m4 = {};
+      await parkTop(mp);
+      const GROW_HOST = '.tracker-cell[data-phase-id="fls1p2"]';
+      const FOLD_HOST = '.tracker-project[data-project-id="fl"]';
+      m4.open = await scrub(mp, GROW_HOST, ".tracker-chev");
+      m4.close = await scrub(mp, GROW_HOST, ".tracker-chev");
+      m4.fold = await scrub(mp, FOLD_HOST, ".tracker-pcaret");
+      m4.unfold = await scrub(mp, FOLD_HOST, ".tracker-pcaret");
+      log.m4 = Object.fromEntries(Object.entries(m4).map(([k, v]) => [k, { runs: v.runs, before: v.before, after: v.after, samples: v.samples.map((x) => ({ f: x.f, grows: x.grows.map(r2), fades: x.fades.map(r2), fold: r2(x.fold), turn: r2(x.turn), name: x.name })) }]));
+      const GROW_RUNS = (delay) => [["grid-template-columns", 260, 0, STD_S], ["grid-template-columns", 260, 0, STD_S], ["opacity", 180, delay, "ease"], ["opacity", 180, delay, "ease"]];
+      const FOLD_RUNS = [["grid-template-rows", 280, 0, STD_S], ["transform", 200, 0, "ease"], ["color", 200, 0, "ease"]];
+      const m4miss = [
+        ...runMiss("opening", m4.open, GROW_RUNS(60), (smp, b, a) => growWant(smp, b, a, true)),
+        ...runMiss("closing", m4.close, GROW_RUNS(0), (smp, b, a) => growWant(smp, b, a, false)),
+        ...runMiss("folding", m4.fold, FOLD_RUNS, (smp, b) => [["fold", smp.fold, (1 - STD(smp.f)) * b.fold, 0.35], ["turn", smp.turn, -90 * EASE_CURVE(smp.f), 0.6], ["name", smp.name, 0.86 - 0.41 * EASE_CURVE(smp.f), 0.006]]),
+        ...runMiss("unfolding", m4.unfold, FOLD_RUNS, (smp, b, a) => [["fold", smp.fold, STD(smp.f) * a.fold, 0.35], ["turn", smp.turn, -90 * (1 - EASE_CURVE(smp.f)), 0.6], ["name", smp.name, 0.45 + 0.41 * EASE_CURVE(smp.f), 0.006]]),
+      ];
+      const ends = m4.open.before.grows.every((w) => w === 0) && m4.open.after.grows.every((w) => w > 5) && m4.close.after.grows.every((w) => w === 0) && m4.fold.after.fold === 0 && m4.fold.before.fold > 50 && near(m4.unfold.after.fold, m4.fold.before.fold, 0.05) && near(m4.fold.after.turn, -90, 0.01) && near(m4.unfold.after.turn, 0, 0.01);
+      checks.push([`29 M4 (3.6): the motion is the mockup's curves — paused at ${FS.join(", ")} of its time, a chevron opening widens its "Phase" and title columns by exactly cubic-bezier(0.4, 0, 0.2, 1)'s progress (title ${m4.open.samples.map((x) => r2(x.grows[1])).join(" → ")} of ${r2(m4.open.after.grows[1])} px) while its words fade in on \`ease\` after 60 ms (${m4.open.samples.map((x) => r2(x.fades[1])).join(" → ")}), and closing narrows and fades back with no delay; a project folding shuts its lane on the same curve (${m4.fold.samples.map((x) => r2(x.fold)).join(" → ")} of ${r2(m4.fold.before.fold)} px) while its caret turns (${m4.fold.samples.map((x) => r2(x.turn)).join(" → ")}°) and its name dims (${m4.fold.samples.map((x) => r2(x.name)).join(" → ")}) on \`ease\`, and unfolding reverses all three; each run's transitions are exactly ${JSON.stringify(GROW_RUNS(60).map((r) => r.join(" ")))} and ${JSON.stringify(FOLD_RUNS.map((r) => r.join(" ")))}${m4miss.length || !ends ? ` — MISS ${m4miss.slice(0, 8).join("; ")}${ends ? "" : " (ends wrong)"}` : ""}`, m4miss.length === 0 && ends]);
+
+      // M5: the hovers in motion (the house rule, verified as motion): moving onto a chevron, a completed chevron or
+      // the caret starts no transition and shows the hovered colour at once; leaving starts exactly one, 200 ms
+      // `ease`, whose samples sit where `ease` puts them between the hovered and the rest colour. The divider is no
+      // row: its line and grip fade in AND out over 180 ms `ease`, sampled the same way.
+      const hoverRun = async (pg, sel, prop, from, to) => {
+        await parkTop(pg);
+        const bb = await pg.locator(sel).boundingBox();
+        await pg.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2, { steps: 2 });
+        const inn = await pg.evaluate(({ sel, prop }) => {
+          const el = document.querySelector(sel);
+          return { v: getComputedStyle(el)[prop], running: el.getAnimations().map((a) => a.transitionProperty) };
+        }, { sel, prop });
+        await pg.waitForTimeout(80);
+        const held = await read(pg, sel, prop);
+        const pane = await pg.locator(".tracker-pane").boundingBox();
+        await pg.mouse.move(pane.x + pane.width - 6, pane.y + 4, { steps: 1 });
+        const out = await pg.evaluate(({ sel, prop, FS }) => {
+          const el = document.querySelector(sel);
+          const anims = el.getAnimations();
+          for (const a of anims) a.pause();
+          const runs = anims.map((a) => [a.transitionProperty, a.effect.getTiming().duration, a.effect.getTiming().delay, a.effect.getTiming().easing]);
+          const samples = FS.map((f) => {
+            for (const a of anims) a.currentTime = a.effect.getTiming().delay + f * a.effect.getTiming().duration;
+            return getComputedStyle(el)[prop];
+          });
+          for (const a of anims) a.finish();
+          return { runs, samples, rest: getComputedStyle(el)[prop] };
+        }, { sel, prop, FS });
+        await pg.waitForTimeout(250);
+        // CSS Color 4: two legacy sRGB colours (hex, rgb()) interpolate in sRGB; any other pair — a color-mix()
+        // fill's color(srgb …) — in Oklab, which WebKit then serializes as oklab(…). Each sample is compared in
+        // the space it was interpolated in.
+        const lerp = (f) => from.map((v, i) => v + (to[i] - v) * EASE_CURVE(f));
+        const lerpLab = (f) => {
+          const [a, b2] = [oklabOf(from), oklabOf(to)];
+          return a.map((v, i) => v + (b2[i] - v) * EASE_CURVE(f));
+        };
+        const miss = [];
+        if (inn.running.length) miss.push(`entering ran ${JSON.stringify(inn.running)}`);
+        if (!sameRgba(inn.v, from) || !sameRgba(held, from)) miss.push(`hovered ${inn.v} / ${held}`);
+        if (!same(out.runs, [[prop === "color" ? "color" : "background-color", 200, 0, "ease"]])) miss.push(`leaving ran ${JSON.stringify(out.runs)}`);
+        out.samples.forEach((c, i) => {
+          const lab = /^oklab\(([-\d.e]+) ([-\d.e]+) ([-\d.e]+)\)$/.exec(c);
+          const ok = lab ? lab.slice(1).every((v, j) => Math.abs(parseFloat(v) - lerpLab(FS[i])[j]) <= 0.002) : sameRgba(c, lerp(FS[i]), 1.01);
+          if (!ok) miss.push(`at ${FS[i]} ${c} want ${lab ? `oklab(${lerpLab(FS[i]).map((v) => v.toFixed(4)).join(" ")})` : lerp(FS[i]).map(r2)}`);
+        });
+        if (!sameRgba(out.rest, to)) miss.push(`at rest ${out.rest}`);
+        return { inn, held, out, miss };
+      };
+      const m5 = {};
+      m5.chev = await hoverRun(mp, CHEV_SEL, "backgroundColor", [52, 52, 54, 1], [43, 43, 44, 1]);
+      m5.done = await hoverRun(mp, DONE_SEL, "backgroundColor", mix(0.15), mix(0.1));
+      m5.caret = await hoverRun(mp, CARET_SEL, "color", [255, 255, 255, 0.92], [255, 255, 255, 0.35]);
+      // The divider: the pointer into its band and out, each fade paused and sampled.
+      const splitRun = async (pg, enter) => {
+        const s = await splitOf(pg);
+        await pg.mouse.move(s.split.cx, enter ? s.split.y + 0.5 : s.split.y + 120, { steps: 1 });
+        return pg.evaluate((FS) => {
+          const line = document.querySelector(".tracker-split");
+          const grip = document.querySelector(".tracker-splitgrip");
+          const anims = [...line.getAnimations(), ...grip.getAnimations()];
+          for (const a of anims) a.pause();
+          const runs = anims.map((a) => [a.transitionProperty, a.effect.getTiming().duration, a.effect.getTiming().delay, a.effect.getTiming().easing]);
+          const samples = FS.map((f) => {
+            for (const a of anims) a.currentTime = a.effect.getTiming().delay + f * a.effect.getTiming().duration;
+            return { op: parseFloat(getComputedStyle(grip).opacity), line: getComputedStyle(line).backgroundColor };
+          });
+          for (const a of anims) a.finish();
+          return { runs, samples };
+        }, FS);
+      };
+      {
+        const o = await mp.locator(".outline-scroll").boundingBox();
+        await mp.mouse.move(o.x + o.width - 40, o.y + o.height - 30, { steps: 2 });
+        await mp.waitForTimeout(300);
+      }
+      m5.splitIn = await splitRun(mp, true);
+      await mp.waitForTimeout(250);
+      m5.splitOut = await splitRun(mp, false);
+      await mp.waitForTimeout(250);
+      const splitMiss = (r, enter) => {
+        const m = [];
+        if (!same(r.runs.map((x) => x.join(" ")).sort(), ["background-color 180 0 ease", "opacity 180 0 ease"])) m.push(`${enter ? "in" : "out"}: ran ${JSON.stringify(r.runs)}`);
+        r.samples.forEach((x, i) => {
+          const p = enter ? EASE_CURVE(FS[i]) : 1 - EASE_CURVE(FS[i]);
+          const a = rgbaOf(x.line)?.[3];
+          if (!near(x.op, p, 0.01) || !(typeof a === "number" && Math.abs(a - 0.08 * p) <= 0.006)) m.push(`${enter ? "in" : "out"} at ${FS[i]}: grip ${r2(x.op)} line ${x.line} want ${r2(p)} / alpha ${r2(0.08 * p)}`);
+        });
+        return m;
+      };
+      log.m5 = { chev: m5.chev, done: m5.done, caret: m5.caret, splitIn: m5.splitIn, splitOut: m5.splitOut };
+      const m5miss = [...m5.chev.miss.map((x) => `chevron ${x}`), ...m5.done.miss.map((x) => `completed ${x}`), ...m5.caret.miss.map((x) => `caret ${x}`), ...splitMiss(m5.splitIn, true), ...splitMiss(m5.splitOut, false)];
+      checks.push([`29 M5 (3.6): the hovers arrive at once and fade out on \`ease\` — moving onto a chevron, a completed chevron and the caret starts no transition (${JSON.stringify([m5.chev.inn.running, m5.done.inn.running, m5.caret.inn.running])}) and shows ${m5.chev.inn.v}, ${m5.done.inn.v}, ${m5.caret.inn.v} at once; leaving starts one 200 ms \`ease\` each (${JSON.stringify(m5.chev.out.runs)}), sampled at ${FS.join(", ")}: the chevron ${m5.chev.out.samples.join(" → ")}, the caret ${m5.caret.out.samples.join(" → ")}; the divider's grip fades in (${m5.splitIn.samples.map((x) => r2(x.op)).join(" → ")}) and out (${m5.splitOut.samples.map((x) => r2(x.op)).join(" → ")}) over 180 ms \`ease\` with its line${m5miss.length ? ` — MISS ${m5miss.slice(0, 8).join("; ")}` : ""}`, m5miss.length === 0]);
+      await mp.close();
+
+      // M6: a finger on the lanes (D19, D13) on the iPad page with a touchscreen: every element from a chevron (in the
+      // wide lane and in the first) up to the root lets a pan through (touch-action auto); a finger's press on a
+      // chevron and its drag sideways — pointer and touch events, cancelable — are prevented by nothing, captured by
+      // nothing, and start nothing (no drag, no view written, no click); a trusted tap on a collapsed chevron expands
+      // it and on the caret folds and unfolds the project; the trackpad's sideways wheel scrolls the wide lane.
+      const m6 = {};
+      m6.chain = await mi.evaluate(() =>
+        ["lxs0p2", "nps0p4"].map((id) => {
+          const out = [];
+          for (let el = document.querySelector(`.tracker-cell[data-phase-id="${id}"] .tracker-disc`); el; el = el.parentElement) out.push([el.classList[0] ?? el.tagName.toLowerCase(), getComputedStyle(el).touchAction]);
+          return out;
+        }),
+      );
+      m6.view0 = await viewOf(mi);
+      m6.finger = await mi.evaluate(async () => {
+        const cell = document.querySelector('.tracker-cell[data-phase-id="lxs0p2"]');
+        cell.scrollIntoView({ block: "center" });
+        const t = cell.querySelector(".tracker-disc");
+        const chev = cell.querySelector(".tracker-chev");
+        const r = t.getBoundingClientRect();
+        const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+        let clicks = 0;
+        const onClick = () => clicks++;
+        window.addEventListener("click", onClick, true);
+        const pe = (kind, px) => t.dispatchEvent(new PointerEvent(kind, { pointerId: 31, pointerType: "touch", isPrimary: true, button: kind === "pointermove" ? -1 : 0, buttons: kind === "pointerup" ? 0 : 1, clientX: px, clientY: y, bubbles: true, cancelable: true, composed: true }));
+        const te = (kind, px) => {
+          const touch = document.createTouch(window, t, 31, px, y, px, y);
+          const live = kind === "touchend" ? document.createTouchList() : document.createTouchList(touch);
+          return t.dispatchEvent(new TouchEvent(kind, { bubbles: true, cancelable: true, composed: true, touches: live, targetTouches: live, changedTouches: document.createTouchList(touch) }));
+        };
+        const sent = [["pointerdown", pe("pointerdown", x)], ["touchstart", te("touchstart", x)]];
+        const captured = t.hasPointerCapture(31) || chev.hasPointerCapture(31) || cell.closest(".tracker-lane").hasPointerCapture(31);
+        for (const dx of [-12, -30, -60]) sent.push(["pointermove", pe("pointermove", x + dx)], ["touchmove", te("touchmove", x + dx)]);
+        sent.push(["pointerup", pe("pointerup", x - 60)], ["touchend", te("touchend", x - 60)]);
+        await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+        window.removeEventListener("click", onClick, true);
+        const lane = cell.closest(".tracker-lane");
+        return { prevented: sent.filter(([, ok]) => !ok).map(([k]) => k), captured, clicks, resizing: document.querySelector(".app-body").classList.contains("tracker-resizing"), open: cell.classList.contains("tracker-open"), lane: { sw: lane.scrollWidth, cw: lane.clientWidth, overflow: getComputedStyle(lane).overflowX }, focused: document.activeElement?.classList.contains("node-editor") ?? false };
+      });
+      m6.view1 = await viewOf(mi);
+      await mi.evaluate(() => {
+        document.querySelector(".tracker-pane").scrollTo(0, 0);
+        for (const l of document.querySelectorAll(".tracker-lane")) l.scrollLeft = 0;
+      });
+      await settle(mi);
+      const tapOn = async (sel) => {
+        const bb = await mi.locator(sel).boundingBox();
+        await mi.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+        await mi.waitForTimeout(450);
+        const v = await viewOf(mi);
+        return { expanded: v.expanded, folded: v.folded };
+      };
+      m6.tapChev = await tapOn('.tracker-cell[data-phase-id="nps1p0"] .tracker-disc');
+      m6.tapChevOpen = await mi.evaluate(() => document.querySelector('.tracker-cell[data-phase-id="nps1p0"]').classList.contains("tracker-open"));
+      m6.tapFold = await tapOn('.tracker-project[data-project-id="np"] .tracker-pcaret');
+      m6.tapShut = await mi.evaluate(() => document.querySelector('.tracker-project[data-project-id="np"]').classList.contains("tracker-shut"));
+      m6.tapUnfold = await tapOn('.tracker-project[data-project-id="np"] .tracker-pcaret');
+      m6.calls = await mi.evaluate(() => window.__PF_QA_CALLS.filter((c) => /tracker|set_text|toggle/.test(c.cmd)).map((c) => c.cmd));
+      // The trackpad (a mouse on the iPad): a sideways wheel over the wide lane scrolls it.
+      await mi.evaluate(() => document.querySelector('.tracker-project[data-project-id="lx"] .tracker-lane').scrollIntoView({ block: "center" }));
+      await settle(mi);
+      {
+        const bb = await mi.locator('.tracker-project[data-project-id="lx"] .tracker-lane').boundingBox();
+        await mi.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2, { steps: 2 });
+        await mi.mouse.wheel(240, 0);
+        await mi.waitForTimeout(400);
+      }
+      m6.wheeled = await mi.evaluate(() => Math.round(document.querySelector('.tracker-project[data-project-id="lx"] .tracker-lane').scrollLeft));
+      log.m6 = m6;
+      const panOk = (v) => v === "auto" || v === "manipulation";
+      const m6ok =
+        m6.chain.every((c) => c.length > 6 && c.every(([, v]) => panOk(v))) &&
+        m6.finger.prevented.length === 0 && !m6.finger.captured && m6.finger.clicks === 0 && !m6.finger.resizing && !m6.finger.open && !m6.finger.focused && m6.finger.lane.overflow === "auto" && m6.finger.lane.sw > m6.finger.lane.cw + 100 && same(m6.view1, m6.view0) &&
+        same(m6.tapChev.expanded, { np: ["nps0p3", "nps1p0"] }) && m6.tapChevOpen && same(m6.tapFold.folded, ["np"]) && m6.tapShut && same(m6.tapUnfold.folded, []) && m6.calls.length === 0 && m6.wheeled > 50;
+      checks.push([`29 M6 (3.6, D19, D13): on the iPad page with a touchscreen nothing from a chevron up to the root stops a pan (${m6.chain.map((c) => c.map(([n, v]) => `${n} ${v}`).join(" < ")).join(" | ")}); a finger pressed on a chevron in the wide lane (${m6.finger.lane.sw} of ${m6.finger.lane.cw} px, overflow-x ${m6.finger.lane.overflow}) and dragged 60 px sideways is prevented by nothing (${JSON.stringify(m6.finger.prevented)}), captured by nothing (${m6.finger.captured}), clicks nothing (${m6.finger.clicks}) and starts nothing (resizing ${m6.finger.resizing}, the chevron open ${m6.finger.open}, the view unchanged ${same(m6.view1, m6.view0)}); a trusted tap expands a collapsed chevron (${JSON.stringify(m6.tapChev.expanded)}) and on the caret folds (${JSON.stringify(m6.tapFold.folded)}) and unfolds (${JSON.stringify(m6.tapUnfold.folded)}) the project, asking the store nothing (${JSON.stringify(m6.calls)}); the trackpad's sideways wheel scrolls the wide lane ${m6.wheeled} px`, m6ok]);
+      await mi.close();
+
+      // M7: no pane where D9 says none. The iPad's regular page with no project; the iPad's compact page (699 px, the
+      // top strip) with none, then a project arriving (still none), widened to 1032 (drawn), the project removed (gone);
+      // the iPhone's page with none, then a project and its stage arriving, at 420 px and at the open Duo's 867: no pane,
+      // no chip, and nothing derived.
+      const PA = { ...PANE_NODES.find((n) => n.id === "pa"), trackerRole: "project" };
+      const PAS = { ...PANE_NODES.find((n) => n.id === "pas"), trackerRole: "stage" };
+      const m7 = {};
+      const shape7 = (l) => ({ panes: l.panes, cls: l.cls.replace(/^app-body\s*/, ""), kids: l.kids });
+      {
+        const p = await shellPage(snap(PLAIN_NODES), { width: 1032, height: 1376, init: APP_IMPORT + PERSIST() });
+        pages.push(p);
+        await settle(p);
+        m7.regular = shape7(await layoutOf(p));
+        await p.close();
+      }
+      {
+        const p = await shellPage(snap(PLAIN_NODES), { width: 699, height: 1376, init: APP_IMPORT + PERSIST() });
+        pages.push(p);
+        await settle(p);
+        m7.compact = shape7(await layoutOf(p));
+        await p.evaluate((ops) => window.__PF_QA_DELTA(ops), [{ type: "upsert", node: PA }, { type: "upsert", node: PAS }]);
+        await settle(p);
+        m7.compactProject = { ...shape7(await layoutOf(p)), chips: await p.evaluate(() => document.querySelectorAll(".tracker-chip").length) };
+        await p.setViewportSize({ width: 1032, height: 1376 });
+        await settle(p);
+        m7.widened = shape7(await layoutOf(p));
+        await p.evaluate((pa) => window.__PF_QA_DELTA([{ type: "upsert", node: { ...pa, trackerRole: null } }]), PA);
+        await settle(p);
+        m7.removed = shape7(await layoutOf(p));
+        await p.close();
+      }
+      {
+        const p = await shellPage(snap(PLAIN_NODES), { width: 420, height: 810, idiom: "phone", init: APP_IMPORT + PERSIST() });
+        pages.push(p);
+        await settle(p);
+        await countDerivations(p);
+        m7.phone = shape7(await layoutOf(p));
+        await p.evaluate((ops) => window.__PF_QA_DELTA(ops), [{ type: "upsert", node: PA }, { type: "upsert", node: PAS }]);
+        await settle(p);
+        m7.phoneProject = { ...shape7(await layoutOf(p)), chips: await p.evaluate(() => document.querySelectorAll(".tracker-chip, .tracker-chip-slot").length), derived: await p.evaluate(() => window.__qaDerivations) };
+        await p.setViewportSize({ width: 867, height: 635 });
+        await settle(p);
+        m7.phoneWide = { ...shape7(await layoutOf(p)), derived: await p.evaluate(() => window.__qaDerivations) };
+        await p.close();
+      }
+      log.m7 = m7;
+      // The phone's grid also holds the drawer's scrim below 700 px; no page holds a tracker element.
+      const noPane = (s) => s.panes === 0 && !/with-tracker/.test(s.cls) && !s.kids.some((k) => /^tracker-/.test(k)) && s.kids.includes("outline-scroll");
+      checks.push([`29 M7 (3.6, D9): no pane on the iPad's regular page with no project (${m7.regular.panes}, .app-body ${m7.regular.cls}, ${JSON.stringify(m7.regular.kids)}); on its compact page none with no project (${m7.compact.panes}) and none once one arrives (${m7.compactProject.panes}, its chips drawn: ${m7.compactProject.chips}), drawn when the window is widened to 1032 (${m7.widened.panes}, ${m7.widened.cls}) and gone with the project (${m7.removed.panes}); on the iPhone's page none with no project (${m7.phone.panes}) or with one and its stage (${m7.phoneProject.panes}; chips ${m7.phoneProject.chips}), at 420 px or the open Duo's 867 (${m7.phoneWide.panes}), and nothing derived for it (${m7.phoneProject.derived}, ${m7.phoneWide.derived})`, noPane(m7.regular) && same(m7.regular.kids, ["focus-pane-shell", "outline-scroll"]) && noPane(m7.compact) && noPane(m7.compactProject) && m7.compactProject.chips === 5 && m7.widened.panes === 1 && /with-tracker/.test(m7.widened.cls) && same(m7.widened.kids, ["focus-pane-shell", "tracker-pane", "tracker-split", "outline-scroll"]) && noPane(m7.removed) && noPane(m7.phone) && noPane(m7.phoneProject) && m7.phoneProject.chips === 0 && m7.phoneProject.derived === 0 && noPane(m7.phoneWide) && m7.phoneWide.derived === 0]);
+
+      // M8: the outline and the pane under the mouse wheel, on a tree of the mockup's lanes over 400 plain rows: over the
+      // pane the wheel scrolls the pane (to its end, then nothing further) and never the outline or the page; over the
+      // outline it scrolls the outline, which keeps covering its box with a window of rendered rows, and never the
+      // pane — at text 14 and 20 on the desktop page, and at 14 on the iPad page (its trackpad).
+      const WHEEL_NODES = [...LANE_NODES, ...PANE_NODES.filter((n) => n.id.startsWith("lr")).map((n, i) => ({ ...n, position: 100 * 1024 + i * 1024 }))];
+      const scrollsOf = (pg) =>
+        pg.evaluate(() => {
+          const pane = document.querySelector(".tracker-pane");
+          const sc = document.querySelector(".outline-scroll");
+          return { pane: Math.round(pane.scrollTop), paneMax: pane.scrollHeight - pane.clientHeight, outline: Math.round(sc.scrollTop), page: [document.scrollingElement.scrollTop, window.scrollY, document.body.scrollTop, document.querySelector(".app-body").scrollTop, document.querySelector(".app-body").scrollLeft].map(Math.round) };
+        });
+      const wheelOver = async (pg, sel, dy) => {
+        const bb = await pg.locator(sel).boundingBox();
+        await pg.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2, { steps: 2 });
+        await pg.mouse.wheel(0, dy);
+        let last = null;
+        for (let i = 0; i < 20; i++) {
+          await pg.waitForTimeout(120);
+          const now = await scrollsOf(pg);
+          if (last && same(now, last)) return now;
+          last = now;
+        }
+        return last;
+      };
+      const wheelRun = async (pg) => {
+        await pg.evaluate(() => {
+          document.querySelector(".tracker-pane").scrollTo(0, 0);
+          document.querySelector(".outline-scroll").scrollTop = 0;
+        });
+        await settle(pg);
+        const r = { start: await scrollsOf(pg) };
+        r.pane1 = await wheelOver(pg, ".tracker-pane", 150);
+        r.paneEnd = await wheelOver(pg, ".tracker-pane", 6000);
+        r.panePast = await wheelOver(pg, ".tracker-pane", 400);
+        r.outline = await wheelOver(pg, ".outline-scroll", 600);
+        r.cover = await coverOf(pg);
+        r.outlineMore = await wheelOver(pg, ".outline-scroll", 900);
+        r.cover2 = await coverOf(pg);
+        return r;
+      };
+      const wheelMiss = (r) => {
+        const m = [];
+        const still = (s) => s.page.every((v) => v === 0);
+        if (r.start.pane !== 0 || r.start.outline !== 0 || !still(r.start)) m.push(`start ${JSON.stringify(r.start)}`);
+        if (!(r.pane1.pane >= 100) || r.pane1.outline !== 0 || !still(r.pane1)) m.push(`over the pane ${JSON.stringify(r.pane1)}`);
+        if (!(r.paneEnd.paneMax > 0 && near(r.paneEnd.pane, r.paneEnd.paneMax, 1)) || r.paneEnd.outline !== 0 || !still(r.paneEnd)) m.push(`to the pane's end ${JSON.stringify(r.paneEnd)}`);
+        if (!near(r.panePast.pane, r.paneEnd.pane, 1) || r.panePast.outline !== 0 || !still(r.panePast)) m.push(`past the pane's end ${JSON.stringify(r.panePast)}`);
+        if (!(r.outline.outline >= 300) || !near(r.outline.pane, r.paneEnd.pane, 1) || !still(r.outline)) m.push(`over the outline ${JSON.stringify(r.outline)}`);
+        if (!(r.outlineMore.outline > r.outline.outline + 300) || !near(r.outlineMore.pane, r.paneEnd.pane, 1) || !still(r.outlineMore)) m.push(`further down the outline ${JSON.stringify(r.outlineMore)}`);
+        for (const c of [r.cover, r.cover2]) if (!c.covered || !(c.rendered < 120) || !(c.firstShown > 0)) m.push(`rows ${c.firstShown}–${c.lastShown} of ${c.rendered} rendered, covered ${c.covered}`);
+        if (!(r.cover2.firstShown > r.cover.firstShown)) m.push("the second wheel showed no later rows");
+        return m;
+      };
+      const m8 = {};
+      const wp = await deskPage(WHEEL_NODES);
+      for (const size of [14, 20]) {
+        await fontTo(wp, size);
+        m8[size] = await wheelRun(wp);
+      }
+      await wp.close();
+      const wip = await shellPage(snap(WHEEL_NODES), { width: 1032, height: 1376, init: APP_IMPORT + PERSIST() });
+      pages.push(wip);
+      await settle(wip);
+      m8.ipad = await wheelRun(wip);
+      await wip.close();
+      log.m8 = m8;
+      const m8miss = ["14", "20", "ipad"].flatMap((k) => wheelMiss(m8[k]).map((x) => `${k}: ${x}`));
+      checks.push([`29 M8 (3.6): under the mouse wheel the pane and the outline scroll apart — ${["14", "20", "ipad"].map((k) => `${k === "ipad" ? "the iPad page" : `text ${k}`}: over the pane ${m8[k].pane1.pane} px, to its end ${m8[k].paneEnd.pane} of ${m8[k].paneEnd.paneMax} and no further (${m8[k].panePast.pane}), the outline still at ${m8[k].panePast.outline}; over the outline ${m8[k].outline.outline} then ${m8[k].outlineMore.outline} px, the pane still at ${m8[k].outlineMore.pane}, rows ${m8[k].cover2.firstShown}–${m8[k].cover2.lastShown} of ${m8[k].cover2.rendered} rendered covering its box`).join("; ")}; the page itself never scrolled${m8miss.length ? ` — MISS ${m8miss.join("; ")}` : ""}`, m8miss.length === 0]);
+
+      // The docs' window screenshot: the three panes at 1440 × 900, as Main.dc.html lays them out — the mockup's four
+      // projects and this section's two in the pane, three of them pinned to the Focus Pane, the pointer parked. Every
+      // text is its first line only (the Focus Pane draws a node's whole text, and the second lines are T1's tests).
+      {
+        const PINS = ["np", "cs", "fl"];
+        const SHOW_NODES = LANE_NODES.map((n) => ({ ...n, text: n.text.split("\n")[0], ...(PINS.includes(n.id) ? { isHighlighted: true, focusPosition: (PINS.indexOf(n.id) + 1) * 1024 } : {}) }));
+        const sw = await deskPage(SHOW_NODES);
+        await sw.mouse.move(720, 20, { steps: 1 });
+        await sw.waitForTimeout(400);
+        const path = `${OUT}/tracker-window-desktop.png`;
+        await sw.screenshot({ path });
+        log.shotWindow = path;
+        await sw.close();
+      }
+    }
     ranToEnd = true;
   } catch (err) {
     log.aborted = String(err?.stack ?? err).slice(0, 600);
