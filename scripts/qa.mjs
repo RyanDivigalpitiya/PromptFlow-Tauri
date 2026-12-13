@@ -416,12 +416,42 @@ function tauriStub(snapshot) {
           if (!c) throw `qa: no templates-menu fixture case for ${ids}`;
           return c.entries;
         }
+        // `tracker` is a required bool of the command (the page's caps.projectTracker), so an ask
+        // without it fails here as Tauri would fail it.
+        if (typeof args.tracker !== "boolean") throw "invalid args `tracker` for command `row_menu_spec`: command row_menu_spec missing required key tracker";
         const n = nodes.get(args.node);
         if (!n) throw "node not found";
         const hasChildren = [...nodes.values()].some((x) => x.parent === n.id);
         const c = fx.rowMenu.find((x) => x.kind === n.kind && x.hasChildren === hasChildren && same(x));
         if (!c) throw `qa: no row-menu fixture case for ${n.kind} / children ${hasChildren} / ${ids}`;
-        return c.entries.flatMap((e) => {
+        // The Project Tracker entry (D7), asked with `tracker: true` (the iPad page; the iPhone asks
+        // false, and the desktop's NSMenu never comes here): chosen as `menus::tracker_entry` chooses
+        // it, by the tracker the page's OWN `lib/tracker.ts` derives from this tree (the derivation's
+        // twin, pinned to the Rust one) — a root Make / Remove Project, a project's child Make /
+        // Remove Stage, a stage's child Remove Phase (a phase) or Make Phase (flagged notPhase),
+        // nothing on a divider or anywhere else — then inserted from the fixture's `trackerItems`
+        // right before the case's first group or separator, the rule `menus_match_the_qa_fixture`
+        // pins against the model.
+        let entries = c.entries;
+        if (args.tracker && n.kind !== "line") {
+          // An ABSOLUTE url: a bare "/src/…" import made from an init script fails in WebKit
+          // ("Importing a module script failed"), the script having no base url of its own.
+          window.__PF_QA_TRACKER_MOD ??= import(new URL("/src/lib/tracker.ts", location.href).href);
+          const { deriveTracker, nodeSet } = await window.__PF_QA_TRACKER_MOD;
+          const roles = deriveTracker(nodeSet([...nodes.values()].map((x) => ({ ...x, parent: x.parent ?? null })))).roles;
+          const is = (id, role) => roles.get(id)?.role === role;
+          const parent = n.parent ?? null;
+          const entry =
+            parent === null ? (is(n.id, "project") ? "remove-project" : "make-project")
+            : is(parent, "project") ? (is(n.id, "stage") ? "remove-stage" : "make-stage")
+            : is(parent, "stage") ? (is(n.id, "phase") ? "remove-phase" : n.trackerRole === "notPhase" ? "make-phase" : null)
+            : null;
+          if (entry) {
+            const at = entries.findIndex((e) => e.kind === "group" || e.kind === "separator");
+            entries = [...entries.slice(0, at), fx.trackerItems[entry].entry, ...entries.slice(at)];
+          }
+        }
+        return entries.flatMap((e) => {
           if (e.kind === "item" && e.action === "pin" && n.isHighlighted) return [{ ...e, action: "unpin", label: "Unpin from Focus" }];
           if (e.kind === "item" && e.action === "note" && (n.note ?? "") !== "") return [];
           return [e];
@@ -6183,9 +6213,12 @@ const shellChecks = [
   ["ask: the desktop still asks its native alert, and has no in-app ask", askDesktop.asked === 1 && !askDesktop.inApp && askDesktop.deletes === 0],
   ["ask: it rides ⌘+/⌘− — at scale 1.5 (font 21) its em is 24px: each confirm's dialog 28em (672 wide), the scrim 24px, header and body 30px all round; the amber delete's and the Discard's answers 24px on all four sides round equal label insets; the hold and its Cancel 18px (0.75em) (T0, attack-p2-0 M2)", ["del", "discard", "hold"].every((k) => askScaled[k].look.open && askScaled[k].box?.em === "24px" && askScaled[k].box.maxW === "672px" && askScaled[k].box.w === Math.min(672, askScaled[k].box.iw - 48) && askScaled[k].look.scrimPad.every((v) => v === "24px") && askScaled[k].look.headPad?.every((v) => v === "30px") && askScaled[k].look.bodyPad?.every((v) => v === "30px") && askEqualPads(askScaled[k].look)) && askEqualInsets(askScaled.del.look) && askEqualInsets(askScaled.discard.look) && JSON.stringify(askScaled.del.look.buttons.map((x) => [x.label, x.pad[0]])) === '[["Cancel","24px"],["Delete","24px"]]' && JSON.stringify(askScaled.discard.look.buttons.map((x) => [x.label, x.pad[0]])) === '[["Cancel","24px"],["Discard","24px"]]' && askScaled.hold.look.buttons.length === 2 && askScaled.hold.look.buttons.every((x) => x.pad[0] === "18px")],
   // The in-app menus (C5a).
-  ["menu: ⋯ on a bullet opens the in-app menu — Zoom In, Copy, Select (Phase 12.3), Pin to Focus and Add Note (Phase 13), a divider, Delete in amber — asked of row_menu_spec once, never the native popup (Q2.24)", mBullet.open && mRowsOf(mBullet) === '["Zoom In","Copy","Select","Pin to Focus","Add Note","—","Delete"]' && mBullet.tones.at(-1) === "ram-tone-warning" && mBullet.colors.at(-1) === "rgb(255, 195, 107)" && JSON.stringify(mBulletSpec) === '[{"node":"mb1"}]' && mBulletNative === 0],
+  // The Project Tracker's step 2.1 (D7): this page is an iPad's and mb1 a plain ROOT, so its menu also
+  // offers Make Project, after the touch routes; and the page asks with `tracker: true`
+  // (caps.projectTracker, which the store cannot tell from the iPhone's) — both deliberate.
+  ["menu: ⋯ on a bullet opens the in-app menu — Zoom In, Copy, Select (Phase 12.3), Pin to Focus and Add Note (Phase 13), Make Project (a root on the iPad, Project Tracker D7), a divider, Delete in amber — asked of row_menu_spec once, with tracker: true, never the native popup (Q2.24)", mBullet.open && mRowsOf(mBullet) === '["Zoom In","Copy","Select","Pin to Focus","Add Note","Make Project","—","Delete"]' && mBullet.tones.at(-1) === "ram-tone-warning" && mBullet.colors.at(-1) === "rgb(255, 195, 107)" && JSON.stringify(mBulletSpec) === '[{"node":"mb1","tracker":true}]' && mBulletNative === 0],
   ["menu: a second click on the same ⋯ closes it (Q2.34)", !mToggled],
-  ["menu: a prompt with children and two templates — its copies, Select (Phase 12.3), Pin to Focus and Add Note (Phase 13), then the templates as a divider-led run with raw names, then Delete (Q2.25)", mRowsOf(mPrompt) === JSON.stringify(["Zoom In", "Copy Markdown", "Copy Raw", "Copy Subtree", "Select", "Pin to Focus", "Add Note", "—", "New Feature: Discuss & Plan", "Other", "—", "Delete"])],
+  ["menu: a prompt with children and two templates — its copies, Select (Phase 12.3), Pin to Focus and Add Note (Phase 13), Make Project (a root on the iPad, Project Tracker D7: before the templates' run, never in it), then the templates as a divider-led run with raw names, then Delete (Q2.25)", mRowsOf(mPrompt) === JSON.stringify(["Zoom In", "Copy Markdown", "Copy Raw", "Copy Subtree", "Select", "Pin to Focus", "Add Note", "Make Project", "—", "New Feature: Discuss & Plan", "Other", "—", "Delete"])],
   ["menu: a line — Select (Phase 12.3), then Delete set off (Q2.26)", mRowsOf(mLine) === '["Select","—","Delete"]'],
   ["menu: Templates — the templates, a divider, New Template…; pinned to the button's right edge; templates_menu_spec, no native popup (Q2.27)", mRowsOf(mTpl) === JSON.stringify(["New Feature: Discuss & Plan", "Other", "—", "New Template…"]) && Math.abs(mTpl.rect.right - (mTplRect.x + mTplRect.width)) <= 1 && mTplCalls.spec === 1 && mTplCalls.native === 0],
   ["menu: …and New Template… opens the editor on a new template", mTplOpened === "New Template"],
@@ -6200,7 +6233,7 @@ const shellChecks = [
   ["menu: while it closes it is inert and hidden — pointer-events none, aria-hidden (Q2.33)", mClosing.open && mClosing.pointer === "none" && mClosing.ariaHidden === "true"],
   ["menu: any other key closes it and goes on to the editor (Q2.38)", !mAfterKey.look.open && mAfterKey.text === "A bulletq"],
   ["menu: an outside press, a scroll of the outline and a resize each close it (Q2.32)", !mOutside && !mScrolled && !mResized],
-  ["menu: a two-finger click on a row's text opens THAT row's menu, its tail on the click, the system menu prevented — and the caret in another row stays (Q2.35)", mCtx.look.open && mCtx.spec?.node === "mp1" && mRowsOf(mCtx.look) === JSON.stringify(["Zoom In", "Copy Markdown", "Copy Raw", "Copy Subtree", "Select", "Pin to Focus", "Add Note", "—", "New Feature: Discuss & Plan", "Other", "—", "Delete"]) && Math.abs(mCtx.look.tail.cx - mCtxAt.x) <= 1 && mCtx.prevented === true && mCtx.look.active.editor && mCtx.look.active.node === "mb1"],
+  ["menu: a two-finger click on a row's text opens THAT row's menu, its tail on the click, the system menu prevented — and the caret in another row stays (Q2.35)", mCtx.look.open && mCtx.spec?.node === "mp1" && mRowsOf(mCtx.look) === JSON.stringify(["Zoom In", "Copy Markdown", "Copy Raw", "Copy Subtree", "Select", "Pin to Focus", "Add Note", "Make Project", "—", "New Feature: Discuss & Plan", "Other", "—", "Delete"]) && Math.abs(mCtx.look.tail.cx - mCtxAt.x) <= 1 && mCtx.prevented === true && mCtx.look.active.editor && mCtx.look.active.node === "mb1"],
   ["menu: …inside the live editor it is left to the system's edit menu — no in-app menu, nothing prevented (Q2.36)", !mCtxEditor.open && mCtxEditor.prevented === false],
   ["menu: a live node selection ends as the menu opens; Escape then closes the menu and nothing else (Q2.37)", mSelBefore === 2 && mSelAtOpen.open && mSelAtOpen.selected === 0 && !mSelEsc.open && mSelEsc.calls === 0],
   ["menu: an EMPTY prompt with the caret in it — ⋯ ▸ a template fills it, once; no prune; the editor still on it (Q2.28)", mEmptyMenu.open && JSON.stringify(mApplied.apply) === '[{"node":"mp2","template":"New-Feature-Discuss-Plan"}]' && mApplied.deletes === 0 && mApplied.editor],
@@ -6276,7 +6309,7 @@ const shellChecks = [
   ["vh: a resize that reports a height the frame then leaves, with no resize after it, still lands — --pf-vh and the strip's cap follow the later height within the rest; the visible box's vars are kept beside it (V0)", pvLate.atResize.vh === "777px" && pvLate.after.vh === "757px" && Math.abs(parseFloat(pvLate.maxH) - 0.6 * (757 - 44)) <= 0.5 && pvLate.after.vvTop === "0px" && pvLate.after.vvH === `${pvLate.vvH}px`],
   ["gear: mobile's Settings gear is DRAWN on its neighbours' grid — the Templates icon's box exactly and its centre line, its stroke and colour — at the default font and at ⌘+ (V5); the desktop's is the bare U+2699 text it always was", [gearMobile, gearMobileBig].every((g) => g.text.length === 0 && g.svg && g.neighbour && g.svg.w === g.neighbour.w && g.svg.h === g.neighbour.h && Math.abs(g.svg.cy - g.neighbour.cy) <= 0.5 && g.svg.stroke === "1.1px" && g.svg.color === g.neighbour.color) && gearMobileBig.svg.w > gearMobile.svg.w && JSON.stringify(gearDesk.text) === '["2699"]' && gearDesk.svg === null],
   ["menu: a ⋯ still waiting for its rows (the store's lock held) is CANCELLED by a press on another row, a key, a scroll, or a second press on it — no menu ever appears late; the press's caret lands (M4, attack-p2-1 m7)", mPendPress.panels === 0 && !mPendPress.look.open && mPendPress.look.active.node === "mb2" && mPendKey === 0 && mPendScroll === 0 && mPendTwice === 0],
-  ["menu: …untouched, it shows ONE inert \"Loading…\" row after 150ms, and the rows fill that same panel when they come (M4, m7)", JSON.stringify(mLoading?.rows) === '[["Loading…","true","unavailable"]]' && mFilled.look.open && mRowsOf(mFilled.look) === '["Zoom In","Copy","Select","Pin to Focus","Add Note","—","Delete"]' && mFilled.same && mFilled.panels === 1],
+  ["menu: …untouched, it shows ONE inert \"Loading…\" row after 150ms, and the rows fill that same panel when they come (M4, m7)", JSON.stringify(mLoading?.rows) === '[["Loading…","true","unavailable"]]' && mFilled.look.open && mRowsOf(mFilled.look) === '["Zoom In","Copy","Select","Pin to Focus","Add Note","Make Project","—","Delete"]' && mFilled.same && mFilled.panels === 1],
   ["menu: …and a press elsewhere while it says \"Loading…\" closes it for good (M4)", mPendShown.panels === 1 && !mPendShown.look.open],
   ["menu: a LEFT press made while the right is held — no pointerdown on mobile, where the row's contextmenu is prevented — closes the open menu through its compat mousedown (M3)", mChord.opened && !mChord.after],
   ["menu: a row menu closes when its node is deleted under it — a sync, an undo, another window (M5)", mDeleted.opened && !mDeleted.after],
@@ -18978,8 +19011,10 @@ const iphone = await (async () => {
   }
   log.i25 = i25;
   const one = (calls, node, on) => Array.isArray(calls) && calls.length === 1 && calls[0].node === node && calls[0].on === on;
-  checks.push([`24 I25: the iPad's row menu (the iPhone has none since 2026-12-04) — a bullet: Zoom In, Copy, Select, Pin to Focus, Add Note, Delete; a pinned node: Unpin from Focus; a noted node: no Add Note; a divider: Select and Delete only (${JSON.stringify({ bullet: i25.bullet, pinned: i25.pinned, noted: i25.noted, line: i25.line })})`, same(i25.bullet, ["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "Delete"]) && same(i25.pinned, ["Zoom In", "Copy", "Select", "Unpin from Focus", "Add Note", "Delete"]) && same(i25.noted, ["Zoom In", "Copy", "Select", "Pin to Focus", "Delete"]) && same(i25.line, ["Select", "Delete"])]);
-  checks.push([`24 I25: Pin to Focus invokes set_highlighted {on: true} and Unpin from Focus {on: false} — what the label said, also when the pin flipped while the menu was up (${JSON.stringify({ pin: i25.pin, unpin: i25.unpin, flipPin: i25.flipPin, flipUnpin: i25.flipUnpin })})`, i25.pinTap && one(i25.pin, "rm1", true) && i25.unpinTap && one(i25.unpin, "rm2", false) && same(i25.flipPinMenu, ["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "Delete"]) && same(i25.flipPinOpen, i25.flipPinMenu) && i25.flipPinTap && one(i25.flipPin, "rm5", true) && same(i25.flipUnpinMenu, ["Zoom In", "Copy", "Select", "Unpin from Focus", "Add Note", "Delete"]) && same(i25.flipUnpinOpen, i25.flipUnpinMenu) && i25.flipUnpinTap && one(i25.flipUnpin, "rm2", false)]);
+  // The Project Tracker's step 2.1 (D7): rm1, rm2, rm3 and rm5 are plain ROOTS on an iPad page, so
+  // each menu also offers Make Project after the touch routes (deliberate); the divider still none.
+  checks.push([`24 I25: the iPad's row menu (the iPhone has none since 2026-12-04) — a bullet: Zoom In, Copy, Select, Pin to Focus, Add Note, Make Project (a root, Project Tracker D7), Delete; a pinned node: Unpin from Focus; a noted node: no Add Note; a divider: Select and Delete only (${JSON.stringify({ bullet: i25.bullet, pinned: i25.pinned, noted: i25.noted, line: i25.line })})`, same(i25.bullet, ["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "Make Project", "Delete"]) && same(i25.pinned, ["Zoom In", "Copy", "Select", "Unpin from Focus", "Add Note", "Make Project", "Delete"]) && same(i25.noted, ["Zoom In", "Copy", "Select", "Pin to Focus", "Make Project", "Delete"]) && same(i25.line, ["Select", "Delete"])]);
+  checks.push([`24 I25: Pin to Focus invokes set_highlighted {on: true} and Unpin from Focus {on: false} — what the label said, also when the pin flipped while the menu was up (${JSON.stringify({ pin: i25.pin, unpin: i25.unpin, flipPin: i25.flipPin, flipUnpin: i25.flipUnpin })})`, i25.pinTap && one(i25.pin, "rm1", true) && i25.unpinTap && one(i25.unpin, "rm2", false) && same(i25.flipPinMenu, ["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "Make Project", "Delete"]) && same(i25.flipPinOpen, i25.flipPinMenu) && i25.flipPinTap && one(i25.flipPin, "rm5", true) && same(i25.flipUnpinMenu, ["Zoom In", "Copy", "Select", "Unpin from Focus", "Add Note", "Make Project", "Delete"]) && same(i25.flipUnpinOpen, i25.flipUnpinMenu) && i25.flipUnpinTap && one(i25.flipUnpin, "rm2", false)]);
   checks.push([`24 I25: Add Note focuses the row's note editor (the ⌘⇧N path, run inside the tap's click) and closes the menu (${JSON.stringify(i25.note)})`, i25.noteTap && i25.note.row === "rm1" && i25.note.textarea && i25.note.focusId === "rm1" && i25.note.field === "note" && i25.note.at.some((x) => x.field === "note" && x.event === "click") && !i25.note.menu]);
   checks.push([`24 I25: the desktop's ⋯ still pops the native menu — popup_row_menu {node, x, y}, never row_menu_spec (${JSON.stringify(i25.desktop)})`, Array.isArray(i25.desktop) && i25.desktop.length === 1 && i25.desktop[0].cmd === "popup_row_menu" && same(i25.desktop[0].keys, ["node", "x", "y"]) && i25.desktop[0].node === "rm1"]);
 
@@ -19016,7 +19051,8 @@ const iphone = await (async () => {
   }
   log.i26 = i26;
   const durs = (d, v) => typeof d === "string" && d.split(", ").every((x) => x === v);
-  checks.push([`24 I26: Pin to Focus and Add Note — hover arrives instantly (0s while hovered) and fades out over 200 ms (0.2s at rest and after the hover left) (${JSON.stringify(i26)})`, same(i26.items, ["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "Delete"]) && ["pin", "note"].every((k) => durs(i26[k]?.rest, "0.2s") && durs(i26[k]?.hover, "0s") && durs(i26[k]?.left, "0.2s"))]);
+  // rm1 is a plain root on an iPad page: Make Project too (Project Tracker step 2.1, D7; deliberate).
+  checks.push([`24 I26: Pin to Focus and Add Note — hover arrives instantly (0s while hovered) and fades out over 200 ms (0.2s at rest and after the hover left) (${JSON.stringify(i26)})`, same(i26.items, ["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "Make Project", "Delete"]) && ["pin", "note"].every((k) => durs(i26[k]?.rest, "0.2s") && durs(i26[k]?.hover, "0s") && durs(i26[k]?.left, "0.2s"))]);
 
   // I25p (Ryan, 2026-12-04, on the folded Duo): the iPhone has NO row menu. A 700 ms finger hold on a
   // row's text — the menu's old route — starts the touch selection on that row (the menu's old

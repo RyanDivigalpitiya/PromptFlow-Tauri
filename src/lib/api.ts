@@ -140,8 +140,9 @@ export const api = {
     invoke<number>("seed_demo", { roots, children, grandchildren }),
 
   /** The ⋯ menu's entries for `node` (`menus::row_menu`) — what the in-app menu shows on
-   * mobile, from the same model as the Mac's NSMenu. */
-  rowMenuSpec: (node: string) => invoke<MenuEntry[]>("row_menu_spec", { node }),
+   * mobile, from the same model as the Mac's NSMenu. `tracker`: whether it may offer the Project
+   * Tracker entry (D7) — `caps.projectTracker`, which the store cannot answer itself. */
+  rowMenuSpec: (node: string, tracker: boolean) => invoke<MenuEntry[]>("row_menu_spec", { node, tracker }),
 
   /** The TopBar Templates menu's entries (`menus::templates_menu`), for the in-app menu. */
   templatesMenuSpec: () => invoke<MenuEntry[]>("templates_menu_spec"),

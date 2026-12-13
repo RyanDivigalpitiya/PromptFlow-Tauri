@@ -1216,15 +1216,19 @@ pub fn set_setting(state: State<StoreState>, key: String, value: String) -> Resu
 /// under the store lock, as `popup_row_menu` reads its own. ASYNC and off the main
 /// thread, like `sync_status`: a sync command runs on the main thread on iOS, and the lock
 /// can be held by a large pull — a main-thread wait there would freeze touch handling.
+/// `tracker` is the page's `caps.projectTracker` (the Project Tracker's D7, D20): true on the
+/// iPad, false on the iPhone, which gets no tracker entry — the page knows its idiom, the store
+/// does not.
 #[tauri::command]
-pub async fn row_menu_spec(app: AppHandle, node: Uuid) -> Result<Vec<crate::menus::MenuEntry>, String> {
+pub async fn row_menu_spec(app: AppHandle, node: Uuid, tracker: bool) -> Result<Vec<crate::menus::MenuEntry>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<StoreState>();
         let store = state.lock().unwrap();
-        // The in-app menu offers Select (touch multi-select, Phase 12.3) and the touch routes to
-        // ⌘⇧F / ⌘⇧N — Pin to Focus or Unpin from Focus, and Add Note (Phase 13, D13.13) — read from
-        // the node by `row_menu_for`, the one reader of that state; the Mac's NSMenu has none of them.
-        crate::menus::row_menu_for(&store, node).ok_or_else(|| String::from("node not found"))
+        // The in-app menu offers Select (touch multi-select, Phase 12.3), the touch routes to ⌘⇧F /
+        // ⌘⇧N — Pin to Focus or Unpin from Focus, and Add Note (Phase 13, D13.13) — and, when the
+        // page says so, the Project Tracker entry (D7), all read from the node by `row_menu_for`, the
+        // one reader of that state, which the Mac's NSMenu reads its tracker entry from too.
+        crate::menus::row_menu_for(&store, node, crate::menus::RowMenuHost::InApp { tracker }).ok_or_else(|| String::from("node not found"))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1243,7 +1247,8 @@ pub async fn templates_menu_spec(app: AppHandle) -> Result<Vec<crate::menus::Men
     .map_err(|e| e.to_string())?
 }
 
-/// Native row context menu for the ⋯ button — built per node kind (`menus::row_menu`),
+/// Native row context menu for the ⋯ button — built per node kind (`menus::row_menu`, read for
+/// the Mac by `menus::row_menu_for`: no Select, pin or note, and the Project Tracker entry, D7),
 /// popped up at the button. The chosen item is routed back to the OPENING window as a
 /// `row-menu-action` event (see the app-wide menu handler in `platform/desktop.rs`), so the
 /// frontend reuses its existing drill / copy / delete / template gestures. Item ids encode
@@ -1266,9 +1271,7 @@ pub fn popup_row_menu(
     // lifetime, which is no place to be holding the mutex every keystroke waits on.
     let entries = {
         let store = state.lock().unwrap();
-        let kind = store.get(node).ok_or("node not found")?.kind;
-        let has_children = !store.ordered_children(node).is_empty();
-        crate::menus::row_menu(kind, has_children, &store.templates(), false, None, None)
+        crate::menus::row_menu_for(&store, node, crate::menus::RowMenuHost::Mac).ok_or("node not found")?
     };
     let label = window.label().to_string();
     let plan = crate::platform::nsmenu_plan(&entries, &|action| format!("pf-row:{action}:{label}:{node}"));

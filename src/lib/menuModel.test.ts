@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { KIND_PICKER, kindPickerEntries, pointAnchor, TAIL_INSET, toActions } from "./menuModel";
+import { KIND_PICKER, kindPickerEntries, pointAnchor, TAIL_INSET, toActions, TRACKER_MENU_ROLES, trackerMenuRole } from "./menuModel";
 import type { MenuEntry } from "./types";
 
 /** The literal `menus_match_the_qa_fixture` (cargo) pins to `menus::row_menu` and
@@ -11,6 +11,7 @@ const FIXTURE = JSON.parse(
 ) as {
   rowMenu: { kind: string; hasChildren: boolean; templates: { id: string }[]; entries: MenuEntry[] }[];
   templatesMenu: { templates: { id: string }[]; entries: MenuEntry[] }[];
+  trackerItems: Record<string, { role: string | null; entry: MenuEntry }>;
 };
 const rowCase = (kind: string, hasChildren: boolean, templates: number) =>
   FIXTURE.rowMenu.find((c) => c.kind === kind && c.hasChildren === hasChildren && c.templates.length === templates)!
@@ -115,6 +116,92 @@ describe("the in-app menu's rows (toActions)", () => {
       { kind: "separator" },
     ];
     expect(read(entries)).toEqual(["a", "—", "b", "—", "c", "—", "d", "—", "e"]);
+  });
+});
+
+/** The Project Tracker entries (the Project Tracker plan's D7). The page's half: which flag each
+ * action asks `set_tracker_role` for, and the rows an in-app menu shows with one — the store's half
+ * (which node gets which entry, the Mac's and the iPad's menus agreeing, the iPhone getting none) is
+ * cargo's `menus::tests`. */
+describe("the ⋯ menu's Project Tracker entries", () => {
+  it("each action asks for the flag the fixture's trackerItems names — the roles cargo pins to TrackerEntry::role, so the two suites meet here", () => {
+    expect(Object.keys(FIXTURE.trackerItems).sort()).toEqual(Object.keys(TRACKER_MENU_ROLES).sort());
+    for (const [action, item] of Object.entries(FIXTURE.trackerItems)) {
+      expect(TRACKER_MENU_ROLES[action], action).toBe(item.role);
+      expect(item.entry, action).toEqual({ kind: "item", action, label: item.entry.kind === "item" ? item.entry.label : "", tone: "default" });
+    }
+    expect(Object.isFrozen(TRACKER_MENU_ROLES)).toBe(true);
+  });
+
+  it("says what it will do: Make Project and Make Stage set their flag, Remove Phase sets notPhase, and Remove Project, Remove Stage and Make Phase clear the flag", () => {
+    expect(Object.entries(TRACKER_MENU_ROLES)).toEqual([
+      ["make-project", "project"],
+      ["remove-project", null],
+      ["make-stage", "stage"],
+      ["remove-stage", null],
+      ["remove-phase", "notPhase"],
+      ["make-phase", null],
+    ]);
+    const labels = Object.fromEntries(Object.entries(FIXTURE.trackerItems).map(([a, i]) => [a, i.entry.kind === "item" ? i.entry.label : ""]));
+    expect(labels).toEqual({
+      "make-project": "Make Project",
+      "remove-project": "Remove Project",
+      "make-stage": "Make Stage",
+      "remove-stage": "Remove Stage",
+      "remove-phase": "Remove Phase",
+      "make-phase": "Make Phase",
+    });
+  });
+
+  it("trackerMenuRole answers only its own six actions — undefined for every other action, an Object.prototype name included", () => {
+    for (const [action, role] of Object.entries(TRACKER_MENU_ROLES)) expect(trackerMenuRole(action)).toBe(role);
+    for (const other of ["zoom", "copy", "select", "pin", "unpin", "note", "delete", "tpl-make-project", "make-projects", "", "toString", "constructor", "__proto__", "hasOwnProperty"]) {
+      expect(trackerMenuRole(other), other).toBeUndefined();
+    }
+  });
+
+  it("the in-app ⋯ asks row_menu_spec with the page's caps.projectTracker — the store cannot tell the iPad (entries) from the iPhone (none, D20) — and api.rowMenuSpec sends it as `tracker` (read from the source: no unit runs the in-app open against the stub)", () => {
+    const menus = readFileSync(join(__dirname, "../state/menus.ts"), "utf8");
+    const api = readFileSync(join(__dirname, "api.ts"), "utf8");
+    expect(menus.match(/api\.rowMenuSpec\(/g)).toHaveLength(1);
+    expect(menus).toContain("api.rowMenuSpec(nodeId, caps.projectTracker)");
+    expect(api).toContain('rowMenuSpec: (node: string, tracker: boolean) => invoke<MenuEntry[]>("row_menu_spec", { node, tracker })');
+  });
+
+  it("every tracker action is colon-free, so the Mac's item id pf-row:<action>:<window>:<node> parses back to it", () => {
+    for (const action of Object.keys(TRACKER_MENU_ROLES)) {
+      expect(action).not.toContain(":");
+      expect(`pf-row:${action}:w3:0b7e2a8c-1f0e-4f43-9a51-3f8e0c2d9b11`.split(":")[1]).toBe(action);
+    }
+  });
+
+  it("an iPad's root reads Zoom In, Copy, Select, Pin to Focus, Add Note, Make Project, then Delete set off; a phase that is a prompt with two templates reads Remove Phase before the templates' run — the entry inserted as qa's stub inserts it (before the first group or separator), the rule cargo pins against the model", () => {
+    const withEntry = (entries: MenuEntry[], action: string) => {
+      const at = entries.findIndex((e) => e.kind === "group" || e.kind === "separator");
+      return [...entries.slice(0, at), FIXTURE.trackerItems[action].entry, ...entries.slice(at)];
+    };
+    expect(read(withEntry(rowCase("bulletPoint", false, 0), "make-project"))).toEqual(["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "Make Project", "—", "Delete"]);
+    expect(read(withEntry(rowCase("promptDraft", true, 2), "remove-phase"))).toEqual([
+      "Zoom In",
+      "Copy Markdown",
+      "Copy Raw",
+      "Copy Subtree",
+      "Select",
+      "Pin to Focus",
+      "Add Note",
+      "Remove Phase",
+      "—",
+      "New Feature: Discuss & Plan",
+      "Other",
+      "—",
+      "Delete",
+    ]);
+    const ran: string[] = [];
+    const rows = toActions(withEntry(rowCase("checkbox", true, 1), "make-stage"), (a) => ran.push(a));
+    const row = rows.find((r) => r.label === "Make Stage")!;
+    expect([row.tone, row.separatorBefore]).toEqual(["default", false]);
+    row.onClick();
+    expect(ran).toEqual(["make-stage"]);
   });
 });
 

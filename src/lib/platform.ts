@@ -248,10 +248,12 @@ export const caps: Readonly<{
    * finger landing, a wheel) ends the watch. */
   caretFollowSettles: boolean;
   /** The Project Tracker's UI (Project Tracker plan, D9, D10, D20): the row ⋯ menu's Make / Remove
-   * Project, Stage and Phase (D7), the outliner's PROJECT / STAGE n / PHASE n chips, and the tracker
-   * pane and Presentation Mode. The desktop and the iPad, at any width; never the iPhone, which gets
-   * no new UI and only carries the data (D20). Where the pane itself shows is narrower: on the iPad
-   * only in a regular-width window (D9), decided at the pane. */
+   * Project, Stage and Phase (D7 — the Mac's NSMenu always has them; the in-app menu asks
+   * `row_menu_spec` for them with this answer, since the store cannot tell an iPad from an iPhone),
+   * the outliner's PROJECT / STAGE n / PHASE n chips, and the tracker pane and Presentation Mode. The
+   * desktop and the iPad, at any width; never the iPhone, which gets no new UI and only carries the
+   * data (D20). Where the pane itself shows is narrower: on the iPad only in a regular-width window
+   * (D9), decided at the pane. */
   projectTracker: boolean;
 }> = Object.freeze({
   nativeMenus: !mobile,

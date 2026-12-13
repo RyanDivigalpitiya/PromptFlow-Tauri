@@ -223,7 +223,8 @@ export function openRowMenu(nodeId: string, at: Element | { x: number; y: number
     isEl ? rectOf(at) : pointAnchor(at.x, at.y),
     "left",
     rowMenuScale(),
-    () => api.rowMenuSpec(nodeId),
+    // The tracker entry (D7) on the iPad, never on the iPhone (D20): the page says which it is.
+    () => api.rowMenuSpec(nodeId, caps.projectTracker),
     run,
     nodeId,
     via,

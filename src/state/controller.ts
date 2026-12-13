@@ -8,6 +8,7 @@ export function dbg(msg: string) {
   void invoke("log_msg", { msg }).catch(() => {});
 }
 import type { KeyDecision } from "../lib/keys";
+import { trackerMenuRole } from "../lib/menuModel";
 import { toMarkdown } from "../lib/runs";
 import { inheritableKind, type NodeKind, type Stage } from "../lib/types";
 import { runCollapseAnim, runRowsAnim } from "./collapseAnim";
@@ -442,6 +443,22 @@ export async function performRowMenuAction(action: string, nodeId: string) {
   // is a PREFIX branch rather than a switch case because the set is data, not code.
   if (action.startsWith(TEMPLATE_ACTION_PREFIX)) {
     await applyTemplate(nodeId, action.slice(TEMPLATE_ACTION_PREFIX.length));
+    return;
+  }
+  // The Project Tracker entries (D7) — the Mac's NSMenu's and the iPad's in-app menu's alike: set
+  // exactly the flag the item named at the menu's open (`TRACKER_MENU_ROLES`), never a toggle of the
+  // node's state at the click, as Pin / Unpin do. A node that no longer fits by then — moved, or its
+  // project or stage removed by another window or a sync while the menu was up — is refused by the
+  // store with nothing committed; that is harmless, so it is logged and never thrown. A divider has
+  // none, as the menu says.
+  const trackerRole = trackerMenuRole(action);
+  if (trackerRole !== undefined) {
+    if (rec.kind === "line") return;
+    try {
+      await api.setTrackerRole(nodeId, trackerRole);
+    } catch (e) {
+      dbg(`row menu ${action}: refused, the node changed since the menu opened (${String(e)})`);
+    }
     return;
   }
   switch (action) {

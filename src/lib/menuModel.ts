@@ -1,6 +1,6 @@
 import type { MenuAnchor, RowAction } from "../components/popover/RowActionsMenu";
 import { POPOVER_RADIUS, TAIL_REACH } from "../components/popover/PopoverTail";
-import type { MenuEntry } from "./types";
+import type { MenuEntry, TrackerRole } from "./types";
 
 /** The in-app menus' pure half (mobile plan 2.2) — no state, no DOM, so vitest loads it
  * in node (attack-p2-0 N2). `state/menus.ts` opens the menus; this turns the store's
@@ -53,6 +53,27 @@ export const TAIL_INSET = POPOVER_RADIUS + TAIL_REACH;
  * menu. */
 export function pointAnchor(x: number, y: number): MenuAnchor {
   return { left: x - TAIL_INSET, right: x - TAIL_INSET, top: y, bottom: y };
+}
+
+/** The ⋯ menu's Project Tracker entries (the Project Tracker plan's D7, `menus::TrackerEntry`):
+ * each item's action and the flag `performRowMenuAction` asks `set_tracker_role` for when it is
+ * chosen — null clears the flag. The menu chose the entry by the node's state at its OPEN, so the
+ * page performs exactly what the label said, never a toggle of whatever the node is by the click
+ * (the Pin / Unpin precedent). `menus_fixture.json`'s `trackerItems` carries the same roles, which
+ * cargo pins to `TrackerEntry::role` and `menuModel.test.ts` to this table. */
+export const TRACKER_MENU_ROLES: Readonly<Record<string, TrackerRole | null>> = Object.freeze({
+  "make-project": "project",
+  "remove-project": null,
+  "make-stage": "stage",
+  "remove-stage": null,
+  "remove-phase": "notPhase",
+  "make-phase": null,
+});
+
+/** The flag a row-menu action asks for (`TRACKER_MENU_ROLES`), or `undefined` when the action is
+ * not a Project Tracker entry. */
+export function trackerMenuRole(action: string): TrackerRole | null | undefined {
+  return Object.prototype.hasOwnProperty.call(TRACKER_MENU_ROLES, action) ? TRACKER_MENU_ROLES[action] : undefined;
 }
 
 /** The keyboard toolbar's Kind picker (Phase 12.1, design-p12 §4.3): Bullet, Checkbox, Prompt,
