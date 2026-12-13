@@ -563,6 +563,7 @@ export default function App() {
 
   const focusLayout = useWindowState((s) => s.focusPaneLayout);
   const trackerShown = useTrackerPaneShown();
+  const trackerHeight = useWindowState((s) => s.tracker.paneHeight);
   const phase = useSync((s) => s.phase);
   const nodes = useSyncExternalStore(subscribeStructure, () => mirror.nodeCount());
   // Mobile's first run (Phase 8.3): an EMPTY store that has not joined yet (or is waiting
@@ -590,7 +591,7 @@ export default function App() {
               ever remounts for them. */}
           <div
             className={"app-body" + (focusLayout === "sidebar" ? " sidebar" : "") + (trackerShown ? " with-tracker" : "")}
-            style={trackerShown ? ({ "--tracker-row": trackerRowSize(null) } as React.CSSProperties) : undefined}
+            style={trackerShown ? ({ "--tracker-row": trackerRowSize(trackerHeight) } as React.CSSProperties) : undefined}
           >
             <FocusPane />
             {trackerShown && <ProjectTracker />}

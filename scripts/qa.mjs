@@ -21644,8 +21644,10 @@ qaSection("29. tracker: pane (Project Tracker Phase 3) · 3.1: the layout");
 // approved mockup draws it (docs/project-tracker/mockup/Main.dc.html: 338 px at 1440 × 900) — when it
 // is mounted (D9: a counting project, a regular-width window; never the iPad's compact window nor the
 // iPhone), that mounting or unmounting it remounts neither the outline nor the focus pane, its em base
-// (D17), and that the outline's virtualizer keeps measuring when the pane's height changes. Later
-// steps of Phase 3 add their own checks here.
+// (D17), and that the outline's virtualizer keeps measuring when the pane's height changes. Step
+// 3.2's (V1–V4): D12's per-window view state — a stored height drawn and clamped, every part persisted
+// and seeded into a new window, deleted ids pruned, a corrupt copy sanitized. Later steps of Phase 3
+// add their own checks here.
 const trackerPane = await (async () => {
   const checks = [];
   const log = {};
@@ -21944,6 +21946,123 @@ const trackerPane = await (async () => {
     checks.push([`29 L8 (3.1): the desktop's divider is a 1 px row (${l1.split?.h}) drawn transparent at rest (${l1.splitBg})`, near(l1.split?.h, 1) && l1.splitBg === "rgba(0, 0, 0, 0)"]);
     await dp.screenshot({ path: `${OUT}/tracker-pane-layout.png` });
     await dp.close();
+
+    // ---- step 3.2: the view state (D12) -----------------------------------------------------------
+    qaSection("29. tracker: pane (Project Tracker Phase 3) · 3.2: the view state");
+    // V1–V4: the tracker's per-window view state (`windowState.ts` `tracker`, `lib/trackerView.ts`) —
+    // a stored pane height drawn and clamped against the window, every part persisted with the window's
+    // state and in the seed a NEW window inherits (two pages of one browser context are two windows),
+    // deleted ids pruned on a delta, a corrupt persisted copy sanitized part by part.
+    const WS = "/src/state/windowState.ts";
+    /** Apply `lib/trackerView.ts` edits through the window state's one writer, `updateTracker`; an
+     * argument "@<id>" is that project as the window's tracker derives it. Returns the view. */
+    const edit = (pg, steps) =>
+      pg.evaluate(
+        async ({ steps, WS }) => {
+          const ws = (await window.__PF_APP_IMPORT(WS)).useWindowState;
+          const tv = await window.__PF_APP_IMPORT("/src/lib/trackerView.ts");
+          const { currentTracker } = await window.__PF_APP_IMPORT("/src/state/tracker.ts");
+          const arg = (a) => (typeof a === "string" && a.startsWith("@") ? currentTracker().projects.find((p) => p.id === a.slice(1)) : a);
+          for (const [fn, ...args] of steps) ws.getState().updateTracker((v) => tv[fn](v, ...args.map(arg)));
+          return ws.getState().tracker;
+        },
+        { steps, WS },
+      );
+    const viewOf = (pg) => pg.evaluate(async (WS) => (await window.__PF_APP_IMPORT(WS)).useWindowState.getState().tracker, WS);
+    const storedOf = (pg, label = "main") =>
+      pg.evaluate((label) => {
+        const read = (k) => JSON.parse(localStorage.getItem(k) ?? "null");
+        return { own: read(`pf.win.${label}`)?.tracker ?? null, seed: read("pf.lastWindowState")?.tracker ?? null, ownFont: read(`pf.win.${label}`)?.fontSize ?? null };
+      }, label);
+
+    // V1: a stored height is drawn, clamped against the window without being changed, and persisted.
+    const vp = await deskPage(PANE_NODES);
+    const v1 = { start: await viewOf(vp) };
+    await edit(vp, [["setPaneHeight", 450]]);
+    await settle(vp);
+    v1.drawn = (await layoutOf(vp)).pane.h;
+    v1.cover = (await coverOf(vp)).covered;
+    await vp.waitForTimeout(350);
+    v1.stored = await storedOf(vp);
+    await vp.setViewportSize({ width: 1440, height: 500 });
+    await settle(vp);
+    v1.short = { pane: (await layoutOf(vp)).pane.h, body: (await layoutOf(vp)).body.h, view: (await viewOf(vp)).paneHeight };
+    await vp.setViewportSize({ width: 1440, height: 900 });
+    await settle(vp);
+    v1.back = (await layoutOf(vp)).pane.h;
+    await edit(vp, [["setPaneHeight", null]]);
+    await settle(vp);
+    v1.reset = (await layoutOf(vp)).pane.h;
+    await vp.waitForTimeout(350);
+    v1.resetStored = (await storedOf(vp)).own?.paneHeight;
+    log.v1 = v1;
+    const DEFAULT_VIEW = { expanded: {}, folded: [], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, markers: {} } };
+    checks.push([`29 V1 (3.2, D12): a window starts at the default view (${JSON.stringify(v1.start)}); a pane height set through the window state is drawn (${v1.drawn} px, the outline's rows covering: ${v1.cover}) and persisted to the window's own key and the seed (${v1.stored.own?.paneHeight} / ${v1.stored.seed?.paneHeight}); a window too short for it draws the body less the outline's floor (${v1.short.pane} of ${v1.short.body}) while the stored height stays ${v1.short.view}, and back at 900 it is ${v1.back} again; cleared, the default share is back (${v1.reset}, stored ${v1.resetStored})`, same(v1.start, DEFAULT_VIEW) && near(v1.drawn, 450) && v1.cover && v1.stored.own?.paneHeight === 450 && v1.stored.seed?.paneHeight === 450 && near(v1.short.pane, v1.short.body - 216) && v1.short.view === 450 && near(v1.back, 450) && near(v1.reset, 338) && v1.resetStored === null]);
+    await vp.close();
+
+    // V2: every part persisted, and seeded into a NEW window; a window's own later edits stay its own.
+    const ctx = await b.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: "dark" });
+    const win = async (label) => {
+      const p = await ctx.newPage();
+      p.on("pageerror", (e) => errors.push(String(e)));
+      p.on("console", (m) => {
+        if (m.type() === "error") errors.push(m.text());
+      });
+      await p.addInitScript(tauriStub, { ...snap(PANE_NODES), label });
+      // Only the first window's own key is staged; a second window must find none and take the seed.
+      await p.addInitScript(APP_IMPORT + `if (localStorage.getItem("pf.win.main") === null && ${JSON.stringify(label)} === "main") { ${PERSIST()} }`);
+      await p.goto(URL_, { waitUntil: "domcontentloaded" });
+      await p.waitForSelector(".node-row", { timeout: 15000 });
+      await p.waitForTimeout(300);
+      return p;
+    };
+    const wa = await win("main");
+    pages.push(wa);
+    const v2 = {};
+    v2.set = await edit(wa, [["toggleChevron", "@pa", "pap3"], ["setFolded", "pb", true], ["setPaneHeight", 300], ["setPresentHidden", "pb", true], ["setShowMarker", false], ["setAutoCollapse", true], ["setMarker", "pa", "pap3"]]);
+    await wa.waitForTimeout(350);
+    v2.stored = await storedOf(wa);
+    const wb = await win("w1");
+    pages.push(wb);
+    await settle(wb);
+    v2.seeded = await viewOf(wb);
+    v2.seededOwnKey = await wb.evaluate(() => localStorage.getItem("pf.win.w1") !== null);
+    v2.seededPane = (await layoutOf(wb)).pane?.h ?? null;
+    await edit(wb, [["setFolded", "pa", true]]);
+    await wb.waitForTimeout(350);
+    v2.after = { a: (await storedOf(wa, "main")).own?.folded ?? null, b: (await storedOf(wb, "w1")).own?.folded ?? null, aState: (await viewOf(wa)).folded };
+    log.v2 = v2;
+    const WANT_V2 = { expanded: { pa: ["pap2", "pap3"] }, folded: ["pb"], paneHeight: 300, present: { hidden: ["pb"], showMarker: false, autoCollapse: true, markers: { pa: "pap3" } } };
+    checks.push([`29 V2 (3.2, D12): every part of the view — chevrons expanded by node id (the first touch of Apollo kept its default, the first incomplete phase, beside the one opened), folded projects, the pane's height, Presentation Mode's hidden projects, its two switches and a dragged marker — is persisted to the window's key and the seed (${JSON.stringify(v2.stored.own)}), and a NEW window inherits it all (${JSON.stringify(v2.seeded)}; its pane drawn at ${v2.seededPane} px); the new window's own fold then stays its own (main ${JSON.stringify(v2.after.a)}, w1 ${JSON.stringify(v2.after.b)})`, same(v2.set, WANT_V2) && same(v2.stored.own, WANT_V2) && same(v2.stored.seed, WANT_V2) && same(v2.seeded, WANT_V2) && near(v2.seededPane, 300) && same(v2.after.a, ["pb"]) && same(v2.after.aState, ["pb"]) && same(v2.after.b, ["pb", "pa"])]);
+    await wb.close();
+
+    // V3: deleted nodes are pruned from the view (a delta from another window), and the pruned view is
+    // what is persisted; a node that only moved keeps its place in it.
+    const v3 = {};
+    await wa.evaluate((pap3) => window.__PF_QA_DELTA([{ type: "upsert", node: { ...pap3, parent: "pas", position: 4096 } }]), PANE_NODES.find((n) => n.id === "pap3"));
+    await settle(wa);
+    v3.moved = await viewOf(wa);
+    await wa.evaluate(() => window.__PF_QA_DELTA([{ type: "delete", id: "pb" }]));
+    await settle(wa);
+    v3.noPb = await viewOf(wa);
+    await wa.evaluate(() => window.__PF_QA_DELTA([{ type: "delete", id: "pap3" }]));
+    await settle(wa);
+    v3.noPap3 = await viewOf(wa);
+    await wa.waitForTimeout(350);
+    v3.stored = (await storedOf(wa)).own;
+    log.v3 = v3;
+    checks.push([`29 V3 (3.2, D12): a node that only moved keeps its place in the view (${JSON.stringify(v3.moved.expanded)}); a deleted project leaves its fold and its hidden tick (${JSON.stringify({ folded: v3.noPb.folded, hidden: v3.noPb.present.hidden })}); a deleted phase leaves the expanded list and its marker (${JSON.stringify({ expanded: v3.noPap3.expanded, markers: v3.noPap3.present.markers })}); the rest stays, and the pruned view is what is persisted (${JSON.stringify(v3.stored)})`, same(v3.moved, WANT_V2) && same(v3.noPb, { ...WANT_V2, folded: [], present: { ...WANT_V2.present, hidden: [] } }) && same(v3.noPap3, { ...WANT_V2, expanded: { pa: ["pap2"] }, folded: [], present: { ...WANT_V2.present, hidden: [], markers: {} } }) && same(v3.stored, v3.noPap3)]);
+    await wa.close();
+    await ctx.close();
+
+    // V4: a corrupt persisted view is sanitized part by part on load — the window opens, its other
+    // fields kept, the pane at its default height.
+    const CORRUPT = { expanded: { pa: ["pap3", 7, null], pb: "x" }, folded: ["pb", 1, null, "pb"], paneHeight: "tall", present: { hidden: "pa", showMarker: "nope", autoCollapse: 1, markers: { pa: "pap2", pb: 5 } } };
+    const cp = await deskPage(PANE_NODES, { persist: { fontSize: 16, tracker: CORRUPT } });
+    const v4 = { view: await viewOf(cp), font: await cp.evaluate(async (WS) => (await window.__PF_APP_IMPORT(WS)).useWindowState.getState().fontSize, WS), pane: (await layoutOf(cp)).pane?.h ?? null };
+    log.v4 = v4;
+    checks.push([`29 V4 (3.2, D12): a corrupt persisted view (${JSON.stringify(CORRUPT)}) is sanitized on load to ${JSON.stringify(v4.view)} — wrong types back to their defaults, ids that are not strings dropped, each id once — the window's other fields kept (text ${v4.font}), the pane at its default ${v4.pane} px`, same(v4.view, { expanded: { pa: ["pap3"] }, folded: ["pb"], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, markers: { pa: "pap2" } } }) && v4.font === 16 && near(v4.pane, 338)]);
+    await cp.close();
 
     ranToEnd = true;
   } catch (err) {

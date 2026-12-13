@@ -2,8 +2,10 @@ import { create } from "zustand";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { OutlineLayout } from "../lib/layout";
 import { caps, dockFor, idiom, onWidthClassChange, phonePaneOverlay, widthClass } from "../lib/platform";
+import { DEFAULT_TRACKER_VIEW, pruneTrackerView, sanitizeTrackerView, type TrackerView } from "../lib/trackerView";
 
-/** Per-WINDOW view state — collapse, drill navigation, focus, font size, hide-completed.
+/** Per-WINDOW view state — collapse, drill navigation, focus, font size, hide-completed, the Project
+ * Tracker's view (D12).
  * The outline DATA is shared through the Rust store; everything here deliberately
  * diverges per window (the SwiftUI app's CollapseState / NavigationModel / OutlineFocus /
  * @SceneStorage split). Persisted per window label, with a device-level "last window
@@ -97,6 +99,11 @@ interface WindowState {
    * again. Never persisted; null on the Mac and the iPad (nothing else sets it). */
   revealId: string | null;
   revealEpoch: number;
+  /** The Project Tracker's view state (the Project Tracker plan's D12, `lib/trackerView.ts`): which
+   * chevrons are expanded, which projects are folded, the pane's height, and Presentation Mode's
+   * hidden projects, its two switches and its dragged markers. Per window like collapse: persisted with
+   * the rest, seeded into a new window, pruned of deleted ids, never synced, never in the store. */
+  tracker: TrackerView;
 
   toggleCollapse(id: string): void;
   setCollapsed(id: string, value: boolean): void;
@@ -130,6 +137,10 @@ interface WindowState {
   toggleFocusPaneLayout(): void;
   setFocusSidebarWidth(w: number): void;
   setFocusTopHeight(h: FocusTopHeight): void;
+  /** The tracker view's one writer: apply one of `lib/trackerView.ts`'s edits (`toggleChevron`,
+   * `setFolded`, `setPaneHeight`, `setPresentHidden`, `setShowMarker`, `setAutoCollapse`, `setMarker`,
+   * …). An edit that changes nothing returns the same view, and then nothing is set or persisted. */
+  updateTracker(edit: (view: TrackerView) => TrackerView): void;
   /** Drop references to deleted nodes (fired from the mirror's delete hook). */
   purgeDeleted(ids: Set<string>): void;
 }
@@ -147,6 +158,8 @@ interface PersistedShape {
   focusPaneLayout?: FocusPaneLayout;
   focusSidebarWidth?: number;
   focusTopHeight?: FocusTopHeight;
+  /** The tracker's view (D12); absent in a blob from before Phase 3, which reads as the default. */
+  tracker?: TrackerView;
 }
 
 const DEFAULT_PERSISTED: PersistedShape = {
@@ -183,6 +196,8 @@ function sanitizePersisted(raw: unknown): PersistedShape {
     focusSidebarWidth: num(o.focusSidebarWidth),
     focusTopHeight:
       o.focusTopHeight === "auto" ? "auto" : num(o.focusTopHeight),
+    // Defended part by part (`sanitizeTrackerView`): a bad tracker blob costs only its own bad parts.
+    tracker: sanitizeTrackerView(o.tracker),
   };
 }
 
@@ -241,6 +256,7 @@ export const useWindowState = create<WindowState>((set, get) => ({
   focusTopHeight: clampTopHeight(initial.focusTopHeight ?? "auto"),
   revealId: null,
   revealEpoch: 0,
+  tracker: initial.tracker ?? DEFAULT_TRACKER_VIEW,
 
   toggleCollapse(id) {
     const next = new Set(get().collapsed);
@@ -373,6 +389,11 @@ export const useWindowState = create<WindowState>((set, get) => ({
   setFocusTopHeight(h) {
     set({ focusTopHeight: clampTopHeight(h) });
   },
+  updateTracker(edit) {
+    const cur = get().tracker;
+    const next = edit(cur);
+    if (next !== cur) set({ tracker: next });
+  },
 
   purgeDeleted(ids) {
     const s = get();
@@ -409,6 +430,10 @@ export const useWindowState = create<WindowState>((set, get) => ({
       for (const id of ids) next.delete(id);
       patch.keepVisible = next;
     }
+    // The tracker's view too (D12): a deleted project's chevrons, fold, hidden tick and marker, and a
+    // deleted phase wherever it is named. Ids that only moved stay, as collapse's do.
+    const tracker = pruneTrackerView(s.tracker, ids);
+    if (tracker !== s.tracker) patch.tracker = tracker;
     if (Object.keys(patch).length > 0) set(patch);
   },
 }));
@@ -430,6 +455,7 @@ useWindowState.subscribe((s) => {
       focusPaneLayout: caps.dockByWidth ? undefined : s.focusPaneLayout,
       focusSidebarWidth: s.focusSidebarWidth,
       focusTopHeight: s.focusTopHeight,
+      tracker: s.tracker,
     };
     try {
       const json = JSON.stringify(payload);
