@@ -1,0 +1,302 @@
+/* PromptFlow — Project Tracker + Presentation Mode. One stylesheet for every artboard.
+   Values under "app" are the shipping app's own (PromptFlow-Tauri src/styles.css,
+   lib/layout.ts); the tracker's are measured off the source mockups at a 1440px window. */
+
+sc-for, sc-if { display: contents; }
+
+.pf {
+  --bg: #1a1a1b;
+  --text: rgba(255, 255, 255, 0.92);
+  --dim: rgba(255, 255, 255, 0.55);
+  --faint: rgba(255, 255, 255, 0.35);
+  --hair: rgba(255, 255, 255, 0.08);
+  --accent: #3b82f6;
+  --complete: #06ff9a;
+  --guide: rgba(91, 91, 96, 0.5);
+  /* Tracker. ONE blue, #0055FF, for its labels and its number discs.
+     Its green is the app's own completion green, --complete, the same one a ticked
+     checkbox wears; the fills behind it are that green mixed into the background. */
+  --pt-key: #0055ff;
+  --pt-disc: #0055ff;
+  --chev: #2b2b2c;
+  --chev-hover: #343436;
+  --chev-done: color-mix(in srgb, var(--complete) 10%, var(--bg));
+  --chev-done-hover: color-mix(in srgb, var(--complete) 15%, var(--bg));
+  --done: var(--complete);
+  --done-ink: var(--complete);
+  --done-tag: color-mix(in srgb, var(--complete) 16%, var(--bg));
+  --marker: #f09837;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.35;
+  -webkit-font-smoothing: antialiased;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.pf *, .pf *::before, .pf *::after { box-sizing: border-box; }
+.pf :where(button) {
+  appearance: none; -webkit-appearance: none;
+  border: 0; margin: 0; padding: 0;
+  background: transparent; font: inherit; color: inherit; cursor: pointer;
+}
+.pf :where(a) { color: inherit; text-decoration: none; }
+
+/* Icons: stroke glyphs on the toolbar's 14-unit grid. */
+.ic { display: block; fill: none; stroke: currentColor; stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; }
+.ic-fill { fill: currentColor; fill-opacity: 0.4; stroke: none; }
+.ic-solid { fill: currentColor; stroke: none; }
+
+/* ── Top bar (app) ─────────────────────────────────────────────────────────── */
+.pf-topbar { height: 44px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 14px; }
+.pf-lights { display: flex; gap: 8px; width: 62px; flex: none; }
+.pf-lights i { width: 12px; height: 12px; border-radius: 50%; background: rgba(255, 255, 255, 0.14); }
+.pf-tb-group { display: flex; align-items: center; gap: 4px; flex: none; }
+.pf-tb-title { flex: 1; min-width: 0; text-align: center; font-size: 0.8125em; font-weight: 600; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pf-btn { width: 26px; height: 24px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--dim); transition: color 200ms ease; }
+.pf-btn:hover { color: var(--text); transition-duration: 0s; }
+.pf-btn.on { color: var(--accent); }
+.pf-btn.off { opacity: 0.3; }
+.pf-btn svg { width: 14px; height: 14px; }
+.pf-btn.on .ic-play { fill: currentColor; }
+
+.pf-body { flex: 1; min-height: 0; display: flex; }
+.pf-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+
+/* ── Focus pane, sidebar dock (app; unchanged by this feature) ─────────────── */
+.fp { width: 340px; flex: none; overflow: hidden; padding: 18px; background: rgba(255, 255, 255, 0.025); border-right: 1px solid var(--hair); --fa: #5b8def; }
+.fp-row { display: flex; align-items: flex-start; padding: 12px 0; --lh: 1.2; }
+.fp-row:first-child { margin-top: -12px; }
+.fp-lead { flex: none; display: flex; align-items: center; height: calc(var(--lh) * 1em); }
+.fp-handle { color: var(--faint); margin-right: 9px; display: flex; }
+.fp-handle svg { display: block; fill: currentColor; }
+.fp-index { flex: none; width: 1.84em; height: 1.84em; border-radius: 50%; background: color-mix(in srgb, var(--fa) 22%, transparent); color: var(--fa); display: inline-flex; align-items: center; justify-content: center; font-size: 0.66em; font-weight: 600; margin-right: 11px; }
+.fp-body { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+.fp-title { max-width: 100%; font-weight: 600; line-height: var(--lh); color: var(--fa); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fp-note { max-width: 100%; color: var(--dim); font-size: 0.82em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fp-task { max-width: 100%; color: var(--text); font-size: 0.86em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fp-stages { align-self: stretch; max-width: 30em; margin-top: 0.6em; font-size: 0.7em; }
+.fp-track { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-radius: 0.6em; background: rgba(255, 255, 255, 0.055); overflow: hidden; }
+.fp-thumb { position: absolute; top: 0; left: 0; width: 25%; height: 100%; background: rgba(255, 255, 255, 0.1); }
+.fp-s1 { transform: translateX(100%); }
+.fp-s2 { transform: translateX(200%); }
+.fp-s3 { transform: translateX(300%); }
+.fp-stage { position: relative; min-width: 0; font-weight: 600; color: rgba(255, 255, 255, 0.45); padding: 0.5em; text-align: center; transition: color 200ms ease; }
+.fp-stage:hover { color: rgba(255, 255, 255, 0.72); transition-duration: 0s; }
+.fp-stage.cur { color: var(--text); }
+
+/* ── Project Tracker pane (new) ────────────────────────────────────────────── */
+.pt-pane { flex: none; overflow-x: hidden; overflow-y: auto; padding: 18px; scrollbar-width: none; }
+.pt-pane::-webkit-scrollbar { display: none; }
+.pt-list { display: flex; flex-direction: column; gap: 26px; }
+.pt-phead { display: flex; align-items: center; gap: 8px; height: 30px; }
+.pt-pname { font-size: 26px; font-weight: 700; line-height: 30px; color: rgba(255, 255, 255, 0.86); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: text; transition: color 200ms ease; }
+.pt-pcaret { width: 24px; height: 24px; flex: none; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: var(--faint); transition: color 200ms ease; }
+.pt-pcaret:hover { color: var(--text); transition-duration: 0s; }
+.pt-pcaret svg { width: 16px; height: 16px; stroke-width: 1.8; transition: transform 200ms ease; }
+.pt-shut .pt-pcaret svg { transform: rotate(-90deg); }
+.pt-shut .pt-pname { color: rgba(255, 255, 255, 0.45); }
+
+/* A project's lane closes like the app's other drawers: grid rows 1fr <-> 0fr.
+   The fold bleeds 18px to the right, through the pane's padding, so a lane wider than
+   the pane is cut at the pane's own edge and reads as "there is more". */
+.pt-fold { display: grid; grid-template-rows: 1fr; margin-right: -18px; transition: grid-template-rows 280ms cubic-bezier(0.4, 0, 0.2, 1); }
+.pt-shut .pt-fold { grid-template-rows: 0fr; }
+.pt-foldclip { min-height: 0; overflow: hidden; }
+.pt-lane { display: flex; align-items: flex-start; padding-top: 6px; padding-right: 18px; overflow-x: auto; scrollbar-width: none; }
+.pt-lane::-webkit-scrollbar { display: none; }
+
+.pt-stage { flex: none; display: flex; flex-direction: column; }
+/* The rule after a stage's name stops short of the last chevron's point. */
+.pt-shead { display: flex; align-items: center; gap: 6px; height: 20px; margin-bottom: 8px; padding-right: 14px; font-size: 15px; font-weight: 700; line-height: 20px; letter-spacing: 0.01em; white-space: nowrap; }
+.pt-skey { color: var(--pt-key); }
+.pt-sname { color: rgba(255, 255, 255, 0.86); text-transform: uppercase; cursor: text; }
+.pt-srule { flex: 1; min-width: 12px; height: 1px; margin-left: 8px; background: rgba(255, 255, 255, 0.16); }
+.pt-chevs { display: flex; align-items: flex-start; gap: 5px; }
+/* The static bar between two stages. Not a handle. */
+.pt-sdiv { flex: none; width: 30px; height: 62px; margin-top: 28px; display: flex; align-items: center; justify-content: center; }
+.pt-sbar { width: 3px; height: 26px; border-radius: 2px; background: rgba(255, 255, 255, 0.3); }
+
+.pt-cell { flex: none; display: flex; flex-direction: column; align-items: stretch; }
+/* A chevron: 62 tall, a 12px notch on the left and a 12px point on the right.
+   The side padding is unequal on purpose: the notch and the point each take 12px of
+   the box, and the number is centred in what is left of it, as drawn. */
+.pt-chev { height: 62px; min-width: 64px; display: flex; align-items: center; padding: 0 18px 0 26px; background: var(--chev); clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 50%, calc(100% - 12px) 100%, 0 100%, 12px 50%); transition: background-color 200ms ease; }
+.pt-chev:hover { background: var(--chev-hover); transition-duration: 0s; }
+.pt-done .pt-chev { background: var(--chev-done); }
+.pt-done .pt-chev:hover { background: var(--chev-done-hover); }
+/* Expanded <-> collapsed: the two text parts open from zero width (grid columns
+   0fr <-> 1fr), so the chevron is exactly as wide as its content at both ends. */
+.pt-grow { display: grid; grid-template-columns: 0fr; transition: grid-template-columns 260ms cubic-bezier(0.4, 0, 0.2, 1); }
+.pt-open .pt-grow { grid-template-columns: 1fr; }
+.pt-growin { min-width: 0; overflow: hidden; white-space: nowrap; opacity: 0; transition: opacity 180ms ease; }
+.pt-open .pt-growin { opacity: 1; transition-delay: 60ms; }
+.pt-word { display: block; padding: 0 8px 0 11px; font-size: 16px; font-weight: 600; color: var(--pt-key); }
+.pt-title { display: block; padding: 0 7px 0 9px; font-size: 16px; font-weight: 600; color: rgba(255, 255, 255, 0.88); }
+.pt-disc { flex: none; width: 20px; height: 20px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--pt-disc); color: #fff; font-size: 11px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.pt-disc.pt-d2 { font-size: 10px; letter-spacing: -0.03em; }
+/* The SPARC Design System's Checkmark (assets/Icons/Checkmark.svg @ 09aa082): fill-only,
+   its own 13 x 10 viewBox kept, so it is sized as a rectangle; painted currentColor.
+   On the completed disc that is the background's near-black: white does not read on the
+   completion green. */
+.ck { display: block; fill: currentColor; }
+.pt-disc-done { background: var(--done); color: var(--bg); }
+.pt-disc-done svg { width: 11px; height: 8.46px; }
+
+/* Under a chevron: a completed phase's struck-through tag, and the current marker.
+   The marker centres under the chevron's body, without its 12px point. */
+.pt-under { display: grid; grid-template-columns: minmax(0, 1fr); padding-right: 12px; }
+.pt-under > * { grid-area: 1 / 1; }
+.pt-donetag { justify-self: start; align-self: start; margin-top: 8px; padding: 4px; border-radius: 3px; background: var(--done-tag); color: var(--done-ink); font-size: 8.5px; font-weight: 700; letter-spacing: 0.04em; line-height: 1; text-transform: uppercase; text-decoration: line-through; text-box: trim-both cap alphabetic; }
+.pt-marker { justify-self: center; align-self: start; width: 44px; height: 30px; display: flex; align-items: flex-start; justify-content: center; padding-top: 9px; visibility: hidden; cursor: grab; touch-action: none; }
+.pt-marker i { width: 18px; height: 14px; background: var(--marker); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.pf-markers .pt-mark .pt-marker { visibility: visible; }
+.pf-grabbing, .pf-grabbing .pt-marker, .pf-grabbing .pt-chev { cursor: grabbing; }
+
+/* A label being edited: the label looks exactly as it did; only a cursor appears. */
+.pt-caretbar { display: inline-block; width: 1.5px; height: 1.05em; margin-left: 1px; vertical-align: -0.16em; background: #fff; animation: pt-blink 1.1s steps(1) infinite; }
+@keyframes pt-blink { 50% { opacity: 0; } }
+
+/* ── The divider between the tracker and the outliner (new) ───────────────── */
+/* On the desktop the WHOLE divider is hidden at rest, the line as well as its handle
+   (decided 2026-11-30), and both fade in when the pointer comes near. On iPad both are
+   always there. Its 1px stays in the layout either way, so nothing moves when it shows. */
+.pf-split { position: relative; flex: none; height: 1px; background: transparent; transition: background-color 180ms ease; }
+.pf-split:hover, .pf-pin .pf-split, .pf-resizing .pf-split, .pf-touch .pf-split { background: var(--hair); }
+.pf-splithit { position: absolute; left: 0; right: 0; top: -7px; height: 15px; z-index: 5; display: flex; align-items: center; justify-content: center; cursor: row-resize; touch-action: none; }
+.pf-splitgrip { width: 36px; height: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.36); opacity: 0; transition: opacity 180ms ease; }
+.pf-splithit:hover .pf-splitgrip, .pf-pin .pf-splitgrip, .pf-resizing .pf-splitgrip { opacity: 1; }
+.pf-resizing .pf-splitgrip { background: var(--accent); }
+
+/* ── Outliner (app) + the new node chips ──────────────────────────────────── */
+.ol { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 12px 18px; scrollbar-width: none; }
+.ol::-webkit-scrollbar { display: none; }
+.ol-row { position: relative; display: flex; align-items: flex-start; padding: 3px 0; background-repeat: no-repeat; background-size: 1px 100%; }
+.ol-d1 { padding-left: 22px; background-image: linear-gradient(var(--guide), var(--guide)); background-position: 9px 0; }
+.ol-d2 { padding-left: 44px; background-image: linear-gradient(var(--guide), var(--guide)), linear-gradient(var(--guide), var(--guide)); background-position: 9px 0, 31px 0; }
+.ol-d3 { padding-left: 66px; background-image: linear-gradient(var(--guide), var(--guide)), linear-gradient(var(--guide), var(--guide)), linear-gradient(var(--guide), var(--guide)); background-position: 9px 0, 31px 0, 53px 0; }
+.ol-g { flex: none; width: 18px; height: 19px; display: inline-flex; align-items: center; justify-content: center; }
+.ol-g svg { display: block; }
+.ol-dot { width: 5px; height: 5px; border-radius: 50%; background: rgba(255, 255, 255, 0.85); }
+.ol-dash { width: 9px; height: 1.5px; border-radius: 1px; background: rgba(255, 255, 255, 0.4); }
+.ol-box { fill: none; stroke: rgba(255, 255, 255, 0.45); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.ol-box.ok { stroke: var(--complete); }
+.ol-box .tick { stroke-width: 1.6; }
+.ol-ring { fill: none; stroke: rgba(255, 255, 255, 0.25); stroke-width: 1.2; }
+.ol-wedge { fill: rgba(255, 255, 255, 0.35); }
+.ol-core { fill: rgba(255, 255, 255, 0.85); }
+.ol-first { flex: 1; min-width: 0; min-height: 19px; margin-left: 6px; display: flex; align-items: center; }
+.ol-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ol-b { font-weight: 700; }
+.ol-faded { opacity: 0.5; }
+.ol-caret { flex: none; width: 14px; height: 19px; margin-left: 6px; display: inline-flex; align-items: center; justify-content: center; color: var(--faint); }
+.ol-caret svg { width: 12px; height: 12px; stroke-width: 1.5; }
+.ol-caret.shut svg { transform: rotate(-90deg); }
+.ol-rule { flex: 1; height: 1px; background: rgba(255, 255, 255, 0.18); }
+/* PROJECT / STAGE n / PHASE n. Trimmed to the cap band, so 4px on all four sides is
+   the whole visible gap round the word. */
+.ol-chip { flex: none; margin-right: 6px; padding: 4px; border-radius: 3px; font-size: 9px; font-weight: 700; letter-spacing: 0.05em; line-height: 1; text-transform: uppercase; white-space: nowrap; text-box: trim-both cap alphabetic; }
+/* The tracker's blue as a wash; the word is a lighter tint of it, so 9px text still reads. */
+.ol-chip-key { color: #7da5ff; background: rgba(0, 85, 255, 0.22); }
+.ol-chip-phase { color: rgba(255, 255, 255, 0.8); background: rgba(255, 255, 255, 0.14); }
+
+/* ── Presentation Mode (new) ───────────────────────────────────────────────── */
+.pm { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pm-top { flex: none; display: flex; justify-content: center; padding: 24px; }
+.pm-pickwrap { position: relative; }
+.pm-pick { display: inline-flex; align-items: center; gap: 8px; padding: 8px; border-radius: 6px; color: var(--dim); font-size: 13px; font-weight: 700; letter-spacing: 0.06em; line-height: 1; text-transform: uppercase; transition: color 200ms ease, background-color 200ms ease; }
+.pm-pick:hover, .pm-pick.open { color: var(--text); background: rgba(255, 255, 255, 0.05); transition-duration: 0s; }
+.pm-pick svg { width: 12px; height: 12px; stroke-width: 1.8; }
+/* A press anywhere outside the open menu closes it. */
+.pm-scrim { position: fixed; inset: 0; z-index: 15; cursor: default; }
+.pm-menu { position: absolute; top: calc(100% + 10px); left: 50%; z-index: 20; min-width: 236px; margin-left: -118px; padding: 4px; border-radius: 8px; background: rgb(30, 30, 36); border: 1px solid rgba(255, 255, 255, 0.1); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); animation: pm-in 140ms ease-out both; }
+@keyframes pm-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+.pm-tail { position: absolute; top: -6px; left: 50%; width: 10px; height: 10px; margin-left: -5px; transform: rotate(45deg); background: rgb(30, 30, 36); border-left: 1px solid rgba(255, 255, 255, 0.1); border-top: 1px solid rgba(255, 255, 255, 0.1); }
+.pm-item { position: relative; display: flex; width: 100%; align-items: center; gap: 8px; padding: 8px; border-radius: 4px; text-align: left; color: rgb(235, 235, 235); font-size: 12px; font-weight: 700; line-height: 16px; transition: background-color 200ms ease; }
+.pm-item:hover { background: rgba(255, 255, 255, 0.05); transition-duration: 0s; }
+.pm-check { flex: none; width: 14px; height: 14px; border-radius: 4px; border: 1.5px solid rgba(255, 255, 255, 0.45); display: inline-flex; align-items: center; justify-content: center; }
+.pm-check svg { width: 9px; height: 6.92px; color: #fff; opacity: 0; }
+.pm-checked .pm-check { background: var(--pt-key); border-color: var(--pt-key); }
+.pm-checked .pm-check svg { opacity: 1; }
+.pm-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: auto; padding: 24px; }
+.pm-box { max-width: 100%; }
+.pm-bottom { flex: none; display: flex; align-items: center; justify-content: center; padding: 24px; }
+/* The options dock. At rest: three bare dots, no border, no fill. A click or tap opens
+   them into the row of switches; the pointer leaving the row closes it into the dots
+   again. One clock both ways: 500ms, cubic-bezier(0.16, 1, 0.3, 1). The row opens from
+   zero width (grid columns 0fr <-> 1fr) and its content is centred in the clip, so it
+   grows outwards from where the dots were. The dock is 44px tall in both states, so
+   the lanes above never move. */
+.pm-dock { position: relative; z-index: 5; display: flex; align-items: center; justify-content: center; min-width: 44px; height: 44px; --dock-dur: 500ms; --dock-ease: cubic-bezier(0.16, 1, 0.3, 1); }
+.pm-dots { position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; display: flex; align-items: center; justify-content: center; gap: 5px; color: var(--dim); transition: opacity var(--dock-dur) var(--dock-ease), transform var(--dock-dur) var(--dock-ease), color 200ms ease; }
+.pm-dots:hover { color: var(--text); }
+.pm-dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
+.pm-open .pm-dots { opacity: 0; transform: scaleX(2.4); pointer-events: none; }
+.pm-row { display: grid; grid-template-columns: 0fr; transition: grid-template-columns var(--dock-dur) var(--dock-ease); }
+.pm-open .pm-row { grid-template-columns: 1fr; }
+.pm-rowin { min-width: 0; overflow: hidden; display: flex; justify-content: center; opacity: 0; visibility: hidden; transition: opacity var(--dock-dur) var(--dock-ease), visibility 0s linear var(--dock-dur); }
+.pm-open .pm-rowin { opacity: 1; visibility: visible; transition-delay: 0s; }
+.pm-rowpad { flex: none; display: flex; align-items: center; gap: 40px; padding: 12px; }
+/* A finger has no hover: after a tap opened the row, a tap anywhere outside closes it. */
+.pm-dockscrim { position: fixed; inset: 0; z-index: 4; cursor: default; }
+.pm-opt { flex: none; white-space: nowrap; display: flex; align-items: center; gap: 12px; color: var(--dim); font-size: 10px; font-weight: 700; letter-spacing: 0.06em; line-height: 1; text-transform: uppercase; }
+/* In Presentation Mode nothing bleeds, every label is read-only, and the row under the
+   chevrons is always there, so showing or hiding the markers moves nothing. */
+.pf-present .pt-list { gap: 0; }
+/* A project row being shown or hidden from PROJECTS: it opens from flat and closes to
+   flat (grid rows 0fr <-> 1fr) and fades with it, on the options row's clock. Every
+   project stays mounted, so there is something to animate both ways. The 34px between
+   two rows is 17px inside each row, above and below, so a hidden row leaves no gap.
+   max-width and visibility switch at the END of a close and the START of an open: a
+   hidden row gives the block no width (the block is as wide as the widest VISIBLE
+   lane) and takes no click or focus. */
+.pm-prow { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr; max-width: 4000px; opacity: 1; visibility: visible; --row-dur: 500ms; --row-ease: cubic-bezier(0.16, 1, 0.3, 1); transition: grid-template-rows var(--row-dur) var(--row-ease), opacity var(--row-dur) var(--row-ease), max-width 0s linear 0s, visibility 0s linear 0s; }
+.pm-prow.pm-gone { grid-template-rows: 0fr; opacity: 0; max-width: 0; visibility: hidden; transition: grid-template-rows var(--row-dur) var(--row-ease), opacity var(--row-dur) var(--row-ease), max-width 0s linear var(--row-dur), visibility 0s linear var(--row-dur); }
+.pm-prowclip { min-height: 0; overflow: hidden; }
+.pm-prowclip > .pt-project { padding: 17px 0; }
+.pf-present .pt-fold { margin-right: 0; }
+.pf-present .pt-lane { padding-right: 0; }
+.pf-present .pt-under { min-height: 30px; }
+.pf-present .pt-sname { cursor: default; }
+/* In Presentation Mode the WHOLE project title row is the control: a click or tap
+   anywhere along it, right across the block, folds or unfolds that project. Its name
+   is read-only here, so there is no edit for a click on it to mean instead. */
+.pt-pheadbtn { width: 100%; text-align: left; cursor: pointer; }
+.pt-pheadbtn .pt-pname { cursor: pointer; }
+.pt-pheadbtn:hover .pt-pcaret { color: var(--text); transition-duration: 0s; }
+
+/* The SPARC Design System's Toggle (toggles/toggle @ 3d02d33), plain track, no on
+   colour: 36x20 track, 16 thumb inset 2, the ON offset 18px, everything 200ms
+   ease-in-out. Colours are its Dark theme's toggle tokens. */
+.sw { flex: none; display: inline-flex; border-radius: 999px; }
+.sw-track { position: relative; display: block; width: 36px; height: 20px; border-radius: 999px; background: #2a2a2a; transition: background-color 200ms ease-in-out; }
+.sw-thumb { position: absolute; left: 0; top: 50%; width: 16px; height: 16px; border-radius: 50%; background: #5a5a5a; transform: translate(2px, -50%); transition: transform 200ms ease-in-out, background-color 200ms ease-in-out; }
+.sw-on .sw-track { background: #3a3a3a; }
+.sw-on .sw-thumb { background: #e8e8e8; transform: translate(18px, -50%); }
+
+/* ── iPad: finger-sized targets, the handle always visible ─────────────────── */
+.pf-touch .pf-topbar { gap: 12px; }
+.pf-touch .pf-tb-group { gap: 2px; }
+.pf-touch .pf-btn { width: 44px; height: 44px; border-radius: 10px; }
+.pf-touch .pf-btn svg { width: 18px; height: 18px; }
+.pf-touch .pt-pcaret { width: 44px; height: 44px; margin: -7px 0; }
+.pf-touch .fp { width: 300px; }
+.pf-touch .pf-splithit { left: 50%; right: auto; width: 120px; margin-left: -60px; top: -22px; height: 44px; }
+.pf-touch .pf-splitgrip { opacity: 1; }
+
+/* ── The states sheet ──────────────────────────────────────────────────────── */
+.sp { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px; padding: 40px; align-content: start; }
+.sp-wide { grid-column: 1 / -1; }
+.sp-h { margin: 0 0 16px; color: var(--dim); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; line-height: 1; text-transform: uppercase; }
+.sp-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 32px; }
+.sp-item { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.sp-cap { max-width: 250px; color: var(--dim); font-size: 12px; line-height: 1.4; }
+.sp-cap b { color: var(--text); font-weight: 600; }
+.sp-line { display: flex; align-items: center; }
+.sp-panel { padding: 18px; border-radius: 8px; border: 1px solid var(--hair); }

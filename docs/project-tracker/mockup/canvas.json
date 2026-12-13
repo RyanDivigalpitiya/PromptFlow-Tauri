@@ -1,0 +1,98 @@
+{
+  "v": 3,
+  "attachments": {},
+  "boards": {
+    "Main.dc.html": {
+      "h": 900,
+      "is_interactive": true,
+      "title": "Desktop — three-pane layout",
+      "w": 1440,
+      "x": 0,
+      "y": 0
+    },
+    "Presentation.dc.html": {
+      "h": 900,
+      "is_interactive": true,
+      "title": "Desktop — Presentation Mode",
+      "w": 1440,
+      "x": 1520,
+      "y": 0
+    },
+    "States.dc.html": {
+      "h": 1200,
+      "title": "States — chevrons, chips, labels, switches",
+      "w": 1440,
+      "x": 1446,
+      "y": 1020
+    },
+    "iPad.dc.html": {
+      "h": 1024,
+      "is_interactive": true,
+      "title": "iPad — three-pane layout",
+      "w": 1366,
+      "x": 0,
+      "y": 1020
+    }
+  },
+  "createdOnFiles": {
+    "at": "2026-11-30T17:45:00Z",
+    "v": 1
+  },
+  "designSystems": [],
+  "launch": {
+    "view": "canvas"
+  },
+  "noteOrder": [
+    "title",
+    "rules-data",
+    "rules-edit",
+    "rules-present",
+    "rules-phone"
+  ],
+  "notes": {
+    "rules-data": {
+      "fill": "blue",
+      "text": "WHERE THE TRACKER'S DATA COMES FROM\n\n• Only a top-level node can be promoted to a PROJECT (node options menu).\n• Only a top-level node inside a PROJECT can be promoted to a STAGE. Its vertical order in the project is its stage number and its left-to-right order in the lane.\n• Top-level nodes inside a STAGE become PHASES automatically. Each can be demoted to a non-phase node; its chevron goes away and the numbering closes up.\n• PROJECT, STAGE and PHASE nodes get a chip before their label, and are bolded with the built-in bold (so it can be un-bolded).\n• Focus logic and the Focus Pane do not change.",
+      "w": 440,
+      "x": 3040,
+      "y": 0
+    },
+    "rules-edit": {
+      "fill": "orange",
+      "text": "EDITING IN THE TRACKER\n\n• PROJECT, STAGE and PHASE labels are editable in place: one click puts a cursor in the label. The label's look does not change, only the cursor appears.\n• Esc or Enter ends the edit.\n• These labels are always ONE line, whatever the node holds.\n• A chevron toggles on a click or tap: expanded (\"Phase\" + number + name, as wide as its content) or collapsed (just the number). The change is animated.\n• The bar between two stages is static. It is not a handle.",
+      "w": 440,
+      "x": 3040,
+      "y": 620
+    },
+    "rules-phone": {
+      "fill": "gray",
+      "text": "iPHONE\n\nThe iPhone app gets none of this: no Project Tracker pane, no Presentation Mode, no Play button. iPad and desktop get all of it.\n\nThe divider between the tracker and the outliner, its line and its handle alike, is hidden on desktop until the pointer comes near. On iPad both are always visible.",
+      "w": 440,
+      "x": 3040,
+      "y": 1860
+    },
+    "rules-present": {
+      "fill": "green",
+      "text": "PRESENTATION MODE\n\n• The Play button in the top-right toolbar hides the Focus Pane and the outliner; the tracker takes the whole window.\n• PROJECTS (N VISIBLE) is a menu of checkboxes, one per project. Ticking one opens its row from flat and fades it in; unticking closes it flat and fades it out.\n• The lanes sit centred both ways, as wide as the widest visible lane.\n• Three bare dots at the bottom open into the row of two switches on a click or tap (500ms) and close again when the pointer leaves the row.\n• SHOW CURRENT MARKER: an orange triangle under the first incomplete phase; it drags along the lane and snaps under each chevron.\n• AUTO-COLLAPSE OTHER CHEVRONS: expanding one collapses the rest.\n• Entering or leaving changes no chevron or project state. Every label is read-only.",
+      "w": 440,
+      "x": 3040,
+      "y": 1240
+    },
+    "title": {
+      "kind": "title1",
+      "maxW": 2960,
+      "text": "Project Tracker + Presentation Mode",
+      "w": 240,
+      "x": 0,
+      "y": -300
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "Presentation.dc.html",
+    "iPad.dc.html",
+    "States.dc.html"
+  ],
+  "pages": [],
+  "title": "PromptFlow — Project Tracker + Presentation Mode"
+}

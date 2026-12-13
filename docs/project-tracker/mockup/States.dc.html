@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Project Tracker states</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./pt.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:inherit}a:hover{color:inherit}
+</style>
+</helmet>
+<div class="pf {{ rootMods }}" style="width: 1440px; height: 1200px">
+<div class="sp">
+
+<section class="sp-wide">
+<h2 class="sp-h">Phase chevron</h2>
+<div class="sp-row">
+
+<div class="sp-item">
+<div class="pt-cell pt-open"><button type="button" class="pt-chev" aria-label="Phase 2, Multi-RMD Boards"><span class="pt-grow"><span class="pt-growin"><span class="pt-word">Phase</span></span></span><span class="pt-disc">2</span><span class="pt-grow"><span class="pt-growin"><span class="pt-title">Multi-RMD Boards</span></span></span></button></div>
+<p class="sp-cap" style="margin: 0"><b>Expanded.</b> "Phase", the number, the full name. As wide as its content.</p>
+</div>
+
+<div class="sp-item">
+<div class="pt-cell"><button type="button" class="pt-chev" aria-label="Phase 3"><span class="pt-disc">3</span></button></div>
+<p class="sp-cap" style="margin: 0"><b>Collapsed.</b> Just the number. A click or tap switches between the two, animated.</p>
+</div>
+
+<div class="sp-item">
+<div class="sp-line"><div class="pt-cell"><button type="button" class="pt-chev" aria-label="Phase 5"><span class="pt-disc">5</span></button></div><div class="pt-cell" style="margin-left: 5px"><button type="button" class="pt-chev" aria-label="Phase 55"><span class="pt-disc pt-d2">55</span></button></div></div>
+<p class="sp-cap" style="margin: 0"><b>One and two digits.</b> The circle keeps its size.</p>
+</div>
+
+<div class="sp-item">
+<div class="pt-cell pt-done"><button type="button" class="pt-chev" aria-label="Phase 1, complete"><span class="pt-disc pt-disc-done"><svg class="ck" viewBox="0 0 13 10" aria-hidden="true"><g transform="translate(-1893, -566)"><polygon points="1903.82045 566 1897.57123 571.966851 1896.19214 570.80663 1895.03487 569.839794 1893 572.058932 1894.16689 573.025768 1896.63572 575.088383 1897.71584 576 1906 568.090166"></polygon></g></svg></span></button><div class="pt-under"><span class="pt-donetag">Phase 1</span></div></div>
+<p class="sp-cap" style="margin: 0"><b>Complete.</b> A green check in place of the number, and the phase struck through beneath.</p>
+</div>
+
+<div class="sp-item pf-markers">
+<div class="pt-cell pt-open pt-mark"><button type="button" class="pt-chev" aria-label="Phase 4, RVS Validation R2"><span class="pt-grow"><span class="pt-growin"><span class="pt-word">Phase</span></span></span><span class="pt-disc">4</span><span class="pt-grow"><span class="pt-growin"><span class="pt-title">RVS Validation R2</span></span></span></button><div class="pt-under"><button type="button" class="pt-marker" aria-label="Current marker"><i></i></button></div></div>
+<p class="sp-cap" style="margin: 0"><b>Current marker</b> (Presentation Mode). Starts under the first incomplete phase; drags along the lane and snaps under each chevron.</p>
+</div>
+
+<div class="sp-item">
+<div class="sp-line"><div class="pt-cell"><button type="button" class="pt-chev" aria-label="Phase 5"><span class="pt-disc">5</span></button></div><span class="pt-sdiv" style="margin-top: 0" aria-hidden="true"><span class="pt-sbar"></span></span><div class="pt-cell"><button type="button" class="pt-chev" aria-label="Phase 1"><span class="pt-disc">1</span></button></div></div>
+<p class="sp-cap" style="margin: 0"><b>Between two stages.</b> A static bar. It is not a handle.</p>
+</div>
+
+</div>
+</section>
+
+<section>
+<h2 class="sp-h">Labels edited in place</h2>
+<div class="sp-row">
+<div class="sp-item">
+<div class="pt-phead"><span class="pt-pname">SPARC Neptune<span class="pt-caretbar"></span></span></div>
+<div class="pt-shead" style="margin-bottom: 0; padding-right: 0"><span class="pt-skey">STAGE:</span><span class="pt-sname">Alpha<span class="pt-caretbar"></span></span></div>
+<div class="pt-cell pt-open"><button type="button" class="pt-chev" aria-label="Phase 2, Multi-RMD Boards, being edited"><span class="pt-grow"><span class="pt-growin"><span class="pt-word">Phase</span></span></span><span class="pt-disc">2</span><span class="pt-grow"><span class="pt-growin"><span class="pt-title">Multi-RMD Boards<span class="pt-caretbar"></span></span></span></span></button></div>
+<p class="sp-cap" style="margin: 0">One click puts a cursor in a PROJECT, STAGE or PHASE label. The label looks exactly as it did. Esc or Enter ends the edit. Always one line. Read-only in Presentation Mode.</p>
+</div>
+</div>
+</section>
+
+<section>
+<h2 class="sp-h">Project</h2>
+<div class="sp-row">
+<div class="sp-item">
+<div class="pt-project"><div class="pt-phead"><span class="pt-pname">SPARC Neptune</span><button type="button" class="pt-pcaret" aria-label="Collapse SPARC Neptune" aria-expanded="true"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6 L8 10 L12 6"></path></svg></button></div></div>
+<p class="sp-cap" style="margin: 0"><b>Expanded.</b> Its lane of stages shows beneath.</p>
+</div>
+<div class="sp-item">
+<div class="pt-project pt-shut"><div class="pt-phead"><span class="pt-pname">SPARC Fleet</span><button type="button" class="pt-pcaret" aria-label="Expand SPARC Fleet" aria-expanded="false"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6 L8 10 L12 6"></path></svg></button></div></div>
+<p class="sp-cap" style="margin: 0"><b>Collapsed.</b> The name dims and the lane folds away.</p>
+</div>
+</div>
+</section>
+
+<section>
+<h2 class="sp-h">Node chips in the outliner</h2>
+<div class="sp-panel">
+<div class="ol-row"><span class="ol-g"><svg class="ol-box" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.25"></circle></svg></span><div class="ol-first"><span class="ol-chip ol-chip-key">Project</span><span class="ol-text ol-b">SPARC Neptune</span><span class="ol-caret"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+<div class="ol-row ol-d1"><span class="ol-g"><svg class="ol-box" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.25"></circle></svg></span><div class="ol-first"><span class="ol-chip ol-chip-key">Stage 1</span><span class="ol-text ol-b">ALPHA</span><span class="ol-caret"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+<div class="ol-row ol-d2"><span class="ol-g"><svg class="ol-box" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.25"></circle></svg></span><div class="ol-first"><span class="ol-chip ol-chip-phase">Phase 1</span><span class="ol-text ol-b">Title typed here</span><span class="ol-caret shut"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+<div class="ol-row ol-d2"><span class="ol-g"><svg class="ol-box" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.25"></circle></svg></span><div class="ol-first"><span class="ol-chip ol-chip-phase">Phase 2</span><span class="ol-text ol-b">Title typed here</span><span class="ol-caret shut"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+<div class="ol-row ol-d2"><span class="ol-g"><svg class="ol-box" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5"></circle></svg></span><div class="ol-first"><span class="ol-text">Title typed here</span></div></div>
+<div class="ol-row ol-d2"><span class="ol-g"><svg class="ol-box" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.25"></circle></svg></span><div class="ol-first"><span class="ol-chip ol-chip-phase">Phase 55</span><span class="ol-text ol-b">Title typed here</span><span class="ol-caret shut"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+</div>
+<p class="sp-cap" style="margin: 16px 0 0; max-width: 560px">The chip sits before the label. PROJECT and STAGE are blue; PHASE is grey. The number is the node's place among its siblings. The fifth row is a node demoted to a non-phase node: no chip, no chevron, and the numbering closes up around it.</p>
+</section>
+
+<section>
+<h2 class="sp-h">Divider between the tracker and the outliner</h2>
+<div class="sp-row">
+<div class="sp-item">
+<div class="sp-panel" style="width: 180px"><div class="pf-split"><span class="pf-splithit"><span class="pf-splitgrip"></span></span></div></div>
+<p class="sp-cap" style="margin: 0"><b>Desktop, at rest.</b> Nothing is drawn: no line, no handle.</p>
+</div>
+<div class="sp-item pf-pin">
+<div class="sp-panel" style="width: 180px"><div class="pf-split"><span class="pf-splithit"><span class="pf-splitgrip"></span></span></div></div>
+<p class="sp-cap" style="margin: 0"><b>Desktop, pointer near.</b> The line and its handle fade in together. <b>iPad:</b> both always visible.</p>
+</div>
+</div>
+</section>
+
+<section>
+<h2 class="sp-h">Presentation Mode options</h2>
+<div class="sp-row">
+<div class="sp-item">
+<div class="pm-dock"><button type="button" class="pm-dots" aria-label="Presentation options" aria-expanded="false"><i></i><i></i><i></i></button></div>
+<p class="sp-cap" style="margin: 0"><b>At rest.</b> Three dots. No border, no fill.</p>
+</div>
+<div class="sp-item">
+<div class="pm-dock pm-open"><div class="pm-row"><div class="pm-rowin"><div class="pm-rowpad">
+<div class="pm-opt"><span>Show current marker</span><button type="button" role="switch" class="sw sw-on" aria-checked="true" aria-label="Show current marker"><span class="sw-track" aria-hidden="true"><span class="sw-thumb"></span></span></button></div>
+<div class="pm-opt"><span>Auto-collapse other chevrons</span><button type="button" role="switch" class="sw" aria-checked="false" aria-label="Auto-collapse other chevrons"><span class="sw-track" aria-hidden="true"><span class="sw-thumb"></span></span></button></div>
+</div></div></div></div>
+<p class="sp-cap" style="margin: 0; max-width: 480px"><b>Clicked or tapped.</b> The dots open into the row: 500ms, cubic-bezier(0.16, 1, 0.3, 1). It closes into the dots again when the pointer leaves the row. The switches are the SPARC Design System's Toggle, plain track, 36 × 20.</p>
+</div>
+</div>
+</section>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1200}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return { rootMods: '' };
+  }
+}
+</script>
+</body>
+</html>
