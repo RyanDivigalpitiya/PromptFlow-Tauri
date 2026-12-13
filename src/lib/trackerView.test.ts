@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { TrackedProject } from "./tracker";
 import {
   DEFAULT_TRACKER_VIEW,
+  expandedPhasesFrom,
   expandedPhasesOf,
   firstIncompletePhase,
   isFolded,
@@ -19,6 +20,7 @@ import {
   setShowMarker,
   storedPaneHeight,
   toggleChevron,
+  touchedPhasesOf,
   type TrackerView,
 } from "./trackerView";
 
@@ -117,6 +119,27 @@ describe("the default-expanded rule (D12)", () => {
     const f = setFolded(v, "apollo", true);
     expect(f.expanded).toBe(v.expanded);
     expect(f.present).toBe(v.present);
+  });
+
+  it("a project's own entry (step 3.5, the pane's memo'd lane): undefined while untouched, the SAME array through every edit of another project and every prune that spares it, and the rule over it is expandedPhasesOf's", () => {
+    const borealis = project("borealis", [["bs", [["c1", false], ["c2", false]]]]);
+    expect(touchedPhasesOf(DEFAULT_TRACKER_VIEW, "apollo")).toBeUndefined();
+    const v = toggleChevron(DEFAULT_TRACKER_VIEW, apollo(), "b1");
+    const own = touchedPhasesOf(v, "apollo");
+    expect(own).toEqual(["a2", "b1"]);
+    // Another project touched, folds, the height, a prune of nothing of apollo's: the same array.
+    let w = toggleChevron(v, borealis, "c2");
+    w = setFolded(setPaneHeight(w, 300), "apollo", true);
+    w = pruneTrackerView(w, new Set(["c2"]));
+    expect(touchedPhasesOf(w, "apollo")).toBe(own);
+    expect(touchedPhasesOf(w, "borealis")).toEqual(["c1"]);
+    // An edit of apollo's own chevrons gives it a new one.
+    expect(touchedPhasesOf(toggleChevron(w, apollo(), "a3"), "apollo")).not.toBe(own);
+    for (const view of [DEFAULT_TRACKER_VIEW, v, w]) {
+      for (const p of [apollo(), apollo(["a1", "a2"]), borealis]) {
+        expect(ids(expandedPhasesFrom(touchedPhasesOf(view, p.id), p))).toEqual(ids(expandedPhasesOf(view, p)));
+      }
+    }
   });
 });
 

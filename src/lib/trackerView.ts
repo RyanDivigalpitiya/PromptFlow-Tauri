@@ -90,7 +90,19 @@ export function isTouched(view: TrackerView, projectId: string): boolean {
  * incomplete phase, read from the project as it stands NOW (so it follows completions live), or
  * none when all are complete. */
 export function expandedPhasesOf(view: TrackerView, project: TrackedProject): ReadonlySet<string> {
-  if (isTouched(view, project.id)) return new Set(view.expanded[project.id]);
+  return expandedPhasesFrom(touchedPhasesOf(view, project.id), project);
+}
+
+/** A touched project's own list of expanded phases — the SAME array until an edit of that project
+ * (every edit shares the parts it does not change) — or undefined for an untouched one. */
+export function touchedPhasesOf(view: TrackerView, projectId: string): readonly string[] | undefined {
+  return isTouched(view, projectId) ? view.expanded[projectId] : undefined;
+}
+
+/** `expandedPhasesOf` from the project's own entry (`touchedPhasesOf`) — what the pane's memo'd lane
+ * reads, so it re-computes only when that entry or the derived project changes (step 3.5). */
+export function expandedPhasesFrom(touched: readonly string[] | undefined, project: TrackedProject): ReadonlySet<string> {
+  if (touched !== undefined) return new Set(touched);
   const first = firstIncompletePhase(project);
   return new Set(first === null ? [] : [first]);
 }

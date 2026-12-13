@@ -212,8 +212,16 @@ function tauriStub(snapshot) {
       }
       if (cmd.startsWith("plugin:event|")) return 0;
       if (cmd === "toggle_completed") {
-        const n = nodes.get(args.node ?? args.nodeId ?? args.id);
-        if (n) {
+        const was = nodes.get(args.node ?? args.nodeId ?? args.id);
+        if (was) {
+          // A FRESH record, never the old one flipped in place: `snapshot` hands the page this
+          // map's own objects, so the mirror can be holding `was` itself, and flipping it there
+          // made the mirror's "before" already completed — the delta then flipped nothing, was
+          // not structural, and a first completion of a fixture node never moved the structure
+          // version (found by the Project Tracker's step 3.5, whose pane re-derives on it). The
+          // real store's answer is a new object across the IPC, as this is.
+          const n = { ...was };
+          nodes.set(n.id, n);
           n.isCompleted = !n.isCompleted;
           if (n.isCompleted) {
             n.isHighlighted = false;
@@ -21652,8 +21660,12 @@ qaSection("29. tracker: pane (Project Tracker Phase 3) · 3.1: the layout");
 // lane scrolling sideways, a long name cut short, the iPad's caret and finger-mode hovers. Step 3.4's (D1–D9):
 // the divider and its handle — its geometry, the desktop's fades, a mouse's and a finger's drag (1:1,
 // clamped, committed and persisted), every press that commits nothing, the virtualizer through a drag, the
-// iPad's always-shown finger-sized handle, and no ghost click after a finger's drag. Later steps of Phase 3
-// add their own checks here.
+// iPad's always-shown finger-sized handle, and no ghost click after a finger's drag. Step 3.5's (U1–U10): live
+// data — a label following typing with only its own component re-rendering, D14's first line, outline changes
+// the tracker does not read re-rendering nothing, a completion's green chevron and back, Hide Completed
+// ignored (D5), every structure change re-deriving once and re-rendering only its lane, a project left with no
+// lane, the view state of deleted nodes pruned, the last project unmounting the pane (D9), and the iPad page.
+// Later steps of Phase 3 add their own checks here.
 const trackerPane = await (async () => {
   const checks = [];
   const log = {};
@@ -23199,6 +23211,532 @@ const trackerPane = await (async () => {
       checks.push([`29 D9 (3.4): after a finger's drag up (committed ${d9.view}), iOS's compat mousedown, mouseup and click at the press's start (over ${d9.at.at}) focus nothing (${JSON.stringify(d9.ghost)}); the same three there 450 ms later focus that row (${JSON.stringify(d9.live)}, over ${d9.control.at})`, d9.view === Math.round(d8.h0 - 90) && PANE_NODES.some((n) => n.id === d9.at.at) && d9.ghost.editor === null && d9.live.editor === d9.control.at && d9.control.at === d9.at.at]);
     }
     await ipd.close();
+
+    // ---- step 3.5: live data ----------------------------------------------------------------------------
+    qaSection("29. tracker: pane (Project Tracker Phase 3) · 3.5: live data");
+    // U1–U10: the pane follows the outline live, through the mirror's two subscription grains — each label
+    // its own node (`useLabel`, the node's first line, D14), the lanes the structure version
+    // (`currentTracker()`, which hands back every stage and project that did not change as the same object,
+    // `keepUnchanged`, so the memo'd lanes re-render only where the derivation moved). Every render in the
+    // pane is counted from React's commit hook, per component and node id (RENDER_HOOK: React DevTools' walk,
+    // which skips a subtree whose child list is its alternate's — a bailout that never looked inside — and
+    // counts a fiber that performed work, or mounted), and every derivation as section 28's C19 counts them
+    // (the roots read from inside `deriveTracker`). The stub never echoes set_text and applies no mutation but
+    // toggle_completed, so the store's answer to every other gesture is staged through __PF_QA_DELTA with what
+    // the store sends (`answer`): a keystroke's text and runs, a move's place, D6's bold of a newly tracked
+    // node, a delete's whole subtree.
+    const RENDER_HOOK = `(() => {
+      const NAMES = new Set(["ProjectTracker", "TrackerProject", "ProjectHead", "TrackerStage", "StageName", "TrackerChevron", "TrackerSplit"]);
+      const counts = {};
+      let armed = false;
+      window.__qaRenderArm = () => { armed = true; for (const k of Object.keys(counts)) delete counts[k]; };
+      window.__qaRenders = () => ({ ...counts });
+      const keyOf = (f) => { const p = f.memoizedProps || {}; return p.phaseId ?? p.id ?? (p.project && p.project.id) ?? (p.stage && p.stage.id) ?? ""; };
+      const bump = (k) => { counts[k] = (counts[k] || 0) + 1; };
+      const visit = (f) => {
+        for (; f; f = f.sibling) {
+          const t = f.type;
+          // The dev transform renames a memo'd function that shares its const's name ("TrackerChevron2").
+          const name = typeof t === "function" ? (t.displayName || t.name || "").replace(/\\d+$/, "") : null;
+          const prev = f.alternate;
+          if (name && NAMES.has(name)) {
+            if (!prev) bump("mount " + name + ":" + keyOf(f));
+            else if ((f.flags & 1) === 1) bump(name + ":" + keyOf(f));
+          }
+          if (f.child && (!prev || f.child !== prev.child)) visit(f.child);
+        }
+      };
+      window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = { supportsFiber: true, renderers: new Map(), inject(r) { this.renderers.set(1, r); return 1; }, onCommitFiberRoot(id, root) { if (armed) visit(root.current.child); }, onCommitFiberUnmount() {}, onPostCommitFiberRoot() {}, checkDCE() {} };
+    })();`;
+    // Two plain rows above three projects: Atlas (a two-line name; stages Alpha and Beta, a plain child between
+    // them and a loose task after them), Borealis (an open stage, then a COMPLETED stage holding a completed
+    // phase) and Cygnus (one stage of nine phases, the first with a title long enough to make the lane wider than
+    // the pane).
+    const LIVE_NODES = [
+      node("ulo0", null, -2048, "Outline row 0", "bulletPoint"),
+      node("ulo1", null, -1024, "Outline row 1", "bulletPoint"),
+      node("ua", null, 0, "Atlas\nthe name's second line, never drawn", "bulletPoint", { trackerRole: "project", boldRanges: [0, 5] }),
+      node("uas1", "ua", 0, "Alpha", "bulletPoint", { trackerRole: "stage", boldRanges: [0, 5] }),
+      node("uap1", "uas1", 0, "First phase", "checkbox", { boldRanges: [0, 11] }),
+      node("uap2", "uas1", 1024, "Second phase", "checkbox", { boldRanges: [0, 12] }),
+      node("uap3", "uas1", 2048, "Third phase", "checkbox", { boldRanges: [0, 11] }),
+      node("uaplain", "ua", 1024, "Not a stage yet", "bulletPoint"),
+      node("uaplain1", "uaplain", 0, "its child", "checkbox"),
+      node("uas2", "ua", 2048, "Beta", "bulletPoint", { trackerRole: "stage" }),
+      node("uaq1", "uas2", 0, "Beta one", "checkbox"),
+      node("uaq2", "uas2", 1024, "Beta two", "checkbox"),
+      node("ualoose", "ua", 3072, "Loose task", "checkbox"),
+      node("ub", null, 1024, "Borealis", "bulletPoint", { trackerRole: "project" }),
+      node("ubs1", "ub", 0, "Build", "bulletPoint", { trackerRole: "stage" }),
+      node("ubp1", "ubs1", 0, "Wire it", "checkbox"),
+      node("ubs2", "ub", 1024, "Done stage", "checkbox", { trackerRole: "stage", isCompleted: true, completedAt: T }),
+      node("ubq1", "ubs2", 0, "Shipped", "checkbox", { isCompleted: true, completedAt: T }),
+      node("uc", null, 2048, "Cygnus", "bulletPoint", { trackerRole: "project" }),
+      node("ucs1", "uc", 0, "Long", "bulletPoint", { trackerRole: "stage" }),
+      node("ucp0", "ucs1", 0, "A phase whose title runs on long enough to make this lane wider than the pane it sits in, so that the lane scrolls sideways", "checkbox"),
+      ...Array.from({ length: 8 }, (_, i) => node(`ucp${i + 1}`, "ucs1", (i + 1) * 1024, `Cygnus phase ${i + 2}`, "checkbox")),
+    ];
+    let clock = T + 1000;
+    /** Stage the store's answer in ONE delta: an upsert of each [id, patch] over the mirror's own record, of
+     * each whole record in `add`, and a delete of every node in each `cut` id's subtree (the store's delete
+     * lists them all). `origin` "main" is this window's own gesture, the default a peer's. */
+    const answer = (pg, { set = [], add = [], cut = [], origin = "w1" }) =>
+      pg.evaluate(async ({ set, add, cut, origin }) => {
+        const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+        const ops = [
+          ...set.map(([id, patch]) => ({ type: "upsert", node: { ...mirror.get(id), ...patch } })),
+          ...add.map((rec) => ({ type: "upsert", node: rec })),
+          ...cut.flatMap((id) => mirror.descendants(id).map((d) => ({ type: "delete", id: d }))),
+        ];
+        window.__PF_QA_DELTA(ops, origin);
+      }, { set, add, cut, origin });
+    const structural = () => ({ structureUpdatedAt: ++clock });
+    /** Every lane as drawn: per project its stages, each `stage[phase:n …]` with ✓ on a completed chevron and *
+     * on an expanded one, n read from the chevron's aria-label; "!disc" where an open phase's disc does not
+     * show n (or a completed one shows anything but the check), "!bars" where the bars are not one fewer than
+     * the stages. */
+    const lanesOf = (pg) =>
+      pg.evaluate(() =>
+        [...document.querySelectorAll(".tracker-project")].map((p) => {
+          const stages = [...p.querySelectorAll(".tracker-stage")].map((s) => {
+            const cells = [...s.querySelectorAll(".tracker-cell")].map((c) => {
+              const n = /^Phase (\d+)/.exec(c.querySelector(".tracker-chev").getAttribute("aria-label") ?? "")?.[1] ?? "?";
+              const done = c.classList.contains("tracker-done");
+              const disc = c.querySelector(".tracker-disc");
+              const discOk = done ? disc.classList.contains("tracker-disc-done") && !!disc.querySelector("svg") && disc.textContent === "" && c.querySelector(".tracker-donetag")?.textContent === `Phase ${n}` : disc.textContent === n && !c.querySelector(".tracker-donetag") && disc.classList.contains("tracker-d2") === Number(n) > 9;
+              return `${c.dataset.phaseId}:${n}${done ? "✓" : ""}${c.classList.contains("tracker-open") ? "*" : ""}${discOk ? "" : "!disc"}`;
+            });
+            return `${s.dataset.stageId}[${cells.join(" ")}]`;
+          });
+          const bars = p.querySelectorAll(".tracker-sbar").length;
+          return `${p.dataset.projectId}: ${stages.join(" | ")}${bars === Math.max(0, stages.length - 1) ? "" : " !bars"}`;
+        }),
+      );
+    /** What a label shows: a phase's title and its chevron's aria-label, a stage's name as typed and as drawn, a
+     * project's name and its caret's aria-label. */
+    const labelOf = (pg, id) =>
+      pg.evaluate((id) => {
+        const ph = document.querySelector(`.tracker-cell[data-phase-id="${id}"]`);
+        if (ph) return { text: ph.querySelector(".tracker-title").textContent, aria: ph.querySelector(".tracker-chev").getAttribute("aria-label") };
+        const st = document.querySelector(`.tracker-stage[data-stage-id="${id}"]`);
+        if (st) return { text: st.querySelector(".tracker-sname").textContent, shown: st.querySelector(".tracker-sname").innerText };
+        const pr = document.querySelector(`.tracker-project[data-project-id="${id}"]`);
+        if (pr) return { text: pr.querySelector(".tracker-pname").textContent, aria: pr.querySelector(".tracker-pcaret").getAttribute("aria-label") };
+        return null;
+      }, id);
+    /** Run `fn` with the pane's render counter and the derivation counter armed: what it rendered (component:id,
+     * sorted, with counts), what it mounted, and how many derivations ran. */
+    const counted = async (pg, fn) => {
+      await settle(pg);
+      const d0 = await pg.evaluate(() => {
+        window.__qaRenderArm();
+        return window.__qaDerivations;
+      });
+      const out = await fn();
+      await settle(pg);
+      const r = await pg.evaluate(() => ({ renders: window.__qaRenders(), derived: window.__qaDerivations }));
+      const keys = Object.keys(r.renders).sort();
+      return { out, rendered: keys.filter((k) => !k.startsWith("mount ")), mounted: keys.filter((k) => k.startsWith("mount ")).map((k) => k.slice(6)), counts: r.renders, derived: r.derived - d0 };
+    };
+    const countDerivations = (pg) =>
+      pg.evaluate(async () => {
+        const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+        const read = mirror.childrenOf;
+        window.__qaDerivations = 0;
+        mirror.childrenOf = function (parent) {
+          if (parent === null && /deriveTracker/.test(new Error().stack ?? "")) window.__qaDerivations++;
+          return read.call(this, parent);
+        };
+      });
+    const focusAt = async (pg, id, caret = { type: "end" }) => {
+      await pg.evaluate(async ({ id, caret }) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusNode(id, "main", caret), { id, caret });
+      await frames(pg);
+      return pg.evaluate(() => window.__PF_QA_CALLS.length);
+    };
+    const leave = async (pg) => {
+      await pg.evaluate(async () => {
+        document.activeElement?.blur?.();
+        (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().clearFocus();
+      });
+      await frames(pg);
+    };
+    /** Type into row `id` (`steps`: strings typed key by key, or ["press", key]), then answer each set_text it
+     * sent as the store does — that text with its runs, from this window — reading the label after each. */
+    const typeEcho = async (pg, id, steps, caret) => {
+      const mark = await focusAt(pg, id, caret);
+      for (const s of steps) {
+        if (Array.isArray(s)) await pg.keyboard.press(s[1]);
+        else await pg.keyboard.type(s, { delay: 15 });
+      }
+      await frames(pg);
+      const sent = await pg.evaluate(({ mark, id }) => window.__PF_QA_CALLS.slice(mark).filter((c) => c.cmd === "set_text" && c.args.node === id).map((c) => c.args), { mark, id });
+      const seen = [];
+      for (const a of sent) {
+        await answer(pg, { set: [[id, { text: a.text, boldRanges: a.boldRanges ?? [], italicRanges: a.italicRanges ?? [], underlineRanges: a.underlineRanges ?? [], updatedAt: ++clock }]], origin: "main" });
+        await frames(pg);
+        seen.push(await labelOf(pg, id));
+      }
+      await leave(pg);
+      return { sent: sent.map((a) => a.text), seen };
+    };
+    const firstLine = (s) => s.split("\n")[0];
+    const onlyRendered = (c, keys) => same(c.rendered, [...keys].sort());
+
+    const up = await deskPage(LIVE_NODES, { height: 1100, extra: RENDER_HOOK });
+    await countDerivations(up);
+    const u0 = await lanesOf(up);
+    log.u0 = u0;
+
+    // U1: typing in the outline updates the label it names, at each of the store's echoes — a phase's title, a
+    // stage's name (upper-cased on screen only), a project's name (and its caret's label) — and re-renders that
+    // label's own component and nothing else in the pane (no lane, stage, other chevron or the pane itself),
+    // deriving nothing.
+    const u1 = {};
+    u1.phase = await counted(up, () => typeEcho(up, "uap2", [" now"]));
+    u1.stage = await counted(up, () => typeEcho(up, "uas1", [" one"]));
+    u1.project = await counted(up, () => typeEcho(up, "ua", ["!"], { type: "at", offset: 5 }));
+    log.u1 = u1;
+    const followed = (r, kind) => r.out.sent.length > 0 && r.out.seen.length === r.out.sent.length && r.out.seen.every((l, i) => l.text === firstLine(r.out.sent[i]) && (kind !== "stage" || l.shown.trim() === firstLine(r.out.sent[i]).toUpperCase().trim()));
+    const u1ok =
+      same(u1.phase.out.sent, ["Second phase ", "Second phase n", "Second phase no", "Second phase now"]) && followed(u1.phase, "phase") && u1.phase.out.seen.at(-1).aria === "Phase 2, Second phase now" &&
+      onlyRendered(u1.phase, ["TrackerChevron:uap2"]) && u1.phase.counts["TrackerChevron:uap2"] === 4 && u1.phase.mounted.length === 0 && u1.phase.derived === 0 &&
+      u1.stage.out.sent.at(-1) === "Alpha one" && followed(u1.stage, "stage") && onlyRendered(u1.stage, ["StageName:uas1"]) && u1.stage.counts["StageName:uas1"] === 4 && u1.stage.mounted.length === 0 && u1.stage.derived === 0 &&
+      same(u1.project.out.sent, ["Atlas!\nthe name's second line, never drawn"]) && u1.project.out.seen[0].text === "Atlas!" && u1.project.out.seen[0].aria === "Collapse Atlas!" && onlyRendered(u1.project, ["ProjectHead:ua"]) && u1.project.counts["ProjectHead:ua"] === 1 && u1.project.derived === 0;
+    checks.push([`29 U1 (3.5, D14): typing in the outline updates the label it names at each of the store's echoes — a phase's title ${JSON.stringify(u1.phase.out.seen.map((l) => l.text))} (its chevron "${u1.phase.out.seen.at(-1)?.aria}"), a stage's name ${JSON.stringify(u1.stage.out.seen.map((l) => l.shown))}, a project's name "${u1.project.out.seen[0]?.text}" (its caret "${u1.project.out.seen[0]?.aria}") — re-rendering only that label's component (${[u1.phase, u1.stage, u1.project].map((r) => JSON.stringify(r.counts)).join(", ")}) and deriving nothing (${[u1.phase, u1.stage, u1.project].map((r) => r.derived).join(", ")})`, u1ok]);
+
+    // U2: D14 — a label shows its node's FIRST line. A line break and a second line typed after it, and typing
+    // at the end of a project's second line, re-render nothing; a peer's edit of a first line (the rest kept)
+    // re-renders that label once; a style-only change (a peer's ⌘B) nothing; a text whose first line is empty
+    // shows an empty title, its chevron's label left with only its number.
+    const u2 = {};
+    u2.lines = await counted(up, () => typeEcho(up, "uap2", [["press", "Shift+Enter"], "more"]));
+    u2.second = await counted(up, () => typeEcho(up, "ua", [" x"]));
+    u2.peer = await counted(up, async () => {
+      await answer(up, { set: [["uap2", { text: "Second phase, renamed\nmore", updatedAt: ++clock }]] });
+      return labelOf(up, "uap2");
+    });
+    u2.style = await counted(up, async () => {
+      await answer(up, { set: [["uap2", { boldRanges: [0, 6], updatedAt: ++clock }]] });
+      return labelOf(up, "uap2");
+    });
+    u2.empty = await counted(up, async () => {
+      await answer(up, { set: [["uap3", { text: "\nThird phase", updatedAt: ++clock }]] });
+      return labelOf(up, "uap3");
+    });
+    await answer(up, { set: [["uap3", { text: "Third phase", updatedAt: ++clock }]] });
+    await settle(up);
+    log.u2 = u2;
+    const u2ok =
+      same(u2.lines.out.sent, ["Second phase now\n", "Second phase now\nm", "Second phase now\nmo", "Second phase now\nmor", "Second phase now\nmore"]) && u2.lines.out.seen.every((l) => l.text === "Second phase now" && l.aria === "Phase 2, Second phase now") && u2.lines.rendered.length === 0 && u2.lines.derived === 0 &&
+      u2.second.out.sent.at(-1) === "Atlas!\nthe name's second line, never drawn x" && u2.second.out.seen.every((l) => l.text === "Atlas!") && u2.second.rendered.length === 0 &&
+      u2.peer.out.text === "Second phase, renamed" && onlyRendered(u2.peer, ["TrackerChevron:uap2"]) && u2.peer.counts["TrackerChevron:uap2"] === 1 &&
+      u2.style.out.text === "Second phase, renamed" && u2.style.rendered.length === 0 && u2.style.derived === 0 &&
+      u2.empty.out.text === "" && u2.empty.out.aria === "Phase 3" && onlyRendered(u2.empty, ["TrackerChevron:uap3"]);
+    checks.push([`29 U2 (3.5, D14): a label shows only its node's first line — a line break and "more" typed after it in a phase (${u2.lines.out.sent.length} echoes, the title "${u2.lines.out.seen.at(-1)?.text}" throughout) and typing at the end of a project's second line ("${u2.second.out.seen.at(-1)?.text}") re-render nothing (${JSON.stringify([u2.lines.counts, u2.second.counts])}); a peer's edit of the first line shows "${u2.peer.out.text}" (${JSON.stringify(u2.peer.counts)}); a peer's ⌘B re-renders nothing (${JSON.stringify(u2.style.counts)}); a text opening on an empty line shows an empty title, its chevron labelled "${u2.empty.out.aria}"`, u2ok]);
+
+    // U3: what the tracker does not read re-renders nothing in the pane: a plain row inserted, moved, completed
+    // and un-completed, pinned and un-pinned, a phase's own child and a project's plain child inserted, the
+    // three deleted again (each a structural delta, each derived once, each handing back the same tracker), and
+    // a phase's note (no derivation at all).
+    const u3 = await counted(up, async () => {
+      const steps = [
+        { add: [node("ulonew", null, 9 * 1024, "A new plain row", "bulletPoint")] },
+        { set: [["ulo1", { position: 10 * 1024, ...structural() }]] },
+        { set: [["ulo1", { isCompleted: true, completedAt: T, ...structural() }]] },
+        { set: [["ulo1", { isCompleted: false, completedAt: null, ...structural() }]] },
+        { set: [["ulo0", { isHighlighted: true, focusPosition: 1024, ...structural() }]] },
+        { set: [["ulo0", { isHighlighted: false, focusPosition: null, ...structural() }]] },
+        { add: [node("uap3c", "uap3", 0, "a phase's own child", "checkbox")] },
+        { add: [node("uanote", "ua", 5000, "a plain child of the project", "bulletPoint")] },
+        { cut: ["ulonew"] },
+        { cut: ["uap3c"] },
+        { cut: ["uanote"] },
+      ];
+      for (const s of steps) {
+        await answer(up, s);
+        await frames(up);
+      }
+      await answer(up, { set: [["uap3", { note: "a note on a phase", updatedAt: ++clock }]] });
+      return steps.length;
+    });
+    u3.lanes = await lanesOf(up);
+    log.u3 = u3;
+    checks.push([`29 U3 (3.5): what the tracker does not read re-renders nothing in the pane — a plain row inserted, moved, completed and un-completed, pinned and un-pinned, a phase's child and a project's plain child inserted, the three deleted, and a phase's note: ${u3.out} structural deltas derived ${u3.derived} times, the pane rendered ${JSON.stringify(u3.counts)}, its lanes as they were`, u3.derived === u3.out && u3.rendered.length === 0 && u3.mounted.length === 0 && same(u3.lanes, u0)]);
+
+    // U4: completing a phase in the outline (its checkbox glyph; the stub's toggle_completed sends the store's
+    // delta) turns its chevron green — the done fill, the completion green disc holding the check, the struck
+    // PHASE n tag under it, "complete" in its label — and the untouched project's expanded chevron moves on to
+    // the next incomplete phase; un-completing puts all of it back. Only that stage's two changed chevrons, its
+    // stage, its lane and the pane re-render.
+    const chevOf = (pg, id) =>
+      pg.evaluate((id) => {
+        const c = document.querySelector(`.tracker-cell[data-phase-id="${id}"]`);
+        const s = (el) => (el ? getComputedStyle(el) : null);
+        const tag = c.querySelector(".tracker-donetag");
+        return {
+          done: c.classList.contains("tracker-done"),
+          open: c.classList.contains("tracker-open"),
+          aria: c.querySelector(".tracker-chev").getAttribute("aria-label"),
+          chevBg: s(c.querySelector(".tracker-chev")).backgroundColor,
+          discBg: s(c.querySelector(".tracker-disc")).backgroundColor,
+          disc: c.querySelector(".tracker-disc").textContent,
+          check: !!c.querySelector(".tracker-disc-done svg polygon"),
+          tag: tag ? { text: tag.innerText, bg: s(tag).backgroundColor, color: s(tag).color, line: s(tag).textDecorationLine } : null,
+        };
+      }, id);
+    const glyph = (pg, id) => pg.locator(`.node-row[data-node-id="${id}"] .glyph-slot`).first();
+    const u4 = { before: { p1: await chevOf(up, "uap1"), p2: await chevOf(up, "uap2") } };
+    u4.complete = await counted(up, async () => {
+      const n = await up.evaluate(() => window.__PF_QA_CALLS.length);
+      await glyph(up, "uap1").click();
+      await up.waitForTimeout(400);
+      return up.evaluate((n) => window.__PF_QA_CALLS.slice(n).filter((c) => c.cmd === "toggle_completed").map((c) => c.args.node), n);
+    });
+    u4.done = { p1: await chevOf(up, "uap1"), p2: await chevOf(up, "uap2"), lanes: await lanesOf(up) };
+    u4.undo = await counted(up, async () => {
+      await glyph(up, "uap1").click();
+      await up.waitForTimeout(400);
+    });
+    u4.back = { p1: await chevOf(up, "uap1"), p2: await chevOf(up, "uap2"), lanes: await lanesOf(up) };
+    // A whole stage completed at once (a peer's block ⌘Enter): the expanded chevron moves into the NEXT
+    // stage, whose derived stage is unchanged — only one of its chevrons opens — and back.
+    const ALPHA = ["uap1", "uap2", "uap3"];
+    u4.cross = await counted(up, () => answer(up, { set: ALPHA.map((id) => [id, { isCompleted: true, completedAt: T, ...structural() }]) }));
+    u4.crossLanes = await lanesOf(up);
+    u4.uncross = await counted(up, () => answer(up, { set: ALPHA.map((id) => [id, { isCompleted: false, completedAt: null, ...structural() }]) }));
+    u4.uncrossLanes = await lanesOf(up);
+    log.u4 = u4;
+    const CROSS = ["ProjectTracker:", "TrackerProject:ua", "TrackerStage:uas1", "TrackerStage:uas2", "TrackerChevron:uap1", "TrackerChevron:uap2", "TrackerChevron:uap3", "TrackerChevron:uaq1"];
+    const STAGE_UAS1 = ["ProjectTracker:", "TrackerProject:ua", "TrackerStage:uas1", "TrackerChevron:uap1", "TrackerChevron:uap2"];
+    const u4ok =
+      same(u4.complete.out, ["uap1"]) && !u4.before.p1.done && u4.before.p1.open && !u4.before.p2.open &&
+      u4.done.p1.done && !u4.done.p1.open && u4.done.p2.open && u4.done.p1.check && u4.done.p1.disc === "" && u4.done.p1.aria === "Phase 1, First phase, complete" &&
+      sameRgba(u4.done.p1.chevBg, mix(0.1)) && sameRgba(u4.done.p1.discBg, GREEN) && u4.done.p1.tag?.text === "PHASE 1" && sameRgba(u4.done.p1.tag?.bg, mix(0.16)) && sameRgba(u4.done.p1.tag?.color, GREEN) && u4.done.p1.tag?.line === "line-through" &&
+      u4.done.lanes[0] === "ua: uas1[uap1:1✓ uap2:2* uap3:3] | uas2[uaq1:1 uaq2:2]" && same(u4.done.lanes.slice(1), u0.slice(1)) &&
+      onlyRendered(u4.complete, STAGE_UAS1) && u4.complete.mounted.length === 0 && u4.complete.derived === 1 &&
+      same(u4.back.p1, u4.before.p1) && same(u4.back.p2, u4.before.p2) && same(u4.back.lanes, u0) && onlyRendered(u4.undo, STAGE_UAS1) && u4.undo.derived === 1 && sameRgba(u4.back.p1.chevBg, [43, 43, 44, 1]) && sameRgba(u4.back.p1.discBg, BLUE) && u4.back.p1.disc === "1" && u4.back.p1.tag === null &&
+      u4.crossLanes[0] === "ua: uas1[uap1:1✓ uap2:2✓ uap3:3✓] | uas2[uaq1:1* uaq2:2]" && onlyRendered(u4.cross, CROSS) && u4.cross.derived === 1 && same(u4.uncrossLanes, u0) && onlyRendered(u4.uncross, CROSS) && u4.uncross.derived === 1;
+    checks.push([`29 U4 (3.5, D5): completing a phase in the outline (its glyph: ${JSON.stringify(u4.complete.out)}) turns its chevron green — the done fill ${u4.done.p1.chevBg}, the disc ${u4.done.p1.discBg} holding the check (${u4.done.p1.check}, no number), the tag "${u4.done.p1.tag?.text}" (${u4.done.p1.tag?.color} on ${u4.done.p1.tag?.bg}, ${u4.done.p1.tag?.line}), labelled "${u4.done.p1.aria}" — and the untouched project's expanded chevron moves on (${u4.done.lanes[0]}); un-completing puts it all back (${u4.back.p1.chevBg}, disc "${u4.back.p1.disc}", ${u4.back.lanes[0]}); each re-rendered ${JSON.stringify(u4.complete.rendered)} / ${JSON.stringify(u4.undo.rendered)} and derived ${u4.complete.derived} / ${u4.undo.derived}; a whole stage completed at once moves it into the next stage (${u4.crossLanes[0]}, re-rendering ${JSON.stringify(u4.cross.rendered)}) and back (${u4.uncrossLanes[0]})`, u4ok]);
+
+    // U5: D5 — the tracker ignores Hide Completed. Turned on, the outline drops its completed rows (Borealis's
+    // completed stage and phase) while the pane draws exactly what it drew and re-renders nothing; a phase
+    // completed while it is on turns green and stays in its lane.
+    const WS5 = "/src/state/windowState.ts";
+    const hide = (pg, on) => pg.evaluate(async ({ on, WS5 }) => (await window.__PF_APP_IMPORT(WS5)).useWindowState.getState().setHideCompleted(on), { on, WS5 });
+    const rowsShown = (pg, ids) => pg.evaluate((ids) => ids.filter((id) => document.querySelector(`.node-row[data-node-id="${id}"]`)), ids);
+    const u5 = { rowsBefore: await rowsShown(up, ["ubs2", "ubq1", "uap3"]) };
+    u5.on = await counted(up, async () => {
+      await hide(up, true);
+      await up.waitForTimeout(700);
+    });
+    u5.rowsHidden = await rowsShown(up, ["ubs2", "ubq1", "uap3"]);
+    u5.lanesHidden = await lanesOf(up);
+    u5.done = await counted(up, async () => {
+      await glyph(up, "uap3").click();
+      await up.waitForTimeout(700);
+    });
+    u5.lanesDone = await lanesOf(up);
+    u5.p3 = await chevOf(up, "uap3");
+    await hide(up, false);
+    await up.waitForTimeout(500);
+    await glyph(up, "uap3").click();
+    await up.waitForTimeout(500);
+    u5.lanesBack = await lanesOf(up);
+    log.u5 = u5;
+    const u5ok =
+      same(u5.rowsBefore, ["ubs2", "ubq1", "uap3"]) && same(u5.rowsHidden, ["uap3"]) && same(u5.lanesHidden, u0) && u5.on.rendered.length === 0 && u5.on.mounted.length === 0 && u5.on.derived === 0 &&
+      u5.lanesHidden[1] === "ub: ubs1[ubp1:1*] | ubs2[ubq1:1✓]" &&
+      u5.lanesDone[0] === "ua: uas1[uap1:1* uap2:2 uap3:3✓] | uas2[uaq1:1 uaq2:2]" && u5.p3.done && sameRgba(u5.p3.discBg, GREEN) && u5.p3.tag?.text === "PHASE 3" && u5.done.derived === 1 &&
+      same(u5.lanesBack, u0);
+    checks.push([`29 U5 (3.5, D5): the tracker ignores Hide Completed — turned on, the outline drops the completed rows (${JSON.stringify(u5.rowsBefore)} → ${JSON.stringify(u5.rowsHidden)}) while the pane draws exactly what it drew (${u5.lanesHidden[1]}) and re-renders nothing (${JSON.stringify(u5.on.counts)}, derived ${u5.on.derived}); a phase completed while it is on turns green in its lane and stays (${u5.lanesDone[0]}, tag "${u5.p3.tag?.text}")`, u5ok]);
+
+    // U6: a structure change re-derives the lanes and their numbers (D4), once, and re-renders the lane it changed
+    // and nothing else: a promotion (Make Stage, with D6's bold), ⌥↑ on a phase and Tab into a stage (each
+    // gesture's invoke read back, then the store's answer), a demotion (Remove Stage), a delete, a phase made a
+    // divider, a project arriving from another device, a tenth phase (the two-digit disc). A lane's sideways
+    // scroll and the pane's own scroll are kept through it.
+    const u6 = [];
+    const u6step = async (name, fn) => {
+      const r = await counted(up, fn);
+      u6.push({ name, lanes: await lanesOf(up), rendered: r.rendered, mounted: r.mounted, derived: r.derived, out: r.out });
+    };
+    const bold = (id) => [0, LIVE_NODES.find((n) => n.id === id)?.text.length ?? 0];
+    await u6step("Make Stage on uaplain", () => answer(up, { set: [["uaplain", { trackerRole: "stage", boldRanges: bold("uaplain"), ...structural() }], ["uaplain1", { boldRanges: bold("uaplain1"), updatedAt: ++clock }]], origin: "main" }));
+    await u6step("⌥↑ on uap2", async () => {
+      const mark = await focusAt(up, "uap2");
+      await up.keyboard.press("Alt+ArrowUp");
+      await frames(up);
+      const sent = await up.evaluate((m) => window.__PF_QA_CALLS.slice(m).filter((c) => c.cmd === "move_node_by").map((c) => [c.args.node, c.args.offset]), mark);
+      await answer(up, { set: [["uap2", { position: -1024, ...structural() }]], origin: "main" });
+      await leave(up);
+      return sent;
+    });
+    await u6step("Tab on ualoose", async () => {
+      const mark = await focusAt(up, "ualoose");
+      await up.keyboard.press("Tab");
+      await frames(up);
+      const sent = await up.evaluate((m) => window.__PF_QA_CALLS.slice(m).filter((c) => c.cmd === "indent_node").map((c) => c.args.node), mark);
+      await answer(up, { set: [["ualoose", { parent: "uas2", position: 2048, boldRanges: bold("ualoose"), ...structural() }]], origin: "main" });
+      await leave(up);
+      return sent;
+    });
+    await u6step("Remove Stage on uas1", () => answer(up, { set: [["uas1", { trackerRole: null, ...structural() }]], origin: "main" }));
+    await u6step("Delete uaq1", () => answer(up, { cut: ["uaq1"], origin: "main" }));
+    await u6step("uaq2 made a divider", () => answer(up, { set: [["uaq2", { kind: "line", ...structural() }]], origin: "main" }));
+    await u6step("a project from another device", () =>
+      answer(up, {
+        add: [node("ud", null, 1536, "Draco", "bulletPoint", { trackerRole: "project" }), node("uds1", "ud", 0, "Plan", "bulletPoint", { trackerRole: "stage" }), node("udp1", "uds1", 0, "Sketch", "checkbox"), node("udp2", "uds1", 1024, "Draw", "checkbox")],
+        origin: "sync",
+      }),
+    );
+    // Scroll the pane to Cygnus and its lane sideways, then give it a tenth phase.
+    const scrolls = () =>
+      up.evaluate(() => {
+        const pane = document.querySelector(".tracker-pane");
+        const lane = document.querySelector('.tracker-project[data-project-id="uc"] .tracker-lane');
+        return { pane: Math.round(pane.scrollTop), lane: Math.round(lane.scrollLeft), paneMax: pane.scrollHeight - pane.clientHeight, laneMax: lane.scrollWidth - lane.clientWidth };
+      });
+    await up.evaluate(() => {
+      const pane = document.querySelector(".tracker-pane");
+      pane.scrollTop = pane.scrollHeight;
+      document.querySelector('.tracker-project[data-project-id="uc"] .tracker-lane').scrollLeft = 150;
+    });
+    await settle(up);
+    const u6scroll = { before: await scrolls() };
+    await u6step("a tenth phase in ucs1", () => answer(up, { add: [node("ucp9", "ucs1", 9 * 1024, "Cygnus phase 10", "checkbox")], origin: "main" }));
+    u6scroll.after = await scrolls();
+    log.u6 = { steps: u6, scroll: u6scroll };
+    const UC9 = `ucs1[ucp0:1* ${Array.from({ length: 8 }, (_, i) => `ucp${i + 1}:${i + 2}`).join(" ")}]`;
+    const WANT_U6 = [
+      [["ua: uas1[uap1:1* uap2:2 uap3:3] | uaplain[uaplain1:1] | uas2[uaq1:1 uaq2:2]", "ub: ubs1[ubp1:1*] | ubs2[ubq1:1✓]", `uc: ${UC9}`], ["ProjectTracker:", "TrackerProject:ua", "TrackerStage:uas2"], ["StageName:uaplain", "TrackerChevron:uaplain1", "TrackerStage:uaplain"]],
+      [["ua: uas1[uap2:1* uap1:2 uap3:3] | uaplain[uaplain1:1] | uas2[uaq1:1 uaq2:2]"], ["ProjectTracker:", "TrackerProject:ua", "TrackerStage:uas1", "TrackerChevron:uap1", "TrackerChevron:uap2"], []],
+      [["ua: uas1[uap2:1* uap1:2 uap3:3] | uaplain[uaplain1:1] | uas2[uaq1:1 uaq2:2 ualoose:3]"], ["ProjectTracker:", "TrackerProject:ua", "TrackerStage:uas2"], ["TrackerChevron:ualoose"]],
+      [["ua: uaplain[uaplain1:1*] | uas2[uaq1:1 uaq2:2 ualoose:3]"], ["ProjectTracker:", "TrackerProject:ua", "TrackerStage:uaplain", "TrackerStage:uas2", "TrackerChevron:uaplain1"], []],
+      [["ua: uaplain[uaplain1:1*] | uas2[uaq2:1 ualoose:2]"], ["ProjectTracker:", "TrackerProject:ua", "TrackerStage:uas2", "TrackerChevron:uaq2", "TrackerChevron:ualoose"], []],
+      [["ua: uaplain[uaplain1:1*] | uas2[ualoose:1]"], ["ProjectTracker:", "TrackerProject:ua", "TrackerStage:uas2", "TrackerChevron:ualoose"], []],
+      [["ua: uaplain[uaplain1:1*] | uas2[ualoose:1]", "ub: ubs1[ubp1:1*] | ubs2[ubq1:1✓]", "ud: uds1[udp1:1* udp2:2]", `uc: ${UC9}`], ["ProjectTracker:"], ["ProjectHead:ud", "StageName:uds1", "TrackerChevron:udp1", "TrackerChevron:udp2", "TrackerProject:ud", "TrackerStage:uds1"]],
+      [[null, null, null, `uc: ${UC9.slice(0, -1)} ucp9:10]`], ["ProjectTracker:", "TrackerProject:uc", "TrackerStage:ucs1"], ["TrackerChevron:ucp9"]],
+    ];
+    const u6miss = u6
+      .map((s, i) => {
+        const [lanes, rendered, mounted] = WANT_U6[i];
+        const lanesOk = lanes.every((l, j) => l === null || s.lanes[j] === l) && (lanes.length > 1 ? s.lanes.length === lanes.length : true);
+        return lanesOk && same(s.rendered, [...rendered].sort()) && same(s.mounted, [...mounted].sort()) && s.derived === 1 ? null : `${s.name}: lanes ${JSON.stringify(s.lanes)} rendered ${JSON.stringify(s.rendered)} mounted ${JSON.stringify(s.mounted)} derived ${s.derived}`;
+      })
+      .filter(Boolean);
+    const u6ok = u6.length === WANT_U6.length && u6miss.length === 0 && same(u6[1].out, [["uap2", -1]]) && same(u6[2].out, ["ualoose"]) && u6scroll.before.lane === 150 && u6scroll.before.pane > 0 && same(u6scroll.after, { ...u6scroll.after, pane: u6scroll.before.pane, lane: 150 }) && u6scroll.after.laneMax > u6scroll.before.laneMax;
+    checks.push([`29 U6 (3.5, D3, D4): a structure change re-derives the lanes and their numbers once and re-renders only the lane it changed — ${u6.map((s, i) => `${s.name}: ${s.lanes.filter((l) => !(i ? u6[i - 1].lanes : u5.lanesBack).includes(l)).join(", ")} (re-rendered ${s.rendered.length}, mounted ${s.mounted.length}, derived ${s.derived})`).join("; ")}; the gestures asked ${JSON.stringify(u6[1].out)} and ${JSON.stringify(u6[2].out)}; the pane kept its scroll (${u6scroll.before.pane} → ${u6scroll.after.pane}) and Cygnus's lane its sideways one (${u6scroll.before.lane} → ${u6scroll.after.lane})${u6miss.length ? ` — MISS ${u6miss.join(" | ")}` : ""}`, u6ok]);
+
+    // U7: a project whose last stage goes stays, with no lane: Remove Stage on Borealis's open stage, then its
+    // completed stage deleted — its head still drawn (the same element, never remounted), its lane empty.
+    const u7 = {};
+    await up.evaluate(() => {
+      document.querySelector('.tracker-project[data-project-id="ub"]').__qaMark = "ub";
+    });
+    u7.demote = await counted(up, () => answer(up, { set: [["ubs1", { trackerRole: null, ...structural() }]], origin: "main" }));
+    u7.lanes1 = await lanesOf(up);
+    u7.cut = await counted(up, () => answer(up, { cut: ["ubs2"], origin: "main" }));
+    u7.lanes2 = await lanesOf(up);
+    u7.ub = await up.evaluate(() => {
+      const p = document.querySelector('.tracker-project[data-project-id="ub"]');
+      return p ? { mark: p.__qaMark ?? null, name: p.querySelector(".tracker-pname")?.textContent, caret: p.querySelector(".tracker-pcaret")?.getAttribute("aria-label"), laneKids: p.querySelector(".tracker-lane").children.length } : null;
+    });
+    log.u7 = u7;
+    checks.push([`29 U7 (3.5): a project whose last stage goes stays, with no lane — Remove Stage on Borealis's open stage (${u7.lanes1[1]}), then its completed stage deleted (${u7.lanes2[1]}): its head still drawn, the same element (${JSON.stringify(u7.ub)}), only its lane re-rendered (${JSON.stringify(u7.demote.rendered)}, ${JSON.stringify(u7.cut.rendered)})`, u7.lanes1[1] === "ub: ubs2[ubq1:1✓]" && u7.lanes2[1] === "ub: " && u7.ub?.mark === "ub" && u7.ub.name === "Borealis" && u7.ub.caret === "Collapse Borealis" && u7.ub.laneKids === 0 && same(u7.demote.rendered, ["ProjectTracker:", "TrackerProject:ub", "TrackerStage:ubs2"]) && same(u7.cut.rendered, ["ProjectTracker:", "TrackerProject:ub"]) && u7.demote.mounted.length === 0 && u7.cut.mounted.length === 0 && u7.demote.derived === 1 && u7.cut.derived === 1]);
+
+    // U8: D12 — the view state of a deleted node is pruned, end to end: a chevron opened in the pane and then
+    // deleted leaves its project's expanded list, a folded project deleted leaves the folds, and the pruned view
+    // is what is persisted; the deleted nodes coming back (an undo's answer, the same records) draw collapsed and
+    // unfolded, as collapse does.
+    const u8 = {};
+    await up.locator('.tracker-cell[data-phase-id="ualoose"] .tracker-disc').click();
+    await up.locator('.tracker-project[data-project-id="ub"] .tracker-pcaret').click();
+    await up.waitForTimeout(400);
+    u8.touched = await viewOf(up);
+    const ualoose = await up.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/mirror.ts")).mirror.get("ualoose"));
+    const ub = await up.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/mirror.ts")).mirror.get("ub"));
+    await answer(up, { cut: ["ualoose"], origin: "main" });
+    await settle(up);
+    u8.noPhase = await viewOf(up);
+    await answer(up, { cut: ["ub"], origin: "main" });
+    await settle(up);
+    u8.noProject = await viewOf(up);
+    await up.waitForTimeout(350);
+    u8.stored = (await storedOf(up)).own;
+    u8.lanesGone = await lanesOf(up);
+    await answer(up, { add: [ub, ualoose], origin: "undo" });
+    await settle(up);
+    u8.back = { view: await viewOf(up), lanes: await lanesOf(up), shut: await up.evaluate(() => document.querySelector('.tracker-project[data-project-id="ub"]')?.classList.contains("tracker-shut") ?? null) };
+    log.u8 = u8;
+    checks.push([`29 U8 (3.5, D12): the view state of a deleted node is pruned — Atlas touched (${JSON.stringify(u8.touched.expanded)}) and Borealis folded (${JSON.stringify(u8.touched.folded)}); the opened phase deleted leaves Atlas's list (${JSON.stringify(u8.noPhase.expanded)}), Borealis deleted leaves the folds (${JSON.stringify(u8.noProject.folded)}), and that is what is persisted (${JSON.stringify({ expanded: u8.stored?.expanded, folded: u8.stored?.folded })}); brought back by an undo they draw collapsed and unfolded (${u8.back.lanes.join("; ")}; folded ${u8.back.shut})`, same(u8.touched.expanded, { ua: ["uaplain1", "ualoose"] }) && same(u8.touched.folded, ["ub"]) && same(u8.noPhase.expanded, { ua: ["uaplain1"] }) && same(u8.noPhase.folded, ["ub"]) && same(u8.noProject.folded, []) && same(u8.noProject.expanded, { ua: ["uaplain1"] }) && same(u8.stored?.expanded, { ua: ["uaplain1"] }) && same(u8.stored?.folded, []) && !u8.lanesGone.some((l) => l.startsWith("ub:")) && u8.back.lanes[0] === "ua: uaplain[uaplain1:1*] | uas2[ualoose:1]" && u8.back.lanes[1] === "ub: " && u8.back.shut === false && same(u8.back.view.expanded, { ua: ["uaplain1"] })]);
+
+    // U9: D9 — the last project going unmounts the pane, and neither the outline nor the focus pane remounts: a row
+    // being edited keeps its editor and its caret while every project is deleted one by one (the pane drawn while
+    // one counts); a project then arriving from another device mounts the pane again, the outline still the same.
+    await up.locator('.node-row[data-node-id="ulo0"] .node-text-static').click();
+    await frames(up);
+    await up.evaluate(() => {
+      document.querySelector(".outline-scroll").__qaMark = "outline";
+      document.querySelector(".focus-pane-shell").__qaMark = "focus";
+      window.__qaU9Editor = document.activeElement;
+    });
+    const u9mark = () =>
+      up.evaluate(() => {
+        const ed = document.activeElement;
+        const sel = getSelection();
+        let caret = null;
+        if (sel.rangeCount && ed?.classList.contains("node-editor")) {
+          const rg = document.createRange();
+          rg.selectNodeContents(ed);
+          rg.setEnd(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset);
+          caret = rg.toString().length;
+        }
+        return {
+          panes: document.querySelectorAll(".tracker-pane").length,
+          cls: document.querySelector(".app-body").className,
+          projects: [...document.querySelectorAll(".tracker-project")].map((p) => p.dataset.projectId),
+          outline: document.querySelector(".outline-scroll")?.__qaMark ?? null,
+          focus: document.querySelector(".focus-pane-shell")?.__qaMark ?? null,
+          editor: ed?.classList.contains("node-editor") ? ed.closest(".node-row")?.dataset.nodeId ?? null : null,
+          sameEditor: ed === window.__qaU9Editor,
+          caret,
+        };
+      });
+    const u9 = { start: await u9mark(), steps: [] };
+    for (const id of ["ua", "ub", "ud", "uc"]) {
+      await answer(up, { cut: [id], origin: "sync" });
+      await settle(up);
+      u9.steps.push({ id, ...(await u9mark()) });
+    }
+    u9.back = await counted(up, async () => {
+      await answer(up, { add: [node("ue", null, 4096, "Eridanus", "bulletPoint", { trackerRole: "project" }), node("ues1", "ue", 0, "Start", "bulletPoint", { trackerRole: "stage" }), node("uep1", "ues1", 0, "Begin", "checkbox")], origin: "sync" });
+      await settle(up);
+      return u9mark();
+    });
+    u9.lanesBack = await lanesOf(up);
+    log.u9 = u9;
+    const kept9 = (m) => m.outline === "outline" && m.focus === "focus" && m.editor === "ulo0" && m.sameEditor && m.caret === u9.start.caret;
+    checks.push([`29 U9 (3.5, D9): the projects deleted one by one (${u9.steps.map((s) => `${s.id} → ${s.panes ? `[${s.projects.join(", ")}]` : "no pane"}`).join(", ")}) unmount the pane with the last (.app-body${u9.steps.at(-1)?.cls.replace(/^app-body/, "")}), and neither the outline nor the focus pane remounts — the row being edited keeps the same editor, its caret at ${u9.start.caret} (${JSON.stringify(u9.steps.map((s) => s.caret))}); a project arriving from another device mounts the pane again (${JSON.stringify(u9.back.mounted)}; ${u9.lanesBack.join("; ")}), the outline still the same (${JSON.stringify({ outline: u9.back.out.outline, editor: u9.back.out.editor, caret: u9.back.out.caret })})`, u9.start.editor === "ulo0" && u9.start.panes === 1 && same(u9.steps.map((s) => s.projects), [["ub", "ud", "uc"], ["ud", "uc"], ["uc"], []]) && u9.steps.slice(0, 3).every((s) => s.panes === 1 && / with-tracker/.test(s.cls)) && u9.steps[3].panes === 0 && !/with-tracker/.test(u9.steps[3].cls) && u9.steps.every(kept9) && u9.back.out.panes === 1 && kept9(u9.back.out) && u9.back.mounted.includes("ProjectTracker:") && u9.back.mounted.includes("TrackerChevron:uep1") && same(u9.lanesBack, ["ue: ues1[uep1:1*]"])]);
+    await up.close();
+
+    // U10: the iPad page follows the same live data — a peer's edit of a phase's title, a completion and a
+    // promotion each arriving as a delta.
+    const ipu = await shellPage(snap(LIVE_NODES), { width: 1032, height: 1376, init: APP_IMPORT + PERSIST() });
+    pages.push(ipu);
+    await settle(ipu);
+    const u10 = { start: await lanesOf(ipu) };
+    await answer(ipu, { set: [["uap2", { text: "Second phase, from the Mac\nmore", updatedAt: ++clock }]] });
+    await settle(ipu);
+    u10.title = await labelOf(ipu, "uap2");
+    await answer(ipu, { set: [["uap1", { isCompleted: true, completedAt: T, ...structural() }]] });
+    await ipu.waitForTimeout(350);
+    u10.done = await chevOf(ipu, "uap1");
+    await answer(ipu, { set: [["uaplain", { trackerRole: "stage", ...structural() }]] });
+    await settle(ipu);
+    u10.lanes = await lanesOf(ipu);
+    log.u10 = u10;
+    await ipu.close();
+    checks.push([`29 U10 (3.5): the iPad page follows the same live data — a peer's edit shows "${u10.title?.text}", a completion turns the chevron green (${u10.done.discBg}, "${u10.done.tag?.text}") and moves the expanded one on, a promotion adds its stage (${u10.lanes[0]})`, same(u10.start, u0) && u10.title?.text === "Second phase, from the Mac" && u10.done.done && sameRgba(u10.done.discBg, GREEN) && u10.done.tag?.text === "PHASE 1" && u10.lanes[0] === "ua: uas1[uap1:1✓ uap2:2* uap3:3] | uaplain[uaplain1:1] | uas2[uaq1:1 uaq2:2]"]);
     ranToEnd = true;
   } catch (err) {
     log.aborted = String(err?.stack ?? err).slice(0, 600);

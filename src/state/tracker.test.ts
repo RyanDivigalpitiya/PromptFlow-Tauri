@@ -25,7 +25,7 @@ vi.mock("../lib/tracker", async (original) => {
 
 const { mirror, startMirror } = await import("./mirror");
 const { deriveTracker } = await import("../lib/tracker");
-const { chipFor, currentTracker, isTrackedRow, trackerChipOf } = await import("./tracker");
+const { chipFor, currentTracker, isTrackedRow, keepUnchanged, trackerChipOf } = await import("./tracker");
 const derives = vi.mocked(deriveTracker);
 
 function rec(id: string, parent: string | null, position: number, extra: Partial<NodeRec> = {}): NodeRec {
@@ -120,6 +120,117 @@ describe("the chips' tracker is derived once per structure version (step 2.3)", 
     expect(label("s2")).toBe("Stage 1");
     expect(label("a")).toBeNull();
     expect(derives).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("a re-derivation keeps what did not change (step 3.5, keepUnchanged)", () => {
+  /** p (s1: a, b; s2: c) and q (t1: d), plus a plain root with a child. */
+  const twoProjects = () =>
+    load([
+      rec("p", null, 1024, { trackerRole: "project" }),
+      rec("s1", "p", 1024, { trackerRole: "stage" }),
+      rec("a", "s1", 1024),
+      rec("b", "s1", 2048),
+      rec("s2", "p", 2048, { trackerRole: "stage" }),
+      rec("c", "s2", 1024),
+      rec("q", null, 2048, { trackerRole: "project" }),
+      rec("t1", "q", 1024, { trackerRole: "stage" }),
+      rec("d", "t1", 1024),
+      rec("root", null, 3072),
+      rec("leaf", "root", 1024),
+    ]);
+  const byId = (id: string) => currentTracker().projects.find((x) => x.id === id)!;
+
+  it("a structural change the tracker does not read — a plain row inserted, moved, completed, pinned or deleted — derives once and answers the SAME tracker", async () => {
+    await twoProjects();
+    const t = currentTracker();
+    derives.mockClear();
+    const steps: DeltaOp[][] = [
+      [up(rec("new", "root", 2048))],
+      [up({ ...now("leaf"), position: 4096, structureUpdatedAt: 2 })],
+      [up({ ...now("leaf"), isCompleted: true, structureUpdatedAt: 3 })],
+      [up({ ...now("root"), isHighlighted: true, focusPosition: 1024, structureUpdatedAt: 4 })],
+      [{ type: "delete", id: "new" }],
+    ];
+    for (const ops of steps) {
+      const v = mirror.structureVersion();
+      send(ops);
+      expect(mirror.structureVersion()).toBeGreaterThan(v);
+      expect(currentTracker()).toBe(t);
+    }
+    expect(derives).toHaveBeenCalledTimes(steps.length);
+  });
+
+  it("a change in one project keeps every other project, and in that project every other stage, as the SAME objects; the roles follow", async () => {
+    await twoProjects();
+    const [p0, q0] = [byId("p"), byId("q")];
+    // ⌥↑ on b: s1 renumbers its phases, s2 and q are untouched.
+    send([up({ ...now("b"), position: 512, structureUpdatedAt: 2 })]);
+    const [p1, q1] = [byId("p"), byId("q")];
+    expect(p1).not.toBe(p0);
+    expect(q1).toBe(q0);
+    expect(p1.stages[0]).not.toBe(p0.stages[0]);
+    expect(p1.stages[1]).toBe(p0.stages[1]);
+    expect(p1.stages[0].phases.map((ph) => [ph.id, ph.number])).toEqual([["b", 1], ["a", 2]]);
+    expect([label("b"), label("a"), label("c"), label("d")]).toEqual(["Phase 1", "Phase 2", "Phase 1", "Phase 1"]);
+    // A completion of d: a new q and t1, p kept.
+    send([up({ ...now("d"), isCompleted: true, structureUpdatedAt: 3 })]);
+    expect(byId("p")).toBe(p1);
+    expect(byId("q")).not.toBe(q1);
+    expect(byId("q").stages[0].phases[0].isCompleted).toBe(true);
+    // Un-completed: a new q again, equal to the first — the tracker is a new object, p still kept.
+    const t = currentTracker();
+    send([up({ ...now("d"), isCompleted: false, structureUpdatedAt: 4 })]);
+    expect(currentTracker()).not.toBe(t);
+    expect(byId("q")).toEqual(q0);
+    expect(byId("p")).toBe(p1);
+  });
+
+  it("a stage renumbered by a demotion above it, a project added, removed or moved among the roots: a new tracker, and every project left as it was is kept", async () => {
+    await twoProjects();
+    const [p0, q0] = [byId("p"), byId("q")];
+    // Remove Stage on s1: s2 becomes STAGE 1 — a new object although its phases are as they were.
+    send([up({ ...now("s1"), trackerRole: null, structureUpdatedAt: 2 })]);
+    expect(byId("p").stages.map((s) => [s.id, s.number])).toEqual([["s2", 1]]);
+    expect(byId("p").stages[0]).not.toBe(p0.stages[1]);
+    expect(byId("q")).toBe(q0);
+    // A project arriving from another device, between p and q.
+    const p1 = byId("p");
+    send([up(rec("r", null, 1536, { trackerRole: "project" }))]);
+    expect(currentTracker().projects.map((x) => x.id)).toEqual(["p", "r", "q"]);
+    expect([byId("p"), byId("q")]).toEqual([p1, q0]);
+    expect(byId("p")).toBe(p1);
+    expect(byId("q")).toBe(q0);
+    // q moved above p: the same project objects in a new order, in a new tracker.
+    const t = currentTracker();
+    send([up({ ...now("q"), position: 512, structureUpdatedAt: 3 })]);
+    expect(currentTracker()).not.toBe(t);
+    expect(currentTracker().projects.map((x) => x.id)).toEqual(["q", "p", "r"]);
+    expect(byId("q")).toBe(q0);
+    // r removed.
+    send([{ type: "delete", id: "r" }]);
+    expect(currentTracker().projects.map((x) => x.id)).toEqual(["q", "p"]);
+    expect(byId("p")).toBe(p1);
+  });
+
+  it("keepUnchanged itself: no earlier answer gives the new one; equal trees give the earlier one; an added, dropped or reordered phase is a new stage", () => {
+    const stage = (id: string, number: number, phases: [string, boolean][]) => ({ id, number, phases: phases.map(([pid, done], i) => ({ id: pid, number: i + 1, isCompleted: done })) });
+    const tracker = (stages: ReturnType<typeof stage>[]) => ({ projects: [{ id: "p", stages }], roles: new Map() });
+    const a = tracker([stage("s", 1, [["x", false], ["y", false]])]);
+    expect(keepUnchanged(null, a)).toBe(a);
+    expect(keepUnchanged(a, tracker([stage("s", 1, [["x", false], ["y", false]])]))).toBe(a);
+    for (const changed of [
+      [stage("s", 1, [["x", false]])],
+      [stage("s", 1, [["y", false], ["x", false]])],
+      [stage("s", 1, [["x", true], ["y", false]])],
+      [stage("s", 2, [["x", false], ["y", false]])],
+      [stage("s", 1, [["x", false], ["y", false]]), stage("s2", 2, [])],
+    ]) {
+      const next = keepUnchanged(a, tracker(changed));
+      expect(next).not.toBe(a);
+      expect(next.projects[0]).not.toBe(a.projects[0]);
+      expect(next.projects[0].stages.map((s) => s.phases.map((ph) => [ph.id, ph.number, ph.isCompleted]))).toEqual(changed.map((s) => s.phases.map((ph) => [ph.id, ph.number, ph.isCompleted])));
+    }
   });
 });
 

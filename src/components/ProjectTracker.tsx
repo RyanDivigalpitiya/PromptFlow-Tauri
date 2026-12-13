@@ -15,7 +15,7 @@ import {
   trackerPaneShown,
   trackerRowSize,
 } from "../lib/trackerPane";
-import { expandedPhasesOf, isFolded, setChevron, setFolded, setPaneHeight, type TrackerView } from "../lib/trackerView";
+import { expandedPhasesFrom, isFolded, setChevron, setFolded, setPaneHeight, touchedPhasesOf, type TrackerView } from "../lib/trackerView";
 import { mirror, subscribeNode, subscribeStructure } from "../state/mirror";
 import { currentTracker } from "../state/tracker";
 import { useWindowState } from "../state/windowState";
@@ -35,10 +35,16 @@ import "./ProjectTracker.css";
  * green, holding the adopted Checkmark, with the struck-through PHASE n tag under it); expanded it
  * also shows the word "Phase" and the title, exactly as wide as its content.
  *
- * Render grain. The pane re-derives on the STRUCTURE version only — `currentTracker()`, the shared
- * memo the outline's chips read (`state/tracker.ts`) — and on this window's tracker view (D12). Each
- * label subscribes to its own node and reads its first line (D14, `useLabel`): a keystroke in the
- * outline re-renders only the label of the node typed into, and only when its first line changed.
+ * Render grain (step 3.5: live data). The pane re-derives on the STRUCTURE version only —
+ * `currentTracker()`, the shared memo the outline's chips read (`state/tracker.ts`) — and on this
+ * window's tracker view (D12). Each label subscribes to its own node and reads its first line (D14,
+ * `useLabel`): a keystroke in the outline re-renders only the label of the node typed into, and only
+ * when its first line changed. A re-derivation hands back the same stage and project objects where
+ * nothing moved (`keepUnchanged`), and every level of the pane is memo'd on them — the pane itself
+ * (no props, so the App re-rendering for a new node count re-renders nothing here), each project's
+ * lane (its project, its fold and its own expanded list) and each stage — so a promotion, a
+ * demotion, a reorder, an indent, a delete, a completion or a remote delta re-renders the lane it
+ * changed and nothing else, and an outline change the tracker does not read none of it.
  *
  * The divider (step 3.4, `TrackerSplit`): a 1 px row that stays in the layout, and its handle, which
  * drags the pane's height 1:1 and commits it to the window's view on release (D12, persisted). On the
@@ -94,8 +100,9 @@ function useLabel(id: string): string {
 const editView = (edit: (view: TrackerView) => TrackerView) => useWindowState.getState().updateTracker(edit);
 
 /** The pane and its divider, one grid row each (`tracker` and `split`), rendered together so they
- * mount and unmount together. Mounted by `App` only while `useTrackerPaneShown()`. */
-export function ProjectTracker() {
+ * mount and unmount together. Mounted by `App` only while `useTrackerPaneShown()`. Memo'd with no
+ * props: it re-renders only for its own subscriptions (the tracker, the view, the font size). */
+export const ProjectTracker = memo(function ProjectTracker() {
   const tracker = useSyncExternalStore(subscribeStructure, currentTracker);
   const fontSize = useWindowState((s) => s.fontSize);
   const view = useWindowState((s) => s.tracker);
@@ -106,14 +113,14 @@ export function ProjectTracker() {
       <section ref={paneRef} className="tracker-pane" aria-label="Project Tracker" style={{ fontSize: font }} onMouseDown={keepCaret}>
         <div className="tracker-list">
           {tracker.projects.map((p) => (
-            <TrackerProject key={p.id} project={p} folded={isFolded(view, p.id)} expanded={expandedPhasesOf(view, p)} />
+            <TrackerProject key={p.id} project={p} folded={isFolded(view, p.id)} touched={touchedPhasesOf(view, p.id)} />
           ))}
         </div>
       </section>
       <TrackerSplit paneRef={paneRef} font={font} />
     </>
   );
-}
+});
 
 /** A box's content height: the grid's own height, which `trackerRowSize`'s percentages resolve against. */
 function contentHeight(el: HTMLElement): number {
@@ -146,7 +153,7 @@ function contentHeight(el: HTMLElement): number {
  * compat events at the press's start, by then over a chevron or an outline row, are eaten
  * (`eatGripCompat`).
  */
-function TrackerSplit({ paneRef, font }: { paneRef: React.RefObject<HTMLElement | null>; font: string }) {
+const TrackerSplit = memo(function TrackerSplit({ paneRef, font }: { paneRef: React.RefObject<HTMLElement | null>; font: string }) {
   const splitRef = useRef<HTMLDivElement>(null);
   /** The live drag's abort (a new press aborts a stale one first). */
   const press = useRef<(() => void) | null>(null);
@@ -239,11 +246,15 @@ function TrackerSplit({ paneRef, font }: { paneRef: React.RefObject<HTMLElement 
       </button>
     </div>
   );
-}
+});
 
 /** One project: its head, then its lane in the fold drawer (grid rows 1fr ⇄ 0fr). A folded lane is
- * `inert`, so nothing clipped away can be reached. */
-function TrackerProject({ project, folded, expanded }: { project: TrackedProject; folded: boolean; expanded: ReadonlySet<string> }) {
+ * `inert`, so nothing clipped away can be reached. Memo'd on the derived project (the same object
+ * while its lane is unchanged, `keepUnchanged`), its fold and its own expanded list (`touched`, the
+ * same array until one of its chevrons is clicked; undefined while untouched, when the default — its
+ * first incomplete phase — is read from the project). */
+const TrackerProject = memo(function TrackerProject({ project, folded, touched }: { project: TrackedProject; folded: boolean; touched: readonly string[] | undefined }) {
+  const expanded = useMemo(() => expandedPhasesFrom(touched, project), [touched, project]);
   const last = project.stages.length - 1;
   return (
     <div className={"tracker-project" + (folded ? " tracker-shut" : "")} data-project-id={project.id}>
@@ -266,7 +277,7 @@ function TrackerProject({ project, folded, expanded }: { project: TrackedProject
       </div>
     </div>
   );
-}
+});
 
 /** A project's name (its first line, ellipsized when long) and the caret that folds its lane. */
 const ProjectHead = memo(function ProjectHead({ id, folded }: { id: string; folded: boolean }) {
@@ -292,9 +303,21 @@ const ProjectHead = memo(function ProjectHead({ id, folded }: { id: string; fold
   );
 });
 
+interface TrackerStageProps {
+  projectId: string;
+  stage: TrackedStage;
+  expanded: ReadonlySet<string>;
+}
+
+/** A stage re-renders only when its own derived stage changed (`keepUnchanged` keeps the object
+ * otherwise) or one of ITS chevrons opened or closed: the project's expanded set is a new object
+ * whenever the project's lane changes anywhere, so it is compared by this stage's phases only. */
+const sameStage = (a: TrackerStageProps, b: TrackerStageProps): boolean =>
+  a.projectId === b.projectId && a.stage === b.stage && a.stage.phases.every((ph) => a.expanded.has(ph.id) === b.expanded.has(ph.id));
+
 /** A stage: its head (`STAGE:`, its name upper-cased by CSS, a rule that stops short of the last
  * chevron's point) over its row of chevrons. */
-function TrackerStage({ projectId, stage, expanded }: { projectId: string; stage: TrackedStage; expanded: ReadonlySet<string> }) {
+const TrackerStage = memo(function TrackerStage({ projectId, stage, expanded }: TrackerStageProps) {
   return (
     <div className="tracker-stage" data-stage-id={stage.id}>
       <div className="tracker-shead">
@@ -309,7 +332,7 @@ function TrackerStage({ projectId, stage, expanded }: { projectId: string; stage
       </div>
     </div>
   );
-}
+}, sameStage);
 
 const StageName = memo(function StageName({ id }: { id: string }) {
   const name = useLabel(id);

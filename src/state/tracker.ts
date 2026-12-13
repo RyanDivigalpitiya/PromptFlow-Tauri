@@ -1,5 +1,5 @@
 import { caps } from "../lib/platform";
-import { deriveTracker, type EffectiveRole, type Tracker } from "../lib/tracker";
+import { deriveTracker, type EffectiveRole, type TrackedProject, type TrackedStage, type Tracker } from "../lib/tracker";
 import { mirror } from "./mirror";
 
 /**
@@ -11,20 +11,58 @@ import { mirror } from "./mirror";
  * version — a node inserted, deleted, reparented or repositioned, a completion, a `trackerRole`
  * change, a kind flip into or out of a divider (`mirror.ts`) — while typing does not, so a text
  * keystroke derives nothing and re-renders nothing but its own row. The chips (step 2.3) read it
- * through `trackerChipOf`, the row editor's start bold (step 2.4) through `isTrackedRow`; the pane
- * (Phase 3) will read `currentTracker()` itself.
+ * through `trackerChipOf`, the row editor's start bold (step 2.4) through `isTrackedRow`, and the
+ * pane (`components/ProjectTracker.tsx`) through `currentTracker()` itself.
+ *
+ * A re-derivation keeps what did not change (step 3.5, `keepUnchanged`): every stage and project
+ * whose numbers, phases and completions are as they were is the SAME object as before, and when
+ * nothing the tracker draws changed — a plain row typed into a new line, moved, completed or pinned,
+ * which all move the structure version — the answer is the previous tracker itself. So the pane's
+ * memo'd lanes re-render only where the derivation actually moved.
  */
 let derivedAt = -1;
 let derived: Tracker | null = null;
 
-/** The tracker for the mirror as it stands: the same object until the structure version moves. */
+/** The tracker for the mirror as it stands: derived once per structure version, and the same object
+ * until what it derives changes (`keepUnchanged`). */
 export function currentTracker(): Tracker {
   const v = mirror.structureVersion();
   if (derived === null || v !== derivedAt) {
-    derived = deriveTracker(mirror);
+    derived = keepUnchanged(derived, deriveTracker(mirror));
     derivedAt = v;
   }
   return derived;
+}
+
+/** `next` with every stage and project that equals its namesake in `prev` (by id: the same number,
+ * the same phases in the same order with the same numbers and completions, the same stages) replaced
+ * by that earlier object — and `prev` itself when every project is kept, in the same order. The
+ * roles are a function of the projects (every entry names a node of the tree, with its numbers), so
+ * a kept tree keeps its roles too. Pure; the pane's memos (`TrackerProject`, `TrackerStage`) rely on
+ * it, so a change to one project's lane re-renders that lane alone. */
+export function keepUnchanged(prev: Tracker | null, next: Tracker): Tracker {
+  if (prev === null) return next;
+  const before = new Map(prev.projects.map((p) => [p.id, p]));
+  const projects = next.projects.map((p) => keepProject(before.get(p.id), p));
+  const same = projects.length === prev.projects.length && projects.every((p, i) => p === prev.projects[i]);
+  return same ? prev : { projects, roles: next.roles };
+}
+
+function keepProject(old: TrackedProject | undefined, p: TrackedProject): TrackedProject {
+  const before = new Map((old?.stages ?? []).map((s) => [s.id, s]));
+  const stages = p.stages.map((s) => keepStage(before.get(s.id), s));
+  if (old && old.stages.length === stages.length && stages.every((s, i) => s === old.stages[i])) return old;
+  return { ...p, stages };
+}
+
+function keepStage(old: TrackedStage | undefined, s: TrackedStage): TrackedStage {
+  if (!old || old.number !== s.number || old.phases.length !== s.phases.length) return s;
+  for (let i = 0; i < s.phases.length; i++) {
+    const a = old.phases[i];
+    const b = s.phases[i];
+    if (a.id !== b.id || a.number !== b.number || a.isCompleted !== b.isCompleted) return s;
+  }
+  return old;
 }
 
 /** A chip's two looks (pt.css): PROJECT and STAGE in the tracker's blue, PHASE in grey. */
