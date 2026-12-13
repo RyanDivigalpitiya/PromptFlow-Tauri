@@ -286,7 +286,7 @@ describe("outside a page (no stamp)", () => {
   it("is the desktop, with the desktop's capabilities", () => {
     expect(platform).toBe("desktop");
     expect(idiom).toBe("desktop");
-    expect(caps.nativeMenus && caps.nativeConfirm && caps.windowDrag && caps.dataSection && caps.backgroundDim).toBe(true);
+    expect(caps.nativeMenus && caps.nativeConfirm && caps.windowDrag && caps.dataSection && caps.backgroundDim && caps.projectTracker).toBe(true);
     expect(
       caps.solidBackground ||
         caps.dockByWidth ||
@@ -399,6 +399,25 @@ describe("which idiom answers what (Phase 13)", () => {
       expect(Object.fromEntries(PHASE15.map((k) => [k, c[k]]))).toEqual(want);
     });
   }
+  // The Project Tracker (its plan's D9, D10, D20): its UI — the ⋯ menu's entries, the chips, the pane,
+  // Presentation Mode — on the desktop and the iPad, never on the iPhone, which only carries the data.
+  // Mobile with no idiom stamp is an iPad, as everywhere above, so it gets the tracker too.
+  const TRACKER: [string, Record<string, string>, boolean][] = [
+    ["the desktop (no stamp)", {}, true],
+    ["an iPad", { platform: "mobile", idiom: "pad" }, true],
+    ["mobile with no idiom (an iPad)", { platform: "mobile" }, true],
+    ["an iPhone", { platform: "mobile", idiom: "phone" }, false],
+  ];
+  for (const [name, dataset, want] of TRACKER) {
+    it(`the Project Tracker (D10, D20) on ${name}: projectTracker ${want}`, async () => {
+      const c = await capsUnder(dataset);
+      expect(c.projectTracker).toBe(want);
+    });
+  }
+  // A desktop stamp the module does not know (anything but "mobile") is the desktop: the tracker.
+  it("the Project Tracker on a page whose platform stamp is not \"mobile\" (the desktop, whatever its idiom stamp says): projectTracker true", async () => {
+    expect((await capsUnder({ platform: "desktop", idiom: "phone" })).projectTracker).toBe(true);
+  });
   // The spike panel's printed checklist is the gate Ryan runs on that device: gate 4's on the iPad,
   // gate 5a's on the iPhone (design-p13 §9), never both, and none on the desktop.
   const GATES: [string, Record<string, string>, { gate4Checklist: boolean; gate5Checklist: boolean }][] = [
