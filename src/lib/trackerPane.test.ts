@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { storedPaneHeight } from "./trackerView";
 import {
   chevronPress,
   discIsTwoDigit,
+  dragPaneHeight,
+  paneDragCommits,
   paneHeightIn,
   TRACKER_OUTLINE_FLOOR,
   TRACKER_PANE_DEFAULT,
@@ -90,5 +93,46 @@ describe("what the pane draws (step 3.3)", () => {
     expect(chevronPress(true, false)).toBe("collapse");
     // The title text of an expanded chevron is the label's (Phase 4 edits it): never a collapse.
     expect(chevronPress(true, true)).toBe("label");
+  });
+});
+
+describe("the divider's drag (step 3.4)", () => {
+  it("follows the pointer 1:1 from the height drawn at the press, clamped as the grid clamps", () => {
+    // From the mockup's 338 in its 856 px main column, a 100 px drag down and a 100 px drag up.
+    expect(dragPaneHeight(338, 100, 856)).toBe(438);
+    expect(dragPaneHeight(338, -100, 856)).toBe(238);
+    expect(dragPaneHeight(338, 0, 856)).toBe(338);
+    // The outline keeps its floor (856 − 216 = 640, the mockup's ceiling) and the pane its 96.
+    expect(dragPaneHeight(338, 2000, 856)).toBe(640);
+    expect(dragPaneHeight(338, -2000, 856)).toBe(96);
+    // A window too short for both floors: the pane's wins.
+    expect(dragPaneHeight(96, 50, 280)).toBe(96);
+    // Back from past a clamp, it follows the pointer again from where the press began.
+    expect(dragPaneHeight(338, 400, 856)).toBe(640);
+    expect(dragPaneHeight(338, 250, 856)).toBe(588);
+  });
+
+  it("draws whole px, the stored form, so the release commits exactly what it drew", () => {
+    // The default share at a 1056 px column is fractional (417.03…): the drag rounds it.
+    const start = paneHeightIn(null, 1056);
+    expect(Number.isInteger(start)).toBe(false);
+    for (const dy of [1, 7, -3, 120.4, -250.6]) {
+      const h = dragPaneHeight(start, dy, 1056);
+      expect(Number.isInteger(h)).toBe(true);
+      expect(Math.abs(h - (start + dy))).toBeLessThanOrEqual(0.5);
+      expect(storedPaneHeight(h)).toBe(h);
+    }
+  });
+
+  it("commits only a press that travelled past its slop: none for a mouse, the arena's for a finger", () => {
+    // A mouse: any travel commits; a still click does not.
+    expect(paneDragCommits(0, 0)).toBe(false);
+    expect(paneDragCommits(1, 0)).toBe(true);
+    expect(paneDragCommits(-1, 0)).toBe(true);
+    // A finger (SLOP_PX 6): a tap's jitter does not, a drag does, either way.
+    expect(paneDragCommits(6, 6)).toBe(false);
+    expect(paneDragCommits(-6, 6)).toBe(false);
+    expect(paneDragCommits(7, 6)).toBe(true);
+    expect(paneDragCommits(-40, 6)).toBe(true);
   });
 });

@@ -21649,8 +21649,11 @@ qaSection("29. tracker: pane (Project Tracker Phase 3) · 3.1: the layout");
 // and seeded into a new window, deleted ids pruned, a corrupt copy sanitized. Step 3.3's (T1–T9): the
 // lanes and the chevrons drawn from the mockup — what each draws, every size and colour against pt.css,
 // an expanded chevron exactly as wide as its content, the clicks (D13), the transitions in both states, a
-// lane scrolling sideways, a long name cut short, the iPad's caret and finger-mode hovers. Later steps of
-// Phase 3 add their own checks here.
+// lane scrolling sideways, a long name cut short, the iPad's caret and finger-mode hovers. Step 3.4's (D1–D9):
+// the divider and its handle — its geometry, the desktop's fades, a mouse's and a finger's drag (1:1,
+// clamped, committed and persisted), every press that commits nothing, the virtualizer through a drag, the
+// iPad's always-shown finger-sized handle, and no ghost click after a finger's drag. Later steps of Phase 3
+// add their own checks here.
 const trackerPane = await (async () => {
   const checks = [];
   const log = {};
@@ -22720,6 +22723,482 @@ const trackerPane = await (async () => {
       sameRgba(t9.caret.mouse.color, [255, 255, 255, 0.92]) && sameRgba(t9.caret.finger.color, [255, 255, 255, 0.35]);
     checks.push([`29 T9 (3.3, D19): the iPad page draws the same ${t9.projects} projects and ${t9.chevs} chevrons at ${t9.font}; its caret is a ${t9.caretW} × ${t9.caretH} px target (margins ${t9.margins.join(" / ")}) centred on the ${t9.headH} px head (${t9.centre} px off); in finger mode a hovered chevron keeps its rest colour (${t9.chev.mouse.bg} with the mouse → ${t9.chev.finger.bg}; completed ${t9.done.mouse.bg} → ${t9.done.finger.bg}) and so does the caret (${t9.caret.mouse.color} → ${t9.caret.finger.color}), the transitions left as written (${t9.chev.finger.dur})`, t9ok]);
 
+
+    // ---- step 3.4: the divider and its handle ---------------------------------------------------------
+    qaSection("29. tracker: pane (Project Tracker Phase 3) · 3.4: the divider and its handle");
+    // D1–D9: the divider between the pane and the outline and its handle (pt.css's divider section and its
+    // iPad block; ProjectTracker.tsx `TrackerSplit`, ProjectTracker.css) — its geometry in em (D17) and its
+    // hit band above the pane's foot and the outline's head; the desktop's line and grip hidden at rest and
+    // fading in and out over 180 ms; a mouse's drag (1:1, clamped, the accent and the cursor while it runs,
+    // committed to the window's view and persisted, the outline's caret kept, nothing sent to the store);
+    // every press that commits nothing (a pointercancel, a still click, another gesture's press, the pane
+    // unmounting mid-drag) putting back what React drew; the outline's virtualizer keeping its place and
+    // measuring through a drag; the iPad's handle always shown, finger-sized, under a finger (the slop, a
+    // second finger, a cancel) and leaving no ghost click behind. Screenshots: tracker-divider-desktop.png
+    // (hovered), tracker-divider-drag.png (mid-drag) and tracker-divider-ipad.png in qa's output folder,
+    // copied to docs/project-tracker/divider-*.png.
+    const ACCENT = [59, 130, 246, 1]; // styles.css --accent
+    const HAIR = [255, 255, 255, 0.08]; // pt.css --hair
+    const GRIP = [255, 255, 255, 0.36]; // pt.css .pf-splitgrip
+    const CLEAR = [0, 0, 0, 0];
+    /** The divider's boxes, computed styles and state. */
+    const splitOf = (pg) =>
+      pg.evaluate(() => {
+        const q = (n) => Math.round(n * 100) / 100;
+        const box = (el) => {
+          const r = el.getBoundingClientRect();
+          return { x: q(r.left), y: q(r.top), w: q(r.width), h: q(r.height), r: q(r.right), b: q(r.bottom), cx: q(r.left + r.width / 2), cy: q(r.top + r.height / 2) };
+        };
+        const split = document.querySelector(".tracker-split");
+        const hit = split.querySelector(".tracker-splithit");
+        const grip = hit.querySelector(".tracker-splitgrip");
+        const body = document.querySelector(".app-body");
+        const ss = getComputedStyle(split);
+        const hs = getComputedStyle(hit);
+        const gs = getComputedStyle(grip);
+        return {
+          split: box(split),
+          hit: box(hit),
+          grip: box(grip),
+          pane: box(document.querySelector(".tracker-pane")),
+          outline: box(document.querySelector(".outline-scroll")),
+          font: ss.fontSize,
+          line: ss.backgroundColor,
+          lineT: [ss.transitionProperty, ss.transitionDuration, ss.transitionTimingFunction],
+          gripOp: gs.opacity,
+          gripBg: gs.backgroundColor,
+          gripRad: gs.borderRadius,
+          gripT: [gs.transitionProperty, gs.transitionDuration, gs.transitionTimingFunction],
+          hitPad: [hs.paddingTop, hs.paddingRight, hs.paddingBottom, hs.paddingLeft],
+          hitCursor: hs.cursor,
+          hitTouch: hs.touchAction,
+          hitTag: hit.tagName,
+          hitTab: hit.tabIndex,
+          hitLabel: hit.getAttribute("aria-label"),
+          hovered: split.matches(":hover"),
+          resizing: body.classList.contains("tracker-resizing"),
+          row: body.style.getPropertyValue("--tracker-row"),
+          rowCursor: (() => {
+            const t = document.querySelector('.node-row[data-node-id="lr5"] .node-text-static');
+            return t ? getComputedStyle(t).cursor : null;
+          })(),
+        };
+      });
+    /** Whether each point hit-tests the handle (whatever is drawn on top there). */
+    const hitsAt = (pg, pts) => pg.evaluate((pts) => pts.map(([x, y]) => !!document.elementFromPoint(x, y)?.closest(".tracker-splithit")), pts);
+    const paneHOf = (pg) => pg.evaluate(() => Math.round(document.querySelector(".tracker-pane").getBoundingClientRect().height * 100) / 100);
+    /** The CSS transitions running on the line and the grip right now (property and duration). */
+    const runningOf = (pg) =>
+      pg.evaluate(() => {
+        const pick = (el) => el.getAnimations().map((a) => [a.transitionProperty ?? a.constructor.name, a.effect?.getTiming().duration ?? null]);
+        return { line: pick(document.querySelector(".tracker-split")), grip: pick(document.querySelector(".tracker-splitgrip")) };
+      });
+    const callsNow = (pg) => pg.evaluate(() => window.__PF_QA_CALLS.length);
+    const callsFrom = (pg, n) => pg.evaluate((n) => window.__PF_QA_CALLS.slice(n).map((x) => x.cmd), n);
+    const rowSizeOf = (pg, h) => pg.evaluate(async (h) => (await window.__PF_APP_IMPORT("/src/lib/trackerPane.ts")).trackerRowSize(h), h);
+    /** A synthetic press on the handle — `pointerType` "mouse" (pointerId 1) or "touch" (7) — its moves (each
+     * [dx, dy] from the press point, dispatched at the pressed element, as a touch's implicit capture and a
+     * mouse over the band would land them), `probe` read two frames after the last move, then the press's
+     * end: "up", "cancel" (a pointercancel), "second" (a second finger's pointerdown, then both lifts),
+     * "gesture" (a pinch's gesturestart, then the lift) or "none" (left live, for the caller to end). */
+    const pressSplit = (pg, { type = "mouse", moves = [], end = "up", probe = "null", at = null } = {}) =>
+      pg.evaluate(
+        async ({ type, moves, end, probe, at }) => {
+          const hit = document.querySelector(".tracker-splithit");
+          const r = hit.getBoundingClientRect();
+          const [x, y] = at ?? [r.left + r.width / 2, r.top + r.height / 2];
+          const id = type === "touch" ? 7 : 1;
+          const ev = (target, kind, px, py, pid = id) =>
+            target.dispatchEvent(new PointerEvent(kind, { pointerId: pid, pointerType: type, isPrimary: pid === id, button: kind === "pointermove" ? -1 : 0, buttons: kind === "pointerup" || kind === "pointercancel" ? 0 : 1, clientX: px, clientY: py, bubbles: true, cancelable: true, composed: true }));
+          const t = document.elementFromPoint(x, y);
+          ev(t, "pointerdown", x, y);
+          let [lx, ly] = [x, y];
+          for (const [dx, dy] of moves) {
+            [lx, ly] = [x + dx, y + dy];
+            ev(t, "pointermove", lx, ly);
+          }
+          await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+          const seen = new Function(`return (${probe});`)();
+          if (end === "cancel") ev(t, "pointercancel", lx, ly);
+          if (end === "second") ev(document.body, "pointerdown", lx + 200, ly, 8);
+          if (end === "gesture") window.dispatchEvent(new Event("gesturestart"));
+          if (end !== "none") ev(t, "pointerup", lx, ly);
+          if (end === "second") ev(document.body, "pointerup", lx + 200, ly, 8);
+          window.__qaSplitPress = { t, id, type, x: lx, y: ly };
+          return { target: t.className, seen, start: [x, y], end: [lx, ly] };
+        },
+        { type, moves, end, probe, at },
+      );
+    const PROBE = `(() => { const b = document.querySelector(".app-body"); const g = document.querySelector(".tracker-splitgrip"); return { h: Math.round(document.querySelector(".tracker-pane").getBoundingClientRect().height * 100) / 100, resizing: b.classList.contains("tracker-resizing"), grip: getComputedStyle(g).backgroundColor, op: getComputedStyle(g).opacity, line: getComputedStyle(document.querySelector(".tracker-split")).backgroundColor }; })()`;
+    /** The row being edited and its caret. */
+    const caretOf = (pg) =>
+      pg.evaluate(() => {
+        const ed = document.activeElement;
+        const sel = getSelection();
+        if (!ed?.classList.contains("node-editor") || !sel.rangeCount) return { row: null, caret: null };
+        const r = document.createRange();
+        r.selectNodeContents(ed);
+        r.setEnd(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset);
+        return { row: ed.closest(".node-row")?.dataset.nodeId ?? null, caret: r.toString().length, same: ed === window.__qaEd };
+      });
+
+    const sp = await deskPage(PANE_NODES);
+    /** Park the mouse low in the outline, away from the divider. */
+    const parkLow = async (pg) => {
+      const o = await pg.locator(".outline-scroll").boundingBox();
+      await pg.mouse.move(o.x + o.width - 40, o.y + o.height - 30, { steps: 3 });
+      await pg.waitForTimeout(300);
+    };
+    await parkLow(sp);
+
+    // D1: geometry at rest, at text sizes 14 and 28 (the tracker's base 14 and 22.4 px, D17): the band across
+    // the whole divider, 15 / 14 em tall from 7 / 14 em above the line; the grip 36 × 5 / 14 em, radius 3 / 14
+    // em, at 0.36 white, centred in the band; the band a bare button (padding 0 on all four sides, no Tab
+    // stop, labelled), row-resize, touch-action none, and above the pane's foot and the outline's head.
+    const d1 = {};
+    for (const size of [14, 28]) {
+      await sp.evaluate(async ({ size, WS }) => (await window.__PF_APP_IMPORT(WS)).useWindowState.getState().setFont(size), { size, WS });
+      await settle(sp);
+      const s = await splitOf(sp);
+      const k = parseFloat(s.font) / 14;
+      const top = s.split.y - 7 * k;
+      const bot = s.split.y + 8 * k;
+      s.hits = await hitsAt(sp, [[s.split.cx, top + 1], [s.split.cx, bot - 1], [s.split.x + 2, s.split.y], [s.split.r - 2, s.split.y + 2 * k]]);
+      s.misses = await hitsAt(sp, [[s.split.cx, top - 1.5], [s.split.cx, bot + 1.5]]);
+      s.k = k;
+      d1[size] = s;
+    }
+    await sp.evaluate(async (WS) => (await window.__PF_APP_IMPORT(WS)).useWindowState.getState().setFont(14), WS);
+    await settle(sp);
+    log.d1 = d1;
+    const d1ok = (s, base) =>
+      s.font === `${base}px` && near(s.split.h, 1) && near(s.hit.x, s.split.x) && near(s.hit.w, s.split.w) && near(s.hit.h, 15 * s.k, 0.05) && near(s.hit.y, s.split.y - 7 * s.k, 0.05) &&
+      near(s.grip.w, 36 * s.k, 0.05) && near(s.grip.h, 5 * s.k, 0.05) && near(parseFloat(s.gripRad), 3 * s.k, 0.02) && near(s.grip.cx, s.hit.cx, 0.05) && near(s.grip.cy, s.hit.cy, 0.05) &&
+      sameRgba(s.gripBg, GRIP) && same(s.hitPad, ["0px", "0px", "0px", "0px"]) && s.hitCursor === "row-resize" && s.hitTouch === "none" && s.hitTag === "BUTTON" && s.hitTab === -1 && s.hitLabel === "Resize the Project Tracker pane" &&
+      s.hits.every(Boolean) && !s.misses.some(Boolean);
+    checks.push([`29 D1 (3.4, D17): the divider's handle at text 14 / 28 (base ${d1[14].font} / ${d1[28].font}) is a band across the whole ${d1[14].split.w} px divider, ${d1[14].hit.h} / ${d1[28].hit.h} px tall from ${Math.round((d1[14].split.y - d1[14].hit.y) * 100) / 100} / ${Math.round((d1[28].split.y - d1[28].hit.y) * 100) / 100} px above the 1 px line (pt.css 15 and 7), holding a ${d1[14].grip.w} × ${d1[14].grip.h} / ${d1[28].grip.w} × ${d1[28].grip.h} px grip (radius ${d1[14].gripRad} / ${d1[28].gripRad}, ${d1[14].gripBg}) centred in it; a ${d1[14].hitTag} with padding ${d1[14].hitPad.join(" ")} on all four sides, tabIndex ${d1[14].hitTab}, "${d1[14].hitLabel}", cursor ${d1[14].hitCursor}, touch-action ${d1[14].hitTouch}; it hit-tests over the pane's foot and the outline's head and along its whole width (${JSON.stringify([d1[14].hits, d1[28].hits])}), and not just past its edges (${JSON.stringify([d1[14].misses, d1[28].misses])})`, d1ok(d1[14], 14) && d1ok(d1[28], 22.4)]);
+
+    // D2: the desktop's divider is hidden at rest — the line transparent, the grip at opacity 0 — and both
+    // fade in over 180 ms while the pointer is in the band, and out the same way when it leaves; a pointer just
+    // above the band (in the pane) shows nothing.
+    const d2 = { rest: await splitOf(sp) };
+    {
+      const s = d2.rest;
+      await sp.mouse.move(s.split.cx, s.split.y - 7 - 3, { steps: 4 });
+      await sp.waitForTimeout(300);
+      d2.above = await splitOf(sp);
+      await sp.mouse.move(s.split.cx, s.split.y + 0.5, { steps: 2 });
+      d2.inRun = await runningOf(sp);
+      await sp.waitForTimeout(300);
+      d2.hover = await splitOf(sp);
+      await parkLow(sp);
+      d2.after = await splitOf(sp);
+      await sp.mouse.move(s.split.cx, s.split.y + 0.5, { steps: 2 });
+      await sp.waitForTimeout(300);
+      await sp.mouse.move(s.split.cx, s.split.y + 60, { steps: 2 });
+      d2.outRun = await runningOf(sp);
+      await parkLow(sp);
+    }
+    log.d2 = d2;
+    const ranFade = (r) => r.line.some(([p, d]) => p === "background-color" && d === 180) && r.grip.some(([p, d]) => p === "opacity" && d === 180);
+    checks.push([`29 D2 (3.4): on the desktop the divider is hidden at rest (the line ${d2.rest.line}, the grip at opacity ${d2.rest.gripOp}; transitions ${d2.rest.lineT.join(" ")} and ${d2.rest.gripT.join(" ")}); a pointer 3 px above the band shows nothing (${d2.above.line}, ${d2.above.gripOp}); in the band both fade in over 180 ms (${JSON.stringify(d2.inRun)}) to the hairline ${d2.hover.line} and the grip at ${d2.hover.gripOp} (hovered: ${d2.hover.hovered}), and fade out the same way when it leaves (${JSON.stringify(d2.outRun)}), back to ${d2.after.line} / ${d2.after.gripOp}`, sameRgba(d2.rest.line, CLEAR) && d2.rest.gripOp === "0" && same(d2.rest.lineT, ["background-color", "0.18s", "ease"]) && same(d2.rest.gripT, ["opacity", "0.18s", "ease"]) && sameRgba(d2.above.line, CLEAR) && d2.above.gripOp === "0" && ranFade(d2.inRun) && sameRgba(d2.hover.line, HAIR) && d2.hover.gripOp === "1" && d2.hover.hovered && ranFade(d2.outRun) && sameRgba(d2.after.line, CLEAR) && d2.after.gripOp === "0"]);
+
+    // D3: a mouse's drag — the pane's height follows the pointer 1:1 from the height drawn at the press; while
+    // it runs `.app-body.tracker-resizing` shows the line and the grip, the grip in the accent, even with the
+    // pointer far from the band, and the row-resize cursor holds over the outline; the release commits the
+    // drawn height to the window's view and persists it (D12); the outline's row being edited keeps its
+    // editor and caret; nothing is sent to the store.
+    await sp.locator('.node-row[data-node-id="lr2"] .node-text-static').click();
+    await frames(sp);
+    await sp.evaluate(() => {
+      window.__qaEd = document.activeElement;
+    });
+    const d3 = { caret0: await caretOf(sp), calls0: await callsNow(sp) };
+    {
+      const s = await splitOf(sp);
+      const [x, y] = [s.split.cx, s.split.y + 0.5];
+      await sp.mouse.move(x, y, { steps: 3 });
+      await sp.waitForTimeout(250);
+      d3.start = await paneHOf(sp);
+      d3.rowBefore = (await splitOf(sp)).row;
+      await sp.mouse.down();
+      d3.steps = [];
+      for (const dy of [10, 30, 60, 100, -40, 100]) {
+        await sp.mouse.move(x, y + dy);
+        d3.steps.push({ dy, h: await paneHOf(sp) });
+      }
+      d3.during = await splitOf(sp);
+      await sp.mouse.move(x, y + 450, { steps: 3 });
+      d3.far = { ...(await splitOf(sp)), h: await paneHOf(sp) };
+      await sp.mouse.move(x, y + 100, { steps: 3 });
+      d3.back = await paneHOf(sp);
+      await sp.mouse.up();
+      await frames(sp);
+      d3.after = { ...(await splitOf(sp)), h: await paneHOf(sp), view: (await viewOf(sp)).paneHeight };
+      d3.wantRow = await rowSizeOf(sp, d3.start + 100);
+      await sp.waitForTimeout(400);
+      d3.stored = await storedOf(sp);
+      d3.caret1 = await caretOf(sp);
+      d3.calls = await callsFrom(sp, d3.calls0);
+      await parkLow(sp);
+    }
+    log.d3 = d3;
+    const d3ok =
+      near(d3.start, 338) && d3.steps.every((s) => near(s.h, d3.start + s.dy, 0.51)) && d3.during.resizing && sameRgba(d3.during.gripBg, ACCENT) && d3.during.gripOp === "1" && sameRgba(d3.during.line, HAIR) && d3.during.rowCursor === "row-resize" &&
+      near(d3.far.h, 640) && !d3.far.hovered && d3.far.resizing && d3.far.gripOp === "1" && sameRgba(d3.far.line, HAIR) && near(d3.back, d3.start + 100, 0.51) &&
+      !d3.after.resizing && d3.after.view === d3.start + 100 && near(d3.after.h, d3.start + 100) && d3.after.row === d3.wantRow && sameRgba(d3.after.gripBg, GRIP) && d3.after.rowCursor !== "row-resize" &&
+      d3.stored.own?.paneHeight === d3.start + 100 && d3.stored.seed?.paneHeight === d3.start + 100 &&
+      d3.caret0.row === "lr2" && d3.caret1.row === "lr2" && d3.caret1.same && d3.caret1.caret === d3.caret0.caret && d3.calls.length === 0;
+    checks.push([`29 D3 (3.4, D12): a mouse drag from ${d3.start} px follows the pointer 1:1 (${d3.steps.map((s) => `${s.dy > 0 ? "+" : ""}${s.dy} → ${s.h}`).join(", ")}); while it runs .app-body is tracker-resizing, the grip ${d3.during.gripBg} at ${d3.during.gripOp} and the line ${d3.during.line}, the outline's text under a row-resize cursor (${d3.during.rowCursor}), and 450 px down — the pane clamped at ${d3.far.h}, the pointer off the band (hovered ${d3.far.hovered}) — both still shown; back at +100 (${d3.back}) the release commits ${d3.after.view} to the view, drawn ${d3.after.h} px as "${d3.after.row}", persisted to the window and the seed (${d3.stored.own?.paneHeight} / ${d3.stored.seed?.paneHeight}); the grip back to ${d3.after.gripBg}, the cursor ${d3.after.rowCursor}; the edited row ${d3.caret1.row} kept its editor (${d3.caret1.same}) and its caret (${d3.caret0.caret} → ${d3.caret1.caret}); sent: ${JSON.stringify(d3.calls)}`, d3ok]);
+    await sp.evaluate(async (WS) => (await window.__PF_APP_IMPORT(WS)).useWindowState.getState().clearFocus(), WS);
+    await sp.evaluate(() => document.activeElement?.blur?.());
+    await settle(sp);
+
+    // D4: the clamps — the pane never under 96 px and the outline never under its floor (the body less 216 px),
+    // each committed as drawn, the outline the body less the pane and the divider.
+    const d4 = [];
+    for (const toY of [890, 50]) {
+      const s = await splitOf(sp);
+      const [x, y] = [s.split.cx, s.split.y + 0.5];
+      await sp.mouse.move(x, y, { steps: 3 });
+      await sp.mouse.down();
+      await sp.mouse.move(x, toY, { steps: 6 });
+      const during = await paneHOf(sp);
+      await sp.mouse.up();
+      await settle(sp);
+      const l = await layoutOf(sp);
+      d4.push({ toY, during, view: (await viewOf(sp)).paneHeight, pane: l.pane.h, outline: l.outline.h, body: l.body.h });
+    }
+    await parkLow(sp);
+    log.d4 = d4;
+    checks.push([`29 D4 (3.4): dragged down to y 890 the pane stops at the body less the outline's floor (${d4[0].during} px of ${d4[0].body}, committed ${d4[0].view}, the outline ${d4[0].outline}), and up to y 50 at its own floor (${d4[1].during}, committed ${d4[1].view}, the outline ${d4[1].outline})`, near(d4[0].during, 640) && d4[0].view === 640 && near(d4[0].pane, 640) && near(d4[0].outline, d4[0].body - 641, 1) && near(d4[1].during, 96) && d4[1].view === 96 && near(d4[1].pane, 96) && near(d4[1].outline, d4[1].body - 97, 1)]);
+
+    // D5: a press that commits nothing puts back exactly what React drew: a pointercancel mid-drag; a still
+    // click (the default share stays the default); another gesture's press mid-drag (the Focus Pane's grip
+    // takes the one live-press slot); the pane unmounting mid-drag (its last project gone) — and a compat-only
+    // press (no pointerdown: a left under a held middle button, a press after a lost release) still drags.
+    await edit(sp, [["setPaneHeight", null]]);
+    await settle(sp);
+    const d5 = { row0: (await splitOf(sp)).row, h0: await paneHOf(sp) };
+    d5.cancel = await pressSplit(sp, { moves: [[0, 30], [0, 80]], end: "cancel", probe: PROBE });
+    await settle(sp);
+    d5.afterCancel = { row: (await splitOf(sp)).row, h: await paneHOf(sp), resizing: (await splitOf(sp)).resizing, view: (await viewOf(sp)).paneHeight };
+    {
+      const s = await splitOf(sp);
+      await sp.mouse.move(s.split.cx, s.split.y + 0.5, { steps: 3 });
+      await sp.mouse.down();
+      await sp.mouse.up();
+      await settle(sp);
+      await parkLow(sp);
+    }
+    d5.afterClick = { row: (await splitOf(sp)).row, h: await paneHOf(sp), view: (await viewOf(sp)).paneHeight };
+    // Another gesture's press: a synthetic tracker drag left live, then the mouse pressing the Focus Pane's grip
+    // (a pointerdown there arms its resize, which takes the slot), then that press cancelled.
+    const w0 = await sp.evaluate(async (WS) => (await window.__PF_APP_IMPORT(WS)).useWindowState.getState().focusSidebarWidth, WS);
+    d5.other = await pressSplit(sp, { moves: [[0, 60]], end: "none", probe: PROBE });
+    d5.otherAfter = await sp.evaluate(async (WS) => {
+      const g = document.querySelector(".focus-resize-handle");
+      const r = g.getBoundingClientRect();
+      const ev = (kind, x) => g.dispatchEvent(new PointerEvent(kind, { pointerId: 1, pointerType: "mouse", isPrimary: true, button: kind === "pointermove" ? -1 : 0, buttons: kind === "pointercancel" ? 0 : 1, clientX: x, clientY: r.top + 40, bubbles: true, cancelable: true, composed: true }));
+      ev("pointerdown", r.left + 3);
+      await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+      const b = document.querySelector(".app-body");
+      const mid = { h: Math.round(document.querySelector(".tracker-pane").getBoundingClientRect().height * 100) / 100, resizing: b.classList.contains("tracker-resizing"), row: b.style.getPropertyValue("--tracker-row"), focusResizing: document.querySelector(".focus-pane-shell").classList.contains("resizing") };
+      ev("pointercancel", r.left + 3);
+      // The tracker press's own later moves and lift reach nothing.
+      const p = window.__qaSplitPress;
+      p.t.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, pointerType: "mouse", button: -1, buttons: 1, clientX: p.x, clientY: p.y + 50, bubbles: true }));
+      p.t.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, pointerType: "mouse", button: 0, buttons: 0, clientX: p.x, clientY: p.y + 50, bubbles: true }));
+      await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+      const ws = (await window.__PF_APP_IMPORT(WS)).useWindowState.getState();
+      return { mid, h: Math.round(document.querySelector(".tracker-pane").getBoundingClientRect().height * 100) / 100, view: ws.tracker.paneHeight, width: ws.focusSidebarWidth };
+    }, WS);
+    // The pane unmounting mid-drag: both projects' flags cleared from another window, then the press's moves
+    // and lift; the flags back, the pane is drawn at the stored height again.
+    d5.unmount = await pressSplit(sp, { moves: [[0, 70]], end: "none", probe: PROBE });
+    const PA = PANE_NODES.find((n) => n.id === "pa");
+    const PB = PANE_NODES.find((n) => n.id === "pb");
+    await sp.evaluate(({ PA, PB }) => window.__PF_QA_DELTA([{ type: "upsert", node: { ...PA, trackerRole: null } }, { type: "upsert", node: { ...PB, trackerRole: null } }]), { PA, PB });
+    await settle(sp);
+    d5.gone = await sp.evaluate(() => {
+      const b = document.querySelector(".app-body");
+      const p = window.__qaSplitPress;
+      const out = { panes: document.querySelectorAll(".tracker-pane").length, splits: document.querySelectorAll(".tracker-split").length, resizing: b.classList.contains("tracker-resizing"), cls: b.className, row: b.style.getPropertyValue("--tracker-row") };
+      // The pressed element left with the pane, so the press's moves and lift go to the window itself.
+      window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, pointerType: "mouse", button: -1, buttons: 1, clientX: p.x, clientY: p.y + 120, bubbles: true }));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, pointerType: "mouse", button: 0, buttons: 0, clientX: p.x, clientY: p.y + 120, bubbles: true }));
+      return out;
+    });
+    d5.goneView = (await viewOf(sp)).paneHeight;
+    await sp.evaluate(({ PA, PB }) => window.__PF_QA_DELTA([{ type: "upsert", node: { ...PA, trackerRole: "project" } }, { type: "upsert", node: { ...PB, trackerRole: "project" } }]), { PA, PB });
+    await settle(sp);
+    d5.back = { row: (await splitOf(sp)).row, h: await paneHOf(sp), view: (await viewOf(sp)).paneHeight, resizing: (await splitOf(sp)).resizing };
+    // A compat-only press: a mousedown on the handle with no pointerdown, mousemoves, a mouseup.
+    d5.compat = await sp.evaluate(async () => {
+      const hit = document.querySelector(".tracker-splithit");
+      const r = hit.getBoundingClientRect();
+      const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+      const ev = (t, kind, py, buttons) => t.dispatchEvent(new MouseEvent(kind, { button: 0, buttons, clientX: x, clientY: py, bubbles: true, cancelable: true, composed: true }));
+      const prevented = !ev(hit, "mousedown", y, 1);
+      ev(hit, "mousemove", y + 20, 1);
+      ev(hit, "mousemove", y + 50, 1);
+      await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+      const mid = { h: Math.round(document.querySelector(".tracker-pane").getBoundingClientRect().height * 100) / 100, resizing: document.querySelector(".app-body").classList.contains("tracker-resizing") };
+      ev(document.elementFromPoint(x, y + 50) ?? document.body, "mouseup", y + 50, 0);
+      return { prevented, mid };
+    });
+    await settle(sp);
+    d5.compatAfter = { h: await paneHOf(sp), view: (await viewOf(sp)).paneHeight };
+    log.d5 = d5;
+    const restored = (a) => a.row === d5.row0 && near(a.h, d5.h0) && a.view === null;
+    checks.push([`29 D5 (3.4): from the default share (${d5.h0} px, "${d5.row0}"): a pointercancel after +80 (mid-drag ${d5.cancel.seen.h}, resizing ${d5.cancel.seen.resizing}) puts back what React drew (${d5.afterCancel.h}, "${d5.afterCancel.row}", the view ${d5.afterCancel.view}); a still click commits nothing (${d5.afterClick.h}, view ${d5.afterClick.view}); a press of the Focus Pane's grip mid-drag aborts it (${d5.other.seen.h} → ${d5.otherAfter.mid.h}, resizing ${d5.otherAfter.mid.resizing}, the grip resizing ${d5.otherAfter.mid.focusResizing}) and its later moves and lift reach nothing (${d5.otherAfter.h}, view ${d5.otherAfter.view}, the focus pane's width ${d5.otherAfter.width} of ${w0}); the pane unmounting mid-drag (${d5.unmount.seen.h}) leaves no resizing class (${d5.gone.panes} panes, ${d5.gone.splits} dividers, "${d5.gone.cls}") and its moves and lift commit nothing (${d5.goneView}); back, it is drawn as stored (${d5.back.h}, "${d5.back.row}"); and a compat-only press (mousedown prevented: ${d5.compat.prevented}) drags (${d5.compat.mid.h}, resizing ${d5.compat.mid.resizing}) and commits ${d5.compatAfter.view}`,
+      near(d5.cancel.seen.h, d5.h0 + 80, 0.51) && d5.cancel.seen.resizing && restored(d5.afterCancel) && !d5.afterCancel.resizing && restored(d5.afterClick) &&
+      near(d5.other.seen.h, d5.h0 + 60, 0.51) && near(d5.otherAfter.mid.h, d5.h0) && !d5.otherAfter.mid.resizing && d5.otherAfter.mid.row === d5.row0 && d5.otherAfter.mid.focusResizing && near(d5.otherAfter.h, d5.h0) && d5.otherAfter.view === null && d5.otherAfter.width === w0 &&
+      near(d5.unmount.seen.h, d5.h0 + 70, 0.51) && d5.gone.panes === 0 && d5.gone.splits === 0 && !d5.gone.resizing && d5.goneView === null && restored(d5.back) && !d5.back.resizing &&
+      d5.compat.prevented && near(d5.compat.mid.h, Math.round(d5.h0 + 50), 0.51) && d5.compat.mid.resizing && d5.compatAfter.view === Math.round(d5.h0 + 50) && near(d5.compatAfter.h, Math.round(d5.h0 + 50))]);
+
+    // D6: the outline's virtualizer through a drag — scrolled to its middle, its top row and that row's offset
+    // stay put while the pane grows and shrinks under the pointer and after the release, and its rendered rows
+    // cover its box at every step, never all of them rendered.
+    await edit(sp, [["setPaneHeight", null]]);
+    await settle(sp);
+    await scrollOutline(sp, "mid");
+    const topOf = (pg) =>
+      pg.evaluate(() => {
+        const sc = document.querySelector(".outline-scroll");
+        const v = sc.getBoundingClientRect();
+        const rows = [...sc.querySelectorAll(".vrow")].map((el) => ({ i: +el.dataset.index, r: el.getBoundingClientRect() })).filter((x) => x.r.bottom > v.top + 0.5).sort((a, b) => a.r.top - b.r.top);
+        return { i: rows[0]?.i ?? null, off: rows[0] ? Math.round((rows[0].r.top - v.top) * 100) / 100 : null, scrollTop: Math.round(sc.scrollTop) };
+      });
+    const d6 = { top0: await topOf(sp), steps: [] };
+    {
+      const s = await splitOf(sp);
+      const [x, y] = [s.split.cx, s.split.y + 0.5];
+      await sp.mouse.move(x, y, { steps: 3 });
+      await sp.mouse.down();
+      for (const dy of [40, 150, 220, -100]) {
+        await sp.mouse.move(x, y + dy, { steps: 2 });
+        await frames(sp);
+        d6.steps.push({ dy, pane: await paneHOf(sp), top: await topOf(sp), ...(await coverOf(sp)) });
+      }
+      await sp.mouse.up();
+      await settle(sp);
+      await parkLow(sp);
+    }
+    d6.after = { pane: await paneHOf(sp), top: await topOf(sp), ...(await coverOf(sp)) };
+    await sp.evaluate(() => {
+      document.querySelector(".outline-scroll").scrollTop += 700;
+    });
+    await settle(sp);
+    d6.scrolled = await coverOf(sp);
+    log.d6 = d6;
+    const sameTop = (t) => t.i === d6.top0.i && near(t.off, d6.top0.off, 1) && t.scrollTop === d6.top0.scrollTop;
+    checks.push([`29 D6 (3.4): the outline under a drag, scrolled to row ${d6.top0.i} (offset ${d6.top0.off}, scrollTop ${d6.top0.scrollTop}): ${d6.steps.map((s) => `${s.dy > 0 ? "+" : ""}${s.dy} → pane ${s.pane}, top row ${s.top.i} at ${s.top.off}, rows ${s.firstShown}–${s.lastShown} of ${s.rendered}${s.covered ? "" : ` GAP ${JSON.stringify(s.gap)}`}`).join("; ")}; released at pane ${d6.after.pane}: top row ${d6.after.top.i} at ${d6.after.top.off} (scrollTop ${d6.after.top.scrollTop}), covered ${d6.after.covered}; 700 px further down still covered (${d6.scrolled.covered}, rows ${d6.scrolled.firstShown}–${d6.scrolled.lastShown})`, d6.top0.scrollTop > 2000 && d6.steps.every((s) => sameTop(s.top) && s.covered && s.rendered < 120) && near(d6.steps[3].pane, d6.steps[3].dy + 338, 0.51) && sameTop(d6.after.top) && d6.after.covered && d6.after.rendered < 120 && d6.scrolled.covered && d6.scrolled.firstShown > d6.after.firstShown]);
+
+    // The desktop screenshots: the divider hovered, then mid-drag (the accent grip).
+    {
+      await edit(sp, [["setPaneHeight", null]]);
+      await settle(sp);
+      await scrollOutline(sp, "top");
+      const s = await splitOf(sp);
+      const clip = { x: s.split.x, y: s.split.y - 60, width: s.split.w, height: 121 };
+      await sp.mouse.move(s.split.cx, s.split.y + 0.5, { steps: 3 });
+      await sp.waitForTimeout(300);
+      await sp.screenshot({ path: `${OUT}/tracker-divider-desktop.png`, clip });
+      await sp.mouse.down();
+      await sp.mouse.move(s.split.cx, s.split.y + 0.5 - 20, { steps: 2 });
+      await sp.waitForTimeout(120);
+      await sp.screenshot({ path: `${OUT}/tracker-divider-drag.png`, clip: { ...clip, y: clip.y - 20 } });
+      await sp.mouse.up();
+      await edit(sp, [["setPaneHeight", null]]);
+      log.shotDivider = [`${OUT}/tracker-divider-desktop.png`, `${OUT}/tracker-divider-drag.png`];
+    }
+    await sp.close();
+
+    // D7: the iPad (1032 × 1376): the line and the grip always shown, no hover needed; the handle a 120 × 44 px
+    // target (pt.css's .pf-touch .pf-splithit) centred on the divider, 22 px above the line, touch-action none
+    // — and outside its 120 px the pane and the outline take presses as before.
+    const ipd = await shellPage(snap(PANE_NODES), { width: 1032, height: 1376, init: APP_IMPORT + PERSIST() });
+    pages.push(ipd);
+    await settle(ipd);
+    await parkLow(ipd);
+    const d7 = await splitOf(ipd);
+    d7.hits = await hitsAt(ipd, [[d7.split.cx, d7.split.y - 21], [d7.split.cx, d7.split.y + 21], [d7.split.cx - 58, d7.split.y], [d7.split.cx + 58, d7.split.y]]);
+    d7.misses = await hitsAt(ipd, [[d7.split.cx - 64, d7.split.y + 4], [d7.split.cx + 64, d7.split.y - 4], [d7.split.cx, d7.split.y - 24], [d7.split.cx, d7.split.y + 24]]);
+    log.d7 = d7;
+    {
+      const path = `${OUT}/tracker-divider-ipad.png`;
+      await ipd.screenshot({ path, clip: { x: d7.split.x, y: d7.split.y - 60, width: d7.split.w, height: 121 } });
+      log.shotDividerIpad = path;
+    }
+    checks.push([`29 D7 (3.4, D19): on the iPad page the divider is always drawn — the line ${d7.line}, the grip at ${d7.gripOp} (${d7.gripBg}, ${d7.grip.w} × ${d7.grip.h}), not hovered (${d7.hovered}) — its handle a ${d7.hit.w} × ${d7.hit.h} px target centred on the ${d7.split.w} px divider (centre ${d7.hit.cx} vs ${d7.split.cx}) from ${Math.round((d7.split.y - d7.hit.y) * 100) / 100} px above the line, padding ${d7.hitPad.join(" ")}, touch-action ${d7.hitTouch}; it hit-tests inside (${JSON.stringify(d7.hits)}) and not outside its 120 × 44 (${JSON.stringify(d7.misses)})`, sameRgba(d7.line, HAIR) && d7.gripOp === "1" && sameRgba(d7.gripBg, GRIP) && near(d7.grip.w, 36) && near(d7.grip.h, 5) && near(d7.hit.w, 120) && near(d7.hit.h, 44) && near(d7.hit.cx, d7.split.cx, 0.05) && near(d7.hit.y, d7.split.y - 22, 0.05) && near(d7.grip.cx, d7.hit.cx, 0.05) && near(d7.grip.cy, d7.hit.cy, 0.05) && same(d7.hitPad, ["0px", "0px", "0px", "0px"]) && d7.hitTouch === "none" && d7.hits.every(Boolean) && !d7.misses.some(Boolean)]);
+
+    // D8: a finger on the iPad's handle — it arms at its own pointerdown (outside the touch arena) and drags
+    // 1:1 (resizing, the grip in the accent), committing on its lift; a finger within the slop (6 px) commits
+    // nothing; a second finger, a pinch or a pointercancel aborts the drag, putting back what React drew.
+    const d8 = { h0: await paneHOf(ipd), row0: (await splitOf(ipd)).row };
+    d8.drag = await pressSplit(ipd, { type: "touch", moves: [[0, 30], [0, 80], [0, 120]], probe: PROBE });
+    await settle(ipd);
+    d8.afterDrag = { h: await paneHOf(ipd), view: (await viewOf(ipd)).paneHeight, resizing: (await splitOf(ipd)).resizing };
+    await edit(ipd, [["setPaneHeight", null]]);
+    await settle(ipd);
+    d8.slop = await pressSplit(ipd, { type: "touch", moves: [[0, 2], [0, 5]], probe: PROBE });
+    await settle(ipd);
+    d8.afterSlop = { h: await paneHOf(ipd), view: (await viewOf(ipd)).paneHeight, row: (await splitOf(ipd)).row };
+    d8.ends = {};
+    for (const end of ["second", "gesture", "cancel"]) {
+      const r = await pressSplit(ipd, { type: "touch", moves: [[0, 40], [0, 90]], end, probe: PROBE });
+      await settle(ipd);
+      d8.ends[end] = { seen: r.seen.h, h: await paneHOf(ipd), view: (await viewOf(ipd)).paneHeight, row: (await splitOf(ipd)).row, resizing: (await splitOf(ipd)).resizing };
+    }
+    // A moved finger gets no compat mousedown to take its press mark, so the mark is forgotten BELT_MS after
+    // the press ends: a compat-only press on the same spot 450 ms later drags (+30 committed).
+    await pressSplit(ipd, { type: "touch", moves: [[0, 20], [0, 40]], end: "cancel" });
+    await ipd.waitForTimeout(450);
+    d8.compat = await ipd.evaluate(() => {
+      const r = document.querySelector(".tracker-splithit").getBoundingClientRect();
+      const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+      const t = document.elementFromPoint(x, y);
+      const ev = (kind, py, buttons) => (kind === "mousedown" ? t : window).dispatchEvent(new MouseEvent(kind, { button: 0, buttons, clientX: x, clientY: py, bubbles: true, cancelable: true, composed: true }));
+      ev("mousedown", y, 1);
+      ev("mousemove", y + 30, 1);
+      ev("mouseup", y + 30, 0);
+      return t.className;
+    });
+    await settle(ipd);
+    d8.compatView = (await viewOf(ipd)).paneHeight;
+    await edit(ipd, [["setPaneHeight", null]]);
+    await settle(ipd);
+    log.d8 = d8;
+    const back8 = (a) => near(a.h, d8.h0) && a.view === null && a.row === d8.row0 && !a.resizing;
+    checks.push([`29 D8 (3.4, D19): on the iPad a finger dragging the handle (${d8.drag.target}) resizes the pane 1:1 (${d8.h0} → ${d8.drag.seen.h} at +120, resizing ${d8.drag.seen.resizing}, the grip ${d8.drag.seen.grip}) and its lift commits ${d8.afterDrag.view} (drawn ${d8.afterDrag.h}); a finger moved 5 px (within the slop) commits nothing (${d8.slop.seen.h} mid-press, then ${d8.afterSlop.h}, view ${d8.afterSlop.view}); a second finger, a pinch and a pointercancel each abort the drag after +90 (${Object.entries(d8.ends).map(([k, v]) => `${k}: ${v.seen} → ${v.h}, view ${v.view}`).join("; ")}); and a moved finger's press mark is forgotten, so a compat-only press on the ${d8.compat} 450 ms later drags (${d8.compatView})`, /tracker-split(hit|grip)/.test(d8.drag.target) && near(d8.drag.seen.h, d8.h0 + 120, 0.51) && d8.drag.seen.resizing && sameRgba(d8.drag.seen.grip, ACCENT) && d8.afterDrag.view === Math.round(d8.h0 + 120) && near(d8.afterDrag.h, Math.round(d8.h0 + 120)) && !d8.afterDrag.resizing && near(d8.slop.seen.h, d8.h0 + 5, 0.51) && back8({ ...d8.afterSlop, resizing: false }) && Object.values(d8.ends).every((v) => near(v.seen, d8.h0 + 90, 0.51) && back8(v)) && /tracker-split(hit|grip)/.test(d8.compat) && d8.compatView === Math.round(d8.h0 + 30)]);
+
+    // D9: a finger's MOVED drag leaves no ghost click: iOS's compat mousedown, mouseup and click at the press's
+    // START point (C5a's device finding) — after a drag up, over an outline row — focus nothing; the same three
+    // there 450 ms later (the eat over) focus that row, so the point was live.
+    {
+      const r = await pressSplit(ipd, { type: "touch", moves: [[0, -40], [0, -90]] });
+      const [x, y] = r.start;
+      const compat = () =>
+        ipd.evaluate(({ x, y }) => {
+          const t = document.elementFromPoint(x, y);
+          for (const kind of ["mousedown", "mouseup", "click"]) t.dispatchEvent(new MouseEvent(kind, { button: 0, buttons: kind === "mousedown" ? 1 : 0, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true }));
+          return { at: t.closest(".node-row")?.dataset.nodeId ?? t.className };
+        }, { x, y });
+      const focused = () => ipd.evaluate(() => ({ editor: document.activeElement?.classList.contains("node-editor") ? document.activeElement.closest(".node-row")?.dataset.nodeId : null }));
+      const d9 = { at: await compat() };
+      await ipd.waitForTimeout(200);
+      d9.ghost = await focused();
+      d9.view = (await viewOf(ipd)).paneHeight;
+      await ipd.waitForTimeout(450);
+      d9.control = await compat();
+      await ipd.waitForTimeout(300);
+      d9.live = await focused();
+      d9.h0 = d8.h0;
+      log.d9 = d9;
+      checks.push([`29 D9 (3.4): after a finger's drag up (committed ${d9.view}), iOS's compat mousedown, mouseup and click at the press's start (over ${d9.at.at}) focus nothing (${JSON.stringify(d9.ghost)}); the same three there 450 ms later focus that row (${JSON.stringify(d9.live)}, over ${d9.control.at})`, d9.view === Math.round(d8.h0 - 90) && PANE_NODES.some((n) => n.id === d9.at.at) && d9.ghost.editor === null && d9.live.editor === d9.control.at && d9.control.at === d9.at.at]);
+    }
+    await ipd.close();
     ranToEnd = true;
   } catch (err) {
     log.aborted = String(err?.stack ?? err).slice(0, 600);

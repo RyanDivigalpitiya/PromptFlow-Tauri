@@ -368,6 +368,76 @@
   text-box: trim-both cap alphabetic;
 }
 
+/* ---- the divider and its handle (step 3.4) ---- */
+
+/* pt.css's divider section. The 1 px row itself (its grid area, its height, transparent on the desktop
+   and the hairline on the iPad) is styles.css's `.tracker-split`; it carries the pane's em base inline
+   (ProjectTracker.tsx), so the handle below scales with the tracker (D17) while the line stays 1 px.
+   On the desktop the WHOLE divider is hidden at rest, the line and its grip, and both fade in over
+   180 ms while the pointer is in the handle's band or a drag is on (`.app-body.tracker-resizing`), and
+   out the same way: pt.css's fades, in both directions — the divider is no row, so the house rule's
+   instant-in does not apply. */
+.tracker-split {
+  transition: background-color 180ms ease;
+}
+
+.tracker-split:hover,
+.app-body.tracker-resizing .tracker-split {
+  background: rgba(255, 255, 255, 0.08); /* pt.css --hair */
+}
+
+/* The handle: a bare button (no Tab stop, D20) laid across the line as a 15 / 14 em band, 7 / 14 em of
+   it over the pane's foot and 7 over the outline's head, above both. Padding 0 on all four sides: the
+   band is the target, the grip inside it the only thing drawn. `touch-action: none` (D19): a finger on
+   it drags the pane and never pans the page. */
+.tracker-splithit {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(-7em / 14);
+  height: calc(15em / 14);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.tracker-splitgrip {
+  width: calc(36em / 14);
+  height: calc(5em / 14);
+  border-radius: calc(3em / 14);
+  background: rgba(255, 255, 255, 0.36);
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+
+.tracker-splithit:hover .tracker-splitgrip,
+.app-body.tracker-resizing .tracker-splitgrip {
+  opacity: 1;
+}
+
+/* While a drag is on, the grip turns the app's accent, at once (its transition is the opacity's). */
+.app-body.tracker-resizing .tracker-splitgrip {
+  background: var(--accent);
+}
+
+/* A mouse's drag is never captured (CLAUDE.md ▸ Pointer gestures, rule 4), so the pointer can leave the
+   band; the row-resize cursor stays with it over whatever it crosses until the release. */
+.app-body.tracker-resizing,
+.app-body.tracker-resizing * {
+  cursor: row-resize !important;
+}
+
 /* ---- the iPad: finger-sized targets ---- */
 
 /* pt.css `.pf-touch .pt-pcaret`: the caret a 44 / 14 em target, pulled into the 30 / 14 em head by
@@ -376,6 +446,21 @@
   width: calc(44em / 14);
   height: calc(44em / 14);
   margin: calc(-7em / 14) 0;
+}
+
+/* pt.css `.pf-touch .pf-splithit` / `.pf-splitgrip`: the handle a 120 × 44 / 14 em target centred on the
+   divider (22 / 14 em above the line, 22 below), and its grip always shown, as the line is (styles.css).
+   A finger's sticky :hover changes nothing here: both are already at their shown state. */
+:root[data-platform="mobile"] .tracker-splithit {
+  left: calc(50% - 60em / 14);
+  right: auto;
+  width: calc(120em / 14);
+  top: calc(-22em / 14);
+  height: calc(44em / 14);
+}
+
+:root[data-platform="mobile"] .tracker-splitgrip {
+  opacity: 1;
 }
 
 /* Finger mode (Phase 11.1): a finger's sticky :hover recolours nothing — each hover is put back to its

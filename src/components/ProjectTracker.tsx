@@ -1,10 +1,21 @@
-import { Fragment, memo, useMemo, useRef, useSyncExternalStore } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type React from "react";
 import { IconCheckmark } from "../icons/IconCheckmark";
 import { caps, onWidthClassChange, widthClass } from "../lib/platform";
+import { claimLivePress, PressMark, trackPress, type PressSource } from "../lib/pointerSession";
+import { abortOnSecondTouch, BELT_MS, eatGripCompat, SLOP_PX, tapRegionRef } from "../lib/touchPress";
 import type { TrackedProject, TrackedStage } from "../lib/tracker";
-import { chevronPress, discIsTwoDigit, trackerFontPx, trackerLabelOf, trackerPaneShown } from "../lib/trackerPane";
-import { expandedPhasesOf, isFolded, setChevron, setFolded, type TrackerView } from "../lib/trackerView";
+import {
+  chevronPress,
+  discIsTwoDigit,
+  dragPaneHeight,
+  paneDragCommits,
+  trackerFontPx,
+  trackerLabelOf,
+  trackerPaneShown,
+  trackerRowSize,
+} from "../lib/trackerPane";
+import { expandedPhasesOf, isFolded, setChevron, setFolded, setPaneHeight, type TrackerView } from "../lib/trackerView";
 import { mirror, subscribeNode, subscribeStructure } from "../state/mirror";
 import { currentTracker } from "../state/tracker";
 import { useWindowState } from "../state/windowState";
@@ -28,6 +39,11 @@ import "./ProjectTracker.css";
  * memo the outline's chips read (`state/tracker.ts`) — and on this window's tracker view (D12). Each
  * label subscribes to its own node and reads its first line (D14, `useLabel`): a keystroke in the
  * outline re-renders only the label of the node typed into, and only when its first line changed.
+ *
+ * The divider (step 3.4, `TrackerSplit`): a 1 px row that stays in the layout, and its handle, which
+ * drags the pane's height 1:1 and commits it to the window's view on release (D12, persisted). On the
+ * desktop the line and the grip are hidden at rest and fade in while the pointer is in the handle's
+ * band or a drag is on; on the iPad both always show, the handle a finger-sized target.
  *
  * Clicks (D13). A collapsed chevron expands; an expanded one collapses, except a click on its title
  * text, which — like a click on a project's or a stage's name — belongs to the label (`pressLabel`,
@@ -83,17 +99,145 @@ export function ProjectTracker() {
   const tracker = useSyncExternalStore(subscribeStructure, currentTracker);
   const fontSize = useWindowState((s) => s.fontSize);
   const view = useWindowState((s) => s.tracker);
+  const paneRef = useRef<HTMLElement>(null);
+  const font = `${trackerFontPx(fontSize)}px`;
   return (
     <>
-      <section className="tracker-pane" aria-label="Project Tracker" style={{ fontSize: `${trackerFontPx(fontSize)}px` }} onMouseDown={keepCaret}>
+      <section ref={paneRef} className="tracker-pane" aria-label="Project Tracker" style={{ fontSize: font }} onMouseDown={keepCaret}>
         <div className="tracker-list">
           {tracker.projects.map((p) => (
             <TrackerProject key={p.id} project={p} folded={isFolded(view, p.id)} expanded={expandedPhasesOf(view, p)} />
           ))}
         </div>
       </section>
-      <div className="tracker-split" aria-hidden="true" />
+      <TrackerSplit paneRef={paneRef} font={font} />
     </>
+  );
+}
+
+/** A box's content height: the grid's own height, which `trackerRowSize`'s percentages resolve against. */
+function contentHeight(el: HTMLElement): number {
+  const s = getComputedStyle(el);
+  const px = (v: string) => parseFloat(v) || 0;
+  return el.getBoundingClientRect().height - px(s.paddingTop) - px(s.paddingBottom) - px(s.borderTopWidth) - px(s.borderBottomWidth);
+}
+
+/**
+ * The divider between the pane and the outline, and its handle (step 3.4; pt.css's divider section and
+ * its iPad block, ported in ProjectTracker.css). The divider is the grid's 1 px `split` row, which stays
+ * in the layout whether or not it shows, so nothing moves when it does. Its handle is a band across it
+ * (15 / 14 em on the desktop; on the iPad a 120 × 44 / 14 em target centred on it) holding the grip.
+ *
+ * The drag follows the Focus Pane's resize grip and the pointer-gesture rules (CLAUDE.md ▸ Pointer
+ * gestures, `lib/pointerSession.ts`): a MOUSE arms at its pointerdown (never prevented), the compat
+ * mousedown keeps the outline's caret and arms a press no pointerdown armed (a left under a held middle,
+ * a press after a lost release); a FINGER arms at its own pointerdown, outside the touch arena — the band
+ * is `touch-action: none`, so nothing competes for it (D19) — with a touch source captured to the
+ * divider, and a second finger or a pinch aborts it (`abortOnSecondTouch`), as the Focus Pane's grip is
+ * armed. Arming takes the one live-press slot. While it runs, `--tracker-row` is written straight onto
+ * `.app-body` (React re-renders nothing mid-drag), as `trackerRowSize` of the height the press began at
+ * plus the pointer's travel, 1:1, clamped (`dragPaneHeight`); `.app-body.tracker-resizing` shows the
+ * line and the grip (in the accent) and holds the row-resize cursor. Nothing transitions the pane's row,
+ * so there is nothing to switch off. The release commits the drawn height to the window's view
+ * (`setPaneHeight` through `updateTracker`, persisted with the window's state, D12) — unless the press
+ * never travelled (`paneDragCommits`: a still click, or a finger within the slop), which, like a
+ * pointercancel, the pane unmounting mid-drag, a second finger or another gesture's press, puts back
+ * exactly what React rendered and commits nothing. A finger's moved drag leaves no ghost click: iOS's
+ * compat events at the press's start, by then over a chevron or an outline row, are eaten
+ * (`eatGripCompat`).
+ */
+function TrackerSplit({ paneRef, font }: { paneRef: React.RefObject<HTMLElement | null>; font: string }) {
+  const splitRef = useRef<HTMLDivElement>(null);
+  /** The live drag's abort (a new press aborts a stale one first). */
+  const press = useRef<(() => void) | null>(null);
+  /** Which press the handle's pointerdown armed (`PressMark`), for its compat mousedown. */
+  const mark = useRef(new PressMark());
+  // The pane unmounted mid-drag (its last project gone, an iPad window narrowed under 700 px): the drag
+  // ends there, committing nothing.
+  useEffect(() => () => press.current?.(), []);
+
+  function arm(src: PressSource, startX: number, startY: number, token?: number) {
+    press.current?.();
+    const split = splitRef.current;
+    const pane = paneRef.current;
+    const body = split?.closest<HTMLElement>(".app-body") ?? null;
+    if (!split || !pane || !body) return;
+    const releaseSlot = claimLivePress(() => abort());
+    const releaseCancels = abortOnSecondTouch(src, () => abort());
+    const touch = src !== "mouse" && src.touch === true;
+    // What React rendered (`App.tsx`: `trackerRowSize` of the stored height), for a press that commits
+    // nothing to put back; and the height drawn now, which the drag starts from.
+    const rendered = body.style.getPropertyValue("--tracker-row");
+    const startH = pane.getBoundingClientRect().height;
+    const bodyH = contentHeight(body);
+    const heightAt = (ev: MouseEvent) => dragPaneHeight(startH, ev.clientY - startY, bodyH);
+    body.classList.add("tracker-resizing");
+    let end = () => {};
+    const finish = () => {
+      end();
+      body.classList.remove("tracker-resizing");
+      if (press.current === abort) press.current = null;
+      releaseSlot();
+      releaseCancels();
+      // A finger's press that got no compat mousedown (a moved one) forgets its mark, by its token, so
+      // the next compat-only press on the handle is never swallowed (the Focus Pane grip's rule).
+      if (token !== undefined) window.setTimeout(() => mark.current.clear(token), BELT_MS);
+    };
+    const abort = () => {
+      finish();
+      // Not once the pane is gone: React has taken the row off `.app-body` with it.
+      if (body.classList.contains("with-tracker")) body.style.setProperty("--tracker-row", rendered);
+    };
+    end = trackPress(src, {
+      move: (ev) => body.style.setProperty("--tracker-row", trackerRowSize(heightAt(ev))),
+      up: (ev) => {
+        if (!paneDragCommits(ev.clientY - startY, touch ? SLOP_PX : 0)) {
+          abort();
+          return;
+        }
+        const h = heightAt(ev);
+        body.style.setProperty("--tracker-row", trackerRowSize(h));
+        finish();
+        editView((v) => setPaneHeight(v, h));
+        if (touch) eatGripCompat({ x: startX, y: startY }, { x: ev.clientX, y: ev.clientY });
+      },
+      cancel: abort,
+    });
+    press.current = abort;
+  }
+
+  function onPointerDown(e: React.PointerEvent) {
+    if (e.button !== 0) return;
+    if (e.pointerType === "mouse") {
+      mark.current.set(e);
+      arm({ pointerId: e.pointerId }, e.clientX, e.clientY);
+    } else if (caps.touchGestures && e.pointerType === "touch") {
+      const token = mark.current.set(e);
+      arm({ pointerId: e.pointerId, touch: true, captureTo: splitRef.current }, e.clientX, e.clientY, token);
+    }
+  }
+  function onMouseDown(e: React.MouseEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    if (!mark.current.take(e)) arm("mouse", e.clientX, e.clientY);
+  }
+
+  return (
+    <div ref={splitRef} className="tracker-split" style={{ fontSize: font }}>
+      {/* No Tab stop (D20). A tap region on mobile (`tapRegionRef`), so iOS's tap approximation never
+          re-aims a finger on it onto a chevron or a row. */}
+      <button
+        ref={tapRegionRef}
+        type="button"
+        className="tracker-splithit"
+        tabIndex={-1}
+        aria-label="Resize the Project Tracker pane"
+        onPointerDown={onPointerDown}
+        onMouseDown={onMouseDown}
+      >
+        <span className="tracker-splitgrip" />
+      </button>
+    </div>
   );
 }
 

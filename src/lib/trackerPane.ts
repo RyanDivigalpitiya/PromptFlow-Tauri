@@ -5,7 +5,7 @@ import type { WidthClass } from "./platform";
  * The Project Tracker pane's place and size, pure (the Project Tracker plan's decisions D9 and D17,
  * step 3.1): when the pane is drawn, the grid row it takes, and its em base. Since step 3.3 also the
  * small rules of what it draws (D14's first-line label, the two-digit disc) and what a click on a
- * chevron means (D13).
+ * chevron means (D13); since step 3.4 what a drag of its divider draws and commits.
  *
  * The pane sits above the outliner in the main column of `.app-body` (`App.tsx`): with the pane
  * drawn, `.app-body.with-tracker` adds two grid rows — the pane's, sized by `trackerRowSize`, and its
@@ -44,11 +44,27 @@ export function trackerRowSize(h: number | null): string {
   return `clamp(${TRACKER_PANE_MIN}px, ${want}, 100% - ${TRACKER_OUTLINE_FLOOR}px)`;
 }
 
-/** `trackerRowSize`'s answer in px for a main column `bodyH` px tall — the same rule in script, for a
- * drag that must start from, and commit, what is drawn (step 3.4), and for the checks. */
+/** `trackerRowSize`'s answer in px for a main column `bodyH` px tall — the same rule in script, for the
+ * divider's drag, which must commit what it draws (step 3.4, `dragPaneHeight`), and for the checks. */
 export function paneHeightIn(h: number | null, bodyH: number): number {
   const want = h === null ? (bodyH * TRACKER_PANE_DEFAULT.px) / TRACKER_PANE_DEFAULT.of : h;
   return Math.max(TRACKER_PANE_MIN, Math.min(want, bodyH - TRACKER_OUTLINE_FLOOR));
+}
+
+/** The pane's height while its divider is dragged (step 3.4): the height it was DRAWN at when the press
+ * began, plus the pointer's travel since, 1:1 — clamped by `paneHeightIn` (the pane's 96 px floor, the
+ * outline's 216 px below it) and rounded to whole px, the stored form (`storedPaneHeight`), so the
+ * release commits exactly the height the drag drew. */
+export function dragPaneHeight(startH: number, dy: number, bodyH: number): number {
+  return Math.round(paneHeightIn(startH + dy, bodyH));
+}
+
+/** Whether a release of the divider commits a height (step 3.4): only a press that travelled further than
+ * `slop` — 0 for a mouse, so a still click writes nothing, and the touch arena's `SLOP_PX` for a finger,
+ * so a tap or a jitter on the handle never turns the default share (a null height, which follows the
+ * window) into a fixed one. A press that does not commit puts back what was drawn, as a cancel does. */
+export function paneDragCommits(dy: number, slop: number): boolean {
+  return Math.abs(dy) > slop;
 }
 
 /** D17: the tracker's em base — 14 px × the window's text scale (its font size over the default,

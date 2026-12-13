@@ -18,12 +18,12 @@ import {
 import { revealNode, setStage } from "../state/controller";
 import { focusMembers, useFocusPane } from "../state/focusPane";
 import { api } from "../lib/api";
-import { caps, isPhantomPress, phonePaneOverlay, stampedBy, usePhonePaneOverlay } from "../lib/platform";
+import { caps, phonePaneOverlay, stampedBy, usePhonePaneOverlay } from "../lib/platform";
 import { claimLivePress, PressMark, trackPress, type PressSource } from "../lib/pointerSession";
 import {
   abortOnSecondTouch,
   BELT_MS,
-  BELT_PX,
+  eatGripCompat,
   followTouch,
   followVelocity,
   installTouchHost,
@@ -80,41 +80,11 @@ import {
  * drifts a few points stays a tap. */
 const DISMISS_FROM_PX = 10;
 
-/** After a finger's MOVED grip drag on the iPhone's drawer, iOS can still send that press's compat
- * mousedown, mouseup and click — at the press's START point (measured: C5a's phone check, a 36 pt
- * narrowing drag from x 316 got all three at 316, by then over the scrim, which closed the drawer; a
- * widening drag's would land inside the pane, on a stage segment or a member's title). The grip is
- * `touch-action: none`, so no pan cancels them. Eaten here, each type at most once, within BELT_PX of
- * the press's start or its end, until BELT_MS after the lift (the compat belt's numbers, Phase 11);
- * any new press ends it at once, so a real tap that follows is never eaten. Window capture: before
- * React's handlers. The phone's drawer only (`phonePaneOverlay()` at the release): the iPad's grip is
- * Phase 11's, unchanged, and so is a regular-width phone page's in-grid sidebar's. */
-function eatGripCompat(start: { x: number; y: number }, end: { x: number; y: number }): void {
-  const until = performance.now() + BELT_MS;
-  const types = ["mousedown", "mouseup", "click"];
-  const eaten = new Set<string>();
-  const near = (m: MouseEvent, p: { x: number; y: number }) => Math.hypot(m.clientX - p.x, m.clientY - p.y) <= BELT_PX;
-  const eat = (e: Event) => {
-    const m = e as MouseEvent;
-    if (performance.now() > until) return off();
-    if (eaten.has(e.type) || !(near(m, start) || near(m, end))) return;
-    eaten.add(e.type);
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    if (eaten.size === types.length) off();
-  };
-  const onDown = (e: Event) => {
-    if (!isPhantomPress(e as PointerEvent)) off();
-  };
-  const timer = window.setTimeout(() => off(), BELT_MS);
-  function off() {
-    window.clearTimeout(timer);
-    for (const t of types) window.removeEventListener(t, eat, true);
-    window.removeEventListener("pointerdown", onDown, true);
-  }
-  for (const t of types) window.addEventListener(t, eat, true);
-  window.addEventListener("pointerdown", onDown, true);
-}
+/* After a finger's MOVED grip drag on the iPhone's drawer, iOS can still send that press's compat
+ * mousedown, mouseup and click at the press's START point, by then over the scrim (measured: C5a's
+ * phone check) — `eatGripCompat` (lib/touchPress.ts) eats them. The phone's drawer only
+ * (`phonePaneOverlay()` at the release): the iPad's grip is Phase 11's, unchanged, and so is a
+ * regular-width phone page's in-grid sidebar's. */
 
 /** Re-render whenever `id`'s node record changes (text/style/kind), so a focus row's
  * title tracks live edits from THIS or any other window — the pane's own structure

@@ -248,7 +248,8 @@ body {
 
 /* The divider between the tracker and the outline (pt.css `.pf-split`): its 1px row stays in the
    layout either way, so nothing moves when it shows. On the desktop it is hidden at rest; on the
-   iPad it is always drawn. Its handle, and the desktop's fade-in, are step 3.4's. */
+   iPad it is always drawn. Its handle, the desktop's fade-in and the drag's look (step 3.4) are
+   components/ProjectTracker.css's. */
 .tracker-split {
   grid-area: split;
   position: relative;

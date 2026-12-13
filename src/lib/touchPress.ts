@@ -902,6 +902,43 @@ export function abortOnSecondTouch(src: PressSource, abort: () => void): () => v
   return () => unlistenAll(list);
 }
 
+/** After a finger's MOVED drag on a `touch-action: none` grip, iOS can still send that press's compat
+ * mousedown, mouseup and click — at the press's START point, about 35 ms after the lift (measured on the
+ * iPhone's drawer grip: C5a's phone check, a 36 pt narrowing drag from x 316 got all three at 316, by
+ * then over the scrim, which closed the drawer; a widening drag's would land inside the pane, on a stage
+ * segment or a member's title). No pan cancels them, since the grip takes none. Eaten here, each type at
+ * most once, within BELT_PX of the press's start or its end, until BELT_MS after the lift (the compat
+ * belt's numbers); any new press that is not iPadOS's phantom ends it at once, so a real tap that follows
+ * is never eaten. Window capture: before React's handlers. Called by the phone drawer's grip
+ * (`FocusPane`) and by the Project Tracker's divider (`ProjectTracker`, step 3.4), whose drag moves the
+ * divider away from the press's start, so the start lands on a chevron or an outline row. */
+export function eatGripCompat(start: { x: number; y: number }, end: { x: number; y: number }): void {
+  const until = performance.now() + BELT_MS;
+  const types = ["mousedown", "mouseup", "click"];
+  const eaten = new Set<string>();
+  const near = (m: MouseEvent, p: { x: number; y: number }) => Math.hypot(m.clientX - p.x, m.clientY - p.y) <= BELT_PX;
+  const eat = (e: Event) => {
+    const m = e as MouseEvent;
+    if (performance.now() > until) return off();
+    if (eaten.has(e.type) || !(near(m, start) || near(m, end))) return;
+    eaten.add(e.type);
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (eaten.size === types.length) off();
+  };
+  const onDown = (e: Event) => {
+    if (!isPhantomPress(e as PointerEvent)) off();
+  };
+  const timer = window.setTimeout(() => off(), BELT_MS);
+  function off() {
+    window.clearTimeout(timer);
+    for (const t of types) window.removeEventListener(t, eat, true);
+    window.removeEventListener("pointerdown", onDown, true);
+  }
+  for (const t of types) window.addEventListener(t, eat, true);
+  window.addEventListener("pointerdown", onDown, true);
+}
+
 /** The live touch press, for the spike's F10 and Phase 12's recognizers: its pointer, the
  * recognizer that claimed it (null before a claim) and whether it is claimed. */
 export function liveTouch(): { pointerId: number; name: string | null; claimed: boolean } | null {
