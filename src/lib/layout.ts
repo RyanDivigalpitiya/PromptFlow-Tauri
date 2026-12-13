@@ -1,3 +1,4 @@
+import { idiom } from "./platform";
 /** Visual constants shared across the outline — a direct port of the SwiftUI app's
  * `OutlineLayout`. Glyph dimensions scale with the body font size (Cmd+=/Cmd+-) so
  * bullets, checkboxes and guides stay proportional to the text at any size. */
@@ -81,13 +82,22 @@ export const OutlineLayout = {
   /** Apple's minimum touch target (the HIG's 44 pt; in the web view a CSS px is a point). */
   fingerPitch: 44,
 
+  /** The phone's pitch (Ryan, 2026-12-03: "space out the 3 button cluster a bit" — the ~32 pt middle
+   * pitch gate 5 accepted): the phone's rows spread at this pitch at every width. */
+  phonePitch: 32,
+
+  /** The pitch the spread slots use on this page. */
+  pitch(): number {
+    return idiom === "phone" ? OutlineLayout.phonePitch : OutlineLayout.fingerPitch;
+  },
+
   /** Spread (a regular-width iPad window, `useSpacedRowActions`, gate 4's G4-3) the slot of each
    * trailing action — +, zoom and ⋯ — so neighbouring centres are a finger pitch apart: the pitch,
    * or the Mac's slot where that is wider (it never is: the slot reaches 40 px only at the largest
    * font). The Mac, the iPhone and a compact iPad window keep `disclosureWidth`. */
   spacedActionWidth(fontSize: number): number {
     return Math.max(
-      OutlineLayout.fingerPitch,
+      OutlineLayout.pitch(),
       OutlineLayout.disclosureWidth(fontSize),
     );
   },
@@ -99,7 +109,7 @@ export const OutlineLayout = {
     return Math.max(
       0,
       Math.ceil(
-        OutlineLayout.fingerPitch -
+        OutlineLayout.pitch() -
           slot / 2 -
           OutlineLayout.spacedActionWidth(fontSize) / 2,
       ),

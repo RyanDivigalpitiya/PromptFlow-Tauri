@@ -40,6 +40,12 @@ export interface KeyboardPayload {
    * iPadOS's own hides (a Stage Manager window dragged with the keyboard up, the folio attached)
    * straight after a frame change of the same transaction. */
   since?: number | null;
+  /** Milliseconds since the WINDOW's bounds last changed, measured natively where the change is seen
+   * first (Phase 15, D15.6: `keyboard_model::KeyboardEmit`); absent before any change was seen, and
+   * from a build before it. A turn of the open iPhone Duo posts the lone hide G4-1 would take for the
+   * hide key about 1 ms after the bounds change native code sees and 49–133 ms BEFORE the page's own
+   * resize, so the page can only look back — this is how far (`state/keyboard.ts`, the phone only). */
+  sinceResize?: number | null;
   /** A process-wide counter: a payload that is not newer than the last is dropped. */
   seq: number;
   /** A DEBUG build's UIKit hardware-keyboard mode (private, `+[UIKeyboard isInHardwareKeyboardMode]`)
@@ -51,8 +57,8 @@ const PHASES: readonly string[] = ["show", "change", "hide"];
 
 /** The payload's shape, guarded: a phase of the three, finite numbers for overlap, height and
  * duration, integers for curve and seq, booleans for docked and local; `hardware` a boolean, null or
- * absent (a build before G4-1), `since` a finite number ≥ 0, null or absent, `uikitHw` a boolean or
- * absent. */
+ * absent (a build before G4-1), `since` and `sinceResize` each a finite number ≥ 0, null or absent,
+ * `uikitHw` a boolean or absent. */
 export function isKeyboardPayload(x: unknown): x is KeyboardPayload {
   if (typeof x !== "object" || x === null) return false;
   const p = x as Record<string, unknown>;
@@ -69,6 +75,7 @@ export function isKeyboardPayload(x: unknown): x is KeyboardPayload {
     typeof p.local === "boolean" &&
     (p.hardware === undefined || p.hardware === null || typeof p.hardware === "boolean") &&
     (p.since === undefined || p.since === null || (typeof p.since === "number" && Number.isFinite(p.since) && p.since >= 0)) &&
+    (p.sinceResize === undefined || p.sinceResize === null || (typeof p.sinceResize === "number" && Number.isFinite(p.sinceResize) && p.sinceResize >= 0)) &&
     (p.uikitHw === undefined || typeof p.uikitHw === "boolean")
   );
 }
@@ -82,8 +89,10 @@ export const HIDE_END_EVENT = "pf:kb-hide-end";
 /** How an armed hide ended: `ended` (the field blurred, as the toolbar's Dismiss does), `keyboard`
  * (a keyboard came back), `hardware` (a hardware keyboard connected, or GameController could not
  * say), `touched` (a finger touched the page: what it does decides), `moved` (focus left the field,
- * or the field the document), `hidden` (the page was hidden meanwhile). */
-export type HideEndVerdict = "ended" | "keyboard" | "hardware" | "touched" | "moved" | "hidden";
+ * or the field the document), `hidden` (the page was hidden meanwhile), `resized` (the page's WIDTH
+ * changed inside the grace — the iPhone Duo opening, closing or turning: Phase 15, D15.6, the phone
+ * only). */
+export type HideEndVerdict = "ended" | "keyboard" | "hardware" | "touched" | "moved" | "hidden" | "resized";
 
 /** A SOFT keyboard: docked and at least `SOFT_KEYBOARD_MIN_PX` tall (a hardware keyboard's bar is
  * docked and shorter; a floating or split keyboard is not docked). */
@@ -141,7 +150,7 @@ export function fieldFacts(el: Element | null | undefined): FieldFacts | null {
 
 /** A keyboard toolbar button inside its scrolling group row (`data-kb-action`); Dismiss is drawn
  * after the row, in a cell of its own, and is not one of these. */
-export type BarAction = "outdent" | "indent" | "moveUp" | "moveDown" | "complete" | "kind" | "bold" | "italic" | "underline" | "newline" | "undo" | "redo";
+export type BarAction = "outdent" | "indent" | "moveUp" | "moveDown" | "complete" | "kind" | "bold" | "italic" | "underline" | "newline" | "undo" | "redo" | "zoom" | "paste" | "pin" | "note" | "delete";
 
 /** The iPad's `outline` groups (Phase 12's order, New line after Underline since Phase 13's C5). */
 const OUTLINE_GROUPS: readonly (readonly BarAction[])[] = [["outdent", "indent"], ["moveUp", "moveDown"], ["complete", "kind"], ["bold", "italic", "underline", "newline"], ["undo", "redo"]];
@@ -158,13 +167,21 @@ const OUTLINE_GROUPS: readonly (readonly BarAction[])[] = [["outdent", "indent"]
  * where they were. It belongs there: New line is ⇧Enter, a key of the line being typed, as Indent
  * (Tab) and Outdent (⇧Tab) are, and live at the caret, where B / I / U are inert until text is
  * selected. qa's 24 I39 measures it at every phone page at the default and the largest text size. */
-const OUTLINE_GROUPS_PHONE: readonly (readonly BarAction[])[] = [["outdent", "indent", "newline"], ["moveUp", "moveDown"], ["complete", "kind"], ["bold", "italic", "underline"], ["undo", "redo"]];
+//
+// Ryan, 2026-12-04: the iPhone's rows lost their +, zoom and ⋯, so the row actions he uses live here
+// (Zoom in, Pin to Focus, Add note, Delete), and B / I / U (iOS's own edit menu has them) and
+// Undo / Redo (the top bar has them) are gone.
+// Ryan, 2026-12-04 (later): Outdent, Indent, Zoom in and Kind lead, then the rest in their order —
+// so New line is no longer the first group's third slot the paragraph above argues for.
+const OUTLINE_GROUPS_PHONE: readonly (readonly BarAction[])[] = [["outdent", "indent", "zoom", "paste", "kind"], ["newline", "moveUp", "moveDown"], ["complete", "pin", "note", "delete"]];
 
 /** Pure: the toolbar's buttons for a mode, as groups left to right (a divider between two), with
  * Dismiss after them; `newlineBesideIndent` is `caps.newlineBesideIndent` (the iPhone). */
 export function barGroupsFor(mode: BarMode, newlineBesideIndent: boolean): readonly (readonly BarAction[])[] {
   if (mode === "outline") return newlineBesideIndent ? OUTLINE_GROUPS_PHONE : OUTLINE_GROUPS;
-  if (mode === "note" || mode === "sheet") return [["undo", "redo"]];
+  // The iPhone's note bar has no Undo / Redo either (the top bar has them); the sheet keeps its own.
+  if (mode === "note") return newlineBesideIndent ? [] : [["undo", "redo"]];
+  if (mode === "sheet") return [["undo", "redo"]];
   return [];
 }
 

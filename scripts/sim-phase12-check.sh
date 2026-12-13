@@ -690,8 +690,19 @@ run_group() {
 # rows; no soft keyboard has shown yet (a non-soft line is tolerated: `ios::keyboard_focus` makes
 # the web view first responder at load); then the taps calibrated.
 g_launch() {
-  local out
-  out=$(sk hwkb:off) || fail "simkeys hwkb:off: CoreSimulator refused ($out)"
+  local out st err
+  # Worded by what simkeys said, not assumed: its stdout is empty on any failure, and only its own
+  # "hwkb:off refused: <reason>" (exit 1) is CoreSimulator refusing — a SimulatorKit that would not
+  # load (exit 3) or a crash is the helper failing. Its stderr still reaches the transcript.
+  if out=$(sk hwkb:off 2>"$BASE/hwkb.err"); then st=0; else st=$?; fi
+  cat "$BASE/hwkb.err" >&2
+  if [ "$st" != 0 ]; then
+    err=$(tr '\n' ' ' <"$BASE/hwkb.err"); err=${err:0:600}
+    case "$err" in
+      *"hwkb:off refused:"*) fail "simkeys hwkb:off: CoreSimulator refused (${err% })" ;;
+      *) fail "simkeys hwkb:off exited $st before setting the mode: ${err:-it printed nothing}" ;;
+    esac
+  fi
   record "soft-mode route: $out on the check's own device"
   xcrun simctl install "$U" "$APP"
   : >"$BASE/installed"

@@ -117,7 +117,9 @@ export interface TouchRecognizer {
   tap?(at: TouchPoint): boolean;
 }
 
-export type CancelReason = "second-pointer" | "pinch" | "slot" | "escape";
+/** Why a live press was cancelled. `resize`: the phone page's layout switched under it (Phase 15,
+ * design-p15 D15.4 — `lib/switchCancels.ts`). */
+export type CancelReason = "second-pointer" | "pinch" | "slot" | "escape" | "resize";
 
 /** One record per arena decision (spike / dev builds: the recorder logs them). */
 export interface TouchTrace {

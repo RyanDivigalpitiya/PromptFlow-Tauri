@@ -376,6 +376,44 @@ mod tests {
         }
     }
 
+    /// Phase 15 (design-p15 D15.9): the one iOS 27.1 call so far, `-[UITraitCollection
+    /// verticalBarEdge]` (the `safe` record's), lives in ONE function whose FIRST statement is the
+    /// `objc2::available!(ios = 27.1)` guard and which asks `respondsToSelector:` for it before it sends
+    /// it — objc2 panics in a debug build on a message it cannot find, and the Air's and the iPad's
+    /// builds run on systems that have none. No other seam file names it. (Step 15.4's region probe
+    /// joins this list with its own calls.)
+    #[test]
+    fn every_ios_27_1_call_is_behind_its_guard() {
+        let ios = code_only(include_str!("ios.rs"));
+        let sig = concat!("fn vertical_bar_", "edge(");
+        let body = fn_body(&ios, sig);
+        let guard = concat!("if !objc2::available!(ios = ", "27.1) {");
+        assert!(body[1..].trim_start().starts_with(guard), "the 27.1 guard is its first statement: {body}");
+        let selector = concat!("vertical", "BarEdge");
+        let ask = body.find(&format!("respondsToSelector: objc2::sel!({selector})")).expect("it asks respondsToSelector: first");
+        let send = body.find(&format!("objc2::msg_send![tc, {selector}]")).expect("then sends it");
+        assert!(body.find(guard).unwrap() < ask && ask < send, "guard, then the question, then the message: {body}");
+        // The API's uses — its selector and its message — not the `safe` record's key that names it.
+        let uses = [format!("sel!({selector})"), format!(", {selector}]")];
+        for u in &uses {
+            assert_eq!(ios.matches(u.as_str()).count(), body.matches(u.as_str()).count(), "{u} appears in ios.rs only inside {sig}");
+        }
+        let at = ios.find(sig).unwrap();
+        assert!(ios[..at].trim_end().ends_with(concat!("#[cfg(debug_", "assertions)]")), "and only in a debug build (the safe record is debug-only)");
+        let module = include_str!("mod.rs");
+        let module_code = code_only(&module[..module.find(concat!("#[cfg(test)]\nmod ", "tests")).expect("mod.rs has its tests")]);
+        for (name, text) in seam_files() {
+            let code = match name.as_str() {
+                "platform/ios.rs" => continue,
+                "platform/mod.rs" => module_code.clone(),
+                _ => code_only(&text),
+            };
+            for u in &uses {
+                assert!(!code.contains(u.as_str()), "{name} uses the iOS 27.1 API {selector}: it belongs behind the guard in ios.rs");
+            }
+        }
+    }
+
     /// R1: the deployment target is iOS 16.4, and every iOS 26-only call — `UIMainMenuSystem`
     /// and its configuration, the element-group preferences, the corner-adapted layout
     /// regions, a menu leaf's repeat behaviour — resolves its class at run time and panics where
@@ -1079,11 +1117,38 @@ mod tests {
     #[test]
     fn the_keyboard_emit_survives_a_panic_inside_it() {
         let kb = code_only(include_str!("ios_keyboard.rs"));
-        assert!(kb.contains(concat!("static EMIT: EmitSlot<KeyboardPayload> = ", "EmitSlot::new();")), "the emit is an EmitSlot");
+        // Since Phase 15 it carries the pinned payload with `sinceResize` beside it (`KeyboardEmit`).
+        assert!(kb.contains(concat!("static EMIT: EmitSlot<KeyboardEmit> = ", "EmitSlot::new();")), "the emit is an EmitSlot");
         assert!(!kb.contains(concat!(".lo", "ck()")) && !kb.contains(concat!("Mut", "ex")), "no lock of its own in the keyboard observer");
         let attach = fn_body(&kb, concat!("pub(super) fn ", "attach<"));
         assert!(attach.contains(concat!("EMIT.", "set(")), "a page load hands over its emit");
         assert_eq!(kb.matches(concat!("EMIT.", "emit(")).count(), 1, "one emit site");
+    }
+
+    /// Phase 15 (design-p15 D15.6, §2b): every emit carries `sinceResize` — how long since the
+    /// window's bounds last changed — from bounds noted at EVERY keyboard notification and EVERY
+    /// re-judgment, before either judges anything: in `rejudge` before it asks for the last
+    /// notification and before `judge_and_apply` can stand down on a changed screen (a turn of the open
+    /// Duo: tao's `Resized` comes ~5 ms before the lone hide, and its re-judgment is skipped there), and
+    /// in `on_keyboard` before the notification is judged. Read on the payload's own clock (`EPOCH`),
+    /// through `keyboard_model`'s rule (its Duo fixtures pin the rule itself).
+    #[test]
+    fn every_keyboard_emit_carries_the_time_since_the_window_bounds_changed() {
+        let kb = code_only(include_str!("ios_keyboard.rs"));
+        let note = fn_body(&kb, concat!("fn note_window_", "bounds("));
+        assert!(note.contains(concat!("keyboard_model::note_", "bounds(c.get(), bounds, now)")), "the model's rule: {note}");
+        assert!(note.contains(concat!("EPOCH.get_or_init(std::time::Instant::now).", "elapsed()")) && note.contains(concat!("rect_of(window.", "bounds())")), "the window's bounds, on the payload's clock: {note}");
+        let rejudge = fn_body(&kb, concat!("pub(super) fn ", "rejudge("));
+        let n = rejudge.find(concat!("note_window_", "bounds(&web);")).expect("rejudge notes the bounds");
+        let last = rejudge.find(concat!("let Some(last) = ", "LAST.with")).expect("rejudge asks for the last notification");
+        assert!(n < last, "the bounds are noted before anything can return early: {rejudge}");
+        let on = fn_body(&kb, concat!("fn on_", "keyboard("));
+        let n = on.find(concat!("note_window_", "bounds(&web);")).expect("on_keyboard notes the bounds");
+        assert!(n < on.find(concat!("judge_and_", "apply(")).unwrap(), "before the notification is judged: {on}");
+        assert_eq!(kb.matches(concat!("note_window_", "bounds(&web);")).count(), 2, "noted in those two places only");
+        let apply = fn_body(&kb, concat!("fn judge_and_", "apply("));
+        assert!(apply.contains(concat!("let since_resize = keyboard_model::since_resize_", "ms(BOUNDS.with(|c| c.get()), now);")), "read where the payload is built: {apply}");
+        assert!(apply.contains(concat!("EMIT.emit(KeyboardEmit { payload, ", "since_resize });")), "and emitted beside it: {apply}");
     }
 
     /// Review R3: the soft keyboard's resize is judged again when the WINDOW changes under a

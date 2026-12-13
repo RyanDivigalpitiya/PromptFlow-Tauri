@@ -2910,8 +2910,10 @@ const discGeom = () =>
         title: row.querySelector(".focus-title").textContent,
         row: r2(row.getBoundingClientRect().height),
         clip: r2(row.querySelector(".focus-stages-clip").getBoundingClientRect().height),
-        // Row bottom past the TEXT's bottom: the bar, its gap and the row's 12px padding.
+        // Row bottom past the TEXT's bottom: the bar, its gap and the row's bottom padding (24px
+        // on every row but the last since Ryan's 2026-12-09 hairline, 0f78d37; the last's 12px).
         tail: r2(row.getBoundingClientRect().bottom - row.querySelector(".focus-content").getBoundingClientRect().bottom),
+        padBottom: parseFloat(getComputedStyle(row).paddingBottom),
         pane,
         inert: row.querySelector(".focus-stages-drawer").inert,
         running: row.querySelector(".focus-stages-drawer").getAnimations().length,
@@ -3044,7 +3046,7 @@ const stageChecks = [
   ["stage toggle: every disc starts as a Hide stages button over an open, clickable bar", discShown.length === 4 && discShown.every((g) => g.expanded === "true" && g.label === "Hide stages" && !g.inert && g.clip > 10 && g.hit)],
   ["stage toggle: clicking a disc CLOSES its row's bar on --focus-pane-anim-dur (280ms) — a drawer, not a snap", drawerOk(discHide, discShown[0].clip, 0)],
   ["stage toggle: …the row loses exactly the bar and its gap, and the top-dock pane shrinks by the same", near(discHidden[0].clip, 0, 0.01) && near(discShown[0].row - discHidden[0].row, discShown[0].clip) && near(discShown[0].pane - discHidden[0].pane, discShown[0].clip)],
-  ["stage toggle: …leaving the row ending at its text plus its own 12px padding, as if it had no bar", near(discHidden[0].tail, 12, 0.01)],
+  ["stage toggle: …leaving the row ending at its text plus its own bottom padding (a first row's 24px, the half of its gap that meets the hairline — 0f78d37), as if it had no bar", discHidden.length > 1 && discHidden[0].padBottom === 24 && near(discHidden[0].tail, discHidden[0].padBottom, 0.01)],
   ["stage toggle: …only that row — every other bar stays open at its height", discHidden.slice(1).every((g, i) => near(g.row, discShown[i + 1].row, 0.01) && near(g.clip, discShown[i + 1].clip, 0.01) && !g.inert && g.hit)],
   ["stage toggle: …the hidden bar is inert and no click target, and the disc now says Show stages", discHidden[0].inert && !discHidden[0].hit && discHidden[0].expanded === "false" && discHidden[0].label === "Show stages"],
   ["stage toggle: …sends nothing to the store and leaves the outline editor's caret where it was", discCalls.length === 0 && discEditingBefore !== null && discEditingAfter === discEditingBefore],
@@ -4217,7 +4219,7 @@ const shellPage = async (snapshot, { width = 1024, height = 1366, idiom = "pad",
 const shellStampsOf = (pg) =>
   pg.evaluate(() => {
     const d = document.documentElement.dataset;
-    return { platform: d.platform ?? null, idiom: d.idiom ?? null, width: d.width ?? null, pointer: d.pointer ?? null };
+    return { platform: d.platform ?? null, idiom: d.idiom ?? null, width: d.width ?? null, pointer: d.pointer ?? null, sheetWidth: d.sheetWidth ?? null };
   });
 const shellFrames = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
@@ -4234,11 +4236,16 @@ const shellAt700 = (await shellStampsOf(shellMain)).width;
 await shellMain.setViewportSize({ width: 1024, height: 1366 });
 await shellFrames(shellMain);
 const shellBack = (await shellStampsOf(shellMain)).width;
-// The iPhone idiom guard (Phase 13, design-p13 §4.5): wider than 700 px, where an iPad would take
-// the sidebar, and portrait-shaped — the iPhone is portrait only.
-const shellPhonePage = await shellPage(SNAPSHOT, { width: 1100, height: 1400, idiom: "phone" });
+// The phone idiom's stamps (Phase 13, design-p13 §4.5; Phase 15, D15.2 — a phone page is laid out by
+// its width since Phase 15, so this was an 1100 × 1400 "compact at any width" guard until then): the
+// iPhone Duo's measured outer page, 382 × 644 — compact on both lines — and its regular twin, the open
+// Duo held like a book, 867 × 635 — regular on both. Section 24's I1 keeps the one 1100-wide guard.
+const shellPhonePage = await shellPage(SNAPSHOT, { width: 382, height: 644, idiom: "phone" });
 const shellPhone = await shellStampsOf(shellPhonePage);
 await shellPhonePage.close();
+const shellPhoneWidePage = await shellPage(SNAPSHOT, { width: 867, height: 635, idiom: "phone" });
+const shellPhoneWide = await shellStampsOf(shellPhoneWidePage);
+await shellPhoneWidePage.close();
 const shellDesktop = await shellStampsOf(page);
 
 // Q2.44: the pointer watch only RECORDS in pointerdown (Phase 10 rules 2 and 3) and
@@ -5415,18 +5422,26 @@ await plSwitcher.waitForTimeout(450);
 const plSw = await plLook(plSwitcher);
 await plSwitcher.close();
 
-// Q2.17: an iPhone's focus pane is the left DRAWER at any width (Phase 13, D13.23; it was the
-// strip until Phase 13's C5a) — the sidebar dock over the outline, which keeps its whole width —
-// here with nothing pinned, the empty line inked 18px from the pane's top and left like a row. A
+// Q2.17: an iPhone's focus pane is the left DRAWER below the pane line (Phase 13, D13.23; it was the
+// strip until Phase 13's C5a; at any width until Phase 15) — the sidebar dock over the outline, which
+// keeps its whole width — here at the iPhone Duo's outer page (382 × 644; an 1100 × 1400 page until
+// Phase 15) with nothing pinned, the empty line inked 18px from the pane's top and left like a row. A
 // full-height drawer has no content-fit bottom, so the empty line's 18px from the BOTTOM is the
-// iPad strip's (`plStrip`, 600 × 900).
+// iPad strip's (`plStrip`, 600 × 900). Its regular twin (Phase 15, D15.2): the open Duo, 867 × 635 —
+// the iPad's in-grid sidebar, 280 wide, the outline beside it, the same 18px.
 const PL_EMPTY = { rev: 1, nodes: [node("pe1", null, 0, "Nothing pinned", "bulletPoint")], canUndo: false, canRedo: false };
-const plPhone = await shellPage(PL_EMPTY, { width: 1100, height: 1400, idiom: "phone" });
+const plPhone = await shellPage(PL_EMPTY, { width: 382, height: 644, idiom: "phone" });
 await plPhone.waitForTimeout(200);
 await plPhone.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
 await plPhone.waitForTimeout(450);
 const plPh = await plLook(plPhone);
 await plPhone.close();
+const plPhoneWide = await shellPage(PL_EMPTY, { width: 867, height: 635, idiom: "phone" });
+await plPhoneWide.waitForTimeout(200);
+await plPhoneWide.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+await plPhoneWide.waitForTimeout(450);
+const plPhW = await plLook(plPhoneWide);
+await plPhoneWide.close();
 const plStripPage = await shellPage(PL_EMPTY, { width: 600, height: 900 });
 await plStripPage.waitForTimeout(200);
 await plStripPage.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
@@ -5636,7 +5651,8 @@ qaSection('14b · the iPad-size sweep (Phase 2 C12)');
 // on Ryan's iPad at gate 1 (1600, 1239, 907 and 890 × 1148), the simulator's full screen in
 // portrait (1032×1376), one under the threshold (699×1148), a narrow window (600×900), one
 // as narrow as Slide Over with the window controls measured over the strip (375×812,
-// attack-p2-1 m9), an iPhone-idiom page (1100×1400, portrait-shaped: Phase 13) and the
+// attack-p2-1 m9), the iPhone idiom at the Duo's two measured pages (Phase 15: its outer 382×644, the
+// drawer; open, 867×635, the iPad's sidebar — an 1100×1400 iPhone page until then) and the
 // desktop's control page (1100×760). At each, with the pane open: the dock the width decides and the stamp that
 // says so, the outline's room beside or under the pane, nothing wider than the window, the
 // TopBar's insets and its three groups in order, the pane's equal padding, both in-app menus
@@ -5663,7 +5679,8 @@ const SW_SIZES = [
   { w: 699, h: 1148 },
   { w: 600, h: 900 },
   { w: 375, h: 812, wc: 72 },
-  { w: 1100, h: 1400, idiom: "phone" },
+  { w: 382, h: 644, idiom: "phone" },
+  { w: 867, h: 635, idiom: "phone" },
 ];
 /** The page as laid out: the stamps, the dock and the outline's box, the page's scroll
  * width, the TopBar's insets and its groups' edges, and the pane's padding. */
@@ -5731,8 +5748,9 @@ for (const sz of SW_SIZES) {
   const name = `shell-${sz.w}x${sz.h}${sz.idiom === "phone" ? "-phone" : ""}`;
   await pg.screenshot({ path: `${OUT}/${name}.png` });
   // The iPhone's pane is a drawer whose scrim covers the outline (Phase 13): closed again — its own
-  // button, then its 280 ms close — before the menus, the ask and Settings, which press rows.
-  if (sz.idiom === "phone") {
+  // button, then its 280 ms close — before the menus, the ask and Settings, which press rows. Below
+  // the pane line only (Phase 15): a regular phone page's sidebar sits beside the outline, as the iPad's.
+  if (sz.idiom === "phone" && sz.w < 700) {
     await pg.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
     await pg.waitForTimeout(450);
   }
@@ -5744,13 +5762,20 @@ for (const sz of SW_SIZES) {
   const tpl = await menuLook(pg);
   await pg.keyboard.press("Escape");
   await pg.waitForTimeout(250);
-  // A row's ⋯: the bullet with children, its button at the row's right end.
-  await pg.locator('.node-row[data-node-id="sw3"] .row-action[aria-label="Node menu"]').first().click();
-  await pg.waitForTimeout(250);
-  const row = await menuLook(pg);
-  if (sz.w === 375) await pg.screenshot({ path: `${OUT}/shell-menu-375.png` });
-  await pg.keyboard.press("Escape");
-  await pg.waitForTimeout(250);
+  // A row's ⋯: the bullet with children, its button at the row's right end. The iPhone's rows draw
+  // no +, zoom or ⋯ (Ryan, 2026-12-04; their actions are on the keyboard toolbar), so a phone page
+  // has no row menu to open: there the ⋯'s absence is what is read.
+  let row;
+  if (sz.idiom === "phone") {
+    row = { open: false, phone: true, actions: await pg.locator(".node-row .row-action").count() };
+  } else {
+    await pg.locator('.node-row[data-node-id="sw3"] .row-action[aria-label="Node menu"]').first().click();
+    await pg.waitForTimeout(250);
+    row = await menuLook(pg);
+    if (sz.w === 375) await pg.screenshot({ path: `${OUT}/shell-menu-375.png` });
+    await pg.keyboard.press("Escape");
+    await pg.waitForTimeout(250);
+  }
   // The ask: ⋯ ▸ Delete on the long list (10 below it).
   await pg.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "swbig" }));
   await pg.waitForSelector("[data-modal-backdrop]", { timeout: 3000 }).catch(() => {});
@@ -5779,9 +5804,11 @@ const swD = await swLook(swDesk);
 await swDesk.screenshot({ path: `${OUT}/shell-desktop-1100x760.png` });
 const swDSettings = await stOpen(swDesk);
 await swDesk.close();
-/** Does the sweep's page `s` take the sidebar dock (700 up on an iPad; an iPhone at any width,
- * its pane the left drawer — Phase 13)? */
+/** Does the sweep's page `s` take the sidebar dock (700 up on an iPad; an iPhone at any width —
+ * Phase 13 — its pane the left drawer below 700, the iPad's in-grid sidebar from it, Phase 15)? */
 const swWantsSidebar = (s) => (s.idiom ?? "pad") === "phone" || s.w >= 700;
+/** Is the sweep's page `s` the iPhone's drawer (a phone page below 700, Phase 15)? */
+const swDrawer = (s) => s.idiom === "phone" && s.w < 700;
 // ---- 14b · the page's own height on mobile (found by the Phase 2 check in the simulator) ----
 qaSection("14b · the page's own height on mobile (found by the Phase 2 check in the");
 // On iOS `100vh` is the WKWebView's FRAME, safe-area insets included — taller than the page
@@ -5838,6 +5865,65 @@ await pvDesk.waitForSelector(".tpl-sheet");
 await pvDesk.waitForTimeout(150);
 const pvD = await pvLook(pvDesk);
 await pvDesk.close();
+
+// D15.5 (Phase 15): the page's WIDTH. On iOS `100vw` is the WINDOW's width wherever the safe area has
+// a side inset — the iPhone Duo's outer display, a 466 pt window over a 382 px page (the status
+// column), measured by the Duo check — so mobile keeps `--pf-vw` at innerWidth beside `--pf-vh`, and
+// every rule that can apply on mobile reads `var(--pf-vw, 100vw)` (mobileCss.test.ts bans a bare
+// `vw`). In Playwright 100vw IS innerWidth, so the miscount is staged the way the height's is: the
+// variable at load, then set narrower than the window (the Duo's 382 inside a 466-wide page; 676
+// inside an iPad's 760) and each rule measured against it — the drawer and the iPad sidebar persisted
+// 640 wide (a 100vw cap and the page's cap differ only past the default 280), a long notice, and
+// Settings at the font's cap. The desktop sets no variable and keeps 100vw.
+const PW_WIDE = () => localStorage.setItem("pf.win.main", JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 40, drill: null, focusPaneExpanded: false, focusSidebarWidth: 640, focusTopHeight: "auto" }));
+const PW_NOTICE = "A pairing code goes in Settings ▸ Sync's pairing field — it was not pasted here, so nothing was written to this row.";
+const pwLook = (pg) =>
+  pg.evaluate(() => {
+    const r = (sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      const b = el.getBoundingClientRect();
+      return { left: Math.round(b.left * 10) / 10, right: Math.round(b.right * 10) / 10, w: Math.round(b.width * 10) / 10, maxW: getComputedStyle(el).maxWidth };
+    };
+    return { pfVw: document.documentElement.style.getPropertyValue("--pf-vw"), iw: innerWidth, shell: r(".focus-pane-shell"), notice: r(".app-notice"), settings: r(".settings-panel") };
+  });
+const pwShow = (pg, text) =>
+  pg.evaluate(async (t) => {
+    const { useNotice } = await import("/src/state/notice.ts");
+    useNotice.getState().show(t);
+  }, text);
+const pwPhone = await shellPage(SW_SNAPSHOT, { width: 466, height: 644, idiom: "phone", init: PW_WIDE });
+await pwPhone.waitForTimeout(200);
+const pwPhoneLoad = await pwLook(pwPhone);
+await pwPhone.evaluate(() => document.documentElement.style.setProperty("--pf-vw", "382px"));
+await pwPhone.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+await pwPhone.waitForTimeout(450);
+await pwShow(pwPhone, PW_NOTICE);
+await shellFrames(pwPhone);
+const pwPhoneAt382 = await pwLook(pwPhone);
+await pwPhone.close();
+const pwPad = await shellPage(SW_SNAPSHOT, { width: 760, height: 1000, init: PW_WIDE });
+await pwPad.waitForTimeout(200);
+await pwPad.evaluate(() => document.documentElement.style.setProperty("--pf-vw", "676px"));
+await pwPad.locator('.topbar-right .bar-btn[aria-label="Focus pane"]').click();
+await pwPad.waitForTimeout(450);
+await pwPad.locator('.topbar-right .bar-btn[title="Settings"]').click();
+await pwPad.waitForSelector(".settings-panel");
+await pwShow(pwPad, PW_NOTICE);
+await shellFrames(pwPad);
+const pwPadAt676 = await pwLook(pwPad);
+await pwPad.close();
+const pwDesk = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+pwDesk.on("pageerror", (e) => errors.push(String(e)));
+await pwDesk.addInitScript(tauriStub, VH_SNAPSHOT);
+await pwDesk.goto(URL_, { waitUntil: "domcontentloaded" });
+await pwDesk.waitForSelector(".node-row", { timeout: 15000 });
+await pwDesk.locator('.topbar-right .bar-btn[title="Settings"]').click();
+await pwDesk.waitForSelector(".settings-panel");
+await pwShow(pwDesk, PW_NOTICE);
+await pwDesk.waitForTimeout(150);
+const pwD = await pwLook(pwDesk);
+await pwDesk.close();
 
 // ---- 14b · the Settings gear on mobile (found in the Phase 2 check's shots) ---------------
 qaSection("14b · the Settings gear on mobile (found in the Phase 2 check's shots)");
@@ -5940,13 +6026,20 @@ for (const sz of [
     const tplMenu = await menuLook(pg);
     await pg.keyboard.press("Escape");
     await pg.waitForTimeout(250);
-    await pg.locator('.node-row[data-node-id="sw3"] .row-action[aria-label="Node menu"]').first().click();
-    await pg.waitForTimeout(250);
-    const rowMenu = await menuLook(pg);
-    if (sz.w === 375 && font === "cap") await pg.screenshot({ path: `${OUT}/shell-menu-fit-375.png` });
-    await pg.keyboard.press("Escape");
-    await pg.waitForTimeout(250);
-    const menusIn = [tplMenu, rowMenu].every((m) => m.open && m.rect.left >= 8 - 0.5 && m.rect.right <= sz.w - 8 + 0.5);
+    // The iPhone's rows draw no ⋯ (Ryan, 2026-12-04), so the phone page measures the Templates menu
+    // alone and reads the ⋯'s absence.
+    let rowMenu;
+    if (sz.idiom === "phone") {
+      rowMenu = { open: false, phone: true, actions: await pg.locator(".node-row .row-action").count() };
+    } else {
+      await pg.locator('.node-row[data-node-id="sw3"] .row-action[aria-label="Node menu"]').first().click();
+      await pg.waitForTimeout(250);
+      rowMenu = await menuLook(pg);
+      if (sz.w === 375 && font === "cap") await pg.screenshot({ path: `${OUT}/shell-menu-fit-375.png` });
+      await pg.keyboard.press("Escape");
+      await pg.waitForTimeout(250);
+    }
+    const menusIn = [tplMenu, ...(rowMenu.phone ? [] : [rowMenu])].every((m) => m.open && m.rect.left >= 8 - 0.5 && m.rect.right <= sz.w - 8 + 0.5) && (!rowMenu.phone || rowMenu.actions === 0);
     // The amber delete (⋯ ▸ Delete on 10 nested).
     await pg.evaluate(() => window.__PF_QA_EVENT("row-menu-action", { action: "delete", node: "swbig" }));
     await pg.waitForTimeout(250);
@@ -6058,8 +6151,9 @@ const swSummary = swSweep.map((s) => ({
 const shellChecks = [
   ["shell: a mobile page reads its stamps — platform mobile, idiom pad — and is regular at 1024", shellStamps.platform === "mobile" && shellStamps.idiom === "pad" && shellStamps.width === "regular"],
   ["shell: data-width follows a live resize at the ±1 boundary — 699 compact, 700 regular, back to regular", shellAt699 === "compact" && shellAt700 === "regular" && shellBack === "regular"],
-  ["shell: an iPhone (data-idiom phone) is compact even at 1100", shellPhone.idiom === "phone" && shellPhone.width === "compact"],
-  ["shell: the desktop page carries none of the new stamps (no data-width, data-pointer, data-idiom)", shellDesktop.platform === null && shellDesktop.width === null && shellDesktop.pointer === null && shellDesktop.idiom === null],
+  ["shell: an iPhone (data-idiom phone) at the Duo's outer page, 382 × 644, is compact on both lines — data-width and data-sheet-width compact (Phase 15; until then the 1100 guard, compact at any width)", shellPhone.idiom === "phone" && shellPhone.width === "compact" && shellPhone.sheetWidth === "compact"],
+  ["shell: …and its regular twin, the open Duo at 867 × 635, is regular on both (Phase 15, D15.2)", shellPhoneWide.idiom === "phone" && shellPhoneWide.width === "regular" && shellPhoneWide.sheetWidth === "regular"],
+  ["shell: the desktop page carries none of the new stamps (no data-width, data-pointer, data-idiom, data-sheet-width) — and the iPad no data-sheet-width either", shellDesktop.platform === null && shellDesktop.width === null && shellDesktop.pointer === null && shellDesktop.idiom === null && shellDesktop.sheetWidth === null && shellStamps.sheetWidth === null],
   ["shell: the pointer watch seeds data-pointer as mouse (a fine pointer)", shellPointer.initial === "mouse" && shellStamps.pointer === "mouse"],
   ["shell: a touch pointerdown is only RECORDED — a later capture listener and the stamp still read mouse; nothing cancels it", shellPointer.inDown === "mouse" && shellPointer.afterDown === "mouse" && shellPointer.afterUp === "mouse" && !shellPointer.downPrevented],
   ["shell: …and the kind is published two frames after its pointerup (touch), or its pointercancel (pen)", shellPointer.afterFrames === "touch" && shellPointer.afterPenCancel === "pen"],
@@ -6136,12 +6230,13 @@ const shellChecks = [
   ["dock: the mobile focus button draws the dock the pane is in — the sidebar at 1024, the strip at 699 (Q2.11)", plWide.glyph === "4.1x10.8" && plNarrow.glyph === "10.8x4.1" && plNarrow.button?.label === "Focus pane" && plNarrow.button.title === "Hide focus pane (⌥⇧F)"],
   ["dock: mobile never persists the dock — no stored window state names a layout", plStored.length > 0 && plStored.every((o) => !("focusPaneLayout" in o))],
   ["dock: mobile ignores pf.focusDockSwitcher and a persisted top dock — the sidebar at 1024, no ★, no switcher (Q2.16)", plSw.sidebar && plSw.open && plSw.stars === 0 && plSw.switchers === 0 && plSw.button?.label === "Focus pane"],
-  ["dock: an iPhone's focus pane is the left drawer even at 1100 — the sidebar dock, open, the button's left-column glyph, the outline still (0, 44, 1100) under it (Q2.17; the strip until Phase 13)", plPh.sidebar && plPh.open && plPh.glyph === "4.1x10.8" && plPh.outline.left === 0 && plPh.outline.top === 44 && plPh.outline.w === 1100],
+  ["dock: an iPhone's focus pane at the Duo's outer page (382 × 644) is the left drawer — the sidebar dock, open, the button's left-column glyph, the outline still (0, 44, 382) under it (Q2.17; the strip until Phase 13; at 1100 until Phase 15)", plPh.sidebar && plPh.open && plPh.glyph === "4.1x10.8" && plPh.outline.left === 0 && plPh.outline.top === 44 && plPh.outline.w === 382 && plPh.shell.w === 280],
+  ["dock: …and its regular twin, the open Duo at 867 × 635, is the iPad's in-grid sidebar — open, 280 wide, the same glyph, the outline beside it at 280 and 587 wide (Phase 15, D15.2)", plPhW.sidebar && plPhW.open && plPhW.glyph === "4.1x10.8" && plPhW.shell.left === 0 && plPhW.shell.w === 280 && plPhW.outline.left === 280 && plPhW.outline.w === 587 && plPhW.outline.top === 44],
   ["dock: a sidebar persisted 640 wide never squeezes the outline under 420 — 340 at 760, 280 at 700, all 640 at 1600 (Q2.19)", plCap760.sidebar && plCap760.shell.w <= 340 && plCap760.outline.w >= 420 && plCap700.shell.w === 280 && plCap700.outline.w === 420 && plCap1600.shell.w === 640],
   ["dock: the desktop at 700 wide is the sidebar, as ever, and still persists it (Q2.18)", plD.sidebar && plD.open && plD.shell.w === 280 && plD.button?.label === "Focus sidebar" && plDeskStored === "sidebar"],
-  ["dock: the pane is padded 18px on all four sides on every dock — mobile sidebar, mobile strip, the iPhone's drawer, the desktop's sidebar (Q11, the house rule)", [plWide, plNarrow, plPh, plStrip, plD].every((l) => l.panePad.every((v) => v === "18px"))],
+  ["dock: the pane is padded 18px on all four sides on every dock — mobile sidebar, mobile strip, the iPhone's drawer and its in-grid sidebar, the desktop's sidebar (Q11, the house rule)", [plWide, plNarrow, plPh, plPhW, plStrip, plD].every((l) => l.panePad.every((v) => v === "18px"))],
   ["dock: …its rows' ink 18px in from the top, bottom and left, their boxes where the pane's gestures measure them (6px from the top and the bottom) — on both docks and the desktop", [plWide, plD].every((l) => l.inkTop === 18 && l.inkLeft === 18 && l.firstBoxTop === 6) && plNarrow.inkTop === 18 && plNarrow.inkBottom === 18 && plNarrow.lastBoxBottom === 6 && plNarrow.inkLeft === 18],
-  ["dock: …and the empty line is inset 18px on all four sides like a row (it was 10px top and bottom) — in the iPad's strip (600 × 900); in the iPhone's full-height drawer 18px from the top and the left", plStrip.rows === 1 && !plStrip.sidebar && plStrip.open && plStrip.inkTop === 18 && plStrip.inkBottom === 18 && plStrip.inkLeft === 18 && plPh.rows === 1 && plPh.inkTop === 18 && plPh.inkLeft === 18],
+  ["dock: …and the empty line is inset 18px on all four sides like a row (it was 10px top and bottom) — in the iPad's strip (600 × 900); in the iPhone's full-height drawer (382 × 644) and its in-grid sidebar (867 × 635) 18px from the top and the left", plStrip.rows === 1 && !plStrip.sidebar && plStrip.open && plStrip.inkTop === 18 && plStrip.inkBottom === 18 && plStrip.inkLeft === 18 && plPh.rows === 1 && plPh.inkTop === 18 && plPh.inkLeft === 18 && plPhW.rows === 1 && plPhW.inkTop === 18 && plPhW.inkLeft === 18],
   // Settings on mobile (C9).
   ["settings: on mobile the panel is UI Style and Sync only; UI Style is Highlight color and Indent guides — no Background dim, no range, no data action (Q2.21)", stMobile.open && JSON.stringify(stMobile.sections) === '["UI Style","Sync"]' && JSON.stringify(stMobile.uiRows) === '["Highlight color","Indent guides"]' && stMobile.ranges === 0 && stMobile.dataActions.length === 0],
   ["settings: …and it stays inside a narrow window — 600×900 and 375×812 (Q2.22)", stMobile.inside && stAt600.open && stAt600.inside && stAt375.open && stAt375.inside],
@@ -6154,15 +6249,15 @@ const shellChecks = [
   // ⌘N (C11).
   ["⌘N: on mobile it makes no node, types nothing and asks for no window — with the caret in a row and with nothing focused (Q2.43)", nInRow.makers.length === 0 && nNothing.makers.length === 0 && nInRow.rows === nBefore.rows && nNothing.rows === nBefore.rows && nInRow.editorText === "Some text" && nInRow.setTexts === 0],
   // The iPad-size sweep (C12).
-  ["sweep: every size — 1600, 1239, 907, 890 × 1148, 1032×1376, 699×1148, 600×900, 375×812 and an iPhone at 1100×1400 — took the dock it should (the sidebar from 700 up on an iPad, the strip below, an iPhone's left drawer at any width), the pane open, and the width stamp agrees (an iPhone compact at any width)", swSweep.length === 9 && swSweep.every((s) => s.look.platform === "mobile" && s.look.open && s.look.sidebar === swWantsSidebar(s) && s.look.width === ((s.idiom ?? "pad") === "pad" && s.w >= 700 ? "regular" : "compact"))],
-  ["sweep: a sidebar is 280 wide with the outline beside it, at least 420; a strip spans the window under the TopBar with the outline under it; an iPhone's drawer is min(280, the window − 56) wide under the TopBar, over the outline, which keeps the window's whole width", swSweep.every((s) => (s.idiom === "phone" ? s.look.shell.left === 0 && s.look.shell.top === 44 && s.look.shell.w === Math.min(280, s.look.iw - 56) && s.look.outline.left === 0 && s.look.outline.w === s.look.iw : s.look.sidebar ? s.look.shell.left === 0 && s.look.shell.w === 280 && s.look.outline.left === 280 && s.look.outline.w === s.look.iw - 280 && s.look.outline.w >= 420 : s.look.shell.left === 0 && s.look.shell.top === 44 && s.look.shell.w === s.look.iw && s.look.outline.top === s.look.shell.bottom && s.look.outline.w === s.look.iw))],
+  ["sweep: every size — 1600, 1239, 907, 890 × 1148, 1032×1376, 699×1148, 600×900, 375×812 and an iPhone at the Duo's 382×644 and 867×635 — took the dock it should (the sidebar from 700 up on an iPad, the strip below; an iPhone's left drawer below 700 and the in-grid sidebar from it, Phase 15), the pane open, and the width stamp agrees (regular from 700 on both idioms)", swSweep.length === 10 && swSweep.every((s) => s.look.platform === "mobile" && s.look.open && s.look.sidebar === swWantsSidebar(s) && s.look.width === (s.w >= 700 ? "regular" : "compact"))],
+  ["sweep: a sidebar is 280 wide with the outline beside it, at least 420 (the regular iPhone's too); a strip spans the window under the TopBar with the outline under it; an iPhone's drawer is min(280, the window − 56) wide under the TopBar, over the outline, which keeps the window's whole width", swSweep.every((s) => (swDrawer(s) ? s.look.shell.left === 0 && s.look.shell.top === 44 && s.look.shell.w === Math.min(280, s.look.iw - 56) && s.look.outline.left === 0 && s.look.outline.w === s.look.iw : s.look.sidebar ? s.look.shell.left === 0 && s.look.shell.w === 280 && s.look.outline.left === 280 && s.look.outline.w === s.look.iw - 280 && s.look.outline.w >= 420 : s.look.shell.left === 0 && s.look.shell.top === 44 && s.look.shell.w === s.look.iw && s.look.outline.top === s.look.shell.bottom && s.look.outline.w === s.look.iw))],
   ["sweep: nothing is wider than the window — no sideways scroll at any size", swSweep.every((s) => s.look.scrollW <= s.look.iw) && swD.scrollW <= swD.iw],
   ["sweep: the TopBar fits every size — 14px on the right, on the left 14 or the window controls' 72 (375), its three groups in order, every control inside the window", swSweep.every((s) => s.look.bar.padRight === "14px" && s.look.bar.padLeft === `${s.wc ?? 14}px` && s.look.left.left >= (s.wc ?? 14) - 0.5 && s.look.left.right <= s.look.center.left + 0.5 && s.look.center.right <= s.look.right.left + 0.5 && Math.abs(s.look.right.right - (s.look.iw - 14)) <= 0.5 && s.look.controls.every((c) => swInside(c, s.look.iw)))],
   ["sweep: the pane is padded 18px on all four sides at every size, on both docks", swSweep.every((s) => s.look.panePad.every((v) => v === "18px"))],
   ["sweep: the Templates menu opens inside the window at every size, pinned to its button's right edge", swSweep.every((s) => s.tpl.open && swInside(s.tpl.rect, s.look.iw) && Math.abs(s.tpl.rect.right - (s.tplBtn.x + s.tplBtn.width)) <= 1)],
-  ["sweep: a row's ⋯ menu opens inside the window at every size, below its row", swSweep.every((s) => s.row.open && swInside(s.row.rect, s.look.iw) && s.row.side === "below" && s.row.rect.top >= 0 && s.row.rect.bottom <= s.look.ih)],
+  ["sweep: a row's ⋯ menu opens inside the window at every iPad size, below its row; an iPhone's rows draw no ⋯ (nor + or zoom: Ryan, 2026-12-04)", swSweep.every((s) => (s.idiom === "phone" ? s.row.phone && s.row.actions === 0 : s.row.open && swInside(s.row.rect, s.look.iw) && s.row.side === "below" && s.row.rect.top >= 0 && s.row.rect.bottom <= s.look.ih))],
   ["ask fit: at the font's cap and at 26, in 375 and 600 iPad windows and a 390 iPhone, every confirm — the amber delete, the hold, the Discard — keeps the ✕ and both answers wholly inside the dialog, and the dialog inside the window; its em capped by the window (M0)", fitCases.length === 6 && fitCases.every((c) => [c.amber, c.hold, c.discard].every((a) => a.open && a.dialog && a.fits) && c.sheetGone) && fitCases.filter((c) => c.font === "cap" && c.size.startsWith("375")).every((c) => c.amber.em <= 375 / 17.5 + 0.01)],
-  ["menu fit: at the font's cap and at 26, in 375 and 600 iPad windows and a 390 iPhone, the Templates menu and a row's ⋯ stay inside the window less 8px a side — their scale capped by it (M0)", fitCases.length === 6 && fitCases.every((c) => c.menus.inside)],
+  ["menu fit: at the font's cap and at 26, in 375 and 600 iPad windows and a 390 iPhone, the Templates menu and (on the iPad; the iPhone's rows draw none since 2026-12-04) a row's ⋯ stay inside the window less 8px a side — their scale capped by it (M0)", fitCases.length === 6 && fitCases.every((c) => c.menus.inside)],
   ["menu fit: a ⋯ just above the keyboard (450 of 800 visible) opens within the visible 450 — upward — and the visible box changing size closes it (attack-p2-1 m2)", fitVvMenu.id !== null && fitVvMenu.open && fitVvMenu.side === "above" && fitVvMenu.inside && !fitVvMenu.afterResize],
   ["ask fit: …and the hold's hint, revealed, sits inside the dialog and clear of Cancel — the answers wrap as one unit (M0)", fitCases.every((c) => c.hint.shown && c.hint.apart && c.hint.inDialog)],
   ["ask fit: with a keyboard leaving 450 of 800 visible, the ask stays in the visible 450 — its scrim that tall, the dialog and every button inside it (M0, the visual viewport)", fitKeyboard.open && fitKeyboard.scrimH === 450 && fitKeyboard.dialog && fitKeyboard.fits],
@@ -6174,6 +6269,10 @@ const shellChecks = [
   ["vh: mobile keeps --pf-vh at the page's own height — 1366 at load, 800 after the resize", pvLoad.pfVh === "1366px" && pvLoad.innerH === 1366 && pvResized.pfVh === "800px" && pvResized.innerH === 800],
   ["vh: the strip's cap and the template sheet read it, not 100vh — a page 500 tall where 100vh says 800: the cap 0.6 × (500 − 44), the sheet 500 − 88", Math.abs(parseFloat(pvIos.maxH) - 0.6 * (500 - 44)) <= 0.5 && Math.abs(pvIos.sheetH - (500 - 88)) <= 0.5],
   ["vh: the desktop sets no --pf-vh, and its template sheet keeps 100vh (min(760 − 88, 52em))", pvD.pfVh === "" && Math.abs(pvD.sheetH - Math.min(760 - 88, 52 * pvD.sheetEm)) <= 0.5],
+  ["vw (D15.5): mobile keeps --pf-vw at the page's own width — 466px at load on a 466-wide phone page", pwPhoneLoad.pfVw === "466px" && pwPhoneLoad.iw === 466],
+  ["vw (D15.5): the phone's drawer caps a 640 sidebar at --pf-vw − 56, not 100vw − 56 — 326 inside a 382 page the window draws 466 wide (the Duo's outer display), and and a long notice at --pf-vw − 32 (350), not 434", pwPhoneAt382.pfVw === "382px" && pwPhoneAt382.shell?.w === 326 && pwPhoneAt382.notice?.maxW === "350px" && pwPhoneAt382.notice.w <= 350],
+  ["vw (D15.5): on an iPad page (760 wide, --pf-vw 676) the sidebar persisted 640 is capped at max(180, --pf-vw − 420) = 256, and Settings at the font's cap at --pf-vw − 32 = 644", pwPadAt676.shell?.w === 256 && pwPadAt676.settings?.maxW === "644px" && pwPadAt676.settings.w <= 644 && pwPadAt676.notice?.maxW === "416px"],
+  ["vw (D15.5): the desktop sets no --pf-vw — its Settings cap and its notice's are 100vw's, as ever (1068, 416 at 1100)", pwD.pfVw === "" && pwD.settings?.maxW === "1068px" && pwD.notice?.maxW === "416px"],
   ["vh: a resize that reports a height the frame then leaves, with no resize after it, still lands — --pf-vh and the strip's cap follow the later height within the rest; the visible box's vars are kept beside it (V0)", pvLate.atResize.vh === "777px" && pvLate.after.vh === "757px" && Math.abs(parseFloat(pvLate.maxH) - 0.6 * (757 - 44)) <= 0.5 && pvLate.after.vvTop === "0px" && pvLate.after.vvH === `${pvLate.vvH}px`],
   ["gear: mobile's Settings gear is DRAWN on its neighbours' grid — the Templates icon's box exactly and its centre line, its stroke and colour — at the default font and at ⌘+ (V5); the desktop's is the bare U+2699 text it always was", [gearMobile, gearMobileBig].every((g) => g.text.length === 0 && g.svg && g.neighbour && g.svg.w === g.neighbour.w && g.svg.h === g.neighbour.h && Math.abs(g.svg.cy - g.neighbour.cy) <= 0.5 && g.svg.stroke === "1.1px" && g.svg.color === g.neighbour.color) && gearMobileBig.svg.w > gearMobile.svg.w && JSON.stringify(gearDesk.text) === '["2699"]' && gearDesk.svg === null],
   ["menu: a ⋯ still waiting for its rows (the store's lock held) is CANCELLED by a press on another row, a key, a scroll, or a second press on it — no menu ever appears late; the press's caret lands (M4, attack-p2-1 m7)", mPendPress.panels === 0 && !mPendPress.look.open && mPendPress.look.active.node === "mb2" && mPendKey === 0 && mPendScroll === 0 && mPendTwice === 0],
@@ -7936,13 +8035,16 @@ const kbm = await p3Mobile();
 
 // ---- 19 · the keyboard traits (Phase 3.2) ---------------------------------------------------
 qaSection('19 · the keyboard traits (Phase 3.2)');
-// On mobile every text surface carries the four attributes that turn the iOS keyboard's smart
-// punctuation, autocorrect, auto-capitalisation and inline predictions off (`lib/textTraits.ts`):
-// the row editor, the note, the template sheet's name and body — and every other text input,
-// textarea and contenteditable reachable there, the pairing field (`[data-private]`) aside. On the
-// desktop NONE of them: `spellcheck="false"` is WebKit's hard gate on macOS Text Replacement.
+// On mobile every text surface carries the four attributes that set the iOS keyboard's traits
+// (`lib/textTraits.ts`): smart punctuation, auto-capitalisation and inline predictions off, and —
+// since Ryan's 2026-12-04 "There's no auto correct" — autocorrect ON: the row editor, the note, the
+// template sheet's name and body — and every other text input, textarea and contenteditable
+// reachable there, the pairing field (`[data-private]`) aside. The one exception (Ryan, 2026-12-04):
+// a row whose node was EMPTY as its edit began starts with the shift key on, autocapitalize
+// "sentences" (RowEditor). On the desktop NONE of them: `spellcheck="false"` is WebKit's hard gate on
+// macOS Text Replacement.
 const P3_TRAITS = ["spellcheck", "autocorrect", "autocapitalize", "writingsuggestions"];
-const TRAITS_ON = { spellcheck: "false", autocorrect: "off", autocapitalize: "none", writingsuggestions: "false" };
+const TRAITS_ON = { spellcheck: "false", autocorrect: "on", autocapitalize: "none", writingsuggestions: "false" };
 const traitsSweep = (pg) =>
   pg.evaluate((names) => {
     const els = [...document.querySelectorAll('input[type="text"], input:not([type]), textarea, [contenteditable]')].filter((el) => !el.closest("[data-private]"));
@@ -7968,12 +8070,23 @@ const traitsOf = async (pg) => {
 };
 const traitsMobile = await traitsOf(kbm);
 const traitsDesktop = await traitsOf(dp);
+/** The row editor's traits on an EMPTY node (ce556d6): a fresh empty leaf under `ctx`, focused. */
+const traitsEmptyOf = async (pg) => {
+  const id = `p3empty${++p3LeafN}`;
+  await pg.evaluate(P3_STAGE, { ctx: "editor", ops: [{ type: "upsert", node: P3_NODE("p3ctx", null, -4096, "ctx") }, { type: "upsert", node: P3_NODE(id, "p3ctx", 1024 + p3LeafN, "") }], focus: { id, at: "end", sel: [0, 0] } });
+  const sweep = await traitsSweep(pg);
+  await pg.evaluate(P3_STAGE, { ctx: "blurred", ops: [{ type: "delete", id }] });
+  return sweep;
+};
+const traitsEmptyMobile = await traitsEmptyOf(kbm);
+const traitsEmptyDesktop = await traitsEmptyOf(dp);
 const findSurface = (list, cls) => list.find((x) => typeof x.el === "string" && x.el.split(" ").includes(cls));
 const carries = (x) => !!x && P3_TRAITS.every((n) => x.attrs[n] === TRAITS_ON[n]);
 const bare = (x) => !!x && P3_TRAITS.every((n) => x.attrs[n] === null);
 /** Section 19's checks (Phase 3; each step adds its own). */
 const kbChecks = [
-  ["19 · traits: mobile — the row editor carries spellcheck=false, autocorrect=off, autocapitalize=none, writingsuggestions=false", carries(findSurface(traitsMobile.row, "node-editor"))],
+  ["19 · traits: mobile — the row editor carries spellcheck=false, autocorrect=on (Ryan, 2026-12-04), autocapitalize=none, writingsuggestions=false", carries(findSurface(traitsMobile.row, "node-editor"))],
+  ["19 · traits: mobile — an EMPTY node's row editor starts with the shift key on (Ryan, 2026-12-04): autocapitalize=sentences, the other three as on every surface; on the desktop none of the four", (() => { const x = findSurface(traitsEmptyMobile, "node-editor"); return !!x && x.attrs.autocapitalize === "sentences" && ["spellcheck", "autocorrect", "writingsuggestions"].every((n) => x.attrs[n] === TRAITS_ON[n]); })() && bare(findSurface(traitsEmptyDesktop, "node-editor"))],
   ["19 · traits: mobile — so does the note", carries(findSurface(traitsMobile.note, "note-textarea"))],
   ["19 · traits: mobile — and the template sheet's name and body", carries(findSurface(traitsMobile.sheet, "tpl-name")) && carries(findSurface(traitsMobile.sheet, "tpl-editor"))],
   ["19 · traits: mobile — every text input, textarea and contenteditable reachable there carries them (the pairing field aside)", [...traitsMobile.row, ...traitsMobile.note, ...traitsMobile.sheet].length >= 4 && [...traitsMobile.row, ...traitsMobile.note, ...traitsMobile.sheet].every(carries)],
@@ -12815,37 +12928,45 @@ const touch = await (async () => {
   // 14 px of font; 0 and 4 at 20, where the base build's own deep rows reach it).
   const g4cTextOk = (o) => (o.f === 14 ? ["ch0", "ch6", "ch8"] : ["ch0", "ch4"]).every((id) => o.rest.rows[id] && o.rest.rows[id].text > 10.5);
   const g4cCompact = Object.values(g4c).filter((o) => o.rest);
-  checks.push(["touch G4-3b (review): on the phone (375 and 393 px) and in a compact iPad window (320 and 375 px), at 14 and 20 px of font, every row keeps the Mac's 14 px slots — no .spread, no room after the chevron, no spread numbers on the row — focused or not, so each row's text column is what it was before the spread (and never at the 10 px floor where the base build keeps it off: depth 0, 6 and 8 at 14 px of font, 0 and 4 at 20)", g4cCompact.length === 8 && g4cCompact.every((o) => (o.rest.idiom === "phone" || o.rest.width === "compact") && g4cMac(o.rest, o.f) && g4cMac(o.focused, o.f) && g4cTextOk(o))]);
-  checks.push(["touch G4-3b (review): …and there a focused deep row's ⋯ lies inside the outline and a hit at its centre is Node menu (depth 6 at 14 px of font; 5, or 4 at 320 px, at 20)", g4cCompact.every((o) => o.menu && o.menu.inside && o.menu.hit === "Node menu")]);
+  /** The iPhone's rows since Ryan's 2026-12-04 change: no +, zoom or ⋯ (NodeRow's `bare`), the chevron
+   * its Mac slot, no room after it and no spread form. (The phone publishes the spread's numbers on
+   * every row since 875597c — `useSpacedRowActions` is true there at every width — but with no actions
+   * drawn nothing reads them: the inert boxes that would are off on the phone.) */
+  const g4cPhone = (r, f) =>
+    r.idiom === "phone" &&
+    r.spread === 0 &&
+    Object.values(r.rows).every((x) => x.margin === "" && x.add === null && x.zoom === null && x.menu === null && (x.chevron === null || Math.abs(x.chevron - f) <= 0.01));
+  checks.push(["touch G4-3b (review): in a compact iPad window (320 and 375 px), at 14 and 20 px of font, every row keeps the Mac's 14 px slots — no .spread, no room after the chevron, no spread numbers on the row — focused or not, so each row's text column is what it was before the spread; on the phone (375 and 393 px) no row draws a +, zoom or ⋯ (Ryan, 2026-12-04) and the chevron keeps its Mac slot; on both, no text column at the 10 px floor where the base build keeps it off (depth 0, 6 and 8 at 14 px of font, 0 and 4 at 20)", g4cCompact.length === 8 && g4cCompact.every((o) => (o.rest.idiom === "phone" ? g4cPhone(o.rest, o.f) && g4cPhone(o.focused, o.f) : o.rest.width === "compact" && g4cMac(o.rest, o.f) && g4cMac(o.focused, o.f)) && g4cTextOk(o))]);
+  checks.push(["touch G4-3b (review): …and in the compact iPad window a focused deep row's ⋯ lies inside the outline and a hit at its centre is Node menu (depth 6 at 14 px of font; 5, or 4 at 320 px, at 20); the phone's focused row has none", g4cCompact.every((o) => (o.rest.idiom === "phone" ? o.menu === null : o.menu && o.menu.inside && o.menu.hit === "Node menu"))]);
   checks.push(["touch G4-3b (review): a regular-width iPad window keeps the spread — Ryan's 723 × 850 Stage Manager window, its actions 44 px with the chevron's room", g4c.stage.width === "regular" && g4cSpread(g4c.stage)]);
   checks.push(["touch G4-3b (review): …and a resize across 700 px switches it both ways — 1024 spread, 699 the Mac's slots, 700 spread again", g4c.resize.at1024.width === "regular" && g4cSpread(g4c.resize.at1024) && g4c.resize.at699.width === "compact" && g4cMac(g4c.resize.at699, 14) && g4c.resize.at700.width === "regular" && g4cSpread(g4c.resize.at700)]);
 
   // ---- gate 4 · G4-3 (a) on the phone: the keep-caret half is mobile-wide ------------------------
   qaSection('21 · gate 4 · G4-3 (a) on the phone: the keep-caret half is mobile-wide');
-  // The phone keeps the Mac's slots (above) but not the Mac's mousedown: + and zoom keep the caret
-  // there too, so a finger's tap on the focused row's + still adds a row with the caret in it and
-  // its zoom still drills (`caps.rowActionsKeepCaret`).
+  // Since Ryan's 2026-12-04 change the iPhone's rows draw no +, zoom or ⋯ (NodeRow's `bare`: "too
+  // little space for the row's text" on the folded Duo) — their actions are on the keyboard toolbar
+  // (section 24's I25) — so there is no row button left for a finger to tap while the row is edited.
+  // What holds: no row, focused or not, draws one, and the focused row's trailing cluster is its
+  // chevron alone, in the Mac's slot.
   const gph = await shellPage(SNAPSHOT, { idiom: "phone", width: 393, height: 852, hasTouch: true, init: TOUCH_INIT });
-  await gph.evaluate((n) => {
-    window.__PF_QA_ASYNC_IPC = true;
-    window.__PF_QA_ANSWER = (cmd, args) => {
-      if (cmd !== "insert_new_node_relative" || args.node !== "n1") return undefined;
-      window.__PF_QA_DELTA([{ type: "upsert", node: n }]);
-      return { newNode: n.id, expand: [], moved: false };
-    };
-  }, { ...G4A_NEW, id: "g4newph" });
-  await g4aRecord(gph);
-  const g4phWidths = await gph.evaluate(() => {
-    const w = (sel) => [...document.querySelectorAll(sel)].map((el) => +el.getBoundingClientRect().width.toFixed(2));
-    return [...new Set([...w(".row-action-add"), ...w('.row-action[aria-label="Zoom in"]'), ...w('.row-action[aria-label="Node menu"]')])];
-  });
-  const g4phAdd = await g4aTap(gph, "n1", ".row-action-add");
-  await wsDo(gph, "s.clearFocus()");
-  await gph.waitForTimeout(200);
-  const g4phZoom = await g4aTap(gph, "n1", '.row-action[aria-label="Zoom in"]');
+  const g4phRead = (pg) =>
+    pg.evaluate(() => {
+      const n1 = document.querySelector('.node-row[data-node-id="n1"] .trailing-cluster');
+      return {
+        actions: document.querySelectorAll(".node-row .row-action, .node-row .row-actions").length,
+        // Each button's class, slot width and icon width (the phone's chevron icon is 12.5 × the
+        // font's scale, rounded — 13 at 14 px — in the same slot since 875597c; the iPad's and the
+        // Mac's 10).
+        n1: n1 ? [...n1.querySelectorAll("button")].map((b) => [b.className.split(" ")[0], +b.getBoundingClientRect().width.toFixed(2), +(b.querySelector("svg")?.getBoundingClientRect().width ?? 0).toFixed(2)]) : null,
+      };
+    });
+  const g4phRest = await g4phRead(gph);
+  await wsDo(gph, `s.focusNode("n1", "main", { type: "end" })`);
+  await gph.waitForTimeout(300);
+  const g4phFocused = { ...(await g4phRead(gph)), editing: (await caretState(gph)).id };
   await gph.close();
-  log.g4ph = { g4phWidths, g4phAdd, g4phZoom };
-  checks.push(["touch G4-3a (phone): on the iPhone the actions keep their 14 px slots, and a finger's tap on the FOCUSED row's + while it is edited still adds — its mousedown prevented, the click on Add node with the editor live, one insert for that row, the new row holding the caret — and its zoom still drills", JSON.stringify(g4phWidths) === "[14]" && g4phAdd.before.id === "n1" && g4aEv(g4phAdd, "mousedown").on === "Add node" && g4aEv(g4phAdd, "mousedown").prevented === true && g4aEv(g4phAdd, "click").on === "Add node" && g4aEv(g4phAdd, "click").editing === "n1" && g4phAdd.done.filter((c) => c.cmd === "insert_new_node_relative" && c.node === "n1").length === 1 && g4phAdd.caret.id === "g4newph" && g4phAdd.bare === 0 && g4aEv(g4phZoom, "mousedown").prevented === true && g4aEv(g4phZoom, "click").on === "Zoom in" && g4phZoom.ws.drill === "n1"]);
+  log.g4ph = { g4phRest, g4phFocused };
+  checks.push(["touch G4-3a (phone): on the iPhone no row draws a +, zoom or ⋯ (Ryan, 2026-12-04 — their actions are on the keyboard toolbar), at rest or while a row is edited: the focused parent's trailing cluster is its chevron alone, in the Mac's 14 px slot, its icon the phone's 13 px (12.5 at 14 px of font, rounded: 875597c)", g4phRest.actions === 0 && g4phFocused.actions === 0 && g4phFocused.editing === "n1" && JSON.stringify(g4phRest.n1) === '[["chevron",14,13]]' && JSON.stringify(g4phFocused.n1) === '[["chevron",14,13]]']);
 
   log.guards = { t6: { t6Fp, t6D, t6DFocused }, t23, t76, td1: { flags: td1.hold.flags, menus: td1.menus }, td2: td2.hold.flags, td3: { td3Before, td3After }, t13D, t14D, t43: { t43Fp, t43Xp }, t44: { t44Fp, t44Xp }, t45: { t45Fp, t45Xp } };
 
@@ -13862,11 +13983,12 @@ const kbd = await (async () => {
   // with a TRUSTED `touchscreen.tap`, whose compat mousedown's default WOULD blur the editor (a
   // synthetic event has no default, so it could never fail one).
   // Phase 13 (C5, design-p13 §4.1.8): New line after Underline — ⇧Enter, a line break in the text.
-  // On the iPhone (`caps.newlineBesideIndent`; Ryan, 2026-11-30) New line is the first group's third,
-  // after Indent, so it is in view at rest on every phone (section 24's I39 measures that); every
-  // other button keeps the iPad's order. keyboardModel.test.ts reads both literals.
+  // On the iPhone (`caps.newlineBesideIndent`; Ryan, 2026-12-04) the bar carries the row actions its
+  // rows no longer draw: Outdent, Indent, Zoom in, Paste, Kind | New line, Move up, Move down |
+  // Complete, Pin, Add note, Delete — no B / I / U (iOS's edit menu has them), no Undo / Redo (the top
+  // bar has them). keyboardModel.test.ts reads both literals.
   const KB_ACTIONS = ["outdent", "indent", "moveUp", "moveDown", "complete", "kind", "bold", "italic", "underline", "newline", "undo", "redo", "dismiss"];
-  const KB_ACTIONS_PHONE = ["outdent", "indent", "newline", "moveUp", "moveDown", "complete", "kind", "bold", "italic", "underline", "undo", "redo", "dismiss"];
+  const KB_ACTIONS_PHONE = ["outdent", "indent", "zoom", "paste", "kind", "newline", "moveUp", "moveDown", "complete", "pin", "note", "delete", "dismiss"];
   // The store commands a press sent (not the event plugin's, the log's, or the window-chrome read a
   // resize makes).
   const callsSince = (pg, n) => pg.evaluate((n) => window.__PF_QA_CALLS.slice(n).filter((c) => !c.cmd.startsWith("plugin:") && c.cmd !== "log_msg" && c.cmd !== "window_chrome_insets"), n);
@@ -16374,8 +16496,16 @@ const iphone = await (async () => {
     // derived from published safe areas, not measured
     { name: "iPhone 16e", w: 390, h: 763, measured: false },
   ];
-  /** The iPhone idiom guard: wider than 700 px, where an iPad would take the sidebar (§4.5). */
+  /** The iPhone idiom guard: wider than 700 px, where an iPad would take the sidebar (§4.5). Since
+   * Phase 15 (D15.2) a phone page is laid out by its width, so this is the ONE deliberate "a phone at
+   * 1100 is regular" guard (I1); every compact pin it held moved to the iPhone Duo's outer page. */
   const IDIOM_GUARD = { name: "idiom guard", w: 1100, h: 1400 };
+  /** The iPhone Duo's pages, MEASURED on an iPhone Duo simulator (design-p15 §1; step 15.1's spike and
+   * the Duo check's safe-outer — 15.5 commits them as docs/mobile/phase15/duo-pages.sim.json): closed,
+   * the outer display, compact on both lines; open and held like a book, regular on both — the twin of
+   * each compact pin that used to sit at 1100 × 1400. */
+  const DUO_OUTER = { name: "iPhone Duo, closed (measured)", w: 382, h: 644, measured: true };
+  const DUO_WIDE = { name: "iPhone Duo, open wide (measured)", w: 867, h: 635, measured: true };
   const AIR = PHONE_PAGES.find((p) => p.name === "iPhone Air") ?? { w: 420, h: 810 };
   const SE_PAGE = PHONE_PAGES.find((p) => p.w === 375);
   log.pages = PHONE_PAGES;
@@ -16448,28 +16578,40 @@ const iphone = await (async () => {
     }, sel);
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-  // I1 (a guard of the width class; its dock half is C5a's) — at every phone page and at the idiom
-  // guard: the app's own module reads the phone idiom (its `idiom` and `caps.paneDrawer`, the phone's
-  // alone — never the `data-idiom` stamp qa itself writes into the page, which could not fail), the
-  // compact width class, no ★ and no dock switcher.
-  const i1 = [];
-  for (const size of [...PHONE_PAGES, IDIOM_GUARD]) {
+  // I1 (a guard of the width class; its dock half is C5a's) — at every phone page and at the iPhone
+  // Duo's outer page (the compact pins the 1100 × 1400 guard held until Phase 15): the app's own module
+  // reads the phone idiom (its `idiom` and `caps.paneDrawer`, the phone's alone — never the `data-idiom`
+  // stamp qa itself writes into the page, which could not fail), the compact width class, its live
+  // pane answer the drawer, no ★ and no dock switcher. The regular twin (Phase 15, D15.2): the open
+  // Duo (867 × 635) and the one deliberate 1100 guard — the same idiom and cap ("this device MAY"),
+  // regular, the pane NOT the drawer.
+  const i1Read = async (size) => {
     const pg = await phonePage(SNAPSHOT, size);
     await pg.waitForTimeout(200);
-    i1.push({
+    const out = {
       size: `${size.w}x${size.h}`,
-      ...(await pg.evaluate(async () => ({
-        idiom: (await import("/src/lib/platform.ts")).idiom,
-        paneDrawer: (await import("/src/lib/platform.ts")).caps.paneDrawer,
-        width: document.documentElement.dataset.width ?? null,
-        stars: [...document.querySelectorAll(".topbar button")].filter((x) => x.textContent.includes("★")).length,
-        switchers: document.querySelectorAll('button[aria-label="Switch focus pane layout"]').length,
-      }))),
-    });
+      ...(await pg.evaluate(async () => {
+        const P = await import("/src/lib/platform.ts");
+        return {
+          idiom: P.idiom,
+          paneDrawer: P.caps.paneDrawer,
+          overlay: P.phonePaneOverlay(),
+          width: document.documentElement.dataset.width ?? null,
+          stars: [...document.querySelectorAll(".topbar button")].filter((x) => x.textContent.includes("★")).length,
+          switchers: document.querySelectorAll('button[aria-label="Switch focus pane layout"]').length,
+        };
+      })),
+    };
     await pg.close();
-  }
-  log.i1 = i1;
-  checks.push([`24 I1: at every phone page (${PHONE_PAGES.map((p) => `${p.w}×${p.h}`).join(", ")}) and the idiom guard (1100×1400), the app reads the phone idiom (idiom "phone", caps.paneDrawer), data-width="compact", no ★ and no dock switcher`, i1.length === PHONE_PAGES.length + 1 && i1.every((x) => x.idiom === "phone" && x.paneDrawer === true && x.width === "compact" && x.stars === 0 && x.switchers === 0)]);
+    return out;
+  };
+  const i1 = [];
+  for (const size of [...PHONE_PAGES, DUO_OUTER]) i1.push(await i1Read(size));
+  const i1Wide = [];
+  for (const size of [DUO_WIDE, IDIOM_GUARD]) i1Wide.push(await i1Read(size));
+  log.i1 = { i1, i1Wide };
+  checks.push([`24 I1: at every phone page (${PHONE_PAGES.map((p) => `${p.w}×${p.h}`).join(", ")}) and the iPhone Duo's outer page (382×644, measured), the app reads the phone idiom (idiom "phone", caps.paneDrawer), data-width="compact", the pane the drawer, no ★ and no dock switcher`, i1.length === PHONE_PAGES.length + 1 && i1.every((x) => x.idiom === "phone" && x.paneDrawer === true && x.width === "compact" && x.overlay === true && x.stars === 0 && x.switchers === 0)]);
+  checks.push(["24 I1 (Phase 15): the regular twin — the open Duo (867×635, measured) — and the one deliberate guard, a phone at 1100×1400, are REGULAR: the phone idiom and its cap still, data-width=\"regular\", the pane not the drawer, no ★, no switcher", i1Wide.length === 2 && i1Wide.every((x) => x.idiom === "phone" && x.paneDrawer === true && x.width === "regular" && x.overlay === false && x.stars === 0 && x.switchers === 0)]);
 
   // I4 (guard): no sideways scroll in the outline at any phone page at fonts 14 and 17.
   const i4 = [];
@@ -16607,7 +16749,9 @@ const iphone = await (async () => {
       return {
         n1: box(row("n1")),
         n1Chev: box(row("n1").querySelector(".chevron")),
-        n1Menu: box(row("n1").querySelector('.row-action[aria-label="Node menu"]')),
+        // The iPhone's rows draw no ⋯ since Ryan's 2026-12-04 change (T47b below aims past the
+        // focused row's chevron instead).
+        n1Menu: row("n1").querySelector('.row-action[aria-label="Node menu"]') ? box(row("n1").querySelector('.row-action[aria-label="Node menu"]')) : null,
         n1aText: box(row("n1a").querySelector(".node-text-static, .node-text-wrap")),
         n1d: box(row("n1d")),
         n1dGlyph: box(row("n1d").querySelector(".glyph-slot")),
@@ -16618,13 +16762,13 @@ const iphone = await (async () => {
     const t47a = await iosTapTarget(pg, geo.n1Chev.right + 5, geo.n1.bottom + 4, R);
     await wsDo21(pg, `s.focusNode("n1", "main", { type: "end" })`);
     await pg.waitForTimeout(250);
-    const t47b = await iosTapTarget(pg, geo.n1Menu.left + geo.n1Menu.width / 2, geo.n1.bottom + 4, R);
+    const t47b = await iosTapTarget(pg, geo.n1Chev.right + 5, geo.n1.bottom + 4, R);
     await unfocus21(pg);
     const t48 = await iosTapTarget(pg, geo.n1dGlyph.left + geo.n1dGlyph.width / 2, geo.n1d.bottom - 2, R);
     await pg.close();
     log.i28 = { geo, t46, t47a, t47b, t48 };
     const inN1aText = (t) => t?.node === "n1a" && /editor-hug/.test(t.cls);
-    checks.push(["24 I28 (guard): on the phone page at the phone's 14 px radius, Phase 11's T46–T48 near misses each stay in their own tap region (.tap-trailing, row N+1's text — below a focused ⋯ too — and the last bullet's glyph)", t46?.cls === "tap-trailing" && t46.node === "n1" && inN1aText(t47a) && inN1aText(t47b) && t48?.cls === "glyph-slot" && t48.node === "n1d"]);
+    checks.push(["24 I28 (guard): on the phone page at the phone's 14 px radius, Phase 11's T46–T48 near misses each stay in their own tap region (.tap-trailing, row N+1's text — below a focused row too, which on the iPhone reveals no ⋯ since 2026-12-04 — and the last bullet's glyph)", geo.n1Menu === null && t46?.cls === "tap-trailing" && t46.node === "n1" && inN1aText(t47a) && inN1aText(t47b) && t48?.cls === "glyph-slot" && t48.node === "n1d"]);
   }
 
   // I33 (guard, desktop): Settings, the template sheet and the TopBar keep C1's geometry and
@@ -16909,23 +17053,27 @@ const iphone = await (async () => {
   log.i30 = i30;
   checks.push([`24 I30: at ${AIR.w} px the keyboard bar's group row is wider than its box (${i30?.row?.sw} > ${i30?.row?.cw}) and Dismiss lies wholly inside the window`, !!i30?.row && i30.mode === "outline" && i30.iw === AIR.w && i30.row.sw > i30.row.cw && i30.inCell && !!i30.dismiss && i30.dismiss.left >= 0 && i30.dismiss.right <= i30.iw && i30.dismiss.top >= 0 && i30.dismiss.bottom <= i30.ih && i30.dismiss.w > 0]);
 
-  // I39 (Ryan, 2026-11-30, "yes move it up"): New line in view at rest on every phone. It was the 10th
-  // of the row's 12 buttons, past its right edge at rest at every phone width; on the iPhone it is now
-  // the first group's third, after Indent (`caps.newlineBesideIndent`, `barGroupsFor`). At every
-  // phone page, at the default text size (14) and the largest (40: the bar's em is 16 × topbarScale's
-  // 1.8 cap = 28.8 px, asserted), the soft keyboard up and the bar just mounted — its group row at
-  // scrollLeft 0, asserted, nothing scrolled — the bar's actions are the iPhone's order, the row still
-  // scrolls (wider than its box), New line's 44 px target (its box, grown to 44 px about its centre
-  // where smaller) lies wholly inside the group row's box and the window, and the point at its centre
-  // is New line. The keyboard page is each phone's height less the Air's measured overlap (526 of
-  // 810): the row's width never depends on it. A pad-idiom page as narrow as the SE (an iPad in Slide
-  // Over) keeps the iPad's order: the order is the idiom's, never the width's.
+  // I39 (Ryan, 2026-11-30, "yes move it up"; re-pinned to his 2026-12-04 order): the first group's
+  // THIRD button in view at rest on every phone. Its third slot is the only one in view at rest at
+  // every phone width and text size (keyboardModel.ts's arithmetic: at 28.8 px a em on a 375 px page
+  // the row shows 250.6 px and the third button ends at 244.8). From 2026-11-30 New line sat there;
+  // since Ryan's 2026-12-04 order (Outdent, Indent, Zoom in, Paste, Kind | New line, Move up, Move down
+  // | Complete, Pin, Add note, Delete) it is Zoom in — the row action the iPhone's rows gave up — and
+  // New line leads the second group. At every phone page, at the default text size (14) and the
+  // largest (40: the bar's em is 16 × topbarScale's 1.8 cap = 28.8 px, asserted), the soft keyboard up
+  // and the bar just mounted — its group row at scrollLeft 0, asserted, nothing scrolled — the bar's
+  // actions are the iPhone's order, the row still scrolls (wider than its box), Zoom in's 44 px target
+  // (its box, grown to 44 px about its centre where smaller) lies wholly inside the group row's box and
+  // the window, and the point at its centre is Zoom in. The keyboard page is each phone's height less
+  // the Air's measured overlap (526 of 810): the row's width never depends on it. A pad-idiom page as
+  // narrow as the SE (an iPad in Slide Over) keeps the iPad's order: the order is the idiom's, never
+  // the width's.
   const restLook = (pg) =>
     pg.evaluate(() => {
       const bar = document.querySelector(".kb-bar");
       const actions = bar ? [...bar.querySelectorAll("[data-kb-action]")].map((x) => x.dataset.kbAction) : null;
       const row = bar?.querySelector(".strip-row");
-      const b = bar?.querySelector('[data-kb-action="newline"]');
+      const b = bar?.querySelector('[data-kb-action="zoom"]');
       if (!bar || !row || !b) return { mode: bar?.dataset.mode ?? null, actions, nl: null };
       const rr = row.getBoundingClientRect();
       const br = b.getBoundingClientRect();
@@ -16965,8 +17113,8 @@ const iphone = await (async () => {
   log.i39 = { phone: i39, pad: i39pad };
   const i39Em = (x) => Math.abs(x.em - (x.font === 14 ? 16 : 28.8)) <= 0.01;
   const i39In = (x) => !!x.nl && x.scrollLeft === 0 && x.row.sw > x.row.cw && x.target.left >= x.row.left - 0.5 && x.target.right <= x.row.right + 0.5 && x.target.top >= x.row.top - 0.5 && x.target.bottom <= x.row.bottom + 0.5 && x.target.left >= 0 && x.target.right <= x.iw && x.target.bottom <= x.ih && x.hit;
-  checks.push([`24 I39: at every phone page (${PHONE_PAGES.map((p) => p.w).join(", ")} px) at text sizes 14 and 40 (the bar's em 16 and 28.8 px) the keyboard bar's actions are the iPhone's order — New line after Indent, every other button as on the iPad — and a 375 px pad-idiom page keeps the iPad's (New line after Underline)`, i39.length === PHONE_PAGES.length * 2 && i39.every((x) => x.mode === "outline" && i39Em(x) && same(x.actions, KB_ACTIONS_PHONE)) && !!i39pad && i39pad.mode === "outline" && same(i39pad.actions, KB_ACTIONS)]);
-  checks.push([`24 I39: …and New line is in view AT REST there — the row unscrolled (scrollLeft 0) though wider than its box, New line's whole 44 px target inside the row's box and the window, its centre hitting it (${i39.map((x) => `${x.size}@${x.font}: ${x.nl ? `${Math.round(x.target.right)}/${Math.round(x.row.right)}` : "none"}`).join(", ")})`, i39.length === PHONE_PAGES.length * 2 && i39.every((x) => x.mode === "outline" && i39Em(x) && i39In(x))]);
+  checks.push([`24 I39: at every phone page (${PHONE_PAGES.map((p) => p.w).join(", ")} px) at text sizes 14 and 40 (the bar's em 16 and 28.8 px) the keyboard bar's actions are the iPhone's order — Outdent, Indent, Zoom in, Paste, Kind | New line, Move up, Move down | Complete, Pin, Add note, Delete (Ryan, 2026-12-04) — and a 375 px pad-idiom page keeps the iPad's (New line after Underline)`, i39.length === PHONE_PAGES.length * 2 && i39.every((x) => x.mode === "outline" && i39Em(x) && same(x.actions, KB_ACTIONS_PHONE)) && !!i39pad && i39pad.mode === "outline" && same(i39pad.actions, KB_ACTIONS)]);
+  checks.push([`24 I39: …and Zoom in, the first group's third, is in view AT REST there — the row unscrolled (scrollLeft 0) though wider than its box, Zoom in's whole 44 px target inside the row's box and the window, its centre hitting it (${i39.map((x) => `${x.size}@${x.font}: ${x.nl ? `${Math.round(x.target.right)}/${Math.round(x.row.right)}` : "none"}`).join(", ")})`, i39.length === PHONE_PAGES.length * 2 && i39.every((x) => x.mode === "outline" && i39Em(x) && i39In(x))]);
 
   // ---- 24b · 13.1 (C3): the TopBar fits the window (D13.2), Undo / Redo at every phone width (D13.3),
   qaSection('24b · 13.1 (C3): the TopBar fits the window (D13.2), Undo / Redo at ever');
@@ -17972,9 +18120,10 @@ const iphone = await (async () => {
       const id = a?.closest?.(".node-row[data-node-id]")?.dataset.nodeId ?? null;
       return { id, kind: id ? (mirror.get(id)?.kind ?? null) : null, text: id ? (mirror.get(id)?.text ?? null) : null, sel: a ? selectionOffsets(a) : null, n: window.__PF_QA_CALLS.length };
     });
-    // New line is tapped where it sits at rest (I39: after Indent on the iPhone, in view with the
-    // row unscrolled): the row's scrollLeft asserted 0 and the point at its centre asserted to hit it
-    // before the finger taps — nothing is scrolled first.
+    // New line is tapped where it sits at rest (the second group's first on the iPhone since Ryan's
+    // 2026-12-04 order, in view with the row unscrolled at the Air's page and the default text size):
+    // the row's scrollLeft asserted 0 and the point at its centre asserted to hit it before the
+    // finger taps — nothing is scrolled first.
     const tapped = await (async () => {
       const bb = await pg.evaluate(() => {
         const b = document.querySelector('.kb-bar [data-kb-action="newline"]');
@@ -18147,11 +18296,14 @@ const iphone = await (async () => {
     return `localStorage.setItem("pf.win.main", ${JSON.stringify(blob)}); window.__PF_QA_SEEDED = localStorage.getItem("pf.win.main");`;
   };
 
-  // I1d — I1's dock half (C5a): at every phone page and the idiom guard, the pane is the sidebar dock — the
-  // focus button's left-column glyph — and the drawer starts CLOSED although `pf.win.main` persisted
-  // it open: the shell 0 wide, the scrim not open, and (10, the body's middle) on the outline.
+  // I1d — I1's dock half (C5a): at every phone page and the Duo's outer page (382 × 644; the 1100 guard
+  // until Phase 15), the pane is the sidebar dock — the focus button's left-column glyph — and the drawer
+  // starts CLOSED although `pf.win.main` persisted it open: the shell 0 wide, the scrim not open, and
+  // (10, the body's middle) on the outline. Its regular twin (Phase 15, D15.4: "a regular launch shows
+  // the preference"): the open Duo (867 × 635) starts with the in-grid sidebar OPEN, 280 wide, no scrim,
+  // (10, the body's middle) on the pane — and with the preference persisted closed, closed.
   const i1d = [];
-  for (const size of [...PHONE_PAGES, IDIOM_GUARD]) {
+  for (const size of [...PHONE_PAGES, DUO_OUTER]) {
     const pg = await phonePage(SNAPSHOT, size, PERSIST({ open: true, width: 280 }));
     await pg.waitForTimeout(450);
     i1d.push({
@@ -18175,7 +18327,33 @@ const iphone = await (async () => {
     await pg.close();
   }
   log.i1d = i1d;
-  checks.push([`24 I1 (C5a): at every phone page and the idiom guard the focus pane is the sidebar dock with the left-column glyph (4.1x10.8), and the drawer starts CLOSED though pf.win.main persisted it open — the shell 0 wide, the scrim not open, (10, the body's middle) on the outline`, i1d.length === PHONE_PAGES.length + 1 && i1d.every((x) => x.seeded === true && x.sidebar && x.glyph === "4.1x10.8" && x.expanded === false && x.shellW === 0 && x.scrim === "closed" && x.edgeOnOutline)]);
+  checks.push([`24 I1 (C5a): at every phone page and the Duo's outer page (382×644) the focus pane is the sidebar dock with the left-column glyph (4.1x10.8), and the drawer starts CLOSED though pf.win.main persisted it open — the shell 0 wide, the scrim not open, (10, the body's middle) on the outline`, i1d.length === PHONE_PAGES.length + 1 && i1d.every((x) => x.seeded === true && x.sidebar && x.glyph === "4.1x10.8" && x.expanded === false && x.shellW === 0 && x.scrim === "closed" && x.edgeOnOutline)]);
+  const i1dWide = [];
+  for (const open of [true, false]) {
+    const pg = await phonePage(SNAPSHOT, DUO_WIDE, PERSIST({ open, width: 280 }));
+    await pg.waitForTimeout(450);
+    i1dWide.push({
+      persisted: open,
+      ...(await pg.evaluate(() => {
+        const body = document.querySelector(".app-body").getBoundingClientRect();
+        const at = document.elementFromPoint(10, body.top + body.height / 2);
+        const fill = document.querySelector('.topbar-right .bar-btn[aria-label="Focus pane"] rect[fill="currentColor"]');
+        return {
+          sidebar: document.querySelector(".app-body").classList.contains("sidebar"),
+          glyph: fill ? `${fill.getAttribute("width")}x${fill.getAttribute("height")}` : null,
+          shellW: document.querySelector(".focus-pane-shell").getBoundingClientRect().width,
+          outlineLeft: document.querySelector(".outline-scroll").getBoundingClientRect().left,
+          scrim: document.querySelectorAll(".focus-scrim").length,
+          edgeOnPane: !!at?.closest(".focus-pane"),
+          edgeOnOutline: !!at?.closest(".outline-scroll"),
+        };
+      })),
+      expanded: await wsIn(pg, "return s.focusPaneExpanded"),
+    });
+    await pg.close();
+  }
+  log.i1dWide = i1dWide;
+  checks.push(["24 I1 (Phase 15, D15.4): the regular twin — the open Duo (867×635) LAUNCHES showing the persisted regular-width preference: open, the in-grid sidebar 280 wide with the outline beside it at 280, no scrim, (10, the body's middle) on the pane; persisted closed, closed — the outline from 0", i1dWide.length === 2 && i1dWide[0].sidebar && i1dWide[0].glyph === "4.1x10.8" && i1dWide[0].expanded === true && i1dWide[0].shellW === 280 && i1dWide[0].outlineLeft === 280 && i1dWide[0].scrim === 0 && i1dWide[0].edgeOnPane && i1dWide[1].expanded === false && i1dWide[1].shellW === 0 && i1dWide[1].outlineLeft === 0 && i1dWide[1].scrim === 0 && i1dWide[1].edgeOnOutline]);
 
   // I2: at every phone page, four rows pinned and the outline scrolled mid-range (asserted), the drawer
   // opened by a finger tap on the focus button: the shell (0, 44, min(280, innerWidth − 56), the body's
@@ -18676,8 +18854,9 @@ const iphone = await (async () => {
     await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/menus.ts")).closeMenus());
     await pg.waitForTimeout(250);
   };
-  /** The phone's route to a row's menu: a 700 ms finger hold on its text (Phase 11). Its items, or
-   * null when the row or the menu is not there. */
+  /** A touch device's route to a row's menu: a 700 ms finger hold on its text (Phase 11) — the
+   * iPad's since 2026-12-04, when the iPhone's hold became Select (I25p). Its items, or null when the
+   * row or the menu is not there. */
   const rmHold = async (pg, id) => {
     await rmClose(pg);
     const bb = await pg.locator(`.node-row[data-node-id="${id}"] .node-text-wrap`).first().boundingBox({ timeout: 2000 }).catch(() => null);
@@ -18730,10 +18909,13 @@ const iphone = await (async () => {
   // Add Note; a divider's none of the three. Pin invokes set_highlighted with on: true and Unpin with
   // on: false — ALSO when the node's pin flips while the menu is up, so the label is what happens
   // (never a toggle of the state at the tap); Add Note focuses the row's note editor, inside the tap;
-  // the desktop's ⋯ still pops the native menu with its old arguments.
+  // the desktop's ⋯ still pops the native menu with its old arguments. Read on an iPad touch page
+  // since Ryan's 2026-12-04 change: the iPhone has no row menu any more (its hold selects, I25p, and
+  // Pin and Add note are on its keyboard toolbar, I40), while the iPad keeps this menu as it was.
+  const RM_PAD = { width: 1024, height: 768, idiom: "pad", hasTouch: true, init: TOUCH_INIT };
   const i25 = {};
   {
-    const pg = await phonePage(RM_SNAPSHOT, AIR, TOUCH_INIT);
+    const pg = await shellPage(RM_SNAPSHOT, RM_PAD);
     await pg.waitForTimeout(300);
     i25.bullet = await rmHold(pg, "rm1");
     i25.pinned = await rmHold(pg, "rm2");
@@ -18796,7 +18978,7 @@ const iphone = await (async () => {
   }
   log.i25 = i25;
   const one = (calls, node, on) => Array.isArray(calls) && calls.length === 1 && calls[0].node === node && calls[0].on === on;
-  checks.push([`24 I25: the phone's row menu — a bullet: Zoom In, Copy, Select, Pin to Focus, Add Note, Delete; a pinned node: Unpin from Focus; a noted node: no Add Note; a divider: Select and Delete only (${JSON.stringify({ bullet: i25.bullet, pinned: i25.pinned, noted: i25.noted, line: i25.line })})`, same(i25.bullet, ["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "Delete"]) && same(i25.pinned, ["Zoom In", "Copy", "Select", "Unpin from Focus", "Add Note", "Delete"]) && same(i25.noted, ["Zoom In", "Copy", "Select", "Pin to Focus", "Delete"]) && same(i25.line, ["Select", "Delete"])]);
+  checks.push([`24 I25: the iPad's row menu (the iPhone has none since 2026-12-04) — a bullet: Zoom In, Copy, Select, Pin to Focus, Add Note, Delete; a pinned node: Unpin from Focus; a noted node: no Add Note; a divider: Select and Delete only (${JSON.stringify({ bullet: i25.bullet, pinned: i25.pinned, noted: i25.noted, line: i25.line })})`, same(i25.bullet, ["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "Delete"]) && same(i25.pinned, ["Zoom In", "Copy", "Select", "Unpin from Focus", "Add Note", "Delete"]) && same(i25.noted, ["Zoom In", "Copy", "Select", "Pin to Focus", "Delete"]) && same(i25.line, ["Select", "Delete"])]);
   checks.push([`24 I25: Pin to Focus invokes set_highlighted {on: true} and Unpin from Focus {on: false} — what the label said, also when the pin flipped while the menu was up (${JSON.stringify({ pin: i25.pin, unpin: i25.unpin, flipPin: i25.flipPin, flipUnpin: i25.flipUnpin })})`, i25.pinTap && one(i25.pin, "rm1", true) && i25.unpinTap && one(i25.unpin, "rm2", false) && same(i25.flipPinMenu, ["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "Delete"]) && same(i25.flipPinOpen, i25.flipPinMenu) && i25.flipPinTap && one(i25.flipPin, "rm5", true) && same(i25.flipUnpinMenu, ["Zoom In", "Copy", "Select", "Unpin from Focus", "Add Note", "Delete"]) && same(i25.flipUnpinOpen, i25.flipUnpinMenu) && i25.flipUnpinTap && one(i25.flipUnpin, "rm2", false)]);
   checks.push([`24 I25: Add Note focuses the row's note editor (the ⌘⇧N path, run inside the tap's click) and closes the menu (${JSON.stringify(i25.note)})`, i25.noteTap && i25.note.row === "rm1" && i25.note.textarea && i25.note.focusId === "rm1" && i25.note.field === "note" && i25.note.at.some((x) => x.field === "note" && x.event === "click") && !i25.note.menu]);
   checks.push([`24 I25: the desktop's ⋯ still pops the native menu — popup_row_menu {node, x, y}, never row_menu_spec (${JSON.stringify(i25.desktop)})`, Array.isArray(i25.desktop) && i25.desktop.length === 1 && i25.desktop[0].cmd === "popup_row_menu" && same(i25.desktop[0].keys, ["node", "x", "y"]) && i25.desktop[0].node === "rm1"]);
@@ -18804,10 +18986,10 @@ const iphone = await (async () => {
   // I26 (C6) — the new rows are the SPARC Design System's Row Actions Menu rows as Phase 2 adopted
   // them, so their hover arrives instantly and fades out over 200 ms (Ryan's house rule): Pin to
   // Focus's and Add Note's computed transition-duration 0s while hovered, 0.2s at rest — read on
-  // the phone's open menu, before a hover and after it left.
+  // the iPad's open menu (the iPhone has none since 2026-12-04), before a hover and after it left.
   const i26 = {};
   {
-    const pg = await phonePage(RM_SNAPSHOT, AIR, TOUCH_INIT);
+    const pg = await shellPage(RM_SNAPSHOT, RM_PAD);
     await pg.waitForTimeout(300);
     i26.items = await rmHold(pg, "rm1");
     const durOf = (label) => pg.locator('[data-row-actions-menu] [role="menuitem"]', { hasText: new RegExp(`^${label}$`) }).first().evaluate((el) => getComputedStyle(el).transitionDuration).catch(() => null);
@@ -18835,6 +19017,125 @@ const iphone = await (async () => {
   log.i26 = i26;
   const durs = (d, v) => typeof d === "string" && d.split(", ").every((x) => x === v);
   checks.push([`24 I26: Pin to Focus and Add Note — hover arrives instantly (0s while hovered) and fades out over 200 ms (0.2s at rest and after the hover left) (${JSON.stringify(i26)})`, same(i26.items, ["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "Delete"]) && ["pin", "note"].every((k) => durs(i26[k]?.rest, "0.2s") && durs(i26[k]?.hover, "0s") && durs(i26[k]?.left, "0.2s"))]);
+
+  // I25p (Ryan, 2026-12-04, on the folded Duo): the iPhone has NO row menu. A 700 ms finger hold on a
+  // row's text — the menu's old route — starts the touch selection on that row (the menu's old
+  // Select) and opens no menu; a contextmenu on a row (the two-finger click's route) opens nothing.
+  const i25p = {};
+  {
+    const pg = await phonePage(RM_SNAPSHOT, AIR, TOUCH_INIT);
+    await pg.waitForTimeout(300);
+    const selNow = () =>
+      pg.evaluate(async () => {
+        const sel = (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState();
+        const ts = (await window.__PF_APP_IMPORT("/src/state/touchSelect.ts")).useTouchSelect.getState();
+        return { ids: sel.resolved?.ids ?? [], live: ts.live, bar: !!document.querySelector("[data-selection-bar]") };
+      });
+    i25p.hold = await rmHold(pg, "rm1");
+    i25p.holdSel = await selNow();
+    await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/touchSelect.ts")).endTouchSelection());
+    await pg.waitForTimeout(250);
+    i25p.ctx = await pg.evaluate(() => {
+      const t = document.querySelector('.node-row[data-node-id="rm3"] .node-text-wrap, .node-row[data-node-id="rm3"] .node-text-static');
+      if (!t) return null;
+      const r = t.getBoundingClientRect();
+      const e = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: r.left + 8, clientY: r.top + r.height / 2 });
+      t.dispatchEvent(e);
+      return { prevented: e.defaultPrevented };
+    });
+    await pg.waitForTimeout(300);
+    i25p.ctxMenu = await rmItems(pg);
+    i25p.ctxSel = await selNow();
+    await pg.close();
+  }
+  log.i25p = i25p;
+  checks.push([`24 I25p: the iPhone has no row menu (Ryan, 2026-12-04) — a 700 ms finger hold on a row's text opens none and starts the touch selection on that row, its bar up; a contextmenu on a row opens nothing and selects nothing (${JSON.stringify(i25p)})`, i25p.hold === null && i25p.holdSel.live && same(i25p.holdSel.ids, ["rm1"]) && i25p.holdSel.bar && !!i25p.ctx && i25p.ctxMenu === null && !i25p.ctxSel.live && i25p.ctxSel.ids.length === 0]);
+
+  // I40 (Ryan, 2026-12-04): the row actions the iPhone's rows gave up, on its keyboard toolbar, each
+  // run on the editor's row by a finger tap on its button (scrolled into the group row first): Zoom in
+  // drills into the row; Pin to Focus (the label, unfilled) invokes set_highlighted {on: true}, and on a
+  // pinned row the button reads Unpin from Focus and invokes {on: false}; Add note focuses the row's
+  // note editor; Delete (amber) deletes the row; Paste reads the pasteboard natively
+  // (read_pasteboard_text) and puts its text at the caret through the editor's own insert — one
+  // set_text, the editor still focused. The Air's measured keyboard page, section 22's fixture.
+  const kbTap = async (pg, action) => {
+    const ok = await pg.evaluate((a) => {
+      const b = document.querySelector(`.kb-bar [data-kb-action="${a}"]`);
+      const row = b?.closest(".strip-row");
+      if (!b || !row) return false;
+      row.scrollLeft += b.getBoundingClientRect().left + b.getBoundingClientRect().width / 2 - (row.getBoundingClientRect().left + row.clientWidth / 2);
+      return true;
+    }, action);
+    if (!ok) return null;
+    await kbSettle(pg, 60);
+    const at = await pg.evaluate((a) => {
+      const b = document.querySelector(`.kb-bar [data-kb-action="${a}"]`);
+      const r = b.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      const y = r.top + r.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      return { x, y, hit: !!hit && (hit === b || b.contains(hit)), label: b.getAttribute("aria-label"), tone: [...b.classList].some((c) => c.startsWith("strip-tone-")), inert: b.getAttribute("aria-disabled") === "true" };
+    }, action);
+    if (!at.hit) return { ...at, tapped: false };
+    await pg.touchscreen.tap(at.x, at.y);
+    await kbSettle(pg, 300);
+    return { ...at, tapped: true };
+  };
+  const i40Page = async (id, staged = null) => {
+    const pg = await kbPage({ mobile: true, width: AIR.w, height: AIR.h, idiom: "phone", isMobile: true });
+    if (staged)
+      await pg.evaluate(
+        async ({ id, staged }) => {
+          const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+          window.__PF_QA_DELTA([{ type: "upsert", node: { ...mirror.get(id), ...staged } }]);
+        },
+        { id, staged },
+      );
+    await kbSettle(pg, 60);
+    await pg.evaluate((id) => document.querySelector(`.node-row[data-node-id="${id}"]`)?.scrollIntoView({ block: "center" }), id);
+    await kbSettle(pg, 60);
+    await tapText(pg, id);
+    await kbShow(pg, { overlap: AIR.h - 526 });
+    await kbSettle(pg, 120);
+    return pg;
+  };
+  const i40State = (pg) =>
+    pg.evaluate(async () => {
+      const a = document.activeElement;
+      const w = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+      return { row: a?.closest?.(".node-row[data-node-id]")?.dataset.nodeId ?? null, editor: !!a?.classList?.contains("node-editor"), note: !!a?.classList?.contains("note-textarea"), focusId: w.focusId, field: w.focusField, drill: w.drill };
+    });
+  const i40Calls = (pg, n) => pg.evaluate((n) => window.__PF_QA_CALLS.slice(n).filter((c) => !c.cmd.startsWith("plugin:") && c.cmd !== "log_msg" && c.cmd !== "window_chrome_insets").map((c) => ({ cmd: c.cmd, node: c.args?.node ?? null, on: c.args?.on ?? null, text: c.args?.text ?? null })), n);
+  const i40 = {};
+  for (const [k, action, staged] of [
+    ["zoom", "zoom", null],
+    ["pin", "pin", null],
+    ["unpin", "pin", { isHighlighted: true, focusPosition: 900 * 1024 }],
+    ["note", "note", null],
+    ["delete", "delete", null],
+    ["paste", "paste", null],
+  ]) {
+    const pg = await i40Page("p12-20", staged);
+    if (k === "paste") await pg.evaluate(() => (window.__PF_QA_ANSWER = (cmd) => (cmd === "read_pasteboard_text" ? "PASTED" : undefined)));
+    const before = await pg.evaluate(async () => {
+      const a = document.activeElement;
+      const { selectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+      const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+      const id = a?.closest?.(".node-row[data-node-id]")?.dataset.nodeId ?? null;
+      return { id, text: id ? (mirror.get(id)?.text ?? null) : null, sel: a?.isContentEditable ? selectionOffsets(a) : null, n: window.__PF_QA_CALLS.length, mode: document.querySelector(".kb-bar")?.dataset.mode ?? null };
+    });
+    const tap = await kbTap(pg, action);
+    i40[k] = { before: { id: before.id, text: before.text, sel: before.sel, mode: before.mode }, tap, calls: await i40Calls(pg, before.n), after: await i40State(pg) };
+    await pg.close();
+  }
+  log.i40 = i40;
+  const i40Tapped = (x, label) => x.before.id === "p12-20" && x.before.mode === "outline" && !!x.tap?.tapped && !x.tap.inert && x.tap.label === label;
+  const i40Only = (x, cmd) => x.calls.filter((c) => c.cmd === cmd).length === 1 && x.calls.filter((c) => c.cmd === cmd)[0].node === "p12-20";
+  const i40Paste = i40.paste;
+  const i40Want = i40Paste.before.sel && typeof i40Paste.before.text === "string" ? i40Paste.before.text.slice(0, i40Paste.before.sel.start) + "PASTED" + i40Paste.before.text.slice(i40Paste.before.sel.end) : null;
+  checks.push([`24 I40: the iPhone's keyboard toolbar runs the row's actions on the editor's row (Ryan, 2026-12-04) — Zoom in drills into it; Pin to Focus invokes set_highlighted {on: true}, and on a pinned row the button reads Unpin from Focus and invokes {on: false} (${JSON.stringify({ zoom: i40.zoom.after.drill, pin: i40.pin.calls, unpin: i40.unpin.calls })})`, i40Tapped(i40.zoom, "Zoom in") && i40.zoom.after.drill === "p12-20" && i40Tapped(i40.pin, "Pin to Focus") && i40Only(i40.pin, "set_highlighted") && i40.pin.calls.find((c) => c.cmd === "set_highlighted").on === true && i40Tapped(i40.unpin, "Unpin from Focus") && i40Only(i40.unpin, "set_highlighted") && i40.unpin.calls.find((c) => c.cmd === "set_highlighted").on === false]);
+  checks.push([`24 I40: …Add note focuses the row's note editor; Delete, inked amber, deletes the row (delete_node) (${JSON.stringify({ note: i40.note.after, del: i40.delete.calls })})`, i40Tapped(i40.note, "Add note") && i40.note.after.note && i40.note.after.row === "p12-20" && i40.note.after.focusId === "p12-20" && i40.note.after.field === "note" && i40Tapped(i40.delete, "Delete") && i40.delete.tap.tone && i40.delete.calls.some((c) => c.cmd === "delete_node" && c.node === "p12-20")]);
+  checks.push([`24 I40: …Paste reads the pasteboard natively (read_pasteboard_text) and puts its text at the caret — one set_text, the row's text with "PASTED" at the caret, the editor still focused (${JSON.stringify({ calls: i40Paste.calls.map((c) => c.cmd), after: i40Paste.after.row })})`, i40Tapped(i40Paste, "Paste") && i40Paste.calls.filter((c) => c.cmd === "read_pasteboard_text").length === 1 && i40Paste.calls.filter((c) => c.cmd === "set_text").length === 1 && i40Paste.calls.some((c) => c.cmd === "set_text" && c.node === "p12-20" && c.text === i40Want) && i40Paste.after.row === "p12-20" && i40Paste.after.editor]);
 
   // Section 25 (gate 5's printed checklist) fits the spike panel to these same pages.
   return { checks, log, pages: PHONE_PAGES };
@@ -19303,6 +19604,610 @@ const gate5 = await (async () => {
 })();
 const gate5Checks = gate5.checks;
 
+// ---- 27. The iPhone Duo (Phase 15) --------------------------------------------------------------
+qaSection("27. The iPhone Duo (Phase 15)");
+// design-p15 §3, step 15.2 — numbered 27 because Phase 14's branch, not merged yet, adds section 26.
+// D15.2: a phone page is laid out by its WIDTH on two lines, each live from its own media query —
+// the pane is the overlay drawer below 700 px and the iPad's in-grid sidebar from it; Settings and the
+// template editor fill the page below 600 px and are the iPad's popover and centred sheet from it.
+// D15.3: what follows the hardware stays on the idiom (the template sheet's hidden shortcut hint, the
+// member's focus-free reveal, Undo at every width, New line's slot, the hide key, the rows' tight
+// slots). D15.4: the pane's state across the pane line, and the cancels at a switch. D15.5: the page's
+// width is `--pf-vw`.
+//   The pages (DUO_PAGES): the three the Duo check MEASURED on an iPhone Duo simulator (design-p15 §1,
+// step 15.1: closed 382 × 644, open turned tall 669 × 835, open held like a book 867 × 635), and the
+// inner display's Split View half, DERIVED (understand-layout §5), not measured — `measured: false`.
+// At each: the stamps and the live answers, the pane, Settings, the template sheet, the hardware rules,
+// and everything a finger may open inside [0, innerWidth].
+//   The live sweep 382 → 867 → 669 → 867 → 382 replays the resize BURSTS the Duo gives on the way
+// (spike-a2, measured: closed → open wide 382×596 ×2, 867×669 ×2, 867×635; open → closed 382×678 ×2,
+// 382×644; closed → open tall 585×869 ×2, 669×835 — the open display's turns gave three resizes whose
+// sizes were not recorded, so the tall arrival's and the wide arrival's measured sizes stand in for
+// them), with an edit in progress, a sheet with a draft, the drawer, a menu, a long-press and a grip
+// drag — one leg each.
+const duo = await (async () => {
+  const checks = [];
+  const log = {};
+  let ranToEnd = false;
+  try {
+    const { TOUCH_INIT, fingerHold } = touch.helpers;
+    const r1 = (n) => Math.round(n * 10) / 10;
+    const DUO_PAGES = [
+      { name: "closed — the outer display", w: 382, h: 644, measured: true, drawer: true, full: true },
+      { name: "open, turned tall", w: 669, h: 835, measured: true, drawer: true, full: false },
+      { name: "open, held like a book", w: 867, h: 635, measured: true, drawer: false, full: false },
+      // derived, not measured: half of the open inner display in Split View
+      { name: "open, Split View half", w: 385, h: 635, measured: false, drawer: true, full: true },
+    ];
+    const [OUTER, TALL, WIDE] = DUO_PAGES;
+    log.pages = DUO_PAGES;
+    const DUO_NODES = placePinned([
+      node("d1", null, 0, "Ship the Duo layout", "checkbox", { isHighlighted: true }),
+      node("d1a", "d1", 0, "Measure the outer page", "bulletPoint"),
+      node("d2", null, 1024, "Fold the sheets", "checkbox", { isHighlighted: true }),
+      node("d3", null, 2048, "A row to edit", "bulletPoint"),
+      node("d4", null, 3072, "A prompt to hold", "promptDraft"),
+      ...Array.from({ length: 30 }, (_, i) => node(`d${i + 5}`, null, 4096 + i * 1024, `Row ${i + 5}`, "bulletPoint")),
+    ]);
+    const DUO_SNAPSHOT = { rev: 1, nodes: DUO_NODES, canUndo: false, canRedo: false };
+    /** A Duo page: the phone idiom, by default a touchscreen with section 21's touch init; `persist`
+     * writes `pf.win.main` before the app loads; `spike` turns the harness on (the stub answers the
+     * store's `spike` setting "1"). */
+    const duoPage = (size, { touch: hasTouch = true, persist = null, spike = false } = {}) => {
+      const parts = [];
+      if (hasTouch) parts.push(`(${TOUCH_INIT.toString()})();`);
+      else parts.push(`window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`);
+      if (persist) parts.push(`localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 14, drill: null, focusPaneExpanded: persist.open, focusSidebarWidth: persist.width, focusTopHeight: "auto" }))});`);
+      if (spike) parts.push(`window.__PF_QA_ANSWER = (cmd, args) => (cmd === "get_setting" ? (args?.key === "spike" ? "1" : null) : undefined);`);
+      return shellPage(DUO_SNAPSHOT, { width: size.w, height: size.h, idiom: "phone", hasTouch, isMobile: hasTouch, init: parts.join("\n") });
+    };
+    const frames = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    /** The window state through the app's own store. */
+    const ws = (pg, body) => pg.evaluate(async (b) => new Function("ws", "s", b)((await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState, (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState()), body);
+    /** The page as laid out: the stamps, the live answers, the pane, the sheets, the hardware rules. */
+    const look = (pg) =>
+      pg.evaluate(async () => {
+        const q = (n) => Math.round(n * 10) / 10;
+        const rect = (el) => {
+          if (!el) return null;
+          const b = el.getBoundingClientRect();
+          return { x: q(b.left), y: q(b.top), w: q(b.width), h: q(b.height), r: q(b.right), b: q(b.bottom) };
+        };
+        const P = await window.__PF_APP_IMPORT("/src/lib/platform.ts");
+        const K = await window.__PF_APP_IMPORT("/src/lib/keyboardModel.ts");
+        const s = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+        const d = document.documentElement.dataset;
+        const shell = document.querySelector(".focus-pane-shell");
+        const scrim = document.querySelector(".focus-scrim");
+        const settings = document.querySelector(".settings-panel");
+        const sheet = document.querySelector(".tpl-sheet");
+        const hint = document.querySelector(".tpl-hint");
+        const a = document.activeElement;
+        let stored = null;
+        try {
+          stored = JSON.parse(localStorage.getItem("pf.win.main") ?? "null")?.focusPaneExpanded ?? null;
+        } catch {}
+        return {
+          iw: innerWidth,
+          ih: innerHeight,
+          width: d.width ?? null,
+          sheetWidth: d.sheetWidth ?? null,
+          overlay: P.phonePaneOverlay(),
+          full: P.phoneFullSheets(),
+          paneDrawer: P.caps.paneDrawer,
+          fullScreenSheets: P.caps.fullScreenSheets,
+          pfVw: document.documentElement.style.getPropertyValue("--pf-vw"),
+          sidebar: document.querySelector(".app-body").classList.contains("sidebar"),
+          open: !!shell?.classList.contains("open"),
+          shell: rect(shell),
+          shellPos: shell ? getComputedStyle(shell).position : null,
+          outline: rect(document.querySelector(".outline-scroll")),
+          scrim: scrim ? { open: scrim.classList.contains("open"), opacity: Number(getComputedStyle(scrim).opacity) } : null,
+          expanded: s.focusPaneExpanded,
+          pref: s.paneRegularOpen,
+          stored,
+          sidebarWidth: s.focusSidebarWidth,
+          focusId: s.focusId,
+          active: { node: a?.closest?.(".node-row")?.dataset.nodeId ?? null, editor: !!a?.classList?.contains("node-editor"), cls: a?.className ?? null, text: a?.classList?.contains("node-editor") ? a.textContent : null },
+          settings: rect(settings),
+          settingsBg: settings ? getComputedStyle(settings).backgroundColor : null,
+          tpl: rect(sheet),
+          hint: hint ? getComputedStyle(hint).display : null,
+          undo: !!document.querySelector('.topbar .bar-btn[aria-label="Undo"]') && !!document.querySelector('.topbar .bar-btn[aria-label="Redo"]'),
+          spread: document.querySelectorAll(".spread, .cluster-rest").length,
+          rowActions: document.querySelectorAll(".node-row .row-action, .node-row .row-actions").length,
+          newline: K.barGroupsFor("outline", P.caps.newlineBesideIndent)[0],
+          hideKey: P.caps.hideKeyEndsEdit,
+          menu: !!document.querySelector("[data-row-actions-menu]") && document.querySelector("[data-row-actions-menu]").getAttribute("aria-hidden") !== "true",
+          selBar: !!document.querySelector("[data-selection-bar]"),
+          noAnim: !!shell?.classList.contains("no-anim"),
+        };
+      });
+    const within = (rc, iw) => !!rc && rc.x >= -0.5 && rc.r <= iw + 0.5;
+
+    // ---- D1: each page's stamps, its answers and its layout ------------------------------------------
+    const d1 = [];
+    for (const size of DUO_PAGES) {
+      const pg = await duoPage(size, { touch: false });
+      await pg.waitForTimeout(200);
+      const rest = await look(pg);
+      await ws(pg, "s.toggleFocusPane()");
+      await pg.waitForTimeout(450);
+      const pane = await look(pg);
+      await pg.screenshot({ path: `${OUT}/duo-${size.w}x${size.h}-pane.png` });
+      await ws(pg, "s.toggleFocusPane()");
+      await pg.waitForTimeout(450);
+      await pg.locator('.topbar-right .bar-btn[title="Settings"]').click();
+      await pg.waitForSelector(".settings-panel");
+      await pg.waitForTimeout(150);
+      const settings = await look(pg);
+      await pg.screenshot({ path: `${OUT}/duo-${size.w}x${size.h}-settings.png` });
+      await pg.locator(".settings-head .bar-btn").click();
+      await pg.waitForTimeout(150);
+      await pg.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+      await pg.waitForSelector(".tpl-sheet");
+      await pg.waitForTimeout(150);
+      const sheet = await look(pg);
+      await pg.screenshot({ path: `${OUT}/duo-${size.w}x${size.h}-sheet.png` });
+      d1.push({ ...size, rest, pane, settings, sheet });
+      await pg.close();
+    }
+    log.d1 = d1.map((x) => ({ size: `${x.w}x${x.h}`, rest: { width: x.rest.width, sheetWidth: x.rest.sheetWidth, overlay: x.rest.overlay, full: x.rest.full, pfVw: x.rest.pfVw }, pane: { shell: x.pane.shell, pos: x.pane.shellPos, outline: x.pane.outline, scrim: x.pane.scrim }, settings: x.settings.settings, sheet: x.sheet.tpl }));
+    const pageName = (x) => `${x.w}×${x.h}${x.measured ? "" : " (derived)"}`;
+    checks.push([`27 D1: at the Duo's pages (${DUO_PAGES.map(pageName).join(", ")}) the stamps and the live answers follow the two lines — data-width / phonePaneOverlay by 700, data-sheet-width / phoneFullSheets by 600 — the caps unchanged ("this device MAY"), --pf-vw the page's width`, d1.length === 4 && d1.every((x) => x.rest.width === (x.drawer ? "compact" : "regular") && x.rest.overlay === x.drawer && x.rest.sheetWidth === (x.full ? "compact" : "regular") && x.rest.full === x.full && x.rest.paneDrawer === true && x.rest.fullScreenSheets === true && x.rest.pfVw === `${x.w}px`)]);
+    checks.push(["27 D2: below 700 the pane opens as the DRAWER — out of the grid at (0, 44), min(280, page − 56) wide, the outline keeping the page's whole width, the scrim open; at 867 the iPad's in-grid SIDEBAR — 280 wide, the outline beside it at 280, no scrim", d1.every((x) => (x.drawer ? x.pane.open && x.pane.shellPos === "absolute" && x.pane.shell.x === 0 && x.pane.shell.y === 44 && x.pane.shell.w === Math.min(280, x.w - 56) && x.pane.outline.x === 0 && x.pane.outline.w === x.w && x.pane.scrim?.open === true : x.pane.open && x.pane.shellPos !== "absolute" && x.pane.shell.x === 0 && x.pane.shell.w === 280 && x.pane.outline.x === 280 && x.pane.outline.w === x.w - 280 && x.pane.scrim === null))]);
+    checks.push(["27 D3: below 600 Settings and the template sheet FILL the page (#151515, (0, 0, page)); from 600 — 669 and 867 — Settings is the iPad's popover (340 wide, 16 from the right, 60 from the top) and the template sheet the centred one (inside the page, clear of both edges)", d1.every((x) => (x.full ? x.settings.settings.x === 0 && x.settings.settings.y === 0 && x.settings.settings.w === x.w && x.settings.settingsBg === "rgb(21, 21, 21)" && x.sheet.tpl.x === 0 && x.sheet.tpl.w === x.w : x.settings.settings.w === 340 && x.settings.settings.r === x.w - 16 && x.settings.settings.y === 60 && x.settings.settingsBg !== "rgb(21, 21, 21)" && x.sheet.tpl.x >= 16 && x.sheet.tpl.r <= x.w - 16))]);
+    checks.push(["27 D4 (D15.3): what follows the hardware stays on the idiom at every Duo page — the template sheet's shortcut hint hidden, Undo and Redo in the TopBar, the iPhone's first group in the keyboard bar (Outdent, Indent, Zoom in, Paste, Kind: Ryan, 2026-12-04), the hide key's end armed, no +, zoom or ⋯ on any row (Ryan, 2026-12-04)", d1.every((x) => x.sheet.hint === "none" && x.rest.undo && JSON.stringify(x.rest.newline) === '["outdent","indent","zoom","paste","kind"]' && x.rest.hideKey === true && x.rest.rowActions === 0)]);
+
+    // ---- D5: the member's focus-free reveal stays on the idiom (D15.3, D13.25 (d)) -----------------
+    const d5 = {};
+    for (const size of [OUTER, WIDE]) {
+      const pg = await duoPage(size, { touch: false });
+      await pg.waitForTimeout(200);
+      await ws(pg, "s.toggleFocusPane()");
+      await pg.waitForTimeout(450);
+      await pg.locator('.focus-row[data-id="d1"] .focus-content').click();
+      await pg.waitForTimeout(450);
+      d5[size.w] = await look(pg);
+      await pg.close();
+    }
+    log.d5 = Object.fromEntries(Object.entries(d5).map(([k, v]) => [k, { expanded: v.expanded, focusId: v.focusId, active: v.active }]));
+    checks.push(["27 D5 (D15.3): a member's tap reveals WITHOUT focusing at both widths (no caret, so no soft keyboard) — and closes the drawer at 382, while the in-grid sidebar at 867 stays open", d5[382].focusId === null && !d5[382].active.editor && d5[382].expanded === false && d5[867].focusId === null && !d5[867].active.editor && d5[867].expanded === true]);
+
+    // ---- D6: inside [0, innerWidth] on the outer page (D15.5) ---------------------------------------
+    {
+      const pg = await duoPage(OUTER, { touch: false, persist: { open: false, width: 640 }, spike: true });
+      await pg.waitForSelector(".spk-panel", { timeout: 10000 }).catch(() => {});
+      await pg.waitForTimeout(200);
+      const NOTICE = "A pairing code goes in Settings ▸ Sync's pairing field — it was not pasted here, so nothing was written to this row.";
+      await pg.evaluate(async (t) => (await window.__PF_APP_IMPORT("/src/state/notice.ts")).useNotice.getState().show(t), NOTICE);
+      await ws(pg, "s.toggleFocusPane()");
+      await pg.waitForTimeout(450);
+      const r = await pg.evaluate(() => {
+        const rc = (sel) => {
+          const el = document.querySelector(sel);
+          if (!el) return null;
+          const b = el.getBoundingClientRect();
+          return { x: Math.round(b.left * 10) / 10, r: Math.round(b.right * 10) / 10, w: Math.round(b.width * 10) / 10 };
+        };
+        return { iw: innerWidth, drawer: rc(".focus-pane-shell"), notice: rc(".app-notice"), spike: rc(".spk-panel") };
+      });
+      log.d6 = r;
+      checks.push(["27 D6 (D15.5): on the outer page (382) a drawer persisted 640 wide is capped at --pf-vw − 56 (326), and the drawer, a long notice and the open spike panel all lie within [0, 382]", r.drawer?.w === 326 && within(r.drawer, r.iw) && !!r.notice && within(r.notice, r.iw) && !!r.spike && within(r.spike, r.iw)]);
+      await pg.close();
+    }
+
+    // ---- the live sweep -------------------------------------------------------------------------------
+    const BURSTS = {
+      "382>867": [[382, 596], [382, 596], [867, 669], [867, 669], [867, 635]],
+      "867>669": [[585, 869], [585, 869], [669, 835]],
+      "669>867": [[867, 669], [867, 669], [867, 635]],
+      "867>382": [[382, 678], [382, 678], [382, 644]],
+    };
+    const LEGS = ["382>867", "867>669", "669>867", "867>382"];
+    const stopOf = (leg) => Number(leg.split(">")[1]);
+    /** One leg: each size of the burst a frame apart, then the settle (the settled store's 150 ms and two frames). */
+    const replay = async (pg, leg) => {
+      for (const [w, h] of BURSTS[leg]) {
+        await pg.setViewportSize({ width: w, height: h });
+        await pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => r())));
+      }
+      await pg.waitForTimeout(250);
+      await frames(pg);
+    };
+    const callsSince = (pg, n) => pg.evaluate((k) => window.__PF_QA_CALLS.slice(k).map((c) => c.cmd), n);
+    const callCount = (pg) => pg.evaluate(() => window.__PF_QA_CALLS.length);
+    const watchNoAnim = (pg) =>
+      pg.evaluate(() => {
+        window.__PF_QA_DUO_NOANIM = [];
+        const shell = document.querySelector(".focus-pane-shell");
+        new MutationObserver(() => window.__PF_QA_DUO_NOANIM.push(shell.classList.contains("no-anim"))).observe(shell, { attributes: true, attributeFilter: ["class"] });
+      });
+
+    // S1 — an edit in progress: the caret in a row, typed into, across the whole sweep. The pane opened
+    // by the user at 867 (the regular-width preference) closes at 669 (D13.27: a field focused), comes
+    // back at 867 (the preference) and closes at 382 — and the edit is never ended.
+    {
+      const pg = await duoPage(OUTER, { touch: false });
+      await pg.waitForTimeout(200);
+      await ws(pg, 's.focusNode("d3", "main", { type: "end" })');
+      await pg.waitForTimeout(200);
+      await pg.keyboard.type("!");
+      await pg.waitForTimeout(150);
+      const n0 = await callCount(pg);
+      const at = [{ stop: 382, ...(await look(pg)) }];
+      for (const leg of LEGS) {
+        await replay(pg, leg);
+        if (leg === "382>867") {
+          await ws(pg, "s.toggleFocusPane()");
+          await pg.waitForTimeout(450);
+        }
+        at.push({ stop: stopOf(leg), ...(await look(pg)) });
+      }
+      await pg.waitForTimeout(400);
+      const end = await look(pg);
+      const sent = await callsSince(pg, n0);
+      log.s1 = { at: at.map((x) => ({ stop: x.stop, iw: x.iw, focusId: x.focusId, active: x.active, expanded: x.expanded, pref: x.pref, overlay: x.overlay })), stored: end.stored, sent: sent.filter((c) => !/^(get_|log_msg|plugin:|sync_|snapshot|window_chrome)/.test(c)) };
+      const kept = at.every((x) => x.focusId === "d3" && x.active.node === "d3" && x.active.editor && x.active.text === "A row to edit!");
+      checks.push(["27 S1: an edit in progress survives the sweep 382 → 867 → 669 → 867 → 382 (the measured bursts): the caret's row still the live editor at every stop, its typed text kept, nothing deleted", kept && !sent.includes("delete_node")]);
+      const pane = at.map((x) => x.expanded);
+      checks.push(["27 S1 (D15.4): the pane the user opened at 867 — the regular-width preference — closes at 669 (a field focused: the drawer never shares the screen with the keyboard), shows again at 867 and closes at 382; the preference stays open and is what is persisted", JSON.stringify(pane) === "[false,true,false,true,false]" && at[0].pref === false && at.slice(1).every((x) => x.pref === true) && end.stored === true]);
+      await pg.close();
+    }
+
+    // S2 — the drawer, open with nothing edited: the open sidebar at 867, the open drawer at 669, the
+    // sidebar again, the drawer at 382 — each switch pinned `.no-anim` for its frame — and the drawer
+    // never writes the regular-width preference.
+    {
+      const pg = await duoPage(OUTER, { touch: false });
+      await pg.waitForTimeout(200);
+      await ws(pg, "s.toggleFocusPane()");
+      await pg.waitForTimeout(450);
+      await watchNoAnim(pg);
+      const at = [{ stop: 382, ...(await look(pg)) }];
+      for (const leg of LEGS) {
+        await replay(pg, leg);
+        at.push({ stop: stopOf(leg), ...(await look(pg)) });
+      }
+      await pg.waitForTimeout(400);
+      const end = await look(pg);
+      const noAnim = await pg.evaluate(() => window.__PF_QA_DUO_NOANIM.slice());
+      log.s2 = { at: at.map((x) => ({ stop: x.stop, expanded: x.expanded, pos: x.shellPos, shell: x.shell, outline: x.outline, scrim: x.scrim, pref: x.pref })), noAnim, stored: end.stored };
+      const drawerAt = (x) => x.expanded && x.open && x.shellPos === "absolute" && x.shell.w === Math.min(280, x.iw - 56) && x.outline.x === 0 && x.scrim?.open === true;
+      const sidebarAt = (x) => x.expanded && x.open && x.shellPos !== "absolute" && x.shell.w === 280 && x.outline.x === 280 && x.scrim === null;
+      checks.push(["27 S2 (D15.4): the open drawer becomes the open in-grid sidebar at 867, the open drawer at 669, the sidebar at 867, the drawer at 382 — the regular-width preference never written (false, and persisted false)", drawerAt(at[0]) && sidebarAt(at[1]) && drawerAt(at[2]) && sidebarAt(at[3]) && drawerAt(at[4]) && at.every((x) => x.pref === false) && end.stored === false]);
+      checks.push(["27 S2 (D15.4): …and every switch pins .no-anim on the shell for its frame (at least four pins, all taken off again)", noAnim.filter((x) => x === true).length >= 4 && end.noAnim === false]);
+      await pg.close();
+    }
+
+    // S3 — a sheet with a draft: the template sheet opened at 382 with a name and a body typed, across
+    // the sweep: the same sheet element and body editor at every stop, the draft kept, full-screen at
+    // 382 and the centred sheet at 669 and 867; Settings the same way.
+    {
+      const pg = await duoPage(OUTER, { touch: false });
+      await pg.waitForTimeout(200);
+      await pg.evaluate(() => window.__PF_QA_EVENT("templates-menu-action", { action: "new" }));
+      await pg.waitForSelector(".tpl-sheet");
+      await pg.waitForTimeout(150);
+      await pg.locator(".tpl-name").fill("Duo draft");
+      await pg.evaluate(() => {
+        window.__PF_QA_DUO_SHEET = document.querySelector(".tpl-sheet");
+        window.__PF_QA_DUO_NAME = document.querySelector(".tpl-name");
+      });
+      const sheetAt = (stop) =>
+        pg.evaluate((stop) => {
+          const s = document.querySelector(".tpl-sheet");
+          const b = s?.getBoundingClientRect();
+          return { stop, same: !!s && s === window.__PF_QA_DUO_SHEET && document.querySelector(".tpl-name") === window.__PF_QA_DUO_NAME, name: document.querySelector(".tpl-name")?.value ?? null, x: b ? Math.round(b.left) : null, w: b ? Math.round(b.width) : null, iw: innerWidth };
+        }, stop);
+      const at = [await sheetAt(382)];
+      for (const leg of LEGS) {
+        await replay(pg, leg);
+        at.push(await sheetAt(stopOf(leg)));
+      }
+      // Closed through its store (the ✕ would ask to discard the draft).
+      await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/templateEditor.ts")).useTemplateEditor.getState().close());
+      await pg.waitForTimeout(200);
+      await pg.locator('.topbar-right .bar-btn[title="Settings"]').click();
+      await pg.waitForSelector(".settings-panel");
+      await pg.evaluate(() => (window.__PF_QA_DUO_SETTINGS = document.querySelector(".settings-panel")));
+      const setAt = (stop) =>
+        pg.evaluate((stop) => {
+          const s = document.querySelector(".settings-panel");
+          const b = s?.getBoundingClientRect();
+          return { stop, same: !!s && s === window.__PF_QA_DUO_SETTINGS, x: b ? Math.round(b.left) : null, w: b ? Math.round(b.width) : null, iw: innerWidth };
+        }, stop);
+      const sat = [await setAt(382)];
+      for (const leg of LEGS) {
+        await replay(pg, leg);
+        sat.push(await setAt(stopOf(leg)));
+      }
+      log.s3 = { sheet: at, settings: sat };
+      const fullAt = (x) => x.x === 0 && x.w === x.iw;
+      checks.push(["27 S3: the template sheet open with a draft keeps its element, its name field and the draft at every stop of the sweep — full-screen at 382, the centred sheet at 867 and 669 (restyled in place)", at.length === 5 && at.every((x) => x.same && x.name === "Duo draft") && fullAt(at[0]) && fullAt(at[4]) && [at[1], at[2], at[3]].every((x) => !fullAt(x) && x.x >= 16 && x.x + x.w <= x.iw - 16)]);
+      checks.push(["27 S3: …and Settings keeps its panel across the sweep — full-screen at 382, the 340-wide popover at 867 and 669", sat.length === 5 && sat.every((x) => x.same) && fullAt(sat[0]) && fullAt(sat[4]) && [sat[1], sat[2], sat[3]].every((x) => x.w === 340 && x.x === x.iw - 16 - 340)]);
+      await pg.close();
+    }
+
+    // S4 — a menu open (the Templates menu from its TopBar button, by a mouse: since Ryan's 2026-12-04
+    // change the iPhone's rows draw no ⋯ and it has no row menu, so this is the in-app menu the phone
+    // still has — the same MenuHost panel): the first resize of the opening burst closes it, and
+    // nothing it offers runs.
+    {
+      const pg = await duoPage(OUTER, { touch: false });
+      await pg.waitForTimeout(200);
+      await pg.locator('.topbar-right .bar-btn[aria-label="Templates"]').click();
+      await pg.waitForTimeout(250);
+      const before = await look(pg);
+      const n0 = await callCount(pg);
+      await pg.setViewportSize({ width: 382, height: 596 });
+      await frames(pg);
+      const afterFirst = await look(pg);
+      await replay(pg, "382>867");
+      const after = await look(pg);
+      const sent = (await callsSince(pg, n0)).filter((c) => !/^(get_|log_msg|plugin:|sync_|snapshot|row_menu|window_chrome)/.test(c));
+      log.s4 = { before: before.menu, afterFirst: afterFirst.menu, after: after.menu, sent };
+      checks.push(["27 S4: a menu open at 382 (the Templates menu; the phone has no row menu since 2026-12-04) closes at the burst's first resize (382 × 596) and stays closed at 867; nothing it offers ran", before.menu && !afterFirst.menu && !after.menu && sent.length === 0]);
+      await pg.close();
+    }
+
+    // S5 — a long-press in progress (the row menu's 500 ms hold, a finger — on the iPhone since Ryan's
+    // 2026-12-04 change it starts the touch selection on the row instead of opening a menu): the phone
+    // opens 200 ms into it — its timer is cancelled at the resize, so no selection starts (and no menu
+    // opens) after the layout switched. The control, the same hold with no resize, starts the
+    // selection, its bar up, and opens no menu.
+    {
+      const hold = async (withResize) => {
+        const pg = await duoPage(OUTER);
+        await pg.waitForTimeout(200);
+        await pg.evaluate(async () => {
+          window.__PF_QA_TT = [];
+          (await window.__PF_APP_IMPORT("/src/lib/touchPress.ts")).onTouchTrace((r) => window.__PF_QA_TT.push(r));
+        });
+        const box = await pg.locator('.node-row[data-node-id="d5"] .node-text-wrap').first().boundingBox();
+        const steps = [
+          ...(withResize ? [{ t: 200, do: "node", fn: () => replay(pg, "382>867") }] : []),
+          { t: 900, do: "probe", probe: { menu: '!!document.querySelector("[data-row-actions-menu]") && document.querySelector("[data-row-actions-menu]").getAttribute("aria-hidden") !== "true"', sel: '!!document.querySelector("[data-selection-bar]")' } },
+          { t: 950, do: "up" },
+        ];
+        const r = await fingerHold(pg, box.x + 30, box.y + box.height / 2, steps);
+        await pg.waitForTimeout(300);
+        const after = await look(pg);
+        await pg.close();
+        return { probe: r.probes[900], trace: r.trace.map((t) => `${t.claim}${t.reason ? ":" + t.reason : ""}`), after: after.menu, afterSel: after.selBar };
+      };
+      const control = await hold(false);
+      const switched = await hold(true);
+      log.s5 = { control, switched };
+      checks.push(["27 S5 (D15.4): a long-press on a row at 382 starts the touch selection, no menu (the control: the iPhone's hold since 2026-12-04) — and with the phone opened 200 ms into the hold, the arena's press is cancelled at the resize (reason \"resize\") and no selection starts and no menu opens, at 900 ms or after the lift", control.probe?.sel === true && control.probe?.menu === false && !control.after && switched.probe?.sel === false && switched.probe?.menu === false && !switched.after && !switched.afterSel && switched.trace.includes("cancel:resize") && !switched.trace.some((t) => t.startsWith("menu"))]);
+    }
+
+    // S6 — a grip drag in progress and the grip's slop (D15.4): a finger widening the drawer at 382 when
+    // the phone opens writes no width; a still tap on the grip writes none either (a sidebar persisted
+    // 640 keeps 640 though the 382 page draws 326 and the 867 page 447); a moved drag still commits.
+    {
+      const gripAt = (pg) =>
+        pg.evaluate(() => {
+          const g = document.querySelector(".focus-resize-handle").getBoundingClientRect();
+          return { x: g.left + g.width / 2, y: g.top + g.height / 2 };
+        });
+      const lineMoves = (x, y, dx, from, to, n = 8) => Array.from({ length: n }, (_, i) => ({ t: from + ((i + 1) * (to - from)) / n, do: "move", x: x + ((i + 1) * dx) / n, y }));
+      const s6 = {};
+      // Mid-drag switch: width 280, +40 over 200 ms, then the opening burst, then the lift.
+      {
+        const pg = await duoPage(OUTER, { persist: { open: false, width: 280 } });
+        await pg.waitForTimeout(200);
+        await ws(pg, "s.toggleFocusPane()");
+        await pg.waitForTimeout(450);
+        const g = await gripAt(pg);
+        await fingerHold(pg, g.x, g.y, [...lineMoves(g.x, g.y, 40, 0, 200), { t: 250, do: "node", fn: () => replay(pg, "382>867") }, { t: 800, do: "up" }]);
+        await pg.waitForTimeout(300);
+        s6.midDrag = await ws(pg, "return s.focusSidebarWidth");
+        s6.midDragResizing = await pg.evaluate(() => document.querySelector(".focus-pane-shell").classList.contains("resizing"));
+        await pg.close();
+      }
+      // The control: the same drag with no switch commits +40.
+      {
+        const pg = await duoPage(OUTER, { persist: { open: false, width: 280 } });
+        await pg.waitForTimeout(200);
+        await ws(pg, "s.toggleFocusPane()");
+        await pg.waitForTimeout(450);
+        const g = await gripAt(pg);
+        await fingerHold(pg, g.x, g.y, [...lineMoves(g.x, g.y, 40, 0, 200), { t: 300, do: "up" }]);
+        await pg.waitForTimeout(300);
+        s6.control = await ws(pg, "return s.focusSidebarWidth");
+        await pg.close();
+      }
+      // Still taps at 382 (the drawer) and 867 (the sidebar), 640 persisted.
+      for (const size of [OUTER, WIDE]) {
+        const pg = await duoPage(size, { persist: { open: false, width: 640 } });
+        await pg.waitForTimeout(200);
+        await ws(pg, "s.toggleFocusPane()");
+        await pg.waitForTimeout(450);
+        const drawn = await pg.evaluate(() => Math.round(document.querySelector(".focus-pane-shell").getBoundingClientRect().width));
+        const g = await gripAt(pg);
+        await fingerHold(pg, g.x, g.y, [{ t: 80, do: "move", x: g.x + 2, y: g.y }, { t: 120, do: "up" }]);
+        await pg.waitForTimeout(300);
+        s6[`tap${size.w}`] = { drawn, stored: await ws(pg, "return s.focusSidebarWidth") };
+        await pg.close();
+      }
+      log.s6 = s6;
+      checks.push(["27 S6 (D15.4): a finger widening the drawer at 382 when the phone opens mid-drag writes no width (280 kept, .resizing gone); the same drag with no switch commits 320", s6.midDrag === 280 && s6.midDragResizing === false && s6.control === 320]);
+      checks.push(["27 S6 (D15.4): a still tap on the grip writes nothing — a sidebar persisted 640 keeps 640 though the drawer at 382 draws 326 and the sidebar at 867 draws 447", s6.tap382?.drawn === 326 && s6.tap382.stored === 640 && s6.tap867?.drawn === 447 && s6.tap867.stored === 640]);
+    }
+
+    // K1 — G4-1 across a display move (step 15.3, D15.6, the phone only). On the Duo simulator every
+    // turn of the open phone and every close armed G4-1 on a lone hide (measure-15.1.md §2). The
+    // emulated payloads are the measured ones: a turn's lone hide 4.2 ms after the window's bounds
+    // changed (`sinceResize`, native) — it must arm nothing; a close's with the window not moved yet
+    // (sinceResize 21999) — armed, and disarmed ("resized") by the page's width changing 150 ms later in
+    // the measured burst; the hide key's own hide with no move (sinceResize 60000) — still ends the edit
+    // at the grace (the row is not empty, so nothing is deleted). The control: an iPad page given the
+    // turn's hide ends the edit, as gate 4 left it.
+    {
+      // The app's own modules, for a page `duoPage` does not make (the iPad's): its non-touch init.
+      const APP_IMPORT = `window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`;
+      const KB = { phase: "show", overlap: 227, height: 227, duration: 0, curve: 7, docked: true, local: true, hardware: false, since: null, seq: 0 };
+      let seq = 0;
+      const send = (pg, o) => pg.evaluate((p) => window.__PF_QA_EVENT("input://keyboard", p), { ...KB, ...o, seq: ++seq });
+      const hideP = (o) => ({ phase: "hide", overlap: 0, height: 0, docked: false, ...o });
+      const watchEnds = (pg) =>
+        pg.evaluate(() => {
+          window.__PF_QA_ENDS = [];
+          window.addEventListener("pf:kb-hide-end", (e) => window.__PF_QA_ENDS.push(e.detail));
+        });
+      const state = (pg) =>
+        pg.evaluate(async () => {
+          const s = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+          const a = document.activeElement;
+          return { iw: innerWidth, focusId: s.focusId, editor: !!a?.classList?.contains("node-editor"), node: a?.closest?.(".node-row")?.dataset.nodeId ?? null, ends: window.__PF_QA_ENDS.map((e) => e.verdict) };
+        });
+      const k1 = {};
+      {
+        const pg = await duoPage(WIDE, { touch: false });
+        await pg.waitForTimeout(200);
+        await watchEnds(pg);
+        await ws(pg, 's.focusNode("d3", "main", { type: "end" })');
+        await pg.waitForTimeout(200);
+        const n0 = await callCount(pg);
+        await send(pg, { since: null });
+        await frames(pg);
+        // The turn wide → tall: UIKit's hides (the lone one 4.2 ms after the bounds change), the burst,
+        // the keyboard back 502 ms later.
+        await send(pg, hideP({ since: 14729, sinceResize: 4.2 }));
+        await send(pg, hideP({ since: 0.5, sinceResize: 4.7 }));
+        await replay(pg, "867>669");
+        await pg.waitForTimeout(300);
+        k1.turnBeforeShow = await state(pg);
+        await send(pg, { overlap: 311, height: 311, since: 502, sinceResize: 507 });
+        await pg.waitForTimeout(700);
+        k1.turn = await state(pg);
+        // …and back, tall → wide, the same way.
+        await send(pg, hideP({ since: 16534, sinceResize: 1.1 }));
+        await replay(pg, "669>867");
+        await send(pg, { since: 545, sinceResize: 546 });
+        await pg.waitForTimeout(700);
+        k1.turnBack = await state(pg);
+        // The close: the lone hide while the window is still 951 × 669, then the page's width 150 ms later.
+        await send(pg, hideP({ since: 21263.4, sinceResize: 21999.2 }));
+        await send(pg, hideP({ since: 3.2, sinceResize: 22002.4 }));
+        await pg.waitForTimeout(150);
+        await replay(pg, "867>382");
+        await pg.waitForTimeout(700);
+        k1.close = await state(pg);
+        // The hide key on the outer display, no move: the edit ends at the grace.
+        await send(pg, { overlap: 265, height: 265, since: 380, sinceResize: 900 });
+        await pg.waitForTimeout(200);
+        await send(pg, hideP({ since: 60_000, sinceResize: 61_000 }));
+        await send(pg, hideP({ since: 8.6, sinceResize: 61_008.6 }));
+        await pg.waitForTimeout(250);
+        k1.hideKeyDuring = await state(pg);
+        await pg.waitForTimeout(600);
+        k1.hideKey = await state(pg);
+        k1.deletes = (await callsSince(pg, n0)).filter((c) => c === "delete_node").length;
+        await pg.close();
+      }
+      {
+        const pg = await shellPage(DUO_SNAPSHOT, { width: 1032, height: 1376, idiom: "pad", init: APP_IMPORT });
+        await pg.waitForTimeout(200);
+        await watchEnds(pg);
+        await ws(pg, 's.focusNode("d3", "main", { type: "end" })');
+        await pg.waitForTimeout(200);
+        await send(pg, { overlap: 365, height: 365, since: null });
+        await frames(pg);
+        await send(pg, hideP({ since: 14729, sinceResize: 4.2 }));
+        await pg.waitForTimeout(900);
+        k1.pad = await state(pg);
+        await pg.close();
+      }
+      log.k1 = k1;
+      const editing = (x) => x?.focusId === "d3" && x.editor && x.node === "d3";
+      checks.push(["27 K1 (D15.6): a turn of the open Duo with an edit up — its lone hide 4.2 ms after the window's bounds changed (sinceResize) — arms nothing, there and back (no kb-end at all), the edit kept", editing(k1.turnBeforeShow) && editing(k1.turn) && editing(k1.turnBack) && k1.turn.iw === 669 && k1.turnBack.iw === 867 && k1.turnBack.ends.length === 0]);
+      checks.push(["27 K1 (D15.6): a close's lone hide (the window not moved yet) arms, and the page's width changing 150 ms later disarms it — kb-end 'resized', the edit kept at 382", editing(k1.close) && k1.close.iw === 382 && JSON.stringify(k1.close.ends) === '["resized"]']);
+      checks.push(["27 K1: …while the hide key with no display move still ends the edit at the grace on the phone (kb-end 'ended', nothing focused, no row deleted), and an iPad given the turn's hide ends it as gate 4 left it", editing(k1.hideKeyDuring) && k1.hideKey.focusId === null && !k1.hideKey.editor && JSON.stringify(k1.hideKey.ends) === '["resized","ended"]' && k1.deletes === 0 && k1.pad.focusId === null && !k1.pad.editor && JSON.stringify(k1.pad.ends) === '["ended"]']);
+    }
+
+    // A1 — the outline's place across a change of the page's width (step 15.3, D15.6, the phone only;
+    // lib/outlineAnchor.ts). Rows long enough to wrap at 382 and never at 867, the outline scrolled to
+    // the middle with nothing focused; the phone closed (867 → 382), opened again and turned (867 → 669):
+    // the row at the outline's top stays at its offset (±1 px) each time — without the anchor (commit
+    // 3f34176's tree) the close moves scrollTop 1003 → 1708 and reopening leaves 1366. With a row in edit
+    // the anchor stands down (G4-2's caret follow owns scrollTop). The iPad installs none, and keeps
+    // WebKit's own scroll anchoring. The pages are reached in ONE jump each, not the replayed bursts:
+    // the close's burst (382 × 678, then 382 × 644) shrinks a scrolled outline of rewrapping rows by its
+    // height while the virtualizer is still measuring them, and that raises one "ResizeObserver loop
+    // completed with undelivered notifications" here every time — with or without the anchor, on the
+    // tree before it too (step 15.3's report). The Duo check's keep-state judges the anchor across the
+    // real close.
+    const jump = async (pg, w, h) => {
+      await pg.setViewportSize({ width: w, height: h });
+      await pg.waitForTimeout(250);
+      await frames(pg);
+    };
+    {
+      const APP_IMPORT = `window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`;
+      const LONG = placePinned(Array.from({ length: 90 }, (_, i) => node(`a${i}`, null, i * 1024, `Row ${i}: a line long enough to wrap on the closed Duo's outer page but never on the open one`, "bulletPoint")));
+      const LONG_SNAPSHOT = { rev: 1, nodes: LONG, canUndo: false, canRedo: false };
+      const top = (pg, key = null) =>
+        pg.evaluate(async (key) => {
+          const sc = document.querySelector(".outline-scroll");
+          const st = sc.getBoundingClientRect().top;
+          const rows = [...document.querySelectorAll(".node-row[data-node-id]")].map((r) => ({ id: r.dataset.nodeId, top: r.getBoundingClientRect().top, bottom: r.getBoundingClientRect().bottom, h: r.getBoundingClientRect().height })).sort((a, b) => a.top - b.top);
+          const first = rows.find((r) => r.bottom > st + 0.5);
+          const mine = key ? rows.find((r) => r.id === key) : first;
+          const A = await window.__PF_APP_IMPORT("/src/lib/outlineAnchor.ts");
+          return { iw: innerWidth, scrollTop: Math.round(sc.scrollTop), key: mine?.id ?? null, offset: mine ? Math.round((mine.top - st) * 10) / 10 : null, h: mine ? Math.round(mine.h) : null, firstKey: first?.id ?? null, stats: A.anchorStats(), overflowAnchor: getComputedStyle(sc).overflowAnchor ?? null, supported: CSS.supports("overflow-anchor", "none") };
+        }, key);
+      const a1 = {};
+      {
+        const pg = await shellPage(LONG_SNAPSHOT, { width: 867, height: 635, idiom: "phone", init: APP_IMPORT });
+        await pg.waitForTimeout(300);
+        await pg.evaluate(() => (document.querySelector(".outline-scroll").scrollTop = 1003));
+        await pg.waitForTimeout(200);
+        await frames(pg);
+        a1.open = await top(pg);
+        const key = a1.open.key;
+        await jump(pg, OUTER.w, OUTER.h);
+        await pg.waitForTimeout(600);
+        a1.closed = await top(pg, key);
+        await jump(pg, WIDE.w, WIDE.h);
+        await pg.waitForTimeout(600);
+        a1.reopened = await top(pg, key);
+        await jump(pg, TALL.w, TALL.h);
+        await pg.waitForTimeout(600);
+        a1.turned = await top(pg, key);
+        // A row in edit (the anchor row itself, on screen): the anchor stands down at the next switch.
+        const r0 = a1.turned.stats.restores;
+        await ws(pg, `s.focusNode(${JSON.stringify(key)}, "main", { type: "end" })`);
+        await pg.waitForTimeout(200);
+        await jump(pg, WIDE.w, WIDE.h);
+        await pg.waitForTimeout(600);
+        a1.editing = await top(pg, key);
+        a1.editing.restoresBefore = r0;
+        await pg.close();
+      }
+      {
+        const pg = await shellPage(LONG_SNAPSHOT, { width: 1032, height: 1376, idiom: "pad", init: APP_IMPORT });
+        await pg.waitForTimeout(300);
+        a1.pad = await top(pg);
+        await pg.close();
+      }
+      log.a1 = a1;
+      const kept = (x) => x.key === a1.open.key && x.offset !== null && Math.abs(x.offset - a1.open.offset) <= 1;
+      checks.push([`27 A1 (D15.6): the outline's top row (${a1.open.key} at ${a1.open.offset} px, the outline scrolled to ${a1.open.scrollTop}) stays at its offset across the Duo's pages — closed to 382 (rewrapped to ${a1.closed?.h} px rows: ${a1.closed?.offset}), opened to 867 (${a1.reopened?.offset}), turned to 669 (${a1.turned?.offset}) — within 1 px each time`, a1.open.scrollTop > 0 && a1.open.firstKey === a1.open.key && a1.closed.iw === 382 && a1.closed.h > a1.open.h && kept(a1.closed) && a1.reopened.iw === 867 && kept(a1.reopened) && a1.turned.iw === 669 && kept(a1.turned) && a1.turned.stats.restores >= 3]);
+      checks.push(["27 A1 (D15.6): with a row in edit the anchor stands down at the switch — no restore, one stand-down (G4-2's caret follow owns scrollTop)", a1.editing.iw === 867 && a1.editing.stats.restores === a1.editing.restoresBefore && a1.editing.stats.stoodDown >= 1]);
+      checks.push([`27 A1: the phone's outline sets overflow-anchor: none (WebKit's own anchoring stands aside; supported here: ${a1.open.supported}) and installs the anchor; the iPad installs none and keeps the engine's default (${a1.pad.overflowAnchor})`, a1.open.stats.installed === true && (a1.open.supported ? a1.open.overflowAnchor === "none" : true) && a1.pad.stats.installed === false && a1.pad.overflowAnchor !== "none"]);
+    }
+
+    ranToEnd = true;
+  } catch (err) {
+    log.aborted = String(err?.stack ?? err).slice(0, 600);
+  }
+  checks.push([`27: every step of the section ran to its end${log.aborted ? ` (aborted: ${log.aborted})` : ""}`, ranToEnd]);
+  return { checks, log };
+})();
+const duoChecks = duo.checks;
+
 // ---- Report ------------------------------------------------------------------
 qaSection('Report');
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
@@ -19547,6 +20452,7 @@ const checks = [
   ...gate4Checks,
   ...iphoneChecks,
   ...gate5Checks,
+  ...duoChecks,
   ["no page errors" + (errors.length ? `: ${JSON.stringify(errors.slice(0, 3))}` : ""), errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -19581,15 +20487,16 @@ console.log("  hover :", JSON.stringify({ hoverIn, hoverOut }), "| calls", JSON.
 console.log("  docks :", JSON.stringify({ sidebar: stSidebar[0].track, wide: stWide[0].track, narrow: stNarrow[0].track }));
 console.log("  lead  :", JSON.stringify({ leadTop, leadSidebar }), "(px from the title's centre)");
 console.log("dock    :", JSON.stringify({ dockRest, dockOpen, dockClosed, dockKey, dockPersisted }));
-console.log("shell   :", JSON.stringify({ shellStamps, shellAt699, shellAt700, shellBack, shellPhone, shellDesktop, shellPointer }));
+console.log("shell   :", JSON.stringify({ shellStamps, shellAt699, shellAt700, shellBack, shellPhone, shellPhoneWide, shellDesktop, shellPointer }));
 console.log("topbar  :", JSON.stringify({ tbPlain, tbWc, tbWcMidBurst, tbWcAfter, tbAfterBar, tbAfterStrip, tbDeskLook, tbDeskSheet: tbDeskSheet.stripDrag }));
-console.log("dock2   :", JSON.stringify({ plWide, plNarrow, plNoAnimSeen, plNoAnimAfter, plBack, plStored, plSw, plPh, plStrip, plCap760, plCap700, plCap1600, plD, plDeskStored }));
+console.log("dock2   :", JSON.stringify({ plWide, plNarrow, plNoAnimSeen, plNoAnimAfter, plBack, plStored, plSw, plPh, plPhW, plStrip, plCap760, plCap700, plCap1600, plD, plDeskStored }));
 console.log("settings:", JSON.stringify({ stMobile, stAt600, stAt375, stD }));
 console.log("strip   :", JSON.stringify({ vhTall, vhShort, vhSideTall, vhSideShort, vhD, vhDS }));
 console.log("cmd-n   :", JSON.stringify({ nBefore, nInRow, nNothing }));
 console.log("menu z  :", JSON.stringify({ zmFree, zmAsk, zmSheet, zmAfter }));
 console.log("ask fit :", JSON.stringify({ fitCases, fitKeyboard, fitShort, fitVvMenu }));
 console.log("pf-vh   :", JSON.stringify({ pvLoad, pvResized, pvIos, pvLate, pvD }));
+console.log("pf-vw   :", JSON.stringify({ pwPhoneLoad, pwPhoneAt382, pwPadAt676, pwD }));
 console.log("gear    :", JSON.stringify({ gearMobile, gearMobileBig, gearDesk }));
 console.log("sizes   :", JSON.stringify({ swSummary, desktop: { sidebar: swD.sidebar, shell: swD.shell.w, outline: swD.outline.left, bar: [swD.bar.padLeft, swD.bar.padRight] } }));
 console.log("menu    :", JSON.stringify({ mBullet, mBulletSpec, mToggled, mPrompt: mPrompt.rows, mLine: mLine.rows, mTpl, mTplRect, mTplCalls, mTplOpened, mRest, mHover, mLeft, mReduced, mReducedHover, mPhantom, mAfterPhantom, mCopied, mClosing, mAfterEsc, mAfterKey, mOutside, mScrolled, mResized, mCtx, mCtxAt, mCtxEditor, mSelBefore, mSelAtOpen, mSelEsc, mApplied, mAsk, mAskCancel, mAskDone, mScaled, mScaledTpl, mPopOpen, mPopAfterPhantom, mNative, mPendPress, mPendKey, mPendScroll, mPendTwice, mLoading, mFilled, mPendShown, mChord, mDeleted, mDesktop }));
@@ -19611,6 +20518,7 @@ console.log("touch   :", JSON.stringify(touch.log));
 console.log("kbd     :", JSON.stringify(kbd.log));
 console.log("gate 4  :", JSON.stringify(gate4.log));
 console.log("gate 5  :", JSON.stringify(gate5.log));
+console.log("duo     :", JSON.stringify(duo.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

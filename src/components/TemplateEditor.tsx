@@ -8,7 +8,7 @@ import { tplSheetScale } from "../lib/chromeFit";
 import { useFieldFollow } from "../lib/fieldFollow";
 import { resolveKey } from "../lib/keys";
 import { OutlineLayout } from "../lib/layout";
-import { caps } from "../lib/platform";
+import { caps, phoneFullSheets, usePhoneFullSheets } from "../lib/platform";
 import { bulletAtCaret, hasMarkdown, indentLines } from "../lib/mdLines";
 import { useEditCommandClaims, type EditClaimOps } from "../lib/mobileInput";
 import { buildRunDom, type StyleSet } from "../lib/runs";
@@ -375,11 +375,14 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
   // The chrome rides ⌘+/⌘− the way the Settings sheet does; the BODY renders at the
   // outline's own font size, because it has to look exactly like the prompt it becomes.
   const ss = Math.min(Math.max(OutlineLayout.scale(fontSize), 0.9), 2.2);
-  // On the phone (Phase 13, D13.21) the sheet's scale is also fitted to the window, so its actions
-  // row — Delete…, Cancel, Save — never runs past a narrow page at a large font; and a focused field
-  // is brought back into the sheet's scroll once the soft keyboard shortens the page (D13.19).
+  // On a phone page below the sheet line (Phase 13, D13.21; Phase 15, D15.2 — 600 px, live) the
+  // sheet fills the page and its scale is also fitted to the window, so its actions row — Delete…,
+  // Cancel, Save — never runs past a narrow page at a large font; from the line it is the iPad's
+  // centred sheet, restyled in place (the draft and its scroll kept). A focused field is brought back
+  // into the sheet's scroll once the soft keyboard shortens the page (D13.19).
+  const full = usePhoneFullSheets();
   const width = useWindowWidth(caps.fullScreenSheets);
-  const sheetScale = caps.fullScreenSheets ? tplSheetScale(ss, width) : ss;
+  const sheetScale = full ? tplSheetScale(ss, width) : ss;
   const sheetRef = useRef<HTMLDivElement | null>(null);
   useFieldFollow(sheetRef);
   const dirty = name !== draft.name || body !== draft.body;
@@ -465,9 +468,9 @@ function TemplateEditorSheet({ draft }: { draft: TemplateDraft }) {
     <div
       className="tpl-backdrop"
       onMouseDown={(e) => {
-        // Inert on the phone (Phase 13, D13.5): the sheet fills the page, and the backdrop shows only
-        // round Phase 12's floating bar, where a mistyped finger must not close it.
-        if (!caps.fullScreenSheets && e.target === e.currentTarget) requestClose();
+        // Inert while the sheet fills a phone page (Phase 13, D13.5; asked at the press, Phase 15): the
+        // backdrop shows only round Phase 12's floating bar, where a mistyped finger must not close it.
+        if (!phoneFullSheets() && e.target === e.currentTarget) requestClose();
       }}
     >
       {/* The backdrop covers the TopBar strip, which is the window's drag handle — so

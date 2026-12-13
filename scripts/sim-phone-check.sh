@@ -166,7 +166,9 @@ else
   APP="${PF_SIM_APP:?set PF_SIM_APP to a debug simulator build of the commit under test}"
   read_gating "$GATING_FILE"
   if pgrep -x Simulator >/dev/null; then die "Simulator.app is running — quit it first (the check drives the simulator headlessly)"; fi
-  if pgrep -x "Device Hub" >/dev/null; then die "Device Hub is running — quit it first"; fi
+  # Xcode 27's Device Hub runs as DeviceHub.app/Contents/MacOS/DevicesTrampoline (and DeviceHub): no
+  # process is named "Device Hub", so its executables' path is what is matched (step 15.1).
+  if pgrep -f '/DeviceHub\.app/Contents/MacOS/' >/dev/null; then die "Device Hub is running — quit it first"; fi
   for t in sqlite3 swiftc plutil; do command -v "$t" >/dev/null || die "this needs $t"; done
   python3 -c 'from PIL import Image; Image.Quantize.MAXCOVERAGE' 2>/dev/null || die "the shots group needs Pillow 9.1 or later (python3 -m pip install --user pillow)"
   [ -d "$APP" ] || die "no app at $APP"
@@ -933,8 +935,13 @@ g_plist() {
 g_launch() {
   local out i rows
   [ -n "$U" ] || inconclusive "no device: the check could not create and boot its own"
-  out=$(sk nomouse) || true
-  record "the virtual mouse removed: ${out:-ok}"
+  # Judged by the helper's exit status, not by its output: a crashed simkeys prints nothing either,
+  # and `sk` has already recorded its INCONCLUSIVE (the group goes on, as before).
+  if out=$(sk nomouse); then
+    record "the virtual mouse removed: ${out:-ok}"
+  else
+    record "the virtual mouse NOT removed: simkeys nomouse failed (the INCONCLUSIVE above names its exit status)"
+  fi
   out=$(sk hwkb:off)
   record "soft-keyboard mode: ${out:-set}"
   if ! xcrun simctl install "$U" "$APP" >/dev/null 2>&1; then helper_failed "simctl install" 1; fi
@@ -1303,13 +1310,15 @@ tap_row_text() {
 # `p12-39` → a `[pf-kb] … soft=1` line (with `hw=1` and no soft frame: INCONCLUSIVE, Phase 12's soft
 # probe); the `kb-settle` identities; the `safe` record's `accessory=none` (WebKit's ‹ › Done bar
 # absent); the keyboard's height and raw frame RECORDED (P13-9); the bar in `outline` mode, its inner
-# row wider than its box; its actions in the iPhone's order and New line in view at rest (Ryan,
-# 2026-11-30: after Indent, the row unscrolled — its centre hits it, its box between the capsule's
-# left edge and Dismiss); a horizontal finger drag across the row → its scrollLeft changed, no `strip`
+# row wider than its box; its actions in the iPhone's order (Ryan's 2026-12-04) and New line in view
+# at rest (the second group's first since that order — at the Air's width and the default text size;
+# qa's 24 I39 pins the first group's third, Zoom in, at every width and size — the row unscrolled, its
+# centre hits it, its box between the capsule's left edge and Dismiss); a horizontal finger drag across the row → its scrollLeft changed, no `strip`
 # record, no `[pf-kb] hide`; Indent → the store; the caret line inside the scroller; Dismiss.
 # The iPhone's keyboard bar, in order (`barGroupsFor`'s phone groups, then Dismiss; qa's
-# KB_ACTIONS_PHONE, keyboardModel.test.ts reads both): New line after Indent, in view at rest.
-KB_ACTIONS_PHONE='["outdent","indent","newline","moveUp","moveDown","complete","kind","bold","italic","underline","undo","redo","dismiss"]'
+# KB_ACTIONS_PHONE, keyboardModel.test.ts reads both): Ryan's 2026-12-04 order — Outdent, Indent,
+# Zoom in, Paste, Kind | New line, Move up, Move down | Complete, Pin, Add note, Delete.
+KB_ACTIONS_PHONE='["outdent","indent","zoom","paste","kind","newline","moveUp","moveDown","complete","pin","note","delete","dismiss"]'
 g_keyboard() {
   local id38 id39 n l line web safe sl0 sl1 b r y from to
   isolate
@@ -1344,7 +1353,7 @@ g_keyboard() {
   [ "$(dj '.phone.strip != null')" = true ] || missing "Phase 12's keyboard bar"
   check "the bar in outline mode ($(dj .phone.strip.mode))" "[ \"\$(dj .phone.strip.mode)\" = outline ]"
   check "its inner row wider than its box ($(dj .phone.strip.row.scrollWidth) > $(dj .phone.strip.row.clientWidth))" "jq -e '.phone.strip.row.scrollWidth > .phone.strip.row.clientWidth' '$BASE/dom.json'"
-  check "its actions in the iPhone's order, New line after Indent ($(jq -c '[.p12.kbButtons | keys_unsorted[]]' "$BASE/dom.json"))" "jq -e --argjson a '$KB_ACTIONS_PHONE' '[.p12.kbButtons | keys_unsorted[]] == \$a' '$BASE/dom.json'"
+  check "its actions in the iPhone's order, Ryan's 2026-12-04 ($(jq -c '[.p12.kbButtons | keys_unsorted[]]' "$BASE/dom.json"))" "jq -e --argjson a '$KB_ACTIONS_PHONE' '[.p12.kbButtons | keys_unsorted[]] == \$a' '$BASE/dom.json'"
   check "New line in view at rest: the row unscrolled (scrollLeft $(dj .phone.strip.row.scrollLeft)), its centre hits it, its box inside the capsule left of Dismiss ($(djc '.p12.kbButtons.newline // null'), Dismiss x $(dj '.p12.kbButtons.dismiss.x // null'))" "jq -e '.phone.strip.row.scrollLeft == 0 and .p12.kbButtons.newline.hit == true and .p12.kbButtons.newline.x >= .phone.strip.rect.x and (.p12.kbButtons.newline.x + .p12.kbButtons.newline.w) <= .p12.kbButtons.dismiss.x' '$BASE/dom.json'"
   r=$(djc .phone.strip.rect); sl0=$(dj .phone.strip.row.scrollLeft)
   y=$(echo "$r" | jq '.y + .h / 2')

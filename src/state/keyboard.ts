@@ -136,13 +136,46 @@ export const HIDE_END_GRACE_MS = 600;
  * log came 237 ms or more after the last keyboard event (the hide key's 399 ms and more). */
 export const HIDE_ALONE_MS = 100;
 
+// ---- Phase 15 (design-p15 D15.6, §2b): G4-1 across a DISPLAY MOVE, the phone only ------------
+//
+// On the iPhone Duo (its simulator, measure-15.1.md §2) every turn of the open phone between wide and
+// tall, and every close, arms G4-1 on a lone hide that leaves the field focused — iOS moving the app's
+// window, not the user's hide key — and only a keyboard frame coming back inside the grace kept the
+// edit: 501–553 ms into the 600 ms grace on a turn (a 47 ms margin under load), 22–28 ms on a close.
+// So, on the phone (`caps.displayMoveKeepsEdit`):
+// - a hide that comes within `DISPLAY_MOVE_WINDOW_MS` of the window's bounds changing never arms the
+//   end (`hideAfterMove`): the payload's `sinceResize`, measured natively, because the turn's lone hide
+//   comes ~1 ms after the bounds change native code sees and 49–133 ms BEFORE the page's own resize;
+// - and an armed end is disarmed (`resized`) by the page's WIDTH changing inside the grace: a close's
+//   lone hide comes while the window still has the inner display's bounds, 148–157 ms before the
+//   page's first resize to the outer display's width. The width, never the height: the hide key's own
+//   hide gives the page its height back inside the grace.
+// The iPad's rule is gate 4's exactly (both off there).
+
+/** How long after the window's bounds change a hide is the display move's, never the hide key's (ms,
+ * the phone only). The measured turn's lone hide comes 4–5 ms after the bounds change; every hide of
+ * the move's own keyboard sequence within 553 ms of it on a turn (the keyboard back 501–553 ms after
+ * the lone hide) and 81 ms of it on a close (the outer keyboard docked); 1500 is 2.7 times the longest
+ * of those, for a device or a loaded simulator. The costs are not equal: a window too short ends an
+ * edit the user did not end (an empty new row pruned), one too long only leaves the field focused if
+ * the user hides the keyboard within 1.5 s of turning the phone — G4-1's world before gate 4, no text
+ * lost, Dismiss a tap away. */
+export const DISPLAY_MOVE_WINDOW_MS = 1500;
+
+/** Pure: whether a payload comes within `DISPLAY_MOVE_WINDOW_MS` of the window's bounds changing
+ * (`sinceResize`; none, never). */
+export function hideAfterMove(p: Pick<KeyboardPayload, "sinceResize">): boolean {
+  return typeof p.sinceResize === "number" && p.sinceResize < DISPLAY_MOVE_WINDOW_MS;
+}
+
 /** Pure: whether a payload arms the end of the edit — a hide of THIS app's (`local`), with NO
  * hardware keyboard connected (`hardware === false` exactly: `null`, unknown, never ends an edit),
  * ALONE (`since` at least `HIDE_ALONE_MS`: not iPadOS's own hide straight after a frame change; no
  * `since`, never), of a keyboard that was a docked SOFT one of this app's (`prev`, the state before
- * the payload; the second hide of UIKit's pair finds nothing soft and arms nothing). The caller adds
- * the rest: a field focused, the page visible. */
-export function hideArmsEnd(prev: Pick<KeyboardState, "soft" | "local">, p: Pick<KeyboardPayload, "phase" | "hardware" | "local" | "since">): boolean {
+ * the payload; the second hide of UIKit's pair finds nothing soft and arms nothing) — and, with
+ * `moves` (the phone, Phase 15), not within `DISPLAY_MOVE_WINDOW_MS` of a display move
+ * (`hideAfterMove`). The caller adds the rest: a field focused, the page visible. */
+export function hideArmsEnd(prev: Pick<KeyboardState, "soft" | "local">, p: Pick<KeyboardPayload, "phase" | "hardware" | "local" | "since" | "sinceResize">, moves: boolean = false): boolean {
   return (
     p.phase === "hide" &&
     p.hardware === false &&
@@ -150,7 +183,8 @@ export function hideArmsEnd(prev: Pick<KeyboardState, "soft" | "local">, p: Pick
     p.since >= HIDE_ALONE_MS &&
     p.local !== false &&
     prev.soft &&
-    prev.local !== false
+    prev.local !== false &&
+    !(moves && hideAfterMove(p))
   );
 }
 
@@ -176,10 +210,11 @@ export function hideEndVerdict(f: { sameField: boolean; visible: boolean; wasHid
  * shape is wrong or whose `seq` is not newer is dropped; otherwise the two properties are written
  * on `<html>` and then the state set, so a subscriber that reads layout reads it with the cover in
  * place. With `hideEnds` (`caps.hideKeyEndsEdit`) the soft keyboard's own hide key ends the edit
- * (gate 4's G4-1, above). Returns the unlisten. */
-export function installKeyboard(hideEnds: boolean = caps.hideKeyEndsEdit): () => void {
+ * (gate 4's G4-1, above); with `moves` too (`caps.displayMoveKeepsEdit`, the phone) a display move
+ * never does (Phase 15, above). Returns the unlisten. */
+export function installKeyboard(hideEnds: boolean = caps.hideKeyEndsEdit, moves: boolean = caps.displayMoveKeepsEdit): () => void {
   const root = document.documentElement;
-  let armed: { field: HTMLElement; seq: number; at: number; wasHidden: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
+  let armed: { field: HTMLElement; seq: number; at: number; width: number; wasHidden: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
   const report = (a: NonNullable<typeof armed>, verdict: HideEndVerdict) =>
     window.dispatchEvent(new CustomEvent(HIDE_END_EVENT, { detail: { seq: a.seq, verdict, waited: Math.round(performance.now() - a.at), hasFocus: document.hasFocus() } }));
   const disarm = (verdict: HideEndVerdict) => {
@@ -205,9 +240,15 @@ export function installKeyboard(hideEnds: boolean = caps.hideKeyEndsEdit): () =>
   const onTouch = (e: PointerEvent) => {
     if (armed && e.pointerType !== "mouse") disarm("touched");
   };
+  // Phase 15 (the phone): the page's WIDTH changing inside the grace is a display move — a close's
+  // lone hide comes before the window has moved. Its height alone changing is the keyboard's own.
+  const onResize = () => {
+    if (armed && Math.abs(window.innerWidth - armed.width) >= 1) disarm("resized");
+  };
   if (hideEnds) {
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("pointerdown", onTouch, true);
+    if (moves) window.addEventListener("resize", onResize);
   }
   const un = onKeyboard((raw) => {
     if (!isKeyboardPayload(raw)) return;
@@ -222,10 +263,10 @@ export function installKeyboard(hideEnds: boolean = caps.hideKeyEndsEdit): () =>
       const why = hideEndDisarmedBy(raw);
       if (why) disarm(why);
     }
-    if (!armed && hideArmsEnd(prev, raw) && document.visibilityState === "visible") {
+    if (!armed && hideArmsEnd(prev, raw, moves) && document.visibilityState === "visible") {
       const field = document.activeElement;
       if (field instanceof HTMLElement && barModeFor(fieldFacts(field)) !== null) {
-        armed = { field, seq: raw.seq, at: performance.now(), wasHidden: false, timer: setTimeout(fire, HIDE_END_GRACE_MS) };
+        armed = { field, seq: raw.seq, at: performance.now(), width: window.innerWidth, wasHidden: false, timer: setTimeout(fire, HIDE_END_GRACE_MS) };
       }
     }
   });
@@ -234,6 +275,7 @@ export function installKeyboard(hideEnds: boolean = caps.hideKeyEndsEdit): () =>
     armed = null;
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("pointerdown", onTouch, true);
+    window.removeEventListener("resize", onResize);
     void un.then((f) => f());
   };
 }

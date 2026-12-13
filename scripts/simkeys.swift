@@ -41,22 +41,97 @@
 // CoreSimulator refused. A key step (any combination, `text:`, `keydown:`) is a HID key event, which
 // may put the device back into hardware-keyboard mode: a soft-keyboard check sends none.
 // `dtap:x,y` is a double tap (screen ratios): two taps whose downs are 120 ms apart.
+// Phase 15 (the iPhone Duo, two displays): `SIMKEYS_SCREEN_ID=<n>` sends every finger — `tap:`,
+// `hold:`, `dtap:`, `fdown` / `fmove` / `fup` / `fdrag`, `freset`, `fpinch` — to screen n
+// (`simctl io <udid> enumerate`'s Screen ID; on a Duo the outer display is 1, the inner 3), its
+// ratios then of THAT panel's native portrait frame; unset, every finger goes to 0x32 as before,
+// which on a Duo reaches the inner display only.
+// The Xcode it drives (since the App Store replaced Xcode 26.6 with 27.2 on 2026-12-03): the ACTIVE
+// one — `DEVELOPER_DIR` when set (the .app or its Contents/Developer, as xcrun allows), else
+// `xcode-select -p` — its SimulatorKit tried at <Xcode>/Contents/SharedFrameworks (Xcode 27 moved it
+// there) first and at <Xcode>/Contents/Developer/Library/PrivateFrameworks (Xcode 26) last, and its
+// developer dir the service context's. When CoreSimulator or none of those loads it exits 3, naming
+// the developer dir, where it came from and every path tried with why each failed — never a crash.
+// `SIMKEYS_VERBOSE=1` prints the choices (SimulatorKit, developer dir, touch target) to stderr.
 //
 // How: the simulator's own HID path, the one Simulator.app uses for a connected Mac
 // keyboard — CoreSimulator finds the device, SimulatorKit's SimDeviceLegacyHIDClient
 // takes Indigo HID messages, and IndigoHIDMessageForKeyboardArbitrary(usage, direction)
 // builds a key down (1) or up (2) for a USB HID keyboard usage code. Private API, so it
-// can break with an Xcode update: it was written against Xcode 26.6. Built for the
+// can break with an Xcode update: it was written against Xcode 26.6, and runs unchanged on
+// Xcode 27.2's and Xcode 27.3 beta 2's SimulatorKit (every symbol and selector it uses is in all
+// three; only SimulatorKit's place moved). Built for the
 // mobile plan's simulator checks (the shortcut matrix in the iPad simulator), where a
 // CGEvent or AppleScript route would steal the user's focus.
 
 import Foundation
 import ObjectiveC
 
-let xcodeDev = "/Applications/Xcode.app/Contents/Developer"
-guard dlopen("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/CoreSimulator", RTLD_NOW) != nil,
-      let sk = dlopen(xcodeDev + "/Library/PrivateFrameworks/SimulatorKit.framework/Versions/A/SimulatorKit", RTLD_NOW)
-else { fatalError("simkeys: cannot load CoreSimulator / SimulatorKit") }
+let env = ProcessInfo.processInfo.environment
+
+/// The ACTIVE Xcode's developer dir and where that came from: DEVELOPER_DIR when set (it may name the
+/// .app or its Contents/Developer, as xcrun allows), else `xcode-select -p` (read, never changed).
+/// Nil when neither names one.
+let (xcodeDev, xcodeDevSource): (String?, String) = {
+  if var dev = env["DEVELOPER_DIR"], !dev.isEmpty {
+    while dev.count > 1 && dev.hasSuffix("/") { dev.removeLast() }
+    if dev.hasSuffix(".app") { dev += "/Contents/Developer" }
+    return (dev, "DEVELOPER_DIR")
+  }
+  let p = Process()
+  p.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+  p.arguments = ["-p"]
+  let pipe = Pipe()
+  p.standardOutput = pipe
+  p.standardError = FileHandle.nullDevice
+  guard (try? p.run()) != nil else { return (nil, "xcode-select -p (could not run)") }
+  let data = pipe.fileHandleForReading.readDataToEndOfFile()
+  p.waitUntilExit()
+  var dev = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+  guard p.terminationStatus == 0, !dev.isEmpty else {
+    return (nil, "xcode-select -p (exit \(p.terminationStatus), no developer dir)")
+  }
+  while dev.count > 1 && dev.hasSuffix("/") { dev.removeLast() }
+  return (dev, "xcode-select -p")
+}()
+
+/// Exit 3 with every reason: a load failure is this Mac's toolchain, not a crash (no SIGTRAP, no
+/// crash report) — a check reads it as its helper failing, as any other non-zero exit.
+func loadFailed(_ what: String, _ tried: [(String, String)]) -> Never {
+  var msg = "simkeys: cannot load \(what) — developer dir \(xcodeDev ?? "(none)") (from \(xcodeDevSource))"
+  msg += tried.isEmpty ? "\n" : "; tried:\n"
+  for (path, why) in tried { msg += "  \(path): \(why)\n" }
+  fputs(msg, stderr)
+  exit(3)
+}
+/// dlopen PATH, or why not: absent, or dyld's own error.
+func tryLoad(_ path: String) -> (UnsafeMutableRawPointer?, String) {
+  guard FileManager.default.fileExists(atPath: path) else { return (nil, "no such file") }
+  if let h = dlopen(path, RTLD_NOW) { return (h, "loaded") }
+  return (nil, dlerror().map { String(cString: $0) } ?? "dlopen failed")
+}
+
+let coreSimulatorPath = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/CoreSimulator"
+let (coreSimulator, coreSimulatorWhy) = tryLoad(coreSimulatorPath)
+if coreSimulator == nil { loadFailed("CoreSimulator", [(coreSimulatorPath, coreSimulatorWhy)]) }
+
+/// The active Xcode's SimulatorKit: Contents/SharedFrameworks (Xcode 27) first, Contents/Developer/
+/// Library/PrivateFrameworks (Xcode 26) last — the first that loads.
+let (developerDir, simulatorKitPath, sk): (String, String, UnsafeMutableRawPointer) = {
+  guard let dev = xcodeDev else { loadFailed("SimulatorKit: no active Xcode", []) }
+  let bin = "SimulatorKit.framework/Versions/A/SimulatorKit"
+  let candidates = [
+    (dev as NSString).deletingLastPathComponent + "/SharedFrameworks/" + bin,
+    dev + "/Library/PrivateFrameworks/" + bin,
+  ]
+  var tried: [(String, String)] = []
+  for path in candidates {
+    let (h, why) = tryLoad(path)
+    if let h { return (dev, path, h) }
+    tried.append((path, why))
+  }
+  loadFailed("SimulatorKit from the active Xcode", tried)
+}()
 
 let args = CommandLine.arguments
 guard args.count >= 3, let udid = UUID(uuidString: args[1]) else {
@@ -82,7 +157,7 @@ func instCall<T>(_ obj: AnyObject, _ name: String, as _: T.Type) -> (Selector, T
 guard let ctxCls = NSClassFromString("SimServiceContext") else { fatalError("simkeys: no SimServiceContext") }
 typealias CtxFn = @convention(c) (AnyClass, Selector, NSString, UnsafeMutablePointer<NSError?>?) -> Unmanaged<AnyObject>?
 let (ctxSel, ctxFn) = classCall(ctxCls, "sharedServiceContextForDeveloperDir:error:", as: CtxFn.self)
-guard let ctx = ctxFn(ctxCls, ctxSel, xcodeDev as NSString, nil)?.takeUnretainedValue() else {
+guard let ctx = ctxFn(ctxCls, ctxSel, developerDir as NSString, nil)?.takeUnretainedValue() else {
   fatalError("simkeys: no service context")
 }
 typealias SetFn = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<NSError?>?) -> Unmanaged<AnyObject>?
@@ -150,6 +225,24 @@ func sendRaw(_ msg: UnsafeMutableRawPointer) {
   sem.wait()
 }
 
+/// The Indigo HID target every finger goes to (Phase 15). Unset: 0x32, what every earlier check sends
+/// (a single-display device's screen; on an iPhone Duo the INNER display, even while it is closed and
+/// dark — a tap then reaches nothing). `SIMKEYS_SCREEN_ID=<n>`: SimulatorKit's
+/// IndigoHIDTargetForScreen(n) = n | 0x40000000 — its whole body in Xcode 26.6 (`orr w0, w0,
+/// #0x40000000`); Xcode 27.3 no longer exports it, so it is computed here. Measured on a Duo: screen 1
+/// reaches the outer display, screen 3 the inner (the same as 0x32).
+let touchTarget: UInt32 = {
+  guard let s = env["SIMKEYS_SCREEN_ID"], !s.isEmpty else { return 0x32 }
+  guard let n = UInt32(s), n < 0x4000_0000 else {
+    fputs("simkeys: SIMKEYS_SCREEN_ID is a screen number (simctl io <udid> enumerate), not \(s)\n", stderr)
+    exit(2)
+  }
+  return n | 0x4000_0000
+}()
+if env["SIMKEYS_VERBOSE"] != nil {
+  fputs("simkeys: SimulatorKit \(simulatorKitPath), developer dir \(developerDir) (from \(xcodeDevSource)), touch target 0x\(String(touchTarget, radix: 16))\n", stderr)
+}
+
 /// The finger this run has down (Phase 11), as screen ratios: where a lift goes, whatever ends the
 /// run — a NULL message, a signal, or the steps running out.
 var fingerAt: (Double, Double)? = nil
@@ -159,7 +252,7 @@ var fingerAt: (Double, Double)? = nil
 @discardableResult
 func touchSend(_ x: Double, _ y: Double, down: Bool, edge: UInt32 = 0) -> Bool {
   var p = CGPoint(x: x, y: y)
-  guard let src = mouseMessage(&p, nil, 0x32, down ? 1 : 2, CGSize(width: 1, height: 1), edge) else {
+  guard let src = mouseMessage(&p, nil, touchTarget, down ? 1 : 2, CGSize(width: 1, height: 1), edge) else {
     return false
   }
   src.storeBytes(of: x, toByteOffset: 0x3C, as: Double.self) // xRatio (unaligned writes: pack 4)
@@ -234,7 +327,7 @@ func pinch(_ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double, ms: Double) {
   let (s1, s2) = (CGPoint(x: (mx + x1) / 2, y: (my + y1) / 2), CGPoint(x: (mx + x2) / 2, y: (my + y2) / 2))
   func send(_ a: CGPoint, _ b: CGPoint, down: Bool) -> Bool {
     var p1 = a, p2 = b
-    guard let m = mouseMessage(&p1, &p2, 0x32, down ? 1 : 2, CGSize(width: 1, height: 1), 0) else { return false }
+    guard let m = mouseMessage(&p1, &p2, touchTarget, down ? 1 : 2, CGSize(width: 1, height: 1), 0) else { return false }
     sendRaw(m)
     return true
   }

@@ -6,7 +6,7 @@ import {
   type CSSProperties,
 } from "react";
 import { OutlineLayout } from "../lib/layout";
-import { caps, useSpacedRowActions } from "../lib/platform";
+import { caps, idiom, useSpacedRowActions } from "../lib/platform";
 import { tapRegionRef, tapRegionWith } from "../lib/touchPress";
 import { addRelative, dbg, toggleCollapse, zoomFromRow } from "../state/controller";
 import { glyphMouseDown, glyphPointerDown } from "../state/dragGesture";
@@ -48,6 +48,8 @@ function TrailingCluster(p: {
 }) {
   const slot = OutlineLayout.disclosureWidth(p.fontSize);
   const icon = Math.round(10 * OutlineLayout.scale(p.fontSize));
+  // The phone's chevron a little bigger (Ryan, 2026-12-03), in the same slot.
+  const chevronIcon = idiom === "phone" ? Math.round(12.5 * OutlineLayout.scale(p.fontSize)) : icon;
   // Gate 4's G4-3 (b): in a regular-width iPad window each action's slot is a finger pitch (44 pt)
   // and a parent's chevron leaves the room that puts its centre a pitch from the +'s, so a finger
   // lands on the control it aims at (`useSpacedRowActions`; NodeRow publishes the same numbers to
@@ -83,7 +85,7 @@ function TrailingCluster(p: {
             : "Collapse"
       }
     >
-      <svg width={icon} height={icon} viewBox="0 0 10 10">
+      <svg width={chevronIcon} height={chevronIcon} viewBox="0 0 10 10">
         <path d="M2 3.5 L5 6.5 L8 3.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </button>
@@ -182,6 +184,11 @@ function TrailingCluster(p: {
     </button>
   );
 
+  // The iPhone draws no +, zoom or ⋯ (Ryan, 2026-12-04: "too little space for the row's text" on the
+  // folded Duo): Zoom in, Pin, Add note and Delete live on the keyboard toolbar instead, and a
+  // long-press on a row selects it. Only the chevron stays. The iPad and the Mac keep all three.
+  const bare = idiom === "phone";
+
   // No inline height on the prompt form: the column STRETCHES to the panel (CSS
   // align-self), which is the whole point — each group's own height is the fixed
   // one CSS gives `.cluster-line`.
@@ -193,11 +200,13 @@ function TrailingCluster(p: {
       <span className="trailing-cluster prompt-cluster spread">
         <span className="cluster-line">
           {chevron}
-          <span className="row-actions" style={actionsStyle}>
-            {addBtn}
-            {zoomBtn}
-            {menuBtn}
-          </span>
+          {!bare && (
+            <span className="row-actions" style={actionsStyle}>
+              {addBtn}
+              {zoomBtn}
+              {menuBtn}
+            </span>
+          )}
         </span>
         <span ref={tapRegionRef} className="cluster-rest" />
       </span>
@@ -209,14 +218,18 @@ function TrailingCluster(p: {
       <span className="trailing-cluster prompt-cluster">
         <span className="cluster-line">
           {chevron}
-          <span className="row-actions">
-            {zoomBtn}
-            {menuBtn}
+          {!bare && (
+            <span className="row-actions">
+              {zoomBtn}
+              {menuBtn}
+            </span>
+          )}
+        </span>
+        {!bare && (
+          <span className="cluster-line">
+            <span className="row-actions">{addBtn}</span>
           </span>
-        </span>
-        <span className="cluster-line">
-          <span className="row-actions">{addBtn}</span>
-        </span>
+        )}
       </span>
     );
   }
@@ -224,11 +237,13 @@ function TrailingCluster(p: {
   return (
     <span className="trailing-cluster" style={{ height: OutlineLayout.lineHeight(p.fontSize) }}>
       {chevron}
-      <span className="row-actions" style={actionsStyle}>
-        {addBtn}
-        {zoomBtn}
-        {menuBtn}
-      </span>
+      {!bare && (
+        <span className="row-actions" style={actionsStyle}>
+          {addBtn}
+          {zoomBtn}
+          {menuBtn}
+        </span>
+      )}
     </span>
   );
 }

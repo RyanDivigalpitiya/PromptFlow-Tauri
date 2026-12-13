@@ -46,6 +46,7 @@ import { selectionMouseDown, selectionPointerDown } from "../state/selectionDrag
 import { useSettings } from "../state/settings";
 import { useWindowState } from "../state/windowState";
 import { caps } from "../lib/platform";
+import { installOutlineAnchor } from "../lib/outlineAnchor";
 import { installTouchHost, tapRegionRef, tapRegionWith } from "../lib/touchPress";
 import { outlineTouchDown, withKept } from "../state/touchOutline";
 import { AddChildRow, NodeRow } from "./NodeRow";
@@ -412,6 +413,22 @@ export function OutlineView() {
       if (raf) cancelAnimationFrame(raf);
       if (later) clearTimeout(later);
     };
+  }, []);
+
+  // Phase 15 (D15.6, `lib/outlineAnchor.ts`; `caps.outlineAnchor`, the phone only): the outline keeps
+  // its place across a change of the page's width — the top visible row and its offset, recorded on
+  // scroll with no field focused, put back once the width settles; while a field is focused the caret
+  // follow above alone owns scrollTop and the anchor stands down. The Mac and the iPad install nothing.
+  const anchorVirtualizer = useRef(virtualizer);
+  anchorVirtualizer.current = virtualizer;
+  useEffect(() => {
+    const scrollEl = scrollRef.current;
+    if (!caps.outlineAnchor || !scrollEl) return;
+    return installOutlineAnchor({
+      scrollEl,
+      items: () => anchorVirtualizer.current.measurementsCache,
+      editing: () => useWindowState.getState().focusId !== null,
+    });
   }, []);
 
   const natural = virtualizer.getVirtualItems();

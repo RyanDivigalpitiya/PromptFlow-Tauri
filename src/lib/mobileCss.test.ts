@@ -3,9 +3,11 @@
 // safe area and every `env(safe-area-inset-*)` is 0 — an `env()` is a no-op today and would
 // double-inset under `cover`; and the viewport units are the WKWebView's FRAME, not the page:
 // `100vh` is the frame's height, safe-area insets included (the page's height is `--pf-vh`, which
-// lib/windowChrome.ts keeps at `innerHeight`), and `100vw` the frame's width, which is the page's
-// only where no side inset can exist — a portrait-only iPhone (the phone check's `safe` group asserts
-// `vw100 === inner.w`), never shown on the iPad (Slide Over, a split, Stage Manager). And iPhone
+// lib/windowChrome.ts keeps at `innerHeight`), and `100vw` the frame's width, which is NOT the page's
+// wherever the safe area has a side inset — the iPhone Duo's outer display, a 466 pt window over a 382
+// px page (Phase 15, D15.5, measured) — so the page's width is `--pf-vw` (`innerWidth`, from the same
+// reads), and no rule that can apply on mobile — a base rule included — sizes by a bare `vw`:
+// `var(--pf-vw, 100vw)` is the one form, its fallback the desktop's (it sets no `--pf-vw`). And iPhone
 // WebKit's legacy text autosizing is turned off on mobile. And (d, Phase 13.1, C4) the phone's
 // full-screen sheets and the heads' ✕ cells win by FILE ORDER over the rules they override at equal
 // specificity, declared on the box Phase 11 declares its cells on. qa cannot see the order or the box
@@ -136,18 +138,30 @@ const keyed = (sel: string) => {
   const k = rootKeys(sel);
   return { mobile: k.has("data-platform=mobile"), phone: k.has("data-idiom=phone"), finger: k.has("data-finger") };
 };
+/** Which of a phone page's two lines a selector's root compound keys on (Phase 15, D15.2): the pane
+ * line (`data-width="compact"`, the drawer) and the sheet line (`data-sheet-width="compact"`, the
+ * full-screen sheets). */
+const lines = (sel: string) => {
+  const k = rootKeys(sel);
+  return { paneCompact: k.has("data-width=compact"), sheetCompact: k.has("data-sheet-width=compact") };
+};
 /** A rule any selector of whose list only matches on mobile: the platform, the phone idiom or a finger. */
 const mobileRule = (r: Rule) => r.selectors.some((x) => {
   const k = keyed(x);
   return k.mobile || k.phone || k.finger;
 });
-/** A rule that also reaches an iPad (or a finger on one): any selector keyed on the mobile platform
- * or a finger but NOT on the phone idiom. A selector keyed on the phone idiom only ever matches a
- * portrait-only iPhone, where `100vw` is the page's width (D13.24, platform m7). */
-const padReachingRule = (r: Rule) => r.selectors.some((x) => {
-  const k = keyed(x);
-  return (k.mobile || k.finger) && !k.phone;
-});
+/** The stamps a selector's ROOT compound NEGATES — `:root:not([data-platform="mobile"]) .x` →
+ * {data-platform=mobile}: a selector that can never match on mobile. */
+function rootNegated(selector: string): Set<string> {
+  const s = selector.trim().replace(/["']/g, "").replace(/\s*=\s*/g, "=").replace(/\[\s+/g, "[").replace(/\s+\]/g, "]");
+  if (!/^(:root|html|\[)/i.test(s)) return new Set();
+  const m = /^(?::root|html)?((?:\[[^\]]*\]|:not\((?:[^()]|\([^()]*\))*\)|:[\w-]+(?:\((?:[^()]|\([^()]*\))*\))?)*)/i.exec(s);
+  const nots = [...(m?.[1] ?? "").matchAll(/:not\(((?:[^()]|\([^()]*\))*)\)/gi)].map((x) => x[1]);
+  return new Set(nots.flatMap((n) => [...n.matchAll(/\[([^\]]+)\]/g)].map((x) => x[1].trim())));
+}
+/** A rule that CAN apply on mobile (Phase 15, D15.5): any selector of its list not restricted to the
+ * desktop by a negated platform stamp — a base rule (`.app-notice`, `.settings-panel`) included. */
+const canApplyOnMobile = (r: Rule) => r.selectors.some((x) => !rootNegated(x).has("data-platform=mobile"));
 
 /** Every `var(…)` removed whole (its fallback with it — `var(--pf-vh, 100vh)` is the house's way to
  * fall back on the desktop, where `--pf-vh` is unset). */
@@ -164,10 +178,12 @@ function withoutVar(s: string): string {
   }
   return out;
 }
-/** Phase 2's mobile sidebar cap (styles.css, mobile plan 2.5) — the one `100vw` a pad-reaching
- * mobile rule may hold, exempt since revision 2 (design-p13 §4.2.1 (b)). */
-const SIDEBAR_CAP = /max\(\s*180px\s*,\s*100vw\s*-\s*420px\s*\)/;
-const SIDEBAR_CAP_ALL = new RegExp(SIDEBAR_CAP.source, "g");
+/** The page's width with the desktop's fallback (Phase 15, D15.5): the one form a viewport width may
+ * take in a rule that can apply on mobile. */
+const PF_VW = /var\(\s*--pf-vw\s*,\s*100vw\s*\)/;
+const PF_VW_ALL = new RegExp(PF_VW.source, "g");
+/** Phase 2's mobile sidebar cap (styles.css, mobile plan 2.5), on the page's width since Phase 15. */
+const SIDEBAR_CAP = new RegExp(`max\\(\\s*180px\\s*,\\s*${PF_VW.source}\\s*-\\s*420px\\s*\\)`);
 /** A viewport-height or -width length (any number; the small / large / dynamic variants too). */
 const VH = /(?<![\w.-])(?:\d*\.)?\d+[sld]?vh\b/i;
 const VW = /(?<![\w.-])(?:\d*\.)?\d+[sld]?vw\b/i;
@@ -201,7 +217,7 @@ describe("the walk itself", () => {
     expect(out[1].at).toEqual(["@media (max-width: 10px)"]);
     expect(out[2].at).toEqual(["@media (max-width: 10px)", "@supports (x: y)"]);
     expect(out.filter(mobileRule).filter((r) => VH.test(withoutVar(r.body))).map((r) => r.selectors[0])).toEqual([':root[data-platform="mobile"] .b']);
-    expect(out.filter(padReachingRule).filter((r) => VW.test(withoutVar(r.body))).map((r) => r.selectors[0])).toEqual([".z"]);
+    expect(out.filter(canApplyOnMobile).filter((r) => VW.test(withoutVar(r.body))).map((r) => r.selectors[0])).toEqual([".z", ':root[data-idiom="phone"] .f']);
     expect(VH.test(withoutVar("height: min(calc(var(--pf-vh, 100vh) - 88px), 52em)"))).toBe(false);
     expect(VH.test("height: calc(100vh - 1px)")).toBe(true);
     expect(VH.test("height: 100dvh")).toBe(true);
@@ -214,6 +230,14 @@ describe("the walk itself", () => {
     expect(keyed(":root[data-finger] .bar-btn::before")).toEqual({ mobile: false, phone: false, finger: true });
     expect(keyed(":root:not([data-finger]) .x:hover")).toEqual({ mobile: false, phone: false, finger: false });
     expect(keyed(".settings-panel")).toEqual({ mobile: false, phone: false, finger: false });
+    // A selector the desktop alone matches (a negated platform stamp), and the ones mobile can.
+    expect(rootNegated(':root:not([data-platform="mobile"]) .x')).toEqual(new Set(["data-platform=mobile"]));
+    expect(rootNegated(':root[data-platform="mobile"]:not([data-finger]) .x')).toEqual(new Set(["data-finger"]));
+    expect(rootNegated(".x:not([data-platform=mobile])")).toEqual(new Set());
+    const rule = (sel: string): Rule => ({ file: "synthetic", line: 1, selectors: [sel], body: "", at: [] });
+    expect(canApplyOnMobile(rule(':root:not([data-platform="mobile"]) .x'))).toBe(false);
+    expect(canApplyOnMobile(rule(".app-notice"))).toBe(true);
+    expect(canApplyOnMobile(rule(':root[data-idiom="phone"] .x'))).toBe(true);
     expect(splitTop(':root[data-platform="mobile"] .a, :root:not([x="a,b"]) .b', ",")).toHaveLength(2);
   });
 
@@ -244,15 +268,61 @@ describe("the page sits inside the safe area (D13.7)", () => {
     expect(hits).toEqual([]);
   });
 
-  it("(b) no mobile or finger rule that can reach an iPad sizes by a bare viewport WIDTH unit — Phase 2's sidebar cap excepted; a rule keyed on the phone idiom may (on a portrait-only iPhone 100vw is the page's width, asserted by the phone check)", () => {
-    const hits = RULES.filter(padReachingRule)
-      .filter((r) => VW.test(withoutVar(r.body).replace(SIDEBAR_CAP_ALL, " ")))
+  it("(b) no rule that can apply on mobile — a base rule, the phone's, the iPad's — sizes by a bare viewport WIDTH unit: `var(--pf-vw, 100vw)` is the one form, `100vw` only its fallback (Phase 15, D15.5: on the iPhone Duo's outer display 100vw is the 466 pt window over a 382 px page)", () => {
+    // Every other var()'s fallback counts too: only `var(--pf-vw, 100vw)` is taken out before the scan.
+    const hits = RULES.filter(canApplyOnMobile)
+      .filter((r) => VW.test(r.body.replace(PF_VW_ALL, " ")))
       .map(where);
     expect(hits).toEqual([]);
-    // The exemption is exactly Phase 2's cap, still where it was: a mobile sidebar rule.
+    // The rules D15.5 names read the page's width: the drawer's cap, the iPad sidebar's (a regular
+    // phone's too), Settings' base cap, the notice's and the spike panel's.
+    const reads = RULES.filter((r) => PF_VW.test(r.body)).map((r) => `${r.file} ${r.selectors.join(", ")}`);
+    for (const want of [/^styles\.css \.settings-panel$/, /^styles\.css \.app-notice$/, /^spike\/spike\.css \.spk-panel$/, /data-platform=.mobile.\] \.app-body\.sidebar \.focus-pane-shell\.open/, /data-idiom=.phone.\][^,]* \.app-body\.sidebar \.focus-pane-shell\.open/]) {
+      expect(reads.some((x) => want.test(x)), `${want}: ${JSON.stringify(reads)}`).toBe(true);
+    }
+    // Phase 2's cap, still where it was: a mobile sidebar rule.
     const cap = RULES.filter((r) => SIDEBAR_CAP.test(r.body));
     expect(cap.length).toBe(1);
     expect(cap[0].selectors.every((x) => keyed(x).mobile && x.includes(".sidebar"))).toBe(true);
+  });
+});
+
+/** Phase 15 (D15.2, D15.3): the phone's LAYOUT rules switch with the page's width, each on its own
+ * line; what follows the hardware stays on the idiom. */
+describe("the phone's layout keys on the page's width, its hardware rules on the idiom (Phase 15)", () => {
+  const phoneRules = RULES.filter((r) => r.selectors.length > 0 && r.selectors.every((x) => keyed(x).phone));
+  const subjects = (r: Rule) => r.selectors.map((x) => subjectOf(x));
+
+  it("every drawer rule — the grid's restack, the shell out of the grid, its width, the scrim — keys on the pane line (data-width=\"compact\")", () => {
+    const drawer = phoneRules.filter((r) => r.selectors.some((x) => /\.app-body\.sidebar\b|\.focus-scrim\b/.test(x)));
+    expect(drawer.length).toBeGreaterThanOrEqual(5);
+    for (const r of drawer) for (const x of r.selectors) expect(lines(x).paneCompact, where(r)).toBe(true);
+  });
+
+  it("every full-screen sheet rule — Settings, its pinned head and ✕ cell, its scroll padding, both backdrops, the template sheet and its body — keys on the sheet line (data-sheet-width=\"compact\")", () => {
+    const sheets = phoneRules.filter((r) => r.selectors.some((x) => /\.(settings-panel|settings-head|menu-backdrop|tpl-backdrop|tpl-sheet|tpl-field-body)\b/.test(x)));
+    expect(sheets.length).toBeGreaterThanOrEqual(8);
+    for (const r of sheets) for (const x of r.selectors) expect(lines(x).sheetCompact, where(r)).toBe(true);
+    const harness = RULES.filter((r) => r.file === "spike/spike.css" && r.selectors.some((x) => /:has\(/.test(x) && keyed(x).phone));
+    expect(harness.length).toBe(1);
+    expect(harness[0].selectors.every((x) => lines(x).sheetCompact), where(harness[0])).toBe(true);
+  });
+
+  it("the template sheet's hidden shortcut hint and its spacer stay on the idiom — no line (D15.3: a phone has no keys for them at any width)", () => {
+    const hint = phoneRules.filter((r) => r.selectors.some((x) => /\.tpl-hint\b/.test(x)));
+    expect(hint.map((r) => subjects(r).join(", ")).sort()).toEqual([".tpl-btn", ".tpl-hint"]);
+    for (const r of hint) for (const x of r.selectors) expect(lines(x), where(r)).toEqual({ paneCompact: false, sheetCompact: false });
+  });
+
+  it("no phone rule keys on a line's OTHER value, and none on both lines", () => {
+    for (const r of RULES) {
+      for (const x of r.selectors) {
+        const k = rootKeys(x);
+        expect(k.has("data-width=regular") || k.has("data-sheet-width=regular"), where(r)).toBe(false);
+        const l = lines(x);
+        expect(l.paneCompact && l.sheetCompact, where(r)).toBe(false);
+      }
+    }
   });
 });
 
@@ -333,7 +403,7 @@ describe("the phone's sheets and the heads' ✕ win by file order (Phase 13.1, D
     const drawer = STYLES.filter((r) => r.selectors.length > 0 && r.selectors.every((x) => keyed(x).phone) && r.selectors.some((x) => /\.app-body\.sidebar\b/.test(x)));
     // The grid's restack, the shell out of the grid, and the width (the shell and the pane).
     expect(drawer.length).toBeGreaterThanOrEqual(3);
-    const width = drawer.filter((r) => declsOf(r).some(([p, v]) => p === "width" && /100vw\s*-\s*56px/.test(v)));
+    const width = drawer.filter((r) => declsOf(r).some(([p, v]) => p === "width" && new RegExp(`${PF_VW.source}\\s*-\\s*56px`).test(v)));
     expect(width.length).toBe(1);
     expect(width[0].selectors.map((x) => subjectOf(x)).sort()).toEqual([".focus-pane", ".focus-pane-shell.open"]);
     expect(drawer.filter((r) => r.line < cap[0].line).map(where)).toEqual([]);

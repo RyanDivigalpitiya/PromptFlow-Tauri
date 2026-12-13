@@ -233,6 +233,16 @@ export function claimLivePress(abort: () => void): () => void {
   };
 }
 
+/** Abort whatever live session holds the slot, if one does (Phase 15, design-p15 D15.4): the phone
+ * page's layout switched under it — the iPhone Duo opened, closed or turned — so a reorder, a grip
+ * resize or a multi-select sweep from before the switch commits nothing after it. The session's own
+ * abort runs (it puts back what it drew and releases the slot). */
+export function abortLivePress(): void {
+  const live = slot;
+  slot = null;
+  live?.();
+}
+
 /** How many times the slot has been claimed — the touch arena's way to see whether a
  * recognizer's arm took the slot itself (it then takes none of its own). */
 export function slotClaims(): number {

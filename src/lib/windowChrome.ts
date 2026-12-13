@@ -24,6 +24,12 @@ import type { ChromeInsets } from "./types";
  *   so the height is read AGAIN a frame after every resize and once the resize has rested
  *   (`RESIZE_SETTLE_MS`), and on the visual viewport's own resize and an orientation
  *   change — every read writes only a changed value.
+ * - **The page's width** (Phase 15, D15.5). `100vw` is the WINDOW's width, not the page's, wherever
+ *   the safe area has a side inset — the iPhone Duo's outer display: a 466 pt window whose page ends
+ *   at 382, the status column taking the rest (measured, design-p15 §1); the open Duo: 951 against
+ *   867. So `--pf-vw` on `<html>` carries the page's own width, `innerWidth`, from the same reads as
+ *   `--pf-vh`, and every rule that can apply on mobile reads `var(--pf-vw, 100vw)` (mobileCss.test.ts
+ *   bans a bare `vw` there). Unset on the desktop, where the fallback is the `100vw` it always was.
  * - **The visible part of the page.** The iPadOS shortcuts bar and the soft keyboard cover
  *   the bottom of the page without changing `innerHeight`: only the VISUAL viewport shrinks
  *   (attack-p2-1 m2). `visibleViewport()` answers it for placement in JS (the in-app menus),
@@ -150,6 +156,11 @@ export function viewportHeightCss(innerHeight: number): string {
   return `${Number.isFinite(innerHeight) && innerHeight > 0 ? Math.round(innerHeight) : 0}px`;
 }
 
+/** `--pf-vw` for a page width (Phase 15, D15.5): whole px, 0 for a width that is not one. Pure. */
+export function viewportWidthCss(innerWidth: number): string {
+  return viewportHeightCss(innerWidth);
+}
+
 /** The part of the page the user can see, in the page's own (layout viewport) px: the
  * visual viewport where there is one — above the shortcuts bar or the soft keyboard on iOS —
  * else the whole window. */
@@ -179,7 +190,7 @@ export function visibleViewport(): VisibleBox {
   return visibleBoxOf(window.visualViewport, window.innerWidth, window.innerHeight);
 }
 
-/** Keep `--pf-vh`, `--pf-vv-top` / `--pf-vv-h` and `--pf-wc-left` current, from `main.tsx`
+/** Keep `--pf-vh`, `--pf-vw`, `--pf-vv-top` / `--pf-vv-h` and `--pf-wc-left` current, from `main.tsx`
  * before the first render (mobile only: `caps.layoutViewportHeight`,
  * `caps.windowChromeInsets`). The desktop gets no property and no listener. */
 export function installWindowChrome(): void {
@@ -192,6 +203,7 @@ export function installWindowChrome(): void {
     };
     const keepHeight = () => {
       set("--pf-vh", viewportHeightCss(window.innerHeight));
+      set("--pf-vw", viewportWidthCss(window.innerWidth));
       const v = visibleViewport();
       set("--pf-vv-top", `${Math.round(v.top)}px`);
       set("--pf-vv-h", viewportHeightCss(v.height));

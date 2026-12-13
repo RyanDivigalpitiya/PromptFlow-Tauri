@@ -108,6 +108,10 @@ describe("Phase 12's records (the soft keyboard check)", () => {
     expect(kbRecord({ ...payload, height: 120 }).soft).toBe(true);
     expect(kbRecord({ ...payload, height: 119 }).soft).toBe(false);
     expect(kbRecord({ ...payload, docked: false }).soft).toBe(false);
+    // Phase 15 (D15.6): the time since the window's bounds last changed, only when the payload carried it.
+    expect("sinceResize" in kbRecord(payload)).toBe(false);
+    expect(kbRecord({ ...payload, phase: "hide", sinceResize: 4.2 }).sinceResize).toBe(4.2);
+    expect(kbRecord({ ...payload, sinceResize: null }).sinceResize).toBeNull();
   });
 
   it("a `kb-end` record (gate 4's G4-1) is the hide-end event's four keys, and nothing of another shape", () => {
@@ -191,15 +195,28 @@ describe("Phase 12's records (the soft keyboard check)", () => {
       style: 0,
       scene: { name: "Default Configuration", class: "TaoSceneDelegate" },
       accessory: null,
+      // Phase 15 (D15.9), as the Duo's outer display answered them (measure-15.1.md §1b): the status
+      // bar a 2 pt strip the window's width, portrait (1), compact × regular, the column trailing (2),
+      // the root scroll view's inset its safe area; and the page's own media-query answer.
+      statusbarFrame: [0, 0, 466, 2],
+      iface: 1,
+      sizeClass: { h: 1, v: 2 },
+      verticalBarEdge: 2,
+      scroll: { adjusted: [0, 0, 34, 84], offset: [0, 0] },
+      mqWider: false,
       // Anything else the native answer carries is not the record's.
       extra: "private words",
     };
     const r = safeRecord(native, "cmd", 420, 810);
     expect(Object.keys(r)).toEqual([...SAFE_KEYS]);
     expect(r).toMatchObject({ from: "cmd", iw: 420, ih: 810, top: 68, orient: "portrait", mask: { app: 26 }, delegate: null, delegateClass: "AppDelegate", sceneDelegateClass: "TaoSceneDelegate" });
+    expect(r).toMatchObject({ statusbarFrame: [0, 0, 466, 2], iface: 1, sizeClass: { h: 1, v: 2 }, verticalBarEdge: 2, scroll: { adjusted: [0, 0, 34, 84], offset: [0, 0] }, mqWider: false });
+    expect(SAFE_KEYS.slice(-6)).toEqual(["statusbarFrame", "iface", "sizeClass", "verticalBarEdge", "scroll", "mqWider"]);
     expect(JSON.stringify(r)).not.toContain("private words");
     const settle = safeRecord({}, "settle", 375, 647);
     expect(Object.keys(settle)).toEqual([...SAFE_KEYS]);
     expect(settle.accessory).toBeNull();
+    // An iOS before 27.1 (the Air's, the iPad's) answers no verticalBarEdge: null, never absent.
+    expect(settle.verticalBarEdge).toBeNull();
   });
 });

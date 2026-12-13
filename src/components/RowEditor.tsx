@@ -44,6 +44,7 @@ import {
 import { useEditCommandClaims, type EditClaimOps, type StyleWhich } from "../lib/mobileInput";
 import { caps } from "../lib/platform";
 import { MOBILE_TEXT_TRAITS } from "../lib/textTraits";
+import { setPasteTarget } from "../state/pasteTarget";
 import { tapRegionRef } from "../lib/touchPress";
 import type { NodeRec } from "../lib/types";
 import { applyWrap, wrapAction } from "../lib/wrap";
@@ -414,6 +415,23 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
   const editOps = useRef<EditClaimOps | null>(null);
   useEditCommandClaims(edRef, p.isFocused, editOps);
 
+  // Ryan, 2026-12-04: on iOS an EMPTY node starts its text with the shift key on — the keyboard's
+  // own `sentences` capitalisation, decided once as the edit begins (so the editor's traits never
+  // change under the keyboard mid-edit; above the `!rec` return, as hooks must be). A node that already has text keeps `MOBILE_TEXT_TRAITS`'
+  // "none", as do notes and templates. The desktop's DOM is unchanged (no attribute).
+  const capWasFocused = useRef(false);
+  const capStart = useRef(false);
+  if (p.isFocused && !capWasFocused.current) capStart.current = rec?.text === "";
+  capWasFocused.current = p.isFocused;
+
+  // The iPhone toolbar's Paste (state/pasteTarget.ts): while focused, this editor is the target, and
+  // it pastes through its own `insertText` (assigned to the ref below, where it is defined).
+  const pasteRef = useRef<((text: string) => void) | null>(null);
+  useEffect(() => {
+    if (!p.isFocused) return;
+    return setPasteTarget(p.nodeId, (text) => pasteRef.current?.(text));
+  }, [p.isFocused, p.nodeId]);
+
   if (!rec) return null;
 
   const send = (text: string) => {
@@ -473,6 +491,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     const next = value.slice(0, sel.start) + ins + value.slice(sel.end);
     commitText(next, sel.start + ins.length);
   };
+  pasteRef.current = insertText;
 
   /** ⌘B / ⌘I / ⌘U over [selStart, selEnd): the style's runs toggled there, the selection kept,
    * the text re-sent with its runs. The keydown's path — and, on mobile, the edit menu's Bold /
@@ -852,6 +871,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
         style={wrapperStyle(rec, p.highlightColor)}
         contentEditable
         {...MOBILE_TEXT_TRAITS}
+        autoCapitalize={caps.keyboardTraits ? (capStart.current ? "sentences" : "none") : undefined}
         onInput={onInput}
         onKeyDown={onKeyDown}
         onBlur={onBlur}

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { OutlineLayout } from "../lib/layout";
-import { caps, dockFor, idiom, onWidthClassChange, widthClass } from "../lib/platform";
+import { caps, dockFor, idiom, onWidthClassChange, phonePaneOverlay, widthClass } from "../lib/platform";
 
 /** Per-WINDOW view state — collapse, drill navigation, focus, font size, hide-completed.
  * The outline DATA is shared through the Rust store; everything here deliberately
@@ -74,8 +74,15 @@ interface WindowState {
   exemptPruneOnce: string | null;
   /** Just-completed nodes briefly held on screen under hide-completed. */
   keepVisible: Set<string>;
-  /** The focus pane (⌥⇧F / the TopBar's sidebar button) — per window. */
+  /** The focus pane (⌥⇧F / the TopBar's sidebar button) — per window. Whether it is open NOW: on a
+   * phone page below the pane line that is the drawer's open state, session-only (Phase 15, D15.4). */
   focusPaneExpanded: boolean;
+  /** A phone's REGULAR-width preference for the pane (Phase 15, D15.4): set by the user's own opens
+   * and closes while the page is 700 px and wider (the in-grid sidebar), never by the drawer, and what
+   * a phone persists as `focusPaneExpanded`. A regular launch shows it; a compact launch starts closed
+   * (Ryan's "the phone always starts with it closed"); crossing to regular opens the sidebar when the
+   * drawer was open or this is. Always false on the Mac and the iPad (nothing reads it there). */
+  paneRegularOpen: boolean;
   /** Where the focus pane docks: top strip or left sidebar — per window. Always "sidebar"
    * unless `FOCUS_DOCK_SWITCHER` is on; on mobile, the window's width class's dock
    * (`dockFor`), derived live and never persisted. */
@@ -194,6 +201,16 @@ function loadInitial(): PersistedShape {
 
 const initial = loadInitial();
 
+/** A phone's regular-width pane preference at launch (Phase 15, D15.4): what it persisted. */
+const initialRegularOpen = caps.paneDrawer ? (initial.focusPaneExpanded ?? false) : false;
+
+/** The pane opened or closed by the USER (`toggleFocusPane`, `closeFocusPane`): on a phone page at
+ * regular width — the in-grid sidebar — that is also the regular-width preference (Phase 15, D15.4);
+ * the drawer's opens and closes never write it. Everywhere else the pane's state alone. */
+function paneByUser(open: boolean): Pick<WindowState, "focusPaneExpanded"> | Pick<WindowState, "focusPaneExpanded" | "paneRegularOpen"> {
+  return caps.paneDrawer && !phonePaneOverlay() ? { focusPaneExpanded: open, paneRegularOpen: open } : { focusPaneExpanded: open };
+}
+
 export const useWindowState = create<WindowState>((set, get) => ({
   collapsed: new Set(initial.collapsed),
   hideCompleted: initial.hideCompleted,
@@ -207,9 +224,11 @@ export const useWindowState = create<WindowState>((set, get) => ({
   focusEpoch: 0,
   exemptPruneOnce: null,
   keepVisible: new Set(),
-  // The phone's pane is a drawer over the outline (Phase 13, D13.25): it starts closed whatever the
-  // window persisted — an open drawer at launch would cover the outline.
-  focusPaneExpanded: caps.paneDrawer ? false : (initial.focusPaneExpanded ?? false),
+  // The phone's pane is a drawer over the outline below 700 px (Phase 13, D13.25): it starts closed
+  // whatever the window persisted — an open drawer at launch would cover the outline. A phone page
+  // that launches at regular width shows its regular-width preference (Phase 15, D15.4).
+  focusPaneExpanded: caps.paneDrawer ? (phonePaneOverlay() ? false : initialRegularOpen) : (initial.focusPaneExpanded ?? false),
+  paneRegularOpen: initialRegularOpen,
   // A window persisted in the top dock must not be stranded there with no switcher to
   // leave it, so the persisted value is honoured only while the switcher is offered. On
   // mobile the width decides, and nothing persisted is read.
@@ -330,10 +349,10 @@ export const useWindowState = create<WindowState>((set, get) => ({
   },
 
   toggleFocusPane() {
-    set({ focusPaneExpanded: !get().focusPaneExpanded });
+    set(paneByUser(!get().focusPaneExpanded));
   },
   closeFocusPane() {
-    if (get().focusPaneExpanded) set({ focusPaneExpanded: false });
+    if (get().focusPaneExpanded) set(paneByUser(false));
   },
   revealRow(id) {
     if (id === null) {
@@ -404,7 +423,8 @@ useWindowState.subscribe((s) => {
       hideCompleted: s.hideCompleted,
       fontSize: s.fontSize,
       drill: s.drill,
-      focusPaneExpanded: s.focusPaneExpanded,
+      // A phone persists its REGULAR-width preference (Phase 15, D15.4): the drawer is session-only.
+      focusPaneExpanded: caps.paneDrawer ? s.paneRegularOpen : s.focusPaneExpanded,
       // Mobile's dock is the window's width, never a stored choice (`undefined` is left out
       // of the JSON); the desktop's payload is unchanged.
       focusPaneLayout: caps.dockByWidth ? undefined : s.focusPaneLayout,
@@ -425,7 +445,8 @@ export const windowLabel = label;
 
 // Mobile: the pane follows the window's width class live — a window resize, a split view —
 // and FocusPane pins `.no-anim` for the frame of the switch, so it never morphs. (An iPhone's
-// answer never changes: its pane is the sidebar dock at every width, Phase 13.)
+// dock never changes: its pane is the sidebar dock at every width, Phase 13 — the drawer below 700 px,
+// in the grid from 700, Phase 15; its open state across that switch is `state/paneDrawer.ts`'s.)
 if (caps.dockByWidth) {
   onWidthClassChange((w) => useWindowState.setState({ focusPaneLayout: dockFor(w, idiom) }));
 }

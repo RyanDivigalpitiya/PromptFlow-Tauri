@@ -47,6 +47,12 @@
 //!   which re-sends the payload when that reading changed. And every payload carries `since`, the
 //!   milliseconds since the previous one, measured here: the hide key's hide comes alone, iPadOS's
 //!   own hides (a Stage Manager window dragged, the folio attached) right after a frame change.
+//! - Every emit also carries `sinceResize` once the window's bounds have changed (Phase 15, D15.6):
+//!   the milliseconds since they last did, from the bounds noted at every notification and every
+//!   re-judgment (`note_window_bounds`, before either does anything else) — a turn of the open iPhone
+//!   Duo posts the lone hide the page would take for the hide key about 1 ms after the bounds change
+//!   tao reports, 49–133 ms before the page's own resize, so the page can only look back, and only
+//!   native code can tell it how far.
 //! - Nothing here touches the input assistant item, `inputAccessoryView`, the undo manager or the
 //!   main menu (Phase 3's), and nothing reads or writes the page.
 //!
@@ -75,7 +81,7 @@ use objc2_ui_kit::{
     UIKeyboardWillHideNotification, UIScrollView, UIView, UIViewAnimationOptions, UIViewAutoresizing,
 };
 
-use crate::keyboard_model::{self, EmitSlot, Judged, KeyboardPayload, Rect, KEYBOARD_EVENT};
+use crate::keyboard_model::{self, BoundsClock, EmitSlot, Judged, KeyboardEmit, KeyboardPayload, Rect, KEYBOARD_EVENT};
 
 thread_local! {
     /// The page's WKWebView (main thread only), handed over at each page load: a dev reload
@@ -95,6 +101,9 @@ thread_local! {
     /// When the last payload was sent, on the process's monotonic clock (`EPOCH`): the next
     /// payload's `since` (gate 4's G4-1).
     static SENT_AT: Cell<Option<std::time::Duration>> = const { Cell::new(None) };
+    /// The window's bounds as last noted, and when they last changed, on the same clock (Phase 15,
+    /// D15.6): the emit's `sinceResize` (`note_window_bounds`).
+    static BOUNDS: Cell<Option<BoundsClock>> = const { Cell::new(None) };
     /// The last REAL notification's object and userInfo (debug): what `kb-nudge` grows and puts back.
     #[cfg(debug_assertions)]
     static LAST_REAL: RefCell<Option<(Option<Retained<AnyObject>>, Retained<NSDictionary>)>> = const { RefCell::new(None) };
@@ -109,8 +118,9 @@ thread_local! {
 
 /// The page's emit, through the app the first page load handed over (generic over the runtime,
 /// so it is kept as a closure). An `EmitSlot`: a panic inside one emit, caught by the handler's
-/// `catch_unwind`, never poisons it for the rest of the process (review R9).
-static EMIT: EmitSlot<KeyboardPayload> = EmitSlot::new();
+/// `catch_unwind`, never poisons it for the rest of the process (review R9). What it carries is the
+/// pinned payload with `sinceResize` beside it (`KeyboardEmit`, Phase 15).
+static EMIT: EmitSlot<KeyboardEmit> = EmitSlot::new();
 /// The payload's `seq`: process-wide, so the page can drop one that is not newer.
 static SEQ: AtomicU64 = AtomicU64::new(0);
 /// The monotonic clock's origin for `SENT_AT` (the first payload's instant).
@@ -273,6 +283,8 @@ fn on_keyboard(n: &NSNotification, hiding: bool) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     // 1. No web view yet: before the first page load a notification does nothing.
     let Some(web) = WEB.with(|w| w.borrow().clone()) else { return };
+    // Phase 15 (D15.6): the window's bounds, noted before anything is judged.
+    note_window_bounds(&web);
     let ui = n.userInfo();
     #[cfg(debug_assertions)]
     if !NUDGING.with(|c| c.get()) {
@@ -300,6 +312,10 @@ fn on_keyboard(n: &NSNotification, hiding: bool) {
 pub(super) fn rejudge(why: &'static str) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some(web) = WEB.with(|w| w.borrow().clone()) else { return };
+    // Phase 15 (D15.6): the window's bounds, noted FIRST — before the first notification, and on a
+    // screen that changed (a turn, a display move), where the re-judgment itself stands down: tao's
+    // `Resized` for a turn of the open Duo comes about 5 ms before the lone hide it causes.
+    note_window_bounds(&web);
     let Some(last) = LAST.with(|l| l.get()) else { return };
     judge_and_apply(&web, last, Some(why), mtm);
 }
@@ -312,6 +328,17 @@ pub(super) fn window_resized<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     } else {
         let _ = app.run_on_main_thread(|| rejudge("resize"));
     }
+}
+
+/// Note the web view's window's bounds now (Phase 15, D15.6) — at every keyboard notification and
+/// every re-judgment (tao's `Resized`, the scene's `effectiveGeometry`), before either judges
+/// anything: the clock `sinceResize` is read from (`keyboard_model::note_bounds`: the first sight is
+/// no change; a change of half a point moves it). Main thread; nothing without a window.
+fn note_window_bounds(web: &UIView) {
+    let Some(window) = web.window() else { return };
+    let now = EPOCH.get_or_init(std::time::Instant::now).elapsed();
+    let bounds = rect_of(window.bounds());
+    BOUNDS.with(|c| c.set(Some(keyboard_model::note_bounds(c.get(), bounds, now))));
 }
 
 /// The one place the web view's frame is set and the page told: a notification's (`why` None —
@@ -413,9 +440,11 @@ fn judge_and_apply(web: &UIView, mut last: Last, why: Option<&'static str>, mtm:
         #[cfg(not(debug_assertions))]
         let uikit_hw = None;
         let payload = KeyboardPayload { phase, overlap: j.overlap, height: j.height, duration, curve: last.curve, docked: j.docked, local: last.local, hardware, since, seq, uikit_hw };
-        EMIT.emit(payload);
+        // Phase 15 (D15.6): how long since the window's bounds last changed, on the same clock.
+        let since_resize = keyboard_model::since_resize_ms(BOUNDS.with(|c| c.get()), now);
+        EMIT.emit(KeyboardEmit { payload, since_resize });
         #[cfg(debug_assertions)]
-        trace(web, &payload, j.soft, hiding, kb, container_s, screen_r);
+        trace(web, &payload, since_resize, j.soft, hiding, kb, container_s, screen_r);
     }
     #[cfg(debug_assertions)]
     if let Some(why) = why {
@@ -454,9 +483,11 @@ fn trace_rejudge(web: &UIView, why: &str, [framed, emitted, held]: [bool; 3], ov
 /// scroll view scrolls, `hw` UIKit's own hardware-keyboard mode, `gc` the payload's hardware keyboard
 /// reading (GameController's, gate 4's G4-1: `1`, `0`, `?` for none), `notif` which notification it was
 /// (`frame`, a WillChangeFrame, or `hide`, a WillHide — a WillHide that leaves a docked bar is a
-/// `change`, review R5, so the phase alone does not say), the raw end frame and the screen.
+/// `change`, review R5, so the phase alone does not say), the raw end frame and the screen; LAST, `sr`
+/// the emit's `sinceResize` (Phase 15: `none` before the window's bounds have changed).
 #[cfg(debug_assertions)]
-fn trace(web: &UIView, p: &KeyboardPayload, soft: bool, hiding: bool, kb: Rect, container_s: Rect, screen: Rect) {
+#[allow(clippy::too_many_arguments)]
+fn trace(web: &UIView, p: &KeyboardPayload, since_resize: Option<f64>, soft: bool, hiding: bool, kb: Rect, container_s: Rect, screen: Rect) {
     let b = |v: bool| if v { 1 } else { 0 };
     let on = keyboard_model::on_screen(kb, screen);
     let f = web.frame();
@@ -476,7 +507,7 @@ fn trace(web: &UIView, p: &KeyboardPayload, soft: bool, hiding: bool, kb: Rect, 
         None => "?",
     };
     super::ios_input::trace(&format!(
-        "[pf-kb] {} h={} overlap={} docked={} soft={} local={} dur={} curve={} web={} webMaxY={} kbTop={} safeTop={} root={} hw={} gc={} notif={} raw={},{},{},{} screen={},{} seq={}",
+        "[pf-kb] {} h={} overlap={} docked={} soft={} local={} dur={} curve={} web={} webMaxY={} kbTop={} safeTop={} root={} hw={} gc={} notif={} raw={},{},{},{} screen={},{} seq={} sr={}",
         p.phase,
         p.height,
         p.overlap,
@@ -500,6 +531,7 @@ fn trace(web: &UIView, p: &KeyboardPayload, soft: bool, hiding: bool, kb: Rect, 
         screen.w,
         screen.h,
         p.seq,
+        since_resize.map(|v| v.to_string()).unwrap_or_else(|| "none".to_string()),
     ));
 }
 

@@ -30,7 +30,7 @@ import { useDrag } from "../state/drag";
 import { liveTouch, SLOP_PX } from "../lib/touchPress";
 import { isAnimating } from "../state/collapseAnim";
 import { mirror } from "../state/mirror";
-import { fingerMode, idiom, lastPointerKind, widthClass } from "../lib/platform";
+import { fingerMode, idiom, lastPointerKind, phoneFullSheets, phonePaneOverlay, widthClass } from "../lib/platform";
 import { closeMenus, useMenus } from "../state/menus";
 import { TAIL_INSET } from "../lib/menuModel";
 import { answerAsk, askOpen } from "../state/ask";
@@ -42,6 +42,7 @@ import { dispatchKey, ENTER_KEY, type NativeKey } from "../lib/nativeInput";
 import { drillInto } from "../state/controller";
 import { walkCurrentTask } from "../lib/currentTask";
 import { RESIZE_SETTLE_MS } from "../lib/windowChrome";
+import { anchorStats } from "../lib/outlineAnchor";
 import { OutlineLayout } from "../lib/layout";
 import type { NodeKind } from "../lib/types";
 import PARITY from "./parityFixtures.json";
@@ -1385,14 +1386,19 @@ function p12State() {
 // F10's `phone`: rects, numbers, ids and the app's own labels, never a row's text or a field's value.
 
 /** `safe`: the debug-only `spike_safe` (UIKit's insets, frame, orientation, masks, status bar, scene
- * and first responder), logged as a `safe` record with the page's own size beside it. `from` says
- * who asked: the check's command, or the page itself after a settled resize. */
+ * and first responder; since Phase 15 the status bar's whole frame, the window's interface
+ * orientation, the size classes, `verticalBarEdge` and the root scroll view — D15.9), logged as a
+ * `safe` record with the page's own size beside it and `mqWider`: whether `(min-width: <innerWidth +
+ * 1>px)` matches — false when the page's media queries follow the PAGE, true if they followed the
+ * wider window (the Duo's 466 over a 382 page). `from` says who asked: the check's command, or the
+ * page itself after a settled resize. */
 let lastSafe: Record<string, unknown> | null = null;
 async function logSafe(from: "cmd" | "settle") {
   try {
     const native = await invoke<Record<string, unknown>>("spike_safe");
     lastSafe = native;
-    spikeLog("safe", safeRecord(native, from, window.innerWidth, window.innerHeight));
+    const mqWider = window.matchMedia(`(min-width: ${window.innerWidth + 1}px)`).matches;
+    spikeLog("safe", safeRecord({ ...native, mqWider }, from, window.innerWidth, window.innerHeight));
   } catch (e) {
     spikeLog("safe", { from, error: String(e) });
   }
@@ -1530,7 +1536,28 @@ async function viewportCmd(cmd: "viewport-375" | "viewport-restore") {
  * TopBar, the keyboard bar's mode, the outline, the focus pane as the drawer it becomes (its state,
  * the shell, the pane, the scrim and each member with its target and rects), the rows on screen, the
  * two sheets and the pairing card, the focus, Phase 12's bottom bar and the last `spike_safe`
- * answer. Rects and numbers; the TopBar's buttons by their `aria-label`s; never a row's text. */
+ * answer. Rects and numbers; the TopBar's buttons by their `aria-label`s; never a row's text.
+ * Phase 15 (the Duo check, design-p15 §3): the two lines' stamps and live answers (`lines`), the
+ * page's width variable (`pfVw`), the shell's position (the drawer is absolute, the in-grid sidebar
+ * not) and the regular-width preference, the spike panel's and pill's rects, and a long NOTICE laid
+ * out by the shipping `.app-notice` rule (a probe element, added and removed inside the dump — no
+ * notice is shown), so the check can hold each inside [0, innerWidth]. Step 15.3 (the Duo check's
+ * keep-state and keyboard-inner): the outline's top visible row and its offset from the outline's top
+ * (`outlineTop`, the first row whose bottom is below it), the outline anchor's own state
+ * (`anchor`, `lib/outlineAnchor.ts`), the outline's computed `overflow-anchor`, and each sheet's
+ * identity (`sheetIds`: the same number while it is the same element — restyled in place across a
+ * switch, never remounted). */
+const elementIds = new WeakMap<Element, number>();
+let elementSeq = 0;
+const idOf = (el: Element | null | undefined): number | null => {
+  if (!el) return null;
+  let id = elementIds.get(el);
+  if (id === undefined) {
+    id = ++elementSeq;
+    elementIds.set(el, id);
+  }
+  return id;
+};
 function phoneState() {
   const r1 = (n: number) => Math.round(n * 10) / 10;
   const rect = (el: Element | null | undefined) => {
@@ -1577,9 +1604,23 @@ function phoneState() {
     rows.push({ id, top: r1(b.top), bottom: r1(b.bottom), x: r1(b.left), w: r1(b.width), text: rect(row.querySelector(".node-text-wrap")), glyph: rect(row.querySelector(".glyph-slot")), pinned: !!rec?.isHighlighted, noted: !!rec && rec.note !== "", children: mirror.childrenOf(id).length, kind: rec?.kind ?? null });
   }
   const bottomBar = parseFloat(getComputedStyle(root).getPropertyValue("--pf-bottom-bar")) || 0;
+  const top = view ? [...rows].sort((a, b) => (a.top as number) - (b.top as number)).find((r) => (r.bottom as number) > view.top + 0.5) : undefined;
+  const outlineTop = top && view ? { id: top.id as string, offset: r1((top.top as number) - view.top), h: r1((top.bottom as number) - (top.top as number)) } : null;
+  // A long notice (the pairing refusal's length) laid out by the shipping rule, then removed.
+  const noticeProbe = document.createElement("div");
+  noticeProbe.className = "app-notice";
+  noticeProbe.style.visibility = "hidden";
+  noticeProbe.textContent = "A pairing code goes in Settings ▸ Sync's pairing field — it was not pasted here, so nothing was written to this row.";
+  document.body.appendChild(noticeProbe);
+  const notice = rect(noticeProbe);
+  noticeProbe.remove();
   return {
     idiom,
     widthClass: widthClass(),
+    lines: { width: root.dataset.width ?? null, sheetWidth: root.dataset.sheetWidth ?? null, overlay: phonePaneOverlay(), full: phoneFullSheets() },
+    pfVw: root.style.getPropertyValue("--pf-vw") || null,
+    notice,
+    spike: { panel: rect(document.querySelector(".spk-panel")), pill: rect(document.querySelector(".spk-pill")) },
     dock: ws.focusPaneLayout,
     inner: { w: window.innerWidth, h: window.innerHeight },
     vvScale: window.visualViewport ? window.visualViewport.scale : null,
@@ -1604,6 +1645,8 @@ function phoneState() {
     drawer: {
       open: ws.focusPaneExpanded,
       width: ws.focusSidebarWidth,
+      regularOpen: ws.paneRegularOpen,
+      position: shell ? getComputedStyle(shell).position : null,
       shell: rect(shell),
       pane: pane ? { rect: rect(pane), scrollTop: r1(pane.scrollTop), scrollHeight: pane.scrollHeight, clientHeight: pane.clientHeight } : null,
       scrim: scrim ? { rect: rect(scrim), opacity: Number(getComputedStyle(scrim).opacity), visibility: getComputedStyle(scrim).visibility } : null,
@@ -1621,6 +1664,10 @@ function phoneState() {
       }),
     },
     rowsOnScreen: rows,
+    outlineTop,
+    anchor: anchorStats(),
+    overflowAnchor: sc ? (getComputedStyle(sc).getPropertyValue("overflow-anchor") || null) : null,
+    sheetIds: { tpl: idOf(sheet), settings: idOf(settings) },
     sheets: {
       settings: rect(settings),
       settingsBox: box(settings),
@@ -1773,8 +1820,10 @@ function spikeCommand(cmd: string) {
       case "pane-close":
         // The window state's own store, so the command exists before the drawer's
         // `closeFocusPane()` (C5a) does; the width back to the default, so no group inherits a
-        // width a grip step left (design-p13 §4.6, checker c4, parity m10).
-        useWindowState.setState({ focusPaneExpanded: false, focusSidebarWidth: 280 });
+        // width a grip step left (design-p13 §4.6, checker c4, parity m10) — and the phone's
+        // regular-width preference closed, so no group inherits a sidebar another opened at 867
+        // (Phase 15, D15.4).
+        useWindowState.setState({ focusPaneExpanded: false, paneRegularOpen: false, focusSidebarWidth: 280 });
         await frames(2);
         spikeLog("staged", { cmd, ok: true });
         return;

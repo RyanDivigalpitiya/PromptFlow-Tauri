@@ -88,6 +88,8 @@ export const api = {
   /** A haptic tick at a finger's lift (Phase 11, an iOS command; asked only behind
    * `caps.hapticLift`). Fire and forget: a failure is swallowed — the lift goes on without it. */
   hapticLift: () => invoke<void>("haptic_lift").catch(() => {}),
+  /** The pasteboard's plain text, read natively (iOS only: the iPhone toolbar's Paste). */
+  readPasteboardText: () => invoke<string | null>("read_pasteboard_text"),
   /** Reorder the focus pane: pinned `node` right after pinned `after` (null = top). */
   moveFocus: (node: string, after: string | null) =>
     invoke<MutationOut>("move_focus", { node, after }),
