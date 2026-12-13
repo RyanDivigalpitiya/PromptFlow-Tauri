@@ -427,6 +427,15 @@ pub const RETENTION_MS: i64 = 3 * 24 * 60 * 60 * 1000;
 /// when a threshold is given — every completedAt on/before it), as whole units. The
 /// walk descends only THROUGH incomplete nodes to reach completed units below, and
 /// never slices a partial subtree. Pure; shared by the manual and auto paths.
+///
+/// The age-gated sweep (`Some`, the desktop's launch sweep) never takes a completed
+/// Project Tracker STAGE or PHASE that counts (`tracker::derive`) — a unit rooted at one
+/// stays whole, subtree and all: a completed phase keeps its green chevron in its lane
+/// (D5), a completed stage keeps its lane, and neither may vanish from every device
+/// three days later and renumber the rest (D4). Completed rows under an OPEN phase are
+/// no part of the tracker and age out as before, and a whole completed PROJECT root
+/// still ages out as one unit, as any completed root does. Clear Completed (`None`),
+/// which the user asks for, takes them all as before.
 pub fn collect(store: &Store, older_than_ms: Option<i64>) -> Vec<Uuid> {
     fn qualifies(store: &Store, id: Uuid, older: Option<i64>, seen: &mut HashSet<Uuid>) -> bool {
         if !seen.insert(id) {
@@ -452,12 +461,26 @@ pub fn collect(store: &Store, older_than_ms: Option<i64>) -> Vec<Uuid> {
             .all(|c| qualifies(store, c, older, seen))
     }
 
+    // What the sweep must spare: the counting stages and phases (read once, only for it).
+    let spared = older_than_ms.map(|_| promptflow_core::tracker::derive(store));
+    let is_spared = |id: Uuid| {
+        spared.as_ref().is_some_and(|t| {
+            matches!(
+                t.role(id).map(promptflow_core::tracker::EffectiveRole::kind),
+                Some(promptflow_core::tracker::RoleKind::Stage | promptflow_core::tracker::RoleKind::Phase)
+            )
+        })
+    };
+
     let mut units = Vec::new();
     let mut stack: Vec<Uuid> = store.roots().into_iter().rev().collect();
     while let Some(id) = stack.pop() {
         let mut seen = HashSet::new();
         if qualifies(store, id, older_than_ms, &mut seen) {
-            units.push(id); // a whole unit — don't descend further
+            // A whole unit — don't descend further; and a spared one stays whole too.
+            if !is_spared(id) {
+                units.push(id);
+            }
             continue;
         }
         // A node whose whole subtree is completed IS a unit; it just isn't old enough
@@ -1251,12 +1274,15 @@ mod tests {
     /// Clear Completed and the launch sweep share one path — `collect` → `document` →
     /// `write_archive` → `delete_archived` — and the file it writes carries the flags of
     /// what it archives, so a restore of that file (Settings ▸ Data ▸ Import) brings them
-    /// back: a whole completed project with its numbered stages and phases, and a completed
-    /// stage taken out from under its open project, whose flag lands dormant on a root.
+    /// back: a whole completed project with its numbered stages and phases, and (Clear
+    /// Completed only: the launch sweep spares a counting stage, as the next test pins) a
+    /// completed stage taken out from under its open project, whose flag lands dormant on a
+    /// root.
     #[test]
-    fn the_archive_sweep_carries_tracker_roles_and_a_restore_keeps_them() {
+    fn clear_completed_carries_tracker_roles_and_a_restore_keeps_them() {
         let day = 24 * 60 * 60 * 1000i64;
-        for gate in [Some(now_ms() - RETENTION_MS), None] {
+        {
+            let gate: Option<i64> = None;
             let old = now_ms() - 10 * day;
             let node = |text: &str, parent: Option<Uuid>, pos: i64, done: bool, role| {
                 let mut r = NodeRec::new(text.into(), NodeKind::Checkbox, parent, pos);
@@ -1347,6 +1373,62 @@ mod tests {
             );
             assert!(t.projects[0].stages[0].phases[0].is_completed, "D5: still complete");
         }
+    }
+
+    /// The launch sweep (`collect` with a cutoff) never takes a completed STAGE or PHASE
+    /// that counts, so the tracker keeps a finished phase's green chevron and a finished
+    /// stage's lane (D5) and never renumbers what is left (D4) three days after a tick. It
+    /// still takes what is no part of the tracker — a completed row under an OPEN phase, a
+    /// stage's completed `notPhase` child, a project's completed plain child — and a whole
+    /// completed project, and any other completed root, as one unit each. Clear Completed
+    /// (no cutoff) takes the stage and the phase too.
+    #[test]
+    fn the_launch_sweep_spares_completed_stages_and_phases() {
+        let old = now_ms() - 10 * 24 * 60 * 60 * 1000i64;
+        let node = |text: &str, parent: Option<Uuid>, pos: i64, done: bool, role| {
+            let mut r = NodeRec::new(text.into(), NodeKind::Checkbox, parent, pos);
+            r.is_completed = done;
+            r.completed_at = done.then_some(old);
+            r.tracker_role = role;
+            r
+        };
+        // P (open project) ▸ S1 (completed stage ▸ X1 completed phase), S2 (open stage ▸
+        // X2 completed phase, X3 open phase ▸ T completed row, N completed notPhase), C
+        // (completed plain child); Q (completed project ▸ QS ▸ QX); R (a completed root).
+        let p = node("P", None, 0, false, Some(TrackerRole::Project));
+        let s1 = node("S1", Some(p.id), 0, true, Some(TrackerRole::Stage));
+        let x1 = node("X1", Some(s1.id), 0, true, None);
+        let s2 = node("S2", Some(p.id), GAP, false, Some(TrackerRole::Stage));
+        let x2 = node("X2", Some(s2.id), 0, true, None);
+        let x3 = node("X3", Some(s2.id), GAP, false, None);
+        let t = node("T", Some(x3.id), 0, true, None);
+        let n = node("N", Some(s2.id), 2 * GAP, true, Some(TrackerRole::NotPhase));
+        let c = node("C", Some(p.id), 2 * GAP, true, None);
+        let q = node("Q", None, GAP, true, Some(TrackerRole::Project));
+        let qs = node("QS", Some(q.id), 0, true, Some(TrackerRole::Stage));
+        let qx = node("QX", Some(qs.id), 0, true, None);
+        let r = node("R", None, 2 * GAP, true, None);
+        let all = vec![p, s1, x1, s2, x2, x3, t, n, c, q, qs, qx, r];
+        let ids: Vec<Uuid> = all.iter().map(|r| r.id).collect();
+        let [p, s1, x1, s2, x2, x3, t, n, c, q, _qs, _qx, r] = ids[..] else { unreachable!() };
+        let mut s = Store::open_in_memory_for_tests();
+        s.insert_tree(all).unwrap();
+
+        assert_eq!(collect(&s, None), vec![s1, x2, t, n, c, q, r], "Clear Completed takes them all");
+        let units = collect(&s, Some(now_ms() - RETENTION_MS));
+        assert_eq!(units, vec![t, n, c, q, r], "the sweep spares S1 and X2");
+
+        s.delete_archived(&units).unwrap();
+        let tr = tracker::derive(&s);
+        assert_eq!(tr.role(s1), Some(EffectiveRole::Stage { project: p, number: 1 }));
+        assert_eq!(tr.role(s2), Some(EffectiveRole::Stage { project: p, number: 2 }));
+        assert_eq!(tr.role(x1), Some(EffectiveRole::Phase { project: p, stage: s1, number: 1 }));
+        assert_eq!(tr.role(x2), Some(EffectiveRole::Phase { project: p, stage: s2, number: 1 }));
+        assert_eq!(tr.role(x3), Some(EffectiveRole::Phase { project: p, stage: s2, number: 2 }));
+        let phases = &tr.projects[0].stages[1].phases;
+        assert!(phases[0].is_completed && !phases[1].is_completed, "D5: X2 still complete");
+        assert_eq!(tr.projects.len(), 1, "the completed project aged out whole");
+        assert!(s.get(q).is_none() && s.get(r).is_none());
     }
 
     /// An import is no gesture, so D6's bold never runs on one: a tracked outline lands
