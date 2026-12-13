@@ -9,7 +9,7 @@
 //! keys, so a newer peer may add fields without breaking an older one. Do not add
 //! `deny_unknown_fields` anywhere in this module.
 
-use crate::model::{is_false, NodeKind, NodeRec, Stage};
+use crate::model::{is_false, NodeKind, NodeRec, Stage, TrackerRole};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -18,17 +18,18 @@ use uuid::Uuid;
 pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Which ADDITIVE wire changes this build carries — bumped by one in the same commit as
-/// every new `WireNode` key, `Stage` value or record type. Within protocol v1 an older
-/// peer decodes newer payloads by ignoring what it does not know, which is safe for a
-/// CLIENT but silently lossy for a HUB: it re-encodes every payload through its own
-/// `WireNode` and drops the rest. So the hub and every app report this number (Phase 5's
-/// status surface), and an app whose number is above the hub's means "redeploy the hub".
-/// 0 is any build from before this constant (the hub on the mini in Nov 2026 predates
-/// even `stage`). The history is pinned by `field_set_names_every_wire_key`. The hub
-/// reports its own on `/v1/health` (`fieldSet`), so a client can tell "this hub predates
-/// templates" from "this hub holds none" — and a SEED refuses a hub whose number is below
-/// this build's, since a seed is the one push that hands the hub everything at once.
-pub const FIELD_SET: u32 = 5;
+/// every new `WireNode` key, `Stage` or `TrackerRole` value, or record type. Within
+/// protocol v1 an older peer decodes newer payloads by ignoring what it does not know,
+/// which is safe for a CLIENT but silently lossy for a HUB: it re-encodes every payload
+/// through its own `WireNode` and drops the rest. So the hub and every app report this
+/// number (Phase 5's status surface), and an app whose number is above the hub's means
+/// "redeploy the hub". 0 is any build from before this constant (the hub on the mini in
+/// Nov 2026 predates even `stage`). The history is pinned by
+/// `field_set_names_every_wire_key`. The hub reports its own on `/v1/health`
+/// (`fieldSet`), so a client can tell "this hub predates templates" from "this hub holds
+/// none" — and a SEED refuses a hub whose number is below this build's, since a seed is
+/// the one push that hands the hub everything at once.
+pub const FIELD_SET: u32 = 6;
 
 /// The device id the hub uses for its own deterministic repairs (reparent-to-root,
 /// cascade tombstones). Reserved: no real device may claim it, and `/v1/changes` never
@@ -72,6 +73,20 @@ pub struct WireNode {
     /// erases it — the pane then shows that node in pin order instead of failing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus_position: Option<i64>,
+    /// Structure group, beside `stage` (see `NodeRec::tracker_role`; FIELD_SET 6). `None`
+    /// is never written, so a node with no role encodes byte-identically to before; `null`
+    /// and an UNKNOWN string (a newer peer's role) both decode as `None` rather than
+    /// failing the node. The additive caveats, sharper than usual: a hub that predates it
+    /// DROPS it on the way through, so redeploy first; and an older CLIENT drops the key on
+    /// pull, so its next STRUCTURE edit of that node (a move, a completion, a pin) pushes
+    /// the group without it at a newer clock and wipes the role everywhere. Its typing is
+    /// safe: that moves only the content clock, and the stored group stands.
+    #[serde(
+        default,
+        deserialize_with = "TrackerRole::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tracker_role: Option<TrackerRole>,
     #[serde(default)]
     pub bold_ranges: Vec<i64>,
     #[serde(default)]
@@ -82,7 +97,7 @@ pub struct WireNode {
     /// Content clock: text, note, and the three style-range arrays.
     pub updated_at: i64,
     /// Structure clock: parent, position, kind, is_completed, completed_at,
-    /// is_highlighted, stage, prefers_executing, focus_position.
+    /// is_highlighted, stage, prefers_executing, focus_position, tracker_role.
     pub structure_updated_at: i64,
     #[serde(default)]
     pub completed_at: Option<i64>,
@@ -134,6 +149,7 @@ impl WireNode {
         self.stage = src.stage;
         self.prefers_executing = src.prefers_executing;
         self.focus_position = src.focus_position;
+        self.tracker_role = src.tracker_role;
         self.structure_updated_at = src.structure_updated_at;
     }
 }
@@ -152,6 +168,7 @@ impl From<&NodeRec> for WireNode {
             stage: r.stage,
             prefers_executing: r.prefers_executing,
             focus_position: r.focus_position,
+            tracker_role: r.tracker_role,
             bold_ranges: r.bold_ranges.clone(),
             italic_ranges: r.italic_ranges.clone(),
             underline_ranges: r.underline_ranges.clone(),
@@ -186,6 +203,7 @@ impl From<&WireNode> for NodeRec {
             stage: w.stage,
             prefers_executing: w.prefers_executing,
             focus_position: w.focus_position,
+            tracker_role: w.tracker_role,
             is_collapsed: false,
             bold_ranges: w.bold_ranges.clone(),
             italic_ranges: w.italic_ranges.clone(),
@@ -877,6 +895,19 @@ mod tests {
             &["planning", "building", "executing", "testing", "deploying"],
             &["node", "template"],
         ),
+        // + the Project Tracker's flag: `trackerRole` on a node, structure group, written
+        // only when set; its values are `TRACKER_ROLE_HISTORY`'s first row.
+        (
+            6,
+            &[
+                "boldRanges", "completedAt", "createdAt", "focusPosition", "id", "isCompleted",
+                "isHighlighted", "italicRanges", "kind", "note", "parent", "position",
+                "prefersExecuting", "stage", "structureUpdatedAt", "text", "trackerRole",
+                "underlineRanges", "updatedAt",
+            ],
+            &["planning", "building", "executing", "testing", "deploying"],
+            &["node", "template"],
+        ),
     ];
 
     /// The set that introduced the hub's identity on every answer, and the one that put
@@ -945,6 +976,38 @@ mod tests {
     /// The record types this build syncs. A new one is a new row above.
     const RECORD_TYPES: &[&str] = &["node", "template"];
 
+    /// The role rides both conversions (the store's record to the wire and back), and it
+    /// is a STRUCTURE field: two copies that differ only in their role are the same content
+    /// and different structure — which is what makes an undo of a role change restamp the
+    /// structure clock (`store.rs`'s `restamped` asks exactly this).
+    #[test]
+    fn the_tracker_role_rides_both_conversions_in_the_structure_group() {
+        let mut rec = NodeRec::new("alpha".into(), NodeKind::BulletPoint, None, 0);
+        rec.tracker_role = Some(TrackerRole::Stage);
+        let w = WireNode::from(&rec);
+        assert_eq!(w.tracker_role, Some(TrackerRole::Stage));
+        assert_eq!(NodeRec::from(&w).tracker_role, Some(TrackerRole::Stage));
+        assert_eq!(apply_wire_to_rec(&w, Some(&rec)).tracker_role, Some(TrackerRole::Stage));
+
+        let mut cleared = w.clone();
+        cleared.tracker_role = None;
+        assert!(w.same_content(&cleared));
+        assert!(!w.same_structure(&cleared), "a role change is a structure change");
+        let mut taken = cleared.clone();
+        taken.take_structure(&w);
+        assert_eq!(taken.tracker_role, Some(TrackerRole::Stage));
+        let mut kept = cleared.clone();
+        kept.take_content(&w);
+        assert_eq!(kept.tracker_role, None, "typing never carries a role");
+    }
+
+    /// The `trackerRole` values each FIELD_SET carries, from the set that introduced the
+    /// key (6) on: a table beside the history rather than a column of it, so no earlier
+    /// row is edited. A new role is a FIELD_SET bump like a new stage — a hub that predates
+    /// it reads it as no role and drops it — so append a row at the new set (never edit
+    /// one) and bump FIELD_SET to it.
+    const TRACKER_ROLE_HISTORY: &[(u32, &[&str])] = &[(6, &["project", "stage", "notPhase"])];
+
     /// The keys a template writes, from the set that introduced templates (3) on. A new
     /// template key is a FIELD_SET bump like a new node key: a hub that predates it drops
     /// it on the way through.
@@ -980,6 +1043,7 @@ mod tests {
             stage: Stage::Testing,
             prefers_executing: true,
             focus_position: Some(1024),
+            tracker_role: Some(TrackerRole::Project),
             bold_ranges: vec![0, 1],
             italic_ranges: vec![0, 1],
             underline_ranges: vec![0, 1],
@@ -1001,6 +1065,20 @@ mod tests {
         }
         let stages: Vec<&str> = Stage::ALL.iter().map(|s| s.raw()).collect();
 
+        // Likewise a TrackerRole variant: add it to TrackerRole::ALL, append a
+        // TRACKER_ROLE_HISTORY row, and bump.
+        for r in TrackerRole::ALL {
+            match r {
+                TrackerRole::Project | TrackerRole::Stage | TrackerRole::NotPhase => {}
+            }
+        }
+        let roles: Vec<&str> = TrackerRole::ALL.iter().map(|r| r.raw()).collect();
+        // The wire's spelling is serde's, so read it from there, not from `raw`.
+        let wire_roles: Vec<String> = TrackerRole::ALL
+            .iter()
+            .map(|r| serde_json::to_value(r).unwrap().as_str().unwrap().to_owned())
+            .collect();
+
         let (set, row_keys, row_stages, row_records) = *FIELD_SET_HISTORY.last().unwrap();
         assert_eq!(set, FIELD_SET, "the newest FIELD_SET_HISTORY row must be FIELD_SET");
         let mut expected: Vec<&str> = row_keys.to_vec();
@@ -1008,6 +1086,14 @@ mod tests {
         assert_eq!(keys, expected, "a WireNode key changed: append a FIELD_SET_HISTORY row and bump FIELD_SET");
         assert_eq!(stages, row_stages, "a Stage value changed: append a FIELD_SET_HISTORY row and bump FIELD_SET");
         assert_eq!(RECORD_TYPES, row_records, "a record type changed: append a FIELD_SET_HISTORY row and bump FIELD_SET");
+        let (roles_set, row_roles) = *TRACKER_ROLE_HISTORY.last().unwrap();
+        assert_eq!(roles, row_roles, "a TrackerRole value changed: append a TRACKER_ROLE_HISTORY row at a new FIELD_SET and bump FIELD_SET to it");
+        assert_eq!(wire_roles, row_roles, "the wire spells a TrackerRole differently from its raw string");
+        assert_eq!(TRACKER_ROLE_HISTORY[0].0, 6, "trackerRole arrived in FIELD_SET 6");
+        assert!(roles_set <= FIELD_SET, "a TRACKER_ROLE_HISTORY row is ahead of FIELD_SET: bump it");
+        for pair in TRACKER_ROLE_HISTORY.windows(2) {
+            assert!(pair[1].0 > pair[0].0, "each TRACKER_ROLE_HISTORY row needs a FIELD_SET of its own");
+        }
         // Sets only ever grow by one.
         for pair in FIELD_SET_HISTORY.windows(2) {
             assert_eq!(pair[1].0, pair[0].0 + 1, "FIELD_SET_HISTORY must count up by one");

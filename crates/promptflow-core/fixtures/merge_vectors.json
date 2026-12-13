@@ -2757,6 +2757,638 @@
         "repaired": false,
         "cascade": false
       }
+    },
+    {
+      "name": "a tracker role set (structure) and typing (content) both survive",
+      "side": "hub",
+      "tree": {
+        "nodes": {},
+        "maxRootPosition": null
+      },
+      "stored": {
+        "kind": "live",
+        "node": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "typed by B",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 2000,
+          "structureUpdatedAt": 1000,
+          "completedAt": null
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "node": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "pre-typing text",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "trackerRole": "project",
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 3000,
+          "completedAt": null
+        }
+      },
+      "expected": {
+        "outcome": "partial",
+        "reason": "stale",
+        "write": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "typed by B",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "trackerRole": "project",
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 2000,
+          "structureUpdatedAt": 3000,
+          "completedAt": null
+        },
+        "writeTombstone": null,
+        "current": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "typed by B",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "trackerRole": "project",
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 2000,
+          "structureUpdatedAt": 3000,
+          "completedAt": null
+        },
+        "repaired": false,
+        "cascade": false
+      }
+    },
+    {
+      "name": "a stale structure write (an older reorder, no role) never reverts a newer tracker role",
+      "side": "hub",
+      "tree": {
+        "nodes": {},
+        "maxRootPosition": null
+      },
+      "stored": {
+        "kind": "live",
+        "node": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "trackerRole": "stage",
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 3000,
+          "completedAt": null
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "node": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 2048,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 2000,
+          "completedAt": null
+        }
+      },
+      "expected": {
+        "outcome": "rejected",
+        "reason": "stale",
+        "write": null,
+        "writeTombstone": null,
+        "current": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "trackerRole": "stage",
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 3000,
+          "completedAt": null
+        },
+        "repaired": false,
+        "cascade": false
+      }
+    },
+    {
+      "name": "an older client's typing (the key dropped, the structure clock unchanged) keeps the role: the hub's group stands on the tie",
+      "side": "hub",
+      "tree": {
+        "nodes": {},
+        "maxRootPosition": null
+      },
+      "stored": {
+        "kind": "live",
+        "node": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "trackerRole": "project",
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 3000,
+          "completedAt": null
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "node": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "typed on an older client",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 4000,
+          "structureUpdatedAt": 3000,
+          "completedAt": null
+        }
+      },
+      "expected": {
+        "outcome": "partial",
+        "reason": "tie",
+        "write": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "typed on an older client",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "trackerRole": "project",
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 4000,
+          "structureUpdatedAt": 3000,
+          "completedAt": null
+        },
+        "writeTombstone": null,
+        "current": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "typed on an older client",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "trackerRole": "project",
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 4000,
+          "structureUpdatedAt": 3000,
+          "completedAt": null
+        },
+        "repaired": false,
+        "cascade": false
+      }
+    },
+    {
+      "name": "clearing a tracker role beats an older set",
+      "side": "hub",
+      "tree": {
+        "nodes": {},
+        "maxRootPosition": null
+      },
+      "stored": {
+        "kind": "live",
+        "node": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "trackerRole": "project",
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 2000,
+          "completedAt": null
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "node": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 3000,
+          "completedAt": null
+        }
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 3000,
+          "completedAt": null
+        },
+        "writeTombstone": null,
+        "current": null,
+        "repaired": false,
+        "cascade": false
+      }
+    },
+    {
+      "name": "a newer reorder made without the role clears it: the role travels with its structure group",
+      "side": "hub",
+      "tree": {
+        "nodes": {},
+        "maxRootPosition": null
+      },
+      "stored": {
+        "kind": "live",
+        "node": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "trackerRole": "stage",
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 2000,
+          "completedAt": null
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "node": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 2048,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 3000,
+          "completedAt": null
+        }
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 2048,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 3000,
+          "completedAt": null
+        },
+        "writeTombstone": null,
+        "current": null,
+        "repaired": false,
+        "cascade": false
+      }
+    },
+    {
+      "name": "a newer tracker role set beats an older concurrent reorder and brings its own position (one group, one clock)",
+      "side": "hub",
+      "tree": {
+        "nodes": {},
+        "maxRootPosition": null
+      },
+      "stored": {
+        "kind": "live",
+        "node": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 2048,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 2000,
+          "completedAt": null
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "node": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "trackerRole": "stage",
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 3000,
+          "completedAt": null
+        }
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "trackerRole": "stage",
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 3000,
+          "completedAt": null
+        },
+        "writeTombstone": null,
+        "current": null,
+        "repaired": false,
+        "cascade": false
+      }
+    },
+    {
+      "name": "a client adopts the hub's newer tracker role",
+      "side": "client",
+      "tree": {
+        "nodes": {},
+        "maxRootPosition": null
+      },
+      "stored": {
+        "kind": "live",
+        "node": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 1000,
+          "completedAt": null
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "node": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "trackerRole": "notPhase",
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 2000,
+          "completedAt": null
+        }
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "trackerRole": "notPhase",
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 2000,
+          "completedAt": null
+        },
+        "writeTombstone": null,
+        "current": null,
+        "repaired": false,
+        "cascade": false
+      }
+    },
+    {
+      "name": "on an exact structure tie a client adopts the hub's group, its role included",
+      "side": "client",
+      "tree": {
+        "nodes": {},
+        "maxRootPosition": null
+      },
+      "stored": {
+        "kind": "live",
+        "node": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 2000,
+          "completedAt": null
+        }
+      },
+      "incoming": {
+        "kind": "upsert",
+        "node": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "trackerRole": "stage",
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 2000,
+          "completedAt": null
+        }
+      },
+      "expected": {
+        "outcome": "applied",
+        "reason": null,
+        "write": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "parent": null,
+          "position": 0,
+          "text": "alpha",
+          "note": "",
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "isHighlighted": false,
+          "trackerRole": "stage",
+          "boldRanges": [],
+          "italicRanges": [],
+          "underlineRanges": [],
+          "createdAt": 1000,
+          "updatedAt": 1000,
+          "structureUpdatedAt": 2000,
+          "completedAt": null
+        },
+        "writeTombstone": null,
+        "current": null,
+        "repaired": false,
+        "cascade": false
+      }
     }
   ]
 }

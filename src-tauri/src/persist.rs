@@ -335,6 +335,8 @@ pub fn load_all(db: &Connection) -> Result<HashMap<Uuid, NodeRec>, String> {
                 stage: Stage::from_raw(&row.get::<_, String>(16)?),
                 prefers_executing: row.get::<_, i64>(17)? != 0,
                 focus_position: row.get(18)?,
+                // Not stored yet: the column comes with the SQLite step of the tracker plan.
+                tracker_role: None,
                 is_collapsed: row.get::<_, i64>(8)? != 0,
                 bold_ranges: serde_json::from_str(&bold_json).unwrap_or_default(),
                 italic_ranges: serde_json::from_str(&italic_json).unwrap_or_default(),
