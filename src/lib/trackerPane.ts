@@ -1,0 +1,58 @@
+import { OutlineLayout } from "./layout";
+import type { WidthClass } from "./platform";
+
+/**
+ * The Project Tracker pane's place and size, pure (the Project Tracker plan's decisions D9 and D17,
+ * step 3.1): when the pane is drawn, the grid row it takes, and its em base.
+ *
+ * The pane sits above the outliner in the main column of `.app-body` (`App.tsx`): with the pane
+ * drawn, `.app-body.with-tracker` adds two grid rows — the pane's, sized by `trackerRowSize`, and its
+ * 1 px divider's — above the outline's, beside the Focus Pane's sidebar, which spans all three. The
+ * outline keeps its own grid area and its element, so the pane mounting or unmounting never remounts
+ * it (or the Focus Pane).
+ */
+
+/** D9: whether the pane is drawn — on a page that draws tracker UI (`caps.projectTracker`: the
+ * desktop and the iPad, never the iPhone), in a regular-width window (the desktop's always is; an
+ * iPad's from 700 px, where the Focus Pane is a sidebar — never in the compact window's top strip),
+ * and only while at least one project counts. */
+export function trackerPaneShown(o: { tracker: boolean; width: WidthClass; projects: number }): boolean {
+  return o.tracker && o.width === "regular" && o.projects > 0;
+}
+
+/** The pane's height at rest, before any drag: the approved mockup's 338 px in its 1440 × 900 window,
+ * whose main column (the window less the 44 px TopBar) is 856 px tall — kept as that SHARE of the
+ * main column, so a taller or shorter window gets a proportionally taller or shorter pane. */
+export const TRACKER_PANE_DEFAULT = Object.freeze({ px: 338, of: 856 });
+/** The pane is never drawn shorter than this (the mockup's drag floor, 96 px). */
+export const TRACKER_PANE_MIN = 96;
+/** What the pane always leaves below it: the 1 px divider and the outliner's own floor (215 px). The
+ * mockup's drag ceiling, 640 px in its 856 px main column, is exactly this. When the window is too
+ * short for both floors the pane's wins (`TRACKER_PANE_MIN`), so it never collapses to nothing. */
+export const TRACKER_OUTLINE_FLOOR = 216;
+
+/** The pane's grid row, as CSS (`.app-body.with-tracker`'s `--tracker-row`): a height in px (a
+ * dragged one, step 3.2), or null for the default share of the main column (`100%` is the
+ * `.app-body` grid's own height) — clamped to [`TRACKER_PANE_MIN`, the main column less
+ * `TRACKER_OUTLINE_FLOOR`] by a `clamp()`, whose floor wins when the two cross. The grid sizes it from
+ * the body's live height, so a window resize re-clamps it in the same layout: nothing is measured,
+ * nothing written. */
+export function trackerRowSize(h: number | null): string {
+  const want = h === null ? `100% * ${TRACKER_PANE_DEFAULT.px} / ${TRACKER_PANE_DEFAULT.of}` : `${h}px`;
+  return `clamp(${TRACKER_PANE_MIN}px, ${want}, 100% - ${TRACKER_OUTLINE_FLOOR}px)`;
+}
+
+/** `trackerRowSize`'s answer in px for a main column `bodyH` px tall — the same rule in script, for a
+ * drag that must start from, and commit, what is drawn (step 3.4), and for the checks. */
+export function paneHeightIn(h: number | null, bodyH: number): number {
+  const want = h === null ? (bodyH * TRACKER_PANE_DEFAULT.px) / TRACKER_PANE_DEFAULT.of : h;
+  return Math.max(TRACKER_PANE_MIN, Math.min(want, bodyH - TRACKER_OUTLINE_FLOOR));
+}
+
+/** D17: the tracker's em base — 14 px × the window's text scale (its font size over the default,
+ * `OutlineLayout.scale`, as the TopBar's and Settings' scales are), clamped to [1, 1.6], so ⌘+ / ⌘−
+ * scale it with the outline from the default size up, and a mockup px value ÷ 14 is its em value. */
+export const TRACKER_FONT_BASE = 14;
+export function trackerFontPx(fontSize: number): number {
+  return TRACKER_FONT_BASE * Math.min(1.6, Math.max(1, OutlineLayout.scale(fontSize)));
+}

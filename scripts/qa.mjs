@@ -20295,8 +20295,13 @@ const tracker = await (async () => {
     const NONE = ["tline", "tnot", "tplain", "tdorm", "troot", "tprompt", "tdiv"];
     const byId = Object.fromEntries(TRACKER_NODES.map((n) => [n.id, n]));
     const snap = (nodes) => ({ rev: 1, nodes, canUndo: false, canRedo: false });
+    // 1240 px tall since Project Tracker step 3.1 (it was 760): these trees hold a counting project, so
+    // the desktop page now draws the tracker pane above the outline (D9) — at its default share of the
+    // main column — and the outline below it keeps the ~720 px it had at 760, so every row these
+    // checks press, drag and read is still on screen (at 760, C12's and C16's presses on a root past
+    // the project landed below the window).
     const deskPage = async (nodes, fontSize = 14, width = 1100) => {
-      const pg = await b.newPage({ viewport: { width, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+      const pg = await b.newPage({ viewport: { width, height: 1240 }, deviceScaleFactor: 2, colorScheme: "dark" });
       pages.push(pg);
       pg.on("pageerror", (e) => errors.push(String(e)));
       pg.on("console", (m) => {
@@ -21631,6 +21636,325 @@ const tracker = await (async () => {
 })();
 const trackerChecks = tracker.checks;
 
+// ---- 29. tracker: pane (Project Tracker Phase 3) ----------------------------------------------
+qaSection("29. tracker: pane (Project Tracker Phase 3) · 3.1: the layout");
+// The Project Tracker pane (the hub dev plan's Phase 3; docs/project-tracker/README.md "The pane").
+// Step 3.1's checks (L1–L8): where the pane sits — the main column of `.app-body`, above its 1 px
+// divider and the outline, the Focus Pane's sidebar spanning the full height beside them, as the
+// approved mockup draws it (docs/project-tracker/mockup/Main.dc.html: 338 px at 1440 × 900) — when it
+// is mounted (D9: a counting project, a regular-width window; never the iPad's compact window nor the
+// iPhone), that mounting or unmounting it remounts neither the outline nor the focus pane, its em base
+// (D17), and that the outline's virtualizer keeps measuring when the pane's height changes. Later
+// steps of Phase 3 add their own checks here.
+const trackerPane = await (async () => {
+  const checks = [];
+  const log = {};
+  let ranToEnd = false;
+  const pages = [];
+  try {
+    const APP_IMPORT = `window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`;
+    const PERSIST = (o = {}) => `localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 14, drill: null, focusPaneExpanded: true, focusPaneLayout: "sidebar", focusSidebarWidth: 280, focusTopHeight: "auto", ...o }))});`;
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const near = (a, b, tol = 0.51) => typeof a === "number" && typeof b === "number" && Math.abs(a - b) <= tol;
+    // Two projects (one with a stage and three phases), then a LONG outline of plain roots — 400 rows,
+    // far more than one screen, so the outline virtualizes (TanStack Virtual renders only its range).
+    const LONG_ROWS = 400;
+    const PANE_NODES = [
+      node("pa", null, 0, "Apollo\nits second line", "bulletPoint", { trackerRole: "project", boldRanges: [0, 6] }),
+      node("pas", "pa", 0, "ONE", "bulletPoint", { trackerRole: "stage", boldRanges: [0, 3] }),
+      node("pap1", "pas", 0, "First phase", "checkbox", { isCompleted: true, completedAt: T }),
+      node("pap2", "pas", 1024, "Second phase", "checkbox"),
+      node("pap3", "pas", 2048, "Third phase", "checkbox"),
+      node("pb", null, 1024, "Borealis", "bulletPoint", { trackerRole: "project", boldRanges: [0, 8] }),
+      ...Array.from({ length: LONG_ROWS }, (_, i) => node(`lr${i}`, null, 2048 + i * 1024, `Long row ${i}`, "bulletPoint")),
+    ];
+    // The same tree with no flag anywhere: no project counts, so no pane.
+    const PLAIN_NODES = PANE_NODES.map((n) => ({ ...n, trackerRole: undefined }));
+    const snap = (nodes) => ({ rev: 1, nodes, canUndo: false, canRedo: false });
+    const deskPage = async (nodes, { width = 1440, height = 900, persist = {}, extra = "" } = {}) => {
+      const pg = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark" });
+      pages.push(pg);
+      pg.on("pageerror", (e) => errors.push(String(e)));
+      pg.on("console", (m) => {
+        if (m.type() === "error") errors.push(m.text());
+      });
+      await pg.addInitScript(tauriStub, snap(nodes));
+      await pg.addInitScript(APP_IMPORT + PERSIST(persist) + extra);
+      await pg.goto(URL_, { waitUntil: "domcontentloaded" });
+      await pg.waitForSelector(".node-row", { timeout: 15000 });
+      await pg.addStyleTag({ content: "html,body{background:#101014 !important}" });
+      await pg.waitForTimeout(400);
+      return pg;
+    };
+    const frames = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const settle = async (pg) => {
+      await frames(pg);
+      await pg.waitForTimeout(120);
+      await frames(pg);
+    };
+    /** The main column's boxes: `.app-body`, the pane, its divider, the outline, the focus pane's shell. */
+    const layoutOf = (pg) =>
+      pg.evaluate(() => {
+        const q = (n) => Math.round(n * 100) / 100;
+        const box = (el) => {
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { x: q(r.left), y: q(r.top), w: q(r.width), h: q(r.height), r: q(r.right), b: q(r.bottom) };
+        };
+        const body = document.querySelector(".app-body");
+        const pane = document.querySelector(".tracker-pane");
+        const pcs = pane ? getComputedStyle(pane) : null;
+        return {
+          cls: body.className,
+          rows: getComputedStyle(body).gridTemplateRows,
+          body: box(body),
+          pane: box(pane),
+          split: box(document.querySelector(".tracker-split")),
+          outline: box(document.querySelector(".outline-scroll")),
+          focus: box(document.querySelector(".focus-pane-shell")),
+          kids: [...body.children].map((c) => c.className.split(" ")[0]),
+          panes: document.querySelectorAll(".tracker-pane").length,
+          names: [...document.querySelectorAll(".tracker-project")].map((p) => [p.dataset.projectId, p.querySelector(".tracker-pname")?.textContent ?? null]),
+          label: pane?.getAttribute("aria-label") ?? null,
+          font: pcs ? pcs.fontSize : null,
+          pad: pcs ? [pcs.paddingTop, pcs.paddingRight, pcs.paddingBottom, pcs.paddingLeft] : null,
+          splitBg: (() => {
+            const s = document.querySelector(".tracker-split");
+            return s ? getComputedStyle(s).backgroundColor : null;
+          })(),
+        };
+      });
+    /** Whether the outline's rendered rows cover its visible box with no gap: every `.vrow` sorted by its
+     * index, walked from the top of what should show (the box's top, or the first row's when the list
+     * starts inside the box) to the bottom of what should show (the box's bottom, or the list's end). */
+    const coverOf = (pg) =>
+      pg.evaluate(() => {
+        const sc = document.querySelector(".outline-scroll");
+        const inner = sc.querySelector(".outline-inner");
+        const v = sc.getBoundingClientRect();
+        const ib = inner.getBoundingClientRect();
+        const rows = [...sc.querySelectorAll(".vrow")].map((el) => ({ i: +el.dataset.index, r: el.getBoundingClientRect() })).sort((a, b) => a.i - b.i);
+        const first = rows.find((x) => x.i === 0);
+        const lo = Math.max(v.top, first ? first.r.top : v.top);
+        const hi = Math.min(v.bottom, ib.top + ib.height);
+        let cursor = lo;
+        let gap = null;
+        for (const x of rows) {
+          if (x.r.bottom <= cursor) continue;
+          if (x.r.top > cursor + 0.5) {
+            gap = { at: Math.round(cursor), next: Math.round(x.r.top), i: x.i };
+            break;
+          }
+          cursor = Math.max(cursor, x.r.bottom);
+          if (cursor >= hi) break;
+        }
+        const covered = gap === null && cursor >= hi - 0.5;
+        const shown = rows.filter((x) => x.r.bottom > v.top && x.r.top < v.bottom).map((x) => x.i);
+        return { covered, gap, lo: Math.round(lo), hi: Math.round(hi), cursor: Math.round(cursor), clientH: sc.clientHeight, scrollTop: Math.round(sc.scrollTop), scrollH: sc.scrollHeight, rendered: rows.length, firstShown: shown[0] ?? null, lastShown: shown[shown.length - 1] ?? null };
+      });
+    const scrollOutline = async (pg, where) => {
+      await pg.evaluate((where) => {
+        const sc = document.querySelector(".outline-scroll");
+        sc.scrollTop = where === "end" ? sc.scrollHeight : where === "mid" ? Math.round(sc.scrollHeight / 2) : 0;
+      }, where);
+      await settle(pg);
+    };
+    /** Set the pane's row size directly, as the divider's drag will (step 3.4), to move its height. */
+    const setRow = async (pg, h) => {
+      await pg.evaluate(async (h) => {
+        const { trackerRowSize } = await window.__PF_APP_IMPORT("/src/lib/trackerPane.ts");
+        document.querySelector(".app-body").style.setProperty("--tracker-row", trackerRowSize(h));
+      }, h);
+      await settle(pg);
+    };
+    const paneIn = (pg, h, bodyH) => pg.evaluate(async ({ h, bodyH }) => (await window.__PF_APP_IMPORT("/src/lib/trackerPane.ts")).paneHeightIn(h, bodyH), { h, bodyH });
+    /** The main column stacks pane / divider / outline with no gap, all of its width, and the focus pane
+     * beside it from the body's top to its bottom. */
+    const stacked = (l) =>
+      l.pane && l.split && near(l.pane.y, l.body.y) && near(l.split.y, l.pane.b) && near(l.split.h, 1) && near(l.outline.y, l.split.b) && near(l.outline.b, l.body.b) && near(l.pane.x, l.outline.x) && near(l.pane.w, l.outline.w) && near(l.split.x, l.outline.x) && near(l.split.w, l.outline.w);
+
+    // L1: the desktop page at the mockup's 1440 × 900, the focus pane open as a sidebar.
+    const dp = await deskPage(PANE_NODES);
+    const l1 = await layoutOf(dp);
+    log.l1 = l1;
+    checks.push([`29 L1 (3.1, D9): on the desktop page with two projects the pane is drawn above the outline in the main column — .app-body${l1.cls.replace(/^app-body/, "")} [${l1.kids.join(", ")}], the pane at y ${l1.pane?.y}–${l1.pane?.b} (${l1.pane?.h} px; the mockup's 338 at 1440 × 900), the divider ${l1.split?.y}–${l1.split?.b}, the outline ${l1.outline.y}–${l1.outline.b} of a body ${l1.body.y}–${l1.body.b}, pane and divider exactly the outline's ${l1.outline.w} px wide at x ${l1.outline.x}; the focus pane's sidebar spans the body's full height (${l1.focus?.y}–${l1.focus?.b}) to the pane's left (${l1.focus?.r} = ${l1.pane?.x}); the pane says "${l1.label}" and lists the projects by their first line, ${JSON.stringify(l1.names)}`, l1.panes === 1 && / with-tracker/.test(l1.cls) && / sidebar/.test(l1.cls) && same(l1.kids, ["focus-pane-shell", "tracker-pane", "tracker-split", "outline-scroll"]) && stacked(l1) && near(l1.body.h, 856) && near(l1.pane.h, 338) && near(l1.focus.y, l1.body.y) && near(l1.focus.b, l1.body.b) && near(l1.focus.r, l1.pane.x) && l1.focus.w > 200 && l1.label === "Project Tracker" && same(l1.names, [["pa", "Apollo"], ["pb", "Borealis"]])]);
+
+    // L2: the virtualizer under the pane — rows render and scroll whatever the pane's height.
+    const l2 = { steps: [] };
+    const step = async (name) => {
+      const l = await layoutOf(dp);
+      const c = await coverOf(dp);
+      l2.steps.push({ name, pane: l.pane?.h ?? null, outline: l.outline.h, ...c });
+      return { l, c };
+    };
+    await step("top");
+    await scrollOutline(dp, "mid");
+    await step("mid");
+    for (const h of [96, 600, 338, 250]) {
+      await setRow(dp, h);
+      await step(`pane ${h}`);
+    }
+    // Twice: the first scroll to the end lands where the estimates put it, and the rows it reveals are
+    // then measured (the list's true length), as a user's second scroll would find it.
+    await scrollOutline(dp, "end");
+    await scrollOutline(dp, "end");
+    const atEnd = await step("end");
+    const lastRow = await dp.evaluate(() => {
+      const sc = document.querySelector(".outline-scroll");
+      const v = sc.getBoundingClientRect();
+      const r = document.querySelector('.node-row[data-node-id="lr399"]')?.getBoundingClientRect();
+      return r ? { top: Math.round(r.top), bottom: Math.round(r.bottom), vTop: Math.round(v.top), vBottom: Math.round(v.bottom), atEnd: Math.abs(sc.scrollTop + sc.clientHeight - sc.scrollHeight) <= 1 } : null;
+    });
+    l2.lastRow = lastRow;
+    await setRow(dp, 96);
+    await step("end, pane 96");
+    await setRow(dp, null);
+    await scrollOutline(dp, "top");
+    await step("top, default");
+    log.l2 = l2;
+    const okStep = (s, ix) => s.covered && near(s.outline, 856 - 1 - s.pane, 1) && s.rendered < 120 && (ix === 0 ? s.firstShown === 0 : true);
+    checks.push([`29 L2 (3.1): the outline's virtualizer keeps measuring under the pane — at every pane height (338, 96, 600, 338, 250, back to the default) and scroll place (top, middle, end) its rendered rows cover its visible box with no gap, the box is the body less the pane and the 1 px divider, it renders a window of rows (never all ${LONG_ROWS}), and scrolled to the end the last row shows whole inside it — ${l2.steps.map((s) => `${s.name}: pane ${s.pane}, outline ${s.outline} (client ${s.clientH}), rows ${s.firstShown}–${s.lastShown} of ${s.rendered} rendered${s.covered ? "" : ` GAP ${JSON.stringify(s.gap)} cursor ${s.cursor}/${s.hi}`}`).join("; ")}; last row ${JSON.stringify(lastRow)}`, l2.steps.every((s, i) => okStep(s, i)) && l2.steps[1].scrollTop > 2000 && lastRow !== null && lastRow.atEnd && lastRow.bottom <= lastRow.vBottom && lastRow.top >= lastRow.vTop && atEnd.c.lastShown >= LONG_ROWS]);
+
+    // L3: the default height follows the window, clamped — the pane's share of the main column, never
+    // under 96 px, never leaving the outline and its divider less than 216 px; the grid's clamp() and
+    // the script's paneHeightIn agree.
+    const l3 = [];
+    for (const height of [900, 1100, 640, 400, 300]) {
+      await dp.setViewportSize({ width: 1440, height });
+      await settle(dp);
+      const l = await layoutOf(dp);
+      const c = await coverOf(dp);
+      l3.push({ height, body: l.body.h, pane: l.pane?.h ?? null, outline: l.outline.h, want: await paneIn(dp, null, l.body.h), covered: c.covered, stacked: stacked(l) });
+    }
+    await dp.setViewportSize({ width: 1440, height: 900 });
+    await settle(dp);
+    log.l3 = l3;
+    const WANT_L3 = { 900: 338, 1100: (1056 * 338) / 856, 640: (596 * 338) / 856, 400: 356 - 216, 300: 96 };
+    checks.push([`29 L3 (3.1): the pane's default height is the mockup's share of the main column (338 / 856), clamped to at least 96 px and to the body less 216 px (the outline's floor and the divider), the 96 px floor winning in a window too short for both — ${l3.map((s) => `window ${s.height}: body ${s.body}, pane ${s.pane} (want ${Math.round(WANT_L3[s.height] * 100) / 100}, paneHeightIn ${Math.round(s.want * 100) / 100}), outline ${s.outline}`).join("; ")}; the rows cover the outline at each size`, l3.every((s) => near(s.pane, WANT_L3[s.height], 0.6) && near(s.pane, s.want, 0.6) && near(s.outline, s.body - s.pane - 1, 1) && s.covered && s.stacked)]);
+
+    // L4: D17 — the pane's em base is 14 px × the text scale clamped to [1, 1.6], and its padding is
+    // 18 / 14 em on all four sides (equal, computed).
+    const l4 = [];
+    for (const size of [14, 9, 20, 28, 40]) {
+      await dp.evaluate(async (size) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().setFont(size), size);
+      await settle(dp);
+      const l = await layoutOf(dp);
+      l4.push({ size, font: l.font, pad: l.pad });
+    }
+    await dp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().setFont(14));
+    await settle(dp);
+    log.l4 = l4;
+    const WANT_L4 = { 14: 14, 9: 14, 20: 20, 28: 22.4, 40: 22.4 };
+    checks.push([`29 L4 (3.1, D17): the pane's font size is 14 px × the window's text scale clamped to [1, 1.6], and its padding equal on all four sides at 18 / 14 em — ${l4.map((s) => `text ${s.size}: ${s.font}, padding ${s.pad.join(" ")}`).join("; ")}`, l4.every((s) => parseFloat(s.font) === WANT_L4[s.size] && new Set(s.pad).size === 1 && near(parseFloat(s.pad[0]), (WANT_L4[s.size] * 18) / 14, 0.02))]);
+
+    // L5: the pane mounts and unmounts as projects come and go (a delta, as from another window), and
+    // neither the outline nor the focus pane remounts — the same elements, the row being edited kept
+    // focused with its caret, the outline's scroll place kept.
+    const pp = await deskPage(PLAIN_NODES);
+    const l5 = { before: await layoutOf(pp) };
+    await pp.evaluate(() => {
+      document.querySelector(".outline-scroll").__qaMark = "outline";
+      document.querySelector(".focus-pane-shell").__qaMark = "focus";
+    });
+    await pp.locator('.node-row[data-node-id="lr2"] .node-text-static').click();
+    await frames(pp);
+    const mark = () =>
+      pp.evaluate(() => {
+        const ed = document.activeElement;
+        const sel = getSelection();
+        return {
+          outline: document.querySelector(".outline-scroll")?.__qaMark ?? null,
+          focus: document.querySelector(".focus-pane-shell")?.__qaMark ?? null,
+          editor: ed?.classList.contains("node-editor") ? ed.closest(".node-row")?.dataset.nodeId ?? null : null,
+          sameEditor: ed === window.__qaEditor,
+          caret: (() => {
+            if (!sel.rangeCount || !ed?.classList.contains("node-editor")) return null;
+            const r = document.createRange();
+            r.selectNodeContents(ed);
+            r.setEnd(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset);
+            return r.toString().length;
+          })(),
+          panes: document.querySelectorAll(".tracker-pane").length,
+          cls: document.querySelector(".app-body").className,
+        };
+      });
+    await pp.evaluate(() => {
+      window.__qaEditor = document.activeElement;
+    });
+    l5.focused = await mark();
+    const stage = (role) =>
+      pp.evaluate((role) => {
+        window.__PF_QA_DELTA([{ type: "upsert", node: { ...window.__qaPa, trackerRole: role } }]);
+      }, role);
+    await pp.evaluate((pa) => {
+      window.__qaPa = pa;
+    }, { ...PANE_NODES[0], trackerRole: null });
+    await stage("project");
+    await settle(pp);
+    l5.mounted = { ...(await mark()), layout: await layoutOf(pp) };
+    await stage(null);
+    await settle(pp);
+    l5.unmounted = { ...(await mark()), layout: await layoutOf(pp) };
+    log.l5 = { before: { cls: l5.before.cls, panes: l5.before.panes, rows: l5.before.rows }, focused: l5.focused, mounted: { ...l5.mounted, layout: { cls: l5.mounted.layout.cls, pane: l5.mounted.layout.pane, outline: l5.mounted.layout.outline } }, unmounted: { ...l5.unmounted, layout: { cls: l5.unmounted.layout.cls, outline: l5.unmounted.layout.outline } } };
+    const kept = (m) => m.outline === "outline" && m.focus === "focus" && m.editor === "lr2" && m.sameEditor && m.caret === l5.focused.caret;
+    checks.push([`29 L5 (3.1, D9): with no project there is no pane and the grid is as before (.app-body${l5.before.cls.replace(/^app-body/, "")}, rows ${l5.before.rows}); a project arriving from another window mounts it (${l5.mounted.panes}, the outline ${l5.mounted.layout.outline.y}–${l5.mounted.layout.outline.b}) and its removal unmounts it (${l5.unmounted.panes}, the outline back to ${l5.unmounted.layout.outline.y}–${l5.unmounted.layout.outline.b}), and neither remounts the outline or the focus pane: the same elements, the row being edited still focused in the same editor with its caret at ${l5.focused.caret} (${JSON.stringify([l5.mounted.caret, l5.unmounted.caret])})`, l5.before.panes === 0 && !/with-tracker/.test(l5.before.cls) && same(l5.before.kids, ["focus-pane-shell", "outline-scroll"]) && near(l5.before.outline.y, l5.before.body.y) && l5.focused.editor === "lr2" && l5.mounted.panes === 1 && /with-tracker/.test(l5.mounted.cls) && stacked(l5.mounted.layout) && kept(l5.mounted) && l5.unmounted.panes === 0 && !/with-tracker/.test(l5.unmounted.cls) && same(l5.unmounted.layout.kids, ["focus-pane-shell", "outline-scroll"]) && near(l5.unmounted.layout.outline.y, l5.before.outline.y) && near(l5.unmounted.layout.outline.h, l5.before.outline.h) && kept(l5.unmounted)]);
+    await pp.close();
+
+    // L6: the desktop's top dock (the hidden switcher, pf.focusDockSwitcher): D9's "desktop always" — the
+    // strip, then the pane, its divider and the outline, each the body's full width.
+    const tp = await deskPage(PANE_NODES, { persist: { focusPaneLayout: "top" }, extra: `localStorage.setItem("pf.focusDockSwitcher", "1");` });
+    const l6 = await layoutOf(tp);
+    log.l6 = l6;
+    checks.push([`29 L6 (3.1, D9): the desktop's top dock (the hidden switcher) draws the pane too, under the strip — .app-body${l6.cls.replace(/^app-body/, "")}, the strip ${l6.focus?.y}–${l6.focus?.b}, the pane ${l6.pane?.y}–${l6.pane?.b}, the divider ${l6.split?.y}–${l6.split?.b}, the outline ${l6.outline.y}–${l6.outline.b}, all ${l6.outline.w} px wide`, l6.panes === 1 && !/ sidebar/.test(l6.cls) && near(l6.focus.y, l6.body.y) && near(l6.pane.y, l6.focus.b) && near(l6.split.y, l6.pane.b) && near(l6.outline.y, l6.split.b) && near(l6.outline.b, l6.body.b) && near(l6.pane.w, l6.body.w) && near(l6.outline.w, l6.body.w) && near(l6.pane.h, await paneIn(tp, null, l6.body.h))]);
+    await tp.close();
+
+    // L7: the iPad — the pane in a regular-width window (its sidebar dock), none in a compact one (the
+    // top strip), live across a resize with the outline kept; its divider drawn at rest (the mockup's
+    // hairline). The iPhone draws none, at a compact width or the open Duo's regular one.
+    const ip = await shellPage(snap(PANE_NODES), { width: 1032, height: 1376, init: APP_IMPORT + PERSIST() });
+    pages.push(ip);
+    await settle(ip);
+    await ip.evaluate(() => {
+      document.querySelector(".outline-scroll").__qaMark = "outline";
+    });
+    const l7 = { regular: await layoutOf(ip) };
+    await ip.setViewportSize({ width: 699, height: 1376 });
+    await settle(ip);
+    l7.compact = await layoutOf(ip);
+    l7.compactKept = await ip.evaluate(() => document.querySelector(".outline-scroll").__qaMark ?? null);
+    await ip.setViewportSize({ width: 1032, height: 1376 });
+    await settle(ip);
+    l7.back = await layoutOf(ip);
+    l7.backKept = await ip.evaluate(() => document.querySelector(".outline-scroll").__qaMark ?? null);
+    l7.cover = await coverOf(ip);
+    await ip.close();
+    for (const [name, size] of [["phone", { width: 420, height: 810, idiom: "phone" }], ["phoneWide", { width: 867, height: 635, idiom: "phone" }]]) {
+      const p = await shellPage(snap(PANE_NODES), { ...size, init: APP_IMPORT + PERSIST() });
+      pages.push(p);
+      await settle(p);
+      const l = await layoutOf(p);
+      l7[name] = { panes: l.panes, cls: l.cls, kids: l.kids };
+      await p.close();
+    }
+    log.l7 = { regular: { cls: l7.regular.cls, pane: l7.regular.pane, split: l7.regular.split, splitBg: l7.regular.splitBg, font: l7.regular.font }, compact: { cls: l7.compact.cls, panes: l7.compact.panes }, back: { cls: l7.back.cls, panes: l7.back.panes }, kept: [l7.compactKept, l7.backKept], cover: l7.cover, phone: l7.phone, phoneWide: l7.phoneWide };
+    checks.push([`29 L7 (3.1, D9, D20): on the iPad page at 1032 px the pane is drawn in the main column beside the sidebar (${l7.regular.pane?.h} px of a ${l7.regular.body.h} px body, font ${l7.regular.font}, its divider drawn at rest in ${l7.regular.splitBg}); at 699 px (compact: the top strip) there is none (${l7.compact.panes}, .app-body${l7.compact.cls.replace(/^app-body/, "")}); back at 1032 it is drawn again (${l7.back.panes}) and the outline was never remounted (${JSON.stringify([l7.compactKept, l7.backKept])}), its rows covering its box (${l7.cover.covered}); the iPhone draws none at 420 px (${l7.phone.panes}, ${l7.phone.cls}) or at the open Duo's 867 px (${l7.phoneWide.panes}, ${l7.phoneWide.cls})`, l7.regular.panes === 1 && stacked(l7.regular) && / sidebar/.test(l7.regular.cls) && near(l7.regular.pane.h, (l7.regular.body.h * 338) / 856, 0.6) && l7.regular.font === "14px" && l7.regular.splitBg === "rgba(255, 255, 255, 0.08)" && l7.compact.panes === 0 && !/with-tracker|sidebar/.test(l7.compact.cls) && l7.back.panes === 1 && stacked(l7.back) && l7.compactKept === "outline" && l7.backKept === "outline" && l7.cover.covered && l7.phone.panes === 0 && !/with-tracker/.test(l7.phone.cls) && l7.phoneWide.panes === 0 && !/with-tracker/.test(l7.phoneWide.cls)]);
+
+    // L8: the desktop's divider is drawn transparent at rest (the mockup's "hidden at rest", D-decided
+    // 2026-11-30; step 3.4 fades it in), its 1 px row kept so nothing moves when it shows.
+    checks.push([`29 L8 (3.1): the desktop's divider is a 1 px row (${l1.split?.h}) drawn transparent at rest (${l1.splitBg})`, near(l1.split?.h, 1) && l1.splitBg === "rgba(0, 0, 0, 0)"]);
+    await dp.screenshot({ path: `${OUT}/tracker-pane-layout.png` });
+    await dp.close();
+
+    ranToEnd = true;
+  } catch (err) {
+    log.aborted = String(err?.stack ?? err).slice(0, 600);
+  }
+  for (const p of pages) await p.close().catch(() => {});
+  checks.push([`29: every step of the section ran to its end${log.aborted ? ` (aborted: ${log.aborted})` : ""}`, ranToEnd]);
+  return { checks, log };
+})();
+const trackerPaneChecks = trackerPane.checks;
+
 // ---- Report ------------------------------------------------------------------
 qaSection('Report');
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
@@ -21877,6 +22201,7 @@ const checks = [
   ...gate5Checks,
   ...duoChecks,
   ...trackerChecks,
+  ...trackerPaneChecks,
   ["no page errors" + (errors.length ? `: ${JSON.stringify(errors.slice(0, 3))}` : ""), errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -21944,6 +22269,7 @@ console.log("gate 4  :", JSON.stringify(gate4.log));
 console.log("gate 5  :", JSON.stringify(gate5.log));
 console.log("duo     :", JSON.stringify(duo.log));
 console.log("tracker :", JSON.stringify(tracker.log));
+console.log("pane    :", JSON.stringify(trackerPane.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

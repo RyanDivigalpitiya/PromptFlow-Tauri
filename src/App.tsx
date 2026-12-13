@@ -3,6 +3,8 @@ import { FocusPane } from "./components/FocusPane";
 import { useFocusPane } from "./state/focusPane";
 import { OutlineView } from "./components/OutlineView";
 import { PairScreen } from "./components/PairScreen";
+import { ProjectTracker, useTrackerPaneShown } from "./components/ProjectTracker";
+import { trackerRowSize } from "./lib/trackerPane";
 import { AskHost } from "./components/AskHost";
 import { MenuHost } from "./components/MenuHost";
 import { SettingsPanel } from "./components/SettingsPanel";
@@ -560,6 +562,7 @@ export default function App() {
   } as React.CSSProperties;
 
   const focusLayout = useWindowState((s) => s.focusPaneLayout);
+  const trackerShown = useTrackerPaneShown();
   const phase = useSync((s) => s.phase);
   const nodes = useSyncExternalStore(subscribeStructure, () => mirror.nodeCount());
   // Mobile's first run (Phase 8.3): an EMPTY store that has not joined yet (or is waiting
@@ -580,9 +583,17 @@ export default function App() {
           <JoinPendingBanner />
           {/* The focus pane and the outline share a grid whose areas restack: "top" stacks
               them (focus strip above outline), "sidebar" puts them side by side (focus left).
-              Both stay MOUNTED across the switch, so it never remounts the outline. */}
-          <div className={"app-body" + (focusLayout === "sidebar" ? " sidebar" : "")}>
+              Both stay MOUNTED across the switch, so it never remounts the outline. The Project
+              Tracker pane and its divider (D9: while a project counts, in a regular-width window)
+              take two more rows of the main column, above the outline (`.with-tracker`); they
+              mount and unmount in a slot of their own, so neither the focus pane nor the outline
+              ever remounts for them. */}
+          <div
+            className={"app-body" + (focusLayout === "sidebar" ? " sidebar" : "") + (trackerShown ? " with-tracker" : "")}
+            style={trackerShown ? ({ "--tracker-row": trackerRowSize(null) } as React.CSSProperties) : undefined}
+          >
             <FocusPane />
+            {trackerShown && <ProjectTracker />}
             <OutlineView />
           </div>
         </>
