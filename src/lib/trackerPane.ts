@@ -3,7 +3,9 @@ import type { WidthClass } from "./platform";
 
 /**
  * The Project Tracker pane's place and size, pure (the Project Tracker plan's decisions D9 and D17,
- * step 3.1): when the pane is drawn, the grid row it takes, and its em base.
+ * step 3.1): when the pane is drawn, the grid row it takes, and its em base. Since step 3.3 also the
+ * small rules of what it draws (D14's first-line label, the two-digit disc) and what a click on a
+ * chevron means (D13).
  *
  * The pane sits above the outliner in the main column of `.app-body` (`App.tsx`): with the pane
  * drawn, `.app-body.with-tracker` adds two grid rows — the pane's, sized by `trackerRowSize`, and its
@@ -55,4 +57,29 @@ export function paneHeightIn(h: number | null, bodyH: number): number {
 export const TRACKER_FONT_BASE = 14;
 export function trackerFontPx(fontSize: number): number {
   return TRACKER_FONT_BASE * Math.min(1.6, Math.max(1, OutlineLayout.scale(fontSize)));
+}
+
+// ---- what the pane draws and what a press on it means (step 3.3) ----------------------------------
+
+/** D14: a tracker label — a project's name, a stage's name, a phase's title — shows its node's FIRST
+ * line, whatever follows it; an empty text is an empty label. A stage's name is upper-cased by CSS
+ * only (`.tracker-sname`), never here, so the label is the node's own characters. */
+export function trackerLabelOf(text: string): string {
+  const nl = text.indexOf("\n");
+  return nl < 0 ? text : text.slice(0, nl);
+}
+
+/** A chevron's number disc holds one digit at the mockup's 11 px and two or more at its 10 px
+ * (`.tracker-d2`), in the same circle. */
+export function discIsTwoDigit(n: number): boolean {
+  return n > 9;
+}
+
+/** What a click on a phase chevron in the docked tracker does (D13): a collapsed chevron's click
+ * expands it; an expanded chevron's click on its title text is the label's (editing, Phase 4 — until
+ * then it does nothing), and anywhere else collapses it. A completed chevron behaves the same. */
+export type ChevronPress = "expand" | "collapse" | "label";
+export function chevronPress(open: boolean, onTitle: boolean): ChevronPress {
+  if (!open) return "expand";
+  return onTitle ? "label" : "collapse";
 }

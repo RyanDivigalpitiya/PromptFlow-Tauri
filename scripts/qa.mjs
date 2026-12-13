@@ -21646,8 +21646,11 @@ qaSection("29. tracker: pane (Project Tracker Phase 3) · 3.1: the layout");
 // iPhone), that mounting or unmounting it remounts neither the outline nor the focus pane, its em base
 // (D17), and that the outline's virtualizer keeps measuring when the pane's height changes. Step
 // 3.2's (V1–V4): D12's per-window view state — a stored height drawn and clamped, every part persisted
-// and seeded into a new window, deleted ids pruned, a corrupt copy sanitized. Later steps of Phase 3
-// add their own checks here.
+// and seeded into a new window, deleted ids pruned, a corrupt copy sanitized. Step 3.3's (T1–T9): the
+// lanes and the chevrons drawn from the mockup — what each draws, every size and colour against pt.css,
+// an expanded chevron exactly as wide as its content, the clicks (D13), the transitions in both states, a
+// lane scrolling sideways, a long name cut short, the iPad's caret and finger-mode hovers. Later steps of
+// Phase 3 add their own checks here.
 const trackerPane = await (async () => {
   const checks = [];
   const log = {};
@@ -22063,6 +22066,659 @@ const trackerPane = await (async () => {
     log.v4 = v4;
     checks.push([`29 V4 (3.2, D12): a corrupt persisted view (${JSON.stringify(CORRUPT)}) is sanitized on load to ${JSON.stringify(v4.view)} — wrong types back to their defaults, ids that are not strings dropped, each id once — the window's other fields kept (text ${v4.font}), the pane at its default ${v4.pane} px`, same(v4.view, { expanded: { pa: ["pap3"] }, folded: ["pb"], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, markers: { pa: "pap2" } } }) && v4.font === 16 && near(v4.pane, 338)]);
     await cp.close();
+
+    // ---- step 3.3: the lanes and the chevrons -----------------------------------------------------
+    qaSection("29. tracker: pane (Project Tracker Phase 3) · 3.3: the lanes and the chevrons");
+    // T1–T9: the pane drawn from the approved mockup (docs/project-tracker/mockup/Main.dc.html, States.dc.html,
+    // pt.css; the app's copy is src/components/ProjectTracker.{tsx,css}) — what each project, stage and phase
+    // draws (D3, D4, D5, D14), every size against pt.css at 14 px and scaled by the text size (D17), the
+    // colours (D18), an expanded chevron exactly as wide as its content, the clicks (D13) and what they write
+    // (D12), the transitions in both states (the house rule's instant-in, fade-out hovers among them), a lane
+    // wider than the pane scrolling sideways and bleeding to its edge, a long name cut short, and the iPad's
+    // finger-sized caret and finger-mode hovers. The docs' screenshots: tracker-pane-desktop.png (1440 × 900)
+    // and tracker-pane-ipad.png in qa's output folder, copied to docs/project-tracker/pane-desktop.png and
+    // pane-ipad.png.
+    const TT = "Title typed here";
+    const todo = (n) => Array.from({ length: n }, () => [TT, 0]);
+    // The mockup's own four projects (Main.dc.html's `data()`: [title, done]), then two of this step's: a long
+    // name over a lane wider than the pane (fifteen phases, a notPhase child and a divider among them, then a
+    // stage whose phases are all complete), and a project with no stage.
+    const LANES = [
+      ["np", "SPARC Neptune\nits second line, never drawn", [["Alpha", [[TT, 1], [TT, 1], [TT, 1], ["RVS Validation R2", 0], [TT, 0]]], ["Beta", todo(4)], ["V1 Release", todo(3)]]],
+      ["cs", "SPARC Chemical Sensing", [["Alpha", [[TT, 1], ["Multi-RMD Boards\nits notes, never drawn", 0], [TT, 0], [TT, 0], [TT, 0]]], ["Beta", todo(4)], ["V1 Release", todo(3)]]],
+      ["fl", "SPARC Fleet", [["Alpha", todo(5)], ["Beta", todo(4)], ["V1 Release", todo(3)]]],
+      ["fi", "SPARC Fleet iOS", [["Alpha", todo(5)], ["Beta", todo(4)], ["V1 Release", todo(3)]]],
+      ["lx", "Lyra, a project whose name runs on long enough to pass the right edge of the pane, which cuts it short", [["wide", Array.from({ length: 15 }, (_, i) => [`Wide phase ${i + 1}`, 0])], ["all done", [["Shipped", 1], ["Announced", 1]]]]],
+      ["cy", "Cygnus", []],
+    ];
+    const pid = (p, s, i) => `${p}s${s}p${i}`;
+    const LANE_NODES = [];
+    LANES.forEach(([id, name, stages], pi) => {
+      LANE_NODES.push(node(id, null, pi * 1024, name, "bulletPoint", { trackerRole: "project" }));
+      stages.forEach(([sname, phases], si) => {
+        LANE_NODES.push(node(`${id}s${si}`, id, si * 1024, sname, "bulletPoint", { trackerRole: "stage" }));
+        phases.forEach(([title, done], i) => LANE_NODES.push(node(pid(id, si, i), `${id}s${si}`, i * 2048, title, "checkbox", done ? { isCompleted: true, completedAt: T } : {})));
+      });
+    });
+    // Never drawn: a project's plain child (no stage flag), and among lx's phases a notPhase child (between the
+    // 3rd and 4th) and a divider (between the 6th and 7th), so its numbers close up round them (D3, D4).
+    LANE_NODES.push(node("npnote", "np", 9 * 1024, "notes, not a stage", "bulletPoint"));
+    LANE_NODES.push(node("lxnote", "lxs0", 3 * 2048 - 1024, "a note, not a phase", "bulletPoint", { trackerRole: "notPhase" }));
+    LANE_NODES.push(node("lxline", "lxs0", 6 * 2048 - 1024, "", "line"));
+    for (let i = 0; i < 6; i++) LANE_NODES.push(node(`lo${i}`, null, (LANES.length + i) * 1024, `Outline row ${i}`, "bulletPoint"));
+    const firstLineOf = (s) => s.split("\n")[0];
+    // What the pane must draw, from the fixture alone: per project its first line, its stages (raw name and
+    // as shown), and per phase its number, completion, title and whether it starts expanded (the project's
+    // first incomplete phase, D12's default).
+    const WANT_T1 = LANES.map(([id, name, stages]) => {
+      let first = null;
+      for (const [si, [, phases]] of stages.entries()) for (const [i, [, done]] of phases.entries()) if (!done && first === null) first = pid(id, si, i);
+      return {
+        id,
+        name: firstLineOf(name),
+        caret: { label: `Collapse ${firstLineOf(name)}`, expanded: "true" },
+        lane: stages.flatMap((_, si) => (si === 0 ? [`${id}s${si}`] : ["|", `${id}s${si}`])),
+        stages: stages.map(([sname, phases], si) => ({
+          id: `${id}s${si}`,
+          key: "STAGE:",
+          name: sname,
+          shown: sname.toUpperCase(),
+          chevs: phases.map(([title, done], i) => ({
+            id: pid(id, si, i),
+            open: pid(id, si, i) === first,
+            done: !!done,
+            disc: done ? "" : String(i + 1),
+            d2: !done && i + 1 > 9,
+            check: !!done,
+            word: "Phase",
+            title: firstLineOf(title),
+            tag: done ? `PHASE ${i + 1}` : null,
+            tagText: done ? `Phase ${i + 1}` : null,
+            label: `Phase ${i + 1}, ${firstLineOf(title)}${done ? ", complete" : ""}`,
+            expanded: String(pid(id, si, i) === first),
+          })),
+        })),
+      };
+    });
+    const drawnOf = (pg) =>
+      pg.evaluate(() =>
+        [...document.querySelectorAll(".tracker-project")].map((p) => ({
+          id: p.dataset.projectId,
+          name: p.querySelector(".tracker-pname").textContent,
+          caret: { label: p.querySelector(".tracker-pcaret").getAttribute("aria-label"), expanded: p.querySelector(".tracker-pcaret").getAttribute("aria-expanded") },
+          lane: [...p.querySelectorAll(".tracker-lane > *")].map((el) => (el.classList.contains("tracker-sdiv") && el.querySelector(".tracker-sbar") ? "|" : el.dataset.stageId ?? el.className)),
+          stages: [...p.querySelectorAll(".tracker-stage")].map((s) => ({
+            id: s.dataset.stageId,
+            key: s.querySelector(".tracker-skey").textContent,
+            name: s.querySelector(".tracker-sname").textContent,
+            shown: s.querySelector(".tracker-sname").innerText,
+            chevs: [...s.querySelectorAll(".tracker-cell")].map((c) => ({
+              id: c.dataset.phaseId,
+              open: c.classList.contains("tracker-open"),
+              done: c.classList.contains("tracker-done"),
+              disc: c.querySelector(".tracker-disc").textContent,
+              d2: c.querySelector(".tracker-disc").classList.contains("tracker-d2"),
+              check: !!c.querySelector(".tracker-disc.tracker-disc-done svg polygon"),
+              word: c.querySelector(".tracker-word").textContent,
+              title: c.querySelector(".tracker-title").textContent,
+              tag: c.querySelector(".tracker-donetag")?.innerText ?? null,
+              tagText: c.querySelector(".tracker-donetag")?.textContent ?? null,
+              label: c.querySelector(".tracker-chev").getAttribute("aria-label"),
+              expanded: c.querySelector(".tracker-chev").getAttribute("aria-expanded"),
+            })),
+          })),
+        })),
+      );
+    const lp = await deskPage(LANE_NODES);
+    await lp.evaluate((nodes) => {
+      window.__qaLaneNode = (id) => nodes.find((n) => n.id === id);
+    }, LANE_NODES);
+
+    // T1: what each project, stage and phase draws.
+    const t1 = await drawnOf(lp);
+    log.t1 = t1.map((p) => ({ id: p.id, lane: p.lane, chevs: p.stages.map((s) => s.chevs.map((c) => `${c.disc || "✓"}${c.open ? "*" : ""}`).join(" ")) }));
+    const t1Diff = (() => {
+      if (t1.length !== WANT_T1.length) return `projects ${t1.map((p) => p.id)} want ${WANT_T1.map((p) => p.id)}`;
+      for (let i = 0; i < t1.length; i++) if (!same(t1[i], WANT_T1[i])) return `${WANT_T1[i].id}: drawn ${JSON.stringify(t1[i]).slice(0, 400)} want ${JSON.stringify(WANT_T1[i]).slice(0, 400)}`;
+      return null;
+    })();
+    checks.push([`29 T1 (3.3; D3, D4, D5, D14): the desktop page draws the mockup's four projects and this step's two, in root order (${t1.map((p) => p.id).join(", ")}) — each name its node's first line (${JSON.stringify(t1[0]?.name)}), its caret "Collapse …" and expanded; per stage "STAGE:" and its name, as typed in the DOM and upper-cased only on screen ("${t1[4]?.stages[0]?.name}" shows "${t1[4]?.stages[0]?.shown}"), a static bar between two stages and none after the last (${JSON.stringify(t1[0]?.lane)}); per phase its number restarting at 1 in each stage, closing up round a notPhase child and a divider (lx: ${t1[4]?.stages[0]?.chevs.map((c) => c.disc).join(" ")}), two-digit discs from 10, a completed phase's disc the check with no number and its struck-through PHASE n tag under it, the title its first line ("${t1[1]?.stages[0]?.chevs[1]?.title}"), each project's first incomplete phase expanded and no other (${t1.map((p) => p.stages.flatMap((s) => s.chevs).find((c) => c.open)?.id ?? "none").join(", ")}); a project's plain child and a stageless project's lane draw nothing${t1Diff ? ` — DIFF ${t1Diff}` : ""}`, t1Diff === null]);
+
+    /** Every size the pane draws that pt.css states, in px, on page `pg`: its project np and its first stage
+     * (the mockup's SPARC Neptune: three completed phases, the 4th expanded, the 5th collapsed), lx's 10th
+     * disc (two digits). Each is compared with pt.css's px × the em base / 14 (D17). */
+    const geomOf = (pg) =>
+      pg.evaluate(() => {
+        const r = (el) => el.getBoundingClientRect();
+        const cs = (el) => getComputedStyle(el);
+        const px = (v) => parseFloat(v);
+        const pane = document.querySelector(".tracker-pane");
+        const proj = (id) => document.querySelector(`.tracker-project[data-project-id="${id}"]`);
+        const np = proj("np");
+        const head = np.querySelector(".tracker-phead");
+        const name = np.querySelector(".tracker-pname");
+        const caret = np.querySelector(".tracker-pcaret");
+        const svg = caret.querySelector("svg");
+        const lane = np.querySelector(".tracker-lane");
+        const st0 = np.querySelector(".tracker-stage");
+        const shead = st0.querySelector(".tracker-shead");
+        const key = shead.querySelector(".tracker-skey");
+        const sname = shead.querySelector(".tracker-sname");
+        const rule = shead.querySelector(".tracker-srule");
+        const cells = [...st0.querySelectorAll(".tracker-cell")];
+        const chev = (c) => c.querySelector(".tracker-chev");
+        const done = cells[0];
+        const open = cells[3];
+        const closed = cells[4];
+        const sdiv = np.querySelector(".tracker-sdiv");
+        const sbar = sdiv.querySelector(".tracker-sbar");
+        const tag = done.querySelector(".tracker-donetag");
+        const d1 = closed.querySelector(".tracker-disc");
+        const d2 = document.querySelector('.tracker-cell[data-phase-id="lxs0p9"] .tracker-disc');
+        const check = done.querySelector(".tracker-disc-done svg");
+        const word = open.querySelector(".tracker-word");
+        const title = open.querySelector(".tracker-title");
+        const pad = (el) => [cs(el).paddingTop, cs(el).paddingRight, cs(el).paddingBottom, cs(el).paddingLeft].map(px);
+        return {
+          base: px(cs(pane).fontSize),
+          gap: r(proj("cs")).top - r(np).bottom,
+          headH: r(head).height,
+          nameH: r(name).height,
+          nameFont: px(cs(name).fontSize),
+          nameToCaret: r(caret).left - r(name).right,
+          caretW: r(caret).width,
+          caretH: r(caret).height,
+          svgW: r(svg).width,
+          svgH: r(svg).height,
+          stageBelowHead: r(st0).top - r(head).bottom,
+          lanePadRight: px(cs(lane).paddingRight),
+          sheadH: r(shead).height,
+          sheadFont: px(cs(shead).fontSize),
+          chevBelowShead: r(chev(cells[0])).top - r(shead).bottom,
+          keyToName: r(sname).left - r(key).right,
+          nameToRule: r(rule).left - r(sname).right,
+          ruleH: r(rule).height,
+          ruleToStageEnd: r(st0).right - r(rule).right,
+          chevGap: r(chev(cells[1])).left - r(chev(cells[0])).right,
+          chevH: r(chev(closed)).height,
+          closedW: r(chev(closed)).width,
+          discW: r(d1).width,
+          discH: r(d1).height,
+          discFont: px(cs(d1).fontSize),
+          d2W: r(d2).width,
+          d2H: r(d2).height,
+          d2Font: px(cs(d2).fontSize),
+          checkW: r(check).width,
+          checkH: r(check).height,
+          wordPadL: pad(word)[3],
+          wordPadR: pad(word)[1],
+          wordFont: px(cs(word).fontSize),
+          titlePadL: pad(title)[3],
+          titlePadR: pad(title)[1],
+          titleFont: px(cs(title).fontSize),
+          sdivW: r(sdiv).width,
+          sdivH: r(sdiv).height,
+          sdivBelowStageTop: r(sdiv).top - r(st0).top,
+          sbarW: r(sbar).width,
+          sbarH: r(sbar).height,
+          sbarRadius: px(cs(sbar).borderTopLeftRadius),
+          tagFont: px(cs(tag).fontSize),
+          tagBelowChev: r(tag).top - r(chev(done)).bottom,
+          tagPad: pad(tag),
+          tagRadius: px(cs(tag).borderTopLeftRadius),
+          weights: [cs(name).fontWeight, cs(shead).fontWeight, cs(word).fontWeight, cs(title).fontWeight, cs(d1).fontWeight, cs(tag).fontWeight],
+          clip: cs(chev(closed)).clipPath,
+        };
+      });
+    // pt.css, in px at 14 (its `.pt-…` rules; a value with a list is per side).
+    const PT = { gap: 26, headH: 30, nameH: 30, nameFont: 26, nameToCaret: 8, caretW: 24, caretH: 24, svgW: 16, svgH: 16, stageBelowHead: 6, lanePadRight: 18, sheadH: 20, sheadFont: 15, chevBelowShead: 8, keyToName: 6, nameToRule: 14, ruleH: 1, ruleToStageEnd: 14, chevGap: 5, chevH: 62, closedW: 64, discW: 20, discH: 20, discFont: 11, d2W: 20, d2H: 20, d2Font: 10, checkW: 11, checkH: 8.46, wordPadL: 11, wordPadR: 8, wordFont: 16, titlePadL: 9, titlePadR: 7, titleFont: 16, sdivW: 30, sdivH: 62, sdivBelowStageTop: 28, sbarW: 3, sbarH: 26, sbarRadius: 2, tagFont: 8.5, tagBelowChev: 8, tagRadius: 3 };
+    const geoMiss = (g) => {
+      const k = g.base / 14;
+      const miss = Object.entries(PT).filter(([name, v]) => !near(g[name], v * k, 0.06)).map(([name, v]) => `${name} ${Math.round(g[name] * 100) / 100} want ${Math.round(v * k * 100) / 100}`);
+      if (!g.tagPad.every((v) => near(v, 4 * k, 0.06))) miss.push(`tagPad ${g.tagPad} want ${4 * k} on all four sides`);
+      if (!same(g.weights, ["700", "700", "600", "600", "700", "700"])) miss.push(`weights ${g.weights}`);
+      return miss;
+    };
+    /** The clip-path's notch and point (12 / 14 em) read by hit-testing the closed chevron of np's first
+     * stage: inside at the corners' interior, outside in the notch's and the point's own triangles. */
+    const clipOf = (pg) =>
+      pg.evaluate(() => {
+        const chev = document.querySelector('.tracker-cell[data-phase-id="nps0p4"] .tracker-chev');
+        const k = parseFloat(getComputedStyle(document.querySelector(".tracker-pane")).fontSize) / 14;
+        const b = chev.getBoundingClientRect();
+        const at = (x, y) => chev.contains(document.elementFromPoint(x, y));
+        const cy = b.top + b.height / 2;
+        return {
+          notchOut: !at(b.left + 9 * k, cy),
+          notchEdgeIn: at(b.left + 14 * k, cy),
+          cornerIn: at(b.left + 3 * k, b.top + 2 * k),
+          pointIn: at(b.right - 2 * k, cy),
+          pointCornerOut: !at(b.right - 3 * k, b.top + 2 * k),
+          bodyIn: at(b.right - 14 * k, b.top + 2 * k),
+        };
+      });
+
+    // T2: every size against pt.css — at the default 14 px, and scaled by ⌘+ (20 px; and 40, capped at 1.6).
+    const t2 = [];
+    for (const size of [14, 20, 40]) {
+      await lp.evaluate(async (size) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().setFont(size), size);
+      await lp.waitForTimeout(450);
+      await settle(lp);
+      const g = await geomOf(lp);
+      t2.push({ size, base: g.base, miss: geoMiss(g), clip: await clipOf(lp), clipCss: g.clip, g });
+    }
+    await lp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().setFont(14));
+    await lp.waitForTimeout(450);
+    await settle(lp);
+    log.t2 = t2.map((s) => ({ size: s.size, base: s.base, miss: s.miss, clip: s.clip, clipCss: s.clipCss }));
+    checks.push([`29 T2 (3.3, D17): every size pt.css states — the 26 px between projects, the 30 px head (the name 26 px / 700 on a 30 px line, 8 px to its 24 px caret holding a 16 px svg), the lane's 6 px top and its 18 px bleed given back, the 20 px stage head (15 px / 700, "STAGE:" 6 px from the name, the rule 1 px tall 14 px after it and 14 px short of the stage's end), 8 px down to 62 px chevrons 5 px apart, 64 px collapsed, the 20 px disc (11 px; 10 px for two digits, the same circle), the 11 × 8.46 check, "Phase" and the title at 16 px / 600 with their 11 / 8 and 9 / 7 px sides, the 30 × 62 bar slot 28 px down holding a 3 × 26 bar of radius 2, the 8.5 px tag 8 px under its chevron with 4 px on all four sides and radius 3 — and the clip's 12 px notch and point (hit-tested) are pt.css's px × the em base / 14 at text size 14, 20 and 40 (base ${t2.map((s) => s.base).join(", ")} px)${t2.some((s) => s.miss.length) ? ` — MISS ${t2.map((s) => `${s.size}: ${s.miss.join("; ")}`).join(" | ")}` : ""}; clip ${JSON.stringify(t2.map((s) => s.clip))}`, t2.every((s) => s.miss.length === 0 && Object.values(s.clip).every(Boolean)) && same(t2.map((s) => s.base), [14, 20, 22.4])]);
+
+    // T3: the colours (D18) — the tracker's fixed blue, the app's completion green, the rest pt.css's.
+    const colourOf = (pg) =>
+      pg.evaluate(() => {
+        const cs = (el) => getComputedStyle(el);
+        const q = (s) => document.querySelector(s);
+        const cell = (id) => q(`.tracker-cell[data-phase-id="${id}"]`);
+        const probe = (css) => {
+          const d = document.createElement("div");
+          d.style.color = css;
+          q(".tracker-pane").appendChild(d);
+          const c = cs(d).color;
+          d.remove();
+          return c;
+        };
+        return {
+          key: cs(q('.tracker-stage[data-stage-id="nps0"] .tracker-skey')).color,
+          word: cs(cell("nps0p3").querySelector(".tracker-word")).color,
+          disc: [cs(cell("nps0p4").querySelector(".tracker-disc")).backgroundColor, cs(cell("nps0p4").querySelector(".tracker-disc")).color],
+          doneDisc: [cs(cell("nps0p0").querySelector(".tracker-disc")).backgroundColor, cs(cell("nps0p0").querySelector(".tracker-disc svg polygon")).fill],
+          chev: cs(cell("nps0p4").querySelector(".tracker-chev")).backgroundColor,
+          doneChev: cs(cell("nps0p0").querySelector(".tracker-chev")).backgroundColor,
+          name: cs(q('.tracker-project[data-project-id="np"] .tracker-pname')).color,
+          caret: cs(q('.tracker-project[data-project-id="np"] .tracker-pcaret')).color,
+          sname: cs(q('.tracker-stage[data-stage-id="nps0"] .tracker-sname')).color,
+          rule: cs(q('.tracker-stage[data-stage-id="nps0"] .tracker-srule')).backgroundColor,
+          bar: cs(q('.tracker-project[data-project-id="np"] .tracker-sbar')).backgroundColor,
+          title: cs(cell("nps0p3").querySelector(".tracker-title")).color,
+          tag: [cs(cell("nps0p0").querySelector(".tracker-donetag")).backgroundColor, cs(cell("nps0p0").querySelector(".tracker-donetag")).color, cs(cell("nps0p0").querySelector(".tracker-donetag")).textDecorationLine, cs(cell("nps0p0").querySelector(".tracker-donetag")).textTransform],
+          // pt.css's mixes, resolved by the engine from their own literals (not the app's variables).
+          wantDoneChev: probe("color-mix(in srgb, #06ff9a 10%, #1a1a1b)"),
+          wantTag: probe("color-mix(in srgb, #06ff9a 16%, #1a1a1b)"),
+        };
+      });
+    /** A resolved colour's channels 0–255 and alpha, from either form WebKit serializes. */
+    const rgbaOf = (c) => {
+      let m = /^rgba?\(([^)]+)\)$/.exec(c ?? "");
+      if (m) {
+        const [r, g, bl, a = 1] = m[1].split(",").map((s) => parseFloat(s));
+        return [r, g, bl, a];
+      }
+      m = /^color\(srgb ([^)]+)\)$/.exec(c ?? "");
+      if (m) {
+        const [rgb, a = "1"] = m[1].split("/");
+        return [...rgb.trim().split(/\s+/).map((s) => parseFloat(s) * 255), parseFloat(a)];
+      }
+      return null;
+    };
+    const sameRgba = (c, want, tol = 0.6) => {
+      const a = rgbaOf(c);
+      return !!a && a.length === 4 && want.every((v, i) => Math.abs(a[i] - v) <= (i === 3 ? 0.01 : tol));
+    };
+    // pt.css's mixes by hand: 10 % and 16 % of #06ff9a (6, 255, 154) into #1a1a1b (26, 26, 27).
+    const mix = (p) => [6 * p + 26 * (1 - p), 255 * p + 26 * (1 - p), 154 * p + 27 * (1 - p), 1];
+    const t3 = await colourOf(lp);
+    log.t3 = t3;
+    const BLUE = [0, 85, 255, 1];
+    const GREEN = [6, 255, 154, 1];
+    const t3ok =
+      sameRgba(t3.key, BLUE) && sameRgba(t3.word, BLUE) && sameRgba(t3.disc[0], BLUE) && sameRgba(t3.disc[1], [255, 255, 255, 1]) &&
+      sameRgba(t3.doneDisc[0], GREEN) && sameRgba(t3.doneDisc[1], [26, 26, 27, 1]) &&
+      sameRgba(t3.chev, [43, 43, 44, 1]) && sameRgba(t3.doneChev, mix(0.1)) && sameRgba(t3.wantDoneChev, mix(0.1)) &&
+      sameRgba(t3.name, [255, 255, 255, 0.86]) && sameRgba(t3.caret, [255, 255, 255, 0.35]) && sameRgba(t3.sname, [255, 255, 255, 0.86]) &&
+      sameRgba(t3.rule, [255, 255, 255, 0.16]) && sameRgba(t3.bar, [255, 255, 255, 0.3]) && sameRgba(t3.title, [255, 255, 255, 0.88]) &&
+      sameRgba(t3.tag[0], mix(0.16)) && sameRgba(t3.wantTag, mix(0.16)) && sameRgba(t3.tag[1], GREEN) && t3.tag[2] === "line-through" && t3.tag[3] === "uppercase";
+    checks.push([`29 T3 (3.3, D18): the tracker's blue is #0055FF wherever it shows — "STAGE:" ${t3.key}, "Phase" ${t3.word}, the disc ${t3.disc[0]} under a white number (${t3.disc[1]}); a completed disc is the completion green #06FF9A (${t3.doneDisc[0]}) holding the check painted pt.css's background #1a1a1b (${t3.doneDisc[1]}); the chevron #2b2b2c (${t3.chev}), a completed one pt.css's 10 % mix of the green into that background (${t3.doneChev}; the engine's own mix ${t3.wantDoneChev}); the name and the stage's name white at 0.86 (${t3.name}, ${t3.sname}), the caret 0.35 (${t3.caret}), the rule 0.16 (${t3.rule}), the bar 0.3 (${t3.bar}), the title 0.88 (${t3.title}); the PHASE n tag the 16 % mix (${t3.tag[0]}) in the green, struck through and upper-cased (${t3.tag.slice(1).join(", ")})`, t3ok]);
+
+    /** A chevron's widths: the chevron, its two grows, its disc, and the TEXT of "Phase" and of the title (a
+     * Range over each, which no clip or column touches). */
+    const widthsOf = (pg, ids) =>
+      pg.evaluate(
+        (ids) =>
+          ids.map((id) => {
+            const c = document.querySelector(`.tracker-cell[data-phase-id="${id}"]`);
+            const k = parseFloat(getComputedStyle(document.querySelector(".tracker-pane")).fontSize) / 14;
+            const text = (el) => {
+              const rg = document.createRange();
+              rg.selectNodeContents(el);
+              return rg.getBoundingClientRect().width;
+            };
+            return {
+              id,
+              k,
+              open: c.classList.contains("tracker-open"),
+              w: c.querySelector(".tracker-chev").getBoundingClientRect().width,
+              grows: [...c.querySelectorAll(".tracker-grow")].map((g) => g.getBoundingClientRect().width),
+              disc: c.querySelector(".tracker-disc").getBoundingClientRect().width,
+              word: text(c.querySelector(".tracker-word")),
+              title: text(c.querySelector(".tracker-title")),
+            };
+          }),
+        ids,
+      );
+    /** Exactly its content: open, the notch side 26, "Phase" and its 11 + 8, the disc, the title and its
+     * 9 + 7, the point side 18 (× k); collapsed, the grows 0 wide and the chevron 64. */
+    const contentFit = (x) => {
+      const want = x.open ? [x.word + 19 * x.k, x.title + 16 * x.k] : [0, 0];
+      const w = x.open ? 26 * x.k + want[0] + x.disc + want[1] + 18 * x.k : 64 * x.k;
+      return near(x.grows[0], want[0], 0.5) && near(x.grows[1], want[1], 0.5) && near(x.w, w, 0.75);
+    };
+
+    // T4: an expanded chevron is exactly as wide as its content, and a collapsed one only its disc — at 14 px
+    // and at 20 px, with a short title, a long one, an empty one, a completed one and two digits.
+    const T4_IDS = ["nps0p3", "css0p1", "fls0p0", "nps0p4", "nps0p0", "lxs0p9", "lxs1p0"];
+    const t4 = {};
+    t4.at14 = await widthsOf(lp, T4_IDS);
+    await lp.evaluate(() => window.__PF_QA_DELTA([{ type: "upsert", node: { ...window.__qaLaneNode("fls0p0"), text: "" } }]));
+    await settle(lp);
+    t4.empty = (await widthsOf(lp, ["fls0p0"]))[0];
+    await lp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().setFont(20));
+    await lp.waitForTimeout(450);
+    await settle(lp);
+    t4.at20 = await widthsOf(lp, T4_IDS);
+    await lp.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().setFont(14));
+    await lp.evaluate(() => window.__PF_QA_DELTA([{ type: "upsert", node: window.__qaLaneNode("fls0p0") }]));
+    await lp.waitForTimeout(450);
+    await settle(lp);
+    log.t4 = t4;
+    const t4ok = [...t4.at14, t4.empty, ...t4.at20].every(contentFit) && t4.at14.filter((x) => x.open).length === 3 && t4.empty.open && near(t4.empty.grows[1], 16, 0.5);
+    checks.push([`29 T4 (3.3): an expanded chevron is exactly as wide as its content — the notch side, "Phase", the disc, the title and the point side, each grow as wide as its text and padding — and a collapsed one shows only its disc, 64 px; at 14 px ${t4.at14.map((x) => `${x.id} ${x.open ? "open" : "shut"} ${Math.round(x.w * 100) / 100} (grows ${x.grows.map((v) => Math.round(v * 10) / 10).join("/")})`).join(", ")}; an empty title leaves only its padding (${t4.empty.grows.map((v) => Math.round(v * 10) / 10).join("/")}); at 20 px ${t4.at20.map((x) => Math.round(x.w * 100) / 100).join(", ")}`, t4ok]);
+
+    // T5: the clicks (D13) and what they write (D12): a collapsed chevron expands, an expanded one collapses
+    // unless its title text was clicked (Phase 4's), a completed one the same; a project's or a stage's name
+    // does nothing yet; the caret folds and unfolds. The outline's row being edited keeps its editor and
+    // caret through all of it, and nothing reaches the store.
+    await lp.locator('.node-row[data-node-id="np"] .node-text-static').click();
+    await frames(lp);
+    const editorOf = () =>
+      lp.evaluate(() => {
+        const ed = document.activeElement;
+        const sel = getSelection();
+        let caret = null;
+        if (sel.rangeCount && ed?.classList.contains("node-editor")) {
+          const rg = document.createRange();
+          rg.selectNodeContents(ed);
+          rg.setEnd(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset);
+          caret = rg.toString().length;
+        }
+        return { row: ed?.classList.contains("node-editor") ? ed.closest(".node-row")?.dataset.nodeId ?? null : null, same: ed === window.__qaLaneEditor, caret };
+      });
+    await lp.evaluate(() => {
+      window.__qaLaneEditor = document.activeElement;
+    });
+    const t5 = { editor: await editorOf(), steps: [] };
+    const callsAt = await lp.evaluate(() => window.__PF_QA_CALLS.length);
+    const cellState = (id) => lp.evaluate((id) => {
+      const c = document.querySelector(`.tracker-cell[data-phase-id="${id}"]`);
+      return { open: c.classList.contains("tracker-open"), expanded: c.querySelector(".tracker-chev").getAttribute("aria-expanded") };
+    }, id);
+    const projState = (id) => lp.evaluate((id) => {
+      const p = document.querySelector(`.tracker-project[data-project-id="${id}"]`);
+      const fold = p.querySelector(".tracker-fold");
+      const caret = p.querySelector(".tracker-pcaret");
+      return { shut: p.classList.contains("tracker-shut"), fold: Math.round(fold.getBoundingClientRect().height * 100) / 100, inert: p.querySelector(".tracker-foldclip").inert, label: caret.getAttribute("aria-label"), expanded: caret.getAttribute("aria-expanded"), rotate: getComputedStyle(caret.querySelector("svg")).transform, nameColor: getComputedStyle(p.querySelector(".tracker-pname")).color };
+    }, id);
+    const click = async (name, sel, read) => {
+      await lp.locator(sel).click();
+      await lp.waitForTimeout(400);
+      await settle(lp);
+      const v = await viewOf(lp);
+      t5.steps.push({ name, view: { expanded: v.expanded, folded: v.folded }, state: await read(), editor: await editorOf() });
+      return t5.steps.at(-1);
+    };
+    const cellSel = (id, part) => `.tracker-cell[data-phase-id="${id}"] ${part}`;
+    const k1 = await click("collapsed → expand", cellSel("nps1p0", ".tracker-disc"), () => cellState("nps1p0"));
+    const k2 = await click("expanded's title → nothing (Phase 4)", cellSel("nps0p3", ".tracker-title"), () => cellState("nps0p3"));
+    const k3 = await click("expanded's disc → collapse", cellSel("nps0p3", ".tracker-disc"), () => cellState("nps0p3"));
+    const k4 = await click("completed collapsed → expand", cellSel("nps0p0", ".tracker-disc"), () => cellState("nps0p0"));
+    const k5 = await click("completed expanded's title → nothing", cellSel("nps0p0", ".tracker-title"), () => cellState("nps0p0"));
+    const k6 = await click("completed expanded's word → collapse", cellSel("nps0p0", ".tracker-word"), () => cellState("nps0p0"));
+    const k7 = await click("a project's name → nothing (Phase 4)", '.tracker-project[data-project-id="cs"] .tracker-pname', () => projState("cs"));
+    const k8 = await click("a stage's name → nothing (Phase 4)", '.tracker-stage[data-stage-id="css0"] .tracker-sname', () => projState("cs"));
+    const k9 = await click("caret → fold", '.tracker-project[data-project-id="cs"] .tracker-pcaret', () => projState("cs"));
+    const k10 = await click("caret → unfold", '.tracker-project[data-project-id="cs"] .tracker-pcaret', () => projState("cs"));
+    t5.calls = await lp.evaluate((n) => window.__PF_QA_CALLS.slice(n).map((x) => x.cmd), callsAt);
+    log.t5 = t5;
+    const t5ok =
+      t5.editor.row === "np" &&
+      same(k1.view.expanded, { np: ["nps0p3", "nps1p0"] }) && k1.state.open && k1.state.expanded === "true" &&
+      same(k2.view, k1.view) && k2.state.open &&
+      same(k3.view.expanded, { np: ["nps1p0"] }) && !k3.state.open && k3.state.expanded === "false" &&
+      same(k4.view.expanded, { np: ["nps1p0", "nps0p0"] }) && k4.state.open &&
+      same(k5.view, k4.view) && k5.state.open &&
+      same(k6.view.expanded, { np: ["nps1p0"] }) && !k6.state.open &&
+      same(k7.view, k6.view) && !k7.state.shut && same(k8.view, k6.view) && !k8.state.shut &&
+      same(k9.view.folded, ["cs"]) && k9.state.shut && k9.state.fold === 0 && k9.state.inert && k9.state.label === "Expand SPARC Chemical Sensing" && k9.state.expanded === "false" && /matrix\(0, -1, 1, 0/.test(k9.state.rotate) && sameRgba(k9.state.nameColor, [255, 255, 255, 0.45]) &&
+      same(k10.view.folded, []) && !k10.state.shut && k10.state.fold > 100 && !k10.state.inert && k10.state.label === "Collapse SPARC Chemical Sensing" && k10.state.expanded === "true" && k10.state.rotate === "none" &&
+      t5.steps.every((s) => s.editor.row === "np" && s.editor.same && s.editor.caret === t5.editor.caret) &&
+      t5.calls.length === 0;
+    checks.push([`29 T5 (3.3; D13, D12): ${t5.steps.map((s) => `${s.name}: ${JSON.stringify(s.view)}`).join("; ")} — the folded lane ${k9.state.fold} px tall and inert, its caret "${k9.state.label}" (${k9.state.expanded}) turned ${k9.state.rotate}, the name dimmed to ${k9.state.nameColor}; unfolded ${k10.state.fold} px; the outline's row np being edited kept its editor and its caret at ${t5.editor.caret} throughout (${JSON.stringify(t5.steps.map((s) => s.editor.caret))}), and the clicks invoked nothing (${JSON.stringify(t5.calls)})`, t5ok]);
+
+    // T6: the transitions, read as computed values in both states — the chevron's and the caret's hovers
+    // arrive at once and fade out over 200 ms (the house rule, as pt.css has them), the grow's 260 ms and
+    // the fold's 280 ms on cubic-bezier(0.4, 0, 0.2, 1), the words' 180 ms fade delayed 60 ms only on the way
+    // in, the caret's turn and the name's dimming 200 ms; and a grow and a fold caught halfway are between
+    // their two ends (they interpolate, never jump).
+    const trOf = (sel) => lp.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      const s = getComputedStyle(el);
+      return { prop: s.transitionProperty, dur: s.transitionDuration, ease: s.transitionTimingFunction, delay: s.transitionDelay, bg: s.backgroundColor, color: s.color };
+    }, sel);
+    const hoverAt = async (sel) => {
+      const box = await lp.locator(sel).boundingBox();
+      await lp.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 4 });
+      await lp.waitForTimeout(80);
+    };
+    const park = async () => {
+      const box = await lp.locator(".tracker-pane").boundingBox();
+      await lp.mouse.move(box.x + box.width - 6, box.y + 4, { steps: 4 });
+      await lp.waitForTimeout(300);
+    };
+    await lp.evaluate(() => document.querySelector(".tracker-pane").scrollTo(0, 0));
+    await park();
+    const CHEV = cellSel("nps0p4", ".tracker-chev");
+    const DONE_CHEV = cellSel("nps0p1", ".tracker-chev");
+    const CARET = '.tracker-project[data-project-id="np"] .tracker-pcaret';
+    const t6 = { chev: { rest: await trOf(CHEV) }, done: { rest: await trOf(DONE_CHEV) }, caret: { rest: await trOf(CARET) } };
+    await hoverAt(CHEV);
+    t6.chev.hover = await trOf(CHEV);
+    await park();
+    t6.chev.after = await trOf(CHEV);
+    await hoverAt(DONE_CHEV);
+    t6.done.hover = await trOf(DONE_CHEV);
+    await park();
+    await hoverAt(CARET);
+    t6.caret.hover = await trOf(CARET);
+    await park();
+    t6.caret.after = await trOf(CARET);
+    t6.grow = { shut: await trOf(cellSel("nps0p4", ".tracker-grow")), shutIn: await trOf(cellSel("nps0p4", ".tracker-growin")), openIn: await trOf(cellSel("nps1p0", ".tracker-growin")) };
+    t6.fold = await trOf('.tracker-project[data-project-id="np"] .tracker-fold');
+    t6.turn = await trOf('.tracker-project[data-project-id="np"] .tracker-pcaret svg');
+    t6.name = await trOf('.tracker-project[data-project-id="np"] .tracker-pname');
+    // Halfway: the click's own transitions on the element clicked, paused and set to half their duration.
+    const midway = (sel, part, at) =>
+      lp.evaluate(
+        async ({ sel, part, at }) => {
+          const host = document.querySelector(sel);
+          const target = () => host.querySelector(part);
+          const size = () => {
+            const b = target().getBoundingClientRect();
+            return { w: Math.round(b.width * 100) / 100, h: Math.round(b.height * 100) / 100 };
+          };
+          const from = size();
+          host.querySelector(".tracker-chev, .tracker-pcaret").click();
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const anims = document.getAnimations().filter((x) => host.contains(x.effect?.target ?? null));
+          for (const x of anims) {
+            x.pause();
+            x.currentTime = at;
+          }
+          const mid = size();
+          const props = anims.map((x) => x.transitionProperty);
+          for (const x of anims) x.finish();
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          return { from, mid, to: size(), props };
+        },
+        { sel, part, at },
+      );
+    t6.growMid = await midway('.tracker-cell[data-phase-id="fls1p1"]', ".tracker-chev", 130);
+    t6.foldMid = await midway('.tracker-project[data-project-id="fl"]', ".tracker-fold", 140);
+    // Put fl back as it was (unfolded; its chevron's touch kept — the view is this page's alone).
+    await lp.locator('.tracker-project[data-project-id="fl"] .tracker-pcaret').click();
+    await lp.waitForTimeout(400);
+    log.t6 = t6;
+    const EASE = "cubic-bezier(0.4, 0, 0.2, 1)";
+    const t6ok =
+      t6.chev.rest.prop === "background-color" && t6.chev.rest.dur === "0.2s" && t6.chev.hover.dur === "0s" && sameRgba(t6.chev.hover.bg, [52, 52, 54, 1]) && t6.chev.after.dur === "0.2s" && sameRgba(t6.chev.after.bg, [43, 43, 44, 1]) &&
+      t6.done.rest.dur === "0.2s" && t6.done.hover.dur === "0s" && sameRgba(t6.done.hover.bg, mix(0.15)) &&
+      t6.caret.rest.prop === "color" && t6.caret.rest.dur === "0.2s" && t6.caret.hover.dur === "0s" && sameRgba(t6.caret.hover.color, [255, 255, 255, 0.92]) && t6.caret.after.dur === "0.2s" &&
+      t6.grow.shut.prop === "grid-template-columns" && t6.grow.shut.dur === "0.26s" && t6.grow.shut.ease === EASE &&
+      t6.grow.shutIn.prop === "opacity" && t6.grow.shutIn.dur === "0.18s" && t6.grow.shutIn.delay === "0s" && t6.grow.openIn.delay === "0.06s" &&
+      t6.fold.prop === "grid-template-rows" && t6.fold.dur === "0.28s" && t6.fold.ease === EASE &&
+      t6.turn.prop === "transform" && t6.turn.dur === "0.2s" && t6.name.prop === "color" && t6.name.dur === "0.2s" &&
+      t6.growMid.from.w < t6.growMid.mid.w - 2 && t6.growMid.mid.w < t6.growMid.to.w - 2 && t6.growMid.props.includes("grid-template-columns") &&
+      t6.foldMid.from.h > t6.foldMid.mid.h + 2 && t6.foldMid.mid.h > t6.foldMid.to.h + 2 && t6.foldMid.to.h === 0 && t6.foldMid.props.includes("grid-template-rows");
+    checks.push([`29 T6 (3.3): the chevron's hover arrives at once and fades out (rest ${t6.chev.rest.prop} ${t6.chev.rest.dur}, hovered ${t6.chev.hover.dur} in ${t6.chev.hover.bg}, left ${t6.chev.after.dur}; a completed one hovered ${t6.done.hover.dur} in ${t6.done.hover.bg}), and so does the caret's (${t6.caret.rest.dur} / ${t6.caret.hover.dur} in ${t6.caret.hover.color} / ${t6.caret.after.dur}); a chevron's grow ${t6.grow.shut.prop} ${t6.grow.shut.dur} ${t6.grow.shut.ease}, its words' fade ${t6.grow.shutIn.dur} delayed ${t6.grow.openIn.delay} opening and ${t6.grow.shutIn.delay} closing; the fold ${t6.fold.prop} ${t6.fold.dur} ${t6.fold.ease}; the caret's turn ${t6.turn.dur}, the name's dimming ${t6.name.dur}; caught halfway a chevron opening is ${t6.growMid.from.w} → ${t6.growMid.mid.w} → ${t6.growMid.to.w} px wide and a lane folding ${t6.foldMid.from.h} → ${t6.foldMid.mid.h} → ${t6.foldMid.to.h} px tall`, t6ok]);
+
+    // T7: a lane wider than the pane scrolls sideways — a horizontal wheel moves it — and bleeds through
+    // the pane's right padding to its edge, its last stage, scrolled to, ending 18 px short of it; a lane
+    // that fits does not scroll. The pane itself scrolls when its projects are taller than it.
+    const laneOf = (id) =>
+      lp.evaluate((id) => {
+        const p = document.querySelector(`.tracker-project[data-project-id="${id}"]`);
+        const lane = p.querySelector(".tracker-lane");
+        const pane = document.querySelector(".tracker-pane");
+        const stages = p.querySelectorAll(".tracker-stage");
+        const pr = pane.getBoundingClientRect();
+        return {
+          sw: lane.scrollWidth,
+          cw: lane.clientWidth,
+          sl: Math.round(lane.scrollLeft),
+          laneR: Math.round(lane.getBoundingClientRect().right * 100) / 100,
+          laneL: Math.round(lane.getBoundingClientRect().left * 100) / 100,
+          paneR: Math.round(pr.right * 100) / 100,
+          paneL: Math.round(pr.left * 100) / 100,
+          pad: parseFloat(getComputedStyle(pane).paddingRight),
+          lastR: stages.length ? Math.round(stages[stages.length - 1].getBoundingClientRect().right * 100) / 100 : null,
+          paneScroll: [pane.scrollHeight, pane.clientHeight],
+        };
+      }, id);
+    const t7 = { wide: await laneOf("lx"), fits: await laneOf("fi") };
+    await lp.evaluate(() => document.querySelector('.tracker-project[data-project-id="lx"] .tracker-lane').scrollIntoView({ block: "nearest" }));
+    await settle(lp);
+    {
+      const box = await lp.locator('.tracker-project[data-project-id="lx"] .tracker-lane').boundingBox();
+      await lp.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 4 });
+      await lp.mouse.wheel(300, 0);
+      await lp.waitForTimeout(400);
+    }
+    t7.wheeled = await laneOf("lx");
+    await lp.evaluate(() => {
+      const lane = document.querySelector('.tracker-project[data-project-id="lx"] .tracker-lane');
+      lane.scrollLeft = lane.scrollWidth;
+    });
+    await settle(lp);
+    t7.end = await laneOf("lx");
+    await lp.evaluate(() => {
+      document.querySelector('.tracker-project[data-project-id="lx"] .tracker-lane').scrollLeft = 0;
+      document.querySelector(".tracker-pane").scrollTo(0, 0);
+    });
+    await park();
+    log.t7 = t7;
+    const t7ok =
+      t7.wide.sw > t7.wide.cw + 100 && near(t7.wide.laneR, t7.wide.paneR) && near(t7.wide.laneL, t7.wide.paneL + t7.wide.pad) && t7.wheeled.sl > 50 && near(t7.end.sl, t7.end.sw - t7.end.cw, 1) && near(t7.end.lastR, t7.end.laneR - 18, 0.6) &&
+      t7.fits.sw === t7.fits.cw && near(t7.fits.laneR, t7.fits.paneR) && t7.wide.paneScroll[0] > t7.wide.paneScroll[1];
+    checks.push([`29 T7 (3.3, D19): lx's lane is wider than the pane (${t7.wide.sw} of ${t7.wide.cw} px) and bleeds to the pane's right edge (${t7.wide.laneR} = ${t7.wide.paneR}, from its padded left ${t7.wide.laneL}); a horizontal wheel over it scrolls it (${t7.wheeled.sl} px), and scrolled to its end (${t7.end.sl}) its last stage ends 18 px short of that edge (${t7.end.lastR} of ${t7.end.laneR}); fi's lane fits (${t7.fits.sw} = ${t7.fits.cw}) and does not scroll; the pane scrolls its projects (${t7.wide.paneScroll.join(" of ")} px)`, t7ok]);
+
+    // T8: a long project name is cut short with an ellipsis, and its caret stays whole inside the pane.
+    const t8 = await lp.evaluate(() => {
+      const p = document.querySelector('.tracker-project[data-project-id="lx"]');
+      const name = p.querySelector(".tracker-pname");
+      const caret = p.querySelector(".tracker-pcaret").getBoundingClientRect();
+      const pane = document.querySelector(".tracker-pane");
+      const pr = pane.getBoundingClientRect();
+      const s = getComputedStyle(name);
+      return { sw: name.scrollWidth, cw: name.clientWidth, overflow: s.textOverflow, ws: s.whiteSpace, caretW: caret.width, caretR: Math.round(caret.right * 100) / 100, inner: Math.round((pr.right - parseFloat(getComputedStyle(pane).paddingRight)) * 100) / 100 };
+    });
+    log.t8 = t8;
+    checks.push([`29 T8 (3.3): a long project name is cut short with an ellipsis (${t8.sw} px of text in ${t8.cw}, ${t8.overflow}, ${t8.ws}) and its caret keeps its ${t8.caretW} px inside the pane's padding (its right edge ${t8.caretR} ≤ ${t8.inner})`, t8.sw > t8.cw + 50 && t8.overflow === "ellipsis" && t8.ws === "nowrap" && near(t8.caretW, 24) && t8.caretR <= t8.inner + 0.5]);
+
+    // The docs' desktop screenshot: the pane at 1440 × 900, at rest — every project untouched again (the
+    // clicks above touched np's and fl's chevrons), nothing focused, the pointer parked.
+    await lp.evaluate(async () => {
+      const ws = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState;
+      ws.getState().updateTracker((v) => ({ ...v, expanded: {} }));
+      ws.getState().clearFocus();
+      document.activeElement?.blur?.();
+    });
+    await lp.waitForTimeout(450);
+    await park();
+    {
+      const box = await lp.locator(".tracker-pane").boundingBox();
+      const path = `${OUT}/tracker-pane-desktop.png`;
+      await lp.screenshot({ path, clip: { x: box.x, y: box.y, width: box.width, height: box.height + 1 } });
+      log.shotDesktop = path;
+    }
+    await lp.close();
+
+    // T9: the iPad (1032 × 1376): the same lanes, the caret a finger-sized 44 px target centred on the 30 px
+    // head (pt.css's iPad block), and in finger mode a finger's sticky hover recolours nothing.
+    const ipl = await shellPage(snap(LANE_NODES), { width: 1032, height: 1376, init: APP_IMPORT + PERSIST() });
+    pages.push(ipl);
+    await settle(ipl);
+    const t9 = await ipl.evaluate(() => {
+      const p = document.querySelector('.tracker-project[data-project-id="np"]');
+      const head = p.querySelector(".tracker-phead").getBoundingClientRect();
+      const caret = p.querySelector(".tracker-pcaret");
+      const c = caret.getBoundingClientRect();
+      const s = getComputedStyle(caret);
+      return { projects: document.querySelectorAll(".tracker-project").length, chevs: document.querySelectorAll(".tracker-chev").length, headH: head.height, caretW: c.width, caretH: c.height, margins: [s.marginTop, s.marginBottom], centre: Math.round((c.top + c.height / 2 - (head.top + head.height / 2)) * 100) / 100, font: getComputedStyle(document.querySelector(".tracker-pane")).fontSize };
+    });
+    {
+      const box = await ipl.locator(".tracker-pane").boundingBox();
+      await ipl.mouse.move(box.x + box.width - 6, box.y + 4);
+      await ipl.waitForTimeout(250);
+      const path = `${OUT}/tracker-pane-ipad.png`;
+      await ipl.screenshot({ path, clip: { x: box.x, y: box.y, width: box.width, height: box.height + 1 } });
+      log.shotIpad = path;
+    }
+    // Finger mode: hover with the page's mouse, then stamp data-finger as a finger's press would (no
+    // pointer event follows to clear it) and read the hovered colours.
+    const fingerHover = async (sel) => {
+      const box = await ipl.locator(sel).boundingBox();
+      await ipl.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 3 });
+      await ipl.waitForTimeout(80);
+      const mouse = await ipl.evaluate((sel) => { const s = getComputedStyle(document.querySelector(sel)); return { bg: s.backgroundColor, color: s.color, dur: s.transitionDuration }; }, sel);
+      const finger = await ipl.evaluate((sel) => {
+        document.documentElement.dataset.finger = "";
+        const s = getComputedStyle(document.querySelector(sel));
+        const out = { bg: s.backgroundColor, color: s.color, dur: s.transitionDuration, hovered: document.querySelector(sel).matches(":hover") };
+        delete document.documentElement.dataset.finger;
+        return out;
+      }, sel);
+      return { mouse, finger };
+    };
+    t9.chev = await fingerHover('.tracker-cell[data-phase-id="nps0p4"] .tracker-chev');
+    t9.done = await fingerHover('.tracker-cell[data-phase-id="nps0p1"] .tracker-chev');
+    t9.caret = await fingerHover('.tracker-project[data-project-id="np"] .tracker-pcaret');
+    log.t9 = t9;
+    await ipl.close();
+    const t9ok =
+      t9.projects === LANES.length && t9.chevs === WANT_T1.reduce((n, p) => n + p.stages.reduce((m, s) => m + s.chevs.length, 0), 0) && t9.font === "14px" &&
+      near(t9.headH, 30) && near(t9.caretW, 44) && near(t9.caretH, 44) && same(t9.margins, ["-7px", "-7px"]) && near(t9.centre, 0) &&
+      sameRgba(t9.chev.mouse.bg, [52, 52, 54, 1]) && t9.chev.finger.hovered && sameRgba(t9.chev.finger.bg, [43, 43, 44, 1]) && t9.chev.finger.dur === "0s" &&
+      sameRgba(t9.done.mouse.bg, mix(0.15)) && sameRgba(t9.done.finger.bg, mix(0.1)) &&
+      sameRgba(t9.caret.mouse.color, [255, 255, 255, 0.92]) && sameRgba(t9.caret.finger.color, [255, 255, 255, 0.35]);
+    checks.push([`29 T9 (3.3, D19): the iPad page draws the same ${t9.projects} projects and ${t9.chevs} chevrons at ${t9.font}; its caret is a ${t9.caretW} × ${t9.caretH} px target (margins ${t9.margins.join(" / ")}) centred on the ${t9.headH} px head (${t9.centre} px off); in finger mode a hovered chevron keeps its rest colour (${t9.chev.mouse.bg} with the mouse → ${t9.chev.finger.bg}; completed ${t9.done.mouse.bg} → ${t9.done.finger.bg}) and so does the caret (${t9.caret.mouse.color} → ${t9.caret.finger.color}), the transitions left as written (${t9.chev.finger.dur})`, t9ok]);
 
     ranToEnd = true;
   } catch (err) {

@@ -1,0 +1,393 @@
+/* The Project Tracker pane's insides (the Project Tracker plan's step 3.3; ProjectTracker.tsx), ported
+   from the approved mockup — docs/project-tracker/mockup/pt.css, its sections "Project Tracker pane
+   (new)" and "iPad: finger-sized targets" — with the mockup's structure kept: the fold drawer's grid
+   rows 1fr ⇄ 0fr, a chevron's grow in grid columns 0fr ⇄ 1fr, the transitions with their curves and
+   durations, the clip-path's notch and point.
+
+   SIZES are em (D17). The pane's inline font-size is 14 px × the text scale clamped to [1, 1.6]
+   (lib/trackerPane.ts `trackerFontPx`), so a mockup px value v is v / 14 em — or v / F em inside an
+   element the mockup gives its own font-size of F px (its em resolves against F × the scale), which
+   lands on the same v / 14 of the pane's. ⌘+ / ⌘− scale the whole tracker with the outline.
+
+   COLOURS per D18: the tracker's blue fixed at #0055FF (not the Highlight setting), its green the
+   app's completion green (`--complete`, #06FF9A); everything else as pt.css has it, its `--bg`
+   (#1a1a1b) included, which the green's fills are mixed into and the completed disc's check is
+   painted.
+
+   HOVER follows the house rule (and the mockup): instant in, a 200 ms fade out — the duration on the
+   base rule, 0s in `:hover`.
+
+   The pane's own box (its grid row, 18 / 14 em of padding on all four sides, the hidden scrollbar)
+   is styles.css's `.tracker-pane` (step 3.1). This file is imported by the component, so it comes
+   BEFORE styles.css in the cascade: nothing here shares a selector with it but `.tracker-pane`, whose
+   two rules set different properties. */
+
+.tracker-pane {
+  --tracker-key: #0055ff; /* pt.css --pt-key and --pt-disc: ONE blue (D18) */
+  --tracker-bg: #1a1a1b; /* pt.css --bg */
+  --tracker-chev: #2b2b2c;
+  --tracker-chev-hover: #343436;
+  --tracker-chev-done: color-mix(in srgb, var(--complete) 10%, var(--tracker-bg));
+  --tracker-chev-done-hover: color-mix(in srgb, var(--complete) 15%, var(--tracker-bg));
+  --tracker-done-tag: color-mix(in srgb, var(--complete) 16%, var(--tracker-bg));
+  line-height: 1.35; /* pt.css .pf */
+}
+
+/* pt.css `.pf :where(button)`: a bare button, sized and painted by its own rule. */
+.tracker-pane :where(button) {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+/* ---- the projects ---- */
+
+.tracker-list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(26em / 14);
+}
+
+.tracker-phead {
+  display: flex;
+  align-items: center;
+  gap: calc(8em / 14);
+  height: calc(30em / 14);
+}
+
+/* A long name ellipsizes; the caret beside it never shrinks. `cursor: text` says what a click will
+   do once Phase 4 edits the label (D13). */
+.tracker-pname {
+  min-width: 0;
+  font-size: calc(26em / 14);
+  font-weight: 700;
+  line-height: calc(30 / 26);
+  color: rgba(255, 255, 255, 0.86);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: text;
+  transition: color 200ms ease;
+}
+
+.tracker-pcaret {
+  width: calc(24em / 14);
+  height: calc(24em / 14);
+  flex: none;
+  border-radius: calc(6em / 14);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-faint);
+  transition: color 200ms ease;
+}
+
+.tracker-pcaret:hover {
+  color: var(--text);
+  transition-duration: 0s;
+}
+
+/* pt.css `.ic` on the 16-unit caret, at its 1.8 stroke. */
+.tracker-pcaret svg {
+  display: block;
+  width: calc(16em / 14);
+  height: calc(16em / 14);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 200ms ease;
+}
+
+.tracker-shut .tracker-pcaret svg {
+  transform: rotate(-90deg);
+}
+
+.tracker-shut .tracker-pname {
+  color: rgba(255, 255, 255, 0.45);
+}
+
+/* A project's lane closes like the app's other drawers: grid rows 1fr ⇄ 0fr. The fold bleeds 18 / 14 em
+   to the right, through the pane's padding, so a lane wider than the pane is cut at the pane's own
+   edge and reads as "there is more". */
+.tracker-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  margin-right: calc(-18em / 14);
+  transition: grid-template-rows 280ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.tracker-shut .tracker-fold {
+  grid-template-rows: 0fr;
+}
+
+.tracker-foldclip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Unequal padding on purpose (pt.css; the lane has no fill or border, so nothing paints it): the top
+   is the gap under the project's name, the right the bleed's 18 / 14 em given back, so the last
+   chevron, scrolled to, ends where the pane's padding would have put it. It scrolls sideways —
+   under a trackpad, a wheel or a finger (D19) — with no scrollbar drawn. */
+.tracker-lane {
+  display: flex;
+  align-items: flex-start;
+  padding-top: calc(6em / 14);
+  padding-right: calc(18em / 14);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tracker-lane::-webkit-scrollbar {
+  display: none;
+}
+
+/* ---- the stages ---- */
+
+.tracker-stage {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The head's own font is 15 px in the mockup, so its lengths are in ITS em (v / 15). The rule after a
+   stage's name stops short of the last chevron's point: the right padding (unpainted, so exempt from
+   the equal-padding rule). */
+.tracker-shead {
+  display: flex;
+  align-items: center;
+  gap: calc(6em / 15);
+  height: calc(20em / 15);
+  margin-bottom: calc(8em / 15);
+  padding-right: calc(14em / 15);
+  font-size: calc(15em / 14);
+  font-weight: 700;
+  line-height: calc(20 / 15);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.tracker-skey {
+  color: var(--tracker-key);
+}
+
+/* Upper-cased by CSS only (D14): the label is the node's own characters. */
+.tracker-sname {
+  color: rgba(255, 255, 255, 0.86);
+  text-transform: uppercase;
+  cursor: text;
+}
+
+.tracker-srule {
+  flex: 1;
+  min-width: calc(12em / 15);
+  height: calc(1em / 15);
+  margin-left: calc(8em / 15);
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.tracker-chevs {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(5em / 14);
+}
+
+/* The static bar between two stages. Not a handle. */
+.tracker-sdiv {
+  flex: none;
+  width: calc(30em / 14);
+  height: calc(62em / 14);
+  margin-top: calc(28em / 14);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tracker-sbar {
+  width: calc(3em / 14);
+  height: calc(26em / 14);
+  border-radius: calc(2em / 14);
+  background: rgba(255, 255, 255, 0.3);
+}
+
+/* ---- the chevrons ---- */
+
+.tracker-cell {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+/* A chevron: 62 tall, a 12 / 14 em notch on the left and a 12 / 14 em point on the right. The side
+   padding is unequal on purpose (pt.css's own exemption): the notch and the point each take 12 of
+   the box, and the content is centred in what is left of it, as drawn — 26 = 12 + 14 on the notch's
+   side, 18 = 12 + 6 on the point's. Collapsed, the disc alone: 26 + 20 + 18 = the 64 minimum. */
+.tracker-chev {
+  height: calc(62em / 14);
+  min-width: calc(64em / 14);
+  display: flex;
+  align-items: center;
+  padding: 0 calc(18em / 14) 0 calc(26em / 14);
+  background: var(--tracker-chev);
+  clip-path: polygon(0 0, calc(100% - 12em / 14) 0, 100% 50%, calc(100% - 12em / 14) 100%, 0 100%, calc(12em / 14) 50%);
+  transition: background-color 200ms ease;
+}
+
+.tracker-chev:hover {
+  background: var(--tracker-chev-hover);
+  transition-duration: 0s;
+}
+
+.tracker-done .tracker-chev {
+  background: var(--tracker-chev-done);
+}
+
+.tracker-done .tracker-chev:hover {
+  background: var(--tracker-chev-done-hover);
+}
+
+/* Expanded ⇄ collapsed: the two text parts open from zero width (grid columns 0fr ⇄ 1fr), so the
+   chevron is exactly as wide as its content at both ends. */
+.tracker-grow {
+  display: grid;
+  grid-template-columns: 0fr;
+  transition: grid-template-columns 260ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.tracker-open .tracker-grow {
+  grid-template-columns: 1fr;
+}
+
+.tracker-growin {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+
+.tracker-open .tracker-growin {
+  opacity: 1;
+  transition-delay: 60ms;
+}
+
+/* "Phase" and the title, 16 px in the mockup: their lengths in their own em (v / 16). Side padding
+   only, unequal as drawn (the gaps round the disc); unpainted, so exempt from equal padding. */
+.tracker-word {
+  display: block;
+  padding: 0 calc(8em / 16) 0 calc(11em / 16);
+  font-size: calc(16em / 14);
+  font-weight: 600;
+  color: var(--tracker-key);
+}
+
+.tracker-title {
+  display: block;
+  padding: 0 calc(7em / 16) 0 calc(9em / 16);
+  font-size: calc(16em / 14);
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.88);
+}
+
+/* The number disc: 20 across at 11 px (v / 11), and at 10 px for two digits in the SAME circle. */
+.tracker-disc {
+  flex: none;
+  width: calc(20em / 11);
+  height: calc(20em / 11);
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--tracker-key);
+  color: #fff;
+  font-size: calc(11em / 14);
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.tracker-disc.tracker-d2 {
+  width: calc(20em / 10);
+  height: calc(20em / 10);
+  font-size: calc(10em / 14);
+  letter-spacing: -0.03em;
+}
+
+/* A completed phase's disc: the completion green holding the SPARC Design System's Checkmark
+   (icons/IconCheckmark.tsx, fill-only, its own 13 × 10 viewBox kept, so it is sized as a rectangle),
+   painted the background colour — white does not read on the green. 11 × 8.46 in the disc's 11 px. */
+.tracker-disc-done {
+  background: var(--complete);
+  color: var(--tracker-bg);
+}
+
+.tracker-disc-done svg {
+  display: block;
+  width: 1em;
+  height: calc(8.46em / 11);
+}
+
+/* Under a completed chevron: its struck-through PHASE n tag. The row is a one-cell grid whose right
+   padding leaves out the chevron's 12 / 14 em point (unpainted; Presentation Mode's marker centres in
+   the same cell, Phase 5). The docked tracker draws no marker and reserves nothing for one. */
+.tracker-under {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding-right: calc(12em / 14);
+}
+
+.tracker-under > * {
+  grid-area: 1 / 1;
+}
+
+/* Trimmed to the cap band, so its padding — 4 of its 8.5 px font's em on all four sides — is the
+   whole visible gap round the word. */
+.tracker-donetag {
+  justify-self: start;
+  align-self: start;
+  margin-top: calc(8em / 8.5);
+  padding: calc(4em / 8.5);
+  border-radius: calc(3em / 8.5);
+  background: var(--tracker-done-tag);
+  color: var(--complete);
+  font-size: calc(8.5em / 14);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  text-transform: uppercase;
+  text-decoration: line-through;
+  text-box: trim-both cap alphabetic;
+}
+
+/* ---- the iPad: finger-sized targets ---- */
+
+/* pt.css `.pf-touch .pt-pcaret`: the caret a 44 / 14 em target, pulled into the 30 / 14 em head by
+   equal negative margins above and below. On the static platform stamp (what a finger must SEE). */
+:root[data-platform="mobile"] .tracker-pcaret {
+  width: calc(44em / 14);
+  height: calc(44em / 14);
+  margin: calc(-7em / 14) 0;
+}
+
+/* Finger mode (Phase 11.1): a finger's sticky :hover recolours nothing — each hover is put back to its
+   rest colour, the transitions left as written. */
+:root[data-finger] .tracker-chev:hover {
+  background: var(--tracker-chev);
+}
+
+:root[data-finger] .tracker-done .tracker-chev:hover {
+  background: var(--tracker-chev-done);
+}
+
+:root[data-finger] .tracker-pcaret:hover {
+  color: var(--text-faint);
+}

@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  chevronPress,
+  discIsTwoDigit,
   paneHeightIn,
   TRACKER_OUTLINE_FLOOR,
   TRACKER_PANE_DEFAULT,
   TRACKER_PANE_MIN,
   trackerFontPx,
+  trackerLabelOf,
   trackerPaneShown,
   trackerRowSize,
 } from "./trackerPane";
@@ -63,5 +66,29 @@ describe("trackerFontPx (D17)", () => {
     expect(trackerFontPx(22.4)).toBeCloseTo(22.4, 9);
     expect(trackerFontPx(28)).toBeCloseTo(22.4, 9);
     expect(trackerFontPx(40)).toBeCloseTo(22.4, 9);
+  });
+});
+
+describe("what the pane draws (step 3.3)", () => {
+  it("labels a node by its FIRST line (D14), the rest left out, an empty text empty", () => {
+    expect(trackerLabelOf("Apollo")).toBe("Apollo");
+    expect(trackerLabelOf("Apollo\nits second line\nand a third")).toBe("Apollo");
+    expect(trackerLabelOf("\nonly a second line")).toBe("");
+    expect(trackerLabelOf("")).toBe("");
+    // Upper-casing is the stage name's CSS, never the label's: the characters are the node's own.
+    expect(trackerLabelOf("alpha")).toBe("alpha");
+  });
+
+  it("draws a two-digit disc from 10 on (the mockup's .pt-d2)", () => {
+    expect([1, 9, 10, 55, 99, 100].map(discIsTwoDigit)).toEqual([false, false, true, true, true, true]);
+  });
+
+  it("resolves a chevron's click per D13: collapsed expands, expanded collapses unless the title text was hit", () => {
+    expect(chevronPress(false, false)).toBe("expand");
+    // A collapsed chevron's title has no width, but a click that somehow names it still expands.
+    expect(chevronPress(false, true)).toBe("expand");
+    expect(chevronPress(true, false)).toBe("collapse");
+    // The title text of an expanded chevron is the label's (Phase 4 edits it): never a collapse.
+    expect(chevronPress(true, true)).toBe("label");
   });
 });

@@ -230,7 +230,8 @@ body {
 
 /* em off the pane's inline font-size, 14px × the clamped text scale (D17), so a mockup px value ÷ 14
    is its em value here: 18px of padding on all four sides (pt.css `.pt-pane`). The scrollbar is
-   hidden, as the outline's is not: the mockup's pane draws none. */
+   hidden, as the outline's is not: the mockup's pane draws none. Everything inside the pane — the
+   projects, their lanes, the chevrons (step 3.3) — is components/ProjectTracker.css. */
 .tracker-pane {
   grid-area: tracker;
   min-width: 0;
@@ -243,31 +244,6 @@ body {
 
 .tracker-pane::-webkit-scrollbar {
   display: none;
-}
-
-/* Step 3.1's shell: one line per project, its name (step 3.3 draws the lanes). pt.css `.pt-list`,
-   `.pt-phead`, `.pt-pname`. */
-.tracker-list {
-  display: flex;
-  flex-direction: column;
-  gap: calc(26em / 14);
-}
-
-.tracker-phead {
-  display: flex;
-  align-items: center;
-  height: calc(30em / 14);
-}
-
-.tracker-pname {
-  min-width: 0;
-  font-size: calc(26em / 14);
-  font-weight: 700;
-  line-height: calc(30 / 26);
-  color: rgba(255, 255, 255, 0.86);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* The divider between the tracker and the outline (pt.css `.pf-split`): its 1px row stays in the
