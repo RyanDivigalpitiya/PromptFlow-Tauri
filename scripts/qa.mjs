@@ -22608,9 +22608,12 @@ const trackerPane = await (async () => {
     checks.push([`29 T4 (3.3): an expanded chevron is exactly as wide as its content — the notch side, "Phase", the disc, the title and the point side, each grow as wide as its text and padding — and a collapsed one shows only its disc, 64 px; at 14 px ${t4.at14.map((x) => `${x.id} ${x.open ? "open" : "shut"} ${Math.round(x.w * 100) / 100} (grows ${x.grows.map((v) => Math.round(v * 10) / 10).join("/")})`).join(", ")}; an empty title leaves only its padding (${t4.empty.grows.map((v) => Math.round(v * 10) / 10).join("/")}); at 20 px ${t4.at20.map((x) => Math.round(x.w * 100) / 100).join(", ")}`, t4ok]);
 
     // T5: the clicks (D13) and what they write (D12): a collapsed chevron expands, an expanded one collapses
-    // unless its title text was clicked (Phase 4's), a completed one the same; a project's or a stage's name
-    // does nothing yet; the caret folds and unfolds. The outline's row being edited keeps its editor and
-    // caret through all of it, and nothing reaches the store.
+    // unless its title text was clicked, a completed one the same; a project's or a stage's name, like an
+    // expanded chevron's title, neither folds nor collapses anything; the caret folds and unfolds. The outline's
+    // row being edited keeps its editor and caret through every press that is not a label's, and nothing
+    // reaches the store. Since Phase 4 (step 4.1) a click on a label EDITS it (section 30 has the editor): the
+    // label takes the focus from the outline's row, so after each label press the row's caret is put back where
+    // it was (the app's own focusNode) before the next press, whose keeping of it is then judged as before.
     await lp.locator('.node-row[data-node-id="np"] .node-text-static').click();
     await frames(lp);
     const editorOf = () =>
@@ -22641,41 +22644,59 @@ const trackerPane = await (async () => {
       const caret = p.querySelector(".tracker-pcaret");
       return { shut: p.classList.contains("tracker-shut"), fold: Math.round(fold.getBoundingClientRect().height * 100) / 100, inert: p.querySelector(".tracker-foldclip").inert, label: caret.getAttribute("aria-label"), expanded: caret.getAttribute("aria-expanded"), rotate: getComputedStyle(caret.querySelector("svg")).transform, nameColor: getComputedStyle(p.querySelector(".tracker-pname")).color };
     }, id);
-    const click = async (name, sel, read) => {
+    /** The tracker label being edited, if any: its node and whether it holds the focus (section 30). */
+    const labelEditing = () =>
+      lp.evaluate(() => {
+        const el = document.querySelector(".tracker-pane .tracker-editing");
+        if (!el) return null;
+        const host = el.closest("[data-phase-id], [data-stage-id], [data-project-id]");
+        return { id: host?.dataset.phaseId ?? host?.dataset.stageId ?? host?.dataset.projectId ?? null, active: document.activeElement === el };
+      });
+    /** After a label's press: the outline row's caret put back where it was, the label's edit ending with it. */
+    const refocus = async () => {
+      await lp.evaluate(async (offset) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusNode("np", "main", { type: "at", offset }), t5.editor.caret);
+      await frames(lp);
+      await lp.evaluate(() => {
+        window.__qaLaneEditor = document.activeElement;
+      });
+    };
+    const click = async (name, sel, read, label = false) => {
       await lp.locator(sel).click();
       await lp.waitForTimeout(400);
       await settle(lp);
       const v = await viewOf(lp);
-      t5.steps.push({ name, view: { chevrons: v.chevrons, folded: v.folded }, state: await read(), editor: await editorOf() });
+      t5.steps.push({ name, label, view: { chevrons: v.chevrons, folded: v.folded }, state: await read(), editor: await editorOf(), editing: await labelEditing() });
+      if (label) await refocus();
       return t5.steps.at(-1);
     };
     const cellSel = (id, part) => `.tracker-cell[data-phase-id="${id}"] ${part}`;
     const k1 = await click("collapsed → expand", cellSel("nps1p0", ".tracker-disc"), () => cellState("nps1p0"));
-    const k2 = await click("expanded's title → nothing (Phase 4)", cellSel("nps0p3", ".tracker-title"), () => cellState("nps0p3"));
+    const k2 = await click("expanded's title → its edit (Phase 4)", cellSel("nps0p3", ".tracker-title"), () => cellState("nps0p3"), true);
     const k3 = await click("expanded's disc → collapse", cellSel("nps0p3", ".tracker-disc"), () => cellState("nps0p3"));
     const k4 = await click("completed collapsed → expand", cellSel("nps0p0", ".tracker-disc"), () => cellState("nps0p0"));
-    const k5 = await click("completed expanded's title → nothing", cellSel("nps0p0", ".tracker-title"), () => cellState("nps0p0"));
+    const k5 = await click("completed expanded's title → its edit", cellSel("nps0p0", ".tracker-title"), () => cellState("nps0p0"), true);
     const k6 = await click("completed expanded's word → collapse", cellSel("nps0p0", ".tracker-word"), () => cellState("nps0p0"));
-    const k7 = await click("a project's name → nothing (Phase 4)", '.tracker-project[data-project-id="cs"] .tracker-pname', () => projState("cs"));
-    const k8 = await click("a stage's name → nothing (Phase 4)", '.tracker-stage[data-stage-id="css0"] .tracker-sname', () => projState("cs"));
+    const k7 = await click("a project's name → its edit (Phase 4)", '.tracker-project[data-project-id="cs"] .tracker-pname', () => projState("cs"), true);
+    const k8 = await click("a stage's name → its edit (Phase 4)", '.tracker-stage[data-stage-id="css0"] .tracker-sname', () => projState("cs"), true);
     const k9 = await click("caret → fold", '.tracker-project[data-project-id="cs"] .tracker-pcaret', () => projState("cs"));
     const k10 = await click("caret → unfold", '.tracker-project[data-project-id="cs"] .tracker-pcaret', () => projState("cs"));
     t5.calls = await lp.evaluate((n) => window.__PF_QA_CALLS.slice(n).map((x) => x.cmd), callsAt);
     log.t5 = t5;
+    const edits = (k, id) => k.editing?.id === id && k.editing.active && k.editor.row === null;
     const t5ok =
       t5.editor.row === "np" &&
       same(k1.view.chevrons, { np: { nps1p0: true } }) && k1.state.open && k1.state.expanded === "true" &&
-      same(k2.view, k1.view) && k2.state.open &&
+      same(k2.view, k1.view) && k2.state.open && edits(k2, "nps0p3") &&
       same(k3.view.chevrons, { np: { nps1p0: true, nps0p3: false } }) && !k3.state.open && k3.state.expanded === "false" &&
       same(k4.view.chevrons, { np: { nps1p0: true, nps0p3: false, nps0p0: true } }) && k4.state.open &&
-      same(k5.view, k4.view) && k5.state.open &&
+      same(k5.view, k4.view) && k5.state.open && edits(k5, "nps0p0") &&
       same(k6.view.chevrons, { np: { nps1p0: true, nps0p3: false, nps0p0: false } }) && !k6.state.open &&
-      same(k7.view, k6.view) && !k7.state.shut && same(k8.view, k6.view) && !k8.state.shut &&
+      same(k7.view, k6.view) && !k7.state.shut && edits(k7, "cs") && same(k8.view, k6.view) && !k8.state.shut && edits(k8, "css0") &&
       same(k9.view.folded, ["cs"]) && k9.state.shut && k9.state.fold === 0 && k9.state.inert && k9.state.label === "Expand SPARC Chemical Sensing" && k9.state.expanded === "false" && /matrix\(0, -1, 1, 0/.test(k9.state.rotate) && sameRgba(k9.state.nameColor, [255, 255, 255, 0.45]) &&
       same(k10.view.folded, []) && !k10.state.shut && k10.state.fold > 100 && !k10.state.inert && k10.state.label === "Collapse SPARC Chemical Sensing" && k10.state.expanded === "true" && k10.state.rotate === "none" &&
-      t5.steps.every((s) => s.editor.row === "np" && s.editor.same && s.editor.caret === t5.editor.caret) &&
+      t5.steps.filter((s) => !s.label).every((s) => s.editing === null && s.editor.row === "np" && s.editor.same && s.editor.caret === t5.editor.caret) &&
       t5.calls.length === 0;
-    checks.push([`29 T5 (3.3; D13, D12): ${t5.steps.map((s) => `${s.name}: ${JSON.stringify(s.view)}`).join("; ")} — the folded lane ${k9.state.fold} px tall and inert, its caret "${k9.state.label}" (${k9.state.expanded}) turned ${k9.state.rotate}, the name dimmed to ${k9.state.nameColor}; unfolded ${k10.state.fold} px; the outline's row np being edited kept its editor and its caret at ${t5.editor.caret} throughout (${JSON.stringify(t5.steps.map((s) => s.editor.caret))}), and the clicks invoked nothing (${JSON.stringify(t5.calls)})`, t5ok]);
+    checks.push([`29 T5 (3.3; D13, D12): ${t5.steps.map((s) => `${s.name}: ${JSON.stringify(s.view)}${s.label ? ` (edited: ${JSON.stringify(s.editing)})` : ""}`).join("; ")} — the folded lane ${k9.state.fold} px tall and inert, its caret "${k9.state.label}" (${k9.state.expanded}) turned ${k9.state.rotate}, the name dimmed to ${k9.state.nameColor}; unfolded ${k10.state.fold} px; the outline's row np being edited kept its editor and its caret at ${t5.editor.caret} through every press that was not a label's (${JSON.stringify(t5.steps.filter((s) => !s.label).map((s) => s.editor.caret))}), and the clicks invoked nothing (${JSON.stringify(t5.calls)})`, t5ok]);
 
     // T6: the transitions, read as computed values in both states — the chevron's and the caret's hovers
     // arrive at once and fade out over 200 ms (the house rule, as pt.css has them), the grow's 260 ms and
@@ -22824,7 +22845,10 @@ const trackerPane = await (async () => {
       return { sw: name.scrollWidth, cw: name.clientWidth, overflow: s.textOverflow, ws: s.whiteSpace, caretW: caret.width, caretR: Math.round(caret.right * 100) / 100, inner: Math.round((pr.right - parseFloat(getComputedStyle(pane).paddingRight)) * 100) / 100 };
     });
     log.t8 = t8;
-    checks.push([`29 T8 (3.3): a long project name is cut short with an ellipsis (${t8.sw} px of text in ${t8.cw}, ${t8.overflow}, ${t8.ws}) and its caret keeps its ${t8.caretW} px inside the pane's padding (its right edge ${t8.caretR} ≤ ${t8.inner})`, t8.sw > t8.cw + 50 && t8.overflow === "ellipsis" && t8.ws === "nowrap" && near(t8.caretW, 24) && t8.caretR <= t8.inner + 0.5]);
+    // One line, never wrapped: pt.css's `nowrap` until Phase 4, `pre` since step 4.1 — still one line, but the
+    // label draws its node's spaces as typed, as its in-place editor must, so an edit moves no glyph (section 30's
+    // E1 and E9).
+    checks.push([`29 T8 (3.3): a long project name is cut short with an ellipsis (${t8.sw} px of text in ${t8.cw}, ${t8.overflow}, ${t8.ws}) and its caret keeps its ${t8.caretW} px inside the pane's padding (its right edge ${t8.caretR} ≤ ${t8.inner})`, t8.sw > t8.cw + 50 && t8.overflow === "ellipsis" && t8.ws === "pre" && near(t8.caretW, 24) && t8.caretR <= t8.inner + 0.5]);
 
     // The docs' desktop screenshot: the pane at 1440 × 900, at rest — every project untouched again (the
     // clicks above touched np's and fl's chevrons), nothing focused, the pointer parked.
@@ -24933,6 +24957,720 @@ const trackerPane = await (async () => {
 })();
 const trackerPaneChecks = trackerPane.checks;
 
+// ---- 30. tracker: labels (Project Tracker Phase 4) ------------------------------------------------------
+qaSection("30. tracker: labels (Project Tracker Phase 4) · 4.1–4.2: the label editor and its commit path");
+// The Project Tracker's labels edited in place (the hub dev plan's Phase 4; docs/project-tracker/README.md
+// "Editing labels"; src/components/TrackerLabel.tsx, src/lib/trackerLabel.ts, src/state/trackerLabel.ts).
+// Step 4.1's checks (E1–E3, E9): a click on a project's name, a stage's name or an expanded chevron's title makes
+// that label's own element editable in place — its box, its type and every glyph where they were, its pixels
+// identical with the caret hidden (E1) — with the caret exactly where the click landed (E2), a long name
+// clipped and scrolled inside its own box while edited, never widening the layout (E3), and the labels' spaces
+// drawn as typed (E9). Step 4.2's (E4–E8, E10): the commit path — every keystroke one set_text of the node's whole
+// text, the first line spliced and the rest kept byte for byte, the three run arrays carried through the splice
+// (E4); RowEditor's echo guard and adoption, a change made elsewhere adopted mid-edit with the caret carried
+// (E5); ⌘Z reaching the store's undo as in a row, its answer adopted (E6); IME composition never committed
+// half-way, Enter committing the candidate (E7); a paste made one line, no break by any route, ⌘B / Tab doing
+// nothing, a copy taking the node's characters (E8); and how an edit ends — Enter, Esc, a press elsewhere in
+// the pane or in the outline, another label — with a space typed in a title never pressing its chevron (E10).
+// The stub never echoes set_text, so the store's answers are staged through __PF_QA_DELTA (`answer`, `echo`).
+const trackerLabels = await (async () => {
+  const checks = [];
+  const log = {};
+  let ranToEnd = false;
+  const pages = [];
+  try {
+    const APP_IMPORT = `window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`;
+    const PERSIST = `localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 14, drill: null, focusPaneExpanded: true, focusPaneLayout: "sidebar", focusSidebarWidth: 280, focusTopHeight: "auto" }))});`;
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const near = (a, b, tol = 0.51) => typeof a === "number" && typeof b === "number" && Math.abs(a - b) <= tol;
+    const snap = (nodes) => ({ rev: 1, nodes, canUndo: false, canRedo: false });
+    const deskPage = async (nodes, { width = 1440, height = 900 } = {}) => {
+      const pg = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark" });
+      pages.push(pg);
+      pg.on("pageerror", (e) => errors.push(String(e)));
+      pg.on("console", (m) => {
+        if (m.type() === "error") errors.push(m.text());
+      });
+      await pg.addInitScript(tauriStub, snap(nodes));
+      await pg.addInitScript(APP_IMPORT + PERSIST);
+      await pg.goto(URL_, { waitUntil: "domcontentloaded" });
+      await pg.waitForSelector(".tracker-pane .tracker-pname", { timeout: 15000 });
+      await pg.addStyleTag({ content: "html,body{background:#101014 !important}" });
+      await pg.waitForTimeout(400);
+      return pg;
+    };
+    const frames = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const settle = async (pg) => {
+      await frames(pg);
+      await pg.waitForTimeout(120);
+      await frames(pg);
+    };
+
+    // Lumen: a two-line name with two spaces in its first line, bold on the name, italic in its second line and
+    // an underline from inside the name across the break; its stage "Build out" (a second line too); its phases —
+    // a two-line title with runs in the second line (the first incomplete phase, so expanded at rest), a plain
+    // one-line title, and one holding an emoji. Lyra: a name long enough to be ellipsized. Then plain rows.
+    const LUMEN = "Lumen  Labs\nthe name's second line, kept";
+    const WIRE = "Wire the board\nchecklist: power, ground";
+    const SHIP = "Ship 🚀 it\nnotes";
+    const LONG = "Lyra, a project whose name runs on long enough to pass the right edge of the pane, which cuts it short";
+    const LABEL_NODES = [
+      node("lp", null, 0, LUMEN, "bulletPoint", { trackerRole: "project", boldRanges: [0, 11], italicRanges: [12, 3], underlineRanges: [6, 9] }),
+      node("ls1", "lp", 0, "Build out\nwhat the stage holds", "bulletPoint", { trackerRole: "stage", boldRanges: [0, 9], italicRanges: [10, 4] }),
+      node("lpa", "ls1", 0, WIRE, "checkbox", { boldRanges: [0, 14], italicRanges: [15, 9], underlineRanges: [26, 5] }),
+      node("lpb", "ls1", 1024, "Second phase", "checkbox", { boldRanges: [0, 12] }),
+      node("lpc", "ls1", 2048, SHIP, "checkbox", { boldRanges: [5, 2], italicRanges: [11, 5] }),
+      node("ll", null, 1024, LONG, "bulletPoint", { trackerRole: "project" }),
+      node("lls1", "ll", 0, "Only", "bulletPoint", { trackerRole: "stage" }),
+      node("llp1", "lls1", 0, "One phase", "checkbox"),
+      ...Array.from({ length: 6 }, (_, i) => node(`lo${i}`, null, (2 + i) * 1024, `Outline row ${i}`, "bulletPoint")),
+    ];
+    const SEL = {
+      lp: '.tracker-project[data-project-id="lp"] .tracker-pname',
+      ll: '.tracker-project[data-project-id="ll"] .tracker-pname',
+      ls1: '.tracker-stage[data-stage-id="ls1"] .tracker-sname',
+      lpa: '.tracker-cell[data-phase-id="lpa"] .tracker-title',
+      lpb: '.tracker-cell[data-phase-id="lpb"] .tracker-title',
+      lpc: '.tracker-cell[data-phase-id="lpc"] .tracker-title',
+    };
+    const DISC = (id) => `.tracker-cell[data-phase-id="${id}"] .tracker-disc`;
+
+    /** A label as drawn and as edited: its text and DOM, whether it is being edited (and has the focus), the
+     * caret (anchor / focus offsets in its text), its box, the right edge of its margin box, its type, every
+     * glyph's box, and what an edit may change (scroll, ellipsis, caret colour, outline, cursor). */
+    const readLabel = (pg, sel) =>
+      pg.evaluate((sel) => {
+        const el = document.querySelector(sel);
+        if (!el) return null;
+        const q = (n) => Math.round(n * 100) / 100;
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        const t = el.childNodes.length === 1 && el.firstChild.nodeType === 3 ? el.firstChild : null;
+        const glyphs = [];
+        if (t) {
+          for (let i = 0; i < t.length; ) {
+            const c = t.data.charCodeAt(i);
+            const n = c >= 0xd800 && c <= 0xdbff ? 2 : 1;
+            const rg = document.createRange();
+            rg.setStart(t, i);
+            rg.setEnd(t, i + n);
+            const g = rg.getBoundingClientRect();
+            glyphs.push([q(g.left), q(g.top), q(g.width), q(g.height)]);
+            i += n;
+          }
+        }
+        const s = getSelection();
+        const pos = (node, off) => {
+          const rg = document.createRange();
+          rg.selectNodeContents(el);
+          rg.setEnd(node, off);
+          return rg.toString().length;
+        };
+        const caret = s.rangeCount && el.contains(s.anchorNode) && el.contains(s.focusNode) ? { anchor: pos(s.anchorNode, s.anchorOffset), focus: pos(s.focusNode, s.focusOffset) } : null;
+        let caretX = null;
+        if (caret && s.focusNode) {
+          const rg = document.createRange();
+          rg.setStart(s.focusNode, s.focusOffset);
+          rg.collapse(true);
+          caretX = q(rg.getBoundingClientRect().left);
+        }
+        const next = el.nextElementSibling;
+        return {
+          text: el.textContent,
+          shown: el.innerText,
+          nodes: el.childNodes.length,
+          oneNode: t !== null || el.childNodes.length === 0,
+          editable: el.getAttribute("contenteditable"),
+          editing: el.classList.contains("tracker-editing"),
+          active: document.activeElement === el,
+          caret,
+          caretX,
+          box: [q(r.left), q(r.top), q(r.width), q(r.height)],
+          outerRight: q(r.right + parseFloat(cs.marginRight)),
+          type: [cs.fontFamily, cs.fontSize, cs.fontWeight, cs.fontStyle, cs.letterSpacing, cs.textTransform, cs.lineHeight, cs.color, cs.whiteSpace, cs.textAlign],
+          glyphs,
+          next: next ? q(next.getBoundingClientRect().left) : null,
+          scrollLeft: el.scrollLeft,
+          scrollW: el.scrollWidth,
+          clientW: el.clientWidth,
+          overflow: cs.textOverflow,
+          caretColor: cs.caretColor,
+          outline: cs.outlineStyle,
+          cursor: cs.cursor,
+          select: cs.webkitUserSelect ?? cs.userSelect,
+        };
+      }, sel);
+    /** The viewport point just inside the character after boundary `k` of a label's text (its left edge + a
+     * little), or just inside the last one's right edge for the end — a click there means "the caret at k". */
+    const boundaryPoint = (pg, sel, k) =>
+      pg.evaluate(
+        ({ sel, k }) => {
+          const el = document.querySelector(sel);
+          const t = el.firstChild;
+          const width = (i) => {
+            const c = t.data.charCodeAt(i);
+            return c >= 0xd800 && c <= 0xdbff ? 2 : 1;
+          };
+          const rect = (i) => {
+            const rg = document.createRange();
+            rg.setStart(t, i);
+            rg.setEnd(t, i + width(i));
+            return rg.getBoundingClientRect();
+          };
+          if (k < t.length) {
+            const r = rect(k);
+            return { x: r.left + Math.min(1.5, r.width / 4), y: r.top + r.height / 2 };
+          }
+          let last = t.length - 1;
+          const lc = t.data.charCodeAt(last);
+          if (lc >= 0xdc00 && lc <= 0xdfff) last--;
+          const r = rect(last);
+          return { x: r.right - Math.min(1.5, r.width / 4), y: r.top + r.height / 2 };
+        },
+        { sel, k },
+      );
+    const park = async (pg) => {
+      await pg.mouse.move(1420, 880, { steps: 2 });
+      await pg.waitForTimeout(250);
+    };
+    /** Click a label at boundary `k` (the mouse moved there first, so its hover is settled). */
+    const clickAt = async (pg, sel, k) => {
+      const p = await boundaryPoint(pg, sel, k);
+      await pg.mouse.move(p.x, p.y, { steps: 2 });
+      await pg.waitForTimeout(60);
+      await pg.mouse.down();
+      await pg.mouse.up();
+      await frames(pg);
+      return p;
+    };
+    /** End whatever edit is on (the label loses the focus) and clear the outline's. */
+    const leave = async (pg) => {
+      await pg.evaluate(async () => {
+        document.activeElement?.blur?.();
+        (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().clearFocus();
+      });
+      await frames(pg);
+    };
+    const callsNow = (pg) => pg.evaluate(() => window.__PF_QA_CALLS.length);
+    const sentSince = (pg, mark, id) =>
+      pg.evaluate(
+        ({ mark, id }) =>
+          window.__PF_QA_CALLS.slice(mark)
+            .filter((c) => c.cmd === "set_text" && (id === null || c.args.node === id))
+            .map((c) => ({ node: c.args.node, text: c.args.text, bold: c.args.boldRanges, italic: c.args.italicRanges, underline: c.args.underlineRanges })),
+        { mark, id },
+      );
+    const cmdsSince = (pg, mark) => pg.evaluate((mark) => window.__PF_QA_CALLS.slice(mark).map((c) => c.cmd).filter((c) => c !== "log_msg"), mark);
+    let clock = T + 5000;
+    /** Stage a record of node `id`: the mirror's own record with `patch` over it, from `origin` — "main" is this
+     * window's own gesture (an echo), the default a peer's. */
+    const answer = (pg, id, patch, origin = "w1") =>
+      pg.evaluate(
+        async ({ id, patch, origin }) => {
+          const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+          window.__PF_QA_DELTA([{ type: "upsert", node: { ...mirror.get(id), ...patch } }], origin);
+        },
+        { id, patch: { ...patch, updatedAt: ++clock }, origin },
+      );
+    const runsOf = (s) => ({ text: s.text, boldRanges: s.bold ?? [], italicRanges: s.italic ?? [], underlineRanges: s.underline ?? [] });
+    /** The store's echo of a set_text this window sent. */
+    const echo = async (pg, s) => {
+      await answer(pg, s.node, runsOf(s), "main");
+      await frames(pg);
+    };
+    const viewOf = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().tracker);
+    const restOf = (s) => s.slice(s.indexOf("\n"));
+
+    const pg = await deskPage(LABEL_NODES);
+    // lpb and lpc expanded (a click on each collapsed chevron), so their titles show; lpa is open by default.
+    for (const id of ["lpb", "lpc"]) {
+      await pg.locator(DISC(id)).click();
+      await pg.waitForTimeout(150);
+    }
+    await pg.waitForTimeout(400);
+    await park(pg);
+
+    // ---- E1 (4.1): the label's box and type do not change by a pixel ----------------------------------------
+    // For each kind of label: the label at rest under the pointer, then one click on it — the same element now
+    // being edited, holding the focus, with the same box (the project name's clip reaches 2 px further right
+    // into the gap before its fold caret, the margin giving them back: its margin box's right edge is where it
+    // was), the same type, every glyph where it was, the next thing in the row where it was, and the pixels of
+    // the row identical (the caret hidden in the shot, as Playwright takes it).
+    const E1 = [
+      ["lp", SEL.lp, 3, '.tracker-project[data-project-id="lp"] .tracker-phead'],
+      ["ls1", SEL.ls1, 2, '.tracker-stage[data-stage-id="ls1"] .tracker-shead'],
+      ["lpa", SEL.lpa, 5, '.tracker-cell[data-phase-id="lpa"] .tracker-chev'],
+    ];
+    const e1 = {};
+    for (const [id, sel, k, rowSel] of E1) {
+      const p = await boundaryPoint(pg, sel, k);
+      await pg.mouse.move(p.x, p.y, { steps: 2 });
+      await pg.waitForTimeout(300);
+      const row = await pg.locator(rowSel).boundingBox();
+      const clip = { x: Math.floor(row.x) - 4, y: Math.floor(row.y) - 4, width: Math.ceil(row.width) + 8, height: Math.ceil(row.height) + 8 };
+      await pg.evaluate((sel) => {
+        window.__qaLabelEl = document.querySelector(sel);
+      }, sel);
+      const before = await readLabel(pg, sel);
+      const shotBefore = await pg.screenshot({ clip });
+      await pg.mouse.down();
+      await pg.mouse.up();
+      await settle(pg);
+      const after = await readLabel(pg, sel);
+      const shotAfter = await pg.screenshot({ clip });
+      const sameEl = await pg.evaluate((sel) => document.querySelector(sel) === window.__qaLabelEl, sel);
+      if (id === "lp") await pg.screenshot({ path: `${OUT}/tracker-label-editing.png`, clip: { x: clip.x - 20, y: clip.y - 20, width: Math.min(900, clip.width + 40), height: clip.height + 40 } });
+      e1[id] = { before, after, sameEl, pixels: shotBefore.equals(shotAfter), shotBytes: [shotBefore.length, shotAfter.length] };
+      await leave(pg);
+      await park(pg);
+    }
+    log.e1 = Object.fromEntries(Object.entries(e1).map(([k, v]) => [k, { box: [v.before.box, v.after.box], outer: [v.before.outerRight, v.after.outerRight], next: [v.before.next, v.after.next], caret: v.after.caret, pixels: v.pixels, editable: v.after.editable, caretColor: v.after.caretColor }]));
+    const e1ok = (id) => {
+      const { before: a, after: z, sameEl, pixels } = e1[id];
+      const boxOk = id === "lp" ? same(a.box.slice(0, 2), z.box.slice(0, 2)) && a.box[3] === z.box[3] && near(z.box[2] - a.box[2], 2, 0.011) && a.outerRight === z.outerRight : same(a.box, z.box) && a.outerRight === z.outerRight;
+      return sameEl && !a.editing && a.editable === null && z.editing && z.active && z.editable === "plaintext-only" && boxOk && same(a.type, z.type) && same(a.glyphs, z.glyphs) && a.glyphs.length > 3 && a.next === z.next && a.text === z.text && pixels && z.caretColor === "rgb(255, 255, 255)" && z.outline === "none" && z.cursor === "text" && z.select === "text" && z.nodes === 1;
+    };
+    checks.push([`30 E1 (4.1, D14): a click on a label makes its own element editable in place and moves nothing — ${E1.map(([id]) => `${id}: the same element ${e1[id].sameEl}, ${e1[id].after.editable}, focused ${e1[id].after.active}; box ${e1[id].before.box.join(" ")} → ${e1[id].after.box.join(" ")} (margin-box right ${e1[id].before.outerRight} → ${e1[id].after.outerRight}), the next in its row at ${e1[id].before.next} → ${e1[id].after.next}, type ${same(e1[id].before.type, e1[id].after.type) ? "the same" : "CHANGED"}, ${e1[id].before.glyphs.length} glyphs ${same(e1[id].before.glyphs, e1[id].after.glyphs) ? "in place" : "MOVED"}, the row's pixels ${e1[id].pixels ? "identical" : "DIFFERENT"} with the caret hidden; caret ${e1[id].after.caretColor}`).join("; ")} (the project name's clip reaches 2 px into the gap before its fold caret while edited, unpainted, so a caret at its end shows)`, E1.every(([id]) => e1ok(id))]);
+
+    // ---- E2 (4.1): one click puts the caret where it landed -------------------------------------------------
+    // At several boundaries of each label (its start, inside, between the two spaces, on either side of an
+    // emoji, its end): the caret collapsed exactly there — never select-all, never the end. Then, while the label
+    // is edited, a second click elsewhere in it moves the caret there (WebKit's own: the press is the label's),
+    // in the same element, and a double-click selects a word.
+    const E2 = [
+      ["lp", SEL.lp, [0, 3, 6, 11]],
+      ["ls1", SEL.ls1, [0, 2, 5, 9]],
+      ["lpa", SEL.lpa, [0, 4, 9, 14]],
+      ["lpc", SEL.lpc, [5, 7, 10]],
+    ];
+    const e2 = { clicks: [] };
+    for (const [id, sel, ks] of E2) {
+      for (const k of ks) {
+        await clickAt(pg, sel, k);
+        const r = await readLabel(pg, sel);
+        e2.clicks.push({ id, k, caret: r.caret, editing: r.editing && r.active });
+        await leave(pg);
+      }
+    }
+    await clickAt(pg, SEL.lpa, 2);
+    await pg.evaluate((sel) => {
+      window.__qaLabelEl = document.querySelector(sel);
+    }, SEL.lpa);
+    await clickAt(pg, SEL.lpa, 11);
+    e2.second = { ...(await readLabel(pg, SEL.lpa)), sameEl: await pg.evaluate((sel) => document.querySelector(sel) === window.__qaLabelEl, SEL.lpa) };
+    {
+      const p = await boundaryPoint(pg, SEL.lpa, 6);
+      await pg.mouse.dblclick(p.x, p.y);
+      await frames(pg);
+    }
+    e2.word = await readLabel(pg, SEL.lpa);
+    e2.wordText = await pg.evaluate(() => getSelection().toString());
+    await leave(pg);
+    log.e2 = { clicks: e2.clicks.map((c) => `${c.id}@${c.k}:${JSON.stringify(c.caret)}`), second: e2.second.caret, word: [e2.word.caret, e2.wordText] };
+    const e2ok = e2.clicks.every((c) => c.editing && c.caret && c.caret.anchor === c.k && c.caret.focus === c.k) && e2.second.editing && e2.second.active && e2.second.sameEl && same(e2.second.caret, { anchor: 11, focus: 11 }) && e2.word.editing && e2.wordText === "the" && same(e2.word.caret, { anchor: 5, focus: 8 });
+    checks.push([`30 E2 (4.1): one click puts the caret where it landed — ${e2.clicks.map((c) => `${c.id} at ${c.k} → ${c.caret ? (c.caret.anchor === c.caret.focus ? c.caret.anchor : `${c.caret.anchor}–${c.caret.focus}`) : "none"}`).join(", ")}; a second click in the label being edited moves the caret there (${JSON.stringify(e2.second.caret)}, the same element ${e2.second.sameEl}) and a double-click selects a word ("${e2.wordText}", ${JSON.stringify(e2.word.caret)})`, e2ok]);
+
+    // ---- E3 (4.1): a long name, edited -----------------------------------------------------------------------
+    // Lyra's name is ellipsized at rest. A click near the right edge of what shows puts the caret there; the name
+    // is clipped instead of ellipsized while edited (its glyphs where they were) and its box and its fold caret
+    // stay put; ⌘→ and a typed "!" take the caret to the end, which the name scrolls inside its own box to show
+    // (never wider, the fold caret where it was), the set_text the whole one-line name; Esc ends the edit and the
+    // name is back at its start, ellipsized.
+    const e3 = {};
+    e3.rest = await readLabel(pg, SEL.ll);
+    {
+      const k = e3.rest.glyphs.reduce((best, g, i) => (g[0] + g[2] < e3.rest.box[0] + e3.rest.box[2] - 24 ? i : best), 0);
+      e3.k = k;
+      await clickAt(pg, SEL.ll, k);
+    }
+    e3.edit = await readLabel(pg, SEL.ll);
+    const e3mark = await callsNow(pg);
+    await pg.keyboard.press("Meta+ArrowRight");
+    await pg.keyboard.type("!");
+    await settle(pg);
+    e3.end = await readLabel(pg, SEL.ll);
+    e3.sent = await sentSince(pg, e3mark, "ll");
+    await pg.keyboard.press("Escape");
+    await settle(pg);
+    e3.after = await readLabel(pg, SEL.ll);
+    log.e3 = { k: e3.k, rest: { box: e3.rest.box, next: e3.rest.next, overflow: e3.rest.overflow, sw: e3.rest.scrollW, cw: e3.rest.clientW }, edit: { caret: e3.edit.caret, overflow: e3.edit.overflow, box: e3.edit.box, next: e3.edit.next }, end: { caret: e3.end.caret, caretX: e3.end.caretX, scrollLeft: e3.end.scrollLeft, box: e3.end.box, next: e3.end.next }, sent: e3.sent.map((s) => s.text.slice(-12)), after: { scrollLeft: e3.after.scrollLeft, overflow: e3.after.overflow, editing: e3.after.editing } };
+    // The glyphs the ellipsis hides at rest are zero-wide there (WebKit truncates them); each one that shows is compared.
+    const e3cut = e3.rest.glyphs.filter((g) => g[2] === 0).length;
+    const e3BoxKept = (x) => x.box[0] === e3.rest.box[0] && x.box[1] === e3.rest.box[1] && x.box[3] === e3.rest.box[3] && x.next === e3.rest.next && near(x.box[2], e3.rest.box[2] + 2, 0.011);
+    const e3ok =
+      e3.rest.overflow === "ellipsis" && e3.rest.scrollW > e3.rest.clientW + 100 && e3.rest.scrollLeft === 0 &&
+      e3.edit.editing && e3.edit.active && same(e3.edit.caret, { anchor: e3.k, focus: e3.k }) && e3.edit.overflow === "clip" && e3.edit.scrollLeft === 0 && e3cut > 0 && e3.rest.glyphs.every((g, i) => g[2] === 0 || same(g, e3.edit.glyphs[i])) && e3BoxKept(e3.edit) &&
+      same(e3.end.caret, { anchor: LONG.length + 1, focus: LONG.length + 1 }) && e3.end.text === LONG + "!" && e3.end.scrollLeft > 100 && e3BoxKept(e3.end) && e3.end.caretX !== null && e3.end.caretX >= e3.end.box[0] && e3.end.caretX + 2 <= e3.end.box[0] + e3.end.box[2] + 0.01 &&
+      same(e3.sent.map((s) => s.text), [LONG + "!"]) &&
+      !e3.after.editing && e3.after.editable === null && !e3.after.active && e3.after.scrollLeft === 0 && e3.after.overflow === "ellipsis";
+    checks.push([`30 E3 (4.1): a long name edited — ellipsized at rest (${e3.rest.scrollW} px of text in ${e3.rest.clientW}); a click at its ${e3.k}th character puts the caret there (${JSON.stringify(e3.edit.caret)}), the name now clipped (${e3.edit.overflow}), every glyph that showed (the ${e3cut} the ellipsis hid now drawn up to the box's edge) and its fold caret (${e3.rest.next} → ${e3.edit.next}) where they were; ⌘→ and "!" put the caret at the end (${JSON.stringify(e3.end.caret)}, drawn at ${e3.end.caretX} inside ${e3.end.box[0]}–${Math.round((e3.end.box[0] + e3.end.box[2]) * 100) / 100}), the name scrolled ${e3.end.scrollLeft} px inside its own box, which kept its place and size (fold caret ${e3.end.next}); sent ${e3.sent.length} set_text; Esc: scrolled back to ${e3.after.scrollLeft}, ${e3.after.overflow}, editing ${e3.after.editing}`, e3ok]);
+
+    // ---- E4 (4.2): the commit path — the first line spliced, the rest kept, the runs carried ------------------
+    // Each keystroke is one set_text of the node's WHOLE text: the edited first line, then the rest — the first
+    // "\n" and everything after it — byte for byte, and the three run arrays carried through the splice exactly as
+    // the outliner's editor carries them (a key typed inside a run inherits it, at its end does not; runs in later
+    // lines move with the text, none is dropped; a run across the break keeps both sides).
+    const e4 = {};
+    {
+      // A phase's two-line title: "d" typed at 4 (inside the bold), Backspace, then " now" at the end (⌘→).
+      await clickAt(pg, SEL.lpa, 4);
+      let mark = await callsNow(pg);
+      await pg.keyboard.type("d");
+      await pg.keyboard.press("Backspace");
+      await pg.keyboard.press("Meta+ArrowRight");
+      await pg.keyboard.type(" now", { delay: 15 });
+      await frames(pg);
+      e4.phase = await sentSince(pg, mark, null);
+      e4.phaseLabel = await readLabel(pg, SEL.lpa);
+      await leave(pg);
+      // The project's name: "!" typed at 5, inside the bold, before the underline that runs across the break.
+      await clickAt(pg, SEL.lp, 5);
+      mark = await callsNow(pg);
+      await pg.keyboard.type("!");
+      await frames(pg);
+      e4.project = await sentSince(pg, mark, null);
+      await leave(pg);
+      // The stage's name, upper-cased on screen only: "s" typed at its end.
+      await clickAt(pg, SEL.ls1, 9);
+      mark = await callsNow(pg);
+      await pg.keyboard.type("s");
+      await frames(pg);
+      e4.stage = await sentSince(pg, mark, null);
+      e4.stageLabel = await readLabel(pg, SEL.ls1);
+      await leave(pg);
+      // An emoji: Backspace after the rocket takes the whole emoji (one character), and one typed in its place
+      // is one character too.
+      await clickAt(pg, SEL.lpc, 7);
+      mark = await callsNow(pg);
+      await pg.keyboard.press("Backspace");
+      await pg.keyboard.insertText("😀");
+      await frames(pg);
+      e4.emoji = await sentSince(pg, mark, null);
+      e4.emojiLabel = await readLabel(pg, SEL.lpc);
+      await leave(pg);
+      // The project's name emptied (⌘A, Backspace) and typed again: the empty label is still edited, its caret at 0
+      // in the 2 px the name's clip keeps for it, and the rest's runs move back, then forward, with the text.
+      await clickAt(pg, SEL.lp, 3);
+      mark = await callsNow(pg);
+      await pg.keyboard.press("Meta+a");
+      await pg.keyboard.press("Backspace");
+      await frames(pg);
+      e4.emptied = await readLabel(pg, SEL.lp);
+      await pg.keyboard.type("Go", { delay: 15 });
+      await frames(pg);
+      e4.empty = await sentSince(pg, mark, null);
+      e4.refilled = await readLabel(pg, SEL.lp);
+      await leave(pg);
+    }
+    log.e4 = e4;
+    const WIRE_REST = restOf(WIRE);
+    const e4want = {
+      phase: [
+        { node: "lpa", text: "Wired the board" + WIRE_REST, bold: [0, 15], italic: [16, 9], underline: [27, 5] },
+        { node: "lpa", text: WIRE, bold: [0, 14], italic: [15, 9], underline: [26, 5] },
+        { node: "lpa", text: "Wire the board " + WIRE_REST, bold: [0, 14], italic: [16, 9], underline: [27, 5] },
+        { node: "lpa", text: "Wire the board n" + WIRE_REST, bold: [0, 14], italic: [17, 9], underline: [28, 5] },
+        { node: "lpa", text: "Wire the board no" + WIRE_REST, bold: [0, 14], italic: [18, 9], underline: [29, 5] },
+        { node: "lpa", text: "Wire the board now" + WIRE_REST, bold: [0, 14], italic: [19, 9], underline: [30, 5] },
+      ],
+      project: [{ node: "lp", text: "Lumen!  Labs" + restOf(LUMEN), bold: [0, 12], italic: [13, 3], underline: [7, 9] }],
+      stage: [{ node: "ls1", text: "Build outs\nwhat the stage holds", bold: [0, 9], italic: [11, 4], underline: [] }],
+      emoji: [
+        { node: "lpc", text: "Ship  it\nnotes", bold: [], italic: [9, 5], underline: [] },
+        { node: "lpc", text: "Ship 😀 it\nnotes", bold: [], italic: [11, 5], underline: [] },
+      ],
+      empty: [
+        { node: "lp", text: restOf(LUMEN), bold: [], italic: [1, 3], underline: [0, 4] },
+        { node: "lp", text: "G" + restOf(LUMEN), bold: [], italic: [2, 3], underline: [1, 4] },
+        { node: "lp", text: "Go" + restOf(LUMEN), bold: [], italic: [3, 3], underline: [2, 4] },
+      ],
+    };
+    const e4ok =
+      same(e4.phase, e4want.phase) && same(e4.project, e4want.project) && same(e4.stage, e4want.stage) && same(e4.emoji, e4want.emoji) && same(e4.empty, e4want.empty) &&
+      e4.emptied.text === "" && e4.emptied.nodes === 0 && e4.emptied.editing && e4.emptied.active && same(e4.emptied.caret, { anchor: 0, focus: 0 }) && near(e4.emptied.box[2], 2, 0.011) && e4.refilled.text === "Go" && e4.refilled.oneNode && e4.refilled.active &&
+      [...e4.phase, ...e4.project, ...e4.stage, ...e4.emoji, ...e4.empty].every((s) => !s.text.slice(0, s.text.indexOf("\n") < 0 ? undefined : s.text.indexOf("\n")).includes("\n")) &&
+      e4.phaseLabel.text === "Wire the board now" && e4.phaseLabel.oneNode && e4.stageLabel.text === "Build outs" && e4.stageLabel.shown === "BUILD OUTS" && e4.emojiLabel.text === "Ship 😀 it";
+    const brief = (xs) => xs.map((s) => `${JSON.stringify(s.text.split("\n")[0])} b${JSON.stringify(s.bold)} i${JSON.stringify(s.italic)} u${JSON.stringify(s.underline)}`).join(", ");
+    checks.push([`30 E4 (4.2, D14): each keystroke in a label is one set_text of the node's whole text, the first line spliced and the rest kept byte for byte, the runs carried through the splice — a phase's two-line title: ${brief(e4.phase)}; a project's name (the underline running across the break): ${brief(e4.project)}; a stage's name (drawn "${e4.stageLabel.shown}", sent as typed): ${brief(e4.stage)}; an emoji, one character each way: ${brief(e4.emoji)}; a project's name emptied and typed again (still edited ${e4.emptied.editing}, its caret at ${JSON.stringify(e4.emptied.caret)} in a ${e4.emptied.box[2]} px box): ${brief(e4.empty)}${e4ok ? "" : ` — WANT ${JSON.stringify(e4want).slice(0, 600)}`}`, e4ok]);
+
+    // ---- E5 (4.2): the echo guard and a change made elsewhere, mid-edit ----------------------------------------
+    // RowEditor's guard, keyed on the record: the store's echoes of the label's own edits change nothing (the same
+    // text node, the caret where it is); a peer's edit of the first line is adopted at once, the caret carried
+    // with the text round it; a peer's edit of a later line, or of the runs only, changes nothing drawn (the same
+    // text node) but is the base of the next keystroke's set_text; and a change arriving while an edit of the
+    // label is still on its way is not adopted over it (its echo then drains).
+    const e5 = {};
+    {
+      await clickAt(pg, SEL.lpb, 6);
+      await pg.evaluate((sel) => {
+        window.__qaLabelNode = document.querySelector(sel).firstChild;
+      }, SEL.lpb);
+      const nodeKept = () => pg.evaluate((sel) => document.querySelector(sel).firstChild === window.__qaLabelNode, SEL.lpb);
+      let mark = await callsNow(pg);
+      await pg.keyboard.type("ab", { delay: 15 });
+      await frames(pg);
+      const typed = await sentSince(pg, mark, "lpb");
+      e5.typed = typed.map((s) => s.text);
+      for (const s of typed) await echo(pg, s);
+      e5.echoed = { ...(await readLabel(pg, SEL.lpb)), kept: await nodeKept() };
+      // A peer renames the start of the line; the caret (at 8) moves with the text after it.
+      await answer(pg, "lpb", { text: "New Secondab phase", boldRanges: [0, 18], italicRanges: [], underlineRanges: [] });
+      await frames(pg);
+      e5.peerFirst = await readLabel(pg, SEL.lpb);
+      await pg.evaluate((sel) => {
+        window.__qaLabelNode = document.querySelector(sel).firstChild;
+      }, SEL.lpb);
+      // A peer adds a second line: nothing drawn changes, the caret stays.
+      await answer(pg, "lpb", { text: "New Secondab phase\nadded line", boldRanges: [0, 18], italicRanges: [19, 5], underlineRanges: [] });
+      await frames(pg);
+      e5.peerRest = { ...(await readLabel(pg, SEL.lpb)), kept: await nodeKept() };
+      // A peer's ⌘B over the first three characters only: nothing drawn changes.
+      await answer(pg, "lpb", { text: "New Secondab phase\nadded line", boldRanges: [0, 3], italicRanges: [19, 5], underlineRanges: [] });
+      await frames(pg);
+      e5.peerStyle = { ...(await readLabel(pg, SEL.lpb)), kept: await nodeKept() };
+      // The next key: its set_text carries the peer's second line and runs, moved by the key.
+      mark = await callsNow(pg);
+      await pg.keyboard.type("Z");
+      await frames(pg);
+      e5.next = await sentSince(pg, mark, "lpb");
+      // While that key's set_text is on its way, a peer's rename arrives: not adopted over it.
+      await answer(pg, "lpb", { text: "Other\nadded line", boldRanges: [], italicRanges: [], underlineRanges: [] });
+      await frames(pg);
+      e5.waited = await readLabel(pg, SEL.lpb);
+      if (e5.next.length === 1) await echo(pg, e5.next[0]);
+      e5.drained = await readLabel(pg, SEL.lpb);
+      await leave(pg);
+    }
+    log.e5 = { typed: e5.typed, echoed: [e5.echoed.text, e5.echoed.caret, e5.echoed.kept], peerFirst: [e5.peerFirst.text, e5.peerFirst.caret, e5.peerFirst.active], peerRest: [e5.peerRest.text, e5.peerRest.caret, e5.peerRest.kept], peerStyle: [e5.peerStyle.caret, e5.peerStyle.kept], next: e5.next, waited: [e5.waited.text, e5.waited.caret], drained: [e5.drained.text, e5.drained.caret] };
+    const at = (n) => ({ anchor: n, focus: n });
+    const e5ok =
+      same(e5.typed, ["Seconda phase", "Secondab phase"]) &&
+      e5.echoed.text === "Secondab phase" && same(e5.echoed.caret, at(8)) && e5.echoed.kept && e5.echoed.editing && e5.echoed.active &&
+      e5.peerFirst.text === "New Secondab phase" && same(e5.peerFirst.caret, at(12)) && e5.peerFirst.editing && e5.peerFirst.active && e5.peerFirst.oneNode &&
+      e5.peerRest.text === "New Secondab phase" && same(e5.peerRest.caret, at(12)) && e5.peerRest.kept &&
+      e5.peerStyle.text === "New Secondab phase" && same(e5.peerStyle.caret, at(12)) && e5.peerStyle.kept &&
+      same(e5.next, [{ node: "lpb", text: "New SecondabZ phase\nadded line", bold: [0, 3], italic: [20, 5], underline: [] }]) &&
+      e5.waited.text === "New SecondabZ phase" && same(e5.waited.caret, at(13)) && e5.waited.editing &&
+      e5.drained.text === "New SecondabZ phase" && same(e5.drained.caret, at(13));
+    checks.push([`30 E5 (4.2): RowEditor's echo guard and adoption in a label — typed ${JSON.stringify(e5.typed)}, their echoes changing nothing (the same text node ${e5.echoed.kept}, the caret at ${e5.echoed.caret?.anchor}); a peer's rename of the first line adopted at once ("${e5.peerFirst.text}", the caret carried to ${e5.peerFirst.caret?.anchor}, still edited ${e5.peerFirst.active}); a peer's new second line and a peer's ⌘B changing nothing drawn (the same text node ${e5.peerRest.kept}/${e5.peerStyle.kept}, the caret at ${e5.peerStyle.caret?.anchor}) and carried by the next key's set_text ${JSON.stringify(e5.next)}; a peer's rename arriving while that key's set_text was on its way not adopted over it ("${e5.waited.text}"), its echo then draining ("${e5.drained.text}", the caret at ${e5.drained.caret?.anchor})`, e5ok]);
+
+    // ---- E6 (4.2): ⌘Z while a label is edited is the store's, as in a row -------------------------------------
+    // A typing burst, echoed; ⌘Z in the label is App's window handler's — one `undo` invoke, nothing undone in the
+    // DOM by WebKit — and the store's answer (the text before the burst) is adopted with the caret where the burst
+    // began; ⇧⌘Z sends `redo`, and its answer puts the text back with the caret after it. The burst went out as
+    // set_text, the outliner's command, so the store coalesces it into that ONE undo step (store.rs's
+    // CoalesceKey::Text, cargo-tested).
+    const e6 = {};
+    {
+      await answer(pg, "lpb", { text: "Second phase", boldRanges: [0, 12], italicRanges: [], underlineRanges: [] });
+      await frames(pg);
+      await clickAt(pg, SEL.lpb, 12);
+      let mark = await callsNow(pg);
+      await pg.keyboard.type("xyz", { delay: 15 });
+      await frames(pg);
+      const burst = await sentSince(pg, mark, "lpb");
+      e6.burst = burst.map((s) => s.text);
+      for (const s of burst) await echo(pg, s);
+      mark = await callsNow(pg);
+      await pg.keyboard.press("Meta+z");
+      await frames(pg);
+      e6.undoCmds = await cmdsSince(pg, mark);
+      e6.beforeAnswer = await readLabel(pg, SEL.lpb);
+      await answer(pg, "lpb", { text: "Second phase", boldRanges: [0, 12], italicRanges: [], underlineRanges: [] }, "undo");
+      await frames(pg);
+      e6.undone = await readLabel(pg, SEL.lpb);
+      mark = await callsNow(pg);
+      await pg.keyboard.press("Meta+Shift+z");
+      await frames(pg);
+      e6.redoCmds = await cmdsSince(pg, mark);
+      await answer(pg, "lpb", { text: "Second phasexyz", boldRanges: [0, 12], italicRanges: [], underlineRanges: [] }, "redo");
+      await frames(pg);
+      e6.redone = await readLabel(pg, SEL.lpb);
+      await leave(pg);
+    }
+    log.e6 = { burst: e6.burst, undoCmds: e6.undoCmds, beforeAnswer: e6.beforeAnswer.text, undone: [e6.undone.text, e6.undone.caret], redoCmds: e6.redoCmds, redone: [e6.redone.text, e6.redone.caret] };
+    const e6ok =
+      same(e6.burst, ["Second phasex", "Second phasexy", "Second phasexyz"]) &&
+      same(e6.undoCmds, ["undo"]) && e6.beforeAnswer.text === "Second phasexyz" && e6.beforeAnswer.editing &&
+      e6.undone.text === "Second phase" && same(e6.undone.caret, at(12)) && e6.undone.editing && e6.undone.active &&
+      same(e6.redoCmds, ["redo"]) && e6.redone.text === "Second phasexyz" && same(e6.redone.caret, at(15)) && e6.redone.active;
+    checks.push([`30 E6 (4.2): ⌘Z in a label is the store's undo, as in a row — the burst ${JSON.stringify(e6.burst)} sent as set_text (the store's one coalesced step), ⌘Z invoked ${JSON.stringify(e6.undoCmds)} and undid nothing itself ("${e6.beforeAnswer.text}"), the store's answer adopted ("${e6.undone.text}", the caret at ${e6.undone.caret?.anchor}); ⇧⌘Z invoked ${JSON.stringify(e6.redoCmds)}, its answer adopted ("${e6.redone.text}", the caret at ${e6.redone.caret?.anchor})`, e6ok]);
+
+    // ---- E7 (4.2): IME composition is never committed half-way --------------------------------------------------
+    // While composing nothing is sent; Enter during the composition (isComposing) commits the candidate and does not
+    // end the edit; the composition's end sends ONE set_text; Safari's order (compositionend, then at once the
+    // committing Enter's keydown with isComposing already false) does not end the edit either; a later Enter does.
+    const e7 = {};
+    {
+      await answer(pg, "lpb", { text: "Second phase", boldRanges: [0, 12], italicRanges: [], underlineRanges: [] });
+      await frames(pg);
+      await clickAt(pg, SEL.lpb, 6);
+      let mark = await callsNow(pg);
+      await pg.evaluate(() => document.activeElement.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" })));
+      await pg.evaluate(() => document.execCommand("insertText", false, "日本"));
+      await frames(pg);
+      e7.composing = (await sentSince(pg, mark, "lpb")).length;
+      e7.enterInside = await pg.evaluate(() => {
+        const ev = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true, isComposing: true });
+        document.activeElement.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      });
+      await frames(pg);
+      e7.afterInside = await readLabel(pg, SEL.lpb);
+      await pg.evaluate(() => document.activeElement.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "日本" })));
+      await frames(pg);
+      e7.ended = await sentSince(pg, mark, "lpb");
+      mark = await callsNow(pg);
+      await pg.evaluate(() => document.activeElement.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" })));
+      await pg.evaluate(() => document.execCommand("insertText", false, "語"));
+      e7.safariPrevented = await pg.evaluate(() => {
+        const el = document.activeElement;
+        el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "語" }));
+        const ev = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true, isComposing: false });
+        el.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      });
+      await frames(pg);
+      e7.afterSafari = await readLabel(pg, SEL.lpb);
+      e7.safariSent = await sentSince(pg, mark, "lpb");
+      await pg.waitForTimeout(200);
+      await pg.keyboard.press("Enter");
+      await frames(pg);
+      e7.afterEnter = await readLabel(pg, SEL.lpb);
+      await leave(pg);
+    }
+    log.e7 = { composing: e7.composing, enterInside: [e7.enterInside, e7.afterInside.editing], ended: e7.ended.map((s) => s.text), safari: [e7.safariPrevented, e7.afterSafari.editing, e7.safariSent.map((s) => s.text)], afterEnter: e7.afterEnter.editing };
+    const e7ok =
+      e7.composing === 0 && !e7.enterInside && e7.afterInside.editing && e7.afterInside.active &&
+      same(e7.ended.map((s) => s.text), ["Second日本 phase"]) &&
+      !e7.safariPrevented && e7.afterSafari.editing && e7.afterSafari.active && same(e7.safariSent.map((s) => s.text), ["Second日本語 phase"]) &&
+      !e7.afterEnter.editing && !e7.afterEnter.active;
+    checks.push([`30 E7 (4.2): IME composition in a label — nothing sent while composing (${e7.composing}); an Enter inside the composition left to the IME (prevented ${e7.enterInside}) and the edit still on (${e7.afterInside.editing}); the composition's end sent ONE set_text ${JSON.stringify(e7.ended.map((s) => s.text))}; Safari's order (compositionend, then the committing Enter's keydown with isComposing false) left the edit on (${e7.afterSafari.editing}, sent ${JSON.stringify(e7.safariSent.map((s) => s.text))}); a later Enter ended it (${!e7.afterEnter.editing})`, e7ok]);
+
+    // ---- E8 (4.2): one line, plain text -------------------------------------------------------------------------
+    // A paste is plain text made one line (breaks at its ends dropped, every run of them inside one space) and
+    // spliced in as one set_text; a line break or a paragraph asked for by any route (execCommand's, as an iPad's
+    // keyless edits arrive) is refused, as Enter's is; ⌘B / ⌘I / ⌘U do nothing (a label makes no runs); Tab does
+    // nothing and moves no focus (D20); a copy takes the node's own characters (the stage's name as typed, not as
+    // drawn) as plain text.
+    const e8 = {};
+    {
+      await clickAt(pg, SEL.ls1, 5);
+      let mark = await callsNow(pg);
+      e8.pastePrevented = await pg.evaluate(() => {
+        const dt = new DataTransfer();
+        dt.setData("text/plain", "\nPasted\r\nlines\n\nhere\n");
+        const ev = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+        document.activeElement.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      });
+      await frames(pg);
+      e8.paste = await sentSince(pg, mark, "ls1");
+      e8.pasted = await readLabel(pg, SEL.ls1);
+      mark = await callsNow(pg);
+      e8.breaks = await pg.evaluate(() => [document.execCommand("insertLineBreak"), document.execCommand("insertParagraph")]);
+      await frames(pg);
+      for (const k of ["Meta+b", "Meta+i", "Meta+u", "Tab", "Shift+Tab"]) await pg.keyboard.press(k);
+      await frames(pg);
+      e8.after = await readLabel(pg, SEL.ls1);
+      e8.sentAfter = await sentSince(pg, mark, null);
+      await pg.evaluate((sel) => {
+        const el = document.querySelector(sel);
+        const r = document.createRange();
+        r.setStart(el.firstChild, 0);
+        r.setEnd(el.firstChild, 5);
+        getSelection().removeAllRanges();
+        getSelection().addRange(r);
+      }, SEL.ls1);
+      e8.copy = await pg.evaluate(() => {
+        const dt = new DataTransfer();
+        const ev = new ClipboardEvent("copy", { clipboardData: dt, bubbles: true, cancelable: true });
+        document.activeElement.dispatchEvent(ev);
+        return { prevented: ev.defaultPrevented, text: dt.getData("text/plain"), html: dt.getData("text/html") };
+      });
+      await leave(pg);
+    }
+    log.e8 = { pastePrevented: e8.pastePrevented, paste: e8.paste.map((s) => s.text), pasted: [e8.pasted.text, e8.pasted.caret, e8.pasted.nodes], breaks: e8.breaks, after: [e8.after.text, e8.after.editing, e8.after.active], sentAfter: e8.sentAfter.length, copy: e8.copy };
+    const e8ok =
+      e8.pastePrevented && same(e8.paste, [{ node: "ls1", text: "BuildPasted lines here out\nwhat the stage holds", bold: [0, 26], italic: [27, 4], underline: [] }]) &&
+      e8.pasted.text === "BuildPasted lines here out" && same(e8.pasted.caret, at(22)) && e8.pasted.nodes === 1 &&
+      e8.after.text === "BuildPasted lines here out" && e8.after.nodes === 1 && e8.after.editing && e8.after.active && e8.sentAfter.length === 0 &&
+      e8.copy.prevented && e8.copy.text === "Build" && e8.copy.html === "";
+    checks.push([`30 E8 (4.2, D14, D20): one line, plain text — a paste of "\\nPasted\\r\\nlines\\n\\nhere\\n" (prevented ${e8.pastePrevented}) sent ${JSON.stringify(e8.paste.map((s) => s.text))} (bold ${JSON.stringify(e8.paste[0]?.bold)}, italic ${JSON.stringify(e8.paste[0]?.italic)}), the caret after it at ${e8.pasted.caret?.anchor}, one text node; a line break and a paragraph by execCommand, ⌘B, ⌘I, ⌘U, Tab and ⇧Tab changed nothing ("${e8.after.text}", ${e8.sentAfter.length} set_text, still edited and focused ${e8.after.active}); a copy of the stage name's first five characters gave "${e8.copy.text}" as plain text only`, e8ok]);
+
+    // ---- E9 (4.1): spaces as typed --------------------------------------------------------------------------------
+    // Every label is `white-space: pre`, at rest as while edited, so a first line's spaces draw as typed — the two
+    // spaces in Lumen's name are two spaces wide at rest — and the editor types a plain space, never U+00A0.
+    const e9 = {};
+    {
+      const rest = await readLabel(pg, SEL.lp);
+      e9.ws = await pg.evaluate((sels) => sels.map((s) => getComputedStyle(document.querySelector(s)).whiteSpace), [SEL.lp, SEL.ls1, SEL.lpa]);
+      e9.spaces = [rest.glyphs[5][2], rest.glyphs[6][2]];
+      await clickAt(pg, SEL.lpa, 4);
+      const mark = await callsNow(pg);
+      await pg.keyboard.type(" ");
+      await frames(pg);
+      e9.sent = (await sentSince(pg, mark, "lpa")).map((s) => [...s.text.split("\n")[0]].map((c) => c.charCodeAt(0).toString(16)).join(" "));
+      await leave(pg);
+    }
+    log.e9 = e9;
+    checks.push([`30 E9 (4.1): labels draw their spaces as typed (white-space ${JSON.stringify(e9.ws)}): the two spaces in "Lumen  Labs" are ${e9.spaces.join(" and ")} px wide at rest; a space typed in a title is U+0020 (${JSON.stringify(e9.sent)})`, same(e9.ws, ["pre", "pre", "pre"]) && e9.spaces.every((w) => w > 2) && e9.sent.length === 1 && /^57 69 72 65 20 20 74/.test(e9.sent[0])]);
+
+    // ---- E10 (4.1): how an edit ends (the basics; 4.3 adds the hand-off and the iPad) -------------------------------
+    // Enter ends it, and Esc; the label back at rest (not editable, no class, no focus, its text the node's first
+    // line as the mirror holds it). A press elsewhere in the pane ends it before doing its own thing (a press on its
+    // own chevron's disc collapses that chevron); a press on another label ends it and begins that one's at the
+    // press; a press on an outline row's text ends it and edits the row. A space typed in a title never presses its
+    // chevron (the <button> it sits in): the chevron stays open and the view is not written.
+    const e10 = {};
+    {
+      const ended = async (sel) => {
+        const r = await readLabel(pg, sel);
+        return !r.editing && r.editable === null && !r.active && r.oneNode;
+      };
+      await clickAt(pg, SEL.lpb, 3);
+      await pg.keyboard.press("Enter");
+      await frames(pg);
+      e10.enter = await ended(SEL.lpb);
+      await clickAt(pg, SEL.lpb, 3);
+      await pg.keyboard.press("Escape");
+      await frames(pg);
+      e10.esc = await ended(SEL.lpb);
+      // A space typed in lpa's title: no press of its chevron.
+      const view0 = await viewOf(pg);
+      await clickAt(pg, SEL.lpa, 4);
+      await pg.keyboard.type(" a b", { delay: 20 });
+      await settle(pg);
+      e10.space = { view: same(await viewOf(pg), view0), open: await pg.evaluate(() => document.querySelector('.tracker-cell[data-phase-id="lpa"]').classList.contains("tracker-open")), editing: (await readLabel(pg, SEL.lpa)).editing };
+      // A press on lpa's own disc: the edit ends, the chevron collapses.
+      await pg.locator(DISC("lpa")).click();
+      await settle(pg);
+      e10.disc = { ended: await ended(SEL.lpa), open: await pg.evaluate(() => document.querySelector('.tracker-cell[data-phase-id="lpa"]').classList.contains("tracker-open")), chevrons: (await viewOf(pg)).chevrons };
+      // From the stage's name to the project's: the first ends, the second begins at its press.
+      await clickAt(pg, SEL.ls1, 2);
+      await clickAt(pg, SEL.lp, 4);
+      e10.other = { stage: await ended(SEL.ls1), project: await readLabel(pg, SEL.lp) };
+      // A press on an outline row's text: the label's edit ends, the row is edited.
+      await pg.locator('.node-row[data-node-id="lo1"] .node-text-static').click();
+      await frames(pg);
+      e10.row = { ended: await ended(SEL.lp), row: await pg.evaluate(() => (document.activeElement?.classList.contains("node-editor") ? document.activeElement.closest(".node-row")?.dataset.nodeId ?? null : null)) };
+      await leave(pg);
+    }
+    log.e10 = e10;
+    const e10ok = e10.enter && e10.esc && e10.space.view && e10.space.open && e10.space.editing && e10.disc.ended && !e10.disc.open && e10.disc.chevrons?.lp?.lpa === false && e10.other.stage && e10.other.project.editing && e10.other.project.active && same(e10.other.project.caret, at(4)) && e10.row.ended && e10.row.row === "lo1";
+    checks.push([`30 E10 (4.1, D14): an edit ends with Enter (${e10.enter}) and with Esc (${e10.esc}); a space typed in a title never presses its chevron (still open ${e10.space.open}, the view unwritten ${e10.space.view}, still edited ${e10.space.editing}); a press on its own chevron's disc ends it (${e10.disc.ended}) and collapses the chevron (${JSON.stringify(e10.disc.chevrons)}); a press on another label ends it (${e10.other.stage}) and begins that one's at the press (${JSON.stringify(e10.other.project.caret)}); a press on an outline row ends it (${e10.row.ended}) and edits the row (${e10.row.row})`, e10ok]);
+
+    await pg.close();
+    ranToEnd = true;
+  } catch (err) {
+    log.aborted = String(err?.stack ?? err).slice(0, 600);
+  }
+  for (const p of pages) await p.close().catch(() => {});
+  checks.push([`30: every step of the section ran to its end${log.aborted ? ` (aborted: ${log.aborted})` : ""}`, ranToEnd]);
+  return { checks, log };
+})();
+const trackerLabelChecks = trackerLabels.checks;
+
 // ---- Report ------------------------------------------------------------------
 qaSection('Report');
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
@@ -25180,6 +25918,7 @@ const checks = [
   ...duoChecks,
   ...trackerChecks,
   ...trackerPaneChecks,
+  ...trackerLabelChecks,
   ["no page errors" + (errors.length ? `: ${JSON.stringify(errors.slice(0, 3))}` : ""), errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -25248,6 +25987,7 @@ console.log("gate 5  :", JSON.stringify(gate5.log));
 console.log("duo     :", JSON.stringify(duo.log));
 console.log("tracker :", JSON.stringify(tracker.log));
 console.log("pane    :", JSON.stringify(trackerPane.log));
+console.log("labels  :", JSON.stringify(trackerLabels.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

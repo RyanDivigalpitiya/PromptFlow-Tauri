@@ -61,15 +61,17 @@
   height: calc(30em / 14);
 }
 
-/* A long name ellipsizes; the caret beside it never shrinks. `cursor: text` says what a click will
-   do once Phase 4 edits the label (D13). */
+/* A long name ellipsizes; the caret beside it never shrinks. `cursor: text`: a click edits the label
+   (D13, TrackerLabel.tsx). `pre`, not pt.css's `nowrap` — the same one line, but spaces as typed: a label
+   is its node's own characters (D14), so a name holding two spaces in a row draws them at rest exactly
+   as its editor must, and the edit moves no glyph. */
 .tracker-pname {
   min-width: 0;
   font-size: calc(26em / 14);
   font-weight: 700;
   line-height: calc(30 / 26);
   color: rgba(255, 255, 255, 0.86);
-  white-space: nowrap;
+  white-space: pre;
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: text;
@@ -179,10 +181,12 @@
   color: var(--tracker-key);
 }
 
-/* Upper-cased by CSS only (D14): the label is the node's own characters. */
+/* Upper-cased by CSS only (D14): the label is the node's own characters — its spaces too (`pre`, as the
+   project name's). */
 .tracker-sname {
   color: rgba(255, 255, 255, 0.86);
   text-transform: uppercase;
+  white-space: pre;
   cursor: text;
 }
 
@@ -296,6 +300,39 @@
   font-size: calc(16em / 14);
   font-weight: 600;
   color: rgba(255, 255, 255, 0.88);
+  white-space: pre; /* spaces as typed, as the project name's */
+}
+
+/* An expanded chevron's title is a label: a click on it edits it (D13), as on a name, so it says so as
+   the names do (pt.css gives the title the chevron's pointer; the names' `cursor: text` is its rule). */
+.tracker-open .tracker-title {
+  cursor: text;
+}
+
+/* ---- a label being edited (Phase 4, TrackerLabel.tsx) ---- */
+
+/* pt.css: "A label being edited: the label looks exactly as it did; only a cursor appears." The label's
+   own element becomes editable in place, so its box and type are its rule's; this adds only what an
+   editor needs: no focus ring, the text cursor, a selectable text, and the caret — the system's own,
+   white as `.pt-caretbar` draws it. A long name is clipped instead of ellipsized while it is edited,
+   and scrolls inside its own box to keep the caret in view (it never widens the layout); at the end of
+   the edit it is back at its start, ellipsized. */
+.tracker-editing {
+  outline: none;
+  cursor: text;
+  -webkit-user-select: text;
+  user-select: text;
+  caret-color: #fff;
+  text-overflow: clip;
+}
+
+/* The project name clips its text (`overflow: hidden`), and a caret at the end of the name stands on
+   its right edge, where that clip would hide it. While it is edited the clip reaches 2 px further right,
+   into the gap before the fold caret — the margin gives the 2 px back, so nothing the row lays out
+   moves, and no glyph does. Unpainted, so exempt from equal padding. */
+.tracker-pname.tracker-editing {
+  padding-right: 2px;
+  margin-right: -2px;
 }
 
 /* The number disc: 20 across at 11 px (v / 11), and at 10 px for two digits in the SAME circle. */

@@ -18,7 +18,10 @@ import {
 import { chevronStatesOf, expandedPhasesFrom, isFolded, setChevron, setFolded, setPaneHeight, type ChevronStates, type TrackerView } from "../lib/trackerView";
 import { mirror, subscribeNode, subscribeStructure } from "../state/mirror";
 import { currentTracker, takeTrackerAction } from "../state/tracker";
+import { beginLabelEdit, labelEditOf, type TrackerLabelKind } from "../state/trackerLabel";
 import { useWindowState } from "../state/windowState";
+import { textOffsetFromPoint } from "./RowEditor";
+import { TrackerLabel } from "./TrackerLabel";
 import "./ProjectTracker.css";
 
 /**
@@ -52,12 +55,14 @@ import "./ProjectTracker.css";
  * band or a drag is on; on the iPad both always show, the handle a finger-sized target.
  *
  * Clicks (D13). A collapsed chevron expands; an expanded one collapses, except a click on its title
- * text, which — like a click on a project's or a stage's name — belongs to the label (`pressLabel`,
- * the seam Phase 4's editing fills; until then it does nothing). A project's caret folds its lane.
- * Each writes only the window's view (`updateTracker`): nothing reaches the store. A press anywhere
- * in the pane keeps the outline's caret (its mousedown is prevented, as the Focus Pane's stage bar
- * and disc do): showing or hiding a detail is not a navigation. The buttons take no Tab stop (D20:
- * no keyboard navigation inside the tracker in this release).
+ * text, which — like a click on a project's or a stage's name — edits the label (`pressLabel`, Phase
+ * 4: `TrackerLabel.tsx` is the one-line editor, D14). A project's caret folds its lane. The fold and
+ * the chevrons write only the window's view (`updateTracker`); only a label's edit reaches the store,
+ * as the outliner's own `set_text`. A press anywhere in the pane keeps the outline's caret (its
+ * mousedown is prevented, as the Focus Pane's stage bar and disc do): showing or hiding a detail is not
+ * a navigation — but a press in the label being edited is that label's, and a press anywhere else in
+ * the pane ends its edit (`keepCaret`). The buttons take no Tab stop (D20: no keyboard navigation
+ * inside the tracker in this release).
  */
 
 const subscribeNone = () => () => {};
@@ -76,17 +81,30 @@ export function useTrackerPaneShown(): boolean {
   return trackerPaneShown({ tracker: caps.projectTracker, width, projects });
 }
 
-/** Which label a press landed on (D13): a project's name, a stage's name, an expanded chevron's
- * title. */
-export type TrackerLabel = "project" | "stage" | "phase";
+/**
+ * D13's label presses: a click on a project's name, a stage's name or an expanded chevron's title
+ * edits that label (D14, step 4.1, `TrackerLabel.tsx`) with the caret where the click landed — read
+ * off the label as drawn (`textOffsetFromPoint`, the outliner's own click-to-caret), never select-all
+ * and never the end. It neither folds a project nor collapses its chevron, and writes nothing. A click
+ * inside the label already being edited is WebKit's: its press was not prevented (`keepCaret`), so it
+ * placed the caret, or with a second click selected a word, itself.
+ */
+function pressLabel(id: string, kind: TrackerLabelKind, el: HTMLElement | null, e: React.MouseEvent): void {
+  if (!el || e.button !== 0 || labelEditOf(id) !== null) return;
+  const caret = textOffsetFromPoint(el, e.clientX, e.clientY) ?? (el.textContent ?? "").length;
+  beginLabelEdit(id, kind, caret);
+}
 
-/** D13's label presses — the seam Phase 4 fills with the one-line label editor (D14). In Phase 3 a
- * press on a label does nothing at all: it neither folds a project nor collapses its chevron, and
- * writes nothing. */
-function pressLabel(_id: string, _label: TrackerLabel, _e: React.MouseEvent): void {}
-
-/** A press anywhere in the pane keeps the outline's caret (see the module comment). */
-const keepCaret = (e: React.MouseEvent) => e.preventDefault();
+/** A press anywhere in the pane keeps the outline's caret (see the module comment) — except a press in
+ * the label being edited, which is the label's own (WebKit places the caret, selects a word, drags a
+ * selection). A press anywhere else in the pane leaves that label, which ends its edit (D14) before the
+ * press does what it does. */
+const keepCaret = (e: React.MouseEvent) => {
+  const editing = e.currentTarget.querySelector<HTMLElement>(".tracker-editing");
+  if (editing && e.target instanceof Node && editing.contains(e.target)) return;
+  e.preventDefault();
+  editing?.blur();
+};
 
 /** A tracker label: node `id`'s FIRST line (D14), live through the node's own subscription. The
  * snapshot is the line itself, so an edit that leaves the first line as it was (a later line, a
@@ -326,9 +344,7 @@ const ProjectHead = memo(function ProjectHead({ id, folded }: { id: string; fold
   const name = useLabel(id);
   return (
     <div className="tracker-phead">
-      <span className="tracker-pname" onClick={(e) => pressLabel(id, "project", e)}>
-        {name}
-      </span>
+      <TrackerLabel id={id} text={name} className="tracker-pname" onClick={(e) => pressLabel(id, "project", e.currentTarget, e)} />
       <button
         type="button"
         className="tracker-pcaret"
@@ -378,11 +394,7 @@ const TrackerStage = memo(function TrackerStage({ projectId, stage, expanded }: 
 
 const StageName = memo(function StageName({ id }: { id: string }) {
   const name = useLabel(id);
-  return (
-    <span className="tracker-sname" onClick={(e) => pressLabel(id, "stage", e)}>
-      {name}
-    </span>
-  );
+  return <TrackerLabel id={id} text={name} className="tracker-sname" onClick={(e) => pressLabel(id, "stage", e.currentTarget, e)} />;
 });
 
 /** A phase chevron (D13). Collapsed it shows only its disc; expanded, "Phase", the disc and the title,
@@ -391,12 +403,16 @@ const StageName = memo(function StageName({ id }: { id: string }) {
  * adopted Checkmark, and the struck-through PHASE n tag under it. */
 const TrackerChevron = memo(function TrackerChevron({ projectId, phaseId, number, done, open }: { projectId: string; phaseId: string; number: number; done: boolean; open: boolean }) {
   const title = useLabel(phaseId);
-  const titleRef = useRef<HTMLSpanElement>(null);
+  const titleRef = useRef<HTMLSpanElement | null>(null);
   const onClick = (e: React.MouseEvent) => {
     const onTitle = e.target instanceof Node && !!titleRef.current?.contains(e.target);
+    // While its title is edited, a click not on the title can only be the button's own activation by a
+    // key typed in the title (a press elsewhere on the chevron ended the edit at its mousedown,
+    // `keepCaret`): it is no press of the chevron.
+    if (!onTitle && labelEditOf(phaseId) !== null) return;
     const act = chevronPress(open, onTitle);
     if (act === "label") {
-      pressLabel(phaseId, "phase", e);
+      pressLabel(phaseId, "phase", titleRef.current, e);
       return;
     }
     // Only the chevron clicked is written (`setChevron`); every other one keeps its own state, the
@@ -427,9 +443,7 @@ const TrackerChevron = memo(function TrackerChevron({ projectId, phaseId, number
         )}
         <span className="tracker-grow">
           <span className="tracker-growin">
-            <span ref={titleRef} className="tracker-title">
-              {title}
-            </span>
+            <TrackerLabel id={phaseId} text={title} className="tracker-title" elRef={titleRef} />
           </span>
         </span>
       </button>

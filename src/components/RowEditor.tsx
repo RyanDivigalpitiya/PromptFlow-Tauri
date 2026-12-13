@@ -62,8 +62,10 @@ import { useSelection } from "../state/selection";
 import { isTrackedRow } from "../state/tracker";
 import { useWindowState, type CaretIntent } from "../state/windowState";
 
-/** Map a click point to a character offset inside a rendered text element. */
-function textOffsetFromPoint(
+/** Map a click point to a character offset inside a rendered text element (a row's static text; a
+ * tracker label, `ProjectTracker.tsx`'s `pressLabel`). A point that lands outside the element's text
+ * maps to its end. */
+export function textOffsetFromPoint(
   container: HTMLElement,
   x: number,
   y: number,
