@@ -20250,8 +20250,9 @@ qaSection("28. tracker: outline (Project Tracker Phase 2) · 2.3: the chips");
 // Step 2.3's chips: PROJECT / STAGE n / PHASE n before a row's label, from `lib/tracker.ts` through
 // `state/tracker.ts`'s per-structure-version memo, drawn as the approved mockup's `.ol-chip`
 // (docs/project-tracker/mockup/pt.css; its outliner is drawn at 14 px, so the page here runs at 14
-// and every px value is the mockup's). Step 2.5 adds the rest of this section (numbering after each
-// gesture, the menu per eligibility, the phone page's menu).
+// and every px value is the mockup's). Step 2.4's checks (B1–B10) follow the chips': the first text
+// typed into an empty project, stage or phase row starts bold. Step 2.5 adds the rest of this section
+// (numbering after each gesture, the menu per eligibility, the phone page's menu).
 const tracker = await (async () => {
   const checks = [];
   const log = {};
@@ -20563,6 +20564,271 @@ const tracker = await (async () => {
     log.phone = phoneDrawn;
     checks.push([`28 C14 (2.3, D10): the iPad page draws the same chips (${JSON.stringify(padDrawn.rows)}), the mockup's size and padding (${padG.tp.chip.fs}, ${padG.tp.chip.pad.join(" ")}), no row taller than the plain root (${padG.tp.rowH}, ${padG.tph1.rowH} / ${padG.troot.rowH})`, JSON.stringify(padDrawn.rows) === JSON.stringify(want) && padG.tp.chip.fs === "9px" && padG.tp.chip.pad.every((v) => v === "4px") && Math.abs(padG.tp.rowH - padG.troot.rowH) < 0.01 && Math.abs(padG.tph1.rowH - padG.troot.rowH) < 0.01]);
     checks.push([`28 C15 (2.3, D10, D20): the iPhone page draws no chip, slot or chip attribute on any row (${phoneDrawn.slots} / ${phoneDrawn.chips} / ${phoneDrawn.attrs} over ${Object.keys(phoneDrawn.rows).length} rows)`, Object.keys(phoneDrawn.rows).length >= Object.keys(WANT).length && phoneDrawn.slots === 0 && phoneDrawn.chips === 0 && phoneDrawn.attrs === 0]);
+
+    // --- 2.4: the first text into an empty tracked row starts bold (D6's editor half) -----------
+    qaSection("28. tracker: outline (Project Tracker Phase 2) · 2.4: the first text starts bold");
+    // `lib/startBold.ts` through RowEditor's `startBold`: the first text that goes into an EMPTY
+    // project, stage or phase row starts bold and is held bold end to end while it is edited, by
+    // whatever route it goes in (typed keys, a paste, an IME commit, a keyless insertText — dictation's
+    // route —, and on the iPad the edit menu's claims). A row with no role is unchanged; ⌘B un-bolds
+    // and it stays; a role row emptied and typed into again starts bold again; a remote change is
+    // adopted as it came. The stub records set_text and never applies it, so each focus of a row here
+    // starts from the fixture's empty text, and each check reads what the editor SENT and PAINTS.
+    const BOLD_NODES = [
+      node("bp", null, 0, "Launch", "bulletPoint", { trackerRole: "project", boldRanges: [0, 6] }),
+      node("bs", "bp", 0, "BUILD", "bulletPoint", { trackerRole: "stage", boldRanges: [0, 5] }),
+      // Fourteen empty phases (be3 a prompt, be2 a bullet, the rest checkboxes), an un-bolded phase
+      // with text, a notPhase child and a divider.
+      ...Array.from({ length: 14 }, (_, i) => node(`be${i + 1}`, "bs", i * 1024, "", i === 2 ? "promptDraft" : i === 1 ? "bulletPoint" : "checkbox")),
+      node("bun", "bs", 14 * 1024, "Typed plain", "checkbox"),
+      node("bnot", "bs", 15 * 1024, "", "bulletPoint", { trackerRole: "notPhase" }),
+      node("bline", "bs", 16 * 1024, "", "line"),
+      node("bes", "bp", 1024, "", "bulletPoint", { trackerRole: "stage" }),
+      node("bpc", "bp", 2048, "", "bulletPoint"),
+      node("bep", null, 1024, "", "bulletPoint", { trackerRole: "project" }),
+      node("bplain", null, 2048, "", "bulletPoint"),
+      node("bdorm", null, 3072, "", "bulletPoint", { trackerRole: "stage" }),
+    ];
+    /** Focus row `id`'s field through the window state, as a click would, and answer the invoke
+     * mark taken once its editor holds the focus. */
+    const focusRow = async (p, id, field = "main") => {
+      await p.evaluate(async ({ id, field }) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusNode(id, field, { type: "end" }), { id, field });
+      await frames(p);
+      return p.evaluate(() => window.__PF_QA_CALLS.length);
+    };
+    /** What row `id`'s editor sent since `mark` (each set_text's text and three run lists, and any
+     * set_note), and what it paints: each text node's characters with its computed weight. */
+    const sentSince = async (p, id, mark) => {
+      await frames(p);
+      await p.waitForTimeout(40);
+      return p.evaluate(({ id, mark }) => {
+        const calls = window.__PF_QA_CALLS.slice(mark);
+        const sets = calls.filter((c) => c.cmd === "set_text" && c.args.node === id).map((c) => ({ text: c.args.text, bold: c.args.boldRanges, italic: c.args.italicRanges, underline: c.args.underlineRanges }));
+        const ed = document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`);
+        const paint = [];
+        if (ed) {
+          const w = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
+          while (w.nextNode()) if (w.currentNode.data.replace(/​/g, "")) paint.push([w.currentNode.data, getComputedStyle(w.currentNode.parentElement).fontWeight]);
+        }
+        return { sets, last: sets.at(-1) ?? null, paint, editor: !!ed && document.activeElement === ed, notes: calls.filter((c) => c.cmd === "set_note" && c.args.node === id).map((c) => c.args.note), newNodes: calls.filter((c) => c.cmd === "commit_new_node").length };
+      }, { id, mark });
+    };
+    const leave = async (p) => {
+      await p.evaluate(async () => {
+        document.activeElement?.blur?.();
+        (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().clearFocus();
+      });
+      await frames(p);
+    };
+    const selectIn = (p, id, a, z = a) => p.evaluate(async ({ id, a, z }) => (await window.__PF_APP_IMPORT("/src/lib/caret.ts")).setSelectionOffsets(document.querySelector(`.node-row[data-node-id="${id}"] .node-editor`), a, z), { id, a, z });
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const whole = (s) => s.text.length > 0 && same(s.bold, [0, s.text.length]) && s.italic.length === 0 && s.underline.length === 0;
+    const plainRuns = (s) => s.bold.length === 0 && s.italic.length === 0 && s.underline.length === 0;
+    const boldThrough = (r, text) => r.editor && r.last?.text === text && r.sets.length > 0 && r.sets.every(whole) && r.paint.length > 0 && r.paint.every(([, w]) => w === "700");
+    const plainThrough = (r, text) => r.editor && r.last?.text === text && r.sets.length > 0 && r.sets.every(plainRuns) && r.paint.length > 0 && r.paint.every(([, w]) => w === "400");
+    const brief = (r) => ({ texts: r.sets.map((s) => s.text), bold: r.last?.bold ?? null, paint: r.paint });
+    const typeInto = async (p, id, words) => {
+      const mark = await focusRow(p, id);
+      await p.keyboard.type(words, { delay: 15 });
+      const r = await sentSince(p, id, mark);
+      await leave(p);
+      return r;
+    };
+
+    const bd = await deskPage(BOLD_NODES);
+    const tracked = {};
+    for (const id of ["be1", "be2", "be3", "bes", "bep"]) tracked[id] = await typeInto(bd, id, "Ship it");
+    log.boldTyped = Object.fromEntries(Object.entries(tracked).map(([id, r]) => [id, brief(r)]));
+    checks.push([`28 B1 (2.4, D6): "Ship it" typed into an EMPTY phase (a checkbox, a bullet, a prompt), stage and project goes in bold and stays bold end to end, key after key — every set_text's bold [0, its length], italic and underline [] — and paints 700 (${JSON.stringify(brief(tracked.be1))})`, Object.values(tracked).every((r) => boldThrough(r, "Ship it") && r.sets.length === 7)]);
+    const untracked = {};
+    for (const id of ["bplain", "bnot", "bdorm", "bpc"]) untracked[id] = await typeInto(bd, id, "Ship it");
+    const kept = await (async () => {
+      const mark = await focusRow(bd, "bun");
+      await bd.keyboard.type(" more", { delay: 15 });
+      const r = await sentSince(bd, "bun", mark);
+      await leave(bd);
+      return r;
+    })();
+    log.boldUntracked = Object.fromEntries(Object.entries({ ...untracked, bun: kept }).map(([id, r]) => [id, brief(r)]));
+    checks.push([`28 B2 (2.4): a row with no role is unchanged — typed into, an empty plain root, a stage's notPhase child, a dormant flag and a project's plain child send bold [] on every set_text and paint 400 (${JSON.stringify(brief(untracked.bnot))}); so does text added to an un-bolded phase that already had words (${JSON.stringify(brief(kept))})`, Object.values(untracked).every((r) => plainThrough(r, "Ship it")) && plainThrough(kept, "Typed plain more")]);
+
+    // ⌘B un-bolds as usual and it stays; the row emptied and typed into again starts bold again.
+    const cmdB = await (async () => {
+      const out = {};
+      let mark = await focusRow(bd, "be4");
+      await bd.keyboard.type("Bold", { delay: 15 });
+      out.typed = await sentSince(bd, "be4", mark);
+      await selectIn(bd, "be4", 0, 4);
+      mark = await bd.evaluate(() => window.__PF_QA_CALLS.length);
+      await bd.keyboard.press("Meta+b");
+      out.unbold = await sentSince(bd, "be4", mark);
+      await selectIn(bd, "be4", 4);
+      mark = await bd.evaluate(() => window.__PF_QA_CALLS.length);
+      await bd.keyboard.type(" more", { delay: 15 });
+      out.more = await sentSince(bd, "be4", mark);
+      await selectIn(bd, "be4", 0, 9);
+      mark = await bd.evaluate(() => window.__PF_QA_CALLS.length);
+      await bd.keyboard.press("Backspace");
+      out.emptied = await sentSince(bd, "be4", mark);
+      mark = await bd.evaluate(() => window.__PF_QA_CALLS.length);
+      await bd.keyboard.type("Again", { delay: 15 });
+      out.again = await sentSince(bd, "be4", mark);
+      await leave(bd);
+      return out;
+    })();
+    log.boldCmdB = Object.fromEntries(Object.entries(cmdB).map(([k, r]) => [k, brief(r)]));
+    checks.push([`28 B3 (2.4, D6): ⌘B un-bolds as usual and it stays — "Bold" typed bold (${JSON.stringify(cmdB.typed.last?.bold)}), selected and ⌘B'd (${JSON.stringify(cmdB.unbold.last?.bold)}), then " more" typed at its end stays plain (${JSON.stringify(cmdB.more.last)}); the row emptied (${JSON.stringify(cmdB.emptied.last)}) and typed into again starts bold again (${JSON.stringify(cmdB.again.last)})`, boldThrough(cmdB.typed, "Bold") && cmdB.unbold.last?.text === "Bold" && plainRuns(cmdB.unbold.last) && plainThrough(cmdB.more, "Bold more") && cmdB.emptied.last?.text === "" && plainRuns(cmdB.emptied.last) && boldThrough(cmdB.again, "Again")]);
+
+    // A ⌘B with the caret collapsed ends the hold; pressed on the empty row it declines the bold.
+    const collapsed = await (async () => {
+      const mark = await focusRow(bd, "be5");
+      await bd.keyboard.type("Ab", { delay: 15 });
+      await bd.keyboard.press("Meta+b");
+      await bd.keyboard.type("c", { delay: 15 });
+      const r = await sentSince(bd, "be5", mark);
+      await leave(bd);
+      return r;
+    })();
+    const declined = await (async () => {
+      const mark = await focusRow(bd, "be6");
+      await bd.keyboard.press("Meta+b");
+      await bd.keyboard.type("plain", { delay: 15 });
+      const r = await sentSince(bd, "be6", mark);
+      await leave(bd);
+      return r;
+    })();
+    log.boldCollapsed = { collapsed: brief(collapsed), declined: brief(declined) };
+    checks.push([`28 B4 (2.4): a ⌘B with the caret collapsed toggles nothing but ends the hold — "Ab", ⌘B, "c" sends ${JSON.stringify(collapsed.last)} and paints ${JSON.stringify(collapsed.paint)}; a ⌘B pressed on the EMPTY row declines the bold — "plain" typed after it is plain (${JSON.stringify(brief(declined))})`, collapsed.editor && collapsed.last?.text === "Abc" && same(collapsed.last.bold, [0, 2]) && same(collapsed.paint, [["Ab", "700"], ["c", "400"]]) && plainThrough(declined, "plain")]);
+
+    // One session: typed bold, Backspaced to empty, typed again — bold again.
+    const emptied = await (async () => {
+      const mark = await focusRow(bd, "be7");
+      await bd.keyboard.type("abc", { delay: 15 });
+      for (let i = 0; i < 3; i++) await bd.keyboard.press("Backspace");
+      await bd.keyboard.type("Z", { delay: 15 });
+      const r = await sentSince(bd, "be7", mark);
+      await leave(bd);
+      return r;
+    })();
+    log.boldEmptied = brief(emptied);
+    checks.push([`28 B5 (2.4, D6): a role row emptied and typed into again starts bold again, in one session — ${JSON.stringify(emptied.sets.map((s) => [s.text, s.bold]))}`, emptied.editor && same(emptied.sets.map((s) => s.text), ["a", "ab", "abc", "ab", "a", "", "Z"]) && emptied.sets.every((s) => (s.text === "" ? plainRuns(s) : whole(s))) && same(emptied.paint, [["Z", "700"]])]);
+
+    // The other routes text takes in: an IME commit, a paste, a keyless insertText (dictation's).
+    const routes = {};
+    {
+      let mark = await focusRow(bd, "be8");
+      await bd.evaluate(() => document.activeElement.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" })));
+      await bd.evaluate(() => document.execCommand("insertText", false, "日本語"));
+      routes.composingSets = (await sentSince(bd, "be8", mark)).sets.length;
+      await bd.evaluate(() => document.activeElement.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "日本語" })));
+      routes.ime = await sentSince(bd, "be8", mark);
+      await leave(bd);
+      mark = await focusRow(bd, "be9");
+      await bd.evaluate(() => {
+        const dt = new DataTransfer();
+        dt.setData("text/plain", "Pasted\nlines");
+        document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      });
+      routes.paste = await sentSince(bd, "be9", mark);
+      await leave(bd);
+      mark = await focusRow(bd, "be10");
+      await bd.keyboard.insertText("Dictated words");
+      routes.insert = await sentSince(bd, "be10", mark);
+      await leave(bd);
+      // A typed delimiter wrapping a selection during the hold (two splices, its own adjustment).
+      mark = await focusRow(bd, "be11");
+      await bd.keyboard.type("Ship it", { delay: 15 });
+      await selectIn(bd, "be11", 0, 4);
+      await bd.keyboard.type("(");
+      routes.wrap = await sentSince(bd, "be11", mark);
+      await leave(bd);
+    }
+    log.boldRoutes = { composingSets: routes.composingSets, ime: brief(routes.ime), paste: brief(routes.paste), insert: brief(routes.insert), wrap: brief(routes.wrap) };
+    checks.push([`28 B6 (2.4): every route starts bold — an IME commit (nothing sent while composing: ${routes.composingSets}; then ${JSON.stringify(routes.ime.last)}), a paste (${JSON.stringify(routes.paste.last)}), a keyless insertText, dictation's route (${JSON.stringify(routes.insert.last)}), and a delimiter typed over a selection during the hold keeps it bold end to end (${JSON.stringify(routes.wrap.last)})`, routes.composingSets === 0 && boldThrough(routes.ime, "日本語") && routes.ime.sets.length === 1 && boldThrough(routes.paste, "Pasted\nlines") && boldThrough(routes.insert, "Dictated words") && boldThrough(routes.wrap, "(Ship) it")]);
+
+    // A remote change reaching the focused empty row is adopted as it came: nothing bolds it, and
+    // the next key typed after it is the editor's usual edit.
+    const remote = await (async () => {
+      const mark = await focusRow(bd, "be12");
+      await bd.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...BOLD_NODES.find((n) => n.id === "be12"), text: "From afar", updatedAt: T + 5 });
+      const adopted = await sentSince(bd, "be12", mark);
+      await selectIn(bd, "be12", 9);
+      await bd.keyboard.type("!", { delay: 15 });
+      const after = await sentSince(bd, "be12", mark);
+      await leave(bd);
+      return { adopted, after };
+    })();
+    // Mid-hold, another window's ⌘B (a style-only change) and its retyping (a text change) are each
+    // adopted and END the hold, so the next key at the end does not bold the text back. The echoes of
+    // what this editor sent are delivered first (the stub never echoes), so the change is adopted.
+    const midHold = async (id, change, typed) => {
+      const base = BOLD_NODES.find((n) => n.id === id);
+      const mark = await focusRow(bd, id);
+      await bd.keyboard.type("Ab", { delay: 15 });
+      await bd.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...base, text: "Ab", boldRanges: [0, 2], updatedAt: T + 6 });
+      await frames(bd);
+      await bd.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...base, ...change, updatedAt: T + 7 });
+      const adopted = await sentSince(bd, id, mark);
+      await selectIn(bd, id, change.text.length);
+      await bd.keyboard.type(typed, { delay: 15 });
+      const after = await sentSince(bd, id, mark);
+      await leave(bd);
+      return { adopted, after };
+    };
+    const otherB = await midHold("be13", { text: "Ab", boldRanges: [] }, "c");
+    const otherText = await midHold("be14", { text: "Ab cd", boldRanges: [] }, "!");
+    log.boldRemote = { adopted: brief(remote.adopted), after: brief(remote.after), otherB: brief(otherB.after), otherText: brief(otherText.after) };
+    checks.push([`28 B7 (2.4, D6): a remote change into the focused empty phase is adopted as it came — no set_text, painted ${JSON.stringify(remote.adopted.paint)} — and "!" typed after it is plain (${JSON.stringify(remote.after.last)}); mid-hold, another window's ⌘B of "Ab" (painted ${JSON.stringify(otherB.adopted.paint)}) stays un-bolded when "c" is typed (${JSON.stringify(otherB.after.last)}), and so does its retyping to "Ab cd" when "!" is (${JSON.stringify(otherText.after.last)})`, remote.adopted.editor && remote.adopted.sets.length === 0 && same(remote.adopted.paint, [["From afar", "400"]]) && plainThrough(remote.after, "From afar!") && remote.after.sets.length === 1 && same(otherB.adopted.paint, [["Ab", "400"]]) && otherB.after.last?.text === "Abc" && plainRuns(otherB.after.last) && same(otherB.after.paint, [["Abc", "400"]]) && otherText.after.last?.text === "Ab cd!" && plainRuns(otherText.after.last)]);
+
+    // The note field is untouched: typing into an empty phase's note sends set_note and no set_text.
+    const noted = await (async () => {
+      const mark = await focusRow(bd, "be1", "note");
+      await bd.keyboard.type("a note", { delay: 15 });
+      const r = await sentSince(bd, "be1", mark);
+      await leave(bd);
+      return r;
+    })();
+    log.boldNote = { notes: noted.notes, sets: noted.sets.length };
+    checks.push([`28 B8 (2.4): an empty phase's NOTE is untouched — typed into, it sends set_note (${JSON.stringify(noted.notes.at(-1))}) and no set_text (${noted.sets.length})`, noted.notes.at(-1) === "a note" && noted.sets.length === 0]);
+
+    // The iPad page: typing, the edit menu's keyless claims (a dictated text holding a newline is
+    // spliced as one model edit; Format ▸ Bold is the ⌘B code), all on the page's own paths.
+    const bpad = await shellPage(snap(BOLD_NODES), { width: 1032, height: 1376, idiom: "pad", init: APP_IMPORT + PERSIST(14) });
+    pages.push(bpad);
+    await bpad.waitForTimeout(250);
+    const padTyped = await typeInto(bpad, "be1", "Ship it");
+    const padClaim = await (async () => {
+      const mark = await focusRow(bpad, "be2");
+      await bpad.keyboard.insertText("x\ny");
+      const r = await sentSince(bpad, "be2", mark);
+      await leave(bpad);
+      return r;
+    })();
+    const padFormat = await (async () => {
+      const mark = await focusRow(bpad, "be3");
+      await bpad.evaluate(() => document.execCommand("bold"));
+      await bpad.keyboard.type("plain", { delay: 15 });
+      const r = await sentSince(bpad, "be3", mark);
+      await leave(bpad);
+      return r;
+    })();
+    log.boldPad = { typed: brief(padTyped), claim: brief(padClaim), format: brief(padFormat) };
+    checks.push([`28 B9 (2.4, D10): on the iPad page typed text starts bold (${JSON.stringify(padTyped.last)}); the edit menu's keyless insertText holding a newline, spliced as one model edit, too (${JSON.stringify(padClaim.last)}, no new node); its Format ▸ Bold on the empty row declines it as ⌘B does (${JSON.stringify(padFormat.last)})`, boldThrough(padTyped, "Ship it") && boldThrough(padClaim, "x\ny") && padClaim.sets.length === 1 && padClaim.newNodes === 0 && plainThrough(padFormat, "plain")]);
+
+    // The iPhone page (D20: no tracker UI) starts nothing bold.
+    const bphone = await shellPage(snap(BOLD_NODES), { width: 420, height: 810, idiom: "phone", init: APP_IMPORT + PERSIST(14) });
+    pages.push(bphone);
+    await bphone.waitForTimeout(250);
+    const phoneTyped = await typeInto(bphone, "be1", "Ship it");
+    const phoneClaim = await (async () => {
+      const mark = await focusRow(bphone, "be2");
+      await bphone.keyboard.insertText("x\ny");
+      const r = await sentSince(bphone, "be2", mark);
+      await leave(bphone);
+      return r;
+    })();
+    log.boldPhone = { typed: brief(phoneTyped), claim: brief(phoneClaim) };
+    checks.push([`28 B10 (2.4, D20): the iPhone page starts nothing bold — typed into an empty phase (${JSON.stringify(phoneTyped.last)}) and its keyless insertText (${JSON.stringify(phoneClaim.last)}) send bold [] and paint 400`, plainThrough(phoneTyped, "Ship it") && plainThrough(phoneClaim, "x\ny")]);
 
     ranToEnd = true;
   } catch (err) {

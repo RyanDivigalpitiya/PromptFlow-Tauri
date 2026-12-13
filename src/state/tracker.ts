@@ -11,7 +11,8 @@ import { mirror } from "./mirror";
  * version — a node inserted, deleted, reparented or repositioned, a completion, a `trackerRole`
  * change, a kind flip into or out of a divider (`mirror.ts`) — while typing does not, so a text
  * keystroke derives nothing and re-renders nothing but its own row. The chips (step 2.3) read it
- * through `trackerChipOf`; the pane (Phase 3) will read `currentTracker()` itself.
+ * through `trackerChipOf`, the row editor's start bold (step 2.4) through `isTrackedRow`; the pane
+ * (Phase 3) will read `currentTracker()` itself.
  */
 let derivedAt = -1;
 let derived: Tracker | null = null;
@@ -60,6 +61,14 @@ export function chipFor(role: EffectiveRole | undefined): TrackerChip | null {
 export function trackerChipOf(id: string): TrackerChip | null {
   if (!caps.projectTracker) return null;
   return chipFor(currentTracker().roles.get(id));
+}
+
+/** Whether node `id` is a project, stage or phase on this page — the rows D6's editor half bolds the
+ * first text of (step 2.4, `lib/startBold.ts`). False on a page that draws no tracker UI (the iPhone),
+ * where nothing is derived, and for every node with no entry in the tracker's `roles` (a dormant flag
+ * included), exactly as for the chips. */
+export function isTrackedRow(id: string): boolean {
+  return caps.projectTracker && currentTracker().roles.has(id);
 }
 
 // Module-level state must never be split across HMR generations — a hot update that swapped this

@@ -25,7 +25,7 @@ vi.mock("../lib/tracker", async (original) => {
 
 const { mirror, startMirror } = await import("./mirror");
 const { deriveTracker } = await import("../lib/tracker");
-const { chipFor, currentTracker, trackerChipOf } = await import("./tracker");
+const { chipFor, currentTracker, isTrackedRow, trackerChipOf } = await import("./tracker");
 const derives = vi.mocked(deriveTracker);
 
 function rec(id: string, parent: string | null, position: number, extra: Partial<NodeRec> = {}): NodeRec {
@@ -150,6 +150,39 @@ describe("trackerChipOf: the chip each row draws", () => {
   it("on a page that draws no tracker UI (the iPhone, D10 / D20) every row gets null and nothing is derived", () => {
     page.caps.projectTracker = false;
     for (const id of ["p", "s1", "a", "c"]) expect(trackerChipOf(id)).toBeNull();
+    expect(derives).not.toHaveBeenCalled();
+  });
+});
+
+describe("isTrackedRow: the rows whose first text starts bold (step 2.4)", () => {
+  it("true on a project, a stage and a phase; false on a divider, a notPhase child, a plain child, a dormant flag, a plain root and a missing node", () => {
+    const all = ["p", "s1", "a", "b", "line", "n", "plain", "s2", "c", "dormant", "root", "gone"].map((id) => [id, isTrackedRow(id)]);
+    expect(Object.fromEntries(all)).toEqual({
+      p: true,
+      s1: true,
+      a: true,
+      b: true,
+      line: false,
+      n: false,
+      plain: false,
+      s2: true,
+      c: true,
+      dormant: false,
+      root: false,
+      gone: false,
+    });
+  });
+
+  it("follows the structure: Make Phase on a notPhase child makes it one, Remove Stage takes the stage and its phases", () => {
+    send([up({ ...now("n"), trackerRole: null, structureUpdatedAt: 2 })]);
+    expect(isTrackedRow("n")).toBe(true);
+    send([up({ ...now("s1"), trackerRole: null, structureUpdatedAt: 3 })]);
+    expect([isTrackedRow("s1"), isTrackedRow("a"), isTrackedRow("n"), isTrackedRow("s2")]).toEqual([false, false, false, true]);
+  });
+
+  it("on a page that draws no tracker UI (the iPhone) it is false everywhere and nothing is derived", () => {
+    page.caps.projectTracker = false;
+    for (const id of ["p", "s1", "a", "c"]) expect(isTrackedRow(id)).toBe(false);
     expect(derives).not.toHaveBeenCalled();
   });
 });

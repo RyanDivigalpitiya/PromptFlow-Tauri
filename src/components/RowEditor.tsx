@@ -43,6 +43,7 @@ import {
 } from "../lib/runs";
 import { useEditCommandClaims, type EditClaimOps, type StyleWhich } from "../lib/mobileInput";
 import { caps } from "../lib/platform";
+import { afterBoldToggle, boldAcrossEdit, type StartBold } from "../lib/startBold";
 import { MOBILE_TEXT_TRAITS } from "../lib/textTraits";
 import { setPasteTarget } from "../state/pasteTarget";
 import { tapRegionRef } from "../lib/touchPress";
@@ -58,6 +59,7 @@ import {
 } from "../state/controller";
 import { mirror, nodeVersion, subscribeNode } from "../state/mirror";
 import { useSelection } from "../state/selection";
+import { isTrackedRow } from "../state/tracker";
 import { useWindowState, type CaretIntent } from "../state/windowState";
 
 /** Map a click point to a character offset inside a rendered text element. */
@@ -249,6 +251,11 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
   const localBold = useRef<number[]>([]);
   const localItalic = useRef<number[]>([]);
   const localUnderline = useRef<number[]>([]);
+  /** D6's editor half (Project Tracker step 2.4, `lib/startBold.ts`): whether the first text going
+   * into an EMPTY project, stage or phase row starts bold (`armed`), went in bold and is held bold end
+   * to end while it is edited (`held`), or was declined by a ⌘B on the empty row (`declined`). Every
+   * focus session starts armed, and so does every adoption of a change made elsewhere. */
+  const startBold = useRef<StartBold>("armed");
   /** Caret to restore after the next run-DOM rebuild; `snap`: a claimed delete's, moved on to the
    * page's next caret position when it is none (lib/editKeys.ts, `placeCaretAfterDelete`). */
   const caretReq = useRef<CaretReq | null>(null);
@@ -265,6 +272,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     if (p.isFocused) {
       setLocal((cur) => {
         if (cur !== null) return cur;
+        startBold.current = "armed";
         const r = mirror.get(p.nodeId);
         localBold.current = r?.boldRanges ?? [];
         localItalic.current = r?.italicRanges ?? [];
@@ -274,6 +282,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     } else {
       setLocal(null);
       pendingSent.current = [];
+      startBold.current = "armed";
     }
   }, [p.isFocused, p.nodeId]);
 
@@ -293,7 +302,10 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       return;
     }
     if (pendingSent.current.length !== 0) return;
+    // A change made elsewhere is adopted exactly as it came — a remote change never bolds anything
+    // (D6) — and the start bold re-arms: a hold must not re-bold another window's ⌘B on the next key.
     if (rec.text !== local) {
+      startBold.current = "armed";
       localBold.current = rec.boldRanges;
       localItalic.current = rec.italicRanges;
       localUnderline.current = rec.underlineRanges;
@@ -314,6 +326,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       JSON.stringify(localUnderline.current) !==
         JSON.stringify(rec.underlineRanges);
     if (stylesDiffer) {
+      startBold.current = "armed";
       localBold.current = rec.boldRanges;
       localItalic.current = rec.italicRanges;
       localUnderline.current = rec.underlineRanges;
@@ -455,13 +468,24 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       });
   };
 
+  /** Every edit's style runs: italic and underline carried by `carry` (the edit's usual adjustment),
+   * bold too unless D6's editor half starts or holds it bold end to end (`boldAcrossEdit`: the first
+   * text into an empty project, stage or phase row; the row's role is read only then). */
+  const carryRuns = (prev: string, next: string, carry: (ranges: number[]) => number[]) => {
+    const b = boldAcrossEdit(startBold.current, localBold.current, prev, next, () => isTrackedRow(p.nodeId), carry);
+    startBold.current = b.state;
+    localBold.current = b.bold;
+    localItalic.current = carry(localItalic.current);
+    localUnderline.current = carry(localUnderline.current);
+  };
+
   /** Adopt an edited text: adjust every style run across the splice, then render,
-   * restore the caret, and persist. */
+   * restore the caret, and persist. Every route text takes into the editor ends here (a typed key,
+   * a paste, an IME commit, dictation and the iPad's keyless claims, the iPhone toolbar's Paste, a
+   * drop), but for the typed delimiter that wraps a selection, which runs `carryRuns` itself. */
   const commitText = (next: string, caretStart: number, caretEnd = caretStart, snap = false) => {
     const prev = local ?? rec.text;
-    localBold.current = adjustRangesForEdit(localBold.current, prev, next);
-    localItalic.current = adjustRangesForEdit(localItalic.current, prev, next);
-    localUnderline.current = adjustRangesForEdit(localUnderline.current, prev, next);
+    carryRuns(prev, next, (ranges) => adjustRangesForEdit(ranges, prev, next));
     caretReq.current = { start: caretStart, end: caretEnd, snap };
     setLocal(next);
     setStyleEpoch((v) => v + 1);
@@ -499,6 +523,8 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
   const toggleStyle = (which: StyleWhich, selStart: number, selEnd: number) => {
     const runs = which === "bold" ? localBold : which === "italic" ? localItalic : localUnderline;
     runs.current = toggleBold(runs.current, value.length, selStart, selEnd);
+    // A ⌘B ends D6's hold, so its un-bold stays; on the empty row it declines the start bold.
+    if (which === "bold") startBold.current = afterBoldToggle(value);
     caretReq.current = { start: selStart, end: selEnd };
     setStyleEpoch((v) => v + 1);
     send(value);
@@ -554,9 +580,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
             r.mid,
             r.text,
           );
-        localBold.current = step(localBold.current);
-        localItalic.current = step(localItalic.current);
-        localUnderline.current = step(localUnderline.current);
+        carryRuns(value, r.text, step);
         caretReq.current = { start: r.selStart, end: r.selEnd };
         setLocal(r.text);
         setStyleEpoch((v) => v + 1);
