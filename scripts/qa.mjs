@@ -12129,14 +12129,20 @@ const touch = await (async () => {
 
   // T70 — a finger held on member 5's handle lifts its row in the claim's frame (dimmed to 0.35, the
   // marker shown at once); moved up three rows and released it commits ONE move_focus naming the
-  // member painted just above the marker; released in place it commits nothing.
+  // member painted just above the marker; released in place it commits nothing. The precondition's
+  // probe at 400, not 450, as T20's (the Project Tracker's Phase 3 gate): a probe runs after two frames
+  // and a round trip — scheduled at 450 it read at 457–470 ms after the press on a quiet machine and up
+  // to 507 with every core busy, while the row lifted at 503–516 (140 holds), and one full run read it
+  // past the lift — so `dt` records when each probe really ran and the check requires the first to have
+  // run before the claim. The claim's own time is vitest's (touchPress.test.ts: at 500 ms, not 499).
   await paneTop0();
   const h5 = await handleC("p5");
   const p2Top = await pq.evaluate(() => document.querySelector('.focus-row[data-id="p2"]').getBoundingClientRect().top);
   let n70 = await callCount(pq);
+  const DT70 = "Math.round(performance.now() - window.__PF_QA_FH.tDown)";
   const t70 = await fingerHold(pq, h5.x, h5.y, [
-    { t: 450, do: "probe", probe: PANE },
-    { t: 560, do: "probe", probe: PANE },
+    { t: 400, do: "probe", probe: { ...PANE, dt: DT70 } },
+    { t: 560, do: "probe", probe: { ...PANE, dt: DT70 } },
     { t: 600, do: "move", x: h5.x, y: (h5.y + p2Top) / 2 },
     { t: 650, do: "move", x: h5.x, y: p2Top + 3 },
     { t: 700, do: "probe", probe: { ...PANE, above: ABOVE("p5") } },
@@ -12150,7 +12156,7 @@ const touch = await (async () => {
   await pq.waitForTimeout(250);
   const t70StillDone = await doneSince21(pq, n70);
   log.t70 = { h5, p2Top, probes: t70.probes, flags: t70.flags, trace: t70.trace, t70Done, t70After, still: { probes: t70Still.probes, done: t70StillDone } };
-  checks.push(["touch T70: a finger held 500 ms on a pane member's handle lifts it in the claim's frame — the row dimmed to 0.35 and the drop marker shown at once (neither before the claim)", t70.probes[450].lifted === null && t70.probes[450].marker === null && t70.probes[560].lifted === "p5" && t70.probes[560].dim === "0.35" && t70.probes[560].marker !== null && t70.trace.some((r) => r.claim === "handle")]);
+  checks.push(["touch T70: a finger held 500 ms on a pane member's handle lifts it in the claim's frame — the row dimmed to 0.35 and the drop marker shown at once (neither before the claim: at 400 ms, that probe run before the 500 ms claim)", t70.probes[400].dt < 500 && t70.probes[400].lifted === null && t70.probes[400].marker === null && t70.probes[560].lifted === "p5" && t70.probes[560].dim === "0.35" && t70.probes[560].marker !== null && t70.trace.some((r) => r.claim === "handle")]);
   checks.push(["touch T70: …moved up three rows and released, ONE move_focus naming the member painted just above the marker, and the lift's dim and marker gone", t70.probes[700].above === "p1" && t70Done.length === 1 && t70Done[0].args.node === "p5" && t70Done[0].args.after === t70.probes[700].above && t70After.lifted === null && t70After.marker === null]);
   checks.push(["touch T70: …and a lift released in place commits nothing", t70Still.probes[600].lifted === "p5" && t70StillDone.length === 0]);
 
