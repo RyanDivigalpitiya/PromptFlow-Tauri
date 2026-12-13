@@ -17,6 +17,8 @@
 //! a way to make a red suite green.
 
 use crate::merge::{NodeState, Side, Stored, StoredTemplate, TreeLookup};
+use crate::model::{NodeKind, NodeRec, TrackerRole};
+use crate::tracker::{derive, EffectiveRole, NodeSet, RoleKind, TrackedProject};
 use crate::wire::{
     ChangesResponse, Current, ErrorResponse, HealthResponse, Outcome, PushRequest, PushResponse, Reason,
     SnapshotResponse, TemplateCurrent, TemplateOp, WireNode, WireTemplate,
@@ -214,6 +216,98 @@ pub fn run_merge_case(case: &MergeCase) -> FixtureExpected {
                 cascade: r.cascade,
             }
         }
+    }
+}
+
+// MARK: - Project Tracker derivation cases
+
+/// `tracker_cases.json`: the derivation's table (D3, D4, D5). Unlike the files above it
+/// pins no wire bytes: it is what `tracker::derive` here and its TypeScript twin,
+/// `src/lib/tracker.ts`, must BOTH answer for the same node set — the two meet here and
+/// nowhere else.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackerFile {
+    pub version: u32,
+    pub cases: Vec<TrackerCase>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackerCase {
+    pub name: String,
+    /// The node set, listed in ANY order (some cases list siblings out of order on
+    /// purpose: the order is the derivation's to find).
+    pub nodes: Vec<TrackerNodeIn>,
+    pub expected: TrackerExpected,
+}
+
+/// One input node: only what the derivation reads, in the wire's spellings. Strict, so
+/// a typo in a hand-written case fails the parse instead of reading as a default.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TrackerNodeIn {
+    pub id: Uuid,
+    pub parent: Option<Uuid>,
+    pub position: i64,
+    pub kind: NodeKind,
+    pub is_completed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracker_role: Option<TrackerRole>,
+}
+
+impl TrackerNodeIn {
+    pub fn to_rec(&self) -> NodeRec {
+        let mut r = NodeRec::new(String::new(), self.kind, self.parent, self.position);
+        r.id = self.id;
+        r.is_completed = self.is_completed;
+        r.tracker_role = self.tracker_role;
+        r
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TrackerExpected {
+    /// The tree: projects in root order, each with its stages, each with its phases.
+    pub projects: Vec<TrackedProject>,
+    /// One entry for EVERY input node, in input order — `role` null for each node that
+    /// is none of the three, so an implementation that assigns too much fails too.
+    pub roles: Vec<TrackerRoleEntry>,
+}
+
+/// A node's effective role, flat: `project` and `number` for a stage; `project`,
+/// `stage` and `number` for a phase; neither for a project or for null.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TrackerRoleEntry {
+    pub id: Uuid,
+    pub role: Option<RoleKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+}
+
+impl TrackerRoleEntry {
+    pub fn of(id: Uuid, role: Option<EffectiveRole>) -> Self {
+        let (project, stage, number) = match role {
+            None | Some(EffectiveRole::Project) => (None, None, None),
+            Some(EffectiveRole::Stage { project, number }) => (Some(project), None, Some(number)),
+            Some(EffectiveRole::Phase { project, stage, number }) => (Some(project), Some(stage), Some(number)),
+        };
+        TrackerRoleEntry { id, role: role.map(EffectiveRole::kind), project, stage, number }
+    }
+}
+
+/// Derive one case: the tree, and every input node's effective role in input order.
+pub fn run_tracker_case(case: &TrackerCase) -> TrackerExpected {
+    let tracker = derive(&NodeSet::new(case.nodes.iter().map(TrackerNodeIn::to_rec)));
+    TrackerExpected {
+        projects: tracker.projects.clone(),
+        roles: case.nodes.iter().map(|n| TrackerRoleEntry::of(n.id, tracker.role(n.id))).collect(),
     }
 }
 
@@ -640,6 +734,50 @@ mod tests {
         failures
     }
 
+    fn tracker_failures(file: &mut TrackerFile, regen: bool) -> Vec<String> {
+        let mut failures = Vec::new();
+        for case in &mut file.cases {
+            let mut seen = std::collections::HashSet::new();
+            if let Some(dup) = case.nodes.iter().find(|n| !seen.insert(n.id)) {
+                failures.push(format!("tracker case `{}`: node {} is listed twice", case.name, dup.id));
+                continue;
+            }
+            let actual = run_tracker_case(case);
+            if regen {
+                case.expected = actual;
+                continue;
+            }
+            let mut problems = Vec::new();
+            let input: Vec<Uuid> = case.nodes.iter().map(|n| n.id).collect();
+            let listed: Vec<Uuid> = case.expected.roles.iter().map(|r| r.id).collect();
+            if listed != input {
+                problems.push("`roles` must list every input node once, in input order".to_string());
+            } else {
+                for (want, got) in case.expected.roles.iter().zip(&actual.roles) {
+                    if want != got {
+                        problems.push(format!(
+                            "role of {}: expected {}, got {}",
+                            want.id,
+                            serde_json::to_string(want).unwrap(),
+                            serde_json::to_string(got).unwrap()
+                        ));
+                    }
+                }
+            }
+            if actual.projects != case.expected.projects {
+                problems.push(format!(
+                    "the tree:\n    expected {}\n    actual   {}",
+                    serde_json::to_string(&case.expected.projects).unwrap(),
+                    serde_json::to_string(&actual.projects).unwrap()
+                ));
+            }
+            if !problems.is_empty() {
+                failures.push(format!("tracker case `{}`\n  {}", case.name, problems.join("\n  ")));
+            }
+        }
+        failures
+    }
+
     /// Run one suite over its file on disk: rewrite it when regenerating, else fail with
     /// every disagreeing case.
     fn run_suite<F: Serialize + DeserializeOwned>(
@@ -701,6 +839,13 @@ mod tests {
     #[test]
     fn device_report_vectors_match() {
         run_suite::<DeviceReportFile>("device_report.json", device_report_failures);
+    }
+
+    /// The Project Tracker's derivation (D3, D4, D5) against its table — the same table
+    /// the frontend's twin, `src/lib/tracker.ts`, reads.
+    #[test]
+    fn tracker_cases_match() {
+        run_suite::<TrackerFile>("tracker_cases.json", tracker_failures);
     }
 
     /// A verifier that passes everything proves nothing. Each suite's OWN comparison is run
@@ -813,5 +958,36 @@ mod tests {
         let name = c.name.clone();
         c.keys = vec!["field_set".into(), "label".into()];
         caught(&device_report_failures(&mut f, false), &name);
+
+        // A derivation that counted a divider among a stage's phases. Only the ROLES half is
+        // corrupted — the divider given a phase's entry, the tree left right — so the role
+        // comparison alone must see it.
+        let mut f: TrackerFile = load("tracker_cases.json");
+        let c = f
+            .cases
+            .iter_mut()
+            .find(|c| c.name.starts_with("dividers among phases"))
+            .expect("the dividers case");
+        let name = c.name.clone();
+        let divider = c.nodes.iter().find(|n| n.kind == NodeKind::Line && n.tracker_role.is_none()).unwrap().id;
+        let phase = c.expected.roles.iter().find(|r| r.role == Some(RoleKind::Phase)).unwrap().clone();
+        let e = c.expected.roles.iter_mut().find(|r| r.id == divider).unwrap();
+        *e = TrackerRoleEntry { id: divider, number: Some(1), ..phase };
+        caught(&tracker_failures(&mut f, false), &name);
+        // …and one that broke a position tie by the order the nodes were listed in. Only
+        // the TREE is corrupted this time.
+        let mut f: TrackerFile = load("tracker_cases.json");
+        let c = f
+            .cases
+            .iter_mut()
+            .find(|c| c.name.starts_with("sibling order: position first"))
+            .expect("the tie-break case");
+        let name = c.name.clone();
+        let phases = &mut c.expected.projects[1].stages[1].phases;
+        phases[1..].reverse();
+        for (i, p) in phases.iter_mut().enumerate() {
+            p.number = i as u32 + 1;
+        }
+        caught(&tracker_failures(&mut f, false), &name);
     }
 }

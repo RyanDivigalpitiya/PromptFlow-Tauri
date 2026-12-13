@@ -11,6 +11,7 @@ pub mod merge;
 pub mod model;
 pub mod splice;
 pub mod template;
+pub mod tracker;
 pub mod wire;
 
 pub use model::{
