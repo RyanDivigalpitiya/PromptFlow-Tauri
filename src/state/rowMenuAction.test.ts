@@ -67,9 +67,23 @@ describe("performRowMenuAction's Project Tracker entries (D7)", () => {
     expect(calls).toEqual([{ node: "p1", role: "stage" }]);
   });
 
-  it("a divider has none (the menu never offers one there): nothing is asked", async () => {
+  it("a divider asks only the removal of a project or stage flag (the one entry its menu can offer, Phase 2 review): Remove Project and Remove Stage clear it; a Make or a phase entry asks nothing", async () => {
     for (const action of Object.keys(TRACKER_MENU_ROLES)) await performRowMenuAction(action, "d");
-    expect(calls).toEqual([]);
+    expect(calls).toEqual([
+      { node: "d", role: null },
+      { node: "d", role: null },
+    ]);
+    calls.length = 0;
+    await performRowMenuAction("remove-stage", "d");
+    await performRowMenuAction("make-stage", "d");
+    await performRowMenuAction("make-phase", "d");
+    await performRowMenuAction("remove-project", "d");
+    await performRowMenuAction("make-project", "d");
+    await performRowMenuAction("remove-phase", "d");
+    expect(calls).toEqual([
+      { node: "d", role: null },
+      { node: "d", role: null },
+    ]);
   });
 
   it("a node that is gone asks nothing; an action that is no tracker entry asks nothing of set_tracker_role", async () => {

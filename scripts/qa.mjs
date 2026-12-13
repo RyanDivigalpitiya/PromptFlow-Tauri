@@ -428,12 +428,13 @@ function tauriStub(snapshot) {
         // false, and the desktop's NSMenu never comes here): chosen as `menus::tracker_entry` chooses
         // it, by the tracker the page's OWN `lib/tracker.ts` derives from this tree (the derivation's
         // twin, pinned to the Rust one) — a root Make / Remove Project, a project's child Make /
-        // Remove Stage, a stage's child Remove Phase (a phase) or Make Phase (flagged notPhase),
-        // nothing on a divider or anywhere else — then inserted from the fixture's `trackerItems`
-        // right before the case's first group or separator, the rule `menus_match_the_qa_fixture`
-        // pins against the model.
+        // Remove Stage, a stage's child Remove Phase (a phase) or Make Phase (flagged notPhase); on a
+        // divider only Remove Project / Remove Stage where its flag counts (Phase 2 review), nothing
+        // else there or anywhere else — then inserted from the fixture's `trackerItems` right before
+        // the case's first group or separator, the rule `menus_match_the_qa_fixture` pins against
+        // the model.
         let entries = c.entries;
-        if (args.tracker && n.kind !== "line") {
+        if (args.tracker) {
           // An ABSOLUTE url: a bare "/src/…" import made from an init script fails in WebKit
           // ("Importing a module script failed"), the script having no base url of its own.
           window.__PF_QA_TRACKER_MOD ??= import(new URL("/src/lib/tracker.ts", location.href).href);
@@ -442,7 +443,8 @@ function tauriStub(snapshot) {
           const is = (id, role) => roles.get(id)?.role === role;
           const parent = n.parent ?? null;
           const entry =
-            parent === null ? (is(n.id, "project") ? "remove-project" : "make-project")
+            n.kind === "line" ? (parent === null && is(n.id, "project") ? "remove-project" : parent !== null && is(parent, "project") && is(n.id, "stage") ? "remove-stage" : null)
+            : parent === null ? (is(n.id, "project") ? "remove-project" : "make-project")
             : is(parent, "project") ? (is(n.id, "stage") ? "remove-stage" : "make-stage")
             : is(parent, "stage") ? (is(n.id, "phase") ? "remove-phase" : n.trackerRole === "notPhase" ? "make-phase" : null)
             : null;
@@ -20255,6 +20257,11 @@ qaSection("28. tracker: outline (Project Tracker Phase 2) · 2.3: the chips");
 // M1–M3, R1–R3, P1) close the section: the chip's geometry at every text size, the numbers after
 // each gesture, dormant flags, the ⋯ menu per eligibility, role-less rows byte for byte as before
 // Phase 2 (a committed baseline, `docs/project-tracker/qa-roleless-dom.json`), and the iPhone page.
+// The Phase 2 review added C12b (the ghost label's clip headroom, the ghost chip's padding), C16–C19
+// (a prompt's and a divider's chip press, a completed row's chip fading with its label, the rows
+// reading the one memoised derivation) and B11–B12 (the hold ends with its session; only ⌘B ends
+// it), and changed B10 (the iPhone starts the first text bold), G1–G2 (a "# " checkbox phase) and
+// M1–M3 (a divider that counts offers its removal).
 const tracker = await (async () => {
   const checks = [];
   const log = {};
@@ -20376,7 +20383,7 @@ const tracker = await (async () => {
     // Every way a flag can be DORMANT (D3), beside a counting project: a stage's children flagged
     // stage and project (by D3 a stage's child is a phase whatever its flag), a plain phase with a
     // stage-flagged child (deeper: nothing), the stage's divider and notPhase child, a divider
-    // flagged stage (it counts, and its menu offers nothing), a project's children flagged project
+    // flagged stage (it counts, and its menu offers Remove Stage alone), a project's children flagged project
     // and notPhase (dormant there) and a plain one; a plain root holding a project flag, a stage
     // under that dormant project and a child under that stage, and a stage flag with a child; root
     // flags of notPhase and stage; a plain prompt, a completed checkbox and a divider.
@@ -20620,11 +20627,26 @@ const tracker = await (async () => {
         const gr = gh.getBoundingClientRect();
         const c = chip?.getBoundingClientRect();
         const l = label?.getBoundingClientRect();
+        // The label's CLIP box is its padding box (overflow: hidden; it has no border), its layout
+        // box its margin box; its text's font box (ascent to descent, descenders and all) is the
+        // text range's rect.
+        let clip = null;
+        if (label) {
+          const ls = getComputedStyle(label);
+          const range = document.createRange();
+          range.selectNodeContents(label);
+          const rr = range.getBoundingClientRect();
+          const mt = parseFloat(ls.marginTop);
+          const mb = parseFloat(ls.marginBottom);
+          clip = { top: q(l.top), bottom: q(l.bottom), fontTop: q(rr.top), fontBottom: q(rr.bottom), overflow: ls.overflow, layoutTop: q(l.top - mt), layoutBottom: q(l.bottom + mb), pad: [ls.paddingTop, ls.paddingBottom], margin: [ls.marginTop, ls.marginBottom] };
+        }
+        const chs = chip ? getComputedStyle(chip) : null;
         return {
           cls: gh.className, kids: gh.childNodes.length, firstKind: gh.firstChild?.nodeType ?? null, text: gh.textContent,
           pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft], h: q(gr.height),
-          chip: chip ? { label: chip.dataset.chip, fs: getComputedStyle(chip).fontSize, c: q(c.top + c.height / 2), top: q(c.top - gr.top), left: q(c.left - gr.left), h: q(c.height) } : null,
+          chip: chip ? { label: chip.dataset.chip, fs: chs.fontSize, c: q(c.top + c.height / 2), top: q(c.top - gr.top), left: q(c.left - gr.left), h: q(c.height), pad: [chs.paddingTop, chs.paddingRight, chs.paddingBottom, chs.paddingLeft] } : null,
           label: label ? { c: q(l.top + l.height / 2), h: q(l.height) } : null,
+          clip,
         };
       });
       await pg.keyboard.press("Escape");
@@ -20635,7 +20657,10 @@ const tracker = await (async () => {
     const ghostPhase = await ghostOf("tph1");
     const ghostPlain = await ghostOf("troot");
     log.ghost = { ghostPhase, ghostPlain };
+    const gClip = ghostPhase?.clip;
+    const gPad = ghostPhase?.chip?.pad ?? [];
     checks.push([`28 C12 (2.3): the drag ghost of a phase carries its chip (${ghostPhase?.chip?.label}, ${ghostPhase?.chip?.fs} off the ghost's 12 px) before its label, the two centred on each other (${ghostPhase?.chip?.c} / ${ghostPhase?.label?.c}), the ghost's padding still ${ghostPhase?.pad?.join(" ")}; a plain root's ghost is as it was (${JSON.stringify(ghostPlain?.cls)}, one text node)`, ghostPhase?.cls === "drag-ghost text-trim with-chip" && ghostPhase.chip?.label === "Phase 1" && Math.abs(parseFloat(ghostPhase.chip.fs) - (12 * 9) / 14) < 0.01 && Math.abs(ghostPhase.chip.c - ghostPhase.label.c) <= 0.5 && ghostPhase.pad.every((v) => v === "10px") && Math.abs(ghostPhase.chip.top - 11) <= 0.05 && Math.abs(ghostPhase.chip.left - 11) <= 0.05 && ghostPhase.text === "Title typed here" && ghostPlain?.cls === "drag-ghost text-trim" && ghostPlain.kids === 1 && ghostPlain.firstKind === 3 && ghostPlain.text === "A plain root"]);
+    checks.push([`28 C12b (Phase 2 review): the ghost's label clips for its ellipsis on a box trimmed to the cap band, so it carries clip headroom — its clip box (${gClip?.top}–${gClip?.bottom}, padding ${gClip?.pad?.join(" ")}) holds its text's whole font box (${gClip?.fontTop}–${gClip?.fontBottom}), descenders ("y", "p") and all, while its layout box is the cap band still (margin ${gClip?.margin?.join(" ")}: ${gClip?.layoutTop}–${gClip?.layoutBottom}, ${Math.round(((gClip?.layoutBottom ?? 0) - (gClip?.layoutTop ?? 0)) * 100) / 100} px); and the ghost's chip has its COMPUTED padding equal on all four sides, 4/14 of the ghost's 12 px (${gPad.join(" ")})`, gClip?.overflow === "hidden" && gClip.top <= gClip.fontTop + 0.01 && gClip.bottom >= gClip.fontBottom - 0.01 && gClip.layoutBottom - gClip.layoutTop < 9.5 && gClip.layoutBottom < gClip.fontBottom && gPad.length === 4 && gPad.every((v) => v === gPad[0]) && Math.abs(parseFloat(gPad[0]) - (12 * 4) / 14) < 0.01]);
 
     // The collapse drawer's clones carry the chips: collapsing STAGE 1 clones its phases' rows.
     const cloned = await pg.evaluate(() => {
@@ -20675,6 +20700,172 @@ const tracker = await (async () => {
     checks.push([`28 C14 (2.3, D10): the iPad page draws the same chips (${JSON.stringify(padDrawn.rows)}), the mockup's size and padding (${padG.tp.chip.fs}, ${padG.tp.chip.pad.join(" ")}), no row taller than the plain root (${padG.tp.rowH}, ${padG.tph1.rowH} / ${padG.troot.rowH})`, JSON.stringify(padDrawn.rows) === JSON.stringify(want) && padG.tp.chip.fs === "9px" && padG.tp.chip.pad.every((v) => v === "4px") && Math.abs(padG.tp.rowH - padG.troot.rowH) < 0.01 && Math.abs(padG.tph1.rowH - padG.troot.rowH) < 0.01]);
     checks.push([`28 C15 (2.3, D10, D20): the iPhone page draws no chip, slot or chip attribute on any row (${phoneDrawn.slots} / ${phoneDrawn.chips} / ${phoneDrawn.attrs} over ${Object.keys(phoneDrawn.rows).length} rows)`, Object.keys(phoneDrawn.rows).length >= Object.keys(WANT).length && phoneDrawn.slots === 0 && phoneDrawn.chips === 0 && phoneDrawn.attrs === 0]);
 
+    // --- the Phase 2 review's chip checks (C16–C19), on a fresh desktop page of the same tree -----
+    const cp = await deskPage(TRACKER_NODES);
+    const pressState = (p) =>
+      p.evaluate(async () => {
+        const ws = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+        const sel = (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState();
+        const ed = document.activeElement;
+        const editor = !!ed?.classList.contains("node-editor");
+        let offset = null;
+        const s = getSelection();
+        if (editor && s.rangeCount) {
+          const r = document.createRange();
+          r.selectNodeContents(ed);
+          r.setEnd(s.getRangeAt(0).startContainer, s.getRangeAt(0).startOffset);
+          offset = r.toString().length;
+        }
+        return { focus: ws.focusId, intent: ws.caretIntent?.type ?? null, node: editor ? ed.closest(".node-row")?.dataset.nodeId ?? null : null, editor, offset, anchor: sel.anchor, head: sel.head };
+      });
+    const clickText = async (p, id) => {
+      const tb = await p.locator(`.node-row[data-node-id="${id}"] .node-text-wrap`).boundingBox();
+      await p.mouse.click(tb.x + tb.width - 2, tb.y + tb.height / 2);
+      await frames(p);
+    };
+    const chipBox = (p, id) => p.locator(`.node-row[data-node-id="${id}"] .tracker-chip`).boundingBox();
+    /** Focus row `id` through the window state, as a click at its text's end would; the invoke mark. */
+    const focusRow0 = async (p, id) => {
+      await p.evaluate(async (id) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().focusNode(id, "main", { type: "end" }), id);
+      await frames(p);
+      return p.evaluate(() => window.__PF_QA_CALLS.length);
+    };
+    const clearAll = async (p) => {
+      await p.evaluate(async () => {
+        document.activeElement?.blur?.();
+        (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().clearFocus();
+        (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().clear();
+      });
+      await frames(p);
+    };
+
+    // C16: a prompt phase's chip sits inside the prompt's panel, whose own mousedown focuses the
+    // editor at its END — the chip's press must stay a press at the START, and a ⇧-press a node
+    // selection with no editor focused.
+    const c16 = {};
+    {
+      await clickText(cp, "troot");
+      c16.before = await pressState(cp);
+      let b = await chipBox(cp, "tph4");
+      await cp.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+      await frames(cp);
+      c16.press = await pressState(cp);
+      await clickText(cp, "troot");
+      b = await chipBox(cp, "tph4");
+      await cp.keyboard.down("Shift");
+      await cp.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+      await cp.keyboard.up("Shift");
+      await frames(cp);
+      c16.shift = await pressState(cp);
+      await clearAll(cp);
+    }
+    log.c16 = c16;
+    checks.push([`28 C16 (Phase 2 review): a press on a PROMPT phase's chip (inside the prompt's panel) is a press at the text's start too — ${JSON.stringify({ focus: c16.press.focus, intent: c16.press.intent, offset: c16.press.offset })}, not the panel's caret at the end — and a ⇧-press there extends a node selection from the row being edited (${c16.shift.anchor} → ${c16.shift.head}) with no editor left focused (focus ${c16.shift.focus}, editor ${c16.shift.editor})`, c16.before.node === "troot" && c16.press.focus === "tph4" && c16.press.node === "tph4" && c16.press.editor && c16.press.intent === "start" && c16.press.offset === 0 && c16.shift.focus === null && c16.shift.editor === false && c16.shift.anchor === "troot" && c16.shift.head === "tph4"]);
+
+    // C17: a divider flagged stage counts and draws its chip, but has nothing to focus: a press on
+    // its chip focuses nothing and asks the store for nothing.
+    const c17 = {};
+    {
+      c17.before = await pressState(cp);
+      const mark = await cp.evaluate(() => window.__PF_QA_CALLS.length);
+      const b = await chipBox(cp, "tsl");
+      await cp.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+      await frames(cp);
+      c17.after = await pressState(cp);
+      c17.calls = await cp.evaluate((m) => window.__PF_QA_CALLS.slice(m).map((c) => c.cmd).filter((c) => !/^(plugin:|log_msg$|snapshot$|get_setting)/.test(c)), mark);
+      await clearAll(cp);
+    }
+    log.c17 = c17;
+    checks.push([`28 C17 (Phase 2 review): a press on a DIVIDER's chip (STAGE 3) takes nothing — the window's focus stays ${JSON.stringify(c17.after.focus)}, no editor is focused (${c17.after.editor}), nothing is asked of the store (${JSON.stringify(c17.calls)})`, c17.before.focus === null && c17.after.focus === null && c17.after.editor === false && c17.calls.length === 0]);
+
+    // C18: a completed project, stage or phase row's chip fades with its label, as the mockup's
+    // `.ol-faded` first line does — the label's own completed opacity, on the label's clock, in step.
+    const fadeOf = (p, id) =>
+      p.evaluate((id) => {
+        const eff = (el) => {
+          let o = 1;
+          for (let x = el; x && x !== document.body; x = x.parentElement) o *= parseFloat(getComputedStyle(x).opacity);
+          return Math.round(o * 1000) / 1000;
+        };
+        const row = document.querySelector(`.node-row[data-node-id="${id}"]`);
+        const slot = row.querySelector(".tracker-chip-slot");
+        const text = row.querySelector(".node-text-static, .node-editor");
+        const t = (el) => {
+          const cs = getComputedStyle(el);
+          return `${cs.transitionProperty} ${cs.transitionDuration} ${cs.transitionTimingFunction}`;
+        };
+        return { chip: eff(row.querySelector(".tracker-chip")), label: eff(text), slotT: t(slot), textT: t(text) };
+      }, id);
+    const c18 = {};
+    {
+      c18.open = await fadeOf(cp, "tph2");
+      await cp.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...byId.tph2, isCompleted: true, completedAt: T, structureUpdatedAt: T + 40 });
+      await cp.waitForTimeout(140);
+      c18.mid = await fadeOf(cp, "tph2");
+      await cp.waitForTimeout(450);
+      c18.done = await fadeOf(cp, "tph2");
+      c18.chip = (await chipsOf(cp)).rows.tph2;
+      c18.other = await fadeOf(cp, "tph1");
+      await cp.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...byId.tph2, structureUpdatedAt: T + 41 });
+      await cp.waitForTimeout(450);
+      c18.back = await fadeOf(cp, "tph2");
+    }
+    log.c18 = c18;
+    checks.push([`28 C18 (Phase 2 review, mockup .ol-faded): a completed phase's chip fades with its label — open both at ${c18.open.chip} / ${c18.open.label}; completed ${c18.done.chip} / ${c18.done.label} (still ${c18.chip}), in step on the way (${c18.mid.chip} / ${c18.mid.label} at 140 ms), on the label's own clock (${c18.done.slotT} / ${c18.done.textT}); an open phase beside it ${c18.other.chip}; un-completed, ${c18.back.chip} / ${c18.back.label} again`, c18.open.chip === 1 && c18.open.label === 1 && c18.done.label === 0.55 && c18.done.chip === c18.done.label && c18.chip === "Phase 2" && c18.mid.chip > 0.56 && c18.mid.chip < 0.99 && Math.abs(c18.mid.chip - c18.mid.label) <= 0.03 && c18.done.slotT === c18.done.textT && /opacity 0\.3s/.test(c18.done.slotT) && c18.other.chip === 1 && c18.back.chip === 1 && c18.back.label === 1]);
+
+    // C19: the rows read the ONE memoised derivation — a row never derives for itself. Every
+    // derivation reads the roots once (`deriveTracker` → `mirror.childrenOf(null)`), so the roots
+    // read from inside `deriveTracker` count them. Ten text echoes of a tracked row (the stub never
+    // echoes set_text, so they are staged as a peer's), five keys typed into a tracked row that has
+    // text, and their echoes derive NOTHING; each structural delta derives exactly once.
+    const derivations = () => cp.evaluate(() => window.__pfDerivations);
+    await cp.evaluate(async () => {
+      const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+      const read = mirror.childrenOf;
+      window.__pfDerivations = 0;
+      mirror.childrenOf = function (parent) {
+        if (parent === null && /deriveTracker/.test(new Error().stack ?? "")) window.__pfDerivations++;
+        return read.call(this, parent);
+      };
+    });
+    const c19 = {};
+    {
+      const echo = (id, patch) => cp.evaluate(async ({ id, patch }) => {
+        const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+        window.__PF_QA_DELTA([{ type: "upsert", node: { ...mirror.get(id), ...patch } }]);
+      }, { id, patch });
+      let n0 = await derivations();
+      for (let i = 0; i < 10; i++) {
+        await echo("tph1", { text: `Title typed here ${i}`, updatedAt: T + 50 + i });
+        await frames(cp);
+      }
+      c19.echoes = (await derivations()) - n0;
+      n0 = await derivations();
+      const mark = await focusRow0(cp, "tph2");
+      await cp.keyboard.type(" more", { delay: 15 });
+      await frames(cp);
+      const sent = await cp.evaluate((m) => window.__PF_QA_CALLS.slice(m).filter((c) => c.cmd === "set_text" && c.args.node === "tph2").map((c) => c.args.text), mark);
+      for (const [i, text] of sent.entries()) {
+        await echo("tph2", { text, updatedAt: T + 70 + i });
+        await frames(cp);
+      }
+      c19.typed = { sent: sent.length, derived: (await derivations()) - n0 };
+      await clearAll(cp);
+      n0 = await derivations();
+      await echo("tph2", { position: -512, structureUpdatedAt: T + 80 });
+      await frames(cp);
+      await cp.waitForTimeout(60);
+      c19.move = { derived: (await derivations()) - n0, chips: (await chipsOf(cp)).rows };
+      n0 = await derivations();
+      await echo("tph2", { position: 1024, structureUpdatedAt: T + 81 });
+      await frames(cp);
+      await cp.waitForTimeout(60);
+      c19.back = { derived: (await derivations()) - n0, chips: (await chipsOf(cp)).rows };
+    }
+    log.c19 = c19;
+    checks.push([`28 C19 (Phase 2 review, 2.3): the rows read the one memoised derivation — ten text echoes of a tracked row derive ${c19.echoes}, five keys typed into a tracked row with text and their ${c19.typed.sent} echoes derive ${c19.typed.derived}; a structural delta (⌥↑ of PHASE 2, staged) derives ${c19.move.derived} and renumbers (${c19.move.chips.tph2}, ${c19.move.chips.tph1}), and moving it back ${c19.back.derived}`, c19.echoes === 0 && c19.typed.sent === 5 && c19.typed.derived === 0 && c19.move.derived === 1 && c19.move.chips.tph2 === "Phase 1" && c19.move.chips.tph1 === "Phase 2" && c19.back.derived === 1 && c19.back.chips.tph2 === "Phase 2"]);
+    await cp.close();
+
     // --- 2.4: the first text into an empty tracked row starts bold (D6's editor half) -----------
     qaSection("28. tracker: outline (Project Tracker Phase 2) · 2.4: the first text starts bold");
     // `lib/startBold.ts` through RowEditor's `startBold`: the first text that goes into an EMPTY
@@ -20693,6 +20884,8 @@ const tracker = await (async () => {
       node("bun", "bs", 14 * 1024, "Typed plain", "checkbox"),
       node("bnot", "bs", 15 * 1024, "", "bulletPoint", { trackerRole: "notPhase" }),
       node("bline", "bs", 16 * 1024, "", "line"),
+      // Four more empty phases, after the divider, for the review's B11–B12.
+      ...Array.from({ length: 4 }, (_, i) => node(`be${i + 15}`, "bs", (17 + i) * 1024, "", "checkbox")),
       node("bes", "bp", 1024, "", "bulletPoint", { trackerRole: "stage" }),
       node("bpc", "bp", 2048, "", "bulletPoint"),
       node("bep", null, 1024, "", "bulletPoint", { trackerRole: "project" }),
@@ -20901,6 +21094,45 @@ const tracker = await (async () => {
     log.boldNote = { notes: noted.notes, sets: noted.sets.length };
     checks.push([`28 B8 (2.4): an empty phase's NOTE is untouched — typed into, it sends set_note (${JSON.stringify(noted.notes.at(-1))}) and no set_text (${noted.sets.length})`, noted.notes.at(-1) === "a note" && noted.sets.length === 0]);
 
+    // B11: the hold ends with its focus session. "Ship it" typed into an empty phase goes in bold; the
+    // row left, the store's echo staged (the stub never echoes), the row refocused at its end and
+    // " now" typed: the new words are the editor's usual plain edit, the first text's run unchanged.
+    const reFocused = await (async () => {
+      let mark = await focusRow(bd, "be15");
+      await bd.keyboard.type("Ship it", { delay: 15 });
+      const first = await sentSince(bd, "be15", mark);
+      await leave(bd);
+      await bd.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...BOLD_NODES.find((n) => n.id === "be15"), text: "Ship it", boldRanges: [0, 7], updatedAt: T + 8 });
+      await frames(bd);
+      mark = await focusRow(bd, "be15");
+      await bd.keyboard.type(" now", { delay: 15 });
+      const again = await sentSince(bd, "be15", mark);
+      await leave(bd);
+      return { first, again };
+    })();
+    log.boldRefocused = { first: brief(reFocused.first), again: brief(reFocused.again) };
+    checks.push([`28 B11 (2.4, D6; Phase 2 review): the start bold's hold ends with its focus session — "Ship it" typed into an empty phase goes in bold (${JSON.stringify(reFocused.first.last?.bold)}); left, its echo staged, refocused at its end, " now" typed is the usual plain edit (${JSON.stringify(reFocused.again.last)}, painted ${JSON.stringify(reFocused.again.paint)})`, boldThrough(reFocused.first, "Ship it") && reFocused.again.editor && reFocused.again.last?.text === "Ship it now" && same(reFocused.again.last.bold, [0, 7]) && reFocused.again.sets.every((s) => same(s.bold, [0, 7])) && same(reFocused.again.paint, [["Ship it", "700"], [" now", "400"]])]);
+
+    // B12: only ⌘B ends the hold or declines the start bold. ⌘I and ⌘U pressed on an EMPTY phase
+    // leave the first text to start bold; pressed with the caret collapsed mid-hold, they leave it
+    // held — "Ab", ⌘I, "c", ⌘U, "d" is bold end to end.
+    const otherKeys = async (id, keys) => {
+      const mark = await focusRow(bd, id);
+      for (const k of keys) {
+        if (k.startsWith("Meta+")) await bd.keyboard.press(k);
+        else await bd.keyboard.type(k, { delay: 15 });
+      }
+      const r = await sentSince(bd, id, mark);
+      await leave(bd);
+      return r;
+    };
+    const keyedI = await otherKeys("be16", ["Meta+i", "Ship it"]);
+    const keyedU = await otherKeys("be17", ["Meta+u", "Ship it"]);
+    const keyedMid = await otherKeys("be18", ["Ab", "Meta+i", "c", "Meta+u", "d"]);
+    const heldBold = (r, text) => r.editor && r.last?.text === text && same(r.last.bold, [0, text.length]) && r.sets.filter((x) => x.text.length > 0).every((x) => same(x.bold, [0, x.text.length])) && r.paint.length > 0 && r.paint.every(([, w]) => w === "700");
+    log.boldOtherKeys = { i: brief(keyedI), u: brief(keyedU), mid: brief(keyedMid) };
+    checks.push([`28 B12 (2.4, D6; Phase 2 review): only ⌘B ends the hold or declines the start bold — after ⌘I on an empty phase "Ship it" still goes in bold (${JSON.stringify(keyedI.last)}), after ⌘U too (${JSON.stringify(keyedU.last)}); "Ab", ⌘I, "c", ⌘U, "d" with the caret collapsed stays bold end to end (${JSON.stringify(keyedMid.last)})`, heldBold(keyedI, "Ship it") && same(keyedI.last.italic, []) && heldBold(keyedU, "Ship it") && same(keyedU.last.underline, []) && heldBold(keyedMid, "Abcd")]);
+
     // The iPad page: typing, the edit menu's keyless claims (a dictated text holding a newline is
     // spliced as one model edit; Format ▸ Bold is the ⌘B code), all on the page's own paths.
     const bpad = await shellPage(snap(BOLD_NODES), { width: 1032, height: 1376, idiom: "pad", init: APP_IMPORT + PERSIST(14) });
@@ -20925,7 +21157,9 @@ const tracker = await (async () => {
     log.boldPad = { typed: brief(padTyped), claim: brief(padClaim), format: brief(padFormat) };
     checks.push([`28 B9 (2.4, D10): on the iPad page typed text starts bold (${JSON.stringify(padTyped.last)}); the edit menu's keyless insertText holding a newline, spliced as one model edit, too (${JSON.stringify(padClaim.last)}, no new node); its Format ▸ Bold on the empty row declines it as ⌘B does (${JSON.stringify(padFormat.last)})`, boldThrough(padTyped, "Ship it") && boldThrough(padClaim, "x\ny") && padClaim.sets.length === 1 && padClaim.newNodes === 0 && plainThrough(padFormat, "plain")]);
 
-    // The iPhone page (D20: no tracker UI) starts nothing bold.
+    // The iPhone page (D20: no tracker UI — no chip, no entry) still carries D6's data rule: the first
+    // text typed into an empty phase starts bold there too (the Phase 2 review: the store's half of
+    // D6 runs on the iPhone, so the editor's must, or the same phase ends bold or plain by device).
     const bphone = await shellPage(snap(BOLD_NODES), { width: 420, height: 810, idiom: "phone", init: APP_IMPORT + PERSIST(14) });
     pages.push(bphone);
     await bphone.waitForTimeout(250);
@@ -20938,7 +21172,8 @@ const tracker = await (async () => {
       return r;
     })();
     log.boldPhone = { typed: brief(phoneTyped), claim: brief(phoneClaim) };
-    checks.push([`28 B10 (2.4, D20): the iPhone page starts nothing bold — typed into an empty phase (${JSON.stringify(phoneTyped.last)}) and its keyless insertText (${JSON.stringify(phoneClaim.last)}) send bold [] and paint 400`, plainThrough(phoneTyped, "Ship it") && plainThrough(phoneClaim, "x\ny")]);
+    const phoneChips = await chipsOf(bphone);
+    checks.push([`28 B10 (2.4, D6, D20; Phase 2 review): the iPhone page draws no chip (${phoneChips.slots} slots) yet carries D6's data rule — typed into an empty phase (${JSON.stringify(phoneTyped.last)}) and its keyless insertText (${JSON.stringify(phoneClaim.last)}) go in bold end to end and paint 700, as on the Mac and the iPad`, boldThrough(phoneTyped, "Ship it") && boldThrough(phoneClaim, "x\ny") && phoneChips.slots === 0 && phoneChips.attrs === 0]);
     for (const p of [bd, bpad, bphone]) await p.close().catch(() => {});
 
     // --- 2.5: geometry, numbering, dormant flags, the menu, the DOM, the iPhone -----------------
@@ -20997,9 +21232,13 @@ const tracker = await (async () => {
           }),
         );
       }, ids);
-    const TRACKED = Object.keys(WANT);
-    const gp = await deskPage(TRACKER_NODES, 14, 1600);
-    const gbare = await deskPage(TRACKER_NODES.map((n) => ({ ...n, trackerRole: undefined })), 14, 1600);
+    // The geometry pages add one row to the chips' tree (the Phase 2 review): a checkbox PHASE whose
+    // text starts "# " — a checkbox renders no markdown, so its first line is a plain line and its
+    // chip must hold one line of the row's own size, never a heading's.
+    const G_NODES = [...TRACKER_NODES, node("tph5", "ts2", 2048, "# Not a heading here", "checkbox")];
+    const TRACKED = [...Object.keys(WANT), "tph5"];
+    const gp = await deskPage(G_NODES, 14, 1600);
+    const gbare = await deskPage(G_NODES.map((n) => ({ ...n, trackerRole: undefined })), 14, 1600);
     const ws25 = "/src/state/windowState.ts";
     const sizeOf = (p) => p.evaluate(async (ws) => (await window.__PF_APP_IMPORT(ws)).useWindowState.getState().fontSize, ws25);
     const sizeTo = async (p, s) => {
@@ -21015,11 +21254,11 @@ const tracker = await (async () => {
         const c = g?.chip;
         return !(c && c.pad.every((v) => v === c.pad[0]) && near(parseFloat(c.pad[0]), (4 * size) / 14) && near(c.fs, (9 * size) / 14) && near(c.radius, (3 * size) / 14) && near(c.gap, (6 * size) / 14) && c.h <= g.lineBox + 0.001 && bare[id] && Math.abs(g.rowH - bare[id].rowH) < 0.01);
       });
-      return { size, off, tp: t.tp, tph3: t.tph3, tsl: t.tsl, bare: { tp: bare.tp?.rowH, tph3: bare.tph3?.rowH, tsl: bare.tsl?.rowH } };
+      return { size, off, tp: t.tp, tph3: t.tph3, tsl: t.tsl, tph5: t.tph5, bare: { tp: bare.tp?.rowH, tph3: bare.tph3?.rowH, tsl: bare.tsl?.rowH, tph5: bare.tph5?.rowH } };
     };
     const g14 = await geoAt(14);
     log.g14 = g14;
-    checks.push([`28 G1 (2.5, pt.css .ol-chip): at 14 px every chip (${TRACKED.length}: PROJECT; the STAGEs, a divider's too; the PHASEs, a heading prompt's too) has its COMPUTED padding equal on all four sides (${g14.tp?.chip?.pad.join(" ")}), is no taller than its first line's line box (${g14.tp?.chip?.h} ≤ ${g14.tp?.lineBox}; the heading prompt's ${g14.tph3?.chip?.h} ≤ ${g14.tph3?.lineBox}), and leaves its row exactly as tall as the same row with no flag (PROJECT ${g14.tp?.rowH} / ${g14.bare.tp}, the heading prompt ${g14.tph3?.rowH} / ${g14.bare.tph3}, the divider ${g14.tsl?.rowH} / ${g14.bare.tsl})${g14.off.length ? ` — off: ${g14.off.join(", ")}` : ""}`, g14.off.length === 0]);
+    checks.push([`28 G1 (2.5, pt.css .ol-chip): at 14 px every chip (${TRACKED.length}: PROJECT; the STAGEs, a divider's too; the PHASEs, a heading prompt's too, and a checkbox's whose text starts "# ") has its COMPUTED padding equal on all four sides (${g14.tp?.chip?.pad.join(" ")}), is no taller than its first line's line box (${g14.tp?.chip?.h} ≤ ${g14.tp?.lineBox}; the heading prompt's ${g14.tph3?.chip?.h} ≤ ${g14.tph3?.lineBox}; the "# " checkbox's ${g14.tph5?.chip?.h} ≤ ${g14.tph5?.lineBox}), and leaves its row exactly as tall as the same row with no flag (PROJECT ${g14.tp?.rowH} / ${g14.bare.tp}, the heading prompt ${g14.tph3?.rowH} / ${g14.bare.tph3}, the divider ${g14.tsl?.rowH} / ${g14.bare.tsl}, the "# " checkbox ${g14.tph5?.rowH} / ${g14.bare.tph5})${g14.off.length ? ` — off: ${g14.off.join(", ")}` : ""}`, g14.off.length === 0 && !!g14.tph5?.chip && TRACKED.length === Object.keys(WANT).length + 1]);
     // ⌘= six times, nothing focused (the window's shortcut), then a sweep from the smallest size to
     // the largest.
     await gp.mouse.move(800, 6);
@@ -21239,7 +21478,9 @@ const tracker = await (async () => {
       await p.waitForTimeout(300);
       return { rows: await menuRows(p), specs: await invokedSince(p, mark, "row_menu_spec") };
     };
-    const WANT_ENTRY = { z1: "Remove Project", z1s: "Remove Stage", z1a: "Remove Phase", z1b: "Remove Phase", z1c: "Remove Phase", z1e: "Make Phase", z1p: "Make Stage", z1n: "Make Stage", z1q: "Make Stage", z2: "Make Project", z3: "Make Project", z4: "Make Project", z5: "Make Project", z6: "Make Project" };
+    const WANT_ENTRY = { z1: "Remove Project", z1s: "Remove Stage", z1a: "Remove Phase", z1b: "Remove Phase", z1c: "Remove Phase", z1e: "Make Phase", z1l: "Remove Stage", z1p: "Make Stage", z1n: "Make Stage", z1q: "Make Stage", z2: "Make Project", z3: "Make Project", z4: "Make Project", z5: "Make Project", z6: "Make Project" };
+    // A divider has no Pin / Add Note: its entry follows its Select.
+    const ENTRY_AFTER = (id) => (DORM_NODES.find((n) => n.id === id)?.kind === "line" ? "Select" : "Add Note");
     const m1 = {};
     for (const n of DORM_NODES) m1[n.id] = await openDots(mp, n.id);
     const entryOff = DORM_NODES.map((n) => n.id).filter((id) => {
@@ -21248,10 +21489,10 @@ const tracker = await (async () => {
       const got = r.rows.filter((x) => TRACKER_LABELS.includes(x));
       const asked = same(r.specs, [{ node: id, tracker: true }]);
       const want = WANT_ENTRY[id];
-      return !(asked && (want ? same(got, [want]) && r.rows[r.rows.indexOf(want) - 1] === "Add Note" : got.length === 0));
+      return !(asked && (want ? same(got, [want]) && r.rows[r.rows.indexOf(want) - 1] === ENTRY_AFTER(id) : got.length === 0));
     });
     log.m1 = Object.fromEntries(Object.entries(m1).map(([id, r]) => [id, (r.rows ?? []).filter((x) => TRACKER_LABELS.includes(x))]));
-    checks.push([`28 M1 (2.5, D7): the iPad's ⋯ menu, each row's own ⋯ pressed, offers by eligibility — Remove Project on the project, Remove Stage on a stage, Remove Phase on every phase (the two flagged stage and project too), Make Phase on the notPhase child, Make Stage on each of the project's other children (flagged project or notPhase, or plain), Make Project on every other root (a dormant flag's included) — right after Add Note; nothing on a divider (the one flagged stage too), under a phase, under a plain root or a dormant project or stage; every menu asked of row_menu_spec once, with tracker: true (${JSON.stringify({ z1: m1.z1?.rows, z1l: m1.z1l?.rows, z2s: m1.z2s?.rows })})${entryOff.length ? ` — off: ${entryOff.join(", ")}` : ""}`, entryOff.length === 0]);
+    checks.push([`28 M1 (2.5, D7): the iPad's ⋯ menu, each row's own ⋯ pressed, offers by eligibility — Remove Project on the project, Remove Stage on a stage, Remove Phase on every phase (the two flagged stage and project too), Make Phase on the notPhase child, Make Stage on each of the project's other children (flagged project or notPhase, or plain), Make Project on every other root (a dormant flag's included) — right after Add Note; on the divider flagged stage, which counts, Remove Stage alone, right after its Select (the Phase 2 review); nothing on the stage's plain divider or a root divider, under a phase, under a plain root or a dormant project or stage; every menu asked of row_menu_spec once, with tracker: true (${JSON.stringify({ z1: m1.z1?.rows, z1l: m1.z1l?.rows, z1d: m1.z1d?.rows, z2s: m1.z2s?.rows })})${entryOff.length ? ` — off: ${entryOff.join(", ")}` : ""}`, entryOff.length === 0]);
     {
       // The docs' screenshot (docs/project-tracker/menu-ipad.png): the project's plain child's menu.
       await openDots(mp, "z1q");
@@ -21296,11 +21537,13 @@ const tracker = await (async () => {
       m2.makeProject = await tapItem(mp, "Make Project");
       await openDots(mp, "z1");
       m2.removeProject = await tapItem(mp, "Remove Project");
+      await openDots(mp, "z1l");
+      m2.removeDividerStage = await tapItem(mp, "Remove Stage");
       await closeMenu(mp);
     }
     log.m2 = m2;
     const tapped = (t, node, role) => t.ok && call1(t.sets, { node, role }) && !t.open;
-    checks.push([`28 M2 (2.5, D7): a tap on an iPad entry asks set_tracker_role for exactly its flag and closes the menu — Make Stage ${JSON.stringify(m2.makeStage.sets)}, then (staged) the row is STAGE 3 (${m2.chips.z1q}) and its menu offers Remove Stage (${JSON.stringify((m2.reopen ?? []).filter((x) => TRACKER_LABELS.includes(x)))}), which asks ${JSON.stringify(m2.removeStage.sets)}; Remove Phase ${JSON.stringify(m2.removePhase.sets)}, Make Phase ${JSON.stringify(m2.makePhase.sets)}, Make Project ${JSON.stringify(m2.makeProject.sets)}, Remove Project ${JSON.stringify(m2.removeProject.sets)}`, tapped(m2.makeStage, "z1q", "stage") && m2.chips.z1q === "Stage 3" && same((m2.reopen ?? []).filter((x) => TRACKER_LABELS.includes(x)), ["Remove Stage"]) && tapped(m2.removeStage, "z1q", null) && tapped(m2.removePhase, "z1a", "notPhase") && tapped(m2.makePhase, "z1e", null) && tapped(m2.makeProject, "z2", "project") && tapped(m2.removeProject, "z1", null)]);
+    checks.push([`28 M2 (2.5, D7): a tap on an iPad entry asks set_tracker_role for exactly its flag and closes the menu — Make Stage ${JSON.stringify(m2.makeStage.sets)}, then (staged) the row is STAGE 3 (${m2.chips.z1q}) and its menu offers Remove Stage (${JSON.stringify((m2.reopen ?? []).filter((x) => TRACKER_LABELS.includes(x)))}), which asks ${JSON.stringify(m2.removeStage.sets)}; Remove Phase ${JSON.stringify(m2.removePhase.sets)}, Make Phase ${JSON.stringify(m2.makePhase.sets)}, Make Project ${JSON.stringify(m2.makeProject.sets)}, Remove Project ${JSON.stringify(m2.removeProject.sets)}, and the divider stage's Remove Stage ${JSON.stringify(m2.removeDividerStage.sets)}`, tapped(m2.makeStage, "z1q", "stage") && m2.chips.z1q === "Stage 3" && same((m2.reopen ?? []).filter((x) => TRACKER_LABELS.includes(x)), ["Remove Stage"]) && tapped(m2.removeStage, "z1q", null) && tapped(m2.removePhase, "z1a", "notPhase") && tapped(m2.makePhase, "z1e", null) && tapped(m2.makeProject, "z2", "project") && tapped(m2.removeProject, "z1", null) && tapped(m2.removeDividerStage, "z1l", null)]);
     await mp.close();
 
     // M3: the Mac — its ⋯ pops the native NSMenu (`popup_row_menu`, never `row_menu_spec`; the
@@ -21317,13 +21560,13 @@ const tracker = await (async () => {
       m3.popup = await invokedSince(zp, mark, "popup_row_menu");
       m3.spec = await invokedSince(zp, mark, "row_menu_spec");
       m3.acts = [];
-      for (const [action, id] of [["make-project", "z2"], ["remove-project", "z1"], ["make-stage", "z1q"], ["remove-stage", "z1s"], ["remove-phase", "z1c"], ["make-phase", "z1e"], ["make-stage", "z1l"]]) {
+      for (const [action, id] of [["make-project", "z2"], ["remove-project", "z1"], ["make-stage", "z1q"], ["remove-stage", "z1s"], ["remove-phase", "z1c"], ["make-phase", "z1e"], ["make-stage", "z1l"], ["remove-stage", "z1l"], ["make-phase", "z1d"]]) {
         m3.acts.push([action, id, await macAct(zp, action, id)]);
       }
     }
     log.m3 = m3;
-    const WANT_M3 = [[{ node: "z2", role: "project" }], [{ node: "z1", role: null }], [{ node: "z1q", role: "stage" }], [{ node: "z1s", role: null }], [{ node: "z1c", role: "notPhase" }], [{ node: "z1e", role: null }], []];
-    checks.push([`28 M3 (2.5, D7): on the desktop page the ⋯ pops the native menu (${JSON.stringify(m3.popup.map((a) => Object.keys(a).sort()))}, no row_menu_spec: ${m3.spec.length}), and each entry's selection asks set_tracker_role for exactly its flag — ${m3.acts.map(([a, id, s]) => `${a} on ${id} ${JSON.stringify(s)}`).join(", ")} (a divider's asks nothing)`, m3.popup.length === 1 && m3.popup[0].node === "z1q" && same(Object.keys(m3.popup[0]).sort(), ["node", "x", "y"]) && m3.spec.length === 0 && m3.acts.every(([, , s], i) => same(s, WANT_M3[i]))]);
+    const WANT_M3 = [[{ node: "z2", role: "project" }], [{ node: "z1", role: null }], [{ node: "z1q", role: "stage" }], [{ node: "z1s", role: null }], [{ node: "z1c", role: "notPhase" }], [{ node: "z1e", role: null }], [], [{ node: "z1l", role: null }], []];
+    checks.push([`28 M3 (2.5, D7): on the desktop page the ⋯ pops the native menu (${JSON.stringify(m3.popup.map((a) => Object.keys(a).sort()))}, no row_menu_spec: ${m3.spec.length}), and each entry's selection asks set_tracker_role for exactly its flag — ${m3.acts.map(([a, id, s]) => `${a} on ${id} ${JSON.stringify(s)}`).join(", ")} (a divider's Make Stage or Make Phase asks nothing; its Remove Stage clears its flag, the Phase 2 review)`, m3.popup.length === 1 && m3.popup[0].node === "z1q" && same(Object.keys(m3.popup[0]).sort(), ["node", "x", "y"]) && m3.spec.length === 0 && m3.acts.every(([, , s], i) => same(s, WANT_M3[i]))]);
     await zp.close();
 
     // R1–R3: DORM_NODES's rows against the baseline captured from the tree before Phase 2.

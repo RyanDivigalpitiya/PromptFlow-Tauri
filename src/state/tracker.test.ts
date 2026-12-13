@@ -180,10 +180,12 @@ describe("isTrackedRow: the rows whose first text starts bold (step 2.4)", () =>
     expect([isTrackedRow("s1"), isTrackedRow("a"), isTrackedRow("n"), isTrackedRow("s2")]).toEqual([false, false, false, true]);
   });
 
-  it("on a page that draws no tracker UI (the iPhone) it is false everywhere and nothing is derived", () => {
+  it("on a page that draws no tracker UI (the iPhone) it answers exactly as everywhere else — D6's start bold is data, not UI — from the one memoised derivation, while the chips stay off", () => {
     page.caps.projectTracker = false;
-    for (const id of ["p", "s1", "a", "c"]) expect(isTrackedRow(id)).toBe(false);
-    expect(derives).not.toHaveBeenCalled();
+    const all = ["p", "s1", "a", "b", "line", "n", "plain", "s2", "c", "dormant", "root"].map((id) => [id, isTrackedRow(id)]);
+    expect(Object.fromEntries(all)).toEqual({ p: true, s1: true, a: true, b: true, line: false, n: false, plain: false, s2: true, c: true, dormant: false, root: false });
+    expect(derives).toHaveBeenCalledTimes(1);
+    for (const id of ["p", "s1", "a", "c"]) expect(trackerChipOf(id)).toBeNull();
   });
 });
 

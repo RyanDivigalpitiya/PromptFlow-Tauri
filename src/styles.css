@@ -1197,10 +1197,12 @@ body {
   border-radius: 99px;
 }
 
-/* The completed look (line-through + dim) eases in rather than snapping. */
+/* The completed look (line-through + dim) eases in rather than snapping. A project, stage or
+   phase row's tracker chip dims with its label (NodeRow, `COMPLETED_OPACITY`), on the same clock. */
 .node-text-static,
 .node-text-wrap,
-.node-editor {
+.node-editor,
+.tracker-chip-slot {
   transition: opacity 0.3s ease;
 }
 
@@ -1649,11 +1651,19 @@ body {
   align-items: center;
 }
 
+/* The label clips for its ellipsis, and `.text-trim` makes its box the cap band, so with no room
+   the clip would cut every descender (and an accent above the cap): the SPARC Design System's clip
+   headroom for a trimmed, truncating label (`py-1 -my-1`, as the Row Actions Menu's `.ram-label`)
+   gives the clip 4 px of the ghost's 12 above and below the band and takes it back in the margin,
+   so the label's layout box — and its centring on the chip — is the cap band still. Not padding:
+   the label has no fill of its own. */
 .drag-ghost-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  padding-block: calc(4em / 12);
+  margin-block: calc(-4em / 12);
 }
 
 /* ---------- Settings panel ---------- */

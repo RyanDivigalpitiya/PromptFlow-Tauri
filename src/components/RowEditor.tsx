@@ -123,6 +123,10 @@ function recStyles(rec: NodeRec): StyleSet {
   };
 }
 
+/** How far a completed row's label dims — and, on a project, stage or phase, its tracker chip
+ * (NodeRow), which fades with it as the mockup's `.ol-faded` first line does. */
+export const COMPLETED_OPACITY = 0.55;
+
 /** Completed/highlight styling shared by the static span and the live editor, so
  * focusing never changes metrics or colors. */
 function wrapperStyle(rec: NodeRec, highlightColor: string): React.CSSProperties {
@@ -130,7 +134,7 @@ function wrapperStyle(rec: NodeRec, highlightColor: string): React.CSSProperties
   if (rec.isCompleted) {
     style.textDecoration = "line-through";
     style.textDecorationColor = Theme.completeColor;
-    style.opacity = 0.55;
+    style.opacity = COMPLETED_OPACITY;
   }
   if (rec.isHighlighted) {
     style.color = highlightColor;

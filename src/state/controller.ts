@@ -8,7 +8,7 @@ export function dbg(msg: string) {
   void invoke("log_msg", { msg }).catch(() => {});
 }
 import type { KeyDecision } from "../lib/keys";
-import { trackerMenuRole } from "../lib/menuModel";
+import { DIVIDER_TRACKER_ACTIONS, trackerMenuRole } from "../lib/menuModel";
 import { toMarkdown } from "../lib/runs";
 import { inheritableKind, type NodeKind, type Stage } from "../lib/types";
 import { runCollapseAnim, runRowsAnim } from "./collapseAnim";
@@ -449,11 +449,12 @@ export async function performRowMenuAction(action: string, nodeId: string) {
   // exactly the flag the item named at the menu's open (`TRACKER_MENU_ROLES`), never a toggle of the
   // node's state at the click, as Pin / Unpin do. A node that no longer fits by then — moved, or its
   // project or stage removed by another window or a sync while the menu was up — is refused by the
-  // store with nothing committed; that is harmless, so it is logged and never thrown. A divider has
-  // none, as the menu says.
+  // store with nothing committed; that is harmless, so it is logged and never thrown. A divider asks
+  // only the removal of a project or stage flag that counts on it, the one entry its menu offers
+  // (`DIVIDER_TRACKER_ACTIONS`); it is never made anything from the menu.
   const trackerRole = trackerMenuRole(action);
   if (trackerRole !== undefined) {
-    if (rec.kind === "line") return;
+    if (rec.kind === "line" && !DIVIDER_TRACKER_ACTIONS.has(action)) return;
     try {
       await api.setTrackerRole(nodeId, trackerRole);
     } catch (e) {

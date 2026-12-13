@@ -70,6 +70,11 @@ export const TRACKER_MENU_ROLES: Readonly<Record<string, TrackerRole | null>> = 
   "make-phase": null,
 });
 
+/** The two entries a DIVIDER's ⋯ menu can offer (`menus::tracker_entry`): the removal of a project
+ * or stage flag that counts on it (D3 — a ⌘4 keeps the flag). A divider is never made anything from
+ * the menu and is never a phase, so `performRowMenuAction` asks nothing for any other entry on one. */
+export const DIVIDER_TRACKER_ACTIONS: ReadonlySet<string> = new Set(["remove-project", "remove-stage"]);
+
 /** The flag a row-menu action asks for (`TRACKER_MENU_ROLES`), or `undefined` when the action is
  * not a Project Tracker entry. */
 export function trackerMenuRole(action: string): TrackerRole | null | undefined {

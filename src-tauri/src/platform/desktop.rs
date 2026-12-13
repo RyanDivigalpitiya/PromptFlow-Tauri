@@ -390,7 +390,8 @@ mod tests {
     /// The Project Tracker's entries on the Mac's ⋯ NSMenu (D7): each its own item, titled what it
     /// will do, with the id `pf-row:<action>:<window>:<node>` the menu route parses, after the copies
     /// and before the "Prompt Templates" submenu and the separator — the unchanged menu above with
-    /// one item added. Never on a line.
+    /// one item added. A divider whose project or stage flag counts gets its removal (Phase 2 review:
+    /// `menus::tracker_entry` names no other on a line), drawn before a separator and Delete.
     #[test]
     fn the_row_nsmenu_offers_the_tracker_entries() {
         let plan = |k, c, t: &[Template], e| nsmenu_plan(&row_menu(k, c, t, false, None, None, Some(e)), &row_ids);
@@ -417,8 +418,10 @@ mod tests {
                 del.clone(),
             ]
         );
+        for e in [TrackerEntry::RemoveProject, TrackerEntry::RemoveStage] {
+            assert_eq!(plan(NodeKind::Line, false, &tpls, e), [it(e.action(), e.label()), NsItem::Separator, del.clone()], "{e:?} on a divider");
+        }
         for e in TrackerEntry::ALL {
-            assert_eq!(plan(NodeKind::Line, false, &tpls, e), [del.clone()], "{e:?}: never on a line");
             let p = plan(NodeKind::BulletPoint, false, &[], e);
             assert_eq!(p[2], it(e.action(), e.label()), "{e:?}");
         }

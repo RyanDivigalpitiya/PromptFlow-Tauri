@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { KIND_PICKER, kindPickerEntries, pointAnchor, TAIL_INSET, toActions, TRACKER_MENU_ROLES, trackerMenuRole } from "./menuModel";
+import { DIVIDER_TRACKER_ACTIONS, KIND_PICKER, kindPickerEntries, pointAnchor, TAIL_INSET, toActions, TRACKER_MENU_ROLES, trackerMenuRole } from "./menuModel";
 import type { MenuEntry } from "./types";
 
 /** The literal `menus_match_the_qa_fixture` (cargo) pins to `menus::row_menu` and
@@ -202,6 +202,13 @@ describe("the ⋯ menu's Project Tracker entries", () => {
     expect([row.tone, row.separatorBefore]).toEqual(["default", false]);
     row.onClick();
     expect(ran).toEqual(["make-stage"]);
+    // A divider that counts as a stage (Phase 2 review): Select, Remove Stage, then Delete set off.
+    expect(read(withEntry(rowCase("line", false, 0), "remove-stage"))).toEqual(["Select", "Remove Stage", "—", "Delete"]);
+  });
+
+  it("a divider's entries are the two removals, each clearing its flag — the only ones performRowMenuAction asks on a divider (Phase 2 review)", () => {
+    expect([...DIVIDER_TRACKER_ACTIONS].sort()).toEqual(["remove-project", "remove-stage"]);
+    for (const action of DIVIDER_TRACKER_ACTIONS) expect(trackerMenuRole(action), action).toBeNull();
   });
 });
 

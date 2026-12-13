@@ -63,12 +63,17 @@ export function trackerChipOf(id: string): TrackerChip | null {
   return chipFor(currentTracker().roles.get(id));
 }
 
-/** Whether node `id` is a project, stage or phase on this page — the rows D6's editor half bolds the
- * first text of (step 2.4, `lib/startBold.ts`). False on a page that draws no tracker UI (the iPhone),
- * where nothing is derived, and for every node with no entry in the tracker's `roles` (a dormant flag
- * included), exactly as for the chips. */
+/** Whether node `id` is a project, stage or phase — the rows D6's editor half bolds the first text
+ * of (step 2.4, `lib/startBold.ts`). False for every node with no entry in the tracker's `roles` (a
+ * dormant flag included), exactly as for the chips. On EVERY page, the iPhone's too: the start bold
+ * is D6's data rule, not tracker UI (D20 takes the chips, the menu entries, the pane and Play off the
+ * iPhone, and nothing else), and the store's half of D6 — a structural gesture's bold, a template
+ * applied to an empty tracked row — already runs there, so the same empty phase must not end up bold
+ * or plain by which device typed into it (Phase 2 review). The row editor asks it only on an edit
+ * into an empty text or during a hold, and the derivation is the memoised one, so the iPhone derives
+ * only when such an edit happens after a structure change. */
 export function isTrackedRow(id: string): boolean {
-  return caps.projectTracker && currentTracker().roles.has(id);
+  return currentTracker().roles.has(id);
 }
 
 // Module-level state must never be split across HMR generations — a hot update that swapped this

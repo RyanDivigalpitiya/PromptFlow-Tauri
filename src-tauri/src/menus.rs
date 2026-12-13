@@ -32,13 +32,13 @@ use promptflow_core::tracker::{self, RoleKind, TrackerSource};
 /// by then is refused by the store, harmlessly (nothing committed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TrackerEntry {
-    /// A root node that is not a project.
+    /// A root node that is not a project (never a divider).
     MakeProject,
-    /// A root node that is a project.
+    /// A root node that is a project — a divider too (D3: a divider flagged project counts).
     RemoveProject,
-    /// A direct child of a project (one that counts) that is not a stage.
+    /// A direct child of a project (one that counts) that is not a stage (never a divider).
     MakeStage,
-    /// A stage: a direct child of a counting project, flagged `stage`.
+    /// A stage: a direct child of a counting project, flagged `stage` — a divider too (D3).
     RemoveStage,
     /// A phase: a direct child of a counting stage, not a divider, not flagged `notPhase`.
     RemovePhase,
@@ -99,19 +99,26 @@ impl TrackerEntry {
 /// derivation's notion of counting (`tracker::derive`, D3): a ROOT gets Make Project, or Remove
 /// Project when it is a project; a direct child of a project that counts gets Make Stage, or
 /// Remove Stage when it is a stage; a direct child of a stage that counts gets Remove Phase when
-/// it is a phase, or Make Phase when its flag is `notPhase`. Nothing for a divider (`line`) —
-/// whatever it is, or might be made — for a node any deeper, for a child of a dormant project or
-/// stage, or for a node that does not exist. A dormant flag never offers its own removal: a
-/// stage flag on a root offers Make Project, which replaces it, a project flag on a project's
-/// child Make Stage. Every entry it returns is one `Store::set_tracker_role` accepts for that
-/// node as it stands.
+/// it is a phase, or Make Phase when its flag is `notPhase`. A divider (`line`) is never MADE
+/// anything from the menu and is never a phase, but one whose flag COUNTS — a root divider that is
+/// a project, a project's divider that is a stage (D3; a ⌘4 keeps the flag, and ⌘1/2/3 never turn a
+/// divider back) — offers that flag's removal, or nothing in the app could clear it (Phase 2
+/// review). Nothing else for a divider, nothing for a node any deeper, for a child of a dormant
+/// project or stage, or for a node that does not exist. A dormant flag never offers its own
+/// removal: a stage flag on a root offers Make Project, which replaces it, a project flag on a
+/// project's child Make Stage. Every entry it returns is one `Store::set_tracker_role` accepts for
+/// that node as it stands.
 pub fn tracker_entry<S: TrackerSource + ?Sized>(src: &S, node: uuid::Uuid) -> Option<TrackerEntry> {
     let rec = src.node(node)?;
-    if rec.kind == NodeKind::Line {
-        return None;
-    }
     let t = tracker::derive(src);
     let is = |id, kind| t.role(id).map(tracker::EffectiveRole::kind) == Some(kind);
+    if rec.kind == NodeKind::Line {
+        return match rec.parent {
+            None if is(node, RoleKind::Project) => Some(TrackerEntry::RemoveProject),
+            Some(p) if is(p, RoleKind::Project) && is(node, RoleKind::Stage) => Some(TrackerEntry::RemoveStage),
+            _ => None,
+        };
+    }
     match rec.parent {
         None if is(node, RoleKind::Project) => Some(TrackerEntry::RemoveProject),
         None => Some(TrackerEntry::MakeProject),
@@ -160,10 +167,10 @@ fn item(action: impl Into<String>, label: impl Into<String>) -> MenuEntry {
 /// otherwise); with `select`, "Select" (mobile's touch multi-select, Phase 12.3 — after the
 /// copies, so the first item stays Zoom In); then, on every kind but a line, the touch routes to
 /// the Mac's ⌘⇧F and ⌘⇧N (Phase 13, D13.13): `pinned` `Some(false)` → "Pin to Focus", `Some(true)`
-/// → "Unpin from Focus", and `note_empty` `Some(true)` → "Add Note"; then, on every kind but a
-/// line, the Project Tracker entry `tracker` names (D7: "Make Project", "Remove Stage", …); on a
-/// prompt, "Prompt Templates" when there are any; then a separator, if anything is above, and
-/// Delete, last and warning-toned.
+/// → "Unpin from Focus", and `note_empty` `Some(true)` → "Add Note"; then the Project Tracker entry
+/// `tracker` names (D7: "Make Project", "Remove Stage", …) — on a line too, where `tracker_entry`
+/// only ever names Remove Project or Remove Stage; on a prompt, "Prompt Templates" when there are
+/// any; then a separator, if anything is above, and Delete, last and warning-toned.
 ///
 /// `select`, `pinned` and `note_empty` are the in-app menu's (`commands::row_menu_spec`, mobile,
 /// through `row_menu_for`) and never the Mac's NSMenu (`RowMenuHost::Mac`: false, None, None), whose
@@ -216,11 +223,12 @@ pub fn row_menu(
         if note_empty == Some(true) {
             out.push(item("note", "Add Note"));
         }
-        // The Project Tracker entry (D7), read at the open by `tracker_entry`: what it will DO, and
-        // the page asks `set_tracker_role` for exactly that (`TrackerEntry::role`).
-        if let Some(t) = tracker {
-            out.push(item(t.action(), t.label()));
-        }
+    }
+    // The Project Tracker entry (D7), read at the open by `tracker_entry`: what it will DO, and the
+    // page asks `set_tracker_role` for exactly that (`TrackerEntry::role`). A divider's is only ever
+    // the removal of a flag that counts on it (Phase 2 review).
+    if let Some(t) = tracker {
+        out.push(item(t.action(), t.label()));
     }
     // Prompts only: a template fills the prompt's panel, and the other kinds have no panel.
     // A template on a bullet would silently convert the node, which is not what an item
@@ -643,11 +651,12 @@ mod tests {
         }
     }
 
-    /// The tracker entry's place in the model (D7): on every kind but a line, ONCE, right after the
-    /// touch routes (or the copies on the Mac) and before the templates — the last item before the
-    /// menu's first group or separator — so Zoom In stays first, Delete last, one separator right
-    /// before Delete, and nothing else moves: without it the menu is what it was. A line never
-    /// shows one, whatever it is asked.
+    /// The tracker entry's place in the model (D7): ONCE, right after the touch routes (or the
+    /// copies on the Mac) and before the templates — the last item before the menu's first group or
+    /// separator — so Zoom In stays first, Delete last, one separator right before Delete, and
+    /// nothing else moves: without it the menu is what it was. A line draws the entry it is given
+    /// the same way (`tracker_entry` only ever gives one a removal, Phase 2 review): where nothing
+    /// was above its Delete — the Mac's divider menu — the entry brings the separator with it.
     #[test]
     fn the_tracker_entry_sits_after_the_touch_routes_and_before_the_templates() {
         let list = vec![tpl("a", "A"), tpl("b", "B")];
@@ -659,19 +668,20 @@ mod tests {
                         for (select, pinned, note_empty) in [(false, None, None), (true, Some(false), Some(true)), (true, Some(true), Some(false)), (true, None, None)] {
                             let without = row_menu(kind, has_children, t, select, pinned, note_empty, None);
                             let m = row_menu(kind, has_children, t, select, pinned, note_empty, Some(e));
-                            if kind == NodeKind::Line {
-                                assert_eq!(m, without, "a divider: no tracker entry ({e:?})");
-                                continue;
-                            }
                             assert_eq!(m.iter().filter(|x| **x == it).count(), 1, "{kind:?} {e:?}: once");
                             let at = m.iter().position(|x| *x == it).unwrap();
                             let first_break = m.iter().position(|x| matches!(x, MenuEntry::Group { .. } | MenuEntry::Separator)).unwrap();
                             assert_eq!(at + 1, first_break, "{kind:?} {e:?}: right before the templates or the separator");
-                            assert_eq!(m[0], item("zoom", "Zoom In"), "{kind:?}: Zoom In first");
+                            if kind != NodeKind::Line {
+                                assert_eq!(m[0], item("zoom", "Zoom In"), "{kind:?}: Zoom In first");
+                            }
                             assert!(matches!(m.last(), Some(MenuEntry::Item { action, .. }) if action == "delete"), "{kind:?}: Delete last");
                             assert_eq!(m.iter().filter(|x| **x == MenuEntry::Separator).count(), 1, "{kind:?}: one separator");
                             let mut back = m.clone();
                             back.remove(at);
+                            if !without.contains(&MenuEntry::Separator) {
+                                assert_eq!((kind, back.remove(at)), (NodeKind::Line, MenuEntry::Separator), "{e:?}: only a bare divider's menu gains its separator");
+                            }
                             assert_eq!(back, without, "{kind:?} {e:?}: nothing else changes");
                         }
                     }
@@ -715,6 +725,20 @@ mod tests {
         let root_line = root(s, NodeKind::Line);
         let line_project = root(s, NodeKind::Line);
         flag(s, line_project, TrackerRole::Project);
+        // A project's stage made a divider (⌘4 keeps the flag, and it counts, D3); a stage's divider
+        // flagged stage (a stage's child is no stage, and a divider no phase); a stage divider moved
+        // to the roots (dormant).
+        let stage_divider = child(s, p, NodeKind::BulletPoint);
+        flag(s, stage_divider, TrackerRole::Stage);
+        s.set_kind(stage_divider, NodeKind::Line).unwrap();
+        let stage_line_st = child(s, p, NodeKind::BulletPoint);
+        flag(s, stage_line_st, TrackerRole::Stage);
+        s.move_to(stage_line_st, Some(st), None).unwrap();
+        s.set_kind(stage_line_st, NodeKind::Line).unwrap();
+        let line_root_stage = child(s, p, NodeKind::BulletPoint);
+        flag(s, line_root_stage, TrackerRole::Stage);
+        s.set_kind(line_root_stage, NodeKind::Line).unwrap();
+        s.move_to(line_root_stage, None, None).unwrap();
         // A project moved under a plain root, with its stage: both dormant.
         let dp = root(s, NodeKind::BulletPoint);
         flag(s, dp, TrackerRole::Project);
@@ -747,9 +771,12 @@ mod tests {
             ("a stage's notPhase child", not_phase, Some(MakePhase)),
             ("a divider in a stage", stage_line, None),
             ("a divider in a stage flagged notPhase", stage_line_np, None),
+            ("a divider in a stage flagged stage", stage_line_st, None),
             ("a divider in a project", project_line, None),
+            ("a divider that is a stage", stage_divider, Some(RemoveStage)),
             ("a divider at the roots", root_line, None),
-            ("a divider that is a project", line_project, None),
+            ("a divider that is a project", line_project, Some(RemoveProject)),
+            ("a dormant stage divider at the roots", line_root_stage, None),
             ("a dormant project under a plain root", dp, None),
             ("a dormant stage in a dormant project", dps, None),
             ("a dormant stage at the roots", ds, Some(MakeProject)),
@@ -766,8 +793,9 @@ mod tests {
 
     /// The eligibility (D7, by D3's counting): every case of `tracker_tree` gets exactly its entry —
     /// a root Make / Remove Project, a project's child Make / Remove Stage, a stage's child Remove /
-    /// Make Phase, and nothing for a divider, a deeper node, a child of a dormant project or stage,
-    /// or a node that does not exist. All six entries occur.
+    /// Make Phase, a divider whose project or stage flag counts its removal and any other divider
+    /// nothing, and nothing for a deeper node, a child of a dormant project or stage, or a node that
+    /// does not exist. All six entries occur.
     #[test]
     fn the_tracker_entry_follows_eligibility() {
         let (s, cases) = tracker_tree();
@@ -805,13 +833,14 @@ mod tests {
             assert_eq!(strip(ipad), phone, "{name}: the iPad's menu is the iPhone's plus the entry");
             let rec = s.get(*id).unwrap();
             let has_children = !s.ordered_children(*id).is_empty();
-            assert_eq!(strip(mac), row_menu(rec.kind, has_children, &tpls, false, None, None, None), "{name}: the Mac's menu is the model's plus the entry");
+            assert_eq!(mac, row_menu(rec.kind, has_children, &tpls, false, None, None, *want), "{name}: the Mac's menu is the model's with the entry");
         }
     }
 
     /// Each entry says what it will DO, and doing it does that (the Pin / Unpin precedent, D13.13):
     /// `set_tracker_role(node, entry.role())` is accepted for every entry the menu offers, and the
-    /// next open offers the opposite (Make ⇄ Remove); one ⌘Z puts the earlier entry back.
+    /// next open offers the opposite (Make ⇄ Remove) — on a divider nothing, since none is made a
+    /// project or stage from the menu; one ⌘Z puts the earlier entry back.
     #[test]
     fn the_tracker_entry_says_what_it_will_do() {
         use TrackerEntry::*;
@@ -827,6 +856,13 @@ mod tests {
         for (name, id, want) in cases {
             let Some(e) = want else { continue };
             s.set_tracker_role(id, e.role()).unwrap_or_else(|err| panic!("{name}: the store refused {e:?}: {err}"));
+            if s.get(id).unwrap().kind == NodeKind::Line {
+                assert_eq!(s.get(id).unwrap().tracker_role, None, "{name}: {e:?} cleared the divider's flag");
+                assert_eq!(tracker_entry(&s, id), None, "{name}: a divider is made nothing from the menu");
+                s.undo().unwrap();
+                assert_eq!(tracker_entry(&s, id), Some(e), "{name}: ⌘Z");
+                continue;
+            }
             assert_eq!(tracker_entry(&s, id), Some(opposite(e)), "{name}: after {e:?}");
             assert_eq!(tracker_actions(&row_menu_for(&s, id, RowMenuHost::Mac).unwrap()), [opposite(e).action()], "{name}: the Mac's next open");
             s.undo().unwrap();
@@ -887,7 +923,7 @@ mod tests {
     /// noted node's case itself, and, asked with `tracker: true` (the iPad page), inserts the node's
     /// tracker entry from `trackerItems` (D7) right before the case's first group or separator — and
     /// this pins that rule against the model: for every case and every entry, the insertion IS
-    /// `row_menu(…, Some(entry))` (a line's case unchanged). `trackerItems` holds the six entries,
+    /// `row_menu(…, Some(entry))`, a line's case included. `trackerItems` holds the six entries,
     /// each item exactly the model's and its `role` exactly `TrackerEntry::role`'s raw string or
     /// null, which the page's `TRACKER_MENU_ROLES` is pinned to in `menuModel.test.ts`.
     #[test]
@@ -914,13 +950,12 @@ mod tests {
                 list.len()
             );
             covered.insert((format!("{kind:?}"), has_children, list.len()));
-            // The stub's tracker rule (D7): the entry inserted before the first group or separator.
+            // The stub's tracker rule (D7): the entry inserted before the first group or separator —
+            // a divider's case too (its Select is above its separator in the in-app menu).
             for e in TrackerEntry::ALL {
                 let mut want: Vec<serde_json::Value> = case["entries"].as_array().unwrap().clone();
-                if kind != NodeKind::Line {
-                    let at = want.iter().position(|x| x["kind"] == "group" || x["kind"] == "separator").expect("a break before Delete");
-                    want.insert(at, fixture["trackerItems"][e.action()]["entry"].clone());
-                }
+                let at = want.iter().position(|x| x["kind"] == "group" || x["kind"] == "separator").expect("a break before Delete");
+                want.insert(at, fixture["trackerItems"][e.action()]["entry"].clone());
                 assert_eq!(
                     serde_json::to_value(row_menu(kind, has_children, &list, true, Some(false), Some(true), Some(e))).unwrap(),
                     serde_json::Value::Array(want),

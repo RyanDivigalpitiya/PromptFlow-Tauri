@@ -21,7 +21,7 @@ import {
 import type { TrackerChip as TrackerChipModel } from "../state/tracker";
 import { useWindowState } from "../state/windowState";
 import { Glyph, useKindMorph } from "./Glyphs";
-import { NoteEditor, pressRowText, RowEditor } from "./RowEditor";
+import { COMPLETED_OPACITY, NoteEditor, pressRowText, RowEditor } from "./RowEditor";
 import { TrackerChip } from "./TrackerChip";
 
 /** Chevron + hover-revealed "+" / zoom / ⋯ hugging the end of the text (the
@@ -473,13 +473,24 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
   // (`--pf-chip-line`). A press on it is a press on the text's START (`pressRowText`): the
   // row focuses with the caret at 0, ⇧ extends a node selection; a divider's chip (a divider
   // flagged project or stage counts, D3) has nothing to focus and takes no press of its own.
+  // On a prompt the slot sits inside the panel, whose own mousedown focuses at the END: the panel
+  // exempts the slot (below), so the press stays a press at the start. A completed row's chip
+  // fades with its label, as the mockup's `.ol-faded` first line does: the text's own completed
+  // opacity (`COMPLETED_OPACITY`, RowEditor's `wrapperStyle`) on the same 0.3 s clock (styles.css).
   // No role, no element: a row with none renders exactly what it rendered before.
   const chipLine = p.trackerChip && isPrompt ? firstLineScale(rec.text) : 1;
+  const chipStyle: CSSProperties | undefined =
+    chipLine !== 1 || rec.isCompleted
+      ? ({
+          ...(chipLine !== 1 ? { "--pf-chip-line": chipLine } : null),
+          ...(rec.isCompleted ? { opacity: COMPLETED_OPACITY } : null),
+        } as CSSProperties)
+      : undefined;
   const chip = p.trackerChip ? (
     <span
       ref={tapRegionRef}
       className="tracker-chip-slot"
-      style={chipLine !== 1 ? ({ "--pf-chip-line": chipLine } as CSSProperties) : undefined}
+      style={chipStyle}
       onMouseDown={isLine ? undefined : (e) => pressRowText(e, p.nodeId, () => ({ type: "start" }))}
     >
       <TrackerChip chip={p.trackerChip} />
@@ -626,12 +637,14 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
                 if (e.button !== 0) return;
                 // Clicking ANYWHERE in the panel focuses the editor — including the
                 // editor's empty grown gutter and the panel's blank space below the
-                // text. Only the text, note, and leading bar are exempt (each owns
-                // its own click: caret placement, note focus, drill/drag).
+                // text. Only the text, note, leading bar and a tracker chip are exempt
+                // (each owns its own click: caret placement, note focus, drill/drag,
+                // the chip's press at the text's START — which this end-focus would
+                // otherwise overwrite, and refocus under a ⇧-press's node selection).
                 const t = e.target as HTMLElement;
                 if (
                   t.closest(
-                    ".node-text-wrap, .node-note-static, .note-wrap, .prompt-line-bullet",
+                    ".node-text-wrap, .node-note-static, .note-wrap, .prompt-line-bullet, .tracker-chip-slot",
                   )
                 )
                   return;
