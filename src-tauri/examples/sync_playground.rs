@@ -324,8 +324,9 @@ fn adopt(ddir: &Path) {
 
 /// `verify`: the hub's snapshot against this store, per id — EVERY `WireNode` field: parent,
 /// position, kind, text, note, the three style-range arrays, completion and `completed_at`,
-/// pin, focus position, stage, `prefers_executing`, `created_at` and both clocks (a whole
-/// `WireNode` compare, so a field added there is compared with no change here) — then every
+/// pin, focus position, stage, `prefers_executing`, the tracker role, `created_at` and both
+/// clocks (a whole `WireNode` compare, so a field added there is compared with no change
+/// here) — then every
 /// template, whole (id, name, body, `created_at`, `updated_at`), no tombstones, and no orphan
 /// repairs on the status surface. Phase 6's check after a seed: a hub that dropped a note or
 /// a `prefersExecuting` on its way through (CLAUDE.md, *A new wire field needs a hub

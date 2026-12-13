@@ -865,6 +865,199 @@ fn undoing_a_reorder_never_overwrites_remote_typing() {
     }
 }
 
+// MARK: - The Project Tracker's flag (`trackerRole`, FIELD_SET 6), through the real hub
+
+/// One node with some text, made the last child of `parent` the way a user makes one.
+fn typed_under(dev: &Device, parent: Uuid, text: &str) -> Uuid {
+    dev.with(|s| {
+        let (_, out) = s
+            .append_child(parent, promptflow_core::NodeKind::BulletPoint)
+            .unwrap();
+        let id = out.new_node.unwrap();
+        s.set_text(id, text.into(), None, None, None).unwrap();
+        id
+    })
+}
+
+/// What `id` IS in `dev`'s Project Tracker, as the store's own derivation says.
+fn tracked(dev: &Device, id: Uuid) -> Option<promptflow_core::tracker::EffectiveRole> {
+    dev.with(|s| promptflow_core::tracker::derive(&*s).role(id))
+}
+
+/// `id`'s `trackerRole` key in the hub's own snapshot, read as raw JSON (`None` = no key):
+/// the binary re-encodes every node through its own `WireNode`, so this is the proof it
+/// carries the key — and writes none for a node without a flag.
+fn hub_role(hub: &HubProcess, id: Uuid) -> Option<String> {
+    let snap = hub.get("/v1/snapshot");
+    let n = snap["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == id.to_string())
+        .unwrap_or_else(|| panic!("the hub serves no {id}"))
+        .clone();
+    n.get("trackerRole").map(|r| r.as_str().unwrap().to_string())
+}
+
+/// The Project Tracker's flag over the real wire: `set_tracker_role` on the Mac reaches the
+/// studio, with the bold the promotion wrote (D6) exactly as written — a remote apply never
+/// bolds; the studio's own moves of the flagged nodes carry the flags back rather than
+/// wiping them, a flag moved out of place staying on its node, dormant (D3); and a clear
+/// crosses as the key's absence.
+#[test]
+fn a_tracker_role_crosses_and_survives_a_move_on_the_other_device() {
+    use promptflow_core::tracker::EffectiveRole::{Phase, Project, Stage};
+    use promptflow_core::TrackerRole;
+    let hub = HubProcess::start();
+    let mac = Device::new("mac", &hub);
+    let studio = Device::new("studio", &hub);
+
+    let p = typed(&mac, "Project Tracker");
+    let other = typed(&mac, "Another root");
+    let s = typed_under(&mac, p, "Stage one");
+    let x = typed_under(&mac, s, "Phase one");
+    mac.sync();
+    studio.sync();
+    assert_eq!(hub_role(&hub, p), None);
+
+    tick();
+    mac.with(|st| st.set_tracker_role(p, Some(TrackerRole::Project)).unwrap());
+    mac.with(|st| st.set_tracker_role(s, Some(TrackerRole::Stage)).unwrap());
+    mac.sync();
+    studio.sync();
+    assert_eq!(hub_role(&hub, p).as_deref(), Some("project"));
+    assert_eq!(hub_role(&hub, s).as_deref(), Some("stage"));
+    assert_eq!(hub_role(&hub, x), None, "a phase is derived, never written");
+    for dev in [&mac, &studio] {
+        assert_eq!(dev.node(p).unwrap().tracker_role, Some(TrackerRole::Project), "{}", dev.name);
+        assert_eq!(dev.node(s).unwrap().tracker_role, Some(TrackerRole::Stage), "{}", dev.name);
+        assert_eq!(dev.node(x).unwrap().tracker_role, None, "{}", dev.name);
+        assert_eq!(tracked(dev, p), Some(Project), "{}", dev.name);
+        assert_eq!(tracked(dev, s), Some(Stage { project: p, number: 1 }), "{}", dev.name);
+        assert_eq!(tracked(dev, x), Some(Phase { project: p, stage: s, number: 1 }), "{}", dev.name);
+    }
+    for id in [p, s, x] {
+        let (m, st) = (mac.node(id).unwrap(), studio.node(id).unwrap());
+        assert_eq!(m.bold_ranges, vec![0, m.text.encode_utf16().count() as i64], "D6 bolded it");
+        assert_eq!(st.bold_ranges, m.bold_ranges, "the bold crossed as written");
+        assert_eq!(st.updated_at, m.updated_at, "and the studio wrote nothing of its own");
+    }
+
+    // The studio moves the project below the other root (a reorder) and the stage out to the
+    // roots, where its flag is dormant: it stays on the node and counts for nothing.
+    tick();
+    studio.with(|st| st.move_to(p, None, Some(other)).unwrap());
+    studio.with(|st| st.move_to(s, None, Some(p)).unwrap());
+    studio.sync();
+    mac.sync();
+    for dev in [&mac, &studio] {
+        let (pn, sn) = (dev.node(p).unwrap(), dev.node(s).unwrap());
+        assert_eq!(pn.tracker_role, Some(TrackerRole::Project), "{}: the moved project kept its flag", dev.name);
+        assert_eq!(sn.tracker_role, Some(TrackerRole::Stage), "{}: the moved stage kept its flag", dev.name);
+        assert_eq!(sn.parent, None, "{}: the move crossed", dev.name);
+        assert_eq!(dev.with(|st| st.roots()), vec![other, p, s], "{}", dev.name);
+        assert_eq!(tracked(dev, p), Some(Project), "{}", dev.name);
+        assert_eq!(tracked(dev, s), None, "{}: dormant at the roots", dev.name);
+        assert_eq!(tracked(dev, x), None, "{}: and so is no phase", dev.name);
+    }
+    assert_eq!(hub_role(&hub, s).as_deref(), Some("stage"), "the hub kept the dormant flag");
+
+    // The Mac drops the stage back into the project: the same flag counts again, on both.
+    tick();
+    mac.with(|st| st.move_to(s, Some(p), None).unwrap());
+    mac.sync();
+    studio.sync();
+    for dev in [&mac, &studio] {
+        assert_eq!(tracked(dev, s), Some(Stage { project: p, number: 1 }), "{}", dev.name);
+        assert_eq!(tracked(dev, x), Some(Phase { project: p, stage: s, number: 1 }), "{}", dev.name);
+    }
+
+    // The studio clears the project's flag: gone on the Mac, no key on the hub, and the
+    // stage under it dormant again (its own flag untouched).
+    tick();
+    studio.with(|st| st.set_tracker_role(p, None).unwrap());
+    studio.sync();
+    mac.sync();
+    assert_eq!(hub_role(&hub, p), None, "a cleared flag leaves no key behind");
+    for dev in [&mac, &studio] {
+        assert_eq!(dev.node(p).unwrap().tracker_role, None, "{}: the clear crossed", dev.name);
+        assert_eq!(dev.node(s).unwrap().tracker_role, Some(TrackerRole::Stage), "{}", dev.name);
+        assert_eq!(tracked(dev, p), None, "{}", dev.name);
+        assert_eq!(tracked(dev, s), None, "{}", dev.name);
+        assert!(dev.with(|st| promptflow_core::tracker::derive(&*st).is_empty()), "{}", dev.name);
+    }
+    mac.sync();
+    assert_eq!(mac.with(|st| st.outbox_count()), 0, "a converged device owes the hub nothing");
+}
+
+/// D6 meets the content clock. A promotion bolds the node's text in the same commit as the
+/// flag, and the bold is a CONTENT write — so against unseen typing on another device the
+/// FLAG always stands (structure clock), while the text is whichever content write is
+/// newer, exactly as against a ⌘B: typing made after the promotion keeps its words, and
+/// the bold — never typed there — goes with the older image; typing made before it loses to
+/// the bolded text and is kept in the conflicts list of the device that typed it (D8).
+#[test]
+fn a_promotion_against_unseen_typing_keeps_the_flag_and_the_newer_text() {
+    use promptflow_core::TrackerRole;
+    for typing_is_newer in [true, false] {
+        let case = if typing_is_newer { "typing after the promotion" } else { "typing before it" };
+        let hub = HubProcess::start();
+        let mac = Device::new("mac", &hub);
+        let studio = Device::new("studio", &hub);
+        let p = typed(&mac, "Project Tracker");
+        mac.sync();
+        studio.sync();
+        mac.sync(); // the Mac pulls past its own push: nothing pending
+
+        let retype = |dev: &Device| {
+            dev.with(|s| s.set_text(p, "Project Tracker, renamed on the studio".into(), None, None, None).unwrap())
+        };
+        tick();
+        if !typing_is_newer {
+            retype(&studio);
+            tick();
+        }
+        mac.with(|s| s.set_tracker_role(p, Some(TrackerRole::Project)).unwrap());
+        if typing_is_newer {
+            tick();
+            retype(&studio);
+        }
+        mac.sync();
+        studio.sync();
+        mac.sync();
+
+        let (text, bold) = if typing_is_newer {
+            ("Project Tracker, renamed on the studio", vec![])
+        } else {
+            ("Project Tracker", vec![0, 15])
+        };
+        for dev in [&mac, &studio] {
+            let n = dev.node(p).unwrap();
+            assert_eq!(n.tracker_role, Some(TrackerRole::Project), "{case}: {} has the flag", dev.name);
+            assert_eq!(n.text, text, "{case}: {} has the newer text", dev.name);
+            assert_eq!(n.bold_ranges, bold, "{case}: {} has the newer text's runs", dev.name);
+        }
+        assert_eq!(hub_role(&hub, p).as_deref(), Some("project"), "{case}");
+        if typing_is_newer {
+            // The promotion's image reached the studio after its own typing, unseen and
+            // older, so D8 keeps it there as "overwritten" — by its TEXT, which is the words
+            // the node had before the studio retyped them: what that image really lost was
+            // its bold, and D8 keeps no runs. A ⌘B against newer typing does the same.
+            assert_eq!(
+                kept(&studio),
+                vec![("overwritten".into(), "Project Tracker".into())],
+                "{case}"
+            );
+        } else {
+            assert_eq!(
+                kept(&studio),
+                vec![("replaced".into(), "Project Tracker, renamed on the studio".into())],
+                "{case}: the lost typing is kept where it was typed"
+            );
+        }
+    }
+}
+
 /// Seeding, end to end: a store that predates sync hands its WHOLE outline over, and a
 /// device that joins afterwards adopts all of it, ids preserved.
 #[test]

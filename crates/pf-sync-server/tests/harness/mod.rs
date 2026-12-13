@@ -23,8 +23,9 @@ use promptflow_core::merge::{
     merge_delete, merge_template_delete, merge_template_upsert, merge_upsert, NodeState, Side,
     Stored, StoredTemplate, TreeLookup,
 };
-use promptflow_core::model::{now_ms, NodeKind, GAP};
+use promptflow_core::model::{now_ms, NodeKind, NodeRec, TrackerRole, GAP};
 use promptflow_core::splice::splice_ranges;
+use promptflow_core::tracker::{self, NodeSet, Tracker};
 use promptflow_core::wire::{
     ChangesResponse, Current, OpResult, PushRequest, PushResponse, SnapshotResponse,
     TemplateOp, TemplateResult, WireNode, WireOp, WireTemplate, CONFIRM_MASS_DELETE_HEADER,
@@ -262,6 +263,23 @@ impl Hub {
     pub async fn health(&self) -> promptflow_core::wire::HealthResponse {
         let hub = self.inner.lock().await;
         hub.health().unwrap()
+    }
+
+    /// A node's row exactly as the hub STORED it (`nodes.payload`, what the snapshot is
+    /// read from): parsed as plain JSON, never decoded through `WireNode`, so a key the hub
+    /// dropped on its way in reads as absent here rather than as a default.
+    pub async fn stored_payload(&self, id: Uuid) -> serde_json::Value {
+        let payload = self
+            .with_conn(|c| {
+                c.query_row(
+                    "SELECT payload FROM nodes WHERE id = ?1",
+                    [id.to_string()],
+                    |r| r.get::<_, String>(0),
+                )
+            })
+            .await
+            .unwrap_or_else(|e| panic!("no stored row for {id}: {e}"));
+        serde_json::from_str(&payload).unwrap()
     }
 
     // What the status surface reads — through its own query functions, on this hub's
@@ -538,6 +556,27 @@ impl Device {
     pub fn move_under(&mut self, id: Uuid, parent: Option<Uuid>, at: i64) {
         let n = self.nodes.get_mut(&id).unwrap();
         n.parent = parent;
+        n.structure_updated_at = at;
+        self.enqueue(id, WireOp::upsert(self.nodes[&id].clone()));
+    }
+
+    /// Tick (or untick) a node. Completion rides the STRUCTURE clock.
+    pub fn set_completed(&mut self, id: Uuid, done: bool, at: i64) {
+        let n = self.nodes.get_mut(&id).unwrap();
+        n.is_completed = done;
+        n.completed_at = done.then_some(at);
+        n.structure_updated_at = at;
+        self.enqueue(id, WireOp::upsert(self.nodes[&id].clone()));
+    }
+
+    /// Flag a node for the Project Tracker (`trackerRole`, FIELD_SET 6), or clear its flag:
+    /// a STRUCTURE write beside `stage`, as the wire carries it. The app's own promotion
+    /// also bolds the node's text (the plan's D6), a separate CONTENT write this model
+    /// leaves out; `src-tauri/tests/sync_e2e.rs` crosses that half through the real store.
+    /// Nothing here checks where a flag may go: the wire carries whatever a client wrote.
+    pub fn set_tracker_role(&mut self, id: Uuid, role: Option<TrackerRole>, at: i64) {
+        let n = self.nodes.get_mut(&id).unwrap();
+        n.tracker_role = role;
         n.structure_updated_at = at;
         self.enqueue(id, WireOp::upsert(self.nodes[&id].clone()));
     }
@@ -877,6 +916,13 @@ impl Device {
             .map(|(id, n)| (*id, n.text.clone()))
             .collect()
     }
+
+    /// The Project Tracker as this replica derives it — `tracker::derive`, the one function
+    /// every client runs over its own nodes.
+    pub fn tracker(&self) -> Tracker {
+        tracker::derive(&NodeSet::new(self.nodes.values().map(NodeRec::from)))
+    }
+
     pub fn first_id(&self) -> Uuid {
         let mut ids: Vec<Uuid> = self.nodes.keys().copied().collect();
         ids.sort();
