@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type React from "react";
 import { IconCheckmark } from "../icons/IconCheckmark";
 import { caps, onWidthClassChange, widthClass } from "../lib/platform";
@@ -15,9 +15,9 @@ import {
   trackerPaneShown,
   trackerRowSize,
 } from "../lib/trackerPane";
-import { expandedPhasesFrom, isFolded, setChevron, setFolded, setPaneHeight, touchedPhasesOf, type TrackerView } from "../lib/trackerView";
+import { chevronStatesOf, expandedPhasesFrom, isFolded, setChevron, setFolded, setPaneHeight, type ChevronStates, type TrackerView } from "../lib/trackerView";
 import { mirror, subscribeNode, subscribeStructure } from "../state/mirror";
-import { currentTracker } from "../state/tracker";
+import { currentTracker, takeTrackerAction } from "../state/tracker";
 import { useWindowState } from "../state/windowState";
 import "./ProjectTracker.css";
 
@@ -42,7 +42,7 @@ import "./ProjectTracker.css";
  * when its first line changed. A re-derivation hands back the same stage and project objects where
  * nothing moved (`keepUnchanged`), and every level of the pane is memo'd on them — the pane itself
  * (no props, so the App re-rendering for a new node count re-renders nothing here), each project's
- * lane (its project, its fold and its own expanded list) and each stage — so a promotion, a
+ * lane (its project, its fold and its own clicked chevrons) and each stage — so a promotion, a
  * demotion, a reorder, an indent, a delete, a completion or a remote delta re-renders the lane it
  * changed and nothing else, and an outline change the tracker does not read none of it.
  *
@@ -99,6 +99,33 @@ function useLabel(id: string): string {
 /** Write one of `lib/trackerView.ts`'s edits through the window state's one writer. */
 const editView = (edit: (view: TrackerView) => TrackerView) => useWindowState.getState().updateTracker(edit);
 
+/**
+ * The pane mounting takes its height off the top of the outline's box while the outline keeps its scroll
+ * place, so every row moves down by it, and a row in the lower part of the window leaves it (the Phase 3
+ * review). The row the user is working on is kept in view: the one a row menu's tracker entry has just
+ * acted on (`takeTrackerAction` — Make Project, whose answer is what mounts the pane), else the one being
+ * edited. If it was in the box before and is now (partly) below it, the least scroll brings it back
+ * whole — its top, when it is taller than the box. Every other row moves down as before; a row that was
+ * already out of view stays so.
+ */
+function keepOutlineRowInView(id: string | null, pane: HTMLElement | null): void {
+  if (id === null || pane === null) return;
+  const sc = document.querySelector<HTMLElement>(".outline-scroll");
+  const row = sc?.querySelector<HTMLElement>(`.node-row[data-node-id="${CSS.escape(id)}"]`);
+  if (!sc || !row) return;
+  const box = sc.getBoundingClientRect();
+  const r = row.getBoundingClientRect();
+  // What the box lost at its top: the pane and its divider (the next sibling, `.tracker-split`).
+  const lost = pane.getBoundingClientRect().height + (pane.nextElementSibling?.getBoundingClientRect().height ?? 0);
+  const wasInView = r.top - box.top < box.height + lost && r.bottom > box.top;
+  if (!wasInView || r.bottom <= box.bottom) return;
+  // Whole px (WebKit keeps scrollTop whole here), rounded so the row ends inside the box — or, taller
+  // than the box, so its top does.
+  const toBottom = r.bottom - box.bottom;
+  const toTop = r.top - box.top;
+  sc.scrollTop += toBottom <= toTop ? Math.ceil(toBottom) : Math.floor(toTop);
+}
+
 /** The pane and its divider, one grid row each (`tracker` and `split`), rendered together so they
  * mount and unmount together. Mounted by `App` only while `useTrackerPaneShown()`. Memo'd with no
  * props: it re-renders only for its own subscriptions (the tracker, the view, the font size). */
@@ -108,12 +135,23 @@ export const ProjectTracker = memo(function ProjectTracker() {
   const view = useWindowState((s) => s.tracker);
   const paneRef = useRef<HTMLElement>(null);
   const font = `${trackerFontPx(fontSize)}px`;
+  // In the frame that first paints the pane, before its paint — a frame callback registered by the commit
+  // runs in that frame — so the kept row never shows below the window. Not in the layout effect itself: a
+  // scroll made in the commit's task dispatches its scroll event in the very frame whose ResizeObserver
+  // delivers the outline's new height, and the virtualizer's two re-renders there made a ResizeObserver
+  // loop (measured in qa's L10); made in the frame callback, its scroll event comes a frame later. The
+  // note is taken inside the callback, so a development build's doubled effect still finds it.
+  useLayoutEffect(() => {
+    const pane = paneRef.current;
+    const raf = requestAnimationFrame(() => keepOutlineRowInView(takeTrackerAction() ?? useWindowState.getState().focusId, pane));
+    return () => cancelAnimationFrame(raf);
+  }, []);
   return (
     <>
       <section ref={paneRef} className="tracker-pane" aria-label="Project Tracker" style={{ fontSize: font }} onMouseDown={keepCaret}>
         <div className="tracker-list">
           {tracker.projects.map((p) => (
-            <TrackerProject key={p.id} project={p} folded={isFolded(view, p.id)} touched={touchedPhasesOf(view, p.id)} />
+            <TrackerProject key={p.id} project={p} folded={isFolded(view, p.id)} states={chevronStatesOf(view, p.id)} />
           ))}
         </div>
       </section>
@@ -143,7 +181,8 @@ function contentHeight(el: HTMLElement): number {
  * divider, and a second finger or a pinch aborts it (`abortOnSecondTouch`), as the Focus Pane's grip is
  * armed. Arming takes the one live-press slot. While it runs, `--tracker-row` is written straight onto
  * `.app-body` (React re-renders nothing mid-drag), as `trackerRowSize` of the height the press began at
- * plus the pointer's travel, 1:1, clamped (`dragPaneHeight`); `.app-body.tracker-resizing` shows the
+ * — the height DRAWN, which a short window or the top dock's strip can hold under the stored one — plus
+ * the pointer's travel, 1:1, clamped in the main column (`dragPaneHeight`); `.app-body.tracker-resizing` shows the
  * line and the grip (in the accent) and holds the row-resize cursor. Nothing transitions the pane's row,
  * so there is nothing to switch off. The release commits the drawn height to the window's view
  * (`setPaneHeight` through `updateTracker`, persisted with the window's state, D12) — unless the press
@@ -176,8 +215,11 @@ const TrackerSplit = memo(function TrackerSplit({ paneRef, font }: { paneRef: Re
     // nothing to put back; and the height drawn now, which the drag starts from.
     const rendered = body.style.getPropertyValue("--tracker-row");
     const startH = pane.getBoundingClientRect().height;
-    const bodyH = contentHeight(body);
-    const heightAt = (ev: MouseEvent) => dragPaneHeight(startH, ev.clientY - startY, bodyH);
+    // The main column the pane is clamped in: the grid's own height, less the Focus Pane's strip in the
+    // desktop's top dock, where it sits above the pane in the same column (styles.css).
+    const strip = body.classList.contains("sidebar") ? 0 : (body.querySelector<HTMLElement>(":scope > .focus-pane-shell")?.getBoundingClientRect().height ?? 0);
+    const columnH = contentHeight(body) - strip;
+    const heightAt = (ev: MouseEvent) => dragPaneHeight(startH, ev.clientY - startY, columnH);
     body.classList.add("tracker-resizing");
     let end = () => {};
     const finish = () => {
@@ -250,11 +292,11 @@ const TrackerSplit = memo(function TrackerSplit({ paneRef, font }: { paneRef: Re
 
 /** One project: its head, then its lane in the fold drawer (grid rows 1fr ⇄ 0fr). A folded lane is
  * `inert`, so nothing clipped away can be reached. Memo'd on the derived project (the same object
- * while its lane is unchanged, `keepUnchanged`), its fold and its own expanded list (`touched`, the
- * same array until one of its chevrons is clicked; undefined while untouched, when the default — its
- * first incomplete phase — is read from the project). */
-const TrackerProject = memo(function TrackerProject({ project, folded, touched }: { project: TrackedProject; folded: boolean; touched: readonly string[] | undefined }) {
-  const expanded = useMemo(() => expandedPhasesFrom(touched, project), [touched, project]);
+ * while its lane is unchanged, `keepUnchanged`), its fold and its own clicked chevrons (`states`, the
+ * same object until one of its chevrons is clicked; undefined while none has been, when every chevron
+ * is on its default — the first incomplete phase, read from the project). */
+const TrackerProject = memo(function TrackerProject({ project, folded, states }: { project: TrackedProject; folded: boolean; states: ChevronStates | undefined }) {
+  const expanded = useMemo(() => expandedPhasesFrom(states, project), [states, project]);
   const last = project.stages.length - 1;
   return (
     <div className={"tracker-project" + (folded ? " tracker-shut" : "")} data-project-id={project.id}>
@@ -357,10 +399,9 @@ const TrackerChevron = memo(function TrackerChevron({ projectId, phaseId, number
       pressLabel(phaseId, "phase", e);
       return;
     }
-    // The project as it stands NOW, so the first touch of an untouched project starts from what it
-    // shows (`setChevron`).
-    const project = currentTracker().projects.find((p) => p.id === projectId);
-    if (project) editView((v) => setChevron(v, project, phaseId, act === "expand"));
+    // Only the chevron clicked is written (`setChevron`); every other one keeps its own state, the
+    // never-clicked ones following the first incomplete phase (D12, the mockup's rule).
+    editView((v) => setChevron(v, projectId, phaseId, act === "expand"));
   };
   return (
     <div className={"tracker-cell" + (done ? " tracker-done" : "") + (open ? " tracker-open" : "")} data-phase-id={phaseId}>

@@ -20304,8 +20304,8 @@ const tracker = await (async () => {
     const byId = Object.fromEntries(TRACKER_NODES.map((n) => [n.id, n]));
     const snap = (nodes) => ({ rev: 1, nodes, canUndo: false, canRedo: false });
     // 1240 px tall since Project Tracker step 3.1 (it was 760): these trees hold a counting project, so
-    // the desktop page now draws the tracker pane above the outline (D9) — at its default share of the
-    // main column — and the outline below it keeps the ~720 px it had at 760, so every row these
+    // the desktop page now draws the tracker pane above the outline (D9) — at its default height, 338 px
+    // since the Phase 3 review — and the outline below it keeps at least the ~720 px it had at 760, so every row these
     // checks press, drag and read is still on screen (at 760, C12's and C16's presses on a root past
     // the project landed below the window).
     const deskPage = async (nodes, fontSize = 14, width = 1100) => {
@@ -21652,7 +21652,9 @@ qaSection("29. tracker: pane (Project Tracker Phase 3) · 3.1: the layout");
 // approved mockup draws it (docs/project-tracker/mockup/Main.dc.html: 338 px at 1440 × 900) — when it
 // is mounted (D9: a counting project, a regular-width window; never the iPad's compact window nor the
 // iPhone), that mounting or unmounting it remounts neither the outline nor the focus pane, its em base
-// (D17), and that the outline's virtualizer keeps measuring when the pane's height changes. Step
+// (D17), and that the outline's virtualizer keeps measuring when the pane's height changes; and, from the
+// Phase 3 review, L9 (the desktop's top dock keeps the outline's floor below a tall strip) and L10 (the
+// pane's mount keeps the row the user is working on in view). The review also added D10–D12, T10 and U11. Step
 // 3.2's (V1–V4): D12's per-window view state — a stored height drawn and clamped, every part persisted
 // and seeded into a new window, deleted ids pruned, a corrupt copy sanitized. Step 3.3's (T1–T9): the
 // lanes and the chevrons drawn from the mockup — what each draws, every size and colour against pt.css,
@@ -21694,7 +21696,9 @@ const trackerPane = await (async () => {
     // The same tree with no flag anywhere: no project counts, so no pane.
     const PLAIN_NODES = PANE_NODES.map((n) => ({ ...n, trackerRole: undefined }));
     const snap = (nodes) => ({ rev: 1, nodes, canUndo: false, canRedo: false });
-    const deskPage = async (nodes, { width = 1440, height = 900, persist = {}, extra = "" } = {}) => {
+    // `rows`: true (the default) waits for a row on screen; false only for the outline's box, for a page whose
+    // outline may be squeezed to nothing and render no row (L9 reads that as a failure rather than timing out).
+    const deskPage = async (nodes, { width = 1440, height = 900, persist = {}, extra = "", rows = true } = {}) => {
       const pg = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark" });
       pages.push(pg);
       pg.on("pageerror", (e) => errors.push(String(e)));
@@ -21704,7 +21708,7 @@ const trackerPane = await (async () => {
       await pg.addInitScript(tauriStub, snap(nodes));
       await pg.addInitScript(APP_IMPORT + PERSIST(persist) + extra);
       await pg.goto(URL_, { waitUntil: "domcontentloaded" });
-      await pg.waitForSelector(".node-row", { timeout: 15000 });
+      await pg.waitForSelector(rows ? ".node-row" : ".outline-scroll", { timeout: 15000, state: rows ? "visible" : "attached" });
       await pg.addStyleTag({ content: "html,body{background:#101014 !important}" });
       await pg.waitForTimeout(400);
       return pg;
@@ -21838,9 +21842,9 @@ const trackerPane = await (async () => {
     const okStep = (s, ix) => s.covered && near(s.outline, 856 - 1 - s.pane, 1) && s.rendered < 120 && (ix === 0 ? s.firstShown === 0 : true);
     checks.push([`29 L2 (3.1): the outline's virtualizer keeps measuring under the pane — at every pane height (338, 96, 600, 338, 250, back to the default) and scroll place (top, middle, end) its rendered rows cover its visible box with no gap, the box is the body less the pane and the 1 px divider, it renders a window of rows (never all ${LONG_ROWS}), and scrolled to the end the last row shows whole inside it — ${l2.steps.map((s) => `${s.name}: pane ${s.pane}, outline ${s.outline} (client ${s.clientH}), rows ${s.firstShown}–${s.lastShown} of ${s.rendered} rendered${s.covered ? "" : ` GAP ${JSON.stringify(s.gap)} cursor ${s.cursor}/${s.hi}`}`).join("; ")}; last row ${JSON.stringify(lastRow)}`, l2.steps.every((s, i) => okStep(s, i)) && l2.steps[1].scrollTop > 2000 && lastRow !== null && lastRow.atEnd && lastRow.bottom <= lastRow.vBottom && lastRow.top >= lastRow.vTop && atEnd.c.lastShown >= LONG_ROWS]);
 
-    // L3: the default height follows the window, clamped — the pane's share of the main column, never
-    // under 96 px, never leaving the outline and its divider less than 216 px; the grid's clamp() and
-    // the script's paneHeightIn agree.
+    // L3: the default height is the mockup's fixed 338 px at any window, clamped — never under 96 px,
+    // never leaving the outline and its divider less than 216 px; the grid's clamp() and the script's
+    // paneHeightIn agree.
     const l3 = [];
     for (const height of [900, 1100, 640, 400, 300]) {
       await dp.setViewportSize({ width: 1440, height });
@@ -21852,8 +21856,8 @@ const trackerPane = await (async () => {
     await dp.setViewportSize({ width: 1440, height: 900 });
     await settle(dp);
     log.l3 = l3;
-    const WANT_L3 = { 900: 338, 1100: (1056 * 338) / 856, 640: (596 * 338) / 856, 400: 356 - 216, 300: 96 };
-    checks.push([`29 L3 (3.1): the pane's default height is the mockup's share of the main column (338 / 856), clamped to at least 96 px and to the body less 216 px (the outline's floor and the divider), the 96 px floor winning in a window too short for both — ${l3.map((s) => `window ${s.height}: body ${s.body}, pane ${s.pane} (want ${Math.round(WANT_L3[s.height] * 100) / 100}, paneHeightIn ${Math.round(s.want * 100) / 100}), outline ${s.outline}`).join("; ")}; the rows cover the outline at each size`, l3.every((s) => near(s.pane, WANT_L3[s.height], 0.6) && near(s.pane, s.want, 0.6) && near(s.outline, s.body - s.pane - 1, 1) && s.covered && s.stacked)]);
+    const WANT_L3 = { 900: 338, 1100: 338, 640: 338, 400: 356 - 216, 300: 96 };
+    checks.push([`29 L3 (3.1): the pane's default height is the mockup's 338 px at any window (both artboards draw 338; the Phase 3 review), clamped to at least 96 px and to the body less 216 px (the outline's floor and the divider), the 96 px floor winning in a window too short for both — ${l3.map((s) => `window ${s.height}: body ${s.body}, pane ${s.pane} (want ${Math.round(WANT_L3[s.height] * 100) / 100}, paneHeightIn ${Math.round(s.want * 100) / 100}), outline ${s.outline}`).join("; ")}; the rows cover the outline at each size`, l3.every((s) => near(s.pane, WANT_L3[s.height], 0.6) && near(s.pane, s.want, 0.6) && near(s.outline, s.body - s.pane - 1, 1) && s.covered && s.stacked)]);
 
     // L4: D17 — the pane's em base is 14 px × the text scale clamped to [1, 1.6], and its padding is
     // 18 / 14 em on all four sides (equal, computed).
@@ -21928,12 +21932,14 @@ const trackerPane = await (async () => {
     const tp = await deskPage(PANE_NODES, { persist: { focusPaneLayout: "top" }, extra: `localStorage.setItem("pf.focusDockSwitcher", "1");` });
     const l6 = await layoutOf(tp);
     log.l6 = l6;
-    checks.push([`29 L6 (3.1, D9): the desktop's top dock (the hidden switcher) draws the pane too, under the strip — .app-body${l6.cls.replace(/^app-body/, "")}, the strip ${l6.focus?.y}–${l6.focus?.b}, the pane ${l6.pane?.y}–${l6.pane?.b}, the divider ${l6.split?.y}–${l6.split?.b}, the outline ${l6.outline.y}–${l6.outline.b}, all ${l6.outline.w} px wide`, l6.panes === 1 && !/ sidebar/.test(l6.cls) && near(l6.focus.y, l6.body.y) && near(l6.pane.y, l6.focus.b) && near(l6.split.y, l6.pane.b) && near(l6.outline.y, l6.split.b) && near(l6.outline.b, l6.body.b) && near(l6.pane.w, l6.body.w) && near(l6.outline.w, l6.body.w) && near(l6.pane.h, await paneIn(tp, null, l6.body.h))]);
+    checks.push([`29 L6 (3.1, D9): the desktop's top dock (the hidden switcher) draws the pane too, under the strip — .app-body${l6.cls.replace(/^app-body/, "")}, the strip ${l6.focus?.y}–${l6.focus?.b}, the pane ${l6.pane?.y}–${l6.pane?.b}, the divider ${l6.split?.y}–${l6.split?.b}, the outline ${l6.outline.y}–${l6.outline.b}, all ${l6.outline.w} px wide`, l6.panes === 1 && !/ sidebar/.test(l6.cls) && near(l6.focus.y, l6.body.y) && near(l6.pane.y, l6.focus.b) && near(l6.split.y, l6.pane.b) && near(l6.outline.y, l6.split.b) && near(l6.outline.b, l6.body.b) && near(l6.pane.w, l6.body.w) && near(l6.outline.w, l6.body.w) && near(l6.pane.h, await paneIn(tp, null, l6.body.h - l6.focus.h))]);
     await tp.close();
 
     // L7: the iPad — the pane in a regular-width window (its sidebar dock), none in a compact one (the
     // top strip), live across a resize with the outline kept; its divider drawn at rest (the mockup's
-    // hairline). The iPhone draws none, at a compact width or the open Duo's regular one.
+    // hairline); at the iPad artboard's own 1366 × 1024 (iPad.dc.html) the pane is the 338 px it draws there,
+    // as at 1032 × 1376 (the Phase 3 review: the default is a fixed height, not a share). The iPhone draws
+    // none, at a compact width or the open Duo's regular one.
     const ip = await shellPage(snap(PANE_NODES), { width: 1032, height: 1376, init: APP_IMPORT + PERSIST() });
     pages.push(ip);
     await settle(ip);
@@ -21951,6 +21957,13 @@ const trackerPane = await (async () => {
     l7.backKept = await ip.evaluate(() => document.querySelector(".outline-scroll").__qaMark ?? null);
     l7.cover = await coverOf(ip);
     await ip.close();
+    {
+      const ab = await shellPage(snap(PANE_NODES), { width: 1366, height: 1024, init: APP_IMPORT + PERSIST() });
+      pages.push(ab);
+      await settle(ab);
+      l7.artboard = await layoutOf(ab);
+      await ab.close();
+    }
     for (const [name, size] of [["phone", { width: 420, height: 810, idiom: "phone" }], ["phoneWide", { width: 867, height: 635, idiom: "phone" }]]) {
       const p = await shellPage(snap(PANE_NODES), { ...size, init: APP_IMPORT + PERSIST() });
       pages.push(p);
@@ -21960,11 +21973,148 @@ const trackerPane = await (async () => {
       await p.close();
     }
     log.l7 = { regular: { cls: l7.regular.cls, pane: l7.regular.pane, split: l7.regular.split, splitBg: l7.regular.splitBg, font: l7.regular.font }, compact: { cls: l7.compact.cls, panes: l7.compact.panes }, back: { cls: l7.back.cls, panes: l7.back.panes }, kept: [l7.compactKept, l7.backKept], cover: l7.cover, phone: l7.phone, phoneWide: l7.phoneWide };
-    checks.push([`29 L7 (3.1, D9, D20): on the iPad page at 1032 px the pane is drawn in the main column beside the sidebar (${l7.regular.pane?.h} px of a ${l7.regular.body.h} px body, font ${l7.regular.font}, its divider drawn at rest in ${l7.regular.splitBg}); at 699 px (compact: the top strip) there is none (${l7.compact.panes}, .app-body${l7.compact.cls.replace(/^app-body/, "")}); back at 1032 it is drawn again (${l7.back.panes}) and the outline was never remounted (${JSON.stringify([l7.compactKept, l7.backKept])}), its rows covering its box (${l7.cover.covered}); the iPhone draws none at 420 px (${l7.phone.panes}, ${l7.phone.cls}) or at the open Duo's 867 px (${l7.phoneWide.panes}, ${l7.phoneWide.cls})`, l7.regular.panes === 1 && stacked(l7.regular) && / sidebar/.test(l7.regular.cls) && near(l7.regular.pane.h, (l7.regular.body.h * 338) / 856, 0.6) && l7.regular.font === "14px" && l7.regular.splitBg === "rgba(255, 255, 255, 0.08)" && l7.compact.panes === 0 && !/with-tracker|sidebar/.test(l7.compact.cls) && l7.back.panes === 1 && stacked(l7.back) && l7.compactKept === "outline" && l7.backKept === "outline" && l7.cover.covered && l7.phone.panes === 0 && !/with-tracker/.test(l7.phone.cls) && l7.phoneWide.panes === 0 && !/with-tracker/.test(l7.phoneWide.cls)]);
+    checks.push([`29 L7 (3.1, D9, D20): on the iPad page at 1032 px the pane is drawn in the main column beside the sidebar (${l7.regular.pane?.h} px of a ${l7.regular.body.h} px body, font ${l7.regular.font}, its divider drawn at rest in ${l7.regular.splitBg}), and at the iPad artboard's 1366 × 1024 it is the artboard's ${l7.artboard.pane?.h} px of a ${l7.artboard.body.h} px body, the outline ${l7.artboard.outline.h}; at 699 px (compact: the top strip) there is none (${l7.compact.panes}, .app-body${l7.compact.cls.replace(/^app-body/, "")}); back at 1032 it is drawn again (${l7.back.panes}) and the outline was never remounted (${JSON.stringify([l7.compactKept, l7.backKept])}), its rows covering its box (${l7.cover.covered}); the iPhone draws none at 420 px (${l7.phone.panes}, ${l7.phone.cls}) or at the open Duo's 867 px (${l7.phoneWide.panes}, ${l7.phoneWide.cls})`, l7.regular.panes === 1 && stacked(l7.regular) && / sidebar/.test(l7.regular.cls) && near(l7.regular.pane.h, 338) && l7.artboard.panes === 1 && stacked(l7.artboard) && near(l7.artboard.body.h, 980) && near(l7.artboard.pane.h, 338) && near(l7.artboard.outline.h, 980 - 339, 1) && l7.regular.font === "14px" && l7.regular.splitBg === "rgba(255, 255, 255, 0.08)" && l7.compact.panes === 0 && !/with-tracker|sidebar/.test(l7.compact.cls) && l7.back.panes === 1 && stacked(l7.back) && l7.compactKept === "outline" && l7.backKept === "outline" && l7.cover.covered && l7.phone.panes === 0 && !/with-tracker/.test(l7.phone.cls) && l7.phoneWide.panes === 0 && !/with-tracker/.test(l7.phoneWide.cls)]);
 
     // L8: the desktop's divider is drawn transparent at rest (the mockup's "hidden at rest", D-decided
     // 2026-11-30; step 3.4 fades it in), its 1 px row kept so nothing moves when it shows.
     checks.push([`29 L8 (3.1): the desktop's divider is a 1 px row (${l1.split?.h}) drawn transparent at rest (${l1.splitBg})`, near(l1.split?.h, 1) && l1.splitBg === "rgba(0, 0, 0, 0)"]);
+    // L9 (the Phase 3 review): the desktop's top dock with a TALL strip — the pane yields to the strip and the
+    // outline keeps its floor (215 px below the 1 px divider) inside the window, at every strip: 12 pins (the
+    // strip at its cap) at 900 and at 700 px tall (where the strip's cap, with the pane drawn, also leaves the
+    // pane's floor and the outline's, 312 px), 4 pins at 900 (the pane yielding part of its 338), 2 pins (the pane
+    // at its full 338); the strip dragged by
+    // its grip to its max at 900 and at 700 (the drag clamped to the same cap, so it commits what it draws);
+    // and the divider dragged down as far as it goes (clamped in the column below the strip, committed as
+    // drawn). Before the fix the outline was 0 px and below the window with 8 pins, and 168 px with 4.
+    const l9 = {};
+    {
+      const PINNED = (n) => PANE_NODES.map((x) => (/^lr\d+$/.test(x.id) && +x.id.slice(2) < n ? { ...x, isHighlighted: true, focusPosition: (+x.id.slice(2) + 1) * 1024 } : x));
+      const topDock = (n, height) => deskPage(PINNED(n), { height, persist: { focusPaneLayout: "top" }, extra: `localStorage.setItem("pf.focusDockSwitcher", "1");`, rows: false });
+      const readTop = async (pg) => {
+        const l = await layoutOf(pg);
+        const ws = await pg.evaluate(async () => {
+          const s = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+          return { view: s.tracker.paneHeight, top: s.focusTopHeight };
+        });
+        const c = await coverOf(pg);
+        return { strip: l.focus.h, pane: l.pane?.h ?? null, outline: l.outline.h, body: l.body.h, view: ws.view, top: ws.top, want: l.pane ? await paneIn(pg, ws.view, l.body.h - l.focus.h) : null, stacked: !!l.pane && near(l.focus.y, l.body.y) && near(l.pane.y, l.focus.b) && near(l.split.y, l.pane.b) && near(l.outline.y, l.split.b) && near(l.outline.b, l.body.b) && l.body.b <= (await pg.evaluate(() => innerHeight)) + 0.5, rows: c.rendered, covered: c.covered };
+      };
+      for (const [name, n, height] of [["tall900", 12, 900], ["tall700", 12, 700], ["four900", 4, 900], ["two900", 2, 900]]) {
+        const pg = await topDock(n, height);
+        await settle(pg);
+        l9[name] = await readTop(pg);
+        if (name === "four900") {
+          // The divider dragged down as far as it goes.
+          const sp9 = await pg.evaluate(() => {
+            const r = document.querySelector(".tracker-split").getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + 0.5, bottom: innerHeight - 2 };
+          });
+          await pg.mouse.move(sp9.x, sp9.y, { steps: 3 });
+          await pg.mouse.down();
+          await pg.mouse.move(sp9.x, sp9.bottom, { steps: 6 });
+          l9.dividerDuring = (await layoutOf(pg)).pane.h;
+          await pg.mouse.up();
+          await settle(pg);
+          l9.divider = await readTop(pg);
+        }
+        await pg.close();
+      }
+      for (const [name, height] of [["grip900", 900], ["grip700", 700]]) {
+        const pg = await topDock(12, height);
+        await settle(pg);
+        const g = await pg.evaluate(() => {
+          const r = document.querySelector(".focus-resize-handle").getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2, bottom: innerHeight - 2 };
+        });
+        await pg.mouse.move(g.x, g.y, { steps: 3 });
+        await pg.mouse.down();
+        await pg.mouse.move(g.x, g.bottom, { steps: 6 });
+        await pg.mouse.up();
+        await settle(pg);
+        l9[name] = await readTop(pg);
+        await pg.close();
+      }
+    }
+    log.l9 = l9;
+    const floorOk = (x) => x.stacked && x.outline >= 214.5 && x.pane >= 95.5 && near(x.pane, x.want, 0.6) && x.covered && x.rows > 0;
+    checks.push([`29 L9 (3.1, D9; the Phase 3 review): in the desktop's top dock the pane yields to a tall strip and the outline keeps its floor inside the window — ${["tall900", "tall700", "four900", "two900", "grip900", "grip700", "divider"].map((k) => `${k}: strip ${l9[k].strip}${typeof l9[k].top === "number" ? ` (stored ${l9[k].top})` : ""}, pane ${l9[k].pane} (want ${Math.round(l9[k].want * 100) / 100}, stored ${l9[k].view}), outline ${l9[k].outline} of a ${l9[k].body} px body, ${l9[k].rows} rows rendered${l9[k].stacked ? "" : " NOT STACKED IN THE WINDOW"}`).join("; ")}; the divider mid-drag ${l9.dividerDuring}`,
+      ["tall900", "tall700", "four900", "two900", "grip900", "grip700", "divider"].every((k) => floorOk(l9[k])) &&
+      near(l9.tall900.strip, 540, 1) && near(l9.tall900.outline, 215, 1) && near(l9.tall700.strip, 700 - 356, 1) && near(l9.tall700.pane, 96) && near(l9.tall700.outline, 215, 1) &&
+      near(l9.four900.pane, 856 - l9.four900.strip - 216, 0.6) && l9.four900.pane < 338 && near(l9.four900.outline, 215, 1) && near(l9.two900.pane, 338) && l9.two900.outline > 215 &&
+      near(l9.grip900.strip, l9.grip900.top, 0.6) && near(l9.grip900.strip, Math.round(856 * 0.6), 0.6) && near(l9.grip700.strip, l9.grip700.top, 0.6) && near(l9.grip700.strip, 656 - 312, 0.6) && near(l9.grip700.pane, 96) &&
+      typeof l9.divider.view === "number" && near(l9.divider.pane, l9.divider.view, 0.6) && near(l9.divider.view, l9.divider.body - l9.divider.strip - 216, 0.6) && near(l9.dividerDuring, l9.divider.view, 0.6) && near(l9.divider.outline, 215, 1)]);
+
+    // L10 (the Phase 3 review): the pane mounting takes its height off the top of the outline's box, which keeps
+    // its scroll place, so every row moves down by it — and the row the user is working on is kept in view: (a) a
+    // root in the lower part of the window promoted through ⋯ ▸ Make Project (the Mac's menu route), whose answer
+    // mounts the pane, ends whole inside the box by the least scroll; (b) with no menu, the row being edited, when
+    // a project arrives from another window, keeps its editor, its caret and its place in view; (c) with neither,
+    // nothing scrolls (every row moves down by the pane, as before).
+    const l10 = {};
+    {
+      const MOUNT_NODES = Array.from({ length: 40 }, (_, i) => node(`m${i}`, null, i * 1024, `Mount row ${i}`, "bulletPoint"));
+      const mp = await deskPage(MOUNT_NODES);
+      const boxOf = (id) =>
+        mp.evaluate((id) => {
+          const q = (n) => Math.round(n * 100) / 100;
+          const sc = document.querySelector(".outline-scroll");
+          const v = sc.getBoundingClientRect();
+          const r = document.querySelector(`.node-row[data-node-id="${id}"]`)?.getBoundingClientRect() ?? null;
+          const ed = document.activeElement;
+          return { top: r ? q(r.top) : null, bottom: r ? q(r.bottom) : null, boxTop: q(v.top), boxBottom: q(v.bottom), scrollTop: Math.round(sc.scrollTop), panes: document.querySelectorAll(".tracker-pane").length, editor: ed?.classList.contains("node-editor") ? ed.closest(".node-row")?.dataset.nodeId ?? null : null, sameEditor: ed === window.__qaMountEd };
+        }, id);
+      const nearestRow = (y) => mp.evaluate((y) => [...document.querySelectorAll(".outline-scroll .node-row")].map((r) => [r.dataset.nodeId, Math.abs(r.getBoundingClientRect().top - y)]).sort((a, b) => a[1] - b[1])[0][0], y);
+      const setRole = async (id, role) => {
+        await mp.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...MOUNT_NODES.find((x) => x.id === id), trackerRole: role });
+        await settle(mp);
+      };
+      const top0 = async () => {
+        await mp.evaluate(() => {
+          document.querySelector(".outline-scroll").scrollTop = 0;
+        });
+        await settle(mp);
+      };
+      // (a) Make Project from the Mac's ⋯ menu on a row at y ≈ 640, then the store's answer.
+      const ma = await nearestRow(640);
+      l10.a = { id: ma, before: await boxOf(ma) };
+      const callsA = await mp.evaluate(() => window.__PF_QA_CALLS.length);
+      await mp.evaluate((id) => window.__PF_QA_EVENT("row-menu-action", { action: "make-project", node: id }), ma);
+      await mp.waitForTimeout(150);
+      l10.a.sent = await mp.evaluate((n) => window.__PF_QA_CALLS.slice(n).filter((c) => c.cmd === "set_tracker_role").map((c) => c.args), callsA);
+      await setRole(ma, "project");
+      l10.a.after = await boxOf(ma);
+      // (b) The project gone, the outline at its top, a row at y ≈ 720 being edited; a project arrives (m0).
+      await setRole(ma, null);
+      await top0();
+      const mb = await nearestRow(720);
+      await mp.locator(`.node-row[data-node-id="${mb}"] .node-text-static`).click();
+      await frames(mp);
+      await mp.evaluate(() => {
+        window.__qaMountEd = document.activeElement;
+      });
+      l10.b = { id: mb, before: await boxOf(mb), caret0: await mp.evaluate(() => getSelection().anchorOffset) };
+      await setRole("m0", "project");
+      l10.b.after = await boxOf(mb);
+      l10.b.caret1 = await mp.evaluate(() => getSelection().anchorOffset);
+      // (c) Nothing acted on, nothing edited: the project goes, the focus is cleared, and it comes back.
+      await setRole("m0", null);
+      await mp.evaluate(async () => {
+        (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().clearFocus();
+        document.activeElement?.blur?.();
+      });
+      await top0();
+      l10.c = { id: ma, before: await boxOf(ma) };
+      await setRole("m0", "project");
+      l10.c.after = await boxOf(ma);
+      await mp.close();
+    }
+    log.l10 = l10;
+    const inBox = (x) => x.top !== null && x.top >= x.boxTop - 0.5 && x.bottom <= x.boxBottom + 0.5;
+    checks.push([`29 L10 (3.1, D9; the Phase 3 review): the pane mounting keeps the row the user is working on in view — (a) ${l10.a.id} at ${l10.a.before.top}–${l10.a.before.bottom}, promoted by ⋯ ▸ Make Project (${JSON.stringify(l10.a.sent)}), is at ${l10.a.after.top}–${l10.a.after.bottom} in a box ${l10.a.after.boxTop}–${l10.a.after.boxBottom} (scrollTop ${l10.a.before.scrollTop} → ${l10.a.after.scrollTop}); (b) ${l10.b.id} being edited at ${l10.b.before.top}–${l10.b.before.bottom} when a project arrives from another window: ${l10.b.after.top}–${l10.b.after.bottom} in ${l10.b.after.boxTop}–${l10.b.after.boxBottom}, still edited (${l10.b.after.editor}, the same editor ${l10.b.after.sameEditor}, caret ${l10.b.caret0} → ${l10.b.caret1}); (c) with neither, nothing scrolls (scrollTop ${l10.c.before.scrollTop} → ${l10.c.after.scrollTop}) and ${l10.c.id} moves down by the pane (${l10.c.before.top} → ${l10.c.after.top})`,
+      l10.a.before.panes === 0 && inBox(l10.a.before) && l10.a.before.top > 600 && same(l10.a.sent, [{ node: l10.a.id, role: "project" }]) && l10.a.after.panes === 1 && inBox(l10.a.after) && near(l10.a.after.bottom, l10.a.after.boxBottom, 1) && l10.a.after.scrollTop > 0 &&
+      l10.b.before.panes === 0 && l10.b.before.editor === l10.b.id && inBox(l10.b.before) && l10.b.after.panes === 1 && inBox(l10.b.after) && near(l10.b.after.bottom, l10.b.after.boxBottom, 1) && l10.b.after.editor === l10.b.id && l10.b.after.sameEditor && l10.b.caret1 === l10.b.caret0 &&
+      l10.c.before.panes === 0 && l10.c.after.panes === 1 && l10.c.before.scrollTop === 0 && l10.c.after.scrollTop === 0 && l10.c.after.editor === null && near(l10.c.after.top - l10.c.before.top, l10.c.after.boxTop - l10.c.before.boxTop, 1) && l10.c.after.boxTop - l10.c.before.boxTop > 300]);
+
     await dp.screenshot({ path: `${OUT}/tracker-pane-layout.png` });
     await dp.close();
 
@@ -22017,8 +22167,8 @@ const trackerPane = await (async () => {
     await vp.waitForTimeout(350);
     v1.resetStored = (await storedOf(vp)).own?.paneHeight;
     log.v1 = v1;
-    const DEFAULT_VIEW = { expanded: {}, folded: [], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, markers: {} } };
-    checks.push([`29 V1 (3.2, D12): a window starts at the default view (${JSON.stringify(v1.start)}); a pane height set through the window state is drawn (${v1.drawn} px, the outline's rows covering: ${v1.cover}) and persisted to the window's own key and the seed (${v1.stored.own?.paneHeight} / ${v1.stored.seed?.paneHeight}); a window too short for it draws the body less the outline's floor (${v1.short.pane} of ${v1.short.body}) while the stored height stays ${v1.short.view}, and back at 900 it is ${v1.back} again; cleared, the default share is back (${v1.reset}, stored ${v1.resetStored})`, same(v1.start, DEFAULT_VIEW) && near(v1.drawn, 450) && v1.cover && v1.stored.own?.paneHeight === 450 && v1.stored.seed?.paneHeight === 450 && near(v1.short.pane, v1.short.body - 216) && v1.short.view === 450 && near(v1.back, 450) && near(v1.reset, 338) && v1.resetStored === null]);
+    const DEFAULT_VIEW = { chevrons: {}, folded: [], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, markers: {} } };
+    checks.push([`29 V1 (3.2, D12): a window starts at the default view (${JSON.stringify(v1.start)}); a pane height set through the window state is drawn (${v1.drawn} px, the outline's rows covering: ${v1.cover}) and persisted to the window's own key and the seed (${v1.stored.own?.paneHeight} / ${v1.stored.seed?.paneHeight}); a window too short for it draws the body less the outline's floor (${v1.short.pane} of ${v1.short.body}) while the stored height stays ${v1.short.view}, and back at 900 it is ${v1.back} again; cleared, the default is back (${v1.reset}, stored ${v1.resetStored})`, same(v1.start, DEFAULT_VIEW) && near(v1.drawn, 450) && v1.cover && v1.stored.own?.paneHeight === 450 && v1.stored.seed?.paneHeight === 450 && near(v1.short.pane, v1.short.body - 216) && v1.short.view === 450 && near(v1.back, 450) && near(v1.reset, 338) && v1.resetStored === null]);
     await vp.close();
 
     // V2: every part persisted, and seeded into a NEW window; a window's own later edits stay its own.
@@ -22053,8 +22203,8 @@ const trackerPane = await (async () => {
     await wb.waitForTimeout(350);
     v2.after = { a: (await storedOf(wa, "main")).own?.folded ?? null, b: (await storedOf(wb, "w1")).own?.folded ?? null, aState: (await viewOf(wa)).folded };
     log.v2 = v2;
-    const WANT_V2 = { expanded: { pa: ["pap2", "pap3"] }, folded: ["pb"], paneHeight: 300, present: { hidden: ["pb"], showMarker: false, autoCollapse: true, markers: { pa: "pap3" } } };
-    checks.push([`29 V2 (3.2, D12): every part of the view — chevrons expanded by node id (the first touch of Apollo kept its default, the first incomplete phase, beside the one opened), folded projects, the pane's height, Presentation Mode's hidden projects, its two switches and a dragged marker — is persisted to the window's key and the seed (${JSON.stringify(v2.stored.own)}), and a NEW window inherits it all (${JSON.stringify(v2.seeded)}; its pane drawn at ${v2.seededPane} px); the new window's own fold then stays its own (main ${JSON.stringify(v2.after.a)}, w1 ${JSON.stringify(v2.after.b)})`, same(v2.set, WANT_V2) && same(v2.stored.own, WANT_V2) && same(v2.stored.seed, WANT_V2) && same(v2.seeded, WANT_V2) && near(v2.seededPane, 300) && same(v2.after.a, ["pb"]) && same(v2.after.aState, ["pb"]) && same(v2.after.b, ["pb", "pa"])]);
+    const WANT_V2 = { chevrons: { pa: { pap3: true } }, folded: ["pb"], paneHeight: 300, present: { hidden: ["pb"], showMarker: false, autoCollapse: true, markers: { pa: "pap3" } } };
+    checks.push([`29 V2 (3.2, D12): every part of the view — the chevrons clicked, by node id (only the one opened: Apollo's default, its first incomplete phase, is not written), folded projects, the pane's height, Presentation Mode's hidden projects, its two switches and a dragged marker — is persisted to the window's key and the seed (${JSON.stringify(v2.stored.own)}), and a NEW window inherits it all (${JSON.stringify(v2.seeded)}; its pane drawn at ${v2.seededPane} px); the new window's own fold then stays its own (main ${JSON.stringify(v2.after.a)}, w1 ${JSON.stringify(v2.after.b)})`, same(v2.set, WANT_V2) && same(v2.stored.own, WANT_V2) && same(v2.stored.seed, WANT_V2) && same(v2.seeded, WANT_V2) && near(v2.seededPane, 300) && same(v2.after.a, ["pb"]) && same(v2.after.aState, ["pb"]) && same(v2.after.b, ["pb", "pa"])]);
     await wb.close();
 
     // V3: deleted nodes are pruned from the view (a delta from another window), and the pruned view is
@@ -22072,17 +22222,17 @@ const trackerPane = await (async () => {
     await wa.waitForTimeout(350);
     v3.stored = (await storedOf(wa)).own;
     log.v3 = v3;
-    checks.push([`29 V3 (3.2, D12): a node that only moved keeps its place in the view (${JSON.stringify(v3.moved.expanded)}); a deleted project leaves its fold and its hidden tick (${JSON.stringify({ folded: v3.noPb.folded, hidden: v3.noPb.present.hidden })}); a deleted phase leaves the expanded list and its marker (${JSON.stringify({ expanded: v3.noPap3.expanded, markers: v3.noPap3.present.markers })}); the rest stays, and the pruned view is what is persisted (${JSON.stringify(v3.stored)})`, same(v3.moved, WANT_V2) && same(v3.noPb, { ...WANT_V2, folded: [], present: { ...WANT_V2.present, hidden: [] } }) && same(v3.noPap3, { ...WANT_V2, expanded: { pa: ["pap2"] }, folded: [], present: { ...WANT_V2.present, hidden: [], markers: {} } }) && same(v3.stored, v3.noPap3)]);
+    checks.push([`29 V3 (3.2, D12): a node that only moved keeps its place in the view (${JSON.stringify(v3.moved.chevrons)}); a deleted project leaves its fold and its hidden tick (${JSON.stringify({ folded: v3.noPb.folded, hidden: v3.noPb.present.hidden })}); a deleted phase leaves the chevrons — Apollo left with none clicked has no entry — and its marker (${JSON.stringify({ chevrons: v3.noPap3.chevrons, markers: v3.noPap3.present.markers })}); the rest stays, and the pruned view is what is persisted (${JSON.stringify(v3.stored)})`, same(v3.moved, WANT_V2) && same(v3.noPb, { ...WANT_V2, folded: [], present: { ...WANT_V2.present, hidden: [] } }) && same(v3.noPap3, { ...WANT_V2, chevrons: {}, folded: [], present: { ...WANT_V2.present, hidden: [], markers: {} } }) && same(v3.stored, v3.noPap3)]);
     await wa.close();
     await ctx.close();
 
     // V4: a corrupt persisted view is sanitized part by part on load — the window opens, its other
     // fields kept, the pane at its default height.
-    const CORRUPT = { expanded: { pa: ["pap3", 7, null], pb: "x" }, folded: ["pb", 1, null, "pb"], paneHeight: "tall", present: { hidden: "pa", showMarker: "nope", autoCollapse: 1, markers: { pa: "pap2", pb: 5 } } };
+    const CORRUPT = { chevrons: { pa: { pap3: true, pap2: 7, pap1: null }, pb: "x" }, expanded: { pa: ["pap2"] }, folded: ["pb", 1, null, "pb"], paneHeight: "tall", present: { hidden: "pa", showMarker: "nope", autoCollapse: 1, markers: { pa: "pap2", pb: 5 } } };
     const cp = await deskPage(PANE_NODES, { persist: { fontSize: 16, tracker: CORRUPT } });
     const v4 = { view: await viewOf(cp), font: await cp.evaluate(async (WS) => (await window.__PF_APP_IMPORT(WS)).useWindowState.getState().fontSize, WS), pane: (await layoutOf(cp)).pane?.h ?? null };
     log.v4 = v4;
-    checks.push([`29 V4 (3.2, D12): a corrupt persisted view (${JSON.stringify(CORRUPT)}) is sanitized on load to ${JSON.stringify(v4.view)} — wrong types back to their defaults, ids that are not strings dropped, each id once — the window's other fields kept (text ${v4.font}), the pane at its default ${v4.pane} px`, same(v4.view, { expanded: { pa: ["pap3"] }, folded: ["pb"], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, markers: { pa: "pap2" } } }) && v4.font === 16 && near(v4.pane, 338)]);
+    checks.push([`29 V4 (3.2, D12): a corrupt persisted view (${JSON.stringify(CORRUPT)}) is sanitized on load to ${JSON.stringify(v4.view)} — wrong types back to their defaults, ids that are not strings and chevron states that are not booleans dropped, each id once, the lists of the build before the Phase 3 review (\`expanded\`) read no more — the window's other fields kept (text ${v4.font}), the pane at its default ${v4.pane} px`, same(v4.view, { chevrons: { pa: { pap3: true } }, folded: ["pb"], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, markers: { pa: "pap2" } } }) && v4.font === 16 && near(v4.pane, 338)]);
     await cp.close();
 
     // ---- step 3.3: the lanes and the chevrons -----------------------------------------------------
@@ -22490,7 +22640,7 @@ const trackerPane = await (async () => {
       await lp.waitForTimeout(400);
       await settle(lp);
       const v = await viewOf(lp);
-      t5.steps.push({ name, view: { expanded: v.expanded, folded: v.folded }, state: await read(), editor: await editorOf() });
+      t5.steps.push({ name, view: { chevrons: v.chevrons, folded: v.folded }, state: await read(), editor: await editorOf() });
       return t5.steps.at(-1);
     };
     const cellSel = (id, part) => `.tracker-cell[data-phase-id="${id}"] ${part}`;
@@ -22508,12 +22658,12 @@ const trackerPane = await (async () => {
     log.t5 = t5;
     const t5ok =
       t5.editor.row === "np" &&
-      same(k1.view.expanded, { np: ["nps0p3", "nps1p0"] }) && k1.state.open && k1.state.expanded === "true" &&
+      same(k1.view.chevrons, { np: { nps1p0: true } }) && k1.state.open && k1.state.expanded === "true" &&
       same(k2.view, k1.view) && k2.state.open &&
-      same(k3.view.expanded, { np: ["nps1p0"] }) && !k3.state.open && k3.state.expanded === "false" &&
-      same(k4.view.expanded, { np: ["nps1p0", "nps0p0"] }) && k4.state.open &&
+      same(k3.view.chevrons, { np: { nps1p0: true, nps0p3: false } }) && !k3.state.open && k3.state.expanded === "false" &&
+      same(k4.view.chevrons, { np: { nps1p0: true, nps0p3: false, nps0p0: true } }) && k4.state.open &&
       same(k5.view, k4.view) && k5.state.open &&
-      same(k6.view.expanded, { np: ["nps1p0"] }) && !k6.state.open &&
+      same(k6.view.chevrons, { np: { nps1p0: true, nps0p3: false, nps0p0: false } }) && !k6.state.open &&
       same(k7.view, k6.view) && !k7.state.shut && same(k8.view, k6.view) && !k8.state.shut &&
       same(k9.view.folded, ["cs"]) && k9.state.shut && k9.state.fold === 0 && k9.state.inert && k9.state.label === "Expand SPARC Chemical Sensing" && k9.state.expanded === "false" && /matrix\(0, -1, 1, 0/.test(k9.state.rotate) && sameRgba(k9.state.nameColor, [255, 255, 255, 0.45]) &&
       same(k10.view.folded, []) && !k10.state.shut && k10.state.fold > 100 && !k10.state.inert && k10.state.label === "Collapse SPARC Chemical Sensing" && k10.state.expanded === "true" && k10.state.rotate === "none" &&
@@ -22674,7 +22824,7 @@ const trackerPane = await (async () => {
     // clicks above touched np's and fl's chevrons), nothing focused, the pointer parked.
     await lp.evaluate(async () => {
       const ws = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState;
-      ws.getState().updateTracker((v) => ({ ...v, expanded: {} }));
+      ws.getState().updateTracker((v) => ({ ...v, chevrons: {} }));
       ws.getState().clearFocus();
       document.activeElement?.blur?.();
     });
@@ -22686,6 +22836,32 @@ const trackerPane = await (async () => {
       await lp.screenshot({ path, clip: { x: box.x, y: box.y, width: box.width, height: box.height + 1 } });
       log.shotDesktop = path;
     }
+
+    // T10 (3.3, D20; the Phase 3 review): no keyboard navigation inside the tracker — every button in the pane
+    // and its divider has tabIndex -1, and a walk with ⌥Tab (WebKit's tab-to-every-control key) from the body
+    // never lands in the pane or the divider, while it does reach the controls beside them (the walk works).
+    const t10 = await lp.evaluate(() => {
+      const bs = [...document.querySelectorAll(".tracker-pane button, .tracker-split button")];
+      return { buttons: bs.length, tabs: [...new Set(bs.map((b) => b.tabIndex))], focusable: document.querySelectorAll(".tracker-pane [tabindex]:not([tabindex='-1']), .tracker-split [tabindex]:not([tabindex='-1'])").length };
+    });
+    await lp.evaluate(() => {
+      document.activeElement?.blur?.();
+    });
+    t10.walk = [];
+    for (let i = 0; i < 40; i++) {
+      await lp.keyboard.press("Alt+Tab");
+      t10.walk.push(
+        await lp.evaluate(() => {
+          const a = document.activeElement;
+          if (!a || a === document.body) return "body";
+          return `${a.closest(".tracker-pane, .tracker-split") ? "TRACKER:" : ""}${a.tagName.toLowerCase()}.${String(a.className).split(" ")[0]}`;
+        }),
+      );
+    }
+    await lp.evaluate(() => document.activeElement?.blur?.());
+    log.t10 = t10;
+    checks.push([`29 T10 (3.3, D20; the Phase 3 review): the pane's and the divider's ${t10.buttons} buttons all take tabIndex ${JSON.stringify(t10.tabs)} (${t10.focusable} other tab stops), and 40 presses of ⌥Tab from the body walk ${[...new Set(t10.walk)].join(", ")} — never into the tracker`,
+      t10.buttons > 20 && same(t10.tabs, [-1]) && t10.focusable === 0 && t10.walk.some((w) => w !== "body") && !t10.walk.some((w) => w.startsWith("TRACKER:"))]);
     await lp.close();
 
     // T9: the iPad (1032 × 1376): the same lanes, the caret a finger-sized 44 px target centred on the 30 px
@@ -22989,7 +23165,7 @@ const trackerPane = await (async () => {
     checks.push([`29 D4 (3.4): dragged down to y 890 the pane stops at the body less the outline's floor (${d4[0].during} px of ${d4[0].body}, committed ${d4[0].view}, the outline ${d4[0].outline}), and up to y 50 at its own floor (${d4[1].during}, committed ${d4[1].view}, the outline ${d4[1].outline})`, near(d4[0].during, 640) && d4[0].view === 640 && near(d4[0].pane, 640) && near(d4[0].outline, d4[0].body - 641, 1) && near(d4[1].during, 96) && d4[1].view === 96 && near(d4[1].pane, 96) && near(d4[1].outline, d4[1].body - 97, 1)]);
 
     // D5: a press that commits nothing puts back exactly what React drew: a pointercancel mid-drag; a still
-    // click (the default share stays the default); another gesture's press mid-drag (the Focus Pane's grip
+    // click (the default stays the default); another gesture's press mid-drag (the Focus Pane's grip
     // takes the one live-press slot); the pane unmounting mid-drag (its last project gone) — and a compat-only
     // press (no pointerdown: a left under a held middle button, a press after a lost release) still drags.
     await edit(sp, [["setPaneHeight", null]]);
@@ -23066,7 +23242,7 @@ const trackerPane = await (async () => {
     d5.compatAfter = { h: await paneHOf(sp), view: (await viewOf(sp)).paneHeight };
     log.d5 = d5;
     const restored = (a) => a.row === d5.row0 && near(a.h, d5.h0) && a.view === null;
-    checks.push([`29 D5 (3.4): from the default share (${d5.h0} px, "${d5.row0}"): a pointercancel after +80 (mid-drag ${d5.cancel.seen.h}, resizing ${d5.cancel.seen.resizing}) puts back what React drew (${d5.afterCancel.h}, "${d5.afterCancel.row}", the view ${d5.afterCancel.view}); a still click commits nothing (${d5.afterClick.h}, view ${d5.afterClick.view}); a press of the Focus Pane's grip mid-drag aborts it (${d5.other.seen.h} → ${d5.otherAfter.mid.h}, resizing ${d5.otherAfter.mid.resizing}, the grip resizing ${d5.otherAfter.mid.focusResizing}) and its later moves and lift reach nothing (${d5.otherAfter.h}, view ${d5.otherAfter.view}, the focus pane's width ${d5.otherAfter.width} of ${w0}); the pane unmounting mid-drag (${d5.unmount.seen.h}) leaves no resizing class (${d5.gone.panes} panes, ${d5.gone.splits} dividers, "${d5.gone.cls}") and its moves and lift commit nothing (${d5.goneView}); back, it is drawn as stored (${d5.back.h}, "${d5.back.row}"); and a compat-only press (mousedown prevented: ${d5.compat.prevented}) drags (${d5.compat.mid.h}, resizing ${d5.compat.mid.resizing}) and commits ${d5.compatAfter.view}`,
+    checks.push([`29 D5 (3.4): from the default (${d5.h0} px, "${d5.row0}"): a pointercancel after +80 (mid-drag ${d5.cancel.seen.h}, resizing ${d5.cancel.seen.resizing}) puts back what React drew (${d5.afterCancel.h}, "${d5.afterCancel.row}", the view ${d5.afterCancel.view}); a still click commits nothing (${d5.afterClick.h}, view ${d5.afterClick.view}); a press of the Focus Pane's grip mid-drag aborts it (${d5.other.seen.h} → ${d5.otherAfter.mid.h}, resizing ${d5.otherAfter.mid.resizing}, the grip resizing ${d5.otherAfter.mid.focusResizing}) and its later moves and lift reach nothing (${d5.otherAfter.h}, view ${d5.otherAfter.view}, the focus pane's width ${d5.otherAfter.width} of ${w0}); the pane unmounting mid-drag (${d5.unmount.seen.h}) leaves no resizing class (${d5.gone.panes} panes, ${d5.gone.splits} dividers, "${d5.gone.cls}") and its moves and lift commit nothing (${d5.goneView}); back, it is drawn as stored (${d5.back.h}, "${d5.back.row}"); and a compat-only press (mousedown prevented: ${d5.compat.prevented}) drags (${d5.compat.mid.h}, resizing ${d5.compat.mid.resizing}) and commits ${d5.compatAfter.view}`,
       near(d5.cancel.seen.h, d5.h0 + 80, 0.51) && d5.cancel.seen.resizing && restored(d5.afterCancel) && !d5.afterCancel.resizing && restored(d5.afterClick) &&
       near(d5.other.seen.h, d5.h0 + 60, 0.51) && near(d5.otherAfter.mid.h, d5.h0) && !d5.otherAfter.mid.resizing && d5.otherAfter.mid.row === d5.row0 && d5.otherAfter.mid.focusResizing && near(d5.otherAfter.h, d5.h0) && d5.otherAfter.view === null && d5.otherAfter.width === w0 &&
       near(d5.unmount.seen.h, d5.h0 + 70, 0.51) && d5.gone.panes === 0 && d5.gone.splits === 0 && !d5.gone.resizing && d5.goneView === null && restored(d5.back) && !d5.back.resizing &&
@@ -23109,6 +23285,97 @@ const trackerPane = await (async () => {
     log.d6 = d6;
     const sameTop = (t) => t.i === d6.top0.i && near(t.off, d6.top0.off, 1) && t.scrollTop === d6.top0.scrollTop;
     checks.push([`29 D6 (3.4): the outline under a drag, scrolled to row ${d6.top0.i} (offset ${d6.top0.off}, scrollTop ${d6.top0.scrollTop}): ${d6.steps.map((s) => `${s.dy > 0 ? "+" : ""}${s.dy} → pane ${s.pane}, top row ${s.top.i} at ${s.top.off}, rows ${s.firstShown}–${s.lastShown} of ${s.rendered}${s.covered ? "" : ` GAP ${JSON.stringify(s.gap)}`}`).join("; ")}; released at pane ${d6.after.pane}: top row ${d6.after.top.i} at ${d6.after.top.off} (scrollTop ${d6.after.top.scrollTop}), covered ${d6.after.covered}; 700 px further down still covered (${d6.scrolled.covered}, rows ${d6.scrolled.firstShown}–${d6.scrolled.lastShown})`, d6.top0.scrollTop > 2000 && d6.steps.every((s) => sameTop(s.top) && s.covered && s.rendered < 120) && near(d6.steps[3].pane, d6.steps[3].dy + 338, 0.51) && sameTop(d6.after.top) && d6.after.covered && d6.after.rendered < 120 && d6.scrolled.covered && d6.scrolled.firstShown > d6.after.firstShown]);
+
+    // D10 (the Phase 3 review): a drag starts from the height the pane is DRAWN at, never the stored one — a
+    // stored 600 in a window 600 px tall is drawn at the body less 216 (340); dragged up by 10, 30, 50 and 100
+    // it follows the pointer 1:1 from there, and the release commits the height it drew.
+    await edit(sp, [["setPaneHeight", 600]]);
+    await sp.setViewportSize({ width: 1440, height: 600 });
+    await settle(sp);
+    const d10 = { view0: (await viewOf(sp)).paneHeight, start: await paneHOf(sp), body: (await layoutOf(sp)).body.h, steps: [] };
+    {
+      const s = await splitOf(sp);
+      const [x, y] = [s.split.cx, s.split.y + 0.5];
+      await sp.mouse.move(x, y, { steps: 3 });
+      await sp.mouse.down();
+      for (const dy of [-10, -30, -50, -100]) {
+        await sp.mouse.move(x, y + dy);
+        d10.steps.push({ dy, h: await paneHOf(sp) });
+      }
+      await sp.mouse.up();
+      await settle(sp);
+      d10.after = { h: await paneHOf(sp), view: (await viewOf(sp)).paneHeight };
+    }
+    await sp.setViewportSize({ width: 1440, height: 900 });
+    await edit(sp, [["setPaneHeight", null]]);
+    await settle(sp);
+    await parkLow(sp);
+    log.d10 = d10;
+    checks.push([`29 D10 (3.4; the Phase 3 review): a stored ${d10.view0} px in a window 600 px tall is drawn at ${d10.start} (the ${d10.body} px body less 216), and a drag starts there — ${d10.steps.map((s) => `${s.dy} → ${s.h}`).join(", ")} — and commits the height it drew (${d10.after.view}, drawn ${d10.after.h})`,
+      d10.view0 === 600 && near(d10.start, d10.body - 216) && d10.steps.every((s) => near(s.h, d10.start + s.dy, 0.51)) && d10.after.view === Math.round(d10.start - 100) && near(d10.after.h, d10.after.view)]);
+
+    // D11 (the Phase 3 review): a mouse press on the divider is never cancelled (CLAUDE.md ▸ Pointer gestures, rule
+    // 2), so its compat mousedown reaches the window — and, a plain press outside the outline's rows, it clears
+    // an outline multi-selection — a still press and a 40 px drag alike. The pointerdown's defaultPrevented is
+    // read from a window capture listener in a later task (qa's rule for reading it).
+    await sp.evaluate(() => {
+      window.addEventListener("mousedown", (e) => window.__qaSplitDowns?.push(!!(e.target instanceof Element && e.target.closest(".tracker-splithit"))), true);
+      window.addEventListener("pointerdown", (e) => {
+        if (e.target instanceof Element && e.target.closest(".tracker-splithit")) setTimeout(() => window.__qaSplitPd?.push(e.defaultPrevented), 0);
+      }, true);
+    });
+    const d11 = {};
+    for (const [name, dy] of [["still", 0], ["drag", 40]]) {
+      const before = await sp.evaluate(async () => {
+        const { useSelection } = await window.__PF_APP_IMPORT("/src/state/selection.ts");
+        useSelection.getState().start("lr2", "lr5");
+        window.__qaSplitDowns = [];
+        window.__qaSplitPd = [];
+        return useSelection.getState().isActive();
+      });
+      const s = await splitOf(sp);
+      const [x, y] = [s.split.cx, s.split.y + 0.5];
+      await sp.mouse.move(x, y, { steps: 3 });
+      await sp.mouse.down();
+      if (dy) await sp.mouse.move(x, y + dy, { steps: 3 });
+      await sp.mouse.up();
+      await settle(sp);
+      d11[name] = { before, ...(await sp.evaluate(async () => ({ after: (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState().isActive(), downs: window.__qaSplitDowns, prevented: window.__qaSplitPd }))) };
+      await parkLow(sp);
+    }
+    await edit(sp, [["setPaneHeight", null]]);
+    await settle(sp);
+    log.d11 = d11;
+    checks.push([`29 D11 (3.4, pointer rule 2; the Phase 3 review): a mouse press on the divider leaves its pointerdown uncancelled (${JSON.stringify([d11.still.prevented, d11.drag.prevented])}), so its compat mousedown reaches the window (${JSON.stringify([d11.still.downs, d11.drag.downs])}) and clears an outline multi-selection, as any plain outside press does — a still press (${d11.still.before} → ${d11.still.after}) and a 40 px drag (${d11.drag.before} → ${d11.drag.after})`,
+      ["still", "drag"].every((k) => d11[k].before === true && d11[k].after === false && same(d11[k].downs, [true]) && same(d11[k].prevented, [false]))]);
+
+    // D12 (the Phase 3 review): only the primary button arms the divider — a middle and a right press-and-drag
+    // (+60) leave the pane as drawn, write nothing to the view and never add tracker-resizing.
+    await sp.evaluate(() => {
+      const body = document.querySelector(".app-body");
+      window.__qaResizingSeen = false;
+      new MutationObserver(() => {
+        if (body.classList.contains("tracker-resizing")) window.__qaResizingSeen = true;
+      }).observe(body, { attributes: true, attributeFilter: ["class"] });
+    });
+    const d12 = {};
+    for (const button of ["middle", "right"]) {
+      const h0 = await paneHOf(sp);
+      const s = await splitOf(sp);
+      const [x, y] = [s.split.cx, s.split.y + 0.5];
+      await sp.mouse.move(x, y, { steps: 3 });
+      await sp.mouse.down({ button });
+      await sp.mouse.move(x, y + 30, { steps: 2 });
+      await sp.mouse.move(x, y + 60, { steps: 2 });
+      const mid = await paneHOf(sp);
+      await sp.mouse.up({ button });
+      await settle(sp);
+      d12[button] = { h0, mid, h: await paneHOf(sp), view: (await viewOf(sp)).paneHeight, seen: await sp.evaluate(() => window.__qaResizingSeen) };
+      await parkLow(sp);
+    }
+    log.d12 = d12;
+    checks.push([`29 D12 (3.4; the Phase 3 review): only the primary button arms the divider — a middle press-and-drag of +60 (${d12.middle.h0} → ${d12.middle.mid} mid-drag → ${d12.middle.h}, the view ${d12.middle.view}, tracker-resizing seen ${d12.middle.seen}) and a right one (${d12.right.h0} → ${d12.right.mid} → ${d12.right.h}, ${d12.right.view}, ${d12.right.seen}) move nothing and write nothing`,
+      ["middle", "right"].every((k) => near(d12[k].mid, d12[k].h0) && near(d12[k].h, d12[k].h0) && near(d12[k].h0, 338) && d12[k].view === null && d12[k].seen === false)]);
 
     // The desktop screenshots: the divider hovered, then mid-drag (the accent grip).
     {
@@ -23648,7 +23915,7 @@ const trackerPane = await (async () => {
     checks.push([`29 U7 (3.5): a project whose last stage goes stays, with no lane — Remove Stage on Borealis's open stage (${u7.lanes1[1]}), then its completed stage deleted (${u7.lanes2[1]}): its head still drawn, the same element (${JSON.stringify(u7.ub)}), only its lane re-rendered (${JSON.stringify(u7.demote.rendered)}, ${JSON.stringify(u7.cut.rendered)})`, u7.lanes1[1] === "ub: ubs2[ubq1:1✓]" && u7.lanes2[1] === "ub: " && u7.ub?.mark === "ub" && u7.ub.name === "Borealis" && u7.ub.caret === "Collapse Borealis" && u7.ub.laneKids === 0 && same(u7.demote.rendered, ["ProjectTracker:", "TrackerProject:ub", "TrackerStage:ubs2"]) && same(u7.cut.rendered, ["ProjectTracker:", "TrackerProject:ub"]) && u7.demote.mounted.length === 0 && u7.cut.mounted.length === 0 && u7.demote.derived === 1 && u7.cut.derived === 1]);
 
     // U8: D12 — the view state of a deleted node is pruned, end to end: a chevron opened in the pane and then
-    // deleted leaves its project's expanded list, a folded project deleted leaves the folds, and the pruned view
+    // deleted leaves its project's clicked chevrons, a folded project deleted leaves the folds, and the pruned view
     // is what is persisted; the deleted nodes coming back (an undo's answer, the same records) draw collapsed and
     // unfolded, as collapse does.
     const u8 = {};
@@ -23671,7 +23938,7 @@ const trackerPane = await (async () => {
     await settle(up);
     u8.back = { view: await viewOf(up), lanes: await lanesOf(up), shut: await up.evaluate(() => document.querySelector('.tracker-project[data-project-id="ub"]')?.classList.contains("tracker-shut") ?? null) };
     log.u8 = u8;
-    checks.push([`29 U8 (3.5, D12): the view state of a deleted node is pruned — Atlas touched (${JSON.stringify(u8.touched.expanded)}) and Borealis folded (${JSON.stringify(u8.touched.folded)}); the opened phase deleted leaves Atlas's list (${JSON.stringify(u8.noPhase.expanded)}), Borealis deleted leaves the folds (${JSON.stringify(u8.noProject.folded)}), and that is what is persisted (${JSON.stringify({ expanded: u8.stored?.expanded, folded: u8.stored?.folded })}); brought back by an undo they draw collapsed and unfolded (${u8.back.lanes.join("; ")}; folded ${u8.back.shut})`, same(u8.touched.expanded, { ua: ["uaplain1", "ualoose"] }) && same(u8.touched.folded, ["ub"]) && same(u8.noPhase.expanded, { ua: ["uaplain1"] }) && same(u8.noPhase.folded, ["ub"]) && same(u8.noProject.folded, []) && same(u8.noProject.expanded, { ua: ["uaplain1"] }) && same(u8.stored?.expanded, { ua: ["uaplain1"] }) && same(u8.stored?.folded, []) && !u8.lanesGone.some((l) => l.startsWith("ub:")) && u8.back.lanes[0] === "ua: uaplain[uaplain1:1*] | uas2[ualoose:1]" && u8.back.lanes[1] === "ub: " && u8.back.shut === false && same(u8.back.view.expanded, { ua: ["uaplain1"] })]);
+    checks.push([`29 U8 (3.5, D12): the view state of a deleted node is pruned — Atlas's opened chevron (${JSON.stringify(u8.touched.chevrons)}) and Borealis folded (${JSON.stringify(u8.touched.folded)}); the opened phase deleted leaves Atlas's chevrons, Atlas left with none clicked (${JSON.stringify(u8.noPhase.chevrons)}), Borealis deleted leaves the folds (${JSON.stringify(u8.noProject.folded)}), and that is what is persisted (${JSON.stringify({ chevrons: u8.stored?.chevrons, folded: u8.stored?.folded })}); brought back by an undo they draw collapsed and unfolded (${u8.back.lanes.join("; ")}; folded ${u8.back.shut})`, same(u8.touched.chevrons, { ua: { ualoose: true } }) && same(u8.touched.folded, ["ub"]) && same(u8.noPhase.chevrons, {}) && same(u8.noPhase.folded, ["ub"]) && same(u8.noProject.folded, []) && same(u8.noProject.chevrons, {}) && same(u8.stored?.chevrons, {}) && same(u8.stored?.folded, []) && !u8.lanesGone.some((l) => l.startsWith("ub:")) && u8.back.lanes[0] === "ua: uaplain[uaplain1:1*] | uas2[ualoose:1]" && u8.back.lanes[1] === "ub: " && u8.back.shut === false && same(u8.back.view.chevrons, {})]);
 
     // U9: D9 — the last project going unmounts the pane, and neither the outline nor the focus pane remounts: a row
     // being edited keeps its editor and its caret while every project is deleted one by one (the pane drawn while
@@ -23740,6 +24007,55 @@ const trackerPane = await (async () => {
     log.u10 = u10;
     await ipu.close();
     checks.push([`29 U10 (3.5): the iPad page follows the same live data — a peer's edit shows "${u10.title?.text}", a completion turns the chevron green (${u10.done.discBg}, "${u10.done.tag?.text}") and moves the expanded one on, a promotion adds its stage (${u10.lanes[0]})`, same(u10.start, u0) && u10.title?.text === "Second phase, from the Mac" && u10.done.done && sameRgba(u10.done.discBg, GREEN) && u10.done.tag?.text === "PHASE 1" && u10.lanes[0] === "ua: uas1[uap1:1✓ uap2:2* uap3:3] | uaplain[uaplain1:1] | uas2[uaq1:1 uaq2:2]"]);
+
+    // U11 (3.5, D12; the Phase 3 review): the default-expanded rule is per CHEVRON, as the mockup's behaviour
+    // script has it (`key in open ? !!open[key] : key === first`): a click writes only the chevron clicked, and
+    // every chevron never clicked still follows the first incomplete phase as phases complete. On Atlas: its first
+    // phase completed (the default moves to the second); the completed first one opened to read it and closed
+    // again; the second completed — the default moves on to the third (the build before the fix froze the
+    // project's open set at the first click: the completed second stayed open and the third shut); Beta's second
+    // opened, the third completed — the default moves into Beta beside it; Beta's first (the default) closed and
+    // then completed — it stays shut, the opened one stays open.
+    {
+      const pg = await deskPage(LIVE_NODES);
+      await settle(pg);
+      const atlas = async () => (await lanesOf(pg))[0];
+      const disc = async (id) => {
+        await pg.locator(`.tracker-cell[data-phase-id="${id}"] .tracker-disc`).click();
+        await pg.waitForTimeout(350);
+      };
+      const complete = async (id) => {
+        await answer(pg, { set: [[id, { isCompleted: true, completedAt: T, ...structural() }]] });
+        await pg.waitForTimeout(350);
+      };
+      const u11 = { start: await atlas() };
+      await complete("uap1");
+      u11.done1 = await atlas();
+      await disc("uap1");
+      u11.read = await atlas();
+      await disc("uap1");
+      u11.closed = await atlas();
+      await complete("uap2");
+      u11.done2 = await atlas();
+      await disc("uaq2");
+      await complete("uap3");
+      u11.done3 = await atlas();
+      await disc("uaq1");
+      await complete("uaq1");
+      u11.doneQ1 = await atlas();
+      u11.view = (await viewOf(pg)).chevrons;
+      await pg.close();
+      log.u11 = u11;
+      checks.push([`29 U11 (3.5, D12; the Phase 3 review): chevron by chevron — Atlas ${u11.start}; its first phase completed: ${u11.done1}; that one opened (${u11.read}) and closed (${u11.closed}); the second completed: ${u11.done2}; Beta's second opened and the third completed: ${u11.done3}; Beta's first closed and completed: ${u11.doneQ1}; the view holds only the chevrons clicked (${JSON.stringify(u11.view)})`,
+        u11.start === "ua: uas1[uap1:1* uap2:2 uap3:3] | uas2[uaq1:1 uaq2:2]" &&
+        u11.done1 === "ua: uas1[uap1:1✓ uap2:2* uap3:3] | uas2[uaq1:1 uaq2:2]" &&
+        u11.read === "ua: uas1[uap1:1✓* uap2:2* uap3:3] | uas2[uaq1:1 uaq2:2]" &&
+        u11.closed === u11.done1 &&
+        u11.done2 === "ua: uas1[uap1:1✓ uap2:2✓ uap3:3*] | uas2[uaq1:1 uaq2:2]" &&
+        u11.done3 === "ua: uas1[uap1:1✓ uap2:2✓ uap3:3✓] | uas2[uaq1:1* uaq2:2*]" &&
+        u11.doneQ1 === "ua: uas1[uap1:1✓ uap2:2✓ uap3:3✓] | uas2[uaq1:1✓ uaq2:2*]" &&
+        same(u11.view, { ua: { uap1: false, uaq2: true, uaq1: false } })]);
+    }
 
     // ---- step 3.6: the pane against the mockup -----------------------------------------------------------
     qaSection("29. tracker: pane (Project Tracker Phase 3) · 3.6: the pane against the mockup");
@@ -24440,7 +24756,7 @@ const trackerPane = await (async () => {
         await mi.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
         await mi.waitForTimeout(450);
         const v = await viewOf(mi);
-        return { expanded: v.expanded, folded: v.folded };
+        return { chevrons: v.chevrons, folded: v.folded };
       };
       m6.tapChev = await tapOn('.tracker-cell[data-phase-id="nps1p0"] .tracker-disc');
       m6.tapChevOpen = await mi.evaluate(() => document.querySelector('.tracker-cell[data-phase-id="nps1p0"]').classList.contains("tracker-open"));
@@ -24463,7 +24779,7 @@ const trackerPane = await (async () => {
       const m6ok =
         m6.chain.every((c) => c.length > 6 && c.every(([, v]) => panOk(v))) &&
         m6.finger.prevented.length === 0 && !m6.finger.captured && m6.finger.clicks === 0 && !m6.finger.resizing && !m6.finger.open && !m6.finger.focused && m6.finger.lane.overflow === "auto" && m6.finger.lane.sw > m6.finger.lane.cw + 100 && same(m6.view1, m6.view0) &&
-        same(m6.tapChev.expanded, { np: ["nps0p3", "nps1p0"] }) && m6.tapChevOpen && same(m6.tapFold.folded, ["np"]) && m6.tapShut && same(m6.tapUnfold.folded, []) && m6.calls.length === 0 && m6.wheeled > 50;
+        same(m6.tapChev.chevrons, { np: { nps1p0: true } }) && m6.tapChevOpen && same(m6.tapFold.folded, ["np"]) && m6.tapShut && same(m6.tapUnfold.folded, []) && m6.calls.length === 0 && m6.wheeled > 50;
       checks.push([`29 M6 (3.6, D19, D13): on the iPad page with a touchscreen nothing from a chevron up to the root stops a pan (${m6.chain.map((c) => c.map(([n, v]) => `${n} ${v}`).join(" < ")).join(" | ")}); a finger pressed on a chevron in the wide lane (${m6.finger.lane.sw} of ${m6.finger.lane.cw} px, overflow-x ${m6.finger.lane.overflow}) and dragged 60 px sideways is prevented by nothing (${JSON.stringify(m6.finger.prevented)}), captured by nothing (${m6.finger.captured}), clicks nothing (${m6.finger.clicks}) and starts nothing (resizing ${m6.finger.resizing}, the chevron open ${m6.finger.open}, the view unchanged ${same(m6.view1, m6.view0)}); a trusted tap expands a collapsed chevron (${JSON.stringify(m6.tapChev.expanded)}) and on the caret folds (${JSON.stringify(m6.tapFold.folded)}) and unfolds (${JSON.stringify(m6.tapUnfold.folded)}) the project, asking the store nothing (${JSON.stringify(m6.calls)}); the trackpad's sideways wheel scrolls the wide lane ${m6.wheeled} px`, m6ok]);
       await mi.close();
 

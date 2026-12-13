@@ -30,17 +30,23 @@ export interface PresentView {
   readonly markers: Readonly<Record<string, string>>;
 }
 
+/** One project's clicked chevrons: phase id → open (true) or shut (false). */
+export type ChevronStates = Readonly<Record<string, boolean>>;
+
 export interface TrackerView {
-  /** Which chevrons are expanded, PER PROJECT, by node id. A project with an entry has been TOUCHED
-   * (a chevron of it opened or closed by the user) and shows exactly the phases its entry lists; a
-   * project with no entry is UNTOUCHED and shows its first incomplete phase expanded — read live, so
-   * it moves on as phases complete (`expandedPhasesOf`). */
-  readonly expanded: Readonly<Record<string, readonly string[]>>;
+  /** The chevrons the user has opened or shut, PER PROJECT, by node id: project id → phase id → open.
+   * A chevron with an entry shows exactly what it was left at, whatever completes; a chevron with
+   * none — never clicked — is expanded exactly when it is its project's first incomplete phase, read
+   * live, so the open chevron moves on to the next phase as phases complete (`expandedPhasesOf`).
+   * That is the approved mockup's rule, chevron by chevron (its behaviour script:
+   * `key in open ? !!open[key] : key === first`). Kept per project so a click re-renders only its
+   * own lane (step 3.5); a project with no clicked chevron has no entry. */
+  readonly chevrons: Readonly<Record<string, ChevronStates>>;
   /** The folded projects (their lane shut), by node id. */
   readonly folded: readonly string[];
   /** The pane's height as the user dragged it, in CSS px; null until dragged, which is the default:
-   * a fixed share of the main column (`TRACKER_PANE_DEFAULT` in `lib/trackerPane.ts`), so it follows
-   * the window. Either way it is drawn clamped against the window (`trackerRowSize`). */
+   * the mockup's 338 px (`TRACKER_PANE_DEFAULT` in `lib/trackerPane.ts`). Either way it is drawn
+   * clamped against the window (`trackerRowSize`). */
   readonly paneHeight: number | null;
   readonly present: PresentView;
 }
@@ -53,7 +59,7 @@ export const DEFAULT_PRESENT_VIEW: PresentView = Object.freeze({
 });
 
 export const DEFAULT_TRACKER_VIEW: TrackerView = Object.freeze({
-  expanded: Object.freeze({}) as Readonly<Record<string, readonly string[]>>,
+  chevrons: Object.freeze({}) as Readonly<Record<string, ChevronStates>>,
   folded: Object.freeze([]) as readonly string[],
   paneHeight: null,
   present: DEFAULT_PRESENT_VIEW,
@@ -73,38 +79,47 @@ export function storedPaneHeight(h: number | null): number | null {
 
 const own = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
 
-/** A project's first incomplete phase, walking its stages and their phases in order — the phase an
- * untouched project shows expanded (D12) and where its current marker sits by default (D15). Null
- * when every phase is complete, or there is none. */
+/** A project's first incomplete phase, walking its stages and their phases in order — the phase
+ * shown expanded until its chevron is clicked (D12) and where the current marker sits by default
+ * (D15). Null when every phase is complete, or there is none. */
 export function firstIncompletePhase(project: TrackedProject): string | null {
   for (const s of project.stages) for (const p of s.phases) if (!p.isCompleted) return p.id;
   return null;
 }
 
-/** Whether `project` has been touched: its chevrons are then exactly what the user left. */
-export function isTouched(view: TrackerView, projectId: string): boolean {
-  return own(view.expanded, projectId);
+/** A project's own clicked chevrons — the SAME object until an edit of that project (every edit
+ * shares the parts it does not change) — or undefined when none of its chevrons has been clicked. */
+export function chevronStatesOf(view: TrackerView, projectId: string): ChevronStates | undefined {
+  return own(view.chevrons, projectId) ? view.chevrons[projectId] : undefined;
 }
 
-/** The phases of `project` drawn expanded: a touched project's own list; an untouched one's first
- * incomplete phase, read from the project as it stands NOW (so it follows completions live), or
- * none when all are complete. */
+/** Whether the chevron of `phaseId` in `projectId` has been clicked: it then shows what it was left
+ * at, and no longer follows the first incomplete phase. */
+export function isChevronTouched(view: TrackerView, projectId: string, phaseId: string): boolean {
+  const states = chevronStatesOf(view, projectId);
+  return states !== undefined && own(states, phaseId);
+}
+
+/** The phases of `project` drawn expanded: each clicked chevron as it was left, and each other one
+ * expanded exactly when it is the first incomplete phase of the project as it stands NOW (so the
+ * open chevron follows completions live, chevron by chevron). */
 export function expandedPhasesOf(view: TrackerView, project: TrackedProject): ReadonlySet<string> {
-  return expandedPhasesFrom(touchedPhasesOf(view, project.id), project);
+  return expandedPhasesFrom(chevronStatesOf(view, project.id), project);
 }
 
-/** A touched project's own list of expanded phases — the SAME array until an edit of that project
- * (every edit shares the parts it does not change) — or undefined for an untouched one. */
-export function touchedPhasesOf(view: TrackerView, projectId: string): readonly string[] | undefined {
-  return isTouched(view, projectId) ? view.expanded[projectId] : undefined;
-}
-
-/** `expandedPhasesOf` from the project's own entry (`touchedPhasesOf`) — what the pane's memo'd lane
- * reads, so it re-computes only when that entry or the derived project changes (step 3.5). */
-export function expandedPhasesFrom(touched: readonly string[] | undefined, project: TrackedProject): ReadonlySet<string> {
-  if (touched !== undefined) return new Set(touched);
+/** `expandedPhasesOf` from the project's own clicked chevrons (`chevronStatesOf`) — what the pane's
+ * memo'd lane reads, so it re-computes only when that entry or the derived project changes (step
+ * 3.5). */
+export function expandedPhasesFrom(states: ChevronStates | undefined, project: TrackedProject): ReadonlySet<string> {
   const first = firstIncompletePhase(project);
-  return new Set(first === null ? [] : [first]);
+  const out = new Set<string>();
+  for (const s of project.stages) {
+    for (const p of s.phases) {
+      const open = states !== undefined && own(states, p.id) ? states[p.id] : p.id === first;
+      if (open) out.add(p.id);
+    }
+  }
+  return out;
 }
 
 /** Whether `project` is folded. */
@@ -122,31 +137,40 @@ export function markerPhaseOf(view: TrackerView, project: TrackedProject): strin
 
 // ---- writing it -----------------------------------------------------------------------------------
 
-const sameList = (a: readonly string[], b: readonly string[]): boolean =>
-  a.length === b.length && a.every((x, i) => x === b[i]);
-
-/** Set exactly which phases of project `projectId` are expanded, marking it touched. */
-export function setProjectExpanded(view: TrackerView, projectId: string, ids: readonly string[]): TrackerView {
-  const next = [...new Set(ids)];
-  if (isTouched(view, projectId) && sameList(view.expanded[projectId], next)) return view;
-  return { ...view, expanded: Object.fromEntries([...Object.entries(view.expanded).filter(([k]) => k !== projectId), [projectId, next]]) };
+/** Set exactly which of project `projectId`'s chevrons are clicked open or shut, replacing its whole
+ * entry (an empty one leaves the project with none, every chevron on its default). The same view when
+ * the entry would not change. Presentation Mode's AUTO-COLLAPSE (D16, Phase 5) writes through it. */
+export function setProjectChevrons(view: TrackerView, projectId: string, states: ChevronStates): TrackerView {
+  const next = Object.entries(states).filter((e): e is [string, boolean] => typeof e[1] === "boolean");
+  const cur = chevronStatesOf(view, projectId);
+  const curEntries = cur === undefined ? [] : Object.entries(cur);
+  if (curEntries.length === next.length && next.every(([k, v]) => cur !== undefined && own(cur, k) && cur[k] === v)) return view;
+  const rest = Object.entries(view.chevrons).filter(([k]) => k !== projectId);
+  // Rebuilt with `Object.fromEntries`, which defines every key as a plain own property — a
+  // `__proto__` id included — and never sets a prototype.
+  return { ...view, chevrons: Object.fromEntries(next.length === 0 ? rest : [...rest, [projectId, Object.fromEntries(next)]]) };
 }
 
-/** Open or close one chevron of `project`. The first touch of a project starts from what it showed
- * (its default), so a click changes only the chevron clicked, and from then on the project keeps
- * exactly what the user set. */
-export function setChevron(view: TrackerView, project: TrackedProject, phaseId: string, open: boolean): TrackerView {
-  const shown = expandedPhasesOf(view, project);
-  const next = isTouched(view, project.id) ? [...view.expanded[project.id]] : [...shown];
-  const at = next.indexOf(phaseId);
-  if (open && at < 0) next.push(phaseId);
-  if (!open && at >= 0) next.splice(at, 1);
-  return setProjectExpanded(view, project.id, next);
+/** Open or close one chevron of project `projectId` — the one clicked, and only it: its entry is
+ * written, every other chevron keeps its own (a clicked one as it was left, the rest on the default). */
+export function setChevron(view: TrackerView, projectId: string, phaseId: string, open: boolean): TrackerView {
+  const states = chevronStatesOf(view, projectId);
+  if (states !== undefined && own(states, phaseId) && states[phaseId] === open) return view;
+  const entries = Object.entries(states ?? {});
+  const at = entries.findIndex(([k]) => k === phaseId);
+  if (at >= 0) entries[at] = [phaseId, open];
+  else entries.push([phaseId, open]);
+  const rest = Object.entries(view.chevrons);
+  const pos = rest.findIndex(([k]) => k === projectId);
+  const nextStates = Object.fromEntries(entries);
+  if (pos >= 0) rest[pos] = [projectId, nextStates];
+  else rest.push([projectId, nextStates]);
+  return { ...view, chevrons: Object.fromEntries(rest) };
 }
 
 /** Flip one chevron of `project` (see `setChevron`). */
 export function toggleChevron(view: TrackerView, project: TrackedProject, phaseId: string): TrackerView {
-  return setChevron(view, project, phaseId, !expandedPhasesOf(view, project).has(phaseId));
+  return setChevron(view, project.id, phaseId, !expandedPhasesOf(view, project).has(phaseId));
 }
 
 const withMember = (list: readonly string[], id: string, member: boolean): readonly string[] => {
@@ -198,15 +222,21 @@ export function setMarker(view: TrackerView, projectId: string, phaseId: string 
 }
 
 /** Drop every reference to a deleted node (D12): a deleted project's chevrons, fold, hidden tick and
- * marker; a deleted phase from every expanded list and as a marker's target. Ids that only MOVED stay
- * (a dormant project keeps its view state and has it back when it counts again). The same view when
- * nothing referred to them. */
+ * marker; a deleted phase's chevron from every project and as a marker's target (a project left with
+ * no clicked chevron has no entry). Ids that only MOVED stay (a dormant project keeps its view state
+ * and has it back when it counts again). The same view when nothing referred to them. */
 export function pruneTrackerView(view: TrackerView, deleted: ReadonlySet<string>): TrackerView {
   if (deleted.size === 0) return view;
   const keep = (list: readonly string[]): readonly string[] => (list.some((id) => deleted.has(id)) ? list.filter((id) => !deleted.has(id)) : list);
-  let expanded = view.expanded;
-  if (Object.entries(view.expanded).some(([k, ids]) => deleted.has(k) || ids.some((id) => deleted.has(id)))) {
-    expanded = Object.fromEntries(Object.entries(view.expanded).filter(([k]) => !deleted.has(k)).map(([k, ids]) => [k, keep(ids)]));
+  let chevrons = view.chevrons;
+  if (Object.entries(chevrons).some(([k, st]) => deleted.has(k) || Object.keys(st).some((id) => deleted.has(id)))) {
+    const kept: [string, ChevronStates][] = [];
+    for (const [k, st] of Object.entries(chevrons)) {
+      if (deleted.has(k)) continue;
+      const left = Object.keys(st).some((id) => deleted.has(id)) ? Object.fromEntries(Object.entries(st).filter(([id]) => !deleted.has(id))) : st;
+      if (Object.keys(left).length > 0) kept.push([k, left]);
+    }
+    chevrons = Object.fromEntries(kept);
   }
   const folded = keep(view.folded);
   const hidden = keep(view.present.hidden);
@@ -214,9 +244,9 @@ export function pruneTrackerView(view: TrackerView, deleted: ReadonlySet<string>
   if (Object.entries(markers).some(([k, v]) => deleted.has(k) || deleted.has(v))) {
     markers = Object.fromEntries(Object.entries(markers).filter(([k, v]) => !deleted.has(k) && !deleted.has(v)));
   }
-  if (expanded === view.expanded && folded === view.folded && hidden === view.present.hidden && markers === view.present.markers) return view;
+  if (chevrons === view.chevrons && folded === view.folded && hidden === view.present.hidden && markers === view.present.markers) return view;
   const present = hidden === view.present.hidden && markers === view.present.markers ? view.present : { ...view.present, hidden, markers };
-  return { ...view, expanded, folded, present };
+  return { ...view, chevrons, folded, present };
 }
 
 // ---- the persisted copy ---------------------------------------------------------------------------
@@ -228,14 +258,22 @@ const idList = (v: unknown): string[] => (Array.isArray(v) ? [...new Set(v.filte
 /** Coerce an untrusted parsed blob — a window's persisted `tracker`, possibly hand-edited, corrupt
  * or from another build — into a safe view: every part defended on its own, so one bad part costs
  * only itself. Wrong types fall back to the default; an id that is not a string is dropped (from a
- * list, as a key's value, or a whole marker); a list keeps each id once; the height is a stored
- * height (`storedPaneHeight`) or the default. Records are rebuilt with `Object.fromEntries`, which
- * defines a `__proto__` key as a plain own property and never as the prototype. */
+ * list, as a key's value, or a whole marker); a chevron's state that is not a boolean is dropped, and
+ * a project left with none with it; a list keeps each id once; the height is a stored height
+ * (`storedPaneHeight`) or the default. Records are rebuilt with `Object.fromEntries`, which defines a
+ * `__proto__` key as a plain own property and never as the prototype. A blob from before the Phase 3
+ * review kept per-project LISTS under `expanded`, a key read no more: its chevrons start on their
+ * defaults. */
 export function sanitizeTrackerView(raw: unknown): TrackerView {
   if (!isRecord(raw)) return DEFAULT_TRACKER_VIEW;
-  const expanded = isRecord(raw.expanded)
-    ? Object.fromEntries(Object.entries(raw.expanded).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, idList(v)]))
-    : DEFAULT_TRACKER_VIEW.expanded;
+  const chevrons = isRecord(raw.chevrons)
+    ? Object.fromEntries(
+        Object.entries(raw.chevrons)
+          .filter((e): e is [string, Record<string, unknown>] => isRecord(e[1]))
+          .map(([k, v]) => [k, Object.fromEntries(Object.entries(v).filter((e): e is [string, boolean] => typeof e[1] === "boolean"))] as [string, ChevronStates])
+          .filter(([, st]) => Object.keys(st).length > 0),
+      )
+    : DEFAULT_TRACKER_VIEW.chevrons;
   const p = isRecord(raw.present) ? raw.present : {};
   const present: PresentView = {
     hidden: idList(p.hidden),
@@ -246,7 +284,7 @@ export function sanitizeTrackerView(raw: unknown): TrackerView {
       : DEFAULT_PRESENT_VIEW.markers,
   };
   return {
-    expanded,
+    chevrons,
     folded: idList(raw.folded),
     paneHeight: storedPaneHeight(typeof raw.paneHeight === "number" ? raw.paneHeight : null),
     present,

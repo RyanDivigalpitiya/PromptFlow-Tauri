@@ -43,6 +43,7 @@ import {
   subscribeStructure,
 } from "../state/mirror";
 import { useStripForcedShut } from "../state/keyboard";
+import { TRACKER_COLUMN_FLOOR } from "../lib/trackerPane";
 import { useWindowWidth } from "../lib/windowChrome";
 import { setPaneMounted } from "../state/paneDrawer";
 import { paneSwipeClaims, selectingText, swipeCommits } from "../state/touchOutline";
@@ -718,9 +719,14 @@ export function FocusPane() {
     const pane = shell.querySelector<HTMLElement>(".focus-pane");
     const body = shell.closest<HTMLElement>(".app-body");
     const startH = shell.getBoundingClientRect().height;
+    const bodyH = body?.getBoundingClientRect().height ?? window.innerHeight;
+    // With the Project Tracker pane drawn under the strip (the desktop's top dock), the strip also
+    // leaves the pane's floor, the divider and the outline's floor below it — the cap styles.css
+    // gives it there (`TRACKER_COLUMN_FLOOR`), so a drag never draws past what the strip can be.
     const maxH = Math.round(
-      (body?.getBoundingClientRect().height ?? window.innerHeight) *
-        FOCUS_TOP_MAX_FRACTION,
+      body?.classList.contains("with-tracker")
+        ? Math.max(0, Math.min(bodyH * FOCUS_TOP_MAX_FRACTION, bodyH - TRACKER_COLUMN_FLOOR))
+        : bodyH * FOCUS_TOP_MAX_FRACTION,
     );
     const SNAP_PX = 12;
     // The pane's EFFECTIVE inset below the last row's border box: its 18px padding less the

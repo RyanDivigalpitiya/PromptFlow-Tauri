@@ -22,47 +22,52 @@ export function trackerPaneShown(o: { tracker: boolean; width: WidthClass; proje
   return o.tracker && o.width === "regular" && o.projects > 0;
 }
 
-/** The pane's height at rest, before any drag: the approved mockup's 338 px in its 1440 × 900 window,
- * whose main column (the window less the 44 px TopBar) is 856 px tall — kept as that SHARE of the
- * main column, so a taller or shorter window gets a proportionally taller or shorter pane. */
-export const TRACKER_PANE_DEFAULT = Object.freeze({ px: 338, of: 856 });
+/** The pane's height at rest, before any drag: the approved mockup's 338 px, which both artboards that
+ * draw the pane draw at their own window — the desktop's 1440 × 900 (an 856 px main column) and the
+ * iPad's 1366 × 1024 (980 px) — so a fixed height, not a share of the column (the Phase 3 review),
+ * clamped against the window like any height (`trackerRowSize`). */
+export const TRACKER_PANE_DEFAULT = 338;
 /** The pane is never drawn shorter than this (the mockup's drag floor, 96 px). */
 export const TRACKER_PANE_MIN = 96;
 /** What the pane always leaves below it: the 1 px divider and the outliner's own floor (215 px). The
  * mockup's drag ceiling, 640 px in its 856 px main column, is exactly this. When the window is too
  * short for both floors the pane's wins (`TRACKER_PANE_MIN`), so it never collapses to nothing. */
 export const TRACKER_OUTLINE_FLOOR = 216;
+/** The least a main column holds below the Focus Pane's top strip in the desktop's top dock (the
+ * hidden switcher): the pane's floor, the divider and the outline's floor. The strip's cap leaves it
+ * (styles.css), and so does its drag (`FocusPane`), so the outline is never pushed out of the window. */
+export const TRACKER_COLUMN_FLOOR = TRACKER_PANE_MIN + TRACKER_OUTLINE_FLOOR;
 
-/** The pane's grid row, as CSS (`.app-body.with-tracker`'s `--tracker-row`): a height in px (a
- * dragged one, step 3.2), or null for the default share of the main column (`100%` is the
- * `.app-body` grid's own height) — clamped to [`TRACKER_PANE_MIN`, the main column less
- * `TRACKER_OUTLINE_FLOOR`] by a `clamp()`, whose floor wins when the two cross. The grid sizes it from
- * the body's live height, so a window resize re-clamps it in the same layout: nothing is measured,
- * nothing written. */
+/** The pane's grid row, as CSS (`.app-body.with-tracker`'s `--tracker-row`): a height in px — a
+ * dragged one (step 3.2), or `TRACKER_PANE_DEFAULT` for null — clamped to [`TRACKER_PANE_MIN`, the
+ * main column less `TRACKER_OUTLINE_FLOOR`] by a `clamp()` (`100%` is the `.app-body` grid's own
+ * height), whose floor wins when the two cross. The grid sizes it from the body's live height, so a
+ * window resize re-clamps it in the same layout: nothing is measured, nothing written. In the
+ * desktop's top dock the Focus Pane's strip sits above the pane in the same column, and the grid
+ * makes the pane yield to it (styles.css: the pane's row is `minmax(96px, this)` there, the
+ * outline's floor reserved first). */
 export function trackerRowSize(h: number | null): string {
-  const want = h === null ? `100% * ${TRACKER_PANE_DEFAULT.px} / ${TRACKER_PANE_DEFAULT.of}` : `${h}px`;
-  return `clamp(${TRACKER_PANE_MIN}px, ${want}, 100% - ${TRACKER_OUTLINE_FLOOR}px)`;
+  return `clamp(${TRACKER_PANE_MIN}px, ${h ?? TRACKER_PANE_DEFAULT}px, 100% - ${TRACKER_OUTLINE_FLOOR}px)`;
 }
 
-/** `trackerRowSize`'s answer in px for a main column `bodyH` px tall — the same rule in script, for the
- * divider's drag, which must commit what it draws (step 3.4, `dragPaneHeight`), and for the checks. */
-export function paneHeightIn(h: number | null, bodyH: number): number {
-  const want = h === null ? (bodyH * TRACKER_PANE_DEFAULT.px) / TRACKER_PANE_DEFAULT.of : h;
-  return Math.max(TRACKER_PANE_MIN, Math.min(want, bodyH - TRACKER_OUTLINE_FLOOR));
+/** `trackerRowSize`'s answer in px for a main column `columnH` px tall — the same rule in script, for
+ * the divider's drag, which must commit what it draws (step 3.4, `dragPaneHeight`), and for the
+ * checks. In the top dock the column is the body less the Focus Pane's strip above the pane. */
+export function paneHeightIn(h: number | null, columnH: number): number {
+  return Math.max(TRACKER_PANE_MIN, Math.min(h ?? TRACKER_PANE_DEFAULT, columnH - TRACKER_OUTLINE_FLOOR));
 }
 
 /** The pane's height while its divider is dragged (step 3.4): the height it was DRAWN at when the press
  * began, plus the pointer's travel since, 1:1 — clamped by `paneHeightIn` (the pane's 96 px floor, the
- * outline's 216 px below it) and rounded to whole px, the stored form (`storedPaneHeight`), so the
- * release commits exactly the height the drag drew. */
-export function dragPaneHeight(startH: number, dy: number, bodyH: number): number {
-  return Math.round(paneHeightIn(startH + dy, bodyH));
+ * outline's 216 px below it, in a main column `columnH` px tall) and rounded to whole px, the stored
+ * form (`storedPaneHeight`), so the release commits exactly the height the drag drew. */
+export function dragPaneHeight(startH: number, dy: number, columnH: number): number {
+  return Math.round(paneHeightIn(startH + dy, columnH));
 }
 
 /** Whether a release of the divider commits a height (step 3.4): only a press that travelled further than
  * `slop` — 0 for a mouse, so a still click writes nothing, and the touch arena's `SLOP_PX` for a finger,
- * so a tap or a jitter on the handle never turns the default share (a null height, which follows the
- * window) into a fixed one. A press that does not commit puts back what was drawn, as a cancel does. */
+ * so a tap or a jitter on the handle never turns the default (a null height) into a stored one. A press that does not commit puts back what was drawn, as a cancel does. */
 export function paneDragCommits(dy: number, slop: number): boolean {
   return Math.abs(dy) > slop;
 }

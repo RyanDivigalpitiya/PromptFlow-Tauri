@@ -100,7 +100,7 @@ interface WindowState {
   revealId: string | null;
   revealEpoch: number;
   /** The Project Tracker's view state (the Project Tracker plan's D12, `lib/trackerView.ts`): which
-   * chevrons are expanded, which projects are folded, the pane's height, and Presentation Mode's
+   * chevrons were clicked open or shut, which projects are folded, the pane's height, and Presentation Mode's
    * hidden projects, its two switches and its dragged markers. Per window like collapse: persisted with
    * the rest, seeded into a new window, pruned of deleted ids, never synced, never in the store. */
   tracker: TrackerView;

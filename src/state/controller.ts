@@ -13,6 +13,7 @@ import { toMarkdown } from "../lib/runs";
 import { inheritableKind, type NodeKind, type Stage } from "../lib/types";
 import { runCollapseAnim, runRowsAnim } from "./collapseAnim";
 import { mirror } from "./mirror";
+import { noteTrackerAction } from "./tracker";
 import { markCompleting } from "./rowAnim";
 import { useSelection, type SelectionResolved } from "./selection";
 import { beginTouchSelection } from "./touchSelect";
@@ -455,6 +456,9 @@ export async function performRowMenuAction(action: string, nodeId: string) {
   const trackerRole = trackerMenuRole(action);
   if (trackerRole !== undefined) {
     if (rec.kind === "line" && !DIVIDER_TRACKER_ACTIONS.has(action)) return;
+    // The row acted on: if the answer mounts the pane (the first project), the pane keeps this row in
+    // view rather than letting it slide below the window with every other row (the Phase 3 review).
+    noteTrackerAction(nodeId);
     try {
       await api.setTrackerRole(nodeId, trackerRole);
     } catch (e) {

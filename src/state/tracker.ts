@@ -114,6 +114,28 @@ export function isTrackedRow(id: string): boolean {
   return currentTracker().roles.has(id);
 }
 
+// ---- the row a tracker gesture acted on (the Phase 3 review) --------------------------------------
+
+/** How long a row menu's tracker entry stays the row the pane's mount keeps in view: the store's answer
+ * comes back as a delta within milliseconds, so anything later is not that gesture's. */
+export const ACTED_ON_MS = 2000;
+
+let actedOn: { id: string; at: number } | null = null;
+
+/** Note the row a row menu's tracker entry acted on (Make Project, …), so that if its answer mounts the
+ * pane — the first project — the pane keeps that row in view (`components/ProjectTracker.tsx`). */
+export function noteTrackerAction(id: string, now: number = performance.now()): void {
+  actedOn = { id, at: now };
+}
+
+/** The row `noteTrackerAction` noted within the last `ACTED_ON_MS`, or null — taken once: the note is
+ * cleared either way. */
+export function takeTrackerAction(now: number = performance.now()): string | null {
+  const a = actedOn;
+  actedOn = null;
+  return a !== null && now - a.at >= 0 && now - a.at <= ACTED_ON_MS ? a.id : null;
+}
+
 // Module-level state must never be split across HMR generations — a hot update that swapped this
 // module would strand its readers on a fresh, empty cache. Decline hot updates so edits here
 // trigger a FULL reload instead.

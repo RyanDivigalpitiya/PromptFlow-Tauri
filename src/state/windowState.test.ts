@@ -17,7 +17,8 @@ const apollo: TrackedProject = {
 
 /** A view with every part set away from its default. */
 const fullView = (): TrackerView => {
-  let v = toggleChevron(DEFAULT_TRACKER_VIEW, apollo, "a3"); // apollo: [a2, a3]
+  let v = toggleChevron(DEFAULT_TRACKER_VIEW, apollo, "a3");
+  v = toggleChevron(v, apollo, "a2"); // apollo: {a3: true, a2: false}
   v = setFolded(v, "borealis", true);
   v = setPaneHeight(v, 420);
   v = setPresentHidden(v, "ceres", true);
@@ -64,9 +65,9 @@ describe("the tracker's view in the window state", () => {
   });
 
   it("restores its own window's view, sanitized: a corrupt part costs only itself, and the rest of the window state is untouched", async () => {
-    localStorage.setItem("pf.win.main", JSON.stringify({ ...legacy, tracker: { expanded: { apollo: ["a2", 9] }, folded: "apollo", paneHeight: 380, present: { showMarker: "no", markers: { apollo: "a3", x: 1 } } } }));
+    localStorage.setItem("pf.win.main", JSON.stringify({ ...legacy, tracker: { chevrons: { apollo: { a2: true, a3: 9 } }, folded: "apollo", paneHeight: 380, present: { showMarker: "no", markers: { apollo: "a3", x: 1 } } } }));
     const s = (await load()).getState();
-    expect(s.tracker).toEqual({ expanded: { apollo: ["a2"] }, folded: [], paneHeight: 380, present: { hidden: [], showMarker: true, autoCollapse: false, markers: { apollo: "a3" } } });
+    expect(s.tracker).toEqual({ chevrons: { apollo: { a2: true } }, folded: [], paneHeight: 380, present: { hidden: [], showMarker: true, autoCollapse: false, markers: { apollo: "a3" } } });
     expect(s.fontSize).toBe(18);
     localStorage.setItem("pf.win.main", JSON.stringify({ ...legacy, tracker: "garbage" }));
     const t = (await load()).getState();
@@ -119,7 +120,7 @@ describe("the tracker's view in the window state", () => {
     ws.getState().purgeDeleted(new Set(["borealis", "a3"]));
     const s = ws.getState();
     expect(s.tracker.folded).toEqual([]);
-    expect(s.tracker.expanded).toEqual({ apollo: ["a2"] });
+    expect(s.tracker.chevrons).toEqual({ apollo: { a2: false } });
     expect(s.tracker.present.markers).toEqual({});
     expect(s.tracker.present.hidden).toEqual(["ceres"]);
     expect(s.tracker.paneHeight).toBe(420);

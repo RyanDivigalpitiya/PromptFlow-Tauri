@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { TrackedProject } from "./tracker";
 import {
+  chevronStatesOf,
   DEFAULT_TRACKER_VIEW,
   expandedPhasesFrom,
   expandedPhasesOf,
   firstIncompletePhase,
+  isChevronTouched,
   isFolded,
-  isTouched,
   markerPhaseOf,
   pruneTrackerView,
   sanitizeTrackerView,
@@ -16,11 +17,10 @@ import {
   setMarker,
   setPaneHeight,
   setPresentHidden,
-  setProjectExpanded,
+  setProjectChevrons,
   setShowMarker,
   storedPaneHeight,
   toggleChevron,
-  touchedPhasesOf,
   type TrackerView,
 } from "./trackerView";
 
@@ -46,7 +46,7 @@ const apollo = (done: string[] = ["a1"]) =>
     ["sb", ["b1", "b2"].map((p) => [p, done.includes(p)] as [string, boolean])],
   ]);
 
-describe("the default-expanded rule (D12)", () => {
+describe("the default-expanded rule (D12), chevron by chevron, as the mockup's behaviour script has it", () => {
   it("an untouched project shows its first incomplete phase, across stages, and none when all are complete", () => {
     expect(firstIncompletePhase(apollo())).toBe("a2");
     expect(firstIncompletePhase(apollo(["a1", "a2", "a3", "a4"]))).toBe("b1");
@@ -54,10 +54,11 @@ describe("the default-expanded rule (D12)", () => {
     expect(firstIncompletePhase(project("empty", [["s", []]]))).toBeNull();
     expect(ids(expandedPhasesOf(DEFAULT_TRACKER_VIEW, apollo()))).toEqual(["a2"]);
     expect(ids(expandedPhasesOf(DEFAULT_TRACKER_VIEW, apollo(["a1", "a2", "a3", "a4", "b1", "b2"])))).toEqual([]);
-    expect(isTouched(DEFAULT_TRACKER_VIEW, "apollo")).toBe(false);
+    expect(chevronStatesOf(DEFAULT_TRACKER_VIEW, "apollo")).toBeUndefined();
+    expect(isChevronTouched(DEFAULT_TRACKER_VIEW, "apollo", "a2")).toBe(false);
   });
 
-  it("an untouched project FOLLOWS that default live as phases complete — nothing stored moves", () => {
+  it("an unclicked chevron FOLLOWS that default live as phases complete — nothing stored moves", () => {
     const v = DEFAULT_TRACKER_VIEW;
     expect(ids(expandedPhasesOf(v, apollo(["a1"])))).toEqual(["a2"]);
     expect(ids(expandedPhasesOf(v, apollo(["a1", "a2"])))).toEqual(["a3"]);
@@ -66,50 +67,67 @@ describe("the default-expanded rule (D12)", () => {
     expect(ids(expandedPhasesOf(v, apollo([])))).toEqual(["a1"]);
   });
 
-  it("the first touch starts from what was shown, so a click changes only its own chevron", () => {
+  it("a click writes its own chevron and nothing else", () => {
     const v = toggleChevron(DEFAULT_TRACKER_VIEW, apollo(), "b1");
-    expect(isTouched(v, "apollo")).toBe(true);
-    expect(v.expanded.apollo).toEqual(["a2", "b1"]);
+    expect(v.chevrons).toEqual({ apollo: { b1: true } });
+    expect(isChevronTouched(v, "apollo", "b1")).toBe(true);
+    expect(isChevronTouched(v, "apollo", "a2")).toBe(false);
     expect(ids(expandedPhasesOf(v, apollo()))).toEqual(["a2", "b1"]);
-    // Closing the default's own chevron touches the project with nothing open.
+    // Closing the default's own chevron writes it shut, and only it.
     const shut = toggleChevron(DEFAULT_TRACKER_VIEW, apollo(), "a2");
-    expect(shut.expanded.apollo).toEqual([]);
+    expect(shut.chevrons).toEqual({ apollo: { a2: false } });
     expect(ids(expandedPhasesOf(shut, apollo()))).toEqual([]);
   });
 
-  it("a touched project keeps EXACTLY what the user set, whatever completes", () => {
-    let v = toggleChevron(DEFAULT_TRACKER_VIEW, apollo(), "a4");
-    v = toggleChevron(v, apollo(), "a2"); // the default closed
-    expect(v.expanded.apollo).toEqual(["a4"]);
-    // a2 and a3 complete: the first incomplete phase is now a4's neighbour b1 — not opened.
-    expect(ids(expandedPhasesOf(v, apollo(["a1", "a2", "a3"])))).toEqual(["a4"]);
-    // A completed phase stays expanded if the user left it so (D5: it keeps its chevron).
-    expect(ids(expandedPhasesOf(v, apollo(["a1", "a2", "a3", "a4"])))).toEqual(["a4"]);
-    // A touched project with nothing open stays shut as phases complete.
+  it("a clicked chevron keeps what it was left at, whatever completes, while every chevron never clicked still follows the first incomplete phase (the Phase 3 review's cases)", () => {
+    // A completed phase opened to read it, then closed: the default moves on when the open phase completes.
+    let v = toggleChevron(DEFAULT_TRACKER_VIEW, apollo(), "a1");
+    v = toggleChevron(v, apollo(), "a1");
+    expect(v.chevrons).toEqual({ apollo: { a1: false } });
+    expect(ids(expandedPhasesOf(v, apollo(["a1"])))).toEqual(["a2"]);
+    expect(ids(expandedPhasesOf(v, apollo(["a1", "a2"])))).toEqual(["a3"]);
+    // Another chevron opened beside the default: the default moves on, the opened one stays.
+    const beside = toggleChevron(DEFAULT_TRACKER_VIEW, apollo(), "a4");
+    expect(ids(expandedPhasesOf(beside, apollo()))).toEqual(["a2", "a4"]);
+    expect(ids(expandedPhasesOf(beside, apollo(["a1", "a2"])))).toEqual(["a3", "a4"]);
+    // The default's own chevron closed: it stays shut once it completes, and the next phase opens.
     const shut = toggleChevron(DEFAULT_TRACKER_VIEW, apollo(), "a2");
-    expect(ids(expandedPhasesOf(shut, apollo(["a1", "a2"])))).toEqual([]);
+    expect(ids(expandedPhasesOf(shut, apollo(["a1", "a2"])))).toEqual(["a3"]);
+    // A completed phase stays expanded if the user left it so (D5: it keeps its chevron).
+    expect(ids(expandedPhasesOf(beside, apollo(["a1", "a2", "a3", "a4"])))).toEqual(["a4", "b1"]);
+    // A clicked chevron reopened on the default's phase is clicked open: it stays open after it completes.
+    const reopened = toggleChevron(shut, apollo(), "a2");
+    expect(reopened.chevrons).toEqual({ apollo: { a2: true } });
+    expect(ids(expandedPhasesOf(reopened, apollo(["a1", "a2"])))).toEqual(["a2", "a3"]);
   });
 
-  it("projects are independent: touching one leaves another on its default", () => {
+  it("projects are independent: a click in one leaves another on its default", () => {
     const borealis = project("borealis", [["bs", [["c1", false], ["c2", false]]]]);
     const v = toggleChevron(DEFAULT_TRACKER_VIEW, apollo(), "a3");
-    expect(isTouched(v, "borealis")).toBe(false);
+    expect(chevronStatesOf(v, "borealis")).toBeUndefined();
     expect(ids(expandedPhasesOf(v, borealis))).toEqual(["c1"]);
   });
 
-  it("setChevron opens and closes exactly one, and an edit that changes nothing returns the same view", () => {
-    const v1 = setChevron(DEFAULT_TRACKER_VIEW, apollo(), "a3", true);
-    expect(v1.expanded.apollo).toEqual(["a2", "a3"]);
-    const v2 = setChevron(v1, apollo(), "a3", true);
-    expect(v2).toBe(v1);
-    const v3 = setChevron(v1, apollo(), "a2", false);
-    expect(v3.expanded.apollo).toEqual(["a3"]);
-    expect(setProjectExpanded(v3, "apollo", ["a3"])).toBe(v3);
-    expect(setProjectExpanded(v3, "apollo", ["a3", "a3", "b2"]).expanded.apollo).toEqual(["a3", "b2"]);
-    // A first touch that sets what was already shown still marks the project touched.
-    const touched = setChevron(DEFAULT_TRACKER_VIEW, apollo(), "a2", true);
-    expect(isTouched(touched, "apollo")).toBe(true);
-    expect(touched.expanded.apollo).toEqual(["a2"]);
+  it("setChevron opens and closes exactly one, setProjectChevrons replaces a project's whole entry, and an edit that changes nothing returns the same view", () => {
+    const v1 = setChevron(DEFAULT_TRACKER_VIEW, "apollo", "a3", true);
+    expect(v1.chevrons).toEqual({ apollo: { a3: true } });
+    expect(setChevron(v1, "apollo", "a3", true)).toBe(v1);
+    const v3 = setChevron(v1, "apollo", "a2", false);
+    expect(v3.chevrons).toEqual({ apollo: { a3: true, a2: false } });
+    // Rewriting an entry keeps the others, and their order.
+    expect(setChevron(v3, "apollo", "a3", false).chevrons).toEqual({ apollo: { a3: false, a2: false } });
+    expect(JSON.stringify(setChevron(v3, "apollo", "a3", false).chevrons)).toBe('{"apollo":{"a3":false,"a2":false}}');
+    expect(setProjectChevrons(v3, "apollo", { a2: false, a3: true })).toBe(v3);
+    expect(setProjectChevrons(v3, "apollo", { b2: true }).chevrons).toEqual({ apollo: { b2: true } });
+    // An empty entry leaves the project with none: every chevron on its default again.
+    const none = setProjectChevrons(v3, "apollo", {});
+    expect(none.chevrons).toEqual({});
+    expect(ids(expandedPhasesOf(none, apollo()))).toEqual(["a2"]);
+    expect(setProjectChevrons(DEFAULT_TRACKER_VIEW, "apollo", {})).toBe(DEFAULT_TRACKER_VIEW);
+    // A click that sets what the chevron already showed still records it as clicked.
+    const touched = setChevron(DEFAULT_TRACKER_VIEW, "apollo", "a2", true);
+    expect(isChevronTouched(touched, "apollo", "a2")).toBe(true);
+    expect(touched.chevrons).toEqual({ apollo: { a2: true } });
   });
 
   it("every edit shares the parts it did not change", () => {
@@ -117,27 +135,28 @@ describe("the default-expanded rule (D12)", () => {
     expect(v.folded).toBe(DEFAULT_TRACKER_VIEW.folded);
     expect(v.present).toBe(DEFAULT_TRACKER_VIEW.present);
     const f = setFolded(v, "apollo", true);
-    expect(f.expanded).toBe(v.expanded);
+    expect(f.chevrons).toBe(v.chevrons);
     expect(f.present).toBe(v.present);
   });
 
-  it("a project's own entry (step 3.5, the pane's memo'd lane): undefined while untouched, the SAME array through every edit of another project and every prune that spares it, and the rule over it is expandedPhasesOf's", () => {
+  it("a project's own entry (step 3.5, the pane's memo'd lane): undefined until a chevron of it is clicked, the SAME object through every edit of another project and every prune that spares it, and the rule over it is expandedPhasesOf's", () => {
     const borealis = project("borealis", [["bs", [["c1", false], ["c2", false]]]]);
-    expect(touchedPhasesOf(DEFAULT_TRACKER_VIEW, "apollo")).toBeUndefined();
+    expect(chevronStatesOf(DEFAULT_TRACKER_VIEW, "apollo")).toBeUndefined();
     const v = toggleChevron(DEFAULT_TRACKER_VIEW, apollo(), "b1");
-    const own = touchedPhasesOf(v, "apollo");
-    expect(own).toEqual(["a2", "b1"]);
-    // Another project touched, folds, the height, a prune of nothing of apollo's: the same array.
+    const own = chevronStatesOf(v, "apollo");
+    expect(own).toEqual({ b1: true });
+    // Another project clicked, folds, the height, a prune of nothing of apollo's: the same object.
     let w = toggleChevron(v, borealis, "c2");
+    w = toggleChevron(w, borealis, "c1");
     w = setFolded(setPaneHeight(w, 300), "apollo", true);
     w = pruneTrackerView(w, new Set(["c2"]));
-    expect(touchedPhasesOf(w, "apollo")).toBe(own);
-    expect(touchedPhasesOf(w, "borealis")).toEqual(["c1"]);
+    expect(chevronStatesOf(w, "apollo")).toBe(own);
+    expect(chevronStatesOf(w, "borealis")).toEqual({ c1: false });
     // An edit of apollo's own chevrons gives it a new one.
-    expect(touchedPhasesOf(toggleChevron(w, apollo(), "a3"), "apollo")).not.toBe(own);
+    expect(chevronStatesOf(toggleChevron(w, apollo(), "a3"), "apollo")).not.toBe(own);
     for (const view of [DEFAULT_TRACKER_VIEW, v, w]) {
       for (const p of [apollo(), apollo(["a1", "a2"]), borealis]) {
-        expect(ids(expandedPhasesFrom(touchedPhasesOf(view, p.id), p))).toEqual(ids(expandedPhasesOf(view, p)));
+        expect(ids(expandedPhasesFrom(chevronStatesOf(view, p.id), p))).toEqual(ids(expandedPhasesOf(view, p)));
       }
     }
   });
@@ -203,8 +222,9 @@ describe("the other parts of the view", () => {
 
 describe("pruneTrackerView (D12: deleted nodes are pruned)", () => {
   const full = (): TrackerView => {
-    let v = toggleChevron(DEFAULT_TRACKER_VIEW, apollo(), "b1"); // apollo: [a2, b1]
-    v = setProjectExpanded(v, "borealis", ["c1"]);
+    let v = toggleChevron(DEFAULT_TRACKER_VIEW, apollo(), "b1"); // apollo: {b1: true}
+    v = toggleChevron(v, apollo(), "a2"); // apollo: {b1: true, a2: false}
+    v = setProjectChevrons(v, "borealis", { c1: true });
     v = setFolded(v, "apollo", true);
     v = setFolded(v, "borealis", true);
     v = setPresentHidden(v, "borealis", true);
@@ -215,7 +235,7 @@ describe("pruneTrackerView (D12: deleted nodes are pruned)", () => {
 
   it("drops a deleted project everywhere it is named", () => {
     const v = pruneTrackerView(full(), new Set(["borealis", "c1", "c2"]));
-    expect(v.expanded).toEqual({ apollo: ["a2", "b1"] });
+    expect(v.chevrons).toEqual({ apollo: { b1: true, a2: false } });
     expect(v.folded).toEqual(["apollo"]);
     expect(v.present.hidden).toEqual([]);
     expect(v.present.markers).toEqual({ apollo: "b1" });
@@ -223,13 +243,25 @@ describe("pruneTrackerView (D12: deleted nodes are pruned)", () => {
     expect(v.present.showMarker).toBe(true);
   });
 
-  it("drops a deleted phase from every expanded list and as a marker's target", () => {
+  it("drops a deleted project's dragged marker by its KEY, even when the phase it was dropped under still exists (moved to another project)", () => {
+    const v = setMarker(setMarker(DEFAULT_TRACKER_VIEW, "p", "x"), "q", "y");
+    const pruned = pruneTrackerView(v, new Set(["p"]));
+    expect(pruned.present.markers).toEqual({ q: "y" });
+    expect(Object.prototype.hasOwnProperty.call(pruned.present.markers, "p")).toBe(false);
+    // …and by its value: the phase deleted, the project kept.
+    expect(pruneTrackerView(v, new Set(["y"])).present.markers).toEqual({ p: "x" });
+  });
+
+  it("drops a deleted phase's chevron from every project and as a marker's target, and a project left with no clicked chevron has no entry", () => {
     const v = pruneTrackerView(full(), new Set(["b1"]));
-    expect(v.expanded).toEqual({ apollo: ["a2"], borealis: ["c1"] });
+    expect(v.chevrons).toEqual({ apollo: { a2: false }, borealis: { c1: true } });
     expect(v.present.markers).toEqual({ borealis: "c2" });
     expect(v.folded).toEqual(["apollo", "borealis"]);
-    // The project stays touched: what is left is exactly what the user set, less the deleted phase.
-    expect(isTouched(v, "apollo")).toBe(true);
+    // What is left is exactly what the user clicked, less the deleted phase.
+    expect(isChevronTouched(v, "apollo", "a2")).toBe(true);
+    const w = pruneTrackerView(full(), new Set(["c1"]));
+    expect(w.chevrons).toEqual({ apollo: { b1: true, a2: false } });
+    expect(chevronStatesOf(w, "borealis")).toBeUndefined();
   });
 
   it("returns the same view, and the same parts, when nothing it names was deleted", () => {
@@ -240,6 +272,7 @@ describe("pruneTrackerView (D12: deleted nodes are pruned)", () => {
     expect(pruned.folded).toBe(v.folded);
     expect(pruned.present.hidden).toBe(v.present.hidden);
     expect(pruned.present.markers).toBe(v.present.markers);
+    expect(chevronStatesOf(pruned, "apollo")).toBe(chevronStatesOf(v, "apollo"));
   });
 });
 
@@ -250,6 +283,7 @@ describe("sanitizeTrackerView (a persisted copy, untrusted)", () => {
 
   it("a well-formed view round-trips through JSON unchanged", () => {
     let v = toggleChevron(DEFAULT_TRACKER_VIEW, apollo(), "b1");
+    v = toggleChevron(v, apollo(), "a2");
     v = setFolded(v, "apollo", true);
     v = setPaneHeight(v, 420);
     v = setPresentHidden(v, "borealis", true);
@@ -261,25 +295,29 @@ describe("sanitizeTrackerView (a persisted copy, untrusted)", () => {
 
   it("drops wrong types and ids that are not strings, part by part, and keeps each id once", () => {
     const v = sanitizeTrackerView({
-      expanded: { apollo: ["a2", 3, null, "a2", { id: "x" }, "b1"], borealis: "c1", ceres: 7, dione: [] },
+      chevrons: { apollo: { a2: true, a3: "yes", a4: 0, b1: false, b2: null }, borealis: ["c1"], ceres: 7, dione: {}, europa: { e1: { open: true } } },
       folded: ["apollo", 1, "apollo", null, "borealis"],
       paneHeight: "tall",
       present: { hidden: "borealis", showMarker: "yes", autoCollapse: 1, markers: { apollo: "a3", borealis: 4, ceres: null } },
     });
-    expect(v.expanded).toEqual({ apollo: ["a2", "b1"], dione: [] });
+    expect(v.chevrons).toEqual({ apollo: { a2: true, b1: false } });
     expect(v.folded).toEqual(["apollo", "borealis"]);
     expect(v.paneHeight).toBeNull();
     expect(v.present).toEqual({ hidden: [], showMarker: true, autoCollapse: false, markers: { apollo: "a3" } });
   });
 
-  it("each part falls back alone: a bad part costs only itself", () => {
-    const v = sanitizeTrackerView({ expanded: [["apollo", ["a2"]]], folded: ["apollo"], paneHeight: 300, present: 7 });
-    expect(v.expanded).toEqual({});
+  it("each part falls back alone: a bad part costs only itself; the per-project lists of the build before the Phase 3 review are read no more", () => {
+    const v = sanitizeTrackerView({ chevrons: [["apollo", { a2: true }]], folded: ["apollo"], paneHeight: 300, present: 7 });
+    expect(v.chevrons).toEqual({});
     expect(v.folded).toEqual(["apollo"]);
     expect(v.paneHeight).toBe(300);
     expect(v.present).toEqual(DEFAULT_TRACKER_VIEW.present);
     const w = sanitizeTrackerView({ present: { showMarker: false } });
     expect(w.present).toEqual({ hidden: [], showMarker: false, autoCollapse: false, markers: {} });
+    const old = sanitizeTrackerView({ expanded: { apollo: ["a2", "b1"] }, folded: ["apollo"] });
+    expect(old.chevrons).toEqual({});
+    expect(Object.prototype.hasOwnProperty.call(old, "expanded")).toBe(false);
+    expect(old.folded).toEqual(["apollo"]);
   });
 
   it("a height is stored as whole px over the floor; NaN, Infinity and non-numbers are the default", () => {
@@ -290,13 +328,21 @@ describe("sanitizeTrackerView (a persisted copy, untrusted)", () => {
   });
 
   it("a `__proto__` key stays a plain own key, never the prototype", () => {
-    const v = sanitizeTrackerView(JSON.parse('{"expanded":{"__proto__":["a2"]},"present":{"markers":{"__proto__":"a3"}}}'));
-    expect(Object.getPrototypeOf(v.expanded)).toBe(Object.prototype);
-    expect(Object.prototype.hasOwnProperty.call(v.expanded, "__proto__")).toBe(true);
+    const v = sanitizeTrackerView(JSON.parse('{"chevrons":{"__proto__":{"__proto__":true}},"present":{"markers":{"__proto__":"a3"}}}'));
+    expect(Object.getPrototypeOf(v.chevrons)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(v.chevrons, "__proto__")).toBe(true);
+    const states = chevronStatesOf(v, "__proto__");
+    expect(states && Object.getPrototypeOf(states)).toBe(Object.prototype);
+    expect(states && Object.prototype.hasOwnProperty.call(states, "__proto__")).toBe(true);
     expect(Object.getPrototypeOf(v.present.markers)).toBe(Object.prototype);
     expect(Object.prototype.hasOwnProperty.call(v.present.markers, "__proto__")).toBe(true);
-    // An inherited name is never read as a touched project or a marker.
-    expect(isTouched(DEFAULT_TRACKER_VIEW, "constructor")).toBe(false);
+    // The edits write such a key as an own key too.
+    const w = setChevron(DEFAULT_TRACKER_VIEW, "__proto__", "__proto__", true);
+    expect(Object.getPrototypeOf(w.chevrons)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(w.chevrons, "__proto__")).toBe(true);
+    // An inherited name is never read as a clicked chevron or a marker.
+    expect(chevronStatesOf(DEFAULT_TRACKER_VIEW, "constructor")).toBeUndefined();
+    expect(isChevronTouched(w, "__proto__", "constructor")).toBe(false);
     expect(markerPhaseOf(DEFAULT_TRACKER_VIEW, project("toString", [["s", [["p", false]]]]))).toBe("p");
   });
 });

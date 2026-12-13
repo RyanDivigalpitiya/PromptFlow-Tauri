@@ -6,6 +6,7 @@ import {
   dragPaneHeight,
   paneDragCommits,
   paneHeightIn,
+  TRACKER_COLUMN_FLOOR,
   TRACKER_OUTLINE_FLOOR,
   TRACKER_PANE_DEFAULT,
   TRACKER_PANE_MIN,
@@ -33,21 +34,27 @@ describe("trackerPaneShown (D9)", () => {
 });
 
 describe("the pane's height", () => {
-  it("defaults to the mockup's 338 px of an 856 px main column, as a share of it", () => {
-    expect(TRACKER_PANE_DEFAULT).toEqual({ px: 338, of: 856 });
+  it("defaults to the mockup's fixed 338 px, as both artboards draw it — the desktop's 856 px main column and the iPad's 980 — at any window tall enough for it (the Phase 3 review)", () => {
+    expect(TRACKER_PANE_DEFAULT).toBe(338);
     expect(paneHeightIn(null, 856)).toBe(338);
-    expect(paneHeightIn(null, 1056)).toBeCloseTo((1056 * 338) / 856, 9);
-    expect(paneHeightIn(null, 596)).toBeCloseTo((596 * 338) / 856, 9);
+    expect(paneHeightIn(null, 980)).toBe(338);
+    expect(paneHeightIn(null, 1056)).toBe(338);
+    expect(paneHeightIn(null, 1332)).toBe(338);
+    expect(paneHeightIn(null, 596)).toBe(338);
+    // Shorter than 338 + 216: the outline's floor clamps it.
+    expect(paneHeightIn(null, 500)).toBe(284);
   });
 
   it("is clamped to at least 96 px and to the body less the outline's floor (216 px), the pane's floor winning", () => {
     expect(TRACKER_PANE_MIN).toBe(96);
     expect(TRACKER_OUTLINE_FLOOR).toBe(216);
+    // The whole column floor the top dock's strip leaves: the pane's 96, the divider and the outline's 215.
+    expect(TRACKER_COLUMN_FLOOR).toBe(312);
     // The mockup's own drag ceiling: 640 in its 856 px main column.
     expect(paneHeightIn(5000, 856)).toBe(640);
     expect(paneHeightIn(10, 856)).toBe(96);
     expect(paneHeightIn(412, 856)).toBe(412);
-    // A short window: the default share would leave the outline under its floor.
+    // A short window: the default would leave the outline under its floor.
     expect(paneHeightIn(null, 356)).toBe(140);
     // Too short for both floors: the pane keeps its 96.
     expect(paneHeightIn(null, 256)).toBe(96);
@@ -55,7 +62,7 @@ describe("the pane's height", () => {
   });
 
   it("is drawn by the grid as one clamp() over the body's own height, the same rule as paneHeightIn", () => {
-    expect(trackerRowSize(null)).toBe("clamp(96px, 100% * 338 / 856, 100% - 216px)");
+    expect(trackerRowSize(null)).toBe("clamp(96px, 338px, 100% - 216px)");
     expect(trackerRowSize(412)).toBe("clamp(96px, 412px, 100% - 216px)");
   });
 });
@@ -113,11 +120,12 @@ describe("the divider's drag (step 3.4)", () => {
   });
 
   it("draws whole px, the stored form, so the release commits exactly what it drew", () => {
-    // The default share at a 1056 px column is fractional (417.03…): the drag rounds it.
-    const start = paneHeightIn(null, 1056);
+    // The default clamped in a fractional column (500.4 − 216 = 284.4) is fractional: the drag (up from
+    // that ceiling) rounds it.
+    const start = paneHeightIn(null, 500.4);
     expect(Number.isInteger(start)).toBe(false);
-    for (const dy of [1, 7, -3, 120.4, -250.6]) {
-      const h = dragPaneHeight(start, dy, 1056);
+    for (const dy of [-1, -7, -3, -120.4, -150.6]) {
+      const h = dragPaneHeight(start, dy, 500.4);
       expect(Number.isInteger(h)).toBe(true);
       expect(Math.abs(h - (start + dy))).toBeLessThanOrEqual(0.5);
       expect(storedPaneHeight(h)).toBe(h);

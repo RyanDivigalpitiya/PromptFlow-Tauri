@@ -25,7 +25,7 @@ vi.mock("../lib/tracker", async (original) => {
 
 const { mirror, startMirror } = await import("./mirror");
 const { deriveTracker } = await import("../lib/tracker");
-const { chipFor, currentTracker, isTrackedRow, keepUnchanged, trackerChipOf } = await import("./tracker");
+const { ACTED_ON_MS, chipFor, currentTracker, isTrackedRow, keepUnchanged, noteTrackerAction, takeTrackerAction, trackerChipOf } = await import("./tracker");
 const derives = vi.mocked(deriveTracker);
 
 function rec(id: string, parent: string | null, position: number, extra: Partial<NodeRec> = {}): NodeRec {
@@ -317,5 +317,21 @@ describe("chipFor", () => {
     expect(b).toBe(a);
     expect(Object.isFrozen(a)).toBe(true);
     expect(chipFor({ role: "stage", project: "p", number: 2 })).not.toBe(a);
+  });
+});
+
+describe("the row a tracker gesture acted on (the Phase 3 review: the pane's mount keeps it in view)", () => {
+  it("is taken once, within ACTED_ON_MS of the note, and never after; the newest note wins", () => {
+    expect(takeTrackerAction(0)).toBeNull();
+    noteTrackerAction("p", 1000);
+    expect(takeTrackerAction(1000 + ACTED_ON_MS)).toBe("p");
+    expect(takeTrackerAction(1000 + ACTED_ON_MS)).toBeNull();
+    noteTrackerAction("p", 1000);
+    expect(takeTrackerAction(1001 + ACTED_ON_MS)).toBeNull();
+    // A stale note is gone even after a later take within the window would have matched it.
+    expect(takeTrackerAction(1001)).toBeNull();
+    noteTrackerAction("a", 5000);
+    noteTrackerAction("b", 5100);
+    expect(takeTrackerAction(5200)).toBe("b");
   });
 });

@@ -214,13 +214,25 @@ body {
    while the pane is drawn (`with-tracker`, App.tsx: D9 — a counting project, a regular-width window),
    so every layout without it is exactly as before. The pane's row is `--tracker-row`, a clamp() over
    the grid's own height (lib/trackerPane.ts `trackerRowSize`): a percentage of a grid row resolves
-   against the grid container's height, which is definite here (the flexed .app-body), so the default
-   share and the outline's floor follow a window resize with nothing measured. The desktop's top dock
-   (the hidden switcher) stacks the strip above it; an iPad's top dock is a compact window, which
-   draws no pane. */
+   against the grid container's height, which is definite here (the flexed .app-body), so the clamps
+   follow a window resize with nothing measured. The desktop's top dock (the hidden switcher) stacks
+   the strip above it; an iPad's top dock is a compact window, which draws no pane.
+
+   In that top dock the strip shares the main column, so the pane must yield to it (the Phase 3
+   review: a tall strip and the pane's own height pushed the outline out of the window). The grid
+   reserves the outline's floor first — its row's minimum, 215px, or what the body leaves below the
+   pane's floor and the divider in a window too short for both — then gives the pane, from its 96px
+   floor, only the space the strip and that floor leave, up to its own height (`minmax(96px, …)`; the
+   strip is sized by its content before any free space is shared out). And the strip's cap, with the
+   pane drawn, also leaves that whole column floor (lib/trackerPane.ts `TRACKER_COLUMN_FLOOR`, 312px
+   under the 44px TopBar), so the floors always fit: FocusPane's drag clamps to the same. */
 .app-body.with-tracker:not(.sidebar) {
-  grid-template-rows: auto var(--tracker-row) auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(96px, var(--tracker-row)) auto minmax(min(215px, 100% - 97px), 1fr);
   grid-template-areas: "focus" "tracker" "split" "outline";
+}
+
+.app-body.with-tracker:not(.sidebar) > .focus-pane-shell {
+  max-height: min(60vh, 100vh - 44px - 312px);
 }
 
 .app-body.sidebar.with-tracker {
