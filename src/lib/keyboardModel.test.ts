@@ -103,12 +103,13 @@ describe("barModeFor (the toolbar's mode)", () => {
 });
 
 /** The toolbar's order (`barGroupsFor`): the iPad's is Phase 12's with New line after Underline;
- * the iPhone's moves New line alone to the first group, after Indent (Ryan, 2026-11-30: "yes move it
- * up" — it was past the bar's right edge at rest on every phone). The checks' own literals are read
- * here, so vitest, qa and the iPad's simulator check meet at one order per idiom. */
+ * the iPhone's (Ryan, 2026-12-04) carries the row actions its rows no longer draw — Outdent, Indent,
+ * Zoom in, Paste, Kind | New line, Move up, Move down | Complete, Pin, Add note, Delete — and no
+ * B / I / U (iOS's edit menu has them) or Undo / Redo (the top bar has them). The checks' own literals
+ * are read here, so vitest, qa and the simulator checks meet at one order per idiom. */
 describe("barGroupsFor (the toolbar's buttons, in order)", () => {
   const IPAD = [["outdent", "indent"], ["moveUp", "moveDown"], ["complete", "kind"], ["bold", "italic", "underline", "newline"], ["undo", "redo"]];
-  const PHONE = [["outdent", "indent", "newline"], ["moveUp", "moveDown"], ["complete", "kind"], ["bold", "italic", "underline"], ["undo", "redo"]];
+  const PHONE = [["outdent", "indent", "zoom", "paste", "kind"], ["newline", "moveUp", "moveDown"], ["complete", "pin", "note", "delete"]];
   const root = join(__dirname, "..", "..");
   /** A JSON array literal assigned to `name` in a script (`const NAME = [...]` or `NAME='[...]'`). */
   const literal = (file: string, re: RegExp): string[] => {
@@ -119,15 +120,20 @@ describe("barGroupsFor (the toolbar's buttons, in order)", () => {
   it("the iPad's outline mode: New line after Underline (Phase 13's C5 order, unchanged)", () => {
     expect(barGroupsFor("outline", false)).toEqual(IPAD);
   });
-  it("the iPhone's outline mode: New line the first group's third, after Indent; every other button where the iPad has it", () => {
+  it("the iPhone's outline mode: Outdent, Indent, Zoom in, Paste, Kind first; the row's actions in; no B / I / U, Undo or Redo", () => {
     expect(barGroupsFor("outline", true)).toEqual(PHONE);
-    const without = (g: readonly (readonly string[])[]) => g.flat().filter((a) => a !== "newline");
-    expect(without(barGroupsFor("outline", true))).toEqual(without(barGroupsFor("outline", false)));
-    expect(barGroupsFor("outline", true)[0].indexOf("newline")).toBe(2);
+    expect(barGroupsFor("outline", true)[0].slice(0, 2)).toEqual(["outdent", "indent"]);
+    const phone = barGroupsFor("outline", true).flat();
+    const ipad = barGroupsFor("outline", false).flat();
+    for (const gone of ["bold", "italic", "underline", "undo", "redo"]) expect(phone).not.toContain(gone);
+    // Every other iPad button is still there, and the row's own actions are the iPhone's alone.
+    expect(ipad.filter((a) => !["bold", "italic", "underline", "undo", "redo"].includes(a)).every((a) => phone.includes(a))).toBe(true);
+    expect(phone.filter((a) => !ipad.includes(a))).toEqual(["zoom", "paste", "pin", "note", "delete"]);
   });
-  it("note and sheet: Undo, Redo on both; field: no group (Dismiss alone) on both", () => {
+  it("note: Undo, Redo on the iPad, no group on the iPhone; sheet: Undo, Redo on both; field: no group (Dismiss alone) on both", () => {
+    expect(barGroupsFor("note", false)).toEqual([["undo", "redo"]]);
+    expect(barGroupsFor("note", true)).toEqual([]);
     for (const phone of [false, true]) {
-      expect(barGroupsFor("note", phone)).toEqual([["undo", "redo"]]);
       expect(barGroupsFor("sheet", phone)).toEqual([["undo", "redo"]]);
       expect(barGroupsFor("field", phone)).toEqual([]);
     }

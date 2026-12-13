@@ -13945,11 +13945,12 @@ const kbd = await (async () => {
   // with a TRUSTED `touchscreen.tap`, whose compat mousedown's default WOULD blur the editor (a
   // synthetic event has no default, so it could never fail one).
   // Phase 13 (C5, design-p13 §4.1.8): New line after Underline — ⇧Enter, a line break in the text.
-  // On the iPhone (`caps.newlineBesideIndent`; Ryan, 2026-11-30) New line is the first group's third,
-  // after Indent, so it is in view at rest on every phone (section 24's I39 measures that); every
-  // other button keeps the iPad's order. keyboardModel.test.ts reads both literals.
+  // On the iPhone (`caps.newlineBesideIndent`; Ryan, 2026-12-04) the bar carries the row actions its
+  // rows no longer draw: Outdent, Indent, Zoom in, Paste, Kind | New line, Move up, Move down |
+  // Complete, Pin, Add note, Delete — no B / I / U (iOS's edit menu has them), no Undo / Redo (the top
+  // bar has them). keyboardModel.test.ts reads both literals.
   const KB_ACTIONS = ["outdent", "indent", "moveUp", "moveDown", "complete", "kind", "bold", "italic", "underline", "newline", "undo", "redo", "dismiss"];
-  const KB_ACTIONS_PHONE = ["outdent", "indent", "newline", "moveUp", "moveDown", "complete", "kind", "bold", "italic", "underline", "undo", "redo", "dismiss"];
+  const KB_ACTIONS_PHONE = ["outdent", "indent", "zoom", "paste", "kind", "newline", "moveUp", "moveDown", "complete", "pin", "note", "delete", "dismiss"];
   // The store commands a press sent (not the event plugin's, the log's, or the window-chrome read a
   // resize makes).
   const callsSince = (pg, n) => pg.evaluate((n) => window.__PF_QA_CALLS.slice(n).filter((c) => !c.cmd.startsWith("plugin:") && c.cmd !== "log_msg" && c.cmd !== "window_chrome_insets"), n);
