@@ -711,6 +711,7 @@ pub fn run() {
             commands::set_kind,
             commands::set_highlighted,
             commands::set_stage,
+            commands::set_tracker_role,
             commands::move_focus,
             commands::migrate_focus_order,
             commands::indent_block,

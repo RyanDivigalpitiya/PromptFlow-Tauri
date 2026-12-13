@@ -5,6 +5,12 @@ export type NodeKind = "bulletPoint" | "checkbox" | "promptDraft" | "line";
  * only a pinned (⌘⇧F) node shows it. A new node always starts at "planning". */
 export type Stage = "planning" | "building" | "executing" | "testing" | "deploying";
 
+/** The Project Tracker flag (`TrackerRole` in promptflow-core; decision D2): what the user
+ * MADE a node through its ⋯ menu. There is no "phase" value: a phase is derived from where a
+ * node sits, and "notPhase" keeps a stage's child out of its phases. What a flag MEANS
+ * (counting, numbering) is derived, never stored. Not the focus pane's `Stage` above. */
+export type TrackerRole = "project" | "stage" | "notPhase";
+
 export interface StageOption {
   id: Stage;
   label: string;

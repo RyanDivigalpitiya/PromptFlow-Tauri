@@ -1,4 +1,4 @@
-use crate::model::{NodeKind, Stage};
+use crate::model::{NodeKind, Stage, TrackerRole};
 use crate::store::{Delta, MutationOut, Snapshot, Store};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
@@ -273,6 +273,22 @@ pub fn set_stage(
     stage: Stage,
 ) -> Result<MutationOut, String> {
     let r = state.lock().unwrap().set_stage(node, stage);
+    run_mutation(&app, &window, r)
+}
+
+/// The Project Tracker flag (D2, D7): `role` is `"project"`, `"stage"`, `"notPhase"` or
+/// null (clear). Decoded STRICTLY — an unknown string is a bad argument, never a quiet
+/// "no role" — and refused by the store for a node it does not fit
+/// (`Store::set_tracker_role`), with no commit and no delta.
+#[tauri::command]
+pub fn set_tracker_role(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<StoreState>,
+    node: Uuid,
+    role: Option<TrackerRole>,
+) -> Result<MutationOut, String> {
+    let r = state.lock().unwrap().set_tracker_role(node, role);
     run_mutation(&app, &window, r)
 }
 
