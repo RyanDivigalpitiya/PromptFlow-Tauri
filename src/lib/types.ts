@@ -72,6 +72,13 @@ export interface NodeRec {
    * not pinned, or pinned by a peer that predates the field). Store-owned and synced —
    * the pane's order is node data, not a per-device list. See lib/focusOrder.ts. */
   focusPosition: number | null;
+  /** The Project Tracker flag (D2): what the user made the node through its ⋯ menu, or null.
+   * The store always writes the key (`NodeRec`'s own serde, null when unset); it is OPTIONAL
+   * here because the qa stub's fixture trees, and a record staged without it, carry no key —
+   * so read it as `rec.trackerRole ?? null`, never `=== null`. Store-owned and synced (the
+   * structure clock); the frontend writes it only through `api.setTrackerRole`. What a flag
+   * MEANS where the node sits (counting, dormant, numbered) is `lib/tracker.ts`'s to say. */
+  trackerRole?: TrackerRole | null;
   /** Import/export seed only — live collapse state is per-window. */
   isCollapsed: boolean;
   /** Flat [location, length, …] pairs over `text`. */
@@ -80,9 +87,23 @@ export interface NodeRec {
   underlineRanges: number[];
   createdAt: number;
   updatedAt: number;
-  /** The STRUCTURE clock (parent, position, kind, completion, pin, stage, pane place). */
+  /** The STRUCTURE clock (parent, position, kind, completion, pin, stage, pane place, tracker
+   * role). */
   structureUpdatedAt: number;
   completedAt: number | null;
+}
+
+/** Sibling order — the exact twin of `sibling_order` in promptflow-core
+ * (`crates/promptflow-core/src/model.rs`); change both or neither. By `position`, then the
+ * id: the store breaks a tie on the uuid's BYTES, and for the canonical lowercase hyphenated
+ * strings the store sends, string order IS byte order. The mirror's sibling lists and the
+ * Project Tracker's derivation (`lib/tracker.ts`) both sort with it. */
+export function compareSiblings(
+  a: { id: string; position: number },
+  b: { id: string; position: number },
+): number {
+  if (a.position !== b.position) return a.position < b.position ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
 export type DeltaOp =
