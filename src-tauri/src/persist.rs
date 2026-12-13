@@ -1,4 +1,4 @@
-use crate::model::{now_ms, NodeKind, NodeRec, Stage};
+use crate::model::{now_ms, NodeKind, NodeRec, Stage, TrackerRole};
 use promptflow_core::wire::{
     TemplateOp, TemplateTombstone, TombstoneRef, WireNode, WireOp, WireTemplate,
 };
@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS nodes (
   stage         TEXT NOT NULL DEFAULT 'planning',
   prefers_executing INTEGER NOT NULL DEFAULT 0,
   focus_position INTEGER,
+  tracker_role  TEXT,
   is_collapsed  INTEGER NOT NULL DEFAULT 0,
   bold_ranges   TEXT NOT NULL DEFAULT '[]',
   italic_ranges TEXT NOT NULL DEFAULT '[]',
@@ -302,12 +303,16 @@ fn init(db: &Connection) -> Result<(), String> {
     // device's old `pf.focusOrder` list is `Store::migrate_focus_order`, which runs once
     // per store and stamps only the nodes it positions.
     let _ = db.execute("ALTER TABLE nodes ADD COLUMN focus_position INTEGER", []);
+    // The Project Tracker flag (`TrackerRole`; NULL = no role, which is every node but the
+    // few the user made a project or a stage or took out of a stage's phases). Every
+    // existing row reads back NULL — no backfill, and no clock moves.
+    let _ = db.execute("ALTER TABLE nodes ADD COLUMN tracker_role TEXT", []);
     Ok(())
 }
 
 pub fn load_all(db: &Connection) -> Result<HashMap<Uuid, NodeRec>, String> {
     let mut stmt = db
-        .prepare("SELECT id, parent, position, text, note, kind, is_completed, is_highlighted, is_collapsed, bold_ranges, italic_ranges, underline_ranges, created_at, updated_at, completed_at, structure_updated_at, stage, prefers_executing, focus_position FROM nodes")
+        .prepare("SELECT id, parent, position, text, note, kind, is_completed, is_highlighted, is_collapsed, bold_ranges, italic_ranges, underline_ranges, created_at, updated_at, completed_at, structure_updated_at, stage, prefers_executing, focus_position, tracker_role FROM nodes")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([], |row| {
@@ -335,8 +340,11 @@ pub fn load_all(db: &Connection) -> Result<HashMap<Uuid, NodeRec>, String> {
                 stage: Stage::from_raw(&row.get::<_, String>(16)?),
                 prefers_executing: row.get::<_, i64>(17)? != 0,
                 focus_position: row.get(18)?,
-                // Not stored yet: the column comes with the SQLite step of the tracker plan.
-                tracker_role: None,
+                // Lenient like the wire: a role this build does not know reads as none.
+                tracker_role: row
+                    .get::<_, Option<String>>(19)?
+                    .as_deref()
+                    .and_then(TrackerRole::from_raw),
                 is_collapsed: row.get::<_, i64>(8)? != 0,
                 bold_ranges: serde_json::from_str(&bold_json).unwrap_or_default(),
                 italic_ranges: serde_json::from_str(&italic_json).unwrap_or_default(),
@@ -510,8 +518,8 @@ pub fn apply_plan(db: &mut Connection, plan: ApplyPlan<'_>) -> Result<(), String
     {
         let mut upsert = tx
             .prepare_cached(
-                "INSERT INTO nodes (id, parent, position, text, note, kind, is_completed, is_highlighted, is_collapsed, bold_ranges, italic_ranges, underline_ranges, created_at, updated_at, completed_at, structure_updated_at, stage, prefers_executing, focus_position)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                "INSERT INTO nodes (id, parent, position, text, note, kind, is_completed, is_highlighted, is_collapsed, bold_ranges, italic_ranges, underline_ranges, created_at, updated_at, completed_at, structure_updated_at, stage, prefers_executing, focus_position, tracker_role)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
                  ON CONFLICT(id) DO UPDATE SET
                    parent=excluded.parent, position=excluded.position, text=excluded.text,
                    note=excluded.note, kind=excluded.kind, is_completed=excluded.is_completed,
@@ -521,7 +529,8 @@ pub fn apply_plan(db: &mut Connection, plan: ApplyPlan<'_>) -> Result<(), String
                    updated_at=excluded.updated_at, completed_at=excluded.completed_at,
                    structure_updated_at=excluded.structure_updated_at, stage=excluded.stage,
                    prefers_executing=excluded.prefers_executing,
-                   focus_position=excluded.focus_position",
+                   focus_position=excluded.focus_position,
+                   tracker_role=excluded.tracker_role",
             )
             .map_err(|e| e.to_string())?;
         let mut delete = tx
@@ -559,6 +568,7 @@ pub fn apply_plan(db: &mut Connection, plan: ApplyPlan<'_>) -> Result<(), String
                             r.stage.raw(),
                             r.prefers_executing as i64,
                             r.focus_position,
+                            r.tracker_role.map(TrackerRole::raw),
                         ])
                         .map_err(|e| e.to_string())?;
                 }
@@ -1502,6 +1512,121 @@ mod tests {
         let id = rec.id;
         apply_plan(&mut db, ApplyPlan::local(vec![(id, Some(&rec))], false, false)).unwrap();
         assert_eq!(load_all(&db).unwrap()[&id].focus_position, Some(3072));
+    }
+
+    /// A store from before the Project Tracker: the ALTER adds a NULL `tracker_role`
+    /// column, every old row reads back with no role and its clocks where they were, and a
+    /// second `init` (every launch runs one) changes nothing.
+    #[test]
+    fn a_store_from_before_tracker_roles_migrates_to_none() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE nodes (
+               id TEXT PRIMARY KEY, parent TEXT, position INTEGER NOT NULL,
+               text TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL,
+               is_completed INTEGER NOT NULL DEFAULT 0,
+               is_highlighted INTEGER NOT NULL DEFAULT 0,
+               stage TEXT NOT NULL DEFAULT 'planning',
+               prefers_executing INTEGER NOT NULL DEFAULT 0,
+               focus_position INTEGER,
+               is_collapsed INTEGER NOT NULL DEFAULT 0,
+               bold_ranges TEXT NOT NULL DEFAULT '[]',
+               italic_ranges TEXT NOT NULL DEFAULT '[]',
+               underline_ranges TEXT NOT NULL DEFAULT '[]',
+               created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+               structure_updated_at INTEGER NOT NULL DEFAULT 0,
+               completed_at INTEGER);
+             INSERT INTO nodes (id, position, text, kind, stage, focus_position, is_highlighted,
+               created_at, updated_at, structure_updated_at)
+             VALUES ('00000000-0000-0000-0000-000000000000', 0, 'old', 'bulletPoint',
+               'testing', 2048, 1, 1000, 1500, 1200);",
+        )
+        .unwrap();
+        let has_column = |db: &Connection| -> bool {
+            db.prepare("SELECT name FROM pragma_table_info('nodes')")
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .any(|c| c.unwrap() == "tracker_role")
+        };
+        assert!(!has_column(&db), "the old table has no role column");
+        init(&db).unwrap();
+        init(&db).unwrap();
+        assert!(has_column(&db), "init added it");
+        let raw: Option<String> = db
+            .query_row("SELECT tracker_role FROM nodes", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(raw, None, "the old row's role is NULL, not a backfilled value");
+        let rec = &load_all(&db).unwrap()[&Uuid::nil()];
+        assert_eq!(rec.tracker_role, None);
+        assert_eq!(rec.stage, Stage::Testing, "the focus pane's stage is untouched");
+        assert_eq!(rec.focus_position, Some(2048));
+        assert_eq!(
+            (rec.updated_at, rec.structure_updated_at),
+            (1500, 1200),
+            "the migration moves no clock"
+        );
+    }
+
+    /// Every role survives closing the database and opening it again; a node with no role
+    /// is written as NULL (never a string), and a role this build does not know — a newer
+    /// peer's, written by a newer build of this app — reads back as no role, the wire's
+    /// lenient stance.
+    #[test]
+    fn a_tracker_role_survives_a_reopen() {
+        let dir = tempdir::TempDir::new("pf-tracker-role").unwrap();
+        let path = dir.path().join("store.sqlite");
+        let ids: Vec<(Uuid, Option<TrackerRole>)> = {
+            let mut db = open(&path).unwrap();
+            let mut recs: Vec<NodeRec> = TrackerRole::ALL
+                .iter()
+                .enumerate()
+                .map(|(i, role)| {
+                    let mut rec =
+                        NodeRec::new(role.raw().into(), NodeKind::BulletPoint, None, i as i64);
+                    rec.tracker_role = Some(*role);
+                    rec
+                })
+                .collect();
+            recs.push(NodeRec::new("plain".into(), NodeKind::BulletPoint, None, 9));
+            let changes = recs.iter().map(|r| (r.id, Some(r))).collect();
+            apply_plan(&mut db, ApplyPlan::local(changes, false, false)).unwrap();
+            recs.iter().map(|r| (r.id, r.tracker_role)).collect()
+        };
+        let db = open(&path).unwrap();
+        let back = load_all(&db).unwrap();
+        for (id, role) in &ids {
+            assert_eq!(back[id].tracker_role, *role, "{role:?} after a reopen");
+        }
+        let plain = ids.iter().find(|(_, r)| r.is_none()).unwrap().0;
+        let raw: Option<String> = db
+            .query_row("SELECT tracker_role FROM nodes WHERE id = ?1", [plain.to_string()], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(raw, None, "no role is stored as NULL");
+        let project = ids[0].0;
+        let raw: Option<String> = db
+            .query_row("SELECT tracker_role FROM nodes WHERE id = ?1", [project.to_string()], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(raw.as_deref(), Some("project"), "the wire's raw string, not a debug name");
+
+        // A role cleared by a later write goes back to NULL.
+        let mut db = db;
+        let mut cleared = back[&project].clone();
+        cleared.tracker_role = None;
+        apply_plan(&mut db, ApplyPlan::local(vec![(project, Some(&cleared))], false, false))
+            .unwrap();
+        assert_eq!(load_all(&db).unwrap()[&project].tracker_role, None, "cleared on update");
+
+        db.execute(
+            "UPDATE nodes SET tracker_role = 'milestone' WHERE id = ?1",
+            [project.to_string()],
+        )
+        .unwrap();
+        assert_eq!(load_all(&db).unwrap()[&project].tracker_role, None, "unknown reads as none");
     }
 
     #[test]
