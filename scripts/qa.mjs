@@ -20251,8 +20251,10 @@ qaSection("28. tracker: outline (Project Tracker Phase 2) · 2.3: the chips");
 // `state/tracker.ts`'s per-structure-version memo, drawn as the approved mockup's `.ol-chip`
 // (docs/project-tracker/mockup/pt.css; its outliner is drawn at 14 px, so the page here runs at 14
 // and every px value is the mockup's). Step 2.4's checks (B1–B10) follow the chips': the first text
-// typed into an empty project, stage or phase row starts bold. Step 2.5 adds the rest of this section
-// (numbering after each gesture, the menu per eligibility, the phone page's menu).
+// typed into an empty project, stage or phase row starts bold. Step 2.5's (G1–G2, N1–N5, Z1–Z2,
+// M1–M3, R1–R3, P1) close the section: the chip's geometry at every text size, the numbers after
+// each gesture, dormant flags, the ⋯ menu per eligibility, role-less rows byte for byte as before
+// Phase 2 (a committed baseline, `docs/project-tracker/qa-roleless-dom.json`), and the iPhone page.
 const tracker = await (async () => {
   const checks = [];
   const log = {};
@@ -20286,8 +20288,8 @@ const tracker = await (async () => {
     const NONE = ["tline", "tnot", "tplain", "tdorm", "troot", "tprompt", "tdiv"];
     const byId = Object.fromEntries(TRACKER_NODES.map((n) => [n.id, n]));
     const snap = (nodes) => ({ rev: 1, nodes, canUndo: false, canRedo: false });
-    const deskPage = async (nodes, fontSize = 14) => {
-      const pg = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+    const deskPage = async (nodes, fontSize = 14, width = 1100) => {
+      const pg = await b.newPage({ viewport: { width, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
       pages.push(pg);
       pg.on("pageerror", (e) => errors.push(String(e)));
       pg.on("console", (m) => {
@@ -20369,6 +20371,114 @@ const tracker = await (async () => {
         out.innerText = row.innerText;
         return out;
       }, id);
+
+    // --- step 2.5's second fixture, and the role-less DOM from before Phase 2 (R1–R3) -----------
+    // Every way a flag can be DORMANT (D3), beside a counting project: a stage's children flagged
+    // stage and project (by D3 a stage's child is a phase whatever its flag), a plain phase with a
+    // stage-flagged child (deeper: nothing), the stage's divider and notPhase child, a divider
+    // flagged stage (it counts, and its menu offers nothing), a project's children flagged project
+    // and notPhase (dormant there) and a plain one; a plain root holding a project flag, a stage
+    // under that dormant project and a child under that stage, and a stage flag with a child; root
+    // flags of notPhase and stage; a plain prompt, a completed checkbox and a divider.
+    const DORM_NODES = [
+      node("z1", null, 0, "Atlas", "bulletPoint", { trackerRole: "project", boldRanges: [0, 5] }),
+      node("z1s", "z1", 0, "ONE", "bulletPoint", { trackerRole: "stage", boldRanges: [0, 3] }),
+      node("z1a", "z1s", 0, "A stage flag on a stage's child", "checkbox", { trackerRole: "stage" }),
+      node("z1b", "z1s", 1024, "A project flag on a stage's child", "checkbox", { trackerRole: "project" }),
+      node("z1c", "z1s", 2048, "A plain phase", "checkbox"),
+      node("z1cc", "z1c", 0, "A stage flag under a phase", "bulletPoint", { trackerRole: "stage" }),
+      node("z1d", "z1s", 3072, "", "line"),
+      node("z1e", "z1s", 4096, "Flagged not a phase", "bulletPoint", { trackerRole: "notPhase" }),
+      node("z1l", "z1", 1024, "", "line", { trackerRole: "stage" }),
+      node("z1p", "z1", 2048, "A project flag on a project's child", "bulletPoint", { trackerRole: "project" }),
+      node("z1n", "z1", 3072, "A notPhase flag on a project's child", "bulletPoint", { trackerRole: "notPhase" }),
+      node("z1q", "z1", 4096, "A plain child of the project", "bulletPoint"),
+      node("z2", null, 1024, "A plain root", "bulletPoint"),
+      node("z2p", "z2", 0, "A project flag under a plain root", "bulletPoint", { trackerRole: "project" }),
+      node("z2s", "z2p", 0, "A stage under that dormant project", "bulletPoint", { trackerRole: "stage" }),
+      node("z2x", "z2s", 0, "A child of that dormant stage", "checkbox"),
+      node("z2t", "z2", 1024, "A stage flag under a plain root", "bulletPoint", { trackerRole: "stage" }),
+      node("z2y", "z2t", 0, "Its child", "checkbox"),
+      node("z3", null, 2048, "A notPhase flag on a root", "bulletPoint", { trackerRole: "notPhase" }),
+      node("z4", null, 3072, "A stage flag on a root", "checkbox", { trackerRole: "stage" }),
+      node("z5", null, 4096, "A plain prompt", "promptDraft"),
+      node("z6", null, 5120, "A completed plain checkbox", "checkbox", { isCompleted: true, completedAt: T }),
+      node("z7", null, 6144, "", "line"),
+    ];
+    const WANT_Z = { z1: "Project", z1s: "Stage 1", z1a: "Phase 1", z1b: "Phase 2", z1c: "Phase 3", z1l: "Stage 2" };
+    /** Every row's outerHTML as drawn — from a COPY with the chip's slot taken out, and how many
+     * slots the row had — so a tracked row can be held to what it was before Phase 2 plus exactly
+     * its slot, and a role-less row to what it was, byte for byte. */
+    const rowsDom = (p) =>
+      p.evaluate(() => {
+        const out = {};
+        for (const r of document.querySelectorAll(".node-row[data-node-id]")) {
+          const c = r.cloneNode(true);
+          const slots = [...c.querySelectorAll(".tracker-chip-slot")];
+          for (const s of slots) s.remove();
+          out[r.dataset.nodeId] = { html: c.outerHTML, slots: slots.length };
+        }
+        return out;
+      });
+    /** DORM_NODES's rows on the desktop page (at rest, then the plain root's and a phase's row each
+     * being edited), the iPad page and the iPhone page, each read with the pointer parked on the
+     * TopBar — the ONE procedure both the baseline's capture and R1–R3 run. */
+    const roleLessPages = async () => {
+      const read = {};
+      const parked = async (p, w) => {
+        await p.mouse.move(w / 2, 6);
+        await p.waitForTimeout(250);
+        await frames(p);
+      };
+      const ws = "/src/state/windowState.ts";
+      const dk = await deskPage(DORM_NODES);
+      await parked(dk, 1100);
+      read.desktop = { rows: await rowsDom(dk), focused: {} };
+      for (const id of ["z2", "z1c"]) {
+        await dk.evaluate(async ({ id, ws }) => (await window.__PF_APP_IMPORT(ws)).useWindowState.getState().focusNode(id, "main", { type: "end" }), { id, ws });
+        await frames(dk);
+        await dk.waitForTimeout(60);
+        read.desktop.focused[id] = (await rowsDom(dk))[id] ?? null;
+        await dk.evaluate(async (ws) => {
+          document.activeElement?.blur?.();
+          (await window.__PF_APP_IMPORT(ws)).useWindowState.getState().clearFocus();
+        }, ws);
+        await frames(dk);
+      }
+      await dk.close();
+      for (const [name, size] of [["pad", { width: 1032, height: 1376, idiom: "pad" }], ["phone", { width: 420, height: 810, idiom: "phone" }]]) {
+        const p = await shellPage(snap(DORM_NODES), { ...size, init: APP_IMPORT + PERSIST(14) });
+        pages.push(p);
+        await parked(p, size.width);
+        read[name] = { rows: await rowsDom(p) };
+        await p.close();
+      }
+      return read;
+    };
+    // PF_QA_TRACKER_DOM_OUT=<file> is the baseline's CAPTURE: run against a dev server serving the
+    // tree from BEFORE Phase 2 (`git archive 836c3b8`, the Phase 1 gate), this section reads those
+    // pages, writes them to <file> and stops — R1–R3 compare today's rows with that file,
+    // `docs/project-tracker/qa-roleless-dom.json`. Re-capture it only that way, never from the code
+    // it checks; a page that draws a chip refuses the capture. A later, DELIBERATE change to a row's
+    // markup fails R1–R3 by design: re-capture from that change applied to the pre-Phase-2 tree, and
+    // say so in its commit.
+    if (process.env.PF_QA_TRACKER_DOM_OUT) {
+      const read = await roleLessPages();
+      const all = [read.desktop.rows, read.desktop.focused, read.pad.rows, read.phone.rows].flatMap((rows) => Object.values(rows));
+      const slots = all.reduce((n, r) => n + (r?.slots ?? 0), 0);
+      const html = (rows) => Object.fromEntries(Object.entries(rows).map(([id, r]) => [id, r.html]));
+      if (slots === 0) {
+        const file = {
+          about: "qa section 28's R1–R3 (Project Tracker step 2.5): DORM_NODES's rows as the outliner drew them BEFORE Phase 2, read by `roleLessPages` in scripts/qa.mjs with PF_QA_TRACKER_DOM_OUT set, against a Vite dev server serving the tree named in capturedFrom. A role-less row must stay byte for byte this; a tracked row this plus its chip's slot. Re-capture it only from that tree.",
+          capturedFrom: process.env.PF_QA_TRACKER_DOM_FROM ?? null,
+          nodes: DORM_NODES,
+          pages: { desktop: { rows: html(read.desktop.rows), focused: html(read.desktop.focused) }, pad: { rows: html(read.pad.rows) }, phone: { rows: html(read.phone.rows) } },
+        };
+        writeFileSync(process.env.PF_QA_TRACKER_DOM_OUT, JSON.stringify(file, null, 1) + "\n");
+      }
+      for (const p of pages) await p.close().catch(() => {});
+      return { checks: [[`28: capture mode — ${slots === 0 ? `the role-less baseline written to ${process.env.PF_QA_TRACKER_DOM_OUT}` : `REFUSED: these pages draw ${slots} chip slot(s), so they are not the code from before Phase 2`}`, slots === 0]], log };
+    }
 
     // --- the desktop page, at the mockup's 14 px ------------------------------------------------
     const pg = await deskPage(TRACKER_NODES);
@@ -20829,6 +20939,444 @@ const tracker = await (async () => {
     })();
     log.boldPhone = { typed: brief(phoneTyped), claim: brief(phoneClaim) };
     checks.push([`28 B10 (2.4, D20): the iPhone page starts nothing bold — typed into an empty phase (${JSON.stringify(phoneTyped.last)}) and its keyless insertText (${JSON.stringify(phoneClaim.last)}) send bold [] and paint 400`, plainThrough(phoneTyped, "Ship it") && plainThrough(phoneClaim, "x\ny")]);
+    for (const p of [bd, bpad, bphone]) await p.close().catch(() => {});
+
+    // --- 2.5: geometry, numbering, dormant flags, the menu, the DOM, the iPhone -----------------
+    qaSection("28. tracker: outline (Project Tracker Phase 2) · 2.5: geometry, numbering, the menu, the DOM");
+    // Step 2.5 rounds the section off. G1–G2: the chip's geometry at every text size — its computed
+    // padding equal on all four sides, no taller than its first line's line box, its row exactly as
+    // tall as the same row with no flag. N1–N5: the numbers after ⌥↑ / ⌥↓, a drag, a delete, a
+    // demotion (and the promotions back) and an indent, each gesture's invoke read back and the
+    // store's answer staged through `__PF_QA_DELTA` (the store's own moves are cargo's). Z1–Z2:
+    // dormant flags draw nothing, and wake and sleep as their nodes move. M1–M3: the ⋯ menu per
+    // eligibility — the iPad's in-app menu, opened from each row's real ⋯, and the Mac's round trip
+    // either side of its NSMenu. R1–R3: role-less rows byte for byte as before Phase 2 (a baseline
+    // captured from that tree, committed), tracked rows that plus exactly their chip's slot. P1: the
+    // iPhone page shows no chip and no entry. (2.4's editor bold is B1–B10; the chip at a larger
+    // text size is C9, and G2's sweep.)
+    const markOf = (p) => p.evaluate(() => window.__PF_QA_CALLS.length);
+    const invokedSince = (p, mark, cmd) => p.evaluate(({ mark, cmd }) => window.__PF_QA_CALLS.slice(mark).filter((c) => c.cmd === cmd).map((c) => c.args ?? null), { mark, cmd });
+    /** Stage the store's answer as a peer window's delta: each change is [id, patch] — the mirror's
+     * record (or none, for a node put back) with `patch` over it — or [id, null], a delete. */
+    const restage = async (p, changes) => {
+      await p.evaluate(async (changes) => {
+        const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+        window.__PF_QA_DELTA(changes.map(([id, patch]) => (patch === null ? { type: "delete", id } : { type: "upsert", node: { ...(mirror.get(id) ?? {}), ...patch } })));
+      }, changes);
+      await frames(p);
+      await p.waitForTimeout(40);
+      // A delete (and a move out of sight) animates on clones of the rows, chips and all: read the
+      // rows once the clones are gone.
+      await p.waitForFunction(() => !document.querySelector(".collapse-ghosts, .drawer-content"), null, { timeout: 3000 }).catch(() => {});
+    };
+    const S = (n) => ({ structureUpdatedAt: T + 100 + n });
+    const rowsOf = async (p) => (await chipsOf(p)).rows;
+    /** Two pages' chip maps alike, whatever order their rows are in. */
+    const sameRows = (a, b) => same(Object.entries(a).sort(), Object.entries(b).sort());
+    const nonNull = (rows) => Object.fromEntries(Object.entries(rows).filter(([, v]) => v !== null));
+    const TRACKER_LABELS = Object.values(MENUS_FIXTURE.trackerItems).map((t) => t.entry.label);
+
+    // G1–G2: geometry, on a page wide enough that no row wraps at 40 px, against its twin with every
+    // flag removed. Per row: its height, its first line's line box (the row's line-height; a heading
+    // prompt's first line block), and its chip's computed size.
+    const chipGeos = (p, ids) =>
+      p.evaluate((ids) => {
+        const q = (n) => Math.round(n * 1000) / 1000;
+        return Object.fromEntries(
+          ids.map((id) => {
+            const row = document.querySelector(`.node-row[data-node-id="${id}"]`);
+            if (!row) return [id, null];
+            const md = row.querySelector(".md-line");
+            const o = { rowH: q(row.getBoundingClientRect().height), lineBox: q(md ? md.getBoundingClientRect().height : parseFloat(getComputedStyle(row).lineHeight)) };
+            const chip = row.querySelector(".tracker-chip");
+            if (chip) {
+              const cs = getComputedStyle(chip);
+              o.chip = { h: q(chip.getBoundingClientRect().height), fs: q(parseFloat(cs.fontSize)), pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft], radius: q(parseFloat(cs.borderTopLeftRadius)), gap: q(parseFloat(cs.marginRight)) };
+            }
+            return [id, o];
+          }),
+        );
+      }, ids);
+    const TRACKED = Object.keys(WANT);
+    const gp = await deskPage(TRACKER_NODES, 14, 1600);
+    const gbare = await deskPage(TRACKER_NODES.map((n) => ({ ...n, trackerRole: undefined })), 14, 1600);
+    const ws25 = "/src/state/windowState.ts";
+    const sizeOf = (p) => p.evaluate(async (ws) => (await window.__PF_APP_IMPORT(ws)).useWindowState.getState().fontSize, ws25);
+    const sizeTo = async (p, s) => {
+      await p.evaluate(async ({ ws, s }) => (await window.__PF_APP_IMPORT(ws)).useWindowState.getState().setFont(s), { ws: ws25, s });
+      await p.waitForTimeout(150);
+      await frames(p);
+    };
+    const near = (a, b) => Math.abs(a - b) < 0.02;
+    const geoAt = async (size) => {
+      const [t, bare] = [await chipGeos(gp, TRACKED), await chipGeos(gbare, TRACKED)];
+      const off = TRACKED.filter((id) => {
+        const g = t[id];
+        const c = g?.chip;
+        return !(c && c.pad.every((v) => v === c.pad[0]) && near(parseFloat(c.pad[0]), (4 * size) / 14) && near(c.fs, (9 * size) / 14) && near(c.radius, (3 * size) / 14) && near(c.gap, (6 * size) / 14) && c.h <= g.lineBox + 0.001 && bare[id] && Math.abs(g.rowH - bare[id].rowH) < 0.01);
+      });
+      return { size, off, tp: t.tp, tph3: t.tph3, tsl: t.tsl, bare: { tp: bare.tp?.rowH, tph3: bare.tph3?.rowH, tsl: bare.tsl?.rowH } };
+    };
+    const g14 = await geoAt(14);
+    log.g14 = g14;
+    checks.push([`28 G1 (2.5, pt.css .ol-chip): at 14 px every chip (${TRACKED.length}: PROJECT; the STAGEs, a divider's too; the PHASEs, a heading prompt's too) has its COMPUTED padding equal on all four sides (${g14.tp?.chip?.pad.join(" ")}), is no taller than its first line's line box (${g14.tp?.chip?.h} ≤ ${g14.tp?.lineBox}; the heading prompt's ${g14.tph3?.chip?.h} ≤ ${g14.tph3?.lineBox}), and leaves its row exactly as tall as the same row with no flag (PROJECT ${g14.tp?.rowH} / ${g14.bare.tp}, the heading prompt ${g14.tph3?.rowH} / ${g14.bare.tph3}, the divider ${g14.tsl?.rowH} / ${g14.bare.tsl})${g14.off.length ? ` — off: ${g14.off.join(", ")}` : ""}`, g14.off.length === 0]);
+    // ⌘= six times, nothing focused (the window's shortcut), then a sweep from the smallest size to
+    // the largest.
+    await gp.mouse.move(800, 6);
+    for (let i = 0; i < 6; i++) await gp.keyboard.press("Meta+Equal");
+    await gp.waitForTimeout(150);
+    await frames(gp);
+    const keyed = await sizeOf(gp);
+    await sizeTo(gbare, keyed);
+    const sweep = [await geoAt(keyed)];
+    {
+      // The docs' larger-text screenshot (copied to docs/project-tracker/chips-desktop-20px.png).
+      const box = await gp.evaluate(() => {
+        const rows = [...document.querySelectorAll(".node-row[data-node-id]")];
+        const last = rows.find((r) => r.dataset.nodeId === "tdiv") ?? rows[rows.length - 1];
+        return { top: rows[0].getBoundingClientRect().top, bottom: last.getBoundingClientRect().bottom };
+      });
+      const path = `${OUT}/tracker-chips-20px.png`;
+      await gp.screenshot({ path, clip: { x: 0, y: Math.max(0, box.top - 10), width: 720, height: box.bottom - box.top + 20 } });
+      log.shot20 = path;
+    }
+    for (const s of [9, 17, 32, 40]) {
+      await sizeTo(gp, s);
+      await sizeTo(gbare, s);
+      sweep.push(await geoAt(s));
+    }
+    log.sweep = sweep.map((s) => ({ size: s.size, off: s.off, tp: s.tp, tph3: s.tph3 }));
+    checks.push([`28 G2 (2.5, D17): the chip scales with its row — ⌘= six times takes the page to ${keyed} px, and there and at 9, 17, 32 and 40 px every chip's font is 9/14, its padding 4/14 on all four sides (${sweep.map((s) => `${s.size}: ${s.tp?.chip?.pad[0]}`).join(", ")}), its radius 3/14 and its gap 6/14 of the row's size, it stays inside its line box, and every row is as tall as with no flag (off: ${JSON.stringify(sweep.filter((s) => s.off.length).map((s) => [s.size, s.off]))})`, keyed === 20 && sweep.length === 5 && sweep.every((s) => s.off.length === 0)]);
+    await gp.close();
+    await gbare.close();
+
+    // N1–N5: the numbers after each gesture, on a fresh page of the chips' tree. Each gesture is the
+    // real one where the page has it (keys, a drag, the Mac menu's selection as Rust sends it back),
+    // its invoke read back; the store's answer is then staged and the chips read.
+    const np = await deskPage(TRACKER_NODES);
+    const n0 = await rowsOf(np);
+    const call1 = (c, args) => c.length === 1 && same(Object.entries(c[0]).sort(), Object.entries(args).sort());
+    const n1 = {};
+    {
+      const moveKey = async (id, key) => {
+        const mark = await focusRow(np, id);
+        await np.keyboard.press(key);
+        await frames(np);
+        return invokedSince(np, mark, "move_node_by");
+      };
+      n1.upCall = await moveKey("tph2", "Alt+ArrowUp");
+      await restage(np, [["tph2", { position: -1024, ...S(1) }]]);
+      n1.up = await rowsOf(np);
+      n1.downCall = await moveKey("tph2", "Alt+ArrowDown");
+      await restage(np, [["tph2", { position: 1024, ...S(2) }]]);
+      n1.down = await rowsOf(np);
+      n1.stageCall1 = await moveKey("ts1", "Alt+ArrowDown");
+      await restage(np, [["ts1", { position: 1536, ...S(3) }]]);
+      n1.stage1 = await rowsOf(np);
+      n1.stageCall2 = await moveKey("ts1", "Alt+ArrowDown");
+      await restage(np, [["ts1", { position: 2560, ...S(4) }]]);
+      n1.stage2 = await rowsOf(np);
+      await restage(np, [["ts1", { position: 0, ...S(5) }]]);
+      await leave(np);
+      n1.back = await rowsOf(np);
+    }
+    log.n1 = n1;
+    checks.push([`28 N1 (2.5, D4): ⌥↑ on PHASE 2 asks move_node_by −1 (${JSON.stringify(n1.upCall)}) and, the store's move staged, the two phases swap numbers (${n1.up.tph2}, ${n1.up.tph1}); ⌥↓ asks +1 and swaps them back (${n1.down.tph1}, ${n1.down.tph2}); ⌥↓ on STAGE 1 past the project's plain child keeps it STAGE 1 (${n1.stage1.ts1}), and past STAGE 2 makes it STAGE 2 (${n1.stage2.ts1}; the other now ${n1.stage2.ts2}, the divider ${n1.stage2.tsl}), its phases still numbered 1 and 2 under it`, call1(n1.upCall, { node: "tph2", offset: -1, hideCompleted: false }) && n1.up.tph2 === "Phase 1" && n1.up.tph1 === "Phase 2" && call1(n1.downCall, { node: "tph2", offset: 1, hideCompleted: false }) && sameRows(n1.down, n0) && call1(n1.stageCall1, { node: "ts1", offset: 1, hideCompleted: false }) && sameRows(n1.stage1, n0) && call1(n1.stageCall2, { node: "ts1", offset: 1, hideCompleted: false }) && n1.stage2.ts1 === "Stage 2" && n1.stage2.ts2 === "Stage 1" && n1.stage2.tsl === "Stage 3" && n1.stage2.tph1 === "Phase 1" && n1.stage2.tph2 === "Phase 2" && n1.stage2.tph3 === "Phase 1" && sameRows(n1.back, n0)]);
+
+    // N2: a drag by the glyph — within STAGE 2, then across into it from STAGE 1.
+    const n2 = {};
+    {
+      const dragOnto = async (id, target) => {
+        const mark = await markOf(np);
+        const gb = await np.locator(`.node-row[data-node-id="${id}"] .glyph-slot`).first().boundingBox();
+        const tb = await np.locator(`.node-row[data-node-id="${target}"]`).first().boundingBox();
+        await np.mouse.move(gb.x + gb.width / 2, gb.y + gb.height / 2);
+        await np.mouse.down();
+        await np.mouse.move(gb.x + gb.width / 2, tb.y + tb.height * 0.2, { steps: 12 });
+        await np.waitForTimeout(80);
+        await np.mouse.up();
+        await np.waitForTimeout(150);
+        return invokedSince(np, mark, "move_node_to");
+      };
+      n2.withinCall = await dragOnto("tph4", "tph3");
+      await restage(np, [["tph4", { position: -1024, ...S(6) }]]);
+      n2.within = await rowsOf(np);
+      n2.acrossCall = await dragOnto("tph1", "tph4");
+      await restage(np, [["tph1", { parent: "ts2", position: -2048, ...S(7) }]]);
+      n2.across = await rowsOf(np);
+      await restage(np, [["tph1", { parent: "ts1", position: 0, ...S(8) }], ["tph4", { position: 1024, ...S(8) }]]);
+      await np.mouse.move(1050, 700);
+      n2.back = await rowsOf(np);
+    }
+    log.n2 = n2;
+    checks.push([`28 N2 (2.5, D4): a drag reorders the numbers — PHASE 2 dragged above PHASE 1 in its stage asks move_node_to (${JSON.stringify(n2.withinCall)}) and, staged, becomes PHASE 1 (${n2.within.tph4}; the other ${n2.within.tph3}); STAGE 1's PHASE 1 dragged to the top of STAGE 2 (${JSON.stringify(n2.acrossCall)}) is its PHASE 1 (${n2.across.tph1}), STAGE 2's others step down (${n2.across.tph4}, ${n2.across.tph3}) and STAGE 1's left phase closes up (${n2.across.tph2})`, call1(n2.withinCall, { node: "tph4", newParent: "ts2", after: null }) && n2.within.tph4 === "Phase 1" && n2.within.tph3 === "Phase 2" && call1(n2.acrossCall, { node: "tph1", newParent: "ts2", after: null }) && n2.across.tph1 === "Phase 1" && n2.across.tph4 === "Phase 2" && n2.across.tph3 === "Phase 3" && n2.across.tph2 === "Phase 1" && n2.across.ts1 === "Stage 1" && sameRows(n2.back, n0)]);
+
+    // N3: a delete (the Mac's ⋯ ▸ Delete, its selection sent back as Rust sends it) of a phase, then
+    // of a stage with its subtree.
+    const macAct = async (p, action, id, cmd = "set_tracker_role") => {
+      const mark = await markOf(p);
+      await p.evaluate(({ action, id }) => window.__PF_QA_EVENT("row-menu-action", { action, node: id }), { action, id });
+      await p.waitForTimeout(150);
+      return invokedSince(p, mark, cmd);
+    };
+    const n3 = {};
+    {
+      n3.leafCall = await macAct(np, "delete", "tph1", "delete_node");
+      await restage(np, [["tph1", null]]);
+      n3.leaf = await rowsOf(np);
+      n3.stageCall = await macAct(np, "delete", "ts1", "delete_node");
+      await restage(np, [["tph2", null], ["tline", null], ["tnot", null], ["ts1", null]]);
+      n3.stage = await rowsOf(np);
+      await restage(np, ["ts1", "tph1", "tph2", "tline", "tnot"].map((id) => [id, { ...byId[id], ...S(9) }]));
+      await leave(np);
+      n3.back = await rowsOf(np);
+    }
+    log.n3 = n3;
+    checks.push([`28 N3 (2.5, D4): a delete closes the numbers up — ⋯ ▸ Delete on PHASE 1 (${JSON.stringify(n3.leafCall)}) leaves PHASE 2 as PHASE 1 (${n3.leaf.tph2}); on STAGE 1 and its subtree (${JSON.stringify(n3.stageCall)}) STAGE 2 becomes STAGE 1 (${n3.stage.ts2}) and the divider stage STAGE 2 (${n3.stage.tsl}), STAGE 2's phases unchanged (${n3.stage.tph3}, ${n3.stage.tph4}); put back, every number is as it was`, call1(n3.leafCall, { node: "tph1" }) && !("tph1" in n3.leaf) && n3.leaf.tph2 === "Phase 1" && n3.leaf.ts1 === "Stage 1" && call1(n3.stageCall, { node: "ts1" }) && !("ts1" in n3.stage) && n3.stage.ts2 === "Stage 1" && n3.stage.tsl === "Stage 2" && n3.stage.tph3 === "Phase 1" && n3.stage.tph4 === "Phase 2" && sameRows(n3.back, n0)]);
+
+    // N4: a demotion and a promotion each way, through the menu's selection: Remove Phase / Make Phase,
+    // Remove Stage then Make Stage on the project's plain child, Remove Project / Make Project.
+    const n4 = {};
+    {
+      n4.removePhase = await macAct(np, "remove-phase", "tph1");
+      await restage(np, [["tph1", { trackerRole: "notPhase", ...S(10) }]]);
+      n4.noPhase = await rowsOf(np);
+      n4.makePhase = await macAct(np, "make-phase", "tph1");
+      await restage(np, [["tph1", { trackerRole: null, ...S(11) }]]);
+      n4.phaseBack = await rowsOf(np);
+      n4.removeStage = await macAct(np, "remove-stage", "ts1");
+      await restage(np, [["ts1", { trackerRole: null, ...S(12) }]]);
+      n4.noStage = await rowsOf(np);
+      n4.makeStage = await macAct(np, "make-stage", "tplain");
+      await restage(np, [["tplain", { trackerRole: "stage", ...S(13) }]]);
+      n4.plainStage = await rowsOf(np);
+      await restage(np, [["ts1", { trackerRole: "stage", ...S(14) }]]);
+      n4.twoStages = await rowsOf(np);
+      n4.removeProject = await macAct(np, "remove-project", "tp");
+      await restage(np, [["tp", { trackerRole: null, ...S(15) }]]);
+      n4.noProject = await chipsOf(np);
+      n4.makeProject = await macAct(np, "make-project", "tp");
+      await restage(np, [["tp", { trackerRole: "project", ...S(16) }]]);
+      n4.projectBack = await rowsOf(np);
+      await restage(np, [["tplain", { trackerRole: null, ...S(17) }]]);
+      n4.back = await rowsOf(np);
+    }
+    log.n4 = n4;
+    checks.push([`28 N4 (2.5, D4, D7): a demotion closes the numbers up and a promotion opens them — Remove Phase asks notPhase (${JSON.stringify(n4.removePhase)}) and PHASE 2 becomes PHASE 1 (${n4.noPhase.tph2}); Make Phase asks none and puts it back (${n4.phaseBack.tph1}, ${n4.phaseBack.tph2}); Remove Stage takes STAGE 1's chips (${n4.noStage.ts1}, ${n4.noStage.tph1}) and makes STAGE 2 STAGE 1 (${n4.noStage.ts2}); Make Stage on the project's plain child (${JSON.stringify(n4.makeStage)}) makes it STAGE 1 (${n4.plainStage.tplain}), and with STAGE 1 back it is STAGE 2, the others STAGE 3 and 4 (${n4.twoStages.ts2}, ${n4.twoStages.tsl}); Remove Project takes every chip (${n4.noProject.slots} left) and Make Project puts them back (${n4.projectBack.tsl})`, call1(n4.removePhase, { node: "tph1", role: "notPhase" }) && n4.noPhase.tph1 === null && n4.noPhase.tph2 === "Phase 1" && call1(n4.makePhase, { node: "tph1", role: null }) && sameRows(n4.phaseBack, n0) && call1(n4.removeStage, { node: "ts1", role: null }) && n4.noStage.ts1 === null && n4.noStage.tph1 === null && n4.noStage.tph2 === null && n4.noStage.ts2 === "Stage 1" && n4.noStage.tsl === "Stage 2" && call1(n4.makeStage, { node: "tplain", role: "stage" }) && n4.plainStage.tplain === "Stage 1" && n4.plainStage.ts2 === "Stage 2" && n4.twoStages.ts1 === "Stage 1" && n4.twoStages.tplain === "Stage 2" && n4.twoStages.ts2 === "Stage 3" && n4.twoStages.tsl === "Stage 4" && n4.twoStages.tph1 === "Phase 1" && call1(n4.removeProject, { node: "tp", role: null }) && n4.noProject.slots === 0 && n4.noProject.chips === 0 && call1(n4.makeProject, { node: "tp", role: "project" }) && sameRows(n4.projectBack, n4.twoStages) && sameRows(n4.back, n0)]);
+
+    // N5: Tab indents the project's plain child into STAGE 1 — after its divider and notPhase child,
+    // it is PHASE 3 — and ⇧Tab outdents it again.
+    const n5 = {};
+    {
+      let mark = await focusRow(np, "tplain");
+      await np.keyboard.press("Tab");
+      await frames(np);
+      n5.indentCall = await invokedSince(np, mark, "indent_node");
+      await restage(np, [["tplain", { parent: "ts1", position: 4096, ...S(18) }]]);
+      n5.indented = await rowsOf(np);
+      mark = await focusRow(np, "tplain");
+      await np.keyboard.press("Shift+Tab");
+      await frames(np);
+      n5.outdentCall = await invokedSince(np, mark, "outdent_node");
+      await restage(np, [["tplain", { parent: "tp", position: 1024, ...S(19) }]]);
+      await leave(np);
+      n5.back = await rowsOf(np);
+    }
+    log.n5 = n5;
+    checks.push([`28 N5 (2.5, D3, D4): Tab on the project's plain child (${JSON.stringify(n5.indentCall)}) puts it in STAGE 1 after the divider and the notPhase child, where it is PHASE 3 (${n5.indented.tplain}), the divider and notPhase child still none; ⇧Tab (${JSON.stringify(n5.outdentCall)}) takes its chip away again`, call1(n5.indentCall, { node: "tplain", hideCompleted: false }) && n5.indented.tplain === "Phase 3" && n5.indented.tline === null && n5.indented.tnot === null && n5.indented.tph2 === "Phase 2" && call1(n5.outdentCall, { node: "tplain" }) && sameRows(n5.back, n0)]);
+    await np.close();
+
+    // Z1–Z2: dormant flags (DORM_NODES), on the desktop page and the iPad page.
+    const wantZ = Object.fromEntries(DORM_NODES.map((n) => [n.id, WANT_Z[n.id] ?? null]));
+    const zp = await deskPage(DORM_NODES);
+    const mp = await shellPage(snap(DORM_NODES), { width: 1032, height: 1376, idiom: "pad", init: APP_IMPORT + PERSIST(14) });
+    pages.push(mp);
+    await mp.waitForTimeout(250);
+    const z1 = { desk: await chipsOf(zp), pad: await chipsOf(mp) };
+    log.z1 = { desk: nonNull(z1.desk.rows), pad: nonNull(z1.pad.rows) };
+    const zCount = Object.keys(WANT_Z).length;
+    checks.push([`28 Z1 (2.5, D3): a dormant flag draws no chip — on the desktop page and the iPad page only the counting project, its stages (a divider's too) and the phases of its stage — two of them flagged stage and project, phases by D3 — draw one (${JSON.stringify(nonNull(z1.desk.rows))}); nothing on a stage under a phase, a project's children flagged project or notPhase, a project flag under a plain root, a stage under that, a stage flag under a plain root, root flags of notPhase and stage`, sameRows(z1.desk.rows, wantZ) && sameRows(z1.pad.rows, wantZ) && [z1.desk, z1.pad].every((d) => d.slots === zCount && d.chips === zCount && d.attrs === zCount)]);
+    const z2 = {};
+    {
+      // A dormant stage flag wakes under the project and sleeps again; the project put under a plain
+      // root sleeps with all it holds and wakes when it is a root again; a stage flag on a root too.
+      await restage(zp, [["z2t", { parent: "z1", position: 1536, ...S(20) }]]);
+      z2.woken = await rowsOf(zp);
+      await restage(zp, [["z2t", { parent: "z2", position: 1024, ...S(21) }]]);
+      z2.slept = await rowsOf(zp);
+      await restage(zp, [["z1", { parent: "z2", position: 2048, ...S(22) }]]);
+      z2.projectAsleep = await chipsOf(zp);
+      await restage(zp, [["z1", { parent: null, position: 0, ...S(23) }]]);
+      z2.projectAwake = await rowsOf(zp);
+      await restage(zp, [["z4", { parent: "z1", position: 512, ...S(24) }]]);
+      z2.rootStage = await rowsOf(zp);
+      await restage(zp, [["z4", { parent: null, position: 3072, ...S(25) }]]);
+      z2.back = await rowsOf(zp);
+    }
+    log.z2 = { woken: nonNull(z2.woken), slept: nonNull(z2.slept), projectAsleep: z2.projectAsleep.slots, rootStage: nonNull(z2.rootStage) };
+    checks.push([`28 Z2 (2.5, D3, D4): a flag counts again when its node moves back — the stage flag under a plain root moved under the project is STAGE 3 with its child PHASE 1 (${z2.woken.z2t}, ${z2.woken.z2y}) and dormant again when moved back (${z2.slept.z2t}, ${z2.slept.z2y}); the project indented under a plain root draws no chip at all (${z2.projectAsleep.slots}) and every one comes back with its number when it is a root again; the stage flag on a root moved under the project is STAGE 2 (${z2.rootStage.z4}; the divider stage now ${z2.rootStage.z1l})`, z2.woken.z2t === "Stage 3" && z2.woken.z2y === "Phase 1" && z2.woken.z1l === "Stage 2" && sameRows(z2.slept, wantZ) && z2.projectAsleep.slots === 0 && z2.projectAsleep.attrs === 0 && sameRows(z2.projectAwake, wantZ) && z2.rootStage.z4 === "Stage 2" && z2.rootStage.z1l === "Stage 3" && z2.rootStage.z1s === "Stage 1" && sameRows(z2.back, wantZ)]);
+
+    // M1–M2: the iPad's in-app ⋯ menu per eligibility (D7), each row's real ⋯ pressed; then its
+    // entries tapped.
+    const menuRows = (p) =>
+      p.evaluate(() => {
+        const panel = document.querySelector("[data-row-actions-menu]");
+        if (!panel || panel.getAttribute("aria-hidden") === "true") return null;
+        return [...panel.querySelectorAll('[role="menuitem"], [data-row-actions-divider]')].map((el) => (el.hasAttribute("data-row-actions-divider") ? "—" : el.textContent.trim()));
+      });
+    const closeMenu = async (p) => {
+      await p.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/menus.ts")).closeMenus());
+      await p.waitForTimeout(250);
+    };
+    const openDots = async (p, id) => {
+      await closeMenu(p);
+      const row = p.locator(`.node-row[data-node-id="${id}"]`).first();
+      await row.hover();
+      // A divider's actions open between its handle and its rule: let them finish opening.
+      await p.waitForTimeout(300);
+      const mark = await markOf(p);
+      await row.locator('.row-action[aria-label="Node menu"]').first().click({ timeout: 3000 });
+      await p.waitForTimeout(300);
+      return { rows: await menuRows(p), specs: await invokedSince(p, mark, "row_menu_spec") };
+    };
+    const WANT_ENTRY = { z1: "Remove Project", z1s: "Remove Stage", z1a: "Remove Phase", z1b: "Remove Phase", z1c: "Remove Phase", z1e: "Make Phase", z1p: "Make Stage", z1n: "Make Stage", z1q: "Make Stage", z2: "Make Project", z3: "Make Project", z4: "Make Project", z5: "Make Project", z6: "Make Project" };
+    const m1 = {};
+    for (const n of DORM_NODES) m1[n.id] = await openDots(mp, n.id);
+    const entryOff = DORM_NODES.map((n) => n.id).filter((id) => {
+      const r = m1[id];
+      if (!r.rows) return true;
+      const got = r.rows.filter((x) => TRACKER_LABELS.includes(x));
+      const asked = same(r.specs, [{ node: id, tracker: true }]);
+      const want = WANT_ENTRY[id];
+      return !(asked && (want ? same(got, [want]) && r.rows[r.rows.indexOf(want) - 1] === "Add Note" : got.length === 0));
+    });
+    log.m1 = Object.fromEntries(Object.entries(m1).map(([id, r]) => [id, (r.rows ?? []).filter((x) => TRACKER_LABELS.includes(x))]));
+    checks.push([`28 M1 (2.5, D7): the iPad's ⋯ menu, each row's own ⋯ pressed, offers by eligibility — Remove Project on the project, Remove Stage on a stage, Remove Phase on every phase (the two flagged stage and project too), Make Phase on the notPhase child, Make Stage on each of the project's other children (flagged project or notPhase, or plain), Make Project on every other root (a dormant flag's included) — right after Add Note; nothing on a divider (the one flagged stage too), under a phase, under a plain root or a dormant project or stage; every menu asked of row_menu_spec once, with tracker: true (${JSON.stringify({ z1: m1.z1?.rows, z1l: m1.z1l?.rows, z2s: m1.z2s?.rows })})${entryOff.length ? ` — off: ${entryOff.join(", ")}` : ""}`, entryOff.length === 0]);
+    {
+      // The docs' screenshot (docs/project-tracker/menu-ipad.png): the project's plain child's menu.
+      await openDots(mp, "z1q");
+      const box = await mp.evaluate(() => {
+        const panel = document.querySelector("[data-row-actions-menu]").getBoundingClientRect();
+        const row = document.querySelector('.node-row[data-node-id="z1"]').getBoundingClientRect();
+        const o = document.querySelector(".outline-scroll").getBoundingClientRect();
+        return { left: o.left, top: Math.min(row.top, panel.top), right: panel.right, bottom: panel.bottom };
+      });
+      const path = `${OUT}/tracker-menu-ipad.png`;
+      await mp.screenshot({ path, clip: { x: box.left, y: Math.max(0, box.top - 10), width: Math.min(1032 - box.left, box.right - box.left + 24), height: box.bottom - box.top + 24 } });
+      log.shotMenu = path;
+      await closeMenu(mp);
+    }
+    const tapItem = async (p, label) => {
+      const mark = await markOf(p);
+      const ok = await p
+        .locator('[data-row-actions-menu] [role="menuitem"]', { hasText: new RegExp(`^${label}$`) })
+        .first()
+        .click({ timeout: 3000 })
+        .then(
+          () => true,
+          () => false,
+        );
+      await p.waitForTimeout(250);
+      return { ok, sets: await invokedSince(p, mark, "set_tracker_role"), open: (await menuRows(p)) !== null };
+    };
+    const m2 = {};
+    {
+      await openDots(mp, "z1q");
+      m2.makeStage = await tapItem(mp, "Make Stage");
+      await restage(mp, [["z1q", { trackerRole: "stage", ...S(30) }]]);
+      m2.chips = await rowsOf(mp);
+      m2.reopen = (await openDots(mp, "z1q")).rows;
+      m2.removeStage = await tapItem(mp, "Remove Stage");
+      await restage(mp, [["z1q", { trackerRole: null, ...S(31) }]]);
+      await openDots(mp, "z1a");
+      m2.removePhase = await tapItem(mp, "Remove Phase");
+      await openDots(mp, "z1e");
+      m2.makePhase = await tapItem(mp, "Make Phase");
+      await openDots(mp, "z2");
+      m2.makeProject = await tapItem(mp, "Make Project");
+      await openDots(mp, "z1");
+      m2.removeProject = await tapItem(mp, "Remove Project");
+      await closeMenu(mp);
+    }
+    log.m2 = m2;
+    const tapped = (t, node, role) => t.ok && call1(t.sets, { node, role }) && !t.open;
+    checks.push([`28 M2 (2.5, D7): a tap on an iPad entry asks set_tracker_role for exactly its flag and closes the menu — Make Stage ${JSON.stringify(m2.makeStage.sets)}, then (staged) the row is STAGE 3 (${m2.chips.z1q}) and its menu offers Remove Stage (${JSON.stringify((m2.reopen ?? []).filter((x) => TRACKER_LABELS.includes(x)))}), which asks ${JSON.stringify(m2.removeStage.sets)}; Remove Phase ${JSON.stringify(m2.removePhase.sets)}, Make Phase ${JSON.stringify(m2.makePhase.sets)}, Make Project ${JSON.stringify(m2.makeProject.sets)}, Remove Project ${JSON.stringify(m2.removeProject.sets)}`, tapped(m2.makeStage, "z1q", "stage") && m2.chips.z1q === "Stage 3" && same((m2.reopen ?? []).filter((x) => TRACKER_LABELS.includes(x)), ["Remove Stage"]) && tapped(m2.removeStage, "z1q", null) && tapped(m2.removePhase, "z1a", "notPhase") && tapped(m2.makePhase, "z1e", null) && tapped(m2.makeProject, "z2", "project") && tapped(m2.removeProject, "z1", null)]);
+    await mp.close();
+
+    // M3: the Mac — its ⋯ pops the native NSMenu (`popup_row_menu`, never `row_menu_spec`; the
+    // NSMenu's items are cargo's), and each entry's selection, sent back as Rust sends it, asks for
+    // exactly its flag; a divider's asks nothing.
+    const m3 = {};
+    {
+      const row = zp.locator('.node-row[data-node-id="z1q"]').first();
+      await row.hover();
+      await zp.waitForTimeout(150);
+      const mark = await markOf(zp);
+      await row.locator('.row-action[aria-label="Node menu"]').first().click({ timeout: 3000 });
+      await zp.waitForTimeout(200);
+      m3.popup = await invokedSince(zp, mark, "popup_row_menu");
+      m3.spec = await invokedSince(zp, mark, "row_menu_spec");
+      m3.acts = [];
+      for (const [action, id] of [["make-project", "z2"], ["remove-project", "z1"], ["make-stage", "z1q"], ["remove-stage", "z1s"], ["remove-phase", "z1c"], ["make-phase", "z1e"], ["make-stage", "z1l"]]) {
+        m3.acts.push([action, id, await macAct(zp, action, id)]);
+      }
+    }
+    log.m3 = m3;
+    const WANT_M3 = [[{ node: "z2", role: "project" }], [{ node: "z1", role: null }], [{ node: "z1q", role: "stage" }], [{ node: "z1s", role: null }], [{ node: "z1c", role: "notPhase" }], [{ node: "z1e", role: null }], []];
+    checks.push([`28 M3 (2.5, D7): on the desktop page the ⋯ pops the native menu (${JSON.stringify(m3.popup.map((a) => Object.keys(a).sort()))}, no row_menu_spec: ${m3.spec.length}), and each entry's selection asks set_tracker_role for exactly its flag — ${m3.acts.map(([a, id, s]) => `${a} on ${id} ${JSON.stringify(s)}`).join(", ")} (a divider's asks nothing)`, m3.popup.length === 1 && m3.popup[0].node === "z1q" && same(Object.keys(m3.popup[0]).sort(), ["node", "x", "y"]) && m3.spec.length === 0 && m3.acts.every(([, , s], i) => same(s, WANT_M3[i]))]);
+    await zp.close();
+
+    // R1–R3: DORM_NODES's rows against the baseline captured from the tree before Phase 2.
+    const BASE = JSON.parse(readFileSync(new URL("../docs/project-tracker/qa-roleless-dom.json", import.meta.url), "utf8"));
+    const nowDom = await roleLessPages();
+    const zIds = DORM_NODES.map((n) => n.id);
+    const domOff = (now, base, chipped, ids = zIds) => ids.filter((id) => !(now?.[id] && typeof base?.[id] === "string" && now[id].html === base[id] && now[id].slots === (chipped(id) ? 1 : 0)));
+    const sameFixture = same(BASE.nodes, DORM_NODES);
+    const chippedZ = (id) => id in WANT_Z;
+    const r1 = { rest: domOff(nowDom.desktop.rows, BASE.pages?.desktop?.rows, chippedZ), focused: domOff(nowDom.desktop.focused, BASE.pages?.desktop?.focused, chippedZ, ["z2", "z1c"]) };
+    const r2 = domOff(nowDom.pad.rows, BASE.pages?.pad?.rows, chippedZ);
+    const r3 = domOff(nowDom.phone.rows, BASE.pages?.phone?.rows, () => false);
+    const firstOff = (now, base, id) => (id ? { id, now: now?.[id]?.html ?? null, base: base?.[id] ?? null } : null);
+    log.r = { from: BASE.capturedFrom, sameFixture, r1, r2, r3, firstDesk: firstOff(nowDom.desktop.rows, BASE.pages?.desktop?.rows, r1.rest[0]), firstPad: firstOff(nowDom.pad.rows, BASE.pages?.pad?.rows, r2[0]), firstPhone: firstOff(nowDom.phone.rows, BASE.pages?.phone?.rows, r3[0]) };
+    const roleless = zIds.filter((id) => !chippedZ(id)).length;
+    checks.push([`28 R1 (2.5): on the desktop page every row with no effective role (${roleless}: dormant flags of every kind, a stage's divider and notPhase child, a project's plain child, plain rows) renders byte for byte as the outliner drew it BEFORE Phase 2 (docs/project-tracker/qa-roleless-dom.json, captured from ${BASE.capturedFrom}), and every tracked row as it did plus exactly its chip's slot — at rest, and a plain root's and a phase's row being edited${r1.rest.length || r1.focused.length ? ` — off: ${[...r1.rest, ...r1.focused.map((id) => `${id} (edited)`)].join(", ")}` : ""}${sameFixture ? "" : " — the baseline was captured from another fixture"}`, sameFixture && r1.rest.length === 0 && r1.focused.length === 0]);
+    checks.push([`28 R2 (2.5): the same on the iPad page — role-less rows byte for byte as before Phase 2, tracked rows plus exactly their slot${r2.length ? ` — off: ${r2.join(", ")}` : ""}`, sameFixture && r2.length === 0]);
+    checks.push([`28 R3 (2.5, D20): on the iPhone page EVERY row, tracked or not, renders byte for byte as before Phase 2 — no slot, class or attribute anywhere${r3.length ? ` — off: ${r3.join(", ")}` : ""}`, sameFixture && r3.length === 0]);
+
+    // P1: the iPhone page shows no chip and no entry. It has no row menu at all since 2026-12-04 (no
+    // ⋯, and a contextmenu opens none, qa 24 I25p); the in-app menu's own call, asked directly, still
+    // says tracker: false and gets no entry.
+    const pp = await shellPage(snap(DORM_NODES), { width: 420, height: 810, idiom: "phone", init: APP_IMPORT + PERSIST(14) });
+    pages.push(pp);
+    await pp.waitForTimeout(250);
+    const p1 = { drawn: await chipsOf(pp), dots: await pp.evaluate(() => document.querySelectorAll('.row-action[aria-label="Node menu"]').length) };
+    {
+      let mark = await markOf(pp);
+      p1.ctx = await pp.evaluate(() => {
+        const t = document.querySelector('.node-row[data-node-id="z1"] .node-text-static, .node-row[data-node-id="z1"] .node-text-wrap');
+        if (!t) return null;
+        const r = t.getBoundingClientRect();
+        const e = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: r.left + 8, clientY: r.top + r.height / 2 });
+        t.dispatchEvent(e);
+        return { prevented: e.defaultPrevented };
+      });
+      await pp.waitForTimeout(300);
+      p1.ctxMenu = await menuRows(pp);
+      p1.ctxSpecs = await invokedSince(pp, mark, "row_menu_spec");
+      mark = await markOf(pp);
+      await pp.evaluate(async () => {
+        const r = document.querySelector('.node-row[data-node-id="z1"]').getBoundingClientRect();
+        await (await window.__PF_APP_IMPORT("/src/state/menus.ts")).openRowMenu("z1", { x: r.left + 40, y: r.top + r.height / 2 });
+      });
+      await pp.waitForTimeout(300);
+      p1.direct = await menuRows(pp);
+      p1.directSpecs = await invokedSince(pp, mark, "row_menu_spec");
+      p1.wordsOpen = await pp.evaluate((labels) => labels.filter((l) => document.body.innerText.includes(l)), TRACKER_LABELS);
+      await closeMenu(pp);
+    }
+    log.p1 = { ...p1, drawn: { slots: p1.drawn.slots, chips: p1.drawn.chips, attrs: p1.drawn.attrs } };
+    checks.push([`28 P1 (2.5, D10, D20): the iPhone page shows no chip and no entry — no chip, slot or attribute on any of its ${Object.keys(p1.drawn.rows).length} rows (${p1.drawn.slots} / ${p1.drawn.chips} / ${p1.drawn.attrs}), no ⋯ on any row (${p1.dots}), a contextmenu on the project opens no menu and asks nothing (${JSON.stringify(p1.ctxSpecs)}); the in-app menu's own call asks row_menu_spec with tracker: false (${JSON.stringify(p1.directSpecs)}) and draws no entry (${JSON.stringify(p1.direct)})`, Object.keys(p1.drawn.rows).length === DORM_NODES.length && p1.drawn.slots === 0 && p1.drawn.chips === 0 && p1.drawn.attrs === 0 && p1.dots === 0 && p1.ctx?.prevented === true && p1.ctxMenu === null && p1.ctxSpecs.length === 0 && same(p1.directSpecs, [{ node: "z1", tracker: false }]) && same(p1.direct, ["Zoom In", "Copy", "Select", "Pin to Focus", "Add Note", "—", "Delete"]) && p1.wordsOpen.length === 0]);
+    await pp.close();
 
     ranToEnd = true;
   } catch (err) {
