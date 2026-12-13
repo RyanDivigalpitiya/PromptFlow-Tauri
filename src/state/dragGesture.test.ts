@@ -10,6 +10,9 @@ vi.mock("./windowState", () => ({ useWindowState: { getState: () => ({ fontSize:
 vi.mock("./selection", () => ({ selectionIds: () => [], useSelection: { getState: () => ({ refresh: vi.fn() }) } }));
 vi.mock("./mirror", () => ({ mirror: { descendants: (id: string) => [id], get: () => undefined } }));
 vi.mock("./collapseAnim", () => ({ endAnimNow: vi.fn(), isAnimating: () => false, suppressGlideOnce: vi.fn() }));
+// The ghost's tracker chip (Project Tracker step 2.3) reads the tracker derived from the mirror,
+// which the stub above does not carry: these presses' nodes are no project, stage or phase.
+vi.mock("./tracker", () => ({ trackerChipOf: () => null }));
 
 type G = typeof import("./dragGesture");
 type D = typeof import("./drag");

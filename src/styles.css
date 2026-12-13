@@ -621,6 +621,72 @@ body {
   min-height: 1em;
 }
 
+/* ---------- Project Tracker: the outliner's chips (step 2.3) ----------
+   PROJECT / STAGE n / PHASE n before a row's label, from the approved mockup's `.ol-chip`
+   (docs/project-tracker/mockup/pt.css). The mockup's outliner is drawn at 14 px, so each of its
+   px values is that ÷ 14 of the ROW's font (D17): ⌘+ / ⌘− scale the chip with its row. The chip's
+   own font is 9/14 of the row's, so its padding, radius and gap are written in ITS em (4 / 9, 3 / 9,
+   6 / 9) to land on 4/14, 3/14 and 6/14 of the row's: 4, 3 and 6 px at the default 14.
+
+   The SLOT is the chip's hit area and its vertical place. It is a sibling of `.editor-hug`, never
+   inside the text, and the same box whether the row is being edited or not, so the text's x is the
+   same focused and unfocused. It holds exactly one line of the row's own font and line-height — a
+   prompt whose first line is a markdown heading sets `--pf-chip-line` (NodeRow, inline) to that
+   heading's scale, so the slot's line is the heading's — so its baseline IS the first line's
+   baseline, and the chip sits on it, raised by half the difference of the two cap heights
+   (`vertical-align` in the chip's own `cap`: the line's cap is 14/9 × the chip's, times the
+   heading's scale). That centres the chip's cap band on the text's exactly, whatever the font's
+   ascent and descent (the line box's middle is 0.025em above the cap band's — centring on the line
+   box, as the mockup's flex does, left the chip 0.34 px high at 14 px and 0.72 px at 28). The
+   chip's box lies inside the line box, and the slot's height is pinned to one line besides, so no
+   row grows. Unselectable, so no text selection reaches it. */
+.tracker-chip-slot {
+  flex: none;
+  font-size: calc(var(--pf-chip-line, 1) * 1em);
+  height: calc(var(--row-line-height) * 1em);
+  white-space: nowrap;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Trimmed to its cap band, so the 4/14 em on all four sides IS the whole visible gap round the
+   word (Ryan's equal-padding rule; the label is upper-case, so the cap band is its ink). The word
+   is generated content (`data-chip`, TrackerChip.tsx), never a text node of the row. In the drag
+   ghost the chip is a flex item, where `vertical-align` does nothing. */
+.tracker-chip {
+  display: inline-block;
+  flex: none;
+  vertical-align: calc((14 * var(--pf-chip-line, 1) / 9 - 1) * 0.5cap);
+  font-size: calc(9em / 14 / var(--pf-chip-line, 1));
+  margin-right: calc(6em / 9);
+  padding: calc(4em / 9);
+  border-radius: calc(3em / 9);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-box: trim-both cap alphabetic;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.tracker-chip::before {
+  content: attr(data-chip);
+}
+
+/* PROJECT and STAGE: the tracker's blue (#0055FF, D18 — fixed, not the Highlight setting) as a
+   22 % wash, the word a lighter tint of it so 9 px text still reads. PHASE: grey. */
+.tracker-chip-key {
+  color: #7da5ff;
+  background: rgba(0, 85, 255, 0.22);
+}
+
+.tracker-chip-phase {
+  color: rgba(255, 255, 255, 0.8);
+  background: rgba(255, 255, 255, 0.14);
+}
+
 /* ---------- Completion animation ----------
    Completing a node: the glyph pops and (checkboxes) the check strokes itself in,
    while the text eases to its struck-through, dimmed state. */
@@ -1571,6 +1637,23 @@ body {
   text-overflow: ellipsis;
   pointer-events: none;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+
+/* A single project, stage or phase carries its tracker chip before the label (step 2.3): the
+   ghost lays the two side by side, centred on each other. A flex box is not a block container, so
+   the ghost's own `.text-trim` no longer reaches the label's line; the label is trimmed itself (it
+   carries `.text-trim` too) and ellipsizes on its own. The chip sizes off the ghost's 12 px. The
+   ghost's padding stays the same 10 px on all four sides. */
+.drag-ghost.with-chip {
+  display: flex;
+  align-items: center;
+}
+
+.drag-ghost-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ---------- Settings panel ---------- */

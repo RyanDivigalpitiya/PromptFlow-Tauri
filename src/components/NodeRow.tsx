@@ -7,6 +7,7 @@ import {
 } from "react";
 import { OutlineLayout } from "../lib/layout";
 import { caps, idiom, useSpacedRowActions } from "../lib/platform";
+import { firstLineScale } from "../lib/runs";
 import { tapRegionRef, tapRegionWith } from "../lib/touchPress";
 import { addRelative, dbg, toggleCollapse, zoomFromRow } from "../state/controller";
 import { glyphMouseDown, glyphPointerDown } from "../state/dragGesture";
@@ -17,9 +18,11 @@ import {
   isCompleting,
   subscribeCompleting,
 } from "../state/rowAnim";
+import type { TrackerChip as TrackerChipModel } from "../state/tracker";
 import { useWindowState } from "../state/windowState";
 import { Glyph, useKindMorph } from "./Glyphs";
-import { NoteEditor, RowEditor } from "./RowEditor";
+import { NoteEditor, pressRowText, RowEditor } from "./RowEditor";
+import { TrackerChip } from "./TrackerChip";
 
 /** Chevron + hover-revealed "+" / zoom / ⋯ hugging the end of the text (the
  * RowTrailingCluster port). Reveal is pure CSS :hover on the first line — no JS
@@ -328,6 +331,12 @@ export interface NodeRowProps {
   isSelTinted: boolean;
   /** Part of the subtree being dragged (dimmed in place). */
   isDragDimmed: boolean;
+  /** The Project Tracker's chip before the label (step 2.3) — PROJECT, STAGE n or PHASE n — or
+   * null: a node that is none of the three (a dormant flag included) and every row on a page
+   * that draws no tracker UI. Read by OutlineView from `trackerChipOf` (state/tracker.ts), which
+   * derives once per structure version and interns each chip, so a row re-renders only when its
+   * own chip changes. */
+  trackerChip: TrackerChipModel | null;
 }
 
 export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
@@ -454,10 +463,34 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
       promptBarWidth / 2
     ) - 1;
 
+  // The Project Tracker's chip (step 2.3, D10): before the label, OUTSIDE the text — a sibling
+  // of `.editor-hug`, never inside the static span or the contenteditable — so caret mapping,
+  // serialization, click-to-caret and the selection sweep never meet it, and it is the same box
+  // whether the row is being edited or not (focusing a row never moves its text). The slot holds
+  // exactly one line of the row's font, so its baseline is the first line's, and the chip sits on
+  // it raised so its cap band is centred on the text's (styles.css): no row grows. A prompt whose
+  // first line is a markdown heading has a taller first line, and the slot's line follows it
+  // (`--pf-chip-line`). A press on it is a press on the text's START (`pressRowText`): the
+  // row focuses with the caret at 0, ⇧ extends a node selection; a divider's chip (a divider
+  // flagged project or stage counts, D3) has nothing to focus and takes no press of its own.
+  // No role, no element: a row with none renders exactly what it rendered before.
+  const chipLine = p.trackerChip && isPrompt ? firstLineScale(rec.text) : 1;
+  const chip = p.trackerChip ? (
+    <span
+      ref={tapRegionRef}
+      className="tracker-chip-slot"
+      style={chipLine !== 1 ? ({ "--pf-chip-line": chipLine } as CSSProperties) : undefined}
+      onMouseDown={isLine ? undefined : (e) => pressRowText(e, p.nodeId, () => ({ type: "start" }))}
+    >
+      <TrackerChip chip={p.trackerChip} />
+    </span>
+  ) : null;
+
   // A prompt's cluster sits OUTSIDE the panel at the row's right edge (SwiftUI
   // parity) — rendered by the prompt branch below, not inline after the text.
   const firstLine = (
     <div className={"firstline" + (isPrompt ? " prompt" : "")}>
+      {chip}
       <div ref={tapRegionRef} className={"editor-hug" + (isPrompt ? " full" : "")}>
         <RowEditor
           nodeId={p.nodeId}
@@ -569,6 +602,7 @@ export const NodeRow = memo(function NodeRow(p: NodeRowProps) {
           // line, and the clip they sit in is 0-wide at rest, so an unhovered divider
           // is nothing but a rule reaching the row's leading edge (see .line-actions).
           <div className="content line-content">
+            {chip}
             <span className="line-actions">{cluster}</span>
             <hr className="node-divider" />
           </div>

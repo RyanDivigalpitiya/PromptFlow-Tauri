@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { NodeKind } from "../lib/types";
+import type { TrackerChip } from "./tracker";
 
 /** Drag-to-reorder state + the pure drop projection (the OutlineDragController port).
  * All geometry is in the OUTLINE CONTENT space (y includes scrollTop; the virtualizer's
@@ -102,6 +103,9 @@ interface DragState {
   projection: DropProjection | null;
   /** Text shown in the floating ghost. */
   ghostText: string;
+  /** The dragged node's Project Tracker chip, shown before the ghost's text (step 2.3); null for
+   * a node with none, a block, and every drag on a page that draws no tracker UI. */
+  ghostChip: TrackerChip | null;
   /** A finger's lift (Phase 11.2): the ghost sits above-right of the finger, not under it, and the
    * grabbed row is kept mounted (OutlineView's `rangeExtractor`). Never set on the desktop. */
   touch: boolean;
@@ -114,7 +118,7 @@ interface DragState {
     subtree: Set<string>,
     block: string[],
     ghostText: string,
-    opts?: { touch?: boolean },
+    opts?: { touch?: boolean; chip?: TrackerChip | null },
   ): void;
   update(x: number, y: number, projection: DropProjection | null): void;
   reset(): void;
@@ -131,6 +135,7 @@ export const useDrag = create<DragState>((set) => ({
   pointerY: 0,
   projection: null,
   ghostText: "",
+  ghostChip: null,
   touch: false,
 
   begin(nodeId, depth, x, y, subtree, block, ghostText, opts) {
@@ -145,6 +150,7 @@ export const useDrag = create<DragState>((set) => ({
       pointerY: y,
       projection: null,
       ghostText,
+      ghostChip: opts?.chip ?? null,
       touch: opts?.touch === true,
     });
   },
@@ -159,6 +165,7 @@ export const useDrag = create<DragState>((set) => ({
       grabbedDepth: 0,
       projection: null,
       ghostText: "",
+      ghostChip: null,
       touch: false,
     });
   },

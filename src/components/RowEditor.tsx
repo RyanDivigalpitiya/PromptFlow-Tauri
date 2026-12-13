@@ -58,7 +58,7 @@ import {
 } from "../state/controller";
 import { mirror, nodeVersion, subscribeNode } from "../state/mirror";
 import { useSelection } from "../state/selection";
-import { useWindowState } from "../state/windowState";
+import { useWindowState, type CaretIntent } from "../state/windowState";
 
 /** Map a click point to a character offset inside a rendered text element. */
 function textOffsetFromPoint(
@@ -919,33 +919,14 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     <div
       key="static"
       className="node-text-wrap"
-      onMouseDown={(e) => {
-        if (e.button !== 0) return;
-        // Without this, the mousedown's DEFAULT action (post-handler focus steal to
-        // body) blurs the editor the click just focused.
-        e.preventDefault();
-        const sel = useSelection.getState();
-        if (e.shiftKey) {
-          // Shift-click extends a NODE selection from the focused node / live anchor.
-          const anchor =
-            sel.anchor ?? useWindowState.getState().focusId ?? p.nodeId;
-          (document.activeElement as HTMLElement | null)?.blur();
-          useWindowState.getState().clearFocus();
-          sel.start(anchor, p.nodeId);
-          return;
-        }
-        sel.clear();
-        const offset =
-          e.currentTarget &&
-          textOffsetFromPoint(e.currentTarget, e.clientX, e.clientY);
-        useWindowState
-          .getState()
-          .focusNode(
-            p.nodeId,
-            "main",
-            offset != null ? { type: "at", offset } : { type: "end" },
-          );
-      }}
+      onMouseDown={(e) =>
+        pressRowText(e, p.nodeId, () => {
+          const offset =
+            e.currentTarget &&
+            textOffsetFromPoint(e.currentTarget, e.clientX, e.clientY);
+          return offset != null ? { type: "at", offset } : { type: "end" };
+        })
+      }
     >
       <StaticText
         rec={rec}
@@ -956,6 +937,29 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     </div>
   );
 });
+
+/** A left press on a row's static text — or on its tracker chip (NodeRow, step 2.3), which is
+ * the text's START: ⇧ extends a NODE selection from the live anchor or the focused node; any other
+ * press clears the selection and focuses the row with the caret `caret()` names (read only then,
+ * inside the press). Other buttons are left alone. */
+export function pressRowText(e: React.MouseEvent, nodeId: string, caret: () => CaretIntent): void {
+  if (e.button !== 0) return;
+  // Without this, the mousedown's DEFAULT action (post-handler focus steal to
+  // body) blurs the editor the click just focused.
+  e.preventDefault();
+  const sel = useSelection.getState();
+  if (e.shiftKey) {
+    // Shift-click extends a NODE selection from the focused node / live anchor.
+    const anchor =
+      sel.anchor ?? useWindowState.getState().focusId ?? nodeId;
+    (document.activeElement as HTMLElement | null)?.blur();
+    useWindowState.getState().clearFocus();
+    sel.start(anchor, nodeId);
+    return;
+  }
+  sel.clear();
+  useWindowState.getState().focusNode(nodeId, "main", caret());
+}
 
 /** Clip flat [loc,len] ranges to [lo,hi) and rebase to lo — for markdown of a
  * selection slice. */

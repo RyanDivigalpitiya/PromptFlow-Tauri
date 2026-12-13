@@ -20244,6 +20244,336 @@ const duo = await (async () => {
 })();
 const duoChecks = duo.checks;
 
+// ---- 28. tracker: outline (Project Tracker, Phase 2) -------------------------------------------
+qaSection("28. tracker: outline (Project Tracker Phase 2) · 2.3: the chips");
+// The Project Tracker's outliner half (the hub dev plan's Phase 2; docs/project-tracker/README.md).
+// Step 2.3's chips: PROJECT / STAGE n / PHASE n before a row's label, from `lib/tracker.ts` through
+// `state/tracker.ts`'s per-structure-version memo, drawn as the approved mockup's `.ol-chip`
+// (docs/project-tracker/mockup/pt.css; its outliner is drawn at 14 px, so the page here runs at 14
+// and every px value is the mockup's). Step 2.5 adds the rest of this section (numbering after each
+// gesture, the menu per eligibility, the phone page's menu).
+const tracker = await (async () => {
+  const checks = [];
+  const log = {};
+  let ranToEnd = false;
+  const pages = [];
+  try {
+    const APP_IMPORT = `window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`;
+    const PERSIST = (fontSize) => `localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify({ collapsed: [], hideCompleted: false, fontSize, drill: null, focusPaneExpanded: false, focusPaneLayout: "sidebar", focusSidebarWidth: 260, focusTopHeight: "auto" }))});`;
+    // A project with two stages, their phases (a checkbox, a second checkbox, a prompt whose first line
+    // is a heading, a plain prompt), what is NOT a phase in a stage (a divider, a notPhase child), a
+    // project's plain child, a divider flagged stage (D3: it counts), a dormant stage flag on a root,
+    // and the chip-less twins the heights are read against (a plain root, a prompt, a divider).
+    const TRACKER_NODES = [
+      node("tp", null, 0, "SPARC Neptune", "bulletPoint", { trackerRole: "project", boldRanges: [0, 13] }),
+      node("ts1", "tp", 0, "ALPHA", "bulletPoint", { trackerRole: "stage", boldRanges: [0, 5] }),
+      node("tph1", "ts1", 0, "Title typed here", "checkbox"),
+      node("tph2", "ts1", 1024, "Title typed here, the second", "checkbox"),
+      node("tline", "ts1", 2048, "", "line"),
+      node("tnot", "ts1", 3072, "Not a phase", "bulletPoint", { trackerRole: "notPhase" }),
+      node("tplain", "tp", 1024, "A plain child of the project", "bulletPoint"),
+      node("ts2", "tp", 2048, "BETA", "bulletPoint", { trackerRole: "stage" }),
+      node("tph3", "ts2", 0, "# A heading prompt\nits body", "promptDraft"),
+      node("tph4", "ts2", 1024, "Plain prompt phase", "promptDraft"),
+      node("tsl", "tp", 3072, "", "line", { trackerRole: "stage" }),
+      node("tdorm", null, 1024, "A stage flag on a root (dormant)", "bulletPoint", { trackerRole: "stage" }),
+      node("troot", null, 2048, "A plain root", "bulletPoint"),
+      node("tprompt", null, 3072, "A prompt with no role", "promptDraft"),
+      node("tdiv", null, 4096, "", "line"),
+    ];
+    const WANT = { tp: "Project", ts1: "Stage 1", tph1: "Phase 1", tph2: "Phase 2", ts2: "Stage 2", tph3: "Phase 1", tph4: "Phase 2", tsl: "Stage 3" };
+    const NONE = ["tline", "tnot", "tplain", "tdorm", "troot", "tprompt", "tdiv"];
+    const byId = Object.fromEntries(TRACKER_NODES.map((n) => [n.id, n]));
+    const snap = (nodes) => ({ rev: 1, nodes, canUndo: false, canRedo: false });
+    const deskPage = async (nodes, fontSize = 14) => {
+      const pg = await b.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2, colorScheme: "dark" });
+      pages.push(pg);
+      pg.on("pageerror", (e) => errors.push(String(e)));
+      pg.on("console", (m) => {
+        if (m.type() === "error") errors.push(m.text());
+      });
+      await pg.addInitScript(tauriStub, snap(nodes));
+      await pg.addInitScript(APP_IMPORT + PERSIST(fontSize));
+      await pg.goto(URL_, { waitUntil: "domcontentloaded" });
+      await pg.waitForSelector(".node-row", { timeout: 15000 });
+      await pg.addStyleTag({ content: "html,body{background:#101014 !important}" });
+      await pg.waitForTimeout(250);
+      return pg;
+    };
+    const frames = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    /** Every row's chip as drawn: its label (`data-chip`), the generated word, and whether any other
+     * element carries the chip's attribute or classes. */
+    const chipsOf = (pg) =>
+      pg.evaluate(() => {
+        const out = {};
+        for (const r of document.querySelectorAll(".node-row[data-node-id]")) {
+          const c = r.querySelector(".tracker-chip");
+          out[r.dataset.nodeId] = c ? c.dataset.chip : null;
+        }
+        return {
+          rows: out,
+          slots: document.querySelectorAll(".tracker-chip-slot").length,
+          chips: document.querySelectorAll(".tracker-chip").length,
+          attrs: document.querySelectorAll("[data-chip]").length,
+        };
+      });
+    /** One row's chip and text geometry. The text's cap band is read off the first character: its
+     * baseline from the range's top plus the font's EXACT ascent (a baseline strut in a
+     * `line-height: normal` probe of the same font — the canvas rounds its font box to whole px), its
+     * cap height from the ink of an "H" (canvas `actualBoundingBoxAscent`). The chip's cap band is its
+     * box's middle (it is trimmed to the band, with equal padding). */
+    const geo = (pg, id) =>
+      pg.evaluate((id) => {
+        const q = (n) => Math.round(n * 1000) / 1000;
+        const row = document.querySelector(`.node-row[data-node-id="${id}"]`);
+        const chip = row.querySelector(".tracker-chip");
+        const slot = row.querySelector(".tracker-chip-slot");
+        const wrap = row.querySelector(".node-text-wrap");
+        const out = { rowH: q(row.getBoundingClientRect().height), lh: parseFloat(getComputedStyle(row).lineHeight) };
+        if (chip) {
+          const cs = getComputedStyle(chip);
+          const cb = chip.getBoundingClientRect();
+          out.chip = {
+            x: q(cb.left), y: q(cb.top), w: q(cb.width), h: q(cb.height), c: q(cb.top + cb.height / 2), r: q(cb.right),
+            fs: cs.fontSize, pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft], mr: cs.marginRight, radius: cs.borderTopLeftRadius,
+            weight: cs.fontWeight, ls: cs.letterSpacing, tt: cs.textTransform, lineH: cs.lineHeight, color: cs.color, bg: cs.backgroundColor, us: cs.webkitUserSelect || cs.userSelect,
+            word: getComputedStyle(chip, "::before").content, kids: chip.childNodes.length, cursor: cs.cursor,
+          };
+          out.slotH = q(slot.getBoundingClientRect().height);
+        }
+        if (wrap) {
+          const wb = wrap.getBoundingClientRect();
+          out.text = { x: q(wb.left), y: q(wb.top), editor: wrap.classList.contains("node-editor") };
+          const t = document.createTreeWalker(wrap, NodeFilter.SHOW_TEXT).nextNode();
+          if (t && t.data.length) {
+            const range = document.createRange();
+            range.setStart(t, 0);
+            range.setEnd(t, 1);
+            const rr = range.getBoundingClientRect();
+            const fcs = getComputedStyle(t.parentElement);
+            const probe = document.createElement("div");
+            probe.style.cssText = `position:absolute;left:-9999px;top:0;line-height:normal;white-space:pre;font-family:${fcs.fontFamily};font-size:${fcs.fontSize};font-weight:${fcs.fontWeight}`;
+            probe.innerHTML = '<span>H</span><span style="display:inline-block;width:0;height:0;vertical-align:baseline"></span>';
+            document.body.appendChild(probe);
+            const ascent = probe.lastChild.getBoundingClientRect().top - probe.firstChild.getBoundingClientRect().top;
+            probe.remove();
+            const c = document.createElement("canvas").getContext("2d");
+            c.font = `${fcs.fontWeight} ${fcs.fontSize} ${fcs.fontFamily}`;
+            const cap = c.measureText("H").actualBoundingBoxAscent;
+            const baseline = rr.top + ascent;
+            out.capC = q(baseline - cap / 2);
+          }
+        }
+        out.textContent = row.textContent;
+        out.innerText = row.innerText;
+        return out;
+      }, id);
+
+    // --- the desktop page, at the mockup's 14 px ------------------------------------------------
+    const pg = await deskPage(TRACKER_NODES);
+    const drawn = await chipsOf(pg);
+    log.drawn = drawn;
+    const want = Object.fromEntries(Object.keys(drawn.rows).map((id) => [id, WANT[id] ?? null]));
+    checks.push([`28 C1 (2.3, D3, D4): each row draws the chip its effective role says — PROJECT, STAGE n, PHASE n restarting per stage, a divider flagged stage counting (${JSON.stringify(drawn.rows)}) — and nothing on a stage's divider or notPhase child, a project's plain child, a dormant flag, a plain root, prompt or divider`, JSON.stringify(drawn.rows) === JSON.stringify(want) && drawn.slots === Object.keys(WANT).length && drawn.chips === drawn.slots && drawn.attrs === drawn.slots]);
+
+    const g = {};
+    for (const id of [...Object.keys(WANT), "troot", "tprompt", "tdiv"]) g[id] = await geo(pg, id);
+    log.geo = g;
+    const key = g.tp.chip;
+    const ph = g.tph1.chip;
+    checks.push([`28 C2 (2.3, pt.css .ol-chip): at 14 px the chip is the mockup's — font 9 px / 700, letter-spacing 0.05em (${key.ls}), line-height 1, upper-case, radius 3 px, 6 px before the label, padding 4 px on all four sides COMPUTED (${key.pad.join(" ")})`, key.fs === "9px" && key.weight === "700" && key.ls === "0.45px" && (key.lineH === "9px" || key.lineH === "1") && key.tt === "uppercase" && key.radius === "3px" && key.mr === "6px" && key.pad.every((v) => v === "4px") && ph.pad.every((v) => v === "4px")]);
+    checks.push([`28 C3 (2.3, D18): PROJECT and STAGE wear the tracker's blue (${key.color} on ${key.bg}), PHASE the grey (${ph.color} on ${ph.bg})`, key.color === "rgb(125, 165, 255)" && key.bg === "rgba(0, 85, 255, 0.22)" && g.ts1.chip.color === key.color && g.ts1.chip.bg === key.bg && g.tsl.chip.bg === key.bg && ph.color === "rgba(255, 255, 255, 0.8)" && ph.bg === "rgba(255, 255, 255, 0.14)" && g.tph3.chip.bg === ph.bg]);
+    // The word is generated content: no text node, so the row's text is its node's words alone —
+    // each tracked row's textContent starts with its node's text, and neither it nor innerText holds
+    // the chip's word.
+    const wordsOk = Object.entries(WANT).every(([id, l]) => g[id].chip.word === `"${l}"` && g[id].chip.kids === 0 && g[id].textContent.startsWith(byId[id].text) && !g[id].textContent.toLowerCase().includes(l.toLowerCase()) && !g[id].innerText.toLowerCase().includes(l.toLowerCase()));
+    checks.push([`28 C4 (2.3): the word is CSS-generated content (\`${ph.word}\`, no text node), unselectable (user-select ${ph.us}): a row's textContent and innerText are its node's words alone (${JSON.stringify(g.tph1.textContent)}, ${JSON.stringify(g.ts1.innerText)})`, wordsOk && ph.us === "none" && key.us === "none"]);
+    // Height: the chip never makes a row taller — every one-line tracked row is as tall as the plain
+    // root (the same glyph-slot line), a tracked prompt as the untracked one, the divider flagged stage
+    // as the plain divider; and the chip is no taller than its slot, which is one line box.
+    const oneLine = ["tp", "ts1", "tph1", "tph2", "ts2"];
+    checks.push([`28 C5 (2.3): no row grows — ${oneLine.map((id) => `${id} ${g[id].rowH}`).join(", ")} against the plain root's ${g.troot.rowH}; the prompt phase ${g.tph4.rowH} against the plain prompt's ${g.tprompt.rowH}; the divider flagged stage ${g.tsl.rowH} against the plain divider's ${g.tdiv.rowH}; the chip ${key.h} px in a ${g.tp.slotH} px slot, one line box (${g.tp.lh} px)`, oneLine.every((id) => Math.abs(g[id].rowH - g.troot.rowH) < 0.01) && Math.abs(g.tph4.rowH - g.tprompt.rowH) < 0.01 && Math.abs(g.tsl.rowH - g.tdiv.rowH) < 0.01 && Math.abs(g.tp.slotH - g.tp.lh) < 0.01 && key.h < g.tp.slotH && Object.keys(WANT).every((id) => g[id].chip.h <= g[id].slotH)]);
+    const capD = ["tp", "ts1", "tph1", "tph4", "tph3"].map((id) => [id, Math.round((g[id].chip.c - g[id].capC) * 100) / 100]);
+    checks.push([`28 C6 (2.3): the chip centres on its first line's cap band, a heading prompt's bigger first line too (chip centre − cap-band centre, px: ${JSON.stringify(capD)})`, capD.every(([, d]) => Math.abs(d) <= 0.2) && g.tph3.slotH > g.tph4.slotH * 1.4]);
+
+    // Static vs live: focusing the row (a click at its text's end) moves neither the text nor the chip.
+    const before = g.tph1;
+    const tb = await pg.locator('.node-row[data-node-id="tph1"] .node-text-wrap').boundingBox();
+    await pg.mouse.click(tb.x + tb.width - 2, tb.y + tb.height / 2);
+    await frames(pg);
+    const live = await geo(pg, "tph1");
+    log.live = { before: { text: before.text, chip: before.chip.x }, live: { text: live.text, chip: live.chip.x } };
+    checks.push([`28 C7 (2.3): focusing a tracked row moves nothing — its text at x ${before.text.x} → ${live.text.x} (now the live editor: ${live.text.editor}), its chip at ${before.chip.x} → ${live.chip.x}, the row ${before.rowH} → ${live.rowH} px`, live.text.editor === true && before.text.editor === false && live.text.x === before.text.x && live.text.y === before.text.y && live.chip.x === before.chip.x && live.chip.y === before.chip.y && live.rowH === before.rowH]);
+
+    // A press on the chip is a press on the text's START: on the focused row the caret moves to 0
+    // with the editor kept (no blur); on an unfocused row the row focuses with the caret at 0.
+    const caretNow = () =>
+      pg.evaluate(async () => {
+        const ws = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+        const ed = document.activeElement;
+        const sel = getSelection();
+        let offset = null;
+        if (ed?.classList.contains("node-editor") && sel.rangeCount) {
+          const r = document.createRange();
+          r.selectNodeContents(ed);
+          r.setEnd(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset);
+          offset = r.toString().length;
+        }
+        return { focus: ws.focusId, node: ed?.closest?.(".node-row")?.dataset.nodeId ?? null, editor: !!ed?.classList.contains("node-editor"), offset, blurs: window.__pfBlurs ?? 0 };
+      });
+    await pg.evaluate(() => {
+      window.__pfBlurs = 0;
+      document.addEventListener("focusout", () => window.__pfBlurs++, true);
+    });
+    const atEnd = await caretNow();
+    const cb = await pg.locator('.node-row[data-node-id="tph1"] .tracker-chip').boundingBox();
+    await pg.mouse.click(cb.x + cb.width / 2, cb.y + cb.height / 2);
+    await frames(pg);
+    const onFocused = await caretNow();
+    const cb2 = await pg.locator('.node-row[data-node-id="ts2"] .tracker-chip').boundingBox();
+    await pg.mouse.click(cb2.x + 3, cb2.y + cb2.height / 2);
+    await frames(pg);
+    const onOther = await caretNow();
+    log.press = { atEnd, onFocused, onOther };
+    checks.push([`28 C8 (2.3): a click on the chip is a click at the text's start — on the row being edited the caret goes from ${atEnd.offset} to ${onFocused.offset} with no blur (${onFocused.blurs}); on another row that row's editor takes focus at ${onOther.offset}`, atEnd.node === "tph1" && atEnd.offset >= 10 && onFocused.node === "tph1" && onFocused.editor && onFocused.offset === 0 && onFocused.blurs === 0 && onOther.focus === "ts2" && onOther.node === "ts2" && onOther.editor && onOther.offset === 0]);
+    await pg.keyboard.press("Escape");
+    await pg.evaluate(async () => {
+      (document.activeElement)?.blur?.();
+      (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().clearFocus();
+    });
+    await frames(pg);
+
+    // The desktop screenshot for the docs (copied to docs/project-tracker/chips-desktop.png), the
+    // pointer parked off the rows so no row shows its hover actions.
+    {
+      await pg.mouse.move(1050, 700);
+      await pg.waitForTimeout(250);
+      const box = await pg.evaluate(() => {
+        const rows = [...document.querySelectorAll(".node-row[data-node-id]")];
+        const last = rows.find((r) => r.dataset.nodeId === "tdiv") ?? rows[rows.length - 1];
+        return { top: rows[0].getBoundingClientRect().top, bottom: last.getBoundingClientRect().bottom };
+      });
+      const path = `${OUT}/tracker-chips-desktop.png`;
+      await pg.screenshot({ path, clip: { x: 0, y: Math.max(0, box.top - 10), width: 560, height: box.bottom - box.top + 20 } });
+      log.shotDesktop = path;
+    }
+
+    // ⌘+ / ⌘−: the chip is em of the row's font, so at 28 px every value doubles and no row grows.
+    await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().setFont(28));
+    await pg.waitForTimeout(150);
+    const big = { tp: await geo(pg, "tp"), troot: await geo(pg, "troot"), tph1: await geo(pg, "tph1") };
+    log.big = { chip: big.tp.chip, rowH: big.tp.rowH, root: big.troot.rowH };
+    const bk = big.tp.chip;
+    checks.push([`28 C9 (2.3, D17): at 28 px (⌘+) the chip doubles with its row — font ${bk.fs}, padding ${bk.pad.join(" ")}, radius ${bk.radius}, gap ${bk.mr} — still centred on the cap band (${Math.round((bk.c - big.tp.capC) * 100) / 100} px) and the row as tall as the plain root (${big.tp.rowH} / ${big.troot.rowH})`, bk.fs === "18px" && bk.pad.every((v) => v === "8px") && bk.radius === "6px" && bk.mr === "12px" && Math.abs(bk.c - big.tp.capC) <= 0.2 && Math.abs(big.tp.rowH - big.troot.rowH) < 0.01 && Math.abs(big.tph1.rowH - big.troot.rowH) < 0.01]);
+    await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().setFont(14));
+    await pg.waitForTimeout(150);
+
+    // A role-less row is today's DOM byte for byte: the same tree with every flag removed draws each
+    // row that has no effective role here (a dormant flag included) identically.
+    const bare = await deskPage(TRACKER_NODES.map((n) => ({ ...n, trackerRole: undefined })));
+    const html = (p) => p.evaluate((ids) => Object.fromEntries(ids.map((id) => [id, document.querySelector(`.node-row[data-node-id="${id}"]`)?.outerHTML ?? null])), NONE);
+    const [withRoles, without] = [await html(pg), await html(bare)];
+    const bareChips = await chipsOf(bare);
+    const differ = NONE.filter((id) => withRoles[id] === null || withRoles[id] !== without[id]);
+    log.domDiffer = differ;
+    checks.push([`28 C10 (2.3): a row with no effective role — a stage's divider and notPhase child, a project's plain child, a dormant flag, plain rows — renders byte for byte as with no flag anywhere (${differ.length ? `differ: ${differ.join(", ")}` : "all equal"}), and a tree with no flags draws no chip, slot or attribute at all`, differ.length === 0 && bareChips.slots === 0 && bareChips.chips === 0 && bareChips.attrs === 0]);
+    await bare.close();
+
+    // Live: the chips re-derive on the structure version — a reorder renumbers, a Remove Stage takes
+    // the stage's chip and its phases' and closes the stages up.
+    await pg.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...byId.tph2, position: -512, structureUpdatedAt: T + 1 });
+    await frames(pg);
+    const reordered = (await chipsOf(pg)).rows;
+    await pg.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...byId.ts1, trackerRole: null, structureUpdatedAt: T + 2 });
+    await frames(pg);
+    const removed = (await chipsOf(pg)).rows;
+    log.live2 = { reordered, removed };
+    checks.push([`28 C11 (2.3, D4): the chips follow the structure — ⌥↑ of PHASE 2 swaps the numbers (${reordered.tph2}, ${reordered.tph1}); Remove Stage on STAGE 1 takes its chip and its phases' (${removed.ts1}, ${removed.tph1}, ${removed.tph2}) and closes the stages up (${removed.ts2}, ${removed.tsl})`, reordered.tph2 === "Phase 1" && reordered.tph1 === "Phase 2" && removed.ts1 === null && removed.tph1 === null && removed.tph2 === null && removed.ts2 === "Stage 1" && removed.tsl === "Stage 2" && removed.tph3 === "Phase 1"]);
+    await pg.evaluate((ns) => window.__PF_QA_DELTA(ns.map((n) => ({ type: "upsert", node: n }))), [{ ...byId.ts1, structureUpdatedAt: T + 3 }, { ...byId.tph2, structureUpdatedAt: T + 3 }]);
+    await frames(pg);
+
+    // The drag ghost carries the dragged node's chip; a chip-less node's ghost is as it was.
+    const ghostOf = async (id) => {
+      const gb = await pg.locator(`.node-row[data-node-id="${id}"] .glyph-slot`).first().boundingBox();
+      await pg.mouse.move(gb.x + gb.width / 2, gb.y + gb.height / 2);
+      await pg.mouse.down();
+      await pg.mouse.move(gb.x + 120, gb.y + gb.height / 2 + 70, { steps: 8 });
+      await pg.waitForTimeout(60);
+      const out = await pg.evaluate(() => {
+        const gh = document.querySelector(".drag-ghost");
+        if (!gh) return null;
+        const q = (n) => Math.round(n * 100) / 100;
+        const cs = getComputedStyle(gh);
+        const chip = gh.querySelector(".tracker-chip");
+        const label = gh.querySelector(".drag-ghost-label");
+        const gr = gh.getBoundingClientRect();
+        const c = chip?.getBoundingClientRect();
+        const l = label?.getBoundingClientRect();
+        return {
+          cls: gh.className, kids: gh.childNodes.length, firstKind: gh.firstChild?.nodeType ?? null, text: gh.textContent,
+          pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft], h: q(gr.height),
+          chip: chip ? { label: chip.dataset.chip, fs: getComputedStyle(chip).fontSize, c: q(c.top + c.height / 2), top: q(c.top - gr.top), left: q(c.left - gr.left), h: q(c.height) } : null,
+          label: label ? { c: q(l.top + l.height / 2), h: q(l.height) } : null,
+        };
+      });
+      await pg.keyboard.press("Escape");
+      await pg.mouse.up();
+      await pg.waitForTimeout(80);
+      return out;
+    };
+    const ghostPhase = await ghostOf("tph1");
+    const ghostPlain = await ghostOf("troot");
+    log.ghost = { ghostPhase, ghostPlain };
+    checks.push([`28 C12 (2.3): the drag ghost of a phase carries its chip (${ghostPhase?.chip?.label}, ${ghostPhase?.chip?.fs} off the ghost's 12 px) before its label, the two centred on each other (${ghostPhase?.chip?.c} / ${ghostPhase?.label?.c}), the ghost's padding still ${ghostPhase?.pad?.join(" ")}; a plain root's ghost is as it was (${JSON.stringify(ghostPlain?.cls)}, one text node)`, ghostPhase?.cls === "drag-ghost text-trim with-chip" && ghostPhase.chip?.label === "Phase 1" && Math.abs(parseFloat(ghostPhase.chip.fs) - (12 * 9) / 14) < 0.01 && Math.abs(ghostPhase.chip.c - ghostPhase.label.c) <= 0.5 && ghostPhase.pad.every((v) => v === "10px") && Math.abs(ghostPhase.chip.top - 11) <= 0.05 && Math.abs(ghostPhase.chip.left - 11) <= 0.05 && ghostPhase.text === "Title typed here" && ghostPlain?.cls === "drag-ghost text-trim" && ghostPlain.kids === 1 && ghostPlain.firstKind === 3 && ghostPlain.text === "A plain root"]);
+
+    // The collapse drawer's clones carry the chips: collapsing STAGE 1 clones its phases' rows.
+    const cloned = await pg.evaluate(() => {
+      const chev = document.querySelector('.node-row[data-node-id="ts1"] .chevron');
+      chev.click();
+      const inClones = [...document.querySelectorAll(".drawer-content .tracker-chip, .collapse-ghosts .tracker-chip")].map((c) => c.dataset.chip);
+      const live = getComputedStyle(document.querySelector(".drawer-content .tracker-chip, .collapse-ghosts .tracker-chip") ?? document.body, "::before").content;
+      return { inClones, live };
+    });
+    await pg.waitForTimeout(700);
+    log.cloned = cloned;
+    checks.push([`28 C13 (2.3): the collapse animation's clones carry the chips (${JSON.stringify(cloned.inClones)}, drawn: ${cloned.live})`, cloned.inClones.includes("Phase 1") && cloned.inClones.includes("Phase 2") && cloned.live === '"Phase 1"']);
+
+    // --- the iPad page and the iPhone page (D10) -----------------------------------------------
+    const pad = await shellPage(snap(TRACKER_NODES), { width: 1032, height: 1376, idiom: "pad", init: APP_IMPORT + PERSIST(14) });
+    pages.push(pad);
+    await pad.waitForTimeout(250);
+    const padDrawn = await chipsOf(pad);
+    const padG = { tp: await geo(pad, "tp"), tph1: await geo(pad, "tph1"), troot: await geo(pad, "troot") };
+    {
+      const box = await pad.evaluate(() => {
+        const rows = [...document.querySelectorAll(".node-row[data-node-id]")];
+        const last = rows.find((r) => r.dataset.nodeId === "tdiv") ?? rows[rows.length - 1];
+        const o = document.querySelector(".outline-scroll").getBoundingClientRect();
+        return { left: o.left, top: rows[0].getBoundingClientRect().top, bottom: last.getBoundingClientRect().bottom };
+      });
+      const path = `${OUT}/tracker-chips-ipad.png`;
+      await pad.screenshot({ path, clip: { x: box.left, y: Math.max(0, box.top - 10), width: 560, height: box.bottom - box.top + 20 } });
+      log.shotIpad = path;
+    }
+    const phone = await shellPage(snap(TRACKER_NODES), { width: 420, height: 810, idiom: "phone", init: APP_IMPORT + PERSIST(14) });
+    pages.push(phone);
+    await phone.waitForTimeout(250);
+    const phoneDrawn = await chipsOf(phone);
+    log.pad = { drawn: padDrawn.rows, chip: padG.tp.chip, rows: [padG.tp.rowH, padG.tph1.rowH, padG.troot.rowH] };
+    log.phone = phoneDrawn;
+    checks.push([`28 C14 (2.3, D10): the iPad page draws the same chips (${JSON.stringify(padDrawn.rows)}), the mockup's size and padding (${padG.tp.chip.fs}, ${padG.tp.chip.pad.join(" ")}), no row taller than the plain root (${padG.tp.rowH}, ${padG.tph1.rowH} / ${padG.troot.rowH})`, JSON.stringify(padDrawn.rows) === JSON.stringify(want) && padG.tp.chip.fs === "9px" && padG.tp.chip.pad.every((v) => v === "4px") && Math.abs(padG.tp.rowH - padG.troot.rowH) < 0.01 && Math.abs(padG.tph1.rowH - padG.troot.rowH) < 0.01]);
+    checks.push([`28 C15 (2.3, D10, D20): the iPhone page draws no chip, slot or chip attribute on any row (${phoneDrawn.slots} / ${phoneDrawn.chips} / ${phoneDrawn.attrs} over ${Object.keys(phoneDrawn.rows).length} rows)`, Object.keys(phoneDrawn.rows).length >= Object.keys(WANT).length && phoneDrawn.slots === 0 && phoneDrawn.chips === 0 && phoneDrawn.attrs === 0]);
+
+    ranToEnd = true;
+  } catch (err) {
+    log.aborted = String(err?.stack ?? err).slice(0, 600);
+  }
+  for (const p of pages) await p.close().catch(() => {});
+  checks.push([`28: every step of the section ran to its end${log.aborted ? ` (aborted: ${log.aborted})` : ""}`, ranToEnd]);
+  return { checks, log };
+})();
+const trackerChecks = tracker.checks;
+
 // ---- Report ------------------------------------------------------------------
 qaSection('Report');
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
@@ -20489,6 +20819,7 @@ const checks = [
   ...iphoneChecks,
   ...gate5Checks,
   ...duoChecks,
+  ...trackerChecks,
   ["no page errors" + (errors.length ? `: ${JSON.stringify(errors.slice(0, 3))}` : ""), errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -20555,6 +20886,7 @@ console.log("kbd     :", JSON.stringify(kbd.log));
 console.log("gate 4  :", JSON.stringify(gate4.log));
 console.log("gate 5  :", JSON.stringify(gate5.log));
 console.log("duo     :", JSON.stringify(duo.log));
+console.log("tracker :", JSON.stringify(tracker.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

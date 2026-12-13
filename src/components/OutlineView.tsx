@@ -44,12 +44,14 @@ import { mirror, subscribeStructure } from "../state/mirror";
 import { useSelection } from "../state/selection";
 import { selectionMouseDown, selectionPointerDown } from "../state/selectionDrag";
 import { useSettings } from "../state/settings";
+import { trackerChipOf } from "../state/tracker";
 import { useWindowState } from "../state/windowState";
 import { caps } from "../lib/platform";
 import { installOutlineAnchor } from "../lib/outlineAnchor";
 import { installTouchHost, tapRegionRef, tapRegionWith } from "../lib/touchPress";
 import { outlineTouchDown, withKept } from "../state/touchOutline";
 import { AddChildRow, NodeRow } from "./NodeRow";
+import { TrackerChip } from "./TrackerChip";
 
 /** Drop marker + floating ghost while a drag is live. Only this component re-renders
  * per pointer move — the rows themselves stay untouched. */
@@ -59,6 +61,7 @@ function DragOverlay({ fontSize }: { fontSize: number }) {
   const pointerX = useDrag((s) => s.pointerX);
   const pointerY = useDrag((s) => s.pointerY);
   const ghostText = useDrag((s) => s.ghostText);
+  const ghostChip = useDrag((s) => s.ghostChip);
   const touch = useDrag((s) => s.touch);
   if (!nodeId) return null;
   const isChildDrop = projection && projection.afterId === null && projection.parentId !== null;
@@ -81,12 +84,22 @@ function DragOverlay({ fontSize }: { fontSize: number }) {
       {/* A finger's lift (Phase 11.2) puts the ghost above-right of the finger (its bottom edge 16 px
           above it, `.drag-ghost.touch`), not under the fingertip; the desktop's is unchanged. Its
           label is trimmed to its cap band (the SPARC Design System's `.text-trim`), so the ghost's
-          equal padding reads as equal ink (Phase 11 review R1). */}
+          equal padding reads as equal ink (Phase 11 review R1). A single node that is a project,
+          stage or phase carries its chip before the label (Project Tracker step 2.3): the ghost
+          then lays the two out side by side, centred, the label trimmed and ellipsized on its own;
+          a node with no chip, or a block, keeps the ghost exactly as it was. */}
       <div
-        className={"drag-ghost text-trim" + (touch ? " touch" : "")}
+        className={"drag-ghost text-trim" + (touch ? " touch" : "") + (ghostChip ? " with-chip" : "")}
         style={touch ? { left: pointerX + 14, top: pointerY - 16 } : { left: pointerX + 14, top: pointerY + 12 }}
       >
-        {ghostText}
+        {ghostChip ? (
+          <>
+            <TrackerChip chip={ghostChip} />
+            <span className="drag-ghost-label text-trim">{ghostText}</span>
+          </>
+        ) : (
+          ghostText
+        )}
       </div>
     </>
   );
@@ -613,6 +626,7 @@ export function OutlineView() {
                     !(selResolved?.ids.includes(row.nodeId) ?? false)
                   }
                   isDragDimmed={dragSubtree.has(row.nodeId)}
+                  trackerChip={trackerChipOf(row.nodeId)}
                 />
               ) : (
                 <AddChildRow
