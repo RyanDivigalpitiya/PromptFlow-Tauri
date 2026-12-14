@@ -29490,6 +29490,175 @@ const trackerPresent = await (async () => {
       !v2.after.on && keptAll(v2.after, v2.before);
     checks.push([`31 V2 (5.9, D12, D19): the iPad page, the same seeded view (${v2.before.view === JSON.stringify(SEEDED)}): a finger's tap on Play presents (${v2.during.on}) with the view, the persisted payloads, the folds and the chevrons as before (${["view", "win", "seed", "shut", "open", "gone"].every((k) => same(v2.during[k], v2.before[k]))}), and a second tap leaves with ${diffOf(v2.after, v2.before).length ? `CHANGED ${JSON.stringify(diffOf(v2.after, v2.before))}` : "nothing changed"}`, v2ok]);
 
+    qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.7: the Toggle");
+    // Step 5.7's check (T1): the SPARC Design System's Toggle (toggles/toggle @ 3d02d33, the plain track with no on
+    // colour; src/components/toggles/Toggle.tsx and Toggle.css), as WebKit draws it, mounted alone on the desktop page
+    // through the app's own React in a host at the Design System's 16 px root (and at 25.6 px, the most the tracker
+    // gives it: 16 / 14 of the 22.4 px pane at text scale 1.6). Its use in the options dock is step 5.6's O1–O7.
+    /** Mount the adopted Toggle alone in a fixed host of font-size `font` px, holding its own state the way a host
+     * would (each `onChange` noted in `__qaToggleCalls`). */
+    const mountToggle = (pg, { font = 16, checked = false, disabled = false } = {}) =>
+      pg.evaluate(
+        async ({ font, checked, disabled }) => {
+          const mod = async (p) => {
+            const m = await window.__PF_APP_IMPORT(p);
+            return m.default ?? m;
+          };
+          const R = await mod("/node_modules/.vite/deps/react.js");
+          const RD = await mod("/node_modules/.vite/deps/react-dom_client.js");
+          // Absolute: a module the app has not loaded yet is no resource to find, and a bare path would resolve
+          // against the evaluation script's URL. Its own `react` import is the app's (the same `?v=` URL).
+          const { Toggle } = await window.__PF_APP_IMPORT(new URL("/src/components/toggles/Toggle.tsx", location.href).href);
+          const old = document.getElementById("qa-toggle");
+          if (old) {
+            old.__root.unmount();
+            old.remove();
+          }
+          const host = document.createElement("div");
+          host.id = "qa-toggle";
+          host.style.cssText = `position: fixed; left: 40px; top: 300px; z-index: 9999; font-size: ${font}px; line-height: 1.35`;
+          document.body.append(host);
+          window.__qaToggleCalls = [];
+          function Host() {
+            const [on, setOn] = R.useState(checked);
+            return R.createElement(Toggle, {
+              checked: on,
+              onChange: (next) => {
+                window.__qaToggleCalls.push(next);
+                setOn(next);
+              },
+              ariaLabel: "QA switch",
+              disabled,
+              tabIndex: -1,
+            });
+          }
+          host.__root = RD.createRoot(host);
+          host.__root.render(R.createElement(Host));
+          for (let i = 0; i < 20 && !host.querySelector(".sds-toggle"); i++) await new Promise((r) => requestAnimationFrame(r));
+          return !!host.querySelector(".sds-toggle") && R === (await mod("/node_modules/.vite/deps/react.js"));
+        },
+        { font, checked, disabled },
+      );
+    /** The mounted Toggle as drawn: the button, the track and the thumb (boxes, colours, radii, transitions), its
+     * ARIA and Tab stop, and the calls its host saw. */
+    const toggleOf = (pg) =>
+      pg.evaluate(() => {
+        const q = (n) => Math.round(n * 100) / 100;
+        const b = document.querySelector("#qa-toggle .sds-toggle");
+        const t = b.querySelector(".sds-switch-track");
+        const th = t.querySelector(".sds-switch-thumb");
+        const [br, tr, hr] = [b, t, th].map((e) => e.getBoundingClientRect());
+        const [bc, tc, hc] = [b, t, th].map((e) => getComputedStyle(e));
+        return {
+          role: b.getAttribute("role"),
+          checked: b.getAttribute("aria-checked"),
+          label: b.getAttribute("aria-label"),
+          tab: b.tabIndex,
+          disabled: b.disabled,
+          trackHidden: t.getAttribute("aria-hidden"),
+          state: t.dataset.switchTrack,
+          kids: b.children.length + t.children.length,
+          text: b.textContent,
+          button: { w: q(br.width), h: q(br.height), pad: [bc.paddingTop, bc.paddingRight, bc.paddingBottom, bc.paddingLeft], border: bc.borderTopWidth, bg: bc.backgroundColor, radius: bc.borderTopLeftRadius, opacity: bc.opacity, cursor: bc.cursor, display: bc.display },
+          track: { w: q(tr.width), h: q(tr.height), x: q(tr.left - br.left), y: q(tr.top - br.top), bg: tc.backgroundColor, radius: tc.borderTopLeftRadius, prop: tc.transitionProperty, dur: tc.transitionDuration, ease: tc.transitionTimingFunction },
+          thumb: { w: q(hr.width), h: q(hr.height), x: q(hr.left - tr.left), y: q(hr.top - tr.top), right: q(tr.right - hr.right), bg: hc.backgroundColor, radius: hc.borderTopLeftRadius, left: hc.left, prop: hc.transitionProperty, dur: hc.transitionDuration, ease: hc.transitionTimingFunction },
+          calls: window.__qaToggleCalls,
+        };
+      });
+    const TOGGLE_EASE = "cubic-bezier(0.4, 0, 0.2, 1)";
+    const togEase = (ms) => (ms >= 200 ? 1 : ms <= 0 ? 0 : bezierAt(0.4, 0, 0.2, 1, ms / 200));
+    const channel = (rgb) => Number(/rgb\((\d+(?:\.\d+)?),/.exec(rgb)?.[1]);
+    /** A flip of the mounted Toggle (a click at its centre), its thumb's and track's transitions paused and scrubbed to
+     * each of `times` ms: the thumb's offset in the track and the track's red channel at each. */
+    const scrubToggle = (pg, times) =>
+      pg.evaluate(async (times) => {
+        const t = document.querySelector("#qa-toggle .sds-switch-track");
+        const th = t.querySelector(".sds-switch-thumb");
+        t.closest("button").click();
+        let anims = [];
+        for (let i = 0; i < 20 && anims.length < 3; i++) {
+          await new Promise((r) => requestAnimationFrame(r));
+          anims = [...t.getAnimations(), ...th.getAnimations()];
+        }
+        for (const a of anims) a.pause();
+        const out = {
+          anims: anims.map((a) => {
+            const tm = a.effect.getTiming();
+            return [a.transitionProperty, tm.duration, tm.delay, tm.easing];
+          }).sort((a, b) => a[0].localeCompare(b[0])),
+          samples: [],
+        };
+        for (const ms of times) {
+          for (const a of anims) a.currentTime = ms;
+          const tr = t.getBoundingClientRect();
+          out.samples.push({ ms, x: Math.round((th.getBoundingClientRect().left - tr.left) * 100) / 100, bg: getComputedStyle(t).backgroundColor });
+        }
+        for (const a of anims) a.finish();
+        return out;
+      }, times);
+
+    // ---- T1 (5.7): the Toggle, plain, no on colour --------------------------------------------------------------------
+    // At 16 px: a `button` role=switch named by its aria-label, aria-checked from its state, the Tab stop its host asked
+    // for (−1), no text; the button exactly the track (inline-flex, no padding — 0 on all four sides —, no border, no
+    // fill, round); the track 36 × 20, round, #2A2A2A off and #3A3A3A on (the Design System's Dark theme tokens),
+    // `aria-hidden`; the thumb 16 × 16, round, left 0, 2 px in and centred (2 px top) at OFF in #5A5A5A, 18 px in (2 px
+    // from the right end) at ON in #E8E8E8. A real click calls the host's onChange with the other state and nothing
+    // else. Motion: the track's background-color and the thumb's transform and background-color, each 200 ms of
+    // Tailwind's ease-in-out, cubic-bezier(0.4, 0, 0.2, 1) — sampled from the paused transitions of an ON → OFF flip at
+    // 0, 50, 100, 150 and 200 ms against that curve (the offset 18 − 16 E, the track's channel 58 − 16 E), its middle
+    // telling it from CSS's own ease-in-out (0.42, 0, 0.58, 1). Disabled: half opacity, the default cursor, a click
+    // calling nothing. At 25.6 px every length × 1.6.
+    const t1 = {};
+    {
+      const tg = await deskPage(PRES_NODES);
+      await park(tg);
+      t1.mounted = await mountToggle(tg);
+      await settle(tg);
+      t1.off = await toggleOf(tg);
+      const bb = await tg.locator("#qa-toggle .sds-toggle").boundingBox();
+      await tg.mouse.click(bb.x + bb.width / 2, bb.y + bb.height / 2);
+      await settle(tg);
+      await tg.waitForTimeout(260);
+      t1.on = await toggleOf(tg);
+      t1.scrub = await scrubToggle(tg, [0, 50, 100, 150, 200]);
+      await settle(tg);
+      t1.back = await toggleOf(tg);
+      await mountToggle(tg, { checked: true, disabled: true });
+      await settle(tg);
+      t1.disabled = await toggleOf(tg);
+      const db = await tg.locator("#qa-toggle .sds-toggle").boundingBox();
+      await tg.mouse.click(db.x + db.width / 2, db.y + db.height / 2);
+      await settle(tg);
+      t1.disabledAfter = await toggleOf(tg);
+      await mountToggle(tg, { font: 25.6, checked: true });
+      await settle(tg);
+      t1.big = await toggleOf(tg);
+      await tg.close();
+    }
+    log.t1 = { mounted: t1.mounted, off: t1.off, on: { track: t1.on.track, thumb: t1.on.thumb, calls: t1.on.calls }, scrub: t1.scrub, disabled: t1.disabled.button, big: { track: t1.big.track, thumb: t1.big.thumb } };
+    const T1_GREY = { trackOff: "rgb(42, 42, 42)", trackOn: "rgb(58, 58, 58)", thumbOff: "rgb(90, 90, 90)", thumbOn: "rgb(232, 232, 232)" };
+    const t1shape = (s, k, onState) =>
+      near(s.track.w, 36 * k, 0.05) && near(s.track.h, 20 * k, 0.05) && s.track.x === 0 && s.track.y === 0 && parseFloat(s.track.radius) >= 9999 &&
+      near(s.button.w, 36 * k, 0.05) && near(s.button.h, 20 * k, 0.05) && near(s.thumb.w, 16 * k, 0.05) && near(s.thumb.h, 16 * k, 0.05) && parseFloat(s.thumb.radius) >= 9999 &&
+      near(s.thumb.y, 2 * k, 0.05) && near(s.thumb.x, (onState ? 18 : 2) * k, 0.05) && near(s.thumb.right, (onState ? 2 : 18) * k, 0.05) && s.thumb.left === "0px";
+    const t1motion = (s) =>
+      s.track.prop === "background-color" && s.track.dur === "0.2s" && s.track.ease === TOGGLE_EASE &&
+      s.thumb.prop === "transform, background-color" && s.thumb.dur === "0.2s, 0.2s" && s.thumb.ease === `${TOGGLE_EASE}, ${TOGGLE_EASE}`;
+    const t1scrubOk =
+      same(t1.scrub.anims, [["background-color", 200, 0, TOGGLE_EASE], ["background-color", 200, 0, TOGGLE_EASE], ["transform", 200, 0, TOGGLE_EASE]]) &&
+      t1.scrub.samples.every((p) => near(p.x, 18 - 16 * togEase(p.ms), 0.3) && near(channel(p.bg), 58 - 16 * togEase(p.ms), 0.75)) &&
+      // CSS's own ease-in-out is at 0.5 at 100 ms; Tailwind's at about 0.79.
+      t1.scrub.samples.find((p) => p.ms === 100)?.x < 18 - 16 * 0.7;
+    const t1ok =
+      t1.mounted && t1.off.role === "switch" && t1.off.checked === "false" && t1.off.label === "QA switch" && t1.off.tab === -1 && t1.off.text === "" && t1.off.kids === 2 && t1.off.trackHidden === "true" && t1.off.state === "off" &&
+      t1.off.button.display === "inline-flex" && same(t1.off.button.pad, ["0px", "0px", "0px", "0px"]) && t1.off.button.border === "0px" && t1.off.button.bg === "rgba(0, 0, 0, 0)" && t1.off.button.cursor === "pointer" && t1.off.button.opacity === "1" &&
+      t1shape(t1.off, 1, false) && t1.off.track.bg === T1_GREY.trackOff && t1.off.thumb.bg === T1_GREY.thumbOff && t1motion(t1.off) && same(t1.off.calls, []) &&
+      t1.on.checked === "true" && t1.on.state === "on" && t1shape(t1.on, 1, true) && t1.on.track.bg === T1_GREY.trackOn && t1.on.thumb.bg === T1_GREY.thumbOn && same(t1.on.calls, [true]) &&
+      t1scrubOk && t1.back.checked === "false" && t1shape(t1.back, 1, false) && same(t1.back.calls, [true, false]) &&
+      t1.disabled.disabled && t1.disabled.button.opacity === "0.5" && t1.disabled.button.cursor === "default" && same(t1.disabledAfter.calls, []) && t1.disabledAfter.checked === "true" &&
+      t1shape(t1.big, 1.6, true) && t1.big.track.bg === T1_GREY.trackOn;
+    checks.push([`31 T1 (5.7): the adopted Toggle (plain, no on colour) mounted alone through the app's React (${t1.mounted}) — a switch "${t1.off.label}" aria-checked ${t1.off.checked}, Tab stop ${t1.off.tab}, the button exactly the track (${t1.off.button.w} × ${t1.off.button.h}, padding ${t1.off.button.pad.join(" ")}); the track ${t1.off.track.w} × ${t1.off.track.h} ${t1.off.track.bg} off / ${t1.on.track.bg} on; the thumb ${t1.off.thumb.w} px at ${t1.off.thumb.x} (top ${t1.off.thumb.y}) ${t1.off.thumb.bg} off, at ${t1.on.thumb.x} (${t1.on.thumb.right} from the end) ${t1.on.thumb.bg} on; a click asking for ${JSON.stringify(t1.on.calls)}; the flip back sampled ${JSON.stringify(t1.scrub.samples.map((p) => [p.ms, p.x, channel(p.bg)]))} against 200 ms of ${TOGGLE_EASE} (${JSON.stringify(t1.scrub.anims)}); disabled opacity ${t1.disabled.button.opacity}, cursor ${t1.disabled.button.cursor}, a click asking ${JSON.stringify(t1.disabledAfter.calls)}; at 25.6 px ${t1.big.track.w} × ${t1.big.track.h}, the thumb at ${t1.big.thumb.x}`, t1ok]);
+
     await dp.close();
     ranToEnd = true;
   } catch (err) {
