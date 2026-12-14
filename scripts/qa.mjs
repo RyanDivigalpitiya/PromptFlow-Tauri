@@ -27400,6 +27400,558 @@ const trackerLabels = await (async () => {
 })();
 const trackerLabelChecks = trackerLabels.checks;
 
+// ---- 31. tracker: presentation (Project Tracker Phase 5) -------------------------------------------------
+qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.1: Play, the presenting state, Esc");
+// Presentation Mode (the hub dev plan's Phase 5; docs/project-tracker/README.md "Presentation Mode";
+// src/state/presentation.ts, src/lib/presentation.ts, the Play button in src/components/TopBar.tsx).
+// Step 5.1's checks (P1–P8): where Play shows (D9's rule: the desktop and a regular-width iPad window with a
+// counting project; never with none, in a compact iPad window or on the iPhone) and what it draws — the mockup's
+// glyph, in the right group after Undo / Redo and before the focus button, counted by the iPad's fit (P1); pressed,
+// the strip reduced to Play alone at its right end, the accent and the filled glyph, the strip's height and left
+// inset kept, every label read-only, and back (P2); a finger's tap on the iPad, the pressed accent kept under a
+// sticky hover (P3); Esc leaving, the round trip of the outline's edit — the caret back where it was, an empty row
+// kept and pruned only after — and a label's edit ended (P4); Esc left to whatever owns it — an in-app menu, a
+// question, the template sheet, Settings and its field, an earlier layer (P5); the window's shortcuts standing
+// down while presenting but for the text size, ⌘Z swallowed, the iPad menu bar's Undo refused (P6); session-only,
+// nothing persisted (P7); leaving by itself when the pane can no longer be drawn (P8).
+const trackerPresent = await (async () => {
+  const checks = [];
+  const log = {};
+  let ranToEnd = false;
+  const pages = [];
+  try {
+    const APP_IMPORT = `window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`;
+    const PERSIST = (o = {}) => `localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 14, drill: null, focusPaneExpanded: true, focusPaneLayout: "sidebar", focusSidebarWidth: 280, focusTopHeight: "auto", ...o }))});`;
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const near = (a, b, tol = 0.51) => typeof a === "number" && typeof b === "number" && Math.abs(a - b) <= tol;
+    const snap = (nodes) => ({ rev: 1, nodes, canUndo: true, canRedo: true });
+    // Two projects — Apollo (two stages, a completed phase) and Borealis — then plain rows: one with text, an empty
+    // one, a parent with a child (for ⌘⇧E), and filler enough for the outline to scroll.
+    const PRES_NODES = [
+      node("pa", null, 0, "Apollo", "bulletPoint", { trackerRole: "project", boldRanges: [0, 6] }),
+      node("pas", "pa", 0, "Alpha", "bulletPoint", { trackerRole: "stage", boldRanges: [0, 5] }),
+      node("pap1", "pas", 0, "First phase", "checkbox", { isCompleted: true, completedAt: T, boldRanges: [0, 11] }),
+      node("pap2", "pas", 1024, "Second phase", "checkbox", { boldRanges: [0, 12] }),
+      node("pap3", "pas", 2048, "Third phase", "checkbox", { boldRanges: [0, 11] }),
+      node("pbs", "pa", 1024, "Beta", "bulletPoint", { trackerRole: "stage", boldRanges: [0, 4] }),
+      node("pbp1", "pbs", 0, "Beta one", "checkbox", { boldRanges: [0, 8] }),
+      node("pbp2", "pbs", 1024, "Beta two", "checkbox", { boldRanges: [0, 8] }),
+      node("pb", null, 1024, "Borealis", "bulletPoint", { trackerRole: "project", boldRanges: [0, 8] }),
+      node("pbx", "pb", 0, "Only", "bulletPoint", { trackerRole: "stage", boldRanges: [0, 4] }),
+      node("pbq1", "pbx", 0, "One phase", "checkbox", { boldRanges: [0, 9] }),
+      node("po0", null, 2048, "Outline row zero", "bulletPoint"),
+      node("px", null, 3072, "", "bulletPoint"),
+      node("pk", null, 4096, "A parent", "bulletPoint"),
+      node("pkc", "pk", 0, "Its child", "bulletPoint"),
+      ...Array.from({ length: 60 }, (_, i) => node(`pf${i}`, null, (5 + i) * 1024, `Filler row ${i}`, "bulletPoint")),
+    ];
+    // The same tree with no flag anywhere: no project counts, so no pane and no Play.
+    const PLAIN_NODES = PRES_NODES.map((n) => ({ ...n, trackerRole: undefined }));
+    const deskPage = async (nodes, { width = 1440, height = 900, persist = {} } = {}) => {
+      const pg = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark" });
+      pages.push(pg);
+      pg.on("pageerror", (e) => errors.push(String(e)));
+      pg.on("console", (m) => {
+        if (m.type() === "error") errors.push(m.text());
+      });
+      await pg.addInitScript(tauriStub, snap(nodes));
+      await pg.addInitScript(APP_IMPORT + PERSIST(persist));
+      await pg.goto(URL_, { waitUntil: "domcontentloaded" });
+      await pg.waitForSelector(".node-row", { timeout: 15000 });
+      await pg.addStyleTag({ content: "html,body{background:#101014 !important}" });
+      await pg.waitForTimeout(400);
+      return pg;
+    };
+    const padPage = async (nodes, { width = 1032, height = 1376, idiom = "pad", hasTouch = false } = {}) => {
+      const pg = await shellPage(snap(nodes), { width, height, idiom, hasTouch, init: APP_IMPORT + PERSIST() });
+      pages.push(pg);
+      await pg.waitForTimeout(400);
+      return pg;
+    };
+    const frames = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const settle = async (pg) => {
+      await frames(pg);
+      await pg.waitForTimeout(120);
+      await frames(pg);
+    };
+    const PLAY = ".topbar .bar-btn:has(.play-glyph)";
+    /** The TopBar as drawn: its box, padding, font and fit count; what each group holds; every right-group button
+     * (its label, pressed state, colour and box); Play's place and glyph; the accent and the dim resolved. */
+    const topOf = (pg) =>
+      pg.evaluate(() => {
+        const q = (n) => Math.round(n * 100) / 100;
+        const t = document.querySelector(".topbar");
+        const tr = t.getBoundingClientRect();
+        const cs = getComputedStyle(t);
+        const btn = (el) => {
+          const r = el.getBoundingClientRect();
+          return { label: el.getAttribute("aria-label") ?? el.getAttribute("title"), pressed: el.getAttribute("aria-pressed"), color: getComputedStyle(el).color, x: q(r.left), r: q(r.right), w: q(r.width), h: q(r.height) };
+        };
+        const play = t.querySelector(".bar-btn:has(.play-glyph)");
+        const svg = play?.querySelector("svg");
+        const path = svg?.querySelector("path");
+        const probe = document.createElement("span");
+        document.body.append(probe);
+        probe.style.color = "var(--accent)";
+        const accent = getComputedStyle(probe).color;
+        probe.style.color = "var(--text-dim)";
+        const dim = getComputedStyle(probe).color;
+        probe.remove();
+        const gs = svg ? getComputedStyle(svg) : null;
+        return {
+          h: q(tr.height),
+          stripR: q(tr.right),
+          pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft],
+          fitN: t.getAttribute("data-fit-n"),
+          btns: t.querySelectorAll(".bar-btn").length,
+          left: t.querySelector(".topbar-left").children.length,
+          center: t.querySelector(".topbar-center").children.length,
+          right: [...t.querySelectorAll(".topbar-right .bar-btn")].map(btn),
+          play: play
+            ? {
+                ...btn(play),
+                title: play.getAttribute("title"),
+                active: play.classList.contains("active"),
+                index: [...play.parentElement.children].indexOf(play),
+                svg: { vb: svg.getAttribute("viewBox"), w: q(svg.getBoundingClientRect().width), h: q(svg.getBoundingClientRect().height), d: path.getAttribute("d"), fill: gs.fill, stroke: gs.stroke, sw: gs.strokeWidth, join: gs.strokeLinejoin, cap: gs.strokeLinecap },
+              }
+            : null,
+          tplW: (() => {
+            const s = t.querySelector('.bar-btn[aria-label="Templates"] svg');
+            return s ? q(s.getBoundingClientRect().width) : null;
+          })(),
+          accent,
+          dim,
+        };
+      });
+    /** Presentation Mode's state, the labels' read-only switch and the pane's class, the window's focus and what
+     * has the DOM focus, and the outline's live caret (offsets in its editor's text). */
+    const presOf = (pg) =>
+      pg.evaluate(async () => {
+        const P = await window.__PF_APP_IMPORT("/src/state/presentation.ts");
+        const L = await window.__PF_APP_IMPORT("/src/state/trackerLabel.ts");
+        const ws = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+        const sel = (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState();
+        const a = document.activeElement;
+        const ed = a?.classList.contains("node-editor") ? a : null;
+        let caret = null;
+        if (ed) {
+          const s = getSelection();
+          if (s.rangeCount && ed.contains(s.focusNode)) {
+            const rg = document.createRange();
+            rg.selectNodeContents(ed);
+            rg.setEnd(s.focusNode, s.focusOffset);
+            caret = rg.toString().length;
+          }
+        }
+        return {
+          on: P.presentingNow(),
+          ro: L.labelsReadOnly(),
+          paneRO: !!document.querySelector(".tracker-pane.tracker-readonly"),
+          label: L.labelEdit()?.id ?? null,
+          focusId: ws.focusId,
+          row: ed ? ed.closest(".node-row")?.dataset.nodeId ?? null : null,
+          active: a ? (a.classList.contains("tracker-editing") ? "label" : a.tagName.toLowerCase()) : null,
+          caret,
+          sel: sel.isActive(),
+          fontSize: ws.fontSize,
+          focusPane: ws.focusPaneExpanded,
+          collapsed: [...ws.collapsed],
+          drill: ws.drill,
+        };
+      });
+    const callsNow = (pg) => pg.evaluate(() => window.__PF_QA_CALLS.length);
+    const cmdsSince = (pg, mark) => pg.evaluate((mark) => window.__PF_QA_CALLS.slice(mark).map((c) => c.cmd).filter((c) => c !== "log_msg" && c !== "window_chrome_insets"), mark);
+    const deletesSince = (pg, mark) => pg.evaluate((m) => window.__PF_QA_CALLS.slice(m).filter((c) => c.cmd === "delete_node").map((c) => c.args.node), mark);
+    const wsCall = (pg, fn, ...args) =>
+      pg.evaluate(async ({ fn, args }) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState()[fn](...args), { fn, args });
+    /** Every keydown's `defaultPrevented` as the page left it: a window CAPTURE listener read in a LATER task
+     * (CLAUDE.md, *Headless visual QA*: never in a bubble listener or a microtask). */
+    const KEYLOG = () => {
+      window.__qaKeys = [];
+      window.addEventListener("keydown", (e) => setTimeout(() => window.__qaKeys.push([e.key, e.metaKey, e.shiftKey, e.altKey, e.defaultPrevented]), 0), true);
+    };
+    const keysSince = (pg, mark) => pg.evaluate((m) => window.__qaKeys.slice(m), mark);
+    const keyMark = (pg) => pg.evaluate(() => window.__qaKeys.length);
+    const press = async (pg, key) => {
+      await pg.keyboard.press(key);
+      await settle(pg);
+    };
+    const clickPlay = async (pg) => {
+      await pg.locator(PLAY).click();
+      await settle(pg);
+    };
+    const park = async (pg) => {
+      await pg.mouse.move(700, 600, { steps: 2 });
+      await pg.waitForTimeout(150);
+    };
+    const leave = async (pg) => {
+      await pg.evaluate(async () => {
+        document.activeElement?.blur?.();
+        (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().clearFocus();
+      });
+      await settle(pg);
+    };
+
+    // ---- P1 (5.1, D9, D11, D20): where Play shows, and what it draws ---------------------------------------------
+    // The desktop page with a counting project: Play first in the right group (the desktop has no Undo / Redo),
+    // before the focus button; "Presentation Mode", not pressed; the mockup's .ic-play — the triangle on the 14-unit
+    // grid at the neighbours' 1.1 stroke, round joins, unfilled — at the strip's icon size (the Templates icon's, at
+    // text 14 and at 20) in the strip's dim. The same tree with no flag: no Play, the strip as before. The iPad at
+    // 1032 px: Play after Undo and Redo, before the focus button, and data-fit-n counting it (it equals the buttons
+    // rendered); at 699 px (compact, no pane) none; the iPhone none, at 420 or at the open Duo's 867.
+    const p1 = {};
+    const dp = await deskPage(PRES_NODES);
+    await dp.evaluate(KEYLOG);
+    await park(dp);
+    p1.desk = await topOf(dp);
+    await wsCall(dp, "setFont", 20);
+    await settle(dp);
+    p1.desk20 = await topOf(dp);
+    await wsCall(dp, "setFont", 14);
+    await settle(dp);
+    {
+      const plain = await deskPage(PLAIN_NODES);
+      p1.plain = await topOf(plain);
+      p1.plainPanes = await plain.evaluate(() => document.querySelectorAll(".tracker-pane").length);
+      await plain.close();
+    }
+    {
+      const ip = await padPage(PRES_NODES);
+      p1.pad = await topOf(ip);
+      await ip.setViewportSize({ width: 699, height: 1376 });
+      await settle(ip);
+      p1.padCompact = await topOf(ip);
+      await ip.close();
+      for (const [name, size] of [["phone", { width: 420, height: 810 }], ["phoneWide", { width: 867, height: 635 }]]) {
+        const pp = await padPage(PRES_NODES, { ...size, idiom: "phone" });
+        p1[name] = await topOf(pp);
+        await pp.close();
+      }
+    }
+    log.p1 = { desk: p1.desk.play, deskRight: p1.desk.right.map((x) => x.label), desk20: p1.desk20.play?.svg, plainRight: p1.plain.right.map((x) => x.label), pad: p1.pad.right.map((x) => x.label), padFit: [p1.pad.fitN, p1.pad.btns], padCompact: p1.padCompact.play, phone: p1.phone.play, phoneWide: p1.phoneWide.play };
+    const glyphOk = (g, size) => g && g.vb === "0 0 14 14" && g.d === "M4.4 2.7 L11.2 7 L4.4 11.3 Z" && g.fill === "none" && g.sw === "1.1px" && g.join === "round" && g.cap === "round" && near(g.w, size, 0.05) && near(g.h, size, 0.05);
+    const p1ok =
+      p1.desk.play?.index === 0 && p1.desk.right[0]?.label === "Presentation Mode" && /^Show focus sidebar|^Hide focus sidebar|^Focus sidebar/.test(p1.desk.right[1]?.label ?? "") &&
+      p1.desk.play.pressed === "false" && p1.desk.play.title === "Presentation Mode" && !p1.desk.play.active && p1.desk.play.color === p1.desk.dim &&
+      glyphOk(p1.desk.play.svg, p1.desk.tplW) && near(p1.desk.tplW, 14, 0.05) && glyphOk(p1.desk20.play?.svg, p1.desk20.tplW) && p1.desk20.tplW > 14.5 &&
+      p1.plain.play === null && p1.plainPanes === 0 && same(p1.plain.right.map((x) => x.label), p1.desk.right.slice(1).map((x) => x.label)) &&
+      p1.pad.right[0]?.label === "Undo" && p1.pad.right[1]?.label === "Redo" && p1.pad.play?.index === 2 && p1.pad.right[2]?.label === "Presentation Mode" && /^Focus pane/.test(p1.pad.right[3]?.label ?? "") && Number(p1.pad.fitN) === p1.pad.btns &&
+      p1.padCompact.play === null && Number(p1.padCompact.fitN) === p1.padCompact.btns && Number(p1.padCompact.fitN) === p1.pad.btns - 1 &&
+      p1.phone.play === null && p1.phoneWide.play === null;
+    checks.push([`31 P1 (5.1, D9, D11, D20): Play shows where the pane can be drawn — on the desktop page with a counting project first in the right group (${JSON.stringify(p1.desk.right.map((x) => x.label))}), "${p1.desk.play?.title}", pressed ${p1.desk.play?.pressed}, the mockup's triangle (${p1.desk.play?.svg.d}, viewBox ${p1.desk.play?.svg.vb}, stroke ${p1.desk.play?.svg.sw}, fill ${p1.desk.play?.svg.fill}) at the Templates icon's ${p1.desk.tplW} px (at text 20 ${p1.desk20.play?.svg.w} of ${p1.desk20.tplW}) in the dim ${p1.desk.play?.color}; none with no project (${JSON.stringify(p1.plain.right.map((x) => x.label))}); on the iPad at 1032 px after Undo and Redo (${JSON.stringify(p1.pad.right.map((x) => x.label))}), data-fit-n ${p1.pad.fitN} = ${p1.pad.btns} buttons; none at 699 px (fit ${p1.padCompact.fitN} = ${p1.padCompact.btns}), on the iPhone at 420 or 867`, p1ok]);
+
+    // ---- P2 (5.1, D11): pressed — the strip reduced to Play alone, and back ---------------------------------------
+    // A click on Play: presenting; the left and centre groups empty, the right group Play alone, at the strip's right
+    // end (14 px in), "Leave Presentation Mode", pressed, in the accent with its triangle filled in it; the strip
+    // still 44 px tall with the traffic lights' 84 px left inset; every label read-only (the pane's `.tracker-readonly`).
+    // Play again: not presenting, the strip exactly as before, the labels editable. On the iPad page: data-fit-n 1 (one
+    // button) while presenting, its left inset kept, and back to the full count.
+    const p2 = {};
+    p2.before = await topOf(dp);
+    await clickPlay(dp);
+    p2.on = await topOf(dp);
+    p2.st = await presOf(dp);
+    await clickPlay(dp);
+    await park(dp);
+    p2.off = await topOf(dp);
+    p2.stOff = await presOf(dp);
+    {
+      const ip = await padPage(PRES_NODES);
+      await park(ip);
+      p2.padBefore = await topOf(ip);
+      await clickPlay(ip);
+      p2.padOn = await topOf(ip);
+      await clickPlay(ip);
+      await park(ip);
+      p2.padOff = await topOf(ip);
+      await ip.close();
+    }
+    log.p2 = { on: { left: p2.on.left, center: p2.on.center, right: p2.on.right, pad: p2.on.pad, h: p2.on.h, play: p2.on.play }, st: p2.st, padOn: { fitN: p2.padOn.fitN, btns: p2.padOn.btns, pad: p2.padOn.pad }, padOff: p2.padOff.fitN };
+    const p2ok =
+      p2.st.on && p2.st.ro && p2.st.paneRO &&
+      p2.on.left === 0 && p2.on.center === 0 && p2.on.right.length === 1 && p2.on.btns === 1 && p2.on.play?.label === "Leave Presentation Mode" && p2.on.play.title === "Leave Presentation Mode" && p2.on.play.pressed === "true" && p2.on.play.active &&
+      p2.on.play.color === p2.on.accent && p2.on.play.svg.fill === p2.on.accent && p2.on.accent !== p2.on.dim && near(p2.on.play.r, p2.on.stripR - 14, 0.05) &&
+      p2.on.h === 44 && same(p2.on.pad, p2.before.pad) && p2.on.pad[3] === "84px" &&
+      !p2.stOff.on && !p2.stOff.ro && !p2.stOff.paneRO && same(p2.off, p2.before) &&
+      p2.padOn.fitN === "1" && p2.padOn.btns === 1 && same(p2.padOn.pad, p2.padBefore.pad) && p2.padOn.play?.pressed === "true" && same(p2.padOff, p2.padBefore);
+    checks.push([`31 P2 (5.1, D11): Play pressed on the desktop page — presenting (${p2.st.on}), the labels read-only (${p2.st.ro}, the pane ${p2.st.paneRO ? ".tracker-readonly" : "NOT read-only"}); the strip Play alone (left ${p2.on.left}, centre ${p2.on.center}, right ${JSON.stringify(p2.on.right.map((x) => x.label))}) at its right end (${p2.on.play?.r} of ${p2.on.stripR}), pressed ${p2.on.play?.pressed}, in the accent ${p2.on.play?.color} with its triangle filled ${p2.on.play?.svg.fill}, the strip ${p2.on.h} px with its padding ${p2.on.pad.join(" ")}; pressed again, the strip exactly as before (${same(p2.off, p2.before)}) and the labels editable; on the iPad data-fit-n ${p2.padBefore.fitN} → ${p2.padOn.fitN} (${p2.padOn.btns} button), the left inset ${p2.padOn.pad[3]} kept, and back to ${p2.padOff.fitN}`, p2ok]);
+
+    // ---- P3 (5.1, D19): a finger on the iPad — a trusted tap on Play presents, the pressed accent kept under the
+    // tap's sticky :hover (finger mode puts an active button's hover back to its accent), a second tap leaves.
+    const p3 = {};
+    {
+      const tp = await padPage(PRES_NODES, { hasTouch: true });
+      await settle(tp);
+      const tapPlay = async () => {
+        const bb = await tp.locator(PLAY).boundingBox();
+        await tp.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+        await settle(tp);
+      };
+      p3.finger = await tp.evaluate(() => document.documentElement.dataset.finger ?? null);
+      await tapPlay();
+      p3.on = await topOf(tp);
+      p3.st = await presOf(tp);
+      await tapPlay();
+      p3.off = await presOf(tp);
+      await tp.close();
+    }
+    log.p3 = { finger: p3.finger, on: p3.on.play, st: p3.st.on, off: p3.off.on };
+    checks.push([`31 P3 (5.1, D19): on the iPad page with a touchscreen (finger mode ${p3.finger}), a trusted tap on Play presents (${p3.st.on}), Play alone (${p3.on.btns}) and pressed in the accent under the tap's sticky hover (${p3.on.play?.color} vs ${p3.on.accent}); a second tap leaves (${!p3.off.on})`, p3.finger !== null && p3.st.on && p3.on.btns === 1 && p3.on.play?.color === p3.on.accent && p3.on.play?.svg.fill === p3.on.accent && !p3.off.on]);
+
+    // ---- P4 (5.1, D11, D13): Esc leaves; the outline's edit and a label's across the round trip -----------------
+    // A row edited with its caret moved two characters back from its end: Play (its mousedown prevented, so the caret
+    // is still there to note) ends the edit — no editor, no window focus — and sends nothing; a plain Escape at the
+    // window leaves (prevented), and the row has its caret back, at the same offset, its text unchanged, nothing
+    // sent. An EMPTY row edited: Play keeps it (no delete_node through a wait), Esc gives it its caret back, and
+    // leaving it afterwards prunes it as today. A project's name being edited: Play ends the edit (read-only); a click
+    // on a stage's name while presenting begins nothing; Esc, and the name edits again.
+    const p4 = {};
+    {
+      const pg = dp;
+      await wsCall(pg, "focusNode", "po0", "main", { type: "end" });
+      await settle(pg);
+      await press(pg, "ArrowLeft");
+      await press(pg, "ArrowLeft");
+      p4.editing = await presOf(pg);
+      let mark = await callsNow(pg);
+      const km = await keyMark(pg);
+      await clickPlay(pg);
+      p4.entered = await presOf(pg);
+      await press(pg, "Escape");
+      p4.left = await presOf(pg);
+      p4.keys = await keysSince(pg, km);
+      p4.cmds = await cmdsSince(pg, mark);
+      p4.text = await pg.evaluate(() => document.querySelector('.node-row[data-node-id="po0"] .node-editor')?.textContent ?? null);
+      await leave(pg);
+      // The empty row.
+      await wsCall(pg, "focusNode", "px", "main", { type: "end" });
+      await settle(pg);
+      mark = await callsNow(pg);
+      await clickPlay(pg);
+      await pg.waitForTimeout(300);
+      p4.emptyEntered = { st: await presOf(pg), deletes: await deletesSince(pg, mark) };
+      await press(pg, "Escape");
+      p4.emptyLeft = await presOf(pg);
+      p4.emptyKept = await deletesSince(pg, mark);
+      await leave(pg);
+      await pg.waitForTimeout(200);
+      p4.emptyPruned = await deletesSince(pg, mark);
+      // A label's edit.
+      const PNAME = '.tracker-project[data-project-id="pa"] .tracker-pname';
+      const SNAME = '.tracker-stage[data-stage-id="pas"] .tracker-sname';
+      await pg.locator(PNAME).click();
+      await settle(pg);
+      p4.labelBefore = await presOf(pg);
+      await clickPlay(pg);
+      p4.labelEntered = await presOf(pg);
+      p4.labelEditable = await pg.evaluate((s) => document.querySelector(s).getAttribute("contenteditable"), PNAME);
+      mark = await callsNow(pg);
+      await pg.locator(SNAME).click();
+      await settle(pg);
+      p4.stageClick = { st: await presOf(pg), cmds: await cmdsSince(pg, mark) };
+      await press(pg, "Escape");
+      await pg.locator(PNAME).click();
+      await settle(pg);
+      p4.labelAfter = await presOf(pg);
+      await leave(pg);
+    }
+    log.p4 = p4;
+    const p4ok =
+      p4.editing.row === "po0" && p4.editing.caret === "Outline row zero".length - 2 &&
+      p4.entered.on && p4.entered.focusId === null && p4.entered.row === null && p4.entered.active === "body" &&
+      !p4.left.on && same(p4.keys.map((k) => [k[0], k[4]]), [["Escape", true]]) && p4.left.focusId === "po0" && p4.left.row === "po0" && p4.left.caret === "Outline row zero".length - 2 && p4.text === "Outline row zero" && same(p4.cmds, []) &&
+      p4.emptyEntered.st.on && p4.emptyEntered.st.focusId === null && same(p4.emptyEntered.deletes, []) && !p4.emptyLeft.on && p4.emptyLeft.row === "px" && same(p4.emptyKept, []) && same(p4.emptyPruned, ["px"]) &&
+      p4.labelBefore.label === "pa" && p4.labelBefore.active === "label" && p4.labelEntered.on && p4.labelEntered.label === null && p4.labelEntered.ro && p4.labelEditable === null &&
+      p4.stageClick.st.label === null && same(p4.stageClick.cmds, []) && p4.stageClick.st.on && !p4.labelAfter.on && p4.labelAfter.label === "pa";
+    checks.push([`31 P4 (5.1, D11, D13): a row edited with its caret at ${p4.editing.caret}: Play ends the edit (window focus ${p4.entered.focusId}, the DOM's ${p4.entered.active}); a plain Escape leaves (keys ${JSON.stringify(p4.keys)}) and the row has its caret back at ${p4.left.caret} (row ${p4.left.row}), its text "${p4.text}", nothing sent (${JSON.stringify(p4.cmds)}); an empty row edited: Play keeps it (deletes ${JSON.stringify(p4.emptyEntered.deletes)}), Esc gives it the caret back (${p4.emptyLeft.row}), leaving it afterwards prunes it (${JSON.stringify(p4.emptyPruned)}); a project's name being edited (${p4.labelBefore.label}): Play ends its edit (${p4.labelEntered.label}, contenteditable ${p4.labelEditable}), a stage name's click begins nothing (${p4.stageClick.st.label}, sent ${JSON.stringify(p4.stageClick.cmds)}), and after Esc the name edits again (${p4.labelAfter.label})`, p4ok]);
+
+    // ---- P5 (5.1, D11; the five keyboard layers): Esc is left to whatever owns it --------------------------------
+    // While presenting, an Escape is taken first by: an in-app menu (the iPad page: the Templates menu opened through
+    // its own module, closed by the Escape, which reaches nothing else) — a question (the in-app ask, answered no) —
+    // the template sheet (a clean new template, closed) — Settings with its field focused (the Escape left alone);
+    // each time Presentation Mode stays on, and the next plain Escape leaves it. An Escape a capture listener prevents
+    // first (an earlier layer) is left alone too; ⇧Esc and ⌘Esc are not Esc.
+    const p5 = {};
+    {
+      const ip = await padPage(PRES_NODES);
+      await ip.evaluate(KEYLOG);
+      await clickPlay(ip);
+      const on = async () => (await presOf(ip)).on;
+      // A menu.
+      await ip.evaluate(async () => {
+        const { openTemplatesMenu } = await window.__PF_APP_IMPORT("/src/state/menus.ts");
+        await openTemplatesMenu(document.querySelector(".topbar .bar-btn"), 1);
+      });
+      await ip.waitForSelector(".rowmenu, [role='menu']", { timeout: 4000 }).catch(() => {});
+      await settle(ip);
+      p5.menuUp = await ip.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/menus.ts")).useMenus.getState().open !== null);
+      await press(ip, "Escape");
+      p5.menu = { closed: await ip.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/menus.ts")).useMenus.getState().open === null), on: await on() };
+      // A question.
+      await ip.evaluate(async () => {
+        const { requestAsk } = await window.__PF_APP_IMPORT("/src/state/ask.ts");
+        window.__qaAsk = requestAsk({ title: "A question", message: "Over the presentation?", confirmLabel: "Yes", tone: "confirm", preview: null });
+      });
+      await settle(ip);
+      p5.askUp = await ip.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/ask.ts")).askOpen());
+      await press(ip, "Escape");
+      p5.ask = { answer: await ip.evaluate(() => window.__qaAsk), on: await on() };
+      // The template sheet.
+      await ip.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/templateEditor.ts")).useTemplateEditor.getState().openNew());
+      await settle(ip);
+      p5.sheetUp = await ip.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/templateEditor.ts")).templateEditorOpen());
+      await press(ip, "Escape");
+      await ip.waitForTimeout(300);
+      p5.sheet = { closed: !(await ip.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/templateEditor.ts")).templateEditorOpen())), on: await on() };
+      // Settings.
+      await ip.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/settings.ts")).useSettings.getState().openSettings(true));
+      await settle(ip);
+      p5.settingsUp = await ip.evaluate(() => !!document.querySelector(".settings-panel"));
+      await press(ip, "Escape");
+      p5.settings = { on: await on() };
+      await ip.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/settings.ts")).useSettings.getState().openSettings(false));
+      await settle(ip);
+      // A field that takes typing with the focus (staged: Presentation Mode leaves none of the app's own reachable
+      // but Settings' and the sheet's, which own their Escape themselves — this is the rule's belt).
+      await ip.evaluate(() => {
+        const f = document.createElement("input");
+        f.id = "qa-field";
+        document.body.append(f);
+        f.focus();
+      });
+      await press(ip, "Escape");
+      p5.field = { on: await on() };
+      await ip.evaluate(() => document.getElementById("qa-field").remove());
+      await settle(ip);
+      // An earlier layer's Escape, and the modified ones.
+      await ip.evaluate(() => {
+        window.__qaTake = (e) => {
+          if (e.key === "Escape") e.preventDefault();
+        };
+        window.addEventListener("keydown", window.__qaTake, true);
+      });
+      await press(ip, "Escape");
+      p5.prevented = { on: await on() };
+      await ip.evaluate(() => window.removeEventListener("keydown", window.__qaTake, true));
+      await press(ip, "Shift+Escape");
+      await press(ip, "Meta+Escape");
+      p5.modified = { on: await on() };
+      const km = await keyMark(ip);
+      await press(ip, "Escape");
+      p5.last = { on: await on(), keys: await keysSince(ip, km) };
+      await ip.close();
+    }
+    log.p5 = p5;
+    const p5ok =
+      p5.menuUp && p5.menu.closed && p5.menu.on && p5.askUp && p5.ask.on && p5.sheetUp && p5.sheet.closed && p5.sheet.on && p5.settingsUp && p5.settings.on && p5.field.on && p5.prevented.on && p5.modified.on &&
+      !p5.last.on && same(p5.last.keys.map((k) => [k[0], k[4]]), [["Escape", true]]);
+    checks.push([`31 P5 (5.1, D11, the five layers): while presenting an Escape is left to its owner — a menu (up ${p5.menuUp}, closed ${p5.menu.closed}, still presenting ${p5.menu.on}), a question (up ${p5.askUp}, still presenting ${p5.ask.on}), the template sheet (up ${p5.sheetUp}, closed ${p5.sheet.closed}, still presenting ${p5.sheet.on}), Settings (up ${p5.settingsUp}, still presenting ${p5.settings.on}), a field with the focus (${p5.field.on}), an earlier layer's prevented Escape (${p5.prevented.on}), ⇧Esc and ⌘Esc (${p5.modified.on}); then a plain Escape leaves (${!p5.last.on}, ${JSON.stringify(p5.last.keys)})`, p5ok]);
+
+    // ---- P6 (5.1, D13, D17; the window's shortcuts while presenting) ---------------------------------------------
+    // Presenting on the desktop page: ⌘= / ⌘0 still change the text size (the lanes with it, D17); ⌘Z and ⇧⌘Z are
+    // prevented and reach no store (no undo / redo invoke); ⌘⇧E collapses nothing, ⌥⇧F leaves the focus pane as it
+    // was, ⌘] / ⌘[ drill nowhere; the iPad menu bar's Undo (its event) is refused. After leaving, ⌥⇧F toggles the pane
+    // and ⌘Z reaches the store again — the stand-down is Presentation Mode's.
+    const p6 = {};
+    {
+      const pg = dp;
+      await clickPlay(pg);
+      const st0 = await presOf(pg);
+      const mark = await callsNow(pg);
+      const km = await keyMark(pg);
+      await press(pg, "Meta+=");
+      p6.font = (await presOf(pg)).fontSize;
+      p6.paneFont = await pg.evaluate(() => getComputedStyle(document.querySelector(".tracker-pane")).fontSize);
+      await press(pg, "Meta+0");
+      p6.font0 = (await presOf(pg)).fontSize;
+      for (const k of ["Meta+z", "Meta+Shift+z", "Meta+Shift+KeyE", "Alt+Shift+KeyF", "Meta+BracketRight", "Meta+BracketLeft"]) await press(pg, k);
+      await pg.evaluate(() => window.__PF_QA_EVENT("menu-undo-redo", "undo"));
+      await settle(pg);
+      p6.st = await presOf(pg);
+      p6.cmds = await cmdsSince(pg, mark);
+      p6.keys = await keysSince(pg, km);
+      p6.st0 = st0;
+      await press(pg, "Escape");
+      const m2 = await callsNow(pg);
+      await press(pg, "Alt+Shift+KeyF");
+      p6.afterPane = (await presOf(pg)).focusPane;
+      await press(pg, "Alt+Shift+KeyF");
+      await press(pg, "Meta+z");
+      p6.afterCmds = await cmdsSince(pg, m2);
+    }
+    log.p6 = p6;
+    const zKeys = p6.keys.filter((k) => k[0].toLowerCase() === "z");
+    const p6ok =
+      p6.st0.on && p6.font === 15 && p6.paneFont === "15px" && p6.font0 === 14 && p6.st.on && same(p6.st.collapsed, p6.st0.collapsed) && p6.st.focusPane === p6.st0.focusPane && p6.st.drill === p6.st0.drill &&
+      zKeys.length === 2 && zKeys.every((k) => k[4] === true) && !p6.cmds.includes("undo") && !p6.cmds.includes("redo") && !p6.cmds.includes("set_collapsed") &&
+      p6.afterPane === !p6.st0.focusPane && p6.afterCmds.includes("undo");
+    checks.push([`31 P6 (5.1, D13, D17): while presenting ⌘= / ⌘0 still size the text (${p6.st0.fontSize} → ${p6.font} → ${p6.font0}); ⌘Z and ⇧⌘Z are prevented (${JSON.stringify(zKeys)}) and reach no store, nor does the menu bar's Undo (sent ${JSON.stringify(p6.cmds)}); ⌘⇧E, ⌥⇧F, ⌘] and ⌘[ change nothing (collapsed ${JSON.stringify(p6.st.collapsed)}, the pane ${p6.st.focusPane}, drill ${p6.st.drill}); after leaving ⌥⇧F toggles the pane (${p6.afterPane}) and ⌘Z undoes (${JSON.stringify(p6.afterCmds)})`, p6ok]);
+
+    // ---- P7 (5.1, D11): session-only — never persisted, never seeded --------------------------------------------
+    // While presenting, past the window state's 250 ms debounce, no stored value anywhere (localStorage, the window's
+    // `pf.win.main` and the device seed `pf.lastWindowState` among them, and sessionStorage) says "presenting", and
+    // the window's persisted payload is the one written before; a reload starts not presenting, the strip whole.
+    const p7 = {};
+    {
+      const pg = dp;
+      const stored = () => pg.evaluate(() => ({ win: localStorage.getItem("pf.win.main"), seed: localStorage.getItem("pf.lastWindowState"), all: JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }) }));
+      await wsCall(pg, "setHideCompleted", false);
+      await pg.waitForTimeout(400);
+      p7.before = await stored();
+      await clickPlay(pg);
+      await pg.waitForTimeout(400);
+      p7.during = await stored();
+      p7.on = (await presOf(pg)).on;
+      await pg.reload({ waitUntil: "domcontentloaded" });
+      await pg.waitForSelector(".node-row", { timeout: 15000 });
+      await pg.waitForTimeout(400);
+      await pg.evaluate(KEYLOG);
+      p7.reloaded = { st: await presOf(pg), top: await topOf(pg) };
+    }
+    log.p7 = { on: p7.on, mentions: /presenting/i.test(p7.during.all), same: p7.during.win === p7.before.win && p7.during.seed === p7.before.seed, reloaded: { on: p7.reloaded.st.on, btns: p7.reloaded.top.btns, pressed: p7.reloaded.top.play?.pressed } };
+    checks.push([`31 P7 (5.1, D11): presenting (${p7.on}) is stored nowhere (localStorage and sessionStorage name it ${/presenting/i.test(p7.during.all) ? "SOMEWHERE" : "nowhere"}; the window's and the seed's payloads unchanged ${p7.during.win === p7.before.win && p7.during.seed === p7.before.seed}); a reload starts not presenting (${p7.reloaded.st.on}), the strip whole (${p7.reloaded.top.btns} buttons, Play pressed ${p7.reloaded.top.play?.pressed})`, p7.on && !/presenting/i.test(p7.during.all) && p7.during.win === p7.before.win && p7.during.seed === p7.before.seed && !p7.reloaded.st.on && p7.reloaded.top.play?.pressed === "false" && p7.reloaded.top.btns === p1.desk.btns]);
+
+    // ---- P8 (5.1, D9): leaving by itself ---------------------------------------------------------------------------
+    // Presenting on the desktop page, a peer removes both projects' flags: the pane goes, and with it Presentation
+    // Mode — not presenting, the labels editable, the strip whole with no Play. On the iPad page, presenting at 1032 px
+    // and the window narrowed to 699 (compact: no pane): not presenting; widened again, Play back, not pressed.
+    const p8 = {};
+    {
+      const pg = dp;
+      await clickPlay(pg);
+      p8.on = (await presOf(pg)).on;
+      await pg.evaluate(async () => {
+        const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+        window.__PF_QA_DELTA(["pa", "pb"].map((id) => ({ type: "upsert", node: { ...mirror.get(id), trackerRole: null, updatedAt: mirror.get(id).updatedAt + 9 } })), "w1");
+      });
+      await settle(pg);
+      p8.desk = { st: await presOf(pg), top: await topOf(pg), panes: await pg.evaluate(() => document.querySelectorAll(".tracker-pane").length) };
+      const ip = await padPage(PRES_NODES);
+      await clickPlay(ip);
+      p8.padOn = (await presOf(ip)).on;
+      await ip.setViewportSize({ width: 699, height: 1376 });
+      await settle(ip);
+      p8.compact = { st: await presOf(ip), top: await topOf(ip) };
+      await ip.setViewportSize({ width: 1032, height: 1376 });
+      await settle(ip);
+      p8.back = { st: await presOf(ip), top: await topOf(ip) };
+      await ip.close();
+    }
+    log.p8 = { desk: { on: p8.desk.st.on, ro: p8.desk.st.ro, btns: p8.desk.top.btns, play: p8.desk.top.play, panes: p8.desk.panes }, compact: { on: p8.compact.st.on, play: p8.compact.top.play }, back: { on: p8.back.st.on, pressed: p8.back.top.play?.pressed } };
+    checks.push([`31 P8 (5.1, D9): presenting (${p8.on}), both projects' flags removed by a peer: the pane goes (${p8.desk.panes}) and Presentation Mode with it (${p8.desk.st.on}), the labels editable (${!p8.desk.st.ro}), the strip whole with no Play (${p8.desk.top.btns} buttons, ${p8.desk.top.play === null ? "no Play" : "Play"}); on the iPad presenting (${p8.padOn}) and narrowed to 699 px: not presenting (${p8.compact.st.on}), no Play; widened again Play is back, not pressed (${p8.back.top.play?.pressed})`, p8.on && p8.desk.panes === 0 && !p8.desk.st.on && !p8.desk.st.ro && p8.desk.top.play === null && p8.desk.top.btns === p1.plain.btns && p8.padOn && !p8.compact.st.on && !p8.compact.st.ro && p8.compact.top.play === null && !p8.back.st.on && p8.back.top.play?.pressed === "false"]);
+
+    await dp.close();
+    ranToEnd = true;
+  } catch (err) {
+    log.aborted = String(err?.stack ?? err).slice(0, 600);
+  }
+  for (const p of pages) await p.close().catch(() => {});
+  checks.push([`31: every step of the section ran to its end${log.aborted ? ` (aborted: ${log.aborted})` : ""}`, ranToEnd]);
+  return { checks, log };
+})();
+const trackerPresentChecks = trackerPresent.checks;
+
 // ---- Report ------------------------------------------------------------------
 qaSection('Report');
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
@@ -27648,6 +28200,7 @@ const checks = [
   ...trackerChecks,
   ...trackerPaneChecks,
   ...trackerLabelChecks,
+  ...trackerPresentChecks,
   ["no page errors" + (errors.length ? `: ${JSON.stringify(errors.slice(0, 3))}` : ""), errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -27717,6 +28270,7 @@ console.log("duo     :", JSON.stringify(duo.log));
 console.log("tracker :", JSON.stringify(tracker.log));
 console.log("pane    :", JSON.stringify(trackerPane.log));
 console.log("labels  :", JSON.stringify(trackerLabels.log));
+console.log("present :", JSON.stringify(trackerPresent.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;

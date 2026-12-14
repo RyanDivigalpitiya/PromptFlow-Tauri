@@ -54,6 +54,7 @@ import { installKeyboard } from "./state/keyboard";
 import { installPaneDrawer } from "./state/paneDrawer";
 import { installSwitchCancels } from "./lib/switchCancels";
 import { installTouchSelection } from "./state/touchSelect";
+import { installPresentation, presentingNow } from "./state/presentation";
 import { looksLikePairingCode, PAIRING_CODE_REFUSED, PAIRING_CODE_REFUSED_MOBILE } from "./lib/pairingCode";
 
 /** While a Join waits for the hub's outline, say so — rather than show an empty outline
@@ -312,7 +313,8 @@ export default function App() {
   // the store directly (its clicked Edit ▸ Undo behind the sheet is the accepted gap).
   useEffect(() => {
     const un = onMenuUndoRedo((which) => {
-      if (askOpen() || templateEditorOpen()) return;
+      // Presentation Mode too (D13: nothing edits while it is on).
+      if (askOpen() || templateEditorOpen() || presentingNow()) return;
       void (which === "undo" ? api.undo() : api.redo()).catch((e) => dbg(`menu ${which} failed: ${String(e)}`));
     });
     return () => void un.then((f) => f());
@@ -427,19 +429,23 @@ export default function App() {
     const onSelKey = (e: KeyboardEvent) => {
       // The template editor is modal, and so is the in-app confirm: no node selection acts
       // behind either. (This listener registers before AskHost's, so the ask's own key
-      // swallow cannot reach it first.)
-      if (templateEditorOpen() || askOpen()) return;
+      // swallow cannot reach it first.) Nor behind Presentation Mode, which ended the selection
+      // on entering and hides the outline (step 5.1).
+      if (templateEditorOpen() || askOpen() || presentingNow()) return;
       handleSelectionKey(e);
     };
     window.addEventListener("keydown", onSelKey, true);
     const onKey = (e: KeyboardEvent) => {
       const s = useWindowState.getState();
-      if (templateEditorOpen()) {
+      if (templateEditorOpen() || presentingNow()) {
         // The template editor is modal, so the outline behind it takes none of these —
         // except the font size, which scales the editor too. ⌘Z is SWALLOWED rather
         // than ignored: left unhandled it falls through to the native Edit ▸ Undo,
         // which would undo the outline the user cannot see. (The editor's own fields
-        // claim their ⌘Z before it gets here.)
+        // claim their ⌘Z before it gets here.) Presentation Mode (step 5.1) is the same:
+        // the outline and the focus pane are hidden behind it and nothing edits (D13), so
+        // ⌥⇧F, ⌘[ / ⌘], ⌘E / ⌘D and ⌘⇧E / ⌘⇧D stand down and ⌘Z / ⇧⌘Z are swallowed, while
+        // ⌘= / ⌘− / ⌘0 still scale the lanes with the text size (D17).
         if (!e.metaKey || e.ctrlKey || e.altKey) return;
         if (e.key === "z" || e.key === "Z") {
           e.preventDefault();
@@ -554,6 +560,11 @@ export default function App() {
   // Mobile: touch multi-select (Phase 12.3) — the mode ends with its selection, and a field taking
   // focus ends the selection (`state/touchSelect.ts`). The desktop installs nothing.
   useEffect(() => (caps.touchSelection ? installTouchSelection() : undefined), []);
+
+  // Presentation Mode (the Project Tracker plan's D11, step 5.1; `state/presentation.ts`): Esc leaves it
+  // when no other layer owns that Esc, and it leaves by itself when the pane can no longer be drawn. Where
+  // there is tracker UI (the desktop and the iPad); the iPhone installs nothing.
+  useEffect(() => (caps.projectTracker ? installPresentation() : undefined), []);
 
   const bgTint = useSettings((s) => s.bgTint);
   // Mobile has no glass behind the window to tint, so its background is solid.

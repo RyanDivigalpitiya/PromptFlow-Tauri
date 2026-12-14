@@ -355,6 +355,12 @@ body {
   color: var(--accent);
 }
 
+/* Presentation Mode's Play (Project Tracker plan step 5.1, TopBar.tsx): pressed while presenting — the
+   accent, as every pressed TopBar button is, and its triangle filled (pt.css `.pf-btn.on .ic-play`). */
+.bar-btn.active .play-glyph {
+  fill: currentColor;
+}
+
 /* ---------- Outline scroll host ---------- */
 
 .outline-scroll {

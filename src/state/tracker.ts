@@ -1,5 +1,6 @@
-import { caps } from "../lib/platform";
+import { caps, widthClass } from "../lib/platform";
 import { deriveTracker, type EffectiveRole, type TrackedProject, type TrackedStage, type Tracker } from "../lib/tracker";
+import { trackerPaneShown } from "../lib/trackerPane";
 import { mirror } from "./mirror";
 
 /**
@@ -112,6 +113,19 @@ export function trackerChipOf(id: string): TrackerChip | null {
  * only when such an edit happens after a structure change. */
 export function isTrackedRow(id: string): boolean {
   return currentTracker().roles.has(id);
+}
+
+/** D9, now: whether this window draws the pane — `trackerPaneShown` over this page's tracker UI, its width
+ * class (the desktop's is always regular; an iPad's follows its width) and the memoised derivation's count of
+ * counting projects. The same answer `useTrackerPaneShown` (components/ProjectTracker.tsx) renders by, read
+ * outside React: Presentation Mode presents only while it holds (`state/presentation.ts`). On the iPhone it
+ * derives nothing. */
+export function trackerPaneShownNow(): boolean {
+  return trackerPaneShown({
+    tracker: caps.projectTracker,
+    width: caps.projectTracker && caps.dockByWidth ? widthClass() : "regular",
+    projects: caps.projectTracker ? currentTracker().projects.length : 0,
+  });
 }
 
 // ---- the row a tracker gesture acted on (the Phase 3 review) --------------------------------------
