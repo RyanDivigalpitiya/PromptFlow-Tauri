@@ -260,8 +260,16 @@ export function OutlineView() {
   // like the Swift attemptScroll). A row already at least partly visible — e.g. one
   // the user just clicked — is left exactly where it is, so clicking a node never
   // yanks the view to an "optimal" position for it.
+  //
+  // A focus that keeps the scroll place (`focusNode`'s `keepScroll`: Presentation Mode giving an edit back, the
+  // Project Tracker's Phase 5 review) makes no reveal scroll for its own epoch, so a round trip with the edited row
+  // scrolled out of view leaves the outline where it was; a later change of `rows` acts as it always has.
+  const revealedEpoch = useRef(focusEpoch);
   useEffect(() => {
+    const fresh = revealedEpoch.current !== focusEpoch;
+    revealedEpoch.current = focusEpoch;
     if (!focusId) return;
+    if (fresh && useWindowState.getState().focusKeepsScroll) return;
     const idx = rows.findIndex((r) => r.kind === "node" && r.nodeId === focusId);
     if (idx < 0) return;
     const scrollEl = scrollRef.current;
@@ -330,6 +338,8 @@ export function OutlineView() {
     let later: ReturnType<typeof setTimeout> | null = null;
     /** Until when the follow watches (`performance.now()` ms; 0 = not watching). */
     let watchUntil = 0;
+    /** The focus epoch the user's own last key or press landed in (`focusKeepsScroll`'s stand-down ends there). */
+    let handEpoch = -1;
     /** The focused row's editor or note textarea, when it is the active element. */
     const field = (): HTMLElement | null => {
       const id = useWindowState.getState().focusId;
@@ -385,6 +395,14 @@ export function OutlineView() {
         watchUntil = 0;
         return;
       }
+      // An edit given back with the scroll place kept (`focusKeepsScroll`: leaving Presentation Mode) is not moved
+      // to until the user's own key or press, as the desktop's reveal stands down for it: the caret is where it was
+      // before, in view or not.
+      const st = useWindowState.getState();
+      if (st.focusKeepsScroll && handEpoch !== st.focusEpoch) {
+        watchUntil = 0;
+        return;
+      }
       act(el, reason);
       if (watchUntil > 0) {
         if (performance.now() < watchUntil) schedule("watch");
@@ -411,6 +429,12 @@ export function OutlineView() {
       if (followHand(e as Event & { pointerType?: string; clientX?: number; clientY?: number }) === "end") watchUntil = 0;
     };
     const HAND = ["pointerdown", "touchstart", "wheel"] as const;
+    // The user's own key or press, noted against the focus it lands in (capture, passive: it only listens).
+    const onUser = () => {
+      handEpoch = useWindowState.getState().focusEpoch;
+    };
+    const USER = ["keydown", "beforeinput", "pointerdown", "touchstart"] as const;
+    for (const t of USER) window.addEventListener(t, onUser, { capture: true, passive: true });
     document.addEventListener("selectionchange", onSelection);
     if (caps.caretFollowSettles) {
       scrollEl.addEventListener("focusin", onFocus);
@@ -420,6 +444,7 @@ export function OutlineView() {
     resized.observe(scrollEl);
     const unKeyboard = useKeyboard.subscribe(() => watch("keyboard"));
     return () => {
+      for (const t of USER) window.removeEventListener(t, onUser, { capture: true });
       document.removeEventListener("selectionchange", onSelection);
       if (caps.caretFollowSettles) {
         scrollEl.removeEventListener("focusin", onFocus);

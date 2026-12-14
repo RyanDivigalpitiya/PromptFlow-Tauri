@@ -388,6 +388,22 @@ body {
   fill: currentColor;
 }
 
+/* Play's colour as pt.css's `.pf-btn` gives it (the Phase 5 review): 200 ms `ease` at rest, at once under the
+   pointer (instant in, fade out); and pressed, the accent under the pointer too — the mockup's `.pf-btn.on` comes after
+   `.pf-btn:hover` at equal weight, where here `.bar-btn:hover` outranks `.bar-btn.active`. Play only: the other TopBar
+   buttons are as they shipped. A finger's sticky :hover rests as before (the `data-finger` rules below). */
+.bar-btn:has(.play-glyph) {
+  transition: color 200ms ease;
+}
+
+.bar-btn:has(.play-glyph):hover:not(:disabled) {
+  transition-duration: 0s;
+}
+
+.bar-btn.active:has(.play-glyph):hover:not(:disabled) {
+  color: var(--accent);
+}
+
 /* ---------- Outline scroll host ---------- */
 
 .outline-scroll {

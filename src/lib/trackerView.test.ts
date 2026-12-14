@@ -274,6 +274,20 @@ describe("the other parts of the view", () => {
     expect(markerPhaseOf(on, apollo())).toBe("a2");
     expect(setShowMarker(on, true)).toBe(on);
   });
+
+  it("D15 as amended (2026-12-14, the Phase 5 review): a stored marker whose phase left the lane keeps its id, and is on that phase again when it comes back (an undo of Remove Phase, say) — only a deletion prunes it", () => {
+    const v = setMarker(DEFAULT_TRACKER_VIEW, "apollo", "b2");
+    const without = project("apollo", [["sa", [["a1", true], ["a2", false]]]]);
+    // Away: drawn at the default, the stored id untouched (nothing writes the view for it).
+    expect(markerPhaseOf(v, without)).toBe("a2");
+    expect(v.present.markers).toEqual({ apollo: "b2" });
+    // Back in the lane: on it again.
+    expect(markerPhaseOf(v, apollo())).toBe("b2");
+    // A deletion is what ends it (D12's prune).
+    const pruned = pruneTrackerView(v, new Set(["b2"]));
+    expect(pruned.present.markers).toEqual({});
+    expect(markerPhaseOf(pruned, apollo())).toBe("a2");
+  });
 });
 
 describe("pruneTrackerView (D12: deleted nodes are pruned)", () => {

@@ -1,5 +1,6 @@
 import { memo, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { projectsMenuRows, projectsMenuScale, projectsPickLabel, PROJECTS_MENU_W, visibleProjectCount } from "../lib/presentProjects";
+import { tapRegionRef } from "../lib/touchPress";
 import type { TrackedProject } from "../lib/tracker";
 import { trackerLabelOf } from "../lib/trackerPane";
 import { setPresentHidden } from "../lib/trackerView";
@@ -22,12 +23,15 @@ import { RowActionsPanel, type MenuAnchor, type RowAction } from "./popover/RowA
  * trigger's centre, its surface, its 140 ms grow out of the trigger, its rows' hover arriving at once and
  * fading out over 200 ms — and its checkbox entries (`RowAction.checked`, a translation added for this
  * menu: a `menuitemcheckbox` whose click leaves the menu open, its box ticked with the adopted Checkmark,
- * here in the tracker's blue with a white tick, D18). It closes the way every in-app menu does: an outside
- * press (a capture pointerdown, or the compat mousedown of a press that had none; iPadOS's phantom press is
- * nobody's), Escape (taken in capture and stopped, so Presentation Mode's own Esc never sees it: the first
- * Esc closes the menu, the next leaves Presentation Mode), any other key, a resize. A scroll does not close
- * it (`fixedAnchor`): the top area never scrolls, so the stage scrolling under the menu — a row closing at
- * the foot of a scrolled stage clamps its scroll — moves nothing the menu was placed against.
+ * here in the tracker's blue with a white tick, D18). A press outside it lands on the mockup's scrim
+ * (`.pm-scrim`; the panel's `scrim`, translation 15: a bare button over the whole window under the panel,
+ * the trigger and Play included, a tap region of its own on mobile), whose click closes the menu and does
+ * nothing else — so a click on a chevron or a title row with the menu up never expands, collapses or folds
+ * anything, as the options dock's scrim does (the Phase 5 review). It also closes on Escape (taken in
+ * capture and stopped, so Presentation Mode's own Esc never sees it: the first Esc closes the menu, the next
+ * leaves Presentation Mode), any other key, a resize. A scroll does not close it (`fixedAnchor`): the top
+ * area never scrolls, so the stage scrolling under the menu — a row closing at the foot of a scrolled stage
+ * clamps its scroll — moves nothing the menu was placed against.
  *
  * Keys, decided: Escape closes it; nothing opens it or walks it — the trigger takes no Tab stop and no focus
  * (D20: no keyboard navigation inside the tracker in this release), so the Row Actions Menu's keyboard open
@@ -114,9 +118,14 @@ function ProjectsPanel({
       baseWidth={PROJECTS_MENU_W}
       className="pm-menu"
       fixedAnchor
+      scrim={SCRIM}
     />
   );
 }
+
+/** The mockup's `.pm-scrim` (translation 15): a press outside the open menu only closes it. A tap
+ * region of its own on mobile, as the options dock's scrim is. */
+const SCRIM = { label: "Close the projects menu", ref: tapRegionRef };
 
 /** Each project's name — its node's first line (D14) — through each node's own subscription, so a name a
  * peer changes while the menu is open changes in it. The snapshot is the names themselves, so nothing else

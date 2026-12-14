@@ -18,6 +18,8 @@ const env = vi.hoisted(() => ({
   widthSubs: new Set<(w: "compact" | "regular") => void>(),
   calls: [] as string[],
   offset: 3 as number | null,
+  /** The options of the last `focusNode` (the Phase 5 review: an edit given back keeps the scroll place). */
+  focusOpts: null as unknown,
 }));
 vi.mock("../lib/platform", () => ({
   caps: { dockByWidth: true },
@@ -56,7 +58,7 @@ interface WS {
   tracker: unknown;
   clearFocus(): void;
   setExemptPruneOnce(id: string | null): void;
-  focusNode(id: string, field?: "main" | "note", caret?: unknown): void;
+  focusNode(id: string, field?: "main" | "note", caret?: unknown, opts?: unknown): void;
 }
 vi.mock("./windowState", () => ({
   useWindowState: create<WS>((set) => ({
@@ -72,8 +74,9 @@ vi.mock("./windowState", () => ({
     setExemptPruneOnce(id) {
       set({ exemptPruneOnce: id });
     },
-    focusNode(id, field = "main", caret = { type: "end" }) {
+    focusNode(id, field = "main", caret = { type: "end" }, opts) {
       env.calls.push(`focusNode ${id} ${field} ${JSON.stringify(caret)}`);
+      env.focusOpts = opts ?? null;
       set({ focusId: id, focusField: field, caretIntent: caret });
     },
   })),
@@ -121,7 +124,8 @@ beforeEach(() => {
   env.kids.clear();
   env.calls.length = 0;
   env.offset = 3;
-  useWindowState.setState({ focusId: null, focusField: "main", exemptPruneOnce: null });
+  env.focusOpts = null;
+  useWindowState.setState({ focusId: null, focusField: "main", caretIntent: { type: "end" }, exemptPruneOnce: null });
   uninstall = P.installPresentation();
 });
 afterEach(() => {
@@ -177,6 +181,24 @@ describe("entering and leaving", () => {
     P.leavePresentation();
     expect(last()).toBe(`focusNode r1 main {"type":"at","offset":3}`);
     expect(useWindowState.getState().focusId).toBe("r1");
+  });
+
+  it("gives the edit back without moving the outline: the focus keeps the scroll place (the Phase 5 review)", () => {
+    editRow("r1");
+    P.enterPresentation();
+    P.leavePresentation();
+    expect(env.focusOpts).toEqual({ keepScroll: true });
+  });
+
+  it("a focused row whose editor is not live (scrolled out of view) gets back the caret it would have taken, the window's caretIntent", () => {
+    // The desktop's outline unmounts a row scrolled far out of view: the window keeps it focused, with no live editor.
+    env.recs.set("r1", { text: "Hello there", note: "", kind: "bulletPoint" });
+    useWindowState.setState({ focusId: "r1", focusField: "main", caretIntent: { type: "at", offset: 6 } });
+    P.enterPresentation();
+    expect(useWindowState.getState().focusId).toBeNull();
+    P.leavePresentation();
+    expect(last()).toBe(`focusNode r1 main {"type":"at","offset":6}`);
+    expect(env.focusOpts).toEqual({ keepScroll: true });
   });
 
   it("gives a note its caret back too (at the note's end, as a note opens)", () => {

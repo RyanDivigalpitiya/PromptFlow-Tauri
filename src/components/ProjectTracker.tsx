@@ -31,7 +31,7 @@ import {
   type TrackerView,
 } from "../lib/trackerView";
 import { mirror, subscribeNode, subscribeStructure } from "../state/mirror";
-import { presentingNow, usePresenting } from "../state/presentation";
+import { presentingNow, subscribePresenting, usePresenting } from "../state/presentation";
 import { useSelection } from "../state/selection";
 import { currentTracker, takeTrackerAction } from "../state/tracker";
 import { beginLabelEdit, endLabelEdit, labelEditOf, labelsReadOnly, subscribeLabelEdit, subscribeLabelsReadOnly, type TrackerLabelKind } from "../state/trackerLabel";
@@ -101,8 +101,8 @@ import "./ProjectTracker.css";
  * remounts; the two areas are rendered only while presenting, in slots of their own before and after the stage.
  * Every chevron then has the row under it (`.tracker-under`, at least 30 / 14 em: the current marker's, step
  * 5.8), so showing or hiding the marker moves nothing; docked, only a completed one has it (its PHASE n tag). The
- * docked pane's own scroll and each lane's sideways scroll are kept while docked and put back when Presentation
- * Mode ends: the presentation layout clamps both, and a round trip must move nothing.
+ * docked pane's own scroll and every lane's sideways scroll are read as Presentation Mode starts and put back when
+ * it ends: the presentation layout clamps both, and a round trip must move nothing.
  *
  * PROJECTS (N VISIBLE) (step 5.3, `ProjectsMenu.tsx`) sits in the top area; its checkbox rows flip each
  * project's hidden flag (D12's `present.hidden`). Every project is kept mounted, each in a row of its own
@@ -234,35 +234,37 @@ export const ProjectTracker = memo(function ProjectTracker() {
   const drag = useSyncExternalStore(subscribeMarkerDrag, markerDrag);
   const paneRef = useRef<HTMLElement>(null);
   const font = `${trackerFontPx(fontSize)}px`;
-  // The docked scroll places — the pane's own and each lane's, by its project — noted at each of their scroll
-  // events while docked (a scroll event is dispatched after the commit that changed the layout, so the clamps the
-  // presentation layout makes are never noted), and put back in the commit that ends Presentation Mode.
-  const docked = useRef<{ top: number; lanes: Map<string, number> }>({ top: 0, lanes: new Map() });
+  // The docked scroll places — the pane's own and EVERY lane's, by its project — read as Presentation Mode starts,
+  // while the pane is still laid out docked (`subscribePresenting`'s callbacks run inside `enterPresentation`, before
+  // React commits the presentation layout and its clamps), and put back in the commit that ends it. A lane that
+  // mounted while presenting goes back to 0, where a docked lane starts (the Phase 5 review: a lane put back only when
+  // a docked scroll event had noted it kept the presentation's scroll).
+  const docked = useRef<{ top: number; lanes: Map<string, number> } | null>(null);
   const presentNow = useRef(present);
-  useEffect(() => {
-    const pane = paneRef.current;
-    if (!pane) return;
-    const onScroll = (e: Event) => {
-      if (presentNow.current) return;
-      const t = e.target;
-      if (t === pane) docked.current.top = pane.scrollTop;
-      else if (t instanceof HTMLElement && t.classList.contains("tracker-lane")) {
-        const id = t.closest<HTMLElement>(".tracker-project")?.dataset.projectId;
-        if (id) docked.current.lanes.set(id, t.scrollLeft);
-      }
-    };
-    pane.addEventListener("scroll", onScroll, true);
-    return () => pane.removeEventListener("scroll", onScroll, true);
-  }, []);
+  useEffect(
+    () =>
+      subscribePresenting(() => {
+        const pane = paneRef.current;
+        if (!presentingNow() || presentNow.current || !pane) return;
+        const lanes = new Map<string, number>();
+        for (const lane of pane.querySelectorAll<HTMLElement>(".tracker-lane")) {
+          const id = lane.closest<HTMLElement>(".tracker-project")?.dataset.projectId;
+          if (id) lanes.set(id, lane.scrollLeft);
+        }
+        docked.current = { top: pane.scrollTop, lanes };
+      }),
+    [],
+  );
   useLayoutEffect(() => {
     const was = presentNow.current;
     presentNow.current = present;
     const pane = paneRef.current;
     if (!was || present || !pane) return;
-    pane.scrollTop = docked.current.top;
+    const d = docked.current;
+    docked.current = null;
+    pane.scrollTop = d?.top ?? 0;
     for (const lane of pane.querySelectorAll<HTMLElement>(".tracker-lane")) {
-      const left = docked.current.lanes.get(lane.closest<HTMLElement>(".tracker-project")?.dataset.projectId ?? "");
-      if (left !== undefined) lane.scrollLeft = left;
+      lane.scrollLeft = d?.lanes.get(lane.closest<HTMLElement>(".tracker-project")?.dataset.projectId ?? "") ?? 0;
     }
   }, [present]);
   // Presentation Mode ending (by itself — Play and Esc cannot reach it mid-drag) or the pane going while the marker is

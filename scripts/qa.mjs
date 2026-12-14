@@ -27439,6 +27439,8 @@ qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.1: Play, the
 // fold by the title row and a chevron's grow sampled while presenting, the block centred and as wide as the widest lane
 // at every sample; the Toggle where it is used, in the dock; the mockup's own scene on the desktop and the iPad, whose
 // screenshots are the docs' presentation-desktop.png and presentation-ipad.png.
+// The Phase 5 review's (R1–R5): the PROJECTS menu's scrim, every lane's scroll and the outline's place across a round
+// trip with the edited row out of view, the open dock inside the window, Play's pressed hover and fade.
 const trackerPresent = await (async () => {
   const checks = [];
   const log = {};
@@ -27679,6 +27681,8 @@ const trackerPresent = await (async () => {
     p2.st = await presOf(dp);
     await clickPlay(dp);
     await park(dp);
+    // Play's colour fades out over 200 ms once the pointer leaves it (pt.css's `.pf-btn`, since the Phase 5 review; R5).
+    await dp.waitForTimeout(250);
     p2.off = await topOf(dp);
     p2.stOff = await presOf(dp);
     {
@@ -27689,6 +27693,7 @@ const trackerPresent = await (async () => {
       p2.padOn = await topOf(ip);
       await clickPlay(ip);
       await park(ip);
+      await ip.waitForTimeout(250);
       p2.padOff = await topOf(ip);
       await ip.close();
     }
@@ -28358,7 +28363,9 @@ const trackerPresent = await (async () => {
           const r = row.getBoundingClientRect();
           const chev = p.querySelector(".tracker-chev");
           const cr = chev.getBoundingClientRect();
-          const hit = document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2);
+          // What a click would reach with the menu down: under PROJECTS' scrim, which takes every press while the menu
+          // is up (the Phase 5 review; R1 pins that).
+          const hit = document.elementsFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2).find((e) => !e.classList.contains("ram-scrim"));
           return { id: p.dataset.projectId, gone: row.classList.contains("pm-gone"), vis: getComputedStyle(p).visibility, rowVis: getComputedStyle(row).visibility, display: getComputedStyle(row).display, h: Math.round(r.height * 100) / 100, w: Math.round(r.width * 100) / 100, pw: Math.round(p.getBoundingClientRect().width * 100) / 100, ph: Math.round(p.getBoundingClientRect().height * 100) / 100, hits: !!hit && p.contains(hit) };
         }),
       );
@@ -28508,8 +28515,9 @@ const trackerPresent = await (async () => {
     // ---- S4 (5.3, D11): what closes the menu, and what does not ---------------------------------------------------------
     // (a) a press outside it (the bottom area) closes it — the trigger no longer open, still presenting, the view as it
     // was; (b) Escape closes it, prevented (so Presentation Mode's Esc leaves it alone: still presenting), and the next
-    // Escape leaves Presentation Mode; (c) a second click on the trigger closes it; (d) another key closes it; (e) iPadOS's
-    // phantom press on <html> at (−1, −1) leaves it open; (f) a resize of the window closes it.
+    // Escape leaves Presentation Mode; (c) a second click on the trigger closes it (on the scrim over it since the Phase 5
+    // review; R1 pins that nothing under the scrim is pressed); (d) another key closes it; (e) iPadOS's phantom press on
+    // <html> at (−1, −1) leaves it open; (f) a resize of the window closes it.
     const s4 = {};
     {
       const pg = sp;
@@ -28534,10 +28542,13 @@ const trackerPresent = await (async () => {
       s4.esc2 = { on: (await presOf(pg)).on };
       await clickPlay(pg);
       await park(pg);
-      // (c)
+      // (c) — the click lands on the scrim, which covers the trigger (the review's fix; R1)
       await openMenu(pg);
       s4.reopened = await up();
-      await pg.locator(PICK).click();
+      {
+        const bb = await pg.locator(PICK).boundingBox();
+        await pg.mouse.click(bb.x + bb.width / 2, bb.y + bb.height / 2);
+      }
       await settle(pg);
       await pg.waitForTimeout(160);
       s4.trigger = { up: await up(), pick: (await pickOf(pg))?.open };
@@ -28710,9 +28721,10 @@ const trackerPresent = await (async () => {
     // ---- S8 (5.3, D19): the iPad with a finger -----------------------------------------------------------------------------
     // The iPad page with a touchscreen, presenting: a trusted tap on the trigger opens the menu (the same panel: 236 px,
     // centred under it); a tap on Borealis's row unticks it and the menu stays up, the row under the tap's sticky :hover
-    // drawn at rest (no wash); a tap on the trigger closes it, the trigger under its own sticky :hover at rest in the dim;
-    // opened again, a tap outside (the bottom area) closes it, still presenting. Its invisible hit cell makes the trigger a
-    // 44 px target: a point 7 px above and below its 29 px box finds it, 9 px does not.
+    // drawn at rest (no wash); a tap on the trigger closes it (on the scrim over it since the Phase 5 review), the trigger
+    // at rest in the dim; opened again by a tap and closed by a key, the trigger under its own sticky :hover at rest in
+    // the dim; opened again, a tap outside (the bottom area) closes it, still presenting. Its invisible hit cell makes the
+    // trigger a 44 px target: a point 7 px above and below its 29 px box finds it, 9 px does not.
     const s8 = {};
     {
       const tp = await padPage(LAYOUT_NODES, { hasTouch: true });
@@ -28742,23 +28754,30 @@ const trackerPresent = await (async () => {
       await tap(PICK);
       s8.shut = { menu: await menuOf(tp), pick: await pickOf(tp) };
       await tap(PICK);
+      await tp.keyboard.press("KeyA");
+      await settle(tp);
+      await tp.waitForTimeout(160);
+      s8.rest = { menu: await menuOf(tp), pick: await pickOf(tp) };
+      await tap(PICK);
       s8.reopened = !!(await menuOf(tp));
       await tap(".pm-bottom");
       s8.closed = { menu: await menuOf(tp), on: (await presOf(tp)).on };
       await tp.close();
     }
-    log.s8 = { finger: s8.finger, cell: s8.cell, open: s8.open.menu && { box: s8.open.menu.box, rows: s8.open.menu.rows.length }, ticked: { rows: s8.ticked.menu?.rows.map((r) => [r.label, r.checked, r.hovered, r.bg]), mark: s8.ticked.menu?.mark, view: s8.ticked.view }, shut: { up: !!s8.shut.menu, pick: s8.shut.pick && [s8.shut.pick.hovered, s8.shut.pick.color, s8.shut.pick.bg, s8.shut.pick.open] }, reopened: s8.reopened, closed: { up: !!s8.closed.menu, on: s8.closed.on } };
+    log.s8 = { finger: s8.finger, cell: s8.cell, open: s8.open.menu && { box: s8.open.menu.box, rows: s8.open.menu.rows.length }, ticked: { rows: s8.ticked.menu?.rows.map((r) => [r.label, r.checked, r.hovered, r.bg]), mark: s8.ticked.menu?.mark, view: s8.ticked.view }, shut: { up: !!s8.shut.menu, pick: s8.shut.pick && [s8.shut.pick.hovered, s8.shut.pick.color, s8.shut.pick.bg, s8.shut.pick.open] }, rest: { up: !!s8.rest.menu, pick: s8.rest.pick && [s8.rest.pick.hovered, s8.rest.pick.color, s8.rest.pick.bg, s8.rest.pick.open] }, reopened: s8.reopened, closed: { up: !!s8.closed.menu, on: s8.closed.on } };
     {
       const b1 = s8.ticked.menu?.rows[1];
       const sp8 = s8.shut.pick;
+      const rp8 = s8.rest.pick;
       s8.ok =
         s8.finger !== null && !!s8.open.menu && s8.open.menu.box.w === 236 && near(s8.open.menu.box.cx, s8.open.pick.box.cx, 0.6) && s8.open.pick.open &&
         same(s8.ticked.menu?.rows.map((r) => r.checked), ["true", "false", "true"]) && same(s8.ticked.view, ["pb"]) && s8.ticked.menu?.mark === "s8" && b1.hovered && b1.bg === "rgba(0, 0, 0, 0)" &&
-        !s8.shut.menu && sp8.hovered && !sp8.open && sp8.color === RGBA_DIM && sp8.bg === "rgba(0, 0, 0, 0)" &&
+        !s8.shut.menu && !sp8.open && sp8.color === RGBA_DIM && sp8.bg === "rgba(0, 0, 0, 0)" &&
+        !s8.rest.menu && rp8.hovered && !rp8.open && rp8.color === RGBA_DIM && rp8.bg === "rgba(0, 0, 0, 0)" &&
         s8.reopened && !s8.closed.menu && s8.closed.on &&
         near(s8.cell.h, 29, 0.05) && s8.cell.above7 && s8.cell.below7 && !s8.cell.above9 && !s8.cell.below9;
     }
-    checks.push([`31 S8 (5.3, D19): on the iPad page with a finger (finger mode ${s8.finger}) a tap on the trigger opens the menu (${s8.open.menu?.box.w} px, centred ${s8.open.menu && s8.open.pick ? near(s8.open.menu.box.cx, s8.open.pick.box.cx, 0.6) : "?"}); a tap on Borealis's row unticks it (${JSON.stringify(s8.ticked.menu?.rows.map((r) => r.checked))}, the view ${JSON.stringify(s8.ticked.view)}) with the menu up (the same element ${s8.ticked.menu?.mark === "s8"}), the row under its sticky hover (${s8.ticked.menu?.rows[1]?.hovered}) at rest (${s8.ticked.menu?.rows[1]?.bg}); a tap on the trigger closes it (${!s8.shut.menu}) and the trigger under its sticky hover (${s8.shut.pick?.hovered}) rests (${s8.shut.pick?.color} on ${s8.shut.pick?.bg}); a tap outside closes it (${!s8.closed.menu}, still presenting ${s8.closed.on}); its hit cell reaches 7 px above and below its ${s8.cell.h} px box (${s8.cell.above7}, ${s8.cell.below7}), not 9 (${s8.cell.above9}, ${s8.cell.below9})`, !!s8.ok]);
+    checks.push([`31 S8 (5.3, D19): on the iPad page with a finger (finger mode ${s8.finger}) a tap on the trigger opens the menu (${s8.open.menu?.box.w} px, centred ${s8.open.menu && s8.open.pick ? near(s8.open.menu.box.cx, s8.open.pick.box.cx, 0.6) : "?"}); a tap on Borealis's row unticks it (${JSON.stringify(s8.ticked.menu?.rows.map((r) => r.checked))}, the view ${JSON.stringify(s8.ticked.view)}) with the menu up (the same element ${s8.ticked.menu?.mark === "s8"}), the row under its sticky hover (${s8.ticked.menu?.rows[1]?.hovered}) at rest (${s8.ticked.menu?.rows[1]?.bg}); a tap on the trigger closes it (${!s8.shut.menu}) and the trigger rests (${s8.shut.pick?.color} on ${s8.shut.pick?.bg}); opened by a tap and closed by a key (${!s8.rest.menu}), the trigger under its sticky hover (${s8.rest.pick?.hovered}) rests (${s8.rest.pick?.color} on ${s8.rest.pick?.bg}); a tap outside closes it (${!s8.closed.menu}, still presenting ${s8.closed.on}); its hit cell reaches 7 px above and below its ${s8.cell.h} px box (${s8.cell.above7}, ${s8.cell.below7}), not 9 (${s8.cell.above9}, ${s8.cell.below9})`, !!s8.ok]);
 
     // ---- S9 (5.3, D17): at text 20 the menu and the trigger ride the tracker's em -------------------------------------------
     const s9 = {};
@@ -29472,11 +29491,15 @@ const trackerPresent = await (async () => {
     checks.push([`31 V1 (5.9, D12): the view seeded with every part set (${v1.before.view}), the outline scrolled to ${v1.before.outlineTop} with "pk" collapsed and ${v1.rowId} edited at ${v1.before.caret}: presenting the view's bytes and both persisted payloads unchanged (${["view", "win", "seed"].every((k) => same(v1.during[k], v1.before[k]))}), the folds and chevrons drawn as docked (${same(v1.during.shut, v1.before.shut)}, open ${JSON.stringify(v1.during.open)}), Ceres gone (shown ${JSON.stringify(v1.during.shown)}); after Esc ${diffOf(v1.after, v1.before).length ? `CHANGED ${JSON.stringify(diffOf(v1.after, v1.before))}` : "nothing changed"} (the caret back at ${v1.after.caret} in ${v1.after.row}, the pane ${v1.after.paneH} px, scrollTop ${v1.after.outlineTop}); after Play twice ${diffOf(v1.after2, v1.before).length ? `CHANGED ${JSON.stringify(diffOf(v1.after2, v1.before))}` : "nothing changed"}; nothing sent (${JSON.stringify(v1.cmds)})`, v1ok]);
 
     // ---- V2 (5.9, D12, D19): the iPad page, by a finger -------------------------------------------------------------------
-    // The same seeded view on the iPad page with a touchscreen: a tap on Play and a tap on it again; the view's bytes, the
-    // persisted payloads and every fold and chevron as drawn are as before, presenting and after.
+    // The same seeded view on the iPad page with a touchscreen, and the outline's own state set first (the Phase 5
+    // review, V2-outline-vacuous: compared default against default, V2 could not tell an outline that remounted): "pk"
+    // collapsed, the outline scrolled partway down, and the row at its middle tapped by a finger to edit and its caret put
+    // 6 in. Then a tap on Play and a tap on it again; the view's bytes, the persisted payloads and every fold and chevron
+    // as drawn are as before, presenting and after, and so are the outline's scroll place, rendered rows, collapse and the
+    // edited row with its caret.
     const v2 = {};
     {
-      const tp = await padPage(LAYOUT_NODES, { hasTouch: true, persist: { tracker: SEEDED } });
+      const tp = await padPage(LAYOUT_NODES, { hasTouch: true, persist: { tracker: SEEDED, collapsed: ["pk"] } });
       const tapPlay = async () => {
         const bb = await tp.locator(PLAY).boundingBox();
         await tp.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
@@ -29484,6 +29507,25 @@ const trackerPresent = await (async () => {
         await tp.waitForTimeout(QUIET);
       };
       await tp.waitForTimeout(QUIET);
+      await tp.evaluate(() => {
+        const sc = document.querySelector(".outline-scroll");
+        sc.scrollTop = Math.round((sc.scrollHeight - sc.clientHeight) / 2);
+      });
+      await settle(tp);
+      v2.rowId = await tp.evaluate(() => {
+        const sc = document.querySelector(".outline-scroll");
+        const b = sc.getBoundingClientRect();
+        return document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)?.closest(".node-row")?.dataset.nodeId ?? null;
+      });
+      {
+        const bb = await tp.locator(`.node-row[data-node-id="${v2.rowId}"] .node-text-static`).first().boundingBox();
+        await tp.touchscreen.tap(bb.x + 4, bb.y + bb.height / 2);
+        await settle(tp);
+      }
+      await wsCall(tp, "focusNode", v2.rowId, "main", { type: "at", offset: 6 });
+      await settle(tp);
+      // Past the caret follow's 600 ms watch after a focus (a visible caret is never moved anyway).
+      await tp.waitForTimeout(800);
       v2.before = await roundOf(tp);
       await tapPlay();
       v2.during = await roundOf(tp);
@@ -29491,12 +29533,13 @@ const trackerPresent = await (async () => {
       v2.after = await roundOf(tp);
       await tp.close();
     }
-    log.v2 = { before: { view: v2.before.view, shut: v2.before.shut, open: v2.before.open, paneH: v2.before.paneH }, during: { on: v2.during.on, diff: diffOf(v2.during, v2.before) }, after: diffOf(v2.after, v2.before) };
+    log.v2 = { rowId: v2.rowId, before: { view: v2.before.view, shut: v2.before.shut, open: v2.before.open, paneH: v2.before.paneH, outlineTop: v2.before.outlineTop, rows: v2.before.rows, collapsed: v2.before.collapsed, focusId: v2.before.focusId, row: v2.before.row, caret: v2.before.caret }, during: { on: v2.during.on, diff: diffOf(v2.during, v2.before) }, after: diffOf(v2.after, v2.before) };
     const v2ok =
       v2.before.view === JSON.stringify(SEEDED) && !v2.before.on && same(v2.before.open, ["pbp1", "pbq1", "pcp4", "pcp9"]) &&
-      v2.during.on && ["view", "win", "seed", "shut", "open", "gone"].every((k) => same(v2.during[k], v2.before[k])) && same(v2.during.shown, ["pa", "pb"]) &&
+      v2.rowId !== null && v2.before.outlineTop > 0 && same(v2.before.collapsed, ["pk"]) && v2.before.focusId === v2.rowId && v2.before.row === v2.rowId && v2.before.caret === 6 &&
+      v2.during.on && ["view", "win", "seed", "shut", "open", "gone"].every((k) => same(v2.during[k], v2.before[k])) && same(v2.during.shown, ["pa", "pb"]) && v2.during.focusId === null &&
       !v2.after.on && keptAll(v2.after, v2.before);
-    checks.push([`31 V2 (5.9, D12, D19): the iPad page, the same seeded view (${v2.before.view === JSON.stringify(SEEDED)}): a finger's tap on Play presents (${v2.during.on}) with the view, the persisted payloads, the folds and the chevrons as before (${["view", "win", "seed", "shut", "open", "gone"].every((k) => same(v2.during[k], v2.before[k]))}), and a second tap leaves with ${diffOf(v2.after, v2.before).length ? `CHANGED ${JSON.stringify(diffOf(v2.after, v2.before))}` : "nothing changed"}`, v2ok]);
+    checks.push([`31 V2 (5.9, D12, D19): the iPad page, the same seeded view (${v2.before.view === JSON.stringify(SEEDED)}), "pk" collapsed, the outline scrolled to ${v2.before.outlineTop} and ${v2.rowId} tapped and edited at ${v2.before.caret}: a finger's tap on Play presents (${v2.during.on}) with the view, the persisted payloads, the folds and the chevrons as before (${["view", "win", "seed", "shut", "open", "gone"].every((k) => same(v2.during[k], v2.before[k]))}), and a second tap leaves with ${diffOf(v2.after, v2.before).length ? `CHANGED ${JSON.stringify(diffOf(v2.after, v2.before))}` : "nothing changed"} (the caret back at ${v2.after.caret} in ${v2.after.row}, scrollTop ${v2.after.outlineTop})`, v2ok]);
 
     qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.7: the Toggle");
     // Step 5.7's check (T1): the SPARC Design System's Toggle (toggles/toggle @ 3d02d33, the plain track with no on
@@ -31471,6 +31514,418 @@ const trackerPresent = await (async () => {
       m5d.miss.length === 0 && m5p.miss.length === 0 && m5.menuClosed && same(m5.deskView, MOCK_VIEW) &&
       m5.deskTop.btns === 1 && m5.deskTop.play?.pressed === "true" && m5.padOn && m5.padFinger && m5.padTop.btns === 1 && m5.padTop.play?.pressed === "true";
     checks.push([`31 M5 (5.10): the mockup's own scene (Presentation.dc.html's four projects, SPARC Fleet folded and SPARC Fleet iOS hidden in the window's view) — on the desktop page at 1440 × 900 Play alone and pressed (${m5.deskTop.btns}, ${m5.deskTop.play?.pressed}), "${m5.desk.pick}", the menu ${JSON.stringify(m5.menu)} closed by Esc with Presentation Mode staying (${m5.menuClosed}); open ${JSON.stringify(Object.fromEntries(Object.entries(m5.desk.projects).map(([k, p]) => [k, p.open])))}, the markers ${JSON.stringify(shownOf(m5.deskM))}; SPARC Fleet "${m5.desk.projects.fleet.label}" turned ${m5.desk.projects.fleet.turn}° at ${m5.desk.projects.fleet.name}, SPARC Fleet iOS gone; ${JSON.stringify(m5d.gaps)} px between rows; the block ${m5.deskL.block.box.w} px for ${JSON.stringify(m5.widths)}, centred ${centred(m5.deskL)}; on the iPad at 1366 × 1024 by a finger the same (${m5p.miss.length ? "MISSED" : "kept"}), PROJECTS' hit cell ${m5.pad.pickHit} px, the title rows' bands ${["nep", "cs", "fleet"].map((id) => m5.pad.projects[id].band).join("/")}, the dots ${m5.pad.dotsH}, the markers ${m5.padM.shown.map((s) => `${s.w}×${s.h}`).join(" ")}; screenshots ${m5.shotDesktop}, ${m5.shotIpad}${m5d.miss.length || m5p.miss.length ? ` — MISS desktop ${JSON.stringify(m5d.miss)} iPad ${JSON.stringify(m5p.miss)}` : ""}`, m5ok]);
+
+
+    qaSection("31. tracker: presentation (Project Tracker Phase 5) · the review: the menu's scrim, the lanes' and the outline's places, the dock's fit, Play's hover");
+    // The Phase 5 review's fixes (docs/project-tracker/README.md "The Phase 5 review's fixes"), R1–R5. R1 the PROJECTS
+    // menu's scrim (Presentation.dc.html's `.pm-scrim`, translation 15 of RowActionsMenu.tsx): a press outside the open
+    // menu only closes it — on a collapsed chevron, an open one, a title row, Play and the dots — at its click, never at
+    // its press, and nothing else moves; by a finger too. R2 every lane's sideways scroll and the pane's scroll put back
+    // on leaving, a lane never scrolled docked (or mounted while presenting) to 0. R3 a round trip with the edited row
+    // scrolled out of view leaves the outline where it was, on the desktop page and the iPad page, the caret given back
+    // at its offset (no reveal scroll, no caret follow until the user's own key). R4 the open dock's row inside the
+    // window at the desktop's 480 px minimum and an iPad window of 700–800 px at large text sizes (the dock's em capped
+    // by the bottom area's width), and the dock as before where it fits. R5 Play pressed keeps the accent under the
+    // pointer, and its colour fades out over 200 ms `ease` and arrives at once (computed, both states), Play only.
+    const viewBytes = async (pg) => JSON.stringify(await viewOf(pg));
+    const menuUp = (pg) => pg.evaluate(() => !!document.querySelector(".ram-panel.pm-menu"));
+
+    // ---- R1 (the review, PM-MENU-PASSTHROUGH): the menu's scrim -------------------------------------------------------
+    // Presenting at 1440 × 900 with the menu open: the scrim is a bare button over the whole window (fixed, inset 0, no
+    // fill, border or padding), portaled to <body> just before the panel at z 69 under the panel's 70, named, no Tab
+    // stop; what is under the trigger, a chevron, a title row, Play and the dots is the scrim, the panel's centre the
+    // panel. A press (down only) on Ceres's collapsed PHASE 4 leaves the menu up; its release closes it (the click) with
+    // the view's bytes unchanged and the chevron still shut. Each of these closes it and changes nothing: a click on
+    // Apollo's open PHASE 2, on Borealis's title row past its caret, on Play (still presenting), on the dots (the dock
+    // still shut). Once it is closed the same click on PHASE 4 expands it. Nothing sent. The iPad page with a finger: a
+    // tap on PHASE 4 with the menu up closes it and expands nothing; the next tap expands it.
+    const r1 = {};
+    {
+      const pg = await deskPage(LAYOUT_NODES);
+      await park(pg);
+      await clickPlay(pg);
+      await park(pg);
+      const mark = await callsNow(pg);
+      const v0 = await viewBytes(pg);
+      await openMenu(pg);
+      r1.scrim = await pg.evaluate(() => {
+        const s = document.querySelector(".ram-scrim");
+        if (!s) return null;
+        const r = s.getBoundingClientRect();
+        const cs = getComputedStyle(s);
+        const at = (el) => {
+          const b = el.getBoundingClientRect();
+          const h = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+          return h === s ? "scrim" : h?.closest(".ram-panel") ? "panel" : h?.className?.baseVal ?? h?.className ?? null;
+        };
+        return {
+          box: [r.left, r.top, r.width, r.height],
+          win: [innerWidth, innerHeight],
+          pos: cs.position,
+          z: cs.zIndex,
+          panelZ: getComputedStyle(document.querySelector(".ram-panel.pm-menu")).zIndex,
+          bg: cs.backgroundColor,
+          border: [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth],
+          pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft],
+          inBody: s.parentElement === document.body,
+          beforePanel: s.nextElementSibling?.matches(".ram-panel.pm-menu") ?? false,
+          label: s.getAttribute("aria-label"),
+          tab: s.tabIndex,
+          under: {
+            pick: at(document.querySelector(".pm-top .pm-pick")),
+            chev: at(document.querySelector('.tracker-cell[data-phase-id="pcp3"] .tracker-disc')),
+            head: at(document.querySelector('.tracker-project[data-project-id="pb"] .tracker-phead')),
+            play: at(document.querySelector(".topbar .bar-btn:has(.play-glyph)")),
+            dots: at(document.querySelector(".tracker-present > .pm-bottom .pm-dots")),
+            panel: at(document.querySelector(".ram-panel.pm-menu")),
+          },
+        };
+      });
+      const shutBefore = await pg.evaluate(() => document.querySelector('.tracker-cell[data-phase-id="pcp3"]').classList.contains("tracker-open"));
+      const p4 = await discAt(pg, "pcp3");
+      await pg.mouse.move(p4[0], p4[1], { steps: 2 });
+      await pg.mouse.down();
+      await settle(pg);
+      r1.pressUp = await menuUp(pg);
+      await pg.mouse.up();
+      await settle(pg);
+      await pg.waitForTimeout(200);
+      r1.chev = { up: await menuUp(pg), same: (await viewBytes(pg)) === v0, open: await pg.evaluate(() => document.querySelector('.tracker-cell[data-phase-id="pcp3"]').classList.contains("tracker-open")), scrim: await pg.evaluate(() => !!document.querySelector(".ram-scrim")) };
+      r1.others = {};
+      const pb = await headPointsOf(pg, "pb");
+      for (const [k, pt] of [
+        ["openChev", await discAt(pg, "pap2")],
+        ["head", pb.beyond],
+        ["play", await centreOf(pg, PLAY)],
+        ["dots", await centreOf(pg, DOTS)],
+      ]) {
+        // (A press that went through to Play would have left Presentation Mode: back in, so the next one is judged.)
+        if (!(await presOf(pg)).on) {
+          await clickPlay(pg);
+          await park(pg);
+        }
+        await openMenu(pg);
+        const up = await menuUp(pg);
+        await pg.mouse.click(pt[0], pt[1]);
+        await settle(pg);
+        await pg.waitForTimeout(200);
+        r1.others[k] = {
+          wasUp: up,
+          up: await menuUp(pg),
+          same: (await viewBytes(pg)) === v0,
+          on: (await presOf(pg)).on,
+          dock: await pg.evaluate(() => !!document.querySelector(".pm-dock.pm-open")),
+        };
+        await park(pg);
+      }
+      await clickPt(pg, p4);
+      r1.after = { open: await pg.evaluate(() => document.querySelector('.tracker-cell[data-phase-id="pcp3"]').classList.contains("tracker-open")) };
+      r1.shutBefore = shutBefore;
+      r1.cmds = await cmdsSince(pg, mark);
+      await pg.close();
+    }
+    {
+      const tp = await padPage(LAYOUT_NODES, { hasTouch: true });
+      const tap = async (pt) => {
+        await tp.touchscreen.tap(pt[0], pt[1]);
+        await settle(tp);
+        await tp.waitForTimeout(200);
+      };
+      await tap(await centreOf(tp, PLAY));
+      const v0 = await viewBytes(tp);
+      await tap(await centreOf(tp, PICK));
+      r1.padUp = await menuUp(tp);
+      const p4 = await discAt(tp, "pcp3");
+      await tap(p4);
+      r1.pad = { up: await menuUp(tp), same: (await viewBytes(tp)) === v0, open: await tp.evaluate(() => document.querySelector('.tracker-cell[data-phase-id="pcp3"]').classList.contains("tracker-open")) };
+      await tap(p4);
+      r1.padAfter = await tp.evaluate(() => document.querySelector('.tracker-cell[data-phase-id="pcp3"]').classList.contains("tracker-open"));
+      await tp.close();
+    }
+    log.r1 = r1;
+    {
+      const s = r1.scrim;
+      r1.ok =
+        !!s && same(s.box, [0, 0, ...s.win]) && s.pos === "fixed" && s.z === "69" && s.panelZ === "70" && s.bg === "rgba(0, 0, 0, 0)" && s.border.every((v) => v === "0px") && s.pad.every((v) => v === "0px") &&
+        s.inBody && s.beforePanel && s.label === "Close the projects menu" && s.tab === -1 &&
+        ["pick", "chev", "head", "play", "dots"].every((k) => s.under[k] === "scrim") && s.under.panel === "panel" &&
+        r1.shutBefore === false && r1.pressUp === true && !r1.chev.up && r1.chev.same && r1.chev.open === false && !r1.chev.scrim &&
+        Object.values(r1.others).every((o) => o.wasUp && !o.up && o.same && o.on && !o.dock) &&
+        r1.after.open === true && same(r1.cmds, []) &&
+        r1.padUp && !r1.pad.up && r1.pad.same && r1.pad.open === false && r1.padAfter === true;
+    }
+    checks.push([`31 R1 (the review, PM-MENU-PASSTHROUGH): with PROJECTS' menu up the mockup's scrim — ${JSON.stringify(r1.scrim && { box: r1.scrim.box, z: [r1.scrim.z, r1.scrim.panelZ], bg: r1.scrim.bg, pad: r1.scrim.pad[0], border: r1.scrim.border[0], body: r1.scrim.inBody, before: r1.scrim.beforePanel, label: r1.scrim.label, tab: r1.scrim.tab })} — is what lies under the trigger, a chevron, a title row, Play and the dots (${JSON.stringify(r1.scrim?.under)}); a press on Ceres's shut PHASE 4 leaves the menu up until its release (${r1.pressUp}), which closes it (${!r1.chev.up}) with the view unchanged (${r1.chev.same}) and the chevron shut (${r1.chev.open === false}); a click on an open chevron, a title row, Play and the dots each closes it and changes nothing (${JSON.stringify(r1.others)}); then the same click expands PHASE 4 (${r1.after.open}); nothing sent (${JSON.stringify(r1.cmds)}); the iPad by a finger: a tap on PHASE 4 closes the menu (${r1.padUp && !r1.pad.up}) and expands nothing (${r1.pad.same}, ${r1.pad.open}), the next tap expands it (${r1.padAfter})`, !!r1.ok]);
+
+    // ---- R2 (the review, PM-LANE-SCROLL-RESTORE / R5-2): every lane's scroll put back --------------------------------
+    // Ceres with 40 phases (its lane scrolls docked and presenting): (a) never scrolled docked (0), scrolled to 400 while
+    // presenting, Esc — back at 0; (b) scrolled docked to 100, 400 while presenting, Esc — 100; (c) a fourth project,
+    // Dione, made by a peer while presenting, its lane scrolled to 200, Esc — 0, where a docked lane starts; the pane's
+    // own scroll as it was each time.
+    const r2 = {};
+    {
+      const WIDE40 = [...LAYOUT_NODES.filter((n) => !/^pcp\d+$/.test(n.id)), ...Array.from({ length: 40 }, (_, i) => node(`pcp${i}`, "pcs", i * 1024, `Wide phase ${i}`, "checkbox", { boldRanges: [0, 4] }))];
+      const pg = await deskPage(WIDE40);
+      await park(pg);
+      const laneOf = (id) => pg.evaluate((id) => {
+        const l = document.querySelector(`.tracker-project[data-project-id="${id}"] .tracker-lane`);
+        return l ? { left: l.scrollLeft, max: l.scrollWidth - l.clientWidth } : null;
+      }, id);
+      const setLane = (id, x) => pg.evaluate(async ([id, x]) => {
+        document.querySelector(`.tracker-project[data-project-id="${id}"] .tracker-lane`).scrollLeft = x;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      }, [id, x]);
+      const paneTop = () => pg.evaluate(() => document.querySelector(".tracker-pane").scrollTop);
+      // (a)
+      r2.a0 = await laneOf("pc");
+      r2.top0 = await paneTop();
+      await clickPlay(pg);
+      await setLane("pc", 400);
+      r2.aPresent = await laneOf("pc");
+      await press(pg, "Escape");
+      r2.a1 = await laneOf("pc");
+      r2.topA = await paneTop();
+      // (b)
+      await setLane("pc", 100);
+      await settle(pg);
+      await clickPlay(pg);
+      await setLane("pc", 400);
+      await press(pg, "Escape");
+      r2.b1 = await laneOf("pc");
+      // (c)
+      await setLane("pc", 0);
+      await clickPlay(pg);
+      const DIONE = [
+        node("pd", null, 1800, "Dione", "bulletPoint", { trackerRole: "project", boldRanges: [0, 5] }),
+        node("pds", "pd", 0, "Solo", "bulletPoint", { trackerRole: "stage", boldRanges: [0, 4] }),
+        ...Array.from({ length: 40 }, (_, i) => node(`pdp${i}`, "pds", i * 1024, `Dione phase ${i}`, "checkbox", { boldRanges: [0, 5] })),
+      ];
+      await pg.evaluate((nodes) => window.__PF_QA_DELTA(nodes.map((n) => ({ type: "upsert", node: n })), "w1"), DIONE);
+      await settle(pg);
+      await setLane("pd", 200);
+      r2.cPresent = await laneOf("pd");
+      await press(pg, "Escape");
+      r2.c1 = await laneOf("pd");
+      r2.topC = await paneTop();
+      await pg.close();
+    }
+    log.r2 = r2;
+    r2.ok =
+      r2.a0?.left === 0 && r2.a0.max > 400 && r2.aPresent?.left === 400 && r2.a1?.left === 0 && r2.b1?.left === 100 && r2.cPresent?.left === 200 && r2.c1?.left === 0 && r2.c1.max > 200 &&
+      r2.topA === r2.top0 && r2.topC === r2.top0;
+    checks.push([`31 R2 (the review, PM-LANE-SCROLL-RESTORE / R5-2): a lane never scrolled docked (${JSON.stringify(r2.a0)}) scrolled to ${r2.aPresent?.left} while presenting is back at ${r2.a1?.left} after Esc; one scrolled docked to 100 comes back at ${r2.b1?.left}; a lane that mounted while presenting (a peer's new project, scrolled to ${r2.cPresent?.left}) docks at ${r2.c1?.left}; the pane's own scroll ${r2.top0} → ${r2.topA}, ${r2.topC}`, !!r2.ok]);
+
+    // ---- R3 (the review, R5-1): a round trip with the edited row scrolled out of view ---------------------------------
+    // The desktop page: "Outline row zero" edited with its caret 6 in, then the outline scrolled to its foot (the row out
+    // of view and unmounted, still the window's focus); Esc, then Play twice: the outline's scrollTop, rendered rows and
+    // focus as before (no reveal scroll), the window's caretIntent the same; scrolled back to the top the row's editor
+    // takes the caret at 6. The iPad page with a finger: the same row edited at 6 (its editor kept mounted out of view,
+    // `focusKeep`), the outline scrolled to its foot; two taps on Play: the scrollTop and rows as before, the editor
+    // focused with its caret at 6 out of view (no reveal, no caret follow); then the user's own key (→) moves the caret
+    // to 7 and the follow brings it into view.
+    const r3 = {};
+    const outlineOf = (pg) =>
+      pg.evaluate(async () => {
+        const ws = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+        const sc = document.querySelector(".outline-scroll");
+        const row = sc.querySelector('.node-row[data-node-id="po0"]');
+        const b = sc.getBoundingClientRect();
+        const r = row?.getBoundingClientRect();
+        return {
+          top: sc.scrollTop,
+          max: sc.scrollHeight - sc.clientHeight,
+          rows: [...sc.querySelectorAll(".vrow")].map((x) => +x.dataset.index).sort((a, b2) => a - b2),
+          focusId: ws.focusId,
+          intent: JSON.stringify(ws.caretIntent),
+          keeps: ws.focusKeepsScroll,
+          mounted: !!row,
+          inView: !!r && r.bottom > b.top && r.top < b.bottom,
+        };
+      });
+    const toFoot = (pg) => pg.evaluate(async () => {
+      const sc = document.querySelector(".outline-scroll");
+      sc.scrollTop = sc.scrollHeight;
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    });
+    {
+      const pg = await deskPage(LAYOUT_NODES, { persist: { collapsed: ["pk"] } });
+      await park(pg);
+      await wsCall(pg, "focusNode", "po0", "main", { type: "at", offset: 6 });
+      await settle(pg);
+      r3.deskEditing = (await presOf(pg)).caret;
+      await toFoot(pg);
+      await settle(pg);
+      await pg.waitForTimeout(QUIET);
+      r3.deskBefore = await outlineOf(pg);
+      await clickPlay(pg);
+      await pg.waitForTimeout(QUIET);
+      r3.deskDuring = await outlineOf(pg);
+      await press(pg, "Escape");
+      await pg.waitForTimeout(QUIET);
+      r3.deskEsc = await outlineOf(pg);
+      await clickPlay(pg);
+      await pg.waitForTimeout(QUIET);
+      await clickPlay(pg);
+      await pg.waitForTimeout(QUIET);
+      r3.deskPlay = await outlineOf(pg);
+      await pg.evaluate(async () => {
+        document.querySelector(".outline-scroll").scrollTop = 0;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        document.querySelector('.node-row[data-node-id="po0"]')?.scrollIntoView({ block: "center" });
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      });
+      await settle(pg);
+      r3.deskBack = await presOf(pg);
+      await pg.close();
+    }
+    {
+      const tp = await padPage(LAYOUT_NODES, { hasTouch: true, persist: { collapsed: ["pk"] } });
+      const tapAt = async (pt) => {
+        await tp.touchscreen.tap(pt[0], pt[1]);
+        await settle(tp);
+        await tp.waitForTimeout(QUIET);
+      };
+      await tapAt(await centreOf(tp, '.node-row[data-node-id="po0"] .node-text-static'));
+      await wsCall(tp, "focusNode", "po0", "main", { type: "at", offset: 6 });
+      await settle(tp);
+      // Past the caret follow's 600 ms watch after a focus, so the scroll below is the user's place.
+      await tp.waitForTimeout(800);
+      r3.padEditing = await presOf(tp);
+      await toFoot(tp);
+      await settle(tp);
+      await tp.waitForTimeout(QUIET);
+      r3.padBefore = await outlineOf(tp);
+      await tapAt(await centreOf(tp, PLAY));
+      r3.padDuring = await outlineOf(tp);
+      await tapAt(await centreOf(tp, PLAY));
+      await tp.waitForTimeout(400);
+      r3.padAfter = { ...(await outlineOf(tp)), st: await presOf(tp) };
+      await tp.keyboard.press("ArrowRight");
+      await settle(tp);
+      await tp.waitForTimeout(QUIET);
+      r3.padKey = { ...(await outlineOf(tp)), st: await presOf(tp) };
+      await tp.close();
+    }
+    log.r3 = r3;
+    {
+      const kept = (a, b) => a.top === b.top && same(a.rows, b.rows) && a.focusId === b.focusId && a.intent === b.intent;
+      const d = r3.deskBefore;
+      const p = r3.padBefore;
+      r3.ok =
+        r3.deskEditing === 6 && d.focusId === "po0" && !d.mounted && d.top > 0 && d.intent === JSON.stringify({ type: "at", offset: 6 }) &&
+        r3.deskDuring.focusId === null && r3.deskDuring.top === d.top &&
+        kept(r3.deskEsc, d) && !r3.deskEsc.mounted && r3.deskEsc.keeps && kept(r3.deskPlay, d) &&
+        r3.deskBack.row === "po0" && r3.deskBack.caret === 6 &&
+        r3.padEditing.row === "po0" && r3.padEditing.caret === 6 && p.focusId === "po0" && p.mounted && !p.inView && p.top > 0 &&
+        r3.padDuring.focusId === null && r3.padDuring.top === p.top &&
+        r3.padAfter.top === p.top && same(r3.padAfter.rows, p.rows) && r3.padAfter.focusId === "po0" && !r3.padAfter.inView && r3.padAfter.st.row === "po0" && r3.padAfter.st.caret === 6 && r3.padAfter.keeps &&
+        r3.padKey.st.caret === 7 && r3.padKey.inView && r3.padKey.top < p.top;
+    }
+    checks.push([`31 R3 (the review, R5-1): the desktop page, "Outline row zero" edited at ${r3.deskEditing} and the outline scrolled to its foot (${r3.deskBefore.top} of ${r3.deskBefore.max}, the row unmounted ${!r3.deskBefore.mounted}): after Esc the outline at ${r3.deskEsc.top} with the same rows (${same(r3.deskEsc.rows, r3.deskBefore.rows)}), still focused on ${r3.deskEsc.focusId} at ${r3.deskEsc.intent}, and after Play twice at ${r3.deskPlay.top}; scrolled back the caret is at ${r3.deskBack.caret} in ${r3.deskBack.row}; the iPad page by a finger, the row at ${r3.padEditing.caret} kept mounted out of view (${r3.padBefore.mounted && !r3.padBefore.inView}), the outline at ${r3.padBefore.top}: two taps on Play leave it at ${r3.padAfter.top} (rows ${same(r3.padAfter.rows, r3.padBefore.rows)}) with the caret at ${r3.padAfter.st.caret} in ${r3.padAfter.st.row}, out of view (${!r3.padAfter.inView}); then → moves it to ${r3.padKey.st.caret} and the follow brings it into view (${r3.padKey.inView}, at ${r3.padKey.top})`, !!r3.ok]);
+
+    // ---- R4 (the review, P5-DOCK-OVERFLOW): the open dock fits the window ---------------------------------------------
+    // Opened by a mouse at each size, then its clock run out: the row (`.pm-rowpad`) and both switches wholly inside the
+    // clip (`.pm-rowin`), each switch hit at its centre; the dock's em the tracker's where the row fits and the bottom
+    // area's content width ÷ 37.5 where it does not; the dock 44 / 14 of its em tall, open as closed; the bottom area's
+    // padding 24 / 14 of the tracker's em. The desktop page at 1440 × 900 (text 14 and 24), 600, 558 and 480 × 700 (the
+    // window's minimum width); the iPad page at 1032 × 1376 (text 14) and at 700, 760 and 800 × 1000 at text 24 and 40.
+    const r4 = { sizes: [] };
+    const dockFit = (pg) =>
+      pg.evaluate(() => {
+        const q = (n) => Math.round(n * 100) / 100;
+        const bot = document.querySelector(".tracker-present > .pm-bottom");
+        const dock = bot.querySelector(".pm-dock");
+        const clip = dock.querySelector(".pm-rowin").getBoundingClientRect();
+        const row = dock.querySelector(".pm-rowpad").getBoundingClientRect();
+        const bcs = getComputedStyle(bot);
+        const inClip = (r) => r.left >= clip.left - 0.5 && r.right <= clip.right + 0.5;
+        const tg = [...dock.querySelectorAll(".pm-opt .sds-toggle")].map((t) => {
+          const r = t.getBoundingClientRect();
+          const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return { x: [q(r.left), q(r.right)], inClip: inClip(r), hit: !!h && t.contains(h) };
+        });
+        return {
+          open: dock.classList.contains("pm-open"),
+          paneEm: parseFloat(getComputedStyle(document.querySelector(".tracker-pane")).fontSize),
+          dockEm: parseFloat(getComputedStyle(dock).fontSize),
+          content: bot.clientWidth - parseFloat(bcs.paddingLeft) - parseFloat(bcs.paddingRight),
+          pad: [bcs.paddingTop, bcs.paddingRight, bcs.paddingBottom, bcs.paddingLeft].map(parseFloat),
+          dockH: q(dock.getBoundingClientRect().height),
+          clip: [q(clip.left), q(clip.right)],
+          row: [q(row.left), q(row.right)],
+          rowIn: inClip(row),
+          tg,
+        };
+      });
+    for (const [kind, w, h, fs] of [["desk", 1440, 900, 14], ["desk", 1440, 900, 24], ["desk", 600, 700, 14], ["desk", 558, 700, 14], ["desk", 480, 700, 14], ["pad", 1032, 1376, 14], ["pad", 700, 1000, 24], ["pad", 760, 1000, 24], ["pad", 800, 1000, 24], ["pad", 760, 1000, 40]]) {
+      const pg = kind === "desk" ? await deskPage(LAYOUT_NODES, { width: w, height: h, persist: { fontSize: fs } }) : await padPage(LAYOUT_NODES, { width: w, height: h, persist: { fontSize: fs } });
+      await park(pg);
+      await clickPlay(pg);
+      const closed = await dockFit(pg);
+      await openByMouse(pg);
+      const open = await dockFit(pg);
+      r4.sizes.push({ kind, w, fs, closedH: closed.dockH, ...open });
+      await pg.close();
+    }
+    log.r4 = r4.sizes.map((s) => ({ kind: s.kind, w: s.w, fs: s.fs, paneEm: s.paneEm, dockEm: s.dockEm, content: s.content, clip: s.clip, row: s.row, tg: s.tg, h: [s.closedH, s.dockH] }));
+    r4.miss = r4.sizes.filter((s) => {
+      const em = Math.min(s.paneEm, s.content / 37.5);
+      return !(
+        s.open && s.rowIn && s.tg.length === 2 && s.tg.every((t) => t.inClip && t.hit) && near(s.dockEm, em, 0.02) &&
+        near(s.dockH, (44 / 14) * s.dockEm, 0.1) && near(s.closedH, s.dockH, 0.05) && s.pad.every((v) => near(v, (24 / 14) * s.paneEm, 0.02))
+      );
+    }).map((s) => `${s.kind} ${s.w} @${s.fs}`);
+    const uncapped = r4.sizes.filter((s) => (s.kind === "desk" && (s.w >= 600 || s.w === 1440)) || (s.kind === "pad" && s.w === 1032));
+    const capped = r4.sizes.filter((s) => (s.kind === "desk" && s.w <= 558) || (s.kind === "pad" && s.w <= 800));
+    r4.ok = r4.miss.length === 0 && uncapped.every((s) => s.dockEm === s.paneEm) && capped.every((s) => s.dockEm < s.paneEm);
+    checks.push([`31 R4 (the review, P5-DOCK-OVERFLOW): the open dock's row and both switches inside its clip and each switch hit at its centre at every size — ${r4.sizes.map((s) => `${s.kind} ${s.w} @${s.fs}: em ${Math.round(s.dockEm * 100) / 100}/${s.paneEm}, clip ${s.clip.join("–")}, row ${s.row.join("–")}, switches ${s.tg.map((t) => `${t.x.join("–")}${t.hit ? "" : " MISSED"}`).join(" ")}`).join("; ")}; the dock's em the tracker's where the row fits (${uncapped.every((s) => s.dockEm === s.paneEm)}) and capped by the bottom area where it does not (${capped.every((s) => s.dockEm < s.paneEm)}); 44 / 14 em tall open as closed${r4.miss.length ? ` — MISS ${JSON.stringify(r4.miss)}` : ""}`, !!r4.ok]);
+
+    // ---- R5 (the review, PM-PLAY-PRESSED-HOVER): Play's colour ----------------------------------------------------------
+    // The desktop page: presenting, Play under the pointer in the accent with its colour's transition 0s, at rest the
+    // accent with 200 ms `ease`; left, under the pointer the text colour (0s), at rest the dim (200 ms `ease`); the
+    // focus button (another TopBar button) with no transition, as it shipped.
+    const r5 = {};
+    {
+      const pg = await deskPage(LAYOUT_NODES);
+      await park(pg);
+      const playOf = () => pg.evaluate(() => {
+        const p = document.querySelector(".topbar .bar-btn:has(.play-glyph)");
+        const cs = getComputedStyle(p);
+        const other = [...document.querySelectorAll(".topbar .bar-btn")].find((b) => !b.querySelector(".play-glyph"));
+        const probe = document.createElement("span");
+        document.body.append(probe);
+        const tok = (v) => {
+          probe.style.color = v;
+          return getComputedStyle(probe).color;
+        };
+        const accent = tok("var(--accent)");
+        const text = tok("var(--text)");
+        const dim = tok("var(--text-dim)");
+        probe.remove();
+        return { color: cs.color, prop: cs.transitionProperty, dur: cs.transitionDuration, ease: cs.transitionTimingFunction, hovered: p.matches(":hover"), active: p.classList.contains("active"), other: other ? getComputedStyle(other).transitionDuration : null, accent, text, dim };
+      });
+      await clickPlay(pg);
+      // Play alone at the strip's right end while presenting, back in its group after.
+      const on = await centreOf(pg, PLAY);
+      await hoverAt(pg, on);
+      r5.onHover = await playOf();
+      await restAway(pg);
+      r5.onRest = await playOf();
+      await pg.mouse.click(on[0], on[1]);
+      await settle(pg);
+      await hoverAt(pg, await centreOf(pg, PLAY));
+      r5.offHover = await playOf();
+      await park(pg);
+      await pg.waitForTimeout(300);
+      r5.offRest = await playOf();
+      await pg.close();
+    }
+    log.r5 = r5;
+    r5.ok =
+      r5.onHover.active && r5.onHover.hovered && r5.onHover.color === r5.onHover.accent && r5.onHover.prop === "color" && r5.onHover.dur === "0s" &&
+      r5.onRest.active && !r5.onRest.hovered && r5.onRest.color === r5.onRest.accent && r5.onRest.prop === "color" && r5.onRest.dur === "0.2s" && r5.onRest.ease === "ease" &&
+      !r5.offHover.active && r5.offHover.hovered && r5.offHover.color === r5.offHover.text && r5.offHover.dur === "0s" &&
+      !r5.offRest.active && !r5.offRest.hovered && r5.offRest.color === r5.offRest.dim && r5.offRest.dur === "0.2s" && r5.offRest.ease === "ease" && r5.offRest.other === "0s";
+    checks.push([`31 R5 (the review, PM-PLAY-PRESSED-HOVER): presenting, Play under the pointer is ${r5.onHover.color} (the accent ${r5.onHover.accent}) with its colour's transition ${r5.onHover.dur}, at rest ${r5.onRest.color} with ${r5.onRest.dur} ${r5.onRest.ease}; left, under the pointer ${r5.offHover.color} (${r5.offHover.dur}), at rest ${r5.offRest.color} (${r5.offRest.dur} ${r5.offRest.ease}); another TopBar button's transition ${r5.offRest.other}`, !!r5.ok]);
 
     await dp.close();
     ranToEnd = true;

@@ -12,6 +12,22 @@
   line-height: 1.5;
 }
 
+/* PromptFlow (translation 15): a host's scrim under the open panel — a bare button over the whole
+   window, under the panel and over everything else in the page (the trigger too), with no fill, no
+   border and no padding: it takes the outside press and paints nothing. */
+.ram-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 69;
+  appearance: none;
+  -webkit-appearance: none;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: default;
+}
+
 /* The scroller: `relative flex flex-col overflow-y-auto p-1` — equal on all four sides. */
 .ram-scroller {
   position: relative;

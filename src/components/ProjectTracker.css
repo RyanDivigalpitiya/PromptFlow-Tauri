@@ -553,6 +553,12 @@
 /* The stage centres the block both ways and scrolls whatever is larger. Centred by the block's auto margins, not
    pt.css's `align-items` / `justify-content: center`: the same place while the block fits, and a block taller than
    the stage overflows only downwards, where the stage scrolls to it, instead of being cut off above. */
+/* The bottom area is the options dock's query container: the dock's em is capped by its width (`.pm-dock`). Its
+   width is the pane's, never its content's, so the containment changes nothing laid out. */
+.tracker-present > .pm-bottom {
+  container-type: inline-size;
+}
+
 .tracker-present > .pm-stage {
   flex: 1;
   min-height: 0;
@@ -765,6 +771,13 @@
    (step 5.4). The row opens from zero width (grid columns 0fr ⇄ 1fr) and its content is centred in the clip, so it
    grows outwards from where the dots were. The dock is 44 / 14 em tall in both states, so the lanes above never move. */
 .pm-dock {
+  /* The dock's em: the tracker's (D17), capped by the window (the in-app menus' M0 rule, as PROJECTS' menu is) so the
+     open row — its two options and their switches, 35.4 to 36.9 of its em, measured in WebKit from 11.8 to 22.4 px
+     (the system font's small sizes run wider), so 37.5 with room — always fits inside the bottom area's content box
+     (`100cqw`, the window less 24 / 14 em a side): in a narrow window or at a large text size it shrinks just enough,
+     everything in it with it; the dock's 44 / 14 em height in both states stands in its own em, so opening it still
+     moves nothing (the Phase 5 review). */
+  font-size: min(1em, calc(100cqw / 37.5));
   position: relative;
   z-index: 5;
   display: flex;

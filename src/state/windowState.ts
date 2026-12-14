@@ -72,6 +72,11 @@ interface WindowState {
   caretIntent: CaretIntent;
   /** Bumped on every programmatic focus so re-focusing the same node re-applies the caret. */
   focusEpoch: number;
+  /** Whether the focus of `focusEpoch` must leave the outline's scroll place as it is (`focusNode`'s
+   * `keepScroll`: Presentation Mode giving an edit back, the Project Tracker's Phase 5 review). OutlineView then
+   * makes no reveal scroll for that focus, and on mobile the caret follow stands down until the user's own key or
+   * press. Session-only. */
+  focusKeepsScroll: boolean;
   /** Node exempt from the next defocus-prune (an intentional Enter-at-start split). */
   exemptPruneOnce: string | null;
   /** Just-completed nodes briefly held on screen under hide-completed. */
@@ -121,7 +126,9 @@ interface WindowState {
   goHome(): void;
   /** Restore a drill level WITHOUT recording history (launch/restore). */
   restoreDrill(id: string | null): void;
-  focusNode(id: string | null, field?: FocusField, caret?: CaretIntent): void;
+  /** Focus `id`'s field with `caret`. `keepScroll`: give an edit back without moving the outline (no reveal
+   * scroll, no caret follow until the user's own key or press) — `focusKeepsScroll`. */
+  focusNode(id: string | null, field?: FocusField, caret?: CaretIntent, opts?: { keepScroll?: boolean }): void;
   clearFocus(): void;
   setExemptPruneOnce(id: string | null): void;
   /** Add to the just-completed grace set. TIMER-FREE by design: the release has to run
@@ -237,6 +244,7 @@ export const useWindowState = create<WindowState>((set, get) => ({
   focusField: "main",
   caretIntent: { type: "end" },
   focusEpoch: 0,
+  focusKeepsScroll: false,
   exemptPruneOnce: null,
   keepVisible: new Set(),
   // The phone's pane is a drawer over the outline below 700 px (Phase 13, D13.25): it starts closed
@@ -334,12 +342,13 @@ export const useWindowState = create<WindowState>((set, get) => ({
     set({ drill: id, back: [], forward: [] });
   },
 
-  focusNode(id, field = "main", caret = { type: "end" }) {
+  focusNode(id, field = "main", caret = { type: "end" }, opts) {
     set({
       focusId: id,
       focusField: field,
       caretIntent: caret,
       focusEpoch: get().focusEpoch + 1,
+      focusKeepsScroll: opts?.keepScroll === true,
     });
   },
   clearFocus() {

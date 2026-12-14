@@ -30,14 +30,17 @@ import { type CaretIntent, type FocusField, useWindowState } from "./windowState
  * prune (empty) exempted once, so the round trip can give it back — a node selection, an in-app menu, and a
  * tracker label's edit (`setLabelsReadOnly(true)`, the read-only switch Phase 4 left: every label read-only
  * until it leaves). Leaving by Play or Esc puts the caret back in the row it was in, at the offset noted
- * (a note's at its end, as a note always opens); leaving by itself (the pane gone) puts back nothing, and a
- * kept empty row is pruned then as leaving it would have.
+ * (a note's at its end, as a note always opens), without moving the outline; leaving by itself (the pane gone)
+ * puts back nothing, and a kept empty row is pruned then as leaving it would have.
  *
  * Esc (`installPresentation`): a window BUBBLE listener, so every keyboard layer that owns an Escape has
  * run before it (the rule and its reasons: `lib/presentation.ts`); when it is Presentation Mode's, it is
  * prevented, so it never reaches anything else. While presenting App's window handler stands down as it
  * does under the template sheet (the font keys still scale the lanes, D17; ⌘Z / ⇧⌘Z are swallowed), and
- * the node-selection keys and the iPad menu bar's Undo / Redo stand down too (App.tsx).
+ * the node-selection keys and the iPad menu bar's Undo / Redo stand down too (App.tsx). The Mac's menu bar
+ * goes to the store directly (CLAUDE.md, M2), so a CLICKED Edit ▸ Undo / Redo there still acts while
+ * presenting — the accepted gap the template sheet has, recorded on the hub (the Phase 5 review); only the key
+ * equivalent is swallowed.
  */
 
 interface NotedFocus {
@@ -74,16 +77,19 @@ function setPresenting(on: boolean): void {
 }
 
 /** The outline's focus as it stands: the focused row, its field, and the caret in it — the live editor's
- * selection end (a selection comes back as a caret at its end), or its end when the editor does not hold
- * the DOM focus. Null when no row is focused. */
+ * selection end (a selection comes back as a caret at its end), or its end when the editor holds the DOM
+ * focus with no selection (a note always opens at its end). A focused row whose editor is not live — the
+ * desktop's outline scrolled it out of view and unmounted it — keeps the caret it would have taken back on
+ * scrolling to it, the window's own `caretIntent` (the Phase 5 review). Null when no row is focused. */
 function noteOutlineFocus(): NotedFocus | null {
   const s = useWindowState.getState();
   if (s.focusId === null) return null;
   const active = document.activeElement;
-  let offset: number | null = null;
-  if (active instanceof HTMLElement && active.closest(`.node-row[data-node-id="${CSS.escape(s.focusId)}"]`)) {
-    if (s.focusField === "main" && active.isContentEditable) offset = selectionOffsets(active)?.end ?? null;
+  if (!(active instanceof HTMLElement && active.closest(`.node-row[data-node-id="${CSS.escape(s.focusId)}"]`))) {
+    return { id: s.focusId, field: s.focusField, caret: s.caretIntent };
   }
+  let offset: number | null = null;
+  if (s.focusField === "main" && active.isContentEditable) offset = selectionOffsets(active)?.end ?? null;
   return { id: s.focusId, field: s.focusField, caret: offset === null ? { type: "end" } : { type: "at", offset } };
 }
 
@@ -110,7 +116,9 @@ export function enterPresentation(): boolean {
   return true;
 }
 
-/** Stop presenting. `restoreFocus` (Play, Esc): the noted row gets its caret back, if it still exists. */
+/** Stop presenting. `restoreFocus` (Play, Esc): the noted row gets its caret back, if it still exists — with the
+ * outline's scroll place kept (`keepScroll`: no reveal scroll, no caret follow until the user's own key or press), so
+ * a round trip with the edited row scrolled out of view leaves the outline where it was (the Phase 5 review). */
 export function leavePresentation(restoreFocus = true): void {
   if (!presenting) return;
   setPresenting(false);
@@ -118,7 +126,7 @@ export function leavePresentation(restoreFocus = true): void {
   noted = null;
   if (n === null) return;
   const ws = useWindowState.getState();
-  if (restoreFocus && ws.focusId === null && mirror.get(n.id)) ws.focusNode(n.id, n.field, n.caret);
+  if (restoreFocus && ws.focusId === null && mirror.get(n.id)) ws.focusNode(n.id, n.field, n.caret, { keepScroll: true });
   else void pruneIfEmptyOnDefocus(n.id);
 }
 

@@ -67,6 +67,15 @@
 //      anything that does not hold the trigger then leaves the panel open — it moved nothing the
 //      panel was placed against; a scroll of the trigger's own scroller still closes it, as every
 //      resize does. Without it every scroll closes the menu, as written.
+//  15. `scrim`: a host's press-catcher under the open panel (the Project Tracker mockup's
+//      `.pm-scrim`, Presentation Mode's PROJECTS menu) — a bare button over the whole window
+//      (`.ram-scrim`, fixed, z 69 under the panel's 70, the trigger under it too), in the same
+//      portal and only while the panel is open. A press on it is no outside press: its pointerdown
+//      and compat mousedown close nothing, and its CLICK closes the menu, so the press ends on the
+//      scrim and does nothing else — a chevron, a title row or Play under it is never pressed. A
+//      press that never clicks (the pointer released outside the window) leaves the menu open.
+//      Escape, any other key and a resize close it as before. `ref` lets the host make it a tap
+//      region of its own. Without it the outside press closes the menu and goes on, as written.
 // Everything else — placement on open, the portal, the tail, the scroller, the three
 // phases, the capture-phase dismissal, inert and `aria-hidden` while closing, the focus
 // guard, the tones, the disabled kinds and the QA hooks — is the Design System's,
@@ -112,6 +121,7 @@ import {
   Fragment,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type JSX,
@@ -307,6 +317,7 @@ export function RowActionsPanel({
   baseWidth,
   className,
   fixedAnchor = false,
+  scrim,
 }: {
   anchor: MenuAnchor;
   /** PromptFlow: `"center"` too (translation 13). */
@@ -324,11 +335,29 @@ export function RowActionsPanel({
   className?: string;
   /** PromptFlow: the trigger sits where no scroll can carry it (translation 14). */
   fixedAnchor?: boolean;
+  /** PromptFlow: a scrim under the open panel that takes the outside press (translation 15) —
+   *  its accessible name, and a ref the host adds (a tap region). */
+  scrim?: { label: string; ref?: (el: HTMLElement | null) => void | (() => void) };
 }) {
   const [box, setBox] = useState<PopoverBox | null>(null);
   const panelW = panelWidth(scale, baseWidth);
   const menuRef = useRef<HTMLDivElement>(null);
   const focusedFirst = useRef(false);
+  // PromptFlow: the scrim's element, read by the dismissal at each press, and the host's ref
+  // composed into one stable callback, so React never detaches and re-attaches it (translation 15).
+  const scrimRef = useRef<HTMLButtonElement | null>(null);
+  const scrimHostRef = scrim?.ref;
+  const setScrimEl = useMemo(
+    () => (el: HTMLButtonElement | null) => {
+      scrimRef.current = el;
+      const off = el ? scrimHostRef?.(el) : undefined;
+      return () => {
+        scrimRef.current = null;
+        if (typeof off === "function") off();
+      };
+    },
+    [scrimHostRef],
+  );
 
   /** PromptFlow: the items the keyboard can reach — every enabled one, a checkbox entry too
    *  (translations 11, 12). */
@@ -410,6 +439,8 @@ export function RowActionsPanel({
       const t = e.target as Node | null;
       if (!t) return;
       if (ignore?.contains(t) || menuRef.current?.contains(t)) return;
+      // PromptFlow: a press on the scrim is the scrim's; its click closes the menu (translation 15).
+      if (scrimRef.current?.contains(t)) return;
       hide();
     };
     const onKey = (e: KeyboardEvent) => {
@@ -503,7 +534,7 @@ export function RowActionsPanel({
       ? "popover-out-below-right"
       : "popover-in-below-right";
 
-  return createPortal(
+  const panel = (
     <div
       ref={menuRef}
       role="menu"
@@ -691,7 +722,33 @@ export function RowActionsPanel({
           );
         })}
       </div>
-    </div>,
+    </div>
+  );
+
+  // PromptFlow: the host's scrim under the open panel — it takes the outside press, and its click
+  // alone closes the menu (translation 15). Gone the moment the panel starts closing, so a press
+  // after the close reaches what is under it.
+  // One shape whether or not the scrim shows, so the panel is never remounted as it goes.
+  return createPortal(
+    <>
+      {scrim && phase === "open" ? (
+        <button
+          ref={setScrimEl}
+          type="button"
+          className="ram-scrim"
+          tabIndex={-1}
+          aria-label={scrim.label}
+          // Its press keeps the focus where it is, as the trigger's does.
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={(e) => {
+            // Through the React tree the portal is the host's child: the click goes no further.
+            e.stopPropagation();
+            hide();
+          }}
+        />
+      ) : null}
+      {panel}
+    </>,
     document.body,
   );
 }
