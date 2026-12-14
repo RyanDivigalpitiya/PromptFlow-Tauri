@@ -46,6 +46,7 @@ import { useStripForcedShut } from "../state/keyboard";
 import { TRACKER_COLUMN_FLOOR } from "../lib/trackerPane";
 import { useWindowWidth } from "../lib/windowChrome";
 import { setPaneMounted } from "../state/paneDrawer";
+import { usePresenting } from "../state/presentation";
 import { paneSwipeClaims, selectingText, swipeCommits } from "../state/touchOutline";
 import { useSettings } from "../state/settings";
 import {
@@ -353,6 +354,8 @@ export function FocusPane() {
   // Whether the pane is the phone's overlay drawer now (Phase 15, D15.2): false on the Mac and the iPad,
   // and on a phone page 700 px and wider (the in-grid sidebar).
   const overlay = usePhonePaneOverlay();
+  // Presentation Mode (step 5.2): hidden behind the presentation and inert, kept mounted.
+  const presenting = usePresenting();
   const fontSize = useWindowState((s) => s.fontSize);
   const sidebarWidth = useWindowState((s) => s.focusSidebarWidth);
   const topHeight = useWindowState((s) => s.focusTopHeight);
@@ -822,6 +825,7 @@ export function FocusPane() {
       // While the keyboard holds an expanded strip shut (mobile; the Phase 12 check reads it).
       data-forced={expanded && forcedShut ? "true" : undefined}
       style={shellStyle}
+      inert={presenting}
     >
       <div className="focus-pane-clip">
         {/* A tap region on mobile (Phase 11.3): a tap in its padding is never re-aimed onto a

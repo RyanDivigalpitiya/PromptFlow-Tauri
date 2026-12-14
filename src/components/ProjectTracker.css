@@ -513,6 +513,73 @@
   cursor: row-resize !important;
 }
 
+/* ---- Presentation Mode (step 5.2): the layout ---- */
+
+/* The mockup's stage and block wrap the list in BOTH modes, so the list — every label in it — never remounts when
+   Presentation Mode starts or ends (ProjectTracker.tsx). Docked they are no boxes at all, and the list lays out in
+   the pane exactly as before. */
+.pm-stage,
+.pm-box {
+  display: contents;
+}
+
+/* Presenting, the pane is pt.css's `.pm` (styles.css lays it over the body): the top area (PROJECTS, step 5.3) and
+   the bottom one (the options dock, step 5.6), each 24 / 14 em in on all four sides, round the stage. */
+.tracker-present > .pm-top,
+.tracker-present > .pm-bottom {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(24em / 14);
+}
+
+/* The stage centres the block both ways and scrolls whatever is larger. Centred by the block's auto margins, not
+   pt.css's `align-items` / `justify-content: center`: the same place while the block fits, and a block taller than
+   the stage overflows only downwards, where the stage scrolls to it, instead of being cut off above. */
+.tracker-present > .pm-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: auto;
+  padding: calc(24em / 14);
+}
+
+/* As wide as the widest lane (its content's width, as a flex item) and never wider than the stage: a lane wider
+   than that scrolls sideways in itself (D19). */
+.tracker-present .pm-box {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  margin: auto;
+}
+
+/* pt.css's `.pf-present .pt-list`: no gap between project rows — the 34 / 14 em between two rows is 17 / 14 em inside
+   each, above and below, so a row PROJECTS hides (steps 5.3, 5.4) leaves no gap. Unequal padding on purpose: the row
+   has no fill and no border, so nothing paints it (the house rule's exemption); its vertical padding is the gap. */
+.tracker-present .tracker-list {
+  gap: 0;
+}
+
+.tracker-present .tracker-project {
+  padding: calc(17em / 14) 0;
+}
+
+/* Nothing bleeds in Presentation Mode: the docked lane's reach through the pane's right padding is given back. */
+.tracker-present .tracker-fold {
+  margin-right: 0;
+}
+
+.tracker-present .tracker-lane {
+  padding-right: 0;
+}
+
+/* The row under every chevron (every one has it while presenting) is at least 30 / 14 em tall, so showing or hiding
+   the current marker (step 5.8) moves nothing. */
+.tracker-present .tracker-under {
+  min-height: calc(30em / 14);
+}
+
 /* ---- the iPad: finger-sized targets ---- */
 
 /* pt.css `.pf-touch .pt-pcaret`: the caret a 44 / 14 em target, pulled into the 30 / 14 em head by

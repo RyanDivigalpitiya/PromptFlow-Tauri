@@ -258,6 +258,33 @@ body {
   display: none;
 }
 
+/* Presentation Mode (Project Tracker plan step 5.2; state/presentation.ts, App.tsx's `.presenting`): the tracker's
+   own pane is laid over the whole body, and everything else in the body — the Focus Pane, the tracker's divider, the
+   outliner — is hidden from sight by `visibility`, never `display: none`, so each keeps its box, its scroll place and
+   its rendered rows: no track of the grid changes size, nothing is re-measured or remounted, and a round trip moves
+   nothing. Each is also `inert` (set by its component), so nothing in it takes a click, the focus or a place in the
+   accessibility tree. The pane leaves its grid cell for the body's padding box (`grid-area: auto` on an absolutely
+   positioned grid item; its row keeps its size), drops the docked pane's padding and scroll, and becomes the mockup's
+   `.pm`, a column — its insides are components/ProjectTracker.css's. */
+.app-body.presenting {
+  position: relative;
+}
+
+.app-body.presenting > :not(.tracker-pane) {
+  visibility: hidden;
+}
+
+.app-body.presenting > .tracker-pane {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  grid-area: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
 /* The divider between the tracker and the outline (pt.css `.pf-split`): its 1px row stays in the
    layout either way, so nothing moves when it shows. On the desktop it is hidden at rest; on the
    iPad it is always drawn. Its handle, the desktop's fade-in and the drag's look (step 3.4) are

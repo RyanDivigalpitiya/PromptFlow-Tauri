@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type React from "react";
 import { IconCheckmark } from "../icons/IconCheckmark";
 import { useFieldFollow } from "../lib/fieldFollow";
@@ -18,6 +18,7 @@ import {
 } from "../lib/trackerPane";
 import { chevronStatesOf, expandedPhasesFrom, isFolded, setChevron, setFolded, setPaneHeight, type ChevronStates, type TrackerView } from "../lib/trackerView";
 import { mirror, subscribeNode, subscribeStructure } from "../state/mirror";
+import { usePresenting } from "../state/presentation";
 import { useSelection } from "../state/selection";
 import { currentTracker, takeTrackerAction } from "../state/tracker";
 import { beginLabelEdit, endLabelEdit, labelEditOf, labelsReadOnly, subscribeLabelEdit, subscribeLabelsReadOnly, type TrackerLabelKind } from "../state/trackerLabel";
@@ -71,7 +72,23 @@ import "./ProjectTracker.css";
  * read at each click): nothing edits — a project's name folds its project as its caret does, an
  * expanded chevron's title collapses it as the rest of the chevron does, a stage's name does nothing —
  * and the pane wears `.tracker-readonly`, so no label shows the text cursor.
+ *
+ * Presentation Mode (the plan's Phase 5, step 5.2): the SAME pane, re-laid out — never a second instance, so
+ * the window's one view state (D12) is the only state and no label remounts. Presenting, the pane wears
+ * `.tracker-present`, styles.css lays it over the whole `.app-body` (everything else there hidden and `inert`,
+ * kept mounted in its own grid cell), and it is the mockup's `.pm`: a top area (PROJECTS, step 5.3), the stage
+ * (`.pm-stage`) centring the block (`.pm-box`) both ways and scrolling whatever is larger, and a bottom area
+ * (the options dock, step 5.6). The stage and the block wrap the list in BOTH modes — docked they are
+ * `display: contents`, no boxes at all — so the list keeps its place in React's tree and nothing under it
+ * remounts; the two areas are rendered only while presenting, in slots of their own before and after the stage.
+ * Every chevron then has the row under it (`.tracker-under`, at least 30 / 14 em: the current marker's, step
+ * 5.8), so showing or hiding the marker moves nothing; docked, only a completed one has it (its PHASE n tag). The
+ * docked pane's own scroll and each lane's sideways scroll are kept while docked and put back when Presentation
+ * Mode ends: the presentation layout clamps both, and a round trip must move nothing.
  */
+
+/** Whether the pane is presenting (Presentation Mode), for the chevrons' row under them. */
+const PresentContext = createContext(false);
 
 const subscribeNone = () => () => {};
 
@@ -171,8 +188,40 @@ export const ProjectTracker = memo(function ProjectTracker() {
   const fontSize = useWindowState((s) => s.fontSize);
   const view = useWindowState((s) => s.tracker);
   const readOnly = useSyncExternalStore(subscribeLabelsReadOnly, labelsReadOnly);
+  const present = usePresenting();
   const paneRef = useRef<HTMLElement>(null);
   const font = `${trackerFontPx(fontSize)}px`;
+  // The docked scroll places — the pane's own and each lane's, by its project — noted at each of their scroll
+  // events while docked (a scroll event is dispatched after the commit that changed the layout, so the clamps the
+  // presentation layout makes are never noted), and put back in the commit that ends Presentation Mode.
+  const docked = useRef<{ top: number; lanes: Map<string, number> }>({ top: 0, lanes: new Map() });
+  const presentNow = useRef(present);
+  useEffect(() => {
+    const pane = paneRef.current;
+    if (!pane) return;
+    const onScroll = (e: Event) => {
+      if (presentNow.current) return;
+      const t = e.target;
+      if (t === pane) docked.current.top = pane.scrollTop;
+      else if (t instanceof HTMLElement && t.classList.contains("tracker-lane")) {
+        const id = t.closest<HTMLElement>(".tracker-project")?.dataset.projectId;
+        if (id) docked.current.lanes.set(id, t.scrollLeft);
+      }
+    };
+    pane.addEventListener("scroll", onScroll, true);
+    return () => pane.removeEventListener("scroll", onScroll, true);
+  }, []);
+  useLayoutEffect(() => {
+    const was = presentNow.current;
+    presentNow.current = present;
+    const pane = paneRef.current;
+    if (!was || present || !pane) return;
+    pane.scrollTop = docked.current.top;
+    for (const lane of pane.querySelectorAll<HTMLElement>(".tracker-lane")) {
+      const left = docked.current.lanes.get(lane.closest<HTMLElement>(".tracker-project")?.dataset.projectId ?? "");
+      if (left !== undefined) lane.scrollLeft = left;
+    }
+  }, [present]);
   // Mobile: the label being edited stays in the pane's own scroll box when the pane's box changes size —
   // the soft keyboard shortening the page (in a landscape iPad the pane yields to the outline's floor),
   // a resize — as Settings' fields are (`lib/fieldFollow.ts`; never the outline's scroller). Inert on
@@ -191,14 +240,28 @@ export const ProjectTracker = memo(function ProjectTracker() {
   }, []);
   return (
     <>
-      <section ref={paneRef} className={readOnly ? "tracker-pane tracker-readonly" : "tracker-pane"} aria-label="Project Tracker" style={{ fontSize: font }} onMouseDown={keepCaret}>
-        <div className="tracker-list">
-          {tracker.projects.map((p) => (
-            <TrackerProject key={p.id} project={p} folded={isFolded(view, p.id)} states={chevronStatesOf(view, p.id)} />
-          ))}
+      <section
+        ref={paneRef}
+        className={"tracker-pane" + (readOnly ? " tracker-readonly" : "") + (present ? " tracker-present" : "")}
+        aria-label="Project Tracker"
+        style={{ fontSize: font }}
+        onMouseDown={keepCaret}
+      >
+        {present ? <div className="pm-top" /> : null}
+        <div className="pm-stage">
+          <div className="pm-box">
+            <PresentContext.Provider value={present}>
+              <div className="tracker-list">
+                {tracker.projects.map((p) => (
+                  <TrackerProject key={p.id} project={p} folded={isFolded(view, p.id)} states={chevronStatesOf(view, p.id)} />
+                ))}
+              </div>
+            </PresentContext.Provider>
+          </div>
         </div>
+        {present ? <div className="pm-bottom" /> : null}
       </section>
-      <TrackerSplit paneRef={paneRef} font={font} />
+      <TrackerSplit paneRef={paneRef} font={font} present={present} />
     </>
   );
 });
@@ -233,9 +296,9 @@ function contentHeight(el: HTMLElement): number {
  * pointercancel, the pane unmounting mid-drag, a second finger or another gesture's press, puts back
  * exactly what React rendered and commits nothing. A finger's moved drag leaves no ghost click: iOS's
  * compat events at the press's start, by then over a chevron or an outline row, are eaten
- * (`eatGripCompat`).
+ * (`eatGripCompat`). Presenting (step 5.2) it is hidden with the rest of the body and `inert`.
  */
-const TrackerSplit = memo(function TrackerSplit({ paneRef, font }: { paneRef: React.RefObject<HTMLElement | null>; font: string }) {
+const TrackerSplit = memo(function TrackerSplit({ paneRef, font, present }: { paneRef: React.RefObject<HTMLElement | null>; font: string; present: boolean }) {
   const splitRef = useRef<HTMLDivElement>(null);
   /** The live drag's abort (a new press aborts a stale one first). */
   const press = useRef<(() => void) | null>(null);
@@ -315,7 +378,7 @@ const TrackerSplit = memo(function TrackerSplit({ paneRef, font }: { paneRef: Re
   }
 
   return (
-    <div ref={splitRef} className="tracker-split" style={{ fontSize: font }}>
+    <div ref={splitRef} className="tracker-split" style={{ fontSize: font }} inert={present}>
       {/* No Tab stop (D20). A tap region on mobile (`tapRegionRef`), so iOS's tap approximation never
           re-aims a finger on it onto a chevron or a row. */}
       <button
@@ -441,6 +504,8 @@ const StageName = memo(function StageName({ id }: { id: string }) {
  * adopted Checkmark, and the struck-through PHASE n tag under it. */
 const TrackerChevron = memo(function TrackerChevron({ projectId, phaseId, number, done, open }: { projectId: string; phaseId: string; number: number; done: boolean; open: boolean }) {
   const title = useLabel(phaseId);
+  // Presenting, every chevron has its row under it (the current marker's, step 5.8); docked only a completed one.
+  const present = useContext(PresentContext);
   const titleRef = useRef<HTMLSpanElement | null>(null);
   // Whether this chevron's title is being edited: the chevron is a <button> whose aria-label is all
   // assistive tech reads of it, so it says so, as States.dc.html's edited title does ("Phase 2, Multi-RMD
@@ -499,11 +564,7 @@ const TrackerChevron = memo(function TrackerChevron({ projectId, phaseId, number
           </span>
         </span>
       </button>
-      {done && (
-        <div className="tracker-under">
-          <span className="tracker-donetag">{`Phase ${number}`}</span>
-        </div>
-      )}
+      {(done || present) && <div className="tracker-under">{done && <span className="tracker-donetag">{`Phase ${number}`}</span>}</div>}
     </div>
   );
 });

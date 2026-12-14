@@ -41,6 +41,7 @@ import { useDrag } from "../state/drag";
 import { useKeyboard } from "../state/keyboard";
 import { publishDragEnv } from "../state/dragGesture";
 import { mirror, subscribeStructure } from "../state/mirror";
+import { usePresenting } from "../state/presentation";
 import { useSelection } from "../state/selection";
 import { selectionMouseDown, selectionPointerDown } from "../state/selectionDrag";
 import { useSettings } from "../state/settings";
@@ -138,6 +139,9 @@ export function OutlineView() {
   const focusId = useWindowState((s) => s.focusId);
   const focusField = useWindowState((s) => s.focusField);
   const focusEpoch = useWindowState((s) => s.focusEpoch);
+  // Presentation Mode (step 5.2): the outline is hidden behind the presentation and inert — kept mounted, its box,
+  // scroll place and rendered rows untouched (styles.css hides it by visibility).
+  const presenting = usePresenting();
   // The phone drawer's focus-free reveal (Phase 13; always null on the Mac and the iPad).
   const revealId = useWindowState((s) => s.revealId);
   const revealEpoch = useWindowState((s) => s.revealEpoch);
@@ -514,6 +518,7 @@ export function OutlineView() {
   return (
     <div
       className="outline-scroll"
+      inert={presenting}
       // A tap region (mobile only; on the desktop this is `scrollRef` itself): a tap on the
       // outline's background — its top inset, the band under the top strip — starts iOS's tap
       // approximation at the outline, whose probes then take only the outline's own rows, never the

@@ -27414,6 +27414,9 @@ qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.1: Play, the
 // question, the template sheet, Settings and its field, an earlier layer (P5); the window's shortcuts standing
 // down while presenting but for the text size, ⌘Z swallowed, the iPad menu bar's Undo refused (P6); session-only,
 // nothing persisted (P7); leaving by itself when the pane can no longer be drawn (P8).
+// Step 5.2's (Q1–Q5): the presentation layout — the Focus Pane, the outliner and the divider hidden and inert but
+// kept mounted, the pane laid over the body as the mockup's .pm with its block centred both ways (Q1); the round trip
+// remounting and moving nothing (Q2); anything larger scrolling (Q3); the iPad page (Q4); the em base (Q5).
 const trackerPresent = await (async () => {
   const checks = [];
   const log = {};
@@ -27940,6 +27943,270 @@ const trackerPresent = await (async () => {
     }
     log.p8 = { desk: { on: p8.desk.st.on, ro: p8.desk.st.ro, btns: p8.desk.top.btns, play: p8.desk.top.play, panes: p8.desk.panes }, compact: { on: p8.compact.st.on, play: p8.compact.top.play }, back: { on: p8.back.st.on, pressed: p8.back.top.play?.pressed } };
     checks.push([`31 P8 (5.1, D9): presenting (${p8.on}), both projects' flags removed by a peer: the pane goes (${p8.desk.panes}) and Presentation Mode with it (${p8.desk.st.on}), the labels editable (${!p8.desk.st.ro}), the strip whole with no Play (${p8.desk.top.btns} buttons, ${p8.desk.top.play === null ? "no Play" : "Play"}); on the iPad presenting (${p8.padOn}) and narrowed to 699 px: not presenting (${p8.compact.st.on}), no Play; widened again Play is back, not pressed (${p8.back.top.play?.pressed})`, p8.on && p8.desk.panes === 0 && !p8.desk.st.on && !p8.desk.st.ro && p8.desk.top.play === null && p8.desk.top.btns === p1.plain.btns && p8.padOn && !p8.compact.st.on && !p8.compact.st.ro && p8.compact.top.play === null && !p8.back.st.on && p8.back.top.play?.pressed === "false"]);
+
+
+    qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.2: the layout");
+    // Step 5.2's checks (Q1–Q5): the presentation layout — the Focus Pane, the outliner and the divider hidden from
+    // sight, from clicks and from focus (inert) but kept mounted in their own grid cells; the tracker's own pane laid
+    // over the whole body as the mockup's .pm (top area, stage, bottom area), its block centred both ways and as wide
+    // as the widest lane, nothing bleeding, 17 px inside each project row, the row under the chevrons always 30 px
+    // (Q1); the round trip — no element remounted (the outline, the focus pane, the pane, every label, the rendered
+    // rows), the outline's scroll place and rows, collapse, the docked pane's own scroll, a lane's sideways scroll and
+    // the view state all as they were, the docked geometry unchanged (Q2); anything larger scrolls — the block capped
+    // at the stage, a wide lane scrolling sideways, a tall block scrolling down from its top (Q3); the iPad page (Q4);
+    // the em base at text 20 (Q5). One filler row is pinned to the Focus Pane. A third project, Ceres, holds one stage of 14 phases, so its lane is the widest.
+    const WIDE = 14;
+    // One filler row pinned, so the Focus Pane holds a member with its buttons (stage bar, disc) to try the focus on.
+    const LAYOUT_NODES = [
+      ...PRES_NODES.map((n) => (n.id === "pf0" ? { ...n, isHighlighted: true, focusPosition: 1024 } : n)),
+      node("pc", null, 1536, "Ceres", "bulletPoint", { trackerRole: "project", boldRanges: [0, 5] }),
+      node("pcs", "pc", 0, "Long", "bulletPoint", { trackerRole: "stage", boldRanges: [0, 4] }),
+      ...Array.from({ length: WIDE }, (_, i) => node(`pcp${i}`, "pcs", i * 1024, `Wide ${i}`, "checkbox", { boldRanges: [0, `Wide ${i}`.length] })),
+    ];
+    /** The presentation layout as drawn: the body and the pane's boxes, the hidden parts (visibility, inert), the
+     * pane's areas, the stage (content box, scroll), the block, every lane (scroll and the bleed's two lengths), every
+     * project (box, padding, its head and lane), every cell's row under it, the list's gap, and what a click at the
+     * middle of the outline's and the focus pane's cells would hit. */
+    const presLayout = (pg) =>
+      pg.evaluate(() => {
+        const q = (n) => Math.round(n * 100) / 100;
+        const box = (el) => {
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { x: q(r.left), y: q(r.top), w: q(r.width), h: q(r.height), r: q(r.right), b: q(r.bottom) };
+        };
+        const cs = (el) => getComputedStyle(el);
+        const pads = (el) => [cs(el).paddingTop, cs(el).paddingRight, cs(el).paddingBottom, cs(el).paddingLeft];
+        const body = document.querySelector(".app-body");
+        const pane = document.querySelector(".tracker-pane");
+        const stage = pane.querySelector(":scope > .pm-stage");
+        const blk = stage?.querySelector(":scope > .pm-box");
+        const list = pane.querySelector(".tracker-list");
+        const sb = box(stage);
+        const sp = stage ? pads(stage).map(parseFloat) : [0, 0, 0, 0];
+        const hidden = [".focus-pane-shell", ".tracker-split", ".outline-scroll"].map((s) => {
+          const el = document.querySelector(s);
+          return { s, vis: el ? cs(el).visibility : null, inert: el ? el.inert === true : null };
+        });
+        const hitAt = (s) => {
+          const el = document.querySelector(s);
+          const r = el.getBoundingClientRect();
+          const h = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(r.height / 2, 300));
+          return h ? (h.closest(".tracker-pane") ? "pane" : h.closest(".outline-scroll") ? "outline" : h.closest(".focus-pane-shell") ? "focus" : h.tagName.toLowerCase()) : null;
+        };
+        // A focusable element inside the outline and one inside the focus pane: inert, neither takes the focus.
+        const tryFocus = (s) => {
+          const el = document.querySelector(s);
+          if (!el) return null;
+          el.focus();
+          const took = document.activeElement === el;
+          el.blur();
+          return took;
+        };
+        return {
+          cls: body.className,
+          paneCls: pane.className,
+          body: box(body),
+          pane: box(pane),
+          panePos: cs(pane).position,
+          panePad: pads(pane),
+          hidden,
+          top: stage ? { box: box(pane.querySelector(":scope > .pm-top")), pad: pane.querySelector(":scope > .pm-top") ? pads(pane.querySelector(":scope > .pm-top")) : null } : null,
+          bottom: stage ? { box: box(pane.querySelector(":scope > .pm-bottom")), pad: pane.querySelector(":scope > .pm-bottom") ? pads(pane.querySelector(":scope > .pm-bottom")) : null } : null,
+          stage: stage ? { box: sb, display: cs(stage).display, pad: pads(stage), content: { l: q(sb.x + sp[3]), r: q(sb.r - sp[1]), t: q(sb.y + sp[0]), b: q(sb.b - sp[2]) }, sw: stage.scrollWidth, cw: stage.clientWidth, sh: stage.scrollHeight, ch: stage.clientHeight, st: stage.scrollTop, overflow: cs(stage).overflow } : null,
+          block: blk ? { box: box(blk), display: cs(blk).display } : null,
+          listGap: cs(list).rowGap,
+          lanes: [...pane.querySelectorAll(".tracker-lane")].map((l) => ({ id: l.closest(".tracker-project").dataset.projectId, sw: l.scrollWidth, cw: l.clientWidth, w: q(l.getBoundingClientRect().width), pr: cs(l).paddingRight, foldMr: cs(l.closest(".tracker-fold")).marginRight })),
+          projects: [...pane.querySelectorAll(".tracker-project")].map((p) => ({ id: p.dataset.projectId, box: box(p), pad: pads(p), head: box(p.querySelector(".tracker-phead")), lane: box(p.querySelector(".tracker-lane")) })),
+          unders: [...pane.querySelectorAll(".tracker-cell")].map((c) => {
+            const u = c.querySelector(":scope > .tracker-under");
+            return u ? { id: c.dataset.phaseId, minH: cs(u).minHeight, h: q(u.getBoundingClientRect().height), done: c.classList.contains("tracker-done"), tag: !!u.querySelector(".tracker-donetag") } : { id: c.dataset.phaseId, minH: null, h: null, done: c.classList.contains("tracker-done"), tag: false };
+          }),
+          hits: { outline: hitAt(".outline-scroll"), focus: hitAt(".focus-pane-shell") },
+          focusable: { outline: tryFocus(".outline-scroll .row-action, .outline-scroll button"), focus: tryFocus(".focus-pane-shell button, .focus-pane-shell [tabindex]") },
+          paneFont: parseFloat(cs(pane).fontSize),
+        };
+      });
+    const centred = (L, tol = 1) =>
+      !!L.block && !!L.stage && near(L.block.box.x - L.stage.content.l, L.stage.content.r - L.block.box.r, tol) && near(L.block.box.y - L.stage.content.t, L.stage.content.b - L.block.box.b, tol);
+    /** Centred sideways, and up and down too unless the block is taller than the stage, when it starts at the stage's
+     * content top (the stage scrolls down to the rest). */
+    const placed = (L) =>
+      !!L.block && near(L.block.box.x - L.stage.content.l, L.stage.content.r - L.block.box.r, 1) && (centred(L) || (L.stage.sh > L.stage.ch && near(L.block.box.y - L.stage.box.y + L.stage.st, parseFloat(L.stage.pad[0]), 0.6)));
+    const allHidden = (L) => L.hidden.every((h) => h.vis === "hidden" && h.inert === true);
+    const px = (em, font) => `${Math.round(((em * font) / 14) * 100) / 100}px`;
+    const pxNear = (v, want) => near(parseFloat(v), want, 0.02);
+
+    // ---- Q1 (5.2): the layout at 1440 × 900 on the desktop page ----------------------------------------------------
+    const q1 = {};
+    const lp = await deskPage(LAYOUT_NODES);
+    await lp.evaluate(KEYLOG);
+    await park(lp);
+    q1.docked = await presLayout(lp);
+    await clickPlay(lp);
+    await park(lp);
+    q1.on = await presLayout(lp);
+    log.q1 = { cls: q1.on.cls, pane: q1.on.pane, body: q1.on.body, hidden: q1.on.hidden, top: q1.on.top, bottom: q1.on.bottom, stage: q1.on.stage, block: q1.on.block, lanes: q1.on.lanes, projects: q1.on.projects.map((p) => [p.id, p.pad, p.head.y, p.lane.b]), unders: q1.on.unders.slice(0, 3), hits: q1.on.hits, focusable: q1.on.focusable, docked: { stage: q1.docked.stage?.display, block: q1.docked.block?.display } };
+    {
+      const L = q1.on;
+      const widest = Math.max(...L.lanes.map((l) => l.sw));
+      const gaps = L.projects.slice(1).map((p, i) => Math.round((p.head.y - L.projects[i].lane.b) * 100) / 100);
+      q1.widest = widest;
+      q1.gaps = gaps;
+      q1.ok =
+        / presenting/.test(L.cls) && / tracker-present/.test(L.paneCls) && allHidden(L) && L.panePos === "absolute" && same(L.pane, L.body) && same(L.panePad, ["0px", "0px", "0px", "0px"]) &&
+        same(L.top.pad, ["24px", "24px", "24px", "24px"]) && same(L.bottom.pad, ["24px", "24px", "24px", "24px"]) && same(L.stage.pad, ["24px", "24px", "24px", "24px"]) && near(L.top.box.y, L.body.y, 0.05) && near(L.bottom.box.b, L.body.b, 0.05) && near(L.stage.box.y, L.top.box.b, 0.05) && near(L.stage.box.b, L.bottom.box.y, 0.05) &&
+        L.block.display === "block" && centred(L) && near(L.block.box.w, widest, 1) && L.lanes.every((l) => l.sw <= l.cw && l.pr === "0px" && l.foldMr === "0px") && L.stage.sw <= L.stage.cw && L.stage.sh <= L.stage.ch &&
+        L.listGap === "0px" && L.projects.length === 3 && L.projects.every((p) => same(p.pad, ["17px", "0px", "17px", "0px"])) && gaps.every((g) => near(g, 34, 0.6)) &&
+        L.unders.length === 3 + 2 + 1 + WIDE && L.unders.every((u) => u.minH === "30px" && u.h >= 30 && u.tag === u.done) &&
+        L.hits.outline === "pane" && L.hits.focus === "pane" && L.focusable.outline === false && L.focusable.focus === false &&
+        q1.docked.stage?.display === "contents" && q1.docked.block?.display === "contents" && q1.docked.unders.every((u) => u.done === (u.minH !== null));
+    }
+    checks.push([`31 Q1 (5.2): presenting at 1440 × 900 the Focus Pane, the divider and the outliner are hidden and inert (${q1.on.hidden.map((h) => `${h.s} ${h.vis}${h.inert ? " inert" : ""}`).join(", ")}; a click at their middle hits the ${q1.on.hits.outline} / ${q1.on.hits.focus}, a focus() there takes ${q1.on.focusable.outline} / ${q1.on.focusable.focus}); the pane is laid over the whole body (${JSON.stringify(q1.on.pane)}, ${q1.on.panePos}, padding ${q1.on.panePad.join(" ")}) as the mockup's .pm — the top area (${q1.on.top.pad.join(" ")}), the stage (${q1.on.stage.pad.join(" ")}), the bottom area (${q1.on.bottom.pad.join(" ")}) — its block centred both ways (${q1.on.block.box.x - q1.on.stage.content.l} / ${q1.on.stage.content.r - q1.on.block.box.r} px aside, ${q1.on.block.box.y - q1.on.stage.content.t} / ${q1.on.stage.content.b - q1.on.block.box.b} above and below) and as wide as the widest lane (${q1.on.block.box.w} for ${q1.widest}), no lane bleeding or scrolling (${q1.on.lanes.map((l) => `${l.id} ${l.sw}/${l.cw} pr ${l.pr} mr ${l.foldMr}`).join(", ")}); the list's gap ${q1.on.listGap}, 17 px inside each project row (${JSON.stringify(q1.on.projects.map((p) => p.pad))}), ${JSON.stringify(q1.gaps)} px between rows; the row under every chevron (${q1.on.unders.length}) at least 30 px (${[...new Set(q1.on.unders.map((u) => u.minH))].join(", ")}), a completed one's tag in it; docked, the stage and block are no boxes (${q1.docked.stage?.display}) and only completed chevrons have a row under them`, !!q1.ok]);
+
+    // ---- Q2 (5.2): the round trip — nothing remounted, nothing moved ------------------------------------------------
+    // Before (the sidebar 520 px wide): the outline scrolled to its middle with a parent collapsed, the docked pane
+    // scrolled down and Ceres's lane sideways; every element of interest marked. Play, then Esc: the same outline, focus pane, pane, divider,
+    // label and rendered row elements, the outline's scrollTop and rendered rows, collapse, the docked pane's scrollTop,
+    // the lane's scrollLeft and the view state as before, and every docked box (pane, list, projects, cells) unchanged.
+    const q2 = {};
+    {
+      const pg = lp;
+      await press(pg, "Escape");
+      // A wider sidebar, so Ceres's lane is wider than the docked pane and scrolls there.
+      await wsCall(pg, "setFocusSidebarWidth", 520);
+      await wsCall(pg, "setCollapsed", "pk", true);
+      await settle(pg);
+      await pg.evaluate(() => {
+        const sc = document.querySelector(".outline-scroll");
+        sc.scrollTop = Math.round((sc.scrollHeight - sc.clientHeight) / 2);
+      });
+      await settle(pg);
+      const scrolled = await pg.evaluate(() => {
+        const pane = document.querySelector(".tracker-pane");
+        pane.scrollTop = 60;
+        const lane = document.querySelector('.tracker-project[data-project-id="pc"] .tracker-lane');
+        lane.scrollLeft = 120;
+        return { pane: pane.scrollTop, lane: lane.scrollLeft, paneMax: pane.scrollHeight - pane.clientHeight, laneMax: lane.scrollWidth - lane.clientWidth };
+      });
+      await settle(pg);
+      const read = () =>
+        pg.evaluate(async () => {
+          const q = (n) => Math.round(n * 100) / 100;
+          const box = (el) => {
+            const r = el.getBoundingClientRect();
+            return [q(r.left), q(r.top), q(r.width), q(r.height)];
+          };
+          const sc = document.querySelector(".outline-scroll");
+          const pane = document.querySelector(".tracker-pane");
+          const ws = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+          const marked = (sel) => [...document.querySelectorAll(sel)].map((el) => el.__qaMark ?? null);
+          return {
+            marks: {
+              outline: sc.__qaMark ?? null,
+              focus: document.querySelector(".focus-pane-shell").__qaMark ?? null,
+              pane: pane.__qaMark ?? null,
+              split: document.querySelector(".tracker-split").__qaMark ?? null,
+              labels: marked(".tracker-pname, .tracker-sname, .tracker-title"),
+              rows: marked(".vrow"),
+            },
+            outlineTop: sc.scrollTop,
+            rows: [...sc.querySelectorAll(".vrow")].map((r) => +r.dataset.index).sort((a, b) => a - b),
+            collapsed: [...ws.collapsed],
+            paneTop: pane.scrollTop,
+            laneLeft: document.querySelector('.tracker-project[data-project-id="pc"] .tracker-lane').scrollLeft,
+            view: ws.tracker,
+            boxes: [box(pane), box(document.querySelector(".tracker-list")), ...[...document.querySelectorAll(".tracker-project, .tracker-cell")].map(box)],
+          };
+        });
+      await pg.evaluate(() => {
+        let i = 0;
+        for (const el of document.querySelectorAll(".outline-scroll, .focus-pane-shell, .tracker-pane, .tracker-split, .tracker-pname, .tracker-sname, .tracker-title, .vrow")) el.__qaMark = `m${i++}`;
+      });
+      q2.scrolled = scrolled;
+      q2.before = await read();
+      await clickPlay(pg);
+      await park(pg);
+      q2.during = await read();
+      q2.duringL = await presLayout(pg);
+      await press(pg, "Escape");
+      await park(pg);
+      q2.after = await read();
+    }
+    log.q2 = { scrolled: q2.scrolled, before: { outlineTop: q2.before.outlineTop, rows: [q2.before.rows[0], q2.before.rows[q2.before.rows.length - 1]], paneTop: q2.before.paneTop, laneLeft: q2.before.laneLeft, collapsed: q2.before.collapsed }, after: { outlineTop: q2.after.outlineTop, rows: [q2.after.rows[0], q2.after.rows[q2.after.rows.length - 1]], paneTop: q2.after.paneTop, laneLeft: q2.after.laneLeft, collapsed: q2.after.collapsed }, marksKept: same(q2.after.marks, q2.before.marks), duringMarksKept: same(q2.during.marks, q2.before.marks), boxes: same(q2.after.boxes, q2.before.boxes) };
+    const q2ok =
+      q2.scrolled.pane === 60 && q2.scrolled.lane === 120 && q2.before.outlineTop > 0 && q2.before.marks.outline !== null && q2.before.marks.labels.every((m) => m !== null) && q2.before.marks.rows.length > 0 &&
+      same(q2.during.marks, q2.before.marks) && q2.during.outlineTop === q2.before.outlineTop && same(q2.during.rows, q2.before.rows) && allHidden(q2.duringL) &&
+      same(q2.after.marks, q2.before.marks) && q2.after.outlineTop === q2.before.outlineTop && same(q2.after.rows, q2.before.rows) && same(q2.after.collapsed, ["pk"]) && same(q2.after.collapsed, q2.before.collapsed) &&
+      q2.after.paneTop === q2.before.paneTop && q2.after.laneLeft === q2.before.laneLeft && same(q2.after.view, q2.before.view) && same(q2.after.boxes, q2.before.boxes);
+    checks.push([`31 Q2 (5.2): a round trip remounts nothing — the outline, the focus pane, the pane, the divider, all ${q2.before.marks.labels.length} labels and the ${q2.before.marks.rows.length} rendered rows the same elements while presenting (${same(q2.during.marks, q2.before.marks)}) and after (${same(q2.after.marks, q2.before.marks)}) — and moves nothing: the outline's scrollTop ${q2.before.outlineTop} → ${q2.during.outlineTop} → ${q2.after.outlineTop}, its rows ${q2.before.rows[0]}–${q2.before.rows[q2.before.rows.length - 1]} → ${q2.after.rows[0]}–${q2.after.rows[q2.after.rows.length - 1]}, collapse ${JSON.stringify(q2.after.collapsed)}, the docked pane's scrollTop ${q2.before.paneTop} → ${q2.after.paneTop}, Ceres's lane ${q2.before.laneLeft} → ${q2.after.laneLeft}, the view state unchanged (${same(q2.after.view, q2.before.view)}), every docked box unchanged (${same(q2.after.boxes, q2.before.boxes)})`, q2ok]);
+
+    // ---- Q3 (5.2): anything larger scrolls --------------------------------------------------------------------------
+    // A 960 × 600 window: the block is capped at the stage's width (Ceres's lane is wider) and Ceres's lane scrolls
+    // sideways while the stage does not; the block is taller than the stage, which scrolls down to it — at its top the
+    // block starts 24 px in (nothing cut off above), at its bottom it ends 24 px in.
+    const q3 = {};
+    {
+      const sp = await deskPage(LAYOUT_NODES, { width: 960, height: 600 });
+      await park(sp);
+      await clickPlay(sp);
+      await park(sp);
+      q3.top = await presLayout(sp);
+      await sp.evaluate(() => {
+        const s = document.querySelector(".pm-stage");
+        s.scrollTop = s.scrollHeight;
+      });
+      await settle(sp);
+      q3.end = await presLayout(sp);
+      await sp.close();
+    }
+    log.q3 = { stage: q3.top.stage, block: q3.top.block, lanes: q3.top.lanes, endBlock: q3.end.block, endStage: q3.end.stage };
+    {
+      const L = q3.top;
+      const E = q3.end;
+      const pc = L.lanes.find((l) => l.id === "pc");
+      q3.ok =
+        allHidden(L) && near(L.block.box.w, L.stage.content.r - L.stage.content.l, 1) && pc && pc.sw > pc.cw && L.stage.sw <= L.stage.cw &&
+        L.stage.sh > L.stage.ch && L.stage.st === 0 && near(L.block.box.y, L.stage.content.t, 0.6) && E.stage.st > 0 && near(E.block.box.b, E.stage.content.b, 0.6);
+    }
+    checks.push([`31 Q3 (5.2): at 960 × 600 the block is capped at the stage (${q3.top.block.box.w} of ${q3.top.stage.content.r - q3.top.stage.content.l} px), Ceres's lane scrolls sideways (${JSON.stringify(q3.top.lanes.find((l) => l.id === "pc"))}) and the stage does not (${q3.top.stage.sw}/${q3.top.stage.cw}); the block is taller than the stage (${q3.top.stage.sh} > ${q3.top.stage.ch}), which scrolls: at its top the block starts at ${q3.top.block.box.y} (the stage's content top ${q3.top.stage.content.t}), at its end (scrollTop ${q3.end.stage.st}) it ends at ${q3.end.block.box.b} (${q3.end.stage.content.b})`, !!q3.ok]);
+
+    // ---- Q4 (5.2): the iPad page --------------------------------------------------------------------------------------
+    const q4 = {};
+    {
+      const ip = await padPage(LAYOUT_NODES);
+      await park(ip);
+      await clickPlay(ip);
+      await park(ip);
+      q4.on = await presLayout(ip);
+      q4.top = await topOf(ip);
+      await ip.close();
+    }
+    log.q4 = { cls: q4.on.cls, pane: q4.on.pane, body: q4.on.body, hidden: q4.on.hidden, stage: q4.on.stage?.pad, block: q4.on.block, hits: q4.on.hits };
+    checks.push([`31 Q4 (5.2): on the iPad page at 1032 px presenting: the strip Play alone (${q4.top.btns}), the Focus Pane, the divider and the outline hidden and inert (${q4.on.hidden.map((h) => `${h.vis}${h.inert ? " inert" : ""}`).join(", ")}), the pane over the whole body (${same(q4.on.pane, q4.on.body)}), its block centred both ways (${centred(q4.on)}), a click on the outline's middle hitting the ${q4.on.hits.outline}`, q4.top.btns === 1 && allHidden(q4.on) && same(q4.on.pane, q4.on.body) && centred(q4.on) && q4.on.hits.outline === "pane" && q4.on.hits.focus === "pane"]);
+
+    // ---- Q5 (5.2, D17): em — at text 20 every presentation length scales with the tracker's em base ----------------
+    const q5 = {};
+    {
+      await wsCall(lp, "setFont", 20);
+      await settle(lp);
+      await clickPlay(lp);
+      await park(lp);
+      q5.on = await presLayout(lp);
+      await press(lp, "Escape");
+      await wsCall(lp, "setFont", 14);
+      await settle(lp);
+    }
+    {
+      const L = q5.on;
+      const f = L.paneFont;
+      q5.ok =
+        near(f, 20, 0.01) && L.stage.pad.every((v) => pxNear(v, (24 * f) / 14)) && L.top.pad.every((v) => pxNear(v, (24 * f) / 14)) && L.bottom.pad.every((v) => pxNear(v, (24 * f) / 14)) &&
+        L.projects.every((p) => pxNear(p.pad[0], (17 * f) / 14) && pxNear(p.pad[2], (17 * f) / 14) && p.pad[1] === "0px" && p.pad[3] === "0px") && L.unders.every((u) => pxNear(u.minH, (30 * f) / 14)) && placed(L);
+    }
+    log.q5 = { font: q5.on.paneFont, stage: q5.on.stage.pad, project: q5.on.projects[0].pad, under: q5.on.unders[0].minH };
+    checks.push([`31 Q5 (5.2, D17): at text 20 (the pane's em ${q5.on.paneFont} px) the stage's and both areas' padding is 24 / 14 em (${q5.on.stage.pad[0]}), each project row's 17 / 14 em (${q5.on.projects[0].pad[0]}), the row under a chevron at least 30 / 14 em (${q5.on.unders[0].minH}), the block centred sideways and, taller than the stage now (${q5.on.stage.sh} / ${q5.on.stage.ch}), from the stage's top (${placed(q5.on)})`, !!q5.ok]);
+    await lp.close();
 
     await dp.close();
     ranToEnd = true;

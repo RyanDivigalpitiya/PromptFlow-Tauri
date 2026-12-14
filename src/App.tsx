@@ -54,7 +54,7 @@ import { installKeyboard } from "./state/keyboard";
 import { installPaneDrawer } from "./state/paneDrawer";
 import { installSwitchCancels } from "./lib/switchCancels";
 import { installTouchSelection } from "./state/touchSelect";
-import { installPresentation, presentingNow } from "./state/presentation";
+import { installPresentation, presentingNow, usePresenting } from "./state/presentation";
 import { looksLikePairingCode, PAIRING_CODE_REFUSED, PAIRING_CODE_REFUSED_MOBILE } from "./lib/pairingCode";
 
 /** While a Join waits for the hub's outline, say so — rather than show an empty outline
@@ -574,6 +574,8 @@ export default function App() {
 
   const focusLayout = useWindowState((s) => s.focusPaneLayout);
   const trackerShown = useTrackerPaneShown();
+  // Presentation Mode (step 5.2): the pane laid over the whole body, the rest of it hidden (styles.css).
+  const presenting = usePresenting() && trackerShown;
   const trackerHeight = useWindowState((s) => s.tracker.paneHeight);
   const phase = useSync((s) => s.phase);
   const nodes = useSyncExternalStore(subscribeStructure, () => mirror.nodeCount());
@@ -599,9 +601,10 @@ export default function App() {
               Tracker pane and its divider (D9: while a project counts, in a regular-width window)
               take two more rows of the main column, above the outline (`.with-tracker`); they
               mount and unmount in a slot of their own, so neither the focus pane nor the outline
-              ever remounts for them. */}
+              ever remounts for them. Presenting (`.presenting`, Presentation Mode), the pane is laid over the
+              whole body and the rest of it is hidden and inert, each still mounted in its own cell. */}
           <div
-            className={"app-body" + (focusLayout === "sidebar" ? " sidebar" : "") + (trackerShown ? " with-tracker" : "")}
+            className={"app-body" + (focusLayout === "sidebar" ? " sidebar" : "") + (trackerShown ? " with-tracker" : "") + (presenting ? " presenting" : "")}
             style={trackerShown ? ({ "--tracker-row": trackerRowSize(trackerHeight) } as React.CSSProperties) : undefined}
           >
             <FocusPane />
