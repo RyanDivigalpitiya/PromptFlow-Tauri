@@ -709,6 +709,149 @@
   visibility: inherit;
 }
 
+/* ---- Presentation Mode (step 5.6): the options dock ---- */
+
+/* pt.css's options dock (OptionsDock.tsx), in em (D17). At rest: three bare dots, no border, no fill. A click or tap
+   opens them into the row of switches; the pointer leaving the row closes it into the dots again (for a finger or a
+   key, a press outside: the scrim). One clock both ways: 500 ms of cubic-bezier(0.16, 1, 0.3, 1), the rows' own
+   (step 5.4). The row opens from zero width (grid columns 0fr ⇄ 1fr) and its content is centred in the clip, so it
+   grows outwards from where the dots were. The dock is 44 / 14 em tall in both states, so the lanes above never move. */
+.pm-dock {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: calc(44em / 14);
+  height: calc(44em / 14);
+  --dock-dur: 500ms;
+  --dock-ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* The dots: a 44 / 14 em button centred on the dock (its margins pull it back by half its size — a centring, not a
+   padding), three 4 / 14 em dots 5 / 14 em apart in the dim; hovered, the text colour. The colour arrives at once and
+   fades out over 200 ms (the house rule, as every hover in the tracker; pt.css gave it 200 ms both ways); the fade and
+   the stretch keep the dock's clock in both states. Open, the dots fade out and stretch to 2.4 × their width, and take
+   no press. */
+.pm-dots {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(44em / 14);
+  height: calc(44em / 14);
+  margin: calc(-22em / 14) 0 0 calc(-22em / 14);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(5em / 14);
+  color: var(--text-dim);
+  transition:
+    opacity var(--dock-dur) var(--dock-ease),
+    transform var(--dock-dur) var(--dock-ease),
+    color 200ms ease;
+}
+
+.pm-dots:hover {
+  color: var(--text);
+  transition-duration: var(--dock-dur), var(--dock-dur), 0s;
+}
+
+.pm-dots i {
+  display: block;
+  flex: none;
+  width: calc(4em / 14);
+  height: calc(4em / 14);
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.pm-open .pm-dots {
+  opacity: 0;
+  transform: scaleX(2.4);
+  pointer-events: none;
+}
+
+/* The row: a one-column grid, its column 0fr (no width) at rest and 1fr (its content's width) open.
+
+   `justify-content: center` is PromptFlow's, not pt.css's (an amendment on the hub), and is what makes the row grow
+   outwards from the dots as pt.css's own comment says it does. Mid-change the column is p fr, p < 1: the row's box is
+   sized from its content as p × W (W the open row's width), but a column whose flex is under 1 then takes only p of
+   that box, p² × W, at the box's start — so with pt.css's rule alone the clip sat left of the dots (at a quarter of
+   the way wholly left of them, measured). Centred in its box, the clip — and the content centred in it — stays on the
+   dots throughout, p² × W wide. */
+.pm-row {
+  display: grid;
+  grid-template-columns: 0fr;
+  justify-content: center;
+  transition: grid-template-columns var(--dock-dur) var(--dock-ease);
+}
+
+.pm-open .pm-row {
+  grid-template-columns: 1fr;
+}
+
+/* The clip, its content centred in it; transparent and hidden at rest — the visibility switching at the END of a close
+   (delayed by the clock) and at the START of an open (no delay), so a closed row takes no press. */
+.pm-rowin {
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  justify-content: center;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity var(--dock-dur) var(--dock-ease),
+    visibility 0s linear var(--dock-dur);
+}
+
+.pm-open .pm-rowin {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+/* The row's content: the two options 40 / 14 em apart, 12 / 14 em in on all four sides (so 12 + 20 + 12 = the dock's
+   44). */
+.pm-rowpad {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: calc(40em / 14);
+  padding: calc(12em / 14);
+}
+
+/* A finger has no hover: after a tap opened the row, a tap anywhere outside closes it — on this layer, fixed over the
+   whole window and under the dock, which takes that tap (the mockup's: it does nothing else). No fill. */
+.pm-dockscrim {
+  position: fixed;
+  inset: 0;
+  z-index: 4;
+  cursor: default;
+}
+
+/* An option: its words (10 px of the tracker's em, bold, 0.06em of letter-spacing, line-height 1, upper-cased by CSS,
+   on one line, in the dim) then its switch, 12 / 10 em apart. The words have no fill and no border. */
+.pm-opt {
+  flex: none;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: calc(12em / 10);
+  color: var(--text-dim);
+  font-size: calc(10em / 14);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+/* The switch is the SPARC Design System's Toggle (toggles/Toggle.css), sized in em off its own font-size, which is the
+   Design System's 16 px root at scale 1: here 16 / 14 of the tracker's em (16 / 10 of the option's), so its track is
+   pt.css's 36 × 20 / 14 em. */
+.pm-opt .sds-toggle {
+  font-size: calc(16em / 10);
+}
+
 /* ---- the iPad: finger-sized targets ---- */
 
 /* pt.css `.pf-touch .pt-pcaret`: the caret a 44 / 14 em target, pulled into the 30 / 14 em head by
@@ -783,4 +926,27 @@
   right: 0;
   bottom: calc(-7.5em / 13);
   left: 0;
+}
+
+/* ---- the options dock under a finger (step 5.6, D19) ---- */
+
+/* A finger's sticky :hover lights nothing (finger mode, Phase 11.1's rule): the dots stay in the dim. */
+:root[data-finger] .pm-dots:hover {
+  color: var(--text-dim);
+}
+
+/* Each switch a 44 / 14 em target: an invisible cell 12 / 16 em above and below its 20 px track (the row's own 12 px
+   padding, so it stays inside the clip) and 4 / 16 em to each side (into the 12 px before it and the 40 px after it),
+   while what is drawn and the row's layout stay as they are. In the Toggle's own em (16 / 14 of the tracker's). */
+:root[data-platform="mobile"] .pm-opt .sds-toggle {
+  position: relative;
+}
+
+:root[data-platform="mobile"] .pm-opt .sds-toggle::before {
+  content: "";
+  position: absolute;
+  top: calc(-12em / 16);
+  right: calc(-4em / 16);
+  bottom: calc(-12em / 16);
+  left: calc(-4em / 16);
 }

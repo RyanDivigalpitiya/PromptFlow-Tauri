@@ -29659,6 +29659,527 @@ const trackerPresent = await (async () => {
       t1shape(t1.big, 1.6, true) && t1.big.track.bg === T1_GREY.trackOn;
     checks.push([`31 T1 (5.7): the adopted Toggle (plain, no on colour) mounted alone through the app's React (${t1.mounted}) — a switch "${t1.off.label}" aria-checked ${t1.off.checked}, Tab stop ${t1.off.tab}, the button exactly the track (${t1.off.button.w} × ${t1.off.button.h}, padding ${t1.off.button.pad.join(" ")}); the track ${t1.off.track.w} × ${t1.off.track.h} ${t1.off.track.bg} off / ${t1.on.track.bg} on; the thumb ${t1.off.thumb.w} px at ${t1.off.thumb.x} (top ${t1.off.thumb.y}) ${t1.off.thumb.bg} off, at ${t1.on.thumb.x} (${t1.on.thumb.right} from the end) ${t1.on.thumb.bg} on; a click asking for ${JSON.stringify(t1.on.calls)}; the flip back sampled ${JSON.stringify(t1.scrub.samples.map((p) => [p.ms, p.x, channel(p.bg)]))} against 200 ms of ${TOGGLE_EASE} (${JSON.stringify(t1.scrub.anims)}); disabled opacity ${t1.disabled.button.opacity}, cursor ${t1.disabled.button.cursor}, a click asking ${JSON.stringify(t1.disabledAfter.calls)}; at 25.6 px ${t1.big.track.w} × ${t1.big.track.h}, the thumb at ${t1.big.thumb.x}`, t1ok]);
 
+    qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.6: the options dock");
+    // Step 5.6's checks (O1–O7): Presentation Mode's options dock (src/components/OptionsDock.tsx; pt.css's .pm-dock …
+    // .pm-opt and Presentation.dc.html's dockPress / dockShow / dockLeave / dockShut). O1 at rest — three bare dots in the
+    // bottom area, the dock 44 px tall, the dots' hover at once and out over 200 ms, no dock docked; O2 a mouse click
+    // opening the row of the two switches (the SPARC Design System's Toggle) with nothing above it moving; O3 the open and
+    // the close sampled from paused transitions against 500 ms of cubic-bezier(0.16, 1, 0.3, 1), the row growing from
+    // zero width outwards from the dots; O4 what closes it for a mouse — the pointer leaving the dock, Escape (the next
+    // Esc leaving Presentation Mode) — and what does not, and a fresh entry closed; O5 the switches bound to the window's
+    // view (D12, D15, D16), nothing sent to the store; O6 a finger and a key (D19): the scrim, a tap outside closing it
+    // and doing nothing else, a lift's pointerleave closing nothing, the switches' 44 px cells; O7 the em base at text 20
+    // and the iPad page.
+    const DOTS = ".tracker-present > .pm-bottom .pm-dots";
+    /** The bottom area and the dock as drawn: the areas' boxes, the dots (each dot too), the row, its clip and its
+     * content, both options with their switches, and the scrim; the colours --text and --text-dim resolve to. */
+    const dockOf = (pg) =>
+      pg.evaluate(() => {
+        const q = (n) => Math.round(n * 100) / 100;
+        const box = (el) => {
+          const r = el.getBoundingClientRect();
+          return { x: q(r.left), y: q(r.top), w: q(r.width), h: q(r.height), r: q(r.right), b: q(r.bottom), cx: q(r.left + r.width / 2), cy: q(r.top + r.height / 2) };
+        };
+        const pads = (cs) => [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft];
+        const tr = (cs) => ({ prop: cs.transitionProperty, dur: cs.transitionDuration, delay: cs.transitionDelay, ease: cs.transitionTimingFunction });
+        const probe = document.createElement("span");
+        document.body.append(probe);
+        probe.style.color = "var(--text)";
+        const text = getComputedStyle(probe).color;
+        probe.style.color = "var(--text-dim)";
+        const dim = getComputedStyle(probe).color;
+        probe.remove();
+        const pane = document.querySelector(".tracker-pane");
+        const bottom = document.querySelector(".tracker-present > .pm-bottom");
+        const dock = bottom?.querySelector(".pm-dock");
+        const all = document.querySelectorAll(".pm-dock").length;
+        if (!dock) return { docks: all, present: !!document.querySelector(".tracker-present") };
+        const dots = dock.querySelector(".pm-dots");
+        const dcs = getComputedStyle(dots);
+        const row = dock.querySelector(".pm-row");
+        const rowin = row.querySelector(".pm-rowin");
+        const rowpad = rowin.querySelector(".pm-rowpad");
+        const rcs = getComputedStyle(rowin);
+        const pcs = getComputedStyle(rowpad);
+        const scrim = document.querySelector(".pm-dockscrim");
+        const scs = scrim ? getComputedStyle(scrim) : null;
+        return {
+          docks: all,
+          present: true,
+          text,
+          dim,
+          body: box(document.querySelector(".app-body")),
+          bottom: { ...box(bottom), pad: pads(getComputedStyle(bottom)), kids: bottom.children.length },
+          stage: box(pane.querySelector(":scope > .pm-stage")),
+          block: box(pane.querySelector(".pm-box")),
+          open: dock.classList.contains("pm-open"),
+          dock: { ...box(dock), pos: getComputedStyle(dock).position, z: getComputedStyle(dock).zIndex, minW: getComputedStyle(dock).minWidth },
+          dots: {
+            ...box(dots),
+            tag: dots.tagName.toLowerCase(),
+            label: dots.getAttribute("aria-label"),
+            expanded: dots.getAttribute("aria-expanded"),
+            tab: dots.tabIndex,
+            color: dcs.color,
+            opacity: parseFloat(dcs.opacity),
+            transform: dcs.transform,
+            pe: dcs.pointerEvents,
+            gap: dcs.columnGap,
+            bg: dcs.backgroundColor,
+            border: dcs.borderTopWidth,
+            hovered: dots.matches(":hover"),
+            ...tr(dcs),
+            dots: [...dots.children].map((i) => ({ ...box(i), radius: getComputedStyle(i).borderTopLeftRadius, bg: getComputedStyle(i).backgroundColor })),
+          },
+          row: { ...box(row), cols: getComputedStyle(row).gridTemplateColumns, ...tr(getComputedStyle(row)) },
+          rowin: { ...box(rowin), opacity: parseFloat(rcs.opacity), vis: rcs.visibility, overflow: rcs.overflowX, ...tr(rcs) },
+          rowpad: { ...box(rowpad), pad: pads(pcs), gap: pcs.columnGap, sw: rowpad.scrollWidth },
+          opts: [...rowpad.querySelectorAll(".pm-opt")].map((o) => {
+            const ocs = getComputedStyle(o);
+            const words = o.querySelector(":scope > span");
+            const sw = o.querySelector(".sds-toggle");
+            const t = sw.querySelector(".sds-switch-track");
+            const th = t.querySelector(".sds-switch-thumb");
+            const b = getComputedStyle(sw, "::before");
+            const swr = sw.getBoundingClientRect();
+            return {
+              ...box(o),
+              words: words.textContent,
+              shown: o.innerText.trim(),
+              font: parseFloat(ocs.fontSize),
+              weight: ocs.fontWeight,
+              ls: parseFloat(ocs.letterSpacing),
+              lh: ocs.lineHeight,
+              tt: ocs.textTransform,
+              ws: ocs.whiteSpace,
+              color: ocs.color,
+              gap: ocs.columnGap,
+              wordsR: q(words.getBoundingClientRect().right),
+              sw: {
+                ...box(sw),
+                role: sw.getAttribute("role"),
+                checked: sw.getAttribute("aria-checked"),
+                label: sw.getAttribute("aria-label"),
+                tab: sw.tabIndex,
+                font: parseFloat(getComputedStyle(sw).fontSize),
+                track: { ...box(t), bg: getComputedStyle(t).backgroundColor },
+                thumbX: q(th.getBoundingClientRect().left - t.getBoundingClientRect().left),
+                thumbBg: getComputedStyle(th).backgroundColor,
+                cell: b.content === "none" ? null : { top: q(parseFloat(b.top)), w: q(swr.width - parseFloat(b.left) - parseFloat(b.right)), h: q(swr.height - parseFloat(b.top) - parseFloat(b.bottom)) },
+              },
+            };
+          }),
+          scrim: scrim ? { ...box(scrim), tag: scrim.tagName.toLowerCase(), pos: scs.position, z: scs.zIndex, label: scrim.getAttribute("aria-label"), tab: scrim.tabIndex, inPane: pane.contains(scrim), bg: scs.backgroundColor, before: scrim.nextElementSibling === dock } : null,
+        };
+      });
+    const DOCK_EASE = "cubic-bezier(0.16, 1, 0.3, 1)";
+    const dockEase = (ms) => (ms >= 500 ? 1 : ms <= 0 ? 0 : bezierAt(0.16, 1, 0.3, 1, ms / 500));
+    /** scaleX of a computed `matrix(a, b, c, d, e, f)` (1 for `none`). */
+    const scaleXOf = (m) => (m === "none" ? 1 : Number(/matrix\(([^,]+),/.exec(m)?.[1]));
+    /** The dock's change now running — started by `start` — its transitions paused and scrubbed to each of `times` ms:
+     * at each, the row's width, its clip's width, centre, opacity and visibility, the centre of the content in the
+     * clip, the dots' opacity and scaleX, the dock's box and the stage's. */
+    const scrubDock = async (pg, start, times) => {
+      await start();
+      return pg.evaluate(async (times) => {
+        const dock = document.querySelector(".tracker-present > .pm-bottom .pm-dock");
+        const row = dock.querySelector(".pm-row");
+        const rowin = row.querySelector(".pm-rowin");
+        const dots = dock.querySelector(".pm-dots");
+        const pad = rowin.querySelector(".pm-rowpad");
+        const stage = document.querySelector(".tracker-present > .pm-stage");
+        let anims = [];
+        for (let i = 0; i < 20 && anims.length < 4; i++) {
+          anims = [row, rowin, dots].flatMap((el) => el.getAnimations().filter((a) => a.transitionProperty !== "color"));
+          if (anims.length < 4) await new Promise((r) => requestAnimationFrame(r));
+        }
+        for (const a of anims) a.pause();
+        const q = (n) => Math.round(n * 100) / 100;
+        const out = {
+          anims: anims
+            .map((a) => {
+              const t = a.effect.getTiming();
+              return [a.effect.target.className.split(" ")[0], a.transitionProperty, t.duration, t.delay, t.easing];
+            })
+            .sort((a, b) => (a[0] + a[1]).localeCompare(b[0] + b[1])),
+          samples: [],
+        };
+        for (const ms of times) {
+          for (const a of anims) a.currentTime = ms;
+          const d = dock.getBoundingClientRect();
+          const s = stage.getBoundingClientRect();
+          const rcs = getComputedStyle(rowin);
+          const dcs = getComputedStyle(dots);
+          const pr = pad.getBoundingClientRect();
+          const cr = rowin.getBoundingClientRect();
+          out.samples.push({ ms, w: q(row.getBoundingClientRect().width), clipW: q(cr.width), clipCx: q(cr.left + cr.width / 2), padCx: q(pr.left + pr.width / 2), op: q(parseFloat(rcs.opacity) * 1000) / 1000, vis: rcs.visibility, dotsOp: q(parseFloat(dcs.opacity) * 1000) / 1000, sx: dcs.transform, dockH: q(d.height), dockCx: q(d.left + d.width / 2), stage: [q(s.top), q(s.bottom), q(s.left), q(s.right)] });
+        }
+        for (const a of anims) a.finish();
+        return out;
+      }, times);
+    };
+    /** The dock's row's change run to its end: the frames, then past the 500 ms clock. */
+    const dockClock = async (pg) => {
+      await settle(pg);
+      await pg.waitForTimeout(560);
+    };
+    const DOCK_TIMES = [0, 40, 100, 200, 350, 499, 500];
+    const RGBA_TOGGLE = { trackOff: "rgb(42, 42, 42)", trackOn: "rgb(58, 58, 58)", thumbOff: "rgb(90, 90, 90)", thumbOn: "rgb(232, 232, 232)" };
+    const viewNow = async (pg) => JSON.parse(JSON.stringify(await viewOf(pg)));
+
+    const op = await deskPage(LAYOUT_NODES);
+    await op.evaluate(KEYLOG);
+    await park(op);
+
+    // ---- O1 (5.6): at rest, three bare dots ----------------------------------------------------------------------------
+    // Docked: no dock at all. Presenting at 1440 × 900: one dock, the bottom area's only child, the area 24 px in on all
+    // four sides and ending at the body's bottom; the dock 44 × 44 (its min-width), relative over z 5, centred in the
+    // body; the dots a 44 × 44 button "Presentation options", aria-expanded false, no Tab stop, centred on the dock, no
+    // border and no fill, in the dim, opaque and unscaled; three 4 × 4 round dots in their colour, 5 px apart and centred;
+    // the row 0 wide (its one column 0px), its clip transparent and hidden; no scrim. Hovered, the dots in the text colour
+    // with the colour's transition 0s (instant in) and the fade and the stretch still on the 500 ms clock; at rest 200 ms
+    // (the fade out), the clock's 500 ms each on pt.css's curve.
+    const o1 = {};
+    o1.docked = await dockOf(op);
+    await clickPlay(op);
+    await restAway(op);
+    o1.rest = await dockOf(op);
+    {
+      const bb = await op.locator(DOTS).boundingBox();
+      await op.mouse.move(bb.x + bb.width / 2 + 9, bb.y + bb.height / 2 + 9, { steps: 3 });
+      await op.waitForTimeout(60);
+      o1.hover = await dockOf(op);
+      await restAway(op);
+      o1.after = await dockOf(op);
+    }
+    log.o1 = { docked: o1.docked.docks, rest: o1.rest, hover: { color: o1.hover.dots.color, dur: o1.hover.dots.dur, hovered: o1.hover.dots.hovered }, after: { color: o1.after.dots.color, dur: o1.after.dots.dur } };
+    const R = o1.rest;
+    const dotsOk = (d) =>
+      d.dots.length === 3 && d.dots.every((i) => i.w === 4 && i.h === 4 && i.radius === "50%" && i.bg === R.dim && near(i.cy, d.cy, 0.05)) &&
+      near(d.dots[1].x - d.dots[0].r, 5, 0.05) && near(d.dots[2].x - d.dots[1].r, 5, 0.05) && near(d.dots[1].cx, d.cx, 0.05);
+    const o1ok =
+      o1.docked.docks === 0 && R.present && R.docks === 1 && R.bottom.kids === 1 && same(R.bottom.pad, ["24px", "24px", "24px", "24px"]) && near(R.bottom.b, R.body.b, 0.05) && near(R.bottom.h, 92, 0.05) &&
+      !R.open && R.dock.h === 44 && R.dock.w === 44 && R.dock.minW === "44px" && R.dock.pos === "relative" && R.dock.z === "5" && near(R.dock.cx, R.body.cx, 0.5) && near(R.dock.y, R.bottom.y + 24, 0.05) &&
+      R.dots.tag === "button" && R.dots.label === "Presentation options" && R.dots.expanded === "false" && R.dots.tab === -1 && R.dots.w === 44 && R.dots.h === 44 && near(R.dots.cx, R.dock.cx, 0.05) && near(R.dots.cy, R.dock.cy, 0.05) &&
+      R.dots.border === "0px" && R.dots.bg === "rgba(0, 0, 0, 0)" && R.dots.color === R.dim && R.dots.opacity === 1 && R.dots.transform === "none" && R.dots.pe === "auto" && R.dots.gap === "5px" && dotsOk(R.dots) &&
+      R.row.w === 0 && R.row.cols === "0px" && R.rowin.opacity === 0 && R.rowin.vis === "hidden" && R.rowin.overflow === "hidden" && R.scrim === null &&
+      R.dots.prop === "opacity, transform, color" && R.dots.dur === "0.5s, 0.5s, 0.2s" && R.dots.ease === `${DOCK_EASE}, ${DOCK_EASE}, ease` &&
+      o1.hover.dots.hovered && o1.hover.dots.color === o1.hover.text && o1.hover.dots.dur === "0.5s, 0.5s, 0s" && !o1.after.dots.hovered && o1.after.dots.color === R.dim && o1.after.dots.dur === "0.5s, 0.5s, 0.2s" &&
+      R.row.prop === "grid-template-columns" && R.row.dur === "0.5s" && R.row.ease === DOCK_EASE && R.rowin.prop === "opacity, visibility" && R.rowin.dur === "0.5s, 0s" && R.rowin.delay === "0s, 0.5s" && R.rowin.ease === `${DOCK_EASE}, linear`;
+    checks.push([`31 O1 (5.6): at rest — docked no dock (${o1.docked.docks}); presenting one dock alone in the bottom area (${R.bottom.kids}; the area ${R.bottom.h} px, padding ${R.bottom.pad?.join(" ")}), ${R.dock.w} × ${R.dock.h} centred (${R.dock.cx} of ${R.body.cx}), the dots a ${R.dots.w} × ${R.dots.h} button "${R.dots.label}" (expanded ${R.dots.expanded}, Tab ${R.dots.tab}) with no border or fill in the dim ${R.dots.color}, three ${R.dots.dots.map((i) => `${i.w}×${i.h}`).join(", ")} dots ${R.dots.gap} apart; the row ${R.row.w} wide (${R.row.cols}), its clip ${R.rowin.vis} at ${R.rowin.opacity}; no scrim (${R.scrim === null}); hovered ${o1.hover.dots.color} with ${o1.hover.dots.dur}, at rest ${o1.after.dots.color} with ${o1.after.dots.dur} (${R.dots.ease})`, o1ok]);
+
+    // ---- O2 (5.6): a mouse click opens the row, and nothing above moves --------------------------------------------------
+    // A real click on the dots: after the clock the dock is open (aria-expanded true), the dots transparent, stretched to
+    // 2.4 × and taking no press; the row as wide as its content, its clip opaque and visible; the content 12 px in on all
+    // four sides, 44 tall, the two options 40 apart: "SHOW CURRENT MARKER" and "AUTO-COLLAPSE OTHER CHEVRONS" upper-cased
+    // by CSS, 10 px bold, 0.6 px of letter-spacing, line-height 10 px, on one line, in the dim, 12 px from the words to the
+    // switch; each switch the adopted Toggle at 16 px (36 × 20), named, no Tab stop, SHOW CURRENT MARKER on and
+    // AUTO-COLLAPSE off (D12's defaults), drawn in the Toggle's colours; the dock still 44 tall and centred; the stage and
+    // the block exactly where they were; no scrim (a mouse opened it).
+    const o2 = {};
+    {
+      const bb = await op.locator(DOTS).boundingBox();
+      await op.mouse.click(bb.x + bb.width / 2, bb.y + bb.height / 2);
+      await dockClock(op);
+      o2.open = await dockOf(op);
+    }
+    log.o2 = { open: { ...o2.open, text: undefined, dim: undefined } };
+    const O = o2.open;
+    const optOk = (o, words, on) =>
+      o.words === words && o.shown === words.toUpperCase() && o.font === 10 && o.weight === "700" && near(o.ls, 0.6, 0.01) && o.lh === "10px" && o.tt === "uppercase" && o.ws === "nowrap" && o.color === R.dim && o.gap === "12px" && near(o.sw.x - o.wordsR, 12, 0.05) &&
+      o.sw.role === "switch" && o.sw.label === words && o.sw.tab === -1 && o.sw.font === 16 && o.sw.w === 36 && o.sw.h === 20 && near(o.sw.cy, O.dock.cy, 0.05) &&
+      o.sw.checked === String(on) && o.sw.track.bg === (on ? RGBA_TOGGLE.trackOn : RGBA_TOGGLE.trackOff) && o.sw.thumbBg === (on ? RGBA_TOGGLE.thumbOn : RGBA_TOGGLE.thumbOff) && near(o.sw.thumbX, on ? 18 : 2, 0.05) && o.sw.cell === null;
+    const o2ok =
+      O.open && O.dots.expanded === "true" && O.dots.opacity === 0 && near(scaleXOf(O.dots.transform), 2.4, 0.001) && O.dots.pe === "none" &&
+      near(O.row.w, O.rowpad.w, 0.05) && O.rowin.opacity === 1 && O.rowin.vis === "visible" && near(O.rowin.cx, O.dock.cx, 0.05) &&
+      same(O.rowpad.pad, ["12px", "12px", "12px", "12px"]) && O.rowpad.h === 44 && O.rowpad.gap === "40px" && O.opts.length === 2 && near(O.opts[1].x - O.opts[0].r, 40, 0.05) && near(O.rowpad.w, 12 + O.opts[0].w + 40 + O.opts[1].w + 12, 0.1) &&
+      optOk(O.opts[0], "Show current marker", true) && optOk(O.opts[1], "Auto-collapse other chevrons", false) &&
+      O.dock.h === 44 && near(O.dock.w, O.rowpad.w, 0.05) && near(O.dock.cx, R.dock.cx, 0.05) && same(O.stage, R.stage) && same(O.block, R.block) && same(O.bottom, R.bottom) && O.scrim === null;
+    checks.push([`31 O2 (5.6): a mouse click opens the row — open ${O.open} (expanded ${O.dots.expanded}), the dots at ${O.dots.opacity} scaled ${scaleXOf(O.dots.transform)} taking ${O.dots.pe}; the row ${O.row.w} wide (its content ${O.rowpad.w}: padding ${O.rowpad.pad.join(" ")}, ${O.rowpad.h} tall, gap ${O.rowpad.gap}), the clip ${O.rowin.vis} at ${O.rowin.opacity}; ${O.opts.map((o) => `"${o.shown}" ${o.font}px ${o.weight} ls ${o.ls} lh ${o.lh} ${o.color}, ${o.gap} to a ${o.sw.w} × ${o.sw.h} switch aria-checked ${o.sw.checked} (Tab ${o.sw.tab}, thumb at ${o.sw.thumbX})`).join("; ")}; the dock ${O.dock.h} tall centred at ${O.dock.cx}; the stage ${same(O.stage, R.stage) ? "unmoved" : `MOVED ${JSON.stringify([R.stage, O.stage])}`}, the block ${same(O.block, R.block) ? "unmoved" : "MOVED"}; scrim ${O.scrim === null ? "none" : "SHOWN"}`, o2ok]);
+
+    // ---- O3 (5.6): the open and the close on pt.css's clock --------------------------------------------------------------
+    // From the open row: the pointer leaving the dock starts the close, sampled from its paused transitions at 0, 40, 100,
+    // 200, 350, 499 and 500 ms — the row W × (1 − E(t)) wide (its one column p fr, so the box is p × W and the column in
+    // it p of that: the clip p² × W, centred in the box), its clip at 1 − E(t) and visible until the end, hidden at
+    // 500 ms; the dots at E(t), scaled 2.4 − 1.4 E(t) — and then a click opening it again, sampled the same way — W × E(t),
+    // E(t), visible from the start; the dots at 1 − E(t), scaled 1 + 1.4 E(t) — where E is cubic-bezier(0.16, 1, 0.3, 1)
+    // (the clip and the content in it centred on the dots at every sample, so the row grows outwards from them and
+    // shrinks back into them)
+    // over 500 ms (past half the way at a fifth of the time, so a linear clock cannot pass); the dock 44 tall and its
+    // centre fixed at every sample, the stage unmoved. The transitions themselves: the row's columns, the clip's and the
+    // dots' opacity and the dots' transform, 500 ms on the curve, and on the close the clip's visibility 0 s after 500.
+    const o3 = {};
+    const W = O.rowpad.w;
+    // The pointer straight to the bottom area's left corner, with no wait, so the close is caught while it runs.
+    o3.close = await scrubDock(op, async () => op.mouse.move(6, (await op.evaluate(() => innerHeight)) - 6, { steps: 2 }), DOCK_TIMES);
+    await dockClock(op);
+    o3.closed = await dockOf(op);
+    o3.open = await scrubDock(
+      op,
+      async () => {
+        const bb = await op.locator(DOTS).boundingBox();
+        await op.mouse.click(bb.x + bb.width / 2, bb.y + bb.height / 2);
+      },
+      DOCK_TIMES,
+    );
+    await dockClock(op);
+    log.o3 = { W, close: o3.close, open: o3.open };
+    const sampOk = (s, closing) =>
+      s.samples.every((p) => {
+        const e = dockEase(p.ms);
+        const k = closing ? 1 - e : e;
+        return near(p.w, W * k, 0.6) && near(p.clipW, W * k * k, 0.6) && (p.clipW === 0 || near(p.clipCx, R.dock.cx, 0.05)) && near(p.padCx, R.dock.cx, 0.05) && near(p.op, k, 0.01) && near(p.dotsOp, 1 - k, 0.01) && near(scaleXOf(p.sx), 1 + 1.4 * k, 0.005) && p.vis === (closing && p.ms >= 500 ? "hidden" : "visible") && p.dockH === 44 && near(p.dockCx, R.dock.cx, 0.05) && same(p.stage, s.samples[0].stage);
+      }) && s.samples[0].stage[0] === R.stage.y && (closing ? s.samples.find((p) => p.ms === 100).w < W * 0.5 : s.samples.find((p) => p.ms === 100).w > W * 0.5);
+    const animsDockOk = (a, closing) =>
+      same(a, [
+        ["pm-dots", "opacity", 500, 0, DOCK_EASE],
+        ["pm-dots", "transform", 500, 0, DOCK_EASE],
+        ["pm-row", "grid-template-columns", 500, 0, DOCK_EASE],
+        ["pm-rowin", "opacity", 500, 0, DOCK_EASE],
+        ...(closing ? [["pm-rowin", "visibility", 0, 500, "linear"]] : []),
+      ]);
+    const o3ok = W > 300 && sampOk(o3.close, true) && animsDockOk(o3.close.anims, true) && !o3.closed.open && o3.closed.row.w === 0 && o3.closed.rowin.vis === "hidden" && sampOk(o3.open, false) && animsDockOk(o3.open.anims, false);
+    checks.push([`31 O3 (5.6): the close and the open sampled from their paused transitions (W ${W}; the content's centre ${JSON.stringify([...new Set([...o3.close.samples, ...o3.open.samples].map((p) => p.padCx))])} on the dots' ${R.dock.cx}) — closing ${JSON.stringify(o3.close.samples.map((p) => [p.ms, p.w, p.clipW, p.op, p.vis[0], p.dotsOp, scaleXOf(p.sx)]))}, opening ${JSON.stringify(o3.open.samples.map((p) => [p.ms, p.w, p.clipW, p.op, p.vis[0], p.dotsOp, scaleXOf(p.sx)]))} against 500 ms of ${DOCK_EASE}; the dock 44 tall with its centre and the stage fixed throughout; transitions ${JSON.stringify(o3.close.anims)} / ${JSON.stringify(o3.open.anims)}`, o3ok]);
+
+    // ---- O4 (5.6): what closes it for a mouse, and what does not -----------------------------------------------------------
+    // Open (a mouse): the pointer moving inside it — over each switch, the gap between them, the row's padding at both
+    // ends — keeps it open; leaving it upwards, into the stage, closes it; opened again, leaving it downwards, into the
+    // bottom area's padding, closes it. Opened again: Escape closes it, prevented, and Presentation Mode stays; the next
+    // Escape leaves Presentation Mode. Entered again, the dock is closed; opened, then Presentation Mode left (by its own
+    // module, the pointer still over the row) and entered again: closed. No scrim throughout.
+    const o4 = { inside: [], scrims: [] };
+    const openByMouse = async (pg) => {
+      const bb = await pg.locator(DOTS).boundingBox();
+      await pg.mouse.click(bb.x + bb.width / 2, bb.y + bb.height / 2);
+      await dockClock(pg);
+    };
+    {
+      const d = await dockOf(op);
+      o4.startOpen = d.open;
+      const [a, b] = d.opts;
+      for (const [x, y] of [
+        [a.sw.cx, a.sw.cy],
+        [(a.r + b.x) / 2, d.dock.cy],
+        [b.sw.cx, b.sw.cy],
+        [d.dock.x + 4, d.dock.cy],
+        [d.dock.r - 4, d.dock.cy],
+        [d.dock.cx, d.dock.y + 2],
+        [d.dock.cx, d.dock.b - 2],
+      ]) {
+        await op.mouse.move(x, y, { steps: 3 });
+        await op.waitForTimeout(40);
+        const now = await dockOf(op);
+        o4.inside.push(now.open);
+        o4.scrims.push(now.scrim !== null);
+      }
+      await op.mouse.move(d.dock.cx, d.dock.y - 30, { steps: 3 });
+      await settle(op);
+      o4.leftUp = (await dockOf(op)).open;
+      await dockClock(op);
+      await openByMouse(op);
+      o4.reopened = (await dockOf(op)).open;
+      await op.mouse.move(d.dock.cx, d.dock.b + 12, { steps: 3 });
+      await settle(op);
+      o4.leftDown = (await dockOf(op)).open;
+      await dockClock(op);
+      await openByMouse(op);
+      const km = await keyMark(op);
+      await press(op, "Escape");
+      o4.esc1 = { dock: (await dockOf(op)).open, on: (await presOf(op)).on };
+      await press(op, "Escape");
+      o4.esc2 = (await presOf(op)).on;
+      o4.keys = await keysSince(op, km);
+      await clickPlay(op);
+      await restAway(op);
+      o4.entered = (await dockOf(op)).open;
+      await openByMouse(op);
+      o4.beforeLeave = (await dockOf(op)).open;
+      await op.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/presentation.ts")).leavePresentation());
+      await settle(op);
+      o4.leftDocks = (await dockOf(op)).docks;
+      await clickPlay(op);
+      o4.reentered = (await dockOf(op)).open;
+      await restAway(op);
+    }
+    log.o4 = o4;
+    const o4ok =
+      o4.startOpen && o4.inside.length === 7 && o4.inside.every(Boolean) && o4.scrims.every((s) => !s) && !o4.leftUp && o4.reopened && !o4.leftDown &&
+      o4.esc1.dock === false && o4.esc1.on === true && o4.esc2 === false && same(o4.keys.map((k) => [k[0], k[4]]), [["Escape", true], ["Escape", true]]) &&
+      o4.entered === false && o4.beforeLeave === true && o4.leftDocks === 0 && o4.reentered === false;
+    checks.push([`31 O4 (5.6): a mouse — inside the open row (${o4.inside.length} points: each switch, the gap, both ends, top and bottom) it stays open (${JSON.stringify(o4.inside)}) with no scrim; leaving upwards closes it (open ${o4.leftUp}), and downwards (open ${o4.leftDown}); Escape closes it (open ${o4.esc1.dock}) and Presentation Mode stays (${o4.esc1.on}), the next leaves it (${!o4.esc2}), both prevented (${JSON.stringify(o4.keys.map((k) => k[4]))}); entered again closed (${!o4.entered}); left while open (docked docks ${o4.leftDocks}) and entered again, closed (${!o4.reentered})`, o4ok]);
+
+    // ---- O5 (5.6, D12, D15, D16): the switches are the window's view ----------------------------------------------------
+    // On a page whose persisted view has Apollo's marker dragged: SHOW CURRENT MARKER clicked off — the view's showMarker
+    // false and every dragged marker gone (D15: switching it puts them back to their defaults), the switch aria-checked
+    // false with its thumb at 2 in the OFF colours, the row still open; persisted to pf.win.main; clicked on again — true,
+    // still no dragged marker. AUTO-COLLAPSE clicked on — the view's autoCollapse true; the row closed by leaving it, then
+    // a collapsed chevron's expand shuts every other chevron of every project shown (D16, step 5.5's rule now driven by the
+    // switch); switched off again, an expand shuts nothing else. Nothing sent to the store throughout. A page loaded from a
+    // view with SHOW CURRENT MARKER off and AUTO-COLLAPSE on draws the switches so.
+    const o5 = {};
+    {
+      const pg = await deskPage(LAYOUT_NODES, { persist: { tracker: { chevrons: {}, folded: [], paneHeight: null, present: { hidden: [], showMarker: true, autoCollapse: false, markers: { pa: "pap3" } } } } });
+      await park(pg);
+      await clickPlay(pg);
+      await restAway(pg);
+      const mark = await callsNow(pg);
+      o5.v0 = await viewNow(pg);
+      await openByMouse(pg);
+      const sw = (i) => pg.locator(".tracker-present .pm-opt .sds-toggle").nth(i);
+      const clickSw = async (i) => {
+        const bb = await sw(i).boundingBox();
+        await pg.mouse.click(bb.x + bb.width / 2, bb.y + bb.height / 2);
+        await settle(pg);
+        await pg.waitForTimeout(260);
+      };
+      await clickSw(0);
+      await pg.waitForTimeout(QUIET);
+      o5.markerOff = { view: await viewNow(pg), dock: await dockOf(pg), win: JSON.parse(await pg.evaluate(() => localStorage.getItem("pf.win.main"))).tracker?.present ?? null };
+      await clickSw(0);
+      o5.markerOn = { view: await viewNow(pg), dock: await dockOf(pg) };
+      await clickSw(1);
+      o5.autoOn = { view: await viewNow(pg), dock: await dockOf(pg) };
+      await restAway(pg);
+      await dockClock(pg);
+      o5.openBefore = await openCells(pg);
+      await clickPt(pg, await discAt(pg, "pcp5"));
+      o5.autoAfter = { open: await openCells(pg), chev: (await viewNow(pg)).chevrons };
+      await openByMouse(pg);
+      await clickSw(1);
+      o5.autoOff = (await viewNow(pg)).present.autoCollapse;
+      await restAway(pg);
+      await dockClock(pg);
+      const before = await openCells(pg);
+      await clickPt(pg, await discAt(pg, "pcp7"));
+      o5.offAfter = { before, open: await openCells(pg) };
+      o5.cmds = await cmdsSince(pg, mark);
+      await pg.close();
+      const lp = await deskPage(LAYOUT_NODES, { persist: { tracker: { chevrons: {}, folded: [], paneHeight: null, present: { hidden: [], showMarker: false, autoCollapse: true, markers: {} } } } });
+      await park(lp);
+      await clickPlay(lp);
+      await restAway(lp);
+      await openByMouse(lp);
+      o5.loaded = (await dockOf(lp)).opts.map((o) => [o.sw.checked, o.sw.thumbX]);
+      await lp.close();
+    }
+    log.o5 = { v0: o5.v0.present, markerOff: { present: o5.markerOff.view.present, win: o5.markerOff.win, sw: o5.markerOff.dock.opts.map((o) => [o.sw.checked, o.sw.thumbX]) }, markerOn: o5.markerOn.view.present, autoOn: o5.autoOn.view.present, openBefore: o5.openBefore, autoAfter: o5.autoAfter, autoOff: o5.autoOff, offAfter: o5.offAfter, cmds: o5.cmds, loaded: o5.loaded };
+    const swOf = (d, i) => d.opts[i].sw;
+    const o5ok =
+      same(o5.v0.present, { hidden: [], showMarker: true, autoCollapse: false, markers: { pa: "pap3" } }) &&
+      same(o5.markerOff.view.present, { hidden: [], showMarker: false, autoCollapse: false, markers: {} }) && o5.markerOff.dock.open && swOf(o5.markerOff.dock, 0).checked === "false" && near(swOf(o5.markerOff.dock, 0).thumbX, 2, 0.05) &&
+      swOf(o5.markerOff.dock, 0).track.bg === RGBA_TOGGLE.trackOff && swOf(o5.markerOff.dock, 0).thumbBg === RGBA_TOGGLE.thumbOff && same(o5.markerOff.win, o5.markerOff.view.present) &&
+      same(o5.markerOn.view.present, { hidden: [], showMarker: true, autoCollapse: false, markers: {} }) && swOf(o5.markerOn.dock, 0).checked === "true" && near(swOf(o5.markerOn.dock, 0).thumbX, 18, 0.05) &&
+      o5.autoOn.view.present.autoCollapse === true && swOf(o5.autoOn.dock, 1).checked === "true" && near(swOf(o5.autoOn.dock, 1).thumbX, 18, 0.05) && o5.autoOn.dock.open &&
+      o5.openBefore.length > 1 && same(o5.autoAfter.open, ["pcp5"]) && Object.values(o5.autoAfter.chev).every((c) => Object.entries(c).every(([k, v]) => v === (k === "pcp5"))) &&
+      o5.autoOff === false && o5.offAfter.open.length === o5.offAfter.before.length + 1 && o5.offAfter.open.includes("pcp7") && o5.offAfter.before.every((id) => o5.offAfter.open.includes(id)) &&
+      same(o5.cmds, []) && same(o5.loaded, [["false", 2], ["true", 18]]);
+    checks.push([`31 O5 (5.6, D12, D15, D16): the switches are the window's view — SHOW CURRENT MARKER off ${JSON.stringify(o5.markerOff.view.present)} (the dragged marker ${JSON.stringify(o5.v0.present.markers)} gone; persisted ${same(o5.markerOff.win, o5.markerOff.view.present)}; drawn ${JSON.stringify(o5.markerOff.dock.opts.map((o) => [o.sw.checked, o.sw.thumbX]))}, the row still open ${o5.markerOff.dock.open}), on again ${JSON.stringify(o5.markerOn.view.present)}; AUTO-COLLAPSE on (${o5.autoOn.view.present.autoCollapse}) — an expand of Ceres's sixth chevron leaves open only ${JSON.stringify(o5.autoAfter.open)} of ${JSON.stringify(o5.openBefore)}; off (${o5.autoOff}) — an expand leaves ${JSON.stringify(o5.offAfter.open)}; nothing sent (${JSON.stringify(o5.cmds)}); loaded from a stored view the switches drawn ${JSON.stringify(o5.loaded)}`, o5ok]);
+
+    // ---- O6 (5.6, D19): a finger, and a key --------------------------------------------------------------------------------
+    // The iPad page with a touchscreen, presenting: a tap on the dots opens the row with the scrim — a button over the whole
+    // window (fixed, z 4, under the dock's 5, inside the pane, before the dock), named, no Tab stop, no fill — and the tap's
+    // own pointerleave closes nothing; the dots under the tap's sticky hover stay in the dim; each switch a 44 × 44 cell
+    // (12 px above and below its 20 px track, 4 px to each side); a tap 10 px above SHOW CURRENT MARKER's track, inside its
+    // cell, flips it, the row still open; a tap outside — on a collapsed chevron's disc — closes the row and does nothing
+    // else (the chevron still collapsed, nothing written but the one flip). On the desktop page, a click with no pointer
+    // before it (a key's: `detail` 0) opens it with the scrim too; the mouse moving over the stage outside the dock without
+    // having entered it leaves it open; a mouse press on the scrim over a chevron closes it, the chevron unchanged.
+    const o6 = {};
+    {
+      const tp = await padPage(LAYOUT_NODES, { hasTouch: true });
+      const tap = async (x, y) => {
+        await tp.touchscreen.tap(x, y);
+        await settle(tp);
+      };
+      const tapPlay = async () => {
+        const bb = await tp.locator(PLAY).boundingBox();
+        await tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+      };
+      await tapPlay();
+      o6.finger = await tp.evaluate(() => document.documentElement.dataset.finger ?? null);
+      const bb = await tp.locator(DOTS).boundingBox();
+      await tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+      await dockClock(tp);
+      o6.open = await dockOf(tp);
+      const v0 = await viewNow(tp);
+      const a = o6.open.opts[0].sw;
+      await tap(a.cx, a.track.y - 10);
+      await tp.waitForTimeout(260);
+      o6.flipped = { dock: await dockOf(tp), view: await viewNow(tp) };
+      o6.openBefore = await openCells(tp);
+      const disc = await discAt(tp, "pap3");
+      await tap(disc[0], disc[1]);
+      await tp.waitForTimeout(330);
+      o6.outside = { dock: await dockOf(tp), open: await openCells(tp), view: await viewNow(tp) };
+      o6.v0 = v0;
+      await dockClock(tp);
+      o6.closed = await dockOf(tp);
+      await tp.close();
+    }
+    {
+      const pg = await deskPage(LAYOUT_NODES);
+      await park(pg);
+      await clickPlay(pg);
+      await restAway(pg);
+      await pg.evaluate((sel) => document.querySelector(sel).click(), DOTS);
+      await dockClock(pg);
+      o6.key = await dockOf(pg);
+      const st = o6.key.stage;
+      await pg.mouse.move(st.cx, st.y + 40, { steps: 4 });
+      await pg.waitForTimeout(80);
+      o6.keyMoved = (await dockOf(pg)).open;
+      const before = await openCells(pg);
+      const disc = await discAt(pg, "pap3");
+      const hit = await pg.evaluate(([x, y]) => document.elementFromPoint(x, y)?.className ?? null, disc);
+      await clickPt(pg, disc);
+      o6.keyPress = { hit, dock: (await dockOf(pg)).open, before, open: await openCells(pg) };
+      await pg.close();
+    }
+    log.o6 = { finger: o6.finger, scrim: o6.open.scrim, open: o6.open.open, cells: o6.open.opts.map((o) => o.sw.cell), dotsColor: o6.open.dots.color, flipped: { open: o6.flipped.dock.open, present: o6.flipped.view.present, sw: o6.flipped.dock.opts[0].sw.checked }, outside: { open: o6.outside.dock.open, scrim: o6.outside.dock.scrim, cells: o6.outside.open, before: o6.openBefore }, key: { open: o6.key.open, scrim: o6.key.scrim }, keyMoved: o6.keyMoved, keyPress: o6.keyPress };
+    const S = o6.open.scrim;
+    const o6ok =
+      o6.finger !== null && o6.open.open && S !== null && S.tag === "button" && S.pos === "fixed" && S.z === "4" && S.inPane && S.before && S.label === "Hide the presentation options" && S.tab === -1 && S.bg === "rgba(0, 0, 0, 0)" &&
+      S.x === 0 && S.y === 0 && S.w === 1032 && S.h === 1376 && o6.open.dots.color === o6.open.dim &&
+      o6.open.opts.every((o) => same(o.sw.cell, { top: -12, w: 44, h: 44 })) &&
+      o6.flipped.dock.open && o6.flipped.dock.scrim !== null && o6.flipped.view.present.showMarker === false && o6.flipped.dock.opts[0].sw.checked === "false" &&
+      !o6.outside.dock.open && o6.outside.dock.scrim === null && same(o6.outside.open, o6.openBefore) && !o6.outside.open.includes("pap3") && same(o6.outside.view, o6.flipped.view) && !o6.closed.open && o6.closed.rowin.vis === "hidden" &&
+      o6.key.open && o6.key.scrim !== null && o6.keyMoved === true && /pm-dockscrim/.test(o6.keyPress.hit ?? "") && o6.keyPress.dock === false && same(o6.keyPress.open, o6.keyPress.before);
+    checks.push([`31 O6 (5.6, D19): a finger on the iPad page (finger mode ${o6.finger}) — a tap opens the row (${o6.open.open}) with the scrim (${S ? `${S.tag} ${S.pos} z ${S.z} ${S.w} × ${S.h} at ${S.x},${S.y}, before the dock ${S.before}, "${S.label}", Tab ${S.tab}` : "NONE"}), the tap's lift closing nothing, the dots in ${o6.open.dots.color}; each switch's cell ${JSON.stringify(o6.open.opts.map((o) => o.sw.cell))}; a tap 10 px above SHOW CURRENT MARKER's track flips it (${o6.flipped.view.present.showMarker === false}) with the row open (${o6.flipped.dock.open}); a tap on a collapsed chevron's disc closes the row (${!o6.outside.dock.open}) and does nothing else (open ${JSON.stringify(o6.outside.open)} = ${JSON.stringify(o6.openBefore)}); a key's click on the desktop page opens it with the scrim (${o6.key.scrim !== null}), the mouse crossing the stage leaves it open (${o6.keyMoved}), a press on the scrim (hit ${o6.keyPress.hit}) over a chevron closes it (${!o6.keyPress.dock}) with the chevron unchanged`, o6ok]);
+
+    // ---- O7 (5.6, D17): the em base at text 20, and the iPad page ----------------------------------------------------------
+    // At text 20 (the pane's em 20 px): the bottom area's padding, the dock, the dots and each dot, their gap, the row's
+    // padding and gap, the option's font and its gap to the switch, and the switch (16 / 14 of the pane's em) every one
+    // 20 / 14 of its 14 px value; the dock still centred, the stage unmoved by the open. The iPad page at 1032 px draws the
+    // dock as the desktop does at text 14.
+    const o7 = {};
+    {
+      const pg = await deskPage(LAYOUT_NODES, { persist: { fontSize: 20 } });
+      await park(pg);
+      await clickPlay(pg);
+      await restAway(pg);
+      o7.rest = await dockOf(pg);
+      await openByMouse(pg);
+      o7.open = await dockOf(pg);
+      await pg.close();
+      const ip = await padPage(LAYOUT_NODES);
+      await clickPlay(ip);
+      await restAway(ip);
+      o7.pad = await dockOf(ip);
+      await openByMouse(ip);
+      o7.padOpen = await dockOf(ip);
+      await ip.close();
+    }
+    log.o7 = { rest: { bottom: o7.rest.bottom.pad, dock: [o7.rest.dock.w, o7.rest.dock.h], dots: o7.rest.dots.dots.map((i) => i.w), gap: o7.rest.dots.gap }, open: { pad: o7.open.rowpad.pad, gap: o7.open.rowpad.gap, opts: o7.open.opts.map((o) => [o.font, o.gap, o.sw.w, o.sw.h, o.sw.font, o.sw.thumbX]) }, pad: { dock: [o7.pad.dock.w, o7.pad.dock.h], open: o7.padOpen.opts.map((o) => [o.font, o.sw.w, o.sw.h]) } };
+    const k = 20 / 14;
+    const pxk = (v, px) => near(parseFloat(v), px * k, 0.02);
+    const o7ok =
+      o7.rest.bottom.pad.every((v) => pxk(v, 24)) && near(o7.rest.dock.w, 44 * k, 0.02) && near(o7.rest.dock.h, 44 * k, 0.02) && near(o7.rest.dots.w, 44 * k, 0.02) && o7.rest.dots.dots.every((i) => near(i.w, 4 * k, 0.02) && near(i.h, 4 * k, 0.02)) && pxk(o7.rest.dots.gap, 5) && near(o7.rest.dock.cx, o7.rest.body.cx, 0.5) &&
+      o7.open.rowpad.pad.every((v) => pxk(v, 12)) && pxk(o7.open.rowpad.gap, 40) && near(o7.open.dock.h, 44 * k, 0.02) && same(o7.open.stage, o7.rest.stage) &&
+      o7.open.opts.every((o) => near(o.font, 10 * k, 0.02) && pxk(o.gap, 12) && near(o.sw.font, 16 * k, 0.02) && near(o.sw.w, 36 * k, 0.05) && near(o.sw.h, 20 * k, 0.05)) && near(o7.open.opts[0].sw.thumbX, 18 * k, 0.05) && near(o7.open.opts[1].sw.thumbX, 2 * k, 0.05) &&
+      o7.pad.dock.w === 44 && o7.pad.dock.h === 44 && near(o7.pad.dock.cx, o7.pad.body.cx, 0.5) && o7.padOpen.open && o7.padOpen.opts.every((o) => o.font === 10 && o.sw.w === 36 && o.sw.h === 20) && same(o7.padOpen.stage, o7.pad.stage);
+    checks.push([`31 O7 (5.6, D17): at text 20 the bottom area ${o7.rest.bottom.pad.join(" ")}, the dock ${o7.rest.dock.w} × ${o7.rest.dock.h}, the dots ${o7.rest.dots.dots.map((i) => i.w).join(", ")} ${o7.rest.dots.gap} apart; open, the row ${o7.open.rowpad.pad.join(" ")} gap ${o7.open.rowpad.gap}, the options ${JSON.stringify(o7.open.opts.map((o) => [o.font, o.gap, o.sw.w, o.sw.h]))} (20 / 14 of 14 px's), the stage unmoved (${same(o7.open.stage, o7.rest.stage)}); the iPad page's dock ${o7.pad.dock.w} × ${o7.pad.dock.h}, open ${JSON.stringify(o7.padOpen.opts.map((o) => [o.font, o.sw.w, o.sw.h]))}`, o7ok]);
+    await op.close();
+
     await dp.close();
     ranToEnd = true;
   } catch (err) {

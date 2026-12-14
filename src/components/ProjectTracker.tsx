@@ -23,6 +23,7 @@ import { useSelection } from "../state/selection";
 import { currentTracker, takeTrackerAction } from "../state/tracker";
 import { beginLabelEdit, endLabelEdit, labelEditOf, labelsReadOnly, subscribeLabelEdit, subscribeLabelsReadOnly, type TrackerLabelKind } from "../state/trackerLabel";
 import { useWindowState } from "../state/windowState";
+import { OptionsDock } from "./OptionsDock";
 import { ProjectsMenu } from "./ProjectsMenu";
 import { textOffsetFromPoint } from "./RowEditor";
 import { TrackerLabel } from "./TrackerLabel";
@@ -98,6 +99,11 @@ import "./ProjectTracker.css";
  * 500 ms clock (step 5.4, pt.css's `.pm-prow` / `.pm-gone`, all in ProjectTracker.css): its width and
  * visibility switch at the end of a close and the start of an open, so the block re-centres as its width
  * changes; entering or leaving Presentation Mode starts no transition.
+ *
+ * The options dock (step 5.6, `OptionsDock.tsx`) sits in the bottom area: three bare dots that open into the row of
+ * the two switches (the SPARC Design System's Toggle) on the rows' 500 ms clock, 44 / 14 em tall in both states so
+ * nothing above it moves; the switches write the window's view (D12's `present.showMarker` and
+ * `present.autoCollapse`).
  */
 
 /** Whether the pane is presenting (Presentation Mode), for the chevrons' row under them. */
@@ -283,7 +289,11 @@ export const ProjectTracker = memo(function ProjectTracker() {
             </PresentContext.Provider>
           </div>
         </div>
-        {present ? <div className="pm-bottom" /> : null}
+        {present ? (
+          <div className="pm-bottom">
+            <OptionsDock showMarker={view.present.showMarker} autoCollapse={view.present.autoCollapse} />
+          </div>
+        ) : null}
       </section>
       <TrackerSplit paneRef={paneRef} font={font} present={present} />
     </>
