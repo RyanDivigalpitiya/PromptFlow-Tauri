@@ -27420,6 +27420,10 @@ qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.1: Play, the
 // Step 5.3's (S1–S9): PROJECTS (N VISIBLE) and its menu of checkbox rows, following the SPARC Design System's Row
 // Actions Menu — the trigger, the menu as drawn, a tick flipping a project's hidden flag with the menu kept open, what
 // closes it and what does not, a scroll under it, the flag as the window's view state, live data, a finger, the em base.
+// Step 5.4's (F1–F5): a row PROJECTS adds or removes opening from flat and closing to flat with a fade on 500 ms of
+// cubic-bezier(0.16, 1, 0.3, 1), its width and visibility switching at the end of a close and the start of an open — the
+// computed transitions, a close and an open sampled from paused transitions, the block's width and centre, real time,
+// nothing remounted, and no transition on entering or leaving.
 const trackerPresent = await (async () => {
   const checks = [];
   const log = {};
@@ -28343,6 +28347,24 @@ const trackerPresent = await (async () => {
           return { id: p.dataset.projectId, gone: row.classList.contains("pm-gone"), vis: getComputedStyle(p).visibility, rowVis: getComputedStyle(row).visibility, display: getComputedStyle(row).display, h: Math.round(r.height * 100) / 100, w: Math.round(r.width * 100) / 100, pw: Math.round(p.getBoundingClientRect().width * 100) / 100, ph: Math.round(p.getBoundingClientRect().height * 100) / 100, hits: !!hit && p.contains(hit) };
         }),
       );
+    /** Each project's own width — its lane's content or its head's (the name unclipped, the gap, the caret), whichever is
+     * wider — what its row gives the block while shown. */
+    const contentWidths = (pg) =>
+      pg.evaluate(() =>
+        Object.fromEntries(
+          [...document.querySelectorAll(".tracker-project")].map((p) => {
+            const lane = p.querySelector(".tracker-lane");
+            const laneW = lane.lastElementChild.getBoundingClientRect().right - lane.getBoundingClientRect().left + lane.scrollLeft + parseFloat(getComputedStyle(lane).paddingRight);
+            const headW = p.querySelector(".tracker-pname").scrollWidth + parseFloat(getComputedStyle(p.querySelector(".tracker-phead")).columnGap) + p.querySelector(".tracker-pcaret").getBoundingClientRect().width;
+            return [p.dataset.projectId, Math.round(Math.max(laneW, headW) * 100) / 100];
+          }),
+        ),
+      );
+    /** A row's change run to its end: the frames, then past the 500 ms clock (step 5.4). */
+    const clock = async (pg) => {
+      await settle(pg);
+      await pg.waitForTimeout(450);
+    };
     const RGBA_DIM = "rgba(255, 255, 255, 0.55)";
     const RGBA_TEXT = "rgba(255, 255, 255, 0.92)";
     const WASH = "rgba(255, 255, 255, 0.05)";
@@ -28425,31 +28447,35 @@ const trackerPresent = await (async () => {
     // in the block gone — flat, no width, hidden, its chevrons taking no click — while the others are as they were, and
     // the block as wide as the widest lane LEFT. Nothing reaches the store. Again: ticked, shown, 3 visible. Apollo and
     // Ceres unticked: 1 visible, the block as wide as Borealis's lane and still centred. All three unticked: 0 visible,
-    // no lane drawn. All ticked again.
+    // no lane drawn. All ticked again. Each state is read once the row's change has run its course: since step 5.4 a
+    // row opens and closes on a 500 ms clock (F1–F5 sample it), so the end state is read after it (`clock`). The block's
+    // width is judged against each project's own content (its lane's or its head's, whichever is wider, measured with
+    // every row shown), never a lane's scrollWidth, which a stretched lane makes the block's.
     const s3 = {};
+    s3.widths = await contentWidths(sp);
     await markMenu(sp, "s3");
     s3.mark = await callsNow(sp);
     s3.before = await presLayout(sp);
     await rowOf(sp, "Borealis").click();
-    await settle(sp);
+    await clock(sp);
     s3.off = { menu: await menuOf(sp), pick: await pickOf(sp), view: await viewOf(sp), rows: await rowsOf(sp), L: await presLayout(sp) };
     await rowOf(sp, "Borealis").click();
-    await settle(sp);
+    await clock(sp);
     s3.on = { menu: await menuOf(sp), pick: await pickOf(sp), view: await viewOf(sp), rows: await rowsOf(sp) };
     await rowOf(sp, "Apollo").click();
     await rowOf(sp, "Ceres").click();
-    await settle(sp);
+    await clock(sp);
     s3.one = { menu: await menuOf(sp), pick: await pickOf(sp), view: await viewOf(sp), rows: await rowsOf(sp), L: await presLayout(sp) };
     await rowOf(sp, "Borealis").click();
-    await settle(sp);
+    await clock(sp);
     s3.none = { pick: await pickOf(sp), rows: await rowsOf(sp), L: await presLayout(sp), menu: await menuOf(sp) };
     for (const n of ["Apollo", "Borealis", "Ceres"]) await rowOf(sp, n).click();
-    await settle(sp);
+    await clock(sp);
     s3.all = { menu: await menuOf(sp), pick: await pickOf(sp), view: await viewOf(sp), rows: await rowsOf(sp) };
     s3.cmds = await cmdsSince(sp, s3.mark);
-    log.s3 = { off: { checked: s3.off.menu?.rows.map((r) => r.checked), box: s3.off.menu?.rows[1]?.check, tick: s3.off.menu?.rows[1]?.tick, mark: s3.off.menu?.mark, pick: s3.off.pick?.text, hidden: s3.off.view.present.hidden, rows: s3.off.rows, block: s3.off.L.block }, on: { hidden: s3.on.view.present.hidden, pick: s3.on.pick?.text, rows: s3.on.rows }, one: { pick: s3.one.pick?.text, hidden: s3.one.view.present.hidden, block: s3.one.L.block, lanes: s3.one.L.lanes }, none: { pick: s3.none.pick?.text, block: s3.none.L.block, rows: s3.none.rows }, all: { hidden: s3.all.view.present.hidden, pick: s3.all.pick?.text }, cmds: s3.cmds };
+    log.s3 = { widths: s3.widths, off: { checked: s3.off.menu?.rows.map((r) => r.checked), box: s3.off.menu?.rows[1]?.check, tick: s3.off.menu?.rows[1]?.tick, mark: s3.off.menu?.mark, pick: s3.off.pick?.text, hidden: s3.off.view.present.hidden, rows: s3.off.rows, block: s3.off.L.block }, on: { hidden: s3.on.view.present.hidden, pick: s3.on.pick?.text, rows: s3.on.rows }, one: { pick: s3.one.pick?.text, hidden: s3.one.view.present.hidden, block: s3.one.L.block, lanes: s3.one.L.lanes }, none: { pick: s3.none.pick?.text, block: s3.none.L.block, rows: s3.none.rows }, all: { hidden: s3.all.view.present.hidden, pick: s3.all.pick?.text }, cmds: s3.cmds };
     {
-      const laneW = (L, ids) => Math.max(...L.lanes.filter((l) => ids.includes(l.id)).map((l) => l.sw));
+      const laneW = (L, ids) => Math.max(...ids.map((id) => s3.widths[id]));
       const shown = (r) => !r.gone && r.vis === "visible" && r.h > 0 && r.hits;
       const goneOk = (r) => r.gone && r.vis === "hidden" && r.rowVis === "hidden" && r.h === 0 && r.w === 0 && !r.hits;
       const O = s3.off;
@@ -28744,6 +28770,218 @@ const trackerPresent = await (async () => {
     log.s9 = { font: s9.menu?.font, w: s9.menu?.box.w, row: s9.menu?.rows[0] && { h: s9.menu.rows[0].h, pad: s9.menu.rows[0].pad, box: s9.menu.rows[0].check.w, label: s9.menu.rows[0].labelX }, pick: s9.pick && { font: s9.pick.font, pad: s9.pick.pad, svg: s9.pick.svg.w } };
     checks.push([`31 S9 (5.3, D17): at text 20 the menu's em is ${s9.menu?.font} px (16 × 20 / 14), ${s9.menu?.box.w} px wide, its rows ${s9.menu?.rows[0]?.h} px with padding ${s9.menu?.rows[0]?.pad[0]}, the box ${s9.menu?.rows[0]?.check.w} px, the label at ${s9.menu?.rows[0]?.labelX}; the trigger ${s9.pick?.font} px with padding ${s9.pick?.pad[0]} and its chevron ${s9.pick?.svg.w} px`, !!s9.ok]);
     await sp.close();
+
+    qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.4: a row opens and closes");
+    // Step 5.4's checks (F1–F5): a project row PROJECTS adds or removes opens from flat or closes to flat with a fade, on
+    // pt.css's clock — 500 ms, cubic-bezier(0.16, 1, 0.3, 1) — its max-width and visibility switching at the END of a
+    // close and the START of an open, every project kept mounted. F1 the computed transitions in both states; F2 a
+    // close and an open sampled from the paused transitions against the curve (height, opacity, width, visibility); F3
+    // the widest lane's close and open, the block keeping its width to the end of the close, taking it at the start of
+    // the open, and centred at every sample; F4 in real time, nothing remounted and no gap left; F5 entering and leaving
+    // Presentation Mode run no transition.
+    const ROW_EASE = "cubic-bezier(0.16, 1, 0.3, 1)";
+    /** cubic-bezier(x1, y1, x2, y2) at x, by bisection on the curve's x. */
+    const bezierAt = (x1, y1, x2, y2, x) => {
+      const bx = (t) => 3 * x1 * t * (1 - t) ** 2 + 3 * x2 * t * t * (1 - t) + t ** 3;
+      const by = (t) => 3 * y1 * t * (1 - t) ** 2 + 3 * y2 * t * t * (1 - t) + t ** 3;
+      let lo = 0;
+      let hi = 1;
+      for (let i = 0; i < 60; i++) {
+        const m = (lo + hi) / 2;
+        if (bx(m) < x) lo = m;
+        else hi = m;
+      }
+      return by((lo + hi) / 2);
+    };
+    const rowEase = (ms) => (ms >= 500 ? 1 : ms <= 0 ? 0 : bezierAt(0.16, 1, 0.3, 1, ms / 500));
+    const TIMES = [0, 40, 100, 200, 350, 499, 500];
+    /** The row of project `id`: its transitions, paused and scrubbed to each of `times` (then finished): at each the
+     * row's height, width, opacity, visibility and max-width, the block's width and its two side margins in the stage. */
+    const scrubRow = (pg, id, times) =>
+      pg.evaluate(
+        async ({ id, times }) => {
+          const row = document.querySelector(`.tracker-project[data-project-id="${id}"]`).closest(".pm-prow");
+          for (let i = 0; i < 20 && row.getAnimations().length === 0; i++) await new Promise((r) => requestAnimationFrame(r));
+          const anims = row.getAnimations();
+          for (const a of anims) a.pause();
+          const blk = document.querySelector(".pm-box");
+          const stage = document.querySelector(".pm-stage");
+          const q = (n) => Math.round(n * 100) / 100;
+          const out = {
+            anims: anims.map((a) => {
+              const t = a.effect.getTiming();
+              return { prop: a.transitionProperty, dur: t.duration, delay: t.delay, ease: t.easing };
+            }).sort((a, b) => a.prop.localeCompare(b.prop)),
+            samples: [],
+          };
+          for (const t of times) {
+            for (const a of anims) a.currentTime = t;
+            const cs = getComputedStyle(row);
+            const r = row.getBoundingClientRect();
+            const b = blk.getBoundingClientRect();
+            const sr = stage.getBoundingClientRect();
+            const sp = parseFloat(getComputedStyle(stage).paddingLeft);
+            out.samples.push({ t, h: q(r.height), w: q(r.width), op: q(parseFloat(cs.opacity) * 1000) / 1000, vis: cs.visibility, maxW: cs.maxWidth, blockW: q(b.width), blockL: q(b.left - (sr.left + sp)), blockR: q(sr.right - sp - b.right) });
+          }
+          for (const a of anims) a.finish();
+          return out;
+        },
+        { id, times },
+      );
+    /** The four transitions the row runs, each as pt.css writes it for the state it goes INTO. */
+    const animsOk = (anims, closing) =>
+      same(anims.map((a) => [a.prop, a.dur, a.delay, a.ease]), [
+        ["grid-template-rows", 500, 0, ROW_EASE],
+        ["max-width", 0, closing ? 500 : 0, "linear"],
+        ["opacity", 500, 0, ROW_EASE],
+        ["visibility", 0, closing ? 500 : 0, "linear"],
+      ].filter((x) => x[1] > 0 || x[2] > 0));
+    const BIG = `${(4000 * 14) / 14}px`;
+
+    const fp = await deskPage(LAYOUT_NODES);
+    await fp.evaluate(KEYLOG);
+    await park(fp);
+    await clickPlay(fp);
+    await park(fp);
+    const H = await fp.evaluate(() => Object.fromEntries([...document.querySelectorAll(".pm-prow")].map((r) => [r.querySelector(".tracker-project").dataset.projectId, Math.round(r.getBoundingClientRect().height * 100) / 100])));
+    await fp.evaluate(() => {
+      let i = 0;
+      for (const el of document.querySelectorAll(".tracker-project, .tracker-pname, .tracker-sname, .tracker-title, .tracker-cell, .pm-prow")) el.__qaMark = `f${i++}`;
+    });
+    const marksOf = (pg) => pg.evaluate(() => [...document.querySelectorAll(".tracker-project, .tracker-pname, .tracker-sname, .tracker-title, .tracker-cell, .pm-prow")].map((el) => el.__qaMark ?? null));
+    const marks0 = await marksOf(fp);
+
+    // ---- F1 (5.4): the transitions as computed, in both states ----------------------------------------------------------
+    // A shown row: grid-template-rows and opacity over 500 ms on pt.css's curve, max-width and visibility at once (0s, no
+    // delay — the START of an open); a gone one: the same two over 500 ms, max-width and visibility 0s after a 500 ms
+    // delay (the END of a close). Its max-width 4000 / 14 em shown, 0 gone.
+    const f1 = {};
+    const rowStyle = (pg, id) =>
+      pg.evaluate((id) => {
+        const r = document.querySelector(`.tracker-project[data-project-id="${id}"]`).closest(".pm-prow");
+        const cs = getComputedStyle(r);
+        return { prop: cs.transitionProperty, dur: cs.transitionDuration, delay: cs.transitionDelay, ease: cs.transitionTimingFunction, maxW: cs.maxWidth, rows: cs.gridTemplateRows, op: cs.opacity, vis: cs.visibility };
+      }, id);
+    f1.shown = await rowStyle(fp, "pb");
+    await openMenu(fp);
+    await rowOf(fp, "Borealis").click();
+    await fp.waitForTimeout(700);
+    f1.gone = await rowStyle(fp, "pb");
+    await rowOf(fp, "Borealis").click();
+    await fp.waitForTimeout(700);
+    log.f1 = f1;
+    const PROPS = "grid-template-rows, opacity, max-width, visibility";
+    const EASES = `${ROW_EASE}, ${ROW_EASE}, linear, linear`;
+    checks.push([`31 F1 (5.4): a shown row transitions ${f1.shown.prop} over ${f1.shown.dur} after ${f1.shown.delay} (${f1.shown.ease}), max-width ${f1.shown.maxW}; a gone one over ${f1.gone.dur} after ${f1.gone.delay}, max-width ${f1.gone.maxW}, rows ${f1.gone.rows}, opacity ${f1.gone.op}, ${f1.gone.vis}`,
+      f1.shown.prop === PROPS && f1.shown.dur === "0.5s, 0.5s, 0s, 0s" && f1.shown.delay === "0s, 0s, 0s, 0s" && f1.shown.ease === EASES && f1.shown.maxW === BIG && f1.shown.op === "1" && f1.shown.vis === "visible" &&
+        f1.gone.prop === PROPS && f1.gone.dur === "0.5s, 0.5s, 0s, 0s" && f1.gone.delay === "0s, 0s, 0.5s, 0.5s" && f1.gone.ease === EASES && f1.gone.maxW === "0px" && f1.gone.rows === "0px" && f1.gone.op === "0" && f1.gone.vis === "hidden"]);
+
+    // ---- F2 (5.4): Borealis closing and opening, sampled ----------------------------------------------------------------
+    // Unticked: its row's transitions — rows and opacity 500 ms on the curve, max-width and visibility 0 ms after 500 — and
+    // at each sample its height H × (1 − p) and its opacity 1 − p, p the curve at t / 500, still visible and as wide as
+    // the block until the end, at 500 ms flat, transparent, 0 wide and hidden. Ticked again: rows and opacity on the
+    // curve with nothing delayed, visible and as wide as the block from the first sample, H × p tall and p opaque.
+    const f2 = {};
+    await rowOf(fp, "Borealis").click();
+    f2.close = await scrubRow(fp, "pb", TIMES);
+    await settle(fp);
+    await rowOf(fp, "Borealis").click();
+    f2.open = await scrubRow(fp, "pb", TIMES);
+    await settle(fp);
+    log.f2 = { H: H.pb, close: f2.close, open: f2.open };
+    {
+      const hb = H.pb;
+      const closeOk = f2.close.samples.every((s) =>
+        s.t < 500
+          ? near(s.h, hb * (1 - rowEase(s.t)), 1) && near(s.op, 1 - rowEase(s.t), 0.02) && s.vis === "visible" && s.maxW === BIG && near(s.w, s.blockW, 0.6)
+          : s.h === 0 && s.op === 0 && s.vis === "hidden" && s.w === 0 && s.maxW === "0px",
+      );
+      const openOk = f2.open.samples.every((s) => near(s.h, hb * rowEase(s.t), 1) && near(s.op, rowEase(s.t), 0.02) && s.vis === "visible" && s.maxW === BIG && near(s.w, s.blockW, 0.6));
+      // The curve itself, so a linear clock cannot pass: at 100 ms of 500 it is well past a fifth.
+      const curved = f2.close.samples.find((s) => s.t === 100);
+      f2.ok = animsOk(f2.close.anims, true) && animsOk(f2.open.anims, false) && closeOk && openOk && hb > 100 && curved && curved.op < 0.5;
+    }
+    checks.push([`31 F2 (5.4): Borealis (${H.pb} px) closing — ${JSON.stringify(f2.close.anims.map((a) => `${a.prop} ${a.dur}/${a.delay} ${a.ease}`))}; ${f2.close.samples.map((s) => `${s.t}ms ${s.h}px ${s.op} ${s.vis} w ${s.w}`).join(" · ")} — and opening — ${JSON.stringify(f2.open.anims.map((a) => `${a.prop} ${a.dur}/${a.delay}`))}; ${f2.open.samples.map((s) => `${s.t}ms ${s.h}px ${s.op} ${s.vis} w ${s.w}`).join(" · ")} — against 500 ms of ${ROW_EASE}`, !!f2.ok]);
+
+    // ---- F3 (5.4): the widest lane closing and opening — the block's width and its centre ----------------------------
+    // Ceres's lane is the widest: unticked, the block keeps Ceres's width through the close and takes the widest lane
+    // left at its end; ticked again, it takes Ceres's width at the start of the open. Centred sideways at every sample.
+    const f3 = {};
+    const wide = { ...(await contentWidths(fp)), block: await fp.evaluate(() => document.querySelector(".pm-box").getBoundingClientRect().width) };
+    await rowOf(fp, "Ceres").click();
+    f3.close = await scrubRow(fp, "pc", TIMES);
+    await settle(fp);
+    await rowOf(fp, "Ceres").click();
+    f3.open = await scrubRow(fp, "pc", TIMES);
+    await settle(fp);
+    log.f3 = { wide, close: f3.close.samples.map((s) => [s.t, s.blockW, s.blockL, s.blockR, s.h]), open: f3.open.samples.map((s) => [s.t, s.blockW, s.blockL, s.blockR, s.h]) };
+    {
+      const rest = Math.max(wide.pa, wide.pb);
+      f3.ok =
+        wide.pc > rest + 50 && near(wide.block, wide.pc, 1) &&
+        f3.close.samples.every((s) => (s.t < 500 ? near(s.blockW, wide.pc, 1) : near(s.blockW, rest, 1)) && near(s.blockL, s.blockR, 1)) &&
+        f3.open.samples.every((s) => near(s.blockW, wide.pc, 1) && near(s.blockL, s.blockR, 1));
+    }
+    checks.push([`31 F3 (5.4): Ceres, the widest lane (${wide.pc} px; the others ${wide.pa}, ${wide.pb}), closing: the block ${f3.close.samples.map((s) => `${s.t}ms ${s.blockW} (${s.blockL}|${s.blockR})`).join(" · ")}; opening: ${f3.open.samples.map((s) => `${s.t}ms ${s.blockW} (${s.blockL}|${s.blockR})`).join(" · ")}`, !!f3.ok]);
+
+    // ---- F4 (5.4): in real time — nothing remounted, no gap left ---------------------------------------------------------
+    // Borealis unticked, 600 ms on: gone (flat, 0 wide, hidden), and Apollo's lane ends 34 px above Ceres's head, the gap
+    // two shown rows have; ticked again, 600 ms on: back at its height with 34 px on each side. Every project, label,
+    // chevron and row the same element as before any tick (marked), through every close and open of F1–F4.
+    const f4 = {};
+    const gapsOf = (pg) =>
+      pg.evaluate(() => {
+        const ps = [...document.querySelectorAll(".tracker-project")].filter((p) => p.closest(".pm-prow").getBoundingClientRect().height > 0);
+        return ps.slice(1).map((p, i) => Math.round((p.querySelector(".tracker-phead").getBoundingClientRect().top - ps[i].querySelector(".tracker-lane").getBoundingClientRect().bottom) * 100) / 100);
+      });
+    await rowOf(fp, "Borealis").click();
+    await fp.waitForTimeout(600);
+    f4.gone = { rows: await rowsOf(fp), gaps: await gapsOf(fp) };
+    await rowOf(fp, "Borealis").click();
+    await fp.waitForTimeout(600);
+    f4.back = { rows: await rowsOf(fp), gaps: await gapsOf(fp) };
+    f4.marks = await marksOf(fp);
+    log.f4 = { gone: f4.gone, back: f4.back, marksKept: same(f4.marks, marks0) };
+    {
+      const pb = f4.gone.rows.find((r) => r.id === "pb");
+      const pb2 = f4.back.rows.find((r) => r.id === "pb");
+      f4.ok =
+        pb.gone && pb.h === 0 && pb.w === 0 && pb.vis === "hidden" && f4.gone.gaps.length === 1 && near(f4.gone.gaps[0], 34, 0.6) &&
+        !pb2.gone && near(pb2.h, H.pb, 0.6) && pb2.vis === "visible" && f4.back.gaps.length === 2 && f4.back.gaps.every((g) => near(g, 34, 0.6)) &&
+        marks0.every((m) => m !== null) && same(f4.marks, marks0);
+    }
+    checks.push([`31 F4 (5.4): in real time Borealis unticked is gone 600 ms on (${JSON.stringify(f4.gone.rows.find((r) => r.id === "pb"))}), Apollo's lane ${JSON.stringify(f4.gone.gaps)} px above Ceres's head; ticked again it is back (${f4.back.rows.find((r) => r.id === "pb")?.h} of ${H.pb} px, gaps ${JSON.stringify(f4.back.gaps)}); all ${marks0.length} projects, labels, chevrons and rows the same elements throughout (${same(f4.marks, marks0)})`, !!f4.ok]);
+
+    // ---- F5 (5.4, D11): entering and leaving run no transition -----------------------------------------------------------
+    // Borealis unticked and the menu closed: leaving Presentation Mode starts no transition on any project row and draws
+    // Borealis docked; entering again starts none either, Borealis gone at once (flat, hidden) and the others as they were.
+    const f5 = {};
+    const rowAnims = (pg) => pg.evaluate(() => document.getAnimations().filter((a) => a.effect?.target?.closest?.(".pm-prow")).map((a) => `${a.effect.target.className}: ${a.transitionProperty ?? a.animationName}`));
+    await rowOf(fp, "Borealis").click();
+    await fp.waitForTimeout(600);
+    await press(fp, "Escape");
+    await fp.waitForTimeout(200);
+    await fp.locator(PLAY).click();
+    f5.leftAnims = await rowAnims(fp);
+    await settle(fp);
+    f5.docked = await fp.evaluate(() => {
+      const p = document.querySelector('.tracker-project[data-project-id="pb"]');
+      return { h: p.getBoundingClientRect().height, vis: getComputedStyle(p).visibility, presenting: !!document.querySelector(".tracker-present") };
+    });
+    await fp.locator(PLAY).click();
+    f5.enteredAnims = await rowAnims(fp);
+    f5.entered = await rowsOf(fp);
+    await settle(fp);
+    f5.enteredLater = await rowAnims(fp);
+    log.f5 = f5;
+    {
+      const pb = f5.entered.find((r) => r.id === "pb");
+      f5.ok =
+        same(f5.leftAnims, []) && !f5.docked.presenting && f5.docked.h > 100 && f5.docked.vis === "visible" &&
+        same(f5.enteredAnims, []) && same(f5.enteredLater, []) && pb.gone && pb.h === 0 && pb.vis === "hidden" && f5.entered.filter((r) => r.id !== "pb").every((r) => !r.gone && near(r.h, H[r.id], 0.6) && r.vis === "visible");
+    }
+    checks.push([`31 F5 (5.4, D11): with Borealis unticked, leaving Presentation Mode runs no row transition (${JSON.stringify(f5.leftAnims)}) and draws Borealis docked (${f5.docked.h} px, ${f5.docked.vis}); entering again runs none (${JSON.stringify(f5.enteredAnims)}, ${JSON.stringify(f5.enteredLater)}), Borealis gone at once (${JSON.stringify(f5.entered.find((r) => r.id === "pb"))})`, !!f5.ok]);
+    await fp.close();
 
     await dp.close();
     ranToEnd = true;

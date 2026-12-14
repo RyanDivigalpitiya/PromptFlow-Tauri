@@ -632,7 +632,7 @@
   --ram-check-tick: #fff;
 }
 
-/* ---- Presentation Mode (step 5.3): the project rows ---- */
+/* ---- Presentation Mode (steps 5.3, 5.4): the project rows ---- */
 
 /* Each project sits in its row, `.pm-prow` > `.pm-prowclip` (ProjectTracker.tsx), rendered in both modes so nothing
    under them remounts; docked both are `display: contents`, no boxes, and the list lays out as before. A project
@@ -641,7 +641,15 @@
    apply to no box, and the visibility the row's descendants inherit is the clip's own `visible`. Presenting, pt.css's
    `.pm-prow`: a one-cell grid whose row is 1fr, as wide as its lane, or — gone — flat (0fr), transparent, no wider
    than nothing, so the block is as wide as the widest VISIBLE lane, and hidden, so it takes no click or focus; the
-   clip inherits that visibility and cuts what the flat row no longer holds. */
+   clip inherits that visibility and cuts what the flat row no longer holds.
+
+   Step 5.4: a row PROJECTS adds or removes opens from flat or closes to flat with a fade — the grid's rows and the
+   opacity on the options row's clock, 500 ms of cubic-bezier(0.16, 1, 0.3, 1) — while max-width and visibility switch
+   at the END of a close (0s, delayed by the clock) and the START of an open (0s, no delay): a closing row keeps its
+   width in the block until it is gone, an opening one takes it at once, and the block, centred by its auto margins,
+   re-centres as its width changes. Each state's transition is the one for going INTO it. Docked the values never
+   change (the flag changes only from the menu, which only Presentation Mode has), and entering or leaving changes only
+   `display`, so no transition starts on entry or exit. */
 .pm-prow {
   display: contents;
   grid-template-columns: minmax(0, 1fr);
@@ -649,6 +657,13 @@
   max-width: calc(4000em / 14);
   opacity: 1;
   visibility: visible;
+  --row-dur: 500ms;
+  --row-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  transition:
+    grid-template-rows var(--row-dur) var(--row-ease),
+    opacity var(--row-dur) var(--row-ease),
+    max-width 0s linear 0s,
+    visibility 0s linear 0s;
 }
 
 .pm-prow.pm-gone {
@@ -656,6 +671,11 @@
   max-width: 0;
   opacity: 0;
   visibility: hidden;
+  transition:
+    grid-template-rows var(--row-dur) var(--row-ease),
+    opacity var(--row-dur) var(--row-ease),
+    max-width 0s linear var(--row-dur),
+    visibility 0s linear var(--row-dur);
 }
 
 .pm-prowclip {

@@ -92,7 +92,10 @@ import "./ProjectTracker.css";
  * (`.pm-prow` > `.pm-prowclip`, rendered in both modes and no boxes while docked, like the stage), which wears
  * `.pm-gone` while its project is hidden: presenting, a gone row is flat (grid rows 0fr), gives the block no
  * width (`max-width: 0`) and takes no click or focus (`visibility: hidden`). The class follows the flag in
- * both modes, and docked it changes nothing drawn.
+ * both modes, and docked it changes nothing drawn. A row opens from flat and closes to flat with a fade on a
+ * 500 ms clock (step 5.4, pt.css's `.pm-prow` / `.pm-gone`, all in ProjectTracker.css): its width and
+ * visibility switch at the end of a close and the start of an open, so the block re-centres as its width
+ * changes; entering or leaving Presentation Mode starts no transition.
  */
 
 /** Whether the pane is presenting (Presentation Mode), for the chevrons' row under them. */
