@@ -46,6 +46,7 @@ import { anchorStats } from "../lib/outlineAnchor";
 import { OutlineLayout } from "../lib/layout";
 import type { NodeKind } from "../lib/types";
 import PARITY from "./parityFixtures.json";
+import { resetTrackerContext, trackerState } from "./trackerDump";
 
 /** F10: one `dom` line for the Phase 8 simulator check (`scripts/sim-sync-check.sh`) —
  * the viewport, the outline's visible NODE rows, each tap target's rect (and whether a
@@ -99,6 +100,9 @@ async function dumpDom() {
     touch: touchState(),
     p12: p12State(),
     phone: phoneState(),
+    // The Project Tracker check (`scripts/sim-tracker-check.sh`, the tracker plan's step 6.2): ids, rects,
+    // flags and numbers, never a node's text (`trackerDump.ts`).
+    tracker: trackerState(),
   });
   // …and a record shaped like `kb-settle`, so a read after a pan needs no keyboard event.
   spikeLog("kb-settle", { seq: null, from: "dump", ...kbSettleFacts() });
@@ -518,9 +522,12 @@ function restoreWindow() {
 
 /** What ⇧F11 does before it logs, and what ⇧F12 and F7 do first: any ask answered "no", any
  * sheet closed WITHOUT asking, any in-app menu closed, the node selection cleared, the window
- * restored, focus dropped. */
+ * restored, focus dropped — and (the Project Tracker check, step 6.2) Presentation Mode left, a
+ * marker's drag or a label's edit ended and the tracker's view back at its default
+ * (`resetTrackerContext`, a no-op on a page that never touched the tracker). */
 async function resetContext() {
   if (askOpen()) answerAsk(false);
+  resetTrackerContext();
   useTemplateEditor.getState().close();
   closeMenus();
   useSelection.getState().clear();

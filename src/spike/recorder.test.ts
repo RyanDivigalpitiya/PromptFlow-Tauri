@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { editableSelection, followRecord, KB_SETTLE_KEYS, kbEndRecord, kbRecord, kbSettleFacts, keydownRecord, keyTrace, MASKED, menuItemIndex, rowOf, SAFE_KEYS, safeRecord, selRecord, sigOf, TAP_TARGETS } from "./recorder";
+import { editableSelection, followRecord, KB_SETTLE_KEYS, kbEndRecord, kbRecord, kbSettleFacts, keydownRecord, keyTrace, MASKED, menuItemIndex, rowOf, SAFE_KEYS, safeRecord, selRecord, sigOf, TAP_TARGETS, trackerPhaseOf, trackerProjectOf } from "./recorder";
 import { MATRIX } from "./matrix";
 import { dispatchKey, keySig, UNDO_KEY } from "../lib/nativeInput";
 
@@ -174,8 +174,51 @@ describe("Phase 12's records (the soft keyboard check)", () => {
     expect(TAP_TARGETS.filter((t) => t === ".glyph-slot")).toHaveLength(1);
     // Phase 13's (design-p13 §4.6), appended after Phase 12's, order kept, none a duplicate.
     const p13 = [".spk-cal", ".settings-head .bar-btn", ".tpl-head .bar-btn", ".tpl-btn-primary", '[data-kb-action="newline"]', ".focus-scrim", ".focus-content"];
-    expect(TAP_TARGETS.slice(at + 1 + added.length)).toEqual(p13);
+    // Bounded to Phase 13's own length since the Project Tracker's step 6.2 appended the tracker's targets after
+    // them (it read `slice(at + 1 + added.length)` to the end, which pinned that nothing came after Phase 13's).
+    expect(TAP_TARGETS.slice(at + 1 + added.length, at + 1 + added.length + p13.length)).toEqual(p13);
+    // The Project Tracker's (its plan's step 6.2, scripts/sim-tracker-check.sh), appended after Phase 13's, order
+    // kept: every inner target before what holds it, since the first match names the hit.
+    const tracker = [
+      ".tracker-title",
+      ".tracker-marker",
+      ".tracker-chev",
+      ".tracker-pcaret",
+      ".tracker-pname",
+      ".tracker-sname",
+      ".tracker-pheadbtn",
+      ".tracker-splithit",
+      ".tracker-lane",
+      ".pm-dots",
+      ".pm-dockscrim",
+      ".sds-toggle",
+      ".pm-pick",
+      ".pm-stage",
+      ".tracker-pane",
+      '.topbar-right .bar-btn[aria-label="Presentation Mode"]',
+      '.topbar-right .bar-btn[aria-label="Leave Presentation Mode"]',
+      ".tracker-chip-slot",
+    ];
+    expect(TAP_TARGETS.slice(at + 1 + added.length + p13.length)).toEqual(tracker);
     expect(new Set(TAP_TARGETS).size).toBe(TAP_TARGETS.length);
+  });
+
+  it("a press in the Project Tracker names its target, its chevron and its project (step 6.2): the title inside its chevron, the marker inside its cell", () => {
+    document.body.innerHTML =
+      '<section class="tracker-pane"><div class="tracker-project" data-project-id="p1"><div class="tracker-phead"><span class="tracker-pname" id="nm">n</span></div>' +
+      '<div class="tracker-lane" id="ln"><div class="tracker-cell" data-phase-id="ph2"><button class="tracker-chev" id="cv"><span class="tracker-title" id="tt">t</span></button>' +
+      '<div class="tracker-under"><button class="tracker-marker" id="mk"><i id="mki"></i></button></div></div></div></div></section>';
+    const hit = (id: string) => TAP_TARGETS.find((sel) => document.getElementById(id)!.closest(sel)) ?? null;
+    expect(hit("tt")).toBe(".tracker-title");
+    expect(hit("cv")).toBe(".tracker-chev");
+    expect(hit("mki")).toBe(".tracker-marker");
+    expect(hit("nm")).toBe(".tracker-pname");
+    expect(hit("ln")).toBe(".tracker-lane");
+    expect(trackerPhaseOf(document.getElementById("tt"))).toBe("ph2");
+    expect(trackerPhaseOf(document.getElementById("mki"))).toBe("ph2");
+    expect(trackerPhaseOf(document.getElementById("nm"))).toBeNull();
+    expect(trackerProjectOf(document.getElementById("nm"))).toBe("p1");
+    expect(trackerProjectOf(document.body)).toBeNull();
   });
 
   it("a `safe` record (Phase 13) has exactly its keys, in order — numbers, flags and UIKit's identifiers, never text", () => {

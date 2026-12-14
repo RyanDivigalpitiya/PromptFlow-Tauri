@@ -248,6 +248,29 @@ export const TAP_TARGETS = [
   '[data-kb-action="newline"]',
   ".focus-scrim",
   ".focus-content",
+  // The Project Tracker check (`scripts/sim-tracker-check.sh`, the tracker plan's step 6.2): the pane's
+  // targets, each inner one before what holds it (first match wins: a title is inside its chevron, a
+  // marker inside its cell, the name and the caret inside the title row, all of them inside a lane and
+  // the pane), then the TopBar's Play, the options dock and its scrim, a switch, PROJECTS, and a chip in
+  // the outline — appended, order kept.
+  ".tracker-title",
+  ".tracker-marker",
+  ".tracker-chev",
+  ".tracker-pcaret",
+  ".tracker-pname",
+  ".tracker-sname",
+  ".tracker-pheadbtn",
+  ".tracker-splithit",
+  ".tracker-lane",
+  ".pm-dots",
+  ".pm-dockscrim",
+  ".sds-toggle",
+  ".pm-pick",
+  ".pm-stage",
+  ".tracker-pane",
+  '.topbar-right .bar-btn[aria-label="Presentation Mode"]',
+  '.topbar-right .bar-btn[aria-label="Leave Presentation Mode"]',
+  ".tracker-chip-slot",
 ] as const;
 
 function tapHit(t: EventTarget | null): string | null {
@@ -260,6 +283,18 @@ function tapHit(t: EventTarget | null): string | null {
 export function rowOf(t: EventTarget | null): string | null {
   if (!(t instanceof Element)) return null;
   return t.closest<HTMLElement>(".node-row[data-node-id]")?.dataset.nodeId ?? null;
+}
+
+/** The Project Tracker's phase chevron (`data-phase-id`) a press landed in, or null (step 6.2). */
+export function trackerPhaseOf(t: EventTarget | null): string | null {
+  if (!(t instanceof Element)) return null;
+  return t.closest<HTMLElement>("[data-phase-id]")?.dataset.phaseId ?? null;
+}
+
+/** The Project Tracker's project (`data-project-id`) a press landed in, or null (step 6.2). */
+export function trackerProjectOf(t: EventTarget | null): string | null {
+  if (!(t instanceof Element)) return null;
+  return t.closest<HTMLElement>("[data-project-id]")?.dataset.projectId ?? null;
 }
 
 /** Which of an open in-app menu's items a press landed on — its index among the panel's
@@ -423,6 +458,10 @@ export function installRecorder() {
       hit: tapHit(e.target),
       item: menuItemIndex(e.target),
       row: rowOf(e.target),
+      // The Project Tracker check (step 6.2): the phase chevron (or, outside one, the project) a press
+      // landed in, by node id — so a tap a chevron off names the other chevron.
+      phase: trackerPhaseOf(e.target),
+      project: trackerProjectOf(e.target),
     });
   });
   // Phase 10: every gesture ABORTS on a pointercancel, so whether iPadOS sends one (for a
