@@ -30,7 +30,7 @@ import { Toggle } from "./toggles/Toggle";
  * view (D12, `present.showMarker`, default on, and `present.autoCollapse`, default off) and flips it through
  * `updateTracker`, read from the view at the click: per window, persisted, never synced. Switching SHOW
  * CURRENT MARKER puts every dragged marker back to its default (D15, `setShowMarker`); the marker itself is
- * step 5.8's. AUTO-COLLAPSE is what `TrackerChevron` reads on an expand (D16, step 5.5). Nothing here takes a
+ * ProjectTracker.tsx's (step 5.8). AUTO-COLLAPSE is what `TrackerChevron` reads on an expand (D16, step 5.5). Nothing here takes a
  * Tab stop (D20), and a press keeps the outline's caret (the pane's `keepCaret`).
  */
 export const OptionsDock = memo(function OptionsDock({ showMarker, autoCollapse }: { showMarker: boolean; autoCollapse: boolean }) {

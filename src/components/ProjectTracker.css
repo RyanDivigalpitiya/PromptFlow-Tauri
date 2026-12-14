@@ -30,6 +30,7 @@
   --tracker-chev-done: color-mix(in srgb, var(--complete) 10%, var(--tracker-bg));
   --tracker-chev-done-hover: color-mix(in srgb, var(--complete) 15%, var(--tracker-bg));
   --tracker-done-tag: color-mix(in srgb, var(--complete) 16%, var(--tracker-bg));
+  --tracker-marker: #f09837; /* pt.css --marker: Presentation Mode's current marker (step 5.8) */
   line-height: 1.35; /* pt.css .pf */
 }
 
@@ -428,7 +429,7 @@
 
 /* Under a completed chevron: its struck-through PHASE n tag. The row is a one-cell grid whose right
    padding leaves out the chevron's 12 / 14 em point (unpainted; Presentation Mode's marker centres in
-   the same cell, Phase 5). The docked tracker draws no marker and reserves nothing for one. */
+   the same cell, step 5.8). The docked tracker draws no marker and reserves nothing for one. */
 .tracker-under {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -593,6 +594,53 @@
    the current marker (step 5.8) moves nothing. */
 .tracker-present .tracker-under {
   min-height: calc(30em / 14);
+}
+
+/* ---- Presentation Mode (step 5.8): the current marker ---- */
+
+/* pt.css `.pt-marker`: a 44 × 30 / 14 em cell at the top of the row under a chevron, centred in what the row's right
+   padding leaves — the chevron's body, without its 12 / 14 em point — holding the orange triangle (18 × 14 / 14 em,
+   9 / 14 em down). The cell is a bare button, no fill and no border, so it has no padding: the triangle is placed by
+   its own margin, where pt.css's `padding-top: 9px` puts it. Every chevron's row holds one while presenting
+   (ProjectTracker.tsx); each is hidden — no paint, no hit — but the one under the marked phase while SHOW CURRENT
+   MARKER is on, so showing or hiding it moves nothing (the row's 30 / 14 em minimum above). `touch-action: none`
+   (D19): a finger on it drags it, never the lane. The grab hand at rest, the grabbing one while it is dragged. */
+.tracker-marker {
+  justify-self: center;
+  align-self: start;
+  width: calc(44em / 14);
+  height: calc(30em / 14);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  visibility: hidden;
+  cursor: grab;
+  touch-action: none;
+}
+
+.tracker-marker i {
+  display: block;
+  flex: none;
+  width: calc(18em / 14);
+  height: 1em;
+  margin-top: calc(9em / 14);
+  background: var(--tracker-marker);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
+/* pt.css's `.pf-markers .pt-mark .pt-marker`, with `inherit` for its `visible`: the marker then takes its row's
+   visibility, so a project row PROJECTS hides (`.pm-gone`, step 5.4) hides its marker with the rest of it, at the end
+   of the row's close, where `visible` would have kept it showing — and taking clicks — in a row hidden from sight. */
+.tracker-markers .tracker-mark .tracker-marker {
+  visibility: inherit;
+}
+
+/* The marker dragged (`.tracker-grabbing`, the pane): a mouse's drag is never captured (CLAUDE.md ▸ Pointer gestures,
+   rule 4), so the pointer can leave the marker; the grabbing hand stays with it over the whole pane, which covers the
+   body while presenting, until the release (pt.css's `.pf-grabbing`, held as the divider's drag holds its cursor). */
+.tracker-grabbing,
+.tracker-grabbing * {
+  cursor: grabbing !important;
 }
 
 /* ---- Presentation Mode (step 5.3): PROJECTS (N VISIBLE) ---- */

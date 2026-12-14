@@ -27431,6 +27431,10 @@ qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.1: Play, the
 // Step 5.9's (V1–V2): a round trip changes nothing of the window's view state — every part of it set, compared as the
 // persisted bytes and as drawn — and the outline's scroll place, rows, collapse and edited row survive it, on the
 // desktop page by Esc and by Play and on the iPad page by a finger.
+// Step 5.7's (T1): the SPARC Design System's Toggle, mounted alone. Step 5.6's (O1–O7): the options dock.
+// Step 5.8's (K1–K8, A1): the current marker — at rest, SHOW CURRENT MARKER, a mouse's drag snapping under the nearest
+// chevron body, what stores nothing, the stored marker following its phase by id, a finger, the em base, a hidden or
+// folded row's marker — and AUTO-COLLAPSE by a finger through the dock, docked never acting.
 const trackerPresent = await (async () => {
   const checks = [];
   const log = {};
@@ -29001,7 +29005,7 @@ const trackerPresent = await (async () => {
     // H3 the hover: anywhere on the row lights its caret at once (0s) and it fades out over 200 ms; docked the row is
     // what it was (no control, its gap and empty part doing nothing, the name editing). H4 the iPad with a finger: taps
     // along the row and in its 44 / 14 em band fold and unfold, a tap outside the band does nothing, a sticky hover
-    // lights nothing. H5 D16's AUTO-COLLAPSE OTHER CHEVRONS read from the window's view (the switch is step 5.8's): an
+    // lights nothing. H5 D16's AUTO-COLLAPSE OTHER CHEVRONS read from the window's view (the switch is step 5.6's dock): an
     // expand shuts every other chevron of every visible project and leaves a hidden one's alone, a collapse closes only
     // its own, off it shuts nothing, and docked it never acts.
     /** Points along project `id`'s title row as drawn, on its middle line: the name's start, middle and end, the gap
@@ -29302,7 +29306,7 @@ const trackerPresent = await (async () => {
     checks.push([`31 H4 (5.5, D19): the iPad with a finger, presenting (finger mode ${h4.finger}): the row ${h4.info.heads.pa.h} px with its hit band ${h4band.top} / ${h4band.bottom} (${h4band.pos}, ${h4band.content}); taps ${h4.taps.map((t) => `${t.k} → ${JSON.stringify(t.folded)} → ${JSON.stringify(t.unfolded)}`).join(", ")}; 12 px above the row nothing (${JSON.stringify(h4.outside)}); the caret under a sticky hover ${h4.taps.map((t) => t.color).join(" / ")} (rest ${h4.info.faint})`, h4ok]);
 
     // ---- H5 (5.5, D16): AUTO-COLLAPSE OTHER CHEVRONS, read from the window's view ---------------------------------------
-    // A page whose persisted view has the switch on (step 5.8 draws it), presenting: at rest the three defaults are open.
+    // A page whose persisted view has the switch on (the dock, step 5.6, draws it), presenting: at rest the three defaults are open.
     // (a) Ceres hidden from PROJECTS, a collapsed chevron of Apollo's expanded: it alone is open of the visible projects,
     // Apollo's and Borealis's every other chevron written shut, Ceres's left without an entry (its default still open
     // under its hidden row). (b) Ceres shown again, one of its chevrons expanded: it alone is open, everywhere. (c) A
@@ -30179,6 +30183,652 @@ const trackerPresent = await (async () => {
       o7.pad.dock.w === 44 && o7.pad.dock.h === 44 && near(o7.pad.dock.cx, o7.pad.body.cx, 0.5) && o7.padOpen.open && o7.padOpen.opts.every((o) => o.font === 10 && o.sw.w === 36 && o.sw.h === 20) && same(o7.padOpen.stage, o7.pad.stage);
     checks.push([`31 O7 (5.6, D17): at text 20 the bottom area ${o7.rest.bottom.pad.join(" ")}, the dock ${o7.rest.dock.w} × ${o7.rest.dock.h}, the dots ${o7.rest.dots.dots.map((i) => i.w).join(", ")} ${o7.rest.dots.gap} apart; open, the row ${o7.open.rowpad.pad.join(" ")} gap ${o7.open.rowpad.gap}, the options ${JSON.stringify(o7.open.opts.map((o) => [o.font, o.gap, o.sw.w, o.sw.h]))} (20 / 14 of 14 px's), the stage unmoved (${same(o7.open.stage, o7.rest.stage)}); the iPad page's dock ${o7.pad.dock.w} × ${o7.pad.dock.h}, open ${JSON.stringify(o7.padOpen.opts.map((o) => [o.font, o.sw.w, o.sw.h]))}`, o7ok]);
     await op.close();
+
+    qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.8: the current marker and AUTO-COLLAPSE");
+    // Step 5.8's checks (K1–K8, A1): Presentation Mode's current marker (D15; ProjectTracker.tsx `armMarker`,
+    // src/state/trackerMarker.ts, src/lib/trackerMarker.ts; pt.css's .pt-under / .pt-marker and Presentation.dc.html's
+    // grab / dragMove / dragEnd) and AUTO-COLLAPSE OTHER CHEVRONS (D16). K1 at rest — one marker under every chevron
+    // while presenting, none docked, the one under each project's first incomplete phase drawn (none when all are
+    // complete) as pt.css draws it, the rest hidden and never hit; K2 SHOW CURRENT MARKER off and on moving nothing,
+    // and switching it off and on putting every dragged marker back to its default; K3 a mouse's drag snapping live
+    // under the chevron whose body centre is nearest the pointer, wherever the pointer goes, the grabbing hand held,
+    // the view untouched until the release stores the phase by its id; K4 what stores nothing — a still click, a
+    // pointercancel, Escape (prevented: the next Esc leaves), a right press, Presentation Mode ending mid-drag — each
+    // putting the marker back where it was; K5 the stored marker following its phase by id through a reorder and a
+    // completion, back to its default while its phase is out of the lane, pruned with it, and a default marker following
+    // the first incomplete phase; K6 the iPad with a finger (D19): touch-action none, a drag, a still tap, a second
+    // finger, a pinch and a cancel, the ghost click eaten; K7 the em base at text 20; K8 a hidden row's marker hidden at
+    // the end of its close (the 5.3 gotcha) and a folded lane's never hit. A1 AUTO-COLLAPSE by a finger on the iPad
+    // through the dock's switch, and what it wrote drawn docked, where every chevron stays independent.
+    const MARKER_RGB = "rgb(240, 152, 55)";
+    /** Every project's lane as drawn: each cell's box, its chevron's body centre (the cell less the 12 / 14 em point),
+     * whether it is the marked one, how many markers its row holds and whether that marker shows; then every marker
+     * that shows, in detail, and how many hidden ones a click at their centre would hit; the pane's classes. */
+    const markOf = (pg) =>
+      pg.evaluate(() => {
+        const q = (n) => Math.round(n * 100) / 100;
+        const pane = document.querySelector(".tracker-pane");
+        const font = parseFloat(getComputedStyle(pane).fontSize);
+        const point = (12 * font) / 14;
+        const projects = {};
+        for (const p of document.querySelectorAll(".tracker-project")) {
+          const cells = [...p.querySelectorAll(".tracker-cell")].map((c) => {
+            const r = c.getBoundingClientRect();
+            const u = c.querySelector(":scope > .tracker-under");
+            const ms = u ? [...u.querySelectorAll(":scope > .tracker-marker")] : [];
+            const ur = u?.getBoundingClientRect();
+            return {
+              id: c.dataset.phaseId,
+              x: q(r.left),
+              y: q(r.top),
+              w: q(r.width),
+              h: q(r.height),
+              body: q(r.left + (r.width - point) / 2),
+              mark: c.classList.contains("tracker-mark"),
+              markers: ms.length,
+              shown: ms.length === 1 && getComputedStyle(ms[0]).visibility === "visible",
+              under: ur ? { y: q(ur.top), h: q(ur.height), minH: getComputedStyle(u).minHeight } : null,
+            };
+          });
+          projects[p.dataset.projectId] = { cells, shown: cells.filter((c) => c.shown).map((c) => c.id), marked: cells.filter((c) => c.mark).map((c) => c.id), laneY: q(p.querySelector(".tracker-lane").getBoundingClientRect().top) };
+        }
+        const all = [...document.querySelectorAll(".tracker-marker")];
+        const hitsSelf = (m) => {
+          const r = m.getBoundingClientRect();
+          return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest(".tracker-marker") === m;
+        };
+        const shown = all
+          .filter((m) => getComputedStyle(m).visibility === "visible")
+          .map((m) => {
+            const r = m.getBoundingClientRect();
+            const cs = getComputedStyle(m);
+            const i = m.querySelector("i");
+            const ir = i.getBoundingClientRect();
+            const ics = getComputedStyle(i);
+            const ur = m.parentElement.getBoundingClientRect();
+            return {
+              phase: m.closest(".tracker-cell").dataset.phaseId,
+              tag: m.tagName.toLowerCase(),
+              type: m.getAttribute("type"),
+              label: m.getAttribute("aria-label"),
+              tab: m.tabIndex,
+              x: q(r.left),
+              y: q(r.top),
+              w: q(r.width),
+              h: q(r.height),
+              cx: q(r.left + r.width / 2),
+              cy: q(r.top + r.height / 2),
+              underY: q(ur.top),
+              i: { dx: q(ir.left - r.left), dy: q(ir.top - r.top), w: q(ir.width), h: q(ir.height), bg: ics.backgroundColor, clip: ics.clipPath },
+              pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft],
+              border: cs.borderTopWidth,
+              bg: cs.backgroundColor,
+              cursor: cs.cursor,
+              touch: cs.touchAction,
+              hit: hitsSelf(m),
+              inView: (() => {
+                const st = document.querySelector(".pm-stage").getBoundingClientRect();
+                return r.top >= st.top && r.bottom <= st.bottom && r.left >= st.left && r.right <= st.right;
+              })(),
+            };
+          });
+        return { pane: pane.className, count: all.length, projects, shown, hiddenHits: all.filter((m) => getComputedStyle(m).visibility !== "visible" && hitsSelf(m)).length };
+      });
+    /** The phase the marker should snap under with the pointer at `x`: the cell whose chevron's body centre is nearest
+     * (the first of two equally near) — worked out here from the cells as drawn, never by the app's code. */
+    const nearestOf = (cells, x) => cells.reduce((best, c) => (Math.abs(x - c.body) < Math.abs(x - best.body) ? c : best), cells[0]).id;
+    const geoOf = (M) => Object.values(M.projects).flatMap((p) => p.cells.map((c) => [c.id, c.x, c.y, c.w, c.h, c.under?.y, c.under?.h]));
+    const shownOf = (M) => Object.fromEntries(Object.entries(M.projects).map(([k, p]) => [k, p.shown]));
+    /** A peer's change: each `[id, fields]` upserts the node as the mirror has it with those fields; `["-", id]` deletes. */
+    const peerSet = async (pg, edits) => {
+      await pg.evaluate(async (edits) => {
+        const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+        window.__PF_QA_DELTA(edits.map(([id, f]) => (id === "-" ? { type: "delete", id: f } : { type: "upsert", node: { ...mirror.get(id), ...f, updatedAt: mirror.get(id).updatedAt + 9 } })), "w1");
+      }, edits);
+      await settle(pg);
+    };
+    const dragNow = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/trackerMarker.ts")).markerDrag());
+    const storedMarkers = (pg) => pg.evaluate(() => JSON.parse(localStorage.getItem("pf.win.main") ?? "{}").tracker?.present?.markers ?? null);
+    /** The view's markers, and Presentation Mode's state. */
+    const markersNow = async (pg) => (await viewNow(pg)).present.markers;
+
+    const cellOf = (M, id) => Object.values(M.projects).flatMap((p) => p.cells).find((c) => c.id === id);
+    /** A shown marker drawn as pt.css draws it, at `k` × its sizes (the tracker's em over 14). */
+    const markerDrawn = (s, M, k = 1) =>
+      s.tag === "button" && s.type === "button" && s.label === "Current marker. Drag it along the lane." && s.tab === -1 &&
+      near(s.w, 44 * k, 0.02) && near(s.h, 30 * k, 0.02) && near(s.y, s.underY, 0.02) && near(s.cx, cellOf(M, s.phase).body, 0.02) &&
+      s.pad.every((v) => v === "0px") && s.border === "0px" && s.bg === "rgba(0, 0, 0, 0)" && s.cursor === "grab" && s.touch === "none" &&
+      near(s.i.w, 18 * k, 0.02) && near(s.i.h, 14 * k, 0.02) && near(s.i.dy, 9 * k, 0.02) && near(s.i.dx, (s.w - s.i.w) / 2, 0.02) && s.i.bg === MARKER_RGB && s.i.clip === "polygon(50% 0px, 100% 100%, 0px 100%)" && (s.hit || !s.inView);
+
+    // ---- K1 (5.8, D15): at rest ------------------------------------------------------------------------------------------
+    // Docked: no marker anywhere. Presenting at 1440 × 900: the row under every chevron (20) holds one marker, the pane
+    // wears .tracker-markers, and each project's marker shows under its first incomplete phase — Apollo's PHASE 2 (its
+    // PHASE 1 is complete), Borealis's PHASE 1, Ceres's PHASE 1 — and nowhere else; each a bare button ("Current marker.
+    // Drag it along the lane.", no Tab stop), 44 × 30 at the top of its row, centred under the chevron's body (the cell
+    // less its 12 px point), no padding, border or fill (the triangle is all that is painted), the grab cursor and
+    // touch-action none, holding pt.css's triangle — 18 × 14, 9 px down, centred, #f09837, clip-path polygon(50% 0, 100%
+    // 100%, 0 100%) — and hit by a click at its centre; no hidden marker hit at its centre. With every phase of Borealis
+    // complete (a page of its own), Borealis shows none, its rows still holding their hidden markers.
+    const k1 = {};
+    const mp = await deskPage(LAYOUT_NODES);
+    await mp.evaluate(KEYLOG);
+    await mp.evaluate(() => window.addEventListener("pointerdown", (e) => (window.__qaPid = e.pointerId), true));
+    await park(mp);
+    k1.docked = await markOf(mp);
+    await clickPlay(mp);
+    await restAway(mp);
+    k1.on = await markOf(mp);
+    {
+      const ap = await deskPage(LAYOUT_NODES.map((n) => (n.id === "pbq1" ? { ...n, isCompleted: true, completedAt: T } : n)));
+      await park(ap);
+      await clickPlay(ap);
+      await restAway(ap);
+      k1.allDone = await markOf(ap);
+      await ap.close();
+    }
+    log.k1 = { docked: { count: k1.docked.count, pane: k1.docked.pane }, on: { count: k1.on.count, pane: k1.on.pane, shown: shownOf(k1.on), hiddenHits: k1.on.hiddenHits, markers: k1.on.shown }, allDone: { shown: shownOf(k1.allDone), count: k1.allDone.count } };
+    const k1ok =
+      k1.docked.count === 0 && !/tracker-markers/.test(k1.docked.pane) &&
+      k1.on.count === 20 && /\btracker-markers\b/.test(k1.on.pane) && Object.values(k1.on.projects).every((p) => p.cells.every((c) => c.markers === 1 && c.under?.minH === "30px")) &&
+      same(shownOf(k1.on), { pa: ["pap2"], pb: ["pbq1"], pc: ["pcp0"] }) && same(Object.fromEntries(Object.entries(k1.on.projects).map(([k, p]) => [k, p.marked])), { pa: ["pap2"], pb: ["pbq1"], pc: ["pcp0"] }) &&
+      k1.on.shown.length === 3 && k1.on.shown.every((s) => s.inView && markerDrawn(s, k1.on)) && k1.on.hiddenHits === 0 &&
+      same(shownOf(k1.allDone), { pa: ["pap2"], pb: [], pc: ["pcp0"] }) && k1.allDone.projects.pb.marked.length === 0 && k1.allDone.projects.pb.cells.every((c) => c.markers === 1) && k1.allDone.count === 20;
+    const s0 = k1.on.shown[0];
+    checks.push([`31 K1 (5.8, D15): at rest — docked ${k1.docked.count} markers; presenting ${k1.on.count} (one under every chevron), the pane "${k1.on.pane}", shown ${JSON.stringify(shownOf(k1.on))} (each project's first incomplete phase), drawn as pt.css's — ${s0?.tag} "${s0?.label}" tab ${s0?.tab}, ${s0?.w} × ${s0?.h} at its row's top, centred under the body (${s0?.cx} of ${s0 ? cellOf(k1.on, s0.phase).body : "?"}), padding ${s0?.pad.join(" ")}, border ${s0?.border}, fill ${s0?.bg}, cursor ${s0?.cursor}, touch-action ${s0?.touch}; the triangle ${s0?.i.w} × ${s0?.i.h} ${s0?.i.dy} px down, ${s0?.i.bg}, ${s0?.i.clip}; hidden ones hit ${k1.on.hiddenHits}; Borealis all complete: ${JSON.stringify(shownOf(k1.allDone))}`, k1ok]);
+
+    // ---- K2 (5.8, D15): SHOW CURRENT MARKER — moving nothing, and off and on again a reset ---------------------------------
+    // Through the dock's switch (a mouse): off — the pane without .tracker-markers, no marker shown anywhere, and every
+    // cell, every row under a chevron and the block exactly where they were; on — the three defaults back. Then Apollo's
+    // marker dragged to Beta's PHASE 1 and Ceres's to its PHASE 6 (the view stores both): off, nothing shown; on again,
+    // every marker back at its default, the view's markers empty (D15: off and on again resets them).
+    const k2 = {};
+    {
+      const pg = mp;
+      const blockOf = () => pg.evaluate(() => { const r = document.querySelector(".pm-box").getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map((n) => Math.round(n * 100) / 100); });
+      const flipShow = async () => {
+        await openByMouse(pg);
+        const bb = await pg.locator(".tracker-present .pm-opt .sds-toggle").nth(0).boundingBox();
+        await pg.mouse.click(bb.x + bb.width / 2, bb.y + bb.height / 2);
+        await settle(pg);
+        await restAway(pg);
+        await dockClock(pg);
+      };
+      k2.block0 = await blockOf();
+      await flipShow();
+      k2.off = { M: await markOf(pg), block: await blockOf(), view: (await viewNow(pg)).present };
+      await flipShow();
+      k2.on = { M: await markOf(pg), view: (await viewNow(pg)).present };
+      const dragTo = async (from, to) => {
+        const M = await markOf(pg);
+        const m = M.shown.find((s) => s.phase === from);
+        const t = cellOf(M, to);
+        await pg.mouse.move(m.cx, m.cy, { steps: 2 });
+        await pg.mouse.down();
+        await pg.mouse.move(t.body, m.cy, { steps: 6 });
+        await pg.mouse.up();
+        await settle(pg);
+      };
+      await dragTo("pap2", "pbp1");
+      await dragTo("pcp0", "pcp5");
+      await restAway(pg);
+      k2.dragged = { shown: shownOf(await markOf(pg)), markers: await markersNow(pg) };
+      await flipShow();
+      k2.off2 = { shown: shownOf(await markOf(pg)), markers: await markersNow(pg) };
+      await flipShow();
+      k2.on2 = { shown: shownOf(await markOf(pg)), markers: await markersNow(pg), M: await markOf(pg) };
+    }
+    log.k2 = { off: { pane: k2.off.M.pane, shown: shownOf(k2.off.M), view: k2.off.view }, on: shownOf(k2.on.M), dragged: k2.dragged, off2: k2.off2, on2: { shown: k2.on2.shown, markers: k2.on2.markers } };
+    const k2ok =
+      !/tracker-markers/.test(k2.off.M.pane) && k2.off.view.showMarker === false && k2.off.M.shown.length === 0 && k2.off.M.hiddenHits === 0 && same(geoOf(k2.off.M), geoOf(k1.on)) && same(k2.off.block, k2.block0) &&
+      /\btracker-markers\b/.test(k2.on.M.pane) && same(shownOf(k2.on.M), { pa: ["pap2"], pb: ["pbq1"], pc: ["pcp0"] }) && same(geoOf(k2.on.M), geoOf(k1.on)) &&
+      same(k2.dragged.shown, { pa: ["pbp1"], pb: ["pbq1"], pc: ["pcp5"] }) && same(k2.dragged.markers, { pa: "pbp1", pc: "pcp5" }) &&
+      same(k2.off2.shown, { pa: [], pb: [], pc: [] }) && same(k2.off2.markers, {}) &&
+      same(k2.on2.shown, { pa: ["pap2"], pb: ["pbq1"], pc: ["pcp0"] }) && same(k2.on2.markers, {}) && k2.on2.M.shown.every((s) => markerDrawn(s, k2.on2.M));
+    checks.push([`31 K2 (5.8, D15): SHOW CURRENT MARKER off — the pane "${k2.off.M.pane}", shown ${JSON.stringify(shownOf(k2.off.M))}, every cell and row and the block where they were (${same(geoOf(k2.off.M), geoOf(k1.on)) && same(k2.off.block, k2.block0)}); on — ${JSON.stringify(shownOf(k2.on.M))}; two markers dragged (${JSON.stringify(k2.dragged.markers)}, drawn ${JSON.stringify(k2.dragged.shown)}), off (${JSON.stringify(k2.off2.markers)}) and on again: ${JSON.stringify(k2.on2.shown)}, the view's markers ${JSON.stringify(k2.on2.markers)}`, k2ok]);
+
+    // ---- K3 (5.8, D15): a mouse drag — live snapping, the grabbing hand, the release storing the phase -----------------------
+    // Apollo's marker pressed with the mouse: the pointer swept along and beyond the lane — at each chevron's body
+    // centre, one px either side of the midpoint between two of them, 60 px before the first and 80 past the last — on
+    // the lane's line, 150 px below it over Borealis's lane and 260 px above it over PROJECTS: at every point the marker
+    // shows under the chevron whose body centre is nearest the pointer (worked out here from the cells), the other
+    // projects' markers stay, the view's markers stay empty, the pane wears .tracker-grabbing and the grabbing hand
+    // shows at the pointer, on a chevron of Ceres and on PROJECTS. Released over Borealis's lane at Beta's PHASE 1: the
+    // view stores Apollo's marker on that phase by its id (persisted to pf.win.main), the grabbing hand gone, the
+    // marker's grab and a chevron's pointer back; nothing sent to the store.
+    const k3 = { steps: [] };
+    {
+      const pg = mp;
+      const mark = await callsNow(pg);
+      const M = await markOf(pg);
+      const pa = M.projects.pa.cells;
+      const m = M.shown.find((s) => s.phase === "pap2");
+      const xs = [];
+      for (let i = 0; i < pa.length; i += 1) {
+        xs.push(pa[i].body);
+        if (i + 1 < pa.length) {
+          const mid = (pa[i].body + pa[i + 1].body) / 2;
+          xs.push(mid - 1, mid + 1);
+        }
+      }
+      xs.push(pa[0].x - 60, pa[pa.length - 1].x + pa[pa.length - 1].w + 80);
+      const ys = [m.cy, m.cy + 150, m.cy - 260];
+      await pg.mouse.move(m.cx, m.cy, { steps: 2 });
+      await pg.mouse.down();
+      await frames(pg);
+      k3.pressed = { pane: (await markOf(pg)).pane, drag: await dragNow(pg) };
+      let n = 0;
+      for (const x of [...xs, ...[...xs].reverse()]) {
+        const y = ys[n % ys.length];
+        n += 1;
+        await pg.mouse.move(x, y, { steps: 3 });
+        await frames(pg);
+        const now = await markOf(pg);
+        k3.steps.push({ x: Math.round(x * 100) / 100, y: Math.round(y), want: nearestOf(pa, x), shown: shownOf(now), grabbing: /\btracker-grabbing\b/.test(now.pane), cursor: await cursorAt(pg, [x, y]) });
+      }
+      k3.view = (await viewNow(pg)).present.markers;
+      k3.cursors = { chevron: await cursorAt(pg, await discAt(pg, "pcp3")), pick: await cursorAt(pg, await pg.evaluate(() => { const r = document.querySelector(".pm-top .pm-pick").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })) };
+      const t = cellOf(M, "pbp1");
+      await pg.mouse.move(t.body, m.cy + 150, { steps: 4 });
+      await pg.mouse.up();
+      await settle(pg);
+      await pg.waitForTimeout(QUIET);
+      const after = await markOf(pg);
+      k3.after = { shown: shownOf(after), pane: after.pane, view: await markersNow(pg), stored: await storedMarkers(pg), drag: await dragNow(pg) };
+      await restAway(pg);
+      const m2 = (await markOf(pg)).shown.find((s) => s.phase === "pbp1");
+      k3.after.cursors = { marker: await cursorAt(pg, [m2.cx, m2.cy]), chevron: await cursorAt(pg, await discAt(pg, "pcp3")) };
+      k3.cmds = await cmdsSince(pg, mark);
+    }
+    log.k3 = { pressed: k3.pressed, bad: k3.steps.filter((s) => !same(s.shown, { pa: [s.want], pb: ["pbq1"], pc: ["pcp0"] }) || !s.grabbing || s.cursor !== "grabbing"), n: k3.steps.length, wants: [...new Set(k3.steps.map((s) => s.want))], view: k3.view, cursors: k3.cursors, after: k3.after, cmds: k3.cmds };
+    const k3ok =
+      /\btracker-grabbing\b/.test(k3.pressed.pane) && same(k3.pressed.drag, { projectId: "pa", phaseId: "pap2" }) &&
+      k3.steps.length > 20 && k3.steps.every((s) => same(s.shown, { pa: [s.want], pb: ["pbq1"], pc: ["pcp0"] }) && s.grabbing && s.cursor === "grabbing") &&
+      same([...new Set(k3.steps.map((s) => s.want))].sort(), ["pap1", "pap2", "pap3", "pbp1", "pbp2"]) &&
+      same(k3.view, {}) && k3.cursors.chevron === "grabbing" && k3.cursors.pick === "grabbing" &&
+      same(k3.after.shown, { pa: ["pbp1"], pb: ["pbq1"], pc: ["pcp0"] }) && !/tracker-grabbing/.test(k3.after.pane) && same(k3.after.view, { pa: "pbp1" }) && same(k3.after.stored, { pa: "pbp1" }) && k3.after.drag === null &&
+      k3.after.cursors.marker === "grab" && k3.after.cursors.chevron === "pointer" && same(k3.cmds, []);
+    checks.push([`31 K3 (5.8, D15): a mouse drag of Apollo's marker (the pane "${k3.pressed.pane}", the drag ${JSON.stringify(k3.pressed.drag)}) — ${k3.steps.length} points along and beyond the lane, on its line, over Borealis and over PROJECTS: ${log.k3.bad.length} where the marker was not under the nearest body (${JSON.stringify(log.k3.wants)} each reached) with the grabbing hand (on a chevron ${k3.cursors.chevron}, on PROJECTS ${k3.cursors.pick}), the view's markers ${JSON.stringify(k3.view)} meanwhile; released over Borealis at Beta's PHASE 1: shown ${JSON.stringify(k3.after.shown)}, stored ${JSON.stringify(k3.after.view)} (persisted ${JSON.stringify(k3.after.stored)}), the pane "${k3.after.pane}", the cursors ${JSON.stringify(k3.after.cursors)}; sent ${JSON.stringify(k3.cmds)}`, k3ok]);
+
+    // ---- K4 (5.8, D15): what stores nothing -----------------------------------------------------------------------------------
+    // From K3's stored marker (Apollo's on Beta's PHASE 1): (a) a still click on it stores nothing, opens or shuts no
+    // chevron and leaves no grabbing; (b) dragged to PHASE 1 (shown there live), a pointercancel puts it back at Beta's
+    // PHASE 1 at once, the view unchanged, and the release that follows changes nothing; (c) dragged to PHASE 3, Escape
+    // puts it back, prevented — still presenting — and the release changes nothing; the next Escape leaves Presentation
+    // Mode (entered again); (d) a right press on it starts nothing; (e) dragged to PHASE 3, Presentation Mode ended by
+    // its own module mid-drag (as when its pane can no longer be drawn): no drag left, no grabbing, and the release
+    // changes nothing; entered again, the marker on Beta's PHASE 1. A press on a Ceres marker that is still on its
+    // default, released where it was pressed, pins nothing.
+    const k4 = {};
+    {
+      const pg = mp;
+      const M = await markOf(pg);
+      const at = (id) => M.shown.find((s) => s.phase === id);
+      const m = at("pbp1");
+      const pressAt = async () => {
+        await pg.mouse.move(m.cx, m.cy, { steps: 2 });
+        await pg.mouse.down();
+        await frames(pg);
+      };
+      const state = async () => {
+        const now = await markOf(pg);
+        return { shown: now.projects.pa?.shown ?? null, grabbing: /\btracker-grabbing\b/.test(now.pane), view: await markersNow(pg), drag: await dragNow(pg) };
+      };
+      const open0 = await openCells(pg);
+      // (a)
+      await pressAt();
+      await pg.mouse.up();
+      await settle(pg);
+      k4.still = { ...(await state()), open: await openCells(pg) };
+      // (b)
+      await pressAt();
+      await pg.mouse.move(cellOf(M, "pap1").body, m.cy, { steps: 4 });
+      await frames(pg);
+      k4.cancelLive = await state();
+      await pg.evaluate(() => window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: window.__qaPid, pointerType: "mouse", bubbles: true })));
+      await frames(pg);
+      k4.cancelled = await state();
+      await pg.mouse.move(cellOf(M, "pap3").body, m.cy, { steps: 3 });
+      await pg.mouse.up();
+      await settle(pg);
+      k4.cancelUp = await state();
+      // (c)
+      const km = await keyMark(pg);
+      await pressAt();
+      await pg.mouse.move(cellOf(M, "pap3").body, m.cy, { steps: 4 });
+      await frames(pg);
+      k4.escLive = await state();
+      await pg.keyboard.press("Escape");
+      await settle(pg);
+      k4.esc = { ...(await state()), on: (await presOf(pg)).on };
+      await pg.mouse.up();
+      await settle(pg);
+      k4.escUp = await state();
+      await pg.waitForTimeout(40);
+      k4.escKeys = await keysSince(pg, km);
+      await press(pg, "Escape");
+      k4.escLeft = (await presOf(pg)).on;
+      await clickPlay(pg);
+      await restAway(pg);
+      // (d)
+      await pg.mouse.move(m.cx, m.cy, { steps: 2 });
+      await pg.mouse.down({ button: "right" });
+      await frames(pg);
+      k4.right = await state();
+      await pg.mouse.up({ button: "right" });
+      await settle(pg);
+      k4.rightUp = await state();
+      // (e)
+      await pressAt();
+      await pg.mouse.move(cellOf(M, "pap3").body, m.cy, { steps: 4 });
+      await frames(pg);
+      k4.selfLive = await state();
+      await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/presentation.ts")).leavePresentation(false));
+      await settle(pg);
+      k4.selfLeft = { on: (await presOf(pg)).on, drag: await dragNow(pg), grabbing: await pg.evaluate(() => document.querySelector(".tracker-pane").classList.contains("tracker-grabbing")), markers: await pg.evaluate(() => document.querySelectorAll(".tracker-marker").length) };
+      await pg.mouse.move(cellOf(M, "pap1").body, m.cy, { steps: 3 });
+      await pg.mouse.up();
+      await settle(pg);
+      k4.selfUp = await markersNow(pg);
+      await park(pg);
+      await clickPlay(pg);
+      await restAway(pg);
+      k4.back = await state();
+      // A default marker pressed and released where it was.
+      const c = (await markOf(pg)).shown.find((s) => s.phase === "pcp0");
+      await pg.mouse.move(c.cx, c.cy, { steps: 2 });
+      await pg.mouse.down();
+      await pg.mouse.move(c.cx, c.cy + 6, { steps: 2 });
+      await pg.mouse.up();
+      await settle(pg);
+      k4.pin = { markers: await markersNow(pg), shown: shownOf(await markOf(pg)).pc };
+      k4.open = { before: open0, after: await openCells(pg) };
+      await restAway(pg);
+    }
+    log.k4 = k4;
+    const atStored = (s) => same(s.shown, ["pbp1"]) && !s.grabbing && same(s.view, { pa: "pbp1" }) && s.drag === null;
+    const k4ok =
+      atStored(k4.still) &&
+      same(k4.cancelLive.shown, ["pap1"]) && k4.cancelLive.grabbing && same(k4.cancelLive.view, { pa: "pbp1" }) && atStored(k4.cancelled) && atStored(k4.cancelUp) &&
+      same(k4.escLive.shown, ["pap3"]) && atStored(k4.esc) && k4.esc.on === true && atStored(k4.escUp) && k4.escKeys.filter((k) => k[0] === "Escape").length === 1 && k4.escKeys.find((k) => k[0] === "Escape")?.[4] === true && k4.escLeft === false &&
+      atStored(k4.right) && atStored(k4.rightUp) &&
+      same(k4.selfLive.shown, ["pap3"]) && k4.selfLeft.on === false && k4.selfLeft.drag === null && !k4.selfLeft.grabbing && k4.selfLeft.markers === 0 && same(k4.selfUp, { pa: "pbp1" }) && atStored(k4.back) &&
+      same(k4.pin.markers, { pa: "pbp1" }) && same(k4.pin.shown, ["pcp0"]) && same(k4.open.after, k4.open.before);
+    checks.push([`31 K4 (5.8, D15): nothing stored — (a) a still click ${JSON.stringify(k4.still)}; (b) live at ${JSON.stringify(k4.cancelLive.shown)}, a pointercancel → ${JSON.stringify(k4.cancelled.shown)} (view ${JSON.stringify(k4.cancelled.view)}), its release → ${JSON.stringify(k4.cancelUp.shown)}; (c) live at ${JSON.stringify(k4.escLive.shown)}, Escape → ${JSON.stringify(k4.esc.shown)} still presenting ${k4.esc.on} (prevented ${JSON.stringify(k4.escKeys.find((k) => k[0] === "Escape")?.[4])}), the release → ${JSON.stringify(k4.escUp.shown)}, the next Escape leaves (${!k4.escLeft}); (d) a right press ${JSON.stringify(k4.right)}; (e) Presentation Mode ended mid-drag: ${JSON.stringify(k4.selfLeft)}, the release → ${JSON.stringify(k4.selfUp)}, entered again ${JSON.stringify(k4.back.shown)}; a default marker pressed and let go in place pins nothing (${JSON.stringify(k4.pin.markers)}); the chevrons untouched (${same(k4.open.after, k4.open.before)})`, k4ok]);
+
+    // ---- K5 (5.8, D15): the stored marker follows its phase by id; a default one the first incomplete phase ------------------
+    // A page whose persisted view has Apollo's marker on Beta's PHASE 1, presenting: (a) a peer moves that phase after
+    // Beta's PHASE 2 — the marker moves with it (now the lane's last chevron); (b) a peer completes Apollo's PHASE 2 — the
+    // stored marker stays; a peer completes Ceres's PHASE 1 — Ceres's default marker moves on to its PHASE 2; (c) a peer
+    // flags Beta's PHASE 1 notPhase, taking it out of the lane — Apollo's marker back at its default (PHASE 3 now), the
+    // stored id kept; the flag cleared — the marker back on it; (d) a peer deletes it — the stored marker pruned, the
+    // marker at its default. Nothing sent.
+    const k5 = {};
+    {
+      const pg = await deskPage(LAYOUT_NODES, { persist: { tracker: { present: { markers: { pa: "pbp1" } } } } });
+      await park(pg);
+      await clickPlay(pg);
+      await restAway(pg);
+      const mark = await callsNow(pg);
+      const st = async () => ({ shown: shownOf(await markOf(pg)), markers: await markersNow(pg), order: (await markOf(pg)).projects.pa.cells.map((c) => c.id) });
+      k5.start = await st();
+      await peerSet(pg, [["pbp1", { position: 2048 }]]);
+      k5.moved = await st();
+      await peerSet(pg, [["pap2", { isCompleted: true, completedAt: T }]]);
+      k5.doneStored = await st();
+      await peerSet(pg, [["pcp0", { isCompleted: true, completedAt: T }]]);
+      k5.doneDefault = await st();
+      await peerSet(pg, [["pbp1", { trackerRole: "notPhase" }]]);
+      k5.out = await st();
+      await peerSet(pg, [["pbp1", { trackerRole: null }]]);
+      k5.backIn = await st();
+      await peerSet(pg, [["-", "pbp1"]]);
+      await pg.waitForTimeout(QUIET);
+      k5.deleted = { ...(await st()), stored: await storedMarkers(pg) };
+      k5.cmds = await cmdsSince(pg, mark);
+      await pg.close();
+    }
+    log.k5 = k5;
+    const k5ok =
+      same(k5.start.shown, { pa: ["pbp1"], pb: ["pbq1"], pc: ["pcp0"] }) && same(k5.start.markers, { pa: "pbp1" }) &&
+      same(k5.moved.order, ["pap1", "pap2", "pap3", "pbp2", "pbp1"]) && same(k5.moved.shown.pa, ["pbp1"]) &&
+      same(k5.doneStored.shown.pa, ["pbp1"]) && same(k5.doneDefault.shown, { pa: ["pbp1"], pb: ["pbq1"], pc: ["pcp1"] }) && same(k5.doneDefault.markers, { pa: "pbp1" }) &&
+      same(k5.out.order, ["pap1", "pap2", "pap3", "pbp2"]) && same(k5.out.shown.pa, ["pap3"]) && same(k5.out.markers, { pa: "pbp1" }) &&
+      same(k5.backIn.shown.pa, ["pbp1"]) &&
+      same(k5.deleted.shown.pa, ["pap3"]) && same(k5.deleted.markers, {}) && same(k5.deleted.stored, {}) && same(k5.cmds, []);
+    checks.push([`31 K5 (5.8, D15): Apollo's marker stored on Beta's PHASE 1 (${JSON.stringify(k5.start.shown)}): moved after PHASE 2 by a peer (${JSON.stringify(k5.moved.order)}) it follows (${JSON.stringify(k5.moved.shown.pa)}); Apollo's PHASE 2 completed, it stays (${JSON.stringify(k5.doneStored.shown.pa)}), while Ceres's default moves on with its PHASE 1 completed (${JSON.stringify(k5.doneDefault.shown.pc)}); flagged notPhase, out of the lane: the default ${JSON.stringify(k5.out.shown.pa)} with the id kept ${JSON.stringify(k5.out.markers)}; the flag cleared, back on it ${JSON.stringify(k5.backIn.shown.pa)}; deleted: pruned (${JSON.stringify(k5.deleted.markers)}, persisted ${JSON.stringify(k5.deleted.stored)}) at the default ${JSON.stringify(k5.deleted.shown.pa)}; sent ${JSON.stringify(k5.cmds)}`, k5ok]);
+
+    // ---- K6 (5.8, D15, D19): the iPad with a finger ----------------------------------------------------------------------------
+    // The iPad page with a touchscreen, presenting by a tap on Play: the marker 44 × 30, touch-action none, its lane's
+    // touch-action auto (the lane still scrolls under a finger elsewhere). A finger's press (pointerType "touch") on
+    // Apollo's marker: moved to Beta's PHASE 1's body it shows there live with the grabbing hand and the lane unscrolled;
+    // lifted, it is stored, and the press's compat mousedown, mouseup and click at its start point are eaten (none
+    // reaches a window bubble listener). Then on Ceres's marker, still on its default: a tap that drifts 4 px (inside the
+    // slop) pins nothing; a moved drag that a second finger lands on, one a pinch (gesturestart) starts on and one a
+    // pointercancel ends each put it back on its default and store nothing.
+    const k6 = {};
+    {
+      const tp = await padPage(LAYOUT_NODES, { hasTouch: true });
+      const bb = await tp.locator(PLAY).boundingBox();
+      await tp.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+      await settle(tp);
+      await tp.waitForTimeout(330);
+      k6.on = (await presOf(tp)).on;
+      const k6mark = await callsNow(tp);
+      const M = await markOf(tp);
+      k6.M = { shown: M.shown.map((s) => ({ phase: s.phase, w: s.w, h: s.h, touch: s.touch, cx: s.cx, body: cellOf(M, s.phase).body })), laneTouch: await tp.evaluate(() => getComputedStyle(document.querySelector(".tracker-lane")).touchAction) };
+      /** A synthetic finger (pointerId 7) on `phase`'s shown marker: its moves (each a dx from the press), a probe two
+       * frames after the last, then its end — "up", "cancel", "second" (another finger's pointerdown, then both lifts) or
+       * "gesture" (a pinch's gesturestart, then the lift). With `compat`, the press's compat mousedown, mouseup and click
+       * at its start point after the lift, each recorded if it reaches a window bubble listener. */
+      const finger = (phase, moves, end, compat = false) =>
+        tp.evaluate(
+          async ({ phase, moves, end, compat }) => {
+            const m = [...document.querySelectorAll(".tracker-cell.tracker-mark .tracker-marker")].find((el) => el.closest(".tracker-cell").dataset.phaseId === phase);
+            // No marker shown under `phase` (an earlier press left it elsewhere): nothing pressed, and the check fails on it.
+            if (!m) return { live: { marked: null, grabbing: false, scroll: null, target: null }, after: { marked: null, grabbing: false }, got: [], missing: true };
+            const r = m.getBoundingClientRect();
+            const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+            const t = document.elementFromPoint(x, y);
+            const ev = (target, kind, px, py, pid = 7) => target.dispatchEvent(new PointerEvent(kind, { pointerId: pid, pointerType: "touch", isPrimary: pid === 7, button: kind === "pointermove" ? -1 : 0, buttons: kind === "pointerup" || kind === "pointercancel" ? 0 : 1, clientX: px, clientY: py, bubbles: true, cancelable: true, composed: true }));
+            const lane = m.closest(".tracker-lane");
+            ev(t, "pointerdown", x, y);
+            let lx = x;
+            for (const dx of moves) {
+              lx = x + dx;
+              ev(t, "pointermove", lx, y);
+            }
+            await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+            const pane = document.querySelector(".tracker-pane");
+            const live = { marked: [...lane.querySelectorAll(".tracker-cell.tracker-mark")].map((c) => c.dataset.phaseId), grabbing: pane.classList.contains("tracker-grabbing"), scroll: lane.scrollLeft, target: t.className || t.tagName.toLowerCase() };
+            if (end === "cancel") ev(t, "pointercancel", lx, y);
+            if (end === "second") ev(document.body, "pointerdown", lx + 200, y + 200, 8);
+            if (end === "gesture") window.dispatchEvent(new Event("gesturestart"));
+            ev(t, "pointerup", lx, y);
+            if (end === "second") ev(document.body, "pointerup", lx + 200, y + 200, 8);
+            const got = [];
+            if (compat) {
+              const seen = (e) => got.push(e.type);
+              for (const k of ["mousedown", "mouseup", "click"]) window.addEventListener(k, seen);
+              await new Promise((res) => setTimeout(res, 35));
+              const h = document.elementFromPoint(x, y);
+              for (const k of ["mousedown", "mouseup", "click"]) h.dispatchEvent(new MouseEvent(k, { clientX: x, clientY: y, button: 0, buttons: k === "mousedown" ? 1 : 0, bubbles: true, cancelable: true, composed: true }));
+              for (const k of ["mousedown", "mouseup", "click"]) window.removeEventListener(k, seen);
+            }
+            await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+            return { live, after: { marked: [...lane.querySelectorAll(".tracker-cell.tracker-mark")].map((c) => c.dataset.phaseId), grabbing: pane.classList.contains("tracker-grabbing") }, got };
+          },
+          { phase, moves, end, compat },
+        );
+      const pbp1 = cellOf(M, "pbp1").body;
+      const pap2 = M.shown.find((s) => s.phase === "pap2");
+      k6.drag = await finger("pap2", [10, 60, pbp1 - pap2.cx], "up", true);
+      k6.dragView = await markersNow(tp);
+      const pc = M.shown.find((s) => s.phase === "pcp0");
+      const far = cellOf(M, "pcp4").body - pc.cx;
+      k6.tap = await finger("pcp0", [2, 4], "up");
+      k6.tapView = await markersNow(tp);
+      k6.second = await finger("pcp0", [20, far], "second");
+      k6.pinch = await finger("pcp0", [20, far], "gesture");
+      k6.cancel = await finger("pcp0", [20, far], "cancel");
+      k6.endView = await markersNow(tp);
+      k6.cmds = await cmdsSince(tp, k6mark);
+      await tp.close();
+    }
+    log.k6 = k6;
+    const k6ok =
+      k6.on === true && k6.M.shown.length === 3 && k6.M.shown.every((s) => s.w === 44 && s.h === 30 && s.touch === "none" && near(s.cx, s.body, 0.02)) && k6.M.laneTouch === "auto" &&
+      same(k6.drag.live.marked, ["pbp1"]) && k6.drag.live.grabbing && k6.drag.live.scroll === 0 && same(k6.drag.after.marked, ["pbp1"]) && !k6.drag.after.grabbing && same(k6.drag.got, []) && same(k6.dragView, { pa: "pbp1" }) &&
+      same(k6.tap.live.marked, ["pcp0"]) && same(k6.tap.after.marked, ["pcp0"]) && same(k6.tapView, { pa: "pbp1" }) &&
+      ["second", "pinch", "cancel"].every((k) => same(k6[k].live.marked, ["pcp4"]) && k6[k].live.grabbing && same(k6[k].after.marked, ["pcp0"]) && !k6[k].after.grabbing) &&
+      same(k6.endView, { pa: "pbp1" }) && same(k6.cmds, []);
+    checks.push([`31 K6 (5.8, D15, D19): the iPad with a finger (presenting ${k6.on}): the markers ${JSON.stringify(k6.M.shown.map((s) => [s.w, s.h, s.touch]))}, the lane's touch-action ${k6.M.laneTouch}; a drag of Apollo's marker live at ${JSON.stringify(k6.drag.live.marked)} (grabbing ${k6.drag.live.grabbing}, the lane at ${k6.drag.live.scroll}), lifted ${JSON.stringify(k6.drag.after.marked)} → ${JSON.stringify(k6.dragView)}, its compat events after the lift ${JSON.stringify(k6.drag.got)} (eaten); Ceres's: a 4 px tap ${JSON.stringify(k6.tap.after.marked)} (pinned nothing: ${JSON.stringify(k6.tapView)}), a second finger ${JSON.stringify([k6.second.live.marked, k6.second.after.marked])}, a pinch ${JSON.stringify([k6.pinch.live.marked, k6.pinch.after.marked])}, a cancel ${JSON.stringify([k6.cancel.live.marked, k6.cancel.after.marked])}; the view at the end ${JSON.stringify(k6.endView)}`, k6ok]);
+
+    // ---- K7 (5.8, D17): the em base at text 20 -----------------------------------------------------------------------------------
+    // At text 20 the marker and its triangle are pt.css's sizes × 20 / 14 (62.86 × 42.86, the triangle 25.71 × 20, 12.86
+    // down), centred under the body less the 17.14 px point; a mouse drag of Apollo's marker one px either side of the
+    // midpoint between PHASE 3's and Beta's PHASE 1's body centres snaps to each in turn, and the release stores PHASE 3.
+    const k7 = {};
+    {
+      const pg = await deskPage(LAYOUT_NODES, { persist: { fontSize: 20 } });
+      await park(pg);
+      await clickPlay(pg);
+      await restAway(pg);
+      const M = await markOf(pg);
+      k7.M = M;
+      const m = M.shown.find((s) => s.phase === "pap2");
+      const mid = (cellOf(M, "pap3").body + cellOf(M, "pbp1").body) / 2;
+      await pg.mouse.move(m.cx, m.cy, { steps: 2 });
+      await pg.mouse.down();
+      await pg.mouse.move(mid + 1, m.cy, { steps: 4 });
+      await frames(pg);
+      k7.right = (await markOf(pg)).projects.pa.shown;
+      await pg.mouse.move(mid - 1, m.cy, { steps: 2 });
+      await frames(pg);
+      k7.left = (await markOf(pg)).projects.pa.shown;
+      await pg.mouse.up();
+      await settle(pg);
+      k7.view = await markersNow(pg);
+      k7.font = await pg.evaluate(() => parseFloat(getComputedStyle(document.querySelector(".tracker-pane")).fontSize));
+      await pg.close();
+    }
+    log.k7 = { font: k7.font, shown: k7.M.shown.map((s) => [s.phase, s.w, s.h, s.i.w, s.i.h, s.i.dy, s.cx]), right: k7.right, left: k7.left, view: k7.view };
+    const k7ok = near(k7.font, 20, 0.01) && k7.M.shown.length === 3 && k7.M.shown.every((s) => markerDrawn(s, k7.M, 20 / 14)) && k7.M.shown.filter((s) => s.inView).length >= 2 && same(k7.right, ["pbp1"]) && same(k7.left, ["pap3"]) && same(k7.view, { pa: "pap3" });
+    checks.push([`31 K7 (5.8, D17): at text 20 (the pane's em ${k7.font} px) the markers ${JSON.stringify(k7.M.shown.map((s) => [s.w, s.h]))}, their triangles ${JSON.stringify(k7.M.shown.map((s) => [s.i.w, s.i.h, s.i.dy]))}, centred under the bodies; a drag one px past the midpoint snaps to ${JSON.stringify(k7.right)}, one px before it to ${JSON.stringify(k7.left)}, stored ${JSON.stringify(k7.view)}`, k7ok]);
+
+    // ---- K8 (5.8, 5.4): a hidden row's marker, a folded lane's -----------------------------------------------------------------
+    // Borealis unticked from PROJECTS: its row's close paused at 250 ms — the marker still visible (the row's visibility
+    // switches at the END of the close; the marker inherits it) — and at 500 ms hidden, as its row is; run out, a click at
+    // its centre hits no marker. Ticked again, it shows. Apollo folded by its title row: its marker hit by no click (its
+    // lane shut); unfolded, hit again.
+    const k8 = {};
+    {
+      const pg = await deskPage(LAYOUT_NODES);
+      await park(pg);
+      await clickPlay(pg);
+      await restAway(pg);
+      const M = await markOf(pg);
+      const b = M.shown.find((s) => s.phase === "pbq1");
+      const a = M.shown.find((s) => s.phase === "pap2");
+      await openMenu(pg);
+      await rowOf(pg, "Borealis").click();
+      k8.mid = await pg.evaluate(() => {
+        const row = document.querySelector('.tracker-project[data-project-id="pb"]').closest(".pm-prow");
+        const anims = row.getAnimations();
+        const read = (t) => {
+          for (const an of anims) {
+            an.pause();
+            an.currentTime = t;
+          }
+          const mk = row.querySelector(".tracker-cell.tracker-mark .tracker-marker");
+          return { t, n: anims.length, vis: getComputedStyle(mk).visibility, rowVis: getComputedStyle(row).visibility, op: Math.round(parseFloat(getComputedStyle(row).opacity) * 100) / 100 };
+        };
+        const out = [read(250), read(499), read(500)];
+        for (const an of anims) an.finish();
+        return out;
+      });
+      await press(pg, "Escape");
+      await clock(pg);
+      /** Whether a click at the centre of `phase`'s marker as it is laid out now, and one where it was drawn (`at`), hits it. */
+      const hitOf = (phase, at) =>
+        pg.evaluate(
+          ([phase, [x0, y0]]) => {
+            const m = document.querySelector(`.tracker-cell[data-phase-id="${phase}"] .tracker-marker`);
+            const r = m.getBoundingClientRect();
+            const self = (x, y) => document.elementFromPoint(x, y)?.closest(".tracker-marker") === m;
+            return { now: self(r.left + r.width / 2, r.top + r.height / 2), was: self(x0, y0), vis: getComputedStyle(m).visibility };
+          },
+          [phase, at],
+        );
+      k8.gone = await hitOf("pbq1", [b.cx, b.cy]);
+      await openMenu(pg);
+      await rowOf(pg, "Borealis").click();
+      await press(pg, "Escape");
+      await clock(pg);
+      await restAway(pg);
+      k8.back = shownOf(await markOf(pg));
+      const head = (await headPointsOf(pg, "pa")).beyond;
+      await clickPt(pg, head);
+      await restAway(pg);
+      k8.folded = await hitOf("pap2", [a.cx, a.cy]);
+      k8.foldedView = (await viewNow(pg)).folded;
+      await clickPt(pg, (await headPointsOf(pg, "pa")).beyond);
+      await restAway(pg);
+      const M2 = await markOf(pg);
+      k8.unfolded = M2.shown.find((s) => s.phase === "pap2")?.hit ?? false;
+      await pg.close();
+    }
+    log.k8 = k8;
+    const k8ok =
+      k8.mid[0].n > 0 && k8.mid[0].vis === "visible" && k8.mid[0].op < 1 && k8.mid[0].op > 0 && k8.mid[1].vis === "visible" && k8.mid[2].vis === "hidden" && k8.mid[2].rowVis === "hidden" &&
+      !k8.gone.now && !k8.gone.was && k8.gone.vis === "hidden" &&
+      same(k8.back, { pa: ["pap2"], pb: ["pbq1"], pc: ["pcp0"] }) &&
+      same(k8.foldedView, ["pa"]) && !k8.folded.now && !k8.folded.was && k8.unfolded === true;
+    checks.push([`31 K8 (5.8, 5.4): Borealis unticked — its marker ${k8.mid.map((s) => `${s.t} ms ${s.vis} (row ${s.rowVis}, opacity ${s.op})`).join(", ")}; closed, a click at its centre hits it ${k8.gone.now} (where it was ${k8.gone.was}; ${k8.gone.vis}); ticked again ${JSON.stringify(k8.back)}; Apollo folded (${JSON.stringify(k8.foldedView)}) its marker hit ${k8.folded.now} (where it was ${k8.folded.was}), unfolded ${k8.unfolded}`, k8ok]);
+
+    // ---- A1 (5.8, D16): AUTO-COLLAPSE by a finger, and docked ----------------------------------------------------------------
+    // The iPad page with a touchscreen, presenting by a tap on Play: a tap on the dots opens the dock, a tap on AUTO-COLLAPSE
+    // OTHER CHEVRONS turns it on (the view's autoCollapse), a tap outside closes the dock (its scrim); then a tap on Apollo's
+    // collapsed PHASE 3 opens it and shuts every other chevron of every project (Borealis's and Ceres's defaults included).
+    // Play tapped again: docked, the same one chevron open — what Presentation Mode wrote is the docked tracker's own
+    // expanded state (D12) — and a tap on Beta's PHASE 1 opens it beside PHASE 3, shutting nothing (decided: the switch is
+    // Presentation Mode's, docked every chevron stays independent). Nothing sent to the store.
+    const a1 = {};
+    {
+      const tp = await padPage(LAYOUT_NODES, { hasTouch: true });
+      const tap = async (pt) => {
+        await tp.touchscreen.tap(pt[0], pt[1]);
+        await settle(tp);
+        await tp.waitForTimeout(560);
+      };
+      const centre = async (sel, i = 0) => {
+        const bb = await tp.locator(sel).nth(i).boundingBox();
+        return [bb.x + bb.width / 2, bb.y + bb.height / 2];
+      };
+      await tap(await centre(PLAY));
+      a1.on = (await presOf(tp)).on;
+      const a1mark = await callsNow(tp);
+      a1.rest = await openCells(tp);
+      await tap(await centre(DOTS));
+      await tap(await centre(".tracker-present .pm-opt .sds-toggle", 1));
+      a1.auto = (await viewNow(tp)).present.autoCollapse;
+      a1.scrim = await tp.evaluate(() => !!document.querySelector(".pm-dockscrim"));
+      await tap([30, 30 + (await tp.evaluate(() => document.querySelector(".pm-stage").getBoundingClientRect().top))]);
+      a1.dockShut = await tp.evaluate(() => !document.querySelector(".pm-dock.pm-open"));
+      await tap(await discAt(tp, "pap3"));
+      a1.alone = await openCells(tp);
+      await tap(await centre(PLAY));
+      a1.docked = { on: (await presOf(tp)).on, open: await openCells(tp) };
+      await tap(await discAt(tp, "pbp1"));
+      a1.dockedAfter = { open: await openCells(tp), auto: (await viewNow(tp)).present.autoCollapse };
+      a1.cmds = await cmdsSince(tp, a1mark);
+      await tp.close();
+    }
+    log.a1 = a1;
+    const a1ok =
+      a1.on === true && same(a1.rest, ["pap2", "pbq1", "pcp0"]) && a1.auto === true && a1.scrim === true && a1.dockShut === true &&
+      same(a1.alone, ["pap3"]) && a1.docked.on === false && same(a1.docked.open, ["pap3"]) && same(a1.dockedAfter.open, ["pap3", "pbp1"]) && a1.dockedAfter.auto === true && same(a1.cmds, []);
+    checks.push([`31 A1 (5.8, D16): on the iPad with a finger (presenting ${a1.on}, open at rest ${JSON.stringify(a1.rest)}) the dock's AUTO-COLLAPSE tapped on (${a1.auto}; the scrim ${a1.scrim}, the dock closed by a tap outside ${a1.dockShut}); a tap on Apollo's PHASE 3 leaves ${JSON.stringify(a1.alone)} open; docked again the same ${JSON.stringify(a1.docked.open)}, and a tap on Beta's PHASE 1 there leaves ${JSON.stringify(a1.dockedAfter.open)} (the switch still ${a1.dockedAfter.auto}: docked it never acts); sent ${JSON.stringify(a1.cmds)}`, a1ok]);
+    await mp.close();
 
     await dp.close();
     ranToEnd = true;

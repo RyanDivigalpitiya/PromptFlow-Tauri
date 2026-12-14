@@ -16,12 +16,26 @@ import {
   trackerPaneShown,
   trackerRowSize,
 } from "../lib/trackerPane";
-import { chevronStatesOf, expandAlone, expandedPhasesFrom, isFolded, setChevron, setFolded, setPaneHeight, type ChevronStates, type TrackerView } from "../lib/trackerView";
+import { chevronBodyCentre, CHEVRON_POINT_EM, markerDropCommits, nearestChevron } from "../lib/trackerMarker";
+import {
+  chevronStatesOf,
+  expandAlone,
+  expandedPhasesFrom,
+  isFolded,
+  markerPhaseOf,
+  setChevron,
+  setFolded,
+  setMarker,
+  setPaneHeight,
+  type ChevronStates,
+  type TrackerView,
+} from "../lib/trackerView";
 import { mirror, subscribeNode, subscribeStructure } from "../state/mirror";
 import { presentingNow, usePresenting } from "../state/presentation";
 import { useSelection } from "../state/selection";
 import { currentTracker, takeTrackerAction } from "../state/tracker";
 import { beginLabelEdit, endLabelEdit, labelEditOf, labelsReadOnly, subscribeLabelEdit, subscribeLabelsReadOnly, type TrackerLabelKind } from "../state/trackerLabel";
+import { abortMarkerDrag, endMarkerDrag, markerDrag, moveMarkerDrag, startMarkerDrag, subscribeMarkerDrag } from "../state/trackerMarker";
 import { useWindowState } from "../state/windowState";
 import { OptionsDock } from "./OptionsDock";
 import { ProjectsMenu } from "./ProjectsMenu";
@@ -104,6 +118,14 @@ import "./ProjectTracker.css";
  * the two switches (the SPARC Design System's Toggle) on the rows' 500 ms clock, 44 / 14 em tall in both states so
  * nothing above it moves; the switches write the window's view (D12's `present.showMarker` and
  * `present.autoCollapse`).
+ *
+ * The current marker (step 5.8, D15; `armMarker`): presenting, the row under every chevron holds a marker, and the
+ * one under each project's marked phase (`markerPhaseOf`: where it was dropped while that phase is in the lane, else
+ * the first incomplete phase; none when every phase is complete) is drawn while SHOW CURRENT MARKER is on (the pane's
+ * `.tracker-markers`). A drag moves it along its lane, snapping under the chevron whose body is nearest the pointer,
+ * live (`state/trackerMarker.ts`); the release stores it on that phase in the window's view, and a cancel puts it
+ * back where it was. AUTO-COLLAPSE OTHER CHEVRONS (D16) is Presentation Mode's only: its switch lives in the dock,
+ * and docked every chevron stays independent whatever it says (`TrackerChevron`).
  */
 
 /** Whether the pane is presenting (Presentation Mode), for the chevrons' row under them. */
@@ -208,6 +230,8 @@ export const ProjectTracker = memo(function ProjectTracker() {
   const view = useWindowState((s) => s.tracker);
   const readOnly = useSyncExternalStore(subscribeLabelsReadOnly, labelsReadOnly);
   const present = usePresenting();
+  // The current marker's drag in progress (step 5.8), if any: its project's marker is drawn where the drag has it.
+  const drag = useSyncExternalStore(subscribeMarkerDrag, markerDrag);
   const paneRef = useRef<HTMLElement>(null);
   const font = `${trackerFontPx(fontSize)}px`;
   // The docked scroll places — the pane's own and each lane's, by its project — noted at each of their scroll
@@ -241,6 +265,9 @@ export const ProjectTracker = memo(function ProjectTracker() {
       if (left !== undefined) lane.scrollLeft = left;
     }
   }, [present]);
+  // Presentation Mode ending (by itself — Play and Esc cannot reach it mid-drag) or the pane going while the marker is
+  // dragged: the drag ends there, in the commit that takes the markers away, storing nothing.
+  useLayoutEffect(() => () => abortMarkerDrag(), [present]);
   // Mobile: the label being edited stays in the pane's own scroll box when the pane's box changes size —
   // the soft keyboard shortening the page (in a landscape iPad the pane yields to the outline's floor),
   // a resize — as Settings' fields are (`lib/fieldFollow.ts`; never the outline's scroller). Inert on
@@ -261,7 +288,13 @@ export const ProjectTracker = memo(function ProjectTracker() {
     <>
       <section
         ref={paneRef}
-        className={"tracker-pane" + (readOnly ? " tracker-readonly" : "") + (present ? " tracker-present" : "")}
+        className={
+          "tracker-pane" +
+          (readOnly ? " tracker-readonly" : "") +
+          (present ? " tracker-present" : "") +
+          (present && view.present.showMarker ? " tracker-markers" : "") +
+          (drag !== null ? " tracker-grabbing" : "")
+        }
         aria-label="Project Tracker"
         style={{ fontSize: font }}
         onMouseDown={keepCaret}
@@ -277,11 +310,17 @@ export const ProjectTracker = memo(function ProjectTracker() {
               <div className="tracker-list">
                 {/* Each project in its row (`.pm-prow` > `.pm-prowclip`, in both modes: docked they are no
                     boxes, so nothing under them remounts), which PROJECTS closes while presenting (`.pm-gone`,
-                    the project's hidden flag, step 5.3). */}
+                    the project's hidden flag, step 5.3). Presenting, its marked phase (step 5.8): where a drag in
+                    progress has it, else where the view puts it; docked none, so nothing docked re-renders for it. */}
                 {tracker.projects.map((p) => (
                   <div key={p.id} className={"pm-prow" + (view.present.hidden.includes(p.id) ? " pm-gone" : "")}>
                     <div className="pm-prowclip">
-                      <TrackerProject project={p} folded={isFolded(view, p.id)} states={chevronStatesOf(view, p.id)} />
+                      <TrackerProject
+                        project={p}
+                        folded={isFolded(view, p.id)}
+                        states={chevronStatesOf(view, p.id)}
+                        marker={present ? (drag !== null && drag.projectId === p.id ? drag.phaseId : markerPhaseOf(view, p)) : null}
+                      />
                     </div>
                   </div>
                 ))}
@@ -434,8 +473,19 @@ const TrackerSplit = memo(function TrackerSplit({ paneRef, font, present }: { pa
  * `inert`, so nothing clipped away can be reached. Memo'd on the derived project (the same object
  * while its lane is unchanged, `keepUnchanged`), its fold and its own clicked chevrons (`states`, the
  * same object until one of its chevrons is clicked; undefined while none has been, when every chevron
- * is on its default — the first incomplete phase, read from the project). */
-const TrackerProject = memo(function TrackerProject({ project, folded, states }: { project: TrackedProject; folded: boolean; states: ChevronStates | undefined }) {
+ * is on its default — the first incomplete phase, read from the project) and, presenting, the phase its current
+ * marker sits under (`marker`, step 5.8; null docked, and when every phase is complete). */
+const TrackerProject = memo(function TrackerProject({
+  project,
+  folded,
+  states,
+  marker,
+}: {
+  project: TrackedProject;
+  folded: boolean;
+  states: ChevronStates | undefined;
+  marker: string | null;
+}) {
   const expanded = useMemo(() => expandedPhasesFrom(states, project), [states, project]);
   const last = project.stages.length - 1;
   return (
@@ -446,7 +496,7 @@ const TrackerProject = memo(function TrackerProject({ project, folded, states }:
           <div className="tracker-lane">
             {project.stages.map((s, i) => (
               <Fragment key={s.id}>
-                <TrackerStage projectId={project.id} stage={s} expanded={expanded} />
+                <TrackerStage projectId={project.id} stage={s} expanded={expanded} marker={marker} />
                 {i < last && (
                   <span className="tracker-sdiv" aria-hidden="true">
                     <span className="tracker-sbar" />
@@ -525,17 +575,22 @@ interface TrackerStageProps {
   projectId: string;
   stage: TrackedStage;
   expanded: ReadonlySet<string>;
+  /** The phase the project's current marker sits under (presenting; step 5.8), or null. */
+  marker: string | null;
 }
 
 /** A stage re-renders only when its own derived stage changed (`keepUnchanged` keeps the object
- * otherwise) or one of ITS chevrons opened or closed: the project's expanded set is a new object
- * whenever the project's lane changes anywhere, so it is compared by this stage's phases only. */
+ * otherwise) or one of ITS chevrons opened or closed, or the marker came to or left one of them: the
+ * project's expanded set is a new object whenever the project's lane changes anywhere, and the marker
+ * moves along the whole lane, so both are compared by this stage's phases only. */
 const sameStage = (a: TrackerStageProps, b: TrackerStageProps): boolean =>
-  a.projectId === b.projectId && a.stage === b.stage && a.stage.phases.every((ph) => a.expanded.has(ph.id) === b.expanded.has(ph.id));
+  a.projectId === b.projectId &&
+  a.stage === b.stage &&
+  a.stage.phases.every((ph) => a.expanded.has(ph.id) === b.expanded.has(ph.id) && (a.marker === ph.id) === (b.marker === ph.id));
 
 /** A stage: its head (`STAGE:`, its name upper-cased by CSS, a rule that stops short of the last
  * chevron's point) over its row of chevrons. */
-const TrackerStage = memo(function TrackerStage({ projectId, stage, expanded }: TrackerStageProps) {
+const TrackerStage = memo(function TrackerStage({ projectId, stage, expanded, marker }: TrackerStageProps) {
   return (
     <div className="tracker-stage" data-stage-id={stage.id}>
       <div className="tracker-shead">
@@ -545,7 +600,7 @@ const TrackerStage = memo(function TrackerStage({ projectId, stage, expanded }: 
       </div>
       <div className="tracker-chevs">
         {stage.phases.map((ph) => (
-          <TrackerChevron key={ph.id} projectId={projectId} phaseId={ph.id} number={ph.number} done={ph.isCompleted} open={expanded.has(ph.id)} />
+          <TrackerChevron key={ph.id} projectId={projectId} phaseId={ph.id} number={ph.number} done={ph.isCompleted} open={expanded.has(ph.id)} marked={marker === ph.id} />
         ))}
       </div>
     </div>
@@ -560,8 +615,23 @@ const StageName = memo(function StageName({ id }: { id: string }) {
 /** A phase chevron (D13). Collapsed it shows only its disc; expanded, "Phase", the disc and the title,
  * which open from zero width (grid columns 0fr ⇄ 1fr), so it is exactly as wide as its content at both
  * ends. Completed (D5, its node's own completion — Hide Completed is ignored): the green disc with the
- * adopted Checkmark, and the struck-through PHASE n tag under it. */
-const TrackerChevron = memo(function TrackerChevron({ projectId, phaseId, number, done, open }: { projectId: string; phaseId: string; number: number; done: boolean; open: boolean }) {
+ * adopted Checkmark, and the struck-through PHASE n tag under it. Presenting, the row under it also
+ * holds the current marker (step 5.8), drawn when `marked` and SHOW CURRENT MARKER is on. */
+const TrackerChevron = memo(function TrackerChevron({
+  projectId,
+  phaseId,
+  number,
+  done,
+  open,
+  marked,
+}: {
+  projectId: string;
+  phaseId: string;
+  number: number;
+  done: boolean;
+  open: boolean;
+  marked: boolean;
+}) {
   const title = useLabel(phaseId);
   // Presenting, every chevron has its row under it (the current marker's, step 5.8); docked only a completed one.
   const present = useContext(PresentContext);
@@ -593,15 +663,17 @@ const TrackerChevron = memo(function TrackerChevron({ projectId, phaseId, number
     }
     // Only the chevron clicked is written (`setChevron`); every other one keeps its own state, the
     // never-clicked ones following the first incomplete phase (D12, the mockup's rule) — except an expand in
-    // Presentation Mode with AUTO-COLLAPSE OTHER CHEVRONS on (D16, the window's `present.autoCollapse`; its
-    // switch is step 5.8's), which shuts every other chevron of every project Presentation Mode shows
-    // (`expandAlone`, read from the view and the projects at the click).
+    // Presentation Mode with AUTO-COLLAPSE OTHER CHEVRONS on (D16, the window's `present.autoCollapse`, the
+    // options dock's switch), which shuts every other chevron of every project Presentation Mode shows
+    // (`expandAlone`, read from the view and the projects at the click). Docked the switch never acts (decided in
+    // step 5.8: it lives in Presentation Mode's dock only), and what it wrote is the docked tracker's own
+    // expanded state (D12), drawn as left.
     editView((v) =>
       act === "expand" && presentingNow() && v.present.autoCollapse ? expandAlone(v, currentTracker().projects, projectId, phaseId) : setChevron(v, projectId, phaseId, act === "expand"),
     );
   };
   return (
-    <div className={"tracker-cell" + (done ? " tracker-done" : "") + (open ? " tracker-open" : "")} data-phase-id={phaseId}>
+    <div className={"tracker-cell" + (done ? " tracker-done" : "") + (open ? " tracker-open" : "") + (marked ? " tracker-mark" : "")} data-phase-id={phaseId}>
       <button
         type="button"
         className="tracker-chev"
@@ -628,7 +700,145 @@ const TrackerChevron = memo(function TrackerChevron({ projectId, phaseId, number
           </span>
         </span>
       </button>
-      {(done || present) && <div className="tracker-under">{done && <span className="tracker-donetag">{`Phase ${number}`}</span>}</div>}
+      {(done || present) && (
+        <div className="tracker-under">
+          {done && <span className="tracker-donetag">{`Phase ${number}`}</span>}
+          {/* The current marker (step 5.8): one under every chevron while presenting, hidden unless it is the
+              marked one — so a drag moves only a class from cell to cell, and the element pressed stays in the
+              document (CLAUDE.md ▸ Pointer gestures, rule 3). No Tab stop (D20). A tap region on mobile, so iOS
+              never re-aims a finger's tap on it onto the chevron above. */}
+          {present && (
+            <button
+              ref={tapRegionRef}
+              type="button"
+              className="tracker-marker"
+              tabIndex={-1}
+              aria-label="Current marker. Drag it along the lane."
+              onPointerDown={(e) => onMarkerPointerDown(e, projectId, phaseId)}
+              onMouseDown={(e) => onMarkerMouseDown(e, projectId, phaseId)}
+            >
+              <i />
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 });
+
+/** Which press a marker's pointerdown armed (`PressMark`), for its compat mousedown — one for every marker, as
+ * WebKit sends the compat mousedown to the very node its pointerdown hit. */
+const markerMark = new PressMark();
+
+/** A press on a marker (step 5.8), by the pointer-gesture rules (CLAUDE.md ▸ Pointer gestures, as the divider's
+ * handle arms): a MOUSE arms at its pointerdown (never prevented); a FINGER arms at its own pointerdown with a touch
+ * source captured to the lane — the marker is `touch-action: none` (D19), so the lane's sideways scroll never takes
+ * a touch that starts on it and nothing else competes for the press, which therefore stays outside the touch arena,
+ * as the divider's handle and the Focus Pane's grip do; any other press (a pen, a left under a held middle, a
+ * press after a lost release) arrives through the compat mousedown. */
+function onMarkerPointerDown(e: React.PointerEvent, projectId: string, phaseId: string): void {
+  if (e.button !== 0) return;
+  if (e.pointerType === "mouse") {
+    markerMark.set(e);
+    armMarker({ pointerId: e.pointerId }, e.currentTarget, projectId, phaseId, e.clientX, e.clientY);
+  } else if (caps.touchGestures && e.pointerType === "touch") {
+    const token = markerMark.set(e);
+    const lane = e.currentTarget.closest(".tracker-lane");
+    armMarker({ pointerId: e.pointerId, touch: true, captureTo: lane }, e.currentTarget, projectId, phaseId, e.clientX, e.clientY, token);
+  }
+}
+
+/** The marker's compat mousedown: keeps the outline's caret, and arms a press no pointerdown armed. */
+function onMarkerMouseDown(e: React.MouseEvent, projectId: string, phaseId: string): void {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  if (!markerMark.take(e)) armMarker("mouse", e.currentTarget, projectId, phaseId, e.clientX, e.clientY);
+}
+
+/**
+ * The current marker's drag (D15, step 5.8; the approved mockup's grab / dragMove / dragEnd). The marker pressed
+ * sits under `from`; while the press lasts, each move snaps project `projectId`'s marker under the chevron of its
+ * lane whose BODY centre — the cell less its 12 / 14 em point — is nearest the pointer, across only
+ * (`nearestChevron`), drawn live through `state/trackerMarker.ts` with the window's view untouched. The press
+ * follows its pointer wherever it goes: a mouse through `window`'s listeners (never captured, rule 4), a finger
+ * captured to the lane; while it lasts the grabbing hand holds over the pane (`.tracker-grabbing`).
+ *
+ * The release stores the marker on the phase it was dropped under (`setMarker` through `updateTracker`: D12, by
+ * the phase's id, persisted, never synced) — unless the press never travelled across (`markerDropCommits`: a
+ * still click, or a finger within the slop), which stores nothing. A pointercancel, a second finger or a pinch
+ * (`abortOnSecondTouch`), another gesture's press (the live-press slot), Escape (prevented in capture, so the
+ * first Esc cancels the drag and the next leaves Presentation Mode), Presentation Mode ending or the lane leaving
+ * the document end it storing nothing, so the marker is drawn back where it was. A finger's moved drag leaves no
+ * ghost click: iOS's compat events at the press's start, by then over the chevron the marker left, are eaten
+ * (`eatGripCompat`).
+ */
+function armMarker(src: PressSource, el: Element, projectId: string, from: string, startX: number, startY: number, token?: number): void {
+  const lane = el.closest<HTMLElement>(".tracker-lane");
+  const pane = el.closest<HTMLElement>(".tracker-pane");
+  if (!lane || !pane) return;
+  const touch = src !== "mouse" && src.touch === true;
+  // The chevron's point in px at the pane's em (D17).
+  const point = parseFloat(getComputedStyle(pane).fontSize) * CHEVRON_POINT_EM;
+  /** The phase whose chevron's body centre is nearest the pointer at `x`, along this lane. */
+  const nearest = (x: number): string | null => {
+    const cells = [...lane.querySelectorAll<HTMLElement>(".tracker-cell")];
+    const at = nearestChevron(
+      cells.map((c) => {
+        const r = c.getBoundingClientRect();
+        return chevronBodyCentre(r.left, r.width, point);
+      }),
+      x,
+    );
+    return at < 0 ? null : (cells[at].dataset.phaseId ?? null);
+  };
+  let at = from;
+  let done = false;
+  let end = () => {};
+  const releaseSlot = claimLivePress(() => abort());
+  const releaseCancels = abortOnSecondTouch(src, () => abort());
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    e.preventDefault();
+    abort();
+  };
+  const finish = () => {
+    if (done) return;
+    done = true;
+    end();
+    window.removeEventListener("keydown", onKey, true);
+    releaseSlot();
+    releaseCancels();
+    endMarkerDrag(abort);
+    // A finger's press that got no compat mousedown (a moved one) forgets its mark, by its token, so the next
+    // compat-only press on a marker is never swallowed (the divider's rule).
+    if (token !== undefined) window.setTimeout(() => markerMark.clear(token), BELT_MS);
+  };
+  const abort = () => finish();
+  window.addEventListener("keydown", onKey, true);
+  startMarkerDrag(projectId, from, abort);
+  end = trackPress(src, {
+    move: (ev) => {
+      if (!lane.isConnected) {
+        abort();
+        return;
+      }
+      const id = nearest(ev.clientX);
+      if (id !== null && id !== at) {
+        at = id;
+        moveMarkerDrag(id);
+      }
+    },
+    up: (ev) => {
+      if (!lane.isConnected || !markerDropCommits(ev.clientX - startX, touch ? SLOP_PX : 0)) {
+        abort();
+        return;
+      }
+      const id = nearest(ev.clientX) ?? at;
+      // The view first, then the drag's end: no render draws the marker back at its old place in between.
+      editView((v) => setMarker(v, projectId, id));
+      finish();
+      if (touch) eatGripCompat({ x: startX, y: startY }, { x: ev.clientX, y: ev.clientY });
+    },
+    cancel: abort,
+  });
+}
