@@ -27435,6 +27435,10 @@ qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.1: Play, the
 // Step 5.8's (K1–K8, A1): the current marker — at rest, SHOW CURRENT MARKER, a mouse's drag snapping under the nearest
 // chevron body, what stores nothing, the stored marker following its phase by id, a finger, the em base, a hidden or
 // folded row's marker — and AUTO-COLLAPSE by a finger through the dock, docked never acting.
+// Step 5.10's (M1–M5): every motion as computed in each state against pt.css, the tracker's own the docked tracker's; a
+// fold by the title row and a chevron's grow sampled while presenting, the block centred and as wide as the widest lane
+// at every sample; the Toggle where it is used, in the dock; the mockup's own scene on the desktop and the iPad, whose
+// screenshots are the docs' presentation-desktop.png and presentation-ipad.png.
 const trackerPresent = await (async () => {
   const checks = [];
   const log = {};
@@ -30829,6 +30833,644 @@ const trackerPresent = await (async () => {
       same(a1.alone, ["pap3"]) && a1.docked.on === false && same(a1.docked.open, ["pap3"]) && same(a1.dockedAfter.open, ["pap3", "pbp1"]) && a1.dockedAfter.auto === true && same(a1.cmds, []);
     checks.push([`31 A1 (5.8, D16): on the iPad with a finger (presenting ${a1.on}, open at rest ${JSON.stringify(a1.rest)}) the dock's AUTO-COLLAPSE tapped on (${a1.auto}; the scrim ${a1.scrim}, the dock closed by a tap outside ${a1.dockShut}); a tap on Apollo's PHASE 3 leaves ${JSON.stringify(a1.alone)} open; docked again the same ${JSON.stringify(a1.docked.open)}, and a tap on Beta's PHASE 1 there leaves ${JSON.stringify(a1.dockedAfter.open)} (the switch still ${a1.dockedAfter.auto}: docked it never acts); sent ${JSON.stringify(a1.cmds)}`, a1ok]);
     await mp.close();
+
+    qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.10: the motion, computed and sampled; the mockup's own scene");
+    // Step 5.10's checks (M1–M5), for what P1–A1 left of the step's list. M1 every transition and animation Presentation
+    // Mode runs, as computed in each of its states, against pt.css's values (and the amendments on the hub), with the
+    // tracker's own motion exactly the docked tracker's; M2 a project folded and unfolded by its title row while
+    // presenting, sampled from its paused transitions against their curves, the block centred at every sample; M3 a
+    // chevron opened and shut while presenting, sampled the same way, the block as wide as the widest lane and centred at
+    // every sample; M4 the adopted Toggle where it is used, in the options dock — its sizes, colours and computed motion,
+    // and each switch's flip sampled against 200 ms of cubic-bezier(0.4, 0, 0.2, 1), the dock open and still throughout;
+    // M5 the approved mockup's own scene (Presentation.dc.html's four projects, one folded, one hidden) drawn on the
+    // desktop page at 1440 × 900 and the iPad page at the iPad artboard's 1366 × 1024 by a finger, from which the docs'
+    // screenshots are taken (presentation-desktop.png, presentation-ipad.png).
+    const STD_EASE = "cubic-bezier(0.4, 0, 0.2, 1)";
+    /** CSS's `ease`, cubic-bezier(0.25, 0.1, 0.25, 1), and the two cubic-bezier(0.4, 0, 0.2, 1)s, at `ms` of `dur`. */
+    const easeAt = (ms, dur) => (ms >= dur ? 1 : ms <= 0 ? 0 : bezierAt(0.25, 0.1, 0.25, 1, ms / dur));
+    const stdAt = (ms, dur) => (ms >= dur ? 1 : ms <= 0 ? 0 : bezierAt(0.4, 0, 0.2, 1, ms / dur));
+    /** The computed transition of the first element each `[key, selector]` finds — "property | duration | delay | timing
+     * function" — or with a third element `true` its animation — "name | duration | timing function | fill mode"; null
+     * when nothing matches. */
+    const motionOf = (pg, entries) =>
+      pg.evaluate(
+        (entries) =>
+          Object.fromEntries(
+            entries.map(([k, sel, anim]) => {
+              const el = document.querySelector(sel);
+              if (!el) return [k, null];
+              const cs = getComputedStyle(el);
+              return [k, anim ? [cs.animationName, cs.animationDuration, cs.animationTimingFunction, cs.animationFillMode].join(" | ") : [cs.transitionProperty, cs.transitionDuration, cs.transitionDelay, cs.transitionTimingFunction].join(" | ")];
+            }),
+          ),
+        entries,
+      );
+    const AP = '.tracker-project[data-project-id="pa"]';
+    /** The tracker's own motion — the same docked and presenting. */
+    const TRACKER_MOTION = [
+      ["name", `${AP} .tracker-pname`],
+      ["caret", `${AP} .tracker-pcaret`],
+      ["caretGlyph", `${AP} .tracker-pcaret svg`],
+      ["fold", `${AP} .tracker-fold`],
+      ["chev", '.tracker-cell[data-phase-id="pap3"] .tracker-chev'],
+      ["chevDone", '.tracker-cell[data-phase-id="pap1"] .tracker-chev'],
+      ["grow", '.tracker-cell[data-phase-id="pap3"] .tracker-grow'],
+      ["growin", '.tracker-cell[data-phase-id="pap3"] .tracker-growin'],
+      ["growinOpen", '.tracker-cell[data-phase-id="pap2"] .tracker-growin'],
+    ];
+    const WANT_TRACKER = {
+      name: "color | 0.2s | 0s | ease",
+      caret: "color | 0.2s | 0s | ease",
+      caretGlyph: "transform | 0.2s | 0s | ease",
+      fold: `grid-template-rows | 0.28s | 0s | ${STD_EASE}`,
+      chev: "background-color | 0.2s | 0s | ease",
+      chevDone: "background-color | 0.2s | 0s | ease",
+      grow: `grid-template-columns | 0.26s | 0s | ${STD_EASE}`,
+      growin: "opacity | 0.18s | 0s | ease",
+      growinOpen: "opacity | 0.18s | 0.06s | ease",
+    };
+    /** Presentation Mode's own, at rest. */
+    const PRESENT_MOTION = [
+      ["pick", PICK],
+      ["head", `${AP} .tracker-phead`],
+      ["prow", `.pm-prow:has(> .pm-prowclip > ${AP})`],
+      ["marker", '.tracker-cell[data-phase-id="pap2"] .tracker-marker'],
+      ["dots", DOTS],
+      ["dockRow", ".tracker-present .pm-dock .pm-row"],
+      ["dockClip", ".tracker-present .pm-dock .pm-rowin"],
+    ];
+    const NONE = "all | 0s | 0s | ease";
+    const WANT_PRESENT = {
+      pick: "color, background-color | 0.2s, 0.2s | 0s, 0s | ease, ease",
+      head: NONE,
+      prow: `grid-template-rows, opacity, max-width, visibility | 0.5s, 0.5s, 0s, 0s | 0s, 0s, 0s, 0s | ${ROW_EASE}, ${ROW_EASE}, linear, linear`,
+      marker: NONE,
+      dots: `opacity, transform, color | 0.5s, 0.5s, 0.2s | 0s, 0s, 0s | ${DOCK_EASE}, ${DOCK_EASE}, ease`,
+      dockRow: `grid-template-columns | 0.5s | 0s | ${DOCK_EASE}`,
+      dockClip: `opacity, visibility | 0.5s, 0s | 0s, 0.5s | ${DOCK_EASE}, linear`,
+    };
+    const SW = (i) => `.tracker-present .pm-opt:nth-child(${i + 1}) .sds-toggle`;
+    const MROW = `${MENU} [role="menuitemcheckbox"]`;
+    const hoverAt = async (pg, pt) => {
+      await pg.mouse.move(pt[0], pt[1], { steps: 2 });
+      await pg.waitForTimeout(60);
+    };
+    const centreOf = async (pg, sel) => {
+      const bb = await pg.locator(sel).first().boundingBox();
+      return [bb.x + bb.width / 2, bb.y + bb.height / 2];
+    };
+
+    // ---- M1 (5.10): every motion as computed, in each state ------------------------------------------------------------
+    // The desktop page (Q1's three projects). Docked, then presenting at rest: the tracker's own transitions — the name's
+    // and the caret's colour and the caret's turn (200 ms ease), the fold (280 ms of cubic-bezier(0.4, 0, 0.2, 1)), a
+    // chevron's fill, done or not (200 ms ease), its grow (260 ms on the same curve) and its words' fade (180 ms ease,
+    // after 60 ms only while opening) — identical in both modes; Presentation Mode's own as pt.css writes them: PROJECTS'
+    // colour and wash (200 ms ease each), the title row nothing of its own (it lights its caret), a project row's 500 ms
+    // of cubic-bezier(0.16, 1, 0.3, 1) with max-width and visibility at once, the marker nothing (it moves by a class),
+    // the dots' fade and stretch on the dock's 500 ms clock and their colour 200 ms ease, the dock's row and its clip on
+    // the same clock, the clip's visibility at the end. Each hover's arrival 0s: PROJECTS, the title row (its caret), a
+    // chevron, the dots (their colour only). PROJECTS' menu (the SPARC Design System's Row Actions Menu): its grow
+    // popover-in-below-right 140 ms ease-out, both; its rows' fill and colour 200 ms of the Design System's
+    // cubic-bezier(0, 0, 0.2, 1), 0s under the pointer; the trigger, open, 0s; closed by the trigger,
+    // popover-out-below-right 140 ms ease-in. The dock open: its clip's visibility at once; each switch the adopted
+    // Toggle — the track's colour, the thumb's travel and colour, 200 ms of cubic-bezier(0.4, 0, 0.2, 1), on or off.
+    const m1 = {};
+    const zp = await deskPage(LAYOUT_NODES);
+    await zp.evaluate(KEYLOG);
+    await park(zp);
+    m1.docked = await motionOf(zp, TRACKER_MOTION);
+    await clickPlay(zp);
+    await restAway(zp);
+    m1.rest = await motionOf(zp, [...TRACKER_MOTION, ...PRESENT_MOTION]);
+    await hoverAt(zp, await centreOf(zp, PICK));
+    m1.pickHover = (await motionOf(zp, [["pick", PICK]])).pick;
+    await hoverAt(zp, (await headPointsOf(zp, "pa")).beyond);
+    m1.caretHover = (await motionOf(zp, [["caret", `${AP} .tracker-pcaret`]])).caret;
+    await hoverAt(zp, await centreOf(zp, '.tracker-cell[data-phase-id="pap3"] .tracker-chev'));
+    m1.chevHover = (await motionOf(zp, [["chev", '.tracker-cell[data-phase-id="pap3"] .tracker-chev']])).chev;
+    await hoverAt(zp, await centreOf(zp, DOTS));
+    m1.dotsHover = (await motionOf(zp, [["dots", DOTS]])).dots;
+    await restAway(zp);
+    await openMenu(zp);
+    await restAway(zp);
+    m1.menu = await motionOf(zp, [["pick", PICK], ["panel", MENU, true], ["row", MROW]]);
+    await hoverAt(zp, await centreOf(zp, MROW));
+    m1.menuRowHover = (await motionOf(zp, [["row", MROW]])).row;
+    {
+      const [x, y] = await centreOf(zp, PICK);
+      await zp.mouse.click(x, y);
+      m1.closing = (await motionOf(zp, [["panel", MENU, true]])).panel;
+      await settle(zp);
+      await zp.waitForTimeout(200);
+      m1.closed = await zp.evaluate((m) => !document.querySelector(m), MENU);
+    }
+    await restAway(zp);
+    await openByMouse(zp);
+    m1.dock = await motionOf(zp, [
+      ["dockClip", ".tracker-present .pm-dock .pm-rowin"],
+      ["track0", `${SW(0)} .sds-switch-track`],
+      ["thumb0", `${SW(0)} .sds-switch-thumb`],
+      ["track1", `${SW(1)} .sds-switch-track`],
+      ["thumb1", `${SW(1)} .sds-switch-thumb`],
+    ]);
+    m1.dockChecked = await zp.evaluate(() => [...document.querySelectorAll(".tracker-present .pm-opt .sds-toggle")].map((s) => s.getAttribute("aria-checked")));
+    await restAway(zp);
+    await dockClock(zp);
+    log.m1 = m1;
+    const TRACK_MOTION = `background-color | 0.2s | 0s | ${TOGGLE_EASE}`;
+    const THUMB_MOTION = `transform, background-color | 0.2s, 0.2s | 0s, 0s | ${TOGGLE_EASE}, ${TOGGLE_EASE}`;
+    const m1miss = [
+      ...Object.entries(WANT_TRACKER).flatMap(([k, w]) => [m1.docked[k] === w ? null : `docked ${k}: ${m1.docked[k]}`, m1.rest[k] === w ? null : `presenting ${k}: ${m1.rest[k]}`]),
+      ...Object.entries(WANT_PRESENT).map(([k, w]) => (m1.rest[k] === w ? null : `${k}: ${m1.rest[k]}`)),
+      m1.pickHover === "color, background-color | 0s | 0s, 0s | ease, ease" ? null : `pick hovered: ${m1.pickHover}`,
+      m1.caretHover === "color | 0s | 0s | ease" ? null : `caret under the row's hover: ${m1.caretHover}`,
+      m1.chevHover === "background-color | 0s | 0s | ease" ? null : `chevron hovered: ${m1.chevHover}`,
+      m1.dotsHover === `opacity, transform, color | 0.5s, 0.5s, 0s | 0s, 0s, 0s | ${DOCK_EASE}, ${DOCK_EASE}, ease` ? null : `dots hovered: ${m1.dotsHover}`,
+      m1.menu.pick === "color, background-color | 0s | 0s, 0s | ease, ease" ? null : `pick open: ${m1.menu.pick}`,
+      m1.menu.panel === "popover-in-below-right | 0.14s | ease-out | both" ? null : `menu opening: ${m1.menu.panel}`,
+      m1.menu.row === "background-color, color | 0.2s, 0.2s | 0s, 0s | cubic-bezier(0, 0, 0.2, 1), cubic-bezier(0, 0, 0.2, 1)" ? null : `menu row: ${m1.menu.row}`,
+      m1.menuRowHover === "background-color, color | 0s | 0s, 0s | cubic-bezier(0, 0, 0.2, 1), cubic-bezier(0, 0, 0.2, 1)" ? null : `menu row hovered: ${m1.menuRowHover}`,
+      m1.closing === "popover-out-below-right | 0.14s | ease-in | both" ? null : `menu closing: ${m1.closing}`,
+      m1.closed ? null : "menu not closed",
+      m1.dock.dockClip === `opacity, visibility | 0.5s, 0s | 0s | ${DOCK_EASE}, linear` ? null : `dock clip open: ${m1.dock.dockClip}`,
+      same(m1.dockChecked, ["true", "false"]) ? null : `switches ${JSON.stringify(m1.dockChecked)}`,
+      ...[0, 1].flatMap((i) => [m1.dock[`track${i}`] === TRACK_MOTION ? null : `track ${i}: ${m1.dock[`track${i}`]}`, m1.dock[`thumb${i}`] === THUMB_MOTION ? null : `thumb ${i}: ${m1.dock[`thumb${i}`]}`]),
+    ].filter(Boolean);
+    checks.push([`31 M1 (5.10): every motion of Presentation Mode as computed — the tracker's own, docked and presenting alike (${Object.keys(WANT_TRACKER).map((k) => `${k} ${m1.rest[k]}`).join("; ")}); Presentation Mode's at rest (${Object.keys(WANT_PRESENT).map((k) => `${k} ${m1.rest[k]}`).join("; ")}); hovered PROJECTS ${m1.pickHover}, the title row's caret ${m1.caretHover}, a chevron ${m1.chevHover}, the dots ${m1.dotsHover}; the menu ${m1.menu.panel}, its rows ${m1.menu.row} and hovered ${m1.menuRowHover}, the trigger open ${m1.menu.pick}, closing ${m1.closing}; the dock open, its clip ${m1.dock.dockClip}, each switch's track ${m1.dock.track0} and thumb ${m1.dock.thumb0}${m1miss.length ? ` — MISS ${m1miss.join("; ")}` : ""}`, m1miss.length === 0]);
+
+    // ---- M2 (5.10, 5.5, D13): a fold by the title row while presenting, sampled -------------------------------------------
+    // Presenting on M1's page, a mouse click on Apollo's title row past its caret folds it: its transitions — the fold's
+    // rows 280 ms of cubic-bezier(0.4, 0, 0.2, 1), the caret's turn and the name's colour 200 ms ease — paused and set to
+    // 0, 40, 100, 140, 200, 240, 279 and 280 ms: the fold H × (1 − E(t)) tall (H its height before), the caret turned −90° ×
+    // ease(t), the name's alpha 0.86 − 0.41 × ease(t), the block shorter by exactly what the fold lost and centred both
+    // ways in the stage at every sample. A second click unfolds it the same way back. The view folds and unfolds Apollo.
+    /** Project `id`'s fold run now going — started by the caller — paused and set to each of `times` ms: the fold's
+     * height, the caret's turn, the name's alpha, and the block's box against the stage's content box. */
+    const scrubFold = (pg, id, times) =>
+      pg.evaluate(
+        async ({ id, times }) => {
+          const p = document.querySelector(`.tracker-project[data-project-id="${id}"]`);
+          const els = [p.querySelector(".tracker-fold"), p.querySelector(".tracker-pcaret svg"), p.querySelector(".tracker-pname")];
+          let anims = [];
+          for (let i = 0; i < 20 && anims.length < 3; i++) {
+            anims = els.flatMap((e) => e.getAnimations());
+            if (anims.length < 3) await new Promise((r) => requestAnimationFrame(r));
+          }
+          for (const a of anims) a.pause();
+          const q = (n) => Math.round(n * 100) / 100;
+          const angle = (tr) => {
+            if (tr === "none") return 0;
+            const m = /^matrix\(([^)]+)\)$/.exec(tr);
+            if (!m) return null;
+            const [a, b] = m[1].split(",").map(parseFloat);
+            return (Math.atan2(b, a) * 180) / Math.PI;
+          };
+          const alpha = (c) => {
+            const m = /,\s*([\d.]+)\)$/.exec(c);
+            return m ? parseFloat(m[1]) : /^rgb\(/.test(c) ? 1 : null;
+          };
+          const stage = document.querySelector(".tracker-present > .pm-stage");
+          const blk = stage.querySelector(".pm-box");
+          const out = {
+            anims: anims.map((a) => {
+              const t = a.effect.getTiming();
+              return [a.transitionProperty, t.duration, t.delay, t.easing];
+            }).sort((a, b) => a[0].localeCompare(b[0])),
+            samples: [],
+          };
+          for (const ms of times) {
+            for (const a of anims) a.currentTime = ms;
+            const sr = stage.getBoundingClientRect();
+            const scs = getComputedStyle(stage);
+            const c = { l: sr.left + parseFloat(scs.paddingLeft), r: sr.right - parseFloat(scs.paddingRight), t: sr.top + parseFloat(scs.paddingTop), b: sr.bottom - parseFloat(scs.paddingBottom) };
+            const br = blk.getBoundingClientRect();
+            out.samples.push({ ms, fold: q(els[0].getBoundingClientRect().height), turn: q(angle(getComputedStyle(els[1]).transform)), name: alpha(getComputedStyle(els[2]).color), blockH: q(br.height), dx: q(br.left - c.l - (c.r - br.right)), dy: q(br.top - c.t - (c.b - br.bottom)) });
+          }
+          for (const a of anims) a.finish();
+          return out;
+        },
+        { id, times },
+      );
+    const FOLD_TIMES = [0, 40, 100, 140, 200, 240, 279, 280];
+    const FOLD_RUNS = [["color", 200, 0, "ease"], ["grid-template-rows", 280, 0, STD_EASE], ["transform", 200, 0, "ease"]];
+    const m2 = {};
+    {
+      const pg = zp;
+      m2.H = await pg.evaluate((s) => document.querySelector(s).getBoundingClientRect().height, `${AP} .tracker-fold`);
+      const pt = (await headPointsOf(pg, "pa")).beyond;
+      await pg.mouse.click(pt[0], pt[1]);
+      m2.fold = await scrubFold(pg, "pa", FOLD_TIMES);
+      await settle(pg);
+      m2.folded = (await viewOf(pg)).folded;
+      const pt2 = (await headPointsOf(pg, "pa")).beyond;
+      await pg.mouse.click(pt2[0], pt2[1]);
+      m2.unfold = await scrubFold(pg, "pa", FOLD_TIMES);
+      await settle(pg);
+      m2.unfolded = (await viewOf(pg)).folded;
+      await restAway(pg);
+    }
+    log.m2 = m2;
+    const m2miss = [];
+    for (const [name, run, closing] of [["folding", m2.fold, true], ["unfolding", m2.unfold, false]]) {
+      if (!same(run.anims, FOLD_RUNS)) m2miss.push(`${name}: transitions ${JSON.stringify(run.anims)}`);
+      const b0 = run.samples[0].blockH;
+      for (const s of run.samples) {
+        const e = stdAt(s.ms, 280);
+        const k = easeAt(s.ms, 200);
+        const fold = closing ? m2.H * (1 - e) : m2.H * e;
+        const turn = closing ? -90 * k : -90 * (1 - k);
+        const nameA = closing ? 0.86 - 0.41 * k : 0.45 + 0.41 * k;
+        if (!near(s.fold, fold, 0.35)) m2miss.push(`${name} ${s.ms} ms: fold ${s.fold} want ${Math.round(fold * 100) / 100}`);
+        if (!near(s.turn, turn, 0.6)) m2miss.push(`${name} ${s.ms} ms: turn ${s.turn} want ${Math.round(turn * 100) / 100}`);
+        if (!near(s.name, nameA, 0.006)) m2miss.push(`${name} ${s.ms} ms: name ${s.name} want ${Math.round(nameA * 1000) / 1000}`);
+        if (!near(s.blockH - b0, s.fold - run.samples[0].fold, 0.6)) m2miss.push(`${name} ${s.ms} ms: block ${s.blockH} (from ${b0}) for the fold ${s.fold}`);
+        if (!near(s.dx, 0, 1) || !near(s.dy, 0, 1)) m2miss.push(`${name} ${s.ms} ms: off centre ${s.dx} / ${s.dy}`);
+      }
+    }
+    // The curve itself: at 100 ms of 280 cubic-bezier(0.4, 0, 0.2, 1) is past half the way, so a linear clock cannot pass.
+    const m2ok = m2miss.length === 0 && m2.H > 100 && same(m2.folded, ["pa"]) && same(m2.unfolded, []) && m2.fold.samples.find((s) => s.ms === 100).fold < m2.H * 0.5;
+    checks.push([`31 M2 (5.10, 5.5, D13): a click on Apollo's title row folds it while presenting (${JSON.stringify(m2.folded)}) — ${JSON.stringify(m2.fold.anims)}; at ${FOLD_TIMES.join(", ")} ms the fold ${m2.fold.samples.map((s) => s.fold).join(" → ")} of ${m2.H} px, the caret ${m2.fold.samples.map((s) => s.turn).join(" → ")}°, the name's alpha ${m2.fold.samples.map((s) => s.name).join(" → ")}, the block ${m2.fold.samples.map((s) => s.blockH).join(" → ")} px off centre by at most ${Math.max(...m2.fold.samples.map((s) => Math.max(Math.abs(s.dx), Math.abs(s.dy))))}; a second click unfolds it (${JSON.stringify(m2.unfolded)}) — ${m2.unfold.samples.map((s) => s.fold).join(" → ")} — against 280 ms of ${STD_EASE} and 200 ms of ease${m2miss.length ? ` — MISS ${m2miss.slice(0, 8).join("; ")}` : ""}`, m2ok]);
+
+    // ---- M3 (5.10, 5.5, D13): a chevron opened and shut while presenting, sampled -----------------------------------------
+    // Presenting on the same page, a click on Ceres's collapsed PHASE 4's disc opens it: its transitions — the two grow
+    // columns 260 ms of cubic-bezier(0.4, 0, 0.2, 1), the two words' fade 180 ms ease after 60 ms — paused and set to 0,
+    // 40, 60, 100, 150, 200, 240, 259 and 260 ms: each column E(t) of its open width, each word's opacity ease((t − 60) /
+    // 180); Ceres's lane, the widest, grows with it, and the block is as wide as that lane's content, as tall as its list
+    // (not stretched to the stage) and centred both ways at every sample. A second click shuts it: each column (1 − E(t)) of its width, the words fading with no delay,
+    // the block again as wide as the lane and centred. Nothing else opens or shuts (AUTO-COLLAPSE is off).
+    /** The chevron `id`'s grow run now going, paused and set to each of `times` ms: its two columns' widths and its two
+     * words' opacities, its lane's content width, and the block's width and place in the stage's content box. */
+    const scrubGrow = (pg, id, times) =>
+      pg.evaluate(
+        async ({ id, times }) => {
+          const cell = document.querySelector(`.tracker-cell[data-phase-id="${id}"]`);
+          const grows = [...cell.querySelectorAll(".tracker-grow")];
+          const ins = [...cell.querySelectorAll(".tracker-growin")];
+          let anims = [];
+          for (let i = 0; i < 20 && anims.length < 4; i++) {
+            anims = [...grows, ...ins].flatMap((e) => e.getAnimations());
+            if (anims.length < 4) await new Promise((r) => requestAnimationFrame(r));
+          }
+          for (const a of anims) a.pause();
+          const q = (n) => Math.round(n * 100) / 100;
+          const lane = cell.closest(".tracker-lane");
+          const stage = document.querySelector(".tracker-present > .pm-stage");
+          const blk = stage.querySelector(".pm-box");
+          const out = {
+            anims: anims.map((a) => {
+              const t = a.effect.getTiming();
+              return [a.transitionProperty, t.duration, t.delay, t.easing];
+            }).sort((a, b) => (a[0] + a[2]).localeCompare(b[0] + b[2])),
+            samples: [],
+          };
+          for (const ms of times) {
+            for (const a of anims) a.currentTime = ms;
+            const sr = stage.getBoundingClientRect();
+            const scs = getComputedStyle(stage);
+            const c = { l: sr.left + parseFloat(scs.paddingLeft), r: sr.right - parseFloat(scs.paddingRight), t: sr.top + parseFloat(scs.paddingTop), b: sr.bottom - parseFloat(scs.paddingBottom) };
+            const br = blk.getBoundingClientRect();
+            const lr = lane.getBoundingClientRect();
+            out.samples.push({
+              ms,
+              grows: grows.map((g) => q(g.getBoundingClientRect().width)),
+              fades: ins.map((g) => Math.round(parseFloat(getComputedStyle(g).opacity) * 1000) / 1000),
+              lane: q(lane.lastElementChild.getBoundingClientRect().right - lr.left + lane.scrollLeft + parseFloat(getComputedStyle(lane).paddingRight)),
+              laneSW: lane.scrollWidth,
+              laneCW: lane.clientWidth,
+              blockW: q(br.width),
+              blockH: q(br.height),
+              listH: q(blk.querySelector(".tracker-list").getBoundingClientRect().height),
+              dx: q(br.left - c.l - (c.r - br.right)),
+              dy: q(br.top - c.t - (c.b - br.bottom)),
+            });
+          }
+          for (const a of anims) a.finish();
+          return out;
+        },
+        { id, times },
+      );
+    const GROW_TIMES = [0, 40, 60, 100, 150, 200, 240, 259, 260];
+    const m3 = {};
+    {
+      const pg = zp;
+      m3.openBefore = await openCells(pg);
+      const d = await discAt(pg, "pcp3");
+      await pg.mouse.click(d[0], d[1]);
+      m3.open = await scrubGrow(pg, "pcp3", GROW_TIMES);
+      await settle(pg);
+      m3.full = await pg.evaluate(() => [...document.querySelectorAll('.tracker-cell[data-phase-id="pcp3"] .tracker-grow')].map((g) => Math.round(g.getBoundingClientRect().width * 100) / 100));
+      m3.openAfter = await openCells(pg);
+      const d2 = await discAt(pg, "pcp3");
+      await pg.mouse.click(d2[0], d2[1]);
+      m3.shut = await scrubGrow(pg, "pcp3", GROW_TIMES);
+      await settle(pg);
+      m3.shutAfter = await openCells(pg);
+      m3.widths = await contentWidths(pg);
+      await restAway(pg);
+    }
+    log.m3 = m3;
+    const m3miss = [];
+    for (const [name, run, opening] of [["opening", m3.open, true], ["shutting", m3.shut, false]]) {
+      const want = [["grid-template-columns", 260, 0, STD_EASE], ["grid-template-columns", 260, 0, STD_EASE], ["opacity", 180, opening ? 60 : 0, "ease"], ["opacity", 180, opening ? 60 : 0, "ease"]];
+      if (!same(run.anims, want)) m3miss.push(`${name}: transitions ${JSON.stringify(run.anims)}`);
+      for (const s of run.samples) {
+        const e = stdAt(s.ms, 260);
+        const p = opening ? e : 1 - e;
+        const f = opening ? easeAt(s.ms - 60, 180) : 1 - easeAt(s.ms, 180);
+        s.grows.forEach((w, i) => {
+          if (!near(w, m3.full[i] * p, 0.35)) m3miss.push(`${name} ${s.ms} ms: column ${i} ${w} want ${Math.round(m3.full[i] * p * 100) / 100}`);
+        });
+        s.fades.forEach((o, i) => {
+          if (!near(o, f, 0.01)) m3miss.push(`${name} ${s.ms} ms: word ${i} ${o} want ${Math.round(f * 1000) / 1000}`);
+        });
+        if (!near(s.blockW, s.lane, 1) || s.laneSW > s.laneCW) m3miss.push(`${name} ${s.ms} ms: the block ${s.blockW} for the lane's ${s.lane} (scroll ${s.laneSW}/${s.laneCW})`);
+        // As tall as its list (a block stretched to the stage would read as centred).
+        if (!near(s.blockH, s.listH, 0.05)) m3miss.push(`${name} ${s.ms} ms: the block ${s.blockH} tall for its list's ${s.listH}`);
+        if (!near(s.dx, 0, 1) || !near(s.dy, 0, 1)) m3miss.push(`${name} ${s.ms} ms: off centre ${s.dx} / ${s.dy}`);
+      }
+    }
+    const m3grew = m3.open.samples[m3.open.samples.length - 1].lane - m3.open.samples[0].lane;
+    const m3ok =
+      m3miss.length === 0 && m3.full.every((w) => w > 20) && m3grew > 60 && near(m3grew, m3.full[0] + m3.full[1], 1) &&
+      m3.widths.pc > Math.max(m3.widths.pa, m3.widths.pb) && same(m3.openBefore, ["pap2", "pbq1", "pcp0"]) && same(m3.openAfter, ["pap2", "pbq1", "pcp0", "pcp3"]) && same(m3.shutAfter, m3.openBefore) &&
+      m3.open.samples.find((s) => s.ms === 100).grows[1] > m3.full[1] * 0.5;
+    checks.push([`31 M3 (5.10, 5.5, D13): a click on Ceres's PHASE 4 opens it while presenting (${JSON.stringify(m3.openAfter)}) — ${JSON.stringify(m3.open.anims)}; at ${GROW_TIMES.join(", ")} ms its columns ${m3.open.samples.map((s) => s.grows.join("+")).join(" → ")} of ${m3.full.join("+")} px, its words ${m3.open.samples.map((s) => s.fades[1]).join(" → ")}, Ceres's lane ${m3.open.samples.map((s) => s.lane).join(" → ")} and the block ${m3.open.samples.map((s) => s.blockW).join(" → ")} px, off centre by at most ${Math.max(...m3.open.samples.map((s) => Math.max(Math.abs(s.dx), Math.abs(s.dy))))}; a second click shuts it (${JSON.stringify(m3.shutAfter)}) — ${m3.shut.samples.map((s) => s.grows.join("+")).join(" → ")}, its words ${m3.shut.samples.map((s) => s.fades[1]).join(" → ")} — against 260 ms of ${STD_EASE} and 180 ms of ease${m3miss.length ? ` — MISS ${m3miss.slice(0, 8).join("; ")}` : ""}`, m3ok]);
+
+    // ---- M4 (5.10, 5.6, 5.7): the Toggle in the dock ------------------------------------------------------------------------
+    // The dock opened by a mouse, the pointer resting on SHOW CURRENT MARKER's switch: each switch is the adopted Toggle at
+    // 16 / 14 of the tracker's em — a 36 × 20 button exactly its track (no padding on any side), the thumb 16 px at 2 px
+    // (OFF, #5A5A5A on #2A2A2A) or 18 px (ON, #E8E8E8 on #3A3A3A), 2 px from the top. A click on each, sampled from its
+    // paused transitions at 0, 50, 100, 150 and 200 ms against 200 ms of cubic-bezier(0.4, 0, 0.2, 1): SHOW CURRENT
+    // MARKER ON → OFF (the thumb 18 − 16 E, the track's channel 58 − 16 E, the thumb's 232 − 142 E) and back, AUTO-COLLAPSE
+    // OFF → ON (2 + 16 E, 42 + 16 E, 90 + 142 E) and back; the dock open, 44 tall and its centre, the stage and the
+    // block unmoved throughout; the view's two flags back at their defaults; nothing sent to the store.
+    /** Switch `i` in the dock as drawn. */
+    const dockSwitchOf = (pg, i) =>
+      pg.evaluate((sel) => {
+        const q = (n) => Math.round(n * 100) / 100;
+        const b = document.querySelector(sel);
+        const t = b.querySelector(".sds-switch-track");
+        const th = t.querySelector(".sds-switch-thumb");
+        const [br, tr, hr] = [b, t, th].map((e) => e.getBoundingClientRect());
+        const bc = getComputedStyle(b);
+        return {
+          checked: b.getAttribute("aria-checked"),
+          font: parseFloat(bc.fontSize),
+          w: q(br.width),
+          h: q(br.height),
+          pad: [bc.paddingTop, bc.paddingRight, bc.paddingBottom, bc.paddingLeft],
+          track: { w: q(tr.width), h: q(tr.height), x: q(tr.left - br.left), y: q(tr.top - br.top), bg: getComputedStyle(t).backgroundColor },
+          thumb: { w: q(hr.width), h: q(hr.height), x: q(hr.left - tr.left), y: q(hr.top - tr.top), bg: getComputedStyle(th).backgroundColor },
+        };
+      }, SW(i));
+    /** A click on switch `i` (in the page, the pointer resting on it), its transitions paused and set to each of `times`
+     * ms: the thumb's offset in the track, the track's and the thumb's red channel; the dock's and the stage's boxes. */
+    const scrubSwitch = (pg, i, times) =>
+      pg.evaluate(
+        async ({ sel, times }) => {
+          const b = document.querySelector(sel);
+          const t = b.querySelector(".sds-switch-track");
+          const th = t.querySelector(".sds-switch-thumb");
+          b.click();
+          let anims = [];
+          for (let k = 0; k < 20 && anims.length < 3; k++) {
+            await new Promise((r) => requestAnimationFrame(r));
+            anims = [...t.getAnimations(), ...th.getAnimations()];
+          }
+          for (const a of anims) a.pause();
+          const ch = (c) => Number(/rgb\((\d+(?:\.\d+)?),/.exec(c)?.[1]);
+          const q = (n) => Math.round(n * 100) / 100;
+          const dock = document.querySelector(".tracker-present .pm-dock");
+          const stage = document.querySelector(".tracker-present > .pm-stage");
+          const out = {
+            anims: anims.map((a) => {
+              const tm = a.effect.getTiming();
+              return [a.transitionProperty, tm.duration, tm.delay, tm.easing];
+            }).sort((a, b) => a[0].localeCompare(b[0])),
+            samples: [],
+          };
+          for (const ms of times) {
+            for (const a of anims) a.currentTime = ms;
+            const d = dock.getBoundingClientRect();
+            const s = stage.getBoundingClientRect();
+            out.samples.push({ ms, x: q(th.getBoundingClientRect().left - t.getBoundingClientRect().left), track: ch(getComputedStyle(t).backgroundColor), thumb: ch(getComputedStyle(th).backgroundColor), open: dock.classList.contains("pm-open"), dockH: q(d.height), dockCx: q(d.left + d.width / 2), stage: [q(s.left), q(s.top), q(s.width), q(s.height)] });
+          }
+          for (const a of anims) a.finish();
+          return out;
+        },
+        { sel: SW(i), times },
+      );
+    const SW_TIMES = [0, 50, 100, 150, 200];
+    const m4 = { flips: [] };
+    {
+      const pg = zp;
+      const mark = await callsNow(pg);
+      await openByMouse(pg);
+      await hoverAt(pg, await centreOf(pg, SW(0)));
+      m4.rest = [await dockSwitchOf(pg, 0), await dockSwitchOf(pg, 1)];
+      m4.dock0 = await dockOf(pg);
+      for (const i of [0, 0, 1, 1]) {
+        await hoverAt(pg, await centreOf(pg, SW(i)));
+        const from = (await dockSwitchOf(pg, i)).checked;
+        const run = await scrubSwitch(pg, i, SW_TIMES);
+        await settle(pg);
+        m4.flips.push({ i, from, run, to: await dockSwitchOf(pg, i) });
+      }
+      m4.view = (await viewNow(pg)).present;
+      m4.dock1 = await dockOf(pg);
+      m4.cmds = await cmdsSince(pg, mark);
+      await restAway(pg);
+      await dockClock(pg);
+    }
+    log.m4 = { rest: m4.rest, flips: m4.flips.map((f) => ({ i: f.i, from: f.from, anims: f.run.anims, samples: f.run.samples.map((s) => [s.ms, s.x, s.track, s.thumb]), to: f.to.checked })), view: m4.view, cmds: m4.cmds };
+    const m4shape = (s, on) =>
+      s.font === 16 && s.w === 36 && s.h === 20 && same(s.pad, ["0px", "0px", "0px", "0px"]) && s.track.w === 36 && s.track.h === 20 && s.track.x === 0 && s.track.y === 0 &&
+      s.thumb.w === 16 && s.thumb.h === 16 && near(s.thumb.y, 2, 0.05) && near(s.thumb.x, on ? 18 : 2, 0.05) &&
+      s.track.bg === (on ? RGBA_TOGGLE.trackOn : RGBA_TOGGLE.trackOff) && s.thumb.bg === (on ? RGBA_TOGGLE.thumbOn : RGBA_TOGGLE.thumbOff);
+    const m4miss = [];
+    if (!(m4.rest[0].checked === "true" && m4shape(m4.rest[0], true))) m4miss.push(`SHOW CURRENT MARKER at rest ${JSON.stringify(m4.rest[0])}`);
+    if (!(m4.rest[1].checked === "false" && m4shape(m4.rest[1], false))) m4miss.push(`AUTO-COLLAPSE at rest ${JSON.stringify(m4.rest[1])}`);
+    for (const f of m4.flips) {
+      const toOn = f.from === "false";
+      if (!same(f.run.anims, [["background-color", 200, 0, TOGGLE_EASE], ["background-color", 200, 0, TOGGLE_EASE], ["transform", 200, 0, TOGGLE_EASE]])) m4miss.push(`switch ${f.i}: transitions ${JSON.stringify(f.run.anims)}`);
+      for (const s of f.run.samples) {
+        const e = togEase(s.ms);
+        const p = toOn ? e : 1 - e;
+        if (!near(s.x, 2 + 16 * p, 0.3)) m4miss.push(`switch ${f.i} ${s.ms} ms: thumb at ${s.x} want ${Math.round((2 + 16 * p) * 100) / 100}`);
+        if (!near(s.track, 42 + 16 * p, 0.75)) m4miss.push(`switch ${f.i} ${s.ms} ms: track ${s.track} want ${Math.round(42 + 16 * p)}`);
+        if (!near(s.thumb, 90 + 142 * p, 1.5)) m4miss.push(`switch ${f.i} ${s.ms} ms: thumb ${s.thumb} want ${Math.round(90 + 142 * p)}`);
+        if (!(s.open && s.dockH === 44 && near(s.dockCx, m4.dock0.dock.cx, 0.05) && same(s.stage, f.run.samples[0].stage))) m4miss.push(`switch ${f.i} ${s.ms} ms: the dock ${s.open ? "open" : "SHUT"} ${s.dockH} tall at ${s.dockCx}, the stage ${JSON.stringify(s.stage)}`);
+      }
+      if (!(f.to.checked === (toOn ? "true" : "false") && m4shape(f.to, toOn))) m4miss.push(`switch ${f.i} after: ${JSON.stringify(f.to)}`);
+    }
+    const m4ok =
+      m4miss.length === 0 && same(m4.flips.map((f) => [f.i, f.from]), [[0, "true"], [0, "false"], [1, "false"], [1, "true"]]) &&
+      m4.view.showMarker === true && m4.view.autoCollapse === false && same(m4.cmds, []) && m4.dock1.open && same(m4.dock1.stage, m4.dock0.stage) && same(m4.dock1.block, m4.dock0.block) &&
+      // Tailwind's ease-in-out at 100 ms of 200 is about 0.79 of the way; CSS's own ease-in-out 0.5, linear 0.5.
+      m4.flips[0].run.samples.find((s) => s.ms === 100).x < 18 - 16 * 0.7;
+    checks.push([`31 M4 (5.10, 5.6, 5.7): in the open dock each switch is the adopted Toggle at the tracker's 16 / 14 em (${m4.rest.map((s) => `${s.w} × ${s.h}, padding ${s.pad.join(" ")}, the thumb ${s.thumb.w} px at ${s.thumb.x} in ${s.thumb.bg} on ${s.track.bg}`).join("; ")}); each flip sampled at ${SW_TIMES.join(", ")} ms — ${m4.flips.map((f) => `${f.i ? "AUTO-COLLAPSE" : "SHOW CURRENT MARKER"} ${f.from} → ${f.to.checked}: ${f.run.samples.map((s) => `${s.x}/${s.track}/${s.thumb}`).join(" ")}`).join("; ")} — against 200 ms of ${TOGGLE_EASE} (${JSON.stringify(m4.flips[0].run.anims)}), the dock open, 44 tall and still throughout; the flags back at ${m4.view.showMarker} / ${m4.view.autoCollapse}, sent ${JSON.stringify(m4.cmds)}${m4miss.length ? ` — MISS ${m4miss.slice(0, 8).join("; ")}` : ""}`, m4ok]);
+    await zp.close();
+
+    // ---- M5 (5.10): the approved mockup's own scene, on the desktop and the iPad — the docs' screenshots ---------------------
+    // Presentation.dc.html's data: SPARC Neptune (Alpha: three phases complete, "RVS Validation R2", one more; Beta four;
+    // V1 Release three), SPARC Chemical Sensing (Alpha: one complete, "Multi-RMD Boards", three more; Beta; V1 Release),
+    // SPARC Fleet folded and SPARC Fleet iOS hidden (the mockup's opening state, here the window's persisted view, D12).
+    // On the desktop page at 1440 × 900, presenting by Play: the strip Play alone and pressed; "PROJECTS (3 VISIBLE)",
+    // its menu ticking every project but SPARC Fleet iOS (read, then closed by Escape, Presentation Mode staying); SPARC
+    // Fleet iOS's row gone, SPARC Fleet's row folded (its lane shut, "Expand SPARC Fleet", the caret turned −90°, the name
+    // at 0.45) with 34 px between rows; each project's first incomplete phase open ("RVS Validation R2", "Multi-RMD
+    // Boards", and Fleet's first inside its shut lane) and its marker under it, Neptune's and Chemical Sensing's hit, Fleet's
+    // not; the block as wide as the widest visible lane, as tall as its list and centred both ways; the dock its three dots. On the iPad page at
+    // the iPad artboard's 1366 × 1024, presenting by a finger's tap on Play, the same scene with a finger's targets 44 px:
+    // PROJECTS' hit cell, each title row's band, the dots, each marker 44 × 30. The screenshots (qa's output folder,
+    // tracker-presentation-desktop.png and tracker-presentation-ipad.png) are copied to docs/project-tracker/ as
+    // presentation-desktop.png and presentation-ipad.png.
+    const TT = "Title typed here";
+    const todo = (n) => Array.from({ length: n }, () => [TT, false]);
+    const mockProject = (id, position, name, stages) => [
+      node(id, null, position, name, "bulletPoint", { trackerRole: "project", boldRanges: [0, name.length] }),
+      ...stages.flatMap(([sname, phases], si) => [
+        node(`${id}s${si}`, id, si * 1024, sname, "bulletPoint", { trackerRole: "stage", boldRanges: [0, sname.length] }),
+        ...phases.map(([title, done], pi) => node(`${id}s${si}p${pi}`, `${id}s${si}`, pi * 1024, title, "checkbox", { boldRanges: [0, title.length], ...(done ? { isCompleted: true, completedAt: T } : {}) })),
+      ]),
+    ];
+    const MOCK_NODES = [
+      ...mockProject("nep", 0, "SPARC Neptune", [["Alpha", [[TT, true], [TT, true], [TT, true], ["RVS Validation R2", false], [TT, false]]], ["Beta", todo(4)], ["V1 Release", todo(3)]]),
+      ...mockProject("cs", 1024, "SPARC Chemical Sensing", [["Alpha", [[TT, true], ["Multi-RMD Boards", false], [TT, false], [TT, false], [TT, false]]], ["Beta", todo(4)], ["V1 Release", todo(3)]]),
+      ...mockProject("fleet", 2048, "SPARC Fleet", [["Alpha", todo(5)], ["Beta", todo(4)], ["V1 Release", todo(3)]]),
+      ...mockProject("ios", 3072, "SPARC Fleet iOS", [["Alpha", todo(5)], ["Beta", todo(4)], ["V1 Release", todo(3)]]),
+      node("mo0", null, 4096, "An outline row", "bulletPoint"),
+    ];
+    const MOCK_VIEW = { chevrons: {}, folded: ["fleet"], paneHeight: null, present: { hidden: ["ios"], showMarker: true, autoCollapse: false, markers: {} } };
+    const MOCK_NAMES = { nep: "SPARC Neptune", cs: "SPARC Chemical Sensing", fleet: "SPARC Fleet", ios: "SPARC Fleet iOS" };
+    /** The scene as drawn: the trigger's words, each project's row and head (its label, the caret's turn and the name's
+     * alpha, the fold's height, the iPad's band), the open chevrons, the markers, the block in the stage, the dots. */
+    const sceneOf = (pg) =>
+      pg.evaluate(() => {
+        const q = (n) => Math.round(n * 100) / 100;
+        const angle = (tr) => {
+          const m = /^matrix\(([^)]+)\)$/.exec(tr);
+          if (!m) return tr === "none" ? 0 : null;
+          const [a, b] = m[1].split(",").map(parseFloat);
+          return q((Math.atan2(b, a) * 180) / Math.PI);
+        };
+        const alpha = (c) => {
+          const m = /,\s*([\d.]+)\)$/.exec(c);
+          return m ? parseFloat(m[1]) : /^rgb\(/.test(c) ? 1 : null;
+        };
+        const hitCell = (el, pseudo) => {
+          const r = el.getBoundingClientRect();
+          const b = getComputedStyle(el, pseudo);
+          return b.content === "none" ? q(r.height) : q(r.height - parseFloat(b.top) - parseFloat(b.bottom));
+        };
+        const pick = document.querySelector(".pm-top .pm-pick");
+        const dots = document.querySelector(".tracker-present .pm-dots");
+        return {
+          pick: pick?.innerText ?? null,
+          pickHit: pick ? hitCell(pick, "::before") : null,
+          dotsH: dots ? q(dots.getBoundingClientRect().height) : null,
+          dockOpen: !!document.querySelector(".pm-dock.pm-open"),
+          blockH: q(document.querySelector(".tracker-present .pm-box").getBoundingClientRect().height),
+          listH: q(document.querySelector(".tracker-present .tracker-list").getBoundingClientRect().height),
+          projects: Object.fromEntries(
+            [...document.querySelectorAll(".tracker-project")].map((p) => {
+              const h = p.querySelector(".tracker-phead");
+              const row = p.closest(".pm-prow");
+              return [
+                p.dataset.projectId,
+                {
+                  gone: row.classList.contains("pm-gone"),
+                  rowH: q(row.getBoundingClientRect().height),
+                  label: h.getAttribute("aria-label"),
+                  expanded: h.getAttribute("aria-expanded"),
+                  turn: angle(getComputedStyle(p.querySelector(".tracker-pcaret svg")).transform),
+                  name: alpha(getComputedStyle(p.querySelector(".tracker-pname")).color),
+                  fold: q(p.querySelector(".tracker-fold").getBoundingClientRect().height),
+                  band: hitCell(h, "::before"),
+                  open: [...p.querySelectorAll(".tracker-cell.tracker-open")].map((c) => `${c.dataset.phaseId} ${c.querySelector(".tracker-title").textContent}`),
+                  done: p.querySelectorAll(".tracker-cell.tracker-done").length,
+                },
+              ];
+            }),
+          ),
+        };
+      });
+    const MOCK_OPEN = { nep: ["neps0p3 RVS Validation R2"], cs: ["css0p1 Multi-RMD Boards"], fleet: [`fleets0p0 ${TT}`], ios: [`ioss0p0 ${TT}`] };
+    const MOCK_SHOWN = { nep: ["neps0p3"], cs: ["css0p1"], fleet: ["fleets0p0"], ios: [] };
+    const m5 = {};
+    const sceneMiss = (S, L, M, menu, widths, finger) => {
+      const miss = [];
+      const P = S.projects;
+      if (S.pick !== "PROJECTS (3 VISIBLE)") miss.push(`trigger "${S.pick}"`);
+      if (menu && !same(menu, [["SPARC Neptune", "true"], ["SPARC Chemical Sensing", "true"], ["SPARC Fleet", "true"], ["SPARC Fleet iOS", "false"]])) miss.push(`menu ${JSON.stringify(menu)}`);
+      if (!(P.ios.gone && P.ios.rowH === 0 && ["nep", "cs", "fleet"].every((id) => !P[id].gone && P[id].rowH > 0))) miss.push("rows");
+      for (const id of ["nep", "cs", "fleet", "ios"]) {
+        const shut = id === "fleet";
+        if (P[id].label !== `${shut ? "Expand" : "Collapse"} ${MOCK_NAMES[id]}` || P[id].expanded !== String(!shut)) miss.push(`${id}'s head "${P[id].label}" ${P[id].expanded}`);
+        if (id !== "ios" && !(near(P[id].turn, shut ? -90 : 0, 0.01) && near(P[id].name, shut ? 0.45 : 0.86, 0.001) && (shut ? P[id].fold === 0 : P[id].fold > 100))) miss.push(`${id} turn ${P[id].turn} name ${P[id].name} fold ${P[id].fold}`);
+        if (!same(P[id].open, MOCK_OPEN[id])) miss.push(`${id} open ${JSON.stringify(P[id].open)}`);
+      }
+      if (P.nep.done !== 3 || P.cs.done !== 1) miss.push(`done ${P.nep.done} / ${P.cs.done}`);
+      if (!same(shownOf(M), MOCK_SHOWN)) miss.push(`markers ${JSON.stringify(shownOf(M))}`);
+      const hits = Object.fromEntries(M.shown.map((s) => [s.phase, s.hit]));
+      if (!(hits.neps0p3 === true && hits.css0p1 === true && hits.fleets0p0 === false)) miss.push(`marker hits ${JSON.stringify(hits)}`);
+      if (!M.shown.filter((s) => s.phase !== "fleets0p0").every((s) => s.inView && markerDrawn(s, M))) miss.push("a marker not as pt.css draws it");
+      if (!centred(L) || !near(S.blockH, S.listH, 0.05)) miss.push(`block off centre ${JSON.stringify(L.block.box)} in ${JSON.stringify(L.stage.content)} (its list ${S.listH} tall)`);
+      if (!near(L.block.box.w, Math.max(widths.nep, widths.cs, widths.fleet), 1)) miss.push(`block ${L.block.box.w} for ${JSON.stringify(widths)}`);
+      const shownP = L.projects.filter((p) => p.id !== "ios");
+      const gaps = shownP.slice(1).map((p, i) => Math.round((p.head.y - (shownP[i].id === "fleet" ? shownP[i].head.b : shownP[i].lane.b)) * 100) / 100);
+      if (!gaps.every((g) => near(g, 34, 0.6))) miss.push(`gaps ${JSON.stringify(gaps)}`);
+      if (!(S.dotsH === 44 && !S.dockOpen)) miss.push(`dots ${S.dotsH} open ${S.dockOpen}`);
+      if (finger && !(S.pickHit === 44 && ["nep", "cs", "fleet"].every((id) => P[id].band === 44) && M.shown.every((s) => s.w === 44 && s.h === 30))) miss.push(`finger targets: PROJECTS ${S.pickHit}, bands ${["nep", "cs", "fleet"].map((id) => P[id].band).join("/")}, markers ${M.shown.map((s) => `${s.w}×${s.h}`).join(" ")}`);
+      return { miss, gaps };
+    };
+    {
+      const pg = await deskPage(MOCK_NODES, { persist: { tracker: MOCK_VIEW } });
+      await park(pg);
+      await clickPlay(pg);
+      await restAway(pg);
+      m5.deskTop = await topOf(pg);
+      m5.widths = await contentWidths(pg);
+      await openMenu(pg);
+      m5.menu = (await menuOf(pg))?.rows.map((r) => [r.label, r.checked]) ?? null;
+      await press(pg, "Escape");
+      await restAway(pg);
+      m5.menuClosed = !(await menuOf(pg)) && (await presOf(pg)).on;
+      m5.desk = await sceneOf(pg);
+      m5.deskL = await presLayout(pg);
+      m5.deskM = await markOf(pg);
+      m5.deskView = await viewNow(pg);
+      const path = `${OUT}/tracker-presentation-desktop.png`;
+      await pg.screenshot({ path });
+      m5.shotDesktop = path;
+      await pg.close();
+    }
+    {
+      const pg = await padPage(MOCK_NODES, { width: 1366, height: 1024, hasTouch: true, persist: { tracker: MOCK_VIEW } });
+      await settle(pg);
+      const [x, y] = await centreOf(pg, PLAY);
+      await pg.touchscreen.tap(x, y);
+      await settle(pg);
+      await pg.waitForTimeout(300);
+      m5.padTop = await topOf(pg);
+      m5.padOn = (await presOf(pg)).on;
+      m5.padFinger = await pg.evaluate(() => document.documentElement.dataset.finger !== undefined);
+      m5.padWidths = await contentWidths(pg);
+      m5.pad = await sceneOf(pg);
+      m5.padL = await presLayout(pg);
+      m5.padM = await markOf(pg);
+      const path = `${OUT}/tracker-presentation-ipad.png`;
+      await pg.screenshot({ path });
+      m5.shotIpad = path;
+      await pg.close();
+    }
+    const m5d = sceneMiss(m5.desk, m5.deskL, m5.deskM, m5.menu, m5.widths, false);
+    const m5p = sceneMiss(m5.pad, m5.padL, m5.padM, null, m5.padWidths, true);
+    log.m5 = { desk: m5.desk, deskBlock: m5.deskL.block, deskGaps: m5d.gaps, menu: m5.menu, view: m5.deskView, pad: m5.pad, padBlock: m5.padL.block, padGaps: m5p.gaps, shots: [m5.shotDesktop, m5.shotIpad], deskMiss: m5d.miss, padMiss: m5p.miss };
+    const m5ok =
+      m5d.miss.length === 0 && m5p.miss.length === 0 && m5.menuClosed && same(m5.deskView, MOCK_VIEW) &&
+      m5.deskTop.btns === 1 && m5.deskTop.play?.pressed === "true" && m5.padOn && m5.padFinger && m5.padTop.btns === 1 && m5.padTop.play?.pressed === "true";
+    checks.push([`31 M5 (5.10): the mockup's own scene (Presentation.dc.html's four projects, SPARC Fleet folded and SPARC Fleet iOS hidden in the window's view) — on the desktop page at 1440 × 900 Play alone and pressed (${m5.deskTop.btns}, ${m5.deskTop.play?.pressed}), "${m5.desk.pick}", the menu ${JSON.stringify(m5.menu)} closed by Esc with Presentation Mode staying (${m5.menuClosed}); open ${JSON.stringify(Object.fromEntries(Object.entries(m5.desk.projects).map(([k, p]) => [k, p.open])))}, the markers ${JSON.stringify(shownOf(m5.deskM))}; SPARC Fleet "${m5.desk.projects.fleet.label}" turned ${m5.desk.projects.fleet.turn}° at ${m5.desk.projects.fleet.name}, SPARC Fleet iOS gone; ${JSON.stringify(m5d.gaps)} px between rows; the block ${m5.deskL.block.box.w} px for ${JSON.stringify(m5.widths)}, centred ${centred(m5.deskL)}; on the iPad at 1366 × 1024 by a finger the same (${m5p.miss.length ? "MISSED" : "kept"}), PROJECTS' hit cell ${m5.pad.pickHit} px, the title rows' bands ${["nep", "cs", "fleet"].map((id) => m5.pad.projects[id].band).join("/")}, the dots ${m5.pad.dotsH}, the markers ${m5.padM.shown.map((s) => `${s.w}×${s.h}`).join(" ")}; screenshots ${m5.shotDesktop}, ${m5.shotIpad}${m5d.miss.length || m5p.miss.length ? ` — MISS desktop ${JSON.stringify(m5d.miss)} iPad ${JSON.stringify(m5p.miss)}` : ""}`, m5ok]);
 
     await dp.close();
     ranToEnd = true;
