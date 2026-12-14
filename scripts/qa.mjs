@@ -22575,20 +22575,23 @@ const trackerPane = await (async () => {
               disc: c.querySelector(".tracker-disc").getBoundingClientRect().width,
               word: text(c.querySelector(".tracker-word")),
               title: text(c.querySelector(".tracker-title")),
+              emptyTitle: c.querySelector(".tracker-title").textContent === "",
             };
           }),
         ids,
       );
     /** Exactly its content: open, the notch side 26, "Phase" and its 11 + 8, the disc, the title and its
-     * 9 + 7, the point side 18 (× k); collapsed, the grows 0 wide and the chevron 64. */
+     * 9 + 7, the point side 18 (× k); collapsed, the grows 0 wide and the chevron 64. An EMPTY title keeps its
+     * box to click, 3 of its 16 px em, its padding inside it (the Phase 4 review: D13's "a click edits"). */
     const contentFit = (x) => {
-      const want = x.open ? [x.word + 19 * x.k, x.title + 16 * x.k] : [0, 0];
+      const want = x.open ? [x.word + 19 * x.k, x.emptyTitle ? 48 * x.k : x.title + 16 * x.k] : [0, 0];
       const w = x.open ? 26 * x.k + want[0] + x.disc + want[1] + 18 * x.k : 64 * x.k;
       return near(x.grows[0], want[0], 0.5) && near(x.grows[1], want[1], 0.5) && near(x.w, w, 0.75);
     };
 
     // T4: an expanded chevron is exactly as wide as its content, and a collapsed one only its disc — at 14 px
-    // and at 20 px, with a short title, a long one, an empty one, a completed one and two digits.
+    // and at 20 px, with a short title, a long one, an empty one (its 3 em box to click: the Phase 4 review), a completed one
+    // and two digits.
     const T4_IDS = ["nps0p3", "css0p1", "fls0p0", "nps0p4", "nps0p0", "lxs0p9", "lxs1p0"];
     const t4 = {};
     t4.at14 = await widthsOf(lp, T4_IDS);
@@ -22604,8 +22607,8 @@ const trackerPane = await (async () => {
     await lp.waitForTimeout(450);
     await settle(lp);
     log.t4 = t4;
-    const t4ok = [...t4.at14, t4.empty, ...t4.at20].every(contentFit) && t4.at14.filter((x) => x.open).length === 3 && t4.empty.open && near(t4.empty.grows[1], 16, 0.5);
-    checks.push([`29 T4 (3.3): an expanded chevron is exactly as wide as its content — the notch side, "Phase", the disc, the title and the point side, each grow as wide as its text and padding — and a collapsed one shows only its disc, 64 px; at 14 px ${t4.at14.map((x) => `${x.id} ${x.open ? "open" : "shut"} ${Math.round(x.w * 100) / 100} (grows ${x.grows.map((v) => Math.round(v * 10) / 10).join("/")})`).join(", ")}; an empty title leaves only its padding (${t4.empty.grows.map((v) => Math.round(v * 10) / 10).join("/")}); at 20 px ${t4.at20.map((x) => Math.round(x.w * 100) / 100).join(", ")}`, t4ok]);
+    const t4ok = [...t4.at14, t4.empty, ...t4.at20].every(contentFit) && t4.at14.filter((x) => x.open).length === 3 && t4.empty.open && t4.empty.emptyTitle && near(t4.empty.grows[1], 48, 0.5);
+    checks.push([`29 T4 (3.3): an expanded chevron is exactly as wide as its content — the notch side, "Phase", the disc, the title and the point side, each grow as wide as its text and padding — and a collapsed one shows only its disc, 64 px; at 14 px ${t4.at14.map((x) => `${x.id} ${x.open ? "open" : "shut"} ${Math.round(x.w * 100) / 100} (grows ${x.grows.map((v) => Math.round(v * 10) / 10).join("/")})`).join(", ")}; an empty title keeps its 3 em box to click, its padding inside it (the Phase 4 review; ${t4.empty.grows.map((v) => Math.round(v * 10) / 10).join("/")}); at 20 px ${t4.at20.map((x) => Math.round(x.w * 100) / 100).join(", ")}`, t4ok]);
 
     // T5: the clicks (D13) and what they write (D12): a collapsed chevron expands, an expanded one collapses
     // unless its title text was clicked, a completed one the same; a project's or a stage's name, like an
