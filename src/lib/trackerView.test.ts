@@ -3,6 +3,7 @@ import type { TrackedProject } from "./tracker";
 import {
   chevronStatesOf,
   DEFAULT_TRACKER_VIEW,
+  expandAlone,
   expandedPhasesFrom,
   expandedPhasesOf,
   firstIncompletePhase,
@@ -159,6 +160,61 @@ describe("the default-expanded rule (D12), chevron by chevron, as the mockup's b
         expect(ids(expandedPhasesFrom(chevronStatesOf(view, p.id), p))).toEqual(ids(expandedPhasesOf(view, p)));
       }
     }
+  });
+});
+
+describe("expandAlone: AUTO-COLLAPSE OTHER CHEVRONS at an expand (D16, step 5.5)", () => {
+  const borealis = (done: string[] = []) => project("borealis", [["bs", ["c1", "c2"].map((p) => [p, done.includes(p)] as [string, boolean])]]);
+  const ceres = project("ceres", [["cs", [["d1", false], ["d2", false], ["d3", false]]]]);
+
+  it("opens the chevron clicked and shuts every other one of every visible project, as the mockup writes them all (a shut one stays shut when the phase before it completes)", () => {
+    let v = setChevron(DEFAULT_TRACKER_VIEW, "apollo", "b1", true);
+    v = setChevron(v, "ceres", "d3", true);
+    const out = expandAlone(v, [apollo(), borealis(), ceres], "apollo", "a4");
+    expect(ids(expandedPhasesOf(out, apollo()))).toEqual(["a4"]);
+    expect(ids(expandedPhasesOf(out, borealis()))).toEqual([]);
+    expect(ids(expandedPhasesOf(out, ceres))).toEqual([]);
+    expect(out.chevrons).toEqual({
+      apollo: { b1: false, a1: false, a2: false, a3: false, a4: true, b2: false },
+      borealis: { c1: false, c2: false },
+      ceres: { d3: false, d1: false, d2: false },
+    });
+    // Every chevron is now written: the next phase to come first stays shut.
+    expect(ids(expandedPhasesOf(out, borealis(["c1"])))).toEqual([]);
+    expect(ids(expandedPhasesOf(out, apollo(["a1", "a2", "a3"])))).toEqual(["a4"]);
+    // The other parts of the view are shared.
+    expect(out.folded).toBe(v.folded);
+    expect(out.present).toBe(v.present);
+  });
+
+  it("leaves a project PROJECTS has hidden exactly as it was (D16: across every VISIBLE project); a folded one is visible and shuts with the rest", () => {
+    let v = setPresentHidden(DEFAULT_TRACKER_VIEW, "ceres", true);
+    v = setChevron(v, "ceres", "d2", true);
+    v = setFolded(v, "borealis", true);
+    const own = chevronStatesOf(v, "ceres");
+    const out = expandAlone(v, [apollo(), borealis(), ceres], "apollo", "a3");
+    expect(chevronStatesOf(out, "ceres")).toBe(own);
+    // Its own default (d1, the first incomplete) and its clicked d2, untouched.
+    expect(ids(expandedPhasesOf(out, ceres))).toEqual(["d1", "d2"]);
+    expect(ids(expandedPhasesOf(out, borealis()))).toEqual([]);
+    expect(ids(expandedPhasesOf(out, apollo()))).toEqual(["a3"]);
+  });
+
+  it("keeps what an entry holds for a phase no longer in its lane, rebuilds only the entries it changes, and returns the same view when nothing changes", () => {
+    // "gone" was a phase of apollo's once (moved out, dormant): its state stays.
+    const v = setProjectChevrons(DEFAULT_TRACKER_VIEW, "apollo", { gone: true, a2: true });
+    const once = expandAlone(v, [apollo(), borealis()], "apollo", "a2");
+    expect(chevronStatesOf(once, "apollo")).toEqual({ gone: true, a2: true, a1: false, a3: false, a4: false, b1: false, b2: false });
+    // Already so: the same view, and borealis's entry the same object through another project's expand.
+    expect(expandAlone(once, [apollo(), borealis()], "apollo", "a2")).toBe(once);
+    const next = expandAlone(once, [apollo(), borealis()], "apollo", "a3");
+    expect(chevronStatesOf(next, "borealis")).toBe(chevronStatesOf(once, "borealis"));
+    expect(ids(expandedPhasesOf(next, apollo()))).toEqual(["a3"]);
+  });
+
+  it("a project the derivation no longer holds gets its clicked chevron alone", () => {
+    const out = expandAlone(DEFAULT_TRACKER_VIEW, [borealis()], "apollo", "a3");
+    expect(out.chevrons).toEqual({ borealis: { c1: false, c2: false }, apollo: { a3: true } });
   });
 });
 

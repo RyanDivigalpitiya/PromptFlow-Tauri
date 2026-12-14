@@ -27424,6 +27424,10 @@ qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.1: Play, the
 // cubic-bezier(0.16, 1, 0.3, 1), its width and visibility switching at the end of a close and the start of an open — the
 // computed transitions, a close and an open sampled from paused transitions, the block's width and centre, real time,
 // nothing remounted, and no transition on entering or leaving.
+// Step 5.5's (H1–H5): the whole project title row one control that folds its project, right across the block, every
+// label read-only — the row's points and cursors, its role, one fold per click, the chevrons still expanding and
+// collapsing, the row's hover instant in and fading out, the iPad's taps and 44 / 14 em band, and D16's AUTO-COLLAPSE
+// read from the window's view.
 const trackerPresent = await (async () => {
   const checks = [];
   const log = {};
@@ -28982,6 +28986,388 @@ const trackerPresent = await (async () => {
     }
     checks.push([`31 F5 (5.4, D11): with Borealis unticked, leaving Presentation Mode runs no row transition (${JSON.stringify(f5.leftAnims)}) and draws Borealis docked (${f5.docked.h} px, ${f5.docked.vis}); entering again runs none (${JSON.stringify(f5.enteredAnims)}, ${JSON.stringify(f5.enteredLater)}), Borealis gone at once (${JSON.stringify(f5.entered.find((r) => r.id === "pb"))})`, !!f5.ok]);
     await fp.close();
+
+    qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.5: the title row folds; nothing edits");
+    // Step 5.5's checks (H1–H5): in Presentation Mode the project title row is ONE control (pt.css's .pt-pheadbtn) and
+    // every label is read-only (D13). H1 a click anywhere along the row — the name's start, middle and end, the gap, the
+    // caret, the empty row past it, its last pixels at the block's right edge — folds the project and a second click
+    // unfolds it, one fold per click, the pointer cursor at every point, the row a button to assistive tech with no Tab
+    // stop and as wide as the block for every project (a narrow lane's row too); just above and below the row nothing;
+    // a double-click selects nothing; nothing edited or sent. H2 the labels: a stage's name does nothing, an open
+    // chevron's title collapses it, a collapsed one expands, no label ever editable, a key typed after sending nothing.
+    // H3 the hover: anywhere on the row lights its caret at once (0s) and it fades out over 200 ms; docked the row is
+    // what it was (no control, its gap and empty part doing nothing, the name editing). H4 the iPad with a finger: taps
+    // along the row and in its 44 / 14 em band fold and unfold, a tap outside the band does nothing, a sticky hover
+    // lights nothing. H5 D16's AUTO-COLLAPSE OTHER CHEVRONS read from the window's view (the switch is step 5.8's): an
+    // expand shuts every other chevron of every visible project and leaves a hidden one's alone, a collapse closes only
+    // its own, off it shuts nothing, and docked it never acts.
+    /** Points along project `id`'s title row as drawn, on its middle line: the name's start, middle and end, the gap
+     * before the caret, the caret, the empty row past it and the row's last pixels; and points just above and below it
+     * (5 px out), and 12 px above it (outside the iPad's band). */
+    const headPointsOf = (pg, id) =>
+      pg.evaluate((id) => {
+        const p = document.querySelector(`.tracker-project[data-project-id="${id}"]`);
+        const head = p.querySelector(".tracker-phead").getBoundingClientRect();
+        const name = p.querySelector(".tracker-pname").getBoundingClientRect();
+        const caret = p.querySelector(".tracker-pcaret").getBoundingClientRect();
+        const y = head.top + head.height / 2;
+        const past = (caret.right + head.right) / 2;
+        return {
+          nameStart: [name.left + 2, y],
+          nameMid: [name.left + name.width / 2, y],
+          nameEnd: [name.right - 2, y],
+          gap: [(name.right + caret.left) / 2, y],
+          caret: [caret.left + caret.width / 2, y],
+          beyond: [past, y],
+          end: [head.right - 2, y],
+          above: [past, head.top - 5],
+          below: [past, head.bottom + 5],
+          outside: [past, head.top - 12],
+        };
+      }, id);
+    /** Every project's title row as drawn: its box against the block's, its class and ARIA, the caret's colour and
+     * transition, the cursors, the iPad's hit band (`::before`), and the colours --text / --text-faint resolve to. */
+    const headInfo = (pg) =>
+      pg.evaluate(() => {
+        const q = (n) => Math.round(n * 100) / 100;
+        const blk = document.querySelector(".tracker-present .pm-box")?.getBoundingClientRect() ?? null;
+        const probe = document.createElement("span");
+        document.body.append(probe);
+        probe.style.color = "var(--text)";
+        const text = getComputedStyle(probe).color;
+        probe.style.color = "var(--text-faint)";
+        const faint = getComputedStyle(probe).color;
+        probe.remove();
+        return {
+          block: blk ? { x: q(blk.left), r: q(blk.right) } : null,
+          text,
+          faint,
+          heads: Object.fromEntries(
+            [...document.querySelectorAll(".tracker-project")].map((p) => {
+              const h = p.querySelector(".tracker-phead");
+              const c = p.querySelector(".tracker-pcaret");
+              const r = h.getBoundingClientRect();
+              const ccs = getComputedStyle(c);
+              const b = getComputedStyle(h, "::before");
+              return [
+                p.dataset.projectId,
+                {
+                  x: q(r.left),
+                  r: q(r.right),
+                  h: q(r.height),
+                  ctl: h.classList.contains("tracker-pheadbtn"),
+                  role: h.getAttribute("role"),
+                  label: h.getAttribute("aria-label"),
+                  expanded: h.getAttribute("aria-expanded"),
+                  tabAttr: h.getAttribute("tabindex"),
+                  caretLabel: c.getAttribute("aria-label"),
+                  caretHidden: c.getAttribute("aria-hidden"),
+                  caretTab: c.tabIndex,
+                  caretColor: ccs.color,
+                  caretDur: ccs.transitionDuration,
+                  hovered: h.matches(":hover"),
+                  cursor: getComputedStyle(h).cursor,
+                  editable: [...p.querySelectorAll(".tracker-pname, .tracker-sname, .tracker-title")].some((l) => l.hasAttribute("contenteditable")),
+                  band: { content: b.content, pos: b.position, top: b.top, bottom: b.bottom, left: b.left, right: b.right },
+                },
+              ];
+            }),
+          ),
+        };
+      });
+    const cursorAt = (pg, pt) =>
+      pg.evaluate(([x, y]) => {
+        const el = document.elementFromPoint(x, y);
+        return el ? getComputedStyle(el).cursor : null;
+      }, pt);
+    /** A mouse click at `pt`, then the fold drawer's 280 ms run out. */
+    const clickPt = async (pg, pt) => {
+      await pg.mouse.move(pt[0], pt[1], { steps: 2 });
+      await pg.waitForTimeout(40);
+      await pg.mouse.down();
+      await pg.mouse.up();
+      await settle(pg);
+      await pg.waitForTimeout(330);
+    };
+    const foldedOf = async (pg) => (await viewOf(pg)).folded;
+    /** The open chevrons as drawn, in the lanes' order (every project's, a hidden one's too). */
+    const openCells = (pg) => pg.evaluate(() => [...document.querySelectorAll(".tracker-cell.tracker-open")].map((c) => c.dataset.phaseId));
+    const discAt = (pg, id) =>
+      pg.evaluate((id) => {
+        const r = document.querySelector(`.tracker-cell[data-phase-id="${id}"] .tracker-disc`).getBoundingClientRect();
+        return [r.left + r.width / 2, r.top + r.height / 2];
+      }, id);
+    const titleAt = (pg, id) =>
+      pg.evaluate((id) => {
+        const r = document.querySelector(`.tracker-cell[data-phase-id="${id}"] .tracker-title`).getBoundingClientRect();
+        return [r.left + r.width / 2, r.top + r.height / 2];
+      }, id);
+    const labelNow = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/trackerLabel.ts")).labelEdit()?.id ?? null);
+    /** The pointer out of the way while presenting: the bottom area's left corner. */
+    const restAway = async (pg) => {
+      await pg.mouse.move(6, (await pg.evaluate(() => innerHeight)) - 6, { steps: 2 });
+      await pg.waitForTimeout(260);
+    };
+
+    // ---- H1 (5.5, D13): the whole title row folds, right across the block ----------------------------------------------
+    // Presenting at 1440 × 900 (three projects; Ceres's lane the widest, Borealis's the narrowest): every project's title
+    // row spans the block, is a button named and expanded as its caret is docked (the caret then hidden from assistive
+    // tech, its own glyph), with no Tab stop. Along Apollo's row, from rest, each point's click folds it and a second
+    // click there (re-read: the block re-centres) unfolds it, the cursor the pointer at each; 5 px above and below the
+    // row nothing; Borealis's and Ceres's rows at the block's right edge fold and unfold theirs; a double-click on a name
+    // folds and unfolds and selects nothing; nothing is edited, focused or sent throughout.
+    const h1 = { points: [] };
+    const hp = await deskPage(LAYOUT_NODES);
+    await hp.evaluate(KEYLOG);
+    await park(hp);
+    {
+      const pg = hp;
+      await clickPlay(pg);
+      await restAway(pg);
+      h1.info = await headInfo(pg);
+      const mark = await callsNow(pg);
+      for (const k of ["nameStart", "nameMid", "nameEnd", "gap", "caret", "beyond", "end"]) {
+        const at1 = (await headPointsOf(pg, "pa"))[k];
+        const cursor = await cursorAt(pg, at1);
+        await clickPt(pg, at1);
+        const folded = await foldedOf(pg);
+        const expanded = (await headInfo(pg)).heads.pa.expanded;
+        await clickPt(pg, (await headPointsOf(pg, "pa"))[k]);
+        h1.points.push({ k, cursor, folded, expanded, unfolded: await foldedOf(pg) });
+        await restAway(pg);
+      }
+      for (const k of ["above", "below"]) {
+        await clickPt(pg, (await headPointsOf(pg, "pa"))[k]);
+        h1.points.push({ k, folded: await foldedOf(pg) });
+      }
+      for (const id of ["pb", "pc"]) {
+        const at1 = (await headPointsOf(pg, id)).end;
+        await clickPt(pg, at1);
+        const folded = await foldedOf(pg);
+        await clickPt(pg, (await headPointsOf(pg, id)).end);
+        h1.points.push({ k: `${id}.end`, x: Math.round(at1[0]), folded, unfolded: await foldedOf(pg) });
+      }
+      const nm = (await headPointsOf(pg, "pa")).nameMid;
+      await pg.mouse.dblclick(nm[0], nm[1]);
+      await settle(pg);
+      await pg.waitForTimeout(330);
+      h1.dbl = { folded: await foldedOf(pg), sel: await pg.evaluate(() => getSelection().toString()) };
+      await press(pg, "x");
+      h1.st = await presOf(pg);
+      h1.label = await labelNow(pg);
+      h1.cmds = await cmdsSince(pg, mark);
+      h1.editable = Object.values((await headInfo(pg)).heads).some((h) => h.editable);
+    }
+    log.h1 = { info: h1.info, points: h1.points, dbl: h1.dbl, st: { on: h1.st.on, active: h1.st.active, focusId: h1.st.focusId }, label: h1.label, cmds: h1.cmds };
+    {
+      const I = h1.info;
+      const NAMES = { pa: "Apollo", pb: "Borealis", pc: "Ceres" };
+      const onRow = h1.points.filter((p) => !["above", "below"].includes(p.k));
+      h1.ok =
+        !!I.block && Object.keys(I.heads).length === 3 &&
+        Object.entries(I.heads).every(([id, h]) => h.ctl && h.role === "button" && h.label === `Collapse ${NAMES[id]}` && h.expanded === "true" && h.tabAttr === null && h.caretHidden === "true" && h.caretTab === -1 && near(h.x, I.block.x, 0.6) && near(h.r, I.block.r, 0.6) && h.cursor === "pointer") &&
+        h1.points.length === 11 &&
+        onRow.every((p) => same(p.folded, [p.k.includes(".") ? p.k.split(".")[0] : "pa"]) && same(p.unfolded, [])) &&
+        onRow.filter((p) => !p.k.includes(".")).every((p) => p.cursor === "pointer" && p.expanded === "false") &&
+        h1.points.filter((p) => ["above", "below"].includes(p.k)).every((p) => same(p.folded, [])) &&
+        same(h1.dbl.folded, []) && h1.dbl.sel === "" &&
+        h1.st.on && h1.st.active === "body" && h1.st.focusId === null && h1.label === null && same(h1.cmds, []) && !h1.editable;
+    }
+    checks.push([`31 H1 (5.5, D13): presenting, every project's title row is one control — a button (${Object.values(h1.info.heads).map((h) => `"${h.label}" expanded ${h.expanded}`).join(", ")}; the caret inside it aria-hidden ${h1.info.heads.pa.caretHidden}; no Tab stop) as wide as the block (${Object.values(h1.info.heads).map((h) => `${h.x}–${h.r}`).join(", ")} for ${h1.info.block?.x}–${h1.info.block?.r}); a click anywhere along Apollo's row folds it and a second unfolds it — ${h1.points.map((p) => `${p.k}${p.cursor ? ` (${p.cursor})` : ""} → ${JSON.stringify(p.folded)}${p.unfolded ? ` → ${JSON.stringify(p.unfolded)}` : ""}`).join(", ")}; a double-click on the name ${JSON.stringify(h1.dbl.folded)}, selecting "${h1.dbl.sel}"; nothing edited (${h1.label}), focused (${h1.st.active}) or sent (${JSON.stringify(h1.cmds)})`, !!h1.ok]);
+
+    // ---- H2 (5.5, D13): every label read-only, the chevrons still expanding and collapsing -----------------------------
+    // On the same page, presenting: a stage's name (the default cursor) does nothing; Apollo's open chevron's title (the
+    // pointer) collapses it rather than editing it; a collapsed chevron's disc expands it, and with AUTO-COLLAPSE off
+    // (its default) nothing else closes; no label is ever editable or edited, and a key typed after sends nothing.
+    const h2 = {};
+    {
+      const pg = hp;
+      const mark = await callsNow(pg);
+      const v0 = await viewOf(pg);
+      const sname = await pg.evaluate(() => {
+        const r = document.querySelector('.tracker-stage[data-stage-id="pas"] .tracker-sname').getBoundingClientRect();
+        return [r.left + r.width / 2, r.top + r.height / 2];
+      });
+      h2.snameCursor = await cursorAt(pg, sname);
+      await clickPt(pg, sname);
+      await press(pg, "y");
+      h2.stage = { view: same(await viewOf(pg), v0), label: await labelNow(pg) };
+      h2.openBefore = await openCells(pg);
+      const t = await titleAt(pg, "pap2");
+      h2.titleCursor = await cursorAt(pg, t);
+      await clickPt(pg, t);
+      h2.title = { open: await openCells(pg), label: await labelNow(pg), pa: (await viewOf(pg)).chevrons.pa ?? null };
+      await clickPt(pg, await discAt(pg, "pap3"));
+      h2.disc = { open: await openCells(pg), pa: (await viewOf(pg)).chevrons.pa ?? null };
+      await press(pg, "z");
+      h2.cmds = await cmdsSince(pg, mark);
+      h2.editable = Object.values((await headInfo(pg)).heads).some((h) => h.editable);
+      h2.label = await labelNow(pg);
+      // Back to the defaults for what follows.
+      await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().updateTracker((v) => ({ ...v, chevrons: {} })));
+      await settle(pg);
+      await restAway(pg);
+    }
+    log.h2 = h2;
+    const h2ok =
+      h2.snameCursor === "default" && h2.stage.view && h2.stage.label === null &&
+      same(h2.openBefore, ["pap2", "pbq1", "pcp0"]) && h2.titleCursor === "pointer" && same(h2.title.open, ["pbq1", "pcp0"]) && h2.title.label === null && same(h2.title.pa, { pap2: false }) &&
+      same(h2.disc.open, ["pap3", "pbq1", "pcp0"]) && same(h2.disc.pa, { pap2: false, pap3: true }) &&
+      same(h2.cmds, []) && !h2.editable && h2.label === null;
+    checks.push([`31 H2 (5.5, D13): presenting, a stage's name (cursor ${h2.snameCursor}) does nothing (the view unchanged ${h2.stage.view}, no edit ${h2.stage.label}); the open chevron's title (cursor ${h2.titleCursor}) collapses it (open ${JSON.stringify(h2.openBefore)} → ${JSON.stringify(h2.title.open)}, edit ${h2.title.label}); a collapsed chevron's disc expands it with nothing else closing (${JSON.stringify(h2.disc.open)}, ${JSON.stringify(h2.disc.pa)}); no label editable (${!h2.editable}), keys typed after sending nothing (${JSON.stringify(h2.cmds)})`, h2ok]);
+
+    // ---- H3 (5.5): the row's hover — instant in, a 200 ms fade out; docked, the row as it was --------------------------
+    // At rest Apollo's caret is the faint colour with a 0.2s transition; the pointer anywhere on the row (its empty part,
+    // the gap, the name) lights it — --text, its transition 0s — and taken away it fades back over 0.2s. Docked again (Esc)
+    // the row is no control: no class, no role or name of its own, the caret a named button again; the pointer on its
+    // empty part lights nothing; a click there folds nothing, and a click on the name edits the name.
+    const h3 = { on: {} };
+    {
+      const pg = hp;
+      h3.rest = (await headInfo(pg)).heads.pa;
+      const pts = await headPointsOf(pg, "pa");
+      for (const k of ["beyond", "gap", "nameMid", "end"]) {
+        await pg.mouse.move(pts[k][0], pts[k][1], { steps: 2 });
+        await pg.waitForTimeout(60);
+        const h = (await headInfo(pg)).heads.pa;
+        h3.on[k] = { hovered: h.hovered, color: h.caretColor, dur: h.caretDur };
+      }
+      await restAway(pg);
+      h3.after = (await headInfo(pg)).heads.pa;
+      h3.colors = { text: (await headInfo(pg)).text, faint: (await headInfo(pg)).faint };
+      await press(pg, "Escape");
+      await park(pg);
+      const docked = await headPointsOf(pg, "pa");
+      await pg.mouse.move(docked.beyond[0], docked.beyond[1], { steps: 2 });
+      await pg.waitForTimeout(260);
+      h3.docked = (await headInfo(pg)).heads.pa;
+      h3.dockedCursor = await cursorAt(pg, docked.beyond);
+      await clickPt(pg, docked.beyond);
+      h3.dockedBeyond = await foldedOf(pg);
+      await clickPt(pg, docked.nameMid);
+      h3.dockedName = { label: await labelNow(pg), folded: await foldedOf(pg) };
+      await leave(pg);
+      await park(pg);
+    }
+    log.h3 = h3;
+    const h3ok =
+      h3.colors.text !== h3.colors.faint &&
+      h3.rest.caretColor === h3.colors.faint && h3.rest.caretDur === "0.2s" && !h3.rest.hovered &&
+      Object.values(h3.on).every((s) => s.hovered && s.color === h3.colors.text && s.dur === "0s") &&
+      h3.after.caretColor === h3.colors.faint && h3.after.caretDur === "0.2s" &&
+      !h3.docked.ctl && h3.docked.role === null && h3.docked.label === null && h3.docked.expanded === null && h3.docked.caretHidden === null && h3.docked.caretLabel === "Collapse Apollo" &&
+      h3.docked.hovered && h3.docked.caretColor === h3.colors.faint && h3.dockedCursor !== "pointer" &&
+      same(h3.dockedBeyond, []) && h3.dockedName.label === "pa" && same(h3.dockedName.folded, []);
+    checks.push([`31 H3 (5.5): presenting, Apollo's caret at rest ${h3.rest.caretColor} (${h3.rest.caretDur}); the pointer on the row lights it — ${Object.entries(h3.on).map(([k, s]) => `${k} ${s.color} (${s.dur})`).join(", ")} — and taken away it fades back (${h3.after.caretColor}, ${h3.after.caretDur}); docked the row is no control (class ${h3.docked.ctl}, role ${h3.docked.role}, the caret "${h3.docked.caretLabel}"), its empty part hovered lights nothing (${h3.docked.caretColor}, cursor ${h3.dockedCursor}) and folds nothing (${JSON.stringify(h3.dockedBeyond)}), the name edits (${h3.dockedName.label})`, h3ok]);
+
+    // ---- H4 (5.5, D19): the iPad with a finger ------------------------------------------------------------------------
+    // The iPad page with a touchscreen, presenting by a tap on Play: the row's hit band is the caret's 44 / 14 em (an
+    // invisible ::before 7 px above and below the 30 px row at text 14, edge to edge); taps on the name, past the caret,
+    // at the row's right end, 5 px above and 5 px below the row each fold Apollo and a second tap unfolds it; a tap 12 px
+    // above the row does nothing; after a tap the row's sticky hover leaves the caret its rest colour.
+    const h4 = { taps: [] };
+    {
+      const tp = await padPage(LAYOUT_NODES, { hasTouch: true });
+      const tap = async (pt) => {
+        await tp.touchscreen.tap(pt[0], pt[1]);
+        await settle(tp);
+        await tp.waitForTimeout(330);
+      };
+      const bb = await tp.locator(PLAY).boundingBox();
+      await tap([bb.x + bb.width / 2, bb.y + bb.height / 2]);
+      h4.finger = await tp.evaluate(() => document.documentElement.dataset.finger ?? null);
+      h4.info = await headInfo(tp);
+      for (const k of ["nameMid", "beyond", "end", "above", "below"]) {
+        await tap((await headPointsOf(tp, "pa"))[k]);
+        const folded = await foldedOf(tp);
+        const caret = (await headInfo(tp)).heads.pa;
+        await tap((await headPointsOf(tp, "pa"))[k]);
+        h4.taps.push({ k, folded, unfolded: await foldedOf(tp), hovered: caret.hovered, color: caret.caretColor });
+      }
+      await tap((await headPointsOf(tp, "pa")).outside);
+      h4.outside = await foldedOf(tp);
+      h4.on = (await presOf(tp)).on;
+      await tp.close();
+    }
+    log.h4 = h4;
+    const h4band = h4.info.heads.pa.band;
+    const h4ok =
+      h4.finger !== null && h4.on &&
+      h4band.content === '""' && h4band.pos === "absolute" && h4band.top === "-7px" && h4band.bottom === "-7px" && h4band.left === "0px" && h4band.right === "0px" && near(h4.info.heads.pa.h, 30, 0.05) &&
+      h4.taps.length === 5 && h4.taps.every((t) => same(t.folded, ["pa"]) && same(t.unfolded, []) && t.color === h4.info.faint) && h4.taps.some((t) => t.hovered) &&
+      same(h4.outside, []);
+    checks.push([`31 H4 (5.5, D19): the iPad with a finger, presenting (finger mode ${h4.finger}): the row ${h4.info.heads.pa.h} px with its hit band ${h4band.top} / ${h4band.bottom} (${h4band.pos}, ${h4band.content}); taps ${h4.taps.map((t) => `${t.k} → ${JSON.stringify(t.folded)} → ${JSON.stringify(t.unfolded)}`).join(", ")}; 12 px above the row nothing (${JSON.stringify(h4.outside)}); the caret under a sticky hover ${h4.taps.map((t) => t.color).join(" / ")} (rest ${h4.info.faint})`, h4ok]);
+
+    // ---- H5 (5.5, D16): AUTO-COLLAPSE OTHER CHEVRONS, read from the window's view ---------------------------------------
+    // A page whose persisted view has the switch on (step 5.8 draws it), presenting: at rest the three defaults are open.
+    // (a) Ceres hidden from PROJECTS, a collapsed chevron of Apollo's expanded: it alone is open of the visible projects,
+    // Apollo's and Borealis's every other chevron written shut, Ceres's left without an entry (its default still open
+    // under its hidden row). (b) Ceres shown again, one of its chevrons expanded: it alone is open, everywhere. (c) A
+    // collapse with the switch on closes only its own chevron (the disc, then an open title). (d) The switch off: an
+    // expand closes nothing. (e) Docked with the switch on: an expand closes nothing (the switch is Presentation Mode's).
+    const h5 = {};
+    {
+      const ap = await deskPage(LAYOUT_NODES, { persist: { tracker: { present: { autoCollapse: true } } } });
+      const pg = ap;
+      await park(pg);
+      await clickPlay(pg);
+      await restAway(pg);
+      h5.auto = (await viewOf(pg)).present.autoCollapse;
+      h5.rest = await openCells(pg);
+      const mark = await callsNow(pg);
+      await openMenu(pg);
+      await rowOf(pg, "Ceres").click();
+      await press(pg, "Escape");
+      await clock(pg);
+      await clickPt(pg, await discAt(pg, "pap3"));
+      const va = await viewOf(pg);
+      h5.a = { open: await openCells(pg), pa: va.chevrons.pa, pb: va.chevrons.pb, pc: va.chevrons.pc ?? null, hidden: va.present.hidden };
+      await openMenu(pg);
+      await rowOf(pg, "Ceres").click();
+      await press(pg, "Escape");
+      await clock(pg);
+      await restAway(pg);
+      await clickPt(pg, await discAt(pg, "pcp3"));
+      const vb = await viewOf(pg);
+      h5.b = { open: await openCells(pg), pa: vb.chevrons.pa, pc: vb.chevrons.pc };
+      await clickPt(pg, await discAt(pg, "pcp3"));
+      h5.c1 = { open: await openCells(pg), pc: (await viewOf(pg)).chevrons.pc };
+      await clickPt(pg, await discAt(pg, "pap2"));
+      h5.c2 = await openCells(pg);
+      await clickPt(pg, await titleAt(pg, "pap2"));
+      h5.c3 = { open: await openCells(pg), pa: (await viewOf(pg)).chevrons.pa };
+      const autoTo = (on) => pg.evaluate(async (on) => {
+        const V = await window.__PF_APP_IMPORT("/src/lib/trackerView.ts");
+        (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().updateTracker((v) => V.setAutoCollapse(v, on));
+      }, on);
+      await autoTo(false);
+      await settle(pg);
+      await clickPt(pg, await discAt(pg, "pbq1"));
+      await clickPt(pg, await discAt(pg, "pap3"));
+      h5.d = await openCells(pg);
+      await press(pg, "Escape");
+      await autoTo(true);
+      await park(pg);
+      await clickPt(pg, await discAt(pg, "pbp1"));
+      h5.e = { open: await openCells(pg), on: (await presOf(pg)).on, auto: (await viewOf(pg)).present.autoCollapse };
+      h5.cmds = await cmdsSince(pg, mark);
+      await pg.close();
+    }
+    log.h5 = h5;
+    const shutAll = (st, ids, open) => !!st && Object.keys(st).length === ids.length && ids.every((id) => st[id] === (id === open));
+    const PA = ["pap1", "pap2", "pap3", "pbp1", "pbp2"];
+    const PC = Array.from({ length: WIDE }, (_, i) => `pcp${i}`);
+    const h5ok =
+      h5.auto === true && same(h5.rest, ["pap2", "pbq1", "pcp0"]) &&
+      same(h5.a.hidden, ["pc"]) && same(h5.a.open, ["pap3", "pcp0"]) && shutAll(h5.a.pa, PA, "pap3") && shutAll(h5.a.pb, ["pbq1"], null) && h5.a.pc === null &&
+      same(h5.b.open, ["pcp3"]) && shutAll(h5.b.pa, PA, null) && shutAll(h5.b.pc, PC, "pcp3") &&
+      same(h5.c1.open, []) && shutAll(h5.c1.pc, PC, null) && same(h5.c2, ["pap2"]) && same(h5.c3.open, []) && shutAll(h5.c3.pa, PA, null) &&
+      same(h5.d, ["pap3", "pbq1"]) &&
+      !h5.e.on && h5.e.auto && same(h5.e.open, ["pap3", "pbp1", "pbq1"]) &&
+      same(h5.cmds, []);
+    checks.push([`31 H5 (5.5, D16): the switch on in the view (${h5.auto}), presenting, at rest ${JSON.stringify(h5.rest)} open; (a) Ceres hidden, Apollo's PHASE 3 expanded: open ${JSON.stringify(h5.a.open)} (Ceres's own default under its hidden row), Apollo ${JSON.stringify(h5.a.pa)}, Borealis ${JSON.stringify(h5.a.pb)}, Ceres's entry ${JSON.stringify(h5.a.pc)}; (b) Ceres shown, its PHASE 4 expanded: open ${JSON.stringify(h5.b.open)}; (c) collapses close only their own (${JSON.stringify(h5.c1.open)}, then ${JSON.stringify(h5.c2)} and its title ${JSON.stringify(h5.c3.open)}); (d) off: ${JSON.stringify(h5.d)}; (e) docked with it on: ${JSON.stringify(h5.e.open)}; nothing sent (${JSON.stringify(h5.cmds)})`, h5ok]);
+
+    await hp.close();
 
     await dp.close();
     ranToEnd = true;

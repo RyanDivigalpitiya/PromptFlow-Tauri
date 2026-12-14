@@ -168,6 +168,36 @@ export function setChevron(view: TrackerView, projectId: string, phaseId: string
   return { ...view, chevrons: Object.fromEntries(rest) };
 }
 
+/**
+ * AUTO-COLLAPSE OTHER CHEVRONS (D16) at an expand: phase `phaseId` of project `projectId` opened, and every
+ * other chevron of every project Presentation Mode shows shut — across every visible project, as the approved
+ * mockup's behaviour script does with `auto` on (Presentation.dc.html `toggle`: every chevron written shut, the
+ * clicked one open), so a chevron this shut stays shut when the phase before it completes. A project PROJECTS has
+ * hidden (`present.hidden`) is left exactly as it was; a folded one is visible, and its chevrons shut with the
+ * rest. Each project's entry keeps whatever it holds for a phase no longer in its lane (a phase moved out keeps
+ * its state, as the prune keeps a moved id's), and is rebuilt only where it changes (`setProjectChevrons`), so a
+ * lane that was already so re-renders nothing. The same view when nothing changes. Only the expand is the
+ * switch's: a collapse with it on closes just its own chevron (`setChevron`).
+ */
+export function expandAlone(view: TrackerView, projects: readonly TrackedProject[], projectId: string, phaseId: string): TrackerView {
+  let next = view;
+  let clicked = false;
+  for (const p of projects) {
+    if (p.id !== projectId && view.present.hidden.includes(p.id)) continue;
+    const cur = chevronStatesOf(view, p.id);
+    // A Map, so an id is only ever a key (never a property set on a record).
+    const states = new Map<string, boolean>(cur === undefined ? [] : Object.entries(cur));
+    for (const s of p.stages) for (const ph of s.phases) states.set(ph.id, false);
+    if (p.id === projectId) {
+      states.set(phaseId, true);
+      clicked = true;
+    }
+    next = setProjectChevrons(next, p.id, Object.fromEntries(states));
+  }
+  // A project the derivation no longer holds (gone between the render and the click): its chevron alone.
+  return clicked ? next : setChevron(next, projectId, phaseId, true);
+}
+
 /** Flip one chevron of `project` (see `setChevron`). */
 export function toggleChevron(view: TrackerView, project: TrackedProject, phaseId: string): TrackerView {
   return setChevron(view, project.id, phaseId, !expandedPhasesOf(view, project).has(phaseId));

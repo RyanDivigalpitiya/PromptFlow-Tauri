@@ -16,9 +16,9 @@ import {
   trackerPaneShown,
   trackerRowSize,
 } from "../lib/trackerPane";
-import { chevronStatesOf, expandedPhasesFrom, isFolded, setChevron, setFolded, setPaneHeight, type ChevronStates, type TrackerView } from "../lib/trackerView";
+import { chevronStatesOf, expandAlone, expandedPhasesFrom, isFolded, setChevron, setFolded, setPaneHeight, type ChevronStates, type TrackerView } from "../lib/trackerView";
 import { mirror, subscribeNode, subscribeStructure } from "../state/mirror";
-import { usePresenting } from "../state/presentation";
+import { presentingNow, usePresenting } from "../state/presentation";
 import { useSelection } from "../state/selection";
 import { currentTracker, takeTrackerAction } from "../state/tracker";
 import { beginLabelEdit, endLabelEdit, labelEditOf, labelsReadOnly, subscribeLabelEdit, subscribeLabelsReadOnly, type TrackerLabelKind } from "../state/trackerLabel";
@@ -70,9 +70,11 @@ import "./ProjectTracker.css";
  * the tracker in this release).
  *
  * Read-only (D13's Presentation Mode, the one switch: `setLabelsReadOnly` in `state/trackerLabel.ts`,
- * read at each click): nothing edits — a project's name folds its project as its caret does, an
- * expanded chevron's title collapses it as the rest of the chevron does, a stage's name does nothing —
- * and the pane wears `.tracker-readonly`, so no label shows the text cursor.
+ * read at each click): nothing edits — a project's whole title row is one control that folds it (step
+ * 5.5, `ProjectHead`), an expanded chevron's title collapses it as the rest of the chevron does, a
+ * stage's name does nothing — and the pane wears `.tracker-readonly`, so no label shows the text cursor.
+ * Presenting, an expand with AUTO-COLLAPSE OTHER CHEVRONS on (D16) shuts every other chevron of every
+ * project shown (`TrackerChevron`).
  *
  * Presentation Mode (the plan's Phase 5, step 5.2): the SAME pane, re-laid out — never a second instance, so
  * the window's one view state (D12) is the only state and no label remounts. Presenting, the pane wears
@@ -449,32 +451,57 @@ const TrackerProject = memo(function TrackerProject({ project, folded, states }:
   );
 });
 
-/** A project's name (its first line, ellipsized when long) and the caret that folds its lane. A click on
- * the name edits it (D13) — or, the labels read-only (Presentation Mode), folds the project as the caret
- * does. */
+/** Fold project `id` if it is open, unfold it if it is folded — read from the window's view at the click. */
+const flipFold = (id: string) => editView((v) => setFolded(v, id, !isFolded(v, id)));
+
+/**
+ * A project's title row: its name (its first line, ellipsized when long) and the caret that folds its lane.
+ *
+ * Docked (D13), a click on the name edits it and the caret folds; the rest of the row does nothing. With the
+ * labels read-only — Presentation Mode, whose one switch that is (`setLabelsReadOnly`) — the WHOLE row is one
+ * control (step 5.5, pt.css's `.pt-pheadbtn`): a click or a tap anywhere along it, the name, the gap, the caret
+ * or the empty row past it, right across the block, folds or unfolds the project, and the name edits nothing.
+ * The row keeps its element and its children in both modes (no label remounts, step 5.2's rule), so it becomes
+ * the control by its own click handler, which acts only while read-only, and the name's and the caret's own
+ * handlers stand down then: one click, one fold. It is then a `button` to assistive tech, named and expanded as
+ * the caret is docked, the caret inside it hidden from them (it is the row's glyph then, not a second control);
+ * no Tab stop (D20). On the iPad it is a tap region of its own (`tapRegionRef`), so iOS's tap approximation never
+ * re-aims a finger on the row's empty part onto a neighbouring chevron, and its hit band is the caret's 44 / 14 em
+ * (ProjectTracker.css).
+ */
 const ProjectHead = memo(function ProjectHead({ id, folded }: { id: string; folded: boolean }) {
   const name = useLabel(id);
+  const control = useSyncExternalStore(subscribeLabelsReadOnly, labelsReadOnly);
+  const what = `${folded ? "Expand" : "Collapse"} ${name}`;
   return (
-    <div className="tracker-phead">
+    <div
+      ref={control ? tapRegionRef : undefined}
+      className={"tracker-phead" + (control ? " tracker-pheadbtn" : "")}
+      role={control ? "button" : undefined}
+      aria-label={control ? what : undefined}
+      aria-expanded={control ? !folded : undefined}
+      onClick={(e) => {
+        if (e.button === 0 && labelsReadOnly()) flipFold(id);
+      }}
+    >
       <TrackerLabel
         id={id}
         text={name}
         className="tracker-pname"
         onClick={(e) => {
-          if (labelsReadOnly()) {
-            if (e.button === 0) editView((v) => setFolded(v, id, !folded));
-            return;
-          }
-          pressLabel(id, "project", e.currentTarget, e);
+          if (!labelsReadOnly()) pressLabel(id, "project", e.currentTarget, e);
         }}
       />
       <button
         type="button"
         className="tracker-pcaret"
         tabIndex={-1}
-        aria-label={`${folded ? "Expand" : "Collapse"} ${name}`}
+        aria-label={what}
         aria-expanded={!folded}
-        onClick={() => editView((v) => setFolded(v, id, !folded))}
+        aria-hidden={control || undefined}
+        onClick={() => {
+          if (!labelsReadOnly()) flipFold(id);
+        }}
       >
         <svg viewBox="0 0 16 16" aria-hidden="true">
           <path d="M4 6 L8 10 L12 6" />
@@ -555,8 +582,13 @@ const TrackerChevron = memo(function TrackerChevron({ projectId, phaseId, number
       return;
     }
     // Only the chevron clicked is written (`setChevron`); every other one keeps its own state, the
-    // never-clicked ones following the first incomplete phase (D12, the mockup's rule).
-    editView((v) => setChevron(v, projectId, phaseId, act === "expand"));
+    // never-clicked ones following the first incomplete phase (D12, the mockup's rule) — except an expand in
+    // Presentation Mode with AUTO-COLLAPSE OTHER CHEVRONS on (D16, the window's `present.autoCollapse`; its
+    // switch is step 5.8's), which shuts every other chevron of every project Presentation Mode shows
+    // (`expandAlone`, read from the view and the projects at the click).
+    editView((v) =>
+      act === "expand" && presentingNow() && v.present.autoCollapse ? expandAlone(v, currentTracker().projects, projectId, phaseId) : setChevron(v, projectId, phaseId, act === "expand"),
+    );
   };
   return (
     <div className={"tracker-cell" + (done ? " tracker-done" : "") + (open ? " tracker-open" : "")} data-phase-id={phaseId}>

@@ -325,6 +325,21 @@
   cursor: pointer;
 }
 
+/* The title row as ONE control (step 5.5, pt.css `.pt-pheadbtn`; ProjectTracker.tsx `ProjectHead`): with the labels
+   read-only (Presentation Mode) a click anywhere along a project's title row — its name, the gap, the caret, the empty
+   row past it, right across the block (the row is as wide as its project, and the project as the block) — folds or
+   unfolds the project. So it shows the pointer all along it (its name's is the read-only name's above), and a pointer
+   anywhere on it lights the caret as hovering the caret itself does: at once, and fading out over 200 ms when it
+   leaves (the caret's own base transition; the house rule). The row has no fill and no border, so nothing pads it. */
+.tracker-pheadbtn {
+  cursor: pointer;
+}
+
+.tracker-pheadbtn:hover .tracker-pcaret {
+  color: var(--text);
+  transition-duration: 0s;
+}
+
 /* ---- a label being edited (Phase 4, TrackerLabel.tsx) ---- */
 
 /* pt.css: "A label being edited: the label looks exactly as it did; only a cursor appears." The label's
@@ -719,6 +734,25 @@
   opacity: 1;
 }
 
+/* The title row as one control under a finger (step 5.5, D19): its hit band is the caret's 44 / 14 em — an invisible
+   cell 7 / 14 em above and below the 30 / 14 em row, as far as the caret above already reaches — so a tap anywhere
+   along that band, right across the block, folds the project, while what is drawn and the layout stay as they are.
+   Above the row is its project's own padding; below it, the lane's top padding and the stage head's first 1 / 14 em,
+   neither of which takes a press while the labels are read-only. Over the name and the caret too: a press there is
+   the row's, which is what it means now. */
+:root[data-platform="mobile"] .tracker-pheadbtn {
+  position: relative;
+}
+
+:root[data-platform="mobile"] .tracker-pheadbtn::before {
+  content: "";
+  position: absolute;
+  top: calc(-7em / 14);
+  right: 0;
+  bottom: calc(-7em / 14);
+  left: 0;
+}
+
 /* Finger mode (Phase 11.1): a finger's sticky :hover recolours nothing — each hover is put back to its
    rest colour, the transitions left as written. */
 :root[data-finger] .tracker-chev:hover {
@@ -729,7 +763,8 @@
   background: var(--tracker-chev-done);
 }
 
-:root[data-finger] .tracker-pcaret:hover {
+:root[data-finger] .tracker-pcaret:hover,
+:root[data-finger] .tracker-pheadbtn:hover .tracker-pcaret {
   color: var(--text-faint);
 }
 

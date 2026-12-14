@@ -16,9 +16,10 @@
  *
  * READ-ONLY, the one switch Presentation Mode flips (D13: "in Presentation Mode nothing edits"; the
  * plan's step 5.5): `setLabelsReadOnly(true)` ends any edit and refuses every new one, and the pane
- * reads it at each click — a project's name then folds its project as its caret does, an expanded
- * chevron's title collapses it as the rest of the chevron does, a stage's name does nothing — and draws
- * the labels with the pointer / default cursor (`.tracker-readonly`, ProjectTracker.css).
+ * reads it at each click — a project's whole title row is then one control that folds it (its name
+ * edits nothing), an expanded chevron's title collapses it as the rest of the chevron does, a stage's
+ * name does nothing — and draws the labels with the pointer / default cursor (`.tracker-readonly`,
+ * ProjectTracker.css).
  */
 
 export type TrackerLabelKind = "project" | "stage" | "phase";
