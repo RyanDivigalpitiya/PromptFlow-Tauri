@@ -54,7 +54,9 @@ const box = (el: HTMLElement | null | undefined) =>
  * count, STORED role and chip (kind + number, the chip's own word), the TopBar's Play, Presentation
  * Mode (on, PROJECTS and its menu by counts, the options dock, its scrim and its switches), the label
  * being edited (its node, its kind, whether it holds the focus, its caret offset and text length) and
- * a marker drag in progress, and the outline's and the page's scroll.
+ * a marker drag in progress, and the outline's and the page's scroll. `drawn` counts the tracker's
+ * elements in the WHOLE document, on screen or not (step 6.3: the iPhone draws none of them, whatever
+ * roles its store holds).
  */
 export function trackerState() {
   const ws = useWindowState.getState();
@@ -184,6 +186,11 @@ export function trackerState() {
     view: ws.tracker,
     projects,
     rows,
+    drawn: {
+      chips: document.querySelectorAll(".tracker-chip-slot, .tracker-chip").length,
+      panes: document.querySelectorAll(".tracker-pane, .tracker-split").length,
+      play: document.querySelectorAll('.bar-btn[aria-label$="Presentation Mode"]').length,
+    },
     play: play ? { ...target(play), pressed: play.getAttribute("aria-pressed"), label: play.getAttribute("aria-label") } : null,
     topbarButtons: bar
       ? [...bar.querySelectorAll<HTMLElement>("button")]

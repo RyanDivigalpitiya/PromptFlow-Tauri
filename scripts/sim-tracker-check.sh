@@ -34,6 +34,45 @@
 #                    evidence in <dir> (its `gating.json`, `groups/*.json` and an optional `BODY_DONE`),
 #                    with no simulator, app or repo file touched; prints the run's exit code and exits
 #                    with it through the same EXIT trap. src/spike/trackerCheck.test.ts pins its cases.
+#   PF_TRACKER_PHONE=1  THE PHONE MODE (the Project Tracker plan's step 6.3): the iPhone gets nothing new
+#                    and carries a role through its own structural edit. Its own groups, its own gating
+#                    file (docs/project-tracker/tracker-phone-gating.json, every group gating) and its own
+#                    device — an iPhone Air on iOS 26.5 it CREATES (`pf-ptp-<ts>`) and deletes, never a
+#                    shared phone, PF_SIM_UDID beside it a refusal; --save-shots refused (its shots stay
+#                    in the evidence, target/sim-tracker-check/phone-<ts>/). The same runner, summary
+#                    and exit codes (PF_TRACKER_SELFTEST and PF_TRACKER_GROUPS read the phone groups):
+#                    phone-launch (01): install, launch on a throwaway demo-seeded leaf `ptp-<ts>.sqlite`
+#                      (never paired), then the ROLES STAGED BY THE HARNESS — the app terminated and its
+#                      store written on the host with sqlite3 (the first root with three children a
+#                      project, its first two children with six a stage each, the first stage's second
+#                      child notPhase), the app launched again; the banner waited out over the Air's
+#                      TopBar rows (docs/mobile/phase13/phone-pages.sim.json); the taps calibrated.
+#                    phone-hidden (02) — Part A: the mirror holds the roles and the iPhone draws nothing
+#                      of them (no chip in any row, no chip / pane / divider / Play element in the
+#                      document, no project derived); and no Make / Remove entry (D7) anywhere the iPhone
+#                      offers a row's actions — it has no ⋯ and no row menu since Ryan's 2026-12-04
+#                      change (95c265c), so a 700 ms hold on the project, a stage, a phase and the
+#                      notPhase row selects the row (the menu's old Select) and the selection bar names
+#                      no tracker action, and a finger's focus of each brings up the keyboard bar, the
+#                      row's actions on the iPhone, which names none either.
+#                    phone-sync (03) — Part B, on sim-sync-check.sh's rails and its PF_SIM_PHONE=1
+#                      pairing: a playground hub on loopback (scripts/sync-playground.sh, inside this
+#                      run's scratch directory) and its desktop-side device a, which sets a project, two
+#                      stages and a notPhase row through Store::set_tracker_role and seeds; the iPhone on
+#                      an EMPTY leaf `ptp-pair-<ts>.sqlite` pairs by device a's code (pasted with ⌘V,
+#                      the run's only HID key) and joins; then its OWN structural edits by finger, a hold
+#                      selecting the row and the selection bar acting on it — the project Completed, and
+#                      (drilled in by a tap on its glyph) the second stage Indented under the first and
+#                      Outdented back; device a pulls each, still has every role and counts them as D3 /
+#                      D4 say; the hub's stored rows still carry trackerRole and its oplog's newest upsert
+#                      of each edited node is the iPhone's, with the role; a privacy sweep; this run's
+#                      keychain items removed by the app's own launch clean-up on an empty store there.
+#                    The phone mode's extra rails are sim-sync-check.sh's: Simulator.app refused again
+#                    before every write or read of the simulator's pasteboard, a launch on the paired
+#                    leaf must trace `launch identity=ns:… poll=15 remote=0` (a debug build that reaches
+#                    no remote hub), the playground's own port refusals, the code never printed (its
+#                    length only), and in the clean-up — on a failure too — the keychain items removed
+#                    by the app's launch clean-up before the uninstall, and the playground hub stopped.
 #
 # Exit 0 the body ran to its end (BODY_DONE) and every GATING group passed; 1 a gating group FAILED or
 # did not run (a gating group with no file is `not run`, a FAIL), a group's verdict disagreeing with its
@@ -65,7 +104,8 @@
 # regular-width page, no menu, no soft keyboard, nothing presenting, no label edited, no marker dragged,
 # the tracker view at its default and the default font — else INCONCLUSIVE, the dump named.
 #
-# Rails, as scripts/sim-shell-check.sh's, Phase 12's and Phase 13's: refuses any *ALLOW_REMOTE_SYNC
+# Rails (the iPad mode's; the phone mode adds sim-sync-check.sh's, above), as scripts/sim-shell-check.sh's,
+# Phase 12's and Phase 13's: refuses any *ALLOW_REMOTE_SYNC
 # (judged on grep's own status over the variables' NAMES); unsets every inherited SIMCTL_CHILD_*;
 # refuses while Simulator.app or Device Hub runs, and never opens either; refuses a physical device's
 # id; refuses an app that is not com.ryandiv.promptflow-mobile, and a release build (the debug-only
@@ -96,14 +136,47 @@ num_of() {
 }
 # The groups' files in run order (the summary reads them in this order).
 GROUP_KEYS="01-launch 02-promote 03-pane 04-chevrons 05-handle 06-lane 07-label 08-present 09-compact 10-shots"
+# The phone mode's groups (PF_TRACKER_PHONE=1, step 6.3), in run order, and their files.
+PHONE_GROUPS=(phone-launch phone-hidden phone-sync)
+PHONE_GROUP_KEYS="01-phone-launch 02-phone-hidden 03-phone-sync"
+phone_num_of() {
+  case "$1" in
+    phone-launch) echo 01 ;; phone-hidden) echo 02 ;; phone-sync) echo 03 ;; *) echo 99 ;;
+  esac
+}
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUNDLE=com.ryandiv.promptflow-mobile
+PHONE="${PF_TRACKER_PHONE:-}"
+case "$PHONE" in ""|1) ;; *) printf 'sim-tracker-check: PF_TRACKER_PHONE is 1 or unset\n' >&2; exit 2 ;; esac
+# The phone mode never takes a device: it creates its own iPhone Air (as sim-sync-check.sh's
+# PF_SIM_PHONE=1 does), so PF_SIM_UDID beside it is a refusal.
+if [ -n "$PHONE" ] && [ -n "${PF_SIM_UDID+x}" ]; then printf 'sim-tracker-check: PF_TRACKER_PHONE=1 with PF_SIM_UDID set — the phone mode creates its own device\n' >&2; exit 2; fi
 SHARED="${PF_SIM_UDID:-90246A0F-7BF0-4713-A9A5-B542E2FFD926}"
 SELFTEST="${PF_TRACKER_SELFTEST:-}"
 ONLY="${PF_TRACKER_GROUPS:-}"
 SHA="${PF_SIM_SHA:-unknown}"
 GATING_FILE="$REPO/docs/project-tracker/tracker-gating.json"
+if [ -n "$PHONE" ]; then
+  ALL_GROUPS=("${PHONE_GROUPS[@]}")
+  GROUP_KEYS=$PHONE_GROUP_KEYS
+  num_of() { phone_num_of "$1"; }
+  GATING_FILE="$REPO/docs/project-tracker/tracker-phone-gating.json"
+fi
+# The phone mode's device (sim-phone-check.sh's and sim-sync-check.sh's phone mode's: an iPhone Air on
+# iOS 26.5), the devices it never touches (the shared iPhone Air devices), the page its banner band is
+# read from (the Air's committed portrait page: its TopBar's rows), and the playground it pairs with.
+AIR_TYPE=com.apple.CoreSimulator.SimDeviceType.iPhone-Air
+AIR_RT=com.apple.CoreSimulator.SimRuntime.iOS-26-5
+SHARED_PHONES="F9F6FD1C-5EB1-4BBD-B5E6-80DF4BCE31ED EA4A6D89-20F0-4108-8ACE-2D23582A3C19"
+PAGES_FILE="$REPO/docs/mobile/phase13/phone-pages.sim.json"
+PG="$REPO/scripts/sync-playground.sh"
+# The banner band (rows of the screen, as fractions) and the wait: the iPad's TopBar at the screen's top,
+# 20 s after boot, watched 60 s; the phone's set from its committed page below.
+BAND_Y0=0.008
+BAND_Y1=0.045
+BANNER_FLOOR=20
+BANNER_WATCH=60
 SHOTS_DIR="$REPO/docs/project-tracker/ipad"
 NOTIFY_PREFIX=com.ryandiv.promptflow-mobile.spike.
 # The shots --save-shots copies (each staged by its group), and the set's byte budget at half size as
@@ -127,6 +200,7 @@ for arg in "$@"; do
     *) printf 'sim-tracker-check: unknown argument %s\n' "$arg" >&2; exit 2 ;;
   esac
 done
+if [ -n "$PHONE" ] && [ -n "$SAVE_SHOTS" ]; then printf 'sim-tracker-check: the phone mode saves no shots (they stay in its evidence)\n' >&2; exit 2; fi
 
 die() { printf 'sim-tracker-check: %s\n' "$*" >&2; exit 2; }
 
@@ -168,25 +242,50 @@ else
   if pgrep -x Simulator >/dev/null; then die "Simulator.app is running — quit it first (the check drives the simulator headlessly)"; fi
   if pgrep -f '/DeviceHub\.app/Contents/MacOS/' >/dev/null; then die "Device Hub is running — quit it first"; fi
   for t in sqlite3 swiftc; do command -v "$t" >/dev/null || die "this needs $t"; done
-  python3 -c 'from PIL import Image; Image.Quantize.MAXCOVERAGE' 2>/dev/null || die "the shots group needs Pillow 9.1 or later (python3 -m pip install --user pillow)"
   [ -d "$APP" ] || die "no app at $APP"
   [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = "$BUNDLE" ] || die "$APP is not $BUNDLE"
-  xcrun simctl list devices | grep -q "($SHARED)" || die "no simulator $SHARED"
+  if [ -n "$PHONE" ]; then
+    command -v curl >/dev/null || die "this needs curl"
+    xcrun simctl list runtimes | grep -q "$AIR_RT" || die "no iOS 26.5 simulator runtime"
+    # The banner band: the Air's TopBar rows, from the committed page (sim-sync-check.sh's phone mode).
+    jq -e '[.pages[] | select(.device == "iPhone Air")] | length == 1' "$PAGES_FILE" >/dev/null 2>&1 || die "no iPhone Air row in $PAGES_FILE (the phone check's --commit-pages writes it)"
+    BAND_Y0=$(jq -r '[.pages[] | select(.device == "iPhone Air")][0] | .safe.top / .frame.h' "$PAGES_FILE")
+    BAND_Y1=$(jq -r '[.pages[] | select(.device == "iPhone Air")][0] | (.safe.top + 44) / .frame.h' "$PAGES_FILE")
+    BANNER_FLOOR=30
+    BANNER_WATCH=120
+  else
+    python3 -c 'from PIL import Image; Image.Quantize.MAXCOVERAGE' 2>/dev/null || die "the shots group needs Pillow 9.1 or later (python3 -m pip install --user pillow)"
+    xcrun simctl list devices | grep -q "($SHARED)" || die "no simulator $SHARED"
+  fi
 fi
 
 TS=$(date +%Y%m%d-%H%M%S)
 LEAF="pt-$TS.sqlite"
-[[ "$LEAF" =~ ^[A-Za-z0-9._-]+$ ]] || die "store leaf name"
 DEVNAME="pf-pt-$TS"
+# The phone mode's leaves: the demo-seeded one its groups first launch on (never paired), and the EMPTY
+# one phone-sync pairs with the playground hub.
+PLEAF=""
+if [ -n "$PHONE" ]; then
+  LEAF="ptp-$TS.sqlite"
+  PLEAF="ptp-pair-$TS.sqlite"
+  DEVNAME="pf-ptp-$TS"
+fi
+[[ "$LEAF" =~ ^[A-Za-z0-9._-]+$ && "$PLEAF" =~ ^[A-Za-z0-9._-]*$ ]] || die "store leaf name"
 BASE=$(mktemp -d "${TMPDIR:-/tmp}/pf-pt-check.XXXXXX")
 BASE=$(cd "$BASE" && pwd -P)
-EV="$REPO/target/sim-tracker-check/$TS"
+EV="$REPO/target/sim-tracker-check/${PHONE:+phone-}$TS"
 [ -z "$SELFTEST" ] || EV="$BASE/ev"
 mkdir -p "$EV/groups"
 SIMKEYS="$BASE/pf-simkeys"
 H="$BASE/h.py"
 LOGPID=""
 LOGALLPID=""
+LOGSYNCPID=""
+# The phone mode's playground (a hub on loopback and its desktop-side device a), inside this run's
+# scratch directory, and the app's sync trace (sim-sync-check.sh's: tauri routes stderr into the
+# unified log, so the [pf-sync] lines are read from there).
+export PF_PLAYGROUND_DIR="$BASE/playground"
+SYNCLOG="$EV/app-log-sync.txt"
 U=""
 DATA=""
 STORE=""
@@ -211,15 +310,28 @@ cleanup() {
   if [ -f "$BASE/fg.pid" ]; then kill "$(cat "$BASE/fg.pid")" 2>/dev/null; sleep 0.3; fi
   [ -f "$BASE/device" ] && U=$(cat "$BASE/device")
   if [ -n "$U" ]; then
-    case "$U" in 4ACFB26F*|4CE17E70*|00008*) U="" ;; esac
+    case "$U" in 4ACFB26F*|4CE17E70*|00008*|F9F6FD1C-5EB1-4BBD-B5E6-80DF4BCE31ED|EA4A6D89-20F0-4108-8ACE-2D23582A3C19) U="" ;; esac
   fi
+  [ -n "$DATA" ] || { [ -f "$BASE/data" ] && DATA=$(cat "$BASE/data"); }
   if [ -n "$U" ] && [ "$U" != "$SHARED" ]; then
     [ -x "$SIMKEYS" ] && "$SIMKEYS" "$U" freset >/dev/null 2>&1
     xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1
     [ -n "$DATA" ] && [ -f "$DATA/spike.jsonl" ] && cp "$DATA/spike.jsonl" "$EV/spike.jsonl" 2>/dev/null
+    # The phone mode (sim-sync-check.sh's clean-up): this run's keychain items, removed by the app's own
+    # launch clean-up on an EMPTY store at the paired leaf (an uninstall keeps them), unless phone-sync
+    # already did; best effort on a failure — in a subshell, so nothing in it ends this trap early. The
+    # sync trace's stream is still running for it.
+    if [ -n "$PHONE" ] && [ -f "$BASE/paired" ] && [ ! -f "$BASE/keychain-cleared" ] && [ -n "$DATA" ]; then
+      (forget_keychain lenient) >/dev/null 2>&1
+      echo "clean-up: the paired leaf relaunched on an empty store for the app's keychain clean-up ($(cat "$BASE/forgot" 2>/dev/null || echo 'not confirmed'))" >>"$EV/evidence.txt"
+      xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1
+    fi
   fi
+  # The playground hub: only the process this playground started (sync-playground.sh's own rule).
+  if [ -n "$PHONE" ] && [ -f "$PF_PLAYGROUND_DIR/hub/hub.pid" ]; then "$PG" down >/dev/null 2>&1; fi
   [ -n "$LOGPID" ] && kill "$LOGPID" 2>/dev/null
   [ -n "$LOGALLPID" ] && kill "$LOGALLPID" 2>/dev/null
+  [ -n "$LOGSYNCPID" ] && kill "$LOGSYNCPID" 2>/dev/null
   if [ -n "$U" ] && [ "$U" != "$SHARED" ]; then
     xcrun simctl uninstall "$U" "$BUNDLE" >/dev/null 2>&1
     # The device is this run's own: its name says so, and the shared one is never touched.
@@ -745,7 +857,9 @@ make_device() {
 # waits until 20 s after the stamped boot AND four screenshots in a row read the screen's top-centre
 # band (rows 0.8–4.5 %, x 30–70 %) at 80 or below (a light banner reads ~165, the TopBar ~21), watching
 # for 60 s from its own start and always looking before giving up; then INCONCLUSIVE. Recorded.
-band_now() { BAND=""; xcrun simctl io "$U" screenshot --type=bmp "$BASE/band.bmp" >/dev/null 2>&1 && BAND=$(python3 "$H" band "$BASE/band.bmp" 0.008 0.045); }
+# (The phone mode reads the iPhone Air's TopBar rows instead, BAND_Y0–BAND_Y1 from its committed page,
+# from 30 s after boot, watched 120 s: the phone check's wait.)
+band_now() { BAND=""; xcrun simctl io "$U" screenshot --type=bmp "$BASE/band.bmp" >/dev/null 2>&1 && BAND=$(python3 "$H" band "$BASE/band.bmp" "$BAND_Y0" "$BAND_Y1"); }
 banner_clear() {
   local bt t0 now t dark=0 seen="" looks=0
   bt=$(cat "$BASE/boot_t"); t0=$(date +%s)
@@ -758,8 +872,8 @@ banner_clear() {
       dark=0
       now=$(date +%s); t=$((now - bt))
     fi
-    [ "$t" -ge 20 ] && [ "$dark" -ge 4 ] && break
-    [ $((now - t0)) -lt 60 ] || inconclusive "a system banner was still over the TopBar's middle after $((now - t0)) s of watching ($looks screenshot(s), $t s after boot; first seen at ${seen:-?})"
+    [ "$t" -ge "$BANNER_FLOOR" ] && [ "$dark" -ge 4 ] && break
+    [ $((now - t0)) -lt "$BANNER_WATCH" ] || inconclusive "a system banner was still over the TopBar's middle after $((now - t0)) s of watching ($looks screenshot(s), $t s after boot; first seen at ${seen:-?})"
     sleep 0.5
   done
   rm -f "$BASE/band.bmp"
@@ -1424,11 +1538,516 @@ g_shots() {
   check "the set within the ${SHOTS_BUDGET}-byte budget ($total bytes)" "[ '$total' -le '$SHOTS_BUDGET' ]"
 }
 
+# ---- the phone mode (PF_TRACKER_PHONE=1, the Project Tracker plan's step 6.3) -----------------------
+# The iPhone gets nothing new (D10, D7, D9, D11, D20) and must carry a role through its own structural
+# edit (the constraint the plan states for an older client, the other way round). Three groups on an
+# iPhone Air the check creates and deletes, all gating (docs/project-tracker/tracker-phone-gating.json):
+# phone-launch (01), phone-hidden (02) — Part A, on the demo-seeded leaf whose roles the HARNESS staged —
+# and phone-sync (03) — Part B, on an EMPTY leaf paired with a loopback playground hub, on
+# sim-sync-check.sh's rails.
+
+# make_phone_device — this run's OWN iPhone Air on iOS 26.5 (`pf-ptp-<ts>`), never one of the shared
+# phones: created, booted, its boot time stamped, its appearance pinned light (a banner reads light to the
+# band), iOS's slide-to-type card suppressed before any keyboard. Its UDID goes to $BASE/device.
+make_phone_device() {
+  U=$(xcrun simctl create "$DEVNAME" "$AIR_TYPE" "$AIR_RT") || { U=""; return 1; }
+  case "$U" in 4ACFB26F*|4CE17E70*|00008*) U=""; return 1 ;; esac
+  case " $SHARED_PHONES " in *" $U "*) U=""; return 1 ;; esac
+  echo "$U" >"$BASE/device"
+  echo "device: $DEVNAME ($U) created — $AIR_TYPE, $AIR_RT" >>"$EV/evidence.txt"
+  xcrun simctl bootstatus "$U" -b >/dev/null 2>&1 || return 1
+  date +%s >"$BASE/boot_t"
+  if xcrun simctl ui "$U" appearance light >/dev/null 2>&1; then
+    echo "device: appearance pinned light" >>"$EV/evidence.txt"
+  else
+    echo "device: the appearance could NOT be pinned light — banner_clear's band assumes a light banner" >>"$EV/evidence.txt"
+  fi
+  xcrun simctl spawn "$U" defaults write com.apple.Preferences DidShowContinuousPathIntroduction -bool true >/dev/null 2>&1 || true
+}
+
+# phone_isolate — the phone mode's clean start: `viewport-restore`, `reset`, `blur`, `pane-close`,
+# `font-reset`, `unstage` and `fold`, then a dump that must show the phone idiom in portrait, no menu,
+# no soft keyboard, the drawer closed, nothing drilled and the font the launch read — else INCONCLUSIVE,
+# the dump named.
+phone_isolate() {
+  local why=""
+  [ -n "$U" ] && [ -f "$BASE/installed" ] || inconclusive "no app"
+  need_cal
+  viewport viewport-restore
+  staged reset
+  blur_all
+  staged pane-close
+  staged font-reset
+  staged unstage
+  nf fold
+  sleep 0.4
+  dump
+  keep isolation
+  [ "$(dj '.phone.idiom')" = phone ] || why="$why the idiom is $(dj .phone.idiom);"
+  [ "$(dj '.tracker.inner.h > .tracker.inner.w')" = true ] || why="$why not portrait ($(djc .tracker.inner));"
+  [ "$(dj '.shell.menu.open')" = false ] || why="$why a menu is open;"
+  ! soft_up || why="$why a soft keyboard is up;"
+  [ "$(dj '.phone.drawer.open')" = false ] || why="$why the drawer is open;"
+  [ "$(dj '.phone.drill')" = null ] || why="$why drilled into $(dj .phone.drill);"
+  [ "$(dj '.tracker.font')" = "$(cat "$BASE/font0")" ] || why="$why the font is $(dj .tracker.font);"
+  [ -z "$why" ] || inconclusive "isolation:$why (dump $GKEY-isolation.dom.json)"
+  step record "isolation: the iPhone's $(dj .tracker.inner.w) × $(dj .tracker.inner.h) portrait page, nothing open or drilled, font $(dj .tracker.font)"
+}
+
+# The iPhone has no row menu and no ⋯ (Ryan, 2026-12-04, 95c265c: a long-press on a row starts the touch
+# selection — the menu's old Select — and the row's actions moved to the keyboard bar). So the places a
+# tracker entry could show on the iPhone are the selection bar and the keyboard bar: an action of either
+# whose name says project, stage or phase would be one.
+TRACKER_ACTION='project|stage|phase'
+# hold_row ID — a 700 ms hold on row ID's text (16 px in): its pointerdown must name the row and the touch
+# arena must claim it as a hold (`touch` claim "menu", the recognizer that on the iPhone starts the touch
+# selection); then a dump.
+hold_row() {
+  local id=$1 r x y n
+  dump
+  r=$(row_text "$id"); [ -n "$r" ] || inconclusive "row $id is not on screen"
+  x=$(echo "$r" | jq '.x + ([16, .w / 2] | min)'); y=$(echo "$r" | jq '.y + .h / 2')
+  n=$(jl_count)
+  sk "hold:$(R "$x" "$y"),700" >/dev/null
+  sleep 0.8
+  python3 "$H" touch-down "$(jl)" "$n" | jq -e --arg id "$id" '.row == $id' >/dev/null || inconclusive "the long-press meant for row $id landed elsewhere"
+  python3 "$H" first-since "$(jl)" "$n" touch claim menu >/dev/null || inconclusive "the long-press on row $id was not claimed as a hold"
+  dump
+}
+# selected_alone ID — the last dump shows no menu, a touch selection of row ID alone and its selection bar.
+selected_alone() {
+  jq -e --arg id "$1" '.shell.menu.open == false and ([.gest.rows[] | select(.selected) | .id] == [$id]) and ((.p12.selButtons | length) > 0)' "$BASE/dom.json" >/dev/null 2>&1
+}
+# no_tracker_action FIELD — none of the last dump's `.p12.FIELD` actions (selButtons / kbButtons) names
+# a project, a stage or a phase.
+no_tracker_action() {
+  jq -e --arg re "$TRACKER_ACTION" --arg f "$1" '(.p12[$f] | keys) as $k | ($k | length) > 0 and ([$k[] | select(test($re; "i"))] | length == 0)' "$BASE/dom.json" >/dev/null 2>&1
+}
+# nothing_drawn LABEL — the last dump shows no tracker UI at all: no chip in any row on screen, none of
+# the tracker's elements anywhere in the document, no pane and no Play, and no project derived.
+nothing_drawn() {
+  check "$1: no chip on any of the $(dj '.tracker.rows | length') rows on screen, $(dj '[.tracker.rows[] | select(.role != null)] | length') of them with a stored role (D10)" \
+    "jq -e '(.tracker.rows | length) > 0 and ([.tracker.rows[] | .chip == null] | all)' '$BASE/dom.json'"
+  check "$1: no chip, pane, divider or Play anywhere in the document ($(djc .tracker.drawn))" \
+    "jq -e '.tracker.drawn == {chips: 0, panes: 0, play: 0}' '$BASE/dom.json'"
+  check "$1: no pane (D9) and no Play in the TopBar (D11): its buttons $(djc '[.tracker.topbarButtons[]?.label]')" \
+    "jq -e '.tracker.pane == null and .tracker.split == null and (.tracker.body.withTracker | not) and .tracker.play == null and ([.tracker.topbarButtons[]?.label | select(test(\"Presentation\"))] | length == 0)' '$BASE/dom.json'"
+  check "$1: the page asks for no tracker UI (caps.projectTracker $(dj .tracker.caps.projectTracker)) and derives no project" \
+    "jq -e '.tracker.caps.projectTracker == false and .tracker.projects == []' '$BASE/dom.json'"
+}
+
+# phx KEY — the phone fixture's ids ($BASE/phone-fixture.json: root, s1, s2, phase, np).
+phx() { jq -r ".$1" "$BASE/phone-fixture.json"; }
+# The staged roles as the store holds them, one "id|role" line each, in id order.
+roles_now() { sq "select id || '|' || tracker_role from nodes where tracker_role is not null order by id"; }
+roles_want() { jq -r '[[.root, "project"], [.s1, "stage"], [.s2, "stage"], [.np, "notPhase"]] | sort_by(.[0])[] | "\(.[0])|\(.[1])"' "$BASE/phone-fixture.json"; }
+
+# phone-launch (01) — the device (made by the body) with the virtual mouse removed and in soft-keyboard
+# mode (`hwkb:off`); the app installed
+# and launched on a throwaway demo-seeded leaf (never paired); the session, a DEBUG build, the demo seed
+# and no role yet; then the ROLES STAGED BY THE HARNESS — the app terminated and its store written on
+# the host with sqlite3 (a store the harness prepares, never a release path and never the app's own
+# command): the first root with three or more children a project, its first two children with six or
+# more a stage each, the second child of the first stage notPhase — and the app launched again on it;
+# the four roles read back; the phone idiom at the compact width with no tracker caps; the banner waited
+# out over the Air's TopBar; the taps calibrated.
+g_phone_launch() {
+  local out i rows root s1 s2 kids phase np
+  [ -n "$U" ] || inconclusive "no device: the check could not create and boot its own"
+  if out=$(sk nomouse); then record "the virtual mouse removed: ${out:-ok}"; fi
+  # Soft-keyboard mode (phone-hidden reads the keyboard bar a finger's focus brings up); phone-sync's ⌘V,
+  # the run's last group, is its only HID key.
+  out=$(sk hwkb:off)
+  record "soft-keyboard mode: ${out:-set}"
+  if ! xcrun simctl install "$U" "$APP" >/dev/null 2>&1; then helper_failed "simctl install" 1; fi
+  : >"$BASE/installed"
+  container || helper_failed "simctl get_app_container" 1
+  echo "$DATA" >"$BASE/data"
+  SIMCTL_CHILD_PROMPTFLOW_STORE="$LEAF" SIMCTL_CHILD_PROMPTFLOW_DEMO_SEED=1 SIMCTL_CHILD_PROMPTFLOW_SPIKE=1 \
+    xcrun simctl launch --terminate-running-process "$U" "$BUNDLE" >/dev/null 2>&1 || helper_failed "simctl launch" 1
+  if wait_for 90 "python3 '$H' first-since '$(jl)' 0 session"; then step ok "the spike harness logs its session"; else end_failed "no session record within 90 s of the launch"; fi
+  check "a DEBUG build: the [pf-shell] main menu configured line" "wait_for 30 \"grep -q '\\[pf-shell\\] main menu configured' '$LOG'\""
+  check "the store holds the demo seed" "wait_for 90 \"[ \\\"\\\$(sq 'select count(*) from nodes')\\\" -gt 10000 ]\""
+  [ "$(sq 'select count(*) from nodes where tracker_role is not null')" = 0 ] || inconclusive "the store already has a tracker role (a re-run on the same leaf?)"
+  step ok "no node has a tracker role yet"
+  # The fixture, from the store in its sibling order (position, then id).
+  root=$(sq "select id from nodes n where parent is null and kind != 'line' and (select count(*) from nodes c where c.parent = n.id) >= 3 order by position, id limit 1")
+  [ -n "$root" ] || inconclusive "the demo seed has no root with three children"
+  kids=$(sq "select id from nodes n where parent = '$root' and kind != 'line' and (select count(*) from nodes c where c.parent = n.id and c.kind != 'line') >= 6 order by position, id limit 2")
+  s1=$(echo "$kids" | sed -n 1p); s2=$(echo "$kids" | sed -n 2p)
+  [ -n "$s1" ] && [ -n "$s2" ] || inconclusive "the root $root has not two children with six children each"
+  kids=$(sq "select id from nodes where parent = '$s1' and kind != 'line' order by position, id limit 2")
+  phase=$(echo "$kids" | sed -n 1p); np=$(echo "$kids" | sed -n 2p)
+  jq -n --arg root "$root" --arg s1 "$s1" --arg s2 "$s2" --arg phase "$phase" --arg np "$np" '{root: $root, s1: $s1, s2: $s2, phase: $phase, np: $np}' >"$BASE/phone-fixture.json"
+  cp "$BASE/phone-fixture.json" "$EV/phone-fixture.json"
+  record "the fixture: project $root, stages $s1 and $s2, a phase $phase and the notPhase row $np (the first stage's first two children)"
+  # The roles staged on the host, the app not running: one transaction, the only write this check makes
+  # to an app store.
+  xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1 || true
+  sleep 1.5
+  if sqlite3 -cmd ".timeout 5000" "$STORE" "begin; update nodes set tracker_role = 'project' where id = '$root'; update nodes set tracker_role = 'stage' where id in ('$s1', '$s2'); update nodes set tracker_role = 'notPhase' where id = '$np'; commit;" >/dev/null 2>&1; then
+    step ok "the harness staged the roles in the throwaway store (the app terminated)"
+  else
+    inconclusive "the harness could not write the roles into the throwaway store"
+  fi
+  relaunch
+  check "the relaunched store holds exactly the four staged roles — project, two stages, notPhase ($(roles_now | tr '\n' ' '))" "[ \"\$(roles_now)\" = \"\$(roles_want)\" ]"
+  for i in $(seq 1 30); do dump; [ "$(dj '.gest.rows | length')" -gt 10 ] && break; sleep 1; done
+  rows=$(dj '.gest.rows | length')
+  keep launch
+  check "the phone idiom ($(dj .phone.idiom))" "[ \"\$(dj .phone.idiom)\" = phone ]"
+  check "the compact width class ($(dj .phone.widthClass))" "[ \"\$(dj .phone.widthClass)\" = compact ]"
+  check "the outline on screen ($rows rows, at least 10)" "[ '$rows' -ge 10 ]"
+  dj .tracker.font >"$BASE/font0"
+  record "the page $(djc .tracker.inner), font $(dj .tracker.font), the banner band rows ${BAND_Y0}–${BAND_Y1} of the screen"
+  banner_clear
+  calibrate
+}
+
+# phone-hidden (02) — Part A, on the demo-seeded leaf whose project, stages and notPhase row the harness
+# staged: the mirror holds the roles, and the iPhone draws nothing of them — no chip in any row (D10), no
+# chip, pane, divider or Play element anywhere in the document, no pane (D9), no Play (D11), no project
+# derived. And no Make / Remove entry anywhere the iPhone offers a row's actions (D7): no row has a ⋯ (the
+# iPhone has no row menu since Ryan's 2026-12-04 change); a 700 ms hold on the project's, the first
+# stage's, a phase's, the notPhase row's and — when on screen — the second stage's text opens no menu, it
+# starts the touch selection on that row alone, and the selection bar names no tracker action; a finger
+# tap on each of those rows' text focuses it with the soft keyboard up, and the keyboard bar's actions —
+# the row's own since 2026-12-04 (Zoom in, Pin to Focus, Add note, Delete) — name none either; the
+# store's roles unchanged after.
+g_phone_hidden() {
+  local k id kids what n r x y
+  phone_isolate
+  [ -f "$BASE/phone-fixture.json" ] || inconclusive "no staged fixture: phone-launch staged none"
+  [ "$(roles_now)" = "$(roles_want)" ] || inconclusive "the staged roles are no longer in the store"
+  dump
+  keep outline
+  shot 01-phone-outline
+  for k in root s1 phase np; do
+    [ -n "$(row_text "$(phx "$k")")" ] || inconclusive "the fixture's $k row ($(phx "$k")) is not on screen"
+  done
+  check "the mirror holds the staged roles on the rows on screen: the project, the first stage and the notPhase row" \
+    "jq -e --arg r '$(phx root)' --arg s '$(phx s1)' --arg n '$(phx np)' '([.tracker.rows[] | {(.id): .role}] | add) as \$m | \$m[\$r] == \"project\" and \$m[\$s] == \"stage\" and \$m[\$n] == \"notPhase\"' '$BASE/dom.json'"
+  nothing_drawn "the outline with roles"
+  check "no row on screen has a ⋯ (the iPhone has no row menu, 2026-12-04): rowMenus $(djc '.shell.rowMenus | length')" "jq -e '.shell.rowMenus == []' '$BASE/dom.json'"
+  kids="root s1 phase np"
+  if [ -n "$(row_text "$(phx s2)")" ]; then kids="$kids s2"; else record "the second stage's row is below the screen: it is not held or focused"; fi
+  for k in $kids; do
+    id=$(phx "$k")
+    case "$k" in
+      root) what="a counting project, offered Remove Project on the iPad" ;;
+      s1|s2) what="a counting stage, offered Remove Stage on the iPad" ;;
+      phase) what="a phase, offered Remove Phase on the iPad" ;;
+      np) what="a notPhase row, offered Make Phase on the iPad" ;;
+    esac
+    # The long-press: no menu, the touch selection.
+    blur_all
+    hold_row "$id"
+    [ "$k" = root ] && shot 02-phone-hold-selects
+    record "after a hold on the $k row ($id): menu $(dj .shell.menu.open), selected $(djc '[.gest.rows[] | select(.selected) | .id]'), the selection bar $(djc '.p12.selButtons | keys')"
+    check "a 700 ms hold on the $k row ($what) opens no menu: it selects that row alone, under the selection bar" "selected_alone '$id'"
+    check "…and the selection bar's actions name no project, stage or phase ($(djc '.p12.selButtons | keys'))" "no_tracker_action selButtons"
+    staged reset
+    sleep 0.3
+    # The keyboard bar: the row's own actions on the iPhone.
+    dump
+    r=$(row_text "$id"); [ -n "$r" ] || inconclusive "row $id left the screen"
+    x=$(echo "$r" | jq '.x + ([16, .w / 2] | min)'); y=$(echo "$r" | jq '.y + .h / 2')
+    n=$(jl_count)
+    tap_at "$x" "$y" ".node-row[data-node-id] .node-text-wrap" row "$id"
+    kb_wait "$n" any 4 soft || inconclusive "no soft keyboard after a finger tap on the $k row's text"
+    sleep 0.8
+    dump
+    [ "$k" = root ] && shot 03-phone-keyboard-bar
+    [ "$(dj .phone.focusId)" = "$id" ] && [ "$(dj '.phone.strip.mode')" = outline ] || inconclusive "the tap did not leave the $k row edited under the outline bar (focus $(dj .phone.focusId), bar $(dj '.phone.strip.mode // "none"'))"
+    record "the keyboard bar on the $k row: $(djc '.p12.kbButtons | keys')"
+    check "the keyboard bar on the $k row — the row's actions on the iPhone — names no project, stage or phase ($(djc '.p12.kbButtons | keys'))" \
+      "no_tracker_action kbButtons && jq -e '.p12.kbButtons | has(\"pin\") and has(\"delete\")' '$BASE/dom.json'"
+    blur_all
+  done
+  staged reset
+  dump
+  check "the store's roles are as staged after every hold and tap, and no selection is left" "[ \"\$(roles_now)\" = \"\$(roles_want)\" ] && jq -e '[.gest.rows[] | select(.selected)] == []' '$BASE/dom.json'"
+}
+
+# The playground (sim-sync-check.sh's): `a` drives its desktop-side device a; the hub's own database is
+# read read-only; the paired leaf's store likewise.
+a() { "$PG" a "$@"; }
+hub_sq() { sqlite3 -readonly "$PF_PLAYGROUND_DIR/hub/home/PromptFlow-Sync/sync.sqlite" "$1"; }
+hub_role() { hub_sq "select coalesce(json_extract(payload, '\$.trackerRole'), 'none') from nodes where id = '$1'"; }
+# hub_field ID KEY — a key of the hub's stored payload for node ID (a JSON true reads 1).
+hub_field() { hub_sq "select json_extract(payload, '\$.$2') from nodes where id = '$1'"; }
+# hub_last ID KEY — the hub oplog's NEWEST upsert of node ID: "device|trackerRole|KEY".
+hub_last() { hub_sq "select device_id || '|' || coalesce(json_extract(payload, '\$.trackerRole'), 'none') || '|' || coalesce(json_extract(payload, '\$.$2'), 'null') from oplog where node_id = '$1' and op = 'upsert' order by seq desc limit 1"; }
+psq() { sqlite3 -readonly "$DATA/$PLEAF" "$1"; }
+prole() { psq "select coalesce(tracker_role, 'none') from nodes where id = '$1'"; }
+sync_count() { python3 "$H" count "$SYNCLOG"; }
+sync_since() { tail -n +"$(($1 + 1))" "$SYNCLOG" | grep -E "$2"; }
+# Simulator.app syncs its pasteboard with this Mac's: checked at the start and again before every write
+# or read of the simulator's pasteboard (sim-sync-check.sh's rail).
+no_simulator_app() { if pgrep -x Simulator >/dev/null; then end_failed "Simulator.app started during the check — its pasteboard sync would carry the pairing code onto this Mac's pasteboard"; fi; }
+
+# forget_keychain [lenient] — sim-sync-check.sh's clean-up: the paired leaf's store removed and the app
+# launched on an EMPTY store there, so its own launch clean-up (a store that is not paired and names no
+# server) removes this run's keychain items (the namespace is the leaf; an uninstall keeps them) and says
+# how many in the trace; a second launch finds none. A passing run needs one removed; the trap's
+# `lenient` pass (a run that stopped before the pairing finished has none) does not. 0 done; 1 a launch
+# or the trace failed; 2 nothing was removed; 3 the second launch found something. What it saw goes to
+# $BASE/forgot.
+forget_keychain() {
+  local mark n
+  [ -n "$U" ] && [ -n "$DATA" ] && [ -n "$PLEAF" ] || return 1
+  xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1 || true
+  sleep 0.5
+  rm -f "${DATA:?}/${PLEAF:?}" "${DATA:?}/${PLEAF:?}-wal" "${DATA:?}/${PLEAF:?}-shm"
+  mark=$(sync_count)
+  SIMCTL_CHILD_PROMPTFLOW_STORE="$PLEAF" SIMCTL_CHILD_PROMPTFLOW_SYNC_TRACE=1 \
+    xcrun simctl launch --terminate-running-process "$U" "$BUNDLE" >/dev/null 2>&1 || return 1
+  wait_for 30 "sync_since $mark 'launch keychain cleanup removed='" || return 1
+  n=$(sync_since "$mark" 'launch keychain cleanup removed=' | sed -n 's/.*removed=\([0-9]*\).*/\1/p' | tail -1)
+  echo "removed=${n:-?}" >"$BASE/forgot"
+  [ "${1:-}" = lenient ] || [ "${n:-0}" -ge 1 ] || return 2
+  mark=$(sync_count)
+  SIMCTL_CHILD_PROMPTFLOW_STORE="$PLEAF" SIMCTL_CHILD_PROMPTFLOW_SYNC_TRACE=1 \
+    xcrun simctl launch --terminate-running-process "$U" "$BUNDLE" >/dev/null 2>&1 || return 1
+  wait_for 30 "sync_since $mark 'launch keychain cleanup removed=0'" || return 3
+  echo "removed=${n:-?}, then removed=0 on a second launch" >"$BASE/forgot"
+  xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1 || true
+  return 0
+}
+
+# phone-sync (03) — Part B, on sim-sync-check.sh's rails and its PF_SIM_PHONE=1 pairing: a fresh
+# playground hub on loopback and its desktop-side device a (the playground's own store, driven by its CLI:
+# the real store and sync client), which makes a project with two stages and a notPhase row through
+# `Store::set_tracker_role` and seeds the hub; the iPhone launched on a NEW, EMPTY leaf (the trace: a debug
+# build that reaches no remote hub), its first run's pairing card, device a's pairing code pasted (the
+# simulator's pasteboard behind the Simulator.app rail, a finger on the field, ⌘V — the run's only HID key,
+# sent a second time when the first only switched the device out of soft-keyboard mode)
+# and joined; the roles arrived and nothing is drawn of them (D10, D9, D11). Then the iPhone's OWN
+# structural edits of role nodes, by finger through its own UI (a hold selects a row; the selection bar):
+# the project COMPLETED; then, drilled into the project by a tap on its glyph, the second stage INDENTED
+# under the first (its flag kept, dormant: it counts as a phase there, D3) and then OUTDENTED back (a stage
+# again, D3's "counts again if the node moves back") — each a push of the node's whole structure group,
+# which an older client would have sent without the role. Device a pulls each and still holds every role
+# (and counts them as D3 / D4 say, by its own derivation); the hub's stored rows still carry trackerRole,
+# and its oplog's newest upsert of each edited node is the iPhone's, with the role; the iPhone reports as
+# an iPhone; no code or bearer in any file of the evidence; this run's keychain items removed by the app's
+# own launch clean-up.
+# sel_tap ACTION — the selection bar's ACTION button, tapped by a finger (its strip record must name it).
+sel_tap() {
+  local r n
+  dump
+  r=$(djc ".p12.selButtons[\"$1\"] // empty")
+  [ -n "$r" ] || missing "the selection bar's $1 ($(djc '.p12.selButtons | keys'))"
+  n=$(jl_count)
+  tap_rect "$r" "[data-sel-action]" "the selection bar's $1"
+  python3 "$H" first-since "$(jl)" "$n" strip action "$1" >/dev/null || inconclusive "the tap on the selection bar's $1 was taken as another button's"
+}
+# a_until SECS CMD… — device a syncs until its expectations hold (each round a sync, then the checks).
+a_until() { local secs=$1; shift; wait_for "$secs" "a sync >/dev/null 2>&1 && $*"; }
+g_phone_sync() {
+  local status_url bearer P S1 S2 N X want mark n r out code_mid f bad=""
+  phone_isolate
+  if pgrep -x Simulator >/dev/null; then inconclusive "Simulator.app is running"; fi
+  # 1. The playground hub and device a.
+  if ! "$PG" up >"$BASE/pg-up.txt" 2>&1; then record "the playground: $(tail -3 "$BASE/pg-up.txt" | tr '\n' ' ')"; inconclusive "the playground hub did not come up"; fi
+  out=$("$PG" info) || inconclusive "the playground answered no info"
+  status_url=$(echo "$out" | sed -n 's/^status_url=//p')
+  bearer=$(cat "$(echo "$out" | sed -n 's/^bearer_file=//p')")
+  [[ "$(echo "$out" | sed -n 's/^url=//p')" =~ ^http://127\.0\.0\.1:[0-9]+$ ]] || end_failed "the playground's hub is not on loopback"
+  record "the playground hub at $(echo "$out" | sed -n 's/^url=//p') (status $status_url)"
+  P=$(a add "PF63 project") && S1=$(a add --parent "$P" "PF63 stage one") && a add --parent "$S1" "PF63 phase 1.1" >/dev/null && \
+    N=$(a add --parent "$S1" "PF63 not a phase") && a add --parent "$S1" "PF63 phase 1.2" >/dev/null && \
+    S2=$(a add --parent "$P" "PF63 stage two") && a add --parent "$S2" "PF63 phase 2.1" >/dev/null && a add --parent "$S2" "PF63 phase 2.2" >/dev/null && \
+    X=$(a add "PF63 another root") || inconclusive "device a could not build its outline"
+  a role "$P" project && a role "$S1" stage && a role "$S2" stage && a role "$N" notPhase || end_failed "device a's set_tracker_role refused the roles"
+  a seed >/dev/null || inconclusive "device a could not seed the hub"
+  jq -n --arg p "$P" --arg s1 "$S1" --arg s2 "$S2" --arg n "$N" --arg x "$X" '{project: $p, s1: $s1, s2: $s2, notPhase: $n, other: $x}' >"$EV/sync-fixture.json"
+  want=$(hub_sq "select count(*) from nodes where deleted = 0")
+  check "device a set four roles through Store::set_tracker_role and seeded them: the hub's stored rows carry trackerRole project, stage, stage, notPhase ($want nodes)" \
+    "[ \"\$(hub_role $P)\" = project ] && [ \"\$(hub_role $S1)\" = stage ] && [ \"\$(hub_role $S2)\" = stage ] && [ \"\$(hub_role $N)\" = notPhase ]"
+  check "device a counts them as D3 / D4 say: the project, stage 1, stage 2" "a expect-effective '$P' project && a expect-effective '$S1' stage 1 && a expect-effective '$S2' stage 2"
+  # 2. The iPhone on a NEW, EMPTY leaf: a first run.
+  xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1 || true
+  sleep 1
+  mark=$(sync_count); n=$(jl_count)
+  SIMCTL_CHILD_PROMPTFLOW_STORE="$PLEAF" SIMCTL_CHILD_PROMPTFLOW_SPIKE=1 SIMCTL_CHILD_PROMPTFLOW_SYNC_TRACE=1 SIMCTL_CHILD_PROMPTFLOW_SYNC_POLL_SECS=15 \
+    xcrun simctl launch --terminate-running-process "$U" "$BUNDLE" >/dev/null 2>&1 || helper_failed "simctl launch (the paired leaf)" 1
+  wait_for 30 "sync_since $mark 'launch identity='" || inconclusive "the app traced no launch on the empty leaf within 30 s"
+  if sync_since "$mark" 'launch identity=ns:[0-9a-f]+ poll=15 remote=0' >/dev/null; then
+    step ok "a debug build that reaches no remote hub (the trace: launch identity=ns:… poll=15 remote=0)"
+  else
+    end_failed "not a debug build in the simulator, or a remote hub allowed (no 'launch identity=ns:… poll=15 remote=0')"
+  fi
+  wait_for 60 "python3 '$H' first-since '$(jl)' '$n' session" || inconclusive "no session record from the empty leaf's launch"
+  sleep 2
+  nf fold
+  sleep 0.6
+  dump
+  keep first-run
+  check "a first run: an empty store with no sync key, on the pairing card" \
+    "[ \"\$(psq 'select count(*) from nodes')\" = 0 ] && [ -z \"\$(psq \"select key from settings where key like 'sync.%'\")\" ] && [ \"\$(dj .pairScreen)\" = true ]"
+  # 3. Device a's pairing code, pasted by a finger on the field and ⌘V.
+  CODE=$(a pair-code) || inconclusive "device a issued no pairing code"
+  record "device a's pairing code issued (${#CODE} characters; never printed)"
+  r=$(djc '.targets[".pair-input"] // empty')
+  [ -n "$r" ] && [ "$(echo "$r" | jq .hit)" = true ] || missing "the pairing field, uncovered (.targets[\".pair-input\"]: ${r:-none})"
+  no_simulator_app
+  printf '%s' "$CODE" | xcrun simctl pbcopy "$U" || helper_failed "simctl pbcopy" 1
+  tap_rect "$r" ".pair-input" "the pairing field"
+  : >"$BASE/paired"
+  n=$(jl_count)
+  sk cmd+v >/dev/null
+  # A HID key typed into a field the SOFT keyboard is up for first switches the simulated device into
+  # hardware-keyboard mode and reaches no page (measured here, 2026-12-14: the keyboard went down, no
+  # keydown and no paste arrived; the field stayed focused). So a ⌘V that brought no paste is sent once
+  # more, into the same field — the device is in hardware mode by then, as sim-sync-check.sh's phone
+  # mode, which never leaves it, pastes on the first.
+  if ! wait_for 3 "python3 '$H' first-since '$(jl)' '$n' clipboard event paste"; then
+    record "the first ⌘V reached no page (the soft keyboard went down: the device switched to hardware-keyboard mode); ⌘V once more"
+    n=$(jl_count)
+    sk cmd+v >/dev/null
+    wait_for 3 "python3 '$H' first-since '$(jl)' '$n' clipboard event paste" || inconclusive "no paste reached the pairing field after two ⌘V"
+  fi
+  step ok "the code pasted into the pairing field (the page's paste event at the field)"
+  if wait_for 40 "[ \"\$(psq \"select value from settings where key='sync.mode'\")\" = join ] && [ \"\$(psq \"select value from settings where key='sync.bootstrapped'\")\" = 1 ] && [ \"\$(psq 'select count(*) from nodes')\" = '$want' ]"; then
+    step ok "paired by the pasted code and joined: the iPhone's store holds the hub's $want nodes"
+  else
+    end_failed "the iPhone never joined with the hub's $want nodes (mode $(psq "select value from settings where key='sync.mode'"), $(psq 'select count(*) from nodes') nodes)"
+  fi
+  no_simulator_app
+  PB=$(xcrun simctl pbpaste "$U") || helper_failed "simctl pbpaste" 1
+  check "the code cleared off the simulator's pasteboard after the join" '[ "$PB" != "$CODE" ]'
+  PB=""
+  check "the roles arrived with the join: the iPhone's store holds project, stage, stage and notPhase on the four" \
+    "[ \"\$(prole $P)\" = project ] && [ \"\$(prole $S1)\" = stage ] && [ \"\$(prole $S2)\" = stage ] && [ \"\$(prole $N)\" = notPhase ]"
+  sleep 1
+  dump
+  keep joined
+  shot 04-phone-joined
+  [ -n "$(row_text "$P")" ] || inconclusive "the project's row is not on screen after the join"
+  check "the joined outline: the project's row carries its stored role in the mirror" "jq -e --arg p '$P' '[.tracker.rows[] | select(.id == \$p)][0].role == \"project\"' '$BASE/dom.json'"
+  nothing_drawn "the joined outline"
+  # 4. The iPhone's own structural edits, by finger. (a) The project completed: a hold selects its row,
+  # the selection bar's Complete, Done.
+  blur_all
+  hold_row "$P"
+  selected_alone "$P" || inconclusive "a hold on the project's row did not select it alone"
+  sel_tap complete
+  check "Complete by finger on the project: the iPhone's store has it completed, its role still project" \
+    "wait_for 5 \"[ \\\"\\\$(psq \\\"select is_completed from nodes where id = '$P'\\\")\\\" = 1 ] && [ \\\"\\\$(prole $P)\\\" = project ]\""
+  sel_tap done
+  # (b) Drilled into the project by a tap on its glyph; the second stage indented under the first.
+  dump
+  r=$(jq -c --arg id "$P" '[.gest.rows[] | select(.id == $id)][0].glyph // empty' "$BASE/dom.json")
+  [ -n "$r" ] || missing "the project's glyph"
+  tap_rect "$r" ".glyph-slot" "the project's glyph" row "$P"
+  sleep 0.9
+  dump
+  [ "$(dj .phone.drill)" = "$P" ] || inconclusive "the glyph tap did not drill into the project (drill $(dj .phone.drill))"
+  hold_row "$S2"
+  selected_alone "$S2" || inconclusive "a hold on stage two's row did not select it alone"
+  sel_tap indent
+  check "Indent by finger on stage two: the iPhone's store has it under stage one, its role still stage" \
+    "wait_for 5 \"[ \\\"\\\$(psq \\\"select parent from nodes where id = '$S2'\\\")\\\" = '$S1' ] && [ \\\"\\\$(prole $S2)\\\" = stage ]\""
+  shot 05-phone-indented
+  # Device a pulls both edits.
+  if a_until 45 "a expect-completed '$P' true >/dev/null 2>&1 && a expect-parent '$S2' '$S1' >/dev/null 2>&1"; then
+    step ok "device a pulled the iPhone's first two structural edits (the project completed, stage two under stage one)"
+  else
+    end_failed "device a never received the iPhone's completion and indent within 45 s"
+  fi
+  check "device a still holds every role after them: project, stage, stage (dormant under stage one), notPhase" \
+    "a expect-role '$P' project && a expect-role '$S1' stage && a expect-role '$S2' stage && a expect-role '$N' notPhase"
+  check "…and counts them by its own derivation: the completed project still a project, stage one stage 1, stage two now its phase 3 (D3: a stage's child flagged stage is a phase)" \
+    "a expect-effective '$P' project && a expect-effective '$S1' stage 1 && a expect-effective '$S2' phase 3"
+  # (c) Stage two outdented back: the same selection, the bar's Outdent.
+  sel_tap outdent
+  check "Outdent by finger on stage two: the iPhone's store has it back under the project, its role still stage" \
+    "wait_for 5 \"[ \\\"\\\$(psq \\\"select parent from nodes where id = '$S2'\\\")\\\" = '$P' ] && [ \\\"\\\$(prole $S2)\\\" = stage ]\""
+  sel_tap done
+  if a_until 45 "a expect-parent '$S2' '$P' >/dev/null 2>&1"; then
+    step ok "device a pulled the iPhone's outdent (stage two back under the project)"
+  else
+    end_failed "device a never received the iPhone's outdent within 45 s"
+  fi
+  check "device a still holds every role, and stage two counts again as stage 2 (D3: it counts again when it moves back)" \
+    "a expect-role '$P' project && a expect-role '$S1' stage && a expect-role '$S2' stage && a expect-role '$N' notPhase && a expect-effective '$S2' stage 2 && a expect-effective '$P' project"
+  dev=$(psq "select value from settings where key = 'sync.device_id'")
+  record "the iPhone's device id: $dev"
+  # 5. The hub's stored payload, and whose push it was.
+  check "the hub's stored rows still carry trackerRole project, stage, stage, notPhase — the project completed and stage two back under it, as the iPhone left them" \
+    "[ \"\$(hub_role $P)\" = project ] && [ \"\$(hub_role $S1)\" = stage ] && [ \"\$(hub_role $S2)\" = stage ] && [ \"\$(hub_role $N)\" = notPhase ] && [ \"\$(hub_field $P isCompleted)\" = 1 ] && [ \"\$(hub_field $S2 parent)\" = '$P' ]"
+  record "the hub oplog's newest upserts (device|trackerRole|the edited key): the project $(hub_last "$P" isCompleted), stage two $(hub_last "$S2" parent)"
+  check "the hub's oplog: the newest upsert of the project and of stage two is the iPhone's own push ($dev), each carrying its trackerRole" \
+    "[ -n '$dev' ] && [ \"\$(hub_last $P isCompleted)\" = '$dev|project|1' ] && [ \"\$(hub_last $S2 parent)\" = '$dev|stage|$P' ]"
+  check "the hub lists the iPhone as an iPhone (label iPhone, model iPhone…)" \
+    "curl -s -m 5 '$status_url/stats' | jq -e '[.devices[] | select(.label == \"iPhone\" and (.model | startswith(\"iPhone\")))] | length == 1'"
+  dump
+  check "the iPhone still draws nothing of the roles inside the project" "jq -e '([.tracker.rows[] | .chip == null] | all) and .tracker.drawn == {chips: 0, panes: 0, play: 0}' '$BASE/dom.json'"
+  # 6. Privacy (sim-sync-check.sh's step 13, for the files this run keeps): no code, no piece of it, no
+  # bearer — in every file swept, each of which must exist and hold something.
+  cp "$DATA/spike.jsonl" "$BASE/spike-now.jsonl" 2>/dev/null || true
+  code_mid=${CODE:$(( ${#CODE} / 3 )):24}
+  for f in "$BASE/spike-now.jsonl" "$LOG" "$EV/app-log-all.txt" "$SYNCLOG" "$BASE/transcript.log" "$EV/evidence.txt" "$EV/judgement.txt"; do
+    if [ ! -s "$f" ]; then bad="$bad $(basename "$f") (missing or empty)"; continue; fi
+    if grep -qi 'pfpair' "$f"; then bad="$bad $(basename "$f") (a pairing code)"; fi
+    if [ -n "$code_mid" ] && grep -qF "$code_mid" "$f"; then bad="$bad $(basename "$f") (a piece of the code)"; fi
+    if grep -qF "$bearer" "$f"; then bad="$bad $(basename "$f") (the bearer)"; fi
+  done
+  rm -f "$BASE/spike-now.jsonl"
+  check "no pairing code, no piece of it and no bearer in the spike log, the app's logs (its whole unified log among them), the transcript, the evidence or the judgement${bad:+ —$bad}" "[ -z '$bad' ]"
+  CODE=""
+  # 7. This run's keychain items, removed by the app's own launch clean-up.
+  if forget_keychain; then
+    : >"$BASE/keychain-cleared"
+    step ok "this run's keychain items removed by the app's own launch clean-up on an empty store at the paired leaf ($(cat "$BASE/forgot"))"
+  else
+    step FAILED "the keychain clean-up at the paired leaf (exit $?; $(cat "$BASE/forgot" 2>/dev/null || echo 'nothing traced'))"
+  fi
+}
+
+# body_phone — the phone mode's run: simkeys, the run's own iPhone Air and its log streams (the sync
+# trace's among them), the three groups.
+body_phone() {
+  local g
+  say "Project Tracker check, the PHONE mode — app $(basename "$APP") built from $SHA, an iPhone Air of its own, store leaves $LEAF and $PLEAF, gating [${GATING[*]+${GATING[*]}}]${ONLY:+ — only: $ONLY}"
+  echo "app $APP, built from $SHA; the phone mode; stores $LEAF, $PLEAF; gating [${GATING[*]+${GATING[*]}}]; $(date)" >>"$EV/evidence.txt"
+  say "--- build the driver"
+  swiftc -O "$REPO/scripts/simkeys.swift" -o "$SIMKEYS" 2>&1 | grep -v warning || true
+  [ -x "$SIMKEYS" ] || { echo "FAILED: simkeys did not build" >&3; return 1; }
+  : >"$SYNCLOG"
+  say "--- the check's own iPhone Air"
+  if make_phone_device; then
+    say "  $DEVNAME ($U) booted"
+    xcrun simctl spawn "$U" log stream --style compact \
+      --predicate 'process == "PromptFlow" AND (eventMessage CONTAINS "[pf-kb" OR eventMessage CONTAINS "[pf-shell" OR eventMessage CONTAINS "[pf-input")' >>"$LOG" 2>/dev/null &
+    LOGPID=$!
+    xcrun simctl spawn "$U" log stream --style compact --predicate 'process == "PromptFlow"' >>"$EV/app-log-all.txt" 2>/dev/null &
+    LOGALLPID=$!
+    xcrun simctl spawn "$U" log stream --style compact \
+      --predicate 'process == "PromptFlow" AND (eventMessage CONTAINS "[pf-sync" OR eventMessage CONTAINS "PROMPTFLOW_")' >>"$SYNCLOG" 2>/dev/null &
+    LOGSYNCPID=$!
+    sleep 2
+  else
+    note "could not create and boot an iPhone Air on iOS 26.5 (every group is INCONCLUSIVE: no device)"
+    U=""
+  fi
+  for g in phone-launch phone-hidden phone-sync; do
+    run_group "$g" "g_${g//-/_}"
+    if [ "$g" = phone-launch ]; then
+      [ -f "$BASE/data" ] && { DATA=$(cat "$BASE/data"); STORE="$DATA/$LEAF"; }
+      [ -f "$BASE/cal" ] && CAL=$(cat "$BASE/cal")
+    fi
+  done
+  [ -n "$DATA" ] && [ -f "$DATA/spike.jsonl" ] && cp "$DATA/spike.jsonl" "$EV/spike.jsonl"
+  : >"$EV/BODY_DONE"
+}
+
 # ---- the runner --------------------------------------------------------------------------------
 gating_of() { local g; for g in "${GATING[@]+"${GATING[@]}"}"; do [ "$g" = "$1" ] && return 0; done; return 1; }
 selected() {
   [ -z "$ONLY" ] && return 0
-  case "$1" in launch|promote) return 0 ;; esac
+  case "$1" in launch|promote|phone-launch) return 0 ;; esac
   case " $ONLY " in *" $1 "*) return 0 ;; esac
   return 1
 }
@@ -1467,6 +2086,7 @@ run_group() {
 
 body() {
   local g
+  if [ -n "$PHONE" ]; then body_phone; return; fi
   say "Project Tracker check — app $(basename "$APP") built from $SHA, a device of its own copied from $SHARED, store leaf $LEAF, gating [${GATING[*]+${GATING[*]}}]${ONLY:+ — only: $ONLY}"
   echo "app $APP, built from $SHA; store $LEAF; gating [${GATING[*]+${GATING[*]}}]; $(date)" >>"$EV/evidence.txt"
   say "--- build the driver"
@@ -1505,10 +2125,12 @@ finish() {
   rc=$(python3 "$H" summary "$EV" "${GATING[*]+${GATING[*]}}" $GROUP_KEYS) || rc=1
   cat "$EV/summary.txt"
   if [ -n "$SAVE_SHOTS" ] && [ "$rc" = 0 ] && [ -z "$SELFTEST" ]; then save_shots; fi
+  local what="PROJECT TRACKER CHECK"
+  [ -z "$PHONE" ] || what="PROJECT TRACKER PHONE CHECK"
   case "$rc" in
-    0) say "PROJECT TRACKER CHECK PASSED (gating: ${GATING[*]+${GATING[*]}})" ;;
-    2) say "PROJECT TRACKER CHECK INCONCLUSIVE — re-run it, never count it" ;;
-    *) say "PROJECT TRACKER CHECK FAILED" ;;
+    0) say "$what PASSED (gating: ${GATING[*]+${GATING[*]}})" ;;
+    2) say "$what INCONCLUSIVE — re-run it, never count it" ;;
+    *) say "$what FAILED" ;;
   esac
   return "$rc"
 }
