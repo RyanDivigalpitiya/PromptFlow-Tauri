@@ -52,6 +52,8 @@ interface WS {
   focusField: "main" | "note";
   caretIntent: unknown;
   exemptPruneOnce: string | null;
+  /** D12's view state, which nothing here may write (step 5.9). */
+  tracker: unknown;
   clearFocus(): void;
   setExemptPruneOnce(id: string | null): void;
   focusNode(id: string, field?: "main" | "note", caret?: unknown): void;
@@ -62,6 +64,7 @@ vi.mock("./windowState", () => ({
     focusField: "main",
     caretIntent: { type: "end" },
     exemptPruneOnce: null,
+    tracker: null,
     clearFocus() {
       env.calls.push("clearFocus");
       set({ focusId: null, focusField: "main" });
@@ -286,5 +289,33 @@ describe("leaving by itself (D9)", () => {
     env.shown = false;
     for (const cb of [...env.widthSubs]) cb("compact");
     expect(P.presentingNow()).toBe(false);
+  });
+});
+
+describe("a round trip changes no view state (D12, step 5.9)", () => {
+  it("entering and leaving — by Play, by Esc and by itself — write only the outline's focus in the window state, never its tracker view", () => {
+    // Every part of D12's view set away from its default: clicked chevrons, a fold, a height, a hidden project,
+    // both switches flipped and a dragged marker.
+    const view = { chevrons: { pa: { a1: false, a2: true } }, folded: ["pb"], paneHeight: 260, present: { hidden: ["pc"], showMarker: false, autoCollapse: true, markers: { pa: "a2" } } };
+    useWindowState.setState({ tracker: view });
+    const json = JSON.stringify(view);
+    editRow("r1");
+    const changed = new Set<string>();
+    const off = useWindowState.subscribe((s, prev) => {
+      for (const k of Object.keys(s) as (keyof WS)[]) if (s[k] !== prev[k]) changed.add(k);
+    });
+    P.togglePresentation();
+    P.togglePresentation();
+    P.enterPresentation();
+    esc();
+    P.enterPresentation();
+    env.shown = false;
+    for (const cb of [...env.structureSubs]) cb();
+    off();
+    expect(P.presentingNow()).toBe(false);
+    expect(useWindowState.getState().tracker).toBe(view);
+    expect(JSON.stringify(useWindowState.getState().tracker)).toBe(json);
+    expect([...changed].every((k) => ["focusId", "focusField", "caretIntent", "exemptPruneOnce"].includes(k))).toBe(true);
+    expect(changed.has("focusId")).toBe(true);
   });
 });

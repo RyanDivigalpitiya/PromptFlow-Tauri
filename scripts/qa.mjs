@@ -27428,6 +27428,9 @@ qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.1: Play, the
 // label read-only — the row's points and cursors, its role, one fold per click, the chevrons still expanding and
 // collapsing, the row's hover instant in and fading out, the iPad's taps and 44 / 14 em band, and D16's AUTO-COLLAPSE
 // read from the window's view.
+// Step 5.9's (V1–V2): a round trip changes nothing of the window's view state — every part of it set, compared as the
+// persisted bytes and as drawn — and the outline's scroll place, rows, collapse and edited row survive it, on the
+// desktop page by Esc and by Play and on the iPad page by a finger.
 const trackerPresent = await (async () => {
   const checks = [];
   const log = {};
@@ -27476,8 +27479,8 @@ const trackerPresent = await (async () => {
       await pg.waitForTimeout(400);
       return pg;
     };
-    const padPage = async (nodes, { width = 1032, height = 1376, idiom = "pad", hasTouch = false } = {}) => {
-      const pg = await shellPage(snap(nodes), { width, height, idiom, hasTouch, init: APP_IMPORT + PERSIST() });
+    const padPage = async (nodes, { width = 1032, height = 1376, idiom = "pad", hasTouch = false, persist = {} } = {}) => {
+      const pg = await shellPage(snap(nodes), { width, height, idiom, hasTouch, init: APP_IMPORT + PERSIST(persist) });
       pages.push(pg);
       await pg.waitForTimeout(400);
       return pg;
@@ -29368,6 +29371,124 @@ const trackerPresent = await (async () => {
     checks.push([`31 H5 (5.5, D16): the switch on in the view (${h5.auto}), presenting, at rest ${JSON.stringify(h5.rest)} open; (a) Ceres hidden, Apollo's PHASE 3 expanded: open ${JSON.stringify(h5.a.open)} (Ceres's own default under its hidden row), Apollo ${JSON.stringify(h5.a.pa)}, Borealis ${JSON.stringify(h5.a.pb)}, Ceres's entry ${JSON.stringify(h5.a.pc)}; (b) Ceres shown, its PHASE 4 expanded: open ${JSON.stringify(h5.b.open)}; (c) collapses close only their own (${JSON.stringify(h5.c1.open)}, then ${JSON.stringify(h5.c2)} and its title ${JSON.stringify(h5.c3.open)}); (d) off: ${JSON.stringify(h5.d)}; (e) docked with it on: ${JSON.stringify(h5.e.open)}; nothing sent (${JSON.stringify(h5.cmds)})`, h5ok]);
 
     await hp.close();
+
+    qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.9: a round trip changes no chevron and no fold");
+    // Step 5.9's checks (V1–V2): entering or leaving Presentation Mode changes nothing of the window's view state (D12) —
+    // the clicked chevrons, the folds, the hidden projects, both switches, the dragged markers and the pane's height,
+    // compared as the persisted bytes and as drawn — and the outline's own state (its scroll place, rendered rows,
+    // collapse and the row being edited with its caret) survives the round trip. V1 on the desktop page, by Esc and by
+    // Play; V2 on the iPad page by a finger's taps on Play.
+    // Every part of the view away from its default (AUTO-COLLAPSE on too, so entering must not run it), in the key
+    // order the sanitizer writes, so the loaded view reads back as exactly these bytes.
+    const SEEDED = {
+      chevrons: { pa: { pap2: false, pbp1: true }, pc: { pcp0: false, pcp4: true, pcp9: true } },
+      folded: ["pb"],
+      paneHeight: 300,
+      present: { hidden: ["pc"], showMarker: false, autoCollapse: true, markers: { pa: "pbp2" } },
+    };
+    /** Everything a round trip must leave as it was: the view's bytes, both persisted payloads, the folds, chevrons and
+     * gone rows as drawn, the pane's box, the outline's scroll place, rendered rows, collapse and its edited row's caret. */
+    const roundOf = async (pg) => {
+      const st = await presOf(pg);
+      const drawn = await pg.evaluate(async () => {
+        const ws = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+        const sc = document.querySelector(".outline-scroll");
+        return {
+          view: JSON.stringify(ws.tracker),
+          win: localStorage.getItem("pf.win.main"),
+          seed: localStorage.getItem("pf.lastWindowState"),
+          shut: [...document.querySelectorAll(".tracker-project")].map((p) => `${p.dataset.projectId}:${p.classList.contains("tracker-shut")}`),
+          open: [...document.querySelectorAll(".tracker-cell")].filter((c) => c.classList.contains("tracker-open")).map((c) => c.dataset.phaseId),
+          gone: [...document.querySelectorAll(".pm-prow")].map((r) => `${r.querySelector(".tracker-project").dataset.projectId}:${r.classList.contains("pm-gone")}`),
+          shown: [...document.querySelectorAll(".pm-prow")].filter((r) => r.getBoundingClientRect().height > 0).map((r) => r.querySelector(".tracker-project").dataset.projectId),
+          paneH: Math.round(document.querySelector(".tracker-pane").getBoundingClientRect().height * 100) / 100,
+          outlineTop: sc.scrollTop,
+          rows: [...sc.querySelectorAll(".vrow")].map((r) => +r.dataset.index).sort((a, b) => a - b),
+        };
+      });
+      return { ...drawn, on: st.on, focusId: st.focusId, row: st.row, caret: st.caret, collapsed: st.collapsed };
+    };
+    /** `a` and `b` alike in every part a round trip keeps (`on`, and the focus while presenting, aside). */
+    const keptAll = (a, b) => ["view", "win", "seed", "shut", "open", "gone", "paneH", "outlineTop", "rows", "collapsed", "focusId", "row", "caret"].every((k) => same(a[k], b[k]));
+    const diffOf = (a, b) => ["view", "win", "seed", "shut", "open", "gone", "paneH", "outlineTop", "rows", "collapsed", "focusId", "row", "caret"].filter((k) => !same(a[k], b[k]));
+    const QUIET = 400; // past the window state's 250 ms persist
+
+    // ---- V1 (5.9, D12): the desktop page, by Esc and by Play -------------------------------------------------------------
+    // Seeded with every part of the view set, a parent collapsed, the outline scrolled to its middle and a row there edited
+    // with its caret 6 in: Play — the view's bytes and both persisted payloads unchanged, every chevron and fold drawn as
+    // docked (Ceres gone, its chevrons kept), nothing run by AUTO-COLLAPSE; Esc — everything as before, the row's caret
+    // back at 6; Play twice — the same again.
+    const v1 = {};
+    {
+      const vp = await deskPage(LAYOUT_NODES, { persist: { tracker: SEEDED, collapsed: ["pk"] } });
+      const pg = vp;
+      await park(pg);
+      await pg.evaluate(() => {
+        const sc = document.querySelector(".outline-scroll");
+        sc.scrollTop = Math.round((sc.scrollHeight - sc.clientHeight) / 2);
+      });
+      await settle(pg);
+      v1.rowId = await pg.evaluate(() => {
+        const sc = document.querySelector(".outline-scroll");
+        const b = sc.getBoundingClientRect();
+        return document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)?.closest(".node-row")?.dataset.nodeId ?? null;
+      });
+      await wsCall(pg, "focusNode", v1.rowId, "main", { type: "at", offset: 6 });
+      await settle(pg);
+      await pg.waitForTimeout(QUIET);
+      const mark = await callsNow(pg);
+      v1.before = await roundOf(pg);
+      await clickPlay(pg);
+      await pg.waitForTimeout(QUIET);
+      v1.during = await roundOf(pg);
+      await press(pg, "Escape");
+      await pg.waitForTimeout(QUIET);
+      v1.after = await roundOf(pg);
+      await clickPlay(pg);
+      await pg.waitForTimeout(QUIET);
+      v1.during2 = await roundOf(pg);
+      await clickPlay(pg);
+      await pg.waitForTimeout(QUIET);
+      v1.after2 = await roundOf(pg);
+      v1.cmds = await cmdsSince(pg, mark);
+      await pg.close();
+    }
+    log.v1 = { rowId: v1.rowId, before: { ...v1.before, win: undefined, seed: undefined }, during: { on: v1.during.on, shown: v1.during.shown, diff: diffOf(v1.during, v1.before) }, after: diffOf(v1.after, v1.before), after2: diffOf(v1.after2, v1.before), cmds: v1.cmds };
+    const v1during = (d) => d.on && ["view", "win", "seed", "shut", "open", "gone"].every((k) => same(d[k], v1.before[k])) && same(d.shown, ["pa", "pb"]) && d.focusId === null;
+    const v1ok =
+      v1.rowId !== null && v1.before.view === JSON.stringify(SEEDED) && !v1.before.on && v1.before.win !== null && v1.before.win.includes(JSON.stringify(SEEDED)) &&
+      same(v1.before.shut, ["pa:false", "pb:true", "pc:false"]) && same(v1.before.open, ["pbp1", "pbq1", "pcp4", "pcp9"]) && same(v1.before.gone, ["pa:false", "pb:false", "pc:true"]) && near(v1.before.paneH, 300, 0.6) &&
+      v1.before.outlineTop > 0 && same(v1.before.collapsed, ["pk"]) && v1.before.focusId === v1.rowId && v1.before.row === v1.rowId && v1.before.caret === 6 &&
+      v1during(v1.during) && v1during(v1.during2) &&
+      !v1.after.on && keptAll(v1.after, v1.before) && !v1.after2.on && keptAll(v1.after2, v1.before) && same(v1.cmds, []);
+    checks.push([`31 V1 (5.9, D12): the view seeded with every part set (${v1.before.view}), the outline scrolled to ${v1.before.outlineTop} with "pk" collapsed and ${v1.rowId} edited at ${v1.before.caret}: presenting the view's bytes and both persisted payloads unchanged (${["view", "win", "seed"].every((k) => same(v1.during[k], v1.before[k]))}), the folds and chevrons drawn as docked (${same(v1.during.shut, v1.before.shut)}, open ${JSON.stringify(v1.during.open)}), Ceres gone (shown ${JSON.stringify(v1.during.shown)}); after Esc ${diffOf(v1.after, v1.before).length ? `CHANGED ${JSON.stringify(diffOf(v1.after, v1.before))}` : "nothing changed"} (the caret back at ${v1.after.caret} in ${v1.after.row}, the pane ${v1.after.paneH} px, scrollTop ${v1.after.outlineTop}); after Play twice ${diffOf(v1.after2, v1.before).length ? `CHANGED ${JSON.stringify(diffOf(v1.after2, v1.before))}` : "nothing changed"}; nothing sent (${JSON.stringify(v1.cmds)})`, v1ok]);
+
+    // ---- V2 (5.9, D12, D19): the iPad page, by a finger -------------------------------------------------------------------
+    // The same seeded view on the iPad page with a touchscreen: a tap on Play and a tap on it again; the view's bytes, the
+    // persisted payloads and every fold and chevron as drawn are as before, presenting and after.
+    const v2 = {};
+    {
+      const tp = await padPage(LAYOUT_NODES, { hasTouch: true, persist: { tracker: SEEDED } });
+      const tapPlay = async () => {
+        const bb = await tp.locator(PLAY).boundingBox();
+        await tp.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+        await settle(tp);
+        await tp.waitForTimeout(QUIET);
+      };
+      await tp.waitForTimeout(QUIET);
+      v2.before = await roundOf(tp);
+      await tapPlay();
+      v2.during = await roundOf(tp);
+      await tapPlay();
+      v2.after = await roundOf(tp);
+      await tp.close();
+    }
+    log.v2 = { before: { view: v2.before.view, shut: v2.before.shut, open: v2.before.open, paneH: v2.before.paneH }, during: { on: v2.during.on, diff: diffOf(v2.during, v2.before) }, after: diffOf(v2.after, v2.before) };
+    const v2ok =
+      v2.before.view === JSON.stringify(SEEDED) && !v2.before.on && same(v2.before.open, ["pbp1", "pbq1", "pcp4", "pcp9"]) &&
+      v2.during.on && ["view", "win", "seed", "shut", "open", "gone"].every((k) => same(v2.during[k], v2.before[k])) && same(v2.during.shown, ["pa", "pb"]) &&
+      !v2.after.on && keptAll(v2.after, v2.before);
+    checks.push([`31 V2 (5.9, D12, D19): the iPad page, the same seeded view (${v2.before.view === JSON.stringify(SEEDED)}): a finger's tap on Play presents (${v2.during.on}) with the view, the persisted payloads, the folds and the chevrons as before (${["view", "win", "seed", "shut", "open", "gone"].every((k) => same(v2.during[k], v2.before[k]))}), and a second tap leaves with ${diffOf(v2.after, v2.before).length ? `CHANGED ${JSON.stringify(diffOf(v2.after, v2.before))}` : "nothing changed"}`, v2ok]);
 
     await dp.close();
     ranToEnd = true;
