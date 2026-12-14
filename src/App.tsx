@@ -310,7 +310,8 @@ export default function App() {
   // The iPad main menu's Edit ▸ Undo / Redo (M2) reach the store through here, so they are
   // refused while a question or the template sheet is up — the menu bar must never change
   // the outline behind a modal, as ⌘Z is swallowed there below. The Mac's menu bar goes to
-  // the store directly (its clicked Edit ▸ Undo behind the sheet is the accepted gap).
+  // the store directly: its clicked Edit ▸ Undo behind the sheet, and while presenting, is the
+  // accepted gap (an amendment on the Project Tracker's hub plan since its Phase 5 review).
   useEffect(() => {
     const un = onMenuUndoRedo((which) => {
       // Presentation Mode too (D13: nothing edits while it is on).

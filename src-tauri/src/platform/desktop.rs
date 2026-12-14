@@ -312,7 +312,10 @@ pub fn setup(app: &mut tauri::App, path: std::path::PathBuf) -> tauri::Result<()
         "pf-new-window" => {
             let _ = spawn_window(app);
         }
-        // The store's ONE undo path, shared with the `undo` command and the iOS main menu.
+        // The store's ONE undo path, shared with the `undo` command and the iOS main menu. A CLICK
+        // here goes to the store directly, whatever the page shows (M2): behind the template sheet
+        // and while a window presents (the Project Tracker's D13) it is the accepted gap, recorded
+        // on the hub — only the key equivalent, which the page swallows there, is refused.
         "pf-undo" => {
             let _ = crate::commands::undo_local(app);
         }
