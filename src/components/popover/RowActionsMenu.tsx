@@ -54,6 +54,19 @@
 //      — the caret stays in the row editor — so a press-opened menu keeps translation 6 as
 //      written. The trigger itself says `aria-haspopup="menu"` and `aria-expanded` (NodeRow,
 //      TopBar), as the Design System's kebab below does.
+//  12. CHECKBOX entries (`RowAction.checked`, the Project Tracker plan's step 5.3 — Presentation
+//      Mode's PROJECTS menu): `role="menuitemcheckbox"` with `aria-checked`, a box drawn in the
+//      glyph's place (`.ram-check`, ticked with the adopted Checkmark, `icons/IconCheckmark`), and
+//      a click that flips the entry WITHOUT closing the menu, so several rows can be ticked in one
+//      visit; the outside press and Escape still close it. The keyboard walk (11) reaches them.
+//  13. A host's shape for the panel: `align: "center"` (the Design System's own `placePopover`
+//      already centres; only the prop's type was narrower), `baseWidth` (the panel's width at
+//      scale 1, 208 unless given) and `className` (added to the panel's, for the host's own tokens —
+//      the checkbox's ticked fill and tick, `--ram-check-on` / `--ram-check-tick`).
+//  14. `fixedAnchor`: a trigger no scroll can carry (Presentation Mode's top area). A scroll of
+//      anything that does not hold the trigger then leaves the panel open — it moved nothing the
+//      panel was placed against; a scroll of the trigger's own scroller still closes it, as every
+//      resize does. Without it every scroll closes the menu, as written.
 // Everything else — placement on open, the portal, the tail, the scroller, the three
 // phases, the capture-phase dismissal, inert and `aria-hidden` while closing, the focus
 // guard, the tones, the disabled kinds and the QA hooks — is the Design System's,
@@ -92,8 +105,8 @@
 // Props-driven and stateless with respect to the app: the caller builds `actions`
 // per row. Self-contained on purpose — a SPARC UI Component never imports its host
 // app, so its glyphs and the hover class string are written out here.
-// (PromptFlow: two imports from the app — `isPhantomPress`, translation 3, and
-// `visibleViewport`, translation 9.)
+// (PromptFlow: three imports from the app — `isPhantomPress`, translation 3,
+// `visibleViewport`, translation 9, and the adopted Checkmark, translation 12.)
 
 import {
   Fragment,
@@ -106,6 +119,7 @@ import {
   type SVGProps,
 } from "react";
 import { createPortal } from "react-dom";
+import { IconCheckmark } from "../../icons/IconCheckmark";
 import { isPhantomPress } from "../../lib/platform";
 import { visibleViewport } from "../../lib/windowChrome";
 import {
@@ -218,6 +232,10 @@ export type RowAction = {
    *  message naming a permission that does not exist sends them hunting for a
    *  checkbox nobody can tick. */
   title?: string;
+  /** PromptFlow: a CHECKBOX entry (translation 12) — ticked or not. Its box takes the glyph's
+   *  place (`Icon` is not drawn), it is a `menuitemcheckbox`, and its click runs `onClick`
+   *  (which flips whatever it stands for) and leaves the menu OPEN. Undefined: an action. */
+  checked?: boolean;
 };
 
 /** Panel width at UI scale 1. A number rather than a class because `placePopover`
@@ -264,8 +282,8 @@ const TONE_CLASS: Record<RowActionTone, string> = {
  * PromptFlow: its chrome scales by an inline font-size, not the root's, so the scale is
  * handed in — the same one the panel's `16 × scale` font-size uses (translation 1).
  */
-function panelWidth(scale: number): number {
-  return Number.isFinite(scale) && scale > 0 ? Math.round(PANEL_W_BASE * scale) : PANEL_W_BASE;
+function panelWidth(scale: number, base = PANEL_W_BASE): number {
+  return Number.isFinite(scale) && scale > 0 ? Math.round(base * scale) : base;
 }
 
 /** A trigger's viewport rect, or a point as a zero-width one. */
@@ -286,9 +304,13 @@ export function RowActionsPanel({
   ignore,
   scale = 1,
   focusFirst = false,
+  baseWidth,
+  className,
+  fixedAnchor = false,
 }: {
   anchor: MenuAnchor;
-  align: "left" | "right";
+  /** PromptFlow: `"center"` too (translation 13). */
+  align: "left" | "right" | "center";
   actions: RowAction[];
   phase: PopoverPhase;
   hide: () => void;
@@ -296,15 +318,22 @@ export function RowActionsPanel({
   scale?: number;
   /** PromptFlow: opened from the keyboard — focus to the first enabled item (translation 11). */
   focusFirst?: boolean;
+  /** PromptFlow: the panel's width at scale 1 (translation 13); 208 when not given. */
+  baseWidth?: number;
+  /** PromptFlow: the host's own class on the panel, for its tokens (translation 13). */
+  className?: string;
+  /** PromptFlow: the trigger sits where no scroll can carry it (translation 14). */
+  fixedAnchor?: boolean;
 }) {
   const [box, setBox] = useState<PopoverBox | null>(null);
-  const panelW = panelWidth(scale);
+  const panelW = panelWidth(scale, baseWidth);
   const menuRef = useRef<HTMLDivElement>(null);
   const focusedFirst = useRef(false);
 
-  /** PromptFlow: the items the keyboard can reach — every enabled one (translation 11). */
+  /** PromptFlow: the items the keyboard can reach — every enabled one, a checkbox entry too
+   *  (translations 11, 12). */
   const enabledItems = (): HTMLElement[] =>
-    Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])') ?? []);
+    Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"]), [role="menuitemcheckbox"]:not([aria-disabled="true"])') ?? []);
 
   const hide = () => {
     // ⚠ TAKE FOCUS OUT BEFORE `aria-hidden` GOES ON. The closing panel is stamped
@@ -434,6 +463,9 @@ export function RowActionsPanel({
     const onScrollResize = (e: Event) => {
       // PromptFlow: the panel's own scroller is not the anchor moving (translation 7).
       if (e.target instanceof Node && menuRef.current?.contains(e.target)) return;
+      // PromptFlow: nor, for a trigger no scroll can carry, a scroll of anything that does not
+      // hold it (translation 14). A resize is no scroll: it still closes the panel.
+      if (fixedAnchor && e.type === "scroll" && ignore && !(e.target instanceof Node && e.target.contains(ignore))) return;
       hide();
     };
     window.addEventListener("pointerdown", onDown, true);
@@ -507,8 +539,9 @@ export function RowActionsPanel({
       // it.
       //
       // z must clear 50, the modal backdrops, or a menu opened inside a
-      // dialog paints underneath it. (PromptFlow: `.ram-panel` is z 70.)
-      className={`ram-panel ${anim}`}
+      // dialog paints underneath it. (PromptFlow: `.ram-panel` is z 70; a host's
+      // own class follows, translation 13.)
+      className={`ram-panel ${anim}${className ? ` ${className}` : ""}`}
     >
       <PopoverTail
         // The bump sits on the edge FACING the trigger, which is the
@@ -535,6 +568,8 @@ export function RowActionsPanel({
           // action glyph.
           const refused = a.disabled && a.disabledKind !== "unavailable";
           const Glyph = refused ? IconLock : a.Icon;
+          // PromptFlow: a checkbox entry (translation 12).
+          const isCheck = a.checked !== undefined;
           return (
             // A Fragment, not a `display: contents` wrapper — the panel is
             // measured, and an extra box in the flow is one more thing that
@@ -555,7 +590,9 @@ export function RowActionsPanel({
               )}
               <button
                 type="button"
-                role="menuitem"
+                // PromptFlow: a checkbox entry says so, and whether it is ticked (translation 12).
+                role={isCheck ? "menuitemcheckbox" : "menuitem"}
+                aria-checked={isCheck ? a.checked : undefined}
                 // ⚠ `aria-disabled`, NOT the `disabled` attribute, and the
                 // difference is the whole feature. Chrome suppresses the
                 // native tooltip on a disabled form control — so a greyed
@@ -591,7 +628,8 @@ export function RowActionsPanel({
                   // still on screen, rather than dismissing it and looking
                   // like the action ran.
                   if (a.disabled) return;
-                  hide();
+                  // PromptFlow: a checkbox entry flips and the menu stays open (translation 12).
+                  if (!isCheck) hide();
                   a.onClick();
                 }}
                 // `p-2`, equal on all four sides, per the house padding rule:
@@ -622,7 +660,14 @@ export function RowActionsPanel({
               >
                 {/* `aria-hidden` is stamped HERE, not asked of the call site
                     — see the `Icon` doc comment. */}
-                {Glyph && <Glyph className={ICON_CLASS} aria-hidden />}
+                {isCheck ? (
+                  // PromptFlow: the checkbox's box, in the glyph's place (translation 12).
+                  <span className={"ram-check" + (a.checked ? " ram-checked" : "")} aria-hidden>
+                    <IconCheckmark />
+                  </span>
+                ) : (
+                  Glyph && <Glyph className={ICON_CLASS} aria-hidden />
+                )}
                 {/* `min-w-0` so a long label truncates inside the panel
                     instead of pushing the flex row wider than the box that
                     clips it.

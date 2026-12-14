@@ -580,6 +580,100 @@
   min-height: calc(30em / 14);
 }
 
+/* ---- Presentation Mode (step 5.3): PROJECTS (N VISIBLE) ---- */
+
+/* pt.css `.pm-pick`, in its own 13 px em (v / 13): the words upper-cased by CSS, the chevron glyph after them, 8 / 13
+   em of padding on all four sides and 8 between the words and the glyph; the dim at rest, and hovered — or with its
+   menu up (`.open`) — the text colour on a 5 % wash, arriving at once and fading out over 200 ms (the house rule). */
+.pm-pick {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(8em / 13);
+  padding: calc(8em / 13);
+  border-radius: calc(6em / 13);
+  color: var(--text-dim);
+  font-size: calc(13em / 14);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+  transition:
+    color 200ms ease,
+    background-color 200ms ease;
+}
+
+.pm-pick:hover,
+.pm-pick.open {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+  transition-duration: 0s;
+}
+
+/* pt.css `.ic` on the 12-unit chevron, at its 1.8 stroke. */
+.pm-pick svg {
+  display: block;
+  flex: none;
+  width: calc(12em / 13);
+  height: calc(12em / 13);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* The menu (ProjectsMenu.tsx): the SPARC Design System's Row Actions Menu, portaled to <body>, so these are its own
+   tokens, not the pane's: a ticked row's box in the tracker's blue (D18, pt.css `.pm-checked .pm-check`) with a white
+   tick. */
+.pm-menu {
+  --ram-check-on: #0055ff;
+  --ram-check-tick: #fff;
+}
+
+/* ---- Presentation Mode (step 5.3): the project rows ---- */
+
+/* Each project sits in its row, `.pm-prow` > `.pm-prowclip` (ProjectTracker.tsx), rendered in both modes so nothing
+   under them remounts; docked both are `display: contents`, no boxes, and the list lays out as before. A project
+   PROJECTS has unticked wears `.pm-gone` in both modes — so entering or leaving Presentation Mode changes none of the
+   row's own values, only its display — and docked it changes nothing drawn: opacity, the grid's rows and max-width
+   apply to no box, and the visibility the row's descendants inherit is the clip's own `visible`. Presenting, pt.css's
+   `.pm-prow`: a one-cell grid whose row is 1fr, as wide as its lane, or — gone — flat (0fr), transparent, no wider
+   than nothing, so the block is as wide as the widest VISIBLE lane, and hidden, so it takes no click or focus; the
+   clip inherits that visibility and cuts what the flat row no longer holds. */
+.pm-prow {
+  display: contents;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr;
+  max-width: calc(4000em / 14);
+  opacity: 1;
+  visibility: visible;
+}
+
+.pm-prow.pm-gone {
+  grid-template-rows: 0fr;
+  max-width: 0;
+  opacity: 0;
+  visibility: hidden;
+}
+
+.pm-prowclip {
+  display: contents;
+  min-height: 0;
+  overflow: hidden;
+  visibility: visible;
+}
+
+.tracker-present .pm-prow {
+  display: grid;
+}
+
+.tracker-present .pm-prowclip {
+  display: block;
+  visibility: inherit;
+}
+
 /* ---- the iPad: finger-sized targets ---- */
 
 /* pt.css `.pf-touch .pt-pcaret`: the caret a 44 / 14 em target, pulled into the 30 / 14 em head by
@@ -617,4 +711,21 @@
 
 :root[data-finger] .tracker-pcaret:hover {
   color: var(--text-faint);
+}
+
+/* PROJECTS under a finger (step 5.3): its sticky :hover put back to rest unless its menu is up, and an invisible hit
+   cell 7.5 / 13 em above and below, so the trigger is a 44 / 14 em target (iPad.dc.html's finger height) while what is
+   drawn, and the top area's layout, stay as they are. */
+:root[data-finger] .pm-pick:hover:not(.open) {
+  color: var(--text-dim);
+  background: transparent;
+}
+
+:root[data-finger] .pm-pick::before {
+  content: "";
+  position: absolute;
+  top: calc(-7.5em / 13);
+  right: 0;
+  bottom: calc(-7.5em / 13);
+  left: 0;
 }

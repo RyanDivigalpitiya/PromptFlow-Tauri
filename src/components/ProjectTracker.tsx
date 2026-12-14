@@ -23,6 +23,7 @@ import { useSelection } from "../state/selection";
 import { currentTracker, takeTrackerAction } from "../state/tracker";
 import { beginLabelEdit, endLabelEdit, labelEditOf, labelsReadOnly, subscribeLabelEdit, subscribeLabelsReadOnly, type TrackerLabelKind } from "../state/trackerLabel";
 import { useWindowState } from "../state/windowState";
+import { ProjectsMenu } from "./ProjectsMenu";
 import { textOffsetFromPoint } from "./RowEditor";
 import { TrackerLabel } from "./TrackerLabel";
 import "./ProjectTracker.css";
@@ -85,6 +86,13 @@ import "./ProjectTracker.css";
  * 5.8), so showing or hiding the marker moves nothing; docked, only a completed one has it (its PHASE n tag). The
  * docked pane's own scroll and each lane's sideways scroll are kept while docked and put back when Presentation
  * Mode ends: the presentation layout clamps both, and a round trip must move nothing.
+ *
+ * PROJECTS (N VISIBLE) (step 5.3, `ProjectsMenu.tsx`) sits in the top area; its checkbox rows flip each
+ * project's hidden flag (D12's `present.hidden`). Every project is kept mounted, each in a row of its own
+ * (`.pm-prow` > `.pm-prowclip`, rendered in both modes and no boxes while docked, like the stage), which wears
+ * `.pm-gone` while its project is hidden: presenting, a gone row is flat (grid rows 0fr), gives the block no
+ * width (`max-width: 0`) and takes no click or focus (`visibility: hidden`). The class follows the flag in
+ * both modes, and docked it changes nothing drawn.
  */
 
 /** Whether the pane is presenting (Presentation Mode), for the chevrons' row under them. */
@@ -247,13 +255,24 @@ export const ProjectTracker = memo(function ProjectTracker() {
         style={{ fontSize: font }}
         onMouseDown={keepCaret}
       >
-        {present ? <div className="pm-top" /> : null}
+        {present ? (
+          <div className="pm-top">
+            <ProjectsMenu projects={tracker.projects} hidden={view.present.hidden} />
+          </div>
+        ) : null}
         <div className="pm-stage">
           <div className="pm-box">
             <PresentContext.Provider value={present}>
               <div className="tracker-list">
+                {/* Each project in its row (`.pm-prow` > `.pm-prowclip`, in both modes: docked they are no
+                    boxes, so nothing under them remounts), which PROJECTS closes while presenting (`.pm-gone`,
+                    the project's hidden flag, step 5.3). */}
                 {tracker.projects.map((p) => (
-                  <TrackerProject key={p.id} project={p} folded={isFolded(view, p.id)} states={chevronStatesOf(view, p.id)} />
+                  <div key={p.id} className={"pm-prow" + (view.present.hidden.includes(p.id) ? " pm-gone" : "")}>
+                    <div className="pm-prowclip">
+                      <TrackerProject project={p} folded={isFolded(view, p.id)} states={chevronStatesOf(view, p.id)} />
+                    </div>
+                  </div>
                 ))}
               </div>
             </PresentContext.Provider>

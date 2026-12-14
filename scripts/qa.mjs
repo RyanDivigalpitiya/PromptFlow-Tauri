@@ -27417,6 +27417,9 @@ qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.1: Play, the
 // Step 5.2's (Q1–Q5): the presentation layout — the Focus Pane, the outliner and the divider hidden and inert but
 // kept mounted, the pane laid over the body as the mockup's .pm with its block centred both ways (Q1); the round trip
 // remounting and moving nothing (Q2); anything larger scrolling (Q3); the iPad page (Q4); the em base (Q5).
+// Step 5.3's (S1–S9): PROJECTS (N VISIBLE) and its menu of checkbox rows, following the SPARC Design System's Row
+// Actions Menu — the trigger, the menu as drawn, a tick flipping a project's hidden flag with the menu kept open, what
+// closes it and what does not, a scroll under it, the flag as the window's view state, live data, a finger, the em base.
 const trackerPresent = await (async () => {
   const checks = [];
   const log = {};
@@ -28207,6 +28210,540 @@ const trackerPresent = await (async () => {
     log.q5 = { font: q5.on.paneFont, stage: q5.on.stage.pad, project: q5.on.projects[0].pad, under: q5.on.unders[0].minH };
     checks.push([`31 Q5 (5.2, D17): at text 20 (the pane's em ${q5.on.paneFont} px) the stage's and both areas' padding is 24 / 14 em (${q5.on.stage.pad[0]}), each project row's 17 / 14 em (${q5.on.projects[0].pad[0]}), the row under a chevron at least 30 / 14 em (${q5.on.unders[0].minH}), the block centred sideways and, taller than the stage now (${q5.on.stage.sh} / ${q5.on.stage.ch}), from the stage's top (${placed(q5.on)})`, !!q5.ok]);
     await lp.close();
+
+    qaSection("31. tracker: presentation (Project Tracker Phase 5) · 5.3: PROJECTS (N VISIBLE)");
+    // Step 5.3's checks (S1–S9): PROJECTS (N VISIBLE) in the top area, and its menu, which follows the SPARC Design
+    // System's Row Actions Menu and Popover Tail with checkbox rows. S1 the trigger as pt.css draws it, its hover instant
+    // in and 200 ms out, and at text 20; S2 the menu as drawn — portaled, the Design System's surface and grow, centred
+    // under the trigger with the tail on it, one ticked checkbox row per project in the lanes' order, the mockup's box,
+    // tick and label, the rows' hover; S3 a tick flipping a project's hidden flag with the menu kept open, the count, the
+    // row taken out of the block's width, clicks and focus, nothing sent to the store; S4 what closes it — an outside
+    // press, Escape (prevented, so Presentation Mode stays; the next Esc leaves it), the trigger, another key, a resize —
+    // and what does not (iPadOS's phantom press); S5 a scroll of the stage or a lane leaves it open; S6 the hidden flag is
+    // the window's view state — persisted, seeded, kept across a round trip and a reload, and drawing nothing different
+    // docked; S7 live data while it is open (a peer's rename, a new project, a removed one); S8 the iPad with a finger;
+    // S9 the em base at text 20.
+    const PICK = ".pm-top .pm-pick";
+    const MENU = ".ram-panel.pm-menu";
+    /** A menu row by its label, exactly. */
+    const rowOf = (pg, name) => pg.locator(`${MENU} [role="menuitemcheckbox"]`, { hasText: new RegExp(`^${name}$`) });
+    const viewOf = (pg) => pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState().tracker);
+    /** The trigger as drawn. */
+    const pickOf = (pg) =>
+      pg.evaluate(() => {
+        const q = (n) => Math.round(n * 100) / 100;
+        const box = (el) => {
+          const r = el.getBoundingClientRect();
+          return { x: q(r.left), y: q(r.top), w: q(r.width), h: q(r.height), r: q(r.right), b: q(r.bottom), cx: q(r.left + r.width / 2) };
+        };
+        const p = document.querySelector(".pm-top .pm-pick");
+        if (!p) return null;
+        const cs = getComputedStyle(p);
+        const svg = p.querySelector("svg");
+        const gs = getComputedStyle(svg);
+        const top = p.closest(".pm-top");
+        const tcs = getComputedStyle(top);
+        return {
+          text: p.innerText,
+          raw: p.textContent,
+          box: box(p),
+          top: { ...box(top), pt: parseFloat(tcs.paddingTop) },
+          pad: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft],
+          font: parseFloat(cs.fontSize),
+          weight: cs.fontWeight,
+          ls: parseFloat(cs.letterSpacing),
+          lh: parseFloat(cs.lineHeight),
+          tt: cs.textTransform,
+          radius: parseFloat(cs.borderTopLeftRadius),
+          gap: parseFloat(cs.columnGap),
+          color: cs.color,
+          bg: cs.backgroundColor,
+          dur: cs.transitionDuration,
+          prop: cs.transitionProperty,
+          open: p.classList.contains("open"),
+          hovered: p.matches(":hover"),
+          expanded: p.getAttribute("aria-expanded"),
+          popup: p.getAttribute("aria-haspopup"),
+          tab: p.tabIndex,
+          svg: { w: q(svg.getBoundingClientRect().width), h: q(svg.getBoundingClientRect().height), vb: svg.getAttribute("viewBox"), d: svg.querySelector("path").getAttribute("d"), sw: gs.strokeWidth, fill: gs.fill, cap: gs.strokeLinecap, join: gs.strokeLinejoin },
+        };
+      });
+    /** The menu as drawn: the panel, its tail and every row (its box, padding, the check box and its tick, the label). */
+    const menuOf = (pg) =>
+      pg.evaluate(() => {
+        const q = (n) => Math.round(n * 100) / 100;
+        const m = document.querySelector(".ram-panel.pm-menu");
+        if (!m) return null;
+        const r = m.getBoundingClientRect();
+        const cs = getComputedStyle(m);
+        const tail = m.querySelector(".popover-tail");
+        const tr = tail?.getBoundingClientRect();
+        return {
+          mark: m.__qaMark ?? null,
+          inBody: m.parentElement === document.body,
+          role: m.getAttribute("role"),
+          hiddenAttr: m.getAttribute("aria-hidden"),
+          pos: cs.position,
+          box: { x: q(r.left), y: q(r.top), w: q(r.width), h: q(r.height), cx: q(r.left + r.width / 2) },
+          font: parseFloat(cs.fontSize),
+          border: cs.borderTopWidth,
+          bg: cs.backgroundColor,
+          radius: cs.borderTopLeftRadius,
+          anim: cs.animationName,
+          animDur: cs.animationDuration,
+          tail: tr ? { cx: q(tr.left + tr.width / 2), top: q(tr.top), bg: getComputedStyle(tail).backgroundColor } : null,
+          rows: [...m.querySelectorAll('[role="menuitemcheckbox"]')].map((i) => {
+            const ir = i.getBoundingClientRect();
+            const ics = getComputedStyle(i);
+            const c = i.querySelector(".ram-check");
+            const cr = c.getBoundingClientRect();
+            const ccs = getComputedStyle(c);
+            const t = c.querySelector("svg");
+            const tr2 = t.getBoundingClientRect();
+            const l = i.querySelector(".ram-label");
+            const lcs = getComputedStyle(l);
+            return {
+              label: l.textContent,
+              checked: i.getAttribute("aria-checked"),
+              h: q(ir.height),
+              w: q(ir.width),
+              pad: [ics.paddingTop, ics.paddingRight, ics.paddingBottom, ics.paddingLeft],
+              color: ics.color,
+              bg: ics.backgroundColor,
+              dur: ics.transitionDuration,
+              hovered: i.matches(":hover"),
+              check: { x: q(cr.left - ir.left), y: q(cr.top - ir.top), w: q(cr.width), h: q(cr.height), bg: ccs.backgroundColor, rim: ccs.borderTopColor, rimW: ccs.borderTopWidth, radius: ccs.borderTopLeftRadius },
+              tick: { w: q(tr2.width), h: q(tr2.height), color: getComputedStyle(t).color, opacity: getComputedStyle(t).opacity },
+              labelX: q(l.getBoundingClientRect().left - ir.left),
+              labelFont: parseFloat(lcs.fontSize),
+              labelWeight: getComputedStyle(i).fontWeight,
+            };
+          }),
+          others: m.querySelectorAll('[role="menuitem"]').length,
+        };
+      });
+    const markMenu = (pg, mark) => pg.evaluate((mark) => {
+      const m = document.querySelector(".ram-panel.pm-menu");
+      if (m) m.__qaMark = mark;
+    }, mark);
+    const openMenu = async (pg) => {
+      await pg.locator(PICK).click();
+      await settle(pg);
+      await pg.waitForTimeout(160);
+    };
+    /** Each project row as presenting draws it: its class, visibility, box, and whether its lane takes a click. */
+    const rowsOf = (pg) =>
+      pg.evaluate(() =>
+        [...document.querySelectorAll(".tracker-project")].map((p) => {
+          const row = p.closest(".pm-prow");
+          const r = row.getBoundingClientRect();
+          const chev = p.querySelector(".tracker-chev");
+          const cr = chev.getBoundingClientRect();
+          const hit = document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2);
+          return { id: p.dataset.projectId, gone: row.classList.contains("pm-gone"), vis: getComputedStyle(p).visibility, rowVis: getComputedStyle(row).visibility, display: getComputedStyle(row).display, h: Math.round(r.height * 100) / 100, w: Math.round(r.width * 100) / 100, pw: Math.round(p.getBoundingClientRect().width * 100) / 100, ph: Math.round(p.getBoundingClientRect().height * 100) / 100, hits: !!hit && p.contains(hit) };
+        }),
+      );
+    const RGBA_DIM = "rgba(255, 255, 255, 0.55)";
+    const RGBA_TEXT = "rgba(255, 255, 255, 0.92)";
+    const WASH = "rgba(255, 255, 255, 0.05)";
+
+    // ---- S1 (5.3): the trigger, as pt.css's .pm-pick ----------------------------------------------------------------
+    // Presenting on the desktop page (three projects): in the top area, centred, 24 px below the area's top; the words
+    // "Projects (3 visible)" upper-cased by CSS; 13 px, bold, 0.06em letter-spacing, line-height 1, 8 px of padding on
+    // all four sides (computed) and 8 between the words and the 12 × 12 chevron (the mockup's path, 1.8 stroke), a 6 px
+    // radius, the dim; a menu button (aria-haspopup, not expanded) with no Tab stop. Hovered: the text colour on a 5 %
+    // wash, its transitions 0s (instant in); at rest 0.2s each (the fade out).
+    const s1 = {};
+    const sp = await deskPage(LAYOUT_NODES);
+    await sp.evaluate(KEYLOG);
+    await park(sp);
+    const dockedBefore = await sp.evaluate(() => [...document.querySelectorAll(".tracker-project")].map((p) => {
+      const r = p.getBoundingClientRect();
+      return [p.dataset.projectId, Math.round(r.left * 100) / 100, Math.round(r.top * 100) / 100, Math.round(r.width * 100) / 100, Math.round(r.height * 100) / 100];
+    }));
+    await clickPlay(sp);
+    await park(sp);
+    s1.rest = await pickOf(sp);
+    {
+      const bb = await sp.locator(PICK).boundingBox();
+      await sp.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2, { steps: 2 });
+      await sp.waitForTimeout(60);
+      s1.hover = await pickOf(sp);
+      await park(sp);
+      await sp.waitForTimeout(260);
+      s1.back = await pickOf(sp);
+    }
+    log.s1 = s1;
+    {
+      const R = s1.rest;
+      s1.ok =
+        !!R && R.text === "PROJECTS (3 VISIBLE)" && R.raw === "Projects (3 visible)" && R.tt === "uppercase" &&
+        near(R.box.cx, R.top.cx, 0.6) && near(R.box.y - R.top.y, 24, 0.05) && R.top.pt === 24 &&
+        same(R.pad, ["8px", "8px", "8px", "8px"]) && near(R.font, 13, 0.01) && R.weight === "700" && near(R.ls, 0.78, 0.01) && near(R.lh, 13, 0.01) && near(R.radius, 6, 0.01) && near(R.gap, 8, 0.01) &&
+        near(R.box.h, 29, 0.05) && R.svg.w === 12 && R.svg.h === 12 && R.svg.vb === "0 0 12 12" && R.svg.d === "M3 4.5 L6 7.5 L9 4.5" && R.svg.sw === "1.8px" && R.svg.fill === "none" && R.svg.cap === "round" && R.svg.join === "round" &&
+        R.color === RGBA_DIM && R.bg === "rgba(0, 0, 0, 0)" && R.dur === "0.2s, 0.2s" && R.popup === "menu" && R.expanded === "false" && R.tab === -1 && !R.open &&
+        s1.hover.color === RGBA_TEXT && s1.hover.bg === WASH && s1.hover.dur === "0s" && s1.back.color === RGBA_DIM && s1.back.bg === "rgba(0, 0, 0, 0)" && s1.back.dur === "0.2s, 0.2s";
+    }
+    checks.push([`31 S1 (5.3): PROJECTS in the top area, centred (${s1.rest?.box.cx} / ${s1.rest?.top.cx}), ${s1.rest ? s1.rest.box.y - s1.rest.top.y : "?"} px down — "${s1.rest?.text}" (its words "${s1.rest?.raw}", ${s1.rest?.tt}), ${s1.rest?.font} px ${s1.rest?.weight}, letter-spacing ${s1.rest?.ls} px, line-height ${s1.rest?.lh} px, padding ${s1.rest?.pad.join(" ")}, gap ${s1.rest?.gap}, radius ${s1.rest?.radius}, ${s1.rest?.box.h} px tall, the chevron ${s1.rest?.svg.w} × ${s1.rest?.svg.h} (${s1.rest?.svg.d}, ${s1.rest?.svg.sw}), the dim ${s1.rest?.color}; aria-haspopup ${s1.rest?.popup}, expanded ${s1.rest?.expanded}, tabIndex ${s1.rest?.tab}; hovered ${s1.hover?.color} on ${s1.hover?.bg} in ${s1.hover?.dur}, at rest again ${s1.back?.color} with ${s1.back?.dur}`, !!s1.ok]);
+
+    // ---- S2 (5.3): the menu as drawn — the SPARC Design System's Row Actions Menu with checkbox rows ---------------
+    // A click on the trigger: the panel portaled to <body>, fixed, a menu; the Design System's surface (rgba(30, 30, 36,
+    // 0.97), 8 px radius, no border) and its grow out of the trigger (popover-in-below-right, 140 ms); 236 px wide at
+    // text 14 (the mockup's), centred under the trigger and 8 px below it, the tail's centre on the trigger's centre,
+    // above the panel's top. One menuitemcheckbox row per project in the lanes' order, every one ticked (all visible),
+    // no other item: each 32 px tall with 8 px of padding on all four sides, the box 14 × 14 at (8, 9) with a 1.5 px rim
+    // and a 4 px radius, filled and rimmed in the tracker's blue (#0055FF), the adopted Checkmark 9 px wide in white;
+    // the label 30 px in at 12 px bold in the menu's off-white. The trigger reads open (aria-expanded, the text colour on
+    // its wash). The rows' hover: the one under the pointer lit at once (0s), the others resting with their 0.2s fade.
+    const s2 = {};
+    await openMenu(sp);
+    s2.menu = await menuOf(sp);
+    s2.pick = await pickOf(sp);
+    {
+      const bb = await rowOf(sp, "Apollo").boundingBox();
+      await sp.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2, { steps: 2 });
+      await sp.waitForTimeout(60);
+      s2.hover = await menuOf(sp);
+    }
+    log.s2 = { menu: s2.menu && { ...s2.menu, rows: s2.menu.rows.slice(0, 1) }, pick: s2.pick && { open: s2.pick.open, expanded: s2.pick.expanded, color: s2.pick.color, bg: s2.pick.bg, box: s2.pick.box }, hover: s2.hover?.rows.map((r) => [r.label, r.bg, r.dur]) };
+    {
+      const M = s2.menu;
+      const P = s2.pick;
+      s2.ok =
+        !!M && M.inBody && M.role === "menu" && M.hiddenAttr === null && M.pos === "fixed" && M.bg === "rgba(30, 30, 36, 0.97)" && M.radius === "8px" && M.border === "0px" && M.anim === "popover-in-below-right" && M.animDur === "0.14s" &&
+        M.box.w === 236 && near(M.font, 16, 0.01) && near(M.box.cx, P.box.cx, 0.6) && near(M.box.y, P.box.b + 8, 0.6) && !!M.tail && near(M.tail.cx, P.box.cx, 0.6) && M.tail.top < M.box.y && M.tail.bg === M.bg &&
+        same(M.rows.map((r) => r.label), ["Apollo", "Borealis", "Ceres"]) && M.others === 0 &&
+        M.rows.every((r) => r.checked === "true" && near(r.h, 32, 0.05) && same(r.pad, ["8px", "8px", "8px", "8px"]) && r.color === "rgb(235, 235, 235)" && near(r.check.x, 8, 0.05) && near(r.check.y, 9, 0.05) && r.check.w === 14 && r.check.h === 14 && r.check.rimW === "1.5px" && r.check.radius === "4px" && r.check.bg === "rgb(0, 85, 255)" && r.check.rim === "rgb(0, 85, 255)" && near(r.tick.w, 9, 0.05) && near(r.tick.h, (9 * 10) / 13, 0.05) && r.tick.color === "rgb(255, 255, 255)" && r.tick.opacity === "1" && near(r.labelX, 30, 0.05) && near(r.labelFont, 12, 0.01) && r.labelWeight === "700") &&
+        P.open && P.expanded === "true" && P.color === RGBA_TEXT && P.bg === WASH &&
+        s2.hover.rows[0].bg === WASH && s2.hover.rows[0].dur === "0s" && s2.hover.rows.slice(1).every((r) => r.bg === "rgba(0, 0, 0, 0)" && r.dur === "0.2s, 0.2s");
+    }
+    checks.push([`31 S2 (5.3): the trigger opens the SPARC Design System's Row Actions Menu (in <body> ${s2.menu?.inBody}, ${s2.menu?.pos}, ${s2.menu?.role}), its surface ${s2.menu?.bg} radius ${s2.menu?.radius} border ${s2.menu?.border}, its grow ${s2.menu?.anim} ${s2.menu?.animDur}; ${s2.menu?.box.w} px wide at its ${s2.menu?.font} px em, centred under the trigger (${s2.menu?.box.cx} / ${s2.pick?.box.cx}) ${s2.menu && s2.pick ? Math.round((s2.menu.box.y - s2.pick.box.b) * 100) / 100 : "?"} px below it, the tail at ${s2.menu?.tail?.cx}; rows ${JSON.stringify(s2.menu?.rows.map((r) => `${r.label} ${r.checked}`))} (other items ${s2.menu?.others}), each ${s2.menu?.rows[0]?.h} px with padding ${s2.menu?.rows[0]?.pad.join(" ")}, the box ${s2.menu?.rows[0]?.check.w} × ${s2.menu?.rows[0]?.check.h} at (${s2.menu?.rows[0]?.check.x}, ${s2.menu?.rows[0]?.check.y}) rim ${s2.menu?.rows[0]?.check.rimW} radius ${s2.menu?.rows[0]?.check.radius} in ${s2.menu?.rows[0]?.check.bg}, the tick ${s2.menu?.rows[0]?.tick.w} px ${s2.menu?.rows[0]?.tick.color}, the label at ${s2.menu?.rows[0]?.labelX} px ${s2.menu?.rows[0]?.labelFont} px ${s2.menu?.rows[0]?.labelWeight}; the trigger open (${s2.pick?.expanded}, ${s2.pick?.color} on ${s2.pick?.bg}); the hovered row ${s2.hover?.rows[0]?.bg} in ${s2.hover?.rows[0]?.dur}, the others ${s2.hover?.rows[1]?.dur}`, !!s2.ok]);
+
+    // ---- S3 (5.3, D12): a tick flips a project's hidden flag; the menu stays open ------------------------------------
+    // A click on Borealis's row: the row unticked (the box clear — its rim, no fill, the tick at 0) and the menu still
+    // up, the same element; the window's view says Borealis hidden; the trigger "Projects (2 visible)"; Borealis's row
+    // in the block gone — flat, no width, hidden, its chevrons taking no click — while the others are as they were, and
+    // the block as wide as the widest lane LEFT. Nothing reaches the store. Again: ticked, shown, 3 visible. Apollo and
+    // Ceres unticked: 1 visible, the block as wide as Borealis's lane and still centred. All three unticked: 0 visible,
+    // no lane drawn. All ticked again.
+    const s3 = {};
+    await markMenu(sp, "s3");
+    s3.mark = await callsNow(sp);
+    s3.before = await presLayout(sp);
+    await rowOf(sp, "Borealis").click();
+    await settle(sp);
+    s3.off = { menu: await menuOf(sp), pick: await pickOf(sp), view: await viewOf(sp), rows: await rowsOf(sp), L: await presLayout(sp) };
+    await rowOf(sp, "Borealis").click();
+    await settle(sp);
+    s3.on = { menu: await menuOf(sp), pick: await pickOf(sp), view: await viewOf(sp), rows: await rowsOf(sp) };
+    await rowOf(sp, "Apollo").click();
+    await rowOf(sp, "Ceres").click();
+    await settle(sp);
+    s3.one = { menu: await menuOf(sp), pick: await pickOf(sp), view: await viewOf(sp), rows: await rowsOf(sp), L: await presLayout(sp) };
+    await rowOf(sp, "Borealis").click();
+    await settle(sp);
+    s3.none = { pick: await pickOf(sp), rows: await rowsOf(sp), L: await presLayout(sp), menu: await menuOf(sp) };
+    for (const n of ["Apollo", "Borealis", "Ceres"]) await rowOf(sp, n).click();
+    await settle(sp);
+    s3.all = { menu: await menuOf(sp), pick: await pickOf(sp), view: await viewOf(sp), rows: await rowsOf(sp) };
+    s3.cmds = await cmdsSince(sp, s3.mark);
+    log.s3 = { off: { checked: s3.off.menu?.rows.map((r) => r.checked), box: s3.off.menu?.rows[1]?.check, tick: s3.off.menu?.rows[1]?.tick, mark: s3.off.menu?.mark, pick: s3.off.pick?.text, hidden: s3.off.view.present.hidden, rows: s3.off.rows, block: s3.off.L.block }, on: { hidden: s3.on.view.present.hidden, pick: s3.on.pick?.text, rows: s3.on.rows }, one: { pick: s3.one.pick?.text, hidden: s3.one.view.present.hidden, block: s3.one.L.block, lanes: s3.one.L.lanes }, none: { pick: s3.none.pick?.text, block: s3.none.L.block, rows: s3.none.rows }, all: { hidden: s3.all.view.present.hidden, pick: s3.all.pick?.text }, cmds: s3.cmds };
+    {
+      const laneW = (L, ids) => Math.max(...L.lanes.filter((l) => ids.includes(l.id)).map((l) => l.sw));
+      const shown = (r) => !r.gone && r.vis === "visible" && r.h > 0 && r.hits;
+      const goneOk = (r) => r.gone && r.vis === "hidden" && r.rowVis === "hidden" && r.h === 0 && r.w === 0 && !r.hits;
+      const O = s3.off;
+      s3.ok =
+        !!O.menu && O.menu.mark === "s3" && same(O.menu.rows.map((r) => r.checked), ["true", "false", "true"]) && O.menu.rows[1].check.bg === "rgba(0, 0, 0, 0)" && O.menu.rows[1].check.rim === "rgba(255, 255, 255, 0.45)" && O.menu.rows[1].tick.opacity === "0" &&
+        same(O.view.present.hidden, ["pb"]) && O.pick.text === "PROJECTS (2 VISIBLE)" && goneOk(O.rows[1]) && shown(O.rows[0]) && shown(O.rows[2]) && near(O.L.block.box.w, Math.min(laneW(O.L, ["pa", "pc"]), O.L.stage.content.r - O.L.stage.content.l), 1) && centred(O.L) &&
+        s3.on.menu?.mark === "s3" && same(s3.on.view.present.hidden, []) && s3.on.pick.text === "PROJECTS (3 VISIBLE)" && s3.on.rows.every(shown) && s3.on.menu.rows.every((r) => r.checked === "true") &&
+        s3.one.menu?.mark === "s3" && s3.one.pick.text === "PROJECTS (1 VISIBLE)" && same([...s3.one.view.present.hidden].sort(), ["pa", "pc"]) && goneOk(s3.one.rows[0]) && shown(s3.one.rows[1]) && goneOk(s3.one.rows[2]) && near(s3.one.L.block.box.w, laneW(s3.one.L, ["pb"]), 1) && centred(s3.one.L) &&
+        s3.none.pick.text === "PROJECTS (0 VISIBLE)" && s3.none.rows.every(goneOk) && s3.none.L.block.box.w === 0 && s3.none.menu?.mark === "s3" && s3.none.menu.rows.every((r) => r.checked === "false") &&
+        s3.all.menu?.mark === "s3" && same(s3.all.view.present.hidden, []) && s3.all.pick.text === "PROJECTS (3 VISIBLE)" && s3.all.rows.every(shown) &&
+        same(s3.cmds, []);
+    }
+    checks.push([`31 S3 (5.3, D12): a click on Borealis's row unticks it (${JSON.stringify(s3.off.menu?.rows.map((r) => r.checked))}, its box ${s3.off.menu?.rows[1]?.check.bg} rimmed ${s3.off.menu?.rows[1]?.check.rim}, the tick at ${s3.off.menu?.rows[1]?.tick.opacity}) with the menu still up (the same element: ${s3.off.menu?.mark === "s3"}); the view hides ${JSON.stringify(s3.off.view.present.hidden)}, the trigger "${s3.off.pick?.text}", Borealis's row ${JSON.stringify(s3.off.rows[1])}, the block ${s3.off.L.block?.box.w} px (the widest lane left, centred ${centred(s3.off.L)}); again: ${JSON.stringify(s3.on.view.present.hidden)}, "${s3.on.pick?.text}"; Apollo and Ceres off: "${s3.one.pick?.text}", the block ${s3.one.L.block?.box.w} px as Borealis's lane (centred ${centred(s3.one.L)}); all off: "${s3.none.pick?.text}", the block ${s3.none.L.block?.box.w} px; all on again: "${s3.all.pick?.text}"; sent to the store ${JSON.stringify(s3.cmds)}`, !!s3.ok]);
+
+    // ---- S4 (5.3, D11): what closes the menu, and what does not ---------------------------------------------------------
+    // (a) a press outside it (the bottom area) closes it — the trigger no longer open, still presenting, the view as it
+    // was; (b) Escape closes it, prevented (so Presentation Mode's Esc leaves it alone: still presenting), and the next
+    // Escape leaves Presentation Mode; (c) a second click on the trigger closes it; (d) another key closes it; (e) iPadOS's
+    // phantom press on <html> at (−1, −1) leaves it open; (f) a resize of the window closes it.
+    const s4 = {};
+    {
+      const pg = sp;
+      const up = async () => !!(await menuOf(pg));
+      const view0 = await viewOf(pg);
+      // (a)
+      const bot = await pg.evaluate(() => {
+        const r = document.querySelector(".pm-bottom").getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      await pg.mouse.click(bot.x, bot.y);
+      await settle(pg);
+      await pg.waitForTimeout(160);
+      s4.outside = { up: await up(), pick: (await pickOf(pg))?.open, on: (await presOf(pg)).on, view: same(await viewOf(pg), view0) };
+      // (b)
+      await openMenu(pg);
+      const km = await keyMark(pg);
+      await press(pg, "Escape");
+      await pg.waitForTimeout(160);
+      s4.esc = { up: await up(), on: (await presOf(pg)).on, keys: await keysSince(pg, km) };
+      await press(pg, "Escape");
+      s4.esc2 = { on: (await presOf(pg)).on };
+      await clickPlay(pg);
+      await park(pg);
+      // (c)
+      await openMenu(pg);
+      s4.reopened = await up();
+      await pg.locator(PICK).click();
+      await settle(pg);
+      await pg.waitForTimeout(160);
+      s4.trigger = { up: await up(), pick: (await pickOf(pg))?.open };
+      // (d)
+      await openMenu(pg);
+      await press(pg, "KeyA");
+      await pg.waitForTimeout(160);
+      s4.key = { up: await up(), on: (await presOf(pg)).on };
+      // (e)
+      await openMenu(pg);
+      await pg.evaluate(() => {
+        const html = document.documentElement;
+        const at = { bubbles: true, cancelable: true, composed: true, clientX: -1, clientY: -1, button: 0, buttons: 1 };
+        html.dispatchEvent(new PointerEvent("pointerdown", { ...at, pointerType: "mouse", pointerId: 1, isPrimary: true }));
+        html.dispatchEvent(new MouseEvent("mousedown", at));
+        html.dispatchEvent(new PointerEvent("pointerup", { ...at, buttons: 0, pointerType: "mouse", pointerId: 1, isPrimary: true }));
+        html.dispatchEvent(new MouseEvent("mouseup", { ...at, buttons: 0 }));
+      });
+      await settle(pg);
+      await pg.waitForTimeout(160);
+      s4.phantom = await up();
+      // (f)
+      await pg.setViewportSize({ width: 1400, height: 900 });
+      await settle(pg);
+      await pg.waitForTimeout(160);
+      s4.resize = await up();
+      await pg.setViewportSize({ width: 1440, height: 900 });
+      await settle(pg);
+    }
+    log.s4 = s4;
+    checks.push([`31 S4 (5.3, D11): an outside press closes the menu (up ${s4.outside.up}, the trigger open ${s4.outside.pick}, presenting ${s4.outside.on}, the view unchanged ${s4.outside.view}); Escape closes it (up ${s4.esc.up}) prevented (${JSON.stringify(s4.esc.keys)}) so Presentation Mode stays (${s4.esc.on}), and the next Escape leaves it (${!s4.esc2.on}); the trigger's second click closes it (${s4.trigger.up}); another key closes it (${s4.key.up}, presenting ${s4.key.on}); iPadOS's phantom press leaves it open (${s4.phantom}); a resize closes it (${s4.resize})`,
+      !s4.outside.up && s4.outside.pick === false && s4.outside.on && s4.outside.view && !s4.esc.up && s4.esc.on && same(s4.esc.keys.map((k) => [k[0], k[4]]), [["Escape", true]]) && !s4.esc2.on && s4.reopened && !s4.trigger.up && s4.trigger.pick === false && !s4.key.up && s4.key.on && s4.phantom && !s4.resize]);
+
+    // ---- S5 (5.3): a scroll under the menu leaves it open ----------------------------------------------------------------
+    // At 960 × 600 the block is taller than the stage and Ceres's lane wider than it: with the menu up, the stage scrolled
+    // down and the lane sideways leave the menu open, the same element where it was (the top area never scrolls, so
+    // nothing it was placed against moved); a press outside still closes it.
+    const s5 = {};
+    {
+      const pg = await deskPage(LAYOUT_NODES, { width: 960, height: 600 });
+      await park(pg);
+      await clickPlay(pg);
+      await park(pg);
+      await openMenu(pg);
+      await markMenu(pg, "s5");
+      s5.before = await menuOf(pg);
+      s5.scrolled = await pg.evaluate(async () => {
+        const s = document.querySelector(".pm-stage");
+        const lane = document.querySelector('.tracker-project[data-project-id="pc"] .tracker-lane');
+        const seen = [];
+        const on = (e) => seen.push(e.target === s ? "stage" : e.target === lane ? "lane" : "other");
+        window.addEventListener("scroll", on, true);
+        s.scrollTop = 120;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        lane.scrollLeft = 80;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        window.removeEventListener("scroll", on, true);
+        return { stage: s.scrollTop, lane: lane.scrollLeft, seen };
+      });
+      await settle(pg);
+      await pg.waitForTimeout(160);
+      s5.after = await menuOf(pg);
+      const bot = await pg.evaluate(() => {
+        const r = document.querySelector(".pm-bottom").getBoundingClientRect();
+        return { x: r.left + 20, y: r.top + r.height / 2 };
+      });
+      await pg.mouse.click(bot.x, bot.y);
+      await settle(pg);
+      await pg.waitForTimeout(160);
+      s5.closed = !(await menuOf(pg));
+      await pg.close();
+    }
+    log.s5 = { scrolled: s5.scrolled, before: s5.before?.box, after: s5.after?.box, mark: s5.after?.mark, closed: s5.closed };
+    checks.push([`31 S5 (5.3): with the menu up the stage scrolled down (${s5.scrolled.stage}) and Ceres's lane sideways (${s5.scrolled.lane}; scroll events ${JSON.stringify(s5.scrolled.seen)}) leave it open (the same element ${s5.after?.mark === "s5"}, at ${JSON.stringify(s5.after?.box)} as before ${JSON.stringify(s5.before?.box)}); a press outside still closes it (${s5.closed})`,
+      s5.scrolled.stage === 120 && s5.scrolled.lane === 80 && s5.scrolled.seen.includes("stage") && s5.scrolled.seen.includes("lane") && s5.after?.mark === "s5" && same(s5.after?.box, s5.before?.box) && s5.closed]);
+
+    // ---- S6 (5.3, D12): the hidden flag is the window's view state -----------------------------------------------------
+    // Borealis unticked and the menu closed: past the 250 ms debounce the window's persisted payload and the device seed
+    // both carry it; leaving Presentation Mode draws every project docked exactly where it was before any tick (the flag
+    // changes nothing docked — the rows are no boxes there); presenting again Borealis is still gone and its row
+    // unticked; and in a window loaded from the payload it persisted. Ticked again at the end.
+    const s6 = {};
+    {
+      const pg = sp;
+      await openMenu(pg);
+      await rowOf(pg, "Borealis").click();
+      await settle(pg);
+      await press(pg, "Escape");
+      await pg.waitForTimeout(400);
+      s6.stored = await pg.evaluate(() => ({ win: JSON.parse(localStorage.getItem("pf.win.main") ?? "{}").tracker?.present?.hidden ?? null, seed: JSON.parse(localStorage.getItem("pf.lastWindowState") ?? "{}").tracker?.present?.hidden ?? null }));
+      await press(pg, "Escape");
+      await park(pg);
+      s6.docked = await pg.evaluate(() => [...document.querySelectorAll(".tracker-project")].map((p) => {
+        const r = p.getBoundingClientRect();
+        return [p.dataset.projectId, Math.round(r.left * 100) / 100, Math.round(r.top * 100) / 100, Math.round(r.width * 100) / 100, Math.round(r.height * 100) / 100];
+      }));
+      s6.dockedVis = await pg.evaluate(() => [...document.querySelectorAll(".tracker-project")].map((p) => [p.dataset.projectId, getComputedStyle(p).visibility, getComputedStyle(p.closest(".pm-prow")).display]));
+      await clickPlay(pg);
+      await park(pg);
+      s6.again = await rowsOf(pg);
+      await openMenu(pg);
+      s6.againMenu = (await menuOf(pg))?.rows.map((r) => r.checked);
+      await press(pg, "Escape");
+      // A window loaded from exactly the payload this one persisted (the stub's init script writes `pf.win.main` at
+      // every load, so a reload of this page would start from the fixture's, not from what it wrote).
+      {
+        const np = await deskPage(LAYOUT_NODES, { persist: JSON.parse(await pg.evaluate(() => localStorage.getItem("pf.win.main"))) });
+        await park(np);
+        await clickPlay(np);
+        await park(np);
+        s6.reloaded = await rowsOf(np);
+        s6.reloadedPick = (await pickOf(np))?.text;
+        await np.close();
+      }
+      await openMenu(pg);
+      await rowOf(pg, "Borealis").click();
+      await settle(pg);
+      await press(pg, "Escape");
+      s6.restored = await rowsOf(pg);
+    }
+    log.s6 = s6;
+    {
+      const gone = (rows, id) => rows.find((r) => r.id === id);
+      s6.ok =
+        same(s6.stored.win, ["pb"]) && same(s6.stored.seed, ["pb"]) && same(s6.docked, dockedBefore) && s6.dockedVis.every(([, v, d]) => v === "visible" && d === "contents") &&
+        gone(s6.again, "pb").gone && gone(s6.again, "pb").h === 0 && gone(s6.again, "pb").vis === "hidden" && same(s6.againMenu, ["true", "false", "true"]) &&
+        gone(s6.reloaded, "pb").gone && gone(s6.reloaded, "pb").h === 0 && s6.reloadedPick === "PROJECTS (2 VISIBLE)" && s6.restored.every((r) => !r.gone && r.h > 0);
+    }
+    checks.push([`31 S6 (5.3, D12): Borealis unticked is the window's view state — persisted (${JSON.stringify(s6.stored.win)}) and seeded (${JSON.stringify(s6.stored.seed)}); docked every project is drawn where it was before any tick (${same(s6.docked, dockedBefore)}; ${JSON.stringify(s6.dockedVis)}); presenting again it is still gone (${JSON.stringify(s6.again.find((r) => r.id === "pb"))}, the menu ${JSON.stringify(s6.againMenu)}), and in a window loaded from that payload (${JSON.stringify(s6.reloaded.find((r) => r.id === "pb"))}, "${s6.reloadedPick}")`, !!s6.ok]);
+
+    // ---- S7 (5.3, D14): live data while the menu is open -----------------------------------------------------------------
+    // With the menu up: a peer renames Ceres (its first line) and the row says so; a peer makes a new root a project
+    // (Dione, after Ceres among the roots, with a stage and a phase) and a fourth row comes ticked in its place, "4
+    // visible"; a peer removes Borealis's flag and its
+    // row goes, "3 visible" — the menu up throughout, the same element.
+    const s7 = {};
+    {
+      const pg = sp;
+      await openMenu(pg);
+      await markMenu(pg, "s7");
+      await pg.evaluate(async () => {
+        const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+        const r = mirror.get("pc");
+        window.__PF_QA_DELTA([{ type: "upsert", node: { ...r, text: "Ceres X\nmore", updatedAt: r.updatedAt + 9 } }], "w1");
+      });
+      await settle(pg);
+      s7.renamed = await menuOf(pg);
+      const DIONE = [
+        node("pd", null, 1800, "Dione", "bulletPoint", { trackerRole: "project", boldRanges: [0, 5] }),
+        node("pds", "pd", 0, "Solo", "bulletPoint", { trackerRole: "stage", boldRanges: [0, 4] }),
+        node("pdp", "pds", 0, "Dione phase", "checkbox", { boldRanges: [0, 11] }),
+      ];
+      await pg.evaluate((nodes) => window.__PF_QA_DELTA(nodes.map((n) => ({ type: "upsert", node: n })), "w1"), DIONE);
+      await settle(pg);
+      s7.added = { menu: await menuOf(pg), pick: (await pickOf(pg))?.text };
+      await pg.evaluate(async () => {
+        const { mirror } = await window.__PF_APP_IMPORT("/src/state/mirror.ts");
+        const r = mirror.get("pb");
+        window.__PF_QA_DELTA([{ type: "upsert", node: { ...r, trackerRole: null, updatedAt: r.updatedAt + 9 } }], "w1");
+      });
+      await settle(pg);
+      s7.removed = { menu: await menuOf(pg), pick: (await pickOf(pg))?.text };
+      await press(pg, "Escape");
+    }
+    log.s7 = { renamed: s7.renamed?.rows.map((r) => r.label), added: [s7.added.menu?.rows.map((r) => `${r.label} ${r.checked}`), s7.added.pick], removed: [s7.removed.menu?.rows.map((r) => r.label), s7.removed.pick], marks: [s7.renamed?.mark, s7.added.menu?.mark, s7.removed.menu?.mark] };
+    checks.push([`31 S7 (5.3, D14): live while the menu is up — a peer's rename of Ceres (${JSON.stringify(s7.renamed?.rows.map((r) => r.label))}), a new project (${JSON.stringify(s7.added.menu?.rows.map((r) => `${r.label} ${r.checked}`))}, "${s7.added.pick}"), Borealis's flag removed (${JSON.stringify(s7.removed.menu?.rows.map((r) => r.label))}, "${s7.removed.pick}"), the menu the same element throughout (${JSON.stringify([s7.renamed?.mark, s7.added.menu?.mark, s7.removed.menu?.mark])})`,
+      same(s7.renamed?.rows.map((r) => r.label), ["Apollo", "Borealis", "Ceres X"]) && same(s7.added.menu?.rows.map((r) => `${r.label} ${r.checked}`), ["Apollo true", "Borealis true", "Ceres X true", "Dione true"]) && s7.added.pick === "PROJECTS (4 VISIBLE)" &&
+        same(s7.removed.menu?.rows.map((r) => r.label), ["Apollo", "Ceres X", "Dione"]) && s7.removed.pick === "PROJECTS (3 VISIBLE)" && [s7.renamed?.mark, s7.added.menu?.mark, s7.removed.menu?.mark].every((m) => m === "s7")]);
+
+    // ---- S8 (5.3, D19): the iPad with a finger -----------------------------------------------------------------------------
+    // The iPad page with a touchscreen, presenting: a trusted tap on the trigger opens the menu (the same panel: 236 px,
+    // centred under it); a tap on Borealis's row unticks it and the menu stays up, the row under the tap's sticky :hover
+    // drawn at rest (no wash); a tap on the trigger closes it, the trigger under its own sticky :hover at rest in the dim;
+    // opened again, a tap outside (the bottom area) closes it, still presenting. Its invisible hit cell makes the trigger a
+    // 44 px target: a point 7 px above and below its 29 px box finds it, 9 px does not.
+    const s8 = {};
+    {
+      const tp = await padPage(LAYOUT_NODES, { hasTouch: true });
+      await settle(tp);
+      const tap = async (target) => {
+        const bb = await (typeof target === "string" ? tp.locator(target) : target).boundingBox();
+        await tp.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+        await settle(tp);
+        await tp.waitForTimeout(160);
+      };
+      await tap(".topbar .bar-btn:has(.play-glyph)");
+      s8.finger = await tp.evaluate(() => document.documentElement.dataset.finger ?? null);
+      s8.cell = await tp.evaluate(() => {
+        const p = document.querySelector(".pm-top .pm-pick");
+        const r = p.getBoundingClientRect();
+        const at = (dy) => {
+          const h = document.elementFromPoint(r.left + r.width / 2, dy < 0 ? r.top + dy : r.bottom + dy);
+          return !!h && p.contains(h);
+        };
+        return { h: Math.round(r.height * 100) / 100, above7: at(-7), below7: at(7), above9: at(-9), below9: at(9) };
+      });
+      await tap(PICK);
+      s8.open = { menu: await menuOf(tp), pick: await pickOf(tp) };
+      await markMenu(tp, "s8");
+      await tap(rowOf(tp, "Borealis"));
+      s8.ticked = { menu: await menuOf(tp), view: (await viewOf(tp)).present.hidden };
+      await tap(PICK);
+      s8.shut = { menu: await menuOf(tp), pick: await pickOf(tp) };
+      await tap(PICK);
+      s8.reopened = !!(await menuOf(tp));
+      await tap(".pm-bottom");
+      s8.closed = { menu: await menuOf(tp), on: (await presOf(tp)).on };
+      await tp.close();
+    }
+    log.s8 = { finger: s8.finger, cell: s8.cell, open: s8.open.menu && { box: s8.open.menu.box, rows: s8.open.menu.rows.length }, ticked: { rows: s8.ticked.menu?.rows.map((r) => [r.label, r.checked, r.hovered, r.bg]), mark: s8.ticked.menu?.mark, view: s8.ticked.view }, shut: { up: !!s8.shut.menu, pick: s8.shut.pick && [s8.shut.pick.hovered, s8.shut.pick.color, s8.shut.pick.bg, s8.shut.pick.open] }, reopened: s8.reopened, closed: { up: !!s8.closed.menu, on: s8.closed.on } };
+    {
+      const b1 = s8.ticked.menu?.rows[1];
+      const sp8 = s8.shut.pick;
+      s8.ok =
+        s8.finger !== null && !!s8.open.menu && s8.open.menu.box.w === 236 && near(s8.open.menu.box.cx, s8.open.pick.box.cx, 0.6) && s8.open.pick.open &&
+        same(s8.ticked.menu?.rows.map((r) => r.checked), ["true", "false", "true"]) && same(s8.ticked.view, ["pb"]) && s8.ticked.menu?.mark === "s8" && b1.hovered && b1.bg === "rgba(0, 0, 0, 0)" &&
+        !s8.shut.menu && sp8.hovered && !sp8.open && sp8.color === RGBA_DIM && sp8.bg === "rgba(0, 0, 0, 0)" &&
+        s8.reopened && !s8.closed.menu && s8.closed.on &&
+        near(s8.cell.h, 29, 0.05) && s8.cell.above7 && s8.cell.below7 && !s8.cell.above9 && !s8.cell.below9;
+    }
+    checks.push([`31 S8 (5.3, D19): on the iPad page with a finger (finger mode ${s8.finger}) a tap on the trigger opens the menu (${s8.open.menu?.box.w} px, centred ${s8.open.menu && s8.open.pick ? near(s8.open.menu.box.cx, s8.open.pick.box.cx, 0.6) : "?"}); a tap on Borealis's row unticks it (${JSON.stringify(s8.ticked.menu?.rows.map((r) => r.checked))}, the view ${JSON.stringify(s8.ticked.view)}) with the menu up (the same element ${s8.ticked.menu?.mark === "s8"}), the row under its sticky hover (${s8.ticked.menu?.rows[1]?.hovered}) at rest (${s8.ticked.menu?.rows[1]?.bg}); a tap on the trigger closes it (${!s8.shut.menu}) and the trigger under its sticky hover (${s8.shut.pick?.hovered}) rests (${s8.shut.pick?.color} on ${s8.shut.pick?.bg}); a tap outside closes it (${!s8.closed.menu}, still presenting ${s8.closed.on}); its hit cell reaches 7 px above and below its ${s8.cell.h} px box (${s8.cell.above7}, ${s8.cell.below7}), not 9 (${s8.cell.above9}, ${s8.cell.below9})`, !!s8.ok]);
+
+    // ---- S9 (5.3, D17): at text 20 the menu and the trigger ride the tracker's em -------------------------------------------
+    const s9 = {};
+    {
+      const pg = sp;
+      await wsCall(pg, "setFont", 20);
+      await settle(pg);
+      await openMenu(pg);
+      s9.menu = await menuOf(pg);
+      s9.pick = await pickOf(pg);
+      await press(pg, "Escape");
+      await wsCall(pg, "setFont", 14);
+      await settle(pg);
+    }
+    {
+      const f = 20 / 14;
+      const M = s9.menu;
+      const P = s9.pick;
+      s9.ok =
+        !!M && near(M.font, 16 * f, 0.01) && M.box.w === Math.round(236 * f) && near(M.box.cx, P.box.cx, 0.6) &&
+        M.rows.every((r) => near(r.h, 32 * f, 0.05) && r.pad.every((v) => near(parseFloat(v), 8 * f, 0.02)) && near(r.check.w, 14 * f, 0.05) && near(r.labelX, 30 * f, 0.1) && near(r.labelFont, 12 * f, 0.02)) &&
+        near(P.font, 13 * f, 0.02) && P.pad.every((v) => near(parseFloat(v), 8 * f, 0.02)) && near(P.svg.w, 12 * f, 0.05);
+    }
+    log.s9 = { font: s9.menu?.font, w: s9.menu?.box.w, row: s9.menu?.rows[0] && { h: s9.menu.rows[0].h, pad: s9.menu.rows[0].pad, box: s9.menu.rows[0].check.w, label: s9.menu.rows[0].labelX }, pick: s9.pick && { font: s9.pick.font, pad: s9.pick.pad, svg: s9.pick.svg.w } };
+    checks.push([`31 S9 (5.3, D17): at text 20 the menu's em is ${s9.menu?.font} px (16 × 20 / 14), ${s9.menu?.box.w} px wide, its rows ${s9.menu?.rows[0]?.h} px with padding ${s9.menu?.rows[0]?.pad[0]}, the box ${s9.menu?.rows[0]?.check.w} px, the label at ${s9.menu?.rows[0]?.labelX}; the trigger ${s9.pick?.font} px with padding ${s9.pick?.pad[0]} and its chevron ${s9.pick?.svg.w} px`, !!s9.ok]);
+    await sp.close();
 
     await dp.close();
     ranToEnd = true;

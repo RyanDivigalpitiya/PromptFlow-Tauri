@@ -102,6 +102,48 @@
   opacity: 0.6;
 }
 
+/* PromptFlow: a CHECKBOX entry's box (translation 12; the Project Tracker plan's step 5.3, sized as the
+   approved mockup's `.pm-check`): 14 px square at scale 1 (0.875em of the panel's 16), a 1.5 px rim of ink
+   at 45 % and a 4 px radius, held in the glyph's 16 px column by 1 px above and below — so a checkbox row
+   is exactly as tall as an icon row (32 px), and its label starts 8 px after the box, as drawn. Ticked: the
+   box filled and rimmed with the host's `--ram-check-on`, the adopted Checkmark (13 × 10, kept a
+   rectangle, 9 px wide) shown in its `--ram-check-tick`; the defaults are the menu's own ink on its fill.
+   The box is drawn, not padded, so the equal-padding rule has nothing to say about it. */
+.ram-check {
+  flex: none;
+  box-sizing: border-box;
+  width: 0.875em;
+  height: 0.875em;
+  margin-block: 0.0625em;
+  border-radius: 0.25em;
+  border: 0.09375em solid rgb(var(--color-ink) / 0.45);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ram-check svg {
+  display: block;
+  width: 0.5625em;
+  height: calc(0.5625em * 10 / 13);
+  color: var(--ram-check-tick, rgb(var(--color-grey-medium)));
+  opacity: 0;
+}
+.ram-checked {
+  background: var(--ram-check-on, rgb(var(--color-off-white)));
+  border-color: var(--ram-check-on, rgb(var(--color-off-white)));
+}
+.ram-checked svg {
+  opacity: 1;
+}
+
+/* PromptFlow: a finger's sticky :hover would leave the row just ticked lit while the menu stays open
+   (translation 12) — under a finger a checkbox row's hover is put back to rest, the transition left as
+   written (Phase 11.1's finger-mode rule). An action row closes the menu, so it keeps the Design
+   System's hover. */
+:root[data-finger] .ram-item[role="menuitemcheckbox"].ram-hover:hover {
+  background: transparent;
+}
+
 /* A divider: `mx-[0.5rem] my-1 h-px flex-none` (its colour is inline, POPOVER_DIVIDER). */
 .ram-divider {
   margin: 0.25em 0.5em;
