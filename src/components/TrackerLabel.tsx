@@ -5,8 +5,9 @@ import { mapOffsetThroughEdit } from "../lib/bold";
 import { selectionOffsets, selectionPoints, serializeEditor, setSelectionOffsets, setSelectionPoints } from "../lib/caret";
 import { deleteClaimFor, editableDeleteRange, placeCaretAfterDelete } from "../lib/editKeys";
 import { useEditCommandClaims, type EditClaimOps } from "../lib/mobileInput";
+import { caps } from "../lib/platform";
 import { MOBILE_TEXT_TRAITS } from "../lib/textTraits";
-import { carryLabelSelection, labelAdoption, labelSplice, oneLine, type LabelModel } from "../lib/trackerLabel";
+import { carryLabelSelection, labelAdoption, labelInput, labelSplice, oneLine, type LabelModel } from "../lib/trackerLabel";
 import { trackerLabelOf } from "../lib/trackerPane";
 import type { NodeRec } from "../lib/types";
 import { mirror, subscribeNode } from "../state/mirror";
@@ -32,8 +33,19 @@ import { useWindowState } from "../state/windowState";
  * Controlled, as the outliner's editor is, by one text node. React renders the element with NO
  * children; at rest a layout effect writes the node's first line into it, and while it is edited the
  * editor owns it. Typing is native — WebKit edits the text node, so IME, text substitution and
- * autocorrect run untouched — and each `input` is read back (`serializeEditor`), made one line
- * (`oneLine`: a drop or a dictated break cannot make it two), and sent.
+ * autocorrect run untouched — and each `input` is read back (`serializeEditor`), what it put in made
+ * one line (`labelInput`: a drop or a dictated break cannot make it two, and a CR, U+2028 or U+2029 the
+ * first line already held is left as it was), and sent.
+ *
+ * Its own selection, while edited. The label notes its selection at every change inside it and puts it
+ * back when it takes the focus back mid-edit: React MOVES the element of a label whose chevron or project
+ * a peer's reorder passes (keyed siblings), WebKit takes the focus and the selection out of a removed
+ * element without a blur, and React's commit then calls `focus()` on it again — restoring a selection
+ * only for `contentEditable="true"`, never "plaintext-only" — which would put the caret at the label's
+ * start. Only an element that has LEFT the document ends the edit at an unmount, and an edit begins once
+ * per `seq`, so a development build's StrictMode, which disconnects and reconnects a moved component's
+ * effects, keeps the edit as a production build does. When an edit ends, any selection left in the label
+ * is dropped (WebKit's `blur()` leaves the range in place, and the label at rest would paint it).
  *
  * The commit path (D14, step 4.2). Every edit sends `set_text(node, wholeText, bold, italic,
  * underline)` exactly as RowEditor does — the same command, so the store's 2 s undo coalescing makes a
@@ -52,8 +64,9 @@ import { useWindowState } from "../state/windowState";
  *
  * One editor at a time, and the hand-off (step 4.3). Beginning an edit takes the focus from the
  * outline's editor — its row's own blur ends that edit the normal way, and the controller's defocus
- * prune removes an abandoned empty row as for any click away (a label with no text has no box to click,
- * so the row of the label being begun is never the empty one) — and clears the window's outline focus
+ * prune removes an abandoned empty row as for any click away, except the row of the label being begun
+ * (an empty label keeps a box to click, the Phase 4 review: its own empty row is exempt from that one
+ * prune, `pressLabel`, so a click to name a new empty phase never deletes it) — and clears the window's outline focus
  * (`clearFocus`) if anything is left of it (a focused row scrolled out of the rendered window keeps the
  * focus state with no editor to blur, and would take the focus back when it came into view). While a
  * label is edited, the outline taking the focus (a click on a row, a reveal, a row menu's Add Note) or
@@ -76,8 +89,9 @@ import { useWindowState } from "../state/windowState";
  * one-line paste), and ⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦ remove the Mac's range (`lib/editKeys.ts`). The keyboard
  * toolbar shows in its `field` mode for a label (Dismiss only, `barModeFor`), and its Dismiss — or the
  * soft keyboard's own hide key (gate 4's G4-1) — blurs the label, which ends the edit. The label wears
- * `MOBILE_TEXT_TRAITS` while it is edited, and only then (no capitalisation: a label with no text has
- * no box to click, so the empty row's shift-key-on start never arises); the outline's caret follow
+ * `MOBILE_TEXT_TRAITS` while it is edited, and only then — no capitalisation, but an EMPTY label starts
+ * with the shift key on, as an empty node's row does (Ryan's 2026-12-04 rule, RowEditor's `capStart`),
+ * decided once as the edit begins; the outline's caret follow
  * never acts for it (it follows `.node-editor` / `.note-textarea` inside the outline only), and the
  * pane's own scroll keeps it in view (`useFieldFollow`, ProjectTracker.tsx).
  */
@@ -155,16 +169,42 @@ export const TrackerLabel = memo(function TrackerLabel({ id, text, className, el
   const pending = useRef<string[]>([]);
   const composing = useRef(false);
   const imeEndedAt = useRef(Number.NEGATIVE_INFINITY);
+  /** The label's own selection while it is edited (anchor and focus, offsets in its text), as last seen
+   * inside it — put back when the label takes the focus back mid-edit (see the module comment). */
+  const lastSel = useRef<{ anchor: number; focus: number } | null>(null);
+  /** The `seq` of the edit whose begin has run: a begin runs once per edit, never again for a development
+   * build's StrictMode re-running a moved component's layout effects (which would put the caret back at
+   * the click and forget the sent texts still to be echoed). */
+  const begun = useRef<number | null>(null);
+  // iOS: an EMPTY label starts its text with the shift key on, as an empty node's row does (Ryan's
+  // 2026-12-04 rule, RowEditor's `capStart`) — decided once as the edit begins, so the traits never change
+  // under the keyboard mid-edit. A label with text keeps `MOBILE_TEXT_TRAITS`' "none".
+  const capWas = useRef(false);
+  const capStart = useRef(false);
+  if (editing && !capWas.current) capStart.current = text === "";
+  capWas.current = editing;
+  const noteSelection = () => {
+    const el = ref.current;
+    const p = el ? selectionPoints(el) : null;
+    if (p) lastSel.current = p;
+  };
 
   // At rest: the node's first line, scrolled to its start (an edit may have left a long name scrolled).
   // An edit ended by anything but the label's own blur (the labels made read-only) needs no blur here:
   // WebKit moves the focus off an element that stops being editable (qa 30 E11 reads it on the body).
+  // A selection the edit left in the label is dropped: WebKit's blur() leaves the range where it was, and
+  // the label at rest would paint it — and a stray ⌘C copy it — until a press in the outline moved it
+  // (keepCaret prevents every other press in the pane). Only a selection inside this label: the press that
+  // ended the edit may already have put the caret in an outline row.
   useLayoutEffect(() => {
     if (editing) return;
     model.current = null;
     pending.current = [];
+    lastSel.current = null;
     const el = ref.current;
     if (!el) return;
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && ((sel.anchorNode && el.contains(sel.anchorNode)) || (sel.focusNode && el.contains(sel.focusNode)))) sel.removeAllRanges();
     if (!holdsOnly(el, text)) el.textContent = text;
     if (el.scrollLeft !== 0) el.scrollLeft = 0;
   }, [editing, text]);
@@ -172,13 +212,15 @@ export const TrackerLabel = memo(function TrackerLabel({ id, text, className, el
   // An edit begins: seed the model from the mirror, take the focus, put the caret where the click landed.
   // Declared before the adoption below, which then finds the record it was seeded from.
   useLayoutEffect(() => {
-    if (edit === null) return;
+    if (edit === null || begun.current === edit.seq) return;
     const el = ref.current;
     if (!el) return;
+    begun.current = edit.seq;
     const m = modelOf(mirror.get(id));
     model.current = m;
     pending.current = [];
     composing.current = false;
+    lastSel.current = null;
     const first = trackerLabelOf(m.text);
     if (!holdsOnly(el, first)) el.textContent = first;
     if (document.activeElement !== el) el.focus({ preventScroll: true });
@@ -188,6 +230,7 @@ export const TrackerLabel = memo(function TrackerLabel({ id, text, className, el
       return;
     }
     setSelectionOffsets(el, Math.min(edit.caret, first.length));
+    noteSelection();
     // One editor at a time: the outline's focus is the outline's, and an edit here ends it. The row's
     // blur (just now, as this label took the focus) has normally cleared it already; what is left — a
     // focused row scrolled out of the rendered window, which had no editor to blur — is cleared here,
@@ -259,8 +302,42 @@ export const TrackerLabel = memo(function TrackerLabel({ id, text, className, el
     };
   }, [editing, id]);
 
-  // Unmounted while edited (its node deleted or moved out of the lane, the pane gone): no edit is left.
-  useEffect(() => () => endLabelEdit(id), [id]);
+  // The label's own selection while it is edited (see the module comment): noted at every change inside it,
+  // and put back when the label takes the focus back mid-edit — React's commit focusing the element it
+  // moved (a peer's reorder), after WebKit took the focus and the selection out of it. A native listener:
+  // React dispatches no event during its commit, where that focus() is made. Put back before WebKit's
+  // focus() places its own caret (it keeps a selection already inside the editable root it focuses), and
+  // only when the selection is outside the label; then revealed, since the move also reset a long name's
+  // scroll.
+  useEffect(() => {
+    const el = ref.current;
+    if (!editing || !el) return;
+    const restore = () => {
+      const p = lastSel.current;
+      if (!p || selectionPoints(el) !== null) return;
+      const n = (el.textContent ?? "").length;
+      setSelectionPoints(el, Math.min(p.anchor, n), Math.min(p.focus, n));
+      revealCaret(el);
+    };
+    document.addEventListener("selectionchange", noteSelection);
+    el.addEventListener("focus", restore);
+    return () => {
+      document.removeEventListener("selectionchange", noteSelection);
+      el.removeEventListener("focus", restore);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing]);
+
+  // Unmounted while edited (its node deleted or moved out of the lane, the pane gone): no edit is left. Only
+  // an element that has left the document ends it: a development build's StrictMode disconnects and
+  // reconnects the effects of a component React MOVED (a peer's reorder), whose element stays in the
+  // document and edited — as a production build keeps it.
+  useEffect(() => {
+    const el = ref.current;
+    return () => {
+      if (!el || !el.isConnected) endLabelEdit(id);
+    };
+  }, [id]);
 
   /** Send the label's text as the node's whole text: the first line spliced, the rest and its runs kept. */
   const commitFirst = (nextFirst: string) => {
@@ -282,7 +359,9 @@ export const TrackerLabel = memo(function TrackerLabel({ id, text, className, el
     const el = ref.current;
     if (!el || !model.current || composing.current) return;
     const raw = serializeEditor(el);
-    const next = oneLine(raw);
+    // One line where the input put text in; a CR, U+2028 or U+2029 the first line already held (only "\n"
+    // ends a first line) is left as it was, as the outliner leaves it (D14: untouched).
+    const next = labelInput(trackerLabelOf(model.current.text), raw);
     if (!holdsOnly(el, next)) {
       // A break that got in (a drop), or stray DOM (WebKit's placeholder in an emptied editor, a split
       // text node): back to one text node, the caret where the edit left it.
@@ -290,6 +369,7 @@ export const TrackerLabel = memo(function TrackerLabel({ id, text, className, el
       el.textContent = next;
       if (sel) setSelectionOffsets(el, mapOffsetThroughEdit(sel.end, raw, next, "end"));
     }
+    noteSelection();
     commitFirst(next);
   };
 
@@ -369,6 +449,7 @@ export const TrackerLabel = memo(function TrackerLabel({ id, text, className, el
       className={editing ? `${className} tracker-editing` : className}
       contentEditable={editing ? "plaintext-only" : undefined}
       {...(editing ? MOBILE_TEXT_TRAITS : null)}
+      {...(editing && caps.keyboardTraits && capStart.current ? { autoCapitalize: "sentences" } : null)}
       onClick={onClick}
       onInput={onInput}
       onKeyDown={onKeyDown}

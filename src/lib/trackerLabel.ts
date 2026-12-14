@@ -1,4 +1,4 @@
-import { adjustRangesForEdit, mapOffsetThroughEdit } from "./bold";
+import { adjustRangesForEdit, editSplice, mapOffsetThroughEdit } from "./bold";
 import { trackerLabelOf } from "./trackerPane";
 
 /**
@@ -67,6 +67,24 @@ export function hasBreak(s: string): boolean {
 export function oneLine(s: string): string {
   if (!hasBreak(s)) return s;
   return s.replace(BREAKS_AT_ENDS, "").replace(BREAK_RUNS, " ");
+}
+
+/**
+ * A label's text after an input (`raw`, what the editor holds now; `cur`, its first line before the
+ * input): only what the input PUT IN is made one line — the edit read as the one splice the runs and the
+ * caret follow (`editSplice`), its inserted text through `oneLine`, as a paste's is — and everything the
+ * input did not touch is left as it was (D14). Only "\n" ends a first line (`trackerLabelOf`), so a CR,
+ * U+2028 or U+2029 the first line already holds (a raw paste in the outliner put it there) is the label's
+ * own text, which the outliner's editor sends unchanged and a label edit must too (the Phase 4 review,
+ * P4-ONELINE-REWRITES-UNTOUCHED). A drop of lines lands as a paste of them would: "x\ny" as "x y", a lone
+ * break as nothing.
+ */
+export function labelInput(cur: string, raw: string): string {
+  if (raw === cur || !hasBreak(raw)) return raw;
+  const { p, insertedLen } = editSplice(cur, raw);
+  const ins = raw.slice(p, p + insertedLen);
+  if (!hasBreak(ins)) return raw;
+  return raw.slice(0, p) + oneLine(ins) + raw.slice(p + insertedLen);
 }
 
 /** A node record's text and runs, as far as a label reads them. */

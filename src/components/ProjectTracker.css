@@ -351,6 +351,28 @@
   margin-right: -2px;
 }
 
+/* An EMPTY label keeps a box to click (D13: a click on a label edits it; the Phase 4 review): one line
+   tall (`1lh`, the line its text would draw) and 2 of its own em wide — the title's 1em of padding on top
+   (7 + 9 of its 16) — at rest and while edited alike, so the click that begins its edit moves nothing
+   (4.1), the project name's editing clip adding its 2 px to the floor as it adds them to a name with text.
+   Without it a label emptied in the tracker, or a node that came empty (a phase row just made), drew
+   nothing to click, and an open chevron's empty title could only be collapsed. Unpainted, so the
+   equal-padding rule does not apply. A collapsed chevron's title stays shut: its grow column is 0fr. */
+.tracker-pname:empty,
+.tracker-sname:empty {
+  min-width: 2em;
+  min-height: 1lh;
+}
+
+.tracker-title:empty {
+  min-width: 3em;
+  min-height: 1lh;
+}
+
+.tracker-pname.tracker-editing:empty {
+  min-width: calc(2em + 2px);
+}
+
 /* The number disc: 20 across at 11 px (v / 11), and at 10 px for two digits in the SAME circle. */
 .tracker-disc {
   flex: none;

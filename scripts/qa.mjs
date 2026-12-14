@@ -24982,6 +24982,10 @@ qaSection("30. tracker: labels (Project Tracker Phase 4) · 4.1–4.2: the label
 // outliner's own editor (E16), 4.1's rule and the caret at text 20, at the 1.6 cap and on the iPad (E17, E18), a node of
 // three lines (E19), Enter and Esc on every kind of label (E20), the remote edits E5 and E11 leave (E21), the prune for
 // every kind (E22), D13 swept point by point against the cursor (E23), and the iPad on every kind (E24).
+// The Phase 4 review's (E3b, E25–E27, and E7, E8, E21, E24 extended): a caret the editor places brought into the long
+// name's box (E3b); every IME stream with its compositionupdates (E7, E21, E24); a break got in mid-label and a first line
+// holding a U+2028 and a CR (E8); a label moved under its edit keeping its selection (E21 d); no selection left behind
+// when an edit ends (E25); the edited chevron's name (E26); an empty label's box to click (E27).
 // The stub never echoes set_text, so the store's answers are staged through __PF_QA_DELTA (`answer`, `echo`).
 const trackerLabels = await (async () => {
   const checks = [];
@@ -25017,6 +25021,20 @@ const trackerLabels = await (async () => {
       await pg.waitForTimeout(120);
       await frames(pg);
     };
+    /** A real IME's stream into the focused element, in WebKit's order: for each part a `compositionupdate`
+     * carrying everything composed so far, then the part's insertText — so a label that read its DOM or sent at
+     * a compositionupdate would be seen doing it (the Phase 4 review, P4-MUT-IME-UPDATE). The caller dispatches
+     * the compositionstart before and the compositionend after. */
+    const composeParts = (pg, parts) =>
+      pg.evaluate((parts) => {
+        const el = document.activeElement;
+        let so = "";
+        for (const part of parts) {
+          so += part;
+          el.dispatchEvent(new CompositionEvent("compositionupdate", { bubbles: true, data: so }));
+          document.execCommand("insertText", false, part);
+        }
+      }, parts);
 
     // Lumen: a two-line name with two spaces in its first line, bold on the name, italic in its second line and
     // an underline from inside the name across the break; its stage "Build out" (a second line too); its phases —
@@ -25317,6 +25335,49 @@ const trackerLabels = await (async () => {
       !e3.after.editing && e3.after.editable === null && !e3.after.active && e3.after.scrollLeft === 0 && e3.after.overflow === "ellipsis";
     checks.push([`30 E3 (4.1): a long name edited — ellipsized at rest (${e3.rest.scrollW} px of text in ${e3.rest.clientW}); a click at its ${e3.k}th character puts the caret there (${JSON.stringify(e3.edit.caret)}), the name now clipped (${e3.edit.overflow}), every glyph that showed (the ${e3cut} the ellipsis hid now drawn up to the box's edge) and its fold caret (${e3.rest.next} → ${e3.edit.next}) where they were; ⌘→ and "!" put the caret at the end (${JSON.stringify(e3.end.caret)}, drawn at ${e3.end.caretX} inside ${e3.end.box[0]}–${Math.round((e3.end.box[0] + e3.end.box[2]) * 100) / 100}), the name scrolled ${e3.end.scrollLeft} px inside its own box, which kept its place and size (fold caret ${e3.end.next}); sent ${e3.sent.length} set_text; Esc: scrolled back to ${e3.after.scrollLeft}, ${e3.after.overflow}, editing ${e3.after.editing}`, e3ok]);
 
+    // ---- E3b (4.1, the Phase 4 review): a caret the EDITOR places is brought into the long name's box -------------
+    // E3 moves the caret only the ways WebKit moves it (a click, ⌘→), which WebKit reveals itself. Here the editor
+    // places it (P4-MUT-REVEAL-CARET): a paste at the end of the long name, and then — its echo in — a peer's change
+    // that lengthens the name before the caret, adopted with the caret carried. Each time the name scrolls further
+    // inside its own box and the caret stays inside that box, never past its clip.
+    const e3b = {};
+    {
+      const TAIL = " and then a long tail pasted at its very end, to carry the caret well past the clip";
+      await clickAt(pg, SEL.ll, e3.k);
+      await pg.keyboard.press("Meta+ArrowRight");
+      await settle(pg);
+      e3b.end = await readLabel(pg, SEL.ll);
+      const mark = await callsNow(pg);
+      e3b.pastePrevented = await pg.evaluate((tail) => {
+        const dt = new DataTransfer();
+        dt.setData("text/plain", tail);
+        const ev = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+        document.activeElement.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      }, TAIL);
+      await settle(pg);
+      e3b.pasted = await readLabel(pg, SEL.ll);
+      e3b.sent = await sentSince(pg, mark, "ll");
+      for (const s of e3b.sent) await echo(pg, s);
+      await answer(pg, "ll", { text: "A peer's new start: " + LONG + TAIL });
+      await settle(pg);
+      e3b.adopted = await readLabel(pg, SEL.ll);
+      await pg.keyboard.press("Escape");
+      await settle(pg);
+      await answer(pg, "ll", { text: LONG });
+      await settle(pg);
+      e3b.rest = await readLabel(pg, SEL.ll);
+    }
+    log.e3b = { end: [e3b.end.caret, e3b.end.caretX, e3b.end.scrollLeft], pasted: [e3b.pasted.caret, e3b.pasted.caretX, e3b.pasted.scrollLeft, e3b.pasted.box], adopted: [e3b.adopted.caret, e3b.adopted.caretX, e3b.adopted.scrollLeft], sent: e3b.sent.length };
+    const inBox = (x) => x.caretX !== null && x.caretX >= x.box[0] && x.caretX + 2 <= x.box[0] + x.box[2] + 0.01;
+    const LONG_TAIL = LONG.length + " and then a long tail pasted at its very end, to carry the caret well past the clip".length;
+    const e3bok =
+      e3b.end.editing && inBox(e3b.end) && e3b.end.scrollLeft > 100 &&
+      e3b.pastePrevented && e3b.sent.length === 1 && e3b.pasted.editing && same(e3b.pasted.caret, { anchor: LONG_TAIL, focus: LONG_TAIL }) && e3b.pasted.scrollLeft > e3b.end.scrollLeft + 100 && inBox(e3b.pasted) &&
+      e3b.adopted.editing && e3b.adopted.active && same(e3b.adopted.caret, { anchor: LONG_TAIL + 20, focus: LONG_TAIL + 20 }) && e3b.adopted.scrollLeft > e3b.pasted.scrollLeft + 50 && inBox(e3b.adopted) &&
+      !e3b.rest.editing && e3b.rest.scrollLeft === 0 && e3b.rest.text === LONG;
+    checks.push([`30 E3b (4.1, the Phase 4 review): a caret the editor places is brought into the long name's box — at the end by ⌘→ (scrolled ${e3b.end.scrollLeft}, the caret at ${e3b.end.caretX}); a paste at the end (prevented ${e3b.pastePrevented}, the caret at ${JSON.stringify(e3b.pasted.caret)}, scrolled ${e3b.end.scrollLeft} → ${e3b.pasted.scrollLeft}, drawn at ${e3b.pasted.caretX} inside ${e3b.pasted.box[0]}–${Math.round((e3b.pasted.box[0] + e3b.pasted.box[2]) * 100) / 100}); a peer's longer start adopted (the caret carried to ${JSON.stringify(e3b.adopted.caret)}, scrolled ${e3b.adopted.scrollLeft}, drawn at ${e3b.adopted.caretX}); at rest again scrolled ${e3b.rest.scrollLeft}`, e3bok]);
+
     // ---- E4 (4.2): the commit path — the first line spliced, the rest kept, the runs carried ------------------
     // Each keystroke is one set_text of the node's WHOLE text: the edited first line, then the rest — the first
     // "\n" and everything after it — byte for byte, and the three run arrays carried through the splice exactly as
@@ -25361,7 +25422,8 @@ const trackerLabels = await (async () => {
       e4.emojiLabel = await readLabel(pg, SEL.lpc);
       await leave(pg);
       // The project's name emptied (⌘A, Backspace) and typed again: the empty label is still edited, its caret at 0
-      // in the 2 px the name's clip keeps for it, and the rest's runs move back, then forward, with the text.
+      // in the empty name's box — 2 of its em, the floor an empty label keeps to be clicked (the Phase 4 review), and the 2 px
+      // its clip keeps for a caret — and the rest's runs move back, then forward, with the text.
       await clickAt(pg, SEL.lp, 3);
       mark = await callsNow(pg);
       await pg.keyboard.press("Meta+a");
@@ -25399,11 +25461,11 @@ const trackerLabels = await (async () => {
     };
     const e4ok =
       same(e4.phase, e4want.phase) && same(e4.project, e4want.project) && same(e4.stage, e4want.stage) && same(e4.emoji, e4want.emoji) && same(e4.empty, e4want.empty) &&
-      e4.emptied.text === "" && e4.emptied.nodes === 0 && e4.emptied.editing && e4.emptied.active && same(e4.emptied.caret, { anchor: 0, focus: 0 }) && near(e4.emptied.box[2], 2, 0.011) && e4.refilled.text === "Go" && e4.refilled.oneNode && e4.refilled.active &&
+      e4.emptied.text === "" && e4.emptied.nodes === 0 && e4.emptied.editing && e4.emptied.active && same(e4.emptied.caret, { anchor: 0, focus: 0 }) && near(e4.emptied.box[2], 2 * parseFloat(e4.emptied.type[1]) + 2, 0.011) && e4.refilled.text === "Go" && e4.refilled.oneNode && e4.refilled.active &&
       [...e4.phase, ...e4.project, ...e4.stage, ...e4.emoji, ...e4.empty].every((s) => !s.text.slice(0, s.text.indexOf("\n") < 0 ? undefined : s.text.indexOf("\n")).includes("\n")) &&
       e4.phaseLabel.text === "Wire the board now" && e4.phaseLabel.oneNode && e4.stageLabel.text === "Build outs" && e4.stageLabel.shown === "BUILD OUTS" && e4.emojiLabel.text === "Ship 😀 it";
     const brief = (xs) => xs.map((s) => `${JSON.stringify(s.text.split("\n")[0])} b${JSON.stringify(s.bold)} i${JSON.stringify(s.italic)} u${JSON.stringify(s.underline)}`).join(", ");
-    checks.push([`30 E4 (4.2, D14): each keystroke in a label is one set_text of the node's whole text, the first line spliced and the rest kept byte for byte, the runs carried through the splice — a phase's two-line title: ${brief(e4.phase)}; a project's name (the underline running across the break): ${brief(e4.project)}; a stage's name (drawn "${e4.stageLabel.shown}", sent as typed): ${brief(e4.stage)}; an emoji, one character each way: ${brief(e4.emoji)}; a project's name emptied and typed again (still edited ${e4.emptied.editing}, its caret at ${JSON.stringify(e4.emptied.caret)} in a ${e4.emptied.box[2]} px box): ${brief(e4.empty)}${e4ok ? "" : ` — WANT ${JSON.stringify(e4want).slice(0, 600)}`}`, e4ok]);
+    checks.push([`30 E4 (4.2, D14): each keystroke in a label is one set_text of the node's whole text, the first line spliced and the rest kept byte for byte, the runs carried through the splice — a phase's two-line title: ${brief(e4.phase)}; a project's name (the underline running across the break): ${brief(e4.project)}; a stage's name (drawn "${e4.stageLabel.shown}", sent as typed): ${brief(e4.stage)}; an emoji, one character each way: ${brief(e4.emoji)}; a project's name emptied and typed again (still edited ${e4.emptied.editing}, its caret at ${JSON.stringify(e4.emptied.caret)} in a ${e4.emptied.box[2]} px box, 2 em and the clip's 2 px): ${brief(e4.empty)}${e4ok ? "" : ` — WANT ${JSON.stringify(e4want).slice(0, 600)}`}`, e4ok]);
 
     // ---- E5 (4.2): the echo guard and a change made elsewhere, mid-edit ----------------------------------------
     // RowEditor's guard, keyed on the record: the store's echoes of the label's own edits change nothing (the same
@@ -25509,9 +25571,10 @@ const trackerLabels = await (async () => {
     checks.push([`30 E6 (4.2): ⌘Z in a label is the store's undo, as in a row — the burst ${JSON.stringify(e6.burst)} sent as set_text (the store's one coalesced step), ⌘Z invoked ${JSON.stringify(e6.undoCmds)} and undid nothing itself ("${e6.beforeAnswer.text}"), the store's answer adopted ("${e6.undone.text}", the caret at ${e6.undone.caret?.anchor}); ⇧⌘Z invoked ${JSON.stringify(e6.redoCmds)}, its answer adopted ("${e6.redone.text}", the caret at ${e6.redone.caret?.anchor})`, e6ok]);
 
     // ---- E7 (4.2): IME composition is never committed half-way --------------------------------------------------
-    // While composing nothing is sent; Enter during the composition (isComposing) commits the candidate and does not
-    // end the edit; the composition's end sends ONE set_text; Safari's order (compositionend, then at once the
-    // committing Enter's keydown with isComposing already false) does not end the edit either; a later Enter does.
+    // While composing nothing is sent — through every compositionupdate a real IME sends before each candidate's
+    // text (composeParts) —; Enter during the composition (isComposing) commits the candidate and does not end the
+    // edit; the composition's end sends ONE set_text; Safari's order (compositionend, then at once the committing
+    // Enter's keydown with isComposing already false) does not end the edit either; a later Enter does.
     const e7 = {};
     {
       await answer(pg, "lpb", { text: "Second phase", boldRanges: [0, 12], italicRanges: [], underlineRanges: [] });
@@ -25519,7 +25582,7 @@ const trackerLabels = await (async () => {
       await clickAt(pg, SEL.lpb, 6);
       let mark = await callsNow(pg);
       await pg.evaluate(() => document.activeElement.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" })));
-      await pg.evaluate(() => document.execCommand("insertText", false, "日本"));
+      await composeParts(pg, ["日", "本"]);
       await frames(pg);
       e7.composing = (await sentSince(pg, mark, "lpb")).length;
       e7.enterInside = await pg.evaluate(() => {
@@ -25534,7 +25597,7 @@ const trackerLabels = await (async () => {
       e7.ended = await sentSince(pg, mark, "lpb");
       mark = await callsNow(pg);
       await pg.evaluate(() => document.activeElement.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" })));
-      await pg.evaluate(() => document.execCommand("insertText", false, "語"));
+      await composeParts(pg, ["語"]);
       e7.safariPrevented = await pg.evaluate(() => {
         const el = document.activeElement;
         el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "語" }));
@@ -25557,7 +25620,7 @@ const trackerLabels = await (async () => {
       same(e7.ended.map((s) => s.text), ["Second日本 phase"]) &&
       !e7.safariPrevented && e7.afterSafari.editing && e7.afterSafari.active && same(e7.safariSent.map((s) => s.text), ["Second日本語 phase"]) &&
       !e7.afterEnter.editing && !e7.afterEnter.active;
-    checks.push([`30 E7 (4.2): IME composition in a label — nothing sent while composing (${e7.composing}); an Enter inside the composition left to the IME (prevented ${e7.enterInside}) and the edit still on (${e7.afterInside.editing}); the composition's end sent ONE set_text ${JSON.stringify(e7.ended.map((s) => s.text))}; Safari's order (compositionend, then the committing Enter's keydown with isComposing false) left the edit on (${e7.afterSafari.editing}, sent ${JSON.stringify(e7.safariSent.map((s) => s.text))}); a later Enter ended it (${!e7.afterEnter.editing})`, e7ok]);
+    checks.push([`30 E7 (4.2): IME composition in a label — nothing sent while composing, through its compositionupdates (${e7.composing}); an Enter inside the composition left to the IME (prevented ${e7.enterInside}) and the edit still on (${e7.afterInside.editing}); the composition's end sent ONE set_text ${JSON.stringify(e7.ended.map((s) => s.text))}; Safari's order (compositionend, then the committing Enter's keydown with isComposing false) left the edit on (${e7.afterSafari.editing}, sent ${JSON.stringify(e7.safariSent.map((s) => s.text))}); a later Enter ended it (${!e7.afterEnter.editing})`, e7ok]);
 
     // ---- E8 (4.2): one line, plain text -------------------------------------------------------------------------
     // A paste is plain text made one line (breaks at its ends dropped, every run of them inside one space) and
@@ -25601,14 +25664,38 @@ const trackerLabels = await (async () => {
         return { prevented: ev.defaultPrevented, text: dt.getData("text/plain"), html: dt.getData("text/html") };
       });
       await leave(pg);
+      // A break that gets in mid-label by the one route no beforeinput refuses (an insertText holding one — a drop's
+      // route): back to one text node, what was put in made one line, the caret right after it (the Phase 4 review,
+      // P4-MUT-NORMALIZE-CARET).
+      await clickAt(pg, SEL.lpb, 6);
+      mark = await callsNow(pg);
+      await pg.evaluate(() => document.execCommand("insertText", false, "x\ny"));
+      await frames(pg);
+      e8.drop = { label: await readLabel(pg, SEL.lpb), sent: (await sentSince(pg, mark, "lpb")).map((s) => s.text) };
+      await leave(pg);
+      // A first line that already holds a U+2028 and a CR (only "\n" ends a first line; a raw paste in the outliner puts
+      // them there): a key typed in it keeps both where they were, as the outliner's editor would — only what an input
+      // puts in is made one line (the Phase 4 review, P4-ONELINE-REWRITES-UNTOUCHED).
+      await answer(pg, "lpb", { text: "Second\u2028phase\r\nrest", boldRanges: [0, 13], italicRanges: [14, 4], underlineRanges: [] });
+      await settle(pg);
+      await clickAt(pg, SEL.lpb, 3);
+      mark = await callsNow(pg);
+      await pg.keyboard.type("x");
+      await frames(pg);
+      e8.kept = { label: await readLabel(pg, SEL.lpb), sent: await sentSince(pg, mark, "lpb") };
+      await leave(pg);
+      await answer(pg, "lpb", { text: "Second phase", boldRanges: [0, 12], italicRanges: [], underlineRanges: [] });
+      await settle(pg);
     }
-    log.e8 = { pastePrevented: e8.pastePrevented, paste: e8.paste.map((s) => s.text), pasted: [e8.pasted.text, e8.pasted.caret, e8.pasted.nodes], breaks: e8.breaks, after: [e8.after.text, e8.after.editing, e8.after.active], sentAfter: e8.sentAfter.length, copy: e8.copy };
+    log.e8 = { pastePrevented: e8.pastePrevented, paste: e8.paste.map((s) => s.text), pasted: [e8.pasted.text, e8.pasted.caret, e8.pasted.nodes], breaks: e8.breaks, after: [e8.after.text, e8.after.editing, e8.after.active], sentAfter: e8.sentAfter.length, copy: e8.copy, drop: [e8.drop.label.text, e8.drop.label.nodes, e8.drop.label.caret, e8.drop.sent], kept: [e8.kept.label.text, e8.kept.sent] };
     const e8ok =
       e8.pastePrevented && same(e8.paste, [{ node: "ls1", text: "BuildPasted lines here out\nwhat the stage holds", bold: [0, 26], italic: [27, 4], underline: [] }]) &&
       e8.pasted.text === "BuildPasted lines here out" && same(e8.pasted.caret, at(22)) && e8.pasted.nodes === 1 &&
       e8.after.text === "BuildPasted lines here out" && e8.after.nodes === 1 && e8.after.editing && e8.after.active && e8.sentAfter.length === 0 &&
-      e8.copy.prevented && e8.copy.text === "Build" && e8.copy.html === "";
-    checks.push([`30 E8 (4.2, D14, D20): one line, plain text — a paste of "\\nPasted\\r\\nlines\\n\\nhere\\n" (prevented ${e8.pastePrevented}) sent ${JSON.stringify(e8.paste.map((s) => s.text))} (bold ${JSON.stringify(e8.paste[0]?.bold)}, italic ${JSON.stringify(e8.paste[0]?.italic)}), the caret after it at ${e8.pasted.caret?.anchor}, one text node; a line break and a paragraph by execCommand, ⌘B, ⌘I, ⌘U, Tab and ⇧Tab changed nothing ("${e8.after.text}", ${e8.sentAfter.length} set_text, still edited and focused ${e8.after.active}); a copy of the stage name's first five characters gave "${e8.copy.text}" as plain text only`, e8ok]);
+      e8.copy.prevented && e8.copy.text === "Build" && e8.copy.html === "" &&
+      e8.drop.label.text === "Secondx y phase" && e8.drop.label.nodes === 1 && e8.drop.label.editing && same(e8.drop.label.caret, at(9)) && same(e8.drop.sent, ["Secondx y phase"]) &&
+      e8.kept.label.text === "Secxond\u2028phase\r" && e8.kept.label.editing && same(e8.kept.sent, [{ node: "lpb", text: "Secxond\u2028phase\r\nrest", bold: [0, 14], italic: [15, 4], underline: [] }]);
+    checks.push([`30 E8 (4.2, D14, D20): one line, plain text — a paste of "\\nPasted\\r\\nlines\\n\\nhere\\n" (prevented ${e8.pastePrevented}) sent ${JSON.stringify(e8.paste.map((s) => s.text))} (bold ${JSON.stringify(e8.paste[0]?.bold)}, italic ${JSON.stringify(e8.paste[0]?.italic)}), the caret after it at ${e8.pasted.caret?.anchor}, one text node; a line break and a paragraph by execCommand, ⌘B, ⌘I, ⌘U, Tab and ⇧Tab changed nothing ("${e8.after.text}", ${e8.sentAfter.length} set_text, still edited and focused ${e8.after.active}); a copy of the stage name's first five characters gave "${e8.copy.text}" as plain text only; an insertText of "x\\ny" mid-title left "${e8.drop.label.text}" in ${e8.drop.label.nodes} text node, the caret after it at ${JSON.stringify(e8.drop.label.caret)}, sent ${JSON.stringify(e8.drop.sent)}; a key typed in a first line holding a U+2028 and a CR kept both: sent ${JSON.stringify(e8.kept.sent.map((x) => [x.text.replace(/[\u2028\u2029\r]/g, (c) => `<U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}>`), x.bold, x.italic]))}`, e8ok]);
 
     // ---- E9 (4.1): spaces as typed --------------------------------------------------------------------------------
     // Every label is `white-space: pre`, at rest as while edited, so a first line's spaces draw as typed — the two
@@ -26612,11 +26699,15 @@ const trackerLabels = await (async () => {
     // its chevron open and its title edited; (g) a peer's new later line arriving mid-composition is kept by the
     // composition's ONE set_text; (h) a peer's rename of the first line arriving mid-composition leaves the composition's
     // text node alone (a composition owns the DOM until it ends, as in the outliner's editor), and its commit splices
-    // the label's line into the peer's rest; (d) a peer's reorder that moves the label's own element in the DOM never
-    // leaves half an edit — still edited and focused, or ended cleanly with nothing editable left. WebKit drops the focus
-    // of a moved element without a blur and React puts it back with the selection after its commit (restoreSelection),
-    // so a production build keeps the edit; this dev build's StrictMode re-runs a moved component's effects, whose
-    // clean-up ends it (measured: the end's stack is React's disconnectPassiveEffect); (a) a peer deleting the edited phase and (b) a peer
+    // the label's line into the peer's rest; (d) a peer's reorder that moves the label's own element in the DOM — a
+    // title with a RANGE selected, then a project's name with a caret — keeps the edit, the same element and text node,
+    // and its selection, and the next key lands there. WebKit takes the focus and the selection out of a moved element
+    // without a blur, and React's commit focuses it again (restoreSelection) but puts a selection back only for
+    // contentEditable "true", never "plaintext-only", so WebKit's focus() would put the caret at the label's start: the
+    // label notes its own selection and puts it back when it is focused (the Phase 4 review, P4-LABEL-MOVE-CARET). This
+    // dev build takes the production build's path: the label ends its edit at an unmount only once its element has left
+    // the document, and begins once per edit, so StrictMode's disconnect and reconnect of a moved component's effects
+    // (dev only) leaves it alone; (a) a peer deleting the edited phase and (b) a peer
     // demoting the edited stage end the edit cleanly — no edit, nothing editable, nothing focused, a key afterwards sends
     // nothing.
     const e21 = {};
@@ -26708,7 +26799,7 @@ const trackerLabels = await (async () => {
       await keepNode(M.ms);
       let mark = await callsNow(pg);
       await pg.evaluate(() => document.activeElement.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" })));
-      await pg.evaluate(() => document.execCommand("insertText", false, "日本"));
+      await composeParts(pg, ["日", "本"]);
       await frames(pg);
       await answer(pg, "ms", { text: "Main stage\nnew notes", italicRanges: [11, 3] });
       await frames(pg);
@@ -26724,9 +26815,12 @@ const trackerLabels = await (async () => {
       await keepNode(M.mp);
       mark = await callsNow(pg);
       await pg.evaluate(() => document.activeElement.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" })));
-      await pg.evaluate(() => document.execCommand("insertText", false, "語"));
+      await composeParts(pg, ["語"]);
       await frames(pg);
       await answer(pg, "mp", { text: "Mesa big project\nits notes", italicRanges: [17, 3] });
+      await frames(pg);
+      // The IME goes on updating after the peer's change: still nothing read or sent until the composition ends.
+      await pg.evaluate(() => document.activeElement.dispatchEvent(new CompositionEvent("compositionupdate", { bubbles: true, data: "語" })));
       await frames(pg);
       e21.h = { during: await readLabel(pg, M.mp), kept: await kept(M.mp), sentDuring: (await sentSince(pg, mark, null)).length };
       await pg.evaluate(() => document.activeElement.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "語" })));
@@ -26735,13 +26829,28 @@ const trackerLabels = await (async () => {
       e21.h.after = await readLabel(pg, M.mp);
       await pg.waitForTimeout(150);
       await leave(pg);
-      // (d)
+      // (d) a title with "vo" selected (3–5), then a peer's reorder that moves its chevron's element.
       await clickAt(pg, M.mb, 3);
-      e21.d0 = await editState("mb");
+      await pg.keyboard.press("Shift+ArrowRight");
+      await pg.keyboard.press("Shift+ArrowRight");
+      await frames(pg);
+      await keepNode(M.mb);
+      e21.d0 = { state: await editState("mb"), caret: (await readLabel(pg, M.mb)).caret };
       await answer(pg, "mc", { position: -2048 });
       await settle(pg);
-      e21.d = { order: await pg.evaluate(() => [...document.querySelectorAll('.tracker-stage[data-stage-id="ms"] .tracker-cell')].map((c) => c.dataset.phaseId)), state: await editState("mb") };
+      e21.d = { order: await pg.evaluate(() => [...document.querySelectorAll('.tracker-stage[data-stage-id="ms"] .tracker-cell')].map((c) => c.dataset.phaseId)), state: await editState("mb"), label: await readLabel(pg, M.mb), kept: await kept(M.mb) };
       e21.d.next = await typeAndSee(M.mb, "Y");
+      await leave(pg);
+      // (d2) a project's name with its caret at 5, then a peer's reorder that moves its project's element (Quarry above).
+      await answer(pg, "mp", { text: "Mesa project", boldRanges: [], italicRanges: [], underlineRanges: [] });
+      await settle(pg);
+      await clickAt(pg, M.mp, 5);
+      await keepNode(M.mp);
+      e21.d20 = await editState("mp");
+      await answer(pg, "mq", { position: -512 });
+      await settle(pg);
+      e21.d2 = { order: await pg.evaluate(() => [...document.querySelectorAll(".tracker-project")].map((p) => p.dataset.projectId)), state: await editState("mp"), label: await readLabel(pg, M.mp), kept: await kept(M.mp) };
+      e21.d2.next = await typeAndSee(M.mp, "Z");
       await leave(pg);
       // (a)
       await clickAt(pg, M.mb, 3);
@@ -26768,10 +26877,11 @@ const trackerLabels = await (async () => {
       e21.f.open && e21.f.done && e21.f.label.editing && e21.f.label.active && same(e21.f.label.caret, caretAt(2)) && e21.f.state.whole && same(e21.f.next.sent, ["BrKavo phase"]) &&
       e21.g.kept.el && e21.g.kept.node && e21.g.during.text === "Main日本 stage" && e21.g.sentDuring === 0 && same(e21.g.sent.map((s) => [s.text, s.italic]), [["Main日本 stage\nnew notes", [13, 3]]]) && e21.g.after.editing && e21.g.after.text === "Main日本 stage" &&
       e21.h.kept.el && e21.h.kept.node && e21.h.during.text === "Mesa語 project" && e21.h.sentDuring === 0 && same(e21.h.sent.map((s) => [s.text, s.italic]), [["Mesa語 project\nits notes", [14, 3]]]) && e21.h.after.editing && e21.h.after.text === "Mesa語 project" &&
-      e21.d0.whole && same(e21.d.order, ["mc", "ma", "mn", "mb"]) && (e21.d.state.whole || e21.d.state.clean) && (e21.d.state.whole ? e21.d.next.sent.length === 1 : same(e21.d.next.cmds, [])) &&
+      e21.d0.state.whole && same(e21.d0.caret, { anchor: 3, focus: 5 }) && same(e21.d.order, ["mc", "ma", "mn", "mb"]) && e21.d.state.whole && e21.d.kept.el && e21.d.kept.node && same(e21.d.label.caret, { anchor: 3, focus: 5 }) && same(e21.d.next.sent, ["BraY phase"]) &&
+      e21.d20.whole && same(e21.d2.order, ["mz", "mq", "mp"]) && e21.d2.state.whole && e21.d2.kept.el && e21.d2.kept.node && same(e21.d2.label.caret, caretAt(5)) && same(e21.d2.next.sent, ["Mesa Zproject"]) &&
       e21.a0.whole && e21.a.gone && e21.a.state.clean && same(e21.a.next.cmds, []) &&
       e21.b0.whole && e21.b.gone && e21.b.state.clean && same(e21.b.next.cmds, []);
-    checks.push([`30 E21 (4.4, D14): a remote edit arriving mid-edit — (c) a peer's new phase before the edited title (its disc now ${e21.c.disc}) and a peer's new project above (${JSON.stringify(e21.c.above)}): the same element ${e21.c.kept.el} and text node ${e21.c.kept.node}, still edited ${e21.c.state.whole}, the caret at ${e21.c.label.caret?.anchor}, the next key sent ${JSON.stringify(e21.c.next.sent)}; (e) a peer's split of the first line: "${e21.e.label.text}", the caret carried to ${e21.e.label.caret?.anchor}, the next key sent ${JSON.stringify(e21.e.next.sent)} (italic ${JSON.stringify(e21.e.nextRuns?.italic)}); (f) a peer's completion of a phase opened by a click: open ${e21.f.open}, done ${e21.f.done}, still edited ${e21.f.state.whole}, the next key sent ${JSON.stringify(e21.f.next.sent)}; (g) a peer's new later line mid-composition: the text node kept ${e21.g.kept.node} ("${e21.g.during.text}", ${e21.g.sentDuring} sent), then ONE set_text ${JSON.stringify(e21.g.sent.map((s) => [s.text, s.italic]))}; (h) a peer's rename of the first line mid-composition: the composition's text node left alone ${e21.h.kept.node} ("${e21.h.during.text}"), its commit ${JSON.stringify(e21.h.sent.map((s) => [s.text, s.italic]))}; (d) a peer's reorder moving the title's element (${JSON.stringify(e21.d.order)}): ${e21.d.state.whole ? "still edited" : e21.d.state.clean ? "ended cleanly" : `HALF AN EDIT ${JSON.stringify(e21.d.state)}`}, a key after sent ${JSON.stringify(e21.d.next.cmds)}; (a) a peer's deletion of the edited phase: gone ${e21.a.gone}, ${e21.a.state.clean ? "ended cleanly" : `NOT CLEAN ${JSON.stringify(e21.a.state)}`}, a key after sent ${JSON.stringify(e21.a.next.cmds)}; (b) a peer's demotion of the edited stage: gone ${e21.b.gone}, ${e21.b.state.clean ? "ended cleanly" : `NOT CLEAN ${JSON.stringify(e21.b.state)}`}, a key after sent ${JSON.stringify(e21.b.next.cmds)}`, e21ok]);
+    checks.push([`30 E21 (4.4, D14): a remote edit arriving mid-edit — (c) a peer's new phase before the edited title (its disc now ${e21.c.disc}) and a peer's new project above (${JSON.stringify(e21.c.above)}): the same element ${e21.c.kept.el} and text node ${e21.c.kept.node}, still edited ${e21.c.state.whole}, the caret at ${e21.c.label.caret?.anchor}, the next key sent ${JSON.stringify(e21.c.next.sent)}; (e) a peer's split of the first line: "${e21.e.label.text}", the caret carried to ${e21.e.label.caret?.anchor}, the next key sent ${JSON.stringify(e21.e.next.sent)} (italic ${JSON.stringify(e21.e.nextRuns?.italic)}); (f) a peer's completion of a phase opened by a click: open ${e21.f.open}, done ${e21.f.done}, still edited ${e21.f.state.whole}, the next key sent ${JSON.stringify(e21.f.next.sent)}; (g) a peer's new later line mid-composition: the text node kept ${e21.g.kept.node} ("${e21.g.during.text}", ${e21.g.sentDuring} sent), then ONE set_text ${JSON.stringify(e21.g.sent.map((s) => [s.text, s.italic]))}; (h) a peer's rename of the first line mid-composition: the composition's text node left alone ${e21.h.kept.node} ("${e21.h.during.text}"), its commit ${JSON.stringify(e21.h.sent.map((s) => [s.text, s.italic]))}; (d) a peer's reorder moving the title's element (${JSON.stringify(e21.d.order)}) with "vo" selected (${JSON.stringify(e21.d0.caret)}): ${e21.d.state.whole ? "still edited" : e21.d.state.clean ? "ENDED" : `HALF AN EDIT ${JSON.stringify(e21.d.state)}`}, the same element ${e21.d.kept.el} and text node ${e21.d.kept.node}, the selection ${JSON.stringify(e21.d.label.caret)}, the next key sent ${JSON.stringify(e21.d.next.sent)}; (d2) a peer's reorder moving the edited project's element (${JSON.stringify(e21.d2.order)}): ${e21.d2.state.whole ? "still edited" : "NOT EDITED"}, the same element ${e21.d2.kept.el}, the caret at ${JSON.stringify(e21.d2.label.caret)}, the next key sent ${JSON.stringify(e21.d2.next.sent)}; (a) a peer's deletion of the edited phase: gone ${e21.a.gone}, ${e21.a.state.clean ? "ended cleanly" : `NOT CLEAN ${JSON.stringify(e21.a.state)}`}, a key after sent ${JSON.stringify(e21.a.next.cmds)}; (b) a peer's demotion of the edited stage: gone ${e21.b.gone}, ${e21.b.state.clean ? "ended cleanly" : `NOT CLEAN ${JSON.stringify(e21.b.state)}`}, a key after sent ${JSON.stringify(e21.b.next.cmds)}`, e21ok]);
 
     // ---- E22 (4.4, 4.3): the outline row's prune when the focus goes to each kind of label ------------------------------
     // E12 (a) prunes an emptied row for a click on a project's name; here the same for a stage's name and a phase's title,
@@ -27003,11 +27113,15 @@ const trackerLabels = await (async () => {
       await tapPoint(await boundaryPoint(ip, H.hs, 4));
       const mark = await callsNow(ip);
       e24.ime = await ip.evaluate(() => {
+        // A real IME's order: each candidate's compositionupdate before its text (the Phase 4 review, P4-MUT-IME-UPDATE).
         const el = document.activeElement;
         el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+        el.dispatchEvent(new CompositionEvent("compositionupdate", { bubbles: true, data: "日" }));
+        document.execCommand("insertText", false, "日");
+        el.dispatchEvent(new CompositionEvent("compositionupdate", { bubbles: true, data: "日本" }));
         const ev = new InputEvent("beforeinput", { inputType: "insertText", data: "日本\n", bubbles: true, cancelable: true, composed: true });
         el.dispatchEvent(ev);
-        document.execCommand("insertText", false, "日本");
+        document.execCommand("insertText", false, "本");
         return { claimed: ev.defaultPrevented, text: el.textContent };
       });
       await frames(ip);
@@ -27034,6 +27148,243 @@ const trackerLabels = await (async () => {
       ) &&
       !e24.ime.claimed && e24.ime.text === "Hull日本 stage" && e24.imeDuring === 0 && same(e24.imeSent, ["Hull日本 stage"]) && e24.imeLabel.editing && e24.imeLabel.text === "Hull日本 stage";
     checks.push([`30 E24 (4.4, 4.3, D19): the iPad, every kind of label — an outline row's editor wears ${JSON.stringify(e24.row.traits)}; ${e24.kinds.map((r) => `${r.id}: tapped at ${JSON.stringify(r.label.caret)}, the traits ${JSON.stringify(r.rest)} → ${JSON.stringify(r.traits)}, the toolbar ${r.bar?.mode} ${JSON.stringify(r.bar?.actions)}, Dismiss ended it (${r.dismissed.ended}, traits ${JSON.stringify(r.dismissed.traits)}, toolbar ${JSON.stringify(r.dismissed.bar)}), the view unwritten ${r.view}, the open chevron still open ${r.open}`).join("; ")}; IME in a stage's name: a keyless "日本\\n" mid-composition claimed ${e24.ime.claimed}, ${e24.imeDuring} sent while composing, then ${JSON.stringify(e24.imeSent)}`, e24ok]);
+
+    // ==== The Phase 4 review (E25–E27) ====================================================================================
+    qaSection("30. tracker: labels (Project Tracker Phase 4) · the review: a selection left behind, the edited chevron's name, an empty label");
+    // What the review of Phase 4 found, each check seen to fail with its fix reverted. E25 (P4-LABEL-STALE-SELECTION): an
+    // edit ended with text selected — by Enter, by Esc, by a press on a chevron's disc (keepCaret's blur) — leaves no
+    // selection in the label, which at rest looks exactly as it did, and a stray copy finds nothing selected. E26
+    // (P4F-ARIA-BEING-EDITED): the chevron whose title is being edited says so, as States.dc.html's markup does ("Phase 2,
+    // Multi-RMD Boards, being edited"), and only while it is. E27 (P4F-EMPTY-LABEL-NO-TARGET): an empty label keeps a box to
+    // click (D13: a click on a label edits it) — a project's name, a stage's name and a title emptied in the tracker, and a
+    // phase that came empty — one line tall and 2 of its own em wide (a title 3, its padding on top), with the text cursor;
+    // a click on it begins its edit and moves nothing (4.1: the same box, the next thing in its row where it was, the
+    // row's pixels identical), an open chevron's empty title edits rather than collapses, and the empty phase's own outline
+    // row, focused, is not pruned by the click that names it; on the iPad an empty label starts with the shift key on, as
+    // an empty row does, decided once as its edit begins.
+    const V = {
+      vp: '.tracker-project[data-project-id="vp"] .tracker-pname',
+      vphead: '.tracker-project[data-project-id="vp"] .tracker-phead',
+      vs: '.tracker-stage[data-stage-id="vs"] .tracker-sname',
+      vshead: '.tracker-stage[data-stage-id="vs"] .tracker-shead',
+      title: (id) => `.tracker-cell[data-phase-id="${id}"] .tracker-title`,
+      chev: (id) => `.tracker-cell[data-phase-id="${id}"] .tracker-chev`,
+      disc: (id) => `.tracker-cell[data-phase-id="${id}"] .tracker-disc`,
+    };
+    const VEGA = (stageText = "Core stage") => [
+      node("vp", null, 0, "Vega lab\nits notes", "bulletPoint", { trackerRole: "project", boldRanges: [0, 8] }),
+      node("vs", "vp", 0, stageText, "bulletPoint", { trackerRole: "stage", boldRanges: stageText ? [0, stageText.length] : [] }),
+      node("va", "vs", 0, "Alpha task", "checkbox", { boldRanges: [0, 10] }),
+      node("vb", "vs", 1024, "", "checkbox"),
+      node("vc", "vs", 2048, "Gamma", "checkbox", { boldRanges: [0, 5] }),
+      ...Array.from({ length: 4 }, (_, i) => node(`vo${i}`, null, (1 + i) * 1024, `Outline row ${i}`, "bulletPoint")),
+    ];
+    const vpg = await deskPage(VEGA(), { height: 1000 });
+    await park(vpg);
+    const clipOf = async (pg, sel) => {
+      const bb = await pg.locator(sel).boundingBox();
+      return { x: Math.floor(bb.x) - 4, y: Math.floor(bb.y) - 4, width: Math.ceil(bb.width) + 8, height: Math.ceil(bb.height) + 8 };
+    };
+
+    // ---- E25 (the review, P4-LABEL-STALE-SELECTION): an edit ended with text selected leaves no selection behind ----------
+    const e25 = { runs: [] };
+    {
+      const pg = vpg;
+      const selNow = () =>
+        pg.evaluate(() => {
+          const s = getSelection();
+          return { n: s.rangeCount, text: s.toString(), inPane: s.rangeCount > 0 && !!s.anchorNode && !!document.querySelector(".tracker-pane")?.contains(s.anchorNode) };
+        });
+      const clip = await clipOf(pg, V.vphead);
+      const restShot = await pg.screenshot({ clip });
+      for (const how of ["Enter", "Escape", "disc"]) {
+        const r = { how };
+        if (how === "Enter") {
+          // A word selected by a double-click.
+          await clickAt(pg, V.vp, 2);
+          const p = await boundaryPoint(pg, V.vp, 1);
+          await pg.mouse.dblclick(p.x, p.y);
+        } else {
+          // A range selected by the keys, to the end.
+          await clickAt(pg, V.vp, 1);
+          await pg.keyboard.press("Shift+End");
+        }
+        await frames(pg);
+        r.selected = (await selNow()).text;
+        r.editing = await editingAt(pg, V.vp);
+        if (how === "disc") await clickMid(pg, V.disc("vc"));
+        else await pg.keyboard.press(how);
+        await settle(pg);
+        r.ended = await endedAt(pg, V.vp);
+        r.sel = await selNow();
+        // A stray ⌘C with nothing focused: what a copy would take.
+        r.copy = await pg.evaluate(() => {
+          let seen = null;
+          const on = (e) => {
+            seen = { target: e.target instanceof Element ? e.target.className : e.target?.nodeName ?? null, text: getSelection().toString() };
+          };
+          document.addEventListener("copy", on, true);
+          document.execCommand("copy");
+          document.removeEventListener("copy", on, true);
+          return seen;
+        });
+        await park(pg);
+        await pg.waitForTimeout(250);
+        r.pixels = (await pg.screenshot({ clip })).equals(restShot);
+        if (how === "disc") {
+          await clickMid(pg, V.disc("vc"));
+          await park(pg);
+          await pg.waitForTimeout(350);
+        }
+        e25.runs.push(r);
+      }
+    }
+    log.e25 = e25;
+    const e25ok =
+      e25.runs.length === 3 &&
+      e25.runs.every((r) => r.editing && r.selected.length >= 4 && r.ended && !r.sel.inPane && r.sel.text === "" && (r.copy === null || (!String(r.copy.target).includes("tracker-pname") && r.copy.text === "")) && r.pixels);
+    checks.push([`30 E25 (the Phase 4 review, D14): an edit ended with text selected leaves no selection behind — ${e25.runs.map((r) => `${r.how === "disc" ? "a press on a chevron's disc" : r.how} with "${r.selected}" selected: ended ${r.ended}, the selection after ${JSON.stringify(r.sel)}, a copy then ${JSON.stringify(r.copy)}, the name's pixels ${r.pixels ? "as at rest" : "DIFFERENT (a selection painted)"}`).join("; ")}`, e25ok]);
+
+    // ---- E26 (the review, P4F-ARIA-BEING-EDITED): the edited title's chevron says so ------------------------------------
+    const e26 = {};
+    {
+      const pg = vpg;
+      const aria = () => pg.evaluate(() => Object.fromEntries([...document.querySelectorAll(".tracker-cell")].map((c) => [c.dataset.phaseId, c.querySelector(".tracker-chev").getAttribute("aria-label")])));
+      e26.rest = await aria();
+      await clickAt(pg, V.title("va"), 3);
+      e26.label = await editingAt(pg, V.title("va"));
+      e26.editing = await aria();
+      await pg.keyboard.press("Enter");
+      await settle(pg);
+      e26.after = await aria();
+      await park(pg);
+    }
+    log.e26 = e26;
+    const e26rest = { va: "Phase 1, Alpha task", vb: "Phase 2", vc: "Phase 3, Gamma" };
+    const e26ok = same(e26.rest, e26rest) && e26.label && same(e26.editing, { ...e26rest, va: "Phase 1, Alpha task, being edited" }) && same(e26.after, e26rest);
+    checks.push([`30 E26 (the Phase 4 review, States.dc.html): the chevron whose title is being edited says so — at rest ${JSON.stringify(e26.rest)}; its title edited ${JSON.stringify(e26.editing)}; after Enter ${JSON.stringify(e26.after)}`, e26ok]);
+
+    // ---- E27 (the review, P4F-EMPTY-LABEL-NO-TARGET, D13): an empty label keeps a box to click ----------------------------
+    const e27 = { emptied: [] };
+    {
+      const pg = vpg;
+      const lhOf = (sel) => pg.evaluate((sel) => parseFloat(getComputedStyle(document.querySelector(sel)).lineHeight), sel);
+      for (const [kind, id, sel, rowSel, text0, runs0, typed] of [
+        ["project", "vp", V.vp, V.vphead, "Vega lab\nits notes", [0, 8], "N"],
+        ["stage", "vs", V.vs, V.vshead, "Core stage", [0, 10], "S"],
+        ["title", "va", V.title("va"), V.chev("va"), "Alpha task", [0, 10], "T"],
+      ]) {
+        const r = { kind, id };
+        // Emptied in the tracker: ⌘A, Backspace, the store's echo, Enter.
+        await clickAt(pg, sel, 2);
+        let mark = await callsNow(pg);
+        await pg.keyboard.press("Meta+a");
+        await pg.keyboard.press("Backspace");
+        await frames(pg);
+        const sent = await sentSince(pg, mark, id);
+        r.emptied = sent.map((s) => s.text);
+        for (const s of sent) await echo(pg, s);
+        await pg.keyboard.press("Enter");
+        await settle(pg);
+        await park(pg);
+        r.rest = await readLabel(pg, sel);
+        r.lh = await lhOf(sel);
+        // The click at the middle of its box, the pointer there first.
+        const bb = await pg.locator(sel).boundingBox();
+        await pg.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2, { steps: 2 });
+        await pg.waitForTimeout(300);
+        const clip = await clipOf(pg, rowSel);
+        const shot = await pg.screenshot({ clip });
+        r.cursor = (await readLabel(pg, sel)).cursor;
+        await pg.mouse.down();
+        await pg.mouse.up();
+        await settle(pg);
+        r.edit = await readLabel(pg, sel);
+        r.pixels = (await pg.screenshot({ clip })).equals(shot);
+        r.open = await isOpen(pg, "va");
+        mark = await callsNow(pg);
+        await pg.keyboard.type(typed);
+        await frames(pg);
+        r.typed = (await sentSince(pg, mark, id)).map((s) => s.text);
+        await pg.keyboard.press("Escape");
+        await settle(pg);
+        await answer(pg, id, { text: text0, boldRanges: runs0, italicRanges: [], underlineRanges: [] });
+        await settle(pg);
+        await park(pg);
+        e27.emptied.push(r);
+      }
+      // A phase that came empty, opened by its disc, its own outline row focused: the click on its title names it — the
+      // row's defocus prune skipped for it — and the chevron stays open.
+      await clickMid(pg, V.disc("vb"));
+      await park(pg);
+      await pg.waitForTimeout(350);
+      e27.vb = { rest: await readLabel(pg, V.title("vb")), lh: await lhOf(V.title("vb")), open: await isOpen(pg, "vb") };
+      await wsCall(pg, "focusNode", "vb", "main", { type: "end" });
+      await settle(pg);
+      e27.vb.row = await activeRow(pg);
+      const mark = await callsNow(pg);
+      await clickMid(pg, V.title("vb"));
+      await pg.waitForTimeout(300);
+      e27.vb.edit = await readLabel(pg, V.title("vb"));
+      e27.vb.openAfter = await isOpen(pg, "vb");
+      e27.vb.st = await stOf(pg);
+      e27.vb.deletes = await deletesSince(pg, mark);
+      const mark2 = await callsNow(pg);
+      await pg.keyboard.type("B");
+      await frames(pg);
+      e27.vb.typed = (await sentSince(pg, mark2, "vb")).map((s) => s.text);
+      await pg.keyboard.press("Escape");
+      await settle(pg);
+      e27.vb.deletesLater = await deletesSince(pg, mark);
+      await leave(pg);
+    }
+    {
+      // The iPad: an empty stage name starts with the shift key on (decided once: typing keeps it), a label with text
+      // keeps "none".
+      const ip = await shellPage(snap(VEGA("")), { width: 1032, height: 1376, hasTouch: true, init: APP_IMPORT + persistOf([]) });
+      pages.push(ip);
+      await ip.waitForSelector(".tracker-pane .tracker-pname", { timeout: 15000 });
+      await settle(ip);
+      const capOf = (sel) => ip.evaluate((sel) => document.querySelector(sel)?.getAttribute("autocapitalize") ?? null, sel);
+      const tapMid = async (sel) => {
+        const bb = await ip.locator(sel).boundingBox();
+        await ip.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+        await settle(ip);
+      };
+      e27.ipad = { restCap: await capOf(V.vs) };
+      await tapMid(V.vs);
+      e27.ipad.empty = { editing: await editingAt(ip, V.vs), cap: await capOf(V.vs) };
+      await ip.evaluate(() => document.execCommand("insertText", false, "a"));
+      await frames(ip);
+      e27.ipad.typedCap = await capOf(V.vs);
+      await leave(ip);
+      await tapMid(V.title("va"));
+      e27.ipad.text = { editing: await editingAt(ip, V.title("va")), cap: await capOf(V.title("va")) };
+      await leave(ip);
+      e27.ipad.afterCap = await capOf(V.vs);
+      await ip.close();
+    }
+    log.e27 = e27;
+    const e27floor = (r, kind) => (kind === "title" ? 3 : 2) * parseFloat(r.type[1]);
+    const e27ok =
+      e27.emptied.length === 3 &&
+      e27.emptied.every((r) => {
+        const a = r.rest;
+        const z = r.edit;
+        const boxOk = r.kind === "project" ? same(a.box.slice(0, 2), z.box.slice(0, 2)) && a.box[3] === z.box[3] && near(z.box[2] - a.box[2], 2, 0.011) && a.outerRight === z.outerRight : same(a.box, z.box) && a.outerRight === z.outerRight;
+        const wantEmptied = r.kind === "project" ? ["\nits notes"] : [""];
+        const wantTyped = r.kind === "project" ? ["N\nits notes"] : [r.kind === "stage" ? "S" : "T"];
+        return (
+          same(r.emptied, wantEmptied) && a.text === "" && a.nodes === 0 && !a.editing && near(a.box[2], e27floor(a, r.kind), 0.011) && near(a.box[3], r.lh, 0.05) && r.cursor === "text" &&
+          z.editing && z.active && same(z.caret, { anchor: 0, focus: 0 }) && boxOk && a.next === z.next && same(a.type, z.type) && r.pixels && r.open && same(r.typed, wantTyped)
+        );
+      }) &&
+      e27.vb.open && e27.vb.rest.text === "" && near(e27.vb.rest.box[2], e27floor(e27.vb.rest, "title"), 0.011) && near(e27.vb.rest.box[3], e27.vb.lh, 0.05) &&
+      e27.vb.row === "vb" && e27.vb.edit.editing && e27.vb.edit.active && same(e27.vb.edit.box, e27.vb.rest.box) && e27.vb.openAfter && e27.vb.st.focusId === null && e27.vb.st.label === "vb" &&
+      same(e27.vb.deletes, []) && same(e27.vb.deletesLater, []) && same(e27.vb.typed, ["B"]) &&
+      e27.ipad.restCap === null && e27.ipad.empty.editing && e27.ipad.empty.cap === "sentences" && e27.ipad.typedCap === "sentences" && e27.ipad.text.editing && e27.ipad.text.cap === "none" && e27.ipad.afterCap === null;
+    checks.push([`30 E27 (the Phase 4 review, D13, 4.1): an empty label keeps a box to click — ${e27.emptied.map((r) => `${r.kind} emptied (sent ${JSON.stringify(r.emptied)}): at rest ${r.rest.box[2]} × ${r.rest.box[3]} (its line ${r.lh}), cursor ${r.cursor}; a click at its middle edits it (${r.edit.editing}, caret ${JSON.stringify(r.edit.caret)}), the box ${r.rest.box.join(" ")} → ${r.edit.box.join(" ")}, the next in its row at ${r.rest.next} → ${r.edit.next}, the row's pixels ${r.pixels ? "identical" : "DIFFERENT"}, the chevron open ${r.open}; typed ${JSON.stringify(r.typed)}`).join("; ")}; a phase that came empty, opened (${e27.vb.open}): its title ${e27.vb.rest.box[2]} × ${e27.vb.rest.box[3]}, its own outline row focused (${e27.vb.row}), the click edits it (${e27.vb.edit.editing}, open ${e27.vb.openAfter}) and prunes nothing (${JSON.stringify(e27.vb.deletesLater)}), typed ${JSON.stringify(e27.vb.typed)}; the iPad: an empty stage name autocapitalize ${e27.ipad.restCap} → ${e27.ipad.empty.cap} (after a letter ${e27.ipad.typedCap}), a title with text ${e27.ipad.text.cap}, at rest again ${e27.ipad.afterCap}`, e27ok]);
+    await vpg.close();
 
     await pg.close();
     ranToEnd = true;

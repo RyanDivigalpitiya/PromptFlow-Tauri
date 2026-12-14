@@ -20,7 +20,7 @@ import { chevronStatesOf, expandedPhasesFrom, isFolded, setChevron, setFolded, s
 import { mirror, subscribeNode, subscribeStructure } from "../state/mirror";
 import { useSelection } from "../state/selection";
 import { currentTracker, takeTrackerAction } from "../state/tracker";
-import { beginLabelEdit, endLabelEdit, labelEditOf, labelsReadOnly, subscribeLabelsReadOnly, type TrackerLabelKind } from "../state/trackerLabel";
+import { beginLabelEdit, endLabelEdit, labelEditOf, labelsReadOnly, subscribeLabelEdit, subscribeLabelsReadOnly, type TrackerLabelKind } from "../state/trackerLabel";
 import { useWindowState } from "../state/windowState";
 import { textOffsetFromPoint } from "./RowEditor";
 import { TrackerLabel } from "./TrackerLabel";
@@ -100,12 +100,17 @@ export function useTrackerPaneShown(): boolean {
  * The hand-off (step 4.3): the label then takes the focus from the outline's editor, whose blur ends
  * that row's edit as any click away does (an emptied row pruned), and a node selection — which a
  * ⇧-press leaves standing (App's `clearSelectionOnOutsidePress`) — ends here, so no block operation
- * acts while a label is typed in. Read-only labels (Presentation Mode) begin nothing.
+ * acts while a label is typed in. Read-only labels (Presentation Mode) begin nothing. An empty label keeps
+ * a box to click (the Phase 4 review, ProjectTracker.css): when its own node is the outline's focused
+ * row — a phase row just made, still empty — that row's defocus prune is skipped once, so the click that
+ * names it never deletes it (the prune of any other row runs as before).
  */
 function pressLabel(id: string, kind: TrackerLabelKind, el: HTMLElement | null, e: React.MouseEvent): void {
   if (!el || e.button !== 0 || labelEditOf(id) !== null || labelsReadOnly()) return;
   const caret = textOffsetFromPoint(el, e.clientX, e.clientY) ?? (el.textContent ?? "").length;
   useSelection.getState().clear();
+  const ws = useWindowState.getState();
+  if (ws.focusId === id) ws.setExemptPruneOnce(id);
   beginLabelEdit(id, kind, caret);
 }
 
@@ -437,6 +442,10 @@ const StageName = memo(function StageName({ id }: { id: string }) {
 const TrackerChevron = memo(function TrackerChevron({ projectId, phaseId, number, done, open }: { projectId: string; phaseId: string; number: number; done: boolean; open: boolean }) {
   const title = useLabel(phaseId);
   const titleRef = useRef<HTMLSpanElement | null>(null);
+  // Whether this chevron's title is being edited: the chevron is a <button> whose aria-label is all
+  // assistive tech reads of it, so it says so, as States.dc.html's edited title does ("Phase 2, Multi-RMD
+  // Boards, being edited"). Re-renders only this chevron, only when its own answer flips.
+  const titleEdited = useSyncExternalStore(subscribeLabelEdit, () => labelEditOf(phaseId) !== null);
   // The chevron closing under its title's edit — not by a click, which ended the edit at its press, but
   // because it was open only by default and its phase is now complete (D12: the first incomplete phase is
   // the open one), or later Presentation Mode's auto-collapse — takes the title out of view: the edit
@@ -469,7 +478,7 @@ const TrackerChevron = memo(function TrackerChevron({ projectId, phaseId, number
         className="tracker-chev"
         tabIndex={-1}
         aria-expanded={open}
-        aria-label={`Phase ${number}${title ? `, ${title}` : ""}${done ? ", complete" : ""}`}
+        aria-label={`Phase ${number}${title ? `, ${title}` : ""}${done ? ", complete" : ""}${titleEdited ? ", being edited" : ""}`}
         onClick={onClick}
       >
         <span className="tracker-grow">

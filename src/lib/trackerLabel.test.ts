@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { adjustRangesForEdit } from "./bold";
-import { carryLabelSelection, firstLineEnd, hasBreak, labelAdoption, labelSplice, oneLine, type LabelModel } from "./trackerLabel";
+import { carryLabelSelection, firstLineEnd, hasBreak, labelAdoption, labelInput, labelSplice, oneLine, type LabelModel } from "./trackerLabel";
 
 // A tracker label's edit (the Project Tracker plan's D14, steps 4.1 and 4.2): the first line spliced into the
 // node's whole text with the rest kept byte for byte, the three run arrays carried through the splice, a
@@ -142,6 +142,40 @@ describe("oneLine (a paste into a label)", () => {
     expect(oneLine(s)).toBe(s);
     expect(hasBreak(s)).toBe(false);
     expect(hasBreak("a\nb")).toBe(true);
+  });
+});
+
+describe("labelInput (an input in a label: only what it put in made one line)", () => {
+  it("leaves the line terminators the first line already held where they were (the Phase 4 review)", () => {
+    // Only "\n" ends a first line, so these are the label's own characters: a key typed anywhere keeps them.
+    expect(labelInput("Stage\r", "yStage\r")).toBe("yStage\r");
+    expect(labelInput("\rStage", "\rStxage")).toBe("\rStxage");
+    expect(labelInput("Proj A B", "Proj A xB")).toBe("Proj A xB");
+    expect(labelInput("a b", "a bc")).toBe("a bc");
+    // A deletion beside one keeps it too.
+    expect(labelInput("Proj A B", "Proj  B")).toBe("Proj  B");
+    // The whole-text rule it replaces rewrote them: dropped at the ends, a space inside.
+    expect(oneLine("yStage\r")).toBe("yStage");
+    expect(oneLine("Proj A xB")).toBe("Proj A xB");
+  });
+
+  it("makes what it put in one line, as a paste of it is", () => {
+    // A drop of lines mid-label (the editor's only unintercepted route): one space for each run inside.
+    expect(labelInput("Second phase", "Secondx\ny phase")).toBe("Secondx y phase");
+    expect(labelInput("Second phase", "Secondx\r\n\ny phase")).toBe("Secondx y phase");
+    // Breaks at the inserted text's ends are dropped, as a paste's are; a lone break puts nothing in.
+    expect(labelInput("Second phase", "Second\nx\n phase")).toBe("Secondx phase");
+    expect(labelInput("ab", "a\nb")).toBe("ab");
+    // Beside a terminator the label already held: the new break dropped, the old one kept.
+    expect(labelInput("a\rb", "a\r\rb")).toBe("a\rb");
+    expect(labelInput("a b", "a x\nyb")).toBe("a x yb");
+  });
+
+  it("hands back the editor's text when nothing broke it", () => {
+    expect(labelInput("Name", "Names")).toBe("Names");
+    expect(labelInput("Name", "")).toBe("");
+    expect(labelInput("", "x")).toBe("x");
+    expect(labelInput("Ship 🚀", "Ship 😀🚀")).toBe("Ship 😀🚀");
   });
 });
 
