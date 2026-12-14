@@ -8,6 +8,17 @@
  * is the one, becomes editable in place, takes the focus and places the caret, and ends the edit when
  * it loses the focus (D14: Enter, Esc or leaving the label ends it). Session-only and per window:
  * nothing here is persisted, synced or written to the store.
+ *
+ * One editor at a time (step 4.3): a label edit and the outline's own focus (`windowState`'s
+ * `focusId`) never stand together — beginning an edit clears the outline's focus (its row's blur and
+ * the controller's defocus prune run as for any click away), and the outline taking the focus, or a
+ * node selection starting, ends the edit (`TrackerLabel.tsx`).
+ *
+ * READ-ONLY, the one switch Presentation Mode flips (D13: "in Presentation Mode nothing edits"; the
+ * plan's step 5.5): `setLabelsReadOnly(true)` ends any edit and refuses every new one, and the pane
+ * reads it at each click — a project's name then folds its project as its caret does, an expanded
+ * chevron's title collapses it as the rest of the chevron does, a stage's name does nothing — and draws
+ * the labels with the pointer / default cursor (`.tracker-readonly`, ProjectTracker.css).
  */
 
 export type TrackerLabelKind = "project" | "stage" | "phase";
@@ -24,6 +35,9 @@ export interface LabelEdit {
 let current: LabelEdit | null = null;
 let seq = 0;
 const subs = new Set<() => void>();
+/** The labels are read-only (Presentation Mode): `setLabelsReadOnly`. */
+let readOnly = false;
+const roSubs = new Set<() => void>();
 const notify = () => {
   for (const cb of [...subs]) cb();
 };
@@ -39,10 +53,13 @@ export function labelEditOf(id: string): LabelEdit | null {
   return current !== null && current.id === id ? current : null;
 }
 
-/** Begin editing node `id`'s label with the caret at `caret` (any edit in progress gives way). */
-export function beginLabelEdit(id: string, kind: TrackerLabelKind, caret: number): void {
+/** Begin editing node `id`'s label with the caret at `caret` (any edit in progress gives way).
+ * Refused while the labels are read-only. Answers whether the edit began. */
+export function beginLabelEdit(id: string, kind: TrackerLabelKind, caret: number): boolean {
+  if (readOnly) return false;
   current = { id, kind, caret, seq: ++seq };
   notify();
+  return true;
 }
 
 /** End the edit of node `id`'s label, if it is the one being edited. */
@@ -56,6 +73,31 @@ export function subscribeLabelEdit(cb: () => void): () => void {
   subs.add(cb);
   return () => {
     subs.delete(cb);
+  };
+}
+
+/** Whether the labels are read-only now (Presentation Mode). */
+export function labelsReadOnly(): boolean {
+  return readOnly;
+}
+
+/** THE switch Presentation Mode flips (step 5.5): on, every label is read-only — the edit in progress
+ * ends (its label goes back to rest, no longer editable, and WebKit moves the focus off it) and none
+ * begins until it is off again. */
+export function setLabelsReadOnly(on: boolean): void {
+  if (readOnly === on) return;
+  readOnly = on;
+  if (on && current !== null) {
+    current = null;
+    notify();
+  }
+  for (const cb of [...roSubs]) cb();
+}
+
+export function subscribeLabelsReadOnly(cb: () => void): () => void {
+  roSubs.add(cb);
+  return () => {
+    roSubs.delete(cb);
   };
 }
 

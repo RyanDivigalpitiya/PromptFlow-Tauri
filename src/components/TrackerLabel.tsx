@@ -3,11 +3,16 @@ import type React from "react";
 import { api } from "../lib/api";
 import { mapOffsetThroughEdit } from "../lib/bold";
 import { selectionOffsets, selectionPoints, serializeEditor, setSelectionOffsets, setSelectionPoints } from "../lib/caret";
+import { deleteClaimFor, editableDeleteRange, placeCaretAfterDelete } from "../lib/editKeys";
+import { useEditCommandClaims, type EditClaimOps } from "../lib/mobileInput";
+import { MOBILE_TEXT_TRAITS } from "../lib/textTraits";
 import { carryLabelSelection, labelAdoption, labelSplice, oneLine, type LabelModel } from "../lib/trackerLabel";
 import { trackerLabelOf } from "../lib/trackerPane";
 import type { NodeRec } from "../lib/types";
 import { mirror, subscribeNode } from "../state/mirror";
+import { useSelection } from "../state/selection";
 import { endLabelEdit, labelEditOf, subscribeLabelEdit } from "../state/trackerLabel";
+import { useWindowState } from "../state/windowState";
 
 /**
  * A tracker label — a project's name, a stage's name, a phase's title — and its one-line editor
@@ -44,6 +49,37 @@ import { endLabelEdit, labelEditOf, subscribeLabelEdit } from "../state/trackerL
  * A label draws no style runs and makes none: ⌘B / ⌘I / ⌘U do nothing in it (D6 is built: no new
  * bold), and a paste is plain text made one line (`oneLine`). Enter, Esc or leaving the label ends the
  * edit (D14); Tab does nothing (D20: no keyboard navigation inside the tracker).
+ *
+ * One editor at a time, and the hand-off (step 4.3). Beginning an edit takes the focus from the
+ * outline's editor — its row's own blur ends that edit the normal way, and the controller's defocus
+ * prune removes an abandoned empty row as for any click away (a label with no text has no box to click,
+ * so the row of the label being begun is never the empty one) — and clears the window's outline focus
+ * (`clearFocus`) if anything is left of it (a focused row scrolled out of the rendered window keeps the
+ * focus state with no editor to blur, and would take the focus back when it came into view). While a
+ * label is edited, the outline taking the focus (a click on a row, a reveal, a row menu's Add Note) or
+ * a node selection starting ends the edit, so the label and the outline are never both live; the
+ * label's blur ends it (D14). Esc ends the edit and KEEPS what was typed, as Esc in an outline row
+ * does: every keystroke is already the store's, one ⌘Z away.
+ *
+ * Keys (CLAUDE.md's five layers): the label's own handler takes Enter and Esc (ending the edit, both
+ * prevented, neither stopped — a later window handler, Presentation Mode's Esc, reads a prevented
+ * Escape as taken), Tab (nothing) and ⌘B / ⌘I / ⌘U (nothing); every Enter, ⌘⏎ included, ends the edit.
+ * RowEditor's keys never reach a label (⌥↑ / ⌥↓, ⌘↑ / ⌘↓, ⌘1–⌘4, ⌘⇧F, ⌘⇧N, ⇧⌘C are the system's caret
+ * moves or nothing here: no node is moved, indented, re-kinded, pinned, completed or deleted from a
+ * label, and Backspace in an empty label deletes nothing). App's window handler runs as everywhere — ⌘Z / ⇧⌘Z the store's undo, ⌘= /
+ * ⌘− / ⌘0 the text size, ⌥⇧F the Focus Pane, ⌘[ / ⌘] and ⌘⇧E / ⌘⇧D the outline's view — and ⌘E / ⌘D,
+ * which act on the outline's focused row, find none (the edit cleared it). The node selection's
+ * capture handler never runs (no selection lives beside an edit). On iOS a bridged key lands at the
+ * label and runs the same; the keyless edits are claimed as the row's are (`useEditCommandClaims`:
+ * WebKit's undo and redo become ⌘Z / ⇧⌘Z, the keyboard's Return or a dictated newline Enter — which
+ * ends the edit — the edit menu's formats are swallowed, a newline inside dictated text lands as a
+ * one-line paste), and ⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦ remove the Mac's range (`lib/editKeys.ts`). The keyboard
+ * toolbar shows in its `field` mode for a label (Dismiss only, `barModeFor`), and its Dismiss — or the
+ * soft keyboard's own hide key (gate 4's G4-1) — blurs the label, which ends the edit. The label wears
+ * `MOBILE_TEXT_TRAITS` while it is edited, and only then (no capitalisation: a label with no text has
+ * no box to click, so the empty row's shift-key-on start never arises); the outline's caret follow
+ * never acts for it (it follows `.node-editor` / `.note-textarea` inside the outline only), and the
+ * pane's own scroll keeps it in view (`useFieldFollow`, ProjectTracker.tsx).
  */
 
 export interface TrackerLabelProps {
@@ -121,6 +157,8 @@ export const TrackerLabel = memo(function TrackerLabel({ id, text, className, el
   const imeEndedAt = useRef(Number.NEGATIVE_INFINITY);
 
   // At rest: the node's first line, scrolled to its start (an edit may have left a long name scrolled).
+  // An edit ended by anything but the label's own blur (the labels made read-only) needs no blur here:
+  // WebKit moves the focus off an element that stops being editable (qa 30 E11 reads it on the body).
   useLayoutEffect(() => {
     if (editing) return;
     model.current = null;
@@ -150,6 +188,12 @@ export const TrackerLabel = memo(function TrackerLabel({ id, text, className, el
       return;
     }
     setSelectionOffsets(el, Math.min(edit.caret, first.length));
+    // One editor at a time: the outline's focus is the outline's, and an edit here ends it. The row's
+    // blur (just now, as this label took the focus) has normally cleared it already; what is left — a
+    // focused row scrolled out of the rendered window, which had no editor to blur — is cleared here,
+    // and the defocus prune runs for that row as for any click away.
+    const ws = useWindowState.getState();
+    if (ws.focusId !== null) ws.clearFocus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [edit?.seq]);
 
@@ -190,6 +234,30 @@ export const TrackerLabel = memo(function TrackerLabel({ id, text, className, el
     el.addEventListener("beforeinput", refuseBreak);
     return () => el.removeEventListener("beforeinput", refuseBreak);
   }, [editing]);
+
+  // The outline taking the focus, or a node selection starting, while this label is edited ends the edit
+  // (one editor at a time). Most routes there also move the DOM focus, whose blur ends it first; these
+  // hold the rule for those that do not — a focus set on a row not rendered (hidden under a collapsed
+  // parent, scrolled away), which would otherwise take the focus from the label when it is shown, and a
+  // selection started from code.
+  useEffect(() => {
+    if (!editing) return;
+    const leave = () => {
+      const el = ref.current;
+      if (el && document.activeElement === el) el.blur();
+      else endLabelEdit(id);
+    };
+    const unFocus = useWindowState.subscribe((s) => {
+      if (s.focusId !== null) leave();
+    });
+    const unSel = useSelection.subscribe((s) => {
+      if (s.isActive()) leave();
+    });
+    return () => {
+      unFocus();
+      unSel();
+    };
+  }, [editing, id]);
 
   // Unmounted while edited (its node deleted or moved out of the lane, the pane gone): no edit is left.
   useEffect(() => () => endLabelEdit(id), [id]);
@@ -239,6 +307,14 @@ export const TrackerLabel = memo(function TrackerLabel({ id, text, className, el
     commitFirst(next);
   };
 
+  // iOS: the keyless edits (WebKit's own undo and redo, the keyboard's Return, a dictated newline, the edit
+  // menu's formats and lists) claimed as the row's editor claims them (lib/mobileInput.ts). A label has no
+  // runs, so a format is swallowed; Return and a lone newline become Enter, which ends the edit; text
+  // holding a newline lands as a one-line paste. Inert on the desktop.
+  const claimOps = useRef<EditClaimOps | null>(null);
+  useEditCommandClaims(ref, editing, claimOps);
+  claimOps.current = { insertModel: (t) => insertModel(oneLine(t)), composing };
+
   /** The selected characters as the node holds them — never as drawn (a stage's name is upper-cased on
    * screen only). */
   const selected = (): string => {
@@ -265,7 +341,26 @@ export const TrackerLabel = memo(function TrackerLabel({ id, text, className, el
       // A label draws no runs and makes none (D6 is built): ⌘B / ⌘I / ⌘U do nothing here, and the
       // browser's own rich-text engine never gets them.
       e.preventDefault();
+      return;
     }
+    // iOS: ⌥⌫ / ⌃⌥⌫ / ⌘⌫ / ⌥⌦ / ⌘⌦ remove what they remove on the Mac (iPadOS deletes one character, or
+    // nothing), as one edit of the first line — the row's own claim (lib/editKeys.ts). Inert on the
+    // desktop, where WebKit's own deletes are the Mac's.
+    const el = e.currentTarget;
+    if (!editing || !model.current) return;
+    const cur = serializeEditor(el);
+    const del = deleteClaimFor(e.nativeEvent, cur);
+    if (!del) return;
+    e.preventDefault();
+    const sel = selectionOffsets(el) ?? { start: cur.length, end: cur.length };
+    const r = editableDeleteRange(del, el, cur, sel.start, sel.end);
+    if (r.from === r.to) return;
+    const next = cur.slice(0, r.from) + cur.slice(r.to);
+    el.textContent = next;
+    setSelectionOffsets(el, r.from);
+    placeCaretAfterDelete(el, next, r.from);
+    revealCaret(el);
+    commitFirst(next);
   };
 
   return (
@@ -273,6 +368,7 @@ export const TrackerLabel = memo(function TrackerLabel({ id, text, className, el
       ref={setRef}
       className={editing ? `${className} tracker-editing` : className}
       contentEditable={editing ? "plaintext-only" : undefined}
+      {...(editing ? MOBILE_TEXT_TRAITS : null)}
       onClick={onClick}
       onInput={onInput}
       onKeyDown={onKeyDown}

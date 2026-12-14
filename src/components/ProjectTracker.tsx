@@ -1,6 +1,7 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type React from "react";
 import { IconCheckmark } from "../icons/IconCheckmark";
+import { useFieldFollow } from "../lib/fieldFollow";
 import { caps, onWidthClassChange, widthClass } from "../lib/platform";
 import { claimLivePress, PressMark, trackPress, type PressSource } from "../lib/pointerSession";
 import { abortOnSecondTouch, BELT_MS, eatGripCompat, SLOP_PX, tapRegionRef } from "../lib/touchPress";
@@ -17,8 +18,9 @@ import {
 } from "../lib/trackerPane";
 import { chevronStatesOf, expandedPhasesFrom, isFolded, setChevron, setFolded, setPaneHeight, type ChevronStates, type TrackerView } from "../lib/trackerView";
 import { mirror, subscribeNode, subscribeStructure } from "../state/mirror";
+import { useSelection } from "../state/selection";
 import { currentTracker, takeTrackerAction } from "../state/tracker";
-import { beginLabelEdit, labelEditOf, type TrackerLabelKind } from "../state/trackerLabel";
+import { beginLabelEdit, endLabelEdit, labelEditOf, labelsReadOnly, subscribeLabelsReadOnly, type TrackerLabelKind } from "../state/trackerLabel";
 import { useWindowState } from "../state/windowState";
 import { textOffsetFromPoint } from "./RowEditor";
 import { TrackerLabel } from "./TrackerLabel";
@@ -61,8 +63,14 @@ import "./ProjectTracker.css";
  * as the outliner's own `set_text`. A press anywhere in the pane keeps the outline's caret (its
  * mousedown is prevented, as the Focus Pane's stage bar and disc do): showing or hiding a detail is not
  * a navigation — but a press in the label being edited is that label's, and a press anywhere else in
- * the pane ends its edit (`keepCaret`). The buttons take no Tab stop (D20: no keyboard navigation
- * inside the tracker in this release).
+ * the pane ends its edit (`keepCaret`); a press on a label to edit it hands the focus over from the
+ * outline (`pressLabel`, step 4.3). The buttons take no Tab stop (D20: no keyboard navigation inside
+ * the tracker in this release).
+ *
+ * Read-only (D13's Presentation Mode, the one switch: `setLabelsReadOnly` in `state/trackerLabel.ts`,
+ * read at each click): nothing edits — a project's name folds its project as its caret does, an
+ * expanded chevron's title collapses it as the rest of the chevron does, a stage's name does nothing —
+ * and the pane wears `.tracker-readonly`, so no label shows the text cursor.
  */
 
 const subscribeNone = () => () => {};
@@ -88,10 +96,16 @@ export function useTrackerPaneShown(): boolean {
  * and never the end. It neither folds a project nor collapses its chevron, and writes nothing. A click
  * inside the label already being edited is WebKit's: its press was not prevented (`keepCaret`), so it
  * placed the caret, or with a second click selected a word, itself.
+ *
+ * The hand-off (step 4.3): the label then takes the focus from the outline's editor, whose blur ends
+ * that row's edit as any click away does (an emptied row pruned), and a node selection — which a
+ * ⇧-press leaves standing (App's `clearSelectionOnOutsidePress`) — ends here, so no block operation
+ * acts while a label is typed in. Read-only labels (Presentation Mode) begin nothing.
  */
 function pressLabel(id: string, kind: TrackerLabelKind, el: HTMLElement | null, e: React.MouseEvent): void {
-  if (!el || e.button !== 0 || labelEditOf(id) !== null) return;
+  if (!el || e.button !== 0 || labelEditOf(id) !== null || labelsReadOnly()) return;
   const caret = textOffsetFromPoint(el, e.clientX, e.clientY) ?? (el.textContent ?? "").length;
+  useSelection.getState().clear();
   beginLabelEdit(id, kind, caret);
 }
 
@@ -151,8 +165,14 @@ export const ProjectTracker = memo(function ProjectTracker() {
   const tracker = useSyncExternalStore(subscribeStructure, currentTracker);
   const fontSize = useWindowState((s) => s.fontSize);
   const view = useWindowState((s) => s.tracker);
+  const readOnly = useSyncExternalStore(subscribeLabelsReadOnly, labelsReadOnly);
   const paneRef = useRef<HTMLElement>(null);
   const font = `${trackerFontPx(fontSize)}px`;
+  // Mobile: the label being edited stays in the pane's own scroll box when the pane's box changes size —
+  // the soft keyboard shortening the page (in a landscape iPad the pane yields to the outline's floor),
+  // a resize — as Settings' fields are (`lib/fieldFollow.ts`; never the outline's scroller). Inert on
+  // the desktop.
+  useFieldFollow(paneRef);
   // In the frame that first paints the pane, before its paint — a frame callback registered by the commit
   // runs in that frame — so the kept row never shows below the window. Not in the layout effect itself: a
   // scroll made in the commit's task dispatches its scroll event in the very frame whose ResizeObserver
@@ -166,7 +186,7 @@ export const ProjectTracker = memo(function ProjectTracker() {
   }, []);
   return (
     <>
-      <section ref={paneRef} className="tracker-pane" aria-label="Project Tracker" style={{ fontSize: font }} onMouseDown={keepCaret}>
+      <section ref={paneRef} className={readOnly ? "tracker-pane tracker-readonly" : "tracker-pane"} aria-label="Project Tracker" style={{ fontSize: font }} onMouseDown={keepCaret}>
         <div className="tracker-list">
           {tracker.projects.map((p) => (
             <TrackerProject key={p.id} project={p} folded={isFolded(view, p.id)} states={chevronStatesOf(view, p.id)} />
@@ -339,12 +359,25 @@ const TrackerProject = memo(function TrackerProject({ project, folded, states }:
   );
 });
 
-/** A project's name (its first line, ellipsized when long) and the caret that folds its lane. */
+/** A project's name (its first line, ellipsized when long) and the caret that folds its lane. A click on
+ * the name edits it (D13) — or, the labels read-only (Presentation Mode), folds the project as the caret
+ * does. */
 const ProjectHead = memo(function ProjectHead({ id, folded }: { id: string; folded: boolean }) {
   const name = useLabel(id);
   return (
     <div className="tracker-phead">
-      <TrackerLabel id={id} text={name} className="tracker-pname" onClick={(e) => pressLabel(id, "project", e.currentTarget, e)} />
+      <TrackerLabel
+        id={id}
+        text={name}
+        className="tracker-pname"
+        onClick={(e) => {
+          if (labelsReadOnly()) {
+            if (e.button === 0) editView((v) => setFolded(v, id, !folded));
+            return;
+          }
+          pressLabel(id, "project", e.currentTarget, e);
+        }}
+      />
       <button
         type="button"
         className="tracker-pcaret"
@@ -404,13 +437,23 @@ const StageName = memo(function StageName({ id }: { id: string }) {
 const TrackerChevron = memo(function TrackerChevron({ projectId, phaseId, number, done, open }: { projectId: string; phaseId: string; number: number; done: boolean; open: boolean }) {
   const title = useLabel(phaseId);
   const titleRef = useRef<HTMLSpanElement | null>(null);
+  // The chevron closing under its title's edit — not by a click, which ended the edit at its press, but
+  // because it was open only by default and its phase is now complete (D12: the first incomplete phase is
+  // the open one), or later Presentation Mode's auto-collapse — takes the title out of view: the edit
+  // ends with it.
+  useEffect(() => {
+    if (open || labelEditOf(phaseId) === null) return;
+    const t = titleRef.current;
+    if (t && document.activeElement === t) t.blur();
+    else endLabelEdit(phaseId);
+  }, [open, phaseId]);
   const onClick = (e: React.MouseEvent) => {
     const onTitle = e.target instanceof Node && !!titleRef.current?.contains(e.target);
     // While its title is edited, a click not on the title can only be the button's own activation by a
     // key typed in the title (a press elsewhere on the chevron ended the edit at its mousedown,
     // `keepCaret`): it is no press of the chevron.
     if (!onTitle && labelEditOf(phaseId) !== null) return;
-    const act = chevronPress(open, onTitle);
+    const act = chevronPress(open, onTitle, !labelsReadOnly());
     if (act === "label") {
       pressLabel(phaseId, "phase", titleRef.current, e);
       return;

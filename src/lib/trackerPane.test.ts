@@ -100,6 +100,14 @@ describe("what the pane draws (step 3.3)", () => {
     expect(chevronPress(true, false)).toBe("collapse");
     // The title text of an expanded chevron is the label's (Phase 4 edits it): never a collapse.
     expect(chevronPress(true, true)).toBe("label");
+    expect(chevronPress(true, true, true)).toBe("label");
+  });
+
+  it("makes the title just more of the chevron while the labels are read-only (Presentation Mode, step 4.3)", () => {
+    expect(chevronPress(true, true, false)).toBe("collapse");
+    expect(chevronPress(true, false, false)).toBe("collapse");
+    expect(chevronPress(false, true, false)).toBe("expand");
+    expect(chevronPress(false, false, false)).toBe("expand");
   });
 });
 

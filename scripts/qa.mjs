@@ -24972,6 +24972,12 @@ qaSection("30. tracker: labels (Project Tracker Phase 4) · 4.1–4.2: the label
 // half-way, Enter committing the candidate (E7); a paste made one line, no break by any route, ⌘B / Tab doing
 // nothing, a copy taking the node's characters (E8); and how an edit ends — Enter, Esc, a press elsewhere in
 // the pane or in the outline, another label — with a space typed in a title never pressing its chevron (E10).
+// Step 4.3's (E11–E15), on pages of their own: D13's click targets, editable and read-only (Presentation Mode's
+// switch, `setLabelsReadOnly`), and a chevron closing under its edited title (E11); the hand-off of focus with the
+// outliner — one editor at a time, an emptied row pruned as today, a node selection ended (E12); the keys in a label
+// against the five layers, Esc keeping what was typed (E13); the iPad — a finger, the text traits, the keyboard
+// toolbar's Dismiss, the hide key, the keyless edits, ⌥⌫, the outline never scrolled (E14); the pane's own scroll
+// keeping the label in view under the soft keyboard (E15).
 // The stub never echoes set_text, so the store's answers are staged through __PF_QA_DELTA (`answer`, `echo`).
 const trackerLabels = await (async () => {
   const checks = [];
@@ -24980,11 +24986,12 @@ const trackerLabels = await (async () => {
   const pages = [];
   try {
     const APP_IMPORT = `window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`;
-    const PERSIST = `localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 14, drill: null, focusPaneExpanded: true, focusPaneLayout: "sidebar", focusSidebarWidth: 280, focusTopHeight: "auto" }))});`;
+    // The window's persisted state, every page's the same but for the collapsed set (4.3's page collapses a parent).
+    const persistOf = (collapsed) => `localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify({ collapsed, hideCompleted: false, fontSize: 14, drill: null, focusPaneExpanded: true, focusPaneLayout: "sidebar", focusSidebarWidth: 280, focusTopHeight: "auto" }))});`;
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     const near = (a, b, tol = 0.51) => typeof a === "number" && typeof b === "number" && Math.abs(a - b) <= tol;
     const snap = (nodes) => ({ rev: 1, nodes, canUndo: false, canRedo: false });
-    const deskPage = async (nodes, { width = 1440, height = 900 } = {}) => {
+    const deskPage = async (nodes, { width = 1440, height = 900, collapsed = [] } = {}) => {
       const pg = await b.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: "dark" });
       pages.push(pg);
       pg.on("pageerror", (e) => errors.push(String(e)));
@@ -24992,7 +24999,7 @@ const trackerLabels = await (async () => {
         if (m.type() === "error") errors.push(m.text());
       });
       await pg.addInitScript(tauriStub, snap(nodes));
-      await pg.addInitScript(APP_IMPORT + PERSIST);
+      await pg.addInitScript(APP_IMPORT + persistOf(collapsed));
       await pg.goto(URL_, { waitUntil: "domcontentloaded" });
       await pg.waitForSelector(".tracker-pane .tracker-pname", { timeout: 15000 });
       await pg.addStyleTag({ content: "html,body{background:#101014 !important}" });
@@ -25659,6 +25666,536 @@ const trackerLabels = await (async () => {
     log.e10 = e10;
     const e10ok = e10.enter && e10.esc && e10.space.view && e10.space.open && e10.space.editing && e10.disc.ended && !e10.disc.open && e10.disc.chevrons?.lp?.lpa === false && e10.other.stage && e10.other.project.editing && e10.other.project.active && same(e10.other.project.caret, at(4)) && e10.row.ended && e10.row.row === "lo1";
     checks.push([`30 E10 (4.1, D14): an edit ends with Enter (${e10.enter}) and with Esc (${e10.esc}); a space typed in a title never presses its chevron (still open ${e10.space.open}, the view unwritten ${e10.space.view}, still edited ${e10.space.editing}); a press on its own chevron's disc ends it (${e10.disc.ended}) and collapses the chevron (${JSON.stringify(e10.disc.chevrons)}); a press on another label ends it (${e10.other.stage}) and begins that one's at the press (${JSON.stringify(e10.other.project.caret)}); a press on an outline row ends it (${e10.row.ended}) and edits the row (${e10.row.row})`, e10ok]);
+
+    // ==== 4.3: the click targets (D13), the hand-off of focus, the keys, the iPad (D19) ===============================
+    qaSection("30. tracker: labels (Project Tracker Phase 4) · 4.3: click targets, the hand-off of focus, the keys, the iPad");
+    // A page of its own: a project whose stage holds a completed phase (closed at rest), the open-by-default first
+    // incomplete one, a third and an EMPTY one; plain outline rows, an empty one, a parent collapsed at load with a
+    // child, and enough rows below for the outline to scroll.
+    const H = {
+      hp: '.tracker-project[data-project-id="hp"] .tracker-pname',
+      hcaret: '.tracker-project[data-project-id="hp"] .tracker-pcaret',
+      hs: '.tracker-stage[data-stage-id="hs"] .tracker-sname',
+      title: (id) => `.tracker-cell[data-phase-id="${id}"] .tracker-title`,
+      cell: (id) => `.tracker-cell[data-phase-id="${id}"]`,
+      word: (id) => `.tracker-cell[data-phase-id="${id}"] .tracker-word`,
+      disc: (id) => `.tracker-cell[data-phase-id="${id}"] .tracker-disc`,
+      row: (id) => `.node-row[data-node-id="${id}"] .node-text-static`,
+    };
+    const HAND_NODES = [
+      node("hp", null, 0, "Harbor project", "bulletPoint", { trackerRole: "project", boldRanges: [0, 14] }),
+      node("hs", "hp", 0, "Hull stage", "bulletPoint", { trackerRole: "stage", boldRanges: [0, 10] }),
+      node("hd", "hs", 0, "Done phase", "checkbox", { isCompleted: true, completedAt: T, boldRanges: [0, 10] }),
+      node("ha", "hs", 1024, "Alpha title", "checkbox", { boldRanges: [0, 11] }),
+      node("hb", "hs", 2048, "Beta title", "checkbox", { boldRanges: [0, 10] }),
+      node("he", "hs", 3072, "", "checkbox"),
+      node("ho0", null, 1024, "Outline row 0", "bulletPoint"),
+      node("ho1", null, 2048, "Outline row 1", "bulletPoint"),
+      node("ho2", null, 3072, "Outline row 2", "bulletPoint"),
+      node("hx", null, 4096, "", "bulletPoint"),
+      node("hk", null, 5120, "Collapsed parent", "bulletPoint"),
+      node("hkc", "hk", 0, "Hidden child", "bulletPoint"),
+      ...Array.from({ length: 40 }, (_, i) => node(`hf${i}`, null, (6 + i) * 1024, `Filler row ${i}`, "bulletPoint")),
+    ];
+    /** The window's focus, its node selection, the label being edited, what has the DOM focus, how many editors are
+     * live (a label being edited or the outline's editor), the text size and the collapsed set. */
+    const stOf = (pg) =>
+      pg.evaluate(async () => {
+        const ws = (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState();
+        const sel = (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState();
+        const lab = (await window.__PF_APP_IMPORT("/src/state/trackerLabel.ts")).labelEdit();
+        const a = document.activeElement;
+        const owner = a?.closest("[data-phase-id], [data-stage-id], [data-project-id]");
+        const active = a?.classList.contains("tracker-editing") ? `label:${owner?.dataset.phaseId ?? owner?.dataset.stageId ?? owner?.dataset.projectId}` : a?.classList.contains("node-editor") ? `row:${a.closest(".node-row")?.dataset.nodeId}` : (a?.tagName.toLowerCase() ?? null);
+        return { focusId: ws.focusId, sel: sel.isActive(), label: lab ? lab.id : null, active, editors: document.querySelectorAll(".tracker-editing, .node-editor").length, fontSize: ws.fontSize, collapsed: [...ws.collapsed] };
+      });
+    const endedAt = async (pg, sel) => {
+      const r = await readLabel(pg, sel);
+      return !r.editing && r.editable === null && !r.active;
+    };
+    const editingAt = async (pg, sel) => {
+      const r = await readLabel(pg, sel);
+      return r.editing && r.active;
+    };
+    /** A mouse click at the middle of `sel` (⇧ held with `shift`). */
+    const clickMid = async (pg, sel, { shift = false } = {}) => {
+      const bb = await pg.locator(sel).boundingBox();
+      await pg.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2, { steps: 2 });
+      await pg.waitForTimeout(40);
+      if (shift) await pg.keyboard.down("Shift");
+      await pg.mouse.down();
+      await pg.mouse.up();
+      if (shift) await pg.keyboard.up("Shift");
+      await settle(pg);
+    };
+    const isOpen = (pg, id) => pg.evaluate((s) => document.querySelector(s).classList.contains("tracker-open"), H.cell(id));
+    const readOnlyTo = async (pg, on) => {
+      await pg.evaluate(async (on) => (await window.__PF_APP_IMPORT("/src/state/trackerLabel.ts")).setLabelsReadOnly(on), on);
+      await settle(pg);
+    };
+    const cursorsOf = (pg, sels) => pg.evaluate((sels) => sels.map((q) => getComputedStyle(document.querySelector(q)).cursor), sels);
+    const deletesSince = (pg, mark) => pg.evaluate((m) => window.__PF_QA_CALLS.slice(m).filter((c) => c.cmd === "delete_node").map((c) => c.args.node), mark);
+    const wsCall = (pg, fn, ...args) =>
+      pg.evaluate(async ({ fn, args }) => (await window.__PF_APP_IMPORT("/src/state/windowState.ts")).useWindowState.getState()[fn](...args), { fn, args });
+    const selCall = (pg, fn, ...args) =>
+      pg.evaluate(async ({ fn, args }) => (await window.__PF_APP_IMPORT("/src/state/selection.ts")).useSelection.getState()[fn](...args), { fn, args });
+    /** Every keydown's `defaultPrevented` as the page left it: a window CAPTURE listener read in a LATER task
+     * (CLAUDE.md, *Headless visual QA*: never in a bubble listener or a microtask). */
+    const KEYLOG = () => {
+      window.__qaKeys = [];
+      window.addEventListener("keydown", (e) => setTimeout(() => window.__qaKeys.push([e.key, e.altKey, e.metaKey, e.defaultPrevented]), 0), true);
+    };
+    const keysSince = (pg, mark) => pg.evaluate((m) => window.__qaKeys.slice(m), mark);
+    const keyMark = (pg) => pg.evaluate(() => window.__qaKeys.length);
+
+    const hpg = await deskPage(HAND_NODES, { collapsed: ["hk"] });
+    await hpg.evaluate(KEYLOG);
+    await park(hpg);
+
+    // ---- E11 (4.3, D13): the click targets, editable and read-only ----------------------------------------------
+    // At rest the first incomplete phase is the open one. A collapsed chevron's click expands it and edits nothing; an
+    // expanded one's click on its word or its disc collapses it, on its title edits the title and leaves it open; a
+    // completed chevron the same. A project's name edits, its caret folds and unfolds editing nothing; a stage's name
+    // edits. An open-by-default chevron whose title is being edited closes when its phase is completed elsewhere —
+    // and its edit ends with it. Then READ-ONLY (Presentation Mode's switch, `setLabelsReadOnly`): the edit in
+    // progress ends, the pane says so (`tracker-readonly`) and no label shows the text cursor; a name's click folds
+    // its project as the caret does, a stage's name does nothing, an open chevron's title collapses it — nothing is
+    // edited, nothing sent; switched back, the labels edit again.
+    const e11 = {};
+    {
+      const pg = hpg;
+      const labelNow = async () => (await stOf(pg)).label;
+      e11.rest = { hd: await isOpen(pg, "hd"), ha: await isOpen(pg, "ha"), hb: await isOpen(pg, "hb"), he: await isOpen(pg, "he") };
+      const mark0 = await callsNow(pg);
+      // The open-by-default chevron's title edited, then its phase completed by a peer: it closes, the edit ends.
+      await clickAt(pg, H.title("ha"), 3);
+      e11.byDefault = await readLabel(pg, H.title("ha"));
+      await answer(pg, "ha", { isCompleted: true, completedAt: T + 10 });
+      await settle(pg);
+      e11.completed = { open: await isOpen(pg, "ha"), hbOpen: await isOpen(pg, "hb"), ended: await endedAt(pg, H.title("ha")), st: await stOf(pg) };
+      await answer(pg, "ha", { isCompleted: false, completedAt: null });
+      await settle(pg);
+      e11.uncompleted = await isOpen(pg, "ha");
+      // A collapsed chevron: its disc expands it; its word then collapses it; expanded again, its title edits it.
+      await clickMid(pg, H.disc("hb"));
+      e11.hbOpened = { open: await isOpen(pg, "hb"), label: await labelNow(), chevrons: (await viewOf(pg)).chevrons };
+      await pg.waitForTimeout(350);
+      await clickMid(pg, H.word("hb"));
+      e11.hbWord = { open: await isOpen(pg, "hb"), label: await labelNow() };
+      await pg.waitForTimeout(350);
+      await clickMid(pg, H.disc("hb"));
+      await pg.waitForTimeout(350);
+      const v0 = await viewOf(pg);
+      await clickAt(pg, H.title("hb"), 2);
+      e11.hbTitle = { label: await readLabel(pg, H.title("hb")), open: await isOpen(pg, "hb"), view: same(await viewOf(pg), v0) };
+      // Its disc, the title still edited: the edit ends at the press, the chevron collapses.
+      await clickMid(pg, H.disc("hb"));
+      e11.hbDisc = { open: await isOpen(pg, "hb"), label: await labelNow(), ended: await endedAt(pg, H.title("hb")) };
+      await pg.waitForTimeout(350);
+      // A completed chevron behaves the same.
+      await clickMid(pg, H.disc("hd"));
+      await pg.waitForTimeout(350);
+      e11.hdOpened = { open: await isOpen(pg, "hd"), label: await labelNow() };
+      await clickAt(pg, H.title("hd"), 4);
+      e11.hdTitle = { label: await readLabel(pg, H.title("hd")), open: await isOpen(pg, "hd") };
+      await clickMid(pg, H.word("hd"));
+      e11.hdWord = { open: await isOpen(pg, "hd"), label: await labelNow(), ended: await endedAt(pg, H.title("hd")) };
+      await pg.waitForTimeout(350);
+      // A project's name edits; its caret folds and unfolds, editing nothing. A stage's name edits.
+      await clickAt(pg, H.hp, 3);
+      e11.name = { label: await readLabel(pg, H.hp), folded: (await viewOf(pg)).folded };
+      await clickMid(pg, H.hcaret);
+      e11.fold = { folded: (await viewOf(pg)).folded, label: await labelNow(), ended: await endedAt(pg, H.hp) };
+      await pg.waitForTimeout(350);
+      await clickMid(pg, H.hcaret);
+      e11.unfold = { folded: (await viewOf(pg)).folded, label: await labelNow() };
+      await pg.waitForTimeout(350);
+      e11.cursorsEditable = await cursorsOf(pg, [H.hp, H.hs, H.title("ha")]);
+      await clickAt(pg, H.hs, 2);
+      e11.stage = await readLabel(pg, H.hs);
+      e11.sentEditable = (await sentSince(pg, mark0, null)).length;
+      // Read-only.
+      const mark1 = await callsNow(pg);
+      await readOnlyTo(pg, true);
+      e11.ro = { stage: await readLabel(pg, H.hs), st: await stOf(pg), pane: await pg.evaluate(() => document.querySelector(".tracker-pane").classList.contains("tracker-readonly")), cursors: await cursorsOf(pg, [H.hp, H.hs, H.title("ha")]) };
+      await clickMid(pg, H.hp);
+      e11.roFold = { folded: (await viewOf(pg)).folded, label: await labelNow(), active: (await stOf(pg)).active };
+      await pg.waitForTimeout(350);
+      await clickMid(pg, H.hp);
+      e11.roUnfold = { folded: (await viewOf(pg)).folded, label: await labelNow() };
+      await pg.waitForTimeout(350);
+      const v1 = await viewOf(pg);
+      await clickMid(pg, H.hs);
+      e11.roStage = { label: await labelNow(), view: same(await viewOf(pg), v1), active: (await stOf(pg)).active };
+      await clickAt(pg, H.title("ha"), 2);
+      e11.roTitle = { open: await isOpen(pg, "ha"), chevrons: (await viewOf(pg)).chevrons, label: await labelNow() };
+      await pg.waitForTimeout(350);
+      e11.roCalls = await cmdsSince(pg, mark1);
+      await readOnlyTo(pg, false);
+      e11.back = { pane: await pg.evaluate(() => document.querySelector(".tracker-pane").classList.contains("tracker-readonly")), cursors: await cursorsOf(pg, [H.hp, H.hs]) };
+      await clickAt(pg, H.hs, 3);
+      e11.backStage = await readLabel(pg, H.hs);
+      await leave(pg);
+      // ha open again (written open) for what follows.
+      await clickMid(pg, H.disc("ha"));
+      await pg.waitForTimeout(350);
+      await park(pg);
+    }
+    log.e11 = { rest: e11.rest, completed: e11.completed, hbOpened: e11.hbOpened, hbTitle: [e11.hbTitle.label.caret, e11.hbTitle.open], hbDisc: e11.hbDisc, hd: [e11.hdOpened, e11.hdTitle.label.caret, e11.hdWord], fold: [e11.fold, e11.unfold], cursors: [e11.cursorsEditable, e11.ro.cursors, e11.back.cursors], ro: { st: e11.ro.st, fold: e11.roFold, stage: e11.roStage, title: e11.roTitle, calls: e11.roCalls } };
+    const e11ok =
+      same(e11.rest, { hd: false, ha: true, hb: false, he: false }) &&
+      e11.byDefault.editing && e11.byDefault.active && !e11.completed.open && e11.completed.hbOpen && e11.completed.ended && e11.completed.st.label === null && e11.uncompleted &&
+      e11.hbOpened.open && e11.hbOpened.label === null && e11.hbOpened.chevrons?.hp?.hb === true &&
+      !e11.hbWord.open && e11.hbWord.label === null &&
+      e11.hbTitle.label.editing && e11.hbTitle.label.active && same(e11.hbTitle.label.caret, at(2)) && e11.hbTitle.open && e11.hbTitle.view &&
+      !e11.hbDisc.open && e11.hbDisc.label === null && e11.hbDisc.ended &&
+      e11.hdOpened.open && e11.hdOpened.label === null && e11.hdTitle.label.editing && e11.hdTitle.label.active && same(e11.hdTitle.label.caret, at(4)) && e11.hdTitle.open &&
+      !e11.hdWord.open && e11.hdWord.label === null && e11.hdWord.ended &&
+      e11.name.label.editing && e11.name.label.active && same(e11.name.label.caret, at(3)) && same(e11.name.folded, []) &&
+      same(e11.fold.folded, ["hp"]) && e11.fold.label === null && e11.fold.ended && same(e11.unfold.folded, []) && e11.unfold.label === null &&
+      same(e11.cursorsEditable, ["text", "text", "text"]) && e11.stage.editing && e11.stage.active && same(e11.stage.caret, at(2)) && e11.sentEditable === 0 &&
+      !e11.ro.stage.editing && !e11.ro.stage.active && e11.ro.stage.editable === null && e11.ro.st.label === null && e11.ro.st.active === "body" && e11.ro.pane && same(e11.ro.cursors, ["pointer", "default", "pointer"]) &&
+      same(e11.roFold.folded, ["hp"]) && e11.roFold.label === null && e11.roFold.active === "body" && same(e11.roUnfold.folded, []) && e11.roUnfold.label === null &&
+      e11.roStage.label === null && e11.roStage.view && e11.roStage.active === "body" &&
+      !e11.roTitle.open && e11.roTitle.chevrons?.hp?.ha === false && e11.roTitle.label === null && same(e11.roCalls, []) &&
+      !e11.back.pane && same(e11.back.cursors, ["text", "text"]) && e11.backStage.editing && e11.backStage.active && same(e11.backStage.caret, at(3));
+    checks.push([`30 E11 (4.3, D13): the click targets — at rest only the first incomplete phase is open (${JSON.stringify(e11.rest)}); its title edited, then its phase completed by a peer: it closes (${!e11.completed.open}, the next one opens ${e11.completed.hbOpen}) and the edit ends with it (${e11.completed.ended}); a collapsed chevron's disc expands it editing nothing (${JSON.stringify(e11.hbOpened.chevrons)}), its word collapses it (${!e11.hbWord.open}), its title edits it at the click (${JSON.stringify(e11.hbTitle.label.caret)}, still open ${e11.hbTitle.open}, the view unwritten ${e11.hbTitle.view}), its disc then ends the edit and collapses it (${e11.hbDisc.ended}, ${!e11.hbDisc.open}); a completed chevron the same (opened ${e11.hdOpened.open}, its title edited at ${JSON.stringify(e11.hdTitle.label.caret)}, its word collapsing it ${!e11.hdWord.open} and ending the edit ${e11.hdWord.ended}); a project's name edits (${JSON.stringify(e11.name.label.caret)}), its caret folds (${JSON.stringify(e11.fold.folded)}, the edit ended ${e11.fold.ended}) and unfolds (${JSON.stringify(e11.unfold.folded)}) editing nothing; a stage's name edits (${JSON.stringify(e11.stage.caret)}); cursors ${e11.cursorsEditable.join(" / ")}. READ-ONLY: the stage's edit ended (${!e11.ro.stage.editing}, the focus on ${e11.ro.st.active}), .tracker-readonly ${e11.ro.pane}, cursors ${e11.ro.cursors.join(" / ")}; the name's click folds (${JSON.stringify(e11.roFold.folded)}) and unfolds (${JSON.stringify(e11.roUnfold.folded)}), the stage's name does nothing (the view unwritten ${e11.roStage.view}), an open title's click collapses it (${JSON.stringify(e11.roTitle.chevrons)}); nothing edited, nothing sent (${JSON.stringify(e11.roCalls)}); switched back, cursors ${e11.back.cursors.join(" / ")} and the stage's name edits again (${JSON.stringify(e11.backStage.caret)})`, e11ok]);
+
+    // ---- E12 (4.3): the hand-off of focus between a label and the outliner — one editor at a time ----------------------
+    // (a) An EMPTY outline row being edited; a click on a label ends the row's edit as any click away does — the window's
+    // focus cleared, the row pruned (delete_node), as today — and the label is edited at the click, the only editor. (b)
+    // From that label to an outline row's text: the label's edit ends, the row is edited. (c) A ⇧-click on a label with a
+    // node selection live: the selection ends (the ⇧-press leaves it to the label), the label is edited. (d) A node selection started while a label is edited ends the edit. (e) The
+    // outline's focus set from code while a label is edited ends the edit, the row editing. (f) A focused row hidden
+    // under a collapsed parent — the window's focus with no editor to blur: a label's edit clears it, so the row,
+    // shown again, does not take the focus back from the label. (g) The other way round: the outline's focus set on
+    // that hidden row while a label is edited — no DOM focus moves, and the edit ends all the same.
+    const e12 = {};
+    {
+      const pg = hpg;
+      await leave(pg);
+      // (a)
+      await wsCall(pg, "focusNode", "hx", "main", { type: "end" });
+      await settle(pg);
+      e12.aBefore = await stOf(pg);
+      let mark = await callsNow(pg);
+      await clickAt(pg, H.hp, 4);
+      await pg.waitForTimeout(150);
+      e12.a = { st: await stOf(pg), deletes: await deletesSince(pg, mark), label: await readLabel(pg, H.hp) };
+      // (b)
+      mark = await callsNow(pg);
+      await clickMid(pg, H.row("ho1"));
+      await pg.waitForTimeout(150);
+      e12.c = { st: await stOf(pg), ended: await endedAt(pg, H.hp), deletes: await deletesSince(pg, mark) };
+      await leave(pg);
+      // (c)
+      await selCall(pg, "start", "ho0", "ho2");
+      await settle(pg);
+      e12.dBefore = (await stOf(pg)).sel;
+      await clickMid(pg, H.hs, { shift: true });
+      e12.d = { st: await stOf(pg), label: await readLabel(pg, H.hs) };
+      // (d)
+      await selCall(pg, "start", "ho0", "ho1");
+      await settle(pg);
+      e12.e = { st: await stOf(pg), ended: await endedAt(pg, H.hs) };
+      await selCall(pg, "clear");
+      await leave(pg);
+      // (e)
+      await clickAt(pg, H.hs, 1);
+      await wsCall(pg, "focusNode", "ho2", "main", { type: "end" });
+      await settle(pg);
+      e12.f = { st: await stOf(pg), ended: await endedAt(pg, H.hs) };
+      await leave(pg);
+      // (f)
+      await wsCall(pg, "focusNode", "hkc", "main", { type: "end" });
+      await settle(pg);
+      e12.gBefore = await stOf(pg);
+      await clickAt(pg, H.hp, 2);
+      e12.g1 = await stOf(pg);
+      await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/controller.ts")).setCollapsed("hk", false));
+      await pg.waitForTimeout(600);
+      e12.g2 = { st: await stOf(pg), shown: await pg.evaluate(() => !!document.querySelector('.node-row[data-node-id="hkc"]')), label: await readLabel(pg, H.hp) };
+      await leave(pg);
+      // (g)
+      await pg.evaluate(async () => (await window.__PF_APP_IMPORT("/src/state/controller.ts")).setCollapsed("hk", true));
+      await pg.waitForTimeout(600);
+      await clickAt(pg, H.hs, 3);
+      e12.hBefore = await stOf(pg);
+      await wsCall(pg, "focusNode", "hkc", "main", { type: "end" });
+      await settle(pg);
+      e12.h = { st: await stOf(pg), ended: await endedAt(pg, H.hs), hidden: await pg.evaluate(() => !document.querySelector('.node-row[data-node-id="hkc"]')) };
+      await leave(pg);
+      await park(pg);
+    }
+    log.e12 = e12;
+    const e12ok =
+      e12.aBefore.focusId === "hx" && e12.aBefore.active === "row:hx" &&
+      e12.a.st.focusId === null && e12.a.st.label === "hp" && e12.a.st.active === "label:hp" && e12.a.st.editors === 1 && same(e12.a.deletes, ["hx"]) && same(e12.a.label.caret, at(4)) &&
+      e12.c.st.label === null && e12.c.st.active === "row:ho1" && e12.c.st.focusId === "ho1" && e12.c.st.editors === 1 && e12.c.ended && same(e12.c.deletes, []) &&
+      e12.dBefore && !e12.d.st.sel && e12.d.st.label === "hs" && e12.d.st.active === "label:hs" && e12.d.label.editing &&
+      e12.e.st.sel && e12.e.st.label === null && e12.e.ended &&
+      e12.f.st.label === null && e12.f.st.active === "row:ho2" && e12.f.st.editors === 1 && e12.f.ended &&
+      e12.gBefore.focusId === "hkc" && e12.gBefore.editors === 0 && e12.g1.focusId === null && e12.g1.label === "hp" && e12.g1.active === "label:hp" &&
+      e12.g2.shown && e12.g2.st.focusId === null && e12.g2.st.label === "hp" && e12.g2.st.active === "label:hp" && e12.g2.st.editors === 1 && e12.g2.label.editing &&
+      e12.hBefore.label === "hs" && e12.h.hidden && e12.h.st.focusId === "hkc" && e12.h.st.label === null && e12.h.ended && e12.h.st.editors === 0;
+    checks.push([`30 E12 (4.3): one editor at a time — (a) an empty outline row in edit (${e12.aBefore.active}), a click on the project's name: the window's focus ${e12.a.st.focusId}, the row pruned (delete_node ${JSON.stringify(e12.a.deletes)}), the name edited at ${JSON.stringify(e12.a.label.caret)} (${e12.a.st.active}, ${e12.a.st.editors} editor); (b) then a click on an outline row's text: the name's edit ended (${e12.c.ended}), ${e12.c.st.active} (${e12.c.st.editors} editor, nothing pruned ${JSON.stringify(e12.c.deletes)}); (c) a ⇧-click on the stage's name over a live node selection (${e12.dBefore}): the selection ended (${!e12.d.st.sel}), ${e12.d.st.active}; (d) a node selection started meanwhile ends the edit (${e12.e.ended}); (e) the outline's focus set from code ends it (${e12.f.ended}, ${e12.f.st.active}); (f) a focused row hidden under a collapsed parent (focus ${e12.gBefore.focusId}, ${e12.gBefore.editors} editors): a label's edit clears it (${e12.g1.focusId}), and the row shown again (${e12.g2.shown}) takes nothing back (${e12.g2.st.active}, ${e12.g2.st.editors} editor); (g) the outline's focus set on that row hidden again, a label in edit: the edit ends (${e12.h.ended}, label ${e12.h.st.label}, focus ${e12.h.st.focusId}, ${e12.h.st.editors} editors)`, e12ok]);
+
+    // ---- E13 (4.3): the keys in a label — the five layers ------------------------------------------------------------
+    // In an expanded chevron's title: RowEditor's node keys (⌥↑ / ⌥↓, ⌘↑ / ⌘↓, Tab / ⇧Tab, ⌘1–⌘4, ⌘⇧F, ⌘⇧N, ⇧⌘C) and
+    // the window's ⌘E / ⌘D (the outline's focused row: none) and ⌘B send the store nothing and leave the edit on, the
+    // collapsed set as it was; ⌘Z / ⇧⌘Z are the store's undo and redo, as in a row; ⌘= / ⌘0 the text size, the edit on;
+    // an emptied label's Backspace deletes no node; ⌘⏎ ends the edit as any Enter does and completes nothing; Esc ends
+    // it, prevented, and KEEPS what was typed (one set_text, none after). On the desktop a label carries none of the
+    // iPad's text traits, at rest or edited.
+    const e13 = {};
+    {
+      const pg = hpg;
+      await clickAt(pg, H.title("ha"), 5);
+      const before = await stOf(pg);
+      let mark = await callsNow(pg);
+      const NODE_KEYS = ["Alt+ArrowUp", "Alt+ArrowDown", "Meta+ArrowUp", "Meta+ArrowDown", "Tab", "Shift+Tab", "Meta+1", "Meta+2", "Meta+3", "Meta+4", "Meta+Shift+f", "Meta+Shift+n", "Meta+Shift+c", "Meta+e", "Meta+d", "Meta+b"];
+      for (const k of NODE_KEYS) await pg.keyboard.press(k);
+      await settle(pg);
+      const after = await stOf(pg);
+      e13.keys = { cmds: await cmdsSince(pg, mark), label: await readLabel(pg, H.title("ha")), collapsed: same(after.collapsed, before.collapsed), focusId: after.focusId, sel: after.sel };
+      mark = await callsNow(pg);
+      await pg.keyboard.press("Meta+z");
+      await pg.keyboard.press("Meta+Shift+z");
+      await settle(pg);
+      e13.undo = { cmds: await cmdsSince(pg, mark), editing: await editingAt(pg, H.title("ha")) };
+      await pg.keyboard.press("Meta+=");
+      await settle(pg);
+      e13.font = { size: (await stOf(pg)).fontSize, editing: await editingAt(pg, H.title("ha")) };
+      await pg.keyboard.press("Meta+0");
+      await settle(pg);
+      e13.font0 = { size: (await stOf(pg)).fontSize, editing: await editingAt(pg, H.title("ha")) };
+      mark = await callsNow(pg);
+      await pg.keyboard.press("Meta+a");
+      await pg.keyboard.press("Backspace");
+      await frames(pg);
+      await pg.keyboard.press("Backspace");
+      await pg.keyboard.press("Backspace");
+      await settle(pg);
+      e13.empty = { cmds: await cmdsSince(pg, mark), sent: (await sentSince(pg, mark, null)).map((s) => [s.node, s.text]), label: await readLabel(pg, H.title("ha")) };
+      mark = await callsNow(pg);
+      await pg.keyboard.press("Meta+Enter");
+      await settle(pg);
+      e13.cmdEnter = { cmds: await cmdsSince(pg, mark), ended: await endedAt(pg, H.title("ha")) };
+      await clickAt(pg, H.hs, 4);
+      e13.traits = await pg.evaluate((sels) => sels.map((q) => ["spellcheck", "autocorrect", "autocapitalize", "writingsuggestions"].map((a) => document.querySelector(q).getAttribute(a))), [H.hs, H.hp]);
+      mark = await callsNow(pg);
+      const km = await keyMark(pg);
+      await pg.keyboard.type("Q");
+      await frames(pg);
+      await pg.keyboard.press("Escape");
+      await settle(pg);
+      e13.esc = { sent: (await sentSince(pg, mark, null)).map((s) => s.text), cmds: await cmdsSince(pg, mark), ended: await endedAt(pg, H.hs), prevented: (await keysSince(pg, km)).filter(([k]) => k === "Escape").map(([, , , p]) => p) };
+      // The desktop's own ⌥⌫ is WebKit's (the iPad's claim is inert here): not prevented.
+      await clickAt(pg, H.hp, 14);
+      const km2 = await keyMark(pg);
+      await pg.keyboard.press("Alt+Backspace");
+      await settle(pg);
+      e13.optDel = (await keysSince(pg, km2)).filter(([k]) => k === "Backspace").map(([, , , p]) => p);
+      await leave(pg);
+      await park(pg);
+    }
+    log.e13 = e13;
+    const e13ok =
+      same(e13.keys.cmds, []) && e13.keys.label.editing && e13.keys.label.active && e13.keys.label.text === "Alpha title" && e13.keys.collapsed && e13.keys.focusId === null && !e13.keys.sel &&
+      same(e13.undo.cmds, ["undo", "redo"]) && e13.undo.editing &&
+      e13.font.size === 15 && e13.font.editing && e13.font0.size === 14 && e13.font0.editing &&
+      same(e13.empty.cmds, ["set_text"]) && same(e13.empty.sent, [["ha", ""]]) && e13.empty.label.editing && e13.empty.label.active && e13.empty.label.text === "" &&
+      same(e13.cmdEnter.cmds, []) && e13.cmdEnter.ended &&
+      same(e13.traits, [[null, null, null, null], [null, null, null, null]]) &&
+      same(e13.esc.sent, ["HullQ stage"]) && same(e13.esc.cmds, ["set_text"]) && e13.esc.ended && same(e13.esc.prevented, [true]) &&
+      same(e13.optDel, [false]);
+    checks.push([`30 E13 (4.3): the keys in a label — ⌥↑ ⌥↓ ⌘↑ ⌘↓ Tab ⇧Tab ⌘1–⌘4 ⌘⇧F ⌘⇧N ⇧⌘C ⌘E ⌘D ⌘B: the store asked ${JSON.stringify(e13.keys.cmds)}, the edit still on (${e13.keys.label.editing}, "${e13.keys.label.text}"), the collapsed set kept ${e13.keys.collapsed}, no outline focus (${e13.keys.focusId}) and no selection (${e13.keys.sel}); ⌘Z / ⇧⌘Z → ${JSON.stringify(e13.undo.cmds)}, the edit on ${e13.undo.editing}; ⌘= → ${e13.font.size} and ⌘0 → ${e13.font0.size}, the edit on ${e13.font.editing && e13.font0.editing}; ⌘A ⌫ ⌫ ⌫ → ${JSON.stringify(e13.empty.sent)} and no node deleted (${JSON.stringify(e13.empty.cmds)}); ⌘⏎ ends the edit (${e13.cmdEnter.ended}) completing nothing (${JSON.stringify(e13.cmdEnter.cmds)}); Esc ends it (${e13.esc.ended}, prevented ${JSON.stringify(e13.esc.prevented)}) and keeps the "Q" typed (${JSON.stringify(e13.esc.sent)}, nothing sent after it); no iPad text trait on the desktop (${JSON.stringify(e13.traits[0])}); the desktop's ⌥⌫ left to WebKit (prevented ${JSON.stringify(e13.optDel)})`, e13ok]);
+
+    // ---- E14 (4.3, D19): the iPad — a finger, the text traits, the keyboard toolbar's Dismiss, the hide key --------------
+    // On the iPad page with a touchscreen: a finger's tap on a label edits it at the tap; while edited — and only then — it
+    // wears the mobile text traits (spellcheck off, autocorrect on, no capitalisation, no inline predictions). The soft keyboard up (emulated as section 22 does: the page shortened, then
+    // `input://keyboard`): the toolbar shows in its `field` mode, Dismiss alone, and a finger on Dismiss ends the edit. The
+    // keyboard's own hide key (a lone hide, no hardware keyboard) ends it after the grace (`pf:kb-hide-end` "ended"). The
+    // keyless edits are claimed as a row's: WebKit's undo and redo reach the store's (undo / redo), the edit menu's bold and
+    // list are swallowed, dictated text holding a newline lands as one line, and the keyboard's Return (a keyless
+    // paragraph) ends the edit. ⌥⌫ removes the Mac's word (claimed: prevented). The outline scrolled to 200 px is never
+    // moved by any of it, and the outline's caret follow never runs.
+    const e14 = {};
+    {
+      const ip = await shellPage(snap(HAND_NODES), { width: 1032, height: 1376, hasTouch: true, init: APP_IMPORT + persistOf(["hk"]) });
+      pages.push(ip);
+      await ip.waitForSelector(".tracker-pane .tracker-pname", { timeout: 15000 });
+      await ip.evaluate(KEYLOG);
+      await ip.evaluate(() => {
+        window.__qaFollow = [];
+        window.addEventListener("pf:caret-follow", (e) => window.__qaFollow.push(e.detail?.why ?? "?"));
+        window.__qaHideEnd = [];
+        window.addEventListener("pf:kb-hide-end", (e) => window.__qaHideEnd.push(e.detail?.verdict ?? "?"));
+      });
+      await settle(ip);
+      const traitsOf = (pg, sel) => pg.evaluate((q) => ["spellcheck", "autocorrect", "autocapitalize", "writingsuggestions"].map((a) => document.querySelector(q).getAttribute(a)), sel);
+      const tapAt = async (pg, sel, k) => {
+        const p = await boundaryPoint(pg, sel, k);
+        await pg.touchscreen.tap(p.x, p.y);
+        await settle(pg);
+      };
+      const tapMid = async (pg, sel) => {
+        const bb = await pg.locator(sel).boundingBox();
+        await pg.touchscreen.tap(bb.x + bb.width / 2, bb.y + bb.height / 2);
+        await settle(pg);
+      };
+      const KB = { phase: "show", overlap: 400, height: 400, duration: 0, curve: 7, docked: true, local: true, hardware: false, since: null, seq: 0 };
+      let kseq = 0;
+      const base = ip.viewportSize();
+      const kbUp = async (overlap = 400) => {
+        await ip.setViewportSize({ width: base.width, height: base.height - overlap });
+        await ip.evaluate((p) => window.__PF_QA_EVENT("input://keyboard", p), { ...KB, overlap, height: overlap, seq: ++kseq });
+        await settle(ip);
+      };
+      const kbDown = async (extra = {}) => {
+        await ip.setViewportSize(base);
+        await ip.evaluate((p) => window.__PF_QA_EVENT("input://keyboard", p), { ...KB, phase: "hide", overlap: 0, height: 0, docked: false, seq: ++kseq, ...extra });
+        await settle(ip);
+      };
+      const outlineTop = () => ip.evaluate(() => document.querySelector(".outline-scroll").scrollTop);
+      await ip.evaluate(() => {
+        document.querySelector(".outline-scroll").scrollTop = 200;
+      });
+      await settle(ip);
+      e14.top0 = await outlineTop();
+      e14.rest = await traitsOf(ip, H.hp);
+      await tapAt(ip, H.hp, 3);
+      e14.tap = { label: await readLabel(ip, H.hp), traits: await traitsOf(ip, H.hp) };
+      await kbUp();
+      e14.bar = await ip.evaluate(() => {
+        const b = document.querySelector(".kb-bar");
+        return b ? { mode: b.dataset.mode, actions: [...b.querySelectorAll("[data-kb-action]")].map((x) => x.dataset.kbAction) } : null;
+      });
+      e14.barLabel = await readLabel(ip, H.hp);
+      await tapMid(ip, '.kb-bar [data-kb-action="dismiss"]');
+      e14.dismissed = { label: await readLabel(ip, H.hp), st: await stOf(ip) };
+      await kbDown({ since: 30 });
+      e14.top1 = await outlineTop();
+      // The hide key: a lone hide (since 420 ms), no hardware keyboard, the stage's name still focused.
+      await tapAt(ip, H.hs, 2);
+      await kbUp();
+      await kbDown({ hardware: false, since: 420 });
+      e14.armed = await readLabel(ip, H.hs);
+      await ip.waitForTimeout(900);
+      e14.hideKey = { label: await readLabel(ip, H.hs), verdicts: await ip.evaluate(() => window.__qaHideEnd.slice()) };
+      e14.top2 = await outlineTop();
+      // The keyless edits, in ha's title (open by default).
+      await tapAt(ip, H.title("ha"), 5);
+      let mark = await callsNow(ip);
+      e14.keyless = await ip.evaluate(() => {
+        const el = document.activeElement;
+        const fire = (inputType, data = null) => {
+          const ev = new InputEvent("beforeinput", { inputType, data, bubbles: true, cancelable: true, composed: true });
+          el.dispatchEvent(ev);
+          return ev.defaultPrevented;
+        };
+        return { undo: fire("historyUndo"), redo: fire("historyRedo"), bold: fire("formatBold"), list: fire("insertUnorderedList"), dictated: fire("insertText", "two\nlines") };
+      });
+      await settle(ip);
+      e14.keylessAfter = { cmds: await cmdsSince(ip, mark), sent: (await sentSince(ip, mark, "ha")).map((s) => s.text), label: await readLabel(ip, H.title("ha")) };
+      e14.ret = await ip.evaluate(() => {
+        const ev = new InputEvent("beforeinput", { inputType: "insertParagraph", bubbles: true, cancelable: true, composed: true });
+        document.activeElement.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      });
+      await settle(ip);
+      e14.retEnded = await endedAt(ip, H.title("ha"));
+      // ⌥⌫ at the end of the project's name: the Mac's word, claimed.
+      await tapAt(ip, H.hp, 14);
+      mark = await callsNow(ip);
+      const km = await keyMark(ip);
+      await ip.keyboard.press("Alt+Backspace");
+      await settle(ip);
+      e14.optDel = { prevented: (await keysSince(ip, km)).filter(([k]) => k === "Backspace").map(([, , , p]) => p), sent: (await sentSince(ip, mark, "hp")).map((s) => s.text), label: await readLabel(ip, H.hp) };
+      await leave(ip);
+      e14.top3 = await outlineTop();
+      e14.follow = await ip.evaluate(() => window.__qaFollow.slice());
+      await ip.close();
+    }
+    log.e14 = e14;
+    const TRAITS = ["false", "on", "none", "false"];
+    const e14ok =
+      e14.top0 === 200 && [e14.top1, e14.top2, e14.top3].every((t) => t === 200) && same(e14.follow, []) &&
+      same(e14.rest, [null, null, null, null]) && e14.tap.label.editing && e14.tap.label.active && same(e14.tap.label.caret, at(3)) && same(e14.tap.traits, TRAITS) &&
+      e14.bar?.mode === "field" && same(e14.bar?.actions, ["dismiss"]) && e14.barLabel.editing &&
+      !e14.dismissed.label.editing && !e14.dismissed.label.active && e14.dismissed.st.label === null && e14.dismissed.label.editable === null && e14.dismissed.st.editors === 0 &&
+      e14.armed.editing && e14.armed.active && !e14.hideKey.label.editing && !e14.hideKey.label.active && same(e14.hideKey.verdicts, ["ended"]) &&
+      same(e14.keyless, { undo: true, redo: true, bold: true, list: true, dictated: true }) && same(e14.keylessAfter.cmds, ["undo", "redo", "set_text"]) && same(e14.keylessAfter.sent, ["Alphatwo lines title"]) && e14.keylessAfter.label.editing && e14.keylessAfter.label.text === "Alphatwo lines title" &&
+      e14.ret && e14.retEnded &&
+      same(e14.optDel.prevented, [true]) && same(e14.optDel.sent, ["Harbor "]) && e14.optDel.label.text === "Harbor ";
+    checks.push([`30 E14 (4.3, D19): the iPad — a finger's tap edits the name at ${JSON.stringify(e14.tap.label.caret)}, wearing the text traits only while edited (${JSON.stringify(e14.rest)} → ${JSON.stringify(e14.tap.traits)}); the soft keyboard up, the toolbar in its ${e14.bar?.mode} mode with ${JSON.stringify(e14.bar?.actions)}, and a finger on Dismiss ends the edit (${!e14.dismissed.label.editing}, ${e14.dismissed.st.editors} editors); the keyboard's own hide key ends it after the grace (still edited at the hide ${e14.armed.editing}, then ${!e14.hideKey.label.editing}, ${JSON.stringify(e14.hideKey.verdicts)}); keyless edits claimed (${JSON.stringify(e14.keyless)}) → ${JSON.stringify(e14.keylessAfter.cmds)}, ${JSON.stringify(e14.keylessAfter.sent)}; the keyboard's Return ends the edit (prevented ${e14.ret}, ended ${e14.retEnded}); ⌥⌫ claimed (${JSON.stringify(e14.optDel.prevented)}) → ${JSON.stringify(e14.optDel.sent)}; the outline kept at ${[e14.top0, e14.top1, e14.top2, e14.top3].join(" / ")} px, its caret follow never run (${JSON.stringify(e14.follow)})`, e14ok]);
+
+    // ---- E15 (4.3, D19): the label being edited stays in the pane's view when the soft keyboard shortens the page ---------
+    // A landscape iPad (1376 × 1032) with four projects, so the pane scrolls: the third project's name scrolled to the
+    // pane's lower part and tapped; the soft keyboard up (450 px) leaves the pane its outline floor's share — shorter than
+    // where the name sat — and the pane's own scroll brings the name back inside it (lib/fieldFollow.ts); the outline is
+    // not scrolled.
+    const e15 = {};
+    {
+      const FOLLOW_NODES = [];
+      for (let i = 0; i < 4; i++) {
+        FOLLOW_NODES.push(
+          node(`fp${i}`, null, i * 1024, `Follow project ${i}`, "bulletPoint", { trackerRole: "project" }),
+          node(`fs${i}`, `fp${i}`, 0, `Stage ${i}`, "bulletPoint", { trackerRole: "stage" }),
+          node(`fh${i}`, `fs${i}`, 0, `Phase ${i}`, "checkbox"),
+        );
+      }
+      FOLLOW_NODES.push(...Array.from({ length: 30 }, (_, i) => node(`ff${i}`, null, (10 + i) * 1024, `Filler ${i}`, "bulletPoint")));
+      const fp = await shellPage(snap(FOLLOW_NODES), { width: 1376, height: 1032, hasTouch: true, init: APP_IMPORT + persistOf([]) });
+      pages.push(fp);
+      await fp.waitForSelector(".tracker-pane .tracker-pname", { timeout: 15000 });
+      await settle(fp);
+      const NAME = '.tracker-project[data-project-id="fp2"] .tracker-pname';
+      const geo = () =>
+        fp.evaluate((q) => {
+          const pane = document.querySelector(".tracker-pane");
+          const p = pane.getBoundingClientRect();
+          const n = document.querySelector(q).getBoundingClientRect();
+          const s = getSelection();
+          let caret = null;
+          if (s.rangeCount && document.querySelector(q).contains(s.focusNode)) {
+            const r = document.createRange();
+            r.setStart(s.focusNode, s.focusOffset);
+            r.collapse(true);
+            const c = [...r.getClientRects()].find((x) => x.height > 0) ?? r.getBoundingClientRect();
+            caret = { top: c.top, bottom: c.bottom };
+          }
+          return { paneTop: p.top, paneBottom: p.bottom, paneH: p.height, clientBottom: p.top + pane.clientTop + pane.clientHeight, scroll: pane.scrollTop, nameTop: n.top, nameBottom: n.bottom, caret, outline: document.querySelector(".outline-scroll").scrollTop };
+        }, NAME);
+      // The third name's bottom 60 px above the pane's bottom.
+      await fp.evaluate((q) => {
+        const pane = document.querySelector(".tracker-pane");
+        const n = document.querySelector(q).getBoundingClientRect();
+        pane.scrollTop += n.bottom - (pane.getBoundingClientRect().bottom - 60);
+      }, NAME);
+      await settle(fp);
+      e15.before = await geo();
+      {
+        const bb = await fp.locator(NAME).boundingBox();
+        await fp.touchscreen.tap(bb.x + 20, bb.y + bb.height / 2);
+        await settle(fp);
+      }
+      e15.label = await readLabel(fp, NAME);
+      await fp.setViewportSize({ width: 1376, height: 1032 - 450 });
+      await fp.evaluate((p) => window.__PF_QA_EVENT("input://keyboard", p), { phase: "show", overlap: 450, height: 450, duration: 0, curve: 7, docked: true, local: true, hardware: false, since: null, seq: 1 });
+      await settle(fp);
+      await fp.waitForTimeout(200);
+      e15.after = await geo();
+      e15.still = await readLabel(fp, NAME);
+      await fp.close();
+    }
+    log.e15 = e15;
+    const e15ok =
+      e15.label.editing && e15.label.active && e15.before.nameBottom <= e15.before.paneBottom &&
+      e15.after.paneH < e15.before.nameBottom - e15.before.paneTop &&
+      e15.after.caret !== null && e15.after.caret.top >= e15.after.paneTop - 0.5 && e15.after.caret.bottom <= e15.after.clientBottom + 0.5 && e15.after.nameTop >= e15.after.paneTop - 0.5 && e15.after.scroll > e15.before.scroll &&
+      e15.after.outline === e15.before.outline && e15.still.editing && e15.still.active;
+    checks.push([`30 E15 (4.3, D19): the label being edited kept in the pane's view — the pane ${Math.round(e15.before.paneH)} px tall, the name edited at ${Math.round(e15.before.nameBottom - e15.before.paneTop)} px into it; the soft keyboard up, the pane ${Math.round(e15.after.paneH)} px, scrolled ${Math.round(e15.before.scroll)} → ${Math.round(e15.after.scroll)} so the name sits at ${Math.round(e15.after.nameTop - e15.after.paneTop)}–${Math.round(e15.after.nameBottom - e15.after.paneTop)} and its caret at ${e15.after.caret ? `${Math.round(e15.after.caret.top - e15.after.paneTop)}–${Math.round(e15.after.caret.bottom - e15.after.paneTop)}` : "none"} inside it, still edited (${e15.still.editing}); the outline's scroll ${e15.before.outline} → ${e15.after.outline}`, e15ok]);
 
     await pg.close();
     ranToEnd = true;

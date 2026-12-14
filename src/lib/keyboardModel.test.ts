@@ -80,6 +80,11 @@ describe("barModeFor (the toolbar's mode)", () => {
     expect(barModeFor(f("input", ["pair-input"]))).toBe("field"); // [data-pair-field] input
     expect(barModeFor(f("textarea", []))).toBe("field");
     expect(barModeFor(f("div", [], true))).toBe("field");
+    // A Project Tracker label being edited (step 4.3): a one-line contenteditable span — Dismiss only.
+    expect(barModeFor(f("span", ["tracker-pname", "tracker-editing"], true))).toBe("field");
+    expect(barModeFor(f("span", ["tracker-title", "tracker-editing"], true))).toBe("field");
+    // At rest it is no field at all.
+    expect(barModeFor(f("span", ["tracker-sname"]))).toBe(null);
   });
   it("gives nothing editable no bar", () => {
     expect(barModeFor(f("button", ["strip-btn"]))).toBe(null);

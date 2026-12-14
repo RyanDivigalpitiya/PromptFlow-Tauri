@@ -96,11 +96,14 @@ export function discIsTwoDigit(n: number): boolean {
   return n > 9;
 }
 
-/** What a click on a phase chevron in the docked tracker does (D13): a collapsed chevron's click
- * expands it; an expanded chevron's click on its title text is the label's (editing, Phase 4 — until
- * then it does nothing), and anywhere else collapses it. A completed chevron behaves the same. */
+/** What a click on a phase chevron does (D13): a collapsed chevron's click expands it (never an
+ * edit — its title has no width, and a click that somehow names it still expands); an expanded
+ * chevron's click on its title text is the label's (`pressLabel`: the title is edited, Phase 4), and
+ * anywhere else collapses it. A completed chevron behaves the same. With the labels read-only
+ * (`editable` false: Presentation Mode, "nothing edits") the title is just more of the chevron, and
+ * its click collapses it too. */
 export type ChevronPress = "expand" | "collapse" | "label";
-export function chevronPress(open: boolean, onTitle: boolean): ChevronPress {
+export function chevronPress(open: boolean, onTitle: boolean, editable: boolean = true): ChevronPress {
   if (!open) return "expand";
-  return onTitle ? "label" : "collapse";
+  return onTitle && editable ? "label" : "collapse";
 }

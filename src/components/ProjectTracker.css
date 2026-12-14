@@ -309,6 +309,22 @@
   cursor: text;
 }
 
+/* Read-only labels (Presentation Mode, `setLabelsReadOnly`; step 4.3): nothing edits, so no label says
+   it does. As pt.css's `.pf-present` draws them: a project's name the pointer (a click on it folds its
+   project, `.pt-pheadbtn .pt-pname`), a stage's name the default (`.pf-present .pt-sname`), and an
+   expanded chevron's title the chevron's own pointer (a click on it collapses it). */
+.tracker-readonly .tracker-pname {
+  cursor: pointer;
+}
+
+.tracker-readonly .tracker-sname {
+  cursor: default;
+}
+
+.tracker-readonly .tracker-open .tracker-title {
+  cursor: pointer;
+}
+
 /* ---- a label being edited (Phase 4, TrackerLabel.tsx) ---- */
 
 /* pt.css: "A label being edited: the label looks exactly as it did; only a cursor appears." The label's
