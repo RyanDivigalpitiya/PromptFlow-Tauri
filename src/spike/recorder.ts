@@ -297,6 +297,22 @@ export function trackerProjectOf(t: EventTarget | null): string | null {
   return t.closest<HTMLElement>("[data-project-id]")?.dataset.projectId ?? null;
 }
 
+/** An `xscroll` record (the Project Tracker's Phase 6 review): an element scrolled SIDEWAYS — its
+ * `scrollLeft` (to a tenth), whether it is a tracker lane and the project it is in — or null when its
+ * `scrollLeft` is what was last recorded for it (a vertical scroll, a repeat), or the target is no
+ * element (the document's own scroll). `last` holds each element's last recorded value (0 before the
+ * first). The recorder logs one at each `scroll` event the page dispatches, so a finger's swipe along
+ * a lane is read by the PAGE while the finger is still down: F10's dump cannot be answered then (its
+ * `spike_input_state` waits on the main thread, which UIKit holds while it tracks the native pan), so
+ * the lane check judges these records against the lift's `touchend-done`. Ids and numbers, never text. */
+export function xScrollRecord(t: EventTarget | null, last: WeakMap<Element, number>): { left: number; lane: boolean; project: string | null } | null {
+  if (!(t instanceof Element)) return null;
+  const left = Math.round(t.scrollLeft * 10) / 10;
+  if (left === (last.get(t) ?? 0)) return null;
+  last.set(t, left);
+  return { left, lane: t.classList.contains("tracker-lane"), project: trackerProjectOf(t) };
+}
+
 /** Which of an open in-app menu's items a press landed on — its index among the panel's
  * `[role="menuitem"]`s, the order the F10 dump lists them in — or null (T6: every item matches
  * the one TAP_TARGETS selector, so a tap a row off would pass the check). An index, never the
@@ -490,10 +506,22 @@ export function installRecorder() {
     });
   }
   // …and each touch's end, prevented or not (a claimed long-press prevents it, so iOS sends no
-  // compat events), read the same way.
+  // compat events), read the same way. `at` is the record clock AT the touchend's dispatch (the
+  // record's own `t` is a task later): the lift the lane check orders its `xscroll` records against.
   on("touchend", (e) => {
-    setTimeout(() => spikeLog("touchend-done", { prevented: e.defaultPrevented, touches: e.touches.length }), 0);
+    const at = stamp();
+    setTimeout(() => spikeLog("touchend-done", { prevented: e.defaultPrevented, touches: e.touches.length, at }), 0);
   });
+  // The Project Tracker's Phase 6 review: every sideways scroll of an element, as the page sees it
+  // (`xScrollRecord`) — so a finger's swipe along a lane is read while the finger is down, which F10's
+  // dump cannot be. Scroll events do not bubble: a capture listener on the document sees them all.
+  const xLast = new WeakMap<Element, number>();
+  const xScrolled = (e: Event) => {
+    const r = xScrollRecord(e.target, xLast);
+    if (r) spikeLog("xscroll", r);
+  };
+  document.addEventListener("scroll", xScrolled, { capture: true, passive: true });
+  cleanups.push(() => document.removeEventListener("scroll", xScrolled, { capture: true }));
   // Phase 11: one `touch` record per decision of the touch arena (a claim and by whom, a tap, a
   // scroll, a cancel and why, what the compat belt ate, an orphan, a claim whose press ended
   // before its frame). The trace's own `type` (the event the belt ate) is logged as `event`: a

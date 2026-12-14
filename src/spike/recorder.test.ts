@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { editableSelection, followRecord, KB_SETTLE_KEYS, kbEndRecord, kbRecord, kbSettleFacts, keydownRecord, keyTrace, MASKED, menuItemIndex, rowOf, SAFE_KEYS, safeRecord, selRecord, sigOf, TAP_TARGETS, trackerPhaseOf, trackerProjectOf } from "./recorder";
+import { editableSelection, followRecord, KB_SETTLE_KEYS, kbEndRecord, kbRecord, kbSettleFacts, keydownRecord, keyTrace, MASKED, menuItemIndex, rowOf, SAFE_KEYS, safeRecord, selRecord, sigOf, TAP_TARGETS, trackerPhaseOf, trackerProjectOf, xScrollRecord } from "./recorder";
 import { MATRIX } from "./matrix";
 import { dispatchKey, keySig, UNDO_KEY } from "../lib/nativeInput";
 
@@ -219,6 +219,32 @@ describe("Phase 12's records (the soft keyboard check)", () => {
     expect(trackerPhaseOf(document.getElementById("nm"))).toBeNull();
     expect(trackerProjectOf(document.getElementById("nm"))).toBe("p1");
     expect(trackerProjectOf(document.body)).toBeNull();
+  });
+
+  it("an `xscroll` record (the Project Tracker's Phase 6 review) is a sideways scroll alone: the lane's scrollLeft, its project, never a repeat or a vertical scroll", () => {
+    document.body.innerHTML =
+      '<div class="tracker-project" data-project-id="p1"><div class="tracker-lane" id="ln"></div></div><div class="outline-scroll" id="os"></div>';
+    const lane = document.getElementById("ln")!;
+    const outline = document.getElementById("os")!;
+    let left = 0;
+    let top = 0;
+    Object.defineProperty(lane, "scrollLeft", { get: () => left, configurable: true });
+    Object.defineProperty(outline, "scrollLeft", { get: () => 0, configurable: true });
+    Object.defineProperty(outline, "scrollTop", { get: () => top, configurable: true });
+    const last = new WeakMap<Element, number>();
+    // A vertical scroll of the outline: its scrollLeft never moved, so no record.
+    top = 400;
+    expect(xScrollRecord(outline, last)).toBeNull();
+    // The lane at rest (0, as an element starts): nothing to record.
+    expect(xScrollRecord(lane, last)).toBeNull();
+    left = 123.46;
+    expect(xScrollRecord(lane, last)).toEqual({ left: 123.5, lane: true, project: "p1" });
+    // The same place again (a second scroll event in the frame): no repeat.
+    expect(xScrollRecord(lane, last)).toBeNull();
+    left = 0;
+    expect(xScrollRecord(lane, last)).toEqual({ left: 0, lane: true, project: "p1" });
+    expect(xScrollRecord(document, last)).toBeNull();
+    expect(xScrollRecord(null, last)).toBeNull();
   });
 
   it("a `safe` record (Phase 13) has exactly its keys, in order — numbers, flags and UIKit's identifiers, never text", () => {

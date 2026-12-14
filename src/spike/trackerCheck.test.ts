@@ -9,12 +9,15 @@
 // PHONE MODE (PF_TRACKER_PHONE=1: the iPhone gets nothing new and carries a role through its own structural
 // edit, three groups of its own and docs/project-tracker/tracker-phone-gating.json) on the same runner.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
 const SCRIPT = join(__dirname, "..", "..", "scripts", "sim-tracker-check.sh");
+/** The committed iPad shots: real PNGs for the `shots` group's self-test to shrink. */
+const SHOTS_DIR = join(__dirname, "..", "..", "docs", "project-tracker", "ipad");
+const README = join(__dirname, "..", "..", "docs", "project-tracker", "README.md");
 const GATING_FILE = join(__dirname, "..", "..", "docs", "project-tracker", "tracker-gating.json");
 const PHONE_GATING_FILE = join(__dirname, "..", "..", "docs", "project-tracker", "tracker-phone-gating.json");
 /** The groups, in run order — the script's ALL_GROUPS. */
@@ -61,6 +64,29 @@ const fail: Group = { verdict: "FAIL", steps: ["ok", "FAILED", "INCONCLUSIVE"] }
 const inc: Group = { verdict: "INCONCLUSIVE", steps: ["ok", "INCONCLUSIVE", "record"] };
 const every = (g: Group) => Object.fromEntries(ALL.map((n) => [n, g]));
 const everyPhone = (g: Group) => Object.fromEntries(PHONE.map((n) => [n, g]));
+/** The `shots` group's self-test (the Phase 6 review's F2): the REAL g_shots over <dir>'s group files and
+ * shots, then the summary. */
+const runShots = (dir: string) => run(dir, { PF_TRACKER_SELFTEST: `shots:${dir}` });
+/** Each saved shot and the group that stages it (the script's SAVED_SHOTS and shot_group). */
+const SHOT_OF: Record<string, string> = {
+  "01-chips": "promote",
+  "02-pane-large-text": "pane",
+  "03-chevrons": "chevrons",
+  "04-handle-drag": "handle",
+  "05-lane-scrolled": "lane",
+  "06-label-keyboard": "label",
+  "07-presentation": "present",
+  "08-dock-open": "present",
+  "09-marker-moved": "present",
+  "10-compact": "compact",
+};
+/** Copy the committed shots into an evidence directory, leaving out `missing`. */
+function withShots(dir: string, missing: string[]): string {
+  for (const f of readdirSync(SHOTS_DIR).filter((n) => /^\d\d-.*\.png$/.test(n))) {
+    if (!missing.includes(f.replace(/\.png$/, ""))) copyFileSync(join(SHOTS_DIR, f), join(dir, f));
+  }
+  return dir;
+}
 /** The phone mode's self-test: PF_TRACKER_PHONE=1 beside the summary. */
 const runPhone = (dir: string, extra: Record<string, string> = {}) => run(dir, { PF_TRACKER_PHONE: "1", ...extra });
 
@@ -174,6 +200,124 @@ describe("scripts/sim-tracker-check.sh's runner (PF_TRACKER_SELFTEST=summary:<di
   });
 });
 
+describe("scripts/sim-tracker-check.sh's shots group (PF_TRACKER_SELFTEST=shots:<dir>; the Phase 6 review's F2)", () => {
+  // Every group but shots, the group file the run would have written before it.
+  const before = (g: Group) => Object.fromEntries(ALL.filter((n) => n !== "shots").map((n) => [n, g]));
+
+  it("names every saved shot's group as the script does", () => {
+    const script = readFileSync(SCRIPT, "utf8");
+    expect(script).toContain(`SAVED_SHOTS="${Object.keys(SHOT_OF).join(" ")}"`);
+    expect(readdirSync(SHOTS_DIR).filter((n) => n.endsWith(".png")).sort()).toEqual(Object.keys(SHOT_OF).map((s) => `${s}.png`));
+  });
+
+  it("every shot there and every group passed → shots pass, 0", () => {
+    const r = runShots(withShots(evidence({ schema: 1, gating: ALL }, before(pass)), []));
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/shots\s+pass\s+\(gating\)/);
+  });
+
+  it("a shot missing because its group went INCONCLUSIVE (a harness tap miss) → shots INCONCLUSIVE \"not reached\", the run 2 — never a FAIL", () => {
+    const r = runShots(withShots(evidence({ schema: 1, gating: ALL }, { ...before(pass), label: inc }), ["06-label-keyboard"]));
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain("not reached: shot 06-label-keyboard (its group label did not pass: INCONCLUSIVE)");
+    expect(r.out).toMatch(/shots\s+INCONCLUSIVE\s+\(gating\)/);
+    expect(r.out).not.toContain("missing shot");
+  });
+
+  it("a shot missing because its group FAILED, or never wrote a file → shots INCONCLUSIVE (that group's own verdict speaks for it)", () => {
+    const failed = runShots(withShots(evidence({ schema: 1, gating: ALL }, { ...before(pass), present: fail }), ["07-presentation", "08-dock-open", "09-marker-moved"]));
+    expect(failed.code, failed.out).toBe(1);
+    expect(failed.out).toMatch(/shots\s+INCONCLUSIVE\s+\(gating\)/);
+    expect(failed.out).toContain("not reached: shot 09-marker-moved (its group present did not pass: FAIL)");
+    const groups = before(pass);
+    delete (groups as Record<string, Group>).compact;
+    const none = runShots(withShots(evidence({ schema: 1, gating: ALL }, groups), ["10-compact"]));
+    expect(none.out).toContain("not reached: shot 10-compact (its group compact did not pass: no file)");
+    expect(none.out).toMatch(/shots\s+INCONCLUSIVE\s+\(gating\)/);
+  });
+
+  it("a shot missing although its group PASSED → shots FAIL, 1: that group's evidence lost", () => {
+    const r = runShots(withShots(evidence({ schema: 1, gating: ALL }, before(pass)), ["05-lane-scrolled"]));
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain("missing shot 05-lane-scrolled (its group lane passed, so it should have staged it)");
+    expect(r.out).toMatch(/shots\s+FAIL\s+\(gating\)/);
+  });
+
+  it("the phone mode has no shots group: shots: beside PF_TRACKER_PHONE=1 is a refusal, 2", () => {
+    const r = run(evidence({ schema: 1, gating: PHONE }, everyPhone(pass)), { PF_TRACKER_PHONE: "1" });
+    expect(r.code).toBe(0);
+    const dir = evidence({ schema: 1, gating: PHONE }, everyPhone(pass));
+    const s = run(dir, { PF_TRACKER_PHONE: "1", PF_TRACKER_SELFTEST: `shots:${dir}` });
+    expect(s.code, s.out).toBe(2);
+    expect(s.out).toContain("the phone mode has no shots group");
+  });
+});
+
+describe("scripts/sim-tracker-check.sh's lane reading (PF_TRACKER_SELFTEST=lane:<dir>; the Phase 6 review's F1)", () => {
+  /** A synthetic spike log: the records, one per line, in the order the page flushed them. */
+  function laneLog(records: Record<string, unknown>[]): string {
+    const dir = evidence({ schema: 1, gating: ALL }, {});
+    writeFileSync(join(dir, "spike.jsonl"), records.map((r) => JSON.stringify({ s: "S1", ...r })).join("\n") + "\n");
+    writeFileSync(join(dir, "project"), "P");
+    return dir;
+  }
+  const read = (dir: string) => {
+    const r = run(dir, { PF_TRACKER_SELFTEST: `lane:${dir}` });
+    expect(r.code, r.out).toBe(0);
+    const line = r.out.split("\n").find((l) => l.startsWith("{"));
+    return JSON.parse(line ?? "null") as { down: number; lift: number | null; pre: { t: number; left: number } | null; post: { t: number; left: number } | null; nPre: number; nPost: number };
+  };
+  const lane = (t: number, left: number, extra: Record<string, unknown> = {}) => ({ t, type: "xscroll", left, lane: true, project: "P", ...extra });
+
+  it("reads the lane's last sideways sample BEFORE the lift — never one of the fling after it", () => {
+    const r = read(
+      laneLog([
+        lane(-50, 40), // before the finger: not this swipe's
+        { t: 0, type: "pointerdown", pointerType: "touch" },
+        lane(100, 50),
+        { t: 120, type: "pointercancel" },
+        lane(300, 200),
+        lane(620, 281),
+        // A dump the page could only answer after the lift, and the fling the lift let go.
+        { t: 1400, type: "cmd", cmd: "dump" },
+        { t: 2305, type: "touchend-done", at: 2300, touches: 0 },
+        lane(2320, 300),
+        lane(2450, 343),
+        { t: 2460, type: "dom" },
+      ]),
+    );
+    expect(r).toEqual({ down: 0, lift: 2300, pre: { t: 620, left: 281 }, post: { t: 2450, left: 343 }, nPre: 3, nPost: 2 });
+  });
+
+  it("orders by the page's own stamps: a sample flushed after the lift's record but stamped before its dispatch is the finger's; one stamped after it is the lift's", () => {
+    const r = read(laneLog([{ t: 0, type: "pointerdown", pointerType: "touch" }, lane(500, 270), { t: 905, type: "touchend-done", at: 900 }, lane(899, 280), lane(902, 290)]));
+    expect(r.pre).toEqual({ t: 899, left: 280 });
+    expect(r.post).toEqual({ t: 902, left: 290 });
+    expect(r.lift).toBe(900);
+  });
+
+  it("only this lane, only this session: another project's lane, a sideways scroll that is no lane and another launch's records are not read", () => {
+    const r = read(
+      laneLog([
+        { t: 0, type: "pointerdown", pointerType: "touch" },
+        lane(100, 120, { project: "Q" }),
+        lane(150, 130, { lane: false }),
+        lane(200, 140, { s: "S0" }),
+        { t: 500, type: "touchend-done", at: 498 },
+      ]),
+    );
+    expect(r).toEqual({ down: 0, lift: 498, pre: null, post: null, nPre: 0, nPost: 0 });
+  });
+
+  it("a lift the page never saw → lift null (the group's INCONCLUSIVE); a record with no `at` falls back to its own stamp; no finger → nothing", () => {
+    expect(read(laneLog([{ t: 0, type: "pointerdown", pointerType: "touch" }, lane(100, 120)])).lift).toBeNull();
+    const old = read(laneLog([{ t: 0, type: "pointerdown", pointerType: "touch" }, lane(100, 120), { t: 400, type: "touchend-done" }, lane(450, 150)]));
+    expect(old.lift).toBe(400);
+    expect(old.pre).toEqual({ t: 100, left: 120 });
+    expect(read(laneLog([lane(100, 120)]))).toEqual({ down: null, lift: null, pre: null, post: null, nPre: 0, nPost: 0 });
+  });
+});
+
 describe("scripts/sim-tracker-check.sh's phone mode (PF_TRACKER_PHONE=1 beside PF_TRACKER_SELFTEST)", () => {
   it("all pass → 0, said as the phone check", () => {
     const r = runPhone(evidence({ schema: 1, gating: PHONE }, everyPhone(pass)));
@@ -277,6 +421,56 @@ describe("scripts/sim-tracker-check.sh's rails, read from its source", () => {
     expect(trap).toContain("(forget_keychain lenient)");
     expect(trap.indexOf("forget_keychain lenient")).toBeLessThan(trap.indexOf("simctl uninstall"));
     expect(trap).toContain('"$PG" down');
+  });
+
+  it("the lane group judges the page's own reading from while the finger was down, never a clock-timed dump (the Phase 6 review's F1)", () => {
+    const lane = script.slice(script.indexOf("g_lane() {"), script.indexOf("\n}\n", script.indexOf("g_lane() {")));
+    // No dump while the finger is down: the first dump of the group after its isolation comes after the lift.
+    const afterIsolate = lane.slice(lane.indexOf("need_project"));
+    expect(afterIsolate.indexOf("fingers_wait")).toBeGreaterThan(0);
+    expect(afterIsolate.indexOf("dump")).toBeGreaterThan(afterIsolate.indexOf("fingers_wait"));
+    expect(lane).not.toContain("mid-swipe");
+    // The finger ends on a slow tail (the last SWIPE_TAIL pt over 400 ms, so UIKit lets go with no fling), and the clause reads lane-swipe's `pre`.
+    expect(script).toContain("SWIPE_TAIL=4");
+    expect(lane).toMatch(/"fmove:\$\(R "\$xt" "\$y"\),500" "fmove:\$\(R "\$x1" "\$y"\),400" fup/);
+    expect(lane).toContain('python3 "$H" lane-swipe "$(jl)" "$n" "$ROOT"');
+    expect(lane).toContain("while the finger was still down the lane followed it");
+  });
+
+  it("the compact group judges each regular width as the hook's real resize to it, and 699 only after 760 and 700 (the Phase 6 review's P6-COMPACT-700-UNJUDGED)", () => {
+    const compact = script.slice(script.indexOf("g_compact() {"), script.indexOf("\n}\n", script.indexOf("g_compact() {")));
+    const regular = compact.slice(compact.indexOf("760|700)"), compact.indexOf("699)"));
+    expect(regular).toContain(".w == \\$a and .resized and .error == null' '$BASE/viewport.json'");
+    expect(regular).toContain(".tracker.inner.w == \\$a and .tracker.widthClass == \\\"regular\\\"");
+    const compactStep = compact.slice(compact.indexOf("699)"));
+    expect(compactStep).toContain('*760*) ;; *) inconclusive "the F8 hook reached 699 without stepping to 760 first');
+    expect(compactStep).toContain('*700*) ;; *) inconclusive "the F8 hook reached 699 without stepping to 700 first');
+    expect(compactStep.indexOf("inconclusive")).toBeLessThan(compactStep.indexOf("shot 10-compact"));
+  });
+
+  it("the README's privacy sentence names exactly the files phone-sync's sweep reads, never \"any kept file\" (the Phase 6 review's F4)", () => {
+    const names: Record<string, string> = {
+      '"$BASE/spike-now.jsonl"': "spike.jsonl",
+      '"$LOG"': "app-log.txt",
+      '"$EV/app-log-all.txt"': "app-log-all.txt",
+      '"$SYNCLOG"': "app-log-sync.txt",
+      '"$BASE/transcript.log"': "transcript.log",
+      '"$EV/evidence.txt"': "evidence.txt",
+      '"$EV/judgement.txt"': "judgement.txt",
+    };
+    expect(script).toContain('LOG="$EV/app-log.txt"');
+    expect(script).toContain('SYNCLOG="$EV/app-log-sync.txt"');
+    const loop = phoneSection.split("\n").find((l) => l.includes('for f in "$BASE/spike-now.jsonl"'));
+    expect(loop).toBeDefined();
+    const swept = loop!.trim().replace(/^for f in /, "").replace(/; do$/, "").split(" ");
+    expect([...swept].sort()).toEqual(Object.keys(names).sort());
+    const readme = readFileSync(README, "utf8");
+    expect(readme).not.toContain("in any kept file");
+    const para = readme.split("\n").find((l) => l.startsWith("**`phone-sync` (Part B)"));
+    expect(para).toBeDefined();
+    const sentence = para!.slice(para!.indexOf("A privacy sweep"), para!.indexOf("Last, the app's own launch clean-up"));
+    expect(sentence).toContain("the seven files it reads");
+    for (const n of Object.values(names)) expect(sentence, n).toContain(`\`${n}\``);
   });
 
   it("sends no HID key before the present group's Esc, and only Esc and F8 after it; the phone mode only ⌘V, in phone-sync", () => {

@@ -33,7 +33,11 @@
 #   PF_TRACKER_SELFTEST  summary:<dir> — the check's REAL gating-file reader and summary over synthetic
 #                    evidence in <dir> (its `gating.json`, `groups/*.json` and an optional `BODY_DONE`),
 #                    with no simulator, app or repo file touched; prints the run's exit code and exits
-#                    with it through the same EXIT trap. src/spike/trackerCheck.test.ts pins its cases.
+#                    with it through the same EXIT trap. shots:<dir> — the same, after the REAL `shots`
+#                    group (run_group, g_shots) over <dir>'s group files and its `NN-*.png` shots (the
+#                    iPad mode only). lane:<dir> — the lane group's REAL reader (h.py lane-swipe) over
+#                    <dir>/spike.jsonl for the project named in <dir>/project; prints its JSON, exit 0.
+#                    src/spike/trackerCheck.test.ts pins their cases.
 #   PF_TRACKER_PHONE=1  THE PHONE MODE (the Project Tracker plan's step 6.3): the iPhone gets nothing new
 #                    and carries a role through its own structural edit. Its own groups, its own gating
 #                    file (docs/project-tracker/tracker-phone-gating.json, every group gating) and its own
@@ -232,9 +236,10 @@ for g in $ONLY; do
 done
 
 if [ -n "$SELFTEST" ]; then
-  [[ "$SELFTEST" =~ ^summary:/.+$ ]] || die "PF_TRACKER_SELFTEST is summary:<absolute dir>"
-  [ -d "${SELFTEST#summary:}" ] || die "PF_TRACKER_SELFTEST=summary: names no directory"
-  read_gating "${SELFTEST#summary:}/gating.json"
+  [[ "$SELFTEST" =~ ^(summary|shots|lane):/.+$ ]] || die "PF_TRACKER_SELFTEST is summary:, shots: or lane:<absolute dir>"
+  [ -d "${SELFTEST#*:}" ] || die "PF_TRACKER_SELFTEST=${SELFTEST%%:*}: names no directory"
+  if [ -n "$PHONE" ] && [ "${SELFTEST%%:*}" = shots ]; then die "the phone mode has no shots group"; fi
+  read_gating "${SELFTEST#*:}/gating.json"
   APP=""
 else
   APP="${PF_SIM_APP:?set PF_SIM_APP to a debug simulator build of the commit under test}"
@@ -461,6 +466,27 @@ elif cmd == "touch-down":              # touch-down PATH N → the first touch p
         if r.get("type") == "pointerdown" and r.get("pointerType") == "touch":
             print(json.dumps(r)); sys.exit(0)
     sys.exit(1)
+elif cmd == "lane-swipe":              # lane-swipe PATH N PROJECT → the swipe as the page saw it (JSON)
+    # The lane group's reading (the Phase 6 review): the first touch pointerdown after line N; the
+    # lift — the first `touchend-done` after it, at its `at` (the page's clock at the touchend's own
+    # dispatch; else the record's `t`); and the `xscroll` records of PROJECT's lane in that session,
+    # ordered by the page's stamps: `pre` the last one BEFORE the lift (read by the page while the
+    # finger was still down), `post` the last one after it (what the lane did with the finger off).
+    # Never a clock-timed dump: F10 cannot be answered while UIKit tracks the pan.
+    rs = list(records(sys.argv[2], int(sys.argv[3])))
+    down = next((r for r in rs if r.get("type") == "pointerdown" and r.get("pointerType") == "touch"), None)
+    out = {"down": None, "lift": None, "pre": None, "post": None, "nPre": 0, "nPost": 0}
+    if down is not None:
+        mine = [r for r in rs if r.get("s") == down.get("s") and isinstance(r.get("t"), (int, float)) and r["t"] >= down.get("t", 0)]
+        lift = next((r for r in mine if r.get("type") == "touchend-done"), None)
+        lift_at = None if lift is None else lift.get("at", lift.get("t"))
+        samples = [{"t": r["t"], "left": r.get("left")} for r in mine
+                   if r.get("type") == "xscroll" and r.get("lane") is True and r.get("project") == sys.argv[4]]
+        samples.sort(key=lambda x: x["t"])
+        before = [x for x in samples if lift_at is None or x["t"] < lift_at]
+        after = [x for x in samples if lift_at is not None and x["t"] >= lift_at]
+        out = {"down": down.get("t"), "lift": lift_at, "pre": before[-1] if before else None, "post": after[-1] if after else None, "nPre": len(before), "nPost": len(after)}
+    print(json.dumps(out))
 elif cmd == "kb-lines":                # kb-lines LOG N → the [pf-kb] show/change/hide traces after line N
     out = []
     for l in lines(sys.argv[2], int(sys.argv[3])):
@@ -1264,14 +1290,27 @@ g_handle() {
     "jq -e --argjson d \"\$(cat '$BASE/dragged')\" '.tracker.view.paneHeight == \$d and ((.tracker.pane.rect.h - \$d) | fabs) <= 1' '$BASE/dom.json'"
 }
 
-# lane (06) — D19: a finger swipe along a lane wider than the pane scrolls it sideways, read while the
-# finger is still down — by about the finger's travel (measured 302 and 315 for 300 pt, so ±40) — and
-# nothing else moves: not the outline, not the pane's own scroll, not the page; the swipe toggles no
-# chevron. (After the lift the lane coasts on: simkeys sends no still samples while the finger rests, so
-# UIKit flings from the last move's speed — recorded, never judged.)
+# lane (06) — D19: a finger swipe along a lane wider than the pane scrolls it sideways. The finger
+# glides SWIPE_PX − SWIPE_TAIL in 500 ms, then the last SWIPE_TAIL pt over 400 ms — a slow tail, so UIKit
+# lets go of it at about 10 pt/s and the lane does not fling on (measured: a 0-px glide does not do it,
+# UIKit ignores samples that do not move, and the lane coasted 245 px after the lift; with the tail, 0) —
+# and lifts. The lane's travel is read by the PAGE while the finger is still down: its last `xscroll`
+# record of the lane (the recorder's, at each scroll event the page dispatches — about one a frame
+# through the swipe) stamped before the lift's touchend (`touchend-done`'s `at`), the helper's
+# `lane-swipe`. Never an F10 dump: the page cannot answer one while UIKit tracks the native pan (the
+# dump's `spike_input_state` waits on the main thread), so every clock-timed "mid-swipe" dump came back
+# about 1 s late, after the lift, in the fling (the Phase 6 review's F1). Judged: the lane followed the
+# finger — the finger's travel, less what it moved before iOS's pan took the touch (UIKit's threshold and
+# WebKit's touchstart round trip: about 24 pt, so 276 / 277 for 300 measured), SWIPE_LOW below to
+# SWIPE_HIGH above; after the lift (a dump) the lane stays scrolled and nothing else has moved — not the
+# outline, not the pane's own scroll, not the page; the swipe toggled no chevron and edited nothing. A
+# lift the page never saw is INCONCLUSIVE; a lane that moved only after the lift FAILED.
 SWIPE_PX=300
+SWIPE_TAIL=4
+SWIPE_LOW=40
+SWIPE_HIGH=10
 g_lane() {
-  local l y x0 x1 n s0 o0 p0 v0 mid
+  local l y x0 x1 xt n s0 o0 p0 v0 sw pre after
   isolate
   need_project
   l=$(pjc .lane)
@@ -1279,27 +1318,42 @@ g_lane() {
   echo "$l" | jq -e '.scrollWidth > .clientWidth + 100' >/dev/null || inconclusive "the lane is not wider than the pane ($(echo "$l" | jq -c '{scrollWidth, clientWidth}'))"
   check "the lane scrolls sideways (overflow-x $(echo "$l" | jq -r .overflowX)) and leaves a finger's pan to the browser (touch-action $(echo "$l" | jq -r .touchAction))" "echo '$l' | jq -e '(.overflowX == \"auto\" or .overflowX == \"scroll\") and (.touchAction == \"auto\" or (.touchAction | test(\"pan-x\")))'"
   y=$(pj '.phases[0].chev | .y + .h / 2')
-  x0=$(echo "$l" | jq '.rect.x + .rect.w * 0.75'); x1=$(jq -n --argjson x "$x0" --argjson d "$SWIPE_PX" '$x - $d')
+  x0=$(echo "$l" | jq '.rect.x + .rect.w * 0.75'); x1=$(jq -n --argjson x "$x0" --argjson d "$SWIPE_PX" '$x - $d'); xt=$(jq -n --argjson x "$x1" --argjson d "$SWIPE_TAIL" '$x + $d')
   s0=$(echo "$l" | jq .scrollLeft); o0=$(dj .tracker.outline.scrollTop); p0=$(dj .tracker.pane.scrollTop); v0=$(djc .tracker.view)
   n=$(jl_count)
-  fingers_bg "fdown:$(R "$x0" "$y")" sleep:60 "fmove:$(R "$x1" "$y"),500" sleep:1600 fup
-  sleep 1.3
-  dump
-  keep mid-swipe
-  python3 "$H" touch-down "$(jl)" "$n" >"$BASE/down.json" || inconclusive "the finger on the lane never reached the page"
-  jq -e --arg id "$ROOT" '.project == $id' "$BASE/down.json" >/dev/null || inconclusive "the finger meant for the lane landed elsewhere ($(jq -c '{hit, project}' "$BASE/down.json"))"
-  mid=$(pj .lane.scrollLeft)
-  check "mid-swipe the lane has followed the finger: scrollLeft $s0 → $mid for $SWIPE_PX pt (the finger's travel ±40 pt)" \
-    "jq -n -e --argjson a '$s0' --argjson b '$mid' --argjson d '$SWIPE_PX' '((\$b - \$a) - \$d | fabs) <= 40'"
-  check "…while the outline does not move (scrollTop $o0 → $(dj .tracker.outline.scrollTop)), nor the pane ($p0 → $(dj .tracker.pane.scrollTop)) nor the page ($(djc .tracker.page))" \
-    "jq -e --argjson o '$o0' --argjson p '$p0' '.tracker.outline.scrollTop == \$o and .tracker.pane.scrollTop == \$p and .tracker.page.scrollX == 0 and .tracker.page.scrollY == 0' '$BASE/dom.json'"
+  fingers_bg "fdown:$(R "$x0" "$y")" sleep:60 "fmove:$(R "$xt" "$y"),500" "fmove:$(R "$x1" "$y"),400" fup
   fingers_wait
   sleep 1
+  # After the lift: the page's records up to here are in the log once this dump's own record is.
   dump
   keep swiped
   shot 05-lane-scrolled
-  check "after the lift the lane stays scrolled (scrollLeft $(pj .lane.scrollLeft) ≥ $mid − 1) and the outline still has not moved" \
-    "jq -e --arg id '$ROOT' --argjson m '$mid' --argjson o '$o0' '((.tracker.projects[] | select(.id == \$id)).lane.scrollLeft >= \$m - 1) and .tracker.outline.scrollTop == \$o' '$BASE/dom.json'"
+  python3 "$H" touch-down "$(jl)" "$n" >"$BASE/down.json" || inconclusive "the finger on the lane never reached the page"
+  jq -e --arg id "$ROOT" '.project == $id' "$BASE/down.json" >/dev/null || inconclusive "the finger meant for the lane landed elsewhere ($(jq -c '{hit, project}' "$BASE/down.json"))"
+  sw=$(python3 "$H" lane-swipe "$(jl)" "$n" "$ROOT") || end_failed "the swipe's reader (h.py lane-swipe) failed"
+  echo "$sw" >"$EV/$GKEY-swipe.json"
+  [ "$(echo "$sw" | jq -r .lift)" != null ] || inconclusive "the page saw no lift (no touchend-done after the finger's pointerdown): the swipe's reading has no end to be judged against"
+  record "the swipe as the page saw it: the lift $(echo "$sw" | jq '(.lift - .down) | round') ms after the down; $(echo "$sw" | jq .nPre) sideways sample(s) of the lane before it (the last at +$(echo "$sw" | jq '(.pre.t // .down) - .down | round') ms, scrollLeft $(echo "$sw" | jq -r '.pre.left // "none"')), $(echo "$sw" | jq .nPost) after it (the last scrollLeft $(echo "$sw" | jq -r '.post.left // "none"'))"
+  pre=$(echo "$sw" | jq -r '.pre.left // "null"')
+  after=$(pj .lane.scrollLeft)
+  if [ "$pre" = null ]; then
+    if [ "$(echo "$sw" | jq .nPost)" -gt 0 ]; then
+      step FAILED "the lane did not move while the finger was down — only after the lift ($(echo "$sw" | jq .nPost) sample(s), to scrollLeft $(echo "$sw" | jq -r .post.left))"
+    elif jq -n -e --argjson a "$s0" --argjson b "$after" '(($b - $a) | fabs) > 1' >/dev/null; then
+      inconclusive "the lane moved ($s0 → $after) but the page recorded no xscroll for it: the reading is missing, not the scroll"
+    else
+      step FAILED "the lane never moved under the finger (scrollLeft $s0 → $after after the lift, no xscroll record)"
+    fi
+    not_reached "after the lift the lane stays scrolled (no reading from while the finger was down to hold it to)"
+  else
+    check "while the finger was still down the lane followed it: scrollLeft $s0 → $pre for $SWIPE_PX pt (the page's last sideways sample of the lane, $(echo "$sw" | jq '(.lift - .pre.t) | round') ms before the lift; the finger's travel −$SWIPE_LOW / +$SWIPE_HIGH pt)" \
+      "jq -n -e --argjson a '$s0' --argjson b '$pre' --argjson d '$SWIPE_PX' --argjson lo '$SWIPE_LOW' --argjson hi '$SWIPE_HIGH' '((\$b - \$a) - \$d) as \$e | \$e >= -\$lo and \$e <= \$hi'"
+    check "after the lift the lane stays scrolled (scrollLeft $after ≥ $pre − 1)" \
+      "jq -n -e --argjson a '$after' --argjson p '$pre' '\$a >= \$p - 1'"
+    record "after the lift the lane moved on by $(jq -n --argjson a "$after" --argjson p "$pre" '$a - $p') px (the slow tail lets go with no fling)"
+  fi
+  check "…and nothing else has moved: the outline (scrollTop $o0 → $(dj .tracker.outline.scrollTop)), the pane ($p0 → $(dj .tracker.pane.scrollTop)), the page ($(djc .tracker.page))" \
+    "jq -e --argjson o '$o0' --argjson p '$p0' '.tracker.outline.scrollTop == \$o and .tracker.pane.scrollTop == \$p and .tracker.page.scrollX == 0 and .tracker.page.scrollY == 0' '$BASE/dom.json'"
   check "the swipe toggled no chevron and edited nothing (the view as it was)" "jq -e --argjson v '$v0' '.tracker.view == \$v and .tracker.label == null' '$BASE/dom.json'"
   record "iOS's pan took the touch: $(python3 "$H" all-since "$(jl)" "$n" pointercancel | jq length) pointercancel(s)"
 }
@@ -1484,9 +1538,13 @@ g_present() {
 # compact (09) — D9 / D10 / D11: the spike's F8 viewport hook (`spike_viewport`, the WKWebView's frame
 # inside the full-screen window: a real resize and a real width class) stepped to 760 and 700 keeps the
 # pane (regular), at 699 hides it and Play (compact) while the chips stay; `viewport-restore` brings
-# both back. F8 is a HID key: this group runs after every soft-keyboard one.
+# both back. F8 is a HID key: this group runs after every soft-keyboard one. Each width judged is the
+# hook's own record of a real resize to it (`w` the width asked, `resized`, no `error`), and 699 is
+# judged only after both 760 and 700 were (else INCONCLUSIVE): D9's boundary is 700 against 699 (the
+# Phase 6 review's P6-COMPACT-700-UNJUDGED — the regular widths once read only the dump, which the full
+# 1032 page passes too).
 g_compact() {
-  local n i asked w
+  local n i asked w seen=""
   isolate
   need_project
   [ "$(dj '.tracker.pane != null')" = true ] || inconclusive "no pane at full width to begin with"
@@ -1501,8 +1559,12 @@ g_compact() {
     record "F8: asked $asked, frame $(jq -c .frame "$BASE/viewport.json"), resized $(jq -r .resized "$BASE/viewport.json"), the page $w wide, width class $(dj .tracker.widthClass), pane $(dj '.tracker.pane != null'), Play $(dj '.tracker.play != null')"
     case "$asked" in
       760|700)
-        check "at $w wide (regular) the pane and Play stay" "jq -e '.tracker.widthClass == \"regular\" and .tracker.pane != null and .tracker.play != null' '$BASE/dom.json'" ;;
+        seen="$seen $asked"
+        check "the F8 hook made the page $asked wide ($w) with a real resize" "jq -e --argjson a '$asked' '.w == \$a and .resized and .error == null' '$BASE/viewport.json'"
+        check "at $w wide (regular) the pane and Play stay" "jq -e --argjson a '$asked' '.tracker.inner.w == \$a and .tracker.widthClass == \"regular\" and .tracker.pane != null and .tracker.play != null' '$BASE/dom.json'" ;;
       699)
+        case "$seen" in *760*) ;; *) inconclusive "the F8 hook reached 699 without stepping to 760 first (judged:${seen:- none})" ;; esac
+        case "$seen" in *700*) ;; *) inconclusive "the F8 hook reached 699 without stepping to 700 first (judged:${seen:- none})" ;; esac
         keep compact
         shot 10-compact
         check "the F8 hook made the page 699 wide ($w) with a real resize" "jq -e '.w == 699 and .resized and .error == null' '$BASE/viewport.json'"
@@ -1521,12 +1583,31 @@ g_compact() {
 }
 
 # shots (10) — on the host: every shot the groups staged exists and shrinks (half size, 128-colour
-# palette), and the set fits its byte budget. A missing shot is its group's evidence lost: FAILED.
+# palette), and the set fits its byte budget. A missing shot whose group PASSED is that group's evidence
+# lost: FAILED. One whose group did not pass (an INCONCLUSIVE harness miss, a FAIL that ended it early,
+# no file) is INCONCLUSIVE "not reached" — that group's own verdict already speaks for it, and no group's
+# verdict gates another's (the Phase 6 review's F2: a label tap miss made this FAIL, exit 1).
+# shot_group SHOT — the group that stages it.
+shot_group() {
+  case "$1" in
+    01-*) echo promote ;; 02-*) echo pane ;; 03-*) echo chevrons ;; 04-*) echo handle ;; 05-*) echo lane ;;
+    06-*) echo label ;; 07-*|08-*|09-*) echo present ;; 10-*) echo compact ;; *) echo none ;;
+  esac
+}
 g_shots() {
-  local s total=0 sz
+  local s total=0 sz g v
   mkdir -p "$BASE/small"
   for s in $SAVED_SHOTS; do
-    if [ ! -f "$EV/$s.png" ]; then step FAILED "missing shot $s (its group did not stage it)"; continue; fi
+    if [ ! -f "$EV/$s.png" ]; then
+      g=$(shot_group "$s")
+      v=$(jq -r '.verdict // "none"' "$EV/groups/$(num_of "$g")-$g.json" 2>/dev/null) || v="no file"
+      if [ "$v" = pass ]; then
+        step FAILED "missing shot $s (its group $g passed, so it should have staged it)"
+      else
+        step INCONCLUSIVE "not reached: shot $s (its group $g did not pass: $v)"
+      fi
+      continue
+    fi
     if python3 "$H" shrink "$EV/$s.png" "$BASE/small/$s.png"; then
       sz=$(wc -c <"$BASE/small/$s.png" | tr -d ' ')
       total=$((total + sz))
@@ -2137,9 +2218,20 @@ finish() {
 
 # PF_TRACKER_SELFTEST=summary:<dir>: the REAL summary over synthetic evidence — <dir>'s group files and
 # its BODY_DONE (when there) — the gating list already read from <dir>/gating.json by read_gating.
+# shots:<dir> runs the REAL `shots` group over them and <dir>'s shots first (the Phase 6 review's F2).
 selftest() {
-  local dir=${SELFTEST#summary:}
+  local dir=${SELFTEST#*:}
   if [ -d "$dir/groups" ]; then cp "$dir"/groups/*.json "$EV/groups/" 2>/dev/null || true; fi
+  if [ "${SELFTEST%%:*}" = lane ]; then
+    # The reader alone: no group, no summary (BODY_DONE so the trap keeps its exit code).
+    : >"$EV/BODY_DONE"
+    python3 "$H" lane-swipe "$dir/spike.jsonl" 0 "$(cat "$dir/project")"
+    return
+  fi
+  if [ "${SELFTEST%%:*}" = shots ]; then
+    cp "$dir"/[0-9][0-9]-*.png "$EV/" 2>/dev/null || true
+    run_group shots g_shots
+  fi
   [ -f "$dir/BODY_DONE" ] && : >"$EV/BODY_DONE"
   local rc=0
   finish || rc=$?
