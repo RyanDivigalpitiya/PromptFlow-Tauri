@@ -43,6 +43,9 @@ import {
   subscribeStructure,
 } from "../state/mirror";
 import { useStripForcedShut } from "../state/keyboard";
+import { currentTracker } from "../state/tracker";
+import { firstLineEnd } from "../lib/trackerLabel";
+import { IconNotes } from "../icons/IconNotes";
 import { TRACKER_COLUMN_FLOOR } from "../lib/trackerPane";
 import { useWindowWidth } from "../lib/windowChrome";
 import { setPaneMounted } from "../state/paneDrawer";
@@ -142,6 +145,44 @@ function firstNoteLine(note: string): string | null {
     if (t) return t;
   }
   return null;
+}
+
+/** A node's text up to its first line break — what a chip names it by. */
+function firstLine(text: string): string {
+  return text.slice(0, firstLineEnd(text)).trim();
+}
+
+/** The tracked project and phase `id` sits in: the nearest ancestor-or-self the Project Tracker
+ * derives a role for (only projects, stages and phases have one, and a phase's subtree none), so
+ * the first role met walking up decides — a phase names its project, a stage its project and no
+ * phase, a project itself. Neither when nothing above it is tracked. */
+function trackerPlace(id: string): { project: string | null; phase: string | null } {
+  const roles = currentTracker().roles;
+  let cur: string | null = id;
+  for (let guard = 0; cur !== null && guard < 10_000; guard++) {
+    const role = roles.get(cur);
+    if (role) {
+      if (role.role === "phase") return { project: role.project, phase: cur };
+      if (role.role === "stage") return { project: role.project, phase: null };
+      return { project: cur, phase: null };
+    }
+    cur = mirror.get(cur)?.parent ?? null;
+  }
+  return { project: null, phase: null };
+}
+
+/** One head chip, naming node `id` by its first line; subscribed to that node, so a rename in any
+ * window repaints it. */
+function FocusChip({ id, tone, accent }: { id: string; tone: "project" | "phase"; accent: string }) {
+  const rec = useNodeRec(id);
+  return (
+    <span
+      className={"focus-chip focus-chip-" + tone}
+      style={tone === "project" ? ({ ["--focus-accent" as string]: accent } as React.CSSProperties) : undefined}
+    >
+      {firstLine(rec?.text ?? "") || "Untitled"}
+    </span>
+  );
 }
 
 /** Planning ▸ Building ▸ Testing ▸ Deploying — a segmented control whose lit fill
@@ -274,6 +315,9 @@ function FocusRow({
   // Read off `rec`, so the per-node subscription above already repaints it on a note
   // edit from any window — a note change is never structural.
   const note = firstNoteLine(rec.note);
+  // The project and phase the TASK belongs to (the pinned node itself when it has none). The walk
+  // reads parents, which only a structural change moves, and the pane re-renders on every one.
+  const place = trackerPlace(target);
   return (
     // On mobile the row and each of its parts are tap regions of their own (Phase 11.3).
     <div ref={tapRegionRef} className={"focus-row" + (lifted ? " lifted" : "")} data-id={id}>
@@ -307,33 +351,61 @@ function FocusRow({
         </span>
       </span>
       <div className="focus-body">
+        {/* The head (Ryan's 2026-12-15 mockup): the PROJECT the current task belongs to in a blue
+            chip and its PHASE in a grey one, then the pinned node's note line behind the Notes
+            glyph. A node in no tracked project shows its own title in the blue chip. */}
         <span ref={tapRegionRef} className="focus-content" onClick={reveal}>
-          <span className="focus-title" style={{ color: accent }}>
-            {rec.text || "Untitled"}
+          <span className="focus-chips">
+            {place.project ? (
+              <FocusChip id={place.project} tone="project" accent={accent} />
+            ) : (
+              <span className="focus-chip focus-chip-project" style={{ ["--focus-accent" as string]: accent } as React.CSSProperties}>
+                {firstLine(rec.text) || "Untitled"}
+              </span>
+            )}
+            {place.phase && <FocusChip id={place.phase} tone="phase" accent={accent} />}
+            {/* A task in no phase (Ryan, 2026-12-15): the pinned node's own name beside the
+                project, in the grey chip's lettering with no chip — unless the blue chip already
+                names it (no project above it, or the pinned node IS the project). */}
+            {!place.phase && place.project && place.project !== id && (
+              <span className="focus-chip focus-chip-plain">{firstLine(rec.text) || "Untitled"}</span>
+            )}
           </span>
-          {note && <span className="focus-note">{note}</span>}
-          {task && (
-            <span className="focus-task">{task.text || "Untitled"}</span>
+          {note && (
+            <span className="focus-note">
+              <IconNotes className="focus-note-icon" />
+              <span className="focus-note-text">{note}</span>
+            </span>
           )}
         </span>
+        {/* The stage bar belongs to tracked work (Ryan, 2026-12-15): a task in no phase's
+            subtree — the pinned node itself when there is no task — shows none. */}
         {/* The auto-height drawer trick (grid rows 0fr↔1fr), so hiding the bar CLOSES the
             row rather than snapping it shut — and, in the top dock, the pane under it with
             it. Stays mounted while hidden: the close needs the bar on screen, and a mount
             has no previous value to transition from, so a row that arrives hidden (the
             pane opening, a re-pin) paints shut in place. `inert` takes the clipped buttons
             out of hit-testing and the a11y tree the moment it is hidden. */}
-        <div
-          className={"focus-stages-drawer" + (stagesHidden ? "" : " open")}
-          inert={stagesHidden}
-        >
-          <div className="focus-stages-clip">
-            <StageBar
-              nodeId={id}
-              stage={rec.stage}
-              prefersExecuting={rec.prefersExecuting === true}
-            />
+        {place.phase && (
+          <div
+            className={"focus-stages-drawer" + (stagesHidden ? "" : " open")}
+            inert={stagesHidden}
+          >
+            <div className="focus-stages-clip">
+              <StageBar
+                nodeId={id}
+                stage={rec.stage}
+                prefersExecuting={rec.prefersExecuting === true}
+              />
+            </div>
           </div>
-        </div>
+        )}
+        {task && (
+          <span ref={tapRegionRef} className="focus-content focus-task" onClick={reveal}>
+            <span className="focus-task-ring" aria-hidden="true" />
+            <span className="focus-task-text">{task.text || "Untitled"}</span>
+          </span>
+        )}
       </div>
     </div>
   );

@@ -3717,11 +3717,9 @@ body {
    lands on it, centred in the gap. */
 .focus-row ~ .focus-row {
   border-top: 1px solid rgba(255, 255, 255, 0.08);
-  /* 24px to the title's CAP top, not to its line box: the title's line box carries ~0.2em
-     of its own leading and ascender room above the caps (measured: 4.5px at the base font),
-     so a plain 24px read larger below the line than the 24px above it, which ends on the
-     stage bar's flat edge. In em so it holds at every text size. */
-  padding-top: calc(24px - 0.2em);
+  /* 24px to the chips' ink: a chip is trimmed to its cap band, so its box IS its ink and
+     needs no leading taken off (the old title line carried ~0.2em of it). */
+  padding-top: 24px;
 }
 
 .focus-row:not(:nth-last-child(1 of .focus-row)) {
@@ -3755,8 +3753,9 @@ body {
   width: 1.84em;
   height: 1.84em;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--focus-accent) 22%, transparent);
-  color: var(--focus-accent);
+  /* The project chip's blue and wash (Ryan, 2026-12-15), not the Highlight setting. */
+  background: rgba(74, 109, 255, 0.15);
+  color: #4a6dff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3786,35 +3785,108 @@ body {
   flex-direction: column;
 }
 
-.focus-title {
-  font-weight: 600;
-  line-height: var(--focus-title-lh);
+/* The head's chips (Ryan's 2026-12-15 mockup): the task's PROJECT in the row's accent, its PHASE
+   in grey. Trimmed to the cap band (upper-case words, so the caps are the ink) with equal padding
+   on all four sides — the whole visible gap round the word (Ryan's equal-padding rule). The chips
+   line is one title line tall, so `.focus-lead`'s handle and disc stay centred on it; in a narrow
+   dock the phase wraps under the project, and a chip wider than the pane ellipsizes. */
+.focus-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3em 0.4em;
+  min-height: calc(var(--focus-title-lh) * 1em);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.focus-chip {
+  min-width: 0;
+  max-width: 100%;
+  font-size: 0.78em;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1;
+  text-transform: uppercase;
+  padding: 0.42em;
+  border-radius: 0.3em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  text-box: trim-both cap alphabetic;
 }
 
-/* The pinned node's CURRENT TASK — the first open leaf under it. White against the
-   accent title above, so the row reads as goal ▸ next action; it ellipsizes on one line
-   exactly as the title does, so a row's height never depends on how long its task text
-   runs — which matters most in the narrow sidebar dock. Absent entirely when there is no
-   open work left (no element, not an empty one), so such a row is just its title. */
-.focus-task {
-  color: var(--text);
-  font-size: 0.86em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+/* Ryan's 2026-12-15 pick: #4A6DFF, its wash the same blue at 15 % — fixed, not the Highlight
+   setting; the disc's number shares it. */
+.focus-chip-project {
+  color: #4a6dff;
+  background: rgba(74, 109, 255, 0.15);
 }
 
-/* The pinned node's NOTE, first non-blank line only, between the title and the task.
-   Dim and at the outline's own note size (`.node-note-static`), so it reads as the same
-   note it is in the outline and stays quieter than the white task line below it. One
-   line, ellipsized, for the same row-height reason as the task; absent entirely when the
-   note is blank. */
+.focus-chip-phase {
+  color: rgba(255, 255, 255, 0.78);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+/* The pinned node's name beside the project when its task is in no phase: the chips' lettering
+   in the project chip's blue (Ryan, 2026-12-15), with no fill. Bare text, so its padding paints nothing (exempt from equal padding):
+   the block padding keeps the chips' line height, the narrow inline padding sets the word off
+   the blue chip by about what the grey chip's own padding would. */
+.focus-chip-plain {
+  color: #4a6dff;
+  padding-inline: 0.2em;
+}
+
+/* The pinned node's NOTE, first non-blank line only, behind the Notes glyph. Dim and at the
+   outline's own note size, one line, ellipsized; absent entirely when the note is blank. The
+   glyph's bars sit 3/24 inside its box, so the negative margin lines their left end up with the
+   chips' left edge. */
 .focus-note {
+  display: flex;
+  align-items: center;
+  margin-top: 0.3em;
+  min-width: 0;
   color: var(--text-dim);
   font-size: 0.82em;
+}
+
+.focus-note-icon {
+  flex: none;
+  width: 1.4em;
+  height: 1.4em;
+  margin: -0.2em 0.45em -0.2em -0.175em;
+}
+
+.focus-note-text {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The pinned node's CURRENT TASK, under the stage bar, behind an open ring — white, so the row
+   reads as where ▸ next action. One line, ellipsized, so a row's height never depends on how long
+   the task runs; absent entirely when there is no open work left. */
+.focus-task {
+  flex-direction: row;
+  align-items: center;
+  margin-top: 0.5em;
+  color: var(--text);
+  font-size: 0.86em;
+}
+
+.focus-task-ring {
+  flex: none;
+  box-sizing: border-box;
+  width: 0.78em;
+  height: 0.78em;
+  margin-right: 0.45em;
+  border: 0.13em solid currentColor;
+  border-radius: 50%;
+}
+
+.focus-task-text {
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3864,7 +3936,7 @@ body {
 
 .focus-stages {
   max-width: 30em;
-  margin-top: 0.6em;
+  margin-top: 0.85em;
   font-size: 0.7em;
   /* The layout switches on the BAR's width, not the pane's: the bar is capped and the
      docks differ. A container query only reaches DESCENDANTS, which is why the grid is the
