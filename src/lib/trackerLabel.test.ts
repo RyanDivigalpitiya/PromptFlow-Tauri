@@ -25,8 +25,10 @@ describe("labelSplice (D14: the first line spliced, the rest kept)", () => {
     const m = model("Apollo\nline two\nline three", [0, 6], [7, 4], [3, 10]);
     const typed = labelSplice(m, "Apollo X");
     expect(typed.text).toBe("Apollo X\nline two\nline three");
-    // Typed at the bold run's END: the outliner never extends a run at its end (no new bold).
-    expect(typed.bold).toEqual([0, 6]);
+    // Typed at the bold run's END: since Ryan's 2026-12-14 rule the outliner's editor continues the style before
+    // the caret, so the label's splice does too — " X" goes in bold ([0, 6] under the old rule, which never
+    // extended a run at its end). The label still MAKES no style: it only carries the runs the text has.
+    expect(typed.bold).toEqual([0, 8]);
     // Later lines' runs move by the two units inserted; none is dropped.
     expect(typed.italic).toEqual([9, 4]);
     // Typed strictly inside the underline (it runs on over the break): the insertion inherits it.
@@ -117,10 +119,23 @@ describe("labelSplice (D14: the first line spliced, the rest kept)", () => {
   });
 
   it("follows the outliner's run rule inside a one-line text", () => {
+    // The outliner's rule since 2026-12-14 (Ryan, 8.1): typed text takes the style of the character before the
+    // caret — at offset 0 the first character's — so a key at either end of a bold name is bold too. (Under the
+    // old rule, a run joined only strictly inside it: [0, 4] and [1, 4].)
     const m = model("Solo", [0, 4]);
-    expect(labelSplice(m, "Solo!").bold).toEqual([0, 4]);
+    expect(labelSplice(m, "Solo!").bold).toEqual([0, 5]);
     expect(labelSplice(m, "So-lo").bold).toEqual([0, 5]);
-    expect(labelSplice(m, "!Solo").bold).toEqual([1, 4]);
+    expect(labelSplice(m, "!Solo").bold).toEqual([0, 5]);
+    // A name bold only in part: the key at the run's end continues it, the one after a plain character does not.
+    const part = model("Solo flight", [0, 4]);
+    expect(labelSplice(part, "Solos flight").bold).toEqual([0, 5]);
+    expect(labelSplice(part, "Solo flights").bold).toEqual([0, 4]);
+    // …each list on its own, exactly as the outliner's editor carries them.
+    const styled = model("Solo flight", [0, 4], [5, 6], [0, 11]);
+    for (const next of ["Solo flight!", "!Solo flight", "Solo, flight", "Sol"]) {
+      const sp = labelSplice(styled, next);
+      expect([sp.bold, sp.italic, sp.underline]).toEqual([adjustRangesForEdit(styled.bold, styled.text, next), adjustRangesForEdit(styled.italic, styled.text, next), adjustRangesForEdit(styled.underline, styled.text, next)]);
+    }
   });
 });
 

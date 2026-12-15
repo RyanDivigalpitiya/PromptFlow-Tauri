@@ -82,9 +82,26 @@ export function editSplice(
   return { p, s, e: oldLen - s, insertedLen: newLen - p - s };
 }
 
-/** Carry bold marks across a text edit, modeled as ONE splice (every textarea change
- * is: common prefix + removed span → inserted span + common suffix). Inserted
- * characters inherit boldness when typed INSIDE a bold run. */
+/** The style text typed at `p` takes from the marks of the text it goes into — the one rule
+ * `adjustRangesForEdit` and `insertionStyle` share: a replacement (`replaced`) takes the FIRST
+ * replaced character's; a pure insertion the character's BEFORE the caret; at the very start of
+ * the text, with nothing before the caret, the first character's; into an empty text, none. */
+function typedMark(marks: boolean[], p: number, replaced: boolean): boolean {
+  if (replaced) return marks[p] ?? false;
+  if (p > 0) return marks[Math.min(p, marks.length) - 1] ?? false;
+  return marks[0] ?? false;
+}
+
+/** Carry style marks (bold, italic or underline — one list at a time) across a text edit, modeled as
+ * ONE splice (every textarea change is: common prefix + removed span → inserted span + common
+ * suffix). Inserted characters take the style of the character BEFORE the caret, as a macOS text
+ * view's typing attributes do (Ryan, 2026-12-14: "if a character is bold before a cursor, the next
+ * character I type should always be bold. And same goes for the other styles"): typing at the end of
+ * a bold run continues it. Typing over a selection takes the first replaced character's style; at the
+ * very start of the text, with nothing before the caret, the first character's (`typedMark`). (It
+ * used to join a run only when typed strictly INSIDE it, so text typed at a run's end — a whole bold
+ * phase title, left and come back to — came out plain.) A collapsed-caret ⌘B / ⌘I / ⌘U overrides it
+ * for the next text typed there (`lib/typingStyle.ts`, RowEditor's pending typing style). */
 export function adjustRangesForEdit(
   ranges: number[],
   oldText: string,
@@ -97,13 +114,26 @@ export function adjustRangesForEdit(
   const marks = toMarks(ranges, oldLen);
   const before = marks.slice(0, p);
   const after = s > 0 ? marks.slice(oldLen - s) : [];
-  const midBold =
-    insertedLen > 0 &&
-    p > 0 &&
-    marks[p - 1] &&
-    (p < oldLen ? marks[p] : false);
-  const inserted = new Array<boolean>(insertedLen).fill(midBold);
+  const inherit = insertedLen > 0 && typedMark(marks, p, oldLen - p - s > 0);
+  const inserted = new Array<boolean>(insertedLen).fill(inherit);
   return toRanges([...before, ...inserted, ...after]);
+}
+
+/** Whether a character typed at a collapsed caret `at` of a text `textLen` units long takes the style
+ * of `ranges` — `adjustRangesForEdit`'s rule for a pure insertion there, read without an edit (what a
+ * collapsed-caret ⌘B flips, `lib/typingStyle.ts`). */
+export function insertionStyle(ranges: number[], textLen: number, at: number): boolean {
+  if (ranges.length === 0 || textLen <= 0) return false;
+  return typedMark(toMarks(ranges, textLen), Math.max(0, Math.min(at, textLen)), false);
+}
+
+/** `ranges` across a pure insertion of `len` units at `at` (of a text `oldLen` units long), the
+ * inserted span given `value` whatever the rule would give it — a pending typing style's insertion
+ * (`lib/typingStyle.ts`). */
+export function insertStyled(ranges: number[], oldLen: number, at: number, len: number, value: boolean): number[] {
+  const marks = toMarks(ranges, oldLen);
+  const lo = Math.max(0, Math.min(at, oldLen));
+  return toRanges([...marks.slice(0, lo), ...new Array<boolean>(Math.max(0, len)).fill(value), ...marks.slice(lo)]);
 }
 
 /** One end of a live selection carried through a text change it did not make (a peer's edit, the

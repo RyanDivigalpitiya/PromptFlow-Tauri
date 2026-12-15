@@ -43,8 +43,9 @@ import {
 } from "../lib/runs";
 import { useEditCommandClaims, type EditClaimOps, type StyleWhich } from "../lib/mobileInput";
 import { caps } from "../lib/platform";
-import { afterBoldToggle, boldAcrossEdit, type StartBold } from "../lib/startBold";
+import { afterBoldToggle, type StartBold } from "../lib/startBold";
 import { MOBILE_TEXT_TRAITS } from "../lib/textTraits";
+import { pendingAfterSelection, runsAcrossEdit, toggleAtCaret, type PendingTyping } from "../lib/typingStyle";
 import { setPasteTarget } from "../state/pasteTarget";
 import { tapRegionRef } from "../lib/touchPress";
 import type { NodeRec } from "../lib/types";
@@ -262,6 +263,10 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
    * to end while it is edited (`held`), or was declined by a ⌘B on the empty row (`declined`). Every
    * focus session starts armed, and so does every adoption of a change made elsewhere. */
   const startBold = useRef<StartBold>("armed");
+  /** The pending typing style a ⌘B / ⌘I / ⌘U with a COLLAPSED caret leaves (`lib/typingStyle.ts`, Ryan's
+   * 8.1 change and its companion): an explicit value per style for the next text typed at that caret,
+   * consumed by the next edit, dropped when the caret moves elsewhere, on blur and on an adoption. */
+  const pendingTyping = useRef<PendingTyping | null>(null);
   /** Caret to restore after the next run-DOM rebuild; `snap`: a claimed delete's, moved on to the
    * page's next caret position when it is none (lib/editKeys.ts, `placeCaretAfterDelete`). */
   const caretReq = useRef<CaretReq | null>(null);
@@ -279,6 +284,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       setLocal((cur) => {
         if (cur !== null) return cur;
         startBold.current = "armed";
+        pendingTyping.current = null;
         const r = mirror.get(p.nodeId);
         localBold.current = r?.boldRanges ?? [];
         localItalic.current = r?.italicRanges ?? [];
@@ -289,6 +295,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       setLocal(null);
       pendingSent.current = [];
       startBold.current = "armed";
+      pendingTyping.current = null;
     }
   }, [p.isFocused, p.nodeId]);
 
@@ -310,8 +317,10 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     if (pendingSent.current.length !== 0) return;
     // A change made elsewhere is adopted exactly as it came — a remote change never bolds anything
     // (D6) — and the start bold re-arms: a hold must not re-bold another window's ⌘B on the next key.
+    // A pending typing style is dropped: it was set against the text that was there.
     if (rec.text !== local) {
       startBold.current = "armed";
+      pendingTyping.current = null;
       localBold.current = rec.boldRanges;
       localItalic.current = rec.italicRanges;
       localUnderline.current = rec.underlineRanges;
@@ -333,6 +342,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
         JSON.stringify(rec.underlineRanges);
     if (stylesDiffer) {
       startBold.current = "armed";
+      pendingTyping.current = null;
       localBold.current = rec.boldRanges;
       localItalic.current = rec.italicRanges;
       localUnderline.current = rec.underlineRanges;
@@ -451,6 +461,22 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     return setPasteTarget(p.nodeId, (text) => pasteRef.current?.(text));
   }, [p.isFocused, p.nodeId]);
 
+  // A pending typing style (`pendingTyping`) belongs to the caret it was set at: a selection change that
+  // leaves that collapsed caret — a click, an arrow, a range, the focus elsewhere — drops it. Not while an
+  // IME composes: its marked text moves the caret, and its commit is the insertion the style is for.
+  // `selectionchange` is queued as a task, so the edit a typed key makes (its `input`) consumes the style
+  // before the caret's move after it arrives here.
+  useEffect(() => {
+    if (!p.isFocused) return;
+    const onSelection = () => {
+      if (pendingTyping.current === null || composing.current) return;
+      const el = edRef.current;
+      pendingTyping.current = pendingAfterSelection(pendingTyping.current, el && document.activeElement === el ? selectionOffsets(el) : null);
+    };
+    document.addEventListener("selectionchange", onSelection);
+    return () => document.removeEventListener("selectionchange", onSelection);
+  }, [p.isFocused]);
+
   if (!rec) return null;
 
   const send = (text: string) => {
@@ -474,15 +500,25 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       });
   };
 
-  /** Every edit's style runs: italic and underline carried by `carry` (the edit's usual adjustment),
-   * bold too unless D6's editor half starts or holds it bold end to end (`boldAcrossEdit`: the first
-   * text into an empty project, stage or phase row; the row's role is read only then). */
+  /** Every edit's style runs (`runsAcrossEdit`, lib/typingStyle.ts): italic and underline carried by
+   * `carry` (the edit's usual adjustment: typed text takes the style before the caret), bold too unless
+   * D6's editor half starts or holds it bold end to end (`boldAcrossEdit`: the first text into an empty
+   * project, stage or phase row; the row's role is read only then) — and a pending typing style, if the
+   * edit inserted text at its caret, given to that text. Every edit consumes the pending style. */
   const carryRuns = (prev: string, next: string, carry: (ranges: number[]) => number[]) => {
-    const b = boldAcrossEdit(startBold.current, localBold.current, prev, next, () => isTrackedRow(p.nodeId), carry);
-    startBold.current = b.state;
-    localBold.current = b.bold;
-    localItalic.current = carry(localItalic.current);
-    localUnderline.current = carry(localUnderline.current);
+    const r = runsAcrossEdit(
+      { pending: pendingTyping.current, startBold: startBold.current },
+      { bold: localBold.current, italic: localItalic.current, underline: localUnderline.current },
+      prev,
+      next,
+      () => isTrackedRow(p.nodeId),
+      carry,
+    );
+    pendingTyping.current = null;
+    startBold.current = r.startBold;
+    localBold.current = r.runs.bold;
+    localItalic.current = r.runs.italic;
+    localUnderline.current = r.runs.underline;
   };
 
   /** Adopt an edited text: adjust every style run across the splice, then render,
@@ -525,12 +561,24 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
 
   /** ⌘B / ⌘I / ⌘U over [selStart, selEnd): the style's runs toggled there, the selection kept,
    * the text re-sent with its runs. The keydown's path — and, on mobile, the edit menu's Bold /
-   * Italic / Underline, which arrive as `formatBold` / `formatItalic` / `formatUnderline`. */
+   * Italic / Underline, which arrive as `formatBold` / `formatItalic` / `formatUnderline`, and the
+   * keyboard bar's B / I / U, which dispatch the key. With the caret COLLAPSED there is nothing to
+   * toggle, so — as on macOS — it flips the style of the text typed NEXT at that caret instead, a
+   * one-shot pending typing style (`toggleAtCaret`, lib/typingStyle.ts), which a second press flips back. */
   const toggleStyle = (which: StyleWhich, selStart: number, selEnd: number) => {
     const runs = which === "bold" ? localBold : which === "italic" ? localItalic : localUnderline;
-    runs.current = toggleBold(runs.current, value.length, selStart, selEnd);
-    // A ⌘B ends D6's hold, so its un-bold stays; on the empty row it declines the start bold.
-    if (which === "bold") startBold.current = afterBoldToggle(value);
+    if (selStart === selEnd) {
+      // The pending value is the opposite of what typing here would get (D6's start bold included), and
+      // for bold the start bold follows it: a ⌘B ends the hold, and on the empty row plain declines it.
+      const t = toggleAtCaret({ pending: pendingTyping.current, startBold: startBold.current }, which, runs.current, value, selStart, () => isTrackedRow(p.nodeId));
+      pendingTyping.current = t.pending;
+      startBold.current = t.startBold;
+    } else {
+      pendingTyping.current = null;
+      runs.current = toggleBold(runs.current, value.length, selStart, selEnd);
+      // A ⌘B ends D6's hold, so its un-bold stays.
+      if (which === "bold") startBold.current = afterBoldToggle(value);
+    }
     caretReq.current = { start: selStart, end: selEnd };
     setStyleEpoch((v) => v + 1);
     send(value);
@@ -883,6 +931,8 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
   };
 
   const onBlur = () => {
+    // A pending typing style is the caret's, and the caret goes with the focus.
+    pendingTyping.current = null;
     const s = useWindowState.getState();
     // The controller's focus-state subscription owns empty-node pruning — a
     // direct call here would double-schedule and the second delete rejects.

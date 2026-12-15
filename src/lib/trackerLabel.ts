@@ -9,8 +9,9 @@ import { trackerLabelOf } from "./trackerPane";
  * undo coalescing is the outliner's), the first line spliced and the rest — the first "\n" and
  * everything after it — kept byte for byte, with the three style-range arrays carried through the
  * splice by the outliner's own helper (`adjustRangesForEdit`), never dropping a range that sits in a
- * later line. A label draws no style runs and makes none: an edit only moves the runs the text
- * already has (D6 is built; no new bold).
+ * later line. A label draws no style runs and makes none: an edit only carries the runs the text
+ * already has (D6 is built; no new bold), and its ⌘B / ⌘I / ⌘U stay no-ops — no collapsed caret's
+ * pending typing style either (`lib/typingStyle.ts` is the outliner's alone).
  */
 
 /** The text and style runs a label's editor holds for its node — the node's WHOLE text, of which the
@@ -33,9 +34,10 @@ export function firstLineEnd(text: string): number {
  * kept byte for byte, every run adjusted through the splice with `adjustRangesForEdit` — the one
  * diff the outliner's editor reads every edit with. That diff never reaches past the first line: the
  * kept rest starts with "\n", which no first line holds, so the common prefix stops inside the first
- * line and the common suffix covers the whole rest. Runs inside the rest move with it; a run typed
- * into keeps the outliner's rule (an insertion inherits a run only strictly inside it). The same
- * object back when nothing changed.
+ * line and the common suffix covers the whole rest. Runs inside the rest move with it; text typed
+ * keeps the outliner's rule (it takes the style of the character before the caret — at offset 0 the
+ * first character's, over a selection the first replaced one's — Ryan's 2026-12-14 change; it used to
+ * join a run only strictly inside it). The same object back when nothing changed.
  */
 export function labelSplice(m: LabelModel, nextFirst: string): LabelModel {
   const text = nextFirst + m.text.slice(firstLineEnd(m.text));

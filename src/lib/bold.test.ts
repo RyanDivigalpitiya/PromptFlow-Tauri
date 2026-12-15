@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { adjustRangesForEdit, editSplice, mapOffsetThroughEdit, toggleBold } from "./bold";
+import { adjustRangesForEdit, editSplice, insertionStyle, insertStyled, mapOffsetThroughEdit, toggleBold } from "./bold";
 
 describe("bold runs", () => {
   it("toggles bold on, merges adjacent runs, and toggles back off", () => {
@@ -36,13 +36,90 @@ describe("bold runs", () => {
     expect(r).toEqual([]);
   });
 
-  it("never bolds an emoji typed just before a bold emoji — the diff reads code points (review R12, a desktop fix)", () => {
-    // Bold 😀; 😁 typed before it: the run moves with 😀 and the new emoji stays plain.
-    expect(adjustRangesForEdit([0, 2], "\u{1F600}abc", "\u{1F601}\u{1F600}abc")).toEqual([2, 2]);
-    // Bold "😀 hi"; 👍 typed at 0.
-    expect(adjustRangesForEdit([0, 5], "\u{1F600} hi", "\u{1F44D}\u{1F600} hi")).toEqual([2, 5]);
+  it("never bolds an emoji typed just before a bold emoji after a plain character — the diff reads code points (review R12, a desktop fix)", () => {
+    // R12's invariant: an emoji typed before another reads as an insertion at the code-point BOUNDARY, never one
+    // unit inside the emoji (😀, 😁 and 👍 share the high half 0xD83D). Since Ryan's 2026-12-14 rule a typed
+    // character takes the style BEFORE the caret, so the case that tells the two readings apart has a plain
+    // character there: "x😀" with 😀 bold, 😁 typed between them, stays plain and the run moves with 😀. (Read
+    // one unit inside, it would take 😀's own high half — bold.)
+    expect(adjustRangesForEdit([1, 2], "x\u{1F600}abc", "x\u{1F601}\u{1F600}abc")).toEqual([3, 2]);
+    expect(adjustRangesForEdit([1, 5], "x\u{1F600} hi", "x\u{1F44D}\u{1F600} hi")).toEqual([3, 5]);
+    // At the very start the new rule takes the FIRST character's style: 😁 typed before a bold 😀 is bold — the
+    // WHOLE emoji, both of its units (it was plain under the old rule: [2, 2]).
+    expect(adjustRangesForEdit([0, 2], "\u{1F600}abc", "\u{1F601}\u{1F600}abc")).toEqual([0, 4]);
+    expect(adjustRangesForEdit([0, 5], "\u{1F600} hi", "\u{1F44D}\u{1F600} hi")).toEqual([0, 7]);
     // Typing INSIDE a run (between two bold emoji) still inherits it.
     expect(adjustRangesForEdit([0, 4], "\u{1F600}\u{1F680}", "\u{1F600}x\u{1F680}")).toEqual([0, 5]);
+    // A plain emoji typed after a bold one: the bold continues over the whole new emoji, never half of it.
+    expect(adjustRangesForEdit([0, 2], "\u{1F600}", "\u{1F600}\u{1F601}")).toEqual([0, 4]);
+  });
+});
+
+describe("typing takes the style before the caret (Ryan, 2026-12-14: the macOS typing-attributes rule)", () => {
+  it("continues a run at its END — Ryan's case: a bold phase title, left and come back to, typed on at its end", () => {
+    // "Ship it" bold end to end, " now" typed at the end: bold all through (it came out plain under the old rule).
+    expect(adjustRangesForEdit([0, 7], "Ship it", "Ship it now")).toEqual([0, 11]);
+    expect(adjustRangesForEdit([0, 7], "Ship it", "Ship it ")).toEqual([0, 8]);
+    // At a run's end mid-text: "abcde" with "bc" bold, X typed after c.
+    expect(adjustRangesForEdit([1, 2], "abcde", "abcXde")).toEqual([1, 3]);
+    // At a run's START the character before is plain: the new text is plain and the run moves.
+    expect(adjustRangesForEdit([1, 2], "abcde", "aXbcde")).toEqual([2, 2]);
+  });
+
+  it("at offset 0 takes the FIRST character's style; into an empty text, none", () => {
+    expect(adjustRangesForEdit([0, 4], "Solo", "!Solo")).toEqual([0, 5]);
+    expect(adjustRangesForEdit([1, 3], "Solo", "!Solo")).toEqual([2, 3]);
+    expect(adjustRangesForEdit([], "", "abc")).toEqual([]);
+  });
+
+  it("strictly inside a run still joins it, as before", () => {
+    expect(adjustRangesForEdit([1, 3], "abcde", "abcXde")).toEqual([1, 4]);
+  });
+
+  it("a replacement takes the FIRST replaced character's style", () => {
+    // "abcdef", "cd" bold: "cd" replaced by "XYZ" — bold.
+    expect(adjustRangesForEdit([2, 2], "abcdef", "abXYZef")).toEqual([2, 3]);
+    // "bc" replaced, b plain and c bold: plain, and the bold left of the run is gone with c.
+    expect(adjustRangesForEdit([2, 2], "abcdef", "aXYdef")).toEqual([3, 1]);
+    // "de" replaced, d bold and e plain: bold.
+    expect(adjustRangesForEdit([2, 2], "abcdef", "abcXYf")).toEqual([2, 3]);
+    // The whole text replaced: the first character's.
+    expect(adjustRangesForEdit([0, 3], "abcdef", "XY")).toEqual([0, 2]);
+    expect(adjustRangesForEdit([3, 3], "abcdef", "XY")).toEqual([]);
+  });
+
+  it("applies to each list on its own: bold, italic and underline each read their own character before the caret", () => {
+    const old = "ab";
+    const next = "abc";
+    expect(adjustRangesForEdit([1, 1], old, next)).toEqual([1, 2]);
+    expect(adjustRangesForEdit([0, 1], old, next)).toEqual([0, 1]);
+  });
+
+  it("insertionStyle reads the rule at a collapsed caret, the same answer as the edit gives, at every caret of every run layout", () => {
+    const TEXTS = ["", "a", "ab", "abc", "a\u{1F600}b", "\u{1F600}\u{1F680}"];
+    for (const t of TEXTS) {
+      // Every run layout over t: each unit in or out.
+      for (let mask = 0; mask < 1 << t.length; mask++) {
+        const ranges: number[] = [];
+        for (let i = 0; i < t.length; i++) if (mask & (1 << i)) ranges.push(i, 1);
+        for (let at = 0; at <= t.length; at++) {
+          if (at > 0 && at < t.length && t.charCodeAt(at - 1) >= 0xd800 && t.charCodeAt(at - 1) <= 0xdbff) continue;
+          const next = t.slice(0, at) + "Z" + t.slice(at);
+          const got = adjustRangesForEdit(ranges, t, next);
+          const zMarked = got.some((v, k) => k % 2 === 0 && v <= at && at < v + got[k + 1]);
+          // Where the greedy diff reads the insertion elsewhere (a "Z" never repeats here), the two still agree.
+          expect(insertionStyle(ranges, t.length, at), `${JSON.stringify(t)} ${JSON.stringify(ranges)} at ${at}`).toBe(zMarked);
+        }
+      }
+    }
+  });
+
+  it("insertStyled gives an insertion at a caret the value asked for, the rest moved with the text", () => {
+    expect(insertStyled([0, 7], 7, 7, 4, false)).toEqual([0, 7]);
+    expect(insertStyled([0, 7], 7, 7, 4, true)).toEqual([0, 11]);
+    expect(insertStyled([0, 7], 7, 3, 2, false)).toEqual([0, 3, 5, 4]);
+    expect(insertStyled([], 0, 0, 3, true)).toEqual([0, 3]);
+    expect(insertStyled([2, 2], 6, 0, 1, false)).toEqual([3, 2]);
   });
 });
 
@@ -148,8 +225,11 @@ describe("mapOffsetThroughEdit (the mobile selection carry, design-p12 §4.6)", 
     // 🚀 typed before a selected 😀 mid-row: [2, 4] → [4, 6], not grown to take 🚀 in.
     expect(carry(2, 4, "x \u{1F600}yo", "x \u{1F680}\u{1F600}yo")).toEqual([4, 6]);
     expect(carry(2, 6, "x \u{1F600}yo", "x \u{1F680}\u{1F600}yo")).toEqual([4, 8]);
-    // …and the selection and the runs still read the edit the same way.
-    const [lo, hi] = carry(0, 2, "\u{1F600} hi", "\u{1F44D}\u{1F600} hi");
-    expect([lo, hi - lo]).toEqual(adjustRangesForEdit([0, 2], "\u{1F600} hi", "\u{1F44D}\u{1F600} hi"));
+    // …and the selection and the runs still read the edit the same way: both at the boundary before 😀, so a
+    // run over 😀 alone, after a plain character, moves exactly as the selection does. (At offset 0 the runs now
+    // take the FIRST character's style — Ryan's 2026-12-14 rule — so the old pair, 👍 typed at 0, no longer
+    // compares a style rule with a selection; mid-row the two still meet on the boundary.)
+    const [lo, hi] = carry(2, 4, "x \u{1F600}yo", "x \u{1F680}\u{1F600}yo");
+    expect([lo, hi - lo]).toEqual(adjustRangesForEdit([2, 2], "x \u{1F600}yo", "x \u{1F680}\u{1F600}yo"));
   });
 });

@@ -16013,13 +16013,16 @@ const kbd = await (async () => {
   checks.push(["22f T4 (desktop): a remote text delta over a [0, 5] selection is adopted within two frames and the selection collapses to a caret at its old start (0), as today", is22(t4.staged, HW, 0, 5) && is22(t4.text, "XY" + HW, 0, 0) && t4.text.collapsed === true]);
   checks.push(["22f T4 (desktop): a remote style delta restores a backward [5, 0] selection SORTED — forward [0, 5] — with the bold painted, as today", is22(t4.backStaged, "XY" + HW, 5, 0) && is22(t4.style, "XY" + HW, 0, 5) && same(t4.style.bold, ["XYh"])]);
 
-  // T4b (review R12, a DESKTOP fix): an emoji typed just before a bold emoji is not bolded. "😀 hi"
-  // with 😀 bold ([0, 2]), the caret at 0, 👍 typed: the set_text's bold run moves with 😀 to [2, 2]
-  // and 👍 stays plain. The style runs read the same one diff as the carry, which read the shared
-  // high half (0xD83D) as common and the typed emoji as an insertion INSIDE the run, so it inherited
-  // the bold ([0, 4]) — a pre-existing desktop bug, now fixed on both platforms.
+  // T4b (review R12, a DESKTOP fix): an emoji typed just before a bold emoji, after a PLAIN character, is
+  // not bolded. "x😀 hi" with 😀 bold ([1, 2]), the caret at 1, 👍 typed: the set_text's bold run moves
+  // with 😀 to [3, 2] and 👍 stays plain. The style runs read the same one diff as the carry, which read
+  // the shared high half (0xD83D) as common and the typed emoji as an insertion INSIDE the run, so it
+  // inherited the bold — a pre-existing desktop bug, now fixed on both platforms. Since Ryan's 2026-12-14
+  // rule (8.1) typed text takes the style BEFORE the caret, and at offset 0 the first character's, so the
+  // staging moved from "😀 hi" with the caret at 0 (where 👍 is now bold by the rule) to a plain "x" before
+  // the emoji: there the boundary reading keeps 👍 plain and the buggy one would bold it ([1, 4]).
   const dt4b = await kbPage();
-  await remote22(dt4b, "s1-b", { text: `${E_SMILE} hi`, boldRanges: [0, 2], italicRanges: [], underlineRanges: [] });
+  await remote22(dt4b, "s1-b", { text: `x${E_SMILE} hi`, boldRanges: [1, 2], italicRanges: [], underlineRanges: [] });
   await settle(dt4b, 40);
   {
     const t = await rowText(dt4b, "s1-b").boundingBox();
@@ -16027,7 +16030,7 @@ const kbd = await (async () => {
     await settle(dt4b);
   }
   const t4b = {};
-  await selectIn(dt4b, 0, 0);
+  await selectIn(dt4b, 1, 1);
   await frames2(dt4b);
   {
     const n = await callCount(dt4b);
@@ -16039,7 +16042,7 @@ const kbd = await (async () => {
   await dt4b.close();
   log.t4b = t4b;
   const last4b = t4b.calls.at(-1)?.args;
-  checks.push(["22f T4b (review R12, desktop): 👍 typed just before a bold 😀 — the set_text's bold run moves with 😀 to [2, 2] and 👍 stays plain (it used to inherit the bold: [0, 4])", !!last4b && last4b.text === `${E_THUMB}${E_SMILE} hi` && same(last4b.boldRanges, [2, 2]) && same(t4b.after.bold, [E_SMILE])]);
+  checks.push(["22f T4b (review R12, desktop; restaged for 8.1's rule): 👍 typed after a plain \"x\" and just before a bold 😀 — the set_text's bold run moves with 😀 to [3, 2] and 👍 stays plain (read inside the emoji, it would inherit the bold: [1, 4])", !!last4b && last4b.text === `x${E_THUMB}${E_SMILE} hi` && same(last4b.boldRanges, [3, 2]) && same(t4b.after.bold, [E_SMILE])]);
 
   // T3: the edit menu's Bold (`execCommand("bold")`, Phase 3's claim) over [0, 5] on `kp` — a
   // set_text with bold [0, 5], and WebKit adds no element of its own (a guard).
@@ -21001,7 +21004,9 @@ const tracker = await (async () => {
     log.boldCmdB = Object.fromEntries(Object.entries(cmdB).map(([k, r]) => [k, brief(r)]));
     checks.push([`28 B3 (2.4, D6): ⌘B un-bolds as usual and it stays — "Bold" typed bold (${JSON.stringify(cmdB.typed.last?.bold)}), selected and ⌘B'd (${JSON.stringify(cmdB.unbold.last?.bold)}), then " more" typed at its end stays plain (${JSON.stringify(cmdB.more.last)}); the row emptied (${JSON.stringify(cmdB.emptied.last)}) and typed into again starts bold again (${JSON.stringify(cmdB.again.last)})`, boldThrough(cmdB.typed, "Bold") && cmdB.unbold.last?.text === "Bold" && plainRuns(cmdB.unbold.last) && plainThrough(cmdB.more, "Bold more") && cmdB.emptied.last?.text === "" && plainRuns(cmdB.emptied.last) && boldThrough(cmdB.again, "Again")]);
 
-    // A ⌘B with the caret collapsed ends the hold; pressed on the empty row it declines the bold.
+    // A ⌘B with the caret collapsed ends the hold; pressed on the empty row it declines the bold. Since 8.1
+    // that ⌘B is also the caret's pending typing style (lib/typingStyle.ts): plain for the text typed next,
+    // which is why "c" after "Ab", ⌘B is plain although a key now takes the style before the caret.
     const collapsed = await (async () => {
       const mark = await focusRow(bd, "be5");
       await bd.keyboard.type("Ab", { delay: 15 });
@@ -21115,7 +21120,12 @@ const tracker = await (async () => {
 
     // B11: the hold ends with its focus session. "Ship it" typed into an empty phase goes in bold; the
     // row left, the store's echo staged (the stub never echoes), the row refocused at its end and
-    // " now" typed: the new words are the editor's usual plain edit, the first text's run unchanged.
+    // " now" typed: the new words are the editor's usual edit. That edit was plain until 8.1 (a key at a
+    // run's end never joined it) — exactly the bug Ryan hit: "if i leave focus of a phase/stage node's text
+    // and then come back and place the cursor at the end and start typing, it starts typing out non-bold
+    // font". Since Ryan's 2026-12-14 rule typed text takes the style before the caret, so " now" is bold
+    // too, key after key ([0, 8] … [0, 11]), and the row paints bold end to end — by the editor's rule, the
+    // hold having ended (section 32 drives the same case from a fresh row).
     const reFocused = await (async () => {
       let mark = await focusRow(bd, "be15");
       await bd.keyboard.type("Ship it", { delay: 15 });
@@ -21130,11 +21140,15 @@ const tracker = await (async () => {
       return { first, again };
     })();
     log.boldRefocused = { first: brief(reFocused.first), again: brief(reFocused.again) };
-    checks.push([`28 B11 (2.4, D6; Phase 2 review): the start bold's hold ends with its focus session — "Ship it" typed into an empty phase goes in bold (${JSON.stringify(reFocused.first.last?.bold)}); left, its echo staged, refocused at its end, " now" typed is the usual plain edit (${JSON.stringify(reFocused.again.last)}, painted ${JSON.stringify(reFocused.again.paint)})`, boldThrough(reFocused.first, "Ship it") && reFocused.again.editor && reFocused.again.last?.text === "Ship it now" && same(reFocused.again.last.bold, [0, 7]) && reFocused.again.sets.every((s) => same(s.bold, [0, 7])) && same(reFocused.again.paint, [["Ship it", "700"], [" now", "400"]])]);
+    checks.push([`28 B11 (2.4, D6; Phase 2 review; 8.1): the start bold's hold ends with its focus session — "Ship it" typed into an empty phase goes in bold (${JSON.stringify(reFocused.first.last?.bold)}); left, its echo staged, refocused at its end, " now" typed is the usual edit, which since 8.1 continues the bold before the caret (${JSON.stringify(reFocused.again.last)}, painted ${JSON.stringify(reFocused.again.paint)})`, boldThrough(reFocused.first, "Ship it") && reFocused.again.editor && reFocused.again.last?.text === "Ship it now" && same(reFocused.again.last.bold, [0, 11]) && same(reFocused.again.sets.map((s) => s.bold), [[0, 8], [0, 9], [0, 10], [0, 11]]) && reFocused.again.sets.every((s) => s.italic.length === 0 && s.underline.length === 0) && reFocused.again.paint.length > 0 && reFocused.again.paint.every(([, w]) => w === "700") && reFocused.again.paint.map(([t]) => t).join("") === "Ship it now"]);
 
     // B12: only ⌘B ends the hold or declines the start bold. ⌘I and ⌘U pressed on an EMPTY phase
     // leave the first text to start bold; pressed with the caret collapsed mid-hold, they leave it
-    // held — "Ab", ⌘I, "c", ⌘U, "d" is bold end to end.
+    // held — "Ab", ⌘I, "c", ⌘U, "d" is bold end to end. Since 8.1 a collapsed caret's ⌘I / ⌘U also set
+    // the caret's pending typing style (lib/typingStyle.ts, as on macOS), so the text typed next is
+    // italic / underlined, and what follows inherits it: "Ship it" after ⌘I is italic end to end ([0, 7]),
+    // after ⌘U underlined; "Ab", ⌘I, "c", ⌘U, "d" is italic from "c" ([2, 2]) and underlined at "d" ([3, 1])
+    // — the bold hold untouched either way, which is what B12 pins.
     const otherKeys = async (id, keys) => {
       const mark = await focusRow(bd, id);
       for (const k of keys) {
@@ -21150,7 +21164,7 @@ const tracker = await (async () => {
     const keyedMid = await otherKeys("be18", ["Ab", "Meta+i", "c", "Meta+u", "d"]);
     const heldBold = (r, text) => r.editor && r.last?.text === text && same(r.last.bold, [0, text.length]) && r.sets.filter((x) => x.text.length > 0).every((x) => same(x.bold, [0, x.text.length])) && r.paint.length > 0 && r.paint.every(([, w]) => w === "700");
     log.boldOtherKeys = { i: brief(keyedI), u: brief(keyedU), mid: brief(keyedMid) };
-    checks.push([`28 B12 (2.4, D6; Phase 2 review): only ⌘B ends the hold or declines the start bold — after ⌘I on an empty phase "Ship it" still goes in bold (${JSON.stringify(keyedI.last)}), after ⌘U too (${JSON.stringify(keyedU.last)}); "Ab", ⌘I, "c", ⌘U, "d" with the caret collapsed stays bold end to end (${JSON.stringify(keyedMid.last)})`, heldBold(keyedI, "Ship it") && same(keyedI.last.italic, []) && heldBold(keyedU, "Ship it") && same(keyedU.last.underline, []) && heldBold(keyedMid, "Abcd")]);
+    checks.push([`28 B12 (2.4, D6; Phase 2 review; 8.1): only ⌘B ends the hold or declines the start bold — after ⌘I on an empty phase "Ship it" still goes in bold (${JSON.stringify(keyedI.last)}), after ⌘U too (${JSON.stringify(keyedU.last)}); "Ab", ⌘I, "c", ⌘U, "d" with the caret collapsed stays bold end to end (${JSON.stringify(keyedMid.last)}); each ⌘I / ⌘U styling the text typed after it (8.1's pending typing style)`, heldBold(keyedI, "Ship it") && same(keyedI.last.italic, [0, 7]) && same(keyedI.last.underline, []) && heldBold(keyedU, "Ship it") && same(keyedU.last.underline, [0, 7]) && same(keyedU.last.italic, []) && heldBold(keyedMid, "Abcd") && same(keyedMid.last.italic, [2, 2]) && same(keyedMid.last.underline, [3, 1])]);
 
     // The iPad page: typing, the edit menu's keyless claims (a dictated text holding a newline is
     // spliced as one model edit; Format ▸ Bold is the ⌘B code), all on the page's own paths.
@@ -25578,8 +25592,10 @@ const trackerLabels = await (async () => {
     // ---- E4 (4.2): the commit path — the first line spliced, the rest kept, the runs carried ------------------
     // Each keystroke is one set_text of the node's WHOLE text: the edited first line, then the rest — the first
     // "\n" and everything after it — byte for byte, and the three run arrays carried through the splice exactly as
-    // the outliner's editor carries them (a key typed inside a run inherits it, at its end does not; runs in later
-    // lines move with the text, none is dropped; a run across the break keeps both sides).
+    // the outliner's editor carries them (since Ryan's 8.1 rule a key takes the style of the character BEFORE the
+    // caret — at a run's end it continues it, at offset 0 it takes the first character's; it used to inherit only
+    // strictly inside a run; runs in later lines move with the text, none is dropped; a run across the break keeps
+    // both sides).
     const e4 = {};
     {
       // A phase's two-line title: "d" typed at 4 (inside the bold), Backspace, then " now" at the end (⌘→).
@@ -25639,21 +25655,26 @@ const trackerLabels = await (async () => {
       phase: [
         { node: "lpa", text: "Wired the board" + WIRE_REST, bold: [0, 15], italic: [16, 9], underline: [27, 5] },
         { node: "lpa", text: WIRE, bold: [0, 14], italic: [15, 9], underline: [26, 5] },
-        { node: "lpa", text: "Wire the board " + WIRE_REST, bold: [0, 14], italic: [16, 9], underline: [27, 5] },
-        { node: "lpa", text: "Wire the board n" + WIRE_REST, bold: [0, 14], italic: [17, 9], underline: [28, 5] },
-        { node: "lpa", text: "Wire the board no" + WIRE_REST, bold: [0, 14], italic: [18, 9], underline: [29, 5] },
-        { node: "lpa", text: "Wire the board now" + WIRE_REST, bold: [0, 14], italic: [19, 9], underline: [30, 5] },
+        // " now" typed at the bold title's end continues the bold (8.1; it stayed [0, 14] under the old rule).
+        { node: "lpa", text: "Wire the board " + WIRE_REST, bold: [0, 15], italic: [16, 9], underline: [27, 5] },
+        { node: "lpa", text: "Wire the board n" + WIRE_REST, bold: [0, 16], italic: [17, 9], underline: [28, 5] },
+        { node: "lpa", text: "Wire the board no" + WIRE_REST, bold: [0, 17], italic: [18, 9], underline: [29, 5] },
+        { node: "lpa", text: "Wire the board now" + WIRE_REST, bold: [0, 18], italic: [19, 9], underline: [30, 5] },
       ],
       project: [{ node: "lp", text: "Lumen!  Labs" + restOf(LUMEN), bold: [0, 12], italic: [13, 3], underline: [7, 9] }],
-      stage: [{ node: "ls1", text: "Build outs\nwhat the stage holds", bold: [0, 9], italic: [11, 4], underline: [] }],
+      // "s" at the bold name's end: bold too since 8.1 (it was [0, 9]).
+      stage: [{ node: "ls1", text: "Build outs\nwhat the stage holds", bold: [0, 10], italic: [11, 4], underline: [] }],
       emoji: [
         { node: "lpc", text: "Ship  it\nnotes", bold: [], italic: [9, 5], underline: [] },
         { node: "lpc", text: "Ship 😀 it\nnotes", bold: [], italic: [11, 5], underline: [] },
       ],
       empty: [
         { node: "lp", text: restOf(LUMEN), bold: [], italic: [1, 3], underline: [0, 4] },
-        { node: "lp", text: "G" + restOf(LUMEN), bold: [], italic: [2, 3], underline: [1, 4] },
-        { node: "lp", text: "Go" + restOf(LUMEN), bold: [], italic: [3, 3], underline: [2, 4] },
+        // "G" typed into the emptied name, at offset 0: the first character's style since 8.1 — the rest's "\n",
+        // which the underline running across the break still covers — so the new name is underlined
+        // ([1, 4] / [2, 4] under the old rule, which never inherited at offset 0).
+        { node: "lp", text: "G" + restOf(LUMEN), bold: [], italic: [2, 3], underline: [0, 5] },
+        { node: "lp", text: "Go" + restOf(LUMEN), bold: [], italic: [3, 3], underline: [0, 6] },
       ],
     };
     const e4ok =
@@ -26805,8 +26826,10 @@ const trackerLabels = await (async () => {
       same(e19.atEnd, caretAt(10)) && e19.afterDelete.text === "Deploy rig" && same(e19.afterDelete.caret, caretAt(10)) && e19.afterBack.text === "Deploy rig" && same(e19.afterBack.caret, caretAt(0)) && same(e19.nothing, []) &&
       same(e19.all, { caret: { anchor: 0, focus: 10 }, text: "Deploy rig" }) && same(e19.toEnd, { caret: { anchor: 7, focus: 10 }, text: "rig" }) &&
       e19.over.length === 1 && e19.over[0].text === "Deploy S" + DEPLOY_REST && same(e19.over[0].italic, [9, 4]) && same(e19.over[0].underline, [18, 4]) && e19.over[0].bold.every((v, i) => i % 2 === 1 || v + e19.over[0].bold[i + 1] <= 8) &&
-      same(e19.all2, [{ node: "rd", text: "X" + DEPLOY_REST, bold: [], italic: [2, 4], underline: [11, 4] }]) && e19.edited.text === "X" && e19.edited.box[3] === e19.oneLineH &&
-      !e19.after.editing && e19.after.text === "X" && same(e19.rowAfter, { text: "X" + DEPLOY_REST, bold: [], italic: [2, 4], underline: [11, 4] });
+      // "X" typed over the whole first line ("Deploy S", bold) takes the FIRST replaced character's style since 8.1:
+      // bold [0, 1] (it was [] under the old rule, which never inherited at offset 0).
+      same(e19.all2, [{ node: "rd", text: "X" + DEPLOY_REST, bold: [0, 1], italic: [2, 4], underline: [11, 4] }]) && e19.edited.text === "X" && e19.edited.box[3] === e19.oneLineH &&
+      !e19.after.editing && e19.after.text === "X" && same(e19.rowAfter, { text: "X" + DEPLOY_REST, bold: [0, 1], italic: [2, 4], underline: [11, 4] });
     checks.push([`30 E19 (4.4, D14): a node of three lines edits only its first — Deploy's title shows "${e19.rest.text}" (${e19.rest.box[3]} px tall, a one-line title ${e19.oneLineH}) over a row of ${JSON.stringify(e19.rowRest?.text)}; edited, a forward Delete at its end (caret ${e19.atEnd?.anchor}) and Backspace at its start sent ${JSON.stringify(e19.nothing)} ("${e19.afterBack.text}"); ⌘A selected "${e19.all.text}" ${JSON.stringify(e19.all.caret)} and ⇧⌘→ from 7 "${e19.toEnd.text}" ${JSON.stringify(e19.toEnd.caret)}; "S" over that sent ${JSON.stringify(e19.over.map((s) => [s.text, s.bold, s.italic, s.underline]))} and "X" over all ${JSON.stringify(e19.all2.map((s) => [s.text, s.bold, s.italic, s.underline]))}; after Enter and the echo the label "${e19.after.text}", the row ${JSON.stringify(e19.rowAfter)}`, e19ok]);
 
     // ---- E20 (4.4, D14): Enter and Esc — on every kind of label, and what each leaves behind ----------------------------
@@ -27070,7 +27093,7 @@ const trackerLabels = await (async () => {
     log.e21 = e21;
     const e21ok =
       e21.c0.editing && e21.c.kept.el && e21.c.kept.node && e21.c.label.editing && e21.c.label.active && same(e21.c.label.caret, caretAt(3)) && e21.c.disc === "3" && same(e21.c.above, ["mz", "mp", "mq"]) && e21.c.state.whole && same(e21.c.next.sent, ["BraZvo phase"]) &&
-      e21.e.label.text === "Bravo" && same(e21.e.label.caret, caretAt(5)) && e21.e.state.whole && same(e21.e.next.sent, ["Bravo!\nphase"]) && same(e21.e.nextRuns?.italic, [0, 5]) &&
+      e21.e.label.text === "Bravo" && same(e21.e.label.caret, caretAt(5)) && e21.e.state.whole && same(e21.e.next.sent, ["Bravo!\nphase"]) && same(e21.e.nextRuns?.italic, [0, 6]) && // "!" at the italic "Bravo"'s end continues it since 8.1 (was [0, 5])
       e21.f.open && e21.f.done && e21.f.label.editing && e21.f.label.active && same(e21.f.label.caret, caretAt(2)) && e21.f.state.whole && same(e21.f.next.sent, ["BrKavo phase"]) &&
       e21.g.kept.el && e21.g.kept.node && e21.g.during.text === "Main日本 stage" && e21.g.sentDuring === 0 && same(e21.g.sent.map((s) => [s.text, s.italic]), [["Main日本 stage\nnew notes", [13, 3]]]) && e21.g.after.editing && e21.g.after.text === "Main日本 stage" &&
       e21.h.kept.el && e21.h.kept.node && e21.h.during.text === "Mesa語 project" && e21.h.sentDuring === 0 && same(e21.h.sent.map((s) => [s.text, s.italic]), [["Mesa語 project\nits notes", [14, 3]]]) && e21.h.after.editing && e21.h.after.text === "Mesa語 project" &&
@@ -32132,6 +32155,397 @@ const trackerPresent = await (async () => {
 })();
 const trackerPresentChecks = trackerPresent.checks;
 
+// ---- 32. typing style: the style before the caret (Project Tracker 8.1) --------------------------
+qaSection("32. typing style: the style before the caret, and the collapsed caret's pending style (8.1)");
+// Ryan's 8.1 change (his sitting, 2026-12-14): "the phase/stage nodes automatically bold their text's font. but if
+// i leave focus of a phase/stage node's text and then come back and place the cursor at the end and start typing,
+// it starts typing out non-bold font even though the characters before it are all bold. What i want is, if a
+// character is bold before a cursor, the next character i type should always be bold. And same goes for the other
+// styles." `lib/bold.ts` `adjustRangesForEdit` now gives typed text the style of the character BEFORE the caret (a
+// replacement the first replaced character's, offset 0 the first character's) — the macOS text view's typing
+// attributes — for bold, italic and underline, each list on its own; and, so plain text can still follow bold, a
+// ⌘B / ⌘I / ⌘U with a COLLAPSED caret sets a one-shot pending typing style for the next text typed there
+// (`lib/typingStyle.ts`, RowEditor's `pendingTyping`; Claude's addition in the spirit of the request), dropped when
+// the caret moves elsewhere, on blur and on an adoption. Everything here runs in the REAL editor — real mouse
+// clicks to place the caret, real keys — on the desktop page (Y1–Y8) and the iPad page (Y9), and reads what the
+// editor SENT (each set_text's text and its three range arrays, from `__PF_QA_CALLS`) and what it PAINTS (each
+// text node's weight, style and decoration). The stub never echoes, so each row starts from its fixture.
+const typing = await (async () => {
+  const checks = [];
+  const log = {};
+  let ranToEnd = false;
+  const pages = [];
+  try {
+    const APP_IMPORT = `window.__PF_APP_IMPORT = (path) => { const hit = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => new URL(n).pathname === path).pop(); return import(hit ?? path); };`;
+    const PERSIST = `localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify({ collapsed: [], hideCompleted: false, fontSize: 14, drill: null, focusPaneExpanded: false, focusPaneLayout: "sidebar", focusSidebarWidth: 260, focusTopHeight: "auto" }))});`;
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    // A project, its stage and five phases bold end to end (as D6 leaves them), and plain roots: italic, underlined,
+    // partly bold, bold, plain.
+    const TYPING_NODES = [
+      node("yp", null, 0, "Atlas", "bulletPoint", { trackerRole: "project", boldRanges: [0, 5] }),
+      node("ys", "yp", 0, "BUILD", "bulletPoint", { trackerRole: "stage", boldRanges: [0, 5] }),
+      node("yph", "ys", 0, "Ship the build", "checkbox", { boldRanges: [0, 14] }),
+      node("yph2", "ys", 1024, "Second phase", "checkbox", { boldRanges: [0, 12] }),
+      node("yph3", "ys", 2048, "Third phase", "checkbox", { boldRanges: [0, 11] }),
+      node("yph4", "ys", 3072, "Fourth phase", "checkbox", { boldRanges: [0, 12] }),
+      node("yph5", "ys", 4096, "Fifth phase", "checkbox", { boldRanges: [0, 11] }),
+      node("yit", null, 1024, "Italic words", "bulletPoint", { italicRanges: [0, 12] }),
+      node("yun", null, 2048, "Underlined", "bulletPoint", { underlineRanges: [0, 10] }),
+      node("yi2", null, 3072, "Italic too", "bulletPoint", { italicRanges: [0, 10] }),
+      node("yrep", null, 4096, "Ship it", "bulletPoint", { boldRanges: [0, 4] }),
+      node("yzero", null, 5120, "Bold", "bulletPoint", { boldRanges: [0, 4] }),
+      node("yplain", null, 6144, "plain row", "bulletPoint"),
+      node("yaway", null, 7168, "Somewhere else", "bulletPoint"),
+    ];
+    const snap = (nodes) => ({ rev: 1, nodes, canUndo: false, canRedo: false });
+    const deskPage = async () => {
+      const pg = await b.newPage({ viewport: { width: 1100, height: 1240 }, deviceScaleFactor: 2, colorScheme: "dark" });
+      pages.push(pg);
+      pg.on("pageerror", (e) => errors.push(String(e)));
+      pg.on("console", (m) => {
+        if (m.type() === "error") errors.push(m.text());
+      });
+      await pg.addInitScript(tauriStub, snap(TYPING_NODES));
+      await pg.addInitScript(APP_IMPORT + PERSIST);
+      await pg.goto(URL_, { waitUntil: "domcontentloaded" });
+      await pg.waitForSelector(".node-row", { timeout: 15000 });
+      await pg.addStyleTag({ content: "html,body{background:#101014 !important}" });
+      await pg.waitForTimeout(250);
+      return pg;
+    };
+    const frames = (pg) => pg.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const settle = async (pg) => {
+      await frames(pg);
+      await pg.waitForTimeout(60);
+    };
+    const mark = (pg) => pg.evaluate(() => window.__PF_QA_CALLS.length);
+    /** A point on the right half of a row's LAST character, static or live: a click there puts the caret at the end. */
+    const endPoint = (pg, id) =>
+      pg.evaluate((id) => {
+        const wrap = document.querySelector(`.node-row[data-node-id="${id}"] .node-text-wrap`);
+        const w = document.createTreeWalker(wrap, NodeFilter.SHOW_TEXT);
+        let last = null;
+        while (w.nextNode()) if (w.currentNode.data.replace(/​/g, "").length) last = w.currentNode;
+        const r = document.createRange();
+        r.setStart(last, last.data.length - 1);
+        r.setEnd(last, last.data.length);
+        const box = r.getBoundingClientRect();
+        return [box.right - 1, box.top + box.height / 2];
+      }, id);
+    /** A real mouse click at the end of a row's text; answers the caret the editor holds after it. */
+    const clickEnd = async (pg, id) => {
+      const [x, y] = await endPoint(pg, id);
+      await pg.mouse.click(x, y);
+      await settle(pg);
+      return caretOf(pg);
+    };
+    const caretOf = (pg) =>
+      pg.evaluate(async () => {
+        const { selectionOffsets } = await window.__PF_APP_IMPORT("/src/lib/caret.ts");
+        const ed = document.activeElement;
+        if (!ed?.classList.contains("node-editor")) return null;
+        const s = selectionOffsets(ed);
+        return { row: ed.closest(".node-row")?.dataset.nodeId ?? null, start: s?.start ?? null, end: s?.end ?? null, len: ed.textContent.replace(/​/g, "").length };
+      });
+    const selectIn = (pg, a, z = a) =>
+      pg.evaluate(async ({ a, z }) => (await window.__PF_APP_IMPORT("/src/lib/caret.ts")).setSelectionOffsets(document.activeElement, a, z), { a, z });
+    /** What row `id` SENT since `m` — every set_text's text and its three range arrays, from `__PF_QA_CALLS` — and
+     * what it PAINTS: each text node's characters with its weight, style and whether it is underlined. */
+    const sentSince = async (pg, id, m) => {
+      await settle(pg);
+      return pg.evaluate(({ id, m }) => {
+        const calls = window.__PF_QA_CALLS.slice(m).filter((c) => c.cmd === "set_text" && c.args.node === id);
+        const sets = calls.map((c) => ({ text: c.args.text, bold: c.args.boldRanges, italic: c.args.italicRanges, underline: c.args.underlineRanges, keys: Object.keys(c.args).sort() }));
+        const wrap = document.querySelector(`.node-row[data-node-id="${id}"] .node-text-wrap`);
+        const paint = [];
+        if (wrap) {
+          const w = document.createTreeWalker(wrap, NodeFilter.SHOW_TEXT);
+          while (w.nextNode()) {
+            const t = w.currentNode.data.replace(/​/g, "");
+            if (!t) continue;
+            const el = w.currentNode.parentElement;
+            const deco = (e) => {
+              for (let x = e; x && x !== wrap.parentElement; x = x.parentElement) if (getComputedStyle(x).textDecorationLine.includes("underline")) return true;
+              return false;
+            };
+            const cs = getComputedStyle(el);
+            paint.push([t, [cs.fontWeight === "700" ? "b" : "", cs.fontStyle === "italic" ? "i" : "", deco(el) ? "u" : ""].join("")]);
+          }
+        }
+        return { sets, last: sets.at(-1) ?? null, paint };
+      }, { id, m });
+    };
+    /** The runs as painted: [[text, look]] where look is "b", "i", "u" in that order, merged across text nodes. */
+    const painted = (r) => {
+      const out = [];
+      for (const [text, look] of r.paint) {
+        if (out.length && out[out.length - 1][1] === look) out[out.length - 1][0] += text;
+        else out.push([text, look]);
+      }
+      return out;
+    };
+    const runsOf = (s) => (s ? [s.text, s.bold, s.italic, s.underline] : null);
+    const allSets = [];
+    const keep = (r) => {
+      allSets.push(...r.sets);
+      return r;
+    };
+
+    const dp = await deskPage();
+
+    // Y1 — Ryan's exact case: a phase bold end to end (D6), the caret put at its end by a click, the row LEFT (a
+    // click on another row), then a click at its end again and " now" typed: every key's set_text bold to the end,
+    // italic and underline [], and the row painted bold end to end. (Before 8.1: [0, 14] on every key, " now" plain.)
+    const y1 = {};
+    {
+      y1.first = await clickEnd(dp, "yph");
+      y1.away = await clickEnd(dp, "yaway");
+      y1.back = await clickEnd(dp, "yph");
+      const m = await mark(dp);
+      await dp.keyboard.type(" now", { delay: 20 });
+      y1.r = keep(await sentSince(dp, "yph", m));
+    }
+    log.y1 = { first: y1.first, away: y1.away, back: y1.back, sets: y1.r.sets.map(runsOf), paint: painted(y1.r) };
+    const y1want = [" ", " n", " no", " now"].map((t, i) => ["Ship the build" + t, [0, 15 + i], [], []]);
+    checks.push([`32 Y1 (8.1, Ryan's case): a bold phase clicked at its end (caret ${JSON.stringify(y1.first)}), left for another row (${y1.away?.row}), clicked at its end again (caret ${JSON.stringify(y1.back)}) and " now" typed sends ${JSON.stringify(y1.r.sets.map(runsOf))} and paints ${JSON.stringify(painted(y1.r))} — bold end to end, as the characters before the caret are`,
+      y1.first?.row === "yph" && y1.first.start === 14 && y1.away?.row === "yaway" && y1.back?.row === "yph" && y1.back.start === 14 && y1.back.end === 14 && same(y1.r.sets.map(runsOf), y1want) && same(painted(y1.r), [["Ship the build now", "b"]])]);
+
+    // Y2 — the same for italic and underline: each list carries its own style past the run's end, and only its own.
+    const y2 = {};
+    for (const [id, keys] of [["yit", "!!"], ["yun", "!!"]]) {
+      await clickEnd(dp, "yaway");
+      y2[id] = { caret: await clickEnd(dp, id) };
+      const m = await mark(dp);
+      await dp.keyboard.type(keys, { delay: 20 });
+      y2[id].r = keep(await sentSince(dp, id, m));
+    }
+    log.y2 = Object.fromEntries(Object.entries(y2).map(([k, v]) => [k, { caret: v.caret, sets: v.r.sets.map(runsOf), paint: painted(v.r) }]));
+    checks.push([`32 Y2 (8.1): italic and underline go on past their run's end, each list on its own — "Italic words" + "!!" sends ${JSON.stringify(y2.yit.r.sets.map(runsOf))}, paints ${JSON.stringify(painted(y2.yit.r))}; "Underlined" + "!!" sends ${JSON.stringify(y2.yun.r.sets.map(runsOf))}, paints ${JSON.stringify(painted(y2.yun.r))}`,
+      y2.yit.caret?.start === 12 && same(y2.yit.r.sets.map(runsOf), [["Italic words!", [], [0, 13], []], ["Italic words!!", [], [0, 14], []]]) && same(painted(y2.yit.r), [["Italic words!!", "i"]]) &&
+      y2.yun.caret?.start === 10 && same(y2.yun.r.sets.map(runsOf), [["Underlined!", [], [], [0, 11]], ["Underlined!!", [], [], [0, 12]]]) && same(painted(y2.yun.r), [["Underlined!!", "u"]])]);
+
+    // Y3 — ⌘B with the caret collapsed at the end of a bold phase, then typing: plain (the ⌘B sends the text and its
+    // runs unchanged, 19a's pin), and it goes on plain; a ⌘B there again in the plain text, then typing: bold again.
+    // On another phase, ⌘B pressed TWICE before typing: bold (the pending value flipped back).
+    const y3 = {};
+    {
+      await clickEnd(dp, "yaway");
+      y3.caret = await clickEnd(dp, "yph2");
+      let m = await mark(dp);
+      await dp.keyboard.press("Meta+b");
+      y3.cmdB = keep(await sentSince(dp, "yph2", m));
+      m = await mark(dp);
+      await dp.keyboard.type(" plain", { delay: 20 });
+      y3.plain = keep(await sentSince(dp, "yph2", m));
+      m = await mark(dp);
+      await dp.keyboard.press("Meta+b");
+      await dp.keyboard.type(" B", { delay: 20 });
+      y3.again = keep(await sentSince(dp, "yph2", m));
+      await clickEnd(dp, "yaway");
+      y3.caret2 = await clickEnd(dp, "yph3");
+      m = await mark(dp);
+      await dp.keyboard.press("Meta+b");
+      await dp.keyboard.press("Meta+b");
+      await dp.keyboard.type(" bold", { delay: 20 });
+      y3.twice = keep(await sentSince(dp, "yph3", m));
+    }
+    log.y3 = { caret: y3.caret, cmdB: y3.cmdB.sets.map(runsOf), plain: y3.plain.sets.map(runsOf), again: y3.again.sets.map(runsOf), againPaint: painted(y3.again), twice: y3.twice.sets.map(runsOf), twicePaint: painted(y3.twice) };
+    const typed = (r) => r.sets.filter((s, i, a) => i === 0 || s.text !== a[i - 1].text);
+    checks.push([`32 Y3 (8.1's companion): ⌘B with the caret collapsed at the end of a bold phase sends ${JSON.stringify(y3.cmdB.sets.map(runsOf))} (nothing toggled), then " plain" goes in plain and stays plain key after key (${JSON.stringify(y3.plain.sets.map(runsOf))}); ⌘B again there and " B" goes in bold (${JSON.stringify(y3.again.last && runsOf(y3.again.last))}, painted ${JSON.stringify(painted(y3.again))}); on another phase ⌘B twice, then " bold": bold (${JSON.stringify(y3.twice.last && runsOf(y3.twice.last))}, painted ${JSON.stringify(painted(y3.twice))})`,
+      y3.caret?.start === 12 && same(y3.cmdB.sets.map(runsOf), [["Second phase", [0, 12], [], []]]) &&
+      same(y3.plain.sets.map(runsOf), [" ", " p", " pl", " pla", " plai", " plain"].map((t) => ["Second phase" + t, [0, 12], [], []])) &&
+      same(runsOf(y3.again.last), ["Second phase plain B", [0, 12, 18, 2], [], []]) && same(typed(y3.again).filter((s) => s.text !== "Second phase plain").map(runsOf), [["Second phase plain ", [0, 12, 18, 1], [], []], ["Second phase plain B", [0, 12, 18, 2], [], []]]) && same(painted(y3.again), [["Second phase", "b"], [" plain", ""], [" B", "b"]]) &&
+      y3.caret2?.start === 11 && same(runsOf(y3.twice.last), ["Third phase bold", [0, 16], [], []]) && same(painted(y3.twice), [["Third phase bold", "b"]])]);
+
+    // Y4 — ⌘I and ⌘U do the same for their own styles: at the end of a plain row ⌘I, "x" italic; then ⌘U, "y" italic
+    // (inherited from "x") and underlined; at the end of an italic row ⌘I, "z" plain.
+    const y4 = {};
+    {
+      await clickEnd(dp, "yaway");
+      y4.caret = await clickEnd(dp, "yplain");
+      let m = await mark(dp);
+      await dp.keyboard.press("Meta+i");
+      await dp.keyboard.type("x", { delay: 20 });
+      await dp.keyboard.press("Meta+u");
+      await dp.keyboard.type("y", { delay: 20 });
+      y4.plain = keep(await sentSince(dp, "yplain", m));
+      await clickEnd(dp, "yaway");
+      y4.caret2 = await clickEnd(dp, "yi2");
+      m = await mark(dp);
+      await dp.keyboard.press("Meta+i");
+      await dp.keyboard.type("z", { delay: 20 });
+      y4.italic = keep(await sentSince(dp, "yi2", m));
+    }
+    log.y4 = { plain: y4.plain.sets.map(runsOf), plainPaint: painted(y4.plain), italic: y4.italic.sets.map(runsOf), italicPaint: painted(y4.italic) };
+    checks.push([`32 Y4 (8.1's companion): ⌘I and ⌘U at a collapsed caret style the text typed next — "plain row", ⌘I "x", ⌘U "y" sends ${JSON.stringify(y4.plain.last && runsOf(y4.plain.last))} and paints ${JSON.stringify(painted(y4.plain))}; at the end of "Italic too", ⌘I "z" sends ${JSON.stringify(y4.italic.last && runsOf(y4.italic.last))} and paints ${JSON.stringify(painted(y4.italic))}`,
+      y4.caret?.start === 9 && same(runsOf(y4.plain.last), ["plain rowxy", [], [9, 2], [10, 1]]) && same(typed(y4.plain).filter((s) => s.text !== "plain row").map(runsOf), [["plain rowx", [], [9, 1], []], ["plain rowxy", [], [9, 2], [10, 1]]]) && same(painted(y4.plain), [["plain row", ""], ["x", "i"], ["y", "iu"]]) &&
+      y4.caret2?.start === 10 && same(runsOf(y4.italic.last), ["Italic tooz", [], [0, 10], []]) && same(painted(y4.italic), [["Italic too", "i"], ["z", ""]])]);
+
+    // Y5 — the pending value is dropped when the caret moves elsewhere: ⌘B at the end, ← then → (back at the same
+    // offset), "X": bold, by the rule; ⌘B, ⇧← (a range), → (collapsed at the end again), "Y": bold; ⌘B, a click on
+    // another row (the blur), a click at the end again, "Z": bold.
+    const y5 = {};
+    {
+      await clickEnd(dp, "yaway");
+      await clickEnd(dp, "yph4");
+      let m = await mark(dp);
+      await dp.keyboard.press("Meta+b");
+      await dp.keyboard.press("ArrowLeft");
+      await dp.keyboard.press("ArrowRight");
+      y5.moved = await caretOf(dp);
+      await dp.keyboard.type("X", { delay: 20 });
+      y5.arrow = keep(await sentSince(dp, "yph4", m));
+      m = await mark(dp);
+      await dp.keyboard.press("Meta+b");
+      await dp.keyboard.press("Shift+ArrowLeft");
+      await dp.keyboard.press("ArrowRight");
+      y5.ranged = await caretOf(dp);
+      await dp.keyboard.type("Y", { delay: 20 });
+      y5.range = keep(await sentSince(dp, "yph4", m));
+      await clickEnd(dp, "yaway");
+      await clickEnd(dp, "yph5");
+      m = await mark(dp);
+      await dp.keyboard.press("Meta+b");
+      await clickEnd(dp, "yaway");
+      y5.back = await clickEnd(dp, "yph5");
+      await dp.keyboard.type("Z", { delay: 20 });
+      y5.blur = keep(await sentSince(dp, "yph5", m));
+    }
+    log.y5 = { moved: y5.moved, arrow: y5.arrow.sets.map(runsOf), ranged: y5.ranged, range: y5.range.sets.map(runsOf), back: y5.back, blur: y5.blur.sets.map(runsOf) };
+    checks.push([`32 Y5 (8.1's companion): the pending value is dropped when the caret moves — ⌘B, ←, → (the caret back at ${y5.moved?.start}), "X" sends ${JSON.stringify(y5.arrow.last && runsOf(y5.arrow.last))}; ⌘B, ⇧←, → (${y5.ranged?.start}), "Y" sends ${JSON.stringify(y5.range.last && runsOf(y5.range.last))}; ⌘B, the row left and clicked at its end again (${y5.back?.start}), "Z" sends ${JSON.stringify(y5.blur.last && runsOf(y5.blur.last))} — each bold, by the rule`,
+      y5.moved?.start === 12 && y5.moved.end === 12 && same(runsOf(y5.arrow.last), ["Fourth phaseX", [0, 13], [], []]) &&
+      y5.ranged?.start === 13 && y5.ranged.end === 13 && same(runsOf(y5.range.last), ["Fourth phaseXY", [0, 14], [], []]) &&
+      y5.back?.row === "yph5" && y5.back.start === 11 && same(runsOf(y5.blur.last), ["Fifth phaseZ", [0, 12], [], []]) && painted(y5.blur).every(([, l]) => l === "b")]);
+
+    // Y6 — a replacement takes the FIRST replaced character's style: "Ship it" with "Ship" bold, "ip i" selected (its
+    // first character bold) and "X" typed — "ShXt", bold [0, 3]; then "t" selected (plain) and "Q" typed — plain.
+    const y6 = {};
+    {
+      await clickEnd(dp, "yaway");
+      await clickEnd(dp, "yrep");
+      let m = await mark(dp);
+      await selectIn(dp, 2, 6);
+      y6.sel1 = await caretOf(dp);
+      await dp.keyboard.type("X", { delay: 20 });
+      y6.bold = keep(await sentSince(dp, "yrep", m));
+      m = await mark(dp);
+      await selectIn(dp, 3, 4);
+      await dp.keyboard.type("Q", { delay: 20 });
+      y6.plain = keep(await sentSince(dp, "yrep", m));
+    }
+    log.y6 = { sel1: y6.sel1, bold: y6.bold.sets.map(runsOf), plain: y6.plain.sets.map(runsOf), paint: painted(y6.plain) };
+    checks.push([`32 Y6 (8.1): a replacement takes the first replaced character's style — "ip i" of "Ship it" (selected ${JSON.stringify(y6.sel1 && [y6.sel1.start, y6.sel1.end])}) typed over with "X" sends ${JSON.stringify(y6.bold.last && runsOf(y6.bold.last))}; then the plain "t" typed over with "Q" sends ${JSON.stringify(y6.plain.last && runsOf(y6.plain.last))}, painted ${JSON.stringify(painted(y6.plain))}`,
+      same(y6.sel1 && [y6.sel1.start, y6.sel1.end], [2, 6]) && same(runsOf(y6.bold.last), ["ShXt", [0, 3], [], []]) && same(runsOf(y6.plain.last), ["ShXQ", [0, 3], [], []]) && same(painted(y6.plain), [["ShX", "b"], ["Q", ""]])]);
+
+    // Y7 — offset 0 of a bold text takes its first character's style: "Bold", ⌘← and "X": bold [0, 5]; ⌘← again, ⌘B and
+    // "Y": plain, the bold run moved on by one.
+    const y7 = {};
+    {
+      await clickEnd(dp, "yaway");
+      await clickEnd(dp, "yzero");
+      let m = await mark(dp);
+      await dp.keyboard.press("Meta+ArrowLeft");
+      y7.at = await caretOf(dp);
+      await dp.keyboard.type("X", { delay: 20 });
+      y7.zero = keep(await sentSince(dp, "yzero", m));
+      m = await mark(dp);
+      await dp.keyboard.press("Meta+ArrowLeft");
+      await dp.keyboard.press("Meta+b");
+      await dp.keyboard.type("Y", { delay: 20 });
+      y7.cmdB = keep(await sentSince(dp, "yzero", m));
+    }
+    log.y7 = { at: y7.at, zero: y7.zero.sets.map(runsOf), cmdB: y7.cmdB.sets.map(runsOf), paint: painted(y7.cmdB) };
+    checks.push([`32 Y7 (8.1): typed at offset 0 of a bold text (the caret at ${y7.at?.start}), "X" takes the first character's bold (${JSON.stringify(y7.zero.last && runsOf(y7.zero.last))}); ⌘B there first, "Y" goes in plain (${JSON.stringify(y7.cmdB.last && runsOf(y7.cmdB.last))}, painted ${JSON.stringify(painted(y7.cmdB))})`,
+      y7.at?.start === 0 && same(runsOf(y7.zero.last), ["XBold", [0, 5], [], []]) && same(runsOf(y7.cmdB.last), ["YXBold", [1, 5], [], []]) && same(painted(y7.cmdB), [["Y", ""], ["XBold", "b"]])]);
+    await dp.close();
+
+    // Y9 — the iPad page (`caps.editCommandClaims`: the edit menu's Format ▸ Bold arrives as a `formatBold` beforeinput
+    // the row claims, the ⌘B code): Ryan's case; italic going on past its run; ⌘B by the KEY with the caret collapsed
+    // at the end then typing — plain — and a second ⌘B — bold; the Format menu's Bold at a collapsed caret then typing
+    // — plain; and the pending value dropped by an arrow move.
+    const ipad = await shellPage(snap(TYPING_NODES), { width: 1032, height: 1376, idiom: "pad", init: APP_IMPORT + PERSIST });
+    pages.push(ipad);
+    await ipad.waitForTimeout(250);
+    const y9 = {};
+    {
+      await clickEnd(ipad, "yph");
+      await clickEnd(ipad, "yaway");
+      y9.back = await clickEnd(ipad, "yph");
+      let m = await mark(ipad);
+      await ipad.keyboard.type(" now", { delay: 20 });
+      y9.ryan = keep(await sentSince(ipad, "yph", m));
+      await clickEnd(ipad, "yaway");
+      await clickEnd(ipad, "yit");
+      m = await mark(ipad);
+      await ipad.keyboard.type("!", { delay: 20 });
+      y9.italic = keep(await sentSince(ipad, "yit", m));
+      await clickEnd(ipad, "yaway");
+      await clickEnd(ipad, "yph2");
+      m = await mark(ipad);
+      await ipad.keyboard.press("Meta+b");
+      await ipad.keyboard.type(" p", { delay: 20 });
+      await ipad.keyboard.press("Meta+b");
+      await ipad.keyboard.type(" B", { delay: 20 });
+      y9.key = keep(await sentSince(ipad, "yph2", m));
+      await clickEnd(ipad, "yaway");
+      await clickEnd(ipad, "yph3");
+      m = await mark(ipad);
+      y9.claimed = await ipad.evaluate(() => {
+        let prevented = null;
+        const ed = document.activeElement;
+        const on = (e) => {
+          if (e.inputType === "formatBold") setTimeout(() => (prevented = e.defaultPrevented), 0);
+        };
+        ed.addEventListener("beforeinput", on);
+        document.execCommand("bold");
+        ed.removeEventListener("beforeinput", on);
+        return new Promise((r) => setTimeout(() => r(prevented), 20));
+      });
+      await ipad.keyboard.type(" p", { delay: 20 });
+      y9.format = keep(await sentSince(ipad, "yph3", m));
+      await clickEnd(ipad, "yaway");
+      await clickEnd(ipad, "yph4");
+      m = await mark(ipad);
+      await ipad.keyboard.press("Meta+b");
+      await ipad.keyboard.press("ArrowLeft");
+      await ipad.keyboard.press("ArrowRight");
+      await ipad.keyboard.type("X", { delay: 20 });
+      y9.moved = keep(await sentSince(ipad, "yph4", m));
+    }
+    log.y9 = { back: y9.back, ryan: y9.ryan.sets.map(runsOf), italic: y9.italic.sets.map(runsOf), key: y9.key.sets.map(runsOf), keyPaint: painted(y9.key), claimed: y9.claimed, format: y9.format.sets.map(runsOf), formatPaint: painted(y9.format), moved: y9.moved.sets.map(runsOf) };
+    checks.push([`32 Y9 (8.1, the iPad page): Ryan's case — the bold phase left and clicked at its end again (${y9.back?.start}), " now" sends ${JSON.stringify(y9.ryan.last && runsOf(y9.ryan.last))}, painted ${JSON.stringify(painted(y9.ryan))}; "Italic words" + "!" ${JSON.stringify(y9.italic.last && runsOf(y9.italic.last))}; ⌘B (the key) at the end, " p", ⌘B, " B": ${JSON.stringify(y9.key.last && runsOf(y9.key.last))}, painted ${JSON.stringify(painted(y9.key))}; the Format menu's Bold at a collapsed caret (formatBold claimed: ${y9.claimed}), " p": ${JSON.stringify(y9.format.last && runsOf(y9.format.last))}; ⌘B, ←, →, "X": ${JSON.stringify(y9.moved.last && runsOf(y9.moved.last))}`,
+      y9.back?.start === 14 && same(runsOf(y9.ryan.last), ["Ship the build now", [0, 18], [], []]) && same(painted(y9.ryan), [["Ship the build now", "b"]]) &&
+      same(runsOf(y9.italic.last), ["Italic words!", [], [0, 13], []]) &&
+      same(runsOf(y9.key.last), ["Second phase p B", [0, 12, 14, 2], [], []]) && same(painted(y9.key), [["Second phase", "b"], [" p", ""], [" B", "b"]]) &&
+      y9.claimed === true && same(runsOf(y9.format.last), ["Third phase p", [0, 11], [], []]) && same(painted(y9.format), [["Third phase", "b"], [" p", ""]]) &&
+      same(runsOf(y9.moved.last), ["Fourth phaseX", [0, 13], [], []])]);
+
+    // Y8 — every set_text this section's typing sent (the desktop's and the iPad's) carries exactly the store
+    // command's arguments — the node, the text and the three range arrays — each array whole [location, length]
+    // pairs, sorted, never overlapping or touching, inside the text.
+    const pairsOk = (r, len) => {
+      if (!Array.isArray(r) || r.length % 2 !== 0) return false;
+      for (let i = 0; i < r.length; i += 2) {
+        if (!(Number.isInteger(r[i]) && Number.isInteger(r[i + 1]) && r[i] >= 0 && r[i + 1] > 0 && r[i] + r[i + 1] <= len)) return false;
+        if (i > 0 && r[i] <= r[i - 2] + r[i - 1]) return false;
+      }
+      return true;
+    };
+    const y8bad = allSets.filter((s) => !same(s.keys, ["boldRanges", "italicRanges", "node", "text", "underlineRanges"]) || ![s.bold, s.italic, s.underline].every((r) => pairsOk(r, s.text.length)));
+    log.y8 = { sets: allSets.length, bad: y8bad.slice(0, 3) };
+    checks.push([`32 Y8 (8.1): every set_text the section's typing sent (${allSets.length}, desktop and iPad, read back from __PF_QA_CALLS) carries the node, the text and the three range arrays, each whole, sorted, disjoint [location, length] pairs inside the text (bad: ${JSON.stringify(y8bad.slice(0, 3))})`, allSets.length > 40 && y8bad.length === 0]);
+
+    await ipad.close();
+    ranToEnd = true;
+  } catch (err) {
+    log.aborted = String(err?.stack ?? err).slice(0, 600);
+  }
+  for (const p of pages) await p.close().catch(() => {});
+  checks.push([`32: every step of the section ran to its end${log.aborted ? ` (aborted: ${log.aborted})` : ""}`, ranToEnd]);
+  return { checks, log };
+})();
+const typingChecks = typing.checks;
+
 // ---- Report ------------------------------------------------------------------
 qaSection('Report');
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
@@ -32381,6 +32795,7 @@ const checks = [
   ...trackerPaneChecks,
   ...trackerLabelChecks,
   ...trackerPresentChecks,
+  ...typingChecks,
   ["no page errors" + (errors.length ? `: ${JSON.stringify(errors.slice(0, 3))}` : ""), errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -32451,6 +32866,7 @@ console.log("tracker :", JSON.stringify(tracker.log));
 console.log("pane    :", JSON.stringify(trackerPane.log));
 console.log("labels  :", JSON.stringify(trackerLabels.log));
 console.log("present :", JSON.stringify(trackerPresent.log));
+console.log("typing  :", JSON.stringify(typing.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;
