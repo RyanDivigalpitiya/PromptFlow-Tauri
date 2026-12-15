@@ -14,7 +14,9 @@ import { mirror, nodeVersion, subscribeNode, subscribeUndo, undoVersionNow } fro
 import { useSettings } from "../state/settings";
 import { openStripForKeyboard, useStripForcedShut } from "../state/keyboard";
 import { useSync } from "../state/sync";
+import { togglePresentation, usePresenting } from "../state/presentation";
 import { templateEditorOpen } from "../state/templateEditor";
+import { useTrackerPaneShown } from "./ProjectTracker";
 import { RedoGlyph, UndoGlyph } from "./stripGlyphs";
 import {
   FOCUS_DOCK_SWITCHER,
@@ -190,6 +192,29 @@ function GearGlyph({ size }: { size: number }) {
   );
 }
 
+/** Presentation Mode's Play glyph (the Project Tracker plan's step 5.1): the approved mockup's `.ic-play`
+ * (docs/project-tracker/mockup/Main.dc.html), a triangle on the neighbours' 14-unit grid and 1.1 stroke,
+ * outlined at rest; while presenting its button is `.active` and the glyph filled in that colour
+ * (styles.css `.bar-btn.active .play-glyph`, the mockup's `.pf-btn.on .ic-play`). */
+function PlayGlyph({ size }: { size: number }) {
+  return (
+    <svg
+      className="play-glyph"
+      width={size}
+      height={size}
+      viewBox="0 0 14 14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4.4 2.7 L11.2 7 L4.4 11.3 Z" />
+    </svg>
+  );
+}
+
 /** Visible Undo and Redo (Phase 12.5, D12.8; mobile only, `caps.visibleUndo`): first in the right
  * group, drawn on the neighbours' 14-unit grid (`UndoGlyph` / `RedoGlyph`, the keyboard toolbar's).
  * Each is `aria-disabled` — never `disabled`, whose press would blur the row being edited — from the
@@ -254,7 +279,16 @@ function UndoRedo({ ts }: { ts: number }) {
  * renders it under — and its left inset, so at a large font the buttons shrink just enough that the
  * gear stays on screen, the title giving way first. The strip carries `data-fit-n={n}` there, so qa
  * can hold the count to the buttons rendered; on the Mac no attribute is set and the scale is the
- * font's own. */
+ * font's own.
+ *
+ * Presentation Mode's Play (the Project Tracker plan's D11, step 5.1): in the right group, after Undo / Redo
+ * and before the focus button, as the mockup draws it (Main.dc.html, iPad.dc.html) — only where the pane can
+ * be drawn (D9, `useTrackerPaneShown`: the desktop or a regular-width iPad window, with a counting project;
+ * there is nothing to present without one, and the iPhone has no tracker UI, D20). Its mousedown is
+ * prevented, as Templates' is, so the outline's caret is still there for `enterPresentation` to note before
+ * it ends the edit. While presenting the strip shows Play alone (the mockup's Presentation.dc.html), pressed
+ * — the accent, its glyph filled — at the strip's right end, the strip's own height and left inset (the
+ * traffic lights', or the iPadOS window controls') kept; `data-fit-n` counts what renders, Play included. */
 export function TopBar() {
   const drill = useWindowState((s) => s.drill);
   const canBack = useWindowState((s) => s.back.length > 0);
@@ -288,15 +322,20 @@ export function TopBar() {
   const wcLeft = useChromeLeft(caps.topbarFitsWindow);
   const undo = caps.visibleUndo && undoInTopbar(width, caps.undoAtEveryWidth);
   const syncShows = useSync((st) => caps.topbarFitsWindow && indicatorView(st.phase, st.status, caps.syncPopover).show);
-  const n =
-    2 + // ‹ ›
-    (drill ? 1 : 0) + // ⌂
-    (undo ? 2 : 0) + // Undo, Redo
-    (FOCUS_DOCK_SWITCHER ? 2 : 1) + // the focus button (and the dock switcher)
-    1 + // hide-completed
-    1 + // Templates
-    (syncShows ? 1 : 0) + // the sync indicator
-    1; // the gear
+  // Presentation Mode (D11): Play where the pane can be drawn; while presenting, Play alone.
+  const presentable = useTrackerPaneShown();
+  const present = usePresenting() && presentable;
+  const n = present
+    ? 1 // Play
+    : 2 + // ‹ ›
+      (drill ? 1 : 0) + // ⌂
+      (undo ? 2 : 0) + // Undo, Redo
+      (presentable ? 1 : 0) + // Play
+      (FOCUS_DOCK_SWITCHER ? 2 : 1) + // the focus button (and the dock switcher)
+      1 + // hide-completed
+      1 + // Templates
+      (syncShows ? 1 : 0) + // the sync indicator
+      1; // the gear
   const ts = caps.topbarFitsWindow ? topbarFitScale(topbarScale(fontSize), width, n, Math.max(14, wcLeft)) : topbarScale(fontSize);
   // The desktop's pane is always the sidebar; mobile's docks by the window's width.
   const paneWord = caps.dockByWidth ? "pane" : "sidebar";
@@ -313,23 +352,27 @@ export function TopBar() {
       data-fit-n={caps.topbarFitsWindow ? n : undefined}
     >
       <div className="topbar-left">
-        <button
-          className="bar-btn"
-          disabled={!canBack}
-          onClick={() => s().goBack()}
-          title="Back"
-        >
-          ‹
-        </button>
-        <button
-          className="bar-btn"
-          disabled={!canForward}
-          onClick={() => s().goForward()}
-          title="Forward"
-        >
-          ›
-        </button>
-        {drill && (
+        {!present && (
+          <>
+            <button
+              className="bar-btn"
+              disabled={!canBack}
+              onClick={() => s().goBack()}
+              title="Back"
+            >
+              ‹
+            </button>
+            <button
+              className="bar-btn"
+              disabled={!canForward}
+              onClick={() => s().goForward()}
+              title="Forward"
+            >
+              ›
+            </button>
+          </>
+        )}
+        {!present && drill && (
           <button
             className="bar-btn home"
             onClick={() => s().goHome()}
@@ -355,11 +398,24 @@ export function TopBar() {
         )}
       </div>
       <div className="topbar-center">
-        {drill && <DrillTitle id={drill} />}
+        {!present && drill && <DrillTitle id={drill} />}
       </div>
       <div className="topbar-right">
-        {undo && <UndoRedo ts={ts} />}
-        {FOCUS_DOCK_SWITCHER ? (
+        {!present && undo && <UndoRedo ts={ts} />}
+        {presentable && (
+          <button
+            key="play"
+            className={"bar-btn" + (present ? " active" : "")}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={togglePresentation}
+            title={present ? "Leave Presentation Mode" : "Presentation Mode"}
+            aria-label={present ? "Leave Presentation Mode" : "Presentation Mode"}
+            aria-pressed={present}
+          >
+            <PlayGlyph size={14 * ts} />
+          </button>
+        )}
+        {present ? null : FOCUS_DOCK_SWITCHER ? (
           <>
             {/* The two-button form — show/hide, plus the dock switcher. Hidden in this app
                 (see FOCUS_DOCK_SWITCHER) but kept as the reference for the iPadOS port. */}
@@ -394,58 +450,62 @@ export function TopBar() {
             <DockGlyph dock={caps.dockByWidth ? focusLayout : "sidebar"} size={14 * ts} />
           </button>
         )}
-        <button
-          className={"bar-btn" + (hideCompleted ? " active" : "")}
-          onClick={() => setHideCompleted(!hideCompleted)}
-          title={hideCompleted ? "Show completed" : "Hide completed"}
-        >
-          <svg width={14 * ts} height={14 * ts} viewBox="0 0 14 14">
-            <path
-              d="M1 7 C3 3.5 5 2.5 7 2.5 C9 2.5 11 3.5 13 7 C11 10.5 9 11.5 7 11.5 C5 11.5 3 10.5 1 7 Z"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.1"
-            />
-            <circle cx="7" cy="7" r="2.1" fill="currentColor" />
-            {hideCompleted && (
-              <line x1="2" y1="12" x2="12" y2="2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-            )}
-          </svg>
-        </button>
-        <button
-          ref={tplEl}
-          className="bar-btn"
-          // Kept off the focus chain, like the ⋯ button: dismissing the menu should leave
-          // the caret where it was. Choosing a template opens the editor, which takes
-          // focus itself.
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={(e) => {
-            // On the Mac, a native NSMenu (Rust builds it from the templates table), popped
-            // under the button's leading edge exactly as the ⋯ menu is; the choice comes
-            // back as a `templates-menu-action` event (App.tsx). On mobile, the in-app
-            // menu from the same model, pinned to the button's right edge at this strip's
-            // scale (state/menus.ts → MenuHost).
-            void openTemplatesMenu(e.currentTarget, ts, { keyboard: keyboardClick(e) }).catch((err) => dbg(`templates menu failed: ${String(err)}`));
-          }}
-          title="Templates"
-          aria-label="Templates"
-          // m8: on mobile it says it opens a menu, and whether that menu is open (the Mac's
-          // native menu is modal, and its DOM stays as it was).
-          aria-haspopup={caps.nativeMenus ? undefined : "menu"}
-          aria-expanded={caps.nativeMenus ? undefined : tplOpen}
-        >
-          <TemplatesGlyph size={14 * ts} />
-        </button>
-        <SyncIndicator scale={ts} />
-        <button
-          className="bar-btn"
-          onClick={() => useSettings.getState().openSettings(true)}
-          title="Settings"
-        >
-          {/* Mobile draws its gear (GearGlyph, V5); the Mac keeps the bare ⚙, which its WebKit
-              draws as text, exactly as before. */}
-          {caps.drawnGear ? <GearGlyph size={14 * ts} /> : "\u2699"}
-        </button>
+        {!present && (
+          <>
+            <button
+              className={"bar-btn" + (hideCompleted ? " active" : "")}
+              onClick={() => setHideCompleted(!hideCompleted)}
+              title={hideCompleted ? "Show completed" : "Hide completed"}
+            >
+              <svg width={14 * ts} height={14 * ts} viewBox="0 0 14 14">
+                <path
+                  d="M1 7 C3 3.5 5 2.5 7 2.5 C9 2.5 11 3.5 13 7 C11 10.5 9 11.5 7 11.5 C5 11.5 3 10.5 1 7 Z"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.1"
+                />
+                <circle cx="7" cy="7" r="2.1" fill="currentColor" />
+                {hideCompleted && (
+                  <line x1="2" y1="12" x2="12" y2="2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+                )}
+              </svg>
+            </button>
+            <button
+              ref={tplEl}
+              className="bar-btn"
+              // Kept off the focus chain, like the ⋯ button: dismissing the menu should leave
+              // the caret where it was. Choosing a template opens the editor, which takes
+              // focus itself.
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                // On the Mac, a native NSMenu (Rust builds it from the templates table), popped
+                // under the button's leading edge exactly as the ⋯ menu is; the choice comes
+                // back as a `templates-menu-action` event (App.tsx). On mobile, the in-app
+                // menu from the same model, pinned to the button's right edge at this strip's
+                // scale (state/menus.ts → MenuHost).
+                void openTemplatesMenu(e.currentTarget, ts, { keyboard: keyboardClick(e) }).catch((err) => dbg(`templates menu failed: ${String(err)}`));
+              }}
+              title="Templates"
+              aria-label="Templates"
+              // m8: on mobile it says it opens a menu, and whether that menu is open (the Mac's
+              // native menu is modal, and its DOM stays as it was).
+              aria-haspopup={caps.nativeMenus ? undefined : "menu"}
+              aria-expanded={caps.nativeMenus ? undefined : tplOpen}
+            >
+              <TemplatesGlyph size={14 * ts} />
+            </button>
+            <SyncIndicator scale={ts} />
+            <button
+              className="bar-btn"
+              onClick={() => useSettings.getState().openSettings(true)}
+              title="Settings"
+            >
+              {/* Mobile draws its gear (GearGlyph, V5); the Mac keeps the bare ⚙, which its WebKit
+                  draws as text, exactly as before. */}
+              {caps.drawnGear ? <GearGlyph size={14 * ts} /> : "\u2699"}
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

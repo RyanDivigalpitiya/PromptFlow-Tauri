@@ -10,7 +10,7 @@
  * with `md = false` every function here behaves exactly as it did before it existed. */
 
 import { Theme } from "./layout";
-import { isList, mdLines, type MdKind } from "./mdLines";
+import { classifyLine, headingLevel, isList, mdLines, type MdKind } from "./mdLines";
 
 export interface StyleSet {
   bold: number[];
@@ -45,10 +45,27 @@ export interface Decl {
   color?: string;
 }
 
+/** Heading scales, indexed by level (index 0, not a heading, is 1). The one table both the run spans'
+ * `em` sizes below and `firstLineScale` read, so a chip can never size its slot by one table
+ * while the text grows by another. */
+export const HEADING_SCALE: readonly number[] = [1, 1.5, 1.25, 1.125];
+
 /** Heading sizes, indexed by level. `em`, so they ride ⌘+/⌘− with everything else, and
  * `--row-line-height` is a UNITLESS number so each one gets a proportionally taller line
- * box for free (measured in WebKit: a 1.5em span's line box is 32.4px against 21.6px). */
-const HEADING_SIZE = ["", "1.5em", "1.25em", "1.125em"];
+ * box for free (measured in WebKit: a 1.5em span's line box is 32.4px against 21.6px).
+ * Exactly "", "1.5em", "1.25em", "1.125em". */
+const HEADING_SIZE = HEADING_SCALE.map((s, i) => (i === 0 ? "" : `${s}em`));
+
+/** How many plain line boxes tall a PROMPT's first line is: its heading's scale when that line
+ * is a `#` / `##` / `###` heading (a heading's line box is 1.35 × its own size), else 1. What
+ * NodeRow sizes the tracker chip's slot by (step 2.3), so the chip centres on the first line's
+ * cap band however big that line is drawn. Only a prompt renders markdown — never ask it of
+ * another kind's text. */
+export function firstLineScale(text: string): number {
+  const nl = text.indexOf("\n");
+  return HEADING_SCALE[headingLevel(classifyLine(nl < 0 ? text : text.slice(0, nl)).kind)];
+}
+
 /** 600, not 700. Plain 400 → heading 600 → bold 700 stays a strictly increasing ladder,
  * so ⌘B inside a heading is still visibly heavier, and a highlighted row's own 600
  * wrapper weight is not outranked. */

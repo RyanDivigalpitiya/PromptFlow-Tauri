@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { api } from "../lib/api";
-import { adjustRangesForEdit, mapOffsetThroughEdit, toggleBold } from "../lib/bold";
+import { adjustRangesAt, mapOffsetThroughEdit, toggleBold, type EditPlace } from "../lib/bold";
 import {
   caretBoxAt,
   caretLineInfo,
@@ -43,11 +43,13 @@ import {
 } from "../lib/runs";
 import { useEditCommandClaims, type EditClaimOps, type StyleWhich } from "../lib/mobileInput";
 import { caps } from "../lib/platform";
+import { afterBoldToggle, type StartBold } from "../lib/startBold";
 import { MOBILE_TEXT_TRAITS } from "../lib/textTraits";
+import { pendingAfterSelection, runsAcrossEdit, toggleAtCaret, type PendingTyping } from "../lib/typingStyle";
 import { setPasteTarget } from "../state/pasteTarget";
 import { tapRegionRef } from "../lib/touchPress";
 import type { NodeRec } from "../lib/types";
-import { applyWrap, wrapAction } from "../lib/wrap";
+import { applyWrap, wrapAction, wrapRuns } from "../lib/wrap";
 import {
   deleteAndFocusPrev,
   moveFocused,
@@ -58,10 +60,13 @@ import {
 } from "../state/controller";
 import { mirror, nodeVersion, subscribeNode } from "../state/mirror";
 import { useSelection } from "../state/selection";
-import { useWindowState } from "../state/windowState";
+import { isTrackedRow } from "../state/tracker";
+import { useWindowState, type CaretIntent } from "../state/windowState";
 
-/** Map a click point to a character offset inside a rendered text element. */
-function textOffsetFromPoint(
+/** Map a click point to a character offset inside a rendered text element (a row's static text; a
+ * tracker label, `ProjectTracker.tsx`'s `pressLabel`). A point that lands outside the element's text
+ * maps to its end. */
+export function textOffsetFromPoint(
   container: HTMLElement,
   x: number,
   y: number,
@@ -121,6 +126,10 @@ function recStyles(rec: NodeRec): StyleSet {
   };
 }
 
+/** How far a completed row's label dims — and, on a project, stage or phase, its tracker chip
+ * (NodeRow), which fades with it as the mockup's `.ol-faded` first line does. */
+export const COMPLETED_OPACITY = 0.55;
+
 /** Completed/highlight styling shared by the static span and the live editor, so
  * focusing never changes metrics or colors. */
 function wrapperStyle(rec: NodeRec, highlightColor: string): React.CSSProperties {
@@ -128,7 +137,7 @@ function wrapperStyle(rec: NodeRec, highlightColor: string): React.CSSProperties
   if (rec.isCompleted) {
     style.textDecoration = "line-through";
     style.textDecorationColor = Theme.completeColor;
-    style.opacity = 0.55;
+    style.opacity = COMPLETED_OPACITY;
   }
   if (rec.isHighlighted) {
     style.color = highlightColor;
@@ -249,6 +258,15 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
   const localBold = useRef<number[]>([]);
   const localItalic = useRef<number[]>([]);
   const localUnderline = useRef<number[]>([]);
+  /** D6's editor half (Project Tracker step 2.4, `lib/startBold.ts`): whether the first text going
+   * into an EMPTY project, stage or phase row starts bold (`armed`), went in bold and is held bold end
+   * to end while it is edited (`held`), or was declined by a ⌘B on the empty row (`declined`). Every
+   * focus session starts armed, and so does every adoption of a change made elsewhere. */
+  const startBold = useRef<StartBold>("armed");
+  /** The pending typing style a ⌘B / ⌘I / ⌘U with a COLLAPSED caret leaves (`lib/typingStyle.ts`, Ryan's
+   * 8.1 change and its companion): an explicit value per style for the next text typed at that caret,
+   * consumed by the next edit, dropped when the caret moves elsewhere, on blur and on an adoption. */
+  const pendingTyping = useRef<PendingTyping | null>(null);
   /** Caret to restore after the next run-DOM rebuild; `snap`: a claimed delete's, moved on to the
    * page's next caret position when it is none (lib/editKeys.ts, `placeCaretAfterDelete`). */
   const caretReq = useRef<CaretReq | null>(null);
@@ -257,23 +275,42 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
   const focusEpoch = useWindowState((s) => (p.isFocused ? s.focusEpoch : 0));
   const caretIntent = useWindowState((s) => (p.isFocused ? s.caretIntent : null));
 
+  /** Whether this focus session's buffer and style refs are seeded (and its start bold and pending
+   * typing style reset) — once per session, so an effect re-run while focused (StrictMode's replay of a
+   * mounted or moved row) keeps the live edit's runs and a ⌘B / ⌘I / ⌘U already pending at the caret. */
+  const seeded = useRef(false);
+
   // Entering/leaving focus: seed/drop the local editing buffer. LAYOUT effect,
   // declared BEFORE the run-DOM builder: the builder reads the style refs in the
   // same commit, and a passive effect would seed them one paint too late (bold
   // text flashed unstyled on focus).
+  //
+  // The refs are seeded HERE, in the effect's own body — never inside a `setLocal` updater — and the
+  // session's other state (`startBold`, `pendingTyping`) is reset beside them, never in one either. React
+  // runs an updater at the call only on its eager path (a fiber with no pending update); otherwise it
+  // runs in the NEXT render, after the builder below has already built this commit's editor from the
+  // refs as the last session left them ([] on a row's first focus), and that render's `value` is the
+  // same text, so nothing rebuilds. In a dev build every row's first focus took that path (StrictMode
+  // re-runs the mount's `setLocal(null)` at the default lane, which the focus's sync render skips), so
+  // a bold project, stage or phase — any styled row — drew plain until its first edit (Ryan's Phase 8
+  // sitting, 2026-12-14; latent since 213b7be; fixed; qa 28 B13). Never put a side effect in an updater.
   useLayoutEffect(() => {
     if (p.isFocused) {
-      setLocal((cur) => {
-        if (cur !== null) return cur;
-        const r = mirror.get(p.nodeId);
-        localBold.current = r?.boldRanges ?? [];
-        localItalic.current = r?.italicRanges ?? [];
-        localUnderline.current = r?.underlineRanges ?? [];
-        return r?.text ?? "";
-      });
+      if (seeded.current) return;
+      seeded.current = true;
+      startBold.current = "armed";
+      pendingTyping.current = null;
+      const r = mirror.get(p.nodeId);
+      localBold.current = r?.boldRanges ?? [];
+      localItalic.current = r?.italicRanges ?? [];
+      localUnderline.current = r?.underlineRanges ?? [];
+      setLocal(r?.text ?? "");
     } else {
+      seeded.current = false;
       setLocal(null);
       pendingSent.current = [];
+      startBold.current = "armed";
+      pendingTyping.current = null;
     }
   }, [p.isFocused, p.nodeId]);
 
@@ -293,7 +330,12 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       return;
     }
     if (pendingSent.current.length !== 0) return;
+    // A change made elsewhere is adopted exactly as it came — a remote change never bolds anything
+    // (D6) — and the start bold re-arms: a hold must not re-bold another window's ⌘B on the next key.
+    // A pending typing style is dropped: it was set against the text that was there.
     if (rec.text !== local) {
+      startBold.current = "armed";
+      pendingTyping.current = null;
       localBold.current = rec.boldRanges;
       localItalic.current = rec.italicRanges;
       localUnderline.current = rec.underlineRanges;
@@ -314,6 +356,8 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       JSON.stringify(localUnderline.current) !==
         JSON.stringify(rec.underlineRanges);
     if (stylesDiffer) {
+      startBold.current = "armed";
+      pendingTyping.current = null;
       localBold.current = rec.boldRanges;
       localItalic.current = rec.italicRanges;
       localUnderline.current = rec.underlineRanges;
@@ -432,6 +476,22 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     return setPasteTarget(p.nodeId, (text) => pasteRef.current?.(text));
   }, [p.isFocused, p.nodeId]);
 
+  // A pending typing style (`pendingTyping`) belongs to the caret it was set at: a selection change that
+  // leaves that collapsed caret — a click, an arrow, a range, the focus elsewhere — drops it. Not while an
+  // IME composes: its marked text moves the caret, and its commit is the insertion the style is for.
+  // `selectionchange` is queued as a task, so the edit a typed key makes (its `input`) consumes the style
+  // before the caret's move after it arrives here.
+  useEffect(() => {
+    if (!p.isFocused) return;
+    const onSelection = () => {
+      if (pendingTyping.current === null || composing.current) return;
+      const el = edRef.current;
+      pendingTyping.current = pendingAfterSelection(pendingTyping.current, el && document.activeElement === el ? selectionOffsets(el) : null);
+    };
+    document.addEventListener("selectionchange", onSelection);
+    return () => document.removeEventListener("selectionchange", onSelection);
+  }, [p.isFocused]);
+
   if (!rec) return null;
 
   const send = (text: string) => {
@@ -455,13 +515,38 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       });
   };
 
+  /** Every edit's style runs (`runsAcrossEdit`, lib/typingStyle.ts): italic and underline carried by
+   * `carry` (the edit's usual adjustment: typed text takes the style before the caret), bold too unless
+   * D6's editor half starts or holds it bold end to end (`boldAcrossEdit`: the first text into an empty
+   * project, stage or phase row; the row's role is read only then) — and a pending typing style, if the
+   * edit inserted text at its caret, given to that text. Every edit consumes the pending style. */
+  const carryRuns = (prev: string, next: string, carry: (ranges: number[]) => number[]) => {
+    const r = runsAcrossEdit(
+      { pending: pendingTyping.current, startBold: startBold.current },
+      { bold: localBold.current, italic: localItalic.current, underline: localUnderline.current },
+      prev,
+      next,
+      () => isTrackedRow(p.nodeId),
+      carry,
+    );
+    pendingTyping.current = null;
+    startBold.current = r.startBold;
+    localBold.current = r.runs.bold;
+    localItalic.current = r.runs.italic;
+    localUnderline.current = r.runs.underline;
+  };
+
   /** Adopt an edited text: adjust every style run across the splice, then render,
-   * restore the caret, and persist. */
-  const commitText = (next: string, caretStart: number, caretEnd = caretStart, snap = false) => {
+   * restore the caret, and persist. Every route text takes into the editor ends here (a typed key,
+   * a paste, an IME commit, dictation and the iPad's keyless claims, the iPhone toolbar's Paste, a
+   * drop), but for the typed delimiter that wraps a selection, which runs `carryRuns` itself.
+   *
+   * `place` says where the edit was made (`adjustRangesAt`, 8.1's review): an edit WebKit made is read at
+   * the caret after it (the default, `caretEnd`) — a key typed after a bold word that a space follows is
+   * that word's, never the space's —, a model splice at the exact span it replaced. */
+  const commitText = (next: string, caretStart: number, caretEnd = caretStart, snap = false, place: EditPlace = { caret: caretEnd }) => {
     const prev = local ?? rec.text;
-    localBold.current = adjustRangesForEdit(localBold.current, prev, next);
-    localItalic.current = adjustRangesForEdit(localItalic.current, prev, next);
-    localUnderline.current = adjustRangesForEdit(localUnderline.current, prev, next);
+    carryRuns(prev, next, (ranges) => adjustRangesAt(ranges, prev, next, place));
     caretReq.current = { start: caretStart, end: caretEnd, snap };
     setLocal(next);
     setStyleEpoch((v) => v + 1);
@@ -481,7 +566,8 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       setStyleEpoch((v) => v + 1);
       return;
     }
-    commitText(next, at, sel?.end ?? at);
+    // Read at the caret WebKit left (the end of what went in), or by the diff alone when there is none.
+    commitText(next, at, sel?.end ?? at, false, { caret: sel ? sel.end : null });
   };
 
   const insertText = (ins: string) => {
@@ -489,16 +575,34 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     if (!el) return;
     const sel = selectionOffsets(el) ?? { start: value.length, end: value.length };
     const next = value.slice(0, sel.start) + ins + value.slice(sel.end);
-    commitText(next, sel.start + ins.length);
+    commitText(next, sel.start + ins.length, undefined, false, { from: sel.start, to: sel.end });
   };
   pasteRef.current = insertText;
 
   /** ⌘B / ⌘I / ⌘U over [selStart, selEnd): the style's runs toggled there, the selection kept,
    * the text re-sent with its runs. The keydown's path — and, on mobile, the edit menu's Bold /
-   * Italic / Underline, which arrive as `formatBold` / `formatItalic` / `formatUnderline`. */
+   * Italic / Underline, which arrive as `formatBold` / `formatItalic` / `formatUnderline`, and the
+   * keyboard bar's B / I / U, which dispatch the key. With the caret COLLAPSED there is nothing to
+   * toggle, so — as on macOS — it flips the style of the text typed NEXT at that caret instead, a
+   * one-shot pending typing style (`toggleAtCaret`, lib/typingStyle.ts), which a second press flips back,
+   * and sends nothing. */
   const toggleStyle = (which: StyleWhich, selStart: number, selEnd: number) => {
     const runs = which === "bold" ? localBold : which === "italic" ? localItalic : localUnderline;
+    if (selStart === selEnd) {
+      // The pending value is the opposite of what typing here would get (D6's start bold included), and
+      // for bold the start bold follows it: a ⌘B ends the hold, and on the empty row plain declines it.
+      // Nothing else changes — neither the text nor a run — so nothing is drawn and nothing SENT: a
+      // set_text here would stamp the node edited for nothing, an undo step that undoes nothing and a
+      // sync push of an unchanged node (8.1's review). The text typed next carries it.
+      const t = toggleAtCaret({ pending: pendingTyping.current, startBold: startBold.current }, which, runs.current, value, selStart, () => isTrackedRow(p.nodeId));
+      pendingTyping.current = t.pending;
+      startBold.current = t.startBold;
+      return;
+    }
+    pendingTyping.current = null;
     runs.current = toggleBold(runs.current, value.length, selStart, selEnd);
+    // A ⌘B ends D6's hold, so its un-bold stays.
+    if (which === "bold") startBold.current = afterBoldToggle(value);
     caretReq.current = { start: selStart, end: selEnd };
     setStyleEpoch((v) => v + 1);
     send(value);
@@ -546,17 +650,10 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       if (action) {
         e.preventDefault();
         const r = applyWrap(action, e.key, value, selStart, selEnd);
-        // Two single-splice adjustments (old→mid, mid→final): a wrap edits TWO
-        // positions, which one adjustRangesForEdit call mis-models.
-        const step = (ranges: number[]) =>
-          adjustRangesForEdit(
-            adjustRangesForEdit(ranges, value, r.mid),
-            r.mid,
-            r.text,
-          );
-        localBold.current = step(localBold.current);
-        localItalic.current = step(localItalic.current);
-        localUnderline.current = step(localUnderline.current);
+        // A wrap edits TWO positions, which one splice mis-models: its runs follow both, placed where
+        // the action makes them, and both delimiters take the first selected character's style
+        // (`wrapRuns`, 8.1's review).
+        carryRuns(value, r.text, (ranges) => wrapRuns(ranges, value.length, action, selStart, selEnd));
         caretReq.current = { start: r.selStart, end: r.selEnd };
         setLocal(r.text);
         setStyleEpoch((v) => v + 1);
@@ -585,6 +682,9 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       commitText(
         value.slice(0, selStart) + e.key + value.slice(selEnd),
         selStart + e.key.length,
+        undefined,
+        false,
+        { from: selStart, to: selEnd },
       );
       return;
     }
@@ -709,7 +809,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
         const r = deleteRange(kind, value, selStart, selEnd);
         if (value.slice(r.from, r.to).includes("\n")) {
           e.preventDefault();
-          commitText(value.slice(0, r.from) + value.slice(r.to), r.from);
+          commitText(value.slice(0, r.from) + value.slice(r.to), r.from, r.from, false, { from: r.from, to: r.to });
           return;
         }
       }
@@ -724,7 +824,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     if (del) {
       e.preventDefault();
       const r = editableDeleteRange(del, el, value, selStart, selEnd);
-      if (r.from !== r.to) commitText(value.slice(0, r.from) + value.slice(r.to), r.from, r.from, true);
+      if (r.from !== r.to) commitText(value.slice(0, r.from) + value.slice(r.to), r.from, r.from, true, { from: r.from, to: r.to });
       return;
     }
 
@@ -831,6 +931,9 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       commitText(
         value.slice(0, bullet.lineStart) + value.slice(bullet.markerEnd),
         bullet.lineStart,
+        undefined,
+        false,
+        { from: bullet.lineStart, to: bullet.markerEnd },
       );
       return;
     }
@@ -841,7 +944,8 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
       // thing on the same line, or the gesture is unpredictable.
       e.preventDefault();
       const r = indentLines(value, selStart, selEnd, decision === "indentText");
-      if (r) commitText(r.text, r.start, r.end);
+      // Several lines may move: no one splice to name, so the diff reads it (as before 8.1's review).
+      if (r) commitText(r.text, r.start, r.end, false, { caret: null });
       return;
     }
     if (decision === "passthrough") {
@@ -853,6 +957,8 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
   };
 
   const onBlur = () => {
+    // A pending typing style is the caret's, and the caret goes with the focus.
+    pendingTyping.current = null;
     const s = useWindowState.getState();
     // The controller's focus-state subscription owns empty-node pruning — a
     // direct call here would double-schedule and the second delete rejects.
@@ -897,7 +1003,7 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
           const sel = el ? selectionOffsets(el) : null;
           if (!sel || sel.start === sel.end) return;
           e.clipboardData.setData("text/plain", value.slice(sel.start, sel.end));
-          commitText(value.slice(0, sel.start) + value.slice(sel.end), sel.start);
+          commitText(value.slice(0, sel.start) + value.slice(sel.end), sel.start, sel.start, false, { from: sel.start, to: sel.end });
         }}
         // NEVER set spellCheck={false} here. In WebKit that attribute is a HARD
         // GATE on the whole text-checking pipeline: Editor::markAllMisspellings-
@@ -919,33 +1025,14 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     <div
       key="static"
       className="node-text-wrap"
-      onMouseDown={(e) => {
-        if (e.button !== 0) return;
-        // Without this, the mousedown's DEFAULT action (post-handler focus steal to
-        // body) blurs the editor the click just focused.
-        e.preventDefault();
-        const sel = useSelection.getState();
-        if (e.shiftKey) {
-          // Shift-click extends a NODE selection from the focused node / live anchor.
-          const anchor =
-            sel.anchor ?? useWindowState.getState().focusId ?? p.nodeId;
-          (document.activeElement as HTMLElement | null)?.blur();
-          useWindowState.getState().clearFocus();
-          sel.start(anchor, p.nodeId);
-          return;
-        }
-        sel.clear();
-        const offset =
-          e.currentTarget &&
-          textOffsetFromPoint(e.currentTarget, e.clientX, e.clientY);
-        useWindowState
-          .getState()
-          .focusNode(
-            p.nodeId,
-            "main",
-            offset != null ? { type: "at", offset } : { type: "end" },
-          );
-      }}
+      onMouseDown={(e) =>
+        pressRowText(e, p.nodeId, () => {
+          const offset =
+            e.currentTarget &&
+            textOffsetFromPoint(e.currentTarget, e.clientX, e.clientY);
+          return offset != null ? { type: "at", offset } : { type: "end" };
+        })
+      }
     >
       <StaticText
         rec={rec}
@@ -956,6 +1043,29 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
     </div>
   );
 });
+
+/** A left press on a row's static text — or on its tracker chip (NodeRow, step 2.3), which is
+ * the text's START: ⇧ extends a NODE selection from the live anchor or the focused node; any other
+ * press clears the selection and focuses the row with the caret `caret()` names (read only then,
+ * inside the press). Other buttons are left alone. */
+export function pressRowText(e: React.MouseEvent, nodeId: string, caret: () => CaretIntent): void {
+  if (e.button !== 0) return;
+  // Without this, the mousedown's DEFAULT action (post-handler focus steal to
+  // body) blurs the editor the click just focused.
+  e.preventDefault();
+  const sel = useSelection.getState();
+  if (e.shiftKey) {
+    // Shift-click extends a NODE selection from the focused node / live anchor.
+    const anchor =
+      sel.anchor ?? useWindowState.getState().focusId ?? nodeId;
+    (document.activeElement as HTMLElement | null)?.blur();
+    useWindowState.getState().clearFocus();
+    sel.start(anchor, nodeId);
+    return;
+  }
+  sel.clear();
+  useWindowState.getState().focusNode(nodeId, "main", caret());
+}
 
 /** Clip flat [loc,len] ranges to [lo,hi) and rebase to lo — for markdown of a
  * selection slice. */

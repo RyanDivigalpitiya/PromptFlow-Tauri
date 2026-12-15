@@ -21,7 +21,8 @@ function tree(spec: Record<string, Spec>): TaskTree {
     get: (id) =>
       spec[id] && {
         isCompleted: spec[id].done ?? false,
-        kind: spec[id].kind ?? "bulletPoint",
+        // A checkbox unless said otherwise: only a checkbox can BE the task (Ryan, 2026-12-15).
+        kind: spec[id].kind ?? "checkbox",
       },
   };
 }
@@ -98,13 +99,68 @@ describe("currentTaskId", () => {
     ).toBeNull();
   });
 
-  it("takes a checkbox as a task like any other node", () => {
+  it("takes a checkbox as the task", () => {
     expect(
       taskIn({
         Example: { parent: null },
         Box: { parent: "Example", kind: "checkbox" },
       }),
     ).toBe("Box");
+  });
+});
+
+describe("currentTaskId, bullets (only a checkbox is a task)", () => {
+  it("never shows a bullet as the task — it steps over one", () => {
+    expect(
+      taskIn({
+        Example: { parent: null },
+        Point: { parent: "Example", kind: "bulletPoint" },
+        Box: { parent: "Example" },
+      }),
+    ).toBe("Box");
+  });
+
+  it("…but DESCENDS into it, so a checkbox under a bullet is never hidden", () => {
+    expect(
+      taskIn({
+        Example: { parent: null },
+        Point: { parent: "Example", kind: "bulletPoint" },
+        "Box under the bullet": { parent: "Point" },
+        "Later box": { parent: "Example" },
+      }),
+    ).toBe("Box under the bullet");
+  });
+
+  it("backtracks out of a bullet with no open checkbox under it", () => {
+    expect(
+      taskIn({
+        Example: { parent: null },
+        Point: { parent: "Example", kind: "bulletPoint" },
+        "a detail": { parent: "Point", kind: "bulletPoint" },
+        "done box": { parent: "Point", done: true },
+        Box: { parent: "Example" },
+      }),
+    ).toBe("Box");
+  });
+
+  it("a checkbox whose children are only bullets IS the task", () => {
+    expect(
+      taskIn({
+        Example: { parent: null },
+        Box: { parent: "Example" },
+        "a detail": { parent: "Box", kind: "bulletPoint" },
+      }),
+    ).toBe("Box");
+  });
+
+  it("has no task when only bullets are left", () => {
+    expect(
+      taskIn({
+        Example: { parent: null },
+        Point: { parent: "Example", kind: "bulletPoint" },
+        "a detail": { parent: "Point", kind: "bulletPoint" },
+      }),
+    ).toBeNull();
   });
 });
 
@@ -232,7 +288,7 @@ describe("walkCurrentTask", () => {
   it("terminates on a cycle instead of walking forever", () => {
     const cyclic: TaskTree = {
       childrenOf: (p) => (p === "A" ? ["B"] : p === "B" ? ["A"] : []),
-      get: () => ({ isCompleted: false, kind: "bulletPoint" }),
+      get: () => ({ isCompleted: false, kind: "checkbox" }),
     };
     expect(currentTaskId(cyclic, "A")).toBe("B");
   });

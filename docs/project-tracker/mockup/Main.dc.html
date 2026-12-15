@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PromptFlow desktop, three-pane layout</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./pt.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:inherit}a:hover{color:inherit}
+</style>
+</helmet>
+<div class="pf {{ rootMods }}" style="width: 1440px; height: 900px">
+
+<header class="pf-topbar">
+<span class="pf-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+<div class="pf-tb-group">
+<button type="button" class="pf-btn off" aria-label="Back"><svg class="ic" viewBox="0 0 14 14" aria-hidden="true"><path d="M8.6 3 L4.6 7 L8.6 11"></path></svg></button>
+<button type="button" class="pf-btn off" aria-label="Forward"><svg class="ic" viewBox="0 0 14 14" aria-hidden="true"><path d="M5.4 3 L9.4 7 L5.4 11"></path></svg></button>
+</div>
+<span class="pf-tb-title"></span>
+<div class="pf-tb-group">
+<a class="pf-btn" href="Presentation.dc.html" aria-label="Presentation Mode" title="Presentation Mode"><svg class="ic ic-play" viewBox="0 0 14 14" aria-hidden="true"><path d="M4.4 2.7 L11.2 7 L4.4 11.3 Z"></path></svg></a>
+<button type="button" class="pf-btn on" aria-label="Focus pane" title="Focus pane"><svg class="ic" viewBox="0 0 14 14" aria-hidden="true"><rect x="1.6" y="1.6" width="10.8" height="10.8" rx="2.2"></rect><rect class="ic-fill" x="1.6" y="1.6" width="4.1" height="10.8" rx="2.2"></rect><path d="M5.7 1.6 V12.4"></path></svg></button>
+<button type="button" class="pf-btn" aria-label="Hide completed" title="Hide completed"><svg class="ic" viewBox="0 0 14 14" aria-hidden="true"><path d="M1 7 C3 3.5 5 2.5 7 2.5 C9 2.5 11 3.5 13 7 C11 10.5 9 11.5 7 11.5 C5 11.5 3 10.5 1 7 Z"></path><circle class="ic-solid" cx="7" cy="7" r="2.1"></circle></svg></button>
+<button type="button" class="pf-btn" aria-label="Templates" title="Templates"><svg class="ic" viewBox="0 0 14 14" aria-hidden="true"><path d="M3.1 1.8 H8.3 L10.9 4.4 V12.2 H3.1 Z"></path><path d="M8.3 1.8 V4.4 H10.9"></path><path d="M5 6.7 H7.2"></path><path d="M5 8.7 H9"></path><path d="M5 10.4 H8.2"></path></svg></button>
+<button type="button" class="pf-btn" aria-label="Settings" title="Settings"><svg class="ic" viewBox="0 0 14 14" aria-hidden="true"><path d="M5.79 2.93 L6.03 1.49 L7.97 1.49 L8.21 2.93 L9.03 3.27 L10.21 2.41 L11.59 3.79 L10.73 4.97 L11.07 5.79 L12.51 6.03 L12.51 7.97 L11.07 8.21 L10.73 9.03 L11.59 10.21 L10.21 11.59 L9.03 10.73 L8.21 11.07 L7.97 12.51 L6.03 12.51 L5.79 11.07 L4.97 10.73 L3.79 11.59 L2.41 10.21 L3.27 9.03 L2.93 8.21 L1.49 7.97 L1.49 6.03 L2.93 5.79 L3.27 4.97 L2.41 3.79 L3.79 2.41 L4.97 3.27 Z"></path><circle cx="7" cy="7" r="1.75"></circle></svg></button>
+</div>
+</header>
+
+<div class="pf-body">
+
+<aside class="fp" aria-label="Focus Pane">
+<div class="fp-row">
+<div class="fp-lead"><span class="fp-handle" aria-hidden="true"><svg viewBox="0 0 6 10" width="6" height="10"><circle cx="1" cy="1" r="1"></circle><circle cx="5" cy="1" r="1"></circle><circle cx="1" cy="5" r="1"></circle><circle cx="5" cy="5" r="1"></circle><circle cx="1" cy="9" r="1"></circle><circle cx="5" cy="9" r="1"></circle></svg></span><span class="fp-index">1</span></div>
+<div class="fp-body"><span class="fp-title">SPARC CS: Alpha.28</span><span class="fp-note">Firmware v2.0.0 + Dynamic DB List + New Exp…</span><span class="fp-task">Execute loop → establish what issue is</span>
+<div class="fp-stages"><div class="fp-track"><span class="fp-thumb fp-s2"></span><button type="button" class="fp-stage">Planning</button><button type="button" class="fp-stage">Building</button><button type="button" class="fp-stage cur">Testing</button><button type="button" class="fp-stage">Deploying</button></div></div></div>
+</div>
+<div class="fp-row">
+<div class="fp-lead"><span class="fp-handle" aria-hidden="true"><svg viewBox="0 0 6 10" width="6" height="10"><circle cx="1" cy="1" r="1"></circle><circle cx="5" cy="1" r="1"></circle><circle cx="1" cy="5" r="1"></circle><circle cx="5" cy="5" r="1"></circle><circle cx="1" cy="9" r="1"></circle><circle cx="5" cy="9" r="1"></circle></svg></span><span class="fp-index">2</span></div>
+<div class="fp-body"><span class="fp-title">Neptune Client: BETA.N</span><span class="fp-note">Database Dynamic List + Login Screen + Permi…</span><span class="fp-task">Feedback</span>
+<div class="fp-stages"><div class="fp-track"><span class="fp-thumb fp-s2"></span><button type="button" class="fp-stage">Planning</button><button type="button" class="fp-stage">Building</button><button type="button" class="fp-stage cur">Testing</button><button type="button" class="fp-stage">Deploying</button></div></div></div>
+</div>
+<div class="fp-row">
+<div class="fp-lead"><span class="fp-handle" aria-hidden="true"><svg viewBox="0 0 6 10" width="6" height="10"><circle cx="1" cy="1" r="1"></circle><circle cx="5" cy="1" r="1"></circle><circle cx="1" cy="5" r="1"></circle><circle cx="5" cy="5" r="1"></circle><circle cx="1" cy="9" r="1"></circle><circle cx="5" cy="9" r="1"></circle></svg></span><span class="fp-index">3</span></div>
+<div class="fp-body"><span class="fp-title">Neptune Client: BETA.N</span><span class="fp-note">RVS Calibration Procedure + RVS Validation + …</span><span class="fp-task">Investigate: Keyence</span>
+<div class="fp-stages"><div class="fp-track"><span class="fp-thumb"></span><button type="button" class="fp-stage cur">Planning</button><button type="button" class="fp-stage">Building</button><button type="button" class="fp-stage">Testing</button><button type="button" class="fp-stage">Deploying</button></div></div></div>
+</div>
+<div class="fp-row">
+<div class="fp-lead"><span class="fp-handle" aria-hidden="true"><svg viewBox="0 0 6 10" width="6" height="10"><circle cx="1" cy="1" r="1"></circle><circle cx="5" cy="1" r="1"></circle><circle cx="1" cy="5" r="1"></circle><circle cx="5" cy="5" r="1"></circle><circle cx="1" cy="9" r="1"></circle><circle cx="5" cy="9" r="1"></circle></svg></span><span class="fp-index">4</span></div>
+<div class="fp-body"><span class="fp-title">SPARC CS: Alpha.N</span><span class="fp-note">Multi-Board Connectivity</span><span class="fp-task">update dev plan</span>
+<div class="fp-stages"><div class="fp-track"><span class="fp-thumb"></span><button type="button" class="fp-stage cur">Planning</button><button type="button" class="fp-stage">Building</button><button type="button" class="fp-stage">Testing</button><button type="button" class="fp-stage">Deploying</button></div></div></div>
+</div>
+<div class="fp-row">
+<div class="fp-lead"><span class="fp-handle" aria-hidden="true"><svg viewBox="0 0 6 10" width="6" height="10"><circle cx="1" cy="1" r="1"></circle><circle cx="5" cy="1" r="1"></circle><circle cx="1" cy="5" r="1"></circle><circle cx="5" cy="5" r="1"></circle><circle cx="1" cy="9" r="1"></circle><circle cx="5" cy="9" r="1"></circle></svg></span><span class="fp-index">5</span></div>
+<div class="fp-body"><span class="fp-title">SPARC CS: Alpha.N</span><span class="fp-note">Validate Automated Data Analysis</span><span class="fp-task">Data Actions panel</span>
+<div class="fp-stages"><div class="fp-track"><span class="fp-thumb"></span><button type="button" class="fp-stage cur">Planning</button><button type="button" class="fp-stage">Building</button><button type="button" class="fp-stage">Testing</button><button type="button" class="fp-stage">Deploying</button></div></div></div>
+</div>
+<div class="fp-row">
+<div class="fp-lead"><span class="fp-handle" aria-hidden="true"><svg viewBox="0 0 6 10" width="6" height="10"><circle cx="1" cy="1" r="1"></circle><circle cx="5" cy="1" r="1"></circle><circle cx="1" cy="5" r="1"></circle><circle cx="5" cy="5" r="1"></circle><circle cx="1" cy="9" r="1"></circle><circle cx="5" cy="9" r="1"></circle></svg></span><span class="fp-index">6</span></div>
+<div class="fp-body"><span class="fp-title">Neptune Client: BETA.N</span><span class="fp-note">SPARC Video Monitoring System (VMS) + Vide…</span><span class="fp-task">Build Network</span>
+<div class="fp-stages"><div class="fp-track"><span class="fp-thumb"></span><button type="button" class="fp-stage cur">Planning</button><button type="button" class="fp-stage">Building</button><button type="button" class="fp-stage">Testing</button><button type="button" class="fp-stage">Deploying</button></div></div></div>
+</div>
+</aside>
+
+<main class="pf-main">
+
+<section class="pt-pane" style="height: {{ paneH }}" aria-label="Project Tracker">
+<div class="pt-list">
+<sc-for list="{{ projects }}" as="p" hint-placeholder-count="2">
+<section class="{{ p.cls }}">
+<div class="pt-phead">
+<span class="pt-pname">{{ p.name }}</span>
+<button type="button" class="pt-pcaret" onClick="{{ p.fold }}" aria-label="{{ p.foldLabel }}" aria-expanded="{{ p.isOpen }}"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6 L8 10 L12 6"></path></svg></button>
+</div>
+<div class="pt-fold"><div class="pt-foldclip">
+<div class="pt-lane">
+<sc-for list="{{ p.stages }}" as="s" hint-placeholder-count="3">
+<div class="pt-stage">
+<div class="pt-shead"><span class="pt-skey">STAGE:</span><span class="pt-sname">{{ s.name }}</span><span class="pt-srule"></span></div>
+<div class="pt-chevs">
+<sc-for list="{{ s.phases }}" as="ph" hint-placeholder-count="4">
+<div class="{{ ph.cls }}">
+<button type="button" class="pt-chev" onClick="{{ ph.toggle }}" aria-expanded="{{ ph.isOpen }}" aria-label="{{ ph.label }}">
+<span class="pt-grow"><span class="pt-growin"><span class="pt-word">Phase</span></span></span>
+<sc-if value="{{ ph.todo }}" hint-placeholder-val="{{ true }}"><span class="{{ ph.discCls }}">{{ ph.n }}</span></sc-if>
+<sc-if value="{{ ph.done }}" hint-placeholder-val="{{ false }}"><span class="pt-disc pt-disc-done"><svg class="ck" viewBox="0 0 13 10" aria-hidden="true"><g transform="translate(-1893, -566)"><polygon points="1903.82045 566 1897.57123 571.966851 1896.19214 570.80663 1895.03487 569.839794 1893 572.058932 1894.16689 573.025768 1896.63572 575.088383 1897.71584 576 1906 568.090166"></polygon></g></svg></span></sc-if>
+<span class="pt-grow"><span class="pt-growin"><span class="pt-title">{{ ph.title }}</span></span></span>
+</button>
+<sc-if value="{{ ph.done }}" hint-placeholder-val="{{ false }}"><div class="pt-under"><span class="pt-donetag">Phase {{ ph.n }}</span></div></sc-if>
+</div>
+</sc-for>
+</div>
+</div>
+<sc-if value="{{ s.notLast }}" hint-placeholder-val="{{ true }}"><span class="pt-sdiv" aria-hidden="true"><span class="pt-sbar"></span></span></sc-if>
+</sc-for>
+</div>
+</div></div>
+</section>
+</sc-for>
+</div>
+</section>
+
+<div class="pf-split"><button type="button" class="pf-splithit" aria-label="Resize the Project Tracker pane" onPointerDown="{{ gripDown }}" onPointerMove="{{ gripMove }}" onPointerUp="{{ gripUp }}" onPointerCancel="{{ gripUp }}"><span class="pf-splitgrip"></span></button></div>
+
+<section class="ol" aria-label="Outliner">
+<div class="ol-row"><span class="ol-g"><i class="ol-dot"></i></span><div class="ol-first"><span class="ol-text">WEEKLY UPDATE</span></div></div>
+<div class="ol-row"><span class="ol-g"><i class="ol-dash"></i></span><div class="ol-first"><span class="ol-rule"></span></div></div>
+<div class="ol-row"><span class="ol-g"><svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle class="ol-ring" cx="7" cy="7" r="6.4"></circle><path class="ol-wedge" d="M7 7 L7 0.6 A6.4 6.4 0 0 1 13.4 7 Z"></path><circle class="ol-core" cx="7" cy="7" r="2"></circle></svg></span><div class="ol-first"><span class="ol-text ol-b">TODO</span><span class="ol-caret shut"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+<div class="ol-row"><span class="ol-g"><svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle class="ol-ring" cx="7" cy="7" r="6.4"></circle><path class="ol-wedge" d="M7 7 L7 0.6 A6.4 6.4 0 0 1 13.4 7 Z"></path><circle class="ol-core" cx="7" cy="7" r="2"></circle></svg></span><div class="ol-first"><span class="ol-text ol-b">Nightly Build</span><span class="ol-caret shut"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+
+<div class="ol-row"><span class="ol-g"><svg class="ol-box" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.25"></circle></svg></span><div class="ol-first"><span class="ol-chip ol-chip-key">Project</span><span class="ol-text ol-b">SPARC Neptune</span><span class="ol-caret"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+<div class="ol-row ol-d1"><span class="ol-g"><svg class="ol-box" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.25"></circle></svg></span><div class="ol-first"><span class="ol-chip ol-chip-key">Stage 1</span><span class="ol-text ol-b">ALPHA</span><span class="ol-caret"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+<div class="ol-row ol-d2"><span class="ol-g"><svg class="ol-box ok" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.25"></circle><path class="tick" d="M4.4 7.2 L6.3 9.1 L9.7 5.1"></path></svg></span><div class="ol-first ol-faded"><span class="ol-chip ol-chip-phase">Phase 1</span><span class="ol-text ol-b">Title typed here</span><span class="ol-caret shut"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+<div class="ol-row ol-d2"><span class="ol-g"><svg class="ol-box ok" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.25"></circle><path class="tick" d="M4.4 7.2 L6.3 9.1 L9.7 5.1"></path></svg></span><div class="ol-first ol-faded"><span class="ol-chip ol-chip-phase">Phase 2</span><span class="ol-text ol-b">Title typed here</span><span class="ol-caret shut"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+<div class="ol-row ol-d2"><span class="ol-g"><svg class="ol-box ok" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.25"></circle><path class="tick" d="M4.4 7.2 L6.3 9.1 L9.7 5.1"></path></svg></span><div class="ol-first ol-faded"><span class="ol-chip ol-chip-phase">Phase 3</span><span class="ol-text ol-b">Title typed here</span><span class="ol-caret shut"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+<div class="ol-row ol-d2"><span class="ol-g"><svg class="ol-box" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.25"></circle></svg></span><div class="ol-first"><span class="ol-chip ol-chip-phase">Phase 4</span><span class="ol-text ol-b">RVS Validation R2</span><span class="ol-caret"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+<div class="ol-row ol-d3"><span class="ol-g"><svg class="ol-box" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5"></circle></svg></span><div class="ol-first"><span class="ol-text">Investigate: Keyence</span></div></div>
+<div class="ol-row ol-d2"><span class="ol-g"><svg class="ol-box" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.25"></circle></svg></span><div class="ol-first"><span class="ol-chip ol-chip-phase">Phase 5</span><span class="ol-text ol-b">Title typed here</span><span class="ol-caret shut"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+<div class="ol-row ol-d2"><span class="ol-g"><svg class="ol-box" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5"></circle></svg></span><div class="ol-first"><span class="ol-text">Feedback</span></div></div>
+<div class="ol-row ol-d1"><span class="ol-g"><svg class="ol-box" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.25"></circle></svg></span><div class="ol-first"><span class="ol-chip ol-chip-key">Stage 2</span><span class="ol-text ol-b">BETA</span><span class="ol-caret shut"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+<div class="ol-row ol-d1"><span class="ol-g"><svg class="ol-box" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.25"></circle></svg></span><div class="ol-first"><span class="ol-chip ol-chip-key">Stage 3</span><span class="ol-text ol-b">V1 RELEASE</span><span class="ol-caret shut"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+<div class="ol-row"><span class="ol-g"><svg class="ol-box" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.25"></circle></svg></span><div class="ol-first"><span class="ol-chip ol-chip-key">Project</span><span class="ol-text ol-b">SPARC Chemical Sensing</span><span class="ol-caret shut"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+<div class="ol-row"><span class="ol-g"><svg class="ol-box" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.25"></circle></svg></span><div class="ol-first"><span class="ol-chip ol-chip-key">Project</span><span class="ol-text ol-b">SPARC Fleet</span><span class="ol-caret shut"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+<div class="ol-row"><span class="ol-g"><svg class="ol-box" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6.25"></circle></svg></span><div class="ol-first"><span class="ol-chip ol-chip-key">Project</span><span class="ol-text ol-b">SPARC Fleet iOS</span><span class="ol-caret shut"><svg class="ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 L6 7.5 L9 4.5"></path></svg></span></div></div>
+</section>
+
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"pinHandle":{"editor":"boolean","default":false,"section":"Divider"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  state = { open: {}, shut: {}, paneH: 338, resizing: false };
+
+  // The tracker mirrors the outline: PROJECT > STAGE > PHASE. [title, done].
+  data() {
+    const T = 'Title typed here';
+    const todo = (n) => Array.from({ length: n }, () => [T, 0]);
+    return [
+      { id: 'nep', name: 'SPARC Neptune', stages: [
+        { name: 'Alpha', phases: [[T, 1], [T, 1], [T, 1], ['RVS Validation R2', 0], [T, 0]] },
+        { name: 'Beta', phases: todo(4) },
+        { name: 'V1 Release', phases: todo(3) },
+      ] },
+      { id: 'cs', name: 'SPARC Chemical Sensing', stages: [
+        { name: 'Alpha', phases: [[T, 1], ['Multi-RMD Boards', 0], [T, 0], [T, 0], [T, 0]] },
+        { name: 'Beta', phases: todo(4) },
+        { name: 'V1 Release', phases: todo(3) },
+      ] },
+      { id: 'fleet', name: 'SPARC Fleet', stages: [
+        { name: 'Alpha', phases: todo(5) },
+        { name: 'Beta', phases: todo(4) },
+        { name: 'V1 Release', phases: todo(3) },
+      ] },
+      { id: 'ios', name: 'SPARC Fleet iOS', stages: [
+        { name: 'Alpha', phases: todo(5) },
+        { name: 'Beta', phases: todo(4) },
+        { name: 'V1 Release', phases: todo(3) },
+      ] },
+    ];
+  }
+
+  toggle(key, wasOpen) {
+    const open = Object.assign({}, (this.state || {}).open);
+    open[key] = !wasOpen;
+    this.setState({ open });
+  }
+
+  fold(id) {
+    const shut = Object.assign({}, (this.state || {}).shut);
+    shut[id] = !shut[id];
+    this.setState({ shut });
+  }
+
+  gripDown = (e) => {
+    if (e.currentTarget.setPointerCapture) e.currentTarget.setPointerCapture(e.pointerId);
+    this.drag = { y: e.clientY, h: (this.state || {}).paneH || 338 };
+    this.setState({ resizing: true });
+  };
+  gripMove = (e) => {
+    if (!this.drag) return;
+    const h = Math.max(96, Math.min(640, this.drag.h + e.clientY - this.drag.y));
+    this.setState({ paneH: h });
+  };
+  gripUp = () => {
+    if (!this.drag) return;
+    this.drag = null;
+    this.setState({ resizing: false });
+  };
+
+  renderVals() {
+    const st = this.state || {};
+    const open = st.open || {};
+    const shut = st.shut || {};
+    const projects = this.data().map((p) => {
+      let first = null;
+      const stages = p.stages.map((s, si) => ({
+        name: s.name,
+        notLast: si < p.stages.length - 1,
+        phases: s.phases.map((ph, pi) => {
+          const key = p.id + ':' + si + ':' + pi;
+          const done = !!ph[1];
+          if (!done && first === null) first = key;
+          // Until it is clicked, the first incomplete phase is the one shown expanded.
+          const isOpen = key in open ? !!open[key] : key === first;
+          const n = pi + 1;
+          return {
+            n,
+            title: ph[0],
+            done,
+            todo: !done,
+            isOpen,
+            cls: 'pt-cell' + (done ? ' pt-done' : '') + (isOpen ? ' pt-open' : ''),
+            discCls: 'pt-disc' + (n > 9 ? ' pt-d2' : ''),
+            label: 'Phase ' + n + ', ' + ph[0] + (done ? ', complete' : ''),
+            toggle: () => this.toggle(key, isOpen),
+          };
+        }),
+      }));
+      const isShut = !!shut[p.id];
+      return {
+        name: p.name,
+        stages,
+        isOpen: !isShut,
+        cls: 'pt-project' + (isShut ? ' pt-shut' : ''),
+        foldLabel: (isShut ? 'Expand ' : 'Collapse ') + p.name,
+        fold: () => this.fold(p.id),
+      };
+    });
+    const mods = [];
+    // Off (the default) is the desktop at rest: no divider line and no handle until the
+    // pointer comes near. On shows them as they look hovered.
+    if (this.props.pinHandle ?? false) mods.push('pf-pin');
+    if (st.resizing) mods.push('pf-resizing');
+    return {
+      rootMods: mods.join(' '),
+      paneH: (st.paneH || 338) + 'px',
+      projects,
+      gripDown: this.gripDown,
+      gripMove: this.gripMove,
+      gripUp: this.gripUp,
+    };
+  }
+}
+</script>
+</body>
+</html>

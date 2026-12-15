@@ -587,6 +587,7 @@ mod tests {
             stage: Default::default(),
             prefers_executing: false,
             focus_position: None,
+            tracker_role: None,
             bold_ranges: vec![],
             italic_ranges: vec![],
             underline_ranges: vec![],

@@ -18,12 +18,12 @@ import {
 import { revealNode, setStage } from "../state/controller";
 import { focusMembers, useFocusPane } from "../state/focusPane";
 import { api } from "../lib/api";
-import { caps, isPhantomPress, phonePaneOverlay, stampedBy, usePhonePaneOverlay } from "../lib/platform";
+import { caps, phonePaneOverlay, stampedBy, usePhonePaneOverlay } from "../lib/platform";
 import { claimLivePress, PressMark, trackPress, type PressSource } from "../lib/pointerSession";
 import {
   abortOnSecondTouch,
   BELT_MS,
-  BELT_PX,
+  eatGripCompat,
   followTouch,
   followVelocity,
   installTouchHost,
@@ -43,8 +43,13 @@ import {
   subscribeStructure,
 } from "../state/mirror";
 import { useStripForcedShut } from "../state/keyboard";
+import { currentTracker } from "../state/tracker";
+import { firstLineEnd } from "../lib/trackerLabel";
+import { IconNotes } from "../icons/IconNotes";
+import { TRACKER_COLUMN_FLOOR } from "../lib/trackerPane";
 import { useWindowWidth } from "../lib/windowChrome";
 import { setPaneMounted } from "../state/paneDrawer";
+import { usePresenting } from "../state/presentation";
 import { paneSwipeClaims, selectingText, swipeCommits } from "../state/touchOutline";
 import { useSettings } from "../state/settings";
 import {
@@ -55,8 +60,9 @@ import {
 } from "../state/windowState";
 
 /** The collapsible strip mirroring the highlighted (⌘⇧F) nodes:
- * ⠿ handle · numbered accent disc · bold accent title, the first line of its NOTE when
- * it has one, the node's CURRENT TASK, and its STAGE selector along the bottom.
+ * ⠿ handle · numbered disc · the chips naming the PROJECT and PHASE its current task belongs to,
+ * the first line of its NOTE when it has one, its STAGE selector (work inside a phase only), and
+ * the node's CURRENT TASK (Ryan's 2026-12-15 mockup).
  * Clicking the text REVEALS its current task in the outline (the pinned node itself when
  * it has none); clicking the disc shows or hides that row's stage selector; clicking a
  * stage sets it; the handle drag reorders the device-local priority order and shows a
@@ -80,41 +86,11 @@ import {
  * drifts a few points stays a tap. */
 const DISMISS_FROM_PX = 10;
 
-/** After a finger's MOVED grip drag on the iPhone's drawer, iOS can still send that press's compat
- * mousedown, mouseup and click — at the press's START point (measured: C5a's phone check, a 36 pt
- * narrowing drag from x 316 got all three at 316, by then over the scrim, which closed the drawer; a
- * widening drag's would land inside the pane, on a stage segment or a member's title). The grip is
- * `touch-action: none`, so no pan cancels them. Eaten here, each type at most once, within BELT_PX of
- * the press's start or its end, until BELT_MS after the lift (the compat belt's numbers, Phase 11);
- * any new press ends it at once, so a real tap that follows is never eaten. Window capture: before
- * React's handlers. The phone's drawer only (`phonePaneOverlay()` at the release): the iPad's grip is
- * Phase 11's, unchanged, and so is a regular-width phone page's in-grid sidebar's. */
-function eatGripCompat(start: { x: number; y: number }, end: { x: number; y: number }): void {
-  const until = performance.now() + BELT_MS;
-  const types = ["mousedown", "mouseup", "click"];
-  const eaten = new Set<string>();
-  const near = (m: MouseEvent, p: { x: number; y: number }) => Math.hypot(m.clientX - p.x, m.clientY - p.y) <= BELT_PX;
-  const eat = (e: Event) => {
-    const m = e as MouseEvent;
-    if (performance.now() > until) return off();
-    if (eaten.has(e.type) || !(near(m, start) || near(m, end))) return;
-    eaten.add(e.type);
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    if (eaten.size === types.length) off();
-  };
-  const onDown = (e: Event) => {
-    if (!isPhantomPress(e as PointerEvent)) off();
-  };
-  const timer = window.setTimeout(() => off(), BELT_MS);
-  function off() {
-    window.clearTimeout(timer);
-    for (const t of types) window.removeEventListener(t, eat, true);
-    window.removeEventListener("pointerdown", onDown, true);
-  }
-  for (const t of types) window.addEventListener(t, eat, true);
-  window.addEventListener("pointerdown", onDown, true);
-}
+/* After a finger's MOVED grip drag on the iPhone's drawer, iOS can still send that press's compat
+ * mousedown, mouseup and click at the press's START point, by then over the scrim (measured: C5a's
+ * phone check) — `eatGripCompat` (lib/touchPress.ts) eats them. The phone's drawer only
+ * (`phonePaneOverlay()` at the release): the iPad's grip is Phase 11's, unchanged, and so is a
+ * regular-width phone page's in-grid sidebar's. */
 
 /** Re-render whenever `id`'s node record changes (text/style/kind), so a focus row's
  * title tracks live edits from THIS or any other window — the pane's own structure
@@ -138,9 +114,10 @@ function useNodeRec(id: string) {
  * and the same one whose absence left mirrored titles stale. */
 function useCurrentTask(focusedId: string): NodeRec | null {
   const { chain, visited } = walkCurrentTask(mirror, focusedId);
-  // Re-subscribe only when the visited SET changes; the closures below are recreated with
-  // it, so a stale `visited` can never outlive the key that describes it.
-  const key = visited.join("\u0000");
+  const taskId = chain.length === 0 ? null : chain[chain.length - 1];
+  // Re-subscribe only when the visited SET (or the task) changes; the closures below are recreated
+  // with it, so a stale `visited` can never outlive the key that describes it.
+  const key = visited.join("\u0000") + "\u0001" + (taskId ?? "");
   const subscribe = useMemo(
     () => (cb: () => void) => {
       const offs = visited.map((id) => subscribeNode(id)(cb));
@@ -151,13 +128,22 @@ function useCurrentTask(focusedId: string): NodeRec | null {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` describes `visited`
     [key],
   );
+  // The snapshot reads only what the walk and the display READ: the task's whole record (its text is
+  // shown) and, for every other visited node, its kind and completion — so typing into a bullet the
+  // walk descended through (a checkbox-only walk descends through many) re-renders nothing.
   const version = useCallback(
-    () => visited.map(nodeVersion).join(","),
+    () =>
+      visited
+        .map((v) => {
+          if (v === taskId) return "t" + nodeVersion(v);
+          const r = mirror.get(v);
+          return r ? r.kind + (r.isCompleted ? "1" : "0") : "-";
+        })
+        .join(","),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` describes `visited`
     [key],
   );
   useSyncExternalStore(subscribe, version);
-  const taskId = chain.length === 0 ? null : chain[chain.length - 1];
   return taskId === null ? null : (mirror.get(taskId) ?? null);
 }
 
@@ -170,6 +156,41 @@ function firstNoteLine(note: string): string | null {
     if (t) return t;
   }
   return null;
+}
+
+/** A node's text up to its first line break — what a chip names it by. */
+function firstLine(text: string): string {
+  return text.slice(0, firstLineEnd(text)).trim();
+}
+
+/** The tracked project and phase `id` sits in: the nearest ancestor-or-self the Project Tracker
+ * derives a role for (only projects, stages and phases have one, and a phase's subtree none), so
+ * the first role met walking up decides — a phase names its project, a stage its project and no
+ * phase, a project itself. Neither when nothing above it is tracked. */
+function trackerPlace(id: string): { project: string | null; phase: string | null } {
+  const roles = currentTracker().roles;
+  let cur: string | null = id;
+  for (let guard = 0; cur !== null && guard < 10_000; guard++) {
+    const role = roles.get(cur);
+    if (role) {
+      if (role.role === "phase") return { project: role.project, phase: cur };
+      if (role.role === "stage") return { project: role.project, phase: null };
+      return { project: cur, phase: null };
+    }
+    cur = mirror.get(cur)?.parent ?? null;
+  }
+  return { project: null, phase: null };
+}
+
+/** One head chip, naming node `id` by its first line; subscribed to that node, so a rename in any
+ * window repaints it. */
+function FocusChip({ id, tone }: { id: string; tone: "project" | "phase" }) {
+  const rec = useNodeRec(id);
+  return (
+    <span className={"focus-chip focus-chip-" + tone}>
+      {firstLine(rec?.text ?? "") || "Untitled"}
+    </span>
+  );
 }
 
 /** Planning ▸ Building ▸ Testing ▸ Deploying — a segmented control whose lit fill
@@ -267,14 +288,12 @@ function StageBar({
 function FocusRow({
   id,
   index,
-  accent,
   lifted,
   onHandlePointerDown,
   onHandleMouseDown,
 }: {
   id: string;
   index: number;
-  accent: string;
   /** A finger's handle lift holds this row (Phase 11.6): dimmed as the outline's drag dims. Never
    * set by a mouse, so the desktop's class string is unchanged. */
   lifted: boolean;
@@ -302,12 +321,24 @@ function FocusRow({
   // Read off `rec`, so the per-node subscription above already repaints it on a note
   // edit from any window — a note change is never structural.
   const note = firstNoteLine(rec.note);
+  // The project and phase the TASK belongs to (the pinned node itself when it has none). The walk
+  // reads parents, which only a structural change moves, and the pane re-renders on every one.
+  const place = trackerPlace(target);
+  // The stage bar is drawn only for work inside a phase (Ryan, 2026-12-15). It stays MOUNTED either
+  // way and simply closes, so a row whose task moves into or out of a phase (a tick, a role set in
+  // another window) slides its bar open or shut like the disc does, rather than snapping; and the
+  // disc is a control only while there is a bar for it to show or hide.
+  const hasBar = place.phase !== null;
+  const barOpen = hasBar && !stagesHidden;
+  // The pinned node's own name beside the project chip, where no chip names it: always when the task
+  // is in no phase, and inside a phase when there is no task line either (else the row would not say
+  // which pinned node it is).
+  const plain = place.project !== null && place.project !== id && place.phase !== id && (!place.phase || !task);
   return (
     // On mobile the row and each of its parts are tap regions of their own (Phase 11.3).
     <div ref={tapRegionRef} className={"focus-row" + (lifted ? " lifted" : "")} data-id={id}>
-      {/* One title-line-tall box, so the handle and the disc centre on the TITLE rather
-          than on the whole row — which grew a stage bar and would otherwise drag them
-          down off the name they number. */}
+      {/* One title-line-tall box — the chips line's height — so the handle and the disc centre
+          on the head rather than on the whole row, which the stage bar and the task make tall. */}
       <span className="focus-lead">
         <span
           ref={tapRegionRef}
@@ -323,27 +354,41 @@ function FocusRow({
             caret. */}
         <span
           ref={tapRegionRef}
-          className="focus-index"
-          role="button"
-          aria-expanded={!stagesHidden}
-          aria-label={stagesHidden ? "Show stages" : "Hide stages"}
-          style={{ ["--focus-accent" as string]: accent } as React.CSSProperties}
+          className={"focus-index" + (hasBar ? "" : " no-bar")}
+          role={hasBar ? "button" : undefined}
+          aria-expanded={hasBar ? !stagesHidden : undefined}
+          aria-label={hasBar ? (stagesHidden ? "Show stages" : "Hide stages") : undefined}
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => useFocusPane.getState().toggleStages(id)}
+          onClick={hasBar ? () => useFocusPane.getState().toggleStages(id) : undefined}
         >
           {index + 1}
         </span>
       </span>
       <div className="focus-body">
+        {/* The head (Ryan's 2026-12-15 mockup): the PROJECT the current task belongs to in a blue
+            chip and its PHASE in a grey one, then the pinned node's note line behind the Notes
+            glyph. A node in no tracked project shows its own title in the blue chip. */}
         <span ref={tapRegionRef} className="focus-content" onClick={reveal}>
-          <span className="focus-title" style={{ color: accent }}>
-            {rec.text || "Untitled"}
+          <span className="focus-chips">
+            {place.project ? (
+              <FocusChip id={place.project} tone="project" />
+            ) : (
+              <span className="focus-chip focus-chip-project">{firstLine(rec.text) || "Untitled"}</span>
+            )}
+            {place.phase && <FocusChip id={place.phase} tone="phase" />}
+            {/* The pinned node's own name (Ryan, 2026-12-15): the chips' lettering in the project
+                chip's blue, with no fill — see `plain` above. */}
+            {plain && <span className="focus-chip focus-chip-plain">{firstLine(rec.text) || "Untitled"}</span>}
           </span>
-          {note && <span className="focus-note">{note}</span>}
-          {task && (
-            <span className="focus-task">{task.text || "Untitled"}</span>
+          {note && (
+            <span className="focus-note">
+              <IconNotes className="focus-note-icon" />
+              <span className="focus-note-text">{note}</span>
+            </span>
           )}
         </span>
+        {/* The stage bar belongs to tracked work (Ryan, 2026-12-15): a task in no phase's
+            subtree — the pinned node itself when there is no task — keeps it shut (`barOpen`). */}
         {/* The auto-height drawer trick (grid rows 0fr↔1fr), so hiding the bar CLOSES the
             row rather than snapping it shut — and, in the top dock, the pane under it with
             it. Stays mounted while hidden: the close needs the bar on screen, and a mount
@@ -351,8 +396,8 @@ function FocusRow({
             pane opening, a re-pin) paints shut in place. `inert` takes the clipped buttons
             out of hit-testing and the a11y tree the moment it is hidden. */}
         <div
-          className={"focus-stages-drawer" + (stagesHidden ? "" : " open")}
-          inert={stagesHidden}
+          className={"focus-stages-drawer" + (barOpen ? " open" : "")}
+          inert={!barOpen}
         >
           <div className="focus-stages-clip">
             <StageBar
@@ -362,6 +407,12 @@ function FocusRow({
             />
           </div>
         </div>
+        {task && (
+          <span ref={tapRegionRef} className="focus-content focus-task" onClick={reveal}>
+            <span className="focus-task-ring" aria-hidden="true" />
+            <span className="focus-task-text">{task.text || "Untitled"}</span>
+          </span>
+        )}
       </div>
     </div>
   );
@@ -382,6 +433,8 @@ export function FocusPane() {
   // Whether the pane is the phone's overlay drawer now (Phase 15, D15.2): false on the Mac and the iPad,
   // and on a phone page 700 px and wider (the in-grid sidebar).
   const overlay = usePhonePaneOverlay();
+  // Presentation Mode (step 5.2): hidden behind the presentation and inert, kept mounted.
+  const presenting = usePresenting();
   const fontSize = useWindowState((s) => s.fontSize);
   const sidebarWidth = useWindowState((s) => s.focusSidebarWidth);
   const topHeight = useWindowState((s) => s.focusTopHeight);
@@ -748,9 +801,14 @@ export function FocusPane() {
     const pane = shell.querySelector<HTMLElement>(".focus-pane");
     const body = shell.closest<HTMLElement>(".app-body");
     const startH = shell.getBoundingClientRect().height;
+    const bodyH = body?.getBoundingClientRect().height ?? window.innerHeight;
+    // With the Project Tracker pane drawn under the strip (the desktop's top dock), the strip also
+    // leaves the pane's floor, the divider and the outline's floor below it — the cap styles.css
+    // gives it there (`TRACKER_COLUMN_FLOOR`), so a drag never draws past what the strip can be.
     const maxH = Math.round(
-      (body?.getBoundingClientRect().height ?? window.innerHeight) *
-        FOCUS_TOP_MAX_FRACTION,
+      body?.classList.contains("with-tracker")
+        ? Math.max(0, Math.min(bodyH * FOCUS_TOP_MAX_FRACTION, bodyH - TRACKER_COLUMN_FLOOR))
+        : bodyH * FOCUS_TOP_MAX_FRACTION,
     );
     const SNAP_PX = 12;
     // The pane's EFFECTIVE inset below the last row's border box: its 18px padding less the
@@ -846,6 +904,7 @@ export function FocusPane() {
       // While the keyboard holds an expanded strip shut (mobile; the Phase 12 check reads it).
       data-forced={expanded && forcedShut ? "true" : undefined}
       style={shellStyle}
+      inert={presenting}
     >
       <div className="focus-pane-clip">
         {/* A tap region on mobile (Phase 11.3): a tap in its padding is never re-aimed onto a
@@ -876,7 +935,6 @@ export function FocusPane() {
                   key={id}
                   id={id}
                   index={i}
-                  accent={accent}
                   lifted={liftedId === id}
                   onHandlePointerDown={onHandlePointerDown}
                   onHandleMouseDown={onHandleMouseDown}

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { ChromeInsets, Delta, MenuEntry, MutationOut, NodeKind, Snapshot, Stage } from "./types";
+import type { ChromeInsets, Delta, MenuEntry, MutationOut, NodeKind, Snapshot, Stage, TrackerRole } from "./types";
 
 /** Typed wrappers over the Rust store commands. Every mutation's delta arrives back
  * through `onDelta` (broadcast to every window); the return value carries only the
@@ -85,6 +85,12 @@ export const api = {
 
   setStage: (node: string, stage: Stage) =>
     invoke<MutationOut>("set_stage", { node, stage }),
+  /** The Project Tracker flag (D2, D7): Make Project / Make Stage set it, Remove Phase sets
+   * "notPhase", and null clears it (Remove Project, Remove Stage, Make Phase). The store
+   * refuses a node it does not fit — the promise rejects, and nothing changed — and bolds,
+   * in the same undo step, whatever the change makes newly a project, stage or phase (D6). */
+  setTrackerRole: (node: string, role: TrackerRole | null) =>
+    invoke<MutationOut>("set_tracker_role", { node, role }),
   /** A haptic tick at a finger's lift (Phase 11, an iOS command; asked only behind
    * `caps.hapticLift`). Fire and forget: a failure is swallowed — the lift goes on without it. */
   hapticLift: () => invoke<void>("haptic_lift").catch(() => {}),
@@ -134,8 +140,9 @@ export const api = {
     invoke<number>("seed_demo", { roots, children, grandchildren }),
 
   /** The ⋯ menu's entries for `node` (`menus::row_menu`) — what the in-app menu shows on
-   * mobile, from the same model as the Mac's NSMenu. */
-  rowMenuSpec: (node: string) => invoke<MenuEntry[]>("row_menu_spec", { node }),
+   * mobile, from the same model as the Mac's NSMenu. `tracker`: whether it may offer the Project
+   * Tracker entry (D7) — `caps.projectTracker`, which the store cannot answer itself. */
+  rowMenuSpec: (node: string, tracker: boolean) => invoke<MenuEntry[]>("row_menu_spec", { node, tracker }),
 
   /** The TopBar Templates menu's entries (`menus::templates_menu`), for the in-app menu. */
   templatesMenuSpec: () => invoke<MenuEntry[]>("templates_menu_spec"),

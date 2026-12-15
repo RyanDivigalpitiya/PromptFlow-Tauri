@@ -1,7 +1,11 @@
-use crate::model::{focus_order, now_ms, sibling_order, utf16_len, NodeKind, NodeRec, Stage};
+use crate::model::{
+    focus_order, now_ms, sibling_order, utf16_len, NodeKind, NodeRec, Stage, TrackerRole,
+};
 use crate::persist;
+use promptflow_core::tracker;
 use rusqlite::Connection;
 use serde::Serialize;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -14,13 +18,16 @@ pub const FOCUS_ORDER_MIGRATED: &str = "focusOrderMigrated";
 
 /// Stamp the CONTENT clock: text, note, and the three style-range arrays. Nothing else
 /// may touch it — a move or a completion carrying a fresh content clock would let stale
-/// text beat concurrent typing on another device (that race is test T7).
+/// text beat concurrent typing on another device (that race is test T7). The one write
+/// that moves it otherwise is D6's automatic bold, which a structural gesture causes and
+/// no one types: it moves the clock by the least step instead (`bold_newly_tracked`), so
+/// that race still goes to the typing.
 fn stamp_content(r: &mut NodeRec) {
     r.updated_at = now_ms();
 }
 
 /// Stamp the STRUCTURE clock: parent, position, kind, is_completed, completed_at,
-/// is_highlighted, stage, prefers_executing, focus_position.
+/// is_highlighted, stage, prefers_executing, focus_position, tracker_role.
 fn stamp_structure(r: &mut NodeRec) {
     r.structure_updated_at = now_ms();
 }
@@ -45,9 +52,16 @@ fn stamp_both(r: &mut NodeRec) {
 /// The undo ENTRY's own images are not touched — each application re-stamps at its own
 /// instant, so undo → redo → undo works, and a step still sitting on the stack keeps the
 /// clocks it was recorded with.
+///
+/// One exception to "now": a node in `least_step` — one whose content the step changed
+/// ONLY by D6's automatic bold (`bold_newly_tracked`) — moves its content clock by the
+/// least step past the live one, as the bold itself did. Its restore is a bold that no
+/// one typed, carried by a structural gesture's undo or redo, so it must beat what this
+/// device holds and never typing another device has made since (the two-clock rule).
 fn restamped(
     images: impl Iterator<Item = (Uuid, Option<NodeRec>)>,
     live: impl Fn(Uuid) -> Option<NodeRec>,
+    least_step: &HashSet<Uuid>,
 ) -> Vec<(Uuid, Option<NodeRec>)> {
     use promptflow_core::wire::WireNode;
     let now = now_ms();
@@ -61,7 +75,13 @@ fn restamped(
                     }
                     Some(cur) => {
                         let (w, c) = (WireNode::from(&r), WireNode::from(&cur));
-                        r.updated_at = if w.same_content(&c) { cur.updated_at } else { now };
+                        r.updated_at = if w.same_content(&c) {
+                            cur.updated_at
+                        } else if least_step.contains(&id) {
+                            cur.updated_at + 1
+                        } else {
+                            now
+                        };
                         r.structure_updated_at = if w.same_structure(&c) {
                             cur.structure_updated_at
                         } else {
@@ -91,6 +111,25 @@ fn content_edit(before: Option<&NodeRec>, after: &NodeRec) -> Option<i64> {
         || b.italic_ranges != after.italic_ranges
         || b.underline_ranges != after.underline_ranges;
     edited.then_some(b.updated_at)
+}
+
+/// Whether a transaction's change to one node can change who counts in the Project
+/// Tracker: exactly the inputs `tracker::derive` reads off a node — whether it exists, its
+/// parent (which child lists it is in), its flag, and whether it is a divider (only a phase
+/// is limited by kind, D3). Its position only renumbers, its completion is carried as it is
+/// (D5) and `Tracker::newly_tracked` compares kinds, never numbers, so a change to none of
+/// these newly tracks nobody. Change this with `derive`'s rules, or `bold_newly_tracked`
+/// skips a change that matters.
+fn tracker_inputs_differ(before: Option<&NodeRec>, after: Option<&NodeRec>) -> bool {
+    match (before, after) {
+        (None, None) => false,
+        (Some(b), Some(a)) => {
+            b.parent != a.parent
+                || b.tracker_role != a.tracker_role
+                || (b.kind == NodeKind::Line) != (a.kind == NodeKind::Line)
+        }
+        _ => true,
+    }
 }
 
 /// `content_edit` over a commit's changes: (id, base, new clock) for each node whose
@@ -173,6 +212,10 @@ struct UndoEntry {
     coalesce: Option<CoalesceKey>,
     at_ms: i64,
     changes: Vec<Change>,
+    /// The nodes whose content this step changed only by D6's bold, at the least step
+    /// past their clock (`TxData::least_step`), so ⌘Z and redo restamp them the same way
+    /// (`restamped`).
+    least_step: HashSet<Uuid>,
 }
 
 /// Before-images for the mutation currently being built. Insertion order is preserved
@@ -181,6 +224,12 @@ struct UndoEntry {
 struct TxData {
     order: Vec<Uuid>,
     before: HashMap<Uuid, Option<NodeRec>>,
+    /// Nodes D6's bold leaves as they are in this transaction: the node a split makes out
+    /// of words that were already a project's, stage's or phase's (`commit_new_node`).
+    carried: HashSet<Uuid>,
+    /// Nodes whose content clock D6's bold moved by the least step because nothing else
+    /// in the transaction wrote their content (`bold_newly_tracked`).
+    least_step: HashSet<Uuid>,
 }
 
 /// Split flat `[loc, len, …]` style pairs at `at`: head keeps runs before the split
@@ -647,6 +696,108 @@ impl Store {
         }
     }
 
+    /// The Project Tracker's automatic bold (decision D6), as ONE step of the open
+    /// transaction: every node that is newly a project, stage or phase compared with the
+    /// state the transaction started from — `tracker::derive` over `tracker::Overlay` (the
+    /// store with the transaction's before-images put back) against `tracker::derive` over
+    /// the store, `Tracker::newly_tracked` — is bolded over its whole text, unless it is
+    /// already bold end to end. So a promotion bolds the promoted node, a node made a stage
+    /// bolds the children that become its phases, and a restored flag bolds the stages and
+    /// phases it wakes; a node that only changes its place or number (a phase moved to
+    /// another stage, a stage renumbered) is not new, so one the user un-bolded with ⌘B
+    /// stays un-bolded. The bold is written in the SAME transaction (the node is touched
+    /// first, as any edit is), so one ⌘Z undoes the change and its bold together. An empty
+    /// text gets no run (the editor bolds the first text typed instead, Phase 2), and a
+    /// divider has no text of its own to bold. A node a split makes out of words that were
+    /// already a project's, stage's or phase's (`TxData::carried`, `commit_new_node`) keeps
+    /// the runs the split gave it: those words are not newly tracked, so a ⌘B un-bold of
+    /// them stands — Enter at the start of an un-bolded phase opens a row above it and
+    /// never re-bolds the phase's words.
+    ///
+    /// THE CLOCK. Bold is CONTENT, so the bold moves the node's content clock — but no one
+    /// typed it, and the gesture that caused it is structural, which must never carry this
+    /// device's text over typing another device has made and this one has not pulled yet
+    /// (the two-clock rule; `stamp_content`, test T7). So a node whose content nothing
+    /// else in the transaction wrote gets its content clock moved by the LEAST step, one
+    /// past the clock it had (`TxData::least_step`): it beats every version this device
+    /// has seen, and so reaches every other device, yet loses to any newer typing it has
+    /// not seen, which keeps its words (and the bold, never typed there, is lost with this
+    /// image — as a remote change never bolds anything). A node the transaction created or
+    /// retyped already carries this instant's stamp, which the bold rides. ⌘Z and redo of
+    /// the step restamp a least-step node the same way (`restamped`).
+    ///
+    /// It runs from ONE place, `commit` — the commit of every local gesture (step 1.6) — so
+    /// whatever a gesture does that makes a node newly count is caught there, whichever
+    /// mutation it was: a promotion (`set_tracker_role`), a node created in a stage (Enter,
+    /// a split of an untracked row, the "+", the sibling a completion adds), moved into one
+    /// (a drop, a block drop), indented or outdented into one (alone or as a block), or a
+    /// divider in one made another kind. It is NEVER reached from `apply_remote` (a remote change never bolds
+    /// anything), undo / redo (they restore images, bold included), an import
+    /// (`replace_all` / `import`, through `commit_plan`), the welcome or demo seed and the
+    /// archive sweep (`insert_tree` and `delete_archived`, through `commit_unattended`), or
+    /// the focus-order migration (`commit_with`); `d6_bold_runs_only_from_the_local_commit`
+    /// pins that set. A delete, a completion or a reorder within a list newly tracks
+    /// nobody, so for them it changes nothing.
+    ///
+    /// Cheap: a transaction that changes none of what the derivation reads — whether a node
+    /// exists, its parent, its flag, whether it is a divider — cannot change who counts, so
+    /// it returns before deriving anything (typing, a note, a completion, a reorder, a pin,
+    /// a stage click). Otherwise the two derivations read only the roots, the projects'
+    /// children and the stages' children.
+    fn bold_newly_tracked(&mut self) {
+        let Some(tx) = self.tx.as_ref() else {
+            return;
+        };
+        if !tx
+            .before
+            .iter()
+            .any(|(id, was)| tracker_inputs_differ(was.as_ref(), self.nodes.get(id)))
+        {
+            return;
+        }
+        let before = tracker::derive(&tracker::Overlay::new(&*self, &tx.before));
+        let newly = tracker::derive(&*self).newly_tracked(&before);
+        for id in newly {
+            let Some(tx) = self.tx.as_ref() else {
+                return;
+            };
+            if tx.carried.contains(&id) {
+                continue;
+            }
+            let Some(rec) = self.nodes.get(&id) else {
+                continue;
+            };
+            if rec.kind == NodeKind::Line || rec.text.is_empty() {
+                continue;
+            }
+            let len = utf16_len(&rec.text);
+            if promptflow_core::splice::span_marked(&rec.bold_ranges, len, 0, len) {
+                continue;
+            }
+            // Did the transaction already write this node's content (create it, retype
+            // it)? Then the bold rides that stamp; otherwise it takes the least step.
+            let written = match tx.before.get(&id) {
+                Some(None) => true,
+                Some(Some(b)) => b.updated_at != rec.updated_at,
+                None => false,
+            };
+            let bold = promptflow_core::splice::mark_span(&rec.bold_ranges, len, 0, len);
+            self.edit(id, |r| {
+                r.bold_ranges = bold;
+                if written {
+                    stamp_content(r);
+                } else {
+                    r.updated_at += 1;
+                }
+            });
+            if !written {
+                if let Some(tx) = self.tx.as_mut() {
+                    tx.least_step.insert(id);
+                }
+            }
+        }
+    }
+
     /// Close the transaction: diff before/after images, push an undo entry (with optional
     /// text coalescing), persist to SQLite, bump `rev`, and produce the broadcast delta.
     /// Deletes are journalled even while sync is configured-but-OFF (a hub URL is set,
@@ -664,9 +815,21 @@ impl Store {
                 .is_some_and(|u| !u.is_empty())
     }
 
+    /// The commit of a LOCAL GESTURE — every user mutation below ends in it — which first
+    /// runs D6's bold over the open transaction (`bold_newly_tracked`), so a node the
+    /// gesture makes newly a project, stage or phase is bolded in the same undo step.
     fn commit(&mut self, coalesce: Option<CoalesceKey>) -> Result<Delta, String> {
+        self.bold_newly_tracked();
         let enqueue = self.enqueues();
         self.commit_with(coalesce, Vec::new(), enqueue)
+    }
+
+    /// The commit of a write no user's gesture made — the welcome and demo seeds
+    /// (`insert_tree`) and the archive sweep (`delete_archived`): `commit` WITHOUT D6's
+    /// bold, so a seeded or swept outline is written exactly as given.
+    fn commit_unattended(&mut self) -> Result<Delta, String> {
+        let enqueue = self.enqueues();
+        self.commit_with(None, Vec::new(), enqueue)
     }
 
     /// `commit`, plus settings written in the SAME SQLite transaction as the nodes — for
@@ -694,10 +857,11 @@ impl Store {
         templates: Vec<(String, persist::TemplateWrite)>,
         enqueue: bool,
     ) -> Result<Delta, String> {
-        let tx = self.tx.take().expect("commit without begin");
+        let TxData { order, before: befores, least_step, .. } =
+            self.tx.take().expect("commit without begin");
         let mut changes: Vec<Change> = Vec::new();
-        for id in tx.order {
-            let before = tx.before.get(&id).cloned().flatten();
+        for id in order {
+            let before = befores.get(&id).cloned().flatten();
             let after = self.nodes.get(&id).cloned();
             let same = match (&before, &after) {
                 (Some(b), Some(a)) => b == a,
@@ -742,10 +906,15 @@ impl Store {
         if changes.is_empty() {
             return Ok(self.empty_delta());
         }
+        let least_step = least_step
+            .into_iter()
+            .filter(|id| changes.iter().any(|c| c.id == *id))
+            .collect();
         self.push_undo(UndoEntry {
             coalesce: coalesce.clone(),
             at_ms: now_ms(),
             changes: changes.clone(),
+            least_step,
         });
         self.redo_stack.clear();
         self.rev += 1;
@@ -777,7 +946,13 @@ impl Store {
     fn push_undo(&mut self, entry: UndoEntry) {
         if let (Some(key), Some(top)) = (&entry.coalesce, self.undo_stack.last_mut()) {
             if top.coalesce.as_ref() == Some(key) && entry.at_ms - top.at_ms < COALESCE_MS {
-                // Merge: keep the top's before-images, adopt the new after-images.
+                // Merge: keep the top's before-images, adopt the new after-images. A
+                // coalescing step is typing, which never makes anyone newly tracked, so it
+                // carries no least-step node; were one ever merged, its node restamps at
+                // "now" as any edit does (the safe side: it is no longer bold-only).
+                for ch in &entry.changes {
+                    top.least_step.remove(&ch.id);
+                }
                 for ch in entry.changes {
                     if let Some(existing) = top.changes.iter_mut().find(|c| c.id == ch.id) {
                         existing.after = ch.after;
@@ -804,6 +979,7 @@ impl Store {
         let images = restamped(
             entry.changes.iter().map(|c| (c.id, c.before.clone())),
             |id| self.nodes.get(&id).cloned(),
+            &entry.least_step,
         );
         // Persist BEFORE touching memory, so a failed write leaves the store exactly as
         // it was. Mutating first would strand the popped entry (never pushed to redo)
@@ -835,6 +1011,7 @@ impl Store {
         let images = restamped(
             entry.changes.iter().map(|c| (c.id, c.after.clone())),
             |id| self.nodes.get(&id).cloned(),
+            &entry.least_step,
         );
         // Persist before mutating — see the note in `undo`.
         if let Err(e) = self.persist_images(&images) {
@@ -1021,6 +1198,14 @@ impl Store {
     /// state for `node` (collapse is per-window). Style runs split with the text: the
     /// source keeps runs clipped to the head, the new node gets the tail rebased — the
     /// offsets are UTF-16 code units (the editor's offset space).
+    ///
+    /// When `node` is a project, stage or phase, the tail's words were already tracked
+    /// text, so the new node keeps exactly the runs the split gave it and D6 adds none
+    /// (`TxData::carried`): Enter at the START of a phase the user un-bolded — the
+    /// everyday way to open a row above it, which hands the whole text to the new node —
+    /// must not bold those words again (D6: "⌘B un-bolds as usual and it stays
+    /// un-bolded"). A split of an untracked row that makes a phase (a stage's `notPhase`
+    /// child) is a node newly created in a stage, and D6 bolds it.
     pub fn commit_new_node(
         &mut self,
         node: Uuid,
@@ -1035,6 +1220,7 @@ impl Store {
         let (bold_head, bold_tail) = split_ranges(&src.bold_ranges, at);
         let (italic_head, italic_tail) = split_ranges(&src.italic_ranges, at);
         let (under_head, under_tail) = split_ranges(&src.underline_ranges, at);
+        let carried = tracker::derive(&*self).role(node).is_some();
         self.begin();
         self.edit(node, |r| {
             r.text = before;
@@ -1058,6 +1244,11 @@ impl Store {
         new_rec.underline_ranges = under_tail;
         let new_id = new_rec.id;
         self.insert_new(new_rec);
+        if carried {
+            if let Some(tx) = self.tx.as_mut() {
+                tx.carried.insert(new_id);
+            }
+        }
         let delta = self.commit(None)?;
         Ok((
             delta,
@@ -1439,6 +1630,9 @@ impl Store {
     /// The three style-range arrays are CLEARED. They are UTF-16 offsets into the text
     /// that no longer exists, so carrying them over would stripe the template at
     /// arbitrary places — and past the end, where `segments` clamps them into nonsense.
+    /// One exception, D6's, which is no offset: a Project Tracker project, stage or phase
+    /// that was empty or bold end to end gets the template bold end to end (the first text
+    /// put into an empty tracked row starts bold), and one the user un-bolded gets none.
     ///
     /// The completion flag is cleared, on `merge_into_prompt`'s precedent rather than
     /// `set_kind`'s. A completed, childless prompt with an old `completed_at` qualifies
@@ -1459,10 +1653,27 @@ impl Store {
         }
         let converting = self.nodes[&node].kind != NodeKind::PromptDraft;
         let was_completed = self.nodes[&node].is_completed;
+        // D6 on a project, stage or phase: the template's text is the row's whole text
+        // anew, so it takes the bold the row had as a whole — bold end to end when the row
+        // was empty (D6: the first text put into an empty tracked row starts bold) or bold
+        // end to end already, none when the user had un-bolded it. Any other row's runs are
+        // cleared, as ever.
+        let bold_whole = {
+            let old = &self.nodes[&node];
+            let old_len = utf16_len(&old.text);
+            tracker::derive(&*self).role(node).is_some()
+                && (old.text.is_empty()
+                    || promptflow_core::splice::span_marked(&old.bold_ranges, old_len, 0, old_len))
+        };
+        let new_len = utf16_len(&text);
         self.begin();
         self.edit(node, |r| {
             r.text = text;
-            r.bold_ranges.clear();
+            r.bold_ranges = if bold_whole {
+                promptflow_core::splice::mark_span(&[], new_len, 0, new_len)
+            } else {
+                Vec::new()
+            };
             r.italic_ranges.clear();
             r.underline_ranges.clear();
             r.kind = NodeKind::PromptDraft;
@@ -1721,6 +1932,70 @@ impl Store {
             if let Some(executing) = choice {
                 r.prefers_executing = executing;
             }
+            stamp_structure(r);
+        });
+        let delta = self.commit(None)?;
+        Ok((delta, MutationOut::default()))
+    }
+
+    /// The Project Tracker flag (decisions D2, D3, D7): make `node` a project or a stage,
+    /// take it out of its stage's phases (`NotPhase`, the menu's Remove Phase), or clear
+    /// its flag (`None`: Remove Project, Remove Stage, and Make Phase, which clears a
+    /// `NotPhase`).
+    ///
+    /// Eligibility is the derivation's own notion of counting (`tracker::derive`), and an
+    /// ineligible request is REFUSED with an error — nothing committed, no delta, no undo
+    /// entry: `Project` only on a root node; `Stage` only on a direct child of a project
+    /// that counts; `NotPhase` only on a direct child of a stage that counts. `None` is
+    /// allowed on any node, and clears a dormant flag too. Setting the flag the node
+    /// already has is a no-op, as `set_stage`'s is.
+    ///
+    /// A STRUCTURE field beside `stage`: the flag stamps the node's structure clock and
+    /// never its content clock. One commit, so one ⌘Z, and that commit (`commit`, as every
+    /// local gesture's) also carries D6's bold for whatever the change makes newly tracked
+    /// (`bold_newly_tracked`), so the same ⌘Z takes the bold back too. That bold IS a
+    /// content write, but one that moves each bolded node's content clock only one step
+    /// past the clock this device holds: it reaches every device that has seen no newer
+    /// text, and loses to typing another device made that this one has not pulled — the
+    /// typing keeps its words, the flag still stands, and the bold goes with the older
+    /// image. So a promotion never carries stale text over typing on another device.
+    pub fn set_tracker_role(
+        &mut self,
+        node: Uuid,
+        role: Option<TrackerRole>,
+    ) -> Result<(Delta, MutationOut), String> {
+        self.ensure(node)?;
+        if let Some(want) = role {
+            let parent = self.nodes[&node].parent;
+            let counts = |parent: Uuid, kind: tracker::RoleKind| {
+                tracker::derive(&*self).role(parent).map(tracker::EffectiveRole::kind)
+                    == Some(kind)
+            };
+            let eligible = match want {
+                TrackerRole::Project => parent.is_none(),
+                TrackerRole::Stage => parent.is_some_and(|p| counts(p, tracker::RoleKind::Project)),
+                TrackerRole::NotPhase => {
+                    parent.is_some_and(|p| counts(p, tracker::RoleKind::Stage))
+                }
+            };
+            if !eligible {
+                return Err(format!(
+                    "node {node} cannot be flagged {}: {}",
+                    want.raw(),
+                    match want {
+                        TrackerRole::Project => "a project must be a root node",
+                        TrackerRole::Stage => "a stage must be a direct child of a project",
+                        TrackerRole::NotPhase => "only a direct child of a stage is a phase",
+                    }
+                ));
+            }
+        }
+        if self.nodes[&node].tracker_role == role {
+            return Ok((self.empty_delta(), MutationOut::default()));
+        }
+        self.begin();
+        self.edit(node, |r| {
+            r.tracker_role = role;
             stamp_structure(r);
         });
         let delta = self.commit(None)?;
@@ -2260,14 +2535,15 @@ impl Store {
 
     // MARK: Bulk import / seed
 
-    /// Insert a whole tree of records in one transaction (seed / import). Records must
-    /// already carry consistent parent/position values.
+    /// Insert a whole tree of records in one transaction (the welcome and demo seeds).
+    /// Records must already carry consistent parent/position values. Written exactly as
+    /// given: no gesture made it, so no D6 bold (`commit_unattended`).
     pub fn insert_tree(&mut self, recs: Vec<NodeRec>) -> Result<Delta, String> {
         self.begin();
         for rec in recs {
             self.insert_new(rec);
         }
-        self.commit(None)
+        self.commit_unattended()
     }
 
     /// REPLACE the entire outline (import). NOT undoable: history is cleared, mirroring
@@ -2366,7 +2642,9 @@ impl Store {
     }
 
     /// Archive-and-delete: remove the given roots (whole subtrees) in one NON-undoable
-    /// step (the caller has already written the archive file).
+    /// step (the caller has already written the archive file). The auto-archive sweep runs
+    /// it with no gesture behind it, so it commits unattended (no D6 bold — a delete newly
+    /// tracks nobody anyway).
     pub fn delete_archived(&mut self, roots: &[Uuid]) -> Result<Delta, String> {
         self.begin();
         for r in roots {
@@ -2374,7 +2652,7 @@ impl Store {
                 self.delete_subtree(*r);
             }
         }
-        let delta = self.commit(None)?;
+        let delta = self.commit_unattended()?;
         // A post-archive undo must not resurrect nodes that now live only on disk.
         self.clear_history();
         Ok(delta)
@@ -3973,6 +4251,19 @@ impl promptflow_core::merge::TreeLookup for StoreTree<'_> {
     }
 }
 
+/// The store as the Project Tracker's derivation reads it: a node's record, and a
+/// parent's child list straight from the sibling index (which `put` / `drop_node` keep
+/// holding exactly the nodes whose record names that parent).
+impl tracker::TrackerSource for Store {
+    fn node(&self, id: Uuid) -> Option<&NodeRec> {
+        self.nodes.get(&id)
+    }
+
+    fn children(&self, parent: Option<Uuid>) -> Cow<'_, [Uuid]> {
+        Cow::Borrowed(self.children.get(&parent).map_or(&[][..], |v| &v[..]))
+    }
+}
+
 #[cfg(test)]
 impl Store {
     pub fn open_in_memory_for_tests() -> Store {
@@ -4660,6 +4951,16 @@ mod tests {
             s.indent(b, false).unwrap();
         });
         let noop: Step = Box::new(|_, _, _| {});
+        // set_tracker_role's promotion bolds a node that is not bold end to end (D6), and
+        // bold is CONTENT — so the promotion is measured on a node already bold end to end,
+        // where it changes the role alone (its own bold is pinned by the tracker tests).
+        let bold_b_unflagged: Step = Box::new(|s, _a, b| {
+            s.set_tracker_role(b, None).unwrap();
+            s.set_text(b, "beta".into(), Some(vec![0, 4]), None, None).unwrap();
+        });
+        let b_a_project: Step = Box::new(|s, _a, b| {
+            s.set_tracker_role(b, Some(TrackerRole::Project)).unwrap();
+        });
         let pin_a_then_b: Step = Box::new(|s, a, b| {
             s.set_highlighted(a, false).unwrap();
             s.set_highlighted(b, false).unwrap();
@@ -4732,6 +5033,20 @@ mod tests {
                     s.set_stage(b, Stage::Testing).unwrap();
                 }),
                 &noop,
+            ),
+            (
+                "set_tracker_role (set)",
+                Box::new(|s, _a, b| {
+                    s.set_tracker_role(b, Some(TrackerRole::Project)).unwrap();
+                }),
+                &bold_b_unflagged,
+            ),
+            (
+                "set_tracker_role (clear)",
+                Box::new(|s, _a, b| {
+                    s.set_tracker_role(b, None).unwrap();
+                }),
+                &b_a_project,
             ),
             (
                 "indent_block",
@@ -4966,6 +5281,987 @@ mod tests {
         assert_eq!(s.get(a).unwrap().stage, Stage::Planning);
         s.redo().unwrap();
         assert_eq!(s.get(a).unwrap().stage, Stage::Testing);
+    }
+
+    // MARK: The Project Tracker flag (set_tracker_role, D2, D3, D6, D7)
+
+    /// A node with `text`, appended at the end of `parent`'s children (or the roots).
+    fn tracker_node(s: &mut Store, parent: Option<Uuid>, kind: NodeKind, text: &str) -> Uuid {
+        let (_, out) = match parent {
+            None => s.append_root(kind),
+            Some(p) => s.append_child(p, kind),
+        }
+        .unwrap();
+        let id = out.new_node.unwrap();
+        if !text.is_empty() {
+            s.set_text(id, text.into(), None, None, None).unwrap();
+        }
+        id
+    }
+
+    fn role(s: &Store, id: Uuid) -> Option<TrackerRole> {
+        s.get(id).unwrap().tracker_role
+    }
+
+    fn bold(s: &Store, id: Uuid) -> Vec<i64> {
+        s.get(id).unwrap().bold_ranges.clone()
+    }
+
+    /// Every request the derivation does not count is refused with an error, and leaves
+    /// NOTHING behind: no rev bump, no undo entry, no change to any node.
+    #[test]
+    fn set_tracker_role_refuses_every_ineligible_node() {
+        use TrackerRole::{NotPhase, Project, Stage as St};
+        let mut s = mem_store();
+        let r = tracker_node(&mut s, None, NodeKind::BulletPoint, "root");
+        let c = tracker_node(&mut s, Some(r), NodeKind::BulletPoint, "child");
+        let g = tracker_node(&mut s, Some(c), NodeKind::BulletPoint, "grandchild");
+        // A project and a stage that count, then each made dormant by moving its project
+        // under a plain root: P2 / S2 / X2.
+        let p2 = tracker_node(&mut s, None, NodeKind::BulletPoint, "p2");
+        let s2 = tracker_node(&mut s, Some(p2), NodeKind::BulletPoint, "s2");
+        let x2 = tracker_node(&mut s, Some(s2), NodeKind::BulletPoint, "x2");
+        s.set_tracker_role(p2, Some(Project)).unwrap();
+        s.set_tracker_role(s2, Some(St)).unwrap();
+        s.move_to(p2, Some(r), None).unwrap();
+        assert_eq!(role(&s, p2), Some(Project), "the moved flag stays, dormant");
+
+        let refuse = |s: &mut Store, id: Uuid, want: TrackerRole, why: &str| {
+            let (rev, undo, nodes) = (s.rev, s.undo_stack.len(), s.nodes.clone());
+            let e = s.set_tracker_role(id, Some(want));
+            assert!(e.is_err(), "{why}: {want:?} must be refused");
+            assert_eq!((s.rev, s.undo_stack.len()), (rev, undo), "{why}: no commit");
+            assert!(s.nodes == nodes, "{why}: no node changed");
+        };
+        refuse(&mut s, c, Project, "a project must be a root node");
+        refuse(&mut s, g, Project, "nor deeper");
+        refuse(&mut s, r, St, "a root is no stage");
+        refuse(&mut s, c, St, "a child of a plain root");
+        refuse(&mut s, r, NotPhase, "a root is never a phase");
+        refuse(&mut s, c, NotPhase, "a child of a plain node is no phase");
+        refuse(&mut s, g, NotPhase, "nor a grandchild");
+        refuse(&mut s, x2, St, "a child of a dormant stage");
+        refuse(&mut s, s2, St, "a child of a dormant project (it already carries the flag)");
+        refuse(&mut s, x2, NotPhase, "a child of a dormant stage is no phase");
+        refuse(&mut s, p2, Project, "a dormant project, still not a root");
+
+        // Now count R: a project's child that is not a stage has no phases, and a
+        // project's grandchild is never a stage.
+        s.set_tracker_role(r, Some(Project)).unwrap();
+        refuse(&mut s, c, NotPhase, "a child of a project is no phase");
+        refuse(&mut s, g, St, "a child of a plain project child");
+        refuse(&mut s, g, NotPhase, "a child of a plain project child is no phase");
+
+        let missing = Uuid::new_v4();
+        assert!(s.set_tracker_role(missing, Some(Project)).is_err());
+        assert!(s.set_tracker_role(missing, None).is_err());
+    }
+
+    /// Set and clear, each one STRUCTURE-stamped commit of one node; clearing is allowed
+    /// on any node, a dormant flag included; setting the flag a node already has is a no-op
+    /// (no delta, no rev bump, no undo entry), as `set_stage`'s is.
+    #[test]
+    fn set_tracker_role_sets_and_clears_and_an_unchanged_set_is_a_noop() {
+        use TrackerRole::{NotPhase, Project, Stage as St};
+        let mut s = mem_store();
+        let p = tracker_node(&mut s, None, NodeKind::BulletPoint, "");
+        let st = tracker_node(&mut s, Some(p), NodeKind::BulletPoint, "");
+        let x = tracker_node(&mut s, Some(st), NodeKind::Checkbox, "");
+        assert_eq!(role(&s, p), None, "a new node has no role");
+
+        for (id, want) in [(p, Some(Project)), (st, Some(St)), (x, Some(NotPhase))] {
+            let old = age(&mut s, &[id]);
+            let (d, out) = s.set_tracker_role(id, want).unwrap();
+            assert_eq!(role(&s, id), want);
+            assert_eq!(d.ops.len(), 1, "{want:?}: one node, its texts are empty");
+            assert!(!out.moved && out.new_node.is_none() && out.expand.is_empty());
+            let (content, structure) = clocks(&s, id);
+            assert!(structure > old, "{want:?} stamps the structure clock");
+            assert_eq!(content, old, "{want:?} with nothing to bold leaves the content clock");
+
+            let (rev, undo) = (s.rev, s.undo_stack.len());
+            let (d, _) = s.set_tracker_role(id, want).unwrap();
+            assert!(d.ops.is_empty(), "{want:?} again is a no-op");
+            assert_eq!((s.rev, s.undo_stack.len()), (rev, undo));
+        }
+
+        // Clearing: the stage flag first, which leaves X's notPhase dormant — and a dormant
+        // flag can still be cleared.
+        s.set_tracker_role(st, None).unwrap();
+        assert_eq!(role(&s, st), None);
+        let old = age(&mut s, &[x]);
+        let (d, _) = s.set_tracker_role(x, None).unwrap();
+        assert_eq!((role(&s, x), d.ops.len()), (None, 1), "a dormant flag clears");
+        assert!(clocks(&s, x).1 > old);
+        let (rev, undo) = (s.rev, s.undo_stack.len());
+        let (d, _) = s.set_tracker_role(x, None).unwrap();
+        assert!(d.ops.is_empty() && s.rev == rev && s.undo_stack.len() == undo, "None again");
+        s.set_tracker_role(p, None).unwrap();
+        assert_eq!(role(&s, p), None);
+    }
+
+    /// D6: a promotion bolds the promoted node's whole text in the SAME commit — one undo
+    /// entry, one ⌘Z restoring the role AND the bold, one redo re-applying both — and the
+    /// bold, being content, stamps the content clock so it carries in a merge.
+    #[test]
+    fn a_promotion_and_its_bold_are_one_undo_step() {
+        let mut s = mem_store();
+        let p = tracker_node(&mut s, None, NodeKind::BulletPoint, "Alpha");
+        let old = age(&mut s, &[p]);
+        let undo = s.undo_stack.len();
+        let (d, _) = s.set_tracker_role(p, Some(TrackerRole::Project)).unwrap();
+        assert_eq!(d.ops.len(), 1, "the role and the bold are one node's one upsert");
+        assert_eq!(s.undo_stack.len(), undo + 1, "one undo entry");
+        assert_eq!((role(&s, p), bold(&s, p)), (Some(TrackerRole::Project), vec![0, 5]));
+        let (content, structure) = clocks(&s, p);
+        assert!(content > old && structure > old, "the bold stamps content, the role structure");
+
+        s.undo().unwrap();
+        assert_eq!((role(&s, p), bold(&s, p)), (None, vec![]), "one ⌘Z takes back both");
+        assert_eq!(s.undo_stack.len(), undo);
+        s.redo().unwrap();
+        assert_eq!((role(&s, p), bold(&s, p)), (Some(TrackerRole::Project), vec![0, 5]));
+
+        // ⌘B un-bolds as usual, and clearing then setting again (a re-promotion) bolds it
+        // again: the node is newly a project then.
+        s.toggle_bold_block(&[p]).unwrap();
+        assert_eq!(bold(&s, p), Vec::<i64>::new());
+        s.set_tracker_role(p, None).unwrap();
+        assert_eq!(bold(&s, p), Vec::<i64>::new(), "a demotion never bolds");
+        s.set_tracker_role(p, Some(TrackerRole::Project)).unwrap();
+        assert_eq!(bold(&s, p), vec![0, 5]);
+    }
+
+    /// Already bold end to end — whatever shape the runs take — means no change at all:
+    /// the runs and the content clock stay as they were. A partial bold is merged into one
+    /// whole-text run.
+    #[test]
+    fn a_node_already_bold_end_to_end_is_left_alone() {
+        let mut s = mem_store();
+        let a = tracker_node(&mut s, None, NodeKind::BulletPoint, "Alpha");
+        s.set_text(a, "Alpha".into(), Some(vec![2, 3, 0, 2]), None, None).unwrap();
+        let old = age(&mut s, &[a]);
+        s.set_tracker_role(a, Some(TrackerRole::Project)).unwrap();
+        assert_eq!(bold(&s, a), vec![2, 3, 0, 2], "covered: the runs are not rewritten");
+        assert_eq!(clocks(&s, a).0, old, "and the content clock does not move");
+
+        let b = tracker_node(&mut s, None, NodeKind::BulletPoint, "Bravo one");
+        s.set_text(b, "Bravo one".into(), Some(vec![1, 2, 6, 1]), None, None).unwrap();
+        s.set_tracker_role(b, Some(TrackerRole::Project)).unwrap();
+        assert_eq!(bold(&s, b), vec![0, 9], "a partial bold merges into one whole run");
+    }
+
+    /// An empty text gets no run — the editor bolds the first text typed into it (Phase
+    /// 2) — so the commit is the role alone.
+    #[test]
+    fn an_empty_text_gets_no_bold_run() {
+        let mut s = mem_store();
+        let p = tracker_node(&mut s, None, NodeKind::BulletPoint, "");
+        let st = tracker_node(&mut s, Some(p), NodeKind::BulletPoint, "");
+        let x = tracker_node(&mut s, Some(st), NodeKind::BulletPoint, "");
+        let old = age(&mut s, &[p, st, x]);
+        s.set_tracker_role(p, Some(TrackerRole::Project)).unwrap();
+        let (d, _) = s.set_tracker_role(st, Some(TrackerRole::Stage)).unwrap();
+        assert_eq!(d.ops.len(), 1, "the stage alone: its empty phase child is not touched");
+        for id in [p, st, x] {
+            assert_eq!(bold(&s, id), Vec::<i64>::new());
+        }
+        assert_eq!(clocks(&s, x), (old, old), "the empty phase is not even touched");
+    }
+
+    /// Bold runs are UTF-16 code units: a text with surrogate pairs, a skin-tone modifier
+    /// and an accent is bolded over its UTF-16 length — not its bytes, not its chars.
+    #[test]
+    fn the_bold_covers_the_whole_text_in_utf16_units() {
+        let mut s = mem_store();
+        let text = "Ship 🚀 it 👍🏽 — café";
+        let p = tracker_node(&mut s, None, NodeKind::BulletPoint, text);
+        let units = text.encode_utf16().count() as i64;
+        assert_ne!(units, text.len() as i64, "the text's bytes differ");
+        assert_ne!(units, text.chars().count() as i64, "and so do its chars");
+        s.set_tracker_role(p, Some(TrackerRole::Project)).unwrap();
+        assert_eq!(bold(&s, p), vec![0, units]);
+    }
+
+    /// Making a node a stage bolds the children that BECOME its phases in the same commit,
+    /// never a divider child or a notPhase child; one ⌘Z takes all of it back.
+    #[test]
+    fn making_a_stage_bolds_its_phases_but_not_a_divider_or_a_not_phase_child() {
+        use TrackerRole::{NotPhase, Project, Stage as St};
+        let mut s = mem_store();
+        let p = tracker_node(&mut s, None, NodeKind::BulletPoint, "Project");
+        let st = tracker_node(&mut s, Some(p), NodeKind::BulletPoint, "Build");
+        let x1 = tracker_node(&mut s, Some(st), NodeKind::Checkbox, "one");
+        let div = tracker_node(&mut s, Some(st), NodeKind::Line, "");
+        s.set_text(div, "---".into(), None, None, None).unwrap(); // a divider WITH text
+        let n = tracker_node(&mut s, Some(st), NodeKind::BulletPoint, "skip");
+        let x2 = tracker_node(&mut s, Some(st), NodeKind::PromptDraft, "two");
+        let grand = tracker_node(&mut s, Some(x1), NodeKind::BulletPoint, "under a phase");
+        s.set_tracker_role(p, Some(Project)).unwrap();
+
+        // First promotion: every non-divider child is a phase and is bolded with the stage.
+        let (d, _) = s.set_tracker_role(st, Some(St)).unwrap();
+        assert_eq!(d.ops.len(), 4, "the stage and its three phases, in one commit");
+        for (id, len) in [(st, 5), (x1, 3), (n, 4), (x2, 3)] {
+            assert_eq!(bold(&s, id), vec![0, len]);
+        }
+        assert_eq!(bold(&s, div), Vec::<i64>::new(), "a divider is never a phase");
+        assert_eq!(bold(&s, grand), Vec::<i64>::new(), "a phase's child is nothing");
+
+        // Take N out of the phases, demote the stage, un-bold the children with ⌘B, and
+        // make it a stage again: only the children that become phases are bolded.
+        s.set_tracker_role(n, Some(NotPhase)).unwrap();
+        s.set_tracker_role(st, None).unwrap();
+        s.toggle_bold_block(&[x1, n, x2]).unwrap();
+        for id in [x1, n, x2] {
+            assert_eq!(bold(&s, id), Vec::<i64>::new());
+        }
+        let undo = s.undo_stack.len();
+        s.set_tracker_role(st, Some(St)).unwrap();
+        assert_eq!(s.undo_stack.len(), undo + 1);
+        assert_eq!((bold(&s, x1), bold(&s, x2)), (vec![0, 3], vec![0, 3]));
+        assert_eq!(bold(&s, n), Vec::<i64>::new(), "a notPhase child is not a phase");
+        assert_eq!(bold(&s, div), Vec::<i64>::new());
+        assert_eq!(bold(&s, st), vec![0, 5], "the stage kept its bold");
+
+        s.undo().unwrap();
+        assert_eq!(role(&s, st), None);
+        for id in [x1, n, x2] {
+            assert_eq!(bold(&s, id), Vec::<i64>::new(), "one ⌘Z un-bolds the phases too");
+        }
+        s.redo().unwrap();
+        assert_eq!((role(&s, st), bold(&s, x1), bold(&s, x2)), (Some(St), vec![0, 3], vec![0, 3]));
+
+        // Make Phase (clearing notPhase) makes N newly a phase: bolded.
+        s.set_tracker_role(n, None).unwrap();
+        assert_eq!(bold(&s, n), vec![0, 4]);
+
+        // A divider flagged a project counts (D3 limits only phases by kind), but it has no
+        // text of its own to bold — as ⌘B on a block skips one.
+        let dp = tracker_node(&mut s, None, NodeKind::Line, "");
+        s.set_text(dp, "---".into(), None, None, None).unwrap();
+        s.set_tracker_role(dp, Some(Project)).unwrap();
+        assert_eq!(tracker::derive(&s).role(dp), Some(tracker::EffectiveRole::Project));
+        assert_eq!(bold(&s, dp), Vec::<i64>::new());
+    }
+
+    /// A restored flag wakes what it held: a project made again brings back its stages
+    /// and their phases, every one newly tracked, so every one is bolded.
+    #[test]
+    fn a_restored_project_bolds_the_stages_and_phases_it_wakes() {
+        use TrackerRole::{Project, Stage as St};
+        let mut s = mem_store();
+        let p = tracker_node(&mut s, None, NodeKind::BulletPoint, "P");
+        let st = tracker_node(&mut s, Some(p), NodeKind::BulletPoint, "S");
+        let x = tracker_node(&mut s, Some(st), NodeKind::BulletPoint, "X");
+        s.set_tracker_role(p, Some(Project)).unwrap();
+        s.set_tracker_role(st, Some(St)).unwrap();
+        s.set_tracker_role(p, None).unwrap(); // the stage flag stays on S, dormant
+        s.toggle_bold_block(&[p]).unwrap();
+        s.toggle_bold_block(&[st]).unwrap();
+        s.toggle_bold_block(&[x]).unwrap();
+        assert_eq!((bold(&s, p), bold(&s, st), bold(&s, x)), (vec![], vec![], vec![]));
+        let (d, _) = s.set_tracker_role(p, Some(Project)).unwrap();
+        assert_eq!(d.ops.len(), 3);
+        assert_eq!((bold(&s, p), bold(&s, st), bold(&s, x)), (vec![0, 1], vec![0, 1], vec![0, 1]));
+    }
+
+    /// ⌘B's un-bold stands against a set that does not NEWLY track the node: a stage
+    /// renumbered by a new stage above it, and a phase renumbered by a sibling taken out
+    /// of the phases, keep their kind, so they stay un-bolded.
+    #[test]
+    fn an_unbolded_node_is_not_rebolded_by_a_set_that_does_not_newly_track_it() {
+        use TrackerRole::{NotPhase, Project, Stage as St};
+        let mut s = mem_store();
+        let p = tracker_node(&mut s, None, NodeKind::BulletPoint, "P");
+        let s0 = tracker_node(&mut s, Some(p), NodeKind::BulletPoint, "zero");
+        let s1 = tracker_node(&mut s, Some(p), NodeKind::BulletPoint, "first");
+        let y = tracker_node(&mut s, Some(s1), NodeKind::BulletPoint, "why");
+        let x = tracker_node(&mut s, Some(s1), NodeKind::BulletPoint, "ex");
+        s.set_tracker_role(p, Some(Project)).unwrap();
+        s.set_tracker_role(s1, Some(St)).unwrap();
+        s.toggle_bold_block(&[s1]).unwrap();
+        s.toggle_bold_block(&[y, x]).unwrap();
+        assert_eq!((bold(&s, s1), bold(&s, x)), (vec![], vec![]));
+
+        // S0 above S1 becomes stage 1, S1 stage 2.
+        s.set_tracker_role(s0, Some(St)).unwrap();
+        assert_eq!(bold(&s, s0), vec![0, 4], "the new stage is bolded");
+        assert_eq!(bold(&s, s1), Vec::<i64>::new(), "the renumbered stage is not");
+        assert_eq!(bold(&s, x), Vec::<i64>::new());
+        // Y out of the phases: X goes from phase 2 to phase 1, and stays un-bolded.
+        s.set_tracker_role(y, Some(NotPhase)).unwrap();
+        assert_eq!((bold(&s, x), bold(&s, y)), (vec![], vec![]));
+        let t = tracker::derive(&s);
+        assert!(matches!(
+            t.role(s1),
+            Some(tracker::EffectiveRole::Stage { number: 2, .. })
+        ));
+        assert!(matches!(
+            t.role(x),
+            Some(tracker::EffectiveRole::Phase { number: 1, .. })
+        ));
+    }
+
+    /// The role and its bold are written to SQLite with the commit, so a reopened store
+    /// reads them back — a cleared role as none.
+    #[test]
+    fn a_reopened_store_reads_the_tracker_role_back() {
+        use TrackerRole::{NotPhase, Project, Stage as St};
+        let dir = tempdir::TempDir::new("pf-tracker").unwrap();
+        let path = dir.path().join("promptflow.sqlite");
+        let (p, st, x, cleared) = {
+            let mut s = Store::open(&path).unwrap();
+            let p = tracker_node(&mut s, None, NodeKind::BulletPoint, "Project");
+            let st = tracker_node(&mut s, Some(p), NodeKind::BulletPoint, "Stage");
+            let x = tracker_node(&mut s, Some(st), NodeKind::BulletPoint, "out");
+            let cleared = tracker_node(&mut s, Some(p), NodeKind::BulletPoint, "was a stage");
+            s.set_tracker_role(p, Some(Project)).unwrap();
+            s.set_tracker_role(st, Some(St)).unwrap();
+            s.set_tracker_role(x, Some(NotPhase)).unwrap();
+            s.set_tracker_role(cleared, Some(St)).unwrap();
+            s.set_tracker_role(cleared, None).unwrap();
+            (p, st, x, cleared)
+        };
+        let s = Store::open(&path).unwrap();
+        assert_eq!(role(&s, p), Some(Project));
+        assert_eq!(role(&s, st), Some(St));
+        assert_eq!(role(&s, x), Some(NotPhase));
+        assert_eq!(role(&s, cleared), None);
+        assert_eq!((bold(&s, p), bold(&s, st), bold(&s, x)), (vec![0, 7], vec![0, 5], vec![0, 3]));
+    }
+
+    // MARK: D6 on local structural edits (step 1.6): every gesture's `commit` runs the bold
+
+    /// What a gesture can change about a node that D6 cares about: its place, kind, words,
+    /// bold and flag (the clocks are left out — undo and redo restamp them).
+    type Shape = (Option<Uuid>, i64, NodeKind, String, Vec<i64>, Option<TrackerRole>);
+
+    fn shapes(s: &Store) -> HashMap<Uuid, Shape> {
+        s.nodes
+            .values()
+            .map(|r| {
+                let shape = (r.parent, r.position, r.kind, r.text.clone(), r.bold_ranges.clone(), r.tracker_role);
+                (r.id, shape)
+            })
+            .collect()
+    }
+
+    /// Runs `gesture` and asserts what D6 promises of it: ONE undo entry, one ⌘Z putting
+    /// every node back as it was (the bold included, a node the gesture created gone), and
+    /// one redo re-applying exactly what the gesture left — the bold once, not again.
+    fn one_step<R>(s: &mut Store, gesture: impl FnOnce(&mut Store) -> R) -> R {
+        let before = shapes(s);
+        let undo = s.undo_stack.len();
+        let out = gesture(s);
+        assert_eq!(s.undo_stack.len(), undo + 1, "the gesture and its bold are ONE undo entry");
+        let after = shapes(s);
+        s.undo().unwrap();
+        assert_eq!(shapes(s), before, "one ⌘Z takes back the edit and its bold together");
+        s.redo().unwrap();
+        assert_eq!(shapes(s), after, "one redo re-applies both, the bold exactly once");
+        out
+    }
+
+    /// Project "Project" ▸ stage "Stage" ▸ phases "one" and "two" (checkboxes), every one
+    /// bolded by its promotion.
+    fn tracked_stage(s: &mut Store) -> (Uuid, Uuid, Uuid, Uuid) {
+        let p = tracker_node(s, None, NodeKind::BulletPoint, "Project");
+        let st = tracker_node(s, Some(p), NodeKind::BulletPoint, "Stage");
+        let x1 = tracker_node(s, Some(st), NodeKind::Checkbox, "one");
+        let x2 = tracker_node(s, Some(st), NodeKind::Checkbox, "two");
+        s.set_tracker_role(p, Some(TrackerRole::Project)).unwrap();
+        s.set_tracker_role(st, Some(TrackerRole::Stage)).unwrap();
+        assert_eq!((bold(s, x1), bold(s, x2)), (vec![0, 3], vec![0, 3]));
+        (p, st, x1, x2)
+    }
+
+    /// `id`'s number if it is a phase now, as the derivation reads the store.
+    fn phase_number(s: &Store, id: Uuid) -> Option<u32> {
+        match tracker::derive(s).role(id) {
+            Some(tracker::EffectiveRole::Phase { number, .. }) => Some(number),
+            _ => None,
+        }
+    }
+
+    fn effective(s: &Store, id: Uuid) -> Option<tracker::RoleKind> {
+        tracker::derive(s).role(id).map(tracker::EffectiveRole::kind)
+    }
+
+    /// Clear `ids`' bold as ⌘B would leave it, keeping their text.
+    fn unbold(s: &mut Store, ids: &[Uuid]) {
+        for id in ids {
+            let text = s.get(*id).unwrap().text.clone();
+            s.set_text(*id, text, Some(Vec::new()), None, None).unwrap();
+        }
+    }
+
+    /// Enter in a phase (`commit_new_node`) makes a new phase. At the end of the text it is
+    /// empty, so it gets no run (the editor bolds what is typed into it, Phase 2). A split
+    /// "abc|def" hands the tail to the new phase with exactly the runs it had: those words
+    /// were a phase's already, so a phase the user un-bolded stays un-bolded in both halves,
+    /// and a bold one stays bold. Enter at the START of an un-bolded phase — the everyday way
+    /// to open a row above it, which hands the WHOLE text to the new node — therefore never
+    /// re-bolds its words (D6: "⌘B un-bolds as usual and it stays un-bolded"), nor does
+    /// Enter at the start of an un-bolded expanded stage, whose words go to its new first
+    /// phase. A split of an untracked row in a stage (a `notPhase` child) makes a node newly
+    /// created there, and that one D6 bolds. Enter on an expanded stage makes its new FIRST
+    /// phase, and the other ways a new node is made there (the drilled "+", a row's "+", the
+    /// sibling a completion adds) make an empty phase too. Each is one ⌘Z.
+    #[test]
+    fn enter_in_a_phase_makes_a_new_phase_and_a_split_carries_its_runs() {
+        let mut s = mem_store();
+        let (_p, st, x1, x2) = tracked_stage(&mut s);
+        unbold(&mut s, &[x1]);
+        s.set_text(x1, "abcdef".into(), None, None, None).unwrap();
+
+        let out = one_step(&mut s, |s| {
+            s.commit_new_node(x1, "abcdef".into(), String::new(), false, false).unwrap().1
+        });
+        let n = out.new_node.unwrap();
+        assert_eq!((s.get(n).unwrap().parent, phase_number(&s, n)), (Some(st), Some(2)));
+        assert_eq!(bold(&s, n), Vec::<i64>::new(), "an empty new phase gets no run");
+        assert_eq!(bold(&s, x1), Vec::<i64>::new(), "the head is no new phase: its un-bold stands");
+        s.delete(n).unwrap();
+
+        let out = one_step(&mut s, |s| {
+            s.commit_new_node(x1, "abc".into(), "def".into(), false, false).unwrap().1
+        });
+        let m = out.new_node.unwrap();
+        assert_eq!((s.get(m).unwrap().text.as_str(), phase_number(&s, m)), ("def", Some(2)));
+        assert_eq!(bold(&s, m), Vec::<i64>::new(), "the tail was a phase's words: its un-bold stands");
+        assert_eq!(bold(&s, x1), Vec::<i64>::new(), "and the head is left as it was");
+
+        // Enter at the start of the un-bolded phase: an empty row above, the words below in
+        // the new node, still un-bolded.
+        let out = one_step(&mut s, |s| {
+            s.commit_new_node(x1, String::new(), "abc".into(), false, false).unwrap().1
+        });
+        let k = out.new_node.unwrap();
+        assert_eq!(s.ordered_children(st)[..3], [x1, k, m]);
+        assert_eq!((s.get(x1).unwrap().text.as_str(), bold(&s, x1)), ("", vec![]));
+        assert_eq!((s.get(k).unwrap().text.as_str(), phase_number(&s, k)), ("abc", Some(2)));
+        assert_eq!(bold(&s, k), Vec::<i64>::new(), "Enter at the start never re-bolds the words");
+
+        // A phase bold end to end: the tail carries its share of the run, already bold end
+        // to end, so it stays exactly as the split made it.
+        s.set_text(x2, "twofold".into(), Some(vec![0, 7]), None, None).unwrap();
+        let out = one_step(&mut s, |s| {
+            s.commit_new_node(x2, "two".into(), "fold".into(), false, false).unwrap().1
+        });
+        let f = out.new_node.unwrap();
+        assert_eq!((bold(&s, x2), bold(&s, f), phase_number(&s, f)), (vec![0, 3], vec![0, 4], Some(5)));
+
+        // Enter on the stage itself, expanded: its new first phase.
+        let out = one_step(&mut s, |s| {
+            s.commit_new_node(st, "Stage".into(), String::new(), true, false).unwrap().1
+        });
+        let first = out.new_node.unwrap();
+        assert_eq!(s.ordered_children(st)[0], first);
+        assert_eq!((phase_number(&s, first), bold(&s, first)), (Some(1), vec![]));
+
+        // Enter at the start of the expanded stage the user un-bolded: its words go to a new
+        // first phase (the flag stays on the stage row, never inherited: D2), un-bolded.
+        unbold(&mut s, &[st]);
+        let out = one_step(&mut s, |s| {
+            s.commit_new_node(st, String::new(), "Stage".into(), true, false).unwrap().1
+        });
+        let g = out.new_node.unwrap();
+        assert_eq!(s.ordered_children(st)[0], g);
+        assert_eq!((s.get(g).unwrap().text.as_str(), phase_number(&s, g)), ("Stage", Some(1)));
+        assert_eq!(bold(&s, g), Vec::<i64>::new(), "the stage's words were tracked: no re-bold");
+        assert_eq!(role(&s, st), Some(TrackerRole::Stage));
+
+        // A split of a row taken out of the phases: its tail is a node newly created in the
+        // stage, so D6 bolds it, on its creation stamp.
+        let nb = tracker_node(&mut s, Some(st), NodeKind::Checkbox, "notes");
+        s.set_tracker_role(nb, Some(TrackerRole::NotPhase)).unwrap();
+        assert_eq!((phase_number(&s, nb), bold(&s, nb)), (None, vec![]));
+        let t0 = now_ms();
+        let out = one_step(&mut s, |s| {
+            s.commit_new_node(nb, "no".into(), "tes".into(), false, false).unwrap().1
+        });
+        let t = out.new_node.unwrap();
+        assert!(phase_number(&s, t).is_some(), "the tail is a phase");
+        assert_eq!((bold(&s, t), bold(&s, nb)), (vec![0, 3], vec![]), "a new phase's words: bolded");
+        assert!(clocks(&s, t).0 >= t0, "on the stamp of its creation");
+
+        // The drilled "+", a row's "+" on a phase, and a completion's new sibling.
+        let made = [
+            one_step(&mut s, |s| s.append_child(st, NodeKind::Checkbox).unwrap().1),
+            one_step(&mut s, |s| s.insert_new_node_relative(x2, false, false).unwrap().1),
+            one_step(&mut s, |s| s.insert_sibling_after(m, NodeKind::Checkbox).unwrap().1),
+        ];
+        for out in made {
+            let id = out.new_node.unwrap();
+            assert!(phase_number(&s, id).is_some(), "created in the stage: a phase");
+            assert_eq!(bold(&s, id), Vec::<i64>::new(), "empty: no run");
+        }
+    }
+
+    /// Tab into a stage (`indent`, `indent_block`): a node indented under a stage is its new
+    /// LAST phase and is bolded — its own children are nothing, and stay as they were — and
+    /// a block indented there bolds every member, in one ⌘Z with the move.
+    #[test]
+    fn indenting_into_a_stage_bolds_each_new_phase() {
+        let mut s = mem_store();
+        let (p, st, _x1, x2) = tracked_stage(&mut s);
+        unbold(&mut s, &[x2]);
+        let y = tracker_node(&mut s, Some(p), NodeKind::BulletPoint, "why");
+        let kid = tracker_node(&mut s, Some(y), NodeKind::BulletPoint, "under why");
+
+        one_step(&mut s, |s| s.indent(y, false).unwrap());
+        assert_eq!(s.ordered_children(st).last(), Some(&y));
+        assert_eq!((phase_number(&s, y), bold(&s, y)), (Some(3), vec![0, 3]));
+        assert_eq!(bold(&s, kid), Vec::<i64>::new(), "a phase's child is nothing");
+        assert_eq!(bold(&s, x2), Vec::<i64>::new(), "a phase already there is not re-bolded");
+
+        let b1 = tracker_node(&mut s, Some(p), NodeKind::BulletPoint, "bee");
+        let b2 = tracker_node(&mut s, Some(p), NodeKind::PromptDraft, "sea");
+        one_step(&mut s, |s| s.indent_block(&[b1, b2], false).unwrap());
+        assert_eq!((phase_number(&s, b1), phase_number(&s, b2)), (Some(4), Some(5)));
+        assert_eq!((bold(&s, b1), bold(&s, b2)), (vec![0, 3], vec![0, 3]));
+    }
+
+    /// ⇧Tab into a stage (`outdent`, `outdent_block`): a phase's child is nothing, and
+    /// outdented it becomes a phase of the stage right after its old parent — bolded; a
+    /// block of them bolds each.
+    #[test]
+    fn outdenting_a_phases_children_into_the_stage_bolds_them() {
+        let mut s = mem_store();
+        let (_p, st, x1, x2) = tracked_stage(&mut s);
+        let c = tracker_node(&mut s, Some(x1), NodeKind::BulletPoint, "see");
+        let d = tracker_node(&mut s, Some(x1), NodeKind::BulletPoint, "dee");
+        let e = tracker_node(&mut s, Some(x1), NodeKind::Checkbox, "ee");
+        assert_eq!(phase_number(&s, c), None);
+
+        one_step(&mut s, |s| s.outdent(c).unwrap());
+        assert_eq!(s.ordered_children(st), vec![x1, c, x2]);
+        assert_eq!((phase_number(&s, c), bold(&s, c)), (Some(2), vec![0, 3]));
+
+        one_step(&mut s, |s| s.outdent_block(&[d, e]).unwrap());
+        assert_eq!(s.ordered_children(st), vec![x1, d, e, c, x2]);
+        assert_eq!((bold(&s, d), bold(&s, e)), (vec![0, 3], vec![0, 2]));
+    }
+
+    /// A drop into a stage (`move_to`, `move_block_to`): the dropped node is a new phase and
+    /// is bolded, its own children are not; a block dropped there bolds every member. A
+    /// stage-flagged node dropped back into a project wakes with its phases, and a
+    /// project-flagged node dropped back to the roots wakes with its stages and phases —
+    /// every one newly tracked, so every one bolded, in the drop's one ⌘Z.
+    #[test]
+    fn a_drop_into_a_stage_bolds_it_and_a_block_drop_bolds_each() {
+        use TrackerRole::{Project, Stage as St};
+        let mut s = mem_store();
+        let (p, st, x1, _x2) = tracked_stage(&mut s);
+        let r = tracker_node(&mut s, None, NodeKind::BulletPoint, "Inbox");
+        let z = tracker_node(&mut s, Some(r), NodeKind::BulletPoint, "zed");
+        let zc = tracker_node(&mut s, Some(z), NodeKind::BulletPoint, "zed's child");
+        let a = tracker_node(&mut s, Some(r), NodeKind::Checkbox, "alpha");
+        let b = tracker_node(&mut s, Some(r), NodeKind::Checkbox, "bravo");
+
+        one_step(&mut s, |s| s.move_to(z, Some(st), Some(x1)).unwrap());
+        assert_eq!((phase_number(&s, z), bold(&s, z)), (Some(2), vec![0, 3]));
+        assert_eq!(bold(&s, zc), Vec::<i64>::new(), "the dropped node's child is nothing");
+
+        one_step(&mut s, |s| s.move_block_to(&[a, b], Some(st), None).unwrap());
+        assert_eq!((phase_number(&s, a), phase_number(&s, b)), (Some(1), Some(2)));
+        assert_eq!((bold(&s, a), bold(&s, b)), (vec![0, 5], vec![0, 5]));
+
+        // A stage dragged out of its project goes dormant with its phases; ⌘B'd plain, then
+        // dropped back into the project, it and its phase are newly tracked.
+        let later = tracker_node(&mut s, Some(p), NodeKind::BulletPoint, "Later");
+        let lx = tracker_node(&mut s, Some(later), NodeKind::BulletPoint, "someday");
+        s.set_tracker_role(later, Some(St)).unwrap();
+        s.move_to(later, Some(r), None).unwrap();
+        assert_eq!((role(&s, later), effective(&s, later)), (Some(St), None), "dormant");
+        unbold(&mut s, &[later, lx]);
+        one_step(&mut s, |s| s.move_to(later, Some(p), Some(st)).unwrap());
+        assert_eq!((effective(&s, later), phase_number(&s, lx)), (Some(tracker::RoleKind::Stage), Some(1)));
+        assert_eq!((bold(&s, later), bold(&s, lx)), (vec![0, 5], vec![0, 7]));
+
+        // A project dragged under a plain root and back again.
+        let p2 = tracker_node(&mut s, None, NodeKind::BulletPoint, "Two");
+        let s2 = tracker_node(&mut s, Some(p2), NodeKind::BulletPoint, "Build");
+        let x = tracker_node(&mut s, Some(s2), NodeKind::Checkbox, "ship");
+        s.set_tracker_role(p2, Some(Project)).unwrap();
+        s.set_tracker_role(s2, Some(St)).unwrap();
+        s.move_to(p2, Some(r), None).unwrap();
+        assert!(tracker::derive(&s).role(x).is_none(), "the whole project is dormant");
+        unbold(&mut s, &[p2, s2, x]);
+        one_step(&mut s, |s| s.move_to(p2, None, Some(r)).unwrap());
+        assert_eq!(phase_number(&s, x), Some(1));
+        assert_eq!((bold(&s, p2), bold(&s, s2), bold(&s, x)), (vec![0, 3], vec![0, 5], vec![0, 4]));
+    }
+
+    /// Undo of a bolding move: one ⌘Z puts the node back where it was WITH the bold it had
+    /// (a partial run here, not none), and redo re-applies the move and the bold exactly
+    /// once — redo restores the commit's image; it never runs D6 again.
+    #[test]
+    fn undo_of_a_bolding_move_restores_the_old_bold_and_redo_reapplies_it_once() {
+        let mut s = mem_store();
+        let (_p, st, x1, _x2) = tracked_stage(&mut s);
+        let r = tracker_node(&mut s, None, NodeKind::BulletPoint, "Inbox");
+        let z = tracker_node(&mut s, Some(r), NodeKind::BulletPoint, "zebra");
+        s.set_text(z, "zebra".into(), Some(vec![1, 2]), None, None).unwrap();
+        let undo = s.undo_stack.len();
+
+        s.move_to(z, Some(st), Some(x1)).unwrap();
+        assert_eq!((s.get(z).unwrap().parent, bold(&s, z)), (Some(st), vec![0, 5]));
+        assert_eq!(s.undo_stack.len(), undo + 1);
+
+        let d = s.undo().unwrap();
+        assert_eq!((s.get(z).unwrap().parent, bold(&s, z)), (Some(r), vec![1, 2]));
+        assert_eq!(d.ops.len(), 1, "one node: its place and its bold");
+        let d = s.redo().unwrap();
+        assert_eq!((s.get(z).unwrap().parent, bold(&s, z)), (Some(st), vec![0, 5]));
+        assert_eq!(d.ops.len(), 1);
+        assert_eq!((s.undo_stack.len(), s.redo_stack.len()), (undo + 1, 0));
+
+        s.undo().unwrap();
+        assert_eq!(bold(&s, z), vec![1, 2], "a second round trip lands on the same states");
+        s.redo().unwrap();
+        assert_eq!(bold(&s, z), vec![0, 5]);
+    }
+
+    /// D6's bold is content no one typed, caused by a structural gesture, so it moves the
+    /// content clock by the LEAST step — one past the clock the node had — never to "now":
+    /// it then beats every version this device has seen and loses to typing another device
+    /// made since (the two-clock rule; `sync_e2e`'s drag and promotion cases show it through
+    /// the hub). That holds for a drag into a stage, a promotion, the phases a new stage
+    /// makes and the stages and phases a re-promotion wakes, and for ⌘Z and redo of each,
+    /// which restamp the bold-only node one step past the live clock again. The gesture's
+    /// own structure stamp is "now" as ever.
+    #[test]
+    fn d6_bold_moves_the_content_clock_one_step_past_what_the_gesture_saw() {
+        use TrackerRole::{Project, Stage as St};
+        let mut s = mem_store();
+        let (p, st, x1, _x2) = tracked_stage(&mut s);
+        let r = tracker_node(&mut s, None, NodeKind::BulletPoint, "Inbox");
+        let z = tracker_node(&mut s, Some(r), NodeKind::BulletPoint, "zed");
+
+        // A drag into a stage, its ⌘Z and its redo.
+        let old = age(&mut s, &[z]);
+        let t0 = now_ms();
+        s.move_to(z, Some(st), Some(x1)).unwrap();
+        let (content, structure) = clocks(&s, z);
+        assert_eq!((bold(&s, z), content), (vec![0, 3], old + 1), "the bold: one step past what it saw");
+        assert!(structure >= t0, "the drag itself: now, on the structure clock");
+        s.undo().unwrap();
+        assert_eq!((bold(&s, z), clocks(&s, z).0), (vec![], old + 2), "⌘Z: one step past the live clock");
+        s.redo().unwrap();
+        assert_eq!((bold(&s, z), clocks(&s, z).0), (vec![0, 3], old + 3), "redo: one more");
+
+        // A promotion, and the phases the new stage makes.
+        let q = tracker_node(&mut s, None, NodeKind::BulletPoint, "Queue");
+        let qs = tracker_node(&mut s, Some(q), NodeKind::BulletPoint, "Doing");
+        let qx = tracker_node(&mut s, Some(qs), NodeKind::Checkbox, "task");
+        let old = age(&mut s, &[q, qs, qx]);
+        s.set_tracker_role(q, Some(Project)).unwrap();
+        assert_eq!((bold(&s, q), clocks(&s, q).0), (vec![0, 5], old + 1));
+        s.set_tracker_role(qs, Some(St)).unwrap();
+        assert_eq!((bold(&s, qs), clocks(&s, qs).0), (vec![0, 5], old + 1));
+        assert_eq!((bold(&s, qx), clocks(&s, qx).0), (vec![0, 4], old + 1), "a phase the stage made");
+
+        // The stages and phases a re-promotion wakes, each one step past its own clock.
+        s.set_tracker_role(p, None).unwrap();
+        unbold(&mut s, &[st, x1]);
+        let old = age(&mut s, &[st]);
+        let x1_old = clocks(&s, x1).0;
+        let undo = s.undo_stack.len();
+        s.set_tracker_role(p, Some(Project)).unwrap();
+        assert_eq!((bold(&s, st), clocks(&s, st).0), (vec![0, 5], old + 1));
+        assert_eq!((bold(&s, x1), clocks(&s, x1).0), (vec![0, 3], x1_old + 1));
+        assert_eq!(s.undo_stack.len(), undo + 1);
+        s.undo().unwrap();
+        assert_eq!((bold(&s, st), clocks(&s, st).0), (vec![], old + 2));
+        assert_eq!((bold(&s, x1), clocks(&s, x1).0), (vec![], x1_old + 2));
+    }
+
+    /// A template (`apply_template`) replaces a row's whole text and clears its runs — but
+    /// on a project, stage or phase it gives the new text the bold the row had as a whole
+    /// (D6): an EMPTY tracked row gets it bold end to end (the first text put into one
+    /// starts bold), a tracked row bold end to end stays so, and one the user un-bolded
+    /// stays un-bolded. An untracked row's runs are cleared as ever. One ⌘Z each.
+    #[test]
+    fn a_template_on_a_tracked_row_keeps_its_whole_text_bold() {
+        let mut s = mem_store();
+        let (p, st, x1, x2) = tracked_stage(&mut s);
+        let body = "Template body"; // 13 units
+        let empty = tracker_node(&mut s, Some(st), NodeKind::PromptDraft, "");
+        unbold(&mut s, &[x2]);
+        let plain = tracker_node(&mut s, None, NodeKind::PromptDraft, "plain");
+        s.set_text(plain, "plain".into(), Some(vec![0, 5]), None, None).unwrap();
+        for (label, id, want) in [
+            ("an empty phase", empty, vec![0, 13]),
+            ("a bold phase", x1, vec![0, 13]),
+            ("a bold stage", st, vec![0, 13]),
+            ("a bold project", p, vec![0, 13]),
+            ("an un-bolded phase", x2, vec![]),
+            ("an untracked row", plain, vec![]),
+        ] {
+            one_step(&mut s, |s| drop(s.apply_template(id, body.into()).unwrap()));
+            assert_eq!(s.get(id).unwrap().text, body, "{label}");
+            assert_eq!(bold(&s, id), want, "{label}");
+        }
+    }
+
+    /// A divider in a stage made another kind (`set_kind`) becomes a phase and is bolded. A
+    /// divider can carry text: ⌘4 turns a row into one and keeps its words. The other way, a
+    /// phase made a divider stops being a phase, and nothing is bolded or un-bolded. Only
+    /// `set_kind` can make a divider a text kind: the UI's ⌘1/2/3 never converts one and
+    /// `set_kind_block` skips one (pinned below), so today no gesture reaches it except
+    /// through the store — and an undo of a ⌘4 is a restore, not a gesture.
+    #[test]
+    fn a_divider_in_a_stage_made_another_kind_becomes_a_bolded_phase() {
+        let mut s = mem_store();
+        let (_p, st, _x1, x2) = tracked_stage(&mut s);
+        one_step(&mut s, |s| s.set_kind(x2, NodeKind::Line).unwrap());
+        assert_eq!(phase_number(&s, x2), None, "a divider is no phase");
+        assert_eq!((s.get(x2).unwrap().text.as_str(), bold(&s, x2)), ("two", vec![0, 3]));
+
+        unbold(&mut s, &[x2]);
+        let (d, _) = s.set_kind_block(&[x2], NodeKind::Checkbox).unwrap();
+        assert!(d.ops.is_empty(), "a block kind change skips a divider");
+        one_step(&mut s, |s| s.set_kind(x2, NodeKind::Checkbox).unwrap());
+        assert_eq!((phase_number(&s, x2), bold(&s, x2)), (Some(2), vec![0, 3]));
+
+        // A divider made in the stage with no words: a phase with an empty text, no run.
+        let l = tracker_node(&mut s, Some(st), NodeKind::Line, "");
+        one_step(&mut s, |s| s.set_kind(l, NodeKind::BulletPoint).unwrap());
+        assert_eq!((phase_number(&s, l), bold(&s, l)), (Some(3), vec![]));
+    }
+
+    /// What newly tracks nobody bolds nothing, so the phases the user un-bolded stay
+    /// un-bolded and no content clock moves: Opt-Up / Opt-Down and a drag within the stage
+    /// (a reorder only renumbers), a block reordered, a phase dragged to ANOTHER stage (a
+    /// phase still), a completion, a kind change between two text kinds, and a delete that
+    /// renumbers the rest. Opt-Up / Opt-Down never changes a node's parent (`move_by` and
+    /// `move_block_by` reorder within the list), so it can never carry a node into a stage:
+    /// a plain project child moved past a stage is still one.
+    #[test]
+    fn reorders_and_other_gestures_that_track_nobody_new_bold_nothing() {
+        let mut s = mem_store();
+        let (p, st, x1, x2) = tracked_stage(&mut s);
+        let x3 = tracker_node(&mut s, Some(st), NodeKind::Checkbox, "three");
+        let st2 = tracker_node(&mut s, Some(p), NodeKind::BulletPoint, "Second");
+        s.set_tracker_role(st2, Some(TrackerRole::Stage)).unwrap();
+        let y = tracker_node(&mut s, Some(p), NodeKind::BulletPoint, "plain");
+        unbold(&mut s, &[x1, x2, x3, y]);
+
+        type Gesture = Box<dyn Fn(&mut Store)>;
+        let gestures: Vec<(&str, Gesture)> = vec![
+            ("Opt-Up in the stage", Box::new(move |s| drop(s.move_by(x3, -1, false).unwrap()))),
+            ("Opt-Down in the stage", Box::new(move |s| drop(s.move_by(x1, 1, false).unwrap()))),
+            ("a block Opt-Down", Box::new(move |s| drop(s.move_block_by(&[x1, x3], 1, false).unwrap()))),
+            ("a drag within the stage", Box::new(move |s| drop(s.move_to(x1, Some(st), None).unwrap()))),
+            (
+                "a block drag within it",
+                Box::new(move |s| drop(s.move_block_to(&[x1, x3], Some(st), Some(x2)).unwrap())),
+            ),
+            ("Opt-Up past a stage", Box::new(move |s| drop(s.move_by(y, -1, false).unwrap()))),
+            ("Opt-Up past another", Box::new(move |s| drop(s.move_by(y, -1, false).unwrap()))),
+            ("a phase to another stage", Box::new(move |s| drop(s.move_to(x2, Some(st2), None).unwrap()))),
+            ("a completion", Box::new(move |s| drop(s.toggle_completed(x1).unwrap()))),
+            ("a block completion", Box::new(move |s| drop(s.toggle_completed_block(&[x1, x3]).unwrap()))),
+            ("a kind change", Box::new(move |s| drop(s.set_kind(x3, NodeKind::PromptDraft).unwrap()))),
+            ("a delete", Box::new(move |s| drop(s.delete(x1).unwrap()))),
+        ];
+        for (label, gesture) in gestures {
+            let live: Vec<Uuid> = [x1, x2, x3, y].into_iter().filter(|id| s.get(*id).is_some()).collect();
+            let old = age(&mut s, &live);
+            let undo = s.undo_stack.len();
+            gesture(&mut s);
+            assert_eq!(s.undo_stack.len(), undo + 1, "{label} did something");
+            for id in live.iter().filter(|id| s.get(**id).is_some()) {
+                assert_eq!(bold(&s, *id), Vec::<i64>::new(), "{label} bolded nobody");
+                assert_eq!(clocks(&s, *id).0, old, "{label} moved no content clock");
+            }
+        }
+        assert_eq!((s.get(y).unwrap().parent, effective(&s, y)), (Some(p), None));
+        assert_eq!(s.ordered_children(p)[0], y, "Opt-Up carried it past both stages, into neither");
+        assert_eq!(phase_number(&s, x2), Some(1), "the moved phase is stage 2's first phase");
+    }
+
+    /// A remote change never bolds anything (D6): a node another device moved into a
+    /// stage, a node it created there, and the phases its stage promotion makes are all
+    /// phases here, and un-bolded — `apply_remote` never reaches `commit`. Nor is it an undo
+    /// step.
+    #[test]
+    fn a_remote_change_that_makes_phases_bolds_nothing() {
+        use promptflow_core::wire::{WireNode, WireOp};
+        let mut s = sync_store();
+        let (p, st, _x1, x2) = tracked_stage(&mut s);
+        let r = tracker_node(&mut s, None, NodeKind::BulletPoint, "Inbox");
+        let z = tracker_node(&mut s, Some(r), NodeKind::BulletPoint, "zed");
+        let cand = tracker_node(&mut s, Some(p), NodeKind::BulletPoint, "Candidate");
+        let ck = tracker_node(&mut s, Some(cand), NodeKind::Checkbox, "kid");
+        let later = now_ms() + 10_000;
+
+        let mut moved = WireNode::from(s.get(z).unwrap());
+        moved.parent = Some(st);
+        moved.position = s.get(x2).unwrap().position + GAP;
+        moved.structure_updated_at = later;
+        let born_rec = NodeRec::new("born".into(), NodeKind::Checkbox, Some(st), moved.position + GAP);
+        let born = born_rec.id;
+        let mut promoted = WireNode::from(s.get(cand).unwrap());
+        promoted.tracker_role = Some(TrackerRole::Stage);
+        promoted.structure_updated_at = later;
+        let undo = s.undo_stack.len();
+        s.apply_remote(
+            &[WireOp::upsert(moved), WireOp::upsert(WireNode::from(&born_rec)), WireOp::upsert(promoted)],
+            None,
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!((phase_number(&s, z), phase_number(&s, born)), (Some(3), Some(4)));
+        assert_eq!((effective(&s, cand), phase_number(&s, ck)), (Some(tracker::RoleKind::Stage), Some(1)));
+        for id in [z, born, cand, ck] {
+            assert_eq!(bold(&s, id), Vec::<i64>::new(), "a remote change bolds nothing");
+        }
+        assert!(s.undo_stack.len() <= undo, "and makes no undo step");
+    }
+
+    /// An outline with no tracker flag never has a bold run touched by a structural edit:
+    /// every gesture's commit runs D6, and where nothing counts nothing is newly tracked.
+    /// Partial runs on every node, then each structural mutation in turn; every node that
+    /// was there before keeps its runs exactly, and — but for the node Enter splits, which
+    /// is retyped by design — its content clock.
+    #[test]
+    fn a_role_less_outline_never_has_its_bold_touched() {
+        let mut s = mem_store();
+        let a = tracker_node(&mut s, None, NodeKind::BulletPoint, "alpha");
+        let b = tracker_node(&mut s, None, NodeKind::Checkbox, "bravo");
+        let c = tracker_node(&mut s, Some(b), NodeKind::BulletPoint, "charlie");
+        let d = tracker_node(&mut s, Some(b), NodeKind::PromptDraft, "delta");
+        let e = tracker_node(&mut s, Some(c), NodeKind::BulletPoint, "echo");
+        let l = tracker_node(&mut s, Some(b), NodeKind::BulletPoint, "line");
+        s.set_kind(l, NodeKind::Line).unwrap(); // ⌘4 keeps the words
+        let runs: Vec<(Uuid, Vec<i64>)> = vec![
+            (a, vec![0, 2]),
+            (b, vec![1, 3]),
+            (c, vec![2, 4]),
+            (d, vec![]),
+            (e, vec![0, 1, 3, 1]),
+            (l, vec![0, 4]),
+        ];
+        for (id, r) in &runs {
+            let text = s.get(*id).unwrap().text.clone();
+            s.set_text(*id, text, Some(r.clone()), None, None).unwrap();
+        }
+        let before_runs: HashMap<Uuid, Vec<i64>> = runs.iter().map(|(id, _)| (*id, bold(&s, *id))).collect();
+
+        type Gesture = Box<dyn Fn(&mut Store)>;
+        let gestures: Vec<(&str, Option<Uuid>, Gesture)> = vec![
+            (
+                "Enter",
+                Some(a),
+                Box::new(move |s| {
+                    drop(s.commit_new_node(a, "alpha".into(), String::new(), false, false).unwrap())
+                }),
+            ),
+            ("+ on a parent", None, Box::new(move |s| drop(s.insert_new_node_relative(b, false, false).unwrap()))),
+            ("drilled +", None, Box::new(move |s| drop(s.append_child(c, NodeKind::Checkbox).unwrap()))),
+            (
+                "a completion's sibling",
+                None,
+                Box::new(move |s| drop(s.insert_sibling_after(e, NodeKind::Checkbox).unwrap())),
+            ),
+            ("indent", None, Box::new(move |s| drop(s.indent(d, false).unwrap()))),
+            ("outdent", None, Box::new(move |s| drop(s.outdent(d).unwrap()))),
+            ("indent a block", None, Box::new(move |s| drop(s.indent_block(&[d, l], false).unwrap()))),
+            ("outdent a block", None, Box::new(move |s| drop(s.outdent_block(&[d, l]).unwrap()))),
+            ("Opt-Down", None, Box::new(move |s| drop(s.move_by(c, 1, false).unwrap()))),
+            ("Opt-Down a block", None, Box::new(move |s| drop(s.move_block_by(&[c, d], 1, false).unwrap()))),
+            ("a drop", None, Box::new(move |s| drop(s.move_to(e, Some(a), None).unwrap()))),
+            ("a block drop", None, Box::new(move |s| drop(s.move_block_to(&[c, d], None, Some(a)).unwrap()))),
+            ("a divider made a bullet", None, Box::new(move |s| drop(s.set_kind(l, NodeKind::BulletPoint).unwrap()))),
+            ("a bullet made a divider", None, Box::new(move |s| drop(s.set_kind(l, NodeKind::Line).unwrap()))),
+            ("a delete", None, Box::new(move |s| drop(s.delete(e).unwrap()))),
+        ];
+        for (label, retyped, gesture) in gestures {
+            let live: Vec<Uuid> = runs.iter().map(|(id, _)| *id).filter(|id| s.get(*id).is_some()).collect();
+            let old = age(&mut s, &live);
+            let undo = s.undo_stack.len();
+            gesture(&mut s);
+            assert_eq!(s.undo_stack.len(), undo + 1, "{label} did something");
+            for id in live.iter().filter(|id| s.get(**id).is_some()) {
+                assert_eq!(bold(&s, *id), before_runs[id], "{label} left every run alone");
+                if retyped != Some(*id) {
+                    assert_eq!(clocks(&s, *id).0, old, "{label} moved no content clock");
+                }
+            }
+        }
+        assert!(tracker::derive(&s).is_empty());
+    }
+
+    /// What no gesture made never bolds: a seed (`insert_tree`, the welcome and demo seeds'
+    /// path) and an import (`replace_all`) of an outline whose flags make a project, a
+    /// stage and a phase are written exactly as given, with no run added.
+    #[test]
+    fn a_seeded_or_imported_tracked_outline_is_written_as_given() {
+        let recs = {
+            let mut p = NodeRec::new("Project".into(), NodeKind::BulletPoint, None, 0);
+            p.tracker_role = Some(TrackerRole::Project);
+            let mut st = NodeRec::new("Stage".into(), NodeKind::BulletPoint, Some(p.id), 0);
+            st.tracker_role = Some(TrackerRole::Stage);
+            let x = NodeRec::new("Phase".into(), NodeKind::Checkbox, Some(st.id), 0);
+            vec![p, st, x]
+        };
+        let x = recs[2].id;
+        type Writer = Box<dyn Fn(&mut Store, Vec<NodeRec>)>;
+        let writes: Vec<(&str, Writer)> = vec![
+            ("a seed", Box::new(|s, r| drop(s.insert_tree(r).unwrap()))),
+            ("an import", Box::new(|s, r| drop(s.replace_all(r).unwrap()))),
+        ];
+        for (label, write) in writes {
+            let mut s = mem_store();
+            write(&mut s, recs.clone());
+            assert_eq!(phase_number(&s, x), Some(1), "{label}: the flags count");
+            for rec in &recs {
+                assert_eq!(bold(&s, rec.id), Vec::<i64>::new(), "{label} adds no run");
+            }
+        }
+    }
+
+    /// D6's bold runs from ONE place, the local gesture's `commit`, and nothing that is not a
+    /// gesture reaches it: no remote apply, undo, redo, import, seed, archive sweep or
+    /// focus-order migration calls `commit` or the helper. Read off this file's own source
+    /// (the code above the tests), so a path that calls the helper directly, or a
+    /// non-gesture path that commits through `commit`, fails here.
+    #[test]
+    fn d6_bold_runs_only_from_the_local_commit() {
+        let src: &'static str = include_str!("store.rs");
+        let code = &src[..src.find("#[cfg(test)]\nmod tests").unwrap()];
+        // A method's body: from its `fn` to the brace that closes it at the impl's indent.
+        let body = |name: &str| -> &'static str {
+            let at = code.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("no fn {name}"));
+            let rest = &code[at..];
+            &rest[..rest.find("\n    }\n").unwrap()]
+        };
+        assert_eq!(code.matches("fn bold_newly_tracked(").count(), 1);
+        assert_eq!(code.matches("bold_newly_tracked()").count(), 1, "ONE call");
+        assert!(body("commit").contains("self.bold_newly_tracked();"), "the call is in `commit`");
+        for name in [
+            "apply_remote_inner",
+            "apply_push_answer",
+            "apply_snapshot",
+            "apply_bootstrap",
+            "undo",
+            "redo",
+            "import",
+            "insert_tree",
+            "delete_archived",
+            "migrate_focus_order",
+            "commit_unattended",
+            "commit_with",
+            "commit_plan",
+        ] {
+            let b = body(name);
+            assert!(!b.contains("self.commit("), "{name} must not commit through the gesture commit");
+            assert!(!b.contains("bold_newly_tracked"), "{name} must not run D6's bold");
+        }
     }
 
     /// "Default stage for a new bullet is always Planning" — so a node split off a staged

@@ -1610,6 +1610,173 @@ async fn the_tripwire_holds_an_outline_at_about_the_same_count_in_any_delete_ord
     assert!(hi - lo <= 75, "the delete order must not move the hold much: {held:?}");
 }
 
+// MARK: - The Project Tracker's flag (`trackerRole`, FIELD_SET 6)
+//
+// How the hub holds a node: NOT opaquely. Every pushed node is decoded into this build's own
+// `WireNode`, merged, and re-encoded twice — into `nodes.payload`, which the snapshot is read
+// from, and into the oplog row the changes feed serves. So a hub binary that did not know
+// `trackerRole` would drop it on the way through, and every client would then adopt the
+// stripped copy: the redeploy rule in CLAUDE.md. These scenarios read all three of those
+// raw, as JSON and never through `WireNode`, so a hub that lost the key fails them even
+// where two replicas happened to agree.
+
+/// The last node image the changes feed serves for `id`, raw.
+async fn fed(hub: &Hub, id: Uuid) -> serde_json::Value {
+    let raw = hub.raw_changes(0, "observer").await;
+    assert_eq!(raw.status, 200);
+    raw.json["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["op"]["node"]["id"] == id.to_string())
+        .last()
+        .map(|e| e["op"]["node"].clone())
+        .unwrap_or_else(|| panic!("the changes feed serves no image of {id}"))
+}
+
+/// `id` as the snapshot serves it, raw.
+async fn served(hub: &Hub, id: Uuid) -> serde_json::Value {
+    let raw = hub.raw_snapshot().await;
+    assert_eq!(raw.status, 200);
+    raw.json["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == id.to_string())
+        .cloned()
+        .unwrap_or_else(|| panic!("the snapshot serves no {id}"))
+}
+
+/// The `trackerRole` key of `id` in the hub's three raw forms — stored row, changes feed,
+/// snapshot — which must agree; `None` when the key is absent.
+async fn hub_role(hub: &Hub, id: Uuid) -> Option<String> {
+    let key = |v: serde_json::Value| v.get("trackerRole").map(|r| r.as_str().unwrap().to_string());
+    let stored = key(hub.stored_payload(id).await);
+    assert_eq!(key(fed(hub, id).await), stored, "the changes feed serves what was stored");
+    assert_eq!(key(served(hub, id).await), stored, "the snapshot serves what was stored");
+    stored
+}
+
+/// Each counting stage of `dev`'s first project, with its number (D4).
+fn stage_numbers(dev: &Device) -> Vec<(Uuid, u32)> {
+    let t = dev.tracker();
+    t.projects
+        .first()
+        .map(|p| p.stages.iter().map(|s| (s.id, s.number)).collect())
+        .unwrap_or_default()
+}
+
+/// A flag set on one device reaches the other; that device's own STRUCTURE edits of the
+/// flagged nodes — a reorder and a completion — re-send the whole structure group, flag
+/// included, so they carry it back instead of wiping it; a device that starts from the
+/// snapshot alone gets it; and a clear crosses as the key's ABSENCE (it is written only
+/// when set).
+#[tokio::test]
+async fn a_tracker_role_crosses_and_survives_the_other_devices_structural_edits() {
+    use promptflow_core::TrackerRole::{Project, Stage};
+    let hub = Hub::new().await;
+    let mut a = Device::new("mac");
+    let mut b = Device::new("ipad");
+
+    let p = a.create("Project Tracker");
+    let s1 = a.create_child("Stage one", p, 2_000);
+    let s2 = a.create_child("Stage two", p, 2_000);
+    a.sync(&hub).await;
+    b.sync(&hub).await;
+    assert_eq!(hub_role(&hub, p).await, None, "nothing flagged yet, and no key for it");
+
+    // A promotes the root to a project and both its children to stages.
+    a.set_tracker_role(p, Some(Project), 3_000);
+    a.set_tracker_role(s1, Some(Stage), 3_000);
+    a.set_tracker_role(s2, Some(Stage), 3_000);
+    a.sync(&hub).await;
+    b.sync(&hub).await;
+    for (id, role) in [(p, Project), (s1, Stage), (s2, Stage)] {
+        assert_eq!(hub_role(&hub, id).await.as_deref(), Some(role.raw()), "the hub kept the key");
+        assert_eq!(b.get(id).unwrap().tracker_role, Some(role), "B pulled it");
+    }
+    assert_eq!(stage_numbers(&b), vec![(s1, 1), (s2, 2)]);
+
+    // B drags stage two above stage one (a reorder) and ticks stage one (a completion):
+    // structure edits of the flagged nodes themselves, on B's own replica.
+    b.set_position(s2, 0, 4_000);
+    b.set_completed(s1, true, 4_000);
+    b.sync(&hub).await;
+    a.sync(&hub).await;
+    for dev in [&a, &b] {
+        for (id, role) in [(p, Project), (s1, Stage), (s2, Stage)] {
+            assert_eq!(dev.get(id).unwrap().tracker_role, Some(role), "{}: the flag survived", dev.id);
+        }
+        assert!(dev.get(s1).unwrap().is_completed, "{}: the completion crossed", dev.id);
+        assert_eq!(stage_numbers(dev), vec![(s2, 1), (s1, 2)], "{}: renumbered by the reorder", dev.id);
+    }
+    for (id, role) in [(p, Project), (s1, Stage), (s2, Stage)] {
+        assert_eq!(hub_role(&hub, id).await.as_deref(), Some(role.raw()));
+    }
+
+    // A third device that starts from the snapshot alone.
+    let mut c = Device::new("iphone");
+    c.bootstrap(&hub).await;
+    assert_eq!(stage_numbers(&c), vec![(s2, 1), (s1, 2)], "the snapshot carries the flags");
+
+    // A clears stage one's flag: no key at all on the hub, and none on B.
+    a.set_tracker_role(s1, None, 5_000);
+    a.sync(&hub).await;
+    b.sync(&hub).await;
+    c.sync(&hub).await;
+    assert_eq!(hub_role(&hub, s1).await, None, "a cleared flag leaves no key behind");
+    for dev in [&a, &b, &c] {
+        let n = dev.get(s1).unwrap();
+        assert_eq!(n.tracker_role, None, "{}: the clear crossed", dev.id);
+        assert!(n.is_completed, "{}: and kept the completion it was sent with", dev.id);
+        assert_eq!(stage_numbers(dev), vec![(s2, 1)], "{}: one stage left", dev.id);
+    }
+}
+
+/// A flag set on one device and typing on the other, of the same node, unseen by each
+/// other: the flag rides the STRUCTURE clock and the text the CONTENT clock, so both stand
+/// — whichever of the two is newer, and whichever push reaches the hub first.
+///
+/// The flag here is a structure write alone, as the wire carries one. The app's own
+/// promotion also bolds the text (D6), a CONTENT write that newer typing beats and older
+/// typing loses to: `src-tauri/tests/sync_e2e.rs` crosses that half through the real store.
+#[tokio::test]
+async fn a_tracker_role_and_concurrent_typing_on_another_device_both_stand() {
+    use promptflow_core::TrackerRole::Project;
+    for (role_at, typed_at) in [(5_000, 6_000), (6_000, 5_000)] {
+        for a_first in [true, false] {
+            let case = format!(
+                "flag at {role_at}, typing at {typed_at}, {} pushed first",
+                if a_first { "the flag" } else { "the typing" }
+            );
+            let hub = Hub::new().await;
+            let mut a = Device::new("mac");
+            let mut b = Device::new("ipad");
+            let x = a.create("ship the tracker");
+            a.sync(&hub).await;
+            b.sync(&hub).await;
+
+            a.set_tracker_role(x, Some(Project), role_at);
+            b.edit_text(x, "ship the tracker, retyped on the iPad", typed_at);
+            if a_first {
+                a.sync(&hub).await;
+                b.sync(&hub).await;
+                a.sync(&hub).await;
+            } else {
+                b.sync(&hub).await;
+                a.sync(&hub).await;
+                b.sync(&hub).await;
+            }
+            let hub_x = hub.node(x).await.unwrap();
+            for (who, n) in [("A", a.get(x).unwrap()), ("B", b.get(x).unwrap()), ("the hub", &hub_x)] {
+                assert_eq!(n.tracker_role, Some(Project), "{case}: {who} has the flag");
+                assert_eq!(n.text, "ship the tracker, retyped on the iPad", "{case}: {who} has the typing");
+            }
+            assert_eq!(hub_role(&hub, x).await.as_deref(), Some("project"), "{case}");
+        }
+    }
+}
+
 // MARK: - Phase 5.3: what the status surface counts (syncs, conflicts, devices, integrity)
 //
 // Read through `pf_sync_server::status`'s own query functions on the hub's connection, so

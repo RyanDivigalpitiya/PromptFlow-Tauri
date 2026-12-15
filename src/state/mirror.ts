@@ -1,4 +1,4 @@
-import type { Delta, NodeRec, Snapshot } from "../lib/types";
+import { compareSiblings, type Delta, type NodeRec, type Snapshot } from "../lib/types";
 import { api, onDelta } from "../lib/api";
 
 /**
@@ -9,7 +9,9 @@ import { api, onDelta } from "../lib/api";
  * - React subscribes at two grains via `useSyncExternalStore`:
  *     • per-node listeners — a row re-renders only when ITS node record changes;
  *     • a structure listener — the flattened row list recomputes only when the tree
- *       shape (parent/position/insert/delete/isCompleted/hasChildren) changes.
+ *       shape (parent/position/insert/delete/isCompleted/hasChildren) changes, or what
+ *       the focus pane or the Project Tracker derive from it (isHighlighted, focusPosition,
+ *       trackerRole, a node becoming or ceasing to be a divider).
  * - Every delta carries `rev`; a gap (missed event) triggers a full snapshot reload,
  *   so a window can never silently drift from the store.
  */
@@ -17,7 +19,8 @@ import { api, onDelta } from "../lib/api";
 export type ParentKey = string | null;
 
 const nodes = new Map<string, NodeRec>();
-/** Sibling id lists sorted by (position, id) — id tiebreak matches the backend. */
+/** Sibling id lists sorted by (position, id) — `compareSiblings`, the twin of the store's
+ * `sibling_order`. */
 const children = new Map<ParentKey, string[]>();
 let rev = 0;
 let loaded = false;
@@ -39,12 +42,7 @@ let undoVersion = 0;
 const undoListeners = new Set<() => void>();
 
 function sortSiblings(list: string[]) {
-  list.sort((a, b) => {
-    const na = nodes.get(a)!;
-    const nb = nodes.get(b)!;
-    if (na.position !== nb.position) return na.position - nb.position;
-    return a < b ? -1 : a > b ? 1 : 0;
-  });
+  list.sort((a, b) => compareSiblings(nodes.get(a)!, nodes.get(b)!));
 }
 
 function insertSorted(parent: ParentKey, id: string) {
@@ -115,7 +113,8 @@ export interface StructureChange {
   /** isCompleted flipped — a visibility change under hide-completed, a restyle otherwise. */
   completionFlips: string[];
   /** `kind` changed (⌘1/⌘2/⌘3/⌘4, the ⋯ menu, ⌘Z, a remote window). Moves no row in the
-   * FLATTEN — which is why it is NOT `structural` — but it changes the row's own HEIGHT
+   * FLATTEN — which is why it is NOT `structural`, except a flip into or out of a divider,
+   * which the Project Tracker reads (see `applyDelta`) — but it changes the row's own HEIGHT
    * (a prompt panel is taller than a text line, a divider shorter), so everything below
    * it has to slide rather than jump. The animation layer's only notice of it. */
   kindFlips: string[];
@@ -193,7 +192,9 @@ function applyDelta(delta: Delta) {
       }
       // Deliberately NOT `structural`: the flatten is byte-identical across a kind change,
       // so a structure notify would recompute it for nothing. It still has to reach the
-      // seam, which is why the dispatch below tests this list separately.
+      // seam, which is why the dispatch below tests this list separately. (A flip into or
+      // out of a divider IS structural, for the tracker — below; the seam classifies by
+      // these lists, never by `structural`, so its kind reflow runs all the same.)
       if (old && old.kind !== rec.kind) kindFlips.push(rec.id);
       if (old && old.isHighlighted !== rec.isHighlighted) {
         // The highlight-ancestor breadcrumb is computed over the whole forest.
@@ -203,6 +204,14 @@ function applyDelta(delta: Delta) {
       // changes no flatten, but the pane sorts its members on the structure version, so
       // without this a remote reorder would never repaint it.
       if (old && old.focusPosition !== rec.focusPosition) structural = true;
+      // The Project Tracker's inputs beyond the shape (`lib/tracker.ts`, the twin of the
+      // store's `tracker_inputs_differ`): a node's role flag, and whether it is a divider (a
+      // stage's divider is no phase, so a ⌘4 there renumbers its siblings). Neither moves a
+      // row, but the tracker — the chips, the pane — re-derives on the structure version,
+      // so a flag set or a ⌘4 in another window or on another device must bump it. Absent
+      // and null are the same "no role": the qa stub's records carry no key.
+      if (old && (old.trackerRole ?? null) !== (rec.trackerRole ?? null)) structural = true;
+      if (old && (old.kind === "line") !== (rec.kind === "line")) structural = true;
       touched.push(rec.id);
     } else {
       const old = nodes.get(op.id);

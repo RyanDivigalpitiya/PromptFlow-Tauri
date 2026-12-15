@@ -12,9 +12,17 @@
 //!   sync_playground DIR DEV add [--parent ID] TEXT  prints the new node's id, only
 //!   sync_playground DIR DEV add-tree PARENT N      N children under PARENT ("child 1"…)
 //!   sync_playground DIR DEV edit ID TEXT | note ID TEXT | bold ID | complete ID
+//!   sync_playground DIR DEV role ID project|stage|notPhase|none   the tracker flag, through
+//!                                                  `Store::set_tracker_role` (its eligibility,
+//!                                                  D6's bold); a refusal is exit 2
 //!   sync_playground DIR DEV sync [--confirm-deletes]   cycles until quiet (≤ 20)
 //!   sync_playground DIR DEV show | templates | conflicts | dismiss CONFLICT-ID
 //!   sync_playground DIR DEV expect-text ID TEXT | expect-completed ID true|false
+//!   sync_playground DIR DEV expect-role ID project|stage|notPhase|none
+//!   sync_playground DIR DEV expect-parent ID PARENT|none
+//!   sync_playground DIR DEV expect-effective ID project | stage N | phase N | none
+//!                                                  what the node COUNTS as by `tracker::derive`
+//!                                                  over this store (D3, D4)
 //!   sync_playground DIR DEV expect-conflict ID LOST [CAUSE] | expect-conflicts N
 //!   sync_playground DIR DEV expect-pending N | expect-gone ID
 //!   sync_playground DIR DEV adopt [--focus-order FILE]  a COPY placed at DIR/DEV/promptflow.sqlite
@@ -277,6 +285,14 @@ fn uuid_arg(s: &str) -> uuid::Uuid {
     uuid::Uuid::parse_str(s).unwrap_or_else(|_| usage(&format!("{s:?} is not a node id")))
 }
 
+/// A tracker flag as the command line spells it: the wire's raw strings, or `none`.
+fn role_arg(s: &str) -> Option<promptflow_core::TrackerRole> {
+    if s == "none" {
+        return None;
+    }
+    Some(promptflow_core::TrackerRole::from_raw(s).unwrap_or_else(|| usage(&format!("{s:?} is not a role (project, stage, notPhase or none)"))))
+}
+
 fn one_line(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t")
 }
@@ -324,8 +340,9 @@ fn adopt(ddir: &Path) {
 
 /// `verify`: the hub's snapshot against this store, per id — EVERY `WireNode` field: parent,
 /// position, kind, text, note, the three style-range arrays, completion and `completed_at`,
-/// pin, focus position, stage, `prefers_executing`, `created_at` and both clocks (a whole
-/// `WireNode` compare, so a field added there is compared with no change here) — then every
+/// pin, focus position, stage, `prefers_executing`, the tracker role, `created_at` and both
+/// clocks (a whole `WireNode` compare, so a field added there is compared with no change
+/// here) — then every
 /// template, whole (id, name, body, `created_at`, `updated_at`), no tombstones, and no orphan
 /// repairs on the status surface. Phase 6's check after a seed: a hub that dropped a note or
 /// a `prefersExecuting` on its way through (CLAUDE.md, *A new wire field needs a hub
@@ -554,6 +571,15 @@ fn main() {
             });
             tick();
         }
+        "role" => {
+            // The tracker flag (the Project Tracker's step 6.3: the desktop-side device that sets a
+            // role the iPhone simulator must carry through its own structural edit).
+            let (id, role) = (uuid_arg(arg(0)), role_arg(arg(1)));
+            with(&mut |s| {
+                s.set_tracker_role(id, role).unwrap_or_else(|e| usage(&e));
+            });
+            tick();
+        }
         "sync" => sync_until_quiet(&state, &sec, rest.iter().any(|x| x == "--confirm-deletes")),
         "show" => with(&mut |s| {
             for root in s.roots() {
@@ -593,6 +619,37 @@ fn main() {
             let got = state.lock().unwrap().get(id).map(|n| n.is_completed);
             if got != Some(want) {
                 fail(&format!("{dev}: {id} completed {got:?}, expected {want}"));
+            }
+        }
+        "expect-role" => {
+            let (id, want) = (uuid_arg(arg(0)), role_arg(arg(1)));
+            let got = state.lock().unwrap().get(id).map(|n| n.tracker_role);
+            if got != Some(want) {
+                let show = |r: Option<promptflow_core::TrackerRole>| r.map_or("none", |r| r.raw());
+                fail(&format!("{dev}: {id} has role {}, expected {}", got.map_or("(no such node)".to_string(), |r| show(r).to_string()), show(want)));
+            }
+        }
+        "expect-parent" => {
+            let id = uuid_arg(arg(0));
+            let want = if arg(1) == "none" { None } else { Some(uuid_arg(arg(1))) };
+            let got = state.lock().unwrap().get(id).map(|n| n.parent);
+            if got != Some(want) {
+                let show = |p: Option<uuid::Uuid>| p.map_or("none".to_string(), |p| p.to_string());
+                fail(&format!("{dev}: {id}'s parent is {}, expected {}", got.map_or("(no such node)".to_string(), show), show(want)));
+            }
+        }
+        "expect-effective" => {
+            use promptflow_core::tracker::{self, EffectiveRole};
+            let id = uuid_arg(arg(0));
+            let want = rest[1..].join(" ");
+            let got = match tracker::derive(&*state.lock().unwrap()).role(id) {
+                None => "none".to_string(),
+                Some(EffectiveRole::Project) => "project".to_string(),
+                Some(EffectiveRole::Stage { number, .. }) => format!("stage {number}"),
+                Some(EffectiveRole::Phase { number, .. }) => format!("phase {number}"),
+            };
+            if got != want {
+                fail(&format!("{dev}: {id} counts as {got:?}, expected {want:?}"));
             }
         }
         "expect-conflict" => {

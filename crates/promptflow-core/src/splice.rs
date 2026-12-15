@@ -48,6 +48,32 @@ fn to_ranges(marks: &[bool]) -> Vec<i64> {
     out
 }
 
+/// `ranges` with every unit of `[location, location + length)` marked as well, as
+/// normalized pairs: sorted, merged and clipped to a text of `text_len` units. The "style
+/// it" half of ⌘B (`toggleBold` in `src/lib/bold.ts`), over any span — the store's
+/// automatic bold (the Project Tracker's D6) applies it over the whole text.
+pub fn mark_span(ranges: &[i64], text_len: i64, location: i64, length: i64) -> Vec<i64> {
+    let len = text_len.max(0);
+    let mut marks = to_marks(ranges, len);
+    let lo = location.clamp(0, len);
+    let hi = (location + length.max(0)).clamp(lo, len);
+    for m in &mut marks[lo as usize..hi as usize] {
+        *m = true;
+    }
+    to_ranges(&marks)
+}
+
+/// Whether every unit of `[location, location + length)` is marked — ⌘B's "already
+/// styled" test (`toggleBold`), read the same way whatever shape the pairs take (unsorted,
+/// overlapping or split runs). An empty span is never marked: a run of zero units is no
+/// style at all.
+pub fn span_marked(ranges: &[i64], text_len: i64, location: i64, length: i64) -> bool {
+    let len = text_len.max(0);
+    let lo = location.clamp(0, len);
+    let hi = (location + length.max(0)).clamp(lo, len);
+    hi > lo && to_marks(ranges, len)[lo as usize..hi as usize].iter().all(|m| *m)
+}
+
 /// Carry `ranges` across one splice of the text they decorate.
 ///
 /// `old_len` is the length of the text BEFORE the edit; `location`/`length` describe
@@ -145,5 +171,26 @@ mod tests {
     #[test]
     fn empty_ranges_stay_empty() {
         assert_eq!(splice_ranges(&[], 5, 1, 1, 3), Vec::<i64>::new());
+    }
+
+    /// Marking a span merges with what was there into normalized pairs, clipped to the
+    /// text; the "already marked" test reads coverage, not the pairs' shape.
+    #[test]
+    fn a_span_is_marked_and_read_by_coverage() {
+        // The whole text over two runs and a gap → one run.
+        assert_eq!(mark_span(&[0, 2, 5, 1], 8, 0, 8), vec![0, 8]);
+        // A middle span joins the runs either side of it.
+        assert_eq!(mark_span(&[0, 2, 5, 1], 8, 2, 3), vec![0, 6]);
+        // Unsorted, overlapping pairs come out normalized; a span past the end is clipped.
+        assert_eq!(mark_span(&[4, 2, 0, 3, 1, 1], 10, 8, 99), vec![0, 3, 4, 2, 8, 2]);
+        assert_eq!(mark_span(&[], 0, 0, 0), Vec::<i64>::new());
+
+        assert!(span_marked(&[0, 8], 8, 0, 8));
+        assert!(span_marked(&[0, 3, 3, 5], 8, 0, 8), "split runs still cover it");
+        assert!(span_marked(&[5, 3, 0, 6], 8, 0, 8), "unsorted, overlapping too");
+        assert!(!span_marked(&[0, 7], 8, 0, 8), "one unit short");
+        assert!(!span_marked(&[0, 3, 4, 4], 8, 0, 8), "a one-unit gap");
+        assert!(!span_marked(&[], 0, 0, 0), "an empty span is never marked");
+        assert!(span_marked(&[2, 2], 8, 2, 2) && !span_marked(&[2, 2], 8, 1, 2));
     }
 }

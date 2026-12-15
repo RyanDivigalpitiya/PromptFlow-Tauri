@@ -8,6 +8,7 @@ import { drillInto, toggleCompleted, visibleRows } from "./controller";
 import { projectDrop, useDrag, type DropCandidate } from "./drag";
 import { mirror } from "./mirror";
 import { selectionIds, useSelection } from "./selection";
+import { trackerChipOf } from "./tracker";
 import { useWindowState } from "./windowState";
 
 /** The glyph's press machine (see `armGlyph` below) and the edge auto-scroll and drag
@@ -143,6 +144,9 @@ function armGlyph(
       block.length > 1
         ? `${block.length} items`
         : (rec?.text || "•").slice(0, 60);
+    // A single node's ghost carries its tracker chip, as its row does (Project Tracker step 2.3);
+    // a block's "N items" carries none.
+    const chip = block.length > 1 ? null : trackerChipOf(nodeId);
     useDrag
       .getState()
       .begin(
@@ -153,7 +157,7 @@ function armGlyph(
         subtree,
         block,
         ghost,
-        held ? { touch: true } : undefined,
+        { touch: held !== null, chip },
       );
     stopAutoScroll = startEdgeAutoScroll(() => lastClientY, reproject);
   };

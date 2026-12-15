@@ -251,7 +251,8 @@ describe("the Device Hub rail (step 15.1)", () => {
 
   it("every script that refuses Device Hub matches its executables' path", () => {
     const withRail = scripts.filter((f) => /Device Hub is running/.test(readFileSync(join(ROOT, "scripts", f), "utf8")));
-    expect(withRail.sort()).toEqual(["sim-duo-check.sh", "sim-phone-check.sh", "sim-sync-check.sh"]);
+    // sim-tracker-check.sh (the Project Tracker plan's step 6.2) takes the phone check's rails, Device Hub's among them.
+    expect(withRail.sort()).toEqual(["sim-duo-check.sh", "sim-phone-check.sh", "sim-sync-check.sh", "sim-tracker-check.sh"]);
     for (const f of withRail) expect(readFileSync(join(ROOT, "scripts", f), "utf8"), f).toContain(`pgrep -f '/DeviceHub\\.app/Contents/MacOS/'`);
   });
 });

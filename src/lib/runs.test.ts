@@ -7,7 +7,7 @@
 // editor on stray browser DOM, which is the exact failure the controlled-editor
 // invariant exists to prevent. So the interesting cases here are the false ones.
 import { describe, expect, it } from "vitest";
-import { buildRunDom, declFor, domMatchesRuns, mdLineViews, type StyleSet } from "./runs";
+import { buildRunDom, declFor, domMatchesRuns, firstLineScale, HEADING_SCALE, mdLineViews, type StyleSet } from "./runs";
 
 const none: StyleSet = { bold: [], italic: [], underline: [] };
 const styles = (s: Partial<StyleSet>): StyleSet => ({ ...none, ...s });
@@ -202,6 +202,23 @@ describe("declFor", () => {
   it("dims a marker, at whatever size its line is", () => {
     expect(declFor(seg({ marker: true }))?.color).toBeTruthy();
     expect(declFor(seg({ marker: true, heading: 2 }))?.fontSize).toBe("1.25em");
+  });
+});
+
+describe("firstLineScale (the tracker chip's slot on a prompt, Project Tracker step 2.3)", () => {
+  it("is the first line's heading scale — the same table the heading spans are sized by — and 1 for any other first line", () => {
+    expect(firstLineScale("# Title\nbody")).toBe(1.5);
+    expect(firstLineScale("## Title")).toBe(1.25);
+    expect(firstLineScale("### Title\n# later")).toBe(1.125);
+    for (const level of [1, 2, 3]) {
+      const run = { text: "x", bold: false, italic: false, underline: false, heading: level, marker: false };
+      expect(`${HEADING_SCALE[level]}em`).toBe(declFor(run)?.fontSize);
+    }
+    // Not a heading: no space, an indent (a folded list's line), a bare "# ", a list, plain, empty,
+    // and a heading on a LATER line only.
+    for (const text of ["#Title", "  # Title", "# ", "- item", "1. item", "plain", "", "plain\n# second"]) {
+      expect(firstLineScale(text)).toBe(1);
+    }
   });
 });
 

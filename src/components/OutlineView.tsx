@@ -41,15 +41,18 @@ import { useDrag } from "../state/drag";
 import { useKeyboard } from "../state/keyboard";
 import { publishDragEnv } from "../state/dragGesture";
 import { mirror, subscribeStructure } from "../state/mirror";
+import { usePresenting } from "../state/presentation";
 import { useSelection } from "../state/selection";
 import { selectionMouseDown, selectionPointerDown } from "../state/selectionDrag";
 import { useSettings } from "../state/settings";
+import { trackerChipOf } from "../state/tracker";
 import { useWindowState } from "../state/windowState";
 import { caps } from "../lib/platform";
 import { installOutlineAnchor } from "../lib/outlineAnchor";
 import { installTouchHost, tapRegionRef, tapRegionWith } from "../lib/touchPress";
 import { outlineTouchDown, withKept } from "../state/touchOutline";
 import { AddChildRow, NodeRow } from "./NodeRow";
+import { TrackerChip } from "./TrackerChip";
 
 /** Drop marker + floating ghost while a drag is live. Only this component re-renders
  * per pointer move — the rows themselves stay untouched. */
@@ -59,6 +62,7 @@ function DragOverlay({ fontSize }: { fontSize: number }) {
   const pointerX = useDrag((s) => s.pointerX);
   const pointerY = useDrag((s) => s.pointerY);
   const ghostText = useDrag((s) => s.ghostText);
+  const ghostChip = useDrag((s) => s.ghostChip);
   const touch = useDrag((s) => s.touch);
   if (!nodeId) return null;
   const isChildDrop = projection && projection.afterId === null && projection.parentId !== null;
@@ -81,12 +85,22 @@ function DragOverlay({ fontSize }: { fontSize: number }) {
       {/* A finger's lift (Phase 11.2) puts the ghost above-right of the finger (its bottom edge 16 px
           above it, `.drag-ghost.touch`), not under the fingertip; the desktop's is unchanged. Its
           label is trimmed to its cap band (the SPARC Design System's `.text-trim`), so the ghost's
-          equal padding reads as equal ink (Phase 11 review R1). */}
+          equal padding reads as equal ink (Phase 11 review R1). A single node that is a project,
+          stage or phase carries its chip before the label (Project Tracker step 2.3): the ghost
+          then lays the two out side by side, centred, the label trimmed and ellipsized on its own;
+          a node with no chip, or a block, keeps the ghost exactly as it was. */}
       <div
-        className={"drag-ghost text-trim" + (touch ? " touch" : "")}
+        className={"drag-ghost text-trim" + (touch ? " touch" : "") + (ghostChip ? " with-chip" : "")}
         style={touch ? { left: pointerX + 14, top: pointerY - 16 } : { left: pointerX + 14, top: pointerY + 12 }}
       >
-        {ghostText}
+        {ghostChip ? (
+          <>
+            <TrackerChip chip={ghostChip} />
+            <span className="drag-ghost-label text-trim">{ghostText}</span>
+          </>
+        ) : (
+          ghostText
+        )}
       </div>
     </>
   );
@@ -125,6 +139,9 @@ export function OutlineView() {
   const focusId = useWindowState((s) => s.focusId);
   const focusField = useWindowState((s) => s.focusField);
   const focusEpoch = useWindowState((s) => s.focusEpoch);
+  // Presentation Mode (step 5.2): the outline is hidden behind the presentation and inert — kept mounted, its box,
+  // scroll place and rendered rows untouched (styles.css hides it by visibility).
+  const presenting = usePresenting();
   // The phone drawer's focus-free reveal (Phase 13; always null on the Mac and the iPad).
   const revealId = useWindowState((s) => s.revealId);
   const revealEpoch = useWindowState((s) => s.revealEpoch);
@@ -243,8 +260,16 @@ export function OutlineView() {
   // like the Swift attemptScroll). A row already at least partly visible — e.g. one
   // the user just clicked — is left exactly where it is, so clicking a node never
   // yanks the view to an "optimal" position for it.
+  //
+  // A focus that keeps the scroll place (`focusNode`'s `keepScroll`: Presentation Mode giving an edit back, the
+  // Project Tracker's Phase 5 review) makes no reveal scroll for its own epoch, so a round trip with the edited row
+  // scrolled out of view leaves the outline where it was; a later change of `rows` acts as it always has.
+  const revealedEpoch = useRef(focusEpoch);
   useEffect(() => {
+    const fresh = revealedEpoch.current !== focusEpoch;
+    revealedEpoch.current = focusEpoch;
     if (!focusId) return;
+    if (fresh && useWindowState.getState().focusKeepsScroll) return;
     const idx = rows.findIndex((r) => r.kind === "node" && r.nodeId === focusId);
     if (idx < 0) return;
     const scrollEl = scrollRef.current;
@@ -313,6 +338,8 @@ export function OutlineView() {
     let later: ReturnType<typeof setTimeout> | null = null;
     /** Until when the follow watches (`performance.now()` ms; 0 = not watching). */
     let watchUntil = 0;
+    /** The focus epoch the user's own last key or press landed in (`focusKeepsScroll`'s stand-down ends there). */
+    let handEpoch = -1;
     /** The focused row's editor or note textarea, when it is the active element. */
     const field = (): HTMLElement | null => {
       const id = useWindowState.getState().focusId;
@@ -368,6 +395,14 @@ export function OutlineView() {
         watchUntil = 0;
         return;
       }
+      // An edit given back with the scroll place kept (`focusKeepsScroll`: leaving Presentation Mode) is not moved
+      // to until the user's own key or press, as the desktop's reveal stands down for it: the caret is where it was
+      // before, in view or not.
+      const st = useWindowState.getState();
+      if (st.focusKeepsScroll && handEpoch !== st.focusEpoch) {
+        watchUntil = 0;
+        return;
+      }
       act(el, reason);
       if (watchUntil > 0) {
         if (performance.now() < watchUntil) schedule("watch");
@@ -394,6 +429,12 @@ export function OutlineView() {
       if (followHand(e as Event & { pointerType?: string; clientX?: number; clientY?: number }) === "end") watchUntil = 0;
     };
     const HAND = ["pointerdown", "touchstart", "wheel"] as const;
+    // The user's own key or press, noted against the focus it lands in (capture, passive: it only listens).
+    const onUser = () => {
+      handEpoch = useWindowState.getState().focusEpoch;
+    };
+    const USER = ["keydown", "beforeinput", "pointerdown", "touchstart"] as const;
+    for (const t of USER) window.addEventListener(t, onUser, { capture: true, passive: true });
     document.addEventListener("selectionchange", onSelection);
     if (caps.caretFollowSettles) {
       scrollEl.addEventListener("focusin", onFocus);
@@ -403,6 +444,7 @@ export function OutlineView() {
     resized.observe(scrollEl);
     const unKeyboard = useKeyboard.subscribe(() => watch("keyboard"));
     return () => {
+      for (const t of USER) window.removeEventListener(t, onUser, { capture: true });
       document.removeEventListener("selectionchange", onSelection);
       if (caps.caretFollowSettles) {
         scrollEl.removeEventListener("focusin", onFocus);
@@ -501,6 +543,7 @@ export function OutlineView() {
   return (
     <div
       className="outline-scroll"
+      inert={presenting}
       // A tap region (mobile only; on the desktop this is `scrollRef` itself): a tap on the
       // outline's background — its top inset, the band under the top strip — starts iOS's tap
       // approximation at the outline, whose probes then take only the outline's own rows, never the
@@ -613,6 +656,7 @@ export function OutlineView() {
                     !(selResolved?.ids.includes(row.nodeId) ?? false)
                   }
                   isDragDimmed={dragSubtree.has(row.nodeId)}
+                  trackerChip={trackerChipOf(row.nodeId)}
                 />
               ) : (
                 <AddChildRow

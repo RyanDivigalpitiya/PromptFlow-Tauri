@@ -97,8 +97,9 @@ GROUP_KEYS="00-plist 01-launch 02-safe 05-topbar 06-sheets 07-keyboard 09-swipe 
 
 # What later commits switch on (design-p13 §10) — each a step that is RECORDED until its commit builds
 # the thing it judges, so this commit's run neither fails for it nor pretends to judge it:
-#   ROUTES_FROM_C6  the row menu's Pin to Focus / Unpin from Focus / Add Note (C6, D13.13): the `touch`
-#                   group's pin and note steps — ON since C6, which built them
+#   ROUTES_FROM_C6  Pin to Focus / Unpin from Focus / Add Note (C6, D13.13; built in the row menu, on the
+#                   iPhone's keyboard bar since Ryan's 2026-12-04, 95c265c): the `touch` group's pin and
+#                   note steps — ON since C6, which built them
 #   SCENE_FROM_C8   the scene configuration (C8, D13.16): `launch`'s scene-log guard — ON since C8,
 #                   which added the configuration
 #   WC_GUARD        D13.9's guard, only if P13-3 read a non-zero `chrome left` (C2): `safe` then requires
@@ -1425,13 +1426,20 @@ g_swipe() {
   check "the back swipe from the page's left + 8 goes back (drill $(dj .phone.drill))" "[ \"\$(dj .phone.drill)\" = null ]"
 }
 
-# touch (10) — Phase 11 on a phone, briefly, and (from C6) the row menu's touch routes: a first finger
-# tap on a row's text focuses it; a 700 ms hold on an unpinned, note-less row's text → the row menu at
-# the press point, Select among its items; with C6: Pin to Focus → the store's is_highlighted 1 and the
-# drawer (opened by a finger tap on the focus button) lists the row; a tap on the scrim closes it; the
-# menu again reads Unpin from Focus → is_highlighted 0, no longer listed; Add Note → the row's note
-# editor focused, whether a soft keyboard rose RECORDED.
-hold_menu() {
+# touch (10) — Phase 11 on a phone, briefly, and the row's own actions where the iPhone has them since
+# Ryan's 2026-12-04 (95c265c, approved in 5874d52): no row menu and no ⋯ on any row; a long-press on a
+# row starts the touch selection (the row menu's old Select), and Pin to Focus / Unpin from Focus and
+# Add note are buttons of the keyboard bar, run on the edited row. Until the Project Tracker's step 6.4
+# this group still held a row for the in-app menu and took Pin / Unpin / Add Note from it — the C6
+# routes as 13.1 built them —, which the phone has not offered since 95c265c; the group now judges the
+# same routes where they live: a first finger tap on a row's text focuses it; a 700 ms hold on an
+# unpinned, note-less row's text (claimed by the arena as a hold) opens NO menu and selects that row
+# alone under the selection bar, with no ⋯ on any row; then, the row edited with the soft keyboard up,
+# the bar's Pin → the store's is_highlighted 1 and the drawer (opened by a finger tap on the focus
+# button) lists the row; a tap on the scrim closes it; the bar's same button on the pinned row → 0, no
+# longer listed (its label, Unpin from Focus, is qa 24 I40's); the bar's Add note → the row's note
+# editor focused, whether the soft keyboard stayed RECORDED.
+hold_row() {
   local id=$1 r x y n
   r=$(text_rect "$id"); [ -n "$r" ] || inconclusive "row $id is not on screen"
   x=$(echo "$r" | jq '.x + ([16, .w / 2] | min)'); y=$(echo "$r" | jq '.y + .h / 2')
@@ -1439,12 +1447,47 @@ hold_menu() {
   sk "hold:$(R "$x" "$y"),700" >/dev/null
   sleep 0.8
   python3 "$H" touch-down "$(jl)" "$n" | jq -e --arg id "$id" '.row == $id' >/dev/null || inconclusive "the long-press meant for $id landed elsewhere"
+  python3 "$H" first-since "$(jl)" "$n" touch claim menu >/dev/null || inconclusive "the long-press on $id was not claimed as a hold"
   dump
-  echo "$x $y" >"$BASE/hold-at"
 }
-menu_item() { jq -c --arg l "$1" '[.shell.menu.items[] | select(.label == $l)][0] // empty' "$BASE/dom.json"; }
+# edit_row ID — a finger tap on row ID's text, the soft keyboard up and the outline bar over it.
+edit_row() {
+  local n
+  n=$(jl_count)
+  tap_row_text "$1"
+  kb_wait "$n" any 4 soft || inconclusive "no soft keyboard after a finger tap on row $1's text"
+  sleep 0.8
+  dump
+  [ "$(dj .phone.focusId)" = "$1" ] && [ "$(dj '.phone.strip.mode // "none"')" = outline ] || inconclusive "the tap did not leave row $1 edited under the outline bar (focus $(dj .phone.focusId), bar $(dj '.phone.strip.mode // "none"'))"
+}
+# kb_tap ACTION — the keyboard bar's ACTION button, tapped by a finger once it is in view: its centre
+# hit-tests to it, between the capsule's left edge and Dismiss (the row is wider than its box, so a
+# button of the later groups is first dragged into view by a finger, as `keyboard` drags the row — a
+# drag taps nothing); the `strip` record must name ACTION.
+kb_tap() {
+  local a=$1 b r i y from to n
+  for i in 1 2 3 4 5; do
+    dump
+    [ "$(dj '.phone.strip != null')" = true ] || missing "Phase 12's keyboard bar (for its $a)"
+    b=$(jq -c --arg a "$a" '.p12.kbButtons[$a] // empty' "$BASE/dom.json")
+    [ -n "$b" ] || missing "the keyboard bar's $a ($(djc '.p12.kbButtons | keys'))"
+    if jq -e --arg a "$a" '.p12.kbButtons[$a] as $b | $b.hit == true and $b.x >= .phone.strip.rect.x and ($b.x + $b.w) <= .p12.kbButtons.dismiss.x' "$BASE/dom.json" >/dev/null 2>&1; then break; fi
+    [ "$i" != 5 ] || inconclusive "the keyboard bar's $a never came into view ($b; the bar $(djc .phone.strip.rect))"
+    r=$(djc .phone.strip.rect); y=$(echo "$r" | jq '.y + .h / 2')
+    if [ "$(echo "$b" | jq --argjson s "$r" '.x + .w / 2 > $s.x + $s.w / 2')" = true ]; then
+      from=$(R "$(echo "$r" | jq '.x + .w * 0.75')" "$y"); to=$(R "$(echo "$r" | jq '.x + .w * 0.15')" "$y")
+    else
+      from=$(R "$(echo "$r" | jq '.x + .w * 0.15')" "$y"); to=$(R "$(echo "$r" | jq '.x + .w * 0.75')" "$y")
+    fi
+    sk "fdrag:$from,$to,40,300" >/dev/null
+    sleep 0.8
+  done
+  n=$(jl_count)
+  tap_at "$(echo "$b" | jq '.x + .w / 2')" "$(echo "$b" | jq '.y + .h / 2')" "[data-kb-action]"
+  python3 "$H" first-since "$(jl)" "$n" strip action "$a" >/dev/null || inconclusive "the tap meant for the keyboard bar's $a was taken as another button's"
+}
 g_touch() {
-  local row id n labels m x y pinned
+  local row id l
   isolate
   need_cal
   outline_to_top
@@ -1456,22 +1499,21 @@ g_touch() {
   dump
   check "a first finger tap on a row's text focuses it (focusId $(dj .phone.focusId))" "[ \"\$(dj .phone.focusId)\" = '$id' ]"
   blur_all
-  hold_menu "$id"
-  [ "$(dj .shell.menu.open)" = true ] || missing "the row menu after a 700 ms hold"
-  labels=$(djc '[.shell.menu.items[].label]')
-  read -r x y <"$BASE/hold-at"
-  check "the row menu at the press point ($(djc .shell.menu.panel) around ($x, $y))" "jq -e --argjson x '$x' --argjson y '$y' '.shell.menu.panel as \$p | \$p != null and (((\$p.x - 40) <= \$x and \$x <= (\$p.x + \$p.w + 40)) and ((\$p.y - 60) <= \$y and \$y <= (\$p.y + \$p.h + 60)))' '$BASE/dom.json'"
-  check "its items include Select ($labels)" "echo '$labels' | jq -e 'index(\"Select\") != null'"
+  hold_row "$id"
+  record "after the hold: menu $(dj .shell.menu.open), selected $(djc '[.gest.rows[] | select(.selected) | .id]'), the selection bar $(djc '.p12.selButtons | keys'), row ⋯ $(djc '.shell.rowMenus | length')"
+  check "a 700 ms hold on the row's text opens no menu (the iPhone has had none since Ryan's 2026-12-04)" "[ \"\$(dj .shell.menu.open)\" = false ]"
+  check "…it selects that row alone, under the selection bar (the menu's old Select)" "jq -e --arg id '$id' '([.gest.rows[] | select(.selected) | .id] == [\$id]) and ((.p12.selButtons | length) > 0)' '$BASE/dom.json'"
+  check "…and no row on screen has a ⋯ ($(djc '.shell.rowMenus | length'))" "jq -e '(.shell.rowMenus | length) == 0' '$BASE/dom.json'"
+  staged reset
+  sleep 0.3
   if [ -z "$ROUTES_FROM_C6" ]; then
-    record "Pin to Focus / Unpin from Focus / Add Note: built in C6 (D13.13) — the menu here: $labels"
-    staged reset
+    record "Pin to Focus / Unpin from Focus / Add note: built in C6 (D13.13), on the keyboard bar since 95c265c"
     return 0
   fi
-  m=$(menu_item "Pin to Focus"); [ -n "$m" ] || missing "the row menu's Pin to Focus ($labels)"
-  check "its items include Add Note" "echo '$labels' | jq -e 'index(\"Add Note\") != null'"
-  tap_rect "$m" '[data-row-actions-menu] [role="menuitem"]' "Pin to Focus"
+  edit_row "$id"
+  kb_tap pin
   sleep 0.8
-  check "Pin: the store's is_highlighted is 1" "wait_for 5 \"[ \\\"\\\$(sq \\\"select is_highlighted from nodes where id = '$id'\\\")\\\" = 1 ]\""
+  check "the bar's Pin to Focus: the store's is_highlighted is 1" "wait_for 5 \"[ \\\"\\\$(sq \\\"select is_highlighted from nodes where id = '$id'\\\")\\\" = 1 ]\""
   dump
   local fb; fb=$(jq -c '[.phone.topbar.buttons[] | select(.label | startswith("Focus"))][0].rect // empty' "$BASE/dom.json")
   [ -n "$fb" ] || missing "the TopBar's focus button"
@@ -1485,26 +1527,18 @@ g_touch() {
   else
     step FAILED "missing target: the drawer's scrim"
   fi
-  hold_menu "$id"
-  m=$(menu_item "Unpin from Focus");
-  check "the menu again reads Unpin from Focus ($(djc '[.shell.menu.items[].label]'))" "[ -n '$m' ]"
-  if [ -n "$m" ]; then
-    tap_rect "$m" '[data-row-actions-menu] [role="menuitem"]' "Unpin from Focus"
-    sleep 0.8
-    check "Unpin: is_highlighted 0" "wait_for 5 \"[ \\\"\\\$(sq \\\"select is_highlighted from nodes where id = '$id'\\\")\\\" = 0 ]\""
-    dump
-    check "the drawer no longer lists it" "jq -e --arg id '$id' '[.phone.drawer.members[].id] | index(\$id) == null' '$BASE/dom.json'"
-  else
-    not_reached "Unpin: is_highlighted 0"
-  fi
-  hold_menu "$id"
-  m=$(menu_item "Add Note"); [ -n "$m" ] || missing "the row menu's Add Note"
-  n=$(jl_count)
-  local l; l=$(log_count)
-  tap_rect "$m" '[data-row-actions-menu] [role="menuitem"]' "Add Note"
+  edit_row "$id"
+  kb_tap pin
+  sleep 0.8
+  check "the same button on the pinned row (Unpin from Focus): is_highlighted 0" "wait_for 5 \"[ \\\"\\\$(sq \\\"select is_highlighted from nodes where id = '$id'\\\")\\\" = 0 ]\""
+  dump
+  check "the drawer no longer lists it" "jq -e --arg id '$id' '[.phone.drawer.members[].id] | index(\$id) == null' '$BASE/dom.json'"
+  [ "$(dj .phone.focusId)" = "$id" ] || edit_row "$id"
+  l=$(log_count)
+  kb_tap note
   sleep 1; dump
-  check "Add Note: the row's note editor focused ($(dj .phone.active))" "[ \"\$(dj .phone.focusId)\" = '$id' ] && [ \"\$(dj .phone.active)\" = textarea ]"
-  record "after Add Note a soft keyboard $(soft_line_since "$l" && echo rose || echo 'did not rise')"
+  check "the bar's Add note: the row's note editor focused ($(dj .phone.active))" "[ \"\$(dj .phone.focusId)\" = '$id' ] && [ \"\$(dj .phone.active)\" = textarea ]"
+  record "after Add note the soft keyboard $(kb_line "$l" hide >/dev/null 2>&1 && echo 'went down' || echo 'stayed up')"
   blur_all
 }
 
@@ -1677,11 +1711,12 @@ g_drawer() {
   else
     not_reached "the dismiss (no row to focus)"
   fi
-  # An overflowing pane: eight members.
+  # An overflowing pane: fourteen members (pin-more's twelve roots; eight overflowed while every row drew a
+  # stage bar, and a row in no phase draws none since 2026-12-15).
   staged pane-close
   staged pin-more
   open_drawer
-  [ "$(dj '.phone.drawer.pane != null and .phone.drawer.pane.scrollHeight > .phone.drawer.pane.clientHeight')" = true ] || inconclusive "no overflow (eight members, the pane $(djc '.phone.drawer.pane | {scrollHeight, clientHeight}'))"
+  [ "$(dj '.phone.drawer.pane != null and .phone.drawer.pane.scrollHeight > .phone.drawer.pane.clientHeight')" = true ] || inconclusive "no overflow (fourteen members, the pane $(djc '.phone.drawer.pane | {scrollHeight, clientHeight}'))"
   # The pane's own scroll: a straight vertical drag in its lower third.
   st=$(dj .phone.drawer.pane.scrollTop); x=$(dj "$w / 2"); y=$(dj '.phone.drawer.pane.rect.y + .phone.drawer.pane.rect.h * 0.8')
   n=$(jl_count)

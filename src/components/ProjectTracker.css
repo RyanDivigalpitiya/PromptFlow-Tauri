@@ -1,0 +1,1029 @@
+/* The Project Tracker pane's insides (the Project Tracker plan's step 3.3; ProjectTracker.tsx), ported
+   from the approved mockup — docs/project-tracker/mockup/pt.css, its sections "Project Tracker pane
+   (new)" and "iPad: finger-sized targets" — with the mockup's structure kept: the fold drawer's grid
+   rows 1fr ⇄ 0fr, a chevron's grow in grid columns 0fr ⇄ 1fr, the transitions with their curves and
+   durations, the clip-path's notch and point.
+
+   SIZES are em (D17). The pane's inline font-size is 14 px × the text scale clamped to [1, 1.6]
+   (lib/trackerPane.ts `trackerFontPx`), so a mockup px value v is v / 14 em — or v / F em inside an
+   element the mockup gives its own font-size of F px (its em resolves against F × the scale), which
+   lands on the same v / 14 of the pane's. ⌘+ / ⌘− scale the whole tracker with the outline.
+
+   COLOURS per D18: the tracker's blue fixed at #0055FF (not the Highlight setting), its green the
+   app's completion green (`--complete`, #06FF9A); everything else as pt.css has it, its `--bg`
+   (#1a1a1b) included, which the green's fills are mixed into and the completed disc's check is
+   painted.
+
+   HOVER follows the house rule (and the mockup): instant in, a 200 ms fade out — the duration on the
+   base rule, 0s in `:hover`.
+
+   The pane's own box (its grid row, 18 / 14 em of padding on all four sides, the hidden scrollbar)
+   is styles.css's `.tracker-pane` (step 3.1). This file is imported by the component, so it comes
+   BEFORE styles.css in the cascade: nothing here shares a selector with it but `.tracker-pane`, whose
+   two rules set different properties. */
+
+.tracker-pane {
+  --tracker-key: #0055ff; /* pt.css --pt-key and --pt-disc: ONE blue (D18) */
+  --tracker-bg: #1a1a1b; /* pt.css --bg */
+  --tracker-chev: #2b2b2c;
+  --tracker-chev-hover: #343436;
+  --tracker-chev-done: color-mix(in srgb, var(--complete) 10%, var(--tracker-bg));
+  --tracker-chev-done-hover: color-mix(in srgb, var(--complete) 15%, var(--tracker-bg));
+  --tracker-done-tag: color-mix(in srgb, var(--complete) 16%, var(--tracker-bg));
+  --tracker-marker: #f09837; /* pt.css --marker: Presentation Mode's current marker (step 5.8) */
+  line-height: 1.35; /* pt.css .pf */
+}
+
+/* pt.css `.pf :where(button)`: a bare button, sized and painted by its own rule. */
+.tracker-pane :where(button) {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+/* ---- the projects ---- */
+
+.tracker-list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(26em / 14);
+}
+
+.tracker-phead {
+  display: flex;
+  align-items: center;
+  gap: calc(8em / 14);
+  height: calc(30em / 14);
+}
+
+/* A long name ellipsizes; the caret beside it never shrinks. `cursor: text`: a click edits the label
+   (D13, TrackerLabel.tsx). `pre`, not pt.css's `nowrap` — the same one line, but spaces as typed: a label
+   is its node's own characters (D14), so a name holding two spaces in a row draws them at rest exactly
+   as its editor must, and the edit moves no glyph. */
+.tracker-pname {
+  min-width: 0;
+  font-size: calc(26em / 14);
+  font-weight: 700;
+  line-height: calc(30 / 26);
+  color: rgba(255, 255, 255, 0.86);
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: text;
+  transition: color 200ms ease;
+}
+
+.tracker-pcaret {
+  width: calc(24em / 14);
+  height: calc(24em / 14);
+  flex: none;
+  border-radius: calc(6em / 14);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-faint);
+  transition: color 200ms ease;
+}
+
+.tracker-pcaret:hover {
+  color: var(--text);
+  transition-duration: 0s;
+}
+
+/* pt.css `.ic` on the 16-unit caret, at its 1.8 stroke. */
+.tracker-pcaret svg {
+  display: block;
+  width: calc(16em / 14);
+  height: calc(16em / 14);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 200ms ease;
+}
+
+.tracker-shut .tracker-pcaret svg {
+  transform: rotate(-90deg);
+}
+
+.tracker-shut .tracker-pname {
+  color: rgba(255, 255, 255, 0.45);
+}
+
+/* A project's lane closes like the app's other drawers: grid rows 1fr ⇄ 0fr. The fold bleeds 18 / 14 em
+   to the right, through the pane's padding, so a lane wider than the pane is cut at the pane's own
+   edge and reads as "there is more". */
+.tracker-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  margin-right: calc(-18em / 14);
+  transition: grid-template-rows 280ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.tracker-shut .tracker-fold {
+  grid-template-rows: 0fr;
+}
+
+.tracker-foldclip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Unequal padding on purpose (pt.css; the lane has no fill or border, so nothing paints it): the top
+   is the gap under the project's name, the right the bleed's 18 / 14 em given back, so the last
+   chevron, scrolled to, ends where the pane's padding would have put it. It scrolls sideways —
+   under a trackpad, a wheel or a finger (D19) — with no scrollbar drawn. */
+.tracker-lane {
+  display: flex;
+  align-items: flex-start;
+  padding-top: calc(6em / 14);
+  padding-right: calc(18em / 14);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tracker-lane::-webkit-scrollbar {
+  display: none;
+}
+
+/* ---- the stages ---- */
+
+.tracker-stage {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The head's own font is 15 px in the mockup, so its lengths are in ITS em (v / 15). The rule after a
+   stage's name stops short of the last chevron's point: the right padding (unpainted, so exempt from
+   the equal-padding rule). */
+.tracker-shead {
+  display: flex;
+  align-items: center;
+  gap: calc(6em / 15);
+  height: calc(20em / 15);
+  margin-bottom: calc(8em / 15);
+  padding-right: calc(14em / 15);
+  font-size: calc(15em / 14);
+  font-weight: 700;
+  line-height: calc(20 / 15);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.tracker-skey {
+  color: var(--tracker-key);
+}
+
+/* Upper-cased by CSS only (D14): the label is the node's own characters — its spaces too (`pre`, as the
+   project name's). */
+.tracker-sname {
+  color: rgba(255, 255, 255, 0.86);
+  text-transform: uppercase;
+  white-space: pre;
+  cursor: text;
+}
+
+.tracker-srule {
+  flex: 1;
+  min-width: calc(12em / 15);
+  height: calc(1em / 15);
+  margin-left: calc(8em / 15);
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.tracker-chevs {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(5em / 14);
+}
+
+/* The static bar between two stages. Not a handle. */
+.tracker-sdiv {
+  flex: none;
+  width: calc(30em / 14);
+  height: calc(62em / 14);
+  margin-top: calc(28em / 14);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tracker-sbar {
+  width: calc(3em / 14);
+  height: calc(26em / 14);
+  border-radius: calc(2em / 14);
+  background: rgba(255, 255, 255, 0.3);
+}
+
+/* ---- the chevrons ---- */
+
+.tracker-cell {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+/* A chevron: 62 tall, a 12 / 14 em notch on the left and a 12 / 14 em point on the right. The side
+   padding is unequal on purpose (pt.css's own exemption): the notch and the point each take 12 of
+   the box, and the content is centred in what is left of it, as drawn — 26 = 12 + 14 on the notch's
+   side, 18 = 12 + 6 on the point's. Collapsed, the disc alone: 26 + 20 + 18 = the 64 minimum. */
+.tracker-chev {
+  height: calc(62em / 14);
+  min-width: calc(64em / 14);
+  display: flex;
+  align-items: center;
+  padding: 0 calc(18em / 14) 0 calc(26em / 14);
+  background: var(--tracker-chev);
+  clip-path: polygon(0 0, calc(100% - 12em / 14) 0, 100% 50%, calc(100% - 12em / 14) 100%, 0 100%, calc(12em / 14) 50%);
+  transition: background-color 200ms ease;
+}
+
+.tracker-chev:hover {
+  background: var(--tracker-chev-hover);
+  transition-duration: 0s;
+}
+
+.tracker-done .tracker-chev {
+  background: var(--tracker-chev-done);
+}
+
+.tracker-done .tracker-chev:hover {
+  background: var(--tracker-chev-done-hover);
+}
+
+/* Expanded ⇄ collapsed: the two text parts open from zero width (grid columns 0fr ⇄ 1fr), so the
+   chevron is exactly as wide as its content at both ends. */
+.tracker-grow {
+  display: grid;
+  grid-template-columns: 0fr;
+  transition: grid-template-columns 260ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.tracker-open .tracker-grow {
+  grid-template-columns: 1fr;
+}
+
+.tracker-growin {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+
+.tracker-open .tracker-growin {
+  opacity: 1;
+  transition-delay: 60ms;
+}
+
+/* "Phase" and the title, 16 px in the mockup: their lengths in their own em (v / 16). Side padding
+   only, unequal as drawn (the gaps round the disc); unpainted, so exempt from equal padding. */
+.tracker-word {
+  display: block;
+  padding: 0 calc(8em / 16) 0 calc(11em / 16);
+  font-size: calc(16em / 14);
+  font-weight: 600;
+  color: var(--tracker-key);
+}
+
+.tracker-title {
+  display: block;
+  padding: 0 calc(7em / 16) 0 calc(9em / 16);
+  font-size: calc(16em / 14);
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.88);
+  white-space: pre; /* spaces as typed, as the project name's */
+}
+
+/* An expanded chevron's title is a label: a click on it edits it (D13), as on a name, so it says so as
+   the names do (pt.css gives the title the chevron's pointer; the names' `cursor: text` is its rule). */
+.tracker-open .tracker-title {
+  cursor: text;
+}
+
+/* Read-only labels (Presentation Mode, `setLabelsReadOnly`; step 4.3): nothing edits, so no label says
+   it does. As pt.css's `.pf-present` draws them: a project's name the pointer (a click on it folds its
+   project, `.pt-pheadbtn .pt-pname`), a stage's name the default (`.pf-present .pt-sname`), and an
+   expanded chevron's title the chevron's own pointer (a click on it collapses it). */
+.tracker-readonly .tracker-pname {
+  cursor: pointer;
+}
+
+.tracker-readonly .tracker-sname {
+  cursor: default;
+}
+
+.tracker-readonly .tracker-open .tracker-title {
+  cursor: pointer;
+}
+
+/* The title row as ONE control (step 5.5, pt.css `.pt-pheadbtn`; ProjectTracker.tsx `ProjectHead`): with the labels
+   read-only (Presentation Mode) a click anywhere along a project's title row — its name, the gap, the caret, the empty
+   row past it, right across the block (the row is as wide as its project, and the project as the block) — folds or
+   unfolds the project. So it shows the pointer all along it (its name's is the read-only name's above), and a pointer
+   anywhere on it lights the caret as hovering the caret itself does: at once, and fading out over 200 ms when it
+   leaves (the caret's own base transition; the house rule). The row has no fill and no border, so nothing pads it. */
+.tracker-pheadbtn {
+  cursor: pointer;
+}
+
+.tracker-pheadbtn:hover .tracker-pcaret {
+  color: var(--text);
+  transition-duration: 0s;
+}
+
+/* ---- a label being edited (Phase 4, TrackerLabel.tsx) ---- */
+
+/* pt.css: "A label being edited: the label looks exactly as it did; only a cursor appears." The label's
+   own element becomes editable in place, so its box and type are its rule's; this adds only what an
+   editor needs: no focus ring, the text cursor, a selectable text, and the caret — the system's own,
+   white as `.pt-caretbar` draws it. A long name is clipped instead of ellipsized while it is edited,
+   and scrolls inside its own box to keep the caret in view (it never widens the layout); at the end of
+   the edit it is back at its start, ellipsized. */
+.tracker-editing {
+  outline: none;
+  cursor: text;
+  -webkit-user-select: text;
+  user-select: text;
+  caret-color: #fff;
+  text-overflow: clip;
+}
+
+/* The project name clips its text (`overflow: hidden`), and a caret at the end of the name stands on
+   its right edge, where that clip would hide it. While it is edited the clip reaches 2 px further right,
+   into the gap before the fold caret — the margin gives the 2 px back, so nothing the row lays out
+   moves, and no glyph does. Unpainted, so exempt from equal padding. */
+.tracker-pname.tracker-editing {
+  padding-right: 2px;
+  margin-right: -2px;
+}
+
+/* An EMPTY label keeps a box to click (D13: a click on a label edits it; the Phase 4 review): one line
+   tall (`1lh`, the line its text would draw) and 2 of its own em wide — the title's 1em of padding on top
+   (7 + 9 of its 16) — at rest and while edited alike, so the click that begins its edit moves nothing
+   (4.1), the project name's editing clip adding its 2 px to the floor as it adds them to a name with text.
+   Without it a label emptied in the tracker, or a node that came empty (a phase row just made), drew
+   nothing to click, and an open chevron's empty title could only be collapsed. Unpainted, so the
+   equal-padding rule does not apply. A collapsed chevron's title stays shut: its grow column is 0fr. */
+.tracker-pname:empty,
+.tracker-sname:empty {
+  min-width: 2em;
+  min-height: 1lh;
+}
+
+.tracker-title:empty {
+  min-width: 3em;
+  min-height: 1lh;
+}
+
+.tracker-pname.tracker-editing:empty {
+  min-width: calc(2em + 2px);
+}
+
+/* The number disc: 20 across at 11 px (v / 11), and at 10 px for two digits in the SAME circle. */
+.tracker-disc {
+  flex: none;
+  width: calc(20em / 11);
+  height: calc(20em / 11);
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--tracker-key);
+  color: #fff;
+  font-size: calc(11em / 14);
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.tracker-disc.tracker-d2 {
+  width: calc(20em / 10);
+  height: calc(20em / 10);
+  font-size: calc(10em / 14);
+  letter-spacing: -0.03em;
+}
+
+/* A completed phase's disc: the completion green holding the SPARC Design System's Checkmark
+   (icons/IconCheckmark.tsx, fill-only, its own 13 × 10 viewBox kept, so it is sized as a rectangle),
+   painted the background colour — white does not read on the green. 11 × 8.46 in the disc's 11 px. */
+.tracker-disc-done {
+  background: var(--complete);
+  color: var(--tracker-bg);
+}
+
+.tracker-disc-done svg {
+  display: block;
+  width: 1em;
+  height: calc(8.46em / 11);
+}
+
+/* Under a completed chevron: its struck-through PHASE n tag. The row is a one-cell grid whose right
+   padding leaves out the chevron's 12 / 14 em point (unpainted; Presentation Mode's marker centres in
+   the same cell, step 5.8). The docked tracker draws no marker and reserves nothing for one. */
+.tracker-under {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding-right: calc(12em / 14);
+}
+
+.tracker-under > * {
+  grid-area: 1 / 1;
+}
+
+/* Trimmed to the cap band, so its padding — 4 of its 8.5 px font's em on all four sides — is the
+   whole visible gap round the word. */
+.tracker-donetag {
+  justify-self: start;
+  align-self: start;
+  margin-top: calc(8em / 8.5);
+  padding: calc(4em / 8.5);
+  border-radius: calc(3em / 8.5);
+  background: var(--tracker-done-tag);
+  color: var(--complete);
+  font-size: calc(8.5em / 14);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  text-transform: uppercase;
+  text-decoration: line-through;
+  text-box: trim-both cap alphabetic;
+}
+
+/* ---- the divider and its handle (step 3.4) ---- */
+
+/* pt.css's divider section. The 1 px row itself (its grid area, its height, transparent on the desktop
+   and the hairline on the iPad) is styles.css's `.tracker-split`; it carries the pane's em base inline
+   (ProjectTracker.tsx), so the handle below scales with the tracker (D17) while the line stays 1 px.
+   On the desktop the WHOLE divider is hidden at rest, the line and its grip, and both fade in over
+   180 ms while the pointer is in the handle's band or a drag is on (`.app-body.tracker-resizing`), and
+   out the same way: pt.css's fades, in both directions — the divider is no row, so the house rule's
+   instant-in does not apply. */
+.tracker-split {
+  transition: background-color 180ms ease;
+}
+
+.tracker-split:hover,
+.app-body.tracker-resizing .tracker-split {
+  background: rgba(255, 255, 255, 0.08); /* pt.css --hair */
+}
+
+/* The handle: a bare button (no Tab stop, D20) laid across the line as a 15 / 14 em band, 7 / 14 em of
+   it over the pane's foot and 7 over the outline's head, above both. Padding 0 on all four sides: the
+   band is the target, the grip inside it the only thing drawn. `touch-action: none` (D19): a finger on
+   it drags the pane and never pans the page. */
+.tracker-splithit {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(-7em / 14);
+  height: calc(15em / 14);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.tracker-splitgrip {
+  width: calc(36em / 14);
+  height: calc(5em / 14);
+  border-radius: calc(3em / 14);
+  background: rgba(255, 255, 255, 0.36);
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+
+.tracker-splithit:hover .tracker-splitgrip,
+.app-body.tracker-resizing .tracker-splitgrip {
+  opacity: 1;
+}
+
+/* While a drag is on, the grip turns the app's accent, at once (its transition is the opacity's). */
+.app-body.tracker-resizing .tracker-splitgrip {
+  background: var(--accent);
+}
+
+/* A mouse's drag is never captured (CLAUDE.md ▸ Pointer gestures, rule 4), so the pointer can leave the
+   band; the row-resize cursor stays with it over whatever it crosses until the release. */
+.app-body.tracker-resizing,
+.app-body.tracker-resizing * {
+  cursor: row-resize !important;
+}
+
+/* ---- Presentation Mode (step 5.2): the layout ---- */
+
+/* The mockup's stage and block wrap the list in BOTH modes, so the list — every label in it — never remounts when
+   Presentation Mode starts or ends (ProjectTracker.tsx). Docked they are no boxes at all, and the list lays out in
+   the pane exactly as before. */
+.pm-stage,
+.pm-box {
+  display: contents;
+}
+
+/* Presenting, the pane is pt.css's `.pm` (styles.css lays it over the body): the top area (PROJECTS, step 5.3) and
+   the bottom one (the options dock, step 5.6), each 24 / 14 em in on all four sides, round the stage. */
+.tracker-present > .pm-top,
+.tracker-present > .pm-bottom {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(24em / 14);
+}
+
+/* The stage centres the block both ways and scrolls whatever is larger. Centred by the block's auto margins, not
+   pt.css's `align-items` / `justify-content: center`: the same place while the block fits, and a block taller than
+   the stage overflows only downwards, where the stage scrolls to it, instead of being cut off above. */
+/* The bottom area is the options dock's query container: the dock's em is capped by its width (`.pm-dock`). Its
+   width is the pane's, never its content's, so the containment changes nothing laid out. */
+.tracker-present > .pm-bottom {
+  container-type: inline-size;
+}
+
+.tracker-present > .pm-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: auto;
+  padding: calc(24em / 14);
+}
+
+/* As wide as the widest lane (its content's width, as a flex item) and never wider than the stage: a lane wider
+   than that scrolls sideways in itself (D19). */
+.tracker-present .pm-box {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  margin: auto;
+}
+
+/* pt.css's `.pf-present .pt-list`: no gap between project rows — the 34 / 14 em between two rows is 17 / 14 em inside
+   each, above and below, so a row PROJECTS hides (steps 5.3, 5.4) leaves no gap. Unequal padding on purpose: the row
+   has no fill and no border, so nothing paints it (the house rule's exemption); its vertical padding is the gap. */
+.tracker-present .tracker-list {
+  gap: 0;
+}
+
+.tracker-present .tracker-project {
+  padding: calc(17em / 14) 0;
+}
+
+/* Nothing bleeds in Presentation Mode: the docked lane's reach through the pane's right padding is given back. */
+.tracker-present .tracker-fold {
+  margin-right: 0;
+}
+
+.tracker-present .tracker-lane {
+  padding-right: 0;
+}
+
+/* The row under every chevron (every one has it while presenting) is at least 30 / 14 em tall, so showing or hiding
+   the current marker (step 5.8) moves nothing. */
+.tracker-present .tracker-under {
+  min-height: calc(30em / 14);
+}
+
+/* ---- Presentation Mode (step 5.8): the current marker ---- */
+
+/* pt.css `.pt-marker`: a 44 × 30 / 14 em cell at the top of the row under a chevron, centred in what the row's right
+   padding leaves — the chevron's body, without its 12 / 14 em point — holding the orange triangle (18 × 14 / 14 em,
+   9 / 14 em down). The cell is a bare button, no fill and no border, so it has no padding: the triangle is placed by
+   its own margin, where pt.css's `padding-top: 9px` puts it. Every chevron's row holds one while presenting
+   (ProjectTracker.tsx); each is hidden — no paint, no hit — but the one under the marked phase while SHOW CURRENT
+   MARKER is on, so showing or hiding it moves nothing (the row's 30 / 14 em minimum above). `touch-action: none`
+   (D19): a finger on it drags it, never the lane. The grab hand at rest, the grabbing one while it is dragged. */
+.tracker-marker {
+  justify-self: center;
+  align-self: start;
+  width: calc(44em / 14);
+  height: calc(30em / 14);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  visibility: hidden;
+  cursor: grab;
+  touch-action: none;
+}
+
+.tracker-marker i {
+  display: block;
+  flex: none;
+  width: calc(18em / 14);
+  height: 1em;
+  margin-top: calc(9em / 14);
+  background: var(--tracker-marker);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
+/* pt.css's `.pf-markers .pt-mark .pt-marker`, with `inherit` for its `visible`: the marker then takes its row's
+   visibility, so a project row PROJECTS hides (`.pm-gone`, step 5.4) hides its marker with the rest of it, at the end
+   of the row's close, where `visible` would have kept it showing — and taking clicks — in a row hidden from sight. */
+.tracker-markers .tracker-mark .tracker-marker {
+  visibility: inherit;
+}
+
+/* The marker dragged (`.tracker-grabbing`, the pane): a mouse's drag is never captured (CLAUDE.md ▸ Pointer gestures,
+   rule 4), so the pointer can leave the marker; the grabbing hand stays with it over the whole pane, which covers the
+   body while presenting, until the release (pt.css's `.pf-grabbing`, held as the divider's drag holds its cursor). */
+.tracker-grabbing,
+.tracker-grabbing * {
+  cursor: grabbing !important;
+}
+
+/* ---- Presentation Mode (step 5.3): PROJECTS (N VISIBLE) ---- */
+
+/* pt.css `.pm-pick`, in its own 13 px em (v / 13): the words upper-cased by CSS, the chevron glyph after them, 8 / 13
+   em of padding on all four sides and 8 between the words and the glyph; the dim at rest, and hovered — or with its
+   menu up (`.open`) — the text colour on a 5 % wash, arriving at once and fading out over 200 ms (the house rule). */
+.pm-pick {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(8em / 13);
+  padding: calc(8em / 13);
+  border-radius: calc(6em / 13);
+  color: var(--text-dim);
+  font-size: calc(13em / 14);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+  transition:
+    color 200ms ease,
+    background-color 200ms ease;
+}
+
+.pm-pick:hover,
+.pm-pick.open {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+  transition-duration: 0s;
+}
+
+/* pt.css `.ic` on the 12-unit chevron, at its 1.8 stroke. */
+.pm-pick svg {
+  display: block;
+  flex: none;
+  width: calc(12em / 13);
+  height: calc(12em / 13);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* The menu (ProjectsMenu.tsx): the SPARC Design System's Row Actions Menu, portaled to <body>, so these are its own
+   tokens, not the pane's: a ticked row's box in the tracker's blue (D18, pt.css `.pm-checked .pm-check`) with a white
+   tick. */
+.pm-menu {
+  --ram-check-on: #0055ff;
+  --ram-check-tick: #fff;
+}
+
+/* ---- Presentation Mode (steps 5.3, 5.4): the project rows ---- */
+
+/* Each project sits in its row, `.pm-prow` > `.pm-prowclip` (ProjectTracker.tsx), rendered in both modes so nothing
+   under them remounts; docked both are `display: contents`, no boxes, and the list lays out as before. A project
+   PROJECTS has unticked wears `.pm-gone` in both modes — so entering or leaving Presentation Mode changes none of the
+   row's own values, only its display — and docked it changes nothing drawn: opacity, the grid's rows and max-width
+   apply to no box, and the visibility the row's descendants inherit is the clip's own `visible`. Presenting, pt.css's
+   `.pm-prow`: a one-cell grid whose row is 1fr, as wide as its lane, or — gone — flat (0fr), transparent, no wider
+   than nothing, so the block is as wide as the widest VISIBLE lane, and hidden, so it takes no click or focus; the
+   clip inherits that visibility and cuts what the flat row no longer holds.
+
+   Step 5.4: a row PROJECTS adds or removes opens from flat or closes to flat with a fade — the grid's rows and the
+   opacity on the options row's clock, 500 ms of cubic-bezier(0.16, 1, 0.3, 1) — while max-width and visibility switch
+   at the END of a close (0s, delayed by the clock) and the START of an open (0s, no delay): a closing row keeps its
+   width in the block until it is gone, an opening one takes it at once, and the block, centred by its auto margins,
+   re-centres as its width changes. Each state's transition is the one for going INTO it. Docked the values never
+   change (the flag changes only from the menu, which only Presentation Mode has), and entering or leaving changes only
+   `display`, so no transition starts on entry or exit. */
+.pm-prow {
+  display: contents;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr;
+  max-width: calc(4000em / 14);
+  opacity: 1;
+  visibility: visible;
+  --row-dur: 500ms;
+  --row-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  transition:
+    grid-template-rows var(--row-dur) var(--row-ease),
+    opacity var(--row-dur) var(--row-ease),
+    max-width 0s linear 0s,
+    visibility 0s linear 0s;
+}
+
+.pm-prow.pm-gone {
+  grid-template-rows: 0fr;
+  max-width: 0;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    grid-template-rows var(--row-dur) var(--row-ease),
+    opacity var(--row-dur) var(--row-ease),
+    max-width 0s linear var(--row-dur),
+    visibility 0s linear var(--row-dur);
+}
+
+.pm-prowclip {
+  display: contents;
+  min-height: 0;
+  overflow: hidden;
+  visibility: visible;
+}
+
+.tracker-present .pm-prow {
+  display: grid;
+}
+
+.tracker-present .pm-prowclip {
+  display: block;
+  visibility: inherit;
+}
+
+/* ---- Presentation Mode (step 5.6): the options dock ---- */
+
+/* pt.css's options dock (OptionsDock.tsx), in em (D17). At rest: three bare dots, no border, no fill. A click or tap
+   opens them into the row of switches; the pointer leaving the row closes it into the dots again (for a finger or a
+   key, a press outside: the scrim). One clock both ways: 500 ms of cubic-bezier(0.16, 1, 0.3, 1), the rows' own
+   (step 5.4). The row opens from zero width (grid columns 0fr ⇄ 1fr) and its content is centred in the clip, so it
+   grows outwards from where the dots were. The dock is 44 / 14 em tall in both states, so the lanes above never move. */
+.pm-dock {
+  /* The dock's em: the tracker's (D17), capped by the window (the in-app menus' M0 rule, as PROJECTS' menu is) so the
+     open row — its two options and their switches, 35.4 to 36.9 of its em, measured in WebKit from 11.8 to 22.4 px
+     (the system font's small sizes run wider), so 37.5 with room — always fits inside the bottom area's content box
+     (`100cqw`, the window less 24 / 14 em a side): in a narrow window or at a large text size it shrinks just enough,
+     everything in it with it; the dock's 44 / 14 em height in both states stands in its own em, so opening it still
+     moves nothing (the Phase 5 review). */
+  font-size: min(1em, calc(100cqw / 37.5));
+  position: relative;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: calc(44em / 14);
+  height: calc(44em / 14);
+  --dock-dur: 500ms;
+  --dock-ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* The dots: a 44 / 14 em button centred on the dock (its margins pull it back by half its size — a centring, not a
+   padding), three 4 / 14 em dots 5 / 14 em apart in the dim; hovered, the text colour. The colour arrives at once and
+   fades out over 200 ms (the house rule, as every hover in the tracker; pt.css gave it 200 ms both ways); the fade and
+   the stretch keep the dock's clock in both states. Open, the dots fade out and stretch to 2.4 × their width, and take
+   no press. */
+.pm-dots {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(44em / 14);
+  height: calc(44em / 14);
+  margin: calc(-22em / 14) 0 0 calc(-22em / 14);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(5em / 14);
+  color: var(--text-dim);
+  transition:
+    opacity var(--dock-dur) var(--dock-ease),
+    transform var(--dock-dur) var(--dock-ease),
+    color 200ms ease;
+}
+
+.pm-dots:hover {
+  color: var(--text);
+  transition-duration: var(--dock-dur), var(--dock-dur), 0s;
+}
+
+.pm-dots i {
+  display: block;
+  flex: none;
+  width: calc(4em / 14);
+  height: calc(4em / 14);
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.pm-open .pm-dots {
+  opacity: 0;
+  transform: scaleX(2.4);
+  pointer-events: none;
+}
+
+/* The row: a one-column grid, its column 0fr (no width) at rest and 1fr (its content's width) open.
+
+   `justify-content: center` is PromptFlow's, not pt.css's (an amendment on the hub), and is what makes the row grow
+   outwards from the dots as pt.css's own comment says it does. Mid-change the column is p fr, p < 1: the row's box is
+   sized from its content as p × W (W the open row's width), but a column whose flex is under 1 then takes only p of
+   that box, p² × W, at the box's start — so with pt.css's rule alone the clip sat left of the dots (at a quarter of
+   the way wholly left of them, measured). Centred in its box, the clip — and the content centred in it — stays on the
+   dots throughout, p² × W wide. */
+.pm-row {
+  display: grid;
+  grid-template-columns: 0fr;
+  justify-content: center;
+  transition: grid-template-columns var(--dock-dur) var(--dock-ease);
+}
+
+.pm-open .pm-row {
+  grid-template-columns: 1fr;
+}
+
+/* The clip, its content centred in it; transparent and hidden at rest — the visibility switching at the END of a close
+   (delayed by the clock) and at the START of an open (no delay), so a closed row takes no press. */
+.pm-rowin {
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  justify-content: center;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity var(--dock-dur) var(--dock-ease),
+    visibility 0s linear var(--dock-dur);
+}
+
+.pm-open .pm-rowin {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+/* The row's content: the two options 40 / 14 em apart, 12 / 14 em in on all four sides (so 12 + 20 + 12 = the dock's
+   44). */
+.pm-rowpad {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: calc(40em / 14);
+  padding: calc(12em / 14);
+}
+
+/* A finger has no hover: after a tap opened the row, a tap anywhere outside closes it — on this layer, fixed over the
+   whole window and under the dock, which takes that tap (the mockup's: it does nothing else). No fill. */
+.pm-dockscrim {
+  position: fixed;
+  inset: 0;
+  z-index: 4;
+  cursor: default;
+}
+
+/* An option: its words (10 px of the tracker's em, bold, 0.06em of letter-spacing, line-height 1, upper-cased by CSS,
+   on one line, in the dim) then its switch, 12 / 10 em apart. The words have no fill and no border. */
+.pm-opt {
+  flex: none;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: calc(12em / 10);
+  color: var(--text-dim);
+  font-size: calc(10em / 14);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+/* The switch is the SPARC Design System's Toggle (toggles/Toggle.css), sized in em off its own font-size, which is the
+   Design System's 16 px root at scale 1: here 16 / 14 of the tracker's em (16 / 10 of the option's), so its track is
+   pt.css's 36 × 20 / 14 em. */
+.pm-opt .sds-toggle {
+  font-size: calc(16em / 10);
+}
+
+/* ---- the iPad: finger-sized targets ---- */
+
+/* pt.css `.pf-touch .pt-pcaret`: the caret a 44 / 14 em target, pulled into the 30 / 14 em head by
+   equal negative margins above and below. On the static platform stamp (what a finger must SEE). */
+:root[data-platform="mobile"] .tracker-pcaret {
+  width: calc(44em / 14);
+  height: calc(44em / 14);
+  margin: calc(-7em / 14) 0;
+}
+
+/* pt.css `.pf-touch .pf-splithit` / `.pf-splitgrip`: the handle a 120 × 44 / 14 em target centred on the
+   divider (22 / 14 em above the line, 22 below), and its grip always shown, as the line is (styles.css).
+   A finger's sticky :hover changes nothing here: both are already at their shown state. */
+:root[data-platform="mobile"] .tracker-splithit {
+  left: calc(50% - 60em / 14);
+  right: auto;
+  width: calc(120em / 14);
+  top: calc(-22em / 14);
+  height: calc(44em / 14);
+}
+
+:root[data-platform="mobile"] .tracker-splitgrip {
+  opacity: 1;
+}
+
+/* The pane dragged shut (step 8.1, `.tracker-collapsed`): the line sits on the TopBar's bottom edge, so the half of
+   the band that lay over the pane's foot would lie over the TopBar, taking its buttons' presses (at larger text
+   sizes on the desktop, at the default one in a narrower iPad window) and the desktop's window-drag strip (8.1's
+   review). There is no foot to reach: the band keeps only its part at and below the line — 8 / 14 em on the
+   desktop, 22 / 14 em on the iPad — the outline losing to it no more than to an open divider; the grip, centred in
+   the band, sits just under the line. */
+.app-body.tracker-collapsed .tracker-splithit {
+  top: 0;
+  height: calc(8em / 14);
+}
+
+:root[data-platform="mobile"] .app-body.tracker-collapsed .tracker-splithit {
+  top: 0;
+  height: calc(22em / 14);
+}
+
+/* The title row as one control under a finger (step 5.5, D19): its hit band is the caret's 44 / 14 em — an invisible
+   cell 7 / 14 em above and below the 30 / 14 em row, as far as the caret above already reaches — so a tap anywhere
+   along that band, right across the block, folds the project, while what is drawn and the layout stay as they are.
+   Above the row is its project's own padding; below it, the lane's top padding and the stage head's first 1 / 14 em,
+   neither of which takes a press while the labels are read-only. Over the name and the caret too: a press there is
+   the row's, which is what it means now. */
+:root[data-platform="mobile"] .tracker-pheadbtn {
+  position: relative;
+}
+
+:root[data-platform="mobile"] .tracker-pheadbtn::before {
+  content: "";
+  position: absolute;
+  top: calc(-7em / 14);
+  right: 0;
+  bottom: calc(-7em / 14);
+  left: 0;
+}
+
+/* Finger mode (Phase 11.1): a finger's sticky :hover recolours nothing — each hover is put back to its
+   rest colour, the transitions left as written. */
+:root[data-finger] .tracker-chev:hover {
+  background: var(--tracker-chev);
+}
+
+:root[data-finger] .tracker-done .tracker-chev:hover {
+  background: var(--tracker-chev-done);
+}
+
+:root[data-finger] .tracker-pcaret:hover,
+:root[data-finger] .tracker-pheadbtn:hover .tracker-pcaret {
+  color: var(--text-faint);
+}
+
+/* PROJECTS under a finger (step 5.3): its sticky :hover put back to rest unless its menu is up, and an invisible hit
+   cell 7.5 / 13 em above and below, so the trigger is a 44 / 14 em target (iPad.dc.html's finger height) while what is
+   drawn, and the top area's layout, stay as they are. */
+:root[data-finger] .pm-pick:hover:not(.open) {
+  color: var(--text-dim);
+  background: transparent;
+}
+
+:root[data-finger] .pm-pick::before {
+  content: "";
+  position: absolute;
+  top: calc(-7.5em / 13);
+  right: 0;
+  bottom: calc(-7.5em / 13);
+  left: 0;
+}
+
+/* ---- the options dock under a finger (step 5.6, D19) ---- */
+
+/* A finger's sticky :hover lights nothing (finger mode, Phase 11.1's rule): the dots stay in the dim. */
+:root[data-finger] .pm-dots:hover {
+  color: var(--text-dim);
+}
+
+/* Each switch a 44 / 14 em target: an invisible cell 12 / 16 em above and below its 20 px track (the row's own 12 px
+   padding, so it stays inside the clip) and 4 / 16 em to each side (into the 12 px before it and the 40 px after it),
+   while what is drawn and the row's layout stay as they are. In the Toggle's own em (16 / 14 of the tracker's). */
+:root[data-platform="mobile"] .pm-opt .sds-toggle {
+  position: relative;
+}
+
+:root[data-platform="mobile"] .pm-opt .sds-toggle::before {
+  content: "";
+  position: absolute;
+  top: calc(-12em / 16);
+  right: calc(-4em / 16);
+  bottom: calc(-12em / 16);
+  left: calc(-4em / 16);
+}

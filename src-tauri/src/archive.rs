@@ -1,4 +1,4 @@
-use crate::model::{NodeKind, NodeRec, Stage};
+use crate::model::{NodeKind, NodeRec, Stage, TrackerRole};
 use crate::store::Store;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,20 @@ pub struct NodeExport {
     /// node chose Executing, on the same rule, and kept with the stage for the same reason.
     #[serde(rename = "prefersExecuting", default, skip_serializing_if = "is_false")]
     pub prefers_executing: bool,
+    /// The Project Tracker flag (`TrackerRole`: `project`, `stage` or `notPhase`; D2) — the
+    /// flag the node HOLDS, counting or dormant, never what it means where the node sits
+    /// (a phase is derived, so no node ever writes one). Written only when set, on the same
+    /// byte-compat rule, so a document without roles is byte for byte what it was before
+    /// roles existed; decoded leniently (`TrackerRole::lenient`), so `null`, `"phase"` or a
+    /// role this build does not know imports as no role rather than failing the file. Not
+    /// gated on anything, like `stage`: an archived stage keeps its flag for a restore.
+    #[serde(
+        rename = "trackerRole",
+        default,
+        deserialize_with = "TrackerRole::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tracker_role: Option<TrackerRole>,
     pub position: i64,
     #[serde(rename = "createdAt")]
     pub created_at: String,
@@ -165,6 +179,7 @@ fn export_node(
         },
         stage: rec.stage,
         prefers_executing: rec.prefers_executing,
+        tracker_role: rec.tracker_role,
         position: rec.position,
         created_at: iso(rec.created_at),
         updated_at: iso(rec.updated_at),
@@ -284,6 +299,9 @@ pub fn to_records(doc: &OutlineDocument) -> Imported {
         rec.is_highlighted = e.is_highlighted;
         rec.stage = e.stage;
         rec.prefers_executing = e.prefers_executing;
+        // Kept exactly as the file has it, and never bolded: an import is no gesture, so
+        // D6 does not run on one (`Store::import` commits through `commit_plan`).
+        rec.tracker_role = e.tracker_role;
         rec.created_at = parse_iso(&e.created_at);
         rec.updated_at = parse_iso(&e.updated_at);
         rec.completed_at = e.completed_at.as_deref().map(parse_iso);
@@ -409,6 +427,15 @@ pub const RETENTION_MS: i64 = 3 * 24 * 60 * 60 * 1000;
 /// when a threshold is given — every completedAt on/before it), as whole units. The
 /// walk descends only THROUGH incomplete nodes to reach completed units below, and
 /// never slices a partial subtree. Pure; shared by the manual and auto paths.
+///
+/// The age-gated sweep (`Some`, the desktop's launch sweep) never takes a completed
+/// Project Tracker STAGE or PHASE that counts (`tracker::derive`) — a unit rooted at one
+/// stays whole, subtree and all: a completed phase keeps its green chevron in its lane
+/// (D5), a completed stage keeps its lane, and neither may vanish from every device
+/// three days later and renumber the rest (D4). Completed rows under an OPEN phase are
+/// no part of the tracker and age out as before, and a whole completed PROJECT root
+/// still ages out as one unit, as any completed root does. Clear Completed (`None`),
+/// which the user asks for, takes them all as before.
 pub fn collect(store: &Store, older_than_ms: Option<i64>) -> Vec<Uuid> {
     fn qualifies(store: &Store, id: Uuid, older: Option<i64>, seen: &mut HashSet<Uuid>) -> bool {
         if !seen.insert(id) {
@@ -434,12 +461,26 @@ pub fn collect(store: &Store, older_than_ms: Option<i64>) -> Vec<Uuid> {
             .all(|c| qualifies(store, c, older, seen))
     }
 
+    // What the sweep must spare: the counting stages and phases (read once, only for it).
+    let spared = older_than_ms.map(|_| promptflow_core::tracker::derive(store));
+    let is_spared = |id: Uuid| {
+        spared.as_ref().is_some_and(|t| {
+            matches!(
+                t.role(id).map(promptflow_core::tracker::EffectiveRole::kind),
+                Some(promptflow_core::tracker::RoleKind::Stage | promptflow_core::tracker::RoleKind::Phase)
+            )
+        })
+    };
+
     let mut units = Vec::new();
     let mut stack: Vec<Uuid> = store.roots().into_iter().rev().collect();
     while let Some(id) = stack.pop() {
         let mut seen = HashSet::new();
         if qualifies(store, id, older_than_ms, &mut seen) {
-            units.push(id); // a whole unit — don't descend further
+            // A whole unit — don't descend further; and a spared one stays whole too.
+            if !is_spared(id) {
+                units.push(id);
+            }
             continue;
         }
         // A node whose whole subtree is completed IS a unit; it just isn't old enough
@@ -530,6 +571,7 @@ mod tests {
     use super::*;
     use crate::model::{now_ms, GAP};
     use crate::store::Store;
+    use promptflow_core::tracker::{self, EffectiveRole};
 
     #[test]
     fn document_round_trips() {
@@ -593,6 +635,7 @@ mod tests {
         assert!(!json.contains("focusRank"));
         assert!(!json.contains("\"stage\""), "the default stage is never written");
         assert!(!json.contains("prefersExecuting"), "nor a choice nobody made");
+        assert!(!json.contains("trackerRole"), "nor a role nobody set");
         // A node pinned and then un-pinned has no place in the pane, so no rank.
         s.set_highlighted(a, true).unwrap();
         s.set_highlighted(a, false).unwrap();
@@ -919,5 +962,522 @@ mod tests {
         assert_eq!((out.nodes, out.templates.skipped), (1, 1));
         let out = import_json(&mut s, &doc_with_templates("null")).unwrap();
         assert_eq!(out.templates, crate::templates::TemplateImport::default());
+    }
+
+    // MARK: Project Tracker roles (step 1.7)
+
+    /// The golden tree's clock: a WHOLE second, because the file writes ISO seconds and a
+    /// record only round-trips exactly from one.
+    const T0: i64 = 1_767_323_045_000;
+
+    /// A fixed tree that writes every optional key the export has — styles, a note, a pin
+    /// with its rank, a stage with the remembered Building/Executing choice, a completion
+    /// with its stamp, a divider, a collapsed prompt — beside nodes that write none of
+    /// them. With `roles`, the SAME tree carries a flag of each kind, two of them dormant
+    /// (a `notPhase` under a project, a `stage` on a root): the export writes the flag a
+    /// node holds, never what the flag means where the node sits.
+    fn golden_tree(roles: bool) -> (Store, HashSet<Uuid>) {
+        let id = Uuid::from_u128;
+        let (a, b, c, d, e) = (id(0xA), id(0xB), id(0xC), id(0xD), id(0xE));
+        let rec = |id: Uuid, parent: Option<Uuid>, pos: i64, kind: NodeKind, text: &str| {
+            let mut r = NodeRec::new(text.into(), kind, parent, pos);
+            r.id = id;
+            r.created_at = T0;
+            r.updated_at = T0 + 60_000;
+            r.structure_updated_at = T0 + 60_000;
+            r
+        };
+        let mut ra = rec(a, None, 0, NodeKind::BulletPoint, "Alpha root");
+        ra.note = "a note".into();
+        ra.bold_ranges = vec![0, 5];
+        ra.italic_ranges = vec![6, 4];
+        ra.underline_ranges = vec![0, 1];
+        ra.is_highlighted = true;
+        ra.focus_position = Some(GAP);
+        ra.stage = Stage::Deploying;
+        ra.prefers_executing = true;
+        let mut rb = rec(b, Some(a), 0, NodeKind::Checkbox, "Beta");
+        rb.is_completed = true;
+        rb.completed_at = Some(T0 + 120_000);
+        let re = rec(e, Some(b), 0, NodeKind::BulletPoint, "Gamma");
+        let mut rc = rec(c, Some(a), GAP, NodeKind::Line, "");
+        let mut rd = rec(d, None, GAP, NodeKind::PromptDraft, "# Prompt\n- one");
+        // The record's collapse seed agrees with the window's collapsed set, as an import
+        // leaves it (the export reads only the set).
+        rd.is_collapsed = true;
+        if roles {
+            ra.tracker_role = Some(TrackerRole::Project);
+            rb.tracker_role = Some(TrackerRole::Stage);
+            rc.tracker_role = Some(TrackerRole::NotPhase);
+            rd.tracker_role = Some(TrackerRole::Stage);
+        }
+        let mut s = Store::open_in_memory_for_tests();
+        s.insert_tree(vec![ra, rb, re, rc, rd]).unwrap();
+        (s, HashSet::from([d]))
+    }
+
+    fn golden_json(roles: bool) -> String {
+        let (s, collapsed) = golden_tree(roles);
+        let mut doc = document(&s, &s.roots(), &collapsed, true);
+        doc.exported_at = "2026-12-13T00:00:00Z".into();
+        encode(&doc).unwrap()
+    }
+
+    /// What this tree exported as BEFORE tracker roles existed: captured from b2a7c01's
+    /// code, the commit before `trackerRole` joined `NodeExport`, and never edited since.
+    const GOLDEN_WITHOUT_ROLES: &str = r##"{
+  "format": "promptflow.outline",
+  "version": 1,
+  "exportedAt": "2026-12-13T00:00:00Z",
+  "roots": [
+    {
+      "uuid": "00000000-0000-0000-0000-00000000000a",
+      "text": "Alpha root",
+      "note": "a note",
+      "kind": "bulletPoint",
+      "isCompleted": false,
+      "isCollapsed": false,
+      "boldRanges": [
+        0,
+        5
+      ],
+      "italicRanges": [
+        6,
+        4
+      ],
+      "underlineRanges": [
+        0,
+        1
+      ],
+      "isHighlighted": true,
+      "focusRank": 0,
+      "stage": "deploying",
+      "prefersExecuting": true,
+      "position": 0,
+      "createdAt": "2026-01-02T03:04:05Z",
+      "updatedAt": "2026-01-02T03:05:05Z",
+      "children": [
+        {
+          "uuid": "00000000-0000-0000-0000-00000000000b",
+          "text": "Beta",
+          "note": "",
+          "kind": "checkbox",
+          "isCompleted": true,
+          "isCollapsed": false,
+          "boldRanges": [],
+          "position": 0,
+          "createdAt": "2026-01-02T03:04:05Z",
+          "updatedAt": "2026-01-02T03:05:05Z",
+          "completedAt": "2026-01-02T03:06:05Z",
+          "children": [
+            {
+              "uuid": "00000000-0000-0000-0000-00000000000e",
+              "text": "Gamma",
+              "note": "",
+              "kind": "bulletPoint",
+              "isCompleted": false,
+              "isCollapsed": false,
+              "boldRanges": [],
+              "position": 0,
+              "createdAt": "2026-01-02T03:04:05Z",
+              "updatedAt": "2026-01-02T03:05:05Z",
+              "children": []
+            }
+          ]
+        },
+        {
+          "uuid": "00000000-0000-0000-0000-00000000000c",
+          "text": "",
+          "note": "",
+          "kind": "line",
+          "isCompleted": false,
+          "isCollapsed": false,
+          "boldRanges": [],
+          "position": 1024,
+          "createdAt": "2026-01-02T03:04:05Z",
+          "updatedAt": "2026-01-02T03:05:05Z",
+          "children": []
+        }
+      ]
+    },
+    {
+      "uuid": "00000000-0000-0000-0000-00000000000d",
+      "text": "# Prompt\n- one",
+      "note": "",
+      "kind": "promptDraft",
+      "isCompleted": false,
+      "isCollapsed": true,
+      "boldRanges": [],
+      "position": 1024,
+      "createdAt": "2026-01-02T03:04:05Z",
+      "updatedAt": "2026-01-02T03:05:05Z",
+      "children": []
+    }
+  ]
+}"##;
+
+    /// The byte-compat rule for the new key: a document with no roles is byte for byte
+    /// what it was before roles existed, and a document WITH them differs by exactly one
+    /// `"trackerRole"` line per flagged node, beside `prefersExecuting`, and nothing else.
+    #[test]
+    fn a_document_without_roles_is_byte_identical_and_roles_only_add_their_key() {
+        assert_eq!(golden_json(false), GOLDEN_WITHOUT_ROLES);
+
+        let roled = golden_json(true);
+        let (keyed, rest): (Vec<&str>, Vec<&str>) =
+            roled.split('\n').partition(|l| l.contains("\"trackerRole\""));
+        assert_eq!(rest.join("\n"), GOLDEN_WITHOUT_ROLES, "the role lines are the only change");
+        let keyed: Vec<&str> = keyed.iter().map(|l| l.trim()).collect();
+        assert_eq!(
+            keyed,
+            [
+                r#""trackerRole": "project","#,
+                r#""trackerRole": "stage","#,
+                r#""trackerRole": "notPhase","#,
+                r#""trackerRole": "stage","#,
+            ],
+            "one per flagged node, in document order; the phase under the stage writes none",
+        );
+        // Beside the other structure-group keys: after `prefersExecuting`, before `position`.
+        assert!(roled.contains(
+            "\"prefersExecuting\": true,\n      \"trackerRole\": \"project\",\n      \"position\": 0,"
+        ));
+    }
+
+    /// Fresh-id import → the original's id for every node, matched by text (unique in
+    /// these trees).
+    fn by_text(from: &Store, to: &Store) -> HashMap<Uuid, Uuid> {
+        let all = |s: &Store| {
+            let mut ids = Vec::new();
+            let mut stack = s.roots();
+            while let Some(id) = stack.pop() {
+                stack.extend(s.ordered_children(id));
+                ids.push(id);
+            }
+            ids
+        };
+        let theirs: HashMap<String, Uuid> =
+            all(to).into_iter().map(|id| (to.get(id).unwrap().text.clone(), id)).collect();
+        let map: HashMap<Uuid, Uuid> = all(from)
+            .into_iter()
+            .map(|id| (id, theirs[&from.get(id).unwrap().text]))
+            .collect();
+        assert_eq!(map.len(), theirs.len(), "the two outlines hold the same nodes");
+        map
+    }
+
+    /// `role` with every id in it moved through `map`.
+    fn mapped(role: Option<EffectiveRole>, map: &HashMap<Uuid, Uuid>) -> Option<EffectiveRole> {
+        role.map(|r| match r {
+            EffectiveRole::Project => EffectiveRole::Project,
+            EffectiveRole::Stage { project, number } => {
+                EffectiveRole::Stage { project: map[&project], number }
+            }
+            EffectiveRole::Phase { project, stage, number } => EffectiveRole::Phase {
+                project: map[&project],
+                stage: map[&stage],
+                number,
+            },
+        })
+    }
+
+    /// Each role exports as `trackerRole` and imports back onto the same record — every
+    /// field the file carries, not only the role — and the imported outline derives the
+    /// same tracker: a counting flag still counts and a dormant one is still dormant.
+    #[test]
+    fn each_tracker_role_exports_and_imports_back_to_the_same_record() {
+        let (s, collapsed) = golden_tree(true);
+        let json = export_json(&s, &collapsed).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let (a, d) = (&v["roots"][0], &v["roots"][1]);
+        assert_eq!(a["trackerRole"], "project");
+        assert_eq!(a["children"][0]["trackerRole"], "stage");
+        assert_eq!(a["children"][1]["trackerRole"], "notPhase");
+        assert_eq!(d["trackerRole"], "stage", "a dormant flag is still the node's");
+        assert!(
+            a["children"][0]["children"][0].get("trackerRole").is_none(),
+            "a phase is derived, never written",
+        );
+        for r in TrackerRole::ALL {
+            assert!(json.contains(&format!("\"trackerRole\": \"{}\"", r.raw())), "{r:?}");
+        }
+
+        let mut fresh = Store::open_in_memory_for_tests();
+        let out = import_json(&mut fresh, &json).unwrap();
+        assert_eq!(out.nodes, 5);
+        let map = by_text(&s, &fresh);
+        for (&old, &new) in &map {
+            let orig = s.get(old).unwrap();
+            let got = fresh.get(new).unwrap();
+            assert_ne!(old, new, "fresh ids on import");
+            // The import mints the id and the structure clock; everything else is the file's.
+            let want = NodeRec {
+                id: new,
+                parent: orig.parent.map(|p| map[&p]),
+                structure_updated_at: got.structure_updated_at,
+                ..orig.clone()
+            };
+            assert_eq!(got, &want, "{:?}", orig.text);
+        }
+        let (before, after) = (tracker::derive(&s), tracker::derive(&fresh));
+        assert!(!after.is_empty());
+        for (&old, &new) in &map {
+            assert_eq!(after.role(new), mapped(before.role(old), &map), "{old}");
+        }
+        let d2 = map[&Uuid::from_u128(0xD)];
+        assert_eq!(fresh.get(d2).unwrap().tracker_role, Some(TrackerRole::Stage));
+        assert_eq!(after.role(d2), None, "dormant on a root, as it was");
+    }
+
+    /// A role this build does not know never fails an import: `"phase"` (never stored), a
+    /// newer build's role and `null` all import as no role, while a known role beside them
+    /// still lands.
+    #[test]
+    fn an_unknown_tracker_role_in_a_file_imports_as_no_role() {
+        let node = |text: &str, pos: i64, role: &str| {
+            format!(
+                r#"{{"uuid": "{}", "text": "{text}", "note": "", "kind": "bulletPoint",
+                    "isCompleted": false, "isCollapsed": false, "boldRanges": [],
+                    "position": {pos}, "createdAt": "2026-12-13T00:00:00Z",
+                    "updatedAt": "2026-12-13T00:00:00Z", {role} "children": []}}"#,
+                Uuid::new_v4()
+            )
+        };
+        let roots = [
+            node("milestone", 0, r#""trackerRole": "milestone","#),
+            node("phase", 1024, r#""trackerRole": "phase","#),
+            node("null", 2048, r#""trackerRole": null,"#),
+            node("absent", 3072, ""),
+            node("project", 4096, r#""trackerRole": "project","#),
+        ];
+        let json = format!(
+            r#"{{"format": "promptflow.outline", "version": 1,
+                "exportedAt": "2026-12-13T00:00:00Z", "roots": [{}]}}"#,
+            roots.join(",")
+        );
+        let mut s = Store::open_in_memory_for_tests();
+        let out = import_json(&mut s, &json).unwrap();
+        assert_eq!(out.nodes, 5, "the whole file imported");
+        let role = |text: &str| {
+            let id = s.roots().into_iter().find(|id| s.get(*id).unwrap().text == text).unwrap();
+            s.get(id).unwrap().tracker_role
+        };
+        for text in ["milestone", "phase", "null", "absent"] {
+            assert_eq!(role(text), None, "{text}");
+        }
+        assert_eq!(role("project"), Some(TrackerRole::Project));
+        // And none of the unknown ones is written back out.
+        let again = export_json(&s, &HashSet::new()).unwrap();
+        assert_eq!(again.matches("\"trackerRole\"").count(), 1, "{again}");
+    }
+
+    /// Clear Completed and the launch sweep share one path — `collect` → `document` →
+    /// `write_archive` → `delete_archived` — and the file it writes carries the flags of
+    /// what it archives, so a restore of that file (Settings ▸ Data ▸ Import) brings them
+    /// back: a whole completed project with its numbered stages and phases, and (Clear
+    /// Completed only: the launch sweep spares a counting stage, as the next test pins) a
+    /// completed stage taken out from under its open project, whose flag lands dormant on a
+    /// root.
+    #[test]
+    fn clear_completed_carries_tracker_roles_and_a_restore_keeps_them() {
+        let day = 24 * 60 * 60 * 1000i64;
+        {
+            let gate: Option<i64> = None;
+            let old = now_ms() - 10 * day;
+            let node = |text: &str, parent: Option<Uuid>, pos: i64, done: bool, role| {
+                let mut r = NodeRec::new(text.into(), NodeKind::Checkbox, parent, pos);
+                r.is_completed = done;
+                r.completed_at = done.then_some(old);
+                r.tracker_role = role;
+                r
+            };
+            // P (open project) ▸ S1 (completed stage ▸ X1 phase, N notPhase), S2 (open
+            // stage ▸ X2); Q (completed project ▸ QS stage ▸ QX phase).
+            let p = node("P", None, 0, false, Some(TrackerRole::Project));
+            let s1 = node("S1", Some(p.id), 0, true, Some(TrackerRole::Stage));
+            let x1 = node("X1", Some(s1.id), 0, true, None);
+            let n = node("N", Some(s1.id), GAP, true, Some(TrackerRole::NotPhase));
+            let s2 = node("S2", Some(p.id), GAP, false, Some(TrackerRole::Stage));
+            let x2 = node("X2", Some(s2.id), 0, false, None);
+            let q = node("Q", None, GAP, true, Some(TrackerRole::Project));
+            let qs = node("QS", Some(q.id), 0, true, Some(TrackerRole::Stage));
+            let qx = node("QX", Some(qs.id), 0, true, None);
+            let ids = [p.id, s1.id, x1.id, n.id, s2.id, x2.id, q.id, qs.id, qx.id];
+            let mut s = Store::open_in_memory_for_tests();
+            s.insert_tree(vec![p, s1, x1, n, s2, x2, q, qs, qx]).unwrap();
+            let [p, s1, _x1, _n, s2, _x2, q, _qs, _qx] = ids;
+            assert_eq!(
+                tracker::derive(&s).role(s2),
+                Some(EffectiveRole::Stage { project: p, number: 2 })
+            );
+
+            // The sweep, as `platform/desktop.rs` and `clear_completed` run it.
+            let units = collect(&s, gate);
+            assert_eq!(units, vec![s1, q], "{gate:?}");
+            let doc = document(&s, &units, &HashSet::new(), false);
+            let dir = std::env::temp_dir().join(format!(
+                "pf-archive-roles-{}-{}",
+                now_ms(),
+                gate.is_some()
+            ));
+            let path = write_archive(&dir, &doc).unwrap();
+            s.delete_archived(&units).unwrap();
+            let file = std::fs::read_to_string(&path).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+
+            // What stayed keeps its flags, and the open stage closes up to STAGE 1 (D4).
+            assert_eq!(s.node_count(), 3);
+            assert_eq!(s.get(p).unwrap().tracker_role, Some(TrackerRole::Project));
+            assert_eq!(
+                tracker::derive(&s).role(s2),
+                Some(EffectiveRole::Stage { project: p, number: 1 })
+            );
+
+            // The file carries each archived flag, and no key for a phase.
+            let v: serde_json::Value = serde_json::from_str(&file).unwrap();
+            let (fs1, fq) = (&v["roots"][0], &v["roots"][1]);
+            assert_eq!((fs1["text"].as_str(), fs1["trackerRole"].as_str()), (Some("S1"), Some("stage")));
+            assert!(fs1["children"][0].get("trackerRole").is_none(), "X1");
+            assert_eq!(fs1["children"][1]["trackerRole"], "notPhase");
+            assert_eq!((fq["text"].as_str(), fq["trackerRole"].as_str()), (Some("Q"), Some("project")));
+            assert_eq!(fq["children"][0]["trackerRole"], "stage");
+            assert!(fq["children"][0]["children"][0].get("trackerRole").is_none(), "QX");
+
+            // The restore: the archive file imported.
+            let out = import_json(&mut s, &file).unwrap();
+            assert_eq!(out.nodes, 6);
+            let id = |text: &str| {
+                let mut stack = s.roots();
+                while let Some(id) = stack.pop() {
+                    if s.get(id).unwrap().text == text {
+                        return id;
+                    }
+                    stack.extend(s.ordered_children(id));
+                }
+                panic!("{text} not restored")
+            };
+            let role = |text: &str| s.get(id(text)).unwrap().tracker_role;
+            assert_eq!(role("S1"), Some(TrackerRole::Stage));
+            assert_eq!(role("N"), Some(TrackerRole::NotPhase));
+            assert_eq!(role("Q"), Some(TrackerRole::Project));
+            assert_eq!(role("QS"), Some(TrackerRole::Stage));
+            assert_eq!(role("X1"), None);
+            assert_eq!(role("QX"), None);
+            let t = tracker::derive(&s);
+            assert_eq!(t.role(id("S1")), None, "a stage restored to a root is dormant");
+            let (rq, rqs, rqx) = (id("Q"), id("QS"), id("QX"));
+            assert_eq!(t.role(rqs), Some(EffectiveRole::Stage { project: rq, number: 1 }));
+            assert_eq!(
+                t.role(rqx),
+                Some(EffectiveRole::Phase { project: rq, stage: rqs, number: 1 })
+            );
+            assert!(t.projects[0].stages[0].phases[0].is_completed, "D5: still complete");
+        }
+    }
+
+    /// The launch sweep (`collect` with a cutoff) never takes a completed STAGE or PHASE
+    /// that counts, so the tracker keeps a finished phase's green chevron and a finished
+    /// stage's lane (D5) and never renumbers what is left (D4) three days after a tick. It
+    /// still takes what is no part of the tracker — a completed row under an OPEN phase, a
+    /// stage's completed `notPhase` child, a project's completed plain child — and a whole
+    /// completed project, and any other completed root, as one unit each. Clear Completed
+    /// (no cutoff) takes the stage and the phase too.
+    #[test]
+    fn the_launch_sweep_spares_completed_stages_and_phases() {
+        let old = now_ms() - 10 * 24 * 60 * 60 * 1000i64;
+        let node = |text: &str, parent: Option<Uuid>, pos: i64, done: bool, role| {
+            let mut r = NodeRec::new(text.into(), NodeKind::Checkbox, parent, pos);
+            r.is_completed = done;
+            r.completed_at = done.then_some(old);
+            r.tracker_role = role;
+            r
+        };
+        // P (open project) ▸ S1 (completed stage ▸ X1 completed phase), S2 (open stage ▸
+        // X2 completed phase, X3 open phase ▸ T completed row, N completed notPhase), C
+        // (completed plain child); Q (completed project ▸ QS ▸ QX); R (a completed root).
+        let p = node("P", None, 0, false, Some(TrackerRole::Project));
+        let s1 = node("S1", Some(p.id), 0, true, Some(TrackerRole::Stage));
+        let x1 = node("X1", Some(s1.id), 0, true, None);
+        let s2 = node("S2", Some(p.id), GAP, false, Some(TrackerRole::Stage));
+        let x2 = node("X2", Some(s2.id), 0, true, None);
+        let x3 = node("X3", Some(s2.id), GAP, false, None);
+        let t = node("T", Some(x3.id), 0, true, None);
+        let n = node("N", Some(s2.id), 2 * GAP, true, Some(TrackerRole::NotPhase));
+        let c = node("C", Some(p.id), 2 * GAP, true, None);
+        let q = node("Q", None, GAP, true, Some(TrackerRole::Project));
+        let qs = node("QS", Some(q.id), 0, true, Some(TrackerRole::Stage));
+        let qx = node("QX", Some(qs.id), 0, true, None);
+        let r = node("R", None, 2 * GAP, true, None);
+        let all = vec![p, s1, x1, s2, x2, x3, t, n, c, q, qs, qx, r];
+        let ids: Vec<Uuid> = all.iter().map(|r| r.id).collect();
+        let [p, s1, x1, s2, x2, x3, t, n, c, q, _qs, _qx, r] = ids[..] else { unreachable!() };
+        let mut s = Store::open_in_memory_for_tests();
+        s.insert_tree(all).unwrap();
+
+        assert_eq!(collect(&s, None), vec![s1, x2, t, n, c, q, r], "Clear Completed takes them all");
+        let units = collect(&s, Some(now_ms() - RETENTION_MS));
+        assert_eq!(units, vec![t, n, c, q, r], "the sweep spares S1 and X2");
+
+        s.delete_archived(&units).unwrap();
+        let tr = tracker::derive(&s);
+        assert_eq!(tr.role(s1), Some(EffectiveRole::Stage { project: p, number: 1 }));
+        assert_eq!(tr.role(s2), Some(EffectiveRole::Stage { project: p, number: 2 }));
+        assert_eq!(tr.role(x1), Some(EffectiveRole::Phase { project: p, stage: s1, number: 1 }));
+        assert_eq!(tr.role(x2), Some(EffectiveRole::Phase { project: p, stage: s2, number: 1 }));
+        assert_eq!(tr.role(x3), Some(EffectiveRole::Phase { project: p, stage: s2, number: 2 }));
+        let phases = &tr.projects[0].stages[1].phases;
+        assert!(phases[0].is_completed && !phases[1].is_completed, "D5: X2 still complete");
+        assert_eq!(tr.projects.len(), 1, "the completed project aged out whole");
+        assert!(s.get(q).is_none() && s.get(r).is_none());
+    }
+
+    /// An import is no gesture, so D6's bold never runs on one: a tracked outline lands
+    /// with exactly the runs its file carries — none, part of a text, or all of it — though
+    /// every project, stage and phase in it is newly tracked against the outline it
+    /// replaces. (`d6_bold_runs_only_from_the_local_commit` pins the call sites; this is
+    /// the behaviour through the real import path.)
+    #[test]
+    fn an_import_bolds_nothing() {
+        let node = |text: &str, role: &str, bold: &str, children: &str| {
+            format!(
+                r#"{{"uuid": "{}", "text": "{text}", "note": "", "kind": "bulletPoint",
+                    "isCompleted": false, "isCollapsed": false, "boldRanges": {bold},
+                    "position": 0, "createdAt": "2026-12-13T00:00:00Z",
+                    "updatedAt": "2026-12-13T00:00:00Z", {role} "children": [{children}]}}"#,
+                Uuid::new_v4()
+            )
+        };
+        let phase = node("Wire it", "", "[]", "");
+        let half = node("Ship", "", "[0, 2]", "");
+        let stage = node("Build", r#""trackerRole": "stage","#, "[0, 5]", &[phase, half].join(","));
+        let project = node("Plan", r#""trackerRole": "project","#, "[]", &stage);
+        let json = format!(
+            r#"{{"format": "promptflow.outline", "version": 1,
+                "exportedAt": "2026-12-13T00:00:00Z", "roots": [{project}]}}"#
+        );
+
+        let mut s = Store::open_in_memory_for_tests();
+        root(&mut s, "the outline the import replaces");
+        let out = import_json(&mut s, &json).unwrap();
+        assert_eq!(out.nodes, 4);
+        let t = tracker::derive(&s);
+        assert_eq!(t.ids().count(), 4, "a project, its stage and both phases are tracked");
+        let bold: HashMap<String, Vec<i64>> = t
+            .ids()
+            .map(|id| {
+                let r = s.get(id).unwrap();
+                (r.text.clone(), r.bold_ranges.clone())
+            })
+            .collect();
+        assert_eq!(bold["Plan"], Vec::<i64>::new());
+        assert_eq!(bold["Build"], vec![0, 5], "already bold end to end, as written");
+        assert_eq!(bold["Wire it"], Vec::<i64>::new());
+        assert_eq!(bold["Ship"], vec![0, 2], "a partial run stays partial");
+        // Nothing stamped a content clock either: each node's is still the file's.
+        let file_clock = parse_iso("2026-12-13T00:00:00Z");
+        for id in t.ids() {
+            assert_eq!(s.get(id).unwrap().updated_at, file_clock);
+        }
+        assert!(!s.snapshot().can_undo, "and an import is not undoable");
     }
 }

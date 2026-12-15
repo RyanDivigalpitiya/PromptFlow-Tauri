@@ -13,20 +13,21 @@ import type { NodeKind } from "./types";
  *
  * A completed node is skipped WHOLESALE, never descended into: ticking a node means its
  * subtree is done, so ticking `Child 1` advances the task to `Child 2` (the first open
- * thing under the next open sibling). The one case that stops on a non-leaf is a node
- * whose children are ALL completed while it is not — nothing is left under it, so IT is
- * what remains.
+ * thing under the next open sibling). A checkbox with children is the task when nothing
+ * that could be one is open under it — every child done, or only bullets and prompts with
+ * no open checkbox below them — so IT is what remains.
  *
- * Two kinds can never BE the task, for different reasons and with different consequences:
- * a DIVIDER is skipped outright, exactly as every caret path in the app steps over one —
- * it renders no text and parents nothing. A PROMPT is stepped over but still DESCENDED
- * INTO: a draft is something you write, not something you do, but real work parented under
- * one must not become invisible to the pane. That is what makes this a backtracking walk
- * rather than a single descent — a prompt with nothing open under it cannot stand as the
- * answer, so the walk falls back out of it and tries the next sibling.
+ * Only a CHECKBOX can BE the task (Ryan, 2026-12-15): the pane names the next thing to tick,
+ * never a bullet or a prompt. A DIVIDER is skipped outright, exactly as every caret path in
+ * the app steps over one — it renders no text and parents nothing. A BULLET or a PROMPT is
+ * stepped over but still DESCENDED INTO: a checkbox parented under one must not become
+ * invisible to the pane. That is what makes this a backtracking walk rather than a single
+ * descent — a bullet or a prompt with no open checkbox under it cannot stand as the answer,
+ * so the walk falls back out of it and tries the next sibling. A checkbox with an open
+ * checkbox under it gives way to that one, as a parent always gave way to its open work.
  *
- * Returns nothing when the focused node has no open descendant that can be a task. The
- * pane then shows just the pinned node's own title — repeating it as its own task would
+ * Returns nothing when the focused node has no open checkbox under it. The
+ * pane then draws no task line — repeating the pinned node as its own task would
  * say nothing.
  *
  * Pure and pinned by `currentTask.test.ts` — change the semantics there first, then
@@ -67,9 +68,9 @@ export function walkCurrentTask(tree: TaskTree, focusedId: string): TaskWalk {
       if (rec.kind === "line" || rec.isCompleted) continue;
       const deeper = descend(child);
       if (deeper !== null) return [child, ...deeper];
-      // Nothing open below. Anything but a prompt IS the task; a prompt cannot be, so the
-      // walk gives up on it and carries on with the next sibling.
-      if (rec.kind !== "promptDraft") return [child];
+      // No open checkbox below. A checkbox IS the task; a bullet or a prompt cannot be, so
+      // the walk gives up on it and carries on with the next sibling.
+      if (rec.kind === "checkbox") return [child];
     }
     return null;
   }

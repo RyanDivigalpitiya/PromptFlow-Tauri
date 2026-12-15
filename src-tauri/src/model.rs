@@ -3,5 +3,5 @@
 //! resolving everywhere it already did.
 
 pub use promptflow_core::model::{
-    focus_order, now_ms, sibling_order, utf16_len, NodeKind, NodeRec, Stage, GAP,
+    focus_order, now_ms, sibling_order, utf16_len, NodeKind, NodeRec, Stage, TrackerRole, GAP,
 };

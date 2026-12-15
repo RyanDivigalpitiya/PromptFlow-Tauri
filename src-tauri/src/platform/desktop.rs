@@ -312,7 +312,10 @@ pub fn setup(app: &mut tauri::App, path: std::path::PathBuf) -> tauri::Result<()
         "pf-new-window" => {
             let _ = spawn_window(app);
         }
-        // The store's ONE undo path, shared with the `undo` command and the iOS main menu.
+        // The store's ONE undo path, shared with the `undo` command and the iOS main menu. A CLICK
+        // here goes to the store directly, whatever the page shows (M2): behind the template sheet
+        // and while a window presents (the Project Tracker's D13) it is the accepted gap, recorded
+        // on the hub — only the key equivalent, which the page swallows there, is refused.
         "pf-undo" => {
             let _ = crate::commands::undo_local(app);
         }
@@ -336,7 +339,7 @@ pub fn setup(app: &mut tauri::App, path: std::path::PathBuf) -> tauri::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::menus::{row_menu, templates_menu};
+    use crate::menus::{row_menu, templates_menu, TrackerEntry};
     use crate::model::NodeKind;
     use crate::templates::Template;
 
@@ -360,7 +363,7 @@ mod tests {
     /// iff anything is above, and Delete — written out here, item for item, for every kind.
     #[test]
     fn the_row_nsmenu_is_unchanged() {
-        let plan = |k, c, t: &[Template]| nsmenu_plan(&row_menu(k, c, t, false, None, None), &row_ids);
+        let plan = |k, c, t: &[Template]| nsmenu_plan(&row_menu(k, c, t, false, None, None, None), &row_ids);
         let tpls = vec![tpl("x", "Discuss & Plan"), tpl("y", "Other")];
         let del = it("delete", "Delete");
         assert_eq!(plan(NodeKind::BulletPoint, false, &tpls), [it("zoom", "Zoom In"), it("copy", "Copy"), NsItem::Separator, del.clone()]);
@@ -385,6 +388,46 @@ mod tests {
                 del,
             ]
         );
+    }
+
+    /// The Project Tracker's entries on the Mac's ⋯ NSMenu (D7): each its own item, titled what it
+    /// will do, with the id `pf-row:<action>:<window>:<node>` the menu route parses, after the copies
+    /// and before the "Prompt Templates" submenu and the separator — the unchanged menu above with
+    /// one item added. A divider whose project or stage flag counts gets its removal (Phase 2 review:
+    /// `menus::tracker_entry` names no other on a line), drawn before a separator and Delete.
+    #[test]
+    fn the_row_nsmenu_offers_the_tracker_entries() {
+        let plan = |k, c, t: &[Template], e| nsmenu_plan(&row_menu(k, c, t, false, None, None, Some(e)), &row_ids);
+        let tpls = vec![tpl("x", "Discuss & Plan")];
+        let del = it("delete", "Delete");
+        assert_eq!(
+            plan(NodeKind::BulletPoint, false, &tpls, TrackerEntry::MakeProject),
+            [it("zoom", "Zoom In"), it("copy", "Copy"), it("make-project", "Make Project"), NsItem::Separator, del.clone()]
+        );
+        assert_eq!(
+            plan(NodeKind::Checkbox, true, &[], TrackerEntry::RemoveStage),
+            [it("zoom", "Zoom In"), it("copy", "Copy"), it("remove-stage", "Remove Stage"), NsItem::Separator, del.clone()]
+        );
+        assert_eq!(
+            plan(NodeKind::PromptDraft, true, &tpls, TrackerEntry::RemovePhase),
+            [
+                it("zoom", "Zoom In"),
+                it("copy-md", "Copy Markdown"),
+                it("copy-raw", "Copy Raw"),
+                it("copy-subtree", "Copy Subtree"),
+                it("remove-phase", "Remove Phase"),
+                NsItem::Submenu { title: "Prompt Templates".into(), items: vec![it("tpl-x", "Discuss && Plan")] },
+                NsItem::Separator,
+                del.clone(),
+            ]
+        );
+        for e in [TrackerEntry::RemoveProject, TrackerEntry::RemoveStage] {
+            assert_eq!(plan(NodeKind::Line, false, &tpls, e), [it(e.action(), e.label()), NsItem::Separator, del.clone()], "{e:?} on a divider");
+        }
+        for e in TrackerEntry::ALL {
+            let p = plan(NodeKind::BulletPoint, false, &[], e);
+            assert_eq!(p[2], it(e.action(), e.label()), "{e:?}");
+        }
     }
 
     /// The Templates NSMenu: every template (`edit-<id>`, title `&`-doubled), a separator,
@@ -412,7 +455,7 @@ mod tests {
     /// raw (`menus::tests::row_menu_keeps_raw_names`); the renderer doubles it.
     #[test]
     fn a_template_name_keeps_its_ampersand() {
-        let plan = nsmenu_plan(&row_menu(NodeKind::PromptDraft, false, &[tpl("x", "Discuss & Plan")], false, None, None), &row_ids);
+        let plan = nsmenu_plan(&row_menu(NodeKind::PromptDraft, false, &[tpl("x", "Discuss & Plan")], false, None, None, None), &row_ids);
         let sub = plan.iter().find_map(|i| match i {
             NsItem::Submenu { items, .. } => Some(items.clone()),
             _ => None,
@@ -445,11 +488,20 @@ mod tests {
         let tpls = vec![tpl("0b9c6f1e-2222-4222-8222-222222222222", "a:b"), tpl("A-B_c.1", "x")];
         let mut ids = Vec::new();
         for kind in [NodeKind::BulletPoint, NodeKind::Checkbox, NodeKind::PromptDraft, NodeKind::Line] {
-            flat(&nsmenu_plan(&row_menu(kind, true, &tpls, false, None, None), &row_ids), &mut ids);
+            flat(&nsmenu_plan(&row_menu(kind, true, &tpls, false, None, None, None), &row_ids), &mut ids);
+            // The Project Tracker entries (D7) ride the same route.
+            for e in TrackerEntry::ALL {
+                flat(&nsmenu_plan(&row_menu(kind, true, &tpls, false, None, None, Some(e)), &row_ids), &mut ids);
+            }
         }
         for id in &ids {
             let parts: Vec<&str> = id.splitn(4, ':').collect();
             assert_eq!((parts[0], parts[2], parts[3]), ("pf-row", "w3", NODE), "{id}");
+        }
+        for e in TrackerEntry::ALL {
+            let id = row_ids(e.action());
+            assert!(ids.contains(&id), "{id} reached the check");
+            assert_eq!(id.splitn(4, ':').nth(1), Some(e.action()), "{e:?}: the action comes back whole");
         }
         let mut tids = Vec::new();
         flat(&nsmenu_plan(&templates_menu(&tpls), &|a| format!("pf-tpl:w12:{a}")), &mut tids);

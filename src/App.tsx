@@ -3,6 +3,8 @@ import { FocusPane } from "./components/FocusPane";
 import { useFocusPane } from "./state/focusPane";
 import { OutlineView } from "./components/OutlineView";
 import { PairScreen } from "./components/PairScreen";
+import { ProjectTracker, useTrackerPaneShown } from "./components/ProjectTracker";
+import { trackerRowSize } from "./lib/trackerPane";
 import { AskHost } from "./components/AskHost";
 import { MenuHost } from "./components/MenuHost";
 import { SettingsPanel } from "./components/SettingsPanel";
@@ -52,6 +54,7 @@ import { installKeyboard } from "./state/keyboard";
 import { installPaneDrawer } from "./state/paneDrawer";
 import { installSwitchCancels } from "./lib/switchCancels";
 import { installTouchSelection } from "./state/touchSelect";
+import { installPresentation, presentingNow, usePresenting } from "./state/presentation";
 import { looksLikePairingCode, PAIRING_CODE_REFUSED, PAIRING_CODE_REFUSED_MOBILE } from "./lib/pairingCode";
 
 /** While a Join waits for the hub's outline, say so — rather than show an empty outline
@@ -307,10 +310,12 @@ export default function App() {
   // The iPad main menu's Edit ▸ Undo / Redo (M2) reach the store through here, so they are
   // refused while a question or the template sheet is up — the menu bar must never change
   // the outline behind a modal, as ⌘Z is swallowed there below. The Mac's menu bar goes to
-  // the store directly (its clicked Edit ▸ Undo behind the sheet is the accepted gap).
+  // the store directly: its clicked Edit ▸ Undo behind the sheet, and while presenting, is the
+  // accepted gap (an amendment on the Project Tracker's hub plan since its Phase 5 review).
   useEffect(() => {
     const un = onMenuUndoRedo((which) => {
-      if (askOpen() || templateEditorOpen()) return;
+      // Presentation Mode too (D13: nothing edits while it is on).
+      if (askOpen() || templateEditorOpen() || presentingNow()) return;
       void (which === "undo" ? api.undo() : api.redo()).catch((e) => dbg(`menu ${which} failed: ${String(e)}`));
     });
     return () => void un.then((f) => f());
@@ -425,19 +430,23 @@ export default function App() {
     const onSelKey = (e: KeyboardEvent) => {
       // The template editor is modal, and so is the in-app confirm: no node selection acts
       // behind either. (This listener registers before AskHost's, so the ask's own key
-      // swallow cannot reach it first.)
-      if (templateEditorOpen() || askOpen()) return;
+      // swallow cannot reach it first.) Nor behind Presentation Mode, which ended the selection
+      // on entering and hides the outline (step 5.1).
+      if (templateEditorOpen() || askOpen() || presentingNow()) return;
       handleSelectionKey(e);
     };
     window.addEventListener("keydown", onSelKey, true);
     const onKey = (e: KeyboardEvent) => {
       const s = useWindowState.getState();
-      if (templateEditorOpen()) {
+      if (templateEditorOpen() || presentingNow()) {
         // The template editor is modal, so the outline behind it takes none of these —
         // except the font size, which scales the editor too. ⌘Z is SWALLOWED rather
         // than ignored: left unhandled it falls through to the native Edit ▸ Undo,
         // which would undo the outline the user cannot see. (The editor's own fields
-        // claim their ⌘Z before it gets here.)
+        // claim their ⌘Z before it gets here.) Presentation Mode (step 5.1) is the same:
+        // the outline and the focus pane are hidden behind it and nothing edits (D13), so
+        // ⌥⇧F, ⌘[ / ⌘], ⌘E / ⌘D and ⌘⇧E / ⌘⇧D stand down and ⌘Z / ⇧⌘Z are swallowed, while
+        // ⌘= / ⌘− / ⌘0 still scale the lanes with the text size (D17).
         if (!e.metaKey || e.ctrlKey || e.altKey) return;
         if (e.key === "z" || e.key === "Z") {
           e.preventDefault();
@@ -553,6 +562,11 @@ export default function App() {
   // focus ends the selection (`state/touchSelect.ts`). The desktop installs nothing.
   useEffect(() => (caps.touchSelection ? installTouchSelection() : undefined), []);
 
+  // Presentation Mode (the Project Tracker plan's D11, step 5.1; `state/presentation.ts`): Esc leaves it
+  // when no other layer owns that Esc, and it leaves by itself when the pane can no longer be drawn. Where
+  // there is tracker UI (the desktop and the iPad); the iPhone installs nothing.
+  useEffect(() => (caps.projectTracker ? installPresentation() : undefined), []);
+
   const bgTint = useSettings((s) => s.bgTint);
   // Mobile has no glass behind the window to tint, so its background is solid.
   const shellStyle = {
@@ -560,6 +574,10 @@ export default function App() {
   } as React.CSSProperties;
 
   const focusLayout = useWindowState((s) => s.focusPaneLayout);
+  const trackerShown = useTrackerPaneShown();
+  // Presentation Mode (step 5.2): the pane laid over the whole body, the rest of it hidden (styles.css).
+  const presenting = usePresenting() && trackerShown;
+  const trackerHeight = useWindowState((s) => s.tracker.paneHeight);
   const phase = useSync((s) => s.phase);
   const nodes = useSyncExternalStore(subscribeStructure, () => mirror.nodeCount());
   // Mobile's first run (Phase 8.3): an EMPTY store that has not joined yet (or is waiting
@@ -580,9 +598,18 @@ export default function App() {
           <JoinPendingBanner />
           {/* The focus pane and the outline share a grid whose areas restack: "top" stacks
               them (focus strip above outline), "sidebar" puts them side by side (focus left).
-              Both stay MOUNTED across the switch, so it never remounts the outline. */}
-          <div className={"app-body" + (focusLayout === "sidebar" ? " sidebar" : "")}>
+              Both stay MOUNTED across the switch, so it never remounts the outline. The Project
+              Tracker pane and its divider (D9: while a project counts, in a regular-width window)
+              take two more rows of the main column, above the outline (`.with-tracker`); they
+              mount and unmount in a slot of their own, so neither the focus pane nor the outline
+              ever remounts for them. Presenting (`.presenting`, Presentation Mode), the pane is laid over the
+              whole body and the rest of it is hidden and inert, each still mounted in its own cell. */}
+          <div
+            className={"app-body" + (focusLayout === "sidebar" ? " sidebar" : "") + (trackerShown ? " with-tracker" : "") + (trackerShown && trackerHeight === 0 ? " tracker-collapsed" : "") + (presenting ? " presenting" : "")}
+            style={trackerShown ? ({ "--tracker-row": trackerRowSize(trackerHeight) } as React.CSSProperties) : undefined}
+          >
             <FocusPane />
+            {trackerShown && <ProjectTracker />}
             <OutlineView />
           </div>
         </>

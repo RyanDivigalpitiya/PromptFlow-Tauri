@@ -11,7 +11,10 @@ pub mod merge;
 pub mod model;
 pub mod splice;
 pub mod template;
+pub mod tracker;
 pub mod wire;
 
-pub use model::{focus_order, now_ms, sibling_order, utf16_len, NodeKind, NodeRec, Stage, GAP};
+pub use model::{
+    focus_order, now_ms, sibling_order, utf16_len, NodeKind, NodeRec, Stage, TrackerRole, GAP,
+};
 pub use wire::{WireNode, WireTemplate, FIELD_SET, PROTOCOL_VERSION};

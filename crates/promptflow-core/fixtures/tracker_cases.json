@@ -1,0 +1,2722 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "empty: no nodes, no projects",
+      "nodes": [],
+      "expected": {
+        "projects": [],
+        "roles": []
+      }
+    },
+    {
+      "name": "one project: its stage-flagged children are its stages, numbered from 1; their children are its phases, numbered from 1 in each stage; a plain child and a divider between stages take no number",
+      "nodes": [
+        {
+          "id": "00000002-0000-4000-8000-a00000000000",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000002-0000-4000-8000-a10000000000",
+          "parent": "00000002-0000-4000-8000-a00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000002-0000-4000-8000-a11000000000",
+          "parent": "00000002-0000-4000-8000-a10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000002-0000-4000-8000-a12000000000",
+          "parent": "00000002-0000-4000-8000-a10000000000",
+          "position": 2048,
+          "kind": "checkbox",
+          "isCompleted": false
+        },
+        {
+          "id": "00000002-0000-4000-8000-a13000000000",
+          "parent": "00000002-0000-4000-8000-a10000000000",
+          "position": 3072,
+          "kind": "promptDraft",
+          "isCompleted": false
+        },
+        {
+          "id": "00000002-0000-4000-8000-a20000000000",
+          "parent": "00000002-0000-4000-8000-a00000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000002-0000-4000-8000-a21000000000",
+          "parent": "00000002-0000-4000-8000-a20000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000002-0000-4000-8000-a30000000000",
+          "parent": "00000002-0000-4000-8000-a00000000000",
+          "position": 3072,
+          "kind": "line",
+          "isCompleted": false
+        },
+        {
+          "id": "00000002-0000-4000-8000-a40000000000",
+          "parent": "00000002-0000-4000-8000-a00000000000",
+          "position": 4096,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000002-0000-4000-8000-a41000000000",
+          "parent": "00000002-0000-4000-8000-a40000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000002-0000-4000-8000-a42000000000",
+          "parent": "00000002-0000-4000-8000-a40000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000002-0000-4000-8000-b00000000000",
+          "parent": null,
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000002-0000-4000-8000-b10000000000",
+          "parent": "00000002-0000-4000-8000-b00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "00000002-0000-4000-8000-a00000000000",
+            "stages": [
+              {
+                "id": "00000002-0000-4000-8000-a10000000000",
+                "number": 1,
+                "phases": [
+                  {
+                    "id": "00000002-0000-4000-8000-a11000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  },
+                  {
+                    "id": "00000002-0000-4000-8000-a12000000000",
+                    "number": 2,
+                    "isCompleted": false
+                  },
+                  {
+                    "id": "00000002-0000-4000-8000-a13000000000",
+                    "number": 3,
+                    "isCompleted": false
+                  }
+                ]
+              },
+              {
+                "id": "00000002-0000-4000-8000-a40000000000",
+                "number": 2,
+                "phases": [
+                  {
+                    "id": "00000002-0000-4000-8000-a41000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  },
+                  {
+                    "id": "00000002-0000-4000-8000-a42000000000",
+                    "number": 2,
+                    "isCompleted": false
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "roles": [
+          {
+            "id": "00000002-0000-4000-8000-a00000000000",
+            "role": "project"
+          },
+          {
+            "id": "00000002-0000-4000-8000-a10000000000",
+            "role": "stage",
+            "project": "00000002-0000-4000-8000-a00000000000",
+            "number": 1
+          },
+          {
+            "id": "00000002-0000-4000-8000-a11000000000",
+            "role": "phase",
+            "project": "00000002-0000-4000-8000-a00000000000",
+            "stage": "00000002-0000-4000-8000-a10000000000",
+            "number": 1
+          },
+          {
+            "id": "00000002-0000-4000-8000-a12000000000",
+            "role": "phase",
+            "project": "00000002-0000-4000-8000-a00000000000",
+            "stage": "00000002-0000-4000-8000-a10000000000",
+            "number": 2
+          },
+          {
+            "id": "00000002-0000-4000-8000-a13000000000",
+            "role": "phase",
+            "project": "00000002-0000-4000-8000-a00000000000",
+            "stage": "00000002-0000-4000-8000-a10000000000",
+            "number": 3
+          },
+          {
+            "id": "00000002-0000-4000-8000-a20000000000",
+            "role": null
+          },
+          {
+            "id": "00000002-0000-4000-8000-a21000000000",
+            "role": null
+          },
+          {
+            "id": "00000002-0000-4000-8000-a30000000000",
+            "role": null
+          },
+          {
+            "id": "00000002-0000-4000-8000-a40000000000",
+            "role": "stage",
+            "project": "00000002-0000-4000-8000-a00000000000",
+            "number": 2
+          },
+          {
+            "id": "00000002-0000-4000-8000-a41000000000",
+            "role": "phase",
+            "project": "00000002-0000-4000-8000-a00000000000",
+            "stage": "00000002-0000-4000-8000-a40000000000",
+            "number": 1
+          },
+          {
+            "id": "00000002-0000-4000-8000-a42000000000",
+            "role": "phase",
+            "project": "00000002-0000-4000-8000-a00000000000",
+            "stage": "00000002-0000-4000-8000-a40000000000",
+            "number": 2
+          },
+          {
+            "id": "00000002-0000-4000-8000-b00000000000",
+            "role": null
+          },
+          {
+            "id": "00000002-0000-4000-8000-b10000000000",
+            "role": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "a stage flag counts only on a project's child: under a plain root, or on a root itself, it and the children below it are nothing",
+      "nodes": [
+        {
+          "id": "00000003-0000-4000-8000-a00000000000",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000003-0000-4000-8000-a10000000000",
+          "parent": "00000003-0000-4000-8000-a00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000003-0000-4000-8000-a11000000000",
+          "parent": "00000003-0000-4000-8000-a10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000003-0000-4000-8000-a12000000000",
+          "parent": "00000003-0000-4000-8000-a10000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000003-0000-4000-8000-b00000000000",
+          "parent": null,
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000003-0000-4000-8000-b10000000000",
+          "parent": "00000003-0000-4000-8000-b00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000003-0000-4000-8000-c00000000000",
+          "parent": null,
+          "position": 3072,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000003-0000-4000-8000-c10000000000",
+          "parent": "00000003-0000-4000-8000-c00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "00000003-0000-4000-8000-c00000000000",
+            "stages": []
+          }
+        ],
+        "roles": [
+          {
+            "id": "00000003-0000-4000-8000-a00000000000",
+            "role": null
+          },
+          {
+            "id": "00000003-0000-4000-8000-a10000000000",
+            "role": null
+          },
+          {
+            "id": "00000003-0000-4000-8000-a11000000000",
+            "role": null
+          },
+          {
+            "id": "00000003-0000-4000-8000-a12000000000",
+            "role": null
+          },
+          {
+            "id": "00000003-0000-4000-8000-b00000000000",
+            "role": null
+          },
+          {
+            "id": "00000003-0000-4000-8000-b10000000000",
+            "role": null
+          },
+          {
+            "id": "00000003-0000-4000-8000-c00000000000",
+            "role": "project"
+          },
+          {
+            "id": "00000003-0000-4000-8000-c10000000000",
+            "role": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "a project flag counts only on a root: on a child or a grandchild it is dormant, and the stage flags and children below it are nothing",
+      "nodes": [
+        {
+          "id": "00000004-0000-4000-8000-a00000000000",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000004-0000-4000-8000-a10000000000",
+          "parent": "00000004-0000-4000-8000-a00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000004-0000-4000-8000-a11000000000",
+          "parent": "00000004-0000-4000-8000-a10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000004-0000-4000-8000-a11100000000",
+          "parent": "00000004-0000-4000-8000-a11000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000004-0000-4000-8000-a11200000000",
+          "parent": "00000004-0000-4000-8000-a11000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000004-0000-4000-8000-a12000000000",
+          "parent": "00000004-0000-4000-8000-a10000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000004-0000-4000-8000-a20000000000",
+          "parent": "00000004-0000-4000-8000-a00000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000004-0000-4000-8000-a21000000000",
+          "parent": "00000004-0000-4000-8000-a20000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000004-0000-4000-8000-b00000000000",
+          "parent": null,
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000004-0000-4000-8000-b10000000000",
+          "parent": "00000004-0000-4000-8000-b00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000004-0000-4000-8000-b11000000000",
+          "parent": "00000004-0000-4000-8000-b10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "00000004-0000-4000-8000-b00000000000",
+            "stages": [
+              {
+                "id": "00000004-0000-4000-8000-b10000000000",
+                "number": 1,
+                "phases": [
+                  {
+                    "id": "00000004-0000-4000-8000-b11000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "roles": [
+          {
+            "id": "00000004-0000-4000-8000-a00000000000",
+            "role": null
+          },
+          {
+            "id": "00000004-0000-4000-8000-a10000000000",
+            "role": null
+          },
+          {
+            "id": "00000004-0000-4000-8000-a11000000000",
+            "role": null
+          },
+          {
+            "id": "00000004-0000-4000-8000-a11100000000",
+            "role": null
+          },
+          {
+            "id": "00000004-0000-4000-8000-a11200000000",
+            "role": null
+          },
+          {
+            "id": "00000004-0000-4000-8000-a12000000000",
+            "role": null
+          },
+          {
+            "id": "00000004-0000-4000-8000-a20000000000",
+            "role": null
+          },
+          {
+            "id": "00000004-0000-4000-8000-a21000000000",
+            "role": null
+          },
+          {
+            "id": "00000004-0000-4000-8000-b00000000000",
+            "role": "project"
+          },
+          {
+            "id": "00000004-0000-4000-8000-b10000000000",
+            "role": "stage",
+            "project": "00000004-0000-4000-8000-b00000000000",
+            "number": 1
+          },
+          {
+            "id": "00000004-0000-4000-8000-b11000000000",
+            "role": "phase",
+            "project": "00000004-0000-4000-8000-b00000000000",
+            "stage": "00000004-0000-4000-8000-b10000000000",
+            "number": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "dormant: a stage moved under a plain root and a project moved under it keep their flags and count for nothing, and the stage after the moved one closes up to STAGE 2 (the next case moves them back)",
+      "nodes": [
+        {
+          "id": "00000005-0000-4000-8000-a00000000000",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000005-0000-4000-8000-a10000000000",
+          "parent": "00000005-0000-4000-8000-a00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000005-0000-4000-8000-a11000000000",
+          "parent": "00000005-0000-4000-8000-a10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000005-0000-4000-8000-a20000000000",
+          "parent": "00000005-0000-4000-8000-b00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000005-0000-4000-8000-a21000000000",
+          "parent": "00000005-0000-4000-8000-a20000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000005-0000-4000-8000-a22000000000",
+          "parent": "00000005-0000-4000-8000-a20000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000005-0000-4000-8000-a30000000000",
+          "parent": "00000005-0000-4000-8000-a00000000000",
+          "position": 3072,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000005-0000-4000-8000-a31000000000",
+          "parent": "00000005-0000-4000-8000-a30000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000005-0000-4000-8000-b00000000000",
+          "parent": null,
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000005-0000-4000-8000-c00000000000",
+          "parent": "00000005-0000-4000-8000-b00000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000005-0000-4000-8000-c10000000000",
+          "parent": "00000005-0000-4000-8000-c00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000005-0000-4000-8000-c11000000000",
+          "parent": "00000005-0000-4000-8000-c10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "00000005-0000-4000-8000-a00000000000",
+            "stages": [
+              {
+                "id": "00000005-0000-4000-8000-a10000000000",
+                "number": 1,
+                "phases": [
+                  {
+                    "id": "00000005-0000-4000-8000-a11000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  }
+                ]
+              },
+              {
+                "id": "00000005-0000-4000-8000-a30000000000",
+                "number": 2,
+                "phases": [
+                  {
+                    "id": "00000005-0000-4000-8000-a31000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "roles": [
+          {
+            "id": "00000005-0000-4000-8000-a00000000000",
+            "role": "project"
+          },
+          {
+            "id": "00000005-0000-4000-8000-a10000000000",
+            "role": "stage",
+            "project": "00000005-0000-4000-8000-a00000000000",
+            "number": 1
+          },
+          {
+            "id": "00000005-0000-4000-8000-a11000000000",
+            "role": "phase",
+            "project": "00000005-0000-4000-8000-a00000000000",
+            "stage": "00000005-0000-4000-8000-a10000000000",
+            "number": 1
+          },
+          {
+            "id": "00000005-0000-4000-8000-a20000000000",
+            "role": null
+          },
+          {
+            "id": "00000005-0000-4000-8000-a21000000000",
+            "role": null
+          },
+          {
+            "id": "00000005-0000-4000-8000-a22000000000",
+            "role": null
+          },
+          {
+            "id": "00000005-0000-4000-8000-a30000000000",
+            "role": "stage",
+            "project": "00000005-0000-4000-8000-a00000000000",
+            "number": 2
+          },
+          {
+            "id": "00000005-0000-4000-8000-a31000000000",
+            "role": "phase",
+            "project": "00000005-0000-4000-8000-a00000000000",
+            "stage": "00000005-0000-4000-8000-a30000000000",
+            "number": 1
+          },
+          {
+            "id": "00000005-0000-4000-8000-b00000000000",
+            "role": null
+          },
+          {
+            "id": "00000005-0000-4000-8000-c00000000000",
+            "role": null
+          },
+          {
+            "id": "00000005-0000-4000-8000-c10000000000",
+            "role": null
+          },
+          {
+            "id": "00000005-0000-4000-8000-c11000000000",
+            "role": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "restored: the same nodes moved back count again, the stage back in its place as STAGE 2 and the project back in root order (the previous case moved them away)",
+      "nodes": [
+        {
+          "id": "00000005-0000-4000-8000-a00000000000",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000005-0000-4000-8000-a10000000000",
+          "parent": "00000005-0000-4000-8000-a00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000005-0000-4000-8000-a11000000000",
+          "parent": "00000005-0000-4000-8000-a10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000005-0000-4000-8000-a20000000000",
+          "parent": "00000005-0000-4000-8000-a00000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000005-0000-4000-8000-a21000000000",
+          "parent": "00000005-0000-4000-8000-a20000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000005-0000-4000-8000-a22000000000",
+          "parent": "00000005-0000-4000-8000-a20000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000005-0000-4000-8000-a30000000000",
+          "parent": "00000005-0000-4000-8000-a00000000000",
+          "position": 3072,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000005-0000-4000-8000-a31000000000",
+          "parent": "00000005-0000-4000-8000-a30000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000005-0000-4000-8000-b00000000000",
+          "parent": null,
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000005-0000-4000-8000-c00000000000",
+          "parent": null,
+          "position": 3072,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000005-0000-4000-8000-c10000000000",
+          "parent": "00000005-0000-4000-8000-c00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000005-0000-4000-8000-c11000000000",
+          "parent": "00000005-0000-4000-8000-c10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "00000005-0000-4000-8000-a00000000000",
+            "stages": [
+              {
+                "id": "00000005-0000-4000-8000-a10000000000",
+                "number": 1,
+                "phases": [
+                  {
+                    "id": "00000005-0000-4000-8000-a11000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  }
+                ]
+              },
+              {
+                "id": "00000005-0000-4000-8000-a20000000000",
+                "number": 2,
+                "phases": [
+                  {
+                    "id": "00000005-0000-4000-8000-a21000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  },
+                  {
+                    "id": "00000005-0000-4000-8000-a22000000000",
+                    "number": 2,
+                    "isCompleted": false
+                  }
+                ]
+              },
+              {
+                "id": "00000005-0000-4000-8000-a30000000000",
+                "number": 3,
+                "phases": [
+                  {
+                    "id": "00000005-0000-4000-8000-a31000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "00000005-0000-4000-8000-c00000000000",
+            "stages": [
+              {
+                "id": "00000005-0000-4000-8000-c10000000000",
+                "number": 1,
+                "phases": [
+                  {
+                    "id": "00000005-0000-4000-8000-c11000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "roles": [
+          {
+            "id": "00000005-0000-4000-8000-a00000000000",
+            "role": "project"
+          },
+          {
+            "id": "00000005-0000-4000-8000-a10000000000",
+            "role": "stage",
+            "project": "00000005-0000-4000-8000-a00000000000",
+            "number": 1
+          },
+          {
+            "id": "00000005-0000-4000-8000-a11000000000",
+            "role": "phase",
+            "project": "00000005-0000-4000-8000-a00000000000",
+            "stage": "00000005-0000-4000-8000-a10000000000",
+            "number": 1
+          },
+          {
+            "id": "00000005-0000-4000-8000-a20000000000",
+            "role": "stage",
+            "project": "00000005-0000-4000-8000-a00000000000",
+            "number": 2
+          },
+          {
+            "id": "00000005-0000-4000-8000-a21000000000",
+            "role": "phase",
+            "project": "00000005-0000-4000-8000-a00000000000",
+            "stage": "00000005-0000-4000-8000-a20000000000",
+            "number": 1
+          },
+          {
+            "id": "00000005-0000-4000-8000-a22000000000",
+            "role": "phase",
+            "project": "00000005-0000-4000-8000-a00000000000",
+            "stage": "00000005-0000-4000-8000-a20000000000",
+            "number": 2
+          },
+          {
+            "id": "00000005-0000-4000-8000-a30000000000",
+            "role": "stage",
+            "project": "00000005-0000-4000-8000-a00000000000",
+            "number": 3
+          },
+          {
+            "id": "00000005-0000-4000-8000-a31000000000",
+            "role": "phase",
+            "project": "00000005-0000-4000-8000-a00000000000",
+            "stage": "00000005-0000-4000-8000-a30000000000",
+            "number": 1
+          },
+          {
+            "id": "00000005-0000-4000-8000-b00000000000",
+            "role": null
+          },
+          {
+            "id": "00000005-0000-4000-8000-c00000000000",
+            "role": "project"
+          },
+          {
+            "id": "00000005-0000-4000-8000-c10000000000",
+            "role": "stage",
+            "project": "00000005-0000-4000-8000-c00000000000",
+            "number": 1
+          },
+          {
+            "id": "00000005-0000-4000-8000-c11000000000",
+            "role": "phase",
+            "project": "00000005-0000-4000-8000-c00000000000",
+            "stage": "00000005-0000-4000-8000-c10000000000",
+            "number": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "dividers among phases are never phases and take no number, before the first, between two, flagged or completed",
+      "nodes": [
+        {
+          "id": "00000007-0000-4000-8000-a00000000000",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000007-0000-4000-8000-a10000000000",
+          "parent": "00000007-0000-4000-8000-a00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000007-0000-4000-8000-a11000000000",
+          "parent": "00000007-0000-4000-8000-a10000000000",
+          "position": 1024,
+          "kind": "line",
+          "isCompleted": false
+        },
+        {
+          "id": "00000007-0000-4000-8000-a12000000000",
+          "parent": "00000007-0000-4000-8000-a10000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000007-0000-4000-8000-a13000000000",
+          "parent": "00000007-0000-4000-8000-a10000000000",
+          "position": 3072,
+          "kind": "line",
+          "isCompleted": false
+        },
+        {
+          "id": "00000007-0000-4000-8000-a14000000000",
+          "parent": "00000007-0000-4000-8000-a10000000000",
+          "position": 4096,
+          "kind": "checkbox",
+          "isCompleted": false
+        },
+        {
+          "id": "00000007-0000-4000-8000-a15000000000",
+          "parent": "00000007-0000-4000-8000-a10000000000",
+          "position": 5120,
+          "kind": "line",
+          "isCompleted": true
+        },
+        {
+          "id": "00000007-0000-4000-8000-a16000000000",
+          "parent": "00000007-0000-4000-8000-a10000000000",
+          "position": 6144,
+          "kind": "line",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000007-0000-4000-8000-a17000000000",
+          "parent": "00000007-0000-4000-8000-a10000000000",
+          "position": 7168,
+          "kind": "promptDraft",
+          "isCompleted": false
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "00000007-0000-4000-8000-a00000000000",
+            "stages": [
+              {
+                "id": "00000007-0000-4000-8000-a10000000000",
+                "number": 1,
+                "phases": [
+                  {
+                    "id": "00000007-0000-4000-8000-a12000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  },
+                  {
+                    "id": "00000007-0000-4000-8000-a14000000000",
+                    "number": 2,
+                    "isCompleted": false
+                  },
+                  {
+                    "id": "00000007-0000-4000-8000-a17000000000",
+                    "number": 3,
+                    "isCompleted": false
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "roles": [
+          {
+            "id": "00000007-0000-4000-8000-a00000000000",
+            "role": "project"
+          },
+          {
+            "id": "00000007-0000-4000-8000-a10000000000",
+            "role": "stage",
+            "project": "00000007-0000-4000-8000-a00000000000",
+            "number": 1
+          },
+          {
+            "id": "00000007-0000-4000-8000-a11000000000",
+            "role": null
+          },
+          {
+            "id": "00000007-0000-4000-8000-a12000000000",
+            "role": "phase",
+            "project": "00000007-0000-4000-8000-a00000000000",
+            "stage": "00000007-0000-4000-8000-a10000000000",
+            "number": 1
+          },
+          {
+            "id": "00000007-0000-4000-8000-a13000000000",
+            "role": null
+          },
+          {
+            "id": "00000007-0000-4000-8000-a14000000000",
+            "role": "phase",
+            "project": "00000007-0000-4000-8000-a00000000000",
+            "stage": "00000007-0000-4000-8000-a10000000000",
+            "number": 2
+          },
+          {
+            "id": "00000007-0000-4000-8000-a15000000000",
+            "role": null
+          },
+          {
+            "id": "00000007-0000-4000-8000-a16000000000",
+            "role": null
+          },
+          {
+            "id": "00000007-0000-4000-8000-a17000000000",
+            "role": "phase",
+            "project": "00000007-0000-4000-8000-a00000000000",
+            "stage": "00000007-0000-4000-8000-a10000000000",
+            "number": 3
+          }
+        ]
+      }
+    },
+    {
+      "name": "notPhase children of a stage are not phases and take no number, before the first, between two, completed; numbering restarts at 1 in the next stage",
+      "nodes": [
+        {
+          "id": "00000008-0000-4000-8000-a00000000000",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000008-0000-4000-8000-a10000000000",
+          "parent": "00000008-0000-4000-8000-a00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000008-0000-4000-8000-a11000000000",
+          "parent": "00000008-0000-4000-8000-a10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "notPhase"
+        },
+        {
+          "id": "00000008-0000-4000-8000-a12000000000",
+          "parent": "00000008-0000-4000-8000-a10000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000008-0000-4000-8000-a13000000000",
+          "parent": "00000008-0000-4000-8000-a10000000000",
+          "position": 3072,
+          "kind": "checkbox",
+          "isCompleted": false,
+          "trackerRole": "notPhase"
+        },
+        {
+          "id": "00000008-0000-4000-8000-a13100000000",
+          "parent": "00000008-0000-4000-8000-a13000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000008-0000-4000-8000-a14000000000",
+          "parent": "00000008-0000-4000-8000-a10000000000",
+          "position": 4096,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000008-0000-4000-8000-a15000000000",
+          "parent": "00000008-0000-4000-8000-a10000000000",
+          "position": 5120,
+          "kind": "bulletPoint",
+          "isCompleted": true,
+          "trackerRole": "notPhase"
+        },
+        {
+          "id": "00000008-0000-4000-8000-a16000000000",
+          "parent": "00000008-0000-4000-8000-a10000000000",
+          "position": 6144,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000008-0000-4000-8000-a20000000000",
+          "parent": "00000008-0000-4000-8000-a00000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000008-0000-4000-8000-a21000000000",
+          "parent": "00000008-0000-4000-8000-a20000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "notPhase"
+        },
+        {
+          "id": "00000008-0000-4000-8000-a22000000000",
+          "parent": "00000008-0000-4000-8000-a20000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "00000008-0000-4000-8000-a00000000000",
+            "stages": [
+              {
+                "id": "00000008-0000-4000-8000-a10000000000",
+                "number": 1,
+                "phases": [
+                  {
+                    "id": "00000008-0000-4000-8000-a12000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  },
+                  {
+                    "id": "00000008-0000-4000-8000-a14000000000",
+                    "number": 2,
+                    "isCompleted": false
+                  },
+                  {
+                    "id": "00000008-0000-4000-8000-a16000000000",
+                    "number": 3,
+                    "isCompleted": false
+                  }
+                ]
+              },
+              {
+                "id": "00000008-0000-4000-8000-a20000000000",
+                "number": 2,
+                "phases": [
+                  {
+                    "id": "00000008-0000-4000-8000-a22000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "roles": [
+          {
+            "id": "00000008-0000-4000-8000-a00000000000",
+            "role": "project"
+          },
+          {
+            "id": "00000008-0000-4000-8000-a10000000000",
+            "role": "stage",
+            "project": "00000008-0000-4000-8000-a00000000000",
+            "number": 1
+          },
+          {
+            "id": "00000008-0000-4000-8000-a11000000000",
+            "role": null
+          },
+          {
+            "id": "00000008-0000-4000-8000-a12000000000",
+            "role": "phase",
+            "project": "00000008-0000-4000-8000-a00000000000",
+            "stage": "00000008-0000-4000-8000-a10000000000",
+            "number": 1
+          },
+          {
+            "id": "00000008-0000-4000-8000-a13000000000",
+            "role": null
+          },
+          {
+            "id": "00000008-0000-4000-8000-a13100000000",
+            "role": null
+          },
+          {
+            "id": "00000008-0000-4000-8000-a14000000000",
+            "role": "phase",
+            "project": "00000008-0000-4000-8000-a00000000000",
+            "stage": "00000008-0000-4000-8000-a10000000000",
+            "number": 2
+          },
+          {
+            "id": "00000008-0000-4000-8000-a15000000000",
+            "role": null
+          },
+          {
+            "id": "00000008-0000-4000-8000-a16000000000",
+            "role": "phase",
+            "project": "00000008-0000-4000-8000-a00000000000",
+            "stage": "00000008-0000-4000-8000-a10000000000",
+            "number": 3
+          },
+          {
+            "id": "00000008-0000-4000-8000-a20000000000",
+            "role": "stage",
+            "project": "00000008-0000-4000-8000-a00000000000",
+            "number": 2
+          },
+          {
+            "id": "00000008-0000-4000-8000-a21000000000",
+            "role": null
+          },
+          {
+            "id": "00000008-0000-4000-8000-a22000000000",
+            "role": "phase",
+            "project": "00000008-0000-4000-8000-a00000000000",
+            "stage": "00000008-0000-4000-8000-a20000000000",
+            "number": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "a notPhase flag anywhere but on a stage's child is dormant: on a root, on a project's child (which is then no stage), under a phase, under a plain root",
+      "nodes": [
+        {
+          "id": "00000009-0000-4000-8000-a00000000000",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "notPhase"
+        },
+        {
+          "id": "00000009-0000-4000-8000-b00000000000",
+          "parent": null,
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000009-0000-4000-8000-b10000000000",
+          "parent": "00000009-0000-4000-8000-b00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "notPhase"
+        },
+        {
+          "id": "00000009-0000-4000-8000-b11000000000",
+          "parent": "00000009-0000-4000-8000-b10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000009-0000-4000-8000-b20000000000",
+          "parent": "00000009-0000-4000-8000-b00000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000009-0000-4000-8000-b21000000000",
+          "parent": "00000009-0000-4000-8000-b20000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000009-0000-4000-8000-b21100000000",
+          "parent": "00000009-0000-4000-8000-b21000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "notPhase"
+        },
+        {
+          "id": "00000009-0000-4000-8000-c00000000000",
+          "parent": null,
+          "position": 3072,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000009-0000-4000-8000-c10000000000",
+          "parent": "00000009-0000-4000-8000-c00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "notPhase"
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "00000009-0000-4000-8000-b00000000000",
+            "stages": [
+              {
+                "id": "00000009-0000-4000-8000-b20000000000",
+                "number": 1,
+                "phases": [
+                  {
+                    "id": "00000009-0000-4000-8000-b21000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "roles": [
+          {
+            "id": "00000009-0000-4000-8000-a00000000000",
+            "role": null
+          },
+          {
+            "id": "00000009-0000-4000-8000-b00000000000",
+            "role": "project"
+          },
+          {
+            "id": "00000009-0000-4000-8000-b10000000000",
+            "role": null
+          },
+          {
+            "id": "00000009-0000-4000-8000-b11000000000",
+            "role": null
+          },
+          {
+            "id": "00000009-0000-4000-8000-b20000000000",
+            "role": "stage",
+            "project": "00000009-0000-4000-8000-b00000000000",
+            "number": 1
+          },
+          {
+            "id": "00000009-0000-4000-8000-b21000000000",
+            "role": "phase",
+            "project": "00000009-0000-4000-8000-b00000000000",
+            "stage": "00000009-0000-4000-8000-b20000000000",
+            "number": 1
+          },
+          {
+            "id": "00000009-0000-4000-8000-b21100000000",
+            "role": null
+          },
+          {
+            "id": "00000009-0000-4000-8000-c00000000000",
+            "role": null
+          },
+          {
+            "id": "00000009-0000-4000-8000-c10000000000",
+            "role": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "completion (D5): each phase carries its own; a completed project, stage or phase still counts and keeps its number",
+      "nodes": [
+        {
+          "id": "0000000a-0000-4000-8000-a00000000000",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": true,
+          "trackerRole": "project"
+        },
+        {
+          "id": "0000000a-0000-4000-8000-a10000000000",
+          "parent": "0000000a-0000-4000-8000-a00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": true,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "0000000a-0000-4000-8000-a11000000000",
+          "parent": "0000000a-0000-4000-8000-a10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": true
+        },
+        {
+          "id": "0000000a-0000-4000-8000-a12000000000",
+          "parent": "0000000a-0000-4000-8000-a10000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "0000000a-0000-4000-8000-a13000000000",
+          "parent": "0000000a-0000-4000-8000-a10000000000",
+          "position": 3072,
+          "kind": "checkbox",
+          "isCompleted": true
+        },
+        {
+          "id": "0000000a-0000-4000-8000-a20000000000",
+          "parent": "0000000a-0000-4000-8000-a00000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "0000000a-0000-4000-8000-a21000000000",
+          "parent": "0000000a-0000-4000-8000-a20000000000",
+          "position": 1024,
+          "kind": "checkbox",
+          "isCompleted": true
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "0000000a-0000-4000-8000-a00000000000",
+            "stages": [
+              {
+                "id": "0000000a-0000-4000-8000-a10000000000",
+                "number": 1,
+                "phases": [
+                  {
+                    "id": "0000000a-0000-4000-8000-a11000000000",
+                    "number": 1,
+                    "isCompleted": true
+                  },
+                  {
+                    "id": "0000000a-0000-4000-8000-a12000000000",
+                    "number": 2,
+                    "isCompleted": false
+                  },
+                  {
+                    "id": "0000000a-0000-4000-8000-a13000000000",
+                    "number": 3,
+                    "isCompleted": true
+                  }
+                ]
+              },
+              {
+                "id": "0000000a-0000-4000-8000-a20000000000",
+                "number": 2,
+                "phases": [
+                  {
+                    "id": "0000000a-0000-4000-8000-a21000000000",
+                    "number": 1,
+                    "isCompleted": true
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "roles": [
+          {
+            "id": "0000000a-0000-4000-8000-a00000000000",
+            "role": "project"
+          },
+          {
+            "id": "0000000a-0000-4000-8000-a10000000000",
+            "role": "stage",
+            "project": "0000000a-0000-4000-8000-a00000000000",
+            "number": 1
+          },
+          {
+            "id": "0000000a-0000-4000-8000-a11000000000",
+            "role": "phase",
+            "project": "0000000a-0000-4000-8000-a00000000000",
+            "stage": "0000000a-0000-4000-8000-a10000000000",
+            "number": 1
+          },
+          {
+            "id": "0000000a-0000-4000-8000-a12000000000",
+            "role": "phase",
+            "project": "0000000a-0000-4000-8000-a00000000000",
+            "stage": "0000000a-0000-4000-8000-a10000000000",
+            "number": 2
+          },
+          {
+            "id": "0000000a-0000-4000-8000-a13000000000",
+            "role": "phase",
+            "project": "0000000a-0000-4000-8000-a00000000000",
+            "stage": "0000000a-0000-4000-8000-a10000000000",
+            "number": 3
+          },
+          {
+            "id": "0000000a-0000-4000-8000-a20000000000",
+            "role": "stage",
+            "project": "0000000a-0000-4000-8000-a00000000000",
+            "number": 2
+          },
+          {
+            "id": "0000000a-0000-4000-8000-a21000000000",
+            "role": "phase",
+            "project": "0000000a-0000-4000-8000-a00000000000",
+            "stage": "0000000a-0000-4000-8000-a20000000000",
+            "number": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "sibling order: position first, then the uuid's bytes from the first byte; tied siblings listed in reverse (a canonical uuid string sorts exactly as its bytes, so no string order of them can disagree; reading the bytes from the last would)",
+      "nodes": [
+        {
+          "id": "0000000b-0000-4000-8000-a00000000001",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "0000000b-0000-4000-8000-0b0000000002",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "0000000b-0000-4000-8000-a50000000001",
+          "parent": "0000000b-0000-4000-8000-a00000000001",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "0000000b-0000-4000-8000-a20000000009",
+          "parent": "0000000b-0000-4000-8000-a00000000001",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "0000000b-0000-4000-8000-a90000000000",
+          "parent": "0000000b-0000-4000-8000-a00000000001",
+          "position": 0,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "0000000b-0000-4000-8000-a23000000001",
+          "parent": "0000000b-0000-4000-8000-a20000000009",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "0000000b-0000-4000-8000-a22000000002",
+          "parent": "0000000b-0000-4000-8000-a20000000009",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "0000000b-0000-4000-8000-a21000000003",
+          "parent": "0000000b-0000-4000-8000-a20000000009",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "0000000b-0000-4000-8000-a2f000000000",
+          "parent": "0000000b-0000-4000-8000-a20000000009",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "0000000b-0000-4000-8000-0b0000000002",
+            "stages": []
+          },
+          {
+            "id": "0000000b-0000-4000-8000-a00000000001",
+            "stages": [
+              {
+                "id": "0000000b-0000-4000-8000-a90000000000",
+                "number": 1,
+                "phases": []
+              },
+              {
+                "id": "0000000b-0000-4000-8000-a20000000009",
+                "number": 2,
+                "phases": [
+                  {
+                    "id": "0000000b-0000-4000-8000-a2f000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  },
+                  {
+                    "id": "0000000b-0000-4000-8000-a21000000003",
+                    "number": 2,
+                    "isCompleted": false
+                  },
+                  {
+                    "id": "0000000b-0000-4000-8000-a22000000002",
+                    "number": 3,
+                    "isCompleted": false
+                  },
+                  {
+                    "id": "0000000b-0000-4000-8000-a23000000001",
+                    "number": 4,
+                    "isCompleted": false
+                  }
+                ]
+              },
+              {
+                "id": "0000000b-0000-4000-8000-a50000000001",
+                "number": 3,
+                "phases": []
+              }
+            ]
+          }
+        ],
+        "roles": [
+          {
+            "id": "0000000b-0000-4000-8000-a00000000001",
+            "role": "project"
+          },
+          {
+            "id": "0000000b-0000-4000-8000-0b0000000002",
+            "role": "project"
+          },
+          {
+            "id": "0000000b-0000-4000-8000-a50000000001",
+            "role": "stage",
+            "project": "0000000b-0000-4000-8000-a00000000001",
+            "number": 3
+          },
+          {
+            "id": "0000000b-0000-4000-8000-a20000000009",
+            "role": "stage",
+            "project": "0000000b-0000-4000-8000-a00000000001",
+            "number": 2
+          },
+          {
+            "id": "0000000b-0000-4000-8000-a90000000000",
+            "role": "stage",
+            "project": "0000000b-0000-4000-8000-a00000000001",
+            "number": 1
+          },
+          {
+            "id": "0000000b-0000-4000-8000-a23000000001",
+            "role": "phase",
+            "project": "0000000b-0000-4000-8000-a00000000001",
+            "stage": "0000000b-0000-4000-8000-a20000000009",
+            "number": 4
+          },
+          {
+            "id": "0000000b-0000-4000-8000-a22000000002",
+            "role": "phase",
+            "project": "0000000b-0000-4000-8000-a00000000001",
+            "stage": "0000000b-0000-4000-8000-a20000000009",
+            "number": 3
+          },
+          {
+            "id": "0000000b-0000-4000-8000-a21000000003",
+            "role": "phase",
+            "project": "0000000b-0000-4000-8000-a00000000001",
+            "stage": "0000000b-0000-4000-8000-a20000000009",
+            "number": 2
+          },
+          {
+            "id": "0000000b-0000-4000-8000-a2f000000000",
+            "role": "phase",
+            "project": "0000000b-0000-4000-8000-a00000000001",
+            "stage": "0000000b-0000-4000-8000-a20000000009",
+            "number": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "sibling order is numeric position order whatever order the nodes are listed in, negative positions included (as strings, 10240 sorts before 512)",
+      "nodes": [
+        {
+          "id": "0000000c-0000-4000-8000-b21000000000",
+          "parent": "0000000c-0000-4000-8000-b20000000000",
+          "position": 3072,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "0000000c-0000-4000-8000-a00000000000",
+          "parent": null,
+          "position": 10240,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "0000000c-0000-4000-8000-b10000000000",
+          "parent": "0000000c-0000-4000-8000-b00000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "0000000c-0000-4000-8000-d00000000000",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "0000000c-0000-4000-8000-b22000000000",
+          "parent": "0000000c-0000-4000-8000-b20000000000",
+          "position": 512,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "0000000c-0000-4000-8000-b00000000000",
+          "parent": null,
+          "position": 512,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "0000000c-0000-4000-8000-b30000000000",
+          "parent": "0000000c-0000-4000-8000-b00000000000",
+          "position": 1536,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "0000000c-0000-4000-8000-c00000000000",
+          "parent": null,
+          "position": -1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "0000000c-0000-4000-8000-b20000000000",
+          "parent": "0000000c-0000-4000-8000-b00000000000",
+          "position": -512,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "0000000c-0000-4000-8000-b00000000000",
+            "stages": [
+              {
+                "id": "0000000c-0000-4000-8000-b20000000000",
+                "number": 1,
+                "phases": [
+                  {
+                    "id": "0000000c-0000-4000-8000-b22000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  },
+                  {
+                    "id": "0000000c-0000-4000-8000-b21000000000",
+                    "number": 2,
+                    "isCompleted": false
+                  }
+                ]
+              },
+              {
+                "id": "0000000c-0000-4000-8000-b30000000000",
+                "number": 2,
+                "phases": []
+              },
+              {
+                "id": "0000000c-0000-4000-8000-b10000000000",
+                "number": 3,
+                "phases": []
+              }
+            ]
+          },
+          {
+            "id": "0000000c-0000-4000-8000-d00000000000",
+            "stages": []
+          },
+          {
+            "id": "0000000c-0000-4000-8000-a00000000000",
+            "stages": []
+          }
+        ],
+        "roles": [
+          {
+            "id": "0000000c-0000-4000-8000-b21000000000",
+            "role": "phase",
+            "project": "0000000c-0000-4000-8000-b00000000000",
+            "stage": "0000000c-0000-4000-8000-b20000000000",
+            "number": 2
+          },
+          {
+            "id": "0000000c-0000-4000-8000-a00000000000",
+            "role": "project"
+          },
+          {
+            "id": "0000000c-0000-4000-8000-b10000000000",
+            "role": "stage",
+            "project": "0000000c-0000-4000-8000-b00000000000",
+            "number": 3
+          },
+          {
+            "id": "0000000c-0000-4000-8000-d00000000000",
+            "role": "project"
+          },
+          {
+            "id": "0000000c-0000-4000-8000-b22000000000",
+            "role": "phase",
+            "project": "0000000c-0000-4000-8000-b00000000000",
+            "stage": "0000000c-0000-4000-8000-b20000000000",
+            "number": 1
+          },
+          {
+            "id": "0000000c-0000-4000-8000-b00000000000",
+            "role": "project"
+          },
+          {
+            "id": "0000000c-0000-4000-8000-b30000000000",
+            "role": "stage",
+            "project": "0000000c-0000-4000-8000-b00000000000",
+            "number": 2
+          },
+          {
+            "id": "0000000c-0000-4000-8000-c00000000000",
+            "role": null
+          },
+          {
+            "id": "0000000c-0000-4000-8000-b20000000000",
+            "role": "stage",
+            "project": "0000000c-0000-4000-8000-b00000000000",
+            "number": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "two projects in root order: STAGE numbers restart in each project, PHASE numbers in each stage",
+      "nodes": [
+        {
+          "id": "0000000d-0000-4000-8000-a00000000000",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "0000000d-0000-4000-8000-a10000000000",
+          "parent": "0000000d-0000-4000-8000-a00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "0000000d-0000-4000-8000-a11000000000",
+          "parent": "0000000d-0000-4000-8000-a10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "0000000d-0000-4000-8000-b00000000000",
+          "parent": null,
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "0000000d-0000-4000-8000-c00000000000",
+          "parent": null,
+          "position": 3072,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "0000000d-0000-4000-8000-c10000000000",
+          "parent": "0000000d-0000-4000-8000-c00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "0000000d-0000-4000-8000-c11000000000",
+          "parent": "0000000d-0000-4000-8000-c10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "0000000d-0000-4000-8000-c12000000000",
+          "parent": "0000000d-0000-4000-8000-c10000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "0000000d-0000-4000-8000-c20000000000",
+          "parent": "0000000d-0000-4000-8000-c00000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "0000000d-0000-4000-8000-c21000000000",
+          "parent": "0000000d-0000-4000-8000-c20000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "0000000d-0000-4000-8000-a00000000000",
+            "stages": [
+              {
+                "id": "0000000d-0000-4000-8000-a10000000000",
+                "number": 1,
+                "phases": [
+                  {
+                    "id": "0000000d-0000-4000-8000-a11000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "0000000d-0000-4000-8000-c00000000000",
+            "stages": [
+              {
+                "id": "0000000d-0000-4000-8000-c10000000000",
+                "number": 1,
+                "phases": [
+                  {
+                    "id": "0000000d-0000-4000-8000-c11000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  },
+                  {
+                    "id": "0000000d-0000-4000-8000-c12000000000",
+                    "number": 2,
+                    "isCompleted": false
+                  }
+                ]
+              },
+              {
+                "id": "0000000d-0000-4000-8000-c20000000000",
+                "number": 2,
+                "phases": [
+                  {
+                    "id": "0000000d-0000-4000-8000-c21000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "roles": [
+          {
+            "id": "0000000d-0000-4000-8000-a00000000000",
+            "role": "project"
+          },
+          {
+            "id": "0000000d-0000-4000-8000-a10000000000",
+            "role": "stage",
+            "project": "0000000d-0000-4000-8000-a00000000000",
+            "number": 1
+          },
+          {
+            "id": "0000000d-0000-4000-8000-a11000000000",
+            "role": "phase",
+            "project": "0000000d-0000-4000-8000-a00000000000",
+            "stage": "0000000d-0000-4000-8000-a10000000000",
+            "number": 1
+          },
+          {
+            "id": "0000000d-0000-4000-8000-b00000000000",
+            "role": null
+          },
+          {
+            "id": "0000000d-0000-4000-8000-c00000000000",
+            "role": "project"
+          },
+          {
+            "id": "0000000d-0000-4000-8000-c10000000000",
+            "role": "stage",
+            "project": "0000000d-0000-4000-8000-c00000000000",
+            "number": 1
+          },
+          {
+            "id": "0000000d-0000-4000-8000-c11000000000",
+            "role": "phase",
+            "project": "0000000d-0000-4000-8000-c00000000000",
+            "stage": "0000000d-0000-4000-8000-c10000000000",
+            "number": 1
+          },
+          {
+            "id": "0000000d-0000-4000-8000-c12000000000",
+            "role": "phase",
+            "project": "0000000d-0000-4000-8000-c00000000000",
+            "stage": "0000000d-0000-4000-8000-c10000000000",
+            "number": 2
+          },
+          {
+            "id": "0000000d-0000-4000-8000-c20000000000",
+            "role": "stage",
+            "project": "0000000d-0000-4000-8000-c00000000000",
+            "number": 2
+          },
+          {
+            "id": "0000000d-0000-4000-8000-c21000000000",
+            "role": "phase",
+            "project": "0000000d-0000-4000-8000-c00000000000",
+            "stage": "0000000d-0000-4000-8000-c20000000000",
+            "number": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "a stage with no phases still counts and keeps its number: no children, or only a divider and a notPhase child",
+      "nodes": [
+        {
+          "id": "0000000e-0000-4000-8000-a00000000000",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "0000000e-0000-4000-8000-a10000000000",
+          "parent": "0000000e-0000-4000-8000-a00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "0000000e-0000-4000-8000-a20000000000",
+          "parent": "0000000e-0000-4000-8000-a00000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "0000000e-0000-4000-8000-a21000000000",
+          "parent": "0000000e-0000-4000-8000-a20000000000",
+          "position": 1024,
+          "kind": "line",
+          "isCompleted": false
+        },
+        {
+          "id": "0000000e-0000-4000-8000-a22000000000",
+          "parent": "0000000e-0000-4000-8000-a20000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "notPhase"
+        },
+        {
+          "id": "0000000e-0000-4000-8000-a30000000000",
+          "parent": "0000000e-0000-4000-8000-a00000000000",
+          "position": 3072,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "0000000e-0000-4000-8000-a31000000000",
+          "parent": "0000000e-0000-4000-8000-a30000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "0000000e-0000-4000-8000-a00000000000",
+            "stages": [
+              {
+                "id": "0000000e-0000-4000-8000-a10000000000",
+                "number": 1,
+                "phases": []
+              },
+              {
+                "id": "0000000e-0000-4000-8000-a20000000000",
+                "number": 2,
+                "phases": []
+              },
+              {
+                "id": "0000000e-0000-4000-8000-a30000000000",
+                "number": 3,
+                "phases": [
+                  {
+                    "id": "0000000e-0000-4000-8000-a31000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "roles": [
+          {
+            "id": "0000000e-0000-4000-8000-a00000000000",
+            "role": "project"
+          },
+          {
+            "id": "0000000e-0000-4000-8000-a10000000000",
+            "role": "stage",
+            "project": "0000000e-0000-4000-8000-a00000000000",
+            "number": 1
+          },
+          {
+            "id": "0000000e-0000-4000-8000-a20000000000",
+            "role": "stage",
+            "project": "0000000e-0000-4000-8000-a00000000000",
+            "number": 2
+          },
+          {
+            "id": "0000000e-0000-4000-8000-a21000000000",
+            "role": null
+          },
+          {
+            "id": "0000000e-0000-4000-8000-a22000000000",
+            "role": null
+          },
+          {
+            "id": "0000000e-0000-4000-8000-a30000000000",
+            "role": "stage",
+            "project": "0000000e-0000-4000-8000-a00000000000",
+            "number": 3
+          },
+          {
+            "id": "0000000e-0000-4000-8000-a31000000000",
+            "role": "phase",
+            "project": "0000000e-0000-4000-8000-a00000000000",
+            "stage": "0000000e-0000-4000-8000-a30000000000",
+            "number": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "a project with no stages still counts: no children, or none flagged stage (plain, notPhase, divider, project)",
+      "nodes": [
+        {
+          "id": "0000000f-0000-4000-8000-a00000000000",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "0000000f-0000-4000-8000-b00000000000",
+          "parent": null,
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "0000000f-0000-4000-8000-b10000000000",
+          "parent": "0000000f-0000-4000-8000-b00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "0000000f-0000-4000-8000-b11000000000",
+          "parent": "0000000f-0000-4000-8000-b10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "0000000f-0000-4000-8000-b20000000000",
+          "parent": "0000000f-0000-4000-8000-b00000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "notPhase"
+        },
+        {
+          "id": "0000000f-0000-4000-8000-b30000000000",
+          "parent": "0000000f-0000-4000-8000-b00000000000",
+          "position": 3072,
+          "kind": "line",
+          "isCompleted": false
+        },
+        {
+          "id": "0000000f-0000-4000-8000-b40000000000",
+          "parent": "0000000f-0000-4000-8000-b00000000000",
+          "position": 4096,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "0000000f-0000-4000-8000-a00000000000",
+            "stages": []
+          },
+          {
+            "id": "0000000f-0000-4000-8000-b00000000000",
+            "stages": []
+          }
+        ],
+        "roles": [
+          {
+            "id": "0000000f-0000-4000-8000-a00000000000",
+            "role": "project"
+          },
+          {
+            "id": "0000000f-0000-4000-8000-b00000000000",
+            "role": "project"
+          },
+          {
+            "id": "0000000f-0000-4000-8000-b10000000000",
+            "role": null
+          },
+          {
+            "id": "0000000f-0000-4000-8000-b11000000000",
+            "role": null
+          },
+          {
+            "id": "0000000f-0000-4000-8000-b20000000000",
+            "role": null
+          },
+          {
+            "id": "0000000f-0000-4000-8000-b30000000000",
+            "role": null
+          },
+          {
+            "id": "0000000f-0000-4000-8000-b40000000000",
+            "role": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "a phase's children and grandchildren are nothing, flagged or not",
+      "nodes": [
+        {
+          "id": "00000010-0000-4000-8000-a00000000000",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000010-0000-4000-8000-a10000000000",
+          "parent": "00000010-0000-4000-8000-a00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000010-0000-4000-8000-a11000000000",
+          "parent": "00000010-0000-4000-8000-a10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000010-0000-4000-8000-a11100000000",
+          "parent": "00000010-0000-4000-8000-a11000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000010-0000-4000-8000-a11200000000",
+          "parent": "00000010-0000-4000-8000-a11000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000010-0000-4000-8000-a11210000000",
+          "parent": "00000010-0000-4000-8000-a11200000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000010-0000-4000-8000-a11300000000",
+          "parent": "00000010-0000-4000-8000-a11000000000",
+          "position": 3072,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000010-0000-4000-8000-a11400000000",
+          "parent": "00000010-0000-4000-8000-a11000000000",
+          "position": 4096,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "notPhase"
+        },
+        {
+          "id": "00000010-0000-4000-8000-a12000000000",
+          "parent": "00000010-0000-4000-8000-a10000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "00000010-0000-4000-8000-a00000000000",
+            "stages": [
+              {
+                "id": "00000010-0000-4000-8000-a10000000000",
+                "number": 1,
+                "phases": [
+                  {
+                    "id": "00000010-0000-4000-8000-a11000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  },
+                  {
+                    "id": "00000010-0000-4000-8000-a12000000000",
+                    "number": 2,
+                    "isCompleted": false
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "roles": [
+          {
+            "id": "00000010-0000-4000-8000-a00000000000",
+            "role": "project"
+          },
+          {
+            "id": "00000010-0000-4000-8000-a10000000000",
+            "role": "stage",
+            "project": "00000010-0000-4000-8000-a00000000000",
+            "number": 1
+          },
+          {
+            "id": "00000010-0000-4000-8000-a11000000000",
+            "role": "phase",
+            "project": "00000010-0000-4000-8000-a00000000000",
+            "stage": "00000010-0000-4000-8000-a10000000000",
+            "number": 1
+          },
+          {
+            "id": "00000010-0000-4000-8000-a11100000000",
+            "role": null
+          },
+          {
+            "id": "00000010-0000-4000-8000-a11200000000",
+            "role": null
+          },
+          {
+            "id": "00000010-0000-4000-8000-a11210000000",
+            "role": null
+          },
+          {
+            "id": "00000010-0000-4000-8000-a11300000000",
+            "role": null
+          },
+          {
+            "id": "00000010-0000-4000-8000-a11400000000",
+            "role": null
+          },
+          {
+            "id": "00000010-0000-4000-8000-a12000000000",
+            "role": "phase",
+            "project": "00000010-0000-4000-8000-a00000000000",
+            "stage": "00000010-0000-4000-8000-a10000000000",
+            "number": 2
+          }
+        ]
+      }
+    },
+    {
+      "name": "a stage or project flag on a stage's child is dormant: the node is a phase like its siblings, and its own children are nothing",
+      "nodes": [
+        {
+          "id": "00000011-0000-4000-8000-a00000000000",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000011-0000-4000-8000-a10000000000",
+          "parent": "00000011-0000-4000-8000-a00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000011-0000-4000-8000-a11000000000",
+          "parent": "00000011-0000-4000-8000-a10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000011-0000-4000-8000-a11100000000",
+          "parent": "00000011-0000-4000-8000-a11000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000011-0000-4000-8000-a12000000000",
+          "parent": "00000011-0000-4000-8000-a10000000000",
+          "position": 2048,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000011-0000-4000-8000-a13000000000",
+          "parent": "00000011-0000-4000-8000-a10000000000",
+          "position": 3072,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "00000011-0000-4000-8000-a00000000000",
+            "stages": [
+              {
+                "id": "00000011-0000-4000-8000-a10000000000",
+                "number": 1,
+                "phases": [
+                  {
+                    "id": "00000011-0000-4000-8000-a11000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  },
+                  {
+                    "id": "00000011-0000-4000-8000-a12000000000",
+                    "number": 2,
+                    "isCompleted": false
+                  },
+                  {
+                    "id": "00000011-0000-4000-8000-a13000000000",
+                    "number": 3,
+                    "isCompleted": false
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "roles": [
+          {
+            "id": "00000011-0000-4000-8000-a00000000000",
+            "role": "project"
+          },
+          {
+            "id": "00000011-0000-4000-8000-a10000000000",
+            "role": "stage",
+            "project": "00000011-0000-4000-8000-a00000000000",
+            "number": 1
+          },
+          {
+            "id": "00000011-0000-4000-8000-a11000000000",
+            "role": "phase",
+            "project": "00000011-0000-4000-8000-a00000000000",
+            "stage": "00000011-0000-4000-8000-a10000000000",
+            "number": 1
+          },
+          {
+            "id": "00000011-0000-4000-8000-a11100000000",
+            "role": null
+          },
+          {
+            "id": "00000011-0000-4000-8000-a12000000000",
+            "role": "phase",
+            "project": "00000011-0000-4000-8000-a00000000000",
+            "stage": "00000011-0000-4000-8000-a10000000000",
+            "number": 2
+          },
+          {
+            "id": "00000011-0000-4000-8000-a13000000000",
+            "role": "phase",
+            "project": "00000011-0000-4000-8000-a00000000000",
+            "stage": "00000011-0000-4000-8000-a10000000000",
+            "number": 3
+          }
+        ]
+      }
+    },
+    {
+      "name": "only a phase is limited by kind: a divider flagged project or stage counts (D3 names no kind for them)",
+      "nodes": [
+        {
+          "id": "00000012-0000-4000-8000-a00000000000",
+          "parent": null,
+          "position": 1024,
+          "kind": "line",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000012-0000-4000-8000-a10000000000",
+          "parent": "00000012-0000-4000-8000-a00000000000",
+          "position": 1024,
+          "kind": "line",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000012-0000-4000-8000-a11000000000",
+          "parent": "00000012-0000-4000-8000-a10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "00000012-0000-4000-8000-a00000000000",
+            "stages": [
+              {
+                "id": "00000012-0000-4000-8000-a10000000000",
+                "number": 1,
+                "phases": [
+                  {
+                    "id": "00000012-0000-4000-8000-a11000000000",
+                    "number": 1,
+                    "isCompleted": false
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "roles": [
+          {
+            "id": "00000012-0000-4000-8000-a00000000000",
+            "role": "project"
+          },
+          {
+            "id": "00000012-0000-4000-8000-a10000000000",
+            "role": "stage",
+            "project": "00000012-0000-4000-8000-a00000000000",
+            "number": 1
+          },
+          {
+            "id": "00000012-0000-4000-8000-a11000000000",
+            "role": "phase",
+            "project": "00000012-0000-4000-8000-a00000000000",
+            "stage": "00000012-0000-4000-8000-a10000000000",
+            "number": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "a root is a node whose parent is null: a project flag on a node whose parent is missing from the set counts for nothing, nor does anything below it",
+      "nodes": [
+        {
+          "id": "00000013-0000-4000-8000-e00000000000",
+          "parent": "00000013-0000-4000-8000-f00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000013-0000-4000-8000-e10000000000",
+          "parent": "00000013-0000-4000-8000-e00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        },
+        {
+          "id": "00000013-0000-4000-8000-e11000000000",
+          "parent": "00000013-0000-4000-8000-e10000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false
+        },
+        {
+          "id": "00000013-0000-4000-8000-a00000000000",
+          "parent": null,
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "project"
+        },
+        {
+          "id": "00000013-0000-4000-8000-a10000000000",
+          "parent": "00000013-0000-4000-8000-a00000000000",
+          "position": 1024,
+          "kind": "bulletPoint",
+          "isCompleted": false,
+          "trackerRole": "stage"
+        }
+      ],
+      "expected": {
+        "projects": [
+          {
+            "id": "00000013-0000-4000-8000-a00000000000",
+            "stages": [
+              {
+                "id": "00000013-0000-4000-8000-a10000000000",
+                "number": 1,
+                "phases": []
+              }
+            ]
+          }
+        ],
+        "roles": [
+          {
+            "id": "00000013-0000-4000-8000-e00000000000",
+            "role": null
+          },
+          {
+            "id": "00000013-0000-4000-8000-e10000000000",
+            "role": null
+          },
+          {
+            "id": "00000013-0000-4000-8000-e11000000000",
+            "role": null
+          },
+          {
+            "id": "00000013-0000-4000-8000-a00000000000",
+            "role": "project"
+          },
+          {
+            "id": "00000013-0000-4000-8000-a10000000000",
+            "role": "stage",
+            "project": "00000013-0000-4000-8000-a00000000000",
+            "number": 1
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -448,6 +448,58 @@ describe("a touch session armed outside the arena (the grip, review R9)", () => 
     }
     expect(aborts).toBe(2);
   });
+
+  it("eatGripCompat (a moved grip drag's ghost click, the phone drawer's and the tracker divider's): one compat mousedown, mouseup and click each, near the press's start or end, within BELT_MS — not farther, not later, never after a new press; its listeners all removed", async () => {
+    const { T } = await fresh();
+    const seen: string[] = [];
+    const log = (e: Event) => seen.push(`${e.type}@${(e as MouseEvent).clientY}`);
+    for (const t of ["mousedown", "mouseup", "click"]) document.body.addEventListener(t, log);
+    const compat = (y: number, x = 100) => {
+      for (const t of ["mousedown", "mouseup", "click"]) document.body.dispatchEvent(new MouseEvent(t, { clientX: x, clientY: y, bubbles: true, cancelable: true }));
+    };
+    const adds = vi.spyOn(window, "addEventListener");
+    const removes = vi.spyOn(window, "removeEventListener");
+    // A drag from y 500 to y 380: iOS's three compat events at the start are eaten, once each.
+    T.eatGripCompat({ x: 100, y: 500 }, { x: 100, y: 380 });
+    compat(500);
+    expect(seen).toEqual([]);
+    // …and a second set at the start is not (each type at most once).
+    compat(500);
+    expect(seen).toEqual(["mousedown@500", "mouseup@500", "click@500"]);
+    // Every listener it added is gone once all three were eaten.
+    const pairs = (spy: typeof adds) => spy.mock.calls.map((c) => `${String(c[0])}:${String(c[2])}`).sort();
+    expect(pairs(removes)).toEqual(pairs(adds));
+    // Each type at most once, even while the others are still to come: a second mousedown passes.
+    seen.length = 0;
+    T.eatGripCompat({ x: 100, y: 500 }, { x: 100, y: 380 });
+    for (let i = 0; i < 2; i++) document.body.dispatchEvent(new MouseEvent("mousedown", { clientX: 100, clientY: 500, bubbles: true, cancelable: true }));
+    expect(seen).toEqual(["mousedown@500"]);
+    compat(500);
+    expect(seen).toEqual(["mousedown@500", "mousedown@500"]);
+    // Near the END too; but not 40 px from either.
+    seen.length = 0;
+    T.eatGripCompat({ x: 100, y: 500 }, { x: 100, y: 380 });
+    compat(400);
+    expect(seen).toEqual([]);
+    T.eatGripCompat({ x: 100, y: 500 }, { x: 100, y: 380 });
+    compat(540);
+    expect(seen).toEqual(["mousedown@540", "mouseup@540", "click@540"]);
+    // Not after BELT_MS, and not after a new (non-phantom) press.
+    seen.length = 0;
+    vi.advanceTimersByTime(T.BELT_MS + 1);
+    compat(500);
+    expect(seen).toEqual(["mousedown@500", "mouseup@500", "click@500"]);
+    seen.length = 0;
+    T.eatGripCompat({ x: 100, y: 500 }, { x: 100, y: 380 });
+    finger.pointer("pointerdown", document.body, 8, 100, 500);
+    compat(500);
+    expect(seen).toEqual(["mousedown@500", "mouseup@500", "click@500"]);
+    // An ended eat leaves nothing on the window, whatever ended it (all three eaten, its timer, a press).
+    for (const [type, fn, opt] of adds.mock.calls) expect(removes.mock.calls.some((r) => r[0] === type && r[1] === fn && r[2] === opt)).toBe(true);
+    adds.mockRestore();
+    removes.mockRestore();
+    for (const t of ["mousedown", "mouseup", "click"]) document.body.removeEventListener(t, log);
+  });
 });
 
 describe("the orphan rule", () => {

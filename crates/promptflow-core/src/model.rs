@@ -144,6 +144,73 @@ impl From<String> for Stage {
     }
 }
 
+/// A node's flag for the Project Tracker (decision D2 of the Project Tracker plan): what
+/// the user MADE the node, through its ⋯ menu. NOT the focus pane's `Stage` above — that
+/// keeps its name, and a node can carry both (`stage` and `trackerRole` are two keys with
+/// two meanings).
+///
+/// There is no `Phase` value: a PHASE is never stored, it is derived from where a node
+/// sits (D3). `NotPhase` is the one flag a phase-shaped node can carry, to keep it out of
+/// its stage's phases. What a flag MEANS is derived as well, never enforced on write: a
+/// `Project` counts only on a root node and a `Stage` only on a direct child of a counting
+/// project, and a flag on a node moved elsewhere stays, DORMANT, counting again if it
+/// moves back (the derivation, `tracker.rs`, is the one place that says so).
+///
+/// Raw strings are what the sync wire, SQLite and the export carry. Deriving `Deserialize`
+/// keeps a direct decode (a command's argument) STRICT; a stored or synced FIELD decodes
+/// through `TrackerRole::lenient` instead, where an unknown string reads as no role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrackerRole {
+    #[serde(rename = "project")]
+    Project,
+    #[serde(rename = "stage")]
+    Stage,
+    #[serde(rename = "notPhase")]
+    NotPhase,
+}
+
+impl TrackerRole {
+    /// Every value, in declaration order. `FIELD_SET`'s pin test walks it like `Stage::ALL`:
+    /// a new role is a wire change an older hub reads as no role and drops, so adding one
+    /// must bump `FIELD_SET` (the match in that test stops compiling until it does).
+    pub const ALL: [TrackerRole; 3] = [
+        TrackerRole::Project,
+        TrackerRole::Stage,
+        TrackerRole::NotPhase,
+    ];
+
+    /// `None` for anything this build does not know — `"phase"` included, which no build
+    /// ever stores.
+    pub fn from_raw(s: &str) -> Option<Self> {
+        match s {
+            "project" => Some(Self::Project),
+            "stage" => Some(Self::Stage),
+            "notPhase" => Some(Self::NotPhase),
+            _ => None,
+        }
+    }
+
+    pub fn raw(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Stage => "stage",
+            Self::NotPhase => "notPhase",
+        }
+    }
+
+    /// `deserialize_with` for an `Option<TrackerRole>` field: absent (with
+    /// `serde(default)`), `null` and an UNKNOWN string all read as `None`. The same stance
+    /// as `Stage`'s lenient decode — a newer peer's role this build cannot read must never
+    /// fail the whole node — except that here the fallback is "no role" rather than a
+    /// default value. A non-string still fails, as a non-string `stage` does.
+    pub fn lenient<'de, D>(d: D) -> Result<Option<Self>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Ok(Option::<String>::deserialize(d)?.as_deref().and_then(Self::from_raw))
+    }
+}
+
 /// One outline node — the flat record shape shared by the store, SQLite, and the
 /// frontend mirror. The tree is expressed by `parent` + `position` (gapped sibling
 /// ordering, exactly like the SwiftUI app's SwiftData model).
@@ -156,9 +223,12 @@ impl From<String> for Stage {
 /// TWO merge clocks, both ms-epoch UTC (see the sync protocol):
 ///   * `updated_at` — the CONTENT clock: text, note, bold/italic/underline ranges.
 ///   * `structure_updated_at` — parent, position, kind, is_completed, completed_at,
-///     is_highlighted, stage, prefers_executing, focus_position.
+///     is_highlighted, stage, prefers_executing, focus_position, tracker_role.
 /// Creation sets both to `created_at`. Splitting them is what keeps a move or a
-/// completion from carrying stale text over concurrent typing on another device.
+/// completion from carrying stale text over concurrent typing on another device. (The
+/// Project Tracker's automatic bold, a content write that a move or a promotion causes,
+/// keeps that promise by moving `updated_at` only one step past the clock it saw: the
+/// app's `Store::bold_newly_tracked`.)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeRec {
@@ -191,6 +261,14 @@ pub struct NodeRec {
     /// positioned one (`focus_order`). Never inherited, never written to the wire as null.
     #[serde(default)]
     pub focus_position: Option<i64>,
+    /// The Project Tracker flag (`TrackerRole`; D2, D3): `Some` only on a node the user
+    /// made a project or a stage, or took out of its stage's phases; `None` everywhere
+    /// else. PHASE is never stored — a phase is derived from its place — and neither is
+    /// what a flag means: a flag on a node moved elsewhere stays, dormant, and counts
+    /// again if it moves back. Structure group, beside `stage`; never inherited by a new
+    /// node. Decodes leniently (an unknown role is `None`).
+    #[serde(default, deserialize_with = "TrackerRole::lenient")]
+    pub tracker_role: Option<TrackerRole>,
     pub is_collapsed: bool,
     /// Bold character ranges over `text` as flat `[location, length, …]` pairs.
     pub bold_ranges: Vec<i64>,
@@ -226,6 +304,7 @@ impl NodeRec {
             stage: Stage::Planning,
             prefers_executing: false,
             focus_position: None,
+            tracker_role: None,
             is_collapsed: false,
             bold_ranges: Vec::new(),
             italic_ranges: Vec::new(),
@@ -314,5 +393,40 @@ mod tests {
     #[test]
     fn new_nodes_carry_no_focus_position() {
         assert_eq!(NodeRec::new("x".into(), NodeKind::BulletPoint, None, 0).focus_position, None);
+    }
+
+    /// D2: a role is never inherited — every new node starts with none, whatever the store
+    /// later copies from the node it was split from.
+    #[test]
+    fn new_nodes_carry_no_tracker_role() {
+        assert_eq!(NodeRec::new("x".into(), NodeKind::BulletPoint, None, 0).tracker_role, None);
+    }
+
+    #[test]
+    fn tracker_role_raw_strings_round_trip_and_phase_is_not_one() {
+        for r in TrackerRole::ALL {
+            assert_eq!(TrackerRole::from_raw(r.raw()), Some(r));
+            // The derived serde names and `raw` must agree: SQLite and the export use `raw`.
+            assert_eq!(serde_json::to_value(r).unwrap(), serde_json::json!(r.raw()));
+        }
+        for s in ["phase", "Project", "notphase", "milestone", ""] {
+            assert_eq!(TrackerRole::from_raw(s), None, "{s:?} is not a stored role");
+        }
+    }
+
+    /// A `NodeRec` read back from JSON (a snapshot) decodes its role as leniently as the
+    /// wire does: absent, null and an unknown string are all no role, never a failed node.
+    #[test]
+    fn node_rec_decodes_its_tracker_role_leniently() {
+        let mut v = serde_json::to_value(NodeRec::new("x".into(), NodeKind::BulletPoint, None, 0)).unwrap();
+        let decode = |v: &serde_json::Value| serde_json::from_value::<NodeRec>(v.clone()).unwrap().tracker_role;
+        v["trackerRole"] = serde_json::json!("notPhase");
+        assert_eq!(decode(&v), Some(TrackerRole::NotPhase));
+        v["trackerRole"] = serde_json::json!("milestone");
+        assert_eq!(decode(&v), None);
+        v["trackerRole"] = serde_json::Value::Null;
+        assert_eq!(decode(&v), None);
+        v.as_object_mut().unwrap().remove("trackerRole");
+        assert_eq!(decode(&v), None);
     }
 }

@@ -7,7 +7,15 @@ use std::path::Path;
 /// what fills it once. A file here that isn't valid UTF-8 fails the `include_str!`, which
 /// is the right place to hear about it.
 fn main() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../prompt-templates");
+    // The package directory as cargo names it to THIS run, never `env!(…)`: that is baked in
+    // when the build script itself is compiled, and cargo reuses a compiled build script across
+    // checkouts that share a target directory (its hash for a path package is relative to the
+    // workspace root). A script compiled in a scratch worktree since deleted kept looking for
+    // that worktree's `prompt-templates/`, found nothing, and every build here — the iOS
+    // simulator's, the device's and the Mac's release — shipped NO default templates (found by
+    // the Project Tracker's step 6.4: sim-shell-check.sh's S4 had no template to delete).
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR for a build script");
+    let dir = Path::new(&manifest).join("../prompt-templates");
     println!("cargo:rerun-if-changed={}", dir.display());
 
     let mut found: Vec<String> = Vec::new();
