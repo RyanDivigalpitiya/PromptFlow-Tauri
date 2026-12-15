@@ -20281,7 +20281,8 @@ qaSection("28. tracker: outline (Project Tracker Phase 2) · 2.3: the chips");
 // (a prompt's and a divider's chip press, a completed row's chip fading with its label, the rows
 // reading the one memoised derivation) and B11–B12 (the hold ends with its session; only ⌘B ends
 // it), and changed B10 (the iPhone starts the first text bold), G1–G2 (a "# " checkbox phase) and
-// M1–M3 (a divider that counts offers its removal).
+// M1–M3 (a divider that counts offers its removal). B13 (Ryan's Phase 8 sitting, 2026-12-14): a styled
+// row's first focus draws its stored runs in the live editor (RowEditor seeded them in a state updater).
 const tracker = await (async () => {
   const checks = [];
   const log = {};
@@ -21168,6 +21169,101 @@ const tracker = await (async () => {
     const heldBold = (r, text) => r.editor && r.last?.text === text && same(r.last.bold, [0, text.length]) && r.sets.filter((x) => x.text.length > 0).every((x) => same(x.bold, [0, x.text.length])) && r.paint.length > 0 && r.paint.every(([, w]) => w === "700");
     log.boldOtherKeys = { i: brief(keyedI), u: brief(keyedU), mid: brief(keyedMid) };
     checks.push([`28 B12 (2.4, D6; Phase 2 review; 8.1): only ⌘B ends the hold or declines the start bold — after ⌘I on an empty phase "Ship it" still goes in bold (${JSON.stringify(keyedI.last)}), after ⌘U too (${JSON.stringify(keyedU.last)}); "Ab", ⌘I, "c", ⌘U, "d" with the caret collapsed stays bold end to end (${JSON.stringify(keyedMid.last)}); each ⌘I / ⌘U styling the text typed after it (8.1's pending typing style)`, heldBold(keyedI, "Ship it") && same(keyedI.last.italic, [0, 7]) && same(keyedI.last.underline, []) && heldBold(keyedU, "Ship it") && same(keyedU.last.underline, [0, 7]) && same(keyedU.last.italic, []) && heldBold(keyedMid, "Abcd") && same(keyedMid.last.italic, [2, 2]) && same(keyedMid.last.underline, [3, 1])]);
+
+    // B13 (Ryan's Phase 8 sitting, 2026-12-14): a row's stored runs stay drawn the moment its live
+    // editor mounts. RowEditor seeded its style refs inside a `setLocal` updater, which React runs at
+    // the call only on its eager path; on a row's FIRST focus in a dev build it ran in the next render,
+    // after the run-DOM builder had drawn the editor from the refs' empty start — a bold project, stage
+    // or phase (D6's whole-text bold), or any styled row, drew plain until its first edit. So every row
+    // here is focused for the FIRST time, on a fresh page: a phase, a stage and two plain bold roots and
+    // a partly bold root by a click (at its end, its start, its middle), the project, a second phase and
+    // a second bold root by ↓ from the row above. Each editor paints exactly what its static row painted
+    // and sends nothing. Then "X" typed at the clicked phase's end sends — and paints — the runs the
+    // tree's OWN run rule gives (`adjustRangesForEdit`, read from the page, so a change of that rule moves
+    // the expectation with it; since 8.1 a character typed at a run's end takes the style before the
+    // caret and joins it — an insertion at the end reads the same at the caret as by the greedy diff).
+    const wholeBold = (text) => ({ boldRanges: [0, text.length] });
+    const FOCUS_BOLD_NODES = [
+      node("fa", null, 0, "A plain row above", "bulletPoint"),
+      node("fp", null, 1024, "Stack Tech", "bulletPoint", { trackerRole: "project", ...wholeBold("Stack Tech") }),
+      node("fs", "fp", 0, "BETA", "checkbox", { trackerRole: "stage", ...wholeBold("BETA") }),
+      node("fph1", "fs", 0, "Stack Tech Research + Proposals", "checkbox", wholeBold("Stack Tech Research + Proposals")),
+      node("fph2", "fs", 1024, "Real RMD exp on new PC clock model", "checkbox", wholeBold("Real RMD exp on new PC clock model")),
+      node("fb1", null, 2048, "A plain bold row", "bulletPoint", wholeBold("A plain bold row")),
+      node("fb2", null, 3072, "A second plain bold row", "checkbox", wholeBold("A second plain bold row")),
+      node("fpart", null, 4096, "Partly bold here", "bulletPoint", { boldRanges: [0, 6] }),
+    ];
+    const fbText = Object.fromEntries(FOCUS_BOLD_NODES.map((n) => [n.id, n.text]));
+    const bf = await deskPage(FOCUS_BOLD_NODES);
+    /** Row `id`'s static text as painted: each text node with its computed weight. */
+    const staticPaint = (id) =>
+      bf.evaluate((id) => {
+        const el = document.querySelector(`.node-row[data-node-id="${id}"] .node-text-static`);
+        const out = [];
+        const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        while (w.nextNode()) if (w.currentNode.data.replace(/​/g, "")) out.push([w.currentNode.data, getComputedStyle(w.currentNode.parentElement).fontWeight]);
+        return out;
+      }, id);
+    /** A real click on row `id`'s static text — at its `end`, `start` or `middle` — answering the invoke mark. */
+    const clickStatic = async (id, where) => {
+      const at = await bf.evaluate(({ id, where }) => {
+        const range = document.createRange();
+        range.selectNodeContents(document.querySelector(`.node-row[data-node-id="${id}"] .node-text-static`));
+        const rects = [...range.getClientRects()].filter((r) => r.width > 0);
+        const [a, z] = [rects[0], rects[rects.length - 1]];
+        if (where === "end") return { x: z.right - 1, y: z.top + z.height / 2 };
+        if (where === "start") return { x: a.left + 1, y: a.top + a.height / 2 };
+        return { x: (a.left + a.right) / 2, y: a.top + a.height / 2 };
+      }, { id, where });
+      const mark = await bf.evaluate(() => window.__PF_QA_CALLS.length);
+      await bf.mouse.click(at.x, at.y);
+      return mark;
+    };
+    /** ↓ from the row above `id` (focused at its end first), answering the invoke mark. */
+    const downInto = async (above) => {
+      await focusRow(bf, above);
+      const mark = await bf.evaluate(() => window.__PF_QA_CALLS.length);
+      await bf.keyboard.press("ArrowDown");
+      return mark;
+    };
+    const firstFocus = {};
+    const typedEnd = {};
+    for (const [id, how, from] of [
+      ["fph1", "click-end"],
+      ["fs", "click-start"],
+      ["fb1", "click-middle"],
+      ["fpart", "click-start"],
+      ["fp", "down", "fa"],
+      ["fph2", "down", "fph1"],
+      ["fb2", "down", "fb1"],
+    ]) {
+      const painted = await staticPaint(id);
+      const mark = how === "down" ? await downInto(from) : await clickStatic(id, how.slice(6));
+      const r = await sentSince(bf, id, mark);
+      firstFocus[id] = { how, painted, live: r.paint, editor: r.editor, sent: r.sets.length };
+      if (id === "fph1") {
+        // "X" at its end, in this same first session (⌘→: qa never presses End).
+        await bf.keyboard.press("Meta+ArrowRight");
+        await bf.keyboard.type("X", { delay: 15 });
+        const t = await sentSince(bf, id, mark);
+        const text = fbText[id];
+        const want = await bf.evaluate(async (text) => (await window.__PF_APP_IMPORT("/src/lib/bold.ts")).adjustRangesForEdit([0, text.length], text, text + "X"), text);
+        // The paint those runs give: each maximal run of one weight.
+        const marks = [...(text + "X")].map((_, i) => { for (let k = 0; k + 1 < want.length; k += 2) if (i >= want[k] && i < want[k] + want[k + 1]) return "700"; return "400"; });
+        const wantPaint = [];
+        for (const [i, w] of marks.entries()) {
+          if (wantPaint.length && wantPaint.at(-1)[1] === w) wantPaint.at(-1)[0] += (text + "X")[i];
+          else wantPaint.push([(text + "X")[i], w]);
+        }
+        Object.assign(typedEnd, { want, wantPaint, sets: t.sets.map((s) => [s.text, s.bold]), paint: t.paint });
+      }
+      await leave(bf);
+    }
+    log.focusBold = { firstFocus, typedEnd };
+    const keptRuns = (f) => f.editor && f.sent === 0 && f.painted.some(([, w]) => w === "700") && same(f.live, f.painted);
+    const firstDrawn = Object.entries(firstFocus).map(([id, f]) => `${id} by ${f.how}: ${JSON.stringify(f.live.map(([t, w]) => [t.length, w]))}`).join("; ");
+    checks.push([`28 B13 (Ryan's Phase 8 sitting; RowEditor's seed): a styled row's FIRST focus draws its stored runs in the live editor — a tracked phase, stage and project, two plain bold roots and a partly bold root, by a click at the end, start or middle and by ↓ from the row above, each painting what its static row painted and sending nothing (${firstDrawn}); "X" typed at the bold phase's end sends the run rule's runs ${JSON.stringify(typedEnd.want)} (sent ${JSON.stringify(typedEnd.sets)}) and paints them (${JSON.stringify(typedEnd.paint)})`, Object.keys(firstFocus).length === 7 && Object.values(firstFocus).every(keptRuns) && typedEnd.sets?.length === 1 && typedEnd.sets[0][0] === `${fbText.fph1}X` && same(typedEnd.sets[0][1], typedEnd.want) && same(typedEnd.paint, typedEnd.wantPaint)]);
+    await bf.close().catch(() => {});
 
     // The iPad page: typing, the edit menu's keyless claims (a dictated text holding a newline is
     // spliced as one model edit; Format ▸ Bold is the ⌘B code), all on the page's own paths.

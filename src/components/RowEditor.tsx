@@ -275,23 +275,38 @@ export const RowEditor = memo(function RowEditor(p: RowEditorProps) {
   const focusEpoch = useWindowState((s) => (p.isFocused ? s.focusEpoch : 0));
   const caretIntent = useWindowState((s) => (p.isFocused ? s.caretIntent : null));
 
+  /** Whether this focus session's buffer and style refs are seeded (and its start bold and pending
+   * typing style reset) — once per session, so an effect re-run while focused (StrictMode's replay of a
+   * mounted or moved row) keeps the live edit's runs and a ⌘B / ⌘I / ⌘U already pending at the caret. */
+  const seeded = useRef(false);
+
   // Entering/leaving focus: seed/drop the local editing buffer. LAYOUT effect,
   // declared BEFORE the run-DOM builder: the builder reads the style refs in the
   // same commit, and a passive effect would seed them one paint too late (bold
   // text flashed unstyled on focus).
+  //
+  // The refs are seeded HERE, in the effect's own body — never inside a `setLocal` updater — and the
+  // session's other state (`startBold`, `pendingTyping`) is reset beside them, never in one either. React
+  // runs an updater at the call only on its eager path (a fiber with no pending update); otherwise it
+  // runs in the NEXT render, after the builder below has already built this commit's editor from the
+  // refs as the last session left them ([] on a row's first focus), and that render's `value` is the
+  // same text, so nothing rebuilds. In a dev build every row's first focus took that path (StrictMode
+  // re-runs the mount's `setLocal(null)` at the default lane, which the focus's sync render skips), so
+  // a bold project, stage or phase — any styled row — drew plain until its first edit (Ryan's Phase 8
+  // sitting, 2026-12-14; latent since 213b7be; fixed; qa 28 B13). Never put a side effect in an updater.
   useLayoutEffect(() => {
     if (p.isFocused) {
-      setLocal((cur) => {
-        if (cur !== null) return cur;
-        startBold.current = "armed";
-        pendingTyping.current = null;
-        const r = mirror.get(p.nodeId);
-        localBold.current = r?.boldRanges ?? [];
-        localItalic.current = r?.italicRanges ?? [];
-        localUnderline.current = r?.underlineRanges ?? [];
-        return r?.text ?? "";
-      });
+      if (seeded.current) return;
+      seeded.current = true;
+      startBold.current = "armed";
+      pendingTyping.current = null;
+      const r = mirror.get(p.nodeId);
+      localBold.current = r?.boldRanges ?? [];
+      localItalic.current = r?.italicRanges ?? [];
+      localUnderline.current = r?.underlineRanges ?? [];
+      setLocal(r?.text ?? "");
     } else {
+      seeded.current = false;
       setLocal(null);
       pendingSent.current = [];
       startBold.current = "armed";
