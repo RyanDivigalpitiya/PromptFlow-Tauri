@@ -3745,7 +3745,7 @@ body {
 }
 
 /* Semi-transparent accent disc, no border; the number sits in equal margins between the
-   drag handle and the title. `--focus-accent` is the row's live highlight color. The
+   drag handle and the head. Its blue is fixed (Ryan, 2026-12-15), shared with the project chip. The
    1.84em diameter resolves to an ODD 17px at the base font, so the disc has a true centre
    pixel for the flex-centred number to land on (an even diameter centres on a seam). */
 .focus-index {
@@ -3763,6 +3763,11 @@ body {
   font-weight: 600;
   cursor: pointer;
   margin-right: 11px;
+}
+
+/* A row with no stage bar (its task in no phase): the disc numbers it and is no control. */
+.focus-index.no-bar {
+  cursor: default;
 }
 
 .focus-body {
@@ -3785,8 +3790,7 @@ body {
   flex-direction: column;
 }
 
-/* The head's chips (Ryan's 2026-12-15 mockup): the task's PROJECT in the row's accent, its PHASE
-   in grey. Trimmed to the cap band (upper-case words, so the caps are the ink) with equal padding
+/* The head's chips (Ryan's 2026-12-15 mockup): the task's PROJECT in blue, its PHASE in grey. Trimmed to the cap band (upper-case words, so the caps are the ink) with equal padding
    on all four sides — the whole visible gap round the word (Ryan's equal-padding rule). The chips
    line is one title line tall, so `.focus-lead`'s handle and disc stay centred on it; in a narrow
    dock the phase wraps under the project, and a chip wider than the pane ellipsizes. */

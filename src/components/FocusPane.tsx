@@ -60,8 +60,9 @@ import {
 } from "../state/windowState";
 
 /** The collapsible strip mirroring the highlighted (⌘⇧F) nodes:
- * ⠿ handle · numbered accent disc · bold accent title, the first line of its NOTE when
- * it has one, the node's CURRENT TASK, and its STAGE selector along the bottom.
+ * ⠿ handle · numbered disc · the chips naming the PROJECT and PHASE its current task belongs to,
+ * the first line of its NOTE when it has one, its STAGE selector (work inside a phase only), and
+ * the node's CURRENT TASK (Ryan's 2026-12-15 mockup).
  * Clicking the text REVEALS its current task in the outline (the pinned node itself when
  * it has none); clicking the disc shows or hides that row's stage selector; clicking a
  * stage sets it; the handle drag reorders the device-local priority order and shows a
@@ -113,9 +114,10 @@ function useNodeRec(id: string) {
  * and the same one whose absence left mirrored titles stale. */
 function useCurrentTask(focusedId: string): NodeRec | null {
   const { chain, visited } = walkCurrentTask(mirror, focusedId);
-  // Re-subscribe only when the visited SET changes; the closures below are recreated with
-  // it, so a stale `visited` can never outlive the key that describes it.
-  const key = visited.join("\u0000");
+  const taskId = chain.length === 0 ? null : chain[chain.length - 1];
+  // Re-subscribe only when the visited SET (or the task) changes; the closures below are recreated
+  // with it, so a stale `visited` can never outlive the key that describes it.
+  const key = visited.join("\u0000") + "\u0001" + (taskId ?? "");
   const subscribe = useMemo(
     () => (cb: () => void) => {
       const offs = visited.map((id) => subscribeNode(id)(cb));
@@ -126,13 +128,22 @@ function useCurrentTask(focusedId: string): NodeRec | null {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` describes `visited`
     [key],
   );
+  // The snapshot reads only what the walk and the display READ: the task's whole record (its text is
+  // shown) and, for every other visited node, its kind and completion — so typing into a bullet the
+  // walk descended through (a checkbox-only walk descends through many) re-renders nothing.
   const version = useCallback(
-    () => visited.map(nodeVersion).join(","),
+    () =>
+      visited
+        .map((v) => {
+          if (v === taskId) return "t" + nodeVersion(v);
+          const r = mirror.get(v);
+          return r ? r.kind + (r.isCompleted ? "1" : "0") : "-";
+        })
+        .join(","),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` describes `visited`
     [key],
   );
   useSyncExternalStore(subscribe, version);
-  const taskId = chain.length === 0 ? null : chain[chain.length - 1];
   return taskId === null ? null : (mirror.get(taskId) ?? null);
 }
 
@@ -173,13 +184,10 @@ function trackerPlace(id: string): { project: string | null; phase: string | nul
 
 /** One head chip, naming node `id` by its first line; subscribed to that node, so a rename in any
  * window repaints it. */
-function FocusChip({ id, tone, accent }: { id: string; tone: "project" | "phase"; accent: string }) {
+function FocusChip({ id, tone }: { id: string; tone: "project" | "phase" }) {
   const rec = useNodeRec(id);
   return (
-    <span
-      className={"focus-chip focus-chip-" + tone}
-      style={tone === "project" ? ({ ["--focus-accent" as string]: accent } as React.CSSProperties) : undefined}
-    >
+    <span className={"focus-chip focus-chip-" + tone}>
       {firstLine(rec?.text ?? "") || "Untitled"}
     </span>
   );
@@ -280,14 +288,12 @@ function StageBar({
 function FocusRow({
   id,
   index,
-  accent,
   lifted,
   onHandlePointerDown,
   onHandleMouseDown,
 }: {
   id: string;
   index: number;
-  accent: string;
   /** A finger's handle lift holds this row (Phase 11.6): dimmed as the outline's drag dims. Never
    * set by a mouse, so the desktop's class string is unchanged. */
   lifted: boolean;
@@ -318,12 +324,21 @@ function FocusRow({
   // The project and phase the TASK belongs to (the pinned node itself when it has none). The walk
   // reads parents, which only a structural change moves, and the pane re-renders on every one.
   const place = trackerPlace(target);
+  // The stage bar is drawn only for work inside a phase (Ryan, 2026-12-15). It stays MOUNTED either
+  // way and simply closes, so a row whose task moves into or out of a phase (a tick, a role set in
+  // another window) slides its bar open or shut like the disc does, rather than snapping; and the
+  // disc is a control only while there is a bar for it to show or hide.
+  const hasBar = place.phase !== null;
+  const barOpen = hasBar && !stagesHidden;
+  // The pinned node's own name beside the project chip, where no chip names it: always when the task
+  // is in no phase, and inside a phase when there is no task line either (else the row would not say
+  // which pinned node it is).
+  const plain = place.project !== null && place.project !== id && place.phase !== id && (!place.phase || !task);
   return (
     // On mobile the row and each of its parts are tap regions of their own (Phase 11.3).
     <div ref={tapRegionRef} className={"focus-row" + (lifted ? " lifted" : "")} data-id={id}>
-      {/* One title-line-tall box, so the handle and the disc centre on the TITLE rather
-          than on the whole row — which grew a stage bar and would otherwise drag them
-          down off the name they number. */}
+      {/* One title-line-tall box — the chips line's height — so the handle and the disc centre
+          on the head rather than on the whole row, which the stage bar and the task make tall. */}
       <span className="focus-lead">
         <span
           ref={tapRegionRef}
@@ -339,13 +354,12 @@ function FocusRow({
             caret. */}
         <span
           ref={tapRegionRef}
-          className="focus-index"
-          role="button"
-          aria-expanded={!stagesHidden}
-          aria-label={stagesHidden ? "Show stages" : "Hide stages"}
-          style={{ ["--focus-accent" as string]: accent } as React.CSSProperties}
+          className={"focus-index" + (hasBar ? "" : " no-bar")}
+          role={hasBar ? "button" : undefined}
+          aria-expanded={hasBar ? !stagesHidden : undefined}
+          aria-label={hasBar ? (stagesHidden ? "Show stages" : "Hide stages") : undefined}
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => useFocusPane.getState().toggleStages(id)}
+          onClick={hasBar ? () => useFocusPane.getState().toggleStages(id) : undefined}
         >
           {index + 1}
         </span>
@@ -357,19 +371,14 @@ function FocusRow({
         <span ref={tapRegionRef} className="focus-content" onClick={reveal}>
           <span className="focus-chips">
             {place.project ? (
-              <FocusChip id={place.project} tone="project" accent={accent} />
+              <FocusChip id={place.project} tone="project" />
             ) : (
-              <span className="focus-chip focus-chip-project" style={{ ["--focus-accent" as string]: accent } as React.CSSProperties}>
-                {firstLine(rec.text) || "Untitled"}
-              </span>
+              <span className="focus-chip focus-chip-project">{firstLine(rec.text) || "Untitled"}</span>
             )}
-            {place.phase && <FocusChip id={place.phase} tone="phase" accent={accent} />}
-            {/* A task in no phase (Ryan, 2026-12-15): the pinned node's own name beside the
-                project, in the grey chip's lettering with no chip — unless the blue chip already
-                names it (no project above it, or the pinned node IS the project). */}
-            {!place.phase && place.project && place.project !== id && (
-              <span className="focus-chip focus-chip-plain">{firstLine(rec.text) || "Untitled"}</span>
-            )}
+            {place.phase && <FocusChip id={place.phase} tone="phase" />}
+            {/* The pinned node's own name (Ryan, 2026-12-15): the chips' lettering in the project
+                chip's blue, with no fill — see `plain` above. */}
+            {plain && <span className="focus-chip focus-chip-plain">{firstLine(rec.text) || "Untitled"}</span>}
           </span>
           {note && (
             <span className="focus-note">
@@ -379,27 +388,25 @@ function FocusRow({
           )}
         </span>
         {/* The stage bar belongs to tracked work (Ryan, 2026-12-15): a task in no phase's
-            subtree — the pinned node itself when there is no task — shows none. */}
+            subtree — the pinned node itself when there is no task — keeps it shut (`barOpen`). */}
         {/* The auto-height drawer trick (grid rows 0fr↔1fr), so hiding the bar CLOSES the
             row rather than snapping it shut — and, in the top dock, the pane under it with
             it. Stays mounted while hidden: the close needs the bar on screen, and a mount
             has no previous value to transition from, so a row that arrives hidden (the
             pane opening, a re-pin) paints shut in place. `inert` takes the clipped buttons
             out of hit-testing and the a11y tree the moment it is hidden. */}
-        {place.phase && (
-          <div
-            className={"focus-stages-drawer" + (stagesHidden ? "" : " open")}
-            inert={stagesHidden}
-          >
-            <div className="focus-stages-clip">
-              <StageBar
-                nodeId={id}
-                stage={rec.stage}
-                prefersExecuting={rec.prefersExecuting === true}
-              />
-            </div>
+        <div
+          className={"focus-stages-drawer" + (barOpen ? " open" : "")}
+          inert={!barOpen}
+        >
+          <div className="focus-stages-clip">
+            <StageBar
+              nodeId={id}
+              stage={rec.stage}
+              prefersExecuting={rec.prefersExecuting === true}
+            />
           </div>
-        )}
+        </div>
         {task && (
           <span ref={tapRegionRef} className="focus-content focus-task" onClick={reveal}>
             <span className="focus-task-ring" aria-hidden="true" />
@@ -928,7 +935,6 @@ export function FocusPane() {
                   key={id}
                   id={id}
                   index={i}
-                  accent={accent}
                   lifted={liftedId === id}
                   onHandlePointerDown={onHandlePointerDown}
                   onHandleMouseDown={onHandleMouseDown}

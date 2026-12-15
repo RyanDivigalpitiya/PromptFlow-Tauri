@@ -1294,7 +1294,20 @@ g_pane() {
   p=$(press_of "$n"); local gc; gc=$(printf '%s' "$p" | jq .cancels)
   dump
   expect "a finger on the grip's cell, +60: the shell grew 60 ± 3 mid-drag and kept it, no pointercancel" "jq -e --argjson w '$w0' '((.gest.pane.shell.w - \$w - 60) | fabs) <= 3' '$BASE/grip.json' && [ \"\$(dj '.gest.pane.shell.w')\" = \"\$(jq '.gest.pane.shell.w' '$BASE/grip.json')\" ] && [ '$gc' = 0 ]"
-  # A stage segment's tap and a disc's tap: their taps, unchanged.
+  # A stage segment's tap and a disc's tap: their taps, unchanged. The Focus Pane draws a stage bar only
+  # for work inside a PHASE (Ryan, 2026-12-15) and the demo seed tracks nothing, so the root above pane
+  # member 0 is made a project and each of its children a stage — every leaf under it a phase — in this
+  # throwaway store, with the app stopped, and the app relaunched to read it; put back after the taps.
+  local m0id root
+  m0id=$(jq -r '.gest.pane.members[0].id' "$BASE/dom.json")
+  root=$(sq "with recursive up(id, parent) as (select id, parent from nodes where id = '$m0id' union all select n.id, n.parent from nodes n join up on n.id = up.parent) select id from up where parent is null")
+  [ -n "$root" ] || inconclusive "no root above pane member 0 ($m0id)"
+  xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1 || true
+  sleep 1
+  sqlite3 "$STORE" "update nodes set tracker_role = 'project' where id = '$root'; update nodes set tracker_role = 'stage' where parent = '$root' and kind != 'line';" || inconclusive "could not write the roles into the throwaway store"
+  note "pane: root $root made a project, its $(sq "select count(*) from nodes where parent = '$root' and tracker_role = 'stage'") children stages"
+  relaunch
+  dump_until 10 "the pane's rows after the relaunch" '(.touch.paneRows // []) | length > 0'
   local seg sid stage0
   seg=$(jq -c '.gest.pane.shell as $sh | [.touch.paneRows[] | select((.stages | length) > 1 and .disc.y >= $sh.y + 2 and .stages[-1].y + .stages[-1].h <= $sh.y + $sh.h - 2)][0]' "$BASE/dom.json")
   if [ "$seg" != null ]; then
@@ -1317,6 +1330,11 @@ g_pane() {
   else
     inconclusive "no pinned row with a stage bar on screen"
   fi
+  # The roles put back, so the groups after this one see the demo outline as it was.
+  xcrun simctl terminate "$U" "$BUNDLE" >/dev/null 2>&1 || true
+  sleep 1
+  sqlite3 "$STORE" "update nodes set tracker_role = null where id = '$root' or parent = '$root';" || inconclusive "could not put the roles back"
+  relaunch
 }
 
 # haptic — every lift above left exactly one `[pf-touch] haptic lift` line in the app's log (the

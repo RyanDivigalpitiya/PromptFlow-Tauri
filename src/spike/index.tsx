@@ -1470,8 +1470,11 @@ const targetOf = (id: string) => {
 
 /** `pin-members`: two demo rows pinned by STRUCTURE, never by text — the first root (its current
  * task an open grandchild, near the top once revealed) and the first open leaf under the LAST root
- * (its own target, far below). `pin-more`: six more roots, the second to the seventh, so eight
- * members overflow the pane on every phone. `unpin-members`: every pinned node unpinned. Each waits
+ * (its own target, far below). The first root is made a PROJECT and its child on the way to that task
+ * a STAGE (the store's own `set_tracker_role`), so the task is a phase and the row draws its stage bar —
+ * the Focus Pane draws one only for work inside a phase (Ryan, 2026-12-15); the leaf stays in none.
+ * `pin-more`: twelve more roots, the second to the thirteenth, so fourteen members overflow the pane on
+ * every phone (eight did while every row drew a stage bar; a row in no phase draws none). `unpin-members`: every pinned node unpinned. Each waits
  * for the store's delta and logs the ids it changed. */
 async function pinMembers(which: "members" | "more"): Promise<string[]> {
   const roots = mirror.childrenOf(null).filter((id) => mirror.get(id)?.kind !== "line");
@@ -1495,12 +1498,20 @@ async function pinMembers(which: "members" | "more"): Promise<string[]> {
     if (last) walk(last);
     ids = [first, leaf].filter((x): x is string => !!x);
   } else {
-    ids = roots.slice(1, 7);
+    ids = roots.slice(1, 13);
   }
   for (const id of ids) {
     if (!mirror.get(id)?.isHighlighted) await api.setHighlighted(id, true);
   }
   await until(() => ids.every((id) => mirror.get(id)?.isHighlighted === true), 120);
+  if (which === "members" && ids.length > 0) {
+    const chain = walkCurrentTask(mirror, ids[0]).chain;
+    if (chain.length >= 2) {
+      if (mirror.get(ids[0])?.trackerRole !== "project") await api.setTrackerRole(ids[0], "project");
+      if (mirror.get(chain[0])?.trackerRole !== "stage") await api.setTrackerRole(chain[0], "stage");
+      await until(() => mirror.get(ids[0])?.trackerRole === "project" && mirror.get(chain[0])?.trackerRole === "stage", 120);
+    }
+  }
   await frames(2);
   return ids;
 }
@@ -1837,7 +1848,7 @@ function spikeCommand(cmd: string) {
       case "pin-members":
       case "pin-more": {
         const ids = await pinMembers(cmd === "pin-members" ? "members" : "more");
-        spikeLog("staged", { cmd, ok: ids.length === (cmd === "pin-members" ? 2 : 6), ids });
+        spikeLog("staged", { cmd, ok: ids.length === (cmd === "pin-members" ? 2 : 12), ids });
         return;
       }
       case "unpin-members": {

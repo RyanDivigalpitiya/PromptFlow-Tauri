@@ -13,9 +13,9 @@ import type { NodeKind } from "./types";
  *
  * A completed node is skipped WHOLESALE, never descended into: ticking a node means its
  * subtree is done, so ticking `Child 1` advances the task to `Child 2` (the first open
- * thing under the next open sibling). The one case that stops on a non-leaf is a node
- * whose children are ALL completed while it is not — nothing is left under it, so IT is
- * what remains.
+ * thing under the next open sibling). A checkbox with children is the task when nothing
+ * that could be one is open under it — every child done, or only bullets and prompts with
+ * no open checkbox below them — so IT is what remains.
  *
  * Only a CHECKBOX can BE the task (Ryan, 2026-12-15): the pane names the next thing to tick,
  * never a bullet or a prompt. A DIVIDER is skipped outright, exactly as every caret path in
@@ -27,7 +27,7 @@ import type { NodeKind } from "./types";
  * checkbox under it gives way to that one, as a parent always gave way to its open work.
  *
  * Returns nothing when the focused node has no open checkbox under it. The
- * pane then shows just the pinned node's own title — repeating it as its own task would
+ * pane then draws no task line — repeating the pinned node as its own task would
  * say nothing.
  *
  * Pure and pinned by `currentTask.test.ts` — change the semantics there first, then

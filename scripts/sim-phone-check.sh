@@ -1711,11 +1711,12 @@ g_drawer() {
   else
     not_reached "the dismiss (no row to focus)"
   fi
-  # An overflowing pane: eight members.
+  # An overflowing pane: fourteen members (pin-more's twelve roots; eight overflowed while every row drew a
+  # stage bar, and a row in no phase draws none since 2026-12-15).
   staged pane-close
   staged pin-more
   open_drawer
-  [ "$(dj '.phone.drawer.pane != null and .phone.drawer.pane.scrollHeight > .phone.drawer.pane.clientHeight')" = true ] || inconclusive "no overflow (eight members, the pane $(djc '.phone.drawer.pane | {scrollHeight, clientHeight}'))"
+  [ "$(dj '.phone.drawer.pane != null and .phone.drawer.pane.scrollHeight > .phone.drawer.pane.clientHeight')" = true ] || inconclusive "no overflow (fourteen members, the pane $(djc '.phone.drawer.pane | {scrollHeight, clientHeight}'))"
   # The pane's own scroll: a straight vertical drag in its lower third.
   st=$(dj .phone.drawer.pane.scrollTop); x=$(dj "$w / 2"); y=$(dj '.phone.drawer.pane.rect.y + .phone.drawer.pane.rect.h * 0.8')
   n=$(jl_count)

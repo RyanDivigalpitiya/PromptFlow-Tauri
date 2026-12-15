@@ -114,6 +114,19 @@ const placePinned = (nodes) => {
   for (const n of nodes) if (n.isHighlighted && n.focusPosition == null) n.focusPosition = ++k * 1024;
   return nodes;
 };
+/** The Focus Pane draws a pinned row's stage bar only when its task (else the node itself) lies in a
+ * tracked PHASE's subtree (Ryan, 2026-12-15). This puts the ROOT nodes `ids` under a project and a
+ * stage of their own — each becomes a phase of it — so a section about the bar has one to drive. The
+ * project sorts first among the roots; every other node is left where it was. */
+const inPhase = (nodes, ids, tag) => {
+  const P = `${tag}-project`;
+  const S = `${tag}-stage`;
+  return [
+    node(P, null, -4096, "QA", "bulletPoint", { trackerRole: "project" }),
+    node(S, P, 0, "Stage", "bulletPoint", { trackerRole: "stage" }),
+    ...nodes.map((n) => (ids.includes(n.id) ? { ...n, parent: S } : n)),
+  ];
+};
 
 const NODES = [
   node("n1", null, 0, "Welcome to PromptFlow", "bulletPoint"),
@@ -1379,10 +1392,17 @@ await fp.waitForTimeout(400); // past the pane's open animation
 const focusRows = () =>
   fp.evaluate(() =>
     [...document.querySelectorAll(".focus-row")].map((r) => {
-      const t = r.querySelector(".focus-title");
+      // The head's LAST chip names the pinned node in this section's tree: no node here is in a
+      // tracked project, so the blue chip carries the node's own name and there is no phase chip.
+      const t = r.querySelector(".focus-chips > :last-child");
       const n = r.querySelector(".focus-note");
       const k = r.querySelector(".focus-task");
       return {
+        bar: !!r.querySelector(".focus-stages-drawer.open"),
+        discButton: r.querySelector(".focus-index")?.getAttribute("role") === "button",
+        chips: [...r.querySelectorAll(".focus-chips > *")].map((c) => c.className),
+        ring: !!k?.querySelector(".focus-task-ring"),
+        noteGlyph: !!n?.querySelector("svg"),
         title: t?.textContent ?? null,
         titleColor: t ? getComputedStyle(t).color : null,
         note: n?.textContent ?? null,
@@ -1448,7 +1468,7 @@ await shot("focus-pane", fp.locator(".focus-pane-shell"));
 
 // Clicking the row navigates to the TASK, not to the pinned node — through two collapsed
 // ancestors, which `revealNode`'s expandMany has to open on the way.
-await fp.locator(".focus-row").first().locator(".focus-content").click();
+await fp.locator(".focus-row").first().locator(".focus-content").first().click();
 await fp.waitForTimeout(250);
 const afterReveal = {
   focused: await fpFocusedRow(),
@@ -1553,25 +1573,27 @@ await fp.locator('button[aria-label="Switch focus pane layout"]').click();
 await fp.waitForTimeout(450); // past --focus-pane-anim-dur
 const sidebarTask = await fp.evaluate(() => {
   const k = document.querySelector(".focus-task");
-  const t = document.querySelector(".focus-title");
+  const kt = k.querySelector(".focus-task-text");
+  const body = k.closest(".focus-body");
   const line = parseFloat(getComputedStyle(k).fontSize) * 1.6; // a generous one-line box
   return {
     lines: +(k.getBoundingClientRect().height / line).toFixed(2),
     // Overflowing is the GEOMETRY (it stayed on one line and didn't fit); how that
     // overflow is PAINTED is a separate declaration, and `scrollWidth > clientWidth`
     // would hold just the same with the text hard-clipped mid-glyph — so pin both.
-    clipped: k.scrollWidth > k.clientWidth,
-    ellipsis: getComputedStyle(k).textOverflow,
-    withinTitle: k.getBoundingClientRect().width <= t.getBoundingClientRect().width + 0.5,
+    clipped: kt.scrollWidth > kt.clientWidth,
+    ellipsis: getComputedStyle(kt).textOverflow,
+    withinBody: k.getBoundingClientRect().right <= body.getBoundingClientRect().right + 0.5,
   };
 });
 const sidebarNote = await fp.evaluate(() => {
   const n = document.querySelector(".focus-note");
+  const nt = n.querySelector(".focus-note-text");
   const line = parseFloat(getComputedStyle(n).fontSize) * 1.6;
   return {
     lines: +(n.getBoundingClientRect().height / line).toFixed(2),
-    clipped: n.scrollWidth > n.clientWidth,
-    ellipsis: getComputedStyle(n).textOverflow,
+    clipped: nt.scrollWidth > nt.clientWidth,
+    ellipsis: getComputedStyle(nt).textOverflow,
   };
 });
 await shot("focus-pane-sidebar", fp.locator(".app-body"));
@@ -2601,7 +2623,8 @@ qaSection('10. Focus pane: the STAGE selector');
 // coming back makes it TRAVEL with the --stage-anim clock rather than jump, that it never
 // slides in on mount, that hover is instant-in/fade-out, and that the sidebar dock wraps
 // the bar into 2×2 rather than truncating it. Its own page and fixture, like 5–9.
-const STAGE_NODES = placePinned([
+// Every pinned node is a PHASE (`inPhase`): the bar is drawn only for work inside one.
+const STAGE_NODES = placePinned(inPhase([
   node("st1", null, 0, "Ship the stage selector", "checkbox", {
     isHighlighted: true,
     note: "Bullet Note Here",
@@ -2619,10 +2642,12 @@ const STAGE_NODES = placePinned([
   // shows it — without sliding in — the moment it is pinned. It is at the slot's SECOND
   // stage, so it is also the case that reads "Executing" rather than the default.
   node("st4", null, 3072, "Staged while unpinned", "checkbox", { stage: "executing" }),
-]);
+], ["st1", "st2", "st3", "st4"], "st"));
 const stRec = Object.fromEntries(STAGE_NODES.map((n) => [n.id, n]));
+// 900 px tall: the fixture holds a counting project (`inPhase`), so the tracker pane shows and caps the
+// top strip at min(60vh, 100vh − 324px) — at 700 px that clipped the third and fourth rows' bars.
 const sp = await b.newPage({
-  viewport: { width: 1000, height: 700 },
+  viewport: { width: 1000, height: 900 },
   deviceScaleFactor: 2,
   colorScheme: "dark",
 });
@@ -2667,10 +2692,11 @@ const stageBars = () =>
       const tr = track.getBoundingClientRect();
       const thumbEl = track.querySelector(".focus-stage-thumb");
       const th = thumbEl.getBoundingClientRect();
-      const title = row.querySelector(".focus-title").getBoundingClientRect();
+      // The head's left edge is the chips line's; the pinned node (a phase here) is its LAST chip.
+      const title = row.querySelector(".focus-chips").getBoundingClientRect();
       const r2 = (v) => +v.toFixed(2);
       return {
-        title: row.querySelector(".focus-title").textContent,
+        title: row.querySelector(".focus-chips > :last-child").textContent,
         alignedWithTitle: r2(tr.left - title.left),
         track: { w: r2(tr.width), h: r2(tr.height) },
         thumb: { x: r2(th.left - tr.left), y: r2(th.top - tr.top), w: r2(th.width), h: r2(th.height) },
@@ -2780,7 +2806,7 @@ const leadOffsets = () =>
         const r = el.getBoundingClientRect();
         return r.top + r.height / 2;
       };
-      const t = mid(row.querySelector(".focus-title"));
+      const t = mid(row.querySelector(".focus-chips > :first-child"));
       return {
         disc: +(mid(row.querySelector(".focus-index")) - t).toFixed(2),
         handle: +(mid(row.querySelector(".focus-handle")) - t).toFixed(2),
@@ -2947,12 +2973,13 @@ const discGeom = () =>
       const t = track.getBoundingClientRect();
       const at = document.elementFromPoint(t.left + t.width / 2, t.top + t.height / 2);
       return {
-        title: row.querySelector(".focus-title").textContent,
+        title: row.querySelector(".focus-chips > :last-child").textContent,
         row: r2(row.getBoundingClientRect().height),
         clip: r2(row.querySelector(".focus-stages-clip").getBoundingClientRect().height),
         // Row bottom past the TEXT's bottom: the bar, its gap and the row's bottom padding (24px
         // on every row but the last since Ryan's 2026-12-09 hairline, 0f78d37; the last's 12px).
-        tail: r2(row.getBoundingClientRect().bottom - row.querySelector(".focus-content").getBoundingClientRect().bottom),
+        // Measured from the row's LAST text (the task line, under the bar since 2026-12-15).
+        tail: r2(row.getBoundingClientRect().bottom - [...row.querySelectorAll(".focus-content")].pop().getBoundingClientRect().bottom),
         padBottom: parseFloat(getComputedStyle(row).paddingBottom),
         pane,
         inert: row.querySelector(".focus-stages-drawer").inert,
@@ -7701,7 +7728,7 @@ const twoWin = async (label, width) => {
 };
 const wa = await twoWin("main", 280);
 const wb = await twoWin("w1", 340);
-const paneTitles = (p) => p.evaluate(() => [...document.querySelectorAll(".focus-row .focus-title")].map((t) => t.textContent));
+const paneTitles = (p) => p.evaluate(() => [...document.querySelectorAll(".focus-row .focus-chips > :last-child")].map((t) => t.textContent));
 const stagesShut = (p) =>
   p.evaluate(() => [...document.querySelectorAll(".focus-row .focus-index")].map((d) => d.getAttribute("aria-label") === "Show stages"));
 const paneGeom = (p) =>
@@ -10667,7 +10694,8 @@ const touch = await (async () => {
   await unfocus(tp);
   // The pane's half, on a touch page with the focus pane open in the sidebar and its stage bars shown.
   const tq = await shellPage(
-    { rev: 1, nodes: PANE_NODES, canUndo: false, canRedo: false },
+    // Its pins are phases (`inPhase`), so their stage bars are drawn.
+    { rev: 1, nodes: inPhase(PANE_NODES, ["q1", "q2", "q3"], "tq"), canUndo: false, canRedo: false },
     { hasTouch: true, init: `(${TOUCH_INIT.toString()})(); localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify(WIN({ fontSize: 14, focusPaneExpanded: true, focusPaneLayout: "sidebar" })))});` },
   );
   await tq.waitForSelector(".focus-pane .focus-row", { timeout: 5000 });
@@ -11617,11 +11645,13 @@ const touch = await (async () => {
   // iOS's tap approximation never re-aims a finger's tap onto a nearby button (§4.4.2, D11.20).
   /** The pane page (11.3's and 11.6's): Phase 2's mobile shell with a focus pane of twenty pins in
    * the sidebar dock, their stage bars shown (so it scrolls), and two outline rows besides. */
-  const PQ_NODES = placePinned([
+  // The pins are phases (`inPhase`), so their stage bars are drawn. The two outline rows lead the
+  // roots, ahead of the project and its twenty phases, so they stay on screen under the tracker pane.
+  const PQ_NODES = placePinned(inPhase([
     ...Array.from({ length: 20 }, (_, i) => node(`p${i + 1}`, null, i * 1024, `Pinned ${i + 1}`, "checkbox", { isHighlighted: true })),
-    node("o1", null, 20 * 1024, "Outline row A", "bulletPoint"),
-    node("o2", null, 21 * 1024, "Outline row B", "bulletPoint"),
-  ]);
+    node("o1", null, -8192, "Outline row A", "bulletPoint"),
+    node("o2", null, -7168, "Outline row B", "bulletPoint"),
+  ], Array.from({ length: 20 }, (_, i) => `p${i + 1}`), "pq"));
   const pq = await shellPage(
     { rev: 1, nodes: PQ_NODES, canUndo: false, canRedo: false },
     { hasTouch: true, init: `(${TOUCH_INIT.toString()})(); localStorage.setItem("pf.win.main", ${JSON.stringify(JSON.stringify(WIN({ fontSize: 14, focusPaneExpanded: true, focusPaneLayout: "sidebar" })))});` },
@@ -18226,14 +18256,16 @@ const iphone = await (async () => {
   // far below with nothing under it (its own target, unmounted from the top) — over sixty plain rows,
   // some long enough to wrap, so the outline scrolls on every phone.
   const { fingerHold } = touch.helpers;
-  const DR_NODES = placePinned([
+  // The first three pins are phases (`inPhase`), so their stage bars are drawn; drFar stays a root far
+  // below, with none.
+  const DR_NODES = placePinned(inPhase([
     node("dr0", null, 0, "Pinned with an open child", "checkbox", { isHighlighted: true }),
     node("dr0a", "dr0", 0, "The open child", "checkbox"),
     node("dr1", null, 1024, "Pinned two", "checkbox", { isHighlighted: true }),
     node("dr2", null, 2048, "Pinned three", "checkbox", { isHighlighted: true }),
     ...Array.from({ length: 60 }, (_, i) => node(`drf${i}`, null, (3 + i) * 1024, i % 2 ? `Filler row ${i + 1}` : `Filler row ${i + 1}, long enough to run on to a second line on any phone`, "bulletPoint")),
     node("drFar", null, 70 * 1024, "Pinned far below", "checkbox", { isHighlighted: true }),
-  ]);
+  ], ["dr0", "dr1", "dr2"], "dr"));
   const DR_SNAPSHOT = { rev: 1, nodes: DR_NODES, canUndo: false, canRedo: false };
   /** The window state's own store, in the page (the app's module instance on a fresh server). */
   const wsIn = (pg, body, arg = null) =>
@@ -19824,7 +19856,7 @@ const duo = await (async () => {
       await pg.waitForTimeout(200);
       await ws(pg, "s.toggleFocusPane()");
       await pg.waitForTimeout(450);
-      await pg.locator('.focus-row[data-id="d1"] .focus-content').click();
+      await pg.locator('.focus-row[data-id="d1"] .focus-content').first().click();
       await pg.waitForTimeout(450);
       d5[size.w] = await look(pg);
       await pg.close();
@@ -22102,8 +22134,8 @@ const trackerPane = await (async () => {
     // L9 (the Phase 3 review): the desktop's top dock with a TALL strip — the pane yields to the strip and the
     // outline keeps its floor (215 px below the 1 px divider) inside the window, at every strip: 12 pins (the
     // strip at its cap) at 900 and at 700 px tall (where the strip's cap, with the pane drawn, also leaves the
-    // pane's floor and the outline's, 280 px — 312 until step 8.1 moved the pane's open floor from 96 to 64), 4 pins
-    // at 900 (the pane yielding part of its 338), 2 pins (the pane at its full 338); the pane dragged SHUT under 12
+    // pane's floor and the outline's, 280 px — 312 until step 8.1 moved the pane's open floor from 96 to 64), 6 pins
+    // at 900 (the pane yielding part of its 338; 4 until the bar went to phases only, 2026-12-15), 2 pins (the pane at its full 338); the pane dragged SHUT under 12
     // pins at 700 (step 8.1: the strip keeps its cap, the outline takes the pane's row); the strip dragged by
     // its grip to its max at 900 and at 700 (the drag clamped to the same cap, so it commits what it draws);
     // and the divider dragged down as far as it goes (clamped in the column below the strip, committed as
@@ -22121,12 +22153,12 @@ const trackerPane = await (async () => {
         const c = await coverOf(pg);
         return { strip: l.focus.h, pane: l.pane?.h ?? null, outline: l.outline.h, body: l.body.h, view: ws.view, top: ws.top, want: l.pane ? await paneIn(pg, ws.view, l.body.h - l.focus.h) : null, stacked: !!l.pane && near(l.focus.y, l.body.y) && near(l.pane.y, l.focus.b) && near(l.split.y, l.pane.b) && near(l.outline.y, l.split.b) && near(l.outline.b, l.body.b) && l.body.b <= (await pg.evaluate(() => innerHeight)) + 0.5, rows: c.rendered, covered: c.covered };
       };
-      for (const [name, n, height, tracker] of [["tall900", 12, 900], ["tall700", 12, 700], ["four900", 4, 900], ["two900", 2, 900], ["shut700", 12, 700, { paneHeight: 0 }]]) {
+      for (const [name, n, height, tracker] of [["tall900", 12, 900], ["tall700", 12, 700], ["six900", 6, 900], ["two900", 2, 900], ["shut700", 12, 700, { paneHeight: 0 }]]) {
         const pg = tracker ? await deskPage(PINNED(n), { height, persist: { focusPaneLayout: "top", tracker }, extra: `localStorage.setItem("pf.focusDockSwitcher", "1");`, rows: false }) : await topDock(n, height);
         await settle(pg);
         l9[name] = await readTop(pg);
         if (tracker) l9[name].cls = (await layoutOf(pg)).cls;
-        if (name === "four900") {
+        if (name === "six900") {
           // The divider dragged down as far as it goes.
           const sp9 = await pg.evaluate(() => {
             const r = document.querySelector(".tracker-split").getBoundingClientRect();
@@ -22160,11 +22192,11 @@ const trackerPane = await (async () => {
     }
     log.l9 = l9;
     const floorOk = (x) => x.stacked && x.outline >= 214.5 && x.pane >= 63.5 && near(x.pane, x.want, 0.6) && x.covered && x.rows > 0;
-    checks.push([`29 L9 (3.1, D9; the Phase 3 review): in the desktop's top dock the pane yields to a tall strip and the outline keeps its floor inside the window — ${["tall900", "tall700", "four900", "two900", "grip900", "grip700", "divider"].map((k) => `${k}: strip ${l9[k].strip}${typeof l9[k].top === "number" ? ` (stored ${l9[k].top})` : ""}, pane ${l9[k].pane} (want ${Math.round(l9[k].want * 100) / 100}, stored ${l9[k].view}), outline ${l9[k].outline} of a ${l9[k].body} px body, ${l9[k].rows} rows rendered${l9[k].stacked ? "" : " NOT STACKED IN THE WINDOW"}`).join("; ")}; the divider mid-drag ${l9.dividerDuring}; the pane dragged shut under 12 pins at 700 (step 8.1): strip ${l9.shut700.strip}, pane ${l9.shut700.pane} (stored ${l9.shut700.view}), outline ${l9.shut700.outline} of a ${l9.shut700.body} px body, ${l9.shut700.rows} rows rendered, .app-body${(l9.shut700.cls ?? "").replace(/^app-body/, "")}`,
-      ["tall900", "tall700", "four900", "two900", "grip900", "grip700", "divider"].every((k) => floorOk(l9[k])) &&
+    checks.push([`29 L9 (3.1, D9; the Phase 3 review): in the desktop's top dock the pane yields to a tall strip and the outline keeps its floor inside the window — ${["tall900", "tall700", "six900", "two900", "grip900", "grip700", "divider"].map((k) => `${k}: strip ${l9[k].strip}${typeof l9[k].top === "number" ? ` (stored ${l9[k].top})` : ""}, pane ${l9[k].pane} (want ${Math.round(l9[k].want * 100) / 100}, stored ${l9[k].view}), outline ${l9[k].outline} of a ${l9[k].body} px body, ${l9[k].rows} rows rendered${l9[k].stacked ? "" : " NOT STACKED IN THE WINDOW"}`).join("; ")}; the divider mid-drag ${l9.dividerDuring}; the pane dragged shut under 12 pins at 700 (step 8.1): strip ${l9.shut700.strip}, pane ${l9.shut700.pane} (stored ${l9.shut700.view}), outline ${l9.shut700.outline} of a ${l9.shut700.body} px body, ${l9.shut700.rows} rows rendered, .app-body${(l9.shut700.cls ?? "").replace(/^app-body/, "")}`,
+      ["tall900", "tall700", "six900", "two900", "grip900", "grip700", "divider"].every((k) => floorOk(l9[k])) &&
       near(l9.tall900.strip, 540, 1) && near(l9.tall900.outline, 215, 1) && near(l9.tall700.strip, 700 - 44 - 280, 1) && near(l9.tall700.pane, 64) && near(l9.tall700.outline, 215, 1) &&
       l9.shut700.stacked && l9.shut700.view === 0 && near(l9.shut700.pane, 0) && near(l9.shut700.strip, 700 - 44 - 280, 1) && near(l9.shut700.outline, l9.shut700.body - l9.shut700.strip - 1, 1) && l9.shut700.outline >= 214.5 && l9.shut700.covered && l9.shut700.rows > 0 && / tracker-collapsed/.test(l9.shut700.cls ?? "") &&
-      near(l9.four900.pane, 856 - l9.four900.strip - 216, 0.6) && l9.four900.pane < 338 && near(l9.four900.outline, 215, 1) && near(l9.two900.pane, 338) && l9.two900.outline > 215 &&
+      near(l9.six900.pane, 856 - l9.six900.strip - 216, 0.6) && l9.six900.pane < 338 && near(l9.six900.outline, 215, 1) && near(l9.two900.pane, 338) && l9.two900.outline > 215 &&
       near(l9.grip900.strip, l9.grip900.top, 0.6) && near(l9.grip900.strip, Math.round(856 * 0.6), 0.6) && near(l9.grip700.strip, l9.grip700.top, 0.6) && near(l9.grip700.strip, 656 - 280, 0.6) && near(l9.grip700.pane, 64) &&
       typeof l9.divider.view === "number" && near(l9.divider.pane, l9.divider.view, 0.6) && near(l9.divider.view, l9.divider.body - l9.divider.strip - 216, 0.6) && near(l9.dividerDuring, l9.divider.view, 0.6) && near(l9.divider.outline, 215, 1)]);
 
@@ -32901,6 +32933,125 @@ const typing = await (async () => {
 })();
 const typingChecks = typing.checks;
 
+// ---- 33. Focus pane: the project and phase chips (Ryan's 2026-12-15 mockup) ---------------------
+qaSection("33. Focus pane: the project and phase chips (Ryan's 2026-12-15 mockup)");
+// Each pinned row's head names the PROJECT its current task belongs to (blue chip, #4A6DFF on the same
+// blue at 15 %, as the disc is) and the task's PHASE (grey chip); the stage bar is drawn only for work
+// inside a phase, and stays mounted, shut, otherwise — so a row whose task leaves a phase SLIDES its bar
+// shut; the pinned node's own name stands beside the project chip, blue with no fill, wherever no chip
+// names it and either the task is in no phase or there is no task. Section 7 covers the role-less rows
+// (the node naming itself in the blue chip) and the walk; this one the tracked ones, on a desktop page.
+const chipsSec = await (async () => {
+  const checks = [];
+  const log = {};
+  let ranToEnd = false;
+  let pg = null;
+  try {
+    const CHIP_NODES = placePinned([
+      node("cp", null, 0, "Neptune Client\nits second line", "bulletPoint", { trackerRole: "project" }),
+      node("cs", "cp", 0, "Build", "bulletPoint", { trackerRole: "stage" }),
+      // A pinned PHASE whose task is a checkbox under a bullet (descended into, never the answer).
+      node("cph", "cs", 0, "SPARC VMS + VFMs", "checkbox", { isHighlighted: true, note: "v1.0.0-BETA.12" }),
+      node("cphb", "cph", 0, "Some notes", "bulletPoint"),
+      node("cphb1", "cphb", 0, "Build image viewer component", "checkbox"),
+      // Pinned INSIDE that phase with nothing to tick (only a bullet under it): no task line.
+      node("cq", "cph", 1024, "Pinned inside the phase", "checkbox", { isHighlighted: true }),
+      node("cq1", "cq", 0, "a detail", "bulletPoint"),
+      // Under the project but in no stage, so in no phase: its task is outside every phase.
+      node("cn", "cp", 1024, "Loose work", "checkbox", { isHighlighted: true }),
+      node("cn1", "cn", 0, "Write the README", "checkbox"),
+      // In no project at all.
+      node("cx", null, 1024, "Outside every project", "checkbox", { isHighlighted: true }),
+      node("cx1", "cx", 0, "only a bullet", "bulletPoint"),
+    ]);
+    const rec = Object.fromEntries(CHIP_NODES.map((n) => [n.id, n]));
+    pg = await b.newPage({ viewport: { width: 1100, height: 900 }, deviceScaleFactor: 2, colorScheme: "dark" });
+    pg.on("pageerror", (e) => errors.push(String(e)));
+    pg.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
+    await pg.addInitScript(tauriStub, { rev: 1, nodes: CHIP_NODES, canUndo: false, canRedo: false });
+    await pg.addInitScript((win) => localStorage.setItem("pf.win.main", JSON.stringify(win)), {
+      collapsed: [], hideCompleted: false, fontSize: 14, drill: null, focusPaneExpanded: true, focusPaneLayout: "sidebar", focusSidebarWidth: 420, focusTopHeight: "auto",
+    });
+    await pg.goto(URL_, { waitUntil: "domcontentloaded" });
+    await pg.waitForSelector(".focus-row", { timeout: 15000 });
+    await pg.waitForTimeout(450);
+    const rows = () =>
+      pg.evaluate(() =>
+        Object.fromEntries(
+          [...document.querySelectorAll(".focus-row")].map((r) => {
+            const top = (el) => (el ? +el.getBoundingClientRect().top.toFixed(2) : null);
+            const drawer = r.querySelector(".focus-stages-drawer");
+            const disc = r.querySelector(".focus-index");
+            const chipCss = (el) => (el ? { c: getComputedStyle(el).color, bg: getComputedStyle(el).backgroundColor, pt: getComputedStyle(el).paddingTop, pl: getComputedStyle(el).paddingLeft, tt: getComputedStyle(el).textTransform } : null);
+            return [
+              r.dataset.id,
+              {
+                chips: [...r.querySelectorAll(".focus-chips > *")].map((c) => [c.className.replace("focus-chip ", ""), c.textContent]),
+                note: r.querySelector(".focus-note-text")?.textContent ?? null,
+                task: r.querySelector(".focus-task-text")?.textContent ?? null,
+                open: !!drawer?.classList.contains("open"),
+                inert: !!drawer?.inert,
+                discRole: disc.getAttribute("role"),
+                discCss: { c: getComputedStyle(disc).color, bg: getComputedStyle(disc).backgroundColor, cursor: getComputedStyle(disc).cursor },
+                project: chipCss(r.querySelector(".focus-chip-project")),
+                phase: chipCss(r.querySelector(".focus-chip-phase")),
+                plain: chipCss(r.querySelector(".focus-chip-plain")),
+                order: [top(r.querySelector(".focus-chips")), top(r.querySelector(".focus-note")), top(r.querySelector(".focus-stage-track")), top(r.querySelector(".focus-task"))],
+              },
+            ];
+          }),
+        ),
+      );
+    const r0 = await rows();
+    log.r0 = Object.fromEntries(Object.entries(r0).map(([k, v]) => [k, { chips: v.chips, task: v.task, open: v.open, discRole: v.discRole }]));
+    await shot("focus-chips", pg.locator(".focus-pane-shell"));
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const BLUE = "rgb(74, 109, 255)";
+    const WASH = "rgba(74, 109, 255, 0.15)";
+    const P = r0.cph;
+    checks.push(["33 C1: a pinned phase's head names its PROJECT (the first line) and the PHASE, its note behind the glyph, its task the checkbox under a bullet", same(P.chips, [["focus-chip-project", "Neptune Client"], ["focus-chip-phase", "SPARC VMS + VFMs"]]) && P.note === "v1.0.0-BETA.12" && P.task === "Build image viewer component"]);
+    checks.push(["33 C2: …stacked chips, note, stage bar, task, top to bottom, with its bar open and its disc a button", P.order.every((y, i) => y !== null && (i === 0 || y > P.order[i - 1])) && P.open && !P.inert && P.discRole === "button"]);
+    checks.push(["33 C3: the project chip and the disc are #4A6DFF on the same blue at 15 %; the chips upper-case with equal padding; the phase chip grey", P.project.c === BLUE && P.project.bg === WASH && P.discCss.c === BLUE && P.discCss.bg === WASH && P.project.tt === "uppercase" && P.project.pt === P.project.pl && P.phase.pt === P.phase.pl && P.phase.c === "rgba(255, 255, 255, 0.78)"]);
+    checks.push(["33 C4: pinned INSIDE a phase with nothing to tick: project, phase and its own name (blue, no fill), the bar open, no task line", same(r0.cq.chips, [["focus-chip-project", "Neptune Client"], ["focus-chip-phase", "SPARC VMS + VFMs"], ["focus-chip-plain", "Pinned inside the phase"]]) && r0.cq.task === null && r0.cq.open && r0.cq.plain.c === BLUE && r0.cq.plain.bg === "rgba(0, 0, 0, 0)"]);
+    checks.push(["33 C5: a task in no phase: the project and the pinned node's own name, no phase chip, the bar SHUT and inert, the disc no button (default cursor)", same(r0.cn.chips, [["focus-chip-project", "Neptune Client"], ["focus-chip-plain", "Loose work"]]) && r0.cn.task === "Write the README" && !r0.cn.open && r0.cn.inert && r0.cn.discRole === null && r0.cn.discCss.cursor === "default"]);
+    checks.push(["33 C6: in no project: the node names itself in the blue chip alone; only a bullet under it, so no task line; no bar", same(r0.cx.chips, [["focus-chip-project", "Outside every project"]]) && r0.cx.task === null && !r0.cx.open]);
+    // A rename of the project in another window repaints its chip (the chip's own node subscription).
+    await pg.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...rec.cp, text: "Neptune Client v2\nits second line" });
+    await pg.waitForTimeout(150);
+    const r1 = await rows();
+    checks.push(["33 C7: the project renamed in another window: every chip naming it follows", r1.cph.chips[0][1] === "Neptune Client v2" && r1.cn.chips[0][1] === "Neptune Client v2"]);
+    // The stage demoted in another window: the pinned phase is in no phase now — its bar SLIDES shut (the
+    // same drawer element, closing on the pane's clock), the phase chip gives way to its own name.
+    const drawerBefore = await pg.evaluate(() => {
+      window.__qaDrawer = document.querySelector('.focus-row[data-id="cph"] .focus-stages-drawer');
+      return !!window.__qaDrawer;
+    });
+    await pg.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...rec.cs, trackerRole: null });
+    await pg.waitForTimeout(40);
+    const mid = await pg.evaluate(() => {
+      const d = document.querySelector('.focus-row[data-id="cph"] .focus-stages-drawer');
+      return { same: d === window.__qaDrawer, running: d.getAnimations().length, h: d.getBoundingClientRect().height };
+    });
+    await pg.waitForTimeout(450);
+    const r2 = await rows();
+    log.demote = { drawerBefore, mid, chips: r2.cph.chips, open: r2.cph.open };
+    checks.push(["33 C8: the stage demoted in another window: the pinned phase's bar slides SHUT — the same element, animating — and its own name replaces the phase chip", drawerBefore && mid.same && mid.running > 0 && !r2.cph.open && r2.cph.inert && same(r2.cph.chips, [["focus-chip-project", "Neptune Client v2"], ["focus-chip-plain", "SPARC VMS + VFMs"]]) && r2.cph.discRole === null]);
+    await pg.evaluate((n) => window.__PF_QA_DELTA([{ type: "upsert", node: n }]), { ...rec.cs });
+    await pg.waitForTimeout(450);
+    const r3 = await rows();
+    checks.push(["33 C9: …and the stage restored: the bar opens again and the phase chip is back", r3.cph.open && !r3.cph.inert && same(r3.cph.chips, [["focus-chip-project", "Neptune Client v2"], ["focus-chip-phase", "SPARC VMS + VFMs"]]) && r3.cph.discRole === "button"]);
+    ranToEnd = true;
+  } catch (err) {
+    log.aborted = String(err?.stack ?? err).slice(0, 600);
+  }
+  if (pg) await pg.close().catch(() => {});
+  checks.push([`33: every step of the section ran to its end${log.aborted ? ` (aborted: ${log.aborted})` : ""}`, ranToEnd]);
+  return { checks, log };
+})();
+const chipsChecks = chipsSec.checks;
+
 // ---- Report ------------------------------------------------------------------
 qaSection('Report');
 const eq = (a, b, tol = 0.6) => Math.abs(a - b) <= tol;
@@ -33012,10 +33163,13 @@ const checks = [
   ["focus: converting the task to a prompt backtracks off it — on a KIND flip alone", afterKindFlip === "A plain sibling task"],
   ["focus: an over-long task stays on ONE line in the sidebar dock, overflowing", sidebarTask.lines <= 1 && sidebarTask.clipped],
   ["focus: …and that overflow is painted as an ellipsis, not a hard clip", sidebarTask.ellipsis === "ellipsis"],
-  ["focus: …without pushing the row wider than the title above it", sidebarTask.withinTitle],
+  ["focus: …without pushing past the row's own column", sidebarTask.withinBody],
+  ["focus: a row in no tracked project names ITSELF in the blue chip — no phase chip, no bare label", focusRest.every((r) => JSON.stringify(r.chips) === '["focus-chip focus-chip-project"]') && focusRest[0].title === "Example"],
+  ["focus: …and, its task in no phase, keeps its stage bar SHUT (Ryan, 2026-12-15), its disc no button", focusRest.every((r) => !r.bar && !r.discButton)],
+  ["focus: the task sits behind an open ring, the note behind the Notes glyph", focusRest[0].ring && focusRest[0].noteGlyph],
   // --- focus pane: the note line ---
   ["focus note: a pinned node's note shows its first line WITH text, trimmed", focusRest[0].note === "Ship the beta before Friday"],
-  ["focus note: …as the MIDDLE line: title, note, task", JSON.stringify(focusRest[0].stack) === '["focus-title","focus-note","focus-task"]'],
+  ["focus note: …as the MIDDLE line: chip, note, task", JSON.stringify(focusRest[0].stack) === '["focus-chip focus-chip-project","focus-note","focus-content focus-task"]'],
   ["focus note: dimmer than the white task line, and not the accent", alpha(focusRest[0].noteColor) < alpha(focusRest[0].taskColor) && focusRest[0].noteColor !== focusRest[0].titleColor],
   ["focus note: a note with no task under it is title + note", focusRest[1].note === "Just a note, no task" && focusRest[1].task === null],
   ["focus note: a node with no note has NO note element", focusRest[2].note === null && focusRest[3].note === null],
@@ -33151,6 +33305,7 @@ const checks = [
   ...trackerLabelChecks,
   ...trackerPresentChecks,
   ...typingChecks,
+  ...chipsChecks,
   ["no page errors" + (errors.length ? `: ${JSON.stringify(errors.slice(0, 3))}` : ""), errors.length === 0],
 ];
 console.log("\nrest    :", JSON.stringify(rest));
@@ -33222,6 +33377,7 @@ console.log("pane    :", JSON.stringify(trackerPane.log));
 console.log("labels  :", JSON.stringify(trackerLabels.log));
 console.log("present :", JSON.stringify(trackerPresent.log));
 console.log("typing  :", JSON.stringify(typing.log));
+console.log("chips   :", JSON.stringify(chipsSec.log));
 if (errors.length) console.log("errors  :", errors.slice(0, 5));
 console.log();
 let failed = 0;
