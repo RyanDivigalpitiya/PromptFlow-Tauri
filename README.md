@@ -105,6 +105,4 @@ On the Mac and the iPad, a pane above the outline draws your projects as lanes: 
 - **Export / Import** (Settings → Data) speaks the SwiftUI app's exact
   `promptflow.outline` JSON — outlines migrate losslessly in both directions
   (import replaces the outline and is not undoable).
-- **Clear Completed / auto-archive**: fully-completed subtrees are archived to
-  timestamped JSON in `<store dir>/Archive` and then removed; the auto sweep runs at
-  launch for units completed more than 3 days ago (toggle in Settings).
+- **Clear Completed / auto-archive**: fully-completed subtrees are archived to timestamped JSON in `<store dir>/Archive` and then removed; the auto sweep runs at launch for units completed more than 3 days ago (toggle in Settings). The launch sweep never takes a completed Project Tracker stage or phase, so it keeps its place in its lane; a whole completed project still ages out, and Clear Completed takes stages and phases as it takes everything else.
